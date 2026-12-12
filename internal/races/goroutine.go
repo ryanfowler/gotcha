@@ -182,7 +182,7 @@ func (c *checker) racesWithOther(s *summary, g spawn, x access, h spawn, y acces
 	}
 	birth := x.loc.Birth()
 	after := relevant(x.release, y)
-	if !y.enter.has(after) || !x.enter.has(relevant(y.release, x)) {
+	if !c.entersWithoutHearing(s, h, y, after, g) || !c.entersWithoutHearing(s, g, x, relevant(y.release, x), h) {
 		return false
 	}
 	if same {
@@ -205,6 +205,19 @@ func (c *checker) racesWithOther(s *summary, g spawn, x access, h spawn, y acces
 		return false
 	}
 	return g.leaves.has(after) && h.starts.has(after) && s.reaches(g.at, h.at, after, birth, c.hearing(s, g))
+}
+
+// entersWithoutHearing reports whether access a in listener can run without
+// waiting on any signal in after that can come from speaker.
+func (c *checker) entersWithoutHearing(s *summary, listener spawn, a access, after channel, speaker spawn) bool {
+	if a.enter.has(after) {
+		return true
+	}
+	if a.bodyAt == nil || listener.body == nil || !a.calleeEnter.has(after) || !a.enter.has(after&^bySignal) {
+		return false
+	}
+	f := c.flow(listener.body)
+	return f != nil && f.enters(a.bodyAt, after, c.recvHearing(s, speaker))
 }
 
 // relevant returns the channels that can order an access a after an event

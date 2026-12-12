@@ -286,3 +286,125 @@ func dividedByArgument() (a, b int) {
 	wg.Wait()
 	return a, b
 }
+
+func arrayDifferentIndices() {
+	var a [2]int
+	var wg sync.WaitGroup
+	wg.Go(func() { a[0] = 1 })
+	wg.Go(func() { a[1] = 2 })
+	wg.Wait()
+}
+
+func arrayDynamicIndices() {
+	var a [2]int
+	var wg sync.WaitGroup
+	for i := range a {
+		wg.Go(func() { a[i] = i })
+	}
+	wg.Wait()
+}
+
+func onceLazyInit() int {
+	var once sync.Once
+	x := 0
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			once.Do(func() { x = 1 })
+			_ = x
+		})
+	}
+	wg.Wait()
+	return x
+}
+
+func onceTwoClosures() {
+	var once sync.Once
+	x := 0
+	go func() { once.Do(func() { x = 1 }) }()
+	once.Do(func() { x = 2 })
+	_ = x
+}
+
+type onceHolder struct {
+	once sync.Once
+	x    int
+}
+
+func (h *onceHolder) init() {
+	h.once.Do(func() { h.x = 1 })
+}
+
+func onceAlreadyInitialized() {
+	h := &onceHolder{}
+	h.init()
+	go func() { _ = h.x }()
+	h.init()
+}
+
+func relayedWorkerPool(items []int) int {
+	jobs := make(chan int)
+	done := make(chan struct{})
+	total := 0
+	for range 4 {
+		go func() {
+			for j := range jobs {
+				total += j
+				done <- struct{}{}
+			}
+		}()
+	}
+	for _, x := range items {
+		jobs <- x
+		<-done
+	}
+	close(jobs)
+	return total
+}
+
+func syncMapOrdered() int {
+	var m sync.Map
+	x := 0
+	go func() {
+		x = 1
+		m.Store("ready", true)
+	}()
+	if _, ok := m.Load("ready"); ok {
+		return x
+	}
+	return 0
+}
+
+func contextAfterFuncBeforeCancel(ctx context.Context) {
+	n := 0
+	context.AfterFunc(ctx, func() { _ = n })
+	n = 1
+}
+
+type relayedFieldServer struct {
+	ready chan struct{}
+	stop  chan struct{}
+	x     int
+}
+
+func (s *relayedFieldServer) start() {
+	s.ready = make(chan struct{})
+	s.stop = make(chan struct{})
+	go s.run()
+}
+
+func (s *relayedFieldServer) worker() {
+	s.x = 1
+	close(s.ready)
+}
+
+func (s *relayedFieldServer) run() {
+	go s.worker()
+	<-s.stop
+	_ = s.x
+}
+
+func (s *relayedFieldServer) WaitAndStop() {
+	<-s.ready
+	close(s.stop)
+}

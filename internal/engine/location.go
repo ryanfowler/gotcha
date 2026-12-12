@@ -1,7 +1,9 @@
 package engine
 
 import (
+	"go/constant"
 	"go/types"
+	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -30,7 +32,7 @@ type Location struct {
 func (l Location) Same(o Location) bool { return l.Root == o.Root && l.Path == o.Path }
 
 // Overlaps reports whether l and o share memory: they are equal, or one
-// is a struct and the other is a field inside it.
+// is a struct or array and the other is a field or constant element inside it.
 func (l Location) Overlaps(o Location) bool {
 	if l.Root != o.Root {
 		return false
@@ -40,7 +42,16 @@ func (l Location) Overlaps(o Location) bool {
 		long, short = short, long
 	}
 	rest, ok := strings.CutPrefix(long, short)
-	return ok && (rest == "" || rest[0] == '.') && !strings.ContainsAny(rest, "*[")
+	if !ok {
+		return false
+	}
+	if rest == "" {
+		return true
+	}
+	if rest[0] != '.' && (rest[0] != '[' || strings.HasPrefix(rest, "[]")) {
+		return false
+	}
+	return !strings.Contains(rest, "*") && !strings.Contains(rest, "[]")
 }
 
 // Birth returns the instruction that creates the root, or nil if the
@@ -87,8 +98,30 @@ const MaxSteps = 50
 // change.
 func (lc Locator) Locate(v ssa.Value) (Location, bool) {
 	switch x := v.(type) {
-	case *ssa.Const, *ssa.IndexAddr:
+	case *ssa.Const:
 		return Location{}, false
+	case *ssa.IndexAddr:
+		ptr, ok := x.X.Type().Underlying().(*types.Pointer)
+		if !ok {
+			return Location{}, false
+		}
+		if _, ok := ptr.Elem().Underlying().(*types.Array); !ok {
+			return Location{}, false
+		}
+		k, ok := x.Index.(*ssa.Const)
+		if !ok || k.Value == nil {
+			return Location{}, false
+		}
+		idx, exact := constant.Int64Val(k.Value)
+		if !exact || idx < 0 {
+			return Location{}, false
+		}
+		l, found := lc.Locate(x.X)
+		if !found {
+			return Location{}, false
+		}
+		l.Path += "[" + strconv.FormatInt(idx, 10) + "]"
+		return l, true
 	case *ssa.Alloc:
 		return Location{Root: x, name: variableName(x)}, true
 	case *ssa.Global:
@@ -149,6 +182,31 @@ func (lc Locator) Rebase(l Location, v ssa.Value) (Location, bool) {
 	if !ok {
 		return Location{}, false
 	}
+	for lc.steps < MaxSteps && base.Path == "" && strings.HasPrefix(path, ".") {
+		alloc, ok := base.Root.(*ssa.Alloc)
+		if !ok {
+			break
+		}
+		star := strings.IndexByte(path, '*')
+		if star < 0 {
+			break
+		}
+		field := path[1:star]
+		if strings.ContainsAny(field, ".[") {
+			break
+		}
+		fa, st, ok := soleFieldStore(alloc, field)
+		if !ok || lc.Stable == nil || !lc.Stable(fa) || !isSharedValue(st.Val, st) {
+			break
+		}
+		lc.steps++
+		next, ok := lc.Locate(st.Val)
+		if !ok {
+			break
+		}
+		base = next
+		path = path[star+1:]
+	}
 	base.Path += path
 	return base, true
 }
@@ -197,6 +255,17 @@ func (lc Locator) locateContent(cell ssa.Value) (Location, bool) {
 		if _, ok := soleStore(alloc); !ok {
 			return Location{}, false
 		}
+	case *ssa.FieldAddr:
+		if lc.Stable == nil || !lc.Stable(cell) {
+			return Location{}, false
+		}
+		if alloc, ok := x.X.(*ssa.Alloc); ok {
+			if name, ok := fieldAddrName(x); ok {
+				if _, st, ok := soleFieldStore(alloc, name); ok && isSharedValue(st.Val, st) {
+					return lc.Locate(st.Val)
+				}
+			}
+		}
 	default:
 		if lc.Stable == nil || !lc.Stable(cell) {
 			return Location{}, false
@@ -205,6 +274,77 @@ func (lc Locator) locateContent(cell ssa.Value) (Location, bool) {
 	l, ok := lc.Locate(cell)
 	l.Path += "*"
 	return l, ok
+}
+
+// soleFieldStore returns the unique store to fieldName of the local
+// allocation alloc in alloc's function, provided alloc is not overwritten
+// as a whole and the field's address does not escape.
+func soleFieldStore(alloc *ssa.Alloc, fieldName string) (*ssa.FieldAddr, *ssa.Store, bool) {
+	if alloc.Referrers() == nil {
+		return nil, nil, false
+	}
+	var fa *ssa.FieldAddr
+	var store *ssa.Store
+	for _, ref := range *alloc.Referrers() {
+		switch r := ref.(type) {
+		case *ssa.Store:
+			if r.Addr == alloc {
+				return nil, nil, false
+			}
+		case *ssa.FieldAddr:
+			name, ok := fieldAddrName(r)
+			if !ok || name != fieldName || r.Referrers() == nil {
+				continue
+			}
+			for _, fref := range *r.Referrers() {
+				switch fr := fref.(type) {
+				case *ssa.UnOp, *ssa.DebugRef:
+				case *ssa.Store:
+					if fr.Addr != r || fr.Parent() != alloc.Parent() || store != nil {
+						return nil, nil, false
+					}
+					fa, store = r, fr
+				default:
+					return nil, nil, false
+				}
+			}
+		}
+	}
+	return fa, store, store != nil
+}
+
+// SoleFieldStoreValue returns the FieldAddr and stored value for the unique
+// store to fieldName of the local allocation alloc in alloc's function.
+func SoleFieldStoreValue(alloc *ssa.Alloc, fieldName string) (*ssa.FieldAddr, ssa.Value, bool) {
+	fa, st, ok := soleFieldStore(alloc, fieldName)
+	if !ok {
+		return nil, nil, false
+	}
+	return fa, st.Val, true
+}
+
+// isSharedValue reports whether v is reachable outside the single store st
+// (either it comes from outside the function, or another instruction in the
+// function also uses it). Forwarding a field to an unshared local allocation
+// or call result would hide the field path from callers of the function.
+func isSharedValue(v ssa.Value, st *ssa.Store) bool {
+	switch v.(type) {
+	case *ssa.Parameter, *ssa.Global, *ssa.FreeVar:
+		return true
+	}
+	if v.Referrers() == nil {
+		return false
+	}
+	for _, ref := range *v.Referrers() {
+		if ref == st {
+			continue
+		}
+		if _, ok := ref.(*ssa.DebugRef); ok {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // variableName returns the name of the variable that an allocation

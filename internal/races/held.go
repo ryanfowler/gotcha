@@ -147,6 +147,21 @@ func (c *checker) applyCall(call *ssa.Call, held heldLocks) {
 	name := ""
 	if common.IsInvoke() {
 		name = common.Method.Name()
+		if isNamed(common.Value.Type(), "sync", "Locker") {
+			id := unknownLock
+			if l, ok := c.locator().Locate(common.Value); ok {
+				id = newLockID(l)
+			}
+			switch name {
+			case "Lock":
+				held[id] = true
+			case "Unlock":
+				if id != unknownLock {
+					delete(held, id)
+				}
+			}
+			return
+		}
 	} else if callee := common.StaticCallee(); callee != nil {
 		name = callee.Name()
 		if m, ok := callee.Object().(*types.Func); ok && m.Pkg() != nil && m.Pkg().Path() == "sync" {

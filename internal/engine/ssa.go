@@ -48,6 +48,13 @@ func NewProgram(ssaRes *buildssa.SSA) *Program {
 	return &Program{SSA: ssaRes, Funcs: AllFunctions(ssaRes)}
 }
 
+// CallGraph returns the package-local VTA call graph, building it once on
+// demand.
+func (p *Program) CallGraph() *callgraph.Graph {
+	p.cgOnce.Do(func() { p.cg = BuildLocalCallGraph(p.SSA) })
+	return p.cg
+}
+
 // Callees returns the functions that call may invoke. See
 // ResolveCallee. The package-local call graph is built on the first
 // dynamic call. Several analyzers can call Callees at the same time.

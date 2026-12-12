@@ -62,3 +62,112 @@ func count() int64 {
 type getter interface{ Hits() int64 }
 
 var _ getter = (*Stats)(nil)
+
+type Counters struct {
+	Writes uint64
+}
+
+type Cache struct {
+	stats Counters
+}
+
+func (c *Cache) Inc()               { atomic.AddUint64(&c.stats.Writes, 1) }
+func (c *Cache) Snapshot() Counters { return c.stats } // want `field Cache.stats \(containing Counters.Writes\) is read without sync/atomic, but Counters.Writes is written atomically`
+
+type Snapshotter interface {
+	Inc()
+	Snapshot() Counters
+}
+
+type hiddenCache struct {
+	stats Counters
+}
+
+func (c *hiddenCache) Inc()               { atomic.AddUint64(&c.stats.Writes, 1) }
+func (c *hiddenCache) Snapshot() Counters { return c.stats } // want `field hiddenCache.stats \(containing Counters.Writes\) is read without sync/atomic, but Counters.Writes is written atomically`
+
+func useHidden(s Snapshotter) Counters {
+	s.Inc()
+	return s.Snapshot()
+}
+
+var _ Snapshotter = (*hiddenCache)(nil)
+
+// Safe: the interface methods are only called while holding a mutex.
+type guardedCounters struct {
+	n int64
+}
+
+type guardedCache struct {
+	stats guardedCounters
+}
+
+func (c *guardedCache) Inc()                      { atomic.AddInt64(&c.stats.n, 1) }
+func (c *guardedCache) Snapshot() guardedCounters { return c.stats }
+
+type guardedInterface interface {
+	Inc()
+	Snapshot() guardedCounters
+}
+
+type guardedWrapper struct {
+	mu sync.Mutex
+	c  guardedInterface
+}
+
+func (w *guardedWrapper) run() guardedCounters {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.c.Inc()
+	return w.c.Snapshot()
+}
+
+var _ guardedInterface = (*guardedCache)(nil)
+
+var globalCounter int64
+
+func init() {
+	globalCounter = 1
+}
+
+func IncGlobal()       { atomic.AddInt64(&globalCounter, 1) }
+func GetGlobal() int64 { return globalCounter } // want `variable globalCounter is read without sync/atomic, but it is written atomically`
+
+type DirectAtomic struct {
+	n int64
+}
+
+func (d *DirectAtomic) Add() { atomic.AddInt64(&d.n, 1) }
+func (d *DirectAtomic) Copy() DirectAtomic {
+	return *d // want `struct DirectAtomic \(containing DirectAtomic.n\) is read without sync/atomic, but DirectAtomic.n is written atomically`
+}
+
+func freshDirectAtomic() DirectAtomic {
+	d := &DirectAtomic{}
+	return *d
+}
+
+type publishedItem struct {
+	pending int32
+}
+
+type itemQueue struct {
+	mu    sync.Mutex
+	items []*publishedItem
+}
+
+func (q *itemQueue) Add(it *publishedItem) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.items = append(q.items, it)
+}
+
+func (q *itemQueue) Publish() {
+	it := &publishedItem{}
+	q.Add(it)
+	it.pending++ // want `field publishedItem.pending is written without sync/atomic, but it is written atomically`
+}
+
+func decPublished(it *publishedItem) {
+	atomic.AddInt32(&it.pending, -1)
+}

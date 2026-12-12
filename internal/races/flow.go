@@ -242,6 +242,22 @@ func (f *flow) reaches(a, b ssa.Instruction, m channel, birth ssa.Instruction, h
 		})
 }
 
+// enters reports whether a path from the function entry to b avoids the
+// channels of m, ignoring waits that are deaf to the speaker of h.
+func (f *flow) enters(b ssa.Instruction, m channel, h *hearing) bool {
+	if len(f.fn.Blocks) == 0 || len(f.fn.Blocks[0].Instrs) == 0 {
+		return false
+	}
+	entry := f.fn.Blocks[0].Instrs[0]
+	if b == entry {
+		return true
+	}
+	if !f.passes(entry).has(m) && !h.deaf(entry) {
+		return false
+	}
+	return f.reaches(entry, b, m, nil, h)
+}
+
 // leaves returns the channel sets that a path from a to the end of the
 // function can avoid.
 func (f *flow) leaves(a ssa.Instruction) signals {

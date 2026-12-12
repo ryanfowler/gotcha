@@ -121,10 +121,11 @@ type checker struct {
 	reassigned        map[engine.FieldKey]bool
 	reassignedGlobals map[*ssa.Global]bool
 
-	flows     map[*ssa.Function]*flow
-	summaries map[summaryKey]*summary
-	reached   map[summaryKey]map[*ssa.Function]bool // see runs
-	special   []*summary                            // the summaries that have a context and goroutines
+	flows      map[*ssa.Function]*flow
+	summaries  map[summaryKey]*summary
+	reached    map[summaryKey]map[*ssa.Function]bool // see runs
+	special    []*summary                            // the summaries that have a context and goroutines
+	fieldChans map[engine.FieldKey]*fieldChanInfo    // lazily computed closed-world unexported channel fields
 
 	reported map[token.Pos]bool
 	pairs    map[[2]token.Pos]bool // the races that have a finding

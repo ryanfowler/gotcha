@@ -21,21 +21,29 @@ type callback struct {
 	method  bool
 }
 
-// context gives the functions that the parameters of a function hold in
-// one call. A function that runs its argument does different work in each
-// context, so it has one summary for each context:
+// ctxKey identifies a callback slot in a context: either a function
+// parameter directly (field == "") or a stable struct field of a pointer
+// parameter.
+type ctxKey struct {
+	param *ssa.Parameter
+	field string
+}
+
+// context gives the functions that the parameters (or their stable struct
+// fields) of a function hold in one call. A function that runs its argument
+// does different work in each context, so it has one summary for each context:
 //
 //	func (p *pool) Go(f func()) { go f() }
 //
 // The context of a closure also holds the parameters of the functions
 // around it.
-type context map[*ssa.Parameter]callback
+type context map[ctxKey]callback
 
 // key returns a text that is equal for equal contexts.
 func (x context) key() string {
 	parts := make([]string, 0, len(x))
-	for p, cb := range x {
-		parts = append(parts, fmt.Sprintf("%p %p %p", p, cb.fn, cb.closure))
+	for k, cb := range x {
+		parts = append(parts, fmt.Sprintf("%p %s %p %p %t", k.param, k.field, cb.fn, cb.closure, cb.fn == nil))
 	}
 	slices.SortFunc(parts, cmp.Compare)
 	return strings.Join(parts, ";")
@@ -65,18 +73,70 @@ func (c *checker) resolve(v ssa.Value, ctx context) (callback, bool) {
 			fn := x.Fn.(*ssa.Function)
 			return callback{fn: fn, closure: x}, c.isLocal(fn)
 		case *ssa.Parameter:
-			cb, ok := ctx[x]
-			return cb, ok
+			cb, ok := ctx[ctxKey{param: x}]
+			return cb, ok && cb.fn != nil
 		case *ssa.ChangeType:
 			v = x.X
 			continue
 		case *ssa.UnOp:
-			if value, ok := engine.SoleValue(x.X); ok && isLoad(x) {
-				v = value
-				continue
+			if isLoad(x) {
+				if value, ok := engine.SoleValue(x.X); ok {
+					v = value
+					continue
+				}
+				if fa, ok := x.X.(*ssa.FieldAddr); ok && c.stable(fa) {
+					if cb, ok := c.resolveField(fa, ctx); ok {
+						return cb, true
+					}
+				}
 			}
 		}
 		break
+	}
+	return callback{}, false
+}
+
+// resolveField resolves a callback loaded from a stable struct field fa.
+func (c *checker) resolveField(fa *ssa.FieldAddr, ctx context) (callback, bool) {
+	ptr, ok := fa.X.Type().Underlying().(*types.Pointer)
+	if !ok {
+		return callback{}, false
+	}
+	st, ok := ptr.Elem().Underlying().(*types.Struct)
+	if !ok || fa.Field >= st.NumFields() {
+		return callback{}, false
+	}
+	name := st.Field(fa.Field).Name()
+	base := fa.X
+	for range engine.MaxSteps {
+		switch x := base.(type) {
+		case *ssa.Parameter:
+			cb, ok := ctx[ctxKey{param: x, field: name}]
+			return cb, ok && cb.fn != nil
+		case *ssa.Alloc:
+			if _, val, ok := engine.SoleFieldStoreValue(x, name); ok {
+				return c.resolve(val, ctx)
+			}
+			return callback{}, false
+		case *ssa.FreeVar:
+			val, ok := engine.CapturedValue(x)
+			if !ok {
+				return callback{}, false
+			}
+			base = val
+		case *ssa.ChangeType:
+			base = x.X
+		case *ssa.UnOp:
+			if isLoad(x) {
+				if val, ok := engine.SoleValue(x.X); ok {
+					base = val
+					continue
+				}
+			}
+			return callback{}, false
+		default:
+			return callback{}, false
+		}
 	}
 	return callback{}, false
 }
@@ -106,6 +166,14 @@ type target struct {
 	// method is a value of the function that made the closure.
 	args []ssa.Value
 	ctx  context
+	// pinned maps (paramIdx, fieldName) to the dominating stored value
+	// in the caller at this call site.
+	pinned map[pinnedField]ssa.Value
+}
+
+type pinnedField struct {
+	paramIdx int
+	field    string
 }
 
 // target finds the function that a call runs in a context. value is the
@@ -128,22 +196,201 @@ func (c *checker) target(call ssa.CallInstruction, value ssa.Value, args []ssa.V
 		return t, false
 	}
 	t.args, t.ctx = args, make(context)
-	for p, cb := range ctx {
+	for k, cb := range ctx {
 		for outer := t.fn.Parent(); outer != nil; outer = outer.Parent() {
-			if p.Parent() == outer {
-				t.ctx[p] = cb
+			if k.param.Parent() == outer {
+				t.ctx[k] = cb
 			}
 		}
 	}
 	if len(args) == len(t.fn.Params) {
 		for i, p := range t.fn.Params {
-			if _, ok := p.Type().Underlying().(*types.Signature); !ok {
+			if _, ok := p.Type().Underlying().(*types.Signature); ok {
+				if cb, ok := c.resolve(args[i], ctx); ok {
+					t.ctx[ctxKey{param: p}] = cb
+				}
 				continue
 			}
-			if cb, ok := c.resolve(args[i], ctx); ok {
-				t.ctx[p] = cb
-			}
+			c.bindStructCallbacks(p, args[i], ctx, t.ctx)
+			c.bindPinnedFields(call, i, p, args[i], &t)
 		}
 	}
 	return t, true
+}
+
+// bindPinnedFields records fields of args[paramIdx] that have a dominating
+// store right before call in call.Parent() (with no intervening store or go
+// statement), so the callee can treat p.field as stable and the caller can
+// forward p.field* back to the stored value.
+func (c *checker) bindPinnedFields(call ssa.CallInstruction, paramIdx int, p *ssa.Parameter, arg ssa.Value, t *target) {
+	if _, isGo := call.(*ssa.Go); isGo {
+		return
+	}
+	ptr, ok := p.Type().Underlying().(*types.Pointer)
+	if !ok {
+		return
+	}
+	st, ok := ptr.Elem().Underlying().(*types.Struct)
+	if !ok {
+		return
+	}
+	caller := call.Parent()
+	if caller == nil || arg.Referrers() == nil {
+		return
+	}
+	// Collect stores to fields of arg that dominate call.
+	type candidate struct {
+		field string
+		store *ssa.Store
+	}
+	var cands []candidate
+	storesByField := make(map[string][]*ssa.Store)
+	for _, ref := range *arg.Referrers() {
+		fa, ok := ref.(*ssa.FieldAddr)
+		if !ok || fa.X != arg || fa.Field >= st.NumFields() || fa.Referrers() == nil {
+			continue
+		}
+		name := st.Field(fa.Field).Name()
+		for _, fref := range *fa.Referrers() {
+			if s, ok := fref.(*ssa.Store); ok && s.Addr == fa && s.Parent() == caller {
+				storesByField[name] = append(storesByField[name], s)
+			}
+		}
+	}
+	for name, stores := range storesByField {
+		if len(stores) != 1 {
+			continue
+		}
+		s := stores[0]
+		if !dominatesInstr(s, call) || !isSharedStoredValue(s.Val, s) {
+			continue
+		}
+		// Ensure no go statement can run between s and call.
+		interveningGo := false
+		for _, b := range caller.Blocks {
+			for _, instr := range b.Instrs {
+				if _, isGo := instr.(*ssa.Go); isGo && engine.MayPrecede(s, instr, nil) && engine.MayPrecede(instr, call, nil) {
+					interveningGo = true
+					break
+				}
+			}
+			if interveningGo {
+				break
+			}
+		}
+		if interveningGo {
+			continue
+		}
+		cands = append(cands, candidate{name, s})
+	}
+	for _, cand := range cands {
+		if calleeWritesField(t.fn, p, cand.field) {
+			continue
+		}
+		key := ctxKey{param: p, field: cand.field}
+		if _, exists := t.ctx[key]; !exists {
+			// Marker entry with fn == nil tells locatorFor(ctx) that p.field is pinned.
+			t.ctx[key] = callback{}
+		}
+		if t.pinned == nil {
+			t.pinned = make(map[pinnedField]ssa.Value)
+		}
+		t.pinned[pinnedField{paramIdx, cand.field}] = cand.store.Val
+	}
+}
+
+func isSharedStoredValue(v ssa.Value, st *ssa.Store) bool {
+	switch v.(type) {
+	case *ssa.Parameter, *ssa.Global, *ssa.FreeVar:
+		return true
+	}
+	if v.Referrers() == nil {
+		return false
+	}
+	for _, ref := range *v.Referrers() {
+		if ref == st {
+			continue
+		}
+		if _, ok := ref.(*ssa.DebugRef); ok {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func calleeWritesField(fn *ssa.Function, p *ssa.Parameter, field string) bool {
+	if p.Referrers() == nil {
+		return false
+	}
+	ptr, ok := p.Type().Underlying().(*types.Pointer)
+	if !ok {
+		return false
+	}
+	st, ok := ptr.Elem().Underlying().(*types.Struct)
+	if !ok {
+		return false
+	}
+	for _, ref := range *p.Referrers() {
+		fa, ok := ref.(*ssa.FieldAddr)
+		if !ok || fa.X != p || fa.Field >= st.NumFields() || st.Field(fa.Field).Name() != field || fa.Referrers() == nil {
+			continue
+		}
+		for _, fref := range *fa.Referrers() {
+			if s, ok := fref.(*ssa.Store); ok && s.Addr == fa {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// bindStructCallbacks propagates callbacks stored in stable fields of arg
+// into dst for parameter p.
+func (c *checker) bindStructCallbacks(p *ssa.Parameter, arg ssa.Value, ctx, dst context) {
+	ptr, ok := p.Type().Underlying().(*types.Pointer)
+	if !ok {
+		return
+	}
+	st, ok := ptr.Elem().Underlying().(*types.Struct)
+	if !ok {
+		return
+	}
+	base := arg
+	for range engine.MaxSteps {
+		switch x := base.(type) {
+		case *ssa.Parameter:
+			for k, cb := range ctx {
+				if k.param == x && k.field != "" {
+					dst[ctxKey{param: p, field: k.field}] = cb
+				}
+			}
+			return
+		case *ssa.Alloc:
+			for i := range st.NumFields() {
+				f := st.Field(i)
+				if _, isSig := f.Type().Underlying().(*types.Signature); !isSig {
+					continue
+				}
+				if fa, val, ok := engine.SoleFieldStoreValue(x, f.Name()); ok && c.stable(fa) {
+					if cb, ok := c.resolve(val, ctx); ok {
+						dst[ctxKey{param: p, field: f.Name()}] = cb
+					}
+				}
+			}
+			return
+		case *ssa.ChangeType:
+			base = x.X
+		case *ssa.UnOp:
+			if isLoad(x) {
+				if val, ok := engine.SoleValue(x.X); ok {
+					base = val
+					continue
+				}
+			}
+			return
+		default:
+			return
+		}
+	}
 }

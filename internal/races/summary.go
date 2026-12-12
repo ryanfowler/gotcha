@@ -38,6 +38,14 @@ type summary struct {
 	//
 	//	go func() { wg.Wait(); cancel() }()
 	relays map[order]bool
+	// onces holds the sync.Once values on which Do has already run on a
+	// path to a point in the function.
+	onces []onceCall
+}
+
+type onceCall struct {
+	at  ssa.Instruction
+	loc engine.Location
 }
 
 // access is one use of a memory location, or of another object; see use.
@@ -66,6 +74,13 @@ type access struct {
 	split   bool
 	// maybe is true if the access runs only under a condition.
 	maybe bool
+	// once is the sync.Once that guards the access, if it comes from
+	// (*sync.Once).Do.
+	once engine.Location
+	// bodyAt is the instruction in spawn.body that makes or calls the
+	// access, and calleeEnter is its enter mask inside bodyAt.
+	bodyAt      ssa.Instruction
+	calleeEnter signals
 }
 
 // spawn is one goroutine that a function starts, directly or in a callee.
@@ -110,7 +125,7 @@ func (c *checker) summary(fn *ssa.Function, ctx context) *summary {
 	held := c.heldIn(fn)
 	for _, b := range fn.Blocks {
 		for i, instr := range b.Instrs {
-			for _, a := range c.accesses(instr) {
+			for _, a := range c.accesses(instr, ctx) {
 				for j := i; !a.pos.IsValid() && j < len(b.Instrs); j++ {
 					a.pos = b.Instrs[j].Pos() // code that the compiler adds
 				}
@@ -173,6 +188,8 @@ func (c *checker) starters() map[*ssa.Function]bool {
 						}
 					}
 					if _, ok := groupFunc(x); ok {
+						mark(fn)
+					} else if _, _, ok := afterFunc(x); ok {
 						mark(fn)
 					} else if callee := c.callee(x); callee != nil {
 						callers[callee] = append(callers[callee], fn)
@@ -291,10 +308,32 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 	value, args := common.Value, common.Args
 	_, isGo := call.(*ssa.Go)
 	end := byIdle
+	var isOnce bool
+	var onceLoc engine.Location
+	var hasOnce bool
+	goEnter := everySignal
 	if x, ok := call.(*ssa.Call); ok {
 		if arg, ok := groupFunc(x); ok {
 			isGo, end = true, byIdle|byCancel|bySignal
 			value, args = arg, nil
+		} else if arg, waitCancel, ok := afterFunc(x); ok {
+			isGo, end = true, byIdle
+			if waitCancel {
+				goEnter = without(byCancel)
+			}
+			value, args = arg, nil
+		}
+	}
+	if !isGo {
+		if once, fn, ok := onceFunc(call); ok {
+			isOnce = true
+			onceLoc, hasOnce = c.locator().Locate(once)
+			if hasOnce && s.alreadyOnce(onceLoc, call) {
+				return
+			}
+			value, args = fn, nil
+		} else if fn, ok := syncMapRangeFunc(call); ok {
+			value, args = fn, nil
 		}
 	}
 	target, known := c.target(call, value, args, s.ctx)
@@ -317,18 +356,34 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 
 	// thread translates the accesses of one goroutine. enter and release
 	// are what the code around the accesses adds.
-	thread := func(accesses []access, enter func(access) signals, release func(access) channel, held heldLocks, via []token.Pos) []access {
+	thread := func(accesses []access, enter func(access) signals, release func(access) channel, held heldLocks, via []token.Pos, recordBody bool) []access {
 		var out []access
 		for _, a := range accesses {
 			loc, ok := move(a.loc)
 			if !ok {
 				continue
 			}
+			if recordBody {
+				a.bodyAt = a.at
+				a.calleeEnter = a.enter
+			}
 			a.enter &= enter(a)
 			a.release |= release(a)
 			a.loc, a.at = loc, call
 			a.calls = append(slices.Clone(via), a.calls...)
 			a.held = a.held.translated(move).union(held)
+			if a.once.Root != nil {
+				if ol, ok := move(a.once); ok {
+					a.once = ol
+					if !isGo && s.alreadyOnce(ol, call) {
+						continue
+					}
+				} else {
+					a.once = engine.Location{}
+				}
+			} else if isOnce && hasOnce {
+				a.once = onceLoc
+			}
 			var splitOn []engine.Location
 			for _, l := range a.splitOn {
 				if l, ok := move(l); ok {
@@ -351,17 +406,21 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		if inner.ends {
 			return // nothing runs beside the end of the process for long
 		}
-		called = slices.DeleteFunc(slices.Clone(called), func(a access) bool { return dependsOnState(a.at) })
+		called = slices.DeleteFunc(slices.Clone(called), func(a access) bool { return dependsOnState(a.at, c.stable) })
 	}
 	whole := func(a access) signals { return inner.free[a.at] }
 	rest := func(a access) channel { return inner.after[a.at] }
+	if isOnce {
+		rest = func(a access) channel { return inner.after[a.at] | bySignal | byLock }
+	}
 	asIs := func(access) signals { return everySignal }
 	nothing := func(access) channel { return 0 }
 
 	if isGo {
+		goWhole := func(a access) signals { return inner.free[a.at] & goEnter }
 		s.spawns = append(s.spawns, spawn{
 			at: call, pos: call.Pos(), body: target.fn, ctx: target.ctx, starts: everySignal, leaves: everySignal,
-			accesses: thread(inner.accesses, whole, func(a access) channel { return rest(a) | end }, nil, nil),
+			accesses: thread(inner.accesses, goWhole, func(a access) channel { return rest(a) | end }, nil, nil, true),
 		})
 		for _, g := range inner.spawns {
 			if len(s.spawns) >= maxSpawns {
@@ -370,18 +429,44 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			start := func(access) signals { return inner.free[g.at] & g.starts }
 			s.spawns = append(s.spawns, spawn{
 				at: call, pos: g.pos, body: g.body, ctx: g.ctx, starts: everySignal, leaves: everySignal,
-				accesses: thread(g.accesses, start, nothing, nil, nil),
+				accesses: thread(g.accesses, start, nothing, nil, nil, false),
 			})
 		}
 		return
 	}
 
 	via := []token.Pos{call.Pos()}
+	callHeld := held[call]
+	if isOnce {
+		onceLock := unknownLock
+		if hasOnce {
+			onceLock = newLockID(onceLoc)
+		}
+		callHeld = callHeld.union(heldLocks{onceLock: true})
+	}
 	if isDefer {
-		s.addAtEnd(c, call.(*ssa.Defer), thread(called, whole, rest, nil, via), held)
+		deferHeld := heldLocks(nil)
+		if isOnce {
+			onceLock := unknownLock
+			if hasOnce {
+				onceLock = newLockID(onceLoc)
+			}
+			deferHeld = heldLocks{onceLock: true}
+		}
+		s.addAtEnd(c, call.(*ssa.Defer), thread(called, whole, rest, deferHeld, via, false), held)
 		return
 	}
-	for _, a := range thread(called, whole, rest, held[call], via) {
+	if isOnce && hasOnce && !dependsOnState(call, c.stable) {
+		s.onces = append(s.onces, onceCall{at: call, loc: onceLoc})
+	}
+	for _, o := range inner.onces {
+		if inner.alwaysRuns(o.at) {
+			if loc, ok := move(o.loc); ok {
+				s.onces = append(s.onces, onceCall{at: call, loc: loc})
+			}
+		}
+	}
+	for _, a := range thread(called, whole, rest, callHeld, via, false) {
 		s.add(a)
 	}
 	for _, g := range inner.spawns {
@@ -390,25 +475,32 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		}
 		s.spawns = append(s.spawns, spawn{
 			at: call, pos: g.pos, body: g.body, ctx: g.ctx, starts: inner.free[g.at] & g.starts, leaves: g.leaves & inner.leaves(g.at),
-			accesses: thread(g.accesses, asIs, nothing, nil, nil),
+			accesses: thread(g.accesses, asIs, nothing, nil, nil, false),
 		})
 	}
 }
 
 // addAtEnd adds the accesses of a deferred call. The call runs at the end
-// of the function. The order of the deferred calls is not known here: each
-// can come before and after the others.
+// of the function. The order of multiple deferred calls is not known here:
+// each can come before and after the others.
 func (s *summary) addAtEnd(c *checker, d *ssa.Defer, accesses []access, held map[ssa.Instruction]heldLocks) {
+	var others order
+	for _, b := range s.fn.Blocks {
+		for _, instr := range b.Instrs {
+			if other, ok := instr.(*ssa.Defer); ok && other != d {
+				others = others.or(c.orders.call(other))
+			}
+		}
+	}
 	for _, b := range s.fn.Blocks {
 		for _, instr := range b.Instrs {
 			if _, ok := instr.(*ssa.RunDefers); !ok || !engine.MayPrecede(d, instr, nil) {
 				continue
 			}
-			all := c.orders.of(instr)
 			for _, a := range accesses {
 				a.at = instr
-				a.enter &= without(all.acquire)
-				a.release |= all.release
+				a.enter &= without(others.acquire)
+				a.release |= others.release
 				a.held = a.held.union(held[instr])
 				s.add(a)
 			}
@@ -448,7 +540,7 @@ func (s *summary) add(a access) {
 // In the summary of pool.Go, the location n has its root in Start.
 func (c *checker) translator(caller *summary, call ssa.CallInstruction, callee *summary, t target) func(engine.Location) (engine.Location, bool) {
 	results := c.results(call, callee)
-	locator := c.locator()
+	locator := c.locatorFor(caller.ctx)
 	// visible accepts a location of the caller, or of a function that
 	// gave a callback to the caller.
 	visible := func(l engine.Location, ok bool) (engine.Location, bool) {
@@ -476,6 +568,17 @@ func (c *checker) translator(caller *summary, call ssa.CallInstruction, callee *
 		case *ssa.Parameter:
 			i := slices.Index(callee.fn.Params, root)
 			if i >= 0 && len(t.args) == len(callee.fn.Params) {
+				if len(t.pinned) > 0 && strings.HasPrefix(l.Path, ".") {
+					if star := strings.IndexByte(l.Path, '*'); star > 1 {
+						field := l.Path[1:star]
+						if !strings.ContainsAny(field, ".[") {
+							if val, ok := t.pinned[pinnedField{i, field}]; ok {
+								rest := engine.Location{Root: l.Root, Path: l.Path[star+1:]}
+								return visible(locator.Rebase(rest, val))
+							}
+						}
+					}
+				}
 				return visible(locator.Rebase(l, t.args[i]))
 			}
 			return engine.Location{}, false
@@ -542,6 +645,35 @@ func (c *checker) results(instr ssa.CallInstruction, callee *summary) map[ssa.Va
 
 func (c *checker) locator() engine.Locator { return engine.Locator{Stable: c.stable} }
 
+func (c *checker) locatorFor(ctx context) engine.Locator {
+	if len(ctx) == 0 {
+		return c.locator()
+	}
+	return engine.Locator{Stable: func(addr ssa.Value) bool {
+		if c.stable(addr) {
+			return true
+		}
+		fa, ok := addr.(*ssa.FieldAddr)
+		if !ok {
+			return false
+		}
+		p, ok := fa.X.(*ssa.Parameter)
+		if !ok {
+			return false
+		}
+		ptr, ok := p.Type().Underlying().(*types.Pointer)
+		if !ok {
+			return false
+		}
+		st, ok := ptr.Elem().Underlying().(*types.Struct)
+		if !ok || fa.Field >= st.NumFields() {
+			return false
+		}
+		_, pinned := ctx[ctxKey{param: p, field: st.Field(fa.Field).Name()}]
+		return pinned
+	}}
+}
+
 // noteSplit records the conditions of the form "value == constant" under
 // which instr runs. The goroutines of a loop often divide the work in
 // this way:
@@ -569,9 +701,12 @@ func (c *checker) noteSplit(a *access, instr ssa.Instruction) {
 // accesses returns the accesses of one instruction. A call of a function
 // of the package has none here; see importCallee. The accesses of a defer
 // statement happen at the end of the function.
-func (c *checker) accesses(instr ssa.Instruction) []access {
-	if a, ok := c.access(instr); ok {
+func (c *checker) accesses(instr ssa.Instruction, ctx context) []access {
+	if a, ok := c.access(instr, ctx); ok {
 		return []access{a}
+	}
+	if out := c.mapsUses(instr, ctx); len(out) > 0 {
+		return out
 	}
 	if a, ok := c.testUse(instr); ok {
 		return []access{a}
@@ -579,10 +714,45 @@ func (c *checker) accesses(instr ssa.Instruction) []access {
 	return c.channelUses(instr)
 }
 
+// mapsUses returns the map reads and writes of a call in package maps.
+func (c *checker) mapsUses(instr ssa.Instruction, ctx context) []access {
+	call, ok := instr.(*ssa.Call)
+	if !ok || len(call.Call.Args) == 0 {
+		return nil
+	}
+	callee := call.Call.StaticCallee()
+	if callee == nil || callee.Object() == nil || callee.Object().Pkg() == nil ||
+		callee.Object().Pkg().Path() != "maps" {
+		return nil
+	}
+	lc := c.locatorFor(ctx)
+	var out []access
+	add := func(i int, write bool) {
+		if i < len(call.Call.Args) && isMap(call.Call.Args[i]) {
+			if l, ok := lc.Contents(call.Call.Args[i]); ok {
+				out = append(out, access{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: write})
+			}
+		}
+	}
+	switch callee.Object().Name() {
+	case "Clone", "Keys", "Values":
+		add(0, false)
+	case "Copy":
+		add(0, true)
+		add(1, false)
+	case "Equal", "EqualFunc":
+		add(0, false)
+		add(1, false)
+	case "DeleteFunc", "Insert":
+		add(0, true)
+	}
+	return out
+}
+
 // access returns the access that an instruction makes to a variable, a
 // field, or the contents of a map.
-func (c *checker) access(instr ssa.Instruction) (a access, ok bool) {
-	lc := c.locator()
+func (c *checker) access(instr ssa.Instruction, ctx context) (a access, ok bool) {
+	lc := c.locatorFor(ctx)
 	a.at, a.pos, a.use = instr, instr.Pos(), useMemory
 	switch x := instr.(type) {
 	case *ssa.Store:
@@ -630,7 +800,7 @@ func (c *checker) access(instr ssa.Instruction) (a access, ok bool) {
 		}
 		callee := x.Call.StaticCallee()
 		if callee == nil || callee.Object() == nil || callee.Object().Pkg() == nil ||
-			callee.Object().Pkg().Path() != "sync/atomic" || callee.Signature.Recv() != nil {
+			callee.Object().Pkg().Path() != "sync/atomic" {
 			return a, false
 		}
 		a.atomic, a.write = true, !strings.HasPrefix(callee.Name(), "Load")
@@ -642,6 +812,89 @@ func (c *checker) access(instr ssa.Instruction) (a access, ok bool) {
 func isMap(v ssa.Value) bool {
 	_, ok := v.Type().Underlying().(*types.Map)
 	return ok
+}
+
+// syncMapRangeFunc returns the callback of a call of (*sync.Map).Range.
+func syncMapRangeFunc(call ssa.CallInstruction) (ssa.Value, bool) {
+	common := call.Common()
+	callee := common.StaticCallee()
+	if callee == nil || len(common.Args) != 2 {
+		return nil, false
+	}
+	m, ok := callee.Object().(*types.Func)
+	if !ok || m.Pkg() == nil || m.Pkg().Path() != "sync" || recvName(m) != "Map" || m.Name() != "Range" {
+		return nil, false
+	}
+	return common.Args[1], true
+}
+
+// onceFunc returns the *sync.Once receiver and the callback of a call of
+// (*sync.Once).Do.
+func onceFunc(call ssa.CallInstruction) (once, fn ssa.Value, ok bool) {
+	common := call.Common()
+	callee := common.StaticCallee()
+	if callee == nil || len(common.Args) != 2 {
+		return nil, nil, false
+	}
+	m, ok := callee.Object().(*types.Func)
+	if !ok || m.Pkg() == nil || m.Pkg().Path() != "sync" || recvName(m) != "Once" || m.Name() != "Do" {
+		return nil, nil, false
+	}
+	return common.Args[0], common.Args[1], true
+}
+
+// alreadyOnce reports whether sync.Once.Do on loc has already run on every
+// path reaching at.
+func (s *summary) alreadyOnce(loc engine.Location, at ssa.Instruction) bool {
+	for _, o := range s.onces {
+		if o.loc.Same(loc) && dominatesInstr(o.at, at) {
+			return true
+		}
+	}
+	return false
+}
+
+// alwaysRuns reports whether instr runs on every returning path of s.
+func (s *summary) alwaysRuns(instr ssa.Instruction) bool {
+	rets := s.returns()
+	if len(rets) == 0 {
+		return false
+	}
+	for _, ret := range rets {
+		if !dominatesInstr(instr, ret) {
+			return false
+		}
+	}
+	return true
+}
+
+func dominatesInstr(a, b ssa.Instruction) bool {
+	if a.Block() == b.Block() {
+		instrs := a.Block().Instrs
+		return slices.Index(instrs, a) < slices.Index(instrs, b)
+	}
+	return a.Block().Dominates(b.Block())
+}
+
+// afterFunc returns the callback of a call of time.AfterFunc or
+// context.AfterFunc. waitCancel is true for context.AfterFunc, whose
+// callback runs only after the context is canceled.
+func afterFunc(call *ssa.Call) (fn ssa.Value, waitCancel, ok bool) {
+	callee := call.Call.StaticCallee()
+	if callee == nil || len(call.Call.Args) != 2 || callee.Signature.Recv() != nil {
+		return nil, false, false
+	}
+	m, ok := callee.Object().(*types.Func)
+	if !ok || m.Pkg() == nil || m.Name() != "AfterFunc" {
+		return nil, false, false
+	}
+	switch m.Pkg().Path() {
+	case "time":
+		return call.Call.Args[1], false, true
+	case "context":
+		return call.Call.Args[1], true, true
+	}
+	return nil, false, false
 }
 
 // groupFunc returns the function that a call of WaitGroup.Go or of

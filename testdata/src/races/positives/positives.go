@@ -3,7 +3,9 @@
 package positives
 
 import (
+	"context"
 	"fmt"
+	"maps"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -240,4 +242,184 @@ func sharedCondition(items []int) {
 			}
 		}()
 	}
+}
+
+func arrayElementSameIndex() int {
+	var a [2]int
+	go func() { a[0] = 1 }()
+	return a[0] // want `a\[0\] is read here and written`
+}
+
+func arrayWholeAndElement() {
+	var a [2]int
+	go func() { _ = a[0] }()
+	a = [2]int{1, 2} // want `a is written here and read`
+}
+
+func mapsCloneRace() map[string]int {
+	m := map[string]int{"a": 1}
+	go func() { m["b"] = 2 }()
+	return maps.Clone(m) // want `m\[\.\.\.\] is read here and written`
+}
+
+type atomicHolder struct {
+	n atomic.Int64
+}
+
+func typedAtomicStructCopy() atomicHolder {
+	h := &atomicHolder{}
+	go func() { h.n.Add(1) }()
+	return *h // want `h is read here and written atomically`
+}
+
+func onceCloseSendRace() {
+	ch := make(chan int, 1)
+	var once sync.Once
+	go func() { ch <- 1 }()
+	once.Do(func() { close(ch) }) // want `ch is closed here and sent to`
+}
+
+type fieldRef struct {
+	p *int
+}
+
+func (f *fieldRef) bump() { *f.p++ }
+
+func structFieldPointerRace() int {
+	x := 0
+	r := &fieldRef{p: &x}
+	go r.bump()
+	return x // want `x is read here and written`
+}
+
+func workerPoolRace(items []int) int {
+	jobs := make(chan int, len(items))
+	for _, x := range items {
+		jobs <- x
+	}
+	close(jobs)
+	total := 0
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for j := range jobs {
+				total += j // want `total is written by several goroutines`
+			}
+		})
+	}
+	wg.Wait()
+	return total
+}
+
+func streamingWorkerPoolRace(items []int) int {
+	jobs := make(chan int)
+	total := 0
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for j := range jobs {
+				total += j // want `total is written by several goroutines`
+			}
+		})
+	}
+	for _, x := range items {
+		jobs <- x
+	}
+	close(jobs)
+	wg.Wait()
+	return total
+}
+
+type cbRunner struct {
+	fn func()
+}
+
+func (r *cbRunner) run() { r.fn() }
+
+func structFieldCallbackRace() int {
+	n := 0
+	r := &cbRunner{fn: func() { n++ }}
+	go r.run()
+	return n // want `n is read here and written`
+}
+
+func syncMapRangeRace(m *sync.Map) int {
+	n := 0
+	go func() {
+		m.Range(func(_, _ any) bool {
+			n++
+			return true
+		})
+	}()
+	return n // want `n is read here and written`
+}
+
+func timeAfterFuncRace() int {
+	n := 0
+	time.AfterFunc(time.Millisecond, func() { n = 1 })
+	return n // want `n is read here and written`
+}
+
+func contextAfterFuncRace(ctx context.Context) {
+	n := 0
+	context.AfterFunc(ctx, func() { n++ })
+	context.AfterFunc(ctx, func() { n++ }) // want `n is written in the goroutine`
+}
+
+type fieldChanServer struct {
+	stop    chan struct{}
+	stopped chan struct{}
+	done    chan struct{}
+}
+
+func (s *fieldChanServer) start() {
+	s.stop = make(chan struct{})
+	go s.run()
+}
+
+func (s *fieldChanServer) Stop() {
+	s.stop <- struct{}{}
+}
+
+func (s *fieldChanServer) worker() {
+	s.stopped = make(chan struct{})
+	s.done = make(chan struct{})
+	defer close(s.done)
+	<-s.stopped
+}
+
+func (s *fieldChanServer) run() {
+	go s.worker()
+	defer func() {
+		s.stopped <- struct{}{} // want `s.stopped is read here and written`
+		<-s.done
+	}()
+	<-s.stop
+}
+
+type pinnedTarget struct {
+	val int
+}
+
+func (t *pinnedTarget) start() {
+	go func() { _ = t.val }()
+}
+
+type pinnedBuilder struct {
+	target *pinnedTarget
+}
+
+func (b *pinnedBuilder) notify() {
+	b.target.start()
+}
+
+func (b *pinnedBuilder) build(t *pinnedTarget) int {
+	b.target = t
+	b.notify()
+	return 1
+}
+
+func dominatingFieldForwardRace(b *pinnedBuilder) {
+	t := &pinnedTarget{}
+	t.val = b.build(t) // want `t.val is written here and read`
 }

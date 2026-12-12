@@ -3,6 +3,8 @@ package races
 import (
 	"go/token"
 	"go/types"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -26,14 +28,22 @@ type hearing struct {
 	c       *checker
 	s       *summary
 	speaker spawn
+	// recvOnly limits deaf checks to channel receives (used inside a
+	// goroutine body to test whether a receive can hear speaker).
+	recvOnly bool
 	// deafTo holds the objects that have an answer. An object in progress
 	// counts as deaf: a signal must come from the speaker, and not from a
 	// cycle of goroutines.
-	deafTo map[ssa.Value]bool
+	deafTo      map[ssa.Value]bool
+	deafFieldTo map[engine.FieldKey]bool
 }
 
 func (c *checker) hearing(s *summary, g spawn) *hearing {
-	return &hearing{c: c, s: s, speaker: g, deafTo: make(map[ssa.Value]bool)}
+	return &hearing{c: c, s: s, speaker: g, deafTo: make(map[ssa.Value]bool), deafFieldTo: make(map[engine.FieldKey]bool)}
+}
+
+func (c *checker) recvHearing(s *summary, g spawn) *hearing {
+	return &hearing{c: c, s: s, speaker: g, recvOnly: true, deafTo: make(map[ssa.Value]bool), deafFieldTo: make(map[engine.FieldKey]bool)}
 }
 
 // deaf reports whether an instruction that waits cannot wait for the
@@ -42,21 +52,137 @@ func (h *hearing) deaf(instr ssa.Instruction) bool {
 	if h == nil {
 		return false
 	}
+	if h.recvOnly {
+		return h.deafRecv(instr)
+	}
 	objects, ok := waitsOn(instr)
 	if !ok {
 		return false
 	}
 	for _, object := range objects {
 		if !h.deafObject(object) {
+			if fk, ok := waitFieldKey(instr, object); ok && h.deafFieldChan(fk, true) {
+				continue
+			}
 			return false
 		}
+	}
+	if len(objects) == 0 {
+		return false
 	}
 	return true
 }
 
 // deafCase is deaf for one case of a select statement.
 func (h *hearing) deafCase(st *ssa.SelectState) bool {
-	return h != nil && h.deafObject(channelObject(st.Chan))
+	if h == nil {
+		return false
+	}
+	if h.recvOnly {
+		return st.Dir == types.RecvOnly && (h.deafRecvObject(channelObject(st.Chan)) || h.deafFieldChan(channelFieldKey(st.Chan)))
+	}
+	if obj := channelObject(st.Chan); obj != nil {
+		return h.deafObject(obj)
+	}
+	return st.Dir == types.RecvOnly && h.deafFieldChan(channelFieldKey(st.Chan))
+}
+
+// deafRecv reports whether a receive instruction cannot be unblocked by
+// speaker (directly or through a relay).
+func (h *hearing) deafRecv(instr ssa.Instruction) bool {
+	switch x := instr.(type) {
+	case *ssa.UnOp:
+		return x.Op == token.ARROW && h.deafRecvObject(channelObject(x.X))
+	case *ssa.Select:
+		for _, st := range x.States {
+			if st.Dir == types.SendOnly {
+				return false
+			}
+			if !isTimer(st.Chan) && !h.deafRecvObject(channelObject(st.Chan)) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func (h *hearing) deafRecvObject(object ssa.Value) bool {
+	if object == nil || object.Parent() != h.s.fn || len(h.s.spawns) >= maxSpawns {
+		return false
+	}
+	if deaf, ok := h.deafTo[object]; ok {
+		return deaf
+	}
+	h.deafTo[object] = true
+	deaf := h.allSendersDeaf(object)
+	h.deafTo[object] = deaf
+	return deaf
+}
+
+// allSendersDeaf reports whether no send or close on the channel object
+// can come from speaker or from code that can hear speaker.
+func (h *hearing) allSendersDeaf(object ssa.Value) bool {
+	sends, ok := h.c.senders(object)
+	if !ok {
+		return false
+	}
+	starterHearing := h.c.hearing(h.s, h.speaker)
+	for _, sendInstr := range sends {
+		user := sendInstr.Parent()
+		if user == h.s.fn {
+			if engine.MayPrecede(h.speaker.at, sendInstr, nil) && h.starterRelays(object, sendInstr, starterHearing) {
+				return false
+			}
+			continue
+		}
+		if h.c.runs(h.speaker)[user] {
+			return false
+		}
+		known := false
+		for _, g := range h.s.spawns {
+			fns := h.c.runs(g)
+			if !fns[user] {
+				continue
+			}
+			known = true
+			for fn := range fns {
+				for _, b := range fn.Blocks {
+					for _, instr := range b.Instrs {
+						if h.c.calleeIn(instr, fns) {
+							continue
+						}
+						if h.c.orders.of(instr).acquire != 0 && !starterHearing.deaf(instr) {
+							return false
+						}
+					}
+				}
+			}
+		}
+		if !known {
+			return false
+		}
+	}
+	return true
+}
+
+// starterRelays reports whether s.fn can wait on something that hears
+// speaker between speaker.at and target.
+func (h *hearing) starterRelays(object ssa.Value, target ssa.Instruction, starterHearing *hearing) bool {
+	for _, b := range h.s.fn.Blocks {
+		for _, instr := range b.Instrs {
+			if h.c.orders.of(instr).acquire == 0 || starterHearing.deaf(instr) {
+				continue
+			}
+			if send, ok := instr.(*ssa.Send); ok && channelObject(send.Chan) == object {
+				continue
+			}
+			if engine.MayPrecede(h.speaker.at, instr, nil) && engine.MayPrecede(instr, target, nil) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (h *hearing) deafObject(object ssa.Value) bool {
@@ -199,6 +325,11 @@ func channelObject(v ssa.Value) ssa.Value {
 		switch x := v.(type) {
 		case *ssa.MakeChan:
 			return x
+		case *ssa.FreeVar:
+			if val, ok := engine.CapturedValue(x); ok {
+				v = val
+				continue
+			}
 		case *ssa.ChangeType:
 			v = x.X
 			continue
@@ -230,6 +361,395 @@ func groupObject(v ssa.Value) ssa.Value {
 		}
 	}
 	return nil
+}
+
+// fieldChanInfo records the uses of an unexported struct-field channel
+// whose values never escape the package.
+type fieldChanInfo struct {
+	closedWorld bool
+	senders     map[*ssa.Function]bool // functions that send on or close the field channel
+	receivers   map[*ssa.Function]bool // functions that receive from the field channel
+}
+
+func isUnexportedField(name string) bool {
+	r, _ := utf8.DecodeRuneInString(name)
+	return r != utf8.RuneError && unicode.IsLower(r)
+}
+
+func channelFieldKey(v ssa.Value) (engine.FieldKey, bool) {
+	for range engine.MaxSteps {
+		switch x := v.(type) {
+		case *ssa.ChangeType:
+			v = x.X
+			continue
+		case *ssa.UnOp:
+			if isLoad(x) {
+				if fa, ok := x.X.(*ssa.FieldAddr); ok {
+					return engine.ResolveFieldKey(fa)
+				}
+			}
+		}
+		break
+	}
+	return engine.FieldKey{}, false
+}
+
+func waitFieldKey(instr ssa.Instruction, _ ssa.Value) (engine.FieldKey, bool) {
+	switch x := instr.(type) {
+	case *ssa.UnOp:
+		if x.Op == token.ARROW {
+			return channelFieldKey(x.X)
+		}
+	case *ssa.Select:
+		if len(x.States) == 1 && x.States[0].Dir == types.RecvOnly {
+			return channelFieldKey(x.States[0].Chan)
+		}
+	}
+	return engine.FieldKey{}, false
+}
+
+// buildFieldChans scans the package once to find unexported struct-field
+// channels that are only assigned fresh channels and never escape.
+func (c *checker) buildFieldChans() map[engine.FieldKey]*fieldChanInfo {
+	if c.fieldChans != nil {
+		return c.fieldChans
+	}
+	infos := make(map[engine.FieldKey]*fieldChanInfo)
+	get := func(k engine.FieldKey) *fieldChanInfo {
+		info := infos[k]
+		if info == nil {
+			info = &fieldChanInfo{
+				closedWorld: k.PkgPath == c.pass.Pkg.Path() && isUnexportedField(k.FieldName),
+				senders:     make(map[*ssa.Function]bool),
+				receivers:   make(map[*ssa.Function]bool),
+			}
+			infos[k] = info
+		}
+		return info
+	}
+	for _, fn := range c.prog.Funcs {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				fa, ok := instr.(*ssa.FieldAddr)
+				if !ok {
+					continue
+				}
+				ptr, ok := fa.Type().Underlying().(*types.Pointer)
+				if !ok {
+					continue
+				}
+				if _, isChan := ptr.Elem().Underlying().(*types.Chan); !isChan {
+					continue
+				}
+				key, ok := engine.ResolveFieldKey(fa)
+				if !ok {
+					continue
+				}
+				info := get(key)
+				if !info.closedWorld || fa.Referrers() == nil {
+					info.closedWorld = false
+					continue
+				}
+				for _, ref := range *fa.Referrers() {
+					switch r := ref.(type) {
+					case *ssa.DebugRef:
+					case *ssa.Store:
+						if r.Addr != fa {
+							info.closedWorld = false
+						} else if _, isMake := r.Val.(*ssa.MakeChan); !isMake {
+							info.closedWorld = false
+						}
+					case *ssa.UnOp:
+						if !isLoad(r) || r.Referrers() == nil {
+							info.closedWorld = false
+							continue
+						}
+						for _, uref := range *r.Referrers() {
+							switch u := uref.(type) {
+							case *ssa.DebugRef, *ssa.BinOp:
+							case *ssa.Send:
+								if u.X == r {
+									info.closedWorld = false
+								} else {
+									info.senders[fn] = true
+								}
+							case *ssa.UnOp:
+								if u.Op == token.ARROW {
+									info.receivers[fn] = true
+								} else {
+									info.closedWorld = false
+								}
+							case *ssa.Select:
+								for _, st := range u.States {
+									if st.Send == r {
+										info.closedWorld = false
+									}
+									if st.Chan == r {
+										if st.Dir == types.SendOnly {
+											info.senders[fn] = true
+										} else {
+											info.receivers[fn] = true
+										}
+									}
+								}
+							case ssa.CallInstruction:
+								if b, isBuiltin := u.Common().Value.(*ssa.Builtin); isBuiltin {
+									switch b.Name() {
+									case "close":
+										info.senders[fn] = true
+									case "len", "cap":
+									default:
+										info.closedWorld = false
+									}
+								} else {
+									info.closedWorld = false
+								}
+							default:
+								info.closedWorld = false
+							}
+						}
+					default:
+						info.closedWorld = false
+					}
+				}
+			}
+		}
+	}
+	c.fieldChans = infos
+	return infos
+}
+
+func (h *hearing) deafFieldChan(key engine.FieldKey, ok bool) bool {
+	if !ok || len(h.s.spawns) >= maxSpawns {
+		return false
+	}
+	if deaf, seen := h.deafFieldTo[key]; seen {
+		return deaf
+	}
+	h.deafFieldTo[key] = true
+	deaf := h.allFieldSendersDeaf(key)
+	h.deafFieldTo[key] = deaf
+	return deaf
+}
+
+func (h *hearing) allFieldSendersDeaf(key engine.FieldKey) bool {
+	infos := h.c.buildFieldChans()
+	info := infos[key]
+	if info == nil || !info.closedWorld {
+		return false
+	}
+	speakerFns := h.c.runs(h.speaker)
+	externalSilent := -1 // -1 unknown, 0 false, 1 true
+	for user := range info.senders {
+		if user == h.s.fn || isNestedIn(user, h.s.fn) {
+			continue
+		}
+		if speakerFns[user] {
+			return false
+		}
+		known := false
+		for _, g := range h.s.spawns {
+			fns := h.c.runs(g)
+			if !fns[user] {
+				continue
+			}
+			known = true
+			for fn := range fns {
+				for _, b := range fn.Blocks {
+					for _, instr := range b.Instrs {
+						if h.c.calleeIn(instr, fns) {
+							continue
+						}
+						if h.c.orders.of(instr).acquire != 0 && !h.deaf(instr) {
+							return false
+						}
+					}
+				}
+			}
+		}
+		if !known {
+			if externalSilent == -1 {
+				if h.speakerSilentExternally(infos, speakerFns) {
+					externalSilent = 1
+				} else {
+					externalSilent = 0
+				}
+			}
+			if externalSilent == 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isNestedIn(fn, outer *ssa.Function) bool {
+	for p := fn.Parent(); p != nil; p = p.Parent() {
+		if p == outer {
+			return true
+		}
+	}
+	return false
+}
+
+// speakerSilentExternally reports whether every release operation in speaker
+// only touches closed-world channels whose listeners are all inside s.fn or
+// speaker itself. When true, no external caller can observe speaker's progress.
+func (h *hearing) speakerSilentExternally(infos map[engine.FieldKey]*fieldChanInfo, speakerFns map[*ssa.Function]bool) bool {
+	allowed := func(fn *ssa.Function) bool {
+		return fn == h.s.fn || isNestedIn(fn, h.s.fn) || speakerFns[fn]
+	}
+	checkField := func(v ssa.Value) bool {
+		fk, ok := channelFieldKey(v)
+		if !ok {
+			return false
+		}
+		info := infos[fk]
+		if info == nil || !info.closedWorld {
+			return false
+		}
+		for u := range info.receivers {
+			if !allowed(u) {
+				return false
+			}
+		}
+		for u := range info.senders {
+			if !allowed(u) {
+				return false
+			}
+		}
+		return true
+	}
+	for fn := range speakerFns {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				if h.c.calleeIn(instr, speakerFns) {
+					continue
+				}
+				if d, ok := instr.(*ssa.Defer); ok {
+					if callee := h.c.callee(d); callee != nil && speakerFns[callee] {
+						continue
+					}
+				}
+				if _, ok := instr.(*ssa.RunDefers); ok {
+					continue
+				}
+				if h.c.orders.of(instr).release == 0 {
+					continue
+				}
+				switch x := instr.(type) {
+				case *ssa.Send:
+					if !checkField(x.Chan) {
+						return false
+					}
+				case *ssa.UnOp:
+					if x.Op != token.ARROW || !checkField(x.X) {
+						return false
+					}
+				case *ssa.Select:
+					for _, st := range x.States {
+						if !isTimer(st.Chan) && !checkField(st.Chan) {
+							return false
+						}
+					}
+				case ssa.CallInstruction:
+					if b, ok := x.Common().Value.(*ssa.Builtin); ok && b.Name() == "close" && len(x.Common().Args) == 1 {
+						if !checkField(x.Common().Args[0]) {
+							return false
+						}
+						continue
+					}
+					return false
+				default:
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+// senders returns the send and close instructions that can unblock a
+// receive on the channel object. ok is false if unknown code can use it.
+func (c *checker) senders(object ssa.Value) (sends []ssa.Instruction, ok bool) {
+	seen := make(map[ssa.Value]bool)
+	var visit func(v ssa.Value) bool
+	visit = func(v ssa.Value) bool {
+		if seen[v] {
+			return true
+		}
+		seen[v] = true
+		if v.Referrers() == nil {
+			return false
+		}
+		for _, ref := range *v.Referrers() {
+			ok := false
+			switch x := ref.(type) {
+			case *ssa.DebugRef, *ssa.BinOp:
+				ok = true
+			case *ssa.Send:
+				sends = append(sends, x)
+				ok = x.X != v
+			case *ssa.Select:
+				ok = true
+				for _, st := range x.States {
+					if st.Send == v {
+						ok = false
+					}
+					if st.Chan == v && st.Dir == types.SendOnly {
+						sends = append(sends, x)
+					}
+				}
+			case *ssa.UnOp:
+				if x.Op == token.ARROW {
+					ok = true // a receive does not unblock another receive
+				} else {
+					ok = visit(x)
+				}
+			case *ssa.ChangeType:
+				ok = visit(x)
+			case *ssa.Store:
+				if ok = x.Addr == v; !ok {
+					if value, sole := engine.SoleValue(x.Addr); sole && value == v {
+						ok = visit(x.Addr)
+					}
+				}
+			case *ssa.MakeClosure:
+				fn := x.Fn.(*ssa.Function)
+				ok = true
+				for i, b := range x.Bindings {
+					if b == v {
+						ok = ok && c.isLocal(fn) && visit(fn.FreeVars[i])
+					}
+				}
+			case ssa.CallInstruction:
+				common := x.Common()
+				if b, isBuiltin := common.Value.(*ssa.Builtin); isBuiltin {
+					if b.Name() == "close" {
+						sends = append(sends, x)
+					}
+					ok = true
+					break
+				}
+				callee := common.StaticCallee()
+				if callee == nil || common.IsInvoke() || !c.isLocal(callee) || len(common.Args) != len(callee.Params) {
+					break
+				}
+				ok = true
+				for i, arg := range common.Args {
+					if arg == v && !visit(callee.Params[i]) {
+						ok = false
+						break
+					}
+				}
+			}
+			if !ok {
+				return false
+			}
+		}
+		return true
+	}
+	return sends, visit(object)
 }
 
 // signalers returns the functions that can signal on a channel or a wait

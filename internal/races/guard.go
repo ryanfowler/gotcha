@@ -51,7 +51,7 @@ func guards(instr ssa.Instruction) []guard {
 // function got or computed to nil. Such a check rejects a missing
 // argument or an error. A check of a value in memory is different: it
 // asks about the state of the program.
-func (g guard) comparesToNil() bool {
+func (g guard) comparesToNil(stable func(ssa.Value) bool) bool {
 	cond, ok := g.cond.(*ssa.BinOp)
 	if !ok || (cond.Op != token.EQL && cond.Op != token.NEQ) {
 		return false
@@ -61,7 +61,13 @@ func (g guard) comparesToNil() bool {
 		value, k = k, value
 	}
 	c, ok := k.(*ssa.Const)
-	return ok && c.Value == nil && !isLoad(value)
+	if !ok || c.Value != nil {
+		return false
+	}
+	if load, ok := value.(*ssa.UnOp); ok && isLoad(load) {
+		return stable != nil && stable(load.X)
+	}
+	return true
 }
 
 // comparedValue returns the value that the condition compares to a
@@ -101,9 +107,9 @@ func (g guard) isFlag() bool {
 // program that the analysis does not follow, such as a debug mode or a
 // lazy initialization. An access in a callee that depends on the state
 // is no evidence: the caller can know that the state excludes it.
-func dependsOnState(instr ssa.Instruction) bool {
+func dependsOnState(instr ssa.Instruction, stable func(ssa.Value) bool) bool {
 	for _, g := range guards(instr) {
-		if !g.loop && !g.comparesToNil() && !g.isSelect() {
+		if !g.loop && !g.comparesToNil(stable) && !g.isSelect() {
 			return true
 		}
 	}

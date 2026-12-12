@@ -23,7 +23,7 @@ func FindFreshAllocations(fn *ssa.Function) map[*ssa.Alloc]bool {
 			if !ok {
 				continue
 			}
-			flow := traceFlow(alloc)
+			flow := traceFlow(alloc, nil)
 			if len(flow.escapes) == 0 {
 				fresh[alloc] = flow.returned
 			}
@@ -58,7 +58,14 @@ func EscapesToConcurrency(v ssa.Value, fn *ssa.Function) bool {
 // The analysis is intraprocedural: a plain call that receives the object
 // is not an escape.
 func ConcurrencyEscapes(v ssa.Value, _ *ssa.Function) []ssa.Instruction {
-	return traceFlow(v).escapes
+	return traceFlow(v, nil).escapes
+}
+
+// CallEscapes is like ConcurrencyEscapes, but also treats a plain call as an
+// escape when argEscapes(call, argIdx) reports that argument argIdx escapes
+// inside the callee.
+func CallEscapes(v ssa.Value, argEscapes func(call *ssa.Call, argIdx int) bool) []ssa.Instruction {
+	return traceFlow(v, argEscapes).escapes
 }
 
 // flow is the result of following one value through a function.
@@ -84,17 +91,19 @@ type tracer struct {
 	kinds map[ssa.Value]taint
 	// via maps a value inside a closure to the instruction of the traced
 	// function that created the outermost closure.
-	via     map[ssa.Value]ssa.Instruction
-	work    []ssa.Value
-	escaped map[ssa.Instruction]bool
-	out     flow
+	via        map[ssa.Value]ssa.Instruction
+	work       []ssa.Value
+	escaped    map[ssa.Instruction]bool
+	argEscapes func(call *ssa.Call, argIdx int) bool
+	out        flow
 }
 
-func traceFlow(v ssa.Value) flow {
+func traceFlow(v ssa.Value, argEscapes func(call *ssa.Call, argIdx int) bool) flow {
 	t := &tracer{
-		kinds:   make(map[ssa.Value]taint),
-		via:     make(map[ssa.Value]ssa.Instruction),
-		escaped: make(map[ssa.Instruction]bool),
+		kinds:      make(map[ssa.Value]taint),
+		via:        make(map[ssa.Value]ssa.Instruction),
+		escaped:    make(map[ssa.Instruction]bool),
+		argEscapes: argEscapes,
 	}
 	t.add(v, taintObject, nil)
 	for len(t.work) > 0 {
@@ -200,6 +209,15 @@ func (t *tracer) visit(x ssa.Value) {
 			// append(slice, x...) gives a slice that holds x.
 			if b, ok := r.Call.Value.(*ssa.Builtin); ok && b.Name() == "append" {
 				t.add(r, taintHolder, via)
+				break
+			}
+			if t.argEscapes != nil {
+				for i, arg := range r.Call.Args {
+					if arg == x && t.argEscapes(r, i) {
+						t.escape(at)
+						break
+					}
+				}
 			}
 
 		case *ssa.Send:
@@ -380,7 +398,7 @@ func (f *Freshness) isNewObject(v ssa.Value) bool {
 func (f *Freshness) escapesOf(root ssa.Value) []ssa.Instruction {
 	escapes, ok := f.escapes[root]
 	if !ok {
-		escapes = traceFlow(root).escapes
+		escapes = traceFlow(root, nil).escapes
 		if f.escapes == nil {
 			f.escapes = make(map[ssa.Value][]ssa.Instruction)
 		}

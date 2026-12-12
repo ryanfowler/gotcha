@@ -6,6 +6,7 @@ import (
 	"go/types"
 	"maps"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -20,21 +21,70 @@ import (
 func (c *checker) checkAtomics() {
 	atomics := make(map[engine.FieldKey][]*lockset.Touch)
 	plain := make(map[engine.FieldKey][]*lockset.Touch)
+	var structPlain []*lockset.Touch
+	var privatePlain []*lockset.Touch
 	for _, fn := range c.prog.Funcs {
 		fi := c.locks[fn]
 		if fi == nil {
 			continue
 		}
 		for _, t := range fi.Touches {
-			if t.Field.PkgPath != c.pass.Pkg.Path() || t.Private || t.Once || c.skip(t.Pos) {
+			if t.Field.PkgPath != c.pass.Pkg.Path() || t.Once || c.skip(t.Pos) {
+				continue
+			}
+			if t.Private {
+				if !t.Atomic && isDirect(t.Addr) && (isWord(t.Var.Type()) || isAggregate(t.Var.Type())) {
+					privatePlain = append(privatePlain, t)
+				}
 				continue
 			}
 			switch {
-			case !isWord(t.Var.Type()):
-			case t.Atomic:
-				atomics[t.Field] = append(atomics[t.Field], t)
-			case isDirect(t.Addr):
-				plain[t.Field] = append(plain[t.Field], t)
+			case isWord(t.Var.Type()):
+				if t.Atomic {
+					atomics[t.Field] = append(atomics[t.Field], t)
+				} else if isDirect(t.Addr) {
+					plain[t.Field] = append(plain[t.Field], t)
+				}
+			case !t.Atomic && isDirect(t.Addr) && isAggregate(t.Var.Type()):
+				structPlain = append(structPlain, t)
+			}
+		}
+	}
+	if len(atomics) > 0 {
+		for _, t := range structPlain {
+			for _, key := range containedFieldKeys(t.Field, t.Var.Type()) {
+				if len(atomics[key]) > 0 {
+					plain[key] = append(plain[key], t)
+				}
+			}
+		}
+		var escCache map[paramEscapeKey]bool
+		for _, t := range privatePlain {
+			if t.Fn.Name() == "init" || strings.HasPrefix(t.Fn.Name(), "init#") {
+				continue
+			}
+			var keys []engine.FieldKey
+			if isWord(t.Var.Type()) {
+				if len(atomics[t.Field]) > 0 {
+					keys = []engine.FieldKey{t.Field}
+				}
+			} else {
+				for _, key := range containedFieldKeys(t.Field, t.Var.Type()) {
+					if len(atomics[key]) > 0 {
+						keys = append(keys, key)
+					}
+				}
+			}
+			if len(keys) == 0 {
+				continue
+			}
+			if escCache == nil {
+				escCache = make(map[paramEscapeKey]bool)
+			}
+			if c.escapedViaCallBefore(t, escCache) {
+				for _, key := range keys {
+					plain[key] = append(plain[key], t)
+				}
 			}
 		}
 	}
@@ -48,7 +98,7 @@ func (c *checker) checkAtomics() {
 				continue
 			}
 			for _, a := range atomics[key] {
-				if !conflictsWithAtomic(p, a) {
+				if !c.conflictsWithAtomic(p, a) {
 					continue
 				}
 				c.reportMixed(p, a)
@@ -56,6 +106,299 @@ func (c *checker) checkAtomics() {
 			}
 		}
 	}
+	if len(atomics) > 0 {
+		c.checkAtomicStructDerefs(atomics)
+	}
+	c.checkAtomicGlobals()
+}
+
+type globalAccess struct {
+	fn      *ssa.Function
+	instr   ssa.Instruction
+	pos     token.Pos
+	write   bool
+	mayLock bool
+}
+
+// checkAtomicGlobals implements mixed-atomic-access for package-level
+// variables of atomic word types.
+func (c *checker) checkAtomicGlobals() {
+	atomics := make(map[*ssa.Global][]globalAccess)
+	plain := make(map[*ssa.Global][]globalAccess)
+	for _, fn := range c.prog.Funcs {
+		if fn.Name() == "init" || strings.HasPrefix(fn.Name(), "init#") {
+			continue
+		}
+		fi := c.locks[fn]
+		if fi != nil && fi.Entry.Once {
+			continue
+		}
+		var held map[ssa.Instruction]heldLocks
+		entryLock := fi != nil && (len(fi.Entry.Locks) > 0 || len(fi.Entry.Maybe) > 0 || fi.Entry.Unknown || fi.Opaque)
+		mayLockAt := func(instr ssa.Instruction) bool {
+			if entryLock {
+				return true
+			}
+			if held == nil {
+				held = c.heldIn(fn)
+			}
+			return len(held[instr]) > 0
+		}
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				if c.skip(instr.Pos()) {
+					continue
+				}
+				switch x := instr.(type) {
+				case *ssa.Call:
+					callee := x.Call.StaticCallee()
+					if callee == nil || callee.Signature.Recv() != nil || len(x.Call.Args) == 0 ||
+						callee.Object() == nil || callee.Object().Pkg() == nil || callee.Object().Pkg().Path() != "sync/atomic" {
+						continue
+					}
+					g, ok := x.Call.Args[0].(*ssa.Global)
+					if !ok || g.Pkg != c.prog.SSA.Pkg {
+						continue
+					}
+					ptr, ok := g.Type().Underlying().(*types.Pointer)
+					if !ok || !isWord(ptr.Elem()) {
+						continue
+					}
+					atomics[g] = append(atomics[g], globalAccess{
+						fn: fn, instr: instr, pos: instr.Pos(),
+						write:   !strings.HasPrefix(callee.Name(), "Load"),
+						mayLock: mayLockAt(instr),
+					})
+				case *ssa.Store:
+					g, ok := x.Addr.(*ssa.Global)
+					if !ok || g.Pkg != c.prog.SSA.Pkg {
+						continue
+					}
+					ptr, ok := g.Type().Underlying().(*types.Pointer)
+					if !ok || !isWord(ptr.Elem()) {
+						continue
+					}
+					plain[g] = append(plain[g], globalAccess{
+						fn: fn, instr: instr, pos: instr.Pos(),
+						write:   true,
+						mayLock: mayLockAt(instr),
+					})
+				case *ssa.UnOp:
+					if x.Op != token.MUL {
+						continue
+					}
+					g, ok := x.X.(*ssa.Global)
+					if !ok || g.Pkg != c.prog.SSA.Pkg {
+						continue
+					}
+					ptr, ok := g.Type().Underlying().(*types.Pointer)
+					if !ok || !isWord(ptr.Elem()) {
+						continue
+					}
+					plain[g] = append(plain[g], globalAccess{
+						fn: fn, instr: instr, pos: instr.Pos(),
+						write:   false,
+						mayLock: mayLockAt(instr),
+					})
+				}
+			}
+		}
+	}
+	globals := slices.SortedFunc(maps.Keys(atomics), func(a, b *ssa.Global) int {
+		return c.before(atomics[a][0].pos, atomics[b][0].pos)
+	})
+	verb := func(write bool) string {
+		if write {
+			return "written"
+		}
+		return "read"
+	}
+	for _, g := range globals {
+		if len(plain[g]) == 0 {
+			continue
+		}
+		sortBy(c, atomics[g], func(a globalAccess) token.Pos { return a.pos })
+		sortBy(c, plain[g], func(a globalAccess) token.Pos { return a.pos })
+		elemType := g.Type().Underlying().(*types.Pointer).Elem()
+		for _, p := range plain[g] {
+			if c.hasPrecedingSignal(p.fn, p.instr) {
+				continue
+			}
+			for _, a := range atomics[g] {
+				if (!p.write && !a.write) || (p.mayLock && a.mayLock) {
+					continue
+				}
+				c.emit(p.fn, report.RuleMixedAtomic, p.pos, g.Name(),
+					fmt.Sprintf("variable %s is %s without sync/atomic, but it is %s atomically at %s; use sync/atomic for every access, or the type atomic.%s",
+						g.Name(), verb(p.write), verb(a.write), c.at(a.pos), atomicType(elemType)),
+					[]report.Evidence{
+						{Pos: a.pos, Label: fmt.Sprintf("%s %s atomically", g.Name(), verb(a.write))},
+						{Pos: p.pos, Label: fmt.Sprintf("%s %s without sync/atomic", g.Name(), verb(p.write))},
+					})
+				break
+			}
+		}
+	}
+}
+
+// checkAtomicStructDerefs reports plain whole-struct loads and stores (*p,
+// *p = v) of a struct type that has a field accessed with sync/atomic.
+func (c *checker) checkAtomicStructDerefs(atomics map[engine.FieldKey][]*lockset.Touch) {
+	verb := func(write bool) string {
+		if write {
+			return "written"
+		}
+		return "read"
+	}
+	for _, fn := range c.prog.Funcs {
+		if fn.Name() == "init" || strings.HasPrefix(fn.Name(), "init#") {
+			continue
+		}
+		fi := c.locks[fn]
+		if fi != nil && (fi.Entry.Once || fi.Opaque) {
+			continue
+		}
+		var fresh engine.Freshness
+		var held map[ssa.Instruction]heldLocks
+		entryLock := fi != nil && (len(fi.Entry.Locks) > 0 || len(fi.Entry.Maybe) > 0 || fi.Entry.Unknown)
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				if c.skip(instr.Pos()) {
+					continue
+				}
+				var addr ssa.Value
+				var write bool
+				switch x := instr.(type) {
+				case *ssa.Store:
+					if engine.IsSelfStore(x) {
+						continue
+					}
+					addr, write = x.Addr, true
+				case *ssa.UnOp:
+					if x.Op != token.MUL {
+						continue
+					}
+					addr, write = x.X, false
+				default:
+					continue
+				}
+				if _, isField := addr.(*ssa.FieldAddr); isField {
+					continue // handled via structPlain in checkAtomics
+				}
+				ptr, ok := addr.Type().Underlying().(*types.Pointer)
+				if !ok || !isAggregate(ptr.Elem()) {
+					continue
+				}
+				named, ok := types.Unalias(ptr.Elem()).(*types.Named)
+				if !ok || named.Origin().Obj().Pkg() == nil || named.Origin().Obj().Pkg().Path() != c.pass.Pkg.Path() {
+					continue
+				}
+				var matched []engine.FieldKey
+				for _, key := range containedFieldKeys(engine.FieldKey{}, ptr.Elem()) {
+					if len(atomics[key]) > 0 {
+						matched = append(matched, key)
+					}
+				}
+				if len(matched) == 0 || fresh.Private(addr, instr) || c.hasPrecedingSignal(fn, instr) {
+					continue
+				}
+				if held == nil {
+					held = c.heldIn(fn)
+				}
+				mayLock := entryLock || len(held[instr]) > 0
+				for _, key := range matched {
+					for _, a := range atomics[key] {
+						aWrite := a.Kind == facts.AccessWrite
+						if (!write && !aWrite) || (mayLock && c.mayHoldLock(a)) {
+							continue
+						}
+						typeName := named.Origin().Obj().Name()
+						c.emit(fn, report.RuleMixedAtomic, instr.Pos(), a.Field.String(),
+							fmt.Sprintf("struct %s (containing %s) is %s without sync/atomic, but %s is %s atomically at %s; use sync/atomic for every access, or the type atomic.%s",
+								typeName, a.Field, verb(write), a.Field, verb(aWrite), c.at(a.Pos), atomicType(a.Var.Type())),
+							[]report.Evidence{
+								{Pos: a.Pos, Label: fmt.Sprintf("%s %s atomically", a.Field, verb(aWrite))},
+								{Pos: instr.Pos(), Label: fmt.Sprintf("%s %s without sync/atomic", typeName, verb(write))},
+							})
+						break
+					}
+				}
+			}
+		}
+	}
+}
+
+func (c *checker) hasPrecedingSignal(fn *ssa.Function, instr ssa.Instruction) bool {
+	for _, b := range fn.Blocks {
+		for _, other := range b.Instrs {
+			if c.orders.of(other).acquire&bySignal != 0 && engine.MayPrecede(other, instr, nil) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+type paramEscapeKey struct {
+	fn  *ssa.Function
+	idx int
+}
+
+// escapedViaCallBefore reports whether the local allocation behind t was
+// passed to a package-local callee that escapes that parameter before t.Addr.
+func (c *checker) escapedViaCallBefore(t *lockset.Touch, cache map[paramEscapeKey]bool) bool {
+	root := engine.ObjectRoot(t.Addr.X)
+	alloc, ok := root.(*ssa.Alloc)
+	if !ok || alloc.Parent() != t.Fn {
+		return false
+	}
+	escapes := engine.CallEscapes(alloc, func(call *ssa.Call, argIdx int) bool {
+		return c.callArgEscapes(call, argIdx, cache, 0)
+	})
+	for _, esc := range escapes {
+		if engine.MayPrecede(esc, t.Addr, alloc) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *checker) callArgEscapes(call *ssa.Call, argIdx int, cache map[paramEscapeKey]bool, depth int) bool {
+	if depth > 8 {
+		return false
+	}
+	callees := c.prog.Callees(call)
+	if len(callees) == 0 && (call.Call.IsInvoke() || argIdx > 0) {
+		callees = wrappedCallees(c.prog.CallGraph(), call)
+	}
+	if len(callees) == 0 {
+		return false
+	}
+	paramIdx := argIdx
+	if call.Call.IsInvoke() {
+		paramIdx++
+	}
+	for _, callee := range callees {
+		if callee.Pkg != c.prog.SSA.Pkg || len(callee.Blocks) == 0 || paramIdx >= len(callee.Params) {
+			continue
+		}
+		key := paramEscapeKey{callee, paramIdx}
+		if res, ok := cache[key]; ok {
+			if res {
+				return true
+			}
+			continue
+		}
+		cache[key] = false // break cycles conservatively
+		res := len(engine.CallEscapes(callee.Params[paramIdx], func(inner *ssa.Call, innerArg int) bool {
+			return c.callArgEscapes(inner, innerArg, cache, depth+1)
+		})) > 0
+		cache[key] = res
+		if res {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *checker) reportMixed(p, a *lockset.Touch) {
@@ -65,28 +408,129 @@ func (c *checker) reportMixed(p, a *lockset.Touch) {
 		}
 		return "read"
 	}
-	c.emit(p.Fn, report.RuleMixedAtomic, p.Pos, p.Field.String(),
-		fmt.Sprintf("field %s is %s without sync/atomic, but it is %s atomically at %s; use sync/atomic for every access, or the type atomic.%s",
-			p.Field, verb(p), verb(a), c.at(a.Pos), atomicType(p.Var.Type())),
+	msg := fmt.Sprintf("field %s is %s without sync/atomic, but it is %s atomically at %s; use sync/atomic for every access, or the type atomic.%s",
+		p.Field, verb(p), verb(a), c.at(a.Pos), atomicType(a.Var.Type()))
+	if p.Field != a.Field {
+		msg = fmt.Sprintf("field %s (containing %s) is %s without sync/atomic, but %s is %s atomically at %s; use sync/atomic for every access, or the type atomic.%s",
+			p.Field, a.Field, verb(p), a.Field, verb(a), c.at(a.Pos), atomicType(a.Var.Type()))
+	}
+	c.emit(p.Fn, report.RuleMixedAtomic, p.Pos, a.Field.String(), msg,
 		[]report.Evidence{
 			{Pos: a.Pos, Label: fmt.Sprintf("%s %s atomically", a.Field, verb(a))},
 			{Pos: p.Pos, Label: fmt.Sprintf("%s %s without sync/atomic", p.Field, verb(p))},
 		})
 }
 
+func isAggregate(t types.Type) bool {
+	switch t.Underlying().(type) {
+	case *types.Struct, *types.Array:
+		return true
+	}
+	return false
+}
+
+// containedFieldKeys returns the canonical keys of all fields embedded by
+// value inside a struct or array field of type t.
+func containedFieldKeys(owner engine.FieldKey, t types.Type) []engine.FieldKey {
+	var out []engine.FieldKey
+	var visit func(parent engine.FieldKey, hasParent bool, typ types.Type)
+	visit = func(parent engine.FieldKey, hasParent bool, typ types.Type) {
+		switch u := typ.Underlying().(type) {
+		case *types.Array:
+			visit(parent, false, u.Elem())
+		case *types.Struct:
+			named, isNamed := types.Unalias(typ).(*types.Named)
+			var base engine.FieldKey
+			var ok bool
+			if isNamed {
+				obj := named.Origin().Obj()
+				if obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope() {
+					base = engine.FieldKey{PkgPath: obj.Pkg().Path(), TypeName: obj.Name()}
+					ok = true
+				}
+			} else if hasParent {
+				base = parent
+				ok = true
+			}
+			for i := range u.NumFields() {
+				f := u.Field(i)
+				var fkey engine.FieldKey
+				if ok {
+					fkey = base
+					if fkey.FieldName == "" {
+						fkey.FieldName = f.Name()
+					} else {
+						fkey.FieldName += "." + f.Name()
+					}
+					if isWord(f.Type()) {
+						out = append(out, fkey)
+					}
+				}
+				if isAggregate(f.Type()) {
+					visit(fkey, ok, f.Type())
+				}
+			}
+		}
+	}
+	visit(owner, true, t)
+	return out
+}
+
 // conflictsWithAtomic reports whether a plain access p and an atomic
 // access a of one field can race. Two reads do not. Two accesses that
 // can both hold a lock are assumed to hold the same one: a common design
 // changes a field under a mutex and lets other code load it atomically.
-func conflictsWithAtomic(p, a *lockset.Touch) bool {
+func (c *checker) conflictsWithAtomic(p, a *lockset.Touch) bool {
 	if p.Kind != facts.AccessWrite && a.Kind != facts.AccessWrite {
 		return false
 	}
-	return !mayHoldLock(p) || !mayHoldLock(a)
+	return !c.mayHoldLock(p) || !c.mayHoldLock(a)
 }
 
-func mayHoldLock(t *lockset.Touch) bool {
-	return len(t.Locks) > 0 || len(t.Maybe) > 0 || t.Ambiguous
+func (c *checker) mayHoldLock(t *lockset.Touch) bool {
+	if len(t.Locks) > 0 || len(t.Maybe) > 0 || t.MaybePrivate {
+		return true
+	}
+	fi := c.locks[t.Fn]
+	if t.Ambiguous && (fi == nil || fi.Opaque || t.Fn.Parent() != nil || t.Fn.Object() == nil || !t.Fn.Object().Exported()) {
+		return true
+	}
+	if len(c.heldIn(t.Fn)[t.Addr]) > 0 {
+		return true
+	}
+	for _, fn := range c.prog.Funcs {
+		var held map[ssa.Instruction]heldLocks
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				call, ok := instr.(ssa.CallInstruction)
+				if !ok || !c.mayCallMethod(call, t.Fn) {
+					continue
+				}
+				if held == nil {
+					held = c.heldIn(fn)
+				}
+				if len(held[call]) > 0 {
+					return true
+				}
+				if cfi := c.locks[fn]; cfi != nil && (len(cfi.Entry.Locks) > 0 || len(cfi.Entry.Maybe) > 0) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (c *checker) mayCallMethod(call ssa.CallInstruction, fn *ssa.Function) bool {
+	if slices.Contains(c.prog.Callees(call), fn) {
+		return true
+	}
+	common := call.Common()
+	if !common.IsInvoke() || common.Method.Name() != fn.Name() || len(fn.Params) == 0 {
+		return false
+	}
+	iface, ok := common.Value.Type().Underlying().(*types.Interface)
+	return ok && types.Implements(fn.Params[0].Type(), iface)
 }
 
 // mayBePrivate reports whether a plain access can be one that no other

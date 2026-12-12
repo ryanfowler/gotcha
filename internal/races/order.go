@@ -5,6 +5,7 @@ import (
 	"go/types"
 	"strings"
 
+	"golang.org/x/tools/go/callgraph"
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/goguard/internal/engine"
@@ -146,8 +147,18 @@ func (o *orders) call(instr ssa.CallInstruction) order {
 		}
 		return order{}
 	}
-	if common.IsInvoke() && isHarmless(common.Value.Type()) {
-		return order{}
+	if common.IsInvoke() {
+		if isHarmless(common.Value.Type()) {
+			return order{}
+		}
+		if isNamed(common.Value.Type(), "sync", "Locker") {
+			switch common.Method.Name() {
+			case "Lock":
+				return order{acquire: byLock}
+			case "Unlock":
+				return order{release: byLock}
+			}
+		}
 	}
 	if callee := common.StaticCallee(); callee != nil {
 		if ord, ok := syncOrder(callee); ok {
@@ -155,6 +166,9 @@ func (o *orders) call(instr ssa.CallInstruction) order {
 		}
 	}
 	callees := o.prog.Callees(instr)
+	if len(callees) == 0 {
+		callees = wrappedCallees(o.prog.CallGraph(), instr)
+	}
 	if len(callees) == 0 {
 		return unknownOrder
 	}
@@ -167,6 +181,60 @@ func (o *orders) call(instr ssa.CallInstruction) order {
 		}
 	}
 	return sum
+}
+
+// wrappedCallees resolves dynamic calls that go through promoted-method
+// wrappers ("wrapper for ...") using the VTA call graph.
+func wrappedCallees(cg *callgraph.Graph, call ssa.CallInstruction) []*ssa.Function {
+	if cg == nil {
+		return nil
+	}
+	node := cg.Nodes[call.Parent()]
+	if node == nil {
+		return nil
+	}
+	var out []*ssa.Function
+	seen := make(map[*ssa.Function]bool)
+	var visit func(n *callgraph.Node) bool
+	visit = func(n *callgraph.Node) bool {
+		if n == nil || n.Func == nil {
+			return false
+		}
+		fn := n.Func
+		if origin := fn.Origin(); origin != nil {
+			fn = origin
+		}
+		if seen[fn] {
+			return true
+		}
+		seen[fn] = true
+		switch {
+		case fn.Synthetic == "", strings.HasPrefix(fn.Synthetic, "from type information"):
+			out = append(out, fn)
+			return len(out) <= 3
+		case strings.HasPrefix(fn.Synthetic, "wrapper for "):
+			if len(n.Out) == 0 {
+				return false
+			}
+			for _, edge := range n.Out {
+				if !visit(edge.Callee) {
+					return false
+				}
+			}
+			return true
+		default:
+			return false
+		}
+	}
+	for _, edge := range node.Out {
+		if edge.Site != call {
+			continue
+		}
+		if !visit(edge.Callee) {
+			return nil
+		}
+	}
+	return out
 }
 
 // foreign returns the order of a function of another package. Such a
@@ -307,6 +375,15 @@ func syncOrder(fn *ssa.Function) (ord order, ok bool) {
 			return order{release: bySignal}, true
 		case "Pool":
 			return order{}, true
+		case "Map":
+			switch obj.Name() {
+			case "Store", "Delete", "Clear":
+				return order{release: bySignal}, true
+			case "Load", "Range":
+				return order{acquire: bySignal}, true
+			default:
+				return order{bySignal, bySignal}, true
+			}
 		}
 		return unknownOrder, true
 	}
