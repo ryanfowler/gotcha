@@ -1,0 +1,417 @@
+// Package engine holds the SSA layer that both goguard modules share:
+// canonical identity keys, the package-local call graph, and escape
+// heuristics.
+package engine
+
+import (
+	"go/token"
+	"go/types"
+	"slices"
+	"strconv"
+	"strings"
+
+	"golang.org/x/tools/go/ssa"
+)
+
+// FieldKey identifies a field of a named struct type. It is stable across
+// packages and safe to store in an analysis.Fact.
+type FieldKey struct {
+	PkgPath   string // e.g. "example.com/app/session"
+	TypeName  string // named struct type, e.g. "Store"
+	FieldName string // e.g. "sessions"; "inner.x" for a field of an unnamed struct field
+}
+
+// String returns the key in the form "Type.field".
+func (k FieldKey) String() string { return k.TypeName + "." + k.FieldName }
+
+// LockOrigin tells where the root of a LockKey lives.
+type LockOrigin uint8
+
+const (
+	LockOriginUnknown     LockOrigin = iota
+	LockOriginParamField             // param N, optionally followed by a field path
+	LockOriginGlobal                 // package-level variable, e.g. globalMu
+	LockOriginGlobalField            // field of a package-level variable, e.g. globalStore.mu
+)
+
+// LockKey is the canonical name of a memory location that is reachable from
+// a function parameter or a package-level variable through struct fields.
+//
+// The name "LockKey" reflects the main use: naming a mutex. The same key
+// form also names the struct that owns an accessed field and the object
+// that a call argument points to. One key form for all three lets callers
+// relate a held lock to an accessed field with a plain prefix comparison.
+//
+// A key is relative to a frame. The frame of a declared function is its own
+// parameter list. An anonymous function uses the frame of its outermost
+// enclosing function, so a closure and its parent name the same lock with
+// the same key.
+type LockKey struct {
+	Origin    LockOrigin
+	ParamIdx  int    // valid for LockOriginParamField (0 = receiver for methods)
+	PkgPath   string // valid for Global / GlobalField
+	Symbol    string // global variable name
+	FieldPath string // dot-separated field path, e.g. "mu" or "inner.mu"
+}
+
+// String returns a short form for tests and debug output, e.g. "p0.mu".
+func (k LockKey) String() string {
+	var root string
+	switch k.Origin {
+	case LockOriginParamField:
+		root = "p" + strconv.Itoa(k.ParamIdx)
+	case LockOriginGlobal, LockOriginGlobalField:
+		root = k.Symbol
+	default:
+		return "?"
+	}
+	if k.FieldPath == "" {
+		return root
+	}
+	return root + "." + k.FieldPath
+}
+
+// SameRoot reports whether k and o start at the same parameter or global.
+func (k LockKey) SameRoot(o LockKey) bool {
+	if k.isGlobal() && o.isGlobal() {
+		return k.PkgPath == o.PkgPath && k.Symbol == o.Symbol
+	}
+	return k.Origin == LockOriginParamField && o.Origin == LockOriginParamField && k.ParamIdx == o.ParamIdx
+}
+
+func (k LockKey) isGlobal() bool {
+	return k.Origin == LockOriginGlobal || k.Origin == LockOriginGlobalField
+}
+
+// IsGlobal reports whether the key is rooted at a package-level variable.
+// A global key has the same meaning in every frame.
+func (k LockKey) IsGlobal() bool { return k.isGlobal() }
+
+// Append returns the key for the location at field path rel below k.
+func (k LockKey) Append(rel string) LockKey {
+	if rel == "" {
+		return k
+	}
+	if k.FieldPath == "" {
+		k.FieldPath = rel
+	} else {
+		k.FieldPath += "." + rel
+	}
+	if k.Origin == LockOriginGlobal {
+		k.Origin = LockOriginGlobalField
+	}
+	return k
+}
+
+// Under reports whether k names a location at or below base. When it does,
+// rel is the field path from base to k ("" when k equals base).
+func (k LockKey) Under(base LockKey) (rel string, ok bool) {
+	if !k.SameRoot(base) {
+		return "", false
+	}
+	return trimPathPrefix(k.FieldPath, base.FieldPath)
+}
+
+// trimPathPrefix removes the dot-separated prefix from path.
+func trimPathPrefix(path, prefix string) (string, bool) {
+	switch {
+	case prefix == "":
+		return path, true
+	case path == prefix:
+		return "", true
+	case strings.HasPrefix(path, prefix+"."):
+		return path[len(prefix)+1:], true
+	}
+	return "", false
+}
+
+// ResolveLockKey returns the canonical key of the location that v points
+// to. v is an address or a pointer value inside fn, for example the
+// receiver argument of a Lock call or the X operand of a FieldAddr. The
+// frame of the key comes from v itself; fn only documents the call site.
+//
+// The function follows FieldAddr chains, pointer-field loads, and loads of
+// captured or spilled pointer variables back to a root. It succeeds only if
+// the root is a parameter of the frame function or a package-level
+// variable. Every other root is opaque and gives ok == false. Opaque roots
+// include map lookups, slice or array indexing, call results, local
+// allocations, parameters of anonymous functions, and Phi nodes whose
+// edges do not agree.
+func ResolveLockKey(v ssa.Value, _ *ssa.Function) (LockKey, bool) {
+	return resolveKey(v, nil)
+}
+
+func resolveKey(v ssa.Value, seen map[*ssa.Phi]bool) (LockKey, bool) {
+	// path collects field names from the leaf toward the root.
+	var path []string
+	finish := func(root LockKey) (LockKey, bool) {
+		for _, name := range slices.Backward(path) {
+			root = root.Append(name)
+		}
+		return root, true
+	}
+	for {
+		switch x := v.(type) {
+		case *ssa.FieldAddr:
+			name, ok := fieldAddrName(x)
+			if !ok {
+				return LockKey{}, false
+			}
+			path = append(path, name)
+			v = x.X
+
+		case *ssa.Parameter:
+			idx, ok := frameParamIndex(x)
+			if !ok {
+				return LockKey{}, false
+			}
+			return finish(LockKey{Origin: LockOriginParamField, ParamIdx: idx})
+
+		case *ssa.Global:
+			return finish(globalKey(x))
+
+		case *ssa.UnOp:
+			// Only a pointer load can continue the chain.
+			if !isLoad(x) {
+				return LockKey{}, false
+			}
+			switch cell := x.X.(type) {
+			case *ssa.FieldAddr:
+				// Load of a pointer field. The FieldAddr case adds the name.
+				v = cell
+			case *ssa.Global:
+				// Load of a pointer-typed global, e.g. var store *Store.
+				return finish(globalKey(cell))
+			case *ssa.Alloc, *ssa.FreeVar:
+				val, ok := cellValue(cell)
+				if !ok {
+					return LockKey{}, false
+				}
+				v = val
+			default:
+				return LockKey{}, false
+			}
+
+		case *ssa.ChangeType:
+			v = x.X
+		case *ssa.MakeInterface:
+			// Lets a sync.Locker argument resolve to the wrapped mutex.
+			v = x.X
+
+		case *ssa.Phi:
+			// A Phi resolves if all its inputs agree. An input that is a
+			// Phi already under resolution is a loop back-edge: it adds
+			// no new origin and is skipped. Reaching such a Phi through a
+			// field (n = n.next) is a different location and fails here.
+			if seen[x] {
+				return LockKey{}, false
+			}
+			if seen == nil {
+				seen = make(map[*ssa.Phi]bool)
+			}
+			seen[x] = true
+			defer delete(seen, x)
+			var agreed LockKey
+			resolved := false
+			for _, e := range x.Edges {
+				if p, ok := e.(*ssa.Phi); ok && seen[p] {
+					continue
+				}
+				k, ok := resolveKey(e, seen)
+				if !ok || (resolved && k != agreed) {
+					return LockKey{}, false
+				}
+				agreed, resolved = k, true
+			}
+			if !resolved {
+				return LockKey{}, false
+			}
+			return finish(agreed)
+
+		default:
+			return LockKey{}, false
+		}
+	}
+}
+
+func globalKey(g *ssa.Global) LockKey {
+	k := LockKey{Origin: LockOriginGlobal, Symbol: g.Name()}
+	if g.Pkg != nil && g.Pkg.Pkg != nil {
+		k.PkgPath = g.Pkg.Pkg.Path()
+	}
+	return k
+}
+
+// frameParamIndex returns the index of p in its function's parameter list.
+// It fails for a parameter of an anonymous function, because such a
+// parameter is not part of the frame (see LockKey).
+func frameParamIndex(p *ssa.Parameter) (int, bool) {
+	fn := p.Parent()
+	if fn == nil || fn.Parent() != nil {
+		return 0, false
+	}
+	for i, q := range fn.Params {
+		if q == p {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+// isLoad reports whether u is a pointer dereference.
+func isLoad(u *ssa.UnOp) bool { return u.Op == token.MUL }
+
+// cellValue returns the single value that the variable cell holds. cell is
+// a local Alloc or a FreeVar that refers to an Alloc of an enclosing
+// function.
+//
+// The lookup succeeds only for a pointer-typed variable that is assigned
+// exactly once and whose address is not used for anything other than
+// loads, that one store, and closure capture. Go spills a captured
+// parameter into such a cell, so this rule lets a closure find the
+// receiver of its enclosing method.
+func cellValue(cell ssa.Value) (ssa.Value, bool) {
+	for {
+		fv, isFree := cell.(*ssa.FreeVar)
+		if !isFree {
+			break
+		}
+		binding, ok := freeVarBinding(fv)
+		if !ok {
+			return nil, false
+		}
+		cell = binding
+	}
+	alloc, isAlloc := cell.(*ssa.Alloc)
+	if !isAlloc || !isPointerCell(alloc) {
+		return nil, false
+	}
+	store, ok := soleStore(alloc)
+	if !ok {
+		return nil, false
+	}
+	return store.Val, true
+}
+
+// freeVarBinding returns the value that the parent function binds to fv
+// when it creates the closure.
+func freeVarBinding(fv *ssa.FreeVar) (ssa.Value, bool) {
+	fn := fv.Parent()
+	parent := fn.Parent()
+	if parent == nil {
+		return nil, false
+	}
+	idx := -1
+	for i, v := range fn.FreeVars {
+		if v == fv {
+			idx = i
+		}
+	}
+	if idx < 0 {
+		return nil, false
+	}
+	for _, b := range parent.Blocks {
+		for _, instr := range b.Instrs {
+			mc, isMC := instr.(*ssa.MakeClosure)
+			if isMC && mc.Fn == fn && idx < len(mc.Bindings) {
+				return mc.Bindings[idx], true
+			}
+		}
+	}
+	return nil, false
+}
+
+// soleStore returns the only Store that writes the variable cell. It fails
+// if the cell has zero or several stores, including stores made by closures
+// that capture the cell, or if the address of the cell escapes.
+func soleStore(cell ssa.Value) (*ssa.Store, bool) {
+	var stores []*ssa.Store
+	if !collectStores(cell, &stores) || len(stores) != 1 {
+		return nil, false
+	}
+	return stores[0], true
+}
+
+func collectStores(cell ssa.Value, out *[]*ssa.Store) bool {
+	refs := cell.Referrers()
+	if refs == nil {
+		return false
+	}
+	for _, ref := range *refs {
+		switch r := ref.(type) {
+		case *ssa.Store:
+			if r.Addr != cell {
+				return false // the address itself is stored somewhere
+			}
+			*out = append(*out, r)
+		case *ssa.UnOp, *ssa.DebugRef:
+		case *ssa.MakeClosure:
+			closure, ok := r.Fn.(*ssa.Function)
+			if !ok {
+				return false
+			}
+			for i, b := range r.Bindings {
+				if b != cell {
+					continue
+				}
+				if i >= len(closure.FreeVars) || !collectStores(closure.FreeVars[i], out) {
+					return false
+				}
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// fieldAddrName returns the name of the field that fa selects.
+func fieldAddrName(fa *ssa.FieldAddr) (string, bool) {
+	st, ok := structOf(fa.X.Type())
+	if !ok || fa.Field >= st.NumFields() {
+		return "", false
+	}
+	return st.Field(fa.Field).Name(), true
+}
+
+// structOf returns the struct type that the pointer type t points to.
+func structOf(t types.Type) (*types.Struct, bool) {
+	ptr, ok := t.Underlying().(*types.Pointer)
+	if !ok {
+		return nil, false
+	}
+	st, ok := ptr.Elem().Underlying().(*types.Struct)
+	return st, ok
+}
+
+// ResolveFieldKey returns the canonical key of the field that fa selects.
+// The struct must be a named type declared at package level. A type
+// declared inside a function does not resolve: its name is not unique in
+// the package. A field of an unnamed struct resolves only if that struct
+// is itself a field of a named struct; the key then has a dotted field
+// name such as "inner.x".
+func ResolveFieldKey(fa *ssa.FieldAddr) (FieldKey, bool) {
+	name, ok := fieldAddrName(fa)
+	if !ok {
+		return FieldKey{}, false
+	}
+	ptr := fa.X.Type().Underlying().(*types.Pointer)
+	if named, ok := types.Unalias(ptr.Elem()).(*types.Named); ok {
+		obj := named.Origin().Obj()
+		if obj.Pkg() == nil || obj.Parent() != obj.Pkg().Scope() {
+			return FieldKey{}, false
+		}
+		return FieldKey{PkgPath: obj.Pkg().Path(), TypeName: obj.Name(), FieldName: name}, true
+	}
+	// Unnamed struct: accept it only as a struct-valued field of a named struct.
+	outer, ok := fa.X.(*ssa.FieldAddr)
+	if !ok {
+		return FieldKey{}, false
+	}
+	key, ok := ResolveFieldKey(outer)
+	if !ok {
+		return FieldKey{}, false
+	}
+	key.FieldName += "." + name
+	return key, true
+}

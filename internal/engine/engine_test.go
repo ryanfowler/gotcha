@@ -1,0 +1,95 @@
+package engine
+
+import (
+	"go/ast"
+	"go/importer"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"testing"
+
+	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/analysis/passes/buildssa"
+	"golang.org/x/tools/go/analysis/passes/ctrlflow"
+	"golang.org/x/tools/go/analysis/passes/inspect"
+	"golang.org/x/tools/go/ssa"
+)
+
+// buildSSA type-checks src as package "example.com/p" and runs the real
+// buildssa analyzer on it, so tests see the SSA form that production sees.
+func buildSSA(t *testing.T, src string) *buildssa.SSA {
+	t.Helper()
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "p.go", src, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := []*ast.File{file}
+	info := &types.Info{
+		Types:        make(map[ast.Expr]types.TypeAndValue),
+		Defs:         make(map[*ast.Ident]types.Object),
+		Uses:         make(map[*ast.Ident]types.Object),
+		Implicits:    make(map[ast.Node]types.Object),
+		Instances:    make(map[*ast.Ident]types.Instance),
+		Scopes:       make(map[ast.Node]*types.Scope),
+		Selections:   make(map[*ast.SelectorExpr]*types.Selection),
+		FileVersions: make(map[*ast.File]string),
+	}
+	conf := &types.Config{Importer: importer.ForCompiler(fset, "source", nil)}
+	pkg, err := conf.Check("example.com/p", fset, files, info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Run buildssa and the analyzers it requires, in dependency order.
+	results := make(map[*analysis.Analyzer]any)
+	for _, a := range []*analysis.Analyzer{inspect.Analyzer, ctrlflow.Analyzer, buildssa.Analyzer} {
+		pass := &analysis.Pass{
+			Analyzer:         a,
+			Fset:             fset,
+			Files:            files,
+			Pkg:              pkg,
+			TypesInfo:        info,
+			ResultOf:         results,
+			ImportObjectFact: func(types.Object, analysis.Fact) bool { return false },
+			ExportObjectFact: func(types.Object, analysis.Fact) {},
+		}
+		res, err := a.Run(pass)
+		if err != nil {
+			t.Fatal(err)
+		}
+		results[a] = res
+	}
+	res := results[buildssa.Analyzer]
+	return res.(*buildssa.SSA)
+}
+
+// srcFunc returns the source function with the given name.
+func srcFunc(t *testing.T, res *buildssa.SSA, name string) *ssa.Function {
+	t.Helper()
+	for _, fn := range res.SrcFuncs {
+		if fn.Name() == name {
+			return fn
+		}
+	}
+	t.Fatalf("function %s not found", name)
+	return nil
+}
+
+// findInstr returns the first instruction of type T in fn or in its nested
+// anonymous functions for which match is true.
+func findInstr[T ssa.Instruction](fn *ssa.Function, match func(T) bool) (T, bool) {
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if x, ok := instr.(T); ok && match(x) {
+				return x, true
+			}
+		}
+	}
+	for _, anon := range fn.AnonFuncs {
+		if x, ok := findInstr(anon, match); ok {
+			return x, true
+		}
+	}
+	var zero T
+	return zero, false
+}

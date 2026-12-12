@@ -1,0 +1,175 @@
+package engine
+
+import (
+	"cmp"
+	"reflect"
+	"slices"
+	"sync"
+
+	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/analysis/passes/buildssa"
+	"golang.org/x/tools/go/callgraph"
+	"golang.org/x/tools/go/callgraph/vta"
+	"golang.org/x/tools/go/ssa"
+)
+
+// maxDynamicTargets is the largest number of callees that ResolveCallee
+// returns for a dynamic call. A call with more targets is too imprecise
+// to follow.
+const maxDynamicTargets = 3
+
+// Program is the SSA view of one package. Modules A and B share one
+// Program per analysis pass.
+type Program struct {
+	SSA *buildssa.SSA
+
+	// Funcs lists every source function of the package followed by its
+	// nested anonymous functions, in a deterministic order.
+	Funcs []*ssa.Function
+
+	cgOnce sync.Once
+	cg     *callgraph.Graph
+}
+
+// Analyzer builds the shared Program for a package.
+var Analyzer = &analysis.Analyzer{
+	Name:       "goguardssa",
+	Doc:        "builds the SSA program and package-local call graph shared by the goguard analyzers",
+	Requires:   []*analysis.Analyzer{buildssa.Analyzer},
+	ResultType: reflect.TypeFor[*Program](),
+	Run: func(pass *analysis.Pass) (any, error) {
+		return NewProgram(pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA)), nil
+	},
+}
+
+// NewProgram wraps the result of the buildssa analyzer.
+func NewProgram(ssaRes *buildssa.SSA) *Program {
+	return &Program{SSA: ssaRes, Funcs: AllFunctions(ssaRes)}
+}
+
+// Callees returns the source functions that call may invoke. See
+// ResolveCallee. The package-local call graph is built on the first
+// dynamic call.
+func (p *Program) Callees(call ssa.CallInstruction) []*ssa.Function {
+	if call.Common().StaticCallee() == nil {
+		p.cgOnce.Do(func() { p.cg = BuildLocalCallGraph(p.SSA) })
+	}
+	return ResolveCallee(p.cg, call)
+}
+
+// AllFunctions returns every source function of the package once: each
+// declared function followed by its nested anonymous functions.
+func AllFunctions(ssaRes *buildssa.SSA) []*ssa.Function {
+	var all []*ssa.Function
+	seen := make(map[*ssa.Function]bool)
+	var add func(fn *ssa.Function)
+	add = func(fn *ssa.Function) {
+		if seen[fn] {
+			return
+		}
+		seen[fn] = true
+		all = append(all, fn)
+		for _, anon := range fn.AnonFuncs {
+			add(anon)
+		}
+	}
+	// SrcFuncs may or may not list anonymous functions, depending on the
+	// version of buildssa. The seen set makes both forms give one result.
+	for _, fn := range ssaRes.SrcFuncs {
+		add(fn)
+	}
+	return all
+}
+
+// BuildLocalCallGraph runs VTA over the functions of one package. The
+// graph resolves interface and closure calls whose targets are in the
+// package. It has no knowledge of other packages.
+//
+// The result is nil if VTA fails. VTA documents that it needs SSA built
+// with ssa.InstantiateGenerics, and buildssa does not set that mode, so a
+// failure on unusual generic code is treated as "no call graph": every
+// dynamic call is then unknown.
+func BuildLocalCallGraph(ssaRes *buildssa.SSA) (cg *callgraph.Graph) {
+	funcs := make(map[*ssa.Function]bool)
+	for _, fn := range AllFunctions(ssaRes) {
+		funcs[fn] = true
+	}
+	// The package initializer stores the initial values of function-typed
+	// globals. Without it VTA misses those targets.
+	if ssaRes.Pkg != nil {
+		if init := ssaRes.Pkg.Func("init"); init != nil {
+			funcs[init] = true
+		}
+	}
+	defer func() {
+		if recover() != nil {
+			cg = nil
+		}
+	}()
+	return vta.CallGraph(funcs, nil)
+}
+
+// ResolveCallee returns the source functions that call may invoke, in a
+// deterministic order.
+//
+// A static call gives its one callee. A dynamic call gives the targets
+// that cg records for the call site, but only if there are between one and
+// three. In every other case the result is nil and the caller must treat
+// the call as unknown.
+//
+// Each returned function is a declared or anonymous source function whose
+// parameters line up with the call: the receiver, if any, is parameter 0.
+// An instance of a generic function is replaced by the generic function.
+// A call that may reach a compiler-made wrapper (a bound method value, a
+// method expression thunk, an interface method wrapper) is unknown,
+// because the parameters of a wrapper do not line up with its method.
+func ResolveCallee(cg *callgraph.Graph, call ssa.CallInstruction) []*ssa.Function {
+	if callee := call.Common().StaticCallee(); callee != nil {
+		if src, ok := sourceFunc(callee); ok {
+			return []*ssa.Function{src}
+		}
+		return nil
+	}
+	if cg == nil {
+		return nil
+	}
+	node := cg.Nodes[call.Parent()]
+	if node == nil {
+		return nil
+	}
+	var targets []*ssa.Function
+	seen := make(map[*ssa.Function]bool)
+	for _, edge := range node.Out {
+		if edge.Site != call || edge.Callee == nil {
+			continue
+		}
+		src, ok := sourceFunc(edge.Callee.Func)
+		if !ok {
+			return nil
+		}
+		if seen[src] {
+			continue
+		}
+		seen[src] = true
+		targets = append(targets, src)
+		if len(targets) > maxDynamicTargets {
+			return nil
+		}
+	}
+	slices.SortFunc(targets, func(a, b *ssa.Function) int {
+		return cmp.Or(cmp.Compare(a.String(), b.String()), cmp.Compare(a.Pos(), b.Pos()))
+	})
+	return targets
+}
+
+// sourceFunc maps fn to the source function that it stands for. It fails
+// for a synthetic function that is not a generic instance.
+func sourceFunc(fn *ssa.Function) (*ssa.Function, bool) {
+	if origin := fn.Origin(); origin != nil {
+		fn = origin
+	}
+	if fn.Synthetic != "" {
+		return nil, false
+	}
+	return fn, true
+}

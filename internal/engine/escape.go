@@ -1,0 +1,299 @@
+package engine
+
+import (
+	"go/types"
+
+	"golang.org/x/tools/go/ssa"
+)
+
+// FindFreshAllocations returns the allocations of fn that stay private to
+// the calling goroutine while fn runs. A fresh allocation is either
+// returned to the caller (the constructor pattern) or never leaves fn.
+// The map value is true if fn returns the allocation.
+//
+// An allocation that fn publishes to another goroutine, a channel, a
+// global, or caller-visible memory is not fresh. See ConcurrencyEscapes
+// for the exact rules.
+func FindFreshAllocations(fn *ssa.Function) map[*ssa.Alloc]bool {
+	fresh := make(map[*ssa.Alloc]bool)
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			alloc, ok := instr.(*ssa.Alloc)
+			if !ok {
+				continue
+			}
+			flow := traceFlow(alloc)
+			if len(flow.escapes) == 0 {
+				fresh[alloc] = flow.returned
+			}
+		}
+	}
+	return fresh
+}
+
+// EscapesToConcurrency reports whether v, or an address derived from v,
+// becomes visible to another goroutine inside fn. fn must be the function
+// that defines v.
+func EscapesToConcurrency(v ssa.Value, fn *ssa.Function) bool {
+	return len(ConcurrencyEscapes(v, fn)) > 0
+}
+
+// ConcurrencyEscapes returns the instructions of fn at which the object
+// behind v becomes visible to another goroutine. fn must be the function
+// that defines v. An escape is one of:
+//
+//   - a go statement that receives the object as an argument, as its
+//     receiver, or through a closure that captures it;
+//   - a channel send of the object, including a send in a select;
+//   - a store of the object into memory that is not proven local to fn:
+//     a global, memory reachable from a parameter, or any other address
+//     whose origin the analysis cannot see.
+//
+// The analysis follows the object through copies, interior addresses,
+// local variables, local containers (structs, arrays, slices, maps), and
+// closures. An escape that happens inside a closure is reported at the
+// instruction of fn that creates the closure.
+//
+// The analysis is intraprocedural: a plain call that receives the object
+// is not an escape.
+func ConcurrencyEscapes(v ssa.Value, _ *ssa.Function) []ssa.Instruction {
+	return traceFlow(v).escapes
+}
+
+// flow is the result of following one value through a function.
+type flow struct {
+	escapes  []ssa.Instruction
+	returned bool
+}
+
+// taint tells how a value relates to the traced object.
+type taint uint8
+
+const (
+	// taintObject marks a pointer to the object or an address inside it.
+	// A load through such a value gives the contents of the object, which
+	// is a different object, so loads are not followed.
+	taintObject taint = iota + 1
+	// taintHolder marks a local container that holds the pointer. A load
+	// from a holder may give the pointer back, so loads are followed.
+	taintHolder
+)
+
+type tracer struct {
+	kinds map[ssa.Value]taint
+	// via maps a value inside a closure to the instruction of the traced
+	// function that created the outermost closure.
+	via     map[ssa.Value]ssa.Instruction
+	work    []ssa.Value
+	escaped map[ssa.Instruction]bool
+	out     flow
+}
+
+func traceFlow(v ssa.Value) flow {
+	t := &tracer{
+		kinds:   make(map[ssa.Value]taint),
+		via:     make(map[ssa.Value]ssa.Instruction),
+		escaped: make(map[ssa.Instruction]bool),
+	}
+	t.add(v, taintObject, nil)
+	for len(t.work) > 0 {
+		x := t.work[len(t.work)-1]
+		t.work = t.work[:len(t.work)-1]
+		t.visit(x)
+	}
+	return t.out
+}
+
+// add marks x and schedules a visit. A value is visited again only if its
+// taint becomes stronger.
+func (t *tracer) add(x ssa.Value, kind taint, via ssa.Instruction) {
+	if t.kinds[x] >= kind || !canCarryPointer(x.Type()) {
+		return
+	}
+	t.kinds[x] = kind
+	if via != nil {
+		t.via[x] = via
+	}
+	t.work = append(t.work, x)
+}
+
+func (t *tracer) escape(at ssa.Instruction) {
+	if !t.escaped[at] {
+		t.escaped[at] = true
+		t.out.escapes = append(t.out.escapes, at)
+	}
+}
+
+func (t *tracer) visit(x ssa.Value) {
+	refs := x.Referrers()
+	if refs == nil {
+		return
+	}
+	kind, via := t.kinds[x], t.via[x]
+	holder := kind == taintHolder
+	for _, ref := range *refs {
+		// at is the instruction of the traced function that stands for ref.
+		at := via
+		if at == nil {
+			at = ref
+		}
+		switch r := ref.(type) {
+		// Interior addresses and copies keep the taint.
+		case *ssa.FieldAddr:
+			t.add(r, kind, via)
+		case *ssa.IndexAddr:
+			if r.X == x {
+				t.add(r, kind, via)
+			}
+		case *ssa.Slice:
+			if r.X == x {
+				t.add(r, kind, via)
+			}
+		case *ssa.Phi, *ssa.ChangeType, *ssa.Convert, *ssa.MakeInterface,
+			*ssa.ChangeInterface, *ssa.TypeAssert, *ssa.Extract:
+			t.add(r.(ssa.Value), kind, via)
+
+		// Reads of the contents are followed only for a holder.
+		case *ssa.Field, *ssa.Range, *ssa.Next:
+			if holder {
+				t.add(r.(ssa.Value), taintHolder, via)
+			}
+		case *ssa.Index:
+			if holder && r.X == x {
+				t.add(r, taintHolder, via)
+			}
+		case *ssa.Lookup:
+			if holder && r.X == x {
+				t.add(r, taintHolder, via)
+			}
+		case *ssa.UnOp:
+			if holder && isLoad(r) {
+				// A pointer variable gives back exactly the pointer.
+				// Any other holder may give back a nested container.
+				if isPointerCell(x) {
+					t.add(r, taintObject, via)
+				} else {
+					t.add(r, taintHolder, via)
+				}
+			}
+
+		case *ssa.MakeClosure:
+			t.add(r, taintHolder, via)
+			if closure, ok := r.Fn.(*ssa.Function); ok {
+				for i, b := range r.Bindings {
+					if b == x && i < len(closure.FreeVars) {
+						t.add(closure.FreeVars[i], kind, at)
+					}
+				}
+			}
+
+		case *ssa.Store:
+			if r.Val == x {
+				t.store(r.Addr, at, via)
+			}
+		case *ssa.MapUpdate:
+			if r.Value == x || r.Key == x {
+				t.store(r.Map, at, via)
+			}
+		case *ssa.Call:
+			// append(slice, x...) gives a slice that holds x.
+			if b, ok := r.Call.Value.(*ssa.Builtin); ok && b.Name() == "append" {
+				t.add(r, taintHolder, via)
+			}
+
+		case *ssa.Send:
+			if r.X == x {
+				t.escape(at)
+			}
+		case *ssa.Select:
+			for _, state := range r.States {
+				if state.Send == x {
+					t.escape(at)
+				}
+			}
+		case *ssa.Go:
+			t.escape(at)
+		case *ssa.Return:
+			if via == nil {
+				t.out.returned = true
+			}
+		}
+	}
+}
+
+// store handles a write of a tainted value to dst, which is an address or
+// a map. The write stays private only if dst is proven to be local memory.
+func (t *tracer) store(dst ssa.Value, at, via ssa.Instruction) {
+	root, local := localRoot(dst)
+	switch {
+	case local:
+		t.add(root, taintHolder, via)
+	case t.kinds[root] != 0:
+		// The destination is already known to hold or be the object.
+	default:
+		t.escape(at)
+	}
+}
+
+// localRoot walks from an address, slice, or map back to the value that
+// owns the memory. local is true if the owner is memory that the current
+// function created: an allocation, a made slice, or a made map.
+func localRoot(v ssa.Value) (root ssa.Value, local bool) {
+	for {
+		switch x := v.(type) {
+		case *ssa.Alloc, *ssa.MakeSlice, *ssa.MakeMap:
+			return x, true
+		case *ssa.FieldAddr:
+			v = x.X
+		case *ssa.IndexAddr:
+			v = x.X
+		case *ssa.Slice:
+			v = x.X
+		case *ssa.UnOp:
+			if !isLoad(x) {
+				return x, false
+			}
+			switch cell := x.X.(type) {
+			case *ssa.Alloc, *ssa.FreeVar:
+				// A pointer variable: continue at the value it holds.
+				val, ok := cellValue(cell)
+				if !ok {
+					return x, false
+				}
+				v = val
+			case *ssa.FieldAddr, *ssa.IndexAddr:
+				// A pointer stored inside another object. Memory that a
+				// local object points to is assumed to be local as well.
+				v = cell
+			default:
+				return x, false
+			}
+		default:
+			return v, false
+		}
+	}
+}
+
+// isPointerCell reports whether v is the address of a variable of pointer
+// type.
+func isPointerCell(v ssa.Value) bool {
+	switch v.(type) {
+	case *ssa.Alloc, *ssa.FreeVar:
+	default:
+		return false
+	}
+	ptr, ok := v.Type().Underlying().(*types.Pointer)
+	if !ok {
+		return false
+	}
+	_, ok = ptr.Elem().Underlying().(*types.Pointer)
+	return ok
+}
+
+// canCarryPointer reports whether a value of type t can give access to
+// another object. A number, string, or boolean that was loaded from a
+// holder cannot, so the tracer does not follow it.
+func canCarryPointer(t types.Type) bool {
+	basic, ok := t.Underlying().(*types.Basic)
+	return !ok || basic.Kind() == types.UnsafePointer
+}
