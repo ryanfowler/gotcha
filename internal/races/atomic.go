@@ -47,6 +47,8 @@ func (c *checker) checkAtomics() {
 				} else if isDirect(t.Addr) {
 					plain[t.Field] = append(plain[t.Field], t)
 				}
+			case t.Atomic && isTypedAtomic(t.Var.Type()) != "":
+				atomics[t.Field] = append(atomics[t.Field], t)
 			case !t.Atomic && isDirect(t.Addr) && isAggregate(t.Var.Type()):
 				structPlain = append(structPlain, t)
 			}
@@ -110,13 +112,13 @@ func (c *checker) checkAtomics() {
 	}
 	if len(atomics) > 0 {
 		c.checkAtomicStructDerefs(atomics)
-		c.exportAtomicFields(atomics, keys)
 	}
+	c.exportAtomicFields(atomics, keys, plain)
 	c.checkForeignAtomics()
 	c.checkAtomicGlobals()
 }
 
-func (c *checker) exportAtomicFields(atomics map[engine.FieldKey][]*lockset.Touch, keys []engine.FieldKey) {
+func (c *checker) exportAtomicFields(atomics map[engine.FieldKey][]*lockset.Touch, keys []engine.FieldKey, plain map[engine.FieldKey][]*lockset.Touch) {
 	if skipFactPkg(c.pass.Pkg.Path()) {
 		return
 	}
@@ -142,13 +144,42 @@ func (c *checker) exportAtomicFields(atomics map[engine.FieldKey][]*lockset.Touc
 		}
 		af.Fields = append(af.Fields, item)
 	}
-	if len(af.Fields) > 0 {
+	plainKeys := slices.SortedFunc(maps.Keys(plain), func(a, b engine.FieldKey) int {
+		return strings.Compare(a.String(), b.String())
+	})
+	for _, key := range plainKeys {
+		r, _ := utf8.DecodeRuneInString(key.FieldName)
+		if r == utf8.RuneError || !unicode.IsUpper(r) {
+			continue
+		}
+		var item facts.PlainField
+		item.Key = key
+		hasAny := false
+		for _, p := range plain[key] {
+			if p.Field != key || c.mayBePrivate(p) {
+				continue
+			}
+			hasAny = true
+			isWrite := p.Kind == facts.AccessWrite
+			unlocked := !c.mayHoldLock(p)
+			item.Write = item.Write || isWrite
+			item.Unlocked = item.Unlocked || unlocked
+			if isWrite && unlocked {
+				item.UnlockedWrite = true
+			}
+		}
+		if hasAny {
+			af.Plain = append(af.Plain, item)
+		}
+	}
+	if len(af.Fields) > 0 || len(af.Plain) > 0 {
 		c.pass.ExportPackageFact(&af)
 	}
 }
 
 func (c *checker) checkForeignAtomics() {
 	foreign := make(map[engine.FieldKey]facts.AtomicField)
+	foreignPlain := make(map[engine.FieldKey]facts.PlainField)
 	for _, pf := range c.pass.AllPackageFacts() {
 		if pf.Package == c.pass.Pkg || skipFactPkg(pf.Package.Path()) {
 			continue
@@ -157,9 +188,12 @@ func (c *checker) checkForeignAtomics() {
 			for _, f := range af.Fields {
 				foreign[f.Key] = f
 			}
+			for _, p := range af.Plain {
+				foreignPlain[p.Key] = p
+			}
 		}
 	}
-	if len(foreign) == 0 {
+	if len(foreign) == 0 && len(foreignPlain) == 0 {
 		return
 	}
 	verb := func(k facts.AccessKind) string {
@@ -174,10 +208,30 @@ func (c *checker) checkForeignAtomics() {
 			continue
 		}
 		for _, t := range fi.Touches {
-			if t.Field.PkgPath == c.pass.Pkg.Path() || t.Private || t.Once || t.Atomic || c.skip(t.Pos) || !isDirect(t.Addr) {
+			if t.Field.PkgPath == c.pass.Pkg.Path() || t.Private || t.Once || c.skip(t.Pos) {
 				continue
 			}
-			if c.mayBePrivate(t) {
+			if t.Atomic {
+				if pf, ok := foreignPlain[t.Field]; ok && isWord(t.Var.Type()) {
+					aLocked := c.mayHoldLock(t)
+					var conflict bool
+					if t.Kind == facts.AccessWrite {
+						conflict = !aLocked || pf.Unlocked
+					} else {
+						conflict = pf.Write && (!aLocked || pf.UnlockedWrite)
+					}
+					if conflict {
+						c.emit(t.Fn, report.RuleMixedAtomic, t.Pos, t.Field.String(),
+							fmt.Sprintf("field %s is %s atomically here, but it is accessed without sync/atomic in %s; use sync/atomic for every access, or the type atomic.%s",
+								t.Field, verb(t.Kind), pf.Key.PkgPath, atomicType(t.Var.Type())),
+							[]report.Evidence{
+								{Pos: t.Pos, Label: fmt.Sprintf("%s %s atomically", t.Field, verb(t.Kind))},
+							})
+					}
+				}
+				continue
+			}
+			if !isDirect(t.Addr) || c.mayBePrivate(t) {
 				continue
 			}
 			var matched []facts.AtomicField
@@ -423,9 +477,13 @@ func (c *checker) checkAtomicStructDerefs(atomics map[engine.FieldKey][]*lockset
 							continue
 						}
 						typeName := named.Origin().Obj().Name()
+						hint := fmt.Sprintf("use sync/atomic for every access, or the type atomic.%s", atomicType(a.Var.Type()))
+						if ta := isTypedAtomic(a.Var.Type()); ta != "" {
+							hint = fmt.Sprintf("do not copy a struct containing atomic.%s by value", ta)
+						}
 						c.emit(fn, report.RuleMixedAtomic, instr.Pos(), a.Field.String(),
-							fmt.Sprintf("struct %s (containing %s) is %s without sync/atomic, but %s is %s atomically at %s; use sync/atomic for every access, or the type atomic.%s",
-								typeName, a.Field, verb(write), a.Field, verb(aWrite), c.at(a.Pos), atomicType(a.Var.Type())),
+							fmt.Sprintf("struct %s (containing %s) is %s without sync/atomic, but %s is %s atomically at %s; %s",
+								typeName, a.Field, verb(write), a.Field, verb(aWrite), c.at(a.Pos), hint),
 							[]report.Evidence{
 								{Pos: a.Pos, Label: fmt.Sprintf("%s %s atomically", a.Field, verb(aWrite))},
 								{Pos: instr.Pos(), Label: fmt.Sprintf("%s %s without sync/atomic", typeName, verb(write))},
@@ -518,11 +576,15 @@ func (c *checker) reportMixed(p, a *lockset.Touch) {
 		}
 		return "read"
 	}
-	msg := fmt.Sprintf("field %s is %s without sync/atomic, but it is %s atomically at %s; use sync/atomic for every access, or the type atomic.%s",
-		p.Field, verb(p), verb(a), c.at(a.Pos), atomicType(a.Var.Type()))
+	hint := fmt.Sprintf("use sync/atomic for every access, or the type atomic.%s", atomicType(a.Var.Type()))
+	if ta := isTypedAtomic(a.Var.Type()); ta != "" {
+		hint = fmt.Sprintf("do not copy a struct containing atomic.%s by value", ta)
+	}
+	msg := fmt.Sprintf("field %s is %s without sync/atomic, but it is %s atomically at %s; %s",
+		p.Field, verb(p), verb(a), c.at(a.Pos), hint)
 	if p.Field != a.Field {
-		msg = fmt.Sprintf("field %s (containing %s) is %s without sync/atomic, but %s is %s atomically at %s; use sync/atomic for every access, or the type atomic.%s",
-			p.Field, a.Field, verb(p), a.Field, verb(a), c.at(a.Pos), atomicType(a.Var.Type()))
+		msg = fmt.Sprintf("field %s (containing %s) is %s without sync/atomic, but %s is %s atomically at %s; %s",
+			p.Field, a.Field, verb(p), a.Field, verb(a), c.at(a.Pos), hint)
 	}
 	c.emit(p.Fn, report.RuleMixedAtomic, p.Pos, a.Field.String(), msg,
 		[]report.Evidence{
@@ -572,11 +634,11 @@ func containedFieldKeys(owner engine.FieldKey, t types.Type) []engine.FieldKey {
 					} else {
 						fkey.FieldName += "." + f.Name()
 					}
-					if isWord(f.Type()) {
+					if isWord(f.Type()) || isTypedAtomic(f.Type()) != "" {
 						out = append(out, fkey)
 					}
 				}
-				if isAggregate(f.Type()) {
+				if isTypedAtomic(f.Type()) == "" && isAggregate(f.Type()) {
 					visit(fkey, ok, f.Type())
 				}
 			}
@@ -679,11 +741,32 @@ func isDirect(addr *ssa.FieldAddr) bool {
 }
 
 // isWord reports whether the functions of sync/atomic work on type t.
-func isWord(t types.Type) bool { return atomicType(t) != "" }
+func isWord(t types.Type) bool { return wordAtomicType(t) != "" }
+
+// isTypedAtomic returns the sync/atomic type name (e.g. "Int64", "Bool",
+// "Pointer", "Value") if t is a typed atomic struct from sync/atomic.
+func isTypedAtomic(t types.Type) string {
+	named, ok := types.Unalias(t).(*types.Named)
+	if !ok || named.Origin().Obj().Pkg() == nil || named.Origin().Obj().Pkg().Path() != "sync/atomic" {
+		return ""
+	}
+	switch named.Origin().Obj().Name() {
+	case "Int32", "Int64", "Uint32", "Uint64", "Uintptr", "Bool", "Pointer", "Value":
+		return named.Origin().Obj().Name()
+	}
+	return ""
+}
 
 // atomicType returns the name of the type of sync/atomic that replaces a
-// field of type t, or "" if there is none.
+// field of type t (or the typed atomic name itself), or "" if there is none.
 func atomicType(t types.Type) string {
+	if name := isTypedAtomic(t); name != "" {
+		return name
+	}
+	return wordAtomicType(t)
+}
+
+func wordAtomicType(t types.Type) string {
 	basic, ok := t.Underlying().(*types.Basic)
 	if !ok {
 		return ""

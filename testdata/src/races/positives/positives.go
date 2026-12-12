@@ -554,3 +554,24 @@ func sliceLiteralCallbackRace() int {
 	go r.runPhases()
 	return r.n // want `r\.n is read here and written`
 }
+
+func (r *phaseRunner) noop() {}
+
+func (r *phaseRunner) runMultiPhases() {
+	phases := []struct {
+		name string
+		f    func()
+	}{
+		{name: "one", f: r.noop},
+		{name: "two", f: r.step},
+	}
+	for _, p := range phases {
+		p.f()
+	}
+}
+
+func multiSliceLiteralCallbackRace() int {
+	r := &phaseRunner{}
+	go r.runMultiPhases()
+	return r.n // want `r\.n is read here and written`
+}

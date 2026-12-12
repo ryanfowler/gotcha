@@ -64,3 +64,11 @@ type AtomicBox struct {
 func (a *AtomicBox) Inc() {
 	atomic.AddInt64(&a.Count, 1)
 }
+
+type PlainBox struct {
+	Count int64
+}
+
+func (p *PlainBox) IncPlain() {
+	p.Count++
+}

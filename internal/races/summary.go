@@ -225,6 +225,10 @@ func (c *checker) starters() map[*ssa.Function]bool {
 						mark(fn)
 					} else if c.foreignHasSpawns(x) {
 						mark(fn)
+					} else if cbs, ok := c.resolveSliceLiteralCallbacks(x.Call.Value, nil); ok {
+						for _, cb := range cbs {
+							callers[cb.fn] = append(callers[cb.fn], fn)
+						}
 					} else if callee := c.callee(x); callee != nil {
 						callers[callee] = append(callers[callee], fn)
 					}
@@ -392,6 +396,14 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		s.relays[ord] = true
 	}
 	if !known {
+		if !isGo && !isOnce && value == common.Value {
+			if cbs, ok := c.resolveSliceLiteralCallbacks(value, s.ctx); ok && len(cbs) > 1 {
+				for _, cb := range cbs {
+					c.importResolvedCallback(s, call, cb, args, held)
+				}
+				return
+			}
+		}
 		c.importForeignFact(s, call, held)
 		return
 	}
@@ -532,6 +544,69 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			at: call, pos: g.pos, body: g.body, ctx: g.ctx, starts: inner.free[g.at] & g.starts, leaves: g.leaves & inner.leaves(g.at),
 			accesses: thread(g.accesses, asIs, nothing, nil, nil, false),
 		})
+	}
+}
+
+// importResolvedCallback imports a single resolved callback (e.g. one element
+// of a multi-element slice literal) into s at call.
+func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, cb callback, args []ssa.Value, held map[ssa.Instruction]heldLocks) {
+	t := target{callback: cb, args: args, ctx: make(context)}
+	if cb.method {
+		t.args = append([]ssa.Value{cb.closure.Bindings[0]}, args...)
+	}
+	for k, v := range s.ctx {
+		for outer := t.fn.Parent(); outer != nil; outer = outer.Parent() {
+			if k.param.Parent() == outer {
+				t.ctx[k] = v
+			}
+		}
+	}
+	inner := c.summary(t.fn, t.ctx)
+	if inner == nil || inner.ends {
+		return
+	}
+	maps.Copy(s.relays, inner.relays)
+	move := c.translator(s, call, inner, t)
+	via := []token.Pos{call.Pos()}
+	for _, a := range inner.accesses {
+		if dependsOnState(a.at, c.stable) {
+			continue
+		}
+		loc, ok := move(a.loc)
+		if !ok {
+			continue
+		}
+		origAt := a.at
+		a.enter &= inner.free[origAt]
+		a.release |= inner.after[origAt]
+		a.loc, a.at = loc, call
+		a.calls = append(slices.Clone(via), a.calls...)
+		a.held = a.held.translated(move).union(held[call])
+		c.noteSplit(&a, call)
+		s.add(a)
+	}
+	for _, g := range inner.spawns {
+		if len(s.spawns) >= maxSpawns {
+			break
+		}
+		var out []access
+		for _, a := range g.accesses {
+			loc, ok := move(a.loc)
+			if !ok {
+				continue
+			}
+			a.loc, a.at = loc, call
+			a.held = a.held.translated(move)
+			c.noteSplit(&a, call)
+			out = append(out, a)
+		}
+		if len(out) > 0 {
+			s.spawns = append(s.spawns, spawn{
+				at: call, pos: g.pos, body: g.body, ctx: g.ctx,
+				starts: inner.free[g.at] & g.starts, leaves: g.leaves & inner.leaves(g.at),
+				accesses: out,
+			})
+		}
 	}
 }
 

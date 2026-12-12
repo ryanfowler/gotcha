@@ -73,9 +73,10 @@ type RaceCallback struct {
 }
 
 // AtomicFields is the exported package fact listing exported struct fields
-// of a package that are accessed with sync/atomic.
+// of a package that are accessed with or without sync/atomic.
 type AtomicFields struct {
 	Fields []AtomicField
+	Plain  []PlainField
 }
 
 func (*AtomicFields) AFact() {}
@@ -87,4 +88,12 @@ type AtomicField struct {
 	Unlocked      bool
 	UnlockedWrite bool
 	AtomicType    string
+}
+
+// PlainField summarizes non-atomic accesses to one exported atomic-word struct field.
+type PlainField struct {
+	Key           engine.FieldKey
+	Write         bool
+	Unlocked      bool
+	UnlockedWrite bool
 }

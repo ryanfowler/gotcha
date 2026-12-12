@@ -89,13 +89,13 @@ func (c *checker) resolve(v ssa.Value, ctx context) (callback, bool) {
 						return cb, true
 					}
 				}
-				if cb, ok := c.resolveSliceLiteralCallback(x, ctx); ok {
-					return cb, true
+				if cbs, ok := c.resolveSliceLiteralCallbacks(x, ctx); ok && len(cbs) == 1 {
+					return cbs[0], true
 				}
 			}
 		case *ssa.Field:
-			if cb, ok := c.resolveSliceLiteralCallback(x, ctx); ok {
-				return cb, true
+			if cbs, ok := c.resolveSliceLiteralCallbacks(x, ctx); ok && len(cbs) == 1 {
+				return cbs[0], true
 			}
 		}
 		break
@@ -103,10 +103,10 @@ func (c *checker) resolve(v ssa.Value, ctx context) (callback, bool) {
 	return callback{}, false
 }
 
-// resolveSliceLiteralCallback resolves a callback loaded from a local slice
-// literal (such as "phases := []struct{ f func() }{{f: c.step}}") when every
-// element stored into that slot resolves to the same callback.
-func (c *checker) resolveSliceLiteralCallback(v ssa.Value, ctx context) (callback, bool) {
+// resolveSliceLiteralCallbacks resolves all callbacks loaded from a local
+// slice literal (such as "phases := []struct{ f func() }{{f: c.a}, {f: c.b}}")
+// when every element stored into that slot resolves to a known callback.
+func (c *checker) resolveSliceLiteralCallbacks(v ssa.Value, ctx context) ([]callback, bool) {
 	var idx *ssa.IndexAddr
 	fieldIdx := -1
 	switch x := v.(type) {
@@ -134,7 +134,7 @@ func (c *checker) resolveSliceLiteralCallback(v ssa.Value, ctx context) (callbac
 		}
 	}
 	if idx == nil {
-		return callback{}, false
+		return nil, false
 	}
 	// Walk from idx.X back to the backing array *ssa.Alloc of a slice literal.
 	base := idx.X
@@ -155,16 +155,20 @@ func (c *checker) resolveSliceLiteralCallback(v ssa.Value, ctx context) (callbac
 	}
 	arr, ok := base.(*ssa.Alloc)
 	if !ok || arr.Referrers() == nil || arr.Parent() != v.Parent() {
-		return callback{}, false
+		return nil, false
 	}
-	var found callback
-	hasFound := false
+	var out []callback
 	record := func(val ssa.Value) bool {
 		cb, ok := c.resolve(val, ctx)
-		if !ok || (hasFound && cb != found) {
+		if !ok {
 			return false
 		}
-		found, hasFound = cb, true
+		if !slices.Contains(out, cb) {
+			if len(out) >= 16 {
+				return false
+			}
+			out = append(out, cb)
+		}
 		return true
 	}
 	checkStructField := func(elemAddr ssa.Value) bool {
@@ -218,20 +222,20 @@ func (c *checker) resolveSliceLiteralCallback(v ssa.Value, ctx context) (callbac
 				for _, iref := range *r.Referrers() {
 					if st, ok := iref.(*ssa.Store); ok && st.Addr == r {
 						if !record(st.Val) {
-							return callback{}, false
+							return nil, false
 						}
 					}
 				}
 				continue
 			}
 			if !checkStructField(r) {
-				return callback{}, false
+				return nil, false
 			}
 		default:
-			return callback{}, false
+			return nil, false
 		}
 	}
-	return found, hasFound
+	return out, len(out) > 0
 }
 
 // soleStructStore returns the unique whole-struct store value to a local

@@ -171,3 +171,35 @@ func (q *itemQueue) Publish() {
 func decPublished(it *publishedItem) {
 	atomic.AddInt32(&it.pending, -1)
 }
+
+type TypedCounters struct {
+	Writes atomic.Int64
+}
+
+type TypedCache struct {
+	stats TypedCounters
+}
+
+func (c *TypedCache) Inc()                    { c.stats.Writes.Add(1) }
+func (c *TypedCache) Snapshot() TypedCounters { return c.stats } // want `field TypedCache\.stats \(containing TypedCounters\.Writes\) is read without sync/atomic, but TypedCounters\.Writes is written atomically`
+
+type DirectTypedAtomic struct {
+	n atomic.Int64
+}
+
+func (d *DirectTypedAtomic) Add() { d.n.Add(1) }
+func (d *DirectTypedAtomic) Copy() DirectTypedAtomic {
+	return *d // want `struct DirectTypedAtomic \(containing DirectTypedAtomic\.n\) is read without sync/atomic, but DirectTypedAtomic\.n is written atomically`
+}
+
+func freshDirectTypedAtomic() DirectTypedAtomic {
+	d := &DirectTypedAtomic{}
+	return *d
+}
+
+type ReadOnlyTypedAtomic struct {
+	n atomic.Int64
+}
+
+func (r *ReadOnlyTypedAtomic) Load() int64               { return r.n.Load() }
+func (r *ReadOnlyTypedAtomic) Copy() ReadOnlyTypedAtomic { return *r }

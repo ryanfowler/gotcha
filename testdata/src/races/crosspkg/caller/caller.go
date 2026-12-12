@@ -60,3 +60,7 @@ func CrossPkgMixedAtomicRace(a *helper.AtomicBox) int64 {
 func CrossPkgMixedAtomicSafe(a *helper.AtomicBox) int64 {
 	return atomic.LoadInt64(&a.Count)
 }
+
+func CrossPkgReverseMixedAtomicRace(p *helper.PlainBox) int64 {
+	return atomic.LoadInt64(&p.Count) // want `field PlainBox\.Count is read atomically here, but it is accessed without sync/atomic in races/crosspkg/helper`
+}
