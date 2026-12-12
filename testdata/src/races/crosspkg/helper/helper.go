@@ -29,3 +29,27 @@ func WriteAndSignal(p *int, done chan struct{}) {
 func WaitDone(done chan struct{}) {
 	<-done
 }
+
+func StartWorker() *Box {
+	b := &Box{}
+	go func() {
+		b.N++
+	}()
+	return b
+}
+
+type Pool struct {
+	wg sync.WaitGroup
+}
+
+func (p *Pool) Go(f func()) {
+	p.wg.Add(1)
+	go func() {
+		defer p.wg.Done()
+		f()
+	}()
+}
+
+func (p *Pool) Wait() {
+	p.wg.Wait()
+}

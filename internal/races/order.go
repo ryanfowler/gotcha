@@ -393,6 +393,13 @@ func syncOrder(fn *ssa.Function) (ord order, ok bool) {
 			return order{release: bySignal}, true
 		case "Pool":
 			return order{}, true
+		case "Cond":
+			switch obj.Name() {
+			case "Wait":
+				return order{acquire: bySignal | byLock, release: byLock}, true
+			case "Signal", "Broadcast":
+				return order{release: bySignal}, true
+			}
 		case "Map":
 			switch obj.Name() {
 			case "Store", "Delete", "Clear":
@@ -404,6 +411,24 @@ func syncOrder(fn *ssa.Function) (ord order, ok bool) {
 			}
 		}
 		return unknownOrder, true
+	case "golang.org/x/sync/semaphore":
+		if recvName(obj) == "Weighted" {
+			switch obj.Name() {
+			case "Acquire", "TryAcquire":
+				return order{acquire: bySignal}, true
+			case "Release":
+				return order{release: bySignal}, true
+			}
+		}
+	case "golang.org/x/sync/singleflight":
+		if recvName(obj) == "Group" {
+			switch obj.Name() {
+			case "DoChan", "Forget":
+				return order{release: bySignal}, true
+			case "Do":
+				return order{bySignal, bySignal}, true
+			}
+		}
 	}
 	if isGroupMethod(obj) && obj.Name() != "Wait" {
 		return order{release: bySignal}, true

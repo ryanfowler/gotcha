@@ -482,3 +482,17 @@ func partitionedSliceLoop(s []int) {
 	})
 	wg.Wait()
 }
+
+func onceFuncLazyInit() int {
+	x := 0
+	init := sync.OnceFunc(func() { x = 1 })
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			init()
+			_ = x
+		})
+	}
+	wg.Wait()
+	return x
+}

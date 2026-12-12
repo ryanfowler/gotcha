@@ -56,11 +56,12 @@ func (c *checker) exportFacts() {
 		}
 		if s := c.summary(fn, nil); s != nil {
 			rs.Ends = s.ends
+			retObjs := c.returnedObjects(s)
 			for _, a := range s.accesses {
 				if dependsOnState(a.at, c.stable) {
 					continue
 				}
-				if ra, ok := encodeAccess(fn, a, s.free[a.at], s.after[a.at]); ok {
+				if ra, ok := encodeAccess(fn, retObjs, a, s.free[a.at], s.after[a.at]); ok {
 					rs.Accesses = append(rs.Accesses, ra)
 					if len(rs.Accesses) >= maxFactAccesses {
 						break
@@ -73,7 +74,7 @@ func (c *checker) exportFacts() {
 				}
 				var spAccesses []facts.RaceAccess
 				for _, a := range g.accesses {
-					if ra, ok := encodeAccess(fn, a, everySignal, 0); ok {
+					if ra, ok := encodeAccess(fn, retObjs, a, everySignal, 0); ok {
 						spAccesses = append(spAccesses, ra)
 						if len(spAccesses) >= maxFactAccesses {
 							break
@@ -89,22 +90,173 @@ func (c *checker) exportFacts() {
 					Accesses: spAccesses,
 				})
 			}
+			rs.Callbacks = c.encodeCallbacks(s)
 		}
 		c.pass.ExportObjectFact(obj, rs)
 	}
 }
 
-func encodeAccess(fn *ssa.Function, a access, enter signals, release channel) (facts.RaceAccess, bool) {
-	p, ok := a.loc.Root.(*ssa.Parameter)
-	if !ok || p.Parent() != fn {
-		return facts.RaceAccess{}, false
+// returnedObjects maps each object that every return of s returns (or nil)
+// to its return-value index.
+func (c *checker) returnedObjects(s *summary) map[ssa.Value]int {
+	n := s.fn.Signature.Results().Len()
+	if n == 0 {
+		return nil
 	}
-	idx := slices.Index(fn.Params, p)
-	if idx < 0 {
+	var out map[ssa.Value]int
+	for i := range n {
+		var object ssa.Value
+		same := true
+		for _, ret := range s.returns() {
+			if i >= len(ret.Results) {
+				same = false
+				break
+			}
+			if k, ok := ret.Results[i].(*ssa.Const); ok && k.Value == nil {
+				continue
+			}
+			l, ok := c.locator().Locate(ret.Results[i])
+			if !ok || l.Path != "" || (object != nil && object != l.Root) {
+				same = false
+				break
+			}
+			object = l.Root
+		}
+		if !same || object == nil {
+			continue
+		}
+		if out == nil {
+			out = make(map[ssa.Value]int)
+		}
+		out[object] = i
+	}
+	return out
+}
+
+// encodeCallbacks finds function-typed parameters of s.fn that s.fn invokes
+// directly or starts in a new goroutine (directly or via a wrapper closure).
+func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
+	var out []facts.RaceCallback
+	paramIdx := func(v ssa.Value) int {
+		p, ok := v.(*ssa.Parameter)
+		if !ok || p.Parent() != s.fn {
+			return -1
+		}
+		if _, isSig := p.Type().Underlying().(*types.Signature); !isSig {
+			return -1
+		}
+		return slices.Index(s.fn.Params, p)
+	}
+	// findParamCall checks if a local closure calls a captured function
+	// parameter without waiting on bySignal beforehand.
+	findParamCall := func(mc *ssa.MakeClosure) (int, channel, bool) {
+		cl, ok := mc.Fn.(*ssa.Function)
+		if !ok || !c.isLocal(cl) || len(cl.Blocks) == 0 {
+			return -1, 0, false
+		}
+		fvToParam := make(map[*ssa.FreeVar]int)
+		for i, b := range mc.Bindings {
+			idx := paramIdx(b)
+			if idx < 0 {
+				if val, ok := engine.SoleValue(b); ok {
+					idx = paramIdx(val)
+				}
+			}
+			if idx >= 0 && i < len(cl.FreeVars) {
+				fvToParam[cl.FreeVars[i]] = idx
+			}
+		}
+		if len(fvToParam) == 0 {
+			return -1, 0, false
+		}
+		cf := c.flow(cl)
+		for _, b := range cl.Blocks {
+			for _, instr := range b.Instrs {
+				call, ok := instr.(*ssa.Call)
+				if !ok || call.Call.IsInvoke() {
+					continue
+				}
+				v := call.Call.Value
+				if load, ok := v.(*ssa.UnOp); ok && isLoad(load) {
+					v = load.X
+				}
+				fv, ok := v.(*ssa.FreeVar)
+				if !ok {
+					continue
+				}
+				idx, ok := fvToParam[fv]
+				if !ok || !cf.free[call].has(bySignal) {
+					continue
+				}
+				return idx, cf.after[call], true
+			}
+		}
+		return -1, 0, false
+	}
+	for _, b := range s.fn.Blocks {
+		for _, instr := range b.Instrs {
+			switch x := instr.(type) {
+			case *ssa.Go:
+				if idx := paramIdx(x.Call.Value); idx >= 0 {
+					out = append(out, facts.RaceCallback{
+						ParamIdx: idx, Async: true,
+						Starts: uint16(s.free[x]), Leaves: uint16(s.leaves(x)), End: uint8(byIdle),
+					})
+				} else if mc, ok := x.Call.Value.(*ssa.MakeClosure); ok {
+					if idx, after, ok := findParamCall(mc); ok {
+						out = append(out, facts.RaceCallback{
+							ParamIdx: idx, Async: true,
+							Starts: uint16(s.free[x]), Leaves: uint16(s.leaves(x)), End: uint8(byIdle | after),
+						})
+					}
+				}
+			case *ssa.Call:
+				if arg, ok := groupFunc(x); ok {
+					if idx := paramIdx(arg); idx >= 0 {
+						out = append(out, facts.RaceCallback{
+							ParamIdx: idx, Async: true,
+							Starts: uint16(s.free[x]), Leaves: uint16(s.leaves(x)), End: uint8(byIdle | byCancel | bySignal),
+						})
+					} else if mc, ok := arg.(*ssa.MakeClosure); ok {
+						if idx, after, ok := findParamCall(mc); ok {
+							out = append(out, facts.RaceCallback{
+								ParamIdx: idx, Async: true,
+								Starts: uint16(s.free[x]), Leaves: uint16(s.leaves(x)), End: uint8(byIdle | byCancel | bySignal | after),
+							})
+						}
+					}
+					continue
+				}
+				if !x.Call.IsInvoke() && !dependsOnState(x, c.stable) {
+					if idx := paramIdx(x.Call.Value); idx >= 0 {
+						out = append(out, facts.RaceCallback{
+							ParamIdx: idx, Async: false,
+							Starts: uint16(s.free[x]), Leaves: uint16(s.leaves(x)),
+						})
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+func encodeAccess(fn *ssa.Function, retObjs map[ssa.Value]int, a access, enter signals, release channel) (facts.RaceAccess, bool) {
+	var idx int
+	var isResult bool
+	if p, ok := a.loc.Root.(*ssa.Parameter); ok && p.Parent() == fn {
+		idx = slices.Index(fn.Params, p)
+		if idx < 0 {
+			return facts.RaceAccess{}, false
+		}
+	} else if ridx, ok := retObjs[a.loc.Root]; ok {
+		idx, isResult = ridx, true
+	} else {
 		return facts.RaceAccess{}, false
 	}
 	ra := facts.RaceAccess{
 		ParamIdx: idx,
+		IsResult: isResult,
 		Path:     a.loc.Path,
 		Use:      uint8(a.use),
 		Write:    a.write,
@@ -124,6 +276,14 @@ func encodeAccess(fn *ssa.Function, a access, enter signals, release channel) (f
 				})
 				continue
 			}
+		} else if ridx, ok := retObjs[id.loc.Root]; ok {
+			ra.Locks = append(ra.Locks, facts.RaceLock{
+				ParamIdx:  ridx,
+				IsResult:  true,
+				Path:      id.loc.Path,
+				Exclusive: excl,
+			})
+			continue
 		}
 		ra.UnknownLock = true
 	}
@@ -166,13 +326,42 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 		return
 	}
 	lc := c.locatorFor(s.ctx)
+	nResults := callee.Signature.Results().Len()
+	resVal := func(ridx int) ssa.Value {
+		cc, ok := call.(*ssa.Call)
+		if !ok || ridx < 0 || ridx >= nResults {
+			return nil
+		}
+		if nResults == 1 {
+			return cc
+		}
+		if cc.Referrers() == nil {
+			return nil
+		}
+		for _, ref := range *cc.Referrers() {
+			if x, ok := ref.(*ssa.Extract); ok && x.Index == ridx {
+				return x
+			}
+		}
+		return nil
+	}
+	rootVal := func(idx int, isResult bool) ssa.Value {
+		if isResult {
+			return resVal(idx)
+		}
+		if idx < 0 || idx >= len(args) {
+			return nil
+		}
+		return args[idx]
+	}
 	decode := func(ras []facts.RaceAccess, callHeld heldLocks, extraRelease channel) []access {
 		var out []access
 		for _, ra := range ras {
-			if ra.ParamIdx < 0 || ra.ParamIdx >= len(args) {
+			v := rootVal(ra.ParamIdx, ra.IsResult)
+			if v == nil {
 				continue
 			}
-			loc, ok := lc.Rebase(engine.Location{Path: ra.Path}, args[ra.ParamIdx])
+			loc, ok := lc.Rebase(engine.Location{Path: ra.Path}, v)
 			if !ok {
 				continue
 			}
@@ -180,8 +369,8 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 			if len(ra.Locks) > 0 || ra.UnknownLock {
 				extra := make(heldLocks, len(ra.Locks)+1)
 				for _, rl := range ra.Locks {
-					if rl.ParamIdx >= 0 && rl.ParamIdx < len(args) {
-						if lloc, ok := lc.Rebase(engine.Location{Path: rl.Path}, args[rl.ParamIdx]); ok {
+					if lv := rootVal(rl.ParamIdx, rl.IsResult); lv != nil {
+						if lloc, ok := lc.Rebase(engine.Location{Path: rl.Path}, lv); ok {
 							id := newLockID(lloc)
 							extra[id] = extra[id] || rl.Exclusive
 							continue
@@ -211,6 +400,65 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 			out = append(out, a)
 		}
 		return out
+	}
+	// Import callbacks passed to the foreign function.
+	for _, rcb := range rs.Callbacks {
+		if rcb.ParamIdx < 0 || rcb.ParamIdx >= len(args) {
+			continue
+		}
+		t, ok := c.target(call, args[rcb.ParamIdx], nil, s.ctx)
+		if !ok {
+			continue
+		}
+		inner := c.summary(t.fn, t.ctx)
+		if inner == nil {
+			continue
+		}
+		move := c.translator(s, call, inner, t)
+		var cbAccesses []access
+		for _, a := range inner.accesses {
+			if !rcb.Async && !isGo && dependsOnState(a.at, c.stable) {
+				continue
+			}
+			loc, ok := move(a.loc)
+			if !ok {
+				continue
+			}
+			origAt := a.at
+			origEnter := a.enter
+			a.loc, a.at = loc, call
+			a.enter &= inner.free[origAt]
+			if rcb.Async || isGo {
+				a.bodyAt = origAt
+				a.calleeEnter = origEnter
+				a.release |= inner.after[origAt] | channel(rcb.End) | byIdle
+				a.held = a.held.translated(move)
+			} else {
+				a.enter &= signals(rcb.Starts)
+				a.release |= inner.after[origAt]
+				a.held = a.held.translated(move).union(held[call])
+			}
+			c.noteSplit(&a, call)
+			cbAccesses = append(cbAccesses, a)
+		}
+		if len(cbAccesses) == 0 {
+			continue
+		}
+		if rcb.Async || isGo {
+			if len(s.spawns) < maxSpawns {
+				s.spawns = append(s.spawns, spawn{
+					at: call, pos: call.Pos(), body: t.fn, ctx: t.ctx,
+					starts: signals(rcb.Starts), leaves: signals(rcb.Leaves),
+					accesses: cbAccesses,
+				})
+			}
+		} else if isDefer {
+			s.addAtEnd(c, call.(*ssa.Defer), cbAccesses, held)
+		} else {
+			for _, a := range cbAccesses {
+				s.add(a)
+			}
+		}
 	}
 	if isGo {
 		accesses := decode(rs.Accesses, nil, byIdle)
@@ -263,7 +511,18 @@ func (c *checker) foreignHasSpawns(call *ssa.Call) bool {
 		}
 	}
 	rs, ok := c.lookupFact(callee)
-	return ok && len(rs.Spawns) > 0
+	if !ok {
+		return false
+	}
+	if len(rs.Spawns) > 0 {
+		return true
+	}
+	for _, cb := range rs.Callbacks {
+		if cb.Async {
+			return true
+		}
+	}
+	return false
 }
 
 // foreignFact returns the exported RaceSummary of a foreign function, if available.

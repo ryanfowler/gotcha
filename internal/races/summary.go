@@ -851,6 +851,35 @@ func (c *checker) stdlibUses(instr ssa.Instruction, ctx context) []access {
 				addRecv(false)
 			}
 		}
+	case "bufio":
+		if m, ok := callee.Object().(*types.Func); ok {
+			switch recvName(m) {
+			case "Reader":
+				switch name {
+				case "Read", "ReadByte", "ReadBytes", "ReadLine", "ReadRune", "ReadSlice", "ReadString",
+					"Discard", "Peek", "Reset", "UnreadByte", "UnreadRune", "WriteTo":
+					addRecv(true)
+				case "Buffered", "Size":
+					addRecv(false)
+				}
+			case "Writer":
+				switch name {
+				case "Write", "WriteByte", "WriteRune", "WriteString", "Flush", "Reset", "ReadFrom":
+					addRecv(true)
+				case "Available", "AvailableBuffer", "Buffered", "Size":
+					addRecv(false)
+				}
+			}
+		}
+	case "math/rand", "math/rand/v2":
+		if m, ok := callee.Object().(*types.Func); ok && recvName(m) == "Rand" {
+			switch name {
+			case "Int", "Intn", "IntN", "Int31", "Int31n", "Int32", "Int32N", "Int63", "Int63n", "Int64", "Int64N",
+				"Uint", "UintN", "Uint32", "Uint32N", "Uint64", "Uint64N",
+				"Float32", "Float64", "ExpFloat64", "NormFloat64", "Perm", "Read", "Seed", "Shuffle":
+				addRecv(true)
+			}
+		}
 	}
 	return out
 }
@@ -939,19 +968,63 @@ func syncMapRangeFunc(call ssa.CallInstruction) (ssa.Value, bool) {
 	return common.Args[1], true
 }
 
-// onceFunc returns the *sync.Once receiver and the callback of a call of
-// (*sync.Once).Do.
+// onceFunc returns the *sync.Once receiver (or sync.OnceFunc/OnceValue/
+// OnceValues call) and the callback of a once-guarded call.
 func onceFunc(call ssa.CallInstruction) (once, fn ssa.Value, ok bool) {
 	common := call.Common()
-	callee := common.StaticCallee()
-	if callee == nil || len(common.Args) != 2 {
-		return nil, nil, false
+	if callee := common.StaticCallee(); callee != nil && len(common.Args) == 2 {
+		if m, ok := callee.Object().(*types.Func); ok && m.Pkg() != nil &&
+			m.Pkg().Path() == "sync" && recvName(m) == "Once" && m.Name() == "Do" {
+			return common.Args[0], common.Args[1], true
+		}
 	}
-	m, ok := callee.Object().(*types.Func)
-	if !ok || m.Pkg() == nil || m.Pkg().Path() != "sync" || recvName(m) != "Once" || m.Name() != "Do" {
-		return nil, nil, false
+	// Check calls to a function value created by sync.OnceFunc / OnceValue / OnceValues.
+	if !common.IsInvoke() && len(common.Args) == 0 {
+		if orig := resolveOnceWrapper(common.Value); orig != nil {
+			return orig, orig.Call.Args[0], true
+		}
 	}
-	return common.Args[0], common.Args[1], true
+	return nil, nil, false
+}
+
+func resolveOnceWrapper(v ssa.Value) *ssa.Call {
+	for range engine.MaxSteps {
+		switch x := v.(type) {
+		case *ssa.Call:
+			callee := x.Call.StaticCallee()
+			if callee == nil || len(x.Call.Args) != 1 || callee.Signature.Recv() != nil {
+				return nil
+			}
+			m, ok := callee.Object().(*types.Func)
+			if !ok || m.Pkg() == nil || m.Pkg().Path() != "sync" {
+				return nil
+			}
+			switch m.Name() {
+			case "OnceFunc", "OnceValue", "OnceValues":
+				return x
+			}
+			return nil
+		case *ssa.ChangeType:
+			v = x.X
+		case *ssa.FreeVar:
+			val, ok := engine.CapturedValue(x)
+			if !ok {
+				return nil
+			}
+			v = val
+		case *ssa.UnOp:
+			if isLoad(x) {
+				if val, ok := engine.SoleValue(x.X); ok {
+					v = val
+					continue
+				}
+			}
+			return nil
+		default:
+			return nil
+		}
+	}
+	return nil
 }
 
 // alreadyOnce reports whether sync.Once.Do on loc has already run on every
@@ -1008,12 +1081,12 @@ func afterFunc(call *ssa.Call) (fn ssa.Value, waitCancel, ok bool) {
 	return nil, false, false
 }
 
-// groupFunc returns the function that a call of WaitGroup.Go or of
-// errgroup.Group.Go runs in a new goroutine. It fails for a group that
-// runs one goroutine at a time.
+// groupFunc returns the function that a call of WaitGroup.Go,
+// errgroup.Group.Go, or singleflight.Group.DoChan runs in a new goroutine.
+// It fails for a group that runs one goroutine at a time.
 func groupFunc(call *ssa.Call) (ssa.Value, bool) {
 	callee := call.Call.StaticCallee()
-	if callee == nil || len(call.Call.Args) != 2 {
+	if callee == nil {
 		return nil, false
 	}
 	m, ok := callee.Object().(*types.Func)
@@ -1021,12 +1094,14 @@ func groupFunc(call *ssa.Call) (ssa.Value, bool) {
 		return nil, false
 	}
 	switch {
-	case m.Name() == "Go" && m.Pkg().Path() == "sync" && recvName(m) == "WaitGroup":
-	case (m.Name() == "Go" || m.Name() == "TryGo") && isGroupMethod(m) && !hasLimitOne(call.Parent()):
-	default:
-		return nil, false
+	case len(call.Call.Args) == 2 && m.Name() == "Go" && m.Pkg().Path() == "sync" && recvName(m) == "WaitGroup":
+		return call.Call.Args[1], true
+	case len(call.Call.Args) == 2 && (m.Name() == "Go" || m.Name() == "TryGo") && isGroupMethod(m) && !hasLimitOne(call.Parent()):
+		return call.Call.Args[1], true
+	case len(call.Call.Args) == 3 && m.Name() == "DoChan" && m.Pkg().Path() == "golang.org/x/sync/singleflight" && recvName(m) == "Group":
+		return call.Call.Args[2], true
 	}
-	return call.Call.Args[1], true
+	return nil, false
 }
 
 // hasLimitOne reports whether fn limits an errgroup.Group to one

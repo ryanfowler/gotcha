@@ -3,10 +3,13 @@
 package positives
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"maps"
+	"math/rand"
 	"slices"
 	"strconv"
 	"strings"
@@ -506,4 +509,23 @@ func slicesSortRace() bool {
 	s := []int{3, 1, 2}
 	go func() { slices.Sort(s) }()
 	return slices.Contains(s, 2) // want `s\[\.\.\.\] is read here and written`
+}
+
+func onceFuncCloseSendRace() {
+	ch := make(chan int, 1)
+	stop := sync.OnceFunc(func() { close(ch) }) // want `ch is closed here and sent to`
+	go func() { ch <- 1 }()
+	stop()
+}
+
+func randConcurrentRace() int {
+	r := rand.New(rand.NewSource(1))
+	go func() { _ = r.Intn(10) }()
+	return r.Intn(10) // want `r is written here and written`
+}
+
+func bufioWriterRace() {
+	w := bufio.NewWriter(io.Discard)
+	go func() { _, _ = w.WriteString("a") }()
+	_, _ = w.WriteString("b") // want `w is written here and written`
 }

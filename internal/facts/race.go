@@ -17,17 +17,20 @@ type RaceSummary struct {
 	Accesses []RaceAccess
 	// Spawns are goroutines started by the function with parameter-rooted accesses.
 	Spawns []RaceSpawn
+	// Callbacks records how the function invokes function-typed parameters.
+	Callbacks []RaceCallback
 }
 
 func (*RaceSummary) AFact() {}
 
 func (s *RaceSummary) String() string {
-	return fmt.Sprintf("acq=%d rel=%d acc=%d spawns=%d", s.Acquire, s.Release, len(s.Accesses), len(s.Spawns))
+	return fmt.Sprintf("acq=%d rel=%d acc=%d spawns=%d cbs=%d", s.Acquire, s.Release, len(s.Accesses), len(s.Spawns), len(s.Callbacks))
 }
 
-// RaceAccess is one parameter-rooted memory, channel, or test access.
+// RaceAccess is one parameter- or result-rooted memory, channel, or test access.
 type RaceAccess struct {
 	ParamIdx    int
+	IsResult    bool
 	Path        string
 	Use         uint8
 	Write       bool
@@ -40,9 +43,10 @@ type RaceAccess struct {
 	UnknownLock bool
 }
 
-// RaceLock is a parameter-rooted lock held at a RaceAccess.
+// RaceLock is a parameter- or result-rooted lock held at a RaceAccess.
 type RaceLock struct {
 	ParamIdx  int
+	IsResult  bool
 	Path      string
 	Exclusive bool
 }
@@ -52,4 +56,14 @@ type RaceSpawn struct {
 	Starts   uint16
 	Leaves   uint16
 	Accesses []RaceAccess
+}
+
+// RaceCallback records how an exported function invokes a function-typed
+// parameter (synchronously or asynchronously in a new goroutine).
+type RaceCallback struct {
+	ParamIdx int
+	Async    bool
+	Starts   uint16
+	Leaves   uint16
+	End      uint8
 }
