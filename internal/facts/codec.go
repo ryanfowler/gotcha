@@ -115,18 +115,31 @@ func (s *LockSummary) IsZero() bool {
 		!s.IsLockWrapper && !s.ReturnsFresh && !s.MaybeFresh && !s.Opaque
 }
 
-// Normalize sorts and deduplicates the parameter list.
+// Normalize sorts and deduplicates the index lists, and makes the two
+// booleans agree with their lists.
 func (s *UnsafeSummary) Normalize() {
-	slices.Sort(s.MutatesByteSliceParam)
-	s.MutatesByteSliceParam = slices.Compact(s.MutatesByteSliceParam)
-	if len(s.MutatesByteSliceParam) == 0 {
-		s.MutatesByteSliceParam = nil
+	for _, list := range []*[]int{&s.DerivedResults, &s.ReadOnlyResults, &s.ForeignResults, &s.MutatesByteSliceParam} {
+		slices.Sort(*list)
+		*list = slices.Compact(*list)
+		if len(*list) == 0 {
+			*list = nil
+		}
 	}
+	// A summary that only sets a boolean is about the first result.
+	if s.ReturnsDerivedUintptr && s.DerivedResults == nil {
+		s.DerivedResults = []int{0}
+	}
+	if s.ReturnsReadOnlyBytes && s.ReadOnlyResults == nil {
+		s.ReadOnlyResults = []int{0}
+	}
+	s.ReturnsDerivedUintptr = s.DerivedResults != nil
+	s.ReturnsReadOnlyBytes = s.ReadOnlyResults != nil
 }
 
 // IsZero reports whether the summary carries no information.
 func (s *UnsafeSummary) IsZero() bool {
 	return !s.ReturnsDerivedUintptr && !s.ReturnsReadOnlyBytes &&
+		len(s.DerivedResults) == 0 && len(s.ReadOnlyResults) == 0 && len(s.ForeignResults) == 0 &&
 		len(s.MutatesByteSliceParam) == 0 && !s.Opaque
 }
 

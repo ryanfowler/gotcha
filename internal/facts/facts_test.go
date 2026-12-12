@@ -167,8 +167,17 @@ func TestSummaryStrings(t *testing.T) {
 		t.Errorf("empty LockSummary.String = %q", got)
 	}
 	u := &UnsafeSummary{ReturnsDerivedUintptr: true, MutatesByteSliceParam: []int{0}}
+	u.Normalize()
 	if got, want := u.String(), "returns-uintptr mutates[0]"; got != want {
 		t.Errorf("UnsafeSummary.String = %q, want %q", got, want)
+	}
+	u = &UnsafeSummary{DerivedResults: []int{1}, ReadOnlyResults: []int{2, 0}, ForeignResults: []int{0}}
+	u.Normalize()
+	if got, want := u.String(), "returns-uintptr[1] returns-readonly[0 2] returns-foreign"; got != want {
+		t.Errorf("UnsafeSummary.String = %q, want %q", got, want)
+	}
+	if !u.ReturnsDerivedUintptr || !u.ReturnsReadOnlyBytes {
+		t.Error("Normalize must set the booleans from the index lists")
 	}
 }
 
