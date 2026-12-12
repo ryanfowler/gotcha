@@ -430,3 +430,67 @@ func TestFreshnessPrivate(t *testing.T) {
 		})
 	}
 }
+
+func TestMayPrecede(t *testing.T) {
+	res := buildSSA(t, `package p
+
+type T struct{ n int }
+
+func sink(*T) {}
+
+func loop(k int) {
+	for i := 0; i < k; i++ {
+		t := &T{}
+		t.n = i
+		sink(t)
+	}
+}
+
+func straight() {
+	t := &T{}
+	t.n = 1
+	sink(t)
+	t.n = 2
+}
+`)
+	find := func(fn *ssa.Function) (alloc *ssa.Alloc, stores []*ssa.Store, call *ssa.Call) {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				switch x := instr.(type) {
+				case *ssa.Alloc:
+					alloc = x
+				case *ssa.Store:
+					stores = append(stores, x)
+				case *ssa.Call:
+					call = x
+				}
+			}
+		}
+		return alloc, stores, call
+	}
+
+	alloc, stores, call := find(srcFunc(t, res, "loop"))
+	if alloc == nil || len(stores) != 1 || call == nil {
+		t.Fatal("unexpected SSA form of loop")
+	}
+	if !MayPrecede(call, stores[0], nil) {
+		t.Error("in a loop, the call can run before the store of the next iteration")
+	}
+	if MayPrecede(call, stores[0], alloc) {
+		t.Error("the store works on a new object: the call of an earlier iteration does not count")
+	}
+	if !MayPrecede(stores[0], call, alloc) {
+		t.Error("the store runs before the call in one iteration")
+	}
+
+	alloc, stores, call = find(srcFunc(t, res, "straight"))
+	if len(stores) != 2 {
+		t.Fatal("unexpected SSA form of straight")
+	}
+	if MayPrecede(call, stores[0], alloc) || !MayPrecede(call, stores[1], alloc) {
+		t.Error("the call runs after the first store and before the second")
+	}
+	if MayPrecede(call, call, nil) {
+		t.Error("an instruction does not precede itself")
+	}
+}

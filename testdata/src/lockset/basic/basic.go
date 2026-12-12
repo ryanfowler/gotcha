@@ -64,7 +64,7 @@ func (s *Store) Mixed(c bool) int {
 	} else {
 		s.rw.RLock()
 	}
-	v := s.n // want `read Store.n held<p0.rw:R>$`
+	v := s.n // want `read Store.n held<p0.rw:R> maybe<p0.rw>$`
 	if c {
 		s.rw.Unlock()
 	} else {

@@ -19,6 +19,7 @@ import (
 	"go/token"
 	"go/types"
 	"reflect"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -75,7 +76,10 @@ type FuncInfo struct {
 	Opaque bool
 
 	sites map[ssa.Instruction]*CallSite
-	fresh *engine.Freshness
+	// fresh knows the objects that are new for certain. maybeFresh also
+	// accepts the results of functions that return a new object on some
+	// paths only.
+	fresh, maybeFresh *engine.Freshness
 }
 
 // Touch is one access to a struct field.
@@ -89,6 +93,9 @@ type Touch struct {
 	// Atomic is true if every use of the field address goes through
 	// sync/atomic.
 	Atomic bool
+	// Element is true for a write to an element of the slice that the
+	// field holds. The field itself does not change.
+	Element bool
 
 	// Base names the struct that owns the field, in the same frame as
 	// Locks. BaseOK is false if the struct has no canonical key.
@@ -186,6 +193,9 @@ type pkgAnalysis struct {
 	// Phase 2 state, see summary.go.
 	entries map[*ssa.Function]*Entry
 	uses    map[*ssa.Function][]use
+	// ifaceTypes holds the named types that the package converts to an
+	// interface.
+	ifaceTypes map[*types.TypeName]bool
 }
 
 // info returns the phase 1 result for a function of this package. It
@@ -274,29 +284,32 @@ func newFuncAnalysis(pkg *pkgAnalysis, fn *ssa.Function) *funcAnalysis {
 		loads:     make(map[*ssa.UnOp]Held),
 		wrapper:   make(map[int]LockSet),
 	}
-	fa.info.fresh = &engine.Freshness{
-		IsFreshCall: func(call *ssa.Call) bool {
-			callee := pkg.soleCallee(call)
-			if callee == nil {
-				return false
-			}
-			sum := pkg.summary(callee)
-			return sum != nil && sum.ReturnsFresh
-		},
-		// Phase 2 decides which parameters are private; until then the
-		// entries map is nil and no parameter is.
-		IsPrivateParam: func(p *ssa.Parameter) bool {
-			entry := pkg.entries[p.Parent()]
-			if entry == nil {
-				return false
-			}
-			for i, q := range p.Parent().Params {
-				if q == p {
-					return entry.PrivateParams[i]
-				}
-			}
+	// Phase 2 decides which parameters are private; until then the
+	// entries map is nil and no parameter is.
+	privateParam := func(p *ssa.Parameter) bool {
+		entry := pkg.entries[p.Parent()]
+		return entry != nil && entry.PrivateParams[slices.Index(p.Parent().Params, p)]
+	}
+	freshCall := func(call *ssa.Call, orMaybe bool) bool {
+		callee := pkg.soleCallee(call)
+		if callee == nil {
 			return false
-		},
+		}
+		if isPoolGet(callee) {
+			// The caller owns an object from a sync.Pool until it
+			// puts the object back.
+			return true
+		}
+		sum := pkg.summary(callee)
+		return sum != nil && (sum.ReturnsFresh || (orMaybe && sum.MaybeFresh))
+	}
+	fa.info.fresh = &engine.Freshness{
+		IsFreshCall:    func(call *ssa.Call) bool { return freshCall(call, false) },
+		IsPrivateParam: privateParam,
+	}
+	fa.info.maybeFresh = &engine.Freshness{
+		IsFreshCall:    func(call *ssa.Call) bool { return freshCall(call, true) },
+		IsPrivateParam: privateParam,
 	}
 	return fa
 }
@@ -765,6 +778,7 @@ func (fa *funcAnalysis) touch(f *ssa.FieldAddr, kind facts.AccessKind, atomic bo
 		t.Atomic = t.Atomic && atomic
 		if kind == facts.AccessWrite && t.Kind == facts.AccessRead {
 			t.Kind, t.held, t.at, t.detached = kind, held, use, detached
+			t.Element = isElementStore(use)
 		}
 		return
 	}
@@ -780,6 +794,7 @@ func (fa *funcAnalysis) touch(f *ssa.FieldAddr, kind facts.AccessKind, atomic bo
 		Var:      fieldVar(f),
 		Kind:     kind,
 		Atomic:   atomic,
+		Element:  kind == facts.AccessWrite && isElementStore(use),
 		held:     held,
 		at:       use,
 		detached: detached,
@@ -825,6 +840,20 @@ func (fa *funcAnalysis) stale(v ssa.Value, now Held, seen map[*ssa.Phi]bool) boo
 			return false
 		}
 	}
+}
+
+// isElementStore reports whether instr stores to an element of a slice.
+func isElementStore(instr ssa.Instruction) bool {
+	store, ok := instr.(*ssa.Store)
+	if !ok {
+		return false
+	}
+	ia, ok := store.Addr.(*ssa.IndexAddr)
+	if !ok {
+		return false
+	}
+	_, isSlice := ia.X.Type().Underlying().(*types.Slice)
+	return isSlice
 }
 
 // fieldVar returns the declaration of the field that f selects.
@@ -951,4 +980,29 @@ func (a *pkgAnalysis) noteDynamicLock(recv ssa.Value) {
 			return
 		}
 	}
+}
+
+// isPoolGet reports whether fn is (*sync.Pool).Get.
+func isPoolGet(fn *ssa.Function) bool {
+	obj, ok := fn.Object().(*types.Func)
+	if !ok || obj.Pkg() == nil || obj.Pkg().Path() != "sync" || obj.Name() != "Get" {
+		return false
+	}
+	recv := obj.Signature().Recv()
+	return recv != nil && recvTypeName(recv.Type()) == "Pool"
+}
+
+// isSyncLockOp reports whether fn is a lock method of sync.Mutex or
+// sync.RWMutex. These calls start no goroutine.
+func isSyncLockOp(fn *ssa.Function) bool {
+	obj, ok := fn.Object().(*types.Func)
+	if !ok || obj.Pkg() == nil || obj.Pkg().Path() != "sync" {
+		return false
+	}
+	recv := obj.Signature().Recv()
+	if recv == nil {
+		return false
+	}
+	name := recvTypeName(recv.Type())
+	return name == "Mutex" || name == "RWMutex"
 }

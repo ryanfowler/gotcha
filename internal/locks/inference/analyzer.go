@@ -1,0 +1,87 @@
+// Package inference is Module A of goguard: zero-annotation thread-safety
+// analysis of struct fields.
+//
+// The analyzer needs no annotations. It observes which mutex is held at
+// each access to a struct field, infers the guard of a field from the
+// accesses that agree, and reports the accesses that do not hold it.
+package inference
+
+import (
+	"flag"
+	"reflect"
+
+	"golang.org/x/tools/go/analysis"
+
+	"github.com/ryanfowler/goguard/internal/locks/lockset"
+	"github.com/ryanfowler/goguard/internal/report"
+)
+
+// Config holds the tuning parameters of Module A.
+type Config struct {
+	// MinAccesses is the smallest number of counted accesses to a field
+	// for which a guard is inferred.
+	MinAccesses int
+	// DominanceRatio is the smallest share of the accesses that must hold
+	// the same lock.
+	DominanceRatio float64
+	// IncludeTests makes accesses in _test.go files count and reportable.
+	IncludeTests bool
+}
+
+// DefaultConfig returns the default tuning parameters.
+func DefaultConfig() Config {
+	return Config{MinAccesses: 4, DominanceRatio: 0.75}
+}
+
+// minGuarded is the smallest number of accesses that must hold a lock
+// before the lock can be inferred as a guard.
+const minGuarded = 3
+
+// minHolderFuncs is the smallest number of different functions that must
+// access a field under a lock before the lock can be inferred as its
+// guard. This rule is a deliberate addition to the specification: it
+// keeps one long function from deciding the guard of a field.
+const minHolderFuncs = 2
+
+// Result is the output of Module A for one package.
+type Result struct {
+	Findings []report.Finding
+	Matrices []report.LockMatrixReport
+}
+
+// Analyzer is Module A with the default configuration. Its flags
+// -min-accesses, -dominance-ratio, and -include-tests change the
+// configuration.
+var Analyzer = NewAnalyzer(DefaultConfig())
+
+// NewAnalyzer returns a Module A analyzer that starts with cfg. The flags
+// of the returned analyzer change its own copy of the configuration.
+func NewAnalyzer(cfg Config) *analysis.Analyzer {
+	c := &cfg
+	a := &analysis.Analyzer{
+		Name: "goguardlocks",
+		Doc: "reports struct fields accessed without their inferred mutex\n\n" +
+			"The analyzer infers which mutex guards each struct field from the\n" +
+			"accesses that hold one, without annotations. It reports accesses\n" +
+			"that do not hold the guard (unlocked-field-access) and writes made\n" +
+			"under a read lock (write-under-rlock).",
+		Requires:   []*analysis.Analyzer{lockset.Analyzer},
+		ResultType: reflect.TypeFor[*Result](),
+		Run: func(pass *analysis.Pass) (any, error) {
+			r := &runner{
+				pass:  pass,
+				cfg:   *c,
+				locks: pass.ResultOf[lockset.Analyzer].(*lockset.Result),
+			}
+			return r.run(), nil
+		},
+	}
+	a.Flags.Init(a.Name, flag.ContinueOnError)
+	a.Flags.IntVar(&c.MinAccesses, "min-accesses", c.MinAccesses,
+		"smallest number of accesses to a field for which a guard is inferred")
+	a.Flags.Float64Var(&c.DominanceRatio, "dominance-ratio", c.DominanceRatio,
+		"smallest share of accesses that must hold the same lock")
+	a.Flags.BoolVar(&c.IncludeTests, "include-tests", c.IncludeTests,
+		"count and report accesses in _test.go files")
+	return a
+}

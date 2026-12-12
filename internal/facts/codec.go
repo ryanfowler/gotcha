@@ -112,7 +112,7 @@ func (s *LockSummary) IsZero() bool {
 	return len(s.Acquires) == 0 && len(s.Releases) == 0 && len(s.Uncertain) == 0 &&
 		len(s.RequiredLocks) == 0 && len(s.FieldTouches) == 0 &&
 		!s.UnknownAcquired && !s.UnknownReleased &&
-		!s.IsLockWrapper && !s.ReturnsFresh && !s.Opaque
+		!s.IsLockWrapper && !s.ReturnsFresh && !s.MaybeFresh && !s.Opaque
 }
 
 // Normalize sorts and deduplicates the parameter list.

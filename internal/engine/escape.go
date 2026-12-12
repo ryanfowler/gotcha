@@ -2,6 +2,7 @@ package engine
 
 import (
 	"go/types"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 )
@@ -339,8 +340,9 @@ func (f *Freshness) Private(addr ssa.Value, at ssa.Instruction) bool {
 	if root.Parent() != at.Parent() {
 		return false
 	}
+	birth, _ := root.(ssa.Instruction)
 	for _, e := range escapes {
-		if mayPrecede(e, at) {
+		if MayPrecede(e, at, birth) {
 			return false
 		}
 	}
@@ -363,6 +365,11 @@ func (f *Freshness) isNewObject(v ssa.Value) bool {
 		// The first result of a constructor that also returns an error.
 		call, ok := x.Tuple.(*ssa.Call)
 		return ok && x.Index == 0 && f.IsFreshCall != nil && f.IsFreshCall(call)
+	case *ssa.TypeAssert:
+		// A fresh object that arrives as an interface value, as from
+		// (*sync.Pool).Get.
+		call, ok := x.X.(*ssa.Call)
+		return ok && !x.CommaOk && f.IsFreshCall != nil && f.IsFreshCall(call)
 	case *ssa.Parameter:
 		return f.IsPrivateParam != nil && f.IsPrivateParam(x)
 	}
@@ -418,34 +425,52 @@ func ObjectRoot(v ssa.Value) ssa.Value {
 	}
 }
 
-// mayPrecede reports whether instruction a can execute before instruction
-// b in one run of their function.
-func mayPrecede(a, b ssa.Instruction) bool {
-	ab, bb := a.Block(), b.Block()
-	if ab == bb {
-		for _, instr := range ab.Instrs {
-			if instr == a {
-				return a != b
-			}
-			if instr == b {
-				break
+// MayPrecede reports whether instruction a can execute before instruction
+// b in one run of their function, on a path that does not execute the
+// instruction birth again. birth can be nil.
+//
+// birth is the instruction that creates an object. In a loop, each
+// execution of birth creates a new object, so an event in an earlier
+// iteration is an event on another object.
+func MayPrecede(a, b, birth ssa.Instruction) bool {
+	if a == b {
+		return false
+	}
+	// scan walks the instructions of a block from index start. It
+	// reports whether it found b, and whether the walk reached the end
+	// of the block.
+	scan := func(blk *ssa.BasicBlock, start int) (found, through bool) {
+		for _, instr := range blk.Instrs[start:] {
+			switch instr {
+			case b:
+				return true, false
+			case birth:
+				return false, false
 			}
 		}
-		// a follows b in the block: a precedes b only through a loop.
+		return false, true
+	}
+	ab := a.Block()
+	found, through := scan(ab, slices.Index(ab.Instrs, a)+1)
+	if found || !through {
+		return found
 	}
 	seen := make(map[*ssa.BasicBlock]bool)
-	work := append([]*ssa.BasicBlock(nil), ab.Succs...)
+	work := slices.Clone(ab.Succs)
 	for len(work) > 0 {
 		blk := work[len(work)-1]
 		work = work[:len(work)-1]
-		if blk == bb {
-			return true
-		}
 		if seen[blk] {
 			continue
 		}
 		seen[blk] = true
-		work = append(work, blk.Succs...)
+		found, through := scan(blk, 0)
+		if found {
+			return true
+		}
+		if through {
+			work = append(work, blk.Succs...)
+		}
 	}
 	return false
 }

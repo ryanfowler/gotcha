@@ -83,11 +83,15 @@ func (s KeySet) String() string {
 // it did not hold a lock of its own. The caller must then hold the lock
 // on entry, as for sync.Cond.Wait. The net effect of such a function is
 // its effect on a held lock; see netBits.
+//
+// mixed is true if the paths that reach the point hold the lock in
+// different modes. mode is then shared, but some paths hold more.
 type status struct {
 	bits      facts.EffectBits
 	mode      facts.LockMode
 	frozen    bool
 	entryHeld bool
+	mixed     bool
 }
 
 // netBits returns the effect that a caller observes.
@@ -129,6 +133,7 @@ func (s status) then(e status) status {
 			out.bits |= c.may
 		}
 	}
+	out.mixed = e.mixed || (e.bits&facts.MustIfFree == 0 && s.mixed)
 	out.entryHeld = s.entryHeld ||
 		((e.entryHeld || e.bits == facts.EffectRelease) && s.bits&facts.MayIfFree == 0)
 	out.frozen = s.frozen || e.frozen ||
@@ -150,6 +155,7 @@ func (s status) join(o status) status {
 		mode:      weakerMode(s.mode, o.mode),
 		frozen:    s.frozen || o.frozen,
 		entryHeld: s.entryHeld || o.entryHeld,
+		mixed:     s.mixed || o.mixed || (s.mode != o.mode && s.mode != facts.LockNone && o.mode != facts.LockNone),
 	}
 	if out.frozen {
 		out.bits |= facts.MustIfHeld | facts.MayIfHeld
@@ -507,7 +513,8 @@ type Entry struct {
 	// Locks are held by every known caller.
 	Locks LockSet
 	// Maybe holds the locks that some known callers hold and others do
-	// not.
+	// not. A lock that is in Locks and also in Maybe is held by every
+	// caller, but not by all in the same mode.
 	Maybe KeySet
 	// Unknown is true if the callers are not known, or if a caller may
 	// hold locks that have no canonical key. An access with no known
@@ -518,6 +525,9 @@ type Entry struct {
 	// Async is true if the function can start on another goroutine or at
 	// a time that the analysis does not know.
 	Async bool
+	// Init is true if the function runs only during package
+	// initialization, on the goroutine that initializes the package.
+	Init bool
 	// PrivateParams holds the indices of the frame parameters that, at
 	// every known call, point to an object that no other goroutine can
 	// see yet (the constructor-helper pattern).
@@ -525,7 +535,7 @@ type Entry struct {
 }
 
 func (e Entry) equal(o Entry) bool {
-	return e.Unknown == o.Unknown && e.Once == o.Once && e.Async == o.Async &&
+	return e.Unknown == o.Unknown && e.Once == o.Once && e.Async == o.Async && e.Init == o.Init &&
 		maps.Equal(e.Locks, o.Locks) && maps.Equal(e.Maybe, o.Maybe) &&
 		maps.Equal(e.PrivateParams, o.PrivateParams)
 }
@@ -533,12 +543,17 @@ func (e Entry) equal(o Entry) bool {
 // extend returns the lock state at a point with local state h in a
 // function that started with entry e: the locks held for certain, the
 // locks that are possibly held, and whether unnamed locks may be held.
+//
+// A lock can be in both sets. It is then held for certain in the
+// returned mode, and possibly in a stronger mode.
 func (e Entry) extend(h Held) (locks LockSet, maybe KeySet, unknown bool) {
 	locks, maybe = make(LockSet), make(KeySet)
+	seen := make(KeySet)
 	visit := func(k engine.LockKey) {
-		if _, done := locks[k]; done || maybe[k] {
+		if seen[k] {
 			return
 		}
+		seen[k] = true
 		st := h.status(k)
 		entryMode, heldOnEntry := e.Locks[k]
 		var must, may bool
@@ -554,10 +569,15 @@ func (e Entry) extend(h Held) (locks LockSet, maybe KeySet, unknown bool) {
 		switch {
 		case must && st.bits&facts.MustIfFree != 0:
 			locks[k] = st.mode
+			maybe[k] = st.mixed
 		case must:
 			locks[k] = weakerMode(entryMode, st.mode)
+			maybe[k] = st.mixed || e.Maybe[k] || (st.mode != facts.LockNone && st.mode != entryMode)
 		case may:
 			maybe[k] = true
+		}
+		if !maybe[k] {
+			delete(maybe, k)
 		}
 	}
 	for k := range e.Locks {

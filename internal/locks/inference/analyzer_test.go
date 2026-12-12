@@ -1,0 +1,125 @@
+package inference_test
+
+import (
+	"path/filepath"
+	"testing"
+
+	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/ryanfowler/goguard/internal/locks/inference"
+)
+
+func testdata(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.Abs(filepath.Join("..", "..", "..", "testdata"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// TestPositives checks the accesses that must be reported.
+func TestPositives(t *testing.T) {
+	analysistest.Run(t, testdata(t), inference.Analyzer, "inference/positives")
+}
+
+// TestTraps checks code that looks unsafe and is not: no diagnostics.
+func TestTraps(t *testing.T) {
+	analysistest.Run(t, testdata(t), inference.Analyzer, "inference/traps")
+}
+
+// TestIncludeTests checks that test files are skipped by default and
+// analyzed with -include-tests.
+func TestIncludeTests(t *testing.T) {
+	cfg := inference.DefaultConfig()
+	cfg.IncludeTests = true
+	analysistest.Run(t, testdata(t), inference.NewAnalyzer(cfg), "inference/tests")
+
+	res := analysistest.Run(discard{t}, testdata(t), inference.Analyzer, "inference/tests")
+	for _, r := range res {
+		if n := len(r.Diagnostics); n != 0 {
+			t.Errorf("%s: %d diagnostics without -include-tests, want 0", r.Pass.Pkg.Path(), n)
+		}
+	}
+}
+
+// discard hides the "no diagnostic was reported" errors of a run whose
+// diagnostics the test checks itself.
+type discard struct{ *testing.T }
+
+func (discard) Errorf(string, ...any) {}
+
+// TestMatrix checks the lock-access matrix of one struct.
+func TestMatrix(t *testing.T) {
+	res := analysistest.Run(t, testdata(t), inference.Analyzer, "inference/positives")
+	found := false
+	for _, r := range res {
+		for _, m := range r.Result.(*inference.Result).Matrices {
+			if m.Struct != "Store" {
+				continue
+			}
+			found = true
+			if m.Outliers != 2 {
+				t.Errorf("Store has %d outliers, want 2", m.Outliers)
+			}
+			for _, f := range m.Fields {
+				if f.Name != "items" {
+					continue
+				}
+				if f.Guard != "Store.mu" || f.Protected != 5 || f.Total != 6 {
+					t.Errorf("items: guard %q %d/%d, want Store.mu 5/6", f.Guard, f.Protected, f.Total)
+				}
+				status := make(map[string]string)
+				for _, c := range f.Cells {
+					status[c.Method] = c.Status
+				}
+				if status["Peek"] != "unlocked" || status["Get"] != "lock" || status["NewStore"] != "exempt" {
+					t.Errorf("cell status = %v", status)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Error("no matrix for Store")
+	}
+}
+
+// TestPrecision checks small programs that are safe for a reason that
+// the analysis must respect. Each directory holds one program, and none
+// of them has a diagnostic.
+func TestPrecision(t *testing.T) {
+	analysistest.Run(t, testdata(t), inference.Analyzer, "inference/precision/...")
+}
+
+// TestThresholds checks the inference thresholds at their limits.
+func TestThresholds(t *testing.T) {
+	analysistest.Run(t, testdata(t), inference.Analyzer, "inference/thresholds/...")
+
+	for name, change := range map[string]func(*inference.Config){
+		"min-accesses 5":      func(c *inference.Config) { c.MinAccesses = 5 },
+		"dominance-ratio 0.8": func(c *inference.Config) { c.DominanceRatio = 0.8 },
+	} {
+		cfg := inference.DefaultConfig()
+		change(&cfg)
+		res := analysistest.Run(discard{t}, testdata(t), inference.NewAnalyzer(cfg), "inference/thresholds/limit")
+		for _, r := range res {
+			if n := len(r.Diagnostics); n != 0 {
+				t.Errorf("%s: %d diagnostics, want 0", name, n)
+			}
+		}
+	}
+}
+
+// TestFlags checks that the analyzer flags change its configuration.
+func TestFlags(t *testing.T) {
+	a := inference.NewAnalyzer(inference.DefaultConfig())
+	if err := a.Flags.Set("min-accesses", "5"); err != nil {
+		t.Fatal(err)
+	}
+	res := analysistest.Run(discard{t}, testdata(t), a, "inference/thresholds/limit")
+	for _, r := range res {
+		if n := len(r.Diagnostics); n != 0 {
+			t.Errorf("-min-accesses=5: %d diagnostics, want 0", n)
+		}
+	}
+}

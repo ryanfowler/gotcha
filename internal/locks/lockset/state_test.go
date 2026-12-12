@@ -163,7 +163,7 @@ func TestJoin(t *testing.T) {
 	if j.MustHeld().String() != "p0.rw:R" {
 		t.Errorf("MustHeld = %q, want p0.rw:R", j.MustHeld())
 	}
-	if got := extend(j, "entry1"); got != "p0.rw:R | p0.entry1 p0.mu" {
+	if got := extend(j, "entry1"); got != "p0.rw:R | p0.entry1 p0.mu p0.rw" {
 		t.Errorf("joined state = %q", got)
 	}
 	if j.unknown != 1 {

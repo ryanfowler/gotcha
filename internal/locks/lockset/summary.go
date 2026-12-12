@@ -60,7 +60,7 @@ func (fa *funcAnalysis) buildSummary() *facts.LockSummary {
 			break
 		}
 	}
-	sum.ReturnsFresh = fa.returnsFresh()
+	sum.ReturnsFresh, sum.MaybeFresh = fa.returnsFresh()
 	return sum
 }
 
@@ -68,29 +68,48 @@ func (fa *funcAnalysis) buildSummary() *facts.LockSummary {
 // a pointer to an object that it created and did not publish. A return
 // of nil, as on an error path, is accepted next to at least one such
 // return.
-func (fa *funcAnalysis) returnsFresh() bool {
+//
+// maybe is true if only some of the returned values are such objects, as
+// in a function that takes an object from a free list or else allocates
+// one.
+func (fa *funcAnalysis) returnsFresh() (fresh, maybe bool) {
 	results := fa.fn.Signature.Results()
 	if results.Len() == 0 {
-		return false
+		return false, false
 	}
 	if _, isPtr := results.At(0).Type().Underlying().(*types.Pointer); !isPtr {
-		return false
+		return false, false
 	}
-	found := false
+	created, other := 0, 0
+	seen := make(map[*ssa.Phi]bool)
+	var visit func(v ssa.Value)
+	visit = func(v ssa.Value) {
+		switch x := v.(type) {
+		case *ssa.Const:
+			if x.Value != constant.Value(nil) {
+				other++
+			}
+		case *ssa.Phi:
+			if !seen[x] {
+				seen[x] = true
+				for _, edge := range x.Edges {
+					visit(edge)
+				}
+			}
+		default:
+			if fa.info.fresh.NeverEscapes(v) {
+				created++
+			} else {
+				other++
+			}
+		}
+	}
 	for _, b := range fa.fn.Blocks {
-		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		if !ok || len(ret.Results) == 0 {
-			continue
+		if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok && len(ret.Results) > 0 {
+			visit(ret.Results[0])
 		}
-		if c, isConst := ret.Results[0].(*ssa.Const); isConst && c.Value == constant.Value(nil) {
-			continue // nil
-		}
-		if !fa.info.fresh.NeverEscapes(ret.Results[0]) {
-			return false
-		}
-		found = true
 	}
-	return found
+	return created > 0 && other == 0, created > 0 && other > 0
 }
 
 // effectInCaller translates the net effect of a callee summary into the
@@ -120,15 +139,6 @@ func effectInCaller(sum *facts.LockSummary, call *ssa.CallCommon, callee, caller
 	return e
 }
 
-// frameOf returns the function whose parameters root the lock keys of fn:
-// fn itself, or its outermost enclosing function if fn is a closure.
-func frameOf(fn *ssa.Function) *ssa.Function {
-	for fn.Parent() != nil {
-		fn = fn.Parent()
-	}
-	return fn
-}
-
 // keyInCaller translates a key from the frame of callee to the frame of
 // caller at the given call.
 func keyInCaller(k engine.LockKey, call *ssa.CallCommon, callee, caller *ssa.Function) (engine.LockKey, bool) {
@@ -137,7 +147,7 @@ func keyInCaller(k engine.LockKey, call *ssa.CallCommon, callee, caller *ssa.Fun
 	}
 	if callee.Parent() != nil {
 		// A closure shares the frame of the function that declares it.
-		return k, frameOf(callee) == frameOf(caller)
+		return k, engine.Frame(callee) == engine.Frame(caller)
 	}
 	arg, ok := callArg(call, callee, k.ParamIdx)
 	if !ok {
@@ -159,7 +169,7 @@ type argFunc func(i int) (ssa.Value, bool)
 // each parameter through which the callee can reach it.
 func keysInCallee(k engine.LockKey, callee, user *ssa.Function, arg argFunc) []engine.LockKey {
 	if callee.Parent() != nil {
-		if frameOf(callee) == frameOf(user) {
+		if engine.Frame(callee) == engine.Frame(user) {
 			return []engine.LockKey{k}
 		}
 		if k.IsGlobal() {
@@ -245,7 +255,15 @@ type context struct {
 	async bool
 	// private holds the parameters that receive a private object.
 	private map[int]bool
-	site    *CallSite // nil for a value use
+	// init is true if the user runs only during package initialization.
+	init bool
+	// unnamed is true if the user holds, or may hold, a lock that has
+	// no name in the frame of the function that starts.
+	unnamed bool
+	// mixed holds the locks in locks that the user holds for certain in
+	// the given mode and possibly in a stronger mode.
+	mixed KeySet
+	site  *CallSite // nil for a value use
 }
 
 // resolveEntries is phase 2. It computes the entry context of every
@@ -282,10 +300,10 @@ func (a *pkgAnalysis) resolveEntries(infos []*FuncInfo) []Outlier {
 		if fn.Parent() != nil {
 			return a.closureEntry(fn)
 		}
-		if !liftable(fn) {
-			return Entry{}, true // an entry point: callers hold nothing
-		}
 		contexts, pending := a.helperContexts(fn, callers[fn])
+		if !liftable(fn) {
+			return a.publicEntry(fn, contexts), true
+		}
 		if fn.Signature.Recv() != nil && dynamic[fn.Name()] {
 			contexts = append(contexts, context{async: true})
 		}
@@ -344,26 +362,58 @@ func (a *pkgAnalysis) resolveEntries(infos []*FuncInfo) []Outlier {
 // state of each of its touches.
 func (a *pkgAnalysis) finishTouches(fi *FuncInfo) {
 	inTest := a.inTestFile(fi.Fn)
-	inInit := isInit(frameOf(fi.Fn)) && a.runsInline(fi.Fn, frameOf(fi.Fn))
+	inInit := a.runsInInit(fi.Fn)
 	for _, t := range fi.Touches {
 		var unknown bool
 		t.Locks, t.Maybe, unknown = fi.Entry.extend(t.held)
-		t.Ambiguous = unknown || fi.Opaque || t.detached
 		t.Once = fi.Entry.Once
-		t.Private = inInit || a.private(fi, t.Addr.X, t.at)
+		t.Private = inInit || a.private(fi, fi.fresh, t.Addr.X, t.at) || a.beforeGoroutines(t.at)
+		// An object that is new on some paths only is no evidence
+		// before it escapes.
+		maybePrivate := a.private(fi, fi.maybeFresh, t.Addr.X, t.at)
+		t.Ambiguous = unknown || fi.Opaque || t.detached || (maybePrivate && !t.Private)
 		t.InTest = inTest
 	}
 }
 
 // private reports whether the object behind addr is private to the
-// running goroutine when the instruction at executes in fi.Fn.
-func (a *pkgAnalysis) private(fi *FuncInfo, addr ssa.Value, at ssa.Instruction) bool {
-	if !fi.fresh.Private(addr, at) {
+// running goroutine when the instruction at executes in fi.Fn. fresh
+// tells which objects are new.
+func (a *pkgAnalysis) private(fi *FuncInfo, fresh *engine.Freshness, addr ssa.Value, at ssa.Instruction) bool {
+	if !fresh.Private(addr, at) {
 		return false
 	}
 	// The object belongs to an enclosing function if the access is in a
 	// closure. The closure must then run as part of that function.
 	return a.runsInline(fi.Fn, engine.ObjectRoot(addr).Parent())
+}
+
+// beforeGoroutines reports whether the instruction at is in func main of
+// a command and runs before the program can have a second goroutine: no
+// go statement and no call can execute before it.
+func (a *pkgAnalysis) beforeGoroutines(at ssa.Instruction) bool {
+	fn := at.Parent()
+	if a.pass.Pkg.Name() != "main" || fn.Name() != "main" || fn.Parent() != nil || fn.Signature.Recv() != nil {
+		return false
+	}
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			call, ok := instr.(ssa.CallInstruction)
+			if !ok {
+				continue
+			}
+			if _, isBuiltin := call.Common().Value.(*ssa.Builtin); isBuiltin {
+				continue
+			}
+			if callee := call.Common().StaticCallee(); callee != nil && isSyncLockOp(callee) {
+				continue
+			}
+			if instr == at || engine.MayPrecede(instr, at, nil) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // runsInline reports whether fn always runs as part of a call of outer,
@@ -377,6 +427,18 @@ func (a *pkgAnalysis) runsInline(fn, outer *ssa.Function) bool {
 		}
 	}
 	return fn == outer
+}
+
+// runsInInit reports whether fn runs only during package initialization:
+// it is part of an initializer, or of a helper that only initializers
+// call.
+func (a *pkgAnalysis) runsInInit(fn *ssa.Function) bool {
+	frame := engine.Frame(fn)
+	if !a.runsInline(fn, frame) {
+		return false
+	}
+	entry := a.entries[frame]
+	return isInit(frame) || (entry != nil && entry.Init)
 }
 
 // isInit reports whether fn is a package initializer: a declared init
@@ -419,8 +481,20 @@ func (a *pkgAnalysis) closureEntry(fn *ssa.Function) (entry Entry, ready bool) {
 			entry.Unknown = true
 			c.locks = nil
 		}
-		for k := range c.locks {
-			maybe[k] = true
+		for k, mode := range c.locks {
+			// A lock that the uses hold in different modes is held,
+			// and possibly held in the stronger mode.
+			if prev, held := entry.Locks[k]; c.mixed[k] || (i > 0 && held && prev != mode) {
+				maybe[k] = true
+			}
+			if i > 0 && !containsKey(entry.Locks, k) {
+				maybe[k] = true
+			}
+		}
+		for k := range entry.Locks {
+			if !containsKey(c.locks, k) {
+				maybe[k] = true
+			}
 		}
 		maps.Copy(maybe, c.maybe)
 		if i == 0 {
@@ -429,7 +503,9 @@ func (a *pkgAnalysis) closureEntry(fn *ssa.Function) (entry Entry, ready bool) {
 			entry.Locks = entry.Locks.Meet(c.locks)
 		}
 	}
-	entry.Maybe = withoutKeys(maybe, entry.Locks)
+	if len(maybe) > 0 {
+		entry.Maybe = maybe
+	}
 	// A closure that runs inline works on the same private objects as
 	// the function that declares it.
 	if pentry := a.entries[fn.Parent()]; pentry != nil && !entry.Async {
@@ -438,14 +514,52 @@ func (a *pkgAnalysis) closureEntry(fn *ssa.Function) (entry Entry, ready bool) {
 	return entry, true
 }
 
-func withoutKeys(keys KeySet, held LockSet) KeySet {
-	for k := range held {
-		delete(keys, k)
+func containsKey(s LockSet, k engine.LockKey) bool {
+	_, ok := s[k]
+	return ok
+}
+
+// publicEntry computes the entry context of a function that code outside
+// the package can call. Such a caller is assumed to hold no lock. The
+// locks that callers inside the package hold are possibly held.
+//
+// A method of an unexported type can still be reached from outside,
+// through an interface. If the package converts the type to an
+// interface, the callers of its exported methods are not known: a
+// library can call them while the package holds a lock, as
+// container/heap does.
+func (a *pkgAnalysis) publicEntry(fn *ssa.Function, contexts []context) Entry {
+	var entry Entry
+	maybe := make(KeySet)
+	for _, c := range contexts {
+		if !c.known {
+			continue // the assumed outside caller covers an unknown one
+		}
+		entry.Unknown = entry.Unknown || c.unnamed
+		for k := range c.locks {
+			maybe[k] = true
+		}
+		maps.Copy(maybe, c.maybe)
 	}
-	if len(keys) == 0 {
-		return nil
+	if len(maybe) > 0 {
+		entry.Maybe = maybe
 	}
-	return keys
+	if recv := fn.Signature.Recv(); recv != nil && ast.IsExported(fn.Name()) && a.ifaceTypes[recvTypeObj(recv.Type())] {
+		entry.Unknown, entry.Async = true, true
+	}
+	return entry
+}
+
+// recvTypeObj returns the declaration of the named type of a receiver,
+// or nil.
+func recvTypeObj(t types.Type) *types.TypeName {
+	if ptr, ok := t.Underlying().(*types.Pointer); ok {
+		t = ptr.Elem()
+	}
+	if named, ok := types.Unalias(t).(*types.Named); ok {
+		return named.Obj()
+	}
+	return nil
 }
 
 // helperContexts returns one context for each known call and each use as
@@ -506,23 +620,33 @@ func (a *pkgAnalysis) stateAt(user *ssa.Function, instr ssa.Instruction, target 
 		known:   true,
 		locks:   make(LockSet),
 		maybe:   make(KeySet),
+		mixed:   make(KeySet),
 		once:    uentry.Once,
 		async:   uentry.Async,
 		private: make(map[int]bool),
+		init:    a.runsInInit(user),
 	}
 	for k, mode := range locks {
-		for _, ck := range keysInCallee(k, target, user, arg) {
+		names := keysInCallee(k, target, user, arg)
+		c.unnamed = c.unnamed || len(names) == 0
+		for _, ck := range names {
 			c.locks[ck] = mode
 		}
 	}
 	for k := range maybe {
-		for _, ck := range keysInCallee(k, target, user, arg) {
-			c.maybe[ck] = true
+		names := keysInCallee(k, target, user, arg)
+		c.unnamed = c.unnamed || len(names) == 0
+		for _, ck := range names {
+			if _, held := c.locks[ck]; held {
+				c.mixed[ck] = true
+			} else {
+				c.maybe[ck] = true
+			}
 		}
 	}
 	if target.Parent() == nil {
 		for i := range target.Params {
-			if v, ok := arg(i); ok && isPointer(v.Type()) && a.private(uinfo, v, instr) {
+			if v, ok := arg(i); ok && isPointer(v.Type()) && a.private(uinfo, uinfo.fresh, v, instr) {
 				c.private[i] = true
 			}
 		}
@@ -601,6 +725,7 @@ func (a *pkgAnalysis) useContext(u use, target *ssa.Function) context {
 		for _, ck := range keysInCallee(k, target, u.in, arg) {
 			c.locks[ck] = t.Mode
 			delete(c.maybe, ck)
+			delete(c.mixed, ck)
 		}
 	}
 	return c
@@ -634,27 +759,39 @@ func onceKind(fn *ssa.Function) int {
 //
 // A lock becomes a requirement if every context that gives evidence about
 // it holds it, or if at least liftRatio of them do with at most
-// maxOutliers exceptions. A context gives no evidence about a lock if it
-// may hold the lock, or if the object that owns the lock is still private
-// at that call. If any context is unknown, there are no requirements.
+// maxOutliers exceptions. A context that does not hold the lock gives no
+// evidence against it in these cases:
+//
+//   - the context may hold the lock;
+//   - the context holds a lock that has no name in this function;
+//   - the object that owns the lock is still private at the call;
+//   - the call runs during package initialization or inside sync.Once.
+//
+// If any context is unknown, there are no requirements.
 func liftEntry(fn *ssa.Function, contexts []context, outliers *[]Outlier) Entry {
 	if len(contexts) == 0 {
 		return Entry{Unknown: true, Async: true}
 	}
-	entry := Entry{Locks: LockSet{}, Maybe: KeySet{}, Once: true}
+	entry := Entry{Locks: LockSet{}, Maybe: KeySet{}, Once: true, Init: true}
 	candidates := make(LockSet)
 	known := 0
 	private := make(map[int]int) // parameter index -> contexts that pass a private object
 	for _, c := range contexts {
 		entry.Once = entry.Once && c.once
+		entry.Init = entry.Init && c.init && c.known && !c.async
 		entry.Async = entry.Async || c.async || !c.known
 		if !c.known {
 			continue
 		}
 		known++
+		entry.Unknown = entry.Unknown || c.unnamed
 		for k, mode := range c.locks {
-			if prev, seen := candidates[k]; !seen || mode < prev {
+			prev, seen := candidates[k]
+			if !seen || mode < prev {
 				candidates[k] = mode
+			}
+			if c.mixed[k] || (seen && mode != prev) {
+				entry.Maybe[k] = true // held in different modes
 			}
 		}
 		for k := range c.maybe {
@@ -671,11 +808,7 @@ func liftEntry(fn *ssa.Function, contexts []context, outliers *[]Outlier) Entry 
 		for k := range candidates {
 			entry.Maybe[k] = true
 		}
-		entry.Locks = nil
-		if len(entry.Maybe) == 0 {
-			entry.Maybe = nil
-		}
-		return entry
+		return entry.normalized()
 	}
 	if !entry.Async {
 		for i, n := range private {
@@ -693,15 +826,16 @@ func liftEntry(fn *ssa.Function, contexts []context, outliers *[]Outlier) Entry 
 		var missing []*CallSite
 		reportable := true
 		for _, c := range contexts {
+			if _, held := c.locks[t.Lock]; held {
+				holders++
+				total++
+				continue
+			}
 			ownerIsPrivate := t.Lock.Origin == engine.LockOriginParamField && c.private[t.Lock.ParamIdx]
-			if c.maybe[t.Lock] || ownerIsPrivate {
+			if c.maybe[t.Lock] || c.unnamed || ownerIsPrivate || c.init || c.once {
 				continue
 			}
 			total++
-			if _, held := c.locks[t.Lock]; held {
-				holders++
-				continue
-			}
 			missing = append(missing, c.site)
 			reportable = reportable && c.site != nil
 		}
@@ -720,23 +854,38 @@ func liftEntry(fn *ssa.Function, contexts []context, outliers *[]Outlier) Entry 
 			continue
 		}
 		entry.Locks[t.Lock] = t.Mode
-		delete(entry.Maybe, t.Lock)
 	}
-	if len(entry.Maybe) == 0 {
-		entry.Maybe = nil
+	return entry.normalized()
+}
+
+// normalized returns e with empty sets as nil, so that equal entries
+// compare equal.
+func (e Entry) normalized() Entry {
+	if len(e.Locks) == 0 {
+		e.Locks = nil
 	}
-	return entry
+	if len(e.Maybe) == 0 {
+		e.Maybe = nil
+	}
+	return e
 }
 
 // indexUses finds every place where a function of the package is used as
 // a value rather than called: closures, method values, and bare function
-// names.
+// names. It also finds the types that the package converts to an
+// interface.
 func (a *pkgAnalysis) indexUses() {
 	a.uses = make(map[*ssa.Function][]use)
+	a.ifaceTypes = make(map[*types.TypeName]bool)
 	var buf [8]*ssa.Value
 	for _, fn := range a.prog.Funcs {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
+				if mi, ok := instr.(*ssa.MakeInterface); ok {
+					if obj := recvTypeObj(mi.X.Type()); obj != nil {
+						a.ifaceTypes[obj] = true
+					}
+				}
 				if mc, ok := instr.(*ssa.MakeClosure); ok {
 					target, recv := a.closureTarget(mc)
 					if target == nil {

@@ -145,6 +145,10 @@ type LockSummary struct {
 	// ReturnsFresh is true if the function returns, as its first
 	// result, a new allocation that no other goroutine can see.
 	ReturnsFresh bool
+	// MaybeFresh is true if the first result is a new allocation on
+	// some paths only, as for a function that takes an object from a
+	// free list or else allocates one.
+	MaybeFresh bool
 
 	// Opaque is true if the analysis bailed out. A caller must not draw
 	// conclusions from the other fields of an opaque summary.
@@ -201,6 +205,9 @@ func (s *LockSummary) String() string {
 	}
 	if s.ReturnsFresh {
 		parts = append(parts, "fresh")
+	}
+	if s.MaybeFresh {
+		parts = append(parts, "maybe-fresh")
 	}
 	if s.Opaque {
 		parts = append(parts, "opaque")

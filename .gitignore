@@ -1,3 +1,4 @@
 /goguard
 *.test
 *.out
+/_scratch/

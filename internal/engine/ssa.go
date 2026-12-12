@@ -58,6 +58,16 @@ func (p *Program) Callees(call ssa.CallInstruction) []*ssa.Function {
 	return ResolveCallee(p.cg, call)
 }
 
+// Frame returns the declared function that encloses fn: fn itself, or
+// its outermost enclosing function if fn is a closure. Lock keys of a
+// closure are relative to the parameters of its frame.
+func Frame(fn *ssa.Function) *ssa.Function {
+	for fn.Parent() != nil {
+		fn = fn.Parent()
+	}
+	return fn
+}
+
 // AllFunctions returns every source function of the package once: each
 // declared function followed by its nested anonymous functions.
 func AllFunctions(ssaRes *buildssa.SSA) []*ssa.Function {
