@@ -8,6 +8,7 @@ package inference
 
 import (
 	"flag"
+	"fmt"
 	"reflect"
 
 	"golang.org/x/tools/go/analysis"
@@ -31,6 +32,19 @@ type Config struct {
 // DefaultConfig returns the default tuning parameters.
 func DefaultConfig() Config {
 	return Config{MinAccesses: 4, DominanceRatio: 0.75}
+}
+
+// Validate reports whether the parameters are in the supported range.
+// A ratio of 0.5 or less can make two locks the guard of one field.
+func (c Config) Validate() error {
+	if c.MinAccesses < 1 {
+		return fmt.Errorf("min-accesses must be 1 or more, got %d", c.MinAccesses)
+	}
+	// The condition has this form so that it rejects NaN.
+	if !(c.DominanceRatio > 0.5 && c.DominanceRatio <= 1) {
+		return fmt.Errorf("dominance-ratio must be more than 0.5 and at most 1, got %v", c.DominanceRatio)
+	}
+	return nil
 }
 
 // minGuarded is the smallest number of accesses that must hold a lock

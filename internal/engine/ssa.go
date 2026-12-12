@@ -50,11 +50,14 @@ func NewProgram(ssaRes *buildssa.SSA) *Program {
 
 // Callees returns the functions that call may invoke. See
 // ResolveCallee. The package-local call graph is built on the first
-// dynamic call.
+// dynamic call. Several analyzers can call Callees at the same time.
 func (p *Program) Callees(call ssa.CallInstruction) []*ssa.Function {
-	if call.Common().StaticCallee() == nil {
-		p.cgOnce.Do(func() { p.cg = BuildLocalCallGraph(p.SSA) })
+	if call.Common().StaticCallee() != nil {
+		// A static call needs no call graph. Do not read the field
+		// here: another analyzer can build the graph at this moment.
+		return ResolveCallee(nil, call)
 	}
+	p.cgOnce.Do(func() { p.cg = BuildLocalCallGraph(p.SSA) })
 	return ResolveCallee(p.cg, call)
 }
 

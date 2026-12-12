@@ -148,6 +148,11 @@ func (r *runner) run() *Result {
 
 	res := &Result{Findings: r.findings}
 	for _, name := range names {
+		// cgo makes struct types for the C declarations. They are not
+		// code of the user.
+		if strings.HasPrefix(r.structs[name].obj.Name(), "_Ctype_") {
+			continue
+		}
 		res.Matrices = append(res.Matrices, r.matrix(r.structs[name]))
 	}
 	return res
@@ -585,14 +590,16 @@ func (r *runner) emit(s *structStats, rule string, pos token.Pos, symbol, msg st
 	}
 	r.reported[pos] = true
 	s.findings++
-	r.findings = append(r.findings, report.Emit(r.pass, rule, pos, symbol, msg, evidence))
+	f := report.Emit(r.pass, rule, pos, symbol, msg, evidence)
+	f.Struct = s.obj.Name()
+	r.findings = append(r.findings, f)
 }
 
 // examples formats up to two accesses as "Get at store.go:42" and returns
 // them as evidence steps as well.
 func (r *runner) examples(accesses []*access, label string) (string, []report.Evidence) {
 	sorted := slices.Clone(accesses)
-	slices.SortFunc(sorted, func(a, b *access) int { return cmp.Compare(a.touch.Pos, b.touch.Pos) })
+	slices.SortFunc(sorted, r.byPosition)
 	var parts []string
 	var evidence []report.Evidence
 	seen := make(map[string]bool)
@@ -619,6 +626,14 @@ func (r *runner) symbol(fn *ssa.Function, s *structStats, f *fieldStats) string 
 
 func (r *runner) inTestFile(pos token.Pos) bool {
 	return strings.HasSuffix(r.pass.Fset.Position(pos).Filename, "_test.go")
+}
+
+// byPosition orders accesses by file name, line, and column. The order
+// of token.Pos values is not stable: it follows the order in which the
+// loader parsed the files, which changes from run to run.
+func (r *runner) byPosition(a, b *access) int {
+	p, q := r.pass.Fset.Position(a.touch.Pos), r.pass.Fset.Position(b.touch.Pos)
+	return cmp.Or(cmp.Compare(p.Filename, q.Filename), cmp.Compare(p.Line, q.Line), cmp.Compare(p.Column, q.Column))
 }
 
 // sortedFields returns the fields of a struct in name order.

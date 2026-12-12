@@ -1,7 +1,6 @@
 package inference
 
 import (
-	"cmp"
 	"go/types"
 	"maps"
 	"slices"
@@ -33,7 +32,7 @@ func (r *runner) matrix(s *structStats) report.LockMatrixReport {
 			row.Guard = f.guardName
 		}
 		accesses := slices.Clone(f.accesses)
-		slices.SortFunc(accesses, func(a, b *access) int { return cmp.Compare(a.touch.Pos, b.touch.Pos) })
+		slices.SortFunc(accesses, r.byPosition)
 		for _, a := range accesses {
 			t := a.touch
 			p := r.pass.Fset.Position(t.Pos)

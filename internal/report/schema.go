@@ -89,16 +89,22 @@ type EvidenceStep struct {
 
 // Finding is the structured form of one diagnostic.
 type Finding struct {
-	ID       string         `json:"id"`       // stable fingerprint for baselines
-	Rule     string         `json:"rule"`     // e.g. "unlocked-field-access", "uintptr-safepoint"
-	Severity string         `json:"severity"` // "error" | "warning"
-	Message  string         `json:"message"`
-	File     string         `json:"file"`
-	Line     int            `json:"line"`
-	Column   int            `json:"column"`
-	Package  string         `json:"package"`
-	Symbol   string         `json:"symbol"` // enclosing function or struct.field
+	ID       string `json:"id"`       // stable fingerprint for baselines
+	Rule     string `json:"rule"`     // e.g. "unlocked-field-access", "uintptr-safepoint"
+	Severity string `json:"severity"` // "error" | "warning"
+	Message  string `json:"message"`
+	File     string `json:"file"`
+	Line     int    `json:"line"`
+	Column   int    `json:"column"`
+	Package  string `json:"package"`
+	Symbol   string `json:"symbol"` // enclosing function or struct.field
+	// Struct is the struct type that a finding of the lock module is
+	// about. Together with Package it names a LockMatrixReport.
+	Struct   string         `json:"struct,omitempty"`
 	Evidence []EvidenceStep `json:"evidence,omitempty"`
+	// Pos is the position in the file set of the analysis pass that
+	// made the finding. Only code in the same run can use it.
+	Pos token.Pos `json:"-"`
 }
 
 // Evidence is one step of an evidence chain before position resolution.
@@ -123,6 +129,7 @@ func Emit(pass *analysis.Pass, rule string, pos token.Pos, symbol, message strin
 		Column:   p.Column,
 		Package:  pass.Pkg.Path(),
 		Symbol:   symbol,
+		Pos:      pos,
 	}
 	if info, ok := LookupRule(rule); ok {
 		f.Severity = info.Severity
