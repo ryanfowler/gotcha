@@ -1,6 +1,9 @@
 package caller
 
-import "races/crosspkg/helper"
+import (
+	"races/crosspkg/helper"
+	"sync/atomic"
+)
 
 func CrossPkgAsyncRace() int {
 	b := &helper.Box{}
@@ -48,4 +51,12 @@ func CrossPkgPoolSafe() int {
 	p.Go(func() { n = 1 })
 	p.Wait()
 	return n
+}
+
+func CrossPkgMixedAtomicRace(a *helper.AtomicBox) int64 {
+	return a.Count // want `field AtomicBox\.Count is read without sync/atomic, but it is accessed atomically in races/crosspkg/helper`
+}
+
+func CrossPkgMixedAtomicSafe(a *helper.AtomicBox) int64 {
+	return atomic.LoadInt64(&a.Count)
 }

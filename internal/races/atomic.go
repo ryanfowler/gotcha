@@ -7,6 +7,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -108,8 +110,116 @@ func (c *checker) checkAtomics() {
 	}
 	if len(atomics) > 0 {
 		c.checkAtomicStructDerefs(atomics)
+		c.exportAtomicFields(atomics, keys)
 	}
+	c.checkForeignAtomics()
 	c.checkAtomicGlobals()
+}
+
+func (c *checker) exportAtomicFields(atomics map[engine.FieldKey][]*lockset.Touch, keys []engine.FieldKey) {
+	if skipFactPkg(c.pass.Pkg.Path()) {
+		return
+	}
+	var af facts.AtomicFields
+	for _, key := range keys {
+		r, _ := utf8.DecodeRuneInString(key.FieldName)
+		if r == utf8.RuneError || !unicode.IsUpper(r) {
+			continue
+		}
+		var item facts.AtomicField
+		item.Key = key
+		for _, a := range atomics[key] {
+			if item.AtomicType == "" {
+				item.AtomicType = atomicType(a.Var.Type())
+			}
+			isWrite := a.Kind == facts.AccessWrite
+			unlocked := !c.mayHoldLock(a)
+			item.Write = item.Write || isWrite
+			item.Unlocked = item.Unlocked || unlocked
+			if isWrite && unlocked {
+				item.UnlockedWrite = true
+			}
+		}
+		af.Fields = append(af.Fields, item)
+	}
+	if len(af.Fields) > 0 {
+		c.pass.ExportPackageFact(&af)
+	}
+}
+
+func (c *checker) checkForeignAtomics() {
+	foreign := make(map[engine.FieldKey]facts.AtomicField)
+	for _, pf := range c.pass.AllPackageFacts() {
+		if pf.Package == c.pass.Pkg || skipFactPkg(pf.Package.Path()) {
+			continue
+		}
+		if af, ok := pf.Fact.(*facts.AtomicFields); ok {
+			for _, f := range af.Fields {
+				foreign[f.Key] = f
+			}
+		}
+	}
+	if len(foreign) == 0 {
+		return
+	}
+	verb := func(k facts.AccessKind) string {
+		if k == facts.AccessWrite {
+			return "written"
+		}
+		return "read"
+	}
+	for _, fn := range c.prog.Funcs {
+		fi := c.locks[fn]
+		if fi == nil {
+			continue
+		}
+		for _, t := range fi.Touches {
+			if t.Field.PkgPath == c.pass.Pkg.Path() || t.Private || t.Once || t.Atomic || c.skip(t.Pos) || !isDirect(t.Addr) {
+				continue
+			}
+			if c.mayBePrivate(t) {
+				continue
+			}
+			var matched []facts.AtomicField
+			if isWord(t.Var.Type()) {
+				if fa, ok := foreign[t.Field]; ok {
+					matched = []facts.AtomicField{fa}
+				}
+			} else if isAggregate(t.Var.Type()) {
+				for _, key := range containedFieldKeys(t.Field, t.Var.Type()) {
+					if fa, ok := foreign[key]; ok {
+						matched = append(matched, fa)
+					}
+				}
+			}
+			if len(matched) == 0 {
+				continue
+			}
+			pLocked := c.mayHoldLock(t)
+			for _, fa := range matched {
+				var conflict bool
+				if t.Kind == facts.AccessWrite {
+					conflict = !pLocked || fa.Unlocked
+				} else {
+					conflict = fa.Write && (!pLocked || fa.UnlockedWrite)
+				}
+				if !conflict {
+					continue
+				}
+				msg := fmt.Sprintf("field %s is %s without sync/atomic, but it is accessed atomically in %s; use sync/atomic for every access, or the type atomic.%s",
+					t.Field, verb(t.Kind), fa.Key.PkgPath, fa.AtomicType)
+				if t.Field != fa.Key {
+					msg = fmt.Sprintf("field %s (containing %s) is %s without sync/atomic, but %s is accessed atomically in %s; use sync/atomic for every access, or the type atomic.%s",
+						t.Field, fa.Key, verb(t.Kind), fa.Key, fa.Key.PkgPath, fa.AtomicType)
+				}
+				c.emit(t.Fn, report.RuleMixedAtomic, t.Pos, fa.Key.String(), msg,
+					[]report.Evidence{
+						{Pos: t.Pos, Label: fmt.Sprintf("%s %s without sync/atomic", t.Field, verb(t.Kind))},
+					})
+				break
+			}
+		}
+	}
 }
 
 type globalAccess struct {

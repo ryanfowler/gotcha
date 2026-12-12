@@ -73,7 +73,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"place and without it in another.\n" +
 			"test-use-after-end: a goroutine can use a test after the test ends.",
 		Requires:   []*analysis.Analyzer{engine.Analyzer, lockset.Analyzer},
-		FactTypes:  []analysis.Fact{new(facts.RaceSummary)},
+		FactTypes:  []analysis.Fact{new(facts.RaceSummary), new(facts.AtomicFields)},
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {
 			prog := pass.ResultOf[engine.Analyzer].(*engine.Program)

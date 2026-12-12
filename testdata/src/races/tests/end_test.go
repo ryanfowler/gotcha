@@ -68,3 +68,36 @@ func TestErrorOnly(t *testing.T) {
 		}
 	}()
 }
+
+type customLoggerT interface {
+	Logf(string, ...any)
+}
+
+func logViaCustom(t customLoggerT) {
+	t.Logf("%s", "late") // want `t is used in the goroutine that starts at end_test.go:\d+, and the test can end before that`
+}
+
+func TestCustomTestingT(t *testing.T) {
+	go func() {
+		logViaCustom(t)
+	}()
+}
+
+type fakeCustomT struct{}
+
+func (*fakeCustomT) Logf(string, ...any) {}
+
+type fakeLoggerT interface {
+	Logf(string, ...any)
+}
+
+func logViaFake(t fakeLoggerT) {
+	t.Logf("%s", "ok")
+}
+
+func TestFakeTestingT(t *testing.T) {
+	f := &fakeCustomT{}
+	go func() {
+		logViaFake(f)
+	}()
+}

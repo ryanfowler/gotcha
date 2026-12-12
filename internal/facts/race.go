@@ -1,6 +1,10 @@
 package facts
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/ryanfowler/goguard/internal/engine"
+)
 
 // RaceSummary is the exported Module C summary of one function, used to
 // detect races and track synchronization across package boundaries.
@@ -66,4 +70,21 @@ type RaceCallback struct {
 	Starts   uint16
 	Leaves   uint16
 	End      uint8
+}
+
+// AtomicFields is the exported package fact listing exported struct fields
+// of a package that are accessed with sync/atomic.
+type AtomicFields struct {
+	Fields []AtomicField
+}
+
+func (*AtomicFields) AFact() {}
+
+// AtomicField summarizes the sync/atomic accesses to one exported struct field.
+type AtomicField struct {
+	Key           engine.FieldKey
+	Write         bool
+	Unlocked      bool
+	UnlockedWrite bool
+	AtomicType    string
 }

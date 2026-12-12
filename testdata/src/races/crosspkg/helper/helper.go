@@ -1,6 +1,9 @@
 package helper
 
-import "sync"
+import (
+	"sync"
+	"sync/atomic"
+)
 
 type Box struct {
 	Mu sync.Mutex
@@ -52,4 +55,12 @@ func (p *Pool) Go(f func()) {
 
 func (p *Pool) Wait() {
 	p.wg.Wait()
+}
+
+type AtomicBox struct {
+	Count int64
+}
+
+func (a *AtomicBox) Inc() {
+	atomic.AddInt64(&a.Count, 1)
 }

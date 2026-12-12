@@ -89,11 +89,184 @@ func (c *checker) resolve(v ssa.Value, ctx context) (callback, bool) {
 						return cb, true
 					}
 				}
+				if cb, ok := c.resolveSliceLiteralCallback(x, ctx); ok {
+					return cb, true
+				}
+			}
+		case *ssa.Field:
+			if cb, ok := c.resolveSliceLiteralCallback(x, ctx); ok {
+				return cb, true
 			}
 		}
 		break
 	}
 	return callback{}, false
+}
+
+// resolveSliceLiteralCallback resolves a callback loaded from a local slice
+// literal (such as "phases := []struct{ f func() }{{f: c.step}}") when every
+// element stored into that slot resolves to the same callback.
+func (c *checker) resolveSliceLiteralCallback(v ssa.Value, ctx context) (callback, bool) {
+	var idx *ssa.IndexAddr
+	fieldIdx := -1
+	switch x := v.(type) {
+	case *ssa.UnOp:
+		switch addr := x.X.(type) {
+		case *ssa.IndexAddr:
+			idx = addr
+		case *ssa.FieldAddr:
+			if ia, ok := addr.X.(*ssa.IndexAddr); ok {
+				idx, fieldIdx = ia, addr.Field
+			} else if val, ok := soleStructStore(addr.X); ok {
+				// Loop variable copy: p := phases[i]; p.f()
+				if load, ok := val.(*ssa.UnOp); ok && isLoad(load) {
+					if ia, ok := load.X.(*ssa.IndexAddr); ok {
+						idx, fieldIdx = ia, addr.Field
+					}
+				}
+			}
+		}
+	case *ssa.Field:
+		if load, ok := x.X.(*ssa.UnOp); ok && isLoad(load) {
+			if ia, ok := load.X.(*ssa.IndexAddr); ok {
+				idx, fieldIdx = ia, x.Field
+			}
+		}
+	}
+	if idx == nil {
+		return callback{}, false
+	}
+	// Walk from idx.X back to the backing array *ssa.Alloc of a slice literal.
+	base := idx.X
+	for range engine.MaxSteps {
+		switch x := base.(type) {
+		case *ssa.Slice:
+			base = x.X
+			continue
+		case *ssa.UnOp:
+			if isLoad(x) {
+				if val, ok := engine.SoleValue(x.X); ok {
+					base = val
+					continue
+				}
+			}
+		}
+		break
+	}
+	arr, ok := base.(*ssa.Alloc)
+	if !ok || arr.Referrers() == nil || arr.Parent() != v.Parent() {
+		return callback{}, false
+	}
+	var found callback
+	hasFound := false
+	record := func(val ssa.Value) bool {
+		cb, ok := c.resolve(val, ctx)
+		if !ok || (hasFound && cb != found) {
+			return false
+		}
+		found, hasFound = cb, true
+		return true
+	}
+	checkStructField := func(elemAddr ssa.Value) bool {
+		if elemAddr.Referrers() == nil {
+			return false
+		}
+		for _, iref := range *elemAddr.Referrers() {
+			if st, ok := iref.(*ssa.Store); ok && st.Addr == elemAddr {
+				// Whole-struct copy from a complit alloc: *(&arr[0]) = *complit
+				if load, ok := st.Val.(*ssa.UnOp); ok && isLoad(load) {
+					if complit, ok := load.X.(*ssa.Alloc); ok && complit.Referrers() != nil {
+						for _, cref := range *complit.Referrers() {
+							fa, ok := cref.(*ssa.FieldAddr)
+							if !ok || fa.Field != fieldIdx || fa.Referrers() == nil {
+								continue
+							}
+							for _, fref := range *fa.Referrers() {
+								if fst, ok := fref.(*ssa.Store); ok && fst.Addr == fa {
+									if !record(fst.Val) {
+										return false
+									}
+								}
+							}
+						}
+					}
+				}
+				continue
+			}
+			fa, ok := iref.(*ssa.FieldAddr)
+			if !ok || fa.Field != fieldIdx || fa.Referrers() == nil {
+				continue
+			}
+			for _, fref := range *fa.Referrers() {
+				if st, ok := fref.(*ssa.Store); ok && st.Addr == fa {
+					if !record(st.Val) {
+						return false
+					}
+				}
+			}
+		}
+		return true
+	}
+	for _, ref := range *arr.Referrers() {
+		switch r := ref.(type) {
+		case *ssa.Slice, *ssa.DebugRef:
+		case *ssa.IndexAddr:
+			if r.Referrers() == nil {
+				continue
+			}
+			if fieldIdx < 0 {
+				for _, iref := range *r.Referrers() {
+					if st, ok := iref.(*ssa.Store); ok && st.Addr == r {
+						if !record(st.Val) {
+							return callback{}, false
+						}
+					}
+				}
+				continue
+			}
+			if !checkStructField(r) {
+				return callback{}, false
+			}
+		default:
+			return callback{}, false
+		}
+	}
+	return found, hasFound
+}
+
+// soleStructStore returns the unique whole-struct store value to a local
+// struct allocation v, ignoring read-only FieldAddr referrers.
+func soleStructStore(v ssa.Value) (ssa.Value, bool) {
+	alloc, ok := v.(*ssa.Alloc)
+	if !ok || alloc.Referrers() == nil {
+		return nil, false
+	}
+	var val ssa.Value
+	for _, ref := range *alloc.Referrers() {
+		switch r := ref.(type) {
+		case *ssa.Store:
+			if r.Addr != alloc || val != nil {
+				return nil, false
+			}
+			val = r.Val
+		case *ssa.FieldAddr:
+			if r.Referrers() == nil {
+				continue
+			}
+			for _, fref := range *r.Referrers() {
+				switch fr := fref.(type) {
+				case *ssa.UnOp, *ssa.DebugRef:
+				default:
+					_ = fr
+					return nil, false
+				}
+			}
+		case *ssa.UnOp, *ssa.DebugRef:
+		default:
+			return nil, false
+		}
+	}
+	return val, val != nil
 }
 
 // resolveField resolves a callback loaded from a stable struct field fa.

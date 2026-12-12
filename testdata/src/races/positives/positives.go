@@ -529,3 +529,28 @@ func bufioWriterRace() {
 	go func() { _, _ = w.WriteString("a") }()
 	_, _ = w.WriteString("b") // want `w is written here and written`
 }
+
+type phaseRunner struct {
+	n int
+}
+
+func (r *phaseRunner) step() { r.n++ }
+
+func (r *phaseRunner) runPhases() {
+	phases := []struct {
+		name string
+		f    func()
+	}{{
+		name: "one",
+		f:    r.step,
+	}}
+	for _, p := range phases {
+		p.f()
+	}
+}
+
+func sliceLiteralCallbackRace() int {
+	r := &phaseRunner{}
+	go r.runPhases()
+	return r.n // want `r\.n is read here and written`
+}

@@ -79,14 +79,18 @@ func (c *checker) channelUses(instr ssa.Instruction) []access {
 	return out
 }
 
-// testUse returns the use of a *testing.T, *testing.B, or testing.TB that
-// a call such as t.Log makes. The call panics if the test has ended.
+// testUse returns the use of a *testing.T, *testing.B, testing.TB, or custom
+// TestingT interface (resolved via VTA to package testing) that a call such
+// as t.Log makes. The call panics if the test has ended.
 func (c *checker) testUse(instr ssa.Instruction) (access, bool) {
 	call, ok := instr.(*ssa.Call)
 	if !ok {
 		return access{}, false
 	}
 	m, recv := testMethod(call)
+	if m == nil {
+		m, recv = c.customTestMethod(call)
+	}
 	if m == nil {
 		return access{}, false
 	}
@@ -97,6 +101,21 @@ func (c *checker) testUse(instr ssa.Instruction) (access, bool) {
 	}
 	l, ok := c.locator().Locate(recv)
 	return access{at: instr, pos: instr.Pos(), loc: l, use: useTest}, ok
+}
+
+// customTestMethod recognizes an interface call (e.g. a custom TestingT
+// logger interface) with a testing.TB log/error/fatal method name. checkTestEnd
+// only reports a finding when the receiver traces back to the test's *testing.T
+// or *testing.B parameter.
+func (c *checker) customTestMethod(call *ssa.Call) (*types.Func, ssa.Value) {
+	if !call.Call.IsInvoke() || call.Call.Method == nil {
+		return nil, nil
+	}
+	switch call.Call.Method.Name() {
+	case "Log", "Logf", "Error", "Errorf", "Fail", "FailNow", "Fatal", "Fatalf":
+		return call.Call.Method, call.Call.Value
+	}
+	return nil, nil
 }
 
 // testMethod returns the method of package testing that a call runs, and
