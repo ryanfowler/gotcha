@@ -466,3 +466,19 @@ func mapWriteBeforeInsert() {
 		mu.RUnlock()
 	}()
 }
+
+func partitionedSliceLoop(s []int) {
+	mid := len(s) / 2
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for i := 0; i < mid; i++ {
+			s[i] = 1
+		}
+	})
+	wg.Go(func() {
+		for i := mid; i < len(s); i++ {
+			s[i] = 2
+		}
+	})
+	wg.Wait()
+}

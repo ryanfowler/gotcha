@@ -5,6 +5,7 @@ import (
 	"go/types"
 	"strings"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/callgraph"
 	"golang.org/x/tools/go/ssa"
 
@@ -55,14 +56,15 @@ var unknownOrder = order{byAny, byAny}
 // it cannot see what a call does and the call has the means to reach a
 // synchronization object: the checks stay silent then.
 type orders struct {
+	pass *analysis.Pass
 	prog *engine.Program
 	// funcs holds the functions of the package with the union of the
 	// order of their instructions.
 	funcs map[*ssa.Function]order
 }
 
-func newOrders(prog *engine.Program) *orders {
-	o := &orders{prog: prog, funcs: make(map[*ssa.Function]order)}
+func newOrders(pass *analysis.Pass, prog *engine.Program) *orders {
+	o := &orders{pass: pass, prog: prog, funcs: make(map[*ssa.Function]order)}
 	for _, fn := range prog.Funcs {
 		o.funcs[fn] = order{}
 	}
@@ -243,6 +245,22 @@ func wrappedCallees(cg *callgraph.Graph, call ssa.CallInstruction) []*ssa.Functi
 func (o *orders) foreign(fn *ssa.Function, call *ssa.CallCommon) order {
 	if fn.Object() == nil || fn.Object().Pkg() == nil {
 		return unknownOrder
+	}
+	if rs, ok := o.foreignFact(fn); ok {
+		sum := order{acquire: channel(rs.Acquire), release: channel(rs.Release)}
+		for _, arg := range call.Args {
+			if !isCallable(arg.Type()) {
+				continue
+			}
+			if body := functionValue(arg); body != nil {
+				if ord, local := o.funcs[body]; local {
+					sum = sum.or(ord)
+					continue
+				}
+			}
+			return unknownOrder
+		}
+		return sum
 	}
 	pure := purePackages[fn.Object().Pkg().Path()]
 	if !pure && len(call.Args) == 0 {

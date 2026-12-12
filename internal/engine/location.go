@@ -43,8 +43,8 @@ func (l Location) Overlaps(o Location) bool {
 	if l.Root != o.Root {
 		return false
 	}
-	if !strings.Contains(l.Path, "[*]") && !strings.Contains(l.Path, "[?]") &&
-		!strings.Contains(o.Path, "[*]") && !strings.Contains(o.Path, "[?]") {
+	if !strings.Contains(l.Path, "[*]") && !strings.Contains(l.Path, "[?]") && !strings.Contains(l.Path, "[0..]") &&
+		!strings.Contains(o.Path, "[*]") && !strings.Contains(o.Path, "[?]") && !strings.Contains(o.Path, "[0..]") {
 		long, short := l.Path, o.Path
 		if len(long) < len(short) {
 			long, short = short, long
@@ -75,7 +75,7 @@ func pathsOverlap(a, b string) bool {
 			}
 			continue
 		}
-		if (pa == "[*]" && pb == "[?]") || (pa == "[?]" && pb == "[*]") {
+		if (pa == "[*]" && (pb == "[?]" || pb == "[0..]")) || ((pa == "[?]" || pa == "[0..]") && pb == "[*]") {
 			continue
 		}
 		return false
@@ -85,7 +85,7 @@ func pathsOverlap(a, b string) bool {
 		rest = sb[n:]
 	}
 	for _, step := range rest {
-		if step == "*" || step == "[]" || step == "[*]" || step == "[?]" {
+		if step == "*" || step == "[]" || step == "[*]" || step == "[?]" || step == "[0..]" {
 			return false
 		}
 	}
@@ -141,7 +141,7 @@ func (l Location) String() string {
 		}
 		name = types.TypeString(t, func(*types.Package) string { return "" })
 	}
-	return name + strings.ReplaceAll(strings.ReplaceAll(l.Path, "*", ""), "[]", "[...]")
+	return name + strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(l.Path, "*", ""), "[]", "[...]"), "[0..]", "[...]")
 }
 
 // Locator finds the locations that the code of a function uses.
@@ -170,6 +170,14 @@ func (lc Locator) Locate(v ssa.Value) (Location, bool) {
 	case *ssa.Const:
 		return Location{}, false
 	case *ssa.IndexAddr:
+		if _, isSlice := x.X.Type().Underlying().(*types.Slice); isSlice {
+			if l, ok := lc.Locate(x.X); ok {
+				l.Path += sliceIndexStep(x)
+				l.birth = x
+				return l, true
+			}
+			return Location{}, false
+		}
 		ptr, ok := x.X.Type().Underlying().(*types.Pointer)
 		if !ok {
 			return Location{}, false
@@ -315,11 +323,7 @@ func (lc Locator) locateLoaded(load *ssa.UnOp) (Location, bool) {
 	if idx, ok := load.X.(*ssa.IndexAddr); ok {
 		if _, isSlice := idx.X.Type().Underlying().(*types.Slice); isSlice {
 			if l, ok := lc.Locate(idx.X); ok {
-				if isFullSliceRange(idx) {
-					l.Path += "[*]"
-				} else {
-					l.Path += "[?]"
-				}
+				l.Path += sliceIndexStep(idx) + "*"
 				l.birth = load
 				return l, true
 			}
@@ -330,32 +334,32 @@ func (lc Locator) locateLoaded(load *ssa.UnOp) (Location, bool) {
 	return lc.locateContent(load.X)
 }
 
-// isFullSliceRange reports whether idx indexes a slice with the loop counter
-// of a standard "for i := range s" or "for i := 0; i < len(s); i++" loop.
-func isFullSliceRange(idx *ssa.IndexAddr) bool {
+// sliceIndexStep classifies a slice index instruction:
+//   - "[*]" for a full range "for i := range s" / "for i := 0; i < len(s); i++";
+//   - "[0..]" for a 0-based unit-stride loop with another upper bound;
+//   - "[?]" for any other index (partitioned, strided, or non-loop).
+func sliceIndexStep(idx *ssa.IndexAddr) string {
 	var phi *ssa.Phi
 	var wantStart int64
 	switch x := idx.Index.(type) {
 	case *ssa.Phi:
-		// "for i := 0; i < len(s); i++"
 		phi, wantStart = x, 0
 	case *ssa.BinOp:
-		// "for _, v := range s" compiles to phi(-1, i1); i1 = phi + 1; i1 < len(s); &s[i1]
 		if x.Op != token.ADD {
-			return false
+			return "[?]"
 		}
 		if p, ok := x.X.(*ssa.Phi); ok && isIntConst(x.Y, 1) {
 			phi, wantStart = p, -1
 		} else if p, ok := x.Y.(*ssa.Phi); ok && isIntConst(x.X, 1) {
 			phi, wantStart = p, -1
 		} else {
-			return false
+			return "[?]"
 		}
 	default:
-		return false
+		return "[?]"
 	}
 	if len(phi.Edges) != 2 {
-		return false
+		return "[?]"
 	}
 	hasStart, hasStep := false, false
 	for _, e := range phi.Edges {
@@ -367,27 +371,28 @@ func isFullSliceRange(idx *ssa.IndexAddr) bool {
 		}
 	}
 	if !hasStart || !hasStep {
-		return false
+		return "[?]"
 	}
-	// The loop header must branch on idx.Index < len(idx.X).
 	hdr := phi.Block()
 	if len(hdr.Instrs) == 0 {
-		return false
+		return "[?]"
 	}
 	br, ok := hdr.Instrs[len(hdr.Instrs)-1].(*ssa.If)
 	if !ok {
-		return false
+		return "[?]"
 	}
 	cmp, ok := br.Cond.(*ssa.BinOp)
-	if !ok || cmp.Op != token.LSS || cmp.X != idx.Index {
-		return false
+	if !ok || (cmp.Op != token.LSS && cmp.Op != token.LEQ) || cmp.X != idx.Index {
+		return "[?]"
 	}
-	call, ok := cmp.Y.(*ssa.Call)
-	if !ok || len(call.Call.Args) != 1 || call.Call.Args[0] != idx.X {
-		return false
+	if cmp.Op == token.LSS {
+		if call, ok := cmp.Y.(*ssa.Call); ok && len(call.Call.Args) == 1 && call.Call.Args[0] == idx.X {
+			if b, ok := call.Call.Value.(*ssa.Builtin); ok && b.Name() == "len" {
+				return "[*]"
+			}
+		}
 	}
-	b, ok := call.Call.Value.(*ssa.Builtin)
-	return ok && b.Name() == "len"
+	return "[0..]"
 }
 
 func isIntConst(v ssa.Value, want int64) bool {

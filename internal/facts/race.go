@@ -1,0 +1,55 @@
+package facts
+
+import "fmt"
+
+// RaceSummary is the exported Module C summary of one function, used to
+// detect races and track synchronization across package boundaries.
+type RaceSummary struct {
+	// Acquire and Release are channel bitmasks of what the function can
+	// wait on or signal.
+	Acquire uint8
+	Release uint8
+	// Through is the signals bitmask of channel sets that a call can avoid.
+	Through uint16
+	// Ends is true if a call of the function ends the process.
+	Ends bool
+	// Accesses are parameter-rooted accesses made by the calling goroutine.
+	Accesses []RaceAccess
+	// Spawns are goroutines started by the function with parameter-rooted accesses.
+	Spawns []RaceSpawn
+}
+
+func (*RaceSummary) AFact() {}
+
+func (s *RaceSummary) String() string {
+	return fmt.Sprintf("acq=%d rel=%d acc=%d spawns=%d", s.Acquire, s.Release, len(s.Accesses), len(s.Spawns))
+}
+
+// RaceAccess is one parameter-rooted memory, channel, or test access.
+type RaceAccess struct {
+	ParamIdx    int
+	Path        string
+	Use         uint8
+	Write       bool
+	Atomic      bool
+	Enter       uint16
+	Release     uint8
+	Maybe       bool
+	Split       bool
+	Locks       []RaceLock
+	UnknownLock bool
+}
+
+// RaceLock is a parameter-rooted lock held at a RaceAccess.
+type RaceLock struct {
+	ParamIdx  int
+	Path      string
+	Exclusive bool
+}
+
+// RaceSpawn is one goroutine started by an exported function.
+type RaceSpawn struct {
+	Starts   uint16
+	Leaves   uint16
+	Accesses []RaceAccess
+}

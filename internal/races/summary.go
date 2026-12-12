@@ -223,6 +223,8 @@ func (c *checker) starters() map[*ssa.Function]bool {
 						mark(fn)
 					} else if _, _, ok := afterFunc(x); ok {
 						mark(fn)
+					} else if c.foreignHasSpawns(x) {
+						mark(fn)
 					} else if callee := c.callee(x); callee != nil {
 						callers[callee] = append(callers[callee], fn)
 					}
@@ -315,6 +317,19 @@ func (c *checker) passes(instr ssa.Instruction) signals {
 			}
 			return out
 		}
+		if callee := call.Call.StaticCallee(); callee != nil {
+			if rs, ok := c.lookupFact(callee); ok {
+				out := signals(rs.Through)
+				if callee.Signature.Results().Len() == 0 {
+					for m := channel(0); m < channelSets; m++ {
+						if out.has(m &^ byLock) {
+							out |= 1 << m
+						}
+					}
+				}
+				return out
+			}
+		}
 	}
 	return without(acquire)
 }
@@ -377,6 +392,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		s.relays[ord] = true
 	}
 	if !known {
+		c.importForeignFact(s, call, held)
 		return
 	}
 	inner := c.summary(target.fn, target.ctx)
@@ -744,7 +760,7 @@ func (c *checker) accesses(instr ssa.Instruction, ctx context) []access {
 	if a, ok := c.access(instr, ctx); ok {
 		return []access{a}
 	}
-	if out := c.mapsUses(instr, ctx); len(out) > 0 {
+	if out := c.stdlibUses(instr, ctx); len(out) > 0 {
 		return out
 	}
 	if a, ok := c.testUse(instr); ok {
@@ -753,39 +769,95 @@ func (c *checker) accesses(instr ssa.Instruction, ctx context) []access {
 	return c.channelUses(instr)
 }
 
-// mapsUses returns the map reads and writes of a call in package maps.
-func (c *checker) mapsUses(instr ssa.Instruction, ctx context) []access {
+// stdlibUses returns the memory reads and writes of known stdlib container
+// and buffer operations (packages maps, slices, bytes.Buffer, strings.Builder).
+func (c *checker) stdlibUses(instr ssa.Instruction, ctx context) []access {
 	call, ok := instr.(*ssa.Call)
 	if !ok || len(call.Call.Args) == 0 {
 		return nil
 	}
 	callee := call.Call.StaticCallee()
-	if callee == nil || callee.Object() == nil || callee.Object().Pkg() == nil ||
-		callee.Object().Pkg().Path() != "maps" {
+	if callee == nil || callee.Object() == nil || callee.Object().Pkg() == nil {
 		return nil
 	}
+	pkg := callee.Object().Pkg().Path()
+	name := callee.Object().Name()
 	lc := c.locatorFor(ctx)
 	var out []access
-	add := func(i int, write bool) {
+	addMap := func(i int, write bool) {
 		if i < len(call.Call.Args) && isMap(call.Call.Args[i]) {
 			if l, ok := lc.Contents(call.Call.Args[i]); ok {
 				out = append(out, access{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: write})
 			}
 		}
 	}
-	switch callee.Object().Name() {
-	case "Clone", "Keys", "Values":
-		add(0, false)
-	case "Copy":
-		add(0, true)
-		add(1, false)
-	case "Equal", "EqualFunc":
-		add(0, false)
-		add(1, false)
-	case "DeleteFunc", "Insert":
-		add(0, true)
+	addSlice := func(i int, write bool) {
+		if i < len(call.Call.Args) && isSlice(call.Call.Args[i]) {
+			if l, ok := lc.Locate(call.Call.Args[i]); ok {
+				l.Path += "[*]"
+				out = append(out, access{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: write})
+			}
+		}
+	}
+	addRecv := func(write bool) {
+		if l, ok := lc.Locate(call.Call.Args[0]); ok {
+			out = append(out, access{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: write})
+		}
+	}
+	switch pkg {
+	case "maps":
+		switch name {
+		case "Clone", "Keys", "Values":
+			addMap(0, false)
+		case "Copy":
+			addMap(0, true)
+			addMap(1, false)
+		case "Equal", "EqualFunc":
+			addMap(0, false)
+			addMap(1, false)
+		case "DeleteFunc", "Insert":
+			addMap(0, true)
+		}
+	case "slices":
+		switch name {
+		case "Sort", "SortFunc", "SortStableFunc", "Reverse", "Replace",
+			"Delete", "DeleteFunc", "Compact", "CompactFunc", "Insert":
+			addSlice(0, true)
+		case "Clone", "Contains", "ContainsFunc", "Index", "IndexFunc",
+			"IsSorted", "IsSortedFunc", "Min", "MinFunc", "Max", "MaxFunc",
+			"BinarySearch", "BinarySearchFunc", "All", "Values", "Backward", "Chunk":
+			addSlice(0, false)
+		case "Equal", "EqualFunc", "Compare", "CompareFunc":
+			addSlice(0, false)
+			addSlice(1, false)
+		}
+	case "bytes":
+		if m, ok := callee.Object().(*types.Func); ok && recvName(m) == "Buffer" {
+			switch name {
+			case "Write", "WriteByte", "WriteRune", "WriteString",
+				"Read", "ReadByte", "ReadBytes", "ReadFrom", "ReadRune", "ReadString",
+				"Reset", "Truncate", "Grow", "Next", "UnreadByte", "UnreadRune", "WriteTo":
+				addRecv(true)
+			case "Bytes", "String", "Len", "Cap", "Available", "AvailableBuffer":
+				addRecv(false)
+			}
+		}
+	case "strings":
+		if m, ok := callee.Object().(*types.Func); ok && recvName(m) == "Builder" {
+			switch name {
+			case "Write", "WriteByte", "WriteRune", "WriteString", "Reset", "Grow":
+				addRecv(true)
+			case "String", "Len", "Cap":
+				addRecv(false)
+			}
+		}
 	}
 	return out
+}
+
+func isSlice(v ssa.Value) bool {
+	_, ok := v.Type().Underlying().(*types.Slice)
+	return ok
 }
 
 // access returns the access that an instruction makes to a variable, a

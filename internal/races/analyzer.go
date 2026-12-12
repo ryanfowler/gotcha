@@ -73,6 +73,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"place and without it in another.\n" +
 			"test-use-after-end: a goroutine can use a test after the test ends.",
 		Requires:   []*analysis.Analyzer{engine.Analyzer, lockset.Analyzer},
+		FactTypes:  []analysis.Fact{new(facts.RaceSummary)},
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {
 			prog := pass.ResultOf[engine.Analyzer].(*engine.Program)
@@ -81,7 +82,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 				cfg:       cfg,
 				prog:      prog,
 				locks:     make(map[*ssa.Function]*lockset.FuncInfo),
-				orders:    newOrders(prog),
+				orders:    newOrders(pass, prog),
 				reported:  make(map[token.Pos]bool),
 				pairs:     make(map[[2]token.Pos]bool),
 				flows:     make(map[*ssa.Function]*flow),
@@ -102,6 +103,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 				c.checkGoroutines(s)
 			}
 			c.checkAtomics()
+			c.exportFacts()
 			return &Result{Findings: c.findings}, nil
 		},
 	}

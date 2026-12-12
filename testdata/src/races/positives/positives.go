@@ -3,10 +3,13 @@
 package positives
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -472,4 +475,35 @@ func mapInsertVsRangeRace() {
 		}
 		mu.RUnlock()
 	}()
+}
+
+func zeroBasedSliceLoopRace(n int) {
+	results := make([]int, n)
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			for i := 0; i < n; i++ {
+				results[i] = i // want `results\[\.\.\.\] is written by several goroutines`
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func bytesBufferRace() string {
+	var buf bytes.Buffer
+	go func() { buf.WriteString("hi") }()
+	return buf.String() // want `buf is read here and written`
+}
+
+func stringsBuilderRace() string {
+	var b strings.Builder
+	go func() { b.WriteString("hi") }()
+	return b.String() // want `b is read here and written`
+}
+
+func slicesSortRace() bool {
+	s := []int{3, 1, 2}
+	go func() { slices.Sort(s) }()
+	return slices.Contains(s, 2) // want `s\[\.\.\.\] is read here and written`
 }
