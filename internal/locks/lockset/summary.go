@@ -1,0 +1,894 @@
+package lockset
+
+import (
+	"go/ast"
+	"go/constant"
+	"go/types"
+	"maps"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/goguard/internal/engine"
+	"github.com/ryanfowler/goguard/internal/facts"
+)
+
+// Helper lifting thresholds. A lock that every known call site of an
+// unexported helper holds is a requirement of the helper. A lock that at
+// least liftRatio of the call sites hold, with at most maxOutliers
+// exceptions, is also a requirement, and the exceptions are reported as
+// outliers.
+const (
+	liftRatio   = 0.8
+	maxOutliers = 2
+)
+
+// maxEntryRounds bounds the fixpoint over entry contexts.
+const maxEntryRounds = 32
+
+// buildSummary converts the phase 1 result of one function into a
+// LockSummary. Phase 2 adds RequiredLocks and FieldTouches later.
+func (fa *funcAnalysis) buildSummary() *facts.LockSummary {
+	sum := &facts.LockSummary{Opaque: fa.info.Opaque}
+	if fa.info.Opaque || fa.exit == nil {
+		// No conclusion, or no normal return: the function has no net
+		// effect that a caller can observe.
+		return sum
+	}
+	exit := fa.exit
+	for _, k := range slices.SortedFunc(maps.Keys(exit.locks), facts.CompareLockKeys) {
+		st := exit.locks[k]
+		switch bits := st.netBits(); {
+		case bits&facts.MustIfFree != 0:
+			sum.Acquires = append(sum.Acquires, facts.LockTransition{Lock: k, Mode: st.mode})
+		case bits == facts.EffectRelease:
+			sum.Releases = append(sum.Releases, facts.LockTransition{Lock: k})
+		case bits != facts.EffectIdentity:
+			sum.Uncertain = append(sum.Uncertain, facts.LockEffect{Lock: k, Mode: st.mode, Bits: bits})
+		}
+	}
+	sum.UnknownAcquired = exit.unknown > 0
+	sum.UnknownReleased = exit.weak
+
+	for _, idx := range slices.Sorted(maps.Keys(fa.wrapper)) {
+		if locks := fa.wrapper[idx]; len(locks) > 0 {
+			sum.IsLockWrapper = true
+			sum.WrapperParam = idx
+			sum.WrapperLocks = locks.Transitions()
+			break
+		}
+	}
+	sum.ReturnsFresh = fa.returnsFresh()
+	return sum
+}
+
+// returnsFresh reports whether the function returns, as its first result,
+// a pointer to an object that it created and did not publish. A return
+// of nil, as on an error path, is accepted next to at least one such
+// return.
+func (fa *funcAnalysis) returnsFresh() bool {
+	results := fa.fn.Signature.Results()
+	if results.Len() == 0 {
+		return false
+	}
+	if _, isPtr := results.At(0).Type().Underlying().(*types.Pointer); !isPtr {
+		return false
+	}
+	found := false
+	for _, b := range fa.fn.Blocks {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok || len(ret.Results) == 0 {
+			continue
+		}
+		if c, isConst := ret.Results[0].(*ssa.Const); isConst && c.Value == constant.Value(nil) {
+			continue // nil
+		}
+		if !fa.info.fresh.NeverEscapes(ret.Results[0]) {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+// effectInCaller translates the net effect of a callee summary into the
+// frame of the caller. An effect on a lock that the caller cannot name
+// becomes an effect on an unnamed lock.
+func effectInCaller(sum *facts.LockSummary, call *ssa.CallCommon, callee, caller *ssa.Function) Effect {
+	if sum == nil {
+		return Effect{}
+	}
+	e := Effect{
+		UnknownAcquired: sum.UnknownAcquired || sum.Opaque,
+		UnknownReleased: sum.UnknownReleased || sum.Opaque,
+	}
+	for _, le := range sum.Effects() {
+		if k, ok := keyInCaller(le.Lock, call, callee, caller); ok {
+			le.Lock = k
+			e.Locks = append(e.Locks, le)
+			continue
+		}
+		if le.Bits&facts.MayIfFree != 0 {
+			e.UnknownAcquired = true
+		}
+		if le.Bits&facts.MustIfHeld == 0 {
+			e.UnknownReleased = true
+		}
+	}
+	return e
+}
+
+// frameOf returns the function whose parameters root the lock keys of fn:
+// fn itself, or its outermost enclosing function if fn is a closure.
+func frameOf(fn *ssa.Function) *ssa.Function {
+	for fn.Parent() != nil {
+		fn = fn.Parent()
+	}
+	return fn
+}
+
+// keyInCaller translates a key from the frame of callee to the frame of
+// caller at the given call.
+func keyInCaller(k engine.LockKey, call *ssa.CallCommon, callee, caller *ssa.Function) (engine.LockKey, bool) {
+	if k.IsGlobal() {
+		return k, true
+	}
+	if callee.Parent() != nil {
+		// A closure shares the frame of the function that declares it.
+		return k, frameOf(callee) == frameOf(caller)
+	}
+	arg, ok := callArg(call, callee, k.ParamIdx)
+	if !ok {
+		return engine.LockKey{}, false
+	}
+	base, ok := engine.ResolveLockKey(arg, caller)
+	if !ok {
+		return engine.LockKey{}, false
+	}
+	return base.Append(k.FieldPath), true
+}
+
+// argFunc returns the value that reaches parameter i of a callee.
+type argFunc func(i int) (ssa.Value, bool)
+
+// keysInCallee translates a key from the frame of the user of a function
+// to the frame of the function itself. It returns every valid name: a
+// lock on a global keeps its global key, and it also gets one key for
+// each parameter through which the callee can reach it.
+func keysInCallee(k engine.LockKey, callee, user *ssa.Function, arg argFunc) []engine.LockKey {
+	if callee.Parent() != nil {
+		if frameOf(callee) == frameOf(user) {
+			return []engine.LockKey{k}
+		}
+		if k.IsGlobal() {
+			return []engine.LockKey{k}
+		}
+		return nil
+	}
+	var out []engine.LockKey
+	if k.IsGlobal() {
+		out = append(out, k)
+	}
+	for i := range callee.Params {
+		v, ok := arg(i)
+		if !ok {
+			continue
+		}
+		base, ok := engine.ResolveLockKey(v, user)
+		if !ok {
+			continue
+		}
+		if rel, ok := k.Under(base); ok {
+			param := engine.LockKey{Origin: engine.LockOriginParamField, ParamIdx: i}
+			out = append(out, param.Append(rel))
+		}
+	}
+	return out
+}
+
+// callArg returns the value that the call passes for parameter idx of
+// callee. Parameter 0 of a method is the receiver.
+func callArg(call *ssa.CallCommon, callee *ssa.Function, idx int) (ssa.Value, bool) {
+	hasRecv := callee.Signature.Recv() != nil
+	switch {
+	case call.IsInvoke():
+		// The receiver is the interface value itself.
+		if idx == 0 {
+			return call.Value, true
+		}
+		idx--
+	case hasRecv && call.StaticCallee() == nil:
+		// A dynamic call of a method value: the receiver is bound
+		// inside the function value and is not visible here.
+		if idx == 0 {
+			return nil, false
+		}
+		idx--
+	}
+	if idx < 0 || idx >= len(call.Args) {
+		return nil, false
+	}
+	return call.Args[idx], true
+}
+
+// paramOfArg is the inverse of callArg: the parameter index of callee
+// that receives call.Args[argIdx].
+func paramOfArg(call *ssa.CallCommon, callee *ssa.Function, argIdx int) int {
+	if call.IsInvoke() || (callee.Signature.Recv() != nil && call.StaticCallee() == nil) {
+		return argIdx + 1
+	}
+	return argIdx
+}
+
+// use is one place where a function is used as a value: a closure that
+// is created, a method value such as s.flush, or a bare function name.
+type use struct {
+	in    *ssa.Function   // function that contains the use
+	instr ssa.Instruction // instruction that consumes the value
+	value ssa.Value       // the function value at that instruction
+	// recv is the bound receiver of a method value, or nil.
+	recv ssa.Value
+}
+
+// context is the lock state that one call or use provides to a function.
+type context struct {
+	// known is false if the lock state at this place is not known. The
+	// zero context is therefore "unknown".
+	known bool
+	locks LockSet // in the frame of the function that starts
+	maybe KeySet
+	once  bool
+	// async is true if the function does not start as a plain call on
+	// the goroutine of its user.
+	async bool
+	// private holds the parameters that receive a private object.
+	private map[int]bool
+	site    *CallSite // nil for a value use
+}
+
+// resolveEntries is phase 2. It computes the entry context of every
+// function, completes every Touch and LockSummary, and returns the
+// call sites that break an inferred helper requirement.
+//
+// Entry contexts depend on each other: a helper inherits from its
+// callers, a closure from its parent. The contexts are computed by
+// iteration. A function without a result yet is ignored as evidence, so
+// a call cycle converges to the context that its outside callers give.
+func (a *pkgAnalysis) resolveEntries(infos []*FuncInfo) []Outlier {
+	a.entries = make(map[*ssa.Function]*Entry)
+	callers := make(map[*ssa.Function][]*CallSite)
+	// dynamic holds the names of methods that are called through an
+	// interface at a site whose targets are unknown.
+	dynamic := make(map[string]bool)
+	for _, fi := range infos {
+		for _, site := range fi.Calls {
+			for _, callee := range site.Callees {
+				callers[callee] = append(callers[callee], site)
+			}
+			if common := site.Instr.Common(); len(site.Callees) == 0 && common.IsInvoke() {
+				dynamic[common.Method.Name()] = true
+			}
+		}
+	}
+	a.indexUses()
+
+	// compute returns the entry context of one function from the current
+	// entries. ready is false if no evidence is available yet because
+	// every user of the function still waits for its own entry context.
+	compute := func(fi *FuncInfo, outliers *[]Outlier) (entry Entry, ready bool) {
+		fn := fi.Fn
+		if fn.Parent() != nil {
+			return a.closureEntry(fn)
+		}
+		if !liftable(fn) {
+			return Entry{}, true // an entry point: callers hold nothing
+		}
+		contexts, pending := a.helperContexts(fn, callers[fn])
+		if fn.Signature.Recv() != nil && dynamic[fn.Name()] {
+			contexts = append(contexts, context{async: true})
+		}
+		if len(contexts) == 0 && pending {
+			return Entry{}, false
+		}
+		return liftEntry(fn, contexts, outliers), true
+	}
+	for range maxEntryRounds {
+		changed := false
+		for _, fi := range infos {
+			entry, ready := compute(fi, nil)
+			if !ready {
+				continue
+			}
+			if old := a.entries[fi.Fn]; old == nil || !old.equal(entry) {
+				a.entries[fi.Fn] = &entry
+				changed = true
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+	// A function that never became ready is reachable only from itself
+	// or from other such functions. Its context is not known.
+	for _, fi := range infos {
+		if a.entries[fi.Fn] == nil {
+			a.entries[fi.Fn] = &Entry{Unknown: true, Async: true}
+		}
+	}
+
+	var outliers []Outlier
+	final := make(map[*ssa.Function]Entry, len(infos))
+	for _, fi := range infos {
+		final[fi.Fn], _ = compute(fi, &outliers)
+	}
+	for _, fi := range infos {
+		fi.Entry = final[fi.Fn]
+		a.entries[fi.Fn] = &fi.Entry
+	}
+	for _, fi := range infos {
+		a.finishTouches(fi)
+		if fi.Fn.Parent() == nil {
+			fi.Summary.RequiredLocks = fi.Entry.Locks.Transitions()
+		}
+	}
+	for i := range outliers {
+		o := &outliers[i]
+		a.collectAffected(o.Callee, o.Lock.Lock, make(map[affectedKey]bool), &o.Affected)
+	}
+	return outliers
+}
+
+// finishTouches combines the entry context of a function with the local
+// state of each of its touches.
+func (a *pkgAnalysis) finishTouches(fi *FuncInfo) {
+	inTest := a.inTestFile(fi.Fn)
+	inInit := isInit(frameOf(fi.Fn)) && a.runsInline(fi.Fn, frameOf(fi.Fn))
+	for _, t := range fi.Touches {
+		var unknown bool
+		t.Locks, t.Maybe, unknown = fi.Entry.extend(t.held)
+		t.Ambiguous = unknown || fi.Opaque || t.detached
+		t.Once = fi.Entry.Once
+		t.Private = inInit || a.private(fi, t.Addr.X, t.at)
+		t.InTest = inTest
+	}
+}
+
+// private reports whether the object behind addr is private to the
+// running goroutine when the instruction at executes in fi.Fn.
+func (a *pkgAnalysis) private(fi *FuncInfo, addr ssa.Value, at ssa.Instruction) bool {
+	if !fi.fresh.Private(addr, at) {
+		return false
+	}
+	// The object belongs to an enclosing function if the access is in a
+	// closure. The closure must then run as part of that function.
+	return a.runsInline(fi.Fn, engine.ObjectRoot(addr).Parent())
+}
+
+// runsInline reports whether fn always runs as part of a call of outer,
+// on the same goroutine: fn is outer, or a chain of closures that are
+// only called directly connects them.
+func (a *pkgAnalysis) runsInline(fn, outer *ssa.Function) bool {
+	for ; fn != nil && fn != outer; fn = fn.Parent() {
+		entry := a.entries[fn]
+		if entry == nil || entry.Unknown || entry.Async {
+			return false
+		}
+	}
+	return fn == outer
+}
+
+// isInit reports whether fn is a package initializer: a declared init
+// function or the synthetic initializer of package-level variables.
+func isInit(fn *ssa.Function) bool {
+	if fn.Signature.Recv() != nil {
+		return false
+	}
+	return strings.HasPrefix(fn.Name(), "init#") || (fn.Name() == "init" && fn.Synthetic != "")
+}
+
+// liftable reports whether fn can have inferred entry locks: it is an
+// unexported declared function, so the package contains all its callers.
+func liftable(fn *ssa.Function) bool {
+	if fn.Object() == nil || ast.IsExported(fn.Name()) || isInit(fn) {
+		return false
+	}
+	return fn.Name() != "main" || fn.Signature.Recv() != nil
+}
+
+// closureEntry computes the entry context of an anonymous function from
+// the places where its parent uses it.
+func (a *pkgAnalysis) closureEntry(fn *ssa.Function) (entry Entry, ready bool) {
+	uses := a.uses[fn]
+	if len(uses) == 0 {
+		return Entry{Unknown: true, Async: true}, true
+	}
+	for _, u := range uses {
+		if a.entries[u.in] == nil {
+			return Entry{}, false
+		}
+	}
+	entry = Entry{Once: true}
+	maybe := make(KeySet)
+	for i, u := range uses {
+		c := a.useContext(u, fn)
+		entry.Once = entry.Once && c.once
+		entry.Async = entry.Async || c.async || !c.known
+		if !c.known {
+			entry.Unknown = true
+			c.locks = nil
+		}
+		for k := range c.locks {
+			maybe[k] = true
+		}
+		maps.Copy(maybe, c.maybe)
+		if i == 0 {
+			entry.Locks = c.locks
+		} else {
+			entry.Locks = entry.Locks.Meet(c.locks)
+		}
+	}
+	entry.Maybe = withoutKeys(maybe, entry.Locks)
+	// A closure that runs inline works on the same private objects as
+	// the function that declares it.
+	if pentry := a.entries[fn.Parent()]; pentry != nil && !entry.Async {
+		entry.PrivateParams = pentry.PrivateParams
+	}
+	return entry, true
+}
+
+func withoutKeys(keys KeySet, held LockSet) KeySet {
+	for k := range held {
+		delete(keys, k)
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	return keys
+}
+
+// helperContexts returns one context for each known call and each use as
+// a value of the declared function fn. A recursive call gives no context.
+// A call from a function that has no entry context yet gives none either,
+// and sets pending.
+func (a *pkgAnalysis) helperContexts(fn *ssa.Function, sites []*CallSite) (contexts []context, pending bool) {
+	for _, site := range sites {
+		if site.Caller == fn {
+			continue // a recursive call repeats the outer context
+		}
+		if a.inTestFile(site.Caller) && !a.inTestFile(fn) {
+			continue // a test may call a helper in ways production code does not
+		}
+		if a.entries[site.Caller] == nil {
+			pending = true
+			continue
+		}
+		c := a.stateAt(site.Caller, site.Instr, fn, func(i int) (ssa.Value, bool) {
+			return callArg(site.Instr.Common(), fn, i)
+		})
+		c.site = site
+		contexts = append(contexts, c)
+	}
+	for _, u := range a.uses[fn] {
+		if a.inTestFile(u.in) && !a.inTestFile(fn) {
+			continue
+		}
+		if a.entries[u.in] == nil {
+			pending = true
+			continue
+		}
+		contexts = append(contexts, a.useContext(u, fn))
+	}
+	return contexts, pending
+}
+
+// stateAt returns the context of a function target that starts at the
+// call instruction instr of function user. arg gives the values that
+// reach the parameters of target.
+func (a *pkgAnalysis) stateAt(user *ssa.Function, instr ssa.Instruction, target *ssa.Function, arg argFunc) context {
+	uinfo, uentry := a.infos[user], a.entries[user]
+	if uinfo == nil || uentry == nil {
+		return context{async: true}
+	}
+	if _, isGo := instr.(*ssa.Go); isGo {
+		return context{known: true, async: true, locks: LockSet{}}
+	}
+	site := uinfo.sites[instr]
+	if site == nil {
+		return context{async: true} // a defer that never runs normally
+	}
+	locks, maybe, unknown := uentry.extend(site.Held)
+	if unknown || uinfo.Opaque {
+		return context{once: uentry.Once, async: uentry.Async}
+	}
+	c := context{
+		known:   true,
+		locks:   make(LockSet),
+		maybe:   make(KeySet),
+		once:    uentry.Once,
+		async:   uentry.Async,
+		private: make(map[int]bool),
+	}
+	for k, mode := range locks {
+		for _, ck := range keysInCallee(k, target, user, arg) {
+			c.locks[ck] = mode
+		}
+	}
+	for k := range maybe {
+		for _, ck := range keysInCallee(k, target, user, arg) {
+			c.maybe[ck] = true
+		}
+	}
+	if target.Parent() == nil {
+		for i := range target.Params {
+			if v, ok := arg(i); ok && isPointer(v.Type()) && a.private(uinfo, v, instr) {
+				c.private[i] = true
+			}
+		}
+	}
+	return c
+}
+
+func isPointer(t types.Type) bool {
+	_, ok := t.Underlying().(*types.Pointer)
+	return ok
+}
+
+// useContext classifies one use of the function target as a value:
+//
+//   - called directly, or deferred: the state at that point;
+//   - started with go: no locks;
+//   - passed to a lock wrapper: the state at the call plus the wrapper's
+//     locks;
+//   - passed to sync.Once.Do: the state at the call, marked once;
+//   - the body of a range-over-func loop: the state at the loop;
+//   - any other use: unknown.
+func (a *pkgAnalysis) useContext(u use, target *ssa.Function) context {
+	unknown := context{async: true}
+	call, ok := u.instr.(ssa.CallInstruction)
+	if !ok {
+		return unknown
+	}
+	common := call.Common()
+	// arg gives the values that reach the parameters of target. Only
+	// the bound receiver of a method value is known.
+	arg := func(i int) (ssa.Value, bool) {
+		if i == 0 && u.recv != nil {
+			return u.recv, true
+		}
+		return nil, false
+	}
+	here := func() context { return a.stateAt(u.in, u.instr, target, arg) }
+
+	if common.Value == u.value && !common.IsInvoke() {
+		return here()
+	}
+	argIdx := slices.Index(common.Args, u.value)
+	if argIdx < 0 {
+		return unknown
+	}
+	if fn, ok := u.value.(*ssa.Function); ok && fn.Synthetic == "range-over-func yield" {
+		return here()
+	}
+	callee := a.soleCallee(call)
+	if callee == nil {
+		return unknown
+	}
+	switch onceKind(callee) {
+	case onceRuns:
+		c := here()
+		c.once = true
+		return c
+	case onceCreates:
+		// sync.OnceFunc only wraps the function. It runs later, at most
+		// once, in a context that is not known.
+		return context{once: true, async: true}
+	}
+	sum := a.summary(callee)
+	if sum == nil || !sum.IsLockWrapper || sum.WrapperParam != paramOfArg(common, callee, argIdx) {
+		return unknown
+	}
+	c := here()
+	if !c.known {
+		return c
+	}
+	for _, t := range sum.WrapperLocks {
+		k, ok := keyInCaller(t.Lock, common, callee, u.in)
+		if !ok {
+			return unknown // the wrapper holds a lock that has no name here
+		}
+		for _, ck := range keysInCallee(k, target, u.in, arg) {
+			c.locks[ck] = t.Mode
+			delete(c.maybe, ck)
+		}
+	}
+	return c
+}
+
+const (
+	onceRuns    = iota + 1 // (*sync.Once).Do: runs the argument now, at most once
+	onceCreates            // sync.OnceFunc and friends: return a function that runs it later
+)
+
+// onceKind classifies the functions of package sync that run their
+// function argument at most once. It returns 0 for any other function.
+func onceKind(fn *ssa.Function) int {
+	obj, ok := fn.Object().(*types.Func)
+	if !ok || obj.Pkg() == nil || obj.Pkg().Path() != "sync" {
+		return 0
+	}
+	switch obj.Name() {
+	case "Do":
+		if recv := obj.Signature().Recv(); recv != nil && recvTypeName(recv.Type()) == "Once" {
+			return onceRuns
+		}
+	case "OnceFunc", "OnceValue", "OnceValues":
+		return onceCreates
+	}
+	return 0
+}
+
+// liftEntry computes the entry context of an unexported declared function
+// from the contexts of its calls and uses.
+//
+// A lock becomes a requirement if every context that gives evidence about
+// it holds it, or if at least liftRatio of them do with at most
+// maxOutliers exceptions. A context gives no evidence about a lock if it
+// may hold the lock, or if the object that owns the lock is still private
+// at that call. If any context is unknown, there are no requirements.
+func liftEntry(fn *ssa.Function, contexts []context, outliers *[]Outlier) Entry {
+	if len(contexts) == 0 {
+		return Entry{Unknown: true, Async: true}
+	}
+	entry := Entry{Locks: LockSet{}, Maybe: KeySet{}, Once: true}
+	candidates := make(LockSet)
+	known := 0
+	private := make(map[int]int) // parameter index -> contexts that pass a private object
+	for _, c := range contexts {
+		entry.Once = entry.Once && c.once
+		entry.Async = entry.Async || c.async || !c.known
+		if !c.known {
+			continue
+		}
+		known++
+		for k, mode := range c.locks {
+			if prev, seen := candidates[k]; !seen || mode < prev {
+				candidates[k] = mode
+			}
+		}
+		for k := range c.maybe {
+			entry.Maybe[k] = true
+		}
+		for i := range c.private {
+			private[i]++
+		}
+	}
+	if known < len(contexts) {
+		// Some caller is not known. It can hold any lock or none, so no
+		// lock is a requirement.
+		entry.Unknown = true
+		for k := range candidates {
+			entry.Maybe[k] = true
+		}
+		entry.Locks = nil
+		if len(entry.Maybe) == 0 {
+			entry.Maybe = nil
+		}
+		return entry
+	}
+	if !entry.Async {
+		for i, n := range private {
+			if n == known {
+				if entry.PrivateParams == nil {
+					entry.PrivateParams = make(map[int]bool)
+				}
+				entry.PrivateParams[i] = true
+			}
+		}
+	}
+
+	for _, t := range candidates.Transitions() {
+		holders, total := 0, 0
+		var missing []*CallSite
+		reportable := true
+		for _, c := range contexts {
+			ownerIsPrivate := t.Lock.Origin == engine.LockOriginParamField && c.private[t.Lock.ParamIdx]
+			if c.maybe[t.Lock] || ownerIsPrivate {
+				continue
+			}
+			total++
+			if _, held := c.locks[t.Lock]; held {
+				holders++
+				continue
+			}
+			missing = append(missing, c.site)
+			reportable = reportable && c.site != nil
+		}
+		switch {
+		case holders == total:
+		case reportable && len(missing) <= maxOutliers && float64(holders) >= liftRatio*float64(total):
+			if outliers != nil {
+				for _, site := range missing {
+					*outliers = append(*outliers, Outlier{
+						Site: site, Callee: fn, Lock: t, Holders: holders, Total: total,
+					})
+				}
+			}
+		default:
+			entry.Maybe[t.Lock] = true
+			continue
+		}
+		entry.Locks[t.Lock] = t.Mode
+		delete(entry.Maybe, t.Lock)
+	}
+	if len(entry.Maybe) == 0 {
+		entry.Maybe = nil
+	}
+	return entry
+}
+
+// indexUses finds every place where a function of the package is used as
+// a value rather than called: closures, method values, and bare function
+// names.
+func (a *pkgAnalysis) indexUses() {
+	a.uses = make(map[*ssa.Function][]use)
+	var buf [8]*ssa.Value
+	for _, fn := range a.prog.Funcs {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				if mc, ok := instr.(*ssa.MakeClosure); ok {
+					target, recv := a.closureTarget(mc)
+					if target == nil {
+						continue
+					}
+					refs := mc.Referrers()
+					if refs == nil || len(*refs) == 0 {
+						continue
+					}
+					for _, ref := range *refs {
+						a.uses[target] = append(a.uses[target], use{in: fn, instr: ref, value: mc, recv: recv})
+					}
+					continue
+				}
+				call, isCall := instr.(ssa.CallInstruction)
+				for _, op := range instr.Operands(buf[:0]) {
+					ref, ok := (*op).(*ssa.Function)
+					if !ok {
+						continue
+					}
+					target := ref
+					if ref.Synthetic != "" && ref.Synthetic != "range-over-func yield" {
+						target = a.wrappedFunc(ref)
+					}
+					if target == nil {
+						continue
+					}
+					// A direct call of a declared function is a call
+					// site, not a use. A direct call of a closure
+					// without free variables is a use: closures get
+					// their context from uses only.
+					if isCall && call.Common().Value == ref && target.Parent() == nil {
+						continue
+					}
+					a.uses[target] = append(a.uses[target], use{in: fn, instr: instr, value: ref})
+				}
+			}
+		}
+	}
+}
+
+// closureTarget returns the source function behind a MakeClosure: the
+// anonymous function itself, or the method of a method value together
+// with its bound receiver.
+func (a *pkgAnalysis) closureTarget(mc *ssa.MakeClosure) (target *ssa.Function, recv ssa.Value) {
+	fn, ok := mc.Fn.(*ssa.Function)
+	if !ok {
+		return nil, nil
+	}
+	if fn.Synthetic == "" || fn.Synthetic == "range-over-func yield" {
+		return fn, nil
+	}
+	target = a.wrappedFunc(fn)
+	if target != nil && len(mc.Bindings) == 1 && target.Signature.Recv() != nil {
+		recv = mc.Bindings[0]
+	}
+	return target, recv
+}
+
+// wrappedFunc returns the declared function behind a compiler-made
+// wrapper or generic instance, or nil.
+func (a *pkgAnalysis) wrappedFunc(fn *ssa.Function) *ssa.Function {
+	if origin := fn.Origin(); origin != nil {
+		return origin
+	}
+	obj, ok := fn.Object().(*types.Func)
+	if !ok {
+		return nil
+	}
+	return a.prog.SSA.Pkg.Prog.FuncValue(obj.Origin())
+}
+
+type affectedKey struct {
+	fn   *ssa.Function
+	lock engine.LockKey
+}
+
+// collectAffected finds the touches that hold lock only because fn has it
+// as an entry lock: touches in fn, in its inline closures, and in the
+// helpers that inherit the lock from fn.
+func (a *pkgAnalysis) collectAffected(fn *ssa.Function, lock engine.LockKey, seen map[affectedKey]bool, out *[]AffectedTouch) {
+	key := affectedKey{fn, lock}
+	fi := a.infos[fn]
+	if seen[key] || fi == nil {
+		return
+	}
+	seen[key] = true
+	if _, inherited := fi.Entry.Locks[lock]; !inherited {
+		return
+	}
+	for _, t := range fi.Touches {
+		_, held := t.Locks[lock]
+		if held && t.held.status(lock).bits&facts.MustIfFree == 0 {
+			*out = append(*out, AffectedTouch{Touch: t, Lock: lock})
+		}
+	}
+	for _, anon := range fn.AnonFuncs {
+		a.collectAffected(anon, lock, seen, out)
+	}
+	for _, site := range fi.Calls {
+		for _, callee := range site.Callees {
+			if callee.Parent() != nil {
+				continue // closures are covered above
+			}
+			arg := func(i int) (ssa.Value, bool) { return callArg(site.Instr.Common(), callee, i) }
+			for _, ck := range keysInCallee(lock, callee, fn, arg) {
+				a.collectAffected(callee, ck, seen, out)
+			}
+		}
+	}
+}
+
+func (a *pkgAnalysis) inTestFile(fn *ssa.Function) bool {
+	return strings.HasSuffix(a.pass.Fset.Position(fn.Pos()).Filename, "_test.go")
+}
+
+// exportFacts attaches the final LockSummary to every declared function.
+// The summary of a function includes the field accesses of its closures.
+func (a *pkgAnalysis) exportFacts(infos []*FuncInfo) {
+	for _, fi := range infos {
+		obj, ok := fi.Fn.Object().(*types.Func)
+		if !ok || fi.Fn.Parent() != nil {
+			continue
+		}
+		sum := *fi.Summary
+		a.collectTouches(fi.Fn, &sum.FieldTouches)
+		facts.ExportLockSummary(a.pass, obj, &sum)
+	}
+}
+
+func (a *pkgAnalysis) collectTouches(fn *ssa.Function, out *[]facts.FieldTouch) {
+	if fi := a.infos[fn]; fi != nil {
+		for _, t := range fi.Touches {
+			pos := a.pass.Fset.Position(t.Pos)
+			ft := facts.FieldTouch{
+				Field:     t.Field,
+				Kind:      t.Kind,
+				File:      filepath.Base(pos.Filename),
+				PosOffset: pos.Offset,
+				InInit:    t.Private,
+				Atomic:    t.Atomic,
+				Once:      t.Once,
+				Ambiguous: t.Ambiguous || len(t.Maybe) > 0,
+			}
+			for _, lt := range t.Locks.Transitions() {
+				ft.HeldLocks = append(ft.HeldLocks, lt.Lock)
+				ft.HeldModes = append(ft.HeldModes, lt.Mode)
+			}
+			*out = append(*out, ft)
+		}
+	}
+	for _, anon := range fn.AnonFuncs {
+		a.collectTouches(anon, out)
+	}
+}

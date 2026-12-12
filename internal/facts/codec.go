@@ -83,6 +83,13 @@ func exportable(pass *analysis.Pass, fn *types.Func) bool {
 func (s *LockSummary) Normalize() {
 	s.Acquires = normalizeTransitions(s.Acquires, weakest)
 	s.Releases = normalizeTransitions(s.Releases, weakest)
+	slices.SortFunc(s.Uncertain, func(a, b LockEffect) int {
+		return cmp.Or(CompareLockKeys(a.Lock, b.Lock), cmp.Compare(a.Bits, b.Bits), cmp.Compare(a.Mode, b.Mode))
+	})
+	s.Uncertain = slices.Compact(s.Uncertain)
+	if len(s.Uncertain) == 0 {
+		s.Uncertain = nil
+	}
 	s.RequiredLocks = normalizeTransitions(s.RequiredLocks, strongest)
 	s.WrapperLocks = normalizeTransitions(s.WrapperLocks, weakest)
 	if !s.IsLockWrapper {
@@ -102,8 +109,10 @@ func (s *LockSummary) Normalize() {
 
 // IsZero reports whether the summary carries no information.
 func (s *LockSummary) IsZero() bool {
-	return len(s.Acquires) == 0 && len(s.Releases) == 0 && len(s.RequiredLocks) == 0 &&
-		len(s.FieldTouches) == 0 && !s.IsLockWrapper && !s.ReturnsFresh && !s.Opaque
+	return len(s.Acquires) == 0 && len(s.Releases) == 0 && len(s.Uncertain) == 0 &&
+		len(s.RequiredLocks) == 0 && len(s.FieldTouches) == 0 &&
+		!s.UnknownAcquired && !s.UnknownReleased &&
+		!s.IsLockWrapper && !s.ReturnsFresh && !s.Opaque
 }
 
 // Normalize sorts and deduplicates the parameter list.
@@ -190,6 +199,8 @@ func compareTouches(a, b FieldTouch) int {
 		slices.Compare(a.HeldModes, b.HeldModes),
 		compareBool(a.InInit, b.InInit),
 		compareBool(a.Atomic, b.Atomic),
+		compareBool(a.Once, b.Once),
+		compareBool(a.Ambiguous, b.Ambiguous),
 	)
 }
 

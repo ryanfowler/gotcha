@@ -297,3 +297,155 @@ func canCarryPointer(t types.Type) bool {
 	basic, ok := t.Underlying().(*types.Basic)
 	return !ok || basic.Kind() == types.UnsafePointer
 }
+
+// Freshness answers whether an access reaches an object that no other
+// goroutine can see yet. It caches the escape analysis of each object, so
+// one Freshness should serve all queries about one function and its
+// closures.
+type Freshness struct {
+	// IsFreshCall reports whether a call returns, as its first result, a
+	// new object that no other goroutine can see. A nil func means that
+	// no call does.
+	IsFreshCall func(*ssa.Call) bool
+	// IsPrivateParam reports whether a parameter points to an object
+	// that no other goroutine can see when the function starts. A nil
+	// func means that no parameter does.
+	IsPrivateParam func(*ssa.Parameter) bool
+
+	escapes map[ssa.Value][]ssa.Instruction
+}
+
+// Private reports whether the object that addr points into is still
+// private to the running goroutine when the instruction at executes.
+//
+// The object is private if it is new (an allocation, the result of a
+// fresh call, or a private parameter) and no escape of the object can
+// execute before at. Memory that is reachable only through a private
+// object is assumed to be private as well.
+//
+// If at is in a closure of the function that owns the object, the object
+// must never escape, because the order of the closure body relative to an
+// escape is not known. The caller must also make sure that the closure
+// itself runs on the same goroutine; see ObjectRoot.
+func (f *Freshness) Private(addr ssa.Value, at ssa.Instruction) bool {
+	root := ObjectRoot(addr)
+	if !f.isNewObject(root) {
+		return false
+	}
+	escapes := f.escapesOf(root)
+	if len(escapes) == 0 {
+		return true
+	}
+	if root.Parent() != at.Parent() {
+		return false
+	}
+	for _, e := range escapes {
+		if mayPrecede(e, at) {
+			return false
+		}
+	}
+	return true
+}
+
+// NeverEscapes reports whether v is a new object that stays private for
+// the whole run of the function that creates it.
+func (f *Freshness) NeverEscapes(v ssa.Value) bool {
+	return f.isNewObject(v) && len(f.escapesOf(v)) == 0
+}
+
+func (f *Freshness) isNewObject(v ssa.Value) bool {
+	switch x := v.(type) {
+	case *ssa.Alloc:
+		return true
+	case *ssa.Call:
+		return f.IsFreshCall != nil && f.IsFreshCall(x)
+	case *ssa.Extract:
+		// The first result of a constructor that also returns an error.
+		call, ok := x.Tuple.(*ssa.Call)
+		return ok && x.Index == 0 && f.IsFreshCall != nil && f.IsFreshCall(call)
+	case *ssa.Parameter:
+		return f.IsPrivateParam != nil && f.IsPrivateParam(x)
+	}
+	return false
+}
+
+func (f *Freshness) escapesOf(root ssa.Value) []ssa.Instruction {
+	escapes, ok := f.escapes[root]
+	if !ok {
+		escapes = traceFlow(root).escapes
+		if f.escapes == nil {
+			f.escapes = make(map[ssa.Value][]ssa.Instruction)
+		}
+		f.escapes[root] = escapes
+	}
+	return escapes
+}
+
+// ObjectRoot walks from an address back to the value that owns the
+// memory. It looks through field and element addressing, through pointer
+// variables, and through pointers that are stored inside another object.
+// The root can belong to an enclosing function if v is in a closure.
+func ObjectRoot(v ssa.Value) ssa.Value {
+	for {
+		switch x := v.(type) {
+		case *ssa.FieldAddr:
+			v = x.X
+		case *ssa.IndexAddr:
+			v = x.X
+		case *ssa.Slice:
+			v = x.X
+		case *ssa.ChangeType:
+			v = x.X
+		case *ssa.UnOp:
+			if !isLoad(x) {
+				return x
+			}
+			switch cell := x.X.(type) {
+			case *ssa.Alloc, *ssa.FreeVar:
+				val, ok := cellValue(cell)
+				if !ok {
+					return x
+				}
+				v = val
+			case *ssa.FieldAddr, *ssa.IndexAddr:
+				v = cell
+			default:
+				return x
+			}
+		default:
+			return v
+		}
+	}
+}
+
+// mayPrecede reports whether instruction a can execute before instruction
+// b in one run of their function.
+func mayPrecede(a, b ssa.Instruction) bool {
+	ab, bb := a.Block(), b.Block()
+	if ab == bb {
+		for _, instr := range ab.Instrs {
+			if instr == a {
+				return a != b
+			}
+			if instr == b {
+				break
+			}
+		}
+		// a follows b in the block: a precedes b only through a loop.
+	}
+	seen := make(map[*ssa.BasicBlock]bool)
+	work := append([]*ssa.BasicBlock(nil), ab.Succs...)
+	for len(work) > 0 {
+		blk := work[len(work)-1]
+		work = work[:len(work)-1]
+		if blk == bb {
+			return true
+		}
+		if seen[blk] {
+			continue
+		}
+		seen[blk] = true
+		work = append(work, blk.Succs...)
+	}
+	return false
+}

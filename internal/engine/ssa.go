@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 
 	"golang.org/x/tools/go/analysis"
@@ -47,7 +48,7 @@ func NewProgram(ssaRes *buildssa.SSA) *Program {
 	return &Program{SSA: ssaRes, Funcs: AllFunctions(ssaRes)}
 }
 
-// Callees returns the source functions that call may invoke. See
+// Callees returns the functions that call may invoke. See
 // ResolveCallee. The package-local call graph is built on the first
 // dynamic call.
 func (p *Program) Callees(call ssa.CallInstruction) []*ssa.Function {
@@ -109,7 +110,7 @@ func BuildLocalCallGraph(ssaRes *buildssa.SSA) (cg *callgraph.Graph) {
 	return vta.CallGraph(funcs, nil)
 }
 
-// ResolveCallee returns the source functions that call may invoke, in a
+// ResolveCallee returns the functions that call may invoke, in a
 // deterministic order.
 //
 // A static call gives its one callee. A dynamic call gives the targets
@@ -117,8 +118,9 @@ func BuildLocalCallGraph(ssaRes *buildssa.SSA) (cg *callgraph.Graph) {
 // three. In every other case the result is nil and the caller must treat
 // the call as unknown.
 //
-// Each returned function is a declared or anonymous source function whose
-// parameters line up with the call: the receiver, if any, is parameter 0.
+// Each returned function is a declared or anonymous function, of this
+// package or another one, whose parameters line up with the call: the
+// receiver, if any, is parameter 0.
 // An instance of a generic function is replaced by the generic function.
 // A call that may reach a compiler-made wrapper (a bound method value, a
 // method expression thunk, an interface method wrapper) is unknown,
@@ -162,13 +164,21 @@ func ResolveCallee(cg *callgraph.Graph, call ssa.CallInstruction) []*ssa.Functio
 	return targets
 }
 
-// sourceFunc maps fn to the source function that it stands for. It fails
-// for a synthetic function that is not a generic instance.
+// sourceFunc maps fn to the function that it stands for. It fails for a
+// compiler-made wrapper, whose parameters differ from those of the
+// function it wraps.
 func sourceFunc(fn *ssa.Function) (*ssa.Function, bool) {
 	if origin := fn.Origin(); origin != nil {
 		fn = origin
 	}
-	if fn.Synthetic != "" {
+	switch {
+	case fn.Synthetic == "":
+		// Declared or anonymous function with source.
+	case strings.HasPrefix(fn.Synthetic, "from type information"):
+		// Function of another package: declared, but without a body here.
+	case fn.Synthetic == "range-over-func yield":
+		// Body of a range-over-func loop.
+	default:
 		return nil, false
 	}
 	return fn, true

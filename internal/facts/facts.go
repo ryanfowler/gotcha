@@ -57,6 +57,47 @@ type LockTransition struct {
 
 func (t LockTransition) String() string { return t.Lock.String() + ":" + t.Mode.String() }
 
+// EffectBits describes what a piece of code does to one lock, as a
+// function of whether the lock was held before the code ran. "Must" means
+// the lock is held afterwards on every path, "May" on at least one path.
+type EffectBits uint8
+
+const (
+	MustIfFree EffectBits = 1 << iota // held after, if it was not held before
+	MayIfFree                         // possibly held after, if it was not held before
+	MustIfHeld                        // still held after, if it was held before
+	MayIfHeld                         // possibly still held after, if it was held before
+)
+
+const (
+	// EffectIdentity leaves the lock as it was.
+	EffectIdentity = MustIfHeld | MayIfHeld
+	// EffectAcquire holds the lock afterwards in every case.
+	EffectAcquire = MustIfFree | MayIfFree | MustIfHeld | MayIfHeld
+	// EffectRelease does not hold the lock afterwards in any case.
+	EffectRelease EffectBits = 0
+
+	effectMust = MustIfFree | MustIfHeld
+	effectMay  = MayIfFree | MayIfHeld
+)
+
+// Join merges the effects of two alternative paths: the lock is held for
+// certain only if both paths hold it, and possibly held if either does.
+func (b EffectBits) Join(o EffectBits) EffectBits {
+	return (b&o)&effectMust | (b|o)&effectMay
+}
+
+// LockEffect is the effect of a function on one lock.
+type LockEffect struct {
+	Lock engine.LockKey
+	// Mode is the weakest mode in which the function itself acquires
+	// the lock, or LockNone if it never does.
+	Mode LockMode
+	Bits EffectBits
+}
+
+func (e LockEffect) String() string { return e.Lock.String() }
+
 // FieldTouch records one access to a struct field.
 type FieldTouch struct {
 	Field     engine.FieldKey
@@ -67,14 +108,31 @@ type FieldTouch struct {
 	PosOffset int              // byte offset of the access within File
 	InInit    bool             // true if inside a constructor or init before escape
 	Atomic    bool             // true if the access goes through sync/atomic
+	Once      bool             // true if the access runs inside sync.Once
+	// Ambiguous is true if more locks may be held than HeldLocks lists.
+	// An ambiguous access is not evidence of an unlocked access.
+	Ambiguous bool
 }
 
 // LockSummary describes the locking behavior of one function.
+//
+// The net effect of the function on each lock is in exactly one of
+// Acquires, Releases, and Uncertain. A lock that appears in none of them
+// is left as it was.
 type LockSummary struct {
-	Acquires      []LockTransition // net locks acquired and not released
-	Releases      []LockTransition // net locks released that the caller held
+	Acquires      []LockTransition // locks held on return in every case
+	Releases      []LockTransition // locks not held on return in any case
+	Uncertain     []LockEffect     // locks whose state on return depends on the path
 	RequiredLocks []LockTransition // locks required on entry (inferred for unexported helpers)
 	FieldTouches  []FieldTouch
+
+	// UnknownAcquired is true if the function may return while it holds
+	// a lock that the summary cannot name, such as locks[key].
+	UnknownAcquired bool
+	// UnknownReleased is true if the function may release a lock that
+	// the summary cannot name. The caller cannot rely on any lock that
+	// it held before the call.
+	UnknownReleased bool
 
 	// IsLockWrapper is true for a function such as
 	// func (s *S) withLock(fn func()) that calls a function-typed
@@ -84,13 +142,26 @@ type LockSummary struct {
 	WrapperParam  int
 	WrapperLocks  []LockTransition
 
-	// ReturnsFresh is true if every value the function returns as its
-	// first result is a new allocation that no other goroutine can see.
+	// ReturnsFresh is true if the function returns, as its first
+	// result, a new allocation that no other goroutine can see.
 	ReturnsFresh bool
 
 	// Opaque is true if the analysis bailed out. A caller must not draw
 	// conclusions from the other fields of an opaque summary.
 	Opaque bool
+}
+
+// Effects returns the net effect of the function on every lock that it
+// changes, in one list.
+func (s *LockSummary) Effects() []LockEffect {
+	out := make([]LockEffect, 0, len(s.Acquires)+len(s.Releases)+len(s.Uncertain))
+	for _, t := range s.Acquires {
+		out = append(out, LockEffect{Lock: t.Lock, Mode: t.Mode, Bits: EffectAcquire})
+	}
+	for _, t := range s.Releases {
+		out = append(out, LockEffect{Lock: t.Lock, Bits: EffectRelease})
+	}
+	return append(out, s.Uncertain...)
 }
 
 // AFact marks LockSummary as an analysis fact.
@@ -111,7 +182,20 @@ func (s *LockSummary) String() string {
 	}
 	add("acquires", s.Acquires)
 	add("releases", s.Releases)
+	if len(s.Uncertain) > 0 {
+		items := make([]string, len(s.Uncertain))
+		for i, e := range s.Uncertain {
+			items[i] = e.String()
+		}
+		parts = append(parts, fmt.Sprintf("uncertain[%s]", strings.Join(items, " ")))
+	}
 	add("requires", s.RequiredLocks)
+	if s.UnknownAcquired {
+		parts = append(parts, "acquires-unknown")
+	}
+	if s.UnknownReleased {
+		parts = append(parts, "releases-unknown")
+	}
 	if s.IsLockWrapper {
 		add(fmt.Sprintf("wrapper(p%d)", s.WrapperParam), s.WrapperLocks)
 	}

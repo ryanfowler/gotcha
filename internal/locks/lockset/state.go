@@ -1,0 +1,573 @@
+package lockset
+
+import (
+	"maps"
+	"slices"
+	"strings"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/goguard/internal/engine"
+	"github.com/ryanfowler/goguard/internal/facts"
+)
+
+// maxUnknown caps the count of unresolvable locks. The cap bounds the
+// lattice height, so the fixpoint terminates for a loop that acquires an
+// unresolvable lock on every iteration.
+const maxUnknown = 8
+
+// LockSet maps each held lock to the mode in which it is held.
+type LockSet map[engine.LockKey]facts.LockMode
+
+// Meet returns the locks that are held in both sets. A lock that is
+// exclusive in one set and shared in the other is shared in the result.
+func (s LockSet) Meet(o LockSet) LockSet {
+	out := make(LockSet)
+	for k, mode := range s {
+		if other, ok := o[k]; ok {
+			out[k] = min(mode, other)
+		}
+	}
+	return out
+}
+
+// Transitions returns the set as a sorted list.
+func (s LockSet) Transitions() []facts.LockTransition {
+	out := make([]facts.LockTransition, 0, len(s))
+	for k, mode := range s {
+		out = append(out, facts.LockTransition{Lock: k, Mode: mode})
+	}
+	slices.SortFunc(out, func(a, b facts.LockTransition) int {
+		return facts.CompareLockKeys(a.Lock, b.Lock)
+	})
+	return out
+}
+
+// String returns the sorted set in the form "p0.mu:X p1.mu:R".
+func (s LockSet) String() string {
+	ts := s.Transitions()
+	parts := make([]string, len(ts))
+	for i, t := range ts {
+		parts[i] = t.String()
+	}
+	return strings.Join(parts, " ")
+}
+
+// KeySet is a set of lock keys.
+type KeySet map[engine.LockKey]bool
+
+// String returns the sorted keys, separated by spaces.
+func (s KeySet) String() string {
+	keys := slices.SortedFunc(maps.Keys(s), facts.CompareLockKeys)
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		parts[i] = k.String()
+	}
+	return strings.Join(parts, " ")
+}
+
+// status is the state of one lock at a program point, relative to
+// function entry. bits tells, for both possible entry conditions (the
+// caller held the lock, or did not), whether the lock is held now on
+// every path and whether it is held on some path. mode is the weakest
+// mode in which the function itself acquired the lock, or LockNone.
+//
+// frozen is true if the function acquired the lock at a point where a
+// lock held on entry was still held. Such an acquire blocks forever, or
+// it is a second read lock. In both cases a lock held on entry stays
+// held on every path that continues, whatever the function does later.
+// Without this rule, a balanced Lock and Unlock would read as a release
+// of the caller's lock.
+//
+// entryHeld is true if the function released the lock at a point where
+// it did not hold a lock of its own. The caller must then hold the lock
+// on entry, as for sync.Cond.Wait. The net effect of such a function is
+// its effect on a held lock; see netBits.
+type status struct {
+	bits      facts.EffectBits
+	mode      facts.LockMode
+	frozen    bool
+	entryHeld bool
+}
+
+// netBits returns the effect that a caller observes.
+func (s status) netBits() facts.EffectBits {
+	if s.entryHeld {
+		// The "free on entry" case cannot occur. Report it as "no
+		// change", so that a release followed by a new acquire is the
+		// identity and not an acquire.
+		return s.bits &^ (facts.MustIfFree | facts.MayIfFree)
+	}
+	return s.bits
+}
+
+// then returns the status after code with effect e runs in status s.
+func (s status) then(e status) status {
+	var out status
+	// Each entry condition selects one half of s. That half tells which
+	// half of e applies: if the lock is surely held now, the "held
+	// before" half of e; if surely free, the "free before" half; if
+	// uncertain, both halves joined.
+	for _, c := range [2]struct{ must, may facts.EffectBits }{
+		{facts.MustIfFree, facts.MayIfFree},
+		{facts.MustIfHeld, facts.MayIfHeld},
+	} {
+		var must, may bool
+		switch {
+		case s.bits&c.must != 0:
+			must, may = e.bits&facts.MustIfHeld != 0, e.bits&facts.MayIfHeld != 0
+		case s.bits&c.may == 0:
+			must, may = e.bits&facts.MustIfFree != 0, e.bits&facts.MayIfFree != 0
+		default:
+			must = e.bits&facts.MustIfFree != 0 && e.bits&facts.MustIfHeld != 0
+			may = e.bits&(facts.MayIfFree|facts.MayIfHeld) != 0
+		}
+		if must {
+			out.bits |= c.must
+		}
+		if may {
+			out.bits |= c.may
+		}
+	}
+	out.entryHeld = s.entryHeld ||
+		((e.entryHeld || e.bits == facts.EffectRelease) && s.bits&facts.MayIfFree == 0)
+	out.frozen = s.frozen || e.frozen ||
+		(e.bits == facts.EffectAcquire && s.bits&facts.MustIfHeld != 0)
+	if out.frozen {
+		out.bits |= facts.MustIfHeld | facts.MayIfHeld
+	}
+	if e.bits&facts.MustIfFree != 0 {
+		out.mode = e.mode // e always acquires the lock itself
+	} else {
+		out.mode = weakerMode(s.mode, e.mode)
+	}
+	return out
+}
+
+func (s status) join(o status) status {
+	out := status{
+		bits:      s.bits.Join(o.bits),
+		mode:      weakerMode(s.mode, o.mode),
+		frozen:    s.frozen || o.frozen,
+		entryHeld: s.entryHeld || o.entryHeld,
+	}
+	if out.frozen {
+		out.bits |= facts.MustIfHeld | facts.MayIfHeld
+	}
+	return out
+}
+
+// weakerMode returns the weaker of two modes, where LockNone means "no
+// information" and loses against any real mode.
+func weakerMode(a, b facts.LockMode) facts.LockMode {
+	switch {
+	case a == facts.LockNone:
+		return b
+	case b == facts.LockNone:
+		return a
+	}
+	return min(a, b)
+}
+
+// Effect is a change to the lock state: the result of one lock operation
+// or the net result of one call.
+type Effect struct {
+	Locks []facts.LockEffect
+	// UnknownAcquired: a lock without a canonical key may now be held.
+	UnknownAcquired bool
+	// UnknownReleased: a lock without a canonical key was released.
+	UnknownReleased bool
+}
+
+func acquireEffect(k engine.LockKey, mode facts.LockMode) Effect {
+	return Effect{Locks: []facts.LockEffect{{Lock: k, Mode: mode, Bits: facts.EffectAcquire}}}
+}
+
+func releaseEffect(k engine.LockKey) Effect {
+	return Effect{Locks: []facts.LockEffect{{Lock: k, Bits: facts.EffectRelease}}}
+}
+
+// acquires reports whether the effect can leave a lock held that was not
+// held before.
+func (e Effect) acquires() bool {
+	for _, le := range e.Locks {
+		if le.Bits&facts.MayIfFree != 0 {
+			return true
+		}
+	}
+	return e.UnknownAcquired
+}
+
+// DeferOp is one deferred lock effect on the defer stack.
+type DeferOp struct {
+	Site   *ssa.Defer
+	Effect Effect
+	// Maybe is true if only some of the paths that reach the current
+	// point executed the defer statement.
+	Maybe bool
+}
+
+// State is the abstract lock state at one program point.
+//
+// The state is relative to function entry: it tells what the function
+// did to each lock, not which locks the caller held. One analysis of a
+// function therefore serves every calling context. Entry.extend combines
+// a state with the locks held on entry.
+//
+// The specification of this module names a field MustHeld. Here it is
+// the method MustHeld, because the per-lock status carries more than a
+// must-held bit: it also tells whether a lock is possibly held, which
+// keeps a conditional lock from being read as "not locked".
+type State struct {
+	// locks holds the status of every lock that the function may have
+	// changed. A lock that is absent has the default status.
+	locks map[engine.LockKey]status
+	// weak is true if the function released a lock that has no canonical
+	// key. That lock can be any lock: the default status becomes
+	// "possibly still held".
+	weak bool
+	// unknown counts acquired locks that have no canonical key, such as
+	// locks[key]. While it is positive, the function may hold a lock
+	// that no key names.
+	unknown int
+	// DeferStack models the deferred lock effects active on this path.
+	// Each defer statement appears at most once, in first-execution
+	// order; RunDefers applies the stack in reverse.
+	DeferStack []DeferOp
+}
+
+func newState() *State {
+	return &State{locks: make(map[engine.LockKey]status)}
+}
+
+func defaultStatus(weak bool) status {
+	if weak {
+		return status{bits: facts.MayIfHeld}
+	}
+	return status{bits: facts.EffectIdentity}
+}
+
+func (s *State) status(k engine.LockKey) status {
+	if st, ok := s.locks[k]; ok {
+		return st
+	}
+	return defaultStatus(s.weak)
+}
+
+// set stores a status. A status equal to the default is not stored, so
+// that equal states have equal maps.
+func (s *State) set(k engine.LockKey, st status) {
+	if st == defaultStatus(s.weak) {
+		delete(s.locks, k)
+	} else {
+		s.locks[k] = st
+	}
+}
+
+// MustHeld returns the locks that the function itself acquired and still
+// holds on every path that reaches this point.
+func (s *State) MustHeld() LockSet {
+	out := make(LockSet)
+	for k, st := range s.locks {
+		if st.bits&facts.MustIfFree != 0 {
+			out[k] = st.mode
+		}
+	}
+	return out
+}
+
+// Clone returns a deep copy. Effects are immutable and are shared.
+func (s *State) Clone() *State {
+	return &State{
+		locks:      maps.Clone(s.locks),
+		weak:       s.weak,
+		unknown:    s.unknown,
+		DeferStack: slices.Clone(s.DeferStack),
+	}
+}
+
+// Apply updates the state with e. If maybe is true the effect happened on
+// only some paths: the result is the join of the states with and without
+// the effect.
+func (s *State) Apply(e Effect, maybe bool) {
+	for _, le := range e.Locks {
+		cur := s.status(le.Lock)
+		next := cur.then(status{bits: le.Bits, mode: le.Mode})
+		if maybe {
+			next = cur.join(next)
+		}
+		s.set(le.Lock, next)
+	}
+	if e.UnknownReleased {
+		// The release most likely matches an earlier acquire of an
+		// unnamed lock. Without one, it can have released any lock.
+		if s.unknown > 0 && !maybe {
+			s.unknown--
+		} else if s.unknown == 0 {
+			s.weaken()
+		}
+	}
+	if e.UnknownAcquired {
+		s.unknown = min(s.unknown+1, maxUnknown)
+	}
+}
+
+// weaken records that any lock may have been released: no lock is held
+// for certain any more.
+func (s *State) weaken() {
+	const must = facts.MustIfFree | facts.MustIfHeld
+	old := s.locks
+	s.locks = make(map[engine.LockKey]status, len(old))
+	s.weak = true
+	for k, st := range old {
+		st.bits &^= must
+		st.frozen = false
+		s.set(k, st)
+	}
+}
+
+// PushDefer records a deferred effect. A defer statement that is already
+// on the stack is not added again: a defer inside a loop must not make
+// the stack grow without bound.
+func (s *State) PushDefer(site *ssa.Defer, e Effect) {
+	for _, op := range s.DeferStack {
+		if op.Site == site {
+			return
+		}
+	}
+	s.DeferStack = append(s.DeferStack, DeferOp{Site: site, Effect: e})
+}
+
+// RunDefers applies the deferred effects in LIFO order and clears the
+// stack. Before each effect is applied, visit receives the deferred
+// statement and the state in which the deferred call starts.
+func (s *State) RunDefers(visit func(site *ssa.Defer, at *State)) {
+	stack := s.DeferStack
+	s.DeferStack = nil
+	for _, op := range slices.Backward(stack) {
+		if visit != nil {
+			visit(op.Site, s)
+		}
+		s.Apply(op.Effect, op.Maybe)
+		if op.Maybe {
+			s.settleConditional(op.Effect)
+		}
+	}
+}
+
+// settleConditional refines the state after a deferred release that only
+// some paths registered. A lock that only some paths acquired is taken
+// as released: the paths that registered the defer are assumed to be the
+// paths that acquired the lock, as in
+//
+//	if c {
+//		mu.Lock()
+//		defer mu.Unlock()
+//	}
+//
+// The analysis is not path-sensitive, so it cannot prove this relation.
+func (s *State) settleConditional(e Effect) {
+	for _, le := range e.Locks {
+		st, changed := s.locks[le.Lock]
+		if changed && le.Bits == facts.EffectRelease && st.bits&facts.MustIfFree == 0 {
+			st.bits &^= facts.MayIfFree
+			s.set(le.Lock, st)
+		}
+	}
+}
+
+// Join merges the states of two paths that reach the same block.
+//
+//   - A lock is held for certain only if both paths hold it, and possibly
+//     held if either path does. Exclusive joined with shared gives shared.
+//   - The count of unnamed locks takes the maximum.
+//   - A deferred effect that both paths registered stays definite. One
+//     that only one path registered becomes a Maybe entry.
+func Join(a, b *State) *State {
+	out := &State{
+		locks:   make(map[engine.LockKey]status, len(a.locks)+len(b.locks)),
+		weak:    a.weak || b.weak,
+		unknown: max(a.unknown, b.unknown),
+	}
+	for k := range a.locks {
+		out.set(k, a.status(k).join(b.status(k)))
+	}
+	for k := range b.locks {
+		if _, done := a.locks[k]; !done {
+			out.set(k, a.status(k).join(b.status(k)))
+		}
+	}
+
+	inB := make(map[*ssa.Defer]DeferOp, len(b.DeferStack))
+	for _, op := range b.DeferStack {
+		inB[op.Site] = op
+	}
+	inA := make(map[*ssa.Defer]bool, len(a.DeferStack))
+	for _, op := range a.DeferStack {
+		inA[op.Site] = true
+		other, both := inB[op.Site]
+		op.Maybe = op.Maybe || !both || other.Maybe
+		out.DeferStack = append(out.DeferStack, op)
+	}
+	for _, op := range b.DeferStack {
+		if !inA[op.Site] {
+			op.Maybe = true
+			out.DeferStack = append(out.DeferStack, op)
+		}
+	}
+	return out
+}
+
+// Equal reports whether two states are the same lattice element.
+func (s *State) Equal(o *State) bool {
+	return s.weak == o.weak && s.unknown == o.unknown &&
+		maps.Equal(s.locks, o.locks) &&
+		slices.EqualFunc(s.DeferStack, o.DeferStack, func(x, y DeferOp) bool {
+			return x.Site == y.Site && x.Maybe == y.Maybe
+		})
+}
+
+// Held is an immutable snapshot of the lock part of a State.
+type Held struct {
+	locks   map[engine.LockKey]status
+	weak    bool
+	unknown bool
+}
+
+// Snapshot copies the lock part of the state.
+func (s *State) Snapshot() Held {
+	return Held{locks: maps.Clone(s.locks), weak: s.weak, unknown: s.unknown > 0}
+}
+
+func (h Held) status(k engine.LockKey) status {
+	if st, ok := h.locks[k]; ok {
+		return st
+	}
+	return defaultStatus(h.weak)
+}
+
+func (h Held) equal(o Held) bool {
+	return h.weak == o.weak && h.unknown == o.unknown && maps.Equal(h.locks, o.locks)
+}
+
+// join merges two snapshots of the same program point.
+func (h Held) join(o Held) Held {
+	out := Held{
+		locks:   make(map[engine.LockKey]status),
+		weak:    h.weak || o.weak,
+		unknown: h.unknown || o.unknown,
+	}
+	def := defaultStatus(out.weak)
+	for _, m := range []map[engine.LockKey]status{h.locks, o.locks} {
+		for k := range m {
+			if st := h.status(k).join(o.status(k)); st != def {
+				out.locks[k] = st
+			}
+		}
+	}
+	return out
+}
+
+// lostIn reports whether a lock that is held for certain in h is not held
+// for certain in the later snapshot.
+func (h Held) lostIn(later Held) bool {
+	if later.weak && !h.weak {
+		return true
+	}
+	const must = facts.MustIfFree | facts.MustIfHeld
+	for k, st := range h.locks {
+		if st.bits&must&^later.status(k).bits != 0 {
+			return true
+		}
+	}
+	for k, st := range later.locks {
+		if h.status(k).bits&must&^st.bits != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// keepsEntryLocks reports whether every lock that was held on entry is
+// still held for certain.
+func (h Held) keepsEntryLocks() bool {
+	if h.weak {
+		return false
+	}
+	for _, st := range h.locks {
+		if st.bits&facts.MustIfHeld == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// Entry describes the context in which a function starts.
+type Entry struct {
+	// Locks are held by every known caller.
+	Locks LockSet
+	// Maybe holds the locks that some known callers hold and others do
+	// not.
+	Maybe KeySet
+	// Unknown is true if the callers are not known, or if a caller may
+	// hold locks that have no canonical key. An access with no known
+	// lock is then ambiguous.
+	Unknown bool
+	// Once is true if the function runs only inside sync.Once.
+	Once bool
+	// Async is true if the function can start on another goroutine or at
+	// a time that the analysis does not know.
+	Async bool
+	// PrivateParams holds the indices of the frame parameters that, at
+	// every known call, point to an object that no other goroutine can
+	// see yet (the constructor-helper pattern).
+	PrivateParams map[int]bool
+}
+
+func (e Entry) equal(o Entry) bool {
+	return e.Unknown == o.Unknown && e.Once == o.Once && e.Async == o.Async &&
+		maps.Equal(e.Locks, o.Locks) && maps.Equal(e.Maybe, o.Maybe) &&
+		maps.Equal(e.PrivateParams, o.PrivateParams)
+}
+
+// extend returns the lock state at a point with local state h in a
+// function that started with entry e: the locks held for certain, the
+// locks that are possibly held, and whether unnamed locks may be held.
+func (e Entry) extend(h Held) (locks LockSet, maybe KeySet, unknown bool) {
+	locks, maybe = make(LockSet), make(KeySet)
+	visit := func(k engine.LockKey) {
+		if _, done := locks[k]; done || maybe[k] {
+			return
+		}
+		st := h.status(k)
+		entryMode, heldOnEntry := e.Locks[k]
+		var must, may bool
+		switch {
+		case heldOnEntry:
+			must, may = st.bits&facts.MustIfHeld != 0, st.bits&facts.MayIfHeld != 0
+		case e.Maybe[k]:
+			must = st.bits&facts.MustIfFree != 0 && st.bits&facts.MustIfHeld != 0
+			may = st.bits&(facts.MayIfFree|facts.MayIfHeld) != 0
+		default:
+			must, may = st.bits&facts.MustIfFree != 0, st.bits&facts.MayIfFree != 0
+		}
+		switch {
+		case must && st.bits&facts.MustIfFree != 0:
+			locks[k] = st.mode
+		case must:
+			locks[k] = weakerMode(entryMode, st.mode)
+		case may:
+			maybe[k] = true
+		}
+	}
+	for k := range e.Locks {
+		visit(k)
+	}
+	for k := range e.Maybe {
+		visit(k)
+	}
+	for k := range h.locks {
+		visit(k)
+	}
+	return locks, maybe, e.Unknown || h.unknown
+}

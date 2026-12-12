@@ -19,6 +19,7 @@ func TestLockSummaryRoundTrip(t *testing.T) {
 	in := &LockSummary{
 		Acquires:      []LockTransition{{paramKey(0, "mu"), LockExclusive}},
 		Releases:      []LockTransition{{globalKey("globalMu"), LockShared}},
+		Uncertain:     []LockEffect{{Lock: paramKey(2, "rw"), Mode: LockShared, Bits: MayIfFree | EffectIdentity}},
 		RequiredLocks: []LockTransition{{paramKey(1, "inner.mu"), LockExclusive}},
 		FieldTouches: []FieldTouch{{
 			Field:     engine.FieldKey{PkgPath: "example.com/p", TypeName: "Store", FieldName: "data"},
@@ -29,12 +30,16 @@ func TestLockSummaryRoundTrip(t *testing.T) {
 			PosOffset: 120,
 			InInit:    true,
 			Atomic:    true,
+			Once:      true,
+			Ambiguous: true,
 		}},
-		IsLockWrapper: true,
-		WrapperParam:  1,
-		WrapperLocks:  []LockTransition{{paramKey(0, "mu"), LockExclusive}},
-		ReturnsFresh:  true,
-		Opaque:        true,
+		UnknownAcquired: true,
+		UnknownReleased: true,
+		IsLockWrapper:   true,
+		WrapperParam:    1,
+		WrapperLocks:    []LockTransition{{paramKey(0, "mu"), LockExclusive}},
+		ReturnsFresh:    true,
+		Opaque:          true,
 	}
 	in.Normalize()
 
@@ -211,5 +216,41 @@ func TestNormalizeDropsLockWithoutMode(t *testing.T) {
 	touch := s.FieldTouches[0]
 	if len(touch.HeldLocks) != 1 || len(touch.HeldModes) != 1 || touch.HeldModes[0] != LockShared {
 		t.Errorf("held = %v %v, want one shared lock", touch.HeldLocks, touch.HeldModes)
+	}
+}
+
+func TestEffectBitsJoin(t *testing.T) {
+	tests := []struct {
+		name       string
+		a, b, want EffectBits
+	}{
+		{"identity with acquire: held only if it was held", EffectIdentity, EffectAcquire, EffectIdentity | MayIfFree},
+		{"identity with release: possibly held if it was held", EffectIdentity, EffectRelease, MayIfHeld},
+		{"acquire with release: possibly held", EffectAcquire, EffectRelease, MayIfFree | MayIfHeld},
+		{"acquire with acquire", EffectAcquire, EffectAcquire, EffectAcquire},
+	}
+	for _, tt := range tests {
+		if got := tt.a.Join(tt.b); got != tt.want {
+			t.Errorf("%s: Join = %04b, want %04b", tt.name, got, tt.want)
+		}
+		if got := tt.b.Join(tt.a); got != tt.want {
+			t.Errorf("%s: Join is not commutative", tt.name)
+		}
+	}
+}
+
+func TestSummaryEffects(t *testing.T) {
+	s := &LockSummary{
+		Acquires:  []LockTransition{{paramKey(0, "a"), LockShared}},
+		Releases:  []LockTransition{{paramKey(0, "b"), LockNone}},
+		Uncertain: []LockEffect{{Lock: paramKey(0, "c"), Bits: MayIfHeld}},
+	}
+	want := []LockEffect{
+		{Lock: paramKey(0, "a"), Mode: LockShared, Bits: EffectAcquire},
+		{Lock: paramKey(0, "b"), Bits: EffectRelease},
+		{Lock: paramKey(0, "c"), Bits: MayIfHeld},
+	}
+	if got := s.Effects(); !reflect.DeepEqual(got, want) {
+		t.Errorf("Effects = %+v, want %+v", got, want)
 	}
 }

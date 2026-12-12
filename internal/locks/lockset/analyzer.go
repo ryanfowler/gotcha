@@ -1,0 +1,954 @@
+// Package lockset computes, for every function of a package, which locks
+// are held at each struct-field access and at each call.
+//
+// The analysis has two phases.
+//
+// Phase 1 (this file) runs a path-sensitive dataflow over the CFG of each
+// function. The result is relative to function entry: it tells what the
+// function does to each lock, whatever the caller held. One run per
+// function therefore serves every calling context.
+//
+// Phase 2 (summary.go) decides which locks each function holds on entry.
+// A closure inherits them from the place where it runs. An unexported
+// helper gets them from its call sites. Phase 2 then combines the entry
+// locks with the phase 1 result and exports a LockSummary fact for every
+// declared function.
+package lockset
+
+import (
+	"go/token"
+	"go/types"
+	"reflect"
+	"strings"
+
+	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/goguard/internal/engine"
+	"github.com/ryanfowler/goguard/internal/facts"
+)
+
+// Analyzer computes lock sets and exports LockSummary facts.
+var Analyzer = &analysis.Analyzer{
+	Name:       "goguardlockset",
+	Doc:        "computes the locks held at every struct-field access and exports per-function lock summaries",
+	Requires:   []*analysis.Analyzer{engine.Analyzer},
+	FactTypes:  []analysis.Fact{new(facts.LockSummary)},
+	ResultType: reflect.TypeFor[*Result](),
+	Run:        run,
+}
+
+// Result is the lock-set view of one package.
+type Result struct {
+	// Funcs lists every analyzed function in source order. A closure
+	// follows the function that declares it.
+	Funcs []*FuncInfo
+	// Outliers lists the call sites that break an inferred helper
+	// requirement.
+	Outliers []Outlier
+	// DynamicLockTypes holds the struct types that own a container of
+	// locks which some function locks through an index or a map lookup.
+	// The value is always true.
+	DynamicLockTypes map[TypeKey]bool
+}
+
+// TypeKey identifies a named type.
+type TypeKey struct {
+	PkgPath  string
+	TypeName string
+}
+
+// FuncInfo is the lock-set result for one function.
+type FuncInfo struct {
+	Fn *ssa.Function
+	// Summary is the exported form of the result. It is never nil.
+	Summary *facts.LockSummary
+	// Touches lists the struct-field accesses of the function body.
+	// Accesses inside nested closures belong to the closure's FuncInfo.
+	Touches []*Touch
+	// Calls lists the calls of the function body, except lock operations.
+	Calls []*CallSite
+	// Entry is the context in which the function starts.
+	Entry Entry
+	// Opaque is true if the dataflow did not converge. The lock sets of
+	// an opaque function are not reliable and its touches are ambiguous.
+	Opaque bool
+
+	sites map[ssa.Instruction]*CallSite
+	fresh *engine.Freshness
+}
+
+// Touch is one access to a struct field.
+type Touch struct {
+	Fn    *ssa.Function
+	Addr  *ssa.FieldAddr
+	Pos   token.Pos
+	Field engine.FieldKey
+	Var   *types.Var
+	Kind  facts.AccessKind
+	// Atomic is true if every use of the field address goes through
+	// sync/atomic.
+	Atomic bool
+
+	// Base names the struct that owns the field, in the same frame as
+	// Locks. BaseOK is false if the struct has no canonical key.
+	Base   engine.LockKey
+	BaseOK bool
+
+	// Locks holds the locks that are held for certain at the access,
+	// including the locks held on entry to the function.
+	Locks LockSet
+	// Maybe holds the locks that are held on some paths or in some
+	// calling contexts only. The access is not evidence that such a
+	// lock is missing.
+	Maybe KeySet
+	// Ambiguous is true if locks that the analysis cannot name may be
+	// held. The access is then no evidence that any lock is missing.
+	Ambiguous bool
+	// Once is true if the access runs inside sync.Once.
+	Once bool
+	// Private is true if no other goroutine can see the struct yet: the
+	// access is in a constructor before the object escapes, or in init.
+	Private bool
+	// InTest is true if the access is in a _test.go file.
+	InTest bool
+
+	held Held            // state relative to function entry
+	at   ssa.Instruction // instruction that performs the access
+	// detached is true if the access goes through a value that was
+	// loaded from the field under a different lock state. The value may
+	// no longer be the content of the field.
+	detached bool
+}
+
+// CallSite is one call, go, or defer statement.
+type CallSite struct {
+	Caller  *ssa.Function
+	Instr   ssa.CallInstruction
+	Callees []*ssa.Function // empty if the target is unknown
+	// Held is the lock state, relative to the entry of Caller, in which
+	// the callee starts. For a defer statement that is the state when
+	// the deferred call runs.
+	Held Held
+	// Async is true for a go statement: the callee holds no locks.
+	Async bool
+}
+
+// Outlier is a call to a helper from a context that does not hold a lock
+// which nearly all other callers hold.
+type Outlier struct {
+	Site    *CallSite
+	Callee  *ssa.Function
+	Lock    facts.LockTransition // in the frame of Callee
+	Holders int                  // call sites that hold the lock
+	Total   int                  // call sites counted
+	// Affected lists the field accesses that hold the lock only because
+	// the helper requires it. They are unprotected at this call.
+	Affected []AffectedTouch
+}
+
+// AffectedTouch is a field access that depends on a helper requirement.
+type AffectedTouch struct {
+	Touch *Touch
+	Lock  engine.LockKey // the required lock, in the frame of Touch
+}
+
+func run(pass *analysis.Pass) (any, error) {
+	a := &pkgAnalysis{
+		pass:    pass,
+		prog:    pass.ResultOf[engine.Analyzer].(*engine.Program),
+		infos:   make(map[*ssa.Function]*FuncInfo),
+		dynamic: make(map[TypeKey]bool),
+	}
+	for _, fn := range a.prog.Funcs {
+		a.info(fn)
+	}
+	res := &Result{DynamicLockTypes: a.dynamic}
+	for _, fn := range a.prog.Funcs {
+		if fi := a.infos[fn]; fi != nil {
+			res.Funcs = append(res.Funcs, fi)
+		}
+	}
+	res.Outliers = a.resolveEntries(res.Funcs)
+	a.exportFacts(res.Funcs)
+	return res, nil
+}
+
+// pkgAnalysis holds the state of one analyzer pass.
+type pkgAnalysis struct {
+	pass *analysis.Pass
+	prog *engine.Program
+	// infos memoizes phase 1. A nil entry marks a function whose
+	// analysis is in progress or impossible.
+	infos   map[*ssa.Function]*FuncInfo
+	dynamic map[TypeKey]bool
+
+	// Phase 2 state, see summary.go.
+	entries map[*ssa.Function]*Entry
+	uses    map[*ssa.Function][]use
+}
+
+// info returns the phase 1 result for a function of this package. It
+// returns nil for a function without a body and for a function whose
+// analysis is in progress, which happens on a recursive call cycle.
+func (a *pkgAnalysis) info(fn *ssa.Function) *FuncInfo {
+	if fi, done := a.infos[fn]; done {
+		return fi
+	}
+	a.infos[fn] = nil
+	if len(fn.Blocks) == 0 {
+		return nil
+	}
+	fi := newFuncAnalysis(a, fn).run()
+	a.infos[fn] = fi
+	return fi
+}
+
+// summary returns the lock summary of a callee: the phase 1 result for a
+// function of this package, the imported fact for any other function. It
+// returns nil if nothing is known; the caller then assumes that the
+// callee has no lock effect.
+func (a *pkgAnalysis) summary(fn *ssa.Function) *facts.LockSummary {
+	if fn.Package() == a.prog.SSA.Pkg && len(fn.Blocks) > 0 {
+		if fi := a.info(fn); fi != nil {
+			return fi.Summary
+		}
+		return nil
+	}
+	if obj, ok := fn.Object().(*types.Func); ok {
+		if s, ok := facts.ImportLockSummary(a.pass, obj); ok {
+			return s
+		}
+	}
+	return nil
+}
+
+// soleCallee returns the one function that a call can reach, or nil.
+func (a *pkgAnalysis) soleCallee(call ssa.CallInstruction) *ssa.Function {
+	if callees := a.prog.Callees(call); len(callees) == 1 {
+		return callees[0]
+	}
+	return nil
+}
+
+// funcAnalysis runs phase 1 for one function.
+type funcAnalysis struct {
+	pkg  *pkgAnalysis
+	fn   *ssa.Function
+	info *FuncInfo
+
+	// unlockers holds the calls that acquire a lock and return a
+	// function, as in "defer s.lockIt()()". Calling the returned
+	// function most likely releases the lock.
+	unlockers map[ssa.Value]bool
+
+	// recording is true during the final pass over the converged states.
+	// Only that pass creates touches and call sites.
+	recording bool
+	touches   map[touchKey]*Touch
+	loads     map[*ssa.UnOp]Held
+	// wrapper maps the index of a function-typed parameter to the locks
+	// held at every direct call of that parameter. A nil set marks a
+	// parameter that cannot be a wrapper callback.
+	wrapper map[int]LockSet
+	// exit is the join of the states at every return statement.
+	exit *State
+}
+
+// touchKey identifies one source-level field selection. The SSA builder
+// can emit several FieldAddr instructions for one selection: s.n++ gives
+// one for the load and one for the store.
+type touchKey struct {
+	x     ssa.Value
+	field int
+	pos   token.Pos
+}
+
+func newFuncAnalysis(pkg *pkgAnalysis, fn *ssa.Function) *funcAnalysis {
+	fa := &funcAnalysis{
+		pkg:       pkg,
+		fn:        fn,
+		info:      &FuncInfo{Fn: fn, sites: make(map[ssa.Instruction]*CallSite)},
+		unlockers: make(map[ssa.Value]bool),
+		touches:   make(map[touchKey]*Touch),
+		loads:     make(map[*ssa.UnOp]Held),
+		wrapper:   make(map[int]LockSet),
+	}
+	fa.info.fresh = &engine.Freshness{
+		IsFreshCall: func(call *ssa.Call) bool {
+			callee := pkg.soleCallee(call)
+			if callee == nil {
+				return false
+			}
+			sum := pkg.summary(callee)
+			return sum != nil && sum.ReturnsFresh
+		},
+		// Phase 2 decides which parameters are private; until then the
+		// entries map is nil and no parameter is.
+		IsPrivateParam: func(p *ssa.Parameter) bool {
+			entry := pkg.entries[p.Parent()]
+			if entry == nil {
+				return false
+			}
+			for i, q := range p.Parent().Params {
+				if q == p {
+					return entry.PrivateParams[i]
+				}
+			}
+			return false
+		},
+	}
+	return fa
+}
+
+func (fa *funcAnalysis) run() *FuncInfo {
+	in, converged := fa.fixpoint()
+	fa.info.Opaque = !converged
+
+	fa.recording = true
+	for _, b := range fa.fn.Blocks {
+		if in[b.Index] == nil {
+			continue // unreachable
+		}
+		out := fa.transfer(b, in[b.Index])
+		if _, isReturn := b.Instrs[len(b.Instrs)-1].(*ssa.Return); isReturn {
+			if fa.exit == nil {
+				fa.exit = out
+			} else {
+				fa.exit = Join(fa.exit, out)
+			}
+		}
+	}
+	fa.info.Summary = fa.buildSummary()
+	return fa.info
+}
+
+// fixpoint computes the state at the start of every reachable block. It
+// returns false if the worklist does not converge within the budget of
+// eight visits per block.
+func (fa *funcAnalysis) fixpoint() (in []*State, converged bool) {
+	blocks := fa.fn.Blocks
+	in = make([]*State, len(blocks))
+	in[0] = newState()
+	queued := make([]bool, len(blocks))
+	work := []*ssa.BasicBlock{blocks[0]}
+	queued[0] = true
+
+	for budget := len(blocks) * 8; len(work) > 0; budget-- {
+		if budget == 0 {
+			return in, false
+		}
+		b := work[0]
+		work = work[1:]
+		queued[b.Index] = false
+
+		out := fa.transfer(b, in[b.Index])
+		for i, succ := range b.Succs {
+			next := fa.edge(b, i, out)
+			if cur := in[succ.Index]; cur != nil {
+				next = Join(cur, next)
+				if next.Equal(cur) {
+					continue
+				}
+			}
+			in[succ.Index] = next
+			if !queued[succ.Index] {
+				queued[succ.Index] = true
+				work = append(work, succ)
+			}
+		}
+	}
+	return in, true
+}
+
+// transfer returns the state at the end of block b. It does not modify
+// the input state.
+func (fa *funcAnalysis) transfer(b *ssa.BasicBlock, in *State) *State {
+	st := in.Clone()
+	for _, instr := range b.Instrs {
+		if fa.recording {
+			fa.observe(st, instr)
+		}
+		fa.step(st, instr)
+	}
+	return st
+}
+
+// edge returns the state on the edge from b to its successor number i.
+// A TryLock that is tested by a branch takes effect here: the lock is
+// held on the true edge.
+func (fa *funcAnalysis) edge(b *ssa.BasicBlock, i int, out *State) *State {
+	branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
+	if !ok || i != 0 {
+		return out
+	}
+	call, ok := branch.Cond.(*ssa.Call)
+	if !ok {
+		return out
+	}
+	op, ok := classifyLockOp(&call.Call)
+	if !ok || !op.try {
+		return out
+	}
+	st := out.Clone()
+	st.Apply(fa.lockEffect(op), false)
+	return st
+}
+
+// step applies one instruction to the state.
+func (fa *funcAnalysis) step(st *State, instr ssa.Instruction) {
+	switch x := instr.(type) {
+	case *ssa.Call:
+		if op, ok := classifyLockOp(&x.Call); ok {
+			// A TryLock that only feeds branches has no effect here;
+			// see edge. Any other TryLock may or may not have locked.
+			if !op.try {
+				st.Apply(fa.lockEffect(op), false)
+			} else if !onlyBranchedOn(x) {
+				st.Apply(fa.lockEffect(op), true)
+			}
+			return
+		}
+		if fa.recording {
+			fa.addCallSite(x, st.Snapshot())
+			fa.noteWrapperCall(x, st)
+		}
+		e := fa.calleeEffect(x)
+		if e.acquires() && returnsFunc(x) {
+			fa.unlockers[x] = true
+		}
+		st.Apply(e, false)
+
+	case *ssa.Go:
+		if _, ok := classifyLockOp(&x.Call); !ok && fa.recording {
+			fa.addCallSite(x, st.Snapshot())
+		}
+
+	case *ssa.Defer:
+		if op, ok := classifyLockOp(&x.Call); ok {
+			if !op.try {
+				st.PushDefer(x, fa.lockEffect(op))
+			}
+			return
+		}
+		st.PushDefer(x, fa.calleeEffect(x))
+
+	case *ssa.RunDefers:
+		st.RunDefers(func(site *ssa.Defer, at *State) {
+			if _, isLockOp := classifyLockOp(&site.Call); fa.recording && !isLockOp {
+				fa.addCallSite(site, at.Snapshot())
+			}
+		})
+	}
+}
+
+// onlyBranchedOn reports whether every use of the call result is the
+// condition of a branch.
+func onlyBranchedOn(call *ssa.Call) bool {
+	refs := call.Referrers()
+	if refs == nil || len(*refs) == 0 {
+		return false
+	}
+	for _, ref := range *refs {
+		if _, ok := ref.(*ssa.If); !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// returnsFunc reports whether the call returns a function value.
+func returnsFunc(call *ssa.Call) bool {
+	_, ok := call.Type().Underlying().(*types.Signature)
+	return ok
+}
+
+// lockOp is a call to a locking method: one of sync.Mutex or
+// sync.RWMutex, or one of any interface with the shape of sync.Locker.
+type lockOp struct {
+	recv    ssa.Value // address of the lock, or the interface that holds it
+	acquire bool
+	mode    facts.LockMode
+	try     bool
+}
+
+func classifyLockOp(call *ssa.CallCommon) (lockOp, bool) {
+	var method *types.Func
+	var recv ssa.Value
+	if call.IsInvoke() {
+		// A method of an interface with the right name and shape, such
+		// as sync.Locker or a local "locker" interface.
+		method, recv = call.Method, call.Value
+	} else if callee := call.StaticCallee(); callee != nil && len(call.Args) > 0 {
+		method, _ = callee.Object().(*types.Func)
+		recv = call.Args[0]
+		if method == nil || !isSyncMutexMethod(method) {
+			return lockOp{}, false
+		}
+	}
+	if method == nil {
+		return lockOp{}, false
+	}
+	sig := method.Signature()
+	if sig.Params().Len() != 0 {
+		return lockOp{}, false
+	}
+	returnsBool := sig.Results().Len() == 1 && types.Identical(sig.Results().At(0).Type(), types.Typ[types.Bool])
+
+	op := lockOp{recv: recv}
+	switch method.Name() {
+	case "Lock":
+		op.acquire, op.mode = true, facts.LockExclusive
+	case "TryLock":
+		op.acquire, op.mode, op.try = true, facts.LockExclusive, true
+	case "RLock":
+		op.acquire, op.mode = true, facts.LockShared
+	case "TryRLock":
+		op.acquire, op.mode, op.try = true, facts.LockShared, true
+	case "Unlock", "RUnlock":
+	default:
+		return lockOp{}, false
+	}
+	if op.try != returnsBool || (!op.try && sig.Results().Len() != 0) {
+		return lockOp{}, false
+	}
+	return op, true
+}
+
+// isSyncMutexMethod reports whether m is a method of sync.Mutex or
+// sync.RWMutex.
+func isSyncMutexMethod(m *types.Func) bool {
+	recv := m.Signature().Recv()
+	if recv == nil || m.Pkg() == nil || m.Pkg().Path() != "sync" {
+		return false
+	}
+	name := recvTypeName(recv.Type())
+	return name == "Mutex" || name == "RWMutex"
+}
+
+// recvTypeName returns the name of the named type behind a receiver type.
+func recvTypeName(t types.Type) string {
+	if ptr, ok := t.Underlying().(*types.Pointer); ok {
+		t = ptr.Elem()
+	}
+	if named, ok := types.Unalias(t).(*types.Named); ok {
+		return named.Obj().Name()
+	}
+	return ""
+}
+
+// lockEffect returns the effect of a lock operation. A lock that has no
+// canonical key becomes an unnamed lock.
+func (fa *funcAnalysis) lockEffect(op lockOp) Effect {
+	key, ok := engine.ResolveLockKey(op.recv, fa.fn)
+	switch {
+	case !ok && op.acquire:
+		fa.pkg.noteDynamicLock(op.recv)
+		return Effect{UnknownAcquired: true}
+	case !ok:
+		return Effect{UnknownReleased: true}
+	case op.acquire:
+		return acquireEffect(key, op.mode)
+	}
+	return releaseEffect(key)
+}
+
+// calleeEffect returns the net lock effect of a call, in the frame of the
+// caller. An unknown callee has no effect, with one exception: a call of
+// a function value that a lock-acquiring call returned releases an
+// unnamed lock. For several possible callees the result is the join of
+// their effects.
+func (fa *funcAnalysis) calleeEffect(instr ssa.CallInstruction) Effect {
+	callees := fa.pkg.prog.Callees(instr)
+	if len(callees) == 0 {
+		if fa.unlockers[instr.Common().Value] {
+			return Effect{UnknownReleased: true}
+		}
+		return Effect{}
+	}
+	var total Effect
+	for i, callee := range callees {
+		e := effectInCaller(fa.pkg.summary(callee), instr.Common(), callee, fa.fn)
+		if i == 0 {
+			total = e
+		} else {
+			total = joinEffects(total, e)
+		}
+	}
+	return total
+}
+
+// joinEffects combines the effects of two alternative callees.
+func joinEffects(a, b Effect) Effect {
+	out := Effect{
+		UnknownAcquired: a.UnknownAcquired || b.UnknownAcquired,
+		UnknownReleased: a.UnknownReleased || b.UnknownReleased,
+	}
+	identity := status{bits: facts.EffectIdentity}
+	lookup := func(e Effect, k engine.LockKey) status {
+		for _, le := range e.Locks {
+			if le.Lock == k {
+				return status{bits: le.Bits, mode: le.Mode}
+			}
+		}
+		return identity
+	}
+	add := func(k engine.LockKey) {
+		for _, le := range out.Locks {
+			if le.Lock == k {
+				return
+			}
+		}
+		if st := lookup(a, k).join(lookup(b, k)); st != identity {
+			out.Locks = append(out.Locks, facts.LockEffect{Lock: k, Mode: st.mode, Bits: st.bits})
+		}
+	}
+	for _, le := range a.Locks {
+		add(le.Lock)
+	}
+	for _, le := range b.Locks {
+		add(le.Lock)
+	}
+	return out
+}
+
+func (fa *funcAnalysis) addCallSite(instr ssa.CallInstruction, held Held) {
+	if site, ok := fa.info.sites[instr]; ok {
+		// A defer statement can run at several return points.
+		site.Held = site.Held.join(held)
+		return
+	}
+	site := &CallSite{
+		Caller:  fa.fn,
+		Instr:   instr,
+		Callees: fa.pkg.prog.Callees(instr),
+		Held:    held,
+	}
+	_, site.Async = instr.(*ssa.Go)
+	fa.info.sites[instr] = site
+	fa.info.Calls = append(fa.info.Calls, site)
+}
+
+// noteWrapperCall records the locks held when the function calls one of
+// its own function-typed parameters. The parameter is a wrapper callback
+// only if the function does nothing else with it, and only if the locks
+// that were held on entry are still held at the call.
+func (fa *funcAnalysis) noteWrapperCall(call *ssa.Call, st *State) {
+	param, ok := call.Call.Value.(*ssa.Parameter)
+	if !ok || fa.fn.Parent() != nil {
+		return
+	}
+	for i, p := range fa.fn.Params {
+		if p != param {
+			continue
+		}
+		prev, seen := fa.wrapper[i]
+		switch {
+		case !onlyCalled(param) || !st.Snapshot().keepsEntryLocks():
+			fa.wrapper[i] = nil
+		case !seen:
+			fa.wrapper[i] = st.MustHeld()
+		case prev != nil:
+			fa.wrapper[i] = prev.Meet(st.MustHeld())
+		}
+	}
+}
+
+// onlyCalled reports whether every use of the function-typed parameter is
+// a direct, synchronous call of it.
+func onlyCalled(param *ssa.Parameter) bool {
+	refs := param.Referrers()
+	if refs == nil {
+		return false
+	}
+	for _, ref := range *refs {
+		call, ok := ref.(*ssa.Call)
+		if !ok || call.Call.Value != param {
+			return false
+		}
+	}
+	return true
+}
+
+// observe records the field accesses that instr makes. st is the state
+// before instr.
+func (fa *funcAnalysis) observe(st *State, instr ssa.Instruction) {
+	switch x := instr.(type) {
+	case *ssa.Store:
+		if f := fieldOfAddr(x.Addr); f != nil {
+			fa.touch(f, facts.AccessWrite, false, x, st, nil)
+		} else if f, load := fieldOfElem(x.Addr); f != nil {
+			fa.touch(f, facts.AccessWrite, false, x, st, load)
+		}
+	case *ssa.UnOp:
+		if x.Op != token.MUL {
+			return
+		}
+		if f := fieldOfAddr(x.X); f != nil {
+			fa.loads[x] = st.Snapshot()
+			if !feedsOnlyWrites(x) {
+				fa.touch(f, facts.AccessRead, false, x, st, nil)
+			}
+		}
+	case *ssa.MapUpdate:
+		if f, load := loadedField(x.Map); f != nil {
+			fa.touch(f, facts.AccessWrite, false, x, st, load)
+		}
+	case ssa.CallInstruction:
+		fa.observeCall(st, x)
+	}
+}
+
+// observeCall records the accesses that a call makes through its
+// arguments: a builtin that mutates a map or slice field, and a field
+// address that is passed to the callee.
+func (fa *funcAnalysis) observeCall(st *State, instr ssa.CallInstruction) {
+	call := instr.Common()
+	if _, isLockOp := classifyLockOp(call); isLockOp {
+		return
+	}
+	if isMutatingBuiltin(call) && len(call.Args) > 0 {
+		if f, load := loadedField(call.Args[0]); f != nil {
+			fa.touch(f, facts.AccessWrite, false, instr, st, load)
+		}
+	}
+	atomic, kind := false, facts.AccessRead
+	if callee := call.StaticCallee(); callee != nil {
+		if obj := callee.Object(); obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == "sync/atomic" {
+			atomic = true
+			if !strings.HasPrefix(obj.Name(), "Load") {
+				kind = facts.AccessWrite
+			}
+		}
+	}
+	// The callee can do anything with a field address. Without a
+	// summary of its writes, the access counts as a read: that is
+	// enough to require the guard and claims nothing that is not known.
+	for _, arg := range call.Args {
+		if f := fieldOfAddr(arg); f != nil {
+			fa.touch(f, kind, atomic, instr, st, nil)
+		}
+	}
+}
+
+func isMutatingBuiltin(call *ssa.CallCommon) bool {
+	b, ok := call.Value.(*ssa.Builtin)
+	if !ok {
+		return false
+	}
+	switch b.Name() {
+	case "delete", "clear", "copy":
+		return true
+	}
+	return false
+}
+
+// touch records an access to the field that f selects. Each source-level
+// selection gives one touch: a write replaces an earlier read of the same
+// selection, so that s.n++ counts as one write.
+//
+// via is the load of the field, if the access goes through a map or
+// slice value that was loaded earlier.
+func (fa *funcAnalysis) touch(f *ssa.FieldAddr, kind facts.AccessKind, atomic bool, use ssa.Instruction, st *State, via *ssa.UnOp) {
+	pos := f.Pos()
+	if !pos.IsValid() {
+		pos = use.Pos()
+	}
+	if !pos.IsValid() {
+		return
+	}
+	held := st.Snapshot()
+	seen := make(map[*ssa.Phi]bool)
+	detached := fa.stale(f.X, held, seen) || (via != nil && fa.stale(via, held, seen))
+	key := touchKey{x: f.X, field: f.Field, pos: pos}
+	if t := fa.touches[key]; t != nil {
+		t.Atomic = t.Atomic && atomic
+		if kind == facts.AccessWrite && t.Kind == facts.AccessRead {
+			t.Kind, t.held, t.at, t.detached = kind, held, use, detached
+		}
+		return
+	}
+	field, ok := engine.ResolveFieldKey(f)
+	if !ok {
+		return
+	}
+	t := &Touch{
+		Fn:       fa.fn,
+		Addr:     f,
+		Pos:      pos,
+		Field:    field,
+		Var:      fieldVar(f),
+		Kind:     kind,
+		Atomic:   atomic,
+		held:     held,
+		at:       use,
+		detached: detached,
+	}
+	t.Base, t.BaseOK = engine.ResolveLockKey(f.X, fa.fn)
+	fa.touches[key] = t
+	fa.info.Touches = append(fa.info.Touches, t)
+}
+
+// stale reports whether v derives from a field that was loaded while a
+// lock was held that is not held any more. The loaded value may then no
+// longer be the content of the field: the code took it out of the shared
+// structure under the lock and now owns it (the swap-and-process idiom).
+// An access through such a value says nothing about the guard of the
+// accessed field.
+func (fa *funcAnalysis) stale(v ssa.Value, now Held, seen map[*ssa.Phi]bool) bool {
+	for {
+		switch x := v.(type) {
+		case *ssa.FieldAddr:
+			v = x.X
+		case *ssa.IndexAddr:
+			v = x.X
+		case *ssa.UnOp:
+			if x.Op != token.MUL {
+				return false
+			}
+			if atLoad, ok := fa.loads[x]; ok && atLoad.lostIn(now) {
+				return true
+			}
+			v = x.X
+		case *ssa.Phi:
+			if seen[x] {
+				return false
+			}
+			seen[x] = true
+			for _, edge := range x.Edges {
+				if fa.stale(edge, now, seen) {
+					return true
+				}
+			}
+			return false
+		default:
+			return false
+		}
+	}
+}
+
+// fieldVar returns the declaration of the field that f selects.
+func fieldVar(f *ssa.FieldAddr) *types.Var {
+	st := f.X.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Struct)
+	return st.Field(f.Field)
+}
+
+// fieldOfAddr returns the field whose storage addr points into: addr is a
+// field address or the address of an element of an array-typed field.
+func fieldOfAddr(addr ssa.Value) *ssa.FieldAddr {
+	for {
+		switch a := addr.(type) {
+		case *ssa.FieldAddr:
+			return a
+		case *ssa.IndexAddr:
+			ptr, ok := a.X.Type().Underlying().(*types.Pointer)
+			if !ok {
+				return nil
+			}
+			if _, isArray := ptr.Elem().Underlying().(*types.Array); !isArray {
+				return nil
+			}
+			addr = a.X
+		default:
+			return nil
+		}
+	}
+}
+
+// loadedField returns the field that v was loaded from, and the load, if
+// v is the direct result of a field load. v is typically a map or a
+// slice.
+func loadedField(v ssa.Value) (*ssa.FieldAddr, *ssa.UnOp) {
+	load, ok := v.(*ssa.UnOp)
+	if !ok || load.Op != token.MUL {
+		return nil, nil
+	}
+	if f := fieldOfAddr(load.X); f != nil {
+		return f, load
+	}
+	return nil, nil
+}
+
+// fieldOfElem returns the slice-typed field whose element addr points to,
+// as in s.items[i], and the load of that field.
+func fieldOfElem(addr ssa.Value) (*ssa.FieldAddr, *ssa.UnOp) {
+	ia, ok := addr.(*ssa.IndexAddr)
+	if !ok {
+		return nil, nil
+	}
+	return loadedField(ia.X)
+}
+
+// feedsOnlyWrites reports whether every use of a loaded map or slice is a
+// write to its contents. Such a load is part of the write and does not
+// count as a separate read.
+func feedsOnlyWrites(load *ssa.UnOp) bool {
+	refs := load.Referrers()
+	if refs == nil || len(*refs) == 0 {
+		return false
+	}
+	for _, ref := range *refs {
+		switch r := ref.(type) {
+		case *ssa.MapUpdate:
+			if r.Map != load {
+				return false
+			}
+		case *ssa.IndexAddr:
+			if r.X != load || !onlyStoredTo(r) {
+				return false
+			}
+		case ssa.CallInstruction:
+			call := r.Common()
+			if !isMutatingBuiltin(call) || len(call.Args) == 0 || call.Args[0] != load {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// onlyStoredTo reports whether every use of addr is a store through it.
+func onlyStoredTo(addr *ssa.IndexAddr) bool {
+	refs := addr.Referrers()
+	if refs == nil || len(*refs) == 0 {
+		return false
+	}
+	for _, ref := range *refs {
+		if store, ok := ref.(*ssa.Store); !ok || store.Addr != addr {
+			return false
+		}
+	}
+	return true
+}
+
+// noteDynamicLock records the struct types that own a lock container when
+// a lock is acquired through an index or a map lookup, as in
+// s.shards[i].mu.Lock().
+func (a *pkgAnalysis) noteDynamicLock(recv ssa.Value) {
+	indexed := false
+	for v := recv; ; {
+		switch x := v.(type) {
+		case *ssa.FieldAddr:
+			if indexed {
+				if key, ok := engine.ResolveFieldKey(x); ok {
+					a.dynamic[TypeKey{PkgPath: key.PkgPath, TypeName: key.TypeName}] = true
+				}
+			}
+			v = x.X
+		case *ssa.IndexAddr:
+			indexed, v = true, x.X
+		case *ssa.Index:
+			indexed, v = true, x.X
+		case *ssa.Lookup:
+			indexed, v = true, x.X
+		case *ssa.UnOp:
+			v = x.X
+		case *ssa.Extract:
+			v = x.Tuple
+		default:
+			return
+		}
+	}
+}

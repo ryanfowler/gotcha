@@ -2,8 +2,10 @@ package engine
 
 import (
 	"go/types"
+	"strings"
 	"testing"
 
+	"golang.org/x/tools/go/analysis/passes/buildssa"
 	"golang.org/x/tools/go/ssa"
 )
 
@@ -321,5 +323,110 @@ func TestConcurrencyEscapesPosition(t *testing.T) {
 	}
 	if _, ok := escapes[0].(*ssa.Go); !ok {
 		t.Errorf("escape point is %T, want *ssa.Go", escapes[0])
+	}
+}
+
+const freshSrc = `package p
+
+type T struct {
+	n     int
+	child *T
+}
+
+var sink *T
+
+func use(*T) {}
+
+func newT() *T { return &T{} }
+
+func beforeAndAfter() *T {
+	t := &T{}
+	t.n = 1 // before
+	sink = t
+	t.n = 2 // after
+	return t
+}
+
+func inLoop(k int) {
+	t := &T{}
+	for i := 0; i < k; i++ {
+		t.n = i // loop
+		sink = t
+	}
+}
+
+func throughChild() {
+	t := &T{}
+	t.child = &T{}
+	t.child.n = 1 // child
+}
+
+func fromCall() {
+	t := newT()
+	t.n = 1 // call
+}
+
+func fromParam(t *T) {
+	t.n = 1 // param
+}
+
+func syncClosure() {
+	t := &T{}
+	func() { t.n = 1 }() // closure
+}
+
+func goClosure() {
+	t := &T{}
+	go func() { t.n = 1 }() // closure
+}
+`
+
+// storeAt returns the Store instruction of fn (or of a closure in fn)
+// whose source line ends with the given comment.
+func storeAt(t *testing.T, res *buildssa.SSA, fn *ssa.Function, comment string) *ssa.Store {
+	t.Helper()
+	fset := fn.Prog.Fset
+	store, ok := findInstr(fn, func(s *ssa.Store) bool {
+		if !s.Pos().IsValid() {
+			return false
+		}
+		_, isField := s.Addr.(*ssa.FieldAddr)
+		pos := fset.Position(s.Pos())
+		line := strings.Split(freshSrc, "\n")[pos.Line-1]
+		return isField && strings.HasSuffix(line, "// "+comment)
+	})
+	if !ok {
+		t.Fatalf("no field store with comment %q in %s", comment, fn.Name())
+	}
+	return store
+}
+
+func TestFreshnessPrivate(t *testing.T) {
+	res := buildSSA(t, freshSrc)
+	isFreshCall := func(c *ssa.Call) bool {
+		callee := c.Call.StaticCallee()
+		return callee != nil && callee.Name() == "newT"
+	}
+	tests := []struct {
+		fn, comment string
+		want        bool
+	}{
+		{"beforeAndAfter", "before", true},
+		{"beforeAndAfter", "after", false},
+		{"inLoop", "loop", false}, // a later iteration runs after the escape
+		{"throughChild", "child", true},
+		{"fromCall", "call", true},
+		{"fromParam", "param", false},
+		{"syncClosure", "closure", true},
+		{"goClosure", "closure", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.fn+"/"+tt.comment, func(t *testing.T) {
+			store := storeAt(t, res, srcFunc(t, res, tt.fn), tt.comment)
+			fresh := &Freshness{IsFreshCall: isFreshCall}
+			if got := fresh.Private(store.Addr, store); got != tt.want {
+				t.Errorf("Private = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
