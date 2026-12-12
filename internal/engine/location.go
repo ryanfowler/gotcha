@@ -2,6 +2,7 @@ package engine
 
 import (
 	"go/constant"
+	"go/token"
 	"go/types"
 	"strconv"
 	"strings"
@@ -22,10 +23,13 @@ type Location struct {
 	// the pointer or map value, at which the path starts.
 	Root ssa.Value
 	// Path leads from the root to the memory. Each step is ".name" for
-	// a field, "*" for a pointer load, or "[]" for the contents of a map.
+	// a field, "[k]" for a constant array index, "*" for a pointer load,
+	// "[]" for the contents of a map, "[*]" for every element of a slice
+	// or map (full range), or "[?]" for some element (lookup/index).
 	Path string
 
-	name string // the source name of the root, if it has one
+	name  string          // the source name of the root, if it has one
+	birth ssa.Instruction // overrides Root as birth when non-nil (e.g. loop element)
 }
 
 // Same reports whether l and o are the same location.
@@ -33,30 +37,95 @@ func (l Location) Same(o Location) bool { return l.Root == o.Root && l.Path == o
 
 // Overlaps reports whether l and o share memory: they are equal, or one
 // is a struct or array and the other is a field or constant element inside it.
+// For container elements, "[*]" (full range) overlaps "[*]" and "[?]"
+// (lookup/index), whereas "[?]" does not overlap "[?]".
 func (l Location) Overlaps(o Location) bool {
 	if l.Root != o.Root {
 		return false
 	}
-	long, short := l.Path, o.Path
-	if len(long) < len(short) {
-		long, short = short, long
+	if !strings.Contains(l.Path, "[*]") && !strings.Contains(l.Path, "[?]") &&
+		!strings.Contains(o.Path, "[*]") && !strings.Contains(o.Path, "[?]") {
+		long, short := l.Path, o.Path
+		if len(long) < len(short) {
+			long, short = short, long
+		}
+		rest, ok := strings.CutPrefix(long, short)
+		if !ok {
+			return false
+		}
+		if rest == "" {
+			return true
+		}
+		if rest[0] != '.' && (rest[0] != '[' || strings.HasPrefix(rest, "[]")) {
+			return false
+		}
+		return !strings.Contains(rest, "*") && !strings.Contains(rest, "[]")
 	}
-	rest, ok := strings.CutPrefix(long, short)
-	if !ok {
-		return false
-	}
-	if rest == "" {
-		return true
-	}
-	if rest[0] != '.' && (rest[0] != '[' || strings.HasPrefix(rest, "[]")) {
-		return false
-	}
-	return !strings.Contains(rest, "*") && !strings.Contains(rest, "[]")
+	return pathsOverlap(l.Path, o.Path)
 }
 
-// Birth returns the instruction that creates the root, or nil if the
-// root exists for the whole run of the function.
+func pathsOverlap(a, b string) bool {
+	sa, sb := splitPath(a), splitPath(b)
+	n := min(len(sa), len(sb))
+	for i := range n {
+		pa, pb := sa[i], sb[i]
+		if pa == pb {
+			if pa == "[?]" {
+				return false
+			}
+			continue
+		}
+		if (pa == "[*]" && pb == "[?]") || (pa == "[?]" && pb == "[*]") {
+			continue
+		}
+		return false
+	}
+	rest := sa[n:]
+	if len(sb) > n {
+		rest = sb[n:]
+	}
+	for _, step := range rest {
+		if step == "*" || step == "[]" || step == "[*]" || step == "[?]" {
+			return false
+		}
+	}
+	return true
+}
+
+func splitPath(p string) []string {
+	var out []string
+	for len(p) > 0 {
+		switch p[0] {
+		case '*':
+			out = append(out, "*")
+			p = p[1:]
+		case '.':
+			i := 1
+			for i < len(p) && p[i] != '.' && p[i] != '*' && p[i] != '[' {
+				i++
+			}
+			out = append(out, p[:i])
+			p = p[i:]
+		case '[':
+			end := strings.IndexByte(p, ']')
+			if end < 0 {
+				return append(out, p)
+			}
+			out = append(out, p[:end+1])
+			p = p[end+1:]
+		default:
+			return append(out, p)
+		}
+	}
+	return out
+}
+
+// Birth returns the instruction that creates the root (or the loop element),
+// or nil if the root exists for the whole run of the function.
 func (l Location) Birth() ssa.Instruction {
+	if l.birth != nil {
+		return l.birth
+	}
 	birth, _ := l.Root.(ssa.Instruction)
 	return birth
 }
@@ -147,6 +216,35 @@ func (lc Locator) Locate(v ssa.Value) (Location, bool) {
 		}
 		l.Path += "." + name
 		return l, true
+	case *ssa.Lookup:
+		if _, isMap := x.X.Type().Underlying().(*types.Map); isMap {
+			if l, ok := lc.Locate(x.X); ok {
+				l.Path += "[?]"
+				l.birth = x
+				return l, true
+			}
+		}
+	case *ssa.Extract:
+		if next, ok := x.Tuple.(*ssa.Next); ok && x.Index == 2 {
+			if rng, ok := next.Iter.(*ssa.Range); ok {
+				if _, isMap := rng.X.Type().Underlying().(*types.Map); isMap {
+					if l, ok := lc.Locate(rng.X); ok {
+						l.Path += "[*]"
+						l.birth = next
+						return l, true
+					}
+				}
+			}
+		}
+		if lookup, ok := x.Tuple.(*ssa.Lookup); ok && x.Index == 0 {
+			if _, isMap := lookup.X.Type().Underlying().(*types.Map); isMap {
+				if l, ok := lc.Locate(lookup.X); ok {
+					l.Path += "[?]"
+					l.birth = lookup
+					return l, true
+				}
+			}
+		}
 	case *ssa.UnOp:
 		if isLoad(x) {
 			return lc.locateLoaded(x)
@@ -214,11 +312,91 @@ func (lc Locator) Rebase(l Location, v ssa.Value) (Location, bool) {
 // locateLoaded returns the location behind a pointer or map that was
 // loaded from memory.
 func (lc Locator) locateLoaded(load *ssa.UnOp) (Location, bool) {
-	if _, ok := load.X.(*ssa.IndexAddr); ok {
+	if idx, ok := load.X.(*ssa.IndexAddr); ok {
+		if _, isSlice := idx.X.Type().Underlying().(*types.Slice); isSlice {
+			if l, ok := lc.Locate(idx.X); ok {
+				if isFullSliceRange(idx) {
+					l.Path += "[*]"
+				} else {
+					l.Path += "[?]"
+				}
+				l.birth = load
+				return l, true
+			}
+		}
 		// The element is not known, but the loaded value is one value.
 		return Location{Root: load}, true
 	}
 	return lc.locateContent(load.X)
+}
+
+// isFullSliceRange reports whether idx indexes a slice with the loop counter
+// of a standard "for i := range s" or "for i := 0; i < len(s); i++" loop.
+func isFullSliceRange(idx *ssa.IndexAddr) bool {
+	var phi *ssa.Phi
+	var wantStart int64
+	switch x := idx.Index.(type) {
+	case *ssa.Phi:
+		// "for i := 0; i < len(s); i++"
+		phi, wantStart = x, 0
+	case *ssa.BinOp:
+		// "for _, v := range s" compiles to phi(-1, i1); i1 = phi + 1; i1 < len(s); &s[i1]
+		if x.Op != token.ADD {
+			return false
+		}
+		if p, ok := x.X.(*ssa.Phi); ok && isIntConst(x.Y, 1) {
+			phi, wantStart = p, -1
+		} else if p, ok := x.Y.(*ssa.Phi); ok && isIntConst(x.X, 1) {
+			phi, wantStart = p, -1
+		} else {
+			return false
+		}
+	default:
+		return false
+	}
+	if len(phi.Edges) != 2 {
+		return false
+	}
+	hasStart, hasStep := false, false
+	for _, e := range phi.Edges {
+		if isIntConst(e, wantStart) {
+			hasStart = true
+		} else if bin, ok := e.(*ssa.BinOp); ok && bin.Op == token.ADD &&
+			((bin.X == phi && isIntConst(bin.Y, 1)) || (bin.Y == phi && isIntConst(bin.X, 1))) {
+			hasStep = true
+		}
+	}
+	if !hasStart || !hasStep {
+		return false
+	}
+	// The loop header must branch on idx.Index < len(idx.X).
+	hdr := phi.Block()
+	if len(hdr.Instrs) == 0 {
+		return false
+	}
+	br, ok := hdr.Instrs[len(hdr.Instrs)-1].(*ssa.If)
+	if !ok {
+		return false
+	}
+	cmp, ok := br.Cond.(*ssa.BinOp)
+	if !ok || cmp.Op != token.LSS || cmp.X != idx.Index {
+		return false
+	}
+	call, ok := cmp.Y.(*ssa.Call)
+	if !ok || len(call.Call.Args) != 1 || call.Call.Args[0] != idx.X {
+		return false
+	}
+	b, ok := call.Call.Value.(*ssa.Builtin)
+	return ok && b.Name() == "len"
+}
+
+func isIntConst(v ssa.Value, want int64) bool {
+	k, ok := v.(*ssa.Const)
+	if !ok || k.Value == nil {
+		return false
+	}
+	n, exact := constant.Int64Val(k.Value)
+	return exact && n == want
 }
 
 // locateContent returns the location behind the pointer or map that is

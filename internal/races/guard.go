@@ -73,6 +73,9 @@ func (g guard) comparesToNil(stable func(ssa.Value) bool) bool {
 // comparedValue returns the value that the condition compares to a
 // constant that is not nil.
 func (g guard) comparedValue() (ssa.Value, bool) {
+	if g.isSelect() {
+		return nil, false
+	}
 	cond, ok := g.cond.(*ssa.BinOp)
 	if !ok || (cond.Op != token.EQL && cond.Op != token.NEQ) {
 		return nil, false

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"cmp"
+	"go/types"
 	"reflect"
 	"slices"
 	"strings"
@@ -120,6 +121,23 @@ func BuildLocalCallGraph(ssaRes *buildssa.SSA) (cg *callgraph.Graph) {
 	if ssaRes.Pkg != nil {
 		if init := ssaRes.Pkg.Func("init"); init != nil {
 			funcs[init] = true
+		}
+		// Include promoted-method wrappers so VTA connects calls through
+		// embedded structs and interfaces to their concrete implementations.
+		for _, member := range ssaRes.Pkg.Members {
+			t, ok := member.(*ssa.Type)
+			if !ok {
+				continue
+			}
+			for _, typ := range []types.Type{t.Type(), types.NewPointer(t.Type())} {
+				mset := ssaRes.Pkg.Prog.MethodSets.MethodSet(typ)
+				for i := range mset.Len() {
+					fn := ssaRes.Pkg.Prog.MethodValue(mset.At(i))
+					if fn != nil && len(fn.Blocks) > 0 && strings.HasPrefix(fn.Synthetic, "wrapper for ") {
+						funcs[fn] = true
+					}
+				}
+			}
 		}
 	}
 	defer func() {

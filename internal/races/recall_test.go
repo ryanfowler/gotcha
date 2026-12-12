@@ -19,7 +19,7 @@ import (
 
 // wantRecall is the number of racing GoBench kernels in which the module
 // finds a race. Raise it when a change finds more.
-const wantRecall = 18
+const wantRecall = 20
 
 // TestRecall measures how many known races the module finds. It uses the
 // non-blocking kernels of GoBench, which are small copies of real bugs.

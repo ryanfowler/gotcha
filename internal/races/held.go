@@ -36,7 +36,7 @@ func (a lockID) matches(b lockID) bool {
 	if b == callerLock {
 		return a.loc.Birth() == nil
 	}
-	return a.loc.Same(b.loc) || a == unknownLock || b == unknownLock
+	return a.loc.Same(b.loc) || a.loc.Overlaps(b.loc) || a == unknownLock || b == unknownLock
 }
 
 // heldLocks holds the locks that can be held at a point. The value is

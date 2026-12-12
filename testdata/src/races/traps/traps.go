@@ -408,3 +408,61 @@ func (s *relayedFieldServer) WaitAndStop() {
 	<-s.ready
 	close(s.stop)
 }
+
+type lockedElem struct {
+	mu sync.Mutex
+	n  int
+}
+
+func sliceRangePerElemLock() {
+	items := []*lockedElem{{}}
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			for _, it := range items {
+				it.mu.Lock()
+				it.n++
+				it.mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func sliceRangeSpawnPerElem() {
+	items := []*lockedElem{{}, {}}
+	var wg sync.WaitGroup
+	for _, it := range items {
+		wg.Go(func() {
+			it.n++
+		})
+	}
+	wg.Wait()
+}
+
+func mapDistinctLookups(k1, k2 string) {
+	m := map[string]*lockedElem{k1: {}, k2: {}}
+	var wg sync.WaitGroup
+	wg.Go(func() { m[k1].n = 1 })
+	wg.Go(func() { m[k2].n = 2 })
+	wg.Wait()
+}
+
+func mapWriteBeforeInsert() {
+	m := map[string]*lockedElem{}
+	var mu sync.RWMutex
+	go func() {
+		c := &lockedElem{}
+		c.n = 1 // written BEFORE insert into m
+		mu.Lock()
+		m["a"] = c
+		mu.Unlock()
+	}()
+	go func() {
+		mu.RLock()
+		for _, c := range m {
+			_ = c.n
+		}
+		mu.RUnlock()
+	}()
+}

@@ -41,6 +41,15 @@ type summary struct {
 	// onces holds the sync.Once values on which Do has already run on a
 	// path to a point in the function.
 	onces []onceCall
+	// mapInserts records objects stored into maps (m[k] = val), so later
+	// accesses to val also alias m[?].
+	mapInserts []mapInsert
+}
+
+type mapInsert struct {
+	at  ssa.Instruction
+	val engine.Location
+	dst engine.Location
 }
 
 type onceCall struct {
@@ -138,8 +147,31 @@ func (c *checker) summary(fn *ssa.Function, ctx context) *summary {
 				a.held = held[instr]
 				s.accesses = append(s.accesses, a)
 			}
+			if mu, ok := instr.(*ssa.MapUpdate); ok {
+				lc := c.locatorFor(ctx)
+				if valLoc, ok1 := lc.Locate(mu.Value); ok1 && valLoc.Path == "" {
+					if mapLoc, ok2 := lc.Locate(mu.Map); ok2 && mapLoc.Root != valLoc.Root {
+						mapLoc.Path += "[?]"
+						s.mapInserts = append(s.mapInserts, mapInsert{at: mu, val: valLoc, dst: mapLoc})
+					}
+				}
+			}
 			if call, ok := instr.(ssa.CallInstruction); ok {
 				c.importCallee(s, call, held)
+			}
+		}
+	}
+	if len(s.mapInserts) > 0 {
+		orig := s.accesses
+		for _, mi := range s.mapInserts {
+			birth := mi.val.Birth()
+			for _, a := range orig {
+				if a.use != useMemory || a.loc.Root != mi.val.Root || !engine.MayPrecede(mi.at, a.at, birth) {
+					continue
+				}
+				alias := a
+				alias.loc = engine.Location{Root: mi.dst.Root, Path: mi.dst.Path + a.loc.Path}
+				s.add(alias)
 			}
 		}
 	}
@@ -463,6 +495,13 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		if inner.alwaysRuns(o.at) {
 			if loc, ok := move(o.loc); ok {
 				s.onces = append(s.onces, onceCall{at: call, loc: loc})
+			}
+		}
+	}
+	for _, mi := range inner.mapInserts {
+		if val, ok1 := move(mi.val); ok1 && val.Path == "" {
+			if dst, ok2 := move(mi.dst); ok2 && dst.Root != val.Root {
+				s.mapInserts = append(s.mapInserts, mapInsert{at: call, val: val, dst: dst})
 			}
 		}
 	}

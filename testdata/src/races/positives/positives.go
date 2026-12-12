@@ -423,3 +423,53 @@ func dominatingFieldForwardRace(b *pinnedBuilder) {
 	t := &pinnedTarget{}
 	t.val = b.build(t) // want `t.val is written here and read`
 }
+
+type elemCounter struct {
+	n int
+}
+
+func sliceRangeWorkersRace() {
+	items := []*elemCounter{{}}
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			for _, it := range items {
+				it.n++ // want `items\[\.\.\.\]\.n is written by several goroutines`
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func mapRangeVsLookupRace(k string) {
+	m := map[string]*elemCounter{k: {}}
+	go func() {
+		for _, it := range m {
+			_ = it.n
+		}
+	}()
+	m[k].n = 1 // want `m\[\?\]\.n is written here and read`
+}
+
+func addElem(m map[string]*elemCounter, mu *sync.RWMutex, k string, c *elemCounter) {
+	mu.Lock()
+	defer mu.Unlock()
+	m[k] = c
+}
+
+func mapInsertVsRangeRace() {
+	m := map[string]*elemCounter{}
+	var mu sync.RWMutex
+	go func() {
+		c := &elemCounter{}
+		addElem(m, &mu, "a", c)
+		_ = c.n
+	}()
+	go func() {
+		mu.RLock()
+		for _, c := range m {
+			c.n = 1 // want `m\[\.\.\.\]\.n is written in the goroutine`
+		}
+		mu.RUnlock()
+	}()
+}
