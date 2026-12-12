@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>goguard</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="top">
+    <h1>goguard</h1>
+    <nav class="tabs" role="tablist" aria-label="Views">
+      <button type="button" role="tab" id="tab-locks" aria-controls="view-locks" aria-selected="true">
+        Lock-access matrix <span class="badge" id="count-locks">0</span>
+      </button>
+      <button type="button" role="tab" id="tab-unsafe" aria-controls="view-unsafe" aria-selected="false">
+        Unsafe provenance <span class="badge" id="count-unsafe">0</span>
+      </button>
+    </nav>
+    <p class="root" id="root"></p>
+  </header>
+
+  <p class="status" id="status" role="status">Loading the report…</p>
+
+  <main>
+    <section class="view" id="view-locks" role="tabpanel" aria-labelledby="tab-locks">
+      <aside class="sidebar">
+        <input type="search" id="struct-search" placeholder="Filter structs" aria-label="Filter structs">
+        <ul class="list" id="struct-list"></ul>
+      </aside>
+      <div class="panel" id="matrix-panel"></div>
+    </section>
+
+    <section class="view" id="view-unsafe" role="tabpanel" aria-labelledby="tab-unsafe" hidden>
+      <aside class="sidebar">
+        <div class="filters" id="rule-filters" role="group" aria-label="Rules"></div>
+        <ul class="list" id="finding-list"></ul>
+      </aside>
+      <div class="panel" id="chain-panel"></div>
+    </section>
+  </main>
+
+  <aside class="drawer" id="drawer" aria-label="Access details" hidden>
+    <div class="drawer-head">
+      <h2 id="drawer-title"></h2>
+      <button type="button" id="drawer-close">Close</button>
+    </div>
+    <div id="drawer-body"></div>
+  </aside>
+
+  <script src="app.js"></script>
+</body>
+</html>

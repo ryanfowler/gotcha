@@ -6,6 +6,7 @@
 // Usage:
 //
 //	goguard check [flags] [packages]
+//	goguard serve [flags] [packages]
 //	goguard version
 //
 // The exit status of check is 0 if there are no new findings, 1 if
@@ -19,10 +20,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
+	"os/signal"
 	"runtime/debug"
 
 	"github.com/ryanfowler/goguard/internal/report"
+	"github.com/ryanfowler/goguard/internal/ui"
 )
 
 // Exit statuses.
@@ -41,14 +45,16 @@ const usage = `goguard finds lock and unsafe-pointer defects in Go code.
 Usage:
 
 	goguard check [flags] [packages]    analyze packages and report findings
+	goguard serve [flags] [packages]    analyze packages and show the results in a browser
 	goguard version                     print the version
 
 The package patterns are those of the go command; the default is ".".
-Run "goguard check -h" for the flags.
+Run "goguard check -h" or "goguard serve -h" for the flags.
 `
 
-// run executes one goguard command and returns the exit status.
-func run(_ context.Context, args []string, stdout, stderr io.Writer) int {
+// run executes one goguard command and returns the exit status. The
+// server of "goguard serve" stops when ctx is done.
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
 		return exitError
@@ -56,6 +62,8 @@ func run(_ context.Context, args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "check":
 		return check(args[1:], stdout, stderr)
+	case "serve":
+		return serve(ctx, args[1:], stdout, stderr)
 	case "version":
 		fmt.Fprintln(stdout, "goguard", version())
 		return exitClean
@@ -199,4 +207,73 @@ func writeFile(path string, write func(io.Writer) error) error {
 		return err
 	}
 	return f.Close()
+}
+
+// serve implements "goguard serve". It runs until ctx is done or the
+// user interrupts it.
+func serve(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	var opts options
+	fs := flag.NewFlagSet("goguard serve", flag.ContinueOnError)
+	opts.register(fs)
+	port := fs.Int("port", ui.DefaultPort, "port on 127.0.0.1; if the port is in use, goguard takes a free one")
+	fromJSON := fs.String("from-json", "", "show the report in this file, which check -export-ui-data wrote; no analysis runs")
+	patterns, status, ok := parse(fs, args, stderr)
+	if !ok {
+		return status
+	}
+	fail := func(err error) int {
+		fmt.Fprintf(stderr, "goguard: %v\n", err)
+		return exitError
+	}
+	selection, err := opts.suite()
+	if err != nil {
+		return fail(err)
+	}
+	var rep *report.Report
+	if *fromJSON != "" {
+		if rep, err = ui.LoadReport(*fromJSON); err != nil {
+			return fail(err)
+		}
+	} else {
+		// The UI is for exploration: it shows the packages that
+		// compile, and names the others.
+		pkgs, broken, err := load(&opts, patterns)
+		if err != nil {
+			return fail(err)
+		}
+		if len(pkgs) == 0 {
+			return fail(broken)
+		}
+		if broken != nil {
+			fmt.Fprintf(stderr, "goguard: the UI does not show the packages with errors.\n%v\n", broken)
+		}
+		if rep, err = analyze(selection, pkgs); err != nil {
+			return fail(err)
+		}
+	}
+	server, err := ui.NewServer(rep)
+	if err != nil {
+		return fail(err)
+	}
+	ln, err := ui.Listen(*port)
+	if err != nil {
+		return fail(err)
+	}
+	if tcp, ok := ln.Addr().(*net.TCPAddr); ok && tcp.Port != *port && *port != 0 {
+		fmt.Fprintf(stderr, "goguard: port %d is in use; the server uses port %d\n", *port, tcp.Port)
+	}
+	fmt.Fprintf(stdout, "goguard: %d findings, %d lock matrices; source root %s\n",
+		rep.Summary.Total, rep.Summary.Structs, rep.Root)
+	fmt.Fprintf(stdout, "goguard: open http://%s (Ctrl+C to stop)\n", ln.Addr())
+
+	// Take the interrupt signal only now. During the analysis, an
+	// interrupt ends the process in the default way. After the first
+	// interrupt, the default applies again.
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
+	defer stop()
+	context.AfterFunc(ctx, stop)
+	if err := server.Serve(ctx, ln); err != nil {
+		return fail(err)
+	}
+	return exitClean
 }

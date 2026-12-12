@@ -1,10 +1,16 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -442,6 +448,116 @@ func TestSelfCheck(t *testing.T) {
 	t.Chdir(filepath.Join("..", ".."))
 	if status, out, errOut := goguard(t, "check", "./..."); status != exitClean {
 		t.Errorf("status = %d\n%s%s", status, out, errOut)
+	}
+}
+
+// TestServe starts the server from a UI data file and from an
+// analysis, reads the report through HTTP, and stops the server.
+func TestServe(t *testing.T) {
+	dir := module(t, map[string]string{
+		"demo.go":       demo,
+		"broken/bad.go": "package broken\n\nfunc F() int { return undefined }\n",
+		"user/user.go":  "package user\n\nimport \"example.com/demo/broken\"\n\nvar X = broken.F()\n",
+	})
+	ui := filepath.Join(dir, "ui.json")
+	if status, _, errOut := goguard(t, "check", "-out="+os.DevNull, "-export-ui-data="+ui, "."); status != exitFindings {
+		t.Fatalf("status = %d: %s", status, errOut)
+	}
+	// The UI finds each lock finding through the matrix of its struct.
+	data, err := os.ReadFile(ui)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var exported report.Report
+	if err := json.Unmarshal(data, &exported); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range exported.Findings {
+		if f.Rule != report.RuleUnlockedFieldAccess {
+			continue
+		}
+		if !slices.ContainsFunc(exported.LockMatrices, func(m report.LockMatrixReport) bool {
+			return m.Package == f.Package && m.Struct == f.Struct && m.Outliers > 0
+		}) {
+			t.Errorf("no lock matrix with outliers for the finding %s in %s.%s", f.ID, f.Package, f.Struct)
+		}
+	}
+	for name, args := range map[string][]string{
+		"from a file":      {"serve", "-port=0", "-from-json=" + ui},
+		"from an analysis": {"serve", "-port=0", "-enable=unsafe", "."},
+		// The server shows the packages that compile.
+		"with broken packages": {"serve", "-port=0", "-enable=unsafe", "./..."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			stdout, w := io.Pipe()
+			var errOut bytes.Buffer
+			done := make(chan int, 1)
+			go func() {
+				done <- run(ctx, args, w, &errOut)
+				w.Close()
+			}()
+			// The start message ends with the line that has the address.
+			lines := bufio.NewReader(stdout)
+			var message, addr string
+			for addr == "" {
+				line, err := lines.ReadString('\n')
+				if err != nil {
+					t.Fatalf("no address in the start message %q: %v", message, err)
+				}
+				message += line
+				addr = regexp.MustCompile(`http://127\.0\.0\.1:\d+`).FindString(line)
+			}
+			go io.Copy(io.Discard, lines)
+			if !strings.Contains(message, "source root "+dir) {
+				t.Errorf("the start message does not name the source root %s: %q", dir, message)
+			}
+			res, err := http.Get(addr + "/api/report")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var rep report.Report
+			err = json.NewDecoder(res.Body).Decode(&rep)
+			res.Body.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := 1 // only the unsafe module ran
+			if name == "from a file" {
+				want = 2
+			}
+			if len(rep.Findings) != want {
+				t.Errorf("got %d findings, want %d", len(rep.Findings), want)
+			}
+			// The source of the first finding is available.
+			res, err = http.Get(addr + "/api/source?line=" + "22" + "&file=demo.go")
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if res.StatusCode != http.StatusOK {
+				t.Errorf("source: status = %d", res.StatusCode)
+			}
+			cancel()
+			if status := <-done; status != exitClean {
+				t.Errorf("status = %d after a stop, want %d", status, exitClean)
+			}
+			// The warning names the broken package and its importer.
+			warned := strings.Contains(errOut.String(), "example.com/demo/broken") && strings.Contains(errOut.String(), "example.com/demo/user")
+			if want := name == "with broken packages"; warned != want {
+				t.Errorf("warning about broken packages = %t, want %t: %q", warned, want, errOut.String())
+			}
+		})
+	}
+	if status, _, errOut := goguard(t, "serve", "-from-json="+filepath.Join(dir, "none.json")); status != exitError || errOut == "" {
+		t.Errorf("a missing file: status = %d, stderr = %q", status, errOut)
+	}
+	if status, _, errOut := goguard(t, "serve", "-port=0", "./broken", "./user"); status != exitError || !strings.Contains(errOut, "undefined") {
+		t.Errorf("only broken packages: status = %d, stderr = %q", status, errOut)
+	}
+	if status, _, errOut := goguard(t, "serve", "-port=70000", "-from-json="+ui); status != exitError || errOut == "" {
+		t.Errorf("an invalid port: status = %d, stderr = %q", status, errOut)
 	}
 }
 
