@@ -74,8 +74,10 @@ var dump = &analysis.Analyzer{
 						if len(names) > 0 {
 							pass.Reportf(x.Pos(), "mutated: %s", strings.Join(names, ", "))
 						}
-						if callee := x.Common().StaticCallee(); callee != nil && provenance.IsCFunc(callee) {
-							pass.Reportf(x.Pos(), "C function")
+						if callee := x.Common().StaticCallee(); callee != nil {
+							if name, ok := provenance.CFuncName(callee); ok {
+								pass.Reportf(x.Pos(), "C function %s", name)
+							}
 						}
 					}
 				}

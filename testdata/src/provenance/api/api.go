@@ -75,7 +75,7 @@ func _Cfunc_malloc(n uintptr) unsafe.Pointer { return nil }
 func _C2func_read(fd int) (int, error) { return 0, nil }
 
 func C() unsafe.Pointer {
-	_C2func_read(0)       // want `C function`
-	p := _Cfunc_malloc(8) // want `C function`
+	_C2func_read(0)       // want `C function read`
+	p := _Cfunc_malloc(8) // want `C function malloc`
 	return p              // want `of: foreign`
 }

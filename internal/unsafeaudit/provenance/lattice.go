@@ -73,10 +73,12 @@ type Provenance struct {
 //
 //   - Two values of the same kind keep the kind. A derived uintptr that
 //     crossed a safepoint wins over one that did not.
-//   - Read-only bytes joined with any other value stay read-only, and a
-//     derived uintptr joined with a clean value stays derived: one bad
-//     path is enough.
-//   - Any other pair of kinds gives ProvUnknown.
+//   - Read-only bytes joined with a clean value, such as a nil slice,
+//     stay read-only, and a derived uintptr joined with a clean value
+//     stays derived: one bad path is enough.
+//   - Any other pair of kinds gives ProvUnknown. Read-only bytes joined
+//     with a slice that the code allocated are therefore unknown: code
+//     that copies a string before the first write is valid.
 func Join(a, b Provenance) Provenance {
 	switch {
 	case a.Kind == b.Kind:
@@ -87,9 +89,9 @@ func Join(a, b Provenance) Provenance {
 			a.OriginType = nil
 		}
 		return a
-	case a.Kind == ProvReadOnlyBytes:
+	case a.Kind == ProvReadOnlyBytes && b.Kind == ProvClean:
 		return a
-	case b.Kind == ProvReadOnlyBytes:
+	case b.Kind == ProvReadOnlyBytes && a.Kind == ProvClean:
 		return b
 	case a.Kind == ProvClean && b.Kind == ProvDerivedUintptr:
 		return b

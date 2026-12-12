@@ -29,8 +29,8 @@ func TestJoin(t *testing.T) {
 		{"derived taints clean", clean, derived, ProvDerivedUintptr, 0},
 		{"clean and pointer", clean, goPtr, ProvUnknown, 0},
 		{"Go and foreign memory", goPtr, foreign, ProvUnknown, 0},
-		{"read-only taints other memory", readOnly, goPtr, ProvReadOnlyBytes, 0},
-		{"read-only taints unknown", Provenance{Kind: ProvUnknown}, readOnly, ProvReadOnlyBytes, 0},
+		{"read-only and other memory", readOnly, goPtr, ProvUnknown, 0},
+		{"read-only and unknown", Provenance{Kind: ProvUnknown}, readOnly, ProvUnknown, 0},
 		{"unknown stays unknown", Provenance{Kind: ProvUnknown}, clean, ProvUnknown, 0},
 	} {
 		got := Join(tc.a, tc.b)

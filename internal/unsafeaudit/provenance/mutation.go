@@ -38,49 +38,94 @@ func (a *pkgAnalysis) noteMutations(fn *ssa.Function) {
 	}
 }
 
-// sliceParams returns the parameters whose memory the slice v can
-// share: v itself, or the operand of a slice expression, on any path.
+// sliceParams returns the parameters whose memory the slice v shares
+// for sure: v is a parameter, or a slice expression of one, on every
+// path. Code that copies the slice on one path before it writes is
+// valid, and gives no parameter:
+//
+//	if !owned { b = slices.Clone(b) }
+//	b[0] = 1
 func sliceParams(v ssa.Value) []*ssa.Parameter {
-	var out []*ssa.Parameter
 	seen := make(map[ssa.Value]bool)
-	var walk func(ssa.Value)
-	walk = func(v ssa.Value) {
+	// walk returns the parameters behind v. ok is false if v can be
+	// memory that is not a parameter.
+	var walk func(ssa.Value) (params []*ssa.Parameter, ok bool)
+	walk = func(v ssa.Value) ([]*ssa.Parameter, bool) {
 		if seen[v] {
-			return
+			return nil, true // a loop: the first visit gives the answer
 		}
 		seen[v] = true
 		switch x := v.(type) {
 		case *ssa.Parameter:
-			out = append(out, x)
+			return []*ssa.Parameter{x}, true
 		case *ssa.Slice:
-			walk(x.X)
+			return walk(x.X)
 		case *ssa.ChangeType:
-			walk(x.X)
-		case *ssa.Phi:
-			for _, edge := range x.Edges {
-				walk(edge)
-			}
+			return walk(x.X)
 		case *ssa.Call:
 			if reused, ok := appendInPlace(x.Common()); ok {
-				walk(reused)
+				return walk(reused)
 			}
+		case *ssa.Phi:
+			var all []*ssa.Parameter
+			for _, edge := range x.Edges {
+				params, ok := walk(edge)
+				if !ok {
+					return nil, false
+				}
+				all = append(all, params...)
+			}
+			return all, true
 		}
+		return nil, false
 	}
-	walk(v)
-	return out
+	params, _ := walk(v)
+	return params
 }
 
 // appendInPlace reports whether a call is append(s[i:j], ...). Such a
 // call writes the new elements into the memory of s if the capacity
 // permits. A plain append(s, ...) writes only after the end of s, which
-// is not a change to the elements that the owner of s sees.
+// is not a change to the elements that the owner of s sees. A slice
+// expression with a capacity limit, s[i:j:j], makes append copy.
 func appendInPlace(common *ssa.CallCommon) (ssa.Value, bool) {
 	b, ok := common.Value.(*ssa.Builtin)
 	if !ok || b.Name() != "append" || len(common.Args) == 0 {
 		return nil, false
 	}
 	s, ok := common.Args[0].(*ssa.Slice)
-	return s, ok
+	if !ok || (s.Max != nil && sameLength(s.Max, s.High)) {
+		// s[i:j:j] has no spare capacity: append copies the elements.
+		return nil, false
+	}
+	return s, true
+}
+
+// sameLength reports whether two values are the same number by their
+// form: one SSA value, equal constants, or len of the same operand.
+func sameLength(a, b ssa.Value) bool {
+	if a == b {
+		return true
+	}
+	if b == nil {
+		return false
+	}
+	if ca, ok := a.(*ssa.Const); ok {
+		cb, ok := b.(*ssa.Const)
+		return ok && ca.Int64() == cb.Int64()
+	}
+	lenOf := func(v ssa.Value) ssa.Value {
+		call, ok := v.(*ssa.Call)
+		if !ok {
+			return nil
+		}
+		if fn, ok := call.Common().Value.(*ssa.Builtin); !ok || fn.Name() != "len" {
+			return nil
+		}
+		return call.Common().Args[0]
+	}
+	la := lenOf(a)
+	return la != nil && la == lenOf(b)
 }
 
 // mutated implements Result.Mutated.

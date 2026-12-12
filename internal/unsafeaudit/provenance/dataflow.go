@@ -628,8 +628,9 @@ func (a *pkgAnalysis) callResult(call *ssa.Call, idx int, t types.Type) *value {
 		return a.builtinResult(b, common.Args, call.Pos(), t)
 	}
 	if callee := common.StaticCallee(); callee != nil {
+		_, isC := CFuncName(callee)
 		switch {
-		case IsCFunc(callee):
+		case isC:
 			if isPointer(t) || isUnsafePointer(t) {
 				return &value{kind: ProvForeign, pos: call.Pos()}
 			}
@@ -795,15 +796,19 @@ func isRawSyscall(fn *ssa.Function) bool {
 	return false
 }
 
-// IsCFunc reports whether fn is a C function as cgo presents it: a
-// function of the pseudo-package C, or a generated stub. The stub of
-// C.f is _Cfunc_f, or _C2func_f for the form that also returns errno.
-func IsCFunc(fn *ssa.Function) bool {
-	if strings.HasPrefix(fn.Name(), "_Cfunc_") || strings.HasPrefix(fn.Name(), "_C2func_") {
-		return true
+// CFuncName reports whether fn is a C function as cgo presents it, and
+// returns the name of the function in C. cgo gives the stub of C.f the
+// name _Cfunc_f, or _C2func_f for the form that also returns errno.
+func CFuncName(fn *ssa.Function) (name string, ok bool) {
+	for _, prefix := range []string{"_Cfunc_", "_C2func_"} {
+		if name, ok := strings.CutPrefix(fn.Name(), prefix); ok {
+			return name, true
+		}
 	}
-	obj := fn.Object()
-	return obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == "C"
+	if obj := fn.Object(); obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == "C" {
+		return obj.Name(), true
+	}
+	return "", false
 }
 
 func elemType(t types.Type) types.Type {
