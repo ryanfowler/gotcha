@@ -1,0 +1,215 @@
+// Package races is Module C of goguard: data races that need no mutex to
+// be seen.
+//
+// The lock module infers a guard from the accesses that hold a lock, so
+// it says nothing about memory that no code locks. This module looks for
+// pairs of accesses that two goroutines can make at the same time:
+//
+//   - goroutine-race: a go statement starts a goroutine, and the code
+//     after it, or a second goroutine, uses the same memory;
+//   - close-send-race: one goroutine closes a channel, and another can
+//     send on it or close it at the same time;
+//   - mixed-atomic-access: a struct field is used with sync/atomic in
+//     one place and without it in another;
+//   - test-use-after-end: a goroutine uses a *testing.T, and the test can
+//     end before that.
+//
+// A finding needs positive evidence for each step: the two accesses name
+// the same memory, at least one is a write, no common lock is held, and
+// no synchronization orders them on at least one path. If one step is not
+// certain, as after a call of unknown code, the module stays silent.
+//
+// The check of a function includes the work of the functions that it
+// calls in the same package. Each function has a summary (summary.go): its
+// accesses and goroutines, from the view of its caller. The flow of a
+// function (flow.go) tells what its paths wait for, and the orders
+// (order.go) tell what one instruction waits for. A function that runs its
+// argument has a summary for each argument (callback.go). A wait on a
+// channel that the goroutine does not use orders nothing (hear.go).
+package races
+
+import (
+	"cmp"
+	"fmt"
+	"go/token"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+
+	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/goguard/internal/engine"
+	"github.com/ryanfowler/goguard/internal/facts"
+	"github.com/ryanfowler/goguard/internal/locks/lockset"
+	"github.com/ryanfowler/goguard/internal/report"
+)
+
+// Config holds the parameters of Module C.
+type Config struct {
+	// IncludeTests makes code in _test.go files reportable.
+	IncludeTests bool
+}
+
+// Result is the output of Module C for one package.
+type Result struct {
+	Findings []report.Finding
+}
+
+// Analyzer is Module C with the default configuration.
+var Analyzer = NewAnalyzer(Config{})
+
+// NewAnalyzer returns a Module C analyzer with the given configuration.
+func NewAnalyzer(cfg Config) *analysis.Analyzer {
+	return &analysis.Analyzer{
+		Name: "goguardraces",
+		Doc: "reports data races that need no mutex to be seen\n\n" +
+			"goroutine-race: a goroutine and the code that runs beside it use the\n" +
+			"same variable, and nothing orders the two accesses.\n" +
+			"close-send-race: one goroutine closes a channel, and another can send\n" +
+			"on it or close it at the same time.\n" +
+			"mixed-atomic-access: a struct field is used with sync/atomic in one\n" +
+			"place and without it in another.\n" +
+			"test-use-after-end: a goroutine can use a test after the test ends.",
+		Requires:   []*analysis.Analyzer{engine.Analyzer, lockset.Analyzer},
+		ResultType: reflect.TypeFor[*Result](),
+		Run: func(pass *analysis.Pass) (any, error) {
+			prog := pass.ResultOf[engine.Analyzer].(*engine.Program)
+			c := &checker{
+				pass:      pass,
+				cfg:       cfg,
+				prog:      prog,
+				locks:     make(map[*ssa.Function]*lockset.FuncInfo),
+				orders:    newOrders(prog),
+				reported:  make(map[token.Pos]bool),
+				pairs:     make(map[[2]token.Pos]bool),
+				flows:     make(map[*ssa.Function]*flow),
+				summaries: make(map[summaryKey]*summary),
+				reached:   make(map[summaryKey]map[*ssa.Function]bool),
+			}
+			for _, fi := range pass.ResultOf[lockset.Analyzer].(*lockset.Result).Funcs {
+				c.locks[fi.Fn] = fi
+			}
+			c.findReassigned()
+			starts := c.starters()
+			for _, fn := range prog.Funcs {
+				if starts[fn] && !c.skip(fn.Pos()) {
+					c.checkGoroutines(c.summary(fn, nil))
+				}
+			}
+			for _, s := range c.special {
+				c.checkGoroutines(s)
+			}
+			c.checkAtomics()
+			return &Result{Findings: c.findings}, nil
+		},
+	}
+}
+
+// checker holds the state of one pass.
+type checker struct {
+	pass   *analysis.Pass
+	cfg    Config
+	prog   *engine.Program
+	locks  map[*ssa.Function]*lockset.FuncInfo
+	orders *orders
+
+	// reassigned and reassignedGlobals hold the fields and package
+	// variables that the package changes after construction. Memory
+	// behind such a pointer is not the same memory at two times.
+	reassigned        map[engine.FieldKey]bool
+	reassignedGlobals map[*ssa.Global]bool
+
+	flows     map[*ssa.Function]*flow
+	summaries map[summaryKey]*summary
+	reached   map[summaryKey]map[*ssa.Function]bool // see runs
+	special   []*summary                            // the summaries that have a context and goroutines
+
+	reported map[token.Pos]bool
+	pairs    map[[2]token.Pos]bool // the races that have a finding
+	findings []report.Finding
+}
+
+// findReassigned fills reassigned and reassignedGlobals.
+func (c *checker) findReassigned() {
+	c.reassigned = make(map[engine.FieldKey]bool)
+	c.reassignedGlobals = make(map[*ssa.Global]bool)
+	for _, fn := range c.prog.Funcs {
+		// A store to a new object is construction. Package lockset also
+		// knows the objects that a constructor helper gets.
+		private := make(map[*ssa.FieldAddr]bool)
+		if fi := c.locks[fn]; fi != nil {
+			for _, t := range fi.Touches {
+				private[t.Addr] = t.Private && t.Kind == facts.AccessWrite
+			}
+		}
+		var fresh engine.Freshness
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				store, ok := instr.(*ssa.Store)
+				if !ok {
+					continue
+				}
+				switch addr := store.Addr.(type) {
+				case *ssa.FieldAddr:
+					if key, ok := engine.ResolveFieldKey(addr); ok && !private[addr] && !fresh.Private(addr, store) {
+						c.reassigned[key] = true
+					}
+				case *ssa.Global:
+					if !strings.HasPrefix(fn.Name(), "init#") {
+						c.reassignedGlobals[addr] = true
+					}
+				}
+			}
+		}
+	}
+}
+
+// stable reports whether the pointer stored at addr never changes after
+// the owner of addr is built. Only the package that declares a field or
+// variable is known to assign it.
+func (c *checker) stable(addr ssa.Value) bool {
+	switch x := addr.(type) {
+	case *ssa.FieldAddr:
+		key, ok := engine.ResolveFieldKey(x)
+		return ok && key.PkgPath == c.pass.Pkg.Path() && !c.reassigned[key]
+	case *ssa.Global:
+		return x.Pkg == c.prog.SSA.Pkg && !c.reassignedGlobals[x]
+	}
+	return false
+}
+
+// skip reports whether code at pos is test code that must not count.
+func (c *checker) skip(pos token.Pos) bool {
+	return !c.cfg.IncludeTests && strings.HasSuffix(c.pass.Fset.Position(pos).Filename, "_test.go")
+}
+
+// emit reports one finding. A position is reported once.
+func (c *checker) emit(fn *ssa.Function, rule string, pos token.Pos, what, msg string, evidence []report.Evidence) {
+	if c.reported[pos] || c.skip(pos) {
+		return
+	}
+	c.reported[pos] = true
+	symbol := engine.Frame(fn).RelString(c.pass.Pkg) + ":" + what
+	c.findings = append(c.findings, report.Emit(c.pass, rule, pos, symbol, msg, evidence))
+}
+
+// at formats a position for a message, as "store.go:42".
+func (c *checker) at(pos token.Pos) string {
+	p := c.pass.Fset.Position(pos)
+	return fmt.Sprintf("%s:%d", filepath.Base(p.Filename), p.Line)
+}
+
+// before orders positions by file name and offset. The order of token.Pos
+// values is not stable: it follows the order in which the loader parsed
+// the files.
+func (c *checker) before(a, b token.Pos) int {
+	p, q := c.pass.Fset.Position(a), c.pass.Fset.Position(b)
+	return cmp.Or(cmp.Compare(p.Filename, q.Filename), cmp.Compare(p.Offset, q.Offset))
+}
+
+// sortBy sorts items by a position.
+func sortBy[T any](c *checker, items []T, pos func(T) token.Pos) {
+	slices.SortStableFunc(items, func(a, b T) int { return c.before(pos(a), pos(b)) })
+}

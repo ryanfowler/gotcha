@@ -1,0 +1,382 @@
+package races
+
+import (
+	"go/token"
+	"go/types"
+	"strings"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/goguard/internal/engine"
+)
+
+// channel is a set of ways in which one goroutine can tell another that
+// it reached a point.
+type channel uint8
+
+const (
+	// byLock: an unlock in one goroutine and a later lock in another.
+	byLock channel = 1 << iota
+	// byCancel: the end of a context, which another goroutine then sees
+	// on its Done channel. Code that can cancel also has bySignal.
+	byCancel
+	// bySignal: everything else, such as a channel, a sync.WaitGroup,
+	// or an atomic flag. The different kinds are one set, because a
+	// third goroutine can pass a signal from one kind to another.
+	bySignal
+	// byIdle: package testing/synctest waits until the goroutines of a
+	// test end or block. They need not signal.
+	byIdle
+
+	byAny = byLock | byCancel | bySignal
+
+	// channelSets is the number of different sets of channels.
+	channelSets = 1 << 4
+)
+
+// order is what an instruction can contribute to the order of events in
+// two goroutines. An access A comes before an access B of another
+// goroutine only if a release follows A, an acquire comes before B, and
+// both use the same channel.
+type order struct {
+	acquire channel // can wait for, or see, an event of another goroutine
+	release channel // can let another goroutine continue
+}
+
+func (o order) or(p order) order {
+	return order{o.acquire | p.acquire, o.release | p.release}
+}
+
+// unknownOrder is the order of code that the analysis cannot see.
+var unknownOrder = order{byAny, byAny}
+
+// orders computes the order of instructions. It answers unknownOrder if
+// it cannot see what a call does and the call has the means to reach a
+// synchronization object: the checks stay silent then.
+type orders struct {
+	prog *engine.Program
+	// funcs holds the functions of the package with the union of the
+	// order of their instructions.
+	funcs map[*ssa.Function]order
+}
+
+func newOrders(prog *engine.Program) *orders {
+	o := &orders{prog: prog, funcs: make(map[*ssa.Function]order)}
+	for _, fn := range prog.Funcs {
+		o.funcs[fn] = order{}
+	}
+	// The order of a function depends on its callees. The sets only
+	// grow, so the iteration ends.
+	for changed := true; changed; {
+		changed = false
+		for _, fn := range prog.Funcs {
+			sum := o.funcs[fn]
+			for _, b := range fn.Blocks {
+				for _, instr := range b.Instrs {
+					sum = sum.or(o.of(instr))
+				}
+			}
+			if sum != o.funcs[fn] {
+				o.funcs[fn] = sum
+				changed = true
+			}
+		}
+	}
+	return o
+}
+
+// of returns the order of one instruction.
+func (o *orders) of(instr ssa.Instruction) order {
+	switch x := instr.(type) {
+	case *ssa.Send:
+		return order{bySignal, bySignal}
+	case *ssa.UnOp:
+		if x.Op == token.ARROW {
+			return receive(x.X)
+		}
+	case *ssa.Select:
+		var sum order
+		for _, st := range x.States {
+			sum = sum.or(selectCase(st))
+		}
+		return sum
+	case *ssa.Go:
+		return order{release: byCancel | bySignal} // the new goroutine can signal
+	case *ssa.RunDefers:
+		var sum order
+		for _, b := range x.Parent().Blocks {
+			for _, instr := range b.Instrs {
+				if d, ok := instr.(*ssa.Defer); ok {
+					sum = sum.or(o.call(d))
+				}
+			}
+		}
+		return sum
+	case *ssa.Call:
+		return o.call(x)
+	}
+	return order{}
+}
+
+// receive returns the order of a receive from a channel.
+func receive(ch ssa.Value) order {
+	switch {
+	case isTimer(ch):
+		return order{}
+	case isContextDone(ch):
+		return order{acquire: byCancel}
+	}
+	return order{bySignal, bySignal}
+}
+
+// selectCase returns the order of one case of a select statement.
+func selectCase(st *ssa.SelectState) order {
+	if st.Dir == types.RecvOnly {
+		return receive(st.Chan)
+	}
+	return order{bySignal, bySignal}
+}
+
+// call returns the order of the function that a call runs.
+func (o *orders) call(instr ssa.CallInstruction) order {
+	common := instr.Common()
+	if b, ok := common.Value.(*ssa.Builtin); ok {
+		if b.Name() == "close" {
+			return order{release: bySignal}
+		}
+		return order{}
+	}
+	if common.IsInvoke() && isHarmless(common.Value.Type()) {
+		return order{}
+	}
+	if callee := common.StaticCallee(); callee != nil {
+		if ord, ok := syncOrder(callee); ok {
+			return ord
+		}
+	}
+	callees := o.prog.Callees(instr)
+	if len(callees) == 0 {
+		return unknownOrder
+	}
+	var sum order
+	for _, callee := range callees {
+		if ord, local := o.funcs[callee]; local {
+			sum = sum.or(ord)
+		} else {
+			sum = sum.or(o.foreign(callee, common))
+		}
+	}
+	return sum
+}
+
+// foreign returns the order of a function of another package. Such a
+// function can only synchronize with the goroutines of this package
+// through an object that it gets, or through a package variable.
+func (o *orders) foreign(fn *ssa.Function, call *ssa.CallCommon) order {
+	if fn.Object() == nil || fn.Object().Pkg() == nil {
+		return unknownOrder
+	}
+	pure := purePackages[fn.Object().Pkg().Path()]
+	if !pure && len(call.Args) == 0 {
+		return unknownOrder
+	}
+	var sum order
+	for i, arg := range call.Args {
+		if body := functionValue(arg); body != nil {
+			if ord, local := o.funcs[body]; pure && local {
+				sum = sum.or(ord)
+				continue
+			}
+		}
+		t := arg.Type()
+		// The receiver of a method of a pure package holds no
+		// synchronization object of this package.
+		if pure && (i == 0 && fn.Signature.Recv() != nil || !isCallable(t)) {
+			continue
+		}
+		if canSynchronize(t, make(map[types.Type]bool)) {
+			return unknownOrder
+		}
+	}
+	return sum
+}
+
+// purePackages are the packages whose functions synchronize only
+// through the functions and interfaces that they get. Locks that they
+// use internally, as package log does, are not a means to order the
+// accesses of the caller.
+var purePackages = map[string]bool{
+	"bytes": true, "cmp": true, "context": true, "encoding/binary": true, "encoding/hex": true,
+	"errors": true, "fmt": true, "log": true, "maps": true, "math": true, "math/big": true,
+	"math/bits": true, "math/rand": true, "math/rand/v2": true, "path": true, "path/filepath": true,
+	"regexp": true, "runtime": true, "runtime/debug": true, "slices": true, "sort": true,
+	"strconv": true, "strings": true, "time": true, "unicode": true, "unicode/utf16": true,
+	"unicode/utf8": true, "unsafe": true,
+}
+
+// isCallable reports whether a value of type t can run code that the
+// callee does not know: a function, or an interface with methods.
+func isCallable(t types.Type) bool {
+	switch u := t.Underlying().(type) {
+	case *types.Signature:
+		return true
+	case *types.Interface:
+		return u.NumMethods() > 0 && !isHarmless(t)
+	}
+	return false
+}
+
+// isHarmless reports whether t is an interface type whose methods do not
+// order events: error or context.Context. The channel of a context does,
+// but only where the code receives from it.
+func isHarmless(t types.Type) bool {
+	if types.Identical(t, types.Universe.Lookup("error").Type()) {
+		return true
+	}
+	return isNamed(t, "context", "Context")
+}
+
+// canSynchronize reports whether a value of type t can give access to a
+// synchronization object or to unknown code.
+func canSynchronize(t types.Type, seen map[types.Type]bool) bool {
+	if seen[t] || isHarmless(t) || isNamed(t, "time", "Time") {
+		return false
+	}
+	seen[t] = true
+	if named, ok := types.Unalias(t).(*types.Named); ok && named.Obj().Pkg() != nil {
+		if path := named.Obj().Pkg().Path(); path == "sync" || path == "sync/atomic" {
+			return true
+		}
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Chan, *types.Signature, *types.Interface:
+		return true
+	case *types.Basic:
+		return u.Kind() == types.UnsafePointer
+	case *types.Pointer:
+		return canSynchronize(u.Elem(), seen)
+	case *types.Slice:
+		return canSynchronize(u.Elem(), seen)
+	case *types.Array:
+		return canSynchronize(u.Elem(), seen)
+	case *types.Map:
+		return canSynchronize(u.Key(), seen) || canSynchronize(u.Elem(), seen)
+	case *types.Struct:
+		for i := range u.NumFields() {
+			if canSynchronize(u.Field(i).Type(), seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// syncOrder returns the order of a function of package sync,
+// sync/atomic, testing/synctest, or errgroup. ok is false for any other function.
+func syncOrder(fn *ssa.Function) (ord order, ok bool) {
+	obj, _ := fn.Object().(*types.Func)
+	if obj == nil || obj.Pkg() == nil {
+		return order{}, false
+	}
+	switch obj.Pkg().Path() {
+	case "sync/atomic":
+		switch {
+		case strings.HasPrefix(obj.Name(), "Load"):
+			return order{acquire: bySignal}, true
+		case strings.HasPrefix(obj.Name(), "Store"):
+			return order{release: bySignal}, true
+		}
+		return order{bySignal, bySignal}, true
+	case "testing/synctest", "internal/synctest":
+		if obj.Name() == "Wait" || obj.Name() == "Sleep" {
+			return order{acquire: byIdle | bySignal}, true
+		}
+	case "sync":
+		switch recvName(obj) {
+		case "Mutex", "RWMutex":
+			switch obj.Name() {
+			case "Lock", "RLock", "TryLock", "TryRLock":
+				return order{acquire: byLock}, true
+			case "Unlock", "RUnlock":
+				return order{release: byLock}, true
+			}
+		case "WaitGroup":
+			if obj.Name() == "Wait" {
+				return order{acquire: bySignal}, true
+			}
+			return order{release: bySignal}, true
+		case "Pool":
+			return order{}, true
+		}
+		return unknownOrder, true
+	}
+	if isGroupMethod(obj) && obj.Name() != "Wait" {
+		return order{release: bySignal}, true
+	}
+	return order{}, false
+}
+
+// isGroupMethod reports whether m is a method of errgroup.Group.
+func isGroupMethod(m *types.Func) bool {
+	return m.Pkg() != nil && m.Pkg().Path() == "golang.org/x/sync/errgroup" && recvName(m) == "Group"
+}
+
+// recvName returns the name of the receiver type of a method, or "".
+func recvName(m *types.Func) string {
+	recv := m.Signature().Recv()
+	if recv == nil {
+		return ""
+	}
+	t := types.Unalias(recv.Type())
+	if ptr, ok := t.(*types.Pointer); ok {
+		t = types.Unalias(ptr.Elem())
+	}
+	if named, ok := t.(*types.Named); ok {
+		return named.Obj().Name()
+	}
+	return ""
+}
+
+func isNamed(t types.Type, pkg, name string) bool {
+	named, ok := types.Unalias(t).(*types.Named)
+	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == pkg && named.Obj().Name() == name
+}
+
+// isTimer reports whether ch is a channel on which package time sends.
+// A receive from it orders nothing in this program.
+func isTimer(ch ssa.Value) bool {
+	switch x := ch.(type) {
+	case *ssa.UnOp:
+		if f, ok := x.X.(*ssa.FieldAddr); ok {
+			ptr := f.X.Type().Underlying().(*types.Pointer)
+			return isNamed(ptr.Elem(), "time", "Timer") || isNamed(ptr.Elem(), "time", "Ticker")
+		}
+	case *ssa.Call:
+		callee := x.Call.StaticCallee()
+		if callee == nil || callee.Object() == nil || callee.Object().Pkg() == nil {
+			return false
+		}
+		return callee.Object().Pkg().Path() == "time"
+	}
+	return false
+}
+
+// isContextDone reports whether ch is the result of ctx.Done().
+func isContextDone(ch ssa.Value) bool {
+	call, ok := ch.(*ssa.Call)
+	return ok && call.Call.IsInvoke() && call.Call.Method.Name() == "Done" &&
+		isNamed(call.Call.Value.Type(), "context", "Context")
+}
+
+// functionValue returns the function behind a function literal or a
+// function name, or nil.
+func functionValue(v ssa.Value) *ssa.Function {
+	switch x := v.(type) {
+	case *ssa.Function:
+		return x
+	case *ssa.MakeClosure:
+		fn, _ := x.Fn.(*ssa.Function)
+		return fn
+	}
+	return nil
+}

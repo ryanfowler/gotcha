@@ -12,6 +12,12 @@ const UNSAFE_RULES = [
   "atomic-align-32",
   "cgo-nested-ptr",
 ];
+const RACE_RULES = [
+  "goroutine-race",
+  "close-send-race",
+  "mixed-atomic-access",
+  "test-use-after-end",
+];
 
 // The cell statuses, worst first. A cell with several accesses shows
 // the worst one.
@@ -27,8 +33,6 @@ const STATUSES = [
 const state = {
   report: { findings: [], lockMatrices: [], root: "" },
   struct: null, // the selected lock matrix
-  rules: new Set(UNSAFE_RULES), // the rules that the finding list shows
-  finding: null, // the selected unsafe finding
 };
 
 const $ = (id) => document.getElementById(id);
@@ -153,11 +157,10 @@ function findingHeader(finding) {
 
 // ---- Tab 1: the lock-access matrix.
 
-// The buttons of the two lists, by their item. A selection changes
+// The buttons of the struct list, by their item. A selection changes
 // aria-current on the buttons that exist: a new list would take the
 // keyboard focus away.
 const structButtons = new Map();
-const findingButtons = new Map();
 
 function markCurrent(buttons, current) {
   for (const [item, button] of buttons) button.setAttribute("aria-current", String(item === current));
@@ -341,80 +344,91 @@ function closeDrawer(restoreFocus) {
   drawerOpener = null;
 }
 
-// ---- Tab 2: the unsafe provenance viewer.
+// ---- Tabs 2 and 3: the findings of a module and their evidence chains.
 
-const unsafeFindings = () => state.report.findings.filter((f) => UNSAFE_RULES.includes(f.rule));
+// findingView makes the view of a tab that lists the findings of some
+// rules. The elements of the tab have the name of the tab in their id.
+// render shows the findings of the current report.
+function findingView(tab, rules) {
+  const shownRules = new Set(rules);
+  const buttons = new Map(); // the buttons of the list, by finding
+  let selected = null;
 
-function renderRuleFilters() {
-  const all = unsafeFindings();
-  $("rule-filters").replaceChildren(
-    ...UNSAFE_RULES.map((rule) => {
-      const count = all.filter((f) => f.rule === rule).length;
+  const all = () => state.report.findings.filter((f) => rules.includes(f.rule));
+
+  function renderFilters() {
+    const findings = all();
+    $(`${tab}-filters`).replaceChildren(
+      ...rules.map((rule) => {
+        const count = findings.filter((f) => f.rule === rule).length;
+        const button = el(
+          "button",
+          {
+            type: "button",
+            attrs: { "aria-pressed": String(shownRules.has(rule)) },
+            onclick: () => {
+              if (shownRules.has(rule)) shownRules.delete(rule);
+              else shownRules.add(rule);
+              button.setAttribute("aria-pressed", String(shownRules.has(rule)));
+              renderList();
+            },
+          },
+          `${rule} ${count}`,
+        );
+        return button;
+      }),
+    );
+  }
+
+  function renderList() {
+    const shown = all().filter((f) => shownRules.has(f.rule));
+    if (!shown.includes(selected)) selected = shown[0] || null;
+    buttons.clear();
+    const items = shown.map((f) => {
       const button = el(
         "button",
-        {
-          type: "button",
-          attrs: { "aria-pressed": "true" },
-          onclick: () => {
-            if (state.rules.has(rule)) state.rules.delete(rule);
-            else state.rules.add(rule);
-            button.setAttribute("aria-pressed", String(state.rules.has(rule)));
-            renderFindingList();
-          },
-        },
-        `${rule} ${count}`,
+        { type: "button", onclick: () => select(f) },
+        el("span", { class: "grow" }, el("span", { class: "name" }, f.rule), el("span", { class: "sub" }, `${f.symbol} · ${position(f)}`)),
+        el("span", { class: `pill ${f.severity}` }, f.severity),
       );
-      return button;
-    }),
-  );
-}
-
-function renderFindingList() {
-  const shown = unsafeFindings().filter((f) => state.rules.has(f.rule));
-  if (!shown.includes(state.finding)) {
-    state.finding = shown[0] || null;
+      buttons.set(f, button);
+      return el("li", null, button);
+    });
+    if (items.length === 0) items.push(el("li", { class: "empty" }, "No findings for the selected rules."));
+    $(`${tab}-list`).replaceChildren(...items);
+    select(selected);
   }
-  findingButtons.clear();
-  const items = shown.map((f) => {
-    const button = el(
-      "button",
-      { type: "button", onclick: () => selectFinding(f) },
-      el("span", { class: "grow" }, el("span", { class: "name" }, f.rule), el("span", { class: "sub" }, `${f.symbol} · ${position(f)}`)),
-      el("span", { class: `pill ${f.severity}` }, f.severity),
+
+  function select(finding) {
+    selected = finding;
+    markCurrent(buttons, finding);
+    const panel = $(`${tab}-panel`);
+    if (!finding) {
+      panel.replaceChildren(el("p", { class: "note" }, "No finding is selected."));
+      return;
+    }
+    panel.replaceChildren(
+      el("h2", null, finding.symbol),
+      el("p", { class: "where" }, `${finding.package} · ${position(finding)}:${finding.column}`),
+      findingHeader(finding),
+      chainView(finding),
     );
-    findingButtons.set(f, button);
-    return el("li", null, button);
-  });
-  if (items.length === 0) items.push(el("li", { class: "empty" }, "No findings for the selected rules."));
-  $("finding-list").replaceChildren(...items);
-  markCurrent(findingButtons, state.finding);
-  renderChain();
-}
-
-function selectFinding(finding) {
-  state.finding = finding;
-  markCurrent(findingButtons, finding);
-  renderChain();
-}
-
-function renderChain() {
-  const panel = $("chain-panel");
-  const f = state.finding;
-  if (!f) {
-    panel.replaceChildren(el("p", { class: "note" }, "No finding is selected."));
-    return;
   }
-  panel.replaceChildren(
-    el("h2", null, f.symbol),
-    el("p", { class: "where" }, `${f.package} · ${position(f)}:${f.column}`),
-    findingHeader(f),
-    chainView(f),
-  );
+
+  return {
+    render() {
+      $(`count-${tab}`).textContent = String(all().length);
+      renderFilters();
+      renderList();
+    },
+  };
 }
+
+const findingViews = [findingView("unsafe", UNSAFE_RULES), findingView("races", RACE_RULES)];
 
 // ---- Tabs and start.
 
-const TABS = ["locks", "unsafe"];
+const TABS = ["locks", "races", "unsafe"];
 
 function selectTab(name) {
   for (const tab of TABS) {
@@ -443,14 +457,12 @@ function normalize(report) {
 function render() {
   $("root").textContent = state.report.root;
   $("count-locks").textContent = String(state.report.findings.filter((f) => LOCK_RULES.includes(f.rule)).length);
-  $("count-unsafe").textContent = String(unsafeFindings().length);
 
   renderStructList();
   const first = [...state.report.lockMatrices].sort((a, b) => b.outliers - a.outliers)[0];
   if (first) selectStruct(first);
   else renderMatrix();
-  renderRuleFilters();
-  renderFindingList();
+  for (const view of findingViews) view.render();
 }
 
 async function start() {
@@ -458,7 +470,8 @@ async function start() {
     $(`tab-${tab}`).addEventListener("click", () => selectTab(tab));
     $(`tab-${tab}`).addEventListener("keydown", (event) => {
       if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
-      const other = TABS[(TABS.indexOf(tab) + 1) % TABS.length];
+      const step = event.key === "ArrowRight" ? 1 : TABS.length - 1;
+      const other = TABS[(TABS.indexOf(tab) + step) % TABS.length];
       selectTab(other);
       $(`tab-${other}`).focus();
     });

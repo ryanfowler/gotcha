@@ -371,7 +371,8 @@ func (a *pkgAnalysis) finishTouches(fi *FuncInfo) {
 		// An object that is new on some paths only is no evidence
 		// before it escapes.
 		maybePrivate := a.private(fi, fi.maybeFresh, t.Addr.X, t.at)
-		t.Ambiguous = unknown || fi.Opaque || t.detached || (maybePrivate && !t.Private)
+		t.MaybePrivate = t.detached || (maybePrivate && !t.Private)
+		t.Ambiguous = unknown || fi.Opaque || t.MaybePrivate
 		t.InTest = inTest
 	}
 }

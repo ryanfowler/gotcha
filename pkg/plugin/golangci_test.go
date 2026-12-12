@@ -42,7 +42,7 @@ func names(t *testing.T, conf any) []string {
 }
 
 func TestPlugin(t *testing.T) {
-	all := []string{"goguardlocks", "goguardprovenance", "goguardunsafe"}
+	all := []string{"goguardlocks", "goguardprovenance", "goguardunsafe", "goguardraces"}
 	for _, tc := range []struct {
 		name string
 		conf any
@@ -84,7 +84,7 @@ func TestPluginErrors(t *testing.T) {
 	for name, conf := range map[string]any{
 		"unknown setting": map[string]any{"min-acesses": 4},
 		"unknown module":  map[string]any{"enable": []any{"lock"}},
-		"nothing enabled": map[string]any{"disable": []any{"locks", "unsafe"}},
+		"nothing enabled": map[string]any{"disable": []any{"locks", "unsafe", "races"}},
 		"bad ratio":       map[string]any{"dominance-ratio": 0.2},
 		"bad count":       map[string]any{"min-accesses": 0},
 		"unknown rule":    map[string]any{"disable": []any{"legacy-headers"}},

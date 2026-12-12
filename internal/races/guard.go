@@ -1,0 +1,181 @@
+package races
+
+import (
+	"go/constant"
+	"go/token"
+	"go/types"
+	"strings"
+
+	"golang.org/x/tools/go/ssa"
+)
+
+// guard is a condition that has one known result whenever an instruction
+// runs, because the instruction is in one branch of an if statement.
+type guard struct {
+	cond  ssa.Value
+	holds bool
+	// loop is true if the condition only decides whether a loop that
+	// contains the instruction goes on.
+	loop bool
+}
+
+// guards returns the conditions that control an instruction.
+func guards(instr ssa.Instruction) []guard {
+	var out []guard
+	for b := instr.Block(); b != nil; b = b.Idom() {
+		if len(b.Preds) != 1 {
+			continue
+		}
+		pred := b.Preds[0]
+		branch, ok := pred.Instrs[len(pred.Instrs)-1].(*ssa.If)
+		if !ok || pred.Succs[0] == pred.Succs[1] {
+			continue
+		}
+		g := guard{cond: branch.Cond, holds: pred.Succs[0] == b}
+		for _, p := range pred.Preds {
+			g.loop = g.loop || pred.Dominates(p)
+		}
+		for {
+			not, ok := g.cond.(*ssa.UnOp)
+			if !ok || not.Op != token.NOT {
+				break
+			}
+			g.cond, g.holds = not.X, !g.holds
+		}
+		out = append(out, g)
+	}
+	return out
+}
+
+// comparesToNil reports whether the condition compares a value that the
+// function got or computed to nil. Such a check rejects a missing
+// argument or an error. A check of a value in memory is different: it
+// asks about the state of the program.
+func (g guard) comparesToNil() bool {
+	cond, ok := g.cond.(*ssa.BinOp)
+	if !ok || (cond.Op != token.EQL && cond.Op != token.NEQ) {
+		return false
+	}
+	value, k := cond.X, cond.Y
+	if _, ok := value.(*ssa.Const); ok {
+		value, k = k, value
+	}
+	c, ok := k.(*ssa.Const)
+	return ok && c.Value == nil && !isLoad(value)
+}
+
+// comparedValue returns the value that the condition compares to a
+// constant that is not nil.
+func (g guard) comparedValue() (ssa.Value, bool) {
+	cond, ok := g.cond.(*ssa.BinOp)
+	if !ok || (cond.Op != token.EQL && cond.Op != token.NEQ) {
+		return nil, false
+	}
+	value, k := cond.X, cond.Y
+	if _, ok := value.(*ssa.Const); ok {
+		value, k = k, value
+	}
+	c, ok := k.(*ssa.Const)
+	if !ok || c.Value == nil || c.Value.Kind() == constant.Bool {
+		return nil, false
+	}
+	return value, true
+}
+
+// isFlag reports whether the condition is a local boolean variable that
+// the code sets on some paths, as in "if !started { go f() }".
+func (g guard) isFlag() bool {
+	phi, ok := g.cond.(*ssa.Phi)
+	if !ok {
+		return false
+	}
+	for _, edge := range phi.Edges {
+		if _, ok := edge.(*ssa.Const); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// dependsOnState reports whether instr runs only in some states of the
+// program that the analysis does not follow, such as a debug mode or a
+// lazy initialization. An access in a callee that depends on the state
+// is no evidence: the caller can know that the state excludes it.
+func dependsOnState(instr ssa.Instruction) bool {
+	for _, g := range guards(instr) {
+		if !g.loop && !g.comparesToNil() && !g.isSelect() {
+			return true
+		}
+	}
+	return false
+}
+
+// exclude reports whether two instructions of one function cannot run in
+// the same call, as far as their conditions tell: they need opposite
+// results of one condition, or a flag controls the later one.
+func exclude(first, later ssa.Instruction) bool {
+	if first == later {
+		return false
+	}
+	before := make(map[ssa.Value]bool)
+	for _, g := range guards(first) {
+		if !g.loop {
+			before[g.cond] = g.holds
+		}
+	}
+	for _, g := range guards(later) {
+		if g.loop {
+			continue
+		}
+		if holds, both := before[g.cond]; (both && holds != g.holds) || (!both && g.isFlag()) {
+			return true
+		}
+	}
+	return false
+}
+
+// isSelect reports whether the condition chooses a case of a select
+// statement. The flow knows when a case can run; see chosen.
+func (g guard) isSelect() bool {
+	cond, ok := g.cond.(*ssa.BinOp)
+	if !ok {
+		return false
+	}
+	index, ok := cond.X.(*ssa.Extract)
+	if !ok || index.Index != 0 {
+		return false
+	}
+	_, ok = index.Tuple.(*ssa.Select)
+	return ok
+}
+
+func isLoad(v ssa.Value) bool {
+	load, ok := v.(*ssa.UnOp)
+	return ok && load.Op == token.MUL
+}
+
+// neverReturns reports whether a call ends the process or the goroutine.
+func neverReturns(call *ssa.Call) bool {
+	obj := call.Call.Method
+	if callee := call.Call.StaticCallee(); callee != nil {
+		obj, _ = callee.Object().(*types.Func)
+	}
+	if obj == nil || obj.Pkg() == nil {
+		return false
+	}
+	name := obj.Name()
+	switch obj.Pkg().Path() {
+	case "os":
+		return name == "Exit"
+	case "runtime":
+		return name == "Goexit"
+	case "log":
+		return strings.HasPrefix(name, "Fatal")
+	case "testing":
+		switch name {
+		case "FailNow", "Fatal", "Fatalf", "Skip", "SkipNow", "Skipf":
+			return true
+		}
+	}
+	return false
+}

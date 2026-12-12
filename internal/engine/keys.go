@@ -150,7 +150,7 @@ func resolveKey(v ssa.Value, seen map[*ssa.Phi]bool) (LockKey, bool) {
 		}
 		return root, true
 	}
-	for {
+	for range MaxSteps {
 		switch x := v.(type) {
 		case *ssa.FieldAddr:
 			name, ok := fieldAddrName(x)
@@ -232,6 +232,7 @@ func resolveKey(v ssa.Value, seen map[*ssa.Phi]bool) (LockKey, bool) {
 			return LockKey{}, false
 		}
 	}
+	return LockKey{}, false
 }
 
 func globalKey(g *ssa.Global) LockKey {
@@ -271,26 +272,10 @@ func isLoad(u *ssa.UnOp) bool { return u.Op == token.MUL }
 // parameter into such a cell, so this rule lets a closure find the
 // receiver of its enclosing method.
 func cellValue(cell ssa.Value) (ssa.Value, bool) {
-	for {
-		fv, isFree := cell.(*ssa.FreeVar)
-		if !isFree {
-			break
-		}
-		binding, ok := freeVarBinding(fv)
-		if !ok {
-			return nil, false
-		}
-		cell = binding
-	}
-	alloc, isAlloc := cell.(*ssa.Alloc)
-	if !isAlloc || !isPointerCell(alloc) {
+	if !isPointerCell(cell) {
 		return nil, false
 	}
-	store, ok := soleStore(alloc)
-	if !ok {
-		return nil, false
-	}
-	return store.Val, true
+	return SoleValue(cell)
 }
 
 // freeVarBinding returns the value that the parent function binds to fv
@@ -343,7 +328,9 @@ func collectStores(cell ssa.Value, out *[]*ssa.Store) bool {
 			if r.Addr != cell {
 				return false // the address itself is stored somewhere
 			}
-			*out = append(*out, r)
+			if !IsSelfStore(r) {
+				*out = append(*out, r)
+			}
 		case *ssa.UnOp, *ssa.DebugRef:
 		case *ssa.MakeClosure:
 			closure, ok := r.Fn.(*ssa.Function)

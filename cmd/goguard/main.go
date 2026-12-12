@@ -1,7 +1,7 @@
 // Command goguard is a static analyzer for Go. It finds struct fields
-// that are used without the mutex that guards them, and unsafe code
-// that breaks the rules of the garbage collector, of memory layout, and
-// of cgo.
+// that are used without the mutex that guards them, data races between
+// goroutines that use no mutex at all, and unsafe code that breaks the
+// rules of the garbage collector, of memory layout, and of cgo.
 //
 // Usage:
 //
@@ -40,7 +40,7 @@ func main() {
 	os.Exit(run(context.Background(), os.Args[1:], os.Stdout, os.Stderr))
 }
 
-const usage = `goguard finds lock and unsafe-pointer defects in Go code.
+const usage = `goguard finds lock, data-race, and unsafe-pointer defects in Go code.
 
 Usage:
 

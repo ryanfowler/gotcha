@@ -48,11 +48,11 @@ type Settings struct {
 	// lock module. See the flags of "goguard check".
 	MinAccesses    *int     `json:"min-accesses"`
 	DominanceRatio *float64 `json:"dominance-ratio"`
-	// IncludeTests makes the lock module count and report accesses in
-	// _test.go files.
+	// IncludeTests makes the modules locks and races count and report
+	// accesses in _test.go files.
 	IncludeTests bool `json:"include-tests"`
-	// Enable and Disable select modules ("locks", "unsafe") and rules,
-	// as the flags -enable and -disable of "goguard check" do. The
+	// Enable and Disable select modules ("locks", "unsafe", "races") and
+	// rules, as the flags -enable and -disable of "goguard check" do. The
 	// default is all rules.
 	Enable  []string `json:"enable"`
 	Disable []string `json:"disable"`

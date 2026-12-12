@@ -24,12 +24,17 @@ const (
 	RuleReadonlyMutation    = "readonly-mutation"
 	RuleLegacyHeader        = "legacy-header"
 	RuleCgoNestedPtr        = "cgo-nested-ptr"
+	RuleGoroutineRace       = "goroutine-race"
+	RuleCloseRace           = "close-send-race"
+	RuleMixedAtomic         = "mixed-atomic-access"
+	RuleTestEnd             = "test-use-after-end"
 )
 
 // Module names, as used by the -enable and -disable flags.
 const (
 	ModuleLocks  = "locks"
 	ModuleUnsafe = "unsafe"
+	ModuleRaces  = "races"
 )
 
 // RuleInfo describes one rule for documentation and for SARIF output.
@@ -67,6 +72,18 @@ var Rules = []RuleInfo{
 	{RuleCgoNestedPtr, ModuleUnsafe, SeverityError,
 		"Go memory that contains Go pointers is passed to C",
 		"The cgo rules forbid this. Copy the data to C memory, or pass a runtime/cgo.Handle."},
+	{RuleGoroutineRace, ModuleRaces, SeverityError,
+		"Variable shared between goroutines without synchronization",
+		"Two goroutines can use this variable at the same time, and one of them writes it. Hold one mutex for both accesses, send the value on a channel, or wait for the goroutine before the next access."},
+	{RuleCloseRace, ModuleRaces, SeverityError,
+		"Channel closed while another goroutine can send on it or close it",
+		"A send on a closed channel panics, and so does a second close. Close the channel in the goroutine that sends, or wait for all the senders first."},
+	{RuleMixedAtomic, ModuleRaces, SeverityWarning,
+		"Struct field accessed both with and without sync/atomic",
+		"An atomic access does not protect against a plain access at the same time. Use sync/atomic for every access, or give the field a type of sync/atomic, such as atomic.Int64."},
+	{RuleTestEnd, ModuleRaces, SeverityWarning,
+		"Goroutine can use a test after the test ends",
+		"A call such as t.Log panics after the test ends, and the panic can stop another test. Wait for the goroutine before the test returns."},
 }
 
 // LookupRule returns the description of a rule.

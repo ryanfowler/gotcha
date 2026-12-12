@@ -14,6 +14,9 @@
       <button type="button" role="tab" id="tab-locks" aria-controls="view-locks" aria-selected="true">
         Lock-access matrix <span class="badge" id="count-locks">0</span>
       </button>
+      <button type="button" role="tab" id="tab-races" aria-controls="view-races" aria-selected="false">
+        Data races <span class="badge" id="count-races">0</span>
+      </button>
       <button type="button" role="tab" id="tab-unsafe" aria-controls="view-unsafe" aria-selected="false">
         Unsafe provenance <span class="badge" id="count-unsafe">0</span>
       </button>
@@ -32,12 +35,20 @@
       <div class="panel" id="matrix-panel"></div>
     </section>
 
+    <section class="view" id="view-races" role="tabpanel" aria-labelledby="tab-races" hidden>
+      <aside class="sidebar">
+        <div class="filters" id="races-filters" role="group" aria-label="Rules"></div>
+        <ul class="list" id="races-list"></ul>
+      </aside>
+      <div class="panel" id="races-panel"></div>
+    </section>
+
     <section class="view" id="view-unsafe" role="tabpanel" aria-labelledby="tab-unsafe" hidden>
       <aside class="sidebar">
-        <div class="filters" id="rule-filters" role="group" aria-label="Rules"></div>
-        <ul class="list" id="finding-list"></ul>
+        <div class="filters" id="unsafe-filters" role="group" aria-label="Rules"></div>
+        <ul class="list" id="unsafe-list"></ul>
       </aside>
-      <div class="panel" id="chain-panel"></div>
+      <div class="panel" id="unsafe-panel"></div>
     </section>
   </main>
 

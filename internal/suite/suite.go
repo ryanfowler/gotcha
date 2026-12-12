@@ -12,6 +12,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/ryanfowler/goguard/internal/locks/inference"
+	"github.com/ryanfowler/goguard/internal/races"
 	"github.com/ryanfowler/goguard/internal/report"
 	"github.com/ryanfowler/goguard/internal/unsafeaudit/checks"
 	"github.com/ryanfowler/goguard/internal/unsafeaudit/provenance"
@@ -21,8 +22,8 @@ import (
 type Config struct {
 	// Locks tunes the lock module.
 	Locks inference.Config
-	// Enable and Disable hold names of modules ("locks", "unsafe") and
-	// of rules. An empty Enable list selects all rules. Disable takes
+	// Enable and Disable hold names of modules ("locks", "unsafe",
+	// "races") and of rules. An empty Enable list selects all rules. Disable takes
 	// rules away from that selection.
 	Enable, Disable []string
 }
@@ -70,6 +71,9 @@ func New(cfg Config) (*Suite, error) {
 	if modules[report.ModuleUnsafe] {
 		s.Analyzers = append(s.Analyzers, checks.Analyzers...)
 	}
+	if modules[report.ModuleRaces] {
+		s.Analyzers = append(s.Analyzers, races.NewAnalyzer(races.Config{IncludeTests: cfg.Locks.IncludeTests}))
+	}
 	return s, nil
 }
 
@@ -107,6 +111,8 @@ func (s *Suite) Findings(result any) []report.Finding {
 		all = res.Findings
 	case *provenance.Result:
 		all = res.Findings
+	case *races.Result:
+		all = res.Findings
 	}
 	var out []report.Finding
 	for _, f := range all {
@@ -138,7 +144,7 @@ func (s *Suite) Matrices(result any) []report.LockMatrixReport {
 func (s *Suite) Reporter() *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:     "goguard",
-		Doc:      "goguard finds struct fields that are used without their mutex, and unsafe code that breaks the rules of the garbage collector, of memory layout, and of cgo",
+		Doc:      "goguard finds struct fields that are used without their mutex, data races between goroutines, and unsafe code that breaks the rules of the garbage collector, of memory layout, and of cgo",
 		URL:      "https://github.com/ryanfowler/goguard",
 		Requires: s.Analyzers,
 		Run: func(pass *analysis.Pass) (any, error) {

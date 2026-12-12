@@ -103,6 +103,42 @@ func TestCheckText(t *testing.T) {
 	}
 }
 
+// TestCheckRaces checks a package that has data races and no mutex.
+func TestCheckRaces(t *testing.T) {
+	module(t, map[string]string{"race.go": `package race
+
+import "sync/atomic"
+
+type Counter struct{ n int }
+
+func (c *Counter) Inc() { c.n++ }
+
+func Run(c *Counter) {
+	go c.Inc()
+	go c.Inc()
+}
+
+type Stats struct{ hits int64 }
+
+func (s *Stats) Hit()        { atomic.AddInt64(&s.hits, 1) }
+func (s *Stats) Hits() int64 { return s.hits }
+`})
+	status, out, errOut := goguard(t, "check")
+	if status != exitFindings {
+		t.Fatalf("status = %d, want %d; stderr: %s", status, exitFindings, errOut)
+	}
+	for _, want := range []string{
+		"race.go:7:29: error: c.n is written in the goroutine that starts at race.go:11",
+		"[goroutine-race]",
+		"race.go:17:41: warning: field Stats.hits is read without sync/atomic",
+		"[mixed-atomic-access]",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the output does not contain %q:\n%s", want, out)
+		}
+	}
+}
+
 func TestCheckClean(t *testing.T) {
 	module(t, map[string]string{"ok.go": "package ok\n\nfunc F() int { return 1 }\n"})
 	if status, out, errOut := goguard(t, "check"); status != exitClean || out != "" {
@@ -183,6 +219,7 @@ func TestCheckModulesAndTuning(t *testing.T) {
 		{[]string{"-disable=unsafe"}, exitFindings, "unlocked-field-access", "uintptr-safepoint"},
 		{[]string{"-enable=unsafe"}, exitFindings, "uintptr-safepoint", "unlocked-field-access"},
 		{[]string{"-enable=locks", "-disable=unlocked-field-access"}, exitClean, "", "unlocked-field-access"},
+		{[]string{"-enable=races"}, exitClean, "", "unlocked-field-access"},
 		{[]string{"-disable=uintptr-safepoint"}, exitFindings, "unlocked-field-access", "uintptr-safepoint"},
 		// Five accesses are not enough for a guard that needs six.
 		{[]string{"-enable=locks", "-min-accesses=6"}, exitClean, "", "unlocked-field-access"},
@@ -380,7 +417,7 @@ func TestErrors(t *testing.T) {
 		"unknown flag":          {"check", "-nope"},
 		"unknown format":        {"check", "-format=xml", "."},
 		"unknown module":        {"check", "-enable=lock", "."},
-		"nothing enabled":       {"check", "-disable=locks,unsafe", "."},
+		"nothing enabled":       {"check", "-disable=locks,unsafe,races", "."},
 		"bad ratio":             {"check", "-dominance-ratio=0.3", "."},
 		"bad min-accesses":      {"check", "-min-accesses=0", "."},
 		"ratio is not a number": {"check", "-dominance-ratio=NaN", "."},

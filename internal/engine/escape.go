@@ -240,7 +240,7 @@ func (t *tracer) store(dst ssa.Value, at, via ssa.Instruction) {
 // owns the memory. local is true if the owner is memory that the current
 // function created: an allocation, a made slice, or a made map.
 func localRoot(v ssa.Value) (root ssa.Value, local bool) {
-	for {
+	for range MaxSteps {
 		switch x := v.(type) {
 		case *ssa.Alloc, *ssa.MakeSlice, *ssa.MakeMap:
 			return x, true
@@ -273,6 +273,7 @@ func localRoot(v ssa.Value) (root ssa.Value, local bool) {
 			return v, false
 		}
 	}
+	return v, false
 }
 
 // isPointerCell reports whether v is the address of a variable of pointer
@@ -393,7 +394,7 @@ func (f *Freshness) escapesOf(root ssa.Value) []ssa.Instruction {
 // variables, and through pointers that are stored inside another object.
 // The root can belong to an enclosing function if v is in a closure.
 func ObjectRoot(v ssa.Value) ssa.Value {
-	for {
+	for range MaxSteps {
 		switch x := v.(type) {
 		case *ssa.FieldAddr:
 			v = x.X
@@ -423,6 +424,7 @@ func ObjectRoot(v ssa.Value) ssa.Value {
 			return v
 		}
 	}
+	return v
 }
 
 // MayPrecede reports whether instruction a can execute before instruction
@@ -433,18 +435,24 @@ func ObjectRoot(v ssa.Value) ssa.Value {
 // execution of birth creates a new object, so an event in an earlier
 // iteration is an event on another object.
 func MayPrecede(a, b, birth ssa.Instruction) bool {
-	if a == b {
-		return false
-	}
+	return a != b && Reaches(a, b, func(instr ssa.Instruction) bool { return instr == birth }, nil)
+}
+
+// Reaches reports whether a path leads from just after instruction a to
+// instruction b of the same function. The path ends at an instruction
+// for which stop returns true, unless that instruction is b. If a and b
+// are the same instruction, the path must go around a loop. The path does
+// not take an edge for which blocked returns true; blocked can be nil.
+func Reaches(a, b ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) bool {
 	// scan walks the instructions of a block from index start. It
 	// reports whether it found b, and whether the walk reached the end
 	// of the block.
 	scan := func(blk *ssa.BasicBlock, start int) (found, through bool) {
 		for _, instr := range blk.Instrs[start:] {
-			switch instr {
-			case b:
+			if instr == b {
 				return true, false
-			case birth:
+			}
+			if stop(instr) {
 				return false, false
 			}
 		}
@@ -456,7 +464,15 @@ func MayPrecede(a, b, birth ssa.Instruction) bool {
 		return found
 	}
 	seen := make(map[*ssa.BasicBlock]bool)
-	work := slices.Clone(ab.Succs)
+	var work []*ssa.BasicBlock
+	follow := func(blk *ssa.BasicBlock) {
+		for _, succ := range blk.Succs {
+			if blocked == nil || !blocked(blk, succ) {
+				work = append(work, succ)
+			}
+		}
+	}
+	follow(ab)
 	for len(work) > 0 {
 		blk := work[len(work)-1]
 		work = work[:len(work)-1]
@@ -469,7 +485,7 @@ func MayPrecede(a, b, birth ssa.Instruction) bool {
 			return true
 		}
 		if through {
-			work = append(work, blk.Succs...)
+			follow(blk)
 		}
 	}
 	return false

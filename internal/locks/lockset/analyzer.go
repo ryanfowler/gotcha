@@ -117,6 +117,11 @@ type Touch struct {
 	// Private is true if no other goroutine can see the struct yet: the
 	// access is in a constructor before the object escapes, or in init.
 	Private bool
+	// MaybePrivate is true if the access can be one to an object that
+	// no other goroutine can see: the object is new on some paths only,
+	// or the code took it out of the shared structure. Such an access
+	// is ambiguous too.
+	MaybePrivate bool
 	// InTest is true if the access is in a _test.go file.
 	InTest bool
 

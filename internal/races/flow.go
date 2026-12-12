@@ -1,0 +1,280 @@
+package races
+
+import (
+	"go/token"
+	"maps"
+	"slices"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/goguard/internal/engine"
+)
+
+// signals is a set of channel sets. It tells for every possible channel
+// set m whether something holds for m; bit m stands for the set m.
+type signals uint16
+
+const everySignal signals = 1<<channelSets - 1
+
+func (s signals) has(m channel) bool { return s&(1<<m) != 0 }
+
+// without returns the channel sets that have nothing in common with m.
+func without(m channel) signals {
+	var out signals
+	for set := channel(0); set < channelSets; set++ {
+		if set&m == 0 {
+			out |= 1 << set
+		}
+	}
+	return out
+}
+
+// flow is the view of one function that the race check needs: what can
+// order an event before, after, and between its instructions.
+//
+// A race needs only one path on which no event of the other goroutine
+// was seen. The flow therefore asks "is there a path that avoids these
+// channels", and not "can the code wait".
+//
+// A loop is an exception. The path that runs a loop zero times is often
+// not possible, as in
+//
+//	for range n { <-done }
+//
+// A path that leaves a loop, or that takes the branch around a loop,
+// counts as one that ran the loop.
+//
+// Each case of a select statement is a path of its own: a case that
+// receives from a timer does not wait for the other goroutine.
+type flow struct {
+	fn *ssa.Function
+	// passes gives the channel sets that an instruction lets pass: the
+	// instruction does not wait on a channel of the set.
+	passes func(ssa.Instruction) signals
+	// free gives, for an instruction, the channel sets for which a path
+	// from the function entry to the instruction avoids the whole set.
+	free map[ssa.Instruction]signals
+	// after gives the channels on which the function can signal after an
+	// instruction.
+	after map[ssa.Instruction]channel
+	loops []loop
+
+	orders *orders
+}
+
+// loop is a natural loop and the channels on which it can wait.
+type loop struct {
+	header  *ssa.BasicBlock
+	blocks  map[*ssa.BasicBlock]bool
+	exits   map[*ssa.BasicBlock]bool // the blocks that follow the loop
+	acquire channel
+}
+
+func newFlow(fn *ssa.Function, o *orders, passes func(ssa.Instruction) signals) *flow {
+	f := &flow{fn: fn, orders: o, passes: passes, free: make(map[ssa.Instruction]signals), after: make(map[ssa.Instruction]channel)}
+	if len(fn.Blocks) == 0 {
+		return f
+	}
+	f.findLoops()
+
+	in := make([]signals, len(fn.Blocks))
+	in[0] = everySignal
+	work := []*ssa.BasicBlock{fn.Blocks[0]}
+	for len(work) > 0 {
+		b := work[0]
+		work = work[1:]
+		s := in[b.Index]
+		for _, instr := range b.Instrs {
+			f.free[instr] = s
+			s &= passes(instr)
+		}
+		for _, succ := range b.Succs {
+			if next := in[succ.Index] | s&without(f.left(b, succ, nil, nil)|acquiredBy(chosen(b, succ))); next != in[succ.Index] {
+				in[succ.Index] = next
+				work = append(work, succ)
+			}
+		}
+	}
+
+	start := make([]channel, len(fn.Blocks)) // releases from the block start on
+	for changed := true; changed; {
+		changed = false
+		for i := len(fn.Blocks) - 1; i >= 0; i-- {
+			b := fn.Blocks[i]
+			var sum channel
+			for _, succ := range b.Succs {
+				sum |= start[succ.Index]
+			}
+			for j := len(b.Instrs) - 1; j >= 0; j-- {
+				f.after[b.Instrs[j]] = sum
+				sum |= o.of(b.Instrs[j]).release
+			}
+			if sum != start[i] {
+				start[i], changed = sum, true
+			}
+		}
+	}
+	return f
+}
+
+// findLoops finds the loops that can wait.
+func (f *flow) findLoops() {
+	byHeader := make(map[*ssa.BasicBlock]map[*ssa.BasicBlock]bool)
+	var headers []*ssa.BasicBlock
+	for _, b := range f.fn.Blocks {
+		for _, header := range b.Succs {
+			if !header.Dominates(b) {
+				continue
+			}
+			body := byHeader[header]
+			if body == nil {
+				body = map[*ssa.BasicBlock]bool{header: true}
+				byHeader[header] = body
+				headers = append(headers, header)
+			}
+			work := []*ssa.BasicBlock{b}
+			for len(work) > 0 {
+				x := work[len(work)-1]
+				work = work[:len(work)-1]
+				if !body[x] {
+					body[x] = true
+					work = append(work, x.Preds...)
+				}
+			}
+		}
+	}
+	for _, header := range headers {
+		l := loop{header: header, blocks: byHeader[header], exits: make(map[*ssa.BasicBlock]bool)}
+		for b := range maps.Keys(l.blocks) {
+			for _, succ := range b.Succs {
+				if !l.blocks[succ] {
+					l.exits[succ] = true
+				}
+			}
+			for _, instr := range b.Instrs {
+				l.acquire |= f.orders.of(instr).acquire
+			}
+		}
+		if l.acquire != 0 {
+			f.loops = append(f.loops, l)
+		}
+	}
+}
+
+// left returns the channels of the loops that the edge leaves or
+// bypasses.
+// A loop that contains the block inside does not count: the path started
+// in the loop. The waits that are deaf to the speaker of h do not count; h
+// can be nil.
+func (f *flow) left(from, to, inside *ssa.BasicBlock, h *hearing) channel {
+	var sum channel
+	for _, l := range f.loops {
+		if l.blocks[inside] || l.blocks[to] {
+			continue
+		}
+		if l.blocks[from] || (l.exits[to] && slices.Contains(from.Succs, l.header)) {
+			if h == nil {
+				sum |= l.acquire
+				continue
+			}
+			for b := range l.blocks {
+				for _, instr := range b.Instrs {
+					if acquire := f.orders.of(instr).acquire; acquire&^sum != 0 && !h.deaf(instr) {
+						sum |= acquire
+					}
+				}
+			}
+		}
+	}
+	return sum
+}
+
+// acquiredBy returns the channels on which a case of a select statement
+// waits. st can be nil.
+func acquiredBy(st *ssa.SelectState) channel {
+	if st == nil {
+		return 0
+	}
+	return selectCase(st).acquire
+}
+
+// chosen returns the case of a select statement whose body the edge
+// enters, or nil.
+func chosen(from, to *ssa.BasicBlock) *ssa.SelectState {
+	branch, ok := from.Instrs[len(from.Instrs)-1].(*ssa.If)
+	if !ok || from.Succs[0] != to || from.Succs[1] == to {
+		return nil
+	}
+	cond, ok := branch.Cond.(*ssa.BinOp)
+	if !ok || cond.Op != token.EQL {
+		return nil
+	}
+	index, ok := cond.X.(*ssa.Extract)
+	if !ok || index.Index != 0 {
+		return nil
+	}
+	sel, ok := index.Tuple.(*ssa.Select)
+	if !ok {
+		return nil
+	}
+	k, ok := cond.Y.(*ssa.Const)
+	if !ok || k.Int64() < 0 || k.Int64() >= int64(len(sel.States)) {
+		return nil
+	}
+	return sel.States[k.Int64()]
+}
+
+// reaches reports whether a path from a to b avoids the channels of m
+// and does not execute the instruction birth. If b is birth, then b works
+// on a new object, and the answer is false. The path can contain the waits
+// that are deaf to the speaker of h; h can be nil.
+func (f *flow) reaches(a, b ssa.Instruction, m channel, birth ssa.Instruction, h *hearing) bool {
+	if b == birth || exclude(a, b) {
+		return false
+	}
+	return engine.Reaches(a, b,
+		func(instr ssa.Instruction) bool { return instr == birth || !f.passes(instr).has(m) && !h.deaf(instr) },
+		func(from, to *ssa.BasicBlock) bool {
+			if st := chosen(from, to); acquiredBy(st)&m != 0 && !h.deafCase(st) {
+				return true
+			}
+			return f.left(from, to, a.Block(), nil)&m != 0 && f.left(from, to, a.Block(), h)&m != 0
+		})
+}
+
+// leaves returns the channel sets that a path from a to the end of the
+// function can avoid.
+func (f *flow) leaves(a ssa.Instruction) signals {
+	var out signals
+	for m := channel(0); m < channelSets; m++ {
+		for _, ret := range f.returns() {
+			if f.reaches(a, ret, m, nil, nil) {
+				out |= 1 << m
+				break
+			}
+		}
+	}
+	return out
+}
+
+// through returns the channel sets that a call of the function can avoid.
+func (f *flow) through() signals {
+	var out signals
+	for _, ret := range f.returns() {
+		out |= f.free[ret]
+	}
+	return out
+}
+
+func (f *flow) returns() []*ssa.Return {
+	var out []*ssa.Return
+	for _, b := range f.fn.Blocks {
+		if len(b.Instrs) == 0 {
+			continue
+		}
+		if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok {
+			out = append(out, ret)
+		}
+	}
+	return out
+}
