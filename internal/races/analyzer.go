@@ -171,6 +171,12 @@ type checker struct {
 	reported map[token.Pos]bool
 	pairs    map[[2]token.Pos]bool // the races that have a finding
 	findings []report.Finding
+
+	// Cached last FileSet lookup for checker.before, avoiding shared FileSet
+	// RWMutex contention across workers when comparing positions in the same file.
+	lastFile *token.File
+	lastBase token.Pos
+	lastEnd  token.Pos
 }
 
 // findReassigned fills reassigned and reassignedGlobals.
@@ -250,6 +256,22 @@ func (c *checker) at(pos token.Pos) string {
 	return fmt.Sprintf("%s:%d", filepath.Base(p.Filename), p.Line)
 }
 
+func (c *checker) fileOf(p token.Pos) *token.File {
+	if !p.IsValid() {
+		return nil
+	}
+	if c.lastFile != nil && p >= c.lastBase && p <= c.lastEnd {
+		return c.lastFile
+	}
+	f := c.pass.Fset.File(p)
+	if f != nil {
+		c.lastFile = f
+		c.lastBase = token.Pos(f.Base())
+		c.lastEnd = token.Pos(f.Base() + f.Size())
+	}
+	return f
+}
+
 // before orders positions by physical file name and offset. The order of
 // token.Pos values is not stable: it follows the order in which the loader
 // parsed the files.
@@ -257,7 +279,7 @@ func (c *checker) before(a, b token.Pos) int {
 	if a == b {
 		return 0
 	}
-	fa, fb := c.pass.Fset.File(a), c.pass.Fset.File(b)
+	fa, fb := c.fileOf(a), c.fileOf(b)
 	if fa == fb {
 		if fa == nil {
 			return 0
