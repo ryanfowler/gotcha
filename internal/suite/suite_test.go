@@ -28,7 +28,7 @@ func TestSelection(t *testing.T) {
 		{"races", []string{"races"}, nil, all[2:]},
 		{"one rule", []string{"legacy-header"}, nil, all[1:2]},
 		{"rule off", nil, []string{"legacy-header"}, all},
-		{"all rules of a module off", nil, []string{"unlocked-field-access", "write-under-rlock", "self-deadlock", "mismatched-unlock", "double-unlock"}, all[1:]},
+		{"all rules of a module off", nil, []string{"unlocked-field-access", "write-under-rlock", "self-deadlock", "mismatched-unlock", "double-unlock", "missing-unlock"}, all[1:]},
 	} {
 		s, err := New(config(tc.enable, tc.disable))
 		if err != nil {

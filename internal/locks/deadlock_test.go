@@ -1177,3 +1177,516 @@ func (s *S) UnreachableMismatched() {
 	}
 	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
+
+func TestMissingUnlock(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import (
+	"errors"
+	"os"
+	"sync"
+)
+
+type S struct {
+	mu sync.Mutex
+	rw sync.RWMutex
+	v  int
+}
+
+var gMu sync.Mutex
+var gVal int
+
+// --- Positives ---
+
+func (s *S) EarlyErrorReturnLeaksLock(bad bool) error {
+	s.mu.Lock()
+	if bad {
+		return errors.New("bad") // want ` + "`" + `lock S\.mu was acquired with Lock at .* and is released on another path, but this return leaves it locked` + "`" + `
+	}
+	s.v++
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *S) EarlyVoidReturnLeaksRLock(ok bool) {
+	s.rw.RLock()
+	if !ok {
+		return // want ` + "`" + `lock S\.rw was acquired with RLock at .* and is released on another path, but this return leaves it locked` + "`" + `
+	}
+	_ = s.v
+	s.rw.RUnlock()
+}
+
+func GlobalMutexEarlyReturnLeak(bad bool) error {
+	gMu.Lock()
+	if bad {
+		return errors.New("bad") // want ` + "`" + `lock gMu was acquired with Lock at .* and is released on another path, but this return leaves it locked` + "`" + `
+	}
+	gVal++
+	gMu.Unlock()
+	return nil
+}
+
+func VoidParamLeak(mu *sync.Mutex, ok bool) {
+	mu.Lock()
+	if !ok {
+		return // want ` + "`" + `lock .* was acquired with Lock at .* and is released on another path, but this return leaves it locked` + "`" + `
+	}
+	mu.Unlock()
+}
+
+// --- Traps (must stay silent) ---
+
+func (s *S) DeferUnlockSafe(bad bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if bad {
+		return errors.New("bad")
+	}
+	s.v++
+	return nil
+}
+
+func (s *S) ProperUnlockBeforeEarlyReturnSafe(bad bool) error {
+	s.mu.Lock()
+	if bad {
+		s.mu.Unlock()
+		return errors.New("bad")
+	}
+	s.v++
+	s.mu.Unlock()
+	return nil
+}
+
+type Handoff struct {
+	mu sync.Mutex
+}
+
+func (h *Handoff) tryAcquire(ok bool) bool {
+	h.mu.Lock()
+	if !ok {
+		h.mu.Unlock()
+		return false
+	}
+	return true
+}
+
+func (h *Handoff) release() {
+	h.mu.Unlock()
+}
+
+func (h *Handoff) UseTryAcquire(ok bool) {
+	if h.tryAcquire(ok) {
+		h.release()
+	}
+}
+
+type Exported struct {
+	Mu sync.Mutex
+}
+
+func (e *Exported) TryAcquire(ok bool) bool {
+	e.Mu.Lock()
+	if !ok {
+		e.Mu.Unlock()
+		return false
+	}
+	return true
+}
+
+func (s *S) tempUnlockLocked(bad bool) error {
+	s.mu.Unlock()
+	s.mu.Lock()
+	if bad {
+		return errors.New("bad")
+	}
+	return nil
+}
+
+func (s *S) CallTempUnlock(bad bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tempUnlockLocked(bad)
+}
+
+type DeferLockS struct {
+	mu sync.Mutex
+}
+
+func (s *DeferLockS) ConditionalDeferClosureSafe(bad bool) error {
+	s.mu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			s.mu.Unlock()
+		}
+	}()
+	if bad {
+		return errors.New("bad")
+	}
+	locked = false
+	s.mu.Unlock()
+	return nil
+}
+
+func FreshLocalStructDiscardedSafe(bad bool) (*S, error) {
+	s := &S{}
+	s.mu.Lock()
+	if bad {
+		return nil, errors.New("bad")
+	}
+	s.v = 1
+	s.mu.Unlock()
+	return s, nil
+}
+
+func (s *S) NoReturnBeforeEarlyReturnSafe(bad bool) {
+	s.mu.Lock()
+	if bad {
+		os.Exit(1)
+		return
+	}
+	s.mu.Unlock()
+}
+
+type CondHolder struct {
+	mu   sync.Mutex
+	cond *sync.Cond
+}
+
+func (c *CondHolder) CondInterfaceUnlockSafe(bad bool) {
+	c.mu.Lock()
+	if bad {
+		c.cond.L.Unlock()
+		return
+	}
+	c.mu.Unlock()
+}
+
+// --- Cross-path handoff traps ---
+
+type B struct {
+	mu     sync.Mutex
+	closed bool
+}
+
+func (b *B) acquire() bool {
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return false
+	}
+	return true
+}
+
+type Srv struct {
+	b B
+}
+
+func (s *Srv) UseB() {
+	if s.b.acquire() {
+		s.b.mu.Unlock()
+	}
+}
+
+type MapElem struct {
+	mu     sync.Mutex
+	closed bool
+}
+
+func (m *MapElem) open() bool {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return false
+	}
+	return true
+}
+
+func UseMapElem(mp map[string]*MapElem) {
+	z := mp["a"]
+	if z.open() {
+		z.mu.Unlock()
+	}
+}
+
+type Store struct {
+	mu     sync.Mutex
+	closed bool
+}
+
+type Tx struct {
+	s *Store
+}
+
+func (s *Store) Begin() *Tx {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	return &Tx{s: s}
+}
+
+func (tx *Tx) Commit() {
+	tx.s.mu.Unlock()
+}
+
+type LockerHolder struct {
+	mu     sync.Mutex
+	closed bool
+}
+
+func (d *LockerHolder) AcquireLocker() sync.Locker {
+	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return nil
+	}
+	return &d.mu
+}
+
+type Base struct {
+	mu     sync.Mutex
+	closed bool
+}
+
+func (b *Base) begin() bool {
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return false
+	}
+	return true
+}
+
+type Derived struct {
+	Base
+}
+
+func (d *Derived) Use() {
+	if d.begin() {
+		d.mu.Unlock()
+	}
+}
+
+type RangeS struct {
+	mu sync.Mutex
+}
+
+func (g *RangeS) RangeOverFuncDeferSafe(seq func(func(int) bool)) {
+	for x := range seq {
+		g.mu.Lock()
+		if x > 0 {
+			defer g.mu.Unlock()
+			return
+		}
+		g.mu.Unlock()
+	}
+}
+
+// --- Positive: unexported method on struct with embedded sync.Mutex ---
+
+type embeddedMu struct {
+	sync.Mutex
+}
+
+func (m *embeddedMu) leakEmbedded(bad bool) error {
+	m.Lock()
+	if bad {
+		return errors.New("bad") // want ` + "`" + `lock embeddedMu\.Mutex was acquired with Lock at .* and is released on another path, but this return leaves it locked` + "`" + `
+	}
+	m.Unlock()
+	return nil
+}
+
+// --- Positive: defer func() { t.mu.Unlock() }() in one method does not hide leak in another ---
+
+type DeferClosureSibling struct {
+	mu sync.Mutex
+}
+
+func (d *DeferClosureSibling) OkMethod() {
+	d.mu.Lock()
+	defer func() { d.mu.Unlock() }()
+}
+
+func (d *DeferClosureSibling) LeakyMethod(bad bool) error {
+	d.mu.Lock()
+	if bad {
+		return errors.New("bad") // want ` + "`" + `lock DeferClosureSibling\.mu was acquired with Lock at .* and is released on another path, but this return leaves it locked` + "`" + `
+	}
+	d.mu.Unlock()
+	return nil
+}
+
+// --- Escaping mutex address traps ---
+
+type Unlocker struct {
+	m *sync.Mutex
+}
+
+type GuardS struct {
+	mu     sync.Mutex
+	closed bool
+}
+
+func (s *GuardS) AcquireGuard() (Unlocker, bool) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return Unlocker{}, false
+	}
+	return Unlocker{m: &s.mu}, true
+}
+
+type ChanHandoffS struct {
+	mu     sync.Mutex
+	closed bool
+}
+
+func (s *ChanHandoffS) SendMu(ch chan *sync.Mutex) bool {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return false
+	}
+	ch <- &s.mu
+	return true
+}
+
+type GoHelperS struct {
+	mu     sync.Mutex
+	closed bool
+}
+
+func releaseMu(m *sync.Mutex) { m.Unlock() }
+
+func (s *GoHelperS) AcquireThenGo(ok bool) bool {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return false
+	}
+	return ok
+}
+
+func (s *GoHelperS) HandOff() {
+	go releaseMu(&s.mu)
+}
+
+type RLockerS struct {
+	rw     sync.RWMutex
+	closed bool
+}
+
+func (s *RLockerS) AcquireRLocker() sync.Locker {
+	s.rw.RLock()
+	if s.closed {
+		s.rw.RUnlock()
+		return nil
+	}
+	return s.rw.RLocker()
+}
+
+type embeddedLocker struct {
+	sync.Mutex
+	closed bool
+}
+
+func (e *embeddedLocker) acquire() sync.Locker {
+	e.Lock()
+	if e.closed {
+		e.Unlock()
+		return nil
+	}
+	return e
+}
+
+var gEscMu sync.Mutex
+var gEscClosed bool
+
+func GlobalMutexGuardHandoffSafe() (Unlocker, bool) {
+	gEscMu.Lock()
+	if gEscClosed {
+		gEscMu.Unlock()
+		return Unlocker{}, false
+	}
+	return Unlocker{m: &gEscMu}, true
+}
+
+var gEscMu2 sync.Mutex
+
+func GlobalMutexChanHandoffSafe(ch chan *sync.Mutex) bool {
+	gEscMu2.Lock()
+	if gEscClosed {
+		gEscMu2.Unlock()
+		return false
+	}
+	ch <- &gEscMu2
+	return true
+}
+
+type PtrMuField struct {
+	lk     *sync.Mutex
+	closed bool
+}
+
+func (p *PtrMuField) AcquireGuard() (Unlocker, bool) {
+	p.lk.Lock()
+	if p.closed {
+		p.lk.Unlock()
+		return Unlocker{}, false
+	}
+	return Unlocker{m: p.lk}, true
+}
+
+func (p *PtrMuField) AcquireLocker() sync.Locker {
+	p.lk.Lock()
+	if p.closed {
+		p.lk.Unlock()
+		return nil
+	}
+	return p.lk
+}
+
+var gPtrEscMu = new(sync.Mutex)
+
+func GlobalPtrMutexGuardHandoffSafe() (Unlocker, bool) {
+	gPtrEscMu.Lock()
+	if gEscClosed {
+		gPtrEscMu.Unlock()
+		return Unlocker{}, false
+	}
+	return Unlocker{m: gPtrEscMu}, true
+}
+
+type NilCheckedPtrMu struct {
+	lk  *sync.Mutex
+	bad bool
+}
+
+func (p *NilCheckedPtrMu) LeakAfterNilCheck() bool {
+	if p.lk == nil {
+		return false
+	}
+	p.lk.Lock()
+	if p.bad {
+		return false // want ` + "`" + `lock NilCheckedPtrMu\.lk was acquired with Lock at .* and is released on another path, but this return leaves it locked` + "`" + `
+	}
+	p.lk.Unlock()
+	return true
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{
+		report.RuleMissingUnlock: true,
+	}
+	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+}

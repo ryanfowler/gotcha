@@ -11,6 +11,7 @@ const LOCK_RULES = [
   "lock-order-inversion",
   "mismatched-unlock",
   "double-unlock",
+  "missing-unlock",
 ];
 const UNSAFE_RULES = [
   "uintptr-safepoint",
