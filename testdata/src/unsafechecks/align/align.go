@@ -582,3 +582,103 @@ type mapping struct {
 func (m *mapping) Page(id int) *big {
 	return (*big)(unsafe.Pointer(&m.data[id*m.page]))
 }
+
+// --- unsafe.Slice and unsafe.String bounds checks ---
+
+func UnsafeSliceOutOfBounds() []byte {
+	var x int32
+	return unsafe.Slice((*byte)(unsafe.Pointer(&x)), 8) // want `unsafe\.Slice with length 8 requires 8 bytes, but the object has only 4`
+}
+
+func UnsafeSliceAfterAddOutOfBounds() []byte {
+	var buf [4]byte
+	p := (*byte)(unsafe.Add(unsafe.Pointer(&buf[0]), 2))
+	return unsafe.Slice(p, 4) // want `unsafe\.Slice with length 4 requires 4 bytes, but the object has only 2`
+}
+
+func UnsafeStringOutOfBounds() string {
+	var buf [4]byte
+	return unsafe.String(&buf[0], 8) // want `unsafe\.String with length 8 requires 8 bytes, but the object has only 4`
+}
+
+func UnsafeSliceInBounds() []byte {
+	var x int64
+	return unsafe.Slice((*byte)(unsafe.Pointer(&x)), 8)
+}
+
+func UnsafeStringInBounds() string {
+	var buf [4]byte
+	return unsafe.String(&buf[0], 4)
+}
+
+func UnsafeSliceZeroLen() []byte {
+	var x int32
+	return unsafe.Slice((*byte)(unsafe.Pointer(&x)), 0)
+}
+
+func UnsafeSliceFromParamSafe(p *byte) []byte {
+	return unsafe.Slice(p, 16)
+}
+
+func UnsafeSliceZeroSizeElemSafe() []struct{} {
+	var x struct{}
+	return unsafe.Slice(&x, 100)
+}
+
+func UnsafeSliceOverflow() []*int {
+	var x *int
+	return unsafe.Slice(&x, 1<<62) // want `unsafe\.Slice with length .* overflows the object size`
+}
+
+func UnsafeSliceMisalignedAfterAdd() []*int {
+	var buf [32]byte
+	p := (**int)(unsafe.Add(unsafe.Pointer(&buf[0]), 1))
+	return unsafe.Slice(p, 1) // want `unsafe\.Slice of \*\*int \(alignment 8\) from address with alignment 1`
+}
+
+func UnsafeAddNegativeOffsetSafe() []byte {
+	var buf [16]byte
+	p := (*byte)(unsafe.Add(unsafe.Pointer(&buf[8]), -8))
+	return unsafe.Slice(p, 16)
+}
+
+func UnsafeAddVariableOffsetSafe(i int) []byte {
+	var buf [16]byte
+	p := (*byte)(unsafe.Add(unsafe.Pointer(&buf[8]), i))
+	return unsafe.Slice(p, 16)
+}
+
+func UnsafeAddChainedAlignedSafe() []*int {
+	var arr [4]*int
+	p := (**int)(unsafe.Add(unsafe.Add(unsafe.Pointer(&arr[0]), 4), 4))
+	return unsafe.Slice(p, 1)
+}
+
+func UnsafeAddPastEndNoAccessSafe() *int16 {
+	var x int32
+	p := unsafe.Add(unsafe.Pointer(&x), 8)
+	return (*int16)(p)
+}
+
+func UnsafeSliceNonConstLenSafe(n int) []byte {
+	var buf [4]byte
+	return unsafe.Slice(&buf[0], n)
+}
+
+func UnsafeSliceAlignCheckedSafe() []*int {
+	var buf [32]byte
+	p := unsafe.Add(unsafe.Pointer(&buf[0]), 1)
+	if uintptr(p)%8 != 0 {
+		return nil
+	}
+	return unsafe.Slice((**int)(p), 1)
+}
+
+func UnsafeSliceDeadNegativeLenSafe() []byte {
+	var buf [4]byte
+	n := -1
+	if n >= 0 {
+		return unsafe.Slice(&buf[0], n)
+	}
+	return nil
+}

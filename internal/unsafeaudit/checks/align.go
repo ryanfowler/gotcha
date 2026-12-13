@@ -3,8 +3,10 @@ package checks
 import (
 	"fmt"
 	"go/build"
+	"go/constant"
 	"go/token"
 	"go/types"
+	"math"
 	"path/filepath"
 	"slices"
 
@@ -32,6 +34,10 @@ import (
 // nothing: its static type does not tell the size of the object, and a
 // missing length check can be the contract of the function.
 func (c *checker) checkAlign(fn *ssa.Function, instr ssa.Instruction) {
+	if call, ok := instr.(*ssa.Call); ok {
+		c.checkUnsafeSliceString(fn, call)
+		return
+	}
 	back, ok := instr.(*ssa.Convert)
 	if !ok || !isUnsafePointer(back.X.Type()) {
 		return
@@ -48,15 +54,84 @@ func (c *checker) checkAlign(fn *ssa.Function, instr ssa.Instruction) {
 	qual := types.RelativeTo(c.pass.Pkg)
 	from, target := types.TypeString(pointee(fwd.X.Type()), qual), types.TypeString(to, qual)
 	toAlign := c.pass.TypesSizes.Alignof(to)
-	if end := c.accessEnd(back); end > mem.size {
+	if end := c.accessEnd(back); end > 0 && end > mem.size {
 		c.emit(fn, report.RuleUnsafeAlign, back.Pos(), fmt.Sprintf(
 			"cast from *%s to *%s: the code uses %d bytes at this address, but the object has only %d",
-			from, target, end, mem.size))
-	} else if toAlign > mem.align && hasPointers(to) && !hasAlignCheck(fn, back) {
+			from, target, end, max(mem.size, 0)))
+	} else if toAlign > mem.align() && hasPointers(to) && !hasAlignCheck(fn, back) {
 		c.emit(fn, report.RuleUnsafeAlign, back.Pos(), fmt.Sprintf(
 			"cast from *%s (alignment %d) to *%s (alignment %d): the address may not be aligned for the new type",
-			from, mem.align, target, toAlign))
+			from, mem.align(), target, toAlign))
 	}
+}
+
+// checkUnsafeSliceString checks unsafe.Slice(ptr, n) and unsafe.String(ptr, n)
+// when n is a positive constant and ptr points into a local allocation whose
+// remaining size is known.
+func (c *checker) checkUnsafeSliceString(fn *ssa.Function, call *ssa.Call) {
+	b, ok := call.Call.Value.(*ssa.Builtin)
+	if !ok || len(call.Call.Args) != 2 || (b.Name() != "Slice" && b.Name() != "String") {
+		return
+	}
+	ptr, lenVal := call.Call.Args[0], call.Call.Args[1]
+	k, ok := lenVal.(*ssa.Const)
+	if !ok || k.Value == nil {
+		return
+	}
+	n, exact := constant.Int64Val(k.Value)
+	if !exact || n <= 0 {
+		return
+	}
+	mem, ok := c.memoryAt(ptr)
+	if !ok {
+		return
+	}
+	var elemSize int64 = 1
+	var elem types.Type
+	if b.Name() == "Slice" {
+		elem = pointee(ptr.Type())
+		if elem == nil || !sized(elem) {
+			return
+		}
+		elemSize = c.pass.TypesSizes.Sizeof(elem)
+	}
+	avail := max(mem.size, 0)
+	if elemSize > 0 {
+		overflow := n > math.MaxInt64/elemSize
+		need := n * elemSize
+		if overflow || need > mem.size {
+			if overflow {
+				c.emit(fn, report.RuleUnsafeAlign, call.Pos(), fmt.Sprintf(
+					"unsafe.%s with length %d overflows the object size (%d bytes)",
+					b.Name(), n, avail))
+			} else {
+				c.emit(fn, report.RuleUnsafeAlign, call.Pos(), fmt.Sprintf(
+					"unsafe.%s with length %d requires %d bytes, but the object has only %d",
+					b.Name(), n, need, avail))
+			}
+			return
+		}
+	}
+	if elem != nil && hasPointers(elem) && !isCheckedCast(ptr) {
+		toAlign := c.pass.TypesSizes.Alignof(elem)
+		if toAlign > mem.align() && !hasAlignCheck(fn, call) {
+			qual := types.RelativeTo(c.pass.Pkg)
+			c.emit(fn, report.RuleUnsafeAlign, call.Pos(), fmt.Sprintf(
+				"unsafe.Slice of *%s (alignment %d) from address with alignment %d: the address may not be aligned for the element type",
+				types.TypeString(elem, qual), toAlign, mem.align()))
+		}
+	}
+}
+
+// isCheckedCast reports whether ptr is a (*T)(unsafe.Pointer(q)) conversion
+// whose alignment is already checked by checkAlign.
+func isCheckedCast(ptr ssa.Value) bool {
+	back, ok := ptr.(*ssa.Convert)
+	if !ok || !isUnsafePointer(back.X.Type()) {
+		return false
+	}
+	fwd, ok := back.X.(*ssa.Convert)
+	return ok && pointee(fwd.X.Type()) != nil
 }
 
 // accessEnd returns the number of bytes from the address ptr to the end
@@ -106,13 +181,20 @@ type memory struct {
 	// size is the number of bytes from the address to the end of the
 	// allocation. If the address is not exact, it is an upper bound.
 	size int64
-	// align is the alignment of the address.
-	align int64
+	// baseAlign is the alignment at offset 0, and offset is the accumulated
+	// exact constant byte offset from that base. Keeping both lets chained
+	// offsets (such as +4 then +4) recover higher alignment.
+	baseAlign int64
+	offset    int64
+}
+
+func (m memory) align() int64 {
+	return alignAt(m.baseAlign, m.offset)
 }
 
 // at returns the memory that starts offset bytes after m.
 func (m memory) at(offset int64) memory {
-	return memory{size: m.size - offset, align: alignAt(m.align, offset)}
+	return memory{size: m.size - offset, baseAlign: m.baseAlign, offset: m.offset + offset}
 }
 
 // memoryAt describes the memory that v refers to, where v is a pointer
@@ -132,11 +214,11 @@ func (c *checker) memoryAt(v ssa.Value) (mem memory, ok bool) {
 		if !sized(t) || isCType(t) {
 			return memory{}, false
 		}
-		mem := memory{size: sizes.Sizeof(t), align: sizes.Alignof(t)}
+		mem := memory{size: sizes.Sizeof(t), baseAlign: sizes.Alignof(t)}
 		if x.Comment == "makeslice" {
 			// make([]T, n) with a constant n. The allocator aligns a
 			// buffer for every type that fits into it.
-			mem.align = sizes.Alignof(types.Typ[types.Complex128])
+			mem.baseAlign = sizes.Alignof(types.Typ[types.Complex128])
 		}
 		return mem, true
 	case *ssa.FieldAddr:
@@ -174,8 +256,24 @@ func (c *checker) memoryAt(v ssa.Value) (mem memory, ok bool) {
 			return c.memoryAt(x.X)
 		}
 	case *ssa.Call:
-		if b, ok := x.Common().Value.(*ssa.Builtin); ok && b.Name() == "SliceData" {
-			return c.memoryAt(x.Common().Args[0])
+		if b, ok := x.Common().Value.(*ssa.Builtin); ok {
+			switch b.Name() {
+			case "SliceData":
+				return c.memoryAt(x.Common().Args[0])
+			case "Add":
+				if len(x.Common().Args) == 2 {
+					base, ok := c.memoryAt(x.Common().Args[0])
+					if !ok {
+						return memory{}, false
+					}
+					if off, isConst := x.Common().Args[1].(*ssa.Const); isConst && off.Value != nil {
+						if d, exact := constant.Int64Val(off.Value); exact && d >= 0 {
+							return base.at(d), true
+						}
+					}
+					return memory{}, false
+				}
+			}
 		}
 	}
 	return memory{}, false
@@ -188,7 +286,7 @@ func (m memory) element(index ssa.Value, elemSize int64) memory {
 	if idx, ok := index.(*ssa.Const); ok {
 		return m.at(idx.Int64() * elemSize)
 	}
-	return memory{size: m.size, align: alignAt(m.align, elemSize)}
+	return memory{size: m.size, baseAlign: alignAt(m.align(), elemSize)}
 }
 
 // alignAt returns the alignment of an address that is offset bytes
