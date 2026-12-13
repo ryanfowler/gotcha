@@ -94,7 +94,7 @@ func Hash(p *T) uintptr {
 }
 
 // An address that was never a Go pointer: the result of mmap.
-func Mmap(length uintptr) (unsafe.Pointer, error) { // want Mmap:`^returns-foreign$`
+func Mmap(length uintptr) (unsafe.Pointer, error) {
 	addr, _, errno := syscall.Syscall6(syscall.SYS_MMAP, 0, length, 3, 0x22, ^uintptr(0), 0)
 	if errno != 0 {
 		return nil, errno

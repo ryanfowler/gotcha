@@ -40,10 +40,22 @@ func TestCgoStub(t *testing.T) {
 	analysistest.Run(t, testdata(t), checks.Analyzer, "unsafechecks/cgostub")
 }
 
+func TestSafepointPositives(t *testing.T) {
+	analysistest.Run(t, testdata(t), checks.Analyzer, "provenance/positives")
+}
+
+func TestSafepointTraps(t *testing.T) {
+	analysistest.Run(t, testdata(t), checks.Analyzer, "provenance/traps")
+}
+
+func TestSafepointCrossPkg(t *testing.T) {
+	analysistest.Run(t, testdata(t), checks.Analyzer, "provenance/cross")
+}
+
 // TestIncludeTests checks that _test.go files are skipped unless IncludeTests is set.
 func TestIncludeTests(t *testing.T) {
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
-		"p/p.go": "package p\n",
+		"p/p.go": "package p\n\nfunc pause() {}\n",
 		"p/p_test.go": `package p
 
 import (
@@ -51,7 +63,13 @@ import (
 	"unsafe"
 )
 
-func bad(b []byte) []byte {
+func badSafepoint(p *int) *int {
+	u := uintptr(unsafe.Pointer(p))
+	pause()
+	return (*int)(unsafe.Pointer(u)) // want "GC safepoint"
+}
+
+func badHeader(b []byte) []byte {
 	var h reflect.SliceHeader
 	h.Data = uintptr(unsafe.Pointer(&b[0]))
 	h.Len = len(b)
@@ -65,7 +83,7 @@ func bad(b []byte) []byte {
 	}
 	defer cleanup()
 
-	analysistest.Run(t, dir, checks.NewAnalyzers(checks.Config{IncludeTests: true})[1], "p")
+	analysistest.Run(t, dir, checks.NewAnalyzer(checks.Config{IncludeTests: true}), "p")
 	for _, r := range analysistest.Run(discard{t}, dir, checks.Analyzer, "p") {
 		if n := len(r.Diagnostics); n != 0 {
 			t.Errorf("%s: %d diagnostics without IncludeTests, want 0", r.Pass.Pkg.Path(), n)

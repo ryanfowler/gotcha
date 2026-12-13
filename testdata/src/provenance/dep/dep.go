@@ -5,6 +5,7 @@ package dep
 import (
 	"os"
 	"reflect"
+	"syscall"
 	"unsafe"
 )
 
@@ -101,4 +102,32 @@ type buf struct{ data []byte }
 // A method: index 0 is the receiver.
 func (*buf) Zero(b []byte) { // want Zero:`^mutates\[1\]$`
 	clear(b)
+}
+
+func SizeAddr(p *int) (size, addr uintptr) { // want SizeAddr:`^returns-uintptr\[1\]$`
+	return unsafe.Sizeof(*p), uintptr(unsafe.Pointer(p))
+}
+
+func Mmap(length uintptr) (unsafe.Pointer, error) { // want Mmap:`^returns-foreign$`
+	addr, _, errno := syscall.Syscall6(syscall.SYS_MMAP, 0, length, 3, 0x22, ^uintptr(0), 0)
+	if errno != 0 {
+		return nil, errno
+	}
+	return unsafe.Pointer(addr), nil
+}
+
+// Transitive and mutually recursive derived-uintptr summaries.
+func AddrPlus(p *int, off uintptr) uintptr { // want AddrPlus:`^returns-uintptr$`
+	return Addr(p) + off
+}
+
+func Ping(p *int, n int) uintptr { // want Ping:`^returns-uintptr$`
+	if n == 0 {
+		return uintptr(unsafe.Pointer(p))
+	}
+	return Pong(p, n-1)
+}
+
+func Pong(p *int, n int) uintptr { // want Pong:`^returns-uintptr$`
+	return Ping(p, n)
 }

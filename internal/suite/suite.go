@@ -14,7 +14,6 @@ import (
 	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/unsafeaudit/checks"
-	"github.com/ryanfowler/gotcha/internal/unsafeaudit/provenance"
 )
 
 // Config selects and tunes the analysis.
@@ -79,7 +78,7 @@ func New(cfg Config) (*Suite, error) {
 		s.Analyzers = append(s.Analyzers, inference.NewAnalyzer(locksCfg))
 	}
 	if modules[report.ModuleUnsafe] {
-		s.Analyzers = append(s.Analyzers, checks.NewAnalyzers(checks.Config{IncludeTests: cfg.IncludeTests})...)
+		s.Analyzers = append(s.Analyzers, checks.NewAnalyzer(checks.Config{IncludeTests: cfg.IncludeTests}))
 	}
 	if modules[report.ModuleRaces] {
 		s.Analyzers = append(s.Analyzers, races.NewAnalyzer(races.Config{IncludeTests: cfg.IncludeTests}))
@@ -119,8 +118,6 @@ func (s *Suite) Findings(result any) []report.Finding {
 	case *inference.Result:
 		all = res.Findings
 	case *checks.Result:
-		all = res.Findings
-	case *provenance.Result:
 		all = res.Findings
 	case *races.Result:
 		all = res.Findings

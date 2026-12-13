@@ -16,42 +16,32 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// Config holds the parameters of the provenance analyzer.
-type Config struct {
-	// IncludeTests makes code in _test.go files reportable.
-	IncludeTests bool
+// Analyzer computes the provenance of the values of a package, exports
+// an UnsafeSummary fact for each function, and records uintptr-safepoint
+// violations in its Result for downstream reporting.
+var Analyzer = &analysis.Analyzer{
+	Name:       "gotchaprovenance",
+	Doc:        "computes pointer provenance and GC safepoint crossings for unsafe checks",
+	Requires:   []*analysis.Analyzer{engine.Analyzer},
+	FactTypes:  []analysis.Fact{new(facts.UnsafeSummary)},
+	ResultType: reflect.TypeFor[*Result](),
+	Run:        run,
 }
 
-// Analyzer computes the provenance of the values of a package, exports
-// an UnsafeSummary fact for each function, and reports the
-// uintptr-safepoint rule.
-var Analyzer = NewAnalyzer(Config{})
-
-// NewAnalyzer returns a provenance analyzer with the given configuration.
-func NewAnalyzer(cfg Config) *analysis.Analyzer {
-	return &analysis.Analyzer{
-		Name: "gotchaprovenance",
-		Doc: "reports uintptr values that are converted back to unsafe.Pointer after a GC safepoint\n\n" +
-			"A uintptr made from a pointer is a plain number: the garbage collector\n" +
-			"can free or move the object while only the number refers to it. The\n" +
-			"analyzer follows such numbers through arithmetic, struct fields, and\n" +
-			"function results, and reports a conversion back to unsafe.Pointer if a\n" +
-			"call, an allocation, a channel operation, or a loop iteration can run\n" +
-			"between the two conversions.",
-		Requires:   []*analysis.Analyzer{engine.Analyzer},
-		FactTypes:  []analysis.Fact{new(facts.UnsafeSummary)},
-		ResultType: reflect.TypeFor[*Result](),
-		Run: func(pass *analysis.Pass) (any, error) {
-			return run(pass, cfg)
-		},
-	}
+// Safepoint is one uintptr-safepoint violation found by the provenance
+// analyzer, ready for a reporting analyzer to emit.
+type Safepoint struct {
+	Fn       *ssa.Function
+	Pos      token.Pos
+	Message  string
+	Evidence []report.Evidence
 }
 
 // Result is the provenance of one package. It does not change after the
 // analyzer returns, so several analyzers can read it at the same time.
 type Result struct {
-	// Findings lists the uintptr-safepoint findings.
-	Findings []report.Finding
+	// Safepoints lists the uintptr-safepoint violations found in the package.
+	Safepoints []Safepoint
 
 	a *pkgAnalysis
 }
@@ -102,7 +92,7 @@ func (r *Result) Mutated(call ssa.CallInstruction) []ssa.Value {
 // therefore depend on the form of the code only, not on other facts.
 const maxRounds = 10
 
-func run(pass *analysis.Pass, cfg Config) (any, error) {
+func run(pass *analysis.Pass) (any, error) {
 	a := &pkgAnalysis{
 		pass:      pass,
 		prog:      pass.ResultOf[engine.Analyzer].(*engine.Program),
@@ -131,10 +121,7 @@ func run(pass *analysis.Pass, cfg Config) (any, error) {
 				break
 			}
 			for _, f := range found {
-				if !cfg.IncludeTests && strings.HasSuffix(pass.Fset.Position(f.conv.Pos()).Filename, "_test.go") {
-					continue
-				}
-				res.Findings = append(res.Findings, a.report(f))
+				res.Safepoints = append(res.Safepoints, a.safepoint(f))
 			}
 			break
 		}

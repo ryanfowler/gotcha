@@ -49,7 +49,7 @@ func Restore() *T {
 }
 
 // A helper returns the uintptr.
-func addrOf(p *T) uintptr { // want addrOf:`^returns-uintptr$`
+func addrOf(p *T) uintptr {
 	return uintptr(unsafe.Pointer(p))
 }
 
@@ -58,7 +58,7 @@ func Caller(p *T) *T {
 }
 
 // The helper result passes through another helper.
-func addrPlus(p *T, off uintptr) uintptr { // want addrPlus:`^returns-uintptr$`
+func addrPlus(p *T, off uintptr) uintptr {
 	return addrOf(p) + off
 }
 
@@ -166,7 +166,7 @@ func Early(p *T) *T {
 	return (*T)(unsafe.Pointer(lateAddr(p))) // want `uintptr returned by positives.lateAddr`
 }
 
-func lateAddr(p *T) uintptr { // want lateAddr:`^returns-uintptr$`
+func lateAddr(p *T) uintptr {
 	return uintptr(unsafe.Pointer(p))
 }
 
@@ -180,7 +180,7 @@ func (h *lateHolder) Get() *T {
 func (h *lateHolder) Set(p *T) { h.addr = uintptr(unsafe.Pointer(p)) }
 
 // Only one of the results is an address.
-func sizeAddr(p *T) (size, addr uintptr, err error) { // want sizeAddr:`^returns-uintptr\[1\]$`
+func sizeAddr(p *T) (size, addr uintptr, err error) {
 	return unsafe.Sizeof(*p), uintptr(unsafe.Pointer(p)), nil
 }
 
@@ -197,14 +197,14 @@ func TupleSize(p *T, base unsafe.Pointer) unsafe.Pointer {
 }
 
 // Two helpers that call each other.
-func ping(p *T, n int) uintptr { // want ping:`^returns-uintptr$`
+func ping(p *T, n int) uintptr {
 	if n == 0 {
 		return uintptr(unsafe.Pointer(p))
 	}
 	return pong(p, n-1)
 }
 
-func pong(p *T, n int) uintptr { // want pong:`^returns-uintptr$`
+func pong(p *T, n int) uintptr {
 	return ping(p, n)
 }
 

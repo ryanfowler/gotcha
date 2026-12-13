@@ -1,7 +1,7 @@
 // Package provenance tracks where unsafe.Pointer, uintptr, and byte-slice
-// values come from. It reports uintptr values that are derived from a Go
+// values come from. It records uintptr values that are derived from a Go
 // pointer and converted back to a pointer after a GC safepoint, and it
-// gives the provenance of every value to the other checks of Module B.
+// gives the provenance of every value to the checks of the unsafe module.
 package provenance
 
 import (

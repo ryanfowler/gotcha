@@ -1,8 +1,7 @@
-// Package checks holds the checks of Module B that work on one
-// instruction at a time: alignment, writes to string memory, the
-// deprecated reflect header types, and the cgo pointer rules. The
-// uintptr-safepoint rule is in package provenance, which also gives
-// these checks the origin of each value.
+// Package checks reports all rules of the unsafe module: uintptr-safepoint,
+// alignment, writes to string memory, the deprecated reflect header types,
+// and the cgo pointer rules. Package provenance computes pointer origins,
+// cross-package facts, and safepoint crossings.
 package checks
 
 import (
@@ -25,14 +24,17 @@ type Config struct {
 	IncludeTests bool
 }
 
-// Analyzer reports the rules unsafe-align, atomic-align-32,
-// readonly-mutation, legacy-header, and cgo-nested-ptr.
-var Analyzer = newAnalyzer(Config{}, provenance.Analyzer)
+// Analyzer reports all rules of the unsafe module: uintptr-safepoint,
+// unsafe-align, atomic-align-32, readonly-mutation, legacy-header, and
+// cgo-nested-ptr.
+var Analyzer = NewAnalyzer(Config{})
 
-func newAnalyzer(cfg Config, prov *analysis.Analyzer) *analysis.Analyzer {
+// NewAnalyzer returns an unsafe analyzer with the given configuration.
+func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name: "gotchaunsafe",
 		Doc: "reports misuse of unsafe.Pointer, sync/atomic alignment, string memory, and cgo pointers\n\n" +
+			"uintptr-safepoint: a uintptr from a Go pointer that is live across a GC safepoint.\n" +
 			"unsafe-align: a pointer cast that accesses memory after the object, or\n" +
 			"that gives a pointer an address that may not be aligned.\n" +
 			"atomic-align-32: a 64-bit atomic operation on a field that is not\n" +
@@ -40,24 +42,12 @@ func newAnalyzer(cfg Config, prov *analysis.Analyzer) *analysis.Analyzer {
 			"readonly-mutation: a write to a byte slice that shares the memory of a string.\n" +
 			"legacy-header: a slice or a string made from a reflect.SliceHeader or reflect.StringHeader variable.\n" +
 			"cgo-nested-ptr: Go memory that contains Go pointers passed to C.",
-		Requires:   []*analysis.Analyzer{engine.Analyzer, prov},
+		Requires:   []*analysis.Analyzer{engine.Analyzer, provenance.Analyzer},
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {
-			return run(pass, cfg, prov)
+			return run(pass, cfg)
 		},
 	}
-}
-
-// Analyzers lists the analyzers that report the rules of Module B. A
-// driver must run all of them: a driver shows the diagnostics and the
-// results of the analyzers that it runs directly, not those of their
-// requirements.
-var Analyzers = []*analysis.Analyzer{provenance.Analyzer, Analyzer}
-
-// NewAnalyzers returns the analyzers of the unsafe module configured with cfg.
-func NewAnalyzers(cfg Config) []*analysis.Analyzer {
-	prov := provenance.NewAnalyzer(provenance.Config{IncludeTests: cfg.IncludeTests})
-	return []*analysis.Analyzer{prov, newAnalyzer(cfg, prov)}
 }
 
 // Result lists the findings of the checks for one package.
@@ -82,12 +72,22 @@ type reportKey struct {
 	line      int
 }
 
-func run(pass *analysis.Pass, cfg Config, prov *analysis.Analyzer) (any, error) {
+func run(pass *analysis.Pass, cfg Config) (any, error) {
 	c := &checker{
 		pass:     pass,
 		cfg:      cfg,
-		prov:     pass.ResultOf[prov].(*provenance.Result),
+		prov:     pass.ResultOf[provenance.Analyzer].(*provenance.Result),
 		reported: make(map[reportKey]bool),
+	}
+	for _, sp := range c.prov.Safepoints {
+		if !sp.Pos.IsValid() {
+			continue
+		}
+		if !c.cfg.IncludeTests && strings.HasSuffix(c.pass.Fset.Position(sp.Pos).Filename, "_test.go") {
+			continue
+		}
+		symbol := engine.Frame(sp.Fn).RelString(c.pass.Pkg)
+		c.findings = append(c.findings, report.Emit(c.pass, report.RuleUintptrSafepoint, sp.Pos, symbol, sp.Message, sp.Evidence))
 	}
 	prog := pass.ResultOf[engine.Analyzer].(*engine.Program)
 	for _, fn := range prog.Funcs {

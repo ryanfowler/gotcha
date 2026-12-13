@@ -636,8 +636,8 @@ func calleeName(call ssa.CallInstruction) string {
 // risk is the common end of every message of the rule.
 const risk = "the object can be freed or moved while only the uintptr refers to it"
 
-// report emits one uintptr-safepoint finding.
-func (a *pkgAnalysis) report(f finding) report.Finding {
+// safepoint builds one uintptr-safepoint violation record.
+func (a *pkgAnalysis) safepoint(f finding) Safepoint {
 	t, back := f.t, f.conv.Pos()
 	at := func(pos token.Pos) string {
 		p := a.pass.Fset.Position(pos)
@@ -678,5 +678,5 @@ func (a *pkgAnalysis) report(f finding) report.Finding {
 			{Pos: back, Label: "uintptr converted to unsafe.Pointer"},
 		}
 	}
-	return report.Emit(a.pass, report.RuleUintptrSafepoint, back, engine.Frame(f.fn).RelString(a.pass.Pkg), msg, evidence)
+	return Safepoint{Fn: f.fn, Pos: back, Message: msg, Evidence: evidence}
 }

@@ -26,18 +26,9 @@ func testdata(t *testing.T) string {
 	return dir
 }
 
-func TestPositives(t *testing.T) {
-	analysistest.Run(t, testdata(t), provenance.Analyzer, "provenance/positives")
-}
-
-func TestTraps(t *testing.T) {
-	analysistest.Run(t, testdata(t), provenance.Analyzer, "provenance/traps")
-}
-
-// TestFacts checks the exported summaries and their use in another
-// package.
+// TestFacts checks the exported unsafe summaries of provenance.Analyzer.
 func TestFacts(t *testing.T) {
-	analysistest.Run(t, testdata(t), provenance.Analyzer, "provenance/dep", "provenance/cross")
+	analysistest.Run(t, testdata(t), provenance.Analyzer, "provenance/dep")
 }
 
 // dump reports what Result gives to other analyzers: the provenance of
@@ -87,45 +78,13 @@ var dump = &analysis.Analyzer{
 	},
 }
 
-// TestResult checks the API that the other checks of Module B use.
+// TestResult checks the API that the other checks of the unsafe module use.
 func TestResult(t *testing.T) {
 	analysistest.Run(t, testdata(t), dump, "provenance/api")
 }
 
-// TestIncludeTests checks that _test.go files are skipped unless IncludeTests is set.
-func TestIncludeTests(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
-		"p/p.go": "package p\n\nfunc pause() {}\n",
-		"p/p_test.go": `package p
-
-import "unsafe"
-
-func bad(p *int) *int {
-	u := uintptr(unsafe.Pointer(p))
-	pause()
-	return (*int)(unsafe.Pointer(u)) // want "GC safepoint"
-}
-`,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-
-	analysistest.Run(t, dir, provenance.NewAnalyzer(provenance.Config{IncludeTests: true}), "p")
-	for _, r := range analysistest.Run(discard{t}, dir, provenance.Analyzer, "p") {
-		if n := len(r.Diagnostics); n != 0 {
-			t.Errorf("%s: %d diagnostics without IncludeTests, want 0", r.Pass.Pkg.Path(), n)
-		}
-	}
-}
-
-type discard struct{ *testing.T }
-
-func (discard) Errorf(string, ...any) {}
-
 // TestRealPackages runs the analyzer over standard-library packages
-// that are full of valid unsafe code. Every finding there is a false
+// that are full of valid unsafe code. Every safepoint violation there is a false
 // positive.
 func TestRealPackages(t *testing.T) {
 	if testing.Short() {
@@ -144,8 +103,8 @@ func TestRealPackages(t *testing.T) {
 			t.Errorf("%s: %v", act, act.Err)
 		}
 		if res, ok := act.Result.(*provenance.Result); ok {
-			for _, f := range res.Findings {
-				t.Errorf("%s: unexpected finding: %s", act.Package.PkgPath, f.Message)
+			for _, sp := range res.Safepoints {
+				t.Errorf("%s: unexpected finding: %s", act.Package.PkgPath, sp.Message)
 			}
 		}
 	}
