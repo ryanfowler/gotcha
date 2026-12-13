@@ -3,7 +3,11 @@
 // page as text nodes, never as HTML.
 "use strict";
 
-const LOCK_RULES = ["unlocked-field-access", "write-under-rlock"];
+const LOCK_RULES = [
+  "unlocked-field-access",
+  "unlocked-access-outlier",
+  "write-under-rlock",
+];
 const UNSAFE_RULES = [
   "uintptr-safepoint",
   "unsafe-align",

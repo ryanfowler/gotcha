@@ -68,37 +68,125 @@ func callName(call ssa.CallInstruction) string {
 	return "a function value"
 }
 
-// checkLegacyHeader implements legacy-header: any use of
-// reflect.SliceHeader or reflect.StringHeader. The garbage collector
-// does not see the Data field of these types as a pointer.
+// checkLegacyHeader implements legacy-header: a slice or a string made from
+// a variable of type reflect.SliceHeader or reflect.StringHeader, as in
+//
+//	h := reflect.SliceHeader{Data: p, Len: n, Cap: n}
+//	b := *(*[]byte)(unsafe.Pointer(&h))
+//
+// The Data field of such a variable is a uintptr, and the garbage
+// collector can free the memory behind it before b exists. The other
+// direction, a *reflect.SliceHeader that refers to a real slice, is valid
+// and not reported; see rule 6 of package unsafe. A header of memory that
+// Go does not manage, such as a mapped file, is safe too. The check reports
+// only a header that visibly gets the address of Go memory.
 func (c *checker) checkLegacyHeader(fn *ssa.Function, instr ssa.Instruction) {
-	var t types.Type
-	switch x := instr.(type) {
-	case *ssa.Alloc:
-		t = pointee(x.Type())
-	case *ssa.Convert:
-		t = pointee(x.Type())
-	case *ssa.FieldAddr:
-		t = pointee(x.X.Type())
-	case *ssa.Field:
-		t = x.X.Type()
-	}
-	if t == nil {
+	back, ok := instr.(*ssa.Convert)
+	if !ok || !isUnsafePointer(back.X.Type()) {
 		return
 	}
-	named, ok := types.Unalias(t).(*types.Named)
-	if !ok || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != "reflect" {
+	fwd, ok := back.X.(*ssa.Convert)
+	if !ok {
 		return
 	}
-	var instead string
-	switch named.Obj().Name() {
-	case "SliceHeader":
-		instead = "unsafe.Slice and unsafe.SliceData"
-	case "StringHeader":
-		instead = "unsafe.String and unsafe.StringData"
+	header, ok := fwd.X.(*ssa.Alloc)
+	if !ok || !c.headerOfGoMemory(header) || keepsAlive(fn) {
+		return
+	}
+	var name, instead string
+	switch to := pointee(back.Type()); {
+	case isReflect(pointee(header.Type()), "SliceHeader") && isSlice(to):
+		name, instead = "SliceHeader", "unsafe.Slice"
+	case isReflect(pointee(header.Type()), "StringHeader") && isString(to):
+		name, instead = "StringHeader", "unsafe.String"
 	default:
 		return
 	}
 	c.emit(fn, report.RuleLegacyHeader, instr.Pos(), fmt.Sprintf(
-		"reflect.%s is deprecated and unsafe with the garbage collector; use %s", named.Obj().Name(), instead))
+		"a variable of type reflect.%s does not keep its data alive; the garbage collector can free the data before this conversion; use %s", name, instead))
+}
+
+// headerOfGoMemory reports whether the code puts the address of Go memory
+// in the header: a uintptr made from a Go pointer, or the Data field of the
+// header of a real slice or string.
+func (c *checker) headerOfGoMemory(header *ssa.Alloc) bool {
+	ofValue := func(addr ssa.Value) bool {
+		view, ok := addr.(*ssa.Convert)
+		return ok && isUnsafePointer(view.X.Type())
+	}
+	for _, ref := range *header.Referrers() {
+		switch x := ref.(type) {
+		case *ssa.Store:
+			load, ok := x.Val.(*ssa.UnOp)
+			if !ok || x.Addr != header {
+				continue
+			}
+			if ofValue(load.X) { // h := *(*reflect.SliceHeader)(unsafe.Pointer(&b))
+				return true
+			}
+			// SSA form can build a composite literal in a variable of its own.
+			if lit, ok := load.X.(*ssa.Alloc); ok && lit != header && lit.Comment == "complit" && c.headerOfGoMemory(lit) {
+				return true
+			}
+		case *ssa.FieldAddr:
+			if x.Field != 0 {
+				continue
+			}
+			for _, use := range *x.Referrers() {
+				store, ok := use.(*ssa.Store)
+				if !ok {
+					continue
+				}
+				if c.prov.Of(store.Val).Kind == provenance.ProvDerivedUintptr {
+					return true
+				}
+				if load, ok := store.Val.(*ssa.UnOp); ok {
+					if data, ok := load.X.(*ssa.FieldAddr); ok && data.Field == 0 && ofValue(data.X) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// keepsAlive reports whether fn calls runtime.KeepAlive. The check does not
+// find out what the call keeps alive.
+func keepsAlive(fn *ssa.Function) bool {
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			call, ok := instr.(*ssa.Call)
+			if !ok || call.Common().StaticCallee() == nil {
+				continue
+			}
+			obj, ok := call.Common().StaticCallee().Object().(*types.Func)
+			if ok && obj.Pkg() != nil && obj.Pkg().Path() == "runtime" && obj.Name() == "KeepAlive" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isReflect reports whether t is the named type of package reflect.
+func isReflect(t types.Type, name string) bool {
+	named, ok := types.Unalias(t).(*types.Named)
+	return ok && named.Obj().Name() == name && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "reflect"
+}
+
+func isSlice(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	_, ok := t.Underlying().(*types.Slice)
+	return ok
+}
+
+func isString(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && b.Info()&types.IsString != 0
 }

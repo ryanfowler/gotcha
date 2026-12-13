@@ -2,11 +2,15 @@ package checks
 
 import (
 	"fmt"
+	"go/build"
 	"go/token"
 	"go/types"
+	"path/filepath"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/goguard/internal/engine"
 	"github.com/ryanfowler/goguard/internal/report"
 )
 
@@ -242,7 +246,7 @@ func hasAlignCheck(fn *ssa.Function, cast ssa.Instruction) bool {
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			branch, ok := instr.(*ssa.If)
-			if !ok || !dominates(instr, cast) {
+			if !ok || !engine.Dominates(instr, cast) {
 				continue
 			}
 			if mentions(branch.Cond, func(v ssa.Value) bool {
@@ -313,7 +317,8 @@ var sizes32 = types.SizesFor("gc", "386")
 //
 // Go only makes the first word of an allocated struct, array, or slice
 // 64-bit aligned. The offset is therefore measured from the start of the
-// outermost struct that the code shows.
+// outermost struct that the code shows. If another struct contains that
+// struct, its start can be at any multiple of 4, and the check is silent.
 func (c *checker) checkAtomicAlign(fn *ssa.Function, instr ssa.Instruction) {
 	call, ok := instr.(ssa.CallInstruction)
 	if !ok {
@@ -328,8 +333,8 @@ func (c *checker) checkAtomicAlign(fn *ssa.Function, instr ssa.Instruction) {
 	if obj == nil || obj.Pkg() == nil || obj.Pkg().Path() != "sync/atomic" || !atomic64[obj.Name()] {
 		return
 	}
-	offset, path, ok := fieldOffset32(common.Args[0])
-	if !ok || offset%8 == 0 {
+	offset, path, outer, ok := fieldOffset32(common.Args[0])
+	if !ok || offset%8 == 0 || c.shifted32(outer) || !c.buildsFor32(instr.Pos()) {
 		return
 	}
 	c.emit(fn, report.RuleAtomicAlign32, instr.Pos(), fmt.Sprintf(
@@ -339,22 +344,23 @@ func (c *checker) checkAtomicAlign(fn *ssa.Function, instr ssa.Instruction) {
 
 // fieldOffset32 returns the offset of the memory that addr points to,
 // measured on a 32-bit platform from the start of the outermost struct
-// or array that the code shows, and the path of the field.
+// or array that the code shows, the path of the field, and the type of that
+// struct or array element.
 //
 // It fails if addr is not inside a struct: Go aligns variables and
 // allocations. It also fails if the offset modulo 8 depends on a value
 // that is not constant.
-func fieldOffset32(addr ssa.Value) (offset int64, path string, ok bool) {
+func fieldOffset32(addr ssa.Value) (offset int64, path string, outer types.Type, ok bool) {
 	inStruct := false
 	for cur := addr; ; {
 		switch x := cur.(type) {
 		case *ssa.ChangeType:
 			cur = x.X // (*int64)(&s.counter), with a named counter type
 		case *ssa.FieldAddr:
-			outer := pointee(x.X.Type())
+			outer = pointee(x.X.Type())
 			st, isStruct := outer.Underlying().(*types.Struct)
 			if !isStruct || !sized(outer) {
-				return 0, "", false // a type parameter has no layout
+				return 0, "", nil, false // a type parameter has no layout
 			}
 			offset += fieldOffsets(sizes32, st)[x.Field]
 			path = join(st.Field(x.Field).Name(), path)
@@ -368,7 +374,7 @@ func fieldOffset32(addr ssa.Value) (offset int64, path string, ok bool) {
 		case *ssa.IndexAddr:
 			elem := pointee(x.Type())
 			if !sized(elem) {
-				return 0, "", false
+				return 0, "", nil, false
 			}
 			// The element starts at a multiple of the element size. In
 			// an array, a constant index gives the exact place. A
@@ -381,16 +387,54 @@ func fieldOffset32(addr ssa.Value) (offset int64, path string, ok bool) {
 				offset += idx.Int64() * size
 				path = join(fmt.Sprintf("[%d]", idx.Int64()), path)
 			case size%8 != 0:
-				return 0, "", false
+				return 0, "", nil, false
 			case isArray:
 				path = join("[i]", path)
 			}
 			if !isArray {
-				return offset, path, inStruct // the allocation is aligned
+				return offset, path, outer, inStruct // the allocation is aligned
 			}
 			cur = x.X // the array can be a field itself
 		default:
-			return offset, path, inStruct
+			return offset, path, outer, inStruct
 		}
 	}
+}
+
+// shifted32 reports whether a struct of the package contains a value of
+// type t at an offset that is not a multiple of 8 on 32-bit platforms.
+func (c *checker) shifted32(t types.Type) bool {
+	scope := c.pass.Pkg.Scope()
+	for _, name := range scope.Names() {
+		obj, ok := scope.Lookup(name).(*types.TypeName)
+		if !ok {
+			continue
+		}
+		st, ok := obj.Type().Underlying().(*types.Struct)
+		if !ok || !sized(obj.Type()) {
+			continue
+		}
+		for i, offset := range fieldOffsets(sizes32, st) {
+			if offset%8 != 0 && types.Identical(st.Field(i).Type(), t) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// buildsFor32 reports whether the file at pos is part of the build for a
+// 32-bit platform.
+func (c *checker) buildsFor32(pos token.Pos) bool {
+	dir, name := filepath.Split(c.pass.Fset.Position(pos).Filename)
+	matches := func(arch string) bool {
+		ctx := build.Default
+		ctx.GOARCH = arch
+		ok, err := ctx.MatchFile(dir, name)
+		return ok && err == nil
+	}
+	if !matches(build.Default.GOARCH) {
+		return true // a build tag that the check does not know selects the file
+	}
+	return slices.ContainsFunc([]string{"386", "arm", "mips", "mipsle"}, matches)
 }

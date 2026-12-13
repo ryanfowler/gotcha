@@ -23,8 +23,9 @@ type Config struct {
 	// Locks tunes the lock module.
 	Locks inference.Config
 	// Enable and Disable hold names of modules ("locks", "unsafe",
-	// "races") and of rules. An empty Enable list selects all rules. Disable takes
-	// rules away from that selection.
+	// "races") and of rules. An empty Enable list selects all modules.
+	// Disable takes rules away from that selection. A module does not
+	// select its opt-in rules; see report.RuleInfo.
 	Enable, Disable []string
 }
 
@@ -43,11 +44,14 @@ type Suite struct {
 // name is unknown, if no rule is left, or if a tuning value is out of
 // range.
 func New(cfg Config) (*Suite, error) {
-	enabled, err := expand(cfg.Enable)
+	enabled, err := expand(cfg.Enable, false)
 	if err != nil {
 		return nil, fmt.Errorf("enable: %w", err)
 	}
-	disabled, err := expand(cfg.Disable)
+	if len(enabled) == 0 {
+		enabled, _ = expand([]string{report.ModuleLocks, report.ModuleUnsafe, report.ModuleRaces}, false)
+	}
+	disabled, err := expand(cfg.Disable, true)
 	if err != nil {
 		return nil, fmt.Errorf("disable: %w", err)
 	}
@@ -57,7 +61,7 @@ func New(cfg Config) (*Suite, error) {
 	s := &Suite{rules: make(map[string]bool)}
 	modules := make(map[string]bool)
 	for _, rule := range report.Rules {
-		if (len(enabled) == 0 || slices.Contains(enabled, rule.ID)) && !slices.Contains(disabled, rule.ID) {
+		if slices.Contains(enabled, rule.ID) && !slices.Contains(disabled, rule.ID) {
 			s.rules[rule.ID] = true
 			modules[rule.Module] = true
 		}
@@ -78,8 +82,9 @@ func New(cfg Config) (*Suite, error) {
 }
 
 // expand returns the rules that a list of module and rule names
-// selects. It ignores empty names.
-func expand(names []string) ([]string, error) {
+// selects. A module name selects the opt-in rules of the module only if
+// optIn is true. It ignores empty names.
+func expand(names []string, optIn bool) ([]string, error) {
 	var out []string
 	for _, name := range names {
 		if name = strings.TrimSpace(name); name == "" {
@@ -87,7 +92,7 @@ func expand(names []string) ([]string, error) {
 		}
 		found := false
 		for _, rule := range report.Rules {
-			if rule.Module == name || rule.ID == name {
+			if rule.ID == name || rule.Module == name && (optIn || !rule.OptIn) {
 				out = append(out, rule.ID)
 				found = true
 			}

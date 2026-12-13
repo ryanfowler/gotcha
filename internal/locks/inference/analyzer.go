@@ -77,8 +77,10 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 		Doc: "reports struct fields accessed without their inferred mutex\n\n" +
 			"The analyzer infers which mutex guards each struct field from the\n" +
 			"accesses that hold one, without annotations. It reports accesses\n" +
-			"that do not hold the guard (unlocked-field-access) and writes made\n" +
-			"under a read lock (write-under-rlock).",
+			"that do not hold a guard that their function took and released\n" +
+			"(unlocked-field-access), all other accesses that do not hold the\n" +
+			"guard (unlocked-access-outlier), and writes made under a read lock\n" +
+			"(write-under-rlock).",
 		Requires:   []*analysis.Analyzer{lockset.Analyzer},
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {

@@ -161,6 +161,9 @@ func (c *checker) racesWithStarter(s *summary, g spawn, x, y access) bool {
 	if x.held.excludes(y.held) {
 		return false
 	}
+	if x.claimed && c.claims(y.at) {
+		return false
+	}
 	// Can an event after x be seen before y?
 	after := relevant(x.release, y)
 	if !g.leaves.has(after) || !y.enter.has(after) || !s.reaches(g.at, y.at, after, x.loc.Birth(), c.hearing(s, g)) {
@@ -178,6 +181,9 @@ func (c *checker) racesWithStarter(s *summary, g spawn, x, y access) bool {
 // is true if one statement in a loop starts both.
 func (c *checker) racesWithOther(s *summary, g spawn, x access, h spawn, y access, same bool) bool {
 	if x.held.excludes(y.held) {
+		return false
+	}
+	if x.claimed && y.claimed || same && c.claims(g.at) {
 		return false
 	}
 	birth := x.loc.Birth()

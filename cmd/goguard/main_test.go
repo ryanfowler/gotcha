@@ -42,7 +42,7 @@ func (s *Store) Get() int {
 	return s.n
 }
 
-func (s *Store) Peek() int { return s.n }
+func (s *Store) Peek() int { s.mu.Lock(); n := s.n; s.mu.Unlock(); return n + s.n }
 
 func pause() {}
 
@@ -92,7 +92,7 @@ func TestCheckText(t *testing.T) {
 		t.Fatalf("status = %d, want %d; stderr: %s", status, exitFindings, errOut)
 	}
 	for _, want := range []string{
-		"demo.go:22:39: warning: field Store.n is read without holding Store.mu",
+		"demo.go:22:81: warning: field Store.n is read without holding Store.mu",
 		"[unlocked-field-access]",
 		"demo.go:29:30: error: uintptr is converted back to unsafe.Pointer after a GC safepoint",
 		"\tdemo.go:28:7: GC safepoint: call to demo.pause",
@@ -123,7 +123,10 @@ type Stats struct{ hits int64 }
 func (s *Stats) Hit()        { atomic.AddInt64(&s.hits, 1) }
 func (s *Stats) Hits() int64 { return s.hits }
 `})
-	status, out, errOut := goguard(t, "check")
+	if _, out, _ := goguard(t, "check"); strings.Contains(out, "mixed-atomic-access") {
+		t.Errorf("an opt-in rule runs by default:\n%s", out)
+	}
+	status, out, errOut := goguard(t, "check", "-enable=races,mixed-atomic-access")
 	if status != exitFindings {
 		t.Fatalf("status = %d, want %d; stderr: %s", status, exitFindings, errOut)
 	}
@@ -221,9 +224,9 @@ func TestCheckModulesAndTuning(t *testing.T) {
 		{[]string{"-enable=locks", "-disable=unlocked-field-access"}, exitClean, "", "unlocked-field-access"},
 		{[]string{"-enable=races"}, exitClean, "", "unlocked-field-access"},
 		{[]string{"-disable=uintptr-safepoint"}, exitFindings, "unlocked-field-access", "uintptr-safepoint"},
-		// Five accesses are not enough for a guard that needs six.
-		{[]string{"-enable=locks", "-min-accesses=6"}, exitClean, "", "unlocked-field-access"},
-		// Four of five accesses hold the lock: 80%.
+		// Six accesses are not enough for a guard that needs seven.
+		{[]string{"-enable=locks", "-min-accesses=7"}, exitClean, "", "unlocked-field-access"},
+		// Five of six accesses hold the lock: 83%.
 		{[]string{"-enable=locks", "-dominance-ratio=0.9"}, exitClean, "", "unlocked-field-access"},
 	} {
 		status, out, errOut := goguard(t, append(append([]string{"check"}, tc.args...), ".")...)
@@ -265,10 +268,10 @@ func TestCheckIncludeTestsLocks(t *testing.T) {
 		"ext_test.go": "package demo_test\n\nimport \"example.com/demo\"\n\nvar _ = demo.Bad\n",
 	})
 	status, out, errOut := goguard(t, "check", "-enable=locks", "-include-tests", ".")
-	if status != exitFindings || strings.Count(out, "demo.go:22:39: warning") != 1 || strings.Count(out, "[unlocked-field-access]") != 1 {
+	if status != exitFindings || strings.Count(out, "demo.go:22:81: warning") != 1 || strings.Count(out, "[unlocked-field-access]") != 1 {
 		t.Errorf("want the finding in demo.go once; status %d:\n%s%s", status, out, errOut)
 	}
-	if !strings.Contains(out, "6/7") {
+	if !strings.Contains(out, "7/8") {
 		t.Errorf("the finding must count the accesses in the test file:\n%s", out)
 	}
 }
@@ -276,7 +279,7 @@ func TestCheckIncludeTestsLocks(t *testing.T) {
 // TestDeterministic checks that two runs give the same output. The
 // loader parses the files of a package in an order that changes.
 func TestDeterministic(t *testing.T) {
-	files := map[string]string{"store.go": "package demo\n\nimport \"sync\"\n\ntype Store struct {\n\tmu sync.Mutex\n\tn  int\n}\n\nfunc (s *Store) Peek() int { return s.n }\n"}
+	files := map[string]string{"store.go": "package demo\n\nimport \"sync\"\n\ntype Store struct {\n\tmu sync.Mutex\n\tn  int\n}\n\nfunc (s *Store) Peek() int { s.mu.Lock(); n := s.n; s.mu.Unlock(); return n + s.n }\n"}
 	for _, name := range []string{"a", "b", "c", "d", "e", "f", "g", "h"} {
 		files[name+".go"] = "package demo\n\nfunc (s *Store) M" + name + "() { s.mu.Lock(); s.n++; s.mu.Unlock() }\n"
 	}
@@ -328,7 +331,7 @@ func TestWorkspace(t *testing.T) {
 	}
 	// The text output names the files from the working directory.
 	t.Chdir(filepath.Join(dir, "b"))
-	if _, out, _ := goguard(t, "check", "."); !strings.HasPrefix(out, "demo.go:22:39: ") {
+	if _, out, _ := goguard(t, "check", "."); !strings.HasPrefix(out, "demo.go:22:81: ") {
 		t.Errorf("want paths relative to the working directory:\n%s", out)
 	}
 	t.Chdir(dir)
@@ -387,7 +390,7 @@ func TestBaseline(t *testing.T) {
 	if err := os.WriteFile(source, []byte(moved), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if status, out, _ := goguard(t, "check", "."); status != exitFindings || !strings.Contains(out, "demo.go:32:39") {
+	if status, out, _ := goguard(t, "check", "."); status != exitFindings || !strings.Contains(out, "demo.go:32:81") {
 		t.Fatalf("without the baseline, the finding must be at line 32; status %d:\n%s", status, out)
 	}
 	if status, out, _ := goguard(t, "check", "-baseline="+baseline, "."); status != exitClean || out != "" {

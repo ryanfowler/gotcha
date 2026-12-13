@@ -41,6 +41,8 @@ var Analyzer = &analysis.Analyzer{
 
 // Result is the lock-set view of one package.
 type Result struct {
+	// Package is the analyzed package.
+	Package *ssa.Package
 	// Funcs lists every analyzed function in source order. A closure
 	// follows the function that declares it.
 	Funcs []*FuncInfo
@@ -133,6 +135,9 @@ type Touch struct {
 	detached bool
 }
 
+// At returns the instruction that performs the access.
+func (t *Touch) At() ssa.Instruction { return t.at }
+
 // CallSite is one call, go, or defer statement.
 type CallSite struct {
 	Caller  *ssa.Function
@@ -175,7 +180,7 @@ func run(pass *analysis.Pass) (any, error) {
 	for _, fn := range a.prog.Funcs {
 		a.info(fn)
 	}
-	res := &Result{DynamicLockTypes: a.dynamic}
+	res := &Result{Package: a.prog.SSA.Pkg, DynamicLockTypes: a.dynamic}
 	for _, fn := range a.prog.Funcs {
 		if fi := a.infos[fn]; fi != nil {
 			res.Funcs = append(res.Funcs, fi)
@@ -488,6 +493,13 @@ type lockOp struct {
 	acquire bool
 	mode    facts.LockMode
 	try     bool
+}
+
+// IsLockOp reports whether a call locks or unlocks a mutex or a similar
+// type.
+func IsLockOp(call *ssa.CallCommon) bool {
+	_, ok := classifyLockOp(call)
+	return ok
 }
 
 func classifyLockOp(call *ssa.CallCommon) (lockOp, bool) {

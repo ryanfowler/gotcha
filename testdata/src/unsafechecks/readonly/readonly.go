@@ -82,12 +82,12 @@ func LegacyCast(s string) {
 
 func LegacyHeader(s string) {
 	var b []byte
-	sh := (*reflect.StringHeader)(unsafe.Pointer(&s)) // want `reflect.StringHeader is deprecated`
-	bh := (*reflect.SliceHeader)(unsafe.Pointer(&b))  // want `reflect.SliceHeader is deprecated`
-	bh.Data = sh.Data                                 // want `reflect.SliceHeader is deprecated` `reflect.StringHeader is deprecated`
-	bh.Len = sh.Len                                   // want `reflect.SliceHeader is deprecated` `reflect.StringHeader is deprecated`
-	bh.Cap = sh.Len                                   // want `reflect.SliceHeader is deprecated` `reflect.StringHeader is deprecated`
-	b[0] = 'x'                                        // want `write to a byte slice that shares the memory of a string`
+	sh := (*reflect.StringHeader)(unsafe.Pointer(&s))
+	bh := (*reflect.SliceHeader)(unsafe.Pointer(&b))
+	bh.Data = sh.Data
+	bh.Len = sh.Len
+	bh.Cap = sh.Len
+	b[0] = 'x' // want `write to a byte slice that shares the memory of a string`
 }
 
 // The slice is nil or the string: the only memory is that of the

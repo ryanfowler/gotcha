@@ -17,6 +17,7 @@ const (
 // Rule identifiers.
 const (
 	RuleUnlockedFieldAccess = "unlocked-field-access"
+	RuleUnlockedOutlier     = "unlocked-access-outlier"
 	RuleWriteUnderRLock     = "write-under-rlock"
 	RuleUintptrSafepoint    = "uintptr-safepoint"
 	RuleUnsafeAlign         = "unsafe-align"
@@ -44,46 +45,56 @@ type RuleInfo struct {
 	Severity string
 	Summary  string
 	Help     string
+	// OptIn is true for a rule that finds suspicious code and cannot
+	// prove a defect. Such a rule runs only if the configuration names
+	// it: neither the default nor the name of its module selects it.
+	//
+	// A finding of any other rule that is not a defect is a bug in
+	// goguard.
+	OptIn bool
 }
 
 // Rules lists every rule that goguard can report.
 var Rules = []RuleInfo{
 	{RuleUnlockedFieldAccess, ModuleLocks, SeverityWarning,
-		"Struct field accessed without its inferred guard",
-		"Most accesses to this field hold one mutex. This access does not. Hold the mutex here, or make the field safe to use without it."},
+		"Struct field used again after its mutex was released",
+		"The function holds the mutex for this field, releases it, and then uses the field again. Another goroutine can change the field in between. Copy the value while the mutex is held, or hold the mutex longer.", false},
+	{RuleUnlockedOutlier, ModuleLocks, SeverityWarning,
+		"Struct field accessed without the mutex that most accesses hold",
+		"Most accesses to this field hold one mutex. This access does not. The code can be correct, for example if no other goroutine runs yet. Hold the mutex here, or make the field safe to use without it.", true},
 	{RuleWriteUnderRLock, ModuleLocks, SeverityError,
 		"Struct field written while only a read lock is held",
-		"A read lock lets other readers run at the same time. Take the write lock before you change the field."},
+		"A read lock lets other readers run at the same time. Take the write lock before you change the field.", false},
 	{RuleUintptrSafepoint, ModuleUnsafe, SeverityError,
 		"uintptr derived from a Go pointer is live across a GC safepoint",
-		"The garbage collector does not treat a uintptr as a reference. Convert to uintptr and back to unsafe.Pointer in one expression, or use unsafe.Add."},
+		"The garbage collector does not treat a uintptr as a reference. Convert to uintptr and back to unsafe.Pointer in one expression, or use unsafe.Add.", false},
 	{RuleUnsafeAlign, ModuleUnsafe, SeverityWarning,
 		"unsafe.Pointer cast that accesses memory after an object, or misaligns a pointer",
-		"The object is too small, or not aligned, for the target type. Make the object with the target type, or use encoding/binary to read and write its bytes."},
+		"The object is too small, or not aligned, for the target type. Make the object with the target type, or use encoding/binary to read and write its bytes.", false},
 	{RuleAtomicAlign32, ModuleUnsafe, SeverityWarning,
 		"64-bit atomic operation on a field that is not 64-bit aligned on 32-bit platforms",
-		"Move the field to the start of the struct, or use atomic.Int64 or atomic.Uint64."},
+		"Move the field to the start of the struct, or use atomic.Int64 or atomic.Uint64.", false},
 	{RuleReadonlyMutation, ModuleUnsafe, SeverityError,
 		"Write to a byte slice that aliases a string",
-		"String memory is immutable. Copy the string to a new byte slice before you change it."},
+		"String memory is immutable. Copy the string to a new byte slice before you change it.", false},
 	{RuleLegacyHeader, ModuleUnsafe, SeverityWarning,
-		"Use of reflect.SliceHeader or reflect.StringHeader",
-		"These types are deprecated. Use unsafe.Slice and unsafe.SliceData, or unsafe.String and unsafe.StringData."},
+		"Slice or string made from a reflect.SliceHeader or reflect.StringHeader variable",
+		"The header holds the address as a uintptr, which does not keep the data alive. Use unsafe.Slice or unsafe.String.", false},
 	{RuleCgoNestedPtr, ModuleUnsafe, SeverityError,
 		"Go memory that contains Go pointers is passed to C",
-		"The cgo rules forbid this. Copy the data to C memory, or pass a runtime/cgo.Handle."},
+		"The cgo rules forbid this. Copy the data to C memory, or pass a runtime/cgo.Handle.", false},
 	{RuleGoroutineRace, ModuleRaces, SeverityError,
 		"Variable shared between goroutines without synchronization",
-		"Two goroutines can use this variable at the same time, and one of them writes it. Hold one mutex for both accesses, send the value on a channel, or wait for the goroutine before the next access."},
+		"Two goroutines can use this variable at the same time, and one of them writes it. Hold one mutex for both accesses, send the value on a channel, or wait for the goroutine before the next access.", false},
 	{RuleCloseRace, ModuleRaces, SeverityError,
 		"Channel closed while another goroutine can send on it or close it",
-		"A send on a closed channel panics, and so does a second close. Close the channel in the goroutine that sends, or wait for all the senders first."},
+		"A send on a closed channel panics, and so does a second close. Close the channel in the goroutine that sends, or wait for all the senders first.", false},
 	{RuleMixedAtomic, ModuleRaces, SeverityWarning,
 		"Struct field accessed both with and without sync/atomic",
-		"An atomic access does not protect against a plain access at the same time. Use sync/atomic for every access, or give the field a type of sync/atomic, such as atomic.Int64."},
+		"An atomic access does not protect against a plain access at the same time. Use sync/atomic for every access, or give the field a type of sync/atomic, such as atomic.Int64. The code can be correct if the plain access cannot run at the same time as another goroutine.", true},
 	{RuleTestEnd, ModuleRaces, SeverityWarning,
 		"Goroutine can use a test after the test ends",
-		"A call such as t.Log panics after the test ends, and the panic can stop another test. Wait for the goroutine before the test returns."},
+		"A call such as t.Log panics after the test ends, and the panic can stop another test. Wait for the goroutine before the test returns.", false},
 }
 
 // LookupRule returns the description of a rule.
@@ -94,6 +105,17 @@ func LookupRule(id string) (RuleInfo, bool) {
 		}
 	}
 	return RuleInfo{}, false
+}
+
+// OptInRules returns the identifiers of the rules that run only on request.
+func OptInRules() []string {
+	var out []string
+	for _, r := range Rules {
+		if r.OptIn {
+			out = append(out, r.ID)
+		}
+	}
+	return out
 }
 
 // EvidenceStep is one source location that explains a finding.
@@ -168,7 +190,7 @@ const (
 	CellLock       = "lock"        // guard held exclusively
 	CellRLock      = "rlock"       // guard held shared, for a read
 	CellRLockWrite = "rlock-write" // write-under-rlock finding
-	CellUnlocked   = "unlocked"    // unlocked-field-access finding
+	CellUnlocked   = "unlocked"    // access without the guard
 	CellExempt     = "exempt"      // not counted: constructor, atomic, immutable, ...
 	CellNone       = "none"        // the field has no inferred guard
 )

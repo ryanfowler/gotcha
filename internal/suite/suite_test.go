@@ -38,7 +38,7 @@ func (s *Store) Get() int {
 	return s.n
 }
 
-func (s *Store) Peek() int { return s.n }
+func (s *Store) Peek() int { s.mu.Lock(); n := s.n; s.mu.Unlock(); return n + s.n }
 
 func pause() {}
 
@@ -83,6 +83,27 @@ func TestSelection(t *testing.T) {
 		}
 		if err := analysis.Validate([]*analysis.Analyzer{s.Reporter()}); err != nil {
 			t.Errorf("%s: the reporter is not valid: %v", tc.name, err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name            string
+		enable, disable []string
+		want            bool
+	}{
+		{"default", nil, nil, false},
+		{"module", []string{"locks"}, nil, false},
+		{"rule", []string{report.RuleUnlockedOutlier}, nil, true},
+		{"modules and rule", []string{"locks", "races", report.RuleUnlockedOutlier}, nil, true},
+		{"module off", []string{"unsafe", report.RuleUnlockedOutlier}, []string{"locks"}, false},
+	} {
+		s, err := New(config(tc.enable, tc.disable))
+		if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
+		}
+		if got := s.rules[report.RuleUnlockedOutlier]; got != tc.want {
+			t.Errorf("%s: opt-in rule selected: %t, want %t", tc.name, got, tc.want)
 		}
 	}
 

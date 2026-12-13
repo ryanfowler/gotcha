@@ -28,7 +28,7 @@ var Analyzer = &analysis.Analyzer{
 		"atomic-align-32: a 64-bit atomic operation on a field that is not\n" +
 		"64-bit aligned on 32-bit platforms.\n" +
 		"readonly-mutation: a write to a byte slice that shares the memory of a string.\n" +
-		"legacy-header: use of reflect.SliceHeader or reflect.StringHeader.\n" +
+		"legacy-header: a slice or a string made from a reflect.SliceHeader or reflect.StringHeader variable.\n" +
 		"cgo-nested-ptr: Go memory that contains Go pointers passed to C.",
 	Requires:   []*analysis.Analyzer{engine.Analyzer, provenance.Analyzer},
 	ResultType: reflect.TypeFor[*Result](),
@@ -100,24 +100,6 @@ func (c *checker) emit(fn *ssa.Function, rule string, pos token.Pos, msg string,
 	c.reported[key] = true
 	symbol := engine.Frame(fn).RelString(c.pass.Pkg)
 	c.findings = append(c.findings, report.Emit(c.pass, rule, pos, symbol, msg, evidence))
-}
-
-// dominates reports whether instruction a always runs before
-// instruction b.
-func dominates(a, b ssa.Instruction) bool {
-	ab, bb := a.Block(), b.Block()
-	if ab != bb {
-		return ab.Dominates(bb)
-	}
-	for _, instr := range ab.Instrs {
-		if instr == a {
-			return true
-		}
-		if instr == b {
-			return false
-		}
-	}
-	return false
 }
 
 // unreachable reports whether a constant condition excludes block b, as

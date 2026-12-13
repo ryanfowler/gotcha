@@ -3,10 +3,12 @@ package checks
 import (
 	"fmt"
 	"go/types"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/goguard/internal/engine"
 	"github.com/ryanfowler/goguard/internal/report"
 	"github.com/ryanfowler/goguard/internal/unsafeaudit/provenance"
 )
@@ -83,7 +85,7 @@ func (c *checker) checkCArg(fn *ssa.Function, call ssa.Instruction, name string,
 		return
 	}
 	path, kind, found := goPointer(elem)
-	if !found || pinned(fn, call) {
+	if !found || pinned(fn, call) || c.holdsNoGoPointer(arg, call) {
 		return
 	}
 	what := types.TypeString(elem, types.RelativeTo(c.pass.Pkg))
@@ -92,6 +94,78 @@ func (c *checker) checkCArg(fn *ssa.Function, call ssa.Instruction, name string,
 	}
 	c.emit(fn, report.RuleCgoNestedPtr, call.Pos(), fmt.Sprintf(
 		"Go memory passed to C.%s contains a Go pointer: %s (%s)", name, what, kind))
+}
+
+// holdsNoGoPointer reports whether arg points to a variable of the code at
+// hand that gets no Go pointer before site. The type of such a variable
+// shows room for a Go pointer, but the memory holds none: it is an output
+// parameter of the C function, or it holds only nil and string constants,
+// which are not in the Go heap.
+func (c *checker) holdsNoGoPointer(arg ssa.Value, site ssa.Instruction) bool {
+	for {
+		switch x := arg.(type) {
+		case *ssa.Convert:
+			arg = x.X
+		case *ssa.ChangeType:
+			arg = x.X
+		case *ssa.FieldAddr:
+			arg = x.X
+		case *ssa.IndexAddr:
+			arg = x.X
+		case *ssa.Slice:
+			arg = x.X
+		case *ssa.FreeVar:
+			// cgo puts the call into a function literal.
+			closure := closureOf(x.Parent())
+			if closure == nil {
+				return false
+			}
+			arg, site = closure.Bindings[slices.Index(x.Parent().FreeVars, x)], closure
+		case *ssa.Alloc:
+			return !c.getsGoPointer(x, x, site)
+		default:
+			return false
+		}
+	}
+}
+
+// getsGoPointer reports whether the code can store a Go pointer in the
+// memory at addr, which is a part of the variable v, before site.
+func (c *checker) getsGoPointer(v *ssa.Alloc, addr ssa.Value, site ssa.Instruction) bool {
+	for _, ref := range *addr.Referrers() {
+		switch x := ref.(type) {
+		case *ssa.Store:
+			if x.Addr != addr || !engine.MayPrecede(x, site, v) {
+				continue
+			}
+			if _, constant := x.Val.(*ssa.Const); constant || c.prov.Of(x.Val).Kind == provenance.ProvForeign {
+				continue
+			}
+			if _, _, found := goPointer(x.Val.Type()); found {
+				return true
+			}
+		case *ssa.FieldAddr, *ssa.IndexAddr, *ssa.Slice:
+			if c.getsGoPointer(v, x.(ssa.Value), site) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// closureOf returns the instruction that makes the function literal fn, or
+// nil if there is not exactly one.
+func closureOf(fn *ssa.Function) *ssa.MakeClosure {
+	var out *ssa.MakeClosure
+	for _, ref := range *fn.Referrers() {
+		if x, ok := ref.(*ssa.MakeClosure); ok {
+			if out != nil {
+				return nil
+			}
+			out = x
+		}
+	}
+	return out
 }
 
 // pinned reports whether the code pins a pointer with runtime.Pinner
@@ -110,7 +184,7 @@ func pinned(fn *ssa.Function, instr ssa.Instruction) bool {
 				if !ok || !isPin(call.Common().StaticCallee()) {
 					continue
 				}
-				if f != fn || dominates(in, instr) {
+				if f != fn || engine.Dominates(in, instr) {
 					return true
 				}
 			}

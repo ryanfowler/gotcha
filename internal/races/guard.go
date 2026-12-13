@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/goguard/internal/engine"
 )
 
 // guard is a condition that has one known result whenever an instruction
@@ -22,16 +24,9 @@ type guard struct {
 // guards returns the conditions that control an instruction.
 func guards(instr ssa.Instruction) []guard {
 	var out []guard
-	for b := instr.Block(); b != nil; b = b.Idom() {
-		if len(b.Preds) != 1 {
-			continue
-		}
-		pred := b.Preds[0]
-		branch, ok := pred.Instrs[len(pred.Instrs)-1].(*ssa.If)
-		if !ok || pred.Succs[0] == pred.Succs[1] {
-			continue
-		}
-		g := guard{cond: branch.Cond, holds: pred.Succs[0] == b}
+	engine.Conditions(instr, func(branch *ssa.If, holds bool) {
+		pred := branch.Block()
+		g := guard{cond: branch.Cond, holds: holds}
 		for _, p := range pred.Preds {
 			g.loop = g.loop || pred.Dominates(p)
 		}
@@ -43,7 +38,7 @@ func guards(instr ssa.Instruction) []guard {
 			g.cond, g.holds = not.X, !g.holds
 		}
 		out = append(out, g)
-	}
+	})
 	return out
 }
 
@@ -65,6 +60,9 @@ func (g guard) comparesToNil(stable func(ssa.Value) bool) bool {
 		return false
 	}
 	if load, ok := value.(*ssa.UnOp); ok && isLoad(load) {
+		if _, local := load.X.(*ssa.Alloc); local {
+			return true // a parameter or variable that a closure uses too
+		}
 		return stable != nil && stable(load.X)
 	}
 	return true

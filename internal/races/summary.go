@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -83,6 +84,9 @@ type access struct {
 	split   bool
 	// maybe is true if the access runs only under a condition.
 	maybe bool
+	// claimed is true if at most one of the goroutines that run the same
+	// code makes the access; see checker.claims.
+	claimed bool
 	// once is the sync.Once that guards the access, if it comes from
 	// (*sync.Once).Do.
 	once engine.Location
@@ -175,7 +179,8 @@ func (c *checker) summary(fn *ssa.Function, ctx context) *summary {
 			}
 		}
 	}
-	s.ends = !s.through().has(0) && c.exits(fn)
+	returns := slices.ContainsFunc(s.returns(), func(ret *ssa.Return) bool { return s.free[ret].has(0) })
+	s.ends = !returns && c.exits(fn)
 	// Prefer a direct write as the example, and then the first in the
 	// source.
 	sortBy(c, s.accesses, func(a access) token.Pos { return a.pos })
@@ -368,6 +373,9 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			isGo, end = true, byIdle|byCancel|bySignal
 			value, args = arg, nil
 		} else if arg, waitCancel, ok := afterFunc(x); ok {
+			if isParked(x) {
+				return
+			}
 			isGo, end = true, byIdle
 			if waitCancel {
 				goEnter = without(byCancel)
@@ -426,6 +434,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			if recordBody {
 				a.bodyAt = a.at
 				a.calleeEnter = a.enter
+				a.claimed = c.claims(a.at)
 			}
 			a.enter &= enter(a)
 			a.release |= release(a)
@@ -462,11 +471,11 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 	}
 	_, isDefer := call.(*ssa.Defer)
 	called := inner.accesses
+	if !isGo && inner.ends {
+		return // nothing runs beside the end of the process for long
+	}
 	if !isGo {
-		if inner.ends {
-			return // nothing runs beside the end of the process for long
-		}
-		called = slices.DeleteFunc(slices.Clone(called), func(a access) bool { return dependsOnState(a.at, c.stable) })
+		called = c.certainAccesses(inner)
 	}
 	whole := func(a access) signals { return inner.free[a.at] }
 	rest := func(a access) channel { return inner.after[a.at] }
@@ -480,16 +489,22 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		goWhole := func(a access) signals { return inner.free[a.at] & goEnter }
 		s.spawns = append(s.spawns, spawn{
 			at: call, pos: call.Pos(), body: target.fn, ctx: target.ctx, starts: everySignal, leaves: everySignal,
-			accesses: thread(inner.accesses, goWhole, func(a access) channel { return rest(a) | end }, nil, nil, true),
+			accesses: thread(called, goWhole, func(a access) channel { return rest(a) | end }, nil, nil, true),
 		})
 		for _, g := range inner.spawns {
 			if len(s.spawns) >= maxSpawns {
 				break
 			}
 			start := func(access) signals { return inner.free[g.at] & g.starts }
+			accesses := thread(g.accesses, start, nothing, nil, nil, false)
+			if c.claims(g.at) {
+				for i := range accesses {
+					accesses[i].claimed = true
+				}
+			}
 			s.spawns = append(s.spawns, spawn{
 				at: call, pos: g.pos, body: g.body, ctx: g.ctx, starts: everySignal, leaves: everySignal,
-				accesses: thread(g.accesses, start, nothing, nil, nil, false),
+				accesses: accesses,
 			})
 		}
 		return
@@ -536,7 +551,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 	for _, a := range thread(called, whole, rest, callHeld, via, false) {
 		s.add(a)
 	}
-	for _, g := range inner.spawns {
+	for _, g := range c.certainSpawns(inner) {
 		if len(s.spawns) >= maxSpawns {
 			break
 		}
@@ -545,6 +560,22 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			accesses: thread(g.accesses, asIs, nothing, nil, nil, false),
 		})
 	}
+}
+
+// certainAccesses returns the accesses that a caller of the function of s
+// can rely on: those that do not depend on the state of the program.
+func (c *checker) certainAccesses(s *summary) []access {
+	return slices.DeleteFunc(slices.Clone(s.accesses), func(a access) bool { return dependsOnState(a.at, c.stable) })
+}
+
+// certainSpawns is certainAccesses for the goroutines that a call starts,
+// as in
+//
+//	if s.closed { return }
+//	s.closed = true
+//	go s.shutdown()
+func (c *checker) certainSpawns(s *summary) []spawn {
+	return slices.DeleteFunc(slices.Clone(s.spawns), func(g spawn) bool { return dependsOnState(g.at, c.stable) })
 }
 
 // importResolvedCallback imports a single resolved callback (e.g. one element
@@ -568,10 +599,7 @@ func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, c
 	maps.Copy(s.relays, inner.relays)
 	move := c.translator(s, call, inner, t)
 	via := []token.Pos{call.Pos()}
-	for _, a := range inner.accesses {
-		if dependsOnState(a.at, c.stable) {
-			continue
-		}
+	for _, a := range c.certainAccesses(inner) {
 		loc, ok := move(a.loc)
 		if !ok {
 			continue
@@ -585,7 +613,7 @@ func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, c
 		c.noteSplit(&a, call)
 		s.add(a)
 	}
-	for _, g := range inner.spawns {
+	for _, g := range c.certainSpawns(inner) {
 		if len(s.spawns) >= maxSpawns {
 			break
 		}
@@ -1106,7 +1134,7 @@ func resolveOnceWrapper(v ssa.Value) *ssa.Call {
 // path reaching at.
 func (s *summary) alreadyOnce(loc engine.Location, at ssa.Instruction) bool {
 	for _, o := range s.onces {
-		if o.loc.Same(loc) && dominatesInstr(o.at, at) {
+		if o.loc.Same(loc) && engine.Dominates(o.at, at) {
 			return true
 		}
 	}
@@ -1120,19 +1148,11 @@ func (s *summary) alwaysRuns(instr ssa.Instruction) bool {
 		return false
 	}
 	for _, ret := range rets {
-		if !dominatesInstr(instr, ret) {
+		if !engine.Dominates(instr, ret) {
 			return false
 		}
 	}
 	return true
-}
-
-func dominatesInstr(a, b ssa.Instruction) bool {
-	if a.Block() == b.Block() {
-		instrs := a.Block().Instrs
-		return slices.Index(instrs, a) < slices.Index(instrs, b)
-	}
-	return a.Block().Dominates(b.Block())
 }
 
 // afterFunc returns the callback of a call of time.AfterFunc or
@@ -1154,6 +1174,14 @@ func afterFunc(call *ssa.Call) (fn ssa.Value, waitCancel, ok bool) {
 		return call.Call.Args[1], true, true
 	}
 	return nil, false, false
+}
+
+// isParked reports whether a call of time.AfterFunc makes a timer that
+// does not fire while the program runs: the duration is a constant of a
+// year or more. Such code starts the timer later, with Reset.
+func isParked(call *ssa.Call) bool {
+	d, ok := call.Call.Args[0].(*ssa.Const)
+	return ok && d.Value != nil && d.Int64() >= int64(365*24*time.Hour)
 }
 
 // groupFunc returns the function that a call of WaitGroup.Go,

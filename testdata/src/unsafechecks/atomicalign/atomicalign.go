@@ -170,3 +170,18 @@ type Box[T any] struct {
 func (b *Box[T]) Inc() {
 	atomic.AddInt64(&b.n, 1)
 }
+
+// The outer struct moves the counter to a multiple of 8.
+type tail struct {
+	state uint32
+	n     uint64
+}
+
+type outer struct {
+	flags uint32
+	tail  tail
+}
+
+func (t *tail) Inc() { atomic.AddUint64(&t.n, 1) }
+
+func (o *outer) Inc() { o.tail.Inc() }

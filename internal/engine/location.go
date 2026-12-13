@@ -126,6 +126,12 @@ func (l Location) Birth() ssa.Instruction {
 	if l.birth != nil {
 		return l.birth
 	}
+	if result, ok := l.Root.(*ssa.Extract); ok {
+		// The call creates the object, and not the selection of one of
+		// its results.
+		birth, _ := result.Tuple.(ssa.Instruction)
+		return birth
+	}
 	birth, _ := l.Root.(ssa.Instruction)
 	return birth
 }

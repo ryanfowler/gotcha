@@ -2,11 +2,13 @@ package inference_test
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
 	"github.com/ryanfowler/goguard/internal/locks/inference"
+	"github.com/ryanfowler/goguard/internal/report"
 )
 
 func testdata(t *testing.T) string {
@@ -21,6 +23,22 @@ func testdata(t *testing.T) string {
 // TestPositives checks the accesses that must be reported.
 func TestPositives(t *testing.T) {
 	analysistest.Run(t, testdata(t), inference.Analyzer, "inference/positives")
+}
+
+// TestProven checks the difference between a proven defect and an outlier.
+func TestProven(t *testing.T) {
+	res := analysistest.Run(t, testdata(t), inference.Analyzer, "inference/proven")
+	for _, r := range res {
+		for _, f := range r.Result.(*inference.Result).Findings {
+			want := report.RuleUnlockedOutlier
+			if strings.Contains(f.Message, "then released") {
+				want = report.RuleUnlockedFieldAccess
+			}
+			if f.Rule != want {
+				t.Errorf("line %d: rule %s, want %s", f.Line, f.Rule, want)
+			}
+		}
+	}
 }
 
 // TestTraps checks code that looks unsafe and is not: no diagnostics.

@@ -2,6 +2,7 @@ package races
 
 import (
 	"go/token"
+	"go/types"
 	"maps"
 	"slices"
 
@@ -263,7 +264,7 @@ func (f *flow) enters(b ssa.Instruction, m channel, h *hearing) bool {
 func (f *flow) leaves(a ssa.Instruction) signals {
 	var out signals
 	for m := channel(0); m < channelSets; m++ {
-		for _, ret := range f.returns() {
+		for _, ret := range f.successes() {
 			if f.reaches(a, ret, m, nil, nil) {
 				out |= 1 << m
 				break
@@ -276,7 +277,7 @@ func (f *flow) leaves(a ssa.Instruction) signals {
 // through returns the channel sets that a call of the function can avoid.
 func (f *flow) through() signals {
 	var out signals
-	for _, ret := range f.returns() {
+	for _, ret := range f.successes() {
 		out |= f.free[ret]
 	}
 	return out
@@ -293,4 +294,98 @@ func (f *flow) returns() []*ssa.Return {
 		}
 	}
 	return out
+}
+
+// successes returns the returns of the function, without those that tell
+// the caller that a wait failed:
+//
+//	select {
+//	case <-done:
+//		return nil
+//	case <-time.After(limit):
+//		return errors.New("timeout")
+//	}
+//
+// The caller can see that the goroutine did not finish, and normally
+// stops. What the caller does later is therefore no evidence. If the
+// function has no other returns, all of them count.
+func (f *flow) successes() []*ssa.Return {
+	all := f.returns()
+	if ok := slices.DeleteFunc(slices.Clone(all), abandonsWait); len(ok) > 0 {
+		return ok
+	}
+	return all
+}
+
+// abandonsWait reports whether a return statement belongs to a case of a
+// select statement and returns an error that is not nil.
+func abandonsWait(ret *ssa.Return) bool {
+	conds := guards(ret)
+	if len(ret.Results) == 0 || !slices.ContainsFunc(conds, guard.isSelect) {
+		return false
+	}
+	err := returned(ret, len(ret.Results)-1)
+	if !types.Identical(err.Type(), types.Universe.Lookup("error").Type()) {
+		return false
+	}
+	switch x := err.(type) {
+	case *ssa.MakeInterface:
+		return true
+	case *ssa.UnOp:
+		// A package variable such as context.DeadlineExceeded.
+		if _, ok := x.X.(*ssa.Global); ok && isLoad(x) {
+			return true
+		}
+	case *ssa.Call:
+		if makesError(x) {
+			return true
+		}
+	}
+	for _, g := range conds {
+		if cond, ok := g.cond.(*ssa.BinOp); ok && cond.X == err && isNilConst(cond.Y) &&
+			(cond.Op == token.NEQ && g.holds || cond.Op == token.EQL && !g.holds) {
+			return true
+		}
+	}
+	return false
+}
+
+// returned returns result i of a return statement. In a function with a
+// defer statement, SSA form stores the result in a variable first.
+func returned(ret *ssa.Return, i int) ssa.Value {
+	load, ok := ret.Results[i].(*ssa.UnOp)
+	if !ok || !isLoad(load) {
+		return ret.Results[i]
+	}
+	if _, local := load.X.(*ssa.Alloc); local {
+		for _, instr := range slices.Backward(ret.Block().Instrs) {
+			if store, ok := instr.(*ssa.Store); ok && store.Addr == load.X {
+				return store.Val
+			}
+		}
+	}
+	return load
+}
+
+func isNilConst(v ssa.Value) bool {
+	k, ok := v.(*ssa.Const)
+	return ok && k.Value == nil
+}
+
+// makesError reports whether a call always returns an error: errors.New,
+// fmt.Errorf, or the method Err of a context, which code calls after the
+// context is done.
+func makesError(call *ssa.Call) bool {
+	obj := call.Call.Method
+	if callee := call.Call.StaticCallee(); callee != nil {
+		obj, _ = callee.Object().(*types.Func)
+	}
+	if obj == nil || obj.Pkg() == nil {
+		return false
+	}
+	switch obj.Pkg().Path() + "." + obj.Name() {
+	case "errors.New", "fmt.Errorf", "context.Err":
+		return true
+	}
+	return false
 }

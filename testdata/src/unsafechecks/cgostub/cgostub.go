@@ -107,7 +107,37 @@ func SendAsC(r *Request) {
 	_Cfunc_submit((*_Ctype_struct_req)(unsafe.Pointer(r))) // want `Go memory passed to C.submit contains a Go pointer: Request.Payload \(string\)`
 }
 
+// A local variable that holds a Go pointer.
+func SendLocal(name string) {
+	var r Request
+	r.Payload = name
+	_Cfunc_send(&r) // want `contains a Go pointer: Request.Payload`
+}
+
 // ---- False-positive traps.
+
+// The variable holds no Go pointer at the call.
+func Unset() string {
+	var s string
+	_Cfunc_process(unsafe.Pointer(&s))
+	s = string([]byte("x"))
+	var r Request
+	r.ID = 1
+	r.Payload = "constant"
+	_Cfunc_send(&r)
+	func() { _Cfunc_process(unsafe.Pointer(&r)) }()
+	return s
+}
+
+func UnsetInLoop(names []string) (out []string) {
+	for _, name := range names {
+		var v struct{ p *string }
+		_Cfunc_process(unsafe.Pointer(&v))
+		v.p = &name
+		out = append(out, *v.p)
+	}
+	return out
+}
 
 func Sum(xs []int32) int32 {
 	return _Cfunc_sum(&xs[0], int32(len(xs)))

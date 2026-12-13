@@ -193,3 +193,57 @@ func waitBefore() int {
 	go func() { n = 1 }()
 	return n // want `n is read here and written`
 }
+
+// The callee does not tell the caller that the time is over.
+func waitAtMost(done chan struct{}) {
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+	}
+}
+
+func timeoutInCallee() int {
+	n := 0
+	done := make(chan struct{})
+	go func() {
+		n = 1
+		close(done)
+	}()
+	waitAtMost(done)
+	return n // want `n is read here and written`
+}
+
+// The callee checks an argument. The check does not depend on the state.
+func startChecked(p *int) {
+	if p == nil {
+		return
+	}
+	go func() { *p = 1 }()
+}
+
+func spawnAfterNilCheck() int {
+	n := 0
+	startChecked(&n)
+	return n // want `n is read here and written`
+}
+
+// Both goroutines pass when the mode is set.
+type worker struct {
+	mu    sync.Mutex
+	debug bool
+	n     int
+}
+
+func (w *worker) count() {
+	w.mu.Lock()
+	debug := w.debug
+	w.mu.Unlock()
+	if debug {
+		w.n++ // want `w.n is written`
+	}
+}
+
+func twoWorkers(w *worker) {
+	go w.count()
+	go w.count()
+}

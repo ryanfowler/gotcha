@@ -439,7 +439,7 @@ func (c *checker) bindPinnedFields(call ssa.CallInstruction, paramIdx int, p *ss
 			continue
 		}
 		s := stores[0]
-		if !dominatesInstr(s, call) || !isSharedStoredValue(s.Val, s) {
+		if !engine.Dominates(s, call) || !isSharedStoredValue(s.Val, s) {
 			continue
 		}
 		// Ensure no go statement can run between s and call.

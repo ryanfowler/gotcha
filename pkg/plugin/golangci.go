@@ -53,7 +53,8 @@ type Settings struct {
 	IncludeTests bool `json:"include-tests"`
 	// Enable and Disable select modules ("locks", "unsafe", "races") and
 	// rules, as the flags -enable and -disable of "goguard check" do. The
-	// default is all rules.
+	// default is all modules. Enable must name an opt-in rule, such as
+	// "unlocked-access-outlier" or "mixed-atomic-access", to run it.
 	Enable  []string `json:"enable"`
 	Disable []string `json:"disable"`
 }

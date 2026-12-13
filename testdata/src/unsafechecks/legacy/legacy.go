@@ -3,43 +3,77 @@ package legacy
 
 import (
 	"reflect"
+	"runtime"
 	"unsafe"
 )
 
 // ---- True positives.
 
-func Cast(b []byte) uintptr {
-	h := (*reflect.SliceHeader)(unsafe.Pointer(&b)) // want `reflect.SliceHeader is deprecated and unsafe with the garbage collector; use unsafe.Slice and unsafe.SliceData`
-	return h.Data                                   // want `reflect.SliceHeader is deprecated`
+func Literal(p *byte, n int) []byte {
+	h := reflect.SliceHeader{Data: uintptr(unsafe.Pointer(p)), Len: n, Cap: n}
+	return *(*[]byte)(unsafe.Pointer(&h)) // want `a variable of type reflect.SliceHeader does not keep its data alive; .* use unsafe.Slice`
 }
 
-func StringCast(s string) int {
-	h := (*reflect.StringHeader)(unsafe.Pointer(&s)) // want `reflect.StringHeader is deprecated and unsafe with the garbage collector; use unsafe.String and unsafe.StringData`
-	return h.Len                                     // want `reflect.StringHeader is deprecated`
+func Variable(b []byte) string {
+	var h reflect.StringHeader
+	h.Data = uintptr(unsafe.Pointer(&b[0]))
+	h.Len = len(b)
+	return *(*string)(unsafe.Pointer(&h)) // want `a variable of type reflect.StringHeader does not keep its data alive; .* use unsafe.String`
 }
 
-func Literal(p unsafe.Pointer, n int) []byte {
-	h := reflect.SliceHeader{Data: uintptr(p), Len: n, Cap: n} // want `reflect.SliceHeader is deprecated`
+func Copy(b []byte) []int8 {
+	h := *(*reflect.SliceHeader)(unsafe.Pointer(&b))
+	return *(*[]int8)(unsafe.Pointer(&h)) // want `reflect.SliceHeader does not keep`
+}
+
+func FromString(s string) []byte {
+	sh := (*reflect.StringHeader)(unsafe.Pointer(&s))
+	h := reflect.SliceHeader{Data: sh.Data, Len: sh.Len, Cap: sh.Len}
+	return *(*[]byte)(unsafe.Pointer(&h)) // want `reflect.SliceHeader does not keep`
+}
+
+// ---- False-positive traps.
+
+// The address can be that of a mapped file.
+func Mapped(addr uintptr, n int) []byte {
+	h := reflect.SliceHeader{Data: addr, Len: n, Cap: n}
 	return *(*[]byte)(unsafe.Pointer(&h))
 }
 
-func Variable() int {
-	var h reflect.StringHeader // want `reflect.StringHeader is deprecated`
-	return h.Len               // want `reflect.StringHeader is deprecated`
+// The string stays alive until after the conversion.
+func KeptAlive(s string) []byte {
+	sh := (*reflect.StringHeader)(unsafe.Pointer(&s))
+	h := reflect.SliceHeader{Data: sh.Data, Len: sh.Len, Cap: sh.Len}
+	b := *(*[]byte)(unsafe.Pointer(&h))
+	runtime.KeepAlive(s)
+	return b
 }
 
-// A value that is never in memory has no instruction to report.
+// Rule 6 of package unsafe permits a header that refers to a real slice or
+// string.
+func Cast(b []byte) uintptr {
+	h := (*reflect.SliceHeader)(unsafe.Pointer(&b))
+	return h.Data
+}
+
+func StringToBytes(s string) (b []byte) {
+	from := (*reflect.StringHeader)(unsafe.Pointer(&s))
+	to := (*reflect.SliceHeader)(unsafe.Pointer(&b))
+	to.Data = from.Data
+	to.Len = from.Len
+	to.Cap = from.Len
+	return b
+}
+
+// The code only reads the numbers.
 func header() reflect.SliceHeader {
 	var h reflect.SliceHeader
 	return h
 }
 
-// A field of a header value that a function returns.
 func FieldOfResult() uintptr {
-	return header().Data // want `reflect.SliceHeader is deprecated`
+	return header().Data
 }
-
-// ---- False-positive traps.
 
 // The modern functions.
 func Modern(p *byte, n int) []byte {

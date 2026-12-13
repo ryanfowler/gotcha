@@ -493,6 +493,8 @@ func compareGuards(a, b guardID) int {
 	return cmp.Compare(a.name, b.name)
 }
 
+// reportUnlocked reports an access without the guard. The rule tells
+// whether there is proof of a defect or only a statistical outlier.
 func (r *runner) reportUnlocked(s *structStats, f *fieldStats, a *access) {
 	verb := "read"
 	if a.touch.Kind == accessWrite {
@@ -507,7 +509,15 @@ func (r *runner) reportUnlocked(s *structStats, f *fieldStats, a *access) {
 	examples, evidence := r.examples(guarded, "holds "+f.guardName)
 	msg := fmt.Sprintf("field %s.%s is %s without holding %s (guarded in %d/%d accesses; e.g. %s)",
 		s.obj.Name(), f.name, verb, f.guardName, f.protected, f.total, examples)
-	r.emit(s, report.RuleUnlockedFieldAccess, a.touch.Pos, r.symbol(a.touch.Fn, s, f), msg, evidence)
+	rule := report.RuleUnlockedOutlier
+	if locked := r.provenUnlocked(s, f, a); locked != nil {
+		rule = report.RuleUnlockedFieldAccess
+		line := r.pass.Fset.Position(locked.touch.Pos).Line
+		msg = fmt.Sprintf("field %s.%s is %s without holding %s, which the function held for the same field at line %d and then released (guarded in %d/%d accesses; e.g. %s)",
+			s.obj.Name(), f.name, verb, f.guardName, line, f.protected, f.total, examples)
+		evidence = append(evidence, report.Evidence{Pos: locked.touch.Pos, Label: "this function holds " + f.guardName + " here"})
+	}
+	r.emit(s, rule, a.touch.Pos, r.symbol(a.touch.Fn, s, f), msg, evidence)
 }
 
 func (r *runner) reportRLockWrite(s *structStats, f *fieldStats, a *access, g guardID, exclusive []*access) {
@@ -562,7 +572,7 @@ func (r *runner) reportOutliers() {
 			callee, r.guardName(s, hitField, guard), o.Holders, o.Total, callee, s.obj.Name(), hitField.name)
 		evidence := []report.Evidence{{Pos: hit.touch.Pos, Label: fmt.Sprintf("%s accesses %s.%s here", callee, s.obj.Name(), hitField.name)}}
 		symbol := fmt.Sprintf("%s:%s", engine.Frame(o.Site.Caller).RelString(r.pass.Pkg), callee)
-		r.emit(s, report.RuleUnlockedFieldAccess, o.Site.Instr.Pos(), symbol, msg, evidence)
+		r.emit(s, report.RuleUnlockedOutlier, o.Site.Instr.Pos(), symbol, msg, evidence)
 	}
 }
 
