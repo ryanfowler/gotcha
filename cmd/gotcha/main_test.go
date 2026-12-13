@@ -14,7 +14,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/packages"
 
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -1771,5 +1773,62 @@ func Use() (*c.T, time.Duration) {
 	}
 	if status, out, errOut := gotcha(t, "check", "-cache-dir="+cacheDir, "./..."); status != statusUncached || out != outUncached {
 		t.Fatalf("partial cache rebuild: status=%d out=%q err=%q", status, out, errOut)
+	}
+}
+
+func TestCountLocalConsumers(t *testing.T) {
+	base := &analysis.Analyzer{Name: "base"}
+	mid := &analysis.Analyzer{Name: "mid", Requires: []*analysis.Analyzer{base}}
+	// dup lists base twice to ensure duplicate Requires entries balance.
+	dup := &analysis.Analyzer{Name: "dup", Requires: []*analysis.Analyzer{base, base}}
+	top := &analysis.Analyzer{Name: "top", Requires: []*analysis.Analyzer{mid, dup}}
+
+	counts := countLocalConsumers([]*analysis.Analyzer{top, mid}, true)
+	want := map[*analysis.Analyzer]int{
+		top:  1, // kept as top-level root
+		mid:  2, // 1 as top-level root + 1 required by top
+		dup:  1, // required by top
+		base: 3, // 1 by mid + 2 by dup
+	}
+	for a, w := range want {
+		if got := counts[a]; got != w {
+			t.Errorf("countLocalConsumers(%s) = %d, want %d", a.Name, got, w)
+		}
+	}
+
+	depCounts := countLocalConsumers([]*analysis.Analyzer{top, mid}, false)
+	if depCounts[top] != 0 || depCounts[mid] != 1 {
+		t.Errorf("dep counts: top=%d mid=%d, want 0, 1", depCounts[top], depCounts[mid])
+	}
+}
+
+func TestReadyQueueOrderAndClose(t *testing.T) {
+	q := newReadyQueue(4)
+	n1 := &pkgNode{height: 1, pkg: &packages.Package{CompiledGoFiles: []string{"a.go"}}}
+	n2 := &pkgNode{height: 3, pkg: &packages.Package{CompiledGoFiles: []string{"a.go"}}}
+	n3 := &pkgNode{height: 3, pkg: &packages.Package{CompiledGoFiles: []string{"a.go", "b.go", "c.go"}}}
+	n4 := &pkgNode{height: 2, pkg: &packages.Package{CompiledGoFiles: []string{"a.go", "b.go"}}}
+
+	for _, n := range []*pkgNode{n1, n2, n3, n4} {
+		q.push(n)
+	}
+	wantOrder := []*pkgNode{n3, n2, n4, n1}
+	for i, want := range wantOrder {
+		got, ok := q.pop()
+		if !ok || got != want {
+			t.Fatalf("pop %d: got (%v, %v), want (%v, true)", i, got, ok, want)
+		}
+	}
+
+	// Verify close wakes a goroutine blocked in pop.
+	done := make(chan bool, 1)
+	go func() {
+		_, ok := q.pop()
+		done <- ok
+	}()
+	time.Sleep(10 * time.Millisecond)
+	q.close()
+	if ok := <-done; ok {
+		t.Fatalf("expected pop after close to return ok=false")
 	}
 }

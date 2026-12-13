@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"container/heap"
 	"context"
 	"encoding/gob"
 	"fmt"
@@ -30,10 +31,9 @@ import (
 )
 
 // defaultWorkers returns the default number of concurrent package workers.
-// Bounding concurrency keeps peak heap size low on large dependency graphs
-// while still saturating multiple cores.
+// It utilizes all available CPUs (respecting GOMAXPROCS).
 func defaultWorkers() int {
-	return max(1, min(runtime.GOMAXPROCS(0), 4))
+	return max(1, runtime.GOMAXPROCS(0))
 }
 
 var (
@@ -508,6 +508,7 @@ type pkgNode struct {
 	deps            []*pkgNode
 	rdeps           []*pkgNode
 	transDeps       []*pkgNode // transitive dependencies; cleared once node finishes
+	height          int        // longest path to a sink/root; used for critical-path scheduling
 	remDeps         atomic.Int32
 	remConsume      atomic.Int32
 	remTransConsume atomic.Int32
@@ -529,11 +530,37 @@ type pkgNode struct {
 }
 
 // analyzerPlan holds the deduplicated analyzer DAGs for root vs dependency
-// packages.
+// packages, along with per-analyzer consumer counts so intermediate results
+// can be released immediately after their last local consumer finishes.
 type analyzerPlan struct {
 	rootAnalyzers []*analysis.Analyzer
 	depAnalyzers  []*analysis.Analyzer
 	factFilters   map[*analysis.Analyzer]map[reflect.Type]bool
+	rootConsumers map[*analysis.Analyzer]int
+	depConsumers  map[*analysis.Analyzer]int
+}
+
+func countLocalConsumers(top []*analysis.Analyzer, keepTop bool) map[*analysis.Analyzer]int {
+	counts := make(map[*analysis.Analyzer]int)
+	seen := make(map[*analysis.Analyzer]bool)
+	var visit func(a *analysis.Analyzer)
+	visit = func(a *analysis.Analyzer) {
+		if seen[a] {
+			return
+		}
+		seen[a] = true
+		for _, req := range a.Requires {
+			counts[req]++
+			visit(req)
+		}
+	}
+	for _, a := range top {
+		if keepTop {
+			counts[a]++
+		}
+		visit(a)
+	}
+	return counts
 }
 
 func buildAnalyzerPlan(roots, deps []*analysis.Analyzer) *analyzerPlan {
@@ -570,7 +597,72 @@ func buildAnalyzerPlan(roots, deps []*analysis.Analyzer) *analyzerPlan {
 		rootAnalyzers: roots,
 		depAnalyzers:  deps,
 		factFilters:   filters,
+		rootConsumers: countLocalConsumers(roots, true),
+		depConsumers:  countLocalConsumers(deps, false),
 	}
+}
+
+// nodeHeap orders ready pkgNodes by critical-path height descending, breaking
+// ties by file count descending so bottleneck and large packages start early.
+type nodeHeap []*pkgNode
+
+func (h nodeHeap) Len() int { return len(h) }
+func (h nodeHeap) Less(i, j int) bool {
+	if h[i].height != h[j].height {
+		return h[i].height > h[j].height
+	}
+	return len(h[i].pkg.CompiledGoFiles) > len(h[j].pkg.CompiledGoFiles)
+}
+func (h nodeHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
+func (h *nodeHeap) Push(x any)   { *h = append(*h, x.(*pkgNode)) }
+func (h *nodeHeap) Pop() any {
+	old := *h
+	n := len(old)
+	item := old[n-1]
+	old[n-1] = nil
+	*h = old[:n-1]
+	return item
+}
+
+type readyQueue struct {
+	mu     sync.Mutex
+	cond   *sync.Cond
+	h      nodeHeap
+	closed bool
+}
+
+func newReadyQueue(capHint int) *readyQueue {
+	q := &readyQueue{h: make(nodeHeap, 0, capHint)}
+	q.cond = sync.NewCond(&q.mu)
+	return q
+}
+
+func (q *readyQueue) push(n *pkgNode) {
+	q.mu.Lock()
+	if !q.closed {
+		heap.Push(&q.h, n)
+		q.cond.Signal()
+	}
+	q.mu.Unlock()
+}
+
+func (q *readyQueue) pop() (*pkgNode, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for len(q.h) == 0 && !q.closed {
+		q.cond.Wait()
+	}
+	if len(q.h) == 0 {
+		return nil, false
+	}
+	return heap.Pop(&q.h).(*pkgNode), true
+}
+
+func (q *readyQueue) close() {
+	q.mu.Lock()
+	q.closed = true
+	q.cond.Broadcast()
+	q.mu.Unlock()
 }
 
 type streamResult struct {
@@ -687,12 +779,34 @@ func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCach
 		sharedFset = token.NewFileSet()
 	}
 
-	ready := make(chan *pkgNode, len(allNodes))
+	// Compute critical-path height (longest distance to any sink/root) so
+	// workers schedule bottleneck dependencies and large packages first.
+	var computeHeight func(n *pkgNode) int
+	heightMemo := make(map[*pkgNode]int, len(allNodes))
+	computeHeight = func(n *pkgNode) int {
+		if h, ok := heightMemo[n]; ok {
+			return h
+		}
+		h := 0
+		for _, rdep := range n.rdeps {
+			if rh := computeHeight(rdep) + 1; rh > h {
+				h = rh
+			}
+		}
+		heightMemo[n] = h
+		n.height = h
+		return h
+	}
+	for _, n := range allNodes {
+		computeHeight(n)
+	}
+
+	ready := newReadyQueue(len(allNodes))
 	for _, n := range allNodes {
 		n.remDeps.Store(int32(len(n.deps)))
 		n.remConsume.Store(int32(len(n.rdeps)))
 		if len(n.deps) == 0 {
-			ready <- n
+			ready.push(n)
 		}
 	}
 
@@ -710,6 +824,7 @@ func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCach
 		errOnce.Do(func() {
 			firstErr = err
 			cancel()
+			ready.close()
 		})
 	}
 
@@ -720,42 +835,44 @@ func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCach
 		go func() {
 			defer wg.Done()
 			for {
-				select {
-				case <-ctx.Done():
+				if ctx.Err() != nil {
 					return
-				case node, ok := <-ready:
-					if !ok {
-						return
+				}
+				node, ok := ready.pop()
+				if !ok {
+					return
+				}
+				if ctx.Err() != nil {
+					return
+				}
+				if err := processNode(s, plan, sharedFset, node, cache); err != nil {
+					setErr(err)
+					return
+				}
+				// Release direct dependencies' fallback exportData once
+				// all direct consumers have finished.
+				for _, dep := range node.deps {
+					if dep.remConsume.Add(-1) == 0 {
+						dep.exportData = nil
 					}
-					if err := processNode(s, plan, sharedFset, node, cache); err != nil {
-						setErr(err)
-						return
+				}
+				// Release transitive dependencies' shared tpkg and ownFacts
+				// once all of their transitive consumers have finished.
+				for _, dep := range node.transDeps {
+					if dep.remTransConsume.Add(-1) == 0 {
+						dep.tpkg = nil
+						dep.ownFacts = nil
 					}
-					// Release direct dependencies' fallback exportData once
-					// all direct consumers have finished.
-					for _, dep := range node.deps {
-						if dep.remConsume.Add(-1) == 0 {
-							dep.exportData = nil
-						}
+				}
+				node.transDeps = nil
+				// Schedule reverse dependencies whose inputs are all ready.
+				for _, rdep := range node.rdeps {
+					if rdep.remDeps.Add(-1) == 0 {
+						ready.push(rdep)
 					}
-					// Release transitive dependencies' shared tpkg and ownFacts
-					// once all of their transitive consumers have finished.
-					for _, dep := range node.transDeps {
-						if dep.remTransConsume.Add(-1) == 0 {
-							dep.tpkg = nil
-							dep.ownFacts = nil
-						}
-					}
-					node.transDeps = nil
-					// Schedule reverse dependencies whose inputs are all ready.
-					for _, rdep := range node.rdeps {
-						if rdep.remDeps.Add(-1) == 0 {
-							ready <- rdep
-						}
-					}
-					if remaining.Add(-1) == 0 {
-						close(ready)
-					}
+				}
+				if remaining.Add(-1) == 0 {
+					ready.close()
 				}
 			}
 		}()
@@ -1033,18 +1150,23 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 		}
 	}
 
-	type localAction struct {
-		done   bool
-		result any
-		err    error
+	consumerCounts := plan.rootConsumers
+	if !node.isRoot {
+		consumerCounts = plan.depConsumers
 	}
-	localActions := make(map[*analysis.Analyzer]*localAction)
+	type localAction struct {
+		done    bool
+		remUses int
+		result  any
+		err     error
+	}
+	localActions := make(map[*analysis.Analyzer]*localAction, len(consumerCounts)+len(analyzers))
 	var execLocal func(a *analysis.Analyzer) *localAction
 	execLocal = func(a *analysis.Analyzer) *localAction {
 		if act, ok := localActions[a]; ok && act.done {
 			return act
 		}
-		act := &localAction{done: true}
+		act := &localAction{done: true, remUses: consumerCounts[a]}
 		localActions[a] = act
 
 		inputs := make(map[*analysis.Analyzer]any, len(a.Requires))
@@ -1092,11 +1214,24 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 		}
 
 		res, err := a.Run(pass)
+		// Immediately release prerequisite results whose last local consumer
+		// just finished (e.g. inspect after ctrlflow, ctrlflow after buildssa,
+		// provenance after checks, lockset after locks+races).
+		for _, req := range a.Requires {
+			if reqAct := localActions[req]; reqAct != nil {
+				reqAct.remUses--
+				if reqAct.remUses <= 0 {
+					reqAct.result = nil
+				}
+			}
+		}
 		if err != nil {
 			act.err = fmt.Errorf("%s@%s: %w", a.Name, node.pkg.ID, err)
 			return act
 		}
-		act.result = res
+		if act.remUses > 0 {
+			act.result = res
+		}
 		return act
 	}
 
