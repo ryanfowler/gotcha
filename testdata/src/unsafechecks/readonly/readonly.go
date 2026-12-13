@@ -305,3 +305,29 @@ func UTF8EncodeRune(s string) {
 func BigIntFillBytes(s string, n *big.Int) {
 	n.FillBytes(alias(s)) // want `passed to FillBytes, which writes to it`
 }
+
+func BinaryReadDst(s string, r *bytes.Reader) {
+	_ = binary.Read(r, binary.BigEndian, alias(s)) // want `passed to binary.Read, which writes to it`
+}
+
+func BinaryDecodeDst(s string, src []byte) {
+	_, _ = binary.Decode(src, binary.BigEndian, alias(s)) // want `passed to binary.Decode, which writes to it`
+}
+
+func BinaryDecodeSrcSafe(s string) {
+	var out uint32
+	_, _ = binary.Decode(alias(s), binary.BigEndian, &out)
+}
+
+func BinaryReadPointerSafe(r *bytes.Reader) {
+	var out uint32
+	_ = binary.Read(r, binary.BigEndian, &out)
+}
+
+func binaryDecodeWrapper(src, dst []byte) {
+	_, _ = binary.Decode(src, binary.BigEndian, dst)
+}
+
+func BinaryDecodeViaWrapper(s string, src []byte) {
+	binaryDecodeWrapper(src, alias(s)) // want `passed to readonly\.binaryDecodeWrapper, which writes to it`
+}
