@@ -1713,3 +1713,63 @@ func RaceB() int {
 		t.Fatalf("config jobs=0: expected exitError, got status=%d err=%q", status, errOut)
 	}
 }
+
+func TestCachePartialRebuildTypeIdentity(t *testing.T) {
+	dir := module(t, map[string]string{
+		"c/c.go": `package c
+
+type T struct{ V int }
+`,
+		"b/b.go": `package b
+
+import (
+	"time"
+	"example.com/demo/c"
+)
+
+func F() *c.T { return &c.T{V: 1} }
+func G(d time.Duration) time.Duration { return d }
+`,
+		"a/a.go": `package a
+
+import (
+	"time"
+	"example.com/demo/b"
+	"example.com/demo/c"
+)
+
+func Use() (*c.T, time.Duration) {
+	var t *c.T = b.F()
+	return t, b.G(time.Second)
+}
+`,
+	})
+	cacheDir := t.TempDir()
+
+	// Cold cache with -enable=unsafe-align (no dep analyzers, exercises ExportFile + time.Duration).
+	if status, out, errOut := gotcha(t, "check", "-enable=unsafe-align", "-cache-dir="+cacheDir, "./..."); status != exitClean {
+		t.Fatalf("cold unsafe-align cache: status=%d out=%q err=%q", status, out, errOut)
+	}
+
+	// Cold cache with default rules.
+	statusUncached, outUncached, errUncached := gotcha(t, "check", "./...")
+	if statusUncached != exitClean {
+		t.Fatalf("uncached: status=%d out=%q err=%q", statusUncached, outUncached, errUncached)
+	}
+	if status, out, errOut := gotcha(t, "check", "-cache-dir="+cacheDir, "./..."); status != statusUncached || out != outUncached {
+		t.Fatalf("cold default cache: status=%d out=%q err=%q", status, out, errOut)
+	}
+
+	// Edit middle package b so c is a cache hit while b and a rebuild.
+	bPath := filepath.Join(dir, "b", "b.go")
+	src, err := os.ReadFile(bPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bPath, append(src, []byte("\n// edited\n")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if status, out, errOut := gotcha(t, "check", "-cache-dir="+cacheDir, "./..."); status != statusUncached || out != outUncached {
+		t.Fatalf("partial cache rebuild: status=%d out=%q err=%q", status, out, errOut)
+	}
+}
