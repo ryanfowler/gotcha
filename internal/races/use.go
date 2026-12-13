@@ -235,9 +235,9 @@ func testMethod(call ssa.CallInstruction) (*types.Func, ssa.Value) {
 }
 
 // isTestBody reports whether a test ends when fn returns: fn is a test or
-// benchmark function, or the function of a subtest.
+// benchmark function, a subtest, or a fuzz target callback.
 func (c *checker) isTestBody(fn *ssa.Function) bool {
-	if len(fn.Params) != 1 {
+	if len(fn.Params) == 0 {
 		return false
 	}
 	ptr, ok := fn.Params[0].Type().(*types.Pointer)
@@ -245,18 +245,123 @@ func (c *checker) isTestBody(fn *ssa.Function) bool {
 		return false
 	}
 	if fn.Parent() == nil {
-		return strings.HasPrefix(fn.Name(), "Test") || strings.HasPrefix(fn.Name(), "Benchmark")
+		return len(fn.Params) == 1 && (strings.HasPrefix(fn.Name(), "Test") || strings.HasPrefix(fn.Name(), "Benchmark"))
 	}
 	for _, b := range fn.Parent().Blocks {
 		for _, instr := range b.Instrs {
 			call, ok := instr.(*ssa.Call)
-			if !ok || len(call.Call.Args) != 3 {
+			if !ok {
 				continue
 			}
-			if m, _ := testMethod(call); m != nil && m.Name() == "Run" && functionValue(call.Call.Args[2]) == fn {
+			if m, _ := testMethod(call); m != nil {
+				switch m.Name() {
+				case "Run":
+					if len(fn.Params) == 1 && len(call.Call.Args) == 3 && functionValue(call.Call.Args[2]) == fn {
+						return true
+					}
+				case "Fuzz":
+					if len(call.Call.Args) == 2 {
+						arg := call.Call.Args[1]
+						if mi, ok := arg.(*ssa.MakeInterface); ok {
+							arg = mi.X
+						}
+						if functionValue(arg) == fn {
+							return true
+						}
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// isSynctestBody reports whether fn is a callback passed to synctest.Test.
+// synctest.Test waits for all bubble goroutines before returning, so it is
+// checked for test-fatal-in-goroutine but not test-use-after-end.
+func (c *checker) isSynctestBody(fn *ssa.Function) bool {
+	if fn.Parent() == nil || len(fn.Params) != 1 {
+		return false
+	}
+	ptr, ok := fn.Params[0].Type().(*types.Pointer)
+	if !ok || !isNamed(ptr.Elem(), "testing", "T") {
+		return false
+	}
+	for _, b := range fn.Parent().Blocks {
+		for _, instr := range b.Instrs {
+			call, ok := instr.(*ssa.Call)
+			if !ok || len(call.Call.Args) != 2 {
+				continue
+			}
+			if isSynctestTest(call) && functionValue(call.Call.Args[1]) == fn {
 				return true
 			}
 		}
+	}
+	return false
+}
+
+func isSynctestTest(call *ssa.Call) bool {
+	callee := call.Call.StaticCallee()
+	if callee == nil {
+		return false
+	}
+	obj, ok := callee.Object().(*types.Func)
+	return ok && obj.Pkg() != nil && obj.Pkg().Path() == "testing/synctest" && obj.Name() == "Test"
+}
+
+// testCleanupTarget returns the *testing.T / *testing.B FreeVar location if fn
+// is a callback passed to (*testing.T/B/F).Cleanup in its parent function.
+func (c *checker) testCleanupTarget(fn *ssa.Function) (engine.Location, bool) {
+	parent := fn.Parent()
+	if parent == nil || len(fn.Params) != 0 || len(fn.FreeVars) == 0 {
+		return engine.Location{}, false
+	}
+	for _, b := range parent.Blocks {
+		for _, instr := range b.Instrs {
+			call, ok := instr.(*ssa.Call)
+			if !ok || len(call.Call.Args) != 2 {
+				continue
+			}
+			m, recv := testMethod(call)
+			if m == nil || m.Name() != "Cleanup" {
+				continue
+			}
+			mc, ok := call.Call.Args[1].(*ssa.MakeClosure)
+			if !ok || mc.Fn != fn {
+				continue
+			}
+			recvLoc, ok := c.locator().Locate(recv)
+			if !ok {
+				continue
+			}
+			for i, bind := range mc.Bindings {
+				if i >= len(fn.FreeVars) {
+					break
+				}
+				bVal := bind
+				if val, sole := engine.SoleValue(bVal); sole {
+					bVal = val
+				}
+				if bl, ok := c.locator().Locate(bVal); ok && bl.Same(recvLoc) {
+					fv := fn.FreeVars[i]
+					if p1, ok := fv.Type().(*types.Pointer); ok {
+						if _, ok := p1.Elem().(*types.Pointer); ok {
+							return engine.Location{Root: fv, Path: "*"}, true
+						}
+					}
+					return engine.Location{Root: fv}, true
+				}
+			}
+		}
+	}
+	return engine.Location{}, false
+}
+
+func isFatalTestMethodName(name string) bool {
+	switch name {
+	case "FailNow", "Fatal", "Fatalf", "Skip", "Skipf", "SkipNow":
+		return true
 	}
 	return false
 }

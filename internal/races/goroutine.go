@@ -161,10 +161,17 @@ func (c *checker) checkGoroutines(s *summary) {
 // checkTestFatal reports goroutines that call Fatal, Fatalf, FailNow, Skip,
 // Skipf, or SkipNow on the enclosing test's *testing.T or *testing.B.
 func (c *checker) checkTestFatal(s *summary) {
-	if !c.cfg.enabled(report.RuleTestFatal) || !c.isTestBody(s.fn) {
+	if !c.cfg.enabled(report.RuleTestFatal) {
 		return
 	}
-	test := engine.Location{Root: s.fn.Params[0]}
+	var test engine.Location
+	if c.isTestBody(s.fn) || c.isSynctestBody(s.fn) {
+		test = engine.Location{Root: s.fn.Params[0]}
+	} else if loc, ok := c.testCleanupTarget(s.fn); ok {
+		test = loc
+	} else {
+		return
+	}
 	for _, g := range s.spawns {
 		for _, x := range g.accesses {
 			if x.use != useTestFatal || !x.loc.Same(test) {
@@ -184,6 +191,53 @@ func (c *checker) checkTestFatal(s *summary) {
 				addAccess(evidence, x, "in the goroutine"))
 		}
 	}
+}
+
+// directTestFatalAccess returns a useTestFatal access for a direct goroutine
+// spawn of a fatal testing method (`go t.Fatal(...)`, `go t.FailNow()`,
+// `wg.Go(t.FailNow)`, `f := t.FailNow; go f()`).
+func (c *checker) directTestFatalAccess(call ssa.CallInstruction, value ssa.Value, enter signals) (access, bool) {
+	if !c.cfg.enabled(report.RuleTestFatal) {
+		return access{}, false
+	}
+	if goInstr, isGo := call.(*ssa.Go); isGo {
+		m, recv := testMethod(goInstr)
+		if m == nil {
+			m, recv = c.customTestMethod(goInstr)
+		}
+		if m != nil && isFatalTestMethodName(m.Name()) {
+			if l, ok := c.locator().Locate(recv); ok {
+				return access{at: call, pos: call.Pos(), loc: l, use: useTestFatal, enter: enter}, true
+			}
+		}
+	}
+	v := value
+	if load, ok := v.(*ssa.UnOp); ok && isLoad(load) {
+		if sole, ok := engine.SoleValue(load.X); ok {
+			v = sole
+		}
+	}
+	mc, ok := v.(*ssa.MakeClosure)
+	if !ok || len(mc.Bindings) == 0 {
+		return access{}, false
+	}
+	fn, ok := mc.Fn.(*ssa.Function)
+	if !ok || !strings.HasPrefix(fn.Synthetic, "bound method") {
+		return access{}, false
+	}
+	m, ok := fn.Object().(*types.Func)
+	if !ok || m.Pkg() == nil || m.Pkg().Path() != "testing" || !isFatalTestMethodName(m.Name()) {
+		return access{}, false
+	}
+	recv := mc.Bindings[0]
+	if f, ok := recv.(*ssa.FieldAddr); ok {
+		recv = f.X
+	}
+	l, ok := c.locator().Locate(recv)
+	if !ok {
+		return access{}, false
+	}
+	return access{at: call, pos: call.Pos(), loc: l, use: useTestFatal, enter: enter}, true
 }
 
 // checkTestEnd reports the goroutines of a test that can use the test
