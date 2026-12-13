@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -258,27 +259,30 @@ func reportPair(c *checker, g, h spawn, x, y access, same bool, found func(x, y 
 // can run before wg.Add (y) in the starter function s.fn, causing a negative
 // WaitGroup counter panic.
 func (c *checker) wgDoneRacesWithAddAfterGo(s *summary, g spawn, x, y access) bool {
-	if !y.write || x.maybe || x.loc.Path != "" || unreachableBlock(y.at.Block()) {
+	if !y.write || x.maybe || unreachableBlock(y.at.Block()) {
 		return false
 	}
 	if _, isGo := g.at.(*ssa.Go); !isGo {
 		return false
 	}
-	alloc, ok := x.loc.Root.(*ssa.Alloc)
-	if !ok || alloc.Parent() != s.fn {
-		return false
+	if x.loc.Path == "" {
+		alloc, ok := x.loc.Root.(*ssa.Alloc)
+		if !ok || alloc.Parent() != s.fn {
+			return false
+		}
+		info := c.inspectLocalWG(s.fn, alloc)
+		if !info.ok || info.hasGoAdd || info.hasNonStarterSyncAdd {
+			return false
+		}
+		if !info.noAddBeforeGo(s.fn, g.at) {
+			return false
+		}
+		if !info.isFirstAdd(s.fn, y.at) {
+			return false
+		}
+		return c.racesWithStarter(s, g, x, y)
 	}
-	info := c.inspectLocalWG(s.fn, alloc)
-	if !info.ok || info.hasGoAdd || info.hasNonStarterSyncAdd {
-		return false
-	}
-	if !info.noAddBeforeGo(s.fn, g.at) {
-		return false
-	}
-	if !info.isFirstAdd(s.fn, y.at) {
-		return false
-	}
-	return c.racesWithStarter(s, g, x, y)
+	return c.fieldWGDoneRacesWithAddAfterGo(s, g, x, y)
 }
 
 // noAddBeforeGo reports whether none of info.starterAdds can execute on any
@@ -418,24 +422,260 @@ func computeFirstAdds(starter *ssa.Function, starterAdds []ssa.Instruction) map[
 // wgAddRacesWithWait reports whether wg.Add (x) inside goroutine g can race
 // with wg.Wait (y) in the starter function s.fn. To guarantee zero false
 // positives, g.at must be a direct go statement in s.fn, and wg must be a
-// closed-world local WaitGroup in s.fn with no wg.Go and no synchronous wg.Add
-// outside the goroutines that s.fn starts.
+// closed-world local WaitGroup (or closed-world unexported struct-field
+// WaitGroup) with no wg.Go and no synchronous wg.Add outside the goroutines.
 func (c *checker) wgAddRacesWithWait(s *summary, g spawn, x, y access) bool {
-	if !x.write || y.write || x.maybe || x.loc.Path != "" {
+	if !x.write || y.write || x.maybe {
 		return false
 	}
 	if _, isGo := g.at.(*ssa.Go); !isGo {
 		return false
 	}
-	alloc, ok := x.loc.Root.(*ssa.Alloc)
-	if !ok || alloc.Parent() != s.fn {
+	if x.loc.Path == "" {
+		alloc, ok := x.loc.Root.(*ssa.Alloc)
+		if !ok || alloc.Parent() != s.fn {
+			return false
+		}
+		info := c.inspectLocalWG(s.fn, alloc)
+		if !info.ok || len(info.starterAdds) > 0 || info.hasNonStarterSyncAdd {
+			return false
+		}
+		return c.racesWithStarter(s, g, x, y)
+	}
+	return c.fieldWGAddRacesWithWait(s, g, x, y)
+}
+
+type fieldWGInfo struct {
+	escaped     bool
+	hasSyncAdd  bool
+	addsByFunc  map[*ssa.Function][]ssa.Instruction
+	noAddBefore map[ssa.Instruction]bool
+	firstAdds   map[ssa.Instruction]bool
+}
+
+func (c *checker) fieldWGAddRacesWithWait(s *summary, g spawn, x, y access) bool {
+	if len(y.calls) != 0 || strings.ContainsRune(x.loc.Path, '[') {
 		return false
 	}
-	info := c.inspectLocalWG(s.fn, alloc)
-	if !info.ok || len(info.starterAdds) > 0 || info.hasNonStarterSyncAdd {
+	fk, ok := waitGroupFieldKey(y.at)
+	if !ok {
+		return false
+	}
+	info := c.inspectFieldWGs()[fk]
+	if info == nil || info.escaped || info.hasSyncAdd {
 		return false
 	}
 	return c.racesWithStarter(s, g, x, y)
+}
+
+func (c *checker) fieldWGDoneRacesWithAddAfterGo(s *summary, g spawn, x, y access) bool {
+	if len(y.calls) != 0 || strings.ContainsRune(x.loc.Path, '[') {
+		return false
+	}
+	fk, ok := waitGroupFieldKey(y.at)
+	if !ok {
+		return false
+	}
+	info := c.inspectFieldWGs()[fk]
+	if info == nil || info.escaped || len(info.addsByFunc) != 1 {
+		return false
+	}
+	starterAdds := info.addsByFunc[s.fn]
+	if len(starterAdds) == 0 {
+		return false
+	}
+	if info.noAddBefore == nil {
+		info.noAddBefore = make(map[ssa.Instruction]bool)
+	}
+	noBefore, cached := info.noAddBefore[g.at]
+	if !cached {
+		noBefore = computeNoAddBeforeGo(s.fn, starterAdds, g.at)
+		if noBefore {
+			// A struct field retains its counter across calls, so an earlier
+			// call to s.fn could have taken a different branch to prime s.wg.
+			// Require every Add in s.fn to be reachable from g.at.
+			for _, a := range starterAdds {
+				if !engine.MayPrecede(g.at, a, nil) {
+					noBefore = false
+					break
+				}
+			}
+		}
+		info.noAddBefore[g.at] = noBefore
+	}
+	if !noBefore {
+		return false
+	}
+	if info.firstAdds == nil {
+		info.firstAdds = computeFirstAdds(s.fn, starterAdds)
+	}
+	if !info.firstAdds[y.at] {
+		return false
+	}
+	return c.racesWithStarter(s, g, x, y)
+}
+
+// waitGroupFieldKey returns the FieldKey of an unexported non-pointer
+// sync.WaitGroup struct field accessed by a WaitGroup method call/defer.
+func waitGroupFieldKey(instr ssa.Instruction) (engine.FieldKey, bool) {
+	call, ok := instr.(ssa.CallInstruction)
+	if !ok || call.Common().IsInvoke() || len(call.Common().Args) == 0 {
+		return engine.FieldKey{}, false
+	}
+	v := call.Common().Args[0]
+	for {
+		ct, ok := v.(*ssa.ChangeType)
+		if !ok {
+			break
+		}
+		v = ct.X
+	}
+	fa, ok := v.(*ssa.FieldAddr)
+	if !ok || !isWaitGroupPtrType(fa.Type()) {
+		return engine.FieldKey{}, false
+	}
+	fk, ok := engine.ResolveFieldKey(fa)
+	if !ok || token.IsExported(fk.FieldName) || strings.ContainsRune(fk.FieldName, '.') {
+		return engine.FieldKey{}, false
+	}
+	return fk, true
+}
+
+func isWaitGroupPtrType(t types.Type) bool {
+	ptr, ok := t.Underlying().(*types.Pointer)
+	if !ok {
+		return false
+	}
+	named, ok := types.Unalias(ptr.Elem()).(*types.Named)
+	return ok && named.Obj() != nil && named.Obj().Pkg() != nil &&
+		named.Obj().Pkg().Path() == "sync" && named.Obj().Name() == "WaitGroup"
+}
+
+// inspectFieldWGs lazily builds closed-world usage summaries for all
+// unexported non-pointer sync.WaitGroup struct fields in the package.
+func (c *checker) inspectFieldWGs() map[engine.FieldKey]*fieldWGInfo {
+	if c.fieldWGs != nil {
+		return c.fieldWGs
+	}
+	c.fieldWGs = make(map[engine.FieldKey]*fieldWGInfo)
+	get := func(fk engine.FieldKey) *fieldWGInfo {
+		info := c.fieldWGs[fk]
+		if info == nil {
+			info = &fieldWGInfo{}
+			c.fieldWGs[fk] = info
+		}
+		return info
+	}
+	for _, fn := range c.prog.Funcs {
+		if len(fn.Blocks) == 0 {
+			continue
+		}
+		onlyGo := isOnlyGoClosure(fn)
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				fa, ok := instr.(*ssa.FieldAddr)
+				if !ok || !isWaitGroupPtrType(fa.Type()) {
+					continue
+				}
+				fk, ok := engine.ResolveFieldKey(fa)
+				if !ok || token.IsExported(fk.FieldName) || strings.ContainsRune(fk.FieldName, '.') {
+					continue
+				}
+				info := get(fk)
+				if info.escaped {
+					continue
+				}
+				if fa.Referrers() == nil {
+					continue
+				}
+				for _, ref := range *fa.Referrers() {
+					switch r := ref.(type) {
+					case *ssa.DebugRef:
+					case *ssa.Call, *ssa.Defer:
+						common := r.(ssa.CallInstruction).Common()
+						if common.IsInvoke() || len(common.Args) == 0 || common.Args[0] != fa {
+							info.escaped = true
+							continue
+						}
+						callee := common.StaticCallee()
+						if callee == nil {
+							info.escaped = true
+							continue
+						}
+						m, ok := callee.Object().(*types.Func)
+						if !ok || !isWaitGroupMethod(m) {
+							info.escaped = true
+							continue
+						}
+						switch m.Name() {
+						case "Wait", "Done":
+						case "Add":
+							if !isNegativeConstAdd(common) {
+								if info.addsByFunc == nil {
+									info.addsByFunc = make(map[*ssa.Function][]ssa.Instruction)
+								}
+								info.addsByFunc[fn] = append(info.addsByFunc[fn], r)
+								if !onlyGo {
+									info.hasSyncAdd = true
+								}
+							}
+						default: // including "Go"
+							info.escaped = true
+						}
+					default:
+						info.escaped = true
+					}
+				}
+			}
+		}
+	}
+	return c.fieldWGs
+}
+
+// isOnlyGoClosure reports whether closure fn is only ever launched via a go
+// statement (never called synchronously, deferred, stored, or passed as an arg).
+func isOnlyGoClosure(fn *ssa.Function) bool {
+	if fn.Parent() == nil || fn.Referrers() == nil {
+		return false
+	}
+	foundGo := false
+	checkRefs := func(v ssa.Value) bool {
+		if v.Referrers() == nil {
+			return false
+		}
+		for _, ref := range *v.Referrers() {
+			switch r := ref.(type) {
+			case *ssa.DebugRef:
+			case *ssa.Go:
+				if r.Call.Value == v {
+					foundGo = true
+					continue
+				}
+				return false
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	for _, ref := range *fn.Referrers() {
+		switch r := ref.(type) {
+		case *ssa.DebugRef:
+		case *ssa.MakeClosure:
+			if !checkRefs(r) {
+				return false
+			}
+		case *ssa.Go:
+			if r.Call.Value == fn {
+				foundGo = true
+				continue
+			}
+			return false
+		default:
+			return false
+		}
+	}
+	return foundGo
 }
 
 type localWGInfo struct {
