@@ -112,7 +112,7 @@ func TestRealPackages(t *testing.T) {
 
 func TestFactsOnlyClosureReadOnly(t *testing.T) {
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
-		"p/p.go": `package p
+		"p/p.go": `package p // want package:"pkg-readonly"
 
 import "unsafe"
 

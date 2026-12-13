@@ -77,6 +77,8 @@ func copyFact(dst, src analysis.Fact) {
 		*d = *src.(*facts.LockSummary)
 	case *facts.UnsafeSummary:
 		*d = *src.(*facts.UnsafeSummary)
+	case *facts.UnsafePkgFlags:
+		*d = *src.(*facts.UnsafePkgFlags)
 	case *facts.RaceSummary:
 		*d = *src.(*facts.RaceSummary)
 	case *facts.NoWait:
@@ -1273,8 +1275,8 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 	// packages when only provenance facts are needed and the package
 	// cannot export any UnsafeSummary fact.
 	if !node.isRoot && len(analyzers) == 1 && analyzers[0] == provenance.FactsOnlyAnalyzer {
-		objFacts := fsetFacts.allObjectFacts(plan.factFilters[provenance.FactsOnlyAnalyzer])
-		if !provenance.MayExportFacts(tpkg, info, objFacts) {
+		pkgFacts := fsetFacts.allPackageFacts(plan.factFilters[provenance.FactsOnlyAnalyzer])
+		if !provenance.MayExportFacts(tpkg, info, pkgFacts) {
 			if cache != nil && node.factCacheKey != "" && cache.verifyUnchanged(node.pkg) {
 				cache.putFacts(node.factCacheKey, nil)
 			}

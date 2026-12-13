@@ -23,7 +23,7 @@ var Analyzer = &analysis.Analyzer{
 	Name:       "gotchaprovenance",
 	Doc:        "computes pointer provenance and GC safepoint crossings for unsafe checks",
 	Requires:   []*analysis.Analyzer{engine.Analyzer},
-	FactTypes:  []analysis.Fact{new(facts.UnsafeSummary)},
+	FactTypes:  []analysis.Fact{new(facts.UnsafeSummary), new(facts.UnsafePkgFlags)},
 	ResultType: reflect.TypeFor[*Result](),
 	Run:        func(pass *analysis.Pass) (any, error) { return run(pass, false) },
 }
@@ -36,7 +36,7 @@ var FactsOnlyAnalyzer = &analysis.Analyzer{
 	Name:       "gotchaprovenance",
 	Doc:        "computes and exports pointer provenance facts for dependencies",
 	Requires:   []*analysis.Analyzer{engine.Analyzer},
-	FactTypes:  []analysis.Fact{new(facts.UnsafeSummary)},
+	FactTypes:  []analysis.Fact{new(facts.UnsafeSummary), new(facts.UnsafePkgFlags)},
 	ResultType: reflect.TypeFor[*Result](),
 	Run:        func(pass *analysis.Pass) (any, error) { return run(pass, true) },
 }
@@ -110,8 +110,8 @@ const maxRounds = 10
 // MayExportFacts reports whether pkg could possibly export any non-empty
 // UnsafeSummary fact. Drivers can call this before building SSA for a
 // dependency package when only provenance facts are needed.
-func MayExportFacts(pkg *types.Package, info *types.Info, objFacts []analysis.ObjectFact) bool {
-	imp := scanImportedFacts(pkg, objFacts)
+func MayExportFacts(pkg *types.Package, info *types.Info, pkgFacts []analysis.PackageFact) bool {
+	imp := scanImportedPkgFlags(pkg, pkgFacts)
 	if imp.derivedResult || imp.readOnlyResult || imp.foreignResult || pkgUsesUnsafeOrReflect(pkg, info) {
 		return true
 	}
@@ -200,25 +200,17 @@ type importedFactFlags struct {
 	mutatesByteSlice bool
 }
 
-func scanImportedFacts(pkg *types.Package, objFacts []analysis.ObjectFact) importedFactFlags {
+func scanImportedPkgFlags(pkg *types.Package, pkgFacts []analysis.PackageFact) importedFactFlags {
 	var flags importedFactFlags
-	for _, of := range objFacts {
-		if of.Object.Pkg() == pkg {
+	for _, pf := range pkgFacts {
+		if pf.Package == pkg {
 			continue
 		}
-		if s, ok := of.Fact.(*facts.UnsafeSummary); ok {
-			if len(s.ReadOnlyResults) > 0 {
-				flags.readOnlyResult = true
-			}
-			if len(s.ForeignResults) > 0 {
-				flags.foreignResult = true
-			}
-			if len(s.DerivedResults) > 0 {
-				flags.derivedResult = true
-			}
-			if len(s.MutatesByteSliceParam) > 0 {
-				flags.mutatesByteSlice = true
-			}
+		if f, ok := pf.Fact.(*facts.UnsafePkgFlags); ok {
+			flags.readOnlyResult = flags.readOnlyResult || f.ReadOnlyResult
+			flags.foreignResult = flags.foreignResult || f.ForeignResult
+			flags.derivedResult = flags.derivedResult || f.DerivedResult
+			flags.mutatesByteSlice = flags.mutatesByteSlice || f.MutatesByteSlice
 			if flags.readOnlyResult && flags.foreignResult && flags.derivedResult && flags.mutatesByteSlice {
 				break
 			}
@@ -228,7 +220,7 @@ func scanImportedFacts(pkg *types.Package, objFacts []analysis.ObjectFact) impor
 }
 
 func run(pass *analysis.Pass, factsOnly bool) (any, error) {
-	impFlags := scanImportedFacts(pass.Pkg, pass.AllObjectFacts())
+	impFlags := scanImportedPkgFlags(pass.Pkg, pass.AllPackageFacts())
 	hasImportedPtr := impFlags.derivedResult || impFlags.readOnlyResult || impFlags.foreignResult
 	needPointerProv := !factsOnly || hasImportedPtr || pkgUsesUnsafeOrReflect(pass.Pkg, pass.TypesInfo)
 	if factsOnly && !needPointerProv && !pkgHasByteSliceParam(pass.Pkg) {
@@ -298,11 +290,30 @@ func run(pass *analysis.Pass, factsOnly bool) (any, error) {
 			break
 		}
 	}
+	var pkgFlags facts.UnsafePkgFlags
 	for _, fn := range a.prog.Funcs {
 		if obj, ok := fn.Object().(*types.Func); ok && fn.Parent() == nil {
 			sum := *a.summaries[fn]
 			facts.ExportUnsafeSummary(pass, obj, &sum)
+			if !obj.Exported() {
+				continue // Other packages cannot call unexported functions or methods.
+			}
+			if len(sum.ReadOnlyResults) > 0 {
+				pkgFlags.ReadOnlyResult = true
+			}
+			if len(sum.ForeignResults) > 0 {
+				pkgFlags.ForeignResult = true
+			}
+			if len(sum.DerivedResults) > 0 {
+				pkgFlags.DerivedResult = true
+			}
+			if len(sum.MutatesByteSliceParam) > 0 {
+				pkgFlags.MutatesByteSlice = true
+			}
 		}
+	}
+	if pkgFlags != (facts.UnsafePkgFlags{}) {
+		pass.ExportPackageFact(&pkgFlags)
 	}
 	a.frozen = true
 	return res, nil
