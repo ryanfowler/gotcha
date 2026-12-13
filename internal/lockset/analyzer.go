@@ -53,7 +53,8 @@ var Analyzer = &analysis.Analyzer{
 // required by races fact export on dependency packages, while skipping
 // lock-acquire records, per-touch lock sets/staleness/bases, and outliers.
 // Callers must not rely on Touch.Locks, Touch.Maybe, Touch.Ambiguous,
-// Touch.MaybePrivate, Touch.Base, FuncInfo.Acquires, or Result.Outliers.
+// Touch.MaybePrivate, Touch.Base, FuncInfo.Acquires, FuncInfo.Calls,
+// FuncInfo.Entry, or Result.Outliers.
 var FactsOnlyAnalyzer = &analysis.Analyzer{
 	Name:       "gotchalockset",
 	Doc:        "exports per-function lock summaries and minimal touch info for dependency packages",
@@ -259,7 +260,21 @@ func run(pass *analysis.Pass, mode runMode) (any, error) {
 		}
 	}
 	if mode != modeSummaryOnly {
-		res.Outliers = a.resolveEntries(res.Funcs, mode == modeFull)
+		if mode == modeFactsWithTouches && !a.hasLocks {
+			hasTouches := false
+			for _, fi := range res.Funcs {
+				if len(fi.Touches) > 0 {
+					hasTouches = true
+					break
+				}
+			}
+			if hasTouches {
+				a.collectLockFreeCallSites(res.Funcs)
+				a.resolveEntries(res.Funcs, false)
+			}
+		} else {
+			res.Outliers = a.resolveEntries(res.Funcs, mode == modeFull)
+		}
 	}
 	a.exportFacts(res.Funcs)
 	return res, nil
@@ -584,15 +599,9 @@ func (fa *funcAnalysis) runLockFreeSummaryOnly() *FuncInfo {
 
 var emptyLockState = &State{}
 
-// runLockFree runs phase 1 for a function in a package with no lock operations
-// and no lock-effecting foreign calls. It skips CFG lock dataflow and State
-// cloning while still recording all field touches, call sites (including
-// generics, method values, and interface calls), and ReturnsFresh/MaybeFresh
-// summaries identically to the full path.
-func (fa *funcAnalysis) runLockFree() *FuncInfo {
-	blocks := fa.fn.Blocks
-	reachable := make([]bool, len(blocks))
-	stack := []*ssa.BasicBlock{blocks[0]}
+func markReachable(blocks []*ssa.BasicBlock, reachable []bool) {
+	var stackBuf [16]*ssa.BasicBlock
+	stack := append(stackBuf[:0], blocks[0])
 	reachable[0] = true
 	for len(stack) > 0 {
 		b := stack[len(stack)-1]
@@ -604,20 +613,45 @@ func (fa *funcAnalysis) runLockFree() *FuncInfo {
 			}
 		}
 	}
-	hasRunDefers := false
+}
+
+func hasReachableRunDefers(blocks []*ssa.BasicBlock, reachable []bool) bool {
 	for _, b := range blocks {
 		if !reachable[b.Index] {
 			continue
 		}
 		for _, instr := range b.Instrs {
 			if _, ok := instr.(*ssa.RunDefers); ok {
-				hasRunDefers = true
-				break
+				return true
 			}
 		}
-		if hasRunDefers {
-			break
-		}
+	}
+	return false
+}
+
+// runLockFree runs phase 1 for a function in a package with no lock operations
+// and no lock-effecting foreign calls. It skips CFG lock dataflow and State
+// cloning while still recording all field touches, call sites (including
+// generics, method values, and interface calls), and ReturnsFresh/MaybeFresh
+// summaries identically to the full path.
+//
+// In modeFactsWithTouches, call site collection is deferred to collectLockFreeCallSites
+// so packages with no recorded touches skip both VTA call-graph construction
+// and phase-2 entry resolution.
+func (fa *funcAnalysis) runLockFree() *FuncInfo {
+	blocks := fa.fn.Blocks
+	var reachBuf [32]bool
+	var reachable []bool
+	if len(blocks) <= len(reachBuf) {
+		reachable = reachBuf[:len(blocks)]
+	} else {
+		reachable = make([]bool, len(blocks))
+	}
+	markReachable(blocks, reachable)
+	recordCalls := fa.pkg.mode != modeFactsWithTouches
+	hasRunDefers := false
+	if recordCalls {
+		hasRunDefers = hasReachableRunDefers(blocks, reachable)
 	}
 	fa.recording = true
 	for _, b := range blocks {
@@ -626,11 +660,13 @@ func (fa *funcAnalysis) runLockFree() *FuncInfo {
 		}
 		for _, instr := range b.Instrs {
 			fa.observe(emptyLockState, instr)
-			if ci, ok := instr.(ssa.CallInstruction); ok {
-				if _, isDefer := ci.(*ssa.Defer); isDefer && !hasRunDefers {
-					continue
+			if recordCalls {
+				if ci, ok := instr.(ssa.CallInstruction); ok {
+					if _, isDefer := ci.(*ssa.Defer); isDefer && !hasRunDefers {
+						continue
+					}
+					fa.addCallSite(ci, Held{})
 				}
-				fa.addCallSite(ci, Held{})
 			}
 		}
 	}
@@ -640,6 +676,42 @@ func (fa *funcAnalysis) runLockFree() *FuncInfo {
 		MaybeFresh:   maybe,
 	}
 	return fa.info
+}
+
+// collectLockFreeCallSites populates FuncInfo.Calls for a lock-free package in
+// modeFactsWithTouches when at least one function recorded a field touch and phase 2
+// must resolve entry contexts for Private/Init propagation.
+func (a *pkgAnalysis) collectLockFreeCallSites(infos []*FuncInfo) {
+	var reachBuf [32]bool
+	for _, fi := range infos {
+		blocks := fi.Fn.Blocks
+		if len(blocks) == 0 {
+			continue
+		}
+		var reachable []bool
+		if len(blocks) <= len(reachBuf) {
+			reachable = reachBuf[:len(blocks)]
+			clear(reachable)
+		} else {
+			reachable = make([]bool, len(blocks))
+		}
+		markReachable(blocks, reachable)
+		hasRunDefers := hasReachableRunDefers(blocks, reachable)
+		fa := funcAnalysis{pkg: a, fn: fi.Fn, info: fi}
+		for _, b := range blocks {
+			if !reachable[b.Index] {
+				continue
+			}
+			for _, instr := range b.Instrs {
+				if ci, ok := instr.(ssa.CallInstruction); ok {
+					if _, isDefer := ci.(*ssa.Defer); isDefer && !hasRunDefers {
+						continue
+					}
+					fa.addCallSite(ci, Held{})
+				}
+			}
+		}
+	}
 }
 
 // fixpoint computes the state at the start of every reachable block. It
