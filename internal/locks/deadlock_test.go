@@ -1968,3 +1968,111 @@ func (r *R) WaitReassignedCondLSafe() {
 	}
 	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p", "p2", "p3")
 }
+
+func TestSyncOnceSelfDeadlock(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import "sync"
+
+type S struct {
+	once  sync.Once
+	once2 sync.Once
+	ready bool
+}
+
+var gOnce sync.Once
+
+// --- Positives ---
+
+func (s *S) DirectRecursiveOnce() {
+	s.once.Do(func() {
+		s.once.Do(func() {}) // want ` + "`" + `S\.once\.Do entered at .* recursively calls S\.once\.Do here, causing a self-deadlock` + "`" + `
+	})
+}
+
+func (s *S) IndirectRecursiveOnce() {
+	s.once.Do(func() {
+		s.indirectHelper()
+	})
+}
+
+func (s *S) indirectHelper() {
+	s.once.Do(func() {}) // want ` + "`" + `S\.once\.Do entered at .* recursively calls S\.once\.Do here, causing a self-deadlock` + "`" + `
+}
+
+func (s *S) BoundMethodRecursiveOnce() {
+	s.once.Do(s.doInit) // want ` + "`" + `S\.once\.Do entered at .* recursively calls S\.once\.Do here, causing a self-deadlock` + "`" + `
+}
+
+func (s *S) doInit() {
+	s.BoundMethodRecursiveOnce()
+}
+
+func GlobalRecursiveOnce() {
+	gOnce.Do(func() { // want ` + "`" + `gOnce\.Do entered at .* recursively calls gOnce\.Do here, causing a self-deadlock` + "`" + `
+		GlobalRecursiveOnce()
+	})
+}
+
+func LocalRecursiveOnce() {
+	var once sync.Once
+	once.Do(func() {
+		once.Do(func() {}) // want ` + "`" + `sync\.Once\.Do entered at p\.go:47 recursively calls Do on the same sync\.Once here, causing a self-deadlock` + "`" + `
+	})
+}
+
+// --- Traps (must stay silent) ---
+
+func (s *S) DifferentOnceSafe() {
+	s.once.Do(func() {
+		s.once2.Do(func() {})
+	})
+}
+
+func (s *S) AsyncGoroutineOnceSafe() {
+	s.once.Do(func() {
+		go func() {
+			s.once.Do(func() {})
+		}()
+	})
+}
+
+func (s *S) ConditionalOnceSafe() {
+	s.once.Do(func() {
+		if s.ready {
+			s.once.Do(func() {})
+		}
+	})
+}
+
+type Node struct {
+	once   sync.Once
+	parent *Node
+}
+
+func (n *Node) ParentOnceSafe() {
+	n.once.Do(func() {
+		if n.parent != nil {
+			n.parent.ParentOnceSafe()
+		}
+	})
+}
+
+func DifferentInstanceSafe(a, b *S) {
+	a.once.Do(func() {
+		b.once.Do(func() {})
+	})
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{
+		report.RuleSelfDeadlock: true,
+	}
+	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+}
