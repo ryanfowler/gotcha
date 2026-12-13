@@ -1,4 +1,4 @@
-// Package dep exports functions whose unsafe summaries other fixtures
+// Package dep exports functions whose unsafe summaries other fixtures // want package:"pkg-uintptr pkg-readonly pkg-foreign pkg-mutates"
 // import.
 package dep
 

@@ -57,3 +57,39 @@ func (s *UnsafeSummary) String() string {
 	}
 	return strings.Join(parts, " ")
 }
+
+// UnsafePkgFlags is a package fact summarizing whether any exported function
+// or method in the package exports non-empty UnsafeSummary result or
+// byte-slice mutation flags. Downstream provenance passes read this via
+// AllPackageFacts instead of resolving all imported UnsafeSummary object
+// facts via objectpath.
+type UnsafePkgFlags struct {
+	ReadOnlyResult   bool
+	ForeignResult    bool
+	DerivedResult    bool
+	MutatesByteSlice bool
+}
+
+// AFact marks UnsafePkgFlags as an analysis fact.
+func (*UnsafePkgFlags) AFact() {}
+
+// String returns a compact human-readable form for tests.
+func (f *UnsafePkgFlags) String() string {
+	var parts []string
+	if f.DerivedResult {
+		parts = append(parts, "pkg-uintptr")
+	}
+	if f.ReadOnlyResult {
+		parts = append(parts, "pkg-readonly")
+	}
+	if f.ForeignResult {
+		parts = append(parts, "pkg-foreign")
+	}
+	if f.MutatesByteSlice {
+		parts = append(parts, "pkg-mutates")
+	}
+	if len(parts) == 0 {
+		return "none"
+	}
+	return strings.Join(parts, " ")
+}
