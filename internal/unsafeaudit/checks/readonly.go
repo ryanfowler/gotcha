@@ -57,8 +57,11 @@ func callName(call ssa.CallInstruction) string {
 		return common.Method.Name()
 	case common.StaticCallee() != nil:
 		callee := common.StaticCallee()
-		if obj, ok := callee.Object().(*types.Func); ok && obj.Pkg() != nil && obj.Signature().Recv() == nil {
-			return obj.Pkg().Name() + "." + obj.Name()
+		if obj, ok := callee.Object().(*types.Func); ok {
+			if obj.Pkg() != nil && obj.Signature().Recv() == nil {
+				return obj.Pkg().Name() + "." + obj.Name()
+			}
+			return obj.Name()
 		}
 		return callee.Name()
 	}

@@ -3,10 +3,16 @@ package readonly
 
 import (
 	"bytes"
+	"crypto/cipher"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"hash"
 	"io"
+	"math/big"
 	"reflect"
+	"unicode/utf8"
 	"unsafe"
 )
 
@@ -229,4 +235,73 @@ func AppendCopyConst(s string) []byte {
 // capacity.
 func AppendPlain(s string) []byte {
 	return append(alias(s), 'x')
+}
+
+// ---- Additional stdlib/interface mutator positives and traps.
+
+func ByteOrderIfacePut(s string, bo binary.ByteOrder) {
+	bo.PutUint32(alias(s), 1) // want `passed to PutUint32, which writes to it`
+}
+
+func CipherStreamXOR(s string, st cipher.Stream, src []byte) {
+	st.XORKeyStream(alias(s), src) // want `passed to XORKeyStream, which writes to it`
+}
+
+func CipherStreamXORSrcSafe(s string, st cipher.Stream, dst []byte) {
+	st.XORKeyStream(dst, alias(s))
+}
+
+func CipherBlockEncrypt(s string, blk cipher.Block, src []byte) {
+	blk.Encrypt(alias(s), src) // want `passed to Encrypt, which writes to it`
+}
+
+func CipherBlockEncryptSrcSafe(s string, blk cipher.Block, dst []byte) {
+	blk.Encrypt(dst, alias(s))
+}
+
+func SubtleXORBytes(s string, x, y []byte) {
+	subtle.XORBytes(alias(s), x, y) // want `passed to subtle.XORBytes, which writes to it`
+}
+
+func SubtleXORBytesSrcSafe(s string, dst, y []byte) {
+	subtle.XORBytes(dst, alias(s), y)
+}
+
+func HexEncodeDst(s string, src []byte) {
+	hex.Encode(alias(s), src) // want `passed to hex.Encode, which writes to it`
+}
+
+func HexEncodeSrcSafe(s string, dst []byte) {
+	hex.Encode(dst, alias(s))
+}
+
+func Base64EncodeDst(s string, src []byte) {
+	base64.StdEncoding.Encode(alias(s), src) // want `passed to Encode, which writes to it`
+}
+
+func Base64EncodeSrcSafe(s string, dst []byte) {
+	base64.StdEncoding.Encode(dst, alias(s))
+}
+
+func BoundBase64EncodeDst(s string, src []byte) {
+	enc := base64.StdEncoding.Encode
+	enc(alias(s), src) // want `passed to Encode, which writes to it`
+}
+
+func BoundBase64EncodeSrcSafe(s string, dst []byte) {
+	enc := base64.StdEncoding.Encode
+	enc(dst, alias(s))
+}
+
+func BoundRead(s string, r *bytes.Reader) {
+	rd := r.Read
+	rd(alias(s)) // want `passed to Read, which writes to it`
+}
+
+func UTF8EncodeRune(s string) {
+	utf8.EncodeRune(alias(s), 'a') // want `passed to utf8.EncodeRune, which writes to it`
+}
+
+func BigIntFillBytes(s string, n *big.Int) {
+	n.FillBytes(alias(s)) // want `passed to FillBytes, which writes to it`
 }

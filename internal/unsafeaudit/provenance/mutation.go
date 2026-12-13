@@ -3,6 +3,7 @@ package provenance
 import (
 	"go/types"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 )
@@ -254,29 +255,42 @@ func (a *pkgAnalysis) mutated(call ssa.CallInstruction) []ssa.Value {
 // the index of the parameter. The analysis cannot see the write in
 // their bodies: it is in the kernel or in assembly.
 var bufferFuncs = map[string]int{
-	"io.ReadFull":                 1,
-	"io.ReadAtLeast":              1,
-	"syscall.Read":                1,
-	"syscall.Pread":               1,
-	"syscall.Recvfrom":            1,
-	"golang.org/x/sys/unix.Read":  1,
-	"golang.org/x/sys/unix.Pread": 1,
-	"crypto/rand.Read":            0,
-	"math/rand.Read":              0,
+	"io.ReadFull":                    1,
+	"io.ReadAtLeast":                 1,
+	"syscall.Read":                   1,
+	"syscall.Pread":                  1,
+	"syscall.Recvfrom":               1,
+	"golang.org/x/sys/unix.Read":     1,
+	"golang.org/x/sys/unix.Pread":    1,
+	"golang.org/x/sys/unix.Recvfrom": 1,
+	"crypto/rand.Read":               0,
+	"math/rand.Read":                 0,
+	"crypto/subtle.XORBytes":         0,
+	"encoding/ascii85.Encode":        0,
+	"encoding/ascii85.Decode":        0,
+	"encoding/binary.Encode":         0,
+	"encoding/binary.PutUvarint":     0,
+	"encoding/binary.PutVarint":      0,
+	"encoding/hex.Encode":            0,
+	"encoding/hex.Decode":            0,
+	"unicode/utf8.EncodeRune":        0,
 }
 
 // fillsBuffer reports whether the target of a call fills a byte slice
-// by contract, and gives the index of that parameter. It knows the
-// methods Read and ReadAt of io.Reader and io.ReaderAt, through an
-// interface or on a concrete type such as *os.File, and the functions
-// of bufferFuncs.
+// by contract, and gives the index of that parameter in args (including
+// receiver at index 0 unless bound). It knows the methods Read, ReadAt,
+// binary.ByteOrder.PutUint*, cipher.Stream.XORKeyStream, cipher.Block
+// Encrypt/Decrypt, cipher.BlockMode.CryptBlocks, base64/base32 Encode/Decode,
+// big.Int.FillBytes, and the package functions in bufferFuncs.
 func fillsBuffer(common *ssa.CallCommon) (int, bool) {
 	obj := common.Method
+	bound := false
 	if !common.IsInvoke() {
 		callee := common.StaticCallee()
 		if callee == nil {
 			return 0, false
 		}
+		bound = strings.HasPrefix(callee.Synthetic, "bound method")
 		obj, _ = callee.Object().(*types.Func)
 	}
 	if obj == nil {
@@ -290,8 +304,39 @@ func fillsBuffer(common *ssa.CallCommon) (int, bool) {
 		idx, ok := bufferFuncs[obj.Pkg().Path()+"."+obj.Name()]
 		return idx, ok
 	}
-	if (obj.Name() == "Read" || obj.Name() == "ReadAt") && sig.Params().Len() > 0 && isByteSlice(sig.Params().At(0).Type()) {
-		return 1, true
+	if sig.Params().Len() == 0 || !isByteSlice(sig.Params().At(0).Type()) {
+		return 0, false
+	}
+	idx := 1
+	if bound {
+		idx = 0
+	}
+	name := obj.Name()
+	if name == "Read" || name == "ReadAt" {
+		return idx, true
+	}
+	if obj.Pkg() == nil {
+		return 0, false
+	}
+	switch obj.Pkg().Path() {
+	case "encoding/binary":
+		switch name {
+		case "PutUint16", "PutUint32", "PutUint64":
+			return idx, true
+		}
+	case "crypto/cipher":
+		switch name {
+		case "XORKeyStream", "Encrypt", "Decrypt", "CryptBlocks":
+			return idx, true
+		}
+	case "encoding/base64", "encoding/base32":
+		if name == "Encode" || name == "Decode" {
+			return idx, true
+		}
+	case "math/big":
+		if name == "FillBytes" {
+			return idx, true
+		}
 	}
 	return 0, false
 }
