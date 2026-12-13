@@ -131,7 +131,7 @@ func alwaysPanic(it *item) {
 				res.Funcs = append(res.Funcs, fi)
 			}
 		}
-		res.Outliers = a.resolveEntries(res.Funcs)
+		res.Outliers = a.resolveEntries(res.Funcs, true)
 		return res
 	}
 

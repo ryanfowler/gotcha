@@ -30,6 +30,14 @@ import (
 	"github.com/ryanfowler/gotcha/internal/facts"
 )
 
+type runMode uint8
+
+const (
+	modeFull runMode = iota
+	modeFactsWithTouches
+	modeSummaryOnly
+)
+
 // Analyzer computes lock sets and exports LockSummary facts.
 var Analyzer = &analysis.Analyzer{
 	Name:       "gotchalockset",
@@ -37,7 +45,36 @@ var Analyzer = &analysis.Analyzer{
 	Requires:   []*analysis.Analyzer{engine.Analyzer},
 	FactTypes:  []analysis.Fact{new(facts.LockSummary)},
 	ResultType: reflect.TypeFor[*Result](),
-	Run:        run,
+	Run:        func(pass *analysis.Pass) (any, error) { return run(pass, modeFull) },
+}
+
+// FactsOnlyAnalyzer exports per-function LockSummary facts and computes the
+// minimal Touch metadata (Addr, Pos, Field, Var, Kind, Atomic, Once, Private)
+// required by races fact export on dependency packages, while skipping
+// lock-acquire records, per-touch lock sets/staleness/bases, and outliers.
+// Callers must not rely on Touch.Locks, Touch.Maybe, Touch.Ambiguous,
+// Touch.MaybePrivate, Touch.Base, FuncInfo.Acquires, or Result.Outliers.
+var FactsOnlyAnalyzer = &analysis.Analyzer{
+	Name:       "gotchalockset",
+	Doc:        "exports per-function lock summaries and minimal touch info for dependency packages",
+	Requires:   []*analysis.Analyzer{engine.Analyzer},
+	FactTypes:  []analysis.Fact{new(facts.LockSummary)},
+	ResultType: reflect.TypeFor[*Result](),
+	Run:        func(pass *analysis.Pass) (any, error) { return run(pass, modeFactsWithTouches) },
+}
+
+// SummaryOnlyAnalyzer exports only per-function LockSummary facts (without
+// RequiredLocks) for dependency packages when the races module is disabled,
+// skipping all touch, acquire, call-site, outlier, and phase-2 work.
+// Callers must not rely on FuncInfo.Touches, FuncInfo.Acquires, FuncInfo.Calls,
+// FuncInfo.Entry, or Result.Outliers.
+var SummaryOnlyAnalyzer = &analysis.Analyzer{
+	Name:       "gotchalockset",
+	Doc:        "exports per-function lock summaries for dependency packages",
+	Requires:   []*analysis.Analyzer{engine.Analyzer},
+	FactTypes:  []analysis.Fact{new(facts.LockSummary)},
+	ResultType: reflect.TypeFor[*Result](),
+	Run:        func(pass *analysis.Pass) (any, error) { return run(pass, modeSummaryOnly) },
 }
 
 // Result is the lock-set view of one package.
@@ -201,10 +238,11 @@ type AffectedTouch struct {
 	Lock  engine.LockKey // the required lock, in the frame of Touch
 }
 
-func run(pass *analysis.Pass) (any, error) {
+func run(pass *analysis.Pass, mode runMode) (any, error) {
 	a := &pkgAnalysis{
 		pass:    pass,
 		prog:    pass.ResultOf[engine.Analyzer].(*engine.Program),
+		mode:    mode,
 		infos:   make(map[*ssa.Function]*FuncInfo),
 		dynamic: make(map[TypeKey]bool),
 	}
@@ -218,7 +256,9 @@ func run(pass *analysis.Pass) (any, error) {
 			res.Funcs = append(res.Funcs, fi)
 		}
 	}
-	res.Outliers = a.resolveEntries(res.Funcs)
+	if mode != modeSummaryOnly {
+		res.Outliers = a.resolveEntries(res.Funcs, mode == modeFull)
+	}
 	a.exportFacts(res.Funcs)
 	return res, nil
 }
@@ -227,9 +267,10 @@ func run(pass *analysis.Pass) (any, error) {
 type pkgAnalysis struct {
 	pass *analysis.Pass
 	prog *engine.Program
+	mode runMode
 	// hasLocks is false if no function in the package performs a lock op,
 	// calls sync.Once.Do, or can call a foreign function with a non-empty
-	// lock effect. When false, phase 1 skips CFG lock dataflow and VTA.
+	// lock effect. When false, phase 1 skips CFG lock dataflow.
 	hasLocks bool
 	// infos memoizes phase 1. A nil entry marks a function whose
 	// analysis is in progress or impossible.
@@ -259,14 +300,18 @@ func hasLockEffect(s *facts.LockSummary) bool {
 func (a *pkgAnalysis) detectLocks() bool {
 	pkg := a.prog.SSA.Pkg
 	seenTypes := make(map[types.Type]bool)
+	seenForeign := make(map[*types.Func]bool)
 	foreignHasLock := func(obj *types.Func) bool {
 		if obj == nil || obj.Pkg() == nil || obj.Pkg() == a.pass.Pkg {
 			return false
 		}
-		if s, ok := facts.ImportLockSummary(a.pass, obj); ok && hasLockEffect(s) {
-			return true
+		if v, ok := seenForeign[obj]; ok {
+			return v
 		}
-		return false
+		s, ok := facts.ImportLockSummary(a.pass, obj)
+		v := ok && hasLockEffect(s)
+		seenForeign[obj] = v
+		return v
 	}
 	var ops []*ssa.Value
 	var msets typeutil.MethodSetCache
@@ -427,14 +472,30 @@ type touchKey struct {
 }
 
 func newFuncAnalysis(pkg *pkgAnalysis, fn *ssa.Function) *funcAnalysis {
+	if pkg.mode == modeSummaryOnly && !pkg.hasLocks {
+		results := fn.Signature.Results()
+		if results.Len() == 0 {
+			return &funcAnalysis{pkg: pkg, fn: fn, info: &FuncInfo{Fn: fn}}
+		}
+		if _, isPtr := results.At(0).Type().Underlying().(*types.Pointer); !isPtr {
+			return &funcAnalysis{pkg: pkg, fn: fn, info: &FuncInfo{Fn: fn}}
+		}
+	}
 	fa := &funcAnalysis{
-		pkg:       pkg,
-		fn:        fn,
-		info:      &FuncInfo{Fn: fn, sites: make(map[ssa.Instruction]*CallSite)},
-		unlockers: make(map[ssa.Value]bool),
-		touches:   make(map[touchKey]*Touch),
-		loads:     make(map[*ssa.UnOp]Held),
-		wrapper:   make(map[int]LockSet),
+		pkg:  pkg,
+		fn:   fn,
+		info: &FuncInfo{Fn: fn},
+	}
+	if pkg.mode != modeSummaryOnly {
+		fa.info.sites = make(map[ssa.Instruction]*CallSite)
+		fa.touches = make(map[touchKey]*Touch)
+	}
+	if pkg.mode == modeFull {
+		fa.loads = make(map[*ssa.UnOp]Held)
+	}
+	if pkg.hasLocks {
+		fa.unlockers = make(map[ssa.Value]bool)
+		fa.wrapper = make(map[int]LockSet)
 	}
 	// Phase 2 decides which parameters are private; until then the
 	// entries map is nil and no parameter is.
@@ -459,15 +520,20 @@ func newFuncAnalysis(pkg *pkgAnalysis, fn *ssa.Function) *funcAnalysis {
 		IsFreshCall:    func(call *ssa.Call) bool { return freshCall(call, false) },
 		IsPrivateParam: privateParam,
 	}
-	fa.info.maybeFresh = &engine.Freshness{
-		IsFreshCall:    func(call *ssa.Call) bool { return freshCall(call, true) },
-		IsPrivateParam: privateParam,
+	if pkg.mode == modeFull {
+		fa.info.maybeFresh = &engine.Freshness{
+			IsFreshCall:    func(call *ssa.Call) bool { return freshCall(call, true) },
+			IsPrivateParam: privateParam,
+		}
 	}
 	return fa
 }
 
 func (fa *funcAnalysis) run() *FuncInfo {
 	if !fa.pkg.hasLocks {
+		if fa.pkg.mode == modeSummaryOnly {
+			return fa.runLockFreeSummaryOnly()
+		}
 		return fa.runLockFree()
 	}
 	in, converged := fa.fixpoint()
@@ -488,6 +554,18 @@ func (fa *funcAnalysis) run() *FuncInfo {
 		}
 	}
 	fa.info.Summary = fa.buildSummary()
+	return fa.info
+}
+
+// runLockFreeSummaryOnly computes only ReturnsFresh/MaybeFresh for a function
+// in a lock-free dependency package when races is disabled, avoiding touch and
+// call-site work.
+func (fa *funcAnalysis) runLockFreeSummaryOnly() *FuncInfo {
+	fresh, maybe := fa.returnsFresh()
+	fa.info.Summary = &facts.LockSummary{
+		ReturnsFresh: fresh,
+		MaybeFresh:   maybe,
+	}
 	return fa.info
 }
 
@@ -594,7 +672,7 @@ func (fa *funcAnalysis) fixpoint() (in []*State, converged bool) {
 func (fa *funcAnalysis) transfer(b *ssa.BasicBlock, in *State) *State {
 	st := in.Clone()
 	for _, instr := range b.Instrs {
-		if fa.recording {
+		if fa.recording && fa.pkg.mode != modeSummaryOnly {
 			fa.observe(st, instr)
 		}
 		fa.step(st, instr)
@@ -631,7 +709,7 @@ func (fa *funcAnalysis) step(st *State, instr ssa.Instruction) {
 			// A TryLock that only feeds branches has no effect here;
 			// see edge. Any other TryLock may or may not have locked.
 			if !op.try {
-				if fa.recording && op.acquire && !x.Call.IsInvoke() {
+				if fa.recording && fa.pkg.mode == modeFull && op.acquire && !x.Call.IsInvoke() {
 					if key, ok := engine.ResolveLockKey(op.recv, fa.fn); ok {
 						fa.info.Acquires = append(fa.info.Acquires, &LockAcquire{
 							Fn:    fa.fn,
@@ -651,7 +729,9 @@ func (fa *funcAnalysis) step(st *State, instr ssa.Instruction) {
 			return
 		}
 		if fa.recording {
-			fa.addCallSite(x, st.Snapshot())
+			if fa.pkg.mode != modeSummaryOnly {
+				fa.addCallSite(x, st.Snapshot())
+			}
 			fa.noteWrapperCall(x, st)
 		}
 		e := fa.calleeEffect(x)
@@ -661,7 +741,7 @@ func (fa *funcAnalysis) step(st *State, instr ssa.Instruction) {
 		st.Apply(e, false)
 
 	case *ssa.Go:
-		if _, ok := classifyLockOp(&x.Call); !ok && fa.recording {
+		if _, ok := classifyLockOp(&x.Call); !ok && fa.recording && fa.pkg.mode != modeSummaryOnly {
 			fa.addCallSite(x, st.Snapshot())
 		}
 
@@ -676,7 +756,7 @@ func (fa *funcAnalysis) step(st *State, instr ssa.Instruction) {
 
 	case *ssa.RunDefers:
 		st.RunDefers(func(site *ssa.Defer, at *State) {
-			if _, isLockOp := classifyLockOp(&site.Call); fa.recording && !isLockOp {
+			if _, isLockOp := classifyLockOp(&site.Call); fa.recording && fa.pkg.mode != modeSummaryOnly && !isLockOp {
 				fa.addCallSite(site, at.Snapshot())
 			}
 		})
@@ -940,7 +1020,9 @@ func (fa *funcAnalysis) observe(st *State, instr ssa.Instruction) {
 			return
 		}
 		if f := fieldOfAddr(x.X); f != nil {
-			fa.loads[x] = st.Snapshot()
+			if fa.loads != nil {
+				fa.loads[x] = st.Snapshot()
+			}
 			if !feedsOnlyWrites(x) {
 				fa.touch(f, facts.AccessRead, false, x, st, nil)
 			}
@@ -1147,16 +1229,23 @@ func (fa *funcAnalysis) touchPointee(f *ssa.FieldAddr, kind facts.AccessKind, at
 	if !pos.IsValid() {
 		return
 	}
-	held := st.Snapshot()
-	seen := make(map[*ssa.Phi]bool)
-	detached := fa.stale(f.X, held, seen) || (via != nil && fa.stale(via, held, seen))
+	var held Held
+	var detached bool
+	full := fa.pkg.mode == modeFull
+	if full {
+		held = st.Snapshot()
+		seen := make(map[*ssa.Phi]bool)
+		detached = fa.stale(f.X, held, seen) || (via != nil && fa.stale(via, held, seen))
+	}
 	key := touchKey{x: f.X, field: f.Field, pos: pos}
 	if t := fa.touches[key]; t != nil {
 		t.Atomic = t.Atomic && atomic
 		if kind == facts.AccessWrite && t.Kind == facts.AccessRead {
 			t.Kind, t.held, t.at, t.detached = kind, held, use, detached
-			t.Element = isElementStore(use)
-			t.Pointee = pointee
+			if full {
+				t.Element = isElementStore(use)
+				t.Pointee = pointee
+			}
 		}
 		return
 	}
@@ -1172,13 +1261,15 @@ func (fa *funcAnalysis) touchPointee(f *ssa.FieldAddr, kind facts.AccessKind, at
 		Var:      fieldVar(f),
 		Kind:     kind,
 		Atomic:   atomic,
-		Element:  kind == facts.AccessWrite && isElementStore(use),
-		Pointee:  kind == facts.AccessWrite && pointee,
 		held:     held,
 		at:       use,
 		detached: detached,
 	}
-	t.Base, t.BaseOK = engine.ResolveLockKey(f.X, fa.fn)
+	if full {
+		t.Element = kind == facts.AccessWrite && isElementStore(use)
+		t.Pointee = kind == facts.AccessWrite && pointee
+		t.Base, t.BaseOK = engine.ResolveLockKey(f.X, fa.fn)
+	}
 	fa.touches[key] = t
 	fa.info.Touches = append(fa.info.Touches, t)
 }

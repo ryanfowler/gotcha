@@ -1832,3 +1832,83 @@ func TestReadyQueueOrderAndClose(t *testing.T) {
 		t.Fatalf("expected pop after close to return ok=false")
 	}
 }
+
+func TestCrossPackageLocksetFactsOnly(t *testing.T) {
+	// 1. Cross-package mixed-atomic-access where the dependency has only plain
+	// accesses to an exported word field (no sync/atomic calls in dep).
+	t.Run("plain-dep-atomic-root", func(t *testing.T) {
+		module(t, map[string]string{
+			"dep/dep.go": `package dep
+
+type S struct {
+	N int64
+}
+
+func (s *S) Inc() {
+	s.N++
+}
+`,
+			"root/root.go": `package root
+
+import (
+	"example.com/demo/dep"
+	"sync/atomic"
+)
+
+func Use(s *dep.S) int64 {
+	atomic.AddInt64(&s.N, 1)
+	return atomic.LoadInt64(&s.N)
+}
+`,
+		})
+		status, out, errOut := gotcha(t, "check", "-enable=mixed-atomic-access", "./root")
+		if status != exitFindings || !strings.Contains(out, "mixed-atomic-access") {
+			t.Fatalf("expected mixed-atomic-access finding, got status=%d out=%q err=%q", status, out, errOut)
+		}
+	})
+
+	// 2. Cross-package goroutine-race where the dependency initializes a
+	// pointer field inside a private constructor helper.
+	t.Run("constructor-helper-goroutine-race", func(t *testing.T) {
+		module(t, map[string]string{
+			"dep/dep.go": `package dep
+
+type Counter struct {
+	n int
+}
+
+type S struct {
+	p *Counter
+}
+
+func New() *S {
+	s := &S{}
+	s.setup()
+	return s
+}
+
+func (s *S) setup() {
+	s.p = &Counter{}
+}
+
+func (s *S) Bump() {
+	s.p.n++
+}
+`,
+			"root/root.go": `package root
+
+import "example.com/demo/dep"
+
+func Race() {
+	s := dep.New()
+	go s.Bump()
+	s.Bump()
+}
+`,
+		})
+		status, out, errOut := gotcha(t, "check", "-enable=goroutine-race", "./root")
+		if status != exitFindings || !strings.Contains(out, "goroutine-race") {
+			t.Fatalf("expected goroutine-race finding, got status=%d out=%q err=%q", status, out, errOut)
+		}
+	})
+}

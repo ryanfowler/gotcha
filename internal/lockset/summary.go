@@ -279,7 +279,7 @@ type context struct {
 // callers, a closure from its parent. The contexts are computed by
 // iteration. A function without a result yet is ignored as evidence, so
 // a call cycle converges to the context that its outside callers give.
-func (a *pkgAnalysis) resolveEntries(infos []*FuncInfo) []Outlier {
+func (a *pkgAnalysis) resolveEntries(infos []*FuncInfo, wantOutliers bool) []Outlier {
 	a.entries = make(map[*ssa.Function]*Entry)
 	callers := make(map[*ssa.Function][]*CallSite)
 	// dynamic holds the names of methods that are called through an
@@ -342,9 +342,13 @@ func (a *pkgAnalysis) resolveEntries(infos []*FuncInfo) []Outlier {
 	}
 
 	var outliers []Outlier
+	var outliersPtr *[]Outlier
+	if wantOutliers {
+		outliersPtr = &outliers
+	}
 	final := make(map[*ssa.Function]Entry, len(infos))
 	for _, fi := range infos {
-		final[fi.Fn], _ = compute(fi, &outliers)
+		final[fi.Fn], _ = compute(fi, outliersPtr)
 	}
 	for _, fi := range infos {
 		fi.Entry = final[fi.Fn]
@@ -352,13 +356,15 @@ func (a *pkgAnalysis) resolveEntries(infos []*FuncInfo) []Outlier {
 	}
 	for _, fi := range infos {
 		a.finishTouches(fi)
-		if fi.Fn.Parent() == nil {
+		if wantOutliers && fi.Fn.Parent() == nil {
 			fi.Summary.RequiredLocks = fi.Entry.Locks.Transitions()
 		}
 	}
-	for i := range outliers {
-		o := &outliers[i]
-		a.collectAffected(o.Callee, o.Lock.Lock, make(map[affectedKey]bool), &o.Affected)
+	if wantOutliers {
+		for i := range outliers {
+			o := &outliers[i]
+			a.collectAffected(o.Callee, o.Lock.Lock, make(map[affectedKey]bool), &o.Affected)
+		}
 	}
 	return outliers
 }
@@ -366,8 +372,15 @@ func (a *pkgAnalysis) resolveEntries(infos []*FuncInfo) []Outlier {
 // finishTouches combines the entry context of a function with the local
 // state of each of its touches.
 func (a *pkgAnalysis) finishTouches(fi *FuncInfo) {
-	inTest := a.inTestFile(fi.Fn)
 	inInit := a.runsInInit(fi.Fn)
+	if a.mode != modeFull {
+		for _, t := range fi.Touches {
+			t.Once = fi.Entry.Once
+			t.Private = inInit || a.private(fi, fi.fresh, t.Addr.X, t.at) || a.beforeGoroutines(t.at)
+		}
+		return
+	}
+	inTest := a.inTestFile(fi.Fn)
 	for _, t := range fi.Touches {
 		var unknown bool
 		t.Locks, t.Maybe, unknown = fi.Entry.extend(t.held)
