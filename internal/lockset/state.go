@@ -620,6 +620,30 @@ func (h Held) MustLocal(k engine.LockKey) bool {
 	return ok && st.bits&facts.MustIfFree != 0
 }
 
+// StrictLocal reports whether h itself acquired k on every path within the
+// function and no unknown release invalidated local lock tracking.
+func (h Held) StrictLocal(k engine.LockKey) bool {
+	if h.weak {
+		return false
+	}
+	st, ok := h.locks[k]
+	return ok && st.bits&facts.MustIfFree != 0
+}
+
+// hasLocalHeld reports whether at least one lock is currently held locally
+// (acquired on every path from a free entry) and local tracking is not weak.
+func (s *State) hasLocalHeld() bool {
+	if s.weak || len(s.locks) == 0 {
+		return false
+	}
+	for _, st := range s.locks {
+		if st.bits&facts.MustIfFree != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // LocalMode returns the mode in which the function itself acquired k on every
 // path reaching this point, if every path agrees on the same mode and no
 // unknown release invalidated local lock tracking.

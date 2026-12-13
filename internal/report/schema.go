@@ -23,6 +23,7 @@ const (
 	RuleLockOrder           = "lock-order-inversion"
 	RuleMismatchedUnlock    = "mismatched-unlock"
 	RuleDoubleUnlock        = "double-unlock"
+	RuleMissingUnlock       = "missing-unlock"
 	RuleUintptrSafepoint    = "uintptr-safepoint"
 	RuleUnsafeAlign         = "unsafe-align"
 	RuleAtomicAlign32       = "atomic-align-32"
@@ -125,6 +126,9 @@ var Rules = []RuleInfo{
 	{RuleDoubleUnlock, ModuleLocks, SeverityError,
 		"Mutex released after it was already unlocked",
 		"Unlocking a mutex that has already been released can cause a fatal runtime error. Remove the duplicate unlock or avoid combining an explicit unlock with a deferred unlock on the same path.", false},
+	{RuleMissingUnlock, ModuleLocks, SeverityError,
+		"Mutex acquired in a function is not released on a return path",
+		"Returning while a locally acquired mutex is still held leaves it locked permanently and deadlocks subsequent callers. Release the mutex before returning, or use defer.", false},
 	{RuleWGAddInGoroutine, ModuleRaces, SeverityError,
 		"sync.WaitGroup.Add called inside a goroutine that Wait may outrun",
 		"Call wg.Add before the go statement (or use wg.Go) so that wg.Wait cannot return before the goroutine calls wg.Add.", false},

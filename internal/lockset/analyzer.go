@@ -115,6 +115,9 @@ type FuncInfo struct {
 	Acquires []*LockAcquire
 	// Releases lists concrete lock releases (Unlock/RUnlock, direct or deferred).
 	Releases []*LockRelease
+	// Returns lists reachable Return instructions where at least one locally
+	// acquired lock is still held (populated in modeFull only).
+	Returns []*LockReturn
 	// Entry is the context in which the function starts.
 	Entry Entry
 	// Opaque is true if the dataflow did not converge. The lock sets of
@@ -231,6 +234,19 @@ type LockRelease struct {
 
 // HeldState returns the function-relative held state right before this release.
 func (r *LockRelease) HeldState() Held { return r.held }
+
+// LockReturn records a reachable Return instruction at which at least one
+// locally acquired lock is still held after deferred calls run.
+type LockReturn struct {
+	Ret    *ssa.Return
+	Pos    token.Pos
+	InTest bool
+
+	held Held
+}
+
+// HeldState returns the function-relative held state at this return.
+func (r *LockReturn) HeldState() Held { return r.held }
 
 // CallSite is one call, go, or defer statement.
 type CallSite struct {
@@ -597,7 +613,14 @@ func (fa *funcAnalysis) run() *FuncInfo {
 			continue // unreachable
 		}
 		out := fa.transfer(b, in[b.Index])
-		if _, isReturn := b.Instrs[len(b.Instrs)-1].(*ssa.Return); isReturn {
+		if ret, isReturn := b.Instrs[len(b.Instrs)-1].(*ssa.Return); isReturn {
+			if fa.pkg.mode == modeFull && out.hasLocalHeld() {
+				fa.info.Returns = append(fa.info.Returns, &LockReturn{
+					Ret:  ret,
+					Pos:  ret.Pos(),
+					held: out.Snapshot(),
+				})
+			}
 			if fa.exit == nil {
 				fa.exit = out
 			} else if fa.exit != out {

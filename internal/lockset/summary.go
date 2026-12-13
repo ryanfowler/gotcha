@@ -429,6 +429,9 @@ func (a *pkgAnalysis) finishTouches(fi *FuncInfo) {
 	for _, rel := range fi.Releases {
 		rel.InTest = inTest
 	}
+	for _, lr := range fi.Returns {
+		lr.InTest = inTest
+	}
 }
 
 // private reports whether the object behind addr is private to the
