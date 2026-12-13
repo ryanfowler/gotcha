@@ -1803,7 +1803,7 @@ func TestCountLocalConsumers(t *testing.T) {
 }
 
 func TestReadyQueueOrderAndClose(t *testing.T) {
-	q := newReadyQueue(4)
+	q := newReadyQueue(4, 16)
 	n1 := &pkgNode{height: 1, pkg: &packages.Package{CompiledGoFiles: []string{"a.go"}}}
 	n2 := &pkgNode{height: 3, pkg: &packages.Package{CompiledGoFiles: []string{"a.go"}}}
 	n3 := &pkgNode{height: 3, pkg: &packages.Package{CompiledGoFiles: []string{"a.go", "b.go", "c.go"}}}
@@ -1814,16 +1814,46 @@ func TestReadyQueueOrderAndClose(t *testing.T) {
 	}
 	wantOrder := []*pkgNode{n3, n2, n4, n1}
 	for i, want := range wantOrder {
-		got, ok := q.pop()
+		got, w, ok := q.pop()
 		if !ok || got != want {
 			t.Fatalf("pop %d: got (%v, %v), want (%v, true)", i, got, ok, want)
 		}
+		q.release(w)
+	}
+
+	// Verify weighted concurrency blocks until enough budget is released.
+	bigFiles := make([]string, 50) // weight 4
+	big1 := &pkgNode{height: 5, pkg: &packages.Package{CompiledGoFiles: bigFiles}}
+	big2 := &pkgNode{height: 4, pkg: &packages.Package{CompiledGoFiles: bigFiles}}
+	q2 := newReadyQueue(2, 6)
+	q2.push(big1)
+	q2.push(big2)
+	got1, w1, ok1 := q2.pop()
+	if !ok1 || got1 != big1 || w1 != 4 {
+		t.Fatalf("first big pop: got (%v, %d, %v), want (big1, 4, true)", got1, w1, ok1)
+	}
+	secondPopped := make(chan *pkgNode, 1)
+	go func() {
+		n, w, ok := q2.pop()
+		if ok {
+			q2.release(w)
+			secondPopped <- n
+		}
+	}()
+	select {
+	case <-secondPopped:
+		t.Fatalf("second big package popped before budget was released")
+	case <-time.After(15 * time.Millisecond):
+	}
+	q2.release(w1)
+	if got2 := <-secondPopped; got2 != big2 {
+		t.Fatalf("second big pop: got %v, want big2", got2)
 	}
 
 	// Verify close wakes a goroutine blocked in pop.
 	done := make(chan bool, 1)
 	go func() {
-		_, ok := q.pop()
+		_, _, ok := q.pop()
 		done <- ok
 	}()
 	time.Sleep(10 * time.Millisecond)
@@ -1909,6 +1939,30 @@ func Race() {
 		status, out, errOut := gotcha(t, "check", "-enable=goroutine-race", "./root")
 		if status != exitFindings || !strings.Contains(out, "goroutine-race") {
 			t.Fatalf("expected goroutine-race finding, got status=%d out=%q err=%q", status, out, errOut)
+		}
+	})
+
+	// 3. Dependency type error must still be reported when DepAnalyzers is
+	// empty (e.g. -enable=unsafe-align) and disk cache is off.
+	t.Run("dep-type-error-no-dep-analyzers", func(t *testing.T) {
+		module(t, map[string]string{
+			"dep/dep.go": `package dep
+
+func F() int {
+	var x int = "not-an-int"
+	return x
+}
+`,
+			"root/root.go": `package root
+
+import "example.com/demo/dep"
+
+func Use() int { return dep.F() }
+`,
+		})
+		status, _, errOut := gotcha(t, "check", "-enable=unsafe-align", "./root")
+		if status != exitError {
+			t.Fatalf("expected exitError for dep type error, got status=%d err=%q", status, errOut)
 		}
 	})
 }
