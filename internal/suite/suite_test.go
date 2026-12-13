@@ -81,4 +81,14 @@ func TestSelection(t *testing.T) {
 			t.Errorf("%s: want an error", name)
 		}
 	}
+
+	inc := config(nil, nil)
+	inc.IncludeTests = true
+	s, err := New(inc)
+	if err != nil {
+		t.Fatalf("IncludeTests: %v", err)
+	}
+	if err := analysis.Validate(s.Analyzers); err != nil {
+		t.Fatalf("IncludeTests: invalid analyzers: %v", err)
+	}
 }

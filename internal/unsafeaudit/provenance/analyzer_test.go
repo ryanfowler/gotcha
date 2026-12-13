@@ -92,6 +92,38 @@ func TestResult(t *testing.T) {
 	analysistest.Run(t, testdata(t), dump, "provenance/api")
 }
 
+// TestIncludeTests checks that _test.go files are skipped unless IncludeTests is set.
+func TestIncludeTests(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": "package p\n\nfunc pause() {}\n",
+		"p/p_test.go": `package p
+
+import "unsafe"
+
+func bad(p *int) *int {
+	u := uintptr(unsafe.Pointer(p))
+	pause()
+	return (*int)(unsafe.Pointer(u)) // want "GC safepoint"
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	analysistest.Run(t, dir, provenance.NewAnalyzer(provenance.Config{IncludeTests: true}), "p")
+	for _, r := range analysistest.Run(discard{t}, dir, provenance.Analyzer, "p") {
+		if n := len(r.Diagnostics); n != 0 {
+			t.Errorf("%s: %d diagnostics without IncludeTests, want 0", r.Pass.Pkg.Path(), n)
+		}
+	}
+}
+
+type discard struct{ *testing.T }
+
+func (discard) Errorf(string, ...any) {}
+
 // TestRealPackages runs the analyzer over standard-library packages
 // that are full of valid unsafe code. Every finding there is a false
 // positive.

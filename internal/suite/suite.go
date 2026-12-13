@@ -21,6 +21,11 @@ import (
 type Config struct {
 	// Locks tunes the lock module.
 	Locks inference.Config
+	// IncludeTests makes code in _test.go files reportable across all
+	// modules, and in the locks module counts accesses in _test.go files
+	// toward guard inference. Callers must also load test files (e.g.
+	// packages.Config{Tests: true}). It overrides Locks.IncludeTests.
+	IncludeTests bool
 	// Enable and Disable hold names of modules ("locks", "unsafe",
 	// "races") and of rules. An empty Enable list selects all modules.
 	// Disable takes rules away from that selection. A module does not
@@ -69,13 +74,15 @@ func New(cfg Config) (*Suite, error) {
 		return nil, errors.New("the enable and disable lists leave no rule to run")
 	}
 	if modules[report.ModuleLocks] {
-		s.Analyzers = append(s.Analyzers, inference.NewAnalyzer(cfg.Locks))
+		locksCfg := cfg.Locks
+		locksCfg.IncludeTests = cfg.IncludeTests
+		s.Analyzers = append(s.Analyzers, inference.NewAnalyzer(locksCfg))
 	}
 	if modules[report.ModuleUnsafe] {
-		s.Analyzers = append(s.Analyzers, checks.Analyzers...)
+		s.Analyzers = append(s.Analyzers, checks.NewAnalyzers(checks.Config{IncludeTests: cfg.IncludeTests})...)
 	}
 	if modules[report.ModuleRaces] {
-		s.Analyzers = append(s.Analyzers, races.NewAnalyzer(races.Config{IncludeTests: cfg.Locks.IncludeTests}))
+		s.Analyzers = append(s.Analyzers, races.NewAnalyzer(races.Config{IncludeTests: cfg.IncludeTests}))
 	}
 	return s, nil
 }

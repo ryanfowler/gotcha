@@ -9,6 +9,7 @@ import (
 	"go/constant"
 	"go/token"
 	"reflect"
+	"strings"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
@@ -18,21 +19,33 @@ import (
 	"github.com/ryanfowler/gotcha/internal/unsafeaudit/provenance"
 )
 
+// Config holds the parameters of the unsafe checks analyzer.
+type Config struct {
+	// IncludeTests makes code in _test.go files reportable.
+	IncludeTests bool
+}
+
 // Analyzer reports the rules unsafe-align, atomic-align-32,
 // readonly-mutation, legacy-header, and cgo-nested-ptr.
-var Analyzer = &analysis.Analyzer{
-	Name: "gotchaunsafe",
-	Doc: "reports misuse of unsafe.Pointer, sync/atomic alignment, string memory, and cgo pointers\n\n" +
-		"unsafe-align: a pointer cast that accesses memory after the object, or\n" +
-		"that gives a pointer an address that may not be aligned.\n" +
-		"atomic-align-32: a 64-bit atomic operation on a field that is not\n" +
-		"64-bit aligned on 32-bit platforms.\n" +
-		"readonly-mutation: a write to a byte slice that shares the memory of a string.\n" +
-		"legacy-header: a slice or a string made from a reflect.SliceHeader or reflect.StringHeader variable.\n" +
-		"cgo-nested-ptr: Go memory that contains Go pointers passed to C.",
-	Requires:   []*analysis.Analyzer{engine.Analyzer, provenance.Analyzer},
-	ResultType: reflect.TypeFor[*Result](),
-	Run:        run,
+var Analyzer = newAnalyzer(Config{}, provenance.Analyzer)
+
+func newAnalyzer(cfg Config, prov *analysis.Analyzer) *analysis.Analyzer {
+	return &analysis.Analyzer{
+		Name: "gotchaunsafe",
+		Doc: "reports misuse of unsafe.Pointer, sync/atomic alignment, string memory, and cgo pointers\n\n" +
+			"unsafe-align: a pointer cast that accesses memory after the object, or\n" +
+			"that gives a pointer an address that may not be aligned.\n" +
+			"atomic-align-32: a 64-bit atomic operation on a field that is not\n" +
+			"64-bit aligned on 32-bit platforms.\n" +
+			"readonly-mutation: a write to a byte slice that shares the memory of a string.\n" +
+			"legacy-header: a slice or a string made from a reflect.SliceHeader or reflect.StringHeader variable.\n" +
+			"cgo-nested-ptr: Go memory that contains Go pointers passed to C.",
+		Requires:   []*analysis.Analyzer{engine.Analyzer, prov},
+		ResultType: reflect.TypeFor[*Result](),
+		Run: func(pass *analysis.Pass) (any, error) {
+			return run(pass, cfg, prov)
+		},
+	}
 }
 
 // Analyzers lists the analyzers that report the rules of Module B. A
@@ -40,6 +53,12 @@ var Analyzer = &analysis.Analyzer{
 // results of the analyzers that it runs directly, not those of their
 // requirements.
 var Analyzers = []*analysis.Analyzer{provenance.Analyzer, Analyzer}
+
+// NewAnalyzers returns the analyzers of the unsafe module configured with cfg.
+func NewAnalyzers(cfg Config) []*analysis.Analyzer {
+	prov := provenance.NewAnalyzer(provenance.Config{IncludeTests: cfg.IncludeTests})
+	return []*analysis.Analyzer{prov, newAnalyzer(cfg, prov)}
+}
 
 // Result lists the findings of the checks for one package.
 type Result struct {
@@ -49,6 +68,7 @@ type Result struct {
 // checker holds the state of one pass.
 type checker struct {
 	pass *analysis.Pass
+	cfg  Config
 	prov *provenance.Result
 	// reported holds the findings by source line, so that one source
 	// construct gives a message once.
@@ -62,10 +82,11 @@ type reportKey struct {
 	line      int
 }
 
-func run(pass *analysis.Pass) (any, error) {
+func run(pass *analysis.Pass, cfg Config, prov *analysis.Analyzer) (any, error) {
 	c := &checker{
 		pass:     pass,
-		prov:     pass.ResultOf[provenance.Analyzer].(*provenance.Result),
+		cfg:      cfg,
+		prov:     pass.ResultOf[prov].(*provenance.Result),
 		reported: make(map[reportKey]bool),
 	}
 	prog := pass.ResultOf[engine.Analyzer].(*engine.Program)
@@ -93,6 +114,9 @@ func (c *checker) emit(fn *ssa.Function, rule string, pos token.Pos, msg string,
 		return
 	}
 	p := c.pass.Fset.Position(pos)
+	if !c.cfg.IncludeTests && strings.HasSuffix(p.Filename, "_test.go") {
+		return
+	}
 	key := reportKey{rule, msg, p.Filename, p.Line}
 	if c.reported[key] {
 		return

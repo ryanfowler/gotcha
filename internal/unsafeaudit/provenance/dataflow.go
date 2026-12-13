@@ -16,22 +16,35 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
+// Config holds the parameters of the provenance analyzer.
+type Config struct {
+	// IncludeTests makes code in _test.go files reportable.
+	IncludeTests bool
+}
+
 // Analyzer computes the provenance of the values of a package, exports
 // an UnsafeSummary fact for each function, and reports the
 // uintptr-safepoint rule.
-var Analyzer = &analysis.Analyzer{
-	Name: "gotchaprovenance",
-	Doc: "reports uintptr values that are converted back to unsafe.Pointer after a GC safepoint\n\n" +
-		"A uintptr made from a pointer is a plain number: the garbage collector\n" +
-		"can free or move the object while only the number refers to it. The\n" +
-		"analyzer follows such numbers through arithmetic, struct fields, and\n" +
-		"function results, and reports a conversion back to unsafe.Pointer if a\n" +
-		"call, an allocation, a channel operation, or a loop iteration can run\n" +
-		"between the two conversions.",
-	Requires:   []*analysis.Analyzer{engine.Analyzer},
-	FactTypes:  []analysis.Fact{new(facts.UnsafeSummary)},
-	ResultType: reflect.TypeFor[*Result](),
-	Run:        run,
+var Analyzer = NewAnalyzer(Config{})
+
+// NewAnalyzer returns a provenance analyzer with the given configuration.
+func NewAnalyzer(cfg Config) *analysis.Analyzer {
+	return &analysis.Analyzer{
+		Name: "gotchaprovenance",
+		Doc: "reports uintptr values that are converted back to unsafe.Pointer after a GC safepoint\n\n" +
+			"A uintptr made from a pointer is a plain number: the garbage collector\n" +
+			"can free or move the object while only the number refers to it. The\n" +
+			"analyzer follows such numbers through arithmetic, struct fields, and\n" +
+			"function results, and reports a conversion back to unsafe.Pointer if a\n" +
+			"call, an allocation, a channel operation, or a loop iteration can run\n" +
+			"between the two conversions.",
+		Requires:   []*analysis.Analyzer{engine.Analyzer},
+		FactTypes:  []analysis.Fact{new(facts.UnsafeSummary)},
+		ResultType: reflect.TypeFor[*Result](),
+		Run: func(pass *analysis.Pass) (any, error) {
+			return run(pass, cfg)
+		},
+	}
 }
 
 // Result is the provenance of one package. It does not change after the
@@ -89,7 +102,7 @@ func (r *Result) Mutated(call ssa.CallInstruction) []ssa.Value {
 // therefore depend on the form of the code only, not on other facts.
 const maxRounds = 10
 
-func run(pass *analysis.Pass) (any, error) {
+func run(pass *analysis.Pass, cfg Config) (any, error) {
 	a := &pkgAnalysis{
 		pass:      pass,
 		prog:      pass.ResultOf[engine.Analyzer].(*engine.Program),
@@ -118,6 +131,9 @@ func run(pass *analysis.Pass) (any, error) {
 				break
 			}
 			for _, f := range found {
+				if !cfg.IncludeTests && strings.HasSuffix(pass.Fset.Position(f.conv.Pos()).Filename, "_test.go") {
+					continue
+				}
 				res.Findings = append(res.Findings, a.report(f))
 			}
 			break

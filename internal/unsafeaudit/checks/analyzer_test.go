@@ -39,3 +39,40 @@ func TestLegacyHeader(t *testing.T) {
 func TestCgoStub(t *testing.T) {
 	analysistest.Run(t, testdata(t), checks.Analyzer, "unsafechecks/cgostub")
 }
+
+// TestIncludeTests checks that _test.go files are skipped unless IncludeTests is set.
+func TestIncludeTests(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": "package p\n",
+		"p/p_test.go": `package p
+
+import (
+	"reflect"
+	"unsafe"
+)
+
+func bad(b []byte) []byte {
+	var h reflect.SliceHeader
+	h.Data = uintptr(unsafe.Pointer(&b[0]))
+	h.Len = len(b)
+	h.Cap = len(b)
+	return *(*[]byte)(unsafe.Pointer(&h)) // want "reflect.SliceHeader"
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	analysistest.Run(t, dir, checks.NewAnalyzers(checks.Config{IncludeTests: true})[1], "p")
+	for _, r := range analysistest.Run(discard{t}, dir, checks.Analyzer, "p") {
+		if n := len(r.Diagnostics); n != 0 {
+			t.Errorf("%s: %d diagnostics without IncludeTests, want 0", r.Pass.Pkg.Path(), n)
+		}
+	}
+}
+
+type discard struct{ *testing.T }
+
+func (discard) Errorf(string, ...any) {}

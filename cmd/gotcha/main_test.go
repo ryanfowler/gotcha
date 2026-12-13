@@ -242,14 +242,17 @@ func TestCheckModulesAndTuning(t *testing.T) {
 func TestCheckIncludeTests(t *testing.T) {
 	module(t, map[string]string{
 		"demo.go":      demo,
-		"demo_test.go": "package demo\n\nimport \"unsafe\"\n\nfunc bad2(p *int) *int {\n\tu := uintptr(unsafe.Pointer(p))\n\tpause()\n\treturn (*int)(unsafe.Pointer(u))\n}\n",
+		"demo_test.go": "package demo\n\nimport (\n\t\"reflect\"\n\t\"unsafe\"\n)\n\nfunc bad2(p *int) *int {\n\tu := uintptr(unsafe.Pointer(p))\n\tpause()\n\treturn (*int)(unsafe.Pointer(u))\n}\n\nfunc badHeader(b []byte) []byte {\n\tvar h reflect.SliceHeader\n\th.Data = uintptr(unsafe.Pointer(&b[0]))\n\th.Len = len(b)\n\th.Cap = len(b)\n\treturn *(*[]byte)(unsafe.Pointer(&h))\n}\n",
 	})
 	if _, out, _ := gotcha(t, "check", "-enable=unsafe", "."); strings.Contains(out, "demo_test.go") {
 		t.Errorf("test files must not be analyzed by default:\n%s", out)
 	}
 	_, out, _ := gotcha(t, "check", "-enable=unsafe", "-include-tests", ".")
-	if !strings.Contains(out, "demo_test.go:8:") {
-		t.Errorf("want a finding in the test file:\n%s", out)
+	if !strings.Contains(out, "demo_test.go:11:") {
+		t.Errorf("want a provenance finding in the test file:\n%s", out)
+	}
+	if !strings.Contains(out, "demo_test.go:19:") {
+		t.Errorf("want a checks finding in the test file:\n%s", out)
 	}
 	// The package is analyzed alone and with its tests. Each finding
 	// must appear once.

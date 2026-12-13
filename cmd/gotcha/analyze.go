@@ -20,9 +20,10 @@ import (
 // options select and tune the analysis. The subcommands check and
 // serve share them.
 type options struct {
-	locks   inference.Config
-	enable  string
-	disable string
+	locks        inference.Config
+	includeTests bool
+	enable       string
+	disable      string
 }
 
 // register adds the analysis flags to a flag set.
@@ -32,7 +33,7 @@ func (o *options) register(fs *flag.FlagSet) {
 		"smallest number of accesses to a field for which a guard is inferred")
 	fs.Float64Var(&o.locks.DominanceRatio, "dominance-ratio", o.locks.DominanceRatio,
 		"smallest share of the accesses to a field that must hold the same lock")
-	fs.BoolVar(&o.locks.IncludeTests, "include-tests", false,
+	fs.BoolVar(&o.includeTests, "include-tests", false,
 		"analyze _test.go files too")
 	fs.StringVar(&o.enable, "enable", "",
 		"comma-separated modules (locks, unsafe, races) or rules to run; the default is all modules. The rules "+
@@ -44,9 +45,10 @@ func (o *options) register(fs *flag.FlagSet) {
 // suite returns the analyzers and the rules that the options select.
 func (o *options) suite() (*suite.Suite, error) {
 	return suite.New(suite.Config{
-		Locks:   o.locks,
-		Enable:  strings.Split(o.enable, ","),
-		Disable: strings.Split(o.disable, ","),
+		Locks:        o.locks,
+		IncludeTests: o.includeTests,
+		Enable:       strings.Split(o.enable, ","),
+		Disable:      strings.Split(o.disable, ","),
 	})
 }
 
@@ -60,7 +62,7 @@ func load(o *options, patterns []string) (pkgs []*packages.Package, broken, err 
 			return nil, nil, fmt.Errorf("the flag %s is after a package; put the flags before the packages", pattern)
 		}
 	}
-	all, err := packages.Load(&packages.Config{Mode: packages.LoadAllSyntax | packages.NeedModule, Tests: o.locks.IncludeTests}, patterns...)
+	all, err := packages.Load(&packages.Config{Mode: packages.LoadAllSyntax | packages.NeedModule, Tests: o.includeTests}, patterns...)
 	if err != nil {
 		return nil, nil, err
 	}
