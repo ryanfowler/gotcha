@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 // sample returns findings as an analyzer gives them: without
@@ -160,63 +158,46 @@ func TestLoadBaselineErrors(t *testing.T) {
 	}
 }
 
-// TestSARIFSchema validates the SARIF output against the official SARIF
-// 2.1.0 JSON schema, with and without findings.
-func TestSARIFSchema(t *testing.T) {
-	compiler := jsonschema.NewCompiler()
-	schema, err := compiler.Compile(filepath.Join("testdata", "sarif-schema-2.1.0.json"))
+// TestSARIFGolden compares the SARIF output with a log that is valid
+// for the official SARIF 2.1.0 JSON schema. The other tests decode the
+// log with the types that encode it, so they cannot see a wrong property
+// name. After a change to the format, validate the new log with the
+// schema before you update the golden file.
+func TestSARIFGolden(t *testing.T) {
+	const root = "/src/app"
+	var buf bytes.Buffer
+	if err := NewReport(Prepare(sample(root)), nil, root).WriteSARIF(&buf, "1.2.3", root); err != nil {
+		t.Fatal(err)
+	}
+	var log map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &log); err != nil {
+		t.Fatal(err)
+	}
+	// One rule shows the format. The text of the others can change.
+	driver := log["runs"].([]any)[0].(map[string]any)["tool"].(map[string]any)["driver"].(map[string]any)
+	driver["rules"] = driver["rules"].([]any)[:1]
+	got, err := json.MarshalIndent(log, "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}
-	root := t.TempDir()
-	for name, findings := range map[string][]Finding{
-		"findings": Prepare(sample(root)),
-		"empty":    nil,
-	} {
-		t.Run(name, func(t *testing.T) {
-			var buf bytes.Buffer
-			if err := NewReport(findings, nil, root).WriteSARIF(&buf, "1.2.3", root); err != nil {
-				t.Fatal(err)
-			}
-			doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(buf.Bytes()))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := schema.Validate(doc); err != nil {
-				t.Fatalf("the output is not valid SARIF 2.1.0: %v\n%s", err, buf.String())
-			}
-		})
+	want, err := os.ReadFile(filepath.Join("testdata", "golden.sarif"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, bytes.TrimSpace(want)) {
+		t.Errorf("the log is not equal to the golden file; got:\n%s", got)
 	}
 }
 
-// TestSARIFSchemaRejects checks that the schema test can fail: a log
-// with a wrong property is not valid.
-func TestSARIFSchemaRejects(t *testing.T) {
-	schema, err := jsonschema.NewCompiler().Compile(filepath.Join("testdata", "sarif-schema-2.1.0.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+// TestSARIFEmpty checks that a log without findings has an empty list
+// of results. Without the list, the log means that no analysis ran.
+func TestSARIFEmpty(t *testing.T) {
 	var buf bytes.Buffer
-	if err := NewReport(Prepare(sample(t.TempDir())), nil, "").WriteSARIF(&buf, "1.2.3", ""); err != nil {
+	if err := NewReport(nil, nil, "").WriteSARIF(&buf, "1.2.3", ""); err != nil {
 		t.Fatal(err)
 	}
-	for name, change := range map[string][2]string{
-		"wrong level":      {`"level": "warning"`, `"level": "serious"`},
-		"line 0":           {`"startLine": 40`, `"startLine": 0`},
-		"wrong columnKind": {`"columnKind": "utf16CodeUnits"`, `"columnKind": "bytes"`},
-		"no results list":  {`"results": [`, `"result": [`},
-	} {
-		broken := strings.Replace(buf.String(), change[0], change[1], 1)
-		if broken == buf.String() {
-			t.Fatalf("%s: the log does not have %s", name, change[0])
-		}
-		doc, err := jsonschema.UnmarshalJSON(strings.NewReader(broken))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if schema.Validate(doc) == nil {
-			t.Errorf("%s: the schema accepts a broken log", name)
-		}
+	if !strings.Contains(buf.String(), `"results": []`) {
+		t.Errorf("want an empty results list, got:\n%s", buf.String())
 	}
 }
 

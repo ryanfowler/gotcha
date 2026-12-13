@@ -1,0 +1,177 @@
+{
+  "$schema": "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json",
+  "runs": [
+    {
+      "columnKind": "utf16CodeUnits",
+      "originalUriBaseIds": {
+        "SRCROOT": {
+          "uri": "file:///src/app/"
+        }
+      },
+      "results": [
+        {
+          "level": "error",
+          "locations": [
+            {
+              "logicalLocations": [
+                {
+                  "fullyQualifiedName": "example.com/app/mem.Walk"
+                }
+              ],
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "mem/a%20b.go",
+                  "uriBaseId": "SRCROOT"
+                },
+                "region": {
+                  "startColumn": 3,
+                  "startLine": 7
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "uintptr is converted back to unsafe.Pointer after a GC safepoint"
+          },
+          "partialFingerprints": {
+            "gotcha/v1": "17e1bea7caa8fc5b"
+          },
+          "ruleId": "uintptr-safepoint",
+          "ruleIndex": 3
+        },
+        {
+          "codeFlows": [
+            {
+              "threadFlows": [
+                {
+                  "locations": [
+                    {
+                      "location": {
+                        "message": {
+                          "text": "guard inferred from 9 of 10 accesses"
+                        },
+                        "physicalLocation": {
+                          "artifactLocation": {
+                            "uri": "store/store.go",
+                            "uriBaseId": "SRCROOT"
+                          },
+                          "region": {
+                            "startColumn": 2,
+                            "startLine": 12
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "location": {
+                        "message": {
+                          "text": "access without the guard"
+                        },
+                        "physicalLocation": {
+                          "artifactLocation": {
+                            "uri": "store/store.go",
+                            "uriBaseId": "SRCROOT"
+                          },
+                          "region": {
+                            "startColumn": 9,
+                            "startLine": 40
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "level": "warning",
+          "locations": [
+            {
+              "logicalLocations": [
+                {
+                  "fullyQualifiedName": "example.com/app/store.(*Store).Peek"
+                }
+              ],
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "store/store.go",
+                  "uriBaseId": "SRCROOT"
+                },
+                "region": {
+                  "startColumn": 9,
+                  "startLine": 40
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "field Store.items is read without Store.mu"
+          },
+          "partialFingerprints": {
+            "gotcha/v1": "b4371064cd2e7d17"
+          },
+          "ruleId": "unlocked-field-access",
+          "ruleIndex": 0
+        },
+        {
+          "level": "warning",
+          "locations": [
+            {
+              "logicalLocations": [
+                {
+                  "fullyQualifiedName": "example.com/other.F"
+                }
+              ],
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "file:///src/other/x.go"
+                },
+                "region": {
+                  "startColumn": 1,
+                  "startLine": 3
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "use of reflect.SliceHeader"
+          },
+          "partialFingerprints": {
+            "gotcha/v1": "05596f0a6801f013"
+          },
+          "ruleId": "legacy-header",
+          "ruleIndex": 7
+        }
+      ],
+      "tool": {
+        "driver": {
+          "informationUri": "https://github.com/ryanfowler/gotcha",
+          "name": "gotcha",
+          "rules": [
+            {
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "fullDescription": {
+                "text": "Struct field used again after its mutex was released. The function holds the mutex for this field, releases it, and then uses the field again. Another goroutine can change the field in between. Copy the value while the mutex is held, or hold the mutex longer."
+              },
+              "help": {
+                "text": "The function holds the mutex for this field, releases it, and then uses the field again. Another goroutine can change the field in between. Copy the value while the mutex is held, or hold the mutex longer."
+              },
+              "id": "unlocked-field-access",
+              "name": "unlocked-field-access",
+              "properties": {
+                "module": "locks"
+              },
+              "shortDescription": {
+                "text": "Struct field used again after its mutex was released"
+              }
+            }
+          ],
+          "version": "1.2.3"
+        }
+      }
+    }
+  ],
+  "version": "2.1.0"
+}
