@@ -6,6 +6,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/unsafeaudit/checks"
 )
 
@@ -87,6 +88,23 @@ func badHeader(b []byte) []byte {
 	for _, r := range analysistest.Run(discard{t}, dir, checks.Analyzer, "p") {
 		if n := len(r.Diagnostics); n != 0 {
 			t.Errorf("%s: %d diagnostics without IncludeTests, want 0", r.Pass.Pkg.Path(), n)
+		}
+	}
+}
+
+// TestRuleFilter checks that disabled rules emit no diagnostics and that
+// mutating cfg.Rules after NewAnalyzer does not affect or panic the analyzer.
+func TestRuleFilter(t *testing.T) {
+	rules := map[string]bool{report.RuleUnsafeAlign: true}
+	onlyAlign := checks.NewAnalyzer(checks.Config{Rules: rules})
+	// Mutating the caller's map after construction must not enable provenance rules.
+	rules[report.RuleUintptrSafepoint] = true
+	rules[report.RuleLegacyHeader] = true
+	for _, pkg := range []string{"unsafechecks/legacy", "provenance/positives"} {
+		for _, r := range analysistest.Run(discard{t}, testdata(t), onlyAlign, pkg) {
+			if n := len(r.Diagnostics); n != 0 {
+				t.Errorf("%s: %d diagnostics with only unsafe-align enabled, want 0", r.Pass.Pkg.Path(), n)
+			}
 		}
 	}
 }

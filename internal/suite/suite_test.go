@@ -91,4 +91,31 @@ func TestSelection(t *testing.T) {
 	if err := analysis.Validate(s.Analyzers); err != nil {
 		t.Fatalf("IncludeTests: invalid analyzers: %v", err)
 	}
+
+	// Rules that do not need provenance should not require gotchaprovenance.
+	for _, tc := range []struct {
+		rule     string
+		wantProv bool
+	}{
+		{report.RuleUnsafeAlign, false},
+		{report.RuleAtomicAlign32, false},
+		{report.RuleUintptrSafepoint, true},
+		{report.RuleLegacyHeader, true},
+		{report.RuleReadonlyMutation, true},
+		{report.RuleCgoNestedPtr, true},
+	} {
+		s, err := New(config([]string{tc.rule}, nil))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.rule, err)
+		}
+		hasProv := false
+		for _, req := range s.Analyzers[0].Requires {
+			if req.Name == "gotchaprovenance" {
+				hasProv = true
+			}
+		}
+		if hasProv != tc.wantProv {
+			t.Errorf("%s: requires gotchaprovenance = %t, want %t", tc.rule, hasProv, tc.wantProv)
+		}
+	}
 }

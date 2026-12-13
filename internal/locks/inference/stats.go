@@ -144,7 +144,9 @@ func (r *runner) run() *Result {
 			r.reportField(s, f)
 		}
 	}
-	r.reportOutliers()
+	if r.cfg.enabled(report.RuleUnlockedOutlier) {
+		r.reportOutliers()
+	}
 
 	res := &Result{Findings: r.findings}
 	for _, name := range names {
@@ -438,7 +440,9 @@ func (r *runner) reportField(s *structStats, f *fieldStats) {
 		a.status = report.CellNone
 		if g, bad := r.writeUnderRLock(f, a, writeLocks); bad {
 			a.status = report.CellRLockWrite
-			r.reportRLockWrite(s, f, a, g, writeLocks[g])
+			if r.cfg.enabled(report.RuleWriteUnderRLock) {
+				r.reportRLockWrite(s, f, a, g, writeLocks[g])
+			}
 			continue
 		}
 		if !f.hasGuard {
@@ -453,7 +457,9 @@ func (r *runner) reportField(s *structStats, f *fieldStats) {
 			a.status, a.exempt = report.CellExempt, exemptAmbiguous
 		default:
 			a.status = report.CellUnlocked
-			r.reportUnlocked(s, f, a)
+			if r.cfg.enabled(report.RuleUnlockedFieldAccess) || r.cfg.enabled(report.RuleUnlockedOutlier) {
+				r.reportUnlocked(s, f, a)
+			}
 		}
 	}
 }
@@ -496,6 +502,14 @@ func compareGuards(a, b guardID) int {
 // reportUnlocked reports an access without the guard. The rule tells
 // whether there is proof of a defect or only a statistical outlier.
 func (r *runner) reportUnlocked(s *structStats, f *fieldStats, a *access) {
+	locked := r.provenUnlocked(s, f, a)
+	rule := report.RuleUnlockedOutlier
+	if locked != nil {
+		rule = report.RuleUnlockedFieldAccess
+	}
+	if !r.cfg.enabled(rule) {
+		return
+	}
 	verb := "read"
 	if a.touch.Kind == accessWrite {
 		verb = "written"
@@ -509,9 +523,7 @@ func (r *runner) reportUnlocked(s *structStats, f *fieldStats, a *access) {
 	examples, evidence := r.examples(guarded, "holds "+f.guardName)
 	msg := fmt.Sprintf("field %s.%s is %s without holding %s (guarded in %d/%d accesses; e.g. %s)",
 		s.obj.Name(), f.name, verb, f.guardName, f.protected, f.total, examples)
-	rule := report.RuleUnlockedOutlier
-	if locked := r.provenUnlocked(s, f, a); locked != nil {
-		rule = report.RuleUnlockedFieldAccess
+	if locked != nil {
 		line := r.pass.Fset.Position(locked.touch.Pos).Line
 		msg = fmt.Sprintf("field %s.%s is %s without holding %s, which the function held for the same field at line %d and then released (guarded in %d/%d accesses; e.g. %s)",
 			s.obj.Name(), f.name, verb, f.guardName, line, f.protected, f.total, examples)
@@ -595,7 +607,7 @@ func (r *runner) guards(f *fieldStats, g guardID) bool {
 
 // emit reports one finding. A position is reported once.
 func (r *runner) emit(s *structStats, rule string, pos token.Pos, symbol, msg string, evidence []report.Evidence) {
-	if r.reported[pos] {
+	if !r.cfg.enabled(rule) || r.reported[pos] {
 		return
 	}
 	r.reported[pos] = true

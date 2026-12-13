@@ -8,6 +8,7 @@ import (
 	"golang.org/x/tools/go/analysis/analysistest"
 
 	"github.com/ryanfowler/gotcha/internal/races"
+	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // diagOnly wraps a races analyzer so analysistest checks its diagnostics
@@ -61,6 +62,16 @@ func TestIncludeTests(t *testing.T) {
 	for _, r := range analysistest.Run(discard{t}, testdata(t), diagOnly(races.Analyzer), "races/tests") {
 		if n := len(r.Diagnostics); n != 0 {
 			t.Errorf("%s: %d diagnostics without IncludeTests, want 0", r.Pass.Pkg.Path(), n)
+		}
+	}
+}
+
+// TestRuleFilter checks that disabled rules emit no diagnostics.
+func TestRuleFilter(t *testing.T) {
+	noAtomics := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
+	for _, r := range analysistest.Run(discard{t}, testdata(t), diagOnly(noAtomics), "races/atomics") {
+		if n := len(r.Diagnostics); n != 0 {
+			t.Errorf("%s: %d diagnostics with mixed-atomic-access disabled, want 0", r.Pass.Pkg.Path(), n)
 		}
 	}
 }

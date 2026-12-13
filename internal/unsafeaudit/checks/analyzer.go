@@ -7,6 +7,7 @@ package checks
 import (
 	"go/constant"
 	"go/token"
+	"maps"
 	"reflect"
 	"strings"
 
@@ -22,6 +23,19 @@ import (
 type Config struct {
 	// IncludeTests makes code in _test.go files reportable.
 	IncludeTests bool
+	// Rules selects which rules to run. A nil map enables all rules.
+	Rules map[string]bool
+}
+
+func (c Config) enabled(rule string) bool {
+	return c.Rules == nil || c.Rules[rule]
+}
+
+func (c Config) needsProvenance() bool {
+	return c.enabled(report.RuleUintptrSafepoint) ||
+		c.enabled(report.RuleReadonlyMutation) ||
+		c.enabled(report.RuleLegacyHeader) ||
+		c.enabled(report.RuleCgoNestedPtr)
 }
 
 // Analyzer reports all rules of the unsafe module: uintptr-safepoint,
@@ -31,6 +45,11 @@ var Analyzer = NewAnalyzer(Config{})
 
 // NewAnalyzer returns an unsafe analyzer with the given configuration.
 func NewAnalyzer(cfg Config) *analysis.Analyzer {
+	cfg.Rules = maps.Clone(cfg.Rules)
+	reqs := []*analysis.Analyzer{engine.Analyzer}
+	if cfg.needsProvenance() {
+		reqs = append(reqs, provenance.Analyzer)
+	}
 	return &analysis.Analyzer{
 		Name: "gotchaunsafe",
 		Doc: "reports misuse of unsafe.Pointer, sync/atomic alignment, string memory, and cgo pointers\n\n" +
@@ -42,7 +61,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"readonly-mutation: a write to a byte slice that shares the memory of a string.\n" +
 			"legacy-header: a slice or a string made from a reflect.SliceHeader or reflect.StringHeader variable.\n" +
 			"cgo-nested-ptr: Go memory that contains Go pointers passed to C.",
-		Requires:   []*analysis.Analyzer{engine.Analyzer, provenance.Analyzer},
+		Requires:   reqs,
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {
 			return run(pass, cfg)
@@ -76,18 +95,30 @@ func run(pass *analysis.Pass, cfg Config) (any, error) {
 	c := &checker{
 		pass:     pass,
 		cfg:      cfg,
-		prov:     pass.ResultOf[provenance.Analyzer].(*provenance.Result),
 		reported: make(map[reportKey]bool),
 	}
-	for _, sp := range c.prov.Safepoints {
-		if !sp.Pos.IsValid() {
-			continue
+	if cfg.needsProvenance() {
+		c.prov = pass.ResultOf[provenance.Analyzer].(*provenance.Result)
+	}
+	if cfg.enabled(report.RuleUintptrSafepoint) {
+		for _, sp := range c.prov.Safepoints {
+			if !sp.Pos.IsValid() {
+				continue
+			}
+			if !c.cfg.IncludeTests && strings.HasSuffix(c.pass.Fset.Position(sp.Pos).Filename, "_test.go") {
+				continue
+			}
+			symbol := engine.Frame(sp.Fn).RelString(c.pass.Pkg)
+			c.findings = append(c.findings, report.Emit(c.pass, report.RuleUintptrSafepoint, sp.Pos, symbol, sp.Message, sp.Evidence))
 		}
-		if !c.cfg.IncludeTests && strings.HasSuffix(c.pass.Fset.Position(sp.Pos).Filename, "_test.go") {
-			continue
-		}
-		symbol := engine.Frame(sp.Fn).RelString(c.pass.Pkg)
-		c.findings = append(c.findings, report.Emit(c.pass, report.RuleUintptrSafepoint, sp.Pos, symbol, sp.Message, sp.Evidence))
+	}
+	doAlign := cfg.enabled(report.RuleUnsafeAlign)
+	doAtomicAlign := cfg.enabled(report.RuleAtomicAlign32)
+	doReadOnly := cfg.enabled(report.RuleReadonlyMutation)
+	doLegacy := cfg.enabled(report.RuleLegacyHeader)
+	doCgo := cfg.enabled(report.RuleCgoNestedPtr)
+	if !doAlign && !doAtomicAlign && !doReadOnly && !doLegacy && !doCgo {
+		return &Result{Findings: c.findings}, nil
 	}
 	prog := pass.ResultOf[engine.Analyzer].(*engine.Program)
 	for _, fn := range prog.Funcs {
@@ -96,11 +127,21 @@ func run(pass *analysis.Pass, cfg Config) (any, error) {
 				continue
 			}
 			for _, instr := range b.Instrs {
-				c.checkAlign(fn, instr)
-				c.checkAtomicAlign(fn, instr)
-				c.checkReadOnly(fn, instr)
-				c.checkLegacyHeader(fn, instr)
-				c.checkCgo(fn, instr)
+				if doAlign {
+					c.checkAlign(fn, instr)
+				}
+				if doAtomicAlign {
+					c.checkAtomicAlign(fn, instr)
+				}
+				if doReadOnly {
+					c.checkReadOnly(fn, instr)
+				}
+				if doLegacy {
+					c.checkLegacyHeader(fn, instr)
+				}
+				if doCgo {
+					c.checkCgo(fn, instr)
+				}
 			}
 		}
 	}

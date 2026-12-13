@@ -9,6 +9,7 @@ package inference
 import (
 	"flag"
 	"fmt"
+	"maps"
 	"reflect"
 
 	"golang.org/x/tools/go/analysis"
@@ -27,6 +28,12 @@ type Config struct {
 	DominanceRatio float64
 	// IncludeTests makes accesses in _test.go files count and reportable.
 	IncludeTests bool
+	// Rules selects which rules to report. A nil map enables all rules.
+	Rules map[string]bool
+}
+
+func (c Config) enabled(rule string) bool {
+	return c.Rules == nil || c.Rules[rule]
 }
 
 // DefaultConfig returns the default tuning parameters.
@@ -71,6 +78,7 @@ var Analyzer = NewAnalyzer(DefaultConfig())
 // NewAnalyzer returns a Module A analyzer that starts with cfg. The flags
 // of the returned analyzer change its own copy of the configuration.
 func NewAnalyzer(cfg Config) *analysis.Analyzer {
+	cfg.Rules = maps.Clone(cfg.Rules)
 	c := &cfg
 	a := &analysis.Analyzer{
 		Name: "gotchalocks",

@@ -75,13 +75,20 @@ func New(cfg Config) (*Suite, error) {
 	if modules[report.ModuleLocks] {
 		locksCfg := cfg.Locks
 		locksCfg.IncludeTests = cfg.IncludeTests
+		locksCfg.Rules = s.rules
 		s.Analyzers = append(s.Analyzers, inference.NewAnalyzer(locksCfg))
 	}
 	if modules[report.ModuleUnsafe] {
-		s.Analyzers = append(s.Analyzers, checks.NewAnalyzer(checks.Config{IncludeTests: cfg.IncludeTests}))
+		s.Analyzers = append(s.Analyzers, checks.NewAnalyzer(checks.Config{
+			IncludeTests: cfg.IncludeTests,
+			Rules:        s.rules,
+		}))
 	}
 	if modules[report.ModuleRaces] {
-		s.Analyzers = append(s.Analyzers, races.NewAnalyzer(races.Config{IncludeTests: cfg.IncludeTests}))
+		s.Analyzers = append(s.Analyzers, races.NewAnalyzer(races.Config{
+			IncludeTests: cfg.IncludeTests,
+			Rules:        s.rules,
+		}))
 	}
 	return s, nil
 }
@@ -110,8 +117,8 @@ func expand(names []string, optIn bool) ([]string, error) {
 }
 
 // Findings returns the findings of the selected rules in the result of
-// one of the Analyzers. A module also computes the rules that are not
-// selected; this function removes them.
+// one of the Analyzers. The configured analyzers already skip unselected
+// rules; this check also filters results from unconfigured analyzers.
 func (s *Suite) Findings(result any) []report.Finding {
 	var all []report.Finding
 	switch res := result.(type) {

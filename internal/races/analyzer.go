@@ -32,6 +32,7 @@ import (
 	"cmp"
 	"fmt"
 	"go/token"
+	"maps"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -50,6 +51,12 @@ import (
 type Config struct {
 	// IncludeTests makes code in _test.go files reportable.
 	IncludeTests bool
+	// Rules selects which rules to run. A nil map enables all rules.
+	Rules map[string]bool
+}
+
+func (c Config) enabled(rule string) bool {
+	return c.Rules == nil || c.Rules[rule]
 }
 
 // Result is the output of Module C for one package.
@@ -62,6 +69,7 @@ var Analyzer = NewAnalyzer(Config{})
 
 // NewAnalyzer returns a Module C analyzer with the given configuration.
 func NewAnalyzer(cfg Config) *analysis.Analyzer {
+	cfg.Rules = maps.Clone(cfg.Rules)
 	return &analysis.Analyzer{
 		Name: "gotcharaces",
 		Doc: "reports data races that need no mutex to be seen\n\n" +
@@ -92,18 +100,22 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			for _, fi := range pass.ResultOf[lockset.Analyzer].(*lockset.Result).Funcs {
 				c.locks[fi.Fn] = fi
 			}
-			c.findReassigned()
-			starts := c.starters()
-			for _, fn := range prog.Funcs {
-				if starts[fn] && !c.skip(fn.Pos()) {
-					c.checkGoroutines(c.summary(fn, nil))
+			if cfg.enabled(report.RuleGoroutineRace) || cfg.enabled(report.RuleCloseRace) || cfg.enabled(report.RuleTestEnd) {
+				c.findReassigned()
+				starts := c.starters()
+				for _, fn := range prog.Funcs {
+					if starts[fn] && !c.skip(fn.Pos()) {
+						c.checkGoroutines(c.summary(fn, nil))
+					}
 				}
+				for _, s := range c.special {
+					c.checkGoroutines(s)
+				}
+				c.exportFacts()
 			}
-			for _, s := range c.special {
-				c.checkGoroutines(s)
+			if cfg.enabled(report.RuleMixedAtomic) {
+				c.checkAtomics()
 			}
-			c.checkAtomics()
-			c.exportFacts()
 			return &Result{Findings: c.findings}, nil
 		},
 	}
@@ -190,7 +202,7 @@ func (c *checker) skip(pos token.Pos) bool {
 
 // emit reports one finding. A position is reported once.
 func (c *checker) emit(fn *ssa.Function, rule string, pos token.Pos, what, msg string, evidence []report.Evidence) {
-	if c.reported[pos] || c.skip(pos) {
+	if !c.cfg.enabled(rule) || c.reported[pos] || c.skip(pos) {
 		return
 	}
 	c.reported[pos] = true

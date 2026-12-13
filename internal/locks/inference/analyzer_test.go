@@ -61,6 +61,52 @@ func TestIncludeTests(t *testing.T) {
 	}
 }
 
+// TestRuleFilter checks that disabled rules emit no diagnostics and that
+// disabling unlocked-field-access does not relabel proven defects as outliers.
+func TestRuleFilter(t *testing.T) {
+	cfg := inference.DefaultConfig()
+	cfg.Rules = map[string]bool{report.RuleUnlockedFieldAccess: true}
+	var provenCount int
+	for _, r := range analysistest.Run(discard{t}, testdata(t), inference.NewAnalyzer(cfg), "inference/proven") {
+		for _, f := range r.Result.(*inference.Result).Findings {
+			if f.Rule != report.RuleUnlockedFieldAccess {
+				t.Errorf("line %d: unexpected rule %s", f.Line, f.Rule)
+			}
+			provenCount++
+		}
+		for _, d := range r.Diagnostics {
+			if d.Category != report.RuleUnlockedFieldAccess {
+				t.Errorf("unexpected diagnostic category %s", d.Category)
+			}
+		}
+	}
+	if provenCount == 0 {
+		t.Error("expected at least one unlocked-field-access finding")
+	}
+
+	// Enabling only unlocked-access-outlier must not emit the proven defects.
+	allProven := make(map[int]bool)
+	for _, r := range analysistest.Run(discard{t}, testdata(t), inference.Analyzer, "inference/proven") {
+		for _, f := range r.Result.(*inference.Result).Findings {
+			if f.Rule == report.RuleUnlockedFieldAccess {
+				allProven[f.Line] = true
+			}
+		}
+	}
+	outlierCfg := inference.DefaultConfig()
+	outlierCfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
+	for _, r := range analysistest.Run(discard{t}, testdata(t), inference.NewAnalyzer(outlierCfg), "inference/proven") {
+		for _, f := range r.Result.(*inference.Result).Findings {
+			if f.Rule != report.RuleUnlockedOutlier {
+				t.Errorf("line %d: unexpected rule %s", f.Line, f.Rule)
+			}
+			if allProven[f.Line] {
+				t.Errorf("line %d: proven defect was relabeled as %s", f.Line, f.Rule)
+			}
+		}
+	}
+}
+
 // discard hides the "no diagnostic was reported" errors of a run whose
 // diagnostics the test checks itself.
 type discard struct{ *testing.T }
