@@ -1,0 +1,60 @@
+{
+  "cockroach": {
+    "skip": "Many packages have type errors: the checkout does not contain the generated code."
+  },
+  "gvisor": {
+    "skip": "The go command refuses the module: its go.mod file needs an update (go mod tidy)."
+  },
+  "kubernetes": {
+    "commit": "b63bb470f728",
+    "findings": [
+      {
+        "rule": "goroutine-race",
+        "file": "test/images/agnhost/grpc-health-checking/grpc-health-checking.go",
+        "symbol": "main:forceUnhealthy",
+        "code": "forceUnhealthy = new(bool)",
+        "why": "The HTTP handlers /make-not-serving and /make-serving assign the package variable forceUnhealthy without a lock. The server runs each request in its own goroutine."
+      },
+      {
+        "rule": "goroutine-race",
+        "file": "test/images/agnhost/guestbook/guestbook.go",
+        "symbol": "startHTTPServer:replicas",
+        "code": "replicas = append(replicas, ip)",
+        "why": "The handler of /register appends to the package variable replicas without a lock. Two requests can run the handler at the same time."
+      }
+    ]
+  },
+  "tailscale": {
+    "commit": "3970a74867ac",
+    "findings": [
+      {
+        "rule": "goroutine-race",
+        "file": "cmd/fbstatus/fbstatus.go",
+        "symbol": "run:uiState.lanMAC",
+        "code": "st.lanMAC = bestMAC",
+        "why": "run starts pollLAN and startBreakglassAfterDHCP as goroutines. Both call updateLAN, which assigns st.lanMAC without a lock."
+      },
+      {
+        "rule": "goroutine-race",
+        "file": "cmd/fbstatus/fbstatus.go",
+        "symbol": "run:uiState.lanIP",
+        "code": "st.lanIP = bestIP",
+        "why": "The goroutine pollLAN assigns st.lanIP in updateLAN while the goroutine startBreakglassAfterDHCP reads it in its loop. No lock is held."
+      },
+      {
+        "rule": "goroutine-race",
+        "file": "cmd/k8s-proxy/k8s-proxy.go",
+        "symbol": "run:ctx",
+        "code": "group, ctx = errgroup.WithContext(ctx)",
+        "why": "The goroutine that waits for a signal reads the variable ctx in its select statement. run then assigns ctx again with the result of errgroup.WithContext."
+      },
+      {
+        "rule": "goroutine-race",
+        "file": "cmd/tsidp/tsidp.go",
+        "symbol": "serveOnLocalTailscaled:err",
+        "code": "err = lc.SetServeConfig(ctx, sc)",
+        "why": "The goroutine assigns the named result err in its loop. serveOnLocalTailscaled assigns err again with the result of SetServeConfig while the goroutine runs."
+      }
+    ]
+  }
+}

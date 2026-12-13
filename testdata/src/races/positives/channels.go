@@ -47,3 +47,63 @@ func closedByEach(items []int) {
 	}
 	<-done
 }
+
+var checkSubscribe func() error
+
+func subscribeEach(ch chan<- int) error {
+	if err := checkSubscribe(); err != nil {
+		return err
+	}
+	go func() {
+		defer close(ch) // want `ch is closed by several goroutines`
+		ch <- 1
+	}()
+	return nil
+}
+
+// The loop does not look at the result, so it can repeat a call that
+// started a goroutine.
+func subscribeEachTime(ch chan<- int) {
+	for range 3 {
+		_ = subscribeEach(ch)
+	}
+}
+
+// startsEachTime starts its goroutine in each call, also in a call that
+// returns an error.
+func startsEachTime(ch chan<- int) error {
+	go func() {
+		defer close(ch) // want `ch is closed by several goroutines`
+		ch <- 1
+	}()
+	return checkSubscribe()
+}
+
+// The result does not tell the loop whether a goroutine started.
+func retryStartsEachTime(ch chan<- int) {
+	for range 3 {
+		if err := startsEachTime(ch); err == nil {
+			return
+		}
+	}
+}
+
+// Both branches run the next iteration: the result does not stop the loop.
+func logsAndStartsAgain(ch chan<- int, report func(error)) {
+	for range 3 {
+		if err := subscribeLogged(ch); err != nil {
+			report(err)
+		}
+	}
+}
+
+func subscribeLogged(ch chan<- int) error {
+	if err := checkSubscribe(); err != nil {
+		return err
+	}
+	go func() {
+		defer close(ch) // want `ch is closed by several goroutines`
+		ch <- 1
+	}()
+	return nil
+}
