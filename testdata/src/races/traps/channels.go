@@ -1,6 +1,9 @@
 package traps
 
-import "sync"
+import (
+	"errors"
+	"sync"
+)
 
 // The sender closes the channel.
 func producer() int {
@@ -69,4 +72,62 @@ func workers() {
 		jobs <- i
 	}
 	close(jobs)
+}
+
+var errSubscribeAgain = errors.New("again")
+
+var checkSubscribe func() error
+
+// subscribeOnce starts its goroutine only in a call that returns nil.
+func subscribeOnce(ch chan<- int) error {
+	if err := checkSubscribe(); err != nil {
+		return err
+	}
+	go func() {
+		defer close(ch)
+		ch <- 1
+	}()
+	return nil
+}
+
+func retrySubscribe(f func() error) {
+	for range 3 {
+		if err := f(); !errors.Is(err, errSubscribeAgain) {
+			return
+		}
+	}
+}
+
+// The loop calls subscribeOnce again only after a call that failed, and
+// that call did not start a goroutine.
+func retryUntilSubscribedSafe(ch chan<- int) (err error) {
+	retrySubscribe(func() error {
+		err = subscribeOnce(ch)
+		return err
+	})
+	return err
+}
+
+func retryDirectlyUntilSubscribedSafe(ch chan<- int) {
+	for range 3 {
+		if err := subscribeOnce(ch); err == nil {
+			return
+		}
+	}
+}
+
+type subscribeState struct{ err error }
+
+// The loop keeps the result in a field and in a variable that a closure
+// shares, and reads it from there.
+func retryWithStoredResultSafe(ch chan<- int, st *subscribeState) func() error {
+	var last error
+	for range 3 {
+		st.err = subscribeOnce(ch)
+		last = st.err
+		if st.err == nil {
+			break
+		}
+	}
+	return func() error { return last }
 }

@@ -113,6 +113,9 @@ type spawn struct {
 	// body is the function that the goroutine runs, in the context ctx.
 	body *ssa.Function
 	ctx  context
+	// always is true if the goroutine starts each time that at runs and
+	// returns. It is false if that is not certain.
+	always bool
 	// starts gives the channel sets that a path from the start of at to
 	// the go statement can avoid.
 	starts signals
@@ -700,6 +703,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		}
 		s.spawns = append(s.spawns, spawn{
 			at: call, pos: call.Pos(), body: target.fn, ctx: target.ctx, starts: everySignal, leaves: everySignal,
+			always:        isGoStatement(call),
 			parallelBench: isParallelBench, httpHandler: isHTTPHandler, httpMux: httpMux, hasHTTPMux: hasHTTPMux,
 			accesses: thread(called, false, goWhole, func(a access) channel { return rest(a) | end }, nil, nil, true),
 		})
@@ -810,6 +814,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		}
 		s.spawns = append(s.spawns, spawn{
 			at: call, pos: g.pos, body: g.body, ctx: g.ctx, starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
+			always:          g.always && inner.alwaysRuns(g.at),
 			parallelSubtest: g.parallelSubtest, parallelBench: g.parallelBench,
 			accesses: thread(g.accesses, false, asIs, nothing, nil, nil, false),
 		})
@@ -2258,6 +2263,11 @@ func (s *summary) alreadyOnce(loc engine.Location, at ssa.Instruction) bool {
 		}
 	}
 	return false
+}
+
+func isGoStatement(call ssa.CallInstruction) bool {
+	_, ok := call.(*ssa.Go)
+	return ok
 }
 
 // alwaysRuns reports whether instr runs on every returning path of s.

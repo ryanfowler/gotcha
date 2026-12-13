@@ -1045,7 +1045,7 @@ func (c *checker) racesWithOther(s *summary, g spawn, x access, h spawn, y acces
 	if x.held.excludes(y.held) {
 		return false
 	}
-	if x.claimed && y.claimed || same && !g.parallelBench && !g.httpHandler && c.claims(g.at) {
+	if x.claimed && y.claimed || same && !g.parallelBench && !g.httpHandler && (c.claims(g.at) || repeatsOnResult(g)) {
 		return false
 	}
 	birth := x.loc.Birth()
@@ -1080,6 +1080,96 @@ func (c *checker) racesWithOther(s *summary, g spawn, x access, h spawn, y acces
 		return engine.MayPrecede(g.at, h.at, nil)
 	}
 	return g.leaves.has(after) && h.starts.has(after) && s.reaches(g.at, h.at, after, birth, c.hearing(s, g))
+}
+
+// repeatsOnResult reports whether the loop around the call that starts g
+// decides from the result of the call whether it runs the call again, as in
+//
+//	for range attempts {
+//		if err := subscribe(ch); err == nil {
+//			return
+//		}
+//	}
+//
+// The callee can start its goroutine only in the calls after which the loop
+// stops. Two iterations are then no evidence of two goroutines. This does
+// not apply if each call starts the goroutine; see spawn.always.
+func repeatsOnResult(g spawn) bool {
+	call, ok := g.at.(*ssa.Call)
+	if !ok || g.always {
+		return false
+	}
+	// again reports whether the call can run after control enters b.
+	again := func(b *ssa.BasicBlock) bool {
+		return b.Instrs[0] == ssa.Instruction(call) ||
+			engine.Reaches(b.Instrs[0], call, func(ssa.Instruction) bool { return false }, nil)
+	}
+	for _, b := range call.Parent().Blocks {
+		branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
+		if !ok || !engine.MayPrecede(call, branch, nil) || again(b.Succs[0]) == again(b.Succs[1]) {
+			continue
+		}
+		if dependsOn(branch.Cond, call) {
+			return true
+		}
+	}
+	return false
+}
+
+// dependsOn reports whether the function can compute the value v from the
+// value of source. The search follows the operands of each instruction. For
+// a value that the function loads from memory, it follows the values that
+// the function stores to the same variable or to the same field. The answer
+// is true if the search is too long: the callers stay silent then.
+func dependsOn(v, source ssa.Value) bool {
+	seen := make(map[ssa.Value]bool)
+	var visit func(v ssa.Value) bool
+	visit = func(v ssa.Value) bool {
+		if v == source || len(seen) > 4*engine.MaxSteps {
+			return true
+		}
+		instr, ok := v.(ssa.Instruction)
+		if !ok || seen[v] {
+			return false
+		}
+		seen[v] = true
+		for _, op := range instr.Operands(nil) {
+			if *op != nil && visit(*op) {
+				return true
+			}
+		}
+		load, ok := v.(*ssa.UnOp)
+		if !ok || !isLoad(load) {
+			return false
+		}
+		for _, b := range instr.Parent().Blocks {
+			for _, other := range b.Instrs {
+				if store, ok := other.(*ssa.Store); ok && sameCell(store.Addr, load.X) && visit(store.Val) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return visit(v)
+}
+
+// sameCell reports whether two addresses of one function can be the same
+// memory, as far as their form tells: they are the same value, or the same
+// field of a struct type, or the same element type of an array or slice.
+func sameCell(a, b ssa.Value) bool {
+	if a == b {
+		return true
+	}
+	switch x := a.(type) {
+	case *ssa.FieldAddr:
+		y, ok := b.(*ssa.FieldAddr)
+		return ok && x.Field == y.Field && types.Identical(x.X.Type(), y.X.Type())
+	case *ssa.IndexAddr:
+		y, ok := b.(*ssa.IndexAddr)
+		return ok && types.Identical(x.X.Type(), y.X.Type())
+	}
+	return false
 }
 
 // entersWithoutHearing reports whether access a in listener can run without
