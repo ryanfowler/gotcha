@@ -109,3 +109,22 @@ func TestRealPackages(t *testing.T) {
 		}
 	}
 }
+
+func TestFactsOnlyClosureReadOnly(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import "unsafe"
+
+func F(s string) []byte { // want F:"returns-readonly"
+	b := unsafe.Slice(unsafe.StringData(s), len(s))
+	return func() []byte { return b }()
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analysistest.Run(t, dir, provenance.FactsOnlyAnalyzer, "p")
+}

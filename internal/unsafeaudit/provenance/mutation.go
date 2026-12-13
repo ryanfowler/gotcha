@@ -164,6 +164,31 @@ func (a *pkgAnalysis) mutated(call ssa.CallInstruction) []ssa.Value {
 	if idx, ok := fillsBuffer(common); ok && idx < len(args) {
 		return []ssa.Value{args[idx]}
 	}
+	if common.StaticCallee() != nil {
+		callee := a.prog.SoleCallee(call)
+		if callee == nil {
+			return nil
+		}
+		sig := callee.Signature
+		params := sig.Params().Len()
+		if sig.Recv() != nil {
+			params++
+		}
+		if params != len(args) {
+			return nil
+		}
+		mutates := a.summary(callee).MutatesByteSliceParam
+		if len(mutates) == 0 {
+			return nil
+		}
+		var out []ssa.Value
+		for _, idx := range mutates {
+			if idx >= 0 && idx < len(args) {
+				out = append(out, args[idx])
+			}
+		}
+		return out
+	}
 	callees := a.prog.Callees(call)
 	if len(callees) == 0 {
 		return nil
