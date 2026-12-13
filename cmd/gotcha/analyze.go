@@ -118,6 +118,11 @@ func analyze(s *suite.Suite, pkgs []*packages.Package) (*report.Report, error) {
 		findings = append(findings, s.Findings(act.Result)...)
 		matrices = append(matrices, s.Matrices(act.Result)...)
 	}
+	ignores := &report.IgnoreSet{}
+	for _, pkg := range pkgs {
+		ignores.AddFiles(pkg.Fset, pkg.Syntax)
+	}
+	findings, _ = ignores.Filter(findings)
 	slices.SortFunc(matrices, func(a, b report.LockMatrixReport) int {
 		return cmp.Or(cmp.Compare(a.Package, b.Package), cmp.Compare(a.Struct, b.Struct))
 	})

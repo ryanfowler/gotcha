@@ -149,6 +149,36 @@ func TestCheckClean(t *testing.T) {
 	}
 }
 
+func TestCheckInlineIgnore(t *testing.T) {
+	dir := module(t, map[string]string{"race.go": `package race
+
+func Sum(values []int) int {
+	total := 0
+	go func() {
+		for _, v := range values {
+			total += v
+		}
+	}()
+	//gotcha:ignore goroutine-race intentional test suppression
+	return total
+}
+`})
+	if status, out, errOut := gotcha(t, "check", "."); status != exitClean || out != "" {
+		t.Fatalf("status = %d, output = %q, stderr = %q; want clean run with inline ignore", status, out, errOut)
+	}
+	basePath := filepath.Join(dir, "base.json")
+	if status, _, errOut := gotcha(t, "check", "-write-baseline="+basePath, "."); status != exitClean {
+		t.Fatalf("write-baseline status = %d, stderr = %s", status, errOut)
+	}
+	base, err := report.LoadBaseline(basePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(base.Entries) != 0 {
+		t.Errorf("baseline entries = %d, want 0 (ignored finding must be excluded)", len(base.Entries))
+	}
+}
+
 func TestCheckFormats(t *testing.T) {
 	dir := module(t, map[string]string{"demo.go": demo})
 

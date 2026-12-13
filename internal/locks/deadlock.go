@@ -19,11 +19,11 @@ import (
 type deadlockState struct {
 	r                   *runner
 	byFunc              map[*ssa.Function]*lockset.FuncInfo
-	handoffLocks        map[string]bool           // locks unlocked in another goroutine/func without acquiring, or whose Unlock method value is taken
-	reassignedPtrFields map[engine.FieldKey]bool  // pointer fields stored to anywhere in the package
-	reassignedPtrGlobal map[*ssa.Global]bool      // pointer globals stored to anywhere in the package
-	onceFuncs           map[*ssa.Function]bool    // functions/methods passed to sync.Once.Do / OnceFunc / OnceValue / OnceValues
-	reported            map[token.Pos]bool        // separate from r.reported so field findings do not hide deadlock findings
+	handoffLocks        map[string]bool          // locks unlocked in another goroutine/func without acquiring, or whose Unlock method value is taken
+	reassignedPtrFields map[engine.FieldKey]bool // pointer fields stored to anywhere in the package
+	reassignedPtrGlobal map[*ssa.Global]bool     // pointer globals stored to anywhere in the package
+	onceFuncs           map[*ssa.Function]bool   // functions/methods passed to sync.Once.Do / OnceFunc / OnceValue / OnceValues
+	reported            map[token.Pos]bool       // separate from r.reported so field findings do not hide deadlock findings
 }
 
 func (r *runner) checkDeadlocks() {

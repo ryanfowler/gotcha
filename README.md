@@ -137,6 +137,18 @@ gotcha check -baseline=gotcha-baseline.json ./...
 
 A baseline does not use line numbers. It stays valid when code moves in a file.
 
+### Ignore a finding inline
+
+To suppress a specific finding in source code, add a `//gotcha:ignore` directive
+on the line that the finding reports, or in the comment directly above that line:
+
+```go
+//gotcha:ignore unlocked-access-outlier read-only after startup
+return s.count
+```
+
+Use a comma-separated list of rule IDs, or `all`, followed by an optional reason.
+
 ## Output formats
 
 The flag `-format` selects `text` (the default), `json`, or `sarif`. The flag
