@@ -498,8 +498,16 @@ func Reaches(a, b ssa.Instruction, stop func(ssa.Instruction) bool, blocked func
 	if found || !through {
 		return found
 	}
-	seen := make(map[*ssa.BasicBlock]bool)
-	var work []*ssa.BasicBlock
+	nBlocks := len(ab.Parent().Blocks)
+	var seenInline [4]uint64
+	var seen []uint64
+	if words := (nBlocks + 63) / 64; words <= len(seenInline) {
+		seen = seenInline[:words]
+	} else {
+		seen = make([]uint64, words)
+	}
+	var workBuf [16]*ssa.BasicBlock
+	work := workBuf[:0]
 	follow := func(blk *ssa.BasicBlock) {
 		for _, succ := range blk.Succs {
 			if blocked == nil || !blocked(blk, succ) {
@@ -511,10 +519,12 @@ func Reaches(a, b ssa.Instruction, stop func(ssa.Instruction) bool, blocked func
 	for len(work) > 0 {
 		blk := work[len(work)-1]
 		work = work[:len(work)-1]
-		if seen[blk] {
+		idx := blk.Index
+		bit := uint64(1) << (uint(idx) & 63)
+		if seen[idx>>6]&bit != 0 {
 			continue
 		}
-		seen[blk] = true
+		seen[idx>>6] |= bit
 		found, through := scan(blk, 0)
 		if found {
 			return true

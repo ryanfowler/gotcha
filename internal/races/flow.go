@@ -52,15 +52,19 @@ type flow struct {
 	// passes gives the channel sets that an instruction lets pass: the
 	// instruction does not wait on a channel of the set.
 	passes func(ssa.Instruction) signals
-	// reachable records whether each block index is reachable from entry.
-	reachable []bool
-	// free gives, for an instruction whose value differs from everySignal,
+	// blockIn gives the free signals at the entry of each block index (0 for
+	// unreachable blocks).
+	blockIn []signals
+	// free gives, for an instruction whose value differs from blockIn[b.Index],
 	// the channel sets for which a path from function entry avoids the whole
-	// set. Nil when all reachable instructions have everySignal.
+	// set. Nil when no instruction differs from its block's entry value.
 	free map[ssa.Instruction]signals
-	// after gives, for an instruction whose value is non-zero, the channels
-	// on which the function can signal after the instruction. Nil when no
-	// instruction releases any channel.
+	// blockEnd gives the channels released after the end of each block index.
+	// Nil when no instruction releases any channel (or for 1-block functions).
+	blockEnd []channel
+	// after gives, for an instruction whose value differs from blockEnd[b.Index]
+	// (or is non-zero when blockEnd is nil), the channels on which the function
+	// can signal after the instruction.
 	after map[ssa.Instruction]channel
 	loops []loop
 
@@ -77,7 +81,11 @@ func (f *flow) freeAt(instr ssa.Instruction) signals {
 		return 0
 	}
 	b := instr.Block()
-	if b == nil || b.Index >= len(f.reachable) || !f.reachable[b.Index] {
+	if b == nil || b.Index >= len(f.blockIn) {
+		return 0
+	}
+	base := f.blockIn[b.Index]
+	if base == 0 {
 		return 0
 	}
 	if f.free != nil {
@@ -85,15 +93,25 @@ func (f *flow) freeAt(instr ssa.Instruction) signals {
 			return s
 		}
 	}
-	return everySignal
+	return base
 }
 
 // afterAt returns the channels on which the function can signal after instr.
 func (f *flow) afterAt(instr ssa.Instruction) channel {
-	if f == nil || f.after == nil {
+	if instr == nil || f == nil || instr.Parent() != f.fn {
 		return 0
 	}
-	return f.after[instr]
+	if f.after != nil {
+		if c, ok := f.after[instr]; ok {
+			return c
+		}
+	}
+	if f.blockEnd != nil {
+		if b := instr.Block(); b != nil && b.Index < len(f.blockEnd) {
+			return f.blockEnd[b.Index]
+		}
+	}
+	return 0
 }
 
 // loop is a natural loop and the channels on which it can wait.
@@ -104,9 +122,9 @@ type loop struct {
 	acquire channel
 }
 
-// singleReachable is a shared read-only reachability slice for 1-block
+// singleBlockIn is a shared read-only entry-signal slice for 1-block
 // functions (go/ssa guarantees the entry block has no predecessors).
-var singleReachable = []bool{true}
+var singleBlockIn = []signals{everySignal}
 
 func newFlow(fn *ssa.Function, o *orders, passes func(ssa.Instruction) signals) *flow {
 	f := &flow{fn: fn, orders: o, passes: passes}
@@ -115,7 +133,7 @@ func newFlow(fn *ssa.Function, o *orders, passes func(ssa.Instruction) signals) 
 		return f
 	}
 	if nBlocks == 1 {
-		f.reachable = singleReachable
+		f.blockIn = singleBlockIn
 		b := fn.Blocks[0]
 		s := everySignal
 		hasRelease := false
@@ -147,32 +165,40 @@ func newFlow(fn *ssa.Function, o *orders, passes func(ssa.Instruction) signals) 
 	}
 	f.findLoops()
 
-	f.reachable = make([]bool, nBlocks)
 	in := make([]signals, nBlocks)
+	out := make([]signals, nBlocks)
 	in[0] = everySignal
-	f.reachable[0] = true
 	work := make([]*ssa.BasicBlock, 1, nBlocks)
 	work[0] = fn.Blocks[0]
 	for head := 0; head < len(work); head++ {
 		b := work[head]
 		s := in[b.Index]
 		for _, instr := range b.Instrs {
-			if s != everySignal {
+			s &= passes(instr)
+		}
+		out[b.Index] = s
+		for _, succ := range b.Succs {
+			if next := in[succ.Index] | s&without(f.left(b, succ, nil, nil)|acquiredBy(chosen(b, succ))); next != in[succ.Index] {
+				in[succ.Index] = next
+				work = append(work, succ)
+			}
+		}
+	}
+	f.blockIn = in
+	for _, b := range fn.Blocks {
+		base := in[b.Index]
+		if base == 0 || out[b.Index] == base {
+			continue
+		}
+		s := base
+		for _, instr := range b.Instrs {
+			if s != base {
 				if f.free == nil {
 					f.free = make(map[ssa.Instruction]signals)
 				}
 				f.free[instr] = s
-			} else if f.free != nil {
-				delete(f.free, instr)
 			}
 			s &= passes(instr)
-		}
-		for _, succ := range b.Succs {
-			if next := in[succ.Index] | s&without(f.left(b, succ, nil, nil)|acquiredBy(chosen(b, succ))); next != in[succ.Index] {
-				f.reachable[succ.Index] = true
-				in[succ.Index] = next
-				work = append(work, succ)
-			}
 		}
 	}
 
@@ -191,27 +217,40 @@ func newFlow(fn *ssa.Function, o *orders, passes func(ssa.Instruction) signals) 
 		}
 	}
 	if hasRelease {
-		start := make([]channel, len(fn.Blocks)) // releases from the block start on
+		start := make([]channel, nBlocks) // releases from the block start on
+		end := make([]channel, nBlocks)   // releases after the block end
 		for changed := true; changed; {
 			changed = false
-			for i := len(fn.Blocks) - 1; i >= 0; i-- {
+			for i := nBlocks - 1; i >= 0; i-- {
 				b := fn.Blocks[i]
 				var sum channel
 				for _, succ := range b.Succs {
 					sum |= start[succ.Index]
 				}
+				end[i] = sum
 				for j := len(b.Instrs) - 1; j >= 0; j-- {
-					if sum != 0 {
-						if f.after == nil {
-							f.after = make(map[ssa.Instruction]channel)
-						}
-						f.after[b.Instrs[j]] = sum
-					}
 					sum |= o.of(b.Instrs[j]).release
 				}
 				if sum != start[i] {
 					start[i], changed = sum, true
 				}
+			}
+		}
+		f.blockEnd = end
+		for i, b := range fn.Blocks {
+			base := end[i]
+			if start[i] == base {
+				continue
+			}
+			sum := base
+			for j := len(b.Instrs) - 1; j >= 0; j-- {
+				if sum != base {
+					if f.after == nil {
+						f.after = make(map[ssa.Instruction]channel)
+					}
+					f.after[b.Instrs[j]] = sum
+				}
+				sum |= o.of(b.Instrs[j]).release
 			}
 		}
 	}
@@ -248,20 +287,25 @@ func (f *flow) findLoops() {
 		}
 	}
 	for _, header := range headers {
-		l := loop{header: header, blocks: byHeader[header], exits: make(map[*ssa.BasicBlock]bool)}
-		for b := range maps.Keys(l.blocks) {
+		blocks := byHeader[header]
+		var acquire channel
+		for b := range maps.Keys(blocks) {
+			for _, instr := range b.Instrs {
+				acquire |= f.orders.of(instr).acquire
+			}
+		}
+		if acquire == 0 {
+			continue
+		}
+		exits := make(map[*ssa.BasicBlock]bool)
+		for b := range maps.Keys(blocks) {
 			for _, succ := range b.Succs {
-				if !l.blocks[succ] {
-					l.exits[succ] = true
+				if !blocks[succ] {
+					exits[succ] = true
 				}
 			}
-			for _, instr := range b.Instrs {
-				l.acquire |= f.orders.of(instr).acquire
-			}
 		}
-		if l.acquire != 0 {
-			f.loops = append(f.loops, l)
-		}
+		f.loops = append(f.loops, loop{header: header, blocks: blocks, exits: exits, acquire: acquire})
 	}
 }
 
