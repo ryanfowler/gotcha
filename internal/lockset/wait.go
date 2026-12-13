@@ -30,7 +30,7 @@ var NoWaitAnalyzer = &analysis.Analyzer{
 type WaitResult struct {
 	pkg          *ssa.Package
 	mayWait      map[*ssa.Function]bool
-	quietForeign map[string][]string
+	quietForeign map[*types.Package][]string
 }
 
 // IsQuietForeign reports whether obj (a function from another package) was
@@ -39,7 +39,7 @@ func (w *WaitResult) IsQuietForeign(obj *types.Func) bool {
 	if w == nil || obj == nil || obj.Pkg() == nil {
 		return false
 	}
-	list := w.quietForeign[obj.Pkg().Path()]
+	list := w.quietForeign[obj.Pkg()]
 	if len(list) == 0 {
 		return false
 	}
@@ -103,23 +103,46 @@ func (w *WaitResult) foreignCallWaits(common *ssa.CallCommon, callee *ssa.Functi
 
 func runNoWait(pass *analysis.Pass) (any, error) {
 	prog := pass.ResultOf[engine.Analyzer].(*engine.Program)
-	var quietForeign map[string][]string
-	for _, pf := range pass.AllPackageFacts() {
-		if pf.Package == pass.Pkg {
-			continue
-		}
-		if nw, ok := pf.Fact.(*facts.NoWait); ok && len(nw.Funcs) > 0 {
-			if quietForeign == nil {
-				quietForeign = make(map[string][]string)
-			}
-			// nw.Funcs is exported sorted and treated read-only.
-			quietForeign[pf.Package.Path()] = nw.Funcs
-		}
-	}
 	res := &WaitResult{
-		pkg:          prog.SSA.Pkg,
-		mayWait:      make(map[*ssa.Function]bool, len(prog.Funcs)),
-		quietForeign: quietForeign,
+		pkg:     prog.SSA.Pkg,
+		mayWait: make(map[*ssa.Function]bool, len(prog.Funcs)),
+	}
+	// Import NoWait package facts only for foreign packages actually called
+	// from this package, avoiding pass.AllPackageFacts over all transitive deps.
+	loadForeign := func(pkg *types.Package) {
+		if pkg == nil || pkg == pass.Pkg {
+			return
+		}
+		if _, seen := res.quietForeign[pkg]; seen {
+			return
+		}
+		if res.quietForeign == nil {
+			res.quietForeign = make(map[*types.Package][]string)
+		}
+		var nw facts.NoWait
+		pass.ImportPackageFact(pkg, &nw)
+		// nw.Funcs is exported sorted and treated read-only (nil on miss).
+		res.quietForeign[pkg] = nw.Funcs
+	}
+	for _, fn := range prog.Funcs {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				switch instr.(type) {
+				case *ssa.Call, *ssa.Defer:
+					common := instr.(ssa.CallInstruction).Common()
+					callee := common.StaticCallee()
+					if callee == nil || callee.Package() == res.pkg {
+						continue
+					}
+					if orig := callee.Origin(); orig != nil {
+						callee = orig
+					}
+					if obj, ok := callee.Object().(*types.Func); ok && obj != nil {
+						loadForeign(obj.Pkg())
+					}
+				}
+			}
+		}
 	}
 
 	for changed := true; changed; {
