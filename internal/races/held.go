@@ -44,6 +44,8 @@ func (a lockID) matches(b lockID) bool {
 //
 // The set is an over-approximation, in contrast to the lock sets of
 // package lockset. It also knows mutexes that are local variables.
+// Callers must treat shared heldLocks values as read-only (union may return
+// either input directly).
 type heldLocks map[lockID]bool
 
 // excludes reports whether a lock can keep the holders of h and o apart.
@@ -62,6 +64,9 @@ func (h heldLocks) excludes(o heldLocks) bool {
 func (h heldLocks) union(o heldLocks) heldLocks {
 	if len(o) == 0 {
 		return h
+	}
+	if len(h) == 0 {
+		return o
 	}
 	out := make(heldLocks, len(h)+len(o))
 	for _, set := range []heldLocks{h, o} {
@@ -91,58 +96,102 @@ func (h heldLocks) translated(move func(engine.Location) (engine.Location, bool)
 	return out
 }
 
+// noHeld is a shared read-only empty map returned by heldIn when no locks are
+// held, so callers that cache `if held == nil { held = c.heldIn(fn) }` do not
+// recompute heldIn repeatedly.
+var noHeld = map[ssa.Instruction]heldLocks{}
+
 // heldIn returns the locks that can be held at each instruction of fn
 // that accesses memory or runs other code. A deferred unlock has no
-// effect before the function ends.
+// effect before the function ends. Callers must treat the returned map as
+// read-only.
 func (c *checker) heldIn(fn *ssa.Function) map[ssa.Instruction]heldLocks {
-	out := make(map[ssa.Instruction]heldLocks)
+	hasCall := false
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if _, ok := instr.(*ssa.Call); ok {
+				hasCall = true
+				break
+			}
+		}
+		if hasCall {
+			break
+		}
+	}
+	if !hasCall {
+		return noHeld
+	}
+
+	var out map[ssa.Instruction]heldLocks
 	in := make([]heldLocks, len(fn.Blocks))
-	in[0] = heldLocks{}
+	reached := make([]bool, len(fn.Blocks))
+	reached[0] = true
 	work := []*ssa.BasicBlock{fn.Blocks[0]}
 	for len(work) > 0 {
 		b := work[0]
 		work = work[1:]
-		held := maps.Clone(in[b.Index])
-		var last heldLocks // the current copy of held, shared by instructions
-		snapshot := func(held heldLocks) heldLocks {
-			if last == nil {
-				last = maps.Clone(held)
-			}
-			return last
+		var held heldLocks
+		if len(in[b.Index]) > 0 {
+			held = maps.Clone(in[b.Index])
 		}
+		var last heldLocks // the current copy of held, shared by instructions
 		for _, instr := range b.Instrs {
 			if len(held) > 0 {
-				out[instr] = snapshot(held)
+				if out == nil {
+					out = make(map[ssa.Instruction]heldLocks)
+				}
+				if last == nil {
+					last = maps.Clone(held)
+				}
+				out[instr] = last
 			}
 			if call, ok := instr.(*ssa.Call); ok {
-				c.applyCall(call, held)
-				last = nil
+				if c.applyCall(call, &held) {
+					last = nil
+				}
 			}
 		}
 		// The sets only grow, so the iteration ends.
 		for _, succ := range b.Succs {
-			old, grown := in[succ.Index], false
-			if old == nil {
-				old, grown = heldLocks{}, true
-			}
+			grown := !reached[succ.Index]
+			reached[succ.Index] = true
+			old := in[succ.Index]
 			for id, exclusive := range held {
 				if prev, seen := old[id]; !seen || (exclusive && !prev) {
+					if old == nil {
+						old = make(heldLocks, len(held))
+					}
 					old[id], grown = exclusive, true
 				}
 			}
-			if in[succ.Index] = old; grown {
+			in[succ.Index] = old
+			if grown {
 				work = append(work, succ)
 			}
 		}
 	}
+	if out == nil {
+		return noHeld
+	}
 	return out
 }
 
-// applyCall updates the held locks for one call.
-func (c *checker) applyCall(call *ssa.Call, held heldLocks) {
+func setHeld(held *heldLocks, id lockID, exclusive bool) bool {
+	if prev, ok := (*held)[id]; ok && prev == exclusive {
+		return false
+	}
+	if *held == nil {
+		*held = make(heldLocks, 2)
+	}
+	(*held)[id] = exclusive
+	return true
+}
+
+// applyCall updates the held locks for one call and reports whether *held changed.
+func (c *checker) applyCall(call *ssa.Call, held *heldLocks) bool {
 	common := &call.Call
 	if _, ok := common.Value.(*ssa.Builtin); ok {
-		return
+		return false
 	}
 	name := ""
 	if common.IsInvoke() {
@@ -154,19 +203,22 @@ func (c *checker) applyCall(call *ssa.Call, held heldLocks) {
 			}
 			switch name {
 			case "Lock":
-				held[id] = true
+				return setHeld(held, id, true)
 			case "Unlock":
 				if id != unknownLock {
-					delete(held, id)
+					if _, ok := (*held)[id]; ok {
+						delete(*held, id)
+						return true
+					}
 				}
 			}
-			return
+			return false
 		}
 	} else if callee := common.StaticCallee(); callee != nil {
 		name = callee.Name()
 		if m, ok := callee.Object().(*types.Func); ok && m.Pkg() != nil && m.Pkg().Path() == "sync" {
 			if recv := recvName(m); recv != "Mutex" && recv != "RWMutex" {
-				return
+				return false
 			}
 			id := unknownLock
 			if l, ok := c.locator().Locate(common.Args[0]); ok {
@@ -174,33 +226,69 @@ func (c *checker) applyCall(call *ssa.Call, held heldLocks) {
 			}
 			switch name {
 			case "Lock", "TryLock":
-				held[id] = true
+				return setHeld(held, id, true)
 			case "RLock", "TryRLock":
 				// An unnamed lock can be held in a stronger mode.
-				held[id] = held[id] || id == unknownLock
+				cur := (*held)[id]
+				return setHeld(held, id, cur || id == unknownLock)
 			case "Unlock", "RUnlock":
 				if id != unknownLock {
-					delete(held, id)
+					if _, ok := (*held)[id]; ok {
+						delete(*held, id)
+						return true
+					}
 				}
 			}
-			return
+			return false
 		}
 	}
-	callees := c.prog.Callees(call)
-	for _, callee := range callees {
-		if fi := c.locks[callee]; fi != nil {
-			if acquiresLock(fi.Summary) {
-				held[unknownLock] = true
+	changed := false
+	if common.StaticCallee() != nil {
+		if callee := c.prog.SoleCallee(call); callee != nil {
+			if fi := c.locks[callee]; fi != nil {
+				if acquiresLock(fi.Summary) {
+					changed = setHeld(held, unknownLock, true) || changed
+				}
+			} else {
+				name = callee.Name()
 			}
-			continue
 		}
-		name = callee.Name()
+	} else {
+		for _, callee := range c.prog.Callees(call) {
+			if fi := c.locks[callee]; fi != nil {
+				if acquiresLock(fi.Summary) {
+					changed = setHeld(held, unknownLock, true) || changed
+				}
+				continue
+			}
+			name = callee.Name()
+		}
 	}
 	// Code of another package: the name is the only evidence.
-	lower := strings.ToLower(name)
-	if strings.Contains(lower, "lock") && !strings.Contains(lower, "unlock") || strings.Contains(lower, "acquire") {
-		held[unknownLock] = true
+	if name != "" && nameLooksLikeLock(name) {
+		changed = setHeld(held, unknownLock, true) || changed
 	}
+	return changed
+}
+
+func nameLooksLikeLock(name string) bool {
+	if len(name) < 4 {
+		return false
+	}
+	// Quick ASCII check for 'l'/'L' or 'a'/'A' before lowercasing.
+	hasCandidate := false
+	for i := range len(name) {
+		ch := name[i]
+		if ch == 'l' || ch == 'L' || ch == 'a' || ch == 'A' {
+			hasCandidate = true
+			break
+		}
+	}
+	if !hasCandidate {
+		return false
+	}
+	lower := strings.ToLower(name)
+	return strings.Contains(lower, "lock") && !strings.Contains(lower, "unlock") || strings.Contains(lower, "acquire")
 }
 
 // acquiresLock reports whether a function can return with a lock.
