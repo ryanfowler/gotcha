@@ -1319,3 +1319,187 @@ func NilChanSendAfterCloseSafe() {
 	})
 	analysistest.Run(t, dir, diagOnly(a), "p")
 }
+
+func TestFieldWaitGroupRaces(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import "sync"
+
+// --- Positives ---
+
+type AddInGoSrv struct {
+	wg sync.WaitGroup
+}
+
+func (s *AddInGoSrv) Start() {
+	go func() {
+		s.wg.Add(1)
+		defer s.wg.Done()
+	}()
+	s.wg.Wait() // want ` + "`" + `s\.wg\.Add is called at .* in the goroutine` + "`" + `
+}
+
+type AddAfterGoSrv struct {
+	wg sync.WaitGroup
+}
+
+func (s *AddAfterGoSrv) Start() {
+	go func() {
+		defer s.wg.Done()
+	}()
+	s.wg.Add(1) // want ` + "`" + `s\.wg\.Add is called here after the goroutine` + "`" + `
+	s.wg.Wait()
+}
+
+type LoopAddAfterGoSrv struct {
+	wg sync.WaitGroup
+}
+
+func (s *LoopAddAfterGoSrv) Start(n int) {
+	for i := 0; i < n; i++ {
+		go func() {
+			defer s.wg.Done()
+		}()
+		s.wg.Add(1) // want ` + "`" + `s\.wg\.Add is called here after the goroutine` + "`" + `
+	}
+	s.wg.Wait()
+}
+
+// --- Traps (must stay silent) ---
+
+type NormalSrv struct {
+	wg sync.WaitGroup
+}
+
+func (s *NormalSrv) Start() {
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+	}()
+	s.wg.Wait()
+}
+
+type PreAddedSrv struct {
+	wg sync.WaitGroup
+}
+
+func (s *PreAddedSrv) Init() {
+	s.wg.Add(1)
+}
+
+func (s *PreAddedSrv) Start() {
+	go func() {
+		s.wg.Add(1)
+		s.wg.Done()
+		s.wg.Done()
+	}()
+	s.wg.Wait()
+}
+
+type PreAddedAfterGoSrv struct {
+	wg sync.WaitGroup
+}
+
+func (s *PreAddedAfterGoSrv) Init() {
+	s.wg.Add(1)
+}
+
+func (s *PreAddedAfterGoSrv) Start() {
+	go func() {
+		defer s.wg.Done()
+	}()
+	s.wg.Add(1)
+	s.wg.Wait()
+}
+
+type ExportedWGSrv struct {
+	WG sync.WaitGroup
+}
+
+func (s *ExportedWGSrv) Start() {
+	go func() {
+		s.WG.Add(1)
+		defer s.WG.Done()
+	}()
+	s.WG.Wait()
+}
+
+type EscapedWGSrv struct {
+	wg sync.WaitGroup
+}
+
+func addExternal(wg *sync.WaitGroup) {
+	wg.Add(1)
+}
+
+func (s *EscapedWGSrv) Start() {
+	addExternal(&s.wg)
+	go func() {
+		defer s.wg.Done()
+	}()
+	s.wg.Add(1)
+	s.wg.Wait()
+}
+
+type ChannelGatedSrv struct {
+	wg sync.WaitGroup
+}
+
+func (s *ChannelGatedSrv) Start() {
+	start := make(chan struct{})
+	go func() {
+		<-start
+		defer s.wg.Done()
+	}()
+	s.wg.Add(1)
+	close(start)
+	s.wg.Wait()
+}
+
+type AnonNestedSrv struct {
+	st struct {
+		wg sync.WaitGroup
+	}
+}
+
+func addAnonNested(p *struct{ wg sync.WaitGroup }) {
+	p.wg.Add(1)
+}
+
+func (s *AnonNestedSrv) Start() {
+	addAnonNested(&s.st)
+	go func() {
+		s.st.wg.Done()
+	}()
+	s.st.wg.Add(1)
+}
+
+type PrimeOnOtherBranchSrv struct {
+	wg sync.WaitGroup
+}
+
+func (s *PrimeOnOtherBranchSrv) Do(prime bool) {
+	if prime {
+		s.wg.Add(100)
+		return
+	}
+	go func() {
+		s.wg.Done()
+	}()
+	s.wg.Add(1)
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := races.NewAnalyzer(races.Config{
+		Rules: map[string]bool{
+			report.RuleWGAddInGoroutine: true,
+			report.RuleWGAddAfterGo:     true,
+		},
+	})
+	analysistest.Run(t, dir, diagOnly(a), "p")
+}

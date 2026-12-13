@@ -184,6 +184,7 @@ type checker struct {
 	starterFns map[*ssa.Function]bool                // functions that start a goroutine, directly or via callees
 	stableMaps map[*ssa.MakeMap]bool                 // cached immutable-after-init local maps
 	localWGs   map[*ssa.Alloc]*localWGInfo           // cached local WaitGroup inspections
+	fieldWGs   map[engine.FieldKey]*fieldWGInfo      // lazily computed closed-world unexported WaitGroup fields
 
 	reported map[token.Pos]bool
 	pairs    map[[2]token.Pos]bool // the races that have a finding
