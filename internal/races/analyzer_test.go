@@ -2202,6 +2202,103 @@ func WrapperDirectUseAfterPut() {
 	buf.Reset() // want ` + "`" + `^pooled object is used here after being put into sync\.Pool` + "`" + `
 }
 
+func DeferClosureReturnBytes() []byte {
+	buf := bufPool.Get().(*bytes.Buffer)
+	defer func() {
+		buf.Reset()
+		bufPool.Put(buf)
+	}()
+	buf.WriteString("abc")
+	return buf.Bytes() // want ` + "`" + `^pooled object \(or a slice/pointer backed by it\) is returned here, but deferred sync\.Pool\.Put` + "`" + `
+}
+
+func DeferClosureParamReturnBytes() []byte {
+	buf := bufPool.Get().(*bytes.Buffer)
+	defer func(b *bytes.Buffer) {
+		b.Reset()
+		bufPool.Put(b)
+	}(buf)
+	buf.WriteString("abc")
+	return buf.Bytes() // want ` + "`" + `^pooled object \(or a slice/pointer backed by it\) is returned here, but deferred sync\.Pool\.Put` + "`" + `
+}
+
+func DirectPutReturnWithOtherDefer(mu *sync.Mutex) *item {
+	mu.Lock()
+	defer mu.Unlock()
+	x := itemPool.Get().(*item)
+	itemPool.Put(x)
+	return x // want ` + "`" + `^pooled object is returned here after being put into sync\.Pool` + "`" + `
+}
+
+func DirectPutMultiReturnWithDefer(mu *sync.Mutex, cond bool) *item {
+	mu.Lock()
+	defer mu.Unlock()
+	x := itemPool.Get().(*item)
+	if cond {
+		itemPool.Put(x)
+		return x // want ` + "`" + `^pooled object is returned here after being put into sync\.Pool` + "`" + `
+	}
+	return nil
+}
+
+func DeferClosureCapturedSlicePtr() []byte {
+	bp := slicePool.Get().(*[]byte)
+	defer func() {
+		slicePool.Put(bp)
+	}()
+	return *bp // want ` + "`" + `^pooled object \(or a slice/pointer backed by it\) is returned here, but deferred sync\.Pool\.Put` + "`" + `
+}
+
+func DeferClosureResetsSlicePtr() []byte {
+	bp := slicePool.Get().(*[]byte)
+	defer func() {
+		*bp = (*bp)[:0]
+		slicePool.Put(bp)
+	}()
+	return *bp // want ` + "`" + `^pooled object \(or a slice/pointer backed by it\) is returned here, but deferred sync\.Pool\.Put` + "`" + `
+}
+
+func DeferClosureParamResetsSlicePtr() []byte {
+	bp := slicePool.Get().(*[]byte)
+	defer func(p *[]byte) {
+		*p = (*p)[:0]
+		slicePool.Put(p)
+	}(bp)
+	return *bp // want ` + "`" + `^pooled object \(or a slice/pointer backed by it\) is returned here, but deferred sync\.Pool\.Put` + "`" + `
+}
+
+func VariadicPrintlnAfterPut() {
+	buf := bufPool.Get().(*bytes.Buffer)
+	bufPool.Put(buf)
+	_, _ = fmt.Println(buf) // want ` + "`" + `^pooled object is used here after being put into sync\.Pool` + "`" + `
+}
+
+func AppendAfterPut(list []*item) []*item {
+	x := itemPool.Get().(*item)
+	itemPool.Put(x)
+	return append(list, x) // want ` + "`" + `^pooled object is used here after being put into sync\.Pool` + "`" + `
+}
+
+func MapValueStoreAfterPut(m map[int]*item) {
+	x := itemPool.Get().(*item)
+	itemPool.Put(x)
+	m[1] = x // want ` + "`" + `^pooled object is stored here after being put into sync\.Pool` + "`" + `
+}
+
+func fillSlice(bp *[]byte) {
+	(*bp)[0] = 1
+}
+
+func LoopSlicePtrUseAfterPut(n int) {
+	for range n {
+		bp := slicePool.Get().(*[]byte)
+		fillSlice(bp)
+		b := *bp
+		slicePool.Put(bp)
+		b[0] = 2 // want ` + "`" + `^pooled object is written here after being put into sync\.Pool` + "`" + `
+	}
+}
+
 // --- Negatives (safe patterns) ---
 
 func SafeDeferReturnString() string {
@@ -2314,11 +2411,51 @@ func SafeDetachedSlicePtrDefer() []byte {
 	return b
 }
 
-// Finding E: printing pointer address after Put.
-func SafePrintfPointerAfterPut() {
+// Finding E / printf %p and %T variants:
+func debugf(format string, args ...any) {
+	_, _ = fmt.Printf(format, args...)
+}
+
+func SafePrintfPointerAfterPut(n int) {
 	x := itemPool.Get().(*item)
 	itemPool.Put(x)
 	_, _ = fmt.Printf("%p\n", x)
+	_, _ = fmt.Printf("%T\n", x)
+	_, _ = fmt.Printf("%*p\n", 20, x)
+	_, _ = fmt.Printf("%[1]p\n", x)
+	_, _ = fmt.Printf("%*d %p\n", 4, n, x)
+	defer fmt.Printf("%p\n", x)
+	go debugf("%p\n", x)
+	debugf("%p\n", x)
+}
+
+func SafeDeferClosureDetachesSlicePtr() []byte {
+	bp := slicePool.Get().(*[]byte)
+	defer func(p *[]byte) {
+		*p = nil
+		slicePool.Put(p)
+	}(bp)
+	return *bp
+}
+
+func SafeDeferClosureDetachesBuffer() []byte {
+	buf := bufPool.Get().(*bytes.Buffer)
+	defer func() {
+		*buf = bytes.Buffer{}
+		bufPool.Put(buf)
+	}()
+	buf.WriteString("abc")
+	return buf.Bytes()
+}
+
+func SafeDeferClosureCapturedSlicePtrDetached() []byte {
+	bp := slicePool.Get().(*[]byte)
+	b := *bp
+	*bp = nil
+	defer func() {
+		slicePool.Put(bp)
+	}()
+	return b
 }
 
 func SafeDeferReturnValueField() int {
