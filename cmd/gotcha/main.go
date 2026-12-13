@@ -158,12 +158,8 @@ func check(args []string, stdout, stderr io.Writer) int {
 		return fail(err)
 	}
 
-	pkgs, broken, err := load(&opts, patterns)
+	all, broken, err := loadAndAnalyze(&opts, selection, patterns)
 	if err = errors.Join(err, broken); err != nil {
-		return fail(err)
-	}
-	all, err := analyze(selection, pkgs)
-	if err != nil {
 		return fail(err)
 	}
 	findings := all.Findings
@@ -275,18 +271,16 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		// The UI is for exploration: it shows the packages that
 		// compile, and names the others.
-		pkgs, broken, err := load(&opts, patterns)
+		var broken error
+		rep, broken, err = loadAndAnalyze(&opts, selection, patterns)
 		if err != nil {
 			return fail(err)
 		}
-		if len(pkgs) == 0 {
+		if rep == nil {
 			return fail(broken)
 		}
 		if broken != nil {
 			fmt.Fprintf(stderr, "gotcha: the UI does not show the packages with errors.\n%v\n", broken)
-		}
-		if rep, err = analyze(selection, pkgs); err != nil {
-			return fail(err)
 		}
 	}
 	server, err := ui.NewServer(rep)

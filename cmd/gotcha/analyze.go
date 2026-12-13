@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,6 +26,8 @@ type options struct {
 	enable       string
 	disable      string
 	configPath   string
+	noCache      bool
+	cacheDir     string
 }
 
 // register adds the analysis flags to a flag set.
@@ -32,6 +35,10 @@ func (o *options) register(fs *flag.FlagSet) {
 	o.locks = locks.DefaultConfig()
 	fs.StringVar(&o.configPath, "config", "",
 		"path to a .gotcha.json config file; by default gotcha searches upward to the repository root; pass -config=\"\" to disable")
+	fs.BoolVar(&o.noCache, "no-cache", false,
+		"disable the on-disk incremental analysis cache")
+	fs.StringVar(&o.cacheDir, "cache-dir", "",
+		"directory for the incremental analysis cache; defaults to $GOTCHA_CACHE or the user cache directory")
 	fs.IntVar(&o.locks.MinAccesses, "min-accesses", o.locks.MinAccesses,
 		"smallest number of accesses to a field for which a guard is inferred")
 	fs.Float64Var(&o.locks.DominanceRatio, "dominance-ratio", o.locks.DominanceRatio,
@@ -98,38 +105,200 @@ func load(o *options, patterns []string) (pkgs []*packages.Package, broken, err 
 	return pkgs, fmt.Errorf("packages with errors: %s\n%s", strings.Join(skipped, ", "), loadErrors(all)), nil
 }
 
+// analyzePerPackage runs the analyzers of the suite on pkgs and returns
+// per-package findings (after inline //gotcha:ignore filtering) and
+// lock matrices.
+func analyzePerPackage(s *suite.Suite, pkgs []*packages.Package) (map[*packages.Package][]report.Finding, map[*packages.Package][]report.LockMatrixReport, error) {
+	graph, err := checker.Analyze(s.Analyzers, pkgs, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	pkgSet := make(map[*packages.Package]bool, len(pkgs))
+	for _, pkg := range pkgs {
+		pkgSet[pkg] = true
+	}
+	byPkgFindings := make(map[*packages.Package][]report.Finding, len(pkgs))
+	byPkgMatrices := make(map[*packages.Package][]report.LockMatrixReport, len(pkgs))
+	for act := range graph.All() {
+		if !pkgSet[act.Package] {
+			continue
+		}
+		if act.Err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", act, act.Err)
+		}
+		byPkgFindings[act.Package] = append(byPkgFindings[act.Package], s.Findings(act.Result)...)
+		byPkgMatrices[act.Package] = append(byPkgMatrices[act.Package], s.Matrices(act.Result)...)
+	}
+	for _, pkg := range pkgs {
+		ignores := &report.IgnoreSet{}
+		ignores.AddFiles(pkg.Fset, pkg.Syntax)
+		byPkgFindings[pkg], _ = ignores.Filter(byPkgFindings[pkg])
+	}
+	return byPkgFindings, byPkgMatrices, nil
+}
+
 // analyze runs the analyzers of the suite on the packages and returns
 // the findings and the lock matrices. The findings are sorted and have
 // identifiers.
 func analyze(s *suite.Suite, pkgs []*packages.Package) (*report.Report, error) {
-	graph, err := checker.Analyze(s.Analyzers, pkgs, nil)
+	byPkgFindings, byPkgMatrices, err := analyzePerPackage(s, pkgs)
 	if err != nil {
 		return nil, err
 	}
-
-	// The graph also holds the actions on the dependencies, which
-	// compute facts. Only the results for the named packages count.
 	var findings []report.Finding
 	var matrices []report.LockMatrixReport
-	for act := range graph.All() {
-		if !slices.Contains(pkgs, act.Package) {
-			continue
-		}
-		if act.Err != nil {
-			return nil, fmt.Errorf("%s: %w", act, act.Err)
-		}
-		findings = append(findings, s.Findings(act.Result)...)
-		matrices = append(matrices, s.Matrices(act.Result)...)
-	}
-	ignores := &report.IgnoreSet{}
 	for _, pkg := range pkgs {
-		ignores.AddFiles(pkg.Fset, pkg.Syntax)
+		findings = append(findings, byPkgFindings[pkg]...)
+		matrices = append(matrices, byPkgMatrices[pkg]...)
 	}
-	findings, _ = ignores.Filter(findings)
 	slices.SortFunc(matrices, func(a, b report.LockMatrixReport) int {
 		return cmp.Or(cmp.Compare(a.Package, b.Package), cmp.Compare(a.Struct, b.Struct))
 	})
 	return report.NewReport(report.Prepare(findings), matrices, sourceRoot(pkgs)), nil
+}
+
+// loadAndAnalyze loads and analyzes patterns, reusing cached per-package
+// results when caching is enabled and package contents (and transitive
+// dependencies) have not changed.
+func loadAndAnalyze(o *options, s *suite.Suite, patterns []string) (rep *report.Report, broken, err error) {
+	cache := openDiskCache(o, s)
+	if cache == nil {
+		pkgs, broken, err := load(o, patterns)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(pkgs) == 0 {
+			return nil, broken, nil
+		}
+		rep, err = analyze(s, pkgs)
+		return rep, broken, err
+	}
+	for _, pattern := range patterns {
+		if strings.HasPrefix(pattern, "-") {
+			return nil, nil, fmt.Errorf("the flag %s is after a package; put the flags before the packages", pattern)
+		}
+	}
+
+	// Phase 1: fast metadata load (no parsing/typechecking) to compute
+	// transitive content hashes for every target package.
+	metaMode := packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles |
+		packages.NeedImports | packages.NeedDeps | packages.NeedModule
+	metaAll, err := packages.Load(&packages.Config{Mode: metaMode, Tests: o.includeTests}, patterns...)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(metaAll) == 0 {
+		return nil, nil, fmt.Errorf("no packages match %s", strings.Join(patterns, " "))
+	}
+	variants := make(map[string]bool)
+	for _, pkg := range metaAll {
+		if id, _, ok := strings.Cut(pkg.ID, " ["); ok {
+			variants[id] = true
+		}
+	}
+	metaAll = slices.DeleteFunc(metaAll, func(pkg *packages.Package) bool { return variants[pkg.ID] })
+
+	var findings []report.Finding
+	var matrices []report.LockMatrixReport
+	analyzedCount := 0
+
+	missedIDs := make(map[string]string) // pkg.ID -> cache key ("" if uncacheable)
+	missedDirSet := make(map[string]bool)
+	fallbackPatterns := false
+	for _, pkg := range metaAll {
+		if key, ok := cache.pkgKey(pkg); ok {
+			if entry, hit := cache.get(key); hit {
+				findings = append(findings, entry.Findings...)
+				matrices = append(matrices, entry.Matrices...)
+				analyzedCount++
+				continue
+			}
+			missedIDs[pkg.ID] = key
+		} else {
+			missedIDs[pkg.ID] = ""
+		}
+		// File-list patterns (command-line-arguments) must be reloaded
+		// with the original patterns, not their directory.
+		if pkg.ID == "command-line-arguments" || strings.HasPrefix(pkg.ID, "command-line-arguments ") {
+			fallbackPatterns = true
+			continue
+		}
+		dir := pkg.Dir
+		if dir == "" && len(pkg.GoFiles) > 0 {
+			dir = filepath.Dir(pkg.GoFiles[0])
+		}
+		if dir != "" {
+			missedDirSet[dir] = true
+		} else {
+			fallbackPatterns = true
+		}
+	}
+
+	// Phase 2: full syntax/typecheck/SSA analysis only for cache misses.
+	if len(missedIDs) > 0 {
+		phase2Patterns := patterns
+		if !fallbackPatterns && len(missedIDs) < len(metaAll) && len(missedDirSet) > 0 {
+			phase2Patterns = slices.Sorted(maps.Keys(missedDirSet))
+		}
+		pkgs, brk, err := load(o, phase2Patterns)
+		if err != nil {
+			return nil, nil, err
+		}
+		broken = brk
+		var toAnalyze []*packages.Package
+		foundIDs := make(map[string]bool, len(pkgs))
+		for _, pkg := range pkgs {
+			if _, wanted := missedIDs[pkg.ID]; wanted {
+				toAnalyze = append(toAnalyze, pkg)
+				foundIDs[pkg.ID] = true
+			}
+		}
+		// If directory reloading missed any expected package ID (and no
+		// compile error explains it), fall back to the original patterns.
+		if broken == nil && len(foundIDs) < len(missedIDs) && !slices.Equal(phase2Patterns, patterns) {
+			pkgs, brk, err = load(o, patterns)
+			if err != nil {
+				return nil, nil, err
+			}
+			broken = brk
+			toAnalyze = nil
+			for _, pkg := range pkgs {
+				if _, wanted := missedIDs[pkg.ID]; wanted {
+					toAnalyze = append(toAnalyze, pkg)
+				}
+			}
+		}
+		if len(toAnalyze) > 0 {
+			byPkgFindings, byPkgMatrices, err := analyzePerPackage(s, toAnalyze)
+			if err != nil {
+				return nil, nil, err
+			}
+			// Recompute keys from the Phase 2 packages so files edited
+			// between Phase 1 and Phase 2 are never cached under a stale key.
+			cache.resetHashes()
+			for _, pkg := range toAnalyze {
+				pf := byPkgFindings[pkg]
+				pm := byPkgMatrices[pkg]
+				findings = append(findings, pf...)
+				matrices = append(matrices, pm...)
+				analyzedCount++
+				if oldKey := missedIDs[pkg.ID]; oldKey != "" {
+					if newKey, ok := cache.pkgKey(pkg); ok && newKey == oldKey {
+						cache.put(newKey, pkgCacheEntry{Findings: pf, Matrices: pm})
+					}
+				}
+			}
+		}
+	}
+
+	if analyzedCount == 0 && broken != nil {
+		return nil, broken, nil
+	}
+	slices.SortFunc(matrices, func(a, b report.LockMatrixReport) int {
+		return cmp.Or(cmp.Compare(a.Package, b.Package), cmp.Compare(a.Struct, b.Struct))
+	})
+	return report.NewReport(report.Prepare(findings), matrices, sourceRoot(metaAll)), broken, nil
 }
 
 // loadErrors returns the first errors of the loaded packages and of

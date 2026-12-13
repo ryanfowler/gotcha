@@ -218,6 +218,18 @@ skipped. Note that check-then-set patterns (`if x == 0 { x = 1 }`) may still
 need manual review for atomicity, and `-fix` cannot be combined with
 `-write-baseline`.
 
+### Incremental analysis cache
+
+gotcha caches per-package results on disk keyed by the `gotcha` binary hash,
+the effective Go toolchain and target environment (`go env`), `go.mod` version,
+analysis configuration, and transitive package source hashes. Subsequent runs
+skip re-analyzing unchanged packages. By default entries are stored under
+`os.UserCacheDir()/gotcha` (for example `~/.cache/gotcha` on Linux). Use
+`-cache-dir` or `GOTCHA_CACHE` to change the cache location, or `-no-cache`,
+`-cache-dir=off`, `GOTCHA_CACHE=off`, or `GOTCHA_CACHE=0` to disable caching.
+Old entries are not pruned automatically; remove the cache directory to reclaim
+disk space.
+
 ## Output formats
 
 The flag `-format` selects `text` (the default), `json`, or `sarif`. The flag

@@ -5,6 +5,7 @@ package suite
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -145,4 +146,9 @@ func (s *Suite) Matrices(result any) []report.LockMatrixReport {
 		return res.Matrices
 	}
 	return nil
+}
+
+// EnabledRules returns the sorted list of enabled rule IDs.
+func (s *Suite) EnabledRules() []string {
+	return slices.Sorted(maps.Keys(s.rules))
 }

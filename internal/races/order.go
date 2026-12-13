@@ -171,7 +171,7 @@ func (o *orders) call(instr ssa.CallInstruction) order {
 		}
 	}
 	callees := o.prog.Callees(instr)
-	if len(callees) == 0 {
+	if len(callees) == 0 && (common.StaticCallee() == nil || strings.HasPrefix(common.StaticCallee().Synthetic, "wrapper for ")) {
 		callees = wrappedCallees(o.prog.CallGraph(), instr)
 	}
 	if len(callees) == 0 {

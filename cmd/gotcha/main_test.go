@@ -20,6 +20,16 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
+func TestMain(m *testing.M) {
+	// Keep test runs isolated from the user's real cache directory.
+	dir, err := os.MkdirTemp("", "gotcha-test-cache-*")
+	if err == nil {
+		os.Setenv("GOTCHA_CACHE", dir)
+		defer os.RemoveAll(dir)
+	}
+	os.Exit(m.Run())
+}
+
 // demo is a package with one finding of the locks module, in Peek, and one of
 // the unsafe module, in Bad.
 const demo = `package demo
@@ -1150,4 +1160,207 @@ func GetGlobal() int64  { return globalHits }
 	if status, out, errOut := gotcha(t, "check", "-enable=mixed-atomic-access", "-changed-files=stats.go", "."); status != exitClean || out != "" {
 		t.Errorf("after -fix, stats.go should be clean: status=%d out=%q err=%q", status, out, errOut)
 	}
+}
+
+func TestDiskCache(t *testing.T) {
+	dir := module(t, map[string]string{
+		"dep/dep.go": `package dep
+
+func Spawn(f func()) {
+	go f()
+}
+`,
+		"app/app.go": `package app
+
+import "example.com/demo/dep"
+
+func Run() int {
+	x := 0
+	dep.Spawn(func() { x = 1 })
+	return x
+}
+`,
+	})
+	cacheDir := filepath.Join(t.TempDir(), "cache")
+
+	// 1. Cold run populates cache and matches -no-cache output.
+	status1, out1, err1 := gotcha(t, "check", "-format=json", "-cache-dir="+cacheDir, "./...")
+	if status1 != exitFindings {
+		t.Fatalf("cold run: status=%d err=%s", status1, err1)
+	}
+	statusNoCache, outNoCache, errNoCache := gotcha(t, "check", "-format=json", "-no-cache", "./...")
+	if statusNoCache != exitFindings || out1 != outNoCache {
+		t.Fatalf("cold vs -no-cache mismatch: status=%d err=%s\ncold:\n%s\nnocache:\n%s", statusNoCache, errNoCache, out1, outNoCache)
+	}
+
+	// Verify cache files were written.
+	var cacheFiles []string
+	filepath.WalkDir(cacheDir, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(p, ".json") {
+			cacheFiles = append(cacheFiles, p)
+		}
+		return nil
+	})
+	if len(cacheFiles) < 2 {
+		t.Fatalf("expected at least 2 cache entries, got %d", len(cacheFiles))
+	}
+
+	// 2. Warm run returns identical output.
+	status2, out2, err2 := gotcha(t, "check", "-format=json", "-cache-dir="+cacheDir, "./...")
+	if status2 != exitFindings || out2 != out1 {
+		t.Fatalf("warm run mismatch: status=%d err=%s\nwarm:\n%s\ncold:\n%s", status2, err2, out2, out1)
+	}
+
+	// 3. Corrupting a cache file recovers transparently.
+	if err := os.WriteFile(cacheFiles[0], []byte("{corrupt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	statusCorrupt, outCorrupt, errCorrupt := gotcha(t, "check", "-format=json", "-cache-dir="+cacheDir, "./...")
+	if statusCorrupt != exitFindings || outCorrupt != out1 {
+		t.Fatalf("corrupt cache recovery failed: status=%d err=%s", statusCorrupt, errCorrupt)
+	}
+
+	// 4. Editing a dependency invalidates the importer's cache entry.
+	if err := os.WriteFile(filepath.Join(dir, "dep/dep.go"), []byte(`package dep
+
+func Spawn(f func()) {
+	f()
+}
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if status, out, errOut := gotcha(t, "check", "-cache-dir="+cacheDir, "./..."); status != exitClean || out != "" {
+		t.Errorf("editing dependency should invalidate cache: status=%d out=%q err=%q", status, out, errOut)
+	}
+
+	// 5. GOTCHA_CACHE=off and -cache-dir=off skip writing cache files.
+	t.Setenv("GOTCHA_CACHE", "off")
+	if status, _, errOut := gotcha(t, "check", "./..."); status != exitClean {
+		t.Fatalf("GOTCHA_CACHE=off: status=%d err=%s", status, errOut)
+	}
+	if status, _, errOut := gotcha(t, "check", "-cache-dir=off", "./..."); status != exitClean {
+		t.Fatalf("-cache-dir=off: status=%d err=%s", status, errOut)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "off")); !os.IsNotExist(err) {
+		t.Errorf("-cache-dir=off must not create an 'off' directory")
+	}
+}
+
+func TestDiskCacheEdgeCases(t *testing.T) {
+	// 1. File-list pattern (command-line-arguments) reports findings on cold and warm runs.
+	dir := module(t, map[string]string{
+		"a.go": `package demo
+
+func Race() int {
+	x := 0
+	go func() { x = 1 }()
+	return x
+}
+`,
+	})
+	cacheDir := filepath.Join(t.TempDir(), "cache")
+	for _, label := range []string{"cold", "warm"} {
+		status, out, errOut := gotcha(t, "check", "-cache-dir="+cacheDir, "a.go")
+		if status != exitFindings || !strings.Contains(out, "[goroutine-race]") {
+			t.Fatalf("file-list %s: status=%d out=%q err=%q", label, status, out, errOut)
+		}
+	}
+
+	// 2. Changing go version in go.mod (1.22 -> 1.21) invalidates cache.
+	loopDir := module(t, map[string]string{
+		"loop.go": `package demo
+
+func Loop() {
+	for i := 0; i < 3; i++ {
+		go func() { _ = i }()
+	}
+}
+`,
+	})
+	if err := os.WriteFile(filepath.Join(loopDir, "go.mod"), []byte("module example.com/loop\n\ngo 1.22\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loopCache := filepath.Join(t.TempDir(), "loop-cache")
+	if status, out, errOut := gotcha(t, "check", "-cache-dir="+loopCache, "."); status != exitClean || out != "" {
+		t.Fatalf("go 1.22 should be clean: status=%d out=%q err=%q", status, out, errOut)
+	}
+	if err := os.WriteFile(filepath.Join(loopDir, "go.mod"), []byte("module example.com/loop\n\ngo 1.21\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if status, out, errOut := gotcha(t, "check", "-cache-dir="+loopCache, "."); status != exitFindings || !strings.Contains(out, "[goroutine-race]") {
+		t.Errorf("go 1.21 should invalidate cache and report loop-var race: status=%d out=%q err=%q", status, out, errOut)
+	}
+
+	// 3. Changing GOARCH via GOENV invalidates cache.
+	archDir := module(t, map[string]string{
+		"arch.go": `package demo
+
+import "sync/atomic"
+
+type S struct {
+	pad int32
+	v   int64
+}
+
+func (s *S) Inc() { atomic.AddInt64(&s.v, 1) }
+`,
+	})
+	_ = archDir
+	archCache := filepath.Join(t.TempDir(), "arch-cache")
+	envFile := filepath.Join(t.TempDir(), "go.env")
+	if err := os.WriteFile(envFile, []byte("GOARCH=amd64\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOENV", envFile)
+	// Warm cache with amd64 (atomic-align-32 still runs on amd64; verify GOARCH=386 vs amd64 with unsafe-align).
+	alignDir := module(t, map[string]string{
+		"align.go": `package demo
+
+import "unsafe"
+
+func Cast() int64 {
+	var x int
+	return *(*int64)(unsafe.Pointer(&x))
+}
+`,
+	})
+	_ = alignDir
+	if status, out, errOut := gotcha(t, "check", "-enable=unsafe-align", "-cache-dir="+archCache, "."); status != exitClean || out != "" {
+		t.Fatalf("amd64 unsafe-align should be clean: status=%d out=%q err=%q", status, out, errOut)
+	}
+	if err := os.WriteFile(envFile, []byte("GOARCH=386\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if status, out, errOut := gotcha(t, "check", "-enable=unsafe-align", "-cache-dir="+archCache, "."); status != exitFindings || !strings.Contains(out, "[unsafe-align]") {
+		t.Errorf("GOENV GOARCH=386 should invalidate cache and report unsafe-align: status=%d out=%q err=%q", status, out, errOut)
+	}
+	// Restore amd64 for remaining checks in this test.
+	if err := os.WriteFile(envFile, []byte("GOARCH=amd64\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. -fix works from a warm cache.
+	fixDir := module(t, map[string]string{
+		"fix.go": `package demo
+
+import "sync/atomic"
+
+type C struct{ n int64 }
+
+func (c *C) Add()       { atomic.AddInt64(&c.n, 1) }
+func (c *C) Get() int64 { return c.n }
+`,
+	})
+	fixCache := filepath.Join(t.TempDir(), "fix-cache")
+	if status, _, errOut := gotcha(t, "check", "-enable=mixed-atomic-access", "-cache-dir="+fixCache, "."); status != exitFindings {
+		t.Fatalf("warm-up before -fix: status=%d err=%s", status, errOut)
+	}
+	if status, out, errOut := gotcha(t, "check", "-enable=mixed-atomic-access", "-cache-dir="+fixCache, "-fix", "."); status != exitClean || out != "" || !strings.Contains(errOut, "applied 1 fix(es)") {
+		t.Fatalf("-fix from warm cache: status=%d out=%q err=%q", status, out, errOut)
+	}
+	gotFix, _ := os.ReadFile(filepath.Join(fixDir, "fix.go"))
+	if !strings.Contains(string(gotFix), "atomic.LoadInt64(&c.n)") {
+		t.Errorf("fix.go not updated from warm cache:\n%s", gotFix)
+	}
+	_ = dir
 }
