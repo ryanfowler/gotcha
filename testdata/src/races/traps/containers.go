@@ -2,8 +2,13 @@ package traps
 
 import (
 	"bytes"
+	"container/heap"
 	clist "container/list"
 	"container/ring"
+	"encoding/binary"
+	"encoding/json"
+	"hash/maphash"
+	"io"
 	"math/big"
 	"strings"
 	"sync"
@@ -157,4 +162,92 @@ func capturedSliceForEarlyBreakNoRace() {
 	})
 	wg.Go(func() { s[3] = 1 })
 	wg.Wait()
+}
+
+func boundLockMethodValueNoPanic() int {
+	var mu sync.Mutex
+	x := 0
+	lock := mu.Lock
+	unlock := mu.Unlock
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		lock()
+		x = 1
+		unlock()
+	})
+	lock()
+	v := x
+	unlock()
+	wg.Wait()
+	return v
+}
+
+type safeStructHeap struct {
+	mu sync.Mutex
+	xs []int
+}
+
+func (h *safeStructHeap) Len() int           { return len(h.xs) }
+func (h *safeStructHeap) Less(i, j int) bool { return h.xs[i] < h.xs[j] }
+func (h *safeStructHeap) Swap(i, j int)      { h.xs[i], h.xs[j] = h.xs[j], h.xs[i] }
+func (h *safeStructHeap) Push(x any)         { h.mu.Lock(); h.xs = append(h.xs, x.(int)); h.mu.Unlock() }
+func (h *safeStructHeap) Pop() any           { h.mu.Lock(); defer h.mu.Unlock(); return 0 }
+
+func structBackedHeapNoFalsePositive() {
+	h := &safeStructHeap{}
+	var wg sync.WaitGroup
+	wg.Go(func() { heap.Push(h, 1) })
+	_ = heap.Pop(h)
+	wg.Wait()
+}
+
+func binaryPutPrefixVsTailIndex(buf []byte) {
+	var wg sync.WaitGroup
+	wg.Go(func() { binary.BigEndian.PutUint64(buf, 1) })
+	buf[8] = 2
+	wg.Wait()
+}
+
+func boundLockInSameFuncNoPanic() int {
+	var mu sync.Mutex
+	x := 0
+	f := mu.Lock
+	u := mu.Unlock
+	f()
+	x = 1
+	u()
+	return x
+}
+
+func boundStdlibWriteNoFalsePositive(p []byte) byte {
+	var buf bytes.Buffer
+	w := buf.Write
+	go func() { _, _ = w(p) }()
+	return p[0]
+}
+
+func jsonEncoderConcurrentEncodeSafe() {
+	enc := json.NewEncoder(io.Discard)
+	go func() { _ = enc.Encode(1) }()
+	_ = enc.Encode(2)
+}
+
+type trapIntHeap []int
+
+func (h trapIntHeap) Len() int           { return len(h) }
+func (h trapIntHeap) Less(i, j int) bool { return h[i] < h[j] }
+func (h trapIntHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *trapIntHeap) Push(x any)        { *h = append(*h, x.(int)) }
+func (h *trapIntHeap) Pop() any          { return 0 }
+
+func heapFixVsLenSafe() int {
+	h := &trapIntHeap{3, 1, 2}
+	go func() { heap.Fix(h, 0) }()
+	return len(*h)
+}
+
+func maphashSizeVsWriteSafe() int {
+	var h maphash.Hash
+	go func() { _, _ = h.WriteString("a") }()
+	return h.Size()
 }

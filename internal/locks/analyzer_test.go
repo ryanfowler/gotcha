@@ -599,11 +599,20 @@ func TestWriteUnderRLockContainers(t *testing.T) {
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
+	"container/heap"
 	"container/list"
+	"container/ring"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"hash/maphash"
 	"io"
 	"maps"
 	"math/big"
 	"math/rand"
+	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strings"
@@ -611,6 +620,20 @@ import (
 )
 
 type IntList []int
+
+type IntHeap []int
+
+func (h IntHeap) Len() int           { return len(h) }
+func (h IntHeap) Less(i, j int) bool { return h[i] < h[j] }
+func (h IntHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *IntHeap) Push(x any)        { *h = append(*h, x.(int)) }
+func (h *IntHeap) Pop() any {
+	old := *h
+	n := len(old)
+	x := old[n-1]
+	*h = old[:n-1]
+	return x
+}
 
 type Cache struct {
 	mu    sync.RWMutex
@@ -624,6 +647,14 @@ type Cache struct {
 	total *big.Int
 	lru   *list.List
 	elem  *list.Element
+	hdr   http.Header
+	vals  url.Values
+	pq    IntHeap
+	rg    *ring.Ring
+	raw   []byte
+	enc   *json.Encoder
+	gw    *gzip.Writer
+	mh    maphash.Hash
 }
 
 func NewCache() *Cache {
@@ -638,6 +669,13 @@ func NewCache() *Cache {
 		total: big.NewInt(0),
 		lru:   l,
 		elem:  e,
+		hdr:   make(http.Header),
+		vals:  make(url.Values),
+		pq:    IntHeap{1, 2},
+		rg:    ring.New(2),
+		raw:   make([]byte, 16),
+		enc:   json.NewEncoder(io.Discard),
+		gw:    gzip.NewWriter(io.Discard),
 	}
 }
 
@@ -673,6 +711,14 @@ func (c *Cache) WriteLocked() {
 	c.lru.PushBack(2)
 	var b [2]byte
 	_, _ = c.r.Read(b[:])
+	c.hdr.Set("k", "1")
+	c.vals.Set("k", "1")
+	heap.Push(&c.pq, 1)
+	c.rg.Link(ring.New(1))
+	binary.BigEndian.PutUint64(c.raw, 1)
+	c.enc.SetIndent("", " ")
+	_, _ = c.gw.Write(b[:])
+	_, _ = c.mh.WriteString("a")
 }
 
 func (c *Cache) WriteLocked2() {
@@ -689,6 +735,14 @@ func (c *Cache) WriteLocked2() {
 	c.lru.PushBack(3)
 	var b [2]byte
 	_, _ = c.r.Read(b[:])
+	c.hdr.Set("k", "2")
+	c.vals.Set("k", "2")
+	heap.Push(&c.pq, 2)
+	c.rg.Link(ring.New(1))
+	binary.BigEndian.PutUint64(c.raw, 2)
+	c.enc.SetIndent("", "  ")
+	_, _ = c.gw.Write(b[:])
+	_, _ = c.mh.WriteString("b")
 }
 
 func (c *Cache) WriteLocked3() {
@@ -705,6 +759,14 @@ func (c *Cache) WriteLocked3() {
 	c.lru.PushBack(4)
 	var b [2]byte
 	_, _ = c.r.Read(b[:])
+	c.hdr.Set("k", "3")
+	c.vals.Set("k", "3")
+	heap.Push(&c.pq, 3)
+	c.rg.Link(ring.New(1))
+	binary.BigEndian.PutUint64(c.raw, 3)
+	c.enc.SetIndent("", "   ")
+	_, _ = c.gw.Write(b[:])
+	_, _ = c.mh.WriteString("c")
 }
 
 // Trap 1: pointee mutation must not trigger unlocked-field-access on nil check.
@@ -805,6 +867,66 @@ func (c *Cache) BadLRUMoveToFrontUnderRLock() {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	c.lru.MoveToFront(c.elem) // want ` + "`" + `field Cache\.lru is written while holding only a read lock on Cache\.mu` + "`" + `
+}
+
+func (c *Cache) BadHTTPHeaderSetUnderRLock() {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	c.hdr.Set("x", "y") // want ` + "`" + `field Cache\.hdr is written while holding only a read lock on Cache\.mu` + "`" + `
+}
+
+func (c *Cache) BadURLValuesSetUnderRLock() {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	c.vals.Set("x", "y") // want ` + "`" + `field Cache\.vals is written while holding only a read lock on Cache\.mu` + "`" + `
+}
+
+func (c *Cache) BadHeapPushUnderRLock() {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	heap.Push(&c.pq, 9) // want ` + "`" + `field Cache\.pq is written while holding only a read lock on Cache\.mu` + "`" + `
+}
+
+func (c *Cache) BadRingLinkUnderRLock() {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	c.rg.Link(ring.New(1)) // want ` + "`" + `field Cache\.rg is written while holding only a read lock on Cache\.mu` + "`" + `
+}
+
+func (c *Cache) BadBinaryPutUnderRLock() {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	binary.BigEndian.PutUint64(c.raw, 9) // want ` + "`" + `field Cache\.raw is written while holding only a read lock on Cache\.mu` + "`" + `
+}
+
+func (c *Cache) BadHexEncodeUnderRLock(src []byte) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	hex.Encode(c.raw, src) // want ` + "`" + `field Cache\.raw is written while holding only a read lock on Cache\.mu` + "`" + `
+}
+
+func (c *Cache) SafeJSONEncodeUnderRLock() {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	_ = c.enc.Encode(1)
+}
+
+func (c *Cache) BadJSONSetIndentUnderRLock() {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	c.enc.SetIndent("", "\t") // want ` + "`" + `field Cache\.enc is written while holding only a read lock on Cache\.mu` + "`" + `
+}
+
+func (c *Cache) BadGzipWriteUnderRLock() {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	_, _ = c.gw.Write([]byte("x")) // want ` + "`" + `field Cache\.gw is written while holding only a read lock on Cache\.mu` + "`" + `
+}
+
+func (c *Cache) BadMaphashWriteUnderRLock() {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	_, _ = c.mh.WriteString("x") // want ` + "`" + `field Cache\.mh is written while holding only a read lock on Cache\.mu` + "`" + `
 }
 `,
 	})

@@ -1486,13 +1486,44 @@ func (c *checker) stdlibUses(instr ssa.Instruction, ctx context) []access {
 	if !ok || len(call.Call.Args) == 0 {
 		return nil
 	}
+	if call.Call.IsInvoke() {
+		if isNamed(call.Call.Value.Type(), "encoding/binary", "ByteOrder") && len(call.Call.Args) >= 1 {
+			lc := c.locatorFor(ctx)
+			switch call.Call.Method.Name() {
+			case "PutUint16", "PutUint32", "PutUint64":
+				if isSlice(call.Call.Args[0]) {
+					if l, ok := lc.Locate(call.Call.Args[0]); ok {
+						l.Path += "[0..]"
+						return []access{{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: true}}
+					}
+				}
+			case "Uint16", "Uint32", "Uint64":
+				if isSlice(call.Call.Args[0]) {
+					if l, ok := lc.Locate(call.Call.Args[0]); ok {
+						l.Path += "[0..]"
+						return []access{{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: false}}
+					}
+				}
+			}
+		}
+		return nil
+	}
 	callee := call.Call.StaticCallee()
 	if callee == nil || callee.Object() == nil || callee.Object().Pkg() == nil {
 		return nil
 	}
+	if strings.HasPrefix(callee.Synthetic, "bound method") {
+		return nil
+	}
 	pkg := callee.Object().Pkg().Path()
 	switch pkg {
-	case "maps", "slices", "bytes", "strings", "sort", "math/big", "container/list", "bufio", "math/rand", "math/rand/v2":
+	case "maps", "slices", "bytes", "strings", "sort", "math/big",
+		"container/list", "container/heap", "container/ring",
+		"bufio", "math/rand", "math/rand/v2",
+		"net/http", "net/url",
+		"encoding/binary", "encoding/hex", "encoding/base64", "encoding/base32", "encoding/json",
+		"compress/gzip", "compress/zlib", "compress/flate",
+		"hash/maphash":
 	default:
 		return nil
 	}
@@ -1510,6 +1541,14 @@ func (c *checker) stdlibUses(instr ssa.Instruction, ctx context) []access {
 		if i < len(call.Call.Args) && isSlice(call.Call.Args[i]) {
 			if l, ok := lc.Locate(call.Call.Args[i]); ok {
 				l.Path += "[*]"
+				out = append(out, access{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: write})
+			}
+		}
+	}
+	addSlicePrefix := func(i int, write bool) {
+		if i < len(call.Call.Args) && isSlice(call.Call.Args[i]) {
+			if l, ok := lc.Locate(call.Call.Args[i]); ok {
+				l.Path += "[0..]"
 				out = append(out, access{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: write})
 			}
 		}
@@ -1685,6 +1724,140 @@ func (c *checker) stdlibUses(instr ssa.Instruction, ctx context) []access {
 				addRecv(false)
 			}
 		}
+	case "container/heap":
+		switch name {
+		case "Init", "Fix", "Push", "Pop", "Remove":
+			if v, ok := sliceBackedHeapArg(call.Call.Args[0]); ok {
+				if l, ok := lc.Locate(v); ok {
+					elemLoc := l
+					if _, isPtr := v.Type().Underlying().(*types.Pointer); isPtr {
+						elemLoc.Path += "*[*]"
+					} else {
+						elemLoc.Path += "[*]"
+					}
+					if name == "Push" || name == "Pop" || name == "Remove" {
+						out = append(out, access{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: true})
+					}
+					out = append(out, access{at: instr, pos: instr.Pos(), loc: elemLoc, use: useMemory, write: true})
+				}
+			}
+		}
+	case "container/ring":
+		if m, ok := callee.Object().(*types.Func); ok && recvName(m) == "Ring" {
+			addRingLink := func(write bool) {
+				if l, ok := lc.Locate(call.Call.Args[0]); ok {
+					l.Path += ".next"
+					out = append(out, access{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: write})
+				}
+			}
+			switch name {
+			case "Link", "Unlink":
+				addRingLink(true)
+			case "Next", "Prev", "Move", "Len":
+				addRingLink(false)
+			}
+		}
+	case "net/http":
+		if m, ok := callee.Object().(*types.Func); ok && recvName(m) == "Header" {
+			switch name {
+			case "Set", "Add", "Del":
+				addMap(0, true)
+			case "Get", "Values", "Clone", "Write", "WriteSubset":
+				addMap(0, false)
+			}
+		}
+	case "net/url":
+		if m, ok := callee.Object().(*types.Func); ok && recvName(m) == "Values" {
+			switch name {
+			case "Set", "Add", "Del":
+				addMap(0, true)
+			case "Get", "Has", "Encode":
+				addMap(0, false)
+			}
+		}
+	case "encoding/binary":
+		if m, ok := callee.Object().(*types.Func); ok && m.Signature().Recv() != nil {
+			switch name {
+			case "PutUint16", "PutUint32", "PutUint64":
+				addSlicePrefix(1, true)
+			case "Uint16", "Uint32", "Uint64":
+				addSlicePrefix(1, false)
+			}
+		} else {
+			switch name {
+			case "PutVarint", "PutUvarint":
+				addSlicePrefix(0, true)
+			case "Varint", "Uvarint":
+				addSlicePrefix(0, false)
+			}
+		}
+	case "encoding/hex":
+		switch name {
+		case "Encode", "Decode":
+			addSlicePrefix(0, true)
+			addSlicePrefix(1, false)
+		case "EncodeToString":
+			addSlice(0, false)
+		}
+	case "encoding/base64", "encoding/base32":
+		if m, ok := callee.Object().(*types.Func); ok && recvName(m) == "Encoding" {
+			switch name {
+			case "Encode", "Decode":
+				addSlicePrefix(1, true)
+				addSlicePrefix(2, false)
+			case "EncodeToString":
+				addSlice(1, false)
+			}
+		}
+	case "encoding/json":
+		if m, ok := callee.Object().(*types.Func); ok {
+			switch recvName(m) {
+			case "Encoder":
+				switch name {
+				case "SetEscapeHTML", "SetIndent":
+					addRecv(true)
+				case "Encode":
+					addRecv(false)
+				}
+			case "Decoder":
+				switch name {
+				case "Decode", "DisallowUnknownFields", "UseNumber", "More", "Token":
+					addRecv(true)
+				}
+			}
+		}
+	case "compress/gzip":
+		if m, ok := callee.Object().(*types.Func); ok {
+			switch recvName(m) {
+			case "Writer":
+				switch name {
+				case "Write", "Flush", "Close", "Reset":
+					addRecv(true)
+				}
+			case "Reader":
+				switch name {
+				case "Read", "Reset":
+					addRecv(true)
+				}
+			}
+		}
+	case "compress/zlib", "compress/flate":
+		if m, ok := callee.Object().(*types.Func); ok && recvName(m) == "Writer" {
+			switch name {
+			case "Write", "Flush", "Close", "Reset":
+				addRecv(true)
+			}
+		}
+	case "hash/maphash":
+		if m, ok := callee.Object().(*types.Func); ok && recvName(m) == "Hash" {
+			switch name {
+			case "Write", "WriteByte", "WriteString", "Reset", "SetSeed":
+				addRecv(true)
+			case "Sum", "Sum64", "Seed":
+				// Pure once seeded; modeled as read to avoid false positives on seeded hashes.
+				addRecv(false)
+			}
+		}
 	case "bufio":
 		if m, ok := callee.Object().(*types.Func); ok {
 			switch recvName(m) {
@@ -1721,6 +1894,24 @@ func (c *checker) stdlibUses(instr ssa.Instruction, ctx context) []access {
 func isSlice(v ssa.Value) bool {
 	_, ok := v.Type().Underlying().(*types.Slice)
 	return ok
+}
+
+// sliceBackedHeapArg unwraps a heap.Interface MakeInterface argument if the
+// concrete type is a slice or pointer to slice (which cannot hold an internal
+// mutex).
+func sliceBackedHeapArg(v ssa.Value) (ssa.Value, bool) {
+	mi, ok := v.(*ssa.MakeInterface)
+	if !ok {
+		return nil, false
+	}
+	t := mi.X.Type().Underlying()
+	if ptr, isPtr := t.(*types.Pointer); isPtr {
+		t = ptr.Elem().Underlying()
+	}
+	if _, isSl := t.(*types.Slice); !isSl {
+		return nil, false
+	}
+	return mi.X, true
 }
 
 // access returns the access that an instruction makes to a variable, a

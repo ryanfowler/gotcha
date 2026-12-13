@@ -2,8 +2,16 @@ package positives
 
 import (
 	"bytes"
+	"container/heap"
 	"container/list"
+	"container/ring"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"hash/maphash"
 	"math/big"
+	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 )
@@ -112,4 +120,85 @@ func containerListRace() int {
 	l := list.New()
 	go func() { l.PushBack(1) }()
 	return l.Len() // want `l is read here and written`
+}
+
+type intHeap []int
+
+func (h intHeap) Len() int           { return len(h) }
+func (h intHeap) Less(i, j int) bool { return h[i] < h[j] }
+func (h intHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *intHeap) Push(x any)        { *h = append(*h, x.(int)) }
+func (h *intHeap) Pop() any {
+	old := *h
+	n := len(old)
+	x := old[n-1]
+	*h = old[:n-1]
+	return x
+}
+
+func containerHeapRace() {
+	h := &intHeap{3, 1, 2}
+	heap.Init(h)
+	go func() { heap.Push(h, 4) }()
+	_ = heap.Pop(h) // want `h is written here and written`
+}
+
+type heapHolder struct {
+	pq intHeap
+}
+
+func (c *heapHolder) containerHeapInitVsElemReadRace() int {
+	go func() { heap.Init(&c.pq) }()
+	return c.pq[0] // want `c\.pq\[0\] is read here and written`
+}
+
+func containerHeapFixVsPushRace() {
+	h := &intHeap{3, 1, 2}
+	go func() { heap.Push(h, 4) }()
+	heap.Fix(h, 0) // want `h\[\.\.\.\] is written here and written`
+}
+
+func containerRingRace() int {
+	r := ring.New(3)
+	s := ring.New(2)
+	go func() { r.Link(s) }()
+	return r.Len() // want `r\.next is read here and written`
+}
+
+func httpHeaderRace() string {
+	h := make(http.Header)
+	go func() { h.Set("X-Test", "1") }()
+	return h.Get("X-Test") // want `h\[\.\.\.\] is read here and written`
+}
+
+func urlValuesRace() string {
+	v := make(url.Values)
+	go func() { v.Set("k", "1") }()
+	return v.Get("k") // want `v\[\.\.\.\] is read here and written`
+}
+
+func binaryBigEndianRace(buf []byte) uint64 {
+	go func() { binary.BigEndian.PutUint64(buf, 42) }()
+	return binary.BigEndian.Uint64(buf) // want `buf\[\.\.\.\] is read here and written`
+}
+
+func binaryByteOrderIfaceRace(order binary.ByteOrder, buf []byte) uint64 {
+	go func() { order.PutUint64(buf, 42) }()
+	return order.Uint64(buf) // want `buf\[\.\.\.\] is read here and written`
+}
+
+func hexEncodeRace(dst, src []byte) string {
+	go func() { hex.Encode(dst, src) }()
+	return hex.EncodeToString(dst) // want `dst\[\.\.\.\] is read here and written`
+}
+
+func base64EncodeRace(dst, src []byte) string {
+	go func() { base64.StdEncoding.Encode(dst, src) }()
+	return base64.StdEncoding.EncodeToString(dst) // want `dst\[\.\.\.\] is read here and written`
+}
+
+func maphashRace() uint64 {
+	var h maphash.Hash
+	go func() { _, _ = h.WriteString("hello") }()
+	return h.Sum64() // want `h is read here and written`
 }
