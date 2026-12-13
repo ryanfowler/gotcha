@@ -78,6 +78,7 @@ Put the flags before the packages. Run `gotcha check -h` to see all the flags.
 | `mismatched-unlock` | `locks` | A mutex released with `Unlock` while held with `RLock`, or `RUnlock` while held with `Lock` |
 | `double-unlock` | `locks` | A mutex released after it was already unlocked |
 | `missing-unlock` | `locks` | A mutex acquired in a function and not released on a return path |
+| `cond-wait-unlocked` | `locks` | `sync.Cond.Wait` called without holding its associated mutex |
 | `lock-order-inversion` (opt-in) | `locks` | Two mutexes acquired in opposite orders |
 | `unlocked-access-outlier` (opt-in) | `locks` | A field that is accessed without the mutex that most accesses hold |
 | `goroutine-race` | `races` | A variable that goroutines share without synchronization |

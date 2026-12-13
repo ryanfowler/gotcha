@@ -1690,3 +1690,281 @@ func (p *NilCheckedPtrMu) LeakAfterNilCheck() bool {
 	}
 	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
+
+func TestCondWaitUnlocked(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import "sync"
+
+type Queue struct {
+	mu   sync.Mutex
+	cond *sync.Cond
+}
+
+func NewQueue() *Queue {
+	q := &Queue{}
+	q.cond = sync.NewCond(&q.mu)
+	return q
+}
+
+type RWQueue struct {
+	rw    sync.RWMutex
+	wcond *sync.Cond
+	rcond *sync.Cond
+}
+
+func NewRWQueue() *RWQueue {
+	q := &RWQueue{}
+	q.wcond = sync.NewCond(&q.rw)
+	q.rcond = sync.NewCond(q.rw.RLocker())
+	return q
+}
+
+// --- Positives ---
+
+func (q *Queue) WaitAfterUnlock() {
+	q.mu.Lock()
+	q.mu.Unlock()
+	q.cond.Wait() // want ` + "`" + `sync\.Cond\.Wait is called here after Queue\.mu was already unlocked` + "`" + `
+}
+
+func (q *RWQueue) WaitUnderRLock() {
+	q.rw.RLock()
+	q.wcond.Wait() // want ` + "`" + `sync\.Cond\.Wait requires Lock on RWQueue\.rw, but RWQueue\.rw was acquired with RLock` + "`" + `
+	q.rw.RUnlock()
+}
+
+func (q *RWQueue) RLockerWaitUnderLock() {
+	q.rw.Lock()
+	q.rcond.Wait() // want ` + "`" + `sync\.Cond\.Wait requires RLock on RWQueue\.rw, but RWQueue\.rw was acquired with Lock` + "`" + `
+	q.rw.Unlock()
+}
+
+func (q *Queue) WaitInGoroutineUnlocked() {
+	go func() {
+		q.cond.Wait() // want ` + "`" + `sync\.Cond\.Wait is called here without holding Queue\.mu` + "`" + `
+	}()
+}
+
+func (q *Queue) waitUnlockedHelper() {
+	q.cond.Wait() // want ` + "`" + `sync\.Cond\.Wait is called here without holding Queue\.mu` + "`" + `
+}
+
+func (q *Queue) CallWaitUnlockedHelper() {
+	q.waitUnlockedHelper()
+}
+
+func (q *Queue) DirectNewCondUnlocked() {
+	go func() {
+		c := sync.NewCond(&q.mu)
+		c.Wait() // want ` + "`" + `sync\.Cond\.Wait is called here without holding Queue\.mu` + "`" + `
+	}()
+}
+
+// --- Traps (must stay silent) ---
+
+func (q *Queue) NormalWaitSafe() {
+	q.mu.Lock()
+	q.cond.Wait()
+	q.mu.Unlock()
+}
+
+func (q *RWQueue) RLockerWaitUnderRLockSafe() {
+	q.rw.RLock()
+	q.rcond.Wait()
+	q.rw.RUnlock()
+}
+
+func (q *Queue) waitLockedHelper() {
+	q.cond.Wait()
+}
+
+func (q *Queue) CallWaitLockedHelperSafe() {
+	q.mu.Lock()
+	q.waitLockedHelper()
+	q.mu.Unlock()
+}
+
+func (q *Queue) ExportedWaitSafe() {
+	q.cond.Wait()
+}
+
+func (q *Queue) main() {
+	q.cond.Wait()
+}
+
+type LockerFieldQ struct {
+	mu sync.Mutex
+	l  sync.Locker
+}
+
+func (q *LockerFieldQ) DirectNewCondLockerFieldSafe() {
+	go func() {
+		q.mu.Lock()
+		c := sync.NewCond(q.l)
+		c.Wait()
+		q.mu.Unlock()
+	}()
+}
+
+type EmbeddedMuQ struct {
+	sync.Mutex
+}
+
+func (e *EmbeddedMuQ) DirectNewCondEmbeddedSafe() {
+	go func() {
+		e.Lock()
+		sync.NewCond(e).Wait()
+		e.Unlock()
+	}()
+}
+
+type EscapedCondQ struct {
+	a    sync.Mutex
+	b    sync.Mutex
+	cond *sync.Cond
+}
+
+func setCond(dst **sync.Cond, l sync.Locker) {
+	*dst = sync.NewCond(l)
+}
+
+func NewEscapedCondQ() *EscapedCondQ {
+	q := &EscapedCondQ{}
+	q.cond = sync.NewCond(&q.a)
+	setCond(&q.cond, &q.b)
+	return q
+}
+
+func (q *EscapedCondQ) WaitEscapedSafe() {
+	go func() {
+		q.b.Lock()
+		q.cond.Wait()
+		q.b.Unlock()
+	}()
+}
+
+func (q *Queue) FirstInstrOpaqueCallSafe(lockFn func()) {
+	go func() {
+		lockFn()
+		q.cond.Wait()
+	}()
+}
+
+type AmbigQueue struct {
+	mu   sync.Mutex
+	cond *sync.Cond
+}
+
+func NewAmbigQueue(l sync.Locker) *AmbigQueue {
+	return &AmbigQueue{cond: sync.NewCond(l)}
+}
+
+func (q *AmbigQueue) WaitAmbigSafe() {
+	go func() {
+		q.cond.Wait()
+	}()
+}
+`,
+		"p2/p2.go": `package p2
+
+import "sync"
+
+type Q struct {
+	mu   sync.Mutex
+	cond *sync.Cond
+}
+
+func NewQ() *Q {
+	q := &Q{}
+	q.cond = sync.NewCond(&q.mu)
+	return q
+}
+
+func (q *Q) WaitViaCondLSafe() {
+	q.cond.L.Lock()
+	q.cond.Wait()
+	q.cond.L.Unlock()
+}
+
+func (q *Q) waitViaCallerCondL() {
+	q.cond.Wait()
+}
+
+func (q *Q) CallerHoldsCondLSafe() {
+	q.cond.L.Lock()
+	defer q.cond.L.Unlock()
+	q.waitViaCallerCondL()
+}
+
+func (q *Q) InlineClosureHoldsCondLSafe() {
+	q.cond.L.Lock()
+	func() { q.cond.Wait() }()
+	q.cond.L.Unlock()
+}
+
+func (q *Q) StartWorkerSafe() {
+	go q.workerSafe()
+}
+
+func (q *Q) workerSafe() {
+	q.cond.L.Lock()
+	defer q.cond.L.Unlock()
+	q.waitForItemSafe()
+}
+
+func (q *Q) waitForItemSafe() {
+	q.cond.Wait()
+}
+
+func (q *Q) GoroutineInlineClosureHoldsCondLSafe() {
+	go func() {
+		q.cond.L.Lock()
+		func() { q.cond.Wait() }()
+		q.cond.L.Unlock()
+	}()
+}
+
+func (q *Q) GoroutineStillReportedInInvokePkg() {
+	go func() {
+		q.cond.Wait() // want ` + "`" + `sync\.Cond\.Wait is called here without holding Q\.mu` + "`" + `
+	}()
+}
+`,
+		"p3/p3.go": `package p3
+
+import "sync"
+
+type R struct {
+	a    sync.Mutex
+	b    sync.Mutex
+	cond *sync.Cond
+}
+
+func NewR() *R {
+	r := &R{}
+	r.cond = sync.NewCond(&r.a)
+	r.cond.L = &r.b
+	return r
+}
+
+func (r *R) WaitReassignedCondLSafe() {
+	go func() {
+		r.b.Lock()
+		r.cond.Wait()
+		r.b.Unlock()
+	}()
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{
+		report.RuleCondWaitUnlocked: true,
+	}
+	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p", "p2", "p3")
+}

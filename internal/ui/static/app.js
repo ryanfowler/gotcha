@@ -12,6 +12,7 @@ const LOCK_RULES = [
   "mismatched-unlock",
   "double-unlock",
   "missing-unlock",
+  "cond-wait-unlocked",
 ];
 const UNSAFE_RULES = [
   "uintptr-safepoint",
