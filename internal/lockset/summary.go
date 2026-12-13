@@ -144,6 +144,12 @@ func KeyInCaller(k engine.LockKey, call *ssa.CallCommon, callee, caller *ssa.Fun
 	return keyInCaller(k, call, callee, caller)
 }
 
+// CallArg returns the value that call passes for parameter idx of callee
+// (where parameter 0 of a method is the receiver).
+func CallArg(call *ssa.CallCommon, callee *ssa.Function, idx int) (ssa.Value, bool) {
+	return callArg(call, callee, idx)
+}
+
 // keyInCaller translates a key from the frame of callee to the frame of
 // caller at the given call.
 func keyInCaller(k engine.LockKey, call *ssa.CallCommon, callee, caller *ssa.Function) (engine.LockKey, bool) {

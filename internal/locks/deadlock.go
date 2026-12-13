@@ -28,6 +28,21 @@ type deadlockState struct {
 	reported            map[token.Pos]bool // separate from r.reported so field findings do not hide deadlock findings
 }
 
+const maxSelfDeadlockDepth = 8
+
+type uncondAcq struct {
+	key     engine.LockKey
+	acq     *lockset.LockAcquire
+	callPos token.Pos      // call site in this function to nextFn (NoPos for direct acquire)
+	nextFn  *ssa.Function  // nil for direct acquire
+	nextKey engine.LockKey // key in nextFn's frame
+}
+
+type callHop struct {
+	pos  token.Pos
+	name string
+}
+
 func (r *runner) checkDeadlocks() {
 	checkSelf := r.cfg.enabled(report.RuleSelfDeadlock)
 	checkOrder := r.cfg.enabled(report.RuleLockOrder)
@@ -262,13 +277,18 @@ func (ds *deadlockState) checkSelfDeadlocks() {
 	}
 
 	// Interprocedural self-deadlock: caller holds L and calls a single local
-	// callee that unconditionally acquires L without releasing it first.
+	// callee that unconditionally acquires L (directly or transitively) without
+	// releasing it first.
+	uncond := ds.buildUncondAcquires()
+	if len(uncond) == 0 {
+		return
+	}
 	for _, fi := range ds.r.locks.Funcs {
 		if fi.Opaque || (!ds.r.cfg.IncludeTests && ds.r.inTestFile(fi.Fn.Pos())) {
 			continue
 		}
 		for _, cs := range fi.Calls {
-			if cs.Async || len(cs.Callees) != 1 {
+			if cs.Async || len(cs.Callees) != 1 || unreachableBlock(cs.Instr.Block()) {
 				continue
 			}
 			if cc, ok := cs.Instr.(*ssa.Call); ok {
@@ -277,18 +297,22 @@ func (ds *deadlockState) checkSelfDeadlocks() {
 				}
 			}
 			calleeFI := ds.byFunc[cs.Callees[0]]
-			if calleeFI == nil || calleeFI.Opaque || len(calleeFI.Acquires) == 0 || calleeFI.Entry.Once || ds.onceFuncs[calleeFI.Fn] {
+			if calleeFI == nil || calleeFI.Opaque || calleeFI.Entry.Once || ds.onceFuncs[calleeFI.Fn] {
+				continue
+			}
+			unconds := uncond[calleeFI.Fn]
+			if len(unconds) == 0 {
 				continue
 			}
 			heldLocks, _, _ := fi.Entry.Extend(cs.Held)
 			if len(heldLocks) == 0 {
 				continue
 			}
-			for _, acq := range calleeFI.Acquires {
-				if !unconditionalAcquire(calleeFI.Fn, acq) || ds.hasReassignedLink(acq.Recv) {
+			for _, ua := range unconds {
+				if ds.hasReassignedArg(cs.Instr.Common(), calleeFI.Fn, ua.key) {
 					continue
 				}
-				callerKey, ok := lockset.KeyInCaller(acq.Key, cs.Instr.Common(), calleeFI.Fn, fi.Fn)
+				callerKey, ok := lockset.KeyInCaller(ua.key, cs.Instr.Common(), calleeFI.Fn, fi.Fn)
 				if !ok {
 					continue
 				}
@@ -296,27 +320,249 @@ func (ds *deadlockState) checkSelfDeadlocks() {
 				if !held || ds.isHandoffLock(fi.Fn, callerKey) {
 					continue
 				}
-				// If callee already reported this directly via Entry.Locks, don't double-report
-				// at the call site.
-				if _, alreadyEntry := acq.Locks[acq.Key]; alreadyEntry {
+				if !cs.Held.MustLocal(callerKey) && !unconditionalInstr(fi.Fn, cs.Instr) {
 					continue
 				}
+				// If callee (or leaf) already reported this directly via Entry.Locks,
+				// don't double-report at the caller's call site.
+				if _, alreadyLeaf := ua.acq.Locks[ua.acq.Key]; alreadyLeaf {
+					continue
+				}
+				if ua.nextFn != nil {
+					if _, alreadyCallee := calleeFI.Entry.Locks[ua.key]; alreadyCallee {
+						continue
+					}
+				}
+				hops := reconstructHops(uncond, ua)
 				name := lockDisplayName(fi.Fn, callerKey)
 				pos := cs.Instr.Pos()
-				msg := fmt.Sprintf("lock %s is acquired while already held; %s acquires %s unconditionally at %s",
-					name, calleeFI.Fn.Name(), name, ds.r.atPos(acq.Pos))
-				if heldMode == facts.LockShared && acq.Mode == facts.LockExclusive {
-					msg = fmt.Sprintf("lock %s is upgraded from RLock to Lock while already held; %s acquires %s unconditionally at %s",
-						name, calleeFI.Fn.Name(), name, ds.r.atPos(acq.Pos))
+				leafName := ua.acq.Fn.Name()
+				verb := "is acquired"
+				if heldMode == facts.LockShared && ua.acq.Mode == facts.LockExclusive {
+					verb = "is upgraded from RLock to Lock"
 				}
-				ds.emit(fi.Fn, report.RuleSelfDeadlock, pos, name, fmt.Sprintf("%s is locked while already held", name), msg, []report.Evidence{
-					{Pos: pos, Label: fmt.Sprintf("calls %s while holding %s", calleeFI.Fn.Name(), name), Kind: report.StepConflict},
-					{Pos: acq.Pos, Label: fmt.Sprintf("%s acquired unconditionally here", name), Kind: report.StepConflict},
+				var path string
+				switch len(hops) {
+				case 0:
+					path = leafName + " acquires"
+				case 1:
+					path = fmt.Sprintf("%s calls %s which acquires", calleeFI.Fn.Name(), leafName)
+				default:
+					path = fmt.Sprintf("%s reaches %s which acquires", calleeFI.Fn.Name(), leafName)
+				}
+				msg := fmt.Sprintf("lock %s %s while already held; %s %s unconditionally at %s",
+					name, verb, path, name, ds.r.atPos(ua.acq.Pos))
+				evidence := make([]report.Evidence, 0, 2+len(hops))
+				evidence = append(evidence, report.Evidence{
+					Pos:   pos,
+					Label: fmt.Sprintf("calls %s while holding %s", calleeFI.Fn.Name(), name),
+					Kind:  report.StepConflict,
 				})
+				for _, hop := range hops {
+					evidence = append(evidence, report.Evidence{
+						Pos:   hop.pos,
+						Label: fmt.Sprintf("calls %s", hop.name),
+						Kind:  report.StepCall,
+					})
+				}
+				evidence = append(evidence, report.Evidence{
+					Pos:   ua.acq.Pos,
+					Label: fmt.Sprintf("%s acquired unconditionally here", name),
+					Kind:  report.StepConflict,
+				})
+				ds.emit(fi.Fn, report.RuleSelfDeadlock, pos, name, fmt.Sprintf("%s is locked while already held", name), msg, evidence)
 				break
 			}
 		}
 	}
+}
+
+// buildUncondAcquires computes, for each function in the package, the locks it
+// unconditionally acquires (directly or through up to maxSelfDeadlockDepth
+// static single-callee hops) without first releasing them. Computing bottom-up
+// by rounds enforces the depth limit exactly, finds shortest call chains, and
+// avoids exponential work on cyclic or dense call graphs.
+func (ds *deadlockState) buildUncondAcquires() map[*ssa.Function][]uncondAcq {
+	byFn := make(map[*ssa.Function]map[engine.LockKey]uncondAcq)
+	order := make(map[*ssa.Function][]uncondAcq)
+	frontierUAs := make(map[*ssa.Function][]uncondAcq)
+	var frontierFns []*ssa.Function
+
+	// Round 0: direct unconditional acquisitions.
+	for _, fi := range ds.r.locks.Funcs {
+		if fi.Opaque || fi.Entry.Once || ds.onceFuncs[fi.Fn] || len(fi.Acquires) == 0 {
+			continue
+		}
+		for _, acq := range fi.Acquires {
+			if !unconditionalAcquire(fi.Fn, acq) || ds.hasReassignedLink(acq.Recv) {
+				continue
+			}
+			m := byFn[fi.Fn]
+			if m == nil {
+				m = make(map[engine.LockKey]uncondAcq)
+				byFn[fi.Fn] = m
+			}
+			if _, exists := m[acq.Key]; !exists {
+				ua := uncondAcq{key: acq.Key, acq: acq}
+				m[acq.Key] = ua
+				order[fi.Fn] = append(order[fi.Fn], ua)
+				if len(frontierUAs[fi.Fn]) == 0 {
+					frontierFns = append(frontierFns, fi.Fn)
+				}
+				frontierUAs[fi.Fn] = append(frontierUAs[fi.Fn], ua)
+			}
+		}
+	}
+	if len(frontierFns) == 0 {
+		return nil
+	}
+
+	// Pre-collect reverse edges (callee -> unconditional static callers) once.
+	type revEdge struct {
+		caller *lockset.FuncInfo
+		cs     *lockset.CallSite
+	}
+	callersOf := make(map[*ssa.Function][]revEdge)
+	for _, fi := range ds.r.locks.Funcs {
+		if fi.Opaque || fi.Entry.Once || ds.onceFuncs[fi.Fn] {
+			continue
+		}
+		for _, cs := range fi.Calls {
+			if cs.Async || len(cs.Callees) != 1 || cs.Instr.Common().StaticCallee() == nil {
+				continue
+			}
+			if cc, ok := cs.Instr.(*ssa.Call); ok {
+				if _, isOnce := syncOnceCallback(cc); isOnce {
+					continue
+				}
+			}
+			calleeFI := ds.byFunc[cs.Callees[0]]
+			if calleeFI == nil || calleeFI.Opaque || calleeFI.Entry.Once || ds.onceFuncs[calleeFI.Fn] {
+				continue
+			}
+			if !unconditionalInstr(fi.Fn, cs.Instr) {
+				continue
+			}
+			callersOf[calleeFI.Fn] = append(callersOf[calleeFI.Fn], revEdge{caller: fi, cs: cs})
+		}
+	}
+
+	// Rounds 1..maxSelfDeadlockDepth: propagate new keys along reverse edges.
+	// Round r produces chains with r internal hops (so caller -> fn has r+1 hops).
+	// To enforce maxSelfDeadlockDepth total hops from caller to leaf, run maxSelfDeadlockDepth-1 rounds.
+	for range maxSelfDeadlockDepth - 1 {
+		nextUAs := make(map[*ssa.Function][]uncondAcq)
+		var nextFns []*ssa.Function
+		for _, calleeFn := range frontierFns {
+			newUAs := frontierUAs[calleeFn]
+			edges := callersOf[calleeFn]
+			if len(edges) == 0 {
+				continue
+			}
+			for _, edge := range edges {
+				fi := edge.caller
+				cs := edge.cs
+				for _, ua := range newUAs {
+					if ds.hasReassignedArg(cs.Instr.Common(), calleeFn, ua.key) {
+						continue
+					}
+					callerKey, ok := lockset.KeyInCaller(ua.key, cs.Instr.Common(), calleeFn, fi.Fn)
+					if !ok {
+						continue
+					}
+					if !cs.Held.KeepsHeld(callerKey) || ds.isHandoffLock(fi.Fn, callerKey) {
+						continue
+					}
+					m := byFn[fi.Fn]
+					if m != nil {
+						if _, exists := m[callerKey]; exists {
+							continue
+						}
+					} else {
+						m = make(map[engine.LockKey]uncondAcq)
+						byFn[fi.Fn] = m
+					}
+					nextUA := uncondAcq{
+						key:     callerKey,
+						acq:     ua.acq,
+						callPos: cs.Instr.Pos(),
+						nextFn:  calleeFn,
+						nextKey: ua.key,
+					}
+					m[callerKey] = nextUA
+					order[fi.Fn] = append(order[fi.Fn], nextUA)
+					if len(nextUAs[fi.Fn]) == 0 {
+						nextFns = append(nextFns, fi.Fn)
+					}
+					nextUAs[fi.Fn] = append(nextUAs[fi.Fn], nextUA)
+				}
+			}
+		}
+		if len(nextFns) == 0 {
+			break
+		}
+		frontierFns = nextFns
+		frontierUAs = nextUAs
+	}
+	return order
+}
+
+func reconstructHops(uncond map[*ssa.Function][]uncondAcq, start uncondAcq) []callHop {
+	if start.nextFn == nil {
+		return nil
+	}
+	var hops []callHop
+	cur := start
+	for cur.nextFn != nil && len(hops) < maxSelfDeadlockDepth {
+		hops = append(hops, callHop{pos: cur.callPos, name: cur.nextFn.Name()})
+		var found bool
+		for _, ua := range uncond[cur.nextFn] {
+			if ua.key == cur.nextKey {
+				cur = ua
+				found = true
+				break
+			}
+		}
+		if !found {
+			break
+		}
+	}
+	return hops
+}
+
+func (ds *deadlockState) hasReassignedArg(common *ssa.CallCommon, callee *ssa.Function, key engine.LockKey) bool {
+	if key.Origin != engine.LockOriginParamField || callee.Parent() != nil {
+		return false
+	}
+	arg, ok := lockset.CallArg(common, callee, key.ParamIdx)
+	if !ok {
+		return false
+	}
+	return ds.hasReassignedLink(arg)
+}
+
+func unconditionalInstr(fn *ssa.Function, instr ssa.Instruction) bool {
+	if len(fn.Blocks) == 0 || unreachableBlock(instr.Block()) {
+		return false
+	}
+	var rets []*ssa.Return
+	for _, b := range fn.Blocks {
+		if b == fn.Recover || (b != fn.Blocks[0] && len(b.Preds) == 0) || len(b.Instrs) == 0 {
+			continue
+		}
+		if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok {
+			rets = append(rets, ret)
+		}
+	}
+	if len(rets) == 0 {
+		return instr.Block() == fn.Blocks[0]
+	}
+	for _, ret := range rets {
+		if !engine.Dominates(instr, ret) {
+			return false
+		}
+	}
+	return true
 }
 
 func (ds *deadlockState) skipRelease(fi *lockset.FuncInfo, rel *lockset.LockRelease) bool {
@@ -651,27 +897,7 @@ func selfDeadlockMsg(name string, heldMode, acqMode facts.LockMode) string {
 }
 
 func unconditionalAcquire(fn *ssa.Function, acq *lockset.LockAcquire) bool {
-	if !acq.HeldState().KeepsHeld(acq.Key) || len(fn.Blocks) == 0 {
-		return false
-	}
-	var rets []*ssa.Return
-	for _, b := range fn.Blocks {
-		if b == fn.Recover || (b != fn.Blocks[0] && len(b.Preds) == 0) || len(b.Instrs) == 0 {
-			continue
-		}
-		if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok {
-			rets = append(rets, ret)
-		}
-	}
-	if len(rets) == 0 {
-		return acq.Instr.Block() == fn.Blocks[0]
-	}
-	for _, ret := range rets {
-		if !engine.Dominates(acq.Instr, ret) {
-			return false
-		}
-	}
-	return true
+	return acq.HeldState().KeepsHeld(acq.Key) && unconditionalInstr(fn, acq.Instr)
 }
 
 type lockOrderEdge struct {

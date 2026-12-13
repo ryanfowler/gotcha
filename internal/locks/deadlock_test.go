@@ -94,6 +94,92 @@ func (s *S) DeferRelockDeadlock() {
 	defer s.mustLockHelper() // want ` + "`" + `lock S\.mu is acquired while already held; mustLockHelper acquires S\.mu` + "`" + `
 }
 
+func (s *S) leafLock() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.n++
+}
+
+func (s *S) midLock() {
+	s.leafLock()
+}
+
+func (s *S) ExportedMidLockCaller() {
+	s.midLock()
+}
+
+func (s *S) TwoHopSelfDeadlock() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.midLock() // want ` + "`" + `lock S\.mu is acquired while already held; midLock calls leafLock which acquires S\.mu unconditionally` + "`" + `
+}
+
+func (s *S) leafWriteLock() {
+	s.rw.Lock()
+	defer s.rw.Unlock()
+	s.n++
+}
+
+func (s *S) hop2Write() { s.leafWriteLock() }
+func (s *S) hop1Write() { s.hop2Write() }
+
+func (s *S) ExportedHop1WriteCaller() { s.hop1Write() }
+
+func (s *S) ThreeHopRLockUpgradeDeadlock() {
+	s.rw.RLock()
+	defer s.rw.RUnlock()
+	s.hop1Write() // want ` + "`" + `lock S\.rw is upgraded from RLock to Lock while already held; hop1Write reaches leafWriteLock which acquires S\.rw unconditionally` + "`" + `
+}
+
+func (s *S) deferMidDeadlock() {
+	defer s.leafLock()
+}
+
+func (s *S) ExportedDeferMidCaller() { s.deferMidDeadlock() }
+
+func (s *S) DeferHopDeadlock() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deferMidDeadlock() // want ` + "`" + `lock S\.mu is acquired while already held; deferMidDeadlock calls leafLock which acquires S\.mu unconditionally` + "`" + `
+}
+
+// Entry-held mid: midEntryOnly always holds s.mu on entry; only midEntryOnly's
+// call to leafLock should report (no duplicate report at EntryHeldMidTop).
+func (s *S) midEntryOnly() {
+	s.leafLock() // want ` + "`" + `lock S\.mu is acquired while already held; leafLock acquires S\.mu unconditionally` + "`" + `
+}
+
+func (s *S) EntryHeldMidTop() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.midEntryOnly()
+}
+
+// Exact depth boundary: 8 hops (d1->...->d8) reports; 9 hops (d0->...->d8) does not.
+func (s *S) d8() { s.mu.Lock(); defer s.mu.Unlock(); s.n++ }
+func (s *S) d7() { s.d8() }
+func (s *S) d6() { s.d7() }
+func (s *S) d5() { s.d6() }
+func (s *S) d4() { s.d5() }
+func (s *S) d3() { s.d4() }
+func (s *S) d2() { s.d3() }
+func (s *S) d1() { s.d2() }
+func (s *S) d0() { s.d1() }
+
+func (s *S) ExportedDepthCallers() { s.d0(); s.d1() }
+
+func (s *S) Depth8Deadlock() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.d1() // want ` + "`" + `lock S\.mu is acquired while already held; d1 reaches d8 which acquires S\.mu unconditionally` + "`" + `
+}
+
+func (s *S) Depth9BeyondLimit() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.d0()
+}
+
 // --- Traps: NOT self-deadlock ---
 
 func (s *S) UnlockBeforeRelock() {
@@ -123,6 +209,127 @@ func (s *S) ConditionalHelperSafe() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.conditionalHelper(true)
+}
+
+func (s *S) conditionalMidHelper(alreadyLocked bool) {
+	if !alreadyLocked {
+		s.leafLock()
+	}
+}
+
+func (s *S) ConditionalMidHelperSafe() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.conditionalMidHelper(true)
+}
+
+func (s *S) unlockThenLeaf() {
+	s.mu.Unlock()
+	s.leafLock()
+	s.mu.Lock()
+}
+
+func (s *S) UnlockBeforeMidLeafSafe() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.unlockThenLeaf()
+}
+
+func (s *S) leafLockForOnce() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.n++
+}
+
+func (s *S) onceMidHelper(o *sync.Once) {
+	o.Do(s.leafLockForOnce)
+}
+
+func (s *S) OnceMidHelperSafe(o *sync.Once) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onceMidHelper(o)
+}
+
+type SUnlockMid struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (s *SUnlockMid) leafLock() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.n++
+}
+
+func (s *SUnlockMid) deferAfterUnlockMid() {
+	defer s.leafLock()
+	s.mu.Unlock()
+}
+
+func (s *SUnlockMid) DeferAfterUnlockSafe() {
+	s.mu.Lock()
+	s.deferAfterUnlockMid()
+}
+
+func (s *SUnlockMid) maybeUnlockThenLeaf(cond bool) {
+	if cond {
+		s.mu.Unlock()
+	}
+	s.leafLock()
+}
+
+func (s *SUnlockMid) MaybeUnlockMidSafe(cond bool) {
+	s.mu.Lock()
+	s.maybeUnlockThenLeaf(cond)
+}
+
+func (s *S) recA(n int) {
+	if n > 0 {
+		s.recB(n - 1)
+	}
+}
+
+func (s *S) recB(n int) {
+	s.recA(n)
+}
+
+func (s *S) MutualRecursionSafe(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.recA(n)
+}
+
+type IfaceLinkNode struct {
+	mu   sync.Mutex
+	next *IfaceLinkNode
+}
+
+func (l *IfaceLinkNode) lockMe() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+}
+
+func (l *IfaceLinkNode) ExportedLockMe() { l.lockMe() }
+
+type nodeVisitor interface {
+	visit(a, b *IfaceLinkNode)
+}
+
+type implVisitor struct{}
+
+func (implVisitor) visit(a, b *IfaceLinkNode) { b.lockMe() }
+
+func ExportedVisit(a, b *IfaceLinkNode) { implVisitor{}.visit(a, b) }
+
+func ReassignedStaticAndIfaceSafe(x, other *IfaceLinkNode) {
+	var v nodeVisitor = implVisitor{}
+	x.next.mu.Lock()
+	old := x.next
+	x.next = other
+	v.visit(nil, x.next)
+	implVisitor{}.visit(nil, x.next)
+	old.mu.Unlock()
 }
 
 type Node struct {
