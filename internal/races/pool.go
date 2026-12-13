@@ -2,8 +2,10 @@ package races
 
 import (
 	"fmt"
+	"go/constant"
 	"go/token"
 	"go/types"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -50,6 +52,10 @@ func (c *checker) checkPoolUseAfterPut() {
 						if root := poolRootValue(fn, arg); root != nil {
 							deferPuts = append(deferPuts, poolPutSite{instr: x, val: root, pos: x.Pos()})
 						}
+					} else if roots := deferClosurePoolPutRoots(fn, x, wrappers); len(roots) > 0 {
+						for _, root := range roots {
+							deferPuts = append(deferPuts, poolPutSite{instr: x, val: root, pos: x.Pos()})
+						}
 					}
 				}
 			}
@@ -69,11 +75,12 @@ func (c *checker) checkPoolUseAfterPut() {
 // checkPoolDirectUses reports Case 1: direct Put(x) dominating a use (or second Put)
 // of x or a direct alias of x.
 func (c *checker) checkPoolDirectUses(fn *ssa.Function, directPuts []poolPutSite, wrappers map[*ssa.Function]int) {
+	retSlots := collectReturnSlots(fn)
 	for _, p := range directPuts {
 		if unreachableBlock(p.instr.Block()) {
 			continue
 		}
-		aliases := collectPoolAliases(p.val)
+		aliases := collectPoolAliases(fn, p.val)
 		reportedForPut := false
 		for _, b := range fn.Blocks {
 			if reportedForPut {
@@ -86,7 +93,7 @@ func (c *checker) checkPoolDirectUses(fn *ssa.Function, directPuts []poolPutSite
 				if instr == p.instr || !engine.Dominates(p.instr, instr) {
 					continue
 				}
-				kind, pos := poolUseKind(instr, aliases, p.val, wrappers)
+				kind, pos := poolUseKind(instr, aliases, p.val, wrappers, retSlots)
 				if kind == "" {
 					continue
 				}
@@ -140,7 +147,7 @@ func (c *checker) checkPoolDeferReturns(fn *ssa.Function, deferPuts []poolPutSit
 		if unreachableBlock(d.instr.Block()) {
 			continue
 		}
-		retAliases := collectPoolAliases(d.val)
+		retAliases := collectPoolAliases(fn, d.val)
 		reportedRetPos := make(map[token.Pos]bool)
 		emitDeferReturn := func(pos token.Pos) {
 			if !pos.IsValid() {
@@ -499,8 +506,186 @@ func poolRootValue(fn *ssa.Function, v ssa.Value) ssa.Value {
 	return v
 }
 
+// deferClosurePoolPutRoots extracts pooled root values from an unconditional
+// deferred closure literal such as:
+//
+//	defer func() { buf.Reset(); bufPool.Put(buf) }()
+//	defer func(b *bytes.Buffer) { b.Reset(); bufPool.Put(b) }(buf)
+//
+// Only Put calls that dominate every Return of the deferred closure are
+// included, so conditional defers like `if err != nil { pool.Put(x) }` are
+// ignored.
+func deferClosurePoolPutRoots(fn *ssa.Function, d *ssa.Defer, wrappers map[*ssa.Function]int) []ssa.Value {
+	if d.Call.IsInvoke() {
+		return nil
+	}
+	var clFn *ssa.Function
+	var bindings []ssa.Value
+	switch v := d.Call.Value.(type) {
+	case *ssa.MakeClosure:
+		clFn, _ = v.Fn.(*ssa.Function)
+		bindings = v.Bindings
+	case *ssa.Function:
+		if v.Parent() == fn {
+			clFn = v
+		}
+	}
+	if clFn == nil || len(clFn.Blocks) == 0 {
+		return nil
+	}
+	var rets []*ssa.Return
+	var puts []*ssa.Call
+	for _, b := range clFn.Blocks {
+		if b == clFn.Recover || (b != clFn.Blocks[0] && len(b.Preds) == 0) || unreachableBlock(b) {
+			continue
+		}
+		for _, instr := range b.Instrs {
+			switch x := instr.(type) {
+			case *ssa.Return:
+				rets = append(rets, x)
+			case *ssa.Call:
+				if _, ok := poolPutArg(&x.Call, wrappers); ok {
+					puts = append(puts, x)
+				}
+			}
+		}
+	}
+	if len(rets) == 0 || len(puts) == 0 {
+		return nil
+	}
+	var roots []ssa.Value
+	for _, put := range puts {
+		uncond := true
+		for _, ret := range rets {
+			if !engine.Dominates(put, ret) {
+				uncond = false
+				break
+			}
+		}
+		if !uncond {
+			continue
+		}
+		arg, _ := poolPutArg(&put.Call, wrappers)
+		arg = unwrapMakeInterface(arg)
+		if closureDetachesBeforePut(arg, put) {
+			continue
+		}
+		var outerVal ssa.Value
+		if load, ok := arg.(*ssa.UnOp); ok && load.Op == token.MUL {
+			if fv, ok := load.X.(*ssa.FreeVar); ok {
+				for i, cfv := range clFn.FreeVars {
+					if cfv == fv && i < len(bindings) {
+						if alloc, ok := bindings[i].(*ssa.Alloc); ok {
+							outerVal = soleStoreInFunc(fn, alloc)
+						}
+						break
+					}
+				}
+			}
+		} else if param, ok := arg.(*ssa.Parameter); ok {
+			for i, cp := range clFn.Params {
+				if cp == param && i < len(d.Call.Args) {
+					outerVal = d.Call.Args[i]
+					break
+				}
+			}
+		}
+		if outerVal != nil {
+			if root := poolRootValue(fn, outerVal); root != nil {
+				roots = append(roots, root)
+			}
+		}
+	}
+	return roots
+}
+
+// closureDetachesBeforePut reports whether the deferred closure unconditionally
+// overwrites *arg with a fresh/detached value (e.g. *p = nil or
+// *buf = bytes.Buffer{}) before calling Put(arg). Resets that reuse the same
+// backing array (e.g. *bp = (*bp)[:0]) do not count as detaching.
+func closureDetachesBeforePut(arg ssa.Value, put *ssa.Call) bool {
+	checkAddr := func(addr ssa.Value) bool {
+		if addr == arg {
+			return true
+		}
+		// Two separate loads of the same FreeVar (e.g. *buf = ...; pool.Put(buf)).
+		l1, ok1 := arg.(*ssa.UnOp)
+		l2, ok2 := addr.(*ssa.UnOp)
+		return ok1 && ok2 && l1.Op == token.MUL && l2.Op == token.MUL && l1.X == l2.X
+	}
+	fn := put.Parent()
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			st, ok := instr.(*ssa.Store)
+			if !ok || !checkAddr(st.Addr) {
+				continue
+			}
+			if engine.Dominates(st, put) && !reusesBacking(st.Val, checkAddr, make(map[ssa.Value]bool)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func reusesBacking(v ssa.Value, isArg func(ssa.Value) bool, seen map[ssa.Value]bool) bool {
+	if v == nil || seen[v] {
+		return false
+	}
+	seen[v] = true
+	switch x := v.(type) {
+	case *ssa.UnOp:
+		return x.Op == token.MUL && isArg(x.X)
+	case *ssa.Slice:
+		return reusesBacking(x.X, isArg, seen)
+	case *ssa.Phi:
+		for _, e := range x.Edges {
+			if reusesBacking(e, isArg, seen) {
+				return true
+			}
+		}
+	case *ssa.Call:
+		if b, ok := x.Call.Value.(*ssa.Builtin); ok && b.Name() == "append" && len(x.Call.Args) > 0 {
+			return reusesBacking(x.Call.Args[0], isArg, seen)
+		}
+	}
+	return false
+}
+
+// collectReturnSlots maps each unescaped synthetic return-slot Alloc in fn to
+// all Return instructions that load it.
+func collectReturnSlots(fn *ssa.Function) map[*ssa.Alloc][]*ssa.Return {
+	var slots map[*ssa.Alloc][]*ssa.Return
+	for _, b := range fn.Blocks {
+		if b == fn.Recover || (b != fn.Blocks[0] && len(b.Preds) == 0) || unreachableBlock(b) {
+			continue
+		}
+		for _, instr := range b.Instrs {
+			ret, ok := instr.(*ssa.Return)
+			if !ok {
+				continue
+			}
+			for _, res := range ret.Results {
+				load, ok := res.(*ssa.UnOp)
+				if !ok || load.Op != token.MUL {
+					continue
+				}
+				alloc, ok := load.X.(*ssa.Alloc)
+				if !ok || !isUnescapedReturnSlot(fn, alloc) {
+					continue
+				}
+				if slots == nil {
+					slots = make(map[*ssa.Alloc][]*ssa.Return)
+				}
+				slots[alloc] = append(slots[alloc], ret)
+			}
+		}
+	}
+	return slots
+}
+
 // soleStoreInFunc returns the stored value if alloc has exactly one *ssa.Store
-// in the entire program and that store is in fn, and alloc is not otherwise
+// in fn, is never mutated by any capturing closure, and is not otherwise
 // address-escaped to a call that could mutate it.
 func soleStoreInFunc(fn *ssa.Function, alloc *ssa.Alloc) ssa.Value {
 	refs := alloc.Referrers()
@@ -521,6 +706,19 @@ func soleStoreInFunc(fn *ssa.Function, alloc *ssa.Alloc) ssa.Value {
 			if x.Op != token.MUL {
 				return nil
 			}
+		case *ssa.MakeClosure:
+			// Allow read-only captures by closures (e.g. defer func() { buf.Reset(); pool.Put(buf) }()).
+			clFn, ok := x.Fn.(*ssa.Function)
+			if !ok {
+				return nil
+			}
+			for i, b := range x.Bindings {
+				if b == alloc {
+					if i >= len(clFn.FreeVars) || !freeVarReadOnly(clFn.FreeVars[i]) {
+						return nil
+					}
+				}
+			}
 		case *ssa.DebugRef:
 			continue
 		default:
@@ -533,16 +731,52 @@ func soleStoreInFunc(fn *ssa.Function, alloc *ssa.Alloc) ssa.Value {
 	return store.Val
 }
 
+// freeVarReadOnly reports whether fv is only ever dereferenced (loaded) or
+// passed read-only to nested closures, never stored to or address-escaped.
+func freeVarReadOnly(fv *ssa.FreeVar) bool {
+	refs := fv.Referrers()
+	if refs == nil {
+		return true
+	}
+	for _, r := range *refs {
+		switch x := r.(type) {
+		case *ssa.UnOp:
+			if x.Op != token.MUL {
+				return false
+			}
+		case *ssa.MakeClosure:
+			clFn, ok := x.Fn.(*ssa.Function)
+			if !ok {
+				return false
+			}
+			for i, b := range x.Bindings {
+				if b == fv {
+					if i >= len(clFn.FreeVars) || !freeVarReadOnly(clFn.FreeVars[i]) {
+						return false
+					}
+				}
+			}
+		case *ssa.DebugRef:
+			continue
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // collectPoolAliases collects SSA values in the same function that directly
-// alias root's backing memory: root itself, address derivations (FieldAddr,
-// IndexAddr), subslices (Slice), (*bytes.Buffer).Bytes()/AvailableBuffer(),
-// and direct dereference *root when root is *[]T or *map[K]V.
+// alias root's backing memory: root itself, loads from an unmutated local
+// capture cell storing root, address derivations (FieldAddr, IndexAddr),
+// subslices (Slice), (*bytes.Buffer).Bytes()/AvailableBuffer(), and direct
+// dereference *root when root is *[]T or *map[K]V.
 //
 // It intentionally does not follow loads of slice/map struct fields (e.g. t.b)
 // because a struct field may hold caller-owned or freshly allocated data, or be
 // detached by a helper method before Put.
-func collectPoolAliases(root ssa.Value) map[ssa.Value]bool {
+func collectPoolAliases(fn *ssa.Function, root ssa.Value) map[ssa.Value]bool {
 	aliases := map[ssa.Value]bool{root: true}
+	rootVals := map[ssa.Value]bool{root: true}
 	queue := []ssa.Value{root}
 	add := func(v ssa.Value) {
 		if v != nil && !aliases[v] {
@@ -559,6 +793,21 @@ func collectPoolAliases(root ssa.Value) map[ssa.Value]bool {
 		}
 		for _, r := range *refs {
 			switch x := r.(type) {
+			case *ssa.Store:
+				// Follow root stored into an unmutated local capture cell
+				// (e.g. when a closure captures buf or bp).
+				if cur == root && x.Val == root && x.Parent() == fn {
+					if alloc, ok := x.Addr.(*ssa.Alloc); ok && soleStoreInFunc(fn, alloc) == root {
+						if arefs := alloc.Referrers(); arefs != nil {
+							for _, ar := range *arefs {
+								if load, ok := ar.(*ssa.UnOp); ok && load.Op == token.MUL && load.Parent() == fn {
+									rootVals[load] = true
+									add(load)
+								}
+							}
+						}
+					}
+				}
 			case *ssa.MakeInterface:
 				if x.X == cur {
 					add(x)
@@ -584,8 +833,8 @@ func collectPoolAliases(root ssa.Value) map[ssa.Value]bool {
 					add(x)
 				}
 			case *ssa.UnOp:
-				// Only follow direct dereference *root for pooled *[]T / *map[K]V.
-				if x.Op == token.MUL && x.X == root {
+				// Only follow direct dereference *root (or *captureLoad) for pooled *[]T / *map[K]V.
+				if x.Op == token.MUL && rootVals[x.X] {
 					switch x.Type().Underlying().(type) {
 					case *types.Slice, *types.Map:
 						add(x)
@@ -665,8 +914,16 @@ func findPoolSliceLoad(v, root ssa.Value) *ssa.UnOp {
 		seen[v] = true
 		switch x := v.(type) {
 		case *ssa.UnOp:
-			if x.Op == token.MUL && x.X == root {
-				return x
+			if x.Op == token.MUL {
+				if x.X == root {
+					return x
+				}
+				// Also match *bp where bp was loaded from a local capture cell storing root.
+				if cellLoad, ok := x.X.(*ssa.UnOp); ok && cellLoad.Op == token.MUL {
+					if alloc, ok := cellLoad.X.(*ssa.Alloc); ok && soleStoreInFunc(x.Parent(), alloc) == root {
+						return x
+					}
+				}
 			}
 			return nil
 		case *ssa.Slice:
@@ -686,25 +943,49 @@ func findPoolSliceLoad(v, root ssa.Value) *ssa.UnOp {
 	return nil
 }
 
-// hasInterveningDetach reports whether a store to load.X or a call that takes
-// load.X (which could clear *load.X) can execute between load and before.
+// hasInterveningDetach reports whether a store to load.X (or any sibling load
+// of the same capture cell) or a call taking it can execute on a path from
+// load to before without re-executing load (preventing loop back-edges from
+// matching calls before load).
 func hasInterveningDetach(load *ssa.UnOp, before ssa.Instruction) bool {
-	refs := load.X.Referrers()
-	if refs == nil {
-		return false
+	targets := []ssa.Value{load.X}
+	if cellLoad, ok := load.X.(*ssa.UnOp); ok && cellLoad.Op == token.MUL {
+		if alloc, ok := cellLoad.X.(*ssa.Alloc); ok && alloc.Referrers() != nil {
+			for _, ar := range *alloc.Referrers() {
+				if l, ok := ar.(*ssa.UnOp); ok && l.Op == token.MUL && l != load.X && l.Parent() == load.Parent() {
+					targets = append(targets, l)
+				}
+			}
+		}
 	}
-	for _, r := range *refs {
-		if r == before || r == load {
+	stopAtLoadOrBefore := func(instr ssa.Instruction) bool {
+		return instr == load || instr == before
+	}
+	stopAtLoad := func(instr ssa.Instruction) bool {
+		return instr == load
+	}
+	for _, target := range targets {
+		refs := target.Referrers()
+		if refs == nil {
 			continue
 		}
-		switch x := r.(type) {
-		case *ssa.Store:
-			if x.Addr == load.X && engine.MayPrecede(load, x, nil) && engine.MayPrecede(x, before, nil) {
-				return true
+		for _, r := range *refs {
+			if r == before || r == load {
+				continue
 			}
-		case *ssa.Call:
-			if !isSafePostPutBuiltin(&x.Call) && engine.MayPrecede(load, x, nil) && engine.MayPrecede(x, before, nil) {
-				return true
+			switch x := r.(type) {
+			case *ssa.Store:
+				if x.Addr == target &&
+					engine.Reaches(load, x, stopAtLoadOrBefore, nil) &&
+					engine.Reaches(x, before, stopAtLoad, nil) {
+					return true
+				}
+			case *ssa.Call:
+				if !isSafePostPutBuiltin(&x.Call) &&
+					engine.Reaches(load, x, stopAtLoadOrBefore, nil) &&
+					engine.Reaches(x, before, stopAtLoad, nil) {
+					return true
+				}
 			}
 		}
 	}
@@ -713,7 +994,7 @@ func hasInterveningDetach(load *ssa.UnOp, before ssa.Instruction) bool {
 
 // poolUseKind reports how instr uses an alias of a pooled object after Put.
 // Returns ("", 0) if instr is not a hazardous post-Put use.
-func poolUseKind(instr ssa.Instruction, aliases map[ssa.Value]bool, root ssa.Value, wrappers map[*ssa.Function]int) (string, token.Pos) {
+func poolUseKind(instr ssa.Instruction, aliases map[ssa.Value]bool, root ssa.Value, wrappers map[*ssa.Function]int, retSlots map[*ssa.Alloc][]*ssa.Return) (string, token.Pos) {
 	switch x := instr.(type) {
 	case *ssa.UnOp:
 		if x.Op == token.MUL && aliases[x.X] {
@@ -724,16 +1005,25 @@ func poolUseKind(instr ssa.Instruction, aliases map[ssa.Value]bool, root ssa.Val
 			return "written", x.Pos()
 		}
 		if aliases[x.Val] {
-			// Storing the pooled object into a field, global, or non-local slice
-			// escapes it after Put. Skip IndexAddr on a local Alloc array (e.g.
-			// variadic argument arrays for fmt.Printf("%p", t)).
 			switch addr := x.Addr.(type) {
+			case *ssa.Alloc:
+				// Direct Put followed by return in a function with any defer
+				// stores into a synthetic return-slot Alloc.
+				for _, ret := range retSlots[addr] {
+					if storeReachesReturn(x, addr, ret) {
+						return "returned", x.Pos()
+					}
+				}
 			case *ssa.FieldAddr, *ssa.Global:
 				return "stored", x.Pos()
 			case *ssa.IndexAddr:
-				if _, isLocalArr := addr.X.(*ssa.Alloc); !isLocalArr {
-					return "stored", x.Pos()
+				if arr, isLocalArr := addr.X.(*ssa.Alloc); isLocalArr {
+					if isPercentPVariadicStore(arr, addr.Index) {
+						return "", token.NoPos
+					}
+					return "used", x.Pos()
 				}
+				return "stored", x.Pos()
 			}
 		}
 	case *ssa.Lookup:
@@ -743,6 +1033,9 @@ func poolUseKind(instr ssa.Instruction, aliases map[ssa.Value]bool, root ssa.Val
 	case *ssa.MapUpdate:
 		if aliases[x.Map] {
 			return "written", x.Pos()
+		}
+		if aliases[x.Value] {
+			return "stored", x.Pos()
 		}
 	case *ssa.Range:
 		if aliases[x.X] {
@@ -789,6 +1082,177 @@ func poolUseKind(instr ssa.Instruction, aliases map[ssa.Value]bool, root ssa.Val
 		}
 	}
 	return "", token.NoPos
+}
+
+// isPercentPVariadicStore reports whether a store into local variadic array arr
+// at index idx is used exclusively as a %p or %T argument in a printf-style
+// call (any Call, Defer, or Go whose arguments end with a constant format
+// string followed by the variadic []any slice).
+func isPercentPVariadicStore(arr *ssa.Alloc, idxVal ssa.Value) bool {
+	ic, ok := idxVal.(*ssa.Const)
+	if !ok || ic.Value == nil {
+		return false
+	}
+	slot, ok := constant.Int64Val(ic.Value)
+	if !ok || slot < 0 {
+		return false
+	}
+	refs := arr.Referrers()
+	if refs == nil {
+		return false
+	}
+	var sl *ssa.Slice
+	for _, r := range *refs {
+		switch x := r.(type) {
+		case *ssa.IndexAddr, *ssa.DebugRef:
+		case *ssa.Slice:
+			if sl != nil {
+				return false
+			}
+			sl = x
+		default:
+			return false
+		}
+	}
+	if sl == nil || sl.Referrers() == nil {
+		return false
+	}
+	var call ssa.CallInstruction
+	for _, r := range *sl.Referrers() {
+		switch x := r.(type) {
+		case ssa.CallInstruction:
+			if call != nil {
+				return false
+			}
+			call = x
+		case *ssa.DebugRef:
+		default:
+			return false
+		}
+	}
+	if call == nil {
+		return false
+	}
+	args := call.Common().Args
+	if len(args) < 2 || args[len(args)-1] != sl {
+		return false
+	}
+	fc, ok := args[len(args)-2].(*ssa.Const)
+	if !ok || fc.Value == nil || fc.Value.Kind() != constant.String {
+		return false
+	}
+	return formatArgIsOnlySafeVerb(constant.StringVal(fc.Value), int(slot))
+}
+
+// formatArgIsOnlySafeVerb reports whether the 0-based variadic argument slot in
+// printf format string format is formatted exclusively with %p or %T (neither
+// of which dereferences the pointer). Supports flags, width/precision (*), and
+// explicit argument indexes ([n]).
+func formatArgIsOnlySafeVerb(format string, slot int) bool {
+	parseBracketIndex := func(s string, pos int) (idx int, next int, ok bool) {
+		if pos >= len(s) || s[pos] != '[' {
+			return -1, pos, false
+		}
+		j := pos + 1
+		if j >= len(s) || s[j] < '0' || s[j] > '9' {
+			return -1, pos, false
+		}
+		val := 0
+		for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+			val = val*10 + int(s[j]-'0')
+			j++
+		}
+		if j >= len(s) || s[j] != ']' || val < 1 {
+			return -1, pos, false
+		}
+		return val - 1, j + 1, true
+	}
+
+	seen := false
+	nextArg := 0
+	for i := 0; i < len(format); i++ {
+		if format[i] != '%' {
+			continue
+		}
+		i++
+		if i >= len(format) {
+			return false
+		}
+		if format[i] == '%' {
+			continue
+		}
+		// Flags.
+		for i < len(format) && strings.ContainsRune("+-# 0", rune(format[i])) {
+			i++
+		}
+		// Optional explicit index before width/verb.
+		verbArg := -1
+		if idx, next, ok := parseBracketIndex(format, i); ok {
+			verbArg = idx
+			i = next
+		}
+		// Width: digits or '*' (possibly with preceding [n]).
+		if i < len(format) && format[i] == '*' {
+			wArg := nextArg
+			if verbArg >= 0 {
+				wArg = verbArg
+				verbArg = -1
+			}
+			if wArg == slot {
+				return false
+			}
+			nextArg = wArg + 1
+			i++
+		} else {
+			for i < len(format) && format[i] >= '0' && format[i] <= '9' {
+				i++
+			}
+		}
+		// Optional precision.
+		if i < len(format) && format[i] == '.' {
+			i++
+			pIdx := -1
+			if idx, next, ok := parseBracketIndex(format, i); ok {
+				pIdx = idx
+				i = next
+			}
+			if i < len(format) && format[i] == '*' {
+				pArg := nextArg
+				if pIdx >= 0 {
+					pArg = pIdx
+				}
+				if pArg == slot {
+					return false
+				}
+				nextArg = pArg + 1
+				i++
+			} else {
+				for i < len(format) && format[i] >= '0' && format[i] <= '9' {
+					i++
+				}
+			}
+		}
+		// Optional explicit index immediately before verb.
+		if idx, next, ok := parseBracketIndex(format, i); ok {
+			verbArg = idx
+			i = next
+		}
+		if i >= len(format) {
+			return false
+		}
+		verb := format[i]
+		if verbArg < 0 {
+			verbArg = nextArg
+		}
+		if verbArg == slot {
+			if verb != 'p' && verb != 'T' {
+				return false
+			}
+			seen = true
+		}
+		nextArg = verbArg + 1
+	}
+	return seen
 }
 
 // isSafePostPutBuiltin reports whether common is a builtin that only inspects
