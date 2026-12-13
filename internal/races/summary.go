@@ -1416,22 +1416,15 @@ func (c *checker) noteSplit(a *access, instr ssa.Instruction) {
 // extraAccesses returns the non-direct-memory accesses of one instruction
 // (builtins, stdlib uses, testing.T uses, WaitGroup uses, channel uses).
 func (c *checker) extraAccesses(instr ssa.Instruction, ctx context) []access {
-	switch instr.(type) {
-	case *ssa.Call:
-		if out := c.builtinUses(instr, ctx); len(out) > 0 {
+	switch x := instr.(type) {
+	case *ssa.Call, *ssa.Defer:
+		ci := x.(ssa.CallInstruction)
+		if out := c.builtinUses(ci, ctx); len(out) > 0 {
 			return out
 		}
-		if out := c.stdlibUses(instr, ctx); len(out) > 0 {
+		if out := c.stdlibUses(ci, ctx); len(out) > 0 {
 			return out
 		}
-		if a, ok := c.testUse(instr); ok {
-			return []access{a}
-		}
-		if a, ok := c.waitGroupUse(instr); ok {
-			return []access{a}
-		}
-		return c.channelUses(instr)
-	case *ssa.Defer:
 		if a, ok := c.testUse(instr); ok {
 			return []access{a}
 		}
@@ -1446,14 +1439,11 @@ func (c *checker) extraAccesses(instr ssa.Instruction, ctx context) []access {
 	}
 }
 
-// builtinUses returns memory accesses of built-in calls that can touch
-// multiple operands (such as copy) or slice elements (clear, append).
-func (c *checker) builtinUses(instr ssa.Instruction, ctx context) []access {
-	call, ok := instr.(*ssa.Call)
-	if !ok {
-		return nil
-	}
-	b, isBuiltin := call.Call.Value.(*ssa.Builtin)
+// builtinUses returns memory accesses of built-in calls (or defers) that can
+// touch multiple operands (such as copy) or slice elements (clear, append).
+func (c *checker) builtinUses(instr ssa.CallInstruction, ctx context) []access {
+	common := instr.Common()
+	b, isBuiltin := common.Value.(*ssa.Builtin)
 	if !isBuiltin {
 		return nil
 	}
@@ -1474,46 +1464,47 @@ func (c *checker) builtinUses(instr ssa.Instruction, ctx context) []access {
 	}
 	switch b.Name() {
 	case "copy":
-		if len(call.Call.Args) == 2 {
+		if len(common.Args) == 2 {
 			// copy writes dst[0..min(len(dst),len(src))] and reads src[0..min(...)].
 			// Using "[0..]" avoids false positives against disjoint tail indices
 			// while still overlapping full-slice accesses "[*]".
-			addSlice(call.Call.Args[0], "[0..]", true)
-			addSlice(call.Call.Args[1], "[0..]", false)
+			addSlice(common.Args[0], "[0..]", true)
+			addSlice(common.Args[1], "[0..]", false)
 		}
 	case "clear":
-		if len(call.Call.Args) == 1 {
-			addSlice(call.Call.Args[0], "[*]", true)
+		if len(common.Args) == 1 {
+			addSlice(common.Args[0], "[*]", true)
 		}
 	case "append":
-		if len(call.Call.Args) == 2 {
-			addSlice(call.Call.Args[1], "[*]", false)
+		if len(common.Args) == 2 {
+			addSlice(common.Args[1], "[*]", false)
 		}
 	}
 	return out
 }
 
 // stdlibUses returns the memory reads and writes of known stdlib container
-// and buffer operations (packages maps, slices, bytes.Buffer, strings.Builder).
-func (c *checker) stdlibUses(instr ssa.Instruction, ctx context) []access {
-	call, ok := instr.(*ssa.Call)
-	if !ok || len(call.Call.Args) == 0 {
+// and buffer operations (packages maps, slices, bytes.Buffer, strings.Builder)
+// for both direct calls and deferred calls.
+func (c *checker) stdlibUses(instr ssa.CallInstruction, ctx context) []access {
+	common := instr.Common()
+	if len(common.Args) == 0 {
 		return nil
 	}
-	if call.Call.IsInvoke() {
-		if isNamed(call.Call.Value.Type(), "encoding/binary", "ByteOrder") && len(call.Call.Args) >= 1 {
+	if common.IsInvoke() {
+		if isNamed(common.Value.Type(), "encoding/binary", "ByteOrder") && len(common.Args) >= 1 {
 			lc := c.locatorFor(ctx)
-			switch call.Call.Method.Name() {
+			switch common.Method.Name() {
 			case "PutUint16", "PutUint32", "PutUint64":
-				if isSlice(call.Call.Args[0]) {
-					if l, ok := lc.Locate(call.Call.Args[0]); ok {
+				if isSlice(common.Args[0]) {
+					if l, ok := lc.Locate(common.Args[0]); ok {
 						l.Path += "[0..]"
 						return []access{{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: true}}
 					}
 				}
 			case "Uint16", "Uint32", "Uint64":
-				if isSlice(call.Call.Args[0]) {
-					if l, ok := lc.Locate(call.Call.Args[0]); ok {
+				if isSlice(common.Args[0]) {
+					if l, ok := lc.Locate(common.Args[0]); ok {
 						l.Path += "[0..]"
 						return []access{{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: false}}
 					}
@@ -1522,7 +1513,7 @@ func (c *checker) stdlibUses(instr ssa.Instruction, ctx context) []access {
 		}
 		return nil
 	}
-	callee := call.Call.StaticCallee()
+	callee := common.StaticCallee()
 	if callee == nil || callee.Object() == nil || callee.Object().Pkg() == nil {
 		return nil
 	}
@@ -1546,30 +1537,30 @@ func (c *checker) stdlibUses(instr ssa.Instruction, ctx context) []access {
 	lc := c.locatorFor(ctx)
 	var out []access
 	addMap := func(i int, write bool) {
-		if i < len(call.Call.Args) && isMap(call.Call.Args[i]) {
-			if l, ok := lc.Contents(call.Call.Args[i]); ok {
+		if i < len(common.Args) && isMap(common.Args[i]) {
+			if l, ok := lc.Contents(common.Args[i]); ok {
 				out = append(out, access{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: write})
 			}
 		}
 	}
 	addSlice := func(i int, write bool) {
-		if i < len(call.Call.Args) && isSlice(call.Call.Args[i]) {
-			if l, ok := lc.Locate(call.Call.Args[i]); ok {
+		if i < len(common.Args) && isSlice(common.Args[i]) {
+			if l, ok := lc.Locate(common.Args[i]); ok {
 				l.Path += "[*]"
 				out = append(out, access{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: write})
 			}
 		}
 	}
 	addSlicePrefix := func(i int, write bool) {
-		if i < len(call.Call.Args) && isSlice(call.Call.Args[i]) {
-			if l, ok := lc.Locate(call.Call.Args[i]); ok {
+		if i < len(common.Args) && isSlice(common.Args[i]) {
+			if l, ok := lc.Locate(common.Args[i]); ok {
 				l.Path += "[0..]"
 				out = append(out, access{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: write})
 			}
 		}
 	}
 	addRecv := func(write bool) {
-		if l, ok := lc.Locate(call.Call.Args[0]); ok {
+		if l, ok := lc.Locate(common.Args[0]); ok {
 			out = append(out, access{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: write})
 		}
 	}
@@ -1662,10 +1653,10 @@ func (c *checker) stdlibUses(instr ssa.Instruction, ctx context) []access {
 		}
 	case "sort":
 		addAnySlice := func(i int, write bool) {
-			if i >= len(call.Call.Args) {
+			if i >= len(common.Args) {
 				return
 			}
-			v := call.Call.Args[i]
+			v := common.Args[i]
 			if mi, ok := v.(*ssa.MakeInterface); ok {
 				v = mi.X
 			}
@@ -1691,10 +1682,10 @@ func (c *checker) stdlibUses(instr ssa.Instruction, ctx context) []access {
 			switch recvName(m) {
 			case "Int", "Float", "Rat":
 				addBigArg := func(i int, write bool) {
-					if i >= len(call.Call.Args) {
+					if i >= len(common.Args) {
 						return
 					}
-					arg := call.Call.Args[i]
+					arg := common.Args[i]
 					ptr, ok := arg.Type().Underlying().(*types.Pointer)
 					if !ok {
 						return
@@ -1712,7 +1703,7 @@ func (c *checker) stdlibUses(instr ssa.Instruction, ctx context) []access {
 					"And", "AndNot", "Or", "Xor", "Lsh", "Rsh", "Sqrt", "GCD", "Inv", "ModInverse", "ModSqrt", "Binomial", "MulRange", "Rand", "SetBit",
 					"UnmarshalText", "UnmarshalJSON", "GobDecode", "Scan":
 					addRecv(true)
-					for i := 1; i < len(call.Call.Args); i++ {
+					for i := 1; i < len(common.Args); i++ {
 						writeArg := (name == "QuoRem" && i == 3) || (name == "DivMod" && i == 3) || (name == "GCD" && (i == 1 || i == 2))
 						addBigArg(i, writeArg)
 					}
@@ -1720,7 +1711,7 @@ func (c *checker) stdlibUses(instr ssa.Instruction, ctx context) []access {
 					"IsInt", "IsInt64", "IsUint64", "IsInf", "Num", "Denom", "String", "Text", "Format",
 					"MarshalText", "MarshalJSON", "GobEncode", "ProbablyPrime", "Prec", "MinPrec", "Mode", "Acc":
 					addRecv(false)
-					for i := 1; i < len(call.Call.Args); i++ {
+					for i := 1; i < len(common.Args); i++ {
 						addBigArg(i, false)
 					}
 				case "FillBytes":
@@ -1742,7 +1733,7 @@ func (c *checker) stdlibUses(instr ssa.Instruction, ctx context) []access {
 	case "container/heap":
 		switch name {
 		case "Init", "Fix", "Push", "Pop", "Remove":
-			if v, ok := sliceBackedHeapArg(call.Call.Args[0]); ok {
+			if v, ok := sliceBackedHeapArg(common.Args[0]); ok {
 				if l, ok := lc.Locate(v); ok {
 					elemLoc := l
 					if _, isPtr := v.Type().Underlying().(*types.Pointer); isPtr {
@@ -1760,7 +1751,7 @@ func (c *checker) stdlibUses(instr ssa.Instruction, ctx context) []access {
 	case "container/ring":
 		if m, ok := callee.Object().(*types.Func); ok && recvName(m) == "Ring" {
 			addRingLink := func(write bool) {
-				if l, ok := lc.Locate(call.Call.Args[0]); ok {
+				if l, ok := lc.Locate(common.Args[0]); ok {
 					l.Path += ".next"
 					out = append(out, access{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: write})
 				}
