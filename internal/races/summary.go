@@ -725,6 +725,7 @@ func filterCertain[T any](items []T, at func(T) ssa.Instruction, stable func(ssa
 	var lastB *ssa.BasicBlock
 	var lastDep bool
 	var out []T
+	skipped := false
 	for i, item := range items {
 		instr := at(item)
 		b := instr.Block()
@@ -753,17 +754,20 @@ func filterCertain[T any](items []T, at func(T) ssa.Instruction, stable func(ssa
 			lastB, lastDep = b, dep
 		}
 		if dep {
-			if out == nil {
-				out = make([]T, i, len(items)-1)
-				copy(out, items[:i])
+			if !skipped {
+				skipped = true
+				if i > 0 {
+					out = make([]T, i)
+					copy(out, items[:i])
+				}
 			}
 			continue
 		}
-		if out != nil {
+		if skipped {
 			out = append(out, item)
 		}
 	}
-	if out == nil {
+	if !skipped {
 		return items
 	}
 	return out
