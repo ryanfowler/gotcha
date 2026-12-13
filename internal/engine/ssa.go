@@ -74,6 +74,7 @@ var Analyzer = &analysis.Analyzer{
 func runSSA(pass *analysis.Pass) (any, error) {
 	nr := pass.ResultOf[NoReturnAnalyzer].(*noReturnResult)
 
+	self := pass.Pkg
 	prog := ssa.NewProgram(pass.Fset, ssa.BuilderMode(0))
 	prog.SetNoReturn(func(fn *types.Func) bool {
 		if fn == nil {
@@ -82,7 +83,7 @@ func runSSA(pass *analysis.Pass) (any, error) {
 		if origin := fn.Origin(); origin != nil {
 			fn = origin
 		}
-		if fn.Pkg() == pass.Pkg {
+		if fn.Pkg() == self {
 			return nr.local[fn]
 		}
 		return nr.imported[fn]
@@ -145,10 +146,7 @@ func (p *Program) scanDynamicTargets() {
 		var ifaceMethods map[string]bool
 		var funcSigs map[funcSigKey]bool
 		seenTypes := make(map[types.Type]bool)
-		var msets *typeutil.MethodSetCache
-		if p.SSA != nil && p.SSA.Pkg != nil && p.SSA.Pkg.Prog != nil {
-			msets = &p.SSA.Pkg.Prog.MethodSets
-		}
+		var msets typeutil.MethodSetCache
 
 		recordFuncVal := func(v ssa.Value) {
 			if sig, ok := v.Type().Underlying().(*types.Signature); ok {
@@ -170,7 +168,7 @@ func (p *Program) scanDynamicTargets() {
 						t := mi.X.Type()
 						if _, isTP := types.Unalias(t).(*types.TypeParam); isTP {
 							p.hasTypeParamIface = true
-						} else if msets != nil && !seenTypes[t] {
+						} else if !seenTypes[t] {
 							seenTypes[t] = true
 							mset := msets.MethodSet(t)
 							if mset.Len() > 0 && ifaceMethods == nil {
@@ -352,13 +350,14 @@ func buildLocalCallGraphLimit(ssaRes *buildssa.SSA, maxFuncs int) (cg *callgraph
 		}
 		// Include promoted-method wrappers so VTA connects calls through
 		// embedded structs and interfaces to their concrete implementations.
+		var msets typeutil.MethodSetCache
 		for _, member := range ssaRes.Pkg.Members {
 			t, ok := member.(*ssa.Type)
 			if !ok {
 				continue
 			}
 			for _, typ := range []types.Type{t.Type(), types.NewPointer(t.Type())} {
-				mset := ssaRes.Pkg.Prog.MethodSets.MethodSet(typ)
+				mset := msets.MethodSet(typ)
 				for i := range mset.Len() {
 					sel := mset.At(i)
 					if len(sel.Index()) == 1 && !sel.Indirect() {
