@@ -288,6 +288,9 @@ type pkgAnalysis struct {
 	privateParam     func(*ssa.Parameter) bool
 	isFreshCall      func(*ssa.Call) bool
 	isMaybeFreshCall func(*ssa.Call) bool
+
+	// Memoized imported LockSummary facts for foreign functions (nil caches a miss).
+	foreignSummary map[*types.Func]*facts.LockSummary
 }
 
 func hasLockEffect(s *facts.LockSummary) bool {
@@ -299,24 +302,35 @@ func hasLockEffect(s *facts.LockSummary) bool {
 		s.IsLockWrapper || s.Opaque
 }
 
+// foreignLockSummary returns the cached LockSummary fact for a foreign
+// function, or nil if none exists. Callers must not modify the returned value.
+func (a *pkgAnalysis) foreignLockSummary(obj *types.Func) *facts.LockSummary {
+	if obj == nil || obj.Pkg() == nil || obj.Pkg() == a.pass.Pkg {
+		return nil
+	}
+	orig := obj.Origin()
+	if s, ok := a.foreignSummary[orig]; ok {
+		return s
+	}
+	s, ok := facts.ImportLockSummary(a.pass, orig)
+	if !ok {
+		s = nil
+	}
+	if a.foreignSummary == nil {
+		a.foreignSummary = make(map[*types.Func]*facts.LockSummary)
+	}
+	a.foreignSummary[orig] = s
+	return s
+}
+
 // detectLocks performs a single linear pass over the package's SSA (without
 // triggering VTA) to determine whether any lock operation, sync.Once.Do call,
 // or lock-effecting foreign function is reachable in the package.
 func (a *pkgAnalysis) detectLocks() bool {
 	pkg := a.prog.SSA.Pkg
 	seenTypes := make(map[types.Type]bool)
-	seenForeign := make(map[*types.Func]bool)
 	foreignHasLock := func(obj *types.Func) bool {
-		if obj == nil || obj.Pkg() == nil || obj.Pkg() == a.pass.Pkg {
-			return false
-		}
-		if v, ok := seenForeign[obj]; ok {
-			return v
-		}
-		s, ok := facts.ImportLockSummary(a.pass, obj)
-		v := ok && hasLockEffect(s)
-		seenForeign[obj] = v
-		return v
+		return hasLockEffect(a.foreignLockSummary(obj))
 	}
 	var ops []*ssa.Value
 	var msets typeutil.MethodSetCache
@@ -431,9 +445,7 @@ func (a *pkgAnalysis) summary(fn *ssa.Function) *facts.LockSummary {
 		return nil
 	}
 	if obj, ok := fn.Object().(*types.Func); ok {
-		if s, ok := facts.ImportLockSummary(a.pass, obj); ok {
-			return s
-		}
+		return a.foreignLockSummary(obj)
 	}
 	return nil
 }
