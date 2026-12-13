@@ -21,6 +21,14 @@ func Dominates(a, b ssa.Instruction) bool {
 // whenever instr runs, because instr is in one branch of it. holds is that
 // result.
 func Conditions(instr ssa.Instruction, visit func(branch *ssa.If, holds bool)) {
+	VisitConditions(instr, func(branch *ssa.If, holds bool) bool {
+		visit(branch, holds)
+		return true
+	})
+}
+
+// VisitConditions is like Conditions, but stops early if yield returns false.
+func VisitConditions(instr ssa.Instruction, yield func(branch *ssa.If, holds bool) bool) {
 	for b := instr.Block(); b != nil; b = b.Idom() {
 		if len(b.Preds) != 1 {
 			continue
@@ -28,7 +36,9 @@ func Conditions(instr ssa.Instruction, visit func(branch *ssa.If, holds bool)) {
 		pred := b.Preds[0]
 		branch, ok := pred.Instrs[len(pred.Instrs)-1].(*ssa.If)
 		if ok && pred.Succs[0] != pred.Succs[1] {
-			visit(branch, pred.Succs[0] == b)
+			if !yield(branch, pred.Succs[0] == b) {
+				return
+			}
 		}
 	}
 }

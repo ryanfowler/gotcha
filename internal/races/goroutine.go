@@ -39,7 +39,7 @@ func (c *checker) checkGoroutines(s *summary) {
 	entry := c.locks[s.fn]
 	for _, y := range s.accesses {
 		// The caller of fn can signal after fn returns.
-		y.release |= s.after[y.at] | byCancel | bySignal
+		y.release |= s.afterAt(y.at) | byCancel | bySignal
 		if entry != nil && (len(entry.Entry.Locks) > 0 || len(entry.Entry.Maybe) > 0 || entry.Entry.Unknown) {
 			y.held = y.held.union(heldLocks{callerLock: true})
 		}

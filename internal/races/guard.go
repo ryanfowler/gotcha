@@ -21,14 +21,17 @@ type guard struct {
 	loop bool
 }
 
-// guards returns the conditions that control an instruction.
-func guards(instr ssa.Instruction) []guard {
-	var out []guard
-	engine.Conditions(instr, func(branch *ssa.If, holds bool) {
+// visitGuards calls yield for each condition that controls instr, stopping
+// early if yield returns false. It avoids allocating a slice.
+func visitGuards(instr ssa.Instruction, yield func(guard) bool) {
+	engine.VisitConditions(instr, func(branch *ssa.If, holds bool) bool {
 		pred := branch.Block()
 		g := guard{cond: branch.Cond, holds: holds}
 		for _, p := range pred.Preds {
-			g.loop = g.loop || pred.Dominates(p)
+			if pred.Dominates(p) {
+				g.loop = true
+				break
+			}
 		}
 		for {
 			not, ok := g.cond.(*ssa.UnOp)
@@ -37,7 +40,26 @@ func guards(instr ssa.Instruction) []guard {
 			}
 			g.cond, g.holds = not.X, !g.holds
 		}
+		return yield(g)
+	})
+}
+
+// hasGuards reports whether any branch condition controls instr.
+func hasGuards(instr ssa.Instruction) bool {
+	found := false
+	visitGuards(instr, func(guard) bool {
+		found = true
+		return false
+	})
+	return found
+}
+
+// guards returns the conditions that control an instruction.
+func guards(instr ssa.Instruction) []guard {
+	var out []guard
+	visitGuards(instr, func(g guard) bool {
 		out = append(out, g)
+		return true
 	})
 	return out
 }
@@ -109,12 +131,15 @@ func (g guard) isFlag() bool {
 // lazy initialization. An access in a callee that depends on the state
 // is no evidence: the caller can know that the state excludes it.
 func dependsOnState(instr ssa.Instruction, stable func(ssa.Value) bool) bool {
-	for _, g := range guards(instr) {
+	depends := false
+	visitGuards(instr, func(g guard) bool {
 		if !g.loop && !g.comparesToNil(stable) && !g.isSelect() {
-			return true
+			depends = true
+			return false
 		}
-	}
-	return false
+		return true
+	})
+	return depends
 }
 
 // exclude reports whether two instructions of one function cannot run in

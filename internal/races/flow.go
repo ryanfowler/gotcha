@@ -52,15 +52,45 @@ type flow struct {
 	// passes gives the channel sets that an instruction lets pass: the
 	// instruction does not wait on a channel of the set.
 	passes func(ssa.Instruction) signals
-	// free gives, for an instruction, the channel sets for which a path
-	// from the function entry to the instruction avoids the whole set.
+	// reachable records whether each block index is reachable from entry.
+	reachable []bool
+	// free gives, for an instruction whose value differs from everySignal,
+	// the channel sets for which a path from function entry avoids the whole
+	// set. Nil when all reachable instructions have everySignal.
 	free map[ssa.Instruction]signals
-	// after gives the channels on which the function can signal after an
-	// instruction.
+	// after gives, for an instruction whose value is non-zero, the channels
+	// on which the function can signal after the instruction. Nil when no
+	// instruction releases any channel.
 	after map[ssa.Instruction]channel
 	loops []loop
 
 	orders *orders
+}
+
+// freeAt returns the channel sets for which a path from function entry to
+// instr avoids the whole set (0 for unreachable instructions).
+func (f *flow) freeAt(instr ssa.Instruction) signals {
+	if instr == nil || f == nil || instr.Parent() != f.fn {
+		return 0
+	}
+	b := instr.Block()
+	if b == nil || b.Index >= len(f.reachable) || !f.reachable[b.Index] {
+		return 0
+	}
+	if f.free != nil {
+		if s, ok := f.free[instr]; ok {
+			return s
+		}
+	}
+	return everySignal
+}
+
+// afterAt returns the channels on which the function can signal after instr.
+func (f *flow) afterAt(instr ssa.Instruction) channel {
+	if f == nil || f.after == nil {
+		return 0
+	}
+	return f.after[instr]
 }
 
 // loop is a natural loop and the channels on which it can wait.
@@ -72,46 +102,77 @@ type loop struct {
 }
 
 func newFlow(fn *ssa.Function, o *orders, passes func(ssa.Instruction) signals) *flow {
-	f := &flow{fn: fn, orders: o, passes: passes, free: make(map[ssa.Instruction]signals), after: make(map[ssa.Instruction]channel)}
+	f := &flow{fn: fn, orders: o, passes: passes}
 	if len(fn.Blocks) == 0 {
 		return f
 	}
 	f.findLoops()
 
+	f.reachable = make([]bool, len(fn.Blocks))
 	in := make([]signals, len(fn.Blocks))
 	in[0] = everySignal
+	f.reachable[0] = true
 	work := []*ssa.BasicBlock{fn.Blocks[0]}
 	for len(work) > 0 {
 		b := work[0]
 		work = work[1:]
 		s := in[b.Index]
 		for _, instr := range b.Instrs {
-			f.free[instr] = s
+			if s != everySignal {
+				if f.free == nil {
+					f.free = make(map[ssa.Instruction]signals)
+				}
+				f.free[instr] = s
+			} else if f.free != nil {
+				delete(f.free, instr)
+			}
 			s &= passes(instr)
 		}
 		for _, succ := range b.Succs {
 			if next := in[succ.Index] | s&without(f.left(b, succ, nil, nil)|acquiredBy(chosen(b, succ))); next != in[succ.Index] {
+				f.reachable[succ.Index] = true
 				in[succ.Index] = next
 				work = append(work, succ)
 			}
 		}
 	}
 
-	start := make([]channel, len(fn.Blocks)) // releases from the block start on
-	for changed := true; changed; {
-		changed = false
-		for i := len(fn.Blocks) - 1; i >= 0; i-- {
-			b := fn.Blocks[i]
-			var sum channel
-			for _, succ := range b.Succs {
-				sum |= start[succ.Index]
+	// Only run the backward release fixpoint if at least one instruction can
+	// release a channel.
+	hasRelease := false
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if o.of(instr).release != 0 {
+				hasRelease = true
+				break
 			}
-			for j := len(b.Instrs) - 1; j >= 0; j-- {
-				f.after[b.Instrs[j]] = sum
-				sum |= o.of(b.Instrs[j]).release
-			}
-			if sum != start[i] {
-				start[i], changed = sum, true
+		}
+		if hasRelease {
+			break
+		}
+	}
+	if hasRelease {
+		start := make([]channel, len(fn.Blocks)) // releases from the block start on
+		for changed := true; changed; {
+			changed = false
+			for i := len(fn.Blocks) - 1; i >= 0; i-- {
+				b := fn.Blocks[i]
+				var sum channel
+				for _, succ := range b.Succs {
+					sum |= start[succ.Index]
+				}
+				for j := len(b.Instrs) - 1; j >= 0; j-- {
+					if sum != 0 {
+						if f.after == nil {
+							f.after = make(map[ssa.Instruction]channel)
+						}
+						f.after[b.Instrs[j]] = sum
+					}
+					sum |= o.of(b.Instrs[j]).release
+				}
+				if sum != start[i] {
+					start[i], changed = sum, true
+				}
 			}
 		}
 	}
@@ -278,7 +339,7 @@ func (f *flow) leaves(a ssa.Instruction) signals {
 func (f *flow) through() signals {
 	var out signals
 	for _, ret := range f.successes() {
-		out |= f.free[ret]
+		out |= f.freeAt(ret)
 	}
 	return out
 }

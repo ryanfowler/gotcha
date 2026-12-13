@@ -62,7 +62,7 @@ func (c *checker) exportFacts() {
 			rs.Ends = s.ends
 			retObjs := c.returnedObjects(s)
 			for _, a := range c.certainAccesses(s) {
-				if ra, ok := encodeAccess(fn, retObjs, a, s.free[a.at], s.after[a.at]); ok {
+				if ra, ok := encodeAccess(fn, retObjs, a, s.freeAt(a.at), s.afterAt(a.at)); ok {
 					rs.Accesses = append(rs.Accesses, ra)
 					if len(rs.Accesses) >= maxFactAccesses {
 						break
@@ -86,7 +86,7 @@ func (c *checker) exportFacts() {
 					continue
 				}
 				rs.Spawns = append(rs.Spawns, facts.RaceSpawn{
-					Starts:          uint16(s.free[g.at] & g.starts),
+					Starts:          uint16(s.freeAt(g.at) & g.starts),
 					Leaves:          uint16(g.leaves & s.leaves(g.at)),
 					ParallelSubtest: g.parallelSubtest,
 					Accesses:        spAccesses,
@@ -263,7 +263,7 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 		for _, b := range cl.Blocks {
 			for _, instr := range b.Instrs {
 				call, ok := instr.(*ssa.Call)
-				if !ok || call.Call.IsInvoke() || !cf.free[call].has(bySignal) {
+				if !ok || call.Call.IsInvoke() || !cf.freeAt(call).has(bySignal) {
 					continue
 				}
 				v := call.Call.Value
@@ -277,7 +277,7 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 							if idx, ok := fvToParam[fv]; ok {
 								if ptr, ok := fa.X.Type().Underlying().(*types.Pointer); ok {
 									if st, ok := ptr.Elem().Underlying().(*types.Struct); ok && fa.Field < st.NumFields() {
-										return cbSlot{idx: idx, field: st.Field(fa.Field).Name()}, cf.after[call], true
+										return cbSlot{idx: idx, field: st.Field(fa.Field).Name()}, cf.afterAt(call), true
 									}
 								}
 							}
@@ -287,7 +287,7 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 				}
 				if fv, ok := v.(*ssa.FreeVar); ok {
 					if slot, ok := fvToSlot[fv]; ok {
-						return slot, cf.after[call], true
+						return slot, cf.afterAt(call), true
 					}
 				}
 			}
@@ -301,13 +301,13 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 				if slot, ok := paramSlot(x.Call.Value); ok {
 					out = append(out, facts.RaceCallback{
 						ParamIdx: slot.idx, Field: slot.field, Async: true,
-						Starts: uint16(s.free[x]), Leaves: uint16(s.leaves(x)), End: uint8(byIdle),
+						Starts: uint16(s.freeAt(x)), Leaves: uint16(s.leaves(x)), End: uint8(byIdle),
 					})
 				} else if mc, ok := x.Call.Value.(*ssa.MakeClosure); ok {
 					if slot, after, ok := findParamCall(mc); ok {
 						out = append(out, facts.RaceCallback{
 							ParamIdx: slot.idx, Field: slot.field, Async: true,
-							Starts: uint16(s.free[x]), Leaves: uint16(s.leaves(x)), End: uint8(byIdle | after),
+							Starts: uint16(s.freeAt(x)), Leaves: uint16(s.leaves(x)), End: uint8(byIdle | after),
 						})
 					}
 				}
@@ -316,13 +316,13 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 					if slot, ok := paramSlot(arg); ok {
 						out = append(out, facts.RaceCallback{
 							ParamIdx: slot.idx, Field: slot.field, Async: true,
-							Starts: uint16(s.free[x]), Leaves: uint16(s.leaves(x)), End: uint8(byIdle | byCancel | bySignal),
+							Starts: uint16(s.freeAt(x)), Leaves: uint16(s.leaves(x)), End: uint8(byIdle | byCancel | bySignal),
 						})
 					} else if mc, ok := arg.(*ssa.MakeClosure); ok {
 						if slot, after, ok := findParamCall(mc); ok {
 							out = append(out, facts.RaceCallback{
 								ParamIdx: slot.idx, Field: slot.field, Async: true,
-								Starts: uint16(s.free[x]), Leaves: uint16(s.leaves(x)), End: uint8(byIdle | byCancel | bySignal | after),
+								Starts: uint16(s.freeAt(x)), Leaves: uint16(s.leaves(x)), End: uint8(byIdle | byCancel | bySignal | after),
 							})
 						}
 					}
@@ -332,7 +332,7 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 					if slot, ok := paramSlot(x.Call.Value); ok {
 						out = append(out, facts.RaceCallback{
 							ParamIdx: slot.idx, Field: slot.field, Async: false,
-							Starts: uint16(s.free[x]), Leaves: uint16(s.leaves(x)),
+							Starts: uint16(s.freeAt(x)), Leaves: uint16(s.leaves(x)),
 						})
 					}
 				}
@@ -557,16 +557,16 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 			origAt := a.at
 			origEnter := a.enter
 			a.loc, a.at = loc, call
-			a.enter &= inner.free[origAt]
+			a.enter &= inner.freeAt(origAt)
 			if rcb.Async || isGo {
 				a.bodyAt = origAt
 				a.claimed = c.claims(origAt)
 				a.calleeEnter = origEnter
-				a.release |= inner.after[origAt] | channel(rcb.End) | byIdle
+				a.release |= inner.afterAt(origAt) | channel(rcb.End) | byIdle
 				a.held = a.held.translated(move)
 			} else {
 				a.enter &= signals(rcb.Starts)
-				a.release |= inner.after[origAt]
+				a.release |= inner.afterAt(origAt)
 				a.held = a.held.translated(move).union(held[call])
 			}
 			c.noteSplit(&a, call)

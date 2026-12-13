@@ -45,6 +45,12 @@ type summary struct {
 	// mapInserts records objects stored into maps (m[k] = val), so later
 	// accesses to val also alias m[?].
 	mapInserts []mapInsert
+
+	// Lazily cached results of certainAccesses and certainSpawns (read-only).
+	certainAcc     []access
+	certainAccDone bool
+	certainSpw     []spawn
+	certainSpwDone bool
 }
 
 type mapInsert struct {
@@ -183,7 +189,7 @@ func (c *checker) summary(fn *ssa.Function, ctx context) *summary {
 			}
 		}
 	}
-	returns := slices.ContainsFunc(s.returns(), func(ret *ssa.Return) bool { return s.free[ret].has(0) })
+	returns := slices.ContainsFunc(s.returns(), func(ret *ssa.Return) bool { return s.freeAt(ret).has(0) })
 	s.ends = !returns && c.exits(fn)
 	// Prefer a direct write as the example, and then the first in the
 	// source.
@@ -502,10 +508,10 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 	if !isGo {
 		called = c.certainAccesses(inner)
 	}
-	whole := func(a access) signals { return inner.free[a.at] }
-	rest := func(a access) channel { return inner.after[a.at] }
+	whole := func(a access) signals { return inner.freeAt(a.at) }
+	rest := func(a access) channel { return inner.afterAt(a.at) }
 	if isOnce {
-		rest = func(a access) channel { return inner.after[a.at] | bySignal | byLock }
+		rest = func(a access) channel { return inner.afterAt(a.at) | bySignal | byLock }
 	}
 	asIs := func(access) signals { return everySignal }
 	nothing := func(access) channel { return 0 }
@@ -539,7 +545,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			})
 			return
 		}
-		goWhole := func(a access) signals { return inner.free[a.at] & goEnter }
+		goWhole := func(a access) signals { return inner.freeAt(a.at) & goEnter }
 		s.spawns = append(s.spawns, spawn{
 			at: call, pos: call.Pos(), body: target.fn, ctx: target.ctx, starts: everySignal, leaves: everySignal,
 			accesses: thread(called, goWhole, func(a access) channel { return rest(a) | end }, nil, nil, true),
@@ -548,7 +554,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			if len(s.spawns) >= maxSpawns {
 				break
 			}
-			start := func(access) signals { return inner.free[g.at] & g.starts }
+			start := func(access) signals { return inner.freeAt(g.at) & g.starts }
 			accesses := thread(g.accesses, start, nothing, nil, nil, false)
 			if c.claims(g.at) {
 				for i := range accesses {
@@ -590,7 +596,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			}
 			s.addSpawnAtEnd(c, d, spawn{
 				pos: g.pos, body: g.body, ctx: g.ctx,
-				starts: inner.free[g.at] & g.starts, leaves: g.leaves & inner.leaves(g.at),
+				starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
 				parallelSubtest: g.parallelSubtest,
 				accesses:        thread(g.accesses, asIs, nothing, nil, nil, false),
 			})
@@ -622,17 +628,59 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			break
 		}
 		s.spawns = append(s.spawns, spawn{
-			at: call, pos: g.pos, body: g.body, ctx: g.ctx, starts: inner.free[g.at] & g.starts, leaves: g.leaves & inner.leaves(g.at),
+			at: call, pos: g.pos, body: g.body, ctx: g.ctx, starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
 			parallelSubtest: g.parallelSubtest,
 			accesses:        thread(g.accesses, asIs, nothing, nil, nil, false),
 		})
 	}
 }
 
+// filterCertain returns the elements of items whose instruction does not
+// depend on program state, memoizing dependsOnState per basic block and
+// avoiding allocation when every element is certain.
+func filterCertain[T any](items []T, at func(T) ssa.Instruction, stable func(ssa.Value) bool) []T {
+	if len(items) == 0 {
+		return nil
+	}
+	var blockDep map[*ssa.BasicBlock]bool
+	var out []T
+	for i, item := range items {
+		instr := at(item)
+		b := instr.Block()
+		dep, ok := blockDep[b]
+		if !ok {
+			dep = dependsOnState(instr, stable)
+			if blockDep == nil {
+				blockDep = make(map[*ssa.BasicBlock]bool, 4)
+			}
+			blockDep[b] = dep
+		}
+		if dep {
+			if out == nil {
+				out = make([]T, i, len(items)-1)
+				copy(out, items[:i])
+			}
+			continue
+		}
+		if out != nil {
+			out = append(out, item)
+		}
+	}
+	if out == nil {
+		return items
+	}
+	return out
+}
+
 // certainAccesses returns the accesses that a caller of the function of s
 // can rely on: those that do not depend on the state of the program.
+// The returned slice is cached on s and must not be mutated by callers.
 func (c *checker) certainAccesses(s *summary) []access {
-	return slices.DeleteFunc(slices.Clone(s.accesses), func(a access) bool { return dependsOnState(a.at, c.stable) })
+	if !s.certainAccDone {
+		s.certainAccDone = true
+		s.certainAcc = filterCertain(s.accesses, func(a access) ssa.Instruction { return a.at }, c.stable)
+	}
+	return s.certainAcc
 }
 
 // certainSpawns is certainAccesses for the goroutines that a call starts,
@@ -641,8 +689,14 @@ func (c *checker) certainAccesses(s *summary) []access {
 //	if s.closed { return }
 //	s.closed = true
 //	go s.shutdown()
+//
+// The returned slice is cached on s and must not be mutated by callers.
 func (c *checker) certainSpawns(s *summary) []spawn {
-	return slices.DeleteFunc(slices.Clone(s.spawns), func(g spawn) bool { return dependsOnState(g.at, c.stable) })
+	if !s.certainSpwDone {
+		s.certainSpwDone = true
+		s.certainSpw = filterCertain(s.spawns, func(g spawn) ssa.Instruction { return g.at }, c.stable)
+	}
+	return s.certainSpw
 }
 
 // importResolvedCallback imports a single resolved callback (e.g. one element
@@ -672,8 +726,8 @@ func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, c
 			continue
 		}
 		origAt := a.at
-		a.enter &= inner.free[origAt]
-		a.release |= inner.after[origAt]
+		a.enter &= inner.freeAt(origAt)
+		a.release |= inner.afterAt(origAt)
 		a.loc, a.at = loc, call
 		a.calls = append(slices.Clone(via), a.calls...)
 		a.held = a.held.translated(move).union(held[call])
@@ -698,7 +752,7 @@ func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, c
 		if len(out) > 0 {
 			s.spawns = append(s.spawns, spawn{
 				at: call, pos: g.pos, body: g.body, ctx: g.ctx,
-				starts: inner.free[g.at] & g.starts, leaves: g.leaves & inner.leaves(g.at),
+				starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
 				parallelSubtest: g.parallelSubtest,
 				accesses:        out,
 			})
@@ -1119,20 +1173,21 @@ func (c *checker) maySpawnInFunc(instr ssa.Instruction) bool {
 //		go func() { if i == 0 { a = f() } else { b = g() } }()
 //	}
 func (c *checker) noteSplit(a *access, instr ssa.Instruction) {
-	for _, g := range guards(instr) {
+	visitGuards(instr, func(g guard) bool {
 		a.maybe = a.maybe || !g.loop
 		value, ok := g.comparedValue()
 		if !ok {
-			continue
+			return true
 		}
 		if load, ok := value.(*ssa.UnOp); ok && isLoad(load) {
 			if l, ok := c.locator().Locate(load.X); ok {
 				a.splitOn = append(a.splitOn, l)
-				continue
+				return true
 			}
 		}
 		a.split = true
-	}
+		return true
+	})
 }
 
 // accesses returns the accesses of one instruction. A call of a function
@@ -1714,7 +1769,7 @@ func (c *checker) unconditionalParallelCall(fn *ssa.Function) *ssa.Call {
 			if m == nil || m.Name() != "Parallel" || !isSubtestT(recv) {
 				continue
 			}
-			if len(guards(call)) > 0 {
+			if hasGuards(call) {
 				continue
 			}
 			domAll := true
