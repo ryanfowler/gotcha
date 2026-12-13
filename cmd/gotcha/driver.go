@@ -503,23 +503,24 @@ func (s *factSet) exportOwn() *pkgFacts {
 
 // pkgNode represents one package in the bottom-up analysis DAG.
 type pkgNode struct {
-	pkg        *packages.Package
-	isRoot     bool
-	deps       []*pkgNode
-	rdeps      []*pkgNode
-	remDeps    atomic.Int32
-	remConsume atomic.Int32
+	pkg             *packages.Package
+	isRoot          bool
+	deps            []*pkgNode
+	rdeps           []*pkgNode
+	transDeps       []*pkgNode // transitive dependencies; cleared once node finishes
+	remDeps         atomic.Int32
+	remConsume      atomic.Int32
+	remTransConsume atomic.Int32
 
 	// Precomputed cache keys (empty if caching disabled or uncacheable).
 	rootCacheKey string
 	factCacheKey string
 
-	// Compact outputs: ownFacts holds this package's own immutable facts
-	// shared read-only with downstream importers. exportData is only
-	// populated when pkg.ExportFile is empty and cleared as soon as
-	// remConsume hits 0.
-	ownFacts   *pkgFacts
+	// Shared read-only outputs for downstream importers, cleared as soon as
+	// remTransConsume (or remConsume for exportData) hits 0.
+	tpkg       *types.Package
 	exportData []byte
+	ownFacts   *pkgFacts
 
 	// Root-only outputs.
 	findings []report.Finding
@@ -656,6 +657,36 @@ func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCach
 		}
 	}
 
+	// Compute transitive dependencies once per node and count transitive
+	// consumers so tpkg and ownFacts can be released as soon as the last
+	// package that transitively depends on a node finishes.
+	transSeen := make(map[*pkgNode]int, len(allNodes))
+	var markTrans func(root, cur *pkgNode, gen int)
+	markTrans = func(root, cur *pkgNode, gen int) {
+		for _, dn := range cur.deps {
+			if transSeen[dn] == gen {
+				continue
+			}
+			transSeen[dn] = gen
+			root.transDeps = append(root.transDeps, dn)
+			dn.remTransConsume.Add(1)
+			markTrans(root, dn, gen)
+		}
+	}
+	for i, n := range allNodes {
+		markTrans(n, n, i+1)
+	}
+
+	// Share compact *types.Package instances and a single FileSet only when
+	// the disk cache is disabled (so every package belongs to one consistent
+	// type universe and ExportFile reads in cache mode never mix with shared
+	// packages or accumulate files in a shared FileSet).
+	shareTypes := cache == nil
+	var sharedFset *token.FileSet
+	if shareTypes {
+		sharedFset = token.NewFileSet()
+	}
+
 	ready := make(chan *pkgNode, len(allNodes))
 	for _, n := range allNodes {
 		n.remDeps.Store(int32(len(n.deps)))
@@ -696,17 +727,26 @@ func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCach
 					if !ok {
 						return
 					}
-					if err := processNode(s, plan, node, cache); err != nil {
+					if err := processNode(s, plan, sharedFset, node, cache); err != nil {
 						setErr(err)
 						return
 					}
-					// Release direct dependencies' in-memory exportData once
-					// all of their consumers have finished.
+					// Release direct dependencies' fallback exportData once
+					// all direct consumers have finished.
 					for _, dep := range node.deps {
 						if dep.remConsume.Add(-1) == 0 {
 							dep.exportData = nil
 						}
 					}
+					// Release transitive dependencies' shared tpkg and ownFacts
+					// once all of their transitive consumers have finished.
+					for _, dep := range node.transDeps {
+						if dep.remTransConsume.Add(-1) == 0 {
+							dep.tpkg = nil
+							dep.ownFacts = nil
+						}
+					}
+					node.transDeps = nil
 					// Schedule reverse dependencies whose inputs are all ready.
 					for _, rdep := range node.rdeps {
 						if rdep.remDeps.Add(-1) == 0 {
@@ -744,7 +784,9 @@ func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCach
 	return res, nil
 }
 
-func processNode(s *suite.Suite, plan *analyzerPlan, node *pkgNode, cache *diskCache) error {
+func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, node *pkgNode, cache *diskCache) error {
+	shareTypes := sharedFset != nil
+	transDeps := node.transDeps
 	needForRdeps := len(node.rdeps) > 0
 	needExportFallback := needForRdeps && node.pkg.ExportFile == ""
 
@@ -794,7 +836,7 @@ func processNode(s *suite.Suite, plan *analyzerPlan, node *pkgNode, cache *diskC
 	}
 
 	// If this is a non-root package and no analyzers export facts,
-	// we only need to type-check if reverse deps need its exportData.
+	// we only need to type-check if reverse deps need its type info.
 	analyzers := plan.rootAnalyzers
 	if !node.isRoot {
 		analyzers = plan.depAnalyzers
@@ -803,11 +845,20 @@ func processNode(s *suite.Suite, plan *analyzerPlan, node *pkgNode, cache *diskC
 		}
 	}
 
-	// 1. Parse source files into a fresh, package-local FileSet.
-	fset := token.NewFileSet()
+	// 1. Parse source files. Non-root dependency packages never emit
+	// diagnostics or check //gotcha:ignore comments, so they skip comment
+	// parsing.
+	fset := sharedFset
+	if fset == nil {
+		fset = token.NewFileSet()
+	}
+	parseMode := parser.SkipObjectResolution
+	if node.isRoot {
+		parseMode |= parser.ParseComments
+	}
 	files := make([]*ast.File, 0, len(node.pkg.CompiledGoFiles))
 	for _, filename := range node.pkg.CompiledGoFiles {
-		f, err := parser.ParseFile(fset, filename, nil, parser.ParseComments)
+		f, err := parser.ParseFile(fset, filename, nil, parseMode)
 		if err != nil {
 			node.pkgErr = err
 			return nil
@@ -815,7 +866,11 @@ func processNode(s *suite.Suite, plan *analyzerPlan, node *pkgNode, cache *diskC
 		files = append(files, f)
 	}
 
-	// 2. Type-check against direct imports' export data.
+	// 2. Type-check against direct imports. When shareTypes is enabled
+	// (cache off), each dependency does one compact gcexportdata round-trip
+	// and shares the resulting *types.Package across all importers so export
+	// data is not re-decoded per importer. In cache mode, dependencies are
+	// loaded from ExportFile (or fallback exportData) into a local FileSet.
 	depByPkg := make(map[*packages.Package]*pkgNode, len(node.deps))
 	for _, dn := range node.deps {
 		depByPkg[dn.pkg] = dn
@@ -830,6 +885,11 @@ func processNode(s *suite.Suite, plan *analyzerPlan, node *pkgNode, cache *diskC
 		canonicalPath := importPath
 		if depPkg != nil {
 			canonicalPath = depPkg.PkgPath
+			if shareTypes {
+				if dn := depByPkg[depPkg]; dn != nil && dn.tpkg != nil {
+					return dn.tpkg, nil
+				}
+			}
 		}
 		if tp, ok := imports[canonicalPath]; ok && tp.Complete() {
 			return tp, nil
@@ -890,46 +950,62 @@ func processNode(s *suite.Suite, plan *analyzerPlan, node *pkgNode, cache *diskC
 		return nil
 	}
 
-	if needExportFallback {
-		var buf bytes.Buffer
-		if err := gcexportdata.Write(&buf, fset, tpkg); err != nil {
-			return fmt.Errorf("write export data for %s: %w", node.pkg.ID, err)
+	if needForRdeps {
+		if shareTypes {
+			// Round-trip through gcexportdata once so the shared *types.Package
+			// retains only the exported API surface (dropping function body
+			// scopes, local variables, and unexported declarations).
+			var buf bytes.Buffer
+			if err := gcexportdata.Write(&buf, fset, tpkg); err != nil {
+				return fmt.Errorf("write export data for %s: %w", node.pkg.ID, err)
+			}
+			compactImports := make(map[string]*types.Package, len(transDeps))
+			for _, dn := range transDeps {
+				if dn.tpkg != nil {
+					compactImports[dn.pkg.PkgPath] = dn.tpkg
+				}
+			}
+			compactPkg, err := gcexportdata.Read(&buf, fset, compactImports, node.pkg.PkgPath)
+			if err != nil {
+				return fmt.Errorf("read compact export data for %s: %w", node.pkg.ID, err)
+			}
+			node.tpkg = compactPkg
+		} else if needExportFallback {
+			var buf bytes.Buffer
+			if err := gcexportdata.Write(&buf, fset, tpkg); err != nil {
+				return fmt.Errorf("write export data for %s: %w", node.pkg.ID, err)
+			}
+			node.exportData = buf.Bytes()
 		}
-		node.exportData = buf.Bytes()
 	}
 
 	if len(analyzers) == 0 {
 		return nil
 	}
 
-	// 3. Attach own-facts for every imported package present in imports
-	// (both direct imports and indirect packages referenced in their APIs).
-	// Object facts are resolved lazily on demand in factSet.
-	// Note: unlike checker.Analyze, package facts from indirect dependencies
-	// not referenced in export data are not inherited; this matches
-	// unitchecker semantics and is sound for all current package facts
-	// (NoWait, AtomicFields), which describe the exporting package's own
-	// functions and fields.
-	// Walking node's own transitive deps guarantees every looked-up node
-	// has already completed (data-race free) and picks the exact package
-	// variant (e.g. non-test vs test variant) that node depends on.
-	transDepByPath := make(map[string]*pkgNode, len(imports))
-	var collectDeps func(n *pkgNode)
-	collectDeps = func(n *pkgNode) {
-		for _, dn := range n.deps {
-			if _, seen := transDepByPath[dn.pkg.PkgPath]; seen {
-				continue
+	// 3. Attach own-facts for every imported package (both shared in-memory
+	// *types.Package instances from transDeps and any packages loaded via
+	// gcexportdata.Read into imports).
+	importedFacts := make(map[*types.Package]*pkgFacts, len(transDeps)+len(imports))
+	if shareTypes {
+		for _, dn := range transDeps {
+			if dn.tpkg != nil && dn.ownFacts != nil {
+				importedFacts[dn.tpkg] = dn.ownFacts
 			}
-			transDepByPath[dn.pkg.PkgPath] = dn
-			collectDeps(dn)
 		}
 	}
-	collectDeps(node)
-
-	importedFacts := make(map[*types.Package]*pkgFacts, len(imports))
-	for pkgPath, factPkg := range imports {
-		if dn := transDepByPath[pkgPath]; dn != nil && dn.ownFacts != nil {
-			importedFacts[factPkg] = dn.ownFacts
+	if len(imports) > 0 {
+		transDepByPath := make(map[string]*pkgNode, len(transDeps))
+		for _, dn := range transDeps {
+			transDepByPath[dn.pkg.PkgPath] = dn
+		}
+		for pkgPath, factPkg := range imports {
+			if _, ok := importedFacts[factPkg]; ok {
+				continue
+			}
+			if dn := transDepByPath[pkgPath]; dn != nil && dn.ownFacts != nil {
+				importedFacts[factPkg] = dn.ownFacts
+			}
 		}
 	}
 	fsetFacts := newFactSet(tpkg, importedFacts)
@@ -1041,21 +1117,24 @@ func processNode(s *suite.Suite, plan *analyzerPlan, node *pkgNode, cache *diskC
 			findings = append(findings, s.Findings(res)...)
 			matrices = append(matrices, s.Matrices(res)...)
 		}
-		ignores := &report.IgnoreSet{}
-		ignores.AddFiles(fset, files)
-		findings, _ = ignores.Filter(findings)
+		if len(findings) > 0 {
+			ignores := &report.IgnoreSet{}
+			ignores.AddFiles(fset, files)
+			findings, _ = ignores.Filter(findings)
+		}
 		node.findings = findings
 		node.matrices = matrices
 	}
 
 	// 6. Export this package's own facts for downstream importers and/or
 	// the disk cache.
-	if needForRdeps || (cache != nil && node.factCacheKey != "") {
+	needCacheFacts := cache != nil && node.factCacheKey != ""
+	if needForRdeps || needCacheFacts {
 		pf := fsetFacts.exportOwn()
 		if needForRdeps {
 			node.ownFacts = pf
 		}
-		if cache != nil && node.factCacheKey != "" {
+		if needCacheFacts {
 			// Verify source files did not change during analysis.
 			if cache.verifyUnchanged(node.pkg) {
 				encoded, err := pf.encodeGob(node.pkg.PkgPath)
