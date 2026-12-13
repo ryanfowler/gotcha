@@ -1126,3 +1126,196 @@ func Both() {
 		analysistest.Run(t, d, diagOnly(onlyIn), "p")
 	})
 }
+
+func TestSendAfterCloseAndDeferBranchDoubleClose(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import "os"
+
+type stableHolder struct {
+	ch chan int
+}
+
+type holder struct {
+	ch chan int
+}
+
+func (h *holder) reset() {
+	h.ch = make(chan int, 1)
+}
+
+// --- send-after-close positives ---
+
+func DirectSendAfterClose() {
+	ch := make(chan int, 1)
+	close(ch)
+	ch <- 1 // want ` + "`" + `channel .* is sent on here after already being closed` + "`" + `
+}
+
+func ConditionalSendAfterClose(x bool) {
+	ch := make(chan int, 1)
+	close(ch)
+	if x {
+		ch <- 1 // want ` + "`" + `channel .* is sent on here after already being closed` + "`" + `
+	}
+}
+
+func SelectSendAfterClose() {
+	ch := make(chan int, 1)
+	close(ch)
+	select {
+	case ch <- 1: // want ` + "`" + `channel .* is sent on here after already being closed` + "`" + `
+	default:
+	}
+}
+
+func FieldSendAfterClose(h *stableHolder) {
+	close(h.ch)
+	h.ch <- 1 // want ` + "`" + `channel h\.ch is sent on here after already being closed` + "`" + `
+}
+
+// --- double-close expanded Case 3 positives ---
+
+func DeferCloseAndConditionalDirectClose(x bool) {
+	ch := make(chan int)
+	defer close(ch)
+	if x {
+		close(ch) // want ` + "`" + `channel .* is closed here and again by deferred close` + "`" + `
+	}
+}
+
+func DeferCloseAndConditionalFieldClose(h *stableHolder, x bool) {
+	defer close(h.ch)
+	if x {
+		close(h.ch) // want ` + "`" + `channel h\.ch is closed here and again by deferred close` + "`" + `
+	}
+}
+
+// --- Traps (must stay silent) ---
+
+func SendBeforeCloseSafe() {
+	ch := make(chan int, 1)
+	ch <- 1
+	close(ch)
+}
+
+func DeferCloseThenSendSafe() {
+	ch := make(chan int, 1)
+	defer close(ch)
+	ch <- 1
+}
+
+func DisjointCloseAndSendSafe(x bool) {
+	ch := make(chan int, 1)
+	if x {
+		close(ch)
+	}
+	if !x {
+		ch <- 1
+	}
+}
+
+func ReassignedLocalChanSendSafe() {
+	ch := make(chan int, 1)
+	close(ch)
+	ch = make(chan int, 1)
+	ch <- 1
+}
+
+func NilLocalChanSelectSendSafe() {
+	ch := make(chan int, 1)
+	close(ch)
+	ch = nil
+	select {
+	case ch <- 1:
+	default:
+	}
+}
+
+func ReassignedFieldChanSendSafe(h *holder) {
+	close(h.ch)
+	h.ch = make(chan int, 1)
+	h.ch <- 1
+}
+
+func ResetFieldChanSendSafe(h *holder) {
+	close(h.ch)
+	h.reset()
+	h.ch <- 1
+}
+
+func RecoverSendAfterCloseSafe() {
+	defer func() { _ = recover() }()
+	ch := make(chan int, 1)
+	close(ch)
+	ch <- 1
+}
+
+func ExitBeforeSendSafe() {
+	ch := make(chan int, 1)
+	close(ch)
+	os.Exit(1)
+	ch <- 1
+}
+
+func DeferCloseBranchExitsSafe(x bool) {
+	ch := make(chan int)
+	defer close(ch)
+	if x {
+		close(ch)
+		os.Exit(1)
+	}
+}
+
+func DeferCloseBranchExitBeforeCloseSafe(x bool) {
+	ch := make(chan int)
+	defer close(ch)
+	if x {
+		os.Exit(1)
+		close(ch)
+	}
+}
+
+func DeferCloseFieldReassignedBeforeBranchCloseSafe(h *holder, x bool) {
+	defer close(h.ch)
+	if x {
+		h.ch = make(chan int)
+		close(h.ch)
+	}
+}
+
+func LoopReassignedChanSendSafe(n int) {
+	ch := make(chan int, 1)
+	for i := 0; i < n; i++ {
+		ch <- i
+		close(ch)
+		ch = make(chan int, 1)
+	}
+	close(ch)
+}
+
+func IndexedChansSafe(chs []chan int) {
+	close(chs[0])
+	chs[1] <- 1
+}
+
+func NilChanSendAfterCloseSafe() {
+	var ch chan int
+	close(ch)
+	ch <- 1
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := races.NewAnalyzer(races.Config{
+		Rules: map[string]bool{
+			report.RuleDoubleClose:    true,
+			report.RuleSendAfterClose: true,
+		},
+	})
+	analysistest.Run(t, dir, diagOnly(a), "p")
+}

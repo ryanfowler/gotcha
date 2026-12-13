@@ -24,6 +24,7 @@ const RACE_RULES = [
   "goroutine-race",
   "close-send-race",
   "double-close",
+  "send-after-close",
   "mixed-atomic-access",
   "test-use-after-end",
   "test-fatal-in-goroutine",

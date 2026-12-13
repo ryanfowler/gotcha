@@ -10,12 +10,17 @@
 //   - close-send-race: one goroutine closes a channel, and another can
 //     send on it or close it at the same time;
 //   - double-close: a channel is closed more than once on the same path;
+//   - send-after-close: a channel is sent on after it was already closed;
 //   - mixed-atomic-access: a struct field is used with sync/atomic in
 //     one place and without it in another;
 //   - test-use-after-end: a goroutine uses a *testing.T, and the test can
 //     end before that;
 //   - test-fatal-in-goroutine: a goroutine calls Fatal, FailNow, or Skip
-//     on a *testing.T or *testing.B.
+//     on a *testing.T or *testing.B;
+//   - wg-add-in-goroutine: sync.WaitGroup.Add is called inside a goroutine
+//     that Wait can outrun;
+//   - wg-add-after-go: sync.WaitGroup.Add is called after a go statement
+//     whose goroutine calls Done.
 //
 // A finding needs positive evidence for each step: the two accesses name
 // the same memory, at least one is a write, no common lock is held, and
@@ -88,6 +93,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"close-send-race: one goroutine closes a channel, and another can send\n" +
 			"on it or close it at the same time.\n" +
 			"double-close: a channel is closed more than once on the same path.\n" +
+			"send-after-close: a channel is sent on after it was already closed.\n" +
 			"mixed-atomic-access: a struct field is used with sync/atomic in one\n" +
 			"place and without it in another.\n" +
 			"test-use-after-end: a goroutine can use a test after the test ends.\n" +
@@ -97,7 +103,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {
 			needGoroutines := cfg.enabled(report.RuleGoroutineRace) || cfg.enabled(report.RuleCloseRace) || cfg.enabled(report.RuleTestEnd) || cfg.enabled(report.RuleTestFatal) || cfg.enabled(report.RuleWGAddInGoroutine) || cfg.enabled(report.RuleWGAddAfterGo)
-			needDoubleClose := !cfg.FactsOnly && cfg.enabled(report.RuleDoubleClose)
+			needCloseChecks := !cfg.FactsOnly && (cfg.enabled(report.RuleDoubleClose) || cfg.enabled(report.RuleSendAfterClose))
 			needAtomics := cfg.enabled(report.RuleMixedAtomic)
 			if cfg.FactsOnly {
 				if (!needGoroutines && !needAtomics) || skipFactPkg(pass.Pkg.Path()) {
@@ -121,7 +127,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			for _, fi := range pass.ResultOf[locksetAnalyzer].(*lockset.Result).Funcs {
 				c.locks[fi.Fn] = fi
 			}
-			if needGoroutines || needAtomics || needDoubleClose {
+			if needGoroutines || needAtomics || needCloseChecks {
 				c.findReassigned()
 			}
 			if needGoroutines {
@@ -141,8 +147,8 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 				}
 				c.exportFacts()
 			}
-			if needDoubleClose {
-				c.checkDoubleClose()
+			if needCloseChecks {
+				c.checkChannelClose()
 			}
 			if needAtomics {
 				if cfg.FactsOnly {
