@@ -1712,8 +1712,11 @@ import (
 	"bytes"
 	"encoding/csv"
 	"encoding/xml"
+	"io"
+	"mime/multipart"
 	"strings"
 	"sync"
+	"text/scanner"
 	"text/tabwriter"
 )
 
@@ -1851,6 +1854,35 @@ func BufioScannerConcurrentReadSafe() {
 		_ = sc.Text()
 	}()
 	_ = sc.Err()
+}
+
+func MultipartWriterRace() {
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	go func() {
+		_ = mw.WriteField("k", "v")
+	}()
+	_ = mw.Close() // want ` + "`" + `mw\.lastpart is written here and written at` + "`" + `
+}
+
+func TextScannerRace() {
+	var sc scanner.Scanner
+	sc.Init(strings.NewReader("a b c"))
+	go func() {
+		sc.Scan()
+	}()
+	_ = sc.TokenText() // want ` + "`" + `sc is read here and written at` + "`" + `
+}
+
+func MultipartStreamingUploadSafe() (io.Reader, string) {
+	pr, pw := io.Pipe()
+	mw := multipart.NewWriter(pw)
+	go func() {
+		_ = mw.WriteField("k", "v")
+		_ = mw.Close()
+		_ = pw.Close()
+	}()
+	return pr, mw.FormDataContentType()
 }
 `,
 	})

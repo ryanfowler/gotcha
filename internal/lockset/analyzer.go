@@ -1533,6 +1533,26 @@ func mutatingStdlibArg(call *ssa.CallCommon) (ssa.Value, bool) {
 				return call.Args[0], true
 			}
 		}
+	case "text/scanner":
+		if recv == "Scanner" {
+			switch name {
+			case "Init", "Scan", "Next":
+				return call.Args[0], true
+			}
+		}
+	case "mime/multipart":
+		switch recv {
+		case "Reader":
+			switch name {
+			case "NextPart", "NextRawPart", "ReadForm":
+				return call.Args[0], true
+			}
+		case "Writer":
+			switch name {
+			case "CreatePart", "CreateFormFile", "CreateFormField", "WriteField", "SetBoundary", "Close":
+				return call.Args[0], true
+			}
+		}
 	case "archive/tar":
 		switch recv {
 		case "Reader":

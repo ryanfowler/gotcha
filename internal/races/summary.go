@@ -1527,8 +1527,8 @@ func (c *checker) stdlibUses(instr ssa.CallInstruction, ctx context) []access {
 		"bufio", "math/rand", "math/rand/v2",
 		"net/http", "net/url",
 		"encoding/binary", "encoding/hex", "encoding/base64", "encoding/base32", "encoding/json",
-		"encoding/csv", "encoding/xml", "text/tabwriter",
-		"archive/tar", "archive/zip",
+		"encoding/csv", "encoding/xml", "text/tabwriter", "text/scanner",
+		"archive/tar", "archive/zip", "mime/multipart",
 		"compress/gzip", "compress/zlib", "compress/flate",
 		"hash/maphash":
 	default:
@@ -1889,6 +1889,40 @@ func (c *checker) stdlibUses(instr ssa.CallInstruction, ctx context) []access {
 					addRecv(true)
 				case "Bytes", "Text", "Err":
 					addRecv(false)
+				}
+			}
+		}
+	case "text/scanner":
+		if m, ok := callee.Object().(*types.Func); ok && recvName(m) == "Scanner" {
+			switch name {
+			case "Init", "Scan", "Next":
+				addRecv(true)
+			case "Peek", "TokenText", "Pos":
+				// Peek/TokenText may lazily initialize on first call after Init,
+				// but subsequent calls are read-only; model as reads to avoid FPs.
+				addRecv(false)
+			}
+		}
+	case "mime/multipart":
+		if m, ok := callee.Object().(*types.Func); ok {
+			switch recvName(m) {
+			case "Reader":
+				switch name {
+				case "NextPart", "NextRawPart", "ReadForm":
+					addRecv(true)
+				}
+			case "Writer":
+				switch name {
+				case "CreatePart", "CreateFormFile", "CreateFormField", "WriteField", "Close":
+					if l, ok := lc.Locate(common.Args[0]); ok {
+						l.Path += ".lastpart"
+						out = append(out, access{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: true})
+					}
+				case "SetBoundary":
+					if l, ok := lc.Locate(common.Args[0]); ok {
+						l.Path += ".boundary"
+						out = append(out, access{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: true})
+					}
 				}
 			}
 		}
