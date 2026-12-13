@@ -7,6 +7,10 @@ const LOCK_RULES = [
   "unlocked-field-access",
   "unlocked-access-outlier",
   "write-under-rlock",
+  "self-deadlock",
+  "lock-order-inversion",
+  "mismatched-unlock",
+  "double-unlock",
 ];
 const UNSAFE_RULES = [
   "uintptr-safepoint",
@@ -19,8 +23,11 @@ const UNSAFE_RULES = [
 const RACE_RULES = [
   "goroutine-race",
   "close-send-race",
+  "double-close",
   "mixed-atomic-access",
   "test-use-after-end",
+  "test-fatal-in-goroutine",
+  "wg-add-in-goroutine",
 ];
 
 // The cell statuses, worst first. A cell with several accesses shows

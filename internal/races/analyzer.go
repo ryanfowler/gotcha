@@ -9,6 +9,7 @@
 //     after it, or a second goroutine, uses the same memory;
 //   - close-send-race: one goroutine closes a channel, and another can
 //     send on it or close it at the same time;
+//   - double-close: a channel is closed more than once on the same path;
 //   - mixed-atomic-access: a struct field is used with sync/atomic in
 //     one place and without it in another;
 //   - test-use-after-end: a goroutine uses a *testing.T, and the test can
@@ -86,6 +87,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"same variable, and nothing orders the two accesses.\n" +
 			"close-send-race: one goroutine closes a channel, and another can send\n" +
 			"on it or close it at the same time.\n" +
+			"double-close: a channel is closed more than once on the same path.\n" +
 			"mixed-atomic-access: a struct field is used with sync/atomic in one\n" +
 			"place and without it in another.\n" +
 			"test-use-after-end: a goroutine can use a test after the test ends.\n" +
@@ -95,6 +97,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {
 			needGoroutines := cfg.enabled(report.RuleGoroutineRace) || cfg.enabled(report.RuleCloseRace) || cfg.enabled(report.RuleTestEnd) || cfg.enabled(report.RuleTestFatal) || cfg.enabled(report.RuleWGAddInGoroutine)
+			needDoubleClose := !cfg.FactsOnly && cfg.enabled(report.RuleDoubleClose)
 			needAtomics := cfg.enabled(report.RuleMixedAtomic)
 			if cfg.FactsOnly {
 				if (!needGoroutines && !needAtomics) || skipFactPkg(pass.Pkg.Path()) {
@@ -118,7 +121,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			for _, fi := range pass.ResultOf[locksetAnalyzer].(*lockset.Result).Funcs {
 				c.locks[fi.Fn] = fi
 			}
-			if needGoroutines || needAtomics {
+			if needGoroutines || needAtomics || needDoubleClose {
 				c.findReassigned()
 			}
 			if needGoroutines {
@@ -137,6 +140,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 					visit(s)
 				}
 				c.exportFacts()
+			}
+			if needDoubleClose {
+				c.checkDoubleClose()
 			}
 			if needAtomics {
 				if cfg.FactsOnly {

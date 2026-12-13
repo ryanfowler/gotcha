@@ -31,6 +31,7 @@ const (
 	RuleCgoNestedPtr        = "cgo-nested-ptr"
 	RuleGoroutineRace       = "goroutine-race"
 	RuleCloseRace           = "close-send-race"
+	RuleDoubleClose         = "double-close"
 	RuleMixedAtomic         = "mixed-atomic-access"
 	RuleTestEnd             = "test-use-after-end"
 	RuleTestFatal           = "test-fatal-in-goroutine"
@@ -95,6 +96,9 @@ var Rules = []RuleInfo{
 	{RuleCloseRace, ModuleRaces, SeverityError,
 		"Channel closed while another goroutine can send on it or close it",
 		"A send on a closed channel panics, and so does a second close. Close the channel in the goroutine that sends, or wait for all the senders first.", false},
+	{RuleDoubleClose, ModuleRaces, SeverityError,
+		"Channel closed more than once on the same execution path",
+		"Closing a channel that has already been closed panics. Remove the duplicate close, or avoid combining an explicit close with a deferred close on the same path.", false},
 	{RuleMixedAtomic, ModuleRaces, SeverityWarning,
 		"Struct field accessed both with and without sync/atomic",
 		"An atomic access does not protect against a plain access at the same time. Use sync/atomic for every access, or give the field a type of sync/atomic, such as atomic.Int64. The code can be correct if the plain access cannot run at the same time as another goroutine.", true},

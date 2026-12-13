@@ -530,3 +530,286 @@ func TestConditionalFatalHelperNoUseAfterEnd(t *testing.T) {
 	})
 	analysistest.Run(t, dir2, diagOnly(onlyEnd), "q")
 }
+
+func TestDoubleClose(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import "os"
+
+type StableHolder struct {
+	ch chan int
+}
+
+func NewStableHolder() *StableHolder {
+	return &StableHolder{ch: make(chan int)}
+}
+
+type ReassignedHolder struct {
+	ch chan int
+}
+
+func (r *ReassignedHolder) Reset() {
+	r.ch = make(chan int)
+}
+
+// --- Positives ---
+
+func DirectDoubleClose() {
+	ch := make(chan int)
+	close(ch)
+	close(ch) // want ` + "`" + `channel chan int is closed again here after already being closed` + "`" + `
+}
+
+func DeferAndExplicitClose(cond bool) int {
+	ch := make(chan int)
+	defer close(ch)
+	if cond {
+		close(ch) // want ` + "`" + `channel chan int is closed here and again by deferred close` + "`" + `
+		return 1
+	}
+	return 2
+}
+
+func DeferAndExplicitCloseMultiReturn(a, b bool) int {
+	ch := make(chan int)
+	defer close(ch)
+	close(ch) // want ` + "`" + `channel chan int is closed here and again by deferred close` + "`" + `
+	if a {
+		return 1
+	}
+	if b {
+		return 2
+	}
+	return 3
+}
+
+func DuplicateDeferClose(a, b bool) int {
+	ch := make(chan int)
+	defer close(ch)
+	defer close(ch) // want ` + "`" + `channel chan int has a duplicate deferred close here` + "`" + `
+	if a {
+		return 1
+	}
+	if b {
+		return 2
+	}
+	return 3
+}
+
+func CapturedChanDeferAndExplicitClose(cond bool) int {
+	ch := make(chan int)
+	go func() { <-ch }()
+	defer close(ch)
+	if cond {
+		close(ch) // want ` + "`" + `channel ch is closed here and again by deferred close` + "`" + `
+		return 1
+	}
+	return 2
+}
+
+func ParamDoubleClose(ch chan int) {
+	close(ch)
+	close(ch) // want ` + "`" + `channel ch is closed again here after already being closed` + "`" + `
+}
+
+func (s *StableHolder) StableFieldDoubleClose() {
+	close(s.ch)
+	close(s.ch) // want ` + "`" + `channel s\.ch is closed again here after already being closed` + "`" + `
+}
+
+func SendOnlyConversionDoubleClose() {
+	ch := make(chan int)
+	var sc chan<- int = ch
+	close(ch)
+	close(sc) // want ` + "`" + `channel chan int is closed again here after already being closed` + "`" + `
+}
+
+// --- Traps ---
+
+func EarlyReturnWithoutDeferSafe(cond bool) {
+	ch := make(chan int)
+	if cond {
+		close(ch)
+		return
+	}
+	close(ch)
+}
+
+func BoolFlagGuardedCloseSafe(cond bool) {
+	ch := make(chan int)
+	closed := false
+	if cond {
+		close(ch)
+		closed = true
+	}
+	if !closed {
+		close(ch)
+	}
+}
+
+func ReassignedLocalChanSafe() {
+	ch := make(chan int)
+	close(ch)
+	ch = make(chan int)
+	close(ch)
+}
+
+func ReassignedCapturedChanSafe() {
+	ch := make(chan int)
+	go func() { <-ch }()
+	close(ch)
+	ch = make(chan int)
+	close(ch)
+}
+
+func (r *ReassignedHolder) ReassignedFieldSafe() {
+	close(r.ch)
+	r.Reset()
+	close(r.ch)
+}
+
+func DeferAfterEarlyCloseSafe(cond bool) {
+	ch := make(chan int)
+	if cond {
+		close(ch)
+		return
+	}
+	defer close(ch)
+}
+
+func RecoverSwallowsDoubleCloseSafe(ch chan int) {
+	defer func() { _ = recover() }()
+	close(ch)
+	close(ch)
+}
+
+const constFalse = false
+
+func UnreachableSecondCloseSafe() {
+	ch := make(chan int)
+	close(ch)
+	if constFalse {
+		close(ch)
+	}
+}
+
+func AfterOsExitSafe() {
+	ch := make(chan int)
+	defer close(ch)
+	close(ch)
+	os.Exit(1)
+}
+
+func ConditionalDeferSafe(cond bool) {
+	ch := make(chan int)
+	if cond {
+		defer close(ch)
+		return
+	}
+	close(ch)
+}
+
+func LoopFreshChanSafe() {
+	for i := 0; i < 2; i++ {
+		ch := make(chan int)
+		close(ch)
+	}
+}
+
+func ClosureSoleStoreSafe() {
+	var ch chan int
+	reset := func() { ch = make(chan int) }
+	reset()
+	close(ch)
+	reset()
+	close(ch)
+}
+
+func ClosureSetterSafe(a, b chan int) {
+	var ch chan int
+	set := func(c chan int) { ch = c }
+	set(a)
+	close(ch)
+	set(b)
+	close(ch)
+}
+
+func renewChan(p *chan int) { *p = make(chan int) }
+
+var globalCh = make(chan int)
+
+func WholeStructCopySafe(h *StableHolder) {
+	close(h.ch)
+	*h = *NewStableHolder()
+	close(h.ch)
+}
+
+func AddressTakenFieldSafe(h *StableHolder) {
+	close(h.ch)
+	renewChan(&h.ch)
+	close(h.ch)
+}
+
+func AddressTakenGlobalSafe() {
+	close(globalCh)
+	renewChan(&globalCh)
+	close(globalCh)
+}
+
+type MapItem struct{ done chan struct{} }
+
+func DistinctMapElementsSafe(m map[string]*MapItem) {
+	for _, a := range m {
+		for _, b := range m {
+			if a != b {
+				close(a.done)
+				close(b.done)
+			}
+		}
+	}
+}
+
+type PtrOuter struct{ p *StableHolder }
+
+func (o *PtrOuter) ReassignedPtrBaseSafe() {
+	close(o.p.ch)
+	o.p = NewStableHolder()
+	close(o.p.ch)
+}
+
+func swallowPanic() { _ = recover() }
+
+func RecoverNamedDeferSafe(ch chan int) {
+	defer swallowPanic()
+	close(ch)
+	close(ch)
+}
+
+func CloseNilChanSafe() {
+	var ch chan int
+	if constFalse {
+		close(ch)
+		close(ch)
+	}
+}
+
+func LoopPhiChanSafe(n int) {
+	ch := make(chan int)
+	for i := 0; i < n; i++ {
+		close(ch)
+		ch = make(chan int)
+	}
+	close(ch)
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	onlyDC := races.NewAnalyzer(races.Config{
+		Rules: map[string]bool{report.RuleDoubleClose: true},
+	})
+	analysistest.Run(t, dir, diagOnly(onlyDC), "p")
+}
