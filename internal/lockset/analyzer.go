@@ -1394,6 +1394,11 @@ func mutatingStdlibArg(call *ssa.CallCommon) (ssa.Value, bool) {
 			case "Write", "WriteByte", "WriteRune", "WriteString", "Flush", "Reset", "ReadFrom":
 				return call.Args[0], true
 			}
+		case "Scanner":
+			switch name {
+			case "Scan", "Buffer", "Split":
+				return call.Args[0], true
+			}
 		}
 	case "math/rand":
 		if recv == "Rand" {
@@ -1525,6 +1530,26 @@ func mutatingStdlibArg(call *ssa.CallCommon) (ssa.Value, bool) {
 		if recv == "Writer" {
 			switch name {
 			case "Init", "Write", "Flush":
+				return call.Args[0], true
+			}
+		}
+	case "archive/tar":
+		switch recv {
+		case "Reader":
+			switch name {
+			case "Next", "Read":
+				return call.Args[0], true
+			}
+		case "Writer":
+			switch name {
+			case "WriteHeader", "Write", "Flush", "Close", "AddFS":
+				return call.Args[0], true
+			}
+		}
+	case "archive/zip":
+		if recv == "Writer" {
+			switch name {
+			case "Create", "CreateHeader", "CreateRaw", "Copy", "SetOffset", "SetComment", "Flush", "Close", "AddFS", "RegisterCompressor":
 				return call.Args[0], true
 			}
 		}
