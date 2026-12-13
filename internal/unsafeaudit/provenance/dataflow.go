@@ -487,39 +487,54 @@ const maxKindRounds = 8
 // function starts with "no information" for every tracked value and applies
 // the transfer functions until nothing changes.
 func (a *pkgAnalysis) computeKinds(fn *ssa.Function) {
-	if len(fn.Blocks) == 1 {
-		// Single-block function: operands are defined earlier in the block.
-		// The only non-operand reads in transfer are loads from a local Alloc
-		// (loadLocal) or Convert (viewsString/aliasesString), which can read
-		// values stored later in the block. If none are present, one pass
-		// converges.
-		needFixpoint := false
-		for _, instr := range fn.Blocks[0].Instrs {
-			if u, ok := instr.(*ssa.UnOp); ok && u.Op == token.MUL {
-				switch u.X.(type) {
-				case *ssa.Alloc, *ssa.Convert:
+	// On round 0, evaluate every tracked value once and check whether any
+	// instruction can depend on a value defined later in fn.Blocks (a load
+	// from a local Alloc/Convert, or any non-forward CFG edge). With only
+	// forward edges, fn.Blocks is in topological order so every operand
+	// (including Phi inputs) is evaluated before use and one pass converges.
+	needFixpoint := false
+	for _, b := range fn.Blocks {
+		if !needFixpoint {
+			for _, succ := range b.Succs {
+				if succ.Index <= b.Index {
 					needFixpoint = true
-				}
-				if needFixpoint {
 					break
 				}
 			}
 		}
-		if !needFixpoint {
-			for _, instr := range fn.Blocks[0].Instrs {
-				v, ok := instr.(ssa.Value)
-				if !ok || !isTrackedValue(v) {
-					continue
-				}
-				a.values[v] = a.transfer(v)
+		for _, instr := range b.Instrs {
+			v, ok := instr.(ssa.Value)
+			if !ok || !isTrackedValue(v) {
+				continue
 			}
-			return
+			if !needFixpoint {
+				if x, ok := v.(*ssa.UnOp); ok && x.Op == token.MUL {
+					switch x.X.(type) {
+					case *ssa.Alloc, *ssa.Convert:
+						needFixpoint = true
+					}
+				}
+			}
+			a.values[v] = a.transfer(v)
 		}
 	}
-	for range maxKindRounds {
+	if !needFixpoint {
+		return
+	}
+	for round := 1; round < maxKindRounds; round++ {
 		changed := false
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
+				// Instructions whose transfer never reads a.values cannot
+				// change after round 0.
+				switch x := instr.(type) {
+				case *ssa.Alloc, *ssa.MakeSlice, *ssa.MakeMap, *ssa.MakeChan, *ssa.MakeClosure, *ssa.Extract:
+					continue
+				case *ssa.Call:
+					if _, isBuiltin := x.Common().Value.(*ssa.Builtin); !isBuiltin {
+						continue
+					}
+				}
 				v, ok := instr.(ssa.Value)
 				if !ok || !isTrackedValue(v) {
 					continue
@@ -894,6 +909,12 @@ func (a *pkgAnalysis) callResult(call *ssa.Call, idx int, t types.Type) *value {
 		}
 	}
 	if common.StaticCallee() != nil {
+		// Neither ReadOnlyResults nor ForeignResults can be populated on any
+		// local or imported summary when these flags are false.
+		wantReadOnly := a.anyReadOnlyResult && isByteSlice(t)
+		if !wantReadOnly && !a.anyForeignResult {
+			return defaultValue(t)
+		}
 		callee := a.prog.SoleCallee(call)
 		if callee == nil {
 			return defaultValue(t)
