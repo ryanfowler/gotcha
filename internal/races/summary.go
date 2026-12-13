@@ -801,35 +801,215 @@ func (c *checker) results(instr ssa.CallInstruction, callee *summary) map[ssa.Va
 	return out
 }
 
-func (c *checker) locator() engine.Locator { return engine.Locator{Stable: c.stable} }
+func (c *checker) locator() engine.Locator {
+	return engine.Locator{Stable: c.stable, StableMap: c.stableMap}
+}
 
 func (c *checker) locatorFor(ctx context) engine.Locator {
 	if len(ctx) == 0 {
 		return c.locator()
 	}
-	return engine.Locator{Stable: func(addr ssa.Value) bool {
-		if c.stable(addr) {
+	return engine.Locator{
+		StableMap: c.stableMap,
+		Stable: func(addr ssa.Value) bool {
+			if c.stable(addr) {
+				return true
+			}
+			fa, ok := addr.(*ssa.FieldAddr)
+			if !ok {
+				return false
+			}
+			p, ok := fa.X.(*ssa.Parameter)
+			if !ok {
+				return false
+			}
+			ptr, ok := p.Type().Underlying().(*types.Pointer)
+			if !ok {
+				return false
+			}
+			st, ok := ptr.Elem().Underlying().(*types.Struct)
+			if !ok || fa.Field >= st.NumFields() {
+				return false
+			}
+			_, pinned := ctx[ctxKey{param: p, field: st.Field(fa.Field).Name()}]
+			return pinned
+		},
+	}
+}
+
+// stableMap reports whether v resolves to a local map that is never mutated
+// after its initial population (before any goroutine starts or any lookup runs).
+func (c *checker) stableMap(v ssa.Value) bool {
+	for range engine.MaxSteps {
+		switch x := v.(type) {
+		case *ssa.MakeMap:
+			return c.isStableMakeMap(x)
+		case *ssa.ChangeType:
+			v = x.X
+		case *ssa.FreeVar:
+			val, ok := engine.CapturedValue(x)
+			if !ok {
+				return false
+			}
+			v = val
+		case *ssa.UnOp:
+			if isLoad(x) {
+				if val, ok := engine.SoleValue(x.X); ok {
+					v = val
+					continue
+				}
+			}
+			return false
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+func (c *checker) isStableMakeMap(mm *ssa.MakeMap) bool {
+	if c.stableMaps == nil {
+		c.stableMaps = make(map[*ssa.MakeMap]bool)
+	}
+	if res, ok := c.stableMaps[mm]; ok {
+		return res
+	}
+	c.stableMaps[mm] = false
+	fn := mm.Parent()
+	if fn == nil {
+		return false
+	}
+	var updates []*ssa.MapUpdate
+	var reads []ssa.Instruction
+	seen := make(map[ssa.Value]bool)
+	var visit func(v ssa.Value) bool
+	visit = func(v ssa.Value) bool {
+		if seen[v] {
 			return true
 		}
-		fa, ok := addr.(*ssa.FieldAddr)
-		if !ok {
+		seen[v] = true
+		if v.Referrers() == nil {
 			return false
 		}
-		p, ok := fa.X.(*ssa.Parameter)
-		if !ok {
+		for _, ref := range *v.Referrers() {
+			switch x := ref.(type) {
+			case *ssa.DebugRef, *ssa.BinOp:
+			case *ssa.Lookup:
+				if x.X != v {
+					return false
+				}
+				if x.Parent() == fn {
+					reads = append(reads, x)
+				}
+			case *ssa.Range:
+				if x.X != v {
+					return false
+				}
+				if x.Parent() == fn {
+					reads = append(reads, x)
+				}
+			case *ssa.MapUpdate:
+				if x.Map != v || x.Parent() != fn {
+					return false
+				}
+				updates = append(updates, x)
+			case *ssa.ChangeType:
+				if !visit(x) {
+					return false
+				}
+			case *ssa.UnOp:
+				if !isLoad(x) || !visit(x) {
+					return false
+				}
+			case *ssa.Store:
+				if x.Addr == v {
+					continue
+				}
+				if val, sole := engine.SoleValue(x.Addr); sole && val == v {
+					if !visit(x.Addr) {
+						return false
+					}
+					continue
+				}
+				return false
+			case *ssa.MakeClosure:
+				cl, ok := x.Fn.(*ssa.Function)
+				if !ok || !c.isLocal(cl) {
+					return false
+				}
+				for i, b := range x.Bindings {
+					if b == v && (i >= len(cl.FreeVars) || !visit(cl.FreeVars[i])) {
+						return false
+					}
+				}
+			case ssa.CallInstruction:
+				if b, isBuiltin := x.Common().Value.(*ssa.Builtin); isBuiltin && b.Name() == "len" {
+					continue
+				}
+				return false
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	if !visit(mm) {
+		return false
+	}
+	if len(updates) > 0 {
+		var spawns []ssa.Instruction
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				if c.maySpawnInFunc(instr) {
+					spawns = append(spawns, instr)
+				}
+			}
+		}
+		for _, mu := range updates {
+			for _, sp := range spawns {
+				if engine.MayPrecede(sp, mu, nil) {
+					return false
+				}
+			}
+			for _, rd := range reads {
+				if engine.MayPrecede(rd, mu, nil) {
+					return false
+				}
+			}
+		}
+	}
+	c.stableMaps[mm] = true
+	return true
+}
+
+func (c *checker) maySpawnInFunc(instr ssa.Instruction) bool {
+	switch x := instr.(type) {
+	case *ssa.Go:
+		return true
+	case *ssa.Call:
+		if _, isBuiltin := x.Call.Value.(*ssa.Builtin); isBuiltin {
 			return false
 		}
-		ptr, ok := p.Type().Underlying().(*types.Pointer)
-		if !ok {
-			return false
+		if _, ok := groupFunc(x); ok {
+			return true
 		}
-		st, ok := ptr.Elem().Underlying().(*types.Struct)
-		if !ok || fa.Field >= st.NumFields() {
-			return false
+		if _, _, ok := afterFunc(x); ok {
+			return true
 		}
-		_, pinned := ctx[ctxKey{param: p, field: st.Field(fa.Field).Name()}]
-		return pinned
-	}}
+		if c.foreignHasSpawns(x) {
+			return true
+		}
+		if callee := c.callee(x); callee != nil {
+			return c.starterFns[callee]
+		}
+		if callee := x.Call.StaticCallee(); callee != nil && callee.Object() != nil && callee.Object().Pkg() != nil {
+			if purePackages[callee.Object().Pkg().Path()] {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // noteSplit records the conditions of the form "value == constant" under
@@ -863,6 +1043,9 @@ func (c *checker) accesses(instr ssa.Instruction, ctx context) []access {
 	if a, ok := c.access(instr, ctx); ok {
 		return []access{a}
 	}
+	if out := c.builtinUses(instr, ctx); len(out) > 0 {
+		return out
+	}
 	if out := c.stdlibUses(instr, ctx); len(out) > 0 {
 		return out
 	}
@@ -870,6 +1053,48 @@ func (c *checker) accesses(instr ssa.Instruction, ctx context) []access {
 		return []access{a}
 	}
 	return c.channelUses(instr)
+}
+
+// builtinUses returns memory accesses of built-in calls that can touch
+// multiple operands (such as copy) or slice elements (clear, append).
+func (c *checker) builtinUses(instr ssa.Instruction, ctx context) []access {
+	call, ok := instr.(*ssa.Call)
+	if !ok {
+		return nil
+	}
+	b, isBuiltin := call.Call.Value.(*ssa.Builtin)
+	if !isBuiltin {
+		return nil
+	}
+	lc := c.locatorFor(ctx)
+	var out []access
+	addSlice := func(v ssa.Value, step string, write bool) {
+		if isSlice(v) {
+			if l, ok := lc.Locate(v); ok {
+				l.Path += step
+				out = append(out, access{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: write})
+			}
+		}
+	}
+	switch b.Name() {
+	case "copy":
+		if len(call.Call.Args) == 2 {
+			// copy writes dst[0..min(len(dst),len(src))] and reads src[0..min(...)].
+			// Using "[0..]" avoids false positives against disjoint tail indices
+			// while still overlapping full-slice accesses "[*]".
+			addSlice(call.Call.Args[0], "[0..]", true)
+			addSlice(call.Call.Args[1], "[0..]", false)
+		}
+	case "clear":
+		if len(call.Call.Args) == 1 {
+			addSlice(call.Call.Args[0], "[*]", true)
+		}
+	case "append":
+		if len(call.Call.Args) == 2 {
+			addSlice(call.Call.Args[1], "[*]", false)
+		}
+	}
+	return out
 }
 
 // stdlibUses returns the memory reads and writes of known stdlib container
@@ -935,22 +1160,141 @@ func (c *checker) stdlibUses(instr ssa.Instruction, ctx context) []access {
 			addSlice(1, false)
 		}
 	case "bytes":
-		if m, ok := callee.Object().(*types.Func); ok && recvName(m) == "Buffer" {
+		if m, ok := callee.Object().(*types.Func); ok && m.Signature().Recv() != nil {
+			switch recvName(m) {
+			case "Buffer":
+				switch name {
+				case "Write", "WriteByte", "WriteRune", "WriteString",
+					"Read", "ReadByte", "ReadBytes", "ReadFrom", "ReadRune", "ReadString",
+					"Reset", "Truncate", "Grow", "Next", "UnreadByte", "UnreadRune", "WriteTo":
+					addRecv(true)
+				case "Bytes", "String", "Len", "Cap", "Available", "AvailableBuffer":
+					addRecv(false)
+				}
+			case "Reader":
+				switch name {
+				case "Read", "ReadByte", "ReadRune", "Reset", "Seek", "UnreadByte", "UnreadRune", "WriteTo":
+					addRecv(true)
+				case "Len":
+					addRecv(false)
+				}
+			}
+		} else {
 			switch name {
-			case "Write", "WriteByte", "WriteRune", "WriteString",
-				"Read", "ReadByte", "ReadBytes", "ReadFrom", "ReadRune", "ReadString",
-				"Reset", "Truncate", "Grow", "Next", "UnreadByte", "UnreadRune", "WriteTo":
-				addRecv(true)
-			case "Bytes", "String", "Len", "Cap", "Available", "AvailableBuffer":
-				addRecv(false)
+			case "Clone", "ContainsAny", "ContainsFunc", "ContainsRune",
+				"Fields", "FieldsFunc", "IndexAny", "IndexByte", "IndexFunc", "IndexRune",
+				"LastIndexAny", "LastIndexByte", "LastIndexFunc", "Repeat", "Runes",
+				"Title", "ToLower", "ToTitle", "ToUpper", "ToValidUTF8",
+				"Trim", "TrimFunc", "TrimLeft", "TrimLeftFunc", "TrimRight", "TrimRightFunc", "TrimSpace":
+				addSlice(0, false)
+			case "Map", "ToLowerSpecial", "ToTitleSpecial", "ToUpperSpecial":
+				addSlice(1, false)
+			case "Compare", "Contains", "Count", "Cut", "CutPrefix", "CutSuffix",
+				"Equal", "EqualFold", "HasPrefix", "HasSuffix", "Index", "LastIndex",
+				"Split", "SplitAfter", "SplitAfterN", "SplitN", "TrimPrefix", "TrimSuffix":
+				addSlice(0, false)
+				addSlice(1, false)
+			case "Replace", "ReplaceAll":
+				addSlice(0, false)
+				addSlice(1, false)
+				addSlice(2, false)
 			}
 		}
 	case "strings":
-		if m, ok := callee.Object().(*types.Func); ok && recvName(m) == "Builder" {
+		if m, ok := callee.Object().(*types.Func); ok {
+			switch recvName(m) {
+			case "Builder":
+				switch name {
+				case "Write", "WriteByte", "WriteRune", "WriteString", "Reset", "Grow":
+					addRecv(true)
+				case "String", "Len", "Cap":
+					addRecv(false)
+				}
+			case "Reader":
+				switch name {
+				case "Read", "ReadByte", "ReadRune", "Reset", "Seek", "UnreadByte", "UnreadRune", "WriteTo":
+					addRecv(true)
+				case "Len":
+					addRecv(false)
+				}
+			}
+		}
+	case "sort":
+		addAnySlice := func(i int, write bool) {
+			if i >= len(call.Call.Args) {
+				return
+			}
+			v := call.Call.Args[i]
+			if mi, ok := v.(*ssa.MakeInterface); ok {
+				v = mi.X
+			}
+			if isSlice(v) {
+				if l, ok := lc.Locate(v); ok {
+					l.Path += "[*]"
+					out = append(out, access{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: write})
+				}
+			}
+		}
+		switch name {
+		case "Ints", "Float64s", "Strings":
+			addSlice(0, true)
+		case "Slice", "SliceStable":
+			addAnySlice(0, true)
+		case "IntsAreSorted", "Float64sAreSorted", "StringsAreSorted":
+			addSlice(0, false)
+		case "SliceIsSorted":
+			addAnySlice(0, false)
+		}
+	case "math/big":
+		if m, ok := callee.Object().(*types.Func); ok {
+			switch recvName(m) {
+			case "Int", "Float", "Rat":
+				addBigArg := func(i int, write bool) {
+					if i >= len(call.Call.Args) {
+						return
+					}
+					arg := call.Call.Args[i]
+					ptr, ok := arg.Type().Underlying().(*types.Pointer)
+					if !ok {
+						return
+					}
+					if !isNamed(ptr.Elem(), "math/big", "Int") && !isNamed(ptr.Elem(), "math/big", "Float") && !isNamed(ptr.Elem(), "math/big", "Rat") {
+						return
+					}
+					if l, ok := lc.Locate(arg); ok {
+						out = append(out, access{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: write})
+					}
+				}
+				switch name {
+				case "Set", "SetInt64", "SetUint64", "SetString", "SetBytes", "SetBits", "SetFloat64", "SetFrac", "SetFrac64", "SetInt", "SetRat", "SetMode", "SetPrec",
+					"Add", "Sub", "Mul", "Div", "Quo", "Rem", "Mod", "QuoRem", "DivMod", "Exp", "Abs", "Neg", "Not",
+					"And", "AndNot", "Or", "Xor", "Lsh", "Rsh", "Sqrt", "GCD", "Inv", "ModInverse", "ModSqrt", "Binomial", "MulRange", "Rand", "SetBit",
+					"UnmarshalText", "UnmarshalJSON", "GobDecode", "Scan":
+					addRecv(true)
+					for i := 1; i < len(call.Call.Args); i++ {
+						writeArg := (name == "QuoRem" && i == 3) || (name == "DivMod" && i == 3) || (name == "GCD" && (i == 1 || i == 2))
+						addBigArg(i, writeArg)
+					}
+				case "Cmp", "CmpAbs", "Sign", "BitLen", "Bits", "Bit", "Bytes", "Int64", "Uint64", "Float64", "Float32",
+					"IsInt", "IsInt64", "IsUint64", "IsInf", "Num", "Denom", "String", "Text", "Format",
+					"MarshalText", "MarshalJSON", "GobEncode", "ProbablyPrime", "Prec", "MinPrec", "Mode", "Acc":
+					addRecv(false)
+					for i := 1; i < len(call.Call.Args); i++ {
+						addBigArg(i, false)
+					}
+				case "FillBytes":
+					addRecv(false)
+					addSlice(1, true)
+				}
+			}
+		}
+	case "container/list":
+		if m, ok := callee.Object().(*types.Func); ok && recvName(m) == "List" {
 			switch name {
-			case "Write", "WriteByte", "WriteRune", "WriteString", "Reset", "Grow":
+			case "Init", "PushBack", "PushBackList", "PushFront", "PushFrontList",
+				"Remove", "InsertAfter", "InsertBefore":
 				addRecv(true)
-			case "String", "Len", "Cap":
+			case "Front", "Back", "Len":
 				addRecv(false)
 			}
 		}
@@ -1018,6 +1362,13 @@ func (c *checker) access(instr ssa.Instruction, ctx context) (a access, ok bool)
 	case *ssa.Lookup:
 		if isMap(x.X) {
 			a.loc, ok = lc.Contents(x.X)
+		}
+	case *ssa.Convert:
+		if basic, isBasic := x.Type().Underlying().(*types.Basic); isBasic && basic.Kind() == types.String && isSlice(x.X) {
+			if l, located := lc.Locate(x.X); located {
+				l.Path += "[*]"
+				a.loc, ok = l, true
+			}
 		}
 	case *ssa.Range:
 		if isMap(x.X) {

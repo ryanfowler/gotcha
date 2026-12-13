@@ -75,7 +75,8 @@ func pathsOverlap(a, b string) bool {
 			}
 			continue
 		}
-		if (pa == "[*]" && (pb == "[?]" || pb == "[0..]")) || ((pa == "[?]" || pa == "[0..]") && pb == "[*]") {
+		if (pa == "[*]" && (pb == "[?]" || pb == "[0..]" || isConstIndexStep(pb))) ||
+			((pa == "[?]" || pa == "[0..]" || isConstIndexStep(pa)) && pb == "[*]") {
 			continue
 		}
 		return false
@@ -90,6 +91,14 @@ func pathsOverlap(a, b string) bool {
 		}
 	}
 	return true
+}
+
+func isConstIndexStep(s string) bool {
+	if len(s) < 3 || s[0] != '[' || s[len(s)-1] != ']' {
+		return false
+	}
+	inner := s[1 : len(s)-1]
+	return inner != "" && inner != "*" && inner != "?" && inner != "0.."
 }
 
 func splitPath(p string) []string {
@@ -156,6 +165,10 @@ type Locator struct {
 	// field or package variable always stays the same. The argument is
 	// the address of that field or variable.
 	Stable func(addr ssa.Value) bool
+	// StableMap reports whether the entries of a map never change after
+	// its initial population. When true, constant-key lookups on the map
+	// return the same value at every access.
+	StableMap func(m ssa.Value) bool
 
 	steps int // the variables that the search went through
 }
@@ -175,9 +188,26 @@ func (lc Locator) Locate(v ssa.Value) (Location, bool) {
 	switch x := v.(type) {
 	case *ssa.Const:
 		return Location{}, false
+	case *ssa.Slice:
+		if (x.Low == nil || isIntConst(x.Low, 0)) && x.High == nil {
+			switch u := x.X.Type().Underlying().(type) {
+			case *types.Slice:
+				return lc.Locate(x.X)
+			case *types.Pointer:
+				if _, isArr := u.Elem().Underlying().(*types.Array); isArr {
+					return lc.Locate(x.X)
+				}
+			}
+		}
 	case *ssa.IndexAddr:
 		if _, isSlice := x.X.Type().Underlying().(*types.Slice); isSlice {
 			if l, ok := lc.Locate(x.X); ok {
+				if k, ok := x.Index.(*ssa.Const); ok && k.Value != nil {
+					if idx, exact := constant.Int64Val(k.Value); exact && idx >= 0 {
+						l.Path += "[" + strconv.FormatInt(idx, 10) + "]"
+						return l, true
+					}
+				}
 				l.Path += sliceIndexStep(x)
 				l.birth = x
 				return l, true
@@ -233,6 +263,10 @@ func (lc Locator) Locate(v ssa.Value) (Location, bool) {
 	case *ssa.Lookup:
 		if _, isMap := x.X.Type().Underlying().(*types.Map); isMap {
 			if l, ok := lc.Locate(x.X); ok {
+				if step, ok := lc.constMapKeyStep(x); ok {
+					l.Path += step
+					return l, true
+				}
 				l.Path += "[?]"
 				l.birth = x
 				return l, true
@@ -253,6 +287,10 @@ func (lc Locator) Locate(v ssa.Value) (Location, bool) {
 		if lookup, ok := x.Tuple.(*ssa.Lookup); ok && x.Index == 0 {
 			if _, isMap := lookup.X.Type().Underlying().(*types.Map); isMap {
 				if l, ok := lc.Locate(lookup.X); ok {
+					if step, ok := lc.constMapKeyStep(lookup); ok {
+						l.Path += step
+						return l, true
+					}
 					l.Path += "[?]"
 					l.birth = lookup
 					return l, true
@@ -265,6 +303,28 @@ func (lc Locator) Locate(v ssa.Value) (Location, bool) {
 		}
 	}
 	return Location{Root: v}, true
+}
+
+func (lc Locator) constMapKeyStep(lookup *ssa.Lookup) (string, bool) {
+	if lc.StableMap == nil || !lc.StableMap(lookup.X) {
+		return "", false
+	}
+	k, ok := lookup.Index.(*ssa.Const)
+	if !ok || k.Value == nil {
+		return "", false
+	}
+	switch k.Value.Kind() {
+	case constant.Int:
+		if idx, exact := constant.Int64Val(k.Value); exact {
+			return "[" + strconv.FormatInt(idx, 10) + "]", true
+		}
+	case constant.String:
+		s := constant.StringVal(k.Value)
+		if !strings.ContainsAny(s, "[]*.") {
+			return "[" + strconv.Quote(s) + "]", true
+		}
+	}
+	return "", false
 }
 
 // Contents returns the location of the entries of a map.
@@ -392,13 +452,78 @@ func sliceIndexStep(idx *ssa.IndexAddr) string {
 		return "[?]"
 	}
 	if cmp.Op == token.LSS {
-		if call, ok := cmp.Y.(*ssa.Call); ok && len(call.Call.Args) == 1 && call.Call.Args[0] == idx.X {
+		if call, ok := cmp.Y.(*ssa.Call); ok && len(call.Call.Args) == 1 && sameSliceVal(call.Call.Args[0], idx.X) {
 			if b, ok := call.Call.Value.(*ssa.Builtin); ok && b.Name() == "len" {
-				return "[*]"
+				if isUnconditionalFullLoop(hdr, idx.Block()) {
+					return "[*]"
+				}
+				return "[0..]"
 			}
 		}
 	}
 	return "[0..]"
+}
+
+// isUnconditionalFullLoop reports whether the natural loop headed by hdr has
+// no early exits (break/return/panic) and executes accessBlock on every
+// iteration. Only then is the index guaranteed to visit every element 0..len-1.
+func isUnconditionalFullLoop(hdr, accessBlock *ssa.BasicBlock) bool {
+	if hdr == nil || accessBlock == nil {
+		return false
+	}
+	var backEdges []*ssa.BasicBlock
+	body := map[*ssa.BasicBlock]bool{hdr: true}
+	var work []*ssa.BasicBlock
+	for _, pred := range hdr.Preds {
+		if hdr.Dominates(pred) {
+			backEdges = append(backEdges, pred)
+			if !body[pred] {
+				body[pred] = true
+				work = append(work, pred)
+			}
+		}
+	}
+	if len(backEdges) == 0 {
+		return false
+	}
+	for len(work) > 0 {
+		b := work[len(work)-1]
+		work = work[:len(work)-1]
+		for _, pred := range b.Preds {
+			if !body[pred] {
+				body[pred] = true
+				work = append(work, pred)
+			}
+		}
+	}
+	for b := range body {
+		if b == hdr {
+			continue
+		}
+		if len(b.Succs) == 0 {
+			return false
+		}
+		for _, succ := range b.Succs {
+			if !body[succ] {
+				return false
+			}
+		}
+	}
+	for _, be := range backEdges {
+		if !accessBlock.Dominates(be) {
+			return false
+		}
+	}
+	return true
+}
+
+func sameSliceVal(a, b ssa.Value) bool {
+	if a == b {
+		return true
+	}
+	la, okA := a.(*ssa.UnOp)
+	lb, okB := b.(*ssa.UnOp)
+	return okA && okB && isLoad(la) && isLoad(lb) && la.X == lb.X
 }
 
 func isIntConst(v ssa.Value, want int64) bool {

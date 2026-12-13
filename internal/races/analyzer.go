@@ -107,6 +107,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if needGoroutines {
 				starts := c.starters()
+				c.starterFns = starts
 				for _, fn := range prog.Funcs {
 					if starts[fn] && !c.skip(fn.Pos()) {
 						c.checkGoroutines(c.summary(fn, nil))
@@ -144,6 +145,8 @@ type checker struct {
 	reached    map[summaryKey]map[*ssa.Function]bool // see runs
 	special    []*summary                            // the summaries that have a context and goroutines
 	fieldChans map[engine.FieldKey]*fieldChanInfo    // lazily computed closed-world unexported channel fields
+	starterFns map[*ssa.Function]bool                // functions that start a goroutine, directly or via callees
+	stableMaps map[*ssa.MakeMap]bool                 // cached immutable-after-init local maps
 
 	reported map[token.Pos]bool
 	pairs    map[[2]token.Pos]bool // the races that have a finding
