@@ -162,50 +162,6 @@ gotcha check -export-ui-data=report.json ./...
 gotcha serve -from-json=report.json
 ```
 
-## Use with golangci-lint
-
-gotcha is also a
-[module plugin](https://golangci-lint.run/docs/plugins/module-plugins/) for
-golangci-lint v2.
-
-1. Add the plugin to `.custom-gcl.yml`. Replace the two versions with the
-   versions that you use.
-
-   ```yaml
-   version: <golangci-lint version>
-   plugins:
-     - module: github.com/ryanfowler/gotcha
-       import: github.com/ryanfowler/gotcha/pkg/plugin
-       version: <gotcha version>
-   ```
-
-2. Run `golangci-lint custom` to build a golangci-lint binary that includes the
-   plugin.
-
-3. Enable the linter in `.golangci.yml`. All the settings are optional.
-
-   ```yaml
-   version: "2"
-   linters:
-     enable:
-       - gotcha
-     settings:
-       custom:
-         gotcha:
-           type: module
-           settings:
-             min-accesses: 4
-             dominance-ratio: 0.75
-             include-tests: false
-             disable: [unsafe]
-   ```
-
-4. Run the new binary. Its default name is `custom-gcl`.
-
-   ```sh
-   ./custom-gcl run ./...
-   ```
-
 ## Develop
 
 ```sh

@@ -1,6 +1,5 @@
 // Package suite selects the analyzers and the rules of gotcha from a
-// configuration. The command-line tool and the golangci-lint plugin
-// get the same selection from it.
+// configuration.
 package suite
 
 import (
@@ -135,34 +134,4 @@ func (s *Suite) Matrices(result any) []report.LockMatrixReport {
 		return res.Matrices
 	}
 	return nil
-}
-
-// Reporter returns one analyzer, with the name "gotcha", that reports
-// the findings of the selected rules.
-//
-// It is for a driver that shows the diagnostics of its root analyzers
-// to the user, such as golangci-lint. Such a driver gets the Reporter
-// as its only root. The Analyzers report all rules of a module, and
-// they attach the evidence chain as related information, which some
-// drivers show as separate issues. The Reporter reports each selected
-// finding once, with the rule in the message.
-func (s *Suite) Reporter() *analysis.Analyzer {
-	return &analysis.Analyzer{
-		Name:     "gotcha",
-		Doc:      "gotcha finds struct fields that are used without their mutex, data races between goroutines, and unsafe code that breaks the rules of the garbage collector, of memory layout, and of cgo",
-		URL:      "https://github.com/ryanfowler/gotcha",
-		Requires: s.Analyzers,
-		Run: func(pass *analysis.Pass) (any, error) {
-			for _, a := range s.Analyzers {
-				for _, f := range s.Findings(pass.ResultOf[a]) {
-					pass.Report(analysis.Diagnostic{
-						Pos:      f.Pos,
-						Category: f.Rule,
-						Message:  fmt.Sprintf("%s [%s]", f.Message, f.Rule),
-					})
-				}
-			}
-			return nil, nil
-		},
-	}
 }
