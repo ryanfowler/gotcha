@@ -12,9 +12,11 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/ryanfowler/gotcha/internal/locks"
+	"github.com/ryanfowler/gotcha/internal/lockset"
 	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/unsafeaudit/checks"
+	"github.com/ryanfowler/gotcha/internal/unsafeaudit/provenance"
 )
 
 // Config selects and tunes the analysis.
@@ -40,6 +42,11 @@ type Suite struct {
 	// rule. A driver must run all of them as roots: it keeps the
 	// results of root analyzers only.
 	Analyzers []*analysis.Analyzer
+
+	// DepAnalyzers are the fact-producing analyzers to run on non-root
+	// dependency packages. They export the same facts as Analyzers while
+	// skipping target-only diagnostic work.
+	DepAnalyzers []*analysis.Analyzer
 
 	rules map[string]bool
 }
@@ -78,18 +85,27 @@ func New(cfg Config) (*Suite, error) {
 		locksCfg.IncludeTests = cfg.IncludeTests
 		locksCfg.Rules = s.rules
 		s.Analyzers = append(s.Analyzers, locks.NewAnalyzer(locksCfg))
+		s.DepAnalyzers = append(s.DepAnalyzers, lockset.Analyzer, lockset.NoWaitAnalyzer)
 	}
 	if modules[report.ModuleUnsafe] {
-		s.Analyzers = append(s.Analyzers, checks.NewAnalyzer(checks.Config{
+		checksCfg := checks.Config{
 			IncludeTests: cfg.IncludeTests,
 			Rules:        s.rules,
-		}))
+		}
+		s.Analyzers = append(s.Analyzers, checks.NewAnalyzer(checksCfg))
+		if checksCfg.NeedsProvenance() {
+			s.DepAnalyzers = append(s.DepAnalyzers, provenance.FactsOnlyAnalyzer)
+		}
 	}
 	if modules[report.ModuleRaces] {
-		s.Analyzers = append(s.Analyzers, races.NewAnalyzer(races.Config{
+		racesCfg := races.Config{
 			IncludeTests: cfg.IncludeTests,
 			Rules:        s.rules,
-		}))
+		}
+		s.Analyzers = append(s.Analyzers, races.NewAnalyzer(racesCfg))
+		depRacesCfg := racesCfg
+		depRacesCfg.FactsOnly = true
+		s.DepAnalyzers = append(s.DepAnalyzers, races.NewAnalyzer(depRacesCfg))
 	}
 	return s, nil
 }

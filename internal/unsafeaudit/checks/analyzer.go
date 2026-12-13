@@ -31,7 +31,9 @@ func (c Config) enabled(rule string) bool {
 	return c.Rules == nil || c.Rules[rule]
 }
 
-func (c Config) needsProvenance() bool {
+// NeedsProvenance reports whether any enabled rule in c requires
+// pointer-provenance facts.
+func (c Config) NeedsProvenance() bool {
 	return c.enabled(report.RuleUintptrSafepoint) ||
 		c.enabled(report.RuleReadonlyMutation) ||
 		c.enabled(report.RuleLegacyHeader) ||
@@ -47,7 +49,7 @@ var Analyzer = NewAnalyzer(Config{})
 func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	cfg.Rules = maps.Clone(cfg.Rules)
 	reqs := []*analysis.Analyzer{engine.Analyzer}
-	if cfg.needsProvenance() {
+	if cfg.NeedsProvenance() {
 		reqs = append(reqs, provenance.Analyzer)
 	}
 	return &analysis.Analyzer{
@@ -97,7 +99,7 @@ func run(pass *analysis.Pass, cfg Config) (any, error) {
 		cfg:      cfg,
 		reported: make(map[reportKey]bool),
 	}
-	if cfg.needsProvenance() {
+	if cfg.NeedsProvenance() {
 		c.prov = pass.ResultOf[provenance.Analyzer].(*provenance.Result)
 	}
 	if cfg.enabled(report.RuleUintptrSafepoint) {

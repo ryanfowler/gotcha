@@ -2,11 +2,13 @@ package races_test
 
 import (
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -325,6 +327,113 @@ func CyclicStructField() {
 	}
 	defer cleanup()
 	analysistest.Run(t, dir, diagOnly(races.Analyzer), "p")
+}
+
+// TestFactsOnlyParity verifies that FactsOnly mode exports identical
+// RaceSummary and AtomicFields facts as full analysis, including relayed
+// goroutine release signals, reassigned mutex fields, and field ordering.
+func TestFactsOnlyParity(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import (
+	"context"
+	"sync"
+	"sync/atomic"
+)
+
+func Relay(x *int) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		*x = 1
+	}()
+	wg.Wait()
+	cancel()
+	_ = ctx
+}
+
+type S struct {
+	mu *sync.Mutex
+	Z  int64
+	A  int64
+}
+
+func (s *S) Swap() { s.mu = new(sync.Mutex) }
+
+func (s *S) Inc() {
+	s.mu.Lock()
+	atomic.AddInt64(&s.Z, 1)
+	atomic.AddInt64(&s.A, 1)
+	s.mu.Unlock()
+}
+
+func (s *S) Set() {
+	s.mu.Lock()
+	s.mu.Unlock()
+	s.Z = 1
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	extractFacts := func(cfg races.Config) (map[string][]byte, map[string][]byte) {
+		res := analysistest.Run(discard{t}, dir, races.NewAnalyzer(cfg), "p")
+		if len(res) != 1 {
+			t.Fatalf("expected 1 result, got %d", len(res))
+		}
+		objFacts := make(map[string][]byte)
+		for _, of := range res[0].Pass.AllObjectFacts() {
+			if of.Object.Pkg() != res[0].Pass.Pkg {
+				continue
+			}
+			b, err := facts.Encode(of.Fact)
+			if err != nil {
+				t.Fatal(err)
+			}
+			objFacts[of.Object.Name()+"/"+reflect.TypeOf(of.Fact).String()] = b
+		}
+		pkgFacts := make(map[string][]byte)
+		for _, pf := range res[0].Pass.AllPackageFacts() {
+			if pf.Package != res[0].Pass.Pkg {
+				continue
+			}
+			b, err := facts.Encode(pf.Fact)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pkgFacts[reflect.TypeOf(pf.Fact).String()] = b
+		}
+		return objFacts, pkgFacts
+	}
+
+	configs := []struct {
+		name string
+		cfg  races.Config
+	}{
+		{"all", races.Config{}},
+		{"atomics-only", races.Config{Rules: map[string]bool{report.RuleMixedAtomic: true}}},
+		{"goroutines-only", races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}}},
+	}
+	for _, tc := range configs {
+		t.Run(tc.name, func(t *testing.T) {
+			fullObj, fullPkg := extractFacts(tc.cfg)
+			depCfg := tc.cfg
+			depCfg.FactsOnly = true
+			depObj, depPkg := extractFacts(depCfg)
+			if !reflect.DeepEqual(fullObj, depObj) {
+				t.Errorf("object facts differ:\nfull=%v\ndep =%v", fullObj, depObj)
+			}
+			if !reflect.DeepEqual(fullPkg, depPkg) {
+				t.Errorf("package facts differ:\nfull=%v\ndep =%v", fullPkg, depPkg)
+			}
+		})
+	}
 }
 
 // discard hides the "no diagnostic was reported" errors of a run whose

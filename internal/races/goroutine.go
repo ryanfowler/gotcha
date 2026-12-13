@@ -13,10 +13,10 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// checkGoroutines reports the races between the goroutines that the
-// function of s and its callees start, and between these goroutines and
-// the function itself.
-func (c *checker) checkGoroutines(s *summary) {
+// relay updates the release signals of each spawned goroutine access in s
+// with signals relayed by s itself. Both diagnostic checking and fact
+// export rely on these updated release masks.
+func (c *checker) relay(s *summary) {
 	if s == nil || len(s.spawns) == 0 {
 		return
 	}
@@ -25,6 +25,16 @@ func (c *checker) checkGoroutines(s *summary) {
 			g.accesses[i].release = s.relayed(x.release)
 		}
 	}
+}
+
+// checkGoroutines reports the races between the goroutines that the
+// function of s and its callees start, and between these goroutines and
+// the function itself.
+func (c *checker) checkGoroutines(s *summary) {
+	if s == nil || len(s.spawns) == 0 {
+		return
+	}
+	c.relay(s)
 	self := make([]access, 0, len(s.accesses))
 	entry := c.locks[s.fn]
 	for _, y := range s.accesses {

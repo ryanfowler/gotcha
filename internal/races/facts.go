@@ -1,6 +1,7 @@
 package races
 
 import (
+	"cmp"
 	"go/token"
 	"go/types"
 	"slices"
@@ -387,6 +388,27 @@ func encodeAccess(fn *ssa.Function, retObjs map[ssa.Value]int, a access, enter s
 		}
 		ra.UnknownLock = true
 	}
+	slices.SortFunc(ra.Locks, func(a, b facts.RaceLock) int {
+		if c := cmp.Compare(a.ParamIdx, b.ParamIdx); c != 0 {
+			return c
+		}
+		if a.IsResult != b.IsResult {
+			if !a.IsResult {
+				return -1
+			}
+			return 1
+		}
+		if c := strings.Compare(a.Path, b.Path); c != 0 {
+			return c
+		}
+		if a.Exclusive != b.Exclusive {
+			if !a.Exclusive {
+				return -1
+			}
+			return 1
+		}
+		return 0
+	})
 	return ra, true
 }
 

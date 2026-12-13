@@ -25,7 +25,20 @@ var Analyzer = &analysis.Analyzer{
 	Requires:   []*analysis.Analyzer{engine.Analyzer},
 	FactTypes:  []analysis.Fact{new(facts.UnsafeSummary)},
 	ResultType: reflect.TypeFor[*Result](),
-	Run:        run,
+	Run:        func(pass *analysis.Pass) (any, error) { return run(pass, false) },
+}
+
+// FactsOnlyAnalyzer exports the same UnsafeSummary facts as Analyzer but skips
+// AST conversion-span collection and safepoint diagnostic reporting. Its
+// returned *Result is intentionally empty (calling Of, Summary, or Mutated on
+// it is invalid and will panic) so no internal analysis state is retained.
+var FactsOnlyAnalyzer = &analysis.Analyzer{
+	Name:       "gotchaprovenance",
+	Doc:        "computes and exports pointer provenance facts for dependencies",
+	Requires:   []*analysis.Analyzer{engine.Analyzer},
+	FactTypes:  []analysis.Fact{new(facts.UnsafeSummary)},
+	ResultType: reflect.TypeFor[*Result](),
+	Run:        func(pass *analysis.Pass) (any, error) { return run(pass, true) },
 }
 
 // Safepoint is one uintptr-safepoint violation found by the provenance
@@ -93,19 +106,25 @@ func (r *Result) Mutated(call ssa.CallInstruction) []ssa.Value {
 // therefore depend on the form of the code only, not on other facts.
 const maxRounds = 10
 
-func run(pass *analysis.Pass) (any, error) {
+func run(pass *analysis.Pass, factsOnly bool) (any, error) {
 	a := &pkgAnalysis{
 		pass:      pass,
 		prog:      pass.ResultOf[engine.Analyzer].(*engine.Program),
+		factsOnly: factsOnly,
 		summaries: make(map[*ssa.Function]*facts.UnsafeSummary),
 		fields:    make(map[engine.FieldKey]token.Pos),
 		globals:   make(map[*ssa.Global]token.Pos),
-		exprs:     conversionExprs(pass),
+	}
+	if !factsOnly {
+		a.exprs = conversionExprs(pass)
 	}
 	for _, fn := range a.prog.Funcs {
 		a.summaries[fn] = new(facts.UnsafeSummary)
 	}
-	res := &Result{a: a}
+	res := &Result{}
+	if !factsOnly {
+		res.a = a
+	}
 	for round := range maxRounds {
 		a.values = make(map[ssa.Value]*value)
 		a.derived = make(map[ssa.Value]taint)
@@ -118,7 +137,7 @@ func run(pass *analysis.Pass) (any, error) {
 			found = append(found, a.checkSafepoints(fn)...)
 		}
 		if !a.changed || round == maxRounds-1 {
-			if isRuntime(pass.Pkg.Path()) {
+			if factsOnly || isRuntime(pass.Pkg.Path()) {
 				break
 			}
 			for _, f := range found {
@@ -138,8 +157,9 @@ func run(pass *analysis.Pass) (any, error) {
 
 // pkgAnalysis holds the state of one pass.
 type pkgAnalysis struct {
-	pass *analysis.Pass
-	prog *engine.Program
+	pass      *analysis.Pass
+	prog      *engine.Program
+	factsOnly bool
 
 	// The package-wide facts. They only grow; changed records growth in
 	// the current round.

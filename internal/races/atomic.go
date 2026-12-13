@@ -22,6 +22,48 @@ import (
 // checkAtomics implements mixed-atomic-access: a plain read or write of
 // a struct field that other code uses with the functions of sync/atomic.
 func (c *checker) checkAtomics() {
+	atomics, plain := c.collectAtomicTouches(false)
+	keys := slices.SortedFunc(maps.Keys(atomics), func(a, b engine.FieldKey) int {
+		return c.before(atomics[a][0].Pos, atomics[b][0].Pos)
+	})
+	for _, key := range keys {
+		sortBy(c, atomics[key], func(t *lockset.Touch) token.Pos { return t.Pos })
+		for _, p := range plain[key] {
+			if c.mayBePrivate(p) {
+				continue
+			}
+			for _, a := range atomics[key] {
+				if !c.conflictsWithAtomic(p, a) {
+					continue
+				}
+				c.reportMixed(p, a)
+				break
+			}
+		}
+	}
+	if len(atomics) > 0 {
+		c.checkAtomicStructDerefs(atomics)
+	}
+	c.exportAtomicFields(atomics, keys, plain)
+	c.checkForeignAtomics()
+	c.checkAtomicGlobals()
+}
+
+// exportAtomicsOnly collects only exported struct-field atomic/plain touches
+// needed to export the package's AtomicFields fact, skipping all diagnostic
+// reporting and foreign/global checks.
+func (c *checker) exportAtomicsOnly() {
+	if skipFactPkg(c.pass.Pkg.Path()) {
+		return
+	}
+	atomics, plain := c.collectAtomicTouches(true)
+	keys := slices.SortedFunc(maps.Keys(atomics), func(a, b engine.FieldKey) int {
+		return c.before(atomics[a][0].Pos, atomics[b][0].Pos)
+	})
+	c.exportAtomicFields(atomics, keys, plain)
+}
+
+func (c *checker) collectAtomicTouches(exportedOnly bool) (map[engine.FieldKey][]*lockset.Touch, map[engine.FieldKey][]*lockset.Touch) {
 	atomics := make(map[engine.FieldKey][]*lockset.Touch)
 	plain := make(map[engine.FieldKey][]*lockset.Touch)
 	var structPlain []*lockset.Touch
@@ -35,8 +77,14 @@ func (c *checker) checkAtomics() {
 			if t.Field.PkgPath != c.pass.Pkg.Path() || t.Once || c.skip(t.Pos) {
 				continue
 			}
+			if exportedOnly {
+				r, _ := utf8.DecodeRuneInString(t.Field.FieldName)
+				if r == utf8.RuneError || !unicode.IsUpper(r) {
+					continue
+				}
+			}
 			if t.Private {
-				if !t.Atomic && isDirect(t.Addr) && (isWord(t.Var.Type()) || isAggregate(t.Var.Type())) {
+				if !t.Atomic && isDirect(t.Addr) && (isWord(t.Var.Type()) || (!exportedOnly && isAggregate(t.Var.Type()))) {
 					privatePlain = append(privatePlain, t)
 				}
 				continue
@@ -50,7 +98,7 @@ func (c *checker) checkAtomics() {
 				}
 			case t.Atomic && isTypedAtomic(t.Var.Type()) != "":
 				atomics[t.Field] = append(atomics[t.Field], t)
-			case !t.Atomic && isDirect(t.Addr) && isAggregate(t.Var.Type()):
+			case !exportedOnly && !t.Atomic && isDirect(t.Addr) && isAggregate(t.Var.Type()):
 				structPlain = append(structPlain, t)
 			}
 		}
@@ -93,30 +141,7 @@ func (c *checker) checkAtomics() {
 			}
 		}
 	}
-	keys := slices.SortedFunc(maps.Keys(atomics), func(a, b engine.FieldKey) int {
-		return c.before(atomics[a][0].Pos, atomics[b][0].Pos)
-	})
-	for _, key := range keys {
-		sortBy(c, atomics[key], func(t *lockset.Touch) token.Pos { return t.Pos })
-		for _, p := range plain[key] {
-			if c.mayBePrivate(p) {
-				continue
-			}
-			for _, a := range atomics[key] {
-				if !c.conflictsWithAtomic(p, a) {
-					continue
-				}
-				c.reportMixed(p, a)
-				break
-			}
-		}
-	}
-	if len(atomics) > 0 {
-		c.checkAtomicStructDerefs(atomics)
-	}
-	c.exportAtomicFields(atomics, keys, plain)
-	c.checkForeignAtomics()
-	c.checkAtomicGlobals()
+	return atomics, plain
 }
 
 func (c *checker) exportAtomicFields(atomics map[engine.FieldKey][]*lockset.Touch, keys []engine.FieldKey, plain map[engine.FieldKey][]*lockset.Touch) {

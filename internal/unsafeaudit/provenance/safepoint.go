@@ -515,7 +515,7 @@ func (a *pkgAnalysis) observe(fn *ssa.Function, instr ssa.Instruction, st state,
 			}
 		}
 	case *ssa.Convert:
-		if !isUnsafePointer(x.Type()) || !isInteger(x.X.Type()) {
+		if a.factsOnly || !isUnsafePointer(x.Type()) || !isInteger(x.X.Type()) {
 			return
 		}
 		if t, ok := st[x.X]; ok && t.crossed() && !a.sameExpr(x, t) {

@@ -269,54 +269,18 @@ type analyzerPlan struct {
 	factFilters   map[*analysis.Analyzer]map[reflect.Type]bool
 }
 
-func buildAnalyzerPlan(roots []*analysis.Analyzer) *analyzerPlan {
+func buildAnalyzerPlan(roots, deps []*analysis.Analyzer) *analyzerPlan {
 	registerAnalyzerFacts(roots)
+	registerAnalyzerFacts(deps)
 
-	// Collect all analyzers and determine which ones produce facts
-	// (or are required by one that does).
-	hasFacts := make(map[*analysis.Analyzer]bool)
+	filters := make(map[*analysis.Analyzer]map[reflect.Type]bool)
 	seen := make(map[*analysis.Analyzer]bool)
-	var mark func(a *analysis.Analyzer)
-	mark = func(a *analysis.Analyzer) {
+	var collectFilters func(a *analysis.Analyzer)
+	collectFilters = func(a *analysis.Analyzer) {
 		if seen[a] {
 			return
 		}
 		seen[a] = true
-		if len(a.FactTypes) > 0 {
-			hasFacts[a] = true
-		}
-		for _, req := range a.Requires {
-			mark(req)
-		}
-	}
-	for _, a := range roots {
-		mark(a)
-	}
-
-	// Collect all analyzers that themselves export facts; running these
-	// on dependencies will transitively run their Requires too.
-	var depRoots []*analysis.Analyzer
-	seenDep := make(map[*analysis.Analyzer]bool)
-	var collectDep func(a *analysis.Analyzer)
-	collectDep = func(a *analysis.Analyzer) {
-		if seenDep[a] {
-			return
-		}
-		seenDep[a] = true
-		if hasFacts[a] {
-			depRoots = append(depRoots, a)
-			return
-		}
-		for _, req := range a.Requires {
-			collectDep(req)
-		}
-	}
-	for _, a := range roots {
-		collectDep(a)
-	}
-
-	filters := make(map[*analysis.Analyzer]map[reflect.Type]bool, len(seen))
-	for a := range seen {
 		if len(a.FactTypes) > 0 {
 			m := make(map[reflect.Type]bool, len(a.FactTypes))
 			for _, f := range a.FactTypes {
@@ -324,11 +288,20 @@ func buildAnalyzerPlan(roots []*analysis.Analyzer) *analyzerPlan {
 			}
 			filters[a] = m
 		}
+		for _, req := range a.Requires {
+			collectFilters(req)
+		}
+	}
+	for _, a := range roots {
+		collectFilters(a)
+	}
+	for _, a := range deps {
+		collectFilters(a)
 	}
 
 	return &analyzerPlan{
 		rootAnalyzers: roots,
-		depAnalyzers:  depRoots,
+		depAnalyzers:  deps,
 		factFilters:   filters,
 	}
 }
@@ -347,11 +320,16 @@ func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCach
 	if err := analysis.Validate(s.Analyzers); err != nil {
 		return nil, err
 	}
+	if len(s.DepAnalyzers) > 0 {
+		if err := analysis.Validate(s.DepAnalyzers); err != nil {
+			return nil, err
+		}
+	}
 	if workers < 1 {
 		workers = defaultWorkers()
 	}
 
-	plan := buildAnalyzerPlan(s.Analyzers)
+	plan := buildAnalyzerPlan(s.Analyzers, s.DepAnalyzers)
 
 	// Build the package DAG reachable from roots (excluding unsafe).
 	nodes := make(map[*packages.Package]*pkgNode)

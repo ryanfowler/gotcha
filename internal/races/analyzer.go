@@ -53,6 +53,9 @@ type Config struct {
 	IncludeTests bool
 	// Rules selects which rules to run. A nil map enables all rules.
 	Rules map[string]bool
+	// FactsOnly skips diagnostic checks and only computes and exports
+	// cross-package facts (used for non-root dependency packages).
+	FactsOnly bool
 }
 
 func (c Config) enabled(rule string) bool {
@@ -84,6 +87,13 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 		FactTypes:  []analysis.Fact{new(facts.RaceSummary), new(facts.AtomicFields)},
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {
+			needGoroutines := cfg.enabled(report.RuleGoroutineRace) || cfg.enabled(report.RuleCloseRace) || cfg.enabled(report.RuleTestEnd) || cfg.enabled(report.RuleWGAddInGoroutine)
+			needAtomics := cfg.enabled(report.RuleMixedAtomic)
+			if cfg.FactsOnly {
+				if (!needGoroutines && !needAtomics) || skipFactPkg(pass.Pkg.Path()) {
+					return &Result{}, nil
+				}
+			}
 			prog := pass.ResultOf[engine.Analyzer].(*engine.Program)
 			c := &checker{
 				pass:      pass,
@@ -100,26 +110,32 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			for _, fi := range pass.ResultOf[lockset.Analyzer].(*lockset.Result).Funcs {
 				c.locks[fi.Fn] = fi
 			}
-			needGoroutines := cfg.enabled(report.RuleGoroutineRace) || cfg.enabled(report.RuleCloseRace) || cfg.enabled(report.RuleTestEnd) || cfg.enabled(report.RuleWGAddInGoroutine)
-			needAtomics := cfg.enabled(report.RuleMixedAtomic)
 			if needGoroutines || needAtomics {
 				c.findReassigned()
 			}
 			if needGoroutines {
 				starts := c.starters()
 				c.starterFns = starts
+				visit := c.checkGoroutines
+				if cfg.FactsOnly {
+					visit = c.relay
+				}
 				for _, fn := range prog.Funcs {
 					if starts[fn] && !c.skip(fn.Pos()) {
-						c.checkGoroutines(c.summary(fn, nil))
+						visit(c.summary(fn, nil))
 					}
 				}
 				for _, s := range c.special {
-					c.checkGoroutines(s)
+					visit(s)
 				}
 				c.exportFacts()
 			}
 			if needAtomics {
-				c.checkAtomics()
+				if cfg.FactsOnly {
+					c.exportAtomicsOnly()
+				} else {
+					c.checkAtomics()
+				}
 			}
 			return &Result{Findings: c.findings}, nil
 		},
