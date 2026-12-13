@@ -265,8 +265,13 @@ func (p *pretty) finding(f Finding, index, total int) {
 			looseRow(m, strings.TrimSpace(fmt.Sprintf("line %d:%d: %s", m.step.Line, m.step.Column, m.text())))
 		}
 		for i, line := range e.lines {
-			if i > 0 && (line.gap || line.number != e.lines[i-1].number+1) {
-				p.buf.WriteString(frame("┆") + "\n")
+			if i > 0 {
+				if line.number != e.lines[i-1].number+1 {
+					p.buf.WriteString(frame("┆") + " " + p.paint.Paint(tty.Dim, "…") + "\n")
+					p.buf.WriteString(frame("│") + "\n")
+				} else if line.gap {
+					p.buf.WriteString(frame("│") + "\n")
+				}
 			}
 			number := p.paint.Paint(tty.Frame, fmt.Sprintf("%*d", digits, line.number))
 			p.buf.WriteString(strings.TrimRight(fmt.Sprintf(" %s %s %s", number, p.paint.Paint(tty.Frame, "│"), p.sourceText(line)), " ") + "\n")
