@@ -68,38 +68,37 @@ type onceCall struct {
 type access struct {
 	// at is the instruction of the summarized function that makes the
 	// access: a load or store, or a call of a function that does.
-	at     ssa.Instruction
+	at ssa.Instruction
+	// bodyAt is the instruction in spawn.body that makes or calls the
+	// access, and calleeEnter is its enter mask inside bodyAt.
+	bodyAt ssa.Instruction
 	calls  []token.Pos // the calls that lead to the access, outermost first
-	pos    token.Pos
 	loc    engine.Location
-	use    use
-	write  bool
-	atomic bool
-	held   heldLocks // the locks that can be held
-
-	// enter gives the channel sets that a path from the start of at to
-	// the access can avoid. release gives the channels on which the
-	// goroutine can signal after the access and before at ends.
-	enter   signals
-	release channel
-
+	// once is the sync.Once that guards the access, if it comes from
+	// (*sync.Once).Do.
+	once engine.Location
 	// An access that runs only if a value equals a constant can be the
 	// share of one goroutine among several. splitOn lists the variables
 	// that hold such values. split is true if a value has no location.
 	splitOn []engine.Location
-	split   bool
+	held    heldLocks // the locks that can be held
+
+	pos token.Pos
+	// enter gives the channel sets that a path from the start of at to
+	// the access can avoid. release gives the channels on which the
+	// goroutine can signal after the access and before at ends.
+	enter       signals
+	calleeEnter signals
+	release     channel
+	use         use
+	write       bool
+	atomic      bool
+	split       bool // see splitOn
 	// maybe is true if the access runs only under a condition.
 	maybe bool
 	// claimed is true if at most one of the goroutines that run the same
 	// code makes the access; see checker.claims.
 	claimed bool
-	// once is the sync.Once that guards the access, if it comes from
-	// (*sync.Once).Do.
-	once engine.Location
-	// bodyAt is the instruction in spawn.body that makes or calls the
-	// access, and calleeEnter is its enter mask inside bodyAt.
-	bodyAt      ssa.Instruction
-	calleeEnter signals
 }
 
 // spawn is one goroutine that a function starts, directly or in a callee.
@@ -213,17 +212,35 @@ func (c *checker) summary(fn *ssa.Function, ctx context) *summary {
 			}
 		}
 	}
-	returns := slices.ContainsFunc(s.returns(), func(ret *ssa.Return) bool { return s.freeAt(ret).has(0) })
+	returns := false
+	for _, b := range fn.Blocks {
+		if len(b.Instrs) > 0 {
+			if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok && s.freeAt(ret).has(0) {
+				returns = true
+				break
+			}
+		}
+	}
 	s.ends = !returns && c.exits(fn)
 	// Prefer a direct write as the example, and then the first in the
 	// source.
 	if len(s.accesses) > 1 {
-		slices.SortStableFunc(s.accesses, func(a, b access) int {
+		cmpAccess := func(a, b access) int {
 			if d := a.rank() - b.rank(); d != 0 {
 				return d
 			}
 			return c.before(a.pos, b.pos)
-		})
+		}
+		sorted := true
+		for i := 1; i < len(s.accesses); i++ {
+			if cmpAccess(s.accesses[i-1], s.accesses[i]) > 0 {
+				sorted = false
+				break
+			}
+		}
+		if !sorted {
+			slices.SortStableFunc(s.accesses, cmpAccess)
+		}
 	}
 	c.summaries[key] = s
 	if len(ctx) > 0 && len(s.spawns) > 0 {
@@ -1253,6 +1270,10 @@ func (c *checker) maySpawnInFunc(instr ssa.Instruction) bool {
 //		go func() { if i == 0 { a = f() } else { b = g() } }()
 //	}
 func (c *checker) noteSplit(a *access, instr ssa.Instruction) {
+	if instr.Block().Index == 0 {
+		// Entry block has no predecessors, hence no controlling branch guards.
+		return
+	}
 	visitGuards(instr, func(g guard) bool {
 		a.maybe = a.maybe || !g.loop
 		value, ok := g.comparedValue()

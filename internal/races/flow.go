@@ -65,6 +65,9 @@ type flow struct {
 	loops []loop
 
 	orders *orders
+
+	throughVal  signals
+	throughDone bool
 }
 
 // freeAt returns the channel sets for which a path from function entry to
@@ -374,13 +377,37 @@ func (f *flow) leaves(a ssa.Instruction) signals {
 	return out
 }
 
+var errorType = types.Universe.Lookup("error").Type()
+
 // through returns the channel sets that a call of the function can avoid.
 func (f *flow) through() signals {
-	var out signals
-	for _, ret := range f.successes() {
-		out |= f.freeAt(ret)
+	if f.throughDone {
+		return f.throughVal
 	}
-	return out
+	f.throughDone = true
+	var okOut, allOut signals
+	hasOK := false
+	for _, b := range f.fn.Blocks {
+		if len(b.Instrs) == 0 {
+			continue
+		}
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok {
+			continue
+		}
+		s := f.freeAt(ret)
+		allOut |= s
+		if !abandonsWait(ret) {
+			hasOK = true
+			okOut |= s
+		}
+	}
+	if hasOK {
+		f.throughVal = okOut
+	} else {
+		f.throughVal = allOut
+	}
+	return f.throughVal
 }
 
 func (f *flow) returns() []*ssa.Return {
@@ -420,34 +447,41 @@ func (f *flow) successes() []*ssa.Return {
 // abandonsWait reports whether a return statement belongs to a case of a
 // select statement and returns an error that is not nil.
 func abandonsWait(ret *ssa.Return) bool {
-	conds := guards(ret)
-	if len(ret.Results) == 0 || !slices.ContainsFunc(conds, guard.isSelect) {
+	if len(ret.Results) == 0 || ret.Block().Index == 0 {
 		return false
 	}
 	err := returned(ret, len(ret.Results)-1)
-	if !types.Identical(err.Type(), types.Universe.Lookup("error").Type()) {
+	if !types.Identical(err.Type(), errorType) {
 		return false
 	}
+	inSelect := false
+	errNonNil := false
 	switch x := err.(type) {
 	case *ssa.MakeInterface:
-		return true
+		errNonNil = true
 	case *ssa.UnOp:
 		// A package variable such as context.DeadlineExceeded.
 		if _, ok := x.X.(*ssa.Global); ok && isLoad(x) {
-			return true
+			errNonNil = true
 		}
 	case *ssa.Call:
 		if makesError(x) {
-			return true
+			errNonNil = true
 		}
 	}
-	for _, g := range conds {
-		if cond, ok := g.cond.(*ssa.BinOp); ok && cond.X == err && isNilConst(cond.Y) &&
-			(cond.Op == token.NEQ && g.holds || cond.Op == token.EQL && !g.holds) {
-			return true
+	visitGuards(ret, func(g guard) bool {
+		if g.isSelect() {
+			inSelect = true
 		}
-	}
-	return false
+		if !errNonNil {
+			if cond, ok := g.cond.(*ssa.BinOp); ok && cond.X == err && isNilConst(cond.Y) &&
+				(cond.Op == token.NEQ && g.holds || cond.Op == token.EQL && !g.holds) {
+				errNonNil = true
+			}
+		}
+		return !(inSelect && errNonNil)
+	})
+	return inSelect && errNonNil
 }
 
 // returned returns result i of a return statement. In a function with a
