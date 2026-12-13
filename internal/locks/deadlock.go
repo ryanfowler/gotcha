@@ -2,6 +2,7 @@ package locks
 
 import (
 	"fmt"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"path/filepath"
@@ -23,13 +24,16 @@ type deadlockState struct {
 	reassignedPtrFields map[engine.FieldKey]bool // pointer fields stored to anywhere in the package
 	reassignedPtrGlobal map[*ssa.Global]bool     // pointer globals stored to anywhere in the package
 	onceFuncs           map[*ssa.Function]bool   // functions/methods passed to sync.Once.Do / OnceFunc / OnceValue / OnceValues
-	reported            map[token.Pos]bool       // separate from r.reported so field findings do not hide deadlock findings
+	nestedFuncs         map[*ssa.Function][]*lockset.FuncInfo
+	reported            map[token.Pos]bool // separate from r.reported so field findings do not hide deadlock findings
 }
 
 func (r *runner) checkDeadlocks() {
 	checkSelf := r.cfg.enabled(report.RuleSelfDeadlock)
 	checkOrder := r.cfg.enabled(report.RuleLockOrder)
-	if !checkSelf && !checkOrder {
+	checkMismatch := r.cfg.enabled(report.RuleMismatchedUnlock)
+	checkDouble := r.cfg.enabled(report.RuleDoubleUnlock)
+	if !checkSelf && !checkOrder && !checkMismatch && !checkDouble {
 		return
 	}
 	ds := &deadlockState{
@@ -43,10 +47,24 @@ func (r *runner) checkDeadlocks() {
 	}
 	for _, fi := range r.locks.Funcs {
 		ds.byFunc[fi.Fn] = fi
+		if p := fi.Fn.Parent(); p != nil {
+			if ds.nestedFuncs == nil {
+				ds.nestedFuncs = make(map[*ssa.Function][]*lockset.FuncInfo)
+			}
+			ds.nestedFuncs[p] = append(ds.nestedFuncs[p], fi)
+		}
+	}
+	if checkSelf || checkMismatch || checkDouble {
+		ds.scanSelfDeadlockGuards()
 	}
 	if checkSelf {
-		ds.scanSelfDeadlockGuards()
 		ds.checkSelfDeadlocks()
+	}
+	if checkMismatch {
+		ds.checkMismatchedUnlocks()
+	}
+	if checkDouble {
+		ds.checkDoubleUnlocks()
 	}
 	if checkOrder {
 		ds.checkLockOrderInversions()
@@ -299,6 +317,326 @@ func (ds *deadlockState) checkSelfDeadlocks() {
 			}
 		}
 	}
+}
+
+func (ds *deadlockState) skipRelease(fi *lockset.FuncInfo, rel *lockset.LockRelease) bool {
+	if rel.InTest && !ds.r.cfg.IncludeTests {
+		return true
+	}
+	if rel.MaybeDefer || unreachableBlock(rel.At.Block()) {
+		return true
+	}
+	return ds.isHandoffLock(fi.Fn, rel.Key) || ds.hasReassignedLink(rel.Recv)
+}
+
+func (ds *deadlockState) checkMismatchedUnlocks() {
+	for _, fi := range ds.r.locks.Funcs {
+		if fi.Opaque || len(fi.Releases) == 0 || len(fi.Acquires) == 0 {
+			continue
+		}
+		for _, rel := range fi.Releases {
+			if ds.skipRelease(fi, rel) {
+				continue
+			}
+			heldMode, ok := rel.HeldState().LocalMode(rel.Key)
+			if !ok || heldMode == rel.Mode {
+				continue
+			}
+			acq := dominatingAcquire(fi.Acquires, rel.Key, rel.At)
+			if acq == nil || acq.Mode != heldMode {
+				continue
+			}
+			if ds.hasInterveningLockTouch(fi, acq.Instr, rel.At) {
+				continue
+			}
+			name := lockDisplayName(fi.Fn, rel.Key)
+			msg := mismatchedUnlockMsg(name, heldMode, rel.Mode)
+			evidence := []report.Evidence{
+				{
+					Pos:   acq.Pos,
+					Label: fmt.Sprintf("%s acquired with %s here", name, lockOpName(heldMode, true)),
+				},
+				{
+					Pos:   rel.Pos,
+					Label: fmt.Sprintf("%s released with %s here", name, lockOpName(rel.Mode, false)),
+					Kind:  report.StepConflict,
+				},
+			}
+			if rel.IsDefer {
+				if retPos := returnPos(rel.At.Block()); retPos.IsValid() && retPos != rel.Pos {
+					evidence = append(evidence, report.Evidence{
+						Pos:   retPos,
+						Label: fmt.Sprintf("deferred %s runs here", lockOpName(rel.Mode, false)),
+					})
+				}
+			}
+			ds.emit(fi.Fn, report.RuleMismatchedUnlock, rel.Pos, name,
+				fmt.Sprintf("%s is released with %s instead of %s", name, lockOpName(rel.Mode, false), lockOpName(heldMode, false)),
+				msg, evidence)
+		}
+	}
+}
+
+func (ds *deadlockState) checkDoubleUnlocks() {
+	for _, fi := range ds.r.locks.Funcs {
+		if fi.Opaque || len(fi.Releases) < 2 || len(fi.Acquires) == 0 {
+			continue
+		}
+		for i, rel := range fi.Releases {
+			if ds.skipRelease(fi, rel) {
+				continue
+			}
+			if !rel.HeldState().DefinitelyNotLocal(rel.Key) {
+				continue
+			}
+			acq := dominatingAcquire(fi.Acquires, rel.Key, rel.At)
+			if acq == nil {
+				continue
+			}
+			var prev *lockset.LockRelease
+			for j, cand := range fi.Releases {
+				if j == i || cand.Key != rel.Key {
+					continue
+				}
+				if cand.At == rel.At {
+					if j < i {
+						prev = cand
+						break
+					}
+					continue
+				}
+				if engine.MayPrecede(acq.Instr, cand.At, nil) && engine.MayPrecede(cand.At, rel.At, nil) {
+					prev = cand
+					break
+				}
+			}
+			if prev == nil || ds.hasInterveningLockTouch(fi, acq.Instr, rel.At) {
+				continue
+			}
+			name := lockDisplayName(fi.Fn, rel.Key)
+			pos := rel.Pos
+			var retPos token.Pos
+			if rel.IsDefer && prev.At != rel.At {
+				if rp := returnPos(rel.At.Block()); rp.IsValid() {
+					retPos = rp
+					pos = rp
+				}
+			}
+			var msg string
+			evidence := []report.Evidence{
+				{Pos: acq.Pos, Label: fmt.Sprintf("%s acquired here", name)},
+				{Pos: prev.Pos, Label: fmt.Sprintf("%s already unlocked here", name), Kind: report.StepConflict},
+			}
+			if rel.IsDefer {
+				msg = fmt.Sprintf("lock %s is unlocked again by deferred %s at %s after already being unlocked at %s",
+					name, lockOpName(rel.Mode, false), ds.r.atPos(rel.Pos), ds.r.atPos(prev.Pos))
+				evidence = append(evidence, report.Evidence{
+					Pos:   rel.Pos,
+					Label: fmt.Sprintf("deferred %s registered here", lockOpName(rel.Mode, false)),
+				})
+				if retPos.IsValid() {
+					evidence = append(evidence, report.Evidence{
+						Pos:   retPos,
+						Label: fmt.Sprintf("deferred %s runs again here", lockOpName(rel.Mode, false)),
+						Kind:  report.StepConflict,
+					})
+				}
+			} else {
+				msg = fmt.Sprintf("lock %s is unlocked again with %s after already being unlocked at %s",
+					name, lockOpName(rel.Mode, false), ds.r.atPos(prev.Pos))
+				evidence = append(evidence, report.Evidence{
+					Pos:   rel.Pos,
+					Label: fmt.Sprintf("%s unlocked again here", name),
+					Kind:  report.StepConflict,
+				})
+			}
+			ds.emit(fi.Fn, report.RuleDoubleUnlock, pos, name,
+				fmt.Sprintf("%s is unlocked more than once", name),
+				msg, evidence)
+		}
+	}
+}
+
+func dominatingAcquire(acquires []*lockset.LockAcquire, key engine.LockKey, target ssa.Instruction) *lockset.LockAcquire {
+	var best *lockset.LockAcquire
+	for _, acq := range acquires {
+		if acq.Key == key && engine.Dominates(acq.Instr, target) {
+			if best == nil || engine.Dominates(best.Instr, acq.Instr) {
+				best = acq
+			}
+		}
+	}
+	return best
+}
+
+// hasInterveningLockTouch reports whether any nested closure in fi.Fn, any
+// interface-based lock call in fi.Fn, or any call between from and to
+// (including deferred calls when to is RunDefers and async go calls) could
+// perform a lock acquisition or release.
+func (ds *deadlockState) hasInterveningLockTouch(fi *lockset.FuncInfo, from, to ssa.Instruction) bool {
+	if funcHasInvokeLockOp(fi.Fn) {
+		return true
+	}
+	visited := make(map[*ssa.Function]bool)
+	if ds.nestedClosureTouchesLock(fi.Fn, visited) {
+		return true
+	}
+	_, toIsRunDefers := to.(*ssa.RunDefers)
+	for _, cs := range fi.Calls {
+		if toIsRunDefers {
+			if _, isDefer := cs.Instr.(*ssa.Defer); isDefer && engine.MayPrecede(cs.Instr, to, nil) {
+				if ds.callMayTouchLock(cs, visited) {
+					return true
+				}
+			}
+		}
+		if from != to && engine.MayPrecede(from, cs.Instr, nil) && engine.MayPrecede(cs.Instr, to, nil) {
+			if ds.callMayTouchLock(cs, visited) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (ds *deadlockState) nestedClosureTouchesLock(fn *ssa.Function, visited map[*ssa.Function]bool) bool {
+	for _, child := range ds.nestedFuncs[fn] {
+		if ds.localFuncMayTouchLock(child, visited) {
+			return true
+		}
+	}
+	return false
+}
+
+func (ds *deadlockState) callMayTouchLock(cs *lockset.CallSite, visited map[*ssa.Function]bool) bool {
+	if len(cs.Callees) == 0 || hasFuncArg(cs.Instr.Common()) {
+		return true
+	}
+	for _, callee := range cs.Callees {
+		if cfi := ds.byFunc[callee]; cfi != nil {
+			if ds.localFuncMayTouchLock(cfi, visited) {
+				return true
+			}
+			continue
+		}
+		if !isSafeForeignLockFree(callee) {
+			return true
+		}
+	}
+	return false
+}
+
+func (ds *deadlockState) localFuncMayTouchLock(fi *lockset.FuncInfo, visited map[*ssa.Function]bool) bool {
+	if visited[fi.Fn] {
+		return false
+	}
+	visited[fi.Fn] = true
+	if fi.Opaque || funcHasLockOp(fi.Fn) {
+		return true
+	}
+	if ds.nestedClosureTouchesLock(fi.Fn, visited) {
+		return true
+	}
+	for _, cs := range fi.Calls {
+		if ds.callMayTouchLock(cs, visited) {
+			return true
+		}
+	}
+	return false
+}
+
+func funcHasLockOp(fn *ssa.Function) bool {
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if ci, ok := instr.(ssa.CallInstruction); ok && lockset.IsLockOp(ci.Common()) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func funcHasInvokeLockOp(fn *ssa.Function) bool {
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if ci, ok := instr.(ssa.CallInstruction); ok && ci.Common().IsInvoke() && lockset.IsLockOp(ci.Common()) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasFuncArg(common *ssa.CallCommon) bool {
+	for _, arg := range common.Args {
+		if _, ok := arg.Type().Underlying().(*types.Signature); ok {
+			return true
+		}
+	}
+	return false
+}
+
+var safeForeignLockFreePkgs = map[string]bool{
+	"bytes": true, "encoding/binary": true, "errors": true, "fmt": true,
+	"log": true, "log/slog": true, "maps": true, "math": true,
+	"path": true, "path/filepath": true, "slices": true, "sort": true,
+	"strconv": true, "strings": true, "sync/atomic": true, "time": true,
+	"unicode": true, "unicode/utf8": true,
+}
+
+func isSafeForeignLockFree(fn *ssa.Function) bool {
+	if fn == nil || fn.Object() == nil || fn.Object().Pkg() == nil {
+		return false
+	}
+	return safeForeignLockFreePkgs[fn.Object().Pkg().Path()]
+}
+
+func unreachableBlock(b *ssa.BasicBlock) bool {
+	for ; b != nil; b = b.Idom() {
+		if len(b.Preds) != 1 {
+			continue
+		}
+		pred := b.Preds[0]
+		if len(pred.Instrs) == 0 {
+			continue
+		}
+		branch, ok := pred.Instrs[len(pred.Instrs)-1].(*ssa.If)
+		if !ok || pred.Succs[0] == pred.Succs[1] {
+			continue
+		}
+		if cond, ok := branch.Cond.(*ssa.Const); ok && cond.Value != nil && constant.BoolVal(cond.Value) != (pred.Succs[0] == b) {
+			return true
+		}
+	}
+	return false
+}
+
+func returnPos(b *ssa.BasicBlock) token.Pos {
+	if b == nil || len(b.Instrs) == 0 {
+		return token.NoPos
+	}
+	if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok {
+		return ret.Pos()
+	}
+	return token.NoPos
+}
+
+func lockOpName(mode facts.LockMode, acquire bool) string {
+	if acquire {
+		if mode == facts.LockShared {
+			return "RLock"
+		}
+		return "Lock"
+	}
+	if mode == facts.LockShared {
+		return "RUnlock"
+	}
+	return "Unlock"
+}
+
+func mismatchedUnlockMsg(name string, heldMode, relMode facts.LockMode) string {
+	return fmt.Sprintf("lock %s is released with %s while held with %s; use %s instead",
+		name, lockOpName(relMode, false), lockOpName(heldMode, true), lockOpName(heldMode, false))
 }
 
 func selfDeadlockMsg(name string, heldMode, acqMode facts.LockMode) string {

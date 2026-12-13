@@ -91,7 +91,8 @@ func (s KeySet) String() string {
 // its effect on a held lock; see netBits.
 //
 // mixed is true if the paths that reach the point hold the lock in
-// different modes. mode is then shared, but some paths hold more.
+// different modes, or if a sequential non-overwriting effect combined
+// differing modes. mode is then shared, but some paths hold more.
 type status struct {
 	bits      facts.EffectBits
 	mode      facts.LockMode
@@ -139,7 +140,8 @@ func (s status) then(e status) status {
 			out.bits |= c.may
 		}
 	}
-	out.mixed = e.mixed || (e.bits&facts.MustIfFree == 0 && s.mixed)
+	modeDiffers := s.mode != e.mode && s.mode != facts.LockNone && e.mode != facts.LockNone
+	out.mixed = e.mixed || (e.bits&facts.MustIfFree == 0 && (s.mixed || modeDiffers))
 	out.entryHeld = s.entryHeld ||
 		((e.entryHeld || e.bits == facts.EffectRelease) && s.bits&facts.MayIfFree == 0)
 	out.frozen = s.frozen || e.frozen ||
@@ -388,13 +390,14 @@ func (s *State) PushDefer(site *ssa.Defer, e Effect) {
 
 // RunDefers applies the deferred effects in LIFO order and clears the
 // stack. Before each effect is applied, visit receives the deferred
-// statement and the state in which the deferred call starts.
-func (s *State) RunDefers(visit func(site *ssa.Defer, at *State)) {
+// statement, the state in which the deferred call starts, and whether the
+// defer was registered on only some paths.
+func (s *State) RunDefers(visit func(site *ssa.Defer, at *State, maybe bool)) {
 	stack := s.DeferStack
 	s.DeferStack = nil
 	for _, op := range slices.Backward(stack) {
 		if visit != nil {
-			visit(op.Site, s)
+			visit(op.Site, s, op.Maybe)
 		}
 		s.Apply(op.Effect, op.Maybe)
 		if op.Maybe {
@@ -615,6 +618,29 @@ func (h Held) KeepsHeld(k engine.LockKey) bool {
 func (h Held) MustLocal(k engine.LockKey) bool {
 	st, ok := h.locks[k]
 	return ok && st.bits&facts.MustIfFree != 0
+}
+
+// LocalMode returns the mode in which the function itself acquired k on every
+// path reaching this point, if every path agrees on the same mode and no
+// unknown release invalidated local lock tracking.
+func (h Held) LocalMode(k engine.LockKey) (facts.LockMode, bool) {
+	if h.weak {
+		return facts.LockNone, false
+	}
+	st, ok := h.locks[k]
+	if !ok || st.bits&facts.MustIfFree == 0 || st.mixed || st.mode == facts.LockNone {
+		return facts.LockNone, false
+	}
+	return st.mode, true
+}
+
+// DefinitelyNotLocal reports whether k is definitely not held by this function
+// on any path from a free entry, and no unknown lock operations occurred.
+func (h Held) DefinitelyNotLocal(k engine.LockKey) bool {
+	if h.weak || h.unknown {
+		return false
+	}
+	return h.status(k).bits&facts.MayIfFree == 0
 }
 
 // extend returns the lock state at a point with local state h in a

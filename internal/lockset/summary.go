@@ -420,6 +420,9 @@ func (a *pkgAnalysis) finishTouches(fi *FuncInfo) {
 		acq.Private = acq.InInit || a.private(fi, fi.fresh, acq.Recv, acq.Instr) ||
 			(acq.Key.Origin == engine.LockOriginParamField && fi.Entry.PrivateParams[acq.Key.ParamIdx])
 	}
+	for _, rel := range fi.Releases {
+		rel.InTest = inTest
+	}
 }
 
 // private reports whether the object behind addr is private to the

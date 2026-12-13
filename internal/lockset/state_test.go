@@ -208,7 +208,7 @@ func TestDeferStack(t *testing.T) {
 
 	var order []*ssa.Defer
 	var heldAtFirst string
-	st.RunDefers(func(site *ssa.Defer, at *State) {
+	st.RunDefers(func(site *ssa.Defer, at *State, _ bool) {
 		if len(order) == 0 {
 			heldAtFirst = at.MustHeld().String()
 		}
@@ -312,5 +312,67 @@ func TestStatusThen(t *testing.T) {
 		if got := s.then(status{bits: facts.EffectRelease}); got.bits != facts.EffectRelease {
 			t.Errorf("%04b.then(release) = %04b", b, got.bits)
 		}
+	}
+}
+
+func TestHeldLocalModeAndDefinitelyNotLocal(t *testing.T) {
+	k := key("rw")
+
+	st := newState()
+	if !st.Snapshot().DefinitelyNotLocal(k) {
+		t.Error("fresh state should be DefinitelyNotLocal")
+	}
+	if _, ok := st.Snapshot().LocalMode(k); ok {
+		t.Error("fresh state should have no LocalMode")
+	}
+
+	st.Apply(acquire("rw", facts.LockExclusive), false)
+	if mode, ok := st.Snapshot().LocalMode(k); !ok || mode != facts.LockExclusive {
+		t.Errorf("after Lock: LocalMode = (%v, %v), want (LockExclusive, true)", mode, ok)
+	}
+	if st.Snapshot().DefinitelyNotLocal(k) {
+		t.Error("after Lock: should not be DefinitelyNotLocal")
+	}
+
+	// Sequential non-overwriting effect with a differing mode must set mixed,
+	// clearing LocalMode rather than downgrading Exclusive to Shared.
+	st.Apply(Effect{Locks: []facts.LockEffect{{
+		Lock: k,
+		Mode: facts.LockShared,
+		Bits: facts.MayIfFree | facts.MustIfHeld | facts.MayIfHeld,
+	}}}, false)
+	if _, ok := st.Snapshot().LocalMode(k); ok {
+		t.Error("after mixing Exclusive with uncertain Shared effect: LocalMode should be false")
+	}
+
+	// Explicit release clears MayIfFree -> DefinitelyNotLocal becomes true.
+	st.Apply(release("rw"), false)
+	if !st.Snapshot().DefinitelyNotLocal(k) {
+		t.Error("after release: should be DefinitelyNotLocal")
+	}
+
+	// Conditional acquire sets MayIfFree -> DefinitelyNotLocal becomes false.
+	st.Apply(acquire("rw", facts.LockShared), true)
+	if st.Snapshot().DefinitelyNotLocal(k) {
+		t.Error("after maybe-acquire: should not be DefinitelyNotLocal")
+	}
+	if _, ok := st.Snapshot().LocalMode(k); ok {
+		t.Error("after maybe-acquire: LocalMode should be false")
+	}
+
+	// Unknown acquire or release disables DefinitelyNotLocal.
+	st2 := newState()
+	st2.Apply(Effect{UnknownAcquired: true}, false)
+	if st2.Snapshot().DefinitelyNotLocal(k) {
+		t.Error("with unknown acquired: should not be DefinitelyNotLocal")
+	}
+	st3 := newState()
+	st3.Apply(acquire("rw", facts.LockShared), false)
+	st3.Apply(Effect{UnknownReleased: true}, false)
+	if _, ok := st3.Snapshot().LocalMode(k); ok {
+		t.Error("after unknown release: LocalMode should be false")
+	}
+	if st3.Snapshot().DefinitelyNotLocal(k) {
+		t.Error("after unknown release: should not be DefinitelyNotLocal")
 	}
 }
