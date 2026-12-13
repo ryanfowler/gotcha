@@ -111,6 +111,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 				summaries: make(map[summaryKey]*summary),
 				reached:   make(map[summaryKey]map[*ssa.Function]bool),
 			}
+			c.baseLocator = engine.Locator{Stable: c.stable, StableMap: c.stableMap}
 			for _, fi := range pass.ResultOf[locksetAnalyzer].(*lockset.Result).Funcs {
 				c.locks[fi.Fn] = fi
 			}
@@ -171,6 +172,10 @@ type checker struct {
 	reported map[token.Pos]bool
 	pairs    map[[2]token.Pos]bool // the races that have a finding
 	findings []report.Finding
+
+	// Cached base locator for ctx == nil, avoiding per-call method-value
+	// closure allocations for c.stable and c.stableMap.
+	baseLocator engine.Locator
 
 	// Cached last FileSet lookup for checker.before, avoiding shared FileSet
 	// RWMutex contention across workers when comparing positions in the same file.

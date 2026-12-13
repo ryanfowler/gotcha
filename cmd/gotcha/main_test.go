@@ -1997,4 +1997,31 @@ func Race() int {
 			t.Fatalf("expected goroutine-race finding, got status=%d out=%q err=%q", status, out, errOut)
 		}
 	})
+
+	// 5. Leaf function converting []byte to string must still export its slice
+	// read access (must not be treated as a pure leaf).
+	t.Run("slice-to-string-convert-goroutine-race", func(t *testing.T) {
+		module(t, map[string]string{
+			"lib/lib.go": `package lib
+
+func ToString(b []byte) string {
+	return string(b)
+}
+`,
+			"root/root.go": `package root
+
+import "example.com/demo/lib"
+
+func Race() string {
+	b := []byte("hello")
+	go func() { b[0] = 'H' }()
+	return lib.ToString(b)
+}
+`,
+		})
+		status, out, errOut := gotcha(t, "check", "-enable=goroutine-race", "./root")
+		if status != exitFindings || !strings.Contains(out, "goroutine-race") {
+			t.Fatalf("expected goroutine-race finding, got status=%d out=%q err=%q", status, out, errOut)
+		}
+	})
 }

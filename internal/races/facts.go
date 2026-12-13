@@ -37,6 +37,38 @@ func skipFactPkg(path string) bool {
 // with no synchronization, no exit, and no recorded accesses/spawns/callbacks.
 var pureRaceSummary = &facts.RaceSummary{Through: uint16(everySignal)}
 
+// isPureLeaf reports whether fn is a single-block function that returns
+// normally without any calls, goroutines, defers, channel operations, or
+// memory loads/stores/lookups. Its RaceSummary is always pureRaceSummary.
+func isPureLeaf(fn *ssa.Function) bool {
+	if len(fn.Blocks) != 1 {
+		return false
+	}
+	instrs := fn.Blocks[0].Instrs
+	if len(instrs) == 0 {
+		return false
+	}
+	if _, ok := instrs[len(instrs)-1].(*ssa.Return); !ok {
+		return false
+	}
+	for _, instr := range instrs {
+		switch x := instr.(type) {
+		case *ssa.Call, *ssa.Go, *ssa.Defer, *ssa.Send, *ssa.Select,
+			*ssa.Store, *ssa.MapUpdate, *ssa.Lookup, *ssa.Range, *ssa.Next, *ssa.Panic:
+			return false
+		case *ssa.UnOp:
+			if x.Op == token.MUL || x.Op == token.ARROW {
+				return false
+			}
+		case *ssa.Convert:
+			if isSlice(x.X) {
+				return false // string(b) reads slice elements
+			}
+		}
+	}
+	return true
+}
+
 // exportFacts exports compact RaceSummary facts for exported functions and
 // methods of the current package so callers in other packages can analyze
 // cross-package synchronization and data races.
@@ -53,6 +85,10 @@ func (c *checker) exportFacts() {
 			continue
 		}
 		if fn.Name() == "init" || strings.HasPrefix(fn.Name(), "init#") {
+			continue
+		}
+		if isPureLeaf(fn) {
+			c.pass.ExportObjectFact(obj, pureRaceSummary)
 			continue
 		}
 		ord := c.orders.funcs[fn]
