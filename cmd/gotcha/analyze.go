@@ -30,6 +30,7 @@ type options struct {
 	cache         bool
 	cacheExplicit bool
 	cacheDir      string
+	jobs          int
 	color         string // value of the -color flag
 	// status shows the stage of the run to the user. It can be nil.
 	status *status
@@ -53,6 +54,8 @@ func (o *options) register(fs *flag.FlagSet) {
 		"enable the on-disk incremental analysis cache (defaults to $GOTCHA_CACHE or the user cache directory)")
 	fs.StringVar(&o.cacheDir, "cache-dir", "",
 		"enable the incremental analysis cache in this directory (implies -cache; pass \"off\" to disable)")
+	fs.IntVar(&o.jobs, "jobs", defaultWorkers(),
+		"maximum number of packages to analyze concurrently")
 	fs.IntVar(&o.locks.MinAccesses, "min-accesses", o.locks.MinAccesses,
 		"smallest number of accesses to a field for which a guard is inferred")
 	fs.Float64Var(&o.locks.DominanceRatio, "dominance-ratio", o.locks.DominanceRatio,
@@ -82,6 +85,9 @@ func (o *options) suite() (*suite.Suite, error) {
 // package completes. When caching is enabled, per-package facts and root
 // results are reused from disk.
 func loadAndAnalyze(o *options, s *suite.Suite, patterns []string) (rep *report.Report, broken, err error) {
+	if o.jobs < 1 {
+		return nil, nil, fmt.Errorf("jobs must be 1 or more, got %d", o.jobs)
+	}
 	for _, pattern := range patterns {
 		if strings.HasPrefix(pattern, "-") {
 			return nil, nil, fmt.Errorf("the flag %s is after a package; put the flags before the packages", pattern)
@@ -157,7 +163,7 @@ func loadAndAnalyze(o *options, s *suite.Suite, patterns []string) (rep *report.
 	}
 
 	o.status.set("analyzing " + plural(len(pkgs), "package"))
-	res, err := analyzeStreaming(s, pkgs, cache, 0)
+	res, err := analyzeStreaming(s, pkgs, cache, o.jobs)
 	if err != nil {
 		return nil, nil, err
 	}

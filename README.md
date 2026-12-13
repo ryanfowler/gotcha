@@ -169,13 +169,16 @@ disable config loading. `gotcha serve` applies analysis options from
   "include_tests": true,
   "min_accesses": 4,
   "dominance_ratio": 0.75,
+  "jobs": 4,
   "baseline": "gotcha-baseline.json",
   "format": "text"
 }
 ```
 
 A relative `baseline` path is resolved against the directory containing the
-config file.
+config file. `jobs` (or the `-jobs` command-line flag, which overrides the
+config file) caps the number of packages analyzed concurrently; it must be 1 or
+more and defaults to `min(GOMAXPROCS, 4)`.
 
 ### Check only changed files
 

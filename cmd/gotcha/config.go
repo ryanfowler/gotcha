@@ -25,6 +25,7 @@ type fileConfig struct {
 	IncludeTests   *bool    `json:"include_tests"`
 	MinAccesses    *int     `json:"min_accesses"`
 	DominanceRatio *float64 `json:"dominance_ratio"`
+	Jobs           *int     `json:"jobs"`
 	Baseline       string   `json:"baseline"`
 	Format         string   `json:"format"`
 }
@@ -115,6 +116,9 @@ func readConfigFile(path string) (*fileConfig, error) {
 	if cfg.Format != "" && !slices.Contains(formats, cfg.Format) {
 		return nil, fmt.Errorf("config %s: unknown format %q; use one of %s", path, cfg.Format, strings.Join(formats, ", "))
 	}
+	if cfg.Jobs != nil && *cfg.Jobs < 1 {
+		return nil, fmt.Errorf("config %s: jobs must be 1 or more, got %d", path, *cfg.Jobs)
+	}
 	return &cfg, nil
 }
 
@@ -150,6 +154,9 @@ func (lc *loadedConfig) apply(o *options, set map[string]bool, format, baselineP
 	}
 	if !set["dominance-ratio"] && cfg.DominanceRatio != nil {
 		o.locks.DominanceRatio = *cfg.DominanceRatio
+	}
+	if !set["jobs"] && cfg.Jobs != nil {
+		o.jobs = *cfg.Jobs
 	}
 	if format != nil && !set["format"] && cfg.Format != "" {
 		*format = cfg.Format

@@ -1651,3 +1651,65 @@ func UseEmbed(p *int) *int {
 		})
 	}
 }
+
+func TestJobsFlagAndConfig(t *testing.T) {
+	dir := module(t, map[string]string{
+		"a/a.go": `package a
+
+func RaceA() int {
+	x := 0
+	go func() { x = 1 }()
+	return x
+}
+`,
+		"b/b.go": `package b
+
+func RaceB() int {
+	y := 0
+	go func() { y = 1 }()
+	return y
+}
+`,
+	})
+
+	// Valid -jobs values produce identical findings across multiple packages.
+	status1, out1, errOut1 := gotcha(t, "check", "-jobs=1", "./...")
+	if status1 != exitFindings || !strings.Contains(out1, "[goroutine-race]") {
+		t.Fatalf("-jobs=1: status=%d out=%q err=%q", status1, out1, errOut1)
+	}
+	status2, out2, errOut2 := gotcha(t, "check", "-jobs=2", "./...")
+	if status2 != exitFindings || out2 != out1 {
+		t.Fatalf("-jobs=2 differed from -jobs=1: status=%d err=%q\nwant:\n%s\ngot:\n%s", status2, errOut2, out1, out2)
+	}
+
+	// Invalid -jobs values fail with exitError on both check and serve.
+	for _, jobs := range []string{"0", "-2"} {
+		status, _, errOut := gotcha(t, "check", "-jobs="+jobs, "./...")
+		if status != exitError || !strings.Contains(errOut, "jobs must be 1 or more") {
+			t.Fatalf("check -jobs=%s: expected exitError, got status=%d err=%q", jobs, status, errOut)
+		}
+	}
+	if status, _, errOut := gotcha(t, "serve", "-jobs=0", "./..."); status != exitError || !strings.Contains(errOut, "jobs must be 1 or more") {
+		t.Fatalf("serve -jobs=0: expected exitError, got status=%d err=%q", status, errOut)
+	}
+
+	// Valid "jobs" in .gotcha.json works, and CLI -jobs overrides it.
+	cfgPath := filepath.Join(dir, ".gotcha.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"jobs": 2}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if status, out, errOut := gotcha(t, "check", "./..."); status != exitFindings || out != out1 {
+		t.Fatalf("config jobs=2: status=%d out=%q err=%q", status, out, errOut)
+	}
+	if status, _, errOut := gotcha(t, "check", "-jobs=0", "./..."); status != exitError || !strings.Contains(errOut, "jobs must be 1 or more") {
+		t.Fatalf("CLI -jobs=0 should override config jobs=2: status=%d err=%q", status, errOut)
+	}
+
+	// Invalid "jobs" in .gotcha.json fails cleanly.
+	if err := os.WriteFile(cfgPath, []byte(`{"jobs": 0}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if status, _, errOut := gotcha(t, "check", "./..."); status != exitError || !strings.Contains(errOut, "jobs must be 1 or more") {
+		t.Fatalf("config jobs=0: expected exitError, got status=%d err=%q", status, errOut)
+	}
+}
