@@ -23,6 +23,7 @@ import (
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/types/objectpath"
 
+	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/suite"
 	"github.com/ryanfowler/gotcha/internal/unsafeaudit/provenance"
@@ -69,18 +70,221 @@ func registerAnalyzerFacts(analyzers []*analysis.Analyzer) {
 	}
 }
 
-// factSet is a per-package set of analysis.Facts, modeled after
-// golang.org/x/tools/internal/facts.Set.
-type factSet struct {
-	pkg *types.Package
-	mu  sync.Mutex
-	m   map[factKey]analysis.Fact
+func copyFact(dst, src analysis.Fact) {
+	switch d := dst.(type) {
+	case *facts.LockSummary:
+		*d = *src.(*facts.LockSummary)
+	case *facts.UnsafeSummary:
+		*d = *src.(*facts.UnsafeSummary)
+	case *facts.RaceSummary:
+		*d = *src.(*facts.RaceSummary)
+	case *facts.NoWait:
+		*d = *src.(*facts.NoWait)
+	case *facts.AtomicFields:
+		*d = *src.(*facts.AtomicFields)
+	default:
+		reflect.ValueOf(dst).Elem().Set(reflect.ValueOf(src).Elem())
+	}
 }
 
-type factKey struct {
-	pkg *types.Package
-	obj types.Object // nil for package facts
+type objFactEntry struct {
+	path objectpath.Path
+	name string // types.Object.Name(), empty when decoded from disk cache
+	typ  reflect.Type
+	fact analysis.Fact
+}
+
+type pkgFactEntry struct {
+	typ  reflect.Type
+	fact analysis.Fact
+}
+
+// pkgFacts holds the immutable own-facts exported by one package.
+// It is shared read-only across all downstream packages without gob
+// encoding/decoding or eager objectpath resolution.
+//
+// Contract: analyzers must treat imported facts (including any slices or maps
+// inside them) as strictly read-only after export, because copyFact performs a
+// shallow struct copy and multiple downstream packages share the underlying
+// fact values concurrently.
+type pkgFacts struct {
+	pkgFacts []pkgFactEntry
+	// objFacts is sorted by (compareType, name) when hasNames is true,
+	// or by compareType when decoded from the disk cache (hasNames == false).
+	objFacts []objFactEntry
+	hasNames bool
+}
+
+func compareType(a, b reflect.Type) int {
+	if a == b {
+		return 0
+	}
+	if c := strings.Compare(a.String(), b.String()); c != 0 {
+		return c
+	}
+	// Tie-break distinct types with identical String() (e.g. same package
+	// basename in different import paths) by full package path.
+	pa, pb := typePkgPath(a), typePkgPath(b)
+	return strings.Compare(pa, pb)
+}
+
+func typePkgPath(t reflect.Type) string {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return t.PkgPath()
+}
+
+func buildPkgFacts(pkgFactsList []pkgFactEntry, objFactsList []objFactEntry, withNames bool) *pkgFacts {
+	if len(pkgFactsList) == 0 && len(objFactsList) == 0 {
+		return nil
+	}
+	if len(objFactsList) > 1 {
+		slices.SortFunc(objFactsList, func(a, b objFactEntry) int {
+			if c := compareType(a.typ, b.typ); c != 0 {
+				return c
+			}
+			if withNames {
+				return strings.Compare(a.name, b.name)
+			}
+			return 0
+		})
+	}
+	return &pkgFacts{
+		pkgFacts: pkgFactsList,
+		objFacts: objFactsList,
+		hasNames: withNames,
+	}
+}
+
+// objRangeByType returns the contiguous subslice of pf.objFacts whose typ == t.
+func (pf *pkgFacts) objRangeByType(t reflect.Type) []objFactEntry {
+	objs := pf.objFacts
+	if len(objs) == 0 {
+		return nil
+	}
+	lo, _ := slices.BinarySearchFunc(objs, t, func(e objFactEntry, target reflect.Type) int {
+		return compareType(e.typ, target)
+	})
+	if lo >= len(objs) || objs[lo].typ != t {
+		return nil
+	}
+	hi := lo + 1
+	for hi < len(objs) && objs[hi].typ == t {
+		hi++
+	}
+	return objs[lo:hi]
+}
+
+// objRangeByName returns the contiguous subslice of pf.objFacts whose
+// typ == t and name == name. Requires pf.hasNames == true.
+func (pf *pkgFacts) objRangeByName(t reflect.Type, name string) []objFactEntry {
+	objs := pf.objFacts
+	if len(objs) == 0 {
+		return nil
+	}
+	lo, _ := slices.BinarySearchFunc(objs, name, func(e objFactEntry, target string) int {
+		if c := compareType(e.typ, t); c != 0 {
+			return c
+		}
+		return strings.Compare(e.name, target)
+	})
+	if lo >= len(objs) || objs[lo].typ != t || objs[lo].name != name {
+		return nil
+	}
+	hi := lo + 1
+	for hi < len(objs) && objs[hi].typ == t && objs[hi].name == name {
+		hi++
+	}
+	return objs[lo:hi]
+}
+
+// encodeGob serializes pf into gob bytes for the on-disk fact cache.
+func (pf *pkgFacts) encodeGob(pkgPath string) ([]byte, error) {
+	if pf == nil || (len(pf.pkgFacts) == 0 && len(pf.objFacts) == 0) {
+		return nil, nil
+	}
+	gfacts := make([]gobFact, 0, len(pf.pkgFacts)+len(pf.objFacts))
+	for _, e := range pf.pkgFacts {
+		gfacts = append(gfacts, gobFact{
+			PkgPath: pkgPath,
+			Fact:    e.fact,
+		})
+	}
+	for _, e := range pf.objFacts {
+		gfacts = append(gfacts, gobFact{
+			PkgPath: pkgPath,
+			Object:  e.path,
+			Fact:    e.fact,
+		})
+	}
+	slices.SortFunc(gfacts, func(x, y gobFact) int {
+		if c := strings.Compare(string(x.Object), string(y.Object)); c != 0 {
+			return c
+		}
+		return strings.Compare(reflect.TypeOf(x.Fact).String(), reflect.TypeOf(y.Fact).String())
+	})
+	var buf bytes.Buffer
+	if err := gob.NewEncoder(&buf).Encode(gfacts); err != nil {
+		return nil, fmt.Errorf("encoding facts for %s: %w", pkgPath, err)
+	}
+	return buf.Bytes(), nil
+}
+
+// decodeGobFacts decodes gob-encoded own-facts from the disk cache once into
+// an immutable pkgFacts.
+func decodeGobFacts(pkgPath string, data []byte) (*pkgFacts, error) {
+	if len(data) == 0 {
+		return nil, nil
+	}
+	var gfacts []gobFact
+	if err := gob.NewDecoder(bytes.NewReader(data)).Decode(&gfacts); err != nil {
+		return nil, fmt.Errorf("decoding facts for %s: %w", pkgPath, err)
+	}
+	var pkgList []pkgFactEntry
+	var objList []objFactEntry
+	for _, gf := range gfacts {
+		t := reflect.TypeOf(gf.Fact)
+		if gf.Object == "" {
+			pkgList = append(pkgList, pkgFactEntry{typ: t, fact: gf.Fact})
+		} else {
+			objList = append(objList, objFactEntry{path: gf.Object, typ: t, fact: gf.Fact})
+		}
+	}
+	return buildPkgFacts(pkgList, objList, false), nil
+}
+
+type objFactKey struct {
+	obj types.Object
 	t   reflect.Type
+}
+
+type resolvedPkgType struct {
+	pkg *types.Package
+	t   reflect.Type
+}
+
+type resolvedPkgName struct {
+	pkg  *types.Package
+	t    reflect.Type
+	name string
+}
+
+// factSet is a per-package set of analysis.Facts, modeled after
+// golang.org/x/tools/internal/facts.Set. Imported object facts are resolved
+// lazily on demand so packages only pay objectpath.Object for objects they
+// actually query.
+//
+// factSet is not safe for concurrent use; within processNode all analyzers
+// execute sequentially on a single goroutine.
+type factSet struct {
+	pkg         *types.Package
+	ownObj      map[objFactKey]analysis.Fact
+	ownPkg      map[reflect.Type]analysis.Fact
+	imported    map[*types.Package]*pkgFacts
+	resolvedObj map[objFactKey]analysis.Fact
+	resolvedKey map[resolvedPkgName]bool
+	resolvedAll map[resolvedPkgType]bool
 }
 
 type gobFact struct {
@@ -89,10 +293,26 @@ type gobFact struct {
 	Fact    analysis.Fact
 }
 
-func newFactSet(pkg *types.Package) *factSet {
+func newFactSet(pkg *types.Package, imported map[*types.Package]*pkgFacts) *factSet {
 	return &factSet{
-		pkg: pkg,
-		m:   make(map[factKey]analysis.Fact),
+		pkg:      pkg,
+		imported: imported,
+	}
+}
+
+func (s *factSet) resolveEntries(factPkg *types.Package, entries []objFactEntry) {
+	if len(entries) == 0 {
+		return
+	}
+	if s.resolvedObj == nil {
+		s.resolvedObj = make(map[objFactKey]analysis.Fact, len(entries))
+	}
+	for _, e := range entries {
+		obj, err := objectpath.Object(factPkg, e.path)
+		if err != nil {
+			continue
+		}
+		s.resolvedObj[objFactKey{obj: obj, t: e.typ}] = e.fact
 	}
 }
 
@@ -100,13 +320,50 @@ func (s *factSet) importObjectFact(obj types.Object, ptr analysis.Fact) bool {
 	if obj == nil {
 		panic("nil object")
 	}
-	k := factKey{pkg: obj.Pkg(), obj: obj, t: reflect.TypeOf(ptr)}
-	s.mu.Lock()
-	v, ok := s.m[k]
-	s.mu.Unlock()
-	if ok {
-		reflect.ValueOf(ptr).Elem().Set(reflect.ValueOf(v).Elem())
+	t := reflect.TypeOf(ptr)
+	pkg := obj.Pkg()
+	if pkg == s.pkg {
+		if v, ok := s.ownObj[objFactKey{obj: obj, t: t}]; ok {
+			copyFact(ptr, v)
+			return true
+		}
+		return false
+	}
+	pf := s.imported[pkg]
+	if pf == nil || len(pf.objFacts) == 0 {
+		return false
+	}
+	k := objFactKey{obj: obj, t: t}
+	if v, ok := s.resolvedObj[k]; ok {
+		copyFact(ptr, v)
 		return true
+	}
+	pt := resolvedPkgType{pkg: pkg, t: t}
+	if !s.resolvedAll[pt] {
+		if pf.hasNames {
+			entries := pf.objRangeByName(t, obj.Name())
+			if len(entries) == 0 {
+				return false
+			}
+			rk := resolvedPkgName{pkg: pkg, t: t, name: obj.Name()}
+			if !s.resolvedKey[rk] {
+				if s.resolvedKey == nil {
+					s.resolvedKey = make(map[resolvedPkgName]bool)
+				}
+				s.resolvedKey[rk] = true
+				s.resolveEntries(pkg, entries)
+			}
+		} else {
+			if s.resolvedAll == nil {
+				s.resolvedAll = make(map[resolvedPkgType]bool)
+			}
+			s.resolvedAll[pt] = true
+			s.resolveEntries(pkg, pf.objRangeByType(t))
+		}
+		if v, ok := s.resolvedObj[k]; ok {
+			copyFact(ptr, v)
+			return true
+		}
 	}
 	return false
 }
@@ -115,18 +372,43 @@ func (s *factSet) exportObjectFact(obj types.Object, fact analysis.Fact) {
 	if obj.Pkg() != s.pkg {
 		panic(fmt.Sprintf("in package %s: ExportObjectFact(%s, %T): object belongs to another package", s.pkg, obj, fact))
 	}
-	k := factKey{pkg: obj.Pkg(), obj: obj, t: reflect.TypeOf(fact)}
-	s.mu.Lock()
-	s.m[k] = fact
-	s.mu.Unlock()
+	if s.ownObj == nil {
+		s.ownObj = make(map[objFactKey]analysis.Fact)
+	}
+	s.ownObj[objFactKey{obj: obj, t: reflect.TypeOf(fact)}] = fact
 }
 
 func (s *factSet) allObjectFacts(filter map[reflect.Type]bool) []analysis.ObjectFact {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	var out []analysis.ObjectFact
-	for k, v := range s.m {
-		if k.obj != nil && filter[k.t] {
+	for k, v := range s.ownObj {
+		if filter[k.t] {
+			out = append(out, analysis.ObjectFact{Object: k.obj, Fact: v})
+		}
+	}
+	if len(filter) == 0 {
+		return out
+	}
+	for factPkg, pf := range s.imported {
+		if pf == nil || len(pf.objFacts) == 0 {
+			continue
+		}
+		for t := range filter {
+			entries := pf.objRangeByType(t)
+			if len(entries) == 0 {
+				continue
+			}
+			pt := resolvedPkgType{pkg: factPkg, t: t}
+			if !s.resolvedAll[pt] {
+				if s.resolvedAll == nil {
+					s.resolvedAll = make(map[resolvedPkgType]bool)
+				}
+				s.resolvedAll[pt] = true
+				s.resolveEntries(factPkg, entries)
+			}
+		}
+	}
+	for k, v := range s.resolvedObj {
+		if filter[k.t] {
 			out = append(out, analysis.ObjectFact{Object: k.obj, Fact: v})
 		}
 	}
@@ -137,104 +419,86 @@ func (s *factSet) importPackageFact(pkg *types.Package, ptr analysis.Fact) bool 
 	if pkg == nil {
 		panic("nil package")
 	}
-	k := factKey{pkg: pkg, t: reflect.TypeOf(ptr)}
-	s.mu.Lock()
-	v, ok := s.m[k]
-	s.mu.Unlock()
-	if ok {
-		reflect.ValueOf(ptr).Elem().Set(reflect.ValueOf(v).Elem())
-		return true
+	t := reflect.TypeOf(ptr)
+	if pkg == s.pkg {
+		if v, ok := s.ownPkg[t]; ok {
+			copyFact(ptr, v)
+			return true
+		}
+		return false
+	}
+	pf := s.imported[pkg]
+	if pf == nil {
+		return false
+	}
+	for _, e := range pf.pkgFacts {
+		if e.typ == t {
+			copyFact(ptr, e.fact)
+			return true
+		}
 	}
 	return false
 }
 
 func (s *factSet) exportPackageFact(fact analysis.Fact) {
-	k := factKey{pkg: s.pkg, t: reflect.TypeOf(fact)}
-	s.mu.Lock()
-	s.m[k] = fact
-	s.mu.Unlock()
+	if s.ownPkg == nil {
+		s.ownPkg = make(map[reflect.Type]analysis.Fact)
+	}
+	s.ownPkg[reflect.TypeOf(fact)] = fact
 }
 
 func (s *factSet) allPackageFacts(filter map[reflect.Type]bool) []analysis.PackageFact {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	var out []analysis.PackageFact
-	for k, v := range s.m {
-		if k.obj == nil && filter[k.t] {
-			out = append(out, analysis.PackageFact{Package: k.pkg, Fact: v})
+	for t, v := range s.ownPkg {
+		if filter[t] {
+			out = append(out, analysis.PackageFact{Package: s.pkg, Fact: v})
+		}
+	}
+	for factPkg, pf := range s.imported {
+		if pf == nil {
+			continue
+		}
+		for _, e := range pf.pkgFacts {
+			if filter[e.typ] {
+				out = append(out, analysis.PackageFact{Package: factPkg, Fact: e.fact})
+			}
 		}
 	}
 	return out
 }
 
-// decodeOwnInto decodes gob-encoded own-facts for a single imported package
-// factPkg into s.
-func (s *factSet) decodeOwnInto(factPkg *types.Package, data []byte) error {
-	if len(data) == 0 || factPkg == nil {
+// exportOwn builds an immutable pkgFacts containing only the facts exported by
+// s.pkg itself (never re-encoding imported facts, which avoids O(N^2)
+// objectpath encoding across large dependency graphs).
+func (s *factSet) exportOwn() *pkgFacts {
+	if len(s.ownObj) == 0 && len(s.ownPkg) == 0 {
 		return nil
 	}
-	var gfacts []gobFact
-	if err := gob.NewDecoder(bytes.NewReader(data)).Decode(&gfacts); err != nil {
-		return fmt.Errorf("decoding facts for %s: %w", factPkg.Path(), err)
-	}
-	for _, gf := range gfacts {
-		k := factKey{pkg: factPkg, t: reflect.TypeOf(gf.Fact)}
-		if gf.Object != "" {
-			obj, err := objectpath.Object(factPkg, gf.Object)
-			if err != nil {
-				continue
-			}
-			k.obj = obj
+	var pkgList []pkgFactEntry
+	if len(s.ownPkg) > 0 {
+		pkgList = make([]pkgFactEntry, 0, len(s.ownPkg))
+		for t, fact := range s.ownPkg {
+			pkgList = append(pkgList, pkgFactEntry{typ: t, fact: fact})
 		}
-		s.m[k] = gf.Fact
 	}
-	return nil
-}
-
-// encodeOwn serializes only the facts exported by s.pkg itself (never
-// re-encoding imported facts, which avoids O(N^2) objectpath encoding
-// across large dependency graphs).
-func (s *factSet) encodeOwn() ([]byte, error) {
-	encoder := new(objectpath.Encoder)
-	var gfacts []gobFact
-
-	s.mu.Lock()
-	for k, fact := range s.m {
-		if k.pkg != s.pkg {
-			continue
-		}
-		var objPath objectpath.Path
-		if k.obj != nil {
+	var objList []objFactEntry
+	if len(s.ownObj) > 0 {
+		encoder := new(objectpath.Encoder)
+		objList = make([]objFactEntry, 0, len(s.ownObj))
+		for k, fact := range s.ownObj {
 			p, err := encoder.For(k.obj)
 			if err != nil {
 				continue
 			}
-			objPath = p
+			objList = append(objList, objFactEntry{
+				path: p,
+				name: k.obj.Name(),
+				typ:  k.t,
+				fact: fact,
+			})
 		}
-		gfacts = append(gfacts, gobFact{
-			PkgPath: k.pkg.Path(),
-			Object:  objPath,
-			Fact:    fact,
-		})
 	}
-	s.mu.Unlock()
-
-	if len(gfacts) == 0 {
-		return nil, nil
-	}
-
-	slices.SortFunc(gfacts, func(x, y gobFact) int {
-		if c := strings.Compare(string(x.Object), string(y.Object)); c != 0 {
-			return c
-		}
-		return strings.Compare(reflect.TypeOf(x.Fact).String(), reflect.TypeOf(y.Fact).String())
-	})
-
-	var buf bytes.Buffer
-	if err := gob.NewEncoder(&buf).Encode(gfacts); err != nil {
-		return nil, fmt.Errorf("encoding facts for %s: %w", s.pkg.Path(), err)
-	}
-	return buf.Bytes(), nil
+	return buildPkgFacts(pkgList, objList, true)
 }
 
 // pkgNode represents one package in the bottom-up analysis DAG.
@@ -250,10 +514,11 @@ type pkgNode struct {
 	rootCacheKey string
 	factCacheKey string
 
-	// Compact outputs: ownFacts holds only this package's own gob-encoded
-	// facts (tiny, no pointers). exportData is only populated when
-	// pkg.ExportFile is empty and cleared as soon as remConsume hits 0.
-	ownFacts   []byte
+	// Compact outputs: ownFacts holds this package's own immutable facts
+	// shared read-only with downstream importers. exportData is only
+	// populated when pkg.ExportFile is empty and cleared as soon as
+	// remConsume hits 0.
+	ownFacts   *pkgFacts
 	exportData []byte
 
 	// Root-only outputs.
@@ -503,18 +768,22 @@ func processNode(s *suite.Suite, plan *analyzerPlan, node *pkgNode, cache *diskC
 					}
 					if node.factCacheKey != "" {
 						if fb, fok := cache.getFacts(node.factCacheKey); fok {
-							node.findings = entry.Findings
-							node.matrices = entry.Matrices
-							node.ownFacts = fb
-							return nil
+							if pf, err := decodeGobFacts(node.pkg.PkgPath, fb); err == nil {
+								node.findings = entry.Findings
+								node.matrices = entry.Matrices
+								node.ownFacts = pf
+								return nil
+							}
 						}
 					}
 				}
 			}
 		} else if node.factCacheKey != "" {
 			if fb, ok := cache.getFacts(node.factCacheKey); ok {
-				node.ownFacts = fb
-				return nil
+				if pf, err := decodeGobFacts(node.pkg.PkgPath, fb); err == nil {
+					node.ownFacts = pf
+					return nil
+				}
 			}
 		}
 	}
@@ -633,8 +902,9 @@ func processNode(s *suite.Suite, plan *analyzerPlan, node *pkgNode, cache *diskC
 		return nil
 	}
 
-	// 3. Decode own-facts for every imported package present in imports
+	// 3. Attach own-facts for every imported package present in imports
 	// (both direct imports and indirect packages referenced in their APIs).
+	// Object facts are resolved lazily on demand in factSet.
 	// Note: unlike checker.Analyze, package facts from indirect dependencies
 	// not referenced in export data are not inherited; this matches
 	// unitchecker semantics and is sound for all current package facts
@@ -656,14 +926,13 @@ func processNode(s *suite.Suite, plan *analyzerPlan, node *pkgNode, cache *diskC
 	}
 	collectDeps(node)
 
-	fsetFacts := newFactSet(tpkg)
+	importedFacts := make(map[*types.Package]*pkgFacts, len(imports))
 	for pkgPath, factPkg := range imports {
-		if dn := transDepByPath[pkgPath]; dn != nil && len(dn.ownFacts) > 0 {
-			if err := fsetFacts.decodeOwnInto(factPkg, dn.ownFacts); err != nil {
-				return err
-			}
+		if dn := transDepByPath[pkgPath]; dn != nil && dn.ownFacts != nil {
+			importedFacts[factPkg] = dn.ownFacts
 		}
 	}
+	fsetFacts := newFactSet(tpkg, importedFacts)
 
 	// Fast-skip SSA construction and provenance analysis on dependency
 	// packages when only provenance facts are needed and the package
@@ -779,19 +1048,20 @@ func processNode(s *suite.Suite, plan *analyzerPlan, node *pkgNode, cache *diskC
 		node.matrices = matrices
 	}
 
-	// 6. Encode this package's own facts for downstream importers and/or
+	// 6. Export this package's own facts for downstream importers and/or
 	// the disk cache.
 	if needForRdeps || (cache != nil && node.factCacheKey != "") {
-		encoded, err := fsetFacts.encodeOwn()
-		if err != nil {
-			return err
-		}
+		pf := fsetFacts.exportOwn()
 		if needForRdeps {
-			node.ownFacts = encoded
+			node.ownFacts = pf
 		}
 		if cache != nil && node.factCacheKey != "" {
 			// Verify source files did not change during analysis.
 			if cache.verifyUnchanged(node.pkg) {
+				encoded, err := pf.encodeGob(node.pkg.PkgPath)
+				if err != nil {
+					return err
+				}
 				cache.putFacts(node.factCacheKey, encoded)
 				if node.isRoot && node.rootCacheKey != "" {
 					cache.put(node.rootCacheKey, pkgCacheEntry{
