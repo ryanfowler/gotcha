@@ -2,6 +2,7 @@ package engine
 
 import (
 	"cmp"
+	"go/ast"
 	"go/types"
 	"reflect"
 	"slices"
@@ -65,14 +66,71 @@ type Program struct {
 var Analyzer = &analysis.Analyzer{
 	Name:       "gotchassa",
 	Doc:        "builds the SSA program and package-local call graph shared by the gotcha analyzers",
-	Requires:   []*analysis.Analyzer{buildssa.Analyzer},
+	Requires:   []*analysis.Analyzer{NoReturnAnalyzer},
 	ResultType: reflect.TypeFor[*Program](),
-	Run: func(pass *analysis.Pass) (any, error) {
-		return NewProgram(pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA)), nil
-	},
+	Run:        runSSA,
 }
 
-// NewProgram wraps the result of the buildssa analyzer.
+func runSSA(pass *analysis.Pass) (any, error) {
+	nr := pass.ResultOf[NoReturnAnalyzer].(*noReturnResult)
+
+	prog := ssa.NewProgram(pass.Fset, ssa.BuilderMode(0))
+	prog.SetNoReturn(func(fn *types.Func) bool {
+		if fn == nil {
+			return false
+		}
+		if origin := fn.Origin(); origin != nil {
+			fn = origin
+		}
+		if fn.Pkg() == pass.Pkg {
+			return nr.local[fn]
+		}
+		return nr.imported[fn]
+	})
+
+	for _, p := range pass.Pkg.Imports() {
+		prog.CreatePackage(p, nil, nil, true)
+	}
+
+	ssapkg := prog.CreatePackage(pass.Pkg, pass.Files, pass.TypesInfo, false)
+	ssapkg.Build()
+
+	var funcs []*ssa.Function
+	var addAnons func(f *ssa.Function)
+	addAnons = func(f *ssa.Function) {
+		funcs = append(funcs, f)
+		for _, anon := range f.AnonFuncs {
+			addAnons(anon)
+		}
+	}
+
+	for _, file := range pass.Files {
+		for _, decl := range file.Decls {
+			fd, ok := decl.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			fn := pass.TypesInfo.Defs[fd.Name].(*types.Func)
+			f := ssapkg.Prog.FuncValue(fn)
+			if f == nil {
+				panic(fn)
+			}
+			addAnons(f)
+		}
+	}
+	if initFn := ssapkg.Func("init"); initFn != nil {
+		for _, lit := range initFn.AnonFuncs {
+			addAnons(lit)
+		}
+	}
+
+	return &Program{
+		SSA:   &buildssa.SSA{Pkg: ssapkg, SrcFuncs: funcs},
+		Funcs: funcs,
+	}, nil
+}
+
+// NewProgram wraps a buildssa.SSA value into a Program (used by tests).
 func NewProgram(ssaRes *buildssa.SSA) *Program {
 	return &Program{SSA: ssaRes, Funcs: AllFunctions(ssaRes)}
 }

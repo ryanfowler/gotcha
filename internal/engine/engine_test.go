@@ -10,8 +10,6 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/buildssa"
-	"golang.org/x/tools/go/analysis/passes/ctrlflow"
-	"golang.org/x/tools/go/analysis/passes/inspect"
 	"golang.org/x/tools/go/ssa"
 )
 
@@ -40,9 +38,9 @@ func buildSSA(t *testing.T, src string) *buildssa.SSA {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Run buildssa and the analyzers it requires, in dependency order.
+	// Run engine.Analyzer and its dependencies, in dependency order.
 	results := make(map[*analysis.Analyzer]any)
-	for _, a := range []*analysis.Analyzer{inspect.Analyzer, ctrlflow.Analyzer, buildssa.Analyzer} {
+	for _, a := range []*analysis.Analyzer{NoReturnAnalyzer, Analyzer} {
 		pass := &analysis.Pass{
 			Analyzer:         a,
 			Fset:             fset,
@@ -59,8 +57,8 @@ func buildSSA(t *testing.T, src string) *buildssa.SSA {
 		}
 		results[a] = res
 	}
-	res := results[buildssa.Analyzer]
-	return res.(*buildssa.SSA)
+	res := results[Analyzer]
+	return res.(*Program).SSA
 }
 
 // srcFunc returns the source function with the given name.

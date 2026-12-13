@@ -9,9 +9,6 @@ import (
 	"testing"
 
 	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/passes/buildssa"
-	"golang.org/x/tools/go/analysis/passes/ctrlflow"
-	"golang.org/x/tools/go/analysis/passes/inspect"
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
@@ -74,7 +71,7 @@ func alwaysPanic(it *item) {
 	}
 
 	results := make(map[*analysis.Analyzer]any)
-	for _, a := range []*analysis.Analyzer{inspect.Analyzer, ctrlflow.Analyzer, buildssa.Analyzer, engine.Analyzer} {
+	for _, a := range []*analysis.Analyzer{engine.NoReturnAnalyzer, engine.Analyzer} {
 		in := make(map[*analysis.Analyzer]any)
 		for _, req := range a.Requires {
 			in[req] = results[req]
