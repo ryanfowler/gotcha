@@ -149,6 +149,54 @@ return s.count
 
 Use a comma-separated list of rule IDs, or `all`, followed by an optional reason.
 
+### Configuration file
+
+gotcha automatically loads `.gotcha.json` if present in the working directory or
+a parent directory (stopping at the Git repository root if inside a repository).
+Command-line flags override the corresponding fields from the file; note that
+`-enable` does not clear a `disable` list from `.gotcha.json` (pass `-disable=""`
+to clear it). Pass `-config=path` to use another file, or `-config=""` to
+disable config loading. `gotcha serve` applies analysis options from
+`.gotcha.json` (ignoring `baseline`, `format`, and the entire config when
+`-from-json` is set).
+
+```json
+{
+  "enable": ["locks", "races", "unsafe"],
+  "disable": ["atomic-align-32"],
+  "include_tests": true,
+  "min_accesses": 4,
+  "dominance_ratio": 0.75,
+  "baseline": "gotcha-baseline.json",
+  "format": "text"
+}
+```
+
+A relative `baseline` path is resolved against the directory containing the
+config file.
+
+### Check only changed files
+
+To analyze all packages (preserving cross-package facts) while reporting only
+findings whose reported line is in a modified file, pass `-diff-base` or
+`-changed-files`:
+
+```sh
+# Report only findings in files changed since the merge base with origin/main
+# (including staged, unstaged, and untracked files in the working tree).
+gotcha check -diff-base=origin/main ./...
+
+# Report only findings in specific files (comma- or newline-separated paths
+# relative to the working directory).
+gotcha check -changed-files=pkg/a.go,pkg/b.go ./...
+```
+
+`-diff-base` runs `git` in the working directory. Note that an edit in a
+changed file can introduce a finding reported in an unchanged file, which this
+filter omits. `-write-baseline` still records all findings regardless of the
+filter, while `-export-ui-data` and `-format=sarif` contain only the filtered
+findings.
+
 ## Output formats
 
 The flag `-format` selects `text` (the default), `json`, or `sarif`. The flag

@@ -24,11 +24,14 @@ type options struct {
 	includeTests bool
 	enable       string
 	disable      string
+	configPath   string
 }
 
 // register adds the analysis flags to a flag set.
 func (o *options) register(fs *flag.FlagSet) {
 	o.locks = locks.DefaultConfig()
+	fs.StringVar(&o.configPath, "config", "",
+		"path to a .gotcha.json config file; by default gotcha searches upward to the repository root; pass -config=\"\" to disable")
 	fs.IntVar(&o.locks.MinAccesses, "min-accesses", o.locks.MinAccesses,
 		"smallest number of accesses to a field for which a guard is inferred")
 	fs.Float64Var(&o.locks.DominanceRatio, "dominance-ratio", o.locks.DominanceRatio,

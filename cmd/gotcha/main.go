@@ -115,6 +115,8 @@ func check(args []string, stdout, stderr io.Writer) int {
 	baselinePath := fs.String("baseline", "", "do not report the findings that this baseline file accepts")
 	writeBaseline := fs.String("write-baseline", "", "write the current findings to this baseline file")
 	uiData := fs.String("export-ui-data", "", "write the findings and the lock matrices to this JSON file")
+	changedFilesFlag := fs.String("changed-files", "", "comma-separated file paths; report only findings in these files")
+	diffBase := fs.String("diff-base", "", "git revision; report only findings in files changed relative to this revision")
 	patterns, status, ok := parse(fs, args, stderr)
 	if !ok {
 		return status
@@ -123,21 +125,33 @@ func check(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "gotcha: %v\n", err)
 		return exitError
 	}
-	if *format != "text" && *format != "json" && *format != "sarif" {
-		return fail(fmt.Errorf("unknown format %q; use text, json, or sarif", *format))
-	}
-	// Find the errors in the flags and in the baseline first: an error
-	// there must not cost an analysis.
-	selection, err := opts.suite()
+	set := visitedFlags(fs)
+	lc, err := loadConfig(opts.configPath, set["config"])
 	if err != nil {
 		return fail(err)
 	}
+	lc.apply(&opts, set, format, baselinePath)
+	if *format != "text" && *format != "json" && *format != "sarif" {
+		return fail(fmt.Errorf("unknown format %q; use text, json, or sarif", *format))
+	}
+	// Find the errors in the flags, baseline, and diff selection first:
+	// an error there must not cost an analysis.
+	selection, err := opts.suite()
+	if err != nil {
+		return fail(lc.wrapErr(err))
+	}
 	var baseline *report.Baseline
-	if *baselinePath != "" {
+	// When writing a new baseline without an explicit -baseline flag,
+	// do not fail if a config-specified baseline file does not exist yet.
+	if *baselinePath != "" && (*writeBaseline == "" || set["baseline"]) {
 		var err error
 		if baseline, err = report.LoadBaseline(*baselinePath); err != nil {
-			return fail(err)
+			return fail(lc.wrapErr(err))
 		}
+	}
+	changedSet, err := loadChangedFiles(*changedFilesFlag, set["changed-files"], *diffBase, set["diff-base"], stderr)
+	if err != nil {
+		return fail(err)
 	}
 
 	pkgs, broken, err := load(&opts, patterns)
@@ -151,6 +165,9 @@ func check(args []string, stdout, stderr io.Writer) int {
 	findings := all.Findings
 	if baseline != nil {
 		findings = baseline.Filter(findings)
+	}
+	if changedSet != nil {
+		findings = filterChangedFiles(findings, changedSet)
 	}
 	rep := report.NewReport(findings, all.LockMatrices, all.Root)
 	// The UI data shows the state before a new baseline accepts it.
@@ -225,16 +242,23 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "gotcha: %v\n", err)
 		return exitError
 	}
-	selection, err := opts.suite()
-	if err != nil {
-		return fail(err)
-	}
 	var rep *report.Report
 	if *fromJSON != "" {
+		var err error
 		if rep, err = ui.LoadReport(*fromJSON); err != nil {
 			return fail(err)
 		}
 	} else {
+		set := visitedFlags(fs)
+		lc, err := loadConfig(opts.configPath, set["config"])
+		if err != nil {
+			return fail(err)
+		}
+		lc.apply(&opts, set, nil, nil)
+		selection, err := opts.suite()
+		if err != nil {
+			return fail(lc.wrapErr(err))
+		}
 		// The UI is for exploration: it shows the packages that
 		// compile, and names the others.
 		pkgs, broken, err := load(&opts, patterns)

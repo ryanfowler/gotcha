@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -650,5 +651,383 @@ func TestSourceRoot(t *testing.T) {
 		if got := sourceRoot(pkgs); got != filepath.FromSlash(want) {
 			t.Errorf("sourceRoot = %q, want %q", got, want)
 		}
+	}
+}
+
+func TestConfigFile(t *testing.T) {
+	dir := module(t, map[string]string{
+		"demo.go": demo,
+		"sub/sub.go": `package sub
+
+func OK() int { return 1 }
+`,
+		".gotcha.json": `{
+  "enable": ["unsafe"],
+  "format": "json"
+}`,
+	})
+
+	// Auto-discovered .gotcha.json runs only unsafe and outputs JSON.
+	status, out, errOut := gotcha(t, "check", ".")
+	if status != exitFindings {
+		t.Fatalf("status = %d, stderr = %s", status, errOut)
+	}
+	var rep report.Report
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatalf("expected JSON from config: %v\n%s", err, out)
+	}
+	if len(rep.Findings) != 1 || rep.Findings[0].Rule != report.RuleUintptrSafepoint {
+		t.Fatalf("findings = %+v, want 1 uintptr-safepoint", rep.Findings)
+	}
+
+	// CLI flags override config values.
+	status, out, errOut = gotcha(t, "check", "-enable=locks", "-format=text", ".")
+	if status != exitFindings || !strings.Contains(out, "[unlocked-field-access]") || strings.Contains(out, "uintptr-safepoint") {
+		t.Errorf("CLI override failed: status=%d out=%q err=%q", status, out, errOut)
+	}
+
+	// -config="" disables auto-discovery.
+	status, out, errOut = gotcha(t, "check", "-config=", ".")
+	if status != exitFindings || !strings.Contains(out, "[unlocked-field-access]") || !strings.Contains(out, "[uintptr-safepoint]") {
+		t.Errorf("-config=\"\" failed: status=%d out=%q err=%q", status, out, errOut)
+	}
+
+	// Auto-discovery walks up from a subdirectory, and resolves relative baseline
+	// paths against the config file's directory.
+	basePath := filepath.Join(dir, "base.json")
+	if status, _, errOut := gotcha(t, "check", "-config=", "-write-baseline="+basePath, "."); status != exitClean {
+		t.Fatalf("write-baseline: status=%d err=%s", status, errOut)
+	}
+	cfgWithBase := filepath.Join(dir, ".gotcha.json")
+	if err := os.WriteFile(cfgWithBase, []byte(`{"baseline": "base.json", "min_accesses": 4, "dominance_ratio": 0.75, "include_tests": false}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(filepath.Join(dir, "sub"))
+	if status, out, errOut := gotcha(t, "check", ".."); status != exitClean || out != "" {
+		t.Errorf("subdir auto-discovery with relative baseline: status=%d out=%q err=%q", status, out, errOut)
+	}
+
+	// -include-tests=false overrides include_tests: true from config.
+	t.Chdir(dir)
+	if err := os.WriteFile(filepath.Join(dir, "demo_test.go"), []byte(`package demo
+
+import "unsafe"
+
+func badInTest(p *int) *int {
+	u := uintptr(unsafe.Pointer(p))
+	pause()
+	return (*int)(unsafe.Pointer(u))
+}
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".gotcha.json"), []byte(`{"enable": ["unsafe"], "include_tests": true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, out, _ := gotcha(t, "check", "."); !strings.Contains(out, "demo_test.go:") {
+		t.Errorf("include_tests: true in config should analyze demo_test.go:\n%s", out)
+	}
+	if _, out, _ := gotcha(t, "check", "-include-tests=false", "."); strings.Contains(out, "demo_test.go:") {
+		t.Errorf("-include-tests=false should override config:\n%s", out)
+	}
+
+	// Config with a baseline that does not exist yet still allows -write-baseline.
+	newBase := filepath.Join(dir, "fresh-base.json")
+	if err := os.WriteFile(filepath.Join(dir, ".gotcha.json"), []byte(`{"baseline": "fresh-base.json"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if status, _, errOut := gotcha(t, "check", "-write-baseline="+newBase, "."); status != exitClean {
+		t.Fatalf("write-baseline with missing config baseline: status=%d err=%s", status, errOut)
+	}
+
+	// Explicit -config path and error cases (errors name the config file).
+	t.Chdir(dir)
+	for name, content := range map[string]string{
+		"unknown field": `{"nope": true}`,
+		"bad json":      `{`,
+		"trailing json": `{}{}`,
+		"bad format":    `{"format": "xml"}`,
+		"bad rule":      `{"disable": ["not-a-rule"]}`,
+	} {
+		p := filepath.Join(dir, strings.ReplaceAll(name, " ", "_")+".json")
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if status, _, errOut := gotcha(t, "check", "-config="+p, "."); status != exitError || !strings.Contains(errOut, p) {
+			t.Errorf("%s: status=%d err=%q, want exitError naming %s", name, status, errOut, p)
+		}
+	}
+	if status, _, errOut := gotcha(t, "check", "-config="+filepath.Join(dir, "missing.json"), "."); status != exitError || errOut == "" {
+		t.Errorf("missing config: status=%d err=%q, want exitError", status, errOut)
+	}
+
+	// serve -from-json ignores a broken .gotcha.json.
+	ui := filepath.Join(dir, "ui.json")
+	if status, _, errOut := gotcha(t, "check", "-config=", "-out="+os.DevNull, "-export-ui-data="+ui, "."); status != exitFindings {
+		t.Fatalf("export ui data: status=%d err=%s", status, errOut)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".gotcha.json"), []byte(`{"broken": 1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stdout, w := io.Pipe()
+	var serveErr bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		done <- run(ctx, []string{"serve", "-port=0", "-from-json=" + ui}, w, &serveErr)
+		w.Close()
+	}()
+	lines := bufio.NewReader(stdout)
+	for {
+		line, err := lines.ReadString('\n')
+		if err != nil {
+			t.Fatalf("serve -from-json failed with broken config: %v; stderr=%s", err, serveErr.String())
+		}
+		if strings.Contains(line, "http://127.0.0.1:") {
+			break
+		}
+	}
+	go io.Copy(io.Discard, lines)
+	cancel()
+	if status := <-done; status != exitClean {
+		t.Errorf("serve -from-json status = %d, stderr = %s", status, serveErr.String())
+	}
+}
+
+func TestConfigDiscoveryStopsAtGitRoot(t *testing.T) {
+	outer := t.TempDir()
+	outer, err := filepath.EvalSymlinks(outer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Place an invalid config outside the git repo.
+	if err := os.WriteFile(filepath.Join(outer, ".gotcha.json"), []byte(`{"unknown_field": 1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	repo := filepath.Join(outer, "repo")
+	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module example.com/r\n\ngo 1.24\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "ok.go"), []byte("package r\n\nfunc OK() int { return 1 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(repo)
+	if status, out, errOut := gotcha(t, "check", "."); status != exitClean || out != "" {
+		t.Fatalf("config outside .git should be ignored: status=%d out=%q err=%q", status, out, errOut)
+	}
+}
+
+func TestChangedFiles(t *testing.T) {
+	dir := module(t, map[string]string{
+		"a.go": `package demo
+
+import "unsafe"
+
+func pause() {}
+
+func BadA(p *int) *int {
+	u := uintptr(unsafe.Pointer(p))
+	pause()
+	return (*int)(unsafe.Pointer(u))
+}
+`,
+		"b.go": `package demo
+
+import "unsafe"
+
+func BadB(p *int) *int {
+	u := uintptr(unsafe.Pointer(p))
+	pause()
+	return (*int)(unsafe.Pointer(u))
+}
+`,
+	})
+
+	// Only report findings in b.go.
+	status, out, errOut := gotcha(t, "check", "-changed-files=b.go", ".")
+	if status != exitFindings || !strings.Contains(out, "b.go:") || strings.Contains(out, "a.go:") {
+		t.Errorf("-changed-files=b.go: status=%d out=%q err=%q", status, out, errOut)
+	}
+
+	// Absolute path works too.
+	status, out, errOut = gotcha(t, "check", "-changed-files="+filepath.Join(dir, "a.go"), ".")
+	if status != exitFindings || !strings.Contains(out, "a.go:") || strings.Contains(out, "b.go:") {
+		t.Errorf("-changed-files=<abs>: status=%d out=%q err=%q", status, out, errOut)
+	}
+
+	// Explicit empty -changed-files reports nothing.
+	status, out, errOut = gotcha(t, "check", "-changed-files=", ".")
+	if status != exitClean || out != "" {
+		t.Errorf("-changed-files=\"\": status=%d out=%q err=%q", status, out, errOut)
+	}
+
+	// Newline-separated list works (e.g. from git diff --name-only).
+	status, out, errOut = gotcha(t, "check", "-changed-files=b.go\n", ".")
+	if status != exitFindings || !strings.Contains(out, "b.go:") || strings.Contains(out, "a.go:") {
+		t.Errorf("newline-separated -changed-files: status=%d out=%q err=%q", status, out, errOut)
+	}
+
+	// Nonexistent path warns on stderr but does not fail.
+	status, out, errOut = gotcha(t, "check", "-changed-files=deleted.go,b.go", ".")
+	if status != exitFindings || !strings.Contains(out, "b.go:") || !strings.Contains(errOut, "does not exist") {
+		t.Errorf("nonexistent -changed-files: status=%d out=%q err=%q", status, out, errOut)
+	}
+
+	// Directory path is rejected.
+	if status, _, errOut = gotcha(t, "check", "-changed-files=.", "."); status != exitError || !strings.Contains(errOut, "directory") {
+		t.Errorf("directory -changed-files: status=%d err=%q", status, errOut)
+	}
+
+	// -write-baseline still snapshots all findings even when -changed-files is set.
+	basePath := filepath.Join(dir, "all-base.json")
+	if status, _, errOut = gotcha(t, "check", "-changed-files=b.go", "-write-baseline="+basePath, "."); status != exitClean {
+		t.Fatalf("write-baseline with -changed-files: status=%d err=%s", status, errOut)
+	}
+	base, err := report.LoadBaseline(basePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(base.Entries) != 2 {
+		t.Errorf("baseline entries = %d, want 2 (all findings)", len(base.Entries))
+	}
+}
+
+func TestDiffBase(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	dir := module(t, map[string]string{
+		"a.go": `package demo
+
+import "unsafe"
+
+func pause() {}
+
+func BadA(p *int) *int {
+	u := uintptr(unsafe.Pointer(p))
+	pause()
+	return (*int)(unsafe.Pointer(u))
+}
+`,
+		"b.go": `package demo
+
+func GoodB() int { return 1 }
+`,
+	})
+	gitRun := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	gitRun("init")
+	gitRun("add", ".")
+	gitRun("commit", "-m", "initial")
+
+	// Clean relative to HEAD: even though a.go has a finding, nothing changed.
+	if status, out, errOut := gotcha(t, "check", "-diff-base=HEAD", "."); status != exitClean || out != "" {
+		t.Fatalf("clean diff-base: status=%d out=%q err=%q", status, out, errOut)
+	}
+
+	// Modify b.go and add untracked c.go, each with a finding.
+	badFile := `package demo
+
+import "unsafe"
+
+func Bad%s(p *int) *int {
+	u := uintptr(unsafe.Pointer(p))
+	pause()
+	return (*int)(unsafe.Pointer(u))
+}
+`
+	if err := os.WriteFile(filepath.Join(dir, "b.go"), []byte(strings.ReplaceAll(badFile, "%s", "B")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "c.go"), []byte(strings.ReplaceAll(badFile, "%s", "C")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	status, out, errOut := gotcha(t, "check", "-diff-base=HEAD", ".")
+	if status != exitFindings {
+		t.Fatalf("status=%d out=%q err=%q", status, out, errOut)
+	}
+	if !strings.Contains(out, "b.go:") || !strings.Contains(out, "c.go:") || strings.Contains(out, "a.go:") {
+		t.Errorf("diff-base=HEAD should report b.go and c.go only:\n%s", out)
+	}
+
+	// Subdirectory + diff.relative=true must still find both tracked and untracked files.
+	gitRun("config", "diff.relative", "true")
+	subDir := filepath.Join(dir, "sub")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, "s1.go"), []byte("package sub\n\nfunc pause() {}\nfunc OK() int { return 1 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRun("add", "sub/s1.go")
+	gitRun("commit", "-m", "add sub")
+	// Modify tracked sub/s1.go and add untracked sub/s2.go.
+	subBadFile := strings.Replace(badFile, "package demo", "package sub", 1)
+	if err := os.WriteFile(filepath.Join(subDir, "s1.go"), []byte(strings.ReplaceAll(subBadFile, "%s", "S1")+"\nfunc pause() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, "s2.go"), []byte(strings.ReplaceAll(subBadFile, "%s", "S2")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(subDir)
+	status, out, errOut = gotcha(t, "check", "-diff-base=HEAD", ".")
+	if status != exitFindings || !strings.Contains(out, "s1.go:") || !strings.Contains(out, "s2.go:") {
+		t.Errorf("subdir + diff.relative=true: status=%d out=%q err=%q", status, out, errOut)
+	}
+
+	// Merge-base behavior: changes made only on the base branch after branching are not reported.
+	t.Chdir(dir)
+	gitRun("add", ".")
+	gitRun("commit", "-m", "base commit")
+	gitRun("checkout", "-b", "feature")
+	// Add a clean file on feature.
+	if err := os.WriteFile(filepath.Join(dir, "feat.go"), []byte("package demo\n\nfunc Feat() int { return 1 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRun("add", "feat.go")
+	gitRun("commit", "-m", "feature commit")
+	// Go back to default branch and add a bad file there.
+	gitRun("checkout", "-")
+	if err := os.WriteFile(filepath.Join(dir, "mainonly.go"), []byte(strings.ReplaceAll(badFile, "%s", "MainOnly")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRun("add", "mainonly.go")
+	gitRun("commit", "-m", "main-only commit")
+	baseBranchOut, err := exec.Command("git", "-C", dir, "rev-parse", "--abbrev-ref", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseBranch := strings.TrimSpace(string(baseBranchOut))
+	gitRun("checkout", "feature")
+	if status, out, errOut := gotcha(t, "check", "-diff-base="+baseBranch, "."); status != exitClean || out != "" {
+		t.Errorf("merge-base should ignore main-only changes: status=%d out=%q err=%q", status, out, errOut)
+	}
+
+	// Invalid and empty diff-base return exitError.
+	if status, _, errOut := gotcha(t, "check", "-diff-base=", "."); status != exitError || errOut == "" {
+		t.Errorf("empty diff-base: status=%d err=%q", status, errOut)
+	}
+	if status, _, errOut := gotcha(t, "check", "-diff-base=no-such-ref", "."); status != exitError || errOut == "" {
+		t.Errorf("invalid diff-base: status=%d err=%q", status, errOut)
+	}
+	if status, _, errOut := gotcha(t, "check", "-diff-base=--help", "."); status != exitError || errOut == "" {
+		t.Errorf("flag-like diff-base: status=%d err=%q", status, errOut)
 	}
 }
