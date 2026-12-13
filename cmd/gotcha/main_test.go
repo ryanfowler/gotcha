@@ -1468,3 +1468,101 @@ func (c *C) Get() int64 { return c.n }
 	}
 	_ = dir
 }
+
+func TestDiskCacheFactRuleInvalidation(t *testing.T) {
+	module(t, map[string]string{
+		"c/c.go": `package c
+
+import "sync/atomic"
+
+type S struct {
+	N int64
+}
+
+func (s *S) Inc() { atomic.AddInt64(&s.N, 1) }
+`,
+		"a/a.go": `package a
+
+import "example.com/demo/c"
+
+func Set(s *c.S) { s.N = 3 }
+`,
+	})
+	cacheDir := filepath.Join(t.TempDir(), "fact-rule-cache")
+
+	// 1. Default rules do not enable mixed-atomic-access, so c's cached
+	// facts do not contain AtomicFields.
+	if status, out, errOut := gotcha(t, "check", "-cache-dir="+cacheDir, "./a"); status != exitClean || out != "" {
+		t.Fatalf("default rules: status=%d out=%q err=%q", status, out, errOut)
+	}
+
+	// 2. Enabling mixed-atomic-access must use a distinct fact cache key
+	// so c is re-analyzed with AtomicFields exported and ./a reports it.
+	if status, out, errOut := gotcha(t, "check", "-cache-dir="+cacheDir, "-enable=locks,unsafe,races,mixed-atomic-access", "./a"); status != exitFindings || !strings.Contains(out, "[mixed-atomic-access]") {
+		t.Fatalf("with mixed-atomic-access: status=%d out=%q err=%q", status, out, errOut)
+	}
+}
+
+func TestDiskCacheCorruptFactsRecovery(t *testing.T) {
+	module(t, map[string]string{
+		"b/b.go": `package b
+
+import "sync/atomic"
+
+type S struct {
+	N int64
+}
+
+func (s *S) Inc() { atomic.AddInt64(&s.N, 1) }
+`,
+		"a/a.go": `package a
+
+import "example.com/demo/b"
+
+func Set(s *b.S) { s.N = 3 }
+`,
+	})
+	cacheDir := filepath.Join(t.TempDir(), "corrupt-cache")
+
+	// Warm the cache.
+	if status, out, errOut := gotcha(t, "check", "-cache-dir="+cacheDir, "-enable=mixed-atomic-access", "./a"); status != exitFindings || !strings.Contains(out, "[mixed-atomic-access]") {
+		t.Fatalf("warm-up: status=%d out=%q err=%q", status, out, errOut)
+	}
+
+	// Find all .facts files and overwrite them with garbage, then with empty files.
+	var factFiles []string
+	if err := filepath.WalkDir(cacheDir, func(path string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(path, ".facts") {
+			factFiles = append(factFiles, path)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(factFiles) == 0 {
+		t.Fatal("expected at least one .facts file in cache")
+	}
+
+	// Delete .json root entries so ./a must re-read dependency .facts files.
+	clearJSON := func() {
+		_ = filepath.WalkDir(cacheDir, func(path string, d os.DirEntry, err error) error {
+			if err == nil && !d.IsDir() && strings.HasSuffix(path, ".json") {
+				_ = os.Remove(path)
+			}
+			return nil
+		})
+	}
+
+	for _, payload := range [][]byte{[]byte("corrupt-garbage-data"), {}} {
+		clearJSON()
+		for _, f := range factFiles {
+			if err := os.WriteFile(f, payload, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		status, out, errOut := gotcha(t, "check", "-cache-dir="+cacheDir, "-enable=mixed-atomic-access", "./a")
+		if status != exitFindings || !strings.Contains(out, "[mixed-atomic-access]") {
+			t.Fatalf("recovery (payload len=%d): status=%d out=%q err=%q", len(payload), status, out, errOut)
+		}
+	}
+}
