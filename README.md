@@ -197,6 +197,27 @@ filter omits. `-write-baseline` still records all findings regardless of the
 filter, while `-export-ui-data` and `-format=sarif` contain only the filtered
 findings.
 
+### Apply suggested fixes
+
+Pass `-fix` to `gotcha check` to automatically apply mechanical fixes for
+`mixed-atomic-access` findings (simple addressable reads, single assignments,
+and `++`/`--` on exact `int32`, `int64`, `uint32`, `uint64`, `uintptr`, and
+`unsafe.Pointer` fields or package variables when `sync/atomic` is already
+imported):
+
+```sh
+gotcha check -enable=mixed-atomic-access -fix ./...
+```
+
+Fixes are applied after `-baseline`, `//gotcha:ignore`, `-changed-files`, and
+`-diff-base` filtering, and fixed findings are omitted from the output. Every
+modified file is parsed and reformatted with `gofmt` in memory before writing.
+Generated files (`// Code generated ... DO NOT EDIT.`), cgo files, statements
+with inline comments, and read-modify-write assignments (`x = x + 1`) are
+skipped. Note that check-then-set patterns (`if x == 0 { x = 1 }`) may still
+need manual review for atomicity, and `-fix` cannot be combined with
+`-write-baseline`.
+
 ## Output formats
 
 The flag `-format` selects `text` (the default), `json`, or `sarif`. The flag

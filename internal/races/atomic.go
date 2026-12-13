@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
@@ -266,10 +267,14 @@ func (c *checker) checkForeignAtomics() {
 					msg = fmt.Sprintf("field %s (containing %s) is %s without sync/atomic, but %s is accessed atomically in %s; use sync/atomic for every access, or the type atomic.%s",
 						t.Field, fa.Key, verb(t.Kind), fa.Key, fa.Key.PkgPath, fa.AtomicType)
 				}
-				c.emit(t.Fn, report.RuleMixedAtomic, t.Pos, fa.Key.String(), msg,
+				var fixes []analysis.SuggestedFix
+				if t.Field == fa.Key {
+					fixes = c.mixedAtomicFix(t.Pos, t.Var, t.Var.Type(), t.Kind == facts.AccessWrite)
+				}
+				c.emitWithFixes(t.Fn, report.RuleMixedAtomic, t.Pos, fa.Key.String(), msg,
 					[]report.Evidence{
 						{Pos: t.Pos, Label: fmt.Sprintf("%s %s without sync/atomic", t.Field, verb(t.Kind))},
-					})
+					}, fixes)
 				break
 			}
 		}
@@ -382,7 +387,20 @@ func (c *checker) checkAtomicGlobals() {
 			continue
 		}
 		sortBy(c, atomics[g], func(a globalAccess) token.Pos { return a.pos })
-		sortBy(c, plain[g], func(a globalAccess) token.Pos { return a.pos })
+		// When a load and a store share one position (e.g. g++), process
+		// the write first so the finding reports the write and can be fixed.
+		slices.SortStableFunc(plain[g], func(a, b globalAccess) int {
+			if cmpPos := c.before(a.pos, b.pos); cmpPos != 0 {
+				return cmpPos
+			}
+			if a.write != b.write {
+				if a.write {
+					return -1
+				}
+				return 1
+			}
+			return 0
+		})
 		elemType := g.Type().Underlying().(*types.Pointer).Elem()
 		for _, p := range plain[g] {
 			if c.hasPrecedingSignal(p.fn, p.instr) {
@@ -392,13 +410,14 @@ func (c *checker) checkAtomicGlobals() {
 				if (!p.write && !a.write) || (p.mayLock && a.mayLock) {
 					continue
 				}
-				c.emit(p.fn, report.RuleMixedAtomic, p.pos, g.Name(),
+				fixes := c.mixedAtomicFix(p.pos, g.Object(), elemType, p.write)
+				c.emitWithFixes(p.fn, report.RuleMixedAtomic, p.pos, g.Name(),
 					fmt.Sprintf("variable %s is %s without sync/atomic, but it is %s atomically at %s; use sync/atomic for every access, or the type atomic.%s",
 						g.Name(), verb(p.write), verb(a.write), c.at(a.pos), atomicType(elemType)),
 					[]report.Evidence{
 						{Pos: a.pos, Label: fmt.Sprintf("%s %s atomically", g.Name(), verb(a.write))},
 						{Pos: p.pos, Label: fmt.Sprintf("%s %s without sync/atomic", g.Name(), verb(p.write))},
-					})
+					}, fixes)
 				break
 			}
 		}
@@ -586,11 +605,15 @@ func (c *checker) reportMixed(p, a *lockset.Touch) {
 		msg = fmt.Sprintf("field %s (containing %s) is %s without sync/atomic, but %s is %s atomically at %s; %s",
 			p.Field, a.Field, verb(p), a.Field, verb(a), c.at(a.Pos), hint)
 	}
-	c.emit(p.Fn, report.RuleMixedAtomic, p.Pos, a.Field.String(), msg,
+	var fixes []analysis.SuggestedFix
+	if p.Field == a.Field {
+		fixes = c.mixedAtomicFix(p.Pos, p.Var, p.Var.Type(), p.Kind == facts.AccessWrite)
+	}
+	c.emitWithFixes(p.Fn, report.RuleMixedAtomic, p.Pos, a.Field.String(), msg,
 		[]report.Evidence{
 			{Pos: a.Pos, Label: fmt.Sprintf("%s %s atomically", a.Field, verb(a))},
 			{Pos: p.Pos, Label: fmt.Sprintf("%s %s without sync/atomic", p.Field, verb(p))},
-		})
+		}, fixes)
 }
 
 func isAggregate(t types.Type) bool {

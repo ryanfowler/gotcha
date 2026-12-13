@@ -117,6 +117,7 @@ func check(args []string, stdout, stderr io.Writer) int {
 	uiData := fs.String("export-ui-data", "", "write the findings and the lock matrices to this JSON file")
 	changedFilesFlag := fs.String("changed-files", "", "comma-separated file paths; report only findings in these files")
 	diffBase := fs.String("diff-base", "", "git revision; report only findings in files changed relative to this revision")
+	fix := fs.Bool("fix", false, "apply suggested fixes to source files")
 	patterns, status, ok := parse(fs, args, stderr)
 	if !ok {
 		return status
@@ -133,6 +134,9 @@ func check(args []string, stdout, stderr io.Writer) int {
 	lc.apply(&opts, set, format, baselinePath)
 	if *format != "text" && *format != "json" && *format != "sarif" {
 		return fail(fmt.Errorf("unknown format %q; use text, json, or sarif", *format))
+	}
+	if *fix && *writeBaseline != "" {
+		return fail(fmt.Errorf("-fix cannot be combined with -write-baseline"))
 	}
 	// Find the errors in the flags, baseline, and diff selection first:
 	// an error there must not cost an analysis.
@@ -168,6 +172,16 @@ func check(args []string, stdout, stderr io.Writer) int {
 	}
 	if changedSet != nil {
 		findings = filterChangedFiles(findings, changedSet)
+	}
+	if *fix {
+		var applied, files int
+		findings, applied, files, err = report.ApplyFixes(findings)
+		if err != nil {
+			return fail(err)
+		}
+		if applied > 0 {
+			fmt.Fprintf(stderr, "gotcha: applied %d fix(es) in %d file(s)\n", applied, files)
+		}
 	}
 	rep := report.NewReport(findings, all.LockMatrices, all.Root)
 	// The UI data shows the state before a new baseline accepts it.

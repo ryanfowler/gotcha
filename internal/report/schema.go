@@ -138,6 +138,20 @@ type EvidenceStep struct {
 	Label  string `json:"label"` // e.g. "converted to uintptr", "GC safepoint: call to fmt.Sprintf"
 }
 
+// TextEdit replaces the byte range [Start, End) in File with NewText.
+type TextEdit struct {
+	File    string `json:"file"`
+	Start   int    `json:"start"`
+	End     int    `json:"end"`
+	NewText string `json:"new_text"`
+}
+
+// SuggestedFix is a mechanical source edit that resolves a finding.
+type SuggestedFix struct {
+	Message string     `json:"message"`
+	Edits   []TextEdit `json:"edits"`
+}
+
 // Finding is the structured form of one diagnostic.
 type Finding struct {
 	ID       string `json:"id"`       // stable fingerprint for baselines
@@ -153,6 +167,7 @@ type Finding struct {
 	// about. Together with Package it names a LockMatrixReport.
 	Struct   string         `json:"struct,omitempty"`
 	Evidence []EvidenceStep `json:"evidence,omitempty"`
+	Fixes    []SuggestedFix `json:"fixes,omitempty"`
 	// Pos is the position in the file set of the analysis pass that
 	// made the finding. Only code in the same run can use it.
 	Pos token.Pos `json:"-"`
@@ -169,7 +184,12 @@ type Evidence struct {
 // the evidence chain as related information, so every analysis driver
 // can show them. The returned Finding has no ID.
 func Emit(pass *analysis.Pass, rule string, pos token.Pos, symbol, message string, evidence []Evidence) Finding {
-	diag := analysis.Diagnostic{Pos: pos, Category: rule, Message: message}
+	return EmitWithFixes(pass, rule, pos, symbol, message, evidence, nil)
+}
+
+// EmitWithFixes reports a finding with optional suggested fixes.
+func EmitWithFixes(pass *analysis.Pass, rule string, pos token.Pos, symbol, message string, evidence []Evidence, fixes []analysis.SuggestedFix) Finding {
+	diag := analysis.Diagnostic{Pos: pos, Category: rule, Message: message, SuggestedFixes: fixes}
 	p := pass.Fset.Position(pos)
 	f := Finding{
 		Rule:     rule,
@@ -192,6 +212,40 @@ func Emit(pass *analysis.Pass, rule string, pos token.Pos, symbol, message strin
 		diag.Related = append(diag.Related, analysis.RelatedInformation{Pos: e.Pos, Message: e.Label})
 		ep := pass.Fset.Position(e.Pos)
 		f.Evidence = append(f.Evidence, EvidenceStep{File: ep.Filename, Line: ep.Line, Column: ep.Column, Label: e.Label})
+	}
+	for _, fix := range fixes {
+		sf := SuggestedFix{Message: fix.Message}
+		valid := len(fix.TextEdits) > 0
+		for _, te := range fix.TextEdits {
+			if !te.Pos.IsValid() || !te.End.IsValid() {
+				valid = false
+				break
+			}
+			tf := pass.Fset.File(te.Pos)
+			if tf == nil || pass.Fset.File(te.End) != tf {
+				valid = false
+				break
+			}
+			// Skip edits on cgo-generated cache files or //line-remapped files.
+			if pass.Fset.Position(te.Pos).Filename != tf.Name() {
+				valid = false
+				break
+			}
+			start, end := tf.Offset(te.Pos), tf.Offset(te.End)
+			if start < 0 || end < start {
+				valid = false
+				break
+			}
+			sf.Edits = append(sf.Edits, TextEdit{
+				File:    tf.Name(),
+				Start:   start,
+				End:     end,
+				NewText: string(te.NewText),
+			})
+		}
+		if valid {
+			f.Fixes = append(f.Fixes, sf)
+		}
 	}
 	pass.Report(diag)
 	return f
