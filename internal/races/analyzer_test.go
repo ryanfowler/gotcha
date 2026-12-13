@@ -2647,6 +2647,17 @@ func LocalMuxClosureListenAndServe() {
 	}()
 }
 
+func LocalMuxClosureReturnAlsoPublished() {
+	count := 0
+	m := http.NewServeMux()
+	m.HandleFunc("/a", func(w http.ResponseWriter, r *http.Request) {
+		count++ // want ` + "`" + `count is written by concurrent requests to the HTTP handler registered` + "`" + `
+	})
+	get := func() *http.ServeMux { return m }
+	_ = get
+	_ = http.ListenAndServe(":0", m)
+}
+
 // --- Safe patterns ---
 
 func registerReadOnly(n *int) {
@@ -2715,6 +2726,27 @@ func SafeClosureServeLocalMux(w http.ResponseWriter, r *http.Request) {
 	func() {
 		m.ServeHTTP(w, r)
 	}()
+}
+
+func SafeClosureRegisterLocalMux(w http.ResponseWriter, r *http.Request) {
+	count := 0
+	m := http.NewServeMux()
+	func() {
+		m.HandleFunc("/a", func(w http.ResponseWriter, r *http.Request) {
+			count++
+		})
+	}()
+	m.ServeHTTP(w, r)
+}
+
+func SafeClosureReturnLocalMux(w http.ResponseWriter, r *http.Request) {
+	count := 0
+	m := http.NewServeMux()
+	m.HandleFunc("/a", func(w http.ResponseWriter, r *http.Request) {
+		count++
+	})
+	get := func() *http.ServeMux { return m }
+	get().ServeHTTP(w, r)
 }
 
 func serveHelper(m *http.ServeMux, w http.ResponseWriter, r *http.Request) {

@@ -2373,19 +2373,64 @@ func isDefaultServeMux(v ssa.Value) bool {
 // resolveLocalServeMux returns the root SSA value representing a locally
 // allocated ServeMux (either http.NewServeMux(), a local *http.ServeMux Alloc,
 // or a local pointer-cell Alloc whose sole stored value is one of those, as
-// created when a closure captures m).
+// created when a closure captures m — including loads via a *ssa.FreeVar).
 func resolveLocalServeMux(v ssa.Value) (ssa.Value, bool) {
 	if isDirectLocalServeMux(v) {
 		return v, true
 	}
 	if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
-		if alloc, ok := load.X.(*ssa.Alloc); ok {
+		var alloc *ssa.Alloc
+		switch x := load.X.(type) {
+		case *ssa.Alloc:
+			alloc = x
+		case *ssa.FreeVar:
+			alloc = resolveFreeVarAlloc(x)
+		}
+		if alloc != nil {
 			if sole, ok := engine.SoleValue(alloc); ok && isDirectLocalServeMux(sole) {
 				return alloc, true
 			}
 		}
 	}
 	return nil, false
+}
+
+// resolveFreeVarAlloc traces a captured *ssa.FreeVar back through enclosing
+// *ssa.MakeClosure bindings to a single outer *ssa.Alloc cell, or returns nil.
+func resolveFreeVarAlloc(fv *ssa.FreeVar) *ssa.Alloc {
+	for fv != nil {
+		clFn := fv.Parent()
+		if clFn == nil || clFn.Parent() == nil {
+			return nil
+		}
+		fvIdx := slices.Index(clFn.FreeVars, fv)
+		if fvIdx < 0 {
+			return nil
+		}
+		outer := clFn.Parent()
+		var binding ssa.Value
+		for _, b := range outer.Blocks {
+			for _, instr := range b.Instrs {
+				mc, ok := instr.(*ssa.MakeClosure)
+				if !ok || mc.Fn != clFn || fvIdx >= len(mc.Bindings) {
+					continue
+				}
+				if binding != nil && binding != mc.Bindings[fvIdx] {
+					return nil
+				}
+				binding = mc.Bindings[fvIdx]
+			}
+		}
+		switch b := binding.(type) {
+		case *ssa.Alloc:
+			return b
+		case *ssa.FreeVar:
+			fv = b
+		default:
+			return nil
+		}
+	}
+	return nil
 }
 
 func isDirectLocalServeMux(v ssa.Value) bool {
@@ -2413,6 +2458,7 @@ func isDirectLocalServeMux(v ssa.Value) bool {
 // closure or go statement) and has no unknown uses such as middleware wrappers
 // (e.g. serialize(mux)) or local ServeHTTP calls/helpers.
 func localMuxRunsConcurrently(root ssa.Value) bool {
+	declFn := root.Parent()
 	published := false
 	seen := make(map[ssa.Value]bool)
 	var checkRefs func(val ssa.Value) bool
@@ -2464,6 +2510,12 @@ func localMuxRunsConcurrently(root ssa.Value) bool {
 					return false
 				}
 			case *ssa.Return:
+				// Only a return from the function declaring the mux publishes it;
+				// a closure returning the mux to its enclosing function may still
+				// serve a single request (e.g. get().ServeHTTP(w, r)).
+				if x.Parent() != declFn {
+					continue
+				}
 				published = true
 			case *ssa.Store:
 				// Allow the sole initialization store into the local cell root.
