@@ -591,3 +591,231 @@ func (s *Store) ReadAfterDepAtomicSpin(flag *atomic.Bool) int {
 	cfg.Rules = map[string]bool{report.RuleUnlockedFieldAccess: true}
 	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
+
+func TestWriteUnderRLockContainers(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import (
+	"bufio"
+	"bytes"
+	"container/list"
+	"io"
+	"maps"
+	"math/big"
+	"math/rand"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+)
+
+type IntList []int
+
+type Cache struct {
+	mu    sync.RWMutex
+	m     map[string]int
+	items IntList
+	buf   bytes.Buffer
+	sb    strings.Builder
+	bw    *bufio.Writer
+	rng   *rand.Rand
+	r     *bytes.Reader
+	total *big.Int
+	lru   *list.List
+	elem  *list.Element
+}
+
+func NewCache() *Cache {
+	l := list.New()
+	e := l.PushBack(1)
+	return &Cache{
+		m:     map[string]int{"a": 1},
+		items: IntList{3, 1, 2},
+		bw:    bufio.NewWriter(io.Discard),
+		rng:   rand.New(rand.NewSource(1)),
+		r:     bytes.NewReader([]byte("abc")),
+		total: big.NewInt(0),
+		lru:   l,
+		elem:  e,
+	}
+}
+
+func (c *Cache) ReadLocked() {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	_ = maps.Clone(c.m)
+	_ = slices.Clone(c.items)
+	_ = c.buf.Len()
+	_ = c.sb.String()
+	_ = c.bw.Buffered()
+	_ = c.total.String()
+	_ = c.total.Cmp(big.NewInt(1))
+	_ = c.lru.Front()
+	_ = c.lru.Len()
+	_ = c.rng.Intn(10)
+	_ = slices.Insert(slices.Clone(c.items), 0, 99)
+	var b [2]byte
+	_, _ = c.r.ReadAt(b[:], 0)
+}
+
+func (c *Cache) WriteLocked() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.m["b"] = 2
+	c.items = append(c.items, 4)
+	c.buf.WriteString("ok")
+	c.sb.WriteString("ok")
+	_, _ = c.bw.WriteString("ok")
+	var rb [4]byte
+	_, _ = c.rng.Read(rb[:])
+	c.total.Add(c.total, big.NewInt(1))
+	c.lru.PushBack(2)
+	var b [2]byte
+	_, _ = c.r.Read(b[:])
+}
+
+func (c *Cache) WriteLocked2() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.m["c"] = 3
+	c.items = append(c.items, 5)
+	c.buf.WriteString("ok2")
+	c.sb.WriteString("ok2")
+	_, _ = c.bw.WriteString("ok2")
+	var rb [4]byte
+	_, _ = c.rng.Read(rb[:])
+	c.total.Add(c.total, big.NewInt(2))
+	c.lru.PushBack(3)
+	var b [2]byte
+	_, _ = c.r.Read(b[:])
+}
+
+func (c *Cache) WriteLocked3() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.m["d"] = 4
+	c.items = slices.Clip(c.items)
+	c.buf.WriteString("ok3")
+	c.sb.WriteString("ok3")
+	_, _ = c.bw.WriteString("ok3")
+	var rb [4]byte
+	_, _ = c.rng.Read(rb[:])
+	c.total.Add(c.total, big.NewInt(3))
+	c.lru.PushBack(4)
+	var b [2]byte
+	_, _ = c.r.Read(b[:])
+}
+
+// Trap 1: pointee mutation must not trigger unlocked-field-access on nil check.
+func (c *Cache) SnapshotTotalSafe() (string, bool) {
+	c.mu.Lock()
+	v := c.total.String()
+	c.mu.Unlock()
+	return v, c.total != nil
+}
+
+// Trap 3: slices.Insert can allocate without mutating when clipped.
+func (c *Cache) ClippedInsertSafe(x int) []int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return slices.Insert(c.items, len(c.items), x)
+}
+
+// Trap: sorting a slice swapped out under the lock.
+func (c *Cache) SwapAndSortSafe() []int {
+	c.mu.Lock()
+	local := c.items
+	c.items = nil
+	c.mu.Unlock()
+	slices.Sort(local)
+	return local
+}
+
+// --- Positives: write-under-rlock ---
+
+func (c *Cache) BadMapsCopy(src map[string]int) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	maps.Copy(c.m, src) // want ` + "`" + `field Cache\.m is written while holding only a read lock on Cache\.mu` + "`" + `
+}
+
+func (c *Cache) BadMapsDeleteFunc() {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	maps.DeleteFunc(c.m, func(_ string, v int) bool { return v == 0 }) // want ` + "`" + `field Cache\.m is written while holding only a read lock on Cache\.mu` + "`" + `
+}
+
+func (c *Cache) BadSlicesSort() {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	slices.Sort(c.items) // want ` + "`" + `field Cache\.items is written while holding only a read lock on Cache\.mu` + "`" + `
+}
+
+func (c *Cache) BadSlicesDelete() {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	_ = slices.Delete(c.items, 0, 1) // want ` + "`" + `field Cache\.items is written while holding only a read lock on Cache\.mu` + "`" + `
+}
+
+func (c *Cache) BadSortIntsNamedSlice() {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	sort.Ints(c.items) // want ` + "`" + `field Cache\.items is written while holding only a read lock on Cache\.mu` + "`" + `
+}
+
+func (c *Cache) BadSortSlice() {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	sort.Slice(c.items, func(i, j int) bool { return c.items[i] < c.items[j] }) // want ` + "`" + `field Cache\.items is written while holding only a read lock on Cache\.mu` + "`" + `
+}
+
+func (c *Cache) BadBufferWrite() {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	c.buf.WriteString("bad") // want ` + "`" + `field Cache\.buf is written while holding only a read lock on Cache\.mu` + "`" + `
+}
+
+func (c *Cache) BadBuilderWrite() {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	c.sb.WriteString("bad") // want ` + "`" + `field Cache\.sb is written while holding only a read lock on Cache\.mu` + "`" + `
+}
+
+func (c *Cache) BadBufioWrite() {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	_, _ = c.bw.WriteString("bad") // want ` + "`" + `field Cache\.bw is written while holding only a read lock on Cache\.mu` + "`" + `
+}
+
+func (c *Cache) BadRandReadUnderRLock() {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	var rb [4]byte
+	_, _ = c.rng.Read(rb[:]) // want ` + "`" + `field Cache\.rng is written while holding only a read lock on Cache\.mu` + "`" + `
+}
+
+func (c *Cache) BadBigIntAddUnderRLock() {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	c.total.Add(c.total, big.NewInt(1)) // want ` + "`" + `field Cache\.total is written while holding only a read lock on Cache\.mu` + "`" + `
+}
+
+func (c *Cache) BadLRUMoveToFrontUnderRLock() {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	c.lru.MoveToFront(c.elem) // want ` + "`" + `field Cache\.lru is written while holding only a read lock on Cache\.mu` + "`" + `
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{
+		report.RuleWriteUnderRLock:     true,
+		report.RuleUnlockedFieldAccess: true,
+	}
+	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+}

@@ -50,7 +50,7 @@ func (r *runner) provenUnlocked(s *structStats, f *fieldStats, a *access) *acces
 			if o.certain() && o.touch.BaseOK && o.touch.Base == a.touch.Base && engine.Dominates(o.touch.At(), a.touch.At()) {
 				locked = o
 			}
-		case o.touch.Kind == accessWrite && o.guards[f.guard].mode == facts.LockExclusive:
+		case o.touch.Kind == accessWrite && !o.touch.Pointee && o.guards[f.guard].mode == facts.LockExclusive:
 			written = true
 		}
 	}

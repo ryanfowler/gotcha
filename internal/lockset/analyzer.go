@@ -100,6 +100,11 @@ type Touch struct {
 	// Element is true for a write to an element of the slice that the
 	// field holds. The field itself does not change.
 	Element bool
+	// Pointee is true for a write to the object behind a pointer-typed
+	// field (e.g. s.total.Add(...) on *big.Int). The pointer field itself
+	// does not change, so unlocked nil-checks remain safe, while mutating
+	// under RLock is still a write-under-rlock bug.
+	Pointee bool
 
 	// Base names the struct that owns the field, in the same frame as
 	// Locks. BaseOK is false if the struct has no canonical key.
@@ -780,6 +785,21 @@ func (fa *funcAnalysis) observeCall(st *State, instr ssa.CallInstruction) {
 			fa.touch(f, facts.AccessWrite, false, instr, st, load)
 		}
 	}
+	if mutArg, ok := mutatingStdlibArg(call); ok {
+		for {
+			if ct, isCT := mutArg.(*ssa.ChangeType); isCT {
+				mutArg = ct.X
+				continue
+			}
+			break
+		}
+		if f := fieldOfAddr(mutArg); f != nil {
+			fa.touch(f, facts.AccessWrite, false, instr, st, nil)
+		} else if f, load := loadedField(mutArg); f != nil {
+			_, isPtrField := fieldVar(f).Type().Underlying().(*types.Pointer)
+			fa.touchPointee(f, facts.AccessWrite, false, isPtrField, instr, st, load)
+		}
+	}
 	atomic, kind := false, facts.AccessRead
 	if callee := call.StaticCallee(); callee != nil {
 		if obj := callee.Object(); obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == "sync/atomic" {
@@ -811,6 +831,122 @@ func isMutatingBuiltin(call *ssa.CallCommon) bool {
 	return false
 }
 
+// mutatingStdlibArg returns the argument (receiver, map, or slice) that a
+// known standard library function mutates in place.
+func mutatingStdlibArg(call *ssa.CallCommon) (ssa.Value, bool) {
+	if len(call.Args) == 0 {
+		return nil, false
+	}
+	callee := call.StaticCallee()
+	if callee == nil || callee.Object() == nil || callee.Object().Pkg() == nil {
+		return nil, false
+	}
+	obj, ok := callee.Object().(*types.Func)
+	if !ok {
+		return nil, false
+	}
+	pkg := obj.Pkg().Path()
+	name := obj.Name()
+	recv := ""
+	if obj.Signature().Recv() != nil {
+		recv = recvTypeName(obj.Signature().Recv().Type())
+	}
+	switch pkg {
+	case "maps":
+		switch name {
+		case "Copy", "DeleteFunc", "Insert":
+			return call.Args[0], true
+		}
+	case "slices":
+		switch name {
+		case "Sort", "SortFunc", "SortStableFunc", "Reverse",
+			"Delete", "DeleteFunc", "Compact", "CompactFunc":
+			return call.Args[0], true
+		}
+	case "sort":
+		switch name {
+		case "Ints", "Float64s", "Strings":
+			return call.Args[0], true
+		case "Slice", "SliceStable":
+			v := call.Args[0]
+			if mi, ok := v.(*ssa.MakeInterface); ok {
+				v = mi.X
+			}
+			return v, true
+		}
+	case "bytes":
+		switch recv {
+		case "Buffer":
+			switch name {
+			case "Write", "WriteByte", "WriteRune", "WriteString",
+				"Read", "ReadByte", "ReadBytes", "ReadFrom", "ReadRune", "ReadString",
+				"Reset", "Truncate", "Grow", "Next", "UnreadByte", "UnreadRune", "WriteTo":
+				return call.Args[0], true
+			}
+		case "Reader":
+			switch name {
+			case "Read", "ReadByte", "ReadRune", "Reset", "Seek", "UnreadByte", "UnreadRune", "WriteTo":
+				return call.Args[0], true
+			}
+		}
+	case "strings":
+		switch recv {
+		case "Builder":
+			switch name {
+			case "Write", "WriteByte", "WriteRune", "WriteString", "Reset", "Grow":
+				return call.Args[0], true
+			}
+		case "Reader":
+			switch name {
+			case "Read", "ReadByte", "ReadRune", "Reset", "Seek", "UnreadByte", "UnreadRune", "WriteTo":
+				return call.Args[0], true
+			}
+		}
+	case "bufio":
+		switch recv {
+		case "Reader":
+			switch name {
+			case "Read", "ReadByte", "ReadBytes", "ReadLine", "ReadRune", "ReadSlice", "ReadString",
+				"Discard", "Peek", "Reset", "UnreadByte", "UnreadRune", "WriteTo":
+				return call.Args[0], true
+			}
+		case "Writer":
+			switch name {
+			case "Write", "WriteByte", "WriteRune", "WriteString", "Flush", "Reset", "ReadFrom":
+				return call.Args[0], true
+			}
+		}
+	case "math/rand":
+		if recv == "Rand" {
+			switch name {
+			case "Read", "Seed":
+				return call.Args[0], true
+			}
+		}
+	case "math/big":
+		switch recv {
+		case "Int", "Float", "Rat":
+			switch name {
+			case "Set", "SetInt64", "SetUint64", "SetString", "SetBytes", "SetBits", "SetFloat64", "SetFrac", "SetFrac64", "SetInt", "SetRat", "SetMode", "SetPrec",
+				"Add", "Sub", "Mul", "Div", "Quo", "Rem", "Mod", "QuoRem", "DivMod", "Exp", "Abs", "Neg", "Not",
+				"And", "AndNot", "Or", "Xor", "Lsh", "Rsh", "Sqrt", "GCD", "Inv", "ModInverse", "ModSqrt", "Binomial", "MulRange", "Rand", "SetBit",
+				"UnmarshalText", "UnmarshalJSON", "GobDecode", "Scan":
+				return call.Args[0], true
+			}
+		}
+	case "container/list":
+		if recv == "List" {
+			switch name {
+			case "Init", "MoveAfter", "MoveBefore", "MoveToBack", "MoveToFront",
+				"PushBack", "PushBackList", "PushFront", "PushFrontList",
+				"Remove", "InsertAfter", "InsertBefore":
+				return call.Args[0], true
+			}
+		}
+	}
+	return nil, false
+}
+
 // touch records an access to the field that f selects. Each source-level
 // selection gives one touch: a write replaces an earlier read of the same
 // selection, so that s.n++ counts as one write.
@@ -818,6 +954,10 @@ func isMutatingBuiltin(call *ssa.CallCommon) bool {
 // via is the load of the field, if the access goes through a map or
 // slice value that was loaded earlier.
 func (fa *funcAnalysis) touch(f *ssa.FieldAddr, kind facts.AccessKind, atomic bool, use ssa.Instruction, st *State, via *ssa.UnOp) {
+	fa.touchPointee(f, kind, atomic, false, use, st, via)
+}
+
+func (fa *funcAnalysis) touchPointee(f *ssa.FieldAddr, kind facts.AccessKind, atomic, pointee bool, use ssa.Instruction, st *State, via *ssa.UnOp) {
 	pos := f.Pos()
 	if !pos.IsValid() {
 		pos = use.Pos()
@@ -834,6 +974,7 @@ func (fa *funcAnalysis) touch(f *ssa.FieldAddr, kind facts.AccessKind, atomic bo
 		if kind == facts.AccessWrite && t.Kind == facts.AccessRead {
 			t.Kind, t.held, t.at, t.detached = kind, held, use, detached
 			t.Element = isElementStore(use)
+			t.Pointee = pointee
 		}
 		return
 	}
@@ -850,6 +991,7 @@ func (fa *funcAnalysis) touch(f *ssa.FieldAddr, kind facts.AccessKind, atomic bo
 		Kind:     kind,
 		Atomic:   atomic,
 		Element:  kind == facts.AccessWrite && isElementStore(use),
+		Pointee:  kind == facts.AccessWrite && pointee,
 		held:     held,
 		at:       use,
 		detached: detached,
