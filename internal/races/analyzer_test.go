@@ -1700,3 +1700,84 @@ func TestDirectGoLogNotFatalSafe(t *testing.T) {
 	})
 	analysistest.Run(t, dir, diagOnly(a), "p")
 }
+
+func TestCSVXMLTabwriterRaces(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import (
+	"bytes"
+	"encoding/csv"
+	"encoding/xml"
+	"strings"
+	"sync"
+	"text/tabwriter"
+)
+
+func CSVWriterRace() {
+	var buf bytes.Buffer
+	w := csv.NewWriter(&buf)
+	go func() {
+		_ = w.Write([]string{"a", "b"})
+	}()
+	_ = w.Write([]string{"c", "d"}) // want ` + "`" + `w is written here and written at` + "`" + `
+}
+
+func CSVReaderRace() {
+	r := csv.NewReader(strings.NewReader("a,b\nc,d\n"))
+	go func() {
+		_, _ = r.Read()
+	}()
+	_, _ = r.Read() // want ` + "`" + `r is written here and written at` + "`" + `
+}
+
+func XMLEncoderRace() {
+	var buf bytes.Buffer
+	enc := xml.NewEncoder(&buf)
+	go func() {
+		_ = enc.Encode("a")
+	}()
+	_ = enc.Encode("b") // want ` + "`" + `enc is written here and written at` + "`" + `
+}
+
+func XMLDecoderRace() {
+	dec := xml.NewDecoder(strings.NewReader("<a/><b/>"))
+	go func() {
+		_, _ = dec.Token()
+	}()
+	_, _ = dec.Token() // want ` + "`" + `dec is written here and written at` + "`" + `
+}
+
+func TabwriterRace() {
+	var buf bytes.Buffer
+	tw := tabwriter.NewWriter(&buf, 0, 8, 1, '\t', 0)
+	go func() {
+		_, _ = tw.Write([]byte("a\tb\n"))
+	}()
+	_ = tw.Flush() // want ` + "`" + `tw is written here and written at` + "`" + `
+}
+
+func CSVWriterGuardedSafe() {
+	var buf bytes.Buffer
+	var mu sync.Mutex
+	w := csv.NewWriter(&buf)
+	go func() {
+		mu.Lock()
+		_ = w.Write([]string{"a"})
+		mu.Unlock()
+	}()
+	mu.Lock()
+	_ = w.Write([]string{"b"})
+	mu.Unlock()
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := races.NewAnalyzer(races.Config{
+		Rules: map[string]bool{report.RuleGoroutineRace: true},
+	})
+	analysistest.Run(t, dir, diagOnly(a), "p")
+}

@@ -1536,6 +1536,7 @@ func (c *checker) stdlibUses(instr ssa.Instruction, ctx context) []access {
 		"bufio", "math/rand", "math/rand/v2",
 		"net/http", "net/url",
 		"encoding/binary", "encoding/hex", "encoding/base64", "encoding/base32", "encoding/json",
+		"encoding/csv", "encoding/xml", "text/tabwriter",
 		"compress/gzip", "compress/zlib", "compress/flate",
 		"hash/maphash":
 	default:
@@ -1890,6 +1891,58 @@ func (c *checker) stdlibUses(instr ssa.Instruction, ctx context) []access {
 				case "Available", "AvailableBuffer", "Buffered", "Size":
 					addRecv(false)
 				}
+			}
+		}
+	case "encoding/csv":
+		if m, ok := callee.Object().(*types.Func); ok {
+			switch recvName(m) {
+			case "Reader":
+				switch name {
+				case "Read", "ReadAll":
+					addRecv(true)
+				case "FieldPos", "InputOffset":
+					addRecv(false)
+				}
+			case "Writer":
+				switch name {
+				case "Write":
+					addRecv(true)
+					addSlice(1, false)
+				case "WriteAll":
+					addRecv(true)
+					addSlice(1, false)
+				case "Flush":
+					addRecv(true)
+				case "Error":
+					addRecv(false)
+				}
+			}
+		}
+	case "encoding/xml":
+		if m, ok := callee.Object().(*types.Func); ok {
+			switch recvName(m) {
+			case "Decoder":
+				switch name {
+				case "Decode", "DecodeElement", "Token", "RawToken", "Skip":
+					addRecv(true)
+				case "InputOffset", "InputPos":
+					addRecv(false)
+				}
+			case "Encoder":
+				switch name {
+				case "Encode", "EncodeElement", "EncodeToken", "Flush", "Close", "Indent":
+					addRecv(true)
+				}
+			}
+		}
+	case "text/tabwriter":
+		if m, ok := callee.Object().(*types.Func); ok && recvName(m) == "Writer" {
+			switch name {
+			case "Write":
+				addRecv(true)
+				addSlicePrefix(1, false)
+			case "Init", "Flush":
+				addRecv(true)
 			}
 		}
 	case "math/rand", "math/rand/v2":
