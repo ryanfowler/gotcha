@@ -67,12 +67,13 @@ type RaceSpawn struct {
 // parameter or struct-field callback (synchronously or asynchronously in a
 // new goroutine).
 type RaceCallback struct {
-	ParamIdx int
-	Field    string
-	Async    bool
-	Starts   uint16
-	Leaves   uint16
-	End      uint8
+	ParamIdx    int
+	Field       string
+	Async       bool
+	Conditional bool
+	Starts      uint16
+	Leaves      uint16
+	End         uint8
 }
 
 // AtomicFields is the exported package fact listing exported struct fields

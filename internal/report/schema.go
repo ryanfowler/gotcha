@@ -33,6 +33,7 @@ const (
 	RuleCloseRace           = "close-send-race"
 	RuleMixedAtomic         = "mixed-atomic-access"
 	RuleTestEnd             = "test-use-after-end"
+	RuleTestFatal           = "test-fatal-in-goroutine"
 	RuleWGAddInGoroutine    = "wg-add-in-goroutine"
 )
 
@@ -100,6 +101,9 @@ var Rules = []RuleInfo{
 	{RuleTestEnd, ModuleRaces, SeverityWarning,
 		"Goroutine can use a test after the test ends",
 		"A call such as t.Log panics after the test ends, and the panic can stop another test. Wait for the goroutine before the test returns.", false},
+	{RuleTestFatal, ModuleRaces, SeverityError,
+		"Goroutine calls Fatal, FailNow, or Skip on a test",
+		"Fatal, Fatalf, FailNow, Skip, Skipf, and SkipNow call runtime.Goexit and must only be called from the goroutine running the test or benchmark. Report the error with t.Error or send it back to the test goroutine on a channel.", false},
 	{RuleSelfDeadlock, ModuleLocks, SeverityError,
 		"Mutex acquired while already held by the same goroutine",
 		"sync.Mutex and sync.RWMutex are not reentrant, and upgrading an RLock to Lock or calling RLock recursively can deadlock. Release the lock first, or split the locked logic into an internal helper.", false},

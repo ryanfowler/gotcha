@@ -441,3 +441,92 @@ func (s *S) Set() {
 type discard struct{ *testing.T }
 
 func (discard) Errorf(string, ...any) {}
+
+func TestTestFatalRule(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"helper/helper.go": `package helper
+
+import (
+	"sync"
+	"testing"
+)
+
+func Maybe(async bool, f func()) {
+	if async {
+		var wg sync.WaitGroup
+		wg.Go(f)
+		wg.Wait()
+		return
+	}
+	f()
+}
+
+func Die(t *testing.T) {
+	t.FailNow()
+}
+`,
+		"p/p_test.go": `package p
+
+import (
+	"helper"
+	"sync"
+	"testing"
+)
+
+func TestCrossPkgConditionalCallbackSafe(t *testing.T) {
+	helper.Maybe(false, func() {
+		t.Fatal("runs synchronously")
+	})
+}
+
+func TestCrossPkgUnconditionalDieInWGGo(t *testing.T) {
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		helper.Die(t) // want ` + "`" + `t calls Fatal, FailNow, or Skip in the goroutine` + "`" + `
+	})
+	wg.Wait()
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := races.NewAnalyzer(races.Config{IncludeTests: true})
+	analysistest.Run(t, dir, diagOnly(a), "p")
+
+	// With test-fatal-in-goroutine disabled, a conditional call to an
+	// unconditional fatal helper must not falsely trigger test-use-after-end.
+	dir2, cleanup2, err := analysistest.WriteFiles(map[string]string{
+		"q/q_test.go": `package q
+
+import "testing"
+
+func failNow(t *testing.T) { t.FailNow() }
+
+func TestConditionalFatalHelperNoUseAfterEnd(t *testing.T) {
+	n := 0
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if n > 0 {
+			failNow(t)
+		}
+	}()
+	select {
+	case <-done:
+	default:
+	}
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup2()
+	onlyEnd := races.NewAnalyzer(races.Config{
+		IncludeTests: true,
+		Rules:        map[string]bool{report.RuleTestEnd: true},
+	})
+	analysistest.Run(t, dir2, diagOnly(onlyEnd), "q")
+}

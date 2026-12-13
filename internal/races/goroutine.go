@@ -108,6 +108,7 @@ func (c *checker) checkGoroutines(s *summary) {
 			}
 		}
 	}
+	c.checkTestFatal(s)
 	c.checkTestEnd(s)
 	for i, g := range s.spawns {
 		for j, h := range s.spawns {
@@ -138,6 +139,34 @@ func (c *checker) checkGoroutines(s *summary) {
 	}
 }
 
+// checkTestFatal reports goroutines that call Fatal, Fatalf, FailNow, Skip,
+// Skipf, or SkipNow on the enclosing test's *testing.T or *testing.B.
+func (c *checker) checkTestFatal(s *summary) {
+	if !c.cfg.enabled(report.RuleTestFatal) || !c.isTestBody(s.fn) {
+		return
+	}
+	test := engine.Location{Root: s.fn.Params[0]}
+	for _, g := range s.spawns {
+		for _, x := range g.accesses {
+			if x.use != useTestFatal || !x.loc.Same(test) {
+				continue
+			}
+			startLabel := "goroutine starts"
+			if g.parallelBench {
+				startLabel = "b.RunParallel starts goroutines"
+			} else if g.parallelSubtest {
+				startLabel = "parallel subtest starts"
+			}
+			evidence := []report.Evidence{{Pos: g.pos, Label: startLabel}}
+			c.emit(s.fn, report.RuleTestFatal, x.pos, x.loc.String(),
+				fmt.Sprintf("%s calls Fatal/FailNow/Skip from a non-test goroutine", x.loc),
+				fmt.Sprintf("%s calls Fatal, FailNow, or Skip in the goroutine that starts at %s; call it from the test goroutine instead",
+					x.loc, c.at(g.pos)),
+				addAccess(evidence, x, "in the goroutine"))
+		}
+	}
+}
+
 // checkTestEnd reports the goroutines of a test that can use the test
 // after it ends. Such a use panics, and can stop another test.
 func (c *checker) checkTestEnd(s *summary) {
@@ -152,7 +181,7 @@ func (c *checker) checkTestEnd(s *summary) {
 		for _, x := range g.accesses {
 			// A use under a condition, such as an error report, or after
 			// a wait, can be one that does not happen late.
-			if x.use != useTest || !x.loc.Same(test) || x.maybe || !x.enter.has(byAny) {
+			if (x.use != useTest && x.use != useTestFatal) || !x.loc.Same(test) || x.maybe || !x.enter.has(byAny) {
 				continue
 			}
 			late := func(ret *ssa.Return) bool { return s.reaches(g.at, ret, x.release, nil, c.hearing(s, g)) }
