@@ -22,9 +22,15 @@ type LockSet map[engine.LockKey]facts.LockMode
 // Meet returns the locks that are held in both sets. A lock that is
 // exclusive in one set and shared in the other is shared in the result.
 func (s LockSet) Meet(o LockSet) LockSet {
-	out := make(LockSet)
+	if len(s) == 0 || len(o) == 0 {
+		return nil
+	}
+	var out LockSet
 	for k, mode := range s {
 		if other, ok := o[k]; ok {
+			if out == nil {
+				out = make(LockSet)
+			}
 			out[k] = min(mode, other)
 		}
 	}
@@ -243,7 +249,7 @@ type State struct {
 }
 
 func newState() *State {
-	return &State{locks: make(map[engine.LockKey]status)}
+	return &State{}
 }
 
 func defaultStatus(weak bool) status {
@@ -266,6 +272,9 @@ func (s *State) set(k engine.LockKey, st status) {
 	if st == defaultStatus(s.weak) {
 		delete(s.locks, k)
 	} else {
+		if s.locks == nil {
+			s.locks = make(map[engine.LockKey]status)
+		}
 		s.locks[k] = st
 	}
 }
@@ -273,9 +282,15 @@ func (s *State) set(k engine.LockKey, st status) {
 // MustHeld returns the locks that the function itself acquired and still
 // holds on every path that reaches this point.
 func (s *State) MustHeld() LockSet {
-	out := make(LockSet)
+	if len(s.locks) == 0 {
+		return nil
+	}
+	var out LockSet
 	for k, st := range s.locks {
 		if st.bits&facts.MustIfFree != 0 {
+			if out == nil {
+				out = make(LockSet)
+			}
 			out[k] = st.mode
 		}
 	}
@@ -284,8 +299,12 @@ func (s *State) MustHeld() LockSet {
 
 // Clone returns a deep copy. Effects are immutable and are shared.
 func (s *State) Clone() *State {
+	var locks map[engine.LockKey]status
+	if len(s.locks) > 0 {
+		locks = maps.Clone(s.locks)
+	}
 	return &State{
-		locks:      maps.Clone(s.locks),
+		locks:      locks,
 		weak:       s.weak,
 		unknown:    s.unknown,
 		DeferStack: slices.Clone(s.DeferStack),
@@ -391,34 +410,36 @@ func (s *State) settleConditional(e Effect) {
 //     that only one path registered becomes a Maybe entry.
 func Join(a, b *State) *State {
 	out := &State{
-		locks:   make(map[engine.LockKey]status, len(a.locks)+len(b.locks)),
 		weak:    a.weak || b.weak,
 		unknown: max(a.unknown, b.unknown),
 	}
-	for k := range a.locks {
-		out.set(k, a.status(k).join(b.status(k)))
-	}
-	for k := range b.locks {
-		if _, done := a.locks[k]; !done {
+	if n := len(a.locks) + len(b.locks); n > 0 {
+		for k := range a.locks {
 			out.set(k, a.status(k).join(b.status(k)))
 		}
+		for k := range b.locks {
+			if _, done := a.locks[k]; !done {
+				out.set(k, a.status(k).join(b.status(k)))
+			}
+		}
 	}
-
-	inB := make(map[*ssa.Defer]DeferOp, len(b.DeferStack))
-	for _, op := range b.DeferStack {
-		inB[op.Site] = op
-	}
-	inA := make(map[*ssa.Defer]bool, len(a.DeferStack))
-	for _, op := range a.DeferStack {
-		inA[op.Site] = true
-		other, both := inB[op.Site]
-		op.Maybe = op.Maybe || !both || other.Maybe
-		out.DeferStack = append(out.DeferStack, op)
-	}
-	for _, op := range b.DeferStack {
-		if !inA[op.Site] {
-			op.Maybe = true
+	if len(a.DeferStack) > 0 || len(b.DeferStack) > 0 {
+		inB := make(map[*ssa.Defer]DeferOp, len(b.DeferStack))
+		for _, op := range b.DeferStack {
+			inB[op.Site] = op
+		}
+		inA := make(map[*ssa.Defer]bool, len(a.DeferStack))
+		for _, op := range a.DeferStack {
+			inA[op.Site] = true
+			other, both := inB[op.Site]
+			op.Maybe = op.Maybe || !both || other.Maybe
 			out.DeferStack = append(out.DeferStack, op)
+		}
+		for _, op := range b.DeferStack {
+			if !inA[op.Site] {
+				op.Maybe = true
+				out.DeferStack = append(out.DeferStack, op)
+			}
 		}
 	}
 	return out
@@ -442,7 +463,11 @@ type Held struct {
 
 // Snapshot copies the lock part of the state.
 func (s *State) Snapshot() Held {
-	return Held{locks: maps.Clone(s.locks), weak: s.weak, unknown: s.unknown > 0}
+	var locks map[engine.LockKey]status
+	if len(s.locks) > 0 {
+		locks = maps.Clone(s.locks)
+	}
+	return Held{locks: locks, weak: s.weak, unknown: s.unknown > 0}
 }
 
 func (h Held) status(k engine.LockKey) status {
@@ -459,14 +484,19 @@ func (h Held) equal(o Held) bool {
 // join merges two snapshots of the same program point.
 func (h Held) join(o Held) Held {
 	out := Held{
-		locks:   make(map[engine.LockKey]status),
 		weak:    h.weak || o.weak,
 		unknown: h.unknown || o.unknown,
+	}
+	if len(h.locks) == 0 && len(o.locks) == 0 {
+		return out
 	}
 	def := defaultStatus(out.weak)
 	for _, m := range []map[engine.LockKey]status{h.locks, o.locks} {
 		for k := range m {
 			if st := h.status(k).join(o.status(k)); st != def {
+				if out.locks == nil {
+					out.locks = make(map[engine.LockKey]status)
+				}
 				out.locks[k] = st
 			}
 		}
@@ -569,8 +599,10 @@ func (h Held) MustLocal(k engine.LockKey) bool {
 // A lock can be in both sets. It is then held for certain in the
 // returned mode, and possibly in a stronger mode.
 func (e Entry) extend(h Held) (locks LockSet, maybe KeySet, unknown bool) {
-	locks, maybe = make(LockSet), make(KeySet)
-	seen := make(KeySet)
+	if len(e.Locks) == 0 && len(e.Maybe) == 0 && len(h.locks) == 0 {
+		return nil, nil, e.Unknown || h.unknown
+	}
+	seen := make(KeySet, len(e.Locks)+len(e.Maybe)+len(h.locks))
 	visit := func(k engine.LockKey) {
 		if seen[k] {
 			return
@@ -590,16 +622,32 @@ func (e Entry) extend(h Held) (locks LockSet, maybe KeySet, unknown bool) {
 		}
 		switch {
 		case must && st.bits&facts.MustIfFree != 0:
+			if locks == nil {
+				locks = make(LockSet)
+			}
 			locks[k] = st.mode
-			maybe[k] = st.mixed
+			if st.mixed {
+				if maybe == nil {
+					maybe = make(KeySet)
+				}
+				maybe[k] = true
+			}
 		case must:
+			if locks == nil {
+				locks = make(LockSet)
+			}
 			locks[k] = weakerMode(entryMode, st.mode)
-			maybe[k] = st.mixed || e.Maybe[k] || (st.mode != facts.LockNone && st.mode != entryMode)
+			if st.mixed || e.Maybe[k] || (st.mode != facts.LockNone && st.mode != entryMode) {
+				if maybe == nil {
+					maybe = make(KeySet)
+				}
+				maybe[k] = true
+			}
 		case may:
+			if maybe == nil {
+				maybe = make(KeySet)
+			}
 			maybe[k] = true
-		}
-		if !maybe[k] {
-			delete(maybe, k)
 		}
 	}
 	for k := range e.Locks {

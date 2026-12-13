@@ -207,6 +207,7 @@ func run(pass *analysis.Pass) (any, error) {
 		infos:   make(map[*ssa.Function]*FuncInfo),
 		dynamic: make(map[TypeKey]bool),
 	}
+	a.hasLocks = a.detectLocks()
 	for _, fn := range a.prog.Funcs {
 		a.info(fn)
 	}
@@ -225,6 +226,10 @@ func run(pass *analysis.Pass) (any, error) {
 type pkgAnalysis struct {
 	pass *analysis.Pass
 	prog *engine.Program
+	// hasLocks is false if no function in the package performs a lock op,
+	// calls sync.Once.Do, or can call a foreign function with a non-empty
+	// lock effect. When false, phase 1 skips CFG lock dataflow and VTA.
+	hasLocks bool
 	// infos memoizes phase 1. A nil entry marks a function whose
 	// analysis is in progress or impossible.
 	infos   map[*ssa.Function]*FuncInfo
@@ -236,6 +241,114 @@ type pkgAnalysis struct {
 	// ifaceTypes holds the named types that the package converts to an
 	// interface.
 	ifaceTypes map[*types.TypeName]bool
+}
+
+func hasLockEffect(s *facts.LockSummary) bool {
+	if s == nil {
+		return false
+	}
+	return len(s.Acquires) > 0 || len(s.Releases) > 0 || len(s.Uncertain) > 0 ||
+		len(s.RequiredLocks) > 0 || s.UnknownAcquired || s.UnknownReleased ||
+		s.IsLockWrapper || s.Opaque
+}
+
+// detectLocks performs a single linear pass over the package's SSA (without
+// triggering VTA) to determine whether any lock operation, sync.Once.Do call,
+// or lock-effecting foreign function is reachable in the package.
+func (a *pkgAnalysis) detectLocks() bool {
+	pkg := a.prog.SSA.Pkg
+	seenTypes := make(map[types.Type]bool)
+	foreignHasLock := func(obj *types.Func) bool {
+		if obj == nil || obj.Pkg() == nil || obj.Pkg() == a.pass.Pkg {
+			return false
+		}
+		if s, ok := facts.ImportLockSummary(a.pass, obj); ok && hasLockEffect(s) {
+			return true
+		}
+		return false
+	}
+	var ops []*ssa.Value
+	scanFn := func(fn *ssa.Function) bool {
+		if fn == nil {
+			return false
+		}
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				if mi, ok := instr.(*ssa.MakeInterface); ok {
+					t := mi.X.Type()
+					if _, isTP := types.Unalias(t).(*types.TypeParam); isTP {
+						return true
+					}
+					if pkg != nil && pkg.Prog != nil && !seenTypes[t] {
+						seenTypes[t] = true
+						ms := pkg.Prog.MethodSets.MethodSet(t)
+						for i := range ms.Len() {
+							if f, ok := ms.At(i).Obj().(*types.Func); ok && foreignHasLock(f) {
+								return true
+							}
+						}
+					}
+				}
+				if ci, ok := instr.(ssa.CallInstruction); ok {
+					common := ci.Common()
+					if _, isLock := classifyLockOp(common); isLock {
+						return true
+					}
+					if sc := common.StaticCallee(); sc != nil {
+						if onceKind(sc) != 0 {
+							return true
+						}
+						if sc.Package() != pkg {
+							if obj, ok := sc.Object().(*types.Func); ok && foreignHasLock(obj) {
+								return true
+							}
+						}
+					}
+					for _, arg := range common.Args {
+						if f, ok := arg.(*ssa.Function); ok {
+							if onceKind(f) != 0 {
+								return true
+							}
+							if f.Package() != pkg {
+								if obj, ok := f.Object().(*types.Func); ok && foreignHasLock(obj) {
+									return true
+								}
+							}
+						}
+					}
+					continue
+				}
+				ops = instr.Operands(ops[:0])
+				for _, op := range ops {
+					if op == nil {
+						continue
+					}
+					if f, ok := (*op).(*ssa.Function); ok {
+						if onceKind(f) != 0 {
+							return true
+						}
+						if f.Package() != pkg {
+							if obj, ok := f.Object().(*types.Func); ok && foreignHasLock(obj) {
+								return true
+							}
+						}
+					}
+				}
+			}
+		}
+		return false
+	}
+	for _, fn := range a.prog.Funcs {
+		if scanFn(fn) {
+			return true
+		}
+	}
+	if pkg != nil {
+		if initFn := pkg.Func("init"); initFn != nil && scanFn(initFn) {
+			return true
+		}
+	}
+	return false
 }
 
 // info returns the phase 1 result for a function of this package. It
@@ -352,6 +465,9 @@ func newFuncAnalysis(pkg *pkgAnalysis, fn *ssa.Function) *funcAnalysis {
 }
 
 func (fa *funcAnalysis) run() *FuncInfo {
+	if !fa.pkg.hasLocks {
+		return fa.runLockFree()
+	}
 	in, converged := fa.fixpoint()
 	fa.info.Opaque = !converged
 
@@ -370,6 +486,66 @@ func (fa *funcAnalysis) run() *FuncInfo {
 		}
 	}
 	fa.info.Summary = fa.buildSummary()
+	return fa.info
+}
+
+var emptyLockState = &State{}
+
+// runLockFree runs phase 1 for a function in a package with no lock operations
+// and no lock-effecting foreign calls. It skips CFG lock dataflow and State
+// cloning while still recording all field touches, call sites (including
+// generics, method values, and interface calls), and ReturnsFresh/MaybeFresh
+// summaries identically to the full path.
+func (fa *funcAnalysis) runLockFree() *FuncInfo {
+	blocks := fa.fn.Blocks
+	reachable := make([]bool, len(blocks))
+	stack := []*ssa.BasicBlock{blocks[0]}
+	reachable[0] = true
+	for len(stack) > 0 {
+		b := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		for _, succ := range b.Succs {
+			if !reachable[succ.Index] {
+				reachable[succ.Index] = true
+				stack = append(stack, succ)
+			}
+		}
+	}
+	hasRunDefers := false
+	for _, b := range blocks {
+		if !reachable[b.Index] {
+			continue
+		}
+		for _, instr := range b.Instrs {
+			if _, ok := instr.(*ssa.RunDefers); ok {
+				hasRunDefers = true
+				break
+			}
+		}
+		if hasRunDefers {
+			break
+		}
+	}
+	fa.recording = true
+	for _, b := range blocks {
+		if !reachable[b.Index] {
+			continue
+		}
+		for _, instr := range b.Instrs {
+			fa.observe(emptyLockState, instr)
+			if ci, ok := instr.(ssa.CallInstruction); ok {
+				if _, isDefer := ci.(*ssa.Defer); isDefer && !hasRunDefers {
+					continue
+				}
+				fa.addCallSite(ci, Held{})
+			}
+		}
+	}
+	fresh, maybe := fa.returnsFresh()
+	fa.info.Summary = &facts.LockSummary{
+		ReturnsFresh: fresh,
+		MaybeFresh:   maybe,
+	}
 	return fa.info
 }
 
@@ -629,6 +805,13 @@ func (fa *funcAnalysis) lockEffect(op lockOp) Effect {
 // unnamed lock. For several possible callees the result is the join of
 // their effects.
 func (fa *funcAnalysis) calleeEffect(instr ssa.CallInstruction) Effect {
+	if instr.Common().StaticCallee() != nil {
+		callee := fa.pkg.prog.SoleCallee(instr)
+		if callee == nil {
+			return Effect{}
+		}
+		return effectInCaller(fa.pkg.summary(callee), instr.Common(), callee, fa.fn)
+	}
 	callees := fa.pkg.prog.Callees(instr)
 	if len(callees) == 0 {
 		if fa.unlockers[instr.Common().Value] {

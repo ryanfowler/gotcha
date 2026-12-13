@@ -5,7 +5,6 @@ import (
 	"go/constant"
 	"go/types"
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -29,7 +28,7 @@ const (
 const maxEntryRounds = 32
 
 // buildSummary converts the phase 1 result of one function into a
-// LockSummary. Phase 2 adds RequiredLocks and FieldTouches later.
+// LockSummary. Phase 2 adds RequiredLocks later.
 func (fa *funcAnalysis) buildSummary() *facts.LockSummary {
 	sum := &facts.LockSummary{Opaque: fa.info.Opaque}
 	if fa.info.Opaque || fa.exit == nil {
@@ -1019,7 +1018,6 @@ func (a *pkgAnalysis) inTestFile(fn *ssa.Function) bool {
 }
 
 // exportFacts attaches the final LockSummary to every declared function.
-// The summary of a function includes the field accesses of its closures.
 func (a *pkgAnalysis) exportFacts(infos []*FuncInfo) {
 	for _, fi := range infos {
 		obj, ok := fi.Fn.Object().(*types.Func)
@@ -1027,33 +1025,6 @@ func (a *pkgAnalysis) exportFacts(infos []*FuncInfo) {
 			continue
 		}
 		sum := *fi.Summary
-		a.collectTouches(fi.Fn, &sum.FieldTouches)
 		facts.ExportLockSummary(a.pass, obj, &sum)
-	}
-}
-
-func (a *pkgAnalysis) collectTouches(fn *ssa.Function, out *[]facts.FieldTouch) {
-	if fi := a.infos[fn]; fi != nil {
-		for _, t := range fi.Touches {
-			pos := a.pass.Fset.Position(t.Pos)
-			ft := facts.FieldTouch{
-				Field:     t.Field,
-				Kind:      t.Kind,
-				File:      filepath.Base(pos.Filename),
-				PosOffset: pos.Offset,
-				InInit:    t.Private,
-				Atomic:    t.Atomic,
-				Once:      t.Once,
-				Ambiguous: t.Ambiguous || len(t.Maybe) > 0,
-			}
-			for _, lt := range t.Locks.Transitions() {
-				ft.HeldLocks = append(ft.HeldLocks, lt.Lock)
-				ft.HeldModes = append(ft.HeldModes, lt.Mode)
-			}
-			*out = append(*out, ft)
-		}
-	}
-	for _, anon := range fn.AnonFuncs {
-		a.collectTouches(anon, out)
 	}
 }
