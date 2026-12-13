@@ -20,37 +20,164 @@ type packet struct {
 	body [8]byte
 }
 
-// ---- True positives.
+// ---- True positives: the function makes the object, and accesses
+// memory after its end.
+
+func LocalLarger() big {
+	var v small
+	return *(*big)(unsafe.Pointer(&v)) // want `cast from \*small to \*big: the code uses 16 bytes at this address, but the object has only 2`
+}
+
+func LocalStore() [4]byte {
+	var b [4]byte
+	*(*uint64)(unsafe.Pointer(&b)) = 1 // want `uses 8 bytes at this address, but the object has only 4`
+	return b
+}
+
+func LocalField() uint64 {
+	var v header
+	return (*packet)(unsafe.Pointer(&v)).sum() + (*big)(unsafe.Pointer(&v)).b // want `cast from \*header to \*big: the code uses 16 bytes at this address, but the object has only 8`
+}
+
+func (p *packet) sum() uint64 { return uint64(p.body[0]) }
+
+func LocalElement() byte {
+	var b [4]byte
+	return (*[8]byte)(unsafe.Pointer(&b))[6] // want `uses 7 bytes at this address, but the object has only 4`
+}
+
+func LocalTail() uint32 {
+	var b [8]byte
+	return *(*uint32)(unsafe.Pointer(&b[6])) // want `uses 4 bytes at this address, but the object has only 2`
+}
+
+// The capacity of the result is a random number.
+func StringAsSlice(s string) []byte {
+	return *(*[]byte)(unsafe.Pointer(&s)) // want `cast from \*string to \*\[\]byte: the code uses 24 bytes at this address, but the object has only 16`
+}
+
+func LocalData() uint64 {
+	b := make([]byte, 4)
+	return *(*uint64)(unsafe.Pointer(unsafe.SliceData(b))) // want `uses 8 bytes at this address, but the object has only 4`
+}
+
+func LocalPointer() *int {
+	var b [8]byte
+	return *(**int)(unsafe.Pointer(&b)) // want `alignment 1\) to \*\*int \(alignment 8\): the address may not be aligned`
+}
+
+// ---- False-positive traps: the function makes the object.
+
+// The memory after a field belongs to the object too.
+func AcrossFields() uint64 {
+	var h struct{ a, b, c uint32 }
+	return *(*uint64)(unsafe.Pointer(&h.b))
+}
+
+// The code can use the capacity of a slice.
+func Capacity() uint64 {
+	b := make([]byte, 0, 16)
+	b = b[:1]
+	return *(*uint64)(unsafe.Pointer(&b[0]))
+}
+
+// The cast reads nothing. A system call gets the real size.
+func PassedOn(call func(*packet, uintptr)) {
+	var h header
+	call((*packet)(unsafe.Pointer(&h)), unsafe.Sizeof(h))
+}
+
+// The old and the new way to make a slice of the real length.
+func SlicedLocal() []byte {
+	var b [4]byte
+	return (*[1 << 10]byte)(unsafe.Pointer(&b))[:4:4]
+}
+
+func UnsafeSlice() []uint64 {
+	var b [4]byte
+	return unsafe.Slice((*uint64)(unsafe.Pointer(&b)), len(b)/8)
+}
+
+// Only the part that exists is used.
+func CommonPart() uint32 {
+	var h header
+	return (*packet)(unsafe.Pointer(&h)).hdr.size
+}
+
+// Code for another word size.
+func WordSize() uint64 {
+	var v uintptr
+	if unsafe.Sizeof(v) == 4 {
+		return uint64((*[4]uint32)(unsafe.Pointer(&v))[3])
+	}
+	return *(*uint64)(unsafe.Pointer(&v))
+}
+
+// A type without pointers needs no alignment.
+func LocalUnaligned() uint64 {
+	var b [9]byte
+	return *(*uint64)(unsafe.Pointer(&b[1]))
+}
+
+// ---- False-positive traps: the object comes from elsewhere. Its static
+// type does not tell its size, and a caller can guarantee the length.
+
+// A common part after a field without a size, as in package runtime.
+type special struct{ next *special }
+
+type finalizer struct {
+	_ [0]func()
+	special
+	fn func()
+}
+
+func FullSpecial(s *special) *finalizer {
+	return (*finalizer)(unsafe.Pointer(s))
+}
+
+// An opaque handle.
+type handle struct{}
+
+func Open(h *handle) uint64 {
+	return *(*uint64)(unsafe.Pointer(h))
+}
+
+// A symbol of the linker: the type is a placeholder.
+var symbol byte
+
+func Symbol() uint64 {
+	return *(*uint64)(unsafe.Pointer(&symbol))
+}
 
 func Larger(p *small) *big {
-	return (*big)(unsafe.Pointer(p)) // want `cast from \*small \(2 bytes\) to \*big \(16 bytes\): the new type is larger than the object`
+	return (*big)(unsafe.Pointer(p))
 }
 
 func Wider(p *uint32) *uint64 {
-	return (*uint64)(unsafe.Pointer(p)) // want `cast from \*uint32 \(4 bytes\) to \*uint64 \(8 bytes\)`
+	return (*uint64)(unsafe.Pointer(p))
 }
 
 func Stricter(p *[8]byte) *uint64 {
-	return (*uint64)(unsafe.Pointer(p)) // want `cast from \*\[8\]byte \(alignment 1\) to \*uint64 \(alignment 8\): the address may not be aligned`
+	return (*uint64)(unsafe.Pointer(p))
 }
 
 func ShortArray(p *[4]byte) *uint64 {
-	return (*uint64)(unsafe.Pointer(p)) // want `cast from \*\[4\]byte \(4 bytes\) to \*uint64 \(8 bytes\)`
+	return (*uint64)(unsafe.Pointer(p))
 }
 
 func Bytes(b []byte) uint64 {
-	return *(*uint64)(unsafe.Pointer(&b[0])) // want `cast from \*byte to \*uint64 reads 8 bytes from a slice element of 1 bytes without a length check`
+	return *(*uint64)(unsafe.Pointer(&b[0]))
 }
 
 func ArrayTail(p *[8]byte) *uint32 {
-	return (*uint32)(unsafe.Pointer(&p[6])) // want `cast from \*byte \(2 bytes\) to \*uint32 \(4 bytes\)`
+	return (*uint32)(unsafe.Pointer(&p[6]))
 }
 
 func StringHeaderAsSlice(s *string) *[]byte {
-	return (*[]byte)(unsafe.Pointer(s)) // want `cast from \*string \(16 bytes\) to \*\[\]byte \(24 bytes\)`
+	return (*[]byte)(unsafe.Pointer(s))
 }
 
-// ---- False-positive traps.
+// ---- More false-positive traps.
 
 // Same size and alignment.
 func Same(p *uint64) *int64 {
@@ -162,48 +289,49 @@ type lookalike struct {
 }
 
 func NotHeader(o *lookalike) *full {
-	return (*full)(unsafe.Pointer(o)) // want `the new type is larger than the object`
+	return (*full)(unsafe.Pointer(o))
 }
 
-// ---- Buffers: true positives.
+// ---- Buffers: the first three are true positives. For the others, the
+// function does not see the length of the memory.
 
 // The function made the buffer, and it is too short.
 func ShortMake() uint64 {
 	b := make([]byte, 4)
-	return *(*uint64)(unsafe.Pointer(&b[0])) // want `cast from \*byte to \*uint64 reads 8 bytes, but the buffer has only 4 bytes from this address`
+	return *(*uint64)(unsafe.Pointer(&b[0])) // want `the code uses 8 bytes at this address, but the object has only 4`
 }
 
 func ShortTail() uint32 {
 	b := make([]byte, 8)
-	return *(*uint32)(unsafe.Pointer(&b[6])) // want `reads 4 bytes, but the buffer has only 2 bytes`
+	return *(*uint32)(unsafe.Pointer(&b[6])) // want `the code uses 4 bytes at this address, but the object has only 2`
 }
 
 func ShortArraySlice() uint64 {
 	var a [4]byte
 	b := a[:]
-	return *(*uint64)(unsafe.Pointer(&b[0])) // want `reads 8 bytes, but the buffer has only 4 bytes`
+	return *(*uint64)(unsafe.Pointer(&b[0])) // want `the code uses 8 bytes at this address, but the object has only 4`
 }
 
-// A slice expression with constant bounds gives the length.
+// The capacity can be larger than the length.
 func Cut(b []byte) uint64 {
 	b = b[:1]
-	return *(*uint64)(unsafe.Pointer(&b[0])) // want `reads 8 bytes, but the buffer has only 1 bytes`
+	return *(*uint64)(unsafe.Pointer(&b[0]))
 }
 
-// A check of another slice says nothing.
+// A check of another slice says nothing, but the caller can know.
 func OtherSlice(b, c []byte) uint64 {
 	if len(c) < 8 {
 		return 0
 	}
-	return *(*uint64)(unsafe.Pointer(&b[0])) // want `without a length check`
+	return *(*uint64)(unsafe.Pointer(&b[0]))
 }
 
-// "Not empty" is not enough for 8 bytes.
+// The length can be a multiple of 8 by contract.
 func NotEmpty(b []byte) uint64 {
 	if len(b) == 0 {
 		return 0
 	}
-	return *(*uint64)(unsafe.Pointer(&b[0])) // want `without a length check`
+	return *(*uint64)(unsafe.Pointer(&b[0]))
 }
 
 // A bound that is too small.
@@ -211,20 +339,20 @@ func SmallBound(b []byte) uint64 {
 	if len(b) < 4 {
 		return 0
 	}
-	return *(*uint64)(unsafe.Pointer(&b[0])) // want `without a length check`
+	return *(*uint64)(unsafe.Pointer(&b[0]))
 }
 
 // The cast is on the side of the branch where the slice is short.
 func WrongSide(b []byte) uint64 {
 	if len(b) < 8 {
-		return *(*uint64)(unsafe.Pointer(&b[0])) // want `without a length check`
+		return *(*uint64)(unsafe.Pointer(&b[0]))
 	}
 	return 0
 }
 
 // The check comes after the cast.
 func Late(b []byte) uint64 {
-	v := *(*uint64)(unsafe.Pointer(&b[0])) // want `without a length check`
+	v := *(*uint64)(unsafe.Pointer(&b[0]))
 	if len(b) < 8 {
 		return 0
 	}
@@ -232,7 +360,7 @@ func Late(b []byte) uint64 {
 }
 
 func LateAlign(p *[8]byte) uint64 {
-	v := *(*uint64)(unsafe.Pointer(p)) // want `the address may not be aligned`
+	v := *(*uint64)(unsafe.Pointer(p))
 	if uintptr(unsafe.Pointer(p))%8 != 0 {
 		return 0
 	}
@@ -241,24 +369,24 @@ func LateAlign(p *[8]byte) uint64 {
 
 // unsafe.SliceData and unsafe.StringData give the first element.
 func Data(b []byte) uint64 {
-	return *(*uint64)(unsafe.Pointer(unsafe.SliceData(b))) // want `without a length check`
+	return *(*uint64)(unsafe.Pointer(unsafe.SliceData(b)))
 }
 
 func StringData(s string) uint64 {
-	return *(*uint64)(unsafe.Pointer(unsafe.StringData(s))) // want `without a length check`
+	return *(*uint64)(unsafe.Pointer(unsafe.StringData(s)))
 }
 
 // A small array that the code does not slice is not the unsafe.Slice
 // idiom.
 func GrowArray(p *[4]byte) *[8]byte {
-	return (*[8]byte)(unsafe.Pointer(p)) // want `cast from \*\[4\]byte \(4 bytes\) to \*\[8\]byte \(8 bytes\)`
+	return (*[8]byte)(unsafe.Pointer(p))
 }
 
-// A wrapper that is smaller than the common part.
+// A type that is smaller than the common part.
 type kindOnly struct{ kind int }
 
 func NotWholeHeader(k *kindOnly) *full {
-	return (*full)(unsafe.Pointer(k)) // want `the new type is larger than the object`
+	return (*full)(unsafe.Pointer(k))
 }
 
 // ---- Buffers: false-positive traps.
@@ -393,14 +521,14 @@ func AlignedElement(x *boxed) uint32 {
 	return *(*uint32)(unsafe.Pointer(&x.buf[4]))
 }
 
-// The same array at an odd offset is not aligned.
+// The same array at an odd offset. A uint64 has no pointers.
 type packed struct {
 	tag byte
 	buf [8]byte
 }
 
 func OddField(x *packed) uint64 {
-	return *(*uint64)(unsafe.Pointer(&x.buf)) // want `cast from \*\[8\]byte \(alignment 1\) to \*uint64 \(alignment 8\)`
+	return *(*uint64)(unsafe.Pointer(&x.buf))
 }
 
 // An alignment check on a converted address.
@@ -442,7 +570,7 @@ func FieldUnchecked(m, other *message) uint64 {
 	if len(other.data) < 8 {
 		return 0
 	}
-	return *(*uint64)(unsafe.Pointer(&m.data[0])) // want `without a length check`
+	return *(*uint64)(unsafe.Pointer(&m.data[0]))
 }
 
 // Mapped memory has the type of a huge array.

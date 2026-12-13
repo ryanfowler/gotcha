@@ -6,6 +6,7 @@
 package checks
 
 import (
+	"go/constant"
 	"go/token"
 	"reflect"
 
@@ -22,7 +23,8 @@ import (
 var Analyzer = &analysis.Analyzer{
 	Name: "goguardunsafe",
 	Doc: "reports misuse of unsafe.Pointer, sync/atomic alignment, string memory, and cgo pointers\n\n" +
-		"unsafe-align: a pointer cast to a larger or more strictly aligned type.\n" +
+		"unsafe-align: a pointer cast that accesses memory after the object, or\n" +
+		"that gives a pointer an address that may not be aligned.\n" +
 		"atomic-align-32: a 64-bit atomic operation on a field that is not\n" +
 		"64-bit aligned on 32-bit platforms.\n" +
 		"readonly-mutation: a write to a byte slice that shares the memory of a string.\n" +
@@ -69,6 +71,9 @@ func run(pass *analysis.Pass) (any, error) {
 	prog := pass.ResultOf[engine.Analyzer].(*engine.Program)
 	for _, fn := range prog.Funcs {
 		for _, b := range fn.Blocks {
+			if unreachable(b) {
+				continue
+			}
 			for _, instr := range b.Instrs {
 				c.checkAlign(fn, instr)
 				c.checkAtomicAlign(fn, instr)
@@ -110,6 +115,28 @@ func dominates(a, b ssa.Instruction) bool {
 		}
 		if instr == b {
 			return false
+		}
+	}
+	return false
+}
+
+// unreachable reports whether a constant condition excludes block b, as
+// in the code for another word size:
+//
+//	if unsafe.Sizeof(uintptr(0)) == 4 { ... }
+func unreachable(b *ssa.BasicBlock) bool {
+	for ; b != nil; b = b.Idom() {
+		if len(b.Preds) != 1 {
+			continue
+		}
+		pred := b.Preds[0]
+		branch, ok := pred.Instrs[len(pred.Instrs)-1].(*ssa.If)
+		if !ok || pred.Succs[0] == pred.Succs[1] {
+			continue
+		}
+		cond, ok := branch.Cond.(*ssa.Const)
+		if ok && constant.BoolVal(cond.Value) != (pred.Succs[0] == b) {
+			return true
 		}
 	}
 	return false
