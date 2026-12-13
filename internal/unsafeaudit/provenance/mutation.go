@@ -187,7 +187,15 @@ func (a *pkgAnalysis) mutated(call ssa.CallInstruction) []ssa.Value {
 		args = append([]ssa.Value{common.Value}, args...)
 	}
 	if idx, ok := fillsBuffer(common); ok && idx < len(args) {
-		return []ssa.Value{args[idx]}
+		arg := args[idx]
+		// binary.Read and binary.Decode take their destination as any.
+		if mi, ok := arg.(*ssa.MakeInterface); ok {
+			arg = mi.X
+		}
+		if isByteSlice(arg.Type()) {
+			return []ssa.Value{arg}
+		}
+		return nil
 	}
 	if common.StaticCallee() != nil {
 		callee := a.prog.SoleCallee(call)
@@ -268,9 +276,11 @@ var bufferFuncs = map[string]int{
 	"crypto/subtle.XORBytes":         0,
 	"encoding/ascii85.Encode":        0,
 	"encoding/ascii85.Decode":        0,
+	"encoding/binary.Decode":         2,
 	"encoding/binary.Encode":         0,
 	"encoding/binary.PutUvarint":     0,
 	"encoding/binary.PutVarint":      0,
+	"encoding/binary.Read":           2,
 	"encoding/hex.Encode":            0,
 	"encoding/hex.Decode":            0,
 	"unicode/utf8.EncodeRune":        0,
