@@ -2219,3 +2219,325 @@ func SafeConditionalDeferClosure(fail bool) (*item, bool) {
 	})
 	analysistest.Run(t, dir, diagOnly(a), "p")
 }
+
+func TestHTTPHandlerRaces(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import (
+	"net/http"
+	"sync"
+	"sync/atomic"
+)
+
+var globalCount int
+
+func GlobalHandler(w http.ResponseWriter, r *http.Request) {
+	globalCount++ // want ` + "`" + `globalCount is written by concurrent requests to the HTTP handler registered` + "`" + `
+}
+
+func RegisterDefaultMux() {
+	http.HandleFunc("/global", GlobalHandler)
+}
+
+func RegisterClosureCounter(mux *http.ServeMux) {
+	count := 0
+	mux.HandleFunc("/count", func(w http.ResponseWriter, r *http.Request) {
+		count++ // want ` + "`" + `count is written by concurrent requests to the HTTP handler registered` + "`" + `
+	})
+}
+
+func RegisterHandlerFuncConversion(mux *http.ServeMux) {
+	m := map[string]int{}
+	mux.Handle("/map", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		m[r.URL.Path]++ // want ` + "`" + `m\[\.\.\.\] is written by concurrent requests to the HTTP handler registered` + "`" + `
+	}))
+}
+
+type Server struct {
+	hits int
+	mu   sync.Mutex
+	safe int
+}
+
+func (s *Server) handleHit(w http.ResponseWriter, r *http.Request) {
+	s.hits++ // want ` + "`" + `s\.hits is written by concurrent requests to the HTTP handler registered` + "`" + `
+}
+
+func (s *Server) handleSafe(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	s.safe++
+	s.mu.Unlock()
+}
+
+func (s *Server) Routes() *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/hit", s.handleHit)
+	mux.HandleFunc("/safe", s.handleSafe)
+	return mux
+}
+
+func CrossHandlerLockMismatch(mux *http.ServeMux) {
+	var mu sync.Mutex
+	state := ""
+	mux.HandleFunc("/set", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		state = r.URL.Path // want ` + "`" + `state is written in the HTTP handler registered at .* and read in the HTTP handler registered at` + "`" + `
+		mu.Unlock()
+	})
+	mux.HandleFunc("/get", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(state))
+	})
+}
+
+func CloseInHandler(mux *http.ServeMux) {
+	ch := make(chan struct{})
+	mux.HandleFunc("/close", func(w http.ResponseWriter, r *http.Request) {
+		close(ch) // want ` + "`" + `ch is closed by concurrent requests to the HTTP handler registered` + "`" + `
+	})
+}
+
+func DefaultMuxCrossHandler() {
+	var mu sync.Mutex
+	state := ""
+	http.HandleFunc("/dset", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		state = r.URL.Path // want ` + "`" + `state is written in the HTTP handler registered at .* and read in the HTTP handler registered at` + "`" + `
+		mu.Unlock()
+	})
+	http.DefaultServeMux.HandleFunc("/dget", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(state))
+	})
+}
+
+func LocalMuxPublishedToServer() *http.Server {
+	count := 0
+	mux := http.NewServeMux()
+	mux.HandleFunc("/srv", func(w http.ResponseWriter, r *http.Request) {
+		count++ // want ` + "`" + `count is written by concurrent requests to the HTTP handler registered` + "`" + `
+	})
+	return &http.Server{Handler: mux}
+}
+
+func LocalMuxGoListenAndServe() {
+	count := 0
+	mux := http.NewServeMux()
+	mux.HandleFunc("/go", func(w http.ResponseWriter, r *http.Request) {
+		count++ // want ` + "`" + `count is written by concurrent requests to the HTTP handler registered` + "`" + `
+	})
+	go http.ListenAndServe(":0", mux)
+}
+
+func LocalMuxClosureListenAndServe() {
+	count := 0
+	mux := http.NewServeMux()
+	mux.HandleFunc("/goclosure", func(w http.ResponseWriter, r *http.Request) {
+		count++ // want ` + "`" + `count is written by concurrent requests to the HTTP handler registered` + "`" + `
+	})
+	go func() {
+		_ = http.ListenAndServe(":0", mux)
+	}()
+}
+
+// --- Safe patterns ---
+
+func registerReadOnly(n *int) {
+	http.HandleFunc("/ro", func(w http.ResponseWriter, r *http.Request) {
+		_ = *n
+	})
+}
+
+func SafeSetupAfterRegistrationHelper() {
+	n := 0
+	registerReadOnly(&n)
+	n = 1
+	_ = http.ListenAndServe(":0", nil)
+}
+
+func SafeDeferRegistrationHelper() {
+	n := 0
+	defer registerReadOnly(&n)
+	n = 1
+}
+
+func SafeZeroValueLocalMux(w http.ResponseWriter, r *http.Request) {
+	count := 0
+	var m http.ServeMux
+	m.HandleFunc("/a", func(w http.ResponseWriter, r *http.Request) {
+		count++
+	})
+	m.ServeHTTP(w, r)
+}
+
+func SafeCompositeLocalMux(w http.ResponseWriter, r *http.Request) {
+	count := 0
+	m := &http.ServeMux{}
+	m.HandleFunc("/a", func(w http.ResponseWriter, r *http.Request) {
+		count++
+	})
+	m.ServeHTTP(w, r)
+}
+
+func SafeDeferredServeLocalMux(w http.ResponseWriter, r *http.Request) {
+	count := 0
+	m := http.NewServeMux()
+	m.HandleFunc("/a", func(w http.ResponseWriter, r *http.Request) {
+		count++
+	})
+	defer m.ServeHTTP(w, r)
+}
+
+func SafeDeferredClosureServeLocalMux(w http.ResponseWriter, r *http.Request) {
+	count := 0
+	m := http.NewServeMux()
+	m.HandleFunc("/a", func(w http.ResponseWriter, r *http.Request) {
+		count++
+	})
+	defer func() {
+		m.ServeHTTP(w, r)
+	}()
+}
+
+func SafeClosureServeLocalMux(w http.ResponseWriter, r *http.Request) {
+	count := 0
+	m := http.NewServeMux()
+	m.HandleFunc("/a", func(w http.ResponseWriter, r *http.Request) {
+		count++
+	})
+	func() {
+		m.ServeHTTP(w, r)
+	}()
+}
+
+func serveHelper(m *http.ServeMux, w http.ResponseWriter, r *http.Request) {
+	m.ServeHTTP(w, r)
+}
+
+func SafeHelperServeLocalMux(w http.ResponseWriter, r *http.Request) {
+	count := 0
+	m := http.NewServeMux()
+	m.HandleFunc("/a", func(w http.ResponseWriter, r *http.Request) {
+		count++
+	})
+	serveHelper(m, w, r)
+}
+
+func serializeMiddleware(h http.Handler) http.Handler {
+	var mu sync.Mutex
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		h.ServeHTTP(w, r)
+	})
+}
+
+func SafeMiddlewareWrappedLocalMux() {
+	count := 0
+	m := http.NewServeMux()
+	m.HandleFunc("/b", func(w http.ResponseWriter, r *http.Request) {
+		count++
+	})
+	_ = http.ListenAndServe(":0", serializeMiddleware(m))
+}
+
+func SafeMutexHandler(mux *http.ServeMux) {
+	var mu sync.Mutex
+	count := 0
+	mux.HandleFunc("/ok", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		count++
+		mu.Unlock()
+	})
+}
+
+func SafeAtomicHandler(mux *http.ServeMux) {
+	var count atomic.Int64
+	mux.HandleFunc("/ok", func(w http.ResponseWriter, r *http.Request) {
+		count.Add(1)
+	})
+}
+
+func SafeOnceHandler(mux *http.ServeMux) {
+	var once sync.Once
+	var cached string
+	mux.HandleFunc("/once", func(w http.ResponseWriter, r *http.Request) {
+		once.Do(func() {
+			cached = "ready"
+		})
+		_, _ = w.Write([]byte(cached))
+	})
+}
+
+func SafeReadOnlyHandler(mux *http.ServeMux) {
+	cfg := "v1"
+	mux.HandleFunc("/cfg", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(cfg))
+	})
+}
+
+func SafeRequestLocalWrite(mux *http.ServeMux) {
+	mux.HandleFunc("/req", func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set("X-Test", "1")
+		w.WriteHeader(http.StatusOK)
+	})
+}
+
+func SafeLocalOnlyMux(w http.ResponseWriter, r *http.Request) {
+	count := 0
+	mux := http.NewServeMux()
+	mux.HandleFunc("/local", func(w http.ResponseWriter, r *http.Request) {
+		count++
+	})
+	mux.ServeHTTP(w, r)
+}
+
+func SafeMutuallyExclusiveBranchHandlers(mux *http.ServeMux, dev bool) {
+	var mu sync.Mutex
+	state := ""
+	if dev {
+		mux.HandleFunc("/x", func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			state = "dev"
+			mu.Unlock()
+		})
+	} else {
+		mux.HandleFunc("/x", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(state))
+		})
+	}
+}
+`,
+		"p/p_test.go": `package p
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+func TestSingleRequestServer(t *testing.T) {
+	got := ""
+	mux := http.NewServeMux()
+	mux.HandleFunc("/x", func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.Path
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	_, _ = http.Get(srv.URL + "/x")
+	_ = got
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := races.NewAnalyzer(races.Config{
+		IncludeTests: true,
+		Rules: map[string]bool{
+			report.RuleGoroutineRace: true,
+			report.RuleCloseRace:     true,
+		},
+	})
+	analysistest.Run(t, dir, diagOnly(a), "p")
+}

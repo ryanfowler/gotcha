@@ -128,6 +128,14 @@ type spawn struct {
 	// runs concurrently in multiple goroutines and finishes before RunParallel
 	// returns.
 	parallelBench bool
+	// httpHandler is true for an HTTP handler registered via http.HandleFunc,
+	// (*http.ServeMux).HandleFunc, http.Handle(pat, http.HandlerFunc(fn)), or
+	// (*http.ServeMux).Handle(pat, http.HandlerFunc(fn)) in non-test code.
+	httpHandler bool
+	// httpMux identifies the ServeMux on which an httpHandler is registered
+	// (zero Location with hasHTTPMux=true denotes http.DefaultServeMux).
+	httpMux    engine.Location
+	hasHTTPMux bool
 	// uncertain is set lazily by markCertainSpawns when the instruction
 	// depends on program state. Always false on newly constructed spawns.
 	uncertain bool
@@ -322,6 +330,8 @@ func (c *checker) starters() map[*ssa.Function]bool {
 						mark(fn)
 					} else if _, ok := runParallelFunc(x); ok {
 						mark(fn)
+					} else if _, _, ok := c.httpHandlerFunc(x); ok {
+						mark(fn)
 					} else if c.foreignHasSpawns(x) {
 						mark(fn)
 					} else if cbs, ok := c.resolveSliceLiteralCallbacks(x.Call.Value, nil); ok {
@@ -465,6 +475,8 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 	var hasOnce bool
 	var isParallelSubtest bool
 	var isParallelBench bool
+	var isHTTPHandler bool
+	var httpMuxVal ssa.Value
 	var parallelCall *ssa.Call
 	goEnter := everySignal
 	if x, ok := call.(*ssa.Call); ok {
@@ -486,6 +498,10 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			value, args = arg, nil
 		} else if arg, ok := runParallelFunc(x); ok {
 			isGo, isParallelBench = true, true
+			end = byIdle
+			value, args = arg, nil
+		} else if arg, muxVal, ok := c.httpHandlerFunc(x); ok {
+			isGo, isHTTPHandler, httpMuxVal = true, true, muxVal
 			end = byIdle
 			value, args = arg, nil
 		}
@@ -672,17 +688,31 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			return
 		}
 		goWhole := func(a access) signals { return inner.freeAt(a.at) & goEnter }
+		var httpMux engine.Location
+		var hasHTTPMux bool
+		if isHTTPHandler {
+			if httpMuxVal == nil {
+				// Package-level http.HandleFunc / http.Handle (DefaultServeMux).
+				hasHTTPMux = true
+			} else if loc, ok := c.locator().Locate(httpMuxVal); ok {
+				httpMux, hasHTTPMux = loc, true
+			}
+		}
 		s.spawns = append(s.spawns, spawn{
 			at: call, pos: call.Pos(), body: target.fn, ctx: target.ctx, starts: everySignal, leaves: everySignal,
-			parallelBench: isParallelBench,
-			accesses:      thread(called, false, goWhole, func(a access) channel { return rest(a) | end }, nil, nil, true),
+			parallelBench: isParallelBench, httpHandler: isHTTPHandler, httpMux: httpMux, hasHTTPMux: hasHTTPMux,
+			accesses: thread(called, false, goWhole, func(a access) channel { return rest(a) | end }, nil, nil, true),
 		})
-		if isParallelBench {
-			// RunParallel joins all worker goroutines before returning, so do
-			// not propagate inner spawns as outliving the RunParallel call.
+		if isParallelBench || isHTTPHandler {
+			// RunParallel joins all worker goroutines before returning, and
+			// HTTP handlers only start on incoming requests, so do not propagate
+			// inner spawns as outliving the registration call.
 			return
 		}
 		for _, g := range inner.spawns {
+			if g.httpHandler {
+				continue
+			}
 			if len(s.spawns) >= maxSpawns {
 				break
 			}
@@ -730,7 +760,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		}
 		c.markCertainSpawns(inner)
 		for _, g := range inner.spawns {
-			if g.uncertain {
+			if g.uncertain || g.httpHandler {
 				continue
 			}
 			if len(s.spawns) >= maxSpawns {
@@ -772,7 +802,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 	}
 	c.markCertainSpawns(inner)
 	for _, g := range inner.spawns {
-		if g.uncertain {
+		if g.uncertain || g.httpHandler {
 			continue
 		}
 		if len(s.spawns) >= maxSpawns {
@@ -909,7 +939,7 @@ func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, c
 	}
 	c.markCertainSpawns(inner)
 	for _, g := range inner.spawns {
-		if g.uncertain {
+		if g.uncertain || g.httpHandler {
 			continue
 		}
 		if len(s.spawns) >= maxSpawns {
@@ -1052,7 +1082,7 @@ func (c *checker) translator(caller *summary, call ssa.CallInstruction, callee *
 		switch root := l.Root.(type) {
 		case *ssa.Parameter:
 			i := slices.Index(callee.fn.Params, root)
-			if i >= 0 && len(t.args) == len(callee.fn.Params) {
+			if i >= 0 && (len(t.args) == len(callee.fn.Params) || (i == 0 && t.callback.method && len(t.args) == 1)) {
 				if i == 0 && t.recvPrefix != "" {
 					l.Path = t.recvPrefix + l.Path
 				}
@@ -1330,6 +1360,9 @@ func (c *checker) maySpawnInFunc(instr ssa.Instruction) bool {
 			return true
 		}
 		if _, ok := runParallelFunc(x); ok {
+			return true
+		}
+		if _, _, ok := c.httpHandlerFunc(x); ok {
 			return true
 		}
 		if c.foreignHasSpawns(x) {
@@ -2274,6 +2307,243 @@ func runParallelFunc(call *ssa.Call) (ssa.Value, bool) {
 		return nil, false
 	}
 	return call.Call.Args[1], true
+}
+
+// httpHandlerFunc returns the handler function and mux receiver (nil for
+// package-level DefaultServeMux) registered via http.HandleFunc,
+// (*http.ServeMux).HandleFunc, http.Handle(..., http.HandlerFunc(fn)), or
+// (*http.ServeMux).Handle(..., http.HandlerFunc(fn)) in non-test code.
+// Test files are excluded because httptest servers often handle a single
+// sequential request per test.
+func (c *checker) httpHandlerFunc(call *ssa.Call) (ssa.Value, ssa.Value, bool) {
+	if call.Call.IsInvoke() || strings.HasSuffix(c.pass.Fset.Position(call.Pos()).Filename, "_test.go") {
+		return nil, nil, false
+	}
+	callee := call.Call.StaticCallee()
+	if callee == nil {
+		return nil, nil, false
+	}
+	m, ok := callee.Object().(*types.Func)
+	if !ok || m.Pkg() == nil || m.Pkg().Path() != "net/http" {
+		return nil, nil, false
+	}
+	recv := recvName(m)
+	switch {
+	case recv == "" && m.Name() == "HandleFunc" && len(call.Call.Args) == 2:
+		return call.Call.Args[1], nil, true
+	case recv == "ServeMux" && m.Name() == "HandleFunc" && len(call.Call.Args) == 3:
+		mux := call.Call.Args[0]
+		if localMux, ok := resolveLocalServeMux(mux); ok && !localMuxRunsConcurrently(localMux) {
+			return nil, nil, false
+		}
+		if isDefaultServeMux(mux) {
+			mux = nil
+		}
+		return call.Call.Args[2], mux, true
+	case recv == "" && m.Name() == "Handle" && len(call.Call.Args) == 2:
+		if fn := unwrapHTTPHandlerFunc(call.Call.Args[1]); fn != nil {
+			return fn, nil, true
+		}
+	case recv == "ServeMux" && m.Name() == "Handle" && len(call.Call.Args) == 3:
+		mux := call.Call.Args[0]
+		if localMux, ok := resolveLocalServeMux(mux); ok && !localMuxRunsConcurrently(localMux) {
+			return nil, nil, false
+		}
+		if fn := unwrapHTTPHandlerFunc(call.Call.Args[2]); fn != nil {
+			if isDefaultServeMux(mux) {
+				mux = nil
+			}
+			return fn, mux, true
+		}
+	}
+	return nil, nil, false
+}
+
+// isDefaultServeMux reports whether v is a load of net/http.DefaultServeMux.
+func isDefaultServeMux(v ssa.Value) bool {
+	load, ok := v.(*ssa.UnOp)
+	if !ok || load.Op != token.MUL {
+		return false
+	}
+	g, ok := load.X.(*ssa.Global)
+	return ok && g.Pkg != nil && g.Pkg.Pkg != nil &&
+		g.Pkg.Pkg.Path() == "net/http" && g.Name() == "DefaultServeMux"
+}
+
+// resolveLocalServeMux returns the root SSA value representing a locally
+// allocated ServeMux (either http.NewServeMux(), a local *http.ServeMux Alloc,
+// or a local pointer-cell Alloc whose sole stored value is one of those, as
+// created when a closure captures m).
+func resolveLocalServeMux(v ssa.Value) (ssa.Value, bool) {
+	if isDirectLocalServeMux(v) {
+		return v, true
+	}
+	if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
+		if alloc, ok := load.X.(*ssa.Alloc); ok {
+			if sole, ok := engine.SoleValue(alloc); ok && isDirectLocalServeMux(sole) {
+				return alloc, true
+			}
+		}
+	}
+	return nil, false
+}
+
+func isDirectLocalServeMux(v ssa.Value) bool {
+	switch x := v.(type) {
+	case *ssa.Call:
+		if x.Call.IsInvoke() {
+			return false
+		}
+		callee := x.Call.StaticCallee()
+		if callee == nil {
+			return false
+		}
+		m, ok := callee.Object().(*types.Func)
+		return ok && m.Pkg() != nil && m.Pkg().Path() == "net/http" && m.Name() == "NewServeMux"
+	case *ssa.Alloc:
+		ptr, ok := x.Type().(*types.Pointer)
+		return ok && isNamed(ptr.Elem(), "net/http", "ServeMux")
+	}
+	return false
+}
+
+// localMuxRunsConcurrently reports whether a locally allocated ServeMux is
+// published directly to concurrent HTTP serving (via Return, http.ListenAndServe*,
+// http.Serve*, or storing into http.Server.Handler — including from a capturing
+// closure or go statement) and has no unknown uses such as middleware wrappers
+// (e.g. serialize(mux)) or local ServeHTTP calls/helpers.
+func localMuxRunsConcurrently(root ssa.Value) bool {
+	published := false
+	seen := make(map[ssa.Value]bool)
+	var checkRefs func(val ssa.Value) bool
+	checkRefs = func(val ssa.Value) bool {
+		if seen[val] {
+			return true
+		}
+		seen[val] = true
+		refs := val.Referrers()
+		if refs == nil {
+			return true
+		}
+		for _, r := range *refs {
+			switch x := r.(type) {
+			case *ssa.DebugRef:
+				continue
+			case *ssa.MakeInterface:
+				if x.X != val {
+					return false
+				}
+				if !checkRefs(x) {
+					return false
+				}
+			case *ssa.UnOp:
+				// Dereferencing a captured mux pointer cell (*ssa.Alloc or *ssa.FreeVar).
+				if x.Op == token.MUL && x.X == val {
+					if !checkRefs(x) {
+						return false
+					}
+					continue
+				}
+				return false
+			case *ssa.MakeClosure:
+				// Follow the captured mux cell into the closure's FreeVar.
+				fn, ok := x.Fn.(*ssa.Function)
+				if !ok {
+					return false
+				}
+				matched := false
+				for i, b := range x.Bindings {
+					if b == val && i < len(fn.FreeVars) {
+						matched = true
+						if !checkRefs(fn.FreeVars[i]) {
+							return false
+						}
+					}
+				}
+				if !matched {
+					return false
+				}
+			case *ssa.Return:
+				published = true
+			case *ssa.Store:
+				// Allow the sole initialization store into the local cell root.
+				if x.Addr == root {
+					continue
+				}
+				if x.Val != val {
+					return false
+				}
+				fa, ok := x.Addr.(*ssa.FieldAddr)
+				if !ok {
+					return false
+				}
+				ptr, ok := fa.X.Type().Underlying().(*types.Pointer)
+				if !ok || !isNamed(ptr.Elem(), "net/http", "Server") {
+					return false
+				}
+				st, ok := ptr.Elem().Underlying().(*types.Struct)
+				if !ok || fa.Field >= st.NumFields() || st.Field(fa.Field).Name() != "Handler" {
+					return false
+				}
+				published = true
+			case ssa.CallInstruction:
+				common := x.Common()
+				if common.IsInvoke() {
+					return false
+				}
+				sc := common.StaticCallee()
+				if sc == nil {
+					return false
+				}
+				sm, ok := sc.Object().(*types.Func)
+				if !ok || sm.Pkg() == nil || sm.Pkg().Path() != "net/http" {
+					return false
+				}
+				recv := recvName(sm)
+				if recv == "ServeMux" && len(common.Args) > 0 && common.Args[0] == val {
+					if _, isCall := x.(*ssa.Call); isCall {
+						switch sm.Name() {
+						case "Handle", "HandleFunc", "Handler":
+							continue
+						}
+					}
+					// ServeHTTP or non-direct ServeMux method: do not treat as concurrent.
+					return false
+				}
+				if recv == "" {
+					switch sm.Name() {
+					case "ListenAndServe", "ListenAndServeTLS", "Serve", "ServeTLS":
+						published = true
+						continue
+					}
+				}
+				return false
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	if !checkRefs(root) {
+		return false
+	}
+	return published
+}
+
+// unwrapHTTPHandlerFunc extracts fn from an http.Handler interface value
+// constructed via http.HandlerFunc(fn).
+func unwrapHTTPHandlerFunc(v ssa.Value) ssa.Value {
+	if mi, ok := v.(*ssa.MakeInterface); ok {
+		v = mi.X
+	}
+	if ct, ok := v.(*ssa.ChangeType); ok {
+		if named, ok := ct.Type().(*types.Named); ok &&
+			named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "net/http" &&
+			named.Obj().Name() == "HandlerFunc" {
+			return ct.X
+		}
+	}
+	return nil
 }
 
 // parallelSubtestFunc returns the callback of a t.Run(name, fn) call whose
