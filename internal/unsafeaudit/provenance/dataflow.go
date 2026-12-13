@@ -83,7 +83,8 @@ func (r *Result) Of(v ssa.Value) Provenance {
 }
 
 // Summary returns the unsafe summary of a function of this package or
-// of an imported package. It never returns nil.
+// of an imported package. It never returns nil. Callers must treat the
+// returned summary as read-only.
 func (r *Result) Summary(fn *ssa.Function) *facts.UnsafeSummary {
 	return r.a.summary(fn)
 }
@@ -210,13 +211,15 @@ func run(pass *analysis.Pass, factsOnly bool) (any, error) {
 	if factsOnly && !needPointerProv && !pkgHasByteSliceParam(pass.Pkg) {
 		return &Result{}, nil
 	}
+	prog := pass.ResultOf[engine.Analyzer].(*engine.Program)
 	a := &pkgAnalysis{
-		pass:      pass,
-		prog:      pass.ResultOf[engine.Analyzer].(*engine.Program),
-		factsOnly: factsOnly,
-		summaries: make(map[*ssa.Function]*facts.UnsafeSummary),
-		fields:    make(map[engine.FieldKey]token.Pos),
-		globals:   make(map[*ssa.Global]token.Pos),
+		pass:             pass,
+		prog:             prog,
+		factsOnly:        factsOnly,
+		summaries:        make(map[*ssa.Function]*facts.UnsafeSummary, len(prog.Funcs)),
+		foreignSummaries: make(map[*ssa.Function]*facts.UnsafeSummary),
+		fields:           make(map[engine.FieldKey]token.Pos),
+		globals:          make(map[*ssa.Global]token.Pos),
 	}
 	if !factsOnly {
 		a.exprs = conversionExprs(pass)
@@ -228,8 +231,12 @@ func run(pass *analysis.Pass, factsOnly bool) (any, error) {
 	if !factsOnly {
 		res.a = a
 	}
+	if needPointerProv && factsOnly {
+		a.values = make(map[ssa.Value]*value)
+		a.derived = make(map[ssa.Value]taint)
+	}
 	for round := range maxRounds {
-		if needPointerProv {
+		if needPointerProv && !factsOnly {
 			a.values = make(map[ssa.Value]*value)
 			a.derived = make(map[ssa.Value]taint)
 		}
@@ -237,6 +244,15 @@ func run(pass *analysis.Pass, factsOnly bool) (any, error) {
 		var found []finding
 		for _, fn := range a.prog.Funcs {
 			if needPointerProv {
+				if factsOnly {
+					// prog.Funcs lists each declared function before its
+					// nested closures; closures may look up ancestor values,
+					// so only clear a.values at top-level function boundaries.
+					if fn.Parent() == nil {
+						clear(a.values)
+					}
+					clear(a.derived)
+				}
 				a.computeKinds(fn)
 				a.summarizeKinds(fn)
 			}
@@ -261,6 +277,7 @@ func run(pass *analysis.Pass, factsOnly bool) (any, error) {
 			facts.ExportUnsafeSummary(pass, obj, &sum)
 		}
 	}
+	a.frozen = true
 	return res, nil
 }
 
@@ -272,7 +289,9 @@ type pkgAnalysis struct {
 
 	// The package-wide facts. They only grow; changed records growth in
 	// the current round.
-	summaries map[*ssa.Function]*facts.UnsafeSummary
+	summaries        map[*ssa.Function]*facts.UnsafeSummary
+	foreignSummaries map[*ssa.Function]*facts.UnsafeSummary
+	frozen           bool // set once run finishes so Result is safe for concurrent readers
 	// fields and globals hold the struct fields and package variables
 	// into which the package stores a derived uintptr, with the position
 	// of one such store.
@@ -785,6 +804,20 @@ func (a *pkgAnalysis) callResult(call *ssa.Call, idx int, t types.Type) *value {
 			return &value{kind: ProvForeign, pos: call.Pos()}
 		}
 	}
+	if common.StaticCallee() != nil {
+		callee := a.prog.SoleCallee(call)
+		if callee == nil {
+			return defaultValue(t)
+		}
+		sum := a.summary(callee)
+		switch {
+		case slices.Contains(sum.ReadOnlyResults, idx) && isByteSlice(t):
+			return &value{kind: ProvReadOnlyBytes, pos: call.Pos()}
+		case slices.Contains(sum.ForeignResults, idx):
+			return &value{kind: ProvForeign, pos: call.Pos()}
+		}
+		return defaultValue(t)
+	}
 	callees := a.prog.Callees(call)
 	if len(callees) == 0 {
 		return defaultValue(t)
@@ -836,8 +869,10 @@ func (a *pkgAnalysis) builtinResult(b *ssa.Builtin, args []ssa.Value, pos token.
 	return defaultValue(t)
 }
 
+var emptyUnsafeSummary = &facts.UnsafeSummary{}
+
 // summary returns the summary of a function of this package or of an
-// imported package.
+// imported package. Callers must treat the returned summary as read-only.
 func (a *pkgAnalysis) summary(fn *ssa.Function) *facts.UnsafeSummary {
 	if origin := fn.Origin(); origin != nil {
 		fn = origin
@@ -845,12 +880,21 @@ func (a *pkgAnalysis) summary(fn *ssa.Function) *facts.UnsafeSummary {
 	if sum, ok := a.summaries[fn]; ok {
 		return sum
 	}
+	if sum, ok := a.foreignSummaries[fn]; ok {
+		return sum
+	}
 	if obj, ok := fn.Object().(*types.Func); ok {
 		if sum, ok := facts.ImportUnsafeSummary(a.pass, obj); ok {
+			if !a.frozen {
+				a.foreignSummaries[fn] = sum
+			}
 			return sum
 		}
 	}
-	return new(facts.UnsafeSummary)
+	if !a.frozen {
+		a.foreignSummaries[fn] = emptyUnsafeSummary
+	}
+	return emptyUnsafeSummary
 }
 
 // summarizeKinds records which results of fn are read-only byte slices
