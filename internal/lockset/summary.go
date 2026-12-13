@@ -630,9 +630,7 @@ func (a *pkgAnalysis) helperContexts(fn *ssa.Function, sites []*CallSite) (conte
 			pending = true
 			continue
 		}
-		c := a.stateAt(site.Caller, site.Instr, fn, func(i int) (ssa.Value, bool) {
-			return callArg(site.Instr.Common(), fn, i)
-		})
+		c := a.stateAt(site.Caller, site.Instr, site, fn, nil)
 		c.site = site
 		contexts = append(contexts, c)
 	}
@@ -650,9 +648,9 @@ func (a *pkgAnalysis) helperContexts(fn *ssa.Function, sites []*CallSite) (conte
 }
 
 // stateAt returns the context of a function target that starts at the
-// call instruction instr of function user. arg gives the values that
-// reach the parameters of target.
-func (a *pkgAnalysis) stateAt(user *ssa.Function, instr ssa.Instruction, target *ssa.Function, arg argFunc) context {
+// call instruction instr of function user. If site is non-nil it is used
+// directly; if arg is nil, arguments are read from site.Instr.Common().
+func (a *pkgAnalysis) stateAt(user *ssa.Function, instr ssa.Instruction, site *CallSite, target *ssa.Function, arg argFunc) context {
 	uinfo, uentry := a.infos[user], a.entries[user]
 	if uinfo == nil || uentry == nil {
 		return context{async: true}
@@ -660,9 +658,11 @@ func (a *pkgAnalysis) stateAt(user *ssa.Function, instr ssa.Instruction, target 
 	if _, isGo := instr.(*ssa.Go); isGo {
 		return context{known: true, async: true}
 	}
-	site := uinfo.sites[instr]
 	if site == nil {
-		return context{async: true} // a defer that never runs normally
+		site = uinfo.sites[instr]
+		if site == nil {
+			return context{async: true} // a defer that never runs normally
+		}
 	}
 	locks, maybe, unknown := uentry.extend(site.Held)
 	if unknown || uinfo.Opaque {
@@ -674,36 +674,54 @@ func (a *pkgAnalysis) stateAt(user *ssa.Function, instr ssa.Instruction, target 
 		async: uentry.Async,
 		init:  a.runsInInit(user),
 	}
-	for k, mode := range locks {
-		names := keysInCallee(k, target, user, arg)
-		c.unnamed = c.unnamed || len(names) == 0
-		for _, ck := range names {
-			if c.locks == nil {
-				c.locks = make(LockSet)
-			}
-			c.locks[ck] = mode
+	if len(locks) > 0 || len(maybe) > 0 {
+		argFn := arg
+		if argFn == nil {
+			common := site.Instr.Common()
+			argFn = func(i int) (ssa.Value, bool) { return callArg(common, target, i) }
 		}
-	}
-	for k := range maybe {
-		names := keysInCallee(k, target, user, arg)
-		c.unnamed = c.unnamed || len(names) == 0
-		for _, ck := range names {
-			if _, held := c.locks[ck]; held {
-				if c.mixed == nil {
-					c.mixed = make(KeySet)
+		for k, mode := range locks {
+			names := keysInCallee(k, target, user, argFn)
+			c.unnamed = c.unnamed || len(names) == 0
+			for _, ck := range names {
+				if c.locks == nil {
+					c.locks = make(LockSet)
 				}
-				c.mixed[ck] = true
-			} else {
-				if c.maybe == nil {
-					c.maybe = make(KeySet)
+				c.locks[ck] = mode
+			}
+		}
+		for k := range maybe {
+			names := keysInCallee(k, target, user, argFn)
+			c.unnamed = c.unnamed || len(names) == 0
+			for _, ck := range names {
+				if _, held := c.locks[ck]; held {
+					if c.mixed == nil {
+						c.mixed = make(KeySet)
+					}
+					c.mixed[ck] = true
+				} else {
+					if c.maybe == nil {
+						c.maybe = make(KeySet)
+					}
+					c.maybe[ck] = true
 				}
-				c.maybe[ck] = true
 			}
 		}
 	}
 	if target.Parent() == nil {
+		var common *ssa.CallCommon
+		if arg == nil {
+			common = site.Instr.Common()
+		}
 		for i := range target.Params {
-			if v, ok := arg(i); ok && isPointer(v.Type()) && a.private(uinfo, uinfo.fresh, v, instr) {
+			var v ssa.Value
+			var ok bool
+			if arg != nil {
+				v, ok = arg(i)
+			} else {
+				v, ok = callArg(common, target, i)
+			}
+			if ok && isPointer(v.Type()) && a.private(uinfo, uinfo.fresh, v, instr) {
 				if c.private == nil {
 					c.private = make(map[int]bool)
 				}
@@ -743,7 +761,7 @@ func (a *pkgAnalysis) useContext(u use, target *ssa.Function) context {
 		}
 		return nil, false
 	}
-	here := func() context { return a.stateAt(u.in, u.instr, target, arg) }
+	here := func() context { return a.stateAt(u.in, u.instr, nil, target, arg) }
 
 	if common.Value == u.value && !common.IsInvoke() {
 		return here()
