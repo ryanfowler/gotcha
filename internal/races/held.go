@@ -106,6 +106,21 @@ var noHeld = map[ssa.Instruction]heldLocks{}
 // effect before the function ends. Callers must treat the returned map as
 // read-only.
 func (c *checker) heldIn(fn *ssa.Function) map[ssa.Instruction]heldLocks {
+	if cached, ok := c.heldCache[fn]; ok {
+		return cached
+	}
+	res := c.computeHeldIn(fn)
+	if c.heldCache == nil {
+		c.heldCache = make(map[*ssa.Function]map[ssa.Instruction]heldLocks)
+	}
+	c.heldCache[fn] = res
+	return res
+}
+
+func (c *checker) computeHeldIn(fn *ssa.Function) map[ssa.Instruction]heldLocks {
+	if len(fn.Blocks) == 0 {
+		return noHeld
+	}
 	hasCall := false
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
@@ -122,6 +137,34 @@ func (c *checker) heldIn(fn *ssa.Function) map[ssa.Instruction]heldLocks {
 		return noHeld
 	}
 
+	if len(fn.Blocks) == 1 {
+		var out map[ssa.Instruction]heldLocks
+		var held heldLocks
+		shared := false
+		var last heldLocks
+		for _, instr := range fn.Blocks[0].Instrs {
+			if len(held) > 0 {
+				if out == nil {
+					out = make(map[ssa.Instruction]heldLocks)
+				}
+				if last == nil {
+					last = held
+					shared = true
+				}
+				out[instr] = last
+			}
+			if call, ok := instr.(*ssa.Call); ok {
+				if c.applyCall(call, &held, &shared) {
+					last = nil
+				}
+			}
+		}
+		if out == nil {
+			return noHeld
+		}
+		return out
+	}
+
 	var out map[ssa.Instruction]heldLocks
 	in := make([]heldLocks, len(fn.Blocks))
 	reached := make([]bool, len(fn.Blocks))
@@ -130,23 +173,27 @@ func (c *checker) heldIn(fn *ssa.Function) map[ssa.Instruction]heldLocks {
 	for len(work) > 0 {
 		b := work[0]
 		work = work[1:]
-		var held heldLocks
-		if len(in[b.Index]) > 0 {
-			held = maps.Clone(in[b.Index])
-		}
-		var last heldLocks // the current copy of held, shared by instructions
+		held := in[b.Index]
+		shared := true // true while held aliases in[b.Index] or last
+		var last heldLocks
 		for _, instr := range b.Instrs {
 			if len(held) > 0 {
 				if out == nil {
 					out = make(map[ssa.Instruction]heldLocks)
 				}
 				if last == nil {
-					last = maps.Clone(held)
+					if shared {
+						// Copy once so future in[b.Index] merges cannot mutate out[instr].
+						last = maps.Clone(held)
+					} else {
+						last = held
+						shared = true
+					}
 				}
 				out[instr] = last
 			}
 			if call, ok := instr.(*ssa.Call); ok {
-				if c.applyCall(call, &held) {
+				if c.applyCall(call, &held, &shared) {
 					last = nil
 				}
 			}
@@ -176,19 +223,35 @@ func (c *checker) heldIn(fn *ssa.Function) map[ssa.Instruction]heldLocks {
 	return out
 }
 
-func setHeld(held *heldLocks, id lockID, exclusive bool) bool {
+func setHeld(held *heldLocks, shared *bool, id lockID, exclusive bool) bool {
 	if prev, ok := (*held)[id]; ok && prev == exclusive {
 		return false
 	}
 	if *held == nil {
 		*held = make(heldLocks, 2)
+		*shared = false
+	} else if *shared {
+		*held = maps.Clone(*held)
+		*shared = false
 	}
 	(*held)[id] = exclusive
 	return true
 }
 
+func deleteHeld(held *heldLocks, shared *bool, id lockID) bool {
+	if _, ok := (*held)[id]; !ok {
+		return false
+	}
+	if *shared {
+		*held = maps.Clone(*held)
+		*shared = false
+	}
+	delete(*held, id)
+	return true
+}
+
 // applyCall updates the held locks for one call and reports whether *held changed.
-func (c *checker) applyCall(call *ssa.Call, held *heldLocks) bool {
+func (c *checker) applyCall(call *ssa.Call, held *heldLocks, shared *bool) bool {
 	common := &call.Call
 	if _, ok := common.Value.(*ssa.Builtin); ok {
 		return false
@@ -203,13 +266,10 @@ func (c *checker) applyCall(call *ssa.Call, held *heldLocks) bool {
 			}
 			switch name {
 			case "Lock":
-				return setHeld(held, id, true)
+				return setHeld(held, shared, id, true)
 			case "Unlock":
 				if id != unknownLock {
-					if _, ok := (*held)[id]; ok {
-						delete(*held, id)
-						return true
-					}
+					return deleteHeld(held, shared, id)
 				}
 			}
 			return false
@@ -226,17 +286,14 @@ func (c *checker) applyCall(call *ssa.Call, held *heldLocks) bool {
 			}
 			switch name {
 			case "Lock", "TryLock":
-				return setHeld(held, id, true)
+				return setHeld(held, shared, id, true)
 			case "RLock", "TryRLock":
 				// An unnamed lock can be held in a stronger mode.
 				cur := (*held)[id]
-				return setHeld(held, id, cur || id == unknownLock)
+				return setHeld(held, shared, id, cur || id == unknownLock)
 			case "Unlock", "RUnlock":
 				if id != unknownLock {
-					if _, ok := (*held)[id]; ok {
-						delete(*held, id)
-						return true
-					}
+					return deleteHeld(held, shared, id)
 				}
 			}
 			return false
@@ -247,7 +304,7 @@ func (c *checker) applyCall(call *ssa.Call, held *heldLocks) bool {
 		if callee := c.prog.SoleCallee(call); callee != nil {
 			if fi := c.locks[callee]; fi != nil {
 				if acquiresLock(fi.Summary) {
-					changed = setHeld(held, unknownLock, true) || changed
+					changed = setHeld(held, shared, unknownLock, true) || changed
 				}
 			} else {
 				name = callee.Name()
@@ -257,7 +314,7 @@ func (c *checker) applyCall(call *ssa.Call, held *heldLocks) bool {
 		for _, callee := range c.prog.Callees(call) {
 			if fi := c.locks[callee]; fi != nil {
 				if acquiresLock(fi.Summary) {
-					changed = setHeld(held, unknownLock, true) || changed
+					changed = setHeld(held, shared, unknownLock, true) || changed
 				}
 				continue
 			}
@@ -266,7 +323,7 @@ func (c *checker) applyCall(call *ssa.Call, held *heldLocks) bool {
 	}
 	// Code of another package: the name is the only evidence.
 	if name != "" && nameLooksLikeLock(name) {
-		changed = setHeld(held, unknownLock, true) || changed
+		changed = setHeld(held, shared, unknownLock, true) || changed
 	}
 	return changed
 }

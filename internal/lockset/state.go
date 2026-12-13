@@ -602,12 +602,7 @@ func (e Entry) extend(h Held) (locks LockSet, maybe KeySet, unknown bool) {
 	if len(e.Locks) == 0 && len(e.Maybe) == 0 && len(h.locks) == 0 {
 		return nil, nil, e.Unknown || h.unknown
 	}
-	seen := make(KeySet, len(e.Locks)+len(e.Maybe)+len(h.locks))
 	visit := func(k engine.LockKey) {
-		if seen[k] {
-			return
-		}
-		seen[k] = true
 		st := h.status(k)
 		entryMode, heldOnEntry := e.Locks[k]
 		var must, may bool
@@ -654,10 +649,14 @@ func (e Entry) extend(h Held) (locks LockSet, maybe KeySet, unknown bool) {
 		visit(k)
 	}
 	for k := range e.Maybe {
-		visit(k)
+		if _, ok := e.Locks[k]; !ok {
+			visit(k)
+		}
 	}
 	for k := range h.locks {
-		visit(k)
+		if _, ok := e.Locks[k]; !ok && !e.Maybe[k] {
+			visit(k)
+		}
 	}
 	return locks, maybe, e.Unknown || h.unknown
 }
