@@ -1965,4 +1965,36 @@ func Use() int { return dep.F() }
 			t.Fatalf("expected exitError for dep type error, got status=%d err=%q", status, errOut)
 		}
 	})
+
+	// 4. Generic struct with type-parameter callback field exported across
+	// packages must still produce goroutine-race findings.
+	t.Run("generic-callback-field-goroutine-race", func(t *testing.T) {
+		module(t, map[string]string{
+			"lib/lib.go": `package lib
+
+type S[T ~func()] struct {
+	F T
+}
+
+func Start[T ~func()](s *S[T]) {
+	go func() { s.F() }()
+}
+`,
+			"root/root.go": `package root
+
+import "example.com/demo/lib"
+
+func Race() int {
+	x := 0
+	s := &lib.S[func()]{F: func() { x = 1 }}
+	lib.Start(s)
+	return x
+}
+`,
+		})
+		status, out, errOut := gotcha(t, "check", "-enable=goroutine-race", "./root")
+		if status != exitFindings || !strings.Contains(out, "goroutine-race") {
+			t.Fatalf("expected goroutine-race finding, got status=%d out=%q err=%q", status, out, errOut)
+		}
+	})
 }

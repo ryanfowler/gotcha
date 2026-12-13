@@ -60,39 +60,43 @@ func (c *checker) exportFacts() {
 		}
 		if s := c.summary(fn, nil); s != nil {
 			rs.Ends = s.ends
-			retObjs := c.returnedObjects(s)
-			for _, a := range c.certainAccesses(s) {
-				if ra, ok := encodeAccess(fn, retObjs, a, s.freeAt(a.at), s.afterAt(a.at)); ok {
-					rs.Accesses = append(rs.Accesses, ra)
-					if len(rs.Accesses) >= maxFactAccesses {
-						break
-					}
-				}
-			}
-			for _, g := range c.certainSpawns(s) {
-				if len(rs.Spawns) >= maxFactSpawns {
-					break
-				}
-				var spAccesses []facts.RaceAccess
-				for _, a := range g.accesses {
-					if ra, ok := encodeAccess(fn, retObjs, a, everySignal, 0); ok {
-						spAccesses = append(spAccesses, ra)
-						if len(spAccesses) >= maxFactAccesses {
+			if len(s.accesses) > 0 || len(s.spawns) > 0 {
+				retObjs := c.returnedObjects(s)
+				for _, a := range c.certainAccesses(s) {
+					if ra, ok := encodeAccess(fn, retObjs, a, s.freeAt(a.at), s.afterAt(a.at)); ok {
+						rs.Accesses = append(rs.Accesses, ra)
+						if len(rs.Accesses) >= maxFactAccesses {
 							break
 						}
 					}
 				}
-				if len(spAccesses) == 0 {
-					continue
+				for _, g := range c.certainSpawns(s) {
+					if len(rs.Spawns) >= maxFactSpawns {
+						break
+					}
+					var spAccesses []facts.RaceAccess
+					for _, a := range g.accesses {
+						if ra, ok := encodeAccess(fn, retObjs, a, everySignal, 0); ok {
+							spAccesses = append(spAccesses, ra)
+							if len(spAccesses) >= maxFactAccesses {
+								break
+							}
+						}
+					}
+					if len(spAccesses) == 0 {
+						continue
+					}
+					rs.Spawns = append(rs.Spawns, facts.RaceSpawn{
+						Starts:          uint16(s.freeAt(g.at) & g.starts),
+						Leaves:          uint16(g.leaves & s.leaves(g.at)),
+						ParallelSubtest: g.parallelSubtest,
+						Accesses:        spAccesses,
+					})
 				}
-				rs.Spawns = append(rs.Spawns, facts.RaceSpawn{
-					Starts:          uint16(s.freeAt(g.at) & g.starts),
-					Leaves:          uint16(g.leaves & s.leaves(g.at)),
-					ParallelSubtest: g.parallelSubtest,
-					Accesses:        spAccesses,
-				})
 			}
-			rs.Callbacks = c.encodeCallbacks(s)
+			if hasCallbackParam(fn) {
+				rs.Callbacks = c.encodeCallbacks(s)
+			}
 		}
 		c.pass.ExportObjectFact(obj, rs)
 	}
@@ -133,6 +137,41 @@ func (c *checker) returnedObjects(s *summary) map[ssa.Value]int {
 		out[object] = i
 	}
 	return out
+}
+
+// hasCallbackParam reports whether fn has at least one parameter that is a
+// function or a struct (or pointer to struct) containing a function or
+// type-parameter field. Only such functions can produce non-empty results
+// from encodeCallbacks.
+func hasCallbackParam(fn *ssa.Function) bool {
+	for _, p := range fn.Params {
+		switch u := p.Type().Underlying().(type) {
+		case *types.Signature:
+			return true
+		case *types.Struct:
+			if hasFuncField(u) {
+				return true
+			}
+		case *types.Pointer:
+			if st, ok := u.Elem().Underlying().(*types.Struct); ok && hasFuncField(st) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasFuncField(st *types.Struct) bool {
+	for i := range st.NumFields() {
+		ft := st.Field(i).Type()
+		if _, ok := ft.Underlying().(*types.Signature); ok {
+			return true
+		}
+		if _, ok := types.Unalias(ft).(*types.TypeParam); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // encodeCallbacks finds function-typed parameters (or stable struct-field
@@ -413,18 +452,33 @@ func encodeAccess(fn *ssa.Function, retObjs map[ssa.Value]int, a access, enter s
 }
 
 func (c *checker) lookupFact(fn *ssa.Function) (*facts.RaceSummary, bool) {
-	if fn == nil || c.pass == nil {
+	if c.orders == nil {
+		return nil, false
+	}
+	return c.orders.lookupFact(fn)
+}
+
+func (o *orders) lookupFact(fn *ssa.Function) (*facts.RaceSummary, bool) {
+	if fn == nil || o.pass == nil {
 		return nil, false
 	}
 	obj, ok := fn.Object().(*types.Func)
-	if !ok || obj == nil || obj.Pkg() == nil || obj.Pkg() == c.pass.Pkg || skipFactPkg(obj.Pkg().Path()) {
+	if !ok || obj == nil || obj.Pkg() == nil || obj.Pkg() == o.pass.Pkg || skipFactPkg(obj.Pkg().Path()) {
 		return nil, false
+	}
+	if cached, seen := o.foreignFacts[obj]; seen {
+		return cached, cached != nil
 	}
 	var rs facts.RaceSummary
-	if !c.pass.ImportObjectFact(obj, &rs) {
-		return nil, false
+	var res *facts.RaceSummary
+	if o.pass.ImportObjectFact(obj, &rs) {
+		res = &rs
 	}
-	return &rs, true
+	if o.foreignFacts == nil {
+		o.foreignFacts = make(map[*types.Func]*facts.RaceSummary)
+	}
+	o.foreignFacts[obj] = res
+	return res, res != nil
 }
 
 // importForeignFact imports a cross-package RaceSummary fact for call into s.
@@ -445,6 +499,9 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 	_, isGo := call.(*ssa.Go)
 	_, isDefer := call.(*ssa.Defer)
 	if !isGo && rs.Ends {
+		return
+	}
+	if !isGo && len(rs.Accesses) == 0 && len(rs.Spawns) == 0 && len(rs.Callbacks) == 0 {
 		return
 	}
 	lc := c.locatorFor(s.ctx)
@@ -730,18 +787,10 @@ func (c *checker) foreignHasSpawns(call *ssa.Call) bool {
 
 // foreignFact returns the exported RaceSummary of a foreign function, if available.
 func (o *orders) foreignFact(fn *ssa.Function) (facts.RaceSummary, bool) {
-	if o.pass == nil || fn == nil {
-		return facts.RaceSummary{}, false
+	if rs, ok := o.lookupFact(fn); ok {
+		return *rs, true
 	}
-	obj, ok := fn.Object().(*types.Func)
-	if !ok || obj == nil || obj.Pkg() == nil || obj.Pkg() == o.pass.Pkg || skipFactPkg(obj.Pkg().Path()) {
-		return facts.RaceSummary{}, false
-	}
-	var rs facts.RaceSummary
-	if !o.pass.ImportObjectFact(obj, &rs) {
-		return facts.RaceSummary{}, false
-	}
-	return rs, true
+	return facts.RaceSummary{}, false
 }
 
 var _ = token.NoPos
