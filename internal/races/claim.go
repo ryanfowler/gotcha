@@ -24,6 +24,14 @@ import (
 //
 // Several goroutines can run this code, and only one gets to instr.
 func (c *checker) claims(instr ssa.Instruction) bool {
+	b := instr.Block()
+	if b.Index == 0 {
+		// Entry block has no predecessors, hence no controlling branch guards.
+		return false
+	}
+	if claimed, ok := c.blockClaims[b]; ok {
+		return claimed
+	}
 	fn := instr.Parent()
 	claimed := false
 	visitGuards(instr, func(g guard) bool {
@@ -46,30 +54,35 @@ func (c *checker) claims(instr ssa.Instruction) bool {
 		}
 		return true
 	})
+	if c.blockClaims == nil {
+		c.blockClaims = make(map[*ssa.BasicBlock]bool)
+	}
+	c.blockClaims[b] = claimed
 	return claimed
 }
 
 // testAndSet reports whether fn loads a value and then writes a new one to
 // the same place, both under a lock.
 func (c *checker) testAndSet(fn *ssa.Function, load *ssa.UnOp) bool {
+	held := c.heldIn(fn)
+	loadHeld := held[load]
+	if len(loadHeld) == 0 {
+		return false
+	}
 	place, ok := c.locator().Locate(load.X)
 	if !ok {
 		return false
 	}
-	var held map[ssa.Instruction]heldLocks
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			store, ok := instr.(*ssa.Store)
-			if !ok || !engine.MayPrecede(load, store, nil) {
+			if !ok || !loadHeld.excludes(held[store]) {
 				continue
 			}
-			if at, ok := c.locator().Locate(store.Addr); !ok || !at.Same(place) {
+			if !engine.MayPrecede(load, store, nil) {
 				continue
 			}
-			if held == nil {
-				held = c.heldIn(fn)
-			}
-			if held[load].excludes(held[store]) {
+			if at, ok := c.locator().Locate(store.Addr); ok && at.Same(place) {
 				return true
 			}
 		}

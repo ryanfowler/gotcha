@@ -75,8 +75,8 @@ type access struct {
 	calls  []token.Pos // the calls that lead to the access, outermost first
 	loc    engine.Location
 	// once is the sync.Once that guards the access, if it comes from
-	// (*sync.Once).Do.
-	once engine.Location
+	// (*sync.Once).Do. Nil for the common non-Once case.
+	once *engine.Location
 	// An access that runs only if a value equals a constant can be the
 	// share of one goroutine among several. splitOn lists the variables
 	// that hold such values. split is true if a value has no location.
@@ -524,6 +524,13 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 	}
 	move := c.translator(s, call, inner, target)
 
+	var onceLocPtr *engine.Location
+	if isOnce && hasOnce {
+		loc := onceLoc
+		onceLocPtr = &loc
+	}
+	callSplit := c.blockSplit(call.Block())
+
 	// threadInto translates the accesses of one goroutine and appends them to
 	// dst, stopping after limit translated accesses. enter and release are what
 	// the code around the accesses adds.
@@ -547,17 +554,17 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			a.loc, a.at = loc, call
 			a.calls = prependCalls(via, a.calls)
 			a.held = a.held.translated(move).union(held)
-			if a.once.Root != nil {
-				if ol, ok := move(a.once); ok {
-					a.once = ol
+			if a.once != nil {
+				if ol, ok := move(*a.once); ok {
+					a.once = &ol
 					if !isGo && s.alreadyOnce(ol, call) {
 						continue
 					}
 				} else {
-					a.once = engine.Location{}
+					a.once = nil
 				}
-			} else if isOnce && hasOnce {
-				a.once = onceLoc
+			} else if onceLocPtr != nil {
+				a.once = onceLocPtr
 			}
 			var splitOn []engine.Location
 			for _, l := range a.splitOn {
@@ -568,7 +575,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 				}
 			}
 			a.splitOn = splitOn
-			c.noteSplit(&a, call)
+			applyBlockSplit(&a, callSplit)
 			dst = append(dst, a)
 			added++
 			if added == limit {
@@ -1269,6 +1276,60 @@ func (c *checker) maySpawnInFunc(instr ssa.Instruction) bool {
 	return false
 }
 
+// blockSplit caches the noteSplit result for one basic block.
+// splitOn is immutable once cached and may be shared across accesses.
+type blockSplit struct {
+	maybe   bool
+	split   bool
+	splitOn []engine.Location
+}
+
+func (c *checker) blockSplit(b *ssa.BasicBlock) blockSplit {
+	if b.Index == 0 || len(b.Instrs) == 0 {
+		// Entry block has no predecessors, hence no controlling branch guards.
+		return blockSplit{}
+	}
+	if bs, ok := c.blockSplits[b]; ok {
+		return bs
+	}
+	var bs blockSplit
+	visitGuards(b.Instrs[0], func(g guard) bool {
+		bs.maybe = bs.maybe || !g.loop
+		value, ok := g.comparedValue()
+		if !ok {
+			return true
+		}
+		if load, ok := value.(*ssa.UnOp); ok && isLoad(load) {
+			if l, ok := c.locator().Locate(load.X); ok {
+				bs.splitOn = append(bs.splitOn, l)
+				return true
+			}
+		}
+		bs.split = true
+		return true
+	})
+	if len(bs.splitOn) > 0 {
+		bs.splitOn = slices.Clip(bs.splitOn)
+	}
+	if c.blockSplits == nil {
+		c.blockSplits = make(map[*ssa.BasicBlock]blockSplit)
+	}
+	c.blockSplits[b] = bs
+	return bs
+}
+
+func applyBlockSplit(a *access, bs blockSplit) {
+	a.maybe = a.maybe || bs.maybe
+	a.split = a.split || bs.split
+	if len(bs.splitOn) > 0 {
+		if len(a.splitOn) == 0 {
+			a.splitOn = bs.splitOn
+		} else {
+			a.splitOn = append(slices.Clip(a.splitOn), bs.splitOn...)
+		}
+	}
+}
+
 // noteSplit records the conditions of the form "value == constant" under
 // which instr runs. The goroutines of a loop often divide the work in
 // this way:
@@ -1277,25 +1338,7 @@ func (c *checker) maySpawnInFunc(instr ssa.Instruction) bool {
 //		go func() { if i == 0 { a = f() } else { b = g() } }()
 //	}
 func (c *checker) noteSplit(a *access, instr ssa.Instruction) {
-	if instr.Block().Index == 0 {
-		// Entry block has no predecessors, hence no controlling branch guards.
-		return
-	}
-	visitGuards(instr, func(g guard) bool {
-		a.maybe = a.maybe || !g.loop
-		value, ok := g.comparedValue()
-		if !ok {
-			return true
-		}
-		if load, ok := value.(*ssa.UnOp); ok && isLoad(load) {
-			if l, ok := c.locator().Locate(load.X); ok {
-				a.splitOn = append(a.splitOn, l)
-				return true
-			}
-		}
-		a.split = true
-		return true
-	})
+	applyBlockSplit(a, c.blockSplit(instr.Block()))
 }
 
 // extraAccesses returns the non-direct-memory accesses of one instruction
