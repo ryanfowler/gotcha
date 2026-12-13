@@ -1,4 +1,4 @@
-package inference
+package locks
 
 import (
 	"go/types"

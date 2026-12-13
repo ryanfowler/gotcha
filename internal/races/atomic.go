@@ -14,7 +14,7 @@ import (
 
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
-	"github.com/ryanfowler/gotcha/internal/locks/lockset"
+	"github.com/ryanfowler/gotcha/internal/lockset"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 

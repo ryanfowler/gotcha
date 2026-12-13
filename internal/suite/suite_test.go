@@ -6,12 +6,12 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/ryanfowler/gotcha/internal/locks/inference"
+	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 func config(enable, disable []string) Config {
-	return Config{Locks: inference.DefaultConfig(), Enable: enable, Disable: disable}
+	return Config{Locks: locks.DefaultConfig(), Enable: enable, Disable: disable}
 }
 
 func TestSelection(t *testing.T) {

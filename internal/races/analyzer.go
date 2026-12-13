@@ -43,7 +43,7 @@ import (
 
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
-	"github.com/ryanfowler/gotcha/internal/locks/lockset"
+	"github.com/ryanfowler/gotcha/internal/lockset"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -100,8 +100,12 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			for _, fi := range pass.ResultOf[lockset.Analyzer].(*lockset.Result).Funcs {
 				c.locks[fi.Fn] = fi
 			}
-			if cfg.enabled(report.RuleGoroutineRace) || cfg.enabled(report.RuleCloseRace) || cfg.enabled(report.RuleTestEnd) {
+			needGoroutines := cfg.enabled(report.RuleGoroutineRace) || cfg.enabled(report.RuleCloseRace) || cfg.enabled(report.RuleTestEnd)
+			needAtomics := cfg.enabled(report.RuleMixedAtomic)
+			if needGoroutines || needAtomics {
 				c.findReassigned()
+			}
+			if needGoroutines {
 				starts := c.starters()
 				for _, fn := range prog.Funcs {
 					if starts[fn] && !c.skip(fn.Pos()) {
@@ -113,7 +117,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 				}
 				c.exportFacts()
 			}
-			if cfg.enabled(report.RuleMixedAtomic) {
+			if needAtomics {
 				c.checkAtomics()
 			}
 			return &Result{Findings: c.findings}, nil

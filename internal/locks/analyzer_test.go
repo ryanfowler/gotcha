@@ -1,4 +1,4 @@
-package inference_test
+package locks_test
 
 import (
 	"path/filepath"
@@ -7,13 +7,13 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
-	"github.com/ryanfowler/gotcha/internal/locks/inference"
+	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 func testdata(t *testing.T) string {
 	t.Helper()
-	dir, err := filepath.Abs(filepath.Join("..", "..", "..", "testdata"))
+	dir, err := filepath.Abs(filepath.Join("..", "..", "testdata"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,14 +22,14 @@ func testdata(t *testing.T) string {
 
 // TestPositives checks the accesses that must be reported.
 func TestPositives(t *testing.T) {
-	analysistest.Run(t, testdata(t), inference.Analyzer, "inference/positives")
+	analysistest.Run(t, testdata(t), locks.Analyzer, "inference/positives")
 }
 
 // TestProven checks the difference between a proven defect and an outlier.
 func TestProven(t *testing.T) {
-	res := analysistest.Run(t, testdata(t), inference.Analyzer, "inference/proven")
+	res := analysistest.Run(t, testdata(t), locks.Analyzer, "inference/proven")
 	for _, r := range res {
-		for _, f := range r.Result.(*inference.Result).Findings {
+		for _, f := range r.Result.(*locks.Result).Findings {
 			want := report.RuleUnlockedOutlier
 			if strings.Contains(f.Message, "then released") {
 				want = report.RuleUnlockedFieldAccess
@@ -43,17 +43,17 @@ func TestProven(t *testing.T) {
 
 // TestTraps checks code that looks unsafe and is not: no diagnostics.
 func TestTraps(t *testing.T) {
-	analysistest.Run(t, testdata(t), inference.Analyzer, "inference/traps")
+	analysistest.Run(t, testdata(t), locks.Analyzer, "inference/traps")
 }
 
 // TestIncludeTests checks that test files are skipped by default and
 // analyzed with -include-tests.
 func TestIncludeTests(t *testing.T) {
-	cfg := inference.DefaultConfig()
+	cfg := locks.DefaultConfig()
 	cfg.IncludeTests = true
-	analysistest.Run(t, testdata(t), inference.NewAnalyzer(cfg), "inference/tests")
+	analysistest.Run(t, testdata(t), locks.NewAnalyzer(cfg), "inference/tests")
 
-	res := analysistest.Run(discard{t}, testdata(t), inference.Analyzer, "inference/tests")
+	res := analysistest.Run(discard{t}, testdata(t), locks.Analyzer, "inference/tests")
 	for _, r := range res {
 		if n := len(r.Diagnostics); n != 0 {
 			t.Errorf("%s: %d diagnostics without -include-tests, want 0", r.Pass.Pkg.Path(), n)
@@ -64,11 +64,11 @@ func TestIncludeTests(t *testing.T) {
 // TestRuleFilter checks that disabled rules emit no diagnostics and that
 // disabling unlocked-field-access does not relabel proven defects as outliers.
 func TestRuleFilter(t *testing.T) {
-	cfg := inference.DefaultConfig()
+	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleUnlockedFieldAccess: true}
 	var provenCount int
-	for _, r := range analysistest.Run(discard{t}, testdata(t), inference.NewAnalyzer(cfg), "inference/proven") {
-		for _, f := range r.Result.(*inference.Result).Findings {
+	for _, r := range analysistest.Run(discard{t}, testdata(t), locks.NewAnalyzer(cfg), "inference/proven") {
+		for _, f := range r.Result.(*locks.Result).Findings {
 			if f.Rule != report.RuleUnlockedFieldAccess {
 				t.Errorf("line %d: unexpected rule %s", f.Line, f.Rule)
 			}
@@ -86,17 +86,17 @@ func TestRuleFilter(t *testing.T) {
 
 	// Enabling only unlocked-access-outlier must not emit the proven defects.
 	allProven := make(map[int]bool)
-	for _, r := range analysistest.Run(discard{t}, testdata(t), inference.Analyzer, "inference/proven") {
-		for _, f := range r.Result.(*inference.Result).Findings {
+	for _, r := range analysistest.Run(discard{t}, testdata(t), locks.Analyzer, "inference/proven") {
+		for _, f := range r.Result.(*locks.Result).Findings {
 			if f.Rule == report.RuleUnlockedFieldAccess {
 				allProven[f.Line] = true
 			}
 		}
 	}
-	outlierCfg := inference.DefaultConfig()
+	outlierCfg := locks.DefaultConfig()
 	outlierCfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
-	for _, r := range analysistest.Run(discard{t}, testdata(t), inference.NewAnalyzer(outlierCfg), "inference/proven") {
-		for _, f := range r.Result.(*inference.Result).Findings {
+	for _, r := range analysistest.Run(discard{t}, testdata(t), locks.NewAnalyzer(outlierCfg), "inference/proven") {
+		for _, f := range r.Result.(*locks.Result).Findings {
 			if f.Rule != report.RuleUnlockedOutlier {
 				t.Errorf("line %d: unexpected rule %s", f.Line, f.Rule)
 			}
@@ -115,10 +115,10 @@ func (discard) Errorf(string, ...any) {}
 
 // TestMatrix checks the lock-access matrix of one struct.
 func TestMatrix(t *testing.T) {
-	res := analysistest.Run(t, testdata(t), inference.Analyzer, "inference/positives")
+	res := analysistest.Run(t, testdata(t), locks.Analyzer, "inference/positives")
 	found := false
 	for _, r := range res {
-		for _, m := range r.Result.(*inference.Result).Matrices {
+		for _, m := range r.Result.(*locks.Result).Matrices {
 			if m.Struct != "Store" {
 				continue
 			}
@@ -152,20 +152,20 @@ func TestMatrix(t *testing.T) {
 // the analysis must respect. Each directory holds one program, and none
 // of them has a diagnostic.
 func TestPrecision(t *testing.T) {
-	analysistest.Run(t, testdata(t), inference.Analyzer, "inference/precision/...")
+	analysistest.Run(t, testdata(t), locks.Analyzer, "inference/precision/...")
 }
 
 // TestThresholds checks the inference thresholds at their limits.
 func TestThresholds(t *testing.T) {
-	analysistest.Run(t, testdata(t), inference.Analyzer, "inference/thresholds/...")
+	analysistest.Run(t, testdata(t), locks.Analyzer, "inference/thresholds/...")
 
-	for name, change := range map[string]func(*inference.Config){
-		"min-accesses 5":      func(c *inference.Config) { c.MinAccesses = 5 },
-		"dominance-ratio 0.8": func(c *inference.Config) { c.DominanceRatio = 0.8 },
+	for name, change := range map[string]func(*locks.Config){
+		"min-accesses 5":      func(c *locks.Config) { c.MinAccesses = 5 },
+		"dominance-ratio 0.8": func(c *locks.Config) { c.DominanceRatio = 0.8 },
 	} {
-		cfg := inference.DefaultConfig()
+		cfg := locks.DefaultConfig()
 		change(&cfg)
-		res := analysistest.Run(discard{t}, testdata(t), inference.NewAnalyzer(cfg), "inference/thresholds/limit")
+		res := analysistest.Run(discard{t}, testdata(t), locks.NewAnalyzer(cfg), "inference/thresholds/limit")
 		for _, r := range res {
 			if n := len(r.Diagnostics); n != 0 {
 				t.Errorf("%s: %d diagnostics, want 0", name, n)
@@ -176,7 +176,7 @@ func TestThresholds(t *testing.T) {
 
 // TestFlags checks that the analyzer flags change its configuration.
 func TestFlags(t *testing.T) {
-	a := inference.NewAnalyzer(inference.DefaultConfig())
+	a := locks.NewAnalyzer(locks.DefaultConfig())
 	if err := a.Flags.Set("min-accesses", "5"); err != nil {
 		t.Fatal(err)
 	}

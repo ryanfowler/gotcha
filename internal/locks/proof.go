@@ -1,4 +1,4 @@
-package inference
+package locks
 
 import (
 	"go/token"
@@ -9,7 +9,7 @@ import (
 
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
-	"github.com/ryanfowler/gotcha/internal/locks/lockset"
+	"github.com/ryanfowler/gotcha/internal/lockset"
 )
 
 // provenUnlocked looks for proof that access a to field f must hold the

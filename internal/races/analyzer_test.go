@@ -66,7 +66,8 @@ func TestIncludeTests(t *testing.T) {
 	}
 }
 
-// TestRuleFilter checks that disabled rules emit no diagnostics.
+// TestRuleFilter checks that disabled rules emit no diagnostics and that
+// enabling only mixed-atomic-access still works on races/atomics.
 func TestRuleFilter(t *testing.T) {
 	noAtomics := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
 	for _, r := range analysistest.Run(discard{t}, testdata(t), diagOnly(noAtomics), "races/atomics") {
@@ -74,6 +75,45 @@ func TestRuleFilter(t *testing.T) {
 			t.Errorf("%s: %d diagnostics with mixed-atomic-access disabled, want 0", r.Pass.Pkg.Path(), n)
 		}
 	}
+
+	onlyAtomics := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleMixedAtomic: true}})
+	analysistest.Run(t, testdata(t), diagOnly(onlyAtomics), "races/atomics")
+
+	// A reassigned mutex pointer field must still be detected by findReassigned
+	// when only mixed-atomic-access is enabled.
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import (
+	"sync"
+	"sync/atomic"
+)
+
+type S struct {
+	mu *sync.Mutex
+	n  int64
+}
+
+func (s *S) Swap() { s.mu = new(sync.Mutex) }
+
+func (s *S) Add() {
+	s.mu.Lock()
+	atomic.AddInt64(&s.n, 1)
+	s.mu.Unlock()
+}
+
+func (s *S) Set() {
+	s.mu.Lock()
+	s.mu.Unlock()
+	s.n = 1
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analysistest.Run(t, dir, diagOnly(onlyAtomics), "p")
 }
 
 // discard hides the "no diagnostic was reported" errors of a run whose

@@ -12,7 +12,7 @@ import (
 	"golang.org/x/tools/go/analysis/checker"
 	"golang.org/x/tools/go/packages"
 
-	"github.com/ryanfowler/gotcha/internal/locks/inference"
+	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/suite"
 )
@@ -20,7 +20,7 @@ import (
 // options select and tune the analysis. The subcommands check and
 // serve share them.
 type options struct {
-	locks        inference.Config
+	locks        locks.Config
 	includeTests bool
 	enable       string
 	disable      string
@@ -28,7 +28,7 @@ type options struct {
 
 // register adds the analysis flags to a flag set.
 func (o *options) register(fs *flag.FlagSet) {
-	o.locks = inference.DefaultConfig()
+	o.locks = locks.DefaultConfig()
 	fs.IntVar(&o.locks.MinAccesses, "min-accesses", o.locks.MinAccesses,
 		"smallest number of accesses to a field for which a guard is inferred")
 	fs.Float64Var(&o.locks.DominanceRatio, "dominance-ratio", o.locks.DominanceRatio,

@@ -1,10 +1,10 @@
-// Package inference is Module A of gotcha: zero-annotation thread-safety
+// Package locks is the locks module of gotcha: zero-annotation thread-safety
 // analysis of struct fields.
 //
 // The analyzer needs no annotations. It observes which mutex is held at
 // each access to a struct field, infers the guard of a field from the
 // accesses that agree, and reports the accesses that do not hold it.
-package inference
+package locks
 
 import (
 	"flag"
@@ -14,7 +14,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/ryanfowler/gotcha/internal/locks/lockset"
+	"github.com/ryanfowler/gotcha/internal/lockset"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 

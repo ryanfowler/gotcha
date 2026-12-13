@@ -10,7 +10,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/ryanfowler/gotcha/internal/locks/inference"
+	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/unsafeaudit/checks"
@@ -19,7 +19,7 @@ import (
 // Config selects and tunes the analysis.
 type Config struct {
 	// Locks tunes the lock module.
-	Locks inference.Config
+	Locks locks.Config
 	// IncludeTests makes code in _test.go files reportable across all
 	// modules, and in the locks module counts accesses in _test.go files
 	// toward guard inference. Callers must also load test files (e.g.
@@ -76,7 +76,7 @@ func New(cfg Config) (*Suite, error) {
 		locksCfg := cfg.Locks
 		locksCfg.IncludeTests = cfg.IncludeTests
 		locksCfg.Rules = s.rules
-		s.Analyzers = append(s.Analyzers, inference.NewAnalyzer(locksCfg))
+		s.Analyzers = append(s.Analyzers, locks.NewAnalyzer(locksCfg))
 	}
 	if modules[report.ModuleUnsafe] {
 		s.Analyzers = append(s.Analyzers, checks.NewAnalyzer(checks.Config{
@@ -122,7 +122,7 @@ func expand(names []string, optIn bool) ([]string, error) {
 func (s *Suite) Findings(result any) []report.Finding {
 	var all []report.Finding
 	switch res := result.(type) {
-	case *inference.Result:
+	case *locks.Result:
 		all = res.Findings
 	case *checks.Result:
 		all = res.Findings
@@ -141,7 +141,7 @@ func (s *Suite) Findings(result any) []report.Finding {
 // Matrices returns the lock matrices in the result of one of the
 // Analyzers.
 func (s *Suite) Matrices(result any) []report.LockMatrixReport {
-	if res, ok := result.(*inference.Result); ok {
+	if res, ok := result.(*locks.Result); ok {
 		return res.Matrices
 	}
 	return nil
