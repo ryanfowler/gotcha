@@ -10,6 +10,7 @@ import (
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/facts"
 )
 
 // channel is a set of ways in which one goroutine can tell another that
@@ -61,10 +62,13 @@ type orders struct {
 	// funcs holds the functions of the package with the union of the
 	// order of their instructions.
 	funcs map[*ssa.Function]order
+	// foreignFacts memoizes imported RaceSummary facts for foreign functions
+	// (nil value caches a negative lookup).
+	foreignFacts map[*types.Func]*facts.RaceSummary
 }
 
 func newOrders(pass *analysis.Pass, prog *engine.Program) *orders {
-	o := &orders{pass: pass, prog: prog, funcs: make(map[*ssa.Function]order)}
+	o := &orders{pass: pass, prog: prog, funcs: make(map[*ssa.Function]order, len(prog.Funcs))}
 	for _, fn := range prog.Funcs {
 		o.funcs[fn] = order{}
 	}
