@@ -246,15 +246,33 @@ func (c *checker) at(pos token.Pos) string {
 	return fmt.Sprintf("%s:%d", filepath.Base(p.Filename), p.Line)
 }
 
-// before orders positions by file name and offset. The order of token.Pos
-// values is not stable: it follows the order in which the loader parsed
-// the files.
+// before orders positions by physical file name and offset. The order of
+// token.Pos values is not stable: it follows the order in which the loader
+// parsed the files.
 func (c *checker) before(a, b token.Pos) int {
-	p, q := c.pass.Fset.Position(a), c.pass.Fset.Position(b)
-	return cmp.Or(cmp.Compare(p.Filename, q.Filename), cmp.Compare(p.Offset, q.Offset))
+	if a == b {
+		return 0
+	}
+	fa, fb := c.pass.Fset.File(a), c.pass.Fset.File(b)
+	if fa == fb {
+		if fa == nil {
+			return 0
+		}
+		return cmp.Compare(a, b)
+	}
+	if fa == nil {
+		return -1
+	}
+	if fb == nil {
+		return 1
+	}
+	return cmp.Or(cmp.Compare(fa.Name(), fb.Name()), cmp.Compare(fa.Offset(a), fb.Offset(b)))
 }
 
 // sortBy sorts items by a position.
 func sortBy[T any](c *checker, items []T, pos func(T) token.Pos) {
+	if len(items) <= 1 {
+		return
+	}
 	slices.SortStableFunc(items, func(a, b T) int { return c.before(pos(a), pos(b)) })
 }

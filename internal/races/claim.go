@@ -25,24 +25,28 @@ import (
 // Several goroutines can run this code, and only one gets to instr.
 func (c *checker) claims(instr ssa.Instruction) bool {
 	fn := instr.Parent()
-	for _, g := range guards(instr) {
+	claimed := false
+	visitGuards(instr, func(g guard) bool {
 		if g.loop || g.isSelect() {
-			continue
+			return true
 		}
 		for _, source := range engine.Sources(g.cond) {
 			switch x := source.(type) {
 			case *ssa.Call:
 				if isExchange(x) {
-					return true
+					claimed = true
+					return false
 				}
 			case *ssa.UnOp:
 				if isLoad(x) && c.testAndSet(fn, x) {
-					return true
+					claimed = true
+					return false
 				}
 			}
 		}
-	}
-	return false
+		return true
+	})
+	return claimed
 }
 
 // testAndSet reports whether fn loads a value and then writes a new one to
