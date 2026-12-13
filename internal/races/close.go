@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/constant"
 	"go/token"
+	"go/types"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -12,16 +13,25 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// checkDoubleClose reports functions that close the same channel more than once
-// on the same execution path (direct consecutive closes, explicit close combined
-// with defer close on a return path, or duplicate defer close).
-func (c *checker) checkDoubleClose() {
+type chanSend struct {
+	instr ssa.Instruction
+	ch    ssa.Value
+	pos   token.Pos
+}
+
+// checkChannelClose reports functions that close the same channel more than once
+// on the same execution path (double-close), or send on a channel after closing
+// it on the same execution path (send-after-close).
+func (c *checker) checkChannelClose() {
+	checkDC := c.cfg.enabled(report.RuleDoubleClose)
+	checkSAC := c.cfg.enabled(report.RuleSendAfterClose)
 	for _, fn := range c.prog.Funcs {
 		if len(fn.Blocks) == 0 || c.skip(fn.Pos()) {
 			continue
 		}
 		var directCloses []*ssa.Call
 		var deferCloses []*ssa.Defer
+		var sends []chanSend
 		hasRecover := false
 		for _, b := range fn.Blocks {
 			if b == fn.Recover || (b != fn.Blocks[0] && len(b.Preds) == 0) {
@@ -41,10 +51,58 @@ func (c *checker) checkDoubleClose() {
 					} else if c.deferCallsRecover(x) {
 						hasRecover = true
 					}
+				case *ssa.Send:
+					if checkSAC {
+						sends = append(sends, chanSend{instr: x, ch: x.Chan, pos: x.Pos()})
+					}
+				case *ssa.Select:
+					if checkSAC {
+						for _, st := range x.States {
+							if st.Dir == types.SendOnly {
+								pos := st.Pos
+								if !pos.IsValid() {
+									pos = x.Pos()
+								}
+								sends = append(sends, chanSend{instr: x, ch: st.Chan, pos: pos})
+							}
+						}
+					}
 				}
 			}
 		}
-		if hasRecover || len(directCloses)+len(deferCloses) < 2 {
+		if hasRecover {
+			continue
+		}
+
+		// send-after-close: direct close(ch) dominating a send on the same channel.
+		if checkSAC && len(directCloses) > 0 && len(sends) > 0 {
+			for _, s := range sends {
+				if unreachableBlock(s.instr.Block()) {
+					continue
+				}
+				for _, c1 := range directCloses {
+					if unreachableBlock(c1.Block()) || !engine.Dominates(c1, s.instr) {
+						continue
+					}
+					loc, ok := c.sameCloseChannel(c1.Call.Args[0], s.ch)
+					if !ok || c.precededByNoReturn(s.instr) {
+						continue
+					}
+					evidence := []report.Evidence{
+						{Pos: c1.Pos(), Label: fmt.Sprintf("%s closed here", loc), Kind: report.StepConflict},
+						{Pos: s.pos, Label: fmt.Sprintf("send on closed %s here", loc), Kind: report.StepConflict},
+					}
+					c.emit(fn, report.RuleSendAfterClose, s.pos, loc.String(),
+						fmt.Sprintf("send on channel %s after it was closed", loc),
+						fmt.Sprintf("channel %s is sent on here after already being closed at %s; sending on a closed channel panics",
+							loc, c.at(c1.Pos())),
+						evidence)
+					break
+				}
+			}
+		}
+
+		if !checkDC || len(directCloses)+len(deferCloses) < 2 {
 			continue
 		}
 
@@ -153,6 +211,10 @@ func (c *checker) checkDoubleClose() {
 						hitRD = rd
 						break
 					}
+					if engine.Dominates(d, c1) && canReachWithoutNoReturn(c1, rd) && !c.precededByNoReturn(c1) {
+						hitRD = rd
+						break
+					}
 				}
 				if hitRD == nil {
 					continue
@@ -220,6 +282,63 @@ func (c *checker) precededByNoReturn(target ssa.Instruction) bool {
 			}
 			if engine.Dominates(call, target) {
 				return true
+			}
+		}
+	}
+	return false
+}
+
+// canReachWithoutNoReturn reports whether dst is reachable from src along a
+// CFG path that does not execute a non-returning call (such as os.Exit).
+func canReachWithoutNoReturn(src, dst ssa.Instruction) bool {
+	fn := src.Parent()
+	if fn != dst.Parent() || len(fn.Blocks) == 0 {
+		return false
+	}
+	srcBlock := src.Block()
+	pastSrc := false
+	for _, instr := range srcBlock.Instrs {
+		if !pastSrc {
+			if instr == src {
+				pastSrc = true
+			}
+			continue
+		}
+		if instr == dst {
+			return true
+		}
+		if call, ok := instr.(*ssa.Call); ok && neverReturns(call) {
+			return false
+		}
+	}
+	seen := make([]bool, len(fn.Blocks))
+	work := make([]*ssa.BasicBlock, 0, len(srcBlock.Succs))
+	for _, succ := range srcBlock.Succs {
+		if !seen[succ.Index] {
+			seen[succ.Index] = true
+			work = append(work, succ)
+		}
+	}
+	for len(work) > 0 {
+		b := work[len(work)-1]
+		work = work[:len(work)-1]
+		blocked := false
+		for _, instr := range b.Instrs {
+			if instr == dst {
+				return true
+			}
+			if call, ok := instr.(*ssa.Call); ok && neverReturns(call) {
+				blocked = true
+				break
+			}
+		}
+		if blocked {
+			continue
+		}
+		for _, succ := range b.Succs {
+			if !seen[succ.Index] {
+				seen[succ.Index] = true
+				work = append(work, succ)
 			}
 		}
 	}

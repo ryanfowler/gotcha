@@ -82,6 +82,7 @@ Put the flags before the packages. Run `gotcha check -h` to see all the flags.
 | `goroutine-race` | `races` | A variable that goroutines share without synchronization |
 | `close-send-race` | `races` | A channel that is closed while another goroutine can send on it or close it |
 | `double-close` | `races` | A channel that is closed more than once on the same execution path |
+| `send-after-close` | `races` | A send on a channel after it was already closed on the same execution path |
 | `test-use-after-end` | `races` | A goroutine that can use a test after the test ends |
 | `test-fatal-in-goroutine` | `races` | A goroutine that calls `Fatal`, `FailNow`, or `Skip` on a test |
 | `wg-add-in-goroutine` | `races` | A `sync.WaitGroup.Add` called inside a goroutine that `Wait` can outrun |
