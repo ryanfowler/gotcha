@@ -1563,7 +1563,7 @@ func (c *checker) stdlibUses(instr ssa.CallInstruction, ctx context) []access {
 		"encoding/csv", "encoding/xml", "text/tabwriter", "text/scanner",
 		"archive/tar", "archive/zip", "mime/multipart",
 		"compress/gzip", "compress/zlib", "compress/flate",
-		"hash/maphash":
+		"hash/maphash", "crypto/sha3":
 	default:
 		return nil
 	}
@@ -1896,6 +1896,35 @@ func (c *checker) stdlibUses(instr ssa.CallInstruction, ctx context) []access {
 			case "Sum", "Sum64", "Seed":
 				// Pure once seeded; modeled as read to avoid false positives on seeded hashes.
 				addRecv(false)
+			}
+		}
+	case "crypto/sha3":
+		if m, ok := callee.Object().(*types.Func); ok {
+			switch recvName(m) {
+			case "SHA3":
+				switch name {
+				case "Write", "UnmarshalBinary":
+					addRecv(true)
+					addSlice(1, false)
+				case "Reset":
+					addRecv(true)
+				case "Sum", "Size", "BlockSize", "MarshalBinary", "AppendBinary", "Clone":
+					// Pure once initialized via New*; modeled as read to avoid false positives on concurrent Sum/Clone.
+					addRecv(false)
+				}
+			case "SHAKE":
+				switch name {
+				case "Write", "UnmarshalBinary":
+					addRecv(true)
+					addSlice(1, false)
+				case "Read":
+					addRecv(true)
+					addSlice(1, true)
+				case "Reset":
+					addRecv(true)
+				case "BlockSize", "MarshalBinary", "AppendBinary":
+					addRecv(false)
+				}
 			}
 		}
 	case "bufio":
