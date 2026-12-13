@@ -1528,6 +1528,7 @@ func (c *checker) stdlibUses(instr ssa.CallInstruction, ctx context) []access {
 		"net/http", "net/url",
 		"encoding/binary", "encoding/hex", "encoding/base64", "encoding/base32", "encoding/json",
 		"encoding/csv", "encoding/xml", "text/tabwriter",
+		"archive/tar", "archive/zip",
 		"compress/gzip", "compress/zlib", "compress/flate",
 		"hash/maphash":
 	default:
@@ -1882,6 +1883,41 @@ func (c *checker) stdlibUses(instr ssa.CallInstruction, ctx context) []access {
 				case "Available", "AvailableBuffer", "Buffered", "Size":
 					addRecv(false)
 				}
+			case "Scanner":
+				switch name {
+				case "Scan", "Buffer", "Split":
+					addRecv(true)
+				case "Bytes", "Text", "Err":
+					addRecv(false)
+				}
+			}
+		}
+	case "archive/tar":
+		if m, ok := callee.Object().(*types.Func); ok {
+			switch recvName(m) {
+			case "Reader":
+				switch name {
+				case "Next":
+					addRecv(true)
+				case "Read":
+					addRecv(true)
+					addSlicePrefix(1, true)
+				}
+			case "Writer":
+				switch name {
+				case "WriteHeader", "Flush", "Close", "AddFS":
+					addRecv(true)
+				case "Write":
+					addRecv(true)
+					addSlicePrefix(1, false)
+				}
+			}
+		}
+	case "archive/zip":
+		if m, ok := callee.Object().(*types.Func); ok && recvName(m) == "Writer" {
+			switch name {
+			case "Create", "CreateHeader", "CreateRaw", "Copy", "SetOffset", "SetComment", "Flush", "Close", "AddFS", "RegisterCompressor":
+				addRecv(true)
 			}
 		}
 	case "encoding/csv":

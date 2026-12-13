@@ -1706,6 +1706,9 @@ func TestCSVXMLTabwriterRaces(t *testing.T) {
 		"p/p.go": `package p
 
 import (
+	"archive/tar"
+	"archive/zip"
+	"bufio"
 	"bytes"
 	"encoding/csv"
 	"encoding/xml"
@@ -1813,6 +1816,41 @@ func DeferFlushAfterDeferWaitSafe() {
 		_ = w.Write([]string{"a"})
 	}()
 	defer wg.Wait()
+}
+
+func BufioScannerRace() {
+	sc := bufio.NewScanner(strings.NewReader("a\nb\n"))
+	go func() {
+		sc.Scan()
+	}()
+	_ = sc.Text() // want ` + "`" + `sc is read here and written at` + "`" + `
+}
+
+func TarWriterRace() {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	go func() {
+		_ = tw.WriteHeader(&tar.Header{Name: "a"})
+	}()
+	_ = tw.Close() // want ` + "`" + `tw is written here and written at` + "`" + `
+}
+
+func ZipWriterRace() {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	go func() {
+		_, _ = zw.Create("a")
+	}()
+	_ = zw.Close() // want ` + "`" + `zw is written here and written at` + "`" + `
+}
+
+func BufioScannerConcurrentReadSafe() {
+	sc := bufio.NewScanner(strings.NewReader("a\nb\n"))
+	sc.Scan()
+	go func() {
+		_ = sc.Text()
+	}()
+	_ = sc.Err()
 }
 `,
 	})
