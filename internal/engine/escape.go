@@ -99,10 +99,10 @@ type tracer struct {
 }
 
 func traceFlow(v ssa.Value, argEscapes func(call *ssa.Call, argIdx int) bool) flow {
-	t := &tracer{
-		kinds:      make(map[ssa.Value]taint),
-		via:        make(map[ssa.Value]ssa.Instruction),
-		escaped:    make(map[ssa.Instruction]bool),
+	var workBuf [8]ssa.Value
+	t := tracer{
+		kinds:      make(map[ssa.Value]taint, 8),
+		work:       workBuf[:0],
 		argEscapes: argEscapes,
 	}
 	t.add(v, taintObject, nil)
@@ -122,15 +122,32 @@ func (t *tracer) add(x ssa.Value, kind taint, via ssa.Instruction) {
 	}
 	t.kinds[x] = kind
 	if via != nil {
+		if t.via == nil {
+			t.via = make(map[ssa.Value]ssa.Instruction)
+		}
 		t.via[x] = via
 	}
 	t.work = append(t.work, x)
 }
 
 func (t *tracer) escape(at ssa.Instruction) {
-	if !t.escaped[at] {
+	if t.escaped != nil {
+		if t.escaped[at] {
+			return
+		}
 		t.escaped[at] = true
 		t.out.escapes = append(t.out.escapes, at)
+		return
+	}
+	if slices.Contains(t.out.escapes, at) {
+		return
+	}
+	t.out.escapes = append(t.out.escapes, at)
+	if len(t.out.escapes) >= 8 {
+		t.escaped = make(map[ssa.Instruction]bool, len(t.out.escapes))
+		for _, e := range t.out.escapes {
+			t.escaped[e] = true
+		}
 	}
 }
 

@@ -43,6 +43,9 @@ func (l Location) Overlaps(o Location) bool {
 	if l.Root != o.Root {
 		return false
 	}
+	if l.Path == o.Path {
+		return !strings.Contains(l.Path, "[?]")
+	}
 	if !strings.Contains(l.Path, "[*]") && !strings.Contains(l.Path, "[?]") && !strings.Contains(l.Path, "[0..]") &&
 		!strings.Contains(o.Path, "[*]") && !strings.Contains(o.Path, "[?]") && !strings.Contains(o.Path, "[0..]") {
 		long, short := l.Path, o.Path
