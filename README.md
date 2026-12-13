@@ -178,7 +178,7 @@ disable config loading. `gotcha serve` applies analysis options from
 A relative `baseline` path is resolved against the directory containing the
 config file. `jobs` (or the `-jobs` command-line flag, which overrides the
 config file) caps the number of packages analyzed concurrently; it must be 1 or
-more and defaults to `min(GOMAXPROCS, 4)`.
+more and defaults to `GOMAXPROCS`.
 
 ### Check only changed files
 
