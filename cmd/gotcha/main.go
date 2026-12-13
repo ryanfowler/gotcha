@@ -7,6 +7,7 @@
 //
 //	gotcha check [flags] [packages]
 //	gotcha serve [flags] [packages]
+//	gotcha explain [rule]
 //	gotcha version
 //
 // The exit status of check is 0 if there are no new findings, 1 if
@@ -24,8 +25,12 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"slices"
+	"strings"
+	"time"
 
 	"github.com/ryanfowler/gotcha/internal/report"
+	"github.com/ryanfowler/gotcha/internal/tty"
 	"github.com/ryanfowler/gotcha/internal/ui"
 )
 
@@ -40,23 +45,11 @@ func main() {
 	os.Exit(run(context.Background(), os.Args[1:], os.Stdout, os.Stderr))
 }
 
-const usage = `gotcha finds lock, data-race, and unsafe-pointer defects in Go code.
-
-Usage:
-
-	gotcha check [flags] [packages]    analyze packages and report findings
-	gotcha serve [flags] [packages]    analyze packages and show the results in a browser
-	gotcha version                     print the version
-
-The package patterns are those of the go command; the default is ".".
-Run "gotcha check -h" or "gotcha serve -h" for the flags.
-`
-
 // run executes one gotcha command and returns the exit status. The
 // server of "gotcha serve" stops when ctx is done.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprint(stderr, usage)
+		writeUsage(stderr, tty.Colors(tty.ColorAuto, stderr))
 		return exitError
 	}
 	switch args[0] {
@@ -64,14 +57,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return check(args[1:], stdout, stderr)
 	case "serve":
 		return serve(ctx, args[1:], stdout, stderr)
+	case "explain":
+		return explain(args[1:], stdout, stderr)
 	case "version":
 		fmt.Fprintln(stdout, "gotcha", version())
 		return exitClean
 	case "help", "-h", "-help", "--help":
-		fmt.Fprint(stdout, usage)
+		writeUsage(stdout, tty.Colors(tty.ColorAuto, stdout))
 		return exitClean
 	}
-	fmt.Fprintf(stderr, "gotcha: unknown command %q\n\n%s", args[0], usage)
+	newConsole(stderr, tty.ColorAuto).errorf("unknown command %q; run \"gotcha help\" to see the commands", args[0])
 	return exitError
 }
 
@@ -85,17 +80,18 @@ func version() string {
 }
 
 // parse parses the flags of a subcommand. It returns the package
-// patterns and true, or the exit status and false.
-func parse(fs *flag.FlagSet, args []string, stderr io.Writer) (patterns []string, status int, ok bool) {
-	fs.SetOutput(stderr)
-	fs.Usage = func() {
-		fmt.Fprintf(stderr, "Usage: %s [flags] [packages]\n\nFlags:\n", fs.Name())
-		fs.PrintDefaults()
-	}
+// patterns and true, or the exit status and false. For the flag -h, it
+// writes the help text to stdout. For a wrong flag, it writes only the
+// error: the help text would hide it.
+func parse(fs *flag.FlagSet, args []string, stdout, stderr io.Writer) (patterns []string, status int, ok bool) {
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {}
 	switch err := fs.Parse(args); {
 	case errors.Is(err, flag.ErrHelp):
+		writeFlags(stdout, fs, tty.Colors(tty.ColorAuto, stdout))
 		return nil, exitClean, false
 	case err != nil:
+		newConsole(stderr, tty.ColorAuto).errorf("%v; run \"%s -h\" to see the flags", err, fs.Name())
 		return nil, exitError, false
 	}
 	patterns = fs.Args()
@@ -110,7 +106,7 @@ func check(args []string, stdout, stderr io.Writer) int {
 	var opts options
 	fs := flag.NewFlagSet("gotcha check", flag.ContinueOnError)
 	opts.register(fs)
-	format := fs.String("format", "text", "output format: text, json, or sarif")
+	format := fs.String("format", "auto", "output format: auto, pretty, text, json, or sarif; auto is pretty on a terminal and text otherwise")
 	out := fs.String("out", "", "write the output to this file; the default is standard output")
 	baselinePath := fs.String("baseline", "", "do not report the findings that this baseline file accepts")
 	writeBaseline := fs.String("write-baseline", "", "write the current findings to this baseline file")
@@ -118,12 +114,13 @@ func check(args []string, stdout, stderr io.Writer) int {
 	changedFilesFlag := fs.String("changed-files", "", "comma-separated file paths; report only findings in these files")
 	diffBase := fs.String("diff-base", "", "git revision; report only findings in files changed relative to this revision")
 	fix := fs.Bool("fix", false, "apply suggested fixes to source files")
-	patterns, status, ok := parse(fs, args, stderr)
+	patterns, status, ok := parse(fs, args, stdout, stderr)
 	if !ok {
 		return status
 	}
+	con := newConsole(stderr, opts.color)
 	fail := func(err error) int {
-		fmt.Fprintf(stderr, "gotcha: %v\n", err)
+		con.errorf("%v", err)
 		return exitError
 	}
 	set := visitedFlags(fs)
@@ -133,8 +130,16 @@ func check(args []string, stdout, stderr io.Writer) int {
 		return fail(err)
 	}
 	lc.apply(&opts, set, format, baselinePath)
-	if *format != "text" && *format != "json" && *format != "sarif" {
-		return fail(fmt.Errorf("unknown format %q; use text, json, or sarif", *format))
+	if !slices.Contains(formats, *format) {
+		return fail(fmt.Errorf("unknown format %q; use one of %s", *format, strings.Join(formats, ", ")))
+	}
+	// A person reads a terminal. A program reads a pipe or a file.
+	toTerminal := *out == "" && tty.IsTerminal(stdout)
+	if *format == "auto" {
+		*format = "text"
+		if toTerminal {
+			*format = "pretty"
+		}
 	}
 	if *fix && *writeBaseline != "" {
 		return fail(fmt.Errorf("-fix cannot be combined with -write-baseline"))
@@ -154,21 +159,33 @@ func check(args []string, stdout, stderr io.Writer) int {
 			return fail(lc.wrapErr(err))
 		}
 	}
-	changedSet, err := loadChangedFiles(*changedFilesFlag, set["changed-files"], *diffBase, set["diff-base"], stderr)
+	changedSet, err := loadChangedFiles(*changedFilesFlag, set["changed-files"], *diffBase, set["diff-base"], con.warnf)
 	if err != nil {
 		return fail(err)
 	}
 
+	start := time.Now()
+	opts.status = startStatus(con)
 	all, broken, err := loadAndAnalyze(&opts, selection, patterns)
+	opts.status.stop()
 	if err = errors.Join(err, broken); err != nil {
 		return fail(err)
+	}
+	pretty := report.PrettyOptions{
+		// A file gets colors only if the user demands them.
+		Color:    opts.color == tty.ColorAlways || toTerminal && bool(tty.Colors(opts.color, stdout)),
+		Packages: all.Packages,
+		Elapsed:  time.Since(start),
 	}
 	findings := all.Findings
 	if baseline != nil {
 		findings = baseline.Filter(findings)
+		pretty.Accepted = len(all.Findings) - len(findings)
 	}
 	if changedSet != nil {
-		findings = filterChangedFiles(findings, changedSet)
+		shown := filterChangedFiles(findings, changedSet)
+		pretty.Filtered = len(findings) - len(shown)
+		findings = shown
 	}
 	if *fix {
 		var applied, files int
@@ -177,7 +194,9 @@ func check(args []string, stdout, stderr io.Writer) int {
 			return fail(err)
 		}
 		if applied > 0 {
-			fmt.Fprintf(stderr, "gotcha: applied %d fix(es) in %d file(s)\n", applied, files)
+			con.infof("applied %s in %s", plural(applied, "fix"), plural(files, "file"))
+			// The positions of the other findings can be wrong now.
+			pretty.NoSource = true
 		}
 	}
 	rep := report.NewReport(findings, all.LockMatrices, all.Root)
@@ -193,16 +212,23 @@ func check(args []string, stdout, stderr io.Writer) int {
 		if err := report.NewBaseline(all.Findings, all.Root).Save(*writeBaseline); err != nil {
 			return fail(err)
 		}
-		fmt.Fprintf(stderr, "gotcha: wrote %d findings to the baseline %s\n", len(all.Findings), *writeBaseline)
+		con.infof("wrote %s to the baseline %s", plural(len(all.Findings), "finding"), *writeBaseline)
 		findings = nil // all of them are accepted now
+		pretty.Accepted, pretty.Filtered = len(all.Findings), 0
 		rep = report.NewReport(nil, nil, all.Root)
 	}
 
 	var write func(io.Writer) error
+	// As a compiler does, name the files from the working directory.
+	dir, _ := os.Getwd()
 	switch *format {
+	case "pretty":
+		pretty.Dir = dir
+		if toTerminal {
+			pretty.Width = tty.Width(stdout)
+		}
+		write = func(w io.Writer) error { return rep.WritePretty(w, pretty) }
 	case "text":
-		// As a compiler does, name the files from the working directory.
-		dir, _ := os.Getwd()
 		write = func(w io.Writer) error { return rep.WriteText(w, dir) }
 	case "json":
 		// The matrices are large and belong to the UI data.
@@ -245,12 +271,13 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	opts.register(fs)
 	port := fs.Int("port", ui.DefaultPort, "port on 127.0.0.1; if the port is in use, gotcha takes a free one")
 	fromJSON := fs.String("from-json", "", "show the report in this file, which check -export-ui-data wrote; no analysis runs")
-	patterns, status, ok := parse(fs, args, stderr)
+	patterns, status, ok := parse(fs, args, stdout, stderr)
 	if !ok {
 		return status
 	}
+	con := newConsole(stderr, opts.color)
 	fail := func(err error) int {
-		fmt.Fprintf(stderr, "gotcha: %v\n", err)
+		con.errorf("%v", err)
 		return exitError
 	}
 	var rep *report.Report
@@ -274,7 +301,9 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		// The UI is for exploration: it shows the packages that
 		// compile, and names the others.
 		var broken error
+		opts.status = startStatus(con)
 		rep, broken, err = loadAndAnalyze(&opts, selection, patterns)
+		opts.status.stop()
 		if err != nil {
 			return fail(err)
 		}
@@ -282,7 +311,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return fail(broken)
 		}
 		if broken != nil {
-			fmt.Fprintf(stderr, "gotcha: the UI does not show the packages with errors.\n%v\n", broken)
+			con.warnf("the UI does not show the packages with errors.\n%v", broken)
 		}
 	}
 	server, err := ui.NewServer(rep)
@@ -294,11 +323,13 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return fail(err)
 	}
 	if tcp, ok := ln.Addr().(*net.TCPAddr); ok && tcp.Port != *port && *port != 0 {
-		fmt.Fprintf(stderr, "gotcha: port %d is in use; the server uses port %d\n", *port, tcp.Port)
+		con.warnf("port %d is in use; the server uses port %d", *port, tcp.Port)
 	}
-	fmt.Fprintf(stdout, "gotcha: %d findings, %d lock matrices; source root %s\n",
-		rep.Summary.Total, rep.Summary.Structs, rep.Root)
-	fmt.Fprintf(stdout, "gotcha: open http://%s (Ctrl+C to stop)\n", ln.Addr())
+	paint := tty.Colors(opts.color, stdout)
+	fmt.Fprintf(stdout, "%s %s, %d lock matrices; source root %s\n",
+		paint.Paint(tty.Green, "gotcha:"), plural(rep.Summary.Total, "finding"), rep.Summary.Structs, rep.Root)
+	fmt.Fprintf(stdout, "%s open %s %s\n", paint.Paint(tty.Green, "gotcha:"),
+		paint.Paint(tty.Underline, "http://"+ln.Addr().String()), paint.Paint(tty.Dim, "(Ctrl+C to stop)"))
 
 	// Take the interrupt signal only now. During the analysis, an
 	// interrupt ends the process in the default way. After the first
@@ -309,5 +340,61 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err := server.Serve(ctx, ln); err != nil {
 		return fail(err)
 	}
+	return exitClean
+}
+
+// explain implements "gotcha explain". With a rule, it describes the
+// rule and how to select and ignore it. Without a rule, it lists all
+// the rules.
+func explain(args []string, stdout, stderr io.Writer) int {
+	paint := tty.Colors(tty.ColorAuto, stdout)
+	severity := func(s string) string {
+		if s == report.SeverityError {
+			return paint.Paint(tty.Red, s)
+		}
+		return paint.Paint(tty.Yellow, s)
+	}
+	if len(args) == 0 {
+		name := 0
+		for _, rule := range report.Rules {
+			name = max(name, len(rule.ID))
+		}
+		for _, rule := range report.Rules {
+			fmt.Fprintf(stdout, "%s%s  %s%s  %s\n",
+				paint.Paint(tty.Cyan, rule.ID), strings.Repeat(" ", name-len(rule.ID)),
+				severity(rule.Severity), strings.Repeat(" ", len(report.SeverityWarning)-len(rule.Severity)), rule.Summary)
+		}
+		fmt.Fprintf(stdout, "\nRun \"gotcha explain <rule>\" to see the details of one rule.\n")
+		return exitClean
+	}
+	rule, ok := report.LookupRule(args[0])
+	if !ok || len(args) > 1 {
+		newConsole(stderr, tty.ColorAuto).errorf("unknown rule %q; run \"gotcha explain\" to see the rules", strings.Join(args, " "))
+		return exitError
+	}
+	width := 80
+	if n := tty.Width(stdout); n > 0 {
+		width = min(max(n, 40), 100)
+	}
+	paragraph := func(text string) {
+		for _, line := range tty.Wrap(text, width-2) {
+			fmt.Fprintf(stdout, "  %s\n", line)
+		}
+	}
+	fmt.Fprintf(stdout, "%s %s\n", paint.Paint(tty.Bold, rule.ID), paint.Paint(tty.Dim, "· "+rule.Module+" module · ")+severity(rule.Severity))
+	paragraph(rule.Summary + ".")
+	fmt.Fprintf(stdout, "\n%s\n", paint.Paint(tty.Bold, "What to do:"))
+	paragraph(rule.Help)
+	fmt.Fprintf(stdout, "\n%s\n", paint.Paint(tty.Bold, "How to select it:"))
+	if rule.OptIn {
+		paragraph("This rule can report correct code, so it runs only on request.")
+		fmt.Fprintf(stdout, "  Run it:       gotcha check -enable=%s,%s ./...\n", rule.Module, rule.ID)
+	} else {
+		paragraph(fmt.Sprintf("This rule runs by default with the %s module.", rule.Module))
+		fmt.Fprintf(stdout, "  Turn it off:  gotcha check -disable=%s ./...\n", rule.ID)
+	}
+	fmt.Fprintf(stdout, "\n%s\n", paint.Paint(tty.Bold, "How to ignore one finding:"))
+	paragraph("Put this comment at the end of the line of the finding, or on the line before it.")
+	fmt.Fprintf(stdout, "  //gotcha:ignore %s <reason>\n", rule.ID)
 	return exitClean
 }

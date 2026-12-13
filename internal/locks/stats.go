@@ -525,13 +525,17 @@ func (r *runner) reportUnlocked(s *structStats, f *fieldStats, a *access) {
 	examples, evidence := r.examples(guarded, "holds "+f.guardName)
 	msg := fmt.Sprintf("field %s.%s is %s without holding %s (guarded in %d/%d accesses; e.g. %s)",
 		s.obj.Name(), f.name, verb, f.guardName, f.protected, f.total, examples)
+	title := fmt.Sprintf("%s.%s is %s without %s, which guards %d of %d accesses",
+		s.obj.Name(), f.name, verb, f.guardName, f.protected, f.total)
 	if locked != nil {
 		line := r.pass.Fset.Position(locked.touch.Pos).Line
 		msg = fmt.Sprintf("field %s.%s is %s without holding %s, which the function held for the same field at line %d and then released (guarded in %d/%d accesses; e.g. %s)",
 			s.obj.Name(), f.name, verb, f.guardName, line, f.protected, f.total, examples)
 		evidence = append(evidence, report.Evidence{Pos: locked.touch.Pos, Label: "this function holds " + f.guardName + " here"})
+		title = fmt.Sprintf("%s.%s is %s after %s was released", s.obj.Name(), f.name, verb, f.guardName)
 	}
-	r.emit(s, rule, a.touch.Pos, r.symbol(a.touch.Fn, s, f), msg, evidence)
+	evidence = append(evidence, report.Evidence{Pos: a.touch.Pos, Label: fmt.Sprintf("%s without %s", verb, f.guardName), Kind: report.StepConflict})
+	r.emit(s, rule, a.touch.Pos, r.symbol(a.touch.Fn, s, f), title, msg, evidence)
 }
 
 func (r *runner) reportRLockWrite(s *structStats, f *fieldStats, a *access, g guardID, exclusive []*access) {
@@ -547,7 +551,9 @@ func (r *runner) reportRLockWrite(s *structStats, f *fieldStats, a *access, g gu
 	}
 	msg := fmt.Sprintf("field %s.%s is written while holding only a read lock on %s (%s)",
 		s.obj.Name(), f.name, name, detail)
-	r.emit(s, report.RuleWriteUnderRLock, a.touch.Pos, r.symbol(a.touch.Fn, s, f), msg, evidence)
+	evidence = append(evidence, report.Evidence{Pos: a.touch.Pos, Label: "written with only a read lock held", Kind: report.StepConflict})
+	title := fmt.Sprintf("%s.%s is written under a read lock on %s", s.obj.Name(), f.name, name)
+	r.emit(s, report.RuleWriteUnderRLock, a.touch.Pos, r.symbol(a.touch.Fn, s, f), title, msg, evidence)
 }
 
 // reportOutliers reports the call sites that invoke a helper without a
@@ -586,7 +592,9 @@ func (r *runner) reportOutliers() {
 			callee, r.guardName(s, hitField, guard), o.Holders, o.Total, callee, s.obj.Name(), hitField.name)
 		evidence := []report.Evidence{{Pos: hit.touch.Pos, Label: fmt.Sprintf("%s accesses %s.%s here", callee, s.obj.Name(), hitField.name)}}
 		symbol := fmt.Sprintf("%s:%s", engine.Frame(o.Site.Caller).RelString(r.pass.Pkg), callee)
-		r.emit(s, report.RuleUnlockedOutlier, o.Site.Instr.Pos(), symbol, msg, evidence)
+		evidence = append(evidence, report.Evidence{Pos: o.Site.Instr.Pos(), Label: fmt.Sprintf("%s called without %s", callee, r.guardName(s, hitField, guard)), Kind: report.StepConflict})
+		title := fmt.Sprintf("%s is called without %s, which %d of %d call sites hold", callee, r.guardName(s, hitField, guard), o.Holders, o.Total)
+		r.emit(s, report.RuleUnlockedOutlier, o.Site.Instr.Pos(), symbol, title, msg, evidence)
 	}
 }
 
@@ -608,13 +616,14 @@ func (r *runner) guards(f *fieldStats, g guardID) bool {
 }
 
 // emit reports one finding. A position is reported once.
-func (r *runner) emit(s *structStats, rule string, pos token.Pos, symbol, msg string, evidence []report.Evidence) {
+func (r *runner) emit(s *structStats, rule string, pos token.Pos, symbol, title, msg string, evidence []report.Evidence) {
 	if !r.cfg.enabled(rule) || r.reported[pos] {
 		return
 	}
 	r.reported[pos] = true
 	s.findings++
 	f := report.Emit(r.pass, rule, pos, symbol, msg, evidence)
+	f.Title = title
 	f.Struct = s.obj.Name()
 	r.findings = append(r.findings, f)
 }

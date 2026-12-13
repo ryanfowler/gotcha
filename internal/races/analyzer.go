@@ -208,18 +208,20 @@ func (c *checker) skip(pos token.Pos) bool {
 }
 
 // emit reports one finding. A position is reported once.
-func (c *checker) emit(fn *ssa.Function, rule string, pos token.Pos, what, msg string, evidence []report.Evidence) {
-	c.emitWithFixes(fn, rule, pos, what, msg, evidence, nil)
+func (c *checker) emit(fn *ssa.Function, rule string, pos token.Pos, what, title, msg string, evidence []report.Evidence) {
+	c.emitWithFixes(fn, rule, pos, what, title, msg, evidence, nil)
 }
 
 // emitWithFixes reports one finding with optional suggested fixes.
-func (c *checker) emitWithFixes(fn *ssa.Function, rule string, pos token.Pos, what, msg string, evidence []report.Evidence, fixes []analysis.SuggestedFix) {
+func (c *checker) emitWithFixes(fn *ssa.Function, rule string, pos token.Pos, what, title, msg string, evidence []report.Evidence, fixes []analysis.SuggestedFix) {
 	if !c.cfg.enabled(rule) || c.reported[pos] || c.skip(pos) {
 		return
 	}
 	c.reported[pos] = true
 	symbol := engine.Frame(fn).RelString(c.pass.Pkg) + ":" + what
-	c.findings = append(c.findings, report.EmitWithFixes(c.pass, rule, pos, symbol, msg, evidence, fixes))
+	f := report.EmitWithFixes(c.pass, rule, pos, symbol, msg, evidence, fixes)
+	f.Title = title
+	c.findings = append(c.findings, f)
 }
 
 // at formats a position for a message, as "store.go:42".

@@ -20,6 +20,9 @@ type Report struct {
 	Summary      Summary            `json:"summary"`
 	// Root is the directory that relative paths refer to.
 	Root string `json:"root,omitempty"`
+	// Packages is the number of packages that the run analyzed. Only
+	// the run that made the report knows it.
+	Packages int `json:"-"`
 }
 
 // Summary counts the findings of a report.
@@ -256,20 +259,30 @@ func sarifLocate(base, file string, line, column int, label string) sarifLocatio
 // lines of the files that it read.
 type sourceColumns map[string][]string
 
-// utf16 returns the SARIF column of the byte column in a line of a
-// file. If the file or the line is not available, it returns column:
-// the two are equal for ASCII text.
-func (c sourceColumns) utf16(file string, line, column int) int {
+// line returns a line of a file. The result is false if the file or
+// the line is not available.
+func (c sourceColumns) line(file string, line int) (string, bool) {
 	lines, ok := c[file]
 	if !ok {
 		data, _ := os.ReadFile(file)
 		lines = strings.Split(string(data), "\n")
 		c[file] = lines
 	}
-	if line < 1 || line > len(lines) || column < 1 || column-1 > len(lines[line-1]) {
+	if line < 1 || line > len(lines) {
+		return "", false
+	}
+	return lines[line-1], true
+}
+
+// utf16 returns the SARIF column of the byte column in a line of a
+// file. If the file or the line is not available, it returns column:
+// the two are equal for ASCII text.
+func (c sourceColumns) utf16(file string, line, column int) int {
+	text, ok := c.line(file, line)
+	if !ok || column < 1 || column-1 > len(text) {
 		return column
 	}
-	return len(utf16.Encode([]rune(lines[line-1][:column-1]))) + 1
+	return len(utf16.Encode([]rune(text[:column-1]))) + 1
 }
 
 // fileURI returns the file: URI of a local path.

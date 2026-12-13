@@ -222,11 +222,11 @@ func (c *checker) checkForeignAtomics() {
 						conflict = pf.Write && (!aLocked || pf.UnlockedWrite)
 					}
 					if conflict {
-						c.emit(t.Fn, report.RuleMixedAtomic, t.Pos, t.Field.String(),
+						c.emit(t.Fn, report.RuleMixedAtomic, t.Pos, t.Field.String(), fmt.Sprintf("%s is accessed with and without sync/atomic", t.Field),
 							fmt.Sprintf("field %s is %s atomically here, but it is accessed without sync/atomic in %s; use sync/atomic for every access, or the type atomic.%s",
 								t.Field, verb(t.Kind), pf.Key.PkgPath, atomicType(t.Var.Type())),
 							[]report.Evidence{
-								{Pos: t.Pos, Label: fmt.Sprintf("%s %s atomically", t.Field, verb(t.Kind))},
+								{Pos: t.Pos, Label: fmt.Sprintf("%s %s atomically", t.Field, verb(t.Kind)), Kind: report.StepConflict},
 							})
 					}
 				}
@@ -271,9 +271,9 @@ func (c *checker) checkForeignAtomics() {
 				if t.Field == fa.Key {
 					fixes = c.mixedAtomicFix(t.Pos, t.Var, t.Var.Type(), t.Kind == facts.AccessWrite)
 				}
-				c.emitWithFixes(t.Fn, report.RuleMixedAtomic, t.Pos, fa.Key.String(), msg,
+				c.emitWithFixes(t.Fn, report.RuleMixedAtomic, t.Pos, fa.Key.String(), fmt.Sprintf("%s is accessed with and without sync/atomic", fa.Key), msg,
 					[]report.Evidence{
-						{Pos: t.Pos, Label: fmt.Sprintf("%s %s without sync/atomic", t.Field, verb(t.Kind))},
+						{Pos: t.Pos, Label: fmt.Sprintf("%s %s without sync/atomic", t.Field, verb(t.Kind)), Kind: report.StepConflict},
 					}, fixes)
 				break
 			}
@@ -411,12 +411,12 @@ func (c *checker) checkAtomicGlobals() {
 					continue
 				}
 				fixes := c.mixedAtomicFix(p.pos, g.Object(), elemType, p.write)
-				c.emitWithFixes(p.fn, report.RuleMixedAtomic, p.pos, g.Name(),
+				c.emitWithFixes(p.fn, report.RuleMixedAtomic, p.pos, g.Name(), fmt.Sprintf("%s is accessed with and without sync/atomic", g.Name()),
 					fmt.Sprintf("variable %s is %s without sync/atomic, but it is %s atomically at %s; use sync/atomic for every access, or the type atomic.%s",
 						g.Name(), verb(p.write), verb(a.write), c.at(a.pos), atomicType(elemType)),
 					[]report.Evidence{
-						{Pos: a.pos, Label: fmt.Sprintf("%s %s atomically", g.Name(), verb(a.write))},
-						{Pos: p.pos, Label: fmt.Sprintf("%s %s without sync/atomic", g.Name(), verb(p.write))},
+						{Pos: a.pos, Label: fmt.Sprintf("%s %s atomically", g.Name(), verb(a.write)), Kind: report.StepConflict},
+						{Pos: p.pos, Label: fmt.Sprintf("%s %s without sync/atomic", g.Name(), verb(p.write)), Kind: report.StepConflict},
 					}, fixes)
 				break
 			}
@@ -500,12 +500,12 @@ func (c *checker) checkAtomicStructDerefs(atomics map[engine.FieldKey][]*lockset
 						if ta := isTypedAtomic(a.Var.Type()); ta != "" {
 							hint = fmt.Sprintf("do not copy a struct containing atomic.%s by value", ta)
 						}
-						c.emit(fn, report.RuleMixedAtomic, instr.Pos(), a.Field.String(),
+						c.emit(fn, report.RuleMixedAtomic, instr.Pos(), a.Field.String(), fmt.Sprintf("%s is accessed with and without sync/atomic", a.Field),
 							fmt.Sprintf("struct %s (containing %s) is %s without sync/atomic, but %s is %s atomically at %s; %s",
 								typeName, a.Field, verb(write), a.Field, verb(aWrite), c.at(a.Pos), hint),
 							[]report.Evidence{
-								{Pos: a.Pos, Label: fmt.Sprintf("%s %s atomically", a.Field, verb(aWrite))},
-								{Pos: instr.Pos(), Label: fmt.Sprintf("%s %s without sync/atomic", typeName, verb(write))},
+								{Pos: a.Pos, Label: fmt.Sprintf("%s %s atomically", a.Field, verb(aWrite)), Kind: report.StepConflict},
+								{Pos: instr.Pos(), Label: fmt.Sprintf("%s %s without sync/atomic", typeName, verb(write)), Kind: report.StepConflict},
 							})
 						break
 					}
@@ -609,10 +609,10 @@ func (c *checker) reportMixed(p, a *lockset.Touch) {
 	if p.Field == a.Field {
 		fixes = c.mixedAtomicFix(p.Pos, p.Var, p.Var.Type(), p.Kind == facts.AccessWrite)
 	}
-	c.emitWithFixes(p.Fn, report.RuleMixedAtomic, p.Pos, a.Field.String(), msg,
+	c.emitWithFixes(p.Fn, report.RuleMixedAtomic, p.Pos, a.Field.String(), fmt.Sprintf("%s is accessed with and without sync/atomic", a.Field), msg,
 		[]report.Evidence{
-			{Pos: a.Pos, Label: fmt.Sprintf("%s %s atomically", a.Field, verb(a))},
-			{Pos: p.Pos, Label: fmt.Sprintf("%s %s without sync/atomic", p.Field, verb(p))},
+			{Pos: a.Pos, Label: fmt.Sprintf("%s %s atomically", a.Field, verb(a)), Kind: report.StepConflict},
+			{Pos: p.Pos, Label: fmt.Sprintf("%s %s without sync/atomic", p.Field, verb(p)), Kind: report.StepConflict},
 		}, fixes)
 }
 

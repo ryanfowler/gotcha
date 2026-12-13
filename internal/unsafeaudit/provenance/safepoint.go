@@ -643,10 +643,11 @@ func (a *pkgAnalysis) safepoint(f finding) Safepoint {
 		p := a.pass.Fset.Position(pos)
 		return fmt.Sprintf("%s:%d", filepath.Base(p.Filename), p.Line)
 	}
-	var msg string
+	var title, msg string
 	var evidence []report.Evidence
 	switch t.source {
 	case fromPointer:
+		title = "uintptr is converted back to unsafe.Pointer after a GC safepoint"
 		msg = fmt.Sprintf("uintptr is converted back to unsafe.Pointer after a GC safepoint (%s at %s); %s", t.hit.label, at(t.hit.pos), risk)
 		evidence = []report.Evidence{
 			{Pos: t.origin, Label: "pointer converted to uintptr"},
@@ -654,6 +655,7 @@ func (a *pkgAnalysis) safepoint(f finding) Safepoint {
 			{Pos: back, Label: "uintptr converted back to unsafe.Pointer"},
 		}
 	case fromReflect:
+		title = fmt.Sprintf("result of reflect.Value.%s is converted to unsafe.Pointer after a GC safepoint", t.name)
 		msg = fmt.Sprintf("result of reflect.Value.%s is converted to unsafe.Pointer after a GC safepoint (%s at %s); convert it in the same expression", t.name, t.hit.label, at(t.hit.pos))
 		evidence = []report.Evidence{
 			{Pos: t.origin, Label: "address taken as a uintptr"},
@@ -661,6 +663,7 @@ func (a *pkgAnalysis) safepoint(f finding) Safepoint {
 			{Pos: back, Label: "uintptr converted to unsafe.Pointer"},
 		}
 	case fromCall:
+		title = fmt.Sprintf("uintptr returned by %s is converted to unsafe.Pointer", t.name)
 		msg = fmt.Sprintf("uintptr returned by %s is converted to unsafe.Pointer; %s", t.name, risk)
 		evidence = []report.Evidence{
 			{Pos: t.origin, Label: "uintptr returned by " + t.name},
@@ -671,6 +674,7 @@ func (a *pkgAnalysis) safepoint(f finding) Safepoint {
 		if t.source == fromGlobal {
 			place = "variable"
 		}
+		title = fmt.Sprintf("uintptr loaded from %s %s is converted to unsafe.Pointer", place, t.name)
 		msg = fmt.Sprintf("uintptr loaded from %s %s (stored at %s) is converted to unsafe.Pointer; %s", place, t.name, at(t.stored), risk)
 		evidence = []report.Evidence{
 			{Pos: t.stored, Label: fmt.Sprintf("pointer stored as a uintptr in %s %s", place, t.name)},
@@ -678,5 +682,5 @@ func (a *pkgAnalysis) safepoint(f finding) Safepoint {
 			{Pos: back, Label: "uintptr converted to unsafe.Pointer"},
 		}
 	}
-	return Safepoint{Fn: f.fn, Pos: back, Message: msg, Evidence: evidence}
+	return Safepoint{Fn: f.fn, Pos: back, Title: title, Message: msg, Evidence: evidence}
 }

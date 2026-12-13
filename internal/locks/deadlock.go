@@ -237,8 +237,8 @@ func (ds *deadlockState) checkSelfDeadlocks() {
 			}
 			name := lockDisplayName(fi.Fn, acq.Key)
 			msg := selfDeadlockMsg(name, heldMode, acq.Mode)
-			ds.emit(fi.Fn, report.RuleSelfDeadlock, acq.Pos, name, msg, []report.Evidence{
-				{Pos: acq.Pos, Label: fmt.Sprintf("%s acquired here while already held", name)},
+			ds.emit(fi.Fn, report.RuleSelfDeadlock, acq.Pos, name, fmt.Sprintf("%s is locked while already held", name), msg, []report.Evidence{
+				{Pos: acq.Pos, Label: fmt.Sprintf("%s acquired here while already held", name), Kind: report.StepConflict},
 			})
 		}
 	}
@@ -291,9 +291,9 @@ func (ds *deadlockState) checkSelfDeadlocks() {
 					msg = fmt.Sprintf("lock %s is upgraded from RLock to Lock while already held; %s acquires %s unconditionally at %s",
 						name, calleeFI.Fn.Name(), name, ds.r.atPos(acq.Pos))
 				}
-				ds.emit(fi.Fn, report.RuleSelfDeadlock, pos, name, msg, []report.Evidence{
-					{Pos: pos, Label: fmt.Sprintf("calls %s while holding %s", calleeFI.Fn.Name(), name)},
-					{Pos: acq.Pos, Label: fmt.Sprintf("%s acquired unconditionally here", name)},
+				ds.emit(fi.Fn, report.RuleSelfDeadlock, pos, name, fmt.Sprintf("%s is locked while already held", name), msg, []report.Evidence{
+					{Pos: pos, Label: fmt.Sprintf("calls %s while holding %s", calleeFI.Fn.Name(), name), Kind: report.StepConflict},
+					{Pos: acq.Pos, Label: fmt.Sprintf("%s acquired unconditionally here", name), Kind: report.StepConflict},
 				})
 				break
 			}
@@ -441,9 +441,10 @@ func (ds *deadlockState) checkLockOrderInversions() {
 				reportedPairs[k] = true
 				msg := fmt.Sprintf("lock %s is acquired while holding %s, opposite to the order at %s (%s before %s); this can cause a deadlock",
 					e2.toName, e2.fromName, ds.r.atPos(e1.pos), e1.fromName, e1.toName)
-				ds.emit(e2.fn, report.RuleLockOrder, e2.pos, e1.fromName+"<->"+e1.toName, msg, []report.Evidence{
-					{Pos: e1.pos, Label: fmt.Sprintf("%s acquired while holding %s", e1.toName, e1.fromName)},
-					{Pos: e2.pos, Label: fmt.Sprintf("%s acquired while holding %s", e2.toName, e2.fromName)},
+				title := fmt.Sprintf("%s and %s are locked in opposite orders", e1.fromName, e1.toName)
+				ds.emit(e2.fn, report.RuleLockOrder, e2.pos, e1.fromName+"<->"+e1.toName, title, msg, []report.Evidence{
+					{Pos: e1.pos, Label: fmt.Sprintf("%s acquired while holding %s", e1.toName, e1.fromName), Kind: report.StepConflict},
+					{Pos: e2.pos, Label: fmt.Sprintf("%s acquired while holding %s", e2.toName, e2.fromName), Kind: report.StepConflict},
 				})
 				reported = true
 				break
@@ -532,11 +533,13 @@ func (r *runner) atPos(pos token.Pos) string {
 	return fmt.Sprintf("%s:%d", filepath.Base(p.Filename), p.Line)
 }
 
-func (ds *deadlockState) emit(fn *ssa.Function, rule string, pos token.Pos, what, msg string, evidence []report.Evidence) {
+func (ds *deadlockState) emit(fn *ssa.Function, rule string, pos token.Pos, what, title, msg string, evidence []report.Evidence) {
 	if ds.reported[pos] {
 		return
 	}
 	ds.reported[pos] = true
 	symbol := engine.Frame(fn).RelString(ds.r.pass.Pkg) + ":" + what
-	ds.r.findings = append(ds.r.findings, report.Emit(ds.r.pass, rule, pos, symbol, msg, evidence))
+	f := report.Emit(ds.r.pass, rule, pos, symbol, msg, evidence)
+	f.Title = title
+	ds.r.findings = append(ds.r.findings, f)
 }

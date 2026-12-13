@@ -49,14 +49,14 @@ func (c *checker) checkGoroutines(s *summary) {
 		pair := [2]token.Pos{min(x.pos, y.pos), max(x.pos, y.pos)}
 		if !c.pairs[pair] {
 			c.pairs[pair] = true
-			rule := report.RuleGoroutineRace
+			rule, title := report.RuleGoroutineRace, fmt.Sprintf("data race on %s", x.loc)
 			switch x.use {
 			case useChannel:
-				rule = report.RuleCloseRace
+				rule, title = report.RuleCloseRace, fmt.Sprintf("channel %s is closed while another goroutine can use it", x.loc)
 			case useWaitGroup:
-				rule = report.RuleWGAddInGoroutine
+				rule, title = report.RuleWGAddInGoroutine, fmt.Sprintf("%s.Wait can run before %s.Add", x.loc, x.loc)
 			}
-			c.emit(s.fn, rule, y.pos, x.loc.String(), msg, evidence)
+			c.emit(s.fn, rule, y.pos, x.loc.String(), title, msg, evidence)
 		}
 	}
 	conflict := func(x, y access) bool {
@@ -148,7 +148,7 @@ func (c *checker) checkTestEnd(s *summary) {
 				continue
 			}
 			evidence := []report.Evidence{{Pos: g.pos, Label: "goroutine starts"}}
-			c.emit(s.fn, report.RuleTestEnd, x.pos, x.loc.String(), fmt.Sprintf(
+			c.emit(s.fn, report.RuleTestEnd, x.pos, x.loc.String(), fmt.Sprintf("%s is used after the test can end", x.loc), fmt.Sprintf(
 				"%s is used in the goroutine that starts at %s, and the test can end before that; the use then panics",
 				x.loc, c.at(g.pos)), addAccess(evidence, x, "in the goroutine"))
 			break
@@ -160,9 +160,9 @@ func (c *checker) checkTestEnd(s *summary) {
 // evidence chain.
 func addAccess(evidence []report.Evidence, a access, where string) []report.Evidence {
 	for _, pos := range a.calls {
-		evidence = append(evidence, report.Evidence{Pos: pos, Label: "call " + where})
+		evidence = append(evidence, report.Evidence{Pos: pos, Label: "call " + where, Kind: report.StepCall})
 	}
-	return append(evidence, report.Evidence{Pos: a.pos, Label: fmt.Sprintf("%s %s %s", a.loc, a.verb(), where)})
+	return append(evidence, report.Evidence{Pos: a.pos, Label: fmt.Sprintf("%s %s %s", a.loc, a.verb(), where), Kind: report.StepConflict})
 }
 
 // reportPair reports a race between two goroutines, or between several

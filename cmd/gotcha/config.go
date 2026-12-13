@@ -8,10 +8,15 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
 const defaultConfigName = ".gotcha.json"
+
+// formats lists the values of the -format flag and of the format field
+// in the config file.
+var formats = []string{"auto", "pretty", "text", "json", "sarif"}
 
 // fileConfig is the JSON schema of .gotcha.json.
 type fileConfig struct {
@@ -107,8 +112,8 @@ func readConfigFile(path string) (*fileConfig, error) {
 		}
 		return nil, fmt.Errorf("config %s: %w", path, err)
 	}
-	if cfg.Format != "" && cfg.Format != "text" && cfg.Format != "json" && cfg.Format != "sarif" {
-		return nil, fmt.Errorf("config %s: unknown format %q; use text, json, or sarif", path, cfg.Format)
+	if cfg.Format != "" && !slices.Contains(formats, cfg.Format) {
+		return nil, fmt.Errorf("config %s: unknown format %q; use one of %s", path, cfg.Format, strings.Join(formats, ", "))
 	}
 	return &cfg, nil
 }

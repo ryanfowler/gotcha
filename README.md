@@ -46,7 +46,9 @@ func Sum(values []int) int {
 }
 ```
 
-gotcha reports the race and the steps that cause it:
+gotcha reports the race and the steps that cause it. This is the `text` format,
+which gotcha uses when the output does not go to a terminal; see
+[Output formats](#output-formats):
 
 ```text
 sum.go:11:9: error: total is read here and written at sum.go:8 in the goroutine that starts at sum.go:6; no lock or synchronization orders the two accesses [goroutine-race]
@@ -233,12 +235,74 @@ disk space.
 
 ## Output formats
 
-The flag `-format` selects `text` (the default), `json`, or `sarif`. The flag
-`-out` writes the output to a file.
+The flag `-format` selects the output format. The flag `-out` writes the output
+to a file.
 
-```sh
-gotcha check -format=sarif -out=gotcha.sarif ./...
+| Format | Use |
+| --- | --- |
+| `auto` | The default. It is `pretty` if the output goes to a terminal, and `text` if it goes to a pipe or a file. |
+| `pretty` | For a person. It shows the source lines of each evidence step, the help text of each rule, and a summary. This format can change between versions. |
+| `text` | For editors and scripts. It has one line for each finding, in the form of a compiler message, and one indented line for each evidence step. |
+| `json` | The findings and a summary as JSON. |
+| `sarif` | SARIF 2.1.0, for code hosts. |
+
+The `pretty` format looks like this:
+
+```text
+error[goroutine-race]: data race on total
+    ╭─ sum.go:11:9 · in Sum
+  6 │ go func() {
+    │ ^^ 1. goroutine starts
+  7 │     for _, v := range values {
+  8 │         total += v
+    │         ^^^^^ 2. total written in the goroutine
+  9 │     }
+ 10 │ }()
+ 11 │ return total
+    │        ^^^^^ 3. total read after the goroutine starts
+    ├─ help: Two goroutines can use this variable at the same time, and one of
+    │        them writes it. Hold one mutex for both accesses, send the value on
+    │        a channel, or wait for the goroutine before the next access.
+    ╰─ ignore: //gotcha:ignore goroutine-race <reason>
+
+────────────────────────────────────────────────────────────────────────────────
+✖ 1 finding (1 error) in 1 file · 1 package · 0.4s
+
+  tip: "gotcha explain <rule>" describes a rule and how to ignore a finding
 ```
+
+Each finding shows the code around its evidence steps:
+
+- The numbers give the order of the events. The lines of one piece of code are
+  in the order of the file.
+- On a terminal with colors, the operations that make the defect have the color
+  of the severity. The steps that give context are blue.
+- A line that starts with `↳ through` names the calls that lead to a step.
+- A finding with an automatic fix shows the change that `-fix` makes.
+- The first finding of each rule shows the help text of the rule and the
+  comment that ignores a finding.
+
+The output fits the width of the terminal. If the findings are of more than one
+rule, the summary has a table of the rules.
+
+`gotcha explain` lists the rules. `gotcha explain <rule>` describes one rule,
+how to turn it on or off, and how to ignore one finding.
+
+In the `json` format, a finding has the short `title` that the `pretty` format
+shows. An evidence step can have a `kind`: `conflict` for an operation that is
+part of the defect, or `call` for a call on the way to the next step.
+
+### Colors
+
+On a terminal, gotcha uses colors and bold text in the `pretty` format, in its
+messages, and in the help texts. The flag `-color` of `check` and `serve`
+selects `auto` (the default), `always`, or `never`. With `auto`, gotcha uses
+colors only on a terminal, and not if the environment variable `NO_COLOR` is
+set. Standard output and standard error are independent: a pipe on one of them
+does not remove the colors from the other.
+
+During the analysis, gotcha shows a status line on standard error if standard
+error is a terminal.
 
 ## Browse the results
 

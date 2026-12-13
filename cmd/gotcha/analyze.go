@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"errors"
 	"flag"
 	"fmt"
 	"maps"
@@ -16,6 +17,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/suite"
+	"github.com/ryanfowler/gotcha/internal/tty"
 )
 
 // options select and tune the analysis. The subcommands check and
@@ -29,11 +31,23 @@ type options struct {
 	cache         bool
 	cacheExplicit bool
 	cacheDir      string
+	color         string // value of the -color flag
+	// status shows the stage of the run to the user. It can be nil.
+	status *status
 }
 
 // register adds the analysis flags to a flag set.
 func (o *options) register(fs *flag.FlagSet) {
 	o.locks = locks.DefaultConfig()
+	o.color = tty.ColorAuto
+	fs.Func("color", "`mode` of the colors in the output: auto, always, or never; the default is auto, which uses colors on a terminal if the environment variable NO_COLOR is not set",
+		func(mode string) error {
+			if mode != tty.ColorAuto && mode != tty.ColorAlways && mode != tty.ColorNever {
+				return errors.New("use auto, always, or never")
+			}
+			o.color = mode
+			return nil
+		})
 	fs.StringVar(&o.configPath, "config", "",
 		"path to a .gotcha.json config file; by default gotcha searches upward to the repository root; pass -config=\"\" to disable")
 	fs.BoolVar(&o.cache, "cache", false,
@@ -73,6 +87,7 @@ func load(o *options, patterns []string) (pkgs []*packages.Package, broken, err 
 			return nil, nil, fmt.Errorf("the flag %s is after a package; put the flags before the packages", pattern)
 		}
 	}
+	o.status.set("loading packages")
 	all, err := packages.Load(&packages.Config{Mode: packages.LoadAllSyntax | packages.NeedModule, Tests: o.includeTests}, patterns...)
 	if err != nil {
 		return nil, nil, err
@@ -142,7 +157,8 @@ func analyzePerPackage(s *suite.Suite, pkgs []*packages.Package) (map[*packages.
 // analyze runs the analyzers of the suite on the packages and returns
 // the findings and the lock matrices. The findings are sorted and have
 // identifiers.
-func analyze(s *suite.Suite, pkgs []*packages.Package) (*report.Report, error) {
+func analyze(o *options, s *suite.Suite, pkgs []*packages.Package) (*report.Report, error) {
+	o.status.set("analyzing " + plural(len(pkgs), "package"))
 	byPkgFindings, byPkgMatrices, err := analyzePerPackage(s, pkgs)
 	if err != nil {
 		return nil, err
@@ -156,7 +172,9 @@ func analyze(s *suite.Suite, pkgs []*packages.Package) (*report.Report, error) {
 	slices.SortFunc(matrices, func(a, b report.LockMatrixReport) int {
 		return cmp.Or(cmp.Compare(a.Package, b.Package), cmp.Compare(a.Struct, b.Struct))
 	})
-	return report.NewReport(report.Prepare(findings), matrices, sourceRoot(pkgs)), nil
+	rep := report.NewReport(report.Prepare(findings), matrices, sourceRoot(pkgs))
+	rep.Packages = len(pkgs)
+	return rep, nil
 }
 
 // loadAndAnalyze loads and analyzes patterns, reusing cached per-package
@@ -172,7 +190,7 @@ func loadAndAnalyze(o *options, s *suite.Suite, patterns []string) (rep *report.
 		if len(pkgs) == 0 {
 			return nil, broken, nil
 		}
-		rep, err = analyze(s, pkgs)
+		rep, err = analyze(o, s, pkgs)
 		return rep, broken, err
 	}
 	for _, pattern := range patterns {
@@ -185,6 +203,7 @@ func loadAndAnalyze(o *options, s *suite.Suite, patterns []string) (rep *report.
 	// transitive content hashes for every target package.
 	metaMode := packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles |
 		packages.NeedImports | packages.NeedDeps | packages.NeedModule
+	o.status.set("loading packages")
 	metaAll, err := packages.Load(&packages.Config{Mode: metaMode, Tests: o.includeTests}, patterns...)
 	if err != nil {
 		return nil, nil, err
@@ -271,6 +290,7 @@ func loadAndAnalyze(o *options, s *suite.Suite, patterns []string) (rep *report.
 			}
 		}
 		if len(toAnalyze) > 0 {
+			o.status.set("analyzing " + plural(len(toAnalyze), "package"))
 			byPkgFindings, byPkgMatrices, err := analyzePerPackage(s, toAnalyze)
 			if err != nil {
 				return nil, nil, err
@@ -299,7 +319,9 @@ func loadAndAnalyze(o *options, s *suite.Suite, patterns []string) (rep *report.
 	slices.SortFunc(matrices, func(a, b report.LockMatrixReport) int {
 		return cmp.Or(cmp.Compare(a.Package, b.Package), cmp.Compare(a.Struct, b.Struct))
 	})
-	return report.NewReport(report.Prepare(findings), matrices, sourceRoot(metaAll)), broken, nil
+	rep = report.NewReport(report.Prepare(findings), matrices, sourceRoot(metaAll))
+	rep.Packages = analyzedCount
+	return rep, broken, nil
 }
 
 // loadErrors returns the first errors of the loaded packages and of

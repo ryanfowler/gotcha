@@ -22,7 +22,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/suite"
 )
 
-const cacheSchemaVersion = "gotcha-cache-v1"
+const cacheSchemaVersion = "gotcha-cache-v2"
 
 var (
 	binHashOnce sync.Once

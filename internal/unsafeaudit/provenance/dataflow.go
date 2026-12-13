@@ -33,6 +33,7 @@ var Analyzer = &analysis.Analyzer{
 type Safepoint struct {
 	Fn       *ssa.Function
 	Pos      token.Pos
+	Title    string // short form of Message; see report.Finding
 	Message  string
 	Evidence []report.Evidence
 }

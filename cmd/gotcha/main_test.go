@@ -110,6 +110,45 @@ func TestCheckText(t *testing.T) {
 	}
 }
 
+// The pretty format shows the source lines and a summary. Output that
+// is not to a terminal has the text format and no colors.
+func TestCheckPretty(t *testing.T) {
+	module(t, map[string]string{"demo.go": demo})
+	status, out, errOut := gotcha(t, "check", "-format=pretty", "./...")
+	if status != exitFindings {
+		t.Fatalf("status = %d, want %d; stderr: %s", status, exitFindings, errOut)
+	}
+	for _, want := range []string{
+		"error[uintptr-safepoint]: uintptr is converted back to unsafe.Pointer after a GC\n",
+		"    ╭─ demo.go:29:30 · in Bad · 2 of 2\n",
+		"warning[unlocked-field-access]: Store.n is read after Store.mu was released\n",
+		" 28 │ pause()\n",
+		"    │      ^ 2. GC safepoint: call to demo.pause\n",
+		"^ 4. read without Store.mu\n",
+		"─ help: The garbage collector does not treat a uintptr as a reference.",
+		"✖ 2 findings (1 error, 1 warning) in 1 file · 1 package · ",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the output does not contain %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "\x1b[") || errOut != "" {
+		t.Errorf("colors or a status line without a terminal: stdout %q, stderr %q", out, errOut)
+	}
+	if _, out, _ := gotcha(t, "check", "-format=pretty", "-color=always", "./..."); !strings.Contains(out, "\x1b[1;31merror\x1b[0m") {
+		t.Errorf("-color=always gives no colors:\n%q", out)
+	}
+
+	// A baseline accepts the findings; the summary counts them.
+	if status, _, errOut := gotcha(t, "check", "-write-baseline=base.json", "./..."); status != exitClean {
+		t.Fatalf("write-baseline: status = %d; stderr: %s", status, errOut)
+	}
+	status, out, _ = gotcha(t, "check", "-format=pretty", "-baseline=base.json", "./...")
+	if status != exitClean || !strings.Contains(out, "✔ no findings · 1 package") || !strings.Contains(out, "not shown: 2 findings accepted by the baseline") {
+		t.Errorf("with a baseline: status = %d, output:\n%s", status, out)
+	}
+}
+
 // TestCheckRaces checks a package that has data races and no mutex.
 func TestCheckRaces(t *testing.T) {
 	module(t, map[string]string{"race.go": `package race
@@ -459,6 +498,7 @@ func TestErrors(t *testing.T) {
 		"unknown command":       {"frobnicate"},
 		"unknown flag":          {"check", "-nope"},
 		"unknown format":        {"check", "-format=xml", "."},
+		"unknown color mode":    {"check", "-color=blue", "."},
 		"unknown module":        {"check", "-enable=lock", "."},
 		"nothing enabled":       {"check", "-disable=locks,unsafe,races", "."},
 		"bad ratio":             {"check", "-dominance-ratio=0.3", "."},
@@ -514,8 +554,62 @@ func TestVersionAndHelp(t *testing.T) {
 	if status, out, _ := gotcha(t, "help"); status != exitClean || !strings.Contains(out, "gotcha check") {
 		t.Errorf("help: status = %d, output = %q", status, out)
 	}
-	if status, _, errOut := gotcha(t, "check", "-h"); status != exitClean || !strings.Contains(errOut, "-baseline") {
-		t.Errorf("check -h: status = %d, stderr = %q", status, errOut)
+	if status, out, errOut := gotcha(t, "check", "-h"); status != exitClean || !strings.Contains(out, "-baseline") || errOut != "" {
+		t.Errorf("check -h: status = %d, stdout = %q, stderr = %q", status, out, errOut)
+	}
+	// A wrong flag gives the error and a hint, not the whole help text.
+	if _, _, errOut := gotcha(t, "check", "-nope"); !strings.Contains(errOut, "-nope") || strings.Count(errOut, "\n") != 1 {
+		t.Errorf("check -nope: stderr = %q", errOut)
+	}
+}
+
+func TestExplain(t *testing.T) {
+	status, out, _ := gotcha(t, "explain")
+	if status != exitClean || strings.Count(out, "\n") < len(report.Rules) || !strings.Contains(out, "goroutine-race           error  ") {
+		t.Errorf("explain: status = %d, output:\n%s", status, out)
+	}
+	status, out, _ = gotcha(t, "explain", "mixed-atomic-access")
+	for _, want := range []string{
+		"mixed-atomic-access · races module · warning\n",
+		"gotcha check -enable=races,mixed-atomic-access ./...\n",
+		"//gotcha:ignore mixed-atomic-access <reason>\n",
+	} {
+		if status != exitClean || !strings.Contains(out, want) {
+			t.Errorf("explain mixed-atomic-access: status = %d, want %q in the output:\n%s", status, want, out)
+		}
+	}
+	if _, out, _ = gotcha(t, "explain", "goroutine-race"); !strings.Contains(out, "gotcha check -disable=goroutine-race ./...\n") {
+		t.Errorf("explain goroutine-race:\n%s", out)
+	}
+	if status, _, errOut := gotcha(t, "explain", "nope"); status != exitError || !strings.Contains(errOut, `unknown rule "nope"`) {
+		t.Errorf("explain nope: status = %d, stderr = %q", status, errOut)
+	}
+}
+
+// The JSON output has the short title and the kinds of the evidence
+// steps, for other tools that show findings.
+func TestTitleAndKinds(t *testing.T) {
+	module(t, map[string]string{"sum.go": `package demo
+
+func Sum(values []int) int {
+	total := 0
+	go func() {
+		for _, v := range values {
+			total += v
+		}
+	}()
+	return total
+}
+`})
+	_, out, errOut := gotcha(t, "check", "-format=json", ".")
+	var rep report.Report
+	if err := json.Unmarshal([]byte(out), &rep); err != nil || len(rep.Findings) != 1 {
+		t.Fatalf("output: %v\n%s%s", err, out, errOut)
+	}
+	f := rep.Findings[0]
+	if f.Title != "data race on total" || len(f.Evidence) != 3 ||
+		f.Evidence[0].Kind != "" || f.Evidence[1].Kind != report.StepConflict || f.Evidence[2].Kind != report.StepConflict {
+		t.Errorf("title = %q, evidence = %+v", f.Title, f.Evidence)
 	}
 }
 
@@ -1118,7 +1212,7 @@ func GetGlobal() int64  { return globalHits }
 	if status != exitClean || out != "" {
 		t.Fatalf("scoped -fix status = %d, want %d; out=%q stderr=%q", status, exitClean, out, errOut)
 	}
-	if !strings.Contains(errOut, "applied 5 fix(es) in 1 file(s)") {
+	if !strings.Contains(errOut, "applied 5 fixes in 1 file") {
 		t.Errorf("unexpected fix summary: %q", errOut)
 	}
 
@@ -1365,7 +1459,7 @@ func (c *C) Get() int64 { return c.n }
 	if status, _, errOut := gotcha(t, "check", "-enable=mixed-atomic-access", "-cache-dir="+fixCache, "."); status != exitFindings {
 		t.Fatalf("warm-up before -fix: status=%d err=%s", status, errOut)
 	}
-	if status, out, errOut := gotcha(t, "check", "-enable=mixed-atomic-access", "-cache-dir="+fixCache, "-fix", "."); status != exitClean || out != "" || !strings.Contains(errOut, "applied 1 fix(es)") {
+	if status, out, errOut := gotcha(t, "check", "-enable=mixed-atomic-access", "-cache-dir="+fixCache, "-fix", "."); status != exitClean || out != "" || !strings.Contains(errOut, "applied 1 fix ") {
 		t.Fatalf("-fix from warm cache: status=%d out=%q err=%q", status, out, errOut)
 	}
 	gotFix, _ := os.ReadFile(filepath.Join(fixDir, "fix.go"))

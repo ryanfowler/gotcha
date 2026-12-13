@@ -109,7 +109,9 @@ func run(pass *analysis.Pass, cfg Config) (any, error) {
 				continue
 			}
 			symbol := engine.Frame(sp.Fn).RelString(c.pass.Pkg)
-			c.findings = append(c.findings, report.Emit(c.pass, report.RuleUintptrSafepoint, sp.Pos, symbol, sp.Message, sp.Evidence))
+			f := report.Emit(c.pass, report.RuleUintptrSafepoint, sp.Pos, symbol, sp.Message, sp.Evidence)
+			f.Title = sp.Title
+			c.findings = append(c.findings, f)
 		}
 	}
 	doAlign := cfg.enabled(report.RuleUnsafeAlign)

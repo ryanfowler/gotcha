@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,8 +15,9 @@ import (
 // -changed-files and/or -diff-base. If neither flag is set, it returns
 // (nil, nil). An explicit -changed-files="" returns an empty non-nil
 // map so callers (such as CI scripts with no changed files) report zero
-// findings. An explicit -diff-base="" is rejected as an error.
-func loadChangedFiles(changedFlag string, explicitChanged bool, diffBase string, explicitDiffBase bool, stderr io.Writer) (map[string]bool, error) {
+// findings. An explicit -diff-base="" is rejected as an error. The
+// function warn reports a path that does not exist.
+func loadChangedFiles(changedFlag string, explicitChanged bool, diffBase string, explicitDiffBase bool, warn func(format string, args ...any)) (map[string]bool, error) {
 	if explicitDiffBase && diffBase == "" {
 		return nil, fmt.Errorf("-diff-base must not be empty")
 	}
@@ -37,8 +37,8 @@ func loadChangedFiles(changedFlag string, explicitChanged bool, diffBase string,
 			if err == nil && info.IsDir() {
 				return nil, fmt.Errorf("-changed-files: %q is a directory, want a file path", raw)
 			}
-			if os.IsNotExist(err) && stderr != nil {
-				fmt.Fprintf(stderr, "gotcha: warning: -changed-files path %q does not exist\n", raw)
+			if os.IsNotExist(err) {
+				warn("-changed-files path %q does not exist", raw)
 			}
 			files[normalizePath(raw)] = true
 		}
