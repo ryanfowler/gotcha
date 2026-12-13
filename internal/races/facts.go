@@ -37,36 +37,48 @@ func skipFactPkg(path string) bool {
 // with no synchronization, no exit, and no recorded accesses/spawns/callbacks.
 var pureRaceSummary = &facts.RaceSummary{Through: uint16(everySignal)}
 
-// isPureLeaf reports whether fn is a single-block function that returns
-// normally without any calls, goroutines, defers, channel operations, or
-// memory loads/stores/lookups. Its RaceSummary is always pureRaceSummary.
+// isPureLeaf reports whether fn is an acyclic function that returns normally
+// without any calls, goroutines, defers, channel operations, or memory
+// loads/stores/lookups. Its RaceSummary is always pureRaceSummary.
 func isPureLeaf(fn *ssa.Function) bool {
-	if len(fn.Blocks) != 1 {
+	if len(fn.Blocks) == 0 {
 		return false
 	}
-	instrs := fn.Blocks[0].Instrs
-	if len(instrs) == 0 {
-		return false
-	}
-	if _, ok := instrs[len(instrs)-1].(*ssa.Return); !ok {
-		return false
-	}
-	for _, instr := range instrs {
-		switch x := instr.(type) {
-		case *ssa.Call, *ssa.Go, *ssa.Defer, *ssa.Send, *ssa.Select,
-			*ssa.Store, *ssa.MapUpdate, *ssa.Lookup, *ssa.Range, *ssa.Next, *ssa.Panic:
+	hasReturn := false
+	for _, b := range fn.Blocks {
+		instrs := b.Instrs
+		if len(instrs) == 0 {
 			return false
-		case *ssa.UnOp:
-			if x.Op == token.MUL || x.Op == token.ARROW {
-				return false
+		}
+		switch instrs[len(instrs)-1].(type) {
+		case *ssa.Return:
+			hasReturn = true
+		case *ssa.If, *ssa.Jump:
+			for _, succ := range b.Succs {
+				if succ.Index <= b.Index {
+					return false // back-edge or cycle
+				}
 			}
-		case *ssa.Convert:
-			if isSlice(x.X) {
-				return false // string(b) reads slice elements
+		default:
+			return false
+		}
+		for _, instr := range instrs {
+			switch x := instr.(type) {
+			case *ssa.Call, *ssa.Go, *ssa.Defer, *ssa.Send, *ssa.Select,
+				*ssa.Store, *ssa.MapUpdate, *ssa.Lookup, *ssa.Range, *ssa.Next, *ssa.Panic:
+				return false
+			case *ssa.UnOp:
+				if x.Op == token.MUL || x.Op == token.ARROW {
+					return false
+				}
+			case *ssa.Convert:
+				if isSlice(x.X) {
+					return false // string(b) reads slice elements
+				}
 			}
 		}
 	}
-	return true
+	return hasReturn
 }
 
 // exportFacts exports compact RaceSummary facts for exported functions and
