@@ -540,6 +540,28 @@ func (e Entry) equal(o Entry) bool {
 		maps.Equal(e.PrivateParams, o.PrivateParams)
 }
 
+// Extend combines an entry context with a function-relative held state.
+func (e Entry) Extend(h Held) (locks LockSet, maybe KeySet, unknown bool) {
+	return e.extend(h)
+}
+
+// KeepsHeld reports whether h preserves a lock that was already held on
+// function entry (i.e. does not release k on any path before this point).
+func (h Held) KeepsHeld(k engine.LockKey) bool {
+	if h.weak {
+		return false
+	}
+	st, ok := h.locks[k]
+	return !ok || st.bits&facts.MustIfHeld != 0
+}
+
+// MustLocal reports whether h itself acquired k on every path within the
+// function (independently of locks held on entry).
+func (h Held) MustLocal(k engine.LockKey) bool {
+	st, ok := h.locks[k]
+	return ok && st.bits&facts.MustIfFree != 0
+}
+
 // extend returns the lock state at a point with local state h in a
 // function that started with entry e: the locks held for certain, the
 // locks that are possibly held, and whether unnamed locks may be held.

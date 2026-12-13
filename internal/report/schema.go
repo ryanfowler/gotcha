@@ -19,6 +19,8 @@ const (
 	RuleUnlockedFieldAccess = "unlocked-field-access"
 	RuleUnlockedOutlier     = "unlocked-access-outlier"
 	RuleWriteUnderRLock     = "write-under-rlock"
+	RuleSelfDeadlock        = "self-deadlock"
+	RuleLockOrder           = "lock-order-inversion"
 	RuleUintptrSafepoint    = "uintptr-safepoint"
 	RuleUnsafeAlign         = "unsafe-align"
 	RuleAtomicAlign32       = "atomic-align-32"
@@ -95,6 +97,12 @@ var Rules = []RuleInfo{
 	{RuleTestEnd, ModuleRaces, SeverityWarning,
 		"Goroutine can use a test after the test ends",
 		"A call such as t.Log panics after the test ends, and the panic can stop another test. Wait for the goroutine before the test returns.", false},
+	{RuleSelfDeadlock, ModuleLocks, SeverityError,
+		"Mutex acquired while already held by the same goroutine",
+		"sync.Mutex and sync.RWMutex are not reentrant, and upgrading an RLock to Lock or calling RLock recursively can deadlock. Release the lock first, or split the locked logic into an internal helper.", false},
+	{RuleLockOrder, ModuleLocks, SeverityWarning,
+		"Two mutexes are acquired in opposite orders",
+		"Acquiring two mutexes in opposite orders in different code paths can cause an AB/BA deadlock. Establish a consistent lock acquisition order. The code can be correct if the two paths cannot run at the same time.", true},
 }
 
 // LookupRule returns the description of a rule.

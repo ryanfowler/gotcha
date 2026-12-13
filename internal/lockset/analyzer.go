@@ -71,6 +71,8 @@ type FuncInfo struct {
 	Touches []*Touch
 	// Calls lists the calls of the function body, except lock operations.
 	Calls []*CallSite
+	// Acquires lists blocking lock acquisitions (Lock/RLock, not TryLock).
+	Acquires []*LockAcquire
 	// Entry is the context in which the function starts.
 	Entry Entry
 	// Opaque is true if the dataflow did not converge. The lock sets of
@@ -137,6 +139,29 @@ type Touch struct {
 
 // At returns the instruction that performs the access.
 func (t *Touch) At() ssa.Instruction { return t.at }
+
+// LockAcquire records one blocking lock acquisition (Lock or RLock, not
+// TryLock) on a concrete sync.Mutex or sync.RWMutex and the locks held right
+// before it executes.
+type LockAcquire struct {
+	Fn        *ssa.Function
+	Instr     ssa.Instruction
+	Recv      ssa.Value
+	Pos       token.Pos
+	Key       engine.LockKey
+	Mode      facts.LockMode
+	Locks     LockSet
+	Maybe     KeySet
+	Ambiguous bool
+	InTest    bool
+	InInit    bool
+	Private   bool
+
+	held Held
+}
+
+// HeldState returns the function-relative held state right before this acquire.
+func (a *LockAcquire) HeldState() Held { return a.held }
 
 // CallSite is one call, go, or defer statement.
 type CallSite struct {
@@ -426,6 +451,19 @@ func (fa *funcAnalysis) step(st *State, instr ssa.Instruction) {
 			// A TryLock that only feeds branches has no effect here;
 			// see edge. Any other TryLock may or may not have locked.
 			if !op.try {
+				if fa.recording && op.acquire && !x.Call.IsInvoke() {
+					if key, ok := engine.ResolveLockKey(op.recv, fa.fn); ok {
+						fa.info.Acquires = append(fa.info.Acquires, &LockAcquire{
+							Fn:    fa.fn,
+							Instr: x,
+							Recv:  op.recv,
+							Pos:   x.Pos(),
+							Key:   key,
+							Mode:  op.mode,
+							held:  st.Snapshot(),
+						})
+					}
+				}
 				st.Apply(fa.lockEffect(op), false)
 			} else if !onlyBranchedOn(x) {
 				st.Apply(fa.lockEffect(op), true)

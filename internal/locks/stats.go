@@ -148,6 +148,7 @@ func (r *runner) run() *Result {
 	if r.cfg.enabled(report.RuleUnlockedOutlier) {
 		r.reportOutliers()
 	}
+	r.checkDeadlocks()
 
 	res := &Result{Findings: r.findings}
 	for _, name := range names {

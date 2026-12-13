@@ -139,6 +139,12 @@ func effectInCaller(sum *facts.LockSummary, call *ssa.CallCommon, callee, caller
 	return e
 }
 
+// KeyInCaller translates a key from the frame of callee to the frame of
+// caller at the given call.
+func KeyInCaller(k engine.LockKey, call *ssa.CallCommon, callee, caller *ssa.Function) (engine.LockKey, bool) {
+	return keyInCaller(k, call, callee, caller)
+}
+
 // keyInCaller translates a key from the frame of callee to the frame of
 // caller at the given call.
 func keyInCaller(k engine.LockKey, call *ssa.CallCommon, callee, caller *ssa.Function) (engine.LockKey, bool) {
@@ -374,6 +380,15 @@ func (a *pkgAnalysis) finishTouches(fi *FuncInfo) {
 		t.MaybePrivate = t.detached || (maybePrivate && !t.Private)
 		t.Ambiguous = unknown || fi.Opaque || t.MaybePrivate
 		t.InTest = inTest
+	}
+	for _, acq := range fi.Acquires {
+		var unknown bool
+		acq.Locks, acq.Maybe, unknown = fi.Entry.extend(acq.held)
+		acq.Ambiguous = unknown || fi.Opaque
+		acq.InTest = inTest
+		acq.InInit = inInit || fi.Entry.Init
+		acq.Private = acq.InInit || a.private(fi, fi.fresh, acq.Recv, acq.Instr) ||
+			(acq.Key.Origin == engine.LockOriginParamField && fi.Entry.PrivateParams[acq.Key.ParamIdx])
 	}
 }
 
