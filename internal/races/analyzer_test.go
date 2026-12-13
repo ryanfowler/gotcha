@@ -1503,3 +1503,121 @@ func (s *PrimeOnOtherBranchSrv) Do(prime bool) {
 	})
 	analysistest.Run(t, dir, diagOnly(a), "p")
 }
+
+func TestTestFatalExpanded(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import (
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+func helperGoFailNow(t *testing.T) {
+	go t.FailNow() // want ` + "`" + `calls Fatal, FailNow, or Skip in the goroutine` + "`" + `
+}
+
+func TestDirectGoFatal(t *testing.T) {
+	go t.Fatal("boom") // want ` + "`" + `calls Fatal, FailNow, or Skip in the goroutine` + "`" + `
+}
+
+func TestDirectGoFailNow(t *testing.T) {
+	go t.FailNow() // want ` + "`" + `calls Fatal, FailNow, or Skip in the goroutine` + "`" + `
+}
+
+func TestDirectGoSkip(t *testing.T) {
+	go t.Skip("skip") // want ` + "`" + `calls Fatal, FailNow, or Skip in the goroutine` + "`" + `
+}
+
+func TestWGGoFailNow(t *testing.T) {
+	var wg sync.WaitGroup
+	wg.Go(t.FailNow) // want ` + "`" + `calls Fatal, FailNow, or Skip in the goroutine` + "`" + `
+	wg.Wait()
+}
+
+func TestAfterFuncFailNow(t *testing.T) {
+	time.AfterFunc(time.Millisecond, t.FailNow) // want ` + "`" + `calls Fatal, FailNow, or Skip in the goroutine` + "`" + `
+}
+
+func TestHelperGoFailNow(t *testing.T) {
+	helperGoFailNow(t)
+}
+
+func TestNestedGoFailNow(t *testing.T) {
+	go func() {
+		go t.FailNow() // want ` + "`" + `calls Fatal, FailNow, or Skip in the goroutine` + "`" + `
+	}()
+}
+
+func TestBoundVarGoFailNow(t *testing.T) {
+	f := t.FailNow
+	go f() // want ` + "`" + `calls Fatal, FailNow, or Skip in the goroutine` + "`" + `
+}
+
+func FuzzFatalInGoroutine(f *testing.F) {
+	f.Fuzz(func(t *testing.T, s string) {
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			t.Fatal(s) // want ` + "`" + `calls Fatal, FailNow, or Skip in the goroutine` + "`" + `
+		})
+		wg.Wait()
+	})
+}
+
+func TestCleanupGoroutineFatal(t *testing.T) {
+	t.Cleanup(func() {
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			t.Fatal("in cleanup goroutine") // want ` + "`" + `calls Fatal, FailNow, or Skip in the goroutine` + "`" + `
+		})
+		wg.Wait()
+	})
+}
+
+func TestSynctestFatalAndLog(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		go func() {
+			t.Log("late log in synctest bubble is safe")
+		}()
+	})
+	synctest.Test(t, func(t *testing.T) {
+		go func() {
+			t.Fatal("fatal in synctest goroutine") // want ` + "`" + `calls Fatal, FailNow, or Skip in the goroutine` + "`" + `
+		}()
+	})
+}
+
+// --- Traps (must stay silent) ---
+
+func TestCleanupSyncFatalSafe(t *testing.T) {
+	t.Cleanup(func() {
+		t.Fatal("sync in cleanup is valid")
+	})
+}
+
+func FuzzSyncFatalSafe(f *testing.F) {
+	f.Fuzz(func(t *testing.T, s string) {
+		t.Fatal(s)
+	})
+}
+
+func TestDirectGoLogNotFatalSafe(t *testing.T) {
+	go t.Log("ok for test-fatal-in-goroutine")
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := races.NewAnalyzer(races.Config{
+		IncludeTests: true,
+		Rules: map[string]bool{
+			report.RuleTestFatal: true,
+			report.RuleTestEnd:   true,
+		},
+	})
+	analysistest.Run(t, dir, diagOnly(a), "p")
+}

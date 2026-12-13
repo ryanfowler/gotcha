@@ -511,6 +511,17 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		s.addRelay(ord)
 	}
 	if !known {
+		if isGo {
+			if a, ok := c.directTestFatalAccess(call, value, goEnter); ok {
+				s.spawns = append(s.spawns, spawn{
+					at:       call,
+					pos:      call.Pos(),
+					starts:   everySignal,
+					leaves:   without(end),
+					accesses: []access{a},
+				})
+			}
+		}
 		if !isGo && !isOnce && value == common.Value {
 			if cbs, ok := c.resolveSliceLiteralCallbacks(value, s.ctx); ok && len(cbs) > 1 {
 				for _, cb := range cbs {
