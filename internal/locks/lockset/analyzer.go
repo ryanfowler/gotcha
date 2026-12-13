@@ -25,13 +25,13 @@ import (
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
 
-	"github.com/ryanfowler/goguard/internal/engine"
-	"github.com/ryanfowler/goguard/internal/facts"
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/facts"
 )
 
 // Analyzer computes lock sets and exports LockSummary facts.
 var Analyzer = &analysis.Analyzer{
-	Name:       "goguardlockset",
+	Name:       "gotchalockset",
 	Doc:        "computes the locks held at every struct-field access and exports per-function lock summaries",
 	Requires:   []*analysis.Analyzer{engine.Analyzer},
 	FactTypes:  []analysis.Fact{new(facts.LockSummary)},

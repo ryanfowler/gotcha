@@ -8,7 +8,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
-	"github.com/ryanfowler/goguard/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
 // guard is a condition that has one known result whenever an instruction

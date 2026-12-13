@@ -37,12 +37,12 @@ type mutant struct {
 // tests of the package then show a race. The module must report the
 // races that the race detector confirms.
 //
-// GOGUARD_MUTATE is a list of module directories, in the form of PATH.
+// GOTCHA_MUTATE is a list of module directories, in the form of PATH.
 // The test runs the tests of these modules and does not change the files.
-// GOGUARD_ORACLE is an optional file that keeps the results of the race
+// GOTCHA_ORACLE is an optional file that keeps the results of the race
 // detector for the next run:
 //
-//	GOGUARD_MUTATE=/path/to/module GOGUARD_ORACLE=/tmp/oracle.json \
+//	GOTCHA_MUTATE=/path/to/module GOTCHA_ORACLE=/tmp/oracle.json \
 //		go test -run TestMutations -v -timeout 10h ./internal/races
 //
 // Most of the races after the removal of a lock are between the callers of
@@ -50,9 +50,9 @@ type mutant struct {
 //
 // The test has no pass mark: the result depends on the modules.
 func TestMutations(t *testing.T) {
-	dirs := filepath.SplitList(os.Getenv("GOGUARD_MUTATE"))
+	dirs := filepath.SplitList(os.Getenv("GOTCHA_MUTATE"))
 	if len(dirs) == 0 {
-		t.Skip("GOGUARD_MUTATE is not set")
+		t.Skip("GOTCHA_MUTATE is not set")
 	}
 	var mutants []mutant
 	for _, dir := range dirs {
@@ -262,7 +262,7 @@ func waitsAndLocks(fset *token.FileSet, file *ast.File) map[token.Pos]removal {
 // It returns the lines of the races by mutant.
 func confirm(t *testing.T, mutants []mutant) map[string][]string {
 	t.Helper()
-	cache := os.Getenv("GOGUARD_ORACLE")
+	cache := os.Getenv("GOTCHA_ORACLE")
 	out := make(map[string][]string)
 	if data, err := os.ReadFile(cache); err == nil {
 		if err := json.Unmarshal(data, &out); err != nil {

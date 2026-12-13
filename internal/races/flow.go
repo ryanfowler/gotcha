@@ -8,7 +8,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
-	"github.com/ryanfowler/goguard/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
 // signals is a set of channel sets. It tells for every possible channel

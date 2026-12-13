@@ -5,8 +5,8 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/ryanfowler/goguard/internal/engine"
-	"github.com/ryanfowler/goguard/internal/report"
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // matrix builds the lock-access matrix of one struct.

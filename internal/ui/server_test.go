@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ryanfowler/goguard/internal/report"
+	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // project makes a module root with one Go file of 40 lines, one file
@@ -274,7 +274,7 @@ func TestReportAndStatic(t *testing.T) {
 	}
 
 	for path, want := range map[string]string{
-		"/":            "<title>goguard</title>",
+		"/":            "<title>gotcha</title>",
 		"/app.js":      "/api/report",
 		"/styles.css":  ".matrix",
 		"/favicon.svg": "<svg",

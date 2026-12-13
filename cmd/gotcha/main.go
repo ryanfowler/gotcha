@@ -1,13 +1,13 @@
-// Command goguard is a static analyzer for Go. It finds struct fields
+// Command gotcha is a static analyzer for Go. It finds struct fields
 // that are used without the mutex that guards them, data races between
 // goroutines that use no mutex at all, and unsafe code that breaks the
 // rules of the garbage collector, of memory layout, and of cgo.
 //
 // Usage:
 //
-//	goguard check [flags] [packages]
-//	goguard serve [flags] [packages]
-//	goguard version
+//	gotcha check [flags] [packages]
+//	gotcha serve [flags] [packages]
+//	gotcha version
 //
 // The exit status of check is 0 if there are no new findings, 1 if
 // there are findings, and 2 if the configuration is wrong or the
@@ -25,8 +25,8 @@ import (
 	"os/signal"
 	"runtime/debug"
 
-	"github.com/ryanfowler/goguard/internal/report"
-	"github.com/ryanfowler/goguard/internal/ui"
+	"github.com/ryanfowler/gotcha/internal/report"
+	"github.com/ryanfowler/gotcha/internal/ui"
 )
 
 // Exit statuses.
@@ -40,20 +40,20 @@ func main() {
 	os.Exit(run(context.Background(), os.Args[1:], os.Stdout, os.Stderr))
 }
 
-const usage = `goguard finds lock, data-race, and unsafe-pointer defects in Go code.
+const usage = `gotcha finds lock, data-race, and unsafe-pointer defects in Go code.
 
 Usage:
 
-	goguard check [flags] [packages]    analyze packages and report findings
-	goguard serve [flags] [packages]    analyze packages and show the results in a browser
-	goguard version                     print the version
+	gotcha check [flags] [packages]    analyze packages and report findings
+	gotcha serve [flags] [packages]    analyze packages and show the results in a browser
+	gotcha version                     print the version
 
 The package patterns are those of the go command; the default is ".".
-Run "goguard check -h" or "goguard serve -h" for the flags.
+Run "gotcha check -h" or "gotcha serve -h" for the flags.
 `
 
-// run executes one goguard command and returns the exit status. The
-// server of "goguard serve" stops when ctx is done.
+// run executes one gotcha command and returns the exit status. The
+// server of "gotcha serve" stops when ctx is done.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
@@ -65,13 +65,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "serve":
 		return serve(ctx, args[1:], stdout, stderr)
 	case "version":
-		fmt.Fprintln(stdout, "goguard", version())
+		fmt.Fprintln(stdout, "gotcha", version())
 		return exitClean
 	case "help", "-h", "-help", "--help":
 		fmt.Fprint(stdout, usage)
 		return exitClean
 	}
-	fmt.Fprintf(stderr, "goguard: unknown command %q\n\n%s", args[0], usage)
+	fmt.Fprintf(stderr, "gotcha: unknown command %q\n\n%s", args[0], usage)
 	return exitError
 }
 
@@ -105,10 +105,10 @@ func parse(fs *flag.FlagSet, args []string, stderr io.Writer) (patterns []string
 	return patterns, 0, true
 }
 
-// check implements "goguard check".
+// check implements "gotcha check".
 func check(args []string, stdout, stderr io.Writer) int {
 	var opts options
-	fs := flag.NewFlagSet("goguard check", flag.ContinueOnError)
+	fs := flag.NewFlagSet("gotcha check", flag.ContinueOnError)
 	opts.register(fs)
 	format := fs.String("format", "text", "output format: text, json, or sarif")
 	out := fs.String("out", "", "write the output to this file; the default is standard output")
@@ -120,7 +120,7 @@ func check(args []string, stdout, stderr io.Writer) int {
 		return status
 	}
 	fail := func(err error) int {
-		fmt.Fprintf(stderr, "goguard: %v\n", err)
+		fmt.Fprintf(stderr, "gotcha: %v\n", err)
 		return exitError
 	}
 	if *format != "text" && *format != "json" && *format != "sarif" {
@@ -165,7 +165,7 @@ func check(args []string, stdout, stderr io.Writer) int {
 		if err := report.NewBaseline(all.Findings, all.Root).Save(*writeBaseline); err != nil {
 			return fail(err)
 		}
-		fmt.Fprintf(stderr, "goguard: wrote %d findings to the baseline %s\n", len(all.Findings), *writeBaseline)
+		fmt.Fprintf(stderr, "gotcha: wrote %d findings to the baseline %s\n", len(all.Findings), *writeBaseline)
 		findings = nil // all of them are accepted now
 		rep = report.NewReport(nil, nil, all.Root)
 	}
@@ -209,20 +209,20 @@ func writeFile(path string, write func(io.Writer) error) error {
 	return f.Close()
 }
 
-// serve implements "goguard serve". It runs until ctx is done or the
+// serve implements "gotcha serve". It runs until ctx is done or the
 // user interrupts it.
 func serve(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var opts options
-	fs := flag.NewFlagSet("goguard serve", flag.ContinueOnError)
+	fs := flag.NewFlagSet("gotcha serve", flag.ContinueOnError)
 	opts.register(fs)
-	port := fs.Int("port", ui.DefaultPort, "port on 127.0.0.1; if the port is in use, goguard takes a free one")
+	port := fs.Int("port", ui.DefaultPort, "port on 127.0.0.1; if the port is in use, gotcha takes a free one")
 	fromJSON := fs.String("from-json", "", "show the report in this file, which check -export-ui-data wrote; no analysis runs")
 	patterns, status, ok := parse(fs, args, stderr)
 	if !ok {
 		return status
 	}
 	fail := func(err error) int {
-		fmt.Fprintf(stderr, "goguard: %v\n", err)
+		fmt.Fprintf(stderr, "gotcha: %v\n", err)
 		return exitError
 	}
 	selection, err := opts.suite()
@@ -245,7 +245,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return fail(broken)
 		}
 		if broken != nil {
-			fmt.Fprintf(stderr, "goguard: the UI does not show the packages with errors.\n%v\n", broken)
+			fmt.Fprintf(stderr, "gotcha: the UI does not show the packages with errors.\n%v\n", broken)
 		}
 		if rep, err = analyze(selection, pkgs); err != nil {
 			return fail(err)
@@ -260,11 +260,11 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return fail(err)
 	}
 	if tcp, ok := ln.Addr().(*net.TCPAddr); ok && tcp.Port != *port && *port != 0 {
-		fmt.Fprintf(stderr, "goguard: port %d is in use; the server uses port %d\n", *port, tcp.Port)
+		fmt.Fprintf(stderr, "gotcha: port %d is in use; the server uses port %d\n", *port, tcp.Port)
 	}
-	fmt.Fprintf(stdout, "goguard: %d findings, %d lock matrices; source root %s\n",
+	fmt.Fprintf(stdout, "gotcha: %d findings, %d lock matrices; source root %s\n",
 		rep.Summary.Total, rep.Summary.Structs, rep.Root)
-	fmt.Fprintf(stdout, "goguard: open http://%s (Ctrl+C to stop)\n", ln.Addr())
+	fmt.Fprintf(stdout, "gotcha: open http://%s (Ctrl+C to stop)\n", ln.Addr())
 
 	// Take the interrupt signal only now. During the analysis, an
 	// interrupt ends the process in the default way. After the first

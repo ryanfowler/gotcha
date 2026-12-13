@@ -1,4 +1,4 @@
-module github.com/ryanfowler/goguard
+module github.com/ryanfowler/gotcha
 
 go 1.26.0
 

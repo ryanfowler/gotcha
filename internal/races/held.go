@@ -7,8 +7,8 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
-	"github.com/ryanfowler/goguard/internal/engine"
-	"github.com/ryanfowler/goguard/internal/facts"
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/facts"
 )
 
 // lockID names a lock from the view of one function. The zero lockID,

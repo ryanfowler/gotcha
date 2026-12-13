@@ -8,7 +8,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
-	"github.com/ryanfowler/goguard/internal/unsafeaudit/checks"
+	"github.com/ryanfowler/gotcha/internal/unsafeaudit/checks"
 )
 
 // TestCgoReal checks the cgo rule on a package with real C code.

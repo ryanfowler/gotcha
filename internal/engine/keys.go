@@ -1,4 +1,4 @@
-// Package engine holds the SSA layer that both goguard modules share:
+// Package engine holds the SSA layer that both gotcha modules share:
 // canonical identity keys, the package-local call graph, and escape
 // heuristics.
 package engine

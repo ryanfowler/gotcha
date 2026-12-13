@@ -7,8 +7,8 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
-	"github.com/ryanfowler/goguard/internal/locks/inference"
-	"github.com/ryanfowler/goguard/internal/report"
+	"github.com/ryanfowler/gotcha/internal/locks/inference"
+	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 func testdata(t *testing.T) string {

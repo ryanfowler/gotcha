@@ -1,4 +1,4 @@
-// Package inference is Module A of goguard: zero-annotation thread-safety
+// Package inference is Module A of gotcha: zero-annotation thread-safety
 // analysis of struct fields.
 //
 // The analyzer needs no annotations. It observes which mutex is held at
@@ -13,8 +13,8 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/ryanfowler/goguard/internal/locks/lockset"
-	"github.com/ryanfowler/goguard/internal/report"
+	"github.com/ryanfowler/gotcha/internal/locks/lockset"
+	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // Config holds the tuning parameters of Module A.
@@ -73,7 +73,7 @@ var Analyzer = NewAnalyzer(DefaultConfig())
 func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	c := &cfg
 	a := &analysis.Analyzer{
-		Name: "goguardlocks",
+		Name: "gotchalocks",
 		Doc: "reports struct fields accessed without their inferred mutex\n\n" +
 			"The analyzer infers which mutex guards each struct field from the\n" +
 			"accesses that hold one, without annotations. It reports accesses\n" +

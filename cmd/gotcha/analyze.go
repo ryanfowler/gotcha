@@ -12,9 +12,9 @@ import (
 	"golang.org/x/tools/go/analysis/checker"
 	"golang.org/x/tools/go/packages"
 
-	"github.com/ryanfowler/goguard/internal/locks/inference"
-	"github.com/ryanfowler/goguard/internal/report"
-	"github.com/ryanfowler/goguard/internal/suite"
+	"github.com/ryanfowler/gotcha/internal/locks/inference"
+	"github.com/ryanfowler/gotcha/internal/report"
+	"github.com/ryanfowler/gotcha/internal/suite"
 )
 
 // options select and tune the analysis. The subcommands check and

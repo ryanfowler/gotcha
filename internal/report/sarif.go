@@ -89,7 +89,7 @@ func (r *Report) WriteText(w io.Writer, dir string) error {
 	return nil
 }
 
-// The SARIF 2.1.0 object model, limited to the properties that goguard
+// The SARIF 2.1.0 object model, limited to the properties that gotcha
 // writes.
 type (
 	sarifLog struct {
@@ -176,7 +176,7 @@ const (
 )
 
 // WriteSARIF writes the findings as a SARIF 2.1.0 log with one run.
-// The run lists every rule of goguard. A finding becomes a result; its
+// The run lists every rule of gotcha. A finding becomes a result; its
 // evidence chain becomes a code flow, and its identifier becomes a
 // partial fingerprint. version is the version of the tool.
 //
@@ -186,9 +186,9 @@ const (
 func (r *Report) WriteSARIF(w io.Writer, version, base string) error {
 	run := sarifRun{
 		Tool: sarifTool{Driver: sarifDriver{
-			Name:           "goguard",
+			Name:           "gotcha",
 			Version:        version,
-			InformationURI: "https://github.com/ryanfowler/goguard",
+			InformationURI: "https://github.com/ryanfowler/gotcha",
 		}},
 		ColumnKind: "utf16CodeUnits",
 		Results:    []sarifResult{},
@@ -220,7 +220,7 @@ func (r *Report) WriteSARIF(w io.Writer, version, base string) error {
 			res.Locations[0].LogicalLocations = []sarifLogical{{FullyQualifiedName: f.Package + "." + f.Symbol}}
 		}
 		if f.ID != "" {
-			res.PartialFingerprints = map[string]string{"goguard/v1": f.ID}
+			res.PartialFingerprints = map[string]string{"gotcha/v1": f.ID}
 		}
 		if len(f.Evidence) > 0 {
 			var flow sarifThreadFlow

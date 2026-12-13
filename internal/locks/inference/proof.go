@@ -7,9 +7,9 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
-	"github.com/ryanfowler/goguard/internal/engine"
-	"github.com/ryanfowler/goguard/internal/facts"
-	"github.com/ryanfowler/goguard/internal/locks/lockset"
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/facts"
+	"github.com/ryanfowler/gotcha/internal/locks/lockset"
 )
 
 // provenUnlocked looks for proof that access a to field f must hold the

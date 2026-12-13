@@ -9,7 +9,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/ryanfowler/goguard/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
 // ExportLockSummary attaches s to fn as an object fact. The summary is

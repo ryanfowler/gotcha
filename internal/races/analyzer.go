@@ -1,4 +1,4 @@
-// Package races is Module C of goguard: data races that need no mutex to
+// Package races is Module C of gotcha: data races that need no mutex to
 // be seen.
 //
 // The lock module infers a guard from the accesses that hold a lock, so
@@ -40,10 +40,10 @@ import (
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
 
-	"github.com/ryanfowler/goguard/internal/engine"
-	"github.com/ryanfowler/goguard/internal/facts"
-	"github.com/ryanfowler/goguard/internal/locks/lockset"
-	"github.com/ryanfowler/goguard/internal/report"
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/facts"
+	"github.com/ryanfowler/gotcha/internal/locks/lockset"
+	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // Config holds the parameters of Module C.
@@ -63,7 +63,7 @@ var Analyzer = NewAnalyzer(Config{})
 // NewAnalyzer returns a Module C analyzer with the given configuration.
 func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	return &analysis.Analyzer{
-		Name: "goguardraces",
+		Name: "gotcharaces",
 		Doc: "reports data races that need no mutex to be seen\n\n" +
 			"goroutine-race: a goroutine and the code that runs beside it use the\n" +
 			"same variable, and nothing orders the two accesses.\n" +

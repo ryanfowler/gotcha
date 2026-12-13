@@ -6,7 +6,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
-	"github.com/ryanfowler/goguard/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
 // use is the kind of object that an access uses. Two accesses can only

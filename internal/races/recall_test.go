@@ -14,7 +14,7 @@ import (
 	"golang.org/x/tools/go/analysis/checker"
 	"golang.org/x/tools/go/packages"
 
-	"github.com/ryanfowler/goguard/internal/races"
+	"github.com/ryanfowler/gotcha/internal/races"
 )
 
 // wantRecall is the number of racing GoBench kernels in which the module
@@ -28,13 +28,13 @@ const wantRecall = 20
 // GoBench has no license, so this repository does not hold a copy. Clone
 // github.com/timmyyuan/gobench and name the directory to run the test:
 //
-//	GOGUARD_GOBENCH=/path/to/gobench go test -run TestRecall -v -timeout 60m ./internal/races
+//	GOTCHA_GOBENCH=/path/to/gobench go test -run TestRecall -v -timeout 60m ./internal/races
 //
 // The test runs the kernels.
 func TestRecall(t *testing.T) {
-	root := os.Getenv("GOGUARD_GOBENCH")
+	root := os.Getenv("GOTCHA_GOBENCH")
 	if root == "" {
-		t.Skip("GOGUARD_GOBENCH is not set")
+		t.Skip("GOTCHA_GOBENCH is not set")
 	}
 	dir := t.TempDir()
 	if err := os.CopyFS(dir, os.DirFS(filepath.Join(root, "gobench", "goker", "nonblocking"))); err != nil {

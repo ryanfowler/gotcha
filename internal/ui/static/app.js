@@ -1,4 +1,4 @@
-// The goguard inspection UI. It reads the report from /api/report and
+// The gotcha inspection UI. It reads the report from /api/report and
 // source lines from /api/source. All text from the report goes into the
 // page as text nodes, never as HTML.
 "use strict";

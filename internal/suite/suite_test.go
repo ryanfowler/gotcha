@@ -11,8 +11,8 @@ import (
 	"golang.org/x/tools/go/analysis/checker"
 	"golang.org/x/tools/go/packages"
 
-	"github.com/ryanfowler/goguard/internal/locks/inference"
-	"github.com/ryanfowler/goguard/internal/report"
+	"github.com/ryanfowler/gotcha/internal/locks/inference"
+	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // demo has one finding of each module: an unlocked read in Peek, and a
@@ -54,7 +54,7 @@ func config(enable, disable []string) Config {
 }
 
 func TestSelection(t *testing.T) {
-	all := []string{"goguardlocks", "goguardprovenance", "goguardunsafe", "goguardraces"}
+	all := []string{"gotchalocks", "gotchaprovenance", "gotchaunsafe", "gotcharaces"}
 	for _, tc := range []struct {
 		name            string
 		enable, disable []string

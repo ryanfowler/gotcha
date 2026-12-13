@@ -9,7 +9,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/analysistest"
 
-	"github.com/ryanfowler/goguard/internal/locks/lockset"
+	"github.com/ryanfowler/gotcha/internal/locks/lockset"
 )
 
 // dump reports the lockset result as diagnostics, so that fixtures can

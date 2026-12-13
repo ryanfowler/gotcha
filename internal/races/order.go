@@ -9,7 +9,7 @@ import (
 	"golang.org/x/tools/go/callgraph"
 	"golang.org/x/tools/go/ssa"
 
-	"github.com/ryanfowler/goguard/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
 // channel is a set of ways in which one goroutine can tell another that

@@ -3,7 +3,7 @@ package facts
 import (
 	"fmt"
 
-	"github.com/ryanfowler/goguard/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
 // RaceSummary is the exported Module C summary of one function, used to

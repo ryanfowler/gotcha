@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// This file holds false positives that goguard reported in open-source
+// This file holds false positives that gotcha reported in open-source
 // modules.
 
 // A flag of the callee decides whether the goroutine starts. The caller

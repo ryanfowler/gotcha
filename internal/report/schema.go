@@ -1,4 +1,4 @@
-// Package report defines the unified finding format of goguard and its
+// Package report defines the unified finding format of gotcha and its
 // machine-readable encodings.
 package report
 
@@ -50,11 +50,11 @@ type RuleInfo struct {
 	// it: neither the default nor the name of its module selects it.
 	//
 	// A finding of any other rule that is not a defect is a bug in
-	// goguard.
+	// gotcha.
 	OptIn bool
 }
 
-// Rules lists every rule that goguard can report.
+// Rules lists every rule that gotcha can report.
 var Rules = []RuleInfo{
 	{RuleUnlockedFieldAccess, ModuleLocks, SeverityWarning,
 		"Struct field used again after its mutex was released",

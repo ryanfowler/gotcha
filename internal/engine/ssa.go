@@ -35,8 +35,8 @@ type Program struct {
 
 // Analyzer builds the shared Program for a package.
 var Analyzer = &analysis.Analyzer{
-	Name:       "goguardssa",
-	Doc:        "builds the SSA program and package-local call graph shared by the goguard analyzers",
+	Name:       "gotchassa",
+	Doc:        "builds the SSA program and package-local call graph shared by the gotcha analyzers",
 	Requires:   []*analysis.Analyzer{buildssa.Analyzer},
 	ResultType: reflect.TypeFor[*Program](),
 	Run: func(pass *analysis.Pass) (any, error) {

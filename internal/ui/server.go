@@ -1,4 +1,4 @@
-// Package ui serves the results of a goguard run to a browser on the
+// Package ui serves the results of a gotcha run to a browser on the
 // local machine: the lock-access matrix of each struct and the evidence
 // chains of the unsafe findings.
 package ui
@@ -20,7 +20,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ryanfowler/goguard/internal/report"
+	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 //go:embed static/*
@@ -57,7 +57,7 @@ func NewServer(rep *report.Report) (*Server, error) {
 	return s, nil
 }
 
-// LoadReport reads a report from a file that "goguard check
+// LoadReport reads a report from a file that "gotcha check
 // -export-ui-data" wrote. The server shows the Go files below the root
 // directory that the file names, so the file must come from a source
 // that the user trusts.
@@ -76,7 +76,7 @@ func LoadReport(path string) (*report.Report, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	if probe.Findings == nil {
-		return nil, fmt.Errorf("%s is not a goguard report: it has no findings list", path)
+		return nil, fmt.Errorf("%s is not a gotcha report: it has no findings list", path)
 	}
 	// The root of the report decides which files the server gives to
 	// the browser. A directory tree is the most that a report can ask
@@ -144,7 +144,7 @@ func guard(next http.Handler) http.Handler {
 		}
 		host = strings.TrimSuffix(strings.Trim(host, "[]"), ".")
 		if ip := net.ParseIP(host); !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback()) {
-			http.Error(w, "goguard serves the local machine only", http.StatusForbidden)
+			http.Error(w, "gotcha serves the local machine only", http.StatusForbidden)
 			return
 		}
 		h := w.Header()

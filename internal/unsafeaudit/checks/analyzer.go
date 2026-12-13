@@ -13,15 +13,15 @@ import (
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
 
-	"github.com/ryanfowler/goguard/internal/engine"
-	"github.com/ryanfowler/goguard/internal/report"
-	"github.com/ryanfowler/goguard/internal/unsafeaudit/provenance"
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
+	"github.com/ryanfowler/gotcha/internal/unsafeaudit/provenance"
 )
 
 // Analyzer reports the rules unsafe-align, atomic-align-32,
 // readonly-mutation, legacy-header, and cgo-nested-ptr.
 var Analyzer = &analysis.Analyzer{
-	Name: "goguardunsafe",
+	Name: "gotchaunsafe",
 	Doc: "reports misuse of unsafe.Pointer, sync/atomic alignment, string memory, and cgo pointers\n\n" +
 		"unsafe-align: a pointer cast that accesses memory after the object, or\n" +
 		"that gives a pointer an address that may not be aligned.\n" +

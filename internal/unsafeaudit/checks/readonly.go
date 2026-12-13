@@ -6,8 +6,8 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
-	"github.com/ryanfowler/goguard/internal/report"
-	"github.com/ryanfowler/goguard/internal/unsafeaudit/provenance"
+	"github.com/ryanfowler/gotcha/internal/report"
+	"github.com/ryanfowler/gotcha/internal/unsafeaudit/provenance"
 )
 
 // checkReadOnly implements readonly-mutation: a write to a byte slice

@@ -11,16 +11,16 @@ import (
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
 
-	"github.com/ryanfowler/goguard/internal/engine"
-	"github.com/ryanfowler/goguard/internal/facts"
-	"github.com/ryanfowler/goguard/internal/report"
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/facts"
+	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // Analyzer computes the provenance of the values of a package, exports
 // an UnsafeSummary fact for each function, and reports the
 // uintptr-safepoint rule.
 var Analyzer = &analysis.Analyzer{
-	Name: "goguardprovenance",
+	Name: "gotchaprovenance",
 	Doc: "reports uintptr values that are converted back to unsafe.Pointer after a GC safepoint\n\n" +
 		"A uintptr made from a pointer is a plain number: the garbage collector\n" +
 		"can free or move the object while only the number refers to it. The\n" +

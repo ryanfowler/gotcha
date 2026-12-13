@@ -12,7 +12,7 @@ import (
 // golangci-lint passes them: decoded YAML.
 func names(t *testing.T, conf any) []string {
 	t.Helper()
-	newPlugin, err := register.GetPlugin("goguard")
+	newPlugin, err := register.GetPlugin("gotcha")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,8 +31,8 @@ func names(t *testing.T, conf any) []string {
 		t.Errorf("the analyzers are not valid: %v", err)
 	}
 	// golangci-lint gets one analyzer, with the name of the linter.
-	if len(analyzers) != 1 || analyzers[0].Name != "goguard" {
-		t.Fatalf("want one analyzer with the name goguard, got %v", analyzers)
+	if len(analyzers) != 1 || analyzers[0].Name != "gotcha" {
+		t.Fatalf("want one analyzer with the name gotcha, got %v", analyzers)
 	}
 	var out []string
 	for _, a := range analyzers[0].Requires {
@@ -42,7 +42,7 @@ func names(t *testing.T, conf any) []string {
 }
 
 func TestPlugin(t *testing.T) {
-	all := []string{"goguardlocks", "goguardprovenance", "goguardunsafe", "goguardraces"}
+	all := []string{"gotchalocks", "gotchaprovenance", "gotchaunsafe", "gotcharaces"}
 	for _, tc := range []struct {
 		name string
 		conf any

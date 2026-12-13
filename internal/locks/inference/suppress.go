@@ -3,7 +3,7 @@ package inference
 import (
 	"go/types"
 
-	"github.com/ryanfowler/goguard/internal/locks/lockset"
+	"github.com/ryanfowler/gotcha/internal/locks/lockset"
 )
 
 // Exemption reasons. An exempt access is not counted as evidence and is

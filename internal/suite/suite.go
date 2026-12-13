@@ -1,4 +1,4 @@
-// Package suite selects the analyzers and the rules of goguard from a
+// Package suite selects the analyzers and the rules of gotcha from a
 // configuration. The command-line tool and the golangci-lint plugin
 // get the same selection from it.
 package suite
@@ -11,11 +11,11 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/ryanfowler/goguard/internal/locks/inference"
-	"github.com/ryanfowler/goguard/internal/races"
-	"github.com/ryanfowler/goguard/internal/report"
-	"github.com/ryanfowler/goguard/internal/unsafeaudit/checks"
-	"github.com/ryanfowler/goguard/internal/unsafeaudit/provenance"
+	"github.com/ryanfowler/gotcha/internal/locks/inference"
+	"github.com/ryanfowler/gotcha/internal/races"
+	"github.com/ryanfowler/gotcha/internal/report"
+	"github.com/ryanfowler/gotcha/internal/unsafeaudit/checks"
+	"github.com/ryanfowler/gotcha/internal/unsafeaudit/provenance"
 )
 
 // Config selects and tunes the analysis.
@@ -137,7 +137,7 @@ func (s *Suite) Matrices(result any) []report.LockMatrixReport {
 	return nil
 }
 
-// Reporter returns one analyzer, with the name "goguard", that reports
+// Reporter returns one analyzer, with the name "gotcha", that reports
 // the findings of the selected rules.
 //
 // It is for a driver that shows the diagnostics of its root analyzers
@@ -148,9 +148,9 @@ func (s *Suite) Matrices(result any) []report.LockMatrixReport {
 // finding once, with the rule in the message.
 func (s *Suite) Reporter() *analysis.Analyzer {
 	return &analysis.Analyzer{
-		Name:     "goguard",
-		Doc:      "goguard finds struct fields that are used without their mutex, data races between goroutines, and unsafe code that breaks the rules of the garbage collector, of memory layout, and of cgo",
-		URL:      "https://github.com/ryanfowler/goguard",
+		Name:     "gotcha",
+		Doc:      "gotcha finds struct fields that are used without their mutex, data races between goroutines, and unsafe code that breaks the rules of the garbage collector, of memory layout, and of cgo",
+		URL:      "https://github.com/ryanfowler/gotcha",
 		Requires: s.Analyzers,
 		Run: func(pass *analysis.Pass) (any, error) {
 			for _, a := range s.Analyzers {

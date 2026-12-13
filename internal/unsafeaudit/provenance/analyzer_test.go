@@ -14,7 +14,7 @@ import (
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/ssa"
 
-	"github.com/ryanfowler/goguard/internal/unsafeaudit/provenance"
+	"github.com/ryanfowler/gotcha/internal/unsafeaudit/provenance"
 )
 
 func testdata(t *testing.T) string {

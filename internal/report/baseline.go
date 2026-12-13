@@ -69,7 +69,7 @@ func Prepare(findings []Finding) []Finding {
 const baselineVersion = 1
 
 // Baseline is a set of accepted findings. A project with old findings
-// records them in a baseline file; goguard then reports only the
+// records them in a baseline file; gotcha then reports only the
 // findings that are new.
 type Baseline struct {
 	Version int             `json:"version"`

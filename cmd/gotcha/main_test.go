@@ -16,7 +16,7 @@ import (
 
 	"golang.org/x/tools/go/packages"
 
-	"github.com/ryanfowler/goguard/internal/report"
+	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // demo is a package with one finding of Module A, in Peek, and one of
@@ -77,8 +77,8 @@ func module(t *testing.T, files map[string]string) string {
 	return dir
 }
 
-// goguard runs one command and returns the exit status and the output.
-func goguard(t *testing.T, args ...string) (status int, stdout, stderr string) {
+// gotcha runs one command and returns the exit status and the output.
+func gotcha(t *testing.T, args ...string) (status int, stdout, stderr string) {
 	t.Helper()
 	var out, errOut bytes.Buffer
 	status = run(t.Context(), args, &out, &errOut)
@@ -87,7 +87,7 @@ func goguard(t *testing.T, args ...string) (status int, stdout, stderr string) {
 
 func TestCheckText(t *testing.T) {
 	module(t, map[string]string{"demo.go": demo})
-	status, out, errOut := goguard(t, "check", "./...")
+	status, out, errOut := gotcha(t, "check", "./...")
 	if status != exitFindings {
 		t.Fatalf("status = %d, want %d; stderr: %s", status, exitFindings, errOut)
 	}
@@ -123,10 +123,10 @@ type Stats struct{ hits int64 }
 func (s *Stats) Hit()        { atomic.AddInt64(&s.hits, 1) }
 func (s *Stats) Hits() int64 { return s.hits }
 `})
-	if _, out, _ := goguard(t, "check"); strings.Contains(out, "mixed-atomic-access") {
+	if _, out, _ := gotcha(t, "check"); strings.Contains(out, "mixed-atomic-access") {
 		t.Errorf("an opt-in rule runs by default:\n%s", out)
 	}
-	status, out, errOut := goguard(t, "check", "-enable=races,mixed-atomic-access")
+	status, out, errOut := gotcha(t, "check", "-enable=races,mixed-atomic-access")
 	if status != exitFindings {
 		t.Fatalf("status = %d, want %d; stderr: %s", status, exitFindings, errOut)
 	}
@@ -144,7 +144,7 @@ func (s *Stats) Hits() int64 { return s.hits }
 
 func TestCheckClean(t *testing.T) {
 	module(t, map[string]string{"ok.go": "package ok\n\nfunc F() int { return 1 }\n"})
-	if status, out, errOut := goguard(t, "check"); status != exitClean || out != "" {
+	if status, out, errOut := gotcha(t, "check"); status != exitClean || out != "" {
 		t.Errorf("status = %d, output = %q, stderr = %q; want a clean run", status, out, errOut)
 	}
 }
@@ -152,7 +152,7 @@ func TestCheckClean(t *testing.T) {
 func TestCheckFormats(t *testing.T) {
 	dir := module(t, map[string]string{"demo.go": demo})
 
-	status, out, _ := goguard(t, "check", "-format=json", ".")
+	status, out, _ := gotcha(t, "check", "-format=json", ".")
 	var rep report.Report
 	if err := json.Unmarshal([]byte(out), &rep); err != nil {
 		t.Fatalf("the JSON output does not parse: %v\n%s", err, out)
@@ -169,7 +169,7 @@ func TestCheckFormats(t *testing.T) {
 	// SARIF, to a file. The schema check is in package report.
 	sarif := filepath.Join(dir, "out.sarif")
 	ui := filepath.Join(dir, "ui.json")
-	status, out, _ = goguard(t, "check", "-format=sarif", "-out="+sarif, "-export-ui-data="+ui, ".")
+	status, out, _ = gotcha(t, "check", "-format=sarif", "-out="+sarif, "-export-ui-data="+ui, ".")
 	if status != exitFindings || out != "" {
 		t.Errorf("status = %d, stdout = %q; want status 1 and no output on stdout", status, out)
 	}
@@ -229,7 +229,7 @@ func TestCheckModulesAndTuning(t *testing.T) {
 		// Five of six accesses hold the lock: 83%.
 		{[]string{"-enable=locks", "-dominance-ratio=0.9"}, exitClean, "", "unlocked-field-access"},
 	} {
-		status, out, errOut := goguard(t, append(append([]string{"check"}, tc.args...), ".")...)
+		status, out, errOut := gotcha(t, append(append([]string{"check"}, tc.args...), ".")...)
 		if status != tc.want {
 			t.Errorf("%v: status = %d, want %d; stderr: %s", tc.args, status, tc.want, errOut)
 		}
@@ -244,10 +244,10 @@ func TestCheckIncludeTests(t *testing.T) {
 		"demo.go":      demo,
 		"demo_test.go": "package demo\n\nimport \"unsafe\"\n\nfunc bad2(p *int) *int {\n\tu := uintptr(unsafe.Pointer(p))\n\tpause()\n\treturn (*int)(unsafe.Pointer(u))\n}\n",
 	})
-	if _, out, _ := goguard(t, "check", "-enable=unsafe", "."); strings.Contains(out, "demo_test.go") {
+	if _, out, _ := gotcha(t, "check", "-enable=unsafe", "."); strings.Contains(out, "demo_test.go") {
 		t.Errorf("test files must not be analyzed by default:\n%s", out)
 	}
-	_, out, _ := goguard(t, "check", "-enable=unsafe", "-include-tests", ".")
+	_, out, _ := gotcha(t, "check", "-enable=unsafe", "-include-tests", ".")
 	if !strings.Contains(out, "demo_test.go:8:") {
 		t.Errorf("want a finding in the test file:\n%s", out)
 	}
@@ -267,7 +267,7 @@ func TestCheckIncludeTestsLocks(t *testing.T) {
 			"func (s *Store) half() { s.mu.Lock(); s.n /= 2; s.mu.Unlock() }\n",
 		"ext_test.go": "package demo_test\n\nimport \"example.com/demo\"\n\nvar _ = demo.Bad\n",
 	})
-	status, out, errOut := goguard(t, "check", "-enable=locks", "-include-tests", ".")
+	status, out, errOut := gotcha(t, "check", "-enable=locks", "-include-tests", ".")
 	if status != exitFindings || strings.Count(out, "demo.go:22:81: warning") != 1 || strings.Count(out, "[unlocked-field-access]") != 1 {
 		t.Errorf("want the finding in demo.go once; status %d:\n%s%s", status, out, errOut)
 	}
@@ -287,7 +287,7 @@ func TestDeterministic(t *testing.T) {
 	ui := filepath.Join(dir, "ui.json")
 	var first string
 	for i := range 6 {
-		status, out, errOut := goguard(t, "check", "-format=json", "-export-ui-data="+ui, ".")
+		status, out, errOut := gotcha(t, "check", "-format=json", "-export-ui-data="+ui, ".")
 		if status != exitFindings {
 			t.Fatalf("status = %d: %s", status, errOut)
 		}
@@ -321,7 +321,7 @@ func TestWorkspace(t *testing.T) {
 		return dir
 	}
 	dir := checkout()
-	status, out, errOut := goguard(t, "check", "-format=json", "./b", "./a")
+	status, out, errOut := gotcha(t, "check", "-format=json", "./b", "./a")
 	var rep report.Report
 	if err := json.Unmarshal([]byte(out), &rep); err != nil || status != exitFindings {
 		t.Fatalf("status %d, error %v: %s%s", status, err, out, errOut)
@@ -331,12 +331,12 @@ func TestWorkspace(t *testing.T) {
 	}
 	// The text output names the files from the working directory.
 	t.Chdir(filepath.Join(dir, "b"))
-	if _, out, _ := goguard(t, "check", "."); !strings.HasPrefix(out, "demo.go:22:81: ") {
+	if _, out, _ := gotcha(t, "check", "."); !strings.HasPrefix(out, "demo.go:22:81: ") {
 		t.Errorf("want paths relative to the working directory:\n%s", out)
 	}
 	t.Chdir(dir)
 	data := filepath.Join(t.TempDir(), "ws.json")
-	if status, _, errOut := goguard(t, "check", "-write-baseline="+data, "./a", "./b"); status != exitClean {
+	if status, _, errOut := gotcha(t, "check", "-write-baseline="+data, "./a", "./b"); status != exitClean {
 		t.Fatalf("write-baseline: status = %d: %s", status, errOut)
 	}
 	if text, _ := os.ReadFile(data); strings.Contains(string(text), dir) || !strings.Contains(string(text), `"b/demo.go"`) {
@@ -345,7 +345,7 @@ func TestWorkspace(t *testing.T) {
 
 	checkout()
 	for _, patterns := range [][]string{{"./a", "./b"}, {"./b", "./a"}, {"./b"}} {
-		if status, out, errOut := goguard(t, append([]string{"check", "-baseline=" + data}, patterns...)...); status != exitClean {
+		if status, out, errOut := gotcha(t, append([]string{"check", "-baseline=" + data}, patterns...)...); status != exitClean {
 			t.Errorf("%v in a second checkout: status = %d\n%s%s", patterns, status, out, errOut)
 		}
 	}
@@ -357,26 +357,26 @@ func TestBaseline(t *testing.T) {
 	dir := module(t, map[string]string{"demo.go": demo})
 	baseline := filepath.Join(dir, "baseline.json")
 
-	status, out, errOut := goguard(t, "check", "-write-baseline="+baseline, ".")
+	status, out, errOut := gotcha(t, "check", "-write-baseline="+baseline, ".")
 	if status != exitClean || out != "" {
 		t.Fatalf("write-baseline: status = %d, output = %q, stderr = %q", status, out, errOut)
 	}
-	if status, out, _ := goguard(t, "check", "-baseline="+baseline, "."); status != exitClean || out != "" {
+	if status, out, _ := gotcha(t, "check", "-baseline="+baseline, "."); status != exitClean || out != "" {
 		t.Fatalf("with the baseline: status = %d, output:\n%s", status, out)
 	}
 
 	// A new baseline that is made with the old one holds all the
 	// findings, not only the new ones.
-	status, _, errOut = goguard(t, "check", "-baseline="+baseline, "-write-baseline="+baseline, ".")
+	status, _, errOut = gotcha(t, "check", "-baseline="+baseline, "-write-baseline="+baseline, ".")
 	if status != exitClean || !strings.Contains(errOut, "wrote 2 findings") {
 		t.Fatalf("baseline and write-baseline: status = %d, stderr = %q", status, errOut)
 	}
-	if status, out, _ := goguard(t, "check", "-baseline="+baseline, "."); status != exitClean {
+	if status, out, _ := gotcha(t, "check", "-baseline="+baseline, "."); status != exitClean {
 		t.Fatalf("the new baseline lost findings:\n%s", out)
 	}
 	// The UI data keeps the findings that the new baseline accepts.
 	ui := filepath.Join(dir, "ui.json")
-	if status, _, errOut := goguard(t, "check", "-write-baseline="+filepath.Join(dir, "b2.json"), "-export-ui-data="+ui, "."); status != exitClean {
+	if status, _, errOut := gotcha(t, "check", "-write-baseline="+filepath.Join(dir, "b2.json"), "-export-ui-data="+ui, "."); status != exitClean {
 		t.Fatalf("status = %d: %s", status, errOut)
 	}
 	var exported report.Report
@@ -390,10 +390,10 @@ func TestBaseline(t *testing.T) {
 	if err := os.WriteFile(source, []byte(moved), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if status, out, _ := goguard(t, "check", "."); status != exitFindings || !strings.Contains(out, "demo.go:32:81") {
+	if status, out, _ := gotcha(t, "check", "."); status != exitFindings || !strings.Contains(out, "demo.go:32:81") {
 		t.Fatalf("without the baseline, the finding must be at line 32; status %d:\n%s", status, out)
 	}
-	if status, out, _ := goguard(t, "check", "-baseline="+baseline, "."); status != exitClean || out != "" {
+	if status, out, _ := gotcha(t, "check", "-baseline="+baseline, "."); status != exitClean || out != "" {
 		t.Errorf("findings that moved by 10 lines must stay hidden; status %d:\n%s", status, out)
 	}
 
@@ -402,7 +402,7 @@ func TestBaseline(t *testing.T) {
 	if err := os.WriteFile(source, []byte(added), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	status, out, _ = goguard(t, "check", "-baseline="+baseline, ".")
+	status, out, _ = gotcha(t, "check", "-baseline="+baseline, ".")
 	if status != exitFindings || !strings.Contains(out, "demo.go:45:30: error") || strings.Count(out, "[uintptr-safepoint]") != 1 || strings.Contains(out, "unlocked-field-access") {
 		t.Errorf("want only the new finding at line 45; status %d:\n%s", status, out)
 	}
@@ -431,7 +431,7 @@ func TestErrors(t *testing.T) {
 		"broken baseline":       {"check", "-baseline=" + filepath.Join(dir, "bad.json"), "."},
 		"unwritable output":     {"check", "-out=" + filepath.Join(dir, "no", "such", "dir", "out.txt"), "."},
 	} {
-		if status, _, errOut := goguard(t, args...); status != exitError || errOut == "" {
+		if status, _, errOut := gotcha(t, args...); status != exitError || errOut == "" {
 			t.Errorf("%s: status = %d, stderr = %q; want status %d and a message", name, status, errOut, exitError)
 		}
 	}
@@ -440,11 +440,11 @@ func TestErrors(t *testing.T) {
 // A wrong flag value is reported before the packages load.
 func TestFlagErrorsFirst(t *testing.T) {
 	module(t, map[string]string{"demo.go": demo})
-	_, _, errOut := goguard(t, "check", "-enable=nope", "./missing")
+	_, _, errOut := gotcha(t, "check", "-enable=nope", "./missing")
 	if !strings.Contains(errOut, `"nope"`) || strings.Contains(errOut, "missing") {
 		t.Errorf("want only the error about the flag, got %q", errOut)
 	}
-	if _, _, errOut := goguard(t, "check", ".", "-format=json"); !strings.Contains(errOut, "before the packages") || strings.Contains(errOut, "-: ") {
+	if _, _, errOut := gotcha(t, "check", ".", "-format=json"); !strings.Contains(errOut, "before the packages") || strings.Contains(errOut, "-: ") {
 		t.Errorf("want advice about the flag order, got %q", errOut)
 	}
 }
@@ -468,25 +468,25 @@ func TestRepositoryRoot(t *testing.T) {
 }
 
 func TestVersionAndHelp(t *testing.T) {
-	if status, out, _ := goguard(t, "version"); status != exitClean || !strings.HasPrefix(out, "goguard ") {
+	if status, out, _ := gotcha(t, "version"); status != exitClean || !strings.HasPrefix(out, "gotcha ") {
 		t.Errorf("version: status = %d, output = %q", status, out)
 	}
-	if status, out, _ := goguard(t, "help"); status != exitClean || !strings.Contains(out, "goguard check") {
+	if status, out, _ := gotcha(t, "help"); status != exitClean || !strings.Contains(out, "gotcha check") {
 		t.Errorf("help: status = %d, output = %q", status, out)
 	}
-	if status, _, errOut := goguard(t, "check", "-h"); status != exitClean || !strings.Contains(errOut, "-baseline") {
+	if status, _, errOut := gotcha(t, "check", "-h"); status != exitClean || !strings.Contains(errOut, "-baseline") {
 		t.Errorf("check -h: status = %d, stderr = %q", status, errOut)
 	}
 }
 
-// TestSelfCheck runs goguard on its own source. The repository must
+// TestSelfCheck runs gotcha on its own source. The repository must
 // have no findings.
 func TestSelfCheck(t *testing.T) {
 	if testing.Short() {
 		t.Skip("loads and analyzes the whole module")
 	}
 	t.Chdir(filepath.Join("..", ".."))
-	if status, out, errOut := goguard(t, "check", "./..."); status != exitClean {
+	if status, out, errOut := gotcha(t, "check", "./..."); status != exitClean {
 		t.Errorf("status = %d\n%s%s", status, out, errOut)
 	}
 }
@@ -500,7 +500,7 @@ func TestServe(t *testing.T) {
 		"user/user.go":  "package user\n\nimport \"example.com/demo/broken\"\n\nvar X = broken.F()\n",
 	})
 	ui := filepath.Join(dir, "ui.json")
-	if status, _, errOut := goguard(t, "check", "-out="+os.DevNull, "-export-ui-data="+ui, "."); status != exitFindings {
+	if status, _, errOut := gotcha(t, "check", "-out="+os.DevNull, "-export-ui-data="+ui, "."); status != exitFindings {
 		t.Fatalf("status = %d: %s", status, errOut)
 	}
 	// The UI finds each lock finding through the matrix of its struct.
@@ -590,13 +590,13 @@ func TestServe(t *testing.T) {
 			}
 		})
 	}
-	if status, _, errOut := goguard(t, "serve", "-from-json="+filepath.Join(dir, "none.json")); status != exitError || errOut == "" {
+	if status, _, errOut := gotcha(t, "serve", "-from-json="+filepath.Join(dir, "none.json")); status != exitError || errOut == "" {
 		t.Errorf("a missing file: status = %d, stderr = %q", status, errOut)
 	}
-	if status, _, errOut := goguard(t, "serve", "-port=0", "./broken", "./user"); status != exitError || !strings.Contains(errOut, "undefined") {
+	if status, _, errOut := gotcha(t, "serve", "-port=0", "./broken", "./user"); status != exitError || !strings.Contains(errOut, "undefined") {
 		t.Errorf("only broken packages: status = %d, stderr = %q", status, errOut)
 	}
-	if status, _, errOut := goguard(t, "serve", "-port=70000", "-from-json="+ui); status != exitError || errOut == "" {
+	if status, _, errOut := gotcha(t, "serve", "-port=70000", "-from-json="+ui); status != exitError || errOut == "" {
 		t.Errorf("an invalid port: status = %d, stderr = %q", status, errOut)
 	}
 }

@@ -1,4 +1,4 @@
-// Package facts defines the per-function summaries that goguard exports
+// Package facts defines the per-function summaries that gotcha exports
 // across package boundaries.
 //
 // Every type here is gob-serializable: all fields are exported and hold
@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/ryanfowler/goguard/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
 // LockMode is the strength with which a lock is held.

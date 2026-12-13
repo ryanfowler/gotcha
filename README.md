@@ -1,0 +1,220 @@
+# gotcha
+
+gotcha is a static analyzer for Go. It finds three types of concurrency and
+memory defects:
+
+- **Locks**: struct fields that are used without the mutex that guards them.
+- **Races**: data races between goroutines, and unsafe channel closes.
+- **Unsafe**: `unsafe` and cgo code that breaks the rules of the garbage
+  collector, of memory layout, or of cgo.
+
+gotcha needs no annotations in your code. By default, it reports only code that
+it can prove wrong. If it is not certain, it stays silent. Thus, a clean result
+does not prove that the code has no defects. Continue to use the race detector
+(`go test -race`).
+
+## Install
+
+gotcha requires Go 1.26 or later.
+
+```sh
+go install github.com/ryanfowler/gotcha/cmd/gotcha@latest
+```
+
+## Use
+
+Analyze all the packages of a module:
+
+```sh
+gotcha check ./...
+```
+
+For example, this function reads `total` while a goroutine writes it:
+
+```go
+package demo
+
+// Sum returns the sum of the values.
+func Sum(values []int) int {
+	total := 0
+	go func() {
+		for _, v := range values {
+			total += v
+		}
+	}()
+	return total
+}
+```
+
+gotcha reports the race and the steps that cause it:
+
+```text
+sum.go:11:9: error: total is read here and written at sum.go:8 in the goroutine that starts at sum.go:6; no lock or synchronization orders the two accesses [goroutine-race]
+	sum.go:6:2: goroutine starts
+	sum.go:8:4: total written in the goroutine
+	sum.go:11:9: total read after the goroutine starts
+```
+
+Package patterns are the same as those of the `go` command. The default is `.`.
+Put the flags before the packages. Run `gotcha check -h` to see all the flags.
+
+### Exit status
+
+| Status | Meaning |
+| --- | --- |
+| 0 | There are no new findings. |
+| 1 | There are findings. |
+| 2 | The configuration is wrong, or the packages do not load. |
+
+## Rules
+
+| Rule | Module | Finds |
+| --- | --- | --- |
+| `unlocked-field-access` | `locks` | A field that is used again after its mutex was released |
+| `write-under-rlock` | `locks` | A field that is written while only a read lock is held |
+| `unlocked-access-outlier` (opt-in) | `locks` | A field that is accessed without the mutex that most accesses hold |
+| `goroutine-race` | `races` | A variable that goroutines share without synchronization |
+| `close-send-race` | `races` | A channel that is closed while another goroutine can send on it or close it |
+| `test-use-after-end` | `races` | A goroutine that can use a test after the test ends |
+| `mixed-atomic-access` (opt-in) | `races` | A field that is accessed both with and without `sync/atomic` |
+| `uintptr-safepoint` | `unsafe` | A `uintptr` from a Go pointer that is live across a garbage collector safepoint |
+| `unsafe-align` | `unsafe` | A pointer cast that accesses memory after an object, or misaligns a pointer |
+| `atomic-align-32` | `unsafe` | A 64-bit atomic operation on a field that is misaligned on 32-bit platforms |
+| `readonly-mutation` | `unsafe` | A write to a byte slice that aliases a string |
+| `legacy-header` | `unsafe` | A slice or string that is made from a `reflect.SliceHeader` or `reflect.StringHeader` variable |
+| `cgo-nested-ptr` | `unsafe` | Go memory that contains Go pointers and is passed to C |
+
+An opt-in rule finds suspicious code, but the code can be correct. An opt-in
+rule runs only if you name it.
+
+If any other rule reports correct code, that is a bug in gotcha. Please
+[open an issue](https://github.com/ryanfowler/gotcha/issues).
+
+### Select rules
+
+The flags `-enable` and `-disable` accept a comma-separated list of modules and
+rules. If you set `-enable`, only the rules in that list run.
+
+```sh
+# Run only the races module.
+gotcha check -enable=races ./...
+
+# Run all the modules, but not one of the rules.
+gotcha check -disable=atomic-align-32 ./...
+
+# Run all the modules and one opt-in rule.
+gotcha check -enable=locks,races,unsafe,mixed-atomic-access ./...
+```
+
+### Tune the locks module
+
+The `locks` module infers the mutex that guards each field. It uses the accesses
+to the field that hold a lock. These flags control the inference:
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `-min-accesses` | `4` | The smallest number of accesses to a field for which a guard is inferred |
+| `-dominance-ratio` | `0.75` | The smallest share of the accesses that must hold the same lock |
+
+To analyze `_test.go` files too, set `-include-tests`. This flag applies to all
+the modules.
+
+## Accept existing findings
+
+A baseline file records the findings that you accept. Use it to add gotcha to a
+project that already has findings.
+
+```sh
+# Record the current findings.
+gotcha check -write-baseline=gotcha-baseline.json ./...
+
+# Report only the findings that are not in the baseline.
+gotcha check -baseline=gotcha-baseline.json ./...
+```
+
+A baseline does not use line numbers. It stays valid when code moves in a file.
+
+## Output formats
+
+The flag `-format` selects `text` (the default), `json`, or `sarif`. The flag
+`-out` writes the output to a file.
+
+```sh
+gotcha check -format=sarif -out=gotcha.sarif ./...
+```
+
+## Browse the results
+
+`gotcha serve` analyzes the packages and shows the results in a browser. The UI
+shows the findings. For each struct, it also shows which accesses hold a lock.
+
+```sh
+gotcha serve ./...
+```
+
+The server listens only on `127.0.0.1`. The default port is 8080. Use `-port`
+to change it.
+
+You can also save the results and show them later without a new analysis:
+
+```sh
+gotcha check -export-ui-data=report.json ./...
+gotcha serve -from-json=report.json
+```
+
+## Use with golangci-lint
+
+gotcha is also a
+[module plugin](https://golangci-lint.run/docs/plugins/module-plugins/) for
+golangci-lint v2.
+
+1. Add the plugin to `.custom-gcl.yml`. Replace the two versions with the
+   versions that you use.
+
+   ```yaml
+   version: <golangci-lint version>
+   plugins:
+     - module: github.com/ryanfowler/gotcha
+       import: github.com/ryanfowler/gotcha/pkg/plugin
+       version: <gotcha version>
+   ```
+
+2. Run `golangci-lint custom` to build a golangci-lint binary that includes the
+   plugin.
+
+3. Enable the linter in `.golangci.yml`. All the settings are optional.
+
+   ```yaml
+   version: "2"
+   linters:
+     enable:
+       - gotcha
+     settings:
+       custom:
+         gotcha:
+           type: module
+           settings:
+             min-accesses: 4
+             dominance-ratio: 0.75
+             include-tests: false
+             disable: [unsafe]
+   ```
+
+4. Run the new binary. Its default name is `custom-gcl`.
+
+   ```sh
+   ./custom-gcl run ./...
+   ```
+
+## Develop
+
+```sh
+go build ./cmd/gotcha
+go test ./...
+```
+
+The tests include a check of gotcha on its own source code.
+
+## License
+
+gotcha is available under the [Apache License 2.0](LICENSE).

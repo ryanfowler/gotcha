@@ -275,7 +275,7 @@ func TestSARIFContent(t *testing.T) {
 		if rule := run.Tool.Driver.Rules[res.RuleIndex]; rule.ID != res.RuleID {
 			t.Errorf("ruleIndex of %s points to %s", res.RuleID, rule.ID)
 		}
-		if res.PartialFingerprints["goguard/v1"] == "" {
+		if res.PartialFingerprints["gotcha/v1"] == "" {
 			t.Errorf("%s: no fingerprint", res.RuleID)
 		}
 		loc := res.Locations[0].PhysicalLocation.ArtifactLocation

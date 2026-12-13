@@ -6,7 +6,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
-	"github.com/ryanfowler/goguard/internal/unsafeaudit/checks"
+	"github.com/ryanfowler/gotcha/internal/unsafeaudit/checks"
 )
 
 func testdata(t *testing.T) string {

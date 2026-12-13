@@ -1,4 +1,4 @@
-// Package plugin makes goguard available as a module plugin of
+// Package plugin makes gotcha available as a module plugin of
 // golangci-lint v2.
 //
 // Add the plugin to the file .custom-gcl.yml. The plugin is not in the
@@ -6,8 +6,8 @@
 //
 //	version: v2.1.0
 //	plugins:
-//	  - module: github.com/ryanfowler/goguard
-//	    import: github.com/ryanfowler/goguard/pkg/plugin
+//	  - module: github.com/ryanfowler/gotcha
+//	    import: github.com/ryanfowler/gotcha/pkg/plugin
 //	    version: v0.1.0
 //
 // Build golangci-lint with "golangci-lint custom". Then enable the
@@ -16,10 +16,10 @@
 //	version: "2"
 //	linters:
 //	  enable:
-//	    - goguard
+//	    - gotcha
 //	  settings:
 //	    custom:
-//	      goguard:
+//	      gotcha:
 //	        type: module
 //	        settings:
 //	          min-accesses: 4
@@ -33,37 +33,37 @@ import (
 	"github.com/golangci/plugin-module-register/register"
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/ryanfowler/goguard/internal/locks/inference"
-	"github.com/ryanfowler/goguard/internal/suite"
+	"github.com/ryanfowler/gotcha/internal/locks/inference"
+	"github.com/ryanfowler/gotcha/internal/suite"
 )
 
 func init() {
-	register.Plugin("goguard", New)
+	register.Plugin("gotcha", New)
 }
 
 // Settings are the plugin settings in the golangci-lint configuration.
-// A setting that is absent keeps the default of goguard.
+// A setting that is absent keeps the default of gotcha.
 type Settings struct {
 	// MinAccesses and DominanceRatio tune the guard inference of the
-	// lock module. See the flags of "goguard check".
+	// lock module. See the flags of "gotcha check".
 	MinAccesses    *int     `json:"min-accesses"`
 	DominanceRatio *float64 `json:"dominance-ratio"`
 	// IncludeTests makes the modules locks and races count and report
 	// accesses in _test.go files.
 	IncludeTests bool `json:"include-tests"`
 	// Enable and Disable select modules ("locks", "unsafe", "races") and
-	// rules, as the flags -enable and -disable of "goguard check" do. The
+	// rules, as the flags -enable and -disable of "gotcha check" do. The
 	// default is all modules. Enable must name an opt-in rule, such as
 	// "unlocked-access-outlier" or "mixed-atomic-access", to run it.
 	Enable  []string `json:"enable"`
 	Disable []string `json:"disable"`
 }
 
-// New returns the goguard plugin for the given settings.
+// New returns the gotcha plugin for the given settings.
 func New(conf any) (register.LinterPlugin, error) {
 	settings, err := register.DecodeSettings[Settings](conf)
 	if err != nil {
-		return nil, fmt.Errorf("goguard: %w", err)
+		return nil, fmt.Errorf("gotcha: %w", err)
 	}
 	cfg := suite.Config{Locks: inference.DefaultConfig(), Enable: settings.Enable, Disable: settings.Disable}
 	cfg.Locks.IncludeTests = settings.IncludeTests
@@ -75,7 +75,7 @@ func New(conf any) (register.LinterPlugin, error) {
 	}
 	s, err := suite.New(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("goguard: %w", err)
+		return nil, fmt.Errorf("gotcha: %w", err)
 	}
 	return &plugin{s.Reporter()}, nil
 }
