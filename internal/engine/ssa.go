@@ -20,6 +20,14 @@ import (
 // to follow.
 const maxDynamicTargets = 3
 
+// maxVTAFuncs caps the number of functions (including promoted-method
+// wrappers) fed to VTA for a single package. Oversized packages (such as
+// generated protobuf or API schema packages with thousands of methods)
+// would otherwise consume disproportionate CPU and memory in VTA.
+// Exceeding this cap returns a nil call graph, trading dynamic-call
+// precision (treating dynamic calls as unknown) for bounded resource use.
+const maxVTAFuncs = 2000
+
 // Program is the SSA view of one package. All gotcha modules share one
 // Program per analysis pass.
 type Program struct {
@@ -112,15 +120,25 @@ func AllFunctions(ssaRes *buildssa.SSA) []*ssa.Function {
 // failure on unusual generic code is treated as "no call graph": every
 // dynamic call is then unknown.
 func BuildLocalCallGraph(ssaRes *buildssa.SSA) (cg *callgraph.Graph) {
+	return buildLocalCallGraphLimit(ssaRes, maxVTAFuncs)
+}
+
+func buildLocalCallGraphLimit(ssaRes *buildssa.SSA, maxFuncs int) (cg *callgraph.Graph) {
 	funcs := make(map[*ssa.Function]bool)
 	for _, fn := range AllFunctions(ssaRes) {
 		funcs[fn] = true
+		if maxFuncs > 0 && len(funcs) > maxFuncs {
+			return nil
+		}
 	}
 	// The package initializer stores the initial values of function-typed
 	// globals. Without it VTA misses those targets.
 	if ssaRes.Pkg != nil {
 		if init := ssaRes.Pkg.Func("init"); init != nil {
 			funcs[init] = true
+			if maxFuncs > 0 && len(funcs) > maxFuncs {
+				return nil
+			}
 		}
 		// Include promoted-method wrappers so VTA connects calls through
 		// embedded structs and interfaces to their concrete implementations.
@@ -135,6 +153,9 @@ func BuildLocalCallGraph(ssaRes *buildssa.SSA) (cg *callgraph.Graph) {
 					fn := ssaRes.Pkg.Prog.MethodValue(mset.At(i))
 					if fn != nil && len(fn.Blocks) > 0 && strings.HasPrefix(fn.Synthetic, "wrapper for ") {
 						funcs[fn] = true
+						if maxFuncs > 0 && len(funcs) > maxFuncs {
+							return nil
+						}
 					}
 				}
 			}

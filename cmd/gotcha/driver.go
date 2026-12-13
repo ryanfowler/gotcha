@@ -25,6 +25,7 @@ import (
 
 	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/suite"
+	"github.com/ryanfowler/gotcha/internal/unsafeaudit/provenance"
 )
 
 // defaultWorkers returns the default number of concurrent package workers.
@@ -661,6 +662,19 @@ func processNode(s *suite.Suite, plan *analyzerPlan, node *pkgNode, cache *diskC
 			if err := fsetFacts.decodeOwnInto(factPkg, dn.ownFacts); err != nil {
 				return err
 			}
+		}
+	}
+
+	// Fast-skip SSA construction and provenance analysis on dependency
+	// packages when only provenance facts are needed and the package
+	// cannot export any UnsafeSummary fact.
+	if !node.isRoot && len(analyzers) == 1 && analyzers[0] == provenance.FactsOnlyAnalyzer {
+		objFacts := fsetFacts.allObjectFacts(plan.factFilters[provenance.FactsOnlyAnalyzer])
+		if !provenance.MayExportFacts(tpkg, info, objFacts) {
+			if cache != nil && node.factCacheKey != "" && cache.verifyUnchanged(node.pkg) {
+				cache.putFacts(node.factCacheKey, nil)
+			}
+			return nil
 		}
 	}
 

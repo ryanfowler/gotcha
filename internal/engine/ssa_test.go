@@ -166,3 +166,31 @@ func TestResolveCalleeOrderIsStable(t *testing.T) {
 		t.Fatalf("got %d targets, want 2", len(first))
 	}
 }
+
+func TestBuildLocalCallGraphLimit(t *testing.T) {
+	res := buildSSA(t, callSrc)
+	if cg := buildLocalCallGraphLimit(res, 1); cg != nil {
+		t.Fatalf("expected nil callgraph when source function count exceeds limit, got %v", cg)
+	}
+	if cg := buildLocalCallGraphLimit(res, maxVTAFuncs); cg == nil {
+		t.Fatalf("expected non-nil callgraph within limit")
+	}
+
+	// Verify the cap also triggers when promoted-method wrappers push the
+	// total count over the limit.
+	wrapRes := buildSSA(t, `package p
+type inner struct{}
+func (inner) A() {}
+func (inner) B() {}
+func (inner) C() {}
+type outer struct{ inner }
+func use() { var o outer; o.A(); o.B(); o.C() }
+`)
+	srcCount := len(AllFunctions(wrapRes))
+	if wrapRes.Pkg.Func("init") != nil {
+		srcCount++
+	}
+	if cg := buildLocalCallGraphLimit(wrapRes, srcCount); cg != nil {
+		t.Fatalf("expected nil callgraph when promoted wrappers exceed limit (%d)", srcCount)
+	}
+}

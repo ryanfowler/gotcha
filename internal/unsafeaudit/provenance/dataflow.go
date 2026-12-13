@@ -106,7 +106,110 @@ func (r *Result) Mutated(call ssa.CallInstruction) []ssa.Value {
 // therefore depend on the form of the code only, not on other facts.
 const maxRounds = 10
 
+// MayExportFacts reports whether pkg could possibly export any non-empty
+// UnsafeSummary fact. Drivers can call this before building SSA for a
+// dependency package when only provenance facts are needed.
+func MayExportFacts(pkg *types.Package, info *types.Info, objFacts []analysis.ObjectFact) bool {
+	if hasImportedPointerFacts(pkg, objFacts) || pkgUsesUnsafeOrReflect(pkg, info) {
+		return true
+	}
+	return pkgHasByteSliceParam(pkg)
+}
+
+func pkgUsesUnsafeOrReflect(pkg *types.Package, info *types.Info) bool {
+	if pkg.Path() == "reflect" || pkg.Path() == "unsafe" {
+		return true
+	}
+	for _, imp := range pkg.Imports() {
+		switch imp.Path() {
+		case "unsafe", "reflect", "runtime/cgo":
+			return true
+		}
+	}
+	if info != nil {
+		for _, sel := range info.Selections {
+			if isReflectAddrObj(sel.Obj()) {
+				return true
+			}
+		}
+		for _, obj := range info.Uses {
+			if isReflectAddrObj(obj) {
+				return true
+			}
+		}
+		for _, tv := range info.Types {
+			if isUnsafePointer(tv.Type) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isReflectAddrObj(obj types.Object) bool {
+	fn, ok := obj.(*types.Func)
+	if !ok || fn.Pkg() == nil || fn.Pkg().Path() != "reflect" {
+		return false
+	}
+	return fn.Name() == "Pointer" || fn.Name() == "UnsafeAddr"
+}
+
+func sigHasByteSliceParam(sig *types.Signature) bool {
+	if sig == nil {
+		return false
+	}
+	if r := sig.Recv(); r != nil && isByteSlice(r.Type()) {
+		return true
+	}
+	params := sig.Params()
+	for i := range params.Len() {
+		if isByteSlice(params.At(i).Type()) {
+			return true
+		}
+	}
+	return false
+}
+
+func pkgHasByteSliceParam(pkg *types.Package) bool {
+	scope := pkg.Scope()
+	for _, name := range scope.Names() {
+		switch obj := scope.Lookup(name).(type) {
+		case *types.Func:
+			if sig, ok := obj.Type().(*types.Signature); ok && sigHasByteSliceParam(sig) {
+				return true
+			}
+		case *types.TypeName:
+			if named, ok := types.Unalias(obj.Type()).(*types.Named); ok {
+				for i := range named.NumMethods() {
+					if sig, ok := named.Method(i).Type().(*types.Signature); ok && sigHasByteSliceParam(sig) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+func hasImportedPointerFacts(pkg *types.Package, objFacts []analysis.ObjectFact) bool {
+	for _, of := range objFacts {
+		if of.Object.Pkg() == pkg {
+			continue
+		}
+		if s, ok := of.Fact.(*facts.UnsafeSummary); ok {
+			if len(s.DerivedResults) > 0 || len(s.ReadOnlyResults) > 0 || len(s.ForeignResults) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func run(pass *analysis.Pass, factsOnly bool) (any, error) {
+	needPointerProv := !factsOnly || hasImportedPointerFacts(pass.Pkg, pass.AllObjectFacts()) || pkgUsesUnsafeOrReflect(pass.Pkg, pass.TypesInfo)
+	if factsOnly && !needPointerProv && !pkgHasByteSliceParam(pass.Pkg) {
+		return &Result{}, nil
+	}
 	a := &pkgAnalysis{
 		pass:      pass,
 		prog:      pass.ResultOf[engine.Analyzer].(*engine.Program),
@@ -126,15 +229,21 @@ func run(pass *analysis.Pass, factsOnly bool) (any, error) {
 		res.a = a
 	}
 	for round := range maxRounds {
-		a.values = make(map[ssa.Value]*value)
-		a.derived = make(map[ssa.Value]taint)
+		if needPointerProv {
+			a.values = make(map[ssa.Value]*value)
+			a.derived = make(map[ssa.Value]taint)
+		}
 		a.changed = false
 		var found []finding
 		for _, fn := range a.prog.Funcs {
-			a.computeKinds(fn)
-			a.summarizeKinds(fn)
+			if needPointerProv {
+				a.computeKinds(fn)
+				a.summarizeKinds(fn)
+			}
 			a.noteMutations(fn)
-			found = append(found, a.checkSafepoints(fn)...)
+			if needPointerProv {
+				found = append(found, a.checkSafepoints(fn)...)
+			}
 		}
 		if !a.changed || round == maxRounds-1 {
 			if factsOnly || isRuntime(pass.Pkg.Path()) {

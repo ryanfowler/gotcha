@@ -14,6 +14,16 @@ import (
 // noteMutations records the []byte parameters of fn whose elements fn
 // changes, directly or through a call.
 func (a *pkgAnalysis) noteMutations(fn *ssa.Function) {
+	hasByteSlice := false
+	for _, p := range fn.Params {
+		if isByteSlice(p.Type()) {
+			hasByteSlice = true
+			break
+		}
+	}
+	if !hasByteSlice {
+		return
+	}
 	sum := a.summaries[fn]
 	mark := func(v ssa.Value) {
 		for _, p := range sliceParams(v) {

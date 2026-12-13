@@ -1566,3 +1566,88 @@ func Set(s *b.S) { s.N = 3 }
 		}
 	}
 }
+
+func TestProvenanceDepGate(t *testing.T) {
+	module(t, map[string]string{
+		"buf/buf.go": `package buf
+
+type Buf []byte
+
+func (b Buf) Zero() { b[0] = 0 }
+`,
+		"ref/ref.go": `package ref
+
+import "reflect"
+
+type V = reflect.Value
+
+func Get(p *int) V { return reflect.ValueOf(p) }
+
+type W struct{ reflect.Value }
+
+func Wrap(p *int) W { return W{reflect.ValueOf(p)} }
+`,
+		"aliasdep/aliasdep.go": `package aliasdep
+
+import "example.com/demo/ref"
+
+func Addr(p *int) uintptr { return ref.Get(p).Pointer() }
+`,
+		"embeddep/embeddep.go": `package embeddep
+
+import "example.com/demo/ref"
+
+func Addr(p *int) uintptr { return ref.Wrap(p).Pointer() }
+`,
+		"main.go": `package demo
+
+import (
+	"unsafe"
+
+	"example.com/demo/aliasdep"
+	"example.com/demo/buf"
+	"example.com/demo/embeddep"
+)
+
+func MutateString(s string) {
+	b := unsafe.Slice(unsafe.StringData(s), len(s))
+	buf.Buf(b).Zero()
+}
+
+func UseAlias(p *int) *int {
+	u := aliasdep.Addr(p)
+	return (*int)(unsafe.Pointer(u))
+}
+
+func UseEmbed(p *int) *int {
+	u := embeddep.Addr(p)
+	return (*int)(unsafe.Pointer(u))
+}
+`,
+	})
+
+	cacheDir := filepath.Join(t.TempDir(), "prov-gate-cache")
+	runs := []struct {
+		name string
+		args []string
+	}{
+		{"uncached-unsafe", []string{"check", "-enable=unsafe", "."}},
+		{"cold-cache-unsafe", []string{"check", "-enable=unsafe", "-cache-dir=" + cacheDir, "."}},
+		{"warm-cache-unsafe", []string{"check", "-enable=unsafe", "-cache-dir=" + cacheDir, "."}},
+		{"uncached-default", []string{"check", "."}},
+	}
+	for _, r := range runs {
+		t.Run(r.name, func(t *testing.T) {
+			status, out, errOut := gotcha(t, r.args...)
+			if status != exitFindings {
+				t.Fatalf("status=%d out=%q err=%q", status, out, errOut)
+			}
+			if !strings.Contains(out, "[readonly-mutation]") {
+				t.Errorf("missing readonly-mutation for []byte receiver dep:\n%s", out)
+			}
+			if strings.Count(out, "[uintptr-safepoint]") < 2 {
+				t.Errorf("expected at least 2 uintptr-safepoint findings (alias + embedded reflect.Value), got:\n%s", out)
+			}
+		})
+	}
+}
