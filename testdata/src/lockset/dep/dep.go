@@ -29,7 +29,8 @@ func New() *Store { // want New:`^fresh$`
 	return s
 }
 
-func (s *Store) Balanced() int { // want Balanced:`^none$`
+// Balanced acquires and releases its own lock with no net effect: it exports no fact.
+func (s *Store) Balanced() int {
 	s.Mu.Lock()
 	defer s.Mu.Unlock()
 	return s.N
