@@ -177,6 +177,11 @@ type checker struct {
 	// closure allocations for c.stable and c.stableMap.
 	baseLocator engine.Locator
 
+	// Per-block caches for noteSplit and claims, which depend only on the
+	// instruction's basic block (and its dominating branch guards).
+	blockSplits map[*ssa.BasicBlock]blockSplit
+	blockClaims map[*ssa.BasicBlock]bool
+
 	// Cached last FileSet lookup for checker.before, avoiding shared FileSet
 	// RWMutex contention across workers when comparing positions in the same file.
 	lastFile *token.File
