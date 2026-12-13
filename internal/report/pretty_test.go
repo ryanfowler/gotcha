@@ -89,7 +89,8 @@ func TestPretty(t *testing.T) {
 			" 12 │     return s.n\n" +
 			"    │              ^ 3. read after the goroutine starts\n" +
 			" 13 │ }\n" +
-			"    ┆\n" +
+			"    ┆ …\n" +
+			"    │\n" +
 			"  7 │ func (s *Store) set() { s.n = 1 }\n" +
 			"    │                           ^ 2. written in the goroutine\n" +
 			"    │                           ↳ through f (line 15) → s.set (line 4)\n" +
@@ -166,7 +167,8 @@ func TestPrettyRepeat(t *testing.T) {
 		"    ╭─ a.go:9:5 · 2 of 2\n" +
 		"  3 │ var x int\n" +
 		"    │     ~ 1. first\n" +
-		"    ┆\n" +
+		"    ┆ …\n" +
+		"    │\n" +
 		"  9 │ var y int\n" +
 		"    │     ^ 2. second\n" +
 		"    ╰─\n"
@@ -371,7 +373,7 @@ func TestPrettyDeepIndentAndAdjacentDecls(t *testing.T) {
 	if err := rep.WritePretty(&buf, PrettyOptions{Dir: root}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(buf.String(), "  5 │ }\n    ┆\n  6 │ func b() {\n") {
+	if !strings.Contains(buf.String(), "  5 │ }\n    │\n  6 │ func b() {\n") {
 		t.Errorf("missing gap between adjacent declarations:\n%s", buf.String())
 	}
 }
