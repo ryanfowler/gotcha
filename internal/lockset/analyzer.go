@@ -24,6 +24,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
+	"golang.org/x/tools/go/types/typeutil"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
@@ -268,6 +269,7 @@ func (a *pkgAnalysis) detectLocks() bool {
 		return false
 	}
 	var ops []*ssa.Value
+	var msets typeutil.MethodSetCache
 	scanFn := func(fn *ssa.Function) bool {
 		if fn == nil {
 			return false
@@ -279,9 +281,9 @@ func (a *pkgAnalysis) detectLocks() bool {
 					if _, isTP := types.Unalias(t).(*types.TypeParam); isTP {
 						return true
 					}
-					if pkg != nil && pkg.Prog != nil && !seenTypes[t] {
+					if !seenTypes[t] {
 						seenTypes[t] = true
-						ms := pkg.Prog.MethodSets.MethodSet(t)
+						ms := msets.MethodSet(t)
 						for i := range ms.Len() {
 							if f, ok := ms.At(i).Obj().(*types.Func); ok && foreignHasLock(f) {
 								return true

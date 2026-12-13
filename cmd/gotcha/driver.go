@@ -278,9 +278,10 @@ type resolvedPkgName struct {
 // lazily on demand so packages only pay objectpath.Object for objects they
 // actually query.
 //
-// factSet is not safe for concurrent use; within processNode all analyzers
-// execute sequentially on a single goroutine.
+// factSet is safe for concurrent use by analyzers running in parallel
+// within a single package.
 type factSet struct {
+	mu          sync.Mutex
 	pkg         *types.Package
 	ownObj      map[objFactKey]analysis.Fact
 	ownPkg      map[reflect.Type]analysis.Fact
@@ -325,6 +326,8 @@ func (s *factSet) importObjectFact(obj types.Object, ptr analysis.Fact) bool {
 	}
 	t := reflect.TypeOf(ptr)
 	pkg := obj.Pkg()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if pkg == s.pkg {
 		if v, ok := s.ownObj[objFactKey{obj: obj, t: t}]; ok {
 			copyFact(ptr, v)
@@ -375,6 +378,8 @@ func (s *factSet) exportObjectFact(obj types.Object, fact analysis.Fact) {
 	if obj.Pkg() != s.pkg {
 		panic(fmt.Sprintf("in package %s: ExportObjectFact(%s, %T): object belongs to another package", s.pkg, obj, fact))
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.ownObj == nil {
 		s.ownObj = make(map[objFactKey]analysis.Fact)
 	}
@@ -382,6 +387,8 @@ func (s *factSet) exportObjectFact(obj types.Object, fact analysis.Fact) {
 }
 
 func (s *factSet) allObjectFacts(filter map[reflect.Type]bool) []analysis.ObjectFact {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	var out []analysis.ObjectFact
 	for k, v := range s.ownObj {
 		if filter[k.t] {
@@ -423,6 +430,8 @@ func (s *factSet) importPackageFact(pkg *types.Package, ptr analysis.Fact) bool 
 		panic("nil package")
 	}
 	t := reflect.TypeOf(ptr)
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if pkg == s.pkg {
 		if v, ok := s.ownPkg[t]; ok {
 			copyFact(ptr, v)
@@ -444,6 +453,8 @@ func (s *factSet) importPackageFact(pkg *types.Package, ptr analysis.Fact) bool 
 }
 
 func (s *factSet) exportPackageFact(fact analysis.Fact) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.ownPkg == nil {
 		s.ownPkg = make(map[reflect.Type]analysis.Fact)
 	}
@@ -451,6 +462,8 @@ func (s *factSet) exportPackageFact(fact analysis.Fact) {
 }
 
 func (s *factSet) allPackageFacts(filter map[reflect.Type]bool) []analysis.PackageFact {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	var out []analysis.PackageFact
 	for t, v := range s.ownPkg {
 		if filter[t] {
@@ -848,7 +861,7 @@ func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCach
 				if ctx.Err() != nil {
 					return
 				}
-				if err := processNode(s, plan, sharedFset, node, cache); err != nil {
+				if err := processNode(s, plan, sharedFset, node, cache, workers); err != nil {
 					setErr(err)
 					return
 				}
@@ -904,7 +917,7 @@ func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCach
 	return res, nil
 }
 
-func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, node *pkgNode, cache *diskCache) error {
+func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, node *pkgNode, cache *diskCache, workers int) error {
 	shareTypes := sharedFset != nil
 	transDeps := node.transDeps
 	needForRdeps := len(node.rdeps) > 0
@@ -976,14 +989,44 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 	if node.isRoot {
 		parseMode |= parser.ParseComments
 	}
-	files := make([]*ast.File, 0, len(node.pkg.CompiledGoFiles))
-	for _, filename := range node.pkg.CompiledGoFiles {
-		f, err := parser.ParseFile(fset, filename, nil, parseMode)
-		if err != nil {
-			node.pkgErr = err
-			return nil
+	nFiles := len(node.pkg.CompiledGoFiles)
+	files := make([]*ast.File, nFiles)
+	if workers > 1 && nFiles >= 8 {
+		parseWorkers := min(workers, nFiles/2)
+		var nextIdx atomic.Int64
+		errs := make([]error, nFiles)
+		var pwg sync.WaitGroup
+		pwg.Add(parseWorkers)
+		for range parseWorkers {
+			go func() {
+				defer pwg.Done()
+				for {
+					i := int(nextIdx.Add(1) - 1)
+					if i >= nFiles {
+						return
+					}
+					f, err := parser.ParseFile(fset, node.pkg.CompiledGoFiles[i], nil, parseMode)
+					files[i] = f
+					errs[i] = err
+				}
+			}()
 		}
-		files = append(files, f)
+		pwg.Wait()
+		for _, err := range errs {
+			if err != nil {
+				node.pkgErr = err
+				return nil
+			}
+		}
+	} else {
+		for i, filename := range node.pkg.CompiledGoFiles {
+			f, err := parser.ParseFile(fset, filename, nil, parseMode)
+			if err != nil {
+				node.pkgErr = err
+				return nil
+			}
+			files[i] = f
+		}
 	}
 
 	// 2. Type-check against direct imports. When shareTypes is enabled
@@ -1158,88 +1201,174 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 		consumerCounts = plan.depConsumers
 	}
 	type localAction struct {
-		done    bool
-		remUses int
+		once    sync.Once
+		remUses atomic.Int32
 		result  any
 		err     error
 	}
+	// Pre-populate localActions before spawning goroutines so the map is
+	// strictly read-only during concurrent local analyzer execution.
 	localActions := make(map[*analysis.Analyzer]*localAction, len(consumerCounts)+len(analyzers))
-	var execLocal func(a *analysis.Analyzer) *localAction
-	execLocal = func(a *analysis.Analyzer) *localAction {
-		if act, ok := localActions[a]; ok && act.done {
-			return act
+	var addLocal func(a *analysis.Analyzer)
+	addLocal = func(a *analysis.Analyzer) {
+		if _, ok := localActions[a]; ok {
+			return
 		}
-		act := &localAction{done: true, remUses: consumerCounts[a]}
+		act := &localAction{}
+		act.remUses.Store(int32(consumerCounts[a]))
 		localActions[a] = act
-
-		inputs := make(map[*analysis.Analyzer]any, len(a.Requires))
 		for _, req := range a.Requires {
-			reqAct := execLocal(req)
-			if reqAct.err != nil {
-				act.err = reqAct.err
-				return act
+			addLocal(req)
+		}
+	}
+	for _, a := range analyzers {
+		addLocal(a)
+	}
+
+	// On non-root dependencies, only gotchanoreturn, gotchassa, and
+	// gotchaprovenance inspect AST files or types.Info. Track their remaining
+	// count so we can release files and info as soon as they finish, before
+	// lockset/VTA/races finish running.
+	type astRef struct {
+		files []*ast.File
+		info  *types.Info
+	}
+	var astHolder atomic.Pointer[astRef]
+	var remASTUses atomic.Int32
+	needsAST := func(a *analysis.Analyzer) bool {
+		if node.isRoot {
+			return true
+		}
+		switch a.Name {
+		case "gotchanoreturn", "gotchassa", "gotchaprovenance":
+			return true
+		default:
+			return false
+		}
+	}
+	astHolder.Store(&astRef{files: files, info: info})
+	if !node.isRoot {
+		var astConsumers int32
+		for a := range localActions {
+			if needsAST(a) {
+				astConsumers++
 			}
-			inputs[req] = reqAct.result
 		}
-
-		filter := plan.factFilters[a]
-		pass := &analysis.Pass{
-			Analyzer:     a,
-			Fset:         fset,
-			Files:        files,
-			OtherFiles:   node.pkg.OtherFiles,
-			IgnoredFiles: node.pkg.IgnoredFiles,
-			Pkg:          tpkg,
-			TypesInfo:    info,
-			TypesSizes:   sizes,
-			Module:       module,
-			ResultOf:     inputs,
-			Report:       func(analysis.Diagnostic) {},
-			ReadFile:     os.ReadFile,
-			ImportObjectFact: func(obj types.Object, fact analysis.Fact) bool {
-				return fsetFacts.importObjectFact(obj, fact)
-			},
-			ExportObjectFact: func(obj types.Object, fact analysis.Fact) {
-				fsetFacts.exportObjectFact(obj, fact)
-			},
-			AllObjectFacts: func() []analysis.ObjectFact {
-				return fsetFacts.allObjectFacts(filter)
-			},
-			ImportPackageFact: func(p *types.Package, fact analysis.Fact) bool {
-				return fsetFacts.importPackageFact(p, fact)
-			},
-			ExportPackageFact: func(fact analysis.Fact) {
-				fsetFacts.exportPackageFact(fact)
-			},
-			AllPackageFacts: func() []analysis.PackageFact {
-				return fsetFacts.allPackageFacts(filter)
-			},
+		remASTUses.Store(astConsumers)
+		// Drop stack references so astHolder owns the only reference on deps.
+		files = nil
+		info = nil
+		if astConsumers == 0 {
+			astHolder.Store(nil)
 		}
+	}
 
-		res, err := a.Run(pass)
-		// Immediately release prerequisite results whose last local consumer
-		// just finished (e.g. gotchanoreturn after gotchassa,
-		// provenance after checks, lockset after locks+races).
-		for _, req := range a.Requires {
-			if reqAct := localActions[req]; reqAct != nil {
-				reqAct.remUses--
-				if reqAct.remUses <= 0 {
-					reqAct.result = nil
+	var execLocal func(a *analysis.Analyzer) *localAction
+	execAll := func(list []*analysis.Analyzer) []*localAction {
+		acts := make([]*localAction, len(list))
+		if len(list) > 1 && workers > 1 {
+			var wg sync.WaitGroup
+			wg.Add(len(list) - 1)
+			for i := 1; i < len(list); i++ {
+				go func() {
+					defer wg.Done()
+					acts[i] = execLocal(list[i])
+				}()
+			}
+			acts[0] = execLocal(list[0])
+			wg.Wait()
+		} else {
+			for i, a := range list {
+				acts[i] = execLocal(a)
+			}
+		}
+		return acts
+	}
+	execLocal = func(a *analysis.Analyzer) *localAction {
+		act := localActions[a]
+		act.once.Do(func() {
+			inputs := make(map[*analysis.Analyzer]any, len(a.Requires))
+			reqActs := execAll(a.Requires)
+			for i, req := range a.Requires {
+				if reqActs[i].err != nil {
+					act.err = reqActs[i].err
+					return
+				}
+				inputs[req] = reqActs[i].result
+			}
+
+			var passFiles []*ast.File
+			var passInfo *types.Info
+			wantAST := needsAST(a)
+			if wantAST {
+				if ref := astHolder.Load(); ref != nil {
+					passFiles = ref.files
+					passInfo = ref.info
 				}
 			}
-		}
-		if err != nil {
-			act.err = fmt.Errorf("%s@%s: %w", a.Name, node.pkg.ID, err)
-			return act
-		}
-		if act.remUses > 0 {
-			act.result = res
-		}
+
+			filter := plan.factFilters[a]
+			pass := &analysis.Pass{
+				Analyzer:     a,
+				Fset:         fset,
+				Files:        passFiles,
+				OtherFiles:   node.pkg.OtherFiles,
+				IgnoredFiles: node.pkg.IgnoredFiles,
+				Pkg:          tpkg,
+				TypesInfo:    passInfo,
+				TypesSizes:   sizes,
+				Module:       module,
+				ResultOf:     inputs,
+				Report:       func(analysis.Diagnostic) {},
+				ReadFile:     os.ReadFile,
+				ImportObjectFact: func(obj types.Object, fact analysis.Fact) bool {
+					return fsetFacts.importObjectFact(obj, fact)
+				},
+				ExportObjectFact: func(obj types.Object, fact analysis.Fact) {
+					fsetFacts.exportObjectFact(obj, fact)
+				},
+				AllObjectFacts: func() []analysis.ObjectFact {
+					return fsetFacts.allObjectFacts(filter)
+				},
+				ImportPackageFact: func(p *types.Package, fact analysis.Fact) bool {
+					return fsetFacts.importPackageFact(p, fact)
+				},
+				ExportPackageFact: func(fact analysis.Fact) {
+					fsetFacts.exportPackageFact(fact)
+				},
+				AllPackageFacts: func() []analysis.PackageFact {
+					return fsetFacts.allPackageFacts(filter)
+				},
+			}
+
+			res, err := a.Run(pass)
+			// Immediately release prerequisite results whose last local consumer
+			// just finished (e.g. gotchanoreturn after gotchassa,
+			// provenance after checks, lockset after locks+races).
+			for _, req := range a.Requires {
+				if reqAct := localActions[req]; reqAct != nil {
+					if reqAct.remUses.Add(-1) <= 0 {
+						reqAct.result = nil
+					}
+				}
+			}
+			if !node.isRoot && wantAST {
+				if remASTUses.Add(-1) == 0 {
+					astHolder.Store(nil)
+				}
+			}
+			if err != nil {
+				act.err = fmt.Errorf("%s@%s: %w", a.Name, node.pkg.ID, err)
+				return
+			}
+			if act.remUses.Load() > 0 {
+				act.result = res
+			}
+		})
 		return act
 	}
 
-	for _, a := range analyzers {
-		act := execLocal(a)
+	for _, act := range execAll(analyzers) {
 		if act.err != nil {
 			return act.err
 		}
