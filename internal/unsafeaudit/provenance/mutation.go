@@ -29,6 +29,7 @@ func (a *pkgAnalysis) noteMutations(fn *ssa.Function) {
 		for _, p := range sliceParams(v) {
 			if idx := slices.Index(fn.Params, p); idx >= 0 && isByteSlice(p.Type()) {
 				a.addIndex(&sum.MutatesByteSliceParam, idx)
+				a.anyMutatesByteSlice = true
 			}
 		}
 	}
@@ -56,6 +57,29 @@ func (a *pkgAnalysis) noteMutations(fn *ssa.Function) {
 //	if !owned { b = slices.Clone(b) }
 //	b[0] = 1
 func sliceParams(v ssa.Value) []*ssa.Parameter {
+	// Fast path: follow linear chains without allocating a visited map.
+	cur := v
+	for range 32 {
+		switch x := cur.(type) {
+		case *ssa.Parameter:
+			return []*ssa.Parameter{x}
+		case *ssa.Slice:
+			cur = x.X
+		case *ssa.ChangeType:
+			cur = x.X
+		case *ssa.Call:
+			if reused, ok := appendInPlace(x.Common()); ok {
+				cur = reused
+			} else {
+				return nil
+			}
+		case *ssa.Phi:
+			goto slow
+		default:
+			return nil
+		}
+	}
+slow:
 	seen := make(map[ssa.Value]bool)
 	// walk returns the parameters behind v. ok is false if v can be
 	// memory that is not a parameter.
@@ -188,6 +212,9 @@ func (a *pkgAnalysis) mutated(call ssa.CallInstruction) []ssa.Value {
 			}
 		}
 		return out
+	}
+	if !a.anyMutatesByteSlice || !slices.ContainsFunc(args, func(v ssa.Value) bool { return isByteSlice(v.Type()) }) {
+		return nil
 	}
 	callees := a.prog.Callees(call)
 	if len(callees) == 0 {

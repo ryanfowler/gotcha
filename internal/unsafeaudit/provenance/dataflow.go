@@ -111,7 +111,8 @@ const maxRounds = 10
 // UnsafeSummary fact. Drivers can call this before building SSA for a
 // dependency package when only provenance facts are needed.
 func MayExportFacts(pkg *types.Package, info *types.Info, objFacts []analysis.ObjectFact) bool {
-	if hasImportedPointerFacts(pkg, objFacts) || pkgUsesUnsafeOrReflect(pkg, info) {
+	imp := scanImportedFacts(pkg, objFacts)
+	if imp.derivedResult || imp.readOnlyResult || imp.foreignResult || pkgUsesUnsafeOrReflect(pkg, info) {
 		return true
 	}
 	return pkgHasByteSliceParam(pkg)
@@ -192,34 +193,60 @@ func pkgHasByteSliceParam(pkg *types.Package) bool {
 	return false
 }
 
-func hasImportedPointerFacts(pkg *types.Package, objFacts []analysis.ObjectFact) bool {
+type importedFactFlags struct {
+	readOnlyResult   bool
+	foreignResult    bool
+	derivedResult    bool
+	mutatesByteSlice bool
+}
+
+func scanImportedFacts(pkg *types.Package, objFacts []analysis.ObjectFact) importedFactFlags {
+	var flags importedFactFlags
 	for _, of := range objFacts {
 		if of.Object.Pkg() == pkg {
 			continue
 		}
 		if s, ok := of.Fact.(*facts.UnsafeSummary); ok {
-			if len(s.DerivedResults) > 0 || len(s.ReadOnlyResults) > 0 || len(s.ForeignResults) > 0 {
-				return true
+			if len(s.ReadOnlyResults) > 0 {
+				flags.readOnlyResult = true
+			}
+			if len(s.ForeignResults) > 0 {
+				flags.foreignResult = true
+			}
+			if len(s.DerivedResults) > 0 {
+				flags.derivedResult = true
+			}
+			if len(s.MutatesByteSliceParam) > 0 {
+				flags.mutatesByteSlice = true
+			}
+			if flags.readOnlyResult && flags.foreignResult && flags.derivedResult && flags.mutatesByteSlice {
+				break
 			}
 		}
 	}
-	return false
+	return flags
 }
 
 func run(pass *analysis.Pass, factsOnly bool) (any, error) {
-	needPointerProv := !factsOnly || hasImportedPointerFacts(pass.Pkg, pass.AllObjectFacts()) || pkgUsesUnsafeOrReflect(pass.Pkg, pass.TypesInfo)
+	impFlags := scanImportedFacts(pass.Pkg, pass.AllObjectFacts())
+	hasImportedPtr := impFlags.derivedResult || impFlags.readOnlyResult || impFlags.foreignResult
+	needPointerProv := !factsOnly || hasImportedPtr || pkgUsesUnsafeOrReflect(pass.Pkg, pass.TypesInfo)
 	if factsOnly && !needPointerProv && !pkgHasByteSliceParam(pass.Pkg) {
 		return &Result{}, nil
 	}
 	prog := pass.ResultOf[engine.Analyzer].(*engine.Program)
 	a := &pkgAnalysis{
-		pass:             pass,
-		prog:             prog,
-		factsOnly:        factsOnly,
-		summaries:        make(map[*ssa.Function]*facts.UnsafeSummary, len(prog.Funcs)),
-		foreignSummaries: make(map[*ssa.Function]*facts.UnsafeSummary),
-		fields:           make(map[engine.FieldKey]token.Pos),
-		globals:          make(map[*ssa.Global]token.Pos),
+		pass:                pass,
+		prog:                prog,
+		factsOnly:           factsOnly,
+		summaries:           make(map[*ssa.Function]*facts.UnsafeSummary, len(prog.Funcs)),
+		foreignSummaries:    make(map[*ssa.Function]*facts.UnsafeSummary),
+		fields:              make(map[engine.FieldKey]token.Pos),
+		globals:             make(map[*ssa.Global]token.Pos),
+		anyReadOnlyResult:   impFlags.readOnlyResult,
+		anyForeignResult:    impFlags.foreignResult,
+		anyDerivedResult:    impFlags.derivedResult,
+		anyMutatesByteSlice: impFlags.mutatesByteSlice,
 	}
 	if !factsOnly {
 		a.exprs = conversionExprs(pass)
@@ -299,6 +326,13 @@ type pkgAnalysis struct {
 	globals map[*ssa.Global]token.Pos
 	changed bool
 
+	// Monotonic flags tracking whether any local or imported UnsafeSummary has
+	// non-empty entries for each field, gating dynamic VTA lookups.
+	anyReadOnlyResult   bool
+	anyForeignResult    bool
+	anyDerivedResult    bool
+	anyMutatesByteSlice bool
+
 	// values holds the pointer provenance of each value. See value.
 	values map[ssa.Value]*value
 	// derived holds the uintptr values that can hold an address made
@@ -372,6 +406,8 @@ func joinValues(a, b *value) *value {
 		return b
 	case b == nil:
 		return a
+	case a == b || a.equal(b):
+		return a
 	}
 	p := Join(Provenance{Kind: a.kind, OriginType: a.origin, OriginPos: a.pos},
 		Provenance{Kind: b.kind, OriginType: b.origin, OriginPos: b.pos})
@@ -399,6 +435,27 @@ func (a *pkgAnalysis) kind(v ssa.Value) *value {
 	return defaultValue(v.Type())
 }
 
+// isTrackedValue reports whether v is an SSA instruction whose provenance
+// transfer can produce something other than defaultValue(v.Type()).
+func isTrackedValue(v ssa.Value) bool {
+	switch x := v.(type) {
+	case *ssa.Alloc, *ssa.MakeSlice, *ssa.MakeMap, *ssa.MakeChan, *ssa.MakeClosure,
+		*ssa.FieldAddr, *ssa.IndexAddr, *ssa.Slice, *ssa.ChangeType, *ssa.Convert, *ssa.Phi:
+		return true
+	case *ssa.BinOp:
+		return isInteger(x.Type())
+	case *ssa.UnOp:
+		return x.Op == token.MUL
+	case *ssa.Call:
+		_, isTuple := x.Type().(*types.Tuple)
+		return !isTuple
+	case *ssa.Extract:
+		_, ok := x.Tuple.(*ssa.Call)
+		return ok
+	}
+	return false
+}
+
 // lookup returns the current provenance of an operand, or nil if the
 // fixpoint of its function did not reach it yet.
 func (a *pkgAnalysis) lookup(v ssa.Value) *value {
@@ -413,6 +470,9 @@ func (a *pkgAnalysis) lookup(v ssa.Value) *value {
 	case *ssa.Parameter, *ssa.FreeVar, *ssa.Function, *ssa.Builtin:
 		return defaultValue(v.Type())
 	}
+	if !isTrackedValue(v) {
+		return defaultValue(v.Type())
+	}
 	return nil
 }
 
@@ -421,18 +481,47 @@ func (a *pkgAnalysis) lookup(v ssa.Value) *value {
 // loop-carried values.
 const maxKindRounds = 8
 
-// computeKinds computes the pointer provenance of every value of fn.
+// computeKinds computes the pointer provenance of every tracked value of fn.
 //
 // A value in a loop can depend on itself through a phi node. The
-// function starts with "no information" for every value and applies the
-// transfer functions until nothing changes.
+// function starts with "no information" for every tracked value and applies
+// the transfer functions until nothing changes.
 func (a *pkgAnalysis) computeKinds(fn *ssa.Function) {
+	if len(fn.Blocks) == 1 {
+		// Single-block function: operands are defined earlier in the block.
+		// The only non-operand reads in transfer are loads from a local Alloc
+		// (loadLocal) or Convert (viewsString/aliasesString), which can read
+		// values stored later in the block. If none are present, one pass
+		// converges.
+		needFixpoint := false
+		for _, instr := range fn.Blocks[0].Instrs {
+			if u, ok := instr.(*ssa.UnOp); ok && u.Op == token.MUL {
+				switch u.X.(type) {
+				case *ssa.Alloc, *ssa.Convert:
+					needFixpoint = true
+				}
+				if needFixpoint {
+					break
+				}
+			}
+		}
+		if !needFixpoint {
+			for _, instr := range fn.Blocks[0].Instrs {
+				v, ok := instr.(ssa.Value)
+				if !ok || !isTrackedValue(v) {
+					continue
+				}
+				a.values[v] = a.transfer(v)
+			}
+			return
+		}
+	}
 	for range maxKindRounds {
 		changed := false
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
 				v, ok := instr.(ssa.Value)
-				if !ok {
+				if !ok || !isTrackedValue(v) {
 					continue
 				}
 				if val := a.transfer(v); !val.equal(a.values[v]) {
@@ -448,7 +537,7 @@ func (a *pkgAnalysis) computeKinds(fn *ssa.Function) {
 	// No fixpoint: the values of this function are not reliable.
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
-			if v, ok := instr.(ssa.Value); ok {
+			if v, ok := instr.(ssa.Value); ok && isTrackedValue(v) {
 				a.values[v] = defaultValue(v.Type())
 			}
 		}
@@ -818,6 +907,10 @@ func (a *pkgAnalysis) callResult(call *ssa.Call, idx int, t types.Type) *value {
 		}
 		return defaultValue(t)
 	}
+	wantReadOnly := a.anyReadOnlyResult && isByteSlice(t)
+	if !wantReadOnly && !a.anyForeignResult {
+		return defaultValue(t)
+	}
 	callees := a.prog.Callees(call)
 	if len(callees) == 0 {
 		return defaultValue(t)
@@ -920,6 +1013,7 @@ func (a *pkgAnalysis) summarizeKinds(fn *ssa.Function) {
 			// cannot tell which path ran.
 			if kind == ProvReadOnlyBytes {
 				a.addIndex(&sum.ReadOnlyResults, i)
+				a.anyReadOnlyResult = true
 			}
 			if c, isConst := res.(*ssa.Const); isConst && c.IsNil() {
 				continue // nil on an error path
@@ -931,6 +1025,7 @@ func (a *pkgAnalysis) summarizeKinds(fn *ssa.Function) {
 		t := fn.Signature.Results().At(i).Type()
 		if returns > 0 && foreign[i] && (isPointer(t) || isUnsafePointer(t)) {
 			a.addIndex(&sum.ForeignResults, i)
+			a.anyForeignResult = true
 		}
 	}
 	sum.ReturnsReadOnlyBytes = len(sum.ReadOnlyResults) > 0

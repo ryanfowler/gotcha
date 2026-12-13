@@ -543,6 +543,9 @@ func (a *pkgAnalysis) callTaint(call *ssa.Call, idx int) (taint, bool) {
 			hit: hit{pos: call.Pos(), label: "returned by " + name},
 		}, true
 	}
+	if !a.anyDerivedResult {
+		return taint{}, false
+	}
 	callees := a.prog.Callees(call)
 	if len(callees) == 0 {
 		return taint{}, false
@@ -590,6 +593,7 @@ func (a *pkgAnalysis) observe(fn *ssa.Function, instr ssa.Instruction, st state,
 		for i, res := range x.Results {
 			if _, ok := st[res]; ok {
 				a.addIndex(&sum.DerivedResults, i)
+				a.anyDerivedResult = true
 				sum.ReturnsDerivedUintptr = true
 			}
 		}
