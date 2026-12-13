@@ -128,7 +128,7 @@ func (c *checker) exportFacts() {
 				}
 				c.markCertainSpawns(s)
 				for _, g := range s.spawns {
-					if g.uncertain {
+					if g.uncertain || g.parallelBench {
 						continue
 					}
 					if len(rs.Spawns) >= maxFactSpawns {

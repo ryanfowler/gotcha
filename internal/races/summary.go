@@ -124,6 +124,10 @@ type spawn struct {
 	// calls t.Parallel(). Such subtests pause until the parent test returns
 	// and then run concurrently with each other, not with the parent body.
 	parallelSubtest bool
+	// parallelBench is true for a (*testing.B).RunParallel callback, which
+	// runs concurrently in multiple goroutines and finishes before RunParallel
+	// returns.
+	parallelBench bool
 	// uncertain is set lazily by markCertainSpawns when the instruction
 	// depends on program state. Always false on newly constructed spawns.
 	uncertain bool
@@ -316,6 +320,8 @@ func (c *checker) starters() map[*ssa.Function]bool {
 						mark(fn)
 					} else if _, ok := c.parallelSubtestFunc(x); ok {
 						mark(fn)
+					} else if _, ok := runParallelFunc(x); ok {
+						mark(fn)
 					} else if c.foreignHasSpawns(x) {
 						mark(fn)
 					} else if cbs, ok := c.resolveSliceLiteralCallbacks(x.Call.Value, nil); ok {
@@ -458,6 +464,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 	var onceLoc engine.Location
 	var hasOnce bool
 	var isParallelSubtest bool
+	var isParallelBench bool
 	var parallelCall *ssa.Call
 	goEnter := everySignal
 	if x, ok := call.(*ssa.Call); ok {
@@ -476,6 +483,10 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		} else if arg, ok := c.parallelSubtestFunc(x); ok {
 			isGo, isParallelSubtest = true, true
 			end = byIdle | bySignal
+			value, args = arg, nil
+		} else if arg, ok := runParallelFunc(x); ok {
+			isGo, isParallelBench = true, true
+			end = byIdle
 			value, args = arg, nil
 		}
 	}
@@ -640,8 +651,14 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		goWhole := func(a access) signals { return inner.freeAt(a.at) & goEnter }
 		s.spawns = append(s.spawns, spawn{
 			at: call, pos: call.Pos(), body: target.fn, ctx: target.ctx, starts: everySignal, leaves: everySignal,
-			accesses: thread(called, false, goWhole, func(a access) channel { return rest(a) | end }, nil, nil, true),
+			parallelBench: isParallelBench,
+			accesses:      thread(called, false, goWhole, func(a access) channel { return rest(a) | end }, nil, nil, true),
 		})
+		if isParallelBench {
+			// RunParallel joins all worker goroutines before returning, so do
+			// not propagate inner spawns as outliving the RunParallel call.
+			return
+		}
 		for _, g := range inner.spawns {
 			if len(s.spawns) >= maxSpawns {
 				break
@@ -655,7 +672,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			}
 			s.spawns = append(s.spawns, spawn{
 				at: call, pos: g.pos, body: g.body, ctx: g.ctx, starts: everySignal, leaves: everySignal,
-				parallelSubtest: g.parallelSubtest,
+				parallelSubtest: g.parallelSubtest, parallelBench: g.parallelBench,
 				accesses:        accesses,
 			})
 		}
@@ -696,7 +713,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			s.addSpawnAtEnd(c, d, spawn{
 				pos: g.pos, body: g.body, ctx: g.ctx,
 				starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
-				parallelSubtest: g.parallelSubtest,
+				parallelSubtest: g.parallelSubtest, parallelBench: g.parallelBench,
 				accesses:        thread(g.accesses, false, asIs, nothing, nil, nil, false),
 			})
 		}
@@ -732,7 +749,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		}
 		s.spawns = append(s.spawns, spawn{
 			at: call, pos: g.pos, body: g.body, ctx: g.ctx, starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
-			parallelSubtest: g.parallelSubtest,
+			parallelSubtest: g.parallelSubtest, parallelBench: g.parallelBench,
 			accesses:        thread(g.accesses, false, asIs, nothing, nil, nil, false),
 		})
 	}
@@ -882,7 +899,7 @@ func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, c
 			s.spawns = append(s.spawns, spawn{
 				at: call, pos: g.pos, body: g.body, ctx: g.ctx,
 				starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
-				parallelSubtest: g.parallelSubtest,
+				parallelSubtest: g.parallelSubtest, parallelBench: g.parallelBench,
 				accesses:        out,
 			})
 		}
@@ -1279,6 +1296,9 @@ func (c *checker) maySpawnInFunc(instr ssa.Instruction) bool {
 			return true
 		}
 		if _, _, ok := afterFunc(x); ok {
+			return true
+		}
+		if _, ok := runParallelFunc(x); ok {
 			return true
 		}
 		if c.foreignHasSpawns(x) {
@@ -1898,6 +1918,18 @@ func groupFunc(call *ssa.Call) (ssa.Value, bool) {
 		return call.Call.Args[2], true
 	}
 	return nil, false
+}
+
+// runParallelFunc returns the callback of a (*testing.B).RunParallel call.
+func runParallelFunc(call *ssa.Call) (ssa.Value, bool) {
+	if len(call.Call.Args) != 2 {
+		return nil, false
+	}
+	m, _ := testMethod(call)
+	if m == nil || m.Name() != "RunParallel" {
+		return nil, false
+	}
+	return call.Call.Args[1], true
 }
 
 // parallelSubtestFunc returns the callback of a t.Run(name, fn) call whose

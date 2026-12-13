@@ -434,6 +434,12 @@ func syncOrder(fn *ssa.Function) (ord order, ok bool) {
 			return order{release: bySignal}, true
 		}
 		return order{bySignal, bySignal}, true
+	case "testing":
+		// (*testing.PB).Next atomically claims iteration chunks and does not
+		// serialize concurrent goroutines running the RunParallel callback.
+		if recvName(obj) == "PB" && obj.Name() == "Next" {
+			return order{}, true
+		}
 	case "testing/synctest", "internal/synctest":
 		if obj.Name() == "Wait" || obj.Name() == "Sleep" {
 			return order{acquire: byIdle | bySignal}, true
