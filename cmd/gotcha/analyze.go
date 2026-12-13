@@ -63,10 +63,10 @@ func (o *options) register(fs *flag.FlagSet) {
 	fs.BoolVar(&o.includeTests, "include-tests", false,
 		"analyze _test.go files too")
 	fs.StringVar(&o.enable, "enable", "",
-		"comma-separated modules (locks, unsafe, races) or rules to run; the default is all modules. The rules "+
+		"comma-separated modules (locks, unsafe, races, leaks) or rules to run; the default is all modules. The rules "+
 			joinList(report.OptInRules())+" can report correct code; they run only if this list names them")
 	fs.StringVar(&o.disable, "disable", "",
-		"comma-separated modules (locks, unsafe, races) or rules not to run")
+		"comma-separated modules (locks, unsafe, races, leaks) or rules not to run")
 }
 
 // suite returns the analyzers and the rules that the options select.

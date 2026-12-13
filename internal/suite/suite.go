@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/lockset"
 	"github.com/ryanfowler/gotcha/internal/races"
@@ -29,7 +30,7 @@ type Config struct {
 	// packages.Config{Tests: true}). It overrides Locks.IncludeTests.
 	IncludeTests bool
 	// Enable and Disable hold names of modules ("locks", "unsafe",
-	// "races") and of rules. An empty Enable list selects all modules.
+	// "races", "leaks") and of rules. An empty Enable list selects all modules.
 	// Disable takes rules away from that selection. A module does not
 	// select its opt-in rules; see report.RuleInfo.
 	Enable, Disable []string
@@ -60,7 +61,7 @@ func New(cfg Config) (*Suite, error) {
 		return nil, fmt.Errorf("enable: %w", err)
 	}
 	if len(enabled) == 0 {
-		enabled, _ = expand([]string{report.ModuleLocks, report.ModuleUnsafe, report.ModuleRaces}, false)
+		enabled, _ = expand([]string{report.ModuleLocks, report.ModuleUnsafe, report.ModuleRaces, report.ModuleLeaks}, false)
 	}
 	disabled, err := expand(cfg.Disable, true)
 	if err != nil {
@@ -111,6 +112,13 @@ func New(cfg Config) (*Suite, error) {
 		depRacesCfg.FactsOnly = true
 		s.DepAnalyzers = append(s.DepAnalyzers, races.NewAnalyzer(depRacesCfg))
 	}
+	if modules[report.ModuleLeaks] {
+		leaksCfg := leaks.Config{
+			IncludeTests: cfg.IncludeTests,
+			Rules:        s.rules,
+		}
+		s.Analyzers = append(s.Analyzers, leaks.NewAnalyzer(leaksCfg))
+	}
 	return s, nil
 }
 
@@ -148,6 +156,8 @@ func (s *Suite) Findings(result any) []report.Finding {
 	case *checks.Result:
 		all = res.Findings
 	case *races.Result:
+		all = res.Findings
+	case *leaks.Result:
 		all = res.Findings
 	}
 	var out []report.Finding

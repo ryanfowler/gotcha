@@ -1,0 +1,118 @@
+// Package leaks is the leaks module of gotcha: goroutine and memory/resource
+// leaks that can be proven statically without false positives.
+//
+//   - goroutine-leak: a goroutine performs an unconditional blocking send on a
+//     local unbuffered channel while the caller can return without receiving;
+//   - http-body-leak: an *http.Response.Body from net/http is not closed on a
+//     successful return path;
+//   - defer-in-loop: a defer statement inside an unbounded loop (for {} or
+//     for range chan) can execute repeatedly without returning.
+package leaks
+
+import (
+	"fmt"
+	"go/token"
+	"maps"
+	"path/filepath"
+	"reflect"
+	"strings"
+
+	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// Config holds the parameters of the leaks module.
+type Config struct {
+	// IncludeTests makes code in _test.go files reportable.
+	IncludeTests bool
+	// Rules selects which rules to run. A nil map enables all rules.
+	Rules map[string]bool
+}
+
+func (c Config) enabled(rule string) bool {
+	return c.Rules == nil || c.Rules[rule]
+}
+
+// Result is the output of the leaks module for one package.
+type Result struct {
+	Findings []report.Finding
+}
+
+// Analyzer is the leaks module with the default configuration.
+var Analyzer = NewAnalyzer(Config{})
+
+// NewAnalyzer returns a leaks analyzer with the given configuration.
+func NewAnalyzer(cfg Config) *analysis.Analyzer {
+	cfg.Rules = maps.Clone(cfg.Rules)
+	return &analysis.Analyzer{
+		Name: "gotchaleaks",
+		Doc: "reports goroutine and memory/resource leaks\n\n" +
+			"goroutine-leak: a goroutine blocks forever sending on a local unbuffered\n" +
+			"channel after its caller returns without receiving.\n" +
+			"http-body-leak: an *http.Response.Body is not closed on a return path.\n" +
+			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
+		Requires:   []*analysis.Analyzer{engine.Analyzer},
+		ResultType: reflect.TypeFor[*Result](),
+		Run: func(pass *analysis.Pass) (any, error) {
+			prog := pass.ResultOf[engine.Analyzer].(*engine.Program)
+			c := &checker{
+				pass:     pass,
+				cfg:      cfg,
+				prog:     prog,
+				reported: make(map[token.Pos]bool),
+			}
+			if cfg.enabled(report.RuleGoroutineLeak) {
+				c.checkGoroutineLeaks()
+			}
+			if cfg.enabled(report.RuleHTTPBodyLeak) {
+				c.checkHTTPBodyLeaks()
+			}
+			if cfg.enabled(report.RuleDeferInLoop) {
+				c.checkDeferInLoops()
+			}
+			return &Result{Findings: c.findings}, nil
+		},
+	}
+}
+
+type checker struct {
+	pass     *analysis.Pass
+	cfg      Config
+	prog     *engine.Program
+	reported map[token.Pos]bool
+	findings []report.Finding
+}
+
+func (c *checker) skip(pos token.Pos) bool {
+	if !pos.IsValid() {
+		return false
+	}
+	return !c.cfg.IncludeTests && strings.HasSuffix(c.pass.Fset.Position(pos).Filename, "_test.go")
+}
+
+func (c *checker) at(pos token.Pos) string {
+	p := c.pass.Fset.Position(pos)
+	return fmt.Sprintf("%s:%d", filepath.Base(p.Filename), p.Line)
+}
+
+func (c *checker) emit(fn *ssa.Function, rule string, pos token.Pos, symbol, title, msg string, evidence []report.Evidence) {
+	if !c.cfg.enabled(rule) || !pos.IsValid() || c.skip(pos) || c.reported[pos] {
+		return
+	}
+	c.reported[pos] = true
+	f := report.Emit(c.pass, rule, pos, symbol, msg, evidence)
+	f.Title = title
+	f.Struct = engine.Frame(fn).RelString(c.pass.Pkg)
+	c.findings = append(c.findings, f)
+}
+
+func unreachableBlock(b *ssa.BasicBlock) bool {
+	if b == nil {
+		return true
+	}
+	fn := b.Parent()
+	return b == fn.Recover || (b != fn.Blocks[0] && len(b.Preds) == 0)
+}
