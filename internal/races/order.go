@@ -169,18 +169,29 @@ func (o *orders) call(instr ssa.CallInstruction) order {
 			}
 		}
 	}
-	if callee := common.StaticCallee(); callee != nil {
-		if ord, ok := syncOrder(callee); ok {
+	if sc := common.StaticCallee(); sc != nil {
+		if ord, ok := syncOrder(sc); ok {
 			return ord
 		}
+		if callee := o.prog.SoleCallee(instr); callee != nil {
+			if ord, local := o.funcs[callee]; local {
+				return ord
+			}
+			return o.foreign(callee, common)
+		}
+		if strings.HasPrefix(sc.Synthetic, "wrapper for ") {
+			return o.combineCallees(wrappedCallees(o.prog.CallGraph(), instr), common)
+		}
+		return unknownOrder
 	}
 	callees := o.prog.Callees(instr)
-	if len(callees) == 0 {
-		sc := common.StaticCallee()
-		if (sc == nil && o.prog.CanResolveDynamic(instr)) || (sc != nil && strings.HasPrefix(sc.Synthetic, "wrapper for ")) {
-			callees = wrappedCallees(o.prog.CallGraph(), instr)
-		}
+	if len(callees) == 0 && o.prog.CanResolveDynamic(instr) {
+		callees = wrappedCallees(o.prog.CallGraph(), instr)
 	}
+	return o.combineCallees(callees, common)
+}
+
+func (o *orders) combineCallees(callees []*ssa.Function, common *ssa.CallCommon) order {
 	if len(callees) == 0 {
 		return unknownOrder
 	}

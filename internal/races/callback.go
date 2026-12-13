@@ -449,7 +449,7 @@ func (c *checker) target(call ssa.CallInstruction, value ssa.Value, args []ssa.V
 // "wrapper for (*inner).inc"). It returns the wrapped local method and the
 // embedded field path prefix (e.g. ".inner") so receiver locations line up.
 func (c *checker) promotedTarget(call ssa.CallInstruction) (*ssa.Function, string) {
-	if !c.prog.CanResolveDynamic(call) {
+	if !call.Common().IsInvoke() || !c.prog.CanResolveDynamic(call) {
 		return nil, ""
 	}
 	cg := c.prog.CallGraph()

@@ -30,7 +30,7 @@ var NoWaitAnalyzer = &analysis.Analyzer{
 type WaitResult struct {
 	pkg          *ssa.Package
 	mayWait      map[*ssa.Function]bool
-	quietForeign map[string]map[string]bool
+	quietForeign map[string][]string
 }
 
 // IsQuietForeign reports whether obj (a function from another package) was
@@ -39,11 +39,16 @@ func (w *WaitResult) IsQuietForeign(obj *types.Func) bool {
 	if w == nil || obj == nil || obj.Pkg() == nil {
 		return false
 	}
+	list := w.quietForeign[obj.Pkg().Path()]
+	if len(list) == 0 {
+		return false
+	}
 	k := funcKey(obj)
 	if k == "" {
 		return false
 	}
-	return w.quietForeign[obj.Pkg().Path()][k]
+	_, found := slices.BinarySearch(list, k)
+	return found
 }
 
 // CanWait reports whether instr (executed directly in a function body, where a
@@ -98,17 +103,17 @@ func (w *WaitResult) foreignCallWaits(common *ssa.CallCommon, callee *ssa.Functi
 
 func runNoWait(pass *analysis.Pass) (any, error) {
 	prog := pass.ResultOf[engine.Analyzer].(*engine.Program)
-	quietForeign := make(map[string]map[string]bool)
+	var quietForeign map[string][]string
 	for _, pf := range pass.AllPackageFacts() {
 		if pf.Package == pass.Pkg {
 			continue
 		}
 		if nw, ok := pf.Fact.(*facts.NoWait); ok && len(nw.Funcs) > 0 {
-			set := make(map[string]bool, len(nw.Funcs))
-			for _, k := range nw.Funcs {
-				set[k] = true
+			if quietForeign == nil {
+				quietForeign = make(map[string][]string)
 			}
-			quietForeign[pf.Package.Path()] = set
+			// nw.Funcs is exported sorted and treated read-only.
+			quietForeign[pf.Package.Path()] = nw.Funcs
 		}
 	}
 	res := &WaitResult{

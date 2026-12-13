@@ -500,7 +500,13 @@ func (a *pkgAnalysis) closureEntry(fn *ssa.Function) (entry Entry, ready bool) {
 		}
 	}
 	entry = Entry{Once: true}
-	maybe := make(KeySet)
+	var maybe KeySet
+	addMaybe := func(k engine.LockKey) {
+		if maybe == nil {
+			maybe = make(KeySet)
+		}
+		maybe[k] = true
+	}
 	for i, u := range uses {
 		c := a.useContext(u, fn)
 		entry.Once = entry.Once && c.once
@@ -513,18 +519,23 @@ func (a *pkgAnalysis) closureEntry(fn *ssa.Function) (entry Entry, ready bool) {
 			// A lock that the uses hold in different modes is held,
 			// and possibly held in the stronger mode.
 			if prev, held := entry.Locks[k]; c.mixed[k] || (i > 0 && held && prev != mode) {
-				maybe[k] = true
+				addMaybe(k)
 			}
 			if i > 0 && !containsKey(entry.Locks, k) {
-				maybe[k] = true
+				addMaybe(k)
 			}
 		}
 		for k := range entry.Locks {
 			if !containsKey(c.locks, k) {
-				maybe[k] = true
+				addMaybe(k)
 			}
 		}
-		maps.Copy(maybe, c.maybe)
+		if len(c.maybe) > 0 {
+			if maybe == nil {
+				maybe = make(KeySet, len(c.maybe))
+			}
+			maps.Copy(maybe, c.maybe)
+		}
 		if i == 0 {
 			entry.Locks = c.locks
 		} else {
@@ -558,16 +569,24 @@ func containsKey(s LockSet, k engine.LockKey) bool {
 // container/heap does.
 func (a *pkgAnalysis) publicEntry(fn *ssa.Function, contexts []context) Entry {
 	var entry Entry
-	maybe := make(KeySet)
+	var maybe KeySet
 	for _, c := range contexts {
 		if !c.known {
 			continue // the assumed outside caller covers an unknown one
 		}
 		entry.Unknown = entry.Unknown || c.unnamed
 		for k := range c.locks {
+			if maybe == nil {
+				maybe = make(KeySet)
+			}
 			maybe[k] = true
 		}
-		maps.Copy(maybe, c.maybe)
+		if len(c.maybe) > 0 {
+			if maybe == nil {
+				maybe = make(KeySet, len(c.maybe))
+			}
+			maps.Copy(maybe, c.maybe)
+		}
 	}
 	if len(maybe) > 0 {
 		entry.Maybe = maybe
@@ -595,11 +614,16 @@ func recvTypeObj(t types.Type) *types.TypeName {
 // A call from a function that has no entry context yet gives none either,
 // and sets pending.
 func (a *pkgAnalysis) helperContexts(fn *ssa.Function, sites []*CallSite) (contexts []context, pending bool) {
+	uses := a.uses[fn]
+	if len(sites)+len(uses) > 0 {
+		contexts = make([]context, 0, len(sites)+len(uses))
+	}
+	fnInTest := a.inTestFile(fn)
 	for _, site := range sites {
 		if site.Caller == fn {
 			continue // a recursive call repeats the outer context
 		}
-		if a.inTestFile(site.Caller) && !a.inTestFile(fn) {
+		if !fnInTest && a.inTestFile(site.Caller) {
 			continue // a test may call a helper in ways production code does not
 		}
 		if a.entries[site.Caller] == nil {
@@ -612,8 +636,8 @@ func (a *pkgAnalysis) helperContexts(fn *ssa.Function, sites []*CallSite) (conte
 		c.site = site
 		contexts = append(contexts, c)
 	}
-	for _, u := range a.uses[fn] {
-		if a.inTestFile(u.in) && !a.inTestFile(fn) {
+	for _, u := range uses {
+		if !fnInTest && a.inTestFile(u.in) {
 			continue
 		}
 		if a.entries[u.in] == nil {
@@ -634,7 +658,7 @@ func (a *pkgAnalysis) stateAt(user *ssa.Function, instr ssa.Instruction, target 
 		return context{async: true}
 	}
 	if _, isGo := instr.(*ssa.Go); isGo {
-		return context{known: true, async: true, locks: LockSet{}}
+		return context{known: true, async: true}
 	}
 	site := uinfo.sites[instr]
 	if site == nil {
@@ -645,19 +669,18 @@ func (a *pkgAnalysis) stateAt(user *ssa.Function, instr ssa.Instruction, target 
 		return context{once: uentry.Once, async: uentry.Async}
 	}
 	c := context{
-		known:   true,
-		locks:   make(LockSet),
-		maybe:   make(KeySet),
-		mixed:   make(KeySet),
-		once:    uentry.Once,
-		async:   uentry.Async,
-		private: make(map[int]bool),
-		init:    a.runsInInit(user),
+		known: true,
+		once:  uentry.Once,
+		async: uentry.Async,
+		init:  a.runsInInit(user),
 	}
 	for k, mode := range locks {
 		names := keysInCallee(k, target, user, arg)
 		c.unnamed = c.unnamed || len(names) == 0
 		for _, ck := range names {
+			if c.locks == nil {
+				c.locks = make(LockSet)
+			}
 			c.locks[ck] = mode
 		}
 	}
@@ -666,8 +689,14 @@ func (a *pkgAnalysis) stateAt(user *ssa.Function, instr ssa.Instruction, target 
 		c.unnamed = c.unnamed || len(names) == 0
 		for _, ck := range names {
 			if _, held := c.locks[ck]; held {
+				if c.mixed == nil {
+					c.mixed = make(KeySet)
+				}
 				c.mixed[ck] = true
 			} else {
+				if c.maybe == nil {
+					c.maybe = make(KeySet)
+				}
 				c.maybe[ck] = true
 			}
 		}
@@ -675,6 +704,9 @@ func (a *pkgAnalysis) stateAt(user *ssa.Function, instr ssa.Instruction, target 
 	if target.Parent() == nil {
 		for i := range target.Params {
 			if v, ok := arg(i); ok && isPointer(v.Type()) && a.private(uinfo, uinfo.fresh, v, instr) {
+				if c.private == nil {
+					c.private = make(map[int]bool)
+				}
 				c.private[i] = true
 			}
 		}
@@ -751,6 +783,9 @@ func (a *pkgAnalysis) useContext(u use, target *ssa.Function) context {
 			return unknown // the wrapper holds a lock that has no name here
 		}
 		for _, ck := range keysInCallee(k, target, u.in, arg) {
+			if c.locks == nil {
+				c.locks = make(LockSet)
+			}
 			c.locks[ck] = t.Mode
 			delete(c.maybe, ck)
 			delete(c.mixed, ck)
@@ -800,10 +835,16 @@ func liftEntry(fn *ssa.Function, contexts []context, outliers *[]Outlier) Entry 
 	if len(contexts) == 0 {
 		return Entry{Unknown: true, Async: true}
 	}
-	entry := Entry{Locks: LockSet{}, Maybe: KeySet{}, Once: true, Init: true}
-	candidates := make(LockSet)
+	entry := Entry{Once: true, Init: true}
+	var candidates LockSet
 	known := 0
-	private := make(map[int]int) // parameter index -> contexts that pass a private object
+	var private map[int]int // parameter index -> contexts that pass a private object
+	addMaybe := func(k engine.LockKey) {
+		if entry.Maybe == nil {
+			entry.Maybe = make(KeySet)
+		}
+		entry.Maybe[k] = true
+	}
 	for _, c := range contexts {
 		entry.Once = entry.Once && c.once
 		entry.Init = entry.Init && c.init && c.known && !c.async
@@ -814,18 +855,24 @@ func liftEntry(fn *ssa.Function, contexts []context, outliers *[]Outlier) Entry 
 		known++
 		entry.Unknown = entry.Unknown || c.unnamed
 		for k, mode := range c.locks {
+			if candidates == nil {
+				candidates = make(LockSet)
+			}
 			prev, seen := candidates[k]
 			if !seen || mode < prev {
 				candidates[k] = mode
 			}
 			if c.mixed[k] || (seen && mode != prev) {
-				entry.Maybe[k] = true // held in different modes
+				addMaybe(k) // held in different modes
 			}
 		}
 		for k := range c.maybe {
-			entry.Maybe[k] = true
+			addMaybe(k)
 		}
 		for i := range c.private {
+			if private == nil {
+				private = make(map[int]int)
+			}
 			private[i]++
 		}
 	}
@@ -834,7 +881,7 @@ func liftEntry(fn *ssa.Function, contexts []context, outliers *[]Outlier) Entry 
 		// lock is a requirement.
 		entry.Unknown = true
 		for k := range candidates {
-			entry.Maybe[k] = true
+			addMaybe(k)
 		}
 		return entry.normalized()
 	}
@@ -878,8 +925,11 @@ func liftEntry(fn *ssa.Function, contexts []context, outliers *[]Outlier) Entry 
 				}
 			}
 		default:
-			entry.Maybe[t.Lock] = true
+			addMaybe(t.Lock)
 			continue
+		}
+		if entry.Locks == nil {
+			entry.Locks = make(LockSet)
 		}
 		entry.Locks[t.Lock] = t.Mode
 	}
@@ -1027,7 +1077,8 @@ func (a *pkgAnalysis) collectAffected(fn *ssa.Function, lock engine.LockKey, see
 }
 
 func (a *pkgAnalysis) inTestFile(fn *ssa.Function) bool {
-	return strings.HasSuffix(a.pass.Fset.Position(fn.Pos()).Filename, "_test.go")
+	f := a.pass.Fset.File(fn.Pos())
+	return f != nil && strings.HasSuffix(f.Name(), "_test.go")
 }
 
 // exportFacts attaches the final LockSummary to every declared function.
