@@ -646,11 +646,12 @@ func (c *checker) inspectFieldWGs() map[engine.FieldKey]*fieldWGInfo {
 		}
 		return info
 	}
+	onlyGoNamed := c.computeOnlyGoNamedFuncs()
 	for _, fn := range c.prog.Funcs {
 		if len(fn.Blocks) == 0 {
 			continue
 		}
-		onlyGo := isOnlyGoClosure(fn)
+		onlyGo := isOnlyGoClosure(fn) || onlyGoNamed[fn]
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
 				fa, ok := instr.(*ssa.FieldAddr)
@@ -710,6 +711,101 @@ func (c *checker) inspectFieldWGs() map[engine.FieldKey]*fieldWGInfo {
 		}
 	}
 	return c.fieldWGs
+}
+
+// computeOnlyGoNamedFuncs returns the set of unexported package-level
+// functions and methods whose every source reference in the package is the
+// callee of a go statement (never called synchronously, deferred, taken as a
+// function/method value or expression, referenced in a global initializer,
+// matching any interface method in the package, or marked with //go:linkname
+// or //export).
+func (c *checker) computeOnlyGoNamedFuncs() map[*ssa.Function]bool {
+	goCalleeIdents := make(map[*ast.Ident]bool)
+	directiveNames := make(map[string]bool)
+	for _, file := range c.pass.Files {
+		for _, cg := range file.Comments {
+			for _, cm := range cg.List {
+				text := cm.Text
+				if strings.HasPrefix(text, "//go:linkname ") || strings.HasPrefix(text, "//export ") {
+					fields := strings.Fields(text)
+					if len(fields) >= 2 {
+						directiveNames[fields[1]] = true
+					}
+				}
+			}
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			gs, ok := n.(*ast.GoStmt)
+			if !ok {
+				return true
+			}
+			switch fun := ast.Unparen(gs.Call.Fun).(type) {
+			case *ast.Ident:
+				goCalleeIdents[fun] = true
+			case *ast.SelectorExpr:
+				goCalleeIdents[fun.Sel] = true
+			}
+			return true
+		})
+	}
+
+	ifaceMethods := make(map[string]bool)
+	recordIface := func(t types.Type) {
+		if t == nil {
+			return
+		}
+		if iface, ok := t.Underlying().(*types.Interface); ok {
+			for i := range iface.NumMethods() {
+				ifaceMethods[iface.Method(i).Name()] = true
+			}
+		}
+	}
+	for _, tv := range c.pass.TypesInfo.Types {
+		recordIface(tv.Type)
+	}
+	for _, obj := range c.pass.TypesInfo.Defs {
+		if tn, ok := obj.(*types.TypeName); ok {
+			recordIface(tn.Type())
+		}
+	}
+
+	goUsed := make(map[*types.Func]bool)
+	nonGoUsed := make(map[*types.Func]bool)
+	for id, obj := range c.pass.TypesInfo.Uses {
+		fnObj, ok := obj.(*types.Func)
+		if !ok || fnObj.Pkg() != c.pass.Pkg {
+			continue
+		}
+		orig := fnObj.Origin()
+		if orig.Exported() {
+			continue
+		}
+		if goCalleeIdents[id] {
+			goUsed[orig] = true
+		} else {
+			nonGoUsed[orig] = true
+		}
+	}
+
+	res := make(map[*ssa.Function]bool)
+	for _, fn := range c.prog.Funcs {
+		if fn.Parent() != nil || fn.Synthetic != "" || fn.Origin() != nil {
+			continue
+		}
+		obj, ok := fn.Object().(*types.Func)
+		if !ok || obj == nil || obj.Exported() {
+			continue
+		}
+		orig := obj.Origin()
+		if !goUsed[orig] || nonGoUsed[orig] || directiveNames[orig.Name()] {
+			continue
+		}
+		if fn.Signature.Recv() != nil && ifaceMethods[orig.Name()] {
+			continue
+		}
+		res[fn] = true
+	}
+	return res
 }
 
 // isOnlyGoClosure reports whether closure fn is only ever launched via a go

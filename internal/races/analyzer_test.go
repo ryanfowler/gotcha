@@ -1568,6 +1568,177 @@ func (s *PrimeOnOtherBranchSrv) Do(prime bool) {
 	}()
 	s.wg.Add(1)
 }
+
+type NamedMethodAddSrv struct {
+	wg sync.WaitGroup
+}
+
+func (s *NamedMethodAddSrv) work() {
+	s.wg.Add(1)
+	defer s.wg.Done()
+}
+
+func (s *NamedMethodAddSrv) Start() {
+	go s.work()
+	s.wg.Wait() // want ` + "`" + `s\.wg\.Add is called at .* in the goroutine that starts at .* and s\.wg\.Wait can run here before Add` + "`" + `
+}
+
+type NamedFuncAddSrv struct {
+	wg sync.WaitGroup
+}
+
+func runNamedWorker(s *NamedFuncAddSrv) {
+	s.wg.Add(1)
+	defer s.wg.Done()
+}
+
+func (s *NamedFuncAddSrv) Start() {
+	go runNamedWorker(s)
+	s.wg.Wait() // want ` + "`" + `s\.wg\.Add is called at .* in the goroutine that starts at .* and s\.wg\.Wait can run here before Add` + "`" + `
+}
+
+// Safe: method is also called synchronously, so it may prime the WaitGroup.
+type SyncAndGoMethodSrv struct {
+	wg sync.WaitGroup
+}
+
+func (s *SyncAndGoMethodSrv) work() {
+	s.wg.Add(1)
+	defer s.wg.Done()
+}
+
+func (s *SyncAndGoMethodSrv) Start() {
+	s.work()
+	go s.work()
+	s.wg.Wait()
+}
+
+// Safe: exported method could be called synchronously by another package.
+type ExportedMethodSrv struct {
+	wg sync.WaitGroup
+}
+
+func (s *ExportedMethodSrv) Work() {
+	s.wg.Add(1)
+	defer s.wg.Done()
+}
+
+func (s *ExportedMethodSrv) Start() {
+	go s.Work()
+	s.wg.Wait()
+}
+
+// Safe: unexported method dispatched through a package-local interface.
+type localWorker interface {
+	runWork()
+}
+
+type IfaceMethodSrv struct {
+	wg sync.WaitGroup
+}
+
+func (s *IfaceMethodSrv) runWork() {
+	s.wg.Add(1)
+	defer s.wg.Done()
+}
+
+func (s *IfaceMethodSrv) Start() {
+	var w localWorker = s
+	w.runWork()
+	go s.runWork()
+	s.wg.Wait()
+}
+
+// Safe: method value called synchronously.
+type MethodValSrv struct {
+	wg sync.WaitGroup
+}
+
+func (s *MethodValSrv) mvWork() {
+	s.wg.Add(1)
+}
+
+func (s *MethodValSrv) Start() {
+	f := s.mvWork
+	f()
+	go s.mvWork()
+	s.wg.Wait()
+}
+
+// Safe: method expression called synchronously.
+type MethodExprSrv struct {
+	wg sync.WaitGroup
+}
+
+func (s *MethodExprSrv) meWork() {
+	s.wg.Add(1)
+}
+
+func (s *MethodExprSrv) Start() {
+	f := (*MethodExprSrv).meWork
+	f(s)
+	go s.meWork()
+	s.wg.Wait()
+}
+
+// Safe: referenced in global initializer.
+type GlobalInitSrv struct {
+	wg sync.WaitGroup
+}
+
+func initGlobalWorker(s *GlobalInitSrv) {
+	s.wg.Add(1)
+}
+
+var globalHook = initGlobalWorker
+
+func (s *GlobalInitSrv) Start() {
+	globalHook(s)
+	go initGlobalWorker(s)
+	s.wg.Wait()
+}
+
+// Safe: dispatched via type assertion on any.
+type AssertIfaceSrv struct {
+	wg sync.WaitGroup
+}
+
+func (s *AssertIfaceSrv) assertWork() {
+	s.wg.Add(1)
+}
+
+func callViaAssert(x any) {
+	x.(interface{ assertWork() }).assertWork()
+}
+
+func (s *AssertIfaceSrv) Start() {
+	callViaAssert(s)
+	go s.assertWork()
+	s.wg.Wait()
+}
+
+// Safe: dispatched via type-parameter constraint.
+type ConstraintIface interface {
+	constraintWork()
+}
+
+type ConstraintSrv struct {
+	wg sync.WaitGroup
+}
+
+func (s *ConstraintSrv) constraintWork() {
+	s.wg.Add(1)
+}
+
+func callViaConstraint[T ConstraintIface](t T) {
+	t.constraintWork()
+}
+
+func (s *ConstraintSrv) Start() {
+	callViaConstraint(s)
+	go s.constraintWork()
+	s.wg.Wait()
+}
 `,
 	})
 	if err != nil {
