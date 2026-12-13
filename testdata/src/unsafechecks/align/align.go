@@ -682,3 +682,50 @@ func UnsafeSliceDeadNegativeLenSafe() []byte {
 	}
 	return nil
 }
+
+// ---- unsafe.StringData on string constants.
+
+func StringDataSlicePastEnd() []byte {
+	return unsafe.Slice(unsafe.StringData("abc"), 10) // want `unsafe\.Slice with length 10 requires 10 bytes, but the object has only 3`
+}
+
+func StringDataStringPastEnd() string {
+	return unsafe.String(unsafe.StringData("abc"), 10) // want `unsafe\.String with length 10 requires 10 bytes, but the object has only 3`
+}
+
+func StringDataCastPastEnd() uint64 {
+	return *(*uint64)(unsafe.Pointer(unsafe.StringData("abc"))) // want `cast from \*byte to \*uint64: the code uses 8 bytes at this address, but the object has only 3`
+}
+
+func StringDataAddPastEnd() []byte {
+	p := (*byte)(unsafe.Add(unsafe.Pointer(unsafe.StringData("abcd")), 2))
+	return unsafe.Slice(p, 4) // want `unsafe\.Slice with length 4 requires 4 bytes, but the object has only 2`
+}
+
+func StringDataExactSafe() []byte {
+	return unsafe.Slice(unsafe.StringData("abc"), 3)
+}
+
+func StringDataSmallerSafe() string {
+	return unsafe.String(unsafe.StringData("abc"), 2)
+}
+
+func StringDataNonConstSafe(s string) []byte {
+	return unsafe.Slice(unsafe.StringData(s), 10)
+}
+
+func StringDataEmptyZeroSafe() []byte {
+	return unsafe.Slice(unsafe.StringData(""), 0)
+}
+
+func StringDataUTF8ExactBytesSafe() []byte {
+	return unsafe.Slice(unsafe.StringData("héllo"), 6)
+}
+
+func StringDataPhiSafe(c bool) []byte {
+	s := "ab"
+	if c {
+		s = "abcdefgh"
+	}
+	return unsafe.Slice(unsafe.StringData(s), 4)
+}
