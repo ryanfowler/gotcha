@@ -1495,6 +1495,39 @@ func mutatingStdlibArg(call *ssa.CallCommon) (ssa.Value, bool) {
 				return call.Args[0], true
 			}
 		}
+	case "encoding/csv":
+		switch recv {
+		case "Reader":
+			switch name {
+			case "Read", "ReadAll":
+				return call.Args[0], true
+			}
+		case "Writer":
+			switch name {
+			case "Write", "WriteAll", "Flush":
+				return call.Args[0], true
+			}
+		}
+	case "encoding/xml":
+		switch recv {
+		case "Decoder":
+			switch name {
+			case "Decode", "DecodeElement", "Token", "RawToken", "Skip":
+				return call.Args[0], true
+			}
+		case "Encoder":
+			switch name {
+			case "Encode", "EncodeElement", "EncodeToken", "Flush", "Close", "Indent":
+				return call.Args[0], true
+			}
+		}
+	case "text/tabwriter":
+		if recv == "Writer" {
+			switch name {
+			case "Init", "Write", "Flush":
+				return call.Args[0], true
+			}
+		}
 	case "compress/gzip":
 		switch recv {
 		case "Writer":
