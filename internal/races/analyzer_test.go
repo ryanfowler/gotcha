@@ -1895,3 +1895,327 @@ func MultipartStreamingUploadSafe() (io.Reader, string) {
 	})
 	analysistest.Run(t, dir, diagOnly(a), "p")
 }
+
+func TestPoolUseAfterPut(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import (
+	"bytes"
+	"fmt"
+	"slices"
+	"sync"
+)
+
+type item struct {
+	n     int
+	b     []byte
+	parts [][]byte
+	sub   struct{ b []byte }
+}
+
+func (x *item) reset() { x.b = nil }
+
+var itemPool = sync.Pool{New: func() any { return new(item) }}
+var bufPool = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+var slicePool = sync.Pool{New: func() any { b := make([]byte, 64); return &b }}
+
+func putBuf(b *bytes.Buffer) {
+	b.Reset()
+	bufPool.Put(b)
+}
+
+func putItemReset(x *item) {
+	x.b = nil
+	itemPool.Put(x)
+}
+
+func takeSlice(p *[]byte) {
+	*p = nil
+}
+
+// --- Positives ---
+
+func ParamReadAfterPut(x *item) int {
+	itemPool.Put(x)
+	return x.n // want ` + "`" + `^x is read here after being put into sync\.Pool` + "`" + `
+}
+
+func DirectReadAfterPut() int {
+	x := itemPool.Get().(*item)
+	x.n = 42
+	itemPool.Put(x)
+	return x.n // want ` + "`" + `^pooled object is read here after being put into sync\.Pool` + "`" + `
+}
+
+func DirectWriteAfterPut() {
+	x := itemPool.Get().(*item)
+	itemPool.Put(x)
+	x.n = 7 // want ` + "`" + `^pooled object is written here after being put into sync\.Pool` + "`" + `
+}
+
+func MethodCallAfterPut() string {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.WriteString("hello")
+	bufPool.Put(buf)
+	return buf.String() // want ` + "`" + `^pooled object is used here after being put into sync\.Pool` + "`" + `
+}
+
+func ReturnAfterDirectPut() *item {
+	x := itemPool.Get().(*item)
+	itemPool.Put(x)
+	return x // want ` + "`" + `^pooled object is returned here after being put into sync\.Pool` + "`" + `
+}
+
+func DeferPutReturnObject() *item {
+	x := itemPool.Get().(*item)
+	defer itemPool.Put(x)
+	return x // want ` + "`" + `^pooled object \(or a slice/pointer backed by it\) is returned here, but deferred sync\.Pool\.Put` + "`" + `
+}
+
+func DeferPutReturnBufferBytes() []byte {
+	buf := bufPool.Get().(*bytes.Buffer)
+	defer bufPool.Put(buf)
+	buf.WriteString("abc")
+	return buf.Bytes() // want ` + "`" + `^pooled object \(or a slice/pointer backed by it\) is returned here, but deferred sync\.Pool\.Put` + "`" + `
+}
+
+func DeferPutReturnBufferAvail() []byte {
+	buf := bufPool.Get().(*bytes.Buffer)
+	defer bufPool.Put(buf)
+	return buf.AvailableBuffer() // want ` + "`" + `^pooled object \(or a slice/pointer backed by it\) is returned here, but deferred sync\.Pool\.Put` + "`" + `
+}
+
+func DeferPutReturnSlicePtr() []byte {
+	bp := slicePool.Get().(*[]byte)
+	defer slicePool.Put(bp)
+	return (*bp)[:4] // want ` + "`" + `^pooled object \(or a slice/pointer backed by it\) is returned here, but deferred sync\.Pool\.Put` + "`" + `
+}
+
+func DeferPutNamedReturnPlain() (out []byte) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	defer bufPool.Put(buf)
+	buf.WriteString("abc")
+	out = buf.Bytes() // want ` + "`" + `^pooled object \(or a slice/pointer backed by it\) is returned here, but deferred sync\.Pool\.Put` + "`" + `
+	return
+}
+
+func DoubleDirectPut() {
+	x := itemPool.Get().(*item)
+	itemPool.Put(x)
+	itemPool.Put(x) // want ` + "`" + `^pooled object is put into sync\.Pool again here` + "`" + `
+}
+
+func DoubleDeferPut() {
+	x := itemPool.Get().(*item)
+	defer itemPool.Put(x)
+	defer itemPool.Put(x) // want ` + "`" + `^pooled object has a duplicate deferred sync\.Pool\.Put` + "`" + `
+}
+
+func DirectAndDeferPut() {
+	x := itemPool.Get().(*item)
+	defer itemPool.Put(x)
+	itemPool.Put(x) // want ` + "`" + `^pooled object is put into sync\.Pool here and again by deferred Put` + "`" + `
+}
+
+func WrapperDeferReturnBytes() []byte {
+	buf := bufPool.Get().(*bytes.Buffer)
+	defer putBuf(buf)
+	buf.WriteString("abc")
+	return buf.Bytes() // want ` + "`" + `^pooled object \(or a slice/pointer backed by it\) is returned here, but deferred sync\.Pool\.Put` + "`" + `
+}
+
+func WrapperDirectUseAfterPut() {
+	buf := bufPool.Get().(*bytes.Buffer)
+	putBuf(buf)
+	buf.Reset() // want ` + "`" + `^pooled object is used here after being put into sync\.Pool` + "`" + `
+}
+
+// --- Negatives (safe patterns) ---
+
+func SafeDeferReturnString() string {
+	buf := bufPool.Get().(*bytes.Buffer)
+	defer bufPool.Put(buf)
+	buf.WriteString("abc")
+	return buf.String()
+}
+
+func SafeDeferReturnCopiedBytes() []byte {
+	buf := bufPool.Get().(*bytes.Buffer)
+	defer bufPool.Put(buf)
+	buf.WriteString("abc")
+	return append([]byte(nil), buf.Bytes()...)
+}
+
+// Finding A: named return overwritten before return or by deferred closure.
+func SafeNamedReturnOverwrittenClone() (out []byte) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	defer bufPool.Put(buf)
+	out = buf.Bytes()
+	out = bytes.Clone(out)
+	return
+}
+
+func SafeNamedReturnExplicitReturnClone() (out []byte) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	defer bufPool.Put(buf)
+	out = buf.Bytes()
+	return slices.Clone(out)
+}
+
+func SafeNamedReturnOverwrittenNil() (r *item) {
+	x := itemPool.Get().(*item)
+	defer itemPool.Put(x)
+	r = x
+	r = nil
+	return
+}
+
+func SafeNamedReturnClonedInDefer() (out []byte) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	defer bufPool.Put(buf)
+	defer func() {
+		out = bytes.Clone(out)
+	}()
+	return buf.Bytes()
+}
+
+// Findings B, C, D: field/element slices, helper detach, non-reused fields.
+func SafeDetachViaMethodDefer() []byte {
+	x := itemPool.Get().(*item)
+	defer itemPool.Put(x)
+	b := x.b
+	x.reset()
+	return b
+}
+
+func SafeDetachViaMethodDirect() byte {
+	x := itemPool.Get().(*item)
+	b := x.b
+	x.reset()
+	itemPool.Put(x)
+	return b[0]
+}
+
+func SafeDetachViaWrapperDefer() []byte {
+	x := itemPool.Get().(*item)
+	defer putItemReset(x)
+	return x.b
+}
+
+func SafeDetachViaWrapperDirect() byte {
+	x := itemPool.Get().(*item)
+	b := x.b
+	putItemReset(x)
+	return b[0]
+}
+
+func SafeDetachSlicePtrViaHelper() []byte {
+	bp := slicePool.Get().(*[]byte)
+	defer slicePool.Put(bp)
+	b := *bp
+	takeSlice(bp)
+	return b
+}
+
+func SafeDetachNestedAndIndexed() ([]byte, []byte) {
+	x := itemPool.Get().(*item)
+	defer itemPool.Put(x)
+	a := x.sub.b
+	x.sub.b = nil
+	b := x.parts[0]
+	x.parts[0] = nil
+	return a, b
+}
+
+func SafeFieldNotReused(in []byte) []byte {
+	x := itemPool.Get().(*item)
+	defer itemPool.Put(x)
+	x.b = in
+	return x.b
+}
+
+func SafeDetachedSlicePtrDefer() []byte {
+	bp := slicePool.Get().(*[]byte)
+	b := *bp
+	*bp = nil
+	defer slicePool.Put(bp)
+	return b
+}
+
+// Finding E: printing pointer address after Put.
+func SafePrintfPointerAfterPut() {
+	x := itemPool.Get().(*item)
+	itemPool.Put(x)
+	_, _ = fmt.Printf("%p\n", x)
+}
+
+func SafeDeferReturnValueField() int {
+	x := itemPool.Get().(*item)
+	defer itemPool.Put(x)
+	return x.n
+}
+
+func SafeDeferReturnValueCopy() item {
+	x := itemPool.Get().(*item)
+	defer itemPool.Put(x)
+	return *x
+}
+
+func SafeNilCheckAfterPut() bool {
+	x := itemPool.Get().(*item)
+	itemPool.Put(x)
+	return x == nil
+}
+
+func SafeLenCapAfterSlicePut() int {
+	b := make([]byte, 10)
+	bufPool.Put(b)
+	return len(b) + cap(b)
+}
+
+func SafeReassignedFromGet() int {
+	x := itemPool.Get().(*item)
+	itemPool.Put(x)
+	x = itemPool.Get().(*item)
+	return x.n
+}
+
+func SafeNonDominatingPut(cond bool) int {
+	x := itemPool.Get().(*item)
+	if cond {
+		itemPool.Put(x)
+		return 0
+	}
+	return x.n
+}
+
+func SafeNilPut() {
+	itemPool.Put(nil)
+}
+
+func SafeConditionalDeferClosure(fail bool) (*item, bool) {
+	x := itemPool.Get().(*item)
+	var err bool
+	defer func() {
+		if err {
+			itemPool.Put(x)
+		}
+	}()
+	if fail {
+		err = true
+		return nil, false
+	}
+	return x, true
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := races.NewAnalyzer(races.Config{
+		Rules: map[string]bool{report.RulePoolUseAfterPut: true},
+	})
+	analysistest.Run(t, dir, diagOnly(a), "p")
+}

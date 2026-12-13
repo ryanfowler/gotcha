@@ -40,6 +40,7 @@ const (
 	RuleTestFatal           = "test-fatal-in-goroutine"
 	RuleWGAddInGoroutine    = "wg-add-in-goroutine"
 	RuleWGAddAfterGo        = "wg-add-after-go"
+	RulePoolUseAfterPut     = "pool-use-after-put"
 )
 
 // Module names, as used by the -enable and -disable flags.
@@ -106,6 +107,9 @@ var Rules = []RuleInfo{
 	{RuleSendAfterClose, ModuleRaces, SeverityError,
 		"Send on a channel after it was already closed on the same execution path",
 		"Sending on a closed channel panics. Move the close after all sends, or stop sending once the channel is closed.", false},
+	{RulePoolUseAfterPut, ModuleRaces, SeverityError,
+		"Object used or returned after being put back into a sync.Pool",
+		"Once an object is passed to sync.Pool.Put, another goroutine can obtain and modify it immediately. Copy any needed data before calling Put, and do not return a pooled object or slice backed by it when Put is deferred.", false},
 	{RuleMixedAtomic, ModuleRaces, SeverityWarning,
 		"Struct field accessed both with and without sync/atomic",
 		"An atomic access does not protect against a plain access at the same time. Use sync/atomic for every access, or give the field a type of sync/atomic, such as atomic.Int64. The code can be correct if the plain access cannot run at the same time as another goroutine.", true},
