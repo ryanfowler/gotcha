@@ -3,6 +3,7 @@ package locks
 import (
 	"go/types"
 
+	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/lockset"
 )
 
@@ -95,26 +96,31 @@ func (r *runner) immutableAfterInit(f *fieldStats) bool {
 // pointer to one, or an array of them. A slice or a map of such types is
 // not: the container itself is not safe to change.
 func isSyncPrimitive(t types.Type) bool {
-	switch u := t.Underlying().(type) {
-	case *types.Chan:
-		return true
-	case *types.Pointer:
-		return isSyncPrimitive(u.Elem())
-	case *types.Array:
-		return isSyncPrimitive(u.Elem())
-	}
-	named, ok := types.Unalias(t).(*types.Named)
-	if !ok || named.Obj().Pkg() == nil {
-		return false
-	}
-	switch named.Obj().Pkg().Path() {
-	case "sync/atomic":
-		return true
-	case "sync":
-		switch named.Obj().Name() {
-		case "Mutex", "RWMutex", "Once", "WaitGroup", "Cond", "Map", "Pool":
+	for range engine.MaxSteps {
+		switch u := t.Underlying().(type) {
+		case *types.Chan:
 			return true
+		case *types.Pointer:
+			t = u.Elem()
+			continue
+		case *types.Array:
+			t = u.Elem()
+			continue
 		}
+		named, ok := types.Unalias(t).(*types.Named)
+		if !ok || named.Obj().Pkg() == nil {
+			return false
+		}
+		switch named.Obj().Pkg().Path() {
+		case "sync/atomic":
+			return true
+		case "sync":
+			switch named.Obj().Name() {
+			case "Mutex", "RWMutex", "Once", "WaitGroup", "Cond", "Map", "Pool":
+				return true
+			}
+		}
+		return false
 	}
 	return false
 }

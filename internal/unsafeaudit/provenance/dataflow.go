@@ -562,12 +562,23 @@ func (a *pkgAnalysis) viewsString(p ssa.Value) bool {
 // dataFromString reports whether the function stores the data pointer of
 // a string into the Data field of the header in hdr.
 func (a *pkgAnalysis) dataFromString(hdr ssa.Value) bool {
+	return a.dataFromStringSeen(hdr, nil)
+}
+
+func (a *pkgAnalysis) dataFromStringSeen(hdr ssa.Value, seen map[ssa.Value]bool) bool {
+	if seen[hdr] {
+		return false
+	}
+	if seen == nil {
+		seen = make(map[ssa.Value]bool)
+	}
+	seen[hdr] = true
 	for _, ref := range *hdr.Referrers() {
 		// A composite literal is built in a temporary variable and then
 		// copied as a whole.
 		if store, ok := ref.(*ssa.Store); ok && store.Addr == hdr {
 			if load, ok := store.Val.(*ssa.UnOp); ok && load.Op == token.MUL {
-				if tmp, ok := load.X.(*ssa.Alloc); ok && tmp != hdr && tmp.Comment == "complit" && a.dataFromString(tmp) {
+				if tmp, ok := load.X.(*ssa.Alloc); ok && tmp != hdr && tmp.Comment == "complit" && a.dataFromStringSeen(tmp, seen) {
 					return true
 				}
 			}

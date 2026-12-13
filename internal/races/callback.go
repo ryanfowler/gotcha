@@ -59,8 +59,39 @@ func (x context) madeBy(fn *ssa.Function) bool {
 	return false
 }
 
+// resolveState tracks active recursion nodes and total steps across mutually
+// recursive callback resolution helpers so cycles and exponential blowup
+// cannot occur.
+type resolveState struct {
+	seen  map[ssa.Value]bool
+	steps int
+}
+
+func (s *resolveState) enter(v ssa.Value) bool {
+	if s.steps >= engine.MaxSteps {
+		return false
+	}
+	if s.seen == nil {
+		s.seen = make(map[ssa.Value]bool)
+	}
+	if s.seen[v] {
+		return false
+	}
+	s.steps++
+	s.seen[v] = true
+	return true
+}
+
+func (s *resolveState) leave(v ssa.Value) {
+	delete(s.seen, v)
+}
+
 // resolve returns the function that the value v holds in a context.
 func (c *checker) resolve(v ssa.Value, ctx context) (callback, bool) {
+	return c.resolveSeen(v, ctx, &resolveState{})
+}
+
+func (c *checker) resolveSeen(v ssa.Value, ctx context, state *resolveState) (callback, bool) {
 	// The limit ends a cycle of variables, as after "a = b; b = a".
 	for range engine.MaxSteps {
 		switch x := v.(type) {
@@ -85,16 +116,16 @@ func (c *checker) resolve(v ssa.Value, ctx context) (callback, bool) {
 					continue
 				}
 				if fa, ok := x.X.(*ssa.FieldAddr); ok && c.stable(fa) {
-					if cb, ok := c.resolveField(fa, ctx); ok {
+					if cb, ok := c.resolveFieldSeen(fa, ctx, state); ok {
 						return cb, true
 					}
 				}
-				if cbs, ok := c.resolveSliceLiteralCallbacks(x, ctx); ok && len(cbs) == 1 {
+				if cbs, ok := c.resolveSliceLiteralCallbacksSeen(x, ctx, state); ok && len(cbs) == 1 {
 					return cbs[0], true
 				}
 			}
 		case *ssa.Field:
-			if cbs, ok := c.resolveSliceLiteralCallbacks(x, ctx); ok && len(cbs) == 1 {
+			if cbs, ok := c.resolveSliceLiteralCallbacksSeen(x, ctx, state); ok && len(cbs) == 1 {
 				return cbs[0], true
 			}
 		}
@@ -107,6 +138,10 @@ func (c *checker) resolve(v ssa.Value, ctx context) (callback, bool) {
 // slice literal (such as "phases := []struct{ f func() }{{f: c.a}, {f: c.b}}")
 // when every element stored into that slot resolves to a known callback.
 func (c *checker) resolveSliceLiteralCallbacks(v ssa.Value, ctx context) ([]callback, bool) {
+	return c.resolveSliceLiteralCallbacksSeen(v, ctx, &resolveState{})
+}
+
+func (c *checker) resolveSliceLiteralCallbacksSeen(v ssa.Value, ctx context, state *resolveState) ([]callback, bool) {
 	var idx *ssa.IndexAddr
 	fieldIdx := -1
 	switch x := v.(type) {
@@ -157,9 +192,13 @@ func (c *checker) resolveSliceLiteralCallbacks(v ssa.Value, ctx context) ([]call
 	if !ok || arr.Referrers() == nil || arr.Parent() != v.Parent() {
 		return nil, false
 	}
+	if !state.enter(arr) {
+		return nil, false
+	}
+	defer state.leave(arr)
 	var out []callback
 	record := func(val ssa.Value) bool {
-		cb, ok := c.resolve(val, ctx)
+		cb, ok := c.resolveSeen(val, ctx, state)
 		if !ok {
 			return false
 		}
@@ -273,8 +312,12 @@ func soleStructStore(v ssa.Value) (ssa.Value, bool) {
 	return val, val != nil
 }
 
-// resolveField resolves a callback loaded from a stable struct field fa.
-func (c *checker) resolveField(fa *ssa.FieldAddr, ctx context) (callback, bool) {
+// resolveFieldSeen resolves a callback loaded from a stable struct field fa.
+func (c *checker) resolveFieldSeen(fa *ssa.FieldAddr, ctx context, state *resolveState) (callback, bool) {
+	if !state.enter(fa) {
+		return callback{}, false
+	}
+	defer state.leave(fa)
 	ptr, ok := fa.X.Type().Underlying().(*types.Pointer)
 	if !ok {
 		return callback{}, false
@@ -292,7 +335,7 @@ func (c *checker) resolveField(fa *ssa.FieldAddr, ctx context) (callback, bool) 
 			return cb, ok && cb.fn != nil
 		case *ssa.Alloc:
 			if _, val, ok := engine.SoleFieldStoreValue(x, name); ok {
-				return c.resolve(val, ctx)
+				return c.resolveSeen(val, ctx, state)
 			}
 			return callback{}, false
 		case *ssa.FreeVar:

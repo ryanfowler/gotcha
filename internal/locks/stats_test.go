@@ -67,6 +67,10 @@ func TestTypePredicates(t *testing.T) {
 			t.Errorf("isSyncPrimitive(%s) = false", typ)
 		}
 	}
+	recPtrObj := types.NewTypeName(token.NoPos, types.NewPackage("example.com/p", "p"), "RecPtr", nil)
+	recPtr := types.NewNamed(recPtrObj, nil, nil)
+	recPtr.SetUnderlying(types.NewPointer(recPtr))
+
 	notSync := []types.Type{
 		intT, plain, types.NewSlice(intT),
 		// A container of safe elements is not safe to change itself.
@@ -74,6 +78,7 @@ func TestTypePredicates(t *testing.T) {
 		types.NewMap(types.Typ[types.String], types.NewChan(types.SendRecv, intT)),
 		named("example.com/sync", "Mutex", empty),
 		named("sync", "Locker", types.NewInterfaceType(nil, nil)),
+		recPtr,
 	}
 	for _, typ := range notSync {
 		if isSyncPrimitive(typ) {

@@ -110,6 +110,17 @@ func (c *checker) checkLegacyHeader(fn *ssa.Function, instr ssa.Instruction) {
 // in the header: a uintptr made from a Go pointer, or the Data field of the
 // header of a real slice or string.
 func (c *checker) headerOfGoMemory(header *ssa.Alloc) bool {
+	return c.headerOfGoMemorySeen(header, nil)
+}
+
+func (c *checker) headerOfGoMemorySeen(header *ssa.Alloc, seen map[*ssa.Alloc]bool) bool {
+	if seen[header] {
+		return false
+	}
+	if seen == nil {
+		seen = make(map[*ssa.Alloc]bool)
+	}
+	seen[header] = true
 	ofValue := func(addr ssa.Value) bool {
 		view, ok := addr.(*ssa.Convert)
 		return ok && isUnsafePointer(view.X.Type())
@@ -125,7 +136,7 @@ func (c *checker) headerOfGoMemory(header *ssa.Alloc) bool {
 				return true
 			}
 			// SSA form can build a composite literal in a variable of its own.
-			if lit, ok := load.X.(*ssa.Alloc); ok && lit != header && lit.Comment == "complit" && c.headerOfGoMemory(lit) {
+			if lit, ok := load.X.(*ssa.Alloc); ok && lit != header && lit.Comment == "complit" && c.headerOfGoMemorySeen(lit, seen) {
 				return true
 			}
 		case *ssa.FieldAddr:

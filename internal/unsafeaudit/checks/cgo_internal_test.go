@@ -27,6 +27,8 @@ type Iface struct{ V any }
 type Gen[T any] struct{ V T }
 type GenInt = Gen[int]
 type GenStr = Gen[string]
+type RecPtr *RecPtr
+type RecPtrField struct{ P RecPtr }
 `
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "p.go", src, 0)
@@ -49,8 +51,9 @@ type GenStr = Gen[string]
 		"Zero":   {},
 		"List":   {"Next", "pointer", true},
 		"Iface":  {"V", "interface", true},
-		"GenInt": {},
-		"GenStr": {"V", "string", true},
+		"GenInt":      {},
+		"GenStr":      {"V", "string", true},
+		"RecPtrField": {"P", "pointer", true},
 	} {
 		path, kind, found := goPointer(pkg.Scope().Lookup(name).Type())
 		if path != want.path || kind != want.kind || found != want.found {

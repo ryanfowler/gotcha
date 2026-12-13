@@ -288,6 +288,45 @@ func SemaphoreAcquireCancelSyncNoRace() int {
 	analysistest.Run(t, dir, diagOnly(races.Analyzer), "p")
 }
 
+// TestCallbackResolutionCycles checks that self-referential slice literals and
+// cyclic struct callback fields terminate instead of overflowing the stack.
+func TestCallbackResolutionCycles(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+func SwapSliceLiteral(a, b func()) {
+	fns := []func(){a, b}
+	fns[0], fns[1] = fns[1], fns[0]
+	for _, fn := range fns {
+		go fn()
+	}
+}
+
+func SelfAssignSliceLiteral(a func()) {
+	fns := []func(){a}
+	fns[0] = fns[0]
+	go fns[0]()
+}
+
+type holder struct {
+	fn func()
+}
+
+func CyclicStructField() {
+	var a, b holder
+	a.fn = b.fn
+	b.fn = a.fn
+	go a.fn()
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analysistest.Run(t, dir, diagOnly(races.Analyzer), "p")
+}
+
 // discard hides the "no diagnostic was reported" errors of a run whose
 // diagnostics the test checks itself.
 type discard struct{ *testing.T }

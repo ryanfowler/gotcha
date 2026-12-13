@@ -228,7 +228,11 @@ func goPointer(t types.Type) (path, kind string, found bool) {
 	case *types.Pointer:
 		// Look through all pointer levels: **C.char is a C pointer.
 		base := u.Elem()
-		for inner := pointee(base); inner != nil; inner = pointee(base) {
+		for range engine.MaxSteps {
+			inner := pointee(base)
+			if inner == nil {
+				break
+			}
 			base = inner
 		}
 		// cgo gives a pointer to an incomplete C type or to a C
