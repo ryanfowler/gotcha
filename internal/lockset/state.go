@@ -234,6 +234,9 @@ type State struct {
 	// locks holds the status of every lock that the function may have
 	// changed. A lock that is absent has the default status.
 	locks map[engine.LockKey]status
+	// locksShared is true when locks is shared with another State or Held
+	// snapshot and must be cloned before mutation.
+	locksShared bool
 	// weak is true if the function released a lock that has no canonical
 	// key. That lock can be any lock: the default status becomes
 	// "possibly still held".
@@ -270,10 +273,23 @@ func (s *State) status(k engine.LockKey) status {
 // that equal states have equal maps.
 func (s *State) set(k engine.LockKey, st status) {
 	if st == defaultStatus(s.weak) {
+		if _, ok := s.locks[k]; !ok {
+			return
+		}
+		if s.locksShared {
+			s.locks = maps.Clone(s.locks)
+			s.locksShared = false
+		}
 		delete(s.locks, k)
 	} else {
+		if cur, ok := s.locks[k]; ok && cur == st {
+			return
+		}
 		if s.locks == nil {
 			s.locks = make(map[engine.LockKey]status)
+		} else if s.locksShared {
+			s.locks = maps.Clone(s.locks)
+			s.locksShared = false
 		}
 		s.locks[k] = st
 	}
@@ -297,17 +313,23 @@ func (s *State) MustHeld() LockSet {
 	return out
 }
 
-// Clone returns a deep copy. Effects are immutable and are shared.
+// Clone returns a copy of s. The locks map is shared copy-on-write and cloned
+// on the first mutation. Effects are immutable and are shared.
+// The empty-map path must not write to s (emptyLockState is shared globally).
 func (s *State) Clone() *State {
 	var locks map[engine.LockKey]status
+	shared := false
 	if len(s.locks) > 0 {
-		locks = maps.Clone(s.locks)
+		locks = s.locks
+		s.locksShared = true
+		shared = true
 	}
 	return &State{
-		locks:      locks,
-		weak:       s.weak,
-		unknown:    s.unknown,
-		DeferStack: slices.Clone(s.DeferStack),
+		locks:       locks,
+		locksShared: shared,
+		weak:        s.weak,
+		unknown:     s.unknown,
+		DeferStack:  slices.Clone(s.DeferStack),
 	}
 }
 
@@ -343,6 +365,7 @@ func (s *State) weaken() {
 	const must = facts.MustIfFree | facts.MustIfHeld
 	old := s.locks
 	s.locks = make(map[engine.LockKey]status, len(old))
+	s.locksShared = false
 	s.weak = true
 	for k, st := range old {
 		st.bits &^= must
@@ -461,13 +484,15 @@ type Held struct {
 	unknown bool
 }
 
-// Snapshot copies the lock part of the state.
+// Snapshot returns an immutable view of the lock part of the state, sharing
+// the underlying map copy-on-write. The empty-map path must not write to s
+// (emptyLockState is shared globally).
 func (s *State) Snapshot() Held {
-	var locks map[engine.LockKey]status
-	if len(s.locks) > 0 {
-		locks = maps.Clone(s.locks)
+	if len(s.locks) == 0 {
+		return Held{weak: s.weak, unknown: s.unknown > 0}
 	}
-	return Held{locks: locks, weak: s.weak, unknown: s.unknown > 0}
+	s.locksShared = true
+	return Held{locks: s.locks, weak: s.weak, unknown: s.unknown > 0}
 }
 
 func (h Held) status(k engine.LockKey) status {
