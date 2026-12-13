@@ -1131,7 +1131,11 @@ func TestSendAfterCloseAndDeferBranchDoubleClose(t *testing.T) {
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"p/p.go": `package p
 
-import "os"
+import (
+	"os"
+	"runtime"
+	"testing"
+)
 
 type stableHolder struct {
 	ch chan int
@@ -1190,6 +1194,81 @@ func DeferCloseAndConditionalFieldClose(h *stableHolder, x bool) {
 	if x {
 		close(h.ch) // want ` + "`" + `channel h\.ch is closed here and again by deferred close` + "`" + `
 	}
+}
+
+func DeferCloseAndPanicBranch(x bool) {
+	ch := make(chan int)
+	defer close(ch)
+	if x {
+		close(ch) // want ` + "`" + `channel .* is closed here and again by deferred close` + "`" + `
+		panic("boom")
+	}
+}
+
+func DeferCloseAndGoexitBranch(x bool) {
+	ch := make(chan int)
+	defer close(ch)
+	if x {
+		close(ch) // want ` + "`" + `channel .* is closed here and again by deferred close` + "`" + `
+		runtime.Goexit()
+	}
+}
+
+func DeferCloseAndTestFatalBranch(t *testing.T, x bool) {
+	ch := make(chan int)
+	defer close(ch)
+	if x {
+		close(ch) // want ` + "`" + `channel .* is closed here and again by deferred close` + "`" + `
+		t.Fatal("boom")
+	}
+}
+
+const alwaysExit = true
+
+func DeferCloseConstBranchExitSafe() {
+	ch := make(chan int)
+	defer close(ch)
+	close(ch)
+	if alwaysExit {
+		os.Exit(1)
+	}
+}
+
+func CloseThenDeferCloseAndPanic() {
+	ch := make(chan int)
+	close(ch) // want ` + "`" + `channel .* is closed here and again by deferred close` + "`" + `
+	defer close(ch)
+	panic("boom")
+}
+
+func DeferCloseAndBlockingSelectForeverSafe(in, done chan int) {
+	ch := make(chan int)
+	defer close(ch)
+	close(ch)
+	for {
+		select {
+		case <-in:
+		case <-done:
+		}
+	}
+}
+
+func DeferCloseAndEmptySelectSafe() {
+	ch := make(chan int)
+	defer close(ch)
+	close(ch)
+	select {}
+}
+
+func dieExit() {
+	os.Exit(1)
+}
+
+func DeferCloseAndDieWrapperSafe() {
+	ch := make(chan int)
+	defer close(ch)
+	close(ch)
+	dieExit()
 }
 
 // --- Traps (must stay silent) ---
