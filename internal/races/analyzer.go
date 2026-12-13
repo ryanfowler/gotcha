@@ -73,6 +73,10 @@ var Analyzer = NewAnalyzer(Config{})
 // NewAnalyzer returns a races analyzer with the given configuration.
 func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	cfg.Rules = maps.Clone(cfg.Rules)
+	locksetAnalyzer := lockset.Analyzer
+	if cfg.FactsOnly {
+		locksetAnalyzer = lockset.FactsOnlyAnalyzer
+	}
 	return &analysis.Analyzer{
 		Name: "gotcharaces",
 		Doc: "reports data races that need no mutex to be seen\n\n" +
@@ -83,7 +87,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"mixed-atomic-access: a struct field is used with sync/atomic in one\n" +
 			"place and without it in another.\n" +
 			"test-use-after-end: a goroutine can use a test after the test ends.",
-		Requires:   []*analysis.Analyzer{engine.Analyzer, lockset.Analyzer},
+		Requires:   []*analysis.Analyzer{engine.Analyzer, locksetAnalyzer},
 		FactTypes:  []analysis.Fact{new(facts.RaceSummary), new(facts.AtomicFields)},
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {
@@ -107,7 +111,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 				summaries: make(map[summaryKey]*summary),
 				reached:   make(map[summaryKey]map[*ssa.Function]bool),
 			}
-			for _, fi := range pass.ResultOf[lockset.Analyzer].(*lockset.Result).Funcs {
+			for _, fi := range pass.ResultOf[locksetAnalyzer].(*lockset.Result).Funcs {
 				c.locks[fi.Fn] = fi
 			}
 			if needGoroutines || needAtomics {
