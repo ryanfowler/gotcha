@@ -191,12 +191,8 @@ func (c *checker) findReassigned() {
 	for _, fn := range c.prog.Funcs {
 		// A store to a new object is construction. Package lockset also
 		// knows the objects that a constructor helper gets.
-		private := make(map[*ssa.FieldAddr]bool)
-		if fi := c.locks[fn]; fi != nil {
-			for _, t := range fi.Touches {
-				private[t.Addr] = t.Private && t.Kind == facts.AccessWrite
-			}
-		}
+		var private map[*ssa.FieldAddr]bool
+		privateBuilt := false
 		var fresh engine.Freshness
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
@@ -206,7 +202,25 @@ func (c *checker) findReassigned() {
 				}
 				switch addr := store.Addr.(type) {
 				case *ssa.FieldAddr:
-					if key, ok := engine.ResolveFieldKey(addr); ok && !private[addr] && !fresh.Private(addr, store) {
+					key, ok := engine.ResolveFieldKey(addr)
+					if !ok || c.reassigned[key] {
+						continue
+					}
+					if !privateBuilt {
+						privateBuilt = true
+						// Each FieldAddr has at most one Touch in fi.Touches.
+						if fi := c.locks[fn]; fi != nil {
+							for _, t := range fi.Touches {
+								if t.Private && t.Kind == facts.AccessWrite {
+									if private == nil {
+										private = make(map[*ssa.FieldAddr]bool)
+									}
+									private[t.Addr] = true
+								}
+							}
+						}
+					}
+					if !private[addr] && !fresh.Private(addr, store) {
 						c.reassigned[key] = true
 					}
 				case *ssa.Global:
