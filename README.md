@@ -85,6 +85,7 @@ Put the flags before the packages. Run `gotcha check -h` to see all the flags.
 | `test-use-after-end` | `races` | A goroutine that can use a test after the test ends |
 | `test-fatal-in-goroutine` | `races` | A goroutine that calls `Fatal`, `FailNow`, or `Skip` on a test |
 | `wg-add-in-goroutine` | `races` | A `sync.WaitGroup.Add` called inside a goroutine that `Wait` can outrun |
+| `wg-add-after-go` | `races` | A `sync.WaitGroup.Add` called after a `go` statement whose goroutine calls `Done` |
 | `mixed-atomic-access` (opt-in) | `races` | A field that is accessed both with and without `sync/atomic` |
 | `uintptr-safepoint` | `unsafe` | A `uintptr` from a Go pointer that is live across a garbage collector safepoint |
 | `unsafe-align` | `unsafe` | A pointer cast that accesses memory after an object, or misaligns a pointer |

@@ -28,6 +28,7 @@ const RACE_RULES = [
   "test-use-after-end",
   "test-fatal-in-goroutine",
   "wg-add-in-goroutine",
+  "wg-add-after-go",
 ];
 
 // The cell statuses, worst first. A cell with several accesses shows

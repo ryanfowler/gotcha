@@ -31,6 +31,9 @@ const (
 	// useWaitGroup is a sync.WaitGroup.Add (a write) or Wait (a read).
 	// Calling Add inside a goroutine while Wait can run before it is a race.
 	useWaitGroup
+	// useWaitGroupDone is a sync.WaitGroup.Done (or Add with a negative delta).
+	// Calling Add after the go statement while Done can run before it panics.
+	useWaitGroupDone
 )
 
 func (a access) verb() string {
@@ -43,6 +46,8 @@ func (a access) verb() string {
 		return "added to"
 	case a.use == useWaitGroup:
 		return "waited on"
+	case a.use == useWaitGroupDone:
+		return "marked done"
 	case a.use == useChannel && a.write:
 		return "closed"
 	case a.use == useChannel:
@@ -95,49 +100,70 @@ func (c *checker) channelUses(instr ssa.Instruction) []access {
 }
 
 // waitGroupUse returns an access for (*sync.WaitGroup).Add (write) with a
-// positive constant delta, or (*sync.WaitGroup).Wait (read).
+// positive constant delta, (*sync.WaitGroup).Wait (read), or
+// (*sync.WaitGroup).Done / Add(-k) (useWaitGroupDone).
 func (c *checker) waitGroupUse(instr ssa.Instruction) (access, bool) {
-	if !c.cfg.enabled(report.RuleWGAddInGoroutine) {
+	wantInGo := c.cfg.enabled(report.RuleWGAddInGoroutine)
+	wantAfterGo := c.cfg.enabled(report.RuleWGAddAfterGo)
+	if !wantInGo && !wantAfterGo {
 		return access{}, false
 	}
-	call, ok := instr.(*ssa.Call)
+	ci, ok := instr.(ssa.CallInstruction)
 	if !ok {
 		return access{}, false
 	}
-	callee := call.Call.StaticCallee()
-	if callee == nil || len(call.Call.Args) == 0 {
+	if _, isGo := instr.(*ssa.Go); isGo {
+		return access{}, false
+	}
+	common := ci.Common()
+	callee := common.StaticCallee()
+	if callee == nil || len(common.Args) == 0 {
 		return access{}, false
 	}
 	m, ok := callee.Object().(*types.Func)
 	if !ok || !isWaitGroupMethod(m) {
 		return access{}, false
 	}
+	u := useWaitGroup
 	var isAdd bool
 	switch m.Name() {
 	case "Add":
-		if len(call.Call.Args) != 2 {
+		if len(common.Args) != 2 {
 			return access{}, false
 		}
-		k, isConst := call.Call.Args[1].(*ssa.Const)
+		k, isConst := common.Args[1].(*ssa.Const)
 		if !isConst || k.Value == nil {
 			return access{}, false
 		}
-		if n, exact := constant.Int64Val(k.Value); !exact || n <= 0 {
+		n, exact := constant.Int64Val(k.Value)
+		if !exact || n == 0 {
 			return access{}, false
 		}
-		isAdd = true
+		if n > 0 {
+			isAdd = true
+		} else {
+			if !wantAfterGo {
+				return access{}, false
+			}
+			u = useWaitGroupDone
+		}
 	case "Wait":
-		if len(call.Call.Args) != 1 {
+		if !wantInGo || len(common.Args) != 1 {
 			return access{}, false
 		}
+	case "Done":
+		if !wantAfterGo || len(common.Args) != 1 {
+			return access{}, false
+		}
+		u = useWaitGroupDone
 	default:
 		return access{}, false
 	}
-	l, ok := c.locator().Locate(call.Call.Args[0])
+	l, ok := c.locator().Locate(common.Args[0])
 	if !ok {
 		return access{}, false
 	}
-	return access{at: instr, pos: instr.Pos(), loc: l, use: useWaitGroup, write: isAdd}, true
+	return access{at: instr, pos: instr.Pos(), loc: l, use: u, write: isAdd}, true
 }
 
 // testUse returns the use of a *testing.T, *testing.B, testing.TB, or custom

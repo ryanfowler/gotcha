@@ -1424,6 +1424,9 @@ func (c *checker) extraAccesses(instr ssa.Instruction, ctx context) []access {
 		if a, ok := c.testUse(instr); ok {
 			return []access{a}
 		}
+		if a, ok := c.waitGroupUse(instr); ok {
+			return []access{a}
+		}
 		return c.channelUses(instr)
 	case *ssa.Send, *ssa.Select:
 		return c.channelUses(instr)

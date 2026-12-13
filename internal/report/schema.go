@@ -36,6 +36,7 @@ const (
 	RuleTestEnd             = "test-use-after-end"
 	RuleTestFatal           = "test-fatal-in-goroutine"
 	RuleWGAddInGoroutine    = "wg-add-in-goroutine"
+	RuleWGAddAfterGo        = "wg-add-after-go"
 )
 
 // Module names, as used by the -enable and -disable flags.
@@ -123,6 +124,9 @@ var Rules = []RuleInfo{
 	{RuleWGAddInGoroutine, ModuleRaces, SeverityError,
 		"sync.WaitGroup.Add called inside a goroutine that Wait may outrun",
 		"Call wg.Add before the go statement (or use wg.Go) so that wg.Wait cannot return before the goroutine calls wg.Add.", false},
+	{RuleWGAddAfterGo, ModuleRaces, SeverityError,
+		"sync.WaitGroup.Add called after a go statement whose goroutine calls Done",
+		"Call wg.Add before the go statement (or use wg.Go) so that wg.Done cannot run before wg.Add and panic with a negative WaitGroup counter.", false},
 }
 
 // LookupRule returns the description of a rule.
