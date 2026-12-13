@@ -1881,6 +1881,7 @@ import (
 	"archive/zip"
 	"bufio"
 	"bytes"
+	"crypto/sha3"
 	"encoding/csv"
 	"encoding/xml"
 	"io"
@@ -2054,6 +2055,32 @@ func MultipartStreamingUploadSafe() (io.Reader, string) {
 		_ = pw.Close()
 	}()
 	return pr, mw.FormDataContentType()
+}
+
+func SHA3WriteSumRace() {
+	h := sha3.New256()
+	go func() {
+		_, _ = h.Write([]byte("abc"))
+	}()
+	_ = h.Sum(nil) // want ` + "`" + `h is read here and written at` + "`" + `
+}
+
+func SHAKEWriteReadRace() {
+	xof := sha3.NewSHAKE256()
+	go func() {
+		_, _ = xof.Write([]byte("abc"))
+	}()
+	out := make([]byte, 32)
+	_, _ = xof.Read(out) // want ` + "`" + `xof is written here and written at` + "`" + `
+}
+
+func SHA3ConcurrentSumSafe() {
+	h := sha3.New256()
+	_, _ = h.Write([]byte("abc"))
+	go func() {
+		_ = h.Sum(nil)
+	}()
+	_ = h.Sum(nil)
 }
 `,
 	})

@@ -1600,6 +1600,19 @@ func mutatingStdlibArg(call *ssa.CallCommon) (ssa.Value, bool) {
 				return call.Args[0], true
 			}
 		}
+	case "crypto/sha3":
+		switch recv {
+		case "SHA3":
+			switch name {
+			case "Write", "Reset", "UnmarshalBinary":
+				return call.Args[0], true
+			}
+		case "SHAKE":
+			switch name {
+			case "Write", "Read", "Reset", "UnmarshalBinary":
+				return call.Args[0], true
+			}
+		}
 	}
 	return nil, false
 }

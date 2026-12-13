@@ -600,6 +600,7 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha3"
 	"container/heap"
 	"container/list"
 	"container/ring"
@@ -655,6 +656,8 @@ type Cache struct {
 	enc   *json.Encoder
 	gw    *gzip.Writer
 	mh    maphash.Hash
+	h3    *sha3.SHA3
+	xof   *sha3.SHAKE
 }
 
 func NewCache() *Cache {
@@ -676,6 +679,8 @@ func NewCache() *Cache {
 		raw:   make([]byte, 16),
 		enc:   json.NewEncoder(io.Discard),
 		gw:    gzip.NewWriter(io.Discard),
+		h3:    sha3.New256(),
+		xof:   sha3.NewSHAKE256(),
 	}
 }
 
@@ -719,6 +724,8 @@ func (c *Cache) WriteLocked() {
 	c.enc.SetIndent("", " ")
 	_, _ = c.gw.Write(b[:])
 	_, _ = c.mh.WriteString("a")
+	_, _ = c.h3.Write(b[:])
+	_, _ = c.xof.Write(b[:])
 }
 
 func (c *Cache) WriteLocked2() {
@@ -743,6 +750,8 @@ func (c *Cache) WriteLocked2() {
 	c.enc.SetIndent("", "  ")
 	_, _ = c.gw.Write(b[:])
 	_, _ = c.mh.WriteString("b")
+	_, _ = c.h3.Write(b[:])
+	_, _ = c.xof.Write(b[:])
 }
 
 func (c *Cache) WriteLocked3() {
@@ -767,6 +776,8 @@ func (c *Cache) WriteLocked3() {
 	c.enc.SetIndent("", "   ")
 	_, _ = c.gw.Write(b[:])
 	_, _ = c.mh.WriteString("c")
+	_, _ = c.h3.Write(b[:])
+	_, _ = c.xof.Write(b[:])
 }
 
 // Trap 1: pointee mutation must not trigger unlocked-field-access on nil check.
@@ -927,6 +938,18 @@ func (c *Cache) BadMaphashWriteUnderRLock() {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	_, _ = c.mh.WriteString("x") // want ` + "`" + `field Cache\.mh is written while holding only a read lock on Cache\.mu` + "`" + `
+}
+
+func (c *Cache) BadSHA3WriteUnderRLock() {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	_, _ = c.h3.Write([]byte("x")) // want ` + "`" + `field Cache\.h3 is written while holding only a read lock on Cache\.mu` + "`" + `
+}
+
+func (c *Cache) BadSHAKEReadUnderRLock(dst []byte) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	_, _ = c.xof.Read(dst) // want ` + "`" + `field Cache\.xof is written while holding only a read lock on Cache\.mu` + "`" + `
 }
 `,
 	})
