@@ -127,6 +127,7 @@ func check(args []string, stdout, stderr io.Writer) int {
 		return exitError
 	}
 	set := visitedFlags(fs)
+	opts.cacheExplicit = set["cache"]
 	lc, err := loadConfig(opts.configPath, set["config"])
 	if err != nil {
 		return fail(err)
@@ -260,6 +261,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	} else {
 		set := visitedFlags(fs)
+		opts.cacheExplicit = set["cache"]
 		lc, err := loadConfig(opts.configPath, set["config"])
 		if err != nil {
 			return fail(err)

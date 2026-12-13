@@ -21,13 +21,14 @@ import (
 // options select and tune the analysis. The subcommands check and
 // serve share them.
 type options struct {
-	locks        locks.Config
-	includeTests bool
-	enable       string
-	disable      string
-	configPath   string
-	noCache      bool
-	cacheDir     string
+	locks         locks.Config
+	includeTests  bool
+	enable        string
+	disable       string
+	configPath    string
+	cache         bool
+	cacheExplicit bool
+	cacheDir      string
 }
 
 // register adds the analysis flags to a flag set.
@@ -35,10 +36,10 @@ func (o *options) register(fs *flag.FlagSet) {
 	o.locks = locks.DefaultConfig()
 	fs.StringVar(&o.configPath, "config", "",
 		"path to a .gotcha.json config file; by default gotcha searches upward to the repository root; pass -config=\"\" to disable")
-	fs.BoolVar(&o.noCache, "no-cache", false,
-		"disable the on-disk incremental analysis cache")
+	fs.BoolVar(&o.cache, "cache", false,
+		"enable the on-disk incremental analysis cache (defaults to $GOTCHA_CACHE or the user cache directory)")
 	fs.StringVar(&o.cacheDir, "cache-dir", "",
-		"directory for the incremental analysis cache; defaults to $GOTCHA_CACHE or the user cache directory")
+		"enable the incremental analysis cache in this directory (implies -cache; pass \"off\" to disable)")
 	fs.IntVar(&o.locks.MinAccesses, "min-accesses", o.locks.MinAccesses,
 		"smallest number of accesses to a field for which a guard is inferred")
 	fs.Float64Var(&o.locks.DominanceRatio, "dominance-ratio", o.locks.DominanceRatio,

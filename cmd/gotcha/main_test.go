@@ -21,12 +21,8 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	// Keep test runs isolated from the user's real cache directory.
-	dir, err := os.MkdirTemp("", "gotcha-test-cache-*")
-	if err == nil {
-		os.Setenv("GOTCHA_CACHE", dir)
-		defer os.RemoveAll(dir)
-	}
+	// Keep test runs isolated from any GOTCHA_CACHE in the environment.
+	os.Setenv("GOTCHA_CACHE", "off")
 	os.Exit(m.Run())
 }
 
@@ -1183,14 +1179,14 @@ func Run() int {
 	})
 	cacheDir := filepath.Join(t.TempDir(), "cache")
 
-	// 1. Cold run populates cache and matches -no-cache output.
+	// 1. Cold run with -cache-dir populates cache and matches default (uncached) output.
 	status1, out1, err1 := gotcha(t, "check", "-format=json", "-cache-dir="+cacheDir, "./...")
 	if status1 != exitFindings {
 		t.Fatalf("cold run: status=%d err=%s", status1, err1)
 	}
-	statusNoCache, outNoCache, errNoCache := gotcha(t, "check", "-format=json", "-no-cache", "./...")
+	statusNoCache, outNoCache, errNoCache := gotcha(t, "check", "-format=json", "./...")
 	if statusNoCache != exitFindings || out1 != outNoCache {
-		t.Fatalf("cold vs -no-cache mismatch: status=%d err=%s\ncold:\n%s\nnocache:\n%s", statusNoCache, errNoCache, out1, outNoCache)
+		t.Fatalf("cold vs default (uncached) mismatch: status=%d err=%s\ncold:\n%s\nuncached:\n%s", statusNoCache, errNoCache, out1, outNoCache)
 	}
 
 	// Verify cache files were written.
@@ -1233,16 +1229,30 @@ func Spawn(f func()) {
 		t.Errorf("editing dependency should invalidate cache: status=%d out=%q err=%q", status, out, errOut)
 	}
 
-	// 5. GOTCHA_CACHE=off and -cache-dir=off skip writing cache files.
-	t.Setenv("GOTCHA_CACHE", "off")
-	if status, _, errOut := gotcha(t, "check", "./..."); status != exitClean {
-		t.Fatalf("GOTCHA_CACHE=off: status=%d err=%s", status, errOut)
+	// 5. Cache is disabled by default; -cache=false and -cache-dir=off override GOTCHA_CACHE.
+	envCacheDir := filepath.Join(t.TempDir(), "env-cache")
+	t.Setenv("GOTCHA_CACHE", envCacheDir)
+	if status, _, errOut := gotcha(t, "check", "-cache=false", "./..."); status != exitClean {
+		t.Fatalf("-cache=false: status=%d err=%s", status, errOut)
+	}
+	if _, err := os.Stat(envCacheDir); !os.IsNotExist(err) {
+		t.Errorf("-cache=false should not create cache dir: %v", err)
 	}
 	if status, _, errOut := gotcha(t, "check", "-cache-dir=off", "./..."); status != exitClean {
 		t.Fatalf("-cache-dir=off: status=%d err=%s", status, errOut)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "off")); !os.IsNotExist(err) {
 		t.Errorf("-cache-dir=off must not create an 'off' directory")
+	}
+	if _, err := os.Stat(envCacheDir); !os.IsNotExist(err) {
+		t.Errorf("-cache-dir=off should not create envCacheDir: %v", err)
+	}
+	// Enabling via GOTCHA_CACHE=<dir> writes entries into that directory.
+	if status, _, errOut := gotcha(t, "check", "./..."); status != exitClean {
+		t.Fatalf("GOTCHA_CACHE=<dir>: status=%d err=%s", status, errOut)
+	}
+	if _, err := os.Stat(envCacheDir); err != nil {
+		t.Errorf("GOTCHA_CACHE=<dir> should populate cache dir: %v", err)
 	}
 }
 

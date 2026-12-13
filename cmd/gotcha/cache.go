@@ -75,27 +75,44 @@ type diskCache struct {
 }
 
 // openDiskCache initializes the per-package disk cache for this run, or
-// returns nil if caching is disabled or unavailable.
+// returns nil if caching is disabled (the default) or unavailable.
 func openDiskCache(o *options, s *suite.Suite) *diskCache {
-	if o.noCache {
-		return nil
-	}
-	dir := o.cacheDir
-	if dir != "" {
-		if strings.EqualFold(dir, "off") || dir == "0" {
+	var dir string
+	switch {
+	case o.cacheDir != "":
+		if strings.EqualFold(o.cacheDir, "off") || o.cacheDir == "0" {
 			return nil
 		}
-	} else if env := os.Getenv("GOTCHA_CACHE"); env != "" {
-		if strings.EqualFold(env, "off") || env == "0" {
+		dir = o.cacheDir
+	case o.cache:
+		if env := os.Getenv("GOTCHA_CACHE"); env != "" &&
+			!strings.EqualFold(env, "off") && env != "0" &&
+			!strings.EqualFold(env, "on") && env != "1" && !strings.EqualFold(env, "true") {
+			dir = env
+		} else {
+			base, err := os.UserCacheDir()
+			if err != nil || base == "" {
+				return nil
+			}
+			dir = filepath.Join(base, "gotcha")
+		}
+	default:
+		if o.cacheExplicit {
+			return nil // explicit -cache=false overrides GOTCHA_CACHE
+		}
+		env := os.Getenv("GOTCHA_CACHE")
+		if env == "" || strings.EqualFold(env, "off") || env == "0" {
 			return nil
 		}
-		dir = env
-	} else {
-		base, err := os.UserCacheDir()
-		if err != nil || base == "" {
-			return nil
+		if strings.EqualFold(env, "on") || env == "1" || strings.EqualFold(env, "true") {
+			base, err := os.UserCacheDir()
+			if err != nil || base == "" {
+				return nil
+			}
+			dir = filepath.Join(base, "gotcha")
+		} else {
+			dir = env
 		}
-		dir = filepath.Join(base, "gotcha")
 	}
 	bh := binaryHash()
 	if bh == "" {
