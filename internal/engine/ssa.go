@@ -269,14 +269,25 @@ func (p *Program) SoleCallee(call ssa.CallInstruction) *ssa.Function {
 // dynamic call that could have a local target. Several analyzers can call
 // Callees at the same time.
 func (p *Program) Callees(call ssa.CallInstruction) []*ssa.Function {
+	return p.CalleesInto(call, nil)
+}
+
+// CalleesInto is like Callees, but stores a single static callee in buf
+// (when non-nil) instead of allocating a 1-element slice.
+func (p *Program) CalleesInto(call ssa.CallInstruction, buf *[1]*ssa.Function) []*ssa.Function {
 	common := call.Common()
 	if _, ok := common.Value.(*ssa.Builtin); ok {
 		return nil
 	}
-	if common.StaticCallee() != nil {
-		// A static call needs no call graph. Do not read the field
-		// here: another analyzer can build the graph at this moment.
-		return ResolveCallee(nil, call)
+	if callee := common.StaticCallee(); callee != nil {
+		if src, ok := sourceFunc(callee); ok {
+			if buf != nil {
+				buf[0] = src
+				return buf[:]
+			}
+			return []*ssa.Function{src}
+		}
+		return nil
 	}
 	if !p.CanResolveDynamic(call) {
 		return nil

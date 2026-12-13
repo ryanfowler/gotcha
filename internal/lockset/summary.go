@@ -677,6 +677,12 @@ func (a *pkgAnalysis) stateAt(user *ssa.Function, instr ssa.Instruction, site *C
 		return context{known: true, async: true}
 	}
 	if site == nil {
+		if uinfo.sites == nil && len(uinfo.Calls) > 0 {
+			uinfo.sites = make(map[ssa.Instruction]*CallSite, len(uinfo.Calls))
+			for _, cs := range uinfo.Calls {
+				uinfo.sites[cs.Instr] = cs
+			}
+		}
 		site = uinfo.sites[instr]
 		if site == nil {
 			return context{async: true} // a defer that never runs normally

@@ -107,7 +107,8 @@ type FuncInfo struct {
 	// Touches lists the struct-field accesses of the function body.
 	// Accesses inside nested closures belong to the closure's FuncInfo.
 	Touches []*Touch
-	// Calls lists the calls of the function body, except lock operations.
+	// Calls lists the calls of the function body, except lock operations and
+	// builtin calls.
 	Calls []*CallSite
 	// Acquires lists blocking lock acquisitions (Lock/RLock, not TryLock).
 	Acquires []*LockAcquire
@@ -208,9 +209,10 @@ func (a *LockAcquire) HeldState() Held { return a.held }
 
 // CallSite is one call, go, or defer statement.
 type CallSite struct {
-	Caller  *ssa.Function
-	Instr   ssa.CallInstruction
-	Callees []*ssa.Function // empty if the target is unknown
+	Caller       *ssa.Function
+	Instr        ssa.CallInstruction
+	Callees      []*ssa.Function // empty if the target is unknown
+	staticCallee [1]*ssa.Function
 	// Held is the lock state, relative to the entry of Caller, in which
 	// the callee starts. For a defer statement that is the state when
 	// the deferred call runs.
@@ -468,9 +470,10 @@ type funcAnalysis struct {
 
 	// recording is true during the final pass over the converged states.
 	// Only that pass creates touches and call sites.
-	recording bool
-	touches   map[touchKey]*Touch
-	loads     map[*ssa.UnOp]Held
+	recording  bool
+	touches    map[touchKey]*Touch
+	loads      map[*ssa.UnOp]Held
+	deferSites map[ssa.Instruction]*CallSite
 	// wrapper maps the index of a function-typed parameter to the locks
 	// held at every direct call of that parameter. A nil set marks a
 	// parameter that cannot be a wrapper callback.
@@ -977,22 +980,30 @@ func joinEffects(a, b Effect) Effect {
 }
 
 func (fa *funcAnalysis) addCallSite(instr ssa.CallInstruction, held Held) {
-	if site, ok := fa.info.sites[instr]; ok {
-		// A defer statement can run at several return points.
-		site.Held = site.Held.join(held)
+	if _, isBuiltin := instr.Common().Value.(*ssa.Builtin); isBuiltin {
 		return
 	}
+	_, isDefer := instr.(*ssa.Defer)
+	if isDefer {
+		if site, ok := fa.deferSites[instr]; ok {
+			// A defer statement can run at several return points.
+			site.Held = site.Held.join(held)
+			return
+		}
+	}
 	site := &CallSite{
-		Caller:  fa.fn,
-		Instr:   instr,
-		Callees: fa.pkg.prog.Callees(instr),
-		Held:    held,
+		Caller: fa.fn,
+		Instr:  instr,
+		Held:   held,
 	}
+	site.Callees = fa.pkg.prog.CalleesInto(instr, &site.staticCallee)
 	_, site.Async = instr.(*ssa.Go)
-	if fa.info.sites == nil {
-		fa.info.sites = make(map[ssa.Instruction]*CallSite)
+	if isDefer {
+		if fa.deferSites == nil {
+			fa.deferSites = make(map[ssa.Instruction]*CallSite)
+		}
+		fa.deferSites[instr] = site
 	}
-	fa.info.sites[instr] = site
 	fa.info.Calls = append(fa.info.Calls, site)
 }
 
