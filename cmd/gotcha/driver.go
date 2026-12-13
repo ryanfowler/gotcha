@@ -856,10 +856,11 @@ func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCach
 		markTrans(n, n, i+1)
 	}
 
-	// Share compact *types.Package instances and a single FileSet only when
-	// the disk cache is disabled (so every package belongs to one consistent
-	// type universe and ExportFile reads in cache mode never mix with shared
-	// packages or accumulate files in a shared FileSet).
+	// Share *types.Package instances (compacted via gcexportdata for larger
+	// packages) and a single FileSet only when the disk cache is disabled (so
+	// every package belongs to one consistent type universe and ExportFile
+	// reads in cache mode never mix with shared packages or accumulate files
+	// in a shared FileSet).
 	shareTypes := cache == nil
 	var sharedFset *token.FileSet
 	if shareTypes {
@@ -1111,10 +1112,11 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 	}
 
 	// 2. Type-check against direct imports. When shareTypes is enabled
-	// (cache off), each dependency does one compact gcexportdata round-trip
-	// and shares the resulting *types.Package across all importers so export
-	// data is not re-decoded per importer. In cache mode, dependencies are
-	// loaded from ExportFile (or fallback exportData) into a local FileSet.
+	// (cache off), dependencies of at least compactTypesMinBytes do one
+	// compact gcexportdata round-trip and smaller ones share their checked
+	// *types.Package directly across all importers so export data is not
+	// re-decoded per importer. In cache mode, dependencies are loaded from
+	// ExportFile (or fallback exportData) into a local FileSet.
 	depByPkg := make(map[*packages.Package]*pkgNode, len(node.deps))
 	for _, dn := range node.deps {
 		depByPkg[dn.pkg] = dn
@@ -1201,24 +1203,32 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 
 	if needForRdeps {
 		if shareTypes {
-			// Round-trip through gcexportdata once so the shared *types.Package
-			// retains only the exported API surface (dropping function body
-			// scopes, local variables, and unexported declarations).
-			var buf bytes.Buffer
-			if err := gcexportdata.Write(&buf, fset, tpkg); err != nil {
-				return fmt.Errorf("write export data for %s: %w", node.pkg.ID, err)
-			}
-			compactImports := make(map[string]*types.Package, len(transDeps))
-			for _, dn := range transDeps {
-				if dn.tpkg != nil {
-					compactImports[dn.pkg.PkgPath] = dn.tpkg
+			// compactTypesMinBytes is the minimum source size for round-tripping
+			// a shared *types.Package through gcexportdata. Larger packages are
+			// compacted to drop function-body scopes and unexported declarations;
+			// smaller packages are shared directly, trading retained scopes and
+			// unexported declarations for avoiding re-exporting large imported
+			// type graphs.
+			const compactTypesMinBytes = 32 << 10
+			if node.sourceBytes >= compactTypesMinBytes {
+				var buf bytes.Buffer
+				if err := gcexportdata.Write(&buf, fset, tpkg); err != nil {
+					return fmt.Errorf("write export data for %s: %w", node.pkg.ID, err)
 				}
+				compactImports := make(map[string]*types.Package, len(transDeps))
+				for _, dn := range transDeps {
+					if dn.tpkg != nil {
+						compactImports[dn.pkg.PkgPath] = dn.tpkg
+					}
+				}
+				compactPkg, err := gcexportdata.Read(&buf, fset, compactImports, node.pkg.PkgPath)
+				if err != nil {
+					return fmt.Errorf("read compact export data for %s: %w", node.pkg.ID, err)
+				}
+				node.tpkg = compactPkg
+			} else {
+				node.tpkg = tpkg
 			}
-			compactPkg, err := gcexportdata.Read(&buf, fset, compactImports, node.pkg.PkgPath)
-			if err != nil {
-				return fmt.Errorf("read compact export data for %s: %w", node.pkg.ID, err)
-			}
-			node.tpkg = compactPkg
 		} else if needExportFallback {
 			var buf bytes.Buffer
 			if err := gcexportdata.Write(&buf, fset, tpkg); err != nil {
