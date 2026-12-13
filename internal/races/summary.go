@@ -178,24 +178,11 @@ func (c *checker) summary(fn *ssa.Function, ctx context) *summary {
 	held := c.heldIn(fn)
 	for _, b := range fn.Blocks {
 		for i, instr := range b.Instrs {
-			recordAccess := func(a access) {
-				for j := i; !a.pos.IsValid() && j < len(b.Instrs); j++ {
-					a.pos = b.Instrs[j].Pos() // code that the compiler adds
-				}
-				a.enter = everySignal
-				c.noteSplit(&a, instr)
-				if d, ok := instr.(*ssa.Defer); ok {
-					s.addAtEnd(c, d, []access{a}, held)
-					return
-				}
-				a.held = held[instr]
-				s.accesses = append(s.accesses, a)
-			}
 			if a, ok := c.access(instr, ctx); ok {
-				recordAccess(a)
+				c.recordAccess(s, b, i, instr, held, a)
 			} else {
 				for _, a := range c.extraAccesses(instr, ctx) {
-					recordAccess(a)
+					c.recordAccess(s, b, i, instr, held, a)
 				}
 			}
 			if mu, ok := instr.(*ssa.MapUpdate); ok {
@@ -243,6 +230,20 @@ func (c *checker) summary(fn *ssa.Function, ctx context) *summary {
 		c.special = append(c.special, s)
 	}
 	return s
+}
+
+func (c *checker) recordAccess(s *summary, b *ssa.BasicBlock, i int, instr ssa.Instruction, held map[ssa.Instruction]heldLocks, a access) {
+	for j := i; !a.pos.IsValid() && j < len(b.Instrs); j++ {
+		a.pos = b.Instrs[j].Pos() // code that the compiler adds
+	}
+	a.enter = everySignal
+	c.noteSplit(&a, instr)
+	if d, ok := instr.(*ssa.Defer); ok {
+		s.addAtEnd(c, d, []access{a}, held)
+		return
+	}
+	a.held = held[instr]
+	s.accesses = append(s.accesses, a)
 }
 
 func (a access) rank() int {
@@ -494,12 +495,26 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		return
 	}
 	s.addRelays(inner.relays)
+	_, isDefer := call.(*ssa.Defer)
+	if !isGo && inner.ends {
+		return // nothing runs beside the end of the process for long
+	}
+	if !isGo && len(inner.accesses) == 0 && len(inner.spawns) == 0 && len(inner.onces) == 0 && len(inner.mapInserts) == 0 {
+		if !isDefer && isOnce && hasOnce && !dependsOnState(call, c.stable) {
+			s.onces = append(s.onces, onceCall{at: call, loc: onceLoc})
+		}
+		return
+	}
 	move := c.translator(s, call, inner, target)
 
-	// thread translates the accesses of one goroutine. enter and release
-	// are what the code around the accesses adds.
-	thread := func(accesses []access, enter func(access) signals, release func(access) channel, held heldLocks, via []token.Pos, recordBody bool) []access {
-		var out []access
+	// threadInto translates the accesses of one goroutine and appends them to
+	// dst, stopping after limit translated accesses. enter and release are what
+	// the code around the accesses adds.
+	threadInto := func(dst []access, limit int, accesses []access, enter func(access) signals, release func(access) channel, held heldLocks, via []token.Pos, recordBody bool) []access {
+		if limit <= 0 || len(accesses) == 0 {
+			return dst
+		}
+		added := 0
 		for _, a := range accesses {
 			loc, ok := move(a.loc)
 			if !ok {
@@ -537,17 +552,18 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			}
 			a.splitOn = splitOn
 			c.noteSplit(&a, call)
-			if out = append(out, a); len(out) == maxAccesses {
+			dst = append(dst, a)
+			added++
+			if added == limit {
 				break
 			}
 		}
-		return out
+		return dst
 	}
-	_, isDefer := call.(*ssa.Defer)
+	thread := func(accesses []access, enter func(access) signals, release func(access) channel, held heldLocks, via []token.Pos, recordBody bool) []access {
+		return threadInto(nil, maxAccesses, accesses, enter, release, held, via, recordBody)
+	}
 	called := inner.accesses
-	if !isGo && inner.ends {
-		return // nothing runs beside the end of the process for long
-	}
 	if !isGo {
 		called = c.certainAccesses(inner)
 	}
@@ -613,7 +629,10 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		return
 	}
 
-	via := []token.Pos{call.Pos()}
+	var via []token.Pos
+	if len(called) > 0 {
+		via = []token.Pos{call.Pos()}
+	}
 	callHeld := held[call]
 	if isOnce {
 		onceLock := unknownLock
@@ -663,8 +682,8 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			}
 		}
 	}
-	for _, a := range thread(called, whole, rest, callHeld, via, false) {
-		s.add(a)
+	if rem := 5*maxAccesses - len(s.accesses); rem > 0 && len(called) > 0 {
+		s.accesses = threadInto(s.accesses, min(maxAccesses, rem), called, whole, rest, callHeld, via, false)
 	}
 	for _, g := range c.certainSpawns(inner) {
 		if len(s.spawns) >= maxSpawns {
@@ -686,17 +705,35 @@ func filterCertain[T any](items []T, at func(T) ssa.Instruction, stable func(ssa
 		return nil
 	}
 	var blockDep map[*ssa.BasicBlock]bool
+	var lastB *ssa.BasicBlock
+	var lastDep bool
 	var out []T
 	for i, item := range items {
 		instr := at(item)
 		b := instr.Block()
-		dep, ok := blockDep[b]
-		if !ok {
-			dep = dependsOnState(instr, stable)
-			if blockDep == nil {
-				blockDep = make(map[*ssa.BasicBlock]bool, 4)
+		var dep bool
+		if b.Index == 0 {
+			// go/ssa guarantees the entry block has no predecessors, so it
+			// cannot have any controlling branch guards.
+			dep = false
+		} else if b == lastB {
+			dep = lastDep
+		} else if blockDep != nil {
+			var ok bool
+			dep, ok = blockDep[b]
+			if !ok {
+				dep = dependsOnState(instr, stable)
+				blockDep[b] = dep
 			}
-			blockDep[b] = dep
+			lastB, lastDep = b, dep
+		} else {
+			dep = dependsOnState(instr, stable)
+			if lastB != nil {
+				blockDep = make(map[*ssa.BasicBlock]bool, 4)
+				blockDep[lastB] = lastDep
+				blockDep[b] = dep
+			}
+			lastB, lastDep = b, dep
 		}
 		if dep {
 			if out == nil {
