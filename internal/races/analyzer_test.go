@@ -1770,6 +1770,50 @@ func CSVWriterGuardedSafe() {
 	_ = w.Write([]string{"b"})
 	mu.Unlock()
 }
+
+func DeferFlushRace() {
+	var buf bytes.Buffer
+	w := csv.NewWriter(&buf)
+	go func() {
+		_ = w.Write([]string{"a"})
+	}()
+	defer w.Flush() // want ` + "`" + `w is written here and written at` + "`" + `
+}
+
+func DeferClearRace() {
+	s := []int{1, 2, 3}
+	go func() {
+		_ = s[0]
+	}()
+	defer clear(s) // want ` + "`" + `s\[\.\.\.\] is written here and read at` + "`" + `
+}
+
+func DeferFlushGuardedByLIFOUnlockSafe() {
+	var buf bytes.Buffer
+	var mu sync.Mutex
+	w := csv.NewWriter(&buf)
+	go func() {
+		mu.Lock()
+		_ = w.Write([]string{"a"})
+		mu.Unlock()
+	}()
+	mu.Lock()
+	defer mu.Unlock()
+	defer w.Flush()
+}
+
+func DeferFlushAfterDeferWaitSafe() {
+	var buf bytes.Buffer
+	var wg sync.WaitGroup
+	w := csv.NewWriter(&buf)
+	defer w.Flush()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_ = w.Write([]string{"a"})
+	}()
+	defer wg.Wait()
+}
 `,
 	})
 	if err != nil {
