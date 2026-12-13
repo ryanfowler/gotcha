@@ -35,3 +35,19 @@ func TestWrap(t *testing.T) {
 		t.Errorf("Wrap = %q", got)
 	}
 }
+
+func TestLinkAndFileURL(t *testing.T) {
+	u := FileURL("/tmp/my dir/a.go")
+	if u != "file:///tmp/my%20dir/a.go" {
+		t.Errorf("FileURL = %q", u)
+	}
+	if got := FileURL("relative/a.go"); got != "" {
+		t.Errorf("FileURL(relative) = %q, want empty", got)
+	}
+	if got := Painter(true).Link(u, "a.go:1:2"); got != "\x1b]8;;file:///tmp/my%20dir/a.go\x1b\\a.go:1:2\x1b]8;;\x1b\\" {
+		t.Errorf("Link = %q", got)
+	}
+	if got := Painter(false).Link(u, "a.go:1:2"); got != "a.go:1:2" {
+		t.Errorf("Link(false) = %q", got)
+	}
+}

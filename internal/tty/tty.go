@@ -5,7 +5,9 @@ package tty
 
 import (
 	"io"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -15,8 +17,8 @@ import (
 // Style is an ANSI text attribute.
 type Style string
 
-// Styles. A color is also bold: a plain color is hard to read on some
-// terminal themes.
+// Styles. Emphasis colors are bold so they stand out on any terminal theme;
+// structural and syntax styles are plain so they stay visually secondary.
 const (
 	Bold      Style = "1"
 	Dim       Style = "2"
@@ -26,6 +28,10 @@ const (
 	Yellow    Style = "1;33"
 	Blue      Style = "1;34"
 	Cyan      Style = "1;36"
+
+	Frame   Style = "34" // non-bold blue for box frames and line numbers
+	Keyword Style = "35" // non-bold magenta for Go keywords
+	Literal Style = "32" // non-bold green for Go string/rune literals
 )
 
 // Painter adds styles to text. A false Painter returns the text as it
@@ -38,6 +44,28 @@ func (p Painter) Paint(style Style, s string) string {
 		return s
 	}
 	return "\x1b[" + string(style) + "m" + s + "\x1b[0m"
+}
+
+// Link wraps text in an OSC 8 terminal hyperlink to target.
+// If colors are off or either argument is empty, text is returned unchanged.
+func (p Painter) Link(target, text string) string {
+	if !p || target == "" || text == "" {
+		return text
+	}
+	return "\x1b]8;;" + target + "\x1b\\" + text + "\x1b]8;;\x1b\\"
+}
+
+// FileURL returns a file:// URL for an absolute path, or "" if path is not
+// absolute.
+func FileURL(path string) string {
+	if !filepath.IsAbs(path) {
+		return ""
+	}
+	slashed := filepath.ToSlash(path)
+	if !strings.HasPrefix(slashed, "/") {
+		slashed = "/" + slashed
+	}
+	return (&url.URL{Scheme: "file", Path: slashed}).String()
 }
 
 // Color modes: the values of a -color flag.

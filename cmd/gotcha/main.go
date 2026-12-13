@@ -171,11 +171,13 @@ func check(args []string, stdout, stderr io.Writer) int {
 	if err = errors.Join(err, broken); err != nil {
 		return fail(err)
 	}
+	colorOn := opts.color == tty.ColorAlways || toTerminal && bool(tty.Colors(opts.color, stdout))
 	pretty := report.PrettyOptions{
 		// A file gets colors only if the user demands them.
-		Color:    opts.color == tty.ColorAlways || toTerminal && bool(tty.Colors(opts.color, stdout)),
-		Packages: all.Packages,
-		Elapsed:  time.Since(start),
+		Color:      colorOn,
+		Hyperlinks: toTerminal && colorOn,
+		Packages:   all.Packages,
+		Elapsed:    time.Since(start),
 	}
 	findings := all.Findings
 	if baseline != nil {
@@ -354,27 +356,74 @@ func explain(args []string, stdout, stderr io.Writer) int {
 		}
 		return paint.Paint(tty.Yellow, s)
 	}
+	width := 80
+	if n := tty.Width(stdout); n > 0 {
+		width = min(max(n, 40), 100)
+	}
 	if len(args) == 0 {
-		name := 0
+		nameW := 0
 		for _, rule := range report.Rules {
-			name = max(name, len(rule.ID))
+			nameW = max(nameW, len(rule.ID))
 		}
-		for _, rule := range report.Rules {
-			fmt.Fprintf(stdout, "%s%s  %s%s  %s\n",
-				paint.Paint(tty.Cyan, rule.ID), strings.Repeat(" ", name-len(rule.ID)),
-				severity(rule.Severity), strings.Repeat(" ", len(report.SeverityWarning)-len(rule.Severity)), rule.Summary)
+		modules := []struct {
+			id    string
+			title string
+		}{
+			{report.ModuleLocks, "Locks"},
+			{report.ModuleRaces, "Races"},
+			{report.ModuleUnsafe, "Unsafe"},
 		}
-		fmt.Fprintf(stdout, "\nRun \"gotcha explain <rule>\" to see the details of one rule.\n")
+		sevW := len(report.SeverityWarning)
+		prefixW := 2 + nameW + 2 + sevW + 2
+		contIndent := strings.Repeat(" ", prefixW)
+		wrapTTY := tty.IsTerminal(stdout)
+		descW := max(width-prefixW, 24)
+		for i, mod := range modules {
+			if i > 0 {
+				fmt.Fprintln(stdout)
+			}
+			fmt.Fprintf(stdout, "%s\n", paint.Paint(tty.Bold, mod.title+":"))
+			for _, rule := range report.Rules {
+				if rule.Module != mod.id {
+					continue
+				}
+				summary := rule.Summary
+				if rule.OptIn {
+					summary += " (opt-in)"
+				}
+				lines := []string{summary}
+				if wrapTTY {
+					lines = tty.Wrap(summary, descW)
+				}
+				for j, line := range lines {
+					if rule.OptIn && j == len(lines)-1 && strings.HasSuffix(line, "(opt-in)") {
+						line = strings.TrimSuffix(line, "(opt-in)") + paint.Paint(tty.Dim, "(opt-in)")
+					}
+					if j == 0 {
+						fmt.Fprintf(stdout, "  %s%s  %s%s  %s\n",
+							paint.Paint(tty.Cyan, rule.ID), strings.Repeat(" ", nameW-len(rule.ID)),
+							severity(rule.Severity), strings.Repeat(" ", sevW-len(rule.Severity)), line)
+					} else {
+						fmt.Fprintf(stdout, "%s%s\n", contIndent, line)
+					}
+				}
+			}
+		}
+		footer := `Run "gotcha explain <rule>" to see details, or "-enable=<module>,<rule>" for opt-in rules.`
+		fmt.Fprintln(stdout)
+		if wrapTTY {
+			for _, line := range tty.Wrap(footer, width) {
+				fmt.Fprintln(stdout, paint.Paint(tty.Dim, line))
+			}
+		} else {
+			fmt.Fprintln(stdout, paint.Paint(tty.Dim, footer))
+		}
 		return exitClean
 	}
 	rule, ok := report.LookupRule(args[0])
 	if !ok || len(args) > 1 {
 		newConsole(stderr, tty.ColorAuto).errorf("unknown rule %q; run \"gotcha explain\" to see the rules", strings.Join(args, " "))
 		return exitError
-	}
-	width := 80
-	if n := tty.Width(stdout); n > 0 {
-		width = min(max(n, 40), 100)
 	}
 	paragraph := func(text string) {
 		for _, line := range tty.Wrap(text, width-2) {

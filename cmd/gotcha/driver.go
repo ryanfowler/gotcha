@@ -763,8 +763,9 @@ type streamResult struct {
 
 // analyzeStreaming runs the suite bottom-up over the package DAG of roots
 // with bounded concurrency, immediately evicting AST, type info, SSA, VTA,
-// and analyzer results after each package finishes.
-func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCache, workers int) (*streamResult, error) {
+// and analyzer results after each package finishes. If st is non-nil, it
+// receives live package progress updates.
+func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCache, workers int, st *status) (*streamResult, error) {
 	if err := analysis.Validate(s.Analyzers); err != nil {
 		return nil, err
 	}
@@ -916,6 +917,7 @@ func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCach
 		firstErr  error
 	)
 	remaining.Store(int64(len(allNodes)))
+	st.setProgress(len(allNodes), len(allNodes) > len(roots))
 
 	setErr := func(err error) {
 		errOnce.Do(func() {
@@ -943,11 +945,13 @@ func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCach
 					ready.release(w)
 					return
 				}
-				if err := processNode(s, plan, sharedFset, node, cache, workers); err != nil {
+				cached, err := processNode(s, plan, sharedFset, node, cache, workers)
+				if err != nil {
 					setErr(err)
 					ready.release(w)
 					return
 				}
+				st.incDone(cached)
 				// Release direct dependencies' fallback exportData once
 				// all direct consumers have finished.
 				for _, dep := range node.deps {
@@ -1001,7 +1005,7 @@ func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCach
 	return res, nil
 }
 
-func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, node *pkgNode, cache *diskCache, workers int) error {
+func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, node *pkgNode, cache *diskCache, workers int) (bool, error) {
 	shareTypes := sharedFset != nil
 	transDeps := node.transDeps
 	needForRdeps := len(node.rdeps) > 0
@@ -1011,7 +1015,7 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 	for _, dep := range node.deps {
 		if dep.pkgErr != nil {
 			node.pkgErr = dep.pkgErr
-			return nil
+			return false, nil
 		}
 	}
 
@@ -1023,7 +1027,7 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 					if !needForRdeps {
 						node.findings = entry.Findings
 						node.matrices = entry.Matrices
-						return nil
+						return true, nil
 					}
 					if node.factCacheKey != "" {
 						if fb, fok := cache.getFacts(node.factCacheKey); fok {
@@ -1031,7 +1035,7 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 								node.findings = entry.Findings
 								node.matrices = entry.Matrices
 								node.ownFacts = pf
-								return nil
+								return true, nil
 							}
 						}
 					}
@@ -1041,7 +1045,7 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 			if fb, ok := cache.getFacts(node.factCacheKey); ok {
 				if pf, err := decodeGobFacts(node.pkg.PkgPath, fb); err == nil {
 					node.ownFacts = pf
-					return nil
+					return true, nil
 				}
 			}
 		}
@@ -1049,7 +1053,7 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 
 	// Empty package (no Go files to analyze).
 	if len(node.pkg.CompiledGoFiles) == 0 {
-		return nil
+		return false, nil
 	}
 
 	// If this is a non-root package and no analyzers export facts,
@@ -1058,7 +1062,7 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 	if !node.isRoot {
 		analyzers = plan.depAnalyzers
 		if len(analyzers) == 0 && !needExportFallback {
-			return nil
+			return false, nil
 		}
 	}
 
@@ -1099,7 +1103,7 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 		for _, err := range errs {
 			if err != nil {
 				node.pkgErr = err
-				return nil
+				return false, nil
 			}
 		}
 	} else {
@@ -1107,7 +1111,7 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 			f, err := parser.ParseFile(fset, filename, nil, parseMode)
 			if err != nil {
 				node.pkgErr = err
-				return nil
+				return false, nil
 			}
 			files[i] = f
 		}
@@ -1200,7 +1204,7 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 	tpkg, err := tc.Check(node.pkg.PkgPath, fset, files, info)
 	if err != nil {
 		node.pkgErr = err
-		return nil
+		return false, nil
 	}
 
 	if needForRdeps {
@@ -1215,7 +1219,7 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 			if node.sourceBytes >= compactTypesMinBytes {
 				var buf bytes.Buffer
 				if err := gcexportdata.Write(&buf, fset, tpkg); err != nil {
-					return fmt.Errorf("write export data for %s: %w", node.pkg.ID, err)
+					return false, fmt.Errorf("write export data for %s: %w", node.pkg.ID, err)
 				}
 				compactImports := make(map[string]*types.Package, len(transDeps))
 				for _, dn := range transDeps {
@@ -1225,7 +1229,7 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 				}
 				compactPkg, err := gcexportdata.Read(&buf, fset, compactImports, node.pkg.PkgPath)
 				if err != nil {
-					return fmt.Errorf("read compact export data for %s: %w", node.pkg.ID, err)
+					return false, fmt.Errorf("read compact export data for %s: %w", node.pkg.ID, err)
 				}
 				node.tpkg = compactPkg
 			} else {
@@ -1234,14 +1238,14 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 		} else if needExportFallback {
 			var buf bytes.Buffer
 			if err := gcexportdata.Write(&buf, fset, tpkg); err != nil {
-				return fmt.Errorf("write export data for %s: %w", node.pkg.ID, err)
+				return false, fmt.Errorf("write export data for %s: %w", node.pkg.ID, err)
 			}
 			node.exportData = buf.Bytes()
 		}
 	}
 
 	if len(analyzers) == 0 {
-		return nil
+		return false, nil
 	}
 
 	// 3. Attach own-facts for every imported package (both shared in-memory
@@ -1280,7 +1284,7 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 			if cache != nil && node.factCacheKey != "" && cache.verifyUnchanged(node.pkg) {
 				cache.putFacts(node.factCacheKey, nil)
 			}
-			return nil
+			return false, nil
 		}
 	}
 
@@ -1468,7 +1472,7 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 
 	for _, act := range execAll(analyzers) {
 		if act.err != nil {
-			return act.err
+			return false, act.err
 		}
 	}
 
@@ -1504,7 +1508,7 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 			if cache.verifyUnchanged(node.pkg) {
 				encoded, err := pf.encodeGob(node.pkg.PkgPath)
 				if err != nil {
-					return err
+					return false, err
 				}
 				cache.putFacts(node.factCacheKey, encoded)
 				if node.isRoot && node.rootCacheKey != "" {
@@ -1524,7 +1528,7 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 		}
 	}
 
-	return nil
+	return false, nil
 }
 
 type importerFunc func(path string) (*types.Package, error)

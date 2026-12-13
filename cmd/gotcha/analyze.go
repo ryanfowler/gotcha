@@ -64,7 +64,7 @@ func (o *options) register(fs *flag.FlagSet) {
 		"analyze _test.go files too")
 	fs.StringVar(&o.enable, "enable", "",
 		"comma-separated modules (locks, unsafe, races) or rules to run; the default is all modules. The rules "+
-			strings.Join(report.OptInRules(), " and ")+" can report correct code; they run only if this list names them")
+			joinList(report.OptInRules())+" can report correct code; they run only if this list names them")
 	fs.StringVar(&o.disable, "disable", "",
 		"comma-separated modules (locks, unsafe, races) or rules not to run")
 }
@@ -163,7 +163,7 @@ func loadAndAnalyze(o *options, s *suite.Suite, patterns []string) (rep *report.
 	}
 
 	o.status.set("analyzing " + plural(len(pkgs), "package"))
-	res, err := analyzeStreaming(s, pkgs, cache, o.jobs)
+	res, err := analyzeStreaming(s, pkgs, cache, o.jobs, o.status)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -258,6 +258,20 @@ func sourceRoot(pkgs []*packages.Package) string {
 func within(root, dir string) bool {
 	rel, err := filepath.Rel(root, dir)
 	return err == nil && filepath.IsLocal(rel)
+}
+
+// joinList formats items as an English list ("a", "a and b", or "a, b, and c").
+func joinList(items []string) string {
+	switch len(items) {
+	case 0:
+		return ""
+	case 1:
+		return items[0]
+	case 2:
+		return items[0] + " and " + items[1]
+	default:
+		return strings.Join(items[:len(items)-1], ", ") + ", and " + items[len(items)-1]
+	}
 }
 
 // repositoryRoot returns the nearest directory at or above dir that is

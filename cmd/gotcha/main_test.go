@@ -124,11 +124,12 @@ func TestCheckPretty(t *testing.T) {
 		"error[uintptr-safepoint]: uintptr is converted back to unsafe.Pointer after a GC\n",
 		"    ╭─ demo.go:29:30 · in Bad · 2 of 2\n",
 		"warning[unlocked-field-access]: Store.n is read after Store.mu was released\n",
-		" 28 │ pause()\n",
-		"    │      ^ 2. GC safepoint: call to demo.pause\n",
-		"^ 4. read without Store.mu\n",
+		" 28 │     pause()\n",
+		"    │          ~ 2. GC safepoint: call to demo.pause\n",
+		"4. read without Store.mu\n",
 		"─ help: The garbage collector does not treat a uintptr as a reference.",
 		"✖ 2 findings (1 error, 1 warning) in 1 file · 1 package · ",
+		`tip: run "gotcha serve" to inspect the lock matrices in a browser`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the output does not contain %q:\n%s", want, out)
@@ -556,7 +557,7 @@ func TestVersionAndHelp(t *testing.T) {
 	if status, out, _ := gotcha(t, "help"); status != exitClean || !strings.Contains(out, "gotcha check") {
 		t.Errorf("help: status = %d, output = %q", status, out)
 	}
-	if status, out, errOut := gotcha(t, "check", "-h"); status != exitClean || !strings.Contains(out, "-baseline") || errOut != "" {
+	if status, out, errOut := gotcha(t, "check", "-h"); status != exitClean || !strings.Contains(out, "-baseline") || !strings.Contains(out, "Rule selection:") || errOut != "" {
 		t.Errorf("check -h: status = %d, stdout = %q, stderr = %q", status, out, errOut)
 	}
 	// A wrong flag gives the error and a hint, not the whole help text.
@@ -567,7 +568,10 @@ func TestVersionAndHelp(t *testing.T) {
 
 func TestExplain(t *testing.T) {
 	status, out, _ := gotcha(t, "explain")
-	if status != exitClean || strings.Count(out, "\n") < len(report.Rules) || !strings.Contains(out, "goroutine-race           error  ") {
+	if status != exitClean || strings.Count(out, "\n") < len(report.Rules) ||
+		!strings.Contains(out, "Races:\n") ||
+		!strings.Contains(out, "  goroutine-race           error  ") ||
+		!strings.Contains(out, "(opt-in)") {
 		t.Errorf("explain: status = %d, output:\n%s", status, out)
 	}
 	status, out, _ = gotcha(t, "explain", "mixed-atomic-access")
@@ -2076,4 +2080,55 @@ func Read(c *lib.Counters) int64 { return c.N }
 			t.Fatalf("expected mixed-atomic-access finding, got status=%d out=%q err=%q", status, out, errOut)
 		}
 	})
+}
+
+func TestJoinList(t *testing.T) {
+	for _, tc := range []struct {
+		in   []string
+		want string
+	}{
+		{nil, ""},
+		{[]string{"a"}, "a"},
+		{[]string{"a", "b"}, "a and b"},
+		{[]string{"a", "b", "c"}, "a, b, and c"},
+	} {
+		if got := joinList(tc.in); got != tc.want {
+			t.Errorf("joinList(%v) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestStatusFormatLine(t *testing.T) {
+	st := &status{c: newConsole(io.Discard, "never")}
+	st.setProgress(10, false)
+	st.incDone(false)
+	st.incDone(true)
+	if got := st.formatLine('⠋', "analyzing", "1.2s", 80); got != "⠋ analyzing 2/10 packages (1 cached) · 1.2s" {
+		t.Errorf("formatLine = %q", got)
+	}
+	st.setProgress(72, true)
+	for range 36 {
+		st.incDone(true)
+	}
+	if got := st.formatLine('⠋', "analyzing", "2.4s", 80); got != "⠋ analyzing 36/72 packages & deps (36 cached) · 2.4s" {
+		t.Errorf("formatLine(deps) = %q", got)
+	}
+	// Narrow terminal must keep visible length below maxWidth so eraseLine stays on one row.
+	narrow := st.formatLine('⠋', "analyzing", "2.4s", 35)
+	if n := len([]rune(narrow)); n >= 35 {
+		t.Errorf("narrow status line has %d runes, want < 35: %q", n, narrow)
+	}
+}
+
+func TestFlagGroupsCoverAllFlags(t *testing.T) {
+	// Ensure no flag of check or serve falls into the "Other:" section.
+	for _, sub := range []string{"check", "serve"} {
+		status, out, errOut := gotcha(t, sub, "-h")
+		if status != exitClean || errOut != "" {
+			t.Fatalf("%s -h: status=%d stderr=%q", sub, status, errOut)
+		}
+		if strings.Contains(out, "\nOther:\n") {
+			t.Errorf("%s -h has uncategorized flags under Other:\n%s", sub, out)
+		}
+	}
 }

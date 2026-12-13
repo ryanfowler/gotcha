@@ -6,7 +6,9 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ryanfowler/gotcha/internal/tty"
 )
@@ -80,16 +82,35 @@ func writeUsage(w io.Writer, paint tty.Painter) {
 		"Run \"gotcha check -h\" or \"gotcha serve -h\" for the flags.\n")
 }
 
-// writeFlags writes the help text of a subcommand: one paragraph for
-// each flag, wrapped to the width of the terminal w.
+// flagGroups orders flags into logical sections for "-h" output.
+var flagGroups = []struct {
+	title string
+	names []string
+}{
+	{"Rule selection", []string{"enable", "disable", "include-tests"}},
+	{"Output", []string{"format", "out", "color", "fix", "export-ui-data", "port", "from-json"}},
+	{"Filtering & baselines", []string{"baseline", "write-baseline", "diff-base", "changed-files"}},
+	{"Performance & config", []string{"config", "cache", "cache-dir", "jobs"}},
+	{"Lock inference", []string{"min-accesses", "dominance-ratio"}},
+}
+
+// writeFlags writes the help text of a subcommand: flags grouped by
+// category, wrapped to the width of the terminal w.
 func writeFlags(w io.Writer, fs *flag.FlagSet, paint tty.Painter) {
 	width := 80
 	if n := tty.Width(w); n > 0 {
 		width = min(max(n, 40), 100)
 	}
 	const indent = "      "
-	fmt.Fprintf(w, "%s %s [flags] [packages]\n\n%s\n", paint.Paint(tty.Bold, "Usage:"), fs.Name(), paint.Paint(tty.Bold, "Flags:"))
+	fmt.Fprintf(w, "%s %s [flags] [packages]\n", paint.Paint(tty.Bold, "Usage:"), fs.Name())
+
+	byName := make(map[string]*flag.Flag)
+	var order []string
 	fs.VisitAll(func(f *flag.Flag) {
+		byName[f.Name] = f
+		order = append(order, f.Name)
+	})
+	writeOne := func(f *flag.Flag) {
 		kind, usage := flag.UnquoteUsage(f)
 		fmt.Fprintf(w, "  %s", paint.Paint(tty.Cyan, "-"+f.Name))
 		if kind != "" {
@@ -103,11 +124,42 @@ func writeFlags(w io.Writer, fs *flag.FlagSet, paint tty.Painter) {
 		for _, line := range tty.Wrap(usage, width-len(indent)) {
 			fmt.Fprintf(w, "%s%s\n", indent, line)
 		}
-	})
+	}
+
+	shown := make(map[string]bool)
+	for _, g := range flagGroups {
+		var present []*flag.Flag
+		for _, name := range g.names {
+			if f, ok := byName[name]; ok {
+				present = append(present, f)
+				shown[name] = true
+			}
+		}
+		if len(present) == 0 {
+			continue
+		}
+		fmt.Fprintf(w, "\n%s\n", paint.Paint(tty.Bold, g.title+":"))
+		for _, f := range present {
+			writeOne(f)
+		}
+	}
+	var other []*flag.Flag
+	for _, name := range order {
+		if !shown[name] {
+			other = append(other, byName[name])
+		}
+	}
+	if len(other) > 0 {
+		fmt.Fprintf(w, "\n%s\n", paint.Paint(tty.Bold, "Other:"))
+		for _, f := range other {
+			writeOne(f)
+		}
+	}
 }
 
 // status shows the current stage of a long operation on one terminal
-// line, with the elapsed time. A nil status shows nothing.
+// line, with optional package progress and elapsed time. A nil status
+// shows nothing.
 type status struct {
 	c     *console
 	start time.Time
@@ -115,8 +167,12 @@ type status struct {
 	done  chan struct{}
 	once  sync.Once
 
-	mu    sync.Mutex
-	stage string
+	mu       sync.Mutex
+	stage    string
+	pkgDone  atomic.Int64
+	pkgTotal atomic.Int64
+	pkgDeps  atomic.Bool
+	cached   atomic.Int64
 }
 
 // startStatus returns a status that writes to the console. If the
@@ -131,14 +187,41 @@ func startStatus(c *console) *status {
 	return s
 }
 
-// set changes the stage that the status line names.
+// set changes the stage that the status line names and clears package progress.
 func (s *status) set(stage string) {
 	if s == nil {
 		return
 	}
+	s.pkgTotal.Store(0)
 	s.mu.Lock()
 	s.stage = stage
 	s.mu.Unlock()
+}
+
+// setProgress switches the status line to package progress mode.
+// If includesDeps is true, the label notes that dependencies are included.
+func (s *status) setProgress(total int, includesDeps bool) {
+	if s == nil {
+		return
+	}
+	s.pkgDone.Store(0)
+	s.cached.Store(0)
+	s.pkgDeps.Store(includesDeps)
+	s.pkgTotal.Store(int64(total))
+	s.mu.Lock()
+	s.stage = "analyzing"
+	s.mu.Unlock()
+}
+
+// incDone records one completed package, noting whether it came from cache.
+func (s *status) incDone(cached bool) {
+	if s == nil {
+		return
+	}
+	s.pkgDone.Add(1)
+	if cached {
+		s.cached.Add(1)
+	}
 }
 
 // stop removes the status line.
@@ -150,6 +233,59 @@ func (s *status) stop() {
 		close(s.quit)
 		<-s.done
 	})
+}
+
+// formatLine builds one status line, keeping its visible width strictly
+// below maxWidth (when maxWidth > 0) so the terminal does not wrap.
+func (s *status) formatLine(frame rune, stage, elapsed string, maxWidth int) string {
+	spinner := s.c.paint.Paint(tty.Cyan, string(frame))
+	if total := s.pkgTotal.Load(); total > 0 {
+		done := min(s.pkgDone.Load(), total)
+		noun := "packages"
+		if total == 1 {
+			noun = "package"
+		}
+		if s.pkgDeps.Load() {
+			noun = "packages & deps"
+		}
+		base := fmt.Sprintf("analyzing %d/%d %s", done, total, noun)
+		msg := base
+		if c := s.cached.Load(); c > 0 {
+			msg = fmt.Sprintf("%s (%d cached)", base, c)
+		}
+		suffixLen := 3 + len(elapsed) // " · " + elapsed
+		if maxWidth > 0 && 2+utf8.RuneCountInString(msg)+suffixLen >= maxWidth {
+			msg = base
+		}
+		if maxWidth > 0 && 2+utf8.RuneCountInString(msg)+suffixLen >= maxWidth {
+			avail := maxWidth - 1 - 2 - suffixLen
+			if avail > 1 {
+				r := []rune(msg)
+				msg = string(r[:min(avail-1, len(r))]) + "…"
+			} else {
+				msg = ""
+			}
+		}
+		if msg == "" {
+			return fmt.Sprintf("%s %s", spinner, s.c.paint.Paint(tty.Dim, elapsed))
+		}
+		return fmt.Sprintf("%s %s %s %s", spinner, msg, s.c.paint.Paint(tty.Dim, "·"), s.c.paint.Paint(tty.Dim, elapsed))
+	}
+	msg := stage + "…"
+	suffixLen := 1 + len(elapsed)
+	if maxWidth > 0 && 2+utf8.RuneCountInString(msg)+suffixLen >= maxWidth {
+		avail := maxWidth - 1 - 2 - suffixLen
+		if avail > 1 {
+			r := []rune(stage)
+			msg = string(r[:min(avail-1, len(r))]) + "…"
+		} else {
+			msg = ""
+		}
+	}
+	if msg == "" {
+		return fmt.Sprintf("%s %s", spinner, s.c.paint.Paint(tty.Dim, elapsed))
+	}
+	return fmt.Sprintf("%s %s %s", spinner, msg, s.c.paint.Paint(tty.Dim, elapsed))
 }
 
 // loop draws the status line again and again until stop.
@@ -172,7 +308,14 @@ func (s *status) loop() {
 		if stage == "" {
 			continue
 		}
-		fmt.Fprintf(s.c.w, "%s%s %s… %s", eraseLine, s.c.paint.Paint(tty.Cyan, string(frames[i%len(frames)])), stage,
-			s.c.paint.Paint(tty.Dim, time.Since(s.start).Truncate(time.Second).String()))
+		d := time.Since(s.start)
+		var elapsed string
+		if d < time.Minute {
+			elapsed = fmt.Sprintf("%.1fs", d.Seconds())
+		} else {
+			elapsed = d.Round(time.Second).String()
+		}
+		line := s.formatLine(frames[i%len(frames)], stage, elapsed, tty.Width(s.c.w))
+		fmt.Fprint(s.c.w, eraseLine+line)
 	}
 }
