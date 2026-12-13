@@ -69,8 +69,8 @@ type RuleInfo struct {
 // Rules lists every rule that gotcha can report.
 var Rules = []RuleInfo{
 	{RuleUnlockedFieldAccess, ModuleLocks, SeverityWarning,
-		"Struct field used again after its mutex was released",
-		"The function holds the mutex for this field, releases it, and then uses the field again. Another goroutine can change the field in between. Copy the value while the mutex is held, or hold the mutex longer.", false},
+		"Struct field used without its mutex in a function that locks it",
+		"The function uses this field without the mutex that it acquires or releases for the same field elsewhere in the function. Another goroutine can change the field concurrently. Acquire the mutex before accessing the field, or copy the value while the mutex is held.", false},
 	{RuleUnlockedOutlier, ModuleLocks, SeverityWarning,
 		"Struct field accessed without the mutex that most accesses hold",
 		"Most accesses to this field hold one mutex. This access does not. The code can be correct, for example if no other goroutine runs yet. Hold the mutex here, or make the field safe to use without it.", true},

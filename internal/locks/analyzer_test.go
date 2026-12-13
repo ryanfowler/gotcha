@@ -941,3 +941,190 @@ func (c *Cache) BadMaphashWriteUnderRLock() {
 	}
 	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
+
+func TestUnlockedBeforeLock(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import "sync"
+
+// --- Positives ---
+
+type Manager struct {
+	sync.Mutex
+	policy int
+}
+
+func (m *Manager) SetPolicy(p int) {
+	m.Lock()
+	m.policy = p
+	m.Unlock()
+}
+
+func (m *Manager) GetPolicy() int {
+	m.Lock()
+	defer m.Unlock()
+	return m.policy
+}
+
+func (m *Manager) ShouldRestart() bool {
+	if m.policy == 0 { // want ` + "`" + `field Manager\.policy is read without holding Manager\.Mutex, which the function acquires for the same field at line 30` + "`" + `
+		return false
+	}
+	m.Lock()
+	defer m.Unlock()
+	return m.policy > 1
+}
+
+type Registry struct {
+	m        sync.Mutex
+	registry map[string]int
+}
+
+func (r *Registry) Register(k string, v int) {
+	r.m.Lock()
+	r.registry[k] = v
+	r.m.Unlock()
+}
+
+func (r *Registry) Has(k string) bool {
+	r.m.Lock()
+	_, ok := r.registry[k]
+	r.m.Unlock()
+	return ok
+}
+
+func (r *Registry) List() []string {
+	out := make([]string, 0, len(r.registry)) // want ` + "`" + `field Registry\.registry is read without holding Registry\.m, which the function acquires for the same field at line 54` + "`" + `
+	r.m.Lock()
+	for k := range r.registry {
+		out = append(out, k)
+	}
+	r.m.Unlock()
+	return out
+}
+
+// --- Negatives (safe patterns) ---
+
+type Starter interface {
+	Start()
+}
+
+type Sub struct{}
+
+func (s *Sub) Start() { go func() {}() }
+
+type Worker struct {
+	mu  sync.Mutex
+	n   int
+	sub Sub
+	s   Starter
+}
+
+// Enough locked accesses so Worker.mu is inferred as the guard of Worker.n.
+func (w *Worker) Set(n int)   { w.mu.Lock(); w.n = n; w.mu.Unlock() }
+func (w *Worker) Get1() int   { w.mu.Lock(); defer w.mu.Unlock(); return w.n }
+func (w *Worker) Get2() int   { w.mu.Lock(); defer w.mu.Unlock(); return w.n }
+func (w *Worker) Get3() int   { w.mu.Lock(); defer w.mu.Unlock(); return w.n }
+func (w *Worker) Get4() int   { w.mu.Lock(); defer w.mu.Unlock(); return w.n }
+func (w *Worker) Get5() int   { w.mu.Lock(); defer w.mu.Unlock(); return w.n }
+func (w *Worker) Get6() int   { w.mu.Lock(); defer w.mu.Unlock(); return w.n }
+func (w *Worker) Get7() int   { w.mu.Lock(); defer w.mu.Unlock(); return w.n }
+func (w *Worker) Get8() int   { w.mu.Lock(); defer w.mu.Unlock(); return w.n }
+func (w *Worker) Get9() int   { w.mu.Lock(); defer w.mu.Unlock(); return w.n }
+func (w *Worker) Get10() int  { w.mu.Lock(); defer w.mu.Unlock(); return w.n }
+func (w *Worker) Get11() int  { w.mu.Lock(); defer w.mu.Unlock(); return w.n }
+func (w *Worker) Get12() int  { w.mu.Lock(); defer w.mu.Unlock(); return w.n }
+func (w *Worker) Get13() int  { w.mu.Lock(); defer w.mu.Unlock(); return w.n }
+func (w *Worker) Get14() int  { w.mu.Lock(); defer w.mu.Unlock(); return w.n }
+func (w *Worker) Get15() int  { w.mu.Lock(); defer w.mu.Unlock(); return w.n }
+func (w *Worker) Get16() int  { w.mu.Lock(); defer w.mu.Unlock(); return w.n }
+func (w *Worker) Get17() int  { w.mu.Lock(); defer w.mu.Unlock(); return w.n }
+func (w *Worker) Get18() int  { w.mu.Lock(); defer w.mu.Unlock(); return w.n }
+func (w *Worker) Get19() int  { w.mu.Lock(); defer w.mu.Unlock(); return w.n }
+func (w *Worker) Get20() int  { w.mu.Lock(); defer w.mu.Unlock(); return w.n }
+
+func (w *Worker) run()          { w.mu.Lock(); w.n++; w.mu.Unlock() }
+func (w *Worker) startWorkers() { go w.run() }
+
+func startAll() { go func() {}() }
+
+func (w *Worker) SafeSetupWriteBeforeLock() int {
+	w.n = 1
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.n
+}
+
+func (w *Worker) SafeInitBeforeGo() int {
+	_ = w.n
+	go w.run()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.n
+}
+
+func (w *Worker) SafeSetupWriteWithGoAfterLock() int {
+	w.n = 1
+	w.mu.Lock()
+	v := w.n
+	w.mu.Unlock()
+	go w.run()
+	return v
+}
+
+func (w *Worker) SafeInitBeforeHelper() int {
+	_ = w.n
+	w.startWorkers()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.n
+}
+
+func (w *Worker) SafeInitBeforeFieldMethod() int {
+	_ = w.n
+	w.sub.Start()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.n
+}
+
+func (w *Worker) SafeInitBeforeInterfaceStart() int {
+	_ = w.n
+	w.s.Start()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.n
+}
+
+func (w *Worker) SafeInitBeforeGlobalStart() int {
+	_ = w.n
+	startAll()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.n
+}
+
+func (w *Worker) SafeClosureStart(x int) int {
+	f := func(y int) int {
+		_ = y
+		_ = w.n
+		w.startWorkers()
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		return w.n
+	}
+	return f(x)
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{
+		report.RuleUnlockedFieldAccess: true,
+	}
+	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+}

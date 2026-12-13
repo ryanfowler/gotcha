@@ -504,7 +504,7 @@ func compareGuards(a, b guardID) int {
 // reportUnlocked reports an access without the guard. The rule tells
 // whether there is proof of a defect or only a statistical outlier.
 func (r *runner) reportUnlocked(s *structStats, f *fieldStats, a *access) {
-	locked := r.provenUnlocked(s, f, a)
+	locked, beforeLock := r.provenUnlocked(s, f, a)
 	rule := report.RuleUnlockedOutlier
 	if locked != nil {
 		rule = report.RuleUnlockedFieldAccess
@@ -529,10 +529,16 @@ func (r *runner) reportUnlocked(s *structStats, f *fieldStats, a *access) {
 		s.obj.Name(), f.name, verb, f.guardName, f.protected, f.total)
 	if locked != nil {
 		line := r.pass.Fset.Position(locked.touch.Pos).Line
-		msg = fmt.Sprintf("field %s.%s is %s without holding %s, which the function held for the same field at line %d and then released (guarded in %d/%d accesses; e.g. %s)",
-			s.obj.Name(), f.name, verb, f.guardName, line, f.protected, f.total, examples)
+		if beforeLock {
+			msg = fmt.Sprintf("field %s.%s is %s without holding %s, which the function acquires for the same field at line %d (guarded in %d/%d accesses; e.g. %s)",
+				s.obj.Name(), f.name, verb, f.guardName, line, f.protected, f.total, examples)
+			title = fmt.Sprintf("%s.%s is %s before %s is acquired", s.obj.Name(), f.name, verb, f.guardName)
+		} else {
+			msg = fmt.Sprintf("field %s.%s is %s without holding %s, which the function held for the same field at line %d and then released (guarded in %d/%d accesses; e.g. %s)",
+				s.obj.Name(), f.name, verb, f.guardName, line, f.protected, f.total, examples)
+			title = fmt.Sprintf("%s.%s is %s after %s was released", s.obj.Name(), f.name, verb, f.guardName)
+		}
 		evidence = append(evidence, report.Evidence{Pos: locked.touch.Pos, Label: "this function holds " + f.guardName + " here"})
-		title = fmt.Sprintf("%s.%s is %s after %s was released", s.obj.Name(), f.name, verb, f.guardName)
 	}
 	evidence = append(evidence, report.Evidence{Pos: a.touch.Pos, Label: fmt.Sprintf("%s without %s", verb, f.guardName), Kind: report.StepConflict})
 	r.emit(s, rule, a.touch.Pos, r.symbol(a.touch.Fn, s, f), title, msg, evidence)

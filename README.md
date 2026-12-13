@@ -72,7 +72,7 @@ Put the flags before the packages. Run `gotcha check -h` to see all the flags.
 
 | Rule | Module | Finds |
 | --- | --- | --- |
-| `unlocked-field-access` | `locks` | A field that is used again after its mutex was released |
+| `unlocked-field-access` | `locks` | A field used without its mutex in a function that locks it (before acquiring or after releasing) |
 | `write-under-rlock` | `locks` | A field that is written while only a read lock is held |
 | `self-deadlock` | `locks` | A mutex acquired while already held by the same goroutine, or a recursive `sync.Once.Do` call |
 | `mismatched-unlock` | `locks` | A mutex released with `Unlock` while held with `RLock`, or `RUnlock` while held with `Lock` |
