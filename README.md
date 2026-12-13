@@ -254,15 +254,17 @@ The `pretty` format looks like this:
 ```text
 error[goroutine-race]: data race on total
     ╭─ sum.go:11:9 · in Sum
-  6 │ go func() {
-    │ ^^ 1. goroutine starts
-  7 │     for _, v := range values {
-  8 │         total += v
-    │         ^^^^^ 2. total written in the goroutine
-  9 │     }
- 10 │ }()
- 11 │ return total
-    │        ^^^^^ 3. total read after the goroutine starts
+  5 │     total := 0
+  6 │     go func() {
+    │     ~~ 1. goroutine starts
+  7 │         for _, v := range values {
+  8 │             total += v
+    │             ^^^^^ 2. total written in the goroutine
+  9 │         }
+ 10 │     }()
+ 11 │     return total
+    │            ^^^^^ 3. total read after the goroutine starts
+ 12 │ }
     ├─ help: Two goroutines can use this variable at the same time, and one of
     │        them writes it. Hold one mutex for both accesses, send the value on
     │        a channel, or wait for the goroutine before the next access.
@@ -277,16 +279,19 @@ error[goroutine-race]: data race on total
 Each finding shows the code around its evidence steps:
 
 - The numbers give the order of the events. The lines of one piece of code are
-  in the order of the file.
-- On a terminal with colors, the operations that make the defect have the color
-  of the severity. The steps that give context are blue.
+  in the order of the file, with surrounding context lines dimmed.
+- Defect operations are underlined with `^` in the severity color; context steps
+  use `~` in blue.
+- On a terminal with colors, file headers are clickable OSC 8 links and marked
+  source lines have lightweight Go syntax highlighting.
 - A line that starts with `↳ through` names the calls that lead to a step.
-- A finding with an automatic fix shows the change that `-fix` makes.
+- A finding with an automatic fix shows a line-numbered preview of the change
+  that `-fix` makes.
 - The first finding of each rule shows the help text of the rule and the
   comment that ignores a finding.
 
 The output fits the width of the terminal. If the findings are of more than one
-rule, the summary has a table of the rules.
+rule, the summary has a severity and count table with proportional bars.
 
 `gotcha explain` lists the rules. `gotcha explain <rule>` describes one rule,
 how to turn it on or off, and how to ignore one finding.

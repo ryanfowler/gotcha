@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"cmp"
 	"fmt"
+	"go/scanner"
+	"go/token"
 	"io"
 	"maps"
 	"os"
@@ -23,6 +25,8 @@ type PrettyOptions struct {
 	Dir string
 	// Color adds ANSI colors.
 	Color bool
+	// Hyperlinks wraps file locations in OSC 8 terminal hyperlinks.
+	Hyperlinks bool
 	// Width is the number of columns of the terminal. The output
 	// wraps its paragraphs and cuts the source lines to fit. For the
 	// value 0, the output assumes 80 columns.
@@ -143,7 +147,8 @@ func (p *pretty) finding(f Finding, index, total int) {
 	}
 	// The frame is one column right of the line numbers.
 	margin := strings.Repeat(" ", digits+2)
-	frame := func(s string) string { return margin + p.paint.Paint(tty.Blue, s) }
+	frame := func(s string) string { return margin + p.paint.Paint(tty.Frame, s) }
+	lineWidth := max(p.opts.Width, p.width)
 
 	position := fmt.Sprintf("%s:%d:%d", RelPath(f.File, p.opts.Dir), f.Line, f.Column)
 	header := []string{position}
@@ -154,38 +159,119 @@ func (p *pretty) finding(f Finding, index, total int) {
 		header = append(header, fmt.Sprintf("%d of %d", index, total))
 	}
 	// On a narrow terminal, the last parts of the header go first.
-	for len(header) > 1 && len(margin)+3+utf8.RuneCountInString(strings.Join(header, " · ")) > max(p.opts.Width, p.width) {
+	for len(header) > 1 && len(margin)+3+utf8.RuneCountInString(strings.Join(header, " · ")) > lineWidth {
 		header = header[:len(header)-1]
 	}
-	fmt.Fprintf(&p.buf, "%s %s%s\n", frame("╭─"), position, p.paint.Paint(tty.Dim, strings.TrimPrefix(strings.Join(header, " · "), position)))
+	shownPos := position
+	if p.opts.Hyperlinks {
+		shownPos = tty.Painter(true).Link(tty.FileURL(f.File), position)
+	}
+	fmt.Fprintf(&p.buf, "%s %s%s\n", frame("╭─"), shownPos, p.paint.Paint(tty.Dim, strings.TrimPrefix(strings.Join(header, " · "), position)))
 
-	markRow := func(m mark, indent int, text string) {
+	prefixWidth := len(margin) + 2
+	writeVia := func(indent int, via string) {
+		if via == "" {
+			return
+		}
+		const lead = "↳ through "
+		leadWidth := utf8.RuneCountInString(lead)
+		avail := lineWidth - prefixWidth - indent
+		if avail >= leadWidth+utf8.RuneCountInString(via) {
+			fmt.Fprintf(&p.buf, "%s %s%s\n", frame("│"), strings.Repeat(" ", indent), p.paint.Paint(tty.Dim, lead+via))
+			return
+		}
+		if avail < leadWidth+12 {
+			indent = 0
+			avail = max(lineWidth-prefixWidth, 20)
+		}
+		pad := strings.Repeat(" ", indent)
+		contPad := strings.Repeat(" ", indent+leadWidth)
+		for i, wline := range tty.Wrap(via, max(avail-leadWidth, 12)) {
+			if i == 0 {
+				fmt.Fprintf(&p.buf, "%s %s%s\n", frame("│"), pad, p.paint.Paint(tty.Dim, lead+wline))
+			} else {
+				fmt.Fprintf(&p.buf, "%s %s%s\n", frame("│"), contPad, p.paint.Paint(tty.Dim, wline))
+			}
+		}
+	}
+	markRow := func(m mark, indent, span int) {
+		style := tty.Blue
+		ch := "~"
+		if m.conflict {
+			style = severityStyle(f.Severity)
+			ch = "^"
+		}
+		carets := strings.Repeat(ch, span)
+		label := m.text()
+		pad := strings.Repeat(" ", indent)
+		if label == "" {
+			fmt.Fprintf(&p.buf, "%s %s%s\n", frame("│"), pad, p.paint.Paint(style, carets))
+			writeVia(indent, m.via)
+			return
+		}
+		avail := lineWidth - prefixWidth - indent - span - 1
+		if utf8.RuneCountInString(label) <= avail {
+			fmt.Fprintf(&p.buf, "%s %s%s\n", frame("│"), pad, p.paint.Paint(style, carets+" "+label))
+			writeVia(indent, m.via)
+			return
+		}
+		if avail >= 20 {
+			contPad := strings.Repeat(" ", indent+span+1)
+			for i, wline := range tty.Wrap(label, avail) {
+				if i == 0 {
+					fmt.Fprintf(&p.buf, "%s %s%s\n", frame("│"), pad, p.paint.Paint(style, carets+" "+wline))
+				} else {
+					fmt.Fprintf(&p.buf, "%s %s%s\n", frame("│"), contPad, p.paint.Paint(style, wline))
+				}
+			}
+			writeVia(indent, m.via)
+			return
+		}
+		// Caret is too far right to fit the label inline; put the label below it.
+		fmt.Fprintf(&p.buf, "%s %s%s\n", frame("│"), pad, p.paint.Paint(style, carets))
+		wrapWidth := max(lineWidth-prefixWidth, 20)
+		wrapped := tty.Wrap(label, wrapWidth)
+		longest := 0
+		for _, wline := range wrapped {
+			longest = max(longest, utf8.RuneCountInString(wline))
+		}
+		subIndent := max(min(indent, lineWidth-prefixWidth-longest), 0)
+		subPad := strings.Repeat(" ", subIndent)
+		for _, wline := range wrapped {
+			fmt.Fprintf(&p.buf, "%s %s%s\n", frame("│"), subPad, p.paint.Paint(style, wline))
+		}
+		writeVia(subIndent, m.via)
+	}
+	looseRow := func(m mark, text string) {
 		style := tty.Blue
 		if m.conflict {
 			style = severityStyle(f.Severity)
 		}
-		pad := strings.Repeat(" ", indent)
-		fmt.Fprintf(&p.buf, "%s %s%s\n", frame("│"), pad, p.paint.Paint(style, text))
-		if m.via != "" {
-			fmt.Fprintf(&p.buf, "%s %s%s\n", frame("│"), pad, p.paint.Paint(tty.Dim, "↳ through "+m.via))
+		for _, wline := range tty.Wrap(text, max(lineWidth-prefixWidth, 20)) {
+			fmt.Fprintf(&p.buf, "%s %s\n", frame("│"), p.paint.Paint(style, wline))
 		}
+		writeVia(0, m.via)
 	}
 	for _, e := range excerpts {
 		if e.file != f.File {
-			fmt.Fprintf(&p.buf, "%s %s\n", frame("├─"), RelPath(e.file, p.opts.Dir))
+			rel := RelPath(e.file, p.opts.Dir)
+			if p.opts.Hyperlinks {
+				rel = tty.Painter(true).Link(tty.FileURL(e.file), rel)
+			}
+			fmt.Fprintf(&p.buf, "%s %s\n", frame("├─"), rel)
 		}
 		// Without the source lines, the position must be in the text.
 		for _, m := range e.loose {
-			markRow(m, 0, strings.TrimSpace(fmt.Sprintf("line %d:%d: %s", m.step.Line, m.step.Column, m.text())))
+			looseRow(m, strings.TrimSpace(fmt.Sprintf("line %d:%d: %s", m.step.Line, m.step.Column, m.text())))
 		}
 		for i, line := range e.lines {
-			if i > 0 && line.number != e.lines[i-1].number+1 {
+			if i > 0 && (line.gap || line.number != e.lines[i-1].number+1) {
 				p.buf.WriteString(frame("┆") + "\n")
 			}
-			number := p.paint.Paint(tty.Blue, fmt.Sprintf("%*d", digits, line.number))
-			p.buf.WriteString(strings.TrimRight(fmt.Sprintf(" %s %s %s", number, p.paint.Paint(tty.Blue, "│"), p.sourceText(line)), " ") + "\n")
+			number := p.paint.Paint(tty.Frame, fmt.Sprintf("%*d", digits, line.number))
+			p.buf.WriteString(strings.TrimRight(fmt.Sprintf(" %s %s %s", number, p.paint.Paint(tty.Frame, "│"), p.sourceText(line)), " ") + "\n")
 			for j, m := range line.marks {
-				markRow(m, line.carets[j], strings.TrimSpace(strings.Repeat("^", line.spans[j])+" "+m.text()))
+				markRow(m, line.carets[j], line.spans[j])
 			}
 		}
 	}
@@ -318,11 +404,13 @@ type excerpt struct {
 
 // excerptLine is one source line of an excerpt and the marks on it.
 type excerptLine struct {
-	number int
-	text   []rune // the line with spaces for tabs, without the shared indentation
-	marks  []mark // in the order of the evidence chain
-	carets []int  // for each mark, the index in text of its token
-	spans  []int  // for each mark, the number of characters of its token
+	number  int
+	text    []rune // the line with spaces for tabs, without the shared indentation
+	marks   []mark // in the order of the evidence chain
+	carets  []int  // for each mark, the index in text of its token
+	spans   []int  // for each mark, the number of characters of its token
+	context bool   // true for a surrounding context line added outside the marked run
+	gap     bool   // true for the first line of a new run after a previous run
 }
 
 // excerpts returns the source lines that a finding shows: one excerpt
@@ -379,6 +467,43 @@ func (p *pretty) excerpts(f Finding, marks []mark) []excerpt {
 			}
 			runs[len(runs)-1] = append(runs[len(runs)-1], excerptLine{number: number, marks: byLine[number]})
 		}
+		// Add one non-blank line of surrounding context before and after each
+		// run, staying inside the same top-level declaration and avoiding
+		// duplicate lines across runs.
+		used := make(map[int]bool)
+		for _, run := range runs {
+			for _, l := range run {
+				used[l.number] = true
+			}
+		}
+		isTopDecl := func(text string) bool {
+			for _, prefix := range []string{"func ", "type ", "var ", "const "} {
+				if strings.HasPrefix(text, prefix) {
+					return true
+				}
+			}
+			return false
+		}
+		for i, run := range runs {
+			firstText, _ := p.sources.line(file, run[0].number)
+			if prev := run[0].number - 1; prev >= 1 && !used[prev] && !isTopDecl(firstText) {
+				if text, ok := p.sources.line(file, prev); ok && strings.TrimSpace(text) != "" && !strings.HasPrefix(text, "}") {
+					run = append([]excerptLine{{number: prev, context: true}}, run...)
+					used[prev] = true
+				}
+			}
+			lastNum := run[len(run)-1].number
+			lastText, _ := p.sources.line(file, lastNum)
+			if !strings.HasPrefix(lastText, "}") {
+				if next := lastNum + 1; !used[next] {
+					if text, ok := p.sources.line(file, next); ok && strings.TrimSpace(text) != "" && !isTopDecl(text) && !(len(lastText) > 0 && lastText[0] != ' ' && lastText[0] != '\t' && strings.HasPrefix(text, "//")) {
+						run = append(run, excerptLine{number: next, context: true})
+						used[next] = true
+					}
+				}
+			}
+			runs[i] = run
+		}
 		firstEvent := func(run []excerptLine) int {
 			first := len(marks)
 			for _, line := range run {
@@ -389,17 +514,16 @@ func (p *pretty) excerpts(f Finding, marks []mark) []excerpt {
 			return first
 		}
 		slices.SortStableFunc(runs, func(a, b []excerptLine) int { return cmp.Compare(firstEvent(a), firstEvent(b)) })
+		for i := 1; i < len(runs); i++ {
+			runs[i][0].gap = true
+		}
 		e.lines = slices.Concat(runs...)
 		out = append(out, e)
 	}
 
-	// Read the lines. Find the indentation that the lines of each run
-	// share: shared[i][j] is that of the run of line j in excerpt i.
-	shared := make([][]int, len(out))
+	// Read the lines and find the maximum line-number width.
 	digits := 2
 	for i := range out {
-		shared[i] = make([]int, len(out[i].lines))
-		start := 0 // first line of the current run
 		for j := range out[i].lines {
 			line := &out[i].lines[j]
 			raw, _ := p.sources.line(out[i].file, line.number)
@@ -409,23 +533,6 @@ func (p *pretty) excerpts(f Finding, marks []mark) []excerpt {
 				line.carets = append(line.carets, utf8.RuneCountInString(expandTabs(raw[:column])))
 			}
 			digits = max(digits, len(fmt.Sprint(line.number)))
-
-			if j > 0 && line.number != out[i].lines[j-1].number+1 {
-				start = j
-			}
-			blank := 0
-			for blank < len(line.text) && line.text[blank] == ' ' {
-				blank++
-			}
-			if len(line.text) == 0 {
-				blank = shared[i][start] // an empty line has every indentation
-			}
-			if j == start {
-				shared[i][j] = blank
-			}
-			for k := start; k <= j; k++ {
-				shared[i][k] = min(shared[i][start], blank)
-			}
 		}
 	}
 	// A source line starts after the margin, the frame, and one space.
@@ -434,29 +541,98 @@ func (p *pretty) excerpts(f Finding, marks []mark) []excerpt {
 		limit = max(p.opts.Width, prettyMinWidth)
 	}
 	limit -= digits + 4
-	for i := range out {
-		for j := range out[i].lines {
-			line := &out[i].lines[j]
-			shared := shared[i][j]
-			line.text = line.text[min(shared, len(line.text)):]
-			last := 0 // end of the last token with a mark
-			for k := range line.marks {
-				caret := max(line.carets[k]-shared, 0)
-				// The token is the identifier at the caret, or one character.
-				span := 0
-				for caret+span < len(line.text) && isIdent(line.text[caret+span]) {
-					span++
-				}
-				span = max(span, 1)
-				line.carets[k] = caret
-				line.spans = append(line.spans, span)
-				last = max(last, caret+span)
-			}
-			// Cut a long line, but not in or before a token with a mark.
-			if len(line.text) > limit && last < limit {
-				line.text = append(line.text[:limit-1:limit-1], '…')
-			}
+
+	leadingSpaces := func(runes []rune) int {
+		n := 0
+		for n < len(runes) && runes[n] == ' ' {
+			n++
 		}
+		return n
+	}
+
+	// For each run, drop any surrounding context line whose smaller
+	// indentation would push a marked token past limit, then strip the
+	// shared indentation of the remaining lines in the run.
+	for i := range out {
+		var kept []excerptLine
+		for start := 0; start < len(out[i].lines); {
+			end := start + 1
+			for end < len(out[i].lines) && !out[i].lines[end].gap {
+				end++
+			}
+			run := out[i].lines[start:end]
+			start = end
+
+			coreShared := -1
+			maxMarkEnd := 0
+			for j := range run {
+				line := &run[j]
+				if !line.context && len(line.text) > 0 {
+					b := leadingSpaces(line.text)
+					if coreShared < 0 || b < coreShared {
+						coreShared = b
+					}
+				}
+				for k := range line.marks {
+					c := line.carets[k]
+					span := 0
+					for c+span < len(line.text) && isIdent(line.text[c+span]) {
+						span++
+					}
+					span = max(span, 1)
+					maxMarkEnd = max(maxMarkEnd, c+span)
+				}
+			}
+			if coreShared < 0 {
+				coreShared = 0
+			}
+			// Drop leading or trailing context lines that would push a marked
+			// token past limit.
+			hadGap := run[0].gap
+			if len(run) > 1 && run[0].context && maxMarkEnd-min(coreShared, leadingSpaces(run[0].text)) > limit {
+				run = run[1:]
+				run[0].gap = hadGap
+			}
+			if len(run) > 1 && run[len(run)-1].context && maxMarkEnd-min(coreShared, leadingSpaces(run[len(run)-1].text)) > limit {
+				run = run[:len(run)-1]
+			}
+			runShared := -1
+			for j := range run {
+				if len(run[j].text) == 0 {
+					continue
+				}
+				b := leadingSpaces(run[j].text)
+				if runShared < 0 || b < runShared {
+					runShared = b
+				}
+			}
+			if runShared < 0 {
+				runShared = 0
+			}
+			for j := range run {
+				line := &run[j]
+				line.text = line.text[min(runShared, len(line.text)):]
+				last := 0 // end of the last token with a mark
+				for k := range line.marks {
+					caret := max(line.carets[k]-runShared, 0)
+					// The token is the identifier at the caret, or one character.
+					span := 0
+					for caret+span < len(line.text) && isIdent(line.text[caret+span]) {
+						span++
+					}
+					span = max(span, 1)
+					line.carets[k] = caret
+					line.spans = append(line.spans, span)
+					last = max(last, caret+span)
+				}
+				// Cut a long line, but not in or before a token with a mark.
+				if len(line.text) > limit && last < limit {
+					line.text = append(line.text[:limit-1:limit-1], '…')
+				}
+			}
+			kept = append(kept, run...)
+		}
+		out[i].lines = kept
 	}
 	return out
 }
@@ -474,32 +650,92 @@ func (p *pretty) declarationEnds(file string, first, last int) bool {
 }
 
 // sourceText returns the text of a source line for output. The tokens
-// with a mark are bold. A line without a mark is dim: it is there only
-// to connect the lines around it.
+// with a mark are bold, and Go keywords, strings, and comments get subtle
+// syntax coloring when colors are enabled. A line without a mark is dim:
+// it is context around or between the marked lines.
 func (p *pretty) sourceText(line excerptLine) string {
 	if len(line.marks) == 0 {
 		return p.paint.Paint(tty.Dim, string(line.text))
 	}
-	bold := make([]bool, len(line.text))
+	if !p.opts.Color {
+		return string(line.text)
+	}
+	styles := make([]tty.Style, len(line.text))
+	highlightGoLine(line.text, styles)
 	for k := range line.marks {
-		for i := line.carets[k]; i < min(line.carets[k]+line.spans[k], len(bold)); i++ {
-			bold[i] = true
+		for i := line.carets[k]; i < min(line.carets[k]+line.spans[k], len(styles)); i++ {
+			styles[i] = tty.Bold
 		}
 	}
 	var b strings.Builder
-	for start := 0; start < len(bold); {
+	for start := 0; start < len(styles); {
 		end := start
-		for end < len(bold) && bold[end] == bold[start] {
+		for end < len(styles) && styles[end] == styles[start] {
 			end++
 		}
-		if text := string(line.text[start:end]); bold[start] {
-			b.WriteString(p.paint.Paint(tty.Bold, text))
+		text := string(line.text[start:end])
+		if styles[start] != "" {
+			b.WriteString(p.paint.Paint(styles[start], text))
 		} else {
 			b.WriteString(text)
 		}
 		start = end
 	}
 	return b.String()
+}
+
+// highlightGoLine fills styles with lightweight Go syntax styles (comments,
+// keywords, and string/rune literals) for a single line of source text.
+// Because each line is scanned in isolation, lines inside multi-line raw
+// strings or block comments are highlighted on a best-effort basis.
+func highlightGoLine(runes []rune, styles []tty.Style) {
+	src := []byte(string(runes))
+	if len(src) == 0 {
+		return
+	}
+	// Map byte offsets to rune indices for UTF-8 safety.
+	byteToRune := make([]int, len(src)+1)
+	ri := 0
+	for bi := 0; bi < len(src); {
+		_, size := utf8.DecodeRune(src[bi:])
+		for j := range size {
+			byteToRune[bi+j] = ri
+		}
+		bi += size
+		ri++
+	}
+	byteToRune[len(src)] = ri
+
+	fset := token.NewFileSet()
+	tf := fset.AddFile("", 1, len(src))
+	var s scanner.Scanner
+	s.Init(tf, src, nil, scanner.ScanComments)
+	for {
+		pos, tok, lit := s.Scan()
+		if tok == token.EOF {
+			break
+		}
+		var st tty.Style
+		switch {
+		case tok == token.COMMENT:
+			st = tty.Dim
+		case tok.IsKeyword():
+			st = tty.Keyword
+		case tok == token.STRING || tok == token.CHAR:
+			st = tty.Literal
+		default:
+			continue
+		}
+		startOff := tf.Offset(pos)
+		endOff := min(startOff+len(lit), len(src))
+		if startOff < 0 || startOff >= endOff {
+			continue
+		}
+		rStart, rEnd := byteToRune[startOff], byteToRune[endOff]
+		for i := rStart; i < min(rEnd, len(styles)); i++ {
+			styles[i] = st
+		}
+	}
 }
 
 // funcDecl matches the first line of a function declaration in source
@@ -532,14 +768,21 @@ func (p *pretty) enclosingFunc(file string, line int) string {
 	return ""
 }
 
-// diff returns the changes of a fix as lines that start with "-" for a
-// removed line and "+" for an added line. It returns nil if a file of
-// the fix is not available.
+// diff returns the changes of a fix as lines that start with a line number
+// and "-" for a removed line or "+" for an added line, preserving relative
+// indentation. It returns nil if a file of the fix is not available.
 func (p *pretty) diff(fix SuggestedFix) []string {
 	// The most lines that the preview of one fix shows.
 	const most = 8
 
-	var out []string
+	type diffLine struct {
+		lineNo int
+		added  bool
+		text   string
+	}
+	var entries []diffLine
+	maxLine := 0
+	delta := make(map[string]int) // running new-file line offset per file
 	for _, edit := range fix.Edits {
 		data, err := os.ReadFile(edit.File)
 		if err != nil || edit.Start < 0 || edit.End < edit.Start || edit.End > len(data) {
@@ -551,20 +794,66 @@ func (p *pretty) diff(fix SuggestedFix) []string {
 		if i := bytes.IndexByte(data[edit.End:], '\n'); i >= 0 {
 			to = edit.End + i
 		}
+		startLine := bytes.Count(data[:from], []byte{'\n'}) + 1
 		before := strings.Split(string(data[from:to]), "\n")
 		after := strings.Split(string(data[from:edit.Start])+edit.NewText+string(data[edit.End:to]), "\n")
 		// An edit that adds whole lines does not change the lines around them.
 		for len(before) > 0 && len(after) > 0 && before[0] == after[0] {
 			before, after = before[1:], after[1:]
+			startLine++
 		}
 		for len(before) > 0 && len(after) > 0 && before[len(before)-1] == after[len(after)-1] {
 			before, after = before[:len(before)-1], after[:len(after)-1]
 		}
-		for _, line := range before {
-			out = append(out, p.paint.Paint(tty.Red, "- "+strings.TrimSpace(expandTabs(line))))
+		// Expand tabs and strip only the shared leading indentation across
+		// the changed lines so multi-line fixes keep their relative structure.
+		expBefore := make([]string, len(before))
+		expAfter := make([]string, len(after))
+		shared := -1
+		updateShared := func(s string) {
+			if strings.TrimSpace(s) == "" {
+				return
+			}
+			n := 0
+			for n < len(s) && s[n] == ' ' {
+				n++
+			}
+			if shared < 0 || n < shared {
+				shared = n
+			}
 		}
-		for _, line := range after {
-			out = append(out, p.paint.Paint(tty.Green, "+ "+strings.TrimSpace(expandTabs(line))))
+		for i, line := range before {
+			expBefore[i] = strings.TrimRight(expandTabs(line), " \r")
+			updateShared(expBefore[i])
+		}
+		for i, line := range after {
+			expAfter[i] = strings.TrimRight(expandTabs(line), " \r")
+			updateShared(expAfter[i])
+		}
+		if shared < 0 {
+			shared = 0
+		}
+		for i, line := range expBefore {
+			n := startLine + i
+			maxLine = max(maxLine, n)
+			entries = append(entries, diffLine{lineNo: n, added: false, text: line[min(shared, len(line)):]})
+		}
+		newStart := startLine + delta[edit.File]
+		for i, line := range expAfter {
+			n := newStart + i
+			maxLine = max(maxLine, n)
+			entries = append(entries, diffLine{lineNo: n, added: true, text: line[min(shared, len(line)):]})
+		}
+		delta[edit.File] += len(after) - len(before)
+	}
+	numW := len(fmt.Sprint(maxLine))
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		num := p.paint.Paint(tty.Dim, fmt.Sprintf("%*d ", numW, e.lineNo))
+		if e.added {
+			out = append(out, num+p.paint.Paint(tty.Green, "+ "+e.text))
+		} else {
+			out = append(out, num+p.paint.Paint(tty.Red, "- "+e.text))
 		}
 	}
 	if len(out) > most {
@@ -583,6 +872,7 @@ func isIdent(r rune) bool {
 func (p *pretty) summary(r *Report) {
 	var parts []string
 	fixable := 0
+	hasLockMatrix := false
 	if n := r.Summary.Total; n == 0 {
 		parts = append(parts, p.paint.Paint(tty.Green, "✔ no findings"))
 	} else {
@@ -598,6 +888,9 @@ func (p *pretty) summary(r *Report) {
 			files[f.File] = true
 			if len(f.Fixes) > 0 {
 				fixable++
+			}
+			if f.Struct != "" {
+				hasLockMatrix = true
 			}
 		}
 		style := tty.Yellow
@@ -655,26 +948,50 @@ func (p *pretty) summary(r *Report) {
 		}
 		hint(tty.Green, "tip", fmt.Sprintf(`%s %s an automatic fix; run "gotcha check -fix"`, plural(fixable, "finding"), verb))
 	}
+	if hasLockMatrix {
+		hint(tty.Green, "tip", `run "gotcha serve" to inspect the lock matrices in a browser`)
+	}
 	if r.Summary.Total > 0 {
 		hint(tty.Green, "tip", `"gotcha explain <rule>" describes a rule and how to ignore a finding`)
 	}
 }
 
-// ruleTable writes one line for each rule: the number of findings and
-// the name. The rules with the most findings come first.
+// ruleTable writes one line for each rule: the number of findings, the
+// severity, the name, and a proportional bar when space allows. The rules
+// with the most findings come first.
 func (p *pretty) ruleTable(byRule map[string]int) {
 	rules := slices.SortedFunc(maps.Keys(byRule), func(a, b string) int {
 		return cmp.Or(cmp.Compare(byRule[b], byRule[a]), cmp.Compare(a, b))
 	})
 	most := byRule[rules[0]]
+	countW := len(fmt.Sprint(most))
+	sevW := len(SeverityWarning)
+	nameW := 0
+	for _, rule := range rules {
+		nameW = max(nameW, len(rule))
+	}
+	const maxBar = 12
+	showBar := 2+countW+2+sevW+2+nameW+2+maxBar <= p.width
 	p.buf.WriteByte('\n')
 	for _, rule := range rules {
 		severity := SeverityWarning
 		if info, ok := LookupRule(rule); ok {
 			severity = info.Severity
 		}
-		count := fmt.Sprintf("%*d", len(fmt.Sprint(most)), byRule[rule])
-		fmt.Fprintf(&p.buf, "  %s  %s\n", p.paint.Paint(severityStyle(severity), count), rule)
+		st := severityStyle(severity)
+		count := fmt.Sprintf("%*d", countW, byRule[rule])
+		sevPad := strings.Repeat(" ", sevW-len(severity))
+		if showBar {
+			barLen := max(1, (byRule[rule]*maxBar+most/2)/most)
+			namePad := strings.Repeat(" ", nameW-len(rule))
+			bar := strings.Repeat("━", barLen)
+			fmt.Fprintf(&p.buf, "  %s  %s%s  %s%s  %s\n",
+				p.paint.Paint(st, count), p.paint.Paint(st, severity), sevPad,
+				rule, namePad, p.paint.Paint(st, bar))
+		} else {
+			fmt.Fprintf(&p.buf, "  %s  %s%s  %s\n",
+				p.paint.Paint(st, count), p.paint.Paint(st, severity), sevPad, rule)
+		}
 	}
 }
 
