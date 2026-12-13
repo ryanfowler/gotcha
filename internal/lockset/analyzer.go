@@ -275,10 +275,7 @@ func (a *pkgAnalysis) summary(fn *ssa.Function) *facts.LockSummary {
 
 // soleCallee returns the one function that a call can reach, or nil.
 func (a *pkgAnalysis) soleCallee(call ssa.CallInstruction) *ssa.Function {
-	if callees := a.prog.Callees(call); len(callees) == 1 {
-		return callees[0]
-	}
-	return nil
+	return a.prog.SoleCallee(call)
 }
 
 // funcAnalysis runs phase 1 for one function.

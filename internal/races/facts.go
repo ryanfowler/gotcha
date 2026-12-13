@@ -433,8 +433,8 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 	callee := common.StaticCallee()
 	args := common.Args
 	if callee == nil && common.IsInvoke() {
-		if callees := c.prog.Callees(call); len(callees) == 1 {
-			callee = callees[0]
+		if sc := c.prog.SoleCallee(call); sc != nil {
+			callee = sc
 			args = append([]ssa.Value{common.Value}, args...)
 		}
 	}
@@ -711,9 +711,7 @@ func (c *checker) resolveStructFieldCallbackArg(call ssa.CallInstruction, arg ss
 func (c *checker) foreignHasSpawns(call *ssa.Call) bool {
 	callee := call.Call.StaticCallee()
 	if callee == nil {
-		if callees := c.prog.Callees(call); len(callees) == 1 {
-			callee = callees[0]
-		}
+		callee = c.prog.SoleCallee(call)
 	}
 	rs, ok := c.lookupFact(callee)
 	if !ok {
