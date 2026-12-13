@@ -558,7 +558,7 @@ func (fa *funcAnalysis) run() *FuncInfo {
 		if _, isReturn := b.Instrs[len(b.Instrs)-1].(*ssa.Return); isReturn {
 			if fa.exit == nil {
 				fa.exit = out
-			} else {
+			} else if fa.exit != out {
 				fa.exit = Join(fa.exit, out)
 			}
 		}
@@ -662,6 +662,9 @@ func (fa *funcAnalysis) fixpoint() (in []*State, converged bool) {
 		for i, succ := range b.Succs {
 			next := fa.edge(b, i, out)
 			if cur := in[succ.Index]; cur != nil {
+				if next == cur {
+					continue
+				}
 				next = Join(cur, next)
 				if next.Equal(cur) {
 					continue
@@ -678,14 +681,15 @@ func (fa *funcAnalysis) fixpoint() (in []*State, converged bool) {
 }
 
 // transfer returns the state at the end of block b. It does not modify
-// the input state.
+// the input state, cloning lazily on the first state-mutating instruction.
 func (fa *funcAnalysis) transfer(b *ssa.BasicBlock, in *State) *State {
-	st := in.Clone()
+	st := in
+	cloned := false
 	for _, instr := range b.Instrs {
 		if fa.recording && fa.pkg.mode != modeSummaryOnly {
 			fa.observe(st, instr)
 		}
-		fa.step(st, instr)
+		fa.step(&st, &cloned, instr)
 	}
 	return st
 }
@@ -711,8 +715,16 @@ func (fa *funcAnalysis) edge(b *ssa.BasicBlock, i int, out *State) *State {
 	return st
 }
 
-// step applies one instruction to the state.
-func (fa *funcAnalysis) step(st *State, instr ssa.Instruction) {
+// step applies one instruction to the state, cloning *stp before the first
+// mutation in the block.
+func (fa *funcAnalysis) step(stp **State, cloned *bool, instr ssa.Instruction) {
+	own := func() *State {
+		if !*cloned {
+			*stp = (*stp).Clone()
+			*cloned = true
+		}
+		return *stp
+	}
 	switch x := instr.(type) {
 	case *ssa.Call:
 		if op, ok := classifyLockOp(&x.Call); ok {
@@ -728,21 +740,21 @@ func (fa *funcAnalysis) step(st *State, instr ssa.Instruction) {
 							Pos:   x.Pos(),
 							Key:   key,
 							Mode:  op.mode,
-							held:  st.Snapshot(),
+							held:  (*stp).Snapshot(),
 						})
 					}
 				}
-				st.Apply(fa.lockEffect(op), false)
+				own().Apply(fa.lockEffect(op), false)
 			} else if !onlyBranchedOn(x) {
-				st.Apply(fa.lockEffect(op), true)
+				own().Apply(fa.lockEffect(op), true)
 			}
 			return
 		}
 		if fa.recording {
 			if fa.pkg.mode != modeSummaryOnly {
-				fa.addCallSite(x, st.Snapshot())
+				fa.addCallSite(x, (*stp).Snapshot())
 			}
-			fa.noteWrapperCall(x, st)
+			fa.noteWrapperCall(x, *stp)
 		}
 		e := fa.calleeEffect(x)
 		if e.acquires() && returnsFunc(x) {
@@ -751,28 +763,32 @@ func (fa *funcAnalysis) step(st *State, instr ssa.Instruction) {
 			}
 			fa.unlockers[x] = true
 		}
-		st.Apply(e, false)
+		if len(e.Locks) > 0 || e.UnknownAcquired || e.UnknownReleased {
+			own().Apply(e, false)
+		}
 
 	case *ssa.Go:
 		if _, ok := classifyLockOp(&x.Call); !ok && fa.recording && fa.pkg.mode != modeSummaryOnly {
-			fa.addCallSite(x, st.Snapshot())
+			fa.addCallSite(x, (*stp).Snapshot())
 		}
 
 	case *ssa.Defer:
 		if op, ok := classifyLockOp(&x.Call); ok {
 			if !op.try {
-				st.PushDefer(x, fa.lockEffect(op))
+				own().PushDefer(x, fa.lockEffect(op))
 			}
 			return
 		}
-		st.PushDefer(x, fa.calleeEffect(x))
+		own().PushDefer(x, fa.calleeEffect(x))
 
 	case *ssa.RunDefers:
-		st.RunDefers(func(site *ssa.Defer, at *State) {
-			if _, isLockOp := classifyLockOp(&site.Call); fa.recording && fa.pkg.mode != modeSummaryOnly && !isLockOp {
-				fa.addCallSite(site, at.Snapshot())
-			}
-		})
+		if len((*stp).DeferStack) > 0 {
+			own().RunDefers(func(site *ssa.Defer, at *State) {
+				if _, isLockOp := classifyLockOp(&site.Call); fa.recording && fa.pkg.mode != modeSummaryOnly && !isLockOp {
+					fa.addCallSite(site, at.Snapshot())
+				}
+			})
+		}
 	}
 }
 
