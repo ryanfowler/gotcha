@@ -64,3 +64,52 @@ func CrossPkgMixedAtomicSafe(a *helper.AtomicBox) int64 {
 func CrossPkgReverseMixedAtomicRace(p *helper.PlainBox) int64 {
 	return atomic.LoadInt64(&p.Count) // want `field PlainBox\.Count is read atomically here, but it is accessed without sync/atomic in races/crosspkg/helper`
 }
+
+func CrossPkgPtrConfigCallbackRace() int {
+	x := 0
+	helper.StartWithConfig(&helper.Config{OnEvent: func() { x = 1 }})
+	return x // want `x is read here and written`
+}
+
+func CrossPkgValConfigCallbackRace() int {
+	x := 0
+	helper.StartWithValueConfig(helper.Config{OnEvent: func() { x = 1 }})
+	return x // want `x is read here and written`
+}
+
+func CrossPkgSyncConfigCallbackSafe() int {
+	x := 0
+	helper.RunSyncConfig(helper.Config{OnEvent: func() { x = 1 }})
+	return x
+}
+
+func resetLocalConfig(cfg *helper.Config) {
+	cfg.OnEvent = func() {}
+}
+
+func CrossPkgConfigResetBeforeStartSafe() int {
+	x := 0
+	cfg := &helper.Config{OnEvent: func() { x = 1 }}
+	resetLocalConfig(cfg)
+	helper.StartWithConfig(cfg)
+	return x
+}
+
+func CrossPkgConfigStoreAfterStartSafe() int {
+	x := 0
+	cfg := &helper.Config{}
+	helper.StartWithConfig(cfg)
+	cfg.OnEvent = func() { x = 1 }
+	return x
+}
+
+func CrossPkgConfigStoreUnreachedBranchSafe(b bool) int {
+	x := 0
+	cfg := &helper.Config{}
+	if b {
+		cfg.OnEvent = func() { x = 1 }
+		return 0
+	}
+	helper.StartWithConfig(cfg)
+	return x
+}

@@ -72,3 +72,19 @@ type PlainBox struct {
 func (p *PlainBox) IncPlain() {
 	p.Count++
 }
+
+type Config struct {
+	OnEvent func()
+}
+
+func StartWithConfig(cfg *Config) {
+	go cfg.OnEvent()
+}
+
+func StartWithValueConfig(cfg Config) {
+	go cfg.OnEvent()
+}
+
+func RunSyncConfig(cfg Config) {
+	cfg.OnEvent()
+}

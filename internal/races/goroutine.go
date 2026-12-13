@@ -62,6 +62,9 @@ func (c *checker) checkGoroutines(s *summary) {
 			})
 	}
 	for _, g := range s.spawns {
+		if g.parallelSubtest {
+			continue
+		}
 		for _, x := range g.accesses {
 			for _, y := range self {
 				if !conflict(x, y) || !c.racesWithStarter(s, g, x, y) {
@@ -79,6 +82,9 @@ func (c *checker) checkGoroutines(s *summary) {
 	c.checkTestEnd(s)
 	for i, g := range s.spawns {
 		for j, h := range s.spawns {
+			if g.parallelSubtest != h.parallelSubtest {
+				continue
+			}
 			for _, x := range g.accesses {
 				for _, y := range h.accesses {
 					if conflict(x, y) && c.racesWithOther(s, g, x, h, y, i == j) {
@@ -103,6 +109,9 @@ func (c *checker) checkTestEnd(s *summary) {
 	}
 	test := engine.Location{Root: s.fn.Params[0]}
 	for _, g := range s.spawns {
+		if g.parallelSubtest {
+			continue
+		}
 		for _, x := range g.accesses {
 			// A use under a condition, such as an error report, or after
 			// a wait, can be one that does not happen late.

@@ -114,6 +114,10 @@ type spawn struct {
 	// the end of at can avoid.
 	leaves   signals
 	accesses []access
+	// parallelSubtest is true for a t.Run subtest that unconditionally
+	// calls t.Parallel(). Such subtests pause until the parent test returns
+	// and then run concurrently with each other, not with the parent body.
+	parallelSubtest bool
 }
 
 // summaryKey names a summary: a function and the key of its context.
@@ -218,6 +222,17 @@ func (c *checker) starters() map[*ssa.Function]bool {
 				switch x := instr.(type) {
 				case *ssa.Go:
 					mark(fn)
+				case *ssa.Defer:
+					for _, arg := range x.Call.Args {
+						if cb, ok := c.resolve(arg, nil); ok {
+							callers[cb.fn] = append(callers[cb.fn], fn)
+						}
+					}
+					if callee := c.callee(x); callee != nil {
+						callers[callee] = append(callers[callee], fn)
+					} else if target, _ := c.promotedTarget(x); target != nil {
+						callers[target] = append(callers[target], fn)
+					}
 				case *ssa.Call:
 					for _, arg := range x.Call.Args {
 						if cb, ok := c.resolve(arg, nil); ok {
@@ -228,6 +243,8 @@ func (c *checker) starters() map[*ssa.Function]bool {
 						mark(fn)
 					} else if _, _, ok := afterFunc(x); ok {
 						mark(fn)
+					} else if _, ok := c.parallelSubtestFunc(x); ok {
+						mark(fn)
 					} else if c.foreignHasSpawns(x) {
 						mark(fn)
 					} else if cbs, ok := c.resolveSliceLiteralCallbacks(x.Call.Value, nil); ok {
@@ -236,6 +253,8 @@ func (c *checker) starters() map[*ssa.Function]bool {
 						}
 					} else if callee := c.callee(x); callee != nil {
 						callers[callee] = append(callers[callee], fn)
+					} else if target, _ := c.promotedTarget(x); target != nil {
+						callers[target] = append(callers[target], fn)
 					}
 				}
 			}
@@ -367,6 +386,8 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 	var isOnce bool
 	var onceLoc engine.Location
 	var hasOnce bool
+	var isParallelSubtest bool
+	var parallelCall *ssa.Call
 	goEnter := everySignal
 	if x, ok := call.(*ssa.Call); ok {
 		if arg, ok := groupFunc(x); ok {
@@ -380,6 +401,10 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			if waitCancel {
 				goEnter = without(byCancel)
 			}
+			value, args = arg, nil
+		} else if arg, ok := c.parallelSubtestFunc(x); ok {
+			isGo, isParallelSubtest = true, true
+			end = byIdle | bySignal
 			value, args = arg, nil
 		}
 	}
@@ -486,6 +511,34 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 	nothing := func(access) channel { return 0 }
 
 	if isGo {
+		if isParallelSubtest {
+			parCall := c.unconditionalParallelCall(target.fn)
+			if parCall == nil {
+				return
+			}
+			parallelCall = parCall
+			var afterPar []access
+			for _, a := range called {
+				if a.at != parallelCall && engine.Dominates(parallelCall, a.at) {
+					afterPar = append(afterPar, a)
+				}
+			}
+			goWhole := func(a access) signals {
+				var out signals
+				for m := channel(0); m < channelSets; m++ {
+					if inner.reaches(parallelCall, a.at, m, nil, nil) {
+						out |= 1 << m
+					}
+				}
+				return out
+			}
+			s.spawns = append(s.spawns, spawn{
+				at: call, pos: call.Pos(), body: target.fn, ctx: target.ctx,
+				starts: everySignal, leaves: everySignal, parallelSubtest: true,
+				accesses: thread(afterPar, goWhole, func(a access) channel { return rest(a) | end }, nil, nil, true),
+			})
+			return
+		}
 		goWhole := func(a access) signals { return inner.free[a.at] & goEnter }
 		s.spawns = append(s.spawns, spawn{
 			at: call, pos: call.Pos(), body: target.fn, ctx: target.ctx, starts: everySignal, leaves: everySignal,
@@ -504,7 +557,8 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			}
 			s.spawns = append(s.spawns, spawn{
 				at: call, pos: g.pos, body: g.body, ctx: g.ctx, starts: everySignal, leaves: everySignal,
-				accesses: accesses,
+				parallelSubtest: g.parallelSubtest,
+				accesses:        accesses,
 			})
 		}
 		return
@@ -528,7 +582,19 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			}
 			deferHeld = heldLocks{onceLock: true}
 		}
-		s.addAtEnd(c, call.(*ssa.Defer), thread(called, whole, rest, deferHeld, via, false), held)
+		d := call.(*ssa.Defer)
+		s.addAtEnd(c, d, thread(called, whole, rest, deferHeld, via, false), held)
+		for _, g := range c.certainSpawns(inner) {
+			if len(s.spawns) >= maxSpawns {
+				break
+			}
+			s.addSpawnAtEnd(c, d, spawn{
+				pos: g.pos, body: g.body, ctx: g.ctx,
+				starts: inner.free[g.at] & g.starts, leaves: g.leaves & inner.leaves(g.at),
+				parallelSubtest: g.parallelSubtest,
+				accesses:        thread(g.accesses, asIs, nothing, nil, nil, false),
+			})
+		}
 		return
 	}
 	if isOnce && hasOnce && !dependsOnState(call, c.stable) {
@@ -557,7 +623,8 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		}
 		s.spawns = append(s.spawns, spawn{
 			at: call, pos: g.pos, body: g.body, ctx: g.ctx, starts: inner.free[g.at] & g.starts, leaves: g.leaves & inner.leaves(g.at),
-			accesses: thread(g.accesses, asIs, nothing, nil, nil, false),
+			parallelSubtest: g.parallelSubtest,
+			accesses:        thread(g.accesses, asIs, nothing, nil, nil, false),
 		})
 	}
 }
@@ -632,7 +699,8 @@ func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, c
 			s.spawns = append(s.spawns, spawn{
 				at: call, pos: g.pos, body: g.body, ctx: g.ctx,
 				starts: inner.free[g.at] & g.starts, leaves: g.leaves & inner.leaves(g.at),
-				accesses: out,
+				parallelSubtest: g.parallelSubtest,
+				accesses:        out,
 			})
 		}
 	}
@@ -662,6 +730,34 @@ func (s *summary) addAtEnd(c *checker, d *ssa.Defer, accesses []access, held map
 				a.held = a.held.union(held[instr])
 				s.add(a)
 			}
+		}
+	}
+}
+
+// addSpawnAtEnd attaches a goroutine spawned by a deferred call to each
+// RunDefers instruction reachable from d.
+func (s *summary) addSpawnAtEnd(c *checker, d *ssa.Defer, g spawn) {
+	var others order
+	for _, b := range s.fn.Blocks {
+		for _, instr := range b.Instrs {
+			if other, ok := instr.(*ssa.Defer); ok && other != d {
+				others = others.or(c.orders.call(other))
+			}
+		}
+	}
+	for _, b := range s.fn.Blocks {
+		for _, instr := range b.Instrs {
+			if _, ok := instr.(*ssa.RunDefers); !ok || !engine.MayPrecede(d, instr, nil) {
+				continue
+			}
+			if len(s.spawns) >= maxSpawns {
+				return
+			}
+			sp := g
+			sp.at = instr
+			sp.starts &= without(others.acquire)
+			sp.leaves &= without(others.acquire)
+			s.spawns = append(s.spawns, sp)
 		}
 	}
 }
@@ -726,6 +822,9 @@ func (c *checker) translator(caller *summary, call ssa.CallInstruction, callee *
 		case *ssa.Parameter:
 			i := slices.Index(callee.fn.Params, root)
 			if i >= 0 && len(t.args) == len(callee.fn.Params) {
+				if i == 0 && t.recvPrefix != "" {
+					l.Path = t.recvPrefix + l.Path
+				}
 				if len(t.pinned) > 0 && strings.HasPrefix(l.Path, ".") {
 					if star := strings.IndexByte(l.Path, '*'); star > 1 {
 						field := l.Path[1:star]
@@ -1556,6 +1655,78 @@ func groupFunc(call *ssa.Call) (ssa.Value, bool) {
 		return call.Call.Args[2], true
 	}
 	return nil, false
+}
+
+// parallelSubtestFunc returns the callback of a t.Run(name, fn) call whose
+// callback unconditionally calls t.Parallel().
+func (c *checker) parallelSubtestFunc(call *ssa.Call) (ssa.Value, bool) {
+	if len(call.Call.Args) != 3 {
+		return nil, false
+	}
+	m, _ := testMethod(call)
+	if m == nil || m.Name() != "Run" {
+		return nil, false
+	}
+	fn := functionValue(call.Call.Args[2])
+	if fn == nil || !c.isLocal(fn) || c.unconditionalParallelCall(fn) == nil {
+		return nil, false
+	}
+	return call.Call.Args[2], true
+}
+
+// unconditionalParallelCall returns the t.Parallel() call in a t.Run callback
+// if it runs unconditionally on the subtest's own *testing.T parameter on
+// every returning path (not inside an if or a loop).
+func (c *checker) unconditionalParallelCall(fn *ssa.Function) *ssa.Call {
+	if fn == nil || len(fn.Params) != 1 || len(fn.Blocks) == 0 {
+		return nil
+	}
+	f := c.flow(fn)
+	if f == nil {
+		return nil
+	}
+	rets := f.returns()
+	if len(rets) == 0 {
+		return nil
+	}
+	tParam := fn.Params[0]
+	isSubtestT := func(v ssa.Value) bool {
+		if v == tParam {
+			return true
+		}
+		if load, ok := v.(*ssa.UnOp); ok && isLoad(load) {
+			if val, ok := engine.SoleValue(load.X); ok && val == tParam {
+				return true
+			}
+		}
+		return false
+	}
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			call, ok := instr.(*ssa.Call)
+			if !ok {
+				continue
+			}
+			m, recv := testMethod(call)
+			if m == nil || m.Name() != "Parallel" || !isSubtestT(recv) {
+				continue
+			}
+			if len(guards(call)) > 0 {
+				continue
+			}
+			domAll := true
+			for _, ret := range rets {
+				if !engine.Dominates(call, ret) {
+					domAll = false
+					break
+				}
+			}
+			if domAll {
+				return call
+			}
+		}
+	}
+	return nil
 }
 
 // hasLimitOne reports whether fn limits an errgroup.Group to one

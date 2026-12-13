@@ -85,9 +85,10 @@ func (c *checker) exportFacts() {
 					continue
 				}
 				rs.Spawns = append(rs.Spawns, facts.RaceSpawn{
-					Starts:   uint16(s.free[g.at] & g.starts),
-					Leaves:   uint16(g.leaves & s.leaves(g.at)),
-					Accesses: spAccesses,
+					Starts:          uint16(s.free[g.at] & g.starts),
+					Leaves:          uint16(g.leaves & s.leaves(g.at)),
+					ParallelSubtest: g.parallelSubtest,
+					Accesses:        spAccesses,
 				})
 			}
 			rs.Callbacks = c.encodeCallbacks(s)
@@ -133,94 +134,193 @@ func (c *checker) returnedObjects(s *summary) map[ssa.Value]int {
 	return out
 }
 
-// encodeCallbacks finds function-typed parameters of s.fn that s.fn invokes
-// directly or starts in a new goroutine (directly or via a wrapper closure).
+// encodeCallbacks finds function-typed parameters (or stable struct-field
+// callbacks of parameters) of s.fn that s.fn invokes directly or starts in a
+// new goroutine (directly or via a wrapper closure).
 func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 	var out []facts.RaceCallback
-	paramIdx := func(v ssa.Value) int {
-		p, ok := v.(*ssa.Parameter)
-		if !ok || p.Parent() != s.fn {
-			return -1
+	type cbSlot struct {
+		idx   int
+		field string
+	}
+	paramSlot := func(v ssa.Value) (cbSlot, bool) {
+		for range engine.MaxSteps {
+			switch x := v.(type) {
+			case *ssa.Parameter:
+				if x.Parent() != s.fn {
+					return cbSlot{}, false
+				}
+				if _, isSig := x.Type().Underlying().(*types.Signature); !isSig {
+					return cbSlot{}, false
+				}
+				if idx := slices.Index(s.fn.Params, x); idx >= 0 {
+					return cbSlot{idx: idx}, true
+				}
+				return cbSlot{}, false
+			case *ssa.Field:
+				p, ok := x.X.(*ssa.Parameter)
+				if !ok || p.Parent() != s.fn {
+					return cbSlot{}, false
+				}
+				st, ok := p.Type().Underlying().(*types.Struct)
+				if !ok || x.Field >= st.NumFields() {
+					return cbSlot{}, false
+				}
+				f := st.Field(x.Field)
+				if _, isSig := f.Type().Underlying().(*types.Signature); !isSig {
+					return cbSlot{}, false
+				}
+				if idx := slices.Index(s.fn.Params, p); idx >= 0 {
+					return cbSlot{idx: idx, field: f.Name()}, true
+				}
+				return cbSlot{}, false
+			case *ssa.ChangeType:
+				v = x.X
+			case *ssa.UnOp:
+				if !isLoad(x) {
+					return cbSlot{}, false
+				}
+				if fa, ok := x.X.(*ssa.FieldAddr); ok {
+					var p *ssa.Parameter
+					if param, isParam := fa.X.(*ssa.Parameter); isParam && c.stable(fa) {
+						p = param
+					} else if val, sole := soleStructStore(fa.X); sole {
+						if param, isParam := val.(*ssa.Parameter); isParam {
+							p = param
+						}
+					}
+					if p == nil || p.Parent() != s.fn {
+						return cbSlot{}, false
+					}
+					var st *types.Struct
+					switch u := p.Type().Underlying().(type) {
+					case *types.Pointer:
+						st, _ = u.Elem().Underlying().(*types.Struct)
+					case *types.Struct:
+						st = u
+					}
+					if st == nil || fa.Field >= st.NumFields() {
+						return cbSlot{}, false
+					}
+					f := st.Field(fa.Field)
+					if _, isSig := f.Type().Underlying().(*types.Signature); !isSig {
+						return cbSlot{}, false
+					}
+					if idx := slices.Index(s.fn.Params, p); idx >= 0 {
+						return cbSlot{idx: idx, field: f.Name()}, true
+					}
+					return cbSlot{}, false
+				}
+				if val, ok := engine.SoleValue(x.X); ok {
+					v = val
+					continue
+				}
+				return cbSlot{}, false
+			default:
+				return cbSlot{}, false
+			}
 		}
-		if _, isSig := p.Type().Underlying().(*types.Signature); !isSig {
-			return -1
-		}
-		return slices.Index(s.fn.Params, p)
+		return cbSlot{}, false
 	}
 	// findParamCall checks if a local closure calls a captured function
-	// parameter without waiting on bySignal beforehand.
-	findParamCall := func(mc *ssa.MakeClosure) (int, channel, bool) {
+	// parameter (or struct-field callback) without waiting on bySignal beforehand.
+	findParamCall := func(mc *ssa.MakeClosure) (cbSlot, channel, bool) {
 		cl, ok := mc.Fn.(*ssa.Function)
 		if !ok || !c.isLocal(cl) || len(cl.Blocks) == 0 {
-			return -1, 0, false
+			return cbSlot{}, 0, false
 		}
+		fvToSlot := make(map[*ssa.FreeVar]cbSlot)
 		fvToParam := make(map[*ssa.FreeVar]int)
 		for i, b := range mc.Bindings {
-			idx := paramIdx(b)
-			if idx < 0 {
-				if val, ok := engine.SoleValue(b); ok {
-					idx = paramIdx(val)
+			if i >= len(cl.FreeVars) {
+				continue
+			}
+			if slot, ok := paramSlot(b); ok {
+				fvToSlot[cl.FreeVars[i]] = slot
+				continue
+			}
+			if val, ok := engine.SoleValue(b); ok {
+				if slot, ok := paramSlot(val); ok {
+					fvToSlot[cl.FreeVars[i]] = slot
+					continue
+				}
+				if p, ok := val.(*ssa.Parameter); ok && p.Parent() == s.fn {
+					if idx := slices.Index(s.fn.Params, p); idx >= 0 {
+						fvToParam[cl.FreeVars[i]] = idx
+					}
+				}
+			} else if p, ok := b.(*ssa.Parameter); ok && p.Parent() == s.fn {
+				if idx := slices.Index(s.fn.Params, p); idx >= 0 {
+					fvToParam[cl.FreeVars[i]] = idx
 				}
 			}
-			if idx >= 0 && i < len(cl.FreeVars) {
-				fvToParam[cl.FreeVars[i]] = idx
-			}
 		}
-		if len(fvToParam) == 0 {
-			return -1, 0, false
+		if len(fvToSlot) == 0 && len(fvToParam) == 0 {
+			return cbSlot{}, 0, false
 		}
 		cf := c.flow(cl)
 		for _, b := range cl.Blocks {
 			for _, instr := range b.Instrs {
 				call, ok := instr.(*ssa.Call)
-				if !ok || call.Call.IsInvoke() {
+				if !ok || call.Call.IsInvoke() || !cf.free[call].has(bySignal) {
 					continue
 				}
 				v := call.Call.Value
 				if load, ok := v.(*ssa.UnOp); ok && isLoad(load) {
+					if fa, ok := load.X.(*ssa.FieldAddr); ok && c.stable(fa) {
+						base := fa.X
+						if bl, ok := base.(*ssa.UnOp); ok && isLoad(bl) {
+							base = bl.X
+						}
+						if fv, ok := base.(*ssa.FreeVar); ok {
+							if idx, ok := fvToParam[fv]; ok {
+								if ptr, ok := fa.X.Type().Underlying().(*types.Pointer); ok {
+									if st, ok := ptr.Elem().Underlying().(*types.Struct); ok && fa.Field < st.NumFields() {
+										return cbSlot{idx: idx, field: st.Field(fa.Field).Name()}, cf.after[call], true
+									}
+								}
+							}
+						}
+					}
 					v = load.X
 				}
-				fv, ok := v.(*ssa.FreeVar)
-				if !ok {
-					continue
+				if fv, ok := v.(*ssa.FreeVar); ok {
+					if slot, ok := fvToSlot[fv]; ok {
+						return slot, cf.after[call], true
+					}
 				}
-				idx, ok := fvToParam[fv]
-				if !ok || !cf.free[call].has(bySignal) {
-					continue
-				}
-				return idx, cf.after[call], true
 			}
 		}
-		return -1, 0, false
+		return cbSlot{}, 0, false
 	}
 	for _, b := range s.fn.Blocks {
 		for _, instr := range b.Instrs {
 			switch x := instr.(type) {
 			case *ssa.Go:
-				if idx := paramIdx(x.Call.Value); idx >= 0 {
+				if slot, ok := paramSlot(x.Call.Value); ok {
 					out = append(out, facts.RaceCallback{
-						ParamIdx: idx, Async: true,
+						ParamIdx: slot.idx, Field: slot.field, Async: true,
 						Starts: uint16(s.free[x]), Leaves: uint16(s.leaves(x)), End: uint8(byIdle),
 					})
 				} else if mc, ok := x.Call.Value.(*ssa.MakeClosure); ok {
-					if idx, after, ok := findParamCall(mc); ok {
+					if slot, after, ok := findParamCall(mc); ok {
 						out = append(out, facts.RaceCallback{
-							ParamIdx: idx, Async: true,
+							ParamIdx: slot.idx, Field: slot.field, Async: true,
 							Starts: uint16(s.free[x]), Leaves: uint16(s.leaves(x)), End: uint8(byIdle | after),
 						})
 					}
 				}
 			case *ssa.Call:
 				if arg, ok := groupFunc(x); ok {
-					if idx := paramIdx(arg); idx >= 0 {
+					if slot, ok := paramSlot(arg); ok {
 						out = append(out, facts.RaceCallback{
-							ParamIdx: idx, Async: true,
+							ParamIdx: slot.idx, Field: slot.field, Async: true,
 							Starts: uint16(s.free[x]), Leaves: uint16(s.leaves(x)), End: uint8(byIdle | byCancel | bySignal),
 						})
 					} else if mc, ok := arg.(*ssa.MakeClosure); ok {
-						if idx, after, ok := findParamCall(mc); ok {
+						if slot, after, ok := findParamCall(mc); ok {
 							out = append(out, facts.RaceCallback{
-								ParamIdx: idx, Async: true,
+								ParamIdx: slot.idx, Field: slot.field, Async: true,
 								Starts: uint16(s.free[x]), Leaves: uint16(s.leaves(x)), End: uint8(byIdle | byCancel | bySignal | after),
 							})
 						}
@@ -228,9 +328,9 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 					continue
 				}
 				if !x.Call.IsInvoke() && !dependsOnState(x, c.stable) {
-					if idx := paramIdx(x.Call.Value); idx >= 0 {
+					if slot, ok := paramSlot(x.Call.Value); ok {
 						out = append(out, facts.RaceCallback{
-							ParamIdx: idx, Async: false,
+							ParamIdx: slot.idx, Field: slot.field, Async: false,
 							Starts: uint16(s.free[x]), Leaves: uint16(s.leaves(x)),
 						})
 					}
@@ -406,7 +506,15 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 		if rcb.ParamIdx < 0 || rcb.ParamIdx >= len(args) {
 			continue
 		}
-		t, ok := c.target(call, args[rcb.ParamIdx], nil, s.ctx)
+		cbVal := args[rcb.ParamIdx]
+		if rcb.Field != "" {
+			var ok bool
+			cbVal, ok = c.resolveStructFieldCallbackArg(call, cbVal, rcb.Field, s.ctx)
+			if !ok {
+				continue
+			}
+		}
+		t, ok := c.target(call, cbVal, nil, s.ctx)
 		if !ok {
 			continue
 		}
@@ -476,7 +584,8 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 			if ga := decode(g.Accesses, nil, 0); len(ga) > 0 {
 				s.spawns = append(s.spawns, spawn{
 					at: call, pos: call.Pos(), starts: everySignal, leaves: everySignal,
-					accesses: ga,
+					parallelSubtest: g.ParallelSubtest,
+					accesses:        ga,
 				})
 			}
 		}
@@ -496,10 +605,83 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 		if ga := decode(g.Accesses, nil, 0); len(ga) > 0 {
 			s.spawns = append(s.spawns, spawn{
 				at: call, pos: call.Pos(), starts: signals(g.Starts), leaves: signals(g.Leaves),
-				accesses: ga,
+				parallelSubtest: g.ParallelSubtest,
+				accesses:        ga,
 			})
 		}
 	}
+}
+
+// resolveStructFieldCallbackArg resolves a callback stored in field of arg
+// (either a pointer to a local struct alloc, a loaded value-struct complit,
+// or a parameter whose field is bound in ctx), verifying that the field store
+// dominates call and that the local struct does not escape to other code.
+func (c *checker) resolveStructFieldCallbackArg(call ssa.CallInstruction, arg ssa.Value, field string, ctx context) (ssa.Value, bool) {
+	checkAlloc := func(alloc *ssa.Alloc, directLoad *ssa.UnOp) (ssa.Value, bool) {
+		if alloc.Referrers() == nil {
+			return nil, false
+		}
+		_, st, ok := engine.SoleFieldStore(alloc, field)
+		if !ok || !engine.Dominates(st, call) {
+			return nil, false
+		}
+		for _, ref := range *alloc.Referrers() {
+			switch r := ref.(type) {
+			case *ssa.FieldAddr, *ssa.DebugRef:
+			case *ssa.UnOp:
+				if !isLoad(r) {
+					return nil, false
+				}
+				if directLoad != nil && r == directLoad {
+					continue
+				}
+			case *ssa.Store:
+				if r.Addr == alloc {
+					if k, ok := r.Val.(*ssa.Const); ok && k.Value == nil {
+						continue
+					}
+				}
+				return nil, false
+			default:
+				if ref == call {
+					continue
+				}
+				return nil, false
+			}
+		}
+		return st.Val, true
+	}
+	v := arg
+	for range engine.MaxSteps {
+		switch x := v.(type) {
+		case *ssa.Alloc:
+			return checkAlloc(x, nil)
+		case *ssa.Parameter:
+			if cb, ok := ctx[ctxKey{param: x, field: field}]; ok && cb.fn != nil {
+				if cb.closure != nil {
+					return cb.closure, true
+				}
+				return cb.fn, true
+			}
+			return nil, false
+		case *ssa.ChangeType:
+			v = x.X
+		case *ssa.UnOp:
+			if isLoad(x) {
+				if alloc, ok := x.X.(*ssa.Alloc); ok {
+					return checkAlloc(alloc, x)
+				}
+				if val, ok := engine.SoleValue(x.X); ok {
+					v = val
+					continue
+				}
+			}
+			return nil, false
+		default:
+			return nil, false
+		}
+	}
+	return nil, false
 }
 
 // foreignHasSpawns reports whether a call targets a foreign function whose

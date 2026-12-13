@@ -599,10 +599,15 @@ func soleFieldStore(alloc *ssa.Alloc, fieldName string) (*ssa.FieldAddr, *ssa.St
 	}
 	var fa *ssa.FieldAddr
 	var store *ssa.Store
+	var zeroStores []*ssa.Store
 	for _, ref := range *alloc.Referrers() {
 		switch r := ref.(type) {
 		case *ssa.Store:
 			if r.Addr == alloc {
+				if k, ok := r.Val.(*ssa.Const); ok && k.Value == nil {
+					zeroStores = append(zeroStores, r)
+					continue
+				}
 				return nil, nil, false
 			}
 		case *ssa.FieldAddr:
@@ -624,7 +629,21 @@ func soleFieldStore(alloc *ssa.Alloc, fieldName string) (*ssa.FieldAddr, *ssa.St
 			}
 		}
 	}
-	return fa, store, store != nil
+	if store == nil {
+		return nil, nil, false
+	}
+	for _, zs := range zeroStores {
+		if !Dominates(zs, store) {
+			return nil, nil, false
+		}
+	}
+	return fa, store, true
+}
+
+// SoleFieldStore returns the FieldAddr and Store instruction for the unique
+// store to fieldName of the local allocation alloc in alloc's function.
+func SoleFieldStore(alloc *ssa.Alloc, fieldName string) (*ssa.FieldAddr, *ssa.Store, bool) {
+	return soleFieldStore(alloc, fieldName)
 }
 
 // SoleFieldStoreValue returns the FieldAddr and stored value for the unique

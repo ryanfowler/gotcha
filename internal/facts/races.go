@@ -57,15 +57,18 @@ type RaceLock struct {
 
 // RaceSpawn is one goroutine started by an exported function.
 type RaceSpawn struct {
-	Starts   uint16
-	Leaves   uint16
-	Accesses []RaceAccess
+	Starts          uint16
+	Leaves          uint16
+	ParallelSubtest bool
+	Accesses        []RaceAccess
 }
 
 // RaceCallback records how an exported function invokes a function-typed
-// parameter (synchronously or asynchronously in a new goroutine).
+// parameter or struct-field callback (synchronously or asynchronously in a
+// new goroutine).
 type RaceCallback struct {
 	ParamIdx int
+	Field    string
 	Async    bool
 	Starts   uint16
 	Leaves   uint16

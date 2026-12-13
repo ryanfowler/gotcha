@@ -346,6 +346,9 @@ type target struct {
 	// pinned maps (paramIdx, fieldName) to the dominating stored value
 	// in the caller at this call site.
 	pinned map[pinnedField]ssa.Value
+	// recvPrefix is the embedded-value field path (e.g. ".inner") when the
+	// call reaches fn through a promoted-method wrapper.
+	recvPrefix string
 }
 
 type pinnedField struct {
@@ -360,6 +363,9 @@ func (c *checker) target(call ssa.CallInstruction, value ssa.Value, args []ssa.V
 	var t target
 	if common := call.Common(); common.IsInvoke() && value == common.Value {
 		t.fn = c.callee(call)
+		if t.fn == nil {
+			t.fn, t.recvPrefix = c.promotedTarget(call)
+		}
 		args = append([]ssa.Value{value}, args...)
 	} else if cb, ok := c.resolve(value, ctx); ok {
 		t.callback = cb
@@ -393,6 +399,80 @@ func (c *checker) target(call ssa.CallInstruction, value ssa.Value, args []ssa.V
 		}
 	}
 	return t, true
+}
+
+// promotedTarget resolves an interface call whose sole VTA target is a
+// synthetic promoted-method wrapper for an embedded value struct (e.g.,
+// "wrapper for (*inner).inc"). It returns the wrapped local method and the
+// embedded field path prefix (e.g. ".inner") so receiver locations line up.
+func (c *checker) promotedTarget(call ssa.CallInstruction) (*ssa.Function, string) {
+	cg := c.prog.CallGraph()
+	if cg == nil {
+		return nil, ""
+	}
+	node := cg.Nodes[call.Parent()]
+	if node == nil {
+		return nil, ""
+	}
+	var wrapper *ssa.Function
+	for _, edge := range node.Out {
+		if edge.Site != call || edge.Callee == nil || edge.Callee.Func == nil {
+			continue
+		}
+		if wrapper != nil {
+			return nil, "" // multiple targets
+		}
+		wrapper = edge.Callee.Func
+	}
+	if wrapper == nil || !strings.HasPrefix(wrapper.Synthetic, "wrapper for ") || len(wrapper.Blocks) != 1 || len(wrapper.Params) == 0 {
+		return nil, ""
+	}
+	var innerCall *ssa.Call
+	for _, instr := range wrapper.Blocks[0].Instrs {
+		if cc, ok := instr.(*ssa.Call); ok {
+			if innerCall != nil {
+				return nil, ""
+			}
+			innerCall = cc
+		}
+	}
+	if innerCall == nil || innerCall.Call.IsInvoke() {
+		return nil, ""
+	}
+	target := innerCall.Call.StaticCallee()
+	if target == nil || !c.isLocal(target) || len(innerCall.Call.Args) != len(wrapper.Params) || len(target.Params) != len(wrapper.Params) {
+		return nil, ""
+	}
+	for i := 1; i < len(wrapper.Params); i++ {
+		if innerCall.Call.Args[i] != wrapper.Params[i] {
+			return nil, ""
+		}
+	}
+	// Walk FieldAddr chain from innerCall.Call.Args[0] back to wrapper.Params[0].
+	// Only value-embedded fields (no pointer dereference) are accepted.
+	var parts []string
+	cur := innerCall.Call.Args[0]
+	for cur != wrapper.Params[0] {
+		fa, ok := cur.(*ssa.FieldAddr)
+		if !ok {
+			return nil, ""
+		}
+		ptr, ok := fa.X.Type().Underlying().(*types.Pointer)
+		if !ok {
+			return nil, ""
+		}
+		st, ok := ptr.Elem().Underlying().(*types.Struct)
+		if !ok || fa.Field >= st.NumFields() {
+			return nil, ""
+		}
+		parts = append(parts, "."+st.Field(fa.Field).Name())
+		cur = fa.X
+	}
+	if len(parts) == 0 {
+		return nil, ""
+	}
+	slices.Reverse(parts)
+	return target, strings.Join(parts, "")
 }
 
 // bindPinnedFields records fields of args[paramIdx] that have a dominating
