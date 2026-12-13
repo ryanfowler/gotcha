@@ -1052,6 +1052,9 @@ func (c *checker) results(instr ssa.CallInstruction, callee *summary) map[ssa.Va
 }
 
 func (c *checker) locator() engine.Locator {
+	if c.baseLocator.Stable != nil {
+		return c.baseLocator
+	}
 	return engine.Locator{Stable: c.stable, StableMap: c.stableMap}
 }
 
@@ -1294,19 +1297,26 @@ func (c *checker) noteSplit(a *access, instr ssa.Instruction) {
 // extraAccesses returns the non-direct-memory accesses of one instruction
 // (builtins, stdlib uses, testing.T uses, WaitGroup uses, channel uses).
 func (c *checker) extraAccesses(instr ssa.Instruction, ctx context) []access {
-	if out := c.builtinUses(instr, ctx); len(out) > 0 {
-		return out
+	switch instr.(type) {
+	case *ssa.Call:
+		if out := c.builtinUses(instr, ctx); len(out) > 0 {
+			return out
+		}
+		if out := c.stdlibUses(instr, ctx); len(out) > 0 {
+			return out
+		}
+		if a, ok := c.testUse(instr); ok {
+			return []access{a}
+		}
+		if a, ok := c.waitGroupUse(instr); ok {
+			return []access{a}
+		}
+		return c.channelUses(instr)
+	case *ssa.Defer, *ssa.Send, *ssa.Select:
+		return c.channelUses(instr)
+	default:
+		return nil
 	}
-	if out := c.stdlibUses(instr, ctx); len(out) > 0 {
-		return out
-	}
-	if a, ok := c.testUse(instr); ok {
-		return []access{a}
-	}
-	if a, ok := c.waitGroupUse(instr); ok {
-		return []access{a}
-	}
-	return c.channelUses(instr)
 }
 
 // builtinUses returns memory accesses of built-in calls that can touch
@@ -1318,6 +1328,11 @@ func (c *checker) builtinUses(instr ssa.Instruction, ctx context) []access {
 	}
 	b, isBuiltin := call.Call.Value.(*ssa.Builtin)
 	if !isBuiltin {
+		return nil
+	}
+	switch b.Name() {
+	case "copy", "clear", "append":
+	default:
 		return nil
 	}
 	lc := c.locatorFor(ctx)
@@ -1363,6 +1378,11 @@ func (c *checker) stdlibUses(instr ssa.Instruction, ctx context) []access {
 		return nil
 	}
 	pkg := callee.Object().Pkg().Path()
+	switch pkg {
+	case "maps", "slices", "bytes", "strings", "sort", "math/big", "container/list", "bufio", "math/rand", "math/rand/v2":
+	default:
+		return nil
+	}
 	name := callee.Object().Name()
 	lc := c.locatorFor(ctx)
 	var out []access
