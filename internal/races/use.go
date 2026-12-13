@@ -24,6 +24,10 @@ const (
 	// useTest is a call such as t.Log (a read). The end of the test is the
 	// write: such a call panics after it.
 	useTest
+	// useTestFatal is a goroutine-terminating test call (Fatal, Fatalf,
+	// FailNow, Skip, Skipf, SkipNow) that must not be called from another
+	// goroutine.
+	useTestFatal
 	// useWaitGroup is a sync.WaitGroup.Add (a write) or Wait (a read).
 	// Calling Add inside a goroutine while Wait can run before it is a race.
 	useWaitGroup
@@ -33,6 +37,8 @@ func (a access) verb() string {
 	switch {
 	case a.use == useTest:
 		return "used"
+	case a.use == useTestFatal:
+		return "called Fatal/FailNow/Skip"
 	case a.use == useWaitGroup && a.write:
 		return "added to"
 	case a.use == useWaitGroup:
@@ -138,8 +144,11 @@ func (c *checker) waitGroupUse(instr ssa.Instruction) (access, bool) {
 // TestingT interface (resolved via VTA to package testing) that a call such
 // as t.Log makes. The call panics if the test has ended.
 func (c *checker) testUse(instr ssa.Instruction) (access, bool) {
-	call, ok := instr.(*ssa.Call)
+	call, ok := instr.(ssa.CallInstruction)
 	if !ok {
+		return access{}, false
+	}
+	if _, isGo := instr.(*ssa.Go); isGo {
 		return access{}, false
 	}
 	m, recv := testMethod(call)
@@ -149,34 +158,38 @@ func (c *checker) testUse(instr ssa.Instruction) (access, bool) {
 	if m == nil {
 		return access{}, false
 	}
+	u := useTest
 	switch m.Name() {
-	case "Log", "Logf", "Error", "Errorf", "Fail", "FailNow", "Fatal", "Fatalf":
+	case "Log", "Logf", "Error", "Errorf", "Fail":
+	case "FailNow", "Fatal", "Fatalf", "Skip", "Skipf", "SkipNow":
+		u = useTestFatal
 	default:
 		return access{}, false
 	}
 	l, ok := c.locator().Locate(recv)
-	return access{at: instr, pos: instr.Pos(), loc: l, use: useTest}, ok
+	return access{at: instr, pos: instr.Pos(), loc: l, use: u}, ok
 }
 
 // customTestMethod recognizes an interface call (e.g. a custom TestingT
 // logger interface) with a testing.TB log/error/fatal method name. checkTestEnd
-// only reports a finding when the receiver traces back to the test's *testing.T
-// or *testing.B parameter.
-func (c *checker) customTestMethod(call *ssa.Call) (*types.Func, ssa.Value) {
-	if !call.Call.IsInvoke() || call.Call.Method == nil {
+// and checkTestFatal only report a finding when the receiver traces back to
+// the test's *testing.T or *testing.B parameter.
+func (c *checker) customTestMethod(call ssa.CallInstruction) (*types.Func, ssa.Value) {
+	common := call.Common()
+	if !common.IsInvoke() || common.Method == nil {
 		return nil, nil
 	}
-	switch call.Call.Method.Name() {
-	case "Log", "Logf", "Error", "Errorf", "Fail", "FailNow", "Fatal", "Fatalf":
-		return call.Call.Method, call.Call.Value
+	switch common.Method.Name() {
+	case "Log", "Logf", "Error", "Errorf", "Fail", "FailNow", "Fatal", "Fatalf", "Skip", "Skipf", "SkipNow":
+		return common.Method, common.Value
 	}
 	return nil, nil
 }
 
 // testMethod returns the method of package testing that a call runs, and
 // the *testing.T or the interface that the code calls it on.
-func testMethod(call *ssa.Call) (*types.Func, ssa.Value) {
-	common := &call.Call
+func testMethod(call ssa.CallInstruction) (*types.Func, ssa.Value) {
+	common := call.Common()
 	m, recv := common.Method, common.Value
 	if callee := common.StaticCallee(); callee != nil {
 		if callee.Signature.Recv() == nil || len(common.Args) == 0 {

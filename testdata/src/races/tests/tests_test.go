@@ -435,3 +435,126 @@ func BenchmarkRunParallelHelperWGGoJoinedSafe(b *testing.B) {
 	x = 1
 	_ = x
 }
+
+func TestFatalInGoroutineJoined(t *testing.T) {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if true {
+			t.Fatal("boom") // want `t calls Fatal, FailNow, or Skip in the goroutine`
+		}
+	}()
+	wg.Wait()
+}
+
+func TestFatalfInWGGo(t *testing.T) {
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		t.Fatalf("bad: %d", 1) // want `t calls Fatal, FailNow, or Skip in the goroutine`
+	})
+	wg.Wait()
+}
+
+func TestSkipInGoroutine(t *testing.T) {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		t.Skip("nope") // want `t calls Fatal, FailNow, or Skip in the goroutine`
+	}()
+	wg.Wait()
+}
+
+func TestDeferFailNowInGoroutine(t *testing.T) {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer t.FailNow() // want `t calls Fatal, FailNow, or Skip in the goroutine`
+	}()
+	wg.Wait()
+}
+
+func fatalHelper(t *testing.T) {
+	t.FailNow() // want `t calls Fatal, FailNow, or Skip in the goroutine`
+}
+
+func TestFatalInGoroutineHelper(t *testing.T) {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		fatalHelper(t)
+	}()
+	wg.Wait()
+}
+
+func sharedFatalHelper(t *testing.T) {
+	t.Fatal("shared") // want `t calls Fatal, FailNow, or Skip in the goroutine`
+}
+
+func TestSharedFatalHelper(t *testing.T) {
+	if t.Failed() {
+		sharedFatalHelper(t)
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		sharedFatalHelper(t)
+	})
+	wg.Wait()
+}
+
+func BenchmarkFatalInRunParallel(b *testing.B) {
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			b.Fatal("bad") // want `b calls Fatal, FailNow, or Skip in the goroutine`
+		}
+	})
+}
+
+func TestParentFatalInParallelSubtest(t *testing.T) {
+	parentT := t
+	cond := true
+	t.Run("sub", func(t *testing.T) {
+		t.Parallel()
+		if cond {
+			parentT.Fatal("bad") // want `parentT calls Fatal, FailNow, or Skip in the goroutine`
+		}
+	})
+}
+
+func TestFatalInMainTestSafe(t *testing.T) {
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		t.Log("ok")
+	})
+	wg.Wait()
+	if t.Failed() {
+		t.Fatal("ok in main test goroutine")
+	}
+}
+
+func TestErrorInJoinedGoroutineSafe(t *testing.T) {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		t.Error("ok")
+		t.Log("ok")
+	}()
+	wg.Wait()
+}
+
+func TestOwnFatalInParallelSubtestSafe(t *testing.T) {
+	t.Run("sub", func(t *testing.T) {
+		t.Parallel()
+		t.Fatal("ok")
+	})
+}
+
+func TestFatalInCleanupSafe(t *testing.T) {
+	t.Cleanup(func() {
+		t.Fatal("ok")
+	})
+}

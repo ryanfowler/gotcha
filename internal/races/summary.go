@@ -528,8 +528,25 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 	}
 	s.addRelays(inner.relays)
 	_, isDefer := call.(*ssa.Defer)
+	called := inner.accesses
+	onlyCertain := !isGo
+	if onlyCertain {
+		c.markCertainAccesses(inner)
+	}
 	if !isGo && inner.ends {
-		return // nothing runs beside the end of the process for long
+		// Nothing runs beside the end of the process for long, but still
+		// propagate useTestFatal through the normal threading path so
+		// goroutines calling an unconditional fatal helper are caught.
+		var fatals []access
+		for _, a := range inner.accesses {
+			if a.use == useTestFatal {
+				fatals = append(fatals, a)
+			}
+		}
+		if len(fatals) == 0 {
+			return
+		}
+		called = fatals
 	}
 	if !isGo && len(inner.accesses) == 0 && len(inner.spawns) == 0 && len(inner.onces) == 0 && len(inner.mapInserts) == 0 {
 		if !isDefer && isOnce && hasOnce && !dependsOnState(call, c.stable) {
@@ -606,11 +623,6 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 	thread := func(accesses []access, onlyCertain bool, enter func(access) signals, release func(access) channel, held heldLocks, via []token.Pos, recordBody bool) []access {
 		return threadInto(nil, maxAccesses, accesses, onlyCertain, enter, release, held, via, recordBody)
 	}
-	called := inner.accesses
-	onlyCertain := !isGo
-	if onlyCertain {
-		c.markCertainAccesses(inner)
-	}
 	whole := func(a access) signals { return inner.freeAt(a.at) }
 	rest := func(a access) channel { return inner.afterAt(a.at) }
 	if isOnce {
@@ -673,7 +685,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			s.spawns = append(s.spawns, spawn{
 				at: call, pos: g.pos, body: g.body, ctx: g.ctx, starts: everySignal, leaves: everySignal,
 				parallelSubtest: g.parallelSubtest, parallelBench: g.parallelBench,
-				accesses:        accesses,
+				accesses: accesses,
 			})
 		}
 		return
@@ -702,6 +714,9 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		}
 		d := call.(*ssa.Defer)
 		s.addAtEnd(c, d, thread(called, onlyCertain, whole, rest, deferHeld, via, false), held)
+		if inner.ends {
+			return
+		}
 		c.markCertainSpawns(inner)
 		for _, g := range inner.spawns {
 			if g.uncertain {
@@ -714,30 +729,35 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 				pos: g.pos, body: g.body, ctx: g.ctx,
 				starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
 				parallelSubtest: g.parallelSubtest, parallelBench: g.parallelBench,
-				accesses:        thread(g.accesses, false, asIs, nothing, nil, nil, false),
+				accesses: thread(g.accesses, false, asIs, nothing, nil, nil, false),
 			})
 		}
 		return
 	}
-	if isOnce && hasOnce && !dependsOnState(call, c.stable) {
-		s.onces = append(s.onces, onceCall{at: call, loc: onceLoc})
-	}
-	for _, o := range inner.onces {
-		if inner.alwaysRuns(o.at) {
-			if loc, ok := move(o.loc); ok {
-				s.onces = append(s.onces, onceCall{at: call, loc: loc})
+	if !inner.ends {
+		if isOnce && hasOnce && !dependsOnState(call, c.stable) {
+			s.onces = append(s.onces, onceCall{at: call, loc: onceLoc})
+		}
+		for _, o := range inner.onces {
+			if inner.alwaysRuns(o.at) {
+				if loc, ok := move(o.loc); ok {
+					s.onces = append(s.onces, onceCall{at: call, loc: loc})
+				}
 			}
 		}
-	}
-	for _, mi := range inner.mapInserts {
-		if val, ok1 := move(mi.val); ok1 && val.Path == "" {
-			if dst, ok2 := move(mi.dst); ok2 && dst.Root != val.Root {
-				s.mapInserts = append(s.mapInserts, mapInsert{at: call, val: val, dst: dst})
+		for _, mi := range inner.mapInserts {
+			if val, ok1 := move(mi.val); ok1 && val.Path == "" {
+				if dst, ok2 := move(mi.dst); ok2 && dst.Root != val.Root {
+					s.mapInserts = append(s.mapInserts, mapInsert{at: call, val: val, dst: dst})
+				}
 			}
 		}
 	}
 	if rem := 5*maxAccesses - len(s.accesses); rem > 0 && len(called) > 0 {
 		s.accesses = threadInto(s.accesses, min(maxAccesses, rem), called, onlyCertain, whole, rest, callHeld, via, false)
+	}
+	if inner.ends {
+		return
 	}
 	c.markCertainSpawns(inner)
 	for _, g := range inner.spawns {
@@ -750,7 +770,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		s.spawns = append(s.spawns, spawn{
 			at: call, pos: g.pos, body: g.body, ctx: g.ctx, starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
 			parallelSubtest: g.parallelSubtest, parallelBench: g.parallelBench,
-			accesses:        thread(g.accesses, false, asIs, nothing, nil, nil, false),
+			accesses: thread(g.accesses, false, asIs, nothing, nil, nil, false),
 		})
 	}
 }
@@ -900,7 +920,7 @@ func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, c
 				at: call, pos: g.pos, body: g.body, ctx: g.ctx,
 				starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
 				parallelSubtest: g.parallelSubtest, parallelBench: g.parallelBench,
-				accesses:        out,
+				accesses: out,
 			})
 		}
 	}
@@ -1400,7 +1420,12 @@ func (c *checker) extraAccesses(instr ssa.Instruction, ctx context) []access {
 			return []access{a}
 		}
 		return c.channelUses(instr)
-	case *ssa.Defer, *ssa.Send, *ssa.Select:
+	case *ssa.Defer:
+		if a, ok := c.testUse(instr); ok {
+			return []access{a}
+		}
+		return c.channelUses(instr)
+	case *ssa.Send, *ssa.Select:
 		return c.channelUses(instr)
 	default:
 		return nil

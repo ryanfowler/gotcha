@@ -404,30 +404,32 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 		for _, instr := range b.Instrs {
 			switch x := instr.(type) {
 			case *ssa.Go:
+				cond := dependsOnState(x, c.stable)
 				if slot, ok := paramSlot(x.Call.Value); ok {
 					out = append(out, facts.RaceCallback{
-						ParamIdx: slot.idx, Field: slot.field, Async: true,
+						ParamIdx: slot.idx, Field: slot.field, Async: true, Conditional: cond,
 						Starts: uint16(s.freeAt(x)), Leaves: uint16(s.leaves(x)), End: uint8(byIdle),
 					})
 				} else if mc, ok := x.Call.Value.(*ssa.MakeClosure); ok {
 					if slot, after, ok := findParamCall(mc); ok {
 						out = append(out, facts.RaceCallback{
-							ParamIdx: slot.idx, Field: slot.field, Async: true,
+							ParamIdx: slot.idx, Field: slot.field, Async: true, Conditional: cond,
 							Starts: uint16(s.freeAt(x)), Leaves: uint16(s.leaves(x)), End: uint8(byIdle | after),
 						})
 					}
 				}
 			case *ssa.Call:
 				if arg, ok := groupFunc(x); ok {
+					cond := dependsOnState(x, c.stable)
 					if slot, ok := paramSlot(arg); ok {
 						out = append(out, facts.RaceCallback{
-							ParamIdx: slot.idx, Field: slot.field, Async: true,
+							ParamIdx: slot.idx, Field: slot.field, Async: true, Conditional: cond,
 							Starts: uint16(s.freeAt(x)), Leaves: uint16(s.leaves(x)), End: uint8(byIdle | byCancel | bySignal),
 						})
 					} else if mc, ok := arg.(*ssa.MakeClosure); ok {
 						if slot, after, ok := findParamCall(mc); ok {
 							out = append(out, facts.RaceCallback{
-								ParamIdx: slot.idx, Field: slot.field, Async: true,
+								ParamIdx: slot.idx, Field: slot.field, Async: true, Conditional: cond,
 								Starts: uint16(s.freeAt(x)), Leaves: uint16(s.leaves(x)), End: uint8(byIdle | byCancel | bySignal | after),
 							})
 						}
@@ -565,10 +567,20 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 	}
 	_, isGo := call.(*ssa.Go)
 	_, isDefer := call.(*ssa.Defer)
+	ras := rs.Accesses
 	if !isGo && rs.Ends {
-		return
+		var fatals []facts.RaceAccess
+		for _, ra := range rs.Accesses {
+			if use(ra.Use) == useTestFatal {
+				fatals = append(fatals, ra)
+			}
+		}
+		if len(fatals) == 0 {
+			return
+		}
+		ras = fatals
 	}
-	if !isGo && len(rs.Accesses) == 0 && len(rs.Spawns) == 0 && len(rs.Callbacks) == 0 {
+	if !isGo && len(ras) == 0 && len(rs.Spawns) == 0 && len(rs.Callbacks) == 0 {
 		return
 	}
 	lc := c.locatorFor(s.ctx)
@@ -659,71 +671,76 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 		return decodeInto(nil, maxAccesses, ras, callHeld, extraRelease)
 	}
 	// Import callbacks passed to the foreign function.
-	for _, rcb := range rs.Callbacks {
-		if rcb.ParamIdx < 0 || rcb.ParamIdx >= len(args) {
-			continue
-		}
-		cbVal := args[rcb.ParamIdx]
-		if rcb.Field != "" {
-			var ok bool
-			cbVal, ok = c.resolveStructFieldCallbackArg(call, cbVal, rcb.Field, s.ctx)
+	if !rs.Ends || isGo {
+		for _, rcb := range rs.Callbacks {
+			if rcb.ParamIdx < 0 || rcb.ParamIdx >= len(args) {
+				continue
+			}
+			cbVal := args[rcb.ParamIdx]
+			if rcb.Field != "" {
+				var ok bool
+				cbVal, ok = c.resolveStructFieldCallbackArg(call, cbVal, rcb.Field, s.ctx)
+				if !ok {
+					continue
+				}
+			}
+			t, ok := c.target(call, cbVal, nil, s.ctx)
 			if !ok {
 				continue
 			}
-		}
-		t, ok := c.target(call, cbVal, nil, s.ctx)
-		if !ok {
-			continue
-		}
-		inner := c.summary(t.fn, t.ctx)
-		if inner == nil {
-			continue
-		}
-		move := c.translator(s, call, inner, t)
-		var cbAccesses []access
-		for _, a := range inner.accesses {
-			if !rcb.Async && !isGo && dependsOnState(a.at, c.stable) {
+			inner := c.summary(t.fn, t.ctx)
+			if inner == nil {
 				continue
 			}
-			a.uncertain = false
-			loc, ok := move(a.loc)
-			if !ok {
+			move := c.translator(s, call, inner, t)
+			var cbAccesses []access
+			for _, a := range inner.accesses {
+				if rcb.Conditional && (a.use == useTest || a.use == useTestFatal) {
+					continue
+				}
+				if !rcb.Async && !isGo && dependsOnState(a.at, c.stable) {
+					continue
+				}
+				a.uncertain = false
+				loc, ok := move(a.loc)
+				if !ok {
+					continue
+				}
+				origAt := a.at
+				origEnter := a.enter
+				a.loc, a.at = loc, call
+				a.enter &= inner.freeAt(origAt)
+				if rcb.Async || isGo {
+					a.bodyAt = origAt
+					a.claimed = c.claims(origAt)
+					a.calleeEnter = origEnter
+					a.release |= inner.afterAt(origAt) | channel(rcb.End) | byIdle
+					a.held = a.held.translated(move)
+				} else {
+					a.enter &= signals(rcb.Starts)
+					a.release |= inner.afterAt(origAt)
+					a.held = a.held.translated(move).union(held[call])
+				}
+				c.noteSplit(&a, call)
+				cbAccesses = append(cbAccesses, a)
+			}
+			if len(cbAccesses) == 0 {
 				continue
 			}
-			origAt := a.at
-			origEnter := a.enter
-			a.loc, a.at = loc, call
-			a.enter &= inner.freeAt(origAt)
 			if rcb.Async || isGo {
-				a.bodyAt = origAt
-				a.claimed = c.claims(origAt)
-				a.calleeEnter = origEnter
-				a.release |= inner.afterAt(origAt) | channel(rcb.End) | byIdle
-				a.held = a.held.translated(move)
+				if len(s.spawns) < maxSpawns {
+					s.spawns = append(s.spawns, spawn{
+						at: call, pos: call.Pos(), body: t.fn, ctx: t.ctx,
+						starts: signals(rcb.Starts), leaves: signals(rcb.Leaves),
+						accesses: cbAccesses,
+					})
+				}
+			} else if isDefer {
+				s.addAtEnd(c, call.(*ssa.Defer), cbAccesses, held)
 			} else {
-				a.enter &= signals(rcb.Starts)
-				a.release |= inner.afterAt(origAt)
-				a.held = a.held.translated(move).union(held[call])
-			}
-			c.noteSplit(&a, call)
-			cbAccesses = append(cbAccesses, a)
-		}
-		if len(cbAccesses) == 0 {
-			continue
-		}
-		if rcb.Async || isGo {
-			if len(s.spawns) < maxSpawns {
-				s.spawns = append(s.spawns, spawn{
-					at: call, pos: call.Pos(), body: t.fn, ctx: t.ctx,
-					starts: signals(rcb.Starts), leaves: signals(rcb.Leaves),
-					accesses: cbAccesses,
-				})
-			}
-		} else if isDefer {
-			s.addAtEnd(c, call.(*ssa.Defer), cbAccesses, held)
-		} else {
-			for _, a := range cbAccesses {
-				s.add(a)
+				for _, a := range cbAccesses {
+					s.add(a)
+				}
 			}
 		}
 	}
@@ -750,10 +767,13 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 		return
 	}
 	if isDefer {
-		s.addAtEnd(c, call.(*ssa.Defer), decode(rs.Accesses, nil, 0), held)
+		s.addAtEnd(c, call.(*ssa.Defer), decode(ras, nil, 0), held)
 		return
 	}
-	s.accesses = decodeInto(s.accesses, 5*maxAccesses-len(s.accesses), rs.Accesses, held[call], 0)
+	s.accesses = decodeInto(s.accesses, 5*maxAccesses-len(s.accesses), ras, held[call], 0)
+	if rs.Ends {
+		return
+	}
 	for _, g := range rs.Spawns {
 		if len(s.spawns) >= maxSpawns {
 			break

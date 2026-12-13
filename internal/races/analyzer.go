@@ -12,7 +12,9 @@
 //   - mixed-atomic-access: a struct field is used with sync/atomic in
 //     one place and without it in another;
 //   - test-use-after-end: a goroutine uses a *testing.T, and the test can
-//     end before that.
+//     end before that;
+//   - test-fatal-in-goroutine: a goroutine calls Fatal, FailNow, or Skip
+//     on a *testing.T or *testing.B.
 //
 // A finding needs positive evidence for each step: the two accesses name
 // the same memory, at least one is a write, no common lock is held, and
@@ -86,12 +88,13 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"on it or close it at the same time.\n" +
 			"mixed-atomic-access: a struct field is used with sync/atomic in one\n" +
 			"place and without it in another.\n" +
-			"test-use-after-end: a goroutine can use a test after the test ends.",
+			"test-use-after-end: a goroutine can use a test after the test ends.\n" +
+			"test-fatal-in-goroutine: a goroutine calls Fatal, FailNow, or Skip on a test.",
 		Requires:   []*analysis.Analyzer{engine.Analyzer, locksetAnalyzer},
 		FactTypes:  []analysis.Fact{new(facts.RaceSummary), new(facts.AtomicFields)},
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {
-			needGoroutines := cfg.enabled(report.RuleGoroutineRace) || cfg.enabled(report.RuleCloseRace) || cfg.enabled(report.RuleTestEnd) || cfg.enabled(report.RuleWGAddInGoroutine)
+			needGoroutines := cfg.enabled(report.RuleGoroutineRace) || cfg.enabled(report.RuleCloseRace) || cfg.enabled(report.RuleTestEnd) || cfg.enabled(report.RuleTestFatal) || cfg.enabled(report.RuleWGAddInGoroutine)
 			needAtomics := cfg.enabled(report.RuleMixedAtomic)
 			if cfg.FactsOnly {
 				if (!needGoroutines && !needAtomics) || skipFactPkg(pass.Pkg.Path()) {
