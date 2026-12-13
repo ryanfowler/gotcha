@@ -132,6 +132,36 @@ type summaryKey struct {
 	ctx string
 }
 
+func (s *summary) addRelay(ord order) {
+	if s.relays == nil {
+		s.relays = make(map[order]bool, 2)
+	}
+	s.relays[ord] = true
+}
+
+func (s *summary) addRelays(other map[order]bool) {
+	if len(other) == 0 {
+		return
+	}
+	if s.relays == nil {
+		s.relays = make(map[order]bool, len(other))
+	}
+	maps.Copy(s.relays, other)
+}
+
+func prependCalls(via, existing []token.Pos) []token.Pos {
+	if len(via) == 0 {
+		return existing
+	}
+	if len(existing) == 0 {
+		return via
+	}
+	out := make([]token.Pos, len(via)+len(existing))
+	copy(out, via)
+	copy(out[len(via):], existing)
+	return out
+}
+
 // summary returns the summary of a function in a context. It returns
 // nil for a function without a body, and for one whose summary is in
 // progress, which happens on a recursive call.
@@ -144,11 +174,11 @@ func (c *checker) summary(fn *ssa.Function, ctx context) *summary {
 	if len(fn.Blocks) == 0 {
 		return nil
 	}
-	s := &summary{fn: fn, ctx: ctx, flow: c.flow(fn), relays: make(map[order]bool)}
+	s := &summary{fn: fn, ctx: ctx, flow: c.flow(fn)}
 	held := c.heldIn(fn)
 	for _, b := range fn.Blocks {
 		for i, instr := range b.Instrs {
-			for _, a := range c.accesses(instr, ctx) {
+			recordAccess := func(a access) {
 				for j := i; !a.pos.IsValid() && j < len(b.Instrs); j++ {
 					a.pos = b.Instrs[j].Pos() // code that the compiler adds
 				}
@@ -156,10 +186,17 @@ func (c *checker) summary(fn *ssa.Function, ctx context) *summary {
 				c.noteSplit(&a, instr)
 				if d, ok := instr.(*ssa.Defer); ok {
 					s.addAtEnd(c, d, []access{a}, held)
-					continue
+					return
 				}
 				a.held = held[instr]
 				s.accesses = append(s.accesses, a)
+			}
+			if a, ok := c.access(instr, ctx); ok {
+				recordAccess(a)
+			} else {
+				for _, a := range c.extraAccesses(instr, ctx) {
+					recordAccess(a)
+				}
 			}
 			if mu, ok := instr.(*ssa.MapUpdate); ok {
 				lc := c.locatorFor(ctx)
@@ -193,8 +230,14 @@ func (c *checker) summary(fn *ssa.Function, ctx context) *summary {
 	s.ends = !returns && c.exits(fn)
 	// Prefer a direct write as the example, and then the first in the
 	// source.
-	sortBy(c, s.accesses, func(a access) token.Pos { return a.pos })
-	slices.SortStableFunc(s.accesses, func(a, b access) int { return a.rank() - b.rank() })
+	if len(s.accesses) > 1 {
+		slices.SortStableFunc(s.accesses, func(a, b access) int {
+			if d := a.rank() - b.rank(); d != 0 {
+				return d
+			}
+			return c.before(a.pos, b.pos)
+		})
+	}
 	c.summaries[key] = s
 	if len(ctx) > 0 && len(s.spawns) > 0 {
 		c.special = append(c.special, s)
@@ -432,7 +475,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		if known {
 			ord = c.orders.funcs[target.fn]
 		}
-		s.relays[ord] = true
+		s.addRelay(ord)
 	}
 	if !known {
 		if !isGo && !isOnce && value == common.Value {
@@ -450,7 +493,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 	if inner == nil {
 		return
 	}
-	maps.Copy(s.relays, inner.relays)
+	s.addRelays(inner.relays)
 	move := c.translator(s, call, inner, target)
 
 	// thread translates the accesses of one goroutine. enter and release
@@ -470,7 +513,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			a.enter &= enter(a)
 			a.release |= release(a)
 			a.loc, a.at = loc, call
-			a.calls = append(slices.Clone(via), a.calls...)
+			a.calls = prependCalls(via, a.calls)
 			a.held = a.held.translated(move).union(held)
 			if a.once.Root != nil {
 				if ol, ok := move(a.once); ok {
@@ -717,7 +760,7 @@ func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, c
 	if inner == nil || inner.ends {
 		return
 	}
-	maps.Copy(s.relays, inner.relays)
+	s.addRelays(inner.relays)
 	move := c.translator(s, call, inner, t)
 	via := []token.Pos{call.Pos()}
 	for _, a := range c.certainAccesses(inner) {
@@ -729,7 +772,7 @@ func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, c
 		a.enter &= inner.freeAt(origAt)
 		a.release |= inner.afterAt(origAt)
 		a.loc, a.at = loc, call
-		a.calls = append(slices.Clone(via), a.calls...)
+		a.calls = prependCalls(via, a.calls)
 		a.held = a.held.translated(move).union(held[call])
 		c.noteSplit(&a, call)
 		s.add(a)
@@ -1190,13 +1233,9 @@ func (c *checker) noteSplit(a *access, instr ssa.Instruction) {
 	})
 }
 
-// accesses returns the accesses of one instruction. A call of a function
-// of the package has none here; see importCallee. The accesses of a defer
-// statement happen at the end of the function.
-func (c *checker) accesses(instr ssa.Instruction, ctx context) []access {
-	if a, ok := c.access(instr, ctx); ok {
-		return []access{a}
-	}
+// extraAccesses returns the non-direct-memory accesses of one instruction
+// (builtins, stdlib uses, testing.T uses, WaitGroup uses, channel uses).
+func (c *checker) extraAccesses(instr ssa.Instruction, ctx context) []access {
 	if out := c.builtinUses(instr, ctx); len(out) > 0 {
 		return out
 	}
