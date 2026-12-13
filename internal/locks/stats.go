@@ -122,6 +122,7 @@ type runner struct {
 	pass  *analysis.Pass
 	cfg   Config
 	locks *lockset.Result
+	waits *lockset.WaitResult
 
 	structs  map[string]*structStats
 	byTouch  map[*lockset.Touch]*access

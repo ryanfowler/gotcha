@@ -187,3 +187,407 @@ func TestFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestCrossPkgProvenUnlocked(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"dep2/dep2.go": `package dep2
+
+func DeepWait(done <-chan struct{}) {
+	<-done
+}
+`,
+		"dep/dep.go": `package dep
+
+import (
+	"dep2"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"iter"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sync"
+	"sync/atomic"
+)
+
+func QuietHelper(n int) string {
+	return fmt.Sprintf("%d", n)
+}
+
+func WaitHelper(done <-chan struct{}) {
+	<-done
+}
+
+func DeferWaitHelper(done <-chan struct{}) {
+	defer func() { <-done }()
+}
+
+func CallFunc(f func()) {
+	f()
+}
+
+func DecodeReader(r io.Reader) int {
+	var v int
+	_ = json.NewDecoder(r).Decode(&v)
+	return v
+}
+
+func ScanReader(r io.Reader) int {
+	var v int
+	_, _ = fmt.Fscan(r, &v)
+	return v
+}
+
+func WalkWithCallback(f func()) {
+	_ = filepath.WalkDir(".", func(_ string, _ fs.DirEntry, _ error) error {
+		f()
+		return nil
+	})
+}
+
+func RegexpWithCallback(f func()) {
+	_ = regexp.MustCompile("a").ReplaceAllStringFunc("a", func(x string) string {
+		f()
+		return x
+	})
+}
+
+func CollectSeq(seq iter.Seq[int]) []int {
+	return slices.Collect(seq)
+}
+
+func SortWithCallback(xs []int, f func()) {
+	slices.SortFunc(xs, func(a, b int) int {
+		f()
+		return a - b
+	})
+}
+
+func TwoHopWait(done <-chan struct{}) {
+	dep2.DeepWait(done)
+}
+
+type Waiter struct{}
+
+func (*Waiter) WaitMethod(done <-chan struct{}) {
+	<-done
+}
+
+func GenericWait[T any](ch <-chan T) T {
+	return <-ch
+}
+
+func SelectWait(ch <-chan struct{}) {
+	select {
+	case <-ch:
+	}
+}
+
+func CondWait(c *sync.Cond) {
+	c.Wait()
+}
+
+func WGWait(wg *sync.WaitGroup) {
+	wg.Wait()
+}
+
+func AtomicSpin(flag *atomic.Bool) {
+	for !flag.Load() {
+	}
+}
+`,
+		"p/p.go": `package p
+
+import (
+	"dep"
+	"io"
+	"io/fs"
+	"iter"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+type Store struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (s *Store) Inc() {
+	s.mu.Lock()
+	s.n++
+	s.mu.Unlock()
+}
+
+func (s *Store) Set(v int) {
+	s.mu.Lock()
+	s.n = v
+	s.mu.Unlock()
+}
+
+func (s *Store) Get() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.n
+}
+
+func (s *Store) Add(d int) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.n += d
+	return s.n
+}
+
+func (s *Store) Sub(d int) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.n -= d
+	return s.n
+}
+
+func (s *Store) Double() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.n *= 2
+	return s.n
+}
+
+func (s *Store) Reset() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev := s.n
+	s.n = 0
+	return prev
+}
+
+func (s *Store) Peek1() int  { s.mu.Lock(); defer s.mu.Unlock(); return s.n }
+func (s *Store) Peek2() int  { s.mu.Lock(); defer s.mu.Unlock(); return s.n }
+func (s *Store) Peek3() int  { s.mu.Lock(); defer s.mu.Unlock(); return s.n }
+func (s *Store) Peek4() int  { s.mu.Lock(); defer s.mu.Unlock(); return s.n }
+func (s *Store) Peek5() int  { s.mu.Lock(); defer s.mu.Unlock(); return s.n }
+func (s *Store) Peek6() int  { s.mu.Lock(); defer s.mu.Unlock(); return s.n }
+func (s *Store) Peek7() int  { s.mu.Lock(); defer s.mu.Unlock(); return s.n }
+func (s *Store) Peek8() int  { s.mu.Lock(); defer s.mu.Unlock(); return s.n }
+func (s *Store) Peek9() int  { s.mu.Lock(); defer s.mu.Unlock(); return s.n }
+func (s *Store) Peek10() int { s.mu.Lock(); defer s.mu.Unlock(); return s.n }
+func (s *Store) Peek11() int { s.mu.Lock(); defer s.mu.Unlock(); return s.n }
+func (s *Store) Peek12() int { s.mu.Lock(); defer s.mu.Unlock(); return s.n }
+func (s *Store) Peek13() int { s.mu.Lock(); defer s.mu.Unlock(); return s.n }
+func (s *Store) Peek14() int { s.mu.Lock(); defer s.mu.Unlock(); return s.n }
+func (s *Store) Peek15() int { s.mu.Lock(); defer s.mu.Unlock(); return s.n }
+func (s *Store) Peek16() int { s.mu.Lock(); defer s.mu.Unlock(); return s.n }
+func (s *Store) Peek17() int { s.mu.Lock(); defer s.mu.Unlock(); return s.n }
+func (s *Store) Peek18() int { s.mu.Lock(); defer s.mu.Unlock(); return s.n }
+func (s *Store) Peek19() int { s.mu.Lock(); defer s.mu.Unlock(); return s.n }
+func (s *Store) Peek20() int { s.mu.Lock(); defer s.mu.Unlock(); return s.n }
+
+func (s *Store) ReadAfterQuietForeign() int {
+	s.mu.Lock()
+	n := s.n
+	s.mu.Unlock()
+	_ = dep.QuietHelper(n)
+	return n + s.n // want ` + "`" + `field Store\.n is read without holding Store\.mu` + "`" + `
+}
+
+func (s *Store) ReadAfterTimer() int {
+	s.mu.Lock()
+	n := s.n
+	s.mu.Unlock()
+	<-time.After(time.Millisecond)
+	return n + s.n // want ` + "`" + `field Store\.n is read without holding Store\.mu` + "`" + `
+}
+
+func (s *Store) ReadAfterErrorString(err error) int {
+	s.mu.Lock()
+	n := s.n
+	s.mu.Unlock()
+	if err != nil {
+		_ = err.Error()
+	}
+	return n + s.n // want ` + "`" + `field Store\.n is read without holding Store\.mu` + "`" + `
+}
+
+func (s *Store) ReadAfterWaitForeign(done <-chan struct{}) int {
+	s.mu.Lock()
+	n := s.n
+	s.mu.Unlock()
+	dep.WaitHelper(done)
+	return n + s.n
+}
+
+func (s *Store) ReadAfterDeferWaitForeign(done <-chan struct{}) int {
+	s.mu.Lock()
+	n := s.n
+	s.mu.Unlock()
+	dep.DeferWaitHelper(done)
+	return n + s.n
+}
+
+func (s *Store) ReadAfterDynamicForeign(f func()) int {
+	s.mu.Lock()
+	n := s.n
+	s.mu.Unlock()
+	dep.CallFunc(f)
+	return n + s.n
+}
+
+func (s *Store) ReadAfterDirectWalkWait(done <-chan struct{}) int {
+	s.mu.Lock()
+	n := s.n
+	s.mu.Unlock()
+	_ = filepath.WalkDir(".", func(_ string, _ fs.DirEntry, _ error) error {
+		<-done
+		return nil
+	})
+	return n + s.n
+}
+
+func (s *Store) ReadAfterDirectRegexpWait(done <-chan struct{}) int {
+	s.mu.Lock()
+	n := s.n
+	s.mu.Unlock()
+	_ = regexp.MustCompile("a").ReplaceAllStringFunc("a", func(x string) string {
+		<-done
+		return x
+	})
+	return n + s.n
+}
+
+func (s *Store) ReadAfterDirectSortWait(xs []int, done <-chan struct{}) int {
+	s.mu.Lock()
+	n := s.n
+	s.mu.Unlock()
+	slices.SortFunc(xs, func(a, b int) int {
+		<-done
+		return a - b
+	})
+	return n + s.n
+}
+
+func (s *Store) ReadAfterDirectCollectWait(seq iter.Seq[int]) int {
+	s.mu.Lock()
+	n := s.n
+	s.mu.Unlock()
+	_ = slices.Collect(seq)
+	return n + s.n
+}
+
+func (s *Store) ReadAfterDepDecode(r io.Reader) int {
+	s.mu.Lock()
+	n := s.n
+	s.mu.Unlock()
+	_ = dep.DecodeReader(r)
+	return n + s.n
+}
+
+func (s *Store) ReadAfterDepScan(r io.Reader) int {
+	s.mu.Lock()
+	n := s.n
+	s.mu.Unlock()
+	_ = dep.ScanReader(r)
+	return n + s.n
+}
+
+func (s *Store) ReadAfterDepWalk(done <-chan struct{}) int {
+	s.mu.Lock()
+	n := s.n
+	s.mu.Unlock()
+	dep.WalkWithCallback(func() { <-done })
+	return n + s.n
+}
+
+func (s *Store) ReadAfterDepRegexp(done <-chan struct{}) int {
+	s.mu.Lock()
+	n := s.n
+	s.mu.Unlock()
+	dep.RegexpWithCallback(func() { <-done })
+	return n + s.n
+}
+
+func (s *Store) ReadAfterDepCollect(seq iter.Seq[int]) int {
+	s.mu.Lock()
+	n := s.n
+	s.mu.Unlock()
+	_ = dep.CollectSeq(seq)
+	return n + s.n
+}
+
+func (s *Store) ReadAfterDepSort(xs []int, done <-chan struct{}) int {
+	s.mu.Lock()
+	n := s.n
+	s.mu.Unlock()
+	dep.SortWithCallback(xs, func() { <-done })
+	return n + s.n
+}
+
+func (s *Store) ReadAfterTwoHopWait(done <-chan struct{}) int {
+	s.mu.Lock()
+	n := s.n
+	s.mu.Unlock()
+	dep.TwoHopWait(done)
+	return n + s.n
+}
+
+func (s *Store) ReadAfterDepMethodWait(w *dep.Waiter, done <-chan struct{}) int {
+	s.mu.Lock()
+	n := s.n
+	s.mu.Unlock()
+	w.WaitMethod(done)
+	return n + s.n
+}
+
+func (s *Store) ReadAfterDepGenericWait(ch <-chan int) int {
+	s.mu.Lock()
+	n := s.n
+	s.mu.Unlock()
+	_ = dep.GenericWait(ch)
+	return n + s.n
+}
+
+func (s *Store) ReadAfterDepSelect(ch <-chan struct{}) int {
+	s.mu.Lock()
+	n := s.n
+	s.mu.Unlock()
+	dep.SelectWait(ch)
+	return n + s.n
+}
+
+func (s *Store) ReadAfterDepCond(c *sync.Cond) int {
+	s.mu.Lock()
+	n := s.n
+	s.mu.Unlock()
+	dep.CondWait(c)
+	return n + s.n
+}
+
+func (s *Store) ReadAfterDepWG(wg *sync.WaitGroup) int {
+	s.mu.Lock()
+	n := s.n
+	s.mu.Unlock()
+	dep.WGWait(wg)
+	return n + s.n
+}
+
+func (s *Store) ReadAfterDepAtomicSpin(flag *atomic.Bool) int {
+	s.mu.Lock()
+	n := s.n
+	s.mu.Unlock()
+	dep.AtomicSpin(flag)
+	return n + s.n
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cfg := locks.DefaultConfig()
+	cfg.DominanceRatio = 0.6
+	cfg.Rules = map[string]bool{report.RuleUnlockedFieldAccess: true}
+	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+}

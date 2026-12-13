@@ -89,13 +89,14 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"(unlocked-field-access), all other accesses that do not hold the\n" +
 			"guard (unlocked-access-outlier), and writes made under a read lock\n" +
 			"(write-under-rlock).",
-		Requires:   []*analysis.Analyzer{lockset.Analyzer},
+		Requires:   []*analysis.Analyzer{lockset.Analyzer, lockset.NoWaitAnalyzer},
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {
 			r := &runner{
 				pass:  pass,
 				cfg:   *c,
 				locks: pass.ResultOf[lockset.Analyzer].(*lockset.Result),
+				waits: pass.ResultOf[lockset.NoWaitAnalyzer].(*lockset.WaitResult),
 			}
 			return r.run(), nil
 		},

@@ -1,0 +1,283 @@
+package lockset
+
+import (
+	"go/token"
+	"go/types"
+	"reflect"
+	"slices"
+	"strings"
+
+	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/facts"
+)
+
+// NoWaitAnalyzer computes which functions cannot wait for another goroutine
+// (other than acquiring a mutex) and exports a compact package fact so callers
+// in other packages can avoid false-negative wait suppression.
+var NoWaitAnalyzer = &analysis.Analyzer{
+	Name:       "gotchanowait",
+	Doc:        "identifies functions proven unable to wait for another goroutine",
+	Requires:   []*analysis.Analyzer{engine.Analyzer},
+	FactTypes:  []analysis.Fact{new(facts.NoWait)},
+	ResultType: reflect.TypeFor[*WaitResult](),
+	Run:        runNoWait,
+}
+
+// WaitResult holds the wait-free analysis result for one package.
+type WaitResult struct {
+	pkg          *ssa.Package
+	mayWait      map[*ssa.Function]bool
+	quietForeign map[string]map[string]bool
+}
+
+// IsQuietForeign reports whether obj (a function from another package) was
+// proven unable to wait for another goroutine by its package's NoWait fact.
+func (w *WaitResult) IsQuietForeign(obj *types.Func) bool {
+	if w == nil || obj == nil || obj.Pkg() == nil {
+		return false
+	}
+	k := funcKey(obj)
+	if k == "" {
+		return false
+	}
+	return w.quietForeign[obj.Pkg().Path()][k]
+}
+
+// CanWait reports whether instr (executed directly in a function body, where a
+// defer runs at return rather than at the defer statement) can wait for another
+// goroutine other than for a lock.
+func (w *WaitResult) CanWait(instr ssa.Instruction) bool {
+	if w == nil {
+		return true
+	}
+	if _, isDefer := instr.(*ssa.Defer); isDefer {
+		return false
+	}
+	return w.instrWaits(instr)
+}
+
+func (w *WaitResult) instrWaits(instr ssa.Instruction) bool {
+	switch x := instr.(type) {
+	case *ssa.Select, *ssa.Send:
+		return true
+	case *ssa.UnOp:
+		return x.Op == token.ARROW && !IsTimerRecv(x.X)
+	case *ssa.Call, *ssa.Defer:
+		common := instr.(ssa.CallInstruction).Common()
+		if _, ok := common.Value.(*ssa.Builtin); ok || IsLockOp(common) {
+			return false
+		}
+		callee := common.StaticCallee()
+		if callee == nil {
+			return !IsErrorInvoke(common)
+		}
+		if orig := callee.Origin(); orig != nil {
+			callee = orig
+		}
+		if callee.Package() == w.pkg && len(callee.Blocks) > 0 {
+			return w.mayWait[callee]
+		}
+		return w.foreignCallWaits(common, callee)
+	}
+	return false
+}
+
+func (w *WaitResult) foreignCallWaits(common *ssa.CallCommon, callee *ssa.Function) bool {
+	if isQuietCall(common, callee, w.mayWait) {
+		return false
+	}
+	obj, ok := callee.Object().(*types.Func)
+	if !ok || obj == nil {
+		return true
+	}
+	return !w.IsQuietForeign(obj)
+}
+
+func runNoWait(pass *analysis.Pass) (any, error) {
+	prog := pass.ResultOf[engine.Analyzer].(*engine.Program)
+	quietForeign := make(map[string]map[string]bool)
+	for _, pf := range pass.AllPackageFacts() {
+		if pf.Package == pass.Pkg {
+			continue
+		}
+		if nw, ok := pf.Fact.(*facts.NoWait); ok && len(nw.Funcs) > 0 {
+			set := make(map[string]bool, len(nw.Funcs))
+			for _, k := range nw.Funcs {
+				set[k] = true
+			}
+			quietForeign[pf.Package.Path()] = set
+		}
+	}
+	res := &WaitResult{
+		pkg:          prog.SSA.Pkg,
+		mayWait:      make(map[*ssa.Function]bool, len(prog.Funcs)),
+		quietForeign: quietForeign,
+	}
+
+	for changed := true; changed; {
+		changed = false
+		for _, fn := range prog.Funcs {
+			if res.mayWait[fn] || len(fn.Blocks) == 0 {
+				continue
+			}
+			for _, b := range fn.Blocks {
+				for _, instr := range b.Instrs {
+					if res.instrWaits(instr) {
+						res.mayWait[fn] = true
+						changed = true
+						break
+					}
+				}
+				if res.mayWait[fn] {
+					break
+				}
+			}
+		}
+	}
+
+	var exported []string
+	for _, fn := range prog.Funcs {
+		if fn.Parent() != nil || len(fn.Blocks) == 0 || res.mayWait[fn] {
+			continue
+		}
+		obj, ok := fn.Object().(*types.Func)
+		if !ok || obj == nil || obj.Pkg() != pass.Pkg || !obj.Exported() || obj.Origin() != obj {
+			continue
+		}
+		if k := funcKey(obj); k != "" {
+			exported = append(exported, k)
+		}
+	}
+	if len(exported) > 0 {
+		slices.Sort(exported)
+		exported = slices.Compact(exported)
+		pass.ExportPackageFact(&facts.NoWait{Funcs: exported})
+	}
+	return res, nil
+}
+
+// funcKey returns a stable identifier for a package-level function or method
+// on a named receiver within its declaring package (e.g., "QuietHelper" or
+// "Store.Get"), or "" if the receiver is not a named type.
+func funcKey(obj *types.Func) string {
+	obj = obj.Origin()
+	recv := obj.Signature().Recv()
+	if recv == nil {
+		return obj.Name()
+	}
+	t := types.Unalias(recv.Type())
+	if ptr, ok := t.(*types.Pointer); ok {
+		t = types.Unalias(ptr.Elem())
+	}
+	if named, ok := t.(*types.Named); ok {
+		return named.Origin().Obj().Name() + "." + obj.Name()
+	}
+	return ""
+}
+
+// IsTimerRecv reports whether ch is a channel from package time (a Timer.C,
+// Ticker.C, or time.After/Tick result). Receiving from a real timer does not
+// synchronize with another goroutine in the program.
+func IsTimerRecv(ch ssa.Value) bool {
+	switch x := ch.(type) {
+	case *ssa.UnOp:
+		if f, ok := x.X.(*ssa.FieldAddr); ok && x.Op == token.MUL {
+			if ptr, ok := f.X.Type().Underlying().(*types.Pointer); ok {
+				if named, ok := types.Unalias(ptr.Elem()).(*types.Named); ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "time" {
+					name := named.Obj().Name()
+					return name == "Timer" || name == "Ticker"
+				}
+			}
+		}
+	case *ssa.Call:
+		callee := x.Call.StaticCallee()
+		if callee != nil && callee.Object() != nil && callee.Object().Pkg() != nil {
+			return callee.Object().Pkg().Path() == "time"
+		}
+	}
+	return false
+}
+
+// IsErrorInvoke reports whether common is an interface call on the built-in
+// error type (err.Error()). Error formatting is assumed not to wait for
+// another goroutine.
+func IsErrorInvoke(common *ssa.CallCommon) bool {
+	return common.IsInvoke() && types.Identical(common.Value.Type(), types.Universe.Lookup("error").Type())
+}
+
+// isQuietCall reports whether a static call to a standard library function
+// cannot wait for another goroutine, taking its arguments into account (e.g.
+// callbacks, iterators, and I/O interfaces can wait).
+func isQuietCall(common *ssa.CallCommon, callee *ssa.Function, localMayWait map[*ssa.Function]bool) bool {
+	obj, ok := callee.Object().(*types.Func)
+	if !ok || obj.Pkg() == nil {
+		return false
+	}
+	path := obj.Pkg().Path()
+	if !isQuietPkg(path) {
+		return false
+	}
+	if path == "fmt" && strings.HasPrefix(obj.Name(), "Scan") {
+		return false // fmt.Scan* reads os.Stdin
+	}
+	for i, arg := range common.Args {
+		if i == 0 && callee.Signature.Recv() != nil {
+			continue
+		}
+		if argMayWait(arg, localMayWait) {
+			return false
+		}
+	}
+	return true
+}
+
+// argMayWait reports whether passing arg to a stdlib function could cause the
+// call to wait: function values (including iter.Seq) that are not known local
+// wait-free functions, or non-error interfaces with methods (such as io.Reader,
+// io.Writer, fs.FS, sort.Interface).
+func argMayWait(arg ssa.Value, localMayWait map[*ssa.Function]bool) bool {
+	switch u := arg.Type().Underlying().(type) {
+	case *types.Signature:
+		var fn *ssa.Function
+		switch x := arg.(type) {
+		case *ssa.Function:
+			fn = x
+		case *ssa.MakeClosure:
+			fn, _ = x.Fn.(*ssa.Function)
+		}
+		if fn != nil {
+			if orig := fn.Origin(); orig != nil {
+				fn = orig
+			}
+			if wait, local := localMayWait[fn]; local && len(fn.Blocks) > 0 {
+				return wait
+			}
+		}
+		return true
+	case *types.Interface:
+		return u.NumMethods() > 0 && !types.Identical(arg.Type(), types.Universe.Lookup("error").Type())
+	}
+	return false
+}
+
+// isQuietPkg reports whether path is a standard library package whose
+// functions only compute (assuming no waiting callback or I/O interface
+// argument is passed).
+func isQuietPkg(path string) bool {
+	switch path {
+	case "errors", "fmt", "time", "cmp", "slices", "maps", "sort", "bytes", "strings", "strconv",
+		"log", "log/slog", "html", "net/netip", "net/url", "path", "path/filepath", "regexp",
+		"encoding/ascii85", "encoding/base32", "encoding/base64", "encoding/binary", "encoding/hex", "encoding/pem",
+		"crypto/md5", "crypto/sha1", "crypto/sha256", "crypto/sha512", "crypto/subtle":
+		return true
+	}
+	for _, prefix := range []string{"math", "unicode", "hash"} {
+		if path == prefix || strings.HasPrefix(path, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}

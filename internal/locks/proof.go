@@ -2,14 +2,11 @@ package locks
 
 import (
 	"go/token"
-	"go/types"
-	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
-	"github.com/ryanfowler/gotcha/internal/lockset"
 )
 
 // provenUnlocked looks for proof that access a to field f must hold the
@@ -119,66 +116,9 @@ func gated(s *structStats, f *fieldStats, a *access) bool {
 func (r *runner) waitsBefore(at ssa.Instruction) bool {
 	for _, b := range at.Parent().Blocks {
 		for _, instr := range b.Instrs {
-			if r.canWait(instr, nil) && engine.MayPrecede(instr, at, nil) {
+			if r.waits.CanWait(instr) && engine.MayPrecede(instr, at, nil) {
 				return true
 			}
-		}
-	}
-	return false
-}
-
-// canWait reports whether an instruction can wait for another goroutine.
-// callers holds the functions whose bodies the search is in.
-func (r *runner) canWait(instr ssa.Instruction, callers []*ssa.Function) bool {
-	switch x := instr.(type) {
-	case *ssa.Select, *ssa.Send:
-		return true
-	case *ssa.UnOp:
-		return x.Op == token.ARROW
-	case *ssa.Call:
-		if _, ok := x.Call.Value.(*ssa.Builtin); ok || lockset.IsLockOp(&x.Call) {
-			return false
-		}
-		callee := x.Call.StaticCallee()
-		if callee == nil {
-			return true
-		}
-		if callee.Package() != r.locks.Package || len(callee.Blocks) == 0 {
-			return !isQuiet(callee)
-		}
-		for _, caller := range callers {
-			if caller == callee {
-				return false // the search already covers the body
-			}
-		}
-		callers = append(callers, callee)
-		for _, b := range callee.Blocks {
-			for _, instr := range b.Instrs {
-				if r.canWait(instr, callers) {
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
-
-// isQuiet reports whether a function of another package belongs to a
-// package that only computes: no function of it waits for a goroutine or
-// calls back into unknown code that does.
-func isQuiet(fn *ssa.Function) bool {
-	obj, ok := fn.Object().(*types.Func)
-	if !ok || obj.Pkg() == nil {
-		return false
-	}
-	path := obj.Pkg().Path()
-	switch path {
-	case "errors", "fmt", "time", "cmp", "slices", "maps", "sort", "bytes", "strings", "strconv", "log", "log/slog":
-		return true
-	}
-	for _, prefix := range []string{"math", "unicode", "hash", "encoding"} {
-		if path == prefix || strings.HasPrefix(path, prefix+"/") {
-			return true
 		}
 	}
 	return false

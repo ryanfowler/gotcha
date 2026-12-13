@@ -155,6 +155,19 @@ type LockSummary struct {
 	Opaque bool
 }
 
+// NoWait is a compact package fact listing the exported functions and methods
+// of a package that are proven unable to wait for another goroutine (other
+// than acquiring a mutex).
+type NoWait struct {
+	Funcs []string
+}
+
+func (*NoWait) AFact() {}
+
+func (n *NoWait) String() string {
+	return fmt.Sprintf("nowait(%d)", len(n.Funcs))
+}
+
 // Effects returns the net effect of the function on every lock that it
 // changes, in one list.
 func (s *LockSummary) Effects() []LockEffect {
