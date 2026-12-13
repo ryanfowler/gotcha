@@ -2,6 +2,7 @@ package engine
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
 	"reflect"
 	"slices"
@@ -133,8 +134,9 @@ func (b *noReturnBuilder) bodyNoReturn(body *ast.BlockStmt) bool {
 	//   - DeferStmt or ReturnStmt immediately proves a reachable return path.
 	//   - An ExprStmt call that never returns immediately proves no return.
 	//   - Falling off the end of body.List proves an implicit return.
-	// Any control-flow statement falls back to cfg.New.
-	for _, s := range body.List {
+	// Any control-flow statement falls back to cfg.New only if the remaining
+	// statements contain a construct that can diverge.
+	for i, s := range body.List {
 		switch s := s.(type) {
 		case *ast.BadStmt, *ast.SendStmt, *ast.IncDecStmt,
 			*ast.GoStmt, *ast.EmptyStmt, *ast.AssignStmt, *ast.DeclStmt:
@@ -147,8 +149,67 @@ func (b *noReturnBuilder) bodyNoReturn(body *ast.BlockStmt) bool {
 			}
 			continue
 		default:
+			// Only build a full go/cfg.CFG if the remaining statements contain
+			// a construct that can prevent normal return in go/cfg (conditionless
+			// for loop, empty select, goto, or a non-returning ExprStmt call).
+			if !b.stmtsMayDiverge(body.List[i:]) {
+				return false
+			}
 			return cfg.New(body, b.callMayReturn).NoReturn()
 		}
+	}
+	return false
+}
+
+// stmtsMayDiverge reports whether list contains any statement that can prevent
+// normal return in go/cfg: a conditionless ForStmt, an empty SelectStmt, a
+// goto BranchStmt, or an ExprStmt calling panic or a noReturn function.
+func (b *noReturnBuilder) stmtsMayDiverge(list []ast.Stmt) bool {
+	for _, s := range list {
+		if b.stmtMayDiverge(s) {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *noReturnBuilder) stmtMayDiverge(s ast.Stmt) bool {
+	if s == nil {
+		return false
+	}
+	switch s := s.(type) {
+	case *ast.ExprStmt:
+		if call, ok := s.X.(*ast.CallExpr); ok && !b.callMayReturn(call) {
+			return true
+		}
+	case *ast.BranchStmt:
+		return s.Tok == token.GOTO
+	case *ast.BlockStmt:
+		return b.stmtsMayDiverge(s.List)
+	case *ast.IfStmt:
+		return b.stmtMayDiverge(s.Init) || b.stmtMayDiverge(s.Body) || b.stmtMayDiverge(s.Else)
+	case *ast.SwitchStmt:
+		return b.stmtMayDiverge(s.Init) || b.stmtMayDiverge(s.Body)
+	case *ast.TypeSwitchStmt:
+		return b.stmtMayDiverge(s.Init) || b.stmtMayDiverge(s.Assign) || b.stmtMayDiverge(s.Body)
+	case *ast.CaseClause:
+		return b.stmtsMayDiverge(s.Body)
+	case *ast.CommClause:
+		return b.stmtsMayDiverge(s.Body)
+	case *ast.SelectStmt:
+		if s.Body == nil || len(s.Body.List) == 0 {
+			return true
+		}
+		return b.stmtMayDiverge(s.Body)
+	case *ast.ForStmt:
+		if s.Cond == nil {
+			return true
+		}
+		return b.stmtMayDiverge(s.Init) || b.stmtMayDiverge(s.Body) || b.stmtMayDiverge(s.Post)
+	case *ast.RangeStmt:
+		return b.stmtMayDiverge(s.Body)
+	case *ast.LabeledStmt:
+		return b.stmtMayDiverge(s.Stmt)
 	}
 	return false
 }
