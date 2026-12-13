@@ -33,6 +33,10 @@ func skipFactPkg(path string) bool {
 	return strings.HasPrefix(path, "internal/") || strings.HasPrefix(path, "runtime/")
 }
 
+// pureRaceSummary is a shared read-only RaceSummary for exported functions
+// with no synchronization, no exit, and no recorded accesses/spawns/callbacks.
+var pureRaceSummary = &facts.RaceSummary{Through: uint16(everySignal)}
+
 // exportFacts exports compact RaceSummary facts for exported functions and
 // methods of the current package so callers in other packages can analyze
 // cross-package synchronization and data races.
@@ -53,7 +57,7 @@ func (c *checker) exportFacts() {
 		}
 		ord := c.orders.funcs[fn]
 		f := c.flow(fn)
-		rs := &facts.RaceSummary{
+		rs := facts.RaceSummary{
 			Acquire: uint8(ord.acquire),
 			Release: uint8(ord.release),
 			Through: uint16(f.through()),
@@ -98,7 +102,14 @@ func (c *checker) exportFacts() {
 				rs.Callbacks = c.encodeCallbacks(s)
 			}
 		}
-		c.pass.ExportObjectFact(obj, rs)
+		if rs.Acquire == 0 && rs.Release == 0 && rs.Through == uint16(everySignal) && !rs.Ends &&
+			len(rs.Accesses) == 0 && len(rs.Spawns) == 0 && len(rs.Callbacks) == 0 {
+			c.pass.ExportObjectFact(obj, pureRaceSummary)
+		} else {
+			// Copy to a fresh variable so rs stays stack-allocated in the pure case above.
+			rsCopy := rs
+			c.pass.ExportObjectFact(obj, &rsCopy)
+		}
 	}
 }
 
