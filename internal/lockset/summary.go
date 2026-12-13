@@ -285,10 +285,13 @@ func (a *pkgAnalysis) resolveEntries(infos []*FuncInfo, wantOutliers bool) []Out
 	// dynamic holds the names of methods that are called through an
 	// interface at a site whose targets are unknown.
 	dynamic := make(map[string]bool)
+	pkg := a.prog.SSA.Pkg
 	for _, fi := range infos {
 		for _, site := range fi.Calls {
 			for _, callee := range site.Callees {
-				callers[callee] = append(callers[callee], site)
+				if callee.Package() == pkg {
+					callers[callee] = append(callers[callee], site)
+				}
 			}
 			if common := site.Instr.Common(); len(site.Callees) == 0 && common.IsInvoke() {
 				dynamic[common.Method.Name()] = true
@@ -305,10 +308,14 @@ func (a *pkgAnalysis) resolveEntries(infos []*FuncInfo, wantOutliers bool) []Out
 		if fn.Parent() != nil {
 			return a.closureEntry(fn)
 		}
-		contexts, pending := a.helperContexts(fn, callers[fn])
 		if !liftable(fn) {
+			if !a.hasLocks {
+				return a.publicEntry(fn, nil), true
+			}
+			contexts, _ := a.helperContexts(fn, callers[fn])
 			return a.publicEntry(fn, contexts), true
 		}
+		contexts, pending := a.helperContexts(fn, callers[fn])
 		if fn.Signature.Recv() != nil && dynamic[fn.Name()] {
 			contexts = append(contexts, context{async: true})
 		}
@@ -317,6 +324,7 @@ func (a *pkgAnalysis) resolveEntries(infos []*FuncInfo, wantOutliers bool) []Out
 		}
 		return liftEntry(fn, contexts, outliers), true
 	}
+	converged := false
 	for range maxEntryRounds {
 		changed := false
 		for _, fi := range infos {
@@ -330,29 +338,39 @@ func (a *pkgAnalysis) resolveEntries(infos []*FuncInfo, wantOutliers bool) []Out
 			}
 		}
 		if !changed {
+			converged = true
 			break
 		}
 	}
 	// A function that never became ready is reachable only from itself
 	// or from other such functions. Its context is not known.
+	hadFallback := false
 	for _, fi := range infos {
 		if a.entries[fi.Fn] == nil {
 			a.entries[fi.Fn] = &Entry{Unknown: true, Async: true}
+			hadFallback = true
 		}
 	}
 
 	var outliers []Outlier
-	var outliersPtr *[]Outlier
-	if wantOutliers {
-		outliersPtr = &outliers
-	}
-	final := make(map[*ssa.Function]Entry, len(infos))
-	for _, fi := range infos {
-		final[fi.Fn], _ = compute(fi, outliersPtr)
-	}
-	for _, fi := range infos {
-		fi.Entry = final[fi.Fn]
-		a.entries[fi.Fn] = &fi.Entry
+	if wantOutliers || !converged || hadFallback {
+		var outliersPtr *[]Outlier
+		if wantOutliers {
+			outliersPtr = &outliers
+		}
+		final := make([]Entry, len(infos))
+		for i, fi := range infos {
+			final[i], _ = compute(fi, outliersPtr)
+		}
+		for i, fi := range infos {
+			fi.Entry = final[i]
+			a.entries[fi.Fn] = &fi.Entry
+		}
+	} else {
+		for _, fi := range infos {
+			fi.Entry = *a.entries[fi.Fn]
+			a.entries[fi.Fn] = &fi.Entry
+		}
 	}
 	for _, fi := range infos {
 		a.finishTouches(fi)
