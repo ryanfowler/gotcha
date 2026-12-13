@@ -24,6 +24,7 @@ import (
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/types/objectpath"
 
+	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/suite"
@@ -82,6 +83,8 @@ func copyFact(dst, src analysis.Fact) {
 		*d = *src.(*facts.NoWait)
 	case *facts.AtomicFields:
 		*d = *src.(*facts.AtomicFields)
+	case *engine.NoReturn:
+		*d = *src.(*engine.NoReturn)
 	default:
 		reflect.ValueOf(dst).Elem().Set(reflect.ValueOf(src).Elem())
 	}
@@ -1215,7 +1218,7 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 
 		res, err := a.Run(pass)
 		// Immediately release prerequisite results whose last local consumer
-		// just finished (e.g. inspect after ctrlflow, ctrlflow after buildssa,
+		// just finished (e.g. gotchanoreturn after gotchassa,
 		// provenance after checks, lockset after locks+races).
 		for _, req := range a.Requires {
 			if reqAct := localActions[req]; reqAct != nil {

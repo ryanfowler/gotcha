@@ -10,10 +10,10 @@ import (
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/analysistest"
 	"golang.org/x/tools/go/analysis/checker"
-	"golang.org/x/tools/go/analysis/passes/buildssa"
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/unsafeaudit/provenance"
 )
 
@@ -37,10 +37,10 @@ func TestFacts(t *testing.T) {
 var dump = &analysis.Analyzer{
 	Name:     "dump",
 	Doc:      "reports the results of the provenance analyzer",
-	Requires: []*analysis.Analyzer{buildssa.Analyzer, provenance.Analyzer},
+	Requires: []*analysis.Analyzer{engine.Analyzer, provenance.Analyzer},
 	Run: func(pass *analysis.Pass) (any, error) {
 		res := pass.ResultOf[provenance.Analyzer].(*provenance.Result)
-		for _, fn := range pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA).SrcFuncs {
+		for _, fn := range pass.ResultOf[engine.Analyzer].(*engine.Program).SSA.SrcFuncs {
 			for _, b := range fn.Blocks {
 				for _, instr := range b.Instrs {
 					switch x := instr.(type) {
