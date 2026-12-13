@@ -454,20 +454,20 @@ func encodeAccess(fn *ssa.Function, retObjs map[ssa.Value]int, a access, enter s
 		Split:    a.split || len(a.splitOn) > 0,
 	}
 	for id, excl := range a.held {
-		if lp, ok := id.loc.Root.(*ssa.Parameter); ok && lp.Parent() == fn {
+		if lp, ok := id.root.(*ssa.Parameter); ok && lp.Parent() == fn {
 			if lidx := slices.Index(fn.Params, lp); lidx >= 0 {
 				ra.Locks = append(ra.Locks, facts.RaceLock{
 					ParamIdx:  lidx,
-					Path:      id.loc.Path,
+					Path:      id.path,
 					Exclusive: excl,
 				})
 				continue
 			}
-		} else if ridx, ok := retObjs[id.loc.Root]; ok {
+		} else if ridx, ok := retObjs[id.root]; ok {
 			ra.Locks = append(ra.Locks, facts.RaceLock{
 				ParamIdx:  ridx,
 				IsResult:  true,
-				Path:      id.loc.Path,
+				Path:      id.path,
 				Exclusive: excl,
 			})
 			continue
@@ -580,8 +580,12 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 		}
 		return args[idx]
 	}
-	decode := func(ras []facts.RaceAccess, callHeld heldLocks, extraRelease channel) []access {
-		var out []access
+	callSplit := c.blockSplit(call.Block())
+	decodeInto := func(dst []access, limit int, ras []facts.RaceAccess, callHeld heldLocks, extraRelease channel) []access {
+		if limit <= 0 || len(ras) == 0 {
+			return dst
+		}
+		added := 0
 		for _, ra := range ras {
 			v := rootVal(ra.ParamIdx, ra.IsResult)
 			if v == nil {
@@ -622,10 +626,17 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 				maybe:   ra.Maybe,
 				split:   ra.Split,
 			}
-			c.noteSplit(&a, call)
-			out = append(out, a)
+			applyBlockSplit(&a, callSplit)
+			dst = append(dst, a)
+			added++
+			if added == limit {
+				break
+			}
 		}
-		return out
+		return dst
+	}
+	decode := func(ras []facts.RaceAccess, callHeld heldLocks, extraRelease channel) []access {
+		return decodeInto(nil, maxAccesses, ras, callHeld, extraRelease)
 	}
 	// Import callbacks passed to the foreign function.
 	for _, rcb := range rs.Callbacks {
@@ -721,9 +732,7 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 		s.addAtEnd(c, call.(*ssa.Defer), decode(rs.Accesses, nil, 0), held)
 		return
 	}
-	for _, a := range decode(rs.Accesses, held[call], 0) {
-		s.add(a)
-	}
+	s.accesses = decodeInto(s.accesses, 5*maxAccesses-len(s.accesses), rs.Accesses, held[call], 0)
 	for _, g := range rs.Spawns {
 		if len(s.spawns) >= maxSpawns {
 			break
