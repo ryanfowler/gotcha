@@ -2024,4 +2024,56 @@ func Race() string {
 			t.Fatalf("expected goroutine-race finding, got status=%d out=%q err=%q", status, out, errOut)
 		}
 	})
+
+	// 6. Field access through a pointer type parameter must not panic in lockset.
+	t.Run("generic-pointer-type-param-field", func(t *testing.T) {
+		module(t, map[string]string{
+			"p.go": `package p
+
+type T struct{ x int }
+
+func F[P *T](p P) int {
+	(*p).x = 1
+	return (*p).x
+}
+`,
+		})
+		status, out, errOut := gotcha(t, "check", ".")
+		if status != exitClean {
+			t.Fatalf("expected exitClean, got status=%d out=%q err=%q", status, out, errOut)
+		}
+	})
+
+	// 7. Defined local type over a foreign struct must still export atomic
+	// field facts across packages in FactsOnly mode.
+	t.Run("defined-foreign-struct-mixed-atomic", func(t *testing.T) {
+		module(t, map[string]string{
+			"base/base.go": `package base
+
+type Stats struct{ N int64 }
+`,
+			"lib/lib.go": `package lib
+
+import (
+	"sync/atomic"
+
+	"example.com/demo/base"
+)
+
+type Counters base.Stats
+
+func (c *Counters) Inc() { atomic.AddInt64(&c.N, 1) }
+`,
+			"use/use.go": `package use
+
+import "example.com/demo/lib"
+
+func Read(c *lib.Counters) int64 { return c.N }
+`,
+		})
+		status, out, errOut := gotcha(t, "check", "-enable=races,mixed-atomic-access", "./use")
+		if status != exitFindings || !strings.Contains(out, "mixed-atomic-access") {
+			t.Fatalf("expected mixed-atomic-access finding, got status=%d out=%q err=%q", status, out, errOut)
+		}
+	})
 }
