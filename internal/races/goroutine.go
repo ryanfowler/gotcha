@@ -76,7 +76,7 @@ func (c *checker) checkGoroutines(s *summary) {
 			})
 	}
 	for _, g := range s.spawns {
-		if g.parallelSubtest {
+		if g.parallelSubtest || g.parallelBench {
 			continue
 		}
 		for _, x := range g.accesses {
@@ -111,7 +111,12 @@ func (c *checker) checkGoroutines(s *summary) {
 	c.checkTestEnd(s)
 	for i, g := range s.spawns {
 		for j, h := range s.spawns {
-			if g.parallelSubtest != h.parallelSubtest {
+			if g.parallelSubtest != h.parallelSubtest || g.parallelBench != h.parallelBench {
+				continue
+			}
+			if g.parallelBench && i != j {
+				// RunParallel blocks until all its workers finish, so distinct
+				// RunParallel calls in the same function do not overlap.
 				continue
 			}
 			for _, x := range g.accesses {
@@ -141,7 +146,7 @@ func (c *checker) checkTestEnd(s *summary) {
 	}
 	test := engine.Location{Root: s.fn.Params[0]}
 	for _, g := range s.spawns {
-		if g.parallelSubtest {
+		if g.parallelSubtest || g.parallelBench {
 			continue
 		}
 		for _, x := range g.accesses {
@@ -179,13 +184,19 @@ func addAccess(evidence []report.Evidence, a access, where string) []report.Evid
 // that one statement starts.
 func reportPair(c *checker, g, h spawn, x, y access, same bool, found func(x, y access, msg string, evidence []report.Evidence)) {
 	if same {
-		evidence := []report.Evidence{{Pos: g.pos, Label: "the loop starts several goroutines here"}}
+		startLabel := "the loop starts several goroutines here"
+		startWhat := "the loop"
+		if g.parallelBench {
+			startLabel = "b.RunParallel starts several goroutines here"
+			startWhat = "b.RunParallel"
+		}
+		evidence := []report.Evidence{{Pos: g.pos, Label: startLabel}}
 		if x.pos != y.pos {
 			evidence = addAccess(evidence, x, "in one goroutine")
 		}
 		found(x, y, fmt.Sprintf(
-			"%s is %s by several goroutines that the loop starts at %s; no lock or synchronization orders the accesses",
-			y.loc, y.verb(), c.at(g.pos)), addAccess(evidence, y, "in each goroutine"))
+			"%s is %s by several goroutines that %s starts at %s; no lock or synchronization orders the accesses",
+			y.loc, y.verb(), startWhat, c.at(g.pos)), addAccess(evidence, y, "in each goroutine"))
 		return
 	}
 	evidence := []report.Evidence{{Pos: g.pos, Label: "one goroutine starts"}}
@@ -330,7 +341,7 @@ func (c *checker) racesWithOther(s *summary, g spawn, x access, h spawn, y acces
 	if x.held.excludes(y.held) {
 		return false
 	}
-	if x.claimed && y.claimed || same && c.claims(g.at) {
+	if x.claimed && y.claimed || same && !g.parallelBench && c.claims(g.at) {
 		return false
 	}
 	birth := x.loc.Birth()
@@ -345,11 +356,15 @@ func (c *checker) racesWithOther(s *summary, g spawn, x access, h spawn, y acces
 			}
 			for _, l := range a.splitOn {
 				// A value that all the goroutines share does not
-				// divide the work.
-				if !s.reaches(g.at, g.at, 0, l.Birth(), nil) {
+				// divide the work. For b.RunParallel, every location
+				// visible in s is shared by all worker goroutines.
+				if !g.parallelBench && !s.reaches(g.at, g.at, 0, l.Birth(), nil) {
 					return false
 				}
 			}
+		}
+		if g.parallelBench {
+			return true
 		}
 	}
 	if g.at == h.at && !same {

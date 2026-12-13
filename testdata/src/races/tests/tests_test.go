@@ -2,7 +2,9 @@ package tests
 
 import (
 	"context"
+	"math/rand"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -217,4 +219,219 @@ func TestCleanupCancelContextSafe(t *testing.T) {
 			t.Log("active")
 		}
 	}()
+}
+
+func BenchmarkRunParallelCounterRace(b *testing.B) {
+	count := 0
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			count++ // want `count is written by several goroutines that b\.RunParallel starts`
+		}
+	})
+}
+
+func BenchmarkRunParallelMapRace(b *testing.B) {
+	m := make(map[int]int)
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			m[1] = 2 // want `m\[\.\.\.\] is written by several goroutines that b\.RunParallel starts`
+		}
+	})
+}
+
+func BenchmarkRunParallelRandRace(b *testing.B) {
+	rng := rand.New(rand.NewSource(1))
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			_ = rng.Intn(10) // want `rng is written by several goroutines that b\.RunParallel starts`
+		}
+	})
+}
+
+func incPtr(p *int) { *p++ } // want `count is written by several goroutines that b\.RunParallel starts`
+
+func BenchmarkRunParallelHelperRace(b *testing.B) {
+	count := 0
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			incPtr(&count)
+		}
+	})
+}
+
+func BenchmarkRunParallelMutexSafe(b *testing.B) {
+	var mu sync.Mutex
+	count := 0
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			mu.Lock()
+			count++
+			mu.Unlock()
+		}
+	})
+}
+
+func BenchmarkRunParallelAtomicSafe(b *testing.B) {
+	var count atomic.Int64
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			count.Add(1)
+		}
+	})
+}
+
+func BenchmarkRunParallelLocalVarSafe(b *testing.B) {
+	b.RunParallel(func(pb *testing.PB) {
+		local := 0
+		for pb.Next() {
+			local++
+		}
+		_ = local
+	})
+}
+
+func BenchmarkRunParallelParentAfterSafe(b *testing.B) {
+	x := 1
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			_ = x
+		}
+	})
+	x = 2
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			_ = x
+		}
+	})
+}
+
+func BenchmarkRunParallelChannelLockSafe(b *testing.B) {
+	sem := make(chan struct{}, 1)
+	sem <- struct{}{}
+	count := 0
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			<-sem
+			count++
+			sem <- struct{}{}
+		}
+	})
+}
+
+func BenchmarkRunParallelCloseRace(b *testing.B) {
+	ch := make(chan struct{})
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			close(ch) // want `ch is closed by several goroutines that b\.RunParallel starts`
+		}
+	})
+}
+
+func BenchmarkRunParallelOnceCloseSafe(b *testing.B) {
+	ch := make(chan struct{})
+	var once sync.Once
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			once.Do(func() { close(ch) })
+		}
+	})
+}
+
+func BenchmarkRunParallelClaimGateSafe(b *testing.B) {
+	var claimed atomic.Bool
+	count := 0
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			if claimed.CompareAndSwap(false, true) {
+				count++
+			}
+		}
+	})
+}
+
+func runBenchHelper(b *testing.B, fn func()) {
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			fn()
+		}
+	})
+}
+
+func BenchmarkRunParallelViaHelperRace(b *testing.B) {
+	count := 0
+	runBenchHelper(b, func() {
+		count++ // want `count is written by several goroutines that b\.RunParallel starts`
+	})
+}
+
+func BenchmarkRunParallelInnerGoMutexJoinedSafe(b *testing.B) {
+	var mu sync.Mutex
+	x := 0
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			var wg sync.WaitGroup
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				mu.Lock()
+				x++
+				mu.Unlock()
+			}()
+			wg.Wait()
+		}
+	})
+	_ = x
+}
+
+func BenchmarkRunParallelInnerGoSendJoinedSafe(b *testing.B) {
+	ch := make(chan int, 1)
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			var wg sync.WaitGroup
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				ch <- 1
+			}()
+			<-ch
+			wg.Wait()
+		}
+	})
+	close(ch)
+}
+
+func BenchmarkRunParallelInnerGoLogJoinedSafe(b *testing.B) {
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			var wg sync.WaitGroup
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				b.Log("ok")
+			}()
+			wg.Wait()
+		}
+	})
+}
+
+func runInnerWGGo(p *int, mu *sync.Mutex) {
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		mu.Lock()
+		*p++
+		mu.Unlock()
+	})
+	wg.Wait()
+}
+
+func BenchmarkRunParallelHelperWGGoJoinedSafe(b *testing.B) {
+	var mu sync.Mutex
+	x := 0
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			runInnerWGGo(&x, &mu)
+		}
+	})
+	x = 1
+	_ = x
 }
