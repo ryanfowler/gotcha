@@ -1,5 +1,7 @@
 package positives
 
+import "sync"
+
 type promotedInner struct {
 	x int
 }
@@ -31,4 +33,24 @@ func deferredSpawnCallerRace() int {
 	x := 0
 	startDeferredSpawn(&x)
 	return x // want `x is read here and written`
+}
+
+func wgAddInGoroutineRace() {
+	var wg sync.WaitGroup
+	go func() {
+		wg.Add(1)
+		defer wg.Done()
+	}()
+	wg.Wait() // want `wg\.Add is called at .* in the goroutine that starts at .* and wg\.Wait can run here before Add`
+}
+
+func wgAddInLoopGoroutineRace() {
+	var wg sync.WaitGroup
+	for range 3 {
+		go func() {
+			wg.Add(1)
+			defer wg.Done()
+		}()
+	}
+	wg.Wait() // want `wg\.Add is called at .* in the goroutine that starts at .* and wg\.Wait can run here before Add`
 }

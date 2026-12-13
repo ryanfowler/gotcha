@@ -223,6 +223,71 @@ func ErrgroupWaitCancelsContextNoRace() int {
 	analysistest.Run(t, dir, diagOnly(races.Analyzer), "p")
 }
 
+func TestSemaphoreHearing(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"golang.org/x/sync/semaphore/semaphore.go": `package semaphore
+
+import "context"
+
+type Weighted struct{}
+
+func NewWeighted(n int64) *Weighted               { return &Weighted{} }
+func (s *Weighted) Acquire(ctx context.Context, n int64) error { return nil }
+func (s *Weighted) TryAcquire(n int64) bool       { return true }
+func (s *Weighted) Release(n int64)               {}
+`,
+		"p/p.go": `package p
+
+import (
+	"context"
+	"golang.org/x/sync/semaphore"
+)
+
+func UnrelatedSemaphoreAcquireRace() int {
+	sem := semaphore.NewWeighted(1)
+	ch := make(chan struct{})
+	x := 0
+	go func() {
+		x = 1
+		close(ch)
+	}()
+	_ = sem.Acquire(context.Background(), 1)
+	return x // want ` + "`" + `x is read here and written` + "`" + `
+}
+
+func SameSemaphoreSyncNoRace(ctx context.Context) int {
+	sem := semaphore.NewWeighted(1)
+	_ = sem.Acquire(ctx, 1)
+	x := 0
+	go func() {
+		x = 1
+		sem.Release(1)
+	}()
+	_ = sem.Acquire(ctx, 1)
+	return x
+}
+
+func SemaphoreAcquireCancelSyncNoRace() int {
+	ctx, cancel := context.WithCancel(context.Background())
+	sem := semaphore.NewWeighted(1)
+	_ = sem.Acquire(context.Background(), 1)
+	x := 0
+	go func() {
+		x = 1
+		cancel()
+	}()
+	_ = sem.Acquire(ctx, 1)
+	return x
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analysistest.Run(t, dir, diagOnly(races.Analyzer), "p")
+}
+
 // discard hides the "no diagnostic was reported" errors of a run whose
 // diagnostics the test checks itself.
 type discard struct{ *testing.T }

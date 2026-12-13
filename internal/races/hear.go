@@ -314,6 +314,8 @@ func waitsOn(instr ssa.Instruction) (objects []ssa.Value, ok bool) {
 					return []ssa.Value{groupObject(x.Call.Args[0])}, true
 				case len(x.Call.Args) == 1 && isGroupMethod(m) && m.Name() == "Wait":
 					return []ssa.Value{errgroupObject(x.Call.Args[0])}, true
+				case isSemaphoreMethod(m) && (m.Name() == "TryAcquire" || (m.Name() == "Acquire" && len(x.Call.Args) == 3 && isUncancelableContext(x.Call.Args[1]))):
+					return []ssa.Value{semObject(x.Call.Args[0])}, true
 				case m.Pkg() != nil && m.Pkg().Path() == "sync/atomic":
 					if ord, ok := syncOrder(callee); ok && ord.acquire&bySignal != 0 {
 						return []ssa.Value{groupObject(x.Call.Args[0])}, true
@@ -327,6 +329,53 @@ func waitsOn(instr ssa.Instruction) (objects []ssa.Value, ok bool) {
 
 func isWaitGroupMethod(m *types.Func) bool {
 	return m.Pkg() != nil && m.Pkg().Path() == "sync" && recvName(m) == "WaitGroup"
+}
+
+func isSemaphoreMethod(m *types.Func) bool {
+	return m.Pkg() != nil && m.Pkg().Path() == "golang.org/x/sync/semaphore" && recvName(m) == "Weighted"
+}
+
+func isUncancelableContext(v ssa.Value) bool {
+	call, ok := v.(*ssa.Call)
+	if !ok {
+		return false
+	}
+	callee := call.Call.StaticCallee()
+	if callee == nil || callee.Object() == nil || callee.Object().Pkg() == nil {
+		return false
+	}
+	if callee.Object().Pkg().Path() != "context" {
+		return false
+	}
+	name := callee.Object().Name()
+	return name == "Background" || name == "TODO"
+}
+
+func semObject(v ssa.Value) ssa.Value {
+	for range engine.MaxSteps {
+		var ok bool
+		switch x := v.(type) {
+		case *ssa.Call:
+			if callee := x.Call.StaticCallee(); callee != nil {
+				if m, isFunc := callee.Object().(*types.Func); isFunc &&
+					m.Pkg() != nil && m.Pkg().Path() == "golang.org/x/sync/semaphore" && m.Name() == "NewWeighted" {
+					return x
+				}
+			}
+		case *ssa.ChangeType:
+			v, ok = x.X, true
+		case *ssa.FreeVar:
+			v, ok = engine.CapturedValue(x)
+		case *ssa.UnOp:
+			if isLoad(x) {
+				v, ok = engine.SoleValue(x.X)
+			}
+		}
+		if !ok {
+			break
+		}
+	}
+	return nil
 }
 
 // channelObject returns the instruction that makes a channel, or nil.
@@ -999,6 +1048,16 @@ func (c *checker) signalsInCall(call ssa.CallInstruction, v ssa.Value, users map
 					return false
 				}
 				users[cb.fn] = true
+			default:
+				users[call.Parent()] = true
+			}
+			return true
+		case isSemaphoreMethod(m):
+			if len(common.Args) == 0 || common.Args[0] != v {
+				return false
+			}
+			switch m.Name() {
+			case "Acquire", "TryAcquire":
 			default:
 				users[call.Parent()] = true
 			}

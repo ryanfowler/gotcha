@@ -100,7 +100,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			for _, fi := range pass.ResultOf[lockset.Analyzer].(*lockset.Result).Funcs {
 				c.locks[fi.Fn] = fi
 			}
-			needGoroutines := cfg.enabled(report.RuleGoroutineRace) || cfg.enabled(report.RuleCloseRace) || cfg.enabled(report.RuleTestEnd)
+			needGoroutines := cfg.enabled(report.RuleGoroutineRace) || cfg.enabled(report.RuleCloseRace) || cfg.enabled(report.RuleTestEnd) || cfg.enabled(report.RuleWGAddInGoroutine)
 			needAtomics := cfg.enabled(report.RuleMixedAtomic)
 			if needGoroutines || needAtomics {
 				c.findReassigned()

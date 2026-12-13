@@ -72,3 +72,106 @@ func separateDeferChanWaitNoRace() int {
 	startSeparateDeferChanWait(&x)
 	return x
 }
+
+func wgAddBeforeGoSafe() {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+	}()
+	wg.Wait()
+}
+
+func wgAddNestedFanOutSafe() {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+		}()
+	}()
+	wg.Wait()
+}
+
+func wgGoNestedAddSafe() {
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+		}()
+	})
+	wg.Wait()
+}
+
+func wgAddHandshakeSafe() {
+	var wg sync.WaitGroup
+	started := make(chan struct{})
+	go func() {
+		wg.Add(1)
+		close(started)
+		defer wg.Done()
+	}()
+	<-started
+	wg.Wait()
+}
+
+func startWGHelper(wg *sync.WaitGroup) {
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		wg.Add(1)
+		go func() { defer wg.Done() }()
+	}()
+}
+
+func wgAddInHelperSafe() {
+	var wg sync.WaitGroup
+	startWGHelper(&wg)
+	wg.Wait()
+}
+
+func wgGoInHelper(wg *sync.WaitGroup) {
+	wg.Go(func() {
+		wg.Add(1)
+		go func() { defer wg.Done() }()
+	})
+}
+
+func wgGoHelperSafe() {
+	var wg sync.WaitGroup
+	wgGoInHelper(&wg)
+	wg.Wait()
+}
+
+func wgAddAfterGoGatedSafe() {
+	var wg sync.WaitGroup
+	gate := make(chan struct{})
+	go func() {
+		<-gate
+		wg.Add(1)
+		go func() { defer wg.Done() }()
+		wg.Done()
+	}()
+	wg.Add(1)
+	close(gate)
+	wg.Wait()
+}
+
+func wgOtherGoroutineHoldsCountSafe() {
+	var wg sync.WaitGroup
+	jobs := make(chan int)
+	wg.Go(func() {
+		for range jobs {
+		}
+	})
+	go func() {
+		wg.Add(1)
+		jobs <- 1
+		close(jobs)
+		wg.Done()
+	}()
+	wg.Wait()
+}

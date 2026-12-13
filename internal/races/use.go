@@ -1,12 +1,14 @@
 package races
 
 import (
+	"go/constant"
 	"go/types"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // use is the kind of object that an access uses. Two accesses can only
@@ -22,12 +24,19 @@ const (
 	// useTest is a call such as t.Log (a read). The end of the test is the
 	// write: such a call panics after it.
 	useTest
+	// useWaitGroup is a sync.WaitGroup.Add (a write) or Wait (a read).
+	// Calling Add inside a goroutine while Wait can run before it is a race.
+	useWaitGroup
 )
 
 func (a access) verb() string {
 	switch {
 	case a.use == useTest:
 		return "used"
+	case a.use == useWaitGroup && a.write:
+		return "added to"
+	case a.use == useWaitGroup:
+		return "waited on"
 	case a.use == useChannel && a.write:
 		return "closed"
 	case a.use == useChannel:
@@ -77,6 +86,52 @@ func (c *checker) channelUses(instr ssa.Instruction) []access {
 		}
 	}
 	return out
+}
+
+// waitGroupUse returns an access for (*sync.WaitGroup).Add (write) with a
+// positive constant delta, or (*sync.WaitGroup).Wait (read).
+func (c *checker) waitGroupUse(instr ssa.Instruction) (access, bool) {
+	if !c.cfg.enabled(report.RuleWGAddInGoroutine) {
+		return access{}, false
+	}
+	call, ok := instr.(*ssa.Call)
+	if !ok {
+		return access{}, false
+	}
+	callee := call.Call.StaticCallee()
+	if callee == nil || len(call.Call.Args) == 0 {
+		return access{}, false
+	}
+	m, ok := callee.Object().(*types.Func)
+	if !ok || !isWaitGroupMethod(m) {
+		return access{}, false
+	}
+	var isAdd bool
+	switch m.Name() {
+	case "Add":
+		if len(call.Call.Args) != 2 {
+			return access{}, false
+		}
+		k, isConst := call.Call.Args[1].(*ssa.Const)
+		if !isConst || k.Value == nil {
+			return access{}, false
+		}
+		if n, exact := constant.Int64Val(k.Value); !exact || n <= 0 {
+			return access{}, false
+		}
+		isAdd = true
+	case "Wait":
+		if len(call.Call.Args) != 1 {
+			return access{}, false
+		}
+	default:
+		return access{}, false
+	}
+	l, ok := c.locator().Locate(call.Call.Args[0])
+	if !ok {
+		return access{}, false
+	}
+	return access{at: instr, pos: instr.Pos(), loc: l, use: useWaitGroup, write: isAdd}, true
 }
 
 // testUse returns the use of a *testing.T, *testing.B, testing.TB, or custom
@@ -168,9 +223,9 @@ func (c *checker) isTestBody(fn *ssa.Function) bool {
 }
 
 // hasCleanup reports whether the test fn can run code after it returns
-// that this check does not see: a function that it gives to t.Cleanup,
-// directly or in a function that gets t.
-func (c *checker) hasCleanup(fn *ssa.Function) bool {
+// that may wait on release: a function given to t.Cleanup whose order can
+// acquire any channel in release, or a call that passes t to another function.
+func (c *checker) hasCleanup(fn *ssa.Function, release channel) bool {
 	t := engine.Location{Root: fn.Params[0]}
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
@@ -180,6 +235,11 @@ func (c *checker) hasCleanup(fn *ssa.Function) bool {
 			}
 			if m, _ := testMethod(call); m != nil {
 				if m.Name() == "Cleanup" {
+					if len(call.Call.Args) == 2 {
+						if cb, ok := c.resolve(call.Call.Args[1], nil); ok && c.orders.funcs[cb.fn].acquire&release == 0 {
+							continue
+						}
+					}
 					return true
 				}
 				continue

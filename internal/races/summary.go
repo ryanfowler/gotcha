@@ -1151,6 +1151,9 @@ func (c *checker) accesses(instr ssa.Instruction, ctx context) []access {
 	if a, ok := c.testUse(instr); ok {
 		return []access{a}
 	}
+	if a, ok := c.waitGroupUse(instr); ok {
+		return []access{a}
+	}
 	return c.channelUses(instr)
 }
 

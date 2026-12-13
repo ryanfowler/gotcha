@@ -26,7 +26,7 @@ func skipFactPkg(path string) bool {
 	}
 	switch path {
 	case "sync", "sync/atomic", "testing", "testing/synctest", "internal/synctest",
-		"golang.org/x/sync/errgroup":
+		"golang.org/x/sync/errgroup", "golang.org/x/sync/semaphore", "golang.org/x/sync/singleflight":
 		return true
 	}
 	return strings.HasPrefix(path, "internal/") || strings.HasPrefix(path, "runtime/")

@@ -31,6 +31,7 @@ const (
 	RuleCloseRace           = "close-send-race"
 	RuleMixedAtomic         = "mixed-atomic-access"
 	RuleTestEnd             = "test-use-after-end"
+	RuleWGAddInGoroutine    = "wg-add-in-goroutine"
 )
 
 // Module names, as used by the -enable and -disable flags.
@@ -103,6 +104,9 @@ var Rules = []RuleInfo{
 	{RuleLockOrder, ModuleLocks, SeverityWarning,
 		"Two mutexes are acquired in opposite orders",
 		"Acquiring two mutexes in opposite orders in different code paths can cause an AB/BA deadlock. Establish a consistent lock acquisition order. The code can be correct if the two paths cannot run at the same time.", true},
+	{RuleWGAddInGoroutine, ModuleRaces, SeverityError,
+		"sync.WaitGroup.Add called inside a goroutine that Wait may outrun",
+		"Call wg.Add before the go statement (or use wg.Go) so that wg.Wait cannot return before the goroutine calls wg.Add.", false},
 }
 
 // LookupRule returns the description of a rule.

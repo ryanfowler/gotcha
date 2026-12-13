@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"go/types"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -49,8 +50,11 @@ func (c *checker) checkGoroutines(s *summary) {
 		if !c.pairs[pair] {
 			c.pairs[pair] = true
 			rule := report.RuleGoroutineRace
-			if x.use == useChannel {
+			switch x.use {
+			case useChannel:
 				rule = report.RuleCloseRace
+			case useWaitGroup:
+				rule = report.RuleWGAddInGoroutine
 			}
 			c.emit(s.fn, rule, y.pos, x.loc.String(), msg, evidence)
 		}
@@ -67,7 +71,22 @@ func (c *checker) checkGoroutines(s *summary) {
 		}
 		for _, x := range g.accesses {
 			for _, y := range self {
-				if !conflict(x, y) || !c.racesWithStarter(s, g, x, y) {
+				if !conflict(x, y) {
+					continue
+				}
+				if x.use == useWaitGroup {
+					if !c.wgAddRacesWithWait(s, g, x, y) {
+						continue
+					}
+					evidence := []report.Evidence{{Pos: g.pos, Label: "goroutine starts"}}
+					evidence = addAccess(evidence, x, "in the goroutine")
+					evidence = addAccess(evidence, y, "after the goroutine starts")
+					found(x, y, fmt.Sprintf(
+						"%s.Add is called at %s in the goroutine that starts at %s, and %s.Wait can run here before Add; call Add before the go statement",
+						y.loc, c.at(x.pos), c.at(g.pos), y.loc), evidence)
+					continue
+				}
+				if !c.racesWithStarter(s, g, x, y) {
 					continue
 				}
 				evidence := []report.Evidence{{Pos: g.pos, Label: "goroutine starts"}}
@@ -86,6 +105,9 @@ func (c *checker) checkGoroutines(s *summary) {
 				continue
 			}
 			for _, x := range g.accesses {
+				if x.use == useWaitGroup {
+					continue
+				}
 				for _, y := range h.accesses {
 					if conflict(x, y) && c.racesWithOther(s, g, x, h, y, i == j) {
 						// Report at a write: that is the access to change.
@@ -122,7 +144,7 @@ func (c *checker) checkTestEnd(s *summary) {
 			if !g.leaves.has(x.release) || !slices.ContainsFunc(s.returns(), late) {
 				continue
 			}
-			if x.release != 0 && c.hasCleanup(s.fn) {
+			if x.release != 0 && c.hasCleanup(s.fn, x.release) {
 				continue
 			}
 			evidence := []report.Evidence{{Pos: g.pos, Label: "goroutine starts"}}
@@ -162,6 +184,112 @@ func reportPair(c *checker, g, h spawn, x, y access, same bool, found func(x, y 
 	found(x, y, fmt.Sprintf(
 		"%s is %s in the goroutine that starts at %s and %s in the goroutine that starts at %s; no lock or synchronization orders the two accesses",
 		y.loc, y.verb(), c.at(h.pos), x.verb(), c.at(g.pos)), addAccess(evidence, y, "in the other goroutine"))
+}
+
+// wgAddRacesWithWait reports whether wg.Add (x) inside goroutine g can race
+// with wg.Wait (y) in the starter function s.fn. To guarantee zero false
+// positives, g.at must be a direct go statement in s.fn, and wg must be a
+// closed-world local WaitGroup in s.fn with no wg.Go and no wg.Add outside
+// the goroutines that s.fn starts directly with go.
+func (c *checker) wgAddRacesWithWait(s *summary, g spawn, x, y access) bool {
+	if !x.write || y.write || x.maybe || x.loc.Path != "" {
+		return false
+	}
+	if _, isGo := g.at.(*ssa.Go); !isGo {
+		return false
+	}
+	alloc, ok := x.loc.Root.(*ssa.Alloc)
+	if !ok || alloc.Parent() != s.fn {
+		return false
+	}
+	if !c.closedWorldGoroutineOnlyAdd(s.fn, alloc) {
+		return false
+	}
+	return c.racesWithStarter(s, g, x, y)
+}
+
+// closedWorldGoroutineOnlyAdd reports whether every use of the local WaitGroup
+// alloc is a direct Add/Done/Wait (or capture/go-arg leading only to those),
+// with no wg.Go anywhere and no wg.Add inside starter itself.
+func (c *checker) closedWorldGoroutineOnlyAdd(starter *ssa.Function, alloc *ssa.Alloc) bool {
+	seen := make(map[ssa.Value]bool)
+	var visit func(v ssa.Value) bool
+	visit = func(v ssa.Value) bool {
+		if seen[v] {
+			return true
+		}
+		seen[v] = true
+		if v.Referrers() == nil {
+			return false
+		}
+		for _, ref := range *v.Referrers() {
+			switch r := ref.(type) {
+			case *ssa.DebugRef, *ssa.BinOp:
+			case *ssa.ChangeType:
+				if !visit(r) {
+					return false
+				}
+			case *ssa.UnOp:
+				if !isLoad(r) || !visit(r) {
+					return false
+				}
+			case *ssa.Store:
+				if r.Addr == v {
+					continue
+				}
+				if val, sole := engine.SoleValue(r.Addr); sole && val == v {
+					if !visit(r.Addr) {
+						return false
+					}
+					continue
+				}
+				return false
+			case *ssa.MakeClosure:
+				fn, ok := r.Fn.(*ssa.Function)
+				if !ok || !c.isLocal(fn) {
+					return false
+				}
+				for i, b := range r.Bindings {
+					if b == v && (i >= len(fn.FreeVars) || !visit(fn.FreeVars[i])) {
+						return false
+					}
+				}
+			case *ssa.Go:
+				callee := r.Call.StaticCallee()
+				if callee == nil || r.Call.IsInvoke() || !c.isLocal(callee) || len(r.Call.Args) != len(callee.Params) {
+					return false
+				}
+				for i, arg := range r.Call.Args {
+					if arg == v && !visit(callee.Params[i]) {
+						return false
+					}
+				}
+			case *ssa.Call, *ssa.Defer:
+				common := r.(ssa.CallInstruction).Common()
+				callee := common.StaticCallee()
+				if callee == nil || common.IsInvoke() || len(common.Args) == 0 || common.Args[0] != v {
+					return false
+				}
+				m, ok := callee.Object().(*types.Func)
+				if !ok || !isWaitGroupMethod(m) {
+					return false
+				}
+				switch m.Name() {
+				case "Wait", "Done":
+				case "Add":
+					if r.Parent() == starter {
+						return false
+					}
+				default: // including "Go"
+					return false
+				}
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	return visit(alloc)
 }
 
 // racesWithStarter reports whether access x of the goroutine g can run at

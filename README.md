@@ -78,6 +78,7 @@ Put the flags before the packages. Run `gotcha check -h` to see all the flags.
 | `goroutine-race` | `races` | A variable that goroutines share without synchronization |
 | `close-send-race` | `races` | A channel that is closed while another goroutine can send on it or close it |
 | `test-use-after-end` | `races` | A goroutine that can use a test after the test ends |
+| `wg-add-in-goroutine` | `races` | A `sync.WaitGroup.Add` called inside a goroutine that `Wait` can outrun |
 | `mixed-atomic-access` (opt-in) | `races` | A field that is accessed both with and without `sync/atomic` |
 | `uintptr-safepoint` | `unsafe` | A `uintptr` from a Go pointer that is live across a garbage collector safepoint |
 | `unsafe-align` | `unsafe` | A pointer cast that accesses memory after an object, or misaligns a pointer |

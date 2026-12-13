@@ -1,6 +1,10 @@
 package tests
 
-import "testing"
+import (
+	"context"
+	"sync"
+	"testing"
+)
 
 func TestRace(t *testing.T) {
 	x := 0
@@ -183,4 +187,34 @@ func TestParallelSubtestWithCleanupRace(t *testing.T) {
 		x++ // want `x is written in the goroutine`
 		t.Cleanup(func() { t.Log("done") })
 	})
+}
+
+func TestUseAfterEndWithSimpleCleanup(t *testing.T) {
+	cleaned := false
+	t.Cleanup(func() { cleaned = true; _ = cleaned })
+	ch := make(chan struct{})
+	go func() {
+		t.Log("late") // want `t is used in the goroutine`
+		close(ch)
+	}()
+}
+
+func TestCleanupWaitsForGoroutineSafe(t *testing.T) {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	t.Cleanup(func() { wg.Wait() })
+	go func() {
+		defer wg.Done()
+		t.Log("in time")
+	}()
+}
+
+func TestCleanupCancelContextSafe(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() { cancel() })
+	go func() {
+		if ctx.Err() == nil {
+			t.Log("active")
+		}
+	}()
 }

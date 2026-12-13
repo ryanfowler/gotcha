@@ -421,7 +421,9 @@ func syncOrder(fn *ssa.Function) (ord order, ok bool) {
 	case "golang.org/x/sync/semaphore":
 		if recvName(obj) == "Weighted" {
 			switch obj.Name() {
-			case "Acquire", "TryAcquire":
+			case "Acquire":
+				return order{acquire: bySignal | byCancel}, true
+			case "TryAcquire":
 				return order{acquire: bySignal}, true
 			case "Release":
 				return order{release: bySignal}, true
