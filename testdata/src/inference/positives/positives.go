@@ -1,4 +1,4 @@
-// Package positives holds code that Module A must report.
+// Package positives holds code that the locks module must report.
 package positives
 
 import "sync"

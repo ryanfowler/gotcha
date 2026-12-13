@@ -13,7 +13,7 @@ import (
 )
 
 // TestCalleesConcurrent calls Callees from several goroutines, as the
-// analyzers of Modules A and B do for one package. The race detector
+// analyzers of the gotcha modules do for one package. The race detector
 // finds an unprotected call graph.
 func TestCalleesConcurrent(t *testing.T) {
 	pkgs, err := packages.Load(&packages.Config{Mode: packages.LoadAllSyntax}, "sort")

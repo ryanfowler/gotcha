@@ -20,7 +20,7 @@ import (
 // to follow.
 const maxDynamicTargets = 3
 
-// Program is the SSA view of one package. Modules A and B share one
+// Program is the SSA view of one package. All gotcha modules share one
 // Program per analysis pass.
 type Program struct {
 	SSA *buildssa.SSA

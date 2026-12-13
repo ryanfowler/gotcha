@@ -1,4 +1,4 @@
-// Package traps holds code that Module A must not report.
+// Package traps holds code that the locks module must not report.
 package traps
 
 import (

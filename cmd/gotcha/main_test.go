@@ -19,8 +19,8 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// demo is a package with one finding of Module A, in Peek, and one of
-// Module B, in Bad.
+// demo is a package with one finding of the locks module, in Peek, and one of
+// the unsafe module, in Bad.
 const demo = `package demo
 
 import (

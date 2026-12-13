@@ -295,7 +295,7 @@ function renderMatrix() {
   panel.replaceChildren(...head, legend, table);
 }
 
-// lockFinding returns the finding of Module A at an access, if any.
+// lockFinding returns the finding of the locks module at an access, if any.
 function lockFinding(cell) {
   return state.report.findings.find(
     (f) => LOCK_RULES.includes(f.rule) && f.file === cell.file && f.line === cell.line && f.column === cell.column,

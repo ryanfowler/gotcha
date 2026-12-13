@@ -1,5 +1,5 @@
-// Package races is Module C of gotcha: data races that need no mutex to
-// be seen.
+// Package races is the races module of gotcha: data races that need no
+// mutex to be seen.
 //
 // The lock module infers a guard from the accesses that hold a lock, so
 // it says nothing about memory that no code locks. This module looks for
@@ -47,7 +47,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// Config holds the parameters of Module C.
+// Config holds the parameters of the races module.
 type Config struct {
 	// IncludeTests makes code in _test.go files reportable.
 	IncludeTests bool
@@ -59,15 +59,15 @@ func (c Config) enabled(rule string) bool {
 	return c.Rules == nil || c.Rules[rule]
 }
 
-// Result is the output of Module C for one package.
+// Result is the output of the races module for one package.
 type Result struct {
 	Findings []report.Finding
 }
 
-// Analyzer is Module C with the default configuration.
+// Analyzer is the races module with the default configuration.
 var Analyzer = NewAnalyzer(Config{})
 
-// NewAnalyzer returns a Module C analyzer with the given configuration.
+// NewAnalyzer returns a races analyzer with the given configuration.
 func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	cfg.Rules = maps.Clone(cfg.Rules)
 	return &analysis.Analyzer{

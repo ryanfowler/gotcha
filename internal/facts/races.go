@@ -6,7 +6,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
-// RaceSummary is the exported Module C summary of one function, used to
+// RaceSummary is the exported races-module summary of one function, used to
 // detect races and track synchronization across package boundaries.
 type RaceSummary struct {
 	// Acquire and Release are channel bitmasks of what the function can

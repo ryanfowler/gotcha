@@ -1,4 +1,4 @@
-// Package cgoreal checks the rules of Module B on real cgo code.
+// Package cgoreal checks the rules of the unsafe module on real cgo code.
 package cgoreal
 
 /*

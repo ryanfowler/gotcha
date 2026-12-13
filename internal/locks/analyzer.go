@@ -18,7 +18,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// Config holds the tuning parameters of Module A.
+// Config holds the tuning parameters of the locks module.
 type Config struct {
 	// MinAccesses is the smallest number of counted accesses to a field
 	// for which a guard is inferred.
@@ -64,18 +64,18 @@ const minGuarded = 3
 // keeps one long function from deciding the guard of a field.
 const minHolderFuncs = 2
 
-// Result is the output of Module A for one package.
+// Result is the output of the locks module for one package.
 type Result struct {
 	Findings []report.Finding
 	Matrices []report.LockMatrixReport
 }
 
-// Analyzer is Module A with the default configuration. Its flags
+// Analyzer is the locks module with the default configuration. Its flags
 // -min-accesses, -dominance-ratio, and -include-tests change the
 // configuration.
 var Analyzer = NewAnalyzer(DefaultConfig())
 
-// NewAnalyzer returns a Module A analyzer that starts with cfg. The flags
+// NewAnalyzer returns a locks analyzer that starts with cfg. The flags
 // of the returned analyzer change its own copy of the configuration.
 func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	cfg.Rules = maps.Clone(cfg.Rules)
