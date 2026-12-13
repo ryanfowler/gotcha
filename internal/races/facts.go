@@ -114,7 +114,11 @@ func (c *checker) exportFacts() {
 			rs.Ends = s.ends
 			if len(s.accesses) > 0 || len(s.spawns) > 0 {
 				retObjs := c.returnedObjects(s)
-				for _, a := range c.certainAccesses(s) {
+				c.markCertainAccesses(s)
+				for _, a := range s.accesses {
+					if a.uncertain {
+						continue
+					}
 					if ra, ok := encodeAccess(fn, retObjs, a, s.freeAt(a.at), s.afterAt(a.at)); ok {
 						rs.Accesses = append(rs.Accesses, ra)
 						if len(rs.Accesses) >= maxFactAccesses {
@@ -122,7 +126,11 @@ func (c *checker) exportFacts() {
 						}
 					}
 				}
-				for _, g := range c.certainSpawns(s) {
+				c.markCertainSpawns(s)
+				for _, g := range s.spawns {
+					if g.uncertain {
+						continue
+					}
 					if len(rs.Spawns) >= maxFactSpawns {
 						break
 					}
@@ -677,6 +685,7 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 			if !rcb.Async && !isGo && dependsOnState(a.at, c.stable) {
 				continue
 			}
+			a.uncertain = false
 			loc, ok := move(a.loc)
 			if !ok {
 				continue

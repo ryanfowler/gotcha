@@ -68,10 +68,10 @@ func (l Location) Overlaps(o Location) bool {
 }
 
 func pathsOverlap(a, b string) bool {
-	sa, sb := splitPath(a), splitPath(b)
-	n := min(len(sa), len(sb))
-	for i := range n {
-		pa, pb := sa[i], sb[i]
+	for len(a) > 0 && len(b) > 0 {
+		var pa, pb string
+		pa, a = nextPathStep(a)
+		pb, b = nextPathStep(b)
 		if pa == pb {
 			if pa == "[?]" {
 				return false
@@ -84,11 +84,13 @@ func pathsOverlap(a, b string) bool {
 		}
 		return false
 	}
-	rest := sa[n:]
-	if len(sb) > n {
-		rest = sb[n:]
+	rest := a
+	if len(b) > 0 {
+		rest = b
 	}
-	for _, step := range rest {
+	for len(rest) > 0 {
+		var step string
+		step, rest = nextPathStep(rest)
 		if step == "*" || step == "[]" || step == "[*]" || step == "[?]" || step == "[0..]" {
 			return false
 		}
@@ -104,32 +106,26 @@ func isConstIndexStep(s string) bool {
 	return inner != "" && inner != "*" && inner != "?" && inner != "0.."
 }
 
-func splitPath(p string) []string {
-	var out []string
-	for len(p) > 0 {
-		switch p[0] {
-		case '*':
-			out = append(out, "*")
-			p = p[1:]
-		case '.':
-			i := 1
-			for i < len(p) && p[i] != '.' && p[i] != '*' && p[i] != '[' {
-				i++
-			}
-			out = append(out, p[:i])
-			p = p[i:]
-		case '[':
-			end := strings.IndexByte(p, ']')
-			if end < 0 {
-				return append(out, p)
-			}
-			out = append(out, p[:end+1])
-			p = p[end+1:]
-		default:
-			return append(out, p)
+// nextPathStep splits off the leading step of a non-empty Location.Path.
+func nextPathStep(p string) (step, rest string) {
+	switch p[0] {
+	case '*':
+		return "*", p[1:]
+	case '.':
+		i := 1
+		for i < len(p) && p[i] != '.' && p[i] != '*' && p[i] != '[' {
+			i++
 		}
+		return p[:i], p[i:]
+	case '[':
+		end := strings.IndexByte(p, ']')
+		if end < 0 {
+			return p, ""
+		}
+		return p[:end+1], p[end+1:]
+	default:
+		return p, ""
 	}
-	return out
 }
 
 // Birth returns the instruction that creates the root (or the loop element),
@@ -256,9 +252,12 @@ func (lc Locator) Locate(v ssa.Value) (Location, bool) {
 	case *ssa.ChangeType:
 		return lc.Locate(x.X)
 	case *ssa.FieldAddr:
-		name, ok := fieldAddrName(x)
 		l, found := lc.Locate(x.X)
-		if !ok || !found {
+		if !found {
+			return Location{}, false
+		}
+		name, ok := fieldAddrName(x)
+		if !ok {
 			return Location{}, false
 		}
 		l.Path += "." + name
