@@ -87,11 +87,20 @@ const (
 	taintHolder
 )
 
+type kindEntry struct {
+	v ssa.Value
+	k taint
+}
+
 type tracer struct {
-	kinds map[ssa.Value]taint
+	kindBuf [8]kindEntry
+	nKinds  int
+	kinds   map[ssa.Value]taint
 	// via maps a value inside a closure to the instruction of the traced
 	// function that created the outermost closure.
 	via        map[ssa.Value]ssa.Instruction
+	workBuf    [8]ssa.Value
+	nWork      int
 	work       []ssa.Value
 	escaped    map[ssa.Instruction]bool
 	argEscapes func(call *ssa.Call, argIdx int) bool
@@ -99,35 +108,90 @@ type tracer struct {
 }
 
 func traceFlow(v ssa.Value, argEscapes func(call *ssa.Call, argIdx int) bool) flow {
-	var workBuf [8]ssa.Value
 	t := tracer{
-		kinds:      make(map[ssa.Value]taint, 8),
-		work:       workBuf[:0],
 		argEscapes: argEscapes,
 	}
 	t.add(v, taintObject, nil)
-	for len(t.work) > 0 {
-		x := t.work[len(t.work)-1]
-		t.work = t.work[:len(t.work)-1]
+	for {
+		var x ssa.Value
+		if len(t.work) > 0 {
+			x = t.work[len(t.work)-1]
+			t.work = t.work[:len(t.work)-1]
+		} else if t.nWork > 0 {
+			t.nWork--
+			x = t.workBuf[t.nWork]
+		} else {
+			break
+		}
 		t.visit(x)
 	}
 	return t.out
 }
 
+func (t *tracer) kindOf(x ssa.Value) taint {
+	if t.kinds != nil {
+		return t.kinds[x]
+	}
+	for i := range t.nKinds {
+		if t.kindBuf[i].v == x {
+			return t.kindBuf[i].k
+		}
+	}
+	return 0
+}
+
+// setKind records a stronger taint for x, returning true if x was updated.
+func (t *tracer) setKind(x ssa.Value, kind taint) bool {
+	if t.kinds != nil {
+		if t.kinds[x] >= kind || !canCarryPointer(x.Type()) {
+			return false
+		}
+		t.kinds[x] = kind
+		return true
+	}
+	for i := range t.nKinds {
+		if t.kindBuf[i].v == x {
+			if t.kindBuf[i].k >= kind || !canCarryPointer(x.Type()) {
+				return false
+			}
+			t.kindBuf[i].k = kind
+			return true
+		}
+	}
+	if !canCarryPointer(x.Type()) {
+		return false
+	}
+	if t.nKinds < len(t.kindBuf) {
+		t.kindBuf[t.nKinds] = kindEntry{v: x, k: kind}
+		t.nKinds++
+		return true
+	}
+	t.kinds = make(map[ssa.Value]taint, len(t.kindBuf)*2)
+	for i := range t.nKinds {
+		t.kinds[t.kindBuf[i].v] = t.kindBuf[i].k
+	}
+	t.kinds[x] = kind
+	return true
+}
+
 // add marks x and schedules a visit. A value is visited again only if its
 // taint becomes stronger.
 func (t *tracer) add(x ssa.Value, kind taint, via ssa.Instruction) {
-	if t.kinds[x] >= kind || !canCarryPointer(x.Type()) {
+	if !t.setKind(x, kind) {
 		return
 	}
-	t.kinds[x] = kind
 	if via != nil {
 		if t.via == nil {
 			t.via = make(map[ssa.Value]ssa.Instruction)
 		}
 		t.via[x] = via
 	}
-	t.work = append(t.work, x)
+	if t.nWork < len(t.workBuf) && len(t.work) == 0 {
+		t.workBuf[t.nWork] = x
+		t.nWork++
+	} else {
+		t.work = append(t.work, x)
+	}
 }
 
 func (t *tracer) escape(at ssa.Instruction) {
@@ -156,7 +220,7 @@ func (t *tracer) visit(x ssa.Value) {
 	if refs == nil {
 		return
 	}
-	kind, via := t.kinds[x], t.via[x]
+	kind, via := t.kindOf(x), t.via[x]
 	holder := kind == taintHolder
 	for _, ref := range *refs {
 		// at is the instruction of the traced function that stands for ref.
@@ -264,7 +328,7 @@ func (t *tracer) store(dst ssa.Value, at, via ssa.Instruction) {
 	switch {
 	case local:
 		t.add(root, taintHolder, via)
-	case t.kinds[root] != 0:
+	case t.kindOf(root) != 0:
 		// The destination is already known to hold or be the object.
 	default:
 		t.escape(at)
