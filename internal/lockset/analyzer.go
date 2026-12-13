@@ -283,6 +283,11 @@ type pkgAnalysis struct {
 	// ifaceTypes holds the named types that the package converts to an
 	// interface.
 	ifaceTypes map[*types.TypeName]bool
+
+	// Shared Freshness callbacks reused across all functions in the package.
+	privateParam     func(*ssa.Parameter) bool
+	isFreshCall      func(*ssa.Call) bool
+	isMaybeFreshCall func(*ssa.Call) bool
 }
 
 func hasLockEffect(s *facts.LockSummary) bool {
@@ -486,44 +491,37 @@ func newFuncAnalysis(pkg *pkgAnalysis, fn *ssa.Function) *funcAnalysis {
 		fn:   fn,
 		info: &FuncInfo{Fn: fn},
 	}
-	if pkg.mode != modeSummaryOnly {
-		fa.info.sites = make(map[ssa.Instruction]*CallSite)
-		fa.touches = make(map[touchKey]*Touch)
-	}
-	if pkg.mode == modeFull {
-		fa.loads = make(map[*ssa.UnOp]Held)
-	}
-	if pkg.hasLocks {
-		fa.unlockers = make(map[ssa.Value]bool)
-		fa.wrapper = make(map[int]LockSet)
-	}
-	// Phase 2 decides which parameters are private; until then the
-	// entries map is nil and no parameter is.
-	privateParam := func(p *ssa.Parameter) bool {
-		entry := pkg.entries[p.Parent()]
-		return entry != nil && entry.PrivateParams[slices.Index(p.Parent().Params, p)]
-	}
-	freshCall := func(call *ssa.Call, orMaybe bool) bool {
-		callee := pkg.soleCallee(call)
-		if callee == nil {
-			return false
+	if pkg.privateParam == nil {
+		// Phase 2 decides which parameters are private; until then the
+		// entries map is nil and no parameter is.
+		pkg.privateParam = func(p *ssa.Parameter) bool {
+			entry := pkg.entries[p.Parent()]
+			return entry != nil && entry.PrivateParams[slices.Index(p.Parent().Params, p)]
 		}
-		if isPoolGet(callee) {
-			// The caller owns an object from a sync.Pool until it
-			// puts the object back.
-			return true
+		freshCall := func(call *ssa.Call, orMaybe bool) bool {
+			callee := pkg.soleCallee(call)
+			if callee == nil {
+				return false
+			}
+			if isPoolGet(callee) {
+				// The caller owns an object from a sync.Pool until it
+				// puts the object back.
+				return true
+			}
+			sum := pkg.summary(callee)
+			return sum != nil && (sum.ReturnsFresh || (orMaybe && sum.MaybeFresh))
 		}
-		sum := pkg.summary(callee)
-		return sum != nil && (sum.ReturnsFresh || (orMaybe && sum.MaybeFresh))
+		pkg.isFreshCall = func(call *ssa.Call) bool { return freshCall(call, false) }
+		pkg.isMaybeFreshCall = func(call *ssa.Call) bool { return freshCall(call, true) }
 	}
 	fa.info.fresh = &engine.Freshness{
-		IsFreshCall:    func(call *ssa.Call) bool { return freshCall(call, false) },
-		IsPrivateParam: privateParam,
+		IsFreshCall:    pkg.isFreshCall,
+		IsPrivateParam: pkg.privateParam,
 	}
 	if pkg.mode == modeFull {
 		fa.info.maybeFresh = &engine.Freshness{
-			IsFreshCall:    func(call *ssa.Call) bool { return freshCall(call, true) },
-			IsPrivateParam: privateParam,
+			IsFreshCall:    pkg.isMaybeFreshCall,
+			IsPrivateParam: pkg.privateParam,
 		}
 	}
 	return fa
@@ -736,6 +734,9 @@ func (fa *funcAnalysis) step(st *State, instr ssa.Instruction) {
 		}
 		e := fa.calleeEffect(x)
 		if e.acquires() && returnsFunc(x) {
+			if fa.unlockers == nil {
+				fa.unlockers = make(map[ssa.Value]bool)
+			}
 			fa.unlockers[x] = true
 		}
 		st.Apply(e, false)
@@ -960,6 +961,9 @@ func (fa *funcAnalysis) addCallSite(instr ssa.CallInstruction, held Held) {
 		Held:    held,
 	}
 	_, site.Async = instr.(*ssa.Go)
+	if fa.info.sites == nil {
+		fa.info.sites = make(map[ssa.Instruction]*CallSite)
+	}
 	fa.info.sites[instr] = site
 	fa.info.Calls = append(fa.info.Calls, site)
 }
@@ -976,6 +980,9 @@ func (fa *funcAnalysis) noteWrapperCall(call *ssa.Call, st *State) {
 	for i, p := range fa.fn.Params {
 		if p != param {
 			continue
+		}
+		if fa.wrapper == nil {
+			fa.wrapper = make(map[int]LockSet)
 		}
 		prev, seen := fa.wrapper[i]
 		switch {
@@ -1020,7 +1027,10 @@ func (fa *funcAnalysis) observe(st *State, instr ssa.Instruction) {
 			return
 		}
 		if f := fieldOfAddr(x.X); f != nil {
-			if fa.loads != nil {
+			if fa.pkg.mode == modeFull && fa.pkg.hasLocks {
+				if fa.loads == nil {
+					fa.loads = make(map[*ssa.UnOp]Held)
+				}
 				fa.loads[x] = st.Snapshot()
 			}
 			if !feedsOnlyWrites(x) {
@@ -1229,18 +1239,20 @@ func (fa *funcAnalysis) touchPointee(f *ssa.FieldAddr, kind facts.AccessKind, at
 	if !pos.IsValid() {
 		return
 	}
-	var held Held
-	var detached bool
 	full := fa.pkg.mode == modeFull
-	if full {
-		held = st.Snapshot()
-		seen := make(map[*ssa.Phi]bool)
-		detached = fa.stale(f.X, held, seen) || (via != nil && fa.stale(via, held, seen))
-	}
 	key := touchKey{x: f.X, field: f.Field, pos: pos}
 	if t := fa.touches[key]; t != nil {
 		t.Atomic = t.Atomic && atomic
 		if kind == facts.AccessWrite && t.Kind == facts.AccessRead {
+			var held Held
+			var detached bool
+			if full {
+				held = st.Snapshot()
+				if len(fa.loads) > 0 {
+					var seen map[*ssa.Phi]bool
+					detached = fa.stale(f.X, held, &seen) || (via != nil && fa.stale(via, held, &seen))
+				}
+			}
 			t.Kind, t.held, t.at, t.detached = kind, held, use, detached
 			if full {
 				t.Element = isElementStore(use)
@@ -1253,12 +1265,33 @@ func (fa *funcAnalysis) touchPointee(f *ssa.FieldAddr, kind facts.AccessKind, at
 	if !ok {
 		return
 	}
+	fv := fieldVar(f)
+	if !full {
+		// In FactsOnly mode, only local-package fields are inspected by races
+		// (findReassigned checks writes; exportAtomicFields checks exported
+		// word/atomic fields).
+		if field.PkgPath != fa.pkg.pass.Pkg.Path() {
+			return
+		}
+		if kind == facts.AccessRead && !atomic && (!fv.Exported() || !mayBeAtomicType(fv.Type())) {
+			return
+		}
+	}
+	var held Held
+	var detached bool
+	if full {
+		held = st.Snapshot()
+		if len(fa.loads) > 0 {
+			var seen map[*ssa.Phi]bool
+			detached = fa.stale(f.X, held, &seen) || (via != nil && fa.stale(via, held, &seen))
+		}
+	}
 	t := &Touch{
 		Fn:       fa.fn,
 		Addr:     f,
 		Pos:      pos,
 		Field:    field,
-		Var:      fieldVar(f),
+		Var:      fv,
 		Kind:     kind,
 		Atomic:   atomic,
 		held:     held,
@@ -1270,8 +1303,29 @@ func (fa *funcAnalysis) touchPointee(f *ssa.FieldAddr, kind facts.AccessKind, at
 		t.Pointee = kind == facts.AccessWrite && pointee
 		t.Base, t.BaseOK = engine.ResolveLockKey(f.X, fa.fn)
 	}
+	if fa.touches == nil {
+		fa.touches = make(map[touchKey]*Touch)
+	}
 	fa.touches[key] = t
 	fa.info.Touches = append(fa.info.Touches, t)
+}
+
+// mayBeAtomicType reports whether t is a word type or sync/atomic type that
+// races.exportAtomicFields inspects.
+func mayBeAtomicType(t types.Type) bool {
+	if named, ok := types.Unalias(t).(*types.Named); ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "sync/atomic" {
+		return true
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Pointer:
+		return true
+	case *types.Basic:
+		switch u.Kind() {
+		case types.Int32, types.Uint32, types.Int64, types.Uint64, types.Uintptr, types.UnsafePointer:
+			return true
+		}
+	}
+	return false
 }
 
 // stale reports whether v derives from a field that was loaded while a
@@ -1280,7 +1334,7 @@ func (fa *funcAnalysis) touchPointee(f *ssa.FieldAddr, kind facts.AccessKind, at
 // structure under the lock and now owns it (the swap-and-process idiom).
 // An access through such a value says nothing about the guard of the
 // accessed field.
-func (fa *funcAnalysis) stale(v ssa.Value, now Held, seen map[*ssa.Phi]bool) bool {
+func (fa *funcAnalysis) stale(v ssa.Value, now Held, seen *map[*ssa.Phi]bool) bool {
 	for {
 		switch x := v.(type) {
 		case *ssa.FieldAddr:
@@ -1296,10 +1350,13 @@ func (fa *funcAnalysis) stale(v ssa.Value, now Held, seen map[*ssa.Phi]bool) boo
 			}
 			v = x.X
 		case *ssa.Phi:
-			if seen[x] {
+			if (*seen)[x] {
 				return false
 			}
-			seen[x] = true
+			if *seen == nil {
+				*seen = make(map[*ssa.Phi]bool)
+			}
+			(*seen)[x] = true
 			for _, edge := range x.Edges {
 				if fa.stale(edge, now, seen) {
 					return true

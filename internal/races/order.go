@@ -65,6 +65,9 @@ type orders struct {
 	// foreignFacts memoizes imported RaceSummary facts for foreign functions
 	// (nil value caches a negative lookup).
 	foreignFacts map[*types.Func]*facts.RaceSummary
+	// defers caches the *ssa.Defer instructions in each function that has
+	// RunDefers, avoiding repeated full-function scans.
+	defers map[*ssa.Function][]*ssa.Defer
 }
 
 func newOrders(pass *analysis.Pass, prog *engine.Program) *orders {
@@ -110,13 +113,24 @@ func (o *orders) of(instr ssa.Instruction) order {
 	case *ssa.Go:
 		return order{release: byCancel | bySignal} // the new goroutine can signal
 	case *ssa.RunDefers:
-		var sum order
-		for _, b := range x.Parent().Blocks {
-			for _, instr := range b.Instrs {
-				if d, ok := instr.(*ssa.Defer); ok {
-					sum = sum.or(o.call(d))
+		fn := x.Parent()
+		ds, ok := o.defers[fn]
+		if !ok {
+			for _, b := range fn.Blocks {
+				for _, instr := range b.Instrs {
+					if d, ok := instr.(*ssa.Defer); ok {
+						ds = append(ds, d)
+					}
 				}
 			}
+			if o.defers == nil {
+				o.defers = make(map[*ssa.Function][]*ssa.Defer)
+			}
+			o.defers[fn] = ds
+		}
+		var sum order
+		for _, d := range ds {
+			sum = sum.or(o.call(d))
 		}
 		return sum
 	case *ssa.Call:
@@ -301,7 +315,7 @@ func (o *orders) foreign(fn *ssa.Function, call *ssa.CallCommon) order {
 		if pure && (i == 0 && fn.Signature.Recv() != nil || !isCallable(t)) {
 			continue
 		}
-		if canSynchronize(t, make(map[types.Type]bool)) {
+		if canSynchronize(t, nil) {
 			return unknownOrder
 		}
 	}
@@ -353,7 +367,6 @@ func canSynchronize(t types.Type, seen map[types.Type]bool) bool {
 	if seen[t] || isHarmless(t) || isNamed(t, "time", "Time") {
 		return false
 	}
-	seen[t] = true
 	if named, ok := types.Unalias(t).(*types.Named); ok && named.Obj().Pkg() != nil {
 		if path := named.Obj().Pkg().Path(); path == "sync" || path == "sync/atomic" {
 			return true
@@ -365,14 +378,37 @@ func canSynchronize(t types.Type, seen map[types.Type]bool) bool {
 	case *types.Basic:
 		return u.Kind() == types.UnsafePointer
 	case *types.Pointer:
+		if seen == nil {
+			seen = make(map[types.Type]bool)
+		}
+		seen[t] = true
 		return canSynchronize(u.Elem(), seen)
 	case *types.Slice:
+		if seen == nil {
+			seen = make(map[types.Type]bool)
+		}
+		seen[t] = true
 		return canSynchronize(u.Elem(), seen)
 	case *types.Array:
+		if seen == nil {
+			seen = make(map[types.Type]bool)
+		}
+		seen[t] = true
 		return canSynchronize(u.Elem(), seen)
 	case *types.Map:
+		if seen == nil {
+			seen = make(map[types.Type]bool)
+		}
+		seen[t] = true
 		return canSynchronize(u.Key(), seen) || canSynchronize(u.Elem(), seen)
 	case *types.Struct:
+		if u.NumFields() == 0 {
+			return false
+		}
+		if seen == nil {
+			seen = make(map[types.Type]bool)
+		}
+		seen[t] = true
 		for i := range u.NumFields() {
 			if canSynchronize(u.Field(i).Type(), seen) {
 				return true
