@@ -116,6 +116,113 @@ func (s *S) Set() {
 	analysistest.Run(t, dir, diagOnly(onlyAtomics), "p")
 }
 
+func TestErrgroupHearing(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"golang.org/x/sync/errgroup/errgroup.go": `package errgroup
+
+import "context"
+
+type Group struct{}
+
+func WithContext(ctx context.Context) (*Group, context.Context) {
+	return &Group{}, ctx
+}
+
+func (g *Group) Go(f func() error)    {}
+func (g *Group) TryGo(f func() error) bool { return true }
+func (g *Group) Wait() error          { return nil }
+func (g *Group) SetLimit(n int)       {}
+`,
+		"p/p.go": `package p
+
+import (
+	"context"
+	"golang.org/x/sync/errgroup"
+)
+
+func UnrelatedErrgroupWaitRace() int {
+	var g errgroup.Group
+	g.Go(func() error { return nil })
+	ch := make(chan struct{})
+	x := 0
+	go func() {
+		x = 1
+		close(ch)
+	}()
+	_ = g.Wait()
+	return x // want ` + "`" + `x is read here and written` + "`" + `
+}
+
+func UnrelatedWithContextWaitRace(ctx context.Context) int {
+	g, _ := errgroup.WithContext(ctx)
+	g.Go(func() error { return nil })
+	ch := make(chan struct{})
+	x := 0
+	go func() {
+		x = 1
+		close(ch)
+	}()
+	_ = g.Wait()
+	return x // want ` + "`" + `x is read here and written` + "`" + `
+}
+
+func SameErrgroupWaitNoRace() int {
+	var g errgroup.Group
+	x := 0
+	g.Go(func() error {
+		x = 1
+		return nil
+	})
+	_ = g.Wait()
+	return x
+}
+
+func SameWithContextWaitNoRace(ctx context.Context) int {
+	g, _ := errgroup.WithContext(ctx)
+	x := 0
+	g.Go(func() error {
+		x = 1
+		return nil
+	})
+	_ = g.Wait()
+	return x
+}
+
+func RelayThroughErrgroupNoRace() int {
+	var g errgroup.Group
+	ch := make(chan struct{})
+	x := 0
+	go func() {
+		x = 1
+		close(ch)
+	}()
+	g.Go(func() error {
+		<-ch
+		return nil
+	})
+	_ = g.Wait()
+	return x
+}
+
+func ErrgroupWaitCancelsContextNoRace() int {
+	g, ctx := errgroup.WithContext(context.Background())
+	x := 0
+	go func() {
+		x = 1
+		_ = g.Wait()
+	}()
+	<-ctx.Done()
+	return x
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analysistest.Run(t, dir, diagOnly(races.Analyzer), "p")
+}
+
 // discard hides the "no diagnostic was reported" errors of a run whose
 // diagnostics the test checks itself.
 type discard struct{ *testing.T }

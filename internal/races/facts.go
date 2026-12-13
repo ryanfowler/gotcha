@@ -18,6 +18,9 @@ const (
 )
 
 func skipFactPkg(path string) bool {
+	if path == "net/url" {
+		return false
+	}
 	if purePackages[path] {
 		return true
 	}

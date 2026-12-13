@@ -3,6 +3,7 @@ package races
 import (
 	"go/token"
 	"go/types"
+	"strings"
 	"unicode"
 	"unicode/utf8"
 
@@ -306,9 +307,18 @@ func waitsOn(instr ssa.Instruction) (objects []ssa.Value, ok bool) {
 		}
 		return objects, true
 	case *ssa.Call:
-		if callee := x.Call.StaticCallee(); callee != nil && len(x.Call.Args) == 1 {
-			if m, ok := callee.Object().(*types.Func); ok && isWaitGroupMethod(m) && m.Name() == "Wait" {
-				return []ssa.Value{groupObject(x.Call.Args[0])}, true
+		if callee := x.Call.StaticCallee(); callee != nil && len(x.Call.Args) >= 1 {
+			if m, ok := callee.Object().(*types.Func); ok {
+				switch {
+				case len(x.Call.Args) == 1 && isWaitGroupMethod(m) && m.Name() == "Wait":
+					return []ssa.Value{groupObject(x.Call.Args[0])}, true
+				case len(x.Call.Args) == 1 && isGroupMethod(m) && m.Name() == "Wait":
+					return []ssa.Value{errgroupObject(x.Call.Args[0])}, true
+				case m.Pkg() != nil && m.Pkg().Path() == "sync/atomic":
+					if ord, ok := syncOrder(callee); ok && ord.acquire&bySignal != 0 {
+						return []ssa.Value{groupObject(x.Call.Args[0])}, true
+					}
+				}
 			}
 		}
 	}
@@ -363,8 +373,43 @@ func groupObject(v ssa.Value) ssa.Value {
 	return nil
 }
 
-// fieldChanInfo records the uses of an unexported struct-field channel
-// whose values never escape the package.
+// errgroupObject returns the local allocation or errgroup.WithContext result
+// that holds an errgroup.Group, or nil.
+func errgroupObject(v ssa.Value) ssa.Value {
+	for range engine.MaxSteps {
+		var ok bool
+		switch x := v.(type) {
+		case *ssa.Alloc:
+			return x
+		case *ssa.Extract:
+			if x.Index == 0 {
+				if call, isCall := x.Tuple.(*ssa.Call); isCall {
+					if callee := call.Call.StaticCallee(); callee != nil {
+						if m, isFunc := callee.Object().(*types.Func); isFunc &&
+							m.Pkg() != nil && m.Pkg().Path() == "golang.org/x/sync/errgroup" && m.Name() == "WithContext" {
+							return x
+						}
+					}
+				}
+			}
+		case *ssa.ChangeType:
+			v, ok = x.X, true
+		case *ssa.FreeVar:
+			v, ok = engine.CapturedValue(x)
+		case *ssa.UnOp:
+			if isLoad(x) {
+				v, ok = engine.SoleValue(x.X)
+			}
+		}
+		if !ok {
+			break
+		}
+	}
+	return nil
+}
+
+// fieldChanInfo records the uses of an unexported struct-field channel,
+// sync.WaitGroup, or sync/atomic field whose values never escape the package.
 type fieldChanInfo struct {
 	closedWorld bool
 	senders     map[*ssa.Function]bool // functions that send on or close the field channel
@@ -404,6 +449,23 @@ func waitFieldKey(instr ssa.Instruction, _ ssa.Value) (engine.FieldKey, bool) {
 		if len(x.States) == 1 && x.States[0].Dir == types.RecvOnly {
 			return channelFieldKey(x.States[0].Chan)
 		}
+	case *ssa.Call:
+		if callee := x.Call.StaticCallee(); callee != nil && len(x.Call.Args) >= 1 {
+			if m, ok := callee.Object().(*types.Func); ok {
+				switch {
+				case len(x.Call.Args) == 1 && isWaitGroupMethod(m) && m.Name() == "Wait":
+					if fa, ok := x.Call.Args[0].(*ssa.FieldAddr); ok {
+						return engine.ResolveFieldKey(fa)
+					}
+				case m.Pkg() != nil && m.Pkg().Path() == "sync/atomic":
+					if ord, ok := syncOrder(callee); ok && ord.acquire&bySignal != 0 {
+						if fa, ok := x.Call.Args[0].(*ssa.FieldAddr); ok {
+							return engine.ResolveFieldKey(fa)
+						}
+					}
+				}
+			}
+		}
 	}
 	return engine.FieldKey{}, false
 }
@@ -438,7 +500,11 @@ func (c *checker) buildFieldChans() map[engine.FieldKey]*fieldChanInfo {
 				if !ok {
 					continue
 				}
-				if _, isChan := ptr.Elem().Underlying().(*types.Chan); !isChan {
+				elem := ptr.Elem()
+				_, isChan := elem.Underlying().(*types.Chan)
+				isWG := isNamed(elem, "sync", "WaitGroup")
+				isAtomic := isTypedAtomic(elem) != ""
+				if !isChan && !isWG && !isAtomic {
 					continue
 				}
 				key, ok := engine.ResolveFieldKey(fa)
@@ -448,6 +514,72 @@ func (c *checker) buildFieldChans() map[engine.FieldKey]*fieldChanInfo {
 				info := get(key)
 				if !info.closedWorld || fa.Referrers() == nil {
 					info.closedWorld = false
+					continue
+				}
+				if isWG {
+					for _, ref := range *fa.Referrers() {
+						switch r := ref.(type) {
+						case *ssa.DebugRef:
+						case ssa.CallInstruction:
+							common := r.Common()
+							callee := common.StaticCallee()
+							if callee == nil || common.IsInvoke() || len(common.Args) == 0 || common.Args[0] != fa {
+								info.closedWorld = false
+								continue
+							}
+							m, ok := callee.Object().(*types.Func)
+							if !ok || !isWaitGroupMethod(m) {
+								info.closedWorld = false
+								continue
+							}
+							switch m.Name() {
+							case "Wait":
+								info.receivers[fn] = true
+							case "Go":
+								if len(common.Args) != 2 {
+									info.closedWorld = false
+									continue
+								}
+								cb, known := c.resolve(common.Args[1], nil)
+								if !known {
+									info.closedWorld = false
+									continue
+								}
+								info.senders[cb.fn] = true
+							default:
+								info.senders[fn] = true
+							}
+						default:
+							info.closedWorld = false
+						}
+					}
+					continue
+				}
+				if isAtomic {
+					for _, ref := range *fa.Referrers() {
+						switch r := ref.(type) {
+						case *ssa.DebugRef:
+						case ssa.CallInstruction:
+							common := r.Common()
+							callee := common.StaticCallee()
+							if callee == nil || common.IsInvoke() || len(common.Args) == 0 || common.Args[0] != fa {
+								info.closedWorld = false
+								continue
+							}
+							m, ok := callee.Object().(*types.Func)
+							if !ok || m.Pkg() == nil || m.Pkg().Path() != "sync/atomic" {
+								info.closedWorld = false
+								continue
+							}
+							if strings.HasPrefix(m.Name(), "Load") {
+								info.receivers[fn] = true
+							} else {
+								info.senders[fn] = true
+							}
+						default:
+							info.closedWorld = false
+						}
+					}
 					continue
 				}
 				for _, ref := range *fa.Referrers() {
@@ -541,11 +673,11 @@ func (h *hearing) allFieldSendersDeaf(key engine.FieldKey) bool {
 	speakerFns := h.c.runs(h.speaker)
 	externalSilent := -1 // -1 unknown, 0 false, 1 true
 	for user := range info.senders {
-		if user == h.s.fn || isNestedIn(user, h.s.fn) {
-			continue
-		}
 		if speakerFns[user] {
 			return false
+		}
+		if user == h.s.fn {
+			continue
 		}
 		known := false
 		for _, g := range h.s.spawns {
@@ -568,6 +700,9 @@ func (h *hearing) allFieldSendersDeaf(key engine.FieldKey) bool {
 			}
 		}
 		if !known {
+			if isNestedIn(user, h.s.fn) {
+				return false
+			}
 			if externalSilent == -1 {
 				if h.speakerSilentExternally(infos, speakerFns) {
 					externalSilent = 1
@@ -828,19 +963,60 @@ func (c *checker) signalsInCall(call ssa.CallInstruction, v ssa.Value, users map
 	if callee == nil || common.IsInvoke() {
 		return false
 	}
-	if m, ok := callee.Object().(*types.Func); ok && isWaitGroupMethod(m) {
-		switch m.Name() {
-		case "Wait":
-		case "Go":
-			cb, known := c.resolve(common.Args[1], nil)
-			if !known {
+	if m, ok := callee.Object().(*types.Func); ok {
+		switch {
+		case isWaitGroupMethod(m):
+			if len(common.Args) == 0 || common.Args[0] != v {
 				return false
 			}
-			users[cb.fn] = true
-		default:
-			users[call.Parent()] = true
+			switch m.Name() {
+			case "Wait":
+			case "Go":
+				if len(common.Args) != 2 {
+					return false
+				}
+				cb, known := c.resolve(common.Args[1], nil)
+				if !known {
+					return false
+				}
+				users[cb.fn] = true
+			default:
+				users[call.Parent()] = true
+			}
+			return true
+		case isGroupMethod(m):
+			if len(common.Args) == 0 || common.Args[0] != v {
+				return false
+			}
+			switch m.Name() {
+			case "Wait", "SetLimit":
+			case "Go", "TryGo":
+				if len(common.Args) != 2 {
+					return false
+				}
+				cb, known := c.resolve(common.Args[1], nil)
+				if !known {
+					return false
+				}
+				users[cb.fn] = true
+			default:
+				users[call.Parent()] = true
+			}
+			return true
+		case m.Pkg() != nil && m.Pkg().Path() == "sync/atomic":
+			if len(common.Args) == 0 || common.Args[0] != v {
+				return false
+			}
+			for _, extra := range common.Args[1:] {
+				if extra == v {
+					return false
+				}
+			}
+			if !strings.HasPrefix(m.Name(), "Load") {
+				users[call.Parent()] = true
+			}
+			return true
 		}
-		return true
 	}
 	if !c.isLocal(callee) || len(common.Args) != len(callee.Params) {
 		return false

@@ -150,6 +150,9 @@ func (o *orders) call(instr ssa.CallInstruction) order {
 		return order{}
 	}
 	if common.IsInvoke() {
+		if isNamed(common.Value.Type(), "context", "Context") && common.Method.Name() == "Err" {
+			return order{acquire: byCancel}
+		}
 		if isHarmless(common.Value.Type()) {
 			return order{}
 		}
@@ -292,12 +295,16 @@ func (o *orders) foreign(fn *ssa.Function, call *ssa.CallCommon) order {
 // use internally, as package log does, are not a means to order the
 // accesses of the caller.
 var purePackages = map[string]bool{
-	"bytes": true, "cmp": true, "context": true, "encoding/binary": true, "encoding/hex": true,
-	"errors": true, "fmt": true, "log": true, "maps": true, "math": true, "math/big": true,
-	"math/bits": true, "math/rand": true, "math/rand/v2": true, "path": true, "path/filepath": true,
-	"regexp": true, "runtime": true, "runtime/debug": true, "slices": true, "sort": true,
-	"strconv": true, "strings": true, "time": true, "unicode": true, "unicode/utf16": true,
-	"unicode/utf8": true, "unsafe": true,
+	"bytes": true, "cmp": true, "context": true,
+	"crypto/hmac": true, "crypto/md5": true, "crypto/sha1": true, "crypto/sha256": true, "crypto/sha512": true, "crypto/subtle": true,
+	"encoding/ascii85": true, "encoding/base32": true, "encoding/base64": true, "encoding/binary": true, "encoding/hex": true, "encoding/pem": true,
+	"errors": true, "fmt": true,
+	"hash/adler32": true, "hash/crc32": true, "hash/crc64": true, "hash/fnv": true, "hash/maphash": true,
+	"html": true, "log": true, "maps": true, "math": true, "math/big": true,
+	"math/bits": true, "math/rand": true, "math/rand/v2": true, "net/netip": true, "net/url": true,
+	"path": true, "path/filepath": true, "regexp": true, "runtime": true, "runtime/debug": true,
+	"slices": true, "sort": true, "strconv": true, "strings": true, "time": true,
+	"unicode": true, "unicode/utf16": true, "unicode/utf8": true, "unsafe": true,
 }
 
 // isCallable reports whether a value of type t can run code that the
@@ -430,7 +437,10 @@ func syncOrder(fn *ssa.Function) (ord order, ok bool) {
 			}
 		}
 	}
-	if isGroupMethod(obj) && obj.Name() != "Wait" {
+	if isGroupMethod(obj) {
+		if obj.Name() == "Wait" {
+			return order{acquire: bySignal, release: byCancel | bySignal}, true
+		}
 		return order{release: bySignal}, true
 	}
 	return order{}, false
