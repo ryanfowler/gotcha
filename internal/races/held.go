@@ -13,19 +13,26 @@ import (
 
 // lockID names a lock from the view of one function. The zero lockID,
 // unknownLock, can be any lock.
-type lockID struct{ loc engine.Location }
+type lockID struct {
+	root ssa.Value
+	path string
+}
 
 // newLockID returns the name of the lock at a location. It drops the
-// display name, so that equal locks have equal names.
+// display name and birth, so that equal locks have equal names.
 func newLockID(l engine.Location) lockID {
-	return lockID{engine.Location{Root: l.Root, Path: l.Path}}
+	return lockID{root: l.Root, path: l.Path}
+}
+
+func (a lockID) location() engine.Location {
+	return engine.Location{Root: a.root, Path: a.path}
 }
 
 var (
 	unknownLock lockID
 	// callerLock is a lock that a caller of the function can hold: any
 	// lock except one that the function creates.
-	callerLock = lockID{engine.Location{Path: "caller"}}
+	callerLock = lockID{path: "caller"}
 )
 
 // matches reports whether a and b can be the same lock.
@@ -34,9 +41,12 @@ func (a lockID) matches(b lockID) bool {
 		a, b = b, a
 	}
 	if b == callerLock {
-		return a.loc.Birth() == nil
+		return a.location().Birth() == nil
 	}
-	return a.loc.Same(b.loc) || a.loc.Overlaps(b.loc) || a == unknownLock || b == unknownLock
+	if a == b || a == unknownLock || b == unknownLock {
+		return true
+	}
+	return a.location().Overlaps(b.location())
 }
 
 // heldLocks holds the locks that can be held at a point. The value is
@@ -86,8 +96,8 @@ func (h heldLocks) translated(move func(engine.Location) (engine.Location, bool)
 	out := make(heldLocks, len(h))
 	for id, exclusive := range h {
 		moved := unknownLock
-		if id.loc.Root != nil {
-			if loc, ok := move(id.loc); ok {
+		if id.root != nil {
+			if loc, ok := move(id.location()); ok {
 				moved = newLockID(loc)
 			}
 		}
