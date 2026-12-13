@@ -260,6 +260,12 @@ func (c *checker) memoryAt(v ssa.Value) (mem memory, ok bool) {
 			switch b.Name() {
 			case "SliceData":
 				return c.memoryAt(x.Common().Args[0])
+			case "StringData":
+				if len(x.Common().Args) == 1 {
+					if s, ok := x.Common().Args[0].(*ssa.Const); ok && s.Value != nil && s.Value.Kind() == constant.String {
+						return memory{size: int64(len(constant.StringVal(s.Value))), baseAlign: 1}, true
+					}
+				}
 			case "Add":
 				if len(x.Common().Args) == 2 {
 					base, ok := c.memoryAt(x.Common().Args[0])
