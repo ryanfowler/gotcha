@@ -813,3 +813,316 @@ func LoopPhiChanSafe(n int) {
 	})
 	analysistest.Run(t, dir, diagOnly(onlyDC), "p")
 }
+
+func TestWGAddAfterGo(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import "sync"
+
+func doneHelper(wg *sync.WaitGroup) {
+	defer wg.Done()
+}
+
+func addHelper(wg *sync.WaitGroup) {
+	wg.Add(1)
+	defer wg.Done()
+}
+
+// --- Positives ---
+
+func DeferDoneBeforeAdd() {
+	var wg sync.WaitGroup
+	go func() {
+		defer wg.Done()
+	}()
+	wg.Add(1) // want ` + "`" + `wg\.Add is called here after the goroutine` + "`" + `
+	wg.Wait()
+}
+
+func DirectDoneBeforeAdd() {
+	var wg sync.WaitGroup
+	go func() {
+		wg.Done()
+	}()
+	wg.Add(1) // want ` + "`" + `wg\.Add is called here after the goroutine` + "`" + `
+	wg.Wait()
+}
+
+func LoopGoThenAdd(n int) {
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		go func() {
+			defer wg.Done()
+		}()
+		wg.Add(1) // want ` + "`" + `wg\.Add is called here after the goroutine` + "`" + `
+	}
+	wg.Wait()
+}
+
+func NegativeDeltaBeforeAdd() {
+	var wg sync.WaitGroup
+	go func() {
+		defer wg.Add(-1)
+	}()
+	wg.Add(1) // want ` + "`" + `wg\.Add is called here after the goroutine` + "`" + `
+	wg.Wait()
+}
+
+func HelperDoneBeforeAdd() {
+	var wg sync.WaitGroup
+	go func() {
+		doneHelper(&wg)
+	}()
+	wg.Add(1) // want ` + "`" + `wg\.Add is called here after the goroutine` + "`" + `
+	wg.Wait()
+}
+
+func HelperAddInGoroutine() {
+	var wg sync.WaitGroup
+	go func() {
+		addHelper(&wg)
+	}()
+	wg.Wait() // want ` + "`" + `wg\.Add is called at .* in the goroutine` + "`" + `
+}
+
+func DeferWaitWithAddInGoroutine() {
+	var wg sync.WaitGroup
+	go func() {
+		wg.Add(1)
+		defer wg.Done()
+	}()
+	defer wg.Wait() // want ` + "`" + `wg\.Add is called at .* in the goroutine` + "`" + `
+}
+
+// --- Traps ---
+
+func DeferDoneBeforeChannelRecvSafe() {
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	go func() {
+		defer wg.Done()
+		<-start
+	}()
+	wg.Add(1)
+	close(start)
+	wg.Wait()
+}
+
+func NormalAddBeforeGoSafe() {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+	}()
+	wg.Wait()
+}
+
+func TwoGoroutinesWithPriorAddSafe() {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+	}()
+	wg.Wait()
+}
+
+func ChannelOrdersAddBeforeDoneSafe() {
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	go func() {
+		<-start
+		defer wg.Done()
+	}()
+	wg.Add(1)
+	close(start)
+	wg.Wait()
+}
+
+func ConditionalPriorAddSafe(c bool) {
+	var wg sync.WaitGroup
+	if c {
+		wg.Add(1)
+	}
+	go func() {
+		defer wg.Done()
+	}()
+	wg.Add(1)
+	wg.Wait()
+}
+
+func StarterHelperAddSafe() {
+	var wg sync.WaitGroup
+	addHelper(&wg)
+	go func() {
+		defer wg.Done()
+	}()
+	wg.Add(1)
+	wg.Wait()
+}
+
+func LoopPreAddSafe(n int) {
+	var wg sync.WaitGroup
+	wg.Add(n)
+	for i := 0; i < n; i++ {
+		go func() {
+			defer wg.Done()
+		}()
+	}
+	wg.Wait()
+}
+
+func LoopPriorAddBeforeGoSafe(n int) {
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+	}
+	go func() {
+		defer wg.Done()
+	}()
+	wg.Add(1)
+	wg.Wait()
+}
+
+func LockGatedFirstAddThenSecondAddSafe() {
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	mu.Lock()
+	go func() {
+		mu.Lock()
+		mu.Unlock()
+		wg.Done()
+	}()
+	wg.Add(1)
+	mu.Unlock()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+	}()
+	wg.Wait()
+}
+
+func SyncClosureAddHelperSafe() {
+	var wg sync.WaitGroup
+	func() { addHelper(&wg) }()
+	go func() {
+		wg.Add(1)
+		wg.Done()
+		wg.Done()
+	}()
+	wg.Wait()
+}
+
+func SyncClosureDirectAddSafe() {
+	var wg sync.WaitGroup
+	func() { wg.Add(1) }()
+	go func() {
+		wg.Add(1)
+		wg.Done()
+		wg.Done()
+	}()
+	wg.Wait()
+}
+
+type wgPtr *sync.WaitGroup
+
+func ConvertedPointerPriorAddSafe() {
+	var wg sync.WaitGroup
+	var p wgPtr = &wg
+	(*sync.WaitGroup)(p).Add(1)
+	go func() {
+		defer wg.Done()
+	}()
+	wg.Add(1)
+	wg.Wait()
+}
+
+func StarterNegativeAddSafe() {
+	var wg sync.WaitGroup
+	go func() {
+		wg.Done()
+	}()
+	wg.Add(-1)
+	wg.Wait()
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := races.NewAnalyzer(races.Config{
+		Rules: map[string]bool{
+			report.RuleWGAddInGoroutine: true,
+			report.RuleWGAddAfterGo:     true,
+		},
+	})
+	analysistest.Run(t, dir, diagOnly(a), "p")
+
+	// Verify each WaitGroup rule works independently when enabled alone.
+	t.Run("only_wg_add_after_go", func(t *testing.T) {
+		d, clean, err := analysistest.WriteFiles(map[string]string{
+			"p/p.go": `package p
+
+import "sync"
+
+func Both() {
+	var wg1 sync.WaitGroup
+	go func() { defer wg1.Done() }()
+	wg1.Add(1) // want ` + "`" + `wg1\.Add is called here after the goroutine` + "`" + `
+	wg1.Wait()
+
+	var wg2 sync.WaitGroup
+	go func() {
+		wg2.Add(1)
+		defer wg2.Done()
+	}()
+	wg2.Wait()
+}
+`,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer clean()
+		onlyAfter := races.NewAnalyzer(races.Config{
+			Rules: map[string]bool{report.RuleWGAddAfterGo: true},
+		})
+		analysistest.Run(t, d, diagOnly(onlyAfter), "p")
+	})
+
+	t.Run("only_wg_add_in_goroutine", func(t *testing.T) {
+		d, clean, err := analysistest.WriteFiles(map[string]string{
+			"p/p.go": `package p
+
+import "sync"
+
+func Both() {
+	var wg1 sync.WaitGroup
+	go func() { defer wg1.Done() }()
+	wg1.Add(1)
+	wg1.Wait()
+
+	var wg2 sync.WaitGroup
+	go func() {
+		wg2.Add(1)
+		defer wg2.Done()
+	}()
+	wg2.Wait() // want ` + "`" + `wg2\.Add is called at .* in the goroutine` + "`" + `
+}
+`,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer clean()
+		onlyIn := races.NewAnalyzer(races.Config{
+			Rules: map[string]bool{report.RuleWGAddInGoroutine: true},
+		})
+		analysistest.Run(t, d, diagOnly(onlyIn), "p")
+	})
+}

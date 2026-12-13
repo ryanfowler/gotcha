@@ -451,6 +451,9 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 }
 
 func encodeAccess(fn *ssa.Function, retObjs map[ssa.Value]int, a access, enter signals, release channel) (facts.RaceAccess, bool) {
+	if a.use == useWaitGroupDone {
+		return facts.RaceAccess{}, false
+	}
 	var idx int
 	var isResult bool
 	if p, ok := a.loc.Root.(*ssa.Parameter); ok && p.Parent() == fn {

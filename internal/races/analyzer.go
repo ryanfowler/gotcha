@@ -96,7 +96,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 		FactTypes:  []analysis.Fact{new(facts.RaceSummary), new(facts.AtomicFields)},
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {
-			needGoroutines := cfg.enabled(report.RuleGoroutineRace) || cfg.enabled(report.RuleCloseRace) || cfg.enabled(report.RuleTestEnd) || cfg.enabled(report.RuleTestFatal) || cfg.enabled(report.RuleWGAddInGoroutine)
+			needGoroutines := cfg.enabled(report.RuleGoroutineRace) || cfg.enabled(report.RuleCloseRace) || cfg.enabled(report.RuleTestEnd) || cfg.enabled(report.RuleTestFatal) || cfg.enabled(report.RuleWGAddInGoroutine) || cfg.enabled(report.RuleWGAddAfterGo)
 			needDoubleClose := !cfg.FactsOnly && cfg.enabled(report.RuleDoubleClose)
 			needAtomics := cfg.enabled(report.RuleMixedAtomic)
 			if cfg.FactsOnly {
@@ -177,6 +177,7 @@ type checker struct {
 	fieldChans map[engine.FieldKey]*fieldChanInfo    // lazily computed closed-world unexported channel fields
 	starterFns map[*ssa.Function]bool                // functions that start a goroutine, directly or via callees
 	stableMaps map[*ssa.MakeMap]bool                 // cached immutable-after-init local maps
+	localWGs   map[*ssa.Alloc]*localWGInfo           // cached local WaitGroup inspections
 
 	reported map[token.Pos]bool
 	pairs    map[[2]token.Pos]bool // the races that have a finding
