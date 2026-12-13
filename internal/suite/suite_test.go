@@ -15,7 +15,7 @@ func config(enable, disable []string) Config {
 }
 
 func TestSelection(t *testing.T) {
-	all := []string{"gotchalocks", "gotchaunsafe", "gotcharaces"}
+	all := []string{"gotchalocks", "gotchaunsafe", "gotcharaces", "gotchaleaks"}
 	for _, tc := range []struct {
 		name            string
 		enable, disable []string
@@ -25,7 +25,8 @@ func TestSelection(t *testing.T) {
 		{"empty names", []string{"", " "}, []string{""}, all},
 		{"one module", []string{"locks"}, nil, all[:1]},
 		{"module off", nil, []string{"locks"}, all[1:]},
-		{"races", []string{"races"}, nil, all[2:]},
+		{"races", []string{"races"}, nil, all[2:3]},
+		{"leaks", []string{"leaks"}, nil, all[3:]},
 		{"one rule", []string{"legacy-header"}, nil, all[1:2]},
 		{"rule off", nil, []string{"legacy-header"}, all},
 		{"all rules of a module off", nil, []string{"unlocked-field-access", "write-under-rlock", "self-deadlock", "mismatched-unlock", "double-unlock", "missing-unlock", "cond-wait-unlocked"}, all[1:]},
@@ -73,7 +74,7 @@ func TestSelection(t *testing.T) {
 	for name, cfg := range map[string]Config{
 		"unknown name":  config([]string{"lock"}, nil),
 		"unknown rule":  config(nil, []string{"legacy-headers"}),
-		"nothing left":  config(nil, []string{"locks", "unsafe", "races"}),
+		"nothing left":  config(nil, []string{"locks", "unsafe", "races", "leaks"}),
 		"enable is off": config([]string{"legacy-header"}, []string{"unsafe"}),
 		"bad tuning":    bad,
 	} {

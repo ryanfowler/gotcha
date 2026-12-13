@@ -41,6 +41,9 @@ const (
 	RuleWGAddInGoroutine    = "wg-add-in-goroutine"
 	RuleWGAddAfterGo        = "wg-add-after-go"
 	RulePoolUseAfterPut     = "pool-use-after-put"
+	RuleGoroutineLeak       = "goroutine-leak"
+	RuleHTTPBodyLeak        = "http-body-leak"
+	RuleDeferInLoop         = "defer-in-loop"
 )
 
 // Module names, as used by the -enable and -disable flags.
@@ -48,6 +51,7 @@ const (
 	ModuleLocks  = "locks"
 	ModuleUnsafe = "unsafe"
 	ModuleRaces  = "races"
+	ModuleLeaks  = "leaks"
 )
 
 // RuleInfo describes one rule for documentation and for SARIF output.
@@ -143,6 +147,15 @@ var Rules = []RuleInfo{
 	{RuleWGAddAfterGo, ModuleRaces, SeverityError,
 		"sync.WaitGroup.Add called after a go statement whose goroutine calls Done",
 		"Call wg.Add before the go statement (or use wg.Go) so that wg.Done cannot run before wg.Add and panic with a negative WaitGroup counter.", false},
+	{RuleGoroutineLeak, ModuleLeaks, SeverityError,
+		"Goroutine blocks forever sending on a local unbuffered channel",
+		"The goroutine unconditionally sends on a local unbuffered channel, but the spawning function can return without receiving from it (for example on a timeout or context cancellation). Buffer the channel with capacity 1, or select on ctx.Done() in the goroutine.", false},
+	{RuleHTTPBodyLeak, ModuleLeaks, SeverityWarning,
+		"HTTP response body is not closed on a return path",
+		"An unclosed *http.Response.Body leaks connections, memory, and transport goroutines. Call defer resp.Body.Close() immediately after checking err == nil.", false},
+	{RuleDeferInLoop, ModuleLeaks, SeverityWarning,
+		"defer statement inside an unbounded loop leaks resources until function returns",
+		"Deferred calls run when the enclosing function returns, not at the end of each loop iteration. In an unbounded loop, each iteration accumulates another deferred call on the stack. Move the loop body into a helper function or release the resource explicitly.", false},
 }
 
 // LookupRule returns the description of a rule.

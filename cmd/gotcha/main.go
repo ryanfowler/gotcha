@@ -372,6 +372,7 @@ func explain(args []string, stdout, stderr io.Writer) int {
 			{report.ModuleLocks, "Locks"},
 			{report.ModuleRaces, "Races"},
 			{report.ModuleUnsafe, "Unsafe"},
+			{report.ModuleLeaks, "Leaks"},
 		}
 		sevW := len(report.SeverityWarning)
 		prefixW := 2 + nameW + 2 + sevW + 2

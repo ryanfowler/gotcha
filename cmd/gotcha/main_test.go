@@ -503,7 +503,7 @@ func TestErrors(t *testing.T) {
 		"unknown format":        {"check", "-format=xml", "."},
 		"unknown color mode":    {"check", "-color=blue", "."},
 		"unknown module":        {"check", "-enable=lock", "."},
-		"nothing enabled":       {"check", "-disable=locks,unsafe,races", "."},
+		"nothing enabled":       {"check", "-disable=locks,unsafe,races,leaks", "."},
 		"bad ratio":             {"check", "-dominance-ratio=0.3", "."},
 		"bad min-accesses":      {"check", "-min-accesses=0", "."},
 		"ratio is not a number": {"check", "-dominance-ratio=NaN", "."},

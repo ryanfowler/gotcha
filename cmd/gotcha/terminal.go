@@ -65,7 +65,7 @@ func writeUsage(w io.Writer, paint tty.Painter) {
 		pad := strings.Repeat(" ", max(44-len(command), 1))
 		return "  " + paint.Paint(tty.Cyan, command) + pad + text + "\n"
 	}
-	fmt.Fprint(w, paint.Paint(tty.Bold, "gotcha")+" finds lock, data-race, and unsafe-pointer defects in Go code.\n\n"+
+	fmt.Fprint(w, paint.Paint(tty.Bold, "gotcha")+" finds lock, data-race, leak, and unsafe-pointer defects in Go code.\n\n"+
 		heading("Usage:")+"\n"+
 		row("gotcha check [flags] [packages]", "analyze packages and report findings")+
 		row("gotcha serve [flags] [packages]", "analyze packages and show the results in a browser")+

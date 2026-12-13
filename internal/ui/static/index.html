@@ -17,6 +17,9 @@
       <button type="button" role="tab" id="tab-races" aria-controls="view-races" aria-selected="false">
         Data races <span class="badge" id="count-races">0</span>
       </button>
+      <button type="button" role="tab" id="tab-leaks" aria-controls="view-leaks" aria-selected="false">
+        Leaks <span class="badge" id="count-leaks">0</span>
+      </button>
       <button type="button" role="tab" id="tab-unsafe" aria-controls="view-unsafe" aria-selected="false">
         Unsafe provenance <span class="badge" id="count-unsafe">0</span>
       </button>
@@ -41,6 +44,14 @@
         <ul class="list" id="races-list"></ul>
       </aside>
       <div class="panel" id="races-panel"></div>
+    </section>
+
+    <section class="view" id="view-leaks" role="tabpanel" aria-labelledby="tab-leaks" hidden>
+      <aside class="sidebar">
+        <div class="filters" id="leaks-filters" role="group" aria-label="Rules"></div>
+        <ul class="list" id="leaks-list"></ul>
+      </aside>
+      <div class="panel" id="leaks-panel"></div>
     </section>
 
     <section class="view" id="view-unsafe" role="tabpanel" aria-labelledby="tab-unsafe" hidden>

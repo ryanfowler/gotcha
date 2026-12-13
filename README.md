@@ -1,12 +1,14 @@
 # gotcha
 
-gotcha is a static analyzer for Go. It finds three types of concurrency and
+gotcha is a static analyzer for Go. It finds four types of concurrency and
 memory defects:
 
 - **Locks**: struct fields that are used without the mutex that guards them.
 - **Races**: data races between goroutines, and unsafe channel closes.
 - **Unsafe**: `unsafe` and cgo code that breaks the rules of the garbage
   collector, of memory layout, or of cgo.
+- **Leaks**: goroutine leaks on unbuffered channels, unclosed HTTP response
+  bodies, and `defer` statements in unbounded loops.
 
 gotcha needs no annotations in your code. By default, it reports only code that
 it can prove wrong. If it is not certain, it stays silent. Thus, a clean result
@@ -97,6 +99,9 @@ Put the flags before the packages. Run `gotcha check -h` to see all the flags.
 | `readonly-mutation` | `unsafe` | A write to a byte slice that aliases a string |
 | `legacy-header` | `unsafe` | A slice or string that is made from a `reflect.SliceHeader` or `reflect.StringHeader` variable |
 | `cgo-nested-ptr` | `unsafe` | Go memory that contains Go pointers and is passed to C |
+| `goroutine-leak` | `leaks` | A goroutine that blocks forever sending on a local unbuffered channel after its caller returns without receiving |
+| `http-body-leak` | `leaks` | An `*http.Response.Body` that is not closed on a successful return path |
+| `defer-in-loop` | `leaks` | A `defer` statement inside an unbounded loop (`for {}` or `for range ch`) that accumulates deferred calls |
 
 An opt-in rule finds suspicious code, but the code can be correct. An opt-in
 rule runs only if you name it.
@@ -117,7 +122,7 @@ gotcha check -enable=races ./...
 gotcha check -disable=atomic-align-32 ./...
 
 # Run all the modules and one opt-in rule.
-gotcha check -enable=locks,races,unsafe,mixed-atomic-access ./...
+gotcha check -enable=locks,races,unsafe,leaks,mixed-atomic-access ./...
 ```
 
 ### Tune the locks module

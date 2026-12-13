@@ -14,6 +14,12 @@ const LOCK_RULES = [
   "missing-unlock",
   "cond-wait-unlocked",
 ];
+const LEAK_RULES = [
+  "goroutine-leak",
+  "http-body-leak",
+  "defer-in-loop",
+];
+
 const UNSAFE_RULES = [
   "uintptr-safepoint",
   "unsafe-align",
@@ -440,11 +446,15 @@ function findingView(tab, rules) {
   };
 }
 
-const findingViews = [findingView("unsafe", UNSAFE_RULES), findingView("races", RACE_RULES)];
+const findingViews = [
+  findingView("unsafe", UNSAFE_RULES),
+  findingView("races", RACE_RULES),
+  findingView("leaks", LEAK_RULES),
+];
 
 // ---- Tabs and start.
 
-const TABS = ["locks", "races", "unsafe"];
+const TABS = ["locks", "races", "leaks", "unsafe"];
 
 function selectTab(name) {
   for (const tab of TABS) {
