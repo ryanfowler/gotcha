@@ -640,15 +640,40 @@ func (h *nodeHeap) Pop() any {
 	return item
 }
 
-type readyQueue struct {
-	mu     sync.Mutex
-	cond   *sync.Cond
-	h      nodeHeap
-	closed bool
+func pkgWeight(n *pkgNode, maxWeight int) int {
+	nf := len(n.pkg.CompiledGoFiles)
+	var w int
+	switch {
+	case nf <= 8:
+		w = 1
+	case nf <= 20:
+		w = 2
+	case nf <= 45:
+		w = 3
+	default:
+		w = 4
+	}
+	return min(w, maxWeight)
 }
 
-func newReadyQueue(capHint int) *readyQueue {
-	q := &readyQueue{h: make(nodeHeap, 0, capHint)}
+type readyQueue struct {
+	mu        sync.Mutex
+	cond      *sync.Cond
+	h         nodeHeap
+	closed    bool
+	avail     int
+	maxWeight int
+}
+
+func newReadyQueue(capHint, maxWeight int) *readyQueue {
+	if maxWeight < 1 {
+		maxWeight = 1
+	}
+	q := &readyQueue{
+		h:         make(nodeHeap, 0, capHint),
+		avail:     maxWeight,
+		maxWeight: maxWeight,
+	}
 	q.cond = sync.NewCond(&q.mu)
 	return q
 }
@@ -657,21 +682,34 @@ func (q *readyQueue) push(n *pkgNode) {
 	q.mu.Lock()
 	if !q.closed {
 		heap.Push(&q.h, n)
-		q.cond.Signal()
+		q.cond.Broadcast()
 	}
 	q.mu.Unlock()
 }
 
-func (q *readyQueue) pop() (*pkgNode, bool) {
+func (q *readyQueue) pop() (*pkgNode, int, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	for len(q.h) == 0 && !q.closed {
+	for !q.closed {
+		if len(q.h) == 0 {
+			q.cond.Wait()
+			continue
+		}
+		w := pkgWeight(q.h[0], q.maxWeight)
+		if q.avail >= w {
+			q.avail -= w
+			return heap.Pop(&q.h).(*pkgNode), w, true
+		}
 		q.cond.Wait()
 	}
-	if len(q.h) == 0 {
-		return nil, false
-	}
-	return heap.Pop(&q.h).(*pkgNode), true
+	return nil, 0, false
+}
+
+func (q *readyQueue) release(w int) {
+	q.mu.Lock()
+	q.avail += w
+	q.cond.Broadcast()
+	q.mu.Unlock()
 }
 
 func (q *readyQueue) close() {
@@ -817,7 +855,7 @@ func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCach
 		computeHeight(n)
 	}
 
-	ready := newReadyQueue(len(allNodes))
+	ready := newReadyQueue(len(allNodes), workers)
 	for _, n := range allNodes {
 		n.remDeps.Store(int32(len(n.deps)))
 		n.remConsume.Store(int32(len(n.rdeps)))
@@ -854,15 +892,17 @@ func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCach
 				if ctx.Err() != nil {
 					return
 				}
-				node, ok := ready.pop()
+				node, w, ok := ready.pop()
 				if !ok {
 					return
 				}
 				if ctx.Err() != nil {
+					ready.release(w)
 					return
 				}
 				if err := processNode(s, plan, sharedFset, node, cache, workers); err != nil {
 					setErr(err)
+					ready.release(w)
 					return
 				}
 				// Release direct dependencies' fallback exportData once
@@ -887,6 +927,7 @@ func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCach
 						ready.push(rdep)
 					}
 				}
+				ready.release(w)
 				if remaining.Add(-1) == 0 {
 					ready.close()
 				}
@@ -1096,15 +1137,20 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 		Sizes:     sizes,
 		GoVersion: goVersion,
 	}
-	info := &types.Info{
-		Types:        make(map[ast.Expr]types.TypeAndValue),
-		Defs:         make(map[*ast.Ident]types.Object),
-		Uses:         make(map[*ast.Ident]types.Object),
-		Implicits:    make(map[ast.Node]types.Object),
-		Instances:    make(map[*ast.Ident]types.Instance),
-		Scopes:       make(map[ast.Node]*types.Scope),
-		Selections:   make(map[*ast.SelectorExpr]*types.Selection),
-		FileVersions: make(map[*ast.File]string),
+	var info *types.Info
+	if len(analyzers) > 0 {
+		info = &types.Info{
+			Types:        make(map[ast.Expr]types.TypeAndValue),
+			Defs:         make(map[*ast.Ident]types.Object),
+			Uses:         make(map[*ast.Ident]types.Object),
+			Implicits:    make(map[ast.Node]types.Object),
+			Instances:    make(map[*ast.Ident]types.Instance),
+			Selections:   make(map[*ast.SelectorExpr]*types.Selection),
+			FileVersions: make(map[*ast.File]string),
+		}
+		if node.isRoot {
+			info.Scopes = make(map[ast.Node]*types.Scope)
+		}
 	}
 
 	tpkg, err := tc.Check(node.pkg.PkgPath, fset, files, info)
