@@ -113,6 +113,8 @@ type FuncInfo struct {
 	Calls []*CallSite
 	// Acquires lists blocking lock acquisitions (Lock/RLock, not TryLock).
 	Acquires []*LockAcquire
+	// Releases lists concrete lock releases (Unlock/RUnlock, direct or deferred).
+	Releases []*LockRelease
 	// Entry is the context in which the function starts.
 	Entry Entry
 	// Opaque is true if the dataflow did not converge. The lock sets of
@@ -207,6 +209,28 @@ type LockAcquire struct {
 
 // HeldState returns the function-relative held state right before this acquire.
 func (a *LockAcquire) HeldState() Held { return a.held }
+
+// LockRelease records one concrete lock release (Unlock or RUnlock) on a
+// sync.Mutex or sync.RWMutex and the locks held right before it executes.
+// For a deferred release, At is the RunDefers instruction and Instr is the
+// Defer instruction.
+type LockRelease struct {
+	Fn         *ssa.Function
+	Instr      ssa.Instruction
+	At         ssa.Instruction
+	Recv       ssa.Value
+	Pos        token.Pos
+	Key        engine.LockKey
+	Mode       facts.LockMode // LockExclusive for Unlock, LockShared for RUnlock
+	IsDefer    bool
+	MaybeDefer bool
+	InTest     bool
+
+	held Held
+}
+
+// HeldState returns the function-relative held state right before this release.
+func (r *LockRelease) HeldState() Held { return r.held }
 
 // CallSite is one call, go, or defer statement.
 type CallSite struct {
@@ -806,17 +830,30 @@ func (fa *funcAnalysis) step(stp **State, cloned *bool, instr ssa.Instruction) {
 			// A TryLock that only feeds branches has no effect here;
 			// see edge. Any other TryLock may or may not have locked.
 			if !op.try {
-				if fa.recording && fa.pkg.mode == modeFull && op.acquire && !x.Call.IsInvoke() {
+				if fa.recording && fa.pkg.mode == modeFull && !x.Call.IsInvoke() {
 					if key, ok := engine.ResolveLockKey(op.recv, fa.fn); ok {
-						fa.info.Acquires = append(fa.info.Acquires, &LockAcquire{
-							Fn:    fa.fn,
-							Instr: x,
-							Recv:  op.recv,
-							Pos:   x.Pos(),
-							Key:   key,
-							Mode:  op.mode,
-							held:  (*stp).Snapshot(),
-						})
+						if op.acquire {
+							fa.info.Acquires = append(fa.info.Acquires, &LockAcquire{
+								Fn:    fa.fn,
+								Instr: x,
+								Recv:  op.recv,
+								Pos:   x.Pos(),
+								Key:   key,
+								Mode:  op.mode,
+								held:  (*stp).Snapshot(),
+							})
+						} else {
+							fa.info.Releases = append(fa.info.Releases, &LockRelease{
+								Fn:    fa.fn,
+								Instr: x,
+								At:    x,
+								Recv:  op.recv,
+								Pos:   x.Pos(),
+								Key:   key,
+								Mode:  op.mode,
+								held:  (*stp).Snapshot(),
+							})
+						}
 					}
 				}
 				own().Apply(fa.lockEffect(op), false)
@@ -858,9 +895,27 @@ func (fa *funcAnalysis) step(stp **State, cloned *bool, instr ssa.Instruction) {
 
 	case *ssa.RunDefers:
 		if len((*stp).DeferStack) > 0 {
-			own().RunDefers(func(site *ssa.Defer, at *State) {
-				if _, isLockOp := classifyLockOp(&site.Call); fa.recording && fa.pkg.mode != modeSummaryOnly && !isLockOp {
+			own().RunDefers(func(site *ssa.Defer, at *State, maybe bool) {
+				op, isLockOp := classifyLockOp(&site.Call)
+				if fa.recording && fa.pkg.mode != modeSummaryOnly && !isLockOp {
 					fa.addCallSite(site, at.Snapshot())
+					return
+				}
+				if fa.recording && fa.pkg.mode == modeFull && isLockOp && !op.try && !op.acquire && !site.Call.IsInvoke() {
+					if key, ok := engine.ResolveLockKey(op.recv, fa.fn); ok {
+						fa.info.Releases = append(fa.info.Releases, &LockRelease{
+							Fn:         fa.fn,
+							Instr:      site,
+							At:         x,
+							Recv:       op.recv,
+							Pos:        site.Pos(),
+							Key:        key,
+							Mode:       op.mode,
+							IsDefer:    true,
+							MaybeDefer: maybe,
+							held:       at.Snapshot(),
+						})
+					}
 				}
 			})
 		}
@@ -937,7 +992,10 @@ func classifyLockOp(call *ssa.CallCommon) (lockOp, bool) {
 		op.acquire, op.mode = true, facts.LockShared
 	case "TryRLock":
 		op.acquire, op.mode, op.try = true, facts.LockShared, true
-	case "Unlock", "RUnlock":
+	case "Unlock":
+		op.mode = facts.LockExclusive
+	case "RUnlock":
+		op.mode = facts.LockShared
 	default:
 		return lockOp{}, false
 	}

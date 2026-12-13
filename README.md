@@ -75,6 +75,8 @@ Put the flags before the packages. Run `gotcha check -h` to see all the flags.
 | `unlocked-field-access` | `locks` | A field that is used again after its mutex was released |
 | `write-under-rlock` | `locks` | A field that is written while only a read lock is held |
 | `self-deadlock` | `locks` | A mutex acquired while already held by the same goroutine |
+| `mismatched-unlock` | `locks` | A mutex released with `Unlock` while held with `RLock`, or `RUnlock` while held with `Lock` |
+| `double-unlock` | `locks` | A mutex released after it was already unlocked |
 | `lock-order-inversion` (opt-in) | `locks` | Two mutexes acquired in opposite orders |
 | `unlocked-access-outlier` (opt-in) | `locks` | A field that is accessed without the mutex that most accesses hold |
 | `goroutine-race` | `races` | A variable that goroutines share without synchronization |

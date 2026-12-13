@@ -21,6 +21,8 @@ const (
 	RuleWriteUnderRLock     = "write-under-rlock"
 	RuleSelfDeadlock        = "self-deadlock"
 	RuleLockOrder           = "lock-order-inversion"
+	RuleMismatchedUnlock    = "mismatched-unlock"
+	RuleDoubleUnlock        = "double-unlock"
 	RuleUintptrSafepoint    = "uintptr-safepoint"
 	RuleUnsafeAlign         = "unsafe-align"
 	RuleAtomicAlign32       = "atomic-align-32"
@@ -104,6 +106,12 @@ var Rules = []RuleInfo{
 	{RuleLockOrder, ModuleLocks, SeverityWarning,
 		"Two mutexes are acquired in opposite orders",
 		"Acquiring two mutexes in opposite orders in different code paths can cause an AB/BA deadlock. Establish a consistent lock acquisition order. The code can be correct if the two paths cannot run at the same time.", true},
+	{RuleMismatchedUnlock, ModuleLocks, SeverityError,
+		"Mutex released with the wrong unlock method",
+		"Calling Unlock on a mutex acquired with RLock, or RUnlock on a mutex acquired with Lock, causes a fatal runtime error. Match Lock with Unlock and RLock with RUnlock.", false},
+	{RuleDoubleUnlock, ModuleLocks, SeverityError,
+		"Mutex released after it was already unlocked",
+		"Unlocking a mutex that has already been released can cause a fatal runtime error. Remove the duplicate unlock or avoid combining an explicit unlock with a deferred unlock on the same path.", false},
 	{RuleWGAddInGoroutine, ModuleRaces, SeverityError,
 		"sync.WaitGroup.Add called inside a goroutine that Wait may outrun",
 		"Call wg.Add before the go statement (or use wg.Go) so that wg.Wait cannot return before the goroutine calls wg.Add.", false},

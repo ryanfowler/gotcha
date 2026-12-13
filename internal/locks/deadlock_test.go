@@ -475,3 +475,498 @@ func (p *FlipOrder) FlipSafe() {
 	}
 	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
+
+func TestUnlocks(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"dep/dep.go": `package dep
+
+import "sync"
+
+func Run(fn func()) { fn() }
+
+func Upgrade(rw *sync.RWMutex) {
+	rw.RUnlock()
+	rw.Lock()
+}
+`,
+		"p/p.go": `package p
+
+import (
+	"dep"
+	"slices"
+	"sync"
+)
+
+type S struct {
+	mu sync.Mutex
+	rw sync.RWMutex
+	n  int
+}
+
+var globalRW sync.RWMutex
+
+// --- Positives: mismatched-unlock ---
+
+func (s *S) DeferUnlockAfterRLock() int {
+	s.rw.RLock()
+	defer s.rw.Unlock() // want ` + "`" + `lock S\.rw is released with Unlock while held with RLock; use RUnlock instead` + "`" + `
+	return s.n
+}
+
+func (s *S) DeferRUnlockAfterLock() {
+	s.rw.Lock()
+	defer s.rw.RUnlock() // want ` + "`" + `lock S\.rw is released with RUnlock while held with Lock; use Unlock instead` + "`" + `
+	s.n++
+}
+
+func (s *S) DirectUnlockAfterRLock() int {
+	s.rw.RLock()
+	v := s.n
+	s.rw.Unlock() // want ` + "`" + `lock S\.rw is released with Unlock while held with RLock` + "`" + `
+	return v
+}
+
+func (s *S) DirectRUnlockAfterLock() {
+	s.rw.Lock()
+	s.n++
+	s.rw.RUnlock() // want ` + "`" + `lock S\.rw is released with RUnlock while held with Lock` + "`" + `
+}
+
+func (s *S) EarlyReturnMismatchedDefer(cond bool) int {
+	s.rw.RLock()
+	defer s.rw.Unlock() // want ` + "`" + `lock S\.rw is released with Unlock while held with RLock` + "`" + `
+	if cond {
+		return s.n
+	}
+	s.rw.RUnlock()
+	s.rw.Lock()
+	s.n++
+	return s.n
+}
+
+func GlobalMismatchedUnlock() {
+	globalRW.RLock()
+	defer globalRW.Unlock() // want ` + "`" + `lock globalRW is released with Unlock while held with RLock` + "`" + `
+}
+
+func ParamDoubleUnlock(mu *sync.Mutex) {
+	mu.Lock()
+	mu.Unlock()
+	mu.Unlock() // want ` + "`" + `is unlocked again with Unlock` + "`" + `
+}
+
+func ParamMismatchedUnlock(rw *sync.RWMutex) {
+	rw.RLock()
+	defer rw.Unlock() // want ` + "`" + `is released with Unlock while held with RLock` + "`" + `
+}
+
+// --- Positives: double-unlock ---
+
+func (s *S) DeferAndExplicitUnlock(cond bool) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cond {
+		s.mu.Unlock()
+		return s.n // want ` + "`" + `lock S\.mu is unlocked again by deferred Unlock` + "`" + `
+	}
+	return s.n + 1
+}
+
+func (s *S) DirectDoubleUnlock() {
+	s.mu.Lock()
+	s.n++
+	s.mu.Unlock()
+	s.mu.Unlock() // want ` + "`" + `lock S\.mu is unlocked again with Unlock` + "`" + `
+}
+
+func (s *S) DuplicateDeferUnlock() {
+	s.mu.Lock()
+	defer s.mu.Unlock() // want ` + "`" + `lock S\.mu is unlocked again by deferred Unlock` + "`" + `
+	defer s.mu.Unlock()
+	s.n++
+}
+
+func (s *S) DuplicateDeferMultipleReturns(a, b bool) int {
+	s.mu.Lock()
+	defer s.mu.Unlock() // want ` + "`" + `lock S\.mu is unlocked again by deferred Unlock` + "`" + `
+	defer s.mu.Unlock()
+	if a {
+		return 1
+	}
+	if b {
+		return 2
+	}
+	return 3
+}
+
+func (s *S) DeferAndExplicitRUnlock(cond bool) int {
+	s.rw.RLock()
+	defer s.rw.RUnlock()
+	if cond {
+		s.rw.RUnlock()
+		return s.n // want ` + "`" + `lock S\.rw is unlocked again by deferred RUnlock` + "`" + `
+	}
+	return s.n + 1
+}
+
+// --- Traps: NOT mismatched-unlock or double-unlock ---
+
+func (s *S) MatchedLockDefer() {
+	s.rw.Lock()
+	defer s.rw.Unlock()
+	s.n++
+}
+
+func (s *S) MatchedRLockDefer() int {
+	s.rw.RLock()
+	defer s.rw.RUnlock()
+	return s.n
+}
+
+func (s *S) UpgradeBeforeDeferUnlock() {
+	s.rw.RLock()
+	defer s.rw.Unlock()
+	s.rw.RUnlock()
+	s.rw.Lock()
+	s.n++
+}
+
+func (s *S) ConditionalModeSafe(write bool) int {
+	if write {
+		s.rw.Lock()
+	} else {
+		s.rw.RLock()
+	}
+	v := s.n
+	if write {
+		s.rw.Unlock()
+	} else {
+		s.rw.RUnlock()
+	}
+	return v
+}
+
+func (s *S) UnknownCallbackMayUpgrade(cb func()) {
+	s.rw.RLock()
+	cb()
+	s.rw.Unlock()
+}
+
+func (s *S) EarlyReturnWithoutDefer(cond bool) int {
+	s.mu.Lock()
+	if cond {
+		s.mu.Unlock()
+		return 0
+	}
+	v := s.n
+	s.mu.Unlock()
+	return v
+}
+
+func (s *S) TempUnlockAndRelockBeforeDefer() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.mu.Unlock()
+	s.mu.Lock()
+	s.n++
+}
+
+func (s *S) BoolFlagGuardedUnlock(cond bool) {
+	s.mu.Lock()
+	unlocked := false
+	if cond {
+		s.mu.Unlock()
+		unlocked = true
+	}
+	if !unlocked {
+		s.mu.Unlock()
+	}
+}
+
+func (s *S) ConditionalDeferSafe(cond bool) {
+	if cond {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	}
+	_ = s.n
+}
+
+func (s *S) UnknownCallbackMayRelock(cb func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.mu.Unlock()
+	cb()
+}
+
+func (s *S) LoopUnlockSafe(n int) {
+	for i := 0; i < n; i++ {
+		s.mu.Lock()
+		if i == 0 {
+			s.mu.Unlock()
+			break
+		}
+		s.mu.Unlock()
+	}
+}
+
+func (s *S) conditionalRLockHelper(shouldLock bool) {
+	if shouldLock {
+		s.rw.RLock()
+	}
+	_ = s.n
+	if shouldLock {
+		s.rw.RUnlock()
+	}
+}
+
+func (s *S) LockThenConditionalRLockHelper() {
+	s.rw.Lock()
+	defer s.rw.Unlock()
+	s.conditionalRLockHelper(false)
+}
+
+func (s *S) lockModeHelper(write bool) {
+	if write {
+		s.rw.Lock()
+	} else {
+		s.rw.RLock()
+	}
+}
+
+func (s *S) ConditionalModeHelperUnlock() {
+	s.lockModeHelper(true)
+	s.rw.Unlock()
+}
+
+func (s *S) ConditionalModeHelperDeferUnlock() {
+	s.lockModeHelper(true)
+	defer s.rw.Unlock()
+}
+
+func (s *S) upgradeHelper() {
+	s.rw.RUnlock()
+	s.rw.Lock()
+}
+
+func (s *S) downgradeHelper() {
+	s.rw.Unlock()
+	s.rw.RLock()
+}
+
+func (s *S) UpgradeHelperSafe() {
+	s.rw.RLock()
+	s.upgradeHelper()
+	s.rw.Unlock()
+}
+
+func (s *S) DowngradeHelperSafe() {
+	s.rw.Lock()
+	s.downgradeHelper()
+	s.rw.RUnlock()
+}
+
+func (s *S) DeferBeforeUpgradeHelperSafe() {
+	s.rw.RLock()
+	defer s.rw.Unlock()
+	s.upgradeHelper()
+}
+
+func (s *S) CrossPkgUpgradeSafe() {
+	s.rw.RLock()
+	dep.Upgrade(&s.rw)
+	s.rw.Unlock()
+}
+
+func (s *S) ConditionalUpgradeHelperSafe(cond bool) {
+	s.rw.RLock()
+	if cond {
+		s.upgradeHelper()
+		s.rw.Unlock()
+		return
+	}
+	s.rw.RUnlock()
+}
+
+func (s *S) DeferredClosureUpgradeSafe() {
+	s.rw.RLock()
+	defer s.rw.Unlock()
+	defer func() {
+		s.rw.RUnlock()
+		s.rw.Lock()
+	}()
+}
+
+func (s *S) recursiveUpgrade(depth int) {
+	if depth > 0 {
+		s.recursiveUpgrade(depth - 1)
+		return
+	}
+	s.rw.RUnlock()
+	s.rw.Lock()
+}
+
+func (s *S) RecursiveUpgradeSafe() {
+	s.rw.RLock()
+	s.recursiveUpgrade(2)
+	s.rw.Unlock()
+}
+
+func (s *S) DepRunClosureRelockSafe() {
+	s.mu.Lock()
+	s.mu.Unlock()
+	dep.Run(func() { s.mu.Lock() })
+	s.mu.Unlock()
+}
+
+func (s *S) OnceDoUpgradeSafe(once *sync.Once) {
+	s.rw.RLock()
+	once.Do(func() {
+		s.rw.RUnlock()
+		s.rw.Lock()
+	})
+	s.rw.Unlock()
+}
+
+func (s *S) SlicesSortFuncRelockSafe(xs []int) {
+	s.mu.Lock()
+	s.mu.Unlock()
+	slices.SortFunc(xs, func(a, b int) int {
+		s.mu.Lock()
+		return a - b
+	})
+	s.mu.Unlock()
+}
+
+type Inner struct {
+	rw sync.RWMutex
+}
+
+func (in *Inner) upgrade() {
+	in.rw.RUnlock()
+	in.rw.Lock()
+}
+
+type Outer struct {
+	in Inner
+	p  *Inner
+}
+
+type Embedded struct {
+	sync.RWMutex
+}
+
+func (e *Embedded) up() {
+	e.RUnlock()
+	e.Lock()
+}
+
+type Wrapper struct {
+	Embedded
+}
+
+var globalInner Inner
+
+func (o *Outer) NestedValueUpgradeSafe() {
+	o.in.rw.RLock()
+	o.in.upgrade()
+	o.in.rw.Unlock()
+}
+
+func (o *Outer) NestedValueDeferUpgradeSafe() {
+	o.in.rw.RLock()
+	defer o.in.rw.Unlock()
+	o.in.upgrade()
+}
+
+func (o *Outer) PointerFieldUpgradeSafe() {
+	o.p.rw.RLock()
+	o.p.upgrade()
+	o.p.rw.Unlock()
+}
+
+func GlobalReceiverUpgradeSafe() {
+	globalInner.rw.RLock()
+	globalInner.upgrade()
+	globalInner.rw.Unlock()
+}
+
+func (w *Wrapper) EmbeddedUpgradeSafe() {
+	w.RLock()
+	w.up()
+	w.Unlock()
+}
+
+func (s *S) lockAndSignal(ch chan struct{}) {
+	s.mu.Lock()
+	close(ch)
+}
+
+func (s *S) GoNamedMethodRelockSafe() {
+	s.mu.Lock()
+	s.mu.Unlock()
+	ch := make(chan struct{})
+	go s.lockAndSignal(ch)
+	<-ch
+	s.mu.Unlock()
+}
+
+type CondHolder struct {
+	mu   sync.Mutex
+	cond *sync.Cond
+}
+
+func (c *CondHolder) relockViaCond() {
+	c.cond.L.Lock()
+}
+
+func (c *CondHolder) CondHelperRelockSafe() {
+	c.mu.Lock()
+	c.mu.Unlock()
+	c.relockViaCond()
+	c.mu.Unlock()
+}
+
+func (c *CondHolder) CondDirectRelockSafe() {
+	c.mu.Lock()
+	c.mu.Unlock()
+	c.cond.L.Lock()
+	c.mu.Unlock()
+}
+
+type upgrader interface {
+	RUnlock()
+	Lock()
+}
+
+func upgradeViaIface(u upgrader) {
+	u.RUnlock()
+	u.Lock()
+}
+
+func (s *S) UpgradeViaIfaceSafe() {
+	s.rw.RLock()
+	upgradeViaIface(&s.rw)
+	s.rw.Unlock()
+}
+
+const debugOff = false
+
+func (s *S) UnreachableMismatched() {
+	if debugOff {
+		s.rw.RLock()
+		s.rw.Unlock()
+	}
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{
+		report.RuleMismatchedUnlock: true,
+		report.RuleDoubleUnlock:     true,
+	}
+	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+}
