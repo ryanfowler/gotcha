@@ -46,10 +46,8 @@ type summary struct {
 	// accesses to val also alias m[?].
 	mapInserts []mapInsert
 
-	// Lazily cached results of certainAccesses and certainSpawns (read-only).
-	certainAcc     []access
+	// Lazily computed certain-marking flags for accesses and spawns.
 	certainAccDone bool
-	certainSpw     []spawn
 	certainSpwDone bool
 }
 
@@ -99,6 +97,9 @@ type access struct {
 	// claimed is true if at most one of the goroutines that run the same
 	// code makes the access; see checker.claims.
 	claimed bool
+	// uncertain is set lazily by markCertainAccesses when the instruction
+	// depends on program state. Always false on newly constructed accesses.
+	uncertain bool
 }
 
 // spawn is one goroutine that a function starts, directly or in a callee.
@@ -123,6 +124,9 @@ type spawn struct {
 	// calls t.Parallel(). Such subtests pause until the parent test returns
 	// and then run concurrently with each other, not with the parent body.
 	parallelSubtest bool
+	// uncertain is set lazily by markCertainSpawns when the instruction
+	// depends on program state. Always false on newly constructed spawns.
+	uncertain bool
 }
 
 // summaryKey names a summary: a function and the key of its context.
@@ -534,12 +538,16 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 	// threadInto translates the accesses of one goroutine and appends them to
 	// dst, stopping after limit translated accesses. enter and release are what
 	// the code around the accesses adds.
-	threadInto := func(dst []access, limit int, accesses []access, enter func(access) signals, release func(access) channel, held heldLocks, via []token.Pos, recordBody bool) []access {
+	threadInto := func(dst []access, limit int, accesses []access, onlyCertain bool, enter func(access) signals, release func(access) channel, held heldLocks, via []token.Pos, recordBody bool) []access {
 		if limit <= 0 || len(accesses) == 0 {
 			return dst
 		}
 		added := 0
 		for _, a := range accesses {
+			if onlyCertain && a.uncertain {
+				continue
+			}
+			a.uncertain = false
 			loc, ok := move(a.loc)
 			if !ok {
 				continue
@@ -584,12 +592,13 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		}
 		return dst
 	}
-	thread := func(accesses []access, enter func(access) signals, release func(access) channel, held heldLocks, via []token.Pos, recordBody bool) []access {
-		return threadInto(nil, maxAccesses, accesses, enter, release, held, via, recordBody)
+	thread := func(accesses []access, onlyCertain bool, enter func(access) signals, release func(access) channel, held heldLocks, via []token.Pos, recordBody bool) []access {
+		return threadInto(nil, maxAccesses, accesses, onlyCertain, enter, release, held, via, recordBody)
 	}
 	called := inner.accesses
-	if !isGo {
-		called = c.certainAccesses(inner)
+	onlyCertain := !isGo
+	if onlyCertain {
+		c.markCertainAccesses(inner)
 	}
 	whole := func(a access) signals { return inner.freeAt(a.at) }
 	rest := func(a access) channel { return inner.afterAt(a.at) }
@@ -624,21 +633,21 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			s.spawns = append(s.spawns, spawn{
 				at: call, pos: call.Pos(), body: target.fn, ctx: target.ctx,
 				starts: everySignal, leaves: everySignal, parallelSubtest: true,
-				accesses: thread(afterPar, goWhole, func(a access) channel { return rest(a) | end }, nil, nil, true),
+				accesses: thread(afterPar, false, goWhole, func(a access) channel { return rest(a) | end }, nil, nil, true),
 			})
 			return
 		}
 		goWhole := func(a access) signals { return inner.freeAt(a.at) & goEnter }
 		s.spawns = append(s.spawns, spawn{
 			at: call, pos: call.Pos(), body: target.fn, ctx: target.ctx, starts: everySignal, leaves: everySignal,
-			accesses: thread(called, goWhole, func(a access) channel { return rest(a) | end }, nil, nil, true),
+			accesses: thread(called, false, goWhole, func(a access) channel { return rest(a) | end }, nil, nil, true),
 		})
 		for _, g := range inner.spawns {
 			if len(s.spawns) >= maxSpawns {
 				break
 			}
 			start := func(access) signals { return inner.freeAt(g.at) & g.starts }
-			accesses := thread(g.accesses, start, nothing, nil, nil, false)
+			accesses := thread(g.accesses, false, start, nothing, nil, nil, false)
 			if c.claims(g.at) {
 				for i := range accesses {
 					accesses[i].claimed = true
@@ -675,8 +684,12 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			deferHeld = heldLocks{onceLock: true}
 		}
 		d := call.(*ssa.Defer)
-		s.addAtEnd(c, d, thread(called, whole, rest, deferHeld, via, false), held)
-		for _, g := range c.certainSpawns(inner) {
+		s.addAtEnd(c, d, thread(called, onlyCertain, whole, rest, deferHeld, via, false), held)
+		c.markCertainSpawns(inner)
+		for _, g := range inner.spawns {
+			if g.uncertain {
+				continue
+			}
 			if len(s.spawns) >= maxSpawns {
 				break
 			}
@@ -684,7 +697,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 				pos: g.pos, body: g.body, ctx: g.ctx,
 				starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
 				parallelSubtest: g.parallelSubtest,
-				accesses:        thread(g.accesses, asIs, nothing, nil, nil, false),
+				accesses:        thread(g.accesses, false, asIs, nothing, nil, nil, false),
 			})
 		}
 		return
@@ -707,34 +720,38 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		}
 	}
 	if rem := 5*maxAccesses - len(s.accesses); rem > 0 && len(called) > 0 {
-		s.accesses = threadInto(s.accesses, min(maxAccesses, rem), called, whole, rest, callHeld, via, false)
+		s.accesses = threadInto(s.accesses, min(maxAccesses, rem), called, onlyCertain, whole, rest, callHeld, via, false)
 	}
-	for _, g := range c.certainSpawns(inner) {
+	c.markCertainSpawns(inner)
+	for _, g := range inner.spawns {
+		if g.uncertain {
+			continue
+		}
 		if len(s.spawns) >= maxSpawns {
 			break
 		}
 		s.spawns = append(s.spawns, spawn{
 			at: call, pos: g.pos, body: g.body, ctx: g.ctx, starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
 			parallelSubtest: g.parallelSubtest,
-			accesses:        thread(g.accesses, asIs, nothing, nil, nil, false),
+			accesses:        thread(g.accesses, false, asIs, nothing, nil, nil, false),
 		})
 	}
 }
 
-// filterCertain returns the elements of items whose instruction does not
-// depend on program state, memoizing dependsOnState per basic block and
-// avoiding allocation when every element is certain.
-func filterCertain[T any](items []T, at func(T) ssa.Instruction, stable func(ssa.Value) bool) []T {
+// markCertain marks each element of items whose instruction depends on program
+// state in-place, memoizing dependsOnState per basic block using a stack bitset
+// for blocks with index < 256. Every instruction returned by at must belong to
+// the same function.
+func markCertain[T any](items []T, at func(*T) ssa.Instruction, setUncertain func(*T, bool), stable func(ssa.Value) bool) {
 	if len(items) == 0 {
-		return nil
+		return
 	}
+	var seenBits, depBits [4]uint64
 	var blockDep map[*ssa.BasicBlock]bool
 	var lastB *ssa.BasicBlock
 	var lastDep bool
-	var out []T
-	skipped := false
-	for i, item := range items {
-		instr := at(item)
+	for i := range items {
+		instr := at(&items[i])
 		b := instr.Block()
 		var dep bool
 		if b.Index == 0 {
@@ -743,7 +760,22 @@ func filterCertain[T any](items []T, at func(T) ssa.Instruction, stable func(ssa
 			dep = false
 		} else if b == lastB {
 			dep = lastDep
-		} else if blockDep != nil {
+		} else if idx := uint(b.Index); idx < 256 {
+			w, bit := idx>>6, uint64(1)<<(idx&63)
+			if seenBits[w]&bit != 0 {
+				dep = depBits[w]&bit != 0
+			} else {
+				dep = dependsOnState(instr, stable)
+				seenBits[w] |= bit
+				if dep {
+					depBits[w] |= bit
+				}
+			}
+			lastB, lastDep = b, dep
+		} else {
+			if blockDep == nil {
+				blockDep = make(map[*ssa.BasicBlock]bool, 4)
+			}
 			var ok bool
 			dep, ok = blockDep[b]
 			if !ok {
@@ -751,60 +783,41 @@ func filterCertain[T any](items []T, at func(T) ssa.Instruction, stable func(ssa
 				blockDep[b] = dep
 			}
 			lastB, lastDep = b, dep
-		} else {
-			dep = dependsOnState(instr, stable)
-			if lastB != nil {
-				blockDep = make(map[*ssa.BasicBlock]bool, 4)
-				blockDep[lastB] = lastDep
-				blockDep[b] = dep
-			}
-			lastB, lastDep = b, dep
 		}
 		if dep {
-			if !skipped {
-				skipped = true
-				if i > 0 {
-					out = make([]T, i)
-					copy(out, items[:i])
-				}
-			}
-			continue
-		}
-		if skipped {
-			out = append(out, item)
+			setUncertain(&items[i], true)
 		}
 	}
-	if !skipped {
-		return items
-	}
-	return out
 }
 
-// certainAccesses returns the accesses that a caller of the function of s
-// can rely on: those that do not depend on the state of the program.
-// The returned slice is cached on s and must not be mutated by callers.
-func (c *checker) certainAccesses(s *summary) []access {
+// markCertainAccesses lazily marks each element of s.accesses whose instruction
+// depends on program state. Callers should skip entries with a.uncertain.
+func (c *checker) markCertainAccesses(s *summary) {
 	if !s.certainAccDone {
 		s.certainAccDone = true
-		s.certainAcc = filterCertain(s.accesses, func(a access) ssa.Instruction { return a.at }, c.stable)
+		markCertain(s.accesses,
+			func(a *access) ssa.Instruction { return a.at },
+			func(a *access, v bool) { a.uncertain = v },
+			c.stable)
 	}
-	return s.certainAcc
 }
 
-// certainSpawns is certainAccesses for the goroutines that a call starts,
-// as in
+// markCertainSpawns lazily marks each element of s.spawns whose instruction
+// depends on program state, as in
 //
 //	if s.closed { return }
 //	s.closed = true
 //	go s.shutdown()
 //
-// The returned slice is cached on s and must not be mutated by callers.
-func (c *checker) certainSpawns(s *summary) []spawn {
+// Callers should skip entries with g.uncertain.
+func (c *checker) markCertainSpawns(s *summary) {
 	if !s.certainSpwDone {
 		s.certainSpwDone = true
-		s.certainSpw = filterCertain(s.spawns, func(g spawn) ssa.Instruction { return g.at }, c.stable)
+		markCertain(s.spawns,
+			func(g *spawn) ssa.Instruction { return g.at },
+			func(g *spawn, v bool) { g.uncertain = v },
+			c.stable)
 	}
-	return s.certainSpw
 }
 
 // importResolvedCallback imports a single resolved callback (e.g. one element
@@ -828,7 +841,11 @@ func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, c
 	s.addRelays(inner.relays)
 	move := c.translator(s, call, inner, t)
 	via := []token.Pos{call.Pos()}
-	for _, a := range c.certainAccesses(inner) {
+	c.markCertainAccesses(inner)
+	for _, a := range inner.accesses {
+		if a.uncertain {
+			continue
+		}
 		loc, ok := move(a.loc)
 		if !ok {
 			continue
@@ -842,7 +859,11 @@ func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, c
 		c.noteSplit(&a, call)
 		s.add(a)
 	}
-	for _, g := range c.certainSpawns(inner) {
+	c.markCertainSpawns(inner)
+	for _, g := range inner.spawns {
+		if g.uncertain {
+			continue
+		}
 		if len(s.spawns) >= maxSpawns {
 			break
 		}
