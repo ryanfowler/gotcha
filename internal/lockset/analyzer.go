@@ -1280,8 +1280,21 @@ func mutatingStdlibArg(call *ssa.CallCommon) (ssa.Value, bool) {
 	if len(call.Args) == 0 {
 		return nil, false
 	}
+	if call.IsInvoke() {
+		if named, ok := types.Unalias(call.Value.Type()).(*types.Named); ok &&
+			named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "encoding/binary" && named.Obj().Name() == "ByteOrder" {
+			switch call.Method.Name() {
+			case "PutUint16", "PutUint32", "PutUint64":
+				return call.Args[0], true
+			}
+		}
+		return nil, false
+	}
 	callee := call.StaticCallee()
 	if callee == nil || callee.Object() == nil || callee.Object().Pkg() == nil {
+		return nil, false
+	}
+	if strings.HasPrefix(callee.Synthetic, "bound method") {
 		return nil, false
 	}
 	obj, ok := callee.Object().(*types.Func)
@@ -1383,6 +1396,106 @@ func mutatingStdlibArg(call *ssa.CallCommon) (ssa.Value, bool) {
 			case "Init", "MoveAfter", "MoveBefore", "MoveToBack", "MoveToFront",
 				"PushBack", "PushBackList", "PushFront", "PushFrontList",
 				"Remove", "InsertAfter", "InsertBefore":
+				return call.Args[0], true
+			}
+		}
+	case "container/heap":
+		switch name {
+		case "Init", "Push", "Pop", "Fix", "Remove":
+			if mi, ok := call.Args[0].(*ssa.MakeInterface); ok {
+				t := mi.X.Type().Underlying()
+				if ptr, isPtr := t.(*types.Pointer); isPtr {
+					t = ptr.Elem().Underlying()
+				}
+				if _, isSl := t.(*types.Slice); isSl {
+					return mi.X, true
+				}
+			}
+		}
+	case "container/ring":
+		if recv == "Ring" {
+			switch name {
+			case "Link", "Unlink":
+				return call.Args[0], true
+			}
+		}
+	case "net/http":
+		if recv == "Header" {
+			switch name {
+			case "Set", "Add", "Del":
+				return call.Args[0], true
+			}
+		}
+	case "net/url":
+		if recv == "Values" {
+			switch name {
+			case "Set", "Add", "Del":
+				return call.Args[0], true
+			}
+		}
+	case "encoding/binary":
+		if obj.Signature().Recv() != nil {
+			if len(call.Args) >= 2 {
+				switch name {
+				case "PutUint16", "PutUint32", "PutUint64":
+					return call.Args[1], true
+				}
+			}
+		} else {
+			switch name {
+			case "PutVarint", "PutUvarint":
+				return call.Args[0], true
+			}
+		}
+	case "encoding/hex":
+		switch name {
+		case "Encode", "Decode":
+			return call.Args[0], true
+		}
+	case "encoding/base64", "encoding/base32":
+		if recv == "Encoding" && len(call.Args) >= 2 {
+			switch name {
+			case "Encode", "Decode":
+				return call.Args[1], true
+			}
+		}
+	case "encoding/json":
+		switch recv {
+		case "Encoder":
+			switch name {
+			case "SetEscapeHTML", "SetIndent":
+				return call.Args[0], true
+			}
+		case "Decoder":
+			switch name {
+			case "Decode", "DisallowUnknownFields", "UseNumber", "More", "Token":
+				return call.Args[0], true
+			}
+		}
+	case "compress/gzip":
+		switch recv {
+		case "Writer":
+			switch name {
+			case "Write", "Flush", "Close", "Reset":
+				return call.Args[0], true
+			}
+		case "Reader":
+			switch name {
+			case "Read", "Reset":
+				return call.Args[0], true
+			}
+		}
+	case "compress/zlib", "compress/flate":
+		if recv == "Writer" {
+			switch name {
+			case "Write", "Flush", "Close", "Reset":
+				return call.Args[0], true
+			}
+		}
+	case "hash/maphash":
+		if recv == "Hash" {
+			switch name {
+			case "Write", "WriteByte", "WriteString", "Reset", "SetSeed":
 				return call.Args[0], true
 			}
 		}

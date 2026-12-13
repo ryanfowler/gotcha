@@ -291,10 +291,18 @@ func (c *checker) applyCall(call *ssa.Call, held *heldLocks, shared *bool) bool 
 				return false
 			}
 			id := unknownLock
-			if l, ok := c.locator().Locate(common.Args[0]); ok {
-				id = newLockID(l)
+			var recvVal ssa.Value
+			if len(common.Args) > 0 && !strings.HasPrefix(callee.Synthetic, "bound method") {
+				recvVal = common.Args[0]
+			} else if mc, ok := common.Value.(*ssa.MakeClosure); ok && len(mc.Bindings) == 1 {
+				recvVal = mc.Bindings[0]
 			}
-			switch name {
+			if recvVal != nil {
+				if l, ok := c.locator().Locate(recvVal); ok {
+					id = newLockID(l)
+				}
+			}
+			switch m.Name() {
 			case "Lock", "TryLock":
 				return setHeld(held, shared, id, true)
 			case "RLock", "TryRLock":
