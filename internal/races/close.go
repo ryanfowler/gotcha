@@ -149,11 +149,8 @@ func (c *checker) checkChannelClose() {
 				}
 			}
 		}
-		if len(runDefers) == 0 {
-			continue
-		}
-
-		// Case 2: duplicate defer close(ch) both dominating a reachable RunDefers.
+		// Case 2: duplicate defer close(ch) both dominating a reachable RunDefers,
+		// or d1 dominating d2 where d2 can reach a defer-running exit.
 		reportedDefer := make(map[*ssa.Defer]bool)
 		for i, d2 := range deferCloses {
 			if unreachableBlock(d2.Block()) {
@@ -164,17 +161,10 @@ func (c *checker) checkChannelClose() {
 					continue
 				}
 				loc, ok := c.sameCloseChannel(d1.Call.Args[0], d2.Call.Args[0])
-				if !ok {
+				if !ok || c.precededByNoReturn(d2) {
 					continue
 				}
-				var hitRD *ssa.RunDefers
-				for _, rd := range runDefers {
-					if engine.Dominates(d1, rd) && engine.Dominates(d2, rd) {
-						hitRD = rd
-						break
-					}
-				}
-				if hitRD == nil {
+				if _, ok := canReachDeferRun(d2); !ok {
 					continue
 				}
 				reportedDefer[d2] = true
@@ -191,7 +181,8 @@ func (c *checker) checkChannelClose() {
 			}
 		}
 
-		// Case 3: direct close(ch) and defer close(ch) both dominating a reachable RunDefers.
+		// Case 3: direct close(ch) combined with defer close(ch) on a path that
+		// runs deferred calls (normal return, panic, t.Fatal/Skip, or runtime.Goexit).
 		// Anchor once at the direct close (the line to remove or ignore).
 		for _, c1 := range directCloses {
 			if unreachableBlock(c1.Block()) {
@@ -205,28 +196,31 @@ func (c *checker) checkChannelClose() {
 				if !ok {
 					continue
 				}
-				var hitRD *ssa.RunDefers
+				var exitPos token.Pos
+				var hit bool
 				for _, rd := range runDefers {
 					if engine.Dominates(d, rd) && engine.Dominates(c1, rd) {
-						hitRD = rd
-						break
-					}
-					if engine.Dominates(d, c1) && canReachWithoutNoReturn(c1, rd) && !c.precededByNoReturn(c1) {
-						hitRD = rd
+						exitPos = blockReturnPos(rd.Block())
+						hit = true
 						break
 					}
 				}
-				if hitRD == nil {
+				if !hit && engine.Dominates(d, c1) && !c.precededByNoReturn(c1) {
+					exitPos, hit = canReachDeferRun(c1)
+				}
+				if !hit && engine.Dominates(c1, d) && !c.precededByNoReturn(d) {
+					exitPos, hit = canReachDeferRun(d)
+				}
+				if !hit {
 					continue
 				}
-				retPos := blockReturnPos(hitRD.Block())
 				evidence := []report.Evidence{
 					{Pos: d.Pos(), Label: fmt.Sprintf("deferred close of %s registered here", loc)},
 					{Pos: c1.Pos(), Label: fmt.Sprintf("%s explicitly closed here", loc), Kind: report.StepConflict},
 				}
-				if retPos.IsValid() {
+				if exitPos.IsValid() {
 					evidence = append(evidence, report.Evidence{
-						Pos:   retPos,
+						Pos:   exitPos,
 						Label: fmt.Sprintf("deferred close of %s runs again here", loc),
 						Kind:  report.StepConflict,
 					})
@@ -288,33 +282,96 @@ func (c *checker) precededByNoReturn(target ssa.Instruction) bool {
 	return false
 }
 
-// canReachWithoutNoReturn reports whether dst is reachable from src along a
-// CFG path that does not execute a non-returning call (such as os.Exit).
-func canReachWithoutNoReturn(src, dst ssa.Instruction) bool {
-	fn := src.Parent()
-	if fn != dst.Parent() || len(fn.Blocks) == 0 {
+// skipsDefers reports whether call terminates the process without running
+// deferred functions (os.Exit, syscall.Exit, log.Fatal*).
+func skipsDefers(call *ssa.Call) bool {
+	obj := call.Call.Method
+	if callee := call.Call.StaticCallee(); callee != nil {
+		obj, _ = callee.Object().(*types.Func)
+	}
+	if obj == nil || obj.Pkg() == nil {
 		return false
 	}
-	srcBlock := src.Block()
-	pastSrc := false
-	for _, instr := range srcBlock.Instrs {
-		if !pastSrc {
-			if instr == src {
-				pastSrc = true
+	name := obj.Name()
+	switch obj.Pkg().Path() {
+	case "os", "syscall":
+		return name == "Exit"
+	case "log":
+		return strings.HasPrefix(name, "Fatal")
+	}
+	return false
+}
+
+func isLogPanic(call *ssa.Call) bool {
+	obj := call.Call.Method
+	if callee := call.Call.StaticCallee(); callee != nil {
+		obj, _ = callee.Object().(*types.Func)
+	}
+	return obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == "log" && strings.HasPrefix(obj.Name(), "Panic")
+}
+
+// canReachDeferRun reports whether src can reach an exit that runs deferred
+// calls (*ssa.RunDefers, explicit *ssa.Panic, runtime.Goexit, or
+// testing.FailNow/Fatal/Skip*) without passing through a call that skips
+// defers (os.Exit, log.Fatal*, or a SetNoReturn wrapper) or an unreachable
+// constant branch.
+func canReachDeferRun(src ssa.Instruction) (token.Pos, bool) {
+	fn := src.Parent()
+	if fn == nil || len(fn.Blocks) == 0 {
+		return token.NoPos, false
+	}
+	checkBlock := func(b *ssa.BasicBlock, startIdx int) (pos token.Pos, hit bool, blocked bool) {
+		for i := startIdx; i < len(b.Instrs); i++ {
+			switch x := b.Instrs[i].(type) {
+			case *ssa.RunDefers:
+				return blockReturnPos(b), true, false
+			case *ssa.Panic:
+				if !x.Pos().IsValid() {
+					// Synthetic panic (e.g. "blocking select matched no case").
+					return token.NoPos, false, true
+				}
+				for j := i - 1; j >= 0; j-- {
+					if prevCall, ok := b.Instrs[j].(*ssa.Call); ok {
+						if prevCall.Pos() == x.Pos() {
+							// Synthetic panic inserted by go/ssa after a SetNoReturn call.
+							if isLogPanic(prevCall) {
+								return x.Pos(), true, false
+							}
+							return token.NoPos, false, true
+						}
+						break
+					}
+				}
+				return x.Pos(), true, false
+			case *ssa.Call:
+				if skipsDefers(x) {
+					return token.NoPos, false, true
+				}
+				if neverReturns(x) {
+					// runtime.Goexit or testing.Fatal/FailNow/Skip*: runs defers.
+					return x.Pos(), true, false
+				}
 			}
-			continue
 		}
-		if instr == dst {
-			return true
+		return token.NoPos, false, false
+	}
+	srcBlock := src.Block()
+	startIdx := len(srcBlock.Instrs)
+	for i, instr := range srcBlock.Instrs {
+		if instr == src {
+			startIdx = i + 1
+			break
 		}
-		if call, ok := instr.(*ssa.Call); ok && neverReturns(call) {
-			return false
-		}
+	}
+	if pos, hit, blocked := checkBlock(srcBlock, startIdx); hit {
+		return pos, true
+	} else if blocked {
+		return token.NoPos, false
 	}
 	seen := make([]bool, len(fn.Blocks))
 	work := make([]*ssa.BasicBlock, 0, len(srcBlock.Succs))
 	for _, succ := range srcBlock.Succs {
-		if !seen[succ.Index] {
+		if !seen[succ.Index] && !unreachableBlock(succ) {
 			seen[succ.Index] = true
 			work = append(work, succ)
 		}
@@ -322,27 +379,21 @@ func canReachWithoutNoReturn(src, dst ssa.Instruction) bool {
 	for len(work) > 0 {
 		b := work[len(work)-1]
 		work = work[:len(work)-1]
-		blocked := false
-		for _, instr := range b.Instrs {
-			if instr == dst {
-				return true
-			}
-			if call, ok := instr.(*ssa.Call); ok && neverReturns(call) {
-				blocked = true
-				break
-			}
+		pos, hit, blocked := checkBlock(b, 0)
+		if hit {
+			return pos, true
 		}
 		if blocked {
 			continue
 		}
 		for _, succ := range b.Succs {
-			if !seen[succ.Index] {
+			if !seen[succ.Index] && !unreachableBlock(succ) {
 				seen[succ.Index] = true
 				work = append(work, succ)
 			}
 		}
 	}
-	return false
+	return token.NoPos, false
 }
 
 func (c *checker) sameCloseChannel(orig1, orig2 ssa.Value) (engine.Location, bool) {
