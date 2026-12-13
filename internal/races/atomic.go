@@ -580,7 +580,7 @@ func (c *checker) callArgEscapes(call *ssa.Call, argIdx int, cache map[paramEsca
 		return false
 	}
 	callees := c.prog.Callees(call)
-	if len(callees) == 0 && (call.Call.IsInvoke() || argIdx > 0) {
+	if len(callees) == 0 && (call.Call.IsInvoke() || argIdx > 0) && c.prog.CanResolveDynamic(call) {
 		callees = wrappedCallees(c.prog.CallGraph(), call)
 	}
 	if len(callees) == 0 {

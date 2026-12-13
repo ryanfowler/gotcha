@@ -194,3 +194,107 @@ func use() { var o outer; o.A(); o.B(); o.C() }
 		t.Fatalf("expected nil callgraph when promoted wrappers exceed limit (%d)", srcCount)
 	}
 }
+
+func TestCanResolveDynamicAndSoleCallee(t *testing.T) {
+	firstCall := func(t *testing.T, fn *ssa.Function) ssa.CallInstruction {
+		t.Helper()
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				if c, ok := instr.(ssa.CallInstruction); ok {
+					return c
+				}
+			}
+		}
+		t.Fatalf("no call instruction in %s", fn.Name())
+		return nil
+	}
+
+	// Package with no MakeInterface and no first-class function values, plus
+	// builtins (append/len) alongside an unrelated closure: builtins and
+	// unresolvable dynamic calls must not trigger VTA construction.
+	res := buildSSA(t, `package p
+type Doer interface{ Do() }
+func callIface(d Doer) { d.Do() }
+func callFn(f func(int) int) int { return f(1) }
+func callBuiltin(s []int) []int { return append(s, 1) }
+func helper() {}
+func callStatic() { helper() }
+`)
+	prog := NewProgram(res)
+
+	for _, name := range []string{"callIface", "callFn", "callBuiltin"} {
+		fn := srcFunc(t, res, name)
+		call := firstCall(t, fn)
+		if prog.CanResolveDynamic(call) {
+			t.Errorf("%s: expected CanResolveDynamic=false", name)
+		}
+		if got := prog.Callees(call); got != nil {
+			t.Errorf("%s: Callees = %v, want nil", name, got)
+		}
+		if got := prog.SoleCallee(call); got != nil {
+			t.Errorf("%s: SoleCallee = %v, want nil", name, got)
+		}
+	}
+	if prog.cg != nil {
+		t.Fatalf("VTA call graph was built despite no possible local targets")
+	}
+
+	staticCall := firstCall(t, srcFunc(t, res, "callStatic"))
+	if got := prog.SoleCallee(staticCall); got == nil || got.Name() != "helper" {
+		t.Fatalf("callStatic: SoleCallee = %v, want helper", got)
+	}
+	if prog.cg != nil {
+		t.Fatalf("VTA call graph was built for a static call")
+	}
+
+	// Builtin call must return false even when a function value with the same
+	// arity exists in the package.
+	resBuiltin := buildSSA(t, `package p
+func useAppend(s []int) []int { return append(s, 1) }
+func takesTwo(a []int, b int) []int { return a }
+var fnVal = takesTwo
+`)
+	progBuiltin := NewProgram(resBuiltin)
+	builtinCall := firstCall(t, srcFunc(t, resBuiltin, "useAppend"))
+	if progBuiltin.CanResolveDynamic(builtinCall) {
+		t.Fatalf("useAppend: expected CanResolveDynamic=false for builtin even with matching func value")
+	}
+	if got := progBuiltin.Callees(builtinCall); got != nil {
+		t.Fatalf("useAppend: Callees = %v, want nil", got)
+	}
+	if progBuiltin.cg != nil {
+		t.Fatalf("VTA call graph was built for a builtin call")
+	}
+
+	// Package where a concrete type is boxed into an interface (including
+	// promoted methods) and a closure is passed to a helper: VTA must run and
+	// resolve the dynamic calls.
+	res2 := buildSSA(t, `package p
+type Doer interface{ Do() }
+type base struct{}
+func (base) Do() {}
+type impl struct{ base }
+func run(d Doer) { d.Do() }
+func callClosure(f func(int) int) int { return f(1) }
+func entry() {
+	run(impl{})
+	x := 1
+	_ = callClosure(func(n int) int { return n + x })
+}
+`)
+	prog2 := NewProgram(res2)
+	dynCall := firstCall(t, srcFunc(t, res2, "run"))
+	if !prog2.CanResolveDynamic(dynCall) {
+		t.Fatalf("run: expected CanResolveDynamic=true")
+	}
+	if got := prog2.CallGraph(); got == nil {
+		t.Fatalf("run: expected non-nil CallGraph")
+	}
+	closCall := firstCall(t, srcFunc(t, res2, "callClosure"))
+	if !prog2.CanResolveDynamic(closCall) {
+		t.Fatalf("callClosure: expected CanResolveDynamic=true")
+	}
+	if got := prog2.SoleCallee(closCall); got == nil {
+		t.Fatalf("callClosure: expected SoleCallee to resolve closure")
+	}
+}

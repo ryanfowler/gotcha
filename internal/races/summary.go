@@ -368,9 +368,9 @@ func (c *checker) callee(call ssa.CallInstruction) *ssa.Function {
 	if _, ok := call.Common().Value.(*ssa.Builtin); ok {
 		return nil
 	}
-	if callees := c.prog.Callees(call); len(callees) == 1 {
-		if _, local := c.orders.funcs[callees[0]]; local {
-			return callees[0]
+	if callee := c.prog.SoleCallee(call); callee != nil {
+		if _, local := c.orders.funcs[callee]; local {
+			return callee
 		}
 	}
 	return nil

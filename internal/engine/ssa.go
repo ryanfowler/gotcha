@@ -13,6 +13,7 @@ import (
 	"golang.org/x/tools/go/callgraph"
 	"golang.org/x/tools/go/callgraph/vta"
 	"golang.org/x/tools/go/ssa"
+	"golang.org/x/tools/go/types/typeutil"
 )
 
 // maxDynamicTargets is the largest number of callees that ResolveCallee
@@ -28,6 +29,20 @@ const maxDynamicTargets = 3
 // precision (treating dynamic calls as unknown) for bounded resource use.
 const maxVTAFuncs = 2000
 
+type funcSigKey struct {
+	params   int
+	results  int
+	variadic bool
+}
+
+func sigKey(sig *types.Signature) funcSigKey {
+	return funcSigKey{
+		params:   sig.Params().Len(),
+		results:  sig.Results().Len(),
+		variadic: sig.Variadic(),
+	}
+}
+
 // Program is the SSA view of one package. All gotcha modules share one
 // Program per analysis pass.
 type Program struct {
@@ -39,6 +54,11 @@ type Program struct {
 
 	cgOnce sync.Once
 	cg     *callgraph.Graph
+
+	dynOnce           sync.Once
+	ifaceMethods      map[string]bool
+	hasTypeParamIface bool
+	funcSigs          map[funcSigKey]bool
 }
 
 // Analyzer builds the shared Program for a package.
@@ -57,6 +77,110 @@ func NewProgram(ssaRes *buildssa.SSA) *Program {
 	return &Program{SSA: ssaRes, Funcs: AllFunctions(ssaRes)}
 }
 
+// scanDynamicTargets inspects the package's SSA once to collect the method
+// names of all concrete types boxed into interfaces via MakeInterface and
+// the signature shapes of all functions/closures used as first-class values.
+// Dynamic calls whose method name or signature does not appear here cannot
+// reach a runtime target defined in this package.
+func (p *Program) scanDynamicTargets() {
+	p.dynOnce.Do(func() {
+		var ifaceMethods map[string]bool
+		var funcSigs map[funcSigKey]bool
+		seenTypes := make(map[types.Type]bool)
+		var msets *typeutil.MethodSetCache
+		if p.SSA != nil && p.SSA.Pkg != nil && p.SSA.Pkg.Prog != nil {
+			msets = &p.SSA.Pkg.Prog.MethodSets
+		}
+
+		recordFuncVal := func(v ssa.Value) {
+			if sig, ok := v.Type().Underlying().(*types.Signature); ok {
+				if funcSigs == nil {
+					funcSigs = make(map[funcSigKey]bool)
+				}
+				funcSigs[sigKey(sig)] = true
+			}
+		}
+
+		scanFn := func(fn *ssa.Function) {
+			if fn == nil {
+				return
+			}
+			var ops []*ssa.Value
+			for _, b := range fn.Blocks {
+				for _, instr := range b.Instrs {
+					if mi, ok := instr.(*ssa.MakeInterface); ok {
+						t := mi.X.Type()
+						if _, isTP := types.Unalias(t).(*types.TypeParam); isTP {
+							p.hasTypeParamIface = true
+						} else if msets != nil && !seenTypes[t] {
+							seenTypes[t] = true
+							mset := msets.MethodSet(t)
+							if mset.Len() > 0 && ifaceMethods == nil {
+								ifaceMethods = make(map[string]bool)
+							}
+							for i := range mset.Len() {
+								ifaceMethods[mset.At(i).Obj().Name()] = true
+							}
+						}
+					}
+					if ci, ok := instr.(ssa.CallInstruction); ok {
+						c := ci.Common()
+						for _, arg := range c.Args {
+							switch arg.(type) {
+							case *ssa.Function, *ssa.MakeClosure:
+								recordFuncVal(arg)
+							}
+						}
+						continue
+					}
+					ops = instr.Operands(ops[:0])
+					for _, op := range ops {
+						if op == nil {
+							continue
+						}
+						switch (*op).(type) {
+						case *ssa.Function, *ssa.MakeClosure:
+							recordFuncVal(*op)
+						}
+					}
+				}
+			}
+		}
+
+		for _, fn := range p.Funcs {
+			scanFn(fn)
+		}
+		if p.SSA != nil && p.SSA.Pkg != nil {
+			if initFn := p.SSA.Pkg.Func("init"); initFn != nil {
+				scanFn(initFn)
+			}
+		}
+		p.ifaceMethods = ifaceMethods
+		p.funcSigs = funcSigs
+	})
+}
+
+// CanResolveDynamic reports whether the package-local VTA call graph could
+// resolve call. Static calls return true; builtins return false.
+func (p *Program) CanResolveDynamic(call ssa.CallInstruction) bool {
+	common := call.Common()
+	if _, ok := common.Value.(*ssa.Builtin); ok {
+		return false
+	}
+	if common.StaticCallee() != nil {
+		return true
+	}
+	p.scanDynamicTargets()
+	if common.IsInvoke() {
+		return p.hasTypeParamIface || p.ifaceMethods[common.Method.Name()]
+	}
+	sig := common.Signature()
+	if sig == nil {
+		return true
+	}
+	return p.funcSigs[sigKey(sig)]
+}
+
 // CallGraph returns the package-local VTA call graph, building it once on
 // demand.
 func (p *Program) CallGraph() *callgraph.Graph {
@@ -64,14 +188,42 @@ func (p *Program) CallGraph() *callgraph.Graph {
 	return p.cg
 }
 
+// SoleCallee returns the single function that call may invoke, or nil if
+// the callee is unknown or has multiple targets. For static and builtin calls,
+// it avoids allocating a slice.
+func (p *Program) SoleCallee(call ssa.CallInstruction) *ssa.Function {
+	common := call.Common()
+	if _, ok := common.Value.(*ssa.Builtin); ok {
+		return nil
+	}
+	if callee := common.StaticCallee(); callee != nil {
+		if src, ok := sourceFunc(callee); ok {
+			return src
+		}
+		return nil
+	}
+	if callees := p.Callees(call); len(callees) == 1 {
+		return callees[0]
+	}
+	return nil
+}
+
 // Callees returns the functions that call may invoke. See
 // ResolveCallee. The package-local call graph is built on the first
-// dynamic call. Several analyzers can call Callees at the same time.
+// dynamic call that could have a local target. Several analyzers can call
+// Callees at the same time.
 func (p *Program) Callees(call ssa.CallInstruction) []*ssa.Function {
-	if call.Common().StaticCallee() != nil {
+	common := call.Common()
+	if _, ok := common.Value.(*ssa.Builtin); ok {
+		return nil
+	}
+	if common.StaticCallee() != nil {
 		// A static call needs no call graph. Do not read the field
 		// here: another analyzer can build the graph at this moment.
 		return ResolveCallee(nil, call)
+	}
+	if !p.CanResolveDynamic(call) {
+		return nil
 	}
 	p.cgOnce.Do(func() { p.cg = BuildLocalCallGraph(p.SSA) })
 	return ResolveCallee(p.cg, call)
@@ -150,7 +302,11 @@ func buildLocalCallGraphLimit(ssaRes *buildssa.SSA, maxFuncs int) (cg *callgraph
 			for _, typ := range []types.Type{t.Type(), types.NewPointer(t.Type())} {
 				mset := ssaRes.Pkg.Prog.MethodSets.MethodSet(typ)
 				for i := range mset.Len() {
-					fn := ssaRes.Pkg.Prog.MethodValue(mset.At(i))
+					sel := mset.At(i)
+					if len(sel.Index()) == 1 && !sel.Indirect() {
+						continue
+					}
+					fn := ssaRes.Pkg.Prog.MethodValue(sel)
 					if fn != nil && len(fn.Blocks) > 0 && strings.HasPrefix(fn.Synthetic, "wrapper for ") {
 						funcs[fn] = true
 						if maxFuncs > 0 && len(funcs) > maxFuncs {
@@ -199,7 +355,6 @@ func ResolveCallee(cg *callgraph.Graph, call ssa.CallInstruction) []*ssa.Functio
 		return nil
 	}
 	var targets []*ssa.Function
-	seen := make(map[*ssa.Function]bool)
 	for _, edge := range node.Out {
 		if edge.Site != call || edge.Callee == nil {
 			continue
@@ -208,18 +363,19 @@ func ResolveCallee(cg *callgraph.Graph, call ssa.CallInstruction) []*ssa.Functio
 		if !ok {
 			return nil
 		}
-		if seen[src] {
+		if slices.Contains(targets, src) {
 			continue
 		}
-		seen[src] = true
-		targets = append(targets, src)
-		if len(targets) > maxDynamicTargets {
+		if len(targets) >= maxDynamicTargets {
 			return nil
 		}
+		targets = append(targets, src)
 	}
-	slices.SortFunc(targets, func(a, b *ssa.Function) int {
-		return cmp.Or(cmp.Compare(a.String(), b.String()), cmp.Compare(a.Pos(), b.Pos()))
-	})
+	if len(targets) > 1 {
+		slices.SortFunc(targets, func(a, b *ssa.Function) int {
+			return cmp.Or(cmp.Compare(a.String(), b.String()), cmp.Compare(a.Pos(), b.Pos()))
+		})
+	}
 	return targets
 }
 
