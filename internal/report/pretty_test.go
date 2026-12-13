@@ -96,7 +96,7 @@ func TestPretty(t *testing.T) {
 			"    │                           ↳ through f (line 15) → s.set (line 4)\n" +
 			"    ├─ help: " + tty.Wrap(help.Help, prettyDefWidth-13)[0] + "\n" +
 			"    │        ",
-		"    ├─ fix: Hold the mutex; run \"gotcha check -fix\" to apply it\n" +
+		"    ├─ fix: Hold the mutex; run \"gotcha -fix\" to apply it\n" +
 			"    │       12 - return s.n\n" +
 			"    │       12 + return s.get()\n" +
 			"    ╰─ ignore: //gotcha:ignore goroutine-race <reason>\n",
@@ -115,7 +115,7 @@ func TestPretty(t *testing.T) {
 			"\n" +
 			"  not shown: 2 findings accepted by the baseline · 1 finding outside the\n" +
 			"             selected files\n" +
-			"  tip: 1 finding has an automatic fix; run \"gotcha check -fix\"\n" +
+			"  tip: 1 finding has an automatic fix; run \"gotcha -fix\"\n" +
 			"  tip: \"gotcha explain <rule>\" describes a rule and how to ignore a finding\n",
 	} {
 		if !strings.Contains(got, want) {
@@ -292,7 +292,7 @@ func TestPrettyHyperlinksAndLockTip(t *testing.T) {
 		"\x1b]8;;" + tty.FileURL(file) + "\x1b\\s.go:3:5\x1b]8;;\x1b\\",
 		"\x1b[32m\"hi\"\x1b[0m", // string literal highlighted
 		"\x1b[2m// note\x1b[0m", // comment dimmed
-		`run "gotcha serve"`,    // lock matrix tip
+		`run "gotcha -serve"`,   // lock matrix tip
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("output missing %q:\n%q", want, got)

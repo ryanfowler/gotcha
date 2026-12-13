@@ -291,7 +291,7 @@ func (p *pretty) finding(f Finding, index, total int) {
 		notes = append(notes, note{style: tty.Cyan, name: "help", text: info.Help})
 	}
 	if len(f.Fixes) > 0 {
-		fix := note{style: tty.Green, name: "fix", text: f.Fixes[0].Message + `; run "gotcha check -fix" to apply it`}
+		fix := note{style: tty.Green, name: "fix", text: f.Fixes[0].Message + `; run "gotcha -fix" to apply it`}
 		if !p.opts.NoSource {
 			fix.lines = p.diff(f.Fixes[0])
 		}
@@ -951,10 +951,10 @@ func (p *pretty) summary(r *Report) {
 		if fixable == 1 {
 			verb = "has"
 		}
-		hint(tty.Green, "tip", fmt.Sprintf(`%s %s an automatic fix; run "gotcha check -fix"`, plural(fixable, "finding"), verb))
+		hint(tty.Green, "tip", fmt.Sprintf(`%s %s an automatic fix; run "gotcha -fix"`, plural(fixable, "finding"), verb))
 	}
 	if hasLockMatrix {
-		hint(tty.Green, "tip", `run "gotcha serve" to inspect the lock matrices in a browser`)
+		hint(tty.Green, "tip", `run "gotcha -serve" to inspect the lock matrices in a browser`)
 	}
 	if r.Summary.Total > 0 {
 		hint(tty.Green, "tip", `"gotcha explain <rule>" describes a rule and how to ignore a finding`)

@@ -57,10 +57,10 @@ func NewServer(rep *report.Report) (*Server, error) {
 	return s, nil
 }
 
-// LoadReport reads a report from a file that "gotcha check
-// -export-ui-data" wrote. The server shows the Go files below the root
-// directory that the file names, so the file must come from a source
-// that the user trusts.
+// LoadReport reads a report from a file that "gotcha -export-ui-data"
+// wrote. The server shows the Go files below the root directory that
+// the file names, so the file must come from a source that the user
+// trusts.
 func LoadReport(path string) (*report.Report, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {

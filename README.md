@@ -28,7 +28,7 @@ go install github.com/ryanfowler/gotcha/cmd/gotcha@latest
 Analyze all the packages of a module:
 
 ```sh
-gotcha check ./...
+gotcha ./...
 ```
 
 For example, this function reads `total` while a goroutine writes it:
@@ -60,7 +60,7 @@ sum.go:11:9: error: total is read here and written at sum.go:8 in the goroutine 
 ```
 
 Package patterns are the same as those of the `go` command. The default is `.`.
-Put the flags before the packages. Run `gotcha check -h` to see all the flags.
+Put the flags before the packages. Run `gotcha -h` to see all the flags.
 
 ### Exit status
 
@@ -116,13 +116,13 @@ rules. If you set `-enable`, only the rules in that list run.
 
 ```sh
 # Run only the races module.
-gotcha check -enable=races ./...
+gotcha -enable=races ./...
 
 # Run all the modules, but not one of the rules.
-gotcha check -disable=atomic-align-32 ./...
+gotcha -disable=atomic-align-32 ./...
 
 # Run all the modules and one opt-in rule.
-gotcha check -enable=locks,races,unsafe,leaks,mixed-atomic-access ./...
+gotcha -enable=locks,races,unsafe,leaks,mixed-atomic-access ./...
 ```
 
 ### Tune the locks module
@@ -145,10 +145,10 @@ project that already has findings.
 
 ```sh
 # Record the current findings.
-gotcha check -write-baseline=gotcha-baseline.json ./...
+gotcha -write-baseline=gotcha-baseline.json ./...
 
 # Report only the findings that are not in the baseline.
-gotcha check -baseline=gotcha-baseline.json ./...
+gotcha -baseline=gotcha-baseline.json ./...
 ```
 
 A baseline does not use line numbers. It stays valid when code moves in a file.
@@ -172,7 +172,7 @@ a parent directory (stopping at the Git repository root if inside a repository).
 Command-line flags override the corresponding fields from the file; note that
 `-enable` does not clear a `disable` list from `.gotcha.json` (pass `-disable=""`
 to clear it). Pass `-config=path` to use another file, or `-config=""` to
-disable config loading. `gotcha serve` applies analysis options from
+disable config loading. `gotcha -serve` applies analysis options from
 `.gotcha.json` (ignoring `baseline`, `format`, and the entire config when
 `-from-json` is set).
 
@@ -203,11 +203,11 @@ findings whose reported line is in a modified file, pass `-diff-base` or
 ```sh
 # Report only findings in files changed since the merge base with origin/main
 # (including staged, unstaged, and untracked files in the working tree).
-gotcha check -diff-base=origin/main ./...
+gotcha -diff-base=origin/main ./...
 
 # Report only findings in specific files (comma- or newline-separated paths
 # relative to the working directory).
-gotcha check -changed-files=pkg/a.go,pkg/b.go ./...
+gotcha -changed-files=pkg/a.go,pkg/b.go ./...
 ```
 
 `-diff-base` runs `git` in the working directory. Note that an edit in a
@@ -218,14 +218,14 @@ findings.
 
 ### Apply suggested fixes
 
-Pass `-fix` to `gotcha check` to automatically apply mechanical fixes for
+Pass `-fix` to `gotcha` to automatically apply mechanical fixes for
 `mixed-atomic-access` findings (simple addressable reads, single assignments,
 and `++`/`--` on exact `int32`, `int64`, `uint32`, `uint64`, `uintptr`, and
 `unsafe.Pointer` fields or package variables when `sync/atomic` is already
 imported):
 
 ```sh
-gotcha check -enable=mixed-atomic-access -fix ./...
+gotcha -enable=mixed-atomic-access -fix ./...
 ```
 
 Fixes are applied after `-baseline`, `//gotcha:ignore`, `-changed-files`, and
@@ -317,22 +317,22 @@ part of the defect, or `call` for a call on the way to the next step.
 ### Colors
 
 On a terminal, gotcha uses colors and bold text in the `pretty` format, in its
-messages, and in the help texts. The flag `-color` of `check` and `serve`
-selects `auto` (the default), `always`, or `never`. With `auto`, gotcha uses
-colors only on a terminal, and not if the environment variable `NO_COLOR` is
-set. Standard output and standard error are independent: a pipe on one of them
-does not remove the colors from the other.
+messages, and in the help texts. The flag `-color` selects `auto` (the default),
+`always`, or `never`. With `auto`, gotcha uses colors only on a terminal, and
+not if the environment variable `NO_COLOR` is set. Standard output and standard
+error are independent: a pipe on one of them does not remove the colors from the
+other.
 
 During the analysis, gotcha shows a status line on standard error if standard
 error is a terminal.
 
 ## Browse the results
 
-`gotcha serve` analyzes the packages and shows the results in a browser. The UI
+`gotcha -serve` analyzes the packages and shows the results in a browser. The UI
 shows the findings. For each struct, it also shows which accesses hold a lock.
 
 ```sh
-gotcha serve ./...
+gotcha -serve ./...
 ```
 
 The server listens only on `127.0.0.1`. The default port is 8080. Use `-port`
@@ -341,8 +341,8 @@ to change it.
 You can also save the results and show them later without a new analysis:
 
 ```sh
-gotcha check -export-ui-data=report.json ./...
-gotcha serve -from-json=report.json
+gotcha -export-ui-data=report.json ./...
+gotcha -serve -from-json=report.json
 ```
 
 ## Develop

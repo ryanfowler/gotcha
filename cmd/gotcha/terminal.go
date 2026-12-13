@@ -58,28 +58,29 @@ func plural(n int, noun string) string {
 	return fmt.Sprintf("%d %ss", n, noun)
 }
 
-// writeUsage writes the help text of gotcha.
-func writeUsage(w io.Writer, paint tty.Painter) {
+// writeHelp writes the usage, examples, and grouped flags of gotcha,
+// wrapped to the width of the terminal w.
+func writeHelp(w io.Writer, fs *flag.FlagSet, paint tty.Painter) {
 	heading := func(s string) string { return paint.Paint(tty.Bold, s) }
 	row := func(command, text string) string {
-		pad := strings.Repeat(" ", max(44-len(command), 1))
+		pad := strings.Repeat(" ", max(40-len(command), 1))
 		return "  " + paint.Paint(tty.Cyan, command) + pad + text + "\n"
 	}
 	fmt.Fprint(w, paint.Paint(tty.Bold, "gotcha")+" finds lock, data-race, leak, and unsafe-pointer defects in Go code.\n\n"+
 		heading("Usage:")+"\n"+
-		row("gotcha check [flags] [packages]", "analyze packages and report findings")+
-		row("gotcha serve [flags] [packages]", "analyze packages and show the results in a browser")+
+		row("gotcha [flags] [packages]", "analyze packages and report findings")+
+		row("gotcha -serve [flags] [packages]", "analyze packages and show the results in a browser")+
 		row("gotcha explain [rule]", "describe one rule, or list all rules")+
 		row("gotcha version", "print the version")+
 		"\n"+heading("Examples:")+"\n"+
-		row("gotcha check ./...", "check all packages of the module")+
-		row("gotcha check -enable=races ./internal/...", "run only the races module")+
-		row("gotcha check -diff-base=main ./...", "report only the files changed since main")+
-		row("gotcha check -format=sarif -out=out.sarif .", "write a SARIF file")+
-		row("gotcha serve ./...", "browse the findings and the lock matrices")+
+		row("gotcha ./...", "check all packages of the module")+
+		row("gotcha -enable=races ./internal/...", "run only the races module")+
+		row("gotcha -diff-base=main ./...", "report only the files changed since main")+
+		row("gotcha -format=sarif -out=out.sarif .", "write a SARIF file")+
+		row("gotcha -serve ./...", "browse the findings and the lock matrices")+
 		"\nThe package patterns are those of the go command; the default is \".\".\n"+
-		"Put the flags before the packages.\n"+
-		"Run \"gotcha check -h\" or \"gotcha serve -h\" for the flags.\n")
+		"Put the flags before the packages.\n")
+	writeFlags(w, fs, paint)
 }
 
 // flagGroups orders flags into logical sections for "-h" output.
@@ -88,21 +89,21 @@ var flagGroups = []struct {
 	names []string
 }{
 	{"Rule selection", []string{"enable", "disable", "include-tests"}},
-	{"Output", []string{"format", "out", "color", "fix", "export-ui-data", "port", "from-json"}},
+	{"Output", []string{"format", "out", "color", "fix", "export-ui-data"}},
+	{"Web UI", []string{"serve", "port", "from-json"}},
 	{"Filtering & baselines", []string{"baseline", "write-baseline", "diff-base", "changed-files"}},
 	{"Performance & config", []string{"config", "cache", "cache-dir", "jobs"}},
 	{"Lock inference", []string{"min-accesses", "dominance-ratio"}},
 }
 
-// writeFlags writes the help text of a subcommand: flags grouped by
-// category, wrapped to the width of the terminal w.
+// writeFlags writes flags grouped by category, wrapped to the width of
+// the terminal w.
 func writeFlags(w io.Writer, fs *flag.FlagSet, paint tty.Painter) {
 	width := 80
 	if n := tty.Width(w); n > 0 {
 		width = min(max(n, 40), 100)
 	}
 	const indent = "      "
-	fmt.Fprintf(w, "%s %s [flags] [packages]\n", paint.Paint(tty.Bold, "Usage:"), fs.Name())
 
 	byName := make(map[string]*flag.Flag)
 	var order []string

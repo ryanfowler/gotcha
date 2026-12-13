@@ -132,9 +132,9 @@ func visitedFlags(fs *flag.FlagSet) map[string]bool {
 	return set
 }
 
-// apply merges lc into o (and optionally format and baselinePath for
-// check) for every option that was not explicitly set on the command
-// line.
+// apply merges lc into o (and optionally format and baselinePath when
+// not serving) for every option that was not explicitly set on the
+// command line.
 func (lc *loadedConfig) apply(o *options, set map[string]bool, format, baselinePath *string) {
 	if lc == nil || lc.cfg == nil {
 		return

@@ -19,8 +19,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/tty"
 )
 
-// options select and tune the analysis. The subcommands check and
-// serve share them.
+// options select and tune the analysis.
 type options struct {
 	locks         locks.Config
 	includeTests  bool
