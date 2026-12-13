@@ -11,6 +11,7 @@
 //     send on it or close it at the same time;
 //   - double-close: a channel is closed more than once on the same path;
 //   - send-after-close: a channel is sent on after it was already closed;
+//   - pool-use-after-put: an object is used or returned after sync.Pool.Put;
 //   - mixed-atomic-access: a struct field is used with sync/atomic in
 //     one place and without it in another;
 //   - test-use-after-end: a goroutine uses a *testing.T, and the test can
@@ -94,6 +95,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"on it or close it at the same time.\n" +
 			"double-close: a channel is closed more than once on the same path.\n" +
 			"send-after-close: a channel is sent on after it was already closed.\n" +
+			"pool-use-after-put: an object is used or returned after sync.Pool.Put.\n" +
 			"mixed-atomic-access: a struct field is used with sync/atomic in one\n" +
 			"place and without it in another.\n" +
 			"test-use-after-end: a goroutine can use a test after the test ends.\n" +
@@ -104,6 +106,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 		Run: func(pass *analysis.Pass) (any, error) {
 			needGoroutines := cfg.enabled(report.RuleGoroutineRace) || cfg.enabled(report.RuleCloseRace) || cfg.enabled(report.RuleTestEnd) || cfg.enabled(report.RuleTestFatal) || cfg.enabled(report.RuleWGAddInGoroutine) || cfg.enabled(report.RuleWGAddAfterGo)
 			needCloseChecks := !cfg.FactsOnly && (cfg.enabled(report.RuleDoubleClose) || cfg.enabled(report.RuleSendAfterClose))
+			needPoolChecks := !cfg.FactsOnly && cfg.enabled(report.RulePoolUseAfterPut)
 			needAtomics := cfg.enabled(report.RuleMixedAtomic)
 			if cfg.FactsOnly {
 				if (!needGoroutines && !needAtomics) || skipFactPkg(pass.Pkg.Path()) {
@@ -149,6 +152,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if needCloseChecks {
 				c.checkChannelClose()
+			}
+			if needPoolChecks {
+				c.checkPoolUseAfterPut()
 			}
 			if needAtomics {
 				if cfg.FactsOnly {
