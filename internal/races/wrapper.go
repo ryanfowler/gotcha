@@ -170,6 +170,13 @@ func isFlatType(t types.Type, depth int) bool {
 	if depth > 4 {
 		return false
 	}
+	// A pure function can call a method of the value, as fmt calls
+	// String. The method must be pure too.
+	if named, ok := types.Unalias(t).(*types.Named); ok && named.NumMethods() > 0 {
+		if pkg := named.Obj().Pkg(); pkg == nil || !purePackages[pkg.Path()] {
+			return false
+		}
+	}
 	switch u := t.Underlying().(type) {
 	case *types.Basic:
 		return u.Kind() != types.UnsafePointer

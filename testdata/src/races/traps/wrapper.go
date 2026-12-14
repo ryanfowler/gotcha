@@ -1,5 +1,10 @@
 package traps
 
+import (
+	"fmt"
+	"runtime"
+)
+
 // A goroutine calls a function that makes an access only in some state.
 // The function that starts the goroutine cannot tell that the access
 // runs, or it knows that the access does not run.
@@ -87,5 +92,53 @@ func newClosedGate() *gate { return &gate{closed: true} }
 func wrapperOnConstructed() int {
 	g := newClosedGate()
 	go func() { g.pass() }()
+	return g.n
+}
+
+// The object is new, so the condition is false, and nothing sets it.
+type startGate struct {
+	ready bool
+	limit int
+	n     int
+}
+
+func (g *startGate) run() {
+	if g.ready {
+		g.n++
+	}
+}
+
+func (g *startGate) runBelowLimit() {
+	if g.n < g.limit {
+		g.n++
+	}
+}
+
+func wrapperOnZeroState() int {
+	g := &startGate{}
+	go func() { g.run() }()
+	return g.n
+}
+
+func wrapperOnZeroLimit() int {
+	g := &startGate{}
+	go func() { g.runBelowLimit() }()
+	return g.n
+}
+
+// A method of an argument runs inside a pure function and ends the goroutine.
+type stopper int
+
+func (stopper) String() string {
+	runtime.Goexit()
+	return ""
+}
+
+func wrapperFormatsFirst() int {
+	g := &gate{}
+	go func() {
+		_ = fmt.Sprintf("%s", stopper(0))
+		g.pass()
+	}()
 	return g.n
 }

@@ -1,6 +1,7 @@
 package races
 
 import (
+	"go/constant"
 	"go/token"
 	"go/types"
 	"slices"
@@ -159,6 +160,10 @@ func (r *guardReader) read(g guard) {
 	if g.isSelect() {
 		return // the flow knows when a case can run
 	}
+	if r.strict && !holdsAtZero(g) {
+		r.blind = true
+		return
+	}
 	if g.comparesToNil(r.c.stable) {
 		// The check rejects a missing value or an error. It reads the
 		// state only if it loads the value from memory.
@@ -171,6 +176,96 @@ func (r *guardReader) read(g guard) {
 		return
 	}
 	r.value(g.cond)
+}
+
+// holdsAtZero reports whether the condition has the result that the
+// instruction needs when each piece of memory that it reads holds its
+// zero value. A new object is in that state until code sets it. With
+// another result, the instruction possibly never runs:
+//
+//	g := &gate{}
+//	go func() { g.run() }() // run does "if g.ready { g.n++ }"
+//
+// The function fails for a condition that it cannot compute.
+func holdsAtZero(g guard) bool {
+	result, ok := resultAtZero(g.cond)
+	return ok && result == g.holds
+}
+
+func resultAtZero(cond ssa.Value) (result, ok bool) {
+	switch x := cond.(type) {
+	case *ssa.UnOp:
+		if x.Op == token.NOT {
+			result, ok = resultAtZero(x.X)
+			return !result, ok
+		}
+		if v, isNil, ok := valueAtZero(x); ok && !isNil && v.Kind() == constant.Bool {
+			return constant.BoolVal(v), true
+		}
+	case *ssa.BinOp:
+		switch x.Op {
+		case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
+		default:
+			return false, false
+		}
+		a, aNil, ok1 := valueAtZero(x.X)
+		b, bNil, ok2 := valueAtZero(x.Y)
+		if !ok1 || !ok2 || aNil != bNil {
+			return false, false
+		}
+		if aNil {
+			switch x.Op {
+			case token.EQL:
+				return true, true
+			case token.NEQ:
+				return false, true
+			}
+			return false, false
+		}
+		if a.Kind() != b.Kind() || a.Kind() == constant.Unknown {
+			return false, false
+		}
+		if a.Kind() == constant.Bool && x.Op != token.EQL && x.Op != token.NEQ {
+			return false, false
+		}
+		return constant.Compare(a, x.Op, b), true
+	}
+	return false, false
+}
+
+// valueAtZero returns the value of a constant, or the zero value of the
+// memory that v loads. isNil is true for a nil value.
+func valueAtZero(v ssa.Value) (value constant.Value, isNil, ok bool) {
+	switch x := v.(type) {
+	case *ssa.Const:
+		return x.Value, x.Value == nil, x.Value != nil || !isBasic(x.Type())
+	case *ssa.UnOp:
+		if x.Op != token.MUL {
+			break
+		}
+		basic, ok := x.Type().Underlying().(*types.Basic)
+		if !ok {
+			switch x.Type().Underlying().(type) {
+			case *types.Pointer, *types.Map, *types.Slice, *types.Chan, *types.Signature, *types.Interface:
+				return nil, true, true
+			}
+			break
+		}
+		switch info := basic.Info(); {
+		case info&types.IsBoolean != 0:
+			return constant.MakeBool(false), false, true
+		case info&types.IsInteger != 0:
+			return constant.MakeInt64(0), false, true
+		case info&types.IsString != 0:
+			return constant.MakeString(""), false, true
+		}
+	}
+	return nil, false, false
+}
+
+func isBasic(t types.Type) bool {
+	_, ok := t.Underlying().(*types.Basic)
+	return ok
 }
 
 // value adds the memory from which the code computes v.
