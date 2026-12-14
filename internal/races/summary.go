@@ -7,7 +7,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"time"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -346,7 +345,7 @@ func (c *checker) starters() map[*ssa.Function]bool {
 					}
 					if _, ok := groupFunc(x); ok {
 						mark(fn)
-					} else if _, _, ok := afterFunc(x); ok {
+					} else if c.afterFunc(x) != nil {
 						mark(fn)
 					} else if _, ok := c.parallelSubtestFunc(x); ok {
 						mark(fn)
@@ -505,15 +504,15 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		if arg, ok := groupFunc(x); ok {
 			isGo, end = true, byIdle|byCancel|bySignal
 			value, args = arg, nil
-		} else if arg, waitCancel, ok := afterFunc(x); ok {
-			if isParked(x) {
+		} else if timer := c.afterFunc(x); timer != nil {
+			if timer.isParked() {
 				return
 			}
 			isGo, end = true, byIdle
-			if waitCancel {
+			if timer.ctx != nil {
 				goEnter = without(byCancel)
 			}
-			value, args = arg, nil
+			value, args = timer.fn, nil
 		} else if arg, ok := c.parallelSubtestFunc(x); ok {
 			isGo, isParallelSubtest = true, true
 			end = byIdle | bySignal
@@ -1415,7 +1414,7 @@ func (c *checker) maySpawnInFunc(instr ssa.Instruction) bool {
 		if _, ok := groupFunc(x); ok {
 			return true
 		}
-		if _, _, ok := afterFunc(x); ok {
+		if c.afterFunc(x) != nil {
 			return true
 		}
 		if _, ok := runParallelFunc(x); ok {
@@ -2365,35 +2364,6 @@ func (s *summary) alwaysRuns(instr ssa.Instruction) bool {
 		}
 	}
 	return true
-}
-
-// afterFunc returns the callback of a call of time.AfterFunc or
-// context.AfterFunc. waitCancel is true for context.AfterFunc, whose
-// callback runs only after the context is canceled.
-func afterFunc(call *ssa.Call) (fn ssa.Value, waitCancel, ok bool) {
-	callee := call.Call.StaticCallee()
-	if callee == nil || len(call.Call.Args) != 2 || callee.Signature.Recv() != nil {
-		return nil, false, false
-	}
-	m, ok := callee.Object().(*types.Func)
-	if !ok || m.Pkg() == nil || m.Name() != "AfterFunc" {
-		return nil, false, false
-	}
-	switch m.Pkg().Path() {
-	case "time":
-		return call.Call.Args[1], false, true
-	case "context":
-		return call.Call.Args[1], true, true
-	}
-	return nil, false, false
-}
-
-// isParked reports whether a call of time.AfterFunc makes a timer that
-// does not fire while the program runs: the duration is a constant of a
-// year or more. Such code starts the timer later, with Reset.
-func isParked(call *ssa.Call) bool {
-	d, ok := call.Call.Args[0].(*ssa.Const)
-	return ok && d.Value != nil && d.Int64() >= int64(365*24*time.Hour)
 }
 
 // groupFunc returns the function that a call of WaitGroup.Go,

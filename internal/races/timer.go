@@ -1,0 +1,162 @@
+package races
+
+import (
+	"go/types"
+	"slices"
+	"time"
+
+	"golang.org/x/tools/go/ssa"
+)
+
+// This file finds the functions that a timer or the end of a context
+// starts.
+
+// timer is a call that makes a function run later in a goroutine of its
+// own.
+type timer struct {
+	fn ssa.Value
+	// ctx is the context whose end starts the goroutine. It is nil if the
+	// time starts the goroutine, after delay.
+	ctx, delay ssa.Value
+}
+
+// afterFunc returns the timer that a call makes, and nil for any other
+// call. The call is one of time.AfterFunc, context.AfterFunc, or a method
+// AfterFunc of a clock. Programs use a clock to control the time in their
+// tests. The method has the parameters of time.AfterFunc, and it has no
+// body in the package: the checker reads a body if there is one.
+func (c *checker) afterFunc(call *ssa.Call) *timer {
+	m := calledFunc(&call.Call)
+	if m == nil || m.Name() != "AfterFunc" || m.Pkg() == nil {
+		return nil
+	}
+	args := call.Call.Args
+	if m.Signature().Recv() != nil {
+		if !isClockAfterFunc(m.Signature()) {
+			return nil
+		}
+		if !call.Call.IsInvoke() {
+			if c.callee(call) != nil {
+				return nil
+			}
+			args = args[1:]
+		}
+		return &timer{fn: args[1], delay: args[0]}
+	}
+	switch m.Pkg().Path() {
+	case "time":
+		return &timer{fn: args[1], delay: args[0]}
+	case "context":
+		return &timer{fn: args[1], ctx: args[0]}
+	}
+	return nil
+}
+
+// calledFunc returns the function or the interface method that a call
+// names, or nil.
+func calledFunc(call *ssa.CallCommon) *types.Func {
+	if call.IsInvoke() {
+		return call.Method
+	}
+	if callee := call.StaticCallee(); callee != nil {
+		m, _ := callee.Object().(*types.Func)
+		return m
+	}
+	return nil
+}
+
+// isClockAfterFunc reports whether sig has the parameters of
+// time.AfterFunc.
+func isClockAfterFunc(sig *types.Signature) bool {
+	if sig.Variadic() || sig.Params().Len() != 2 {
+		return false
+	}
+	fn, ok := sig.Params().At(1).Type().Underlying().(*types.Signature)
+	return ok && fn.Params().Len() == 0 && fn.Results().Len() == 0 &&
+		types.TypeString(sig.Params().At(0).Type(), nil) == "time.Duration"
+}
+
+// isParked reports whether the timer does not fire while the program
+// runs: the duration is a constant of a year or more. Such code starts the
+// timer later, with Reset.
+func (t *timer) isParked() bool {
+	d, ok := t.delay.(*ssa.Const)
+	return ok && d.Value != nil && d.Int64() >= int64(365*24*time.Hour)
+}
+
+// storedTimer returns the timer of the goroutine g if access y stores the
+// result of the call that starts g, as in
+//
+//	c.stop = context.AfterFunc(ctx, c.close)
+//
+// Otherwise it returns nil. The store comes after the start, because only
+// the call gives the value.
+func (c *checker) storedTimer(g spawn, y access) *timer {
+	call, ok := g.at.(*ssa.Call)
+	if !ok || !y.write {
+		return nil
+	}
+	store, ok := y.at.(*ssa.Store)
+	if !ok {
+		return nil
+	}
+	v := store.Val
+	for v != call {
+		switch x := v.(type) {
+		case *ssa.ChangeType:
+			v = x.X
+		case *ssa.ChangeInterface:
+			v = x.X
+		case *ssa.MakeInterface:
+			v = x.X
+		default:
+			return nil
+		}
+	}
+	return c.afterFunc(call)
+}
+
+// startsAgain reports whether the code after the store y stops the timer
+// or sets its time again, as in
+//
+//	d.timer = time.AfterFunc(time.Hour, d.clean)
+//	d.timer.Reset(d.limit)
+//
+// This is the usual way to store a timer before it can fire. The first
+// duration must be a constant: then it is there only to be replaced.
+func (t *timer) startsAgain(y access) bool {
+	if _, ok := t.delay.(*ssa.Const); !ok {
+		return false
+	}
+	instrs := y.at.Block().Instrs
+	for _, instr := range instrs[slices.Index(instrs, y.at)+1:] {
+		if call, ok := instr.(*ssa.Call); ok {
+			m := calledFunc(&call.Call)
+			return m != nil && m.Signature().Recv() != nil && (m.Name() == "Reset" || m.Name() == "Stop")
+		}
+	}
+	return false
+}
+
+// canBeDone reports whether a context can be done before the function that
+// uses it returns. The answer is no for a context that the function
+// itself makes: the function decides when it ends.
+func canBeDone(ctx ssa.Value) bool {
+	for {
+		if x, ok := ctx.(*ssa.Extract); ok {
+			ctx = x.Tuple
+		}
+		call, ok := ctx.(*ssa.Call)
+		if !ok {
+			return true
+		}
+		callee := call.Call.StaticCallee()
+		if callee == nil || callee.Pkg == nil || callee.Pkg.Pkg.Path() != "context" {
+			return true
+		}
+		if len(call.Call.Args) == 0 {
+			return false // context.Background or context.TODO
+		}
+		ctx = call.Call.Args[0]
+	}
+}
