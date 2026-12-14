@@ -46,9 +46,18 @@ type summary struct {
 	// accesses to val also alias m[?].
 	mapInserts []mapInsert
 
+	// resultUses are the accesses that a callee makes whenever its call
+	// returns a given boolean result. They are not accesses of s: only
+	// cover reads them.
+	resultUses []resultAccess
+
 	// Lazily computed certain-marking flags for accesses and spawns.
 	certainAccDone bool
 	certainSpwDone bool
+	// certain and onResult are the results of cover.
+	coverDone bool
+	certain   []access
+	onResult  []resultAccess
 }
 
 type mapInsert struct {
@@ -565,7 +574,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 	called := inner.accesses
 	onlyCertain := !isGo
 	if onlyCertain {
-		c.markCertainAccesses(inner)
+		called = c.certain(inner)
 	}
 	if !isGo && inner.ends {
 		// Nothing runs beside the end of the process for long, but still
@@ -811,6 +820,16 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 	if inner.ends {
 		return
 	}
+	if _, isCall := call.(*ssa.Call); isCall && !isOnce {
+		for _, u := range c.conditional(inner) {
+			if len(s.resultUses) == maxResultUses {
+				break
+			}
+			for _, a := range threadInto(nil, 1, []access{u.access}, false, whole, rest, callHeld, []token.Pos{call.Pos()}, false) {
+				s.resultUses = append(s.resultUses, resultAccess{access: a, result: u.result, when: u.when})
+			}
+		}
+	}
 	c.markCertainSpawns(inner)
 	for _, g := range inner.spawns {
 		if g.uncertain || g.httpHandler {
@@ -932,11 +951,7 @@ func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, c
 	s.addRelays(inner.relays)
 	move := c.translator(s, call, inner, t)
 	via := []token.Pos{call.Pos()}
-	c.markCertainAccesses(inner)
-	for _, a := range inner.accesses {
-		if a.uncertain {
-			continue
-		}
+	for _, a := range c.certain(inner) {
 		loc, ok := move(a.loc)
 		if !ok {
 			continue
@@ -1530,12 +1545,26 @@ func (c *checker) builtinUses(instr ssa.CallInstruction, ctx context) []access {
 	return out
 }
 
-// stdlibUses returns the memory reads and writes of known stdlib container
-// and buffer operations (packages maps, slices, bytes.Buffer, strings.Builder)
-// for both direct calls and deferred calls.
+// modelsOff disables the models of stdlibUses. A test sets it to see
+// what the analysis derives from the source of the standard library.
+var modelsOff bool
+
+// stdlibUses returns the memory that a call or a deferred call of the
+// standard library uses, as a model tells it.
+//
+// The analysis derives the accesses of a library from its source; see
+// exportFacts and cover. A model adds what the source does not show:
+//
+//   - An effect that depends on the data, such as the writes of a sort.
+//   - An effect of code that has no Go source or that an interface hides.
+//   - An effect that the documentation states for each call, such as the
+//     change of a reader by Read, which the source skips at the end of the
+//     data.
+//
+// Do not add a model for an effect that the source shows on each path.
 func (c *checker) stdlibUses(instr ssa.CallInstruction, ctx context) []access {
 	common := instr.Common()
-	if len(common.Args) == 0 {
+	if len(common.Args) == 0 || modelsOff {
 		return nil
 	}
 	if common.IsInvoke() {
@@ -1607,8 +1636,22 @@ func (c *checker) stdlibUses(instr ssa.CallInstruction, ctx context) []access {
 			}
 		}
 	}
+	// A model tells that a method uses its receiver, but not which
+	// field. The facts of the package name the fields that other methods
+	// use. Thus the model must not claim a field with a name.
+	opaque := false
+	if recv := callee.Signature.Recv(); recv != nil && onlyAccessFacts(pkg) {
+		t := recv.Type()
+		if ptr, ok := t.Underlying().(*types.Pointer); ok {
+			t = ptr.Elem()
+		}
+		_, opaque = t.Underlying().(*types.Struct)
+	}
 	addRecv := func(write bool) {
 		if l, ok := lc.Locate(common.Args[0]); ok {
+			if opaque {
+				l.Path += engine.SomeState
+			}
 			out = append(out, access{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: write})
 		}
 	}
@@ -1742,6 +1785,7 @@ func (c *checker) stdlibUses(instr ssa.CallInstruction, ctx context) []access {
 						return
 					}
 					if l, ok := lc.Locate(arg); ok {
+						l.Path += engine.SomeState
 						out = append(out, access{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: write})
 					}
 				}

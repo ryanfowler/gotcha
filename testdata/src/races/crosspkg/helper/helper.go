@@ -88,3 +88,34 @@ func StartWithValueConfig(cfg Config) {
 func RunSyncConfig(cfg Config) {
 	cfg.OnEvent()
 }
+
+// Ring grows in a fast path or in a slow path.
+type Ring struct {
+	buf []int
+	n   int
+}
+
+func (r *Ring) tryGrow(n int) bool {
+	if n <= cap(r.buf)-len(r.buf) {
+		r.buf = r.buf[:len(r.buf)+n]
+		return true
+	}
+	return false
+}
+
+// Grow writes r.buf on each path.
+func (r *Ring) Grow(n int) {
+	if !r.tryGrow(n) {
+		r.buf = append(r.buf, make([]int, n)...)
+	}
+}
+
+// Trim writes r.buf only if the ring holds items.
+func (r *Ring) Trim() {
+	if r.n > 0 {
+		r.buf = r.buf[:r.n]
+	}
+}
+
+// Cap reads r.buf.
+func (r *Ring) Cap() int { return cap(r.buf) }

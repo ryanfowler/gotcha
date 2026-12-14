@@ -113,3 +113,14 @@ func CrossPkgConfigStoreUnreachedBranchSafe(b bool) int {
 	helper.StartWithConfig(cfg)
 	return x
 }
+
+func ringGrowVsCap(r *helper.Ring) int {
+	go func() { r.Grow(4) }()
+	return r.Cap() // want `r\.buf is read here and written`
+}
+
+// Trim does not write on each path, thus the call is no evidence.
+func ringTrimVsCap(r *helper.Ring) int {
+	go func() { r.Trim() }()
+	return r.Cap()
+}
