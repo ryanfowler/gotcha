@@ -60,12 +60,14 @@ type dataAccess struct {
 //
 // Two accesses without a common lock are not enough for a report: the code
 // can order them in another way. Thus the code itself must show that the
-// data is shared at the access. There are two such cases:
+// data is shared at the access. There are three such cases:
 //
 //   - The access goes through a reference that the code read under the lock,
 //     and the code released the lock since then.
 //   - The access holds a different lock than the object that owns the data
 //     uses for its writes.
+//   - The access holds no lock, but another function takes the lock only to
+//     read this data. The access and a write can run at the same time.
 //
 // The analysis names data and locks by their declaration. It can thus
 // follow data from one object to another, but it can mix up two objects of
@@ -73,7 +75,9 @@ type dataAccess struct {
 type protection struct {
 	*runner
 	infos map[*ssa.Function]*lockset.FuncInfo
+	sched *schedule
 	data  map[datum][]*dataAccess
+	byFn  map[*ssa.Function][]*dataAccess
 	// aliased holds the locks that a field points to. Another field can
 	// point to the same lock, so such a lock can have two names.
 	aliased map[lockClass]bool
@@ -81,9 +85,12 @@ type protection struct {
 
 // checkProtectedData reports uses of data without its lock.
 func (r *runner) checkProtectedData() {
-	p := &protection{runner: r, infos: make(map[*ssa.Function]*lockset.FuncInfo), data: make(map[datum][]*dataAccess), aliased: make(map[lockClass]bool)}
-	for _, fi := range r.locks.Funcs {
-		p.infos[fi.Fn] = fi
+	sched := newSchedule(r.locks.Funcs)
+	p := &protection{
+		runner: r, infos: sched.infos, sched: sched,
+		data:    make(map[datum][]*dataAccess),
+		byFn:    make(map[*ssa.Function][]*dataAccess),
+		aliased: make(map[lockClass]bool),
 	}
 	for _, fi := range r.locks.Funcs {
 		if !r.cfg.IncludeTests && (r.inTestFile(fi.Fn.Pos()) || r.inTestHelper(fi.Fn.Pos())) {
@@ -95,9 +102,63 @@ func (r *runner) checkProtectedData() {
 			}
 		}
 	}
+	for _, accesses := range p.byFn {
+		p.addContext(accesses)
+	}
 	for _, d := range slices.Sorted(maps.Keys(p.data)) {
 		p.check(d)
 	}
+}
+
+// addContext completes the accesses of one function with the things that
+// its callers and its starter know.
+func (p *protection) addContext(accesses []*dataAccess) {
+	fn := accesses[0].fi.Fn
+	inherited := make(map[lockClass]bool)
+	p.sched.inherited(fn, func(starter *ssa.Function, k engine.LockKey) {
+		if c, ok := p.class(starter, k); ok {
+			inherited[c] = true
+		}
+	})
+	owned := make(map[*ssa.Parameter]bool)
+	for _, a := range accesses {
+		maps.Copy(a.maybe, inherited)
+		fa, ok := a.base.(*ssa.FieldAddr)
+		if !ok {
+			continue
+		}
+		if param, ok := fa.X.(*ssa.Parameter); ok && !a.private {
+			if _, known := owned[param]; !known {
+				owned[param] = p.handedOver(param)
+			}
+			a.private = owned[param]
+		}
+	}
+}
+
+// handedOver reports whether each caller owns the object that it passes as
+// param: the object is new, or the caller took it out of the shared data.
+func (p *protection) handedOver(param *ssa.Parameter) bool {
+	fn := param.Parent()
+	sites := p.sched.callers[fn]
+	if len(sites) == 0 || len(p.sched.starts[fn]) > 0 || p.sched.calledFromOutside(fn) {
+		return false
+	}
+	i := slices.Index(fn.Params, param)
+	for _, site := range sites {
+		call := site.Instr.Common()
+		if call.IsInvoke() || i >= len(call.Args) {
+			return false
+		}
+		fi := p.infos[site.Caller]
+		if fi.PrivateAt(call.Args[i], site.Instr) {
+			continue
+		}
+		if o := p.originOf(fi, call.Args[i], nil); o == nil || !p.takesOut(o) {
+			return false
+		}
+	}
+	return true
 }
 
 // inTestHelper reports whether pos is in a file such as
@@ -131,6 +192,7 @@ func (p *protection) collectAccess(fi *lockset.FuncInfo, instr ssa.Instruction) 
 		}
 		a.private = fi.PrivateAt(base, instr)
 		p.data[d] = append(p.data[d], a)
+		p.byFn[fi.Fn] = append(p.byFn[fi.Fn], a)
 	}
 	cell := func(addr ssa.Value, write bool) {
 		if fa, ok := addr.(*ssa.FieldAddr); ok {
@@ -284,19 +346,37 @@ func (p *protection) resultOrigin(call *ssa.Call, i int, seen map[ssa.Value]bool
 	var found *origin
 	for _, b := range callee.Blocks {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		if !ok || i >= len(ret.Results) {
+		if !ok || i >= len(ret.Results) || b == callee.Recover {
 			continue
 		}
-		if c, ok := ret.Results[i].(*ssa.Const); ok && c.IsNil() {
+		v := returnedValue(ret, i)
+		if c, ok := v.(*ssa.Const); ok && c.IsNil() {
 			continue
 		}
-		o := p.originOf(fi, ret.Results[i], seen)
+		o := p.originOf(fi, v, seen)
 		if o == nil || (found != nil && found.data != o.data) {
 			return nil
 		}
 		found = o
 	}
 	return found
+}
+
+// returnedValue returns result i of ret. A function with deferred calls
+// keeps its results in variables: the value is then the last one that the
+// block of ret assigns.
+func returnedValue(ret *ssa.Return, i int) ssa.Value {
+	v := ret.Results[i]
+	load, ok := v.(*ssa.UnOp)
+	if !ok || load.Op != token.MUL {
+		return v
+	}
+	for _, instr := range ret.Block().Instrs {
+		if store, ok := instr.(*ssa.Store); ok && store.Addr == load.X {
+			v = store.Val
+		}
+	}
+	return v
 }
 
 // class names the lock k of function fn by its declaration.
@@ -406,6 +486,11 @@ func (p *protection) check(d datum) {
 				p.report(a, c, locks[c], nil)
 				break
 			}
+			if w, reader := p.unlocked(a, c, locks[c]); w != nil {
+				seen[a.fi.Fn] = true
+				p.reportUnlocked(a, c, w, reader)
+				break
+			}
 		}
 	}
 }
@@ -429,13 +514,7 @@ func (p *protection) escaped(a *dataAccess, c lockClass) *origin {
 	}
 	// The function that reads the reference takes the lock itself. Its
 	// callers thus do not hold the lock.
-	took := false
-	for k := range point.Held.Acquired() {
-		if kc, ok := p.class(o.in.Fn, k); ok && kc == c {
-			took = true
-		}
-	}
-	if !took {
+	if !p.takes(&dataAccess{fi: o.in, point: point}, c) {
 		return nil
 	}
 	if p.takesOut(o) {
@@ -550,7 +629,7 @@ func (p *protection) wrongLock(a *dataAccess, c lockClass, locks map[lockClass][
 	}
 	// One write must run without any lock of the access.
 	return slices.ContainsFunc(locks[c], func(w *dataAccess) bool {
-		if !p.ownLock(w, c) || w.point.LocalUnknown || (!w.certain && !ast.IsExported(engine.Frame(w.fi.Fn).Name())) {
+		if !p.ownLock(w, c) || w.point.LocalUnknown || (!w.certain && !ast.IsExported(engine.Frame(w.fi.Fn).Name()) && !p.startsWithoutLock(w.fi.Fn, nil)) {
 			return false
 		}
 		for g := range a.locks {
@@ -562,9 +641,167 @@ func (p *protection) wrongLock(a *dataAccess, c lockClass, locks map[lockClass][
 	})
 }
 
+// unlocked reports whether access a holds no lock, although the code shows
+// that lock c protects the data. It returns a write that can run at the same
+// time, and a read in a function that takes the lock only for that read.
+func (p *protection) unlocked(a *dataAccess, c lockClass, writes []*dataAccess) (write, read *dataAccess) {
+	if len(a.locks) > 0 || len(a.maybe) > 0 || a.point.LocalUnknown || a.own == "" || p.waitsBefore(a.instr, nil) {
+		return nil, nil
+	}
+	if !a.certain && !p.startsWithoutLock(a.fi.Fn, nil) {
+		return nil, nil
+	}
+	if !strings.HasPrefix(string(c), p.pass.Pkg.Name()+"."+a.own+".") {
+		return nil, nil
+	}
+	for _, r := range p.data[a.data] {
+		if !p.lockedRead(r, c) {
+			continue
+		}
+		// The lock can be there for a goroutine of the package only. Such a
+		// read does not show that other code calls the functions of the
+		// package at the same time.
+		outside := p.sched.roots(r.instr, fromOutside)
+		for _, w := range writes {
+			if !p.ownLock(w, c) || setOnce(w) {
+				continue
+			}
+			if p.sched.parallel(w.instr, a.instr, len(outside) > 0) {
+				return w, r
+			}
+		}
+	}
+	return nil, nil
+}
+
+// startsWithoutLock reports whether fn starts with no lock held, although
+// some of its callers are not known. Other code that calls an exported
+// function does not know the locks of the package.
+func (p *protection) startsWithoutLock(fn *ssa.Function, seen map[*ssa.Function]bool) bool {
+	if seen[fn] {
+		return true
+	}
+	if seen == nil {
+		seen = make(map[*ssa.Function]bool)
+	}
+	seen[fn] = true
+	known := len(p.sched.starts[fn]) > 0
+	for _, site := range p.sched.callers[fn] {
+		if p.inTestFile(site.Caller.Pos()) {
+			continue
+		}
+		if site.Held.MayHold() || !p.startsWithoutLock(site.Caller, seen) {
+			return false
+		}
+		known = true
+	}
+	if known {
+		return true
+	}
+	if fn.Parent() == nil {
+		return ast.IsExported(fn.Name())
+	}
+	return keptInField(fn)
+}
+
+// keptInField reports whether the code only stores closure fn in fields,
+// such as a callback of tls.Config. If the code passes the closure to a call
+// or returns it, another function can run it with a lock held.
+func keptInField(fn *ssa.Function) bool {
+	kept := false
+	for _, b := range fn.Parent().Blocks {
+		for _, instr := range b.Instrs {
+			mc, ok := instr.(*ssa.MakeClosure)
+			if !ok || mc.Fn != fn {
+				continue
+			}
+			for _, use := range *mc.Referrers() {
+				store, ok := use.(*ssa.Store)
+				if !ok {
+					return false
+				}
+				if _, ok := store.Addr.(*ssa.FieldAddr); !ok {
+					return false
+				}
+				kept = true
+			}
+		}
+	}
+	return kept
+}
+
+// setOnce reports whether write w runs only if the data has no value yet. A
+// reader that saw the value then sees no more changes.
+func setOnce(w *dataAccess) (once bool) {
+	engine.Conditions(w.instr, func(branch *ssa.If, holds bool) {
+		cmp, ok := branch.Cond.(*ssa.BinOp)
+		if !ok || cmp.Op != token.EQL && cmp.Op != token.NEQ || holds != (cmp.Op == token.EQL) {
+			return
+		}
+		zero, ok := cmp.Y.(*ssa.Const)
+		if !ok || !isZero(zero) {
+			return
+		}
+		if load, ok := cmp.X.(*ssa.UnOp); ok && load.Op == token.MUL {
+			if fa, ok := load.X.(*ssa.FieldAddr); ok {
+				field, ok := fieldDatum(fa)
+				once = once || ok && field == w.data
+			}
+		}
+	})
+	return once
+}
+
+func isZero(c *ssa.Const) bool {
+	return c.Value == nil || c.Value.ExactString() == `""` || c.Value.ExactString() == "0"
+}
+
+// lockedRead reports whether the function of r takes lock c only to read the
+// data of r.
+func (p *protection) lockedRead(r *dataAccess, c lockClass) bool {
+	if r.write || !p.takes(r, c) {
+		return false
+	}
+	return !slices.ContainsFunc(p.byFn[r.fi.Fn], func(o *dataAccess) bool {
+		_, held := o.locks[c]
+		return held && (o.write || o.data != r.data)
+	})
+}
+
+// takes reports whether the function of a itself took lock c before a.
+func (p *protection) takes(a *dataAccess, c lockClass) bool {
+	for k := range a.point.Held.Acquired() {
+		if kc, ok := p.class(a.fi.Fn, k); ok && kc == c {
+			return true
+		}
+	}
+	return false
+}
+
+// reportUnlocked reports access a, which holds no lock.
+func (p *protection) reportUnlocked(a *dataAccess, c lockClass, write, read *dataAccess) {
+	p.emitData(a, c, write, "without a lock",
+		report.Evidence{Pos: read.pos, Label: fmt.Sprintf("this function takes %s only to read the data", c)})
+}
+
 // report reports access a, which does not hold lock c. ref is the reference
 // that escaped from the lock, or nil if a holds a different lock.
 func (p *protection) report(a *dataAccess, c lockClass, writes []*dataAccess, ref *origin) {
+	if ref != nil {
+		p.emitData(a, c, writes[0], fmt.Sprintf("after the release of %s, through a reference that was read under that lock", c),
+			report.Evidence{Pos: ref.at.Pos(), Label: fmt.Sprintf("the reference is read under %s here", c), Kind: report.StepConflict})
+		return
+	}
+	var held []string
+	for _, l := range slices.Sorted(maps.Keys(a.locks)) {
+		held = append(held, string(l))
+	}
+	p.emitData(a, c, writes[0], fmt.Sprintf("with %s held, but not %s", strings.Join(held, " and "), c))
+}
+
+// emitData reports that access a, which how describes, does not hold lock c.
+// write holds the lock.
+func (p *protection) emitData(a *dataAccess, c lockClass, write *dataAccess, how string, more ...report.Evidence) {
 	if p.reported[a.pos] {
 		return
 	}
@@ -573,25 +810,14 @@ func (p *protection) report(a *dataAccess, c lockClass, writes []*dataAccess, re
 	if a.write {
 		verb = "written"
 	}
-	w := writes[0]
-	evidence := []report.Evidence{{Pos: w.pos, Label: fmt.Sprintf("written with %s held", c), Kind: report.StepConflict}}
-	var how string
-	if ref != nil {
-		how = fmt.Sprintf("after the release of %s, through a reference that was read under that lock", c)
-		evidence = append(evidence, report.Evidence{Pos: ref.at.Pos(), Label: fmt.Sprintf("the reference is read under %s here", c), Kind: report.StepConflict})
-	} else {
-		var held []string
-		for _, l := range slices.Sorted(maps.Keys(a.locks)) {
-			held = append(held, string(l))
-		}
-		how = fmt.Sprintf("with %s held, but not %s", strings.Join(held, " and "), c)
-	}
+	evidence := []report.Evidence{{Pos: write.pos, Label: fmt.Sprintf("written with %s held", c), Kind: report.StepConflict}}
+	evidence = append(evidence, more...)
 	evidence = append(evidence, report.Evidence{Pos: a.pos, Label: fmt.Sprintf("%s without %s", verb, c), Kind: report.StepConflict})
-	at := p.pass.Fset.Position(w.pos)
+	at := p.pass.Fset.Position(write.pos)
 	f := report.Emit(p.pass, report.RuleProtectedData, a.pos,
 		fmt.Sprintf("%s:%s", engine.Frame(a.fi.Fn).RelString(p.pass.Pkg), a.data),
 		fmt.Sprintf("%s is %s %s; every known write holds %s (e.g. %s at %s:%d)", a.data, verb, how, c,
-			engine.Frame(w.fi.Fn).Name(), filepath.Base(at.Filename), at.Line), evidence)
+			engine.Frame(write.fi.Fn).Name(), filepath.Base(at.Filename), at.Line), evidence)
 	f.Title = fmt.Sprintf("%s is %s without %s", a.data, verb, c)
 	p.findings = append(p.findings, f)
 }

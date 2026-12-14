@@ -27,8 +27,9 @@ func (r *runner) Stop() {
 	<-r.stopped // one finding for each field and function is enough
 }
 
-// A function that does not use the mutex is no evidence.
-func (r *runner) Wait() { <-r.stopped }
+// The function does not use the mutex. But Poll takes the mutex only to read
+// the field: the rule protected-data uses that.
+func (r *runner) Wait() { <-r.stopped } // want `runner.stopped is read without a lock`
 
 // The read is before the release.
 func (r *runner) Poll() bool {

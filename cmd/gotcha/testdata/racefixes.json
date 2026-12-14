@@ -9,13 +9,15 @@
     "repo": "etcd",
     "commit": "afd94a12c558f6a8a90389de071485fed5757b5b",
     "class": "guard",
-    "why": "hash reads the backend and the current revision without the mutexes that Restore holds to replace them."
+    "why": "hash reads the backend and the current revision without the mutexes that Restore holds to replace them.",
+    "found": "protected-data"
   },
   {
     "repo": "etcd",
     "commit": "67a6ef4a3caadff5fd0738b9491177bc3af18c48",
     "class": "guard",
-    "why": "Methods of Client read lg without the mutex that WithLogger holds to write it."
+    "why": "Methods of Client read lg without the mutex that WithLogger holds to write it.",
+    "found": "protected-data"
   },
   {
     "repo": "pebble",
@@ -27,7 +29,8 @@
     "repo": "prometheus",
     "commit": "5f325dd18c88077d00a0e54554b3433696a24664",
     "class": "guard",
-    "why": "The send loops read storeClient without the mutex that SetClient holds to write it."
+    "why": "The send loops read storeClient without the mutex that SetClient holds to write it.",
+    "found": "protected-data"
   },
   {
     "repo": "prometheus",

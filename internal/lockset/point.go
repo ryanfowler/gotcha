@@ -5,6 +5,8 @@ import (
 	"go/types"
 
 	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/facts"
 )
 
 // recordPoint saves the lock state before an instruction that loads or
@@ -79,4 +81,18 @@ func (h Held) Acquired() KeySet {
 		}
 	}
 	return out
+}
+
+// MayHold reports whether the function may hold a lock that it took before
+// this state.
+func (h Held) MayHold() bool {
+	if h.unknown {
+		return true
+	}
+	for _, st := range h.locks {
+		if st.bits&facts.MayIfFree != 0 {
+			return true
+		}
+	}
+	return false
 }
