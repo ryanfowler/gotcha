@@ -33,13 +33,18 @@
     "repo": "prometheus",
     "commit": "da9d8d8ce160cbdbed510696008d673430ef8978",
     "class": "guard",
-    "why": "Manager.TargetsDroppedCounts reads a field of scrapePool without the mutex that Sync holds to write it."
+    "why": "Manager.TargetsDroppedCounts reads a field of scrapePool without the mutex that Sync holds to write it.",
+    "found": "protected-data"
   },
   {
     "repo": "prometheus",
     "commit": "3ab867b66a9d0892ade775380b84c4f69ef84728",
     "class": "guard",
-    "why": "SetScrapeFailureLogger writes the field with one mutex, and Sync reads it with another."
+    "why": "SetScrapeFailureLogger writes the field with one mutex, and Sync reads it with another.",
+    "found": "protected-data",
+    "at": [
+      "scrape/scrape.go:484"
+    ]
   },
   {
     "repo": "syncthing",
@@ -70,13 +75,15 @@
     "repo": "caddy",
     "commit": "325c244ea71a645c224afa1d0b46296ed76ef9fd",
     "class": "escape",
-    "why": "stayUpdated copies a map header with the mutex and ranges over the map without it. AllMatchingCertificates also reads a package variable without its mutex."
+    "why": "stayUpdated copies a map header with the mutex and ranges over the map without it. AllMatchingCertificates also reads a package variable without its mutex.",
+    "found": "protected-data"
   },
   {
     "repo": "consul",
     "commit": "0b580ffd22220813574777df776dd3221d2a673f",
     "class": "escape",
-    "why": "getItemsByLink returns a map that the mutex protects, and its callers range over the map without the mutex."
+    "why": "getItemsByLink returns a map that the mutex protects, and its callers range over the map without the mutex.",
+    "found": "protected-data"
   },
   {
     "repo": "consul",
@@ -112,7 +119,8 @@
     "repo": "moby",
     "commit": "b3df0de61b3b972d4d6ea7db5ee147210d12697b",
     "class": "escape",
-    "why": "Two functions get a network from a map with the read lock and read its field leaving after they release the lock."
+    "why": "Two functions get a network from a map with the read lock and read its field leaving after they release the lock.",
+    "found": "protected-data"
   },
   {
     "repo": "caddy",

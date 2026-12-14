@@ -37,7 +37,7 @@
             "gotcha/v1": "17e1bea7caa8fc5b"
           },
           "ruleId": "uintptr-safepoint",
-          "ruleIndex": 3
+          "ruleIndex": 4
         },
         {
           "codeFlows": [
@@ -140,7 +140,7 @@
             "gotcha/v1": "05596f0a6801f013"
           },
           "ruleId": "legacy-header",
-          "ruleIndex": 7
+          "ruleIndex": 8
         }
       ],
       "tool": {

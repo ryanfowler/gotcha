@@ -19,7 +19,7 @@ const raceBenchFile = "testdata/racefixes.json"
 
 // benchRules are the rules that can find a data race. The benchmark also
 // runs the opt-in rules.
-const benchRules = "races,locks,mixed-atomic-access,unlocked-access-outlier"
+const benchRules = "races,locks,protected-data,mixed-atomic-access,unlocked-access-outlier"
 
 // benchRace is one commit that repairs a data race.
 type benchRace struct {
@@ -37,6 +37,9 @@ type benchRace struct {
 	//   - none: nothing protects the data at any place.
 	Class string `json:"class"`
 	Why   string `json:"why"`
+	// At lists more lines of the race, as "file:line" from before the
+	// commit, for a commit that does not change each side of the race.
+	At []string `json:"at,omitempty"`
 	// Found is the rule that finds the race, or "" if no rule does.
 	Found string `json:"found,omitempty"`
 }
@@ -44,7 +47,7 @@ type benchRace struct {
 // TestRaceBench tells how many real data races gotcha finds. It runs
 // gotcha on the code before each commit of the list. A race counts as
 // found only if a finding has the defect on a line that the commit
-// changes, or on a line next to it.
+// changes, on a line next to it, or on a line that the list names.
 //
 // The test fails if gotcha does not find a race that the list marks as
 // found. It also fails for a race that gotcha finds and the list does not
@@ -87,6 +90,17 @@ func TestRaceBench(t *testing.T) {
 				t.Skip("the corpus does not contain the repository")
 			}
 			lines := changedLines(t, repo, race.Commit)
+			for _, at := range race.At {
+				file, line, _ := strings.Cut(at, ":")
+				n, err := strconv.Atoi(line)
+				if err != nil {
+					t.Fatalf("%s: wrong line %q", raceBenchFile, at)
+				}
+				if lines[file] == nil {
+					lines[file] = make(map[int]bool)
+				}
+				lines[file][n] = true
+			}
 			fix := raceFix{hash: race.Commit, files: slices.Sorted(maps.Keys(lines))}
 			findings, err := findingsBefore(t, repo, fix, benchRules)
 			if err != nil {

@@ -1,0 +1,82 @@
+package lockset
+
+import (
+	"go/token"
+	"go/types"
+
+	"golang.org/x/tools/go/ssa"
+)
+
+// recordPoint saves the lock state before an instruction that loads or
+// changes memory.
+func (fa *funcAnalysis) recordPoint(st *State, instr ssa.Instruction) {
+	switch x := instr.(type) {
+	case *ssa.UnOp:
+		if x.Op != token.MUL {
+			return
+		}
+	case *ssa.Lookup:
+		if _, ok := x.X.Type().Underlying().(*types.Map); !ok {
+			return
+		}
+	case *ssa.Call:
+		if b, ok := x.Call.Value.(*ssa.Builtin); !ok || (b.Name() != "delete" && b.Name() != "clear" && b.Name() != "len") {
+			return
+		}
+	case *ssa.Next:
+		if x.IsString {
+			return
+		}
+	case *ssa.Store, *ssa.MapUpdate, *ssa.Return:
+	default:
+		return
+	}
+	if fa.info.points == nil {
+		fa.info.points = make(map[ssa.Instruction]Held)
+	}
+	fa.info.points[instr] = st.Snapshot()
+	fa.info.pkg = fa.pkg
+}
+
+// Point is the lock state before one memory access.
+type Point struct {
+	Locks   LockSet
+	Maybe   KeySet
+	Unknown bool
+	Held    Held // relative to the entry of the function
+	// LocalUnknown is true if the function itself may hold a lock that
+	// has no name. Unknown also covers the locks of the callers.
+	LocalUnknown bool
+}
+
+// PointAt returns the lock state before instr. It fails if instr is not a
+// reachable memory access.
+func (fi *FuncInfo) PointAt(instr ssa.Instruction) (Point, bool) {
+	h, ok := fi.points[instr]
+	if !ok {
+		return Point{}, false
+	}
+	p := Point{Held: h, LocalUnknown: h.unknown || fi.Opaque}
+	p.Locks, p.Maybe, p.Unknown = fi.Entry.extend(h)
+	p.Unknown = p.Unknown || fi.Opaque
+	return p, true
+}
+
+// PrivateAt reports whether the object behind addr can be one that no
+// other goroutine sees when instr executes.
+func (fi *FuncInfo) PrivateAt(addr ssa.Value, instr ssa.Instruction) bool {
+	a := fi.pkg
+	return fi.Entry.Once || a.runsInInit(fi.Fn) || a.private(fi, fi.maybeFresh, addr, instr) || a.beforeGoroutines(instr)
+}
+
+// Acquired returns the locks that the function itself took before this
+// state and still holds for certain.
+func (h Held) Acquired() KeySet {
+	out := make(KeySet)
+	for k := range h.locks {
+		if h.MustLocal(k) {
+			out[k] = true
+		}
+	}
+	return out
+}

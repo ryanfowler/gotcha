@@ -125,6 +125,9 @@ type FuncInfo struct {
 	Opaque bool
 
 	sites map[ssa.Instruction]*CallSite
+	// points holds the lock state before each memory access.
+	points map[ssa.Instruction]Held
+	pkg    *pkgAnalysis
 	// fresh knows the objects that are new for certain. maybeFresh also
 	// accepts the results of functions that return a new object on some
 	// paths only.
@@ -1207,6 +1210,9 @@ func onlyCalled(param *ssa.Parameter) bool {
 // observe records the field accesses that instr makes. st is the state
 // before instr.
 func (fa *funcAnalysis) observe(st *State, instr ssa.Instruction) {
+	if fa.pkg.mode == modeFull {
+		fa.recordPoint(st, instr)
+	}
 	switch x := instr.(type) {
 	case *ssa.Store:
 		if f := fieldOfAddr(x.Addr); f != nil {

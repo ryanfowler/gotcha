@@ -150,6 +150,9 @@ func (r *runner) run() *Result {
 		r.reportOutliers()
 	}
 	r.checkDeadlocks()
+	if r.cfg.enabled(report.RuleProtectedData) {
+		r.checkProtectedData()
+	}
 
 	res := &Result{Findings: r.findings}
 	for _, name := range names {

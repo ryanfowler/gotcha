@@ -46,6 +46,14 @@ func TestTraps(t *testing.T) {
 	analysistest.Run(t, testdata(t), locks.Analyzer, "inference/traps")
 }
 
+// TestProtectedData tests the uses of data without its lock that no
+// statistics can find.
+func TestProtectedData(t *testing.T) {
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{report.RuleProtectedData: true}
+	analysistest.Run(t, testdata(t), locks.NewAnalyzer(cfg), "inference/protected")
+}
+
 // TestIncludeTests checks that test files are skipped by default and
 // analyzed with -include-tests.
 func TestIncludeTests(t *testing.T) {
