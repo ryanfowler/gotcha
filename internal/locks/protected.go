@@ -112,6 +112,8 @@ func (r *runner) checkProtectedData() {
 	for _, d := range slices.Sorted(maps.Keys(p.data)) {
 		p.check(d)
 	}
+	p.checkHandouts()
+	p.checkSnapshots()
 }
 
 // addContext completes the accesses of one function with the things that
