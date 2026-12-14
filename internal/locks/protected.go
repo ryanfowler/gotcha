@@ -92,7 +92,11 @@ func (r *runner) checkProtectedData() {
 		byFn:    make(map[*ssa.Function][]*dataAccess),
 		aliased: make(map[lockClass]bool),
 	}
+	generated := r.generatedFiles()
 	for _, fi := range r.locks.Funcs {
+		if generated[r.pass.Fset.File(fi.Fn.Pos())] {
+			continue
+		}
 		if !r.cfg.IncludeTests && (r.inTestFile(fi.Fn.Pos()) || r.inTestHelper(fi.Fn.Pos())) {
 			continue
 		}
@@ -161,6 +165,18 @@ func (p *protection) handedOver(param *ssa.Parameter) bool {
 	return true
 }
 
+// generatedFiles returns the files that a program wrote. Such code, for
+// example an encoder, leaves the locks to its callers.
+func (r *runner) generatedFiles() map[*token.File]bool {
+	out := make(map[*token.File]bool)
+	for _, f := range r.pass.Files {
+		if ast.IsGenerated(f) {
+			out[r.pass.Fset.File(f.FileStart)] = true
+		}
+	}
+	return out
+}
+
 // inTestHelper reports whether pos is in a file such as
 // activity_log_testing_util.go: only the tests of other packages use it.
 func (r *runner) inTestHelper(pos token.Pos) bool {
@@ -190,7 +206,7 @@ func (p *protection) collectAccess(fi *lockset.FuncInfo, instr ssa.Instruction) 
 				a.certain = false
 			}
 		}
-		a.private = fi.PrivateAt(base, instr)
+		a.private = fi.PrivateAt(base, instr) || write && p.beforePublish(a)
 		p.data[d] = append(p.data[d], a)
 		p.byFn[fi.Fn] = append(p.byFn[fi.Fn], a)
 	}
@@ -233,6 +249,65 @@ func (p *protection) collectAccess(fi *lockset.FuncInfo, instr ssa.Instruction) 
 		if ok && len(x.Call.Args) > 0 && isMap(x.Call.Args[0].Type()) {
 			contents(x.Call.Args[0], b.Name() != "len", x.Pos())
 		}
+	}
+}
+
+// beforePublish reports whether write a changes an object before the function
+// stores that object in shared data, or a new map that the function put in the
+// place of the shared one. Other code can get the object only after the
+// function releases the lock.
+func (p *protection) beforePublish(a *dataAccess) bool {
+	fa, isField := a.base.(*ssa.FieldAddr)
+	if !isField && a.from == nil {
+		return false
+	}
+	if isField && a.from != nil {
+		return false // the object is already in shared data
+	}
+	after := false
+	for _, b := range a.fi.Fn.Blocks {
+		for _, instr := range b.Instrs {
+			switch x := instr.(type) {
+			case *ssa.MapUpdate:
+				if isField && sameObject(x.Value, fa.X) && engine.MayPrecede(a.instr, x, nil) {
+					after = true
+				}
+			case *ssa.Store:
+				field, ok := x.Addr.(*ssa.FieldAddr)
+				if !ok {
+					continue
+				}
+				if isField {
+					after = after || sameObject(x.Val, fa.X) && engine.MayPrecede(a.instr, x, nil)
+					continue
+				}
+				d, ok := fieldDatum(field)
+				if _, fresh := x.Val.(*ssa.MakeMap); ok && fresh && d == a.from.data && engine.Dominates(x, a.instr) {
+					after = true
+				}
+			}
+		}
+	}
+	return after
+}
+
+// sameObject reports whether pointer inner leads to the object behind outer, or
+// to a struct inside that object.
+func sameObject(outer, inner ssa.Value) bool {
+	for {
+		if outer == inner {
+			return true
+		}
+		a, ok1 := outer.(*ssa.UnOp)
+		b, ok2 := inner.(*ssa.UnOp)
+		if ok1 && ok2 && a.Op == token.MUL && b.Op == token.MUL && a.X == b.X {
+			return true // two loads of one variable
+		}
+		fa, ok := inner.(*ssa.FieldAddr)
+		if !ok {
+			return false
+		}
+		inner = fa.X
 	}
 }
 
@@ -460,39 +535,67 @@ func (p *protection) guards(d datum) (locks map[lockClass][]*dataAccess) {
 	return locks
 }
 
-// check reports the accesses to d that do not hold its lock, at most one for
-// each function.
+// violation is an access that does not hold lock c, although write holds it.
+type violation struct {
+	*dataAccess
+	c        lockClass
+	write    *dataAccess
+	how      string            // how the access relates to the lock
+	evidence []report.Evidence // why the lock protects the data at the access
+}
+
+// check reports the accesses to d that do not hold its lock. They are one
+// defect, and thus one finding, with at most one place in each function.
 func (p *protection) check(d datum) {
 	locks := p.guards(d)
 	if len(locks) == 0 {
 		return
 	}
+	var found []violation
 	seen := make(map[*ssa.Function]bool)
 	for _, a := range p.data[d] {
-		if a.private || seen[a.fi.Fn] {
+		if a.private || seen[a.fi.Fn] || p.reported[a.pos] {
 			continue
 		}
 		for _, c := range slices.Sorted(maps.Keys(locks)) {
 			if _, held := a.locks[c]; held || a.maybe[c] {
 				continue
 			}
-			if rel := p.escaped(a, c); rel != nil {
+			if v, ok := p.violates(a, c, locks); ok {
 				seen[a.fi.Fn] = true
-				p.report(a, c, locks[c], rel)
-				break
-			}
-			if p.wrongLock(a, c, locks) {
-				seen[a.fi.Fn] = true
-				p.report(a, c, locks[c], nil)
-				break
-			}
-			if w, reader := p.unlocked(a, c, locks[c]); w != nil {
-				seen[a.fi.Fn] = true
-				p.reportUnlocked(a, c, w, reader)
+				found = append(found, v)
 				break
 			}
 		}
 	}
+	if len(found) > 0 {
+		p.report(found)
+	}
+}
+
+// violates reports whether the code shows that access a needs lock c.
+func (p *protection) violates(a *dataAccess, c lockClass, locks map[lockClass][]*dataAccess) (violation, bool) {
+	v := violation{dataAccess: a, c: c, write: locks[c][0]}
+	if ref := p.escaped(a, c); ref != nil {
+		v.how = fmt.Sprintf("after the release of %s, through a reference that was read under that lock", c)
+		v.evidence = []report.Evidence{{Pos: ref.at.Pos(), Label: fmt.Sprintf("the reference is read under %s here", c), Kind: report.StepConflict}}
+		return v, true
+	}
+	if p.wrongLock(a, c, locks) {
+		var held []string
+		for _, l := range slices.Sorted(maps.Keys(a.locks)) {
+			held = append(held, string(l))
+		}
+		v.how = fmt.Sprintf("with %s held, but not %s", strings.Join(held, " and "), c)
+		return v, true
+	}
+	if w, read := p.unlocked(a, c, locks[c]); w != nil {
+		v.write = w
+		v.how = "without a lock"
+		v.evidence = []report.Evidence{{Pos: read.pos, Label: fmt.Sprintf("this function takes %s only to read the data", c)}}
+		return v, true
+	}
+	return v, false
 }
 
 // escaped reports whether access a uses a reference that the code read
@@ -615,6 +718,10 @@ func (p *protection) wrongLock(a *dataAccess, c lockClass, locks map[lockClass][
 		if _, ok := a.locks[g]; ok || a.maybe[g] {
 			return false
 		}
+	}
+	// A caller can hold a lock that has no name in this function.
+	if !a.certain && !ast.IsExported(engine.Frame(a.fi.Fn).Name()) && !p.startsWithoutLock(a.fi.Fn, nil) {
+		return false
 	}
 	// The object must be shared: the function gets it from shared data,
 	// or from its caller.
@@ -778,46 +885,39 @@ func (p *protection) takes(a *dataAccess, c lockClass) bool {
 	return false
 }
 
-// reportUnlocked reports access a, which holds no lock.
-func (p *protection) reportUnlocked(a *dataAccess, c lockClass, write, read *dataAccess) {
-	p.emitData(a, c, write, "without a lock",
-		report.Evidence{Pos: read.pos, Label: fmt.Sprintf("this function takes %s only to read the data", c)})
-}
+// maxPlaces is the maximum number of other places that a finding lists.
+const maxPlaces = 10
 
-// report reports access a, which does not hold lock c. ref is the reference
-// that escaped from the lock, or nil if a holds a different lock.
-func (p *protection) report(a *dataAccess, c lockClass, writes []*dataAccess, ref *origin) {
-	if ref != nil {
-		p.emitData(a, c, writes[0], fmt.Sprintf("after the release of %s, through a reference that was read under that lock", c),
-			report.Evidence{Pos: ref.at.Pos(), Label: fmt.Sprintf("the reference is read under %s here", c), Kind: report.StepConflict})
-		return
+// report reports one finding for violations of the same data. The first one is
+// the place of the finding, and the others are evidence.
+func (p *protection) report(found []violation) {
+	v := found[0]
+	evidence := []report.Evidence{{Pos: v.write.pos, Label: fmt.Sprintf("written with %s held", v.c), Kind: report.StepConflict}}
+	evidence = append(evidence, v.evidence...)
+	for i, o := range found {
+		p.reported[o.pos] = true
+		if i <= maxPlaces {
+			evidence = append(evidence, report.Evidence{Pos: o.pos, Label: fmt.Sprintf("%s without %s", o.verb(), o.c), Kind: report.StepConflict})
+		}
 	}
-	var held []string
-	for _, l := range slices.Sorted(maps.Keys(a.locks)) {
-		held = append(held, string(l))
+	more := ""
+	if n := len(found) - 1; n == 1 {
+		more = "; 1 other function does the same"
+	} else if n > 1 {
+		more = fmt.Sprintf("; %d other functions do the same", n)
 	}
-	p.emitData(a, c, writes[0], fmt.Sprintf("with %s held, but not %s", strings.Join(held, " and "), c))
-}
-
-// emitData reports that access a, which how describes, does not hold lock c.
-// write holds the lock.
-func (p *protection) emitData(a *dataAccess, c lockClass, write *dataAccess, how string, more ...report.Evidence) {
-	if p.reported[a.pos] {
-		return
-	}
-	p.reported[a.pos] = true
-	verb := "read"
-	if a.write {
-		verb = "written"
-	}
-	evidence := []report.Evidence{{Pos: write.pos, Label: fmt.Sprintf("written with %s held", c), Kind: report.StepConflict}}
-	evidence = append(evidence, more...)
-	evidence = append(evidence, report.Evidence{Pos: a.pos, Label: fmt.Sprintf("%s without %s", verb, c), Kind: report.StepConflict})
-	at := p.pass.Fset.Position(write.pos)
-	f := report.Emit(p.pass, report.RuleProtectedData, a.pos,
-		fmt.Sprintf("%s:%s", engine.Frame(a.fi.Fn).RelString(p.pass.Pkg), a.data),
-		fmt.Sprintf("%s is %s %s; every known write holds %s (e.g. %s at %s:%d)", a.data, verb, how, c,
-			engine.Frame(write.fi.Fn).Name(), filepath.Base(at.Filename), at.Line), evidence)
-	f.Title = fmt.Sprintf("%s is %s without %s", a.data, verb, c)
+	at := p.pass.Fset.Position(v.write.pos)
+	f := report.Emit(p.pass, report.RuleProtectedData, v.pos,
+		fmt.Sprintf("%s:%s", engine.Frame(v.fi.Fn).RelString(p.pass.Pkg), v.data),
+		fmt.Sprintf("%s is %s %s; every known write holds %s (e.g. %s at %s:%d)%s", v.data, v.verb(), v.how, v.c,
+			engine.Frame(v.write.fi.Fn).Name(), filepath.Base(at.Filename), at.Line, more), evidence)
+	f.Title = fmt.Sprintf("%s is %s without %s", v.data, v.verb(), v.c)
 	p.findings = append(p.findings, f)
+}
+
+func (a *dataAccess) verb() string {
+	if a.write {
+		return "written"
+	}
+	return "read"
 }

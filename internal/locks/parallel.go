@@ -20,6 +20,9 @@ type schedule struct {
 	// kept holds the methods that the package keeps as values in its own
 	// structs. Their callers are in the package, but they are not known.
 	kept map[types.Object]bool
+	// replicas holds one method of each type that implements raft.FSM. It
+	// stands for all the methods that the raft library calls one at a time.
+	replicas map[*types.TypeName]*ssa.Function
 }
 
 // root is a place where a run of the package begins.
@@ -36,6 +39,8 @@ func newSchedule(funcs []*lockset.FuncInfo) *schedule {
 		callers: make(map[*ssa.Function][]*lockset.CallSite),
 		starts:  make(map[*ssa.Function][]*lockset.CallSite),
 		kept:    make(map[types.Object]bool),
+
+		replicas: make(map[*types.TypeName]*ssa.Function),
 	}
 	for _, fi := range funcs {
 		s.infos[fi.Fn] = fi
@@ -142,12 +147,55 @@ func (s *schedule) roots(at ssa.Instruction, want func(root) bool) []root {
 			if r.started && len(s.starts[fn]) == 0 || !r.started && !s.calledFromOutside(fn) {
 				continue
 			}
+			r.fn = s.serialized(r.fn)
 			if want(r) && !slices.Contains(out, r) {
 				out = append(out, r)
 			}
 		}
 	})
 	return out
+}
+
+// serialized returns one function that stands for all the functions that never
+// run at the same time as fn: the raft library calls the methods of a
+// raft.FSM one at a time.
+func (s *schedule) serialized(fn *ssa.Function) *ssa.Function {
+	switch fn.Name() {
+	case "Apply", "ApplyBatch", "Snapshot", "Restore":
+	default:
+		return fn
+	}
+	recv := fn.Signature.Recv()
+	if recv == nil || !isRaftFSM(recv.Type()) {
+		return fn
+	}
+	t := recv.Type()
+	if ptr, ok := t.Underlying().(*types.Pointer); ok {
+		t = ptr.Elem()
+	}
+	named, ok := types.Unalias(t).(*types.Named)
+	if !ok {
+		return fn
+	}
+	if s.replicas[named.Obj()] == nil {
+		s.replicas[named.Obj()] = fn
+	}
+	return s.replicas[named.Obj()]
+}
+
+// isRaftFSM reports whether t has the method Apply(*raft.Log).
+func isRaftFSM(t types.Type) bool {
+	obj, _, _ := types.LookupFieldOrMethod(t, true, nil, "Apply")
+	apply, ok := obj.(*types.Func)
+	if !ok || apply.Signature().Params().Len() != 1 {
+		return false
+	}
+	ptr, ok := apply.Signature().Params().At(0).Type().(*types.Pointer)
+	if !ok {
+		return false
+	}
+	log, ok := types.Unalias(ptr.Elem()).(*types.Named)
+	return ok && log.Obj().Name() == "Log" && log.Obj().Pkg() != nil && log.Obj().Pkg().Path() == "github.com/hashicorp/raft"
 }
 
 // calledFromOutside reports whether code that the analysis does not see can
