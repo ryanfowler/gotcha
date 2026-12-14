@@ -81,7 +81,7 @@ func (c *checker) withGuards(body *summary, accesses []access) []access {
 			// the access runs when the function ends on any path.
 			res.blind = guardedDefer
 		} else if res, ok = found[a.at.Block()]; !ok {
-			r.locs, r.blind = nil, false
+			r.locs, r.blind, r.seen = nil, false, nil
 			visitGuards(a.at, func(g guard) bool {
 				if g.loop {
 					if g.counts() {
@@ -334,10 +334,11 @@ func movedGuards(a *access, move func(engine.Location) (engine.Location, bool)) 
 // importHidden adds to s the writes that a call of inner can make but
 // does not make on every path.
 func (c *checker) importHidden(s *summary, call ssa.CallInstruction, inner *summary, t target) {
-	if len(inner.opaque) > 0 || inner.hiddenFull {
+	if len(inner.opaque) > 0 {
 		// The call passes its arguments on to code without a summary.
 		s.opaque = append(s.opaque, call)
 	}
+	s.hiddenFull = s.hiddenFull || inner.hiddenFull
 	c.markCertainAccesses(inner)
 	var move func(engine.Location) (engine.Location, bool)
 	add := func(l engine.Location) {
@@ -359,6 +360,11 @@ func (c *checker) importHidden(s *summary, call ssa.CallInstruction, inner *summ
 }
 
 func (s *summary) addHidden(at ssa.Instruction, l engine.Location) {
+	for _, h := range s.hidden {
+		if h.at == at && h.loc.Same(l) {
+			return
+		}
+	}
 	if len(s.hidden) == maxHidden {
 		s.hiddenFull = true
 		return
@@ -379,6 +385,16 @@ func (c *checker) undecided(s *summary, g spawn) []access {
 	}
 	if !guarded {
 		return g.accesses
+	}
+	if s.hiddenFull {
+		// The function can change memory that the summary does not hold.
+		var out []access
+		for _, x := range g.accesses {
+			if !x.blind && len(x.guards) == 0 {
+				out = append(out, x)
+			}
+		}
+		return out
 	}
 	before := func(at ssa.Instruction) bool {
 		return at == g.at || engine.MayPrecede(at, g.at, nil)
