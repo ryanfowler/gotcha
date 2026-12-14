@@ -26,11 +26,19 @@ type Location struct {
 	// a field, "[k]" for a constant array index, "*" for a pointer load,
 	// "[]" for the contents of a map, "[*]" for every element of a slice
 	// or map (full range), or "[?]" for some element (lookup/index).
+	// The last step can be SomeState.
 	Path string
 
 	name  string          // the source name of the root, if it has one
 	birth ssa.Instruction // overrides Root as birth when non-nil (e.g. loop element)
 }
+
+// SomeState is the last step of a path to a part of an object that the
+// analysis cannot name: the state that a method of another package uses.
+// It overlaps the whole object and other unnamed state of the object. It
+// does not overlap a field with a name, because nothing tells that the
+// method uses that field.
+const SomeState = ".~"
 
 // Same reports whether l and o are the same location.
 func (l Location) Same(o Location) bool { return l.Root == o.Root && l.Path == o.Path }
@@ -155,7 +163,8 @@ func (l Location) String() string {
 		}
 		name = types.TypeString(t, func(*types.Package) string { return "" })
 	}
-	return name + strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(l.Path, "*", ""), "[]", "[...]"), "[0..]", "[...]")
+	path := strings.TrimSuffix(l.Path, SomeState)
+	return name + strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(path, "*", ""), "[]", "[...]"), "[0..]", "[...]")
 }
 
 // Locator finds the locations that the code of a function uses.

@@ -53,7 +53,7 @@ func (c *checker) checkAtomics() {
 // needed to export the package's AtomicFields fact, skipping all diagnostic
 // reporting and foreign/global checks.
 func (c *checker) exportAtomicsOnly() {
-	if skipFactPkg(c.pass.Pkg.Path()) {
+	if skipAtomicFacts(c.pass.Pkg.Path()) {
 		return
 	}
 	atomics, plain := c.collectAtomicTouches(true)
@@ -145,7 +145,7 @@ func (c *checker) collectAtomicTouches(exportedOnly bool) (map[engine.FieldKey][
 }
 
 func (c *checker) exportAtomicFields(atomics map[engine.FieldKey][]*lockset.Touch, keys []engine.FieldKey, plain map[engine.FieldKey][]*lockset.Touch) {
-	if skipFactPkg(c.pass.Pkg.Path()) {
+	if skipAtomicFacts(c.pass.Pkg.Path()) {
 		return
 	}
 	var af facts.AtomicFields
@@ -207,7 +207,7 @@ func (c *checker) checkForeignAtomics() {
 	foreign := make(map[engine.FieldKey]facts.AtomicField)
 	foreignPlain := make(map[engine.FieldKey]facts.PlainField)
 	for _, pf := range c.pass.AllPackageFacts() {
-		if pf.Package == c.pass.Pkg || skipFactPkg(pf.Package.Path()) {
+		if pf.Package == c.pass.Pkg || skipAtomicFacts(pf.Package.Path()) {
 			continue
 		}
 		if af, ok := pf.Fact.(*facts.AtomicFields); ok {
@@ -834,4 +834,10 @@ func wordAtomicType(t types.Type) string {
 		return "Pointer"
 	}
 	return ""
+}
+
+// skipAtomicFacts reports whether the analysis uses no AtomicFields fact
+// of a package.
+func skipAtomicFacts(path string) bool {
+	return skipFactPkg(path) || onlyAccessFacts(path)
 }

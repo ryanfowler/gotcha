@@ -18,19 +18,23 @@ const (
 	maxFactSpawns   = 10
 )
 
+// skipFactPkg reports whether the analysis uses no facts of a package.
+// The analysis has its own model of the synchronization packages.
 func skipFactPkg(path string) bool {
-	if path == "net/url" {
-		return false
-	}
-	if purePackages[path] {
-		return true
-	}
 	switch path {
 	case "sync", "sync/atomic", "testing", "testing/synctest", "internal/synctest",
 		"golang.org/x/sync/errgroup", "golang.org/x/sync/semaphore", "golang.org/x/sync/singleflight":
 		return true
 	}
 	return strings.HasPrefix(path, "internal/") || strings.HasPrefix(path, "runtime/")
+}
+
+// onlyAccessFacts reports whether the analysis uses only the accesses of
+// the facts of a package. The table purePackages gives the order of a
+// call into such a package, and the facts tell which memory the call
+// uses.
+func onlyAccessFacts(path string) bool {
+	return purePackages[path] && path != "net/url"
 }
 
 // pureRaceSummary is a shared read-only RaceSummary for exported functions
@@ -114,11 +118,7 @@ func (c *checker) exportFacts() {
 			rs.Ends = s.ends
 			if len(s.accesses) > 0 || len(s.spawns) > 0 {
 				retObjs := c.returnedObjects(s)
-				c.markCertainAccesses(s)
-				for _, a := range s.accesses {
-					if a.uncertain {
-						continue
-					}
+				for _, a := range c.certain(s) {
 					if ra, ok := encodeAccess(fn, retObjs, a, s.freeAt(a.at), s.afterAt(a.at)); ok {
 						rs.Accesses = append(rs.Accesses, ra)
 						if len(rs.Accesses) >= maxFactAccesses {
@@ -523,19 +523,34 @@ func encodeAccess(fn *ssa.Function, retObjs map[ssa.Value]int, a access, enter s
 	return ra, true
 }
 
+// lookupFact returns the fact of a function of another package. It has
+// no result for a package of onlyAccessFacts.
 func (c *checker) lookupFact(fn *ssa.Function) (*facts.RaceSummary, bool) {
 	if c.orders == nil {
 		return nil, false
 	}
-	return c.orders.lookupFact(fn)
+	return c.orders.lookupFact(fn, false)
 }
 
-func (o *orders) lookupFact(fn *ssa.Function) (*facts.RaceSummary, bool) {
+// accessFact is as lookupFact, but it also has a result for a package of
+// onlyAccessFacts. That result contains only accesses.
+func (c *checker) accessFact(fn *ssa.Function) (*facts.RaceSummary, bool) {
+	if c.orders == nil {
+		return nil, false
+	}
+	return c.orders.lookupFact(fn, true)
+}
+
+func (o *orders) lookupFact(fn *ssa.Function, accesses bool) (*facts.RaceSummary, bool) {
 	if fn == nil || o.pass == nil {
 		return nil, false
 	}
 	obj, ok := fn.Object().(*types.Func)
 	if !ok || obj == nil || obj.Pkg() == nil || obj.Pkg() == o.pass.Pkg || skipFactPkg(obj.Pkg().Path()) {
+		return nil, false
+	}
+	accessOnly := onlyAccessFacts(obj.Pkg().Path())
+	if accessOnly && !accesses {
 		return nil, false
 	}
 	if cached, seen := o.foreignFacts[obj]; seen {
@@ -544,6 +559,9 @@ func (o *orders) lookupFact(fn *ssa.Function) (*facts.RaceSummary, bool) {
 	var rs facts.RaceSummary
 	var res *facts.RaceSummary
 	if o.pass.ImportObjectFact(obj, &rs) {
+		if accessOnly {
+			rs = facts.RaceSummary{Through: uint16(everySignal), Accesses: rs.Accesses}
+		}
 		res = &rs
 	}
 	if o.foreignFacts == nil {
@@ -564,7 +582,7 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 			args = append([]ssa.Value{common.Value}, args...)
 		}
 	}
-	rs, ok := c.lookupFact(callee)
+	rs, ok := c.accessFact(callee)
 	if !ok {
 		return
 	}
@@ -887,7 +905,7 @@ func (c *checker) foreignHasSpawns(call *ssa.Call) bool {
 
 // foreignFact returns the exported RaceSummary of a foreign function, if available.
 func (o *orders) foreignFact(fn *ssa.Function) (facts.RaceSummary, bool) {
-	if rs, ok := o.lookupFact(fn); ok {
+	if rs, ok := o.lookupFact(fn, false); ok {
 		return *rs, true
 	}
 	return facts.RaceSummary{}, false

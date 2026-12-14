@@ -49,6 +49,14 @@ func TestTraps(t *testing.T) {
 	analysistest.Run(t, testdata(t), diagOnly(races.Analyzer), "races/traps", "races/idle")
 }
 
+// TestDerivedEffects checks the effects of the standard library that
+// the analysis finds in the source of the library. The models are off.
+func TestDerivedEffects(t *testing.T) {
+	races.SetModelsOff(true)
+	defer races.SetModelsOff(false)
+	analysistest.Run(t, testdata(t), diagOnly(races.Analyzer), "races/derived", "races/traps")
+}
+
 func TestMixedAtomic(t *testing.T) {
 	analysistest.Run(t, testdata(t), diagOnly(races.Analyzer), "races/atomics")
 }

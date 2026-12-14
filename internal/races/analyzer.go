@@ -36,7 +36,8 @@
 // argument has a summary for each argument (callback.go). A wait on a
 // channel that the goroutine does not use orders nothing (hear.go), and
 // neither does any wait if the goroutine signals only on objects that
-// its function keeps (audience.go).
+// its function keeps (audience.go). A call makes an access for certain if
+// the accesses of its branches cover each path to a return (cover.go).
 package races
 
 import (
