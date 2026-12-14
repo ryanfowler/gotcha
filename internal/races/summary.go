@@ -1189,7 +1189,7 @@ func (c *checker) locator() engine.Locator {
 	if c.baseLocator.Stable != nil {
 		return c.baseLocator
 	}
-	return engine.Locator{Stable: c.stable, StableMap: c.stableMap}
+	return engine.Locator{Stable: c.stable, StableMap: c.stableMap, Result: c.resultLocation}
 }
 
 func (c *checker) locatorFor(ctx context) engine.Locator {
@@ -1198,6 +1198,7 @@ func (c *checker) locatorFor(ctx context) engine.Locator {
 	}
 	return engine.Locator{
 		StableMap: c.stableMap,
+		Result:    c.resultLocation,
 		Stable: func(addr ssa.Value) bool {
 			if c.stable(addr) {
 				return true

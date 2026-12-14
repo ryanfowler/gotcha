@@ -37,7 +37,9 @@
 // channel that the goroutine does not use orders nothing (hear.go), and
 // neither does any wait if the goroutine signals only on objects that
 // its function keeps (audience.go). A call makes an access for certain if
-// the accesses of its branches cover each path to a return (cover.go).
+// the accesses of its branches cover each path to a return (cover.go). A
+// call of a function that returns the same object each time names that
+// object (result.go).
 package races
 
 import (
@@ -118,18 +120,19 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			prog := pass.ResultOf[engine.Analyzer].(*engine.Program)
 			c := &checker{
-				pass:      pass,
-				cfg:       cfg,
-				prog:      prog,
-				locks:     make(map[*ssa.Function]*lockset.FuncInfo),
-				orders:    newOrders(pass, prog),
-				reported:  make(map[token.Pos]bool),
-				pairs:     make(map[[2]token.Pos]bool),
-				flows:     make(map[*ssa.Function]*flow),
-				summaries: make(map[summaryKey]*summary),
-				reached:   make(map[summaryKey]map[*ssa.Function]bool),
+				pass:        pass,
+				cfg:         cfg,
+				prog:        prog,
+				locks:       make(map[*ssa.Function]*lockset.FuncInfo),
+				orders:      newOrders(pass, prog),
+				reported:    make(map[token.Pos]bool),
+				pairs:       make(map[[2]token.Pos]bool),
+				flows:       make(map[*ssa.Function]*flow),
+				summaries:   make(map[summaryKey]*summary),
+				sameResults: make(map[*ssa.Function]*engine.Location),
+				reached:     make(map[summaryKey]map[*ssa.Function]bool),
 			}
-			c.baseLocator = engine.Locator{Stable: c.stable, StableMap: c.stableMap}
+			c.baseLocator = engine.Locator{Stable: c.stable, StableMap: c.stableMap, Result: c.resultLocation}
 			for _, fi := range pass.ResultOf[locksetAnalyzer].(*lockset.Result).Funcs {
 				c.locks[fi.Fn] = fi
 			}
@@ -185,15 +188,19 @@ type checker struct {
 	reassigned        map[engine.FieldKey]bool
 	reassignedGlobals map[*ssa.Global]bool
 
-	flows      map[*ssa.Function]*flow
-	summaries  map[summaryKey]*summary
-	reached    map[summaryKey]map[*ssa.Function]bool // see runs
-	special    []*summary                            // the summaries that have a context and goroutines
-	fieldChans map[engine.FieldKey]*fieldChanInfo    // lazily computed closed-world unexported channel fields
-	starterFns map[*ssa.Function]bool                // functions that start a goroutine, directly or via callees
-	stableMaps map[*ssa.MakeMap]bool                 // cached immutable-after-init local maps
-	localWGs   map[*ssa.Alloc]*localWGInfo           // cached local WaitGroup inspections
-	fieldWGs   map[engine.FieldKey]*fieldWGInfo      // lazily computed closed-world unexported WaitGroup fields
+	flows       map[*ssa.Function]*flow
+	summaries   map[summaryKey]*summary
+	sameResults map[*ssa.Function]*engine.Location // see sameResult
+	// looseGlobals and looseFields are filled by findLooseCells.
+	looseGlobals map[*ssa.Global]bool
+	looseFields  map[engine.FieldKey]bool
+	reached      map[summaryKey]map[*ssa.Function]bool // see runs
+	special      []*summary                            // the summaries that have a context and goroutines
+	fieldChans   map[engine.FieldKey]*fieldChanInfo    // lazily computed closed-world unexported channel fields
+	starterFns   map[*ssa.Function]bool                // functions that start a goroutine, directly or via callees
+	stableMaps   map[*ssa.MakeMap]bool                 // cached immutable-after-init local maps
+	localWGs     map[*ssa.Alloc]*localWGInfo           // cached local WaitGroup inspections
+	fieldWGs     map[engine.FieldKey]*fieldWGInfo      // lazily computed closed-world unexported WaitGroup fields
 
 	confinedObjs map[*ssa.Function]*confined              // see confinedIn
 	called       map[*ssa.Function]map[*ssa.Function]bool // see calls

@@ -177,6 +177,10 @@ type Locator struct {
 	// its initial population. When true, constant-key lookups on the map
 	// return the same value at every access.
 	StableMap func(m ssa.Value) bool
+	// Result returns the location that the result of a call points to,
+	// if each call with the same arguments returns the same object. It
+	// can be nil.
+	Result func(call *ssa.Call) (Location, bool)
 
 	steps int // the variables that the search went through
 }
@@ -311,6 +315,12 @@ func (lc Locator) Locate(v ssa.Value) (Location, bool) {
 	case *ssa.UnOp:
 		if isLoad(x) {
 			return lc.locateLoaded(x)
+		}
+	case *ssa.Call:
+		if lc.Result != nil {
+			if l, ok := lc.Result(x); ok {
+				return l, true
+			}
 		}
 	}
 	return Location{Root: v}, true
