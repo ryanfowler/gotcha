@@ -116,6 +116,10 @@ type spawn struct {
 	// always is true if the goroutine starts each time that at runs and
 	// returns. It is false if that is not certain.
 	always bool
+	// quiet is true if a go statement or a timer starts the goroutine:
+	// nothing signals when the goroutine ends. It is false for a goroutine
+	// of a group, and if the start is not known.
+	quiet bool
 	// starts gives the channel sets that a path from the start of at to
 	// the go statement can avoid.
 	starts signals
@@ -704,6 +708,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		s.spawns = append(s.spawns, spawn{
 			at: call, pos: call.Pos(), body: target.fn, ctx: target.ctx, starts: everySignal, leaves: everySignal,
 			always:        isGoStatement(call),
+			quiet:         end == byIdle && !isParallelBench && !isHTTPHandler,
 			parallelBench: isParallelBench, httpHandler: isHTTPHandler, httpMux: httpMux, hasHTTPMux: hasHTTPMux,
 			accesses: thread(called, false, goWhole, func(a access) channel { return rest(a) | end }, nil, nil, true),
 		})
@@ -729,6 +734,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			}
 			s.spawns = append(s.spawns, spawn{
 				at: call, pos: g.pos, body: g.body, ctx: g.ctx, starts: everySignal, leaves: everySignal,
+				quiet:           g.quiet,
 				parallelSubtest: g.parallelSubtest, parallelBench: g.parallelBench,
 				accesses: accesses,
 			})
@@ -773,6 +779,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			s.addSpawnAtEnd(c, d, spawn{
 				pos: g.pos, body: g.body, ctx: g.ctx,
 				starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
+				quiet:           g.quiet,
 				parallelSubtest: g.parallelSubtest, parallelBench: g.parallelBench,
 				accesses: thread(g.accesses, false, asIs, nothing, nil, nil, false),
 			})
@@ -815,6 +822,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		s.spawns = append(s.spawns, spawn{
 			at: call, pos: g.pos, body: g.body, ctx: g.ctx, starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
 			always:          g.always && inner.alwaysRuns(g.at),
+			quiet:           g.quiet,
 			parallelSubtest: g.parallelSubtest, parallelBench: g.parallelBench,
 			accesses: thread(g.accesses, false, asIs, nothing, nil, nil, false),
 		})
@@ -965,6 +973,7 @@ func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, c
 			s.spawns = append(s.spawns, spawn{
 				at: call, pos: g.pos, body: g.body, ctx: g.ctx,
 				starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
+				quiet:           g.quiet,
 				parallelSubtest: g.parallelSubtest, parallelBench: g.parallelBench,
 				accesses: out,
 			})

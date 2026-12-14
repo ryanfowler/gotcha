@@ -34,7 +34,9 @@
 // function (flow.go) tells what its paths wait for, and the orders
 // (order.go) tell what one instruction waits for. A function that runs its
 // argument has a summary for each argument (callback.go). A wait on a
-// channel that the goroutine does not use orders nothing (hear.go).
+// channel that the goroutine does not use orders nothing (hear.go), and
+// neither does any wait if the goroutine signals only on objects that
+// its function keeps (audience.go).
 package races
 
 import (
@@ -191,6 +193,11 @@ type checker struct {
 	stableMaps map[*ssa.MakeMap]bool                 // cached immutable-after-init local maps
 	localWGs   map[*ssa.Alloc]*localWGInfo           // cached local WaitGroup inspections
 	fieldWGs   map[engine.FieldKey]*fieldWGInfo      // lazily computed closed-world unexported WaitGroup fields
+
+	confinedObjs map[*ssa.Function]*confined              // see confinedIn
+	called       map[*ssa.Function]map[*ssa.Function]bool // see calls
+	audiences    map[audienceKey]*audience                // see audience
+	idle         *bool                                    // see waitsForIdle
 
 	reported map[token.Pos]bool
 	pairs    map[[2]token.Pos]bool // the races that have a finding

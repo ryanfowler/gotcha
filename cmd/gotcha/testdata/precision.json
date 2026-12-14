@@ -24,6 +24,18 @@
       }
     ]
   },
+  "moby": {
+    "commit": "b006e92f1dfd",
+    "findings": [
+      {
+        "rule": "goroutine-race",
+        "file": "daemon/container/monitor.go",
+        "symbol": "(*Container).Reset:container.LogCopier",
+        "code": "container.LogCopier = nil",
+        "why": "The goroutine reads container.LogCopier when it starts. Reset stops its wait for the goroutine when the timer fires, and then assigns nil to the field. If the goroutine did not run before the timer fired, the read and the write have no order."
+      }
+    ]
+  },
   "tailscale": {
     "commit": "3970a74867ac",
     "findings": [
