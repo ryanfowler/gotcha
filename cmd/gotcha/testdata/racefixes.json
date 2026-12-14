@@ -92,19 +92,22 @@
     "repo": "consul",
     "commit": "fa4577d1a97d6a165e9d794e7edd5c779a01bf06",
     "class": "escape",
-    "why": "The local state stores and changes a service that its caller, and readers without the mutex, also use."
+    "why": "The local state stores and changes a service that its caller, and readers without the mutex, also use.",
+    "found": "protected-data"
   },
   {
     "repo": "consul",
     "commit": "1eac39ae9c290431faf71e396559dc896d453436",
     "class": "escape",
-    "why": "updateSyncState changes a service that other code got from the state and reads without the mutex."
+    "why": "updateSyncState changes a service that other code got from the state and reads without the mutex.",
+    "found": "protected-data"
   },
   {
     "repo": "consul",
     "commit": "0acfc2c65bf48098431fea7e28430873445c7048",
     "class": "escape",
-    "why": "The code changes an object that it loads from an atomic.Value. Readers use the same object."
+    "why": "The code changes an object that it loads from an atomic.Value. Readers use the same object.",
+    "found": "protected-data"
   },
   {
     "repo": "pebble",
