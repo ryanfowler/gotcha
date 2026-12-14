@@ -534,7 +534,6 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		s.addRelay(ord)
 	}
 	if !known {
-		c.meter.unknownCall(call, isGo)
 		if isGo {
 			if a, ok := c.directTestFatalAccess(call, value, goEnter); ok {
 				s.spawns = append(s.spawns, spawn{
@@ -554,6 +553,10 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 				return
 			}
 		}
+		if x, ok := call.(*ssa.Call); ok && !isGo && !isOnce && value == common.Value && c.importEachCallee(s, x, held) {
+			return
+		}
+		c.meter.unknownCall(call, isGo)
 		c.importForeignFact(s, call, held)
 		return
 	}
