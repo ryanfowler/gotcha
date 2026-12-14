@@ -157,22 +157,18 @@
     "why": "RunWatchLoop starts goroutines that its caller does not wait for. They write the history while the caller reads it."
   },
   {
-    "repo": "prometheus",
-    "commit": "5450e6d368e32e04f70f5a9d05e38796084eb7df",
-    "class": "order",
-    "why": "The goroutine that decodes the log and its starter use the same variables."
-  },
-  {
     "repo": "tailscale",
     "commit": "283569e7073e1a1fdd92a80f0975b478333a92af",
     "class": "order",
-    "why": "run assigns keepAliveTimer after AfterFunc armed the timer. The function of the timer uses the field."
+    "why": "run assigns keepAliveTimer after AfterFunc armed the timer. The function of the timer uses the field.",
+    "found": "goroutine-race"
   },
   {
     "repo": "moby",
     "commit": "9295e2cd84c894c5c58d6f95a2f6045f30bfbb25",
     "class": "order",
-    "why": "newCancelReadCloser assigns stop after context.AfterFunc. The callback reads the field."
+    "why": "newCancelReadCloser assigns stop after context.AfterFunc. The callback reads the field.",
+    "found": "goroutine-race"
   },
   {
     "repo": "vault",

@@ -92,8 +92,21 @@ func (c *checker) checkGoroutines(s *summary) {
 		if !g.how.besideParent() {
 			continue
 		}
+		for _, y := range self {
+			if x, ok := c.useBeforeStore(s, g, y); ok && !settled(x, y) {
+				evidence := []report.Evidence{{Pos: g.pos, Label: "timer starts"}}
+				evidence = addAccess(evidence, x, "in the timer function")
+				evidence = addAccess(evidence, y, "after the timer starts")
+				found(x, y, fmt.Sprintf(
+					"%s is written here after the timer starts, and %s at %s by the function that the timer runs; no lock or synchronization orders the two accesses",
+					y.loc, x.verb(), c.at(x.pos)), evidence)
+			}
+		}
 		for _, x := range live[i] {
 			for _, y := range self {
+				if c.storedTimer(g, y) != nil {
+					continue // see useBeforeStore
+				}
 				if x.use == useWaitGroupDone && y.use == useWaitGroup && y.write {
 					if x.loc.Overlaps(y.loc) &&
 						!slices.ContainsFunc(done, func(d access) bool {
