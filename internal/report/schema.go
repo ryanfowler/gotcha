@@ -77,7 +77,7 @@ var Rules = []RuleInfo{
 		"The function uses this field without the mutex that it acquires or releases for the same field elsewhere in the function. Another goroutine can change the field concurrently. Acquire the mutex before accessing the field, or copy the value while the mutex is held.", false},
 	{RuleUnlockedOutlier, ModuleLocks, SeverityWarning,
 		"Struct field accessed without the mutex that most accesses hold",
-		"Most accesses to this field hold one mutex. This access does not. The code can be correct, for example if no other goroutine runs yet. Hold the mutex here, or make the field safe to use without it.", true},
+		"Most accesses to this field, or all its writes, hold one mutex. This access does not. The code can be correct, for example if no other goroutine runs yet. Hold the mutex here, or make the field safe to use without it.", true},
 	{RuleWriteUnderRLock, ModuleLocks, SeverityError,
 		"Struct field written while only a read lock is held",
 		"A read lock lets other readers run at the same time. Take the write lock before you change the field.", false},

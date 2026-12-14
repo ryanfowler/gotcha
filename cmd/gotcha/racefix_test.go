@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -122,7 +123,38 @@ func raceFixes(t *testing.T, repo string, limit int) []raceFix {
 // "silent", or "failed" if the analysis does not complete.
 func analyzeBefore(t *testing.T, repo string, fix raceFix) string {
 	t.Helper()
-	tree := filepath.Join(t.TempDir(), "tree")
+	findings, err := findingsBefore(t, repo, fix, "races")
+	if err != nil {
+		t.Logf("%.10s failed   %s (%v)", fix.hash, fix.subject, err)
+		return "failed"
+	}
+	result := "silent"
+	var where []string
+	for _, f := range findings {
+		if slices.Contains(fix.files, f.File) {
+			result = "found"
+			where = append(where, f.File+":"+strconv.Itoa(f.Line)+" "+f.Symbol)
+		}
+	}
+	t.Logf("%.10s %-8s %s", fix.hash, result, fix.subject)
+	for _, w := range where {
+		t.Logf("           %s", w)
+	}
+	return result
+}
+
+// findingsBefore runs the rules on the code before a commit, for the
+// packages of the files that the commit changes. The file names in the
+// findings are relative to the root of the repository. The working
+// directory of the test is a temporary worktree after the call.
+func findingsBefore(t *testing.T, repo string, fix raceFix, rules string) ([]report.Finding, error) {
+	t.Helper()
+	// The analysis reports the real path of a file.
+	temp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := filepath.Join(temp, "tree")
 	git(t, repo, "worktree", "add", "--detach", "--force", tree, fix.hash+"^")
 	// Cleanup functions run last-in, first-out. t.Chdir below thus
 	// leaves the worktree before this function removes it.
@@ -154,16 +186,14 @@ func analyzeBefore(t *testing.T, repo string, fix raceFix) string {
 			dirs[root] = append(dirs[root], pattern)
 		}
 	}
-	result := "silent"
-	var where []string
+	var findings []report.Finding
 	for root, patterns := range dirs {
 		out := filepath.Join(t.TempDir(), "findings.json")
 		t.Chdir(root)
-		args := append([]string{"-config=", "-enable=races", "-include-tests", "-format=json", "-out=" + out}, patterns...)
+		args := append([]string{"-config=", "-enable=" + rules, "-include-tests", "-format=json", "-out=" + out}, patterns...)
 		status, _, errOut := gotcha(t, args...)
 		if status != exitClean && status != exitFindings {
-			t.Logf("%.10s failed   %s (%s)", fix.hash, fix.subject, firstLine(errOut))
-			return "failed"
+			return nil, errors.New(firstLine(errOut))
 		}
 		data, err := os.ReadFile(out)
 		if err != nil {
@@ -175,19 +205,21 @@ func analyzeBefore(t *testing.T, repo string, fix raceFix) string {
 		if err := json.Unmarshal(data, &doc); err != nil {
 			t.Fatal(err)
 		}
-		for _, f := range doc.Findings {
-			rel, err := filepath.Rel(tree, f.File)
-			if err == nil && slices.Contains(fix.files, filepath.ToSlash(rel)) {
-				result = "found"
-				where = append(where, filepath.ToSlash(rel)+":"+strconv.Itoa(f.Line)+" "+f.Symbol)
+		relative := func(file string) string {
+			if rel, err := filepath.Rel(tree, file); err == nil {
+				return filepath.ToSlash(rel)
 			}
+			return file
+		}
+		for _, f := range doc.Findings {
+			f.File = relative(f.File)
+			for i := range f.Evidence {
+				f.Evidence[i].File = relative(f.Evidence[i].File)
+			}
+			findings = append(findings, f)
 		}
 	}
-	t.Logf("%.10s %-8s %s", fix.hash, result, fix.subject)
-	for _, w := range where {
-		t.Logf("           %s", w)
-	}
-	return result
+	return findings, nil
 }
 
 // git runs a Git command in dir and returns its output. The test fails

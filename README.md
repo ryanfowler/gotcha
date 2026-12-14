@@ -82,7 +82,7 @@ Put the flags before the packages. Run `gotcha -h` to see all the flags.
 | `missing-unlock` | `locks` | A mutex acquired in a function and not released on a return path |
 | `cond-wait-unlocked` | `locks` | `sync.Cond.Wait` called without holding its associated mutex |
 | `lock-order-inversion` (opt-in) | `locks` | Two mutexes acquired in opposite orders |
-| `unlocked-access-outlier` (opt-in) | `locks` | A field that is accessed without the mutex that most accesses hold |
+| `unlocked-access-outlier` (opt-in) | `locks` | A field that is accessed without the mutex that most accesses hold, or after the function released the mutex that all writes hold |
 | `goroutine-race` | `races` | A variable that goroutines share without synchronization |
 | `close-send-race` | `races` | A channel that is closed while another goroutine can send on it or close it |
 | `double-close` | `races` | A channel that is closed more than once on the same execution path |

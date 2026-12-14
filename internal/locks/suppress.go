@@ -92,14 +92,16 @@ func (r *runner) immutableAfterInit(f *fieldStats) bool {
 }
 
 // isSyncPrimitive reports whether t is a type that is safe for concurrent
-// use by design: a channel, a type of package sync or sync/atomic, a
-// pointer to one, or an array of them. A slice or a map of such types is
-// not: the container itself is not safe to change.
+// use by design: a type of package sync or sync/atomic, a pointer to one,
+// or an array of them. A slice or a map of such types is not: the
+// container itself is not safe to change.
+//
+// A channel is safe to use, but a field that holds a channel is not safe
+// to assign. Thus a channel is not such a type. A field that keeps its
+// channel needs no lock; see immutableAfterInit.
 func isSyncPrimitive(t types.Type) bool {
 	for range engine.MaxSteps {
 		switch u := t.Underlying().(type) {
-		case *types.Chan:
-			return true
 		case *types.Pointer:
 			t = u.Elem()
 			continue

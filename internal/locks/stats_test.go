@@ -58,7 +58,6 @@ func TestTypePredicates(t *testing.T) {
 		named("sync", "Once", empty), named("sync", "WaitGroup", empty),
 		named("sync", "Cond", empty), named("sync", "Map", empty),
 		named("sync/atomic", "Int64", empty), named("sync/atomic", "Bool", empty),
-		types.NewChan(types.SendRecv, intT),
 		types.NewPointer(mutex),
 		types.NewArray(mutex, 4),
 	}
@@ -73,6 +72,8 @@ func TestTypePredicates(t *testing.T) {
 
 	notSync := []types.Type{
 		intT, plain, types.NewSlice(intT),
+		// The field can get another channel.
+		types.NewChan(types.SendRecv, intT),
 		// A container of safe elements is not safe to change itself.
 		types.NewSlice(mutex),
 		types.NewMap(types.Typ[types.String], types.NewChan(types.SendRecv, intT)),

@@ -126,6 +126,7 @@ type runner struct {
 
 	structs  map[string]*structStats
 	byTouch  map[*lockset.Touch]*access
+	releases map[*ssa.Function][]*lockset.LockRelease // without deferred releases
 	fieldOf  map[*access]*fieldStats
 	reported map[token.Pos]bool
 	findings []report.Finding
@@ -170,7 +171,13 @@ func (r *runner) collect() {
 	r.byTouch = make(map[*lockset.Touch]*access)
 	r.fieldOf = make(map[*access]*fieldStats)
 	r.reported = make(map[token.Pos]bool)
+	r.releases = make(map[*ssa.Function][]*lockset.LockRelease)
 	for _, fi := range r.locks.Funcs {
+		for _, release := range fi.Releases {
+			if !release.IsDefer {
+				r.releases[fi.Fn] = append(r.releases[fi.Fn], release)
+			}
+		}
 		for _, t := range fi.Touches {
 			if t.Field.PkgPath != r.pass.Pkg.Path() {
 				continue
@@ -434,6 +441,7 @@ func (r *runner) reportField(s *structStats, f *fieldStats) {
 		}
 	}
 
+	afterUnlock := make(map[*ssa.Function]bool) // the functions with a finding
 	for _, a := range f.accesses {
 		if !a.counted() {
 			a.status = report.CellExempt
@@ -448,6 +456,9 @@ func (r *runner) reportField(s *structStats, f *fieldStats) {
 			continue
 		}
 		if !f.hasGuard {
+			if r.cfg.enabled(report.RuleUnlockedOutlier) && !afterUnlock[a.touch.Fn] {
+				afterUnlock[a.touch.Fn] = r.reportAfterUnlock(s, f, a, writeLocks)
+			}
 			continue
 		}
 		switch h, held := a.guards[f.guard]; {
@@ -489,6 +500,64 @@ func (r *runner) writeUnderRLock(f *fieldStats, a *access, writeLocks map[guardI
 		}
 	}
 	return guardID{}, false
+}
+
+// reportAfterUnlock reports access a if its function released a lock
+// before a, and each write to the field holds that lock:
+//
+//	s.mu.Lock()
+//	s.cancel()
+//	s.mu.Unlock()
+//	<-s.stopped // Serve assigns s.stopped while it holds s.mu
+//
+// The field has too few accesses for a guard by statistics. But the
+// writes agree on a lock, and the function of a knows of that lock. It
+// returns whether there is a finding.
+func (r *runner) reportAfterUnlock(s *structStats, f *fieldStats, a *access, writeLocks map[guardID][]*access) bool {
+	if !a.unlocked() {
+		return false
+	}
+	writes := 0
+	for _, o := range f.accesses {
+		if o.counted() && o.touch.Kind == accessWrite {
+			writes++
+		}
+	}
+	for _, g := range slices.SortedFunc(maps.Keys(writeLocks), compareGuards) {
+		if len(writeLocks[g]) != writes {
+			continue
+		}
+		release := r.releaseBefore(a, g)
+		if release == nil {
+			continue
+		}
+		name := r.guardName(s, f, g)
+		verb := "read"
+		if a.touch.Kind == accessWrite {
+			verb = "written"
+		}
+		examples, evidence := r.examples(writeLocks[g], "writes with "+name+" held")
+		evidence = append(evidence,
+			report.Evidence{Pos: release.Pos, Label: "this function releases " + name + " here"},
+			report.Evidence{Pos: a.touch.Pos, Label: fmt.Sprintf("%s without %s", verb, name), Kind: report.StepConflict})
+		r.emit(s, report.RuleUnlockedOutlier, a.touch.Pos, r.symbol(a.touch.Fn, s, f),
+			fmt.Sprintf("%s.%s is %s after %s was released", s.obj.Name(), f.name, verb, name),
+			fmt.Sprintf("field %s.%s is %s after the function released %s, which every write to the field holds (e.g. %s)",
+				s.obj.Name(), f.name, verb, name, examples), evidence)
+		return true
+	}
+	return false
+}
+
+// releaseBefore returns a release of lock g that the function of a makes
+// before a, or nil.
+func (r *runner) releaseBefore(a *access, g guardID) *lockset.LockRelease {
+	for _, release := range r.releases[a.touch.Fn] {
+		if id, ok := guardOf(a.touch, release.Key); ok && id == g && engine.MayPrecede(release.At, a.touch.At(), nil) {
+			return release
+		}
+	}
+	return nil
 }
 
 func compareGuards(a, b guardID) int {
