@@ -553,16 +553,16 @@ func newFuncAnalysis(pkg *pkgAnalysis, fn *ssa.Function) *funcAnalysis {
 	if pkg.mode == modeSummaryOnly && !pkg.hasLocks {
 		results := fn.Signature.Results()
 		if results.Len() == 0 {
-			return &funcAnalysis{pkg: pkg, fn: fn, info: &FuncInfo{Fn: fn}}
+			return &funcAnalysis{pkg: pkg, fn: fn, info: &FuncInfo{Fn: fn, pkg: pkg}}
 		}
 		if _, isPtr := results.At(0).Type().Underlying().(*types.Pointer); !isPtr {
-			return &funcAnalysis{pkg: pkg, fn: fn, info: &FuncInfo{Fn: fn}}
+			return &funcAnalysis{pkg: pkg, fn: fn, info: &FuncInfo{Fn: fn, pkg: pkg}}
 		}
 	}
 	fa := &funcAnalysis{
 		pkg:  pkg,
 		fn:   fn,
-		info: &FuncInfo{Fn: fn},
+		info: &FuncInfo{Fn: fn, pkg: pkg},
 	}
 	if pkg.privateParam == nil {
 		// Phase 2 decides which parameters are private; until then the

@@ -37,7 +37,6 @@ func (fa *funcAnalysis) recordPoint(st *State, instr ssa.Instruction) {
 		fa.info.points = make(map[ssa.Instruction]Held)
 	}
 	fa.info.points[instr] = st.Snapshot()
-	fa.info.pkg = fa.pkg
 }
 
 // Point is the lock state before one memory access.

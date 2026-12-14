@@ -7,6 +7,7 @@ import "sync"
 type Client struct {
 	mu     sync.Mutex
 	logger string
+	tag    string
 	calls  int
 	hook   func() string
 	conn   *int
@@ -25,14 +26,29 @@ func (c *Client) Logger() string {
 }
 
 func (c *Client) Sync() string {
-	return c.logger // want `protected.Client.logger is read without a lock; every known write holds protected.Client.mu`
+	return c.logger // want `protected.Client.logger is read without a lock; every known write holds protected.Client.mu .*; 1 other function does the same`
 }
+
+// All the uses without the mutex are one defect.
+func (c *Client) Ping() string { return c.logger }
 
 // Other code keeps the function and calls it later.
 func (c *Client) Install() {
 	c.hook = func() string {
-		return c.logger // want `protected.Client.logger is read without a lock`
+		return c.tag // want `protected.Client.tag is read without a lock`
 	}
+}
+
+func (c *Client) SetTag(s string) {
+	c.mu.Lock()
+	c.tag = s
+	c.mu.Unlock()
+}
+
+func (c *Client) Tag() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.tag
 }
 
 // The function that calls the literal takes the mutex.
