@@ -99,6 +99,10 @@ type access struct {
 	// that memory. See decided.go.
 	guards []engine.Location
 	blind  bool
+	// nested is true for a conditional access of a callee that a wrapper
+	// keeps; see wrapper.go. Its instruction is the call, which tells
+	// nothing about the condition.
+	nested bool
 	held   heldLocks // the locks that can be held
 
 	pos token.Pos
@@ -837,6 +841,11 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 	}
 	if inner.ends {
 		return
+	}
+	if x, isCall := call.(*ssa.Call); isCall && !isOnce {
+		c.importNested(s, x, inner, func(nested []access) []access {
+			return threadInto(nil, maxAccesses, nested, false, whole, rest, callHeld, []token.Pos{call.Pos()}, false)
+		})
 	}
 	if _, isCall := call.(*ssa.Call); isCall && !isOnce {
 		for _, u := range c.conditional(inner) {
