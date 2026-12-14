@@ -121,7 +121,7 @@ func (s *schedule) above(at ssa.Instruction, visit func(fn *ssa.Function, at ssa
 		}
 		// Other code gets the closure from its parent, and can call it
 		// during the run of the parent.
-		if fn.Parent() != nil && len(s.callers[fn]) == 0 && len(s.starts[fn]) == 0 {
+		if fn.Parent() != nil && len(s.callers[fn]) == 0 && len(s.starts[fn]) == 0 && !keptInField(fn) {
 			for _, b := range fn.Parent().Blocks {
 				for _, instr := range b.Instrs {
 					if mc, ok := instr.(*ssa.MakeClosure); ok && mc.Fn == fn {
@@ -202,7 +202,7 @@ func isRaftFSM(t types.Type) bool {
 // call fn.
 func (s *schedule) calledFromOutside(fn *ssa.Function) bool {
 	if fn.Parent() != nil {
-		return false
+		return keptInField(fn)
 	}
 	if len(s.callers[fn]) == 0 && len(s.starts[fn]) == 0 {
 		return !s.kept[fn.Object()]

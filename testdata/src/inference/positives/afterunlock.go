@@ -66,3 +66,43 @@ func (m *resettable) B()                    { m.mu.Lock(); _ = m.done; m.mu.Unlo
 func (m *resettable) C()                    { m.mu.Lock(); _ = m.done; m.mu.Unlock() }
 func (m *resettable) Reset()                { m.mu.Lock(); m.done = make(chan struct{}); m.mu.Unlock() }
 func (m *resettable) Done() <-chan struct{} { return m.done } // want `field resettable.done is read without holding resettable.mu`
+
+// Other code calls the methods of service through the interface. These callers
+// are not known, but they cannot hold the mutex: Stop takes it.
+
+type Service interface {
+	Serve()
+	Stop()
+}
+
+type service struct {
+	mu      sync.Locker
+	stopped chan struct{}
+}
+
+func NewService() Service {
+	return &service{mu: new(sync.Mutex), stopped: make(chan struct{})}
+}
+
+func (s *service) Serve() {
+	s.mu.Lock()
+	s.stopped = make(chan struct{})
+	s.mu.Unlock()
+}
+
+func (s *service) Stop() {
+	s.mu.Lock()
+	println("stop")
+	s.mu.Unlock()
+	<-s.stopped // want `field service.stopped is read after the function released service.mu, which every write to the field holds`
+}
+
+// The function takes the mutex again.
+func (s *service) Restart() {
+	s.mu.Lock()
+	println("restart")
+	s.mu.Unlock()
+	s.mu.Lock()
+	s.stopped = make(chan struct{})
+	s.mu.Unlock()
+}

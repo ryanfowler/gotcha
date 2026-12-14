@@ -115,6 +115,9 @@ type FuncInfo struct {
 	Acquires []*LockAcquire
 	// Releases lists concrete lock releases (Unlock/RUnlock, direct or deferred).
 	Releases []*LockRelease
+	// InterfaceReleases lists the releases of locks that an interface such
+	// as sync.Locker holds, except for deferred releases.
+	InterfaceReleases []*LockRelease
 	// Returns lists reachable Return instructions where at least one locally
 	// acquired lock is still held (populated in modeFull only).
 	Returns []*LockReturn
@@ -188,10 +191,20 @@ type Touch struct {
 	// loaded from the field under a different lock state. The value may
 	// no longer be the content of the field.
 	detached bool
+	// localUnknown is true if the function itself may hold a lock that has no
+	// name.
+	localUnknown bool
 }
 
 // At returns the instruction that performs the access.
 func (t *Touch) At() ssa.Instruction { return t.at }
+
+// OnlyCallersUnknown reports whether the access is ambiguous only because
+// the callers of the function are not known: the analysis can name each lock
+// that the function itself holds.
+func (t *Touch) OnlyCallersUnknown() bool {
+	return t.Ambiguous && !t.MaybePrivate && !t.localUnknown
+}
 
 // LockAcquire records one blocking lock acquisition (Lock or RLock, not
 // TryLock) on a concrete sync.Mutex or sync.RWMutex and the locks held right
@@ -856,9 +869,11 @@ func (fa *funcAnalysis) step(stp **State, cloned *bool, instr ssa.Instruction) {
 			// A TryLock that only feeds branches has no effect here;
 			// see edge. Any other TryLock may or may not have locked.
 			if !op.try {
-				if fa.recording && fa.pkg.mode == modeFull && !x.Call.IsInvoke() {
-					if key, ok := engine.ResolveLockKey(op.recv, fa.fn); ok {
-						if op.acquire {
+				if fa.recording && fa.pkg.mode == modeFull {
+					if key, ok := engine.ResolveLockKey(op.recv, fa.fn); !ok {
+						// The lock has no name.
+					} else if op.acquire {
+						if !x.Call.IsInvoke() {
 							fa.info.Acquires = append(fa.info.Acquires, &LockAcquire{
 								Fn:    fa.fn,
 								Instr: x,
@@ -868,18 +883,22 @@ func (fa *funcAnalysis) step(stp **State, cloned *bool, instr ssa.Instruction) {
 								Mode:  op.mode,
 								held:  (*stp).Snapshot(),
 							})
-						} else {
-							fa.info.Releases = append(fa.info.Releases, &LockRelease{
-								Fn:    fa.fn,
-								Instr: x,
-								At:    x,
-								Recv:  op.recv,
-								Pos:   x.Pos(),
-								Key:   key,
-								Mode:  op.mode,
-								held:  (*stp).Snapshot(),
-							})
 						}
+					} else {
+						releases := &fa.info.Releases
+						if x.Call.IsInvoke() {
+							releases = &fa.info.InterfaceReleases
+						}
+						*releases = append(*releases, &LockRelease{
+							Fn:    fa.fn,
+							Instr: x,
+							At:    x,
+							Recv:  op.recv,
+							Pos:   x.Pos(),
+							Key:   key,
+							Mode:  op.mode,
+							held:  (*stp).Snapshot(),
+						})
 					}
 				}
 				own().Apply(fa.lockEffect(op), false)

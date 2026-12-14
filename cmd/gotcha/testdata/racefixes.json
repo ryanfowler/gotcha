@@ -3,7 +3,8 @@
     "repo": "caddy",
     "commit": "a10910f3981908424493c043d26dfcb4e5f8dc25",
     "class": "guard",
-    "why": "Two package variables hold the admin servers. A mutex protects other uses of them, but not their assignment and the read in the goroutine."
+    "why": "Two package variables hold the admin servers. A mutex protects other uses of them, but not their assignment and the read in the goroutine.",
+    "found": "protected-data"
   },
   {
     "repo": "etcd",
@@ -53,7 +54,8 @@
     "repo": "syncthing",
     "commit": "d7a257b39177eea973a02f74cd808eef1f89ca98",
     "class": "guard",
-    "why": "Stop releases the mutex and then reads the channel field that Serve assigns with the mutex. The mutex is an interface of the module."
+    "why": "Stop releases the mutex and then reads the channel field that Serve assigns with the mutex. The mutex is an interface of the module.",
+    "found": "unlocked-access-outlier"
   },
   {
     "repo": "tailscale",
@@ -66,13 +68,15 @@
     "repo": "tailscale",
     "commit": "3420967a5f07a59d7fd5cfece3bb7fb18cc4bf47",
     "class": "guard",
-    "why": "resendTransitIPMapping uses the assignments without the mutex of the client."
+    "why": "resendTransitIPMapping uses the assignments without the mutex of the client.",
+    "found": "protected-data"
   },
   {
     "repo": "moby",
     "commit": "78c7964d626db02337d146c1ff2a47b4f52e8fd5",
     "class": "guard",
-    "why": "SetRemovalError calls SetError, which writes ErrorMsg, before it takes the mutex."
+    "why": "SetRemovalError calls SetError, which writes ErrorMsg, before it takes the mutex.",
+    "found": "protected-data"
   },
   {
     "repo": "caddy",

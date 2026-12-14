@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -63,7 +64,7 @@ func (o *options) register(fs *flag.FlagSet) {
 		"analyze _test.go files too")
 	fs.StringVar(&o.enable, "enable", "",
 		"comma-separated modules (locks, unsafe, races, leaks) or rules to run; the default is all modules. The rules "+
-			joinList(report.OptInRules())+" can report correct code; they run only if this list names them")
+			joinList(report.OptInRules())+" can report correct code; they run only if this list names them or contains \"all\", which selects every rule")
 	fs.StringVar(&o.disable, "disable", "",
 		"comma-separated modules (locks, unsafe, races, leaks) or rules not to run")
 }
@@ -108,7 +109,7 @@ func loadAndAnalyze(o *options, s *suite.Suite, patterns []string) (rep *report.
 		return nil, nil, err
 	}
 	if len(all) == 0 {
-		return nil, nil, fmt.Errorf("no packages match %s", strings.Join(patterns, " "))
+		return nil, nil, fmt.Errorf("no packages match %s%s", strings.Join(patterns, " "), moduleHint("."))
 	}
 
 	// With tests, the loader gives a package p two times: alone, and
@@ -202,6 +203,35 @@ func loadAndAnalyze(o *options, s *suite.Suite, patterns []string) (rep *report.
 	rep = report.NewReport(report.Prepare(findings), matrices, sourceRoot(all))
 	rep.Packages = analyzedCount
 	return rep, broken, nil
+}
+
+// moduleHint tells which modules are below dir, because a pattern such as
+// "./..." does not match the packages of other modules. It returns "" if there
+// are none.
+func moduleHint(dir string) string {
+	var modules []string
+	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || path == dir {
+			return nil // a directory that is not readable has no modules to name
+		}
+		name := d.Name()
+		if d.IsDir() && (strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") || name == "vendor" || name == "testdata" || name == "node_modules") {
+			return filepath.SkipDir
+		}
+		if parent := filepath.Dir(path); name == "go.mod" && parent != dir {
+			modules = append(modules, parent)
+		}
+		return nil
+	})
+	if len(modules) == 0 {
+		return ""
+	}
+	const limit = 3
+	names := strings.Join(modules[:min(len(modules), limit)], ", ")
+	if n := len(modules) - limit; n > 0 {
+		names += fmt.Sprintf(", and %d more", n)
+	}
+	return "\nThe pattern does not match packages of other modules. Run gotcha in the directory of each module: " + names
 }
 
 // loadErrors returns the first errors of the loaded packages and of

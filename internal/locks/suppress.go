@@ -76,11 +76,13 @@ func (r *runner) structExemption(s *structStats) string {
 //
 //	func WithLimit(n int) Option { return func(s *S) { s.limit = n } }
 //
-// writes the field in a closure that only a constructor calls.
+// writes the field in a closure that only a constructor calls. But a write
+// with a related lock held is not part of the construction, even if its
+// callers are not known.
 func (r *runner) immutableAfterInit(f *fieldStats) bool {
 	for _, a := range f.accesses {
 		t := a.touch
-		if t.Kind != accessWrite || t.Private || t.Once || t.Ambiguous {
+		if t.Kind != accessWrite || t.Private || t.Once || t.MaybePrivate || t.Ambiguous && len(a.guards) == 0 {
 			continue
 		}
 		if t.InTest && !r.cfg.IncludeTests {

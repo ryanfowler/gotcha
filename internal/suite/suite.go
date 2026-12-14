@@ -32,9 +32,14 @@ type Config struct {
 	// Enable and Disable hold names of modules ("locks", "unsafe",
 	// "races", "leaks") and of rules. An empty Enable list selects all modules.
 	// Disable takes rules away from that selection. A module does not
-	// select its opt-in rules; see report.RuleInfo.
+	// select its opt-in rules; see report.RuleInfo. The name AllRules
+	// selects every rule, with the opt-in rules.
 	Enable, Disable []string
 }
+
+// AllRules is the name that selects every rule of every module, with the
+// opt-in rules.
+const AllRules = "all"
 
 // Suite is a validated selection of rules, with the analyzers that
 // compute them.
@@ -124,7 +129,7 @@ func New(cfg Config) (*Suite, error) {
 
 // expand returns the rules that a list of module and rule names
 // selects. A module name selects the opt-in rules of the module only if
-// optIn is true. It ignores empty names.
+// optIn is true. The name AllRules selects every rule. It ignores empty names.
 func expand(names []string, optIn bool) ([]string, error) {
 	var out []string
 	for _, name := range names {
@@ -133,7 +138,7 @@ func expand(names []string, optIn bool) ([]string, error) {
 		}
 		found := false
 		for _, rule := range report.Rules {
-			if rule.ID == name || rule.Module == name && (optIn || !rule.OptIn) {
+			if name == AllRules || rule.ID == name || rule.Module == name && (optIn || !rule.OptIn) {
 				out = append(out, rule.ID)
 				found = true
 			}

@@ -415,6 +415,7 @@ func (a *pkgAnalysis) finishTouches(fi *FuncInfo) {
 		maybePrivate := a.private(fi, fi.maybeFresh, t.Addr.X, t.at)
 		t.MaybePrivate = t.detached || (maybePrivate && !t.Private)
 		t.Ambiguous = unknown || fi.Opaque || t.MaybePrivate
+		t.localUnknown = t.held.unknown || fi.Opaque
 		t.InTest = inTest
 	}
 	for _, acq := range fi.Acquires {

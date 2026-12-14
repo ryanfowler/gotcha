@@ -181,6 +181,7 @@ func (r *runner) collect() {
 				r.releases[fi.Fn] = append(r.releases[fi.Fn], release)
 			}
 		}
+		r.releases[fi.Fn] = append(r.releases[fi.Fn], fi.InterfaceReleases...)
 		for _, t := range fi.Touches {
 			if t.Field.PkgPath != r.pass.Pkg.Path() {
 				continue
@@ -448,6 +449,9 @@ func (r *runner) reportField(s *structStats, f *fieldStats) {
 	for _, a := range f.accesses {
 		if !a.counted() {
 			a.status = report.CellExempt
+			if a.exempt == exemptAmbiguous && r.cfg.enabled(report.RuleUnlockedOutlier) && !afterUnlock[a.touch.Fn] {
+				afterUnlock[a.touch.Fn] = r.reportAfterUnlock(s, f, a, writeLocks)
+			}
 			continue
 		}
 		a.status = report.CellNone
@@ -517,7 +521,9 @@ func (r *runner) writeUnderRLock(f *fieldStats, a *access, writeLocks map[guardI
 // writes agree on a lock, and the function of a knows of that lock. It
 // returns whether there is a finding.
 func (r *runner) reportAfterUnlock(s *structStats, f *fieldStats, a *access, writeLocks map[guardID][]*access) bool {
-	if !a.unlocked() {
+	// A caller that is not known cannot hold the lock: the function would
+	// wait for that lock forever.
+	if a.unrelated || len(a.guards) > 0 || len(a.maybe) > 0 || a.touch.Ambiguous && !a.touch.OnlyCallersUnknown() {
 		return false
 	}
 	writes := 0
