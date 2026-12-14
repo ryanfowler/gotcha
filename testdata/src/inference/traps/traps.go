@@ -142,8 +142,8 @@ func (s *Stats) D() { s.mu.Lock(); atomic.AddInt64(&s.raw, 1); s.mu.Unlock() }
 func (s *Stats) E() { s.mu.Lock(); atomic.StoreInt64(&s.raw, 0); s.mu.Unlock() }
 func (s *Stats) F() { s.mu.Lock(); atomic.StoreInt64(&s.raw, 0); s.mu.Unlock() }
 
-// ---- Filter: synchronization-primitive type. A WaitGroup and a channel
-// next to fields that the mutex guards.
+// ---- Filter: synchronization-primitive type. A WaitGroup next to fields
+// that the mutex guards, and a channel that the field always keeps.
 
 type Meter struct {
 	mu   sync.Mutex
@@ -162,9 +162,10 @@ func (m *Meter) E() { m.mu.Lock(); m.wg.Done(); _ = m.done; m.mu.Unlock() }
 func (m *Meter) F() {
 	m.mu.Lock()
 	m.wg = sync.WaitGroup{}
-	m.done = make(chan struct{})
 	m.mu.Unlock()
 }
+
+func NewMeter() *Meter { return &Meter{done: make(chan struct{})} }
 
 // ---- Filter: type with its own mutex. The inner counter locks itself.
 

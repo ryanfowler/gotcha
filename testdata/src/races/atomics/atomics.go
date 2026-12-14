@@ -203,3 +203,43 @@ type ReadOnlyTypedAtomic struct {
 
 func (r *ReadOnlyTypedAtomic) Load() int64               { return r.n.Load() }
 func (r *ReadOnlyTypedAtomic) Copy() ReadOnlyTypedAtomic { return *r }
+
+// The result of the addition is not used: it tells nothing about the
+// other goroutines. Thus it is not a wait.
+type RoundRobin struct {
+	next  uint32
+	refs  int32
+	total int64
+}
+
+func (r *RoundRobin) Pick(pool []func() bool) int {
+	for range pool {
+		atomic.AddUint32(&r.next, 1)
+		i := int(r.next) % len(pool) // want `field RoundRobin.next is read without sync/atomic, but it is written atomically`
+		if pool[i]() {
+			return i
+		}
+	}
+	return -1
+}
+
+// The result tells that no other goroutine uses the object.
+func (r *RoundRobin) Release() {
+	if atomic.AddInt32(&r.refs, -1) == 0 {
+		r.refs = 1
+	}
+}
+
+// The function waits between the addition and the read.
+func (r *RoundRobin) Sum(wg *sync.WaitGroup) int64 {
+	atomic.AddInt64(&r.total, 1)
+	wg.Wait()
+	return r.total
+}
+
+// The addition is to another object.
+func (r *RoundRobin) Other(o *RoundRobin, wg *sync.WaitGroup) int64 {
+	wg.Wait()
+	atomic.AddInt64(&o.total, 1)
+	return r.total
+}

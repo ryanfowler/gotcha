@@ -760,14 +760,51 @@ func (c *checker) mayBePrivate(t *lockset.Touch) bool {
 	if t.MaybePrivate || (t.Ambiguous && t.Fn.Parent() != nil) {
 		return true
 	}
+	shared := c.blindAdd(t)
 	for _, b := range t.Fn.Blocks {
 		for _, instr := range b.Instrs {
-			if c.orders.of(instr).acquire&bySignal != 0 && engine.MayPrecede(instr, t.Addr, nil) {
+			if instr != shared && c.orders.of(instr).acquire&bySignal != 0 && engine.MayPrecede(instr, t.Addr, shared) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// blindAdd returns an atomic addition to the field of t that always runs
+// before t and whose result is not used, as in
+//
+//	atomic.AddUint32(&r.next, 1)
+//	return pool[r.next%n]
+//
+// The addition shows that other goroutines can use the field at that
+// point, and it does not tell the function what they did. Thus a wait
+// before the addition does not matter. It returns nil if there is none.
+//
+// The result of an addition can tell that this goroutine is the last one,
+// as for a reference count. Such an addition does not count.
+func (c *checker) blindAdd(t *lockset.Touch) ssa.Instruction {
+	for _, o := range c.locks[t.Fn].Touches {
+		if !o.Atomic || o.Field != t.Field || !sameObject(o, t) {
+			continue
+		}
+		for _, ref := range *o.Addr.Referrers() {
+			call, ok := ref.(*ssa.Call)
+			if !ok || len(*call.Referrers()) > 0 || !engine.Dominates(call, t.Addr) {
+				continue
+			}
+			if fn := call.Call.StaticCallee(); fn != nil && fn.Pkg != nil && fn.Pkg.Pkg.Path() == "sync/atomic" && strings.HasPrefix(fn.Name(), "Add") {
+				return call
+			}
+		}
+	}
+	return nil
+}
+
+// sameObject reports whether two accesses in one function use a field of
+// the same struct.
+func sameObject(a, b *lockset.Touch) bool {
+	return a.Addr.X == b.Addr.X || a.BaseOK && b.BaseOK && a.Base == b.Base
 }
 
 // isDirect reports whether the code only loads from and stores to a

@@ -46,22 +46,30 @@ func (a lockID) matches(b lockID) bool {
 	if a == b || a == unknownLock || b == unknownLock {
 		return true
 	}
-	// Two names can be one lock, unless each name is a variable that
-	// holds the lock itself.
-	if !a.isVariable() || !b.isVariable() {
+	if !a.isPart() || !b.isPart() {
 		return true
 	}
-	return a.root == b.root && a.location().Overlaps(b.location())
+	if a.root == b.root {
+		return a.location().Overlaps(b.location())
+	}
+	// Two pointers can lead to one object, but two variables are two
+	// objects.
+	return !a.isVariable() || !b.isVariable()
 }
 
-// isVariable reports whether a names a lock that is part of a local or
-// package variable. Such a lock has one name. A lock behind a pointer or
-// an interface can have more: a parameter, or two fields that hold the
-// same *sync.Mutex.
+// isPart reports whether the path of a leads to one fixed part of the
+// object at its root. A pointer load can lead to another object, and an
+// index that is not constant can select any element.
+func (a lockID) isPart() bool {
+	return a.root != nil && !strings.ContainsAny(a.path, "*?") && !strings.Contains(a.path, "[0..]")
+}
+
+// isVariable reports whether the root of a is a local or package
+// variable, and not a pointer, such as a parameter.
 func (a lockID) isVariable() bool {
 	switch a.root.(type) {
 	case *ssa.Alloc, *ssa.Global:
-		return !strings.Contains(a.path, "*")
+		return true
 	}
 	return false
 }

@@ -1,0 +1,207 @@
+[
+  {
+    "repo": "caddy",
+    "commit": "a10910f3981908424493c043d26dfcb4e5f8dc25",
+    "class": "guard",
+    "why": "Two package variables hold the admin servers. A mutex protects other uses of them, but not their assignment and the read in the goroutine."
+  },
+  {
+    "repo": "etcd",
+    "commit": "afd94a12c558f6a8a90389de071485fed5757b5b",
+    "class": "guard",
+    "why": "hash reads the backend and the current revision without the mutexes that Restore holds to replace them.",
+    "found": "protected-data"
+  },
+  {
+    "repo": "etcd",
+    "commit": "67a6ef4a3caadff5fd0738b9491177bc3af18c48",
+    "class": "guard",
+    "why": "Methods of Client read lg without the mutex that WithLogger holds to write it.",
+    "found": "protected-data"
+  },
+  {
+    "repo": "pebble",
+    "commit": "7d6390ed108e8695c40e6775dc1a5c6f38ba4d22",
+    "class": "guard",
+    "why": "memNode.Name reads the name without the mutex of the file system that Rename holds to write it."
+  },
+  {
+    "repo": "prometheus",
+    "commit": "5f325dd18c88077d00a0e54554b3433696a24664",
+    "class": "guard",
+    "why": "The send loops read storeClient without the mutex that SetClient holds to write it.",
+    "found": "protected-data"
+  },
+  {
+    "repo": "prometheus",
+    "commit": "da9d8d8ce160cbdbed510696008d673430ef8978",
+    "class": "guard",
+    "why": "Manager.TargetsDroppedCounts reads a field of scrapePool without the mutex that Sync holds to write it.",
+    "found": "protected-data"
+  },
+  {
+    "repo": "prometheus",
+    "commit": "3ab867b66a9d0892ade775380b84c4f69ef84728",
+    "class": "guard",
+    "why": "SetScrapeFailureLogger writes the field with one mutex, and Sync reads it with another.",
+    "found": "protected-data",
+    "at": [
+      "scrape/scrape.go:484"
+    ]
+  },
+  {
+    "repo": "syncthing",
+    "commit": "d7a257b39177eea973a02f74cd808eef1f89ca98",
+    "class": "guard",
+    "why": "Stop releases the mutex and then reads the channel field that Serve assigns with the mutex. The mutex is an interface of the module."
+  },
+  {
+    "repo": "tailscale",
+    "commit": "4c21fe44d2311b505cff4127850ad7cfb7dd9dd3",
+    "class": "guard",
+    "why": "doLogin reads serverLegacyKey after it released the mutex. A second doLogin writes it with the mutex.",
+    "found": "unlocked-access-outlier"
+  },
+  {
+    "repo": "tailscale",
+    "commit": "3420967a5f07a59d7fd5cfece3bb7fb18cc4bf47",
+    "class": "guard",
+    "why": "resendTransitIPMapping uses the assignments without the mutex of the client."
+  },
+  {
+    "repo": "moby",
+    "commit": "78c7964d626db02337d146c1ff2a47b4f52e8fd5",
+    "class": "guard",
+    "why": "SetRemovalError calls SetError, which writes ErrorMsg, before it takes the mutex."
+  },
+  {
+    "repo": "caddy",
+    "commit": "325c244ea71a645c224afa1d0b46296ed76ef9fd",
+    "class": "escape",
+    "why": "stayUpdated copies a map header with the mutex and ranges over the map without it. AllMatchingCertificates also reads a package variable without its mutex.",
+    "found": "protected-data"
+  },
+  {
+    "repo": "consul",
+    "commit": "0b580ffd22220813574777df776dd3221d2a673f",
+    "class": "escape",
+    "why": "getItemsByLink returns a map that the mutex protects, and its callers range over the map without the mutex.",
+    "found": "protected-data"
+  },
+  {
+    "repo": "consul",
+    "commit": "fa4577d1a97d6a165e9d794e7edd5c779a01bf06",
+    "class": "escape",
+    "why": "The local state stores and changes a service that its caller, and readers without the mutex, also use."
+  },
+  {
+    "repo": "consul",
+    "commit": "1eac39ae9c290431faf71e396559dc896d453436",
+    "class": "escape",
+    "why": "updateSyncState changes a service that other code got from the state and reads without the mutex."
+  },
+  {
+    "repo": "consul",
+    "commit": "0acfc2c65bf48098431fea7e28430873445c7048",
+    "class": "escape",
+    "why": "The code changes an object that it loads from an atomic.Value. Readers use the same object."
+  },
+  {
+    "repo": "pebble",
+    "commit": "5f5be26cb81aecc21b489d46e7b00a692e572708",
+    "class": "escape",
+    "why": "SSTables writes to a map of table properties that a cache shares."
+  },
+  {
+    "repo": "vault",
+    "commit": "0e4b4fcbecec7dd23a68abea5c06adead97e1825",
+    "class": "escape",
+    "why": "The invalidation changes entities of MemDB that readers use without a lock."
+  },
+  {
+    "repo": "moby",
+    "commit": "b3df0de61b3b972d4d6ea7db5ee147210d12697b",
+    "class": "escape",
+    "why": "Two functions get a network from a map with the read lock and read its field leaving after they release the lock.",
+    "found": "protected-data"
+  },
+  {
+    "repo": "caddy",
+    "commit": "ce5a0934a89aabf1bc145ed0100df5f889b7dd74",
+    "class": "atomic",
+    "why": "Select adds to a field atomically and then reads the field without sync/atomic.",
+    "found": "mixed-atomic-access"
+  },
+  {
+    "repo": "pebble",
+    "commit": "bec1aa20c1fd24ffea9323f54b0f4a1087a2c313",
+    "class": "atomic",
+    "why": "compactionNotified reads a counter without sync/atomic. An event handler adds to it atomically."
+  },
+  {
+    "repo": "caddy",
+    "commit": "f89626aa55e11f4a29a00b735c7a0de3a9a2ef47",
+    "class": "append",
+    "why": "append writes into the spare capacity of a password hash that all requests share."
+  },
+  {
+    "repo": "etcd",
+    "commit": "9acc0ebe37a7ef891e6d91428bcd7ab3641702e9",
+    "class": "append",
+    "why": "append writes after the last key of a response, in memory that the index shares."
+  },
+  {
+    "repo": "etcd",
+    "commit": "c57dc52322183fb3be84139914bef0d9d1a713c7",
+    "class": "order",
+    "why": "RunWatchLoop starts goroutines that its caller does not wait for. They write the history while the caller reads it."
+  },
+  {
+    "repo": "prometheus",
+    "commit": "5450e6d368e32e04f70f5a9d05e38796084eb7df",
+    "class": "order",
+    "why": "The goroutine that decodes the log and its starter use the same variables."
+  },
+  {
+    "repo": "tailscale",
+    "commit": "283569e7073e1a1fdd92a80f0975b478333a92af",
+    "class": "order",
+    "why": "run assigns keepAliveTimer after AfterFunc armed the timer. The function of the timer uses the field."
+  },
+  {
+    "repo": "moby",
+    "commit": "9295e2cd84c894c5c58d6f95a2f6045f30bfbb25",
+    "class": "order",
+    "why": "newCancelReadCloser assigns stop after context.AfterFunc. The callback reads the field."
+  },
+  {
+    "repo": "vault",
+    "commit": "cdb03e5918bb3150a809f43f818708e6e9c5ace0",
+    "class": "order",
+    "why": "A goroutine that reads the logs of a container uses the test after the test ended."
+  },
+  {
+    "repo": "bbolt",
+    "commit": "27ac0b895860f09490090ff6011ae676f2ed106a",
+    "class": "none",
+    "why": "Concurrent readers of one transaction add to its statistics without synchronization."
+  },
+  {
+    "repo": "consul",
+    "commit": "7f9ed032fd60d0ff7ac5dd200d19ca2dacdfe52d",
+    "class": "none",
+    "why": "A reload replaces the configuration of the agent, which the agent reads without a lock."
+  },
+  {
+    "repo": "tailscale",
+    "commit": "af9bfa07c3425b144330f6fa61bc0221f930dd95",
+    "class": "none",
+    "why": "An extension assigns the hooks of a Wrapper while the packet goroutine reads them."
+  },
+  {
+    "repo": "vault",
+    "commit": "e01509f063436dd6ddaa380d39fbac1acda0568c",
+    "class": "none",
+    "why": "A timer submits work to a pool while Stop stops the pool."
+  }
+]
