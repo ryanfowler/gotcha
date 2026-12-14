@@ -46,7 +46,24 @@ func (a lockID) matches(b lockID) bool {
 	if a == b || a == unknownLock || b == unknownLock {
 		return true
 	}
-	return a.location().Overlaps(b.location())
+	// Two names can be one lock, unless each name is a variable that
+	// holds the lock itself.
+	if !a.isVariable() || !b.isVariable() {
+		return true
+	}
+	return a.root == b.root && a.location().Overlaps(b.location())
+}
+
+// isVariable reports whether a names a lock that is part of a local or
+// package variable. Such a lock has one name. A lock behind a pointer or
+// an interface can have more: a parameter, or two fields that hold the
+// same *sync.Mutex.
+func (a lockID) isVariable() bool {
+	switch a.root.(type) {
+	case *ssa.Alloc, *ssa.Global:
+		return !strings.Contains(a.path, "*")
+	}
+	return false
 }
 
 // heldLocks holds the locks that can be held at a point. The value is
