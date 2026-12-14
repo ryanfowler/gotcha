@@ -138,6 +138,12 @@ func (c *checker) exportFacts() {
 					}
 					var spAccesses []facts.RaceAccess
 					for _, a := range g.accesses {
+						if (a.blind || len(a.guards) > 0) && a.use != useTestFatal {
+							// A fact does not hold the guards, and the
+							// importer can set the state. See decided.go.
+							// A call of Fatal is wrong in each state.
+							continue
+						}
 						if ra, ok := encodeAccess(fn, retObjs, a, everySignal, 0); ok {
 							spAccesses = append(spAccesses, ra)
 							if len(spAccesses) >= maxFactAccesses {

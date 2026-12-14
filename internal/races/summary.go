@@ -32,6 +32,12 @@ type summary struct {
 	accesses []access
 	// spawns are the goroutines that the function and its callees start.
 	spawns []spawn
+	// hidden holds the writes that the callees make on some paths only.
+	// opaque holds the calls of code without a summary. hiddenFull is
+	// true if hidden is not complete. See decided.go.
+	hidden     []hiddenWrite
+	opaque     []ssa.CallInstruction
+	hiddenFull bool
 	// ends is true if a call of the function ends the process.
 	ends bool
 	// relays holds the orders of the goroutines. A goroutine can pass an
@@ -88,7 +94,12 @@ type access struct {
 	// share of one goroutine among several. splitOn lists the variables
 	// that hold such values. split is true if a value has no location.
 	splitOn []engine.Location
-	held    heldLocks // the locks that can be held
+	// guards holds the memory that decides whether an access of a
+	// goroutine runs. blind is true if the analysis cannot name all of
+	// that memory. See decided.go.
+	guards []engine.Location
+	blind  bool
+	held   heldLocks // the locks that can be held
 
 	pos token.Pos
 	// enter gives the channel sets that a path from the start of at to
@@ -534,6 +545,9 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		s.addRelay(ord)
 	}
 	if !known {
+		if !isGo {
+			s.opaque = append(s.opaque, call)
+		}
 		if isGo {
 			if a, ok := c.directTestFatalAccess(call, value, goEnter); ok {
 				s.spawns = append(s.spawns, spawn{
@@ -570,6 +584,11 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 	onlyCertain := !isGo
 	if onlyCertain {
 		called = c.certain(inner)
+	} else {
+		called = c.withGuards(inner, called)
+	}
+	if !isGo {
+		c.importHidden(s, call, inner, target)
 	}
 	if !isGo && inner.ends {
 		// Nothing runs beside the end of the process for long, but still
@@ -649,6 +668,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 				}
 			}
 			a.splitOn = splitOn
+			movedGuards(&a, move)
 			applyBlockSplit(&a, callSplit)
 			dst = append(dst, a)
 			added++
@@ -980,6 +1000,7 @@ func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, c
 			}
 			a.loc, a.at = loc, call
 			a.held = a.held.translated(move)
+			movedGuards(&a, move)
 			c.noteSplit(&a, call)
 			out = append(out, a)
 		}

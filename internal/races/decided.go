@@ -1,0 +1,496 @@
+package races
+
+import (
+	"go/token"
+	"go/types"
+	"slices"
+	"strings"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+)
+
+// This file finds the accesses of a goroutine that are no evidence,
+// because the function that starts the goroutine can know that they do
+// not run.
+//
+// An access under a condition is evidence only if the condition can
+// hold. The starter can make it false for all time:
+//
+//	s.closed = true
+//	go func() {
+//		if !s.closed {
+//			s.n++
+//		}
+//	}()
+//
+// The summary of a goroutine body keeps, for each access, the memory
+// that the conditions around the access read: its guards. An access is
+// "decided" if the starter can change a guard before it starts the
+// goroutine. An access is "blind" if a condition reads something that
+// the analysis cannot name. Neither is evidence.
+//
+// The rule accepts one risk. A caller of the starter can also set the
+// state. The analysis does not look there: a condition that can never
+// hold is dead code.
+
+// maxHidden limits the hidden writes that one summary keeps.
+const maxHidden = 64
+
+// hiddenWrite is a write that a call can make on some paths of the
+// callee. It is no evidence for a race, but it can decide a guard.
+type hiddenWrite struct {
+	at  ssa.Instruction // the call
+	loc engine.Location
+}
+
+// withGuards returns the accesses of a goroutine body, each with its
+// guards. It does not change the slice of the summary.
+func (c *checker) withGuards(body *summary, accesses []access) []access {
+	r := guardReader{c: c, body: body, locator: c.locatorFor(body.ctx)}
+	guardedDefer := false
+	for _, b := range body.fn.Blocks {
+		for _, instr := range b.Instrs {
+			if d, ok := instr.(*ssa.Defer); ok && hasGuards(d) {
+				guardedDefer = true
+			}
+		}
+	}
+	// Two branches can make the same access, so that the body makes it
+	// on every path. Such an access needs no condition.
+	covered := make(map[coverKey]bool)
+	for _, a := range c.certain(body) {
+		covered[keyOf(&a)] = true
+	}
+	type result struct {
+		locs  []engine.Location
+		blind bool
+	}
+	found := make(map[*ssa.BasicBlock]result)
+	var out []access
+	for i, a := range accesses {
+		var ok bool
+		if a.at == nil || a.at.Parent() != body.fn || (a.uncertain && covered[keyOf(&a)]) {
+			continue
+		}
+		var res result
+		if _, atEnd := a.at.(*ssa.RunDefers); atEnd {
+			// A defer statement makes the access. The access does not
+			// tell which. Without a condition around a defer statement,
+			// the access runs when the function ends on any path.
+			res.blind = guardedDefer
+		} else if res, ok = found[a.at.Block()]; !ok {
+			r.locs, r.blind, r.seen = nil, false, nil
+			visitGuards(a.at, func(g guard) bool {
+				if g.loop {
+					if g.counts() {
+						return true
+					}
+					// Code that the analysis cannot follow can end the
+					// loop. Only memory with a name can tell that the
+					// loop does not run.
+					sub := guardReader{c: c, body: body, locator: r.locator}
+					sub.read(g)
+					r.locs = append(r.locs, sub.locs...)
+					return true
+				}
+				r.read(g)
+				return !r.blind
+			})
+			res = result{r.locs, r.blind}
+			found[a.at.Block()] = res
+		}
+		if len(res.locs) == 0 && !res.blind {
+			continue
+		}
+		if out == nil {
+			out = slices.Clone(accesses)
+		}
+		out[i].guards = append(slices.Clip(out[i].guards), res.locs...)
+		out[i].blind = out[i].blind || res.blind
+	}
+	if out == nil {
+		return accesses
+	}
+	return out
+}
+
+// guardReader collects the memory that the conditions of one block read.
+type guardReader struct {
+	c       *checker
+	body    *summary
+	locator engine.Locator
+	locs    []engine.Location
+	blind   bool
+	seen    map[ssa.Value]bool
+}
+
+// counts reports whether the condition of a loop compares a counter to
+// a limit, or asks an iterator for the next element. The analysis takes
+// it that such a loop runs: a container has elements.
+func (g guard) counts() bool {
+	switch cond := g.cond.(type) {
+	case *ssa.BinOp:
+		switch cond.Op {
+		case token.LSS, token.LEQ, token.GTR, token.GEQ:
+			return true
+		}
+	case *ssa.Extract:
+		_, next := cond.Tuple.(*ssa.Next)
+		return next
+	}
+	return false
+}
+
+// read adds the memory that one condition reads.
+func (r *guardReader) read(g guard) {
+	if g.isSelect() {
+		return // the flow knows when a case can run
+	}
+	if g.comparesToNil(r.c.stable) {
+		// The check rejects a missing value or an error. It reads the
+		// state only if it loads the value from memory.
+		cond := g.cond.(*ssa.BinOp)
+		for _, v := range []ssa.Value{cond.X, cond.Y} {
+			if isLoad(v) {
+				r.value(v)
+			}
+		}
+		return
+	}
+	r.value(g.cond)
+}
+
+// value adds the memory from which the code computes v.
+func (r *guardReader) value(v ssa.Value) {
+	if r.blind || r.seen[v] {
+		return
+	}
+	if r.seen == nil {
+		r.seen = make(map[ssa.Value]bool)
+	}
+	r.seen[v] = true
+	switch x := v.(type) {
+	case *ssa.Const, *ssa.Function, *ssa.Builtin, *ssa.Global, *ssa.Alloc, *ssa.FieldAddr, *ssa.IndexAddr,
+		*ssa.MakeChan, *ssa.MakeMap, *ssa.MakeSlice, *ssa.MakeClosure, *ssa.Select:
+		// A constant, an address, or a new object is not state.
+	case *ssa.Parameter, *ssa.FreeVar:
+		// The goroutine got the value when it started.
+	case *ssa.UnOp:
+		switch x.Op {
+		case token.MUL:
+			l, ok := r.locator.Locate(x.X)
+			r.add(l, ok)
+		case token.ARROW:
+			// A channel gives the value. The flow knows the order.
+		default:
+			r.value(x.X)
+		}
+	case *ssa.BinOp:
+		r.value(x.X)
+		r.value(x.Y)
+	case *ssa.Convert:
+		r.value(x.X)
+	case *ssa.ChangeType:
+		r.value(x.X)
+	case *ssa.ChangeInterface:
+		r.value(x.X)
+	case *ssa.MakeInterface:
+		r.value(x.X)
+	case *ssa.TypeAssert:
+		r.value(x.X)
+	case *ssa.Field:
+		r.value(x.X)
+	case *ssa.Extract:
+		r.value(x.Tuple)
+	case *ssa.Phi:
+		for _, edge := range x.Edges {
+			r.value(edge)
+		}
+	case *ssa.Index:
+		r.value(x.X)
+		r.value(x.Index)
+	case *ssa.Slice:
+		r.value(x.X)
+	case *ssa.Lookup:
+		if _, isMap := x.X.Type().Underlying().(*types.Map); isMap {
+			l, ok := r.locator.Contents(x.X)
+			r.add(l, ok)
+		} else {
+			r.value(x.X)
+		}
+		r.value(x.Index)
+	case *ssa.Next:
+		r.value(x.Iter)
+	case *ssa.Range:
+		if _, isMap := x.X.Type().Underlying().(*types.Map); isMap {
+			l, ok := r.locator.Contents(x.X)
+			r.add(l, ok)
+		} else {
+			r.value(x.X)
+		}
+	case *ssa.Call:
+		r.call(x)
+	default:
+		r.blind = true
+	}
+}
+
+// add records one piece of memory that a condition reads.
+func (r *guardReader) add(l engine.Location, ok bool) {
+	if !ok {
+		r.blind = true
+		return
+	}
+	if alloc, local := l.Root.(*ssa.Alloc); local && alloc.Parent() == r.body.fn {
+		return // only this goroutine and its children know the variable
+	}
+	r.locs = append(r.locs, l)
+}
+
+// call adds the memory that decides the result of a call.
+func (r *guardReader) call(call *ssa.Call) {
+	common := call.Common()
+	if _, builtin := common.Value.(*ssa.Builtin); !builtin {
+		callee := common.StaticCallee()
+		if callee == nil || callee.Pkg == nil {
+			r.blind = true
+			return
+		}
+		switch path := callee.Pkg.Pkg.Path(); {
+		case purePackages[path]:
+		case path == "sync/atomic" || r.c.readsPlainly(call, callee, r.body.ctx):
+			// The summary has the memory that the call reads.
+			n := len(r.locs)
+			for _, a := range r.body.accesses {
+				if a.at == call {
+					r.locs = append(r.locs, a.loc)
+				}
+			}
+			if path == "sync/atomic" && len(r.locs) == n {
+				r.blind = true
+				return
+			}
+		default:
+			r.blind = true
+			return
+		}
+	}
+	for _, arg := range common.Args {
+		r.value(arg)
+	}
+}
+
+// readsPlainly reports whether the summary of the caller has all the
+// memory that a call of fn reads: fn is a function of the package that
+// makes each access on every path and that calls nothing else that can
+// read state.
+func (c *checker) readsPlainly(call *ssa.Call, fn *ssa.Function, ctx context) bool {
+	common := call.Common()
+	target, known := c.target(call, common.Value, common.Args, ctx)
+	if !known || target.fn != fn || len(fn.Blocks) == 0 {
+		return false
+	}
+	inner := c.summary(fn, target.ctx)
+	if inner == nil || len(c.certain(inner)) != len(inner.accesses) {
+		return false
+	}
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			site, ok := instr.(ssa.CallInstruction)
+			if !ok {
+				continue
+			}
+			if _, builtin := site.Common().Value.(*ssa.Builtin); builtin {
+				continue
+			}
+			callee := site.Common().StaticCallee()
+			if callee == nil || callee.Pkg == nil {
+				return false
+			}
+			if path := callee.Pkg.Pkg.Path(); path != "sync" && path != "sync/atomic" && !purePackages[path] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// movedGuards translates the guards of an access to the view of a
+// caller. The access becomes blind if the caller cannot name a guard.
+func movedGuards(a *access, move func(engine.Location) (engine.Location, bool)) {
+	var out []engine.Location
+	for _, l := range a.guards {
+		if l, ok := move(l); ok {
+			out = append(out, l)
+		} else {
+			a.blind = true
+		}
+	}
+	a.guards = out
+}
+
+// importHidden adds to s the writes that a call of inner can make but
+// does not make on every path.
+func (c *checker) importHidden(s *summary, call ssa.CallInstruction, inner *summary, t target) {
+	if len(inner.opaque) > 0 {
+		// The call passes its arguments on to code without a summary.
+		s.opaque = append(s.opaque, call)
+	}
+	s.hiddenFull = s.hiddenFull || inner.hiddenFull
+	c.markCertainAccesses(inner)
+	var move func(engine.Location) (engine.Location, bool)
+	add := func(l engine.Location) {
+		if move == nil {
+			move = c.translator(s, call, inner, t)
+		}
+		if l, ok := move(l); ok {
+			s.addHidden(call, l)
+		}
+	}
+	for _, a := range inner.accesses {
+		if a.uncertain && a.write && a.use == useMemory {
+			add(a.loc)
+		}
+	}
+	for _, h := range inner.hidden {
+		add(h.loc)
+	}
+}
+
+func (s *summary) addHidden(at ssa.Instruction, l engine.Location) {
+	for _, h := range s.hidden {
+		if h.at == at && h.loc.Same(l) {
+			return
+		}
+	}
+	if len(s.hidden) == maxHidden {
+		s.hiddenFull = true
+		return
+	}
+	s.hidden = append(s.hidden, hiddenWrite{at: at, loc: l})
+}
+
+// undecided returns the accesses of the goroutine g that can be evidence
+// in the function of s. It drops each blind access, and each access with
+// a guard that the function can change before it starts g.
+func (c *checker) undecided(s *summary, g spawn) []access {
+	guarded := false
+	for _, x := range g.accesses {
+		if x.blind || len(x.guards) > 0 {
+			guarded = true
+			break
+		}
+	}
+	if !guarded {
+		return g.accesses
+	}
+	if s.hiddenFull {
+		// The function can change memory that the summary does not hold.
+		var out []access
+		for _, x := range g.accesses {
+			if !x.blind && len(x.guards) == 0 {
+				out = append(out, x)
+			}
+		}
+		return out
+	}
+	before := func(at ssa.Instruction) bool {
+		return at == g.at || engine.MayPrecede(at, g.at, nil)
+	}
+	// changed holds the memory that the function can change before g starts.
+	var changed []engine.Location
+	for _, w := range s.accesses {
+		if w.write && w.use == useMemory && before(w.at) && !keepsParameter(w.at) {
+			changed = append(changed, w.loc)
+		}
+	}
+	for _, h := range s.hidden {
+		if before(h.at) {
+			changed = append(changed, h.loc)
+		}
+	}
+	// Code without a summary can change the memory that it gets.
+	locator := c.locatorFor(s.ctx)
+	for _, call := range s.opaque {
+		if call == g.at || !engine.MayPrecede(call, g.at, nil) {
+			continue
+		}
+		common := call.Common()
+		values := common.Args
+		if common.IsInvoke() {
+			values = append([]ssa.Value{common.Value}, values...)
+		}
+		for _, v := range values {
+			if l, ok := locator.Locate(pointerOf(v)); ok {
+				changed = append(changed, l)
+			}
+		}
+	}
+	out := make([]access, 0, len(g.accesses))
+	for _, x := range g.accesses {
+		if !x.blind && !slices.ContainsFunc(x.guards, func(l engine.Location) bool {
+			return slices.ContainsFunc(changed, func(w engine.Location) bool { return canDecide(w, l) })
+		}) {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// keepsParameter reports whether an instruction only puts a parameter
+// in its variable. The caller made the state behind the parameter.
+func keepsParameter(instr ssa.Instruction) bool {
+	store, ok := instr.(*ssa.Store)
+	if !ok {
+		return false
+	}
+	_, param := store.Val.(*ssa.Parameter)
+	_, variable := store.Addr.(*ssa.Alloc)
+	return param && variable
+}
+
+// pointerOf returns the pointer inside a value that only wraps it.
+func pointerOf(v ssa.Value) ssa.Value {
+	for {
+		switch x := v.(type) {
+		case *ssa.MakeInterface:
+			v = x.X
+		case *ssa.ChangeInterface:
+			v = x.X
+		case *ssa.ChangeType:
+			v = x.X
+		default:
+			return v
+		}
+	}
+}
+
+// canDecide reports whether a write to w can change the value that a
+// load of the guard gives. It is true if one location contains the
+// other. Two elements of one container count as the same memory, because
+// the analysis cannot tell that they differ.
+func canDecide(w, guard engine.Location) bool {
+	if w.Root != guard.Root {
+		return false
+	}
+	long, short := container(w.Path), container(guard.Path)
+	if len(long) < len(short) {
+		long, short = short, long
+	}
+	rest, ok := strings.CutPrefix(long, short)
+	return ok && (rest == "" || rest[0] == '.' || rest[0] == '*' || strings.HasSuffix(short, "*"))
+}
+
+// container cuts a path before its first step into a container or into
+// unnamed state.
+func container(path string) string {
+	if i := strings.IndexByte(path, '['); i >= 0 {
+		path = path[:i]
+	}
+	if i := strings.Index(path, engine.SomeState); i >= 0 {
+		path = path[:i]
+	}
+	return path
+}
