@@ -68,7 +68,12 @@ Put the flags before the packages. Run `gotcha -h` to see all the flags.
 | --- | --- |
 | 0 | There are no new findings. |
 | 1 | There are findings. |
-| 2 | The configuration is wrong, or the packages do not load. |
+| 2 | The configuration is wrong, or some packages do not load. |
+
+If some packages do not compile, gotcha reports the findings of the other
+packages and then exits with status 2. A package that imports a package with
+errors is also not analyzed. The flags `-fix` and `-write-baseline` need all the
+packages.
 
 ## Rules
 
@@ -105,7 +110,7 @@ Put the flags before the packages. Run `gotcha -h` to see all the flags.
 | `defer-in-loop` | `leaks` | A `defer` statement inside an unbounded loop (`for {}` or `for range ch`) that accumulates deferred calls |
 
 An opt-in rule finds suspicious code, but the code can be correct. An opt-in
-rule runs only if you name it.
+rule runs only if you name it or use `-enable=all`.
 
 If any other rule reports correct code, that is a bug in gotcha. Please
 [open an issue](https://github.com/ryanfowler/gotcha/issues).
@@ -113,7 +118,8 @@ If any other rule reports correct code, that is a bug in gotcha. Please
 ### Select rules
 
 The flags `-enable` and `-disable` accept a comma-separated list of modules and
-rules. If you set `-enable`, only the rules in that list run.
+rules. If you set `-enable`, only the rules in that list run. The name `all`
+selects every rule, with the opt-in rules.
 
 ```sh
 # Run only the races module.
@@ -124,6 +130,9 @@ gotcha -disable=atomic-align-32 ./...
 
 # Run all the modules and one opt-in rule.
 gotcha -enable=locks,races,unsafe,leaks,mixed-atomic-access ./...
+
+# Run every rule, with the opt-in rules.
+gotcha -enable=all ./...
 ```
 
 ### Tune the locks module

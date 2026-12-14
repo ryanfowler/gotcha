@@ -81,7 +81,7 @@ var Rules = []RuleInfo{
 		"Most accesses to this field, or all its writes, hold one mutex. This access does not. The code can be correct, for example if no other goroutine runs yet. Hold the mutex here, or make the field safe to use without it.", true},
 	{RuleProtectedData, ModuleLocks, SeverityWarning,
 		"Data used without the lock that protects it",
-		"Every write to this data holds one lock, and this access does not hold that lock. Or, this code changes an object that other code can read without the lock, because a function or an atomic variable gave it away. Use the data while the lock is held. To give data away, make a copy under the lock. To change data that other code has, change a copy and store the copy.", true},
+		"Every write to this data holds one lock, and this access does not hold that lock. Or, this code changes an object that other code can read without the lock, because a function or an atomic variable gave it away. Or, a function replaces data that its goroutine of the last run can still read. Use the data while the lock is held, and take the lock before the first change. Pass a value to a goroutine as a parameter. To give data away, make a copy under the lock. To change data that other code has, change a copy and store the copy.", true},
 	{RuleWriteUnderRLock, ModuleLocks, SeverityError,
 		"Struct field written while only a read lock is held",
 		"A read lock lets other readers run at the same time. Take the write lock before you change the field.", false},

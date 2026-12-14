@@ -507,6 +507,8 @@ func TestErrors(t *testing.T) {
 		"ratio is not a number":  {"-dominance-ratio=NaN", "."},
 		"flag after package":     {".", "-format=json"},
 		"type error":             {"./broken"},
+		"baseline with an error": {"-write-baseline=" + filepath.Join(dir, "new.json"), "./..."},
+		"fix with an error":      {"-fix", "./..."},
 		"no such package":        {"./missing"},
 		"missing baseline":       {"-baseline=" + filepath.Join(dir, "none.json"), "."},
 		"broken baseline":        {"-baseline=" + filepath.Join(dir, "bad.json"), "."},
@@ -519,6 +521,33 @@ func TestErrors(t *testing.T) {
 		if status, _, errOut := gotcha(t, args...); status != exitError || errOut == "" {
 			t.Errorf("%s: status = %d, stderr = %q; want status %d and a message", name, status, errOut, exitError)
 		}
+	}
+}
+
+// A package that does not compile must not hide the findings of the others.
+func TestBrokenPackage(t *testing.T) {
+	module(t, map[string]string{
+		"demo.go":       demo,
+		"broken/bad.go": "package broken\n\nfunc F() int { return undefined }\n",
+	})
+	status, out, errOut := gotcha(t, "-format=text", "./...")
+	if status != exitError || !strings.Contains(out, "unlocked-field-access") {
+		t.Errorf("status = %d, want %d and the findings of demo.go:\n%s", status, exitError, out)
+	}
+	if !strings.Contains(errOut, "not complete") || !strings.Contains(errOut, "example.com/demo/broken") {
+		t.Errorf("want an error that names the package, got %q", errOut)
+	}
+}
+
+func TestModuleHint(t *testing.T) {
+	module(t, map[string]string{
+		"a/go.mod":          "module example.com/a\n",
+		"b/c/go.mod":        "module example.com/b/c\n",
+		"testdata/x/go.mod": "module example.com/x\n",
+	})
+	_, _, errOut := gotcha(t, "./...")
+	if want := "each module: a, " + filepath.Join("b", "c"); !strings.Contains(errOut, want) || strings.Contains(errOut, "testdata") {
+		t.Errorf("want a hint with %q, got %q", want, errOut)
 	}
 }
 

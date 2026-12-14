@@ -81,6 +81,9 @@ type protection struct {
 	// aliased holds the locks that a field points to. Another field can
 	// point to the same lock, so such a lock can have two names.
 	aliased map[lockClass]bool
+	// ways and entry keep the results of waysTo and heldAt.
+	ways  map[wayKey]ways
+	entry map[wayKey]lockState
 }
 
 // checkProtectedData reports uses of data without its lock.
@@ -91,6 +94,8 @@ func (r *runner) checkProtectedData() {
 		data:    make(map[datum][]*dataAccess),
 		byFn:    make(map[*ssa.Function][]*dataAccess),
 		aliased: make(map[lockClass]bool),
+		ways:    make(map[wayKey]ways),
+		entry:   make(map[wayKey]lockState),
 	}
 	generated := r.generatedFiles()
 	for _, fi := range r.locks.Funcs {
@@ -111,6 +116,11 @@ func (r *runner) checkProtectedData() {
 	}
 	for _, d := range slices.Sorted(maps.Keys(p.data)) {
 		p.check(d)
+		p.checkWays(d)
+		p.checkReplaced(d)
+	}
+	for _, fi := range p.locks.Funcs {
+		p.checkEarly(fi)
 	}
 	p.checkHandouts()
 	p.checkSnapshots()

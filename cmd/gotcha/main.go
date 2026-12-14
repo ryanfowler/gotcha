@@ -177,8 +177,13 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	opts.status = startStatus(con)
 	all, broken, err := loadAndAnalyze(&opts, selection, patterns)
 	opts.status.stop()
-	if err = errors.Join(err, broken); err != nil {
+	if err != nil {
 		return fail(err)
+	}
+	// A baseline must not miss the findings of a package, and a fix must not
+	// change code that does not compile.
+	if broken != nil && (all == nil || *writeBaseline != "" || *fix) {
+		return fail(broken)
 	}
 	colorOn := opts.color == tty.ColorAlways || toTerminal && bool(tty.Colors(opts.color, stdout))
 	pretty := report.PrettyOptions{
@@ -254,6 +259,9 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	if err != nil {
 		return fail(err)
+	}
+	if broken != nil {
+		return fail(fmt.Errorf("the report is not complete: %w", broken))
 	}
 	if len(findings) > 0 {
 		return exitFindings
@@ -408,7 +416,7 @@ func explain(args []string, stdout, stderr io.Writer) int {
 				}
 			}
 		}
-		footer := `Run "gotcha explain <rule>" to see details, or "-enable=<module>,<rule>" for opt-in rules.`
+		footer := `Run "gotcha explain <rule>" to see details, or "-enable=<module>,<rule>" for opt-in rules. "-enable=all" runs every rule.`
 		fmt.Fprintln(stdout)
 		if wrapTTY {
 			for _, line := range tty.Wrap(footer, width) {

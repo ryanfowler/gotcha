@@ -57,6 +57,8 @@ func TestSelection(t *testing.T) {
 		{"module", []string{"locks"}, nil, false},
 		{"rule", []string{report.RuleUnlockedOutlier}, nil, true},
 		{"modules and rule", []string{"locks", "races", report.RuleUnlockedOutlier}, nil, true},
+		{"all", []string{AllRules}, nil, true},
+		{"all but the module", []string{AllRules}, []string{"locks"}, false},
 		{"module off", []string{"unsafe", report.RuleUnlockedOutlier}, []string{"locks"}, false},
 	} {
 		s, err := New(config(tc.enable, tc.disable))
@@ -74,6 +76,7 @@ func TestSelection(t *testing.T) {
 	for name, cfg := range map[string]Config{
 		"unknown name":  config([]string{"lock"}, nil),
 		"unknown rule":  config(nil, []string{"legacy-headers"}),
+		"all off":       config(nil, []string{AllRules}),
 		"nothing left":  config(nil, []string{"locks", "unsafe", "races", "leaks"}),
 		"enable is off": config([]string{"legacy-header"}, []string{"unsafe"}),
 		"bad tuning":    bad,
