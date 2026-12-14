@@ -4,6 +4,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -207,6 +208,86 @@ func neverReturns(call *ssa.Call) bool {
 		switch name {
 		case "FailNow", "Fatal", "Fatalf", "Skip", "SkipNow", "Skipf":
 			return true
+		}
+	}
+	return false
+}
+
+// withGuards returns the accesses of a goroutine body, each with the
+// memory that decides whether it runs: the variables and fields that
+// the conditions around it load.
+//
+// An access under a condition is evidence only if the condition can hold.
+// The function that starts the goroutine can make it false for all time:
+//
+//	s.closed = true
+//	go func() {
+//		if !s.closed {
+//			s.n++
+//		}
+//	}()
+//
+// See checker.decided.
+func (c *checker) withGuards(body *summary, accesses []access) []access {
+	locator := c.locatorFor(body.ctx)
+	found := make(map[*ssa.BasicBlock][]engine.Location)
+	var out []access
+	for i, a := range accesses {
+		if a.at == nil || a.at.Parent() != body.fn || a.at.Block().Index == 0 {
+			continue // the entry block has no condition
+		}
+		locs, ok := found[a.at.Block()]
+		if !ok {
+			visitGuards(a.at, func(g guard) bool {
+				if g.loop || g.comparesToNil(c.stable) || g.isSelect() {
+					return true
+				}
+				for _, source := range engine.Sources(g.cond) {
+					if load, ok := source.(*ssa.UnOp); ok && isLoad(load) {
+						if l, ok := locator.Locate(load.X); ok {
+							locs = append(locs, l)
+						}
+					}
+				}
+				return true
+			})
+			found[a.at.Block()] = locs
+		}
+		if len(locs) == 0 {
+			continue
+		}
+		if out == nil {
+			out = slices.Clone(accesses)
+		}
+		out[i].guards = append(slices.Clip(out[i].guards), locs...)
+	}
+	if out == nil {
+		return accesses
+	}
+	return out
+}
+
+// movedGuards returns the guards of an access from the view of a caller.
+// It drops a location that the caller cannot name.
+func movedGuards(guards []engine.Location, move func(engine.Location) (engine.Location, bool)) []engine.Location {
+	var out []engine.Location
+	for _, l := range guards {
+		if l, ok := move(l); ok {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// decided reports whether the function of s writes, before it starts the
+// goroutine g, memory that decides whether the access x of g runs. The
+// function can then know that x does not run, so x is no evidence.
+func (c *checker) decided(s *summary, g spawn, x access) bool {
+	for _, l := range x.guards {
+		for _, w := range s.accesses {
+			if w.write && w.use == useMemory && w.loc.Overlaps(l) && (w.at == g.at || engine.MayPrecede(w.at, g.at, nil)) {
+				return true
+			}
 		}
 	}
 	return false

@@ -104,7 +104,7 @@ func (c *checker) checkGoroutines(s *summary) {
 					}
 					continue
 				}
-				if !overlap(x, y) {
+				if !overlap(x, y) || c.decided(s, g, x) {
 					continue
 				}
 				if settled(x, y) {
@@ -164,7 +164,7 @@ func (c *checker) checkGoroutines(s *summary) {
 					continue
 				}
 				for _, y := range h.accesses {
-					if !overlap(x, y) {
+					if !overlap(x, y) || c.decided(s, g, x) || c.decided(s, h, y) {
 						continue
 					}
 					if settled(x, y) {

@@ -88,7 +88,10 @@ type access struct {
 	// share of one goroutine among several. splitOn lists the variables
 	// that hold such values. split is true if a value has no location.
 	splitOn []engine.Location
-	held    heldLocks // the locks that can be held
+	// guards holds the memory that decides whether an access of a
+	// goroutine runs; see checker.withGuards.
+	guards []engine.Location
+	held   heldLocks // the locks that can be held
 
 	pos token.Pos
 	// enter gives the channel sets that a path from the start of at to
@@ -570,6 +573,8 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 	onlyCertain := !isGo
 	if onlyCertain {
 		called = c.certain(inner)
+	} else {
+		called = c.withGuards(inner, called)
 	}
 	if !isGo && inner.ends {
 		// Nothing runs beside the end of the process for long, but still
@@ -649,6 +654,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 				}
 			}
 			a.splitOn = splitOn
+			a.guards = movedGuards(a.guards, move)
 			applyBlockSplit(&a, callSplit)
 			dst = append(dst, a)
 			added++
@@ -980,6 +986,7 @@ func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, c
 			}
 			a.loc, a.at = loc, call
 			a.held = a.held.translated(move)
+			a.guards = movedGuards(a.guards, move)
 			c.noteSplit(&a, call)
 			out = append(out, a)
 		}
