@@ -145,7 +145,7 @@ func (c *checker) cover(s *summary) {
 		// A sync.Once runs its function for one call only. The
 		// deferred call of a conditional defer statement does not run
 		// each time that the function returns.
-		if _, deferred := a.at.(*ssa.RunDefers); deferred || a.once != nil || a.at.Parent() != fn {
+		if _, deferred := a.at.(*ssa.RunDefers); deferred || a.once != nil || a.nested || a.at.Parent() != fn {
 			g.bad = true
 		}
 		return g

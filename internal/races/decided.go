@@ -48,7 +48,14 @@ type hiddenWrite struct {
 // withGuards returns the accesses of a goroutine body, each with its
 // guards. It does not change the slice of the summary.
 func (c *checker) withGuards(body *summary, accesses []access) []access {
-	r := guardReader{c: c, body: body, locator: c.locatorFor(body.ctx)}
+	return c.guarded(body, accesses, false)
+}
+
+// guarded is withGuards for a function that a goroutine or a caller
+// runs. A caller chooses the arguments of each call, so with strict set
+// a condition on a parameter makes the access blind.
+func (c *checker) guarded(body *summary, accesses []access, strict bool) []access {
+	r := guardReader{c: c, body: body, locator: c.locatorFor(body.ctx), strict: strict}
 	guardedDefer := false
 	for _, b := range body.fn.Blocks {
 		for _, instr := range b.Instrs {
@@ -83,14 +90,17 @@ func (c *checker) withGuards(body *summary, accesses []access) []access {
 		} else if res, ok = found[a.at.Block()]; !ok {
 			r.locs, r.blind, r.seen = nil, false, nil
 			visitGuards(a.at, func(g guard) bool {
-				if g.loop {
+				if g.after {
+					return true // the loop has ended
+				}
+				if g.loop && !strict {
 					if g.counts() {
 						return true
 					}
 					// Code that the analysis cannot follow can end the
 					// loop. Only memory with a name can tell that the
 					// loop does not run.
-					sub := guardReader{c: c, body: body, locator: r.locator}
+					sub := guardReader{c: c, body: body, locator: r.locator, strict: strict}
 					sub.read(g)
 					r.locs = append(r.locs, sub.locs...)
 					return true
@@ -121,6 +131,7 @@ type guardReader struct {
 	c       *checker
 	body    *summary
 	locator engine.Locator
+	strict  bool // a parameter in a condition is state
 	locs    []engine.Location
 	blind   bool
 	seen    map[ssa.Value]bool
@@ -177,6 +188,7 @@ func (r *guardReader) value(v ssa.Value) {
 		// A constant, an address, or a new object is not state.
 	case *ssa.Parameter, *ssa.FreeVar:
 		// The goroutine got the value when it started.
+		r.blind = r.strict
 	case *ssa.UnOp:
 		switch x.Op {
 		case token.MUL:
@@ -431,12 +443,34 @@ func (c *checker) undecided(s *summary, g spawn) []access {
 	out := make([]access, 0, len(g.accesses))
 	for _, x := range g.accesses {
 		if !x.blind && !slices.ContainsFunc(x.guards, func(l engine.Location) bool {
+			if x.nested && !created(l, s.fn) {
+				return true
+			}
 			return slices.ContainsFunc(changed, func(w engine.Location) bool { return canDecide(w, l) })
 		}) {
 			out = append(out, x)
 		}
 	}
 	return out
+}
+
+// created reports whether the location is in an object that fn makes.
+// No code before fn can set the state of such an object.
+func created(l engine.Location, fn *ssa.Function) bool {
+	alloc, ok := l.Root.(*ssa.Alloc)
+	if !ok || alloc.Parent() != fn {
+		return false
+	}
+	if !strings.HasPrefix(l.Path, "*") {
+		return true
+	}
+	// The root is a variable that holds a pointer to the object.
+	v, ok := engine.SoleValue(alloc)
+	if !ok {
+		return false
+	}
+	_, made := v.(*ssa.Alloc)
+	return made
 }
 
 // keepsParameter reports whether an instruction only puts a parameter

@@ -19,6 +19,9 @@ type guard struct {
 	// loop is true if the condition only decides whether a loop that
 	// contains the instruction goes on.
 	loop bool
+	// after is true if the condition belongs to a loop that ends before
+	// the instruction runs.
+	after bool
 }
 
 // visitGuards calls yield for each condition that controls instr, stopping
@@ -30,6 +33,7 @@ func visitGuards(instr ssa.Instruction, yield func(guard) bool) {
 		for _, p := range pred.Preds {
 			if pred.Dominates(p) {
 				g.loop = true
+				g.after = !engine.MayPrecede(instr, branch, nil)
 				break
 			}
 		}
