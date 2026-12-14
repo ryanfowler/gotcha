@@ -56,6 +56,9 @@ func (h *hearing) deaf(instr ssa.Instruction) bool {
 	if h.recvOnly {
 		return h.deafRecv(instr)
 	}
+	if h.unheard(instr) {
+		return true
+	}
 	objects, ok := waitsOn(instr)
 	if !ok {
 		return false
@@ -81,6 +84,9 @@ func (h *hearing) deafCase(st *ssa.SelectState) bool {
 	}
 	if h.recvOnly {
 		return st.Dir == types.RecvOnly && (h.deafRecvObject(channelObject(st.Chan)) || h.deafFieldChan(channelFieldKey(st.Chan)))
+	}
+	if h.unheardCase(st) {
+		return true
 	}
 	if obj := channelObject(st.Chan); obj != nil {
 		return h.deafObject(obj)

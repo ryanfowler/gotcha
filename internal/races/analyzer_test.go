@@ -216,6 +216,32 @@ func ErrgroupWaitCancelsContextNoRace() int {
 	<-ctx.Done()
 	return x
 }
+
+// A group with a context cancels the context when a goroutine fails.
+func ErrgroupFailureCancelsContextNoRace(ctx context.Context, fail error) int {
+	g, ctx := errgroup.WithContext(ctx)
+	x := 0
+	g.Go(func() error {
+		x = 1
+		return fail
+	})
+	<-ctx.Done()
+	return x
+}
+
+// A group without a context signals only through Wait.
+func ErrgroupWithoutContextRace(ctx context.Context, fail error) int {
+	var g errgroup.Group
+	x := 0
+	g.Go(func() error {
+		x = 1
+		return fail
+	})
+	<-ctx.Done()
+	y := x // want ` + "`" + `x is read here and written` + "`" + `
+	_ = g.Wait()
+	return y
+}
 `,
 	})
 	if err != nil {
