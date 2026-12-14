@@ -534,6 +534,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		s.addRelay(ord)
 	}
 	if !known {
+		c.meter.unknownCall(call, isGo)
 		if isGo {
 			if a, ok := c.directTestFatalAccess(call, value, goEnter); ok {
 				s.spawns = append(s.spawns, spawn{

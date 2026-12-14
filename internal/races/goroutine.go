@@ -73,11 +73,15 @@ func (c *checker) checkGoroutines(s *summary) {
 			c.emit(s.fn, rule, y.pos, x.loc.String(), title, msg, evidence)
 		}
 	}
-	conflict := func(x, y access) bool {
-		return x.use == y.use && (x.write || y.write) && !(x.atomic && y.atomic) && x.loc.Overlaps(y.loc) &&
-			!slices.ContainsFunc(done, func(d access) bool {
-				return d.use == x.use && (d.loc.Overlaps(x.loc) || d.loc.Overlaps(y.loc))
-			})
+	// overlap reports whether x and y use the same memory in a way that
+	// needs an order. settled reports whether that memory has a finding.
+	overlap := func(x, y access) bool {
+		return x.use == y.use && (x.write || y.write) && !(x.atomic && y.atomic) && x.loc.Overlaps(y.loc)
+	}
+	settled := func(x, y access) bool {
+		return slices.ContainsFunc(done, func(d access) bool {
+			return d.use == x.use && (d.loc.Overlaps(x.loc) || d.loc.Overlaps(y.loc))
+		})
 	}
 	for _, g := range s.spawns {
 		if !g.how.besideParent() {
@@ -100,7 +104,13 @@ func (c *checker) checkGoroutines(s *summary) {
 					}
 					continue
 				}
-				if !conflict(x, y) {
+				if !overlap(x, y) {
+					continue
+				}
+				if settled(x, y) {
+					if x.use != useWaitGroup {
+						c.meter.pair(x, y, silentReported)
+					}
 					continue
 				}
 				if x.use == useWaitGroup {
@@ -115,7 +125,9 @@ func (c *checker) checkGoroutines(s *summary) {
 						y.loc, c.at(x.pos), c.at(g.pos), y.loc), evidence)
 					continue
 				}
-				if !c.racesWithStarter(s, g, x, y) {
+				why := c.racesWithStarter(s, g, x, y)
+				c.meter.pair(x, y, why)
+				if why != racy {
 					continue
 				}
 				evidence := []report.Evidence{{Pos: g.pos, Label: "goroutine starts"}}
@@ -152,7 +164,16 @@ func (c *checker) checkGoroutines(s *summary) {
 					continue
 				}
 				for _, y := range h.accesses {
-					if conflict(x, y) && c.racesWithOther(s, g, x, h, y, i == j) {
+					if !overlap(x, y) {
+						continue
+					}
+					if settled(x, y) {
+						c.meter.pair(x, y, silentReported)
+						continue
+					}
+					why := c.racesWithOther(s, g, x, h, y, i == j)
+					c.meter.pair(x, y, why)
+					if why == racy {
 						// Report at a write: that is the access to change.
 						if y.write {
 							reportPair(c, g, h, x, y, i == j, found)
@@ -361,7 +382,7 @@ func (c *checker) wgDoneRacesWithAddAfterGo(s *summary, g spawn, x, y access) bo
 		if !info.isFirstAdd(s.fn, y.at) {
 			return false
 		}
-		return c.racesWithStarter(s, g, x, y)
+		return c.racesWithStarter(s, g, x, y) == racy
 	}
 	return c.fieldWGDoneRacesWithAddAfterGo(s, g, x, y)
 }
@@ -521,7 +542,7 @@ func (c *checker) wgAddRacesWithWait(s *summary, g spawn, x, y access) bool {
 		if !info.ok || len(info.starterAdds) > 0 || info.hasNonStarterSyncAdd {
 			return false
 		}
-		return c.racesWithStarter(s, g, x, y)
+		return c.racesWithStarter(s, g, x, y) == racy
 	}
 	return c.fieldWGAddRacesWithWait(s, g, x, y)
 }
@@ -546,7 +567,7 @@ func (c *checker) fieldWGAddRacesWithWait(s *summary, g spawn, x, y access) bool
 	if info == nil || info.escaped || info.hasSyncAdd {
 		return false
 	}
-	return c.racesWithStarter(s, g, x, y)
+	return c.racesWithStarter(s, g, x, y) == racy
 }
 
 func (c *checker) fieldWGDoneRacesWithAddAfterGo(s *summary, g spawn, x, y access) bool {
@@ -593,7 +614,7 @@ func (c *checker) fieldWGDoneRacesWithAddAfterGo(s *summary, g spawn, x, y acces
 	if !info.firstAdds[y.at] {
 		return false
 	}
-	return c.racesWithStarter(s, g, x, y)
+	return c.racesWithStarter(s, g, x, y) == racy
 }
 
 // waitGroupFieldKey returns the FieldKey of an unexported non-pointer
@@ -1018,69 +1039,79 @@ func isNegativeConstAdd(common *ssa.CallCommon) bool {
 	return exact && n < 0
 }
 
-// racesWithStarter reports whether access x of the goroutine g can run at
+// racesWithStarter tells whether access x of the goroutine g can run at
 // the same time as the later access y of the function that starts g.
-func (c *checker) racesWithStarter(s *summary, g spawn, x, y access) bool {
+func (c *checker) racesWithStarter(s *summary, g spawn, x, y access) silence {
 	if x.held.excludes(y.held) {
-		return false
+		return silentLock
 	}
 	if x.claimed && c.claims(y.at) {
-		return false
+		return silentClaim
 	}
 	// Can an event after x be seen before y?
 	after := relevant(x.release, y)
 	if !g.leaves.has(after) || !y.enter.has(after) || !s.reaches(g.at, y.at, after, x.loc.Birth(), c.hearing(s, g)) {
-		return false
+		return silentJoin
 	}
 	if len(y.calls) == 0 && c.waitsInReturn(y, after) {
-		return false
+		return silentReturn
 	}
 	// Can an event after y be seen before x?
-	return x.enter.has(relevant(y.release, x))
+	if !x.enter.has(relevant(y.release, x)) {
+		return silentWait
+	}
+	return racy
 }
 
-// racesWithOther reports whether access x of the goroutine g can run at
+// racesWithOther tells whether access x of the goroutine g can run at
 // the same time as access y of the goroutine h, which starts later. same
-// is true if one statement in a loop starts both.
-func (c *checker) racesWithOther(s *summary, g spawn, x access, h spawn, y access, same bool) bool {
+// is true if one statement in a loop starts both. The result is racy, or
+// the reason why the two accesses cannot run at the same time.
+func (c *checker) racesWithOther(s *summary, g spawn, x access, h spawn, y access, same bool) silence {
 	if x.held.excludes(y.held) {
-		return false
+		return silentLock
 	}
 	if x.claimed && y.claimed || same && !g.how.several() && (c.claims(g.at) || repeatsOnResult(g)) {
-		return false
+		return silentClaim
 	}
 	birth := x.loc.Birth()
 	after := relevant(x.release, y)
 	if !c.entersWithoutHearing(s, h, y, after, g) || !c.entersWithoutHearing(s, g, x, relevant(y.release, x), h) {
-		return false
+		return silentWait
 	}
 	if same {
 		for _, a := range []access{x, y} {
 			if a.split {
-				return false
+				return silentSplit
 			}
 			for _, l := range a.splitOn {
 				// A value that all the goroutines share does not
 				// divide the work. For b.RunParallel and HTTP handlers, every
 				// location visible in s is shared by all worker goroutines.
 				if !g.how.several() && !s.reaches(g.at, g.at, 0, l.Birth(), nil) {
-					return false
+					return silentSplit
 				}
 			}
 		}
 		if g.how.several() {
-			return true
+			return racy
 		}
 	}
 	if g.at == h.at && !same {
 		// One call or go statement starts both. The check of the callee
 		// knows in which order.
-		return false
+		return silentOneCall
 	}
 	if g.how.onEvent() && !same {
-		return engine.MayPrecede(g.at, h.at, nil)
+		if !engine.MayPrecede(g.at, h.at, nil) {
+			return silentOneCall
+		}
+		return racy
 	}
-	return g.leaves.has(after) && h.starts.has(after) && s.reaches(g.at, h.at, after, birth, c.hearing(s, g))
+	if !g.leaves.has(after) || !h.starts.has(after) || !s.reaches(g.at, h.at, after, birth, c.hearing(s, g)) {
+		return silentJoin
+	}
+	return racy
 }
 
 // repeatsOnResult reports whether the loop around the call that starts g

@@ -130,6 +130,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 				flows:       make(map[*ssa.Function]*flow),
 				summaries:   make(map[summaryKey]*summary),
 				sameResults: make(map[*ssa.Function]*engine.Location),
+				meter:       newMeter(cfg),
 				reached:     make(map[summaryKey]map[*ssa.Function]bool),
 			}
 			c.baseLocator = engine.Locator{Stable: c.stable, StableMap: c.stableMap, Result: c.resultLocation}
@@ -169,6 +170,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 					c.checkAtomics()
 				}
 			}
+			c.meter.write(pass.Pkg.Path())
 			return &Result{Findings: c.findings}, nil
 		},
 	}
@@ -191,6 +193,7 @@ type checker struct {
 	flows       map[*ssa.Function]*flow
 	summaries   map[summaryKey]*summary
 	sameResults map[*ssa.Function]*engine.Location // see sameResult
+	meter       *meter                             // nil if the measurement is off; see silence.go
 	// looseGlobals and looseFields are filled by findLooseCells.
 	looseGlobals map[*ssa.Global]bool
 	looseFields  map[engine.FieldKey]bool

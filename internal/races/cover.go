@@ -101,6 +101,19 @@ func (c *checker) cover(s *summary) {
 			s.certain = append(s.certain, a)
 		}
 	}
+	if c.meter != nil {
+		defer func() {
+			lifted := make(map[coverKey]bool)
+			for i := range s.certain {
+				lifted[keyOf(&s.certain[i])] = true
+			}
+			for i := range s.accesses {
+				if a := &s.accesses[i]; a.uncertain && !lifted[keyOf(a)] {
+					c.meter.dropped(*a)
+				}
+			}
+		}()
+	}
 	fn := s.fn
 	// A recovered panic returns from the function on a path that the
 	// control-flow graph does not show.

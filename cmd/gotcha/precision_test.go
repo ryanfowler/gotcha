@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -101,6 +103,11 @@ func TestRacesPrecision(t *testing.T) {
 		modules = append(modules, module{e.Name(), dir, "./...", revision(dir)})
 	}
 
+	// The analysis also counts where it stays silent; see logSilence.
+	stats := filepath.Join(t.TempDir(), "stats.jsonl")
+	t.Setenv("GOTCHA_RACES_STATS", stats)
+	defer logSilence(t, stats)
+
 	for _, m := range modules {
 		t.Run(m.name, func(t *testing.T) {
 			want := reviewed[m.name]
@@ -137,6 +144,45 @@ func TestRacesPrecision(t *testing.T) {
 			}
 		})
 	}
+}
+
+// logSilence logs the sum of the numbers that the races module wrote to
+// the file: the pairs of accesses to the same memory by the result of the
+// check, and the code that the analysis could not follow. Run the test
+// with -v to see the numbers. They tell which rule keeps the most pairs
+// silent; see races.Stats for each number.
+func logSilence(t *testing.T, file string) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Logf("no measurement: %v", err)
+		return
+	}
+	total := races.Stats{Pairs: make(map[string]int)}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var one races.Stats
+		if err := json.Unmarshal([]byte(line), &one); err != nil {
+			t.Errorf("%s: %v", file, err)
+			return
+		}
+		for why, n := range one.Pairs {
+			total.Pairs[why] += n
+		}
+		total.Conditional += one.Conditional
+		total.UnknownGo += one.UnknownGo
+		total.InterfaceCalls += one.InterfaceCalls
+		total.FuncValueCalls += one.FuncValueCalls
+	}
+	reasons := slices.Sorted(maps.Keys(total.Pairs))
+	slices.SortStableFunc(reasons, func(a, b string) int { return total.Pairs[b] - total.Pairs[a] })
+	t.Log("pairs of accesses to the same memory, by the result of the check:")
+	for _, why := range reasons {
+		t.Logf("  %-10s %6d", why, total.Pairs[why])
+	}
+	t.Log("code that the analysis did not follow:")
+	t.Logf("  %-34s %6d", "accesses under a condition", total.Conditional)
+	t.Logf("  %-34s %6d", "go statements, function not known", total.UnknownGo)
+	t.Logf("  %-34s %6d", "calls through an interface", total.InterfaceCalls)
+	t.Logf("  %-34s %6d", "calls of a function value", total.FuncValueCalls)
 }
 
 // racesFindings runs the races module on the packages of pattern in dir.
