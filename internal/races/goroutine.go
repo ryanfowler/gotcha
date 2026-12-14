@@ -80,7 +80,7 @@ func (c *checker) checkGoroutines(s *summary) {
 			})
 	}
 	for _, g := range s.spawns {
-		if g.parallelSubtest || g.parallelBench || g.httpHandler {
+		if !g.how.besideParent() {
 			continue
 		}
 		for _, x := range g.accesses {
@@ -131,20 +131,21 @@ func (c *checker) checkGoroutines(s *summary) {
 	c.checkTestEnd(s)
 	for i, g := range s.spawns {
 		for j, h := range s.spawns {
-			if g.parallelSubtest != h.parallelSubtest || g.parallelBench != h.parallelBench || g.httpHandler != h.httpHandler {
+			if g.how != h.how {
 				continue
 			}
-			if g.parallelBench && i != j {
-				// RunParallel blocks until all its workers finish, so distinct
-				// RunParallel calls in the same function do not overlap.
+			if i == j && g.how.several() && g.at.Pos() != g.pos {
+				// A callee starts the goroutines. The check of the
+				// callee reports the races among them.
 				continue
 			}
-			if g.httpHandler && i != j {
-				// Distinct HTTP handlers can race only when both are registered
-				// on the same ServeMux (or both on DefaultServeMux).
-				if !g.hasHTTPMux || !h.hasHTTPMux || !g.httpMux.Same(h.httpMux) {
-					continue
-				}
+			if i != j && g.how.joined() {
+				continue
+			}
+			if i != j && g.how.onEvent() && (!g.scoped || !h.scoped || !g.scope.Same(h.scope)) {
+				// Two HTTP handlers can run at the same time only if
+				// one ServeMux serves both.
+				continue
 			}
 			for _, x := range g.accesses {
 				if x.use == useWaitGroup || x.use == useWaitGroupDone {
@@ -185,9 +186,9 @@ func (c *checker) checkTestFatal(s *summary) {
 				continue
 			}
 			startLabel := "goroutine starts"
-			if g.parallelBench {
+			if g.how == byRunParallel {
 				startLabel = "b.RunParallel starts goroutines"
-			} else if g.parallelSubtest {
+			} else if g.how == byParallelSubtest {
 				startLabel = "parallel subtest starts"
 			}
 			evidence := []report.Evidence{{Pos: g.pos, Label: startLabel}}
@@ -255,7 +256,7 @@ func (c *checker) checkTestEnd(s *summary) {
 	}
 	test := engine.Location{Root: s.fn.Params[0]}
 	for _, g := range s.spawns {
-		if g.parallelSubtest || g.parallelBench || g.httpHandler {
+		if !g.how.besideParent() {
 			continue
 		}
 		for _, x := range g.accesses {
@@ -293,7 +294,7 @@ func addAccess(evidence []report.Evidence, a access, where string) []report.Evid
 // that one statement starts.
 func reportPair(c *checker, g, h spawn, x, y access, same bool, found func(x, y access, msg string, evidence []report.Evidence)) {
 	if same {
-		if g.httpHandler {
+		if g.how == byHTTPHandler {
 			evidence := []report.Evidence{{Pos: g.pos, Label: "HTTP handler registered here runs concurrently per request"}}
 			if x.pos != y.pos {
 				evidence = addAccess(evidence, x, "in one request")
@@ -305,7 +306,7 @@ func reportPair(c *checker, g, h spawn, x, y access, same bool, found func(x, y 
 		}
 		startLabel := "the loop starts several goroutines here"
 		startWhat := "the loop"
-		if g.parallelBench {
+		if g.how == byRunParallel {
 			startLabel = "b.RunParallel starts several goroutines here"
 			startWhat = "b.RunParallel"
 		}
@@ -318,7 +319,7 @@ func reportPair(c *checker, g, h spawn, x, y access, same bool, found func(x, y 
 			y.loc, y.verb(), startWhat, c.at(g.pos)), addAccess(evidence, y, "in each goroutine"))
 		return
 	}
-	if g.httpHandler {
+	if g.how == byHTTPHandler {
 		evidence := []report.Evidence{{Pos: g.pos, Label: "one HTTP handler registered here"}}
 		evidence = addAccess(evidence, x, "in that handler")
 		evidence = append(evidence, report.Evidence{Pos: h.pos, Label: "another HTTP handler registered here"})
@@ -1045,7 +1046,7 @@ func (c *checker) racesWithOther(s *summary, g spawn, x access, h spawn, y acces
 	if x.held.excludes(y.held) {
 		return false
 	}
-	if x.claimed && y.claimed || same && !g.parallelBench && !g.httpHandler && (c.claims(g.at) || repeatsOnResult(g)) {
+	if x.claimed && y.claimed || same && !g.how.several() && (c.claims(g.at) || repeatsOnResult(g)) {
 		return false
 	}
 	birth := x.loc.Birth()
@@ -1062,12 +1063,12 @@ func (c *checker) racesWithOther(s *summary, g spawn, x access, h spawn, y acces
 				// A value that all the goroutines share does not
 				// divide the work. For b.RunParallel and HTTP handlers, every
 				// location visible in s is shared by all worker goroutines.
-				if !g.parallelBench && !g.httpHandler && !s.reaches(g.at, g.at, 0, l.Birth(), nil) {
+				if !g.how.several() && !s.reaches(g.at, g.at, 0, l.Birth(), nil) {
 					return false
 				}
 			}
 		}
-		if g.parallelBench || g.httpHandler {
+		if g.how.several() {
 			return true
 		}
 	}
@@ -1076,7 +1077,7 @@ func (c *checker) racesWithOther(s *summary, g spawn, x access, h spawn, y acces
 		// knows in which order.
 		return false
 	}
-	if g.httpHandler && !same {
+	if g.how.onEvent() && !same {
 		return engine.MayPrecede(g.at, h.at, nil)
 	}
 	return g.leaves.has(after) && h.starts.has(after) && s.reaches(g.at, h.at, after, birth, c.hearing(s, g))

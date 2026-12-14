@@ -136,22 +136,13 @@ type spawn struct {
 	// the end of at can avoid.
 	leaves   signals
 	accesses []access
-	// parallelSubtest is true for a t.Run subtest that unconditionally
-	// calls t.Parallel(). Such subtests pause until the parent test returns
-	// and then run concurrently with each other, not with the parent body.
-	parallelSubtest bool
-	// parallelBench is true for a (*testing.B).RunParallel callback, which
-	// runs concurrently in multiple goroutines and finishes before RunParallel
-	// returns.
-	parallelBench bool
-	// httpHandler is true for an HTTP handler registered via http.HandleFunc,
-	// (*http.ServeMux).HandleFunc, http.Handle(pat, http.HandlerFunc(fn)), or
-	// (*http.ServeMux).Handle(pat, http.HandlerFunc(fn)) in non-test code.
-	httpHandler bool
-	// httpMux identifies the ServeMux on which an httpHandler is registered
-	// (zero Location with hasHTTPMux=true denotes http.DefaultServeMux).
-	httpMux    engine.Location
-	hasHTTPMux bool
+	// how tells what starts the goroutines.
+	how starter
+	// scope is the object that receives the events of a starter with
+	// onEvent: the ServeMux of an HTTP handler. The zero Location is
+	// http.DefaultServeMux. scoped is false if the object is not known.
+	scope  engine.Location
+	scoped bool
 	// uncertain is set lazily by markCertainSpawns when the instruction
 	// depends on program state. Always false on newly constructed spawns.
 	uncertain bool
@@ -698,37 +689,42 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			}
 			s.spawns = append(s.spawns, spawn{
 				at: call, pos: call.Pos(), body: target.fn, ctx: target.ctx,
-				starts: everySignal, leaves: everySignal, parallelSubtest: true,
+				starts: everySignal, leaves: everySignal, how: byParallelSubtest,
 				accesses: thread(afterPar, false, goWhole, func(a access) channel { return rest(a) | end }, nil, nil, true),
 			})
 			return
 		}
 		goWhole := func(a access) signals { return inner.freeAt(a.at) & goEnter }
-		var httpMux engine.Location
-		var hasHTTPMux bool
-		if isHTTPHandler {
+		var how starter
+		var scope engine.Location
+		var scoped bool
+		switch {
+		case isParallelBench:
+			how = byRunParallel
+		case isHTTPHandler:
+			how = byHTTPHandler
 			if httpMuxVal == nil {
 				// Package-level http.HandleFunc / http.Handle (DefaultServeMux).
-				hasHTTPMux = true
+				scoped = true
 			} else if loc, ok := c.locator().Locate(httpMuxVal); ok {
-				httpMux, hasHTTPMux = loc, true
+				scope, scoped = loc, true
 			}
 		}
 		s.spawns = append(s.spawns, spawn{
 			at: call, pos: call.Pos(), body: target.fn, ctx: target.ctx, starts: everySignal, leaves: everySignal,
-			always:        isGoStatement(call),
-			quiet:         end == byIdle && !isParallelBench && !isHTTPHandler,
-			parallelBench: isParallelBench, httpHandler: isHTTPHandler, httpMux: httpMux, hasHTTPMux: hasHTTPMux,
+			always: isGoStatement(call),
+			quiet:  end == byIdle && how == byGoStatement,
+			how:    how, scope: scope, scoped: scoped,
 			accesses: thread(called, false, goWhole, func(a access) channel { return rest(a) | end }, nil, nil, true),
 		})
-		if isParallelBench || isHTTPHandler {
+		if how.several() {
 			// RunParallel joins all worker goroutines before returning, and
 			// HTTP handlers only start on incoming requests, so do not propagate
 			// inner spawns as outliving the registration call.
 			return
 		}
 		for _, g := range inner.spawns {
-			if g.httpHandler {
+			if g.how.onEvent() {
 				continue
 			}
 			if len(s.spawns) >= maxSpawns {
@@ -743,8 +739,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			}
 			s.spawns = append(s.spawns, spawn{
 				at: call, pos: g.pos, body: g.body, ctx: g.ctx, starts: everySignal, leaves: everySignal,
-				quiet:           g.quiet,
-				parallelSubtest: g.parallelSubtest, parallelBench: g.parallelBench,
+				quiet: g.quiet, how: g.how,
 				accesses: accesses,
 			})
 		}
@@ -779,7 +774,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		}
 		c.markCertainSpawns(inner)
 		for _, g := range inner.spawns {
-			if g.uncertain || g.httpHandler {
+			if g.uncertain || g.how.onEvent() {
 				continue
 			}
 			if len(s.spawns) >= maxSpawns {
@@ -788,8 +783,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			s.addSpawnAtEnd(c, d, spawn{
 				pos: g.pos, body: g.body, ctx: g.ctx,
 				starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
-				quiet:           g.quiet,
-				parallelSubtest: g.parallelSubtest, parallelBench: g.parallelBench,
+				quiet: g.quiet, how: g.how,
 				accesses: thread(g.accesses, false, asIs, nothing, nil, nil, false),
 			})
 		}
@@ -832,17 +826,18 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 	}
 	c.markCertainSpawns(inner)
 	for _, g := range inner.spawns {
-		if g.uncertain || g.httpHandler {
+		if g.uncertain {
 			continue
 		}
 		if len(s.spawns) >= maxSpawns {
 			break
 		}
+		scope, scoped := movedScope(g, move)
 		s.spawns = append(s.spawns, spawn{
 			at: call, pos: g.pos, body: g.body, ctx: g.ctx, starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
-			always:          g.always && inner.alwaysRuns(g.at),
-			quiet:           g.quiet,
-			parallelSubtest: g.parallelSubtest, parallelBench: g.parallelBench,
+			always: g.always && inner.alwaysRuns(g.at),
+			quiet:  g.quiet,
+			how:    g.how, scope: scope, scoped: scoped,
 			accesses: thread(g.accesses, false, asIs, nothing, nil, nil, false),
 		})
 	}
@@ -967,7 +962,7 @@ func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, c
 	}
 	c.markCertainSpawns(inner)
 	for _, g := range inner.spawns {
-		if g.uncertain || g.httpHandler {
+		if g.uncertain {
 			continue
 		}
 		if len(s.spawns) >= maxSpawns {
@@ -985,11 +980,11 @@ func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, c
 			out = append(out, a)
 		}
 		if len(out) > 0 {
+			scope, scoped := movedScope(g, move)
 			s.spawns = append(s.spawns, spawn{
 				at: call, pos: g.pos, body: g.body, ctx: g.ctx,
 				starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
-				quiet:           g.quiet,
-				parallelSubtest: g.parallelSubtest, parallelBench: g.parallelBench,
+				quiet: g.quiet, how: g.how, scope: scope, scoped: scoped,
 				accesses: out,
 			})
 		}
