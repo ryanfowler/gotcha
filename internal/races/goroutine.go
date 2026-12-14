@@ -83,11 +83,16 @@ func (c *checker) checkGoroutines(s *summary) {
 			return d.use == x.use && (d.loc.Overlaps(x.loc) || d.loc.Overlaps(y.loc))
 		})
 	}
-	for _, g := range s.spawns {
+	// live holds, for each goroutine, the accesses that can be evidence.
+	live := make([][]access, len(s.spawns))
+	for i, g := range s.spawns {
+		live[i] = c.undecided(s, g)
+	}
+	for i, g := range s.spawns {
 		if !g.how.besideParent() {
 			continue
 		}
-		for _, x := range g.accesses {
+		for _, x := range live[i] {
 			for _, y := range self {
 				if x.use == useWaitGroupDone && y.use == useWaitGroup && y.write {
 					if x.loc.Overlaps(y.loc) &&
@@ -104,7 +109,7 @@ func (c *checker) checkGoroutines(s *summary) {
 					}
 					continue
 				}
-				if !overlap(x, y) || c.decided(s, g, x) {
+				if !overlap(x, y) {
 					continue
 				}
 				if settled(x, y) {
@@ -159,12 +164,12 @@ func (c *checker) checkGoroutines(s *summary) {
 				// one ServeMux serves both.
 				continue
 			}
-			for _, x := range g.accesses {
+			for _, x := range live[i] {
 				if x.use == useWaitGroup || x.use == useWaitGroupDone {
 					continue
 				}
-				for _, y := range h.accesses {
-					if !overlap(x, y) || c.decided(s, g, x) || c.decided(s, h, y) {
+				for _, y := range live[j] {
+					if !overlap(x, y) {
 						continue
 					}
 					if settled(x, y) {
