@@ -128,7 +128,9 @@ func (c *checker) exportFacts() {
 				}
 				c.markCertainSpawns(s)
 				for _, g := range s.spawns {
-					if g.uncertain || g.parallelBench || g.httpHandler {
+					// A function reports the races among the goroutines of
+					// a starter with several. A caller cannot add to that.
+					if g.uncertain || g.how.several() {
 						continue
 					}
 					if len(rs.Spawns) >= maxFactSpawns {
@@ -149,7 +151,7 @@ func (c *checker) exportFacts() {
 					rs.Spawns = append(rs.Spawns, facts.RaceSpawn{
 						Starts:          uint16(s.freeAt(g.at) & g.starts),
 						Leaves:          uint16(g.leaves & s.leaves(g.at)),
-						ParallelSubtest: g.parallelSubtest,
+						ParallelSubtest: g.how == byParallelSubtest,
 						Accesses:        spAccesses,
 					})
 				}
@@ -780,8 +782,8 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 			if ga := decode(g.Accesses, nil, 0); len(ga) > 0 {
 				s.spawns = append(s.spawns, spawn{
 					at: call, pos: call.Pos(), starts: everySignal, leaves: everySignal,
-					parallelSubtest: g.ParallelSubtest,
-					accesses:        ga,
+					how:      factStarter(g),
+					accesses: ga,
 				})
 			}
 		}
@@ -802,8 +804,8 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 		if ga := decode(g.Accesses, nil, 0); len(ga) > 0 {
 			s.spawns = append(s.spawns, spawn{
 				at: call, pos: call.Pos(), starts: signals(g.Starts), leaves: signals(g.Leaves),
-				parallelSubtest: g.ParallelSubtest,
-				accesses:        ga,
+				how:      factStarter(g),
+				accesses: ga,
 			})
 		}
 	}
@@ -912,3 +914,11 @@ func (o *orders) foreignFact(fn *ssa.Function) (facts.RaceSummary, bool) {
 }
 
 var _ = token.NoPos
+
+// factStarter returns the starter of a goroutine of a fact.
+func factStarter(g facts.RaceSpawn) starter {
+	if g.ParallelSubtest {
+		return byParallelSubtest
+	}
+	return byGoStatement
+}
