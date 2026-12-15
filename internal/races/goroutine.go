@@ -1089,7 +1089,7 @@ func (c *checker) racesWithOther(s *summary, g spawn, x access, h spawn, y acces
 	if x.held.excludes(y.held) {
 		return silentLock
 	}
-	if x.claimed && y.claimed || same && !g.how.several() && (c.claims(g.at) || repeatsOnResult(g)) {
+	if x.claimed && y.claimed || same && !g.how.several() && (c.claims(g.at) || repeatsOnResult(g) || c.once(g.at)) {
 		return silentClaim
 	}
 	birth := x.loc.Birth()
