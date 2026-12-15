@@ -222,6 +222,8 @@ type checker struct {
 	// instruction's basic block (and its dominating branch guards).
 	blockSplits map[*ssa.BasicBlock]blockSplit
 	blockClaims map[*ssa.BasicBlock]bool
+	// onceAt caches the results of once.
+	onceAt map[ssa.Instruction]bool
 	// Per-function cache for heldIn.
 	heldCache map[*ssa.Function]map[ssa.Instruction]heldLocks
 
