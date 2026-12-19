@@ -11,6 +11,7 @@ import (
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // These limits bound the size of a summary. Each caller gets a copy of
@@ -87,7 +88,7 @@ type access struct {
 	calls  []token.Pos // the calls that lead to the access, outermost first
 	loc    engine.Location
 	// once is the sync.Once that guards the access, if it comes from
-	// (*sync.Once).Do. Nil for the common non-Once case.
+	// (*sync.Once).Do. Nil for the common non-Once case. See synconce.go.
 	once *engine.Location
 	// An access that runs only if a value equals a constant can be the
 	// share of one goroutine among several. splitOn lists the variables
@@ -120,6 +121,11 @@ type access struct {
 	// claimed is true if at most one of the goroutines that run the same
 	// code makes the access; see checker.claims.
 	claimed bool
+	// effect is the consequence of a race on the memory, or "" if it is not
+	// known. open is true if the access is in a function that the call runs
+	// only if no other package supplies another function.
+	effect string
+	open   bool
 	// uncertain is set lazily by markCertainAccesses when the instruction
 	// depends on program state. Always false on newly constructed accesses.
 	uncertain bool
@@ -157,6 +163,8 @@ type spawn struct {
 	// http.DefaultServeMux. scoped is false if the object is not known.
 	scope  engine.Location
 	scoped bool
+	// once is the sync.Once that guards the start of the goroutine, or nil.
+	once *engine.Location
 	// uncertain is set lazily by markCertainSpawns when the instruction
 	// depends on program state. Always false on newly constructed spawns.
 	uncertain bool
@@ -616,12 +624,16 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 	}
 	move := c.translator(s, call, inner, target)
 
-	var onceLocPtr *engine.Location
-	if isOnce && hasOnce {
-		loc := onceLoc
-		onceLocPtr = &loc
+	// guard is the sync.Once that guards the call.
+	var guard *engine.Location
+	if isOnce {
+		guard = unknownOnce
+		if hasOnce {
+			guard = &onceLoc
+		}
 	}
 	callSplit := c.blockSplit(call.Block())
+	open := !isOnce && !c.prog.KnowsCallees(call)
 
 	// threadInto translates the accesses of one goroutine and appends them to
 	// dst, stopping after limit translated accesses. enter and release are what
@@ -648,19 +660,12 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			a.enter &= enter(a)
 			a.release |= release(a)
 			a.loc, a.at = loc, call
+			a.open = a.open || open
 			a.calls = prependCalls(via, a.calls)
 			a.held = a.held.translated(move).union(held)
-			if a.once != nil {
-				if ol, ok := move(*a.once); ok {
-					a.once = &ol
-					if !isGo && s.alreadyOnce(ol, call) {
-						continue
-					}
-				} else {
-					a.once = nil
-				}
-			} else if onceLocPtr != nil {
-				a.once = onceLocPtr
+			a.once = movedOnce(a.once, guard, move)
+			if !isGo && !isOnce && s.ranOnce(a.once, call) {
+				continue
 			}
 			var splitOn []engine.Location
 			for _, l := range a.splitOn {
@@ -766,7 +771,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			}
 			s.spawns = append(s.spawns, spawn{
 				at: call, pos: g.pos, body: g.body, ctx: g.ctx, starts: everySignal, leaves: everySignal,
-				quiet: g.quiet, how: g.how,
+				quiet: g.quiet, how: g.how, once: movedOnce(g.once, nil, move),
 				accesses: accesses,
 			})
 		}
@@ -810,7 +815,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			s.addSpawnAtEnd(c, d, spawn{
 				pos: g.pos, body: g.body, ctx: g.ctx,
 				starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
-				quiet: g.quiet, how: g.how,
+				quiet: g.quiet, how: g.how, once: movedOnce(g.once, guard, move),
 				accesses: thread(g.accesses, false, asIs, nothing, nil, nil, false),
 			})
 		}
@@ -864,12 +869,16 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		if len(s.spawns) >= maxSpawns {
 			break
 		}
+		once := movedOnce(g.once, guard, move)
+		if !isOnce && s.ranOnce(once, call) {
+			continue
+		}
 		scope, scoped := movedScope(g, move)
 		s.spawns = append(s.spawns, spawn{
 			at: call, pos: g.pos, body: g.body, ctx: g.ctx, starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
 			always: g.always && inner.alwaysRuns(g.at),
 			quiet:  g.quiet,
-			how:    g.how, scope: scope, scoped: scoped,
+			how:    g.how, scope: scope, scoped: scoped, once: once,
 			accesses: thread(g.accesses, false, asIs, nothing, nil, nil, false),
 		})
 	}
@@ -1017,7 +1026,7 @@ func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, c
 			s.spawns = append(s.spawns, spawn{
 				at: call, pos: g.pos, body: g.body, ctx: g.ctx,
 				starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
-				quiet: g.quiet, how: g.how, scope: scope, scoped: scoped,
+				quiet: g.quiet, how: g.how, scope: scope, scoped: scoped, once: movedOnce(g.once, nil, move),
 				accesses: out,
 			})
 		}
@@ -2202,20 +2211,24 @@ func (c *checker) access(instr ssa.Instruction, ctx context) (a access, ok bool)
 			return a, false
 		}
 		a.write = true
+		a.effect = report.RaceConsequence(x.Val.Type())
 		a.loc, ok = lc.Locate(x.Addr)
 	case *ssa.UnOp:
 		if x.Op != token.MUL {
 			return a, false
 		}
+		a.effect = report.ReadConsequence(x)
 		a.loc, ok = lc.Locate(x.X)
 		if f, isField := x.X.(*ssa.FieldAddr); isField && !a.pos.IsValid() {
 			a.pos = f.Pos()
 		}
 	case *ssa.MapUpdate:
-		a.write = true
+		a.write, a.effect = true, report.ConsequenceCrash
 		a.loc, ok = lc.Contents(x.Map)
 	case *ssa.Lookup:
 		if isMap(x.X) {
+			// The runtime stops the program if it sees a race on a map.
+			a.effect = report.ConsequenceCrash
 			a.loc, ok = lc.Contents(x.X)
 		}
 	case *ssa.Convert:
@@ -2227,6 +2240,8 @@ func (c *checker) access(instr ssa.Instruction, ctx context) (a access, ok bool)
 		}
 	case *ssa.Range:
 		if isMap(x.X) {
+			// The runtime stops the program if it sees a race on a map.
+			a.effect = report.ConsequenceCrash
 			a.loc, ok = lc.Contents(x.X)
 		}
 	case *ssa.Call:
@@ -2243,6 +2258,9 @@ func (c *checker) access(instr ssa.Instruction, ctx context) (a access, ok bool)
 				return a, false
 			}
 			if isMap(arg) {
+				if a.write {
+					a.effect = report.ConsequenceCrash
+				}
 				a.loc, ok = lc.Contents(arg)
 			}
 			return a, ok
@@ -2345,6 +2363,11 @@ func (s *summary) alreadyOnce(loc engine.Location, at ssa.Instruction) bool {
 		}
 	}
 	return false
+}
+
+// ranOnce is like alreadyOnce, for a sync.Once that can be nil or not known.
+func (s *summary) ranOnce(once *engine.Location, at ssa.Instruction) bool {
+	return once != nil && once.Root != nil && s.alreadyOnce(*once, at)
 }
 
 func isGoStatement(call ssa.CallInstruction) bool {

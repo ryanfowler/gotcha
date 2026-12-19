@@ -60,6 +60,7 @@ func (c *checker) importEachCallee(s *summary, call *ssa.Call, held map[ssa.Inst
 			a.enter &= inner.freeAt(origAt)
 			a.release |= inner.afterAt(origAt)
 			a.loc, a.at = loc, call
+			a.open = a.open || !c.prog.KnowsCallees(call)
 			a.calls = prependCalls([]token.Pos{call.Pos()}, a.calls)
 			a.held = a.held.translated(move).union(held[call])
 			// A value of the callee that the caller cannot name divides

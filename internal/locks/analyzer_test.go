@@ -31,7 +31,7 @@ func TestProven(t *testing.T) {
 	for _, r := range res {
 		for _, f := range r.Result.(*locks.Result).Findings {
 			want := report.RuleUnlockedOutlier
-			if strings.Contains(f.Message, "then released") {
+			if strings.Contains(f.Message, "held for the same field") {
 				want = report.RuleUnlockedFieldAccess
 			}
 			if f.Rule != want {
@@ -39,6 +39,13 @@ func TestProven(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestUsedBefore tests a read that comes before the lock for the same field.
+func TestUsedBefore(t *testing.T) {
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{report.RuleUnlockedFieldAccess: true}
+	analysistest.Run(t, testdata(t), locks.NewAnalyzer(cfg), "inference/before")
 }
 
 // TestTraps checks code that looks unsafe and is not: no diagnostics.
@@ -50,8 +57,15 @@ func TestTraps(t *testing.T) {
 // statistics can find.
 func TestProtectedData(t *testing.T) {
 	cfg := locks.DefaultConfig()
-	cfg.Rules = map[string]bool{report.RuleProtectedData: true}
+	cfg.Rules = map[string]bool{report.RuleProtectedData: true, report.RuleMapAfterUnlock: true}
 	analysistest.Run(t, testdata(t), locks.NewAnalyzer(cfg), "inference/protected", "inference/callers")
+}
+
+// TestMapUse tests the uses of a map after the release of its lock.
+func TestMapUse(t *testing.T) {
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{report.RuleMapAfterUnlock: true}
+	analysistest.Run(t, testdata(t), locks.NewAnalyzer(cfg), "inference/mapuse")
 }
 
 // TestIncludeTests checks that test files are skipped by default and

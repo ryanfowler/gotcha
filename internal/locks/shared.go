@@ -82,7 +82,7 @@ func (p *protection) handouts() map[datum][]handout {
 				continue
 			}
 			for i := range ret.Results {
-				v := returnedValue(ret, i)
+				v := engine.ReturnedValue(ret, i)
 				if !isReference(v.Type()) {
 					continue
 				}
@@ -255,7 +255,7 @@ func (p *protection) snapshotUse(fi *lockset.FuncInfo, instr ssa.Instruction) (s
 	var part string
 	write := false
 	field := func(addr ssa.Value) {
-		if fa, ok := addr.(*ssa.FieldAddr); ok && !isSyncPrimitive(fieldVarOf(fa).Type()) {
+		if fa, ok := addr.(*ssa.FieldAddr); ok && !engine.IsSyncPrimitive(fieldVarOf(fa).Type()) {
 			base, part = fa.X, "."+fieldVarOf(fa).Name()
 		}
 	}
@@ -360,7 +360,7 @@ func (p *protection) snapshotPath(v ssa.Value, depth int) (string, bool) {
 			if !ok || b == callee.Recover {
 				continue
 			}
-			path, ok := next(returnedValue(ret, 0), "")
+			path, ok := next(engine.ReturnedValue(ret, 0), "")
 			if !ok || found != "" && found != path {
 				return "", false
 			}

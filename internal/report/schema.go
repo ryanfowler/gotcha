@@ -3,7 +3,9 @@
 package report
 
 import (
+	"go/ast"
 	"go/token"
+	"go/types"
 
 	"golang.org/x/tools/go/analysis"
 )
@@ -20,6 +22,7 @@ const (
 	RuleUnlockedOutlier     = "unlocked-access-outlier"
 	RuleWriteUnderRLock     = "write-under-rlock"
 	RuleProtectedData       = "protected-data"
+	RuleMapAfterUnlock      = "map-use-after-unlock"
 	RuleSelfDeadlock        = "self-deadlock"
 	RuleLockOrder           = "lock-order-inversion"
 	RuleMismatchedUnlock    = "mismatched-unlock"
@@ -33,6 +36,8 @@ const (
 	RuleLegacyHeader        = "legacy-header"
 	RuleCgoNestedPtr        = "cgo-nested-ptr"
 	RuleGoroutineRace       = "goroutine-race"
+	RuleRequestRace         = "request-race"
+	RuleLazyInitRace        = "lazy-init-race"
 	RuleCloseRace           = "close-send-race"
 	RuleDoubleClose         = "double-close"
 	RuleSendAfterClose      = "send-after-close"
@@ -44,6 +49,7 @@ const (
 	RulePoolUseAfterPut     = "pool-use-after-put"
 	RuleGoroutineLeak       = "goroutine-leak"
 	RuleHTTPBodyLeak        = "http-body-leak"
+	RuleResourceLeak        = "resource-leak"
 	RuleDeferInLoop         = "defer-in-loop"
 )
 
@@ -82,6 +88,9 @@ var Rules = []RuleInfo{
 	{RuleProtectedData, ModuleLocks, SeverityWarning,
 		"Data used without the lock that protects it",
 		"Every write to this data holds one lock, and this access does not hold that lock. Or, this code changes an object that other code can read without the lock, because a function or an atomic variable gave it away. Or, a function replaces data that its goroutine of the last run can still read. Use the data while the lock is held, and take the lock before the first change. Pass a value to a goroutine as a parameter. To give data away, make a copy under the lock. To change data that other code has, change a copy and store the copy.", true},
+	{RuleMapAfterUnlock, ModuleLocks, SeverityError,
+		"Map read under a lock, and then used after the release of the lock",
+		"An assignment of a map does not copy it. Other code changes the same map with the lock held, and the program stops with a fatal error if the two accesses run at the same time. Use the map while the lock is held, or make a copy with maps.Clone under the lock.", false},
 	{RuleWriteUnderRLock, ModuleLocks, SeverityError,
 		"Struct field written while only a read lock is held",
 		"A read lock lets other readers run at the same time. Take the write lock before you change the field.", false},
@@ -106,6 +115,12 @@ var Rules = []RuleInfo{
 	{RuleGoroutineRace, ModuleRaces, SeverityError,
 		"Variable shared between goroutines without synchronization",
 		"Two goroutines can use this variable at the same time, and one of them writes it. Hold one mutex for both accesses, send the value on a channel, or wait for the goroutine before the next access.", false},
+	{RuleRequestRace, ModuleRaces, SeverityError,
+		"Data of a server that requests change without a lock",
+		"A server runs its handlers at the same time, and these requests use the same object. Hold one mutex for each access to the data, or keep the data in the request.", false},
+	{RuleLazyInitRace, ModuleRaces, SeverityWarning,
+		"Value that the first request sets without a lock",
+		"Two requests can find that the value is not set, and both set it. Set the value before the server starts, or use sync.Once.", true},
 	{RuleCloseRace, ModuleRaces, SeverityError,
 		"Channel closed while another goroutine can send on it or close it",
 		"A send on a closed channel panics, and so does a second close. Close the channel in the goroutine that sends, or wait for all the senders first.", false},
@@ -152,11 +167,14 @@ var Rules = []RuleInfo{
 		"sync.WaitGroup.Add called after a go statement whose goroutine calls Done",
 		"Call wg.Add before the go statement (or use wg.Go) so that wg.Done cannot run before wg.Add and panic with a negative WaitGroup counter.", false},
 	{RuleGoroutineLeak, ModuleLeaks, SeverityError,
-		"Goroutine blocks forever sending on a local unbuffered channel",
-		"The goroutine unconditionally sends on a local unbuffered channel, but the spawning function can return without receiving from it (for example on a timeout or context cancellation). Buffer the channel with capacity 1, or select on ctx.Done() in the goroutine.", false},
+		"Goroutine blocks forever on a local channel",
+		"The goroutine sends to or receives from a channel that only its caller uses, but the caller can return first (for example on a timeout or an error). For a send, buffer the channel with capacity 1. For a receive, defer the close of the channel. Or select on ctx.Done() in the goroutine.", false},
 	{RuleHTTPBodyLeak, ModuleLeaks, SeverityWarning,
 		"HTTP response body is not closed on a return path",
 		"An unclosed *http.Response.Body leaks connections, memory, and transport goroutines. Call defer resp.Body.Close() immediately after checking err == nil.", false},
+	{RuleResourceLeak, ModuleLeaks, SeverityWarning,
+		"File, result set, statement, or transaction that is not closed on a return path",
+		"A result set or a transaction that is open keeps a connection of the database pool, and an open file keeps a descriptor. Release it on each path, also on the paths that return an error. A defer statement after the error check does this.", false},
 	{RuleDeferInLoop, ModuleLeaks, SeverityWarning,
 		"defer statement inside an unbounded loop leaks resources until function returns",
 		"Deferred calls run when the enclosing function returns, not at the end of each loop iteration. In an unbounded loop, each iteration accumulates another deferred call on the stack. Move the loop body into a helper function or release the resource explicitly.", false},
@@ -236,9 +254,40 @@ type Finding struct {
 	Struct   string         `json:"struct,omitempty"`
 	Evidence []EvidenceStep `json:"evidence,omitempty"`
 	Fixes    []SuggestedFix `json:"fixes,omitempty"`
+	Impact
 	// Pos is the position in the file set of the analysis pass that
 	// made the finding. Only code in the same run can use it.
 	Pos token.Pos `json:"-"`
+
+	// Func is the full name of the declared function that has the defect.
+	// The output does not show it.
+	Func string `json:"func,omitempty"`
+	// Claim is what the code of other packages can prove. It is nil after
+	// the analysis of the whole program, and the output does not show it.
+	Claim *Claim `json:"claim,omitempty"`
+}
+
+// Claim states that code uses an object while other code changes it.
+type Claim struct {
+	Use     Access   `json:"use"`
+	Changes []Access `json:"changes"` // one of them is sufficient
+	// Required tells to drop the finding if nothing proves the claim.
+	Required bool `json:"required,omitempty"`
+}
+
+// Access is a use of an object by a function. The function has its full name,
+// with the path of the package.
+type Access struct {
+	Func   string `json:"func"`
+	Object Object `json:"object"`
+}
+
+// Object names an object in the frame of a function: a parameter or a package
+// variable, and the fields that lead from there to the object.
+type Object struct {
+	Param  int    `json:"p,omitempty"`
+	Global string `json:"g,omitempty"` // the package variable, or "" for a parameter
+	Path   string `json:"f,omitempty"`
 }
 
 // Evidence is one step of an evidence chain before position resolution.
@@ -270,7 +319,15 @@ func EmitWithFixes(pass *analysis.Pass, rule string, pos token.Pos, symbol, mess
 		Package:  pass.Pkg.Path(),
 		Symbol:   symbol,
 		Pos:      pos,
+		Func:     declaredAt(pass, pos),
 	}
+	positions := []token.Pos{pos}
+	for _, e := range evidence {
+		if e.Pos.IsValid() {
+			positions = append(positions, e.Pos)
+		}
+	}
+	f.Impact = impactOf(pass, rule, positions)
 	if info, ok := LookupRule(rule); ok {
 		f.Severity = info.Severity
 	}
@@ -318,6 +375,23 @@ func EmitWithFixes(pass *analysis.Pass, rule string, pos token.Pos, symbol, mess
 	}
 	pass.Report(diag)
 	return f
+}
+
+// declaredAt returns the full name of the declared function around pos, or "".
+func declaredAt(pass *analysis.Pass, pos token.Pos) string {
+	for _, file := range pass.Files {
+		if pos < file.FileStart || file.FileEnd < pos {
+			continue
+		}
+		for _, d := range file.Decls {
+			if fd, ok := d.(*ast.FuncDecl); ok && fd.Pos() <= pos && pos < fd.End() {
+				if fn, ok := pass.TypesInfo.Defs[fd.Name].(*types.Func); ok {
+					return fn.FullName()
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // Cell status values of a LockMatrixReport.

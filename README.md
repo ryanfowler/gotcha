@@ -10,10 +10,12 @@ memory defects:
 - **Leaks**: goroutine leaks on unbuffered channels, unclosed HTTP response
   bodies, and `defer` statements in unbounded loops.
 
-gotcha needs no annotations in your code. By default, it reports only code that
-it can prove wrong. If it is not certain, it stays silent. Thus, a clean result
-does not prove that the code has no defects. Continue to use the race detector
-(`go test -race`).
+gotcha needs no annotations in your code. If it is not certain, it usually stays
+silent. Thus, a clean result does not prove that the code has no defects.
+Continue to use the race detector (`go test -race`).
+
+Each finding tells how sure gotcha is, and what the defect can do to your
+program. See [Impact of a finding](#impact-of-a-finding).
 
 ## Install
 
@@ -80,6 +82,7 @@ packages.
 | Rule | Module | Finds |
 | --- | --- | --- |
 | `unlocked-field-access` | `locks` | A field used without its mutex in a function that locks it (before acquiring or after releasing) |
+| `map-use-after-unlock` | `locks` | A map that is read under a lock, and then used after the release of the lock while other code changes it |
 | `write-under-rlock` | `locks` | A field that is written while only a read lock is held |
 | `self-deadlock` | `locks` | A mutex acquired while already held by the same goroutine, or a recursive `sync.Once.Do` call |
 | `mismatched-unlock` | `locks` | A mutex released with `Unlock` while held with `RLock`, or `RUnlock` while held with `Lock` |
@@ -90,6 +93,8 @@ packages.
 | `unlocked-access-outlier` (opt-in) | `locks` | A field that is accessed without the mutex that most accesses hold, or after the function released the mutex that all writes hold |
 | `protected-data` (opt-in) | `locks` | Data that is used after the release of its lock, with a different lock held, or with no lock; a shared object that is changed in place while other code reads it |
 | `goroutine-race` | `races` | A variable that goroutines share without synchronization |
+| `request-race` | `races` | Data of a server that concurrent requests change without a lock |
+| `lazy-init-race` (opt-in) | `races` | Data of a server that the first request sets without a lock. The code is correct if other code always sets the data before the first request |
 | `close-send-race` | `races` | A channel that is closed while another goroutine can send on it or close it |
 | `double-close` | `races` | A channel that is closed more than once on the same execution path |
 | `send-after-close` | `races` | A send on a channel after it was already closed on the same execution path |
@@ -105,15 +110,87 @@ packages.
 | `readonly-mutation` | `unsafe` | A write to a byte slice that aliases a string |
 | `legacy-header` | `unsafe` | A slice or string that is made from a `reflect.SliceHeader` or `reflect.StringHeader` variable |
 | `cgo-nested-ptr` | `unsafe` | Go memory that contains Go pointers and is passed to C |
-| `goroutine-leak` | `leaks` | A goroutine that blocks forever sending on a local unbuffered channel after its caller returns without receiving |
+| `goroutine-leak` | `leaks` | A goroutine that blocks forever on a local channel after its caller returns. It sends and no code receives, or it receives and no code sends or closes the channel |
 | `http-body-leak` | `leaks` | An `*http.Response.Body` that is not closed on a successful return path |
+| `resource-leak` | `leaks` | A file, a database result set, a statement, or a transaction that is not closed on a return path |
 | `defer-in-loop` | `leaks` | A `defer` statement inside an unbounded loop (`for {}` or `for range ch`) that accumulates deferred calls |
 
 An opt-in rule finds suspicious code, but the code can be correct. An opt-in
 rule runs only if you name it or use `-enable=all`.
 
+There is one exception. If gotcha proves a finding of
+`unlocked-access-outlier` or `protected-data` from the code of the whole program,
+a default run reports that finding. See [Whole-program analysis](#whole-program-analysis).
+
 If any other rule reports correct code, that is a bug in gotcha. Please
 [open an issue](https://github.com/ryanfowler/gotcha/issues).
+
+### Impact of a finding
+
+A finding has these properties. The `pretty` format and the browser UI show
+them, and the `json` and `sarif` formats contain them. The `text` format does not
+contain them.
+
+| Property | Meaning |
+| --- | --- |
+| `confidence` | `proven` or `likely` |
+| `assumptions` | For a `likely` finding: what gotcha could not see in the code |
+| `consequence` | What the defect can do |
+| `exposure` | Which code of the package leads to the defect |
+| `trigger` | What must occur for the defect to show |
+
+**Confidence.** A finding is `proven` if the analyzed code is sufficient. Each
+run that does the evidence steps in the given order has the defect. `proven` does
+not tell you that such a run is frequent, or that the input of your program leads
+to it. A `likely` finding also depends on its assumptions. Read the assumptions
+first: if one of them is false for your program, the code is correct.
+
+To report only the `proven` findings, use `-confidence=proven`. The filter does
+not change a baseline that you write with `-write-baseline`.
+
+**Consequence.** These are the values, the most severe first:
+
+| Consequence | Meaning |
+| --- | --- |
+| `crash` | A panic or a fatal error can stop the program. |
+| `deadlock` | Goroutines can wait forever. |
+| `corruption` | Memory can have an invalid value, or a mix of two values. |
+| `wrong-result` | Code can use an old value, lose an update, or skip a step. |
+| `leak` | The program keeps memory, connections, or goroutines. |
+
+**Exposure.** The values are `request-handler`, `background` (a goroutine),
+`startup` (an `init` function), `command` (the `main` function), `test`, and
+`library` (code that other packages call). If the `locks` module and the rule
+`request-race` are off, gotcha does not see which code of other packages leads to
+the defect.
+
+For a first selection, start with the `proven` findings in a `request-handler`
+that have the consequence `crash`, `deadlock`, or `corruption`.
+
+### Whole-program analysis
+
+A missing lock is a defect only if two goroutines use the same object at the same
+time. Often the code that shows this is in other packages. Thus, gotcha joins all
+the packages that you name, and follows these runs:
+
+- Each request runs a handler. gotcha knows the handlers of `net/http`, gRPC, Gin,
+  Echo, Fiber, and fasthttp, and the paths of a Vault plugin.
+- A goroutine that waits for events in a loop runs at the same time as the
+  requests.
+
+From there, gotcha follows the calls, also through an interface that has only one
+implementation in the program. It also follows the object. Two requests share
+the server, and thus the store in a field of the server. They do not share a new
+object, or an element of a map.
+
+If two such runs lead to the accesses of a finding, for the same object, the
+finding is `proven`. Its trigger names the two runs. gotcha does not count a run
+in which a caller holds a lock.
+
+The proof has one limit. If your program makes two servers of one type, the two
+runs can use different servers.
+
+For the best result, name all the packages of the program: use `./...`.
 
 ### Select rules
 
@@ -183,8 +260,8 @@ Command-line flags override the corresponding fields from the file; note that
 `-enable` does not clear a `disable` list from `.gotcha.json` (pass `-disable=""`
 to clear it). Pass `-config=path` to use another file, or `-config=""` to
 disable config loading. `gotcha -serve` applies analysis options from
-`.gotcha.json` (ignoring `baseline`, `format`, and the entire config when
-`-from-json` is set).
+`.gotcha.json` (ignoring `baseline`, `format`, `confidence`, and the entire config
+when `-from-json` is set).
 
 ```json
 {
@@ -193,6 +270,7 @@ disable config loading. `gotcha -serve` applies analysis options from
   "include_tests": true,
   "min_accesses": 4,
   "dominance_ratio": 0.75,
+  "confidence": "likely",
   "jobs": 4,
   "baseline": "gotcha-baseline.json",
   "format": "text"
@@ -289,6 +367,9 @@ error[goroutine-race]: data race on total
  11 │     return total
     │            ^^^^^ 3. total read after the goroutine starts
  12 │ }
+    ├─ impact: wrong result in library code (proven)
+    ├─ trigger: The goroutine runs sum.go:8 at the same time as, or after, its
+    │           starter runs sum.go:11.
     ├─ help: Two goroutines can use this variable at the same time, and one of
     │        them writes it. Hold one mutex for both accesses, send the value on
     │        a channel, or wait for the goroutine before the next access.
@@ -311,6 +392,8 @@ Each finding shows the code around its evidence steps:
 - A line that starts with `↳ through` names the calls that lead to a step.
 - A finding with an automatic fix shows a line-numbered preview of the change
   that `-fix` makes.
+- The notes `impact`, `trigger`, and `assumes` show the
+  [impact](#impact-of-a-finding) of the finding.
 - The first finding of each rule shows the help text of the rule and the
   comment that ignores a finding.
 
@@ -363,6 +446,31 @@ go test ./...
 ```
 
 The tests include a check of gotcha on its own source code.
+
+### Measure the precision
+
+The file `cmd/gotcha/testdata/precision.json` is a ledger. It contains a review
+of each finding that the default rules report in a set of public projects and in
+the standard library. The test `TestPrecision` runs gotcha on these projects. It
+fails for each finding without a review, and for each reviewed finding that
+gotcha does not report.
+
+```sh
+# Get some of the projects at their reviewed commits. This needs git and jq.
+cmd/gotcha/testdata/corpus.sh /tmp/corpus bbolt nsq tailscale
+
+GOTCHA_CORPUS=/tmp/corpus go test -run 'TestPrecision$' -v -timeout 2h ./cmd/gotcha
+```
+
+Without a list of names, the script gets all the projects. They need much disk
+space and time.
+
+A finding without a review is one of these:
+
+- The code has the defect. Add the finding to the ledger, and say why.
+- The code is correct. Correct the analysis, and add the code to the tests of
+  the module. If you cannot correct the analysis, add the finding to the ledger
+  with `"wrong": true`.
 
 ## License
 

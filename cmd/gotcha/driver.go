@@ -26,6 +26,7 @@ import (
 
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
+	"github.com/ryanfowler/gotcha/internal/reach"
 	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/suite"
 	"github.com/ryanfowler/gotcha/internal/unsafeaudit/provenance"
@@ -545,6 +546,7 @@ type pkgNode struct {
 	// Root-only outputs.
 	findings []report.Finding
 	matrices []report.LockMatrixReport
+	reach    *reach.Summary
 	pkgErr   error // compile/typecheck error for this package
 }
 
@@ -757,6 +759,7 @@ func (q *readyQueue) close() {
 type streamResult struct {
 	findings map[*packages.Package][]report.Finding
 	matrices map[*packages.Package][]report.LockMatrixReport
+	reach    []*reach.Summary // of the packages without errors
 	// typeErrors maps root packages that failed parsing/typechecking to their error.
 	typeErrors map[*packages.Package]error
 }
@@ -999,6 +1002,9 @@ func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCach
 			} else {
 				res.findings[r] = n.findings
 				res.matrices[r] = n.matrices
+				if n.reach != nil {
+					res.reach = append(res.reach, n.reach)
+				}
 			}
 		}
 	}
@@ -1027,6 +1033,7 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 					if !needForRdeps {
 						node.findings = entry.Findings
 						node.matrices = entry.Matrices
+						node.reach = entry.Reach
 						return true, nil
 					}
 					if node.factCacheKey != "" {
@@ -1034,6 +1041,7 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 							if pf, err := decodeGobFacts(node.pkg.PkgPath, fb); err == nil {
 								node.findings = entry.Findings
 								node.matrices = entry.Matrices
+								node.reach = entry.Reach
 								node.ownFacts = pf
 								return true, nil
 							}
@@ -1485,11 +1493,17 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 			res := localActions[a].result
 			findings = append(findings, s.Findings(res)...)
 			matrices = append(matrices, s.Matrices(res)...)
+			if r, ok := res.(*reach.Summary); ok {
+				node.reach = r
+			}
 		}
-		if len(findings) > 0 {
+		if len(findings) > 0 || node.reach != nil {
 			ignores := &report.IgnoreSet{}
 			ignores.AddFiles(fset, files)
 			findings, _ = ignores.Filter(findings)
+			if node.reach != nil {
+				node.reach.Ignore(ignores.Matches)
+			}
 		}
 		node.findings = findings
 		node.matrices = matrices
@@ -1515,6 +1529,7 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 					cache.put(node.rootCacheKey, pkgCacheEntry{
 						Findings: node.findings,
 						Matrices: node.matrices,
+						Reach:    node.reach,
 					})
 				}
 			}
@@ -1524,6 +1539,7 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 			cache.put(node.rootCacheKey, pkgCacheEntry{
 				Findings: node.findings,
 				Matrices: node.matrices,
+				Reach:    node.reach,
 			})
 		}
 	}

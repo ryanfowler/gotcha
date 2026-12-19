@@ -119,3 +119,19 @@ func (r *Ring) Trim() {
 
 // Cap reads r.buf.
 func (r *Ring) Cap() int { return cap(r.buf) }
+
+// Lazy starts its worker one time, from the method that runs first.
+type Lazy struct {
+	once sync.Once
+	done chan struct{}
+}
+
+func (l *Lazy) start() {
+	l.once.Do(func() {
+		l.done = make(chan struct{})
+		go func() { defer close(l.done) }()
+	})
+}
+
+func (l *Lazy) Use()   { l.start() }
+func (l *Lazy) Close() { l.start(); <-l.done }

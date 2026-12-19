@@ -1,0 +1,529 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// reachProgram is a server in three packages. The store reads n without the
+// lock one time, and that alone is no proof of a defect. The server shows that
+// requests share the store.
+var reachProgram = map[string]string{
+	"store/store.go": `package store
+
+import "sync"
+
+type Store struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (s *Store) Add()     { s.mu.Lock(); s.n++; s.mu.Unlock() }
+func (s *Store) Sub()     { s.mu.Lock(); s.n--; s.mu.Unlock() }
+func (s *Store) Get() int { s.mu.Lock(); defer s.mu.Unlock(); return s.n }
+func (s *Store) Dec() int { s.mu.Lock(); defer s.mu.Unlock(); s.n--; return s.n }
+
+func (s *Store) Peek() int { return s.n }
+`,
+	"service/service.go": `package service
+
+import (
+	"sync"
+
+	"example.com/demo/store"
+)
+
+type Service struct {
+	mu    sync.Mutex
+	Store *store.Store
+	Other *store.Store
+}
+
+func (s *Service) Change()   { s.Store.Add() }
+func (s *Service) Show() int { return s.Store.Peek() }
+
+func (s *Service) ShowLocked() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.Store.Peek()
+}
+
+func (s *Service) ShowOther() int { return s.Other.Peek() }
+func (s *Service) ShowNew() int   { return new(store.Store).Peek() }
+`,
+	"main.go": `package main
+
+import (
+	"net/http"
+
+	"example.com/demo/service"
+	"example.com/demo/store"
+)
+
+type backend interface {
+	Change()
+	Show() int
+	ShowLocked() int
+	ShowOther() int
+	ShowNew() int
+}
+
+type server struct{ b backend }
+
+func main() {
+	s := &server{b: &service.Service{Store: &store.Store{}, Other: &store.Store{}}}
+	http.HandleFunc("/change", s.change)
+	http.HandleFunc("/show", s.show)
+	http.ListenAndServe("localhost:0", nil)
+}
+
+func (s *server) change(w http.ResponseWriter, r *http.Request) { s.b.Change() }
+
+func (s *server) show(w http.ResponseWriter, r *http.Request) { _ = s.b.Show() }
+`,
+}
+
+func TestReach(t *testing.T) {
+	const locked = "s.b.Show()"
+	for _, tc := range []struct {
+		name     string
+		old, new string // a change to main.go
+		more     string // the new body of the handler show, or ""
+		trigger  string // of the finding, or "" for no finding
+	}{
+		{name: "two handlers", trigger: "A request for the handler (*demo.server).show (through (*service.Service).Show) runs the marked code while a request for the handler (*demo.server).change (through (*service.Service).Change) changes the data."},
+		{name: "one handler", old: `http.HandleFunc("/change", s.change)`, new: "", more: "s.b.Show(); s.b.Change()", trigger: "Two requests run the handler (*demo.server).show (through (*service.Service).Show) at the same time."},
+		{name: "the caller holds a lock", old: locked, new: "s.b.ShowLocked()"},
+		{name: "another object", old: locked, new: "s.b.ShowOther()"},
+		{name: "a new object", old: locked, new: "s.b.ShowNew()"},
+		{name: "a server for each request", old: "_ = s.b.Show()", new: "p := &server{b: s.b}; http.HandlerFunc(p.peek).ServeHTTP(w, r) }\nfunc (s *server) peek(w http.ResponseWriter, r *http.Request) { _ = s.b.Show()"},
+		{name: "no handler", old: `http.HandleFunc("/show", s.show)`, new: "s.show(nil, nil)"},
+		{name: "a goroutine in a loop", old: `http.HandleFunc("/show", s.show)`, new: "go s.watch() }\nfunc (s *server) watch() { for { time.Sleep(time.Second); s.b.Show() }",
+			trigger: "The goroutine (*demo.server).watch (through (*service.Service).Show) runs the marked code while a request for the handler (*demo.server).change (through (*service.Service).Change) changes the data."},
+		{name: "a goroutine that ends", old: `http.HandleFunc("/show", s.show)`, new: "go s.show(nil, nil)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := maps.Clone(reachProgram)
+			main := strings.Replace(files["main.go"], tc.old, tc.new, 1)
+			if tc.more != "" {
+				main = strings.Replace(main, locked, tc.more, 1)
+			}
+			if strings.Contains(main, "time.") {
+				main = strings.Replace(main, "\"net/http\"\n", "\"net/http\"\n\t\"time\"\n", 1)
+			}
+			files["main.go"] = main
+			module(t, files)
+			// The second run gets the summaries from the cache.
+			dir := t.TempDir()
+			for range 2 {
+				_, out, errOut := gotcha(t, "-format=json", "-cache-dir="+dir, "./...")
+				var rep report.Report
+				if err := json.Unmarshal([]byte(out), &rep); err != nil {
+					t.Fatalf("%v\n%s%s", err, out, errOut)
+				}
+				var got []string
+				for _, f := range rep.Findings {
+					got = append(got, fmt.Sprintf("%s %s %s %s", f.Rule, f.Confidence, f.Exposure, f.Trigger))
+				}
+				want := ""
+				if tc.trigger != "" {
+					exposure := report.ExposureRequest
+					if strings.HasPrefix(tc.trigger, "The goroutine") {
+						exposure = report.ExposureBackground
+					}
+					want = report.RuleUnlockedOutlier + " proven " + exposure + " " + tc.trigger
+				}
+				if strings.Join(got, "\n") != want {
+					t.Errorf("findings %q, want %q", got, want)
+				}
+				if strings.Contains(out, `"claim"`) || strings.Contains(out, `"func"`) {
+					t.Errorf("the output shows data of the analysis:\n%s", out)
+				}
+			}
+		})
+	}
+}
+
+// TestReachSelection tells when an opt-in rule that needs a proof runs.
+func TestReachSelection(t *testing.T) {
+	module(t, reachProgram)
+	for _, tc := range []struct {
+		flag string
+		want bool
+	}{
+		{"-enable=", true}, {"-enable=locks", true}, {"-enable=all", true},
+		{"-enable=" + report.RuleUnlockedOutlier, true},
+		{"-enable=unlocked-field-access", false},
+		{"-disable=" + report.RuleUnlockedOutlier, false},
+		{"-disable=locks", false},
+	} {
+		if _, out, errOut := gotcha(t, tc.flag, "./..."); strings.Contains(out, report.RuleUnlockedOutlier) != tc.want {
+			t.Errorf("%s: want %t, got:\n%s%s", tc.flag, tc.want, out, errOut)
+		}
+	}
+}
+
+// TestRequestRace runs one request handler for each case. The handler is a
+// method of a server that the requests share.
+func TestRequestRace(t *testing.T) {
+	module(t, map[string]string{
+		"sem/sem.go": `package sem
+
+type Mutex struct{ ch chan struct{} }
+
+func New() *Mutex        { return &Mutex{make(chan struct{}, 1)} }
+func (m *Mutex) Lock()   { m.ch <- struct{}{} }
+func (m *Mutex) Unlock() { <-m.ch }
+`,
+		"state/state.go": `package state
+
+type State struct {
+	N     int
+	Seen  map[string]int
+	Cache *int
+	Limit *int
+}
+
+func (s *State) Count()        { s.N++ }
+func (s *State) See(k string)  { s.Seen[k]++ }
+func (s *State) Lazy()         { if s.Cache == nil { s.Cache = new(int) } }
+func (s *State) SetUp()        { s.N = 1 }
+func (s *State) Prepare()      { if s.Limit == nil { s.Limit = new(int) } }
+
+// New prepares the state, so that no request does.
+func New() *State {
+	s := &State{}
+	s.Prepare()
+	return s
+}
+func (s *State) Under()        { s.N++ }
+`,
+		"main.go": `package main
+
+import (
+	"net/http"
+	"os"
+	"sync"
+	"sync/atomic"
+
+	"example.com/demo/sem"
+	"example.com/demo/state"
+)
+
+var (
+	hits      int
+	underTest = os.Getenv("DEMO_TEST") != ""
+	recorded  []string
+)
+
+type server struct {
+	state, locked, semaphore, channel, setup, flagged *state.State
+
+	mu    sync.Mutex
+	sem   *sem.Mutex
+	slots chan struct{}
+	busy  atomic.Bool
+	ready *int
+
+	n, ignored int
+	quiet, idle int
+	debug      bool
+	done       bool
+	total      atomic.Int64
+	once       sync.Once
+	lazy       string
+
+	salt, tag []byte
+	labels    []string
+	accounts  map[string]account
+	users     map[string]*user
+}
+
+type account struct {
+	hash  []byte
+	uses  int
+}
+
+type user struct{ visits, logins int }
+
+func main() {
+	s := &server{sem: sem.New(), salt: []byte(os.Args[0]), tag: []byte("tag"), users: map[string]*user{}, accounts: map[string]account{}}
+	s.accounts["a"] = account{hash: []byte(os.Args[0])}
+	s.labels = append(s.labels, os.Args[0])
+	s.n = 1
+	for path, h := range map[string]http.HandlerFunc{
+		"/count": s.count, "/see": s.see, "/lazy": s.lazyInit, "/global": s.global, "/own": s.own,
+		"/locked": s.underLock, "/sem": s.underSem, "/slot": s.underSlot, "/setup": s.setUp, "/busy": s.underFlag,
+		"/once": s.underOnce, "/atomic": s.atomic, "/new": s.fresh, "/ignored": s.ignore,
+		"/hash": s.hash, "/copied": s.hashOfCopy, "/clipped": s.clipped, "/constant": s.constant,
+		"/visit": s.visit, "/found": s.visitFound, "/copy": s.changeCopy,
+		"/full": s.full, "/record": s.record, "/prepare": s.prepare,
+		"/debug": s.unlessDebug, "/empty": s.ifEmpty,
+	} {
+		http.HandleFunc(path, h)
+	}
+	http.ListenAndServe("localhost:0", nil)
+}
+
+func (s *server) count(w http.ResponseWriter, r *http.Request)    { s.state.Count() }
+func (s *server) see(w http.ResponseWriter, r *http.Request)      { s.state.See(r.URL.Path) }
+func (s *server) unlessDebug(w http.ResponseWriter, r *http.Request) { if !s.debug { s.quiet++ } }
+func (s *server) ifEmpty(w http.ResponseWriter, r *http.Request)     { if len(s.labels) == 0 { s.addIdle() } }
+func (s *server) addIdle()                                           { s.idle++ }
+func (s *server) lazyInit(w http.ResponseWriter, r *http.Request) { s.state.Lazy() }
+func (s *server) prepare(w http.ResponseWriter, r *http.Request)  { s.state.Prepare() }
+func (s *server) global(w http.ResponseWriter, r *http.Request)   { hits++ }
+func (s *server) own(w http.ResponseWriter, r *http.Request)      { s.n++ }
+
+func (s *server) underLock(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.locked.Under()
+}
+
+func (s *server) underSem(w http.ResponseWriter, r *http.Request) {
+	s.sem.Lock()
+	defer s.sem.Unlock()
+	s.semaphore.Under()
+}
+
+func (s *server) underSlot(w http.ResponseWriter, r *http.Request) {
+	s.slots <- struct{}{}
+	defer func() { <-s.slots }()
+	s.channel.Under()
+}
+
+// main can do the setup before it starts the server.
+func (s *server) setUp(w http.ResponseWriter, r *http.Request) {
+	if s.ready == nil {
+		s.setup.SetUp()
+	}
+}
+
+func (s *server) underFlag(w http.ResponseWriter, r *http.Request) {
+	if !s.busy.CompareAndSwap(false, true) {
+		return
+	}
+	defer s.busy.Store(false)
+	s.flagged.Under()
+}
+
+func (s *server) underOnce(w http.ResponseWriter, r *http.Request) {
+	s.once.Do(func() { s.lazy = "x" })
+}
+
+func (s *server) atomic(w http.ResponseWriter, r *http.Request) { s.total.Add(1) }
+
+func (s *server) fresh(w http.ResponseWriter, r *http.Request) {
+	t := &server{state: &state.State{}}
+	t.n++
+	t.state.Count()
+}
+
+// The slices can have spare capacity, and then append writes into it.
+func (s *server) hash(w http.ResponseWriter, r *http.Request) {
+	w.Write(append(s.salt, r.URL.Path...))
+}
+
+func (s *server) hashOfCopy(w http.ResponseWriter, r *http.Request) {
+	a := s.accounts[r.URL.Path]
+	a.uses++
+	w.Write(a.sum(r.URL.Path))
+}
+
+func (a account) sum(text string) []byte { return append(a.hash, text...) }
+
+func (s *server) clipped(w http.ResponseWriter, r *http.Request) {
+	w.Write(append(s.salt[:len(s.salt):len(s.salt)], r.URL.Path...))
+}
+
+func (s *server) constant(w http.ResponseWriter, r *http.Request) {
+	w.Write(append(s.tag, r.URL.Path...))
+}
+
+// The slice has one element, which fills its block of memory.
+func (s *server) full(w http.ResponseWriter, r *http.Request) {
+	_ = append(s.labels, r.URL.Path)
+}
+
+// The size of an element is not known here.
+type list[T any] struct{ elems []T }
+
+func (l *list[T]) add(v T) { l.elems = append(l.elems, v) }
+
+// Requests do not set the flag for tests.
+func (s *server) record(w http.ResponseWriter, r *http.Request) {
+	if underTest {
+		recorded = append(recorded, r.URL.Path)
+	}
+}
+
+// Two requests can be for the same user.
+func (s *server) visit(w http.ResponseWriter, r *http.Request) {
+	if u, ok := s.users[r.URL.Path]; ok {
+		u.visits++
+	}
+}
+
+func (s *server) find(name string) *user {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.users[name]
+}
+
+func (s *server) visitFound(w http.ResponseWriter, r *http.Request) { s.find(r.URL.Path).logins++ }
+
+func (s *server) changeCopy(w http.ResponseWriter, r *http.Request) {
+	u := *s.users[r.URL.Path]
+	u.visits++
+	a := s.accounts[r.URL.Path]
+	a.hash = nil
+	w.Write(append(a.hash, r.URL.Path...))
+}
+
+func (s *server) ignore(w http.ResponseWriter, r *http.Request) {
+	//gotcha:ignore request-race the value is only a hint
+	s.ignored++
+}
+`,
+	})
+	_, out, errOut := gotcha(t, "-format=json", "-enable=request-race,lazy-init-race", "./...")
+	var rep report.Report
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatalf("%v\n%s%s", err, out, errOut)
+	}
+	likely := map[string]bool{"(*State).Lazy": true, "(*server).hash": true, "(account).sum": true, "(*server).visit": true, "(*server).visitFound": true}
+	want := map[string]string{ // the function to the consequence
+		"(*server).hash":        report.ConsequenceCorruption,
+		"(account).sum":         report.ConsequenceCorruption,
+		"(*server).visit":       report.ConsequenceWrong,
+		"(*server).visitFound":  report.ConsequenceWrong,
+		"(*State).Count":        report.ConsequenceWrong,
+		"(*State).See":          report.ConsequenceCrash,
+		"(*State).Lazy":         report.ConsequenceWrong,
+		"(*server).global":      report.ConsequenceWrong,
+		"(*server).unlessDebug": report.ConsequenceWrong,
+		"(*server).addIdle":     report.ConsequenceWrong,
+		"(*server).own":         report.ConsequenceWrong,
+	}
+	for _, f := range rep.Findings {
+		if want[f.Symbol] != f.Consequence || likely[f.Symbol] != (f.Confidence == report.ConfidenceLikely) || f.Exposure != report.ExposureRequest ||
+			(f.Rule == report.RuleLazyInitRace) != (f.Symbol == "(*State).Lazy") {
+			t.Errorf("%s:%d: %s (%s, %s, %s)", f.File, f.Line, f.Message, f.Consequence, f.Confidence, f.Exposure)
+		}
+		delete(want, f.Symbol)
+	}
+	for symbol := range want {
+		t.Errorf("no finding for %s", symbol)
+	}
+}
+
+// TestOneClient checks that the requests of a handler that serves a single
+// connection are not evidence of a race: its client can send one at a time.
+func TestOneClient(t *testing.T) {
+	module(t, map[string]string{
+		"xnet/go.mod": "module golang.org/x/net\n\ngo 1.24\n",
+		"xnet/http2/http2.go": `package http2
+
+import (
+	"net"
+	"net/http"
+)
+
+type ServeConnOpts struct{ Handler http.Handler }
+
+type Server struct{}
+
+func (s *Server) ServeConn(c net.Conn, opts *ServeConnOpts) {}
+`,
+		"main.go": `package main
+
+import (
+	"net"
+	"net/http"
+
+	"golang.org/x/net/http2"
+)
+
+type conn struct{ n int }
+
+func (c *conn) ServeHTTP(w http.ResponseWriter, r *http.Request) { c.n++ }
+
+type server struct{ n int }
+
+func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.n++ }
+
+func main() {
+	l, _ := net.Listen("tcp", "localhost:0")
+	go http.Serve(l, &server{})
+	for {
+		c, _ := l.Accept()
+		(&http2.Server{}).ServeConn(c, &http2.ServeConnOpts{Handler: &conn{}})
+	}
+}
+`,
+	})
+	mod := "module example.com/demo\n\ngo 1.24\n\nrequire golang.org/x/net v0.1.0\n\nreplace golang.org/x/net => ./xnet\n"
+	if err := os.WriteFile("go.mod", []byte(mod), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, out, errOut := gotcha(t, "-format=json", "-enable=request-race", "./...")
+	var rep report.Report
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatalf("%v\n%s%s", err, out, errOut)
+	}
+	if len(rep.Findings) != 1 || rep.Findings[0].Symbol != "(*server).ServeHTTP" {
+		t.Errorf("got %+v, want one finding in (*server).ServeHTTP", rep.Findings)
+	}
+}
+
+// TestBeego tests that requests do not share a Beego controller, because the
+// server makes a new one for each request.
+func TestBeego(t *testing.T) {
+	const handler = `
+type %[1]s struct {
+	%[2]s
+	n int
+}
+
+func (c *%[1]s) Proxy() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { c.n++ })
+}
+`
+	module(t, map[string]string{
+		"beego/go.mod":     "module github.com/beego/beego\n\ngo 1.24\n",
+		"beego/web/web.go": "package web\n\ntype Controller struct{ Name string }\n",
+		"main.go": `package main
+
+import (
+	"net/http"
+
+	"github.com/beego/beego/web"
+)
+` + fmt.Sprintf(handler, "apiController", "web.Controller") + fmt.Sprintf(handler, "server", "name string") + `
+func main() {
+	http.Handle("/api", new(apiController).Proxy())
+	http.Handle("/", new(server).Proxy())
+	http.ListenAndServe("localhost:0", nil)
+}
+`,
+	})
+	mod := "module example.com/demo\n\ngo 1.24\n\nrequire github.com/beego/beego v0.1.0\n\nreplace github.com/beego/beego => ./beego\n"
+	if err := os.WriteFile("go.mod", []byte(mod), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, out, errOut := gotcha(t, "-format=json", "-enable=request-race", "./...")
+	var rep report.Report
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatalf("%v\n%s%s", err, out, errOut)
+	}
+	if len(rep.Findings) != 1 || !strings.Contains(rep.Findings[0].Symbol, "server") {
+		t.Errorf("got %+v, want one finding in (*server).Proxy", rep.Findings)
+	}
+}

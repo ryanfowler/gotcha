@@ -273,9 +273,10 @@ func (ds *deadlockState) checkSelfDeadlocks() {
 			}
 			name := lockDisplayName(fi.Fn, acq.Key)
 			msg := selfDeadlockMsg(name, heldMode, acq.Mode)
-			ds.emit(fi.Fn, report.RuleSelfDeadlock, acq.Pos, name, fmt.Sprintf("%s is locked while already held", name), msg, []report.Evidence{
+			f := ds.emit(fi.Fn, report.RuleSelfDeadlock, acq.Pos, name, fmt.Sprintf("%s is locked while already held", name), msg, []report.Evidence{
 				{Pos: acq.Pos, Label: fmt.Sprintf("%s acquired here while already held", name), Kind: report.StepConflict},
 			})
+			noteReadLocks(f, heldMode, acq.Mode)
 		}
 	}
 
@@ -293,6 +294,9 @@ func (ds *deadlockState) checkSelfDeadlocks() {
 		for _, cs := range fi.Calls {
 			if cs.Async || len(cs.Callees) != 1 || unreachableBlock(cs.Instr.Block()) {
 				continue
+			}
+			if !ds.r.prog.KnowsCallees(cs.Instr) {
+				continue // a function of another package can run instead
 			}
 			if cc, ok := cs.Instr.(*ssa.Call); ok {
 				if _, isOnce := syncOnceCallback(cc); isOnce {
@@ -373,7 +377,8 @@ func (ds *deadlockState) checkSelfDeadlocks() {
 					Label: fmt.Sprintf("%s acquired unconditionally here", name),
 					Kind:  report.StepConflict,
 				})
-				ds.emit(fi.Fn, report.RuleSelfDeadlock, pos, name, fmt.Sprintf("%s is locked while already held", name), msg, evidence)
+				f := ds.emit(fi.Fn, report.RuleSelfDeadlock, pos, name, fmt.Sprintf("%s is locked while already held", name), msg, evidence)
+				noteReadLocks(f, heldMode, ua.acq.Mode)
 				break
 			}
 		}
@@ -1488,6 +1493,15 @@ func mismatchedUnlockMsg(name string, heldMode, relMode facts.LockMode) string {
 		name, lockOpName(relMode, false), lockOpName(heldMode, true), lockOpName(heldMode, false))
 }
 
+// noteReadLocks corrects the impact of a self-deadlock finding for two read
+// locks. They block only if a writer waits between them.
+func noteReadLocks(f *report.Finding, held, acquired facts.LockMode) {
+	if f != nil && held == facts.LockShared && acquired == facts.LockShared {
+		f.Trigger = "Another goroutine calls Lock after the first read lock and before the second."
+		f.Assume("Another goroutine can call Lock between the two read locks.")
+	}
+}
+
 func selfDeadlockMsg(name string, heldMode, acqMode facts.LockMode) string {
 	switch {
 	case heldMode == facts.LockShared && acqMode == facts.LockExclusive:
@@ -1700,15 +1714,16 @@ func (r *runner) atPos(pos token.Pos) string {
 	return fmt.Sprintf("%s:%d", filepath.Base(p.Filename), p.Line)
 }
 
-func (ds *deadlockState) emit(fn *ssa.Function, rule string, pos token.Pos, what, title, msg string, evidence []report.Evidence) {
+func (ds *deadlockState) emit(fn *ssa.Function, rule string, pos token.Pos, what, title, msg string, evidence []report.Evidence) *report.Finding {
 	if ds.reported[pos] {
-		return
+		return nil
 	}
 	ds.reported[pos] = true
 	symbol := engine.Frame(fn).RelString(ds.r.pass.Pkg) + ":" + what
 	f := report.Emit(ds.r.pass, rule, pos, symbol, msg, evidence)
 	f.Title = title
 	ds.r.findings = append(ds.r.findings, f)
+	return &ds.r.findings[len(ds.r.findings)-1]
 }
 
 type condLockSpec struct {

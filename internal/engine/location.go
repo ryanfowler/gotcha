@@ -485,6 +485,78 @@ func sliceIndexStep(idx *ssa.IndexAddr) string {
 	return "[0..]"
 }
 
+// SameSweep reports whether the load or store at uses the elements of a slice
+// one after the other, in a loop that also contains the instruction other. The
+// loads or stores that run after other then use other elements than those before
+// it:
+//
+//	for i := range s {
+//		s[i] = make(chan int)
+//		go use(s, i)
+//	}
+func SameSweep(at, other ssa.Instruction) bool {
+	var addr ssa.Value
+	switch x := at.(type) {
+	case *ssa.Store:
+		addr = x.Addr
+	case *ssa.UnOp:
+		addr = x.X
+	}
+	for range MaxSteps {
+		switch x := addr.(type) {
+		case *ssa.FieldAddr:
+			addr = x.X
+		case *ssa.UnOp:
+			addr = x.X
+		case *ssa.IndexAddr:
+			if step := sliceIndexStep(x); step == "[?]" {
+				return false
+			}
+			phi, ok := x.Index.(*ssa.Phi)
+			if sum, isSum := x.Index.(*ssa.BinOp); isSum {
+				if phi, ok = sum.X.(*ssa.Phi); !ok {
+					phi, ok = sum.Y.(*ssa.Phi)
+				}
+			}
+			if !ok {
+				return false
+			}
+			body, _ := naturalLoop(phi.Block())
+			return body[other.Block()]
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// naturalLoop returns the blocks of the loop that starts at hdr, and the blocks
+// that jump back to hdr.
+func naturalLoop(hdr *ssa.BasicBlock) (body map[*ssa.BasicBlock]bool, backEdges []*ssa.BasicBlock) {
+	body = map[*ssa.BasicBlock]bool{hdr: true}
+	var work []*ssa.BasicBlock
+	add := func(b *ssa.BasicBlock) {
+		if !body[b] {
+			body[b] = true
+			work = append(work, b)
+		}
+	}
+	for _, pred := range hdr.Preds {
+		if hdr.Dominates(pred) {
+			backEdges = append(backEdges, pred)
+			add(pred)
+		}
+	}
+	for len(work) > 0 {
+		b := work[len(work)-1]
+		work = work[:len(work)-1]
+		for _, pred := range b.Preds {
+			add(pred)
+		}
+	}
+	return body, backEdges
+}
+
 // isUnconditionalFullLoop reports whether the natural loop headed by hdr has
 // no early exits (break/return/panic) and executes accessBlock on every
 // iteration. Only then is the index guaranteed to visit every element 0..len-1.
@@ -492,30 +564,9 @@ func isUnconditionalFullLoop(hdr, accessBlock *ssa.BasicBlock) bool {
 	if hdr == nil || accessBlock == nil {
 		return false
 	}
-	var backEdges []*ssa.BasicBlock
-	body := map[*ssa.BasicBlock]bool{hdr: true}
-	var work []*ssa.BasicBlock
-	for _, pred := range hdr.Preds {
-		if hdr.Dominates(pred) {
-			backEdges = append(backEdges, pred)
-			if !body[pred] {
-				body[pred] = true
-				work = append(work, pred)
-			}
-		}
-	}
+	body, backEdges := naturalLoop(hdr)
 	if len(backEdges) == 0 {
 		return false
-	}
-	for len(work) > 0 {
-		b := work[len(work)-1]
-		work = work[:len(work)-1]
-		for _, pred := range b.Preds {
-			if !body[pred] {
-				body[pred] = true
-				work = append(work, pred)
-			}
-		}
 	}
 	for b := range body {
 		if b == hdr {

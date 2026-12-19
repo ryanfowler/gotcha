@@ -1,0 +1,248 @@
+package engine
+
+import (
+	"go/token"
+	"go/types"
+
+	"golang.org/x/tools/go/ssa"
+)
+
+// KnowsCallees reports whether Callees gives every function that call can
+// invoke. The call graph covers one package only. Thus, its result for a
+// dynamic call is complete only if no other package can supply the called
+// value, such as through a parameter of an exported function or an exported
+// field.
+//
+// Use it before a conclusion of the form "this call always does X".
+func (p *Program) KnowsCallees(call ssa.CallInstruction) bool {
+	common := call.Common()
+	if common.StaticCallee() != nil {
+		return true
+	}
+	p.originOnce.Do(p.indexOrigins)
+	return p.madeHere(common.Value, make(map[ssa.Value]bool))
+}
+
+// origins tells where the function values of a package come from.
+type origins struct {
+	// calls holds the direct calls of each function. A function that the
+	// code also uses as a value is in asValue.
+	calls   map[*ssa.Function][]*ssa.CallCommon
+	asValue map[*ssa.Function]bool
+	// fields and globals hold the stored values. A variable whose address
+	// goes to other code is in exposed*.
+	fields         map[FieldKey][]ssa.Value
+	exposedFields  map[FieldKey]bool
+	globals        map[*ssa.Global][]ssa.Value
+	exposedGlobals map[*ssa.Global]bool
+}
+
+func (p *Program) indexOrigins() {
+	o := origins{
+		calls:          make(map[*ssa.Function][]*ssa.CallCommon),
+		asValue:        make(map[*ssa.Function]bool),
+		fields:         make(map[FieldKey][]ssa.Value),
+		exposedFields:  make(map[FieldKey]bool),
+		globals:        make(map[*ssa.Global][]ssa.Value),
+		exposedGlobals: make(map[*ssa.Global]bool),
+	}
+	funcs := p.Funcs
+	if p.SSA != nil && p.SSA.Pkg != nil {
+		if init := p.SSA.Pkg.Func("init"); init != nil {
+			funcs = append(funcs[:len(funcs):len(funcs)], init)
+		}
+	}
+	for _, fn := range funcs {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				o.add(instr)
+			}
+		}
+	}
+	p.origins = o
+}
+
+func (o *origins) add(instr ssa.Instruction) {
+	var direct *ssa.Function
+	if call, ok := instr.(ssa.CallInstruction); ok {
+		if direct = call.Common().StaticCallee(); direct != nil {
+			if origin := direct.Origin(); origin != nil {
+				direct = origin
+			}
+			o.calls[direct] = append(o.calls[direct], call.Common())
+		}
+	}
+	store, _ := instr.(*ssa.Store)
+	load, _ := instr.(*ssa.UnOp)
+	for _, op := range instr.Operands(nil) {
+		switch x := (*op).(type) {
+		case *ssa.Function:
+			fn := x
+			if origin := fn.Origin(); origin != nil {
+				fn = origin
+			}
+			if fn != direct {
+				o.asValue[fn] = true
+			}
+		case *ssa.FieldAddr:
+			key, ok := ResolveFieldKey(x)
+			switch {
+			case !ok:
+			case store != nil && store.Addr == x:
+				o.fields[key] = append(o.fields[key], store.Val)
+			case load != nil && load.Op == token.MUL:
+			default:
+				if _, debug := instr.(*ssa.DebugRef); !debug {
+					o.exposedFields[key] = true
+				}
+			}
+		case *ssa.Global:
+			switch {
+			case store != nil && store.Addr == x:
+				o.globals[x] = append(o.globals[x], store.Val)
+			case load != nil && load.Op == token.MUL:
+			default:
+				if _, debug := instr.(*ssa.DebugRef); !debug {
+					o.exposedGlobals[x] = true
+				}
+			}
+		}
+	}
+	// A closure is called directly if the call uses its MakeClosure.
+	if mc, ok := instr.(*ssa.MakeClosure); ok {
+		fn := mc.Fn.(*ssa.Function)
+		o.asValue[fn] = false
+		for _, ref := range *mc.Referrers() {
+			if call, ok := ref.(ssa.CallInstruction); ok && call.Common().Value == mc {
+				continue
+			}
+			if _, ok := ref.(*ssa.DebugRef); !ok {
+				o.asValue[fn] = true
+			}
+		}
+	}
+}
+
+// madeHere reports whether the code of the package makes each function or
+// interface value that v can hold. seen holds the values in progress: a
+// cycle adds no other value.
+func (p *Program) madeHere(v ssa.Value, seen map[ssa.Value]bool) bool {
+	if seen[v] {
+		return true
+	}
+	if len(seen) > MaxSteps {
+		return false
+	}
+	seen[v] = true
+	all := func(values []ssa.Value) bool {
+		for _, x := range values {
+			if !p.madeHere(x, seen) {
+				return false
+			}
+		}
+		return true
+	}
+	switch x := v.(type) {
+	case *ssa.Function, *ssa.MakeClosure, *ssa.MakeInterface, *ssa.Const:
+		return true
+	case *ssa.ChangeType:
+		return p.madeHere(x.X, seen)
+	case *ssa.ChangeInterface:
+		return p.madeHere(x.X, seen)
+	case *ssa.Phi:
+		return all(x.Edges)
+	case *ssa.FreeVar:
+		val, ok := CapturedValue(x)
+		return ok && p.madeHere(val, seen)
+	case *ssa.Parameter:
+		return p.argsMadeHere(x, seen)
+	case *ssa.Call:
+		return p.resultMadeHere(x, 0, seen)
+	case *ssa.Extract:
+		call, ok := x.Tuple.(*ssa.Call)
+		return ok && p.resultMadeHere(call, x.Index, seen)
+	case *ssa.UnOp:
+		if !isLoad(x) {
+			return false
+		}
+		switch addr := x.X.(type) {
+		case *ssa.FieldAddr:
+			key, ok := ResolveFieldKey(addr)
+			return ok && p.ownsField(addr, key) && !p.origins.exposedFields[key] && all(p.origins.fields[key])
+		case *ssa.Global:
+			obj := addr.Object()
+			return obj != nil && !obj.Exported() && p.SSA != nil && addr.Pkg == p.SSA.Pkg &&
+				!p.origins.exposedGlobals[addr] && all(p.origins.globals[addr])
+		}
+		val, ok := SoleValue(x.X)
+		return ok && p.madeHere(val, seen)
+	}
+	return false
+}
+
+// resultMadeHere reports whether the package makes each value that the call
+// can give as the result with the index.
+func (p *Program) resultMadeHere(call *ssa.Call, index int, seen map[ssa.Value]bool) bool {
+	fn := call.Call.StaticCallee()
+	if fn == nil || len(fn.Blocks) == 0 || p.SSA == nil || fn.Package() != p.SSA.Pkg {
+		return false
+	}
+	for _, b := range fn.Blocks {
+		if len(b.Instrs) == 0 {
+			continue
+		}
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if ok && (index >= len(ret.Results) || !p.madeHere(ret.Results[index], seen)) {
+			return false
+		}
+	}
+	return true
+}
+
+// ownsField reports whether only this package can name the field.
+func (p *Program) ownsField(addr *ssa.FieldAddr, key FieldKey) bool {
+	st, ok := structOf(addr.X.Type())
+	if !ok || p.SSA == nil || p.SSA.Pkg == nil {
+		return false
+	}
+	return key.PkgPath == p.SSA.Pkg.Pkg.Path() && !st.Field(addr.Field).Exported()
+}
+
+// argsMadeHere reports whether the package makes each argument that param
+// can receive.
+func (p *Program) argsMadeHere(param *ssa.Parameter, seen map[ssa.Value]bool) bool {
+	fn := param.Parent()
+	if p.origins.asValue[fn] {
+		return false
+	}
+	if fn.Parent() == nil {
+		// A method can also implement an interface.
+		obj, ok := fn.Object().(*types.Func)
+		if !ok || obj.Exported() || obj.Signature().Recv() != nil && p.calledByInterface(obj.Name()) {
+			return false
+		}
+	}
+	calls := p.origins.calls[fn]
+	if len(calls) == 0 {
+		return false
+	}
+	for i, q := range fn.Params {
+		if q != param {
+			continue
+		}
+		for _, common := range calls {
+			if len(common.Args) != len(fn.Params) || !p.madeHere(common.Args[i], seen) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// calledByInterface reports whether an interface of the package can have a
+// method with the name.
+func (p *Program) calledByInterface(name string) bool {
+	p.scanDynamicTargets()
+	return p.hasTypeParamIface || p.ifaceMethods[name]
+}

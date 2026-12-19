@@ -279,6 +279,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 )
@@ -424,6 +425,47 @@ func SafeHeadRequests(ctx context.Context, c *http.Client, url string) error {
 		return err
 	}
 	_, err = c.Do(req.Clone(ctx))
+	return err
+}
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+func SafeWrappedHead(c *http.Client, url string) error {
+	_, err := c.Do(must(http.NewRequest("HEAD", url, nil)))
+	return err
+}
+
+func SafeAssignedHead(c *http.Client, url string) error {
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return err
+	}
+	req.Method = http.MethodHead
+	_, err = c.Do(req)
+	return err
+}
+
+func LeakWrappedGet(c *http.Client, url string) error {
+	_, err := c.Do(must(http.NewRequest("GET", url, nil))) // want ` + "`" + `HTTP response body` + "`" + `
+	return err
+}
+
+type pipeConn struct{ net.Conn }
+
+func SafeOwnConnection(req *http.Request) error {
+	t := &http.Transport{Dial: func(string, string) (net.Conn, error) { return &pipeConn{}, nil }}
+	_, err := t.RoundTrip(req)
+	return err
+}
+
+func LeakCustomDialer(req *http.Request) error {
+	t := &http.Transport{Dial: func(_, addr string) (net.Conn, error) { return net.Dial("tcp", addr) }}
+	_, err := t.RoundTrip(req) // want ` + "`" + `HTTP response body` + "`" + `
 	return err
 }
 

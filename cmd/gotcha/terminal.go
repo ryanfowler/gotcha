@@ -91,7 +91,7 @@ var flagGroups = []struct {
 	{"Rule selection", []string{"enable", "disable", "include-tests"}},
 	{"Output", []string{"format", "out", "color", "fix", "export-ui-data"}},
 	{"Web UI", []string{"serve", "port", "from-json"}},
-	{"Filtering & baselines", []string{"baseline", "write-baseline", "diff-base", "changed-files"}},
+	{"Filtering & baselines", []string{"baseline", "write-baseline", "diff-base", "changed-files", "confidence"}},
 	{"Performance & config", []string{"config", "cache", "cache-dir", "jobs"}},
 	{"Lock inference", []string{"min-accesses", "dominance-ratio"}},
 }

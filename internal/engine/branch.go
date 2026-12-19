@@ -81,3 +81,20 @@ func Sources(v ssa.Value) []ssa.Value {
 	visit(v)
 	return out
 }
+
+// ReturnedValue returns result i of ret. A function with deferred calls
+// keeps its results in variables: the value is then the last one that the
+// block of ret assigns.
+func ReturnedValue(ret *ssa.Return, i int) ssa.Value {
+	v := ret.Results[i]
+	load, ok := v.(*ssa.UnOp)
+	if !ok || load.Op != token.MUL {
+		return v
+	}
+	for _, instr := range ret.Block().Instrs {
+		if store, ok := instr.(*ssa.Store); ok && store.Addr == load.X {
+			v = store.Val
+		}
+	}
+	return v
+}

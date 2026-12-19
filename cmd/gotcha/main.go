@@ -105,6 +105,7 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	uiData := fs.String("export-ui-data", "", "write the findings and the lock matrices to this JSON file")
 	changedFilesFlag := fs.String("changed-files", "", "comma-separated file paths; report only findings in these files")
 	diffBase := fs.String("diff-base", "", "git revision; report only findings in files changed relative to this revision")
+	confidence := fs.String("confidence", report.ConfidenceLikely, "smallest confidence of the reported findings: likely or proven; proven omits the findings that depend on an assumption")
 	fix := fs.Bool("fix", false, "apply suggested fixes to source files")
 	serveMode := fs.Bool("serve", false, "start the web UI server to browse findings and lock matrices in a browser")
 	port := fs.Int("port", ui.DefaultPort, "port on 127.0.0.1 for -serve; if the port is in use, gotcha takes a free one")
@@ -120,7 +121,7 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	set := visitedFlags(fs)
 	if *serveMode {
-		for _, name := range []string{"format", "out", "baseline", "write-baseline", "export-ui-data", "changed-files", "diff-base", "fix"} {
+		for _, name := range []string{"format", "out", "baseline", "write-baseline", "export-ui-data", "changed-files", "diff-base", "confidence", "fix"} {
 			if set[name] {
 				return fail(fmt.Errorf("-%s cannot be combined with -serve", name))
 			}
@@ -138,9 +139,12 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	lc.apply(&opts, set, format, baselinePath)
+	lc.apply(&opts, set, format, baselinePath, confidence)
 	if !slices.Contains(formats, *format) {
 		return fail(fmt.Errorf("unknown format %q; use one of %s", *format, strings.Join(formats, ", ")))
+	}
+	if *confidence != report.ConfidenceLikely && *confidence != report.ConfidenceProven {
+		return fail(fmt.Errorf("unknown confidence %q; use %s or %s", *confidence, report.ConfidenceLikely, report.ConfidenceProven))
 	}
 	// A person reads a terminal. A program reads a pipe or a file.
 	toTerminal := *out == "" && tty.IsTerminal(stdout)
@@ -198,6 +202,11 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		findings = baseline.Filter(findings)
 		pretty.Accepted = len(all.Findings) - len(findings)
 	}
+	if *confidence == report.ConfidenceProven {
+		shown := slices.DeleteFunc(slices.Clone(findings), func(f report.Finding) bool { return f.Confidence != report.ConfidenceProven })
+		pretty.Unsure = len(findings) - len(shown)
+		findings = shown
+	}
 	if changedSet != nil {
 		shown := filterChangedFiles(findings, changedSet)
 		pretty.Filtered = len(findings) - len(shown)
@@ -230,7 +239,7 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		con.infof("wrote %s to the baseline %s", plural(len(all.Findings), "finding"), *writeBaseline)
 		findings = nil // all of them are accepted now
-		pretty.Accepted, pretty.Filtered = len(all.Findings), 0
+		pretty.Accepted, pretty.Filtered, pretty.Unsure = len(all.Findings), 0, 0
 		rep = report.NewReport(nil, nil, all.Root)
 	}
 
@@ -301,7 +310,7 @@ func serve(ctx context.Context, opts *options, set map[string]bool, port int, fr
 		if err != nil {
 			return fail(err)
 		}
-		lc.apply(opts, set, nil, nil)
+		lc.apply(opts, set, nil, nil, nil)
 		selection, err := opts.suite()
 		if err != nil {
 			return fail(lc.wrapErr(err))
@@ -441,6 +450,13 @@ func explain(args []string, stdout, stderr io.Writer) int {
 	paragraph(rule.Summary + ".")
 	fmt.Fprintf(stdout, "\n%s\n", paint.Paint(tty.Bold, "What to do:"))
 	paragraph(rule.Help)
+	impact := report.RuleImpact(rule.ID)
+	fmt.Fprintf(stdout, "\n%s\n", paint.Paint(tty.Bold, "Impact:"))
+	paragraph("Consequence: " + impact.Consequence + ". A finding can have a different one.")
+	paragraph("Trigger: " + impact.Trigger)
+	if len(impact.Assumptions) > 0 {
+		paragraph("Assumes: " + strings.Join(impact.Assumptions, " "))
+	}
 	fmt.Fprintf(stdout, "\n%s\n", paint.Paint(tty.Bold, "How to select it:"))
 	if rule.OptIn {
 		paragraph("This rule can report correct code, so it runs only on request.")

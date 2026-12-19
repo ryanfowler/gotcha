@@ -15,6 +15,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/lockset"
 	"github.com/ryanfowler/gotcha/internal/races"
+	"github.com/ryanfowler/gotcha/internal/reach"
 	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/unsafeaudit/checks"
 	"github.com/ryanfowler/gotcha/internal/unsafeaudit/provenance"
@@ -55,6 +56,9 @@ type Suite struct {
 	DepAnalyzers []*analysis.Analyzer
 
 	rules map[string]bool
+	// ifProven holds the opt-in rules of the selected modules. Their
+	// findings count only if the whole program proves them.
+	ifProven map[string]bool
 }
 
 // New returns the suite for a configuration. It returns an error if a
@@ -75,7 +79,7 @@ func New(cfg Config) (*Suite, error) {
 	if err := cfg.Locks.Validate(); err != nil {
 		return nil, err
 	}
-	s := &Suite{rules: make(map[string]bool)}
+	s := &Suite{rules: make(map[string]bool), ifProven: make(map[string]bool)}
 	modules := make(map[string]bool)
 	for _, rule := range report.Rules {
 		if slices.Contains(enabled, rule.ID) && !slices.Contains(disabled, rule.ID) {
@@ -86,16 +90,25 @@ func New(cfg Config) (*Suite, error) {
 	if len(s.rules) == 0 {
 		return nil, errors.New("the enable and disable lists leave no rule to run")
 	}
+	for _, rule := range report.Rules {
+		if rule.OptIn && modules[rule.Module] && !s.rules[rule.ID] && !slices.Contains(disabled, rule.ID) && selectsModule(cfg.Enable, rule.Module) {
+			s.ifProven[rule.ID] = true
+		}
+	}
 	if modules[report.ModuleLocks] {
 		locksCfg := cfg.Locks
 		locksCfg.IncludeTests = cfg.IncludeTests
 		locksCfg.Rules = s.rules
+		locksCfg.IfProven = s.ifProven
 		s.Analyzers = append(s.Analyzers, locks.NewAnalyzer(locksCfg))
 		locksetDep := lockset.SummaryOnlyAnalyzer
 		if modules[report.ModuleRaces] {
 			locksetDep = lockset.FactsOnlyAnalyzer
 		}
 		s.DepAnalyzers = append(s.DepAnalyzers, locksetDep, lockset.NoWaitAnalyzer)
+	}
+	if modules[report.ModuleLocks] || s.findsRequestRaces() {
+		s.Analyzers = append(s.Analyzers, reach.Analyzer)
 	}
 	if modules[report.ModuleUnsafe] {
 		checksCfg := checks.Config{
@@ -125,6 +138,13 @@ func New(cfg Config) (*Suite, error) {
 		s.Analyzers = append(s.Analyzers, leaks.NewAnalyzer(leaksCfg))
 	}
 	return s, nil
+}
+
+// selectsModule reports whether an enable list selects a module by its name,
+// or by default.
+func selectsModule(enable []string, module string) bool {
+	names := slices.DeleteFunc(slices.Clone(enable), func(name string) bool { return strings.TrimSpace(name) == "" })
+	return len(names) == 0 || slices.ContainsFunc(names, func(name string) bool { return strings.TrimSpace(name) == module })
 }
 
 // expand returns the rules that a list of module and rule names
@@ -167,7 +187,7 @@ func (s *Suite) Findings(result any) []report.Finding {
 	}
 	var out []report.Finding
 	for _, f := range all {
-		if s.rules[f.Rule] {
+		if s.rules[f.Rule] || s.ifProven[f.Rule] && f.Claim != nil && f.Claim.Required {
 			out = append(out, f)
 		}
 	}
@@ -183,7 +203,27 @@ func (s *Suite) Matrices(result any) []report.LockMatrixReport {
 	return nil
 }
 
-// EnabledRules returns the sorted list of enabled rule IDs.
-func (s *Suite) EnabledRules() []string {
-	return slices.Sorted(maps.Keys(s.rules))
+// Finish returns the findings of the whole program. The findings of the
+// packages come from Findings. The summaries are the results of the analyzer
+// reach.Analyzer, which is one of the Analyzers.
+func (s *Suite) Finish(findings []report.Finding, summaries []*reach.Summary) []report.Finding {
+	p := reach.Join(summaries)
+	if s.findsRequestRaces() {
+		findings = append(findings, p.Races(s.rules)...)
+	}
+	return p.Settle(findings)
+}
+
+func (s *Suite) findsRequestRaces() bool {
+	return s.rules[report.RuleRequestRace] || s.rules[report.RuleLazyInitRace]
+}
+
+// Key returns a text for each rule that the suite runs. Two suites with the
+// same key give the same findings for the same tuning.
+func (s *Suite) Key() []string {
+	key := slices.Sorted(maps.Keys(s.rules))
+	for _, rule := range slices.Sorted(maps.Keys(s.ifProven)) {
+		key = append(key, rule+" if proven")
+	}
+	return key
 }

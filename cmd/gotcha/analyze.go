@@ -183,6 +183,8 @@ func loadAndAnalyze(o *options, s *suite.Suite, patterns []string) (rep *report.
 		analyzedCount++
 	}
 
+	findings = s.Finish(findings, res.reach)
+
 	if len(skipped) > 0 {
 		errMsg := loadErrors(all)
 		if len(extraErrs) > 0 {

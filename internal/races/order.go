@@ -202,6 +202,13 @@ func (o *orders) call(instr ssa.CallInstruction) order {
 	if len(callees) == 0 && o.prog.CanResolveDynamic(instr) {
 		callees = wrappedCallees(o.prog.CallGraph(), instr)
 	}
+	if !common.IsInvoke() && !o.prog.KnowsCallees(instr) {
+		// Another package can supply the function. Such a callback often
+		// waits for a goroutine of this package, or signals one. A method of
+		// an interface of another package rarely does: the analysis uses the
+		// known methods for it.
+		return unknownOrder
+	}
 	return o.combineCallees(callees, common)
 }
 

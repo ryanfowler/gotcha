@@ -42,8 +42,10 @@ type PrettyOptions struct {
 	// Filtered is the number of findings outside the selected files.
 	// The report does not contain these findings; the summary counts
 	// them.
+	// Unsure is the number of findings below the selected confidence.
 	Accepted int
 	Filtered int
+	Unsure   int
 }
 
 // Layout of the pretty output.
@@ -284,6 +286,13 @@ func (p *pretty) finding(f Finding, index, total int) {
 	// The help of a rule is the same for each of its findings: the
 	// first one shows it.
 	var notes []note
+	if f.Confidence != "" {
+		notes = append(notes, note{style: tty.Cyan, name: "impact", text: f.Impact.text()},
+			note{style: tty.Cyan, name: "trigger", text: f.Trigger})
+		if len(f.Assumptions) > 0 {
+			notes = append(notes, note{style: tty.Cyan, name: "assumes", text: strings.Join(f.Assumptions, " ")})
+		}
+	}
 	info, known := LookupRule(f.Rule)
 	first := known && !p.helped[f.Rule]
 	if first {
@@ -926,6 +935,9 @@ func (p *pretty) summary(r *Report) {
 	}
 	if n := p.opts.Filtered; n > 0 {
 		hidden = append(hidden, fmt.Sprintf("%s outside the selected files", plural(n, "finding")))
+	}
+	if n := p.opts.Unsure; n > 0 {
+		hidden = append(hidden, fmt.Sprintf("%s without proof", plural(n, "finding")))
 	}
 	if len(hidden) > 0 || r.Summary.Total > 0 {
 		p.buf.WriteByte('\n')

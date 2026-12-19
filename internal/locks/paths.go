@@ -333,6 +333,10 @@ func (p *protection) heldAt(fn *ssa.Function, held lockset.Held, lock engine.Loc
 }
 
 func (p *protection) reportWay(a, w *dataAccess, c lockClass, at, with ssa.Instruction) {
+	claim := p.claim(a)
+	if !p.settles(report.RuleProtectedData, claim) {
+		return
+	}
 	p.reported[at.Pos()] = true
 	helper := engine.Frame(a.fi.Fn).Name()
 	pos := p.pass.Fset.Position(with.Pos())
@@ -347,5 +351,6 @@ func (p *protection) reportWay(a, w *dataAccess, c lockClass, at, with ssa.Instr
 			{Pos: at.Pos(), Label: fmt.Sprintf("called without %s", c)},
 		})
 	f.Title = fmt.Sprintf("%s is read without %s", a.data, c)
+	f.Claim = claim
 	p.findings = append(p.findings, f)
 }

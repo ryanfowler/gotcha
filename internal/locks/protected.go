@@ -15,6 +15,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/lockset"
+	"github.com/ryanfowler/gotcha/internal/reach"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -86,7 +87,9 @@ type protection struct {
 	entry map[wayKey]lockState
 }
 
-// checkProtectedData reports uses of data without its lock.
+// checkProtectedData reports uses of data without its lock. The rule
+// map-use-after-unlock selects the uses of a map for which the code itself
+// shows the defect.
 func (r *runner) checkProtectedData() {
 	sched := newSchedule(r.locks.Funcs)
 	p := &protection{
@@ -97,9 +100,8 @@ func (r *runner) checkProtectedData() {
 		ways:    make(map[wayKey]ways),
 		entry:   make(map[wayKey]lockState),
 	}
-	generated := r.generatedFiles()
 	for _, fi := range r.locks.Funcs {
-		if generated[r.pass.Fset.File(fi.Fn.Pos())] {
+		if r.generated[r.pass.Fset.File(fi.Fn.Pos())] {
 			continue
 		}
 		if !r.cfg.IncludeTests && (r.inTestFile(fi.Fn.Pos()) || r.inTestHelper(fi.Fn.Pos())) {
@@ -115,8 +117,19 @@ func (r *runner) checkProtectedData() {
 		p.addContext(accesses)
 	}
 	for _, d := range slices.Sorted(maps.Keys(p.data)) {
+		p.checkMapUse(d)
+	}
+	if !p.cfg.wants(report.RuleProtectedData) {
+		return
+	}
+	for _, d := range slices.Sorted(maps.Keys(p.data)) {
 		p.check(d)
 		p.checkWays(d)
+	}
+	if !p.cfg.enabled(report.RuleProtectedData) {
+		return // the other checks make no claims
+	}
+	for _, d := range slices.Sorted(maps.Keys(p.data)) {
 		p.checkReplaced(d)
 	}
 	for _, fi := range p.locks.Funcs {
@@ -192,7 +205,8 @@ func (r *runner) generatedFiles() map[*token.File]bool {
 // inTestHelper reports whether pos is in a file such as
 // activity_log_testing_util.go: only the tests of other packages use it.
 func (r *runner) inTestHelper(pos token.Pos) bool {
-	return strings.Contains(filepath.Base(r.pass.Fset.Position(pos).Filename), "_testing")
+	name := filepath.Base(r.pass.Fset.Position(pos).Filename)
+	return name == "testing.go" || strings.Contains(name, "_testing")
 }
 
 // collectAccess records the access that instr makes to shared data.
@@ -225,7 +239,7 @@ func (p *protection) collectAccess(fi *lockset.FuncInfo, instr ssa.Instruction) 
 	cell := func(addr ssa.Value, write bool) {
 		if fa, ok := addr.(*ssa.FieldAddr); ok {
 			d, ok := fieldDatum(fa)
-			if !ok || isSyncPrimitive(fieldVarOf(fa).Type()) {
+			if !ok || engine.IsSyncPrimitive(fieldVarOf(fa).Type()) {
 				return
 			}
 			key, _ := engine.ResolveFieldKey(fa)
@@ -436,7 +450,7 @@ func (p *protection) resultOrigin(call *ssa.Call, i int, seen map[ssa.Value]bool
 		if !ok || i >= len(ret.Results) || b == callee.Recover {
 			continue
 		}
-		v := returnedValue(ret, i)
+		v := engine.ReturnedValue(ret, i)
 		if c, ok := v.(*ssa.Const); ok && c.IsNil() {
 			continue
 		}
@@ -447,23 +461,6 @@ func (p *protection) resultOrigin(call *ssa.Call, i int, seen map[ssa.Value]bool
 		found = o
 	}
 	return found
-}
-
-// returnedValue returns result i of ret. A function with deferred calls
-// keeps its results in variables: the value is then the last one that the
-// block of ret assigns.
-func returnedValue(ret *ssa.Return, i int) ssa.Value {
-	v := ret.Results[i]
-	load, ok := v.(*ssa.UnOp)
-	if !ok || load.Op != token.MUL {
-		return v
-	}
-	for _, instr := range ret.Block().Instrs {
-		if store, ok := instr.(*ssa.Store); ok && store.Addr == load.X {
-			v = store.Val
-		}
-	}
-	return v
 }
 
 // class names the lock k of function fn by its declaration.
@@ -580,7 +577,12 @@ func (p *protection) check(d datum) {
 			}
 		}
 	}
-	if len(found) > 0 {
+	if !p.cfg.enabled(report.RuleProtectedData) {
+		// Each place has its own claim.
+		for i := range found {
+			p.report(found[i : i+1])
+		}
+	} else if len(found) > 0 {
 		p.report(found)
 	}
 }
@@ -918,13 +920,40 @@ func (p *protection) report(found []violation) {
 	} else if n > 1 {
 		more = fmt.Sprintf("; %d other functions do the same", n)
 	}
+	claim := p.claim(v.dataAccess)
+	if !p.settles(report.RuleProtectedData, claim) {
+		return
+	}
 	at := p.pass.Fset.Position(v.write.pos)
 	f := report.Emit(p.pass, report.RuleProtectedData, v.pos,
 		fmt.Sprintf("%s:%s", engine.Frame(v.fi.Fn).RelString(p.pass.Pkg), v.data),
 		fmt.Sprintf("%s is %s %s; every known write holds %s (e.g. %s at %s:%d)%s", v.data, v.verb(), v.how, v.c,
 			engine.Frame(v.write.fi.Fn).Name(), filepath.Base(at.Filename), at.Line, more), evidence)
 	f.Title = fmt.Sprintf("%s is %s without %s", v.data, v.verb(), v.c)
+	f.Claim = claim
 	p.findings = append(p.findings, f)
+}
+
+// claim states that access a runs while other code writes the same data. It
+// returns nil if the code does not name the object of a.
+func (p *protection) claim(a *dataAccess) *report.Claim {
+	use, ok := engine.ResolveLockKey(a.object(), a.fi.Fn)
+	if !ok {
+		return nil
+	}
+	c := &report.Claim{Use: reach.Access(a.fi.Fn, use)}
+	for _, w := range p.data[a.data] {
+		if !w.write || w.private || setOnce(w) {
+			continue
+		}
+		if object, ok := engine.ResolveLockKey(w.object(), w.fi.Fn); ok {
+			c.Changes = append(c.Changes, reach.Access(w.fi.Fn, object))
+		}
+	}
+	if len(c.Changes) == 0 {
+		return nil
+	}
+	return c
 }
 
 func (a *dataAccess) verb() string {

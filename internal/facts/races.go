@@ -45,6 +45,21 @@ type RaceAccess struct {
 	Split       bool
 	Locks       []RaceLock
 	UnknownLock bool
+	// Once is the sync.Once that guards the access, or nil.
+	Once *RaceOnce
+	// Effect is the consequence of a race on the memory, or "". Open is true
+	// if the access depends on which function a dynamic call runs.
+	Effect string
+	Open   bool
+}
+
+// RaceOnce is the sync.Once that guards an access or the start of a
+// goroutine. Unknown is true if a caller cannot name it.
+type RaceOnce struct {
+	ParamIdx int
+	IsResult bool
+	Path     string
+	Unknown  bool
 }
 
 // RaceLock is a parameter- or result-rooted lock held at a RaceAccess.
@@ -60,6 +75,7 @@ type RaceSpawn struct {
 	Starts          uint16
 	Leaves          uint16
 	ParallelSubtest bool
+	Once            *RaceOnce // guards the start of the goroutine, or nil
 	Accesses        []RaceAccess
 }
 

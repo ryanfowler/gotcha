@@ -2,9 +2,13 @@
 // leaks that can be proven statically without false positives.
 //
 //   - goroutine-leak: a goroutine performs an unconditional blocking send on a
-//     local unbuffered channel while the caller can return without receiving;
+//     local unbuffered channel while the caller can return without receiving, or
+//     waits for a value or a close of a local channel that the caller can
+//     leave open;
 //   - http-body-leak: an *http.Response.Body from net/http is not closed on a
 //     successful return path;
+//   - resource-leak: a file, a result set, a statement, or a transaction is not
+//     closed on a return path;
 //   - defer-in-loop: a defer statement inside an unbounded loop (for {} or
 //     for range chan) can execute repeatedly without returning.
 package leaks
@@ -51,8 +55,10 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 		Name: "gotchaleaks",
 		Doc: "reports goroutine and memory/resource leaks\n\n" +
 			"goroutine-leak: a goroutine blocks forever sending on a local unbuffered\n" +
-			"channel after its caller returns without receiving.\n" +
+			"channel after its caller returns without receiving, or waiting for a value\n" +
+			"or a close that its caller does not supply.\n" +
 			"http-body-leak: an *http.Response.Body is not closed on a return path.\n" +
+			"resource-leak: a file or a database resource is not closed on a return path.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
 		Requires:   []*analysis.Analyzer{engine.Analyzer},
 		ResultType: reflect.TypeFor[*Result](),
@@ -66,9 +72,13 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleGoroutineLeak) {
 				c.checkGoroutineLeaks()
+				c.checkStuckReceivers()
 			}
 			if cfg.enabled(report.RuleHTTPBodyLeak) {
 				c.checkHTTPBodyLeaks()
+			}
+			if cfg.enabled(report.RuleResourceLeak) {
+				c.checkResources()
 			}
 			if cfg.enabled(report.RuleDeferInLoop) {
 				c.checkDeferInLoops()

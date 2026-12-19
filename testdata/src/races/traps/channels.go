@@ -3,6 +3,7 @@ package traps
 import (
 	"errors"
 	"sync"
+	"time"
 )
 
 // The sender closes the channel.
@@ -131,3 +132,40 @@ func retryWithStoredResultSafe(ch chan<- int, st *subscribeState) func() error {
 	}
 	return func() error { return last }
 }
+
+// batch is the form of the code that dataloaden generates. The flag closing,
+// with the lock, selects the goroutine that closes the channel.
+type batch struct {
+	mu      sync.Mutex
+	n       int
+	closing bool
+	done    chan struct{}
+}
+
+func (b *batch) add() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.n++
+	if b.n == 1 {
+		go b.startTimer()
+	}
+	if b.n == 10 {
+		if !b.closing {
+			b.closing = true
+			go b.end()
+		}
+	}
+}
+
+func (b *batch) startTimer() {
+	time.Sleep(time.Millisecond)
+	b.mu.Lock()
+	if b.closing {
+		b.mu.Unlock()
+		return
+	}
+	b.mu.Unlock()
+	b.end()
+}
+
+func (b *batch) end() { close(b.done) }
