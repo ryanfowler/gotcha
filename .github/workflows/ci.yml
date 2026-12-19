@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - run: go build ./...
+      - run: go vet ./...
+      - run: go test -timeout 30m ./...
+
+  # The complete corpus is too large for a hosted runner. These modules have
+  # reviewed findings of most rules, and correct code that is hard to analyze.
+  # Run TestPrecision on the complete corpus before a release.
+  precision:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          # The dependencies of the corpus are not worth a cache.
+          cache: false
+      - run: cmd/gotcha/testdata/corpus.sh "$RUNNER_TEMP/corpus" bbolt caddy go-redis grpc-go nats-server nsq raft syncthing websocket
+      - run: go test -run 'TestPrecision$' -v -timeout 55m ./cmd/gotcha
+        env:
+          GOTCHA_CORPUS: ${{ runner.temp }}/corpus

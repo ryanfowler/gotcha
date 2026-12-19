@@ -166,6 +166,21 @@ func findingsBefore(t *testing.T, repo string, fix raceFix, rules string) ([]rep
 		}
 	})
 
+	// Old commits of moby have the files vendor.mod and vendor.sum instead of
+	// go.mod and go.sum.
+	for old, name := range map[string]string{"vendor.mod": "go.mod", "vendor.sum": "go.sum"} {
+		data, err := os.ReadFile(filepath.Join(tree, old))
+		if err != nil {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(tree, name)); err == nil {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(tree, name), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	// A repository can hold several modules. Analyze each package in the
 	// module that contains it.
 	dirs := make(map[string][]string) // module directory -> package patterns
@@ -190,8 +205,13 @@ func findingsBefore(t *testing.T, repo string, fix raceFix, rules string) ([]rep
 	for root, patterns := range dirs {
 		out := filepath.Join(t.TempDir(), "findings.json")
 		t.Chdir(root)
-		args := append([]string{"-config=", "-enable=" + rules, "-include-tests", "-format=json", "-out=" + out}, patterns...)
-		status, _, errOut := gotcha(t, args...)
+		args := append([]string{"-config=", "-enable=" + rules, "-format=json", "-out=" + out}, patterns...)
+		status, _, errOut := gotcha(t, append([]string{"-include-tests"}, args...)...)
+		if status != exitClean && status != exitFindings {
+			// The test files of an old commit can have type errors with the
+			// installed version of Go.
+			status, _, errOut = gotcha(t, args...)
+		}
 		if status != exitClean && status != exitFindings {
 			return nil, errors.New(firstLine(errOut))
 		}
