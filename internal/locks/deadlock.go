@@ -1521,6 +1521,7 @@ type lockOrderEdge struct {
 	fromID, toID     string
 	fromName, toName string
 	fromMode, toMode facts.LockMode
+	paramIdx         int // >= 0 when both locks are fields of the same parameter; -1 otherwise
 	gates            map[string]facts.LockMode
 	fn               *ssa.Function
 	instr            ssa.Instruction
@@ -1562,6 +1563,12 @@ func (ds *deadlockState) checkLockOrderInversions() {
 						}
 					}
 				}
+				paramIdx := -1
+				if fi.Fn.Parent() == nil && heldKey.Origin == engine.LockOriginParamField && acq.Key.Origin == engine.LockOriginParamField && heldKey.ParamIdx == acq.Key.ParamIdx {
+					if isValueLockPath(fi.Fn, acq.Key.ParamIdx, heldKey.FieldPath) && isValueLockPath(fi.Fn, acq.Key.ParamIdx, acq.Key.FieldPath) {
+						paramIdx = acq.Key.ParamIdx
+					}
+				}
 				edges = append(edges, lockOrderEdge{
 					fromID:   fromID,
 					toID:     toID,
@@ -1569,6 +1576,7 @@ func (ds *deadlockState) checkLockOrderInversions() {
 					toName:   toName,
 					fromMode: heldMode,
 					toMode:   acq.Mode,
+					paramIdx: paramIdx,
 					gates:    gates,
 					fn:       fi.Fn,
 					instr:    acq.Instr,
@@ -1579,6 +1587,26 @@ func (ds *deadlockState) checkLockOrderInversions() {
 	}
 	if len(edges) < 2 {
 		return
+	}
+	sched := newSchedule(ds.r.locks.Funcs)
+	callerGateCache := make(map[*ssa.Function]map[string]facts.LockMode)
+	for i := range edges {
+		fn := edges[i].fn
+		cg, ok := callerGateCache[fn]
+		if !ok {
+			cg = callerHeldGates(sched, fn)
+			callerGateCache[fn] = cg
+		}
+		for gID, gMode := range cg {
+			if gID == edges[i].fromID || gID == edges[i].toID {
+				continue
+			}
+			if prev, exists := edges[i].gates[gID]; !exists || gMode == facts.LockExclusive {
+				edges[i].gates[gID] = gMode
+			} else {
+				edges[i].gates[gID] = prev
+			}
+		}
 	}
 	type pairKey struct{ a, b string }
 	byPair := make(map[pairKey][]lockOrderEdge)
@@ -1613,6 +1641,12 @@ func (ds *deadlockState) checkLockOrderInversions() {
 					continue
 				}
 				if e1.fn == e2.fn && mutuallyExclusiveBranches(e1.instr, e2.instr) {
+					continue
+				}
+				if serializedInMain(sched, e1.instr, e2.instr) {
+					continue
+				}
+				if distinctLockInstances(sched, e1, e2) {
 					continue
 				}
 				if (e1.fromMode != facts.LockExclusive && e2.toMode != facts.LockExclusive) ||
@@ -1707,6 +1741,232 @@ func sharesGate(a, b map[string]facts.LockMode) bool {
 		}
 	}
 	return false
+}
+
+// isValueLockPath reports whether walking fieldPath from fn.Params[paramIdx]
+// traverses only embedded/value fields (no pointer dereference after the root
+// receiver pointer). This ensures two distinct struct allocations cannot share
+// the same underlying mutex via a pointer field such as *sync.Mutex.
+func isValueLockPath(fn *ssa.Function, paramIdx int, fieldPath string) bool {
+	if fn == nil || fn.Parent() != nil || paramIdx < 0 || paramIdx >= len(fn.Params) || fieldPath == "" {
+		return false
+	}
+	t := types.Unalias(fn.Params[paramIdx].Type())
+	if ptr, ok := t.(*types.Pointer); ok {
+		t = types.Unalias(ptr.Elem())
+	}
+	for _, step := range strings.Split(fieldPath, ".") {
+		st, ok := t.Underlying().(*types.Struct)
+		if !ok {
+			return false
+		}
+		var fv *types.Var
+		for i := range st.NumFields() {
+			if f := st.Field(i); f.Name() == step {
+				fv = f
+				break
+			}
+		}
+		if fv == nil {
+			return false
+		}
+		ft := types.Unalias(fv.Type())
+		if _, isPtr := ft.(*types.Pointer); isPtr {
+			return false
+		}
+		t = ft
+	}
+	return true
+}
+
+// hasExhaustiveDirectCallers reports whether every possible call to fn in the
+// program is a known direct call/go site in sched (not exported, not a closure,
+// not taken as a function value, not marked Entry.Unknown).
+func hasExhaustiveDirectCallers(sched *schedule, fn *ssa.Function) bool {
+	if sched == nil || fn == nil || fn.Parent() != nil || sched.calledFromOutside(fn) {
+		return false
+	}
+	if fi := sched.infos[fn]; fi == nil || fi.Entry.Unknown {
+		return false
+	}
+	for _, fi := range sched.infos {
+		for _, b := range fi.Fn.Blocks {
+			for _, instr := range b.Instrs {
+				switch x := instr.(type) {
+				case *ssa.MakeClosure:
+					if x.Fn == fn {
+						return false
+					}
+				case ssa.CallInstruction:
+					common := x.Common()
+					for _, arg := range common.Args {
+						if arg == fn {
+							return false
+						}
+					}
+				default:
+					var ops [8]*ssa.Value
+					for _, op := range instr.Operands(ops[:0]) {
+						if op != nil && *op == fn {
+							return false
+						}
+					}
+				}
+			}
+		}
+	}
+	return true
+}
+
+// isMainFunc reports whether fn is the single-execution main.main entry point.
+func isMainFunc(fn *ssa.Function) bool {
+	return fn != nil && fn.Parent() == nil && fn.Name() == "main" && fn.Pkg != nil && fn.Pkg.Pkg.Name() == "main"
+}
+
+// serializedInMain reports whether both a and b are reachable only from the
+// single-execution main.main entry point without any goroutine spawn.
+func serializedInMain(sched *schedule, a, b ssa.Instruction) bool {
+	if sched == nil || a == nil || b == nil {
+		return false
+	}
+	if a.Parent() != nil && !isMainFunc(a.Parent()) && !hasExhaustiveDirectCallers(sched, a.Parent()) {
+		return false
+	}
+	if b.Parent() != nil && !isMainFunc(b.Parent()) && !hasExhaustiveDirectCallers(sched, b.Parent()) {
+		return false
+	}
+	rootsA := sched.roots(a, anyRoot)
+	rootsB := sched.roots(b, anyRoot)
+	if len(rootsA) != 1 || len(rootsB) != 1 {
+		return false
+	}
+	ra, rb := rootsA[0], rootsB[0]
+	return !ra.started && !rb.started && ra.fn == rb.fn && isMainFunc(ra.fn)
+}
+
+// callerHeldGates returns the intersection of package-global locks held at
+// every direct call site of fn, when all callers of fn are exhaustively known
+// and none are async. Only global locks are inherited so distinct parameter
+// lock instances across callers cannot be conflated.
+func callerHeldGates(sched *schedule, fn *ssa.Function) map[string]facts.LockMode {
+	if !hasExhaustiveDirectCallers(sched, fn) || len(sched.starts[fn]) > 0 {
+		return nil
+	}
+	sites := sched.callers[fn]
+	if len(sites) == 0 {
+		return nil
+	}
+	var common map[string]facts.LockMode
+	for _, site := range sites {
+		callerFn := site.Instr.Parent()
+		callerFi := sched.infos[callerFn]
+		if callerFi == nil {
+			return nil
+		}
+		pt, ok := callerFi.PointAt(site.Instr)
+		if !ok || len(pt.Locks) == 0 {
+			return nil
+		}
+		here := make(map[string]facts.LockMode, len(pt.Locks))
+		for k, mode := range pt.Locks {
+			if k.Origin != engine.LockOriginGlobal && k.Origin != engine.LockOriginGlobalField {
+				continue
+			}
+			if id, _, ok := canonicalLockID(callerFn, k); ok {
+				if prev, exists := here[id]; !exists || mode == facts.LockExclusive {
+					here[id] = mode
+				} else {
+					here[id] = prev
+				}
+			}
+		}
+		if common == nil {
+			common = here
+		} else {
+			for id, mode := range common {
+				if m2, ok := here[id]; !ok {
+					delete(common, id)
+				} else if mode != facts.LockExclusive || m2 != facts.LockExclusive {
+					common[id] = facts.LockShared
+				}
+			}
+		}
+		if len(common) == 0 {
+			return nil
+		}
+	}
+	return common
+}
+
+// distinctLockInstances reports whether e1 and e2 lock value fields of a
+// parameter whose call/go arguments across all exhaustively known call sites
+// resolve to completely disjoint local allocations.
+func distinctLockInstances(sched *schedule, e1, e2 lockOrderEdge) bool {
+	if sched == nil || e1.paramIdx < 0 || e2.paramIdx < 0 {
+		return false
+	}
+	allocs1, ok1 := paramCallAllocs(sched, e1.fn, e1.paramIdx)
+	if !ok1 {
+		return false
+	}
+	allocs2, ok2 := paramCallAllocs(sched, e2.fn, e2.paramIdx)
+	if !ok2 {
+		return false
+	}
+	for a := range allocs1 {
+		if allocs2[a] {
+			return false
+		}
+	}
+	return true
+}
+
+func paramCallAllocs(sched *schedule, fn *ssa.Function, paramIdx int) (map[*ssa.Alloc]bool, bool) {
+	if !hasExhaustiveDirectCallers(sched, fn) {
+		return nil, false
+	}
+	sites := append(slices.Clone(sched.callers[fn]), sched.starts[fn]...)
+	if len(sites) == 0 {
+		return nil, false
+	}
+	out := make(map[*ssa.Alloc]bool)
+	for _, site := range sites {
+		common := site.Instr.Common()
+		if common.IsInvoke() || paramIdx >= len(common.Args) {
+			return nil, false
+		}
+		arg := peelLockArg(common.Args[paramIdx])
+		alloc, ok := arg.(*ssa.Alloc)
+		if !ok {
+			return nil, false
+		}
+		out[alloc] = true
+	}
+	return out, len(out) > 0
+}
+
+func peelLockArg(v ssa.Value) ssa.Value {
+	for range 6 {
+		switch x := v.(type) {
+		case *ssa.ChangeType:
+			v = x.X
+			continue
+		case *ssa.UnOp:
+			if x.Op == token.MUL {
+				if val, ok := engine.SoleValue(x.X); ok {
+					v = val
+					continue
+				}
+			}
+		case *ssa.FreeVar:
+			if val, ok := engine.CapturedValue(x); ok {
+				v = val
+				continue
+			}
+		}
+		break
+	}
+	return v
 }
 
 func (r *runner) atPos(pos token.Pos) string {
