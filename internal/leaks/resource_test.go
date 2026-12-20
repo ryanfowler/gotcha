@@ -1247,5 +1247,98 @@ func LeakNetDialLimitReaderReadAll(addr string) ([]byte, error) {
 	}
 	return io.ReadAll(io.LimitReader(conn, 16))
 }
+
+func SafeNetDialWrappedErrorCheck(addr string) error {
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		err = io.ErrUnexpectedEOF
+	}
+	if err != nil {
+		return err
+	}
+	return conn.Close()
+}
+
+func SafeNetDialSuccessFlag(addr string) error {
+	conn, err := net.Dial("tcp", addr)
+	ok := false
+	if err == nil {
+		ok = true
+	}
+	if ok {
+		return conn.Close()
+	}
+	return err
+}
+
+func SafeNetDialNegatedSuccessFlag(addr string) error {
+	conn, err := net.Dial("tcp", addr)
+	ok := false
+	if err == nil {
+		ok = true
+	}
+	if !ok {
+		return err
+	}
+	return conn.Close()
+}
+
+func LeakNetDialWrappedErrorThenSecondErr(addr string, payload []byte) error {
+	conn, err := net.Dial("tcp", addr) // want "the network connection from Dial is not closed"
+	if err != nil {
+		err = io.ErrUnexpectedEOF
+	}
+	if err != nil {
+		return err
+	}
+	if _, err = conn.Write(payload); err != nil {
+		return err
+	}
+	return conn.Close()
+}
+
+func LeakNetDialSuccessFlagForgetsClose(addr string) error {
+	conn, err := net.Dial("tcp", addr) // want "the network connection from Dial is not closed"
+	ok := false
+	if err == nil {
+		ok = true
+	}
+	if ok {
+		_ = conn.LocalAddr()
+	}
+	return err
+}
+
+func LeakBoolPhiLoopAfterCall(addr string) error {
+	conn, err := net.Dial("tcp", addr) // want "the network connection from Dial is not closed"
+	done := true
+	for {
+		if err != nil {
+			return err
+		}
+		if done {
+			return nil
+		}
+		conn.Close()
+		done = false
+	}
+}
+
+func LeakErrPhiLoopAfterCall(addr string, seed error) error {
+	conn, err := net.Dial("tcp", addr) // want "the network connection from Dial is not closed"
+	last := seed
+	for {
+		if err != nil {
+			return err
+		}
+		if last != nil {
+			return last
+		}
+		if _, e := conn.Read(nil); e == nil {
+			return conn.Close()
+		}
+		last = nil
+	}
+}
 `)
 }
