@@ -666,6 +666,381 @@ func SafeOverriddenNextDefer(r customRows, cleanup func()) {
 	}
 }
 
+func OuterCounterReassignedInFor(cleanup func()) int {
+	n := 0
+	for {
+		defer cleanup() // want ` + "`" + `defer at .* is inside an unbounded loop` + "`" + `
+		n++
+	}
+}
+
+func OuterCounterReassignedInRowsNext(rows *sql.Rows, cleanup func()) int {
+	n := 0
+	for rows.Next() {
+		defer cleanup() // want ` + "`" + `defer at .* is inside an unbounded loop` + "`" + `
+		n++
+	}
+	return n
+}
+
+func OuterErrReassignedInCtxLoop(ctx context.Context, open func() (io.Closer, error)) error {
+	var lastErr error
+	for ctx.Err() == nil {
+		c, err := open()
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		defer c.Close() // want ` + "`" + `defer at .* is inside an unbounded loop` + "`" + `
+	}
+	return lastErr
+}
+
+func OuterCounterNoBreakInRowsNext(rows *sql.Rows, cleanup func()) int {
+	n := 0
+	for rows.Next() {
+		defer cleanup() // want ` + "`" + `defer at .* is inside an unbounded loop` + "`" + `
+		n++
+		if n == 1 {
+			println(n)
+		}
+	}
+	return n
+}
+
+func SafeOnceBoolFlagInRowsNext(rows *sql.Rows, cleanup func()) {
+	first := true
+	for rows.Next() {
+		if !first {
+			continue
+		}
+		first = false
+		defer cleanup()
+	}
+}
+
+func SafeOnceBoolFlagFalseStart(cleanup func()) {
+	done := false
+	for {
+		if done {
+			continue
+		}
+		done = true
+		defer cleanup()
+	}
+}
+
+func SafeCounterBreakOneInRowsNext(rows *sql.Rows, cleanup func()) {
+	n := 0
+	for rows.Next() {
+		defer cleanup()
+		n++
+		if n == 1 {
+			break
+		}
+	}
+}
+
+func SafeRetryLoopCounterBreak(cleanup func()) {
+	retries := 0
+	for {
+		defer cleanup()
+		retries++
+		if retries >= 3 {
+			break
+		}
+	}
+}
+
+func SafeRetryLoopCountdownBreak(cleanup func()) {
+	left := 3
+	for {
+		defer cleanup()
+		left--
+		if left <= 0 {
+			break
+		}
+	}
+}
+
+func SafeRetryParamLimit(max int, cleanup func(), try func() error) error {
+	n := 0
+	for {
+		defer cleanup()
+		if err := try(); err == nil {
+			return nil
+		}
+		n++
+		if n >= max {
+			return context.Canceled
+		}
+	}
+}
+
+func SafeRetryCountdownParam(retries int, cleanup func(), try func() error) error {
+	for {
+		defer cleanup()
+		if err := try(); err == nil {
+			return nil
+		}
+		retries--
+		if retries == 0 {
+			return context.Canceled
+		}
+	}
+}
+
+type retryCfg struct{ max int }
+
+func SafeRetryFieldLimit(cfg *retryCfg, cleanup func(), try func() error) error {
+	attempt := 0
+	for {
+		defer cleanup()
+		if err := try(); err == nil {
+			return nil
+		}
+		attempt++
+		if attempt >= cfg.max {
+			return context.Canceled
+		}
+	}
+}
+
+func SafeRetryTwoBranchCountdown(retries int, cleanup func(), try func() int) {
+	for {
+		defer cleanup()
+		switch try() {
+		case 0:
+			return
+		case 1:
+			if retries <= 0 {
+				return
+			}
+			retries--
+		default:
+			if retries <= 0 {
+				return
+			}
+			retries--
+		}
+	}
+}
+
+func SafeRetryOnceFlagAfterDefer(cleanup func(), try func() error) error {
+	tried := false
+	for {
+		defer cleanup()
+		err := try()
+		if err == nil || tried {
+			return err
+		}
+		tried = true
+	}
+}
+
+func SafeNestedBrokenLoopRetryOnce(cleanup func()) {
+	done := false
+	for {
+		for {
+			defer cleanup()
+			break
+		}
+		if done {
+			return
+		}
+		done = true
+	}
+}
+
+func SafeOneTimeGuards(rows *sql.Rows, cleanup func()) {
+	n := 0
+	for rows.Next() {
+		if n > 0 {
+			continue
+		}
+		n++
+		defer cleanup()
+	}
+	st := 0
+	for rows.Next() {
+		if st != 0 {
+			continue
+		}
+		st = 1
+		defer cleanup()
+	}
+	var last *int
+	for rows.Next() {
+		if last != nil {
+			continue
+		}
+		last = new(int)
+		defer cleanup()
+	}
+	hdr := ""
+	for rows.Next() {
+		if hdr != "" {
+			continue
+		}
+		hdr = "x"
+		defer cleanup()
+	}
+}
+
+// --- Positives for unsound counter/flag edge cases ---
+
+func UnchangedCounterStillLeaks(rows *sql.Rows, cleanup func(), try func() error) error {
+	errs := 0
+	for rows.Next() {
+		if errs >= 3 {
+			return context.Canceled
+		}
+		defer cleanup() // want ` + "`" + `defer at .* is inside an unbounded loop` + "`" + `
+		if err := try(); err != nil {
+			errs++
+			continue
+		}
+		println("ok")
+	}
+	return nil
+}
+
+func WrongDirectionCounterLeaks(cleanup func()) {
+	n := 0
+	for {
+		defer cleanup() // want ` + "`" + `defer at .* is inside an unbounded loop` + "`" + `
+		n++
+		if n < 0 {
+			return
+		}
+	}
+}
+
+func StepTwoEqualityLeaks(cleanup func()) {
+	n := 0
+	for {
+		defer cleanup() // want ` + "`" + `defer at .* is inside an unbounded loop` + "`" + `
+		n += 2
+		if n == 3 {
+			return
+		}
+	}
+}
+
+func HugeTripCountLeaks(cleanup func()) {
+	n := 0
+	for {
+		defer cleanup() // want ` + "`" + `defer at .* is inside an unbounded loop` + "`" + `
+		n++
+		if n == 10000000 {
+			break
+		}
+	}
+}
+
+func ResetBoolFlagLeaks(rows *sql.Rows, cleanup func()) {
+	first := true
+	for rows.Next() {
+		if !first {
+			first = true
+			continue
+		}
+		first = false
+		defer cleanup() // want ` + "`" + `defer at .* is inside an unbounded loop` + "`" + `
+	}
+}
+
+func RetryOnceEarlyContinueResetLeaks(rows *sql.Rows, skip func() bool, cleanup func()) {
+	tried := false
+	for rows.Next() {
+		if skip() {
+			tried = false
+			continue
+		}
+		defer cleanup() // want ` + "`" + `defer at .* is inside an unbounded loop` + "`" + `
+		if tried {
+			return
+		}
+		tried = true
+	}
+}
+
+var maxRetriesGlobal = 3
+
+func SafeRetryGlobalLimit(cleanup func(), try func() error) error {
+	n := 0
+	for {
+		defer cleanup()
+		if err := try(); err == nil {
+			return nil
+		}
+		n++
+		if n >= maxRetriesGlobal {
+			return context.Canceled
+		}
+	}
+}
+
+func SafeRetryClosureCapturedLimit(max int, cleanup func(), try func() error) func() error {
+	return func() error {
+		n := 0
+		for {
+			defer cleanup()
+			if err := try(); err == nil {
+				return nil
+			}
+			n++
+			if n >= max {
+				return context.Canceled
+			}
+		}
+	}
+}
+
+func SafeRetryLenHostsLimit(hosts []string, cleanup func(), try func(string) error) error {
+	i := 0
+	for {
+		if i >= len(hosts) {
+			return context.Canceled
+		}
+		defer cleanup()
+		if err := try(hosts[i]); err == nil {
+			return nil
+		}
+		i++
+	}
+}
+
+func SafeRetryBinOpAndStepAhead(max int, cleanup func(), try func() error) error {
+	n := 0
+	for {
+		defer cleanup()
+		if err := try(); err == nil {
+			return nil
+		}
+		if n+1 >= max-1 {
+			return context.Canceled
+		}
+		n++
+	}
+}
+
+type nestedRetryCfg struct{ in retryCfg }
+
+func SafeRetryNestedStructLimit(c *nestedRetryCfg, cleanup func(), try func() error) error {
+	n := 0
+	for {
+		defer cleanup()
+		if err := try(); err == nil {
+			return nil
+		}
+		n++
+		if n >= c.in.max {
+			return context.Canceled
+		}
+	}
+}
+
 func SafeBoundedSliceLoop(items []io.Closer) {
 	for _, c := range items {
 		defer c.Close()
