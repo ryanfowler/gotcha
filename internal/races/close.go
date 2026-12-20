@@ -19,6 +19,12 @@ type chanSend struct {
 	pos   token.Pos
 }
 
+type chanClose struct {
+	instr ssa.Instruction
+	ch    ssa.Value
+	pos   token.Pos
+}
+
 // checkChannelClose reports functions that close the same channel more than once
 // on the same execution path (double-close), or send on a channel after closing
 // it on the same execution path (send-after-close).
@@ -29,8 +35,8 @@ func (c *checker) checkChannelClose() {
 		if len(fn.Blocks) == 0 || c.skip(fn.Pos()) {
 			continue
 		}
-		var directCloses []*ssa.Call
-		var deferCloses []*ssa.Defer
+		var directCloses []chanClose
+		var deferCloses []chanClose
 		var sends []chanSend
 		hasRecover := false
 		for _, b := range fn.Blocks {
@@ -41,15 +47,23 @@ func (c *checker) checkChannelClose() {
 				switch x := instr.(type) {
 				case *ssa.Call:
 					if isCloseBuiltin(&x.Call) {
-						directCloses = append(directCloses, x)
+						directCloses = append(directCloses, chanClose{instr: x, ch: x.Call.Args[0], pos: x.Pos()})
 					} else if isRecoverBuiltin(&x.Call) {
 						hasRecover = true
+					} else {
+						for _, ch := range c.unconditionalHelperClosedChans(&x.Call) {
+							directCloses = append(directCloses, chanClose{instr: x, ch: ch, pos: x.Pos()})
+						}
 					}
 				case *ssa.Defer:
 					if isCloseBuiltin(&x.Call) {
-						deferCloses = append(deferCloses, x)
+						deferCloses = append(deferCloses, chanClose{instr: x, ch: x.Call.Args[0], pos: x.Pos()})
 					} else if c.deferCallsRecover(x) {
 						hasRecover = true
+					} else {
+						for _, ch := range c.deferClosureClosedChans(x) {
+							deferCloses = append(deferCloses, chanClose{instr: x, ch: ch, pos: x.Pos()})
+						}
 					}
 				case *ssa.Send:
 					if checkSAC {
@@ -81,21 +95,21 @@ func (c *checker) checkChannelClose() {
 					continue
 				}
 				for _, c1 := range directCloses {
-					if unreachableBlock(c1.Block()) || !engine.Dominates(c1, s.instr) {
+					if unreachableBlock(c1.instr.Block()) || !engine.Dominates(c1.instr, s.instr) {
 						continue
 					}
-					loc, ok := c.sameCloseChannel(c1.Call.Args[0], s.ch)
+					loc, ok := c.sameCloseChannel(c1.ch, s.ch)
 					if !ok || c.precededByNoReturn(s.instr) {
 						continue
 					}
 					evidence := []report.Evidence{
-						{Pos: c1.Pos(), Label: fmt.Sprintf("%s closed here", loc), Kind: report.StepConflict},
+						{Pos: c1.pos, Label: fmt.Sprintf("%s closed here", loc), Kind: report.StepConflict},
 						{Pos: s.pos, Label: fmt.Sprintf("send on closed %s here", loc), Kind: report.StepConflict},
 					}
 					c.emit(fn, report.RuleSendAfterClose, s.pos, loc.String(),
 						fmt.Sprintf("send on channel %s after it was closed", loc),
 						fmt.Sprintf("channel %s is sent on here after already being closed at %s; sending on a closed channel panics",
-							loc, c.at(c1.Pos())),
+							loc, c.at(c1.pos)),
 						evidence)
 					break
 				}
@@ -108,28 +122,28 @@ func (c *checker) checkChannelClose() {
 
 		// Case 1: direct close followed by a second direct close dominated by it.
 		for _, c2 := range directCloses {
-			if unreachableBlock(c2.Block()) {
+			if unreachableBlock(c2.instr.Block()) {
 				continue
 			}
 			for _, c1 := range directCloses {
-				if c1 == c2 || unreachableBlock(c1.Block()) {
+				if c1.instr == c2.instr || unreachableBlock(c1.instr.Block()) {
 					continue
 				}
-				if !engine.Dominates(c1, c2) {
+				if !engine.Dominates(c1.instr, c2.instr) {
 					continue
 				}
-				loc, ok := c.sameCloseChannel(c1.Call.Args[0], c2.Call.Args[0])
-				if !ok || c.precededByNoReturn(c2) {
+				loc, ok := c.sameCloseChannel(c1.ch, c2.ch)
+				if !ok || c.precededByNoReturn(c2.instr) {
 					continue
 				}
 				evidence := []report.Evidence{
-					{Pos: c1.Pos(), Label: fmt.Sprintf("%s already closed here", loc), Kind: report.StepConflict},
-					{Pos: c2.Pos(), Label: fmt.Sprintf("%s closed again here", loc), Kind: report.StepConflict},
+					{Pos: c1.pos, Label: fmt.Sprintf("%s already closed here", loc), Kind: report.StepConflict},
+					{Pos: c2.pos, Label: fmt.Sprintf("%s closed again here", loc), Kind: report.StepConflict},
 				}
-				c.emit(fn, report.RuleDoubleClose, c2.Pos(), loc.String(),
+				c.emit(fn, report.RuleDoubleClose, c2.pos, loc.String(),
 					fmt.Sprintf("channel %s is closed more than once", loc),
 					fmt.Sprintf("channel %s is closed again here after already being closed at %s; closing a closed channel panics",
-						loc, c.at(c1.Pos())),
+						loc, c.at(c1.pos)),
 					evidence)
 				break
 			}
@@ -151,31 +165,31 @@ func (c *checker) checkChannelClose() {
 		}
 		// Case 2: duplicate defer close(ch) both dominating a reachable RunDefers,
 		// or d1 dominating d2 where d2 can reach a defer-running exit.
-		reportedDefer := make(map[*ssa.Defer]bool)
+		reportedDefer := make(map[int]bool)
 		for i, d2 := range deferCloses {
-			if unreachableBlock(d2.Block()) {
+			if unreachableBlock(d2.instr.Block()) {
 				continue
 			}
 			for j, d1 := range deferCloses {
-				if j == i || unreachableBlock(d1.Block()) || !engine.Dominates(d1, d2) {
+				if j == i || unreachableBlock(d1.instr.Block()) || !engine.Dominates(d1.instr, d2.instr) {
 					continue
 				}
-				loc, ok := c.sameCloseChannel(d1.Call.Args[0], d2.Call.Args[0])
-				if !ok || c.precededByNoReturn(d2) {
+				loc, ok := c.sameCloseChannel(d1.ch, d2.ch)
+				if !ok || c.precededByNoReturn(d2.instr) {
 					continue
 				}
-				if _, ok := canReachDeferRun(d2); !ok {
+				if _, ok := canReachDeferRun(d2.instr); !ok {
 					continue
 				}
-				reportedDefer[d2] = true
+				reportedDefer[i] = true
 				evidence := []report.Evidence{
-					{Pos: d1.Pos(), Label: fmt.Sprintf("deferred close of %s registered here", loc), Kind: report.StepConflict},
-					{Pos: d2.Pos(), Label: fmt.Sprintf("duplicate deferred close of %s registered here", loc), Kind: report.StepConflict},
+					{Pos: d1.pos, Label: fmt.Sprintf("deferred close of %s registered here", loc), Kind: report.StepConflict},
+					{Pos: d2.pos, Label: fmt.Sprintf("duplicate deferred close of %s registered here", loc), Kind: report.StepConflict},
 				}
-				c.emit(fn, report.RuleDoubleClose, d2.Pos(), loc.String(),
+				c.emit(fn, report.RuleDoubleClose, d2.pos, loc.String(),
 					fmt.Sprintf("channel %s is closed more than once", loc),
 					fmt.Sprintf("channel %s has a duplicate deferred close here (already deferred at %s); closing a closed channel panics",
-						loc, c.at(d1.Pos())),
+						loc, c.at(d1.pos)),
 					evidence)
 				break
 			}
@@ -185,38 +199,38 @@ func (c *checker) checkChannelClose() {
 		// runs deferred calls (normal return, panic, t.Fatal/Skip, or runtime.Goexit).
 		// Anchor once at the direct close (the line to remove or ignore).
 		for _, c1 := range directCloses {
-			if unreachableBlock(c1.Block()) {
+			if unreachableBlock(c1.instr.Block()) {
 				continue
 			}
-			for _, d := range deferCloses {
-				if reportedDefer[d] || unreachableBlock(d.Block()) {
+			for di, d := range deferCloses {
+				if reportedDefer[di] || unreachableBlock(d.instr.Block()) {
 					continue
 				}
-				loc, ok := c.sameCloseChannel(c1.Call.Args[0], d.Call.Args[0])
+				loc, ok := c.sameCloseChannel(c1.ch, d.ch)
 				if !ok {
 					continue
 				}
 				var exitPos token.Pos
 				var hit bool
 				for _, rd := range runDefers {
-					if engine.Dominates(d, rd) && engine.Dominates(c1, rd) {
+					if engine.Dominates(d.instr, rd) && engine.Dominates(c1.instr, rd) {
 						exitPos = blockReturnPos(rd.Block())
 						hit = true
 						break
 					}
 				}
-				if !hit && engine.Dominates(d, c1) && !c.precededByNoReturn(c1) {
-					exitPos, hit = canReachDeferRun(c1)
+				if !hit && engine.Dominates(d.instr, c1.instr) && !c.precededByNoReturn(c1.instr) {
+					exitPos, hit = canReachDeferRun(c1.instr)
 				}
-				if !hit && engine.Dominates(c1, d) && !c.precededByNoReturn(d) {
-					exitPos, hit = canReachDeferRun(d)
+				if !hit && engine.Dominates(c1.instr, d.instr) && !c.precededByNoReturn(d.instr) {
+					exitPos, hit = canReachDeferRun(d.instr)
 				}
 				if !hit {
 					continue
 				}
 				evidence := []report.Evidence{
-					{Pos: d.Pos(), Label: fmt.Sprintf("deferred close of %s registered here", loc)},
-					{Pos: c1.Pos(), Label: fmt.Sprintf("%s explicitly closed here", loc), Kind: report.StepConflict},
+					{Pos: d.pos, Label: fmt.Sprintf("deferred close of %s registered here", loc)},
+					{Pos: c1.pos, Label: fmt.Sprintf("%s explicitly closed here", loc), Kind: report.StepConflict},
 				}
 				if exitPos.IsValid() {
 					evidence = append(evidence, report.Evidence{
@@ -225,15 +239,134 @@ func (c *checker) checkChannelClose() {
 						Kind:  report.StepConflict,
 					})
 				}
-				c.emit(fn, report.RuleDoubleClose, c1.Pos(), loc.String(),
+				c.emit(fn, report.RuleDoubleClose, c1.pos, loc.String(),
 					fmt.Sprintf("channel %s is closed more than once", loc),
 					fmt.Sprintf("channel %s is closed here and again by deferred close at %s; closing a closed channel panics",
-						loc, c.at(d.Pos())),
+						loc, c.at(d.pos)),
 					evidence)
 				break
 			}
 		}
 	}
+}
+
+// unconditionalHelperClosedChans returns any channel arguments passed to a
+// local static helper that unconditionally closes that parameter on every
+// normal return without calling recover().
+func (c *checker) unconditionalHelperClosedChans(common *ssa.CallCommon) []ssa.Value {
+	if common.IsInvoke() {
+		return nil
+	}
+	callee := common.StaticCallee()
+	if callee == nil || !c.isLocal(callee) || len(callee.Blocks) == 0 {
+		return nil
+	}
+	return c.closedChansInCallee(callee, nil, common.Args, nil)
+}
+
+// deferClosureClosedChans returns any outer channel values unconditionally
+// closed by a deferred closure or local helper call without calling recover().
+func (c *checker) deferClosureClosedChans(d *ssa.Defer) []ssa.Value {
+	if d.Call.IsInvoke() {
+		return nil
+	}
+	var clFn *ssa.Function
+	var bindings []ssa.Value
+	switch v := d.Call.Value.(type) {
+	case *ssa.MakeClosure:
+		clFn, _ = v.Fn.(*ssa.Function)
+		bindings = v.Bindings
+	case *ssa.Function:
+		clFn = v
+	default:
+		return nil
+	}
+	if clFn == nil || !c.isLocal(clFn) || len(clFn.Blocks) == 0 {
+		return nil
+	}
+	return c.closedChansInCallee(clFn, bindings, d.Call.Args, d)
+}
+
+func (c *checker) closedChansInCallee(callee *ssa.Function, bindings, args []ssa.Value, deferInstr *ssa.Defer) []ssa.Value {
+	var closes []*ssa.Call
+	var rets []*ssa.Return
+	var exits []ssa.Instruction
+	for _, b := range callee.Blocks {
+		if b == callee.Recover || (b != callee.Blocks[0] && len(b.Preds) == 0) || unreachableBlock(b) {
+			continue
+		}
+		for _, instr := range b.Instrs {
+			switch x := instr.(type) {
+			case *ssa.Call:
+				if isRecoverBuiltin(&x.Call) {
+					return nil
+				}
+				if isCloseBuiltin(&x.Call) {
+					closes = append(closes, x)
+				} else if deferInstr != nil && (neverReturns(x) || skipsDefers(x)) {
+					exits = append(exits, x)
+				}
+			case *ssa.Defer:
+				if c.deferCallsRecover(x) {
+					return nil
+				}
+			case *ssa.Panic:
+				if deferInstr != nil {
+					exits = append(exits, x)
+				}
+			case *ssa.Return:
+				rets = append(rets, x)
+				exits = append(exits, x)
+			}
+		}
+	}
+	if len(closes) == 0 || len(rets) == 0 {
+		return nil
+	}
+	noStop := func(ssa.Instruction) bool { return false }
+	var out []ssa.Value
+	for _, cl := range closes {
+		uncond := true
+		for _, exit := range exits {
+			if !engine.Dominates(cl, exit) {
+				uncond = false
+				break
+			}
+		}
+		if !uncond {
+			continue
+		}
+		arg := unwrapCloseChan(cl.Call.Args[0])
+		var outer ssa.Value
+		if load, ok := arg.(*ssa.UnOp); ok && isLoad(load) {
+			if fv, ok := load.X.(*ssa.FreeVar); ok {
+				for i, cfv := range callee.FreeVars {
+					if cfv == fv && i < len(bindings) {
+						if st, ok := soleLocalStore(bindings[i]); ok {
+							// For a deferred closure, require the sole store to
+							// execute once before the defer (not inside a loop
+							// that replaces the captured channel later).
+							if deferInstr == nil || (engine.Dominates(st, deferInstr) && !engine.Reaches(st, st, noStop, nil)) {
+								outer = st.Val
+							}
+						}
+						break
+					}
+				}
+			}
+		} else if param, ok := arg.(*ssa.Parameter); ok {
+			for i, cp := range callee.Params {
+				if cp == param && i < len(args) {
+					outer = args[i]
+					break
+				}
+			}
+		}
+		if outer != nil {
+			out = append(out, outer)
+		}
+	}
+	return out
 }
 
 func isCloseBuiltin(common *ssa.CallCommon) bool {
@@ -496,11 +629,19 @@ func unwrapCloseChan(v ssa.Value) ssa.Value {
 // the only store occurs in alloc's declaring function and no closure or call
 // can mutate the cell.
 func soleLocalStoreValue(addr ssa.Value) (ssa.Value, bool) {
+	st, ok := soleLocalStore(addr)
+	if !ok {
+		return nil, false
+	}
+	return st.Val, true
+}
+
+func soleLocalStore(addr ssa.Value) (*ssa.Store, bool) {
 	alloc, ok := addr.(*ssa.Alloc)
 	if !ok || alloc.Referrers() == nil {
 		return nil, false
 	}
-	var val ssa.Value
+	var sole *ssa.Store
 	for _, ref := range *alloc.Referrers() {
 		switch r := ref.(type) {
 		case *ssa.DebugRef:
@@ -509,10 +650,10 @@ func soleLocalStoreValue(addr ssa.Value) (ssa.Value, bool) {
 				return nil, false
 			}
 		case *ssa.Store:
-			if r.Addr != alloc || r.Parent() != alloc.Parent() || val != nil {
+			if r.Addr != alloc || r.Parent() != alloc.Parent() || sole != nil {
 				return nil, false
 			}
-			val = r.Val
+			sole = r
 		case *ssa.MakeClosure:
 			cl, ok := r.Fn.(*ssa.Function)
 			if !ok {
@@ -530,7 +671,7 @@ func soleLocalStoreValue(addr ssa.Value) (ssa.Value, bool) {
 			return nil, false
 		}
 	}
-	return val, val != nil
+	return sole, sole != nil
 }
 
 func readOnlyFreeVar(fv *ssa.FreeVar) bool {

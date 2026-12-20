@@ -4090,3 +4090,242 @@ func SafeSeparateDeferClosureDetach() []byte {
 	})
 	analysistest.Run(t, dir, a, "poolalias")
 }
+
+func TestChannelCloseClosuresAndHelpers(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"closehelper/p.go": `package closehelper
+
+import (
+	"log"
+	"os"
+)
+
+type holder struct {
+	ch chan struct{}
+}
+
+func closeDone(ch chan struct{}) {
+	close(ch)
+}
+
+func closeConditional(ch chan struct{}, ok bool) {
+	if ok {
+		close(ch)
+	}
+}
+
+func closeSafeRecover(ch chan struct{}) {
+	defer func() { _ = recover() }()
+	close(ch)
+}
+
+func exitOrClose(ch chan struct{}, bad bool) {
+	if bad {
+		os.Exit(1)
+	}
+	close(ch)
+}
+
+func panicOrClose(ch chan struct{}, bad bool) {
+	if bad {
+		panic("boom")
+	}
+	close(ch)
+}
+
+func DeferClosureAndDirect() {
+	ch := make(chan struct{})
+	defer func() { close(ch) }()
+	close(ch) // want "closed here and again by deferred close"
+}
+
+func DuplicateDeferClosure() {
+	ch := make(chan struct{})
+	defer func() { close(ch) }()
+	defer func() { close(ch) }() // want "duplicate deferred close"
+}
+
+func DeferClosureAndDeferClose() {
+	ch := make(chan struct{})
+	defer func() { close(ch) }()
+	defer close(ch) // want "duplicate deferred close"
+}
+
+func DirectHelperDoubleClose() {
+	ch := make(chan struct{})
+	closeDone(ch)
+	close(ch) // want "closed again here"
+}
+
+func DeferHelperAndDirect() {
+	ch := make(chan struct{})
+	defer closeDone(ch)
+	close(ch) // want "closed here and again by deferred close"
+}
+
+func HelperSendAfterClose() {
+	ch := make(chan int, 1)
+	closeInt(ch)
+	ch <- 1 // want "sent on here after already being closed"
+}
+
+func closeInt(ch chan int) { close(ch) }
+
+func SafeConditionalDeferClosure(closed bool) {
+	ch := make(chan struct{})
+	defer func() {
+		if !closed {
+			close(ch)
+		}
+	}()
+	close(ch)
+	closed = true
+}
+
+func SafeRecoverDeferClosure() {
+	ch := make(chan struct{})
+	defer func() {
+		defer func() { _ = recover() }()
+		close(ch)
+	}()
+	close(ch)
+}
+
+func SafeConditionalHelper(ok bool) {
+	ch := make(chan struct{})
+	closeConditional(ch, ok)
+	close(ch)
+}
+
+func SafeRecoverHelper() {
+	ch := make(chan struct{})
+	closeSafeRecover(ch)
+	close(ch)
+}
+
+func SafeReassignedChannel() {
+	ch := make(chan struct{})
+	defer func() { close(ch) }()
+	ch = make(chan struct{})
+	close(ch)
+}
+
+// Blocking 1: deferred closure / helper with abnormal exits before close must stay silent.
+func SafeDeferClosureLogFatal(err error) {
+	ch := make(chan struct{})
+	defer func() {
+		if err != nil {
+			log.Fatal(err)
+		}
+		close(ch)
+	}()
+	if err != nil {
+		close(ch)
+		return
+	}
+}
+
+func SafeDeferClosurePanic(bad bool) {
+	ch := make(chan struct{})
+	defer func() {
+		if bad {
+			panic("boom")
+		}
+		close(ch)
+	}()
+	if bad {
+		close(ch)
+		return
+	}
+}
+
+func SafeDeferHelperExitOrClose(bad bool) {
+	ch := make(chan struct{})
+	defer exitOrClose(ch, bad)
+	if bad {
+		close(ch)
+		return
+	}
+}
+
+// Blocking 2: captured channel replaced in a loop must stay silent.
+func SafeCapturedReplacedInLoop(xs []int) {
+	var ch chan int
+	defer func() { close(ch) }()
+	for i := range xs {
+		if i > 0 {
+			close(ch)
+		}
+		ch = make(chan int, 1)
+	}
+}
+
+// Should-fix 3: single defer closing two channels must report both.
+func OneDeferClosesTwoChannels() {
+	a := make(chan struct{})
+	b := make(chan struct{})
+	defer close(a)
+	defer func() { // want "duplicate deferred close"
+		close(a)
+		close(b)
+	}()
+	close(b) // want "closed here and again by deferred close"
+}
+
+// Parameter-passing closure and struct field cases.
+func ParamDeferClosureDoubleClose() {
+	ch := make(chan struct{})
+	defer func(c chan struct{}) { close(c) }(ch)
+	close(ch) // want "closed here and again by deferred close"
+}
+
+func SafeParamDeferClosureReassigned() {
+	ch := make(chan struct{})
+	defer func(c chan struct{}) { close(c) }(ch)
+	ch = make(chan struct{})
+	close(ch)
+}
+
+func StructFieldDeferHelperDoubleClose(h *holder) {
+	defer closeDone(h.ch)
+	close(h.ch) // want "closed here and again by deferred close"
+}
+
+func SafeStructReplacedBetweenCloses(h *holder) {
+	defer closeDone(h.ch)
+	*h = holder{ch: make(chan struct{})}
+	close(h.ch)
+}
+
+func DirectHelperPanicOrClose(bad bool) {
+	ch := make(chan struct{})
+	panicOrClose(ch, bad)
+	close(ch) // want "closed again here"
+}
+
+func SafeSendAfterConditionalHelper(ok bool) {
+	ch := make(chan struct{}, 1)
+	closeConditional(ch, ok)
+	ch <- struct{}{}
+}
+
+func SafeSendAfterRecoverHelper() {
+	ch := make(chan struct{}, 1)
+	closeSafeRecover(ch)
+	ch <- struct{}{}
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	a := races.NewAnalyzer(races.Config{
+		Rules: map[string]bool{
+			report.RuleDoubleClose:    true,
+			report.RuleSendAfterClose: true,
+		},
+	})
+	analysistest.Run(t, dir, a, "closehelper")
+}
