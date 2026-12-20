@@ -13,6 +13,20 @@ import (
 // edge is a step from one block of a function to the next.
 type edge = [2]*ssa.BasicBlock
 
+// phiScope restricts an ownedAction derived through a *ssa.Phi to paths that
+// entered phi.Block() from one of its carrying predecessors.
+type phiScope struct {
+	phi      *ssa.Phi
+	carrying []*ssa.BasicBlock
+}
+
+// ownedAction is an instruction that transitions an owned resource out of the
+// owned state (to released, transferred, or unknown).
+type ownedAction struct {
+	instr ssa.Instruction
+	scope *phiScope // nil for direct uses
+}
+
 // acquisition is a call that gives its caller something to release, such as
 // an open file.
 type acquisition struct {
@@ -20,16 +34,54 @@ type acquisition struct {
 	value ssa.Value    // the thing to release
 	err   *ssa.Extract // the error of the call, or nil if the code ignores it
 	// unused is true if the code does not use the value.
-	unused   bool
-	releases []ssa.Instruction
+	unused    bool
+	releases  []ownedAction
+	transfers []ownedAction
+	unknowns  []ownedAction
 	// nothing holds the edges after which there is nothing to release.
 	nothing []edge
 }
 
+func (a *acquisition) addRelease(instr ssa.Instruction, scope *phiScope) {
+	a.releases = append(a.releases, ownedAction{instr: instr, scope: scope})
+}
+
+func (a *acquisition) addTransfer(instr ssa.Instruction, scope *phiScope) {
+	a.transfers = append(a.transfers, ownedAction{instr: instr, scope: scope})
+}
+
+func (a *acquisition) addUnknown(instr ssa.Instruction, scope *phiScope) {
+	a.unknowns = append(a.unknowns, ownedAction{instr: instr, scope: scope})
+}
+
+func (a *acquisition) hasTransfers() bool {
+	return len(a.transfers) > 0
+}
+
+func (a *acquisition) hasUnknowns() bool {
+	return len(a.unknowns) > 0
+}
+
+// leakWitness records a leaking return and the CFG witness path from the
+// feasible success start block to that return.
+type leakWitness struct {
+	ret  *ssa.Return
+	pos  token.Pos
+	path []*ssa.BasicBlock
+}
+
 // leakingReturn returns a return of fn that the code can reach after the call
-// succeeds, without a release. It returns nil if there is none, or if the code
-// does not show that the call can succeed.
+// succeeds, without a release, transfer, or unknown escaping use. It returns nil
+// if there is none, or if the code does not show that the call can succeed.
 func (a acquisition) leakingReturn(fn *ssa.Function) (*ssa.Return, token.Pos) {
+	w := a.findLeak(fn)
+	if w == nil {
+		return nil, token.NoPos
+	}
+	return w.ret, w.pos
+}
+
+func (a acquisition) findLeak(fn *ssa.Function) *leakWitness {
 	// A deferred function that captures the variable also releases a value that
 	// the variable gets later:
 	//
@@ -37,8 +89,10 @@ func (a acquisition) leakingReturn(fn *ssa.Function) (*ssa.Return, token.Pos) {
 	//	defer func() { if f != nil { f.Close() } }()
 	//	f, err = os.Open(name)
 	for _, r := range a.releases {
-		if _, ok := r.(*ssa.Defer); ok && engine.MayPrecede(r, a.call, nil) {
-			return nil, token.NoPos
+		if r.scope == nil {
+			if _, ok := r.instr.(*ssa.Defer); ok && engine.MayPrecede(r.instr, a.call, nil) {
+				return nil
+			}
 		}
 	}
 	nothing := slices.Concat(a.nothing, nilCheckEdges(a.value, true), endlessEdges(fn))
@@ -46,20 +100,44 @@ func (a acquisition) leakingReturn(fn *ssa.Function) (*ssa.Return, token.Pos) {
 		nothing = append(nothing, nilCheckEdges(a.err, false)...)
 	}
 	blocked := func(from, to *ssa.BasicBlock) bool { return slices.Contains(nothing, edge{from, to}) }
-	stop := func(instr ssa.Instruction) bool {
-		call, ok := instr.(*ssa.Call)
-		return ok && isNoReturnCall(call) || slices.Contains(a.releases, instr)
+
+	// Unconditional stops between a.call and the feasible success check.
+	uncondStop := func(instr ssa.Instruction) bool {
+		if call, ok := instr.(*ssa.Call); ok && isNoReturnCall(call) {
+			return true
+		}
+		for _, act := range a.releases {
+			if act.scope == nil && act.instr == instr {
+				return true
+			}
+		}
+		for _, act := range a.transfers {
+			if act.scope == nil && act.instr == instr {
+				return true
+			}
+		}
+		for _, act := range a.unknowns {
+			if act.scope == nil && act.instr == instr {
+				return true
+			}
+		}
+		return false
 	}
 
 	// The path must start where the call succeeded for certain: the code
 	// ignores the error, or it examined the error or the value.
 	type startPoint struct {
-		instr   ssa.Instruction
+		block   *ssa.BasicBlock
+		startAt int
+		from    *ssa.BasicBlock // predecessor block if started at an edge (nil if at a.call)
 		blocked func(from, to *ssa.BasicBlock) bool
 	}
 	var starts []startPoint
 	if a.err == nil || a.unused {
-		starts = []startPoint{{instr: a.call, blocked: blocked}}
+		idx := slices.Index(a.call.Block().Instrs, ssa.Instruction(a.call))
+		if idx >= 0 {
+			starts = []startPoint{{block: a.call.Block(), startAt: idx + 1, blocked: blocked}}
+		}
 	} else {
 		var seen []edge
 		for _, e := range append(nilCheckEdges(a.err, true), nilCheckEdges(a.value, false)...) {
@@ -67,33 +145,331 @@ func (a acquisition) leakingReturn(fn *ssa.Function) (*ssa.Return, token.Pos) {
 				continue
 			}
 			first := e[1].Instrs[0]
-			// The search does not examine its first instruction, which can be
-			// the release.
-			if stop(first) {
-				continue
-			}
-			if engine.Reaches(a.call, first, stop, blocked) {
+			if engine.Reaches(a.call, first, uncondStop, blocked) {
 				seen = append(seen, e)
 				spBlocked := blocked
-				if extra := infeasiblePhiEdges(fn, a.err, e, stop, blocked); len(extra) > 0 {
+				if extra := infeasiblePhiEdges(fn, a.err, e, uncondStop, blocked); len(extra) > 0 {
 					spBlocked = func(from, to *ssa.BasicBlock) bool {
 						return blocked(from, to) || slices.Contains(extra, edge{from, to})
 					}
 				}
-				starts = append(starts, startPoint{instr: first, blocked: spBlocked})
+				starts = append(starts, startPoint{block: e[1], startAt: 0, from: e[0], blocked: spBlocked})
 			}
 		}
 	}
-	for _, b := range fn.Blocks {
+	for _, sp := range starts {
+		if w := a.searchLeak(sp.block, sp.startAt, sp.from, uncondStop, blocked, sp.blocked); w != nil {
+			return w
+		}
+	}
+	return nil
+}
+
+// leakingReturnFromEntry reports whether fn can reach a return from its entry
+// block without releasing, transferring, or escaping a.value. Used to verify
+// that a helper function unconditionally releases its parameter.
+func (a acquisition) leakingReturnFromEntry(fn *ssa.Function) bool {
+	if len(fn.Blocks) == 0 {
+		return true
+	}
+	nothing := slices.Concat(a.nothing, nilCheckEdges(a.value, true), endlessEdges(fn))
+	blocked := func(from, to *ssa.BasicBlock) bool { return slices.Contains(nothing, edge{from, to}) }
+	return a.searchLeak(fn.Blocks[0], 0, nil, nil, blocked, blocked) != nil
+}
+
+const (
+	maxPhiScopes   = 8
+	maxVisitStates = 4096
+)
+
+// searchLeak performs a bounded forward CFG search from (startBlock, startAt)
+// tracking per-path ownership state (owned vs released/transferred/unknown)
+// and phi-carrying edge masks.
+func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPred *ssa.BasicBlock, uncondStop func(ssa.Instruction) bool, preBlocked, blocked func(from, to *ssa.BasicBlock) bool) *leakWitness {
+	// Index distinct phi scopes (bounded to maxPhiScopes; if more, bail out
+	// conservatively to avoid false positives).
+	var scopes []*phiScope
+	scopeIdx := make(map[*phiScope]uint8)
+	registerScope := func(s *phiScope) (uint8, bool) {
+		if s == nil {
+			return 0, true
+		}
+		if idx, ok := scopeIdx[s]; ok {
+			return idx, true
+		}
+		if len(scopes) >= maxPhiScopes {
+			return 0, false
+		}
+		idx := uint8(len(scopes))
+		scopes = append(scopes, s)
+		scopeIdx[s] = idx
+		return idx, true
+	}
+
+	// Map each instruction to the list of scope masks that discharge ownership
+	// at that instruction (nil scope => unconditional).
+	type actionMask struct {
+		uncond bool
+		bit    uint8
+	}
+	discharges := make(map[ssa.Instruction][]actionMask)
+	addActions := func(actions []ownedAction) bool {
+		for _, act := range actions {
+			if act.instr == nil {
+				continue
+			}
+			if act.scope == nil {
+				discharges[act.instr] = append(discharges[act.instr], actionMask{uncond: true})
+				continue
+			}
+			idx, ok := registerScope(act.scope)
+			if !ok {
+				return false
+			}
+			discharges[act.instr] = append(discharges[act.instr], actionMask{bit: idx})
+		}
+		return true
+	}
+	if !addActions(a.releases) || !addActions(a.transfers) || !addActions(a.unknowns) {
+		return nil
+	}
+
+	discharged := func(instr ssa.Instruction, mask uint8) bool {
+		if call, ok := instr.(*ssa.Call); ok && isNoReturnCall(call) {
+			return true
+		}
+		for _, am := range discharges[instr] {
+			if am.uncond || (mask&(1<<am.bit)) != 0 {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Map block -> scope indices whose phi lives in that block.
+	blockScopes := make(map[*ssa.BasicBlock][]uint8)
+	for i, s := range scopes {
+		blockScopes[s.phi.Block()] = append(blockScopes[s.phi.Block()], uint8(i))
+	}
+
+	type state struct {
+		block *ssa.BasicBlock
+		mask  uint8
+	}
+	type node struct {
+		st      state
+		startAt int
+	}
+
+	// Compute initial phi masks at startBlock when starting after a success
+	// check (e.g. a phi occurred between a.call and the err == nil branch).
+	initMasks := []uint8{0}
+	if startPred != nil && a.call != nil && len(scopes) > 0 {
+		initMasks = initialPhiMasks(a.call, startPred, startBlock, scopes, blockScopes, uncondStop, preBlocked)
+		if len(initMasks) == 0 {
+			return nil
+		}
+	}
+
+	visited := make(map[state]bool, len(initMasks))
+	parent := make(map[state]state)
+	queue := make([]node, 0, len(initMasks))
+	for _, m := range initMasks {
+		st := state{block: startBlock, mask: m}
+		if !visited[st] {
+			visited[st] = true
+			queue = append(queue, node{st: st, startAt: startAt})
+		}
+	}
+
+	// branchCond extracts (baseVal, tookTrue) when edge (from -> to) is a
+	// conditional branch on an immutable SSA value (unwrapping !).
+	branchCond := func(from, to *ssa.BasicBlock) (ssa.Value, bool, bool) {
+		if len(from.Instrs) == 0 || len(from.Succs) != 2 {
+			return nil, false, false
+		}
+		ifInstr, ok := from.Instrs[len(from.Instrs)-1].(*ssa.If)
+		if !ok {
+			return nil, false, false
+		}
+		var want bool
+		switch to {
+		case from.Succs[0]:
+			want = true
+		case from.Succs[1]:
+			want = false
+		default:
+			return nil, false, false
+		}
+		cond := ifInstr.Cond
+		for range 4 {
+			unop, ok := cond.(*ssa.UnOp)
+			if !ok || unop.Op != token.NOT {
+				break
+			}
+			cond = unop.X
+			want = !want
+		}
+		return cond, want, true
+	}
+
+	contradictsPath := func(cur state, succ *ssa.BasicBlock) bool {
+		cond, want, ok := branchCond(cur.block, succ)
+		if !ok {
+			return false
+		}
+		var defBlock *ssa.BasicBlock
+		if def, ok := cond.(ssa.Instruction); ok {
+			defBlock = def.Block()
+		}
+		// Walk backward along the witness path up to defBlock.
+		child := cur
+		for {
+			prev, hasPrev := parent[child]
+			if !hasPrev {
+				break
+			}
+			if prevCond, prevWant, ok := branchCond(prev.block, child.block); ok && prevCond == cond && prevWant != want {
+				return true
+			}
+			if defBlock != nil && prev.block == defBlock {
+				break
+			}
+			child = prev
+		}
+		return false
+	}
+
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		b := cur.st.block
 		if unreachableBlock(b) {
 			continue
 		}
-		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		if ok && slices.ContainsFunc(starts, func(sp startPoint) bool { return engine.Reaches(sp.instr, ret, stop, sp.blocked) }) {
-			return ret, ret.Pos()
+
+		stopped := false
+		for i := cur.startAt; i < len(b.Instrs); i++ {
+			instr := b.Instrs[i]
+			if discharged(instr, cur.st.mask) {
+				stopped = true
+				break
+			}
+			if ret, ok := instr.(*ssa.Return); ok {
+				// Reconstruct witness path.
+				var path []*ssa.BasicBlock
+				for s := cur.st; ; {
+					path = append(path, s.block)
+					p, ok := parent[s]
+					if !ok {
+						break
+					}
+					s = p
+				}
+				slices.Reverse(path)
+				return &leakWitness{ret: ret, pos: ret.Pos(), path: path}
+			}
+		}
+		if stopped {
+			continue
+		}
+
+		for _, succ := range b.Succs {
+			if unreachableBlock(succ) || blocked(b, succ) || contradictsPath(cur.st, succ) {
+				continue
+			}
+			nextMask := cur.st.mask
+			for _, idx := range blockScopes[succ] {
+				if slices.Contains(scopes[idx].carrying, b) {
+					nextMask |= 1 << idx
+				} else {
+					nextMask &^= 1 << idx
+				}
+			}
+			next := state{block: succ, mask: nextMask}
+			if visited[next] {
+				continue
+			}
+			if len(visited) >= maxVisitStates {
+				// State budget exceeded: stay conservative and suppress.
+				return nil
+			}
+			visited[next] = true
+			parent[next] = cur.st
+			queue = append(queue, node{st: next, startAt: 0})
 		}
 	}
-	return nil, token.NoPos
+	return nil
+}
+
+// initialPhiMasks propagates phi-carrying-edge masks from a.call through
+// edge (startPred -> startBlock) so phi scopes established before the
+// success check are preserved.
+func initialPhiMasks(call *ssa.Call, startPred, startBlock *ssa.BasicBlock, scopes []*phiScope, blockScopes map[*ssa.BasicBlock][]uint8, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) []uint8 {
+	callIdx := slices.Index(call.Block().Instrs, ssa.Instruction(call))
+	if callIdx < 0 {
+		return nil
+	}
+	type state struct {
+		block *ssa.BasicBlock
+		mask  uint8
+	}
+	type node struct {
+		st      state
+		startAt int
+	}
+	initSt := state{block: call.Block(), mask: 0}
+	visited := map[state]bool{initSt: true}
+	queue := []node{{st: initSt, startAt: callIdx + 1}}
+	var masks []uint8
+
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		b := cur.st.block
+		if unreachableBlock(b) {
+			continue
+		}
+		stopped := false
+		for i := cur.startAt; i < len(b.Instrs); i++ {
+			if stop != nil && stop(b.Instrs[i]) {
+				stopped = true
+				break
+			}
+		}
+		if stopped {
+			continue
+		}
+		for _, succ := range b.Succs {
+			if unreachableBlock(succ) || blocked(b, succ) {
+				continue
+			}
+			nextMask := cur.st.mask
+			for _, idx := range blockScopes[succ] {
+				if slices.Contains(scopes[idx].carrying, b) {
+					nextMask |= 1 << idx
+				} else {
+					nextMask &^= 1 << idx
+				}
+			}
+			if b == startPred && succ == startBlock {
+				if !slices.Contains(masks, nextMask) {
+					masks = append(masks, nextMask)
+				}
+				continue
+			}
+			next := state{block: succ, mask: nextMask}
+			if visited[next] {
+				continue
+			}
+			if len(visited) >= maxVisitStates {
+				return nil
+			}
+			visited[next] = true
+			queue = append(queue, node{st: next, startAt: 0})
+		}
+	}
+	return masks
 }
 
 // infeasiblePhiEdges returns CFG edges that cannot be taken on any path

@@ -128,12 +128,16 @@ func (c *checker) checkResource(fn *ssa.Function, call *ssa.Call, r *resource) {
 	if a.value == nil {
 		return
 	}
-	uses := resourceUses{resource: r, fn: fn, acquisition: &a, seen: make(map[ssa.Value]bool)}
+	uses := resourceUses{
+		resource:    r,
+		fn:          fn,
+		acquisition: &a,
+		seen:        make(map[ssa.Value]bool),
+		phiScopes:   make(map[*ssa.Phi]*phiScope),
+		visitedFn:   map[*ssa.Function]bool{fn: true},
+	}
 	a.unused = len(*a.value.Referrers()) == 0
 	uses.visit(a.value, true)
-	if uses.escapes {
-		return
-	}
 	ret, pos := a.leakingReturn(fn)
 	if ret == nil {
 		return
@@ -144,20 +148,37 @@ func (c *checker) checkResource(fn *ssa.Function, call *ssa.Call, r *resource) {
 		where = " at " + c.at(pos)
 		evidence = append(evidence, report.Evidence{Pos: pos, Label: "the function can return here without a call of " + strings.Join(r.releases, " or "), Kind: report.StepConflict})
 	}
+	fix := r.fix
+	if a.hasTransfers() || a.hasUnknowns() {
+		fix = "call " + strings.Join(r.releases, " or ") + " before returning on this path"
+	}
 	c.emit(fn, report.RuleResourceLeak, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
 		r.name+" is not closed on each path",
-		fmt.Sprintf("the %s from %s is not closed if the function returns%s; %s", r.name, call.Call.StaticCallee().Name(), where, r.fix),
+		fmt.Sprintf("the %s from %s is not closed if the function returns%s; %s", r.name, call.Call.StaticCallee().Name(), where, fix),
 		evidence)
 }
 
-// resourceUses finds the releases of a resource in the function that gets it.
+// resourceUses finds the releases, transfers, and unknown uses of a resource
+// in the function that gets it.
 type resourceUses struct {
 	*resource
-	fn          *ssa.Function
-	acquisition *acquisition
-	seen        map[ssa.Value]bool
-	escapes     bool // other code can release the resource
+	fn              *ssa.Function
+	acquisition     *acquisition
+	seen            map[ssa.Value]bool
+	phiScopes       map[*ssa.Phi]*phiScope
+	activePhi       *phiScope
+	implicitRelease bool
+	depth           int
+	visitedFn       map[*ssa.Function]bool
 }
+
+type helperEffect int
+
+const (
+	helperUnknown helperEffect = iota
+	helperBorrow
+	helperRelease
+)
 
 // readers are the packages whose functions use a file and do not keep it or
 // close it. A value that they return, such as a bufio.Reader, uses the file.
@@ -176,7 +197,7 @@ func (u *resourceUses) visit(v ssa.Value, own bool) {
 		case *ssa.MakeInterface:
 			u.visit(x, own)
 		case *ssa.ChangeInterface:
-			if own {
+			if own && u.activePhi == nil {
 				u.acquisition.nothing = append(u.acquisition.nothing, nilCheckEdges(x, true)...)
 			}
 			u.visit(x, own)
@@ -186,25 +207,54 @@ func (u *resourceUses) visit(v ssa.Value, own bool) {
 			if x.X == v {
 				u.visitField(x, own)
 			} else {
-				u.escapes = true
+				u.acquisition.addUnknown(x, u.activePhi)
 			}
+		case *ssa.Return:
+			if slices.Contains(x.Results, v) {
+				u.acquisition.addTransfer(x, u.activePhi)
+			} else {
+				u.acquisition.addUnknown(x, u.activePhi)
+			}
+		case *ssa.Phi:
+			if u.activePhi != nil {
+				u.acquisition.addUnknown(x, u.activePhi)
+				continue
+			}
+			scope, existed := u.phiScopes[x]
+			if !existed {
+				scope = &phiScope{phi: x}
+				u.phiScopes[x] = scope
+			}
+			added := false
+			for i, ev := range x.Edges {
+				if ev == v && !slices.Contains(scope.carrying, x.Block().Preds[i]) {
+					scope.carrying = append(scope.carrying, x.Block().Preds[i])
+					added = true
+				}
+			}
+			if existed || !added {
+				continue
+			}
+			u.activePhi = scope
+			u.visit(x, own)
+			u.activePhi = nil
 		case *ssa.Call:
 			u.call(x, v, own)
 		case *ssa.Defer:
 			if own && u.isRelease(&x.Call, v) {
-				u.acquisition.releases = append(u.acquisition.releases, x)
+				u.acquisition.addRelease(x, u.activePhi)
 			} else if own {
-				u.escapes = true
+				u.acquisition.addUnknown(x, u.activePhi)
 			}
 		case *ssa.Store:
 			cell, ok := x.Addr.(*ssa.Alloc)
 			if !ok || x.Val != v || soleAllocStore(u.fn, cell) != x {
-				u.escapes = true
-				return
+				u.acquisition.addUnknown(x, u.activePhi)
+				continue
 			}
-			u.cell(cell, own)
+			u.cell(cell, x, own)
 		default:
-			u.escapes = true
+			u.acquisition.addUnknown(ref, u.activePhi)
 		}
 	}
 }
@@ -231,28 +281,28 @@ func (u *resourceUses) visitField(fa *ssa.FieldAddr, own bool) {
 			if x.X == fa {
 				u.visitField(x, own && embedded)
 			} else {
-				u.escapes = true
+				u.acquisition.addUnknown(x, u.activePhi)
 			}
 		case *ssa.UnOp:
 			if x.Op == token.MUL && x.X == fa {
 				u.visit(x, false)
 			} else {
-				u.escapes = true
+				u.acquisition.addUnknown(x, u.activePhi)
 			}
 		case *ssa.Call:
 			if embedded {
 				u.call(x, fa, own)
 			} else {
-				u.escapes = true
+				u.acquisition.addUnknown(x, u.activePhi)
 			}
 		case *ssa.Defer:
 			if embedded && own && u.isRelease(&x.Call, fa) {
-				u.acquisition.releases = append(u.acquisition.releases, x)
+				u.acquisition.addRelease(x, u.activePhi)
 			} else {
-				u.escapes = true
+				u.acquisition.addUnknown(x, u.activePhi)
 			}
 		default:
-			u.escapes = true
+			u.acquisition.addUnknown(ref, u.activePhi)
 		}
 	}
 }
@@ -266,24 +316,26 @@ func (u *resourceUses) call(x *ssa.Call, v ssa.Value, own bool) {
 	callee := x.Call.StaticCallee()
 	switch {
 	case own && u.isRelease(&x.Call, v):
-		u.acquisition.releases = append(u.acquisition.releases, x)
+		u.acquisition.addRelease(x, u.activePhi)
 	case x.Call.IsInvoke():
 		if x.Call.Value != v || !isNonEscapingIfaceMethod(x.Call.Method.Name()) {
-			u.escapes = true
+			u.acquisition.addUnknown(x, u.activePhi)
 		}
 	case callee == nil || callee.Pkg == nil:
-		u.escapes = true
+		u.acquisition.addUnknown(x, u.activePhi)
 	case callee.Signature.Recv() != nil && x.Call.Args[0] == v:
 		switch name := callee.Name(); {
 		case own && name == u.done:
+			u.implicitRelease = true
 			for _, ref := range *x.Referrers() {
 				if branch, ok := ref.(*ssa.If); ok {
 					u.acquisition.nothing = append(u.acquisition.nothing, edge{branch.Block(), branch.Block().Succs[1]})
 				} else {
-					u.escapes = true
+					u.acquisition.addUnknown(ref, u.activePhi)
 				}
 			}
 		case own && name == u.failed:
+			u.implicitRelease = true
 			u.acquisition.nothing = append(u.acquisition.nothing, nilCheckEdges(x, false)...)
 		case own && name == "FS":
 			u.visit(x, false)
@@ -296,14 +348,14 @@ func (u *resourceUses) call(x *ssa.Call, v ssa.Value, own bool) {
 					} else if ok {
 						u.visit(ext, false)
 					} else if _, ok := ref.(*ssa.DebugRef); !ok {
-						u.escapes = true
+						u.acquisition.addUnknown(ref, u.activePhi)
 					}
 				}
 			}
 		case own && (name == "Fd" || name == "File" || name == "SyscallConn" || name == "NextResultSet" || name == "Stmt" || name == "NetConn"):
 			// Conservatively treat raw FD/connection handoff (including File(),
 			// e.g. UnixListener socket lifecycle) as escaping.
-			u.escapes = true
+			u.acquisition.addUnknown(x, u.activePhi)
 		}
 	case slices.Contains(readers, callee.Pkg.Pkg.Path()):
 		// A Reset method stores the resource into an existing wrapper owned by
@@ -311,17 +363,70 @@ func (u *resourceUses) call(x *ssa.Call, v ssa.Value, own bool) {
 		// NopCloser) keep the resource in their return value.
 		switch name := callee.Name(); {
 		case callee.Signature.Recv() != nil && name == "Reset":
-			u.escapes = true
+			u.acquisition.addUnknown(x, u.activePhi)
 		case strings.HasPrefix(name, "New") || name == "LimitReader" || name == "TeeReader" || name == "NopCloser":
 			u.visit(x, false)
 		}
+	case own && callee.Pkg == u.fn.Pkg && len(callee.Blocks) > 0 && u.depth < 2 && !u.visitedFn[callee]:
+		switch u.classifyHelperCall(callee, x, v) {
+		case helperBorrow:
+			// The helper borrows v without releasing or retaining it.
+		case helperRelease:
+			u.acquisition.addRelease(x, u.activePhi)
+		default:
+			u.acquisition.addUnknown(x, u.activePhi)
+		}
 	default:
-		u.escapes = true
+		u.acquisition.addUnknown(x, u.activePhi)
 	}
 }
 
+// classifyHelperCall inspects a same-package helper function to determine
+// whether it borrows, unconditionally releases, or potentially retains v.
+func (u *resourceUses) classifyHelperCall(callee *ssa.Function, call *ssa.Call, v ssa.Value) helperEffect {
+	effect := helperBorrow
+	matched := false
+	for i, arg := range call.Call.Args {
+		if arg != v || i >= len(callee.Params) {
+			continue
+		}
+		matched = true
+		param := callee.Params[i]
+		subAcq := acquisition{value: param}
+		subVisited := make(map[*ssa.Function]bool, len(u.visitedFn)+1)
+		for k, val := range u.visitedFn {
+			subVisited[k] = val
+		}
+		subVisited[callee] = true
+		subUses := resourceUses{
+			resource:    u.resource,
+			fn:          callee,
+			acquisition: &subAcq,
+			seen:        make(map[ssa.Value]bool),
+			phiScopes:   make(map[*ssa.Phi]*phiScope),
+			depth:       u.depth + 1,
+			visitedFn:   subVisited,
+		}
+		subUses.visit(param, true)
+		if len(subAcq.unknowns) > 0 || len(subAcq.transfers) > 0 {
+			return helperUnknown
+		}
+		if len(subAcq.releases) > 0 || subUses.implicitRelease {
+			if subAcq.leakingReturnFromEntry(callee) {
+				// Released only on some paths: treat conservatively as unknown.
+				return helperUnknown
+			}
+			effect = helperRelease
+		}
+	}
+	if !matched {
+		return helperUnknown
+	}
+	return effect
+}
+
 // cell examines the uses of the variable that holds the resource.
-func (u *resourceUses) cell(cell *ssa.Alloc, own bool) {
+func (u *resourceUses) cell(cell *ssa.Alloc, store *ssa.Store, own bool) {
 	for _, ref := range *cell.Referrers() {
 		switch x := ref.(type) {
 		case *ssa.DebugRef, *ssa.Store:
@@ -331,12 +436,20 @@ func (u *resourceUses) cell(cell *ssa.Alloc, own bool) {
 			lit := x.Fn.(*ssa.Function)
 			d := soleDeferOfClosure(x)
 			if d == nil || !u.releasedIn(lit, lit.FreeVars[slices.Index(x.Bindings, ssa.Value(cell))]) {
-				u.escapes = true
-				return
+				if u.acquisition.call != nil && engine.MayPrecede(x, u.acquisition.call, nil) {
+					u.acquisition.addUnknown(store, u.activePhi)
+				} else {
+					u.acquisition.addUnknown(x, u.activePhi)
+				}
+				continue
 			}
-			u.acquisition.releases = append(u.acquisition.releases, d)
+			u.acquisition.addRelease(d, u.activePhi)
 		default:
-			u.escapes = true
+			if u.acquisition.call != nil && engine.MayPrecede(ref, u.acquisition.call, nil) {
+				u.acquisition.addUnknown(store, u.activePhi)
+			} else {
+				u.acquisition.addUnknown(ref, u.activePhi)
+			}
 		}
 	}
 }
