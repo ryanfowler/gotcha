@@ -87,15 +87,34 @@ func (p *protection) handouts() map[datum][]handout {
 					continue
 				}
 				o := p.originOf(fi, v, nil)
-				if o == nil || o.in != fi || p.takesOut(o) || isRegistry(o) {
+				if o == nil || p.takesOut(o) || (o.in != fi && p.takesOutIn(fi, o)) || isRegistry(o) {
 					continue
 				}
-				point, ok := fi.PointAt(o.at)
+				point, ok := o.in.PointAt(o.at)
 				if !ok {
 					continue
 				}
+				var retHeldClasses map[lockClass]bool
+				if o.in != fi {
+					if rp, ok := fi.PointAt(ret); ok {
+						retHeldClasses = make(map[lockClass]bool)
+						for rk := range rp.Held.Acquired() {
+							if rc, ok := p.class(fi.Fn, rk); ok {
+								retHeldClasses[rc] = true
+							}
+						}
+						for rk := range rp.Locks {
+							if rc, ok := p.class(fi.Fn, rk); ok {
+								retHeldClasses[rc] = true
+							}
+						}
+					}
+				}
 				for k := range point.Held.Acquired() {
-					if c, ok := p.class(fi.Fn, k); ok {
+					if o.in != fi && p.holdsAtReturn(o.in, k) {
+						continue
+					}
+					if c, ok := p.class(o.in.Fn, k); ok && !retHeldClasses[c] {
 						out[o.data] = append(out[o.data], handout{fn: fi.Fn, at: ret, c: c, t: v.Type()})
 					}
 				}
@@ -103,6 +122,23 @@ func (p *protection) handouts() map[datum][]handout {
 		}
 	}
 	return out
+}
+
+// holdsAtReturn reports whether fi returns while still holding local lock k.
+func (p *protection) holdsAtReturn(fi *lockset.FuncInfo, k engine.LockKey) bool {
+	for _, b := range fi.Fn.Blocks {
+		if len(b.Instrs) == 0 || b == fi.Fn.Recover {
+			continue
+		}
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok {
+			continue
+		}
+		if rp, ok := fi.PointAt(ret); ok && rp.Held.MustLocal(k) {
+			return true
+		}
+	}
+	return false
 }
 
 // calledByOthers reports whether code of another package can call fn and
@@ -185,6 +221,7 @@ type snapshotUse struct {
 	fi    *lockset.FuncInfo
 	instr ssa.Instruction
 	pos   token.Pos
+	base  ssa.Value
 	path  string // the atomic variable and the way from it to the part
 	write bool
 	point lockset.Point
@@ -217,6 +254,9 @@ func (p *protection) checkSnapshots() {
 	}
 	for _, path := range slices.Sorted(maps.Keys(writes)) {
 		for _, w := range writes[path] {
+			if p.claimedByCAS(w) {
+				continue
+			}
 			i := slices.IndexFunc(reads[path], func(r snapshotUse) bool { return p.apart(w, r) })
 			if i < 0 || p.reported[w.pos] {
 				continue
@@ -292,12 +332,12 @@ func (p *protection) snapshotUse(fi *lockset.FuncInfo, instr ssa.Instruction) (s
 	if base == nil {
 		return snapshotUse{}, false
 	}
-	path, ok := p.snapshotPath(base, 0)
+	path, ok := p.snapshotPath(base, nil, 0)
 	if !ok {
 		return snapshotUse{}, false
 	}
 	point, ok := fi.PointAt(instr)
-	return snapshotUse{fi: fi, instr: instr, pos: pos, path: path + part, write: write, point: point}, ok
+	return snapshotUse{fi: fi, instr: instr, pos: pos, base: base, path: path + part, write: write, point: point}, ok
 }
 
 // maxSnapshotDepth limits the steps between an atomic variable and a part.
@@ -305,18 +345,28 @@ const maxSnapshotDepth = 12
 
 // snapshotPath names the object behind v by the atomic variable that it
 // comes from. The text after "!" is the way from the variable to the object.
-func (p *protection) snapshotPath(v ssa.Value, depth int) (string, bool) {
+func (p *protection) snapshotPath(v ssa.Value, frame *originFrame, depth int) (string, bool) {
 	if depth > maxSnapshotDepth {
 		return "", false
 	}
 	next := func(v ssa.Value, part string) (string, bool) {
-		path, ok := p.snapshotPath(v, depth+1)
+		path, ok := p.snapshotPath(v, frame, depth+1)
 		return path + part, ok
 	}
 	switch x := v.(type) {
+	case *ssa.Parameter:
+		if frame != nil && !frame.call.Call.IsInvoke() {
+			if idx := slices.Index(x.Parent().Params, x); idx >= 0 && idx < len(frame.call.Call.Args) {
+				return p.snapshotPath(frame.call.Call.Args[idx], frame.prev, depth+1)
+			}
+		}
 	case *ssa.TypeAssert:
 		return next(x.X, "")
 	case *ssa.ChangeType:
+		return next(x.X, "")
+	case *ssa.MakeInterface:
+		return next(x.X, "")
+	case *ssa.ChangeInterface:
 		return next(x.X, "")
 	case *ssa.Extract:
 		switch t := x.Tuple.(type) {
@@ -328,6 +378,8 @@ func (p *protection) snapshotPath(v ssa.Value, depth int) (string, bool) {
 			if x.Index == 0 {
 				return next(t.X, "[*]")
 			}
+		case *ssa.Call:
+			return p.snapshotCallPath(t, x.Index, frame, depth)
 		}
 	case *ssa.Lookup:
 		return next(x.X, "[*]")
@@ -349,18 +401,14 @@ func (p *protection) snapshotPath(v ssa.Value, depth int) (string, bool) {
 		if variable, ok := p.atomicLoad(x); ok {
 			return variable + "!", true
 		}
-		// A function of the package that returns the loaded object.
-		callee := x.Call.StaticCallee()
-		if callee == nil || p.infos[callee] == nil || callee.Signature.Results().Len() != 1 {
-			return "", false
-		}
+		return p.snapshotCallPath(x, 0, frame, depth)
+	case *ssa.Phi:
 		found := ""
-		for _, b := range callee.Blocks {
-			ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-			if !ok || b == callee.Recover {
+		for _, e := range x.Edges {
+			if c, ok := e.(*ssa.Const); ok && c.IsNil() {
 				continue
 			}
-			path, ok := next(engine.ReturnedValue(ret, 0), "")
+			path, ok := next(e, "")
 			if !ok || found != "" && found != path {
 				return "", false
 			}
@@ -371,11 +419,250 @@ func (p *protection) snapshotPath(v ssa.Value, depth int) (string, bool) {
 	return "", false
 }
 
+// snapshotCallPath resolves result resIdx of a static local call by threading
+// the call frame so parameter-to-result helpers preserve atomic provenance.
+func (p *protection) snapshotCallPath(call *ssa.Call, resIdx int, frame *originFrame, depth int) (string, bool) {
+	callee := call.Call.StaticCallee()
+	if callee == nil || p.infos[callee] == nil || callee.Signature == nil || resIdx >= callee.Signature.Results().Len() {
+		return "", false
+	}
+	fDepth := 1
+	if frame != nil {
+		if frame.depth >= 4 {
+			return "", false
+		}
+		fDepth = frame.depth + 1
+	}
+	nextFrame := &originFrame{call: call, prev: frame, depth: fDepth}
+	found := ""
+	for _, b := range callee.Blocks {
+		if len(b.Instrs) == 0 || b == callee.Recover {
+			continue
+		}
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok || resIdx >= len(ret.Results) {
+			continue
+		}
+		v := engine.ReturnedValue(ret, resIdx)
+		if c, ok := v.(*ssa.Const); ok && c.IsNil() {
+			continue
+		}
+		path, ok := p.snapshotPath(v, nextFrame, depth+1)
+		if !ok || found != "" && found != path {
+			return "", false
+		}
+		found = path
+	}
+	return found, found != ""
+}
+
 // atomicLoad returns the name of the variable that a call of the Load
 // method of atomic.Value or atomic.Pointer reads.
 func (p *protection) atomicLoad(call *ssa.Call) (string, bool) {
+	return atomicVarOfCall(call, "Load")
+}
+
+// claimedByCAS reports whether write w mutates an object whose ownership was
+// claimed via a successful CompareAndSwap on the same atomic variable, either
+// in w's own function or in a local helper that returned w.base.
+func (p *protection) claimedByCAS(w snapshotUse) bool {
+	source, _, _ := strings.Cut(w.path, "!")
+	if fnHasCASClaim(w.fi.Fn, source, w.base, w.instr) {
+		return true
+	}
+	call, resIdx := snapshotOriginCall(w.base)
+	if call == nil {
+		return false
+	}
 	callee := call.Call.StaticCallee()
-	if callee == nil || callee.Name() != "Load" || len(call.Call.Args) != 1 {
+	if callee == nil || p.infos[callee] == nil {
+		return false
+	}
+	found := false
+	for _, b := range callee.Blocks {
+		if len(b.Instrs) == 0 || b == callee.Recover {
+			continue
+		}
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok || resIdx >= len(ret.Results) {
+			continue
+		}
+		v := engine.ReturnedValue(ret, resIdx)
+		if c, ok := v.(*ssa.Const); ok && c.IsNil() {
+			continue
+		}
+		found = true
+		if !fnHasCASClaim(callee, source, v, ret) {
+			return false
+		}
+	}
+	return found
+}
+
+func fnHasCASClaim(fn *ssa.Function, source string, val ssa.Value, use ssa.Instruction) bool {
+	if fn == nil {
+		return false
+	}
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			cas, ok := instr.(*ssa.Call)
+			if !ok || len(cas.Call.Args) < 3 {
+				continue
+			}
+			if name, ok := atomicVarOfCall(cas, "CompareAndSwap"); !ok || name != source {
+				continue
+			}
+			if !sameSnapshotVal(cas.Call.Args[1], val) {
+				continue
+			}
+			if casSuccessDominates(cas, use) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// casSuccessDominates reports whether a true result of cas dominates use.
+func casSuccessDominates(cas *ssa.Call, use ssa.Instruction) bool {
+	checkIf := func(cond ssa.Value) bool {
+		refs := cond.Referrers()
+		if refs == nil {
+			return false
+		}
+		for _, r := range *refs {
+			if br, ok := r.(*ssa.If); ok && br.Cond == cond {
+				if len(br.Block().Succs) >= 1 && len(br.Block().Succs[0].Instrs) > 0 {
+					first := br.Block().Succs[0].Instrs[0]
+					if first == use || engine.Dominates(first, use) {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+	if engine.Dominates(cas, use) && checkIf(cas) {
+		return true
+	}
+	refs := cas.Referrers()
+	if refs == nil {
+		return false
+	}
+	for _, r := range *refs {
+		phi, ok := r.(*ssa.Phi)
+		if !ok {
+			continue
+		}
+		allFalseOrCAS := true
+		for _, e := range phi.Edges {
+			if e == cas {
+				continue
+			}
+			c, isConst := e.(*ssa.Const)
+			if !isConst || c.Value == nil || c.Value.String() != "false" {
+				allFalseOrCAS = false
+				break
+			}
+		}
+		if allFalseOrCAS && checkIf(phi) {
+			return true
+		}
+	}
+	return false
+}
+
+func sameSnapshotVal(a, b ssa.Value) bool {
+	unwrap := func(v ssa.Value) ssa.Value {
+		for range 8 {
+			switch x := v.(type) {
+			case *ssa.MakeInterface:
+				v = x.X
+			case *ssa.ChangeInterface:
+				v = x.X
+			case *ssa.ChangeType:
+				v = x.X
+			case *ssa.TypeAssert:
+				v = x.X
+			case *ssa.Extract:
+				if ta, ok := x.Tuple.(*ssa.TypeAssert); ok && x.Index == 0 {
+					v = ta.X
+					continue
+				}
+				return v
+			case *ssa.FieldAddr:
+				v = x.X
+			case *ssa.UnOp:
+				if x.Op == token.MUL {
+					if alloc, ok := x.X.(*ssa.Alloc); ok {
+						if val, ok := engine.SoleValue(alloc); ok {
+							v = val
+							continue
+						}
+					}
+					if fa, ok := x.X.(*ssa.FieldAddr); ok {
+						v = fa.X
+						continue
+					}
+				}
+				return v
+			default:
+				return v
+			}
+		}
+		return v
+	}
+	return unwrap(a) == unwrap(b)
+}
+
+func snapshotOriginCall(v ssa.Value) (*ssa.Call, int) {
+	for range 8 {
+		switch x := v.(type) {
+		case *ssa.Call:
+			return x, 0
+		case *ssa.Extract:
+			if call, ok := x.Tuple.(*ssa.Call); ok {
+				return call, x.Index
+			}
+			if ta, ok := x.Tuple.(*ssa.TypeAssert); ok && x.Index == 0 {
+				v = ta.X
+				continue
+			}
+			return nil, 0
+		case *ssa.TypeAssert:
+			v = x.X
+		case *ssa.ChangeType:
+			v = x.X
+		case *ssa.MakeInterface:
+			v = x.X
+		case *ssa.ChangeInterface:
+			v = x.X
+		case *ssa.FieldAddr:
+			v = x.X
+		case *ssa.UnOp:
+			if x.Op == token.MUL {
+				if alloc, ok := x.X.(*ssa.Alloc); ok {
+					if val, ok := engine.SoleValue(alloc); ok {
+						v = val
+						continue
+					}
+				}
+				if fa, ok := x.X.(*ssa.FieldAddr); ok {
+					v = fa.X
+					continue
+				}
+			}
+			return nil, 0
+		default:
+			return nil, 0
+		}
+	}
+	return nil, 0
+}
+
+func atomicVarOfCall(call *ssa.Call, method string) (string, bool) {
+	callee := call.Call.StaticCallee()
+	if callee == nil || callee.Name() != method || len(call.Call.Args) == 0 {
 		return "", false
 	}
 	ptr, ok := call.Call.Args[0].Type().(*types.Pointer)

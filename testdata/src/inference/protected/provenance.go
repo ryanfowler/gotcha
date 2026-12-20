@@ -4,6 +4,7 @@ import (
 	"container/list"
 	"maps"
 	"sync"
+	"sync/atomic"
 )
 
 type directEvent struct{ name string }
@@ -214,4 +215,313 @@ func (h *HelperCache) TakeViaHelper(k string) int {
 	h.removeLocked(k)
 	h.mu.Unlock()
 	return x.n
+}
+
+// Parameter-to-result pass-through helpers preserve origin provenance.
+type aliasInner struct {
+	Name  string
+	Label string
+	Extra string
+}
+type aliasOuter struct{ inner *aliasInner }
+
+func passOuter(o *aliasOuter) *aliasOuter { return o }
+func (o *aliasOuter) Inner() *aliasInner  { return o.inner }
+func unwrapAlias(o *aliasOuter) *aliasInner {
+	if o == nil {
+		return nil
+	}
+	return o.inner
+}
+func cloneAlias(o *aliasOuter) *aliasInner {
+	cp := *o.inner
+	return &cp
+}
+
+type AliasCache struct {
+	mu    sync.RWMutex
+	items map[string]*aliasOuter
+}
+
+func (c *AliasCache) SetName(k, name, label, extra string) {
+	c.mu.Lock()
+	c.items[k].inner.Name = name
+	c.items[k].inner.Label = label
+	c.items[k].inner.Extra = extra
+	c.mu.Unlock()
+}
+
+func (c *AliasCache) ReadViaMethod(k string) string {
+	c.mu.RLock()
+	o := c.items[k]
+	c.mu.RUnlock()
+	return o.Inner().Name // want `protected.aliasInner.Name is read after the release of protected.AliasCache.mu`
+}
+
+func (c *AliasCache) ReadViaHelper(k string) string {
+	c.mu.RLock()
+	o := c.items[k]
+	c.mu.RUnlock()
+	return unwrapAlias(o).Label // want `protected.aliasInner.Label is read after the release of protected.AliasCache.mu`
+}
+
+func (c *AliasCache) ReadViaNestedPass(k string) string {
+	c.mu.RLock()
+	o := c.items[k]
+	c.mu.RUnlock()
+	return passOuter(passOuter(o)).Inner().Extra // want `protected.aliasInner.Extra is read after the release of protected.AliasCache.mu`
+}
+
+// Removal in caller after pass-through helper: silent.
+type callerRemoveInner struct{ A int }
+type callerRemoveOuter struct{ inner *callerRemoveInner }
+
+func (o *callerRemoveOuter) In() *callerRemoveInner { return o.inner }
+
+type CallerRemoveStore struct {
+	mu sync.Mutex
+	ws map[string]*callerRemoveOuter
+}
+
+func (d *CallerRemoveStore) Set(k string, v int) {
+	d.mu.Lock()
+	d.ws[k].inner.A = v
+	d.mu.Unlock()
+}
+
+func (d *CallerRemoveStore) get(k string) *callerRemoveOuter {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.ws[k]
+}
+
+func (d *CallerRemoveStore) RemoveAndRead(k string) int {
+	w := d.get(k)
+	d.mu.Lock()
+	delete(d.ws, k)
+	d.mu.Unlock()
+	return w.In().A
+}
+
+// Handout where lock stays held on return (nested field & shifted param): silent.
+type HeldItem struct{ Val int }
+type HeldInner struct {
+	mu    sync.Mutex
+	items map[string]*HeldItem
+}
+
+func (s *HeldInner) acquire(k string) *HeldItem {
+	s.mu.Lock()
+	return s.items[k]
+}
+
+func (s *HeldInner) Update(k string, v int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.items[k].Val = v
+}
+
+type HeldOuter struct {
+	in *HeldInner
+}
+
+func (o *HeldOuter) Acquire(k string) *HeldItem {
+	return o.in.acquire(k)
+}
+
+func AcquireFrom(_ int, s *HeldInner, k string) *HeldItem {
+	return s.acquire(k)
+}
+
+func (c *AliasCache) ReadViaClone(k string) string {
+	c.mu.RLock()
+	cp := cloneAlias(c.items[k])
+	c.mu.RUnlock()
+	return cp.Name
+}
+
+// Exported handout via a local locking helper.
+type HelperHandoutItem struct{ Label string }
+
+type HelperHandoutStore struct {
+	mu    sync.RWMutex
+	items map[string]*HelperHandoutItem
+}
+
+func (s *HelperHandoutStore) getLocked(k string) *HelperHandoutItem {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.items[k]
+}
+
+func (s *HelperHandoutStore) Get(k string) *HelperHandoutItem {
+	return s.getLocked(k)
+}
+
+func (s *HelperHandoutStore) Update(k, label string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.items[k].Label = label // want `protected.HelperHandoutItem.Label is written with protected.HelperHandoutStore.mu held, but Get returns the same object`
+}
+
+// Exported handout where the wrapper removes the entry: silent.
+type HelperTakeItem struct{ Label string }
+
+type HelperTakeStore struct {
+	mu    sync.Mutex
+	items map[string]*HelperTakeItem
+}
+
+func (s *HelperTakeStore) getLocked(k string) *HelperTakeItem {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.items[k]
+}
+
+func (s *HelperTakeStore) Take(k string) *HelperTakeItem {
+	it := s.getLocked(k)
+	s.mu.Lock()
+	delete(s.items, k)
+	s.mu.Unlock()
+	return it
+}
+
+func (s *HelperTakeStore) Update(k, label string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.items[k].Label = label
+}
+
+// Atomic snapshot accessed through a receiver method and multi-return helper.
+type snapSub struct{ Debug bool }
+type snapCfg struct{ sub *snapSub }
+
+func (c *snapCfg) Sub() *snapSub { return c.sub }
+
+type SnapServer struct {
+	cur   atomic.Pointer[snapCfg]
+	multi atomic.Pointer[snapCfg]
+	safe  atomic.Pointer[snapCfg]
+}
+
+func (s *SnapServer) loadOK() (*snapCfg, bool) {
+	c := s.multi.Load()
+	return c, c != nil
+}
+
+func (s *SnapServer) SetSubDebug(on bool) {
+	s.cur.Load().Sub().Debug = on // want `an object that protected.SnapServer.cur publishes is changed in place, and SubDebug reads the same part`
+}
+
+func (s *SnapServer) SubDebug() bool {
+	return s.cur.Load().Sub().Debug
+}
+
+func (s *SnapServer) SetMultiDebug(on bool) {
+	if c, ok := s.loadOK(); ok {
+		c.Sub().Debug = on // want `an object that protected.SnapServer.multi publishes is changed in place, and MultiDebug reads the same part`
+	}
+}
+
+func (s *SnapServer) MultiDebug() bool {
+	if c, ok := s.loadOK(); ok {
+		return c.Sub().Debug
+	}
+	return false
+}
+
+func (s *SnapServer) copySafe() *snapSub {
+	cp := *s.safe.Load().sub
+	return &cp
+}
+
+func (s *SnapServer) SetSafeCopy(on bool) {
+	s.copySafe().Debug = on
+}
+
+func (s *SnapServer) SafeDebug() bool {
+	return s.safe.Load().Sub().Debug
+}
+
+// Atomic CompareAndSwap ownership claim through single- and multi-return helpers: silent.
+type casCfg struct{ Debug bool }
+
+type CASServer struct {
+	one       atomic.Pointer[casCfg]
+	two       atomic.Pointer[casCfg]
+	split     atomic.Pointer[casCfg]
+	swapWrite atomic.Pointer[casCfg]
+	swapRead  atomic.Pointer[casCfg]
+}
+
+func (s *CASServer) loadSplit() (*casCfg, bool) {
+	c := s.split.Load()
+	return c, c != nil
+}
+
+func (s *CASServer) MutateSplitCAS(on bool) {
+	c, ok := s.loadSplit()
+	if ok && s.split.CompareAndSwap(c, nil) {
+		c.Debug = on
+	}
+}
+
+func (s *CASServer) ReadSplit() bool {
+	return s.split.Load().Debug
+}
+
+func (s *CASServer) MutateThenSwap(on bool) {
+	c := s.swapWrite.Load()
+	c.Debug = on // want `an object that protected.CASServer.swapWrite publishes is changed in place, and ReadSwapWrite reads the same part`
+	s.swapWrite.Swap(c)
+}
+
+func (s *CASServer) ReadSwapWrite() bool {
+	return s.swapWrite.Load().Debug
+}
+
+func (s *CASServer) MutateWhileReaderSwaps(on bool) {
+	s.swapRead.Load().Debug = on // want `an object that protected.CASServer.swapRead publishes is changed in place, and ReadAndSwap reads the same part`
+}
+
+func (s *CASServer) ReadAndSwap() bool {
+	v := s.swapRead.Load().Debug
+	s.swapRead.Swap(nil)
+	return v
+}
+
+func (s *CASServer) takeOne() *casCfg {
+	c := s.one.Load()
+	if c != nil && s.one.CompareAndSwap(c, nil) {
+		return c
+	}
+	return nil
+}
+
+func (s *CASServer) takeTwo() (*casCfg, bool) {
+	c := s.two.Load()
+	if c != nil && s.two.CompareAndSwap(c, nil) {
+		return c, true
+	}
+	return nil, false
+}
+
+func (s *CASServer) MutateTakenOne(on bool) {
+	if c := s.takeOne(); c != nil {
+		c.Debug = on
+	}
+}
+
+func (s *CASServer) ReadOne() bool {
+	return s.one.Load().Debug
+}
+
+func (s *CASServer) MutateTakenTwo(on bool) {
+	if c, ok := s.takeTwo(); ok {
+		c.Debug = on
+	}
+}
+
+func (s *CASServer) ReadTwo() bool {
+	return s.two.Load().Debug
 }

@@ -359,31 +359,62 @@ func fieldDatum(fa *ssa.FieldAddr) (datum, bool) {
 
 func globalDatum(g *ssa.Global) datum { return datum(g.Pkg.Pkg.Name() + "." + g.Name()) }
 
+// originFrame links a callee's origin resolution back to its call site so
+// parameter-to-result pass-through helpers preserve shared-data provenance.
+type originFrame struct {
+	call   *ssa.Call
+	caller *lockset.FuncInfo
+	prev   *originFrame
+	depth  int
+}
+
+type originVisit struct {
+	v     ssa.Value
+	frame *originFrame
+}
+
 // originOf returns the shared data that the reference v comes from, or
 // nil. All the possible values of v must come from the same data.
-func (p *protection) originOf(fi *lockset.FuncInfo, v ssa.Value, seen map[ssa.Value]bool) *origin {
-	if seen[v] || len(seen) > 64 {
+func (p *protection) originOf(fi *lockset.FuncInfo, v ssa.Value, seen map[originVisit]bool) *origin {
+	return p.originOfIn(fi, v, nil, seen)
+}
+
+func (p *protection) originOfIn(fi *lockset.FuncInfo, v ssa.Value, frame *originFrame, seen map[originVisit]bool) *origin {
+	visit := originVisit{v: v, frame: frame}
+	if seen[visit] || len(seen) > 64 {
 		return nil
 	}
 	if seen == nil {
-		seen = make(map[ssa.Value]bool)
+		seen = make(map[originVisit]bool)
 	}
-	seen[v] = true
-	defer delete(seen, v)
+	seen[visit] = true
+	defer delete(seen, visit)
 	element := func(m ssa.Value, at ssa.Instruction) *origin {
-		o := p.originOf(fi, m, seen)
+		o := p.originOfIn(fi, m, frame, seen)
 		if o == nil {
 			return nil
 		}
+		resAt, resIn := at, fi
+		if o.in != fi {
+			if point, ok := fi.PointAt(at); !ok || !point.Held.MayHold() {
+				resAt, resIn = o.at, o.in
+			}
+		}
 		return &origin{
 			data:     o.data + "[*]",
-			at:       at,
-			in:       fi,
+			at:       resAt,
+			in:       resIn,
 			roots:    append(slices.Clone(o.roots), o.data+"[*]"),
 			localPkg: o.localPkg,
 		}
 	}
 	switch x := v.(type) {
+	case *ssa.Parameter:
+		if frame != nil && !frame.call.Call.IsInvoke() {
+			if idx := slices.Index(fi.Fn.Params, x); idx >= 0 && idx < len(frame.call.Call.Args) {
+				return p.originOfIn(frame.caller, frame.call.Call.Args[idx], frame.prev, seen)
+			}
+		}
 	case *ssa.UnOp:
 		if x.Op != token.MUL {
 			return nil
@@ -391,7 +422,21 @@ func (p *protection) originOf(fi *lockset.FuncInfo, v ssa.Value, seen map[ssa.Va
 		switch a := x.X.(type) {
 		case *ssa.FieldAddr:
 			if d, ok := fieldDatum(a); ok {
-				return &origin{data: d, at: x, in: fi, roots: []datum{d}, localPkg: fieldVarOf(a).Pkg() == p.pass.Pkg}
+				localPkg := fieldVarOf(a).Pkg() == p.pass.Pkg
+				if frame != nil {
+					if callerO := p.originOfIn(fi, a.X, frame, seen); callerO != nil && callerO.in != fi {
+						if point, ok := fi.PointAt(x); !ok || !point.Held.MayHold() {
+							return &origin{
+								data:     d,
+								at:       callerO.at,
+								in:       callerO.in,
+								roots:    append(slices.Clone(callerO.roots), d),
+								localPkg: callerO.localPkg && localPkg,
+							}
+						}
+					}
+				}
+				return &origin{data: d, at: x, in: fi, roots: []datum{d}, localPkg: localPkg}
 			}
 		case *ssa.Global:
 			if a.Pkg == p.locks.Package {
@@ -404,27 +449,27 @@ func (p *protection) originOf(fi *lockset.FuncInfo, v ssa.Value, seen map[ssa.Va
 			}
 		case *ssa.Alloc:
 			if val, ok := engine.SoleValue(a); ok {
-				return p.originOf(fi, val, seen)
+				return p.originOfIn(fi, val, frame, seen)
 			}
 		}
 	case *ssa.FieldAddr: // a struct inside the object
-		return p.originOf(fi, x.X, seen)
+		return p.originOfIn(fi, x.X, frame, seen)
 	case *ssa.ChangeType:
-		return p.originOf(fi, x.X, seen)
+		return p.originOfIn(fi, x.X, frame, seen)
 	case *ssa.MakeInterface:
-		return p.originOf(fi, x.X, seen)
+		return p.originOfIn(fi, x.X, frame, seen)
 	case *ssa.ChangeInterface:
-		return p.originOf(fi, x.X, seen)
+		return p.originOfIn(fi, x.X, frame, seen)
 	case *ssa.TypeAssert:
 		// Only follow type assertions on containers declared in the current
 		// package; foreign containers (e.g. container/list.Element.Value) hide
 		// their removals from takesOut.
-		if o := p.originOf(fi, x.X, seen); o != nil && o.localPkg {
+		if o := p.originOfIn(fi, x.X, frame, seen); o != nil && o.localPkg {
 			return o
 		}
 		return nil
 	case *ssa.Slice:
-		return p.originOf(fi, x.X, seen)
+		return p.originOfIn(fi, x.X, frame, seen)
 	case *ssa.Lookup:
 		return element(x.X, x)
 	case *ssa.Extract:
@@ -435,7 +480,7 @@ func (p *protection) originOf(fi *lockset.FuncInfo, v ssa.Value, seen map[ssa.Va
 			}
 		case *ssa.TypeAssert:
 			if x.Index == 0 {
-				if o := p.originOf(fi, t.X, seen); o != nil && o.localPkg {
+				if o := p.originOfIn(fi, t.X, frame, seen); o != nil && o.localPkg {
 					return o
 				}
 			}
@@ -444,17 +489,17 @@ func (p *protection) originOf(fi *lockset.FuncInfo, v ssa.Value, seen map[ssa.Va
 				return element(rng.X, t)
 			}
 		case *ssa.Call:
-			return p.resultOrigin(t, x.Index, seen)
+			return p.resultOriginIn(fi, t, x.Index, frame, seen)
 		}
 	case *ssa.Call:
-		return p.resultOrigin(x, 0, seen)
+		return p.resultOriginIn(fi, x, 0, frame, seen)
 	case *ssa.Phi:
 		var found *origin
 		for _, e := range x.Edges {
-			if c, ok := e.(*ssa.Const); (ok && c.IsNil()) || seen[e] {
+			if c, ok := e.(*ssa.Const); (ok && c.IsNil()) || seen[originVisit{v: e, frame: frame}] {
 				continue
 			}
-			o := p.originOf(fi, e, seen)
+			o := p.originOfIn(fi, e, frame, seen)
 			if o == nil || (found != nil && found.data != o.data) {
 				return nil
 			}
@@ -465,13 +510,21 @@ func (p *protection) originOf(fi *lockset.FuncInfo, v ssa.Value, seen map[ssa.Va
 	return nil
 }
 
-// resultOrigin returns the origin of one result of a call.
-func (p *protection) resultOrigin(call *ssa.Call, i int, seen map[ssa.Value]bool) *origin {
+// resultOriginIn returns the origin of one result of a call.
+func (p *protection) resultOriginIn(caller *lockset.FuncInfo, call *ssa.Call, i int, frame *originFrame, seen map[originVisit]bool) *origin {
 	callee := call.Call.StaticCallee()
 	fi := p.infos[callee]
 	if callee == nil || fi == nil {
 		return nil
 	}
+	depth := 1
+	if frame != nil {
+		if frame.depth >= 4 {
+			return nil
+		}
+		depth = frame.depth + 1
+	}
+	nextFrame := &originFrame{call: call, caller: caller, prev: frame, depth: depth}
 	var found *origin
 	for _, b := range callee.Blocks {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
@@ -482,7 +535,7 @@ func (p *protection) resultOrigin(call *ssa.Call, i int, seen map[ssa.Value]bool
 		if c, ok := v.(*ssa.Const); ok && c.IsNil() {
 			continue
 		}
-		o := p.originOf(fi, v, seen)
+		o := p.originOfIn(fi, v, nextFrame, seen)
 		if o == nil || (found != nil && found.data != o.data) {
 			return nil
 		}
@@ -664,7 +717,7 @@ func (p *protection) escaped(a *dataAccess, c lockClass) *origin {
 	if !p.takes(&dataAccess{fi: o.in, point: point}, c) {
 		return nil
 	}
-	if p.takesOut(o) {
+	if p.takesOut(o) || (o.in != a.fi && p.takesOutIn(a.fi, o)) {
 		return nil
 	}
 	return o
@@ -674,9 +727,13 @@ func (p *protection) escaped(a *dataAccess, c lockClass) *origin {
 // local helper it calls) also removes it from the shared data. The function
 // can then own the data.
 func (p *protection) takesOut(o *origin) bool {
+	return p.takesOutIn(o.in, o)
+}
+
+func (p *protection) takesOutIn(fi *lockset.FuncInfo, o *origin) bool {
 	callees := make(map[*ssa.Function]bool)
-	p.collectLocalCallees(o.in, callees)
-	originFrame := engine.Frame(o.in.Fn)
+	p.collectLocalCallees(fi, callees)
+	originFrame := engine.Frame(fi.Fn)
 	for _, root := range o.roots {
 		for _, w := range p.data[root] {
 			if !w.write {
