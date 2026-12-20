@@ -37,8 +37,11 @@ func (p *protection) checkMapUse(d datum) {
 			if a.private || !isMap(a.base.Type()) || seen[frame] || p.reported[a.pos] || len(a.locks) > 0 || len(a.maybe) > 0 {
 				continue
 			}
-			ref := p.escaped(a, c)
+			ref, escReason := p.escaped(a, c)
 			if ref == nil {
+				if escReason != "" {
+					p.traceAt(a.pos, "map-use-after-unlock: %s silent (%s)", strings.TrimSuffix(string(d), "[*]"), escReason)
+				}
 				continue
 			}
 			i := slices.IndexFunc(locks[c], func(w *dataAccess) bool {
@@ -86,4 +89,5 @@ func (p *protection) reportMapUse(found []violation) {
 	f.Title = fmt.Sprintf("map %s is %s after %s was released", name, v.verb(), v.c)
 	f.Claim = p.claim(v.dataAccess)
 	p.findings = append(p.findings, f)
+	p.traceAt(v.pos, "map-use-after-unlock: %s reported", name)
 }

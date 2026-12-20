@@ -734,8 +734,7 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 				continue
 			}
 			if added >= limit {
-				s.localTruncatedAccesses = true
-				c.meter.truncatedAccess(call.Pos())
+				s.markLocalTruncatedAccess(c, call.Pos())
 				break
 			}
 			aHeld := callHeld
@@ -848,8 +847,7 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 						accesses: cbAccesses,
 					})
 				} else {
-					s.localTruncatedSpawns = true
-					c.meter.truncatedSpawn(call.Pos())
+					s.markLocalTruncatedSpawn(c, call.Pos())
 				}
 			} else if isDefer {
 				s.addAtEnd(c, call.(*ssa.Defer), cbAccesses, held)
@@ -870,8 +868,7 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 		}
 		for _, g := range rs.Spawns {
 			if len(s.spawns) >= c.spawnLimit() {
-				s.localTruncatedSpawns = true
-				c.meter.truncatedSpawn(call.Pos())
+				s.markLocalTruncatedSpawn(c, call.Pos())
 				break
 			}
 			if ga := decode(g.Accesses, nil, 0); len(ga) > 0 {
@@ -895,8 +892,7 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 	}
 	for _, g := range rs.Spawns {
 		if len(s.spawns) >= c.spawnLimit() {
-			s.localTruncatedSpawns = true
-			c.meter.truncatedSpawn(call.Pos())
+			s.markLocalTruncatedSpawn(c, call.Pos())
 			break
 		}
 		if ga := decode(g.Accesses, nil, 0); len(ga) > 0 {

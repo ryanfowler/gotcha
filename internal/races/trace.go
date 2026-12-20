@@ -20,7 +20,7 @@ type Trace struct {
 	matches  sync.Map
 	line     int
 	mu       sync.Mutex
-	entries  map[string]bool
+	entries  map[string]string // formatted line -> reason
 }
 
 func NewTrace(at string) (*Trace, error) {
@@ -38,10 +38,81 @@ func NewTrace(at string) (*Trace, error) {
 			if info.IsDir() {
 				return nil, fmt.Errorf("%s is a directory", file)
 			}
-			return &Trace{file: file, info: info, line: line, entries: make(map[string]bool)}, nil
+			return &Trace{file: file, info: info, line: line, entries: make(map[string]string)}, nil
 		}
 	}
 	return nil, fmt.Errorf("-explain-race expects file:line, got %q", at)
+}
+
+// Category constants name why an analysis did not report a defect at a traced line.
+const (
+	CategoryDispatch       = "dispatch"
+	CategoryAlias          = "alias"
+	CategoryBranch         = "branch"
+	CategoryLifetime       = "lifetime"
+	CategorySync           = "synchronization"
+	CategorySummaryLimits  = "summary-limits"
+	CategoryMissingFacts   = "missing-facts"
+	CategoryMissingEffects = "missing-effects"
+)
+
+// ClassifyReason maps a recorded trace reason (without the leading file:line
+// prefix) to a miss-classification category, or "" if the reason represents a
+// reported finding or an unclassified note.
+func ClassifyReason(reason string) string {
+	switch {
+	case strings.Contains(reason, "unresolved goroutine target"),
+		strings.Contains(reason, "unresolved interface call"),
+		strings.Contains(reason, "unresolved function value"):
+		return CategoryDispatch
+	case strings.Contains(reason, "conditional access omitted"),
+		strings.Contains(reason, "guard is false or cannot be resolved"):
+		return CategoryBranch
+	case strings.Contains(reason, "analysis assumes the return waits"),
+		strings.Contains(reason, "analysis assumes an order or no overlap"),
+		strings.Contains(reason, "private or init-only"),
+		strings.Contains(reason, "detached or caller-owned"),
+		strings.Contains(reason, "reference removed from container"):
+		return CategoryLifetime
+	case strings.Contains(reason, "possible common lock"),
+		strings.Contains(reason, "access follows a wait for a signal"),
+		strings.Contains(reason, "only one goroutine can claim"),
+		strings.Contains(reason, "preceding signal"),
+		strings.Contains(reason, "ordered by wait before access"),
+		strings.Contains(reason, "local unknown lock held"),
+		strings.Contains(reason, "silent (holds "),
+		strings.Contains(reason, "silent (may hold "):
+		return CategorySync
+	case strings.Contains(reason, "goroutines work on separate values"):
+		return CategoryAlias
+	case strings.Contains(reason, "summary truncated"):
+		return CategorySummaryLimits
+	case strings.Contains(reason, "imported package fact was truncated"),
+		strings.Contains(reason, "file not analyzed"):
+		return CategoryMissingFacts
+	case strings.Contains(reason, "no goroutine race decision recorded"):
+		return CategoryMissingEffects
+	}
+	return ""
+}
+
+// Categories returns the sorted, deduplicated miss categories observed in this trace.
+func (t *Trace) Categories() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.analyzed && len(t.entries) == 0 {
+		return []string{CategoryMissingFacts}
+	}
+	if len(t.entries) == 0 {
+		return []string{CategoryMissingEffects}
+	}
+	cats := make(map[string]bool)
+	for _, reason := range t.entries {
+		if cat := ClassifyReason(reason); cat != "" {
+			cats[cat] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(cats))
 }
 
 func (t *Trace) String() string {
@@ -82,7 +153,7 @@ func (t *Trace) collect(fs *token.FileSet, m *meter) {
 			msg += " (other access at " + fs.Position(other).String() + ")"
 		}
 		t.mu.Lock()
-		t.entries[msg] = true
+		t.entries[msg] = why
 		t.mu.Unlock()
 	}
 	for key, why := range m.pairs {
@@ -105,10 +176,18 @@ func (t *Trace) collect(fs *token.FileSet, m *meter) {
 		record(p, 0, "guard is false or cannot be resolved at launch")
 	}
 	for p := range m.truncatedAccesses {
-		record(p, 0, "summary truncated: access limit reached")
+		if m.recoveredAccesses[p] && !m.unresolvedAccesses[p] {
+			record(p, 0, "summary refined after access limit reached")
+		} else {
+			record(p, 0, "summary truncated: access limit reached")
+		}
 	}
 	for p := range m.truncatedSpawns {
-		record(p, 0, "summary truncated: goroutine spawn limit reached")
+		if m.recoveredSpawns[p] && !m.unresolvedSpawns[p] {
+			record(p, 0, "summary refined after goroutine spawn limit reached")
+		} else {
+			record(p, 0, "summary truncated: goroutine spawn limit reached")
+		}
 	}
 	for p := range m.truncatedFacts {
 		record(p, 0, "imported package fact was truncated")
@@ -140,7 +219,7 @@ func (t *Trace) markFile(name string) {
 func (t *Trace) Record(p token.Position, reason string) {
 	if p.Line == t.line && t.sameFile(p.Filename) {
 		t.mu.Lock()
-		t.entries[p.String()+": "+reason] = true
+		t.entries[p.String()+": "+reason] = reason
 		t.mu.Unlock()
 	}
 }

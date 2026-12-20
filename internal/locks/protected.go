@@ -635,6 +635,12 @@ type violation struct {
 	evidence  []report.Evidence // why the lock protects the data at the access
 }
 
+func (p *protection) traceAt(pos token.Pos, format string, args ...any) {
+	if p.cfg.TraceGuard != nil && pos.IsValid() {
+		p.cfg.TraceGuard(p.pass.Fset.Position(pos), fmt.Sprintf(format, args...))
+	}
+}
+
 // check reports the accesses to d that do not hold its lock. They are one
 // defect, and thus one finding, with at most one place in each function.
 func (p *protection) check(d datum) {
@@ -648,14 +654,33 @@ func (p *protection) check(d datum) {
 		if a.private || seen[a.fi.Fn] || p.reported[a.pos] || a.write && beforeUse(a.base, a.instr) {
 			continue
 		}
+		var silentReasons []string
+		violated := false
 		for _, c := range slices.Sorted(maps.Keys(locks)) {
-			if _, held := a.locks[c]; held || a.maybe[c] {
+			if _, held := a.locks[c]; held {
+				if p.cfg.TraceGuard != nil {
+					silentReasons = append(silentReasons, fmt.Sprintf("protected-data: %s silent (holds %s)", d, c))
+				}
 				continue
 			}
-			if v, ok := p.violates(a, c, locks); ok {
+			if a.maybe[c] {
+				if p.cfg.TraceGuard != nil {
+					silentReasons = append(silentReasons, fmt.Sprintf("protected-data: %s silent (may hold %s)", d, c))
+				}
+				continue
+			}
+			if v, reason, ok := p.violates(a, c, locks); ok {
 				seen[a.fi.Fn] = true
 				found = append(found, v)
+				violated = true
 				break
+			} else if reason != "" && p.cfg.TraceGuard != nil {
+				silentReasons = append(silentReasons, fmt.Sprintf("protected-data: %s silent (%s)", d, reason))
+			}
+		}
+		if !violated {
+			for _, r := range silentReasons {
+				p.traceAt(a.pos, "%s", r)
 			}
 		}
 	}
@@ -670,12 +695,13 @@ func (p *protection) check(d datum) {
 }
 
 // violates reports whether the code shows that access a needs lock c.
-func (p *protection) violates(a *dataAccess, c lockClass, locks map[lockClass][]*dataAccess) (violation, bool) {
+func (p *protection) violates(a *dataAccess, c lockClass, locks map[lockClass][]*dataAccess) (violation, string, bool) {
 	v := violation{dataAccess: a, c: c, write: locks[c][0], witnesses: p.data[a.data]}
-	if ref := p.escaped(a, c); ref != nil {
+	ref, escReason := p.escaped(a, c)
+	if ref != nil {
 		v.how = fmt.Sprintf("after the release of %s, through a reference that was read under that lock", c)
 		v.evidence = []report.Evidence{{Pos: ref.at.Pos(), Label: fmt.Sprintf("the reference is read under %s here", c), Kind: report.StepConflict}}
-		return v, true
+		return v, "", true
 	}
 	if p.wrongLock(a, c, locks) {
 		var held []string
@@ -683,44 +709,47 @@ func (p *protection) violates(a *dataAccess, c lockClass, locks map[lockClass][]
 			held = append(held, string(l))
 		}
 		v.how = fmt.Sprintf("with %s held, but not %s", strings.Join(held, " and "), c)
-		return v, true
+		return v, "", true
 	}
 	if writers, read := p.unlocked(a, c, locks[c]); len(writers) > 0 {
 		v.write = writers[0]
 		v.witnesses = writers
 		v.how = "without a lock"
 		v.evidence = []report.Evidence{{Pos: read.pos, Label: fmt.Sprintf("this function takes %s only to read the data", c)}}
-		return v, true
+		return v, "", true
 	}
-	return v, false
+	return v, escReason, false
 }
 
 // escaped reports whether access a uses a reference that the code read
 // under lock c, and the code released c before the access. It returns the
-// origin of the reference.
-func (p *protection) escaped(a *dataAccess, c lockClass) *origin {
+// origin of the reference, or a silence reason if suppressed.
+func (p *protection) escaped(a *dataAccess, c lockClass) (*origin, string) {
 	o := a.from
-	if o == nil || p.waitsBefore(a.instr, o) {
-		return nil
+	if o == nil {
+		return nil, ""
+	}
+	if p.waitsBefore(a.instr, o) {
+		return nil, "ordered by wait before access"
 	}
 	point, ok := o.in.PointAt(o.at)
 	if !ok {
-		return nil
+		return nil, ""
 	}
 	// After it read the reference, the function may have taken a lock
 	// that has no name, such as the lock of the object itself.
 	if a.point.LocalUnknown && !(o.in == a.fi && point.LocalUnknown) {
-		return nil
+		return nil, "local unknown lock held"
 	}
 	// The function that reads the reference takes the lock itself. Its
 	// callers thus do not hold the lock.
 	if !p.takes(&dataAccess{fi: o.in, point: point}, c) {
-		return nil
+		return nil, ""
 	}
 	if p.takesOut(o) || (o.in != a.fi && p.takesOutIn(a.fi, o)) {
-		return nil
+		return nil, "reference removed from container"
 	}
-	return o
+	return o, ""
 }
 
 // takesOut reports whether the function that reads a reference (or a static
@@ -1081,6 +1110,7 @@ func (p *protection) report(found []violation) {
 	f.Title = fmt.Sprintf("%s is %s without %s", v.data, v.verb(), v.c)
 	f.Claim = claim
 	p.findings = append(p.findings, f)
+	p.traceAt(v.pos, "protected-data: %s reported (%s)", v.data, v.how)
 }
 
 // claim states that access a runs while other code writes the same data. It

@@ -53,12 +53,31 @@ func (c *checker) checkGoroutines(s *summary) {
 	}
 	// Always relay the cached summary first so exportFacts matches FactsOnly.
 	c.relay(s)
-	if (s.localTruncatedAccesses || s.localTruncatedSpawns) && c.refinements < maxRefinements {
-		c.refinements++
-		if refined := c.refineSummary(s.fn, s.ctx); refined != nil && withinRefinedBudget(refined) {
+	if s.localTruncatedAccesses || s.localTruncatedSpawns {
+		var refined *summary
+		if c.refinements < maxRefinements {
+			c.refinements++
+			if cand := c.refineSummary(s.fn, s.ctx); cand != nil && withinRefinedBudget(cand) {
+				refined = cand
+			}
+		}
+		if refined != nil {
+			if s.localTruncatedAccesses {
+				c.meter.resolveAccessTruncation(s.truncAccessPos, !refined.localTruncatedAccesses)
+			}
+			if s.localTruncatedSpawns {
+				c.meter.resolveSpawnTruncation(s.truncSpawnPos, !refined.localTruncatedSpawns)
+			}
 			s = refined
 			c.relay(s)
 			c.meter.refined(s.fn.Pos())
+		} else {
+			if s.localTruncatedAccesses {
+				c.meter.resolveAccessTruncation(s.truncAccessPos, false)
+			}
+			if s.localTruncatedSpawns {
+				c.meter.resolveSpawnTruncation(s.truncSpawnPos, false)
+			}
 		}
 	}
 	self := make([]access, 0, len(s.accesses))
