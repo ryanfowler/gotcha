@@ -45,26 +45,56 @@ func (c *checker) checkStuckReceivers() {
 }
 
 func (c *checker) checkStuckReceiver(fn *ssa.Function, ch *ssa.MakeChan) {
-	u := &feed{fn: fn}
+	u := &feed{fn: fn, rootCh: ch}
 	u.visit(ch)
 	if u.escapes || len(u.receivers) == 0 {
 		return
 	}
 	newChannel := func(instr ssa.Instruction) bool { return instr == ch }
 	loops := func(instr ssa.Instruction) bool { return engine.Reaches(instr, instr, newChannel, nil) }
-	for _, r := range u.receivers {
-		// A value ends a single receive, but it can go to a different receiver.
-		if !r.untilClose && (len(u.receivers) > 1 || loops(r.start)) {
-			return
-		}
-	}
 	r := u.receivers[0]
-	ends := slices.Clone(u.closes)
-	wait, need, fix := "for a close of", "a close", "defer the close of the channel before the first return"
+	var ends []ssa.Instruction
 	var ended []edge
-	if !r.untilClose {
-		ends, ended = append(ends, u.sends...), u.sent
+	wait, need, fix := "for a close of", "a close", "defer the close of the channel before the first return"
+	if r.sel != nil {
 		wait, need, fix = "for", "a send or a close", "select on context cancellation, or close the channel on each path"
+		if r.chExits {
+			ends = append(ends, u.closes...)
+			ends = append(ends, u.sends...)
+			ended = append(ended, u.sent...)
+		}
+		// Any alternative local channel whose select case can exit the worker
+		// can also unblock and terminate it.
+		for _, alt := range r.altChans {
+			// Avoid duplicate reports when multiple local channels share one select:
+			// report only for the earliest-declared channel in the select.
+			if alt.ch.Pos() < ch.Pos() {
+				return
+			}
+			au := &feed{fn: fn, rootCh: alt.ch}
+			au.visit(alt.ch)
+			if au.escapes {
+				return
+			}
+			if alt.exits {
+				altEnds := append(slices.Clone(au.closes), au.sends...)
+				beforeAlt := func(instr ssa.Instruction) bool { return engine.MayPrecede(instr, r.start, alt.ch) }
+				loopsAlt := func(instr ssa.Instruction) bool {
+					return engine.Reaches(instr, instr, func(x ssa.Instruction) bool { return x == alt.ch }, nil)
+				}
+				if slices.ContainsFunc(altEnds, beforeAlt) || slices.ContainsFunc(altEnds, loopsAlt) || hasCorrelatedCondition(r.start, altEnds, nil) {
+					return
+				}
+				ends = append(ends, altEnds...)
+				ended = append(ended, au.sent...)
+			}
+		}
+	} else {
+		ends = slices.Clone(u.closes)
+		if !r.untilClose {
+			ends, ended = append(ends, u.sends...), u.sent
+			wait, need, fix = "for", "a send or a close", "select on context cancellation, or close the channel on each path"
+		}
 	}
 	before := func(instr ssa.Instruction) bool { return engine.MayPrecede(instr, r.start, ch) }
 	if slices.ContainsFunc(ends, before) || slices.ContainsFunc(ends, loops) || hasCorrelatedCondition(r.start, ends, nil) {
@@ -87,13 +117,13 @@ func (c *checker) checkStuckReceiver(fn *ssa.Function, ch *ssa.MakeChan) {
 		evidence := []report.Evidence{
 			{Pos: ch.Pos(), Label: "channel created here"},
 			{Pos: r.start.Pos(), Label: "goroutine started here"},
-			{Pos: r.receive.Pos(), Label: "goroutine waits " + wait + " the channel here", Kind: report.StepConflict},
+			{Pos: r.waitPos(), Label: "goroutine waits " + wait + " the channel here", Kind: report.StepConflict},
 		}
 		if ret.Pos().IsValid() {
 			where = " at " + c.at(ret.Pos())
 			evidence = append(evidence, report.Evidence{Pos: ret.Pos(), Label: "caller can return here without " + need, Kind: report.StepConflict})
 		}
-		c.emit(fn, report.RuleGoroutineLeak, r.receive.Pos(), "goroutine-leak",
+		c.emit(fn, report.RuleGoroutineLeak, r.waitPos(), "goroutine-leak",
 			"goroutine leaks on a channel receive",
 			fmt.Sprintf("goroutine started at %s waits forever %s the channel created at %s if the caller returns%s without %s; %s",
 				c.at(r.start.Pos()), wait, c.at(ch.Pos()), where, need, fix),
@@ -102,23 +132,48 @@ func (c *checker) checkStuckReceiver(fn *ssa.Function, ch *ssa.MakeChan) {
 	}
 }
 
-// receiver is a goroutine that only receives from a channel.
+type altChan struct {
+	ch    *ssa.MakeChan
+	exits bool // true if receiving from ch in the select can exit the goroutine
+}
+
+// receiver is a goroutine that only receives from a channel (directly or via
+// a blocking select whose alternatives are also local channels).
 type receiver struct {
-	start   *ssa.Go
-	receive *ssa.UnOp
+	start    *ssa.Go
+	receive  *ssa.UnOp
+	sel      *ssa.Select
+	chExits  bool // for sel: true if the primary channel's select case can exit
+	altChans []altChan
 	// untilClose is true if the goroutine continues until a close of the
 	// channel. If it is false, then one value is sufficient.
 	untilClose bool
 }
 
+func (r receiver) waitPos() token.Pos {
+	if r.sel != nil {
+		return r.sel.Pos()
+	}
+	return r.receive.Pos()
+}
+
 // feed holds the uses of a channel that the function fn made.
 type feed struct {
 	fn        *ssa.Function
+	rootCh    *ssa.MakeChan
 	receivers []receiver
 	closes    []ssa.Instruction // with deferred closes
 	sends     []ssa.Instruction
 	sent      []edge // the edges after a select that sent a value
 	escapes   bool   // the channel has a use that is not in this struct
+}
+
+func makeChanBuffered(ch *ssa.MakeChan) bool {
+	if ch == nil {
+		return false
+	}
+	k, ok := ch.Size.(*ssa.Const)
+	return ok && k.Value != nil && k.Int64() > 0
 }
 
 // visit examines the uses of ch, a value of the channel in fn.
@@ -150,7 +205,7 @@ func (u *feed) visit(ch ssa.Value) {
 					u.escapes = true
 					return
 				}
-				if len(x.States) == 1 && x.Blocking {
+				if (len(x.States) == 1 && x.Blocking) || (!x.Blocking && makeChanBuffered(u.rootCh)) {
 					u.sends = append(u.sends, x)
 				} else {
 					u.sent = append(u.sent, selectCaseEdges(x, i)...)
@@ -214,6 +269,7 @@ func (u *feed) visitCell(cell *ssa.Alloc) {
 func (u *feed) start(start *ssa.Go, fn *ssa.Function, ch ssa.Value) {
 	values := []ssa.Value{ch}
 	var receives []*ssa.UnOp
+	var selects []*ssa.Select
 	for i := 0; i < len(values); i++ {
 		for _, ref := range *values[i].Referrers() {
 			switch x := ref.(type) {
@@ -224,13 +280,114 @@ func (u *feed) start(start *ssa.Go, fn *ssa.Function, ch ssa.Value) {
 				} else {
 					values = append(values, x)
 				}
+			case *ssa.Select:
+				// Track blocking selects that receive from ch.
+				matched := false
+				for _, st := range x.States {
+					if st.Chan == values[i] {
+						if st.Dir != types.RecvOnly {
+							u.escapes = true
+							return
+						}
+						matched = true
+					}
+				}
+				if !matched || !x.Blocking {
+					u.escapes = true
+					return
+				}
+				if !slices.Contains(selects, x) {
+					selects = append(selects, x)
+				}
 			default:
 				u.escapes = true
 				return
 			}
 		}
 	}
-	if len(receives) != 1 || fn.Blocks == nil {
+	if fn.Blocks == nil {
+		u.escapes = true
+		return
+	}
+	if len(receives) == 0 && len(selects) == 1 {
+		sel := selects[0]
+		never := func(ssa.Instruction) bool { return false }
+		selLoops := engine.Reaches(sel, sel, never, nil)
+		caseCanExit := func(caseIdx int) bool {
+			if !selLoops {
+				return true
+			}
+			edges := selectCaseEdges(sel, caseIdx)
+			if len(edges) == 0 {
+				// Conservatively assume exit if we cannot identify case entry block.
+				return true
+			}
+			stopAtSel := func(instr ssa.Instruction) bool { return instr == sel }
+			for _, e := range edges {
+				if len(e[1].Instrs) == 0 || unreachableBlock(e[1]) {
+					continue
+				}
+				startInstr := e[1].Instrs[0]
+				if _, isRet := startInstr.(*ssa.Return); isRet {
+					return true
+				}
+				for _, b := range fn.Blocks {
+					ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+					if ok && !unreachableBlock(b) && engine.Reaches(startInstr, ret, stopAtSel, nil) {
+						return true
+					}
+				}
+			}
+			return false
+		}
+		// Every alternative in the blocking select must be a receive from a
+		// local channel created in u.fn (no external ctx.Done(), no timer, no
+		// sends).
+		chExits := false
+		altIndex := make(map[*ssa.MakeChan]int)
+		var alts []altChan
+		for i, st := range sel.States {
+			if st.Dir != types.RecvOnly {
+				u.escapes = true
+				return
+			}
+			exits := caseCanExit(i)
+			if slices.Contains(values, st.Chan) {
+				chExits = chExits || exits
+				continue
+			}
+			alt := resolveLocalMakeChan(u.fn, start, st.Chan)
+			if alt == nil {
+				u.escapes = true
+				return
+			}
+			if idx, ok := altIndex[alt]; ok {
+				alts[idx].exits = alts[idx].exits || exits
+			} else {
+				altIndex[alt] = len(alts)
+				alts = append(alts, altChan{ch: alt, exits: exits})
+			}
+		}
+		for _, b := range fn.Blocks {
+			ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+			if !ok || unreachableBlock(b) {
+				continue
+			}
+			if !engine.Dominates(sel, ret) {
+				u.escapes = true
+				return
+			}
+		}
+		u.receivers = append(u.receivers, receiver{
+			start:      start,
+			sel:        sel,
+			chExits:    chExits,
+			altChans:   alts,
+			untilClose: false,
+		})
+		return
+	}
+	if len(receives) != 1 || len(selects) != 0 {
 		u.escapes = true
 		return
 	}
@@ -256,6 +413,67 @@ func (u *feed) start(start *ssa.Go, fn *ssa.Function, ch ssa.Value) {
 		}
 	}
 	u.receivers = append(u.receivers, r)
+}
+
+// resolveLocalMakeChan traces a channel value inside a worker goroutine back
+// to a *ssa.MakeChan created in outerFn, or returns nil if it is external.
+func resolveLocalMakeChan(outerFn *ssa.Function, start *ssa.Go, v ssa.Value) *ssa.MakeChan {
+	for range 8 {
+		if v == nil {
+			return nil
+		}
+		switch x := v.(type) {
+		case *ssa.MakeChan:
+			if x.Parent() == outerFn {
+				return x
+			}
+			return nil
+		case *ssa.Alloc:
+			val, ok := engine.SoleValue(x)
+			if !ok {
+				return nil
+			}
+			v = val
+		case *ssa.ChangeType:
+			v = x.X
+		case *ssa.UnOp:
+			if x.Op == token.MUL {
+				if fv, ok := x.X.(*ssa.FreeVar); ok {
+					val, ok := engine.CapturedValue(fv)
+					if !ok {
+						return nil
+					}
+					v = val
+					continue
+				}
+				if alloc, ok := x.X.(*ssa.Alloc); ok {
+					val, ok := engine.SoleValue(alloc)
+					if !ok {
+						return nil
+					}
+					v = val
+					continue
+				}
+			}
+			return nil
+		case *ssa.Parameter:
+			if start == nil || start.Call.IsInvoke() {
+				return nil
+			}
+			callee := start.Call.StaticCallee()
+			if callee == nil {
+				return nil
+			}
+			idx := slices.Index(callee.Params, x)
+			if idx < 0 || idx >= len(start.Call.Args) {
+				return nil
+			}
+			v = start.Call.Args[idx]
+		default:
+			return nil
+		}
+	}
+	return nil
 }
 
 // isCloseHelperCall reports whether ci is a direct or deferred call to a local
