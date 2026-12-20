@@ -2,6 +2,7 @@ package locks
 
 import (
 	"fmt"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"maps"
@@ -19,12 +20,12 @@ import (
 // pubUse records an access to a field or map of an object that was sent on or
 // received from a shared channel.
 type pubUse struct {
-	fi    *lockset.FuncInfo
-	instr ssa.Instruction
-	pos   token.Pos
-	send  ssa.Instruction // non-nil for producer accesses after a send
-	write bool
-	point lockset.Point
+	fi      *lockset.FuncInfo
+	instr   ssa.Instruction
+	pos     token.Pos
+	sendPos token.Pos // valid for producer accesses after a send
+	write   bool
+	point   lockset.Point
 }
 
 // checkPublished reports accesses to an object after sending a reference to it
@@ -33,8 +34,8 @@ type pubUse struct {
 // common lock, and at least one of the two accesses is a write.
 //
 // Like checkSnapshots, at most one producer access is reported per
-// (channel, object type, field/map) key. Only direct *ssa.Send instructions
-// are tracked (sends inside select cases are not tracked).
+// (channel, object type, field/map) key. Both direct *ssa.Send instructions
+// and SendOnly *ssa.Select cases are tracked.
 func (p *protection) checkPublished() {
 	sent := make(map[string][]pubUse)
 	recvd := make(map[string][]pubUse)
@@ -48,63 +49,113 @@ func (p *protection) checkPublished() {
 		}
 		// Collect sends of references on shared channels in fi.
 		type sentObj struct {
-			instr ssa.Instruction
-			ch    datum
-			val   ssa.Value
+			instr     ssa.Instruction
+			pos       token.Pos
+			caseBlock *ssa.BasicBlock // non-nil for *ssa.Select send cases
+			ch        datum
+			val       ssa.Value
 		}
 		var sends []sentObj
 		for _, b := range fi.Fn.Blocks {
 			for _, instr := range b.Instrs {
-				s, ok := instr.(*ssa.Send)
-				if !ok {
-					continue
-				}
-				val := unwrapSentRef(s.X)
-				if val == nil || !isReference(val.Type()) {
-					continue
-				}
-				if ch, ok := p.chanDatum(s.Chan); ok {
-					sends = append(sends, sentObj{instr: s, ch: ch, val: val})
+				switch s := instr.(type) {
+				case *ssa.Send:
+					val := unwrapSentRef(s.X)
+					if val == nil || !isReference(val.Type()) {
+						continue
+					}
+					if ch, ok := p.chanDatum(s.Chan); ok {
+						sends = append(sends, sentObj{instr: s, pos: s.Pos(), ch: ch, val: val})
+					}
+				case *ssa.Select:
+					for i, st := range s.States {
+						if st.Dir != types.SendOnly || st.Send == nil {
+							continue
+						}
+						val := unwrapSentRef(st.Send)
+						if val == nil || !isReference(val.Type()) {
+							continue
+						}
+						ch, ok := p.chanDatum(st.Chan)
+						if !ok {
+							continue
+						}
+						cb := selectCaseBlock(s, i)
+						if cb == nil {
+							continue
+						}
+						pos := st.Pos
+						if !pos.IsValid() {
+							pos = s.Pos()
+						}
+						sends = append(sends, sentObj{instr: s, pos: pos, caseBlock: cb, ch: ch, val: val})
+					}
 				}
 			}
 		}
 
 		for _, b := range fi.Fn.Blocks {
 			for _, instr := range b.Instrs {
-				base, part, write, pos := p.pubAccessOf(instr)
-				if base == nil {
+				targets, write, pos := p.pubAccessOf(instr)
+				if len(targets) == 0 {
 					continue
 				}
 				point, ok := fi.PointAt(instr)
 				if !ok {
 					continue
 				}
-				// Producer side: access to a sent reference (or inline nested
-				// field of it) dominated by the send, with no intervening wait.
-				if len(sends) > 0 {
-					uBase, prefix := peelSentBase(base)
-					for _, s := range sends {
-						if uBase != s.val || !engine.Dominates(s.instr, instr) || p.waitsBetween(s.instr, instr) {
+				for _, tgt := range targets {
+					// Producer side: access to a sent reference (or inline nested
+					// field of it) dominated by the send, with no intervening wait.
+					if len(sends) > 0 {
+						uBase, prefix := peelSentBase(tgt.base)
+						for _, s := range sends {
+							if uBase != s.val {
+								continue
+							}
+							if s.caseBlock != nil {
+								if !s.caseBlock.Dominates(instr.Block()) {
+									continue
+								}
+								if tgt.loadInstr != nil && !s.caseBlock.Dominates(tgt.loadInstr.Block()) {
+									continue
+								}
+							} else {
+								if !engine.Dominates(s.instr, instr) {
+									continue
+								}
+								if tgt.loadInstr != nil && !engine.Dominates(s.instr, tgt.loadInstr) {
+									continue
+								}
+							}
+							if tgt.fieldVar != nil && fieldStoredBetween(s.instr, instr, tgt.fieldVar) {
+								continue
+							}
+							if p.waitsStrictlyBetween(s.instr, instr) {
+								continue
+							}
+							key := pubKey(s.ch, s.val.Type(), prefix+tgt.part)
+							sent[key] = append(sent[key], pubUse{
+								fi: fi, instr: instr, pos: pos, sendPos: s.pos,
+								write: write, point: point,
+							})
+						}
+					}
+					// Consumer side: access to an object received from a shared
+					// channel, with no intervening wait between receive and access.
+					if ch, recvInstr, recvType, prefix, ok := p.receivedFromChan(tgt.base, 0); ok {
+						if recvInstr != nil && p.waitsStrictlyBetween(recvInstr, instr) {
 							continue
 						}
-						key := pubKey(s.ch, s.val.Type(), prefix+part)
-						sent[key] = append(sent[key], pubUse{
-							fi: fi, instr: instr, pos: pos, send: s.instr,
+						if tgt.fieldVar != nil && fieldStoredBetween(recvInstr, instr, tgt.fieldVar) {
+							continue
+						}
+						key := pubKey(ch, recvType, prefix+tgt.part)
+						recvd[key] = append(recvd[key], pubUse{
+							fi: fi, instr: instr, pos: pos,
 							write: write, point: point,
 						})
 					}
-				}
-				// Consumer side: access to an object received from a shared
-				// channel, with no intervening wait between receive and access.
-				if ch, recvInstr, recvType, prefix, ok := p.receivedFromChan(base, 0); ok {
-					if recvInstr != nil && p.waitsStrictlyBetween(recvInstr, instr) {
-						continue
-					}
-					key := pubKey(ch, recvType, prefix+part)
-					recvd[key] = append(recvd[key], pubUse{
-						fi: fi, instr: instr, pos: pos,
-						write: write, point: point,
-					})
 				}
 			}
 		}
@@ -143,7 +194,7 @@ func (p *protection) checkPublished() {
 					chName, prodVerb, engine.Frame(cons.fi.Fn).Name(), chName, consVerb, filepath.Base(consAt.Filename), consAt.Line),
 				fmt.Sprintf("object %s after being sent on %s", prodVerb, chName),
 				[]report.Evidence{
-					{Pos: prod.send.Pos(), Label: fmt.Sprintf("object is sent on %s here", chName), Kind: report.StepConflict},
+					{Pos: prod.sendPos, Label: fmt.Sprintf("object is sent on %s here", chName), Kind: report.StepConflict},
 					{Pos: prod.pos, Label: fmt.Sprintf("object is %s here after the send", prodVerb), Kind: report.StepConflict},
 					{Pos: cons.pos, Label: fmt.Sprintf("%s %s the received object here", engine.Frame(cons.fi.Fn).Name(), consVerb), Kind: report.StepConflict},
 				})
@@ -330,18 +381,112 @@ func (p *protection) receivedFromChan(v ssa.Value, depth int) (datum, ssa.Instru
 	return "", nil, nil, "", false
 }
 
-func (p *protection) pubAccessOf(instr ssa.Instruction) (base ssa.Value, part string, write bool, pos token.Pos) {
+// selectCaseBlock returns the unique entry block for caseIdx of sel, if any.
+func selectCaseBlock(sel *ssa.Select, caseIdx int) *ssa.BasicBlock {
+	refs := sel.Referrers()
+	if refs == nil {
+		return nil
+	}
+	for _, r := range *refs {
+		ext, ok := r.(*ssa.Extract)
+		if !ok || ext.Index != 0 || ext.Referrers() == nil {
+			continue
+		}
+		for _, er := range *ext.Referrers() {
+			cmp, ok := er.(*ssa.BinOp)
+			if !ok || (cmp.Op != token.EQL && cmp.Op != token.NEQ) || cmp.Referrers() == nil {
+				continue
+			}
+			var other ssa.Value
+			if cmp.X == ext {
+				other = cmp.Y
+			} else if cmp.Y == ext {
+				other = cmp.X
+			} else {
+				continue
+			}
+			kc, ok := other.(*ssa.Const)
+			if !ok || kc.Value == nil {
+				continue
+			}
+			n, ok := constant.Int64Val(kc.Value)
+			if !ok || int(n) != caseIdx {
+				continue
+			}
+			for _, cr := range *cmp.Referrers() {
+				ifInstr, ok := cr.(*ssa.If)
+				if !ok || ifInstr.Cond != cmp || len(ifInstr.Block().Succs) != 2 {
+					continue
+				}
+				var succ *ssa.BasicBlock
+				if cmp.Op == token.EQL {
+					succ = ifInstr.Block().Succs[0]
+				} else {
+					succ = ifInstr.Block().Succs[1]
+				}
+				if ifInstr.Block().Succs[0] != ifInstr.Block().Succs[1] && len(succ.Preds) == 1 {
+					return succ
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// fieldStoredBetween reports whether a store to field fv can run strictly
+// after a and before b in the same function without looping back through a.
+func fieldStoredBetween(a, b ssa.Instruction, fv *types.Var) bool {
+	if a == nil || b == nil || fv == nil || a.Parent() == nil || a.Parent() != b.Parent() {
+		return false
+	}
+	for _, block := range a.Parent().Blocks {
+		for _, instr := range block.Instrs {
+			st, ok := instr.(*ssa.Store)
+			if !ok {
+				continue
+			}
+			fa, ok := st.Addr.(*ssa.FieldAddr)
+			if !ok || fieldVarOf(fa) != fv {
+				continue
+			}
+			if engine.MayPrecede(a, st, a) && engine.MayPrecede(st, b, a) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+type pubTarget struct {
+	base      ssa.Value
+	part      string
+	loadInstr ssa.Instruction // non-nil when unwrapped from a map-field load
+	fieldVar  *types.Var      // non-nil when unwrapped from a map-field load
+}
+
+func (p *protection) pubAccessOf(instr ssa.Instruction) (targets []pubTarget, write bool, pos token.Pos) {
 	pos = instr.Pos()
 	field := func(addr ssa.Value) {
 		if fa, ok := addr.(*ssa.FieldAddr); ok {
 			if fv := fieldVarOf(fa); fv != nil && !engine.IsSyncPrimitive(fv.Type()) {
-				base, part = fa.X, "."+fv.Name()
+				targets = append(targets, pubTarget{base: fa.X, part: "." + fv.Name()})
 			}
 		}
 	}
 	element := func(m ssa.Value) {
-		if isMap(m.Type()) {
-			base, part = m, "[*]"
+		if !isMap(m.Type()) {
+			return
+		}
+		targets = append(targets, pubTarget{base: m, part: "[*]"})
+		if ld, ok := m.(*ssa.UnOp); ok && ld.Op == token.MUL {
+			if fa, ok := ld.X.(*ssa.FieldAddr); ok {
+				if fv := fieldVarOf(fa); fv != nil && !engine.IsSyncPrimitive(fv.Type()) {
+					targets = append(targets, pubTarget{
+						base: fa.X, part: "." + fv.Name() + "[*]",
+						loadInstr: ld, fieldVar: fv,
+					})
+				}
+			}
 		}
 	}
 	switch x := instr.(type) {
@@ -363,10 +508,15 @@ func (p *protection) pubAccessOf(instr ssa.Instruction) (base ssa.Value, part st
 			pos = rng.Pos()
 		}
 	case *ssa.Call:
-		if b, ok := x.Call.Value.(*ssa.Builtin); ok && b.Name() == "delete" && len(x.Call.Args) > 0 {
-			write = true
-			element(x.Call.Args[0])
+		if b, ok := x.Call.Value.(*ssa.Builtin); ok && len(x.Call.Args) > 0 {
+			switch b.Name() {
+			case "delete":
+				write = true
+				element(x.Call.Args[0])
+			case "len":
+				element(x.Call.Args[0])
+			}
 		}
 	}
-	return base, part, write, pos
+	return targets, write, pos
 }
