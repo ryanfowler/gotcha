@@ -484,6 +484,7 @@ func isBoundedLoopCounter(phi *ssa.Phi, hdr *ssa.BasicBlock, loopBlocks map[*ssa
 		delta int64
 	}
 	var steps []backStep
+	var allStepping []backStep
 	for i, edge := range phi.Edges {
 		pred := hdr.Preds[i]
 		if !hdr.Dominates(pred) {
@@ -505,6 +506,7 @@ func isBoundedLoopCounter(phi *ssa.Phi, hdr *ssa.BasicBlock, loopBlocks map[*ssa
 				return false
 			}
 			stepDir = dir
+			allStepping = append(allStepping, backStep{pred: pred, val: edge, delta: delta})
 			continue
 		}
 		// Back-edge reachable from d MUST step phi (edge == phi is rejected!).
@@ -520,7 +522,9 @@ func isBoundedLoopCounter(phi *ssa.Phi, hdr *ssa.BasicBlock, loopBlocks map[*ssa
 			return false
 		}
 		stepDir = dir
-		steps = append(steps, backStep{pred: pred, val: edge, delta: delta})
+		bs := backStep{pred: pred, val: edge, delta: delta}
+		steps = append(steps, bs)
+		allStepping = append(allStepping, bs)
 	}
 	if stepDir == 0 || len(steps) == 0 {
 		return false
@@ -528,7 +532,10 @@ func isBoundedLoopCounter(phi *ssa.Phi, hdr *ssa.BasicBlock, loopBlocks map[*ssa
 
 	// Each back-edge reachable from d must be dominated by an exit branch in
 	// loopBlocks that compares phi or the edge's stepped value against a
-	// loop-invariant limit in the direction of stepDir.
+	// loop-invariant limit in the direction of stepDir. For an == exit, every
+	// stepping back-edge (including ones skipping d) must also have the same
+	// unit step and be dominated by the exit check so the counter cannot skip
+	// past the target value.
 	for _, st := range steps {
 		guarded := false
 		for b := range loopBlocks {
@@ -546,10 +553,24 @@ func isBoundedLoopCounter(phi *ssa.Phi, hdr *ssa.BasicBlock, loopBlocks map[*ssa
 			}
 			// exitTaken is the polarity of br.Cond that EXITS the loop.
 			exitTaken := exit0
-			if isDirectionConsistentExit(br.Cond, exitTaken, phi, st.val, st.delta, initVal, hasInit, loopBlocks) {
-				guarded = true
-				break
+			okExit, isEq := isDirectionConsistentExit(br.Cond, exitTaken, phi, st.val, st.delta, initVal, hasInit, loopBlocks)
+			if !okExit {
+				continue
 			}
+			if isEq {
+				allGuarded := true
+				for _, other := range allStepping {
+					if other.delta != st.delta || !b.Dominates(other.pred) {
+						allGuarded = false
+						break
+					}
+				}
+				if !allGuarded {
+					continue
+				}
+			}
+			guarded = true
+			break
 		}
 		if !guarded {
 			return false
@@ -558,7 +579,7 @@ func isBoundedLoopCounter(phi *ssa.Phi, hdr *ssa.BasicBlock, loopBlocks map[*ssa
 	return true
 }
 
-func isDirectionConsistentExit(cond ssa.Value, exitTaken bool, phi *ssa.Phi, stepVal ssa.Value, delta, initVal int64, hasInit bool, loopBlocks map[*ssa.BasicBlock]bool) bool {
+func isDirectionConsistentExit(cond ssa.Value, exitTaken bool, phi *ssa.Phi, stepVal ssa.Value, delta, initVal int64, hasInit bool, loopBlocks map[*ssa.BasicBlock]bool) (ok, isEq bool) {
 	for {
 		un, ok := cond.(*ssa.UnOp)
 		if !ok || un.Op != token.NOT {
@@ -568,7 +589,7 @@ func isDirectionConsistentExit(cond ssa.Value, exitTaken bool, phi *ssa.Phi, ste
 	}
 	bin, ok := cond.(*ssa.BinOp)
 	if !ok {
-		return false
+		return false, false
 	}
 	isCounter := func(v ssa.Value) bool {
 		if v == phi || v == stepVal {
@@ -585,52 +606,52 @@ func isDirectionConsistentExit(cond ssa.Value, exitTaken bool, phi *ssa.Phi, ste
 		limit = bin.X
 		op = flipComparisonOp(op)
 	} else {
-		return false
+		return false, false
 	}
 	if op == token.ILLEGAL || !isLoopInvariantVal(limit, loopBlocks, 0) {
-		return false
+		return false, false
 	}
 	if !exitTaken {
 		op = negateComparisonOp(op)
 	}
 	if op == token.ILLEGAL {
-		return false
+		return false, false
 	}
 	limitVal, hasLimit := intConstVal(limit)
 	if delta > 0 {
 		switch op {
 		case token.GTR, token.GEQ:
 			if hasInit && hasLimit && limitVal > initVal && uint64(limitVal-initVal)/uint64(delta) > maxBoundedCounterTrips {
-				return false
+				return false, false
 			}
-			return true
+			return true, false
 		case token.EQL:
 			if delta != 1 {
-				return false
+				return false, false
 			}
 			if hasInit && hasLimit {
-				return limitVal >= initVal && uint64(limitVal-initVal) <= maxBoundedCounterTrips
+				return limitVal >= initVal && uint64(limitVal-initVal) <= maxBoundedCounterTrips, true
 			}
-			return true
+			return true, true
 		}
 	} else {
 		switch op {
 		case token.LSS, token.LEQ:
 			if hasInit && hasLimit && initVal > limitVal && uint64(initVal-limitVal)/uint64(-delta) > maxBoundedCounterTrips {
-				return false
+				return false, false
 			}
-			return true
+			return true, false
 		case token.EQL:
 			if delta != -1 {
-				return false
+				return false, false
 			}
 			if hasInit && hasLimit {
-				return limitVal <= initVal && uint64(initVal-limitVal) <= maxBoundedCounterTrips
+				return limitVal <= initVal && uint64(initVal-limitVal) <= maxBoundedCounterTrips, true
 			}
-			return true
+			return true, true
 		}
 	}
-	return false
+	return false, false
 }
 
 func phiEntryIntConst(phi *ssa.Phi, hdr *ssa.BasicBlock) (int64, bool) {

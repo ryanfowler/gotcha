@@ -726,6 +726,20 @@ func LeakTwoReceivesSend(sig chan error) error {
 	<-ch
 	return nil
 }
+
+// Regression: two separate channel receives in hasCorrelatedCondition must not match.
+func LeakTwoReceivesCorrelatedClose(sig chan bool) {
+	ch := make(chan int)
+	if <-sig {
+		go func() {
+			for range ch { // want "waits forever for a close of the channel"
+			}
+		}()
+	}
+	if <-sig {
+		close(ch)
+	}
+}
 `)
 }
 
@@ -1493,6 +1507,48 @@ func SafeListenPacketDefer(addr string, buf []byte) (int, error) {
 	defer pc.Close()
 	n, _, err := pc.ReadFrom(buf)
 	return n, err
+}
+
+func LeakRepeatedLoopWrappedErr(addr string) error {
+	for {
+		conn, err := net.Dial("tcp", addr) // want "the network connection from Dial is not closed"
+		if err != nil {
+			err = io.ErrUnexpectedEOF
+		}
+		if err != nil {
+			return err
+		}
+		_, _ = conn.Write(nil)
+	}
+}
+
+func SafeLoopCloseWrappedErr(addr string) error {
+	for {
+		conn, err := net.Dial("tcp", addr)
+		if err != nil {
+			err = io.ErrUnexpectedEOF
+		}
+		if err != nil {
+			return err
+		}
+		_, _ = conn.Write(nil)
+		conn.Close()
+	}
+}
+
+func SafeRangeLoopCloseWrappedErr(addrs []string) error {
+	for _, a := range addrs {
+		conn, err := net.Dial("tcp", a)
+		if err != nil {
+			err = io.ErrUnexpectedEOF
+		}
+		if err != nil {
+			return err
+		}
+		_, _ = conn.Write(nil)
+		conn.Close()
+	}
+	return nil
 }
 `)
 }

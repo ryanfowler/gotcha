@@ -1360,7 +1360,7 @@ func sameCondExpr(a, b ssa.Value, depth int) bool {
 		return false
 	case *ssa.UnOp:
 		y, ok := b.(*ssa.UnOp)
-		return ok && x.Op == y.Op && sameCondExpr(x.X, y.X, depth+1)
+		return ok && x.Op == y.Op && x.Op != token.ARROW && sameCondExpr(x.X, y.X, depth+1)
 	case *ssa.FieldAddr:
 		y, ok := b.(*ssa.FieldAddr)
 		return ok && x.Field == y.Field && sameCondExpr(x.X, y.X, depth+1)
