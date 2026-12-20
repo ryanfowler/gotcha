@@ -1924,3 +1924,144 @@ func BadConditionalWait(c *StreamCtx, wait bool) error {
 	}
 	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
+
+func TestOutlierCalleeRelease(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import "sync"
+
+type Sub struct {
+	mu        sync.Mutex
+	wg        sync.WaitGroup
+	listeners []chan int
+	status    int
+}
+
+func (s *Sub) setStatus(st int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.status = st
+}
+
+func (s *Sub) registerListener(ch chan int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.listeners = append(s.listeners, ch)
+}
+
+func (s *Sub) registerDirect(ch chan int) {
+	s.mu.Lock()
+	s.listeners = append(s.listeners, ch)
+	s.mu.Unlock()
+}
+
+func (s *Sub) unlockThenRelock() {
+	s.mu.Unlock()
+	s.mu.Lock()
+}
+
+func (s *Sub) unlockOnly() {
+	s.mu.Unlock()
+}
+
+func (s *Sub) maybeLock(cond bool, ch chan int) {
+	if cond {
+		s.mu.Lock()
+		s.listeners = append(s.listeners, ch)
+		s.mu.Unlock()
+	}
+}
+
+func (s *Sub) stopAndWait() {
+	s.mu.Lock()
+	s.listeners = nil
+	s.mu.Unlock()
+	s.wg.Wait()
+}
+
+func (s *Sub) worker() {
+	defer s.wg.Done()
+	s.setStatus(1)
+}
+
+// Unsafe: reads status without lock right after helper acquires and releases s.mu.
+func (s *Sub) BadStatusChanged(ch chan int) bool {
+	s.registerListener(ch)
+	return s.status == 1 // want "Sub.status is read after registerListener released Sub.mu"
+}
+
+// Unsafe: reads status after helper with direct Lock/Unlock.
+func (s *Sub) BadDirectUnlockHelper(ch chan int) bool {
+	s.registerDirect(ch)
+	return s.status == 1 // want "Sub.status is read after registerDirect released Sub.mu"
+}
+
+// Unsafe: WaitGroup.Wait followed by helper lock/unlock before read must still report.
+func (s *Sub) BadHelperAfterWGWait(ch chan int) int {
+	s.wg.Add(1)
+	go s.worker()
+	s.wg.Wait()
+	s.registerListener(ch)
+	return s.status // want "Sub.status is read after registerListener released Sub.mu"
+}
+
+// Safe: helper returns with lock re-acquired.
+func (s *Sub) SafeUnlockThenRelockHelper() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.unlockThenRelock()
+	return s.status
+}
+
+// Safe: unlock-only helper does not prove caller lacked the lock.
+func (s *Sub) SafeUnlockOnlyHelper() int {
+	s.unlockOnly()
+	return s.status
+}
+
+// Safe: helper only conditionally locks/unlocks.
+func (s *Sub) SafeConditionalLockInHelper(cond bool, ch chan int) int {
+	s.maybeLock(cond, ch)
+	return s.status
+}
+
+// Safe: channel wait between helper call and read synchronizes the read.
+func (s *Sub) SafeWaitBetweenHelperAndRead(ch chan int, done <-chan struct{}) int {
+	s.registerListener(ch)
+	<-done
+	return s.status
+}
+
+// Safe: helper waits for workers before returning, so reading status after is synchronized.
+func (s *Sub) SafeAfterStopAndWait() int {
+	s.stopAndWait()
+	return s.status
+}
+
+// Safe: helper was called on a different Sub instance.
+func (s *Sub) SafeOtherSubHelper(other *Sub, ch chan int) int {
+	other.registerListener(ch)
+	return s.status
+}
+
+// Safe: conditional helper call does not dominate the read.
+func (s *Sub) SafeConditionalHelper(cond bool, ch chan int) int {
+	if cond {
+		s.registerListener(ch)
+	}
+	return s.status
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{
+		report.RuleUnlockedFieldAccess: true,
+		report.RuleUnlockedOutlier:     true,
+	}
+	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+}

@@ -432,6 +432,11 @@ func (r *runner) spawnOrReleaseBetween(fn *ssa.Function, waitCall ssa.Instructio
 					if r.localFuncMaySpawn(callee, nil) {
 						return true
 					}
+					if !g.global && !strings.HasPrefix(g.name, "^") && len(x.Call.Args) > 0 &&
+						unwrapSoleLocal(x.Call.Args[0]) == unwrapSoleLocal(a.touch.Addr.X) &&
+						r.calleeAcquiresAndReleases(callee, g.name) {
+						return true
+					}
 				} else if r.waits.CanWait(x) {
 					return true
 				}
@@ -496,13 +501,15 @@ type runner struct {
 	generated map[*token.File]bool
 	again     map[string]bool                       // the symbols that reportUsedAgain reported
 	callers   map[*ssa.Function][]*lockset.CallSite // static calls only
-	spawned   map[*ssa.Function]bool                // functions invoked directly by a go statement
+	funcInfo  map[*ssa.Function]*lockset.FuncInfo
+	spawned   map[*ssa.Function]bool // functions invoked directly by a go statement
 }
 
 func (r *runner) run() *Result {
 	r.generated = r.generatedFiles()
 	r.again = make(map[string]bool)
 	r.callers = make(map[*ssa.Function][]*lockset.CallSite)
+	r.funcInfo = make(map[*ssa.Function]*lockset.FuncInfo, len(r.locks.Funcs))
 	r.spawned = make(map[*ssa.Function]bool)
 	for _, fn := range r.prog.Funcs {
 		for _, b := range fn.Blocks {
@@ -516,6 +523,7 @@ func (r *runner) run() *Result {
 		}
 	}
 	for _, fi := range r.locks.Funcs {
+		r.funcInfo[fi.Fn] = fi
 		for _, site := range fi.Calls {
 			if callee := site.Instr.Common().StaticCallee(); callee != nil {
 				r.callers[callee] = append(r.callers[callee], site)
@@ -1207,24 +1215,150 @@ func (r *runner) reportAfterUnlock(s *structStats, f *fieldStats, a *access, wri
 		if len(writeLocks[g]) != writes {
 			continue
 		}
-		release := r.releaseBefore(a, g)
-		if release == nil {
+		if r.isBeforeUseOutlier(a, g) || r.wgWaitDominates(a, g) {
 			continue
 		}
+		var relPos token.Pos
+		var relLabel string
+		var relMsg string
 		name := r.guardName(s, f, g)
+		if release := r.releaseBefore(a, g); release != nil {
+			relPos = release.Pos
+			relLabel = "this function releases " + name + " here"
+			relMsg = fmt.Sprintf("after the function released %s", name)
+		} else if callPos, calleeName := r.calleeReleaseBefore(a, g); callPos.IsValid() {
+			relPos = callPos
+			relLabel = fmt.Sprintf("%s acquires and releases %s here", calleeName, name)
+			relMsg = fmt.Sprintf("after %s released %s", calleeName, name)
+		} else {
+			continue
+		}
 		verb := "read"
 		if a.touch.Kind == accessWrite {
 			verb = "written"
 		}
 		examples, evidence := r.examples(writeLocks[g], "writes with "+name+" held")
 		evidence = append(evidence,
-			report.Evidence{Pos: release.Pos, Label: "this function releases " + name + " here"},
+			report.Evidence{Pos: relPos, Label: relLabel},
 			report.Evidence{Pos: a.touch.Pos, Label: fmt.Sprintf("%s without %s", verb, name), Kind: report.StepConflict})
 		r.emit(s, report.RuleUnlockedOutlier, a.touch.Pos, r.symbol(a.touch.Fn, s, f),
 			fmt.Sprintf("%s.%s is %s after %s was released", s.obj.Name(), f.name, verb, name),
-			fmt.Sprintf("field %s.%s is %s after the function released %s, which every write to the field holds (e.g. %s)",
-				s.obj.Name(), f.name, verb, name, examples), evidence, r.claim(a, writeLocks[g]))
+			fmt.Sprintf("field %s.%s is %s %s, which every write to the field holds (e.g. %s)",
+				s.obj.Name(), f.name, verb, relMsg, examples), evidence, r.claim(a, writeLocks[g]))
 		return true
+	}
+	return false
+}
+
+// calleeReleaseBefore returns a dominating synchronous non-waiting call in
+// a.touch.Fn to a same-package method on the exact same struct object that
+// unconditionally acquires and releases lock g on every normal return path
+// without returning with g held, and with no wait between the call and a.
+func (r *runner) calleeReleaseBefore(a *access, g guardID) (token.Pos, string) {
+	if g.global || strings.HasPrefix(g.name, "^") || a.touch.Addr == nil {
+		return token.NoPos, ""
+	}
+	fi := r.funcInfo[a.touch.Fn]
+	if fi == nil {
+		return token.NoPos, ""
+	}
+	at := a.touch.At()
+	base := unwrapSoleLocal(a.touch.Addr.X)
+	for _, site := range fi.Calls {
+		call, ok := site.Instr.(*ssa.Call)
+		if !ok || call.Call.IsInvoke() || len(call.Call.Args) == 0 {
+			continue
+		}
+		if !engine.Dominates(call, at) || r.waits.CanWait(call) || r.waitsBetween(call, at) {
+			continue
+		}
+		if unwrapSoleLocal(call.Call.Args[0]) != base {
+			continue
+		}
+		callee := call.Call.StaticCallee()
+		if callee == nil || !r.calleeAcquiresAndReleases(callee, g.name) {
+			continue
+		}
+		return call.Pos(), callee.Name()
+	}
+	return token.NoPos, ""
+}
+
+// calleeAcquiresAndReleases reports whether callee is a same-package method
+// that unconditionally acquires and releases lock field lockField on its
+// receiver on every normal return path, without returning with it held.
+func (r *runner) calleeAcquiresAndReleases(callee *ssa.Function, lockField string) bool {
+	if callee == nil || callee.Signature.Recv() == nil || len(callee.Blocks) == 0 ||
+		callee.Pkg == nil || callee.Pkg.Pkg != r.pass.Pkg {
+		return false
+	}
+	calleeFI := r.funcInfo[callee]
+	if calleeFI == nil {
+		return false
+	}
+	// Reject if callee can return with any locally acquired lock still held.
+	if len(calleeFI.Returns) > 0 {
+		return false
+	}
+	var rets []*ssa.Return
+	for _, b := range callee.Blocks {
+		if b == callee.Recover || (b != callee.Blocks[0] && len(b.Preds) == 0) {
+			continue
+		}
+		for _, instr := range b.Instrs {
+			if ret, ok := instr.(*ssa.Return); ok {
+				rets = append(rets, ret)
+			}
+		}
+	}
+	if len(rets) == 0 {
+		return false
+	}
+	var acqs []*lockset.LockAcquire
+	for _, acq := range calleeFI.Acquires {
+		if !acq.Key.IsGlobal() && acq.Key.ParamIdx == 0 && acq.Key.FieldPath == lockField && acq.Instr != nil {
+			acqs = append(acqs, acq)
+		}
+	}
+	var rels []*lockset.LockRelease
+	for _, rel := range calleeFI.Releases {
+		if !rel.Key.IsGlobal() && rel.Key.ParamIdx == 0 && rel.Key.FieldPath == lockField && rel.Instr != nil && !rel.MaybeDefer {
+			rels = append(rels, rel)
+		}
+	}
+	if len(acqs) == 0 || len(rels) == 0 {
+		return false
+	}
+	dominatesAllRets := func(instr ssa.Instruction) bool {
+		for _, ret := range rets {
+			if !engine.Dominates(instr, ret) {
+				return false
+			}
+		}
+		return true
+	}
+	for _, acq := range acqs {
+		if !dominatesAllRets(acq.Instr) {
+			continue
+		}
+		for _, rel := range rels {
+			if !engine.Dominates(acq.Instr, rel.Instr) || !dominatesAllRets(rel.Instr) {
+				continue
+			}
+			if !rel.IsDefer {
+				reacquired := false
+				for _, acq2 := range acqs {
+					if acq2 != acq && engine.MayPrecede(rel.Instr, acq2.Instr, nil) {
+						reacquired = true
+						break
+					}
+				}
+				if reacquired {
+					continue
+				}
+			}
+			return true
+		}
 	}
 	return false
 }
