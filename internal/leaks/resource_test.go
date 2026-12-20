@@ -928,6 +928,7 @@ import (
 	"archive/zip"
 	"context"
 	"database/sql"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -1079,6 +1080,50 @@ func SafeZipOpen(name string) (fs.File, error) {
 		return nil, err
 	}
 	return rc.Open("a")
+}
+
+func LeakRootOpenReturned(dir string) (*os.File, error) {
+	r, err := os.OpenRoot(dir) // want "the root directory from OpenRoot is not closed"
+	if err != nil {
+		return nil, err
+	}
+	return r.Open("a")
+}
+
+func LeakRootOpenStored(dir string, use func(*os.File)) error {
+	r, err := os.OpenRoot(dir) // want "the root directory from OpenRoot is not closed"
+	if err != nil {
+		return err
+	}
+	f, err := r.Open("a")
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	use(f)
+	return nil
+}
+
+func LeakZipOpenErrReturned(name string) error {
+	rc, err := zip.OpenReader(name) // want "the zip reader from OpenReader is not closed"
+	if err != nil {
+		return err
+	}
+	_, err = rc.Open("a")
+	return err
+}
+
+func LeakZipOpenRead(name string) ([]byte, error) {
+	rc, err := zip.OpenReader(name) // want "the zip reader from OpenReader is not closed"
+	if err != nil {
+		return nil, err
+	}
+	f, err := rc.Open("a")
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(f)
 }
 `)
 }
@@ -1339,6 +1384,115 @@ func LeakErrPhiLoopAfterCall(addr string, seed error) error {
 		}
 		last = nil
 	}
+}
+
+func LeakDialTCP(raddr *net.TCPAddr) error {
+	conn, err := net.DialTCP("tcp", nil, raddr) // want "the network connection from DialTCP is not closed"
+	if err != nil {
+		return err
+	}
+	return conn.CloseWrite()
+}
+
+func LeakDialTCPPromotedWrite(raddr *net.TCPAddr) error {
+	conn, err := net.DialTCP("tcp", nil, raddr) // want "the network connection from DialTCP is not closed"
+	if err != nil {
+		return err
+	}
+	_, err = conn.Write([]byte("x"))
+	return err
+}
+
+func LeakDialTCPEarlyReturnWithPromotedClose(raddr *net.TCPAddr) error {
+	conn, err := net.DialTCP("tcp", nil, raddr) // want "the network connection from DialTCP is not closed"
+	if err != nil {
+		return err
+	}
+	if err := conn.SetNoDelay(true); err != nil {
+		return err
+	}
+	return conn.Close()
+}
+
+func LeakListenUDPPromotedLocalAddr() (int, error) {
+	conn, err := net.ListenUDP("udp", nil) // want "the packet connection from ListenUDP is not closed"
+	if err != nil {
+		return 0, err
+	}
+	return conn.LocalAddr().(*net.UDPAddr).Port, nil
+}
+
+func SafeDialTCPDeferPromotedClose(raddr *net.TCPAddr) error {
+	conn, err := net.DialTCP("tcp", nil, raddr)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	_, err = conn.Write([]byte("x"))
+	return err
+}
+
+func SafeDialTCPDeferClosurePromotedClose(raddr *net.TCPAddr) error {
+	conn, err := net.DialTCP("tcp", nil, raddr)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	_, err = conn.Write([]byte("x"))
+	return err
+}
+
+func SafeListenUnixFile(laddr *net.UnixAddr) (interface{}, error) {
+	ln, err := net.ListenUnix("unix", laddr)
+	if err != nil {
+		return nil, err
+	}
+	return ln.File()
+}
+
+func LeakListenPacket(addr string, buf []byte) (int, error) {
+	pc, err := net.ListenPacket("udp", addr) // want "the packet connection from ListenPacket is not closed"
+	if err != nil {
+		return 0, err
+	}
+	n, _, err := pc.ReadFrom(buf)
+	return n, err
+}
+
+func LeakListenUDP(laddr *net.UDPAddr, buf []byte) (int, error) {
+	conn, err := net.ListenUDP("udp", laddr) // want "the packet connection from ListenUDP is not closed"
+	if err != nil {
+		return 0, err
+	}
+	n, _, err := conn.ReadFromUDP(buf)
+	return n, err
+}
+
+func LeakListenTCP(laddr *net.TCPAddr) error {
+	ln, err := net.ListenTCP("tcp", laddr) // want "the network listener from ListenTCP is not closed"
+	if err != nil {
+		return err
+	}
+	_, err = ln.AcceptTCP()
+	return err
+}
+
+func SafeDialTCPFile(raddr *net.TCPAddr) (interface{}, error) {
+	conn, err := net.DialTCP("tcp", nil, raddr)
+	if err != nil {
+		return nil, err
+	}
+	return conn.File()
+}
+
+func SafeListenPacketDefer(addr string, buf []byte) (int, error) {
+	pc, err := net.ListenPacket("udp", addr)
+	if err != nil {
+		return 0, err
+	}
+	defer pc.Close()
+	n, _, err := pc.ReadFrom(buf)
+	return n, err
 }
 `)
 }
