@@ -48,6 +48,11 @@ func TestUsedBefore(t *testing.T) {
 	analysistest.Run(t, testdata(t), locks.NewAnalyzer(cfg), "inference/before")
 }
 
+// TestUnknownCallers tests functions whose callers the analysis does not know.
+func TestUnknownCallers(t *testing.T) {
+	analysistest.Run(t, testdata(t), locks.Analyzer, "inference/unknown")
+}
+
 // TestTraps checks code that looks unsafe and is not: no diagnostics.
 func TestTraps(t *testing.T) {
 	analysistest.Run(t, testdata(t), locks.Analyzer, "inference/traps")

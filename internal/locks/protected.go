@@ -517,7 +517,7 @@ func (p *protection) class(fn *ssa.Function, k engine.LockKey) (lockClass, bool)
 func (p *protection) guards(d datum) (locks map[lockClass][]*dataAccess) {
 	first := true
 	for _, a := range p.data[d] {
-		if !a.write || a.private {
+		if !a.write || a.private || beforeUse(a.base, a.instr) {
 			continue
 		}
 		if !a.certain && len(a.locks) == 0 {
@@ -563,7 +563,7 @@ func (p *protection) check(d datum) {
 	var found []violation
 	seen := make(map[*ssa.Function]bool)
 	for _, a := range p.data[d] {
-		if a.private || seen[a.fi.Fn] || p.reported[a.pos] {
+		if a.private || seen[a.fi.Fn] || p.reported[a.pos] || a.write && beforeUse(a.base, a.instr) {
 			continue
 		}
 		for _, c := range slices.Sorted(maps.Keys(locks)) {
@@ -734,7 +734,7 @@ func (p *protection) wrongLock(a *dataAccess, c lockClass, locks map[lockClass][
 		}
 	}
 	// A caller can hold a lock that has no name in this function.
-	if !a.certain && !ast.IsExported(engine.Frame(a.fi.Fn).Name()) && !p.startsWithoutLock(a.fi.Fn, nil) {
+	if !a.certain && !ast.IsExported(engine.Frame(a.fi.Fn).Name()) && !p.startsWithoutLock(a.fi.Fn, "", nil) {
 		return false
 	}
 	// The object must be shared: the function gets it from shared data,
@@ -750,7 +750,7 @@ func (p *protection) wrongLock(a *dataAccess, c lockClass, locks map[lockClass][
 	}
 	// One write must run without any lock of the access.
 	return slices.ContainsFunc(locks[c], func(w *dataAccess) bool {
-		if !p.ownLock(w, c) || w.point.LocalUnknown || (!w.certain && !ast.IsExported(engine.Frame(w.fi.Fn).Name()) && !p.startsWithoutLock(w.fi.Fn, nil)) {
+		if !p.ownLock(w, c) || w.point.LocalUnknown || (!w.certain && !ast.IsExported(engine.Frame(w.fi.Fn).Name()) && !p.startsWithoutLock(w.fi.Fn, "", nil)) {
 			return false
 		}
 		for g := range a.locks {
@@ -769,7 +769,7 @@ func (p *protection) unlocked(a *dataAccess, c lockClass, writes []*dataAccess) 
 	if len(a.locks) > 0 || len(a.maybe) > 0 || a.point.LocalUnknown || a.own == "" || p.waitsBefore(a.instr, nil) {
 		return nil, nil
 	}
-	if !a.certain && !p.startsWithoutLock(a.fi.Fn, nil) {
+	if !a.certain && !p.startsWithoutLock(a.fi.Fn, c, nil) {
 		return nil, nil
 	}
 	if !strings.HasPrefix(string(c), p.pass.Pkg.Name()+"."+a.own+".") {
@@ -797,8 +797,9 @@ func (p *protection) unlocked(a *dataAccess, c lockClass, writes []*dataAccess) 
 
 // startsWithoutLock reports whether fn starts with no lock held, although
 // some of its callers are not known. Other code that calls an exported
-// function does not know the locks of the package.
-func (p *protection) startsWithoutLock(fn *ssa.Function, seen map[*ssa.Function]bool) bool {
+// function does not know the locks of the package. With a lock class c, a
+// function that takes c itself also starts without it.
+func (p *protection) startsWithoutLock(fn *ssa.Function, c lockClass, seen map[*ssa.Function]bool) bool {
 	if seen[fn] {
 		return true
 	}
@@ -806,12 +807,15 @@ func (p *protection) startsWithoutLock(fn *ssa.Function, seen map[*ssa.Function]
 		seen = make(map[*ssa.Function]bool)
 	}
 	seen[fn] = true
+	if c != "" && p.takesFirst(fn, c) {
+		return true
+	}
 	known := len(p.sched.starts[fn]) > 0
 	for _, site := range p.sched.callers[fn] {
 		if p.inTestFile(site.Caller.Pos()) {
 			continue
 		}
-		if site.Held.MayHold() || !p.startsWithoutLock(site.Caller, seen) {
+		if site.Held.MayHold() || !p.startsWithoutLock(site.Caller, c, seen) {
 			return false
 		}
 		known = true

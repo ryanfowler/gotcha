@@ -93,7 +93,7 @@ packages.
 | `unlocked-access-outlier` (opt-in) | `locks` | A field that is accessed without the mutex that most accesses hold, or after the function released the mutex that all writes hold |
 | `protected-data` (opt-in) | `locks` | Data that is used after the release of its lock, with a different lock held, or with no lock; a shared object that is changed in place while other code reads it |
 | `goroutine-race` | `races` | A variable that goroutines share without synchronization |
-| `request-race` | `races` | Data of a server that concurrent requests change without a lock |
+| `request-race` | `races` | Data of a server that requests, or a goroutine in the background, change without a lock while other requests use it |
 | `lazy-init-race` (opt-in) | `races` | Data of a server that the first request sets without a lock. The code is correct if other code always sets the data before the first request |
 | `close-send-race` | `races` | A channel that is closed while another goroutine can send on it or close it |
 | `double-close` | `races` | A channel that is closed more than once on the same execution path |
@@ -191,6 +191,15 @@ The proof has one limit. If your program makes two servers of one type, the two
 runs can use different servers.
 
 For the best result, name all the packages of the program: use `./...`.
+
+### Names of locked functions
+
+Sometimes gotcha does not see all the callers of a method, for example because
+the code stores the method in a field. If the name of the method ends in
+`Locked`, such as `resetLocked`, gotcha then assumes that the callers hold the
+mutex of the receiver. This is the field `mu`, an embedded mutex, or the only
+mutex of the struct. gotcha does not use this convention for a type if one of its
+`Locked` methods takes that mutex itself.
 
 ### Select rules
 

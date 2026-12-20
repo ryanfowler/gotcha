@@ -233,6 +233,7 @@ type server struct {
 
 	n, ignored int
 	quiet, idle int
+	mixed      int
 	debug      bool
 	done       bool
 	total      atomic.Int64
@@ -265,6 +266,7 @@ func main() {
 		"/visit": s.visit, "/found": s.visitFound, "/copy": s.changeCopy,
 		"/full": s.full, "/record": s.record, "/prepare": s.prepare,
 		"/debug": s.unlessDebug, "/empty": s.ifEmpty,
+		"/mixed": s.mixedFree, "/mixedlocked": s.mixedLocked,
 	} {
 		http.HandleFunc(path, h)
 	}
@@ -275,6 +277,9 @@ func (s *server) count(w http.ResponseWriter, r *http.Request)    { s.state.Coun
 func (s *server) see(w http.ResponseWriter, r *http.Request)      { s.state.See(r.URL.Path) }
 func (s *server) unlessDebug(w http.ResponseWriter, r *http.Request) { if !s.debug { s.quiet++ } }
 func (s *server) ifEmpty(w http.ResponseWriter, r *http.Request)     { if len(s.labels) == 0 { s.addIdle() } }
+func (s *server) mixedFree(w http.ResponseWriter, r *http.Request)   { s.addMixed() }
+func (s *server) mixedLocked(w http.ResponseWriter, r *http.Request) { s.mu.Lock(); s.addMixed(); s.mu.Unlock() }
+func (s *server) addMixed()                                          { s.mixed++ } // one of two callers has the lock
 func (s *server) addIdle()                                           { s.idle++ }
 func (s *server) lazyInit(w http.ResponseWriter, r *http.Request) { s.state.Lazy() }
 func (s *server) prepare(w http.ResponseWriter, r *http.Request)  { s.state.Prepare() }
@@ -409,6 +414,7 @@ func (s *server) ignore(w http.ResponseWriter, r *http.Request) {
 		"(*State).Lazy":         report.ConsequenceWrong,
 		"(*server).global":      report.ConsequenceWrong,
 		"(*server).unlessDebug": report.ConsequenceWrong,
+		"(*server).addMixed":    report.ConsequenceWrong,
 		"(*server).addIdle":     report.ConsequenceWrong,
 		"(*server).own":         report.ConsequenceWrong,
 	}
@@ -416,6 +422,110 @@ func (s *server) ignore(w http.ResponseWriter, r *http.Request) {
 		if want[f.Symbol] != f.Consequence || likely[f.Symbol] != (f.Confidence == report.ConfidenceLikely) || f.Exposure != report.ExposureRequest ||
 			(f.Rule == report.RuleLazyInitRace) != (f.Symbol == "(*State).Lazy") {
 			t.Errorf("%s:%d: %s (%s, %s, %s)", f.File, f.Line, f.Message, f.Consequence, f.Confidence, f.Exposure)
+		}
+		delete(want, f.Symbol)
+	}
+	for symbol := range want {
+		t.Errorf("no finding for %s", symbol)
+	}
+}
+
+// TestGoroutineRace tests data that a goroutine changes while requests use it.
+func TestGoroutineRace(t *testing.T) {
+	module(t, map[string]string{
+		"cache/cache.go": `package cache
+
+type Config struct{ Limit int }
+
+type Cache struct {
+	Config *Config
+	Start  *Config
+	Round  int
+	Ready  chan *Config
+	Answer *Config
+}
+
+func (c *Cache) Reload()        { c.Config = &Config{Limit: 1} }
+func (c *Cache) Limit() int     { return c.Config.Limit }
+func (c *Cache) First() int     { return c.Start.Limit }
+func (c *Cache) Received() int  { <-c.Ready; return c.Answer.Limit }
+`,
+		"main.go": `package main
+
+import (
+	"fmt"
+	"net/http"
+	"sync"
+	"time"
+
+	"example.com/demo/cache"
+)
+
+type server struct {
+	cache *cache.Cache
+	hosts map[string]int
+
+	mu   sync.Mutex
+	name string
+}
+
+func main() {
+	s := &server{cache: &cache.Cache{}, hosts: map[string]int{}}
+	go s.refresh()
+	go s.reply()
+	http.HandleFunc("/limit", s.limit)
+	http.HandleFunc("/session", s.session)
+	http.ListenAndServe("localhost:0", nil)
+}
+
+func (s *server) refresh() {
+	s.cache.Start = &cache.Config{} // one time only
+	for {
+		time.Sleep(time.Second)
+		s.cache.Reload()
+		s.hosts["a"]++
+		s.cache.Round++ // only this goroutine uses it
+		s.mu.Lock()
+		s.name = "b"
+		s.mu.Unlock()
+	}
+}
+
+func (s *server) reply() {
+	for {
+		time.Sleep(time.Second)
+		s.cache.Answer = &cache.Config{}
+		s.cache.Ready <- nil
+	}
+}
+
+func (s *server) limit(w http.ResponseWriter, r *http.Request) {
+	fmt.Fprintln(w, s.cache.Limit(), s.cache.First(), s.cache.Received(), s.hosts["a"])
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fmt.Fprintln(w, s.name)
+}
+
+type session struct{ ticks int }
+
+func (s *server) session(w http.ResponseWriter, r *http.Request) {
+	x := &session{}
+	go x.count()
+	fmt.Fprintln(w, x.ticks)
+}
+
+func (x *session) count() { for { time.Sleep(time.Second); x.ticks++ } }
+`,
+	})
+	_, out, errOut := gotcha(t, "-format=json", "-enable=request-race", "./...")
+	var rep report.Report
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatalf("%v\n%s%s", err, out, errOut)
+	}
+	want := map[string]string{"(*Cache).Reload": "cache.Cache.Config", "(*server).refresh": "main.server.hosts"}
+	for _, f := range rep.Findings {
+		if what := want[f.Symbol]; what == "" || !strings.Contains(f.Message, what) || !strings.Contains(f.Trigger, "refresh") {
+			t.Errorf("%s:%d: %s (%s)", f.File, f.Line, f.Message, f.Trigger)
 		}
 		delete(want, f.Symbol)
 	}

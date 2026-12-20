@@ -57,7 +57,12 @@ type binding struct {
 	path  string
 	// locked is true if a caller can hold a lock during the run.
 	locked bool
-	loop   loop
+	// guarded is true if other runs of a caller possibly cannot make this run
+	// at the same time; see guards.
+	guarded bool
+	loop    loop
+	// again is true if the goroutine of loop makes the run again and again.
+	again bool
 }
 
 // loop names the goroutine that makes a run, with the function that starts it.
@@ -222,6 +227,23 @@ func (p *Program) findEarly() {
 	}
 }
 
+// knows reports whether p.shared has b for fn, or a binding that differs from b
+// only in that it shows more: less protection, or more runs.
+func (p *Program) knows(fn string, b binding) bool {
+	for _, locked := range []bool{false, b.locked} {
+		for _, guarded := range []bool{false, b.guarded} {
+			for _, again := range []bool{true, b.again} {
+				k := b
+				k.locked, k.guarded, k.again = locked, guarded, again
+				if _, ok := p.shared[fn][k]; ok {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // findShared follows the objects that all the requests share from the handlers
 // to the functions that they call.
 func (p *Program) findShared() {
@@ -234,7 +256,7 @@ func (p *Program) findShared() {
 		if p.shared[fn] == nil {
 			p.shared[fn] = make(map[binding]origin)
 		}
-		if _, ok := p.shared[fn][b]; ok || len(p.shared[fn]) >= maxObjects || strings.Count(b.path, ".") >= maxDepth {
+		if p.knows(fn, b) || len(p.shared[fn]) >= maxObjects || strings.Count(b.path, ".") >= maxDepth {
 			return
 		}
 		p.shared[fn][b] = from
@@ -267,7 +289,8 @@ func (p *Program) findShared() {
 				continue
 			}
 			to := s.b
-			to.locked = to.locked || c.Locked
+			to.locked, to.guarded = to.locked || c.Locked, to.guarded || c.Guarded
+			to.again = to.again || c.Again && to.loop != loop{}
 			if c.Same || to.param == noParam {
 				bind(callee, to, from)
 			}
@@ -280,9 +303,9 @@ func (p *Program) findShared() {
 					path = join(path, recv)
 				}
 				if arg.Global != "" && s.b.param == noParam {
-					bind(callee, binding{i, "var " + arg.Global, path, to.locked, s.b.loop}, from)
+					bind(callee, binding{i, "var " + arg.Global, path, to.locked, to.guarded, s.b.loop, to.again}, from)
 				} else if arg.Global == "" && arg.Param == s.b.param {
-					bind(callee, binding{i, s.b.root, join(s.b.path, path), to.locked, s.b.loop}, from)
+					bind(callee, binding{i, s.b.root, join(s.b.path, path), to.locked, to.guarded, s.b.loop, to.again}, from)
 				}
 			}
 		}
@@ -391,7 +414,7 @@ func shortName(id string) string {
 func (p *Program) concurrent(c *report.Claim) (use, change run, ok bool) {
 	objects := p.objects(c.Use)
 	for _, o := range sortedObjects(objects) {
-		if o.locked || hasElement(o.path) {
+		if o.locked || o.guarded || hasElement(o.path) {
 			continue
 		}
 		for _, w := range c.Changes {
@@ -414,7 +437,9 @@ func (p *Program) concurrent(c *report.Claim) (use, change run, ok bool) {
 type object struct {
 	root, path string
 	locked     bool
+	guarded    bool // see binding
 	loop       loop
+	again      bool // see binding
 }
 
 // sortedObjects returns the objects of m in a fixed order. An object that comes
@@ -424,14 +449,14 @@ func sortedObjects(m map[object]origin) []object {
 	for o := range m {
 		out = append(out, o)
 	}
-	locked := func(o object) int {
-		if o.locked {
+	order := func(flag bool) int {
+		if flag {
 			return 1
 		}
 		return 0
 	}
 	slices.SortFunc(out, func(a, b object) int {
-		return cmp.Or(cmp.Compare(a.root, b.root), cmp.Compare(a.path, b.path), cmp.Compare(a.loop.fn, b.loop.fn), cmp.Compare(a.loop.in, b.loop.in), cmp.Compare(locked(a), locked(b)))
+		return cmp.Or(cmp.Compare(a.root, b.root), cmp.Compare(a.path, b.path), cmp.Compare(a.loop.fn, b.loop.fn), cmp.Compare(a.loop.in, b.loop.in), cmp.Compare(order(a.locked), order(b.locked)), cmp.Compare(order(a.guarded), order(b.guarded)), cmp.Compare(order(a.again), order(b.again)))
 	})
 	return out
 }
@@ -444,9 +469,9 @@ func (p *Program) objects(a report.Access) map[object]origin {
 		var o object
 		switch {
 		case a.Object.Global != "" && b.param == noParam:
-			o = object{"var " + a.Object.Global, a.Object.Path, b.locked, b.loop}
+			o = object{"var " + a.Object.Global, a.Object.Path, b.locked, b.guarded, b.loop, b.again}
 		case a.Object.Global == "" && a.Object.Param == b.param:
-			o = object{b.root, join(b.path, a.Object.Path), b.locked, b.loop}
+			o = object{b.root, join(b.path, a.Object.Path), b.locked, b.guarded, b.loop, b.again}
 		default:
 			continue
 		}

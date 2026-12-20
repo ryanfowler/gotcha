@@ -245,7 +245,7 @@ func (p *protection) apart(w, r snapshotUse) bool {
 
 func (p *protection) holdsNone(u snapshotUse) bool {
 	return len(u.point.Locks) == 0 && len(u.point.Maybe) == 0 && !u.point.LocalUnknown &&
-		(!u.point.Unknown || p.startsWithoutLock(u.fi.Fn, nil))
+		(!u.point.Unknown || p.startsWithoutLock(u.fi.Fn, "", nil))
 }
 
 // snapshotUse returns the access that instr makes to an object from an

@@ -101,11 +101,46 @@ type fieldStats struct {
 }
 
 // everyWriteHolds reports whether every counted write to the field
-// holds lock g in some mode.
+// holds lock g in some mode. A write before the first use
+// proves nothing.
 func (f *fieldStats) everyWriteHolds(g guardID) bool {
 	for _, a := range f.accesses {
-		if _, holds := a.guards[g]; a.counted() && a.touch.Kind == accessWrite && !holds {
+		if _, holds := a.guards[g]; a.counted() && a.touch.Kind == accessWrite && !holds && !beforeUse(a.touch.Addr, a.touch.At()) {
 			return false
+		}
+	}
+	return true
+}
+
+// beforeUse reports whether the instruction at writes to an object that other
+// code seldom uses already: the function makes the object, or it is a method that
+// completes a new object. Such a write does not show which lock protects the
+// data.
+func beforeUse(addr ssa.Value, at ssa.Instruction) bool {
+	fn := engine.Frame(at.Parent())
+	if fn.Signature.Recv() != nil {
+		switch strings.ToLower(fn.Name()) {
+		case "init", "initialize", "setup":
+			return true
+		}
+	}
+	return constructs(addr, at)
+}
+
+// constructs reports whether the instruction at writes to an object that its
+// function makes, and no goroutine that the function starts can run before. Other
+// code can already refer to the object, but it seldom uses an object that is
+// not complete.
+func constructs(addr ssa.Value, at ssa.Instruction) bool {
+	object, ok := engine.ObjectRoot(addr).(*ssa.Alloc)
+	if !ok || object.Parent() != at.Parent() {
+		return false
+	}
+	for _, b := range at.Parent().Blocks {
+		for _, instr := range b.Instrs {
+			if _, starts := instr.(*ssa.Go); starts && engine.MayPrecede(instr, at, object) {
+				return false
+			}
 		}
 	}
 	return true
@@ -506,9 +541,36 @@ func (r *runner) reportField(s *structStats, f *fieldStats) {
 	}
 }
 
+// checkedBefore reports whether the function of write a reads the field with
+// lock g held before the write.
+func (f *fieldStats) checkedBefore(a *access, g guardID) bool {
+	return slices.ContainsFunc(f.accesses, func(r *access) bool {
+		_, holds := r.guards[g]
+		return holds && r.touch.Kind != accessWrite && r.touch.Fn == a.touch.Fn && engine.Dominates(r.touch.At(), a.touch.At())
+	})
+}
+
+// choosesMode reports whether the function of a also takes lock g
+// exclusively, for an earlier step. The author then knows that a read lock does not exclude the same
+// function: something else lets only one goroutine call it.
+func (r *runner) choosesMode(a *access, g guardID) bool {
+	return slices.ContainsFunc(r.releases[a.touch.Fn], func(l *lockset.LockRelease) bool {
+		id, ok := guardOf(a.touch, l.Key)
+		return ok && id == g && l.Mode == facts.LockExclusive && engine.MayPrecede(l.Instr, a.touch.At(), nil)
+	})
+}
+
 // writeUnderRLock reports whether a is a write that holds lock g only in
 // shared mode. g is the inferred guard, or a lock that every counted
-// write to the field holds and at least one holds exclusively.
+// write to the field holds. At least one of these writes holds it exclusively,
+// or the function first reads the field under g:
+//
+//	w.mu.RLock()
+//	defer w.mu.RUnlock()
+//	if w.done {
+//		return
+//	}
+//	w.done = true // two calls can do this at the same time
 //
 // A write that also holds another lock exclusively is accepted: that
 // lock may be the real write guard. A write whose lock state is not
@@ -521,10 +583,10 @@ func (r *runner) writeUnderRLock(f *fieldStats, a *access, writeLocks map[guardI
 	}
 	ids := slices.SortedFunc(maps.Keys(a.guards), compareGuards)
 	for _, g := range ids {
-		if a.guards[g].mode != facts.LockShared || a.holdsOtherExclusive(g) {
+		if a.guards[g].mode != facts.LockShared || a.holdsOtherExclusive(g) || r.choosesMode(a, g) {
 			continue
 		}
-		if (f.hasGuard && f.guard == g) || (len(writeLocks[g]) > 0 && f.everyWriteHolds(g)) {
+		if (f.hasGuard && f.guard == g) || (len(writeLocks[g]) > 0 || f.checkedBefore(a, g)) && f.everyWriteHolds(g) {
 			return g, true
 		}
 	}

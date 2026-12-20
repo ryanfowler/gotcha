@@ -33,11 +33,16 @@ type use struct {
 	Write  bool          `json:"w,omitempty"`
 	// Free is true if the function holds no lock. A caller can hold one.
 	Free bool `json:"r,omitempty"`
+	// Guarded is true for a Free use that other runs of the same function
+	// possibly cannot make at the same time; see guards.
+	Guarded bool `json:"b,omitempty"`
 	// Map is true for a change of the elements of a map.
 	Map bool `json:"m,omitempty"`
 	// Append is true for a call of append that does not assign its result to the
 	// same slice. It writes behind the last element of the slice.
 	Append bool `json:"a,omitempty"`
+	// Again is true for a write in a loop.
+	Again bool `json:"g,omitempty"`
 	// Lazy is true for a write that occurs only if a variable has no value yet.
 	Lazy   bool   `json:"z,omitempty"`
 	File   string `json:"file"`
@@ -114,6 +119,12 @@ func (d *data) add(name, consequence string, fn *ssa.Function, pos token.Pos, u 
 	d.byName[name].Uses = append(d.byName[name].Uses, u)
 }
 
+// free reports whether the function itself holds no lock at a point, and not all
+// its callers hold one. The calls tell which callers do; see call.
+func free(point lockset.Point) bool {
+	return len(point.Locks) == 0 && !point.Held.MayHold() && !point.LocalUnknown
+}
+
 // extend adds a call of append that extends a shared slice in place, as in
 //
 //	key := append(account.hash, password...)
@@ -136,7 +147,8 @@ func (d *data) extend(fi *lockset.FuncInfo, call *ssa.Call, locks guards) {
 		return
 	}
 	u := use{Object: object, Write: true, Append: true}
-	u.Free = len(point.Locks) == 0 && len(point.Maybe) == 0 && !point.LocalUnknown && !locks.protect(call)
+	u.Free = free(point)
+	u.Guarded = locks.protect(call)
 	name := object.Global + "." + object.Path
 	if object.Global == "" {
 		name = engine.Frame(fi.Fn).Params[object.Param].Name() + "." + object.Path
@@ -249,9 +261,10 @@ func assignsBack(v ssa.Value, object report.Object, seen map[ssa.Value]bool) boo
 }
 
 // function adds the data that one function uses. Package runtime has its own
-// locks, and can stop all the other goroutines. Thus it has no shared data here.
+// locks, and can stop all the other goroutines. Package internal/sync contains
+// the locks of package sync. Thus they have no shared data here.
 func (d *data) function(fi *lockset.FuncInfo) {
-	if path := d.pkg.Pkg.Path(); path == "runtime" || strings.HasPrefix(path, "internal/runtime/") {
+	if path := d.pkg.Pkg.Path(); path == "runtime" || path == "internal/sync" || strings.HasPrefix(path, "internal/runtime/") {
 		return
 	}
 	locks := guardsOf(fi)
@@ -267,9 +280,13 @@ func (d *data) function(fi *lockset.FuncInfo) {
 			continue
 		}
 		u := use{Object: object, Write: t.Kind == facts.AccessWrite}
-		u.Free = len(t.Locks) == 0 && len(t.Maybe) == 0 && (!t.Ambiguous || t.OnlyCallersUnknown()) && !locks.protect(t.At())
+		if point, ok := fi.PointAt(t.At()); ok {
+			u.Free = free(point)
+		}
+		u.Guarded = locks.protect(t.At())
 		u.Map = u.Write && changesMap(t.At())
 		u.Lazy = u.Write && ifNotSet(t.At())
+		u.Again = u.Write && repeats(t.At())
 		d.add(d.pkg.Pkg.Name()+"."+t.Field.String(), report.RaceConsequence(t.Var.Type()), fi.Fn, t.Pos, u)
 	}
 	for _, b := range fi.Fn.Blocks {
@@ -325,8 +342,10 @@ func (d *data) variable(fi *lockset.FuncInfo, instr ssa.Instruction, locks guard
 	if !ok {
 		return
 	}
-	u.Free = len(point.Locks) == 0 && len(point.Maybe) == 0 && !point.LocalUnknown && !locks.protect(instr)
+	u.Free = free(point)
+	u.Guarded = locks.protect(instr)
 	u.Lazy = u.Write && ifNotSet(instr)
+	u.Again = u.Write && repeats(instr)
 	u.Object = report.Object{Global: g.Pkg.Pkg.Path() + "." + g.Name()}
 	d.add(g.Pkg.Pkg.Name()+"."+g.Name(), report.RaceConsequence(t), fi.Fn, pos, u)
 }
@@ -350,6 +369,9 @@ func (p *Program) Races(rules map[string]bool) []report.Finding {
 	byFunc := make(map[string]int) // the index in out
 	for _, d := range p.data {
 		f, ok := p.race(d, report.RuleRequestRace)
+		if !ok {
+			f, ok = p.raceWithGoroutine(d)
+		}
 		ok = ok && rules[f.Rule]
 		if !ok && rules[report.RuleLazyInitRace] {
 			f, ok = p.race(d, report.RuleLazyInitRace)
@@ -380,15 +402,17 @@ func (p *Program) Races(rules map[string]bool) []report.Finding {
 // make at the same time. Such a write competes with itself.
 func (p *Program) race(d packageDatum, rule string) (report.Finding, bool) {
 	for _, w := range d.Uses {
-		if !w.Write || !w.Free || w.rule() != rule || w.Lazy && p.early[w.Func] && !p.resets(d) {
+		if !w.Write || !w.Free || w.Guarded || w.rule() != rule || w.Lazy && p.early[w.Func] && !p.resets(d) {
 			continue
 		}
 		objects := p.objects(w.access())
 		for _, o := range sortedObjects(objects) {
-			if o.locked || o.loop != (loop{}) {
+			if o.locked || o.guarded || o.loop != (loop{}) {
 				continue
 			}
-			f := d.finding(w, p.path(objects[o]))
+			request := p.path(objects[o])
+			f := d.finding(w, trigger(request, request),
+				fmt.Sprintf("requests share it: each request for the handler %s can do this at the same time", shortName(request.fn)))
 			if hasElement(o.path) {
 				f.Assume("The two requests use the same element of a map or a slice.")
 			}
@@ -396,6 +420,41 @@ func (p *Program) race(d packageDatum, rule string) (report.Finding, bool) {
 				f.Evidence = append(f.Evidence, other)
 			}
 			return f, true
+		}
+	}
+	return report.Finding{}, false
+}
+
+// raceWithGoroutine returns a finding for a write to d that a goroutine makes
+// again and again, while requests use d. Neither of the two holds a lock. The
+// guards of the goroutine do not count: there is one such goroutine.
+func (p *Program) raceWithGoroutine(d packageDatum) (report.Finding, bool) {
+	for _, w := range d.Uses {
+		if !w.Write || !w.Free || w.Lazy || w.Append {
+			continue
+		}
+		writes := p.objects(w.access())
+		for _, o := range sortedObjects(writes) {
+			if o.locked || o.loop == (loop{}) || !w.Again && !o.again || hasElement(o.path) {
+				continue
+			}
+			for _, u := range d.Uses {
+				if !u.Free || u.Guarded || u.Symbol == w.Symbol {
+					continue
+				}
+				request := object{root: o.root, path: o.path}
+				from, ok := p.objects(u.access())[request]
+				if !ok {
+					continue
+				}
+				use, change := p.path(from), p.path(writes[o])
+				f := d.finding(w, trigger(use, change),
+					fmt.Sprintf("requests use it at the same time: %s runs in %s, and the handler %s leads to %s", w.Symbol, change, shortName(use.fn), u.Symbol))
+				f.Evidence[0].Label = "the goroutine changes it here, again and again"
+				f.Evidence = append(f.Evidence, report.EvidenceStep{File: u.File, Line: u.Line, Column: u.Column,
+					Label: u.Symbol + " uses it without a lock", Kind: report.StepConflict})
+				return f, true
+			}
 		}
 	}
 	return report.Finding{}, false
@@ -432,7 +491,9 @@ func (p *Program) otherUse(d packageDatum, w use, o object) (report.EvidenceStep
 
 func (u use) access() report.Access { return report.Access{Func: u.Func, Object: u.Object} }
 
-func (d packageDatum) finding(w use, request run) report.Finding {
+// finding returns the finding for the write w. The text why tells which other
+// code runs at the same time.
+func (d packageDatum) finding(w use, trigger, why string) report.Finding {
 	rule := w.rule()
 	severity := report.SeverityError
 	if w.Lazy {
@@ -440,7 +501,7 @@ func (d packageDatum) finding(w use, request run) report.Finding {
 	}
 	impact := report.RuleImpact(rule)
 	impact.Consequence, impact.Exposure = d.Consequence, report.ExposureRequest
-	impact.Trigger = trigger(request, request)
+	impact.Trigger = trigger
 	what := d.Name
 	if w.Append {
 		what = "the memory of the slice " + strings.Split(what, " in ")[0]
@@ -451,10 +512,9 @@ func (d packageDatum) finding(w use, request run) report.Finding {
 	}
 	return report.Finding{
 		Rule: rule, Severity: severity,
-		Message: fmt.Sprintf("%s changes %s without a lock, but requests share it: each request for the handler %s can do this at the same time",
-			w.Symbol, what, shortName(request.fn)),
-		Title: fmt.Sprintf("requests change %s without a lock", what),
-		File:  w.File, Line: w.Line, Column: w.Column,
+		Message: fmt.Sprintf("%s changes %s without a lock, but %s", w.Symbol, what, why),
+		Title:   fmt.Sprintf("%s changes without a lock while requests use it", what),
+		File:    w.File, Line: w.Line, Column: w.Column,
 		Package: d.pkg, Symbol: w.Symbol,
 		Impact: impact,
 		Evidence: []report.EvidenceStep{{File: w.File, Line: w.Line, Column: w.Column,

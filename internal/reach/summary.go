@@ -78,6 +78,11 @@ type call struct {
 	Same bool `json:"s,omitempty"`
 	// Locked is true if the caller can hold a lock during the call.
 	Locked bool `json:"l,omitempty"`
+	// Guarded is true if other runs of Caller possibly cannot make the call at
+	// the same time; see guards.
+	Guarded bool `json:"b,omitempty"`
+	// Again is true for a call in a loop.
+	Again bool `json:"g,omitempty"`
 }
 
 // method is a method of a type that the package converts to an interface.
@@ -160,7 +165,11 @@ func (s *summarizer) function(fi *lockset.FuncInfo) {
 	called := make(map[*ssa.Function]bool)
 	locks := guardsOf(fi)
 	for _, site := range fi.Calls {
-		s.call(id, site, !site.Async && (site.Held.MayHold() || locks.protect(site.Instr) || ifNotSet(site.Instr)), called)
+		c := call{Caller: id, Again: repeats(site.Instr)}
+		if !site.Async {
+			c.Locked, c.Guarded = site.Held.MayHold() || ifNotSet(site.Instr), locks.protect(site.Instr)
+		}
+		s.call(c, site, called)
 	}
 	var ops []*ssa.Value
 	for _, b := range fi.Fn.Blocks {
@@ -197,11 +206,10 @@ func (s *summarizer) function(fi *lockset.FuncInfo) {
 	}
 }
 
-// call records the targets of one call. locked is true if the caller can hold a
-// lock during the call.
-func (s *summarizer) call(caller string, site *lockset.CallSite, locked bool, called map[*ssa.Function]bool) {
+// call records the targets of one call. c has the properties of the call that do
+// not depend on the target.
+func (s *summarizer) call(c call, site *lockset.CallSite, called map[*ssa.Function]bool) {
 	common := site.Instr.Common()
-	c := call{Caller: caller, Locked: locked}
 	args := common.Args
 	if common.IsInvoke() {
 		args = append([]ssa.Value{common.Value}, args...)
@@ -232,7 +240,7 @@ func (s *summarizer) call(caller string, site *lockset.CallSite, locked bool, ca
 	case common.StaticCallee() != nil:
 		callee := common.StaticCallee()
 		if site.Async && waitsInLoop(callee) {
-			s.goroutine(caller, site.Caller, callee, common.Args)
+			s.goroutine(c.Caller, site.Caller, callee, common.Args)
 		}
 		c.Callee = funcID(callee)
 		if c.Same = callee.Parent() != nil; c.Same {

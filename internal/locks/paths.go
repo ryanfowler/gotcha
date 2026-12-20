@@ -274,6 +274,32 @@ const (
 	lockUnknown                       // some runs are not clear
 )
 
+// locksFirst reports whether fn takes the lock itself and did not release it
+// before. A caller with the lock held would wait for that lock forever.
+func (p *protection) locksFirst(fn *ssa.Function, lock engine.LockKey) bool {
+	return p.acquiresFirst(fn, func(k engine.LockKey) bool { return k == lock })
+}
+
+// takesFirst is like locksFirst for a lock of class c in the receiver of fn.
+func (p *protection) takesFirst(fn *ssa.Function, c lockClass) bool {
+	return p.acquiresFirst(fn, func(k engine.LockKey) bool { return p.ofReceiver(fn, k, c) })
+}
+
+// ofReceiver reports whether k is the lock of class c in the receiver of fn.
+func (p *protection) ofReceiver(fn *ssa.Function, k engine.LockKey, c lockClass) bool {
+	kc, ok := p.class(fn, k)
+	return ok && kc == c && fn.Signature.Recv() != nil && k.Origin == engine.LockOriginParamField && k.ParamIdx == 0
+}
+
+func (p *protection) acquiresFirst(fn *ssa.Function, match func(engine.LockKey) bool) bool {
+	fi := p.infos[fn]
+	return fi != nil && slices.ContainsFunc(fi.Acquires, func(a *lockset.LockAcquire) bool {
+		return match(a.Key) && !slices.ContainsFunc(fi.Releases, func(r *lockset.LockRelease) bool {
+			return r.Key == a.Key && engine.MayPrecede(r.At, a.Instr, nil)
+		})
+	})
+}
+
 // heldAt tells whether lock is held in fn after the change held.
 func (p *protection) heldAt(fn *ssa.Function, held lockset.Held, lock engine.LockKey, seen map[wayKey]bool) lockState {
 	switch {
@@ -283,10 +309,12 @@ func (p *protection) heldAt(fn *ssa.Function, held lockset.Held, lock engine.Loc
 		return lockUnknown
 	case !held.KeepsHeld(lock):
 		return lockFree
-	case fn.Parent() != nil && p.startsWithoutLock(fn, nil):
+	case fn.Parent() != nil && p.startsWithoutLock(fn, "", nil):
 		return lockFree
 	case fn.Parent() != nil:
 		return lockUnknown
+	case p.locksFirst(fn, lock):
+		return lockFree
 	}
 	key := wayKey{fn: fn, object: lock}
 	if state, ok := p.entry[key]; ok {
@@ -317,7 +345,7 @@ func (p *protection) heldAt(fn *ssa.Function, held lockset.Held, lock engine.Loc
 		}
 		if _, arg, ok := p.objectAt(site, lock); ok {
 			state |= p.heldAt(site.Caller, site.Held, arg, seen)
-		} else if site.Held.MayHold() || !p.startsWithoutLock(site.Caller, nil) {
+		} else if site.Held.MayHold() || !p.startsWithoutLock(site.Caller, "", nil) {
 			state |= lockUnknown
 		} else {
 			state |= lockFree

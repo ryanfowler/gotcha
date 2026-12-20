@@ -50,14 +50,15 @@ func IsSelfLocking(t types.Type) bool {
 // embedded, whose type is sync.Mutex, sync.RWMutex, or a pointer to one.
 func HasMutexField(st *types.Struct) bool {
 	for i := range st.NumFields() {
-		if isMutex(st.Field(i).Type()) {
+		if IsMutex(st.Field(i).Type()) {
 			return true
 		}
 	}
 	return false
 }
 
-func isMutex(t types.Type) bool {
+// IsMutex reports whether t is sync.Mutex, sync.RWMutex, or a pointer to one.
+func IsMutex(t types.Type) bool {
 	if ptr, ok := t.Underlying().(*types.Pointer); ok {
 		t = ptr.Elem()
 	}

@@ -356,6 +356,7 @@ type pkgAnalysis struct {
 	// ifaceTypes holds the named types that the package converts to an
 	// interface.
 	ifaceTypes map[*types.TypeName]bool
+	outside    outsideCalls
 
 	// Shared Freshness callbacks reused across all functions in the package.
 	privateParam     func(*ssa.Parameter) bool
