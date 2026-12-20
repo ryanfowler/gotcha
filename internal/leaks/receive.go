@@ -162,11 +162,16 @@ func (u *feed) visit(ch ssa.Value) {
 			}
 			u.start(x, callee, callee.Params[i])
 		case ssa.CallInstruction:
-			if b, ok := x.Common().Value.(*ssa.Builtin); !ok || b.Name() != "close" {
-				u.escapes = true
-				return
+			if b, ok := x.Common().Value.(*ssa.Builtin); ok && b.Name() == "close" {
+				u.closes = append(u.closes, x)
+				continue
 			}
-			u.closes = append(u.closes, x)
+			if u.isCloseHelperCall(x, ch) {
+				u.closes = append(u.closes, x)
+				continue
+			}
+			u.escapes = true
+			return
 		default:
 			u.escapes = true
 			return
@@ -184,12 +189,16 @@ func (u *feed) visitCell(cell *ssa.Alloc) {
 		case *ssa.MakeClosure:
 			lit := x.Fn.(*ssa.Function)
 			captured := lit.FreeVars[slices.Index(x.Bindings, ssa.Value(cell))]
-			start := soleGoOfClosure(x)
-			if start == nil {
-				u.escapes = true
-				return
+			if start := soleGoOfClosure(x); start != nil {
+				u.start(start, lit, captured)
+				continue
 			}
-			u.start(start, lit, captured)
+			if ci := soleCallOrDeferOfClosure(x); ci != nil && onlyClosesChan(lit, captured) {
+				u.closes = append(u.closes, ci)
+				continue
+			}
+			u.escapes = true
+			return
 		default:
 			u.escapes = true
 			return
@@ -244,6 +253,129 @@ func (u *feed) start(start *ssa.Go, fn *ssa.Function, ch ssa.Value) {
 		}
 	}
 	u.receivers = append(u.receivers, r)
+}
+
+// isCloseHelperCall reports whether ci is a direct or deferred call to a local
+// function or closure that only closes the parameter corresponding to ch.
+func (u *feed) isCloseHelperCall(ci ssa.CallInstruction, ch ssa.Value) bool {
+	if _, isGo := ci.(*ssa.Go); isGo {
+		return false
+	}
+	common := ci.Common()
+	if common.IsInvoke() {
+		return false
+	}
+	callee := common.StaticCallee()
+	if callee == nil || callee.Pkg != u.fn.Pkg || len(callee.Blocks) == 0 {
+		return false
+	}
+	if len(common.Args) != len(callee.Params) {
+		return false
+	}
+	matched := false
+	for i, arg := range common.Args {
+		if arg == ch {
+			if !onlyClosesChan(callee, callee.Params[i]) {
+				return false
+			}
+			matched = true
+		}
+	}
+	return matched
+}
+
+// soleCallOrDeferOfClosure returns the single *ssa.Call or *ssa.Defer that
+// invokes mc, or nil if mc has any other non-debug referrer.
+func soleCallOrDeferOfClosure(mc *ssa.MakeClosure) ssa.Instruction {
+	refs := mc.Referrers()
+	if refs == nil {
+		return nil
+	}
+	var ci ssa.Instruction
+	for _, r := range *refs {
+		switch x := r.(type) {
+		case *ssa.DebugRef:
+		case *ssa.Call:
+			if x.Call.Value != mc || ci != nil {
+				return nil
+			}
+			ci = x
+		case *ssa.Defer:
+			if x.Call.Value != mc || ci != nil {
+				return nil
+			}
+			ci = x
+		default:
+			return nil
+		}
+	}
+	return ci
+}
+
+// onlyClosesChan reports whether fn has a body, contains at least one
+// (possibly conditional) close of ch, and performs no other operation on ch
+// besides nil checks. Treating a conditional close as ending the path is
+// conservative (it can only suppress a leak report, never cause a false positive).
+func onlyClosesChan(fn *ssa.Function, ch ssa.Value) bool {
+	if fn == nil || len(fn.Blocks) == 0 {
+		return false
+	}
+	seen := map[ssa.Value]bool{ch: true}
+	queue := []ssa.Value{ch}
+	closed := false
+	for len(queue) > 0 {
+		v := queue[0]
+		queue = queue[1:]
+		refs := v.Referrers()
+		if refs == nil {
+			continue
+		}
+		for _, ref := range *refs {
+			switch x := ref.(type) {
+			case *ssa.DebugRef:
+			case *ssa.ChangeType:
+				if !seen[x] {
+					seen[x] = true
+					queue = append(queue, x)
+				}
+			case *ssa.UnOp:
+				if x.Op != token.MUL {
+					return false
+				}
+				if !seen[x] {
+					seen[x] = true
+					queue = append(queue, x)
+				}
+			case *ssa.BinOp:
+				if x.Op != token.EQL && x.Op != token.NEQ {
+					return false
+				}
+				other := x.Y
+				if other == v {
+					other = x.X
+				}
+				k, ok := other.(*ssa.Const)
+				if !ok || !k.IsNil() {
+					return false
+				}
+			case *ssa.Call:
+				if b, ok := x.Call.Value.(*ssa.Builtin); ok && b.Name() == "close" && len(x.Call.Args) == 1 && x.Call.Args[0] == v {
+					closed = true
+					continue
+				}
+				return false
+			case *ssa.Defer:
+				if b, ok := x.Call.Value.(*ssa.Builtin); ok && b.Name() == "close" && len(x.Call.Args) == 1 && x.Call.Args[0] == v {
+					closed = true
+					continue
+				}
+				return false
+			default:
+				return false
+			}
+		}
+	}
+	return closed
 }
 
 // closedEdges returns the edges on which the receive found a closed channel.
