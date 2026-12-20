@@ -1152,6 +1152,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"time"
 )
 
@@ -1549,6 +1550,81 @@ func SafeRangeLoopCloseWrappedErr(addrs []string) error {
 		conn.Close()
 	}
 	return nil
+}
+
+func LeakListenMulticastUDP(gaddr *net.UDPAddr, buf []byte) (int, error) {
+	conn, err := net.ListenMulticastUDP("udp", nil, gaddr) // want "the packet connection from ListenMulticastUDP is not closed"
+	if err != nil {
+		return 0, err
+	}
+	n, _, err := conn.ReadFromUDP(buf)
+	return n, err
+}
+
+func LeakListenUnixgram(laddr *net.UnixAddr, buf []byte) (int, error) {
+	conn, err := net.ListenUnixgram("unixgram", laddr) // want "the packet connection from ListenUnixgram is not closed"
+	if err != nil {
+		return 0, err
+	}
+	n, _, err := conn.ReadFromUnix(buf)
+	return n, err
+}
+
+func SafeListenMulticastUDPDefer(gaddr *net.UDPAddr, buf []byte) (int, error) {
+	conn, err := net.ListenMulticastUDP("udp", nil, gaddr)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+	n, _, err := conn.ReadFromUDP(buf)
+	return n, err
+}
+
+func SafeListenUnixgramDefer(laddr *net.UnixAddr, buf []byte) (int, error) {
+	conn, err := net.ListenUnixgram("unixgram", laddr)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+	n, _, err := conn.ReadFromUnix(buf)
+	return n, err
+}
+
+func LeakFileConn(f *os.File, payload []byte) error {
+	conn, err := net.FileConn(f) // want "the network connection from FileConn is not closed"
+	if err != nil {
+		return err
+	}
+	_, err = conn.Write(payload)
+	return err
+}
+
+func LeakFileListener(f *os.File) error {
+	ln, err := net.FileListener(f) // want "the network listener from FileListener is not closed"
+	if err != nil {
+		return err
+	}
+	_, err = ln.Accept()
+	return err
+}
+
+func LeakFilePacketConn(f *os.File, buf []byte) (int, error) {
+	pc, err := net.FilePacketConn(f) // want "the packet connection from FilePacketConn is not closed"
+	if err != nil {
+		return 0, err
+	}
+	n, _, err := pc.ReadFrom(buf)
+	return n, err
+}
+
+func SafeFileConnDefer(f *os.File, payload []byte) error {
+	conn, err := net.FileConn(f)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	_, err = conn.Write(payload)
+	return err
 }
 `)
 }
