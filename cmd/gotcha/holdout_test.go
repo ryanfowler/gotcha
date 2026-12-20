@@ -27,6 +27,12 @@ var holdout = []struct {
 	{"nats.go", "ea6006302a4888f6049cfa764e62631f3e998d63", "guard", []accessSite{{"nats.go", 4606, 4608}, {"nats.go", 4663, 4664}}},
 	// applyNewSID writes sid after releasing the lock.
 	{"nats.go", "d455dd93453cc16c0739dd2194469c3593f2d3f3", "guard", []accessSite{{"js.go", 2203, 2200}, {"nats.go", 5104, 5119}}},
+	// resetOrderedConsumer mutates shared ConsumerConfig under sub.mu while upsertConsumer marshals it outside sub.mu.
+	{"nats.go", "15d96caf3a5947dcfde1c84b613dd77205e9e892", "escape", []accessSite{{"js.go", 2275, 2280}, {"jsm.go", 500, 500}}},
+	// WatchFiltered closes w.updates channel without holding w.mu while sends hold w.mu.
+	{"nats.go", "1949406fa68390b46b1963f0f4a04ec972c5152d", "guard", []accessSite{{"jetstream/kv.go", 1294, 1296}, {"jetstream/kv.go", 1248, 1248}, {"jetstream/kv.go", 1257, 1257}, {"jetstream/kv.go", 1304, 1306}}},
+	// WithHeaders aliases caller header map/slices across concurrent handlers.
+	{"nats.go", "24a26d897bd26f02666c749e9052a0513a13cedc", "escape", []accessSite{{"micro/request.go", 167, 171}, {"micro/request.go", 171, 174}, {"micro/request.go", 172, 175}}},
 	// The worker starts before inst is set.
 	{"opentelemetry-go", "d760665e7af90e4acb71a4177098e17d2f2b3a74", "order", []accessSite{{"sdk/metric/periodic_reader.go", 154, 149}, {"sdk/metric/periodic_reader.go", 302, 302}}},
 }
