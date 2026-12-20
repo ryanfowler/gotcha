@@ -79,6 +79,7 @@ type onceCall struct {
 
 // access is one use of a memory location, or of another object; see use.
 type access struct {
+	appendLen int64 // elements written by useAppend if the backing array is reused
 	// at is the instruction of the summarized function that makes the
 	// access: a load or store, or a call of a function that does.
 	at ssa.Instruction
@@ -1577,6 +1578,9 @@ func (c *checker) builtinUses(instr ssa.CallInstruction, ctx context) []access {
 		}
 	case "append":
 		if len(common.Args) == 2 {
+			if a, ok := c.appendWrite(instr, lc, common.Args[0], common.Args[1]); ok {
+				out = append(out, a)
+			}
 			addSlice(common.Args[1], "[*]", false)
 		}
 	}

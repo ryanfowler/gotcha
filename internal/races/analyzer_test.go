@@ -2946,3 +2946,7 @@ func TestSingleRequestServer(t *testing.T) {
 func TestLaunchGuards(t *testing.T) {
 	analysistest.Run(t, testdata(t), diagOnly(races.Analyzer), "races/launch")
 }
+
+func TestAppendRace(t *testing.T) {
+	analysistest.Run(t, testdata(t), diagOnly(races.Analyzer), "races/appendrace")
+}

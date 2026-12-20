@@ -34,6 +34,10 @@ const (
 	// useWaitGroupDone is a sync.WaitGroup.Done (or Add with a negative delta).
 	// Calling Add after the go statement while Done can run before it panics.
 	useWaitGroupDone
+	// useAppend is a write only when the destination has spare capacity.
+	useAppend
+	// useAppendAt already names the first element in a known backing array.
+	useAppendAt
 )
 
 func (a access) verb() string {

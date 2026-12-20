@@ -476,19 +476,20 @@ func encodeAccess(fn *ssa.Function, retObjs map[ssa.Value]int, a access, enter s
 		return facts.RaceAccess{}, false
 	}
 	ra := facts.RaceAccess{
-		ParamIdx: idx,
-		IsResult: isResult,
-		Path:     a.loc.Path,
-		Use:      uint8(a.use),
-		Write:    a.write,
-		Atomic:   a.atomic,
-		Enter:    uint16(a.enter & enter),
-		Release:  uint8(a.release | release),
-		Maybe:    a.maybe,
-		Split:    a.split || len(a.splitOn) > 0,
-		Once:     encodeOnce(fn, retObjs, a.once),
-		Effect:   a.effect,
-		Open:     a.open,
+		AppendLen: a.appendLen,
+		ParamIdx:  idx,
+		IsResult:  isResult,
+		Path:      a.loc.Path,
+		Use:       uint8(a.use),
+		Write:     a.write,
+		Atomic:    a.atomic,
+		Enter:     uint16(a.enter & enter),
+		Release:   uint8(a.release | release),
+		Maybe:     a.maybe,
+		Split:     a.split || len(a.splitOn) > 0,
+		Once:      encodeOnce(fn, retObjs, a.once),
+		Effect:    a.effect,
+		Open:      a.open,
 	}
 	for id, excl := range a.held {
 		if lp, ok := id.root.(*ssa.Parameter); ok && lp.Parent() == fn {
@@ -708,20 +709,21 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 				aHeld = aHeld.union(extra)
 			}
 			a := access{
-				at:      call,
-				pos:     call.Pos(),
-				loc:     loc,
-				use:     use(ra.Use),
-				write:   ra.Write,
-				atomic:  ra.Atomic,
-				held:    aHeld,
-				enter:   signals(ra.Enter),
-				release: channel(ra.Release) | extraRelease,
-				maybe:   ra.Maybe,
-				split:   ra.Split,
-				once:    decodeOnce(ra.Once),
-				effect:  ra.Effect,
-				open:    ra.Open || open,
+				at:        call,
+				pos:       call.Pos(),
+				loc:       loc,
+				use:       use(ra.Use),
+				appendLen: ra.AppendLen,
+				write:     ra.Write,
+				atomic:    ra.Atomic,
+				held:      aHeld,
+				enter:     signals(ra.Enter),
+				release:   channel(ra.Release) | extraRelease,
+				maybe:     ra.Maybe,
+				split:     ra.Split,
+				once:      decodeOnce(ra.Once),
+				effect:    ra.Effect,
+				open:      ra.Open || open,
 			}
 			applyBlockSplit(&a, callSplit)
 			dst = append(dst, a)

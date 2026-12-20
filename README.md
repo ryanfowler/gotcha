@@ -64,6 +64,15 @@ sum.go:11:9: error: total is read here and written at sum.go:8 in the goroutine 
 Package patterns are the same as those of the `go` command. The default is `.`.
 Put the flags before the packages. Run `gotcha -h` to see all the flags.
 
+### Concurrent appends
+
+Two goroutines can race even if each has its own copy of a slice header.
+When `append` fits in the spare capacity, it writes to the existing array.
+Gotcha checks for overlap with another append or a constant-index access,
+including through helper functions. This check needs a known backing array,
+slice bounds, and number of appended elements. It skips destination writes
+when growth requires a new array or when it cannot establish overlap.
+
 ### Investigate a missing race
 
 Run `gotcha -explain-race sum.go:11 .` to see the goroutine race decisions
