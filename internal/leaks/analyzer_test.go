@@ -511,7 +511,9 @@ func TestDeferInLoop(t *testing.T) {
 		"p/p.go": `package p
 
 import (
+	"bufio"
 	"context"
+	"database/sql"
 	"io"
 )
 
@@ -558,7 +560,111 @@ func ContextCancelInUnboundedLoop(ctx context.Context) error {
 	}
 }
 
+func SQLRowsNextDefer(rows *sql.Rows, open func() (io.Closer, error)) error {
+	for rows.Next() {
+		c, err := open()
+		if err != nil {
+			return err
+		}
+		defer c.Close() // want ` + "`" + `defer at .* is inside an unbounded loop` + "`" + `
+	}
+	return rows.Err()
+}
+
+func BufioScannerScanDefer(sc *bufio.Scanner, open func(string) (io.Closer, error)) error {
+	for sc.Scan() {
+		c, err := open(sc.Text())
+		if err != nil {
+			return err
+		}
+		defer c.Close() // want ` + "`" + `defer at .* is inside an unbounded loop` + "`" + `
+	}
+	return sc.Err()
+}
+
+func ContextErrNilDefer(ctx context.Context, open func() (io.Closer, error)) error {
+	for ctx.Err() == nil {
+		c, err := open()
+		if err != nil {
+			return err
+		}
+		defer c.Close() // want ` + "`" + `defer at .* is inside an unbounded loop` + "`" + `
+	}
+	return ctx.Err()
+}
+
 // --- Negatives (safe patterns) ---
+
+func SafeSQLRowsNextBreaksAfterDefer(rows *sql.Rows, open func() (io.Closer, error)) error {
+	for rows.Next() {
+		c, err := open()
+		if err != nil {
+			continue
+		}
+		defer c.Close()
+		break
+	}
+	return rows.Err()
+}
+
+func SafeBufioScannerInClosure(sc *bufio.Scanner, open func(string) (io.Closer, error)) error {
+	for sc.Scan() {
+		if err := func() error {
+			c, err := open(sc.Text())
+			if err != nil {
+				return err
+			}
+			defer c.Close()
+			return nil
+		}(); err != nil {
+			return err
+		}
+	}
+	return sc.Err()
+}
+
+func SafeSQLRowsNextConditionalDefer(rows *sql.Rows, cleanup func()) {
+	once := false
+	for rows.Next() {
+		if !once {
+			once = true
+			defer cleanup()
+		}
+	}
+}
+
+func SafeAlwaysBrokenInnerRowsInForTrue(rows *sql.Rows, cleanup func()) {
+	for true {
+		for rows.Next() {
+			defer cleanup()
+			break
+		}
+	}
+}
+
+func ContextErrNilReversedDefer(ctx context.Context, cleanup func()) {
+	for nil == ctx.Err() {
+		defer cleanup() // want ` + "`" + `defer at .* is inside an unbounded loop` + "`" + `
+	}
+}
+
+type embeddedRows struct{ *sql.Rows }
+
+func EmbeddedRowsDefer(r embeddedRows, cleanup func()) {
+	for r.Next() {
+		defer cleanup() // want ` + "`" + `defer at .* is inside an unbounded loop` + "`" + `
+	}
+}
+
+type customRows struct{ *sql.Rows }
+
+func (customRows) Next() bool { return false }
+
+func SafeOverriddenNextDefer(r customRows, cleanup func()) {
+	for r.Next() {
+		defer cleanup()
+	}
+}
 
 func SafeBoundedSliceLoop(items []io.Closer) {
 	for _, c := range items {
