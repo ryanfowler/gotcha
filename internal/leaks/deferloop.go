@@ -26,9 +26,10 @@ func (c *checker) checkDeferInLoops() {
 		loopStart, loopEnd token.Pos
 		bodyStart          token.Pos
 		wantHeaderComment  string
+		requireCondCall    bool
 	}
 	deferLoop := make(map[token.Pos]loopInfo)
-	recordBody := func(loopStart, loopEnd token.Pos, body *ast.BlockStmt, wantComment string) {
+	recordBody := func(loopStart, loopEnd token.Pos, body *ast.BlockStmt, wantComment string, requireCondCall bool) {
 		if body == nil {
 			return
 		}
@@ -39,6 +40,7 @@ func (c *checker) checkDeferInLoops() {
 					loopEnd:           loopEnd,
 					bodyStart:         body.Pos(),
 					wantHeaderComment: wantComment,
+					requireCondCall:   requireCondCall,
 				}
 			}
 		}
@@ -50,16 +52,20 @@ func (c *checker) checkDeferInLoops() {
 		ast.Inspect(file, func(n ast.Node) bool {
 			switch x := n.(type) {
 			case *ast.ForStmt:
-				if x.Init == nil && x.Cond == nil && x.Post == nil {
-					recordBody(x.Pos(), x.End(), x.Body, "for.body")
-				} else if x.Init == nil && x.Post == nil && isUnboundedLoopCond(c.pass.TypesInfo, x.Cond) {
-					recordBody(x.Pos(), x.End(), x.Body, "for.loop")
+				if x.Post == nil {
+					if x.Init == nil && x.Cond == nil {
+						recordBody(x.Pos(), x.End(), x.Body, "for.body", false)
+					} else if x.Init == nil && isConstTrueExpr(c.pass.TypesInfo, x.Cond) {
+						recordBody(x.Pos(), x.End(), x.Body, "for.loop", false)
+					} else if isUnboundedLoopCond(c.pass.TypesInfo, x.Cond) {
+						recordBody(x.Pos(), x.End(), x.Body, "for.loop", true)
+					}
 				}
 			case *ast.RangeStmt:
 				if x.X != nil {
 					if tv, ok := c.pass.TypesInfo.Types[x.X]; ok && tv.Type != nil {
 						if _, isChan := tv.Type.Underlying().(*types.Chan); isChan {
-							recordBody(x.Pos(), x.End(), x.Body, "rangechan.loop")
+							recordBody(x.Pos(), x.End(), x.Body, "rangechan.loop", false)
 						}
 					}
 				}
@@ -92,7 +98,7 @@ func (c *checker) checkDeferInLoops() {
 				// that lies within the unbounded loop's own source span, and
 				// require the cycle d -> d to stay inside that loop (not via an
 				// enclosing bounded outer loop or external goto).
-				hdr, loopBlocks := innermostLoopHeaderInSpan(d.Block(), li.loopStart, li.bodyStart, li.loopEnd, li.wantHeaderComment)
+				hdr, loopBlocks := innermostLoopHeaderInSpan(d.Block(), li.loopStart, li.bodyStart, li.loopEnd, li.wantHeaderComment, li.requireCondCall)
 				if hdr == nil {
 					continue
 				}
@@ -100,8 +106,23 @@ func (c *checker) checkDeferInLoops() {
 					call, ok := instr.(*ssa.Call)
 					return ok && isNoReturnCall(call)
 				}
-				blocked := func(_, to *ssa.BasicBlock) bool {
-					return !hdr.Dominates(to)
+				blocked := func(from, to *ssa.BasicBlock) bool {
+					if !hdr.Dominates(to) {
+						return true
+					}
+					if len(from.Instrs) > 0 {
+						if br, ok := from.Instrs[len(from.Instrs)-1].(*ssa.If); ok {
+							if k, ok := br.Cond.(*ssa.Const); ok && k.Value != nil && k.Value.Kind() == constant.Bool {
+								if constant.BoolVal(k.Value) && to == from.Succs[1] {
+									return true
+								}
+								if !constant.BoolVal(k.Value) && to == from.Succs[0] {
+									return true
+								}
+							}
+						}
+					}
+					return false
 				}
 				if !engine.Reaches(d, d, stop, blocked) {
 					continue
@@ -128,7 +149,7 @@ func (c *checker) checkDeferInLoops() {
 // backward from its back-edges without leaving cur's dominance region) lies
 // within [start, end]. Checking the whole natural loop handles outer range
 // loops whose header blocks carry no source positions.
-func innermostLoopHeaderInSpan(b *ssa.BasicBlock, start, bodyStart, end token.Pos, wantComment string) (*ssa.BasicBlock, map[*ssa.BasicBlock]bool) {
+func innermostLoopHeaderInSpan(b *ssa.BasicBlock, start, bodyStart, end token.Pos, wantComment string, requireCondCall bool) (*ssa.BasicBlock, map[*ssa.BasicBlock]bool) {
 	for cur := b; cur != nil; cur = cur.Idom() {
 		var backPreds []*ssa.BasicBlock
 		for _, pred := range cur.Preds {
@@ -137,6 +158,13 @@ func innermostLoopHeaderInSpan(b *ssa.BasicBlock, start, bodyStart, end token.Po
 			}
 		}
 		if len(backPreds) == 0 {
+			// If we pass through a non-looping header of the same kind (e.g.
+			// an inner `for true { defer f(); break }` nested inside an outer
+			// `for true`), stop so we don't attribute the inner defer to the
+			// enclosing loop's header.
+			if wantComment != "" && cur.Comment == wantComment {
+				return nil, nil
+			}
 			continue
 		}
 		// Collect all blocks in the natural loop of cur.
@@ -170,7 +198,7 @@ func innermostLoopHeaderInSpan(b *ssa.BasicBlock, start, bodyStart, end token.Po
 		// `for ctx.Err() == nil`), require the header block itself to evaluate
 		// the loop condition call within [start, bodyStart) so an always-broken
 		// inner loop cannot match an enclosing `for true` / `for cond` header.
-		if wantComment == "for.loop" {
+		if requireCondCall {
 			hasCondCall := false
 			for _, instr := range cur.Instrs {
 				if _, ok := instr.(*ssa.Call); ok {
@@ -900,8 +928,18 @@ func isUnboundedCursorCall(info *types.Info, call *ast.CallExpr) bool {
 		return named.Obj().Name() == "Rows" && fn.Name() == "Next"
 	case "bufio":
 		return named.Obj().Name() == "Scanner" && fn.Name() == "Scan"
+	case "encoding/json":
+		return named.Obj().Name() == "Decoder" && fn.Name() == "More"
 	}
 	return false
+}
+
+func isConstTrueExpr(info *types.Info, expr ast.Expr) bool {
+	if expr == nil {
+		return false
+	}
+	tv, ok := info.Types[expr]
+	return ok && tv.Value != nil && tv.Value.Kind() == constant.Bool && constant.BoolVal(tv.Value)
 }
 
 func isContextErrCall(info *types.Info, call *ast.CallExpr) bool {

@@ -1151,6 +1151,153 @@ func SafeInnerForBreaksInOuterLoop(cleanup func(), items []int) {
 	analysistest.Run(t, dir, diagOnly(a), "p")
 }
 
+func TestDeferInLoopConstTrueAndJSON(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import (
+	"encoding/json"
+	"io"
+)
+
+func LeakForTrue(open func() (io.Closer, error)) error {
+	for true {
+		c, err := open()
+		if err != nil {
+			return err
+		}
+		defer c.Close() // want "defer at .* is inside an unbounded loop"
+	}
+	return nil
+}
+
+func LeakForConstTrue(open func() (io.Closer, error)) error {
+	const always = true
+	for always {
+		c, err := open()
+		if err != nil {
+			return err
+		}
+		defer c.Close() // want "defer at .* is inside an unbounded loop"
+	}
+	return nil
+}
+
+func LeakJSONDecoderMore(dec *json.Decoder, open func() (io.Closer, error)) error {
+	for dec.More() {
+		var v any
+		if err := dec.Decode(&v); err != nil {
+			return err
+		}
+		c, err := open()
+		if err != nil {
+			return err
+		}
+		defer c.Close() // want "defer at .* is inside an unbounded loop"
+	}
+	return nil
+}
+
+func SafeForTrueImmediateReturn(open func() (io.Closer, error)) error {
+	for true {
+		c, err := open()
+		if err != nil {
+			continue
+		}
+		defer c.Close()
+		return nil
+	}
+	return nil
+}
+
+func SafeShadowedTrueVar(cond bool, open func() (io.Closer, error)) error {
+	true := cond
+	for true {
+		c, err := open()
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		true = false
+	}
+	return nil
+}
+
+func SafeJSONDecoderMoreSingleBreak(dec *json.Decoder, open func() (io.Closer, error)) error {
+	for dec.More() {
+		c, err := open()
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		break
+	}
+	return nil
+}
+
+func SafeForTrueConstBreak(open func() (io.Closer, error)) error {
+	for true {
+		c, err := open()
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		if true {
+			break
+		}
+	}
+	return nil
+}
+
+func SafeJSONDecoderMoreConstBreak(dec *json.Decoder, open func() (io.Closer, error)) error {
+	for dec.More() {
+		c, err := open()
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		if true {
+			break
+		}
+	}
+	return nil
+}
+
+func LeakJSONDecoderInit(r io.Reader, open func() (io.Closer, error)) error {
+	for dec := json.NewDecoder(r); dec.More(); {
+		var v any
+		if err := dec.Decode(&v); err != nil {
+			return err
+		}
+		c, err := open()
+		if err != nil {
+			return err
+		}
+		defer c.Close() // want "defer at .* is inside an unbounded loop"
+	}
+	return nil
+}
+
+func SafeBoundedOuterForTrueInnerBreak(cleanup func()) {
+	for i := 0; i < 3; i++ {
+		for true {
+			defer cleanup()
+			break
+		}
+	}
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := leaks.NewAnalyzer(leaks.Config{
+		Rules: map[string]bool{report.RuleDeferInLoop: true},
+	})
+	analysistest.Run(t, dir, diagOnly(a), "p")
+}
+
 func TestMultiSenderAndBufferedGoroutineLeak(t *testing.T) {
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"p/p.go": `package p
