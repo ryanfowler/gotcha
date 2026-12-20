@@ -2065,3 +2065,310 @@ func (s *Sub) SafeConditionalHelper(cond bool, ch chan int) int {
 	}
 	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
+
+func TestMutatingMethodSummary(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"local/dep/dep.go": `package dep
+
+import (
+	"container/heap"
+	"sync"
+)
+
+type data[T any] struct {
+	items []T
+}
+
+func (d *data[T]) Len() int           { return len(d.items) }
+func (d *data[T]) Less(i, j int) bool { return i < j }
+func (d *data[T]) Swap(i, j int)      { d.items[i], d.items[j] = d.items[j], d.items[i] }
+func (d *data[T]) Push(x any)         { d.items = append(d.items, x.(T)) }
+func (d *data[T]) Pop() any {
+	n := len(d.items)
+	v := d.items[n-1]
+	d.items = d.items[:n-1]
+	return v
+}
+
+type Heap[T any] struct {
+	data *data[T]
+}
+
+func NewHeap[T any]() *Heap[T] {
+	return &Heap[T]{data: &data[T]{}}
+}
+
+func (h *Heap[T]) Add(v T) {
+	heap.Push(h.data, v)
+}
+
+func (h *Heap[T]) Pop() T {
+	return heap.Pop(h.data).(T)
+}
+
+func (h *Heap[T]) Len() int {
+	return len(h.data.items)
+}
+
+type SafeBox struct {
+	mu sync.Mutex
+	v  int
+}
+
+func (b *SafeBox) Set(v int) {
+	b.mu.Lock()
+	b.v = v
+	b.mu.Unlock()
+}
+
+func (b *SafeBox) Get() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.v
+}
+
+// Deferred mutation while lock is still held (LIFO: defer b.inc runs before defer b.mu.Unlock).
+func (b *SafeBox) SafeDeferUnderLock() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	defer b.inc()
+}
+
+// Deferred mutation after lock is released: executes unlocked!
+func (b *SafeBox) BadDeferAfterUnlock() {
+	b.mu.Lock()
+	defer b.inc()
+	b.mu.Unlock()
+}
+
+func (b *SafeBox) inc() {
+	b.v++
+}
+
+// Closure mutation without holding a lock.
+func (b *SafeBox) BadDeferClosure() {
+	defer func() { b.v++ }()
+}
+
+// Closure mutation that acquires its own lock.
+func (b *SafeBox) SafeDeferLockedClosure() {
+	defer func() {
+		b.mu.Lock()
+		b.v++
+		b.mu.Unlock()
+	}()
+}
+
+// Channel-semaphore-protected mutation.
+type ChanBox struct {
+	sem chan struct{}
+	v   int
+}
+
+func NewChanBox() *ChanBox {
+	return &ChanBox{sem: make(chan struct{}, 1)}
+}
+
+func (b *ChanBox) Inc() {
+	b.sem <- struct{}{}
+	b.v++
+	<-b.sem
+}
+
+// Value receiver mutating a shared map field.
+type ValBox struct {
+	m map[int]int
+}
+
+func NewValBox() ValBox {
+	return ValBox{m: make(map[int]int)}
+}
+
+func (b ValBox) Inc() {
+	b.m[0]++
+}
+
+// Heap interface whose Swap is a no-op while Push/Pop mutate.
+type noSwapHeap struct {
+	items []int
+}
+
+func (h *noSwapHeap) Len() int           { return len(h.items) }
+func (h *noSwapHeap) Less(i, j int) bool { return false }
+func (h *noSwapHeap) Swap(i, j int)      {}
+func (h *noSwapHeap) Push(x any)         { h.items = append(h.items, x.(int)) }
+func (h *noSwapHeap) Pop() any           { v := h.items[len(h.items)-1]; h.items = h.items[:len(h.items)-1]; return v }
+
+type FixOnlyHeap struct {
+	d *noSwapHeap
+}
+
+func NewFixOnlyHeap() *FixOnlyHeap {
+	return &FixOnlyHeap{d: &noSwapHeap{}}
+}
+
+func (h *FixOnlyHeap) FixOnly() {
+	heap.Fix(h.d, 0)
+}
+`,
+		"p/p.go": `package p
+
+import (
+	"local/dep"
+	"sync"
+)
+
+type localBox struct {
+	v int
+}
+
+func (b *localBox) Inc()     { b.v++ }
+func (b *localBox) Val() int { return b.v }
+
+type Queue struct {
+	mu       sync.RWMutex
+	queue    *dep.Heap[int]
+	safe     *dep.SafeBox
+	chanBox  *dep.ChanBox
+	valBox   dep.ValBox
+	fixHeap  *dep.FixOnlyHeap
+	localVal localBox
+}
+
+func NewQueue() *Queue {
+	return &Queue{
+		queue:   dep.NewHeap[int](),
+		safe:    &dep.SafeBox{},
+		chanBox: dep.NewChanBox(),
+		valBox:  dep.NewValBox(),
+		fixHeap: dep.NewFixOnlyHeap(),
+	}
+}
+
+func (q *Queue) Add(v int) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.queue.Add(v)
+	q.valBox.Inc()
+	q.localVal.Inc()
+}
+
+func (q *Queue) Pop() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.valBox.Inc()
+	q.localVal.Inc()
+	return q.queue.Pop()
+}
+
+func (q *Queue) AddAgain(v int) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.queue.Add(v)
+	q.valBox.Inc()
+	q.localVal.Inc()
+}
+
+func (q *Queue) PeekLen() int {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	return q.queue.Len() + q.localVal.Val()
+}
+
+func (q *Queue) PeekLen2() int {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	return q.queue.Len()
+}
+
+func (q *Queue) PeekLen3() int {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	return q.queue.Len()
+}
+
+// Safe: pointer nil check is safe even when pointee is mutated under lock
+// (verified under default rules below, where unlocked-field-access must not flag it).
+func (q *Queue) SafeNilCheck() bool {
+	return q.queue != nil // want "field Queue\\.queue is read without holding Queue\\.mu"
+}
+
+func (q *Queue) BadLen() int {
+	return q.queue.Len() // want "field Queue\\.queue is read without holding Queue\\.mu"
+}
+
+func (q *Queue) BadLocalValUnlocked() int {
+	return q.localVal.Val() // want "field Queue\\.localVal is read without holding Queue\\.mu"
+}
+
+func (q *Queue) BadAddUnderRLock(v int) {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	q.queue.Add(v) // want "field Queue\\.queue is written while holding only a read lock on Queue\\.mu"
+}
+
+func (q *Queue) BadLocalValUnderRLock() {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	q.localVal.Inc() // want "field Queue\\.localVal is written while holding only a read lock on Queue\\.mu"
+}
+
+func (q *Queue) BadValBoxUnderRLock() {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	q.valBox.Inc() // want "field Queue\\.valBox is written while holding only a read lock on Queue\\.mu"
+}
+
+func (q *Queue) WriteSafeLocked() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.safe.BadDeferAfterUnlock()
+}
+
+func (q *Queue) WriteSafeLocked2() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.safe.BadDeferAfterUnlock()
+}
+
+func (q *Queue) WriteSafeLocked3() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.safe.BadDeferAfterUnlock()
+}
+
+func (q *Queue) BadDeferAfterUnlockUnderRLock() {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	q.safe.BadDeferAfterUnlock() // want "field Queue\\.safe is written while holding only a read lock on Queue\\.mu"
+}
+
+func (q *Queue) BadDeferClosureUnderRLock() {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	q.safe.BadDeferClosure() // want "field Queue\\.safe is written while holding only a read lock on Queue\\.mu"
+}
+
+func (q *Queue) SafeBoxUnderRLock(v int) {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	q.safe.Set(v)
+	q.safe.SafeDeferUnderLock()
+	q.safe.SafeDeferLockedClosure()
+	q.chanBox.Inc()
+	q.fixHeap.FixOnly()
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{
+		report.RuleWriteUnderRLock:     true,
+		report.RuleUnlockedFieldAccess: true,
+		report.RuleUnlockedOutlier:     true,
+	}
+	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+}
