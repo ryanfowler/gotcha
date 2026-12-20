@@ -1178,3 +1178,301 @@ func (w *Worker) SafeClosureStart(x int) int {
 	}
 	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
+
+func TestOutlierSelfFieldLockAndInit(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import "sync"
+
+type Node struct {
+	mu    sync.Mutex
+	isDir bool
+	data  []byte
+}
+
+type File struct {
+	n *Node
+}
+
+// f.n.mu is reached through f.n, so it cannot be inferred as the guard of File.n.
+func (f *File) Read() int {
+	if f.n.isDir {
+		return 0
+	}
+	f.n.mu.Lock()
+	defer f.n.mu.Unlock()
+	return len(f.n.data)
+}
+
+func (f *File) Write(b []byte) {
+	f.n.mu.Lock()
+	defer f.n.mu.Unlock()
+	f.n.data = append(f.n.data, b...)
+	f.n.data = append(f.n.data, b...)
+	f.n.data = append(f.n.data, b...)
+}
+
+func (f *File) Size() int {
+	f.n.mu.Lock()
+	defer f.n.mu.Unlock()
+	return len(f.n.data) + cap(f.n.data) + len(f.n.data)
+}
+
+func (f *File) Copy(dst []byte) int {
+	f.n.mu.Lock()
+	defer f.n.mu.Unlock()
+	n := copy(dst, f.n.data)
+	return n + len(f.n.data) + cap(f.n.data)
+}
+
+func (f *File) Reset() {
+	f.n = nil
+}
+
+// Sibling lock GuardedFile.mu still guards GuardedFile.n.
+type GuardedFile struct {
+	mu sync.Mutex
+	n  *Node
+}
+
+func (g *GuardedFile) Set(n *Node) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.n = n
+}
+
+func (g *GuardedFile) Get() *Node {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.n
+}
+
+func (g *GuardedFile) Has() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.n != nil
+}
+
+func (g *GuardedFile) BadGet() *Node {
+	return g.n // want "GuardedFile.n is read without holding GuardedFile.mu"
+}
+
+// Init before goroutine launch is suppressed for unlocked-access-outlier,
+// while Init after goroutine launch or after unlock is still reported.
+type Service struct {
+	mu sync.Mutex
+	v  int
+}
+
+func (s *Service) Init(v int) {
+	s.v = v
+	_ = s.v
+	go s.loop()
+}
+
+// Accessing an unrelated parameter in Setup must still be reported.
+type Manager struct{}
+
+func (m *Manager) Setup(s *Service) int {
+	return s.v // want "Service.v is read without holding Service.mu"
+}
+
+// Unlocking the inferred guard in Init without a protected access must still be reported.
+type ServiceUnlockInit struct {
+	mu sync.Mutex
+	v  int
+}
+
+func (s *ServiceUnlockInit) Init(v int) {
+	s.mu.Lock()
+	s.mu.Unlock()
+	s.v = v // want "ServiceUnlockInit.v is written without holding ServiceUnlockInit.mu"
+}
+
+func (s *ServiceUnlockInit) Get() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.v
+}
+
+func (s *ServiceUnlockInit) Inc() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.v++
+}
+
+func (s *ServiceUnlockInit) Set(v int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.v = v
+}
+
+// Async closure inside Setup must still be reported.
+type ServiceClosureGo struct {
+	mu sync.Mutex
+	v  int
+}
+
+func (s *ServiceClosureGo) Setup(v int) {
+	go func() {
+		s.v = v // want "ServiceClosureGo.v is written without holding ServiceClosureGo.mu"
+	}()
+}
+
+func (s *ServiceClosureGo) Get() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.v
+}
+
+func (s *ServiceClosureGo) Inc() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.v++
+}
+
+func (s *ServiceClosureGo) Set(v int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.v = v
+}
+
+// Initialize invoked directly via go statement must still be reported.
+type ServiceSpawnedInit struct {
+	mu sync.Mutex
+	v  int
+}
+
+func StartSpawnedInit(s *ServiceSpawnedInit) {
+	go s.Initialize(42)
+}
+
+func (s *ServiceSpawnedInit) Initialize(v int) {
+	s.v = v // want "ServiceSpawnedInit.v is written without holding ServiceSpawnedInit.mu"
+}
+
+func (s *ServiceSpawnedInit) Get() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.v
+}
+
+func (s *ServiceSpawnedInit) Inc() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.v++
+}
+
+func (s *ServiceSpawnedInit) Set(v int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.v = v
+}
+
+type ServiceAfterGo struct {
+	mu sync.Mutex
+	v  int
+}
+
+func (s *ServiceAfterGo) Init(v int) {
+	go s.loop()
+	s.v = v // want "ServiceAfterGo.v is written without holding ServiceAfterGo.mu"
+}
+
+func (s *ServiceAfterGo) loop() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.v++
+}
+
+func (s *ServiceAfterGo) Get() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.v
+}
+
+func (s *ServiceAfterGo) Inc() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.v++
+}
+
+func (s *Service) loop() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.v++
+}
+
+func (s *Service) Get() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.v
+}
+
+func (s *Service) Inc() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.v++
+}
+
+func (s *Service) Add(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.v += n
+}
+
+func (s *Service) Set(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.v = n
+}
+
+func (s *Service) Double() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.v *= 2
+}
+
+func (s *Service) Reset() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.v = 0
+}
+
+func (s *Service) Dec() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.v--
+}
+
+func (s *Service) Peek() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.v
+}
+
+func (s *Service) Copy() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.v
+}
+
+func (s *Service) Neg() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.v = -s.v
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{
+		report.RuleUnlockedFieldAccess: true,
+		report.RuleUnlockedOutlier:     true,
+	}
+	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+}

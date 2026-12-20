@@ -182,10 +182,47 @@ func beforeUse(addr ssa.Value, at ssa.Instruction) bool {
 	if fn.Signature.Recv() != nil {
 		switch strings.ToLower(fn.Name()) {
 		case "init", "initialize", "setup":
-			return true
+			return noGoBefore(at, nil)
 		}
 	}
 	return constructs(addr, at)
+}
+
+// isBeforeUseOutlier reports whether an unlocked-access-outlier candidate is an
+// initialization-phase access on a freshly constructed object or on the
+// receiver of a non-concurrent Init/Initialize/Setup method before any
+// goroutine launch or release of the inferred guard.
+func (r *runner) isBeforeUseOutlier(a *access, g guardID) bool {
+	if r.releaseBefore(a, g) != nil {
+		return false
+	}
+	if constructs(a.touch.Addr, a.touch.At()) {
+		return true
+	}
+	fn := a.touch.Fn
+	if fn == nil || fn.Parent() != nil || fn.Signature.Recv() == nil || r.spawned[fn] {
+		return false
+	}
+	switch strings.ToLower(fn.Name()) {
+	case "init", "initialize", "setup":
+	default:
+		return false
+	}
+	if !a.touch.BaseOK || a.touch.Base.IsGlobal() || a.touch.Base.ParamIdx != 0 {
+		return false
+	}
+	return noGoBefore(a.touch.At(), nil)
+}
+
+func noGoBefore(at, stop ssa.Instruction) bool {
+	for _, b := range at.Parent().Blocks {
+		for _, instr := range b.Instrs {
+			if _, starts := instr.(*ssa.Go); starts && engine.MayPrecede(instr, at, stop) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // constructs reports whether the instruction at writes to an object that its
@@ -197,14 +234,7 @@ func constructs(addr ssa.Value, at ssa.Instruction) bool {
 	if !ok || object.Parent() != at.Parent() {
 		return false
 	}
-	for _, b := range at.Parent().Blocks {
-		for _, instr := range b.Instrs {
-			if _, starts := instr.(*ssa.Go); starts && engine.MayPrecede(instr, at, object) {
-				return false
-			}
-		}
-	}
-	return true
+	return noGoBefore(at, object)
 }
 
 type structStats struct {
@@ -232,12 +262,25 @@ type runner struct {
 	generated map[*token.File]bool
 	again     map[string]bool                       // the symbols that reportUsedAgain reported
 	callers   map[*ssa.Function][]*lockset.CallSite // static calls only
+	spawned   map[*ssa.Function]bool                // functions invoked directly by a go statement
 }
 
 func (r *runner) run() *Result {
 	r.generated = r.generatedFiles()
 	r.again = make(map[string]bool)
 	r.callers = make(map[*ssa.Function][]*lockset.CallSite)
+	r.spawned = make(map[*ssa.Function]bool)
+	for _, fn := range r.prog.Funcs {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				if g, ok := instr.(*ssa.Go); ok {
+					if callee := g.Common().StaticCallee(); callee != nil {
+						r.spawned[callee] = true
+					}
+				}
+			}
+		}
+	}
 	for _, fi := range r.locks.Funcs {
 		for _, site := range fi.Calls {
 			if callee := site.Instr.Common().StaticCallee(); callee != nil {
@@ -364,6 +407,11 @@ func guardOf(t *lockset.Touch, k engine.LockKey) (guardID, bool) {
 	switch {
 	case t.BaseOK && k.SameRoot(t.Base):
 		g := guardID{name: relativePath(t.Base.FieldPath, k.FieldPath)}
+		// A lock reached through field f (e.g. f.mu when accessing f itself)
+		// cannot guard f, because f must be read before locking f.mu.
+		if g.name == t.Field.FieldName || strings.HasPrefix(g.name, t.Field.FieldName+".") {
+			return guardID{}, false
+		}
 		if up := strings.Count(g.name, "^"); up > 0 {
 			var ok bool
 			g.scope, ok = touchScope(t, up)
@@ -1007,6 +1055,8 @@ func (r *runner) reportUnlocked(s *structStats, f *fieldStats, a *access, applic
 	rule := report.RuleUnlockedOutlier
 	if locked != nil {
 		rule = report.RuleUnlockedFieldAccess
+	} else if r.isBeforeUseOutlier(a, ig.guard) {
+		return
 	}
 	if !r.cfg.wants(rule) {
 		return
