@@ -28,7 +28,10 @@ type poolPutSite struct {
 //     defer (*sync.Pool).Put(obj) is active.
 //  3. Put the same object into a sync.Pool more than once on the same path.
 func (c *checker) checkPoolUseAfterPut() {
-	wrappers := c.findPoolPutWrappers()
+	wrappers := c.poolWrappers
+	if wrappers == nil {
+		wrappers = c.findPoolPutWrappers()
+	}
 	for _, fn := range c.prog.Funcs {
 		if len(fn.Blocks) == 0 || c.skip(fn.Pos()) {
 			continue
@@ -42,17 +45,17 @@ func (c *checker) checkPoolUseAfterPut() {
 			for _, instr := range b.Instrs {
 				switch x := instr.(type) {
 				case *ssa.Call:
-					if arg, ok := poolPutArg(&x.Call, wrappers); ok {
+					if arg, ok := c.poolPutArg(&x.Call, wrappers); ok {
 						if root := poolRootValue(fn, arg); root != nil {
 							directPuts = append(directPuts, poolPutSite{instr: x, val: root, pos: x.Pos()})
 						}
 					}
 				case *ssa.Defer:
-					if arg, ok := poolPutArg(&x.Call, wrappers); ok {
+					if arg, ok := c.poolPutArg(&x.Call, wrappers); ok {
 						if root := poolRootValue(fn, arg); root != nil {
 							deferPuts = append(deferPuts, poolPutSite{instr: x, val: root, pos: x.Pos()})
 						}
-					} else if roots := deferClosurePoolPutRoots(fn, x, wrappers); len(roots) > 0 {
+					} else if roots := c.deferClosurePoolPutRoots(fn, x, wrappers); len(roots) > 0 {
 						for _, root := range roots {
 							deferPuts = append(deferPuts, poolPutSite{instr: x, val: root, pos: x.Pos()})
 						}
@@ -93,7 +96,7 @@ func (c *checker) checkPoolDirectUses(fn *ssa.Function, directPuts []poolPutSite
 				if instr == p.instr || !engine.Dominates(p.instr, instr) {
 					continue
 				}
-				kind, pos := poolUseKind(instr, aliases, p.val, wrappers, retSlots)
+				kind, pos := c.poolUseKind(instr, aliases, p.val, wrappers, retSlots)
 				if kind == "" {
 					continue
 				}
@@ -352,11 +355,16 @@ func (c *checker) checkPoolDoublePuts(fn *ssa.Function, directPuts, deferPuts []
 	}
 }
 
-// findPoolPutWrappers returns package-local helper functions with no return
-// values that unconditionally pass their sole non-receiver parameter to
-// (*sync.Pool).Put (dominating every return). Maps function -> parameter index.
+// findPoolPutWrappers returns package-local helper functions and methods with
+// no return values that unconditionally pass a parameter (or receiver) to
+// (*sync.Pool).Put (or another local/imported pool-put wrapper) on every
+// non-nil return path. Maps function -> parameter index.
 func (c *checker) findPoolPutWrappers() map[*ssa.Function]int {
-	wrappers := make(map[*ssa.Function]int)
+	type candidate struct {
+		fn       *ssa.Function
+		paramIdx int
+	}
+	var cands []candidate
 	for _, fn := range c.prog.Funcs {
 		if len(fn.Blocks) == 0 || fn.Parent() != nil {
 			continue
@@ -365,63 +373,104 @@ func (c *checker) findPoolPutWrappers() map[*ssa.Function]int {
 			continue
 		}
 		hasRecv := fn.Signature.Recv() != nil
-		expectedParams := 1
-		paramIdx := 0
-		if hasRecv {
-			expectedParams = 2
+		var paramIdx int
+		switch {
+		case !hasRecv && len(fn.Params) == 1:
+			paramIdx = 0
+		case hasRecv && len(fn.Params) == 1:
+			paramIdx = 0
+		case hasRecv && len(fn.Params) == 2:
 			paramIdx = 1
-		}
-		if len(fn.Params) != expectedParams {
+		default:
 			continue
 		}
-		param := fn.Params[paramIdx]
-		if !isPoolTrackableType(param.Type()) {
+		if !isPoolTrackableType(fn.Params[paramIdx].Type()) {
 			continue
 		}
-		var putCall *ssa.Call
-		for _, b := range fn.Blocks {
-			if b == fn.Recover || (b != fn.Blocks[0] && len(b.Preds) == 0) {
+		cands = append(cands, candidate{fn: fn, paramIdx: paramIdx})
+	}
+	wrappers := make(map[*ssa.Function]int)
+	for changed := true; changed; {
+		changed = false
+		for _, cand := range cands {
+			if _, ok := wrappers[cand.fn]; ok {
 				continue
 			}
-			for _, instr := range b.Instrs {
-				call, ok := instr.(*ssa.Call)
-				if !ok || !isDirectSyncPoolPut(&call.Call) {
+			param := cand.fn.Params[cand.paramIdx]
+			var putCalls []*ssa.Call
+			for _, b := range cand.fn.Blocks {
+				if b == cand.fn.Recover || (b != cand.fn.Blocks[0] && len(b.Preds) == 0) || unreachableBlock(b) {
 					continue
 				}
-				if unwrapMakeInterface(call.Call.Args[1]) == param {
-					putCall = call
-					break
-				}
-			}
-			if putCall != nil {
-				break
-			}
-		}
-		if putCall == nil {
-			continue
-		}
-		uncond := true
-		for _, b := range fn.Blocks {
-			if b == fn.Recover || (b != fn.Blocks[0] && len(b.Preds) == 0) {
-				continue
-			}
-			for _, instr := range b.Instrs {
-				if ret, ok := instr.(*ssa.Return); ok {
-					if !engine.Dominates(putCall, ret) {
-						uncond = false
-						break
+				for _, instr := range b.Instrs {
+					call, ok := instr.(*ssa.Call)
+					if !ok {
+						continue
+					}
+					arg, ok := c.poolPutArg(&call.Call, wrappers)
+					if !ok {
+						continue
+					}
+					if unwrapMakeInterface(arg) == param {
+						putCalls = append(putCalls, call)
 					}
 				}
 			}
-			if !uncond {
-				break
+			for _, putCall := range putCalls {
+				if closureDetachesBeforePut(param, putCall) {
+					continue
+				}
+				uncond := true
+				hasDominatedReturn := false
+				for _, b := range cand.fn.Blocks {
+					if b == cand.fn.Recover || (b != cand.fn.Blocks[0] && len(b.Preds) == 0) || unreachableBlock(b) {
+						continue
+					}
+					for _, instr := range b.Instrs {
+						ret, ok := instr.(*ssa.Return)
+						if !ok {
+							continue
+						}
+						if engine.Dominates(putCall, ret) {
+							hasDominatedReturn = true
+							continue
+						}
+						if !dominatedByNilParam(ret, param) {
+							uncond = false
+							break
+						}
+					}
+					if !uncond {
+						break
+					}
+				}
+				if uncond && hasDominatedReturn {
+					wrappers[cand.fn] = cand.paramIdx
+					changed = true
+					break
+				}
 			}
-		}
-		if uncond {
-			wrappers[fn] = paramIdx
 		}
 	}
 	return wrappers
+}
+
+// dominatedByNilParam reports whether ret is only reached when param == nil.
+func dominatedByNilParam(ret *ssa.Return, param *ssa.Parameter) bool {
+	isNil := false
+	engine.Conditions(ret, func(branch *ssa.If, holds bool) {
+		cmp, ok := branch.Cond.(*ssa.BinOp)
+		if !ok {
+			return
+		}
+		if (cmp.Op == token.EQL && holds) || (cmp.Op == token.NEQ && !holds) {
+			if isNilConst(cmp.X) && unwrapMakeInterface(cmp.Y) == param ||
+				isNilConst(cmp.Y) && unwrapMakeInterface(cmp.X) == param {
+				isNil = true
+			}
+		}
+	})
+	return isNil
 }
 
 func isDirectSyncPoolPut(common *ssa.CallCommon) bool {
@@ -439,7 +488,7 @@ func isDirectSyncPoolPut(common *ssa.CallCommon) bool {
 	return recvName(m) == "Pool"
 }
 
-func poolPutArg(common *ssa.CallCommon, wrappers map[*ssa.Function]int) (ssa.Value, bool) {
+func (c *checker) poolPutArg(common *ssa.CallCommon, wrappers map[*ssa.Function]int) (ssa.Value, bool) {
 	if isDirectSyncPoolPut(common) {
 		return common.Args[1], true
 	}
@@ -447,6 +496,23 @@ func poolPutArg(common *ssa.CallCommon, wrappers map[*ssa.Function]int) (ssa.Val
 		if callee := common.StaticCallee(); callee != nil {
 			if idx, ok := wrappers[callee]; ok && idx < len(common.Args) {
 				return common.Args[idx], true
+			}
+			if orig := callee.Origin(); orig != nil && orig != callee {
+				if idx, ok := wrappers[orig]; ok && idx < len(common.Args) {
+					return common.Args[idx], true
+				}
+			}
+			if rs, ok := c.lookupFact(callee); ok && rs.PoolPutParam > 0 {
+				if idx := rs.PoolPutParam - 1; idx < len(common.Args) {
+					return common.Args[idx], true
+				}
+			}
+			if orig := callee.Origin(); orig != nil && orig != callee {
+				if rs, ok := c.lookupFact(orig); ok && rs.PoolPutParam > 0 {
+					if idx := rs.PoolPutParam - 1; idx < len(common.Args) {
+						return common.Args[idx], true
+					}
+				}
 			}
 		}
 	}
@@ -515,7 +581,7 @@ func poolRootValue(fn *ssa.Function, v ssa.Value) ssa.Value {
 // Only Put calls that dominate every Return of the deferred closure are
 // included, so conditional defers like `if err != nil { pool.Put(x) }` are
 // ignored.
-func deferClosurePoolPutRoots(fn *ssa.Function, d *ssa.Defer, wrappers map[*ssa.Function]int) []ssa.Value {
+func (c *checker) deferClosurePoolPutRoots(fn *ssa.Function, d *ssa.Defer, wrappers map[*ssa.Function]int) []ssa.Value {
 	if d.Call.IsInvoke() {
 		return nil
 	}
@@ -544,7 +610,7 @@ func deferClosurePoolPutRoots(fn *ssa.Function, d *ssa.Defer, wrappers map[*ssa.
 			case *ssa.Return:
 				rets = append(rets, x)
 			case *ssa.Call:
-				if _, ok := poolPutArg(&x.Call, wrappers); ok {
+				if _, ok := c.poolPutArg(&x.Call, wrappers); ok {
 					puts = append(puts, x)
 				}
 			}
@@ -565,7 +631,7 @@ func deferClosurePoolPutRoots(fn *ssa.Function, d *ssa.Defer, wrappers map[*ssa.
 		if !uncond {
 			continue
 		}
-		arg, _ := poolPutArg(&put.Call, wrappers)
+		arg, _ := c.poolPutArg(&put.Call, wrappers)
 		arg = unwrapMakeInterface(arg)
 		if closureDetachesBeforePut(arg, put) {
 			continue
@@ -994,7 +1060,7 @@ func hasInterveningDetach(load *ssa.UnOp, before ssa.Instruction) bool {
 
 // poolUseKind reports how instr uses an alias of a pooled object after Put.
 // Returns ("", 0) if instr is not a hazardous post-Put use.
-func poolUseKind(instr ssa.Instruction, aliases map[ssa.Value]bool, root ssa.Value, wrappers map[*ssa.Function]int, retSlots map[*ssa.Alloc][]*ssa.Return) (string, token.Pos) {
+func (c *checker) poolUseKind(instr ssa.Instruction, aliases map[ssa.Value]bool, root ssa.Value, wrappers map[*ssa.Function]int, retSlots map[*ssa.Alloc][]*ssa.Return) (string, token.Pos) {
 	switch x := instr.(type) {
 	case *ssa.UnOp:
 		if x.Op == token.MUL && aliases[x.X] {
@@ -1052,7 +1118,7 @@ func poolUseKind(instr ssa.Instruction, aliases map[ssa.Value]bool, root ssa.Val
 			}
 		}
 	case *ssa.Call:
-		if arg, ok := poolPutArg(&x.Call, wrappers); ok {
+		if arg, ok := c.poolPutArg(&x.Call, wrappers); ok {
 			if poolRootValue(x.Parent(), arg) == root {
 				return "double-put", x.Pos()
 			}
@@ -1064,7 +1130,7 @@ func poolUseKind(instr ssa.Instruction, aliases map[ssa.Value]bool, root ssa.Val
 			return "used", x.Pos()
 		}
 	case *ssa.Defer:
-		if arg, ok := poolPutArg(&x.Call, wrappers); ok {
+		if arg, ok := c.poolPutArg(&x.Call, wrappers); ok {
 			if poolRootValue(x.Parent(), arg) == root {
 				// Handled by Case 3 (direct Put + defer Put).
 				return "", token.NoPos

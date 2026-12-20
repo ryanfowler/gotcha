@@ -17,6 +17,11 @@ type RaceSummary struct {
 	Through uint16
 	// Ends is true if a call of the function ends the process.
 	Ends bool
+	// PoolPutParam is the 1-indexed parameter (0 = none) that a no-result
+	// wrapper (single non-receiver parameter or receiver-only method)
+	// unconditionally passes to (*sync.Pool).Put on all non-nil paths without
+	// detaching its backing storage first.
+	PoolPutParam int
 	// Accesses are parameter-rooted accesses made by the calling goroutine.
 	Accesses []RaceAccess
 	// Spawns are goroutines started by the function with parameter-rooted accesses.

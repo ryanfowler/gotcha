@@ -114,6 +114,9 @@ func (c *checker) exportFacts() {
 			Release: uint8(ord.release),
 			Through: uint16(f.through()),
 		}
+		if idx, ok := c.poolWrappers[fn]; ok {
+			rs.PoolPutParam = idx + 1
+		}
 		if s := c.summary(fn, nil); s != nil {
 			rs.Ends = s.ends
 			if len(s.accesses) > 0 || len(s.spawns) > 0 {
@@ -168,13 +171,35 @@ func (c *checker) exportFacts() {
 			}
 		}
 		if rs.Acquire == 0 && rs.Release == 0 && rs.Through == uint16(everySignal) && !rs.Ends &&
-			len(rs.Accesses) == 0 && len(rs.Spawns) == 0 && len(rs.Callbacks) == 0 {
+			rs.PoolPutParam == 0 && len(rs.Accesses) == 0 && len(rs.Spawns) == 0 && len(rs.Callbacks) == 0 {
 			c.pass.ExportObjectFact(obj, pureRaceSummary)
 		} else {
 			// Copy to a fresh variable so rs stays stack-allocated in the pure case above.
 			rsCopy := rs
 			c.pass.ExportObjectFact(obj, &rsCopy)
 		}
+	}
+}
+
+// exportPoolFacts exports RaceSummary facts carrying only PoolPutParam when
+// pool-use-after-put is enabled without goroutine race rules.
+func (c *checker) exportPoolFacts() {
+	if skipFactPkg(c.pass.Pkg.Path()) {
+		return
+	}
+	for fn, idx := range c.poolWrappers {
+		if fn.Parent() != nil || len(fn.Blocks) == 0 || c.skip(fn.Pos()) {
+			continue
+		}
+		obj, ok := fn.Object().(*types.Func)
+		if !ok || obj == nil || obj.Pkg() != c.pass.Pkg || !obj.Exported() {
+			continue
+		}
+		rs := facts.RaceSummary{
+			Through:      uint16(everySignal),
+			PoolPutParam: idx + 1,
+		}
+		c.pass.ExportObjectFact(obj, &rs)
 	}
 }
 
