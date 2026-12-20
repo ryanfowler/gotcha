@@ -596,7 +596,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 	if onlyCertain {
 		called = c.certain(inner)
 	} else {
-		called = c.withGuards(inner, called)
+		called = c.withGuards(inner, called, call)
 	}
 	if !isGo {
 		c.importHidden(s, call, inner, target)
@@ -756,7 +756,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			return
 		}
 		for _, g := range inner.spawns {
-			if g.how.onEvent() {
+			if g.how.onEvent() || c.deadLaunch(call, inner.fn, g.at) {
 				continue
 			}
 			if len(s.spawns) >= maxSpawns {

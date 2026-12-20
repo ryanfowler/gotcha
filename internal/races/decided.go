@@ -32,9 +32,9 @@ import (
 // goroutine. An access is "blind" if a condition reads something that
 // the analysis cannot name. Neither is evidence.
 //
-// The rule accepts one risk. A caller of the starter can also set the
-// state. The analysis does not look there: a condition that can never
-// hold is dead code.
+// Before falling back to this rule, launchGuard tries to establish a
+// boolean or nil condition from a direct launch and a single private
+// caller. Other callers can still make the access unreachable.
 
 // maxHidden limits the hidden writes that one summary keeps.
 const maxHidden = 64
@@ -48,14 +48,15 @@ type hiddenWrite struct {
 
 // withGuards returns the accesses of a goroutine body, each with its
 // guards. It does not change the slice of the summary.
-func (c *checker) withGuards(body *summary, accesses []access) []access {
-	return c.guarded(body, accesses, false)
+func (c *checker) withGuards(body *summary, accesses []access, call ssa.CallInstruction) []access {
+	start, _ := call.(*ssa.Go)
+	return c.guarded(body, accesses, false, start)
 }
 
 // guarded is withGuards for a function that a goroutine or a caller
 // runs. A caller chooses the arguments of each call, so with strict set
 // a condition on a parameter makes the access blind.
-func (c *checker) guarded(body *summary, accesses []access, strict bool) []access {
+func (c *checker) guarded(body *summary, accesses []access, strict bool, start *ssa.Go) []access {
 	r := guardReader{c: c, body: body, locator: c.locatorFor(body.ctx), strict: strict}
 	guardedDefer := false
 	for _, b := range body.fn.Blocks {
@@ -105,6 +106,12 @@ func (c *checker) guarded(body *summary, accesses []access, strict bool) []acces
 					sub.read(g)
 					r.locs = append(r.locs, sub.locs...)
 					return true
+				}
+				if runs, known := c.launchGuard(start, body.fn, g); known {
+					if !runs {
+						r.blind = true
+					}
+					return runs
 				}
 				r.read(g)
 				return !r.blind

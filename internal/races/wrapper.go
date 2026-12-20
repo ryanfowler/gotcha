@@ -43,7 +43,7 @@ func (c *checker) importNested(s *summary, call *ssa.Call, inner *summary, threa
 	}
 	c.markCertainAccesses(inner)
 	var nested []access
-	for _, a := range c.guarded(inner, inner.accesses, true) {
+	for _, a := range c.guarded(inner, inner.accesses, true, nil) {
 		if a.uncertain && !a.blind && len(a.guards) > 0 && a.once == nil {
 			nested = append(nested, a)
 		}

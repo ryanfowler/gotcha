@@ -2942,3 +2942,7 @@ func TestSingleRequestServer(t *testing.T) {
 	})
 	analysistest.Run(t, dir, diagOnly(a), "p")
 }
+
+func TestLaunchGuards(t *testing.T) {
+	analysistest.Run(t, testdata(t), diagOnly(races.Analyzer), "races/launch")
+}

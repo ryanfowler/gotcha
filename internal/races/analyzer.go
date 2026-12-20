@@ -208,6 +208,7 @@ type checker struct {
 	special      []*summary                            // the summaries that have a context and goroutines
 	fieldChans   map[engine.FieldKey]*fieldChanInfo    // lazily computed closed-world unexported channel fields
 	starterFns   map[*ssa.Function]bool                // functions that start a goroutine, directly or via callees
+	singleCalls  map[*ssa.Function]*ssa.Call           // lazy direct call index; nil entries have multiple calls
 	stableMaps   map[*ssa.MakeMap]bool                 // cached immutable-after-init local maps
 	localWGs     map[*ssa.Alloc]*localWGInfo           // cached local WaitGroup inspections
 	fieldWGs     map[engine.FieldKey]*fieldWGInfo      // lazily computed closed-world unexported WaitGroup fields
