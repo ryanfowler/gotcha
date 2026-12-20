@@ -4737,3 +4737,189 @@ func SafeDeferSendAfterReassign(h *holder) {
 	})
 	analysistest.Run(t, dir, diagOnly(a), "defersend")
 }
+
+func TestMixedAtomicLoopWaitAndExternalCallback(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"ext/ext.go": `package ext
+
+type Hooks struct {
+	OnBegin func()
+	OnEnd   func()
+}
+
+func Register(h Hooks) {}
+func Run(fn func())    { fn() }
+`,
+		"p/p.go": `package p
+
+import (
+	"ext"
+	"sync"
+	"sync/atomic"
+)
+
+// Unsafe (pebble/bec1aa20c1 pattern): plain read before Cond.Wait inside a
+// genuine loop with a reachable back-edge while an external callback increments
+// the counter atomically without locks.
+type Runner struct {
+	cond  *sync.Cond
+	ended int64
+	start int64
+}
+
+func (r *Runner) hooks() ext.Hooks {
+	return ext.Hooks{
+		OnBegin: func() {
+			atomic.AddInt64(&r.start, 1)
+		},
+	}
+}
+
+func (r *Runner) waitLoop() {
+	r.cond.L.Lock()
+	for {
+		if r.ended < r.start { // want "Runner.start is read without sync/atomic"
+			r.cond.Wait()
+		}
+		if r.ended == 10 {
+			r.cond.L.Unlock()
+			return
+		}
+	}
+}
+
+// Unsafe: conditional wait leaves an unsynchronized path from entry to read.
+type CondWaitCounter struct {
+	done  chan struct{}
+	count int64
+}
+
+func (d *CondWaitCounter) Inc() {
+	atomic.AddInt64(&d.count, 1)
+}
+
+func (d *CondWaitCounter) BadCondWait(ok bool) int64 {
+	if ok {
+		<-d.done
+	}
+	return d.count // want "CondWaitCounter.count is read without sync/atomic"
+}
+
+// Safe: every path from entry to plain read passes through a signal.
+type DoneCounter struct {
+	done1 chan struct{}
+	done2 chan struct{}
+	count int64
+}
+
+func (d *DoneCounter) Inc() {
+	atomic.AddInt64(&d.count, 1)
+}
+
+func (d *DoneCounter) ReadAfterDone(ok bool) int64 {
+	if ok {
+		<-d.done1
+	} else {
+		<-d.done2
+	}
+	return d.count
+}
+
+// Safe: external struct populated locally and invoked under lock.
+type LocalExtStruct struct {
+	mu    sync.Mutex
+	count int64
+}
+
+func (l *LocalExtStruct) Inc() {
+	h := ext.Hooks{
+		OnBegin: func() {
+			atomic.AddInt64(&l.count, 1)
+		},
+	}
+	l.mu.Lock()
+	h.OnBegin()
+	l.mu.Unlock()
+}
+
+func (l *LocalExtStruct) Read() int64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.count
+}
+
+// Safe: synchronous external callback invoked while caller holds unexported lock.
+type SyncExtUnderLock struct {
+	mu    sync.Mutex
+	count int64
+}
+
+func (s *SyncExtUnderLock) Inc() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ext.Run(func() {
+		atomic.AddInt64(&s.count, 1)
+	})
+}
+
+func (s *SyncExtUnderLock) Read() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.count
+}
+
+// Safe: local helper passes callback under lock (cannot prove disjoint locks).
+type LocalLocked struct {
+	mu    sync.Mutex
+	count int64
+}
+
+func (l *LocalLocked) withLock(fn func()) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	fn()
+}
+
+func (l *LocalLocked) Inc() {
+	l.withLock(func() {
+		atomic.AddInt64(&l.count, 1)
+	})
+}
+
+func (l *LocalLocked) Read() int64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.count
+}
+
+// Safe: exported lock field could be held by external caller invoking callback.
+type ExportedLock struct {
+	Mu    sync.Mutex
+	count int64
+}
+
+func (e *ExportedLock) Register() {
+	ext.Register(ext.Hooks{
+		OnBegin: func() {
+			atomic.AddInt64(&e.count, 1)
+		},
+	})
+}
+
+func (e *ExportedLock) Read() int64 {
+	e.Mu.Lock()
+	defer e.Mu.Unlock()
+	return e.count
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	a := races.NewAnalyzer(races.Config{
+		Rules: map[string]bool{report.RuleMixedAtomic: true},
+	})
+	analysistest.Run(t, dir, diagOnly(a), "p")
+}
