@@ -1,13 +1,178 @@
 {
+  "badger": {
+    "url": "https://github.com/dgraph-io/badger",
+    "commit": "78b99b8b0f014b539455186404697a0ff58c55f2",
+    "findings": [
+      {
+        "rule": "resource-leak",
+        "file": "badger/cmd/rotate.go",
+        "symbol": "getKey",
+        "code": "fp, err := os.Open(path)",
+        "why": "The function reads the file and returns. No code closes the file."
+      }
+    ]
+  },
+  "bbolt": {
+    "url": "https://github.com/etcd-io/bbolt",
+    "commit": "dd14c152b0da15b6d1568e146295dfdd57906cff"
+  },
+  "caddy": {
+    "url": "https://github.com/caddyserver/caddy",
+    "commit": "23ef0d17ecbf79da414e48e2918886d4d1356d34",
+    "findings": [
+      {
+        "rule": "goroutine-leak",
+        "file": "cmd/commandfuncs.go",
+        "symbol": "goroutine-leak",
+        "code": "exit <- err       // sending on separate line ensures select won't trigger until after Wait unblocks",
+        "why": "If the success case of the select statement runs, the function returns. When the child process stops, the goroutine sends on the unbuffered channel exit and no code receives. In the usual case the command exits first."
+      }
+    ]
+  },
   "cockroach": {
+    "url": "https://github.com/cockroachdb/cockroach",
     "skip": "Many packages have type errors: the checkout does not contain the generated code."
   },
+  "consul": {
+    "url": "https://github.com/hashicorp/consul",
+    "commit": "f0d9b47d7afd4352f4a891ced1c6625fabac3f18",
+    "findings": [
+      {
+        "rule": "request-race",
+        "file": "agent/netutil/network.go",
+        "symbol": "GetAgentBindAddrWithDTO",
+        "code": "cachedBindAddr = ip.AsSlice()",
+        "why": "Each request that finds no address assigns the package variable without a lock, and other requests read it."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "command/debug/debug.go",
+        "symbol": "(*cmd).createArchiveTemp",
+        "code": "f, err := os.Open(file)",
+        "why": "If the copy into the archive fails, the function returns and does not close the file."
+      },
+      {
+        "rule": "write-under-rlock",
+        "file": "agent/cache/cache.go",
+        "symbol": "(*Cache).ReloadOptions:Options.EntryFetchRate",
+        "code": "c.options.EntryFetchRate = options.EntryFetchRate",
+        "why": "ReloadOptions holds entriesLock with RLock while it writes the options. Two calls, or a call and a reader of the options, can run at the same time."
+      },
+      {
+        "rule": "write-under-rlock",
+        "file": "agent/cache/cache.go",
+        "symbol": "(*Cache).ReloadOptions:Options.EntryFetchMaxBurst",
+        "code": "c.options.EntryFetchMaxBurst = options.EntryFetchMaxBurst",
+        "why": "ReloadOptions holds entriesLock with RLock while it writes the options. Two calls, or a call and a reader of the options, can run at the same time."
+      },
+      {
+        "rule": "write-under-rlock",
+        "file": "agent/consul/controller/queue/rate.go",
+        "symbol": "(*ratelimiter[T]).NextRetry:ratelimiter.failures",
+        "code": "r.failures[request.Key()] = r.failures[request.Key()] + 1",
+        "why": "NextRetry writes the map with only a read lock. Two calls can write it at the same time, and the program then stops."
+      },
+      {
+        "rule": "write-under-rlock",
+        "file": "agent/token/persistence.go",
+        "symbol": "(*Store).Load:Store.persistence",
+        "code": "t.persistence = nil",
+        "why": "Load holds persistenceLock with RLock while it writes t.persistence. Two calls of Load, or Load and a reader, can run at the same time."
+      },
+      {
+        "rule": "write-under-rlock",
+        "file": "agent/token/persistence.go",
+        "symbol": "(*Store).Load:Store.persistence",
+        "code": "t.persistence = &fileStore{",
+        "why": "Load holds persistenceLock with RLock while it writes t.persistence. Two calls of Load, or Load and a reader, can run at the same time."
+      }
+    ]
+  },
+  "etcd": {
+    "url": "https://github.com/etcd-io/etcd",
+    "commit": "175b34a94ac1af47ca00c2bdac1f81a7bc120b98",
+    "findings": [
+      {
+        "rule": "request-race",
+        "file": "contrib/lock/storage/storage.go",
+        "symbol": "handler",
+        "code": "data[req.Key] = &value{req.Val, req.Version}",
+        "why": "The server runs the handler for each request. Two requests can write the map at the same time, and the program then stops."
+      }
+    ]
+  },
+  "go-redis": {
+    "url": "https://github.com/redis/go-redis",
+    "commit": "063cb4104046017d49c52fe95b1f404f4714581e",
+    "findings": [
+      {
+        "rule": "http-body-leak",
+        "file": "maintnotifications/e2e/proxy_fault_injector_server.go",
+        "symbol": "http-body-leak",
+        "code": "resp, err := s.proxyHTTP.Get(s.proxyAPIURL + \"/stats\")",
+        "why": "The code closes the body only if the status is 200."
+      }
+    ]
+  },
+  "go-sqlite3": {
+    "url": "https://github.com/mattn/go-sqlite3",
+    "commit": "99e5562bb6b95c2eb99273e101a8e56674d5949f"
+  },
+  "grpc-go": {
+    "url": "https://github.com/grpc/grpc-go",
+    "commit": "80aaccd1c86767b29ba11a7a2486a4c6a5fba51b",
+    "findings": [
+      {
+        "rule": "defer-in-loop",
+        "file": "interop/stress/client/main.go",
+        "symbol": "defer-in-loop",
+        "code": "defer func() { atomic.AddInt64(&totalNumCalls, numCalls) }()",
+        "why": "Each iteration of the stress loop adds one deferred call, and the calls run only when the loop stops. The calls also add numCalls many times."
+      },
+      {
+        "rule": "goroutine-race",
+        "file": "interop/xds_federation/client.go",
+        "symbol": "main:channelForTest",
+        "code": "channelForTest = func() (*grpc.ClientConn, func()) { return c.conn, func() {} }",
+        "why": "main declares channelForTest outside the loop. The goroutine of each client assigns it and then uses it, without a lock."
+      },
+      {
+        "rule": "map-use-after-unlock",
+        "file": "clientconn.go",
+        "symbol": "(*ClientConn).ResetConnectBackoff:grpc.ClientConn.conns",
+        "code": "for ac := range conns {",
+        "why": "ResetConnectBackoff copies the reference to the map and releases cc.mu. removeAddrConn can delete from the same map during the range."
+      }
+    ]
+  },
   "gvisor": {
+    "url": "https://github.com/gvisor/gvisor",
     "skip": "The go command refuses the module: its go.mod file needs an update (go mod tidy)."
   },
-  "kubernetes": {
-    "commit": "b63bb470f728",
+  "hugo": {
+    "url": "https://github.com/gohugoio/hugo",
+    "commit": "23ed3fce3ca67a4112523107f9f8eb21ef69cd83",
     "findings": [
+      {
+        "rule": "goroutine-leak",
+        "file": "hugolib/hugo_sites_build.go",
+        "symbol": "goroutine-leak",
+        "code": "to <- h.filterAndJoinErrors(errors)",
+        "why": "If writeBuildStats returns an error, the function returns before it stops the error collector and before it receives from errs."
+      }
+    ]
+  },
+  "kubernetes": {
+    "url": "https://github.com/kubernetes/kubernetes",
+    "commit": "b63bb470f728d1215ebf2aa9c11c91ca3cdcd210",
+    "findings": [
+      {
+        "rule": "goroutine-leak",
+        "file": "test/e2e/kubectl/portforward.go",
+        "symbol": "goroutine-leak",
+        "code": "done <- c.cmd.Wait()",
+        "why": "If the timer expires first, the function returns. The goroutine then sends on the unbuffered channel done and no code receives."
+      },
       {
         "rule": "goroutine-race",
         "file": "test/images/agnhost/grpc-health-checking/grpc-health-checking.go",
@@ -21,11 +186,284 @@
         "symbol": "startHTTPServer:replicas",
         "code": "replicas = append(replicas, ip)",
         "why": "The handler of /register appends to the package variable replicas without a lock. Two requests can run the handler at the same time."
+      },
+      {
+        "rule": "http-body-leak",
+        "file": "test/e2e/reporters/progress.go",
+        "symbol": "http-body-leak",
+        "code": "resp, err := reporter.client.Post(reporter.progressURL, \"application/json\", bytes.NewReader(b))",
+        "why": "The function closes the body only if the status is not the expected one. The usual path does not close it."
+      },
+      {
+        "rule": "http-body-leak",
+        "file": "test/images/agnhost/mtlsclient/client.go",
+        "symbol": "http-body-leak",
+        "code": "resp, err := client.Get(fetchURL)",
+        "why": "The return for a status that is not 2xx does not close the body."
+      },
+      {
+        "rule": "http-body-leak",
+        "file": "test/images/agnhost/resource-consumer-controller/controller.go",
+        "symbol": "http-body-leak",
+        "code": "_, err := http.PostForm(query, url.Values{common.MillicoresQuery: {strconv.Itoa(millicores)}, common.DurationSecQuery: {strconv.Itoa(durationSec)}})",
+        "why": "The code discards the response of PostForm, so no code can close its body."
+      },
+      {
+        "rule": "http-body-leak",
+        "file": "test/images/agnhost/resource-consumer-controller/controller.go",
+        "symbol": "http-body-leak",
+        "code": "_, err := http.PostForm(query, url.Values{common.MegabytesQuery: {strconv.Itoa(megabytes)}, common.DurationSecQuery: {strconv.Itoa(durationSec)}})",
+        "why": "The code discards the response of PostForm, so no code can close its body."
+      },
+      {
+        "rule": "http-body-leak",
+        "file": "test/images/agnhost/resource-consumer-controller/controller.go",
+        "symbol": "http-body-leak",
+        "code": "_, err := http.PostForm(query,",
+        "why": "The code discards the response of PostForm, so no code can close its body."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "cmd/kube-apiserver/app/testing/testserver.go",
+        "symbol": "StartTestServer",
+        "code": "saSigningKeyFile, err := os.CreateTemp(\"/tmp\", \"insecure_test_key\")",
+        "why": "If Complete fails, the function returns and does not close the file."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "pkg/controlplane/apiserver/samples/generic/server/testing/testserver.go",
+        "symbol": "StartTestServer",
+        "code": "saSigningKeyFile, err := os.CreateTemp(\"/tmp\", \"insecure_test_key\")",
+        "why": "If Complete fails, the function returns and does not close the file."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "pkg/volume/util/fsquota/project.go",
+        "symbol": "writeProjectFile",
+        "code": "f, err := os.CreateTemp(filepath.Dir(oname), filepath.Base(oname))",
+        "why": "If Chmod fails, the function returns and does not close the file."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "test/e2e/framework/test_context.go",
+        "symbol": "AfterReadingAllFlags",
+        "code": "if tempFile, err := os.CreateTemp(os.TempDir(), \"kubeconfig-\"); err == nil {",
+        "why": "The code uses only the name of the file. No code closes the file."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "test/e2e/kubectl/kubectl.go",
+        "symbol": "init",
+        "code": "tempDestination, err := os.CreateTemp(os.TempDir(), \"copy-foobar\")",
+        "why": "The test reads the file and stops. No code closes the file."
+      },
+      {
+        "rule": "self-deadlock",
+        "file": "pkg/kubelet/cm/node_container_manager_linux.go",
+        "symbol": "(*containerManagerImpl).validateNodeAllocatable:containerManagerImpl.RWMutex",
+        "code": "nar := cm.GetNodeAllocatableReservation()",
+        "why": "validateNodeAllocatable holds the read lock and calls GetNodeAllocatableReservation, which gets the read lock again. If a writer waits between the two, both wait forever."
+      }
+    ]
+  },
+  "minio": {
+    "url": "https://github.com/minio/minio",
+    "commit": "7aac2a2c5b7c882e68c1ce017d8256be2feea27f",
+    "findings": [
+      {
+        "rule": "atomic-align-32",
+        "file": "internal/logger/target/kafka/kafka.go",
+        "symbol": "(*Target).Stats",
+        "code": "TotalMessages:  atomic.LoadInt64(&h.totalMessages),",
+        "why": "On 32-bit platforms, the offset of Target.totalMessages is 4, which is not a multiple of 8. The operation panics there."
+      },
+      {
+        "rule": "atomic-align-32",
+        "file": "internal/logger/target/kafka/kafka.go",
+        "symbol": "(*Target).Stats",
+        "code": "FailedMessages: atomic.LoadInt64(&h.failedMessages),",
+        "why": "On 32-bit platforms, the offset of Target.failedMessages is 12, which is not a multiple of 8. The operation panics there."
+      },
+      {
+        "rule": "atomic-align-32",
+        "file": "internal/logger/target/kafka/kafka.go",
+        "symbol": "(*Target).logEntry",
+        "code": "atomic.AddInt64(&h.totalMessages, 1)",
+        "why": "On 32-bit platforms, the offset of Target.totalMessages is 4, which is not a multiple of 8. The operation panics there."
+      },
+      {
+        "rule": "atomic-align-32",
+        "file": "internal/logger/target/kafka/kafka.go",
+        "symbol": "(*Target).logEntry",
+        "code": "atomic.AddInt64(&h.failedMessages, 1)",
+        "why": "On 32-bit platforms, the offset of Target.failedMessages is 12, which is not a multiple of 8. The operation panics there."
+      },
+      {
+        "rule": "atomic-align-32",
+        "file": "internal/logger/target/kafka/kafka.go",
+        "symbol": "(*Target).Send",
+        "code": "atomic.AddInt64(&h.totalMessages, 1)",
+        "why": "On 32-bit platforms, the offset of Target.totalMessages is 4, which is not a multiple of 8. The operation panics there."
+      },
+      {
+        "rule": "atomic-align-32",
+        "file": "internal/logger/target/kafka/kafka.go",
+        "symbol": "(*Target).Send",
+        "code": "atomic.AddInt64(&h.failedMessages, 1)",
+        "why": "On 32-bit platforms, the offset of Target.failedMessages is 12, which is not a multiple of 8. The operation panics there."
+      },
+      {
+        "rule": "atomic-align-32",
+        "file": "internal/logger/target/kafka/kafka.go",
+        "symbol": "(*Target).SendFromStore",
+        "code": "atomic.AddInt64(&h.totalMessages, 1)",
+        "why": "On 32-bit platforms, the offset of Target.totalMessages is 4, which is not a multiple of 8. The operation panics there."
+      },
+      {
+        "rule": "atomic-align-32",
+        "file": "internal/logger/target/kafka/kafka.go",
+        "symbol": "(*Target).SendFromStore",
+        "code": "atomic.AddInt64(&h.failedMessages, 1)",
+        "why": "On 32-bit platforms, the offset of Target.failedMessages is 12, which is not a multiple of 8. The operation panics there."
+      },
+      {
+        "rule": "atomic-align-32",
+        "file": "internal/s3select/message.go",
+        "symbol": "(*messageWriter).start",
+        "code": "bytesReturned := atomic.LoadInt64(&writer.bytesReturned)",
+        "why": "On 32-bit platforms, the offset of messageWriter.bytesReturned is 12, which is not a multiple of 8. The operation panics there."
+      },
+      {
+        "rule": "atomic-align-32",
+        "file": "internal/s3select/message.go",
+        "symbol": "(*messageWriter).flushRecords",
+        "code": "atomic.AddInt64(&writer.bytesReturned, int64(writer.payloadBufferIndex))",
+        "why": "On 32-bit platforms, the offset of messageWriter.bytesReturned is 12, which is not a multiple of 8. The operation panics there."
+      },
+      {
+        "rule": "goroutine-race",
+        "file": "internal/http/transports.go",
+        "symbol": "(ConnSettings).NewHTTPTransportWithClientCerts:Manager.duration",
+        "code": "c.UpdateReloadDuration(10 * time.Second)",
+        "why": "If the certificate files are symbolic links, NewManager starts the goroutine watchSymlinks, which reads m.duration without the lock. UpdateReloadDuration then writes the field."
+      },
+      {
+        "rule": "http-body-leak",
+        "file": "cmd/utils.go",
+        "symbol": "http-body-leak",
+        "code": "_, err = dexClient.Do(req)",
+        "why": "The code discards the response, so no code can close its body. The function is a helper for tests."
+      },
+      {
+        "rule": "map-use-after-unlock",
+        "file": "cmd/iam.go",
+        "symbol": "(*IAMSys).Init:cmd.globalServerConfig",
+        "code": "stsTLSConfig, err := xtls.Lookup(s[config.IdentityTLSSubSys][config.Default])",
+        "why": "Init copies the reference to the configuration and releases the lock. applyDynamicConfigForSubSys can write the same map at the same time."
+      },
+      {
+        "rule": "missing-unlock",
+        "file": "cmd/batch-handlers.go",
+        "symbol": "(*batchJobInfo).updateAfter:batchJobInfo.mu",
+        "code": "return errInvalidArgument",
+        "why": "updateAfter locks ri.mu. The default case of the switch statement returns without an unlock."
+      },
+      {
+        "rule": "protected-data",
+        "file": "cmd/site-replication.go",
+        "symbol": "(*SiteReplicationSys).PeerEditReq:cmd.SiteReplicationSys.state",
+        "code": "if err := c.saveToDisk(ctx, c.state); err != nil {",
+        "why": "PeerEditReq reads the state without the lock. loadFromDisk and saveToDisk assign it with the lock held."
+      },
+      {
+        "rule": "protected-data",
+        "file": "cmd/site-replication.go",
+        "symbol": "(*SiteReplicationSys).PeerStateEditReq:cmd.SiteReplicationSys.state",
+        "code": "state := c.state",
+        "why": "PeerStateEditReq reads the state without the lock. loadFromDisk and saveToDisk assign it with the lock held."
+      },
+      {
+        "rule": "request-race",
+        "file": "cmd/config-current.go",
+        "symbol": "lookupConfigs",
+        "code": "globalDNSConfig, err = dns.NewOperatorDNS(dnsURL,",
+        "why": "Each change of the configuration through the admin API assigns globalDNSConfig. Other requests read it without a lock."
+      },
+      {
+        "rule": "request-race",
+        "file": "cmd/erasure-server-pool-rebalance.go",
+        "symbol": "(*erasureServerPools).initRebalanceMeta",
+        "code": "z.rebalMeta = r",
+        "why": "Two requests to start a rebalance can assign z.rebalMeta at the same time. Other methods read it with z.rebalMu held."
+      },
+      {
+        "rule": "request-race",
+        "file": "cmd/site-replication.go",
+        "symbol": "(*SiteReplicationSys).PeerEditReq",
+        "code": "c.state.UpdatedAt = currTime",
+        "why": "PeerEditReq changes the state without the lock. Two requests from peers can run at the same time."
+      },
+      {
+        "rule": "self-deadlock",
+        "file": "cmd/site-replication.go",
+        "symbol": "(*SiteReplicationSys).healBucket:SiteReplicationSys.RWMutex",
+        "code": "err := c.PeerBucketDeleteHandler(ctx, bucket, DeleteBucketOptions{",
+        "why": "The function holds the read lock until it returns. It calls PeerBucketDeleteHandler, which gets the same read lock again. If a writer waits between the two, both wait forever."
+      },
+      {
+        "rule": "self-deadlock",
+        "file": "cmd/site-replication.go",
+        "symbol": "(*SiteReplicationSys).healPolicies:SiteReplicationSys.RWMutex",
+        "code": "err := c.IAMChangeHook(ctx, madmin.SRIAMItem{",
+        "why": "The function holds the read lock until it returns. It calls IAMChangeHook, which gets the same read lock again. If a writer waits between the two, both wait forever."
+      },
+      {
+        "rule": "self-deadlock",
+        "file": "cmd/site-replication.go",
+        "symbol": "(*SiteReplicationSys).healUserPolicies:SiteReplicationSys.RWMutex",
+        "code": "err := c.IAMChangeHook(ctx, madmin.SRIAMItem{",
+        "why": "The function holds the read lock until it returns. It calls IAMChangeHook, which gets the same read lock again. If a writer waits between the two, both wait forever."
+      },
+      {
+        "rule": "self-deadlock",
+        "file": "cmd/site-replication.go",
+        "symbol": "(*SiteReplicationSys).healGroupPolicies:SiteReplicationSys.RWMutex",
+        "code": "err := c.IAMChangeHook(ctx, madmin.SRIAMItem{",
+        "why": "The function holds the read lock until it returns. It calls IAMChangeHook, which gets the same read lock again. If a writer waits between the two, both wait forever."
+      },
+      {
+        "rule": "self-deadlock",
+        "file": "cmd/site-replication.go",
+        "symbol": "(*SiteReplicationSys).healUsers:SiteReplicationSys.RWMutex",
+        "code": "if err := c.IAMChangeHook(ctx, madmin.SRIAMItem{",
+        "why": "The function holds the read lock until it returns. It calls IAMChangeHook, which gets the same read lock again. If a writer waits between the two, both wait forever."
+      },
+      {
+        "rule": "self-deadlock",
+        "file": "cmd/site-replication.go",
+        "symbol": "(*SiteReplicationSys).healGroups:SiteReplicationSys.RWMutex",
+        "code": "if err := c.IAMChangeHook(ctx, madmin.SRIAMItem{",
+        "why": "The function holds the read lock until it returns. It calls IAMChangeHook, which gets the same read lock again. If a writer waits between the two, both wait forever."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "cmd/batch-handlers.go",
+        "symbol": "(*batchJobMetrics).init:batchJobMetrics.metrics",
+        "code": "m.metrics[ri.JobID] = ri",
+        "why": "The goroutine that starts the batch jobs writes the map without the lock. Handlers that report metrics can read it at the same time."
+      },
+      {
+        "rule": "unlocked-field-access",
+        "file": "cmd/bucket-replication.go",
+        "symbol": "(*ReplicationPool).queueReplicaTask:ReplicationPool.lrgworkers",
+        "code": "case p.lrgworkers[h%uint64(len(p.lrgworkers))] <- ri:",
+        "why": "The function indexes p.lrgworkers before it takes the read lock. ResizeLrgWorkers assigns the slice with the lock held."
       }
     ]
   },
   "moby": {
-    "commit": "b006e92f1dfd",
+    "url": "https://github.com/moby/moby",
+    "commit": "30f94a5c7fc70fcffdcd9fa6db6095adc72b334f",
     "findings": [
       {
         "rule": "goroutine-race",
@@ -33,12 +471,256 @@
         "symbol": "(*Container).Reset:container.LogCopier",
         "code": "container.LogCopier = nil",
         "why": "The goroutine reads container.LogCopier when it starts. Reset stops its wait for the goroutine when the timer fires, and then assigns nil to the field. If the goroutine did not run before the timer fired, the read and the write have no order."
+      },
+      {
+        "rule": "map-use-after-unlock",
+        "file": "daemon/container_operations_unix.go",
+        "symbol": "(*Daemon).setupLinkedContainers:daemon.linkIndex.idx[*]",
+        "code": "for linkAlias, child := range daemon.linkIndex.children(ctr) {",
+        "why": "children releases the lock and returns the map itself. link can write the same map during the range."
+      },
+      {
+        "rule": "map-use-after-unlock",
+        "file": "daemon/pkg/plugin/backend_linux.go",
+        "symbol": "(*Manager).List:plugin.Store.plugins",
+        "code": "out := make([]plugin.Plugin, 0, len(plugins))",
+        "why": "GetAll releases the lock and returns the map itself. Add can write the same map during the range."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "daemon/internal/quota/testhelpers.go",
+        "symbol": "PrepareQuotaTestImage",
+        "code": "imageFile, err := os.CreateTemp(t.TempDir(), \"xfs-image\")",
+        "why": "If Seek fails, the function returns and does not close the file."
+      },
+      {
+        "rule": "self-deadlock",
+        "file": "daemon/volume/safepath/safepath.go",
+        "symbol": "(*SafePath).Close:SafePath.mutex",
+        "code": "\"path\":          s.Path(),",
+        "why": "Close holds the mutex and calls s.Path to write a log message. Path locks the same mutex. This occurs on each second call of Close."
+      },
+      {
+        "rule": "unlocked-field-access",
+        "file": "daemon/internal/restartmanager/restartmanager.go",
+        "symbol": "(*RestartManager).ShouldRestart:RestartManager.policy",
+        "code": "if rm.policy.IsNone() {",
+        "why": "ShouldRestart reads rm.policy before it locks the mutex. SetPolicy writes rm.policy with the lock held."
+      },
+      {
+        "rule": "unlocked-field-access",
+        "file": "daemon/logger/factory.go",
+        "symbol": "(*logdriverFactory).list:logdriverFactory.registry",
+        "code": "ls := make([]string, 0, len(lf.registry))",
+        "why": "list reads the length of lf.registry before it locks the mutex. register writes the map with the lock held."
+      },
+      {
+        "rule": "unlocked-field-access",
+        "file": "daemon/pkg/plugin/progress.go",
+        "symbol": "(*pushJobs).status:pushJobs.jobs",
+        "code": "statuses := make([]contentStatus, 0, len(p.jobs))",
+        "why": "status reads the length of p.jobs before it locks the mutex. add appends to p.jobs with the lock held."
+      }
+    ]
+  },
+  "nats-server": {
+    "url": "https://github.com/nats-io/nats-server",
+    "commit": "99d56b4888e14d33fa42bae3cf9cc3e81607291f",
+    "findings": [
+      {
+        "rule": "goroutine-race",
+        "file": "server/accounts.go",
+        "symbol": "(*serviceExport).setResponseThresholdTimer:se.rtmr",
+        "code": "se.rtmr = time.AfterFunc(se.respThresh, se.checkExpiredResponses)",
+        "wrong": true,
+        "why": "The read occurs only if se.acc is nil. addServiceExport always sets se.acc, so this branch does not run. The other uses of se.rtmr hold the lock of the account."
+      },
+      {
+        "rule": "atomic-align-32",
+        "file": "server/jetstream_cluster.go",
+        "symbol": "(*jetStream).encodeMetaSnapshot",
+        "code": "atomic.StoreInt64(&cc.lastMetaSnapTime, start.UnixNano())",
+        "why": "On 32-bit platforms, the offset of jetStreamCluster.lastMetaSnapTime is 108, which is not a multiple of 8. The operation panics there."
+      },
+      {
+        "rule": "atomic-align-32",
+        "file": "server/jetstream_cluster.go",
+        "symbol": "(*jetStream).encodeMetaSnapshot",
+        "code": "atomic.StoreInt64(&cc.lastMetaSnapDuration, int64(took))",
+        "why": "On 32-bit platforms, the offset of jetStreamCluster.lastMetaSnapDuration is 116, which is not a multiple of 8. The operation panics there."
+      },
+      {
+        "rule": "atomic-align-32",
+        "file": "server/monitor.go",
+        "symbol": "(*Server).metaClusterSnapshotStats",
+        "code": "timeNanos := atomic.LoadInt64(&cluster.lastMetaSnapTime)",
+        "why": "On 32-bit platforms, the offset of jetStreamCluster.lastMetaSnapTime is 108, which is not a multiple of 8. The operation panics there."
+      },
+      {
+        "rule": "atomic-align-32",
+        "file": "server/monitor.go",
+        "symbol": "(*Server).metaClusterSnapshotStats",
+        "code": "durationNanos := atomic.LoadInt64(&cluster.lastMetaSnapDuration)",
+        "why": "On 32-bit platforms, the offset of jetStreamCluster.lastMetaSnapDuration is 116, which is not a multiple of 8. The operation panics there."
+      },
+      {
+        "rule": "goroutine-race",
+        "file": "server/ocsp_responsecache.go",
+        "symbol": "(*Server).initOCSPResponseCache:c.timer",
+        "code": "c.timer = time.AfterFunc(c.saveInterval, func() {",
+        "why": "The function of the timer reads c.timer. No synchronization orders that read after the assignment of the result of AfterFunc. The delay of the timer is 1 second or more, so it rarely shows."
+      }
+    ]
+  },
+  "nsq": {
+    "url": "https://github.com/nsqio/nsq",
+    "commit": "85cf10c09c6c3c86160d6f0eb156f62d0efc1648"
+  },
+  "pebble": {
+    "url": "https://github.com/cockroachdb/pebble",
+    "commit": "e09f2be8290cca17cbc2edcf3ee6efc04935df06"
+  },
+  "prometheus": {
+    "url": "https://github.com/prometheus/prometheus",
+    "commit": "d1b193ef81573662daefb7d03f52f08eb9f25d11",
+    "findings": [
+      {
+        "rule": "resource-leak",
+        "file": "tsdb/repair.go",
+        "symbol": "repairBadIndexVersion",
+        "code": "repl, err := os.Create(filepath.Join(d, \"index.repaired\"))",
+        "why": "If the code cannot open the broken index, the function returns and does not close the new file."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "tsdb/repair.go",
+        "symbol": "repairBadIndexVersion",
+        "code": "broken, err := os.Open(filepath.Join(d, indexFilename))",
+        "why": "If the copy fails, the function returns and does not close the file."
+      }
+    ]
+  },
+  "proxy": {
+    "url": "https://github.com/routatic/proxy",
+    "commit": "142b8362466561d3c06a62549089259c281985af"
+  },
+  "raft": {
+    "url": "https://github.com/hashicorp/raft",
+    "commit": "dd4346dbb127604c840301273c1441db09728bad",
+    "findings": [
+      {
+        "rule": "defer-in-loop",
+        "file": "testing.go",
+        "symbol": "defer-in-loop",
+        "code": "defer cancel()",
+        "why": "Each iteration of the loop adds one deferred cancel, and the calls run only at the return. The code is a helper for tests."
+      }
+    ]
+  },
+  "sqlite": {
+    "url": "https://github.com/modernc-org/sqlite",
+    "commit": "f68ea8f0f8d8e1d37b6267efaae4bf3a4c50f2e2",
+    "findings": [
+      {
+        "rule": "resource-leak",
+        "file": "examples/example1/main.go",
+        "symbol": "main1",
+        "code": "rows, err := db.Query(\"select 3*i from t order by i;\")",
+        "why": "If Scan fails, the function returns and does not close the result set. The connection stays in use."
+      }
+    ]
+  },
+  "std": {
+    "commit": "go1.27.5"
+  },
+  "syncthing": {
+    "url": "https://github.com/syncthing/syncthing",
+    "commit": "f685b987280a4f07578ace610671947b80dd022d",
+    "setup": "go run build.go assets",
+    "findings": [
+      {
+        "rule": "http-body-leak",
+        "file": "cmd/infra/strelaypoolsrv/stats.go",
+        "symbol": "http-body-leak",
+        "code": "response, err := statusClient.Get(url)",
+        "why": "No code closes the response body. The function decodes the body and returns."
+      },
+      {
+        "rule": "http-body-leak",
+        "file": "cmd/syncthing/main.go",
+        "symbol": "http-body-leak",
+        "code": "_, err = http.DefaultClient.Do(req) //nolint:bodyclose // we're exiting in a millisecond",
+        "why": "The code discards the response, so no code can close its body. It has no effect: the process exits immediately after this, as a comment in the code tells."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "cmd/dev/stgenfiles/main.go",
+        "symbol": "generateOneFile",
+        "code": "dst, err := os.Create(p1)",
+        "why": "If the copy fails, the function returns and does not close the file."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "lib/tlsutil/tlsutil.go",
+        "symbol": "NewCertificate",
+        "code": "certOut, err := os.Create(certFile)",
+        "why": "If Encode fails, the function returns and does not close the file."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "lib/tlsutil/tlsutil.go",
+        "symbol": "NewCertificate",
+        "code": "keyOut, err := os.OpenFile(keyFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)",
+        "why": "If Encode fails, the function returns and does not close the file."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "lib/upgrade/upgrade_supported.go",
+        "symbol": "writeBinary",
+        "code": "outFile, err := os.CreateTemp(dir, \"syncthing\")",
+        "why": "If the copy fails, the function returns and does not close the file."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "cmd/stdiscosrv/apisrv.go",
+        "symbol": "(*retryAfterTracker).retryAfterS:retryAfterTracker.currentDelay",
+        "code": "minD := max(notFoundRetryUnknownMinSeconds, t.currentDelay/2)",
+        "why": "The function releases the lock and then reads t.currentDelay. Another request can change the field between the reads."
+      },
+      {
+        "rule": "unlocked-field-access",
+        "file": "lib/discover/manager.go",
+        "symbol": "(*manager).ChildErrors:manager.finders",
+        "code": "children := make(map[string]error, len(m.finders))",
+        "why": "ChildErrors reads the length of the map before it takes the lock. addLocked can write the map at the same time."
+      },
+      {
+        "rule": "unlocked-field-access",
+        "file": "lib/model/model.go",
+        "symbol": "(*model).ScanFolders:model.folderCfgs",
+        "code": "errors := make(map[string]error, len(m.folderCfgs))",
+        "why": "ScanFolders reads the length of the map after it releases the lock. A change of the configuration can write the map at the same time."
       }
     ]
   },
   "tailscale": {
-    "commit": "3970a74867ac",
+    "url": "https://github.com/tailscale/tailscale",
+    "commit": "5605bf8abe27150a024e00022fe21f28116b3f3e",
     "findings": [
+      {
+        "rule": "defer-in-loop",
+        "file": "feature/taildrop/ext.go",
+        "symbol": "defer-in-loop",
+        "code": "defer gotFileCancel()",
+        "why": "The loop runs until a file arrives. Each iteration adds one deferred call, and the calls run only at the return."
+      },
+      {
+        "rule": "defer-in-loop",
+        "file": "feature/taildrop/ext.go",
+        "symbol": "defer-in-loop",
+        "code": "defer e.removeFileWaiter(handle)",
+        "why": "The loop runs until a file arrives. Each iteration adds one deferred call, so each file waiter stays registered until the return."
+      },
       {
         "rule": "goroutine-race",
         "file": "cmd/fbstatus/fbstatus.go",
@@ -66,7 +748,267 @@
         "symbol": "serveOnLocalTailscaled:err",
         "code": "err = lc.SetServeConfig(ctx, sc)",
         "why": "The goroutine assigns the named result err in its loop. serveOnLocalTailscaled assigns err again with the result of SetServeConfig while the goroutine runs."
+      },
+      {
+        "rule": "http-body-leak",
+        "file": "client/systray/systray.go",
+        "symbol": "http-body-leak",
+        "code": "resp, err := http.Get(urlStr)",
+        "why": "No code closes the response body. The function reads the body and returns."
+      },
+      {
+        "rule": "http-body-leak",
+        "file": "cmd/checkmetrics/checkmetrics.go",
+        "symbol": "http-body-leak",
+        "code": "resp, err := http.DefaultClient.Do(req)",
+        "why": "The return for a status other than 200 does not close the body."
+      },
+      {
+        "rule": "http-body-leak",
+        "file": "cmd/stunstamp/stunstamp.go",
+        "symbol": "http-body-leak",
+        "code": "resp, err := client.Do(req)",
+        "why": "The return for a status that is not 2xx comes before the defer statement that closes the body."
+      },
+      {
+        "rule": "http-body-leak",
+        "file": "cmd/stunstamp/stunstamp.go",
+        "symbol": "http-body-leak",
+        "code": "resp, err := r.c.Do(req)",
+        "why": "No code closes the response body: the function examines only the status."
+      },
+      {
+        "rule": "http-body-leak",
+        "file": "cmd/tailscale/cli/debug.go",
+        "symbol": "http-body-leak",
+        "code": "res, err := keyTransport.RoundTrip(req)",
+        "why": "The return for a status other than 200 does not close the body."
+      },
+      {
+        "rule": "http-body-leak",
+        "file": "control/controlclient/direct.go",
+        "symbol": "http-body-leak",
+        "code": "_, err = c.Do(req)",
+        "why": "The code discards the response, so no code can close its body."
+      },
+      {
+        "rule": "http-body-leak",
+        "file": "feature/c2n/c2n.go",
+        "symbol": "http-body-leak",
+        "code": "_, err = c.Do(req)",
+        "why": "The code discards the response, so no code can close its body."
+      },
+      {
+        "rule": "http-body-leak",
+        "file": "tempfork/autocert/internal/acmetest/ca.go",
+        "symbol": "http-body-leak",
+        "code": "res, err := t.RoundTrip(req)",
+        "why": "The return for a status other than 200 does not close the body."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "tool/gocross/toolchain.go",
+        "symbol": "downloadCachedgo",
+        "code": "f, err := os.Create(archivePath)",
+        "why": "If the download fails, the function returns and does not close the file."
+      },
+      {
+        "rule": "unlocked-field-access",
+        "file": "cmd/k8s-nameserver/main.go",
+        "symbol": "(*nameserver).lookupIP4:nameserver.ip4",
+        "code": "if n.ip4 == nil {",
+        "why": "The function compares n.ip4 with nil before it takes the lock. resetRecords assigns the field with the lock held."
+      },
+      {
+        "rule": "unlocked-field-access",
+        "file": "cmd/k8s-nameserver/main.go",
+        "symbol": "(*nameserver).lookupIP6:nameserver.ip6",
+        "code": "if n.ip6 == nil {",
+        "why": "The function compares n.ip6 with nil before it takes the lock. resetRecords assigns the field with the lock held."
+      },
+      {
+        "rule": "unlocked-field-access",
+        "file": "tstest/clock.go",
+        "symbol": "(*Ticker).Stop:Ticker.nextTrigger",
+        "code": "t.em.Reschedule(t, t.nextTrigger)",
+        "why": "Stop releases the lock and then reads t.nextTrigger. Fire can change the field between the two."
+      },
+      {
+        "rule": "unlocked-field-access",
+        "file": "tstest/clock.go",
+        "symbol": "(*Timer).reset:Timer.nextTrigger",
+        "code": "t.em.Reschedule(t, t.nextTrigger)",
+        "why": "reset releases the lock and then reads t.nextTrigger. Fire can change the field between the two."
+      },
+      {
+        "rule": "write-under-rlock",
+        "file": "drive/driveimpl/compositedav/compositedav.go",
+        "symbol": "(*Handler).Close:Handler.children",
+        "code": "h.children = nil",
+        "why": "Close assigns nil to h.children while it holds childrenMu with RLock. Other methods, such as GetChild, read it with the same read lock."
       }
     ]
+  },
+  "traefik": {
+    "url": "https://github.com/traefik/traefik",
+    "commit": "65afa7ef5788e1bbbb4f2185d05ab6d473f06ee5",
+    "findings": [
+      {
+        "rule": "resource-leak",
+        "file": "cmd/traefik/logger.go",
+        "symbol": "getLogWriter",
+        "code": "_, _ = os.OpenFile(staticConfiguration.Log.FilePath, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o666)",
+        "why": "The code opens the file only to see if this is possible, and discards it. No code can close the file."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "pkg/plugins/manager.go",
+        "symbol": "(*Manager).CleanArchives",
+        "code": "stateFile, err := os.Open(m.stateFile)",
+        "why": "If Decode fails, the function returns and does not close the file."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "pkg/plugins/manager.go",
+        "symbol": "computeHash",
+        "code": "file, err := os.Open(filepath)",
+        "why": "If the copy fails, the function returns and does not close the file."
+      }
+    ]
+  },
+  "vault": {
+    "url": "https://github.com/hashicorp/vault",
+    "commit": "1dbd3f21bceca24be1b451bdc071e2d8711686a3",
+    "findings": [
+      {
+        "rule": "goroutine-leak",
+        "file": "vault/diagnose/helpers.go",
+        "symbol": "goroutine-leak",
+        "code": "go func() { rch <- f(ctx) }()",
+        "why": "If the timer fires first, the function returns. The goroutine then sends on the unbuffered channel rch and no code receives."
+      },
+      {
+        "rule": "http-body-leak",
+        "file": "builtin/credential/cert/backend.go",
+        "symbol": "http-body-leak",
+        "code": "response, err := http.Get(crl.CDP.Url)",
+        "why": "No code closes the response body, on the path for status 200 and on the path for each other status."
+      },
+      {
+        "rule": "http-body-leak",
+        "file": "http/testing.go",
+        "symbol": "http-body-leak",
+        "code": "if _, err := http.Get(addr + \"/_test/auth?token=\" + token); err != nil {",
+        "why": "The code discards the response, so no code can close its body."
+      },
+      {
+        "rule": "request-race",
+        "file": "builtin/logical/aws/path_static_roles.go",
+        "symbol": "(*backend).validateIAMUserExists",
+        "code": "b.iamClient = c",
+        "why": "Each request that writes a static role assigns b.iamClient without clientMutex. Other requests use the field with the mutex held."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "command/server/pki_health_check.go",
+        "symbol": "(*PKIHealthCheckCommand).Run",
+        "code": "contents, err := os.Open(c.flagConfig)",
+        "why": "If Decode fails, the function returns and does not close the file."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "helper/testhelpers/testimages/hsm.go",
+        "symbol": "createBuildContextWithBinary",
+        "code": "f, err := os.Open(vaultBinary)",
+        "why": "The function reads the file and returns. No code closes the file."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "physical/mssql/mssql.go",
+        "symbol": "(*MSSQLBackend).List",
+        "code": "rows, err := m.statements[\"list\"].Query(likePrefix)",
+        "why": "If Scan fails, the function returns and does not close the result set. The connection stays in use."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "physical/mysql/mysql.go",
+        "symbol": "(*MySQLBackend).List",
+        "code": "rows, err := m.statements[\"list\"].Query(likePrefix)",
+        "why": "If Scan fails, the function returns and does not close the result set. The connection stays in use."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "vault/logical_system.go",
+        "symbol": "(*SystemBackend).handleTidyLeases:Core.expiration",
+        "code": "err := b.Core.expiration.Tidy(tidyCtx)",
+        "why": "The goroutine reads Core.expiration without the mutex. When the server seals, stopExpiration assigns nil."
+      },
+      {
+        "rule": "unlocked-field-access",
+        "file": "builtin/logical/aws/backend.go",
+        "symbol": "(*backend).clientIAM:backend.iamClient",
+        "code": "return b.iamClient, nil",
+        "why": "The function releases the lock and then reads b.iamClient again. clearClients can assign nil between the two."
+      },
+      {
+        "rule": "unlocked-field-access",
+        "file": "builtin/logical/aws/backend.go",
+        "symbol": "(*backend).clientSTS:backend.stsClient",
+        "code": "return b.stsClient, nil",
+        "why": "The function releases the lock and then reads b.stsClient again. clearClients can assign nil between the two."
+      },
+      {
+        "rule": "unlocked-field-access",
+        "file": "builtin/logical/rabbitmq/backend.go",
+        "symbol": "(*backend).Client:backend.client",
+        "code": "return b.client, nil",
+        "why": "The function releases the lock and then reads b.client again. resetClient can assign nil between the two."
+      },
+      {
+        "rule": "write-under-rlock",
+        "file": "vault/quotas/quotas_rate_limit.go",
+        "symbol": "(*RateLimitQuota).purgeBlockedClients:RateLimitQuota.purgeInterval",
+        "code": "rlq.purgeInterval = DefaultRateLimitPurgeInterval",
+        "why": "purgeBlockedClients assigns the default to rlq.purgeInterval while it holds only the read lock. Another reader can read the field at the same time."
+      }
+    ]
+  },
+  "VictoriaMetrics": {
+    "url": "https://github.com/VictoriaMetrics/VictoriaMetrics",
+    "commit": "2a167e2532cbcdc77e10fc7a69bccac4291d634b",
+    "findings": [
+      {
+        "rule": "goroutine-leak",
+        "file": "app/vmctl/vm/vm.go",
+        "symbol": "goroutine-leak",
+        "code": "errCh <- im.do(req)",
+        "why": "The goroutine sends on the unbuffered channel errCh. If gzip.NewWriterLevel fails, the function returns and no code receives."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "lib/backup/fsremote/fsremote.go",
+        "symbol": "(*FS).CopyPart",
+        "code": "srcFile, err := os.Open(srcPath)",
+        "why": "If Sync fails, the function returns and does not close the file."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "lib/backup/fsremote/fsremote.go",
+        "symbol": "(*FS).CopyPart",
+        "code": "dstFile, err := os.Create(dstPath)",
+        "why": "If Sync fails, the function returns and does not close the file."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "lib/backup/fsremote/fsremote.go",
+        "symbol": "(*FS).UploadPart",
+        "code": "w, err := os.Create(path)",
+        "why": "If Sync fails, the function returns and does not close the file."
+      }
+    ]
+  },
+  "websocket": {
+    "url": "https://github.com/gorilla/websocket",
+    "commit": "e064f32e3674d9d79a8fd417b5bc06fa5c6cad8f"
   }
 }

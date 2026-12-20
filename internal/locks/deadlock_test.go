@@ -24,6 +24,39 @@ type S struct {
 	n   int
 }
 
+// --- A user of the package can supply the called function ---
+
+type hooked struct {
+	mu   sync.Mutex
+	Hook func()
+	hook func()
+	n    int
+}
+
+func (h *hooked) WrapSafe() {
+	old := h.Hook
+	h.Hook = func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.n++
+		if old != nil {
+			old()
+		}
+	}
+}
+
+func (h *hooked) Wrap() {
+	old := h.hook
+	h.hook = func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.n++
+		if old != nil {
+			old() // want ` + "`" + `lock hooked\.mu is acquired while already held` + "`" + `
+		}
+	}
+}
+
 // --- Positives: self-deadlock ---
 
 func (s *S) DirectDoubleLock() {

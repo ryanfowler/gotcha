@@ -44,7 +44,7 @@ func (c *checker) checkAlign(fn *ssa.Function, instr ssa.Instruction) {
 	}
 	to := pointee(back.Type())
 	fwd, ok := back.X.(*ssa.Convert)
-	if !ok || to == nil || !sized(to) || pointee(fwd.X.Type()) == nil {
+	if !ok || to == nil || !engine.Sized(to) || pointee(fwd.X.Type()) == nil {
 		return
 	}
 	mem, ok := c.memoryAt(fwd.X)
@@ -90,7 +90,7 @@ func (c *checker) checkUnsafeSliceString(fn *ssa.Function, call *ssa.Call) {
 	var elem types.Type
 	if b.Name() == "Slice" {
 		elem = pointee(ptr.Type())
-		if elem == nil || !sized(elem) {
+		if elem == nil || !engine.Sized(elem) {
 			return
 		}
 		elemSize = c.pass.TypesSizes.Sizeof(elem)
@@ -140,7 +140,7 @@ func isCheckedCast(ptr ssa.Value) bool {
 func (c *checker) accessEnd(ptr ssa.Value) int64 {
 	sizes := c.pass.TypesSizes
 	elem := pointee(ptr.Type())
-	if elem == nil || !sized(elem) {
+	if elem == nil || !engine.Sized(elem) {
 		return 0
 	}
 	end := int64(0)
@@ -211,7 +211,7 @@ func (c *checker) memoryAt(v ssa.Value) (mem memory, ok bool) {
 	switch x := v.(type) {
 	case *ssa.Alloc:
 		t := pointee(x.Type())
-		if !sized(t) || isCType(t) {
+		if !engine.Sized(t) || isCType(t) {
 			return memory{}, false
 		}
 		mem := memory{size: sizes.Sizeof(t), baseAlign: sizes.Alignof(t)}
@@ -225,14 +225,14 @@ func (c *checker) memoryAt(v ssa.Value) (mem memory, ok bool) {
 		outer := pointee(x.X.Type())
 		st, isStruct := outer.Underlying().(*types.Struct)
 		base, ok := c.memoryAt(x.X)
-		if !ok || !isStruct || !sized(outer) || isCType(outer) {
+		if !ok || !isStruct || !engine.Sized(outer) || isCType(outer) {
 			return memory{}, false
 		}
 		return base.at(fieldOffsets(sizes, st)[x.Field]), true
 	case *ssa.IndexAddr:
 		elem := pointee(x.Type())
 		base, ok := c.memoryAt(x.X)
-		if !ok || !sized(elem) {
+		if !ok || !engine.Sized(elem) {
 			return memory{}, false
 		}
 		return base.element(x.Index, sizes.Sizeof(elem)), true
@@ -244,7 +244,7 @@ func (c *checker) memoryAt(v ssa.Value) (mem memory, ok bool) {
 			return base, ok
 		}
 		s, isSlice := x.Type().Underlying().(*types.Slice)
-		if !isSlice || !sized(s.Elem()) {
+		if !isSlice || !engine.Sized(s.Elem()) {
 			return memory{}, false
 		}
 		return base.element(x.Low, sizes.Sizeof(s.Elem())), true
@@ -463,7 +463,7 @@ func fieldOffset32(addr ssa.Value) (offset int64, path string, outer types.Type,
 		case *ssa.FieldAddr:
 			outer = pointee(x.X.Type())
 			st, isStruct := outer.Underlying().(*types.Struct)
-			if !isStruct || !sized(outer) {
+			if !isStruct || !engine.Sized(outer) {
 				return 0, "", nil, false // a type parameter has no layout
 			}
 			offset += fieldOffsets(sizes32, st)[x.Field]
@@ -477,7 +477,7 @@ func fieldOffset32(addr ssa.Value) (offset int64, path string, outer types.Type,
 			cur = x.X
 		case *ssa.IndexAddr:
 			elem := pointee(x.Type())
-			if !sized(elem) {
+			if !engine.Sized(elem) {
 				return 0, "", nil, false
 			}
 			// The element starts at a multiple of the element size. In
@@ -515,7 +515,7 @@ func (c *checker) shifted32(t types.Type) bool {
 			continue
 		}
 		st, ok := obj.Type().Underlying().(*types.Struct)
-		if !ok || !sized(obj.Type()) {
+		if !ok || !engine.Sized(obj.Type()) {
 			continue
 		}
 		for i, offset := range fieldOffsets(sizes32, st) {

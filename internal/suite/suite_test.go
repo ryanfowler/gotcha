@@ -7,6 +7,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/ryanfowler/gotcha/internal/locks"
+	"github.com/ryanfowler/gotcha/internal/reach"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -29,7 +30,7 @@ func TestSelection(t *testing.T) {
 		{"leaks", []string{"leaks"}, nil, all[3:]},
 		{"one rule", []string{"legacy-header"}, nil, all[1:2]},
 		{"rule off", nil, []string{"legacy-header"}, all},
-		{"all rules of a module off", nil, []string{"unlocked-field-access", "write-under-rlock", "self-deadlock", "mismatched-unlock", "double-unlock", "missing-unlock", "cond-wait-unlocked"}, all[1:]},
+		{"all rules of a module off", nil, []string{"unlocked-field-access", "write-under-rlock", "self-deadlock", "mismatched-unlock", "double-unlock", "missing-unlock", "cond-wait-unlocked", "map-use-after-unlock"}, all[1:]},
 	} {
 		s, err := New(config(tc.enable, tc.disable))
 		if err != nil {
@@ -37,8 +38,16 @@ func TestSelection(t *testing.T) {
 			continue
 		}
 		var got []string
+		whole := false // the analysis of the whole program
 		for _, a := range s.Analyzers {
-			got = append(got, a.Name)
+			if a == reach.Analyzer {
+				whole = true
+			} else {
+				got = append(got, a.Name)
+			}
+		}
+		if want := slices.Contains(got, "gotchalocks") || slices.Contains(got, "gotcharaces"); whole != want {
+			t.Errorf("%s: the analysis of the whole program runs: %t, want %t", tc.name, whole, want)
 		}
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%s: analyzers %v, want %v", tc.name, got, tc.want)

@@ -37,7 +37,7 @@ func (x *Index) Range() (n int) {
 	x.mu.Lock()
 	items := x.items
 	x.mu.Unlock()
-	for range items { // want `protected.Index.items\[\*\] is read after the release of protected.Index.mu`
+	for range items { // want `map protected.Index.items is read after the release of protected.Index.mu`
 		n++
 	}
 	return n
@@ -64,7 +64,7 @@ func (x *Index) group(k string) (map[string]int, bool) {
 
 func (x *Index) Count(k string) int {
 	g, _ := x.group(k)
-	return g[k] // want `protected.Index.groups\[\*\]\[\*\] is read after the release of protected.Index.mu`
+	return g[k] // want `map protected.Index.groups\[\*\] is read after the release of protected.Index.mu`
 }
 
 // A copy of the value is safe.
@@ -185,7 +185,7 @@ func (r *Remote) Sum() (n int) {
 	r.mu.Lock()
 	items := r.items
 	r.mu.Unlock()
-	for _, v := range items { // want `protected.Remote.items\[\*\] is read after the release of protected.Remote.mu`
+	for _, v := range items { // want `map protected.Remote.items is read after the release of protected.Remote.mu`
 		n += v
 	}
 	return n

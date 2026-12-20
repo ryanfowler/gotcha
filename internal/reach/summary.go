@@ -1,0 +1,505 @@
+// Package reach joins the packages of a program. It finds the functions that
+// requests run, and the objects that two requests share.
+//
+// The analysis of one package sees only a part of this: the handler, the
+// service, and the store of a server are often in three packages. Each package
+// gives a Summary, and a Program joins the summaries.
+package reach
+
+import (
+	"go/ast"
+	"go/token"
+	"go/types"
+	"maps"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+
+	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/lockset"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// Summary holds what a Program must know of one package. It is data only, so
+// that a cache can keep it.
+type Summary struct {
+	Entries []entry `json:"entries,omitempty"`
+	Calls   []call  `json:"calls,omitempty"`
+	// Ifaces holds the methods of each interface that a call uses.
+	Ifaces map[string][]string `json:"ifaces,omitempty"`
+	// Widened holds, for an interface, the interfaces whose values the package
+	// converts to it.
+	Widened map[string][]string `json:"widened,omitempty"`
+	// Boxed holds the types that the package converts to an interface.
+	Boxed map[string]map[string]method `json:"boxed,omitempty"`
+	// OneClient holds the types whose values serve a single connection. The
+	// client of the connection can avoid two requests at the same time, so the
+	// code can depend on that.
+	OneClient []string `json:"one_client,omitempty"`
+	// Package is the path of the package of Data.
+	Package string  `json:"package"`
+	Data    []datum `json:"data,omitempty"`
+}
+
+// entry is a function that a server runs for each request, or a goroutine that
+// runs for a long time.
+type entry struct {
+	Func string `json:"f"`
+	// Frame holds the object behind each parameter. All the requests share
+	// these objects.
+	Frame []root `json:"t,omitempty"`
+	In    string `json:"in"` // the function that registers or starts Func
+	Loop  bool   `json:"l,omitempty"`
+}
+
+// root names a shared object by the type of a parameter that leads to it. An
+// empty type stands for an object that has no name. A program seldom has two
+// such objects of one type: request handlers are methods of a server, and not
+// of the elements of a collection.
+type root struct {
+	Type string `json:"t,omitempty"`
+	Path string `json:"p,omitempty"`
+}
+
+// call is one call, or the creation of a function literal.
+type call struct {
+	Caller string `json:"c"`
+	Callee string `json:"f,omitempty"`
+	Iface  string `json:"i,omitempty"` // for a call of Method through an interface
+	Method string `json:"m,omitempty"`
+	// Args holds the objects that the call passes, by the index of the
+	// parameter. A nil entry is an object that has no name in the caller.
+	Args []*report.Object `json:"a,omitempty"`
+	// Same is true for a function literal, which uses the frame of Caller.
+	Same bool `json:"s,omitempty"`
+	// Locked is true if the caller can hold a lock during the call.
+	Locked bool `json:"l,omitempty"`
+	// Guarded is true if other runs of Caller possibly cannot make the call at
+	// the same time; see guards.
+	Guarded bool `json:"b,omitempty"`
+	// Again is true for a call in a loop.
+	Again bool `json:"g,omitempty"`
+}
+
+// method is a method of a type that the package converts to an interface.
+type method struct {
+	Func string `json:"f"`
+	Path string `json:"p,omitempty"` // the embedded fields that lead to the receiver
+}
+
+// funcID names a function in the whole program.
+func funcID(fn *ssa.Function) string {
+	if origin := fn.Origin(); origin != nil {
+		fn = origin
+	}
+	return fn.RelString(nil)
+}
+
+func objectAt(key engine.LockKey) report.Object {
+	if key.IsGlobal() {
+		return report.Object{Global: key.PkgPath + "." + key.Symbol, Path: key.FieldPath}
+	}
+	return report.Object{Param: key.ParamIdx, Path: key.FieldPath}
+}
+
+// Access describes a use that fn makes of the object with the key, for the
+// claim of a finding.
+func Access(fn *ssa.Function, key engine.LockKey) report.Access {
+	return report.Access{Func: funcID(fn), Object: objectAt(key)}
+}
+
+// Analyzer computes the Summary of a package.
+var Analyzer = &analysis.Analyzer{
+	Name:       "gotchareach",
+	Doc:        "summarizes the calls, the request handlers, and the shared data of a package for the analysis of the whole program",
+	Requires:   []*analysis.Analyzer{lockset.Analyzer},
+	ResultType: reflect.TypeFor[*Summary](),
+	Run: func(pass *analysis.Pass) (any, error) {
+		return summarize(pass.ResultOf[lockset.Analyzer].(*lockset.Result), pass.Files), nil
+	},
+}
+
+// summarize returns the summary of a package. It ignores test code.
+func summarize(res *lockset.Result, files []*ast.File) *Summary {
+	s := &summarizer{
+		Summary: &Summary{Ifaces: make(map[string][]string), Widened: make(map[string][]string), Boxed: make(map[string]map[string]method), Package: res.Package.Pkg.Path()},
+		pkg:     res.Package,
+		data:    newData(res.Package, files),
+	}
+	if path := res.Package.Pkg.Path(); testPackage(path) {
+		return s.Summary
+	}
+	for _, fi := range res.Funcs {
+		file := filepath.Base(fi.Fn.Prog.Fset.Position(fi.Fn.Pos()).Filename)
+		if strings.HasSuffix(file, "_test.go") || strings.Contains(file, "testing") {
+			continue
+		}
+		s.function(fi)
+		s.data.function(fi)
+	}
+	s.Data = s.data.result()
+	return s.Summary
+}
+
+// testPackage reports whether a package is for tests only. A type of such a
+// package is not what the program uses behind an interface.
+func testPackage(path string) bool {
+	return slices.ContainsFunc(strings.Split(path, "/"), func(dir string) bool {
+		return strings.Contains(dir, "mock") || strings.Contains(dir, "fake") || strings.HasPrefix(dir, "test") ||
+			strings.HasSuffix(dir, "tests") || strings.HasSuffix(dir, "test") && dir != "latest"
+	})
+}
+
+type summarizer struct {
+	*Summary
+	pkg  *ssa.Package
+	data *data
+}
+
+func (s *summarizer) function(fi *lockset.FuncInfo) {
+	id := funcID(fi.Fn)
+	called := make(map[*ssa.Function]bool)
+	locks := guardsOf(fi)
+	for _, site := range fi.Calls {
+		c := call{Caller: id, Again: repeats(site.Instr)}
+		if !site.Async {
+			c.Locked, c.Guarded = site.Held.MayHold() || ifNotSet(site.Instr), locks.protect(site.Instr)
+		}
+		s.call(c, site, called)
+	}
+	var ops []*ssa.Value
+	for _, b := range fi.Fn.Blocks {
+		for _, instr := range b.Instrs {
+			if box, ok := instr.(*ssa.MakeInterface); ok {
+				s.box(id, box)
+			}
+			if x, ok := instr.(*ssa.ChangeInterface); ok {
+				from, to := types.TypeString(x.X.Type(), nil), types.TypeString(x.Type(), nil)
+				if !slices.Contains(s.Widened[to], from) {
+					s.Widened[to] = append(s.Widened[to], from)
+				}
+			}
+			if site, ok := instr.(ssa.CallInstruction); ok {
+				s.service(id, site.Common())
+			}
+			if store, ok := instr.(*ssa.Store); ok {
+				s.connection(store)
+			}
+			ops = instr.Operands(ops[:0])
+			for i, op := range ops {
+				// The first operand of a call is the function to call.
+				if _, isCall := instr.(ssa.CallInstruction); !isCall || i > 0 {
+					s.value(id, *op)
+				}
+			}
+		}
+	}
+	for _, lit := range fi.Fn.AnonFuncs {
+		// Other code can call the literal, with any lock held.
+		if !called[lit] {
+			s.Calls = append(s.Calls, call{Caller: id, Callee: funcID(lit), Same: true, Locked: true})
+		}
+	}
+}
+
+// call records the targets of one call. c has the properties of the call that do
+// not depend on the target.
+func (s *summarizer) call(c call, site *lockset.CallSite, called map[*ssa.Function]bool) {
+	common := site.Instr.Common()
+	args := common.Args
+	if common.IsInvoke() {
+		args = append([]ssa.Value{common.Value}, args...)
+	}
+	last := 0
+	for i, arg := range args {
+		var obj *report.Object
+		if o, ok := objectOf(arg, site.Caller); ok && refers(arg.Type()) {
+			obj, last = &o, i+1
+		}
+		c.Args = append(c.Args, obj)
+	}
+	c.Args = c.Args[:last]
+	switch {
+	case common.IsInvoke():
+		iface, ok := common.Value.Type().Underlying().(*types.Interface)
+		if !ok {
+			return // a type parameter
+		}
+		c.Iface = types.TypeString(common.Value.Type(), nil)
+		c.Method = methodKey(common.Method)
+		if s.Ifaces[c.Iface] == nil {
+			for i := range iface.NumMethods() {
+				s.Ifaces[c.Iface] = append(s.Ifaces[c.Iface], methodKey(iface.Method(i)))
+			}
+		}
+		s.Calls = append(s.Calls, c)
+	case common.StaticCallee() != nil:
+		callee := common.StaticCallee()
+		if site.Async && waitsInLoop(callee) {
+			s.goroutine(c.Caller, site.Caller, callee, common.Args)
+		}
+		c.Callee = funcID(callee)
+		if c.Same = callee.Parent() != nil; c.Same {
+			called[callee] = true
+			c.Args = nil
+		}
+		s.Calls = append(s.Calls, c)
+	}
+}
+
+// goroutine records a goroutine that runs for a long time.
+func (s *summarizer) goroutine(in string, starter, fn *ssa.Function, args []ssa.Value) {
+	e := entry{Func: funcID(fn), In: in, Loop: true}
+	params := engine.Frame(starter).Params
+	if fn.Parent() != nil {
+		args = nil
+		for _, p := range params {
+			e.Frame = append(e.Frame, root{Type: typeName(p.Type())})
+		}
+	}
+	for _, arg := range args {
+		r := root{Type: typeName(arg.Type())}
+		if o, ok := objectOf(arg, starter); ok && r.Type != "" {
+			if o.Global != "" {
+				r = root{"var " + o.Global, o.Path}
+			} else {
+				r = root{typeName(params[o.Param].Type()), o.Path}
+			}
+		}
+		e.Frame = append(e.Frame, r)
+	}
+	s.Entries = append(s.Entries, e)
+}
+
+// waitsInLoop reports whether fn waits for an event again and again: the usual
+// form of a goroutine that runs as long as the program.
+func waitsInLoop(fn *ssa.Function) bool {
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			wait := false
+			switch x := instr.(type) {
+			case *ssa.Select:
+				wait = x.Blocking
+			case *ssa.UnOp:
+				wait = x.Op == token.ARROW
+			case *ssa.Call:
+				callee := x.Call.StaticCallee()
+				wait = callee != nil && callee.RelString(nil) == "time.Sleep"
+			}
+			if wait && repeats(instr) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// refers reports whether a value of type t leads to an object that other code
+// can share.
+func refers(t types.Type) bool {
+	switch t.Underlying().(type) {
+	case *types.Pointer, *types.Interface, *types.Map, *types.Slice, *types.Struct:
+		return true // the copy of a struct has the same maps and pointers
+	}
+	return false
+}
+
+// methodKey names a method by the things that decide whether a type has it. The
+// names of the parameters do not count.
+func methodKey(m *types.Func) string {
+	var key strings.Builder
+	key.WriteString(m.Name())
+	for _, tuple := range []*types.Tuple{m.Signature().Params(), m.Signature().Results()} {
+		key.WriteByte('(')
+		for i := range tuple.Len() {
+			key.WriteString(types.TypeString(tuple.At(i).Type(), nil) + ",")
+		}
+		key.WriteByte(')')
+	}
+	return key.String()
+}
+
+// box records a conversion to an interface.
+func (s *summarizer) box(in string, box *ssa.MakeInterface) {
+	t := box.X.Type()
+	name := types.TypeString(t, nil)
+	if s.Boxed[name] == nil {
+		mset := s.pkg.Prog.MethodSets.MethodSet(t)
+		if mset.Len() == 0 {
+			return
+		}
+		methods := make(map[string]method)
+		for i := range mset.Len() {
+			sel := mset.At(i)
+			fn := sel.Obj().(*types.Func)
+			methods[methodKey(fn)] = method{Func: fn.Origin().FullName(), Path: embeddedPath(sel)}
+		}
+		s.Boxed[name] = methods
+	}
+	for i := range s.pkg.Prog.MethodSets.MethodSet(t).Len() {
+		sel := s.pkg.Prog.MethodSets.MethodSet(t).At(i)
+		if fn := sel.Obj().(*types.Func); fn.Name() == "ServeHTTP" && len(sel.Index()) == 1 && isRequest(fn.Signature()) {
+			s.Entries = append(s.Entries, entry{Func: fn.Origin().FullName(), Frame: []root{{Type: typeName(t)}}, In: in})
+		}
+	}
+}
+
+// embeddedPath returns the embedded fields that a method selection goes
+// through.
+func embeddedPath(sel *types.Selection) string {
+	var path []string
+	t := sel.Recv()
+	for _, i := range sel.Index()[:len(sel.Index())-1] {
+		if ptr, ok := t.Underlying().(*types.Pointer); ok {
+			t = ptr.Elem()
+		}
+		field := t.Underlying().(*types.Struct).Field(i)
+		path = append(path, field.Name())
+		t = field.Type()
+	}
+	return strings.Join(path, ".")
+}
+
+// value records v as an entry if it is a function that takes a request.
+func (s *summarizer) value(in string, v ssa.Value) {
+	var target *ssa.Function
+	switch x := v.(type) {
+	case *ssa.Function:
+		target = x
+	case *ssa.MakeClosure:
+		target = x.Fn.(*ssa.Function)
+	default:
+		return
+	}
+	if !isRequest(target.Signature) {
+		return
+	}
+	e := entry{Func: funcID(target), In: in}
+	if target.Parent() != nil {
+		for _, p := range engine.Frame(target).Params {
+			e.Frame = append(e.Frame, root{Type: typeName(p.Type())})
+		}
+	} else if method, ok := target.Object().(*types.Func); ok {
+		if recv := method.Signature().Recv(); recv != nil {
+			if types.IsInterface(recv.Type()) {
+				return
+			}
+			e.Func, e.Frame = method.Origin().FullName(), []root{{Type: typeName(recv.Type())}}
+		}
+	}
+	if !slices.ContainsFunc(s.Entries, func(o entry) bool { return o.Func == e.Func && o.In == e.In }) {
+		s.Entries = append(s.Entries, e)
+	}
+}
+
+// service records the methods of a gRPC service: RegisterStoreServer(s, impl)
+// registers each method that the interface StoreServer has.
+func (s *summarizer) service(in string, c *ssa.CallCommon) {
+	callee := c.StaticCallee()
+	if callee == nil || len(c.Args) != 2 || !strings.HasPrefix(callee.Name(), "Register") || !strings.HasSuffix(callee.Name(), "Server") ||
+		!strings.HasPrefix(types.TypeString(callee.Signature.Params().At(0).Type(), nil), "google.golang.org/grpc.") &&
+			!strings.HasPrefix(types.TypeString(callee.Signature.Params().At(0).Type(), nil), "*google.golang.org/grpc.") {
+		return
+	}
+	box, ok := c.Args[1].(*ssa.MakeInterface)
+	if !ok {
+		return
+	}
+	iface, ok := box.Type().Underlying().(*types.Interface)
+	if !ok {
+		return
+	}
+	for i := range iface.NumMethods() {
+		sel := s.pkg.Prog.MethodSets.MethodSet(box.X.Type()).Lookup(iface.Method(i).Pkg(), iface.Method(i).Name())
+		if sel != nil && len(sel.Index()) == 1 && ast.IsExported(sel.Obj().Name()) {
+			fn := sel.Obj().(*types.Func)
+			s.Entries = append(s.Entries, entry{Func: fn.Origin().FullName(), Frame: []root{{Type: typeName(box.X.Type())}}, In: in})
+		}
+	}
+}
+
+// connection records a handler that the code gives to http2.Server.ServeConn.
+func (s *summarizer) connection(store *ssa.Store) {
+	field, ok := store.Addr.(*ssa.FieldAddr)
+	box, isBox := store.Val.(*ssa.MakeInterface)
+	if ok && isBox && typeName(field.X.Type()) == "golang.org/x/net/http2.ServeConnOpts" {
+		s.OneClient = append(s.OneClient, typeName(box.X.Type()))
+	}
+}
+
+// typeName names the type of a shared object, or returns "" for a value that
+// each run has for itself.
+func typeName(t types.Type) string {
+	if !refers(t) || isController(deref(t)) {
+		return ""
+	}
+	return types.TypeString(deref(t), nil)
+}
+
+// isController reports whether t embeds the controller type of Beego, which
+// makes a new controller for each request.
+func isController(t types.Type) bool {
+	st, ok := t.Underlying().(*types.Struct)
+	if !ok {
+		return false
+	}
+	for i := range st.NumFields() {
+		f := st.Field(i)
+		if !f.Embedded() {
+			continue
+		}
+		if f.Name() == "Controller" && f.Pkg() != nil && strings.Contains(types.TypeString(f.Type(), nil), "/beego") || isController(f.Type()) {
+			return true
+		}
+	}
+	return false
+}
+
+func deref(t types.Type) types.Type {
+	if ptr, ok := t.Underlying().(*types.Pointer); ok {
+		return ptr.Elem()
+	}
+	return t
+}
+
+func isMap(t types.Type) bool {
+	_, ok := t.Underlying().(*types.Map)
+	return ok
+}
+
+// requestTypes are the types that a server makes for each request. A function
+// that takes one, and that the code keeps as a value, is a request handler.
+var requestTypes = map[string]bool{
+	"*net/http.Request":                                           true,
+	"*github.com/gin-gonic/gin.Context":                           true,
+	"*github.com/hashicorp/vault/sdk/framework.FieldData":         true,
+	"*github.com/valyala/fasthttp.RequestCtx":                     true,
+	"github.com/labstack/echo/v4.Context":                         true,
+	"*github.com/gofiber/fiber/v2.Ctx":                            true,
+	"*github.com/modelcontextprotocol/go-sdk/mcp.CallToolRequest": true,
+}
+
+// isRequest reports whether a function has the parameters of a request
+// handler. A function with only an *http.Request can be a client, such as
+// the method RoundTrip.
+func isRequest(sig *types.Signature) bool {
+	request, writer := false, false
+	for i := range sig.Params().Len() {
+		name := types.TypeString(sig.Params().At(i).Type(), nil)
+		if name == "net/http.ResponseWriter" {
+			writer = true
+		}
+		if requestTypes[name] {
+			request = true
+			writer = writer || name != "*net/http.Request"
+		}
+	}
+	return request && writer
+}
+
+// sorted returns the keys of a map in order.
+func sorted[V any](m map[string]V) []string { return slices.Sorted(maps.Keys(m)) }

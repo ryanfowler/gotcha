@@ -291,6 +291,7 @@ func (a *pkgAnalysis) resolveEntries(infos []*FuncInfo, wantOutliers bool) []Out
 	// dynamic holds the names of methods that are called through an
 	// interface at a site whose targets are unknown.
 	dynamic := make(map[string]bool)
+	a.outside = outsideCalls{types: make(map[*types.TypeName]bool), methods: make(map[string]bool)}
 	pkg := a.prog.SSA.Pkg
 	for _, fi := range infos {
 		for _, site := range fi.Calls {
@@ -302,9 +303,11 @@ func (a *pkgAnalysis) resolveEntries(infos []*FuncInfo, wantOutliers bool) []Out
 			if common := site.Instr.Common(); len(site.Callees) == 0 && common.IsInvoke() {
 				dynamic[common.Method.Name()] = true
 			}
+			a.outside.add(site, pkg)
 		}
 	}
 	a.indexUses()
+	named := a.namedLocks(infos)
 
 	// compute returns the entry context of one function from the current
 	// entries. ready is false if no evidence is available yet because
@@ -328,7 +331,11 @@ func (a *pkgAnalysis) resolveEntries(infos []*FuncInfo, wantOutliers bool) []Out
 		if len(contexts) == 0 && pending {
 			return Entry{}, false
 		}
-		return liftEntry(fn, contexts, outliers), true
+		entry = liftEntry(fn, contexts, outliers)
+		if k, ok := named[fn]; ok && entry.Unknown {
+			entry.assume(k)
+		}
+		return entry, true
 	}
 	converged := false
 	for range maxEntryRounds {
@@ -593,11 +600,8 @@ func containsKey(s LockSet, k engine.LockKey) bool {
 // the package can call. Such a caller is assumed to hold no lock. The
 // locks that callers inside the package hold are possibly held.
 //
-// A method of an unexported type can still be reached from outside,
-// through an interface. If the package converts the type to an
-// interface, the callers of its exported methods are not known: a
-// library can call them while the package holds a lock, as
-// container/heap does.
+// If the package converts the type of a method to an interface, then other
+// code can call the method while the package holds a lock; see outsideCalls.
 func (a *pkgAnalysis) publicEntry(fn *ssa.Function, contexts []context) Entry {
 	var entry Entry
 	var maybe KeySet
@@ -623,9 +627,61 @@ func (a *pkgAnalysis) publicEntry(fn *ssa.Function, contexts []context) Entry {
 		entry.Maybe = maybe
 	}
 	if recv := fn.Signature.Recv(); recv != nil && ast.IsExported(fn.Name()) && a.ifaceTypes[recvTypeObj(recv.Type())] {
-		entry.Unknown, entry.Async = true, true
+		entry.Unknown = entry.Unknown || a.outside.canCall(fn)
+		entry.Async = true
 	}
 	return entry
+}
+
+// outsideCalls describes the calls of code outside of the package during which
+// the package can hold a lock. Such code can call back a method of an object
+// that it gets. For example, container/heap calls the method Less of its
+// argument, and the callers of container/heap usually hold a lock.
+type outsideCalls struct {
+	types   map[*types.TypeName]bool // the types of the objects that the calls pass
+	ifaces  []*types.Interface       // the same for an object behind an interface
+	methods map[string]bool          // the methods that the calls name
+}
+
+// add records one call.
+func (o *outsideCalls) add(site *CallSite, pkg *ssa.Package) {
+	if site.Async || slices.ContainsFunc(site.Callees, func(fn *ssa.Function) bool { return fn.Package() == pkg }) {
+		return
+	}
+	// The callers of a function that is not exported can hold a lock.
+	if !site.Held.MayHold() && !liftable(site.Caller) && site.Caller.Parent() == nil {
+		return
+	}
+	common := site.Instr.Common()
+	if common.IsInvoke() {
+		o.methods[common.Method.Name()] = true
+	}
+	for _, arg := range common.Args {
+		if box, ok := arg.(*ssa.MakeInterface); ok {
+			arg = box.X
+		}
+		if iface, ok := arg.Type().Underlying().(*types.Interface); ok {
+			if iface.NumMethods() > 0 && !slices.Contains(o.ifaces, iface) {
+				o.ifaces = append(o.ifaces, iface)
+			}
+		} else if obj := recvTypeObj(arg.Type()); obj != nil {
+			o.types[obj] = true
+		}
+	}
+}
+
+// canCall reports whether one of the calls can lead to the method fn.
+func (o *outsideCalls) canCall(fn *ssa.Function) bool {
+	switch fn.Name() {
+	case "Error", "Format", "GoString", "LogValue", "MarshalJSON", "MarshalText", "String":
+		return true // each function that prints a value calls them
+	}
+	recv := fn.Signature.Recv().Type()
+	return o.methods[fn.Name()] || o.types[recvTypeObj(recv)] ||
+		slices.ContainsFunc(o.ifaces, func(iface *types.Interface) bool {
+			obj, _, _ := types.LookupFieldOrMethod(iface, false, nil, fn.Name())
+			return obj != nil && types.Implements(recv, iface)
+		})
 }
 
 // recvTypeObj returns the declaration of the named type of a receiver,
@@ -870,6 +926,111 @@ func onceKind(fn *ssa.Function) int {
 		return onceCreates
 	}
 	return 0
+}
+
+// namedLocks returns the locks that the names of the methods ask their callers
+// to hold; see namedLock. In some types, "Locked" refers to another lock: one of
+// these methods then takes the main mutex. The names in such a type prove
+// nothing.
+func (a *pkgAnalysis) namedLocks(infos []*FuncInfo) map[*ssa.Function]engine.LockKey {
+	byFn := make(map[*ssa.Function]*FuncInfo, len(infos))
+	for _, fi := range infos {
+		byFn[fi.Fn] = fi
+	}
+	named := make(map[*ssa.Function]engine.LockKey)
+	other := make(map[*types.TypeName]bool)
+	for _, fi := range infos {
+		if k, ok := namedLock(fi.Fn); ok {
+			named[fi.Fn] = k
+			if takes(fi.Fn, k, byFn, make(map[*ssa.Function]bool)) {
+				other[recvTypeObj(fi.Fn.Signature.Recv().Type())] = true
+			}
+		}
+	}
+	maps.DeleteFunc(named, func(fn *ssa.Function, _ engine.LockKey) bool {
+		return other[recvTypeObj(fn.Signature.Recv().Type())]
+	})
+	return named
+}
+
+// takes reports whether fn, or a function of the package that it calls, can
+// take the lock k of its frame, and fn does not release k before.
+func takes(fn *ssa.Function, k engine.LockKey, infos map[*ssa.Function]*FuncInfo, seen map[*ssa.Function]bool) bool {
+	fi := infos[fn]
+	if fi == nil || seen[fn] {
+		return false
+	}
+	seen[fn] = true
+	released := func(at ssa.Instruction) bool {
+		return slices.ContainsFunc(fi.Releases, func(r *LockRelease) bool {
+			return r.Key == k && engine.MayPrecede(r.At, at, nil)
+		})
+	}
+	if slices.ContainsFunc(fi.Acquires, func(l *LockAcquire) bool { return l.Key == k && !released(l.Instr) }) {
+		return true
+	}
+	return slices.ContainsFunc(fi.Calls, func(site *CallSite) bool {
+		if site.Async || released(site.Instr) {
+			return false
+		}
+		common := site.Instr.Common()
+		return slices.ContainsFunc(site.Callees, func(callee *ssa.Function) bool {
+			return slices.ContainsFunc(keysInCallee(k, callee, fn, func(i int) (ssa.Value, bool) {
+				return callArg(common, callee, i)
+			}), func(inner engine.LockKey) bool { return takes(callee, inner, infos, seen) })
+		})
+	})
+}
+
+// namedLock returns the lock that the name of a method asks its callers to
+// hold, for a name such as setStateLocked: the main mutex of the receiver.
+func namedLock(fn *ssa.Function) (engine.LockKey, bool) {
+	verb, ok := strings.CutSuffix(fn.Name(), "Locked")
+	if !ok || verb == "" || fn.Signature.Recv() == nil {
+		return engine.LockKey{}, false
+	}
+	for _, question := range []string{"is", "Is", "Not", "Un", "R"} {
+		if strings.HasSuffix(verb, question) {
+			return engine.LockKey{}, false
+		}
+	}
+	obj := recvTypeObj(fn.Signature.Recv().Type())
+	if obj == nil {
+		return engine.LockKey{}, false
+	}
+	st, ok := obj.Type().Underlying().(*types.Struct)
+	if !ok {
+		return engine.LockKey{}, false
+	}
+	var mutexes []string
+	for i := range st.NumFields() {
+		if f := st.Field(i); engine.IsMutex(f.Type()) {
+			mutexes = append(mutexes, f.Name())
+		}
+	}
+	// A mutex for a special purpose has a longer name.
+	if main := slices.IndexFunc(mutexes, func(name string) bool {
+		return name == "mu" || name == "Mutex" || name == "RWMutex"
+	}); main >= 0 {
+		mutexes = mutexes[main : main+1]
+	}
+	if len(mutexes) != 1 {
+		return engine.LockKey{}, false
+	}
+	return engine.LockKey{Origin: engine.LockOriginParamField, FieldPath: mutexes[0]}, true
+}
+
+// assume changes an unknown entry to one that holds the lock k.
+func (e *Entry) assume(k engine.LockKey) {
+	e.Unknown = false
+	e.Maybe = maps.Clone(e.Maybe)
+	delete(e.Maybe, k)
+	e.Locks = maps.Clone(e.Locks)
+	if e.Locks == nil {
+		e.Locks = make(LockSet)
+	}
+	e.Locks[k] = facts.LockExclusive
+	*e = e.normalized()
 }
 
 // liftEntry computes the entry context of an unexported declared function

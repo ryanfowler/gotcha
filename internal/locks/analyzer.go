@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/lockset"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -30,11 +31,17 @@ type Config struct {
 	IncludeTests bool
 	// Rules selects which rules to report. A nil map enables all rules.
 	Rules map[string]bool
+	// IfProven holds rules whose findings count only if the analysis of the
+	// whole program proves their claims. Rules does not hold them.
+	IfProven map[string]bool
 }
 
 func (c Config) enabled(rule string) bool {
 	return c.Rules == nil || c.Rules[rule]
 }
+
+// wants reports whether the analyzer must look for the findings of a rule.
+func (c Config) wants(rule string) bool { return c.enabled(rule) || c.IfProven[rule] }
 
 // DefaultConfig returns the default tuning parameters.
 func DefaultConfig() Config {
@@ -79,22 +86,24 @@ var Analyzer = NewAnalyzer(DefaultConfig())
 // of the returned analyzer change its own copy of the configuration.
 func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	cfg.Rules = maps.Clone(cfg.Rules)
+	cfg.IfProven = maps.Clone(cfg.IfProven)
 	c := &cfg
 	a := &analysis.Analyzer{
 		Name: "gotchalocks",
 		Doc: "reports struct fields accessed without their inferred mutex\n\n" +
 			"The analyzer infers which mutex guards each struct field from the\n" +
 			"accesses that hold one, without annotations. It reports accesses\n" +
-			"that do not hold a guard that their function took and released\n" +
+			"that do not hold a guard that their function takes elsewhere\n" +
 			"(unlocked-field-access), all other accesses that do not hold the\n" +
 			"guard (unlocked-access-outlier), and writes made under a read lock\n" +
 			"(write-under-rlock).",
-		Requires:   []*analysis.Analyzer{lockset.Analyzer, lockset.NoWaitAnalyzer},
+		Requires:   []*analysis.Analyzer{engine.Analyzer, lockset.Analyzer, lockset.NoWaitAnalyzer},
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {
 			r := &runner{
 				pass:  pass,
 				cfg:   *c,
+				prog:  pass.ResultOf[engine.Analyzer].(*engine.Program),
 				locks: pass.ResultOf[lockset.Analyzer].(*lockset.Result),
 				waits: pass.ResultOf[lockset.NoWaitAnalyzer].(*lockset.WaitResult),
 			}

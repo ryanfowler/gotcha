@@ -124,3 +124,11 @@ func ringTrimVsCap(r *helper.Ring) int {
 	go func() { r.Trim() }()
 	return r.Cap()
 }
+
+// Only one of the calls runs the function that writes l.done and starts the
+// goroutine.
+func CrossPkgOnceSafe() {
+	l := &helper.Lazy{}
+	l.Use()
+	l.Close()
+}

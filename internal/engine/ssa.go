@@ -60,6 +60,9 @@ type Program struct {
 	ifaceMethods      map[string]bool
 	hasTypeParamIface bool
 	funcSigs          map[funcSigKey]bool
+
+	originOnce sync.Once
+	origins    origins // see KnowsCallees
 }
 
 // Analyzer builds the shared Program for a package.

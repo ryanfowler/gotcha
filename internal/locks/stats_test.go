@@ -4,6 +4,8 @@ import (
 	"go/token"
 	"go/types"
 	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
 func TestRelativePath(t *testing.T) {
@@ -62,8 +64,8 @@ func TestTypePredicates(t *testing.T) {
 		types.NewArray(mutex, 4),
 	}
 	for _, typ := range sync {
-		if !isSyncPrimitive(typ) {
-			t.Errorf("isSyncPrimitive(%s) = false", typ)
+		if !engine.IsSyncPrimitive(typ) {
+			t.Errorf("engine.IsSyncPrimitive(%s) = false", typ)
 		}
 	}
 	recPtrObj := types.NewTypeName(token.NoPos, types.NewPackage("example.com/p", "p"), "RecPtr", nil)
@@ -82,15 +84,15 @@ func TestTypePredicates(t *testing.T) {
 		recPtr,
 	}
 	for _, typ := range notSync {
-		if isSyncPrimitive(typ) {
-			t.Errorf("isSyncPrimitive(%s) = true", typ)
+		if engine.IsSyncPrimitive(typ) {
+			t.Errorf("engine.IsSyncPrimitive(%s) = true", typ)
 		}
 	}
 
-	if !hasMutexField(withMutex) || !hasMutexField(withPtrMutex) || hasMutexField(plain) {
+	if !engine.HasMutexField(withMutex) || !engine.HasMutexField(withPtrMutex) || engine.HasMutexField(plain) {
 		t.Error("hasMutexField gives a wrong answer")
 	}
-	if !isSelfLocking(named("example.com/p", "T", withMutex)) || isSelfLocking(types.NewPointer(withMutex)) {
+	if !engine.IsSelfLocking(named("example.com/p", "T", withMutex)) || engine.IsSelfLocking(types.NewPointer(withMutex)) {
 		t.Error("isSelfLocking must accept struct values only")
 	}
 }

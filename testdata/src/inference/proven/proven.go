@@ -94,6 +94,17 @@ func (s *S) Limit(id int) error {
 	return nil
 }
 
+// Reset can assign nil after the check.
+func (s *S) WhenSet() *int {
+	s.mu.Lock()
+	if s.conn == nil {
+		s.mu.Unlock()
+		return nil
+	}
+	s.mu.Unlock()
+	return s.conn // want `field S.conn is read after the function released S.mu, which it held for the same field`
+}
+
 // ---- Outliers: the code can be correct.
 
 // No statement takes the lock: the caller can know that it is not necessary.
@@ -131,16 +142,6 @@ func (s *S) WhenReady() *int {
 	return s.conn // want `field S.conn is read without holding S.mu \(guarded`
 }
 
-func (s *S) WhenSet() *int {
-	s.mu.Lock()
-	if s.conn == nil {
-		s.mu.Unlock()
-		return nil
-	}
-	s.mu.Unlock()
-	return s.conn // want `field S.conn is read without holding S.mu \(guarded`
-}
-
 // The documentation of an exported field can give other rules.
 func (s *S) Exported() int {
 	s.mu.Lock()
@@ -166,3 +167,116 @@ func (o *owned) A() int { o.mu.Lock(); defer o.mu.Unlock(); return o.n }
 func (o *owned) B() int { o.mu.Lock(); defer o.mu.Unlock(); return o.n }
 func (o *owned) C() int { o.mu.Lock(); defer o.mu.Unlock(); return o.n }
 func (o *owned) D() int { o.mu.Lock(); defer o.mu.Unlock(); return o.n }
+
+// The field has too few accesses for a guard by statistics.
+type Cache struct {
+	mu     sync.RWMutex
+	client *int
+	once   *int
+	state  *int
+	frozen bool
+	hook   func()
+	last   int
+}
+
+func (c *Cache) Clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.client = nil
+}
+
+func (c *Cache) Client() *int {
+	c.mu.RLock()
+	if c.client != nil {
+		c.mu.RUnlock()
+		return c.client // want `field Cache.client is read after the function released Cache.mu`
+	}
+	c.mu.RUnlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.client == nil {
+		c.client = new(int)
+	}
+	return c.client
+}
+
+// The field gets its value one time.
+func (c *Cache) Once() *int {
+	c.mu.RLock()
+	if c.once != nil {
+		c.mu.RUnlock()
+		return c.once // want `field Cache.once is read without holding Cache.mu \(guarded`
+	}
+	c.mu.RUnlock()
+	return nil
+}
+
+func (c *Cache) initOnce() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.once == nil {
+		c.once = new(int)
+	}
+}
+
+// The writer stops when the cache is frozen.
+func (c *Cache) SetState(p *int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.frozen {
+		c.state = p
+	}
+}
+
+func (c *Cache) Freeze() *int {
+	c.mu.Lock()
+	_ = c.state
+	c.frozen = true
+	c.mu.Unlock()
+	return c.state // want `field Cache.state is read after the function released Cache.mu, which every write`
+}
+
+// Only this function writes the field.
+func (c *Cache) Next() int {
+	c.mu.Lock()
+	c.last++
+	c.mu.Unlock()
+	return c.last // want `field Cache.last is read after the function released Cache.mu, which every write`
+}
+
+// An error stays after the first one.
+type Closer struct {
+	mu      sync.Mutex
+	err     error
+	servers [2]*int
+}
+
+func (c *Closer) Fail(err error) {
+	c.mu.Lock()
+	c.err = err
+	c.mu.Unlock()
+}
+
+func (c *Closer) Next() error {
+	c.mu.Lock()
+	if c.err != nil {
+		c.mu.Unlock()
+		return c.err // want `field Closer.err is read after the function released Closer.mu, which every write`
+	}
+	c.mu.Unlock()
+	return nil
+}
+
+// The functions use different elements.
+func (c *Closer) First() *int {
+	c.mu.Lock()
+	c.servers[0] = new(int)
+	c.mu.Unlock()
+	return c.servers[0] // want `field Closer.servers is read after the function released Closer.mu, which every write`
+}
+
+func (c *Closer) Second() {
+	c.mu.Lock()
+	c.servers[1] = new(int)
+	c.mu.Unlock()
+}

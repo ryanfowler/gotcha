@@ -158,6 +158,7 @@ func (c *checker) exportFacts() {
 						Starts:          uint16(s.freeAt(g.at) & g.starts),
 						Leaves:          uint16(g.leaves & s.leaves(g.at)),
 						ParallelSubtest: g.how == byParallelSubtest,
+						Once:            encodeOnce(fn, retObjs, g.once),
 						Accesses:        spAccesses,
 					})
 				}
@@ -485,6 +486,9 @@ func encodeAccess(fn *ssa.Function, retObjs map[ssa.Value]int, a access, enter s
 		Release:  uint8(a.release | release),
 		Maybe:    a.maybe,
 		Split:    a.split || len(a.splitOn) > 0,
+		Once:     encodeOnce(fn, retObjs, a.once),
+		Effect:   a.effect,
+		Open:     a.open,
 	}
 	for id, excl := range a.held {
 		if lp, ok := id.root.(*ssa.Parameter); ok && lp.Parent() == fn {
@@ -529,6 +533,21 @@ func encodeAccess(fn *ssa.Function, retObjs map[ssa.Value]int, a access, enter s
 		return 0
 	})
 	return ra, true
+}
+
+// encodeOnce returns the form of a sync.Once for a fact of fn.
+func encodeOnce(fn *ssa.Function, retObjs map[ssa.Value]int, once *engine.Location) *facts.RaceOnce {
+	if once == nil {
+		return nil
+	}
+	if p, ok := once.Root.(*ssa.Parameter); ok && p.Parent() == fn {
+		if idx := slices.Index(fn.Params, p); idx >= 0 {
+			return &facts.RaceOnce{ParamIdx: idx, Path: once.Path}
+		}
+	} else if idx, ok := retObjs[once.Root]; ok && once.Root != nil {
+		return &facts.RaceOnce{ParamIdx: idx, IsResult: true, Path: once.Path}
+	}
+	return &facts.RaceOnce{Unknown: true}
 }
 
 // lookupFact returns the fact of a function of another package. It has
@@ -641,7 +660,21 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 		}
 		return args[idx]
 	}
+	decodeOnce := func(once *facts.RaceOnce) *engine.Location {
+		if once == nil {
+			return nil
+		}
+		if !once.Unknown {
+			if v := rootVal(once.ParamIdx, once.IsResult); v != nil {
+				if loc, ok := lc.Rebase(engine.Location{Path: once.Path}, v); ok {
+					return &loc
+				}
+			}
+		}
+		return unknownOnce
+	}
 	callSplit := c.blockSplit(call.Block())
+	open := !c.prog.KnowsCallees(call)
 	decodeInto := func(dst []access, limit int, ras []facts.RaceAccess, callHeld heldLocks, extraRelease channel) []access {
 		if limit <= 0 || len(ras) == 0 {
 			return dst
@@ -686,6 +719,9 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 				release: channel(ra.Release) | extraRelease,
 				maybe:   ra.Maybe,
 				split:   ra.Split,
+				once:    decodeOnce(ra.Once),
+				effect:  ra.Effect,
+				open:    ra.Open || open,
 			}
 			applyBlockSplit(&a, callSplit)
 			dst = append(dst, a)
@@ -789,6 +825,7 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 				s.spawns = append(s.spawns, spawn{
 					at: call, pos: call.Pos(), starts: everySignal, leaves: everySignal,
 					how:      factStarter(g),
+					once:     decodeOnce(g.Once),
 					accesses: ga,
 				})
 			}
@@ -811,6 +848,7 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 			s.spawns = append(s.spawns, spawn{
 				at: call, pos: call.Pos(), starts: signals(g.Starts), leaves: signals(g.Leaves),
 				how:      factStarter(g),
+				once:     decodeOnce(g.Once),
 				accesses: ga,
 			})
 		}

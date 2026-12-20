@@ -503,10 +503,28 @@ func (c *checker) undecided(s *summary, g spawn) []access {
 		}
 		return out
 	}
-	before := func(at ssa.Instruction) bool {
-		return at == g.at || engine.MayPrecede(at, g.at, nil)
+	changed := c.changedBefore(s, g.at)
+	out := make([]access, 0, len(g.accesses))
+	for _, x := range g.accesses {
+		if !x.blind && !slices.ContainsFunc(x.guards, func(l engine.Location) bool {
+			if x.nested && !created(l, s.fn) {
+				return true
+			}
+			return slices.ContainsFunc(changed, func(w engine.Location) bool { return canDecide(w, l) })
+		}) {
+			out = append(out, x)
+		}
 	}
-	// changed holds the memory that the function can change before g starts.
+	return out
+}
+
+// changedBefore returns the memory that the function of s can change before the
+// instruction start, which starts a goroutine.
+func (c *checker) changedBefore(s *summary, start ssa.Instruction) []engine.Location {
+	before := func(at ssa.Instruction) bool {
+		return at == start || engine.MayPrecede(at, start, nil)
+	}
+	// changed holds the memory that the function can change before start.
 	var changed []engine.Location
 	for _, w := range s.accesses {
 		if w.write && w.use == useMemory && before(w.at) && !keepsParameter(w.at) {
@@ -521,7 +539,7 @@ func (c *checker) undecided(s *summary, g spawn) []access {
 	// Code without a summary can change the memory that it gets.
 	locator := c.locatorFor(s.ctx)
 	for _, call := range s.opaque {
-		if call == g.at || !engine.MayPrecede(call, g.at, nil) {
+		if call == start || !engine.MayPrecede(call, start, nil) {
 			continue
 		}
 		common := call.Common()
@@ -535,18 +553,25 @@ func (c *checker) undecided(s *summary, g spawn) []access {
 			}
 		}
 	}
-	out := make([]access, 0, len(g.accesses))
-	for _, x := range g.accesses {
-		if !x.blind && !slices.ContainsFunc(x.guards, func(l engine.Location) bool {
-			if x.nested && !created(l, s.fn) {
-				return true
-			}
-			return slices.ContainsFunc(changed, func(w engine.Location) bool { return canDecide(w, l) })
-		}) {
-			out = append(out, x)
-		}
+	return changed
+}
+
+// stoppedBy reports whether the function can make a guard of the access x false
+// before the instruction start, which starts another goroutine:
+//
+//	go b.afterTimeout() // if !b.closing { close(b.done) }
+//	if full && !b.closing {
+//		b.closing = true
+//		go b.end() // close(b.done)
+//	}
+func (c *checker) stoppedBy(s *summary, start ssa.Instruction, x access) bool {
+	if len(x.guards) == 0 {
+		return false
 	}
-	return out
+	changed := c.changedBefore(s, start)
+	return slices.ContainsFunc(x.guards, func(l engine.Location) bool {
+		return slices.ContainsFunc(changed, func(w engine.Location) bool { return canDecide(w, l) })
+	})
 }
 
 // created reports whether the location is in an object that fn makes.

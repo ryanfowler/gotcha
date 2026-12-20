@@ -15,33 +15,41 @@ import (
 )
 
 // precisionLedger is the file that holds the reviewed findings of the
-// races module in real code.
+// default rules in real code.
 const precisionLedger = "testdata/precision.json"
 
 // ledger maps the name of a module to its reviewed findings.
 type ledger map[string]*ledgerModule
 
 type ledgerModule struct {
+	// URL is the Git repository of the module. The script
+	// testdata/corpus.sh gets the module from it.
+	URL string `json:"url,omitempty"`
 	// Commit is the revision of the module at the time of the review. For
 	// the standard library, it is the version of Go.
 	Commit string `json:"commit,omitempty"`
+	// Setup is the shell command that writes the generated code that the
+	// repository does not contain. The script corpus.sh runs it.
+	Setup string `json:"setup,omitempty"`
 	// Skip tells why the test cannot analyze the module. The test fails for
 	// any other module that the analysis does not complete.
 	Skip     string          `json:"skip,omitempty"`
 	Findings []ledgerFinding `json:"findings,omitempty"`
 }
 
-// ledgerFinding is one finding that a person confirmed as a real defect.
-// All fields but Why identify the finding. They do not contain line
-// numbers, so that a reviewed finding stays valid when its file changes in
-// other places.
+// ledgerFinding is one reviewed finding. Rule, File, Symbol, and Code
+// identify it. They do not contain line numbers, so that a reviewed finding
+// stays valid when its file changes in other places.
 type ledgerFinding struct {
 	Rule   string `json:"rule"`
 	File   string `json:"file"` // relative to the root of the module
 	Symbol string `json:"symbol"`
 	// Code is the source line of the finding, without the space around it.
 	Code string `json:"code"`
-	// Why tells how the two accesses can run at the same time.
+	// Wrong is set if the code is correct, and the analysis cannot see why.
+	Wrong bool `json:"wrong,omitempty"`
+	// Why tells how the defect occurs. If Wrong is set, it tells why the
+	// defect cannot occur.
 	Why string `json:"why"`
 }
 
@@ -49,20 +57,21 @@ func (f ledgerFinding) key() string {
 	return f.Rule + " " + f.File + " " + f.Symbol + " `" + f.Code + "`"
 }
 
-// TestRacesPrecision is the gate for the rule that the races module reports
-// no correct code. It runs the module on real code and fails for each
-// finding that the ledger does not contain. The ledger holds only findings
-// that a person confirmed.
+// TestPrecision measures how often the default rules report correct code. It
+// runs them on real code and fails for each finding that the ledger does not
+// contain. The ledger holds only findings that a person reviewed.
 //
 // If the test fails, read the code at the finding. If the code has the
-// defect, add the finding to the ledger and say why. If the code is
-// correct, the analysis has a bug: correct it, and add the code to the
-// traps in testdata/src/races/traps.
+// defect, add the finding to the ledger and say why. If the code is correct,
+// the analysis has a bug: correct it, and add the code to the tests of the
+// module. If you cannot correct it, set "wrong" in the ledger. The test logs
+// the number of these findings.
 //
 // The corpus is a directory of Go modules, one in each subdirectory, and
-// the standard library. Name the directory to run the test:
+// the standard library. The script testdata/corpus.sh gets the modules of the
+// ledger. Name the directory to run the test:
 //
-//	GOTCHA_CORPUS=/path/to/modules go test -run TestRacesPrecision -v -timeout 60m ./cmd/gotcha
+//	GOTCHA_CORPUS=/path/to/modules go test -run 'TestPrecision$' -v -timeout 2h ./cmd/gotcha
 //
 // A module that is not at the revision of the ledger can have other
 // findings. The test checks them in the same way, but it does not fail for
@@ -70,7 +79,7 @@ func (f ledgerFinding) key() string {
 //
 // The test also fails if the analysis of a module does not complete. If a
 // module cannot load, give the cause in the field "skip" of its entry.
-func TestRacesPrecision(t *testing.T) {
+func TestPrecision(t *testing.T) {
 	corpus := os.Getenv("GOTCHA_CORPUS")
 	if corpus == "" {
 		t.Skip("GOTCHA_CORPUS is not set")
@@ -80,14 +89,7 @@ func TestRacesPrecision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(precisionLedger)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var reviewed ledger
-	if err := json.Unmarshal(data, &reviewed); err != nil {
-		t.Fatalf("%s: %v", precisionLedger, err)
-	}
+	reviewed := readLedger(t)
 
 	type module struct{ name, dir, pattern, commit string }
 	modules := []module{{"std", filepath.Join(goEnv(t, "GOROOT"), "src"), "std", goEnv(t, "GOVERSION")}}
@@ -108,6 +110,9 @@ func TestRacesPrecision(t *testing.T) {
 	t.Setenv("GOTCHA_RACES_STATS", stats)
 	defer logSilence(t, stats)
 
+	var total, wrong int
+	defer func() { t.Logf("%d findings, %d of them in correct code", total, wrong) }()
+
 	for _, m := range modules {
 		t.Run(m.name, func(t *testing.T) {
 			want := reviewed[m.name]
@@ -121,14 +126,19 @@ func TestRacesPrecision(t *testing.T) {
 				t.Logf("the module is at revision %s; the review was at %s", m.commit, want.Commit)
 			}
 			seen := make(map[string]bool)
-			for _, f := range racesFindings(t, m.dir, m.pattern) {
+			for _, f := range defaultFindings(t, m.dir, m.pattern) {
+				total++
 				rel, err := filepath.Rel(m.dir, f.File)
 				if err != nil {
 					t.Fatal(err)
 				}
 				key := ledgerFinding{Rule: f.Rule, File: filepath.ToSlash(rel), Symbol: f.Symbol, Code: sourceLine(t, f.File, f.Line)}.key()
 				seen[key] = true
-				if !slices.ContainsFunc(want.Findings, func(w ledgerFinding) bool { return w.key() == key }) {
+				i := slices.IndexFunc(want.Findings, func(w ledgerFinding) bool { return w.key() == key })
+				switch {
+				case i >= 0 && want.Findings[i].Wrong:
+					wrong++
+				case i < 0:
 					t.Errorf("finding without a review: %s:%d: %s\n\tkey: %s", rel, f.Line, f.Message, key)
 				}
 			}
@@ -137,13 +147,48 @@ func TestRacesPrecision(t *testing.T) {
 					continue
 				}
 				if want.Commit == m.commit {
-					t.Errorf("confirmed finding is not reported: %s", w.key())
+					t.Errorf("reviewed finding is not reported: %s", w.key())
 				} else {
-					t.Logf("confirmed finding is not reported at revision %s (reviewed at %s): %s", m.commit, want.Commit, w.key())
+					t.Logf("reviewed finding is not reported at revision %s (reviewed at %s): %s", m.commit, want.Commit, w.key())
 				}
 			}
 		})
 	}
+}
+
+// TestLedger checks the ledger itself.
+func TestLedger(t *testing.T) {
+	for name, m := range readLedger(t) {
+		if m.Skip == "" && m.Commit == "" {
+			t.Errorf("%s: no commit", name)
+		}
+		if name != "std" && m.Skip == "" && (m.URL == "" || len(m.Commit) != 40) {
+			t.Errorf("%s: corpus.sh needs a URL and a full commit", name)
+		}
+		seen := make(map[string]bool)
+		for _, f := range m.Findings {
+			if f.Why == "" {
+				t.Errorf("%s: no reason: %s", name, f.key())
+			}
+			if seen[f.key()] {
+				t.Errorf("%s: two entries: %s", name, f.key())
+			}
+			seen[f.key()] = true
+		}
+	}
+}
+
+func readLedger(t *testing.T) ledger {
+	t.Helper()
+	data, err := os.ReadFile(precisionLedger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var l ledger
+	if err := json.Unmarshal(data, &l); err != nil {
+		t.Fatalf("%s: %v", precisionLedger, err)
+	}
+	return l
 }
 
 // logSilence logs the sum of the numbers that the races module wrote to
@@ -185,14 +230,14 @@ func logSilence(t *testing.T, file string) {
 	t.Logf("  %-34s %6d", "calls of a function value", total.FuncValueCalls)
 }
 
-// racesFindings runs the races module on the packages of pattern in dir.
+// defaultFindings runs the default rules on the packages of pattern in dir.
 // The configuration file and the baseline of the module do not apply. The
 // test fails if the analysis does not complete.
-func racesFindings(t *testing.T, dir, pattern string) []report.Finding {
+func defaultFindings(t *testing.T, dir, pattern string) []report.Finding {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "findings.json")
 	t.Chdir(dir)
-	status, _, errOut := gotcha(t, "-config=", "-enable=races", "-format=json", "-out="+out, pattern)
+	status, _, errOut := gotcha(t, "-config=", "-format=json", "-out="+out, pattern)
 	if status != exitClean && status != exitFindings {
 		t.Fatalf("the analysis did not complete (status %d): %s", status, firstLine(errOut))
 	}
@@ -236,7 +281,7 @@ func goEnv(t *testing.T, name string) string {
 
 // revision returns the commit of the Git repository in dir, or "".
 func revision(dir string) string {
-	cmd := exec.Command("git", "rev-parse", "--short=12", "HEAD")
+	cmd := exec.Command("git", "rev-parse", "HEAD")
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {

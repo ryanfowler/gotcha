@@ -194,6 +194,9 @@ table.matrix { border-collapse: separate; border-spacing: 0; background: var(--s
 .pill.warning { background: var(--rlock-write-bg); color: var(--rlock-write); }
 
 .message { margin: 6px 0 10px; }
+.impact { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 0 0 12px; }
+.impact dt { font-weight: 600; }
+.impact dd { margin: 0; }
 
 pre.snippet {
   margin: 6px 0 0;

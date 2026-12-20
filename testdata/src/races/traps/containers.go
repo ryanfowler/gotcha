@@ -251,3 +251,24 @@ func maphashSizeVsWriteSafe() int {
 	go func() { _, _ = h.WriteString("a") }()
 	return h.Size()
 }
+
+// The loop makes a channel for each worker. A worker uses only its own channel,
+// and the later iterations write the other elements.
+func oneChannelForEachWorker(n int) {
+	chs := make([]chan int, n)
+	var wg sync.WaitGroup
+	for i := range chs {
+		chs[i] = make(chan int)
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for v := range chs[i] {
+				println(v)
+			}
+		}(i)
+	}
+	for _, ch := range chs {
+		close(ch)
+	}
+	wg.Wait()
+}

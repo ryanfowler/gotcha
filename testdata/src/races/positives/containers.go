@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 )
 
 func constSliceIndexRace(s []int) int {
@@ -201,4 +202,22 @@ func maphashRace() uint64 {
 	var h maphash.Hash
 	go func() { _, _ = h.WriteString("hello") }()
 	return h.Sum64() // want `h is read here and written`
+}
+
+// The second loop writes each element, and the goroutines of the first loop
+// still use them.
+func channelsForWorkersTooLate(n int) {
+	chs := make([]chan int, n)
+	var wg sync.WaitGroup
+	for i := range chs {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			println(chs[i])
+		}(i)
+	}
+	for i := range chs {
+		chs[i] = make(chan int) // want `chs\[...\] is written here and read at containers.go:\d+ in the goroutine`
+	}
+	wg.Wait()
 }

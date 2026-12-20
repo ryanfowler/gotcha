@@ -1,0 +1,523 @@
+package reach
+
+import (
+	"fmt"
+	"go/ast"
+	"go/token"
+	"go/types"
+	"slices"
+	"strings"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/facts"
+	"github.com/ryanfowler/gotcha/internal/lockset"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// datum is a field or a package variable that some code of its package changes
+// without a lock. That is correct if one goroutine at a time uses the object.
+type datum struct {
+	Name string `json:"n"`
+	// Consequence is what two accesses at the same time can do.
+	Consequence string `json:"q"`
+	Uses        []use  `json:"u"`
+}
+
+// use is one read or write of a datum.
+type use struct {
+	Func   string        `json:"f"`
+	Symbol string        `json:"s"` // the declared function, without the path of the package
+	Object report.Object `json:"o"`
+	Write  bool          `json:"w,omitempty"`
+	// Free is true if the function holds no lock. A caller can hold one.
+	Free bool `json:"r,omitempty"`
+	// Guarded is true for a Free use that other runs of the same function
+	// possibly cannot make at the same time; see guards.
+	Guarded bool `json:"b,omitempty"`
+	// Map is true for a change of the elements of a map.
+	Map bool `json:"m,omitempty"`
+	// Append is true for a call of append that does not assign its result to the
+	// same slice. It writes behind the last element of the slice.
+	Append bool `json:"a,omitempty"`
+	// Again is true for a write in a loop.
+	Again bool `json:"g,omitempty"`
+	// Lazy is true for a write that occurs only if a variable has no value yet.
+	Lazy   bool   `json:"z,omitempty"`
+	File   string `json:"file"`
+	Line   int    `json:"l"`
+	Column int    `json:"c"`
+}
+
+// rule returns the rule that reports the write u. A lazy write has its own rule,
+// because code that sets the value before the first request makes it correct.
+func (u use) rule() string {
+	if u.Lazy {
+		return report.RuleLazyInitRace
+	}
+	return report.RuleRequestRace
+}
+
+// Ignore removes the writes that an ignore directive covers.
+func (s *Summary) Ignore(covered func(file string, line int, rule string) bool) {
+	for i := range s.Data {
+		for j := range s.Data[i].Uses {
+			if u := &s.Data[i].Uses[j]; u.Write && u.Free && covered(u.File, u.Line, u.rule()) {
+				u.Free = false
+			}
+		}
+	}
+}
+
+// data collects the data that the package changes without a lock.
+type data struct {
+	pkg       *ssa.Package
+	byName    map[string]*datum
+	generated map[string]bool // file names
+	// roomy holds the slices that get a value with spare capacity.
+	roomy map[string]bool
+	// extended holds the slice that each datum with Append extends.
+	extended map[string]string
+}
+
+func newData(pkg *ssa.Package, files []*ast.File) *data {
+	d := &data{pkg: pkg, byName: make(map[string]*datum), generated: make(map[string]bool),
+		roomy: make(map[string]bool), extended: make(map[string]string)}
+	for _, f := range files {
+		if ast.IsGenerated(f) {
+			d.generated[pkg.Prog.Fset.Position(f.FileStart).Filename] = true
+		}
+	}
+	return d
+}
+
+// result returns the data with a write that can be a defect.
+func (d *data) result() []datum {
+	var out []datum
+	for _, name := range sorted(d.byName) {
+		if slice, ok := d.extended[name]; ok && !d.roomy[slice] {
+			continue
+		}
+		if slices.ContainsFunc(d.byName[name].Uses, func(u use) bool { return u.Write && u.Free }) {
+			out = append(out, *d.byName[name])
+		}
+	}
+	return out
+}
+
+func (d *data) add(name, consequence string, fn *ssa.Function, pos token.Pos, u use) {
+	at := d.pkg.Prog.Fset.Position(pos)
+	if !pos.IsValid() || d.generated[at.Filename] {
+		return
+	}
+	u.Func, u.Symbol = funcID(fn), engine.Frame(fn).RelString(d.pkg.Pkg)
+	u.File, u.Line, u.Column = at.Filename, at.Line, at.Column
+	if d.byName[name] == nil {
+		d.byName[name] = &datum{Name: name, Consequence: consequence}
+	}
+	d.byName[name].Uses = append(d.byName[name].Uses, u)
+}
+
+// free reports whether the function itself holds no lock at a point, and not all
+// its callers hold one. The calls tell which callers do; see call.
+func free(point lockset.Point) bool {
+	return len(point.Locks) == 0 && !point.Held.MayHold() && !point.LocalUnknown
+}
+
+// extend adds a call of append that extends a shared slice in place, as in
+//
+//	key := append(account.hash, password...)
+//
+// If the slice has spare capacity, the call writes to the memory of the slice,
+// and the code does not change the slice itself.
+func (d *data) extend(fi *lockset.FuncInfo, call *ssa.Call, locks guards) {
+	b, ok := call.Call.Value.(*ssa.Builtin)
+	if !ok || b.Name() != "append" || len(call.Call.Args) != 2 {
+		return
+	}
+	// The expression s[:n:n] removes the spare capacity.
+	if s, ok := call.Call.Args[0].(*ssa.Slice); ok && s.Max != nil {
+		return
+	}
+	object, ok := objectOf(call.Call.Args[0], fi.Fn)
+	slice := variableName(call.Call.Args[0])
+	point, known := fi.PointAt(call)
+	if !ok || slice == "" || !known || object.Path == "" && object.Global == "" || assignsBack(call, object, map[ssa.Value]bool{}) {
+		return
+	}
+	u := use{Object: object, Write: true, Append: true}
+	u.Free = free(point)
+	u.Guarded = locks.protect(call)
+	name := object.Global + "." + object.Path
+	if object.Global == "" {
+		name = engine.Frame(fi.Fn).Params[object.Param].Name() + "." + object.Path
+	}
+	name = strings.Trim(strings.ReplaceAll(name[strings.LastIndex(name, "/")+1:], "."+element, element), ".")
+	name += " in " + funcID(fi.Fn)
+	d.extended[name] = slice
+	d.add(name, report.ConsequenceCorruption, fi.Fn, call.Pos(), u)
+}
+
+// variableName names the field or the package variable that holds v, or returns
+// "".
+func variableName(v ssa.Value) string {
+	if s, ok := v.(*ssa.Slice); ok {
+		v = s.X
+	}
+	if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
+		v = load.X
+	}
+	switch x := v.(type) {
+	case *ssa.Global:
+		return x.RelString(nil)
+	case *ssa.FieldAddr:
+		return types.TypeString(deref(x.X.Type()), nil) + "." + fieldName(deref(x.X.Type()), x.Field)
+	case *ssa.Field:
+		return types.TypeString(x.X.Type(), nil) + "." + fieldName(x.X.Type(), x.Field)
+	}
+	return ""
+}
+
+// hasRoom reports whether a new slice can have spare capacity: append, and the
+// conversion of a string, get a block of memory that can be too large.
+func hasRoom(v ssa.Value, seen map[ssa.Value]bool) bool {
+	if seen[v] {
+		return false
+	}
+	seen[v] = true
+	switch x := v.(type) {
+	case *ssa.Call:
+		b, ok := x.Call.Value.(*ssa.Builtin)
+		return ok && b.Name() == "append" && !fitsExactly(x)
+	case *ssa.Convert:
+		_, constant := x.X.(*ssa.Const)
+		return !constant
+	case *ssa.MakeSlice:
+		return x.Len != x.Cap
+	case *ssa.Slice:
+		return hasRoom(x.X, seen)
+	case *ssa.Phi:
+		return slices.ContainsFunc(x.Edges, func(e ssa.Value) bool { return hasRoom(e, seen) })
+	}
+	return false
+}
+
+// fitsExactly reports whether a call of append makes a slice without spare
+// capacity. This is so if the first slice is empty, and the new elements fill a
+// block of memory. The function assumes that a variable is empty if the call is
+// not in a loop.
+func fitsExactly(call *ssa.Call) bool {
+	if len(call.Call.Args) != 2 || repeats(call) {
+		return false
+	}
+	switch first := call.Call.Args[0].(type) {
+	case *ssa.Const:
+	case *ssa.UnOp:
+		if variableName(first) == "" {
+			return false
+		}
+	default:
+		return false
+	}
+	added, ok := call.Call.Args[1].(*ssa.Slice)
+	if !ok {
+		return false
+	}
+	array, ok := deref(added.X.Type()).Underlying().(*types.Array)
+	return ok && engine.Sized(array) && slices.Contains(blockSizes, types.SizesFor("gc", "amd64").Sizeof(array))
+}
+
+// blockSizes are the sizes of the small blocks of memory that Go allocates.
+var blockSizes = []int64{8, 16, 24, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256}
+
+// assignsBack reports whether the code stores the slice v in object.
+func assignsBack(v ssa.Value, object report.Object, seen map[ssa.Value]bool) bool {
+	if seen[v] {
+		return false
+	}
+	seen[v] = true
+	for _, ref := range *v.Referrers() {
+		switch x := ref.(type) {
+		case *ssa.Store:
+			if o, ok := objectOf(x.Addr, x.Parent()); ok && o == object {
+				return true
+			}
+		case *ssa.MapUpdate:
+			if o, ok := objectOf(x.Map, x.Parent()); ok && join(o.Path, element) == object.Path {
+				return true
+			}
+		case *ssa.Call: // another append
+			if _, ok := x.Call.Value.(*ssa.Builtin); ok && assignsBack(x, object, seen) {
+				return true
+			}
+		case *ssa.Phi:
+			if assignsBack(x, object, seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// function adds the data that one function uses. Package runtime has its own
+// locks, and can stop all the other goroutines. Package internal/sync contains
+// the locks of package sync. Thus they have no shared data here.
+func (d *data) function(fi *lockset.FuncInfo) {
+	if path := d.pkg.Pkg.Path(); path == "runtime" || path == "internal/sync" || strings.HasPrefix(path, "internal/runtime/") {
+		return
+	}
+	locks := guardsOf(fi)
+	for _, t := range fi.Touches {
+		// Two workers can change different elements of one slice. A method
+		// call can be safe for concurrent use.
+		if t.Field.PkgPath != d.pkg.Pkg.Path() || t.Atomic || t.Once || t.Private || t.MaybePrivate || t.Element || t.Pointee ||
+			engine.IsSyncPrimitive(t.Var.Type()) || engine.IsSelfLocking(t.Var.Type()) {
+			continue
+		}
+		object, ok := objectOf(t.Addr.X, fi.Fn)
+		if !ok || isCopy(t.Addr.X) {
+			continue
+		}
+		u := use{Object: object, Write: t.Kind == facts.AccessWrite}
+		if point, ok := fi.PointAt(t.At()); ok {
+			u.Free = free(point)
+		}
+		u.Guarded = locks.protect(t.At())
+		u.Map = u.Write && changesMap(t.At())
+		u.Lazy = u.Write && ifNotSet(t.At())
+		u.Again = u.Write && repeats(t.At())
+		d.add(d.pkg.Pkg.Name()+"."+t.Field.String(), report.RaceConsequence(t.Var.Type()), fi.Fn, t.Pos, u)
+	}
+	for _, b := range fi.Fn.Blocks {
+		for _, instr := range b.Instrs {
+			d.variable(fi, instr, locks)
+			switch x := instr.(type) {
+			case *ssa.Call:
+				d.extend(fi, x, locks)
+			case *ssa.Store:
+				if hasRoom(x.Val, make(map[ssa.Value]bool)) {
+					d.roomy[variableName(x.Addr)] = true
+				}
+			}
+		}
+	}
+}
+
+// variable adds an access to a package variable.
+func (d *data) variable(fi *lockset.FuncInfo, instr ssa.Instruction, locks guards) {
+	global := func(v ssa.Value) *ssa.Global {
+		if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
+			v = load.X
+		}
+		g, _ := v.(*ssa.Global)
+		return g
+	}
+	var g *ssa.Global
+	u := use{}
+	pos := instr.Pos()
+	switch x := instr.(type) {
+	case *ssa.Store:
+		g, _ = x.Addr.(*ssa.Global)
+		u.Write = true
+	case *ssa.UnOp:
+		g = global(x)
+	case *ssa.MapUpdate:
+		g = global(x.Map)
+		u.Write, u.Map = true, true
+	case *ssa.Call:
+		if changesMap(x) {
+			g = global(x.Call.Args[0])
+			u.Write, u.Map = true, true
+		}
+	}
+	if g == nil || g.Pkg != d.pkg || strings.HasPrefix(g.Name(), "init$") {
+		return
+	}
+	t := deref(g.Type())
+	if engine.IsSyncPrimitive(t) || engine.IsSelfLocking(t) {
+		return
+	}
+	point, ok := fi.PointAt(instr)
+	if !ok {
+		return
+	}
+	u.Free = free(point)
+	u.Guarded = locks.protect(instr)
+	u.Lazy = u.Write && ifNotSet(instr)
+	u.Again = u.Write && repeats(instr)
+	u.Object = report.Object{Global: g.Pkg.Pkg.Path() + "." + g.Name()}
+	d.add(g.Pkg.Pkg.Name()+"."+g.Name(), report.RaceConsequence(t), fi.Fn, pos, u)
+}
+
+// changesMap reports whether instr changes the elements of a map.
+func changesMap(instr ssa.Instruction) bool {
+	switch x := instr.(type) {
+	case *ssa.MapUpdate:
+		return true
+	case *ssa.Call:
+		b, ok := x.Call.Value.(*ssa.Builtin)
+		return ok && (b.Name() == "delete" || b.Name() == "clear" && isMap(x.Call.Args[0].Type()))
+	}
+	return false
+}
+
+// Races returns the data that requests change without a lock. All the data that
+// one function changes is one finding. The rules are the rules to report.
+func (p *Program) Races(rules map[string]bool) []report.Finding {
+	var out []report.Finding
+	byFunc := make(map[string]int) // the index in out
+	for _, d := range p.data {
+		f, ok := p.race(d, report.RuleRequestRace)
+		if !ok {
+			f, ok = p.raceWithGoroutine(d)
+		}
+		ok = ok && rules[f.Rule]
+		if !ok && rules[report.RuleLazyInitRace] {
+			f, ok = p.race(d, report.RuleLazyInitRace)
+		}
+		if !ok {
+			continue
+		}
+		key := f.Rule + " " + f.File + " " + f.Symbol
+		i, seen := byFunc[key]
+		if !seen {
+			byFunc[key] = len(out)
+			out = append(out, f)
+			continue
+		}
+		first := &out[i]
+		if proven := f.Confidence == report.ConfidenceProven; proven != (first.Confidence == report.ConfidenceProven) && proven ||
+			proven == (first.Confidence == report.ConfidenceProven) && f.Line < first.Line {
+			*first, f = f, *first
+		}
+		first.Consequence = report.Worse(first.Consequence, f.Consequence)
+		first.Evidence = append(first.Evidence, report.EvidenceStep{File: f.File, Line: f.Line, Column: f.Column,
+			Label: "the same function changes " + d.Name, Kind: report.StepConflict})
+	}
+	return out
+}
+
+// race returns a finding of the rule for the first write to d that two requests
+// make at the same time. Such a write competes with itself.
+func (p *Program) race(d packageDatum, rule string) (report.Finding, bool) {
+	for _, w := range d.Uses {
+		if !w.Write || !w.Free || w.Guarded || w.rule() != rule || w.Lazy && p.early[w.Func] && !p.resets(d) {
+			continue
+		}
+		objects := p.objects(w.access())
+		for _, o := range sortedObjects(objects) {
+			if o.locked || o.guarded || o.loop != (loop{}) {
+				continue
+			}
+			request := p.path(objects[o])
+			f := d.finding(w, trigger(request, request),
+				fmt.Sprintf("requests share it: each request for the handler %s can do this at the same time", shortName(request.fn)))
+			if hasElement(o.path) {
+				f.Assume("The two requests use the same element of a map or a slice.")
+			}
+			if other, ok := p.otherUse(d, w, o); ok {
+				f.Evidence = append(f.Evidence, other)
+			}
+			return f, true
+		}
+	}
+	return report.Finding{}, false
+}
+
+// raceWithGoroutine returns a finding for a write to d that a goroutine makes
+// again and again, while requests use d. Neither of the two holds a lock. The
+// guards of the goroutine do not count: there is one such goroutine.
+func (p *Program) raceWithGoroutine(d packageDatum) (report.Finding, bool) {
+	for _, w := range d.Uses {
+		if !w.Write || !w.Free || w.Lazy || w.Append {
+			continue
+		}
+		writes := p.objects(w.access())
+		for _, o := range sortedObjects(writes) {
+			if o.locked || o.loop == (loop{}) || !w.Again && !o.again || hasElement(o.path) {
+				continue
+			}
+			for _, u := range d.Uses {
+				if !u.Free || u.Guarded || u.Symbol == w.Symbol {
+					continue
+				}
+				request := object{root: o.root, path: o.path}
+				from, ok := p.objects(u.access())[request]
+				if !ok {
+					continue
+				}
+				use, change := p.path(from), p.path(writes[o])
+				f := d.finding(w, trigger(use, change),
+					fmt.Sprintf("requests use it at the same time: %s runs in %s, and the handler %s leads to %s", w.Symbol, change, shortName(use.fn), u.Symbol))
+				f.Evidence[0].Label = "the goroutine changes it here, again and again"
+				f.Evidence = append(f.Evidence, report.EvidenceStep{File: u.File, Line: u.Line, Column: u.Column,
+					Label: u.Symbol + " uses it without a lock", Kind: report.StepConflict})
+				return f, true
+			}
+		}
+	}
+	return report.Finding{}, false
+}
+
+// resets reports whether a request can assign d at any time. A lazy write can
+// then occur more than one time.
+func (p *Program) resets(d packageDatum) bool {
+	return slices.ContainsFunc(d.Uses, func(u use) bool {
+		_, inRequest := p.requests[u.Func]
+		return u.Write && !u.Lazy && inRequest
+	})
+}
+
+// otherUse returns a use of the object o in another function than that of w.
+func (p *Program) otherUse(d packageDatum, w use, o object) (report.EvidenceStep, bool) {
+	for _, u := range d.Uses {
+		if u.Symbol == w.Symbol {
+			continue
+		}
+		for x := range p.objects(u.access()) {
+			if x.root == o.root && x.path == o.path {
+				verb := "reads"
+				if u.Write {
+					verb = "writes"
+				}
+				return report.EvidenceStep{File: u.File, Line: u.Line, Column: u.Column,
+					Label: fmt.Sprintf("%s also %s it", u.Symbol, verb), Kind: report.StepConflict}, true
+			}
+		}
+	}
+	return report.EvidenceStep{}, false
+}
+
+func (u use) access() report.Access { return report.Access{Func: u.Func, Object: u.Object} }
+
+// finding returns the finding for the write w. The text why tells which other
+// code runs at the same time.
+func (d packageDatum) finding(w use, trigger, why string) report.Finding {
+	rule := w.rule()
+	severity := report.SeverityError
+	if w.Lazy {
+		severity = report.SeverityWarning
+	}
+	impact := report.RuleImpact(rule)
+	impact.Consequence, impact.Exposure = d.Consequence, report.ExposureRequest
+	impact.Trigger = trigger
+	what := d.Name
+	if w.Append {
+		what = "the memory of the slice " + strings.Split(what, " in ")[0]
+		impact.Assume("The slice has spare capacity.")
+	}
+	if w.Map {
+		impact.Consequence, what = report.ConsequenceCrash, "the map "+d.Name
+	}
+	return report.Finding{
+		Rule: rule, Severity: severity,
+		Message: fmt.Sprintf("%s changes %s without a lock, but %s", w.Symbol, what, why),
+		Title:   fmt.Sprintf("%s changes without a lock while requests use it", what),
+		File:    w.File, Line: w.Line, Column: w.Column,
+		Package: d.pkg, Symbol: w.Symbol,
+		Impact: impact,
+		Evidence: []report.EvidenceStep{{File: w.File, Line: w.Line, Column: w.Column,
+			Label: "each request changes it here", Kind: report.StepConflict}},
+	}
+}

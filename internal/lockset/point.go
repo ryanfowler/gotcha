@@ -22,7 +22,7 @@ func (fa *funcAnalysis) recordPoint(st *State, instr ssa.Instruction) {
 			return
 		}
 	case *ssa.Call:
-		if b, ok := x.Call.Value.(*ssa.Builtin); !ok || (b.Name() != "delete" && b.Name() != "clear" && b.Name() != "len") {
+		if b, ok := x.Call.Value.(*ssa.Builtin); !ok || (b.Name() != "delete" && b.Name() != "clear" && b.Name() != "len" && b.Name() != "append") {
 			return
 		}
 	case *ssa.Next:

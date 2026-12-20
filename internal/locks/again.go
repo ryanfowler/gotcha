@@ -1,0 +1,305 @@
+package locks
+
+import (
+	"fmt"
+	"go/token"
+	"go/types"
+	"maps"
+	"slices"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/facts"
+	"github.com/ryanfowler/gotcha/internal/lockset"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// reportUsedAgain reports access a if its function used the field with a
+// lock held, released the lock, and then uses the field again:
+//
+//	b.mu.RLock()
+//	if b.client != nil {
+//		b.mu.RUnlock()
+//		return b.client // another method can assign nil here
+//	}
+//
+// Each write to the field holds the lock. Thus the field needs no guard by
+// statistics: the function itself shows that the lock protects the field.
+// It returns whether the access is such a defect, also if the rule is off.
+// See usedAgain for the code of this form that is correct.
+func (r *runner) reportUsedAgain(s *structStats, f *fieldStats, a *access, writeLocks map[guardID][]*access) bool {
+	if !a.noLockHeld() || r.generated[r.pass.Fset.File(a.touch.Pos)] {
+		return false
+	}
+	for _, g := range slices.SortedFunc(maps.Keys(writeLocks), compareGuards) {
+		if !f.everyWriteHolds(g) {
+			continue
+		}
+		first, write := r.usedAgain(s, f, a, g)
+		when := "after the function released %s, which it held for the same field at line %d"
+		title := "%s.%s is %s after %s was released"
+		if first == nil {
+			first, write = r.usedBefore(s, f, a, g)
+			when = "before the function locks %s, which it holds for the same field at line %d"
+			title = "%s.%s is %s before %s is locked"
+		}
+		if first == nil {
+			continue
+		}
+		symbol := r.symbol(a.touch.Fn, s, f)
+		if r.again[symbol] {
+			return true // one defect in one function
+		}
+		r.again[symbol] = true
+		name := r.guardName(s, f, g)
+		verb := "read"
+		if a.touch.Kind == accessWrite {
+			verb = "written"
+		}
+		examples, evidence := r.examples([]*access{write}, "writes with "+name+" held")
+		evidence[0].Kind = report.StepConflict
+		evidence = append(evidence,
+			report.Evidence{Pos: first.touch.Pos, Label: "this function holds " + name + " here"})
+		if release := r.releaseBefore(a, g); release != nil {
+			evidence = append(evidence, report.Evidence{Pos: release.Pos, Label: "this function releases " + name + " here"})
+		}
+		evidence = append(evidence, report.Evidence{Pos: a.touch.Pos, Label: fmt.Sprintf("%s without %s", verb, name), Kind: report.StepConflict})
+		finding := r.emit(s, report.RuleUnlockedFieldAccess, a.touch.Pos, symbol,
+			fmt.Sprintf(title, s.obj.Name(), f.name, verb, name),
+			fmt.Sprintf("field %s.%s is %s "+when+"; every write to the field holds this lock (e.g. %s)",
+				s.obj.Name(), f.name, verb, name, r.pass.Fset.Position(first.touch.Pos).Line, examples), evidence, r.claim(a, writeLocks[g]))
+		if finding != nil {
+			finding.Consequence = consequence(f, a)
+		}
+		return true
+	}
+	return false
+}
+
+// noLockHeld reports whether the access holds no lock. A caller that is not
+// known can hold a lock, but not one that the function takes itself.
+func (a *access) noLockHeld() bool {
+	return !a.unrelated && len(a.guards) == 0 && len(a.maybe) == 0 && (!a.touch.Ambiguous || a.touch.OnlyCallersUnknown())
+}
+
+// usedAgain returns an access to f in the function of a that always comes
+// before a, with lock g held, and a write to f in another function that can
+// run between the two. It returns nil if the code can be correct:
+//
+//   - no other function writes the field, or each such write runs only for
+//     some value of the struct. A field that gets its value one time does not
+//     change after the function saw the value, and a flag such as s.started
+//     can stop the writers;
+//   - the only other writers are steps of the function that calls this one, as
+//     in a loop that does all the work in one goroutine;
+//   - a runs only if the field has a value, and no other function removes the
+//     value. An error that closes the object stays, for example;
+//   - the field is an array, and the functions can use different elements;
+//   - the function writes another field of the struct before a. A flag such as
+//     s.closed = true can stop all the writers;
+//   - a runs only if another field of the struct has some value;
+//   - the function can wait for another goroutine before a;
+//   - the field is exported, and its documentation can give other rules.
+func (r *runner) usedAgain(s *structStats, f *fieldStats, a *access, g guardID) (first, write *access) {
+	if _, array := f.v.Type().Underlying().(*types.Array); array {
+		return nil, nil
+	}
+	needReset := runsIfSet(s, f, a)
+	if f.v.Exported() || !a.touch.BaseOK || a.touch.Pointee || r.releaseBefore(a, g) == nil || writesOther(s, f, a) || r.gatedByOther(s, f, a) {
+		return nil, nil
+	}
+	for _, o := range f.accesses {
+		h, holds := o.guards[g]
+		switch {
+		case !holds || o.touch.Pointee || o.touch.Private || o.touch.InTest && !r.cfg.IncludeTests:
+		case o.touch.Fn == a.touch.Fn:
+			if o.touch.BaseOK && o.touch.Base == a.touch.Base && engine.Dominates(o.touch.At(), a.touch.At()) &&
+				(first == nil || r.byPosition(o, first) > 0) {
+				first = o // the last one
+			}
+		case engine.Frame(o.touch.Fn) == engine.Frame(a.touch.Fn) || r.sameCaller(o.touch.Fn, a.touch.Fn):
+		case write == nil && o.touch.Kind == accessWrite && h.mode == facts.LockExclusive && !o.touch.Element &&
+			!conditional(s, o) && (!needReset || storesZero(o)):
+			write = o
+		}
+	}
+	if first == nil || write == nil || r.waitsBetween(first.touch.At(), a.touch.At()) {
+		return nil, nil
+	}
+	return first, write
+}
+
+// usedBefore is like usedAgain for a read that comes before the lock:
+//
+//	if a.peers == nil {
+//		return false
+//	}
+//	a.mu.Lock()
+//	defer a.mu.Unlock()
+//	return a.peers.contains(host)
+//
+// It returns an access that the function makes later with lock g held. It
+// returns nil if the function also writes the field, because the goroutine that
+// does all the writes can read the field without the lock. It also returns nil
+// for a pointer that the function does not compare: the pointer can have its
+// value from before the object became shared.
+func (r *runner) usedBefore(s *structStats, f *fieldStats, a *access, g guardID) (locked, write *access) {
+	if _, array := f.v.Type().Underlying().(*types.Array); array || a.touch.Kind == accessWrite || f.v.Exported() ||
+		!a.touch.BaseOK || a.touch.Pointee || !mayChange(f, a) || writesOther(s, f, a) || r.gatedByOther(s, f, a) {
+		return nil, nil
+	}
+	for _, o := range f.accesses {
+		h, holds := o.guards[g]
+		switch {
+		case !holds || o.touch.Pointee || o.touch.Private || o.touch.InTest && !r.cfg.IncludeTests:
+		case engine.Frame(o.touch.Fn) == engine.Frame(a.touch.Fn) && o.touch.Kind == accessWrite:
+			// The goroutine that writes the field can read it without the lock.
+			return nil, nil
+		case o.touch.Fn == a.touch.Fn:
+			if o.touch.BaseOK && o.touch.Base == a.touch.Base && engine.Dominates(a.touch.At(), o.touch.At()) &&
+				(locked == nil || r.byPosition(o, locked) < 0) {
+				locked = o // the first one
+			}
+		case engine.Frame(o.touch.Fn) == engine.Frame(a.touch.Fn) || r.sameCaller(o.touch.Fn, a.touch.Fn):
+		case write == nil && o.touch.Kind == accessWrite && h.mode == facts.LockExclusive && !o.touch.Element && !conditional(s, o):
+			write = o
+		}
+	}
+	if locked == nil || write == nil {
+		return nil, nil
+	}
+	return locked, write
+}
+
+// sameCaller reports whether one function makes all the static calls of both a
+// and b, and starts no goroutine for them.
+func (r *runner) sameCaller(a, b *ssa.Function) bool {
+	caller := func(fn *ssa.Function) *ssa.Function {
+		sites := r.callers[fn]
+		if len(sites) == 0 || fn.Object() != nil && fn.Object().Exported() ||
+			slices.ContainsFunc(sites, func(s *lockset.CallSite) bool { return s.Async || s.Caller != sites[0].Caller }) {
+			return nil
+		}
+		return sites[0].Caller
+	}
+	c := caller(a)
+	return c != nil && c == caller(b)
+}
+
+// mayChange reports whether the code of a read expects more than one value of
+// the field: it compares a reference, or the field is not a reference.
+func mayChange(f *fieldStats, a *access) bool {
+	switch f.v.Type().Underlying().(type) {
+	case *types.Pointer, *types.Interface, *types.Signature, *types.Chan:
+	default:
+		return true
+	}
+	load, ok := a.touch.At().(*ssa.UnOp)
+	return ok && slices.ContainsFunc(*load.Referrers(), func(use ssa.Instruction) bool {
+		_, compares := use.(*ssa.BinOp)
+		return compares
+	})
+}
+
+// writesOther reports whether the function of a writes another field of the
+// struct than f before a.
+func writesOther(s *structStats, f *fieldStats, a *access) bool {
+	for _, g := range s.fields {
+		if g != f && slices.ContainsFunc(g.accesses, func(o *access) bool {
+			return o.touch.Fn == a.touch.Fn && o.touch.Kind == accessWrite && engine.MayPrecede(o.touch.At(), a.touch.At(), nil)
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
+// gatedByOther reports whether a runs only if another field of the struct
+// than f has some value, or a call gives some result.
+func (r *runner) gatedByOther(s *structStats, f *fieldStats, a *access) bool {
+	gated := false
+	engine.Conditions(a.touch.At(), func(branch *ssa.If, _ bool) {
+		for _, source := range engine.Sources(branch.Cond) {
+			name, ok := fieldOfStruct(s, source)
+			if _, load := source.(*ssa.UnOp); !load || ok && name != f.name {
+				gated = true
+			}
+		}
+	})
+	return gated
+}
+
+// runsIfSet reports whether a runs only after a comparison of f with its zero
+// value, or of a boolean f.
+func runsIfSet(s *structStats, f *fieldStats, a *access) bool {
+	found := false
+	engine.Conditions(a.touch.At(), func(branch *ssa.If, _ bool) {
+		v := branch.Cond
+		if cmp, ok := v.(*ssa.BinOp); ok {
+			zero, ok := cmp.Y.(*ssa.Const)
+			if !ok || !isZero(zero) {
+				return
+			}
+			v = cmp.X
+		}
+		if name, ok := fieldOfStruct(s, v); ok && name == f.name {
+			found = true
+		}
+	})
+	return found
+}
+
+// storesZero reports whether write w assigns the zero value.
+func storesZero(w *access) bool {
+	store, ok := w.touch.At().(*ssa.Store)
+	if !ok {
+		return false
+	}
+	c, ok := store.Val.(*ssa.Const)
+	return ok && (isZero(c) || c.Value.ExactString() == "false")
+}
+
+// conditional reports whether a runs only if a field of the struct has some
+// value.
+func conditional(s *structStats, a *access) bool {
+	found := false
+	engine.Conditions(a.touch.At(), func(branch *ssa.If, _ bool) {
+		for _, source := range engine.Sources(branch.Cond) {
+			if _, ok := fieldOfStruct(s, source); ok {
+				found = true
+			}
+		}
+	})
+	return found
+}
+
+// fieldOfStruct returns the name of the field of s that v loads.
+func fieldOfStruct(s *structStats, v ssa.Value) (string, bool) {
+	load, ok := v.(*ssa.UnOp)
+	if !ok || load.Op != token.MUL {
+		return "", false
+	}
+	addr, ok := load.X.(*ssa.FieldAddr)
+	if !ok {
+		return "", false
+	}
+	key, ok := engine.ResolveFieldKey(addr)
+	if !ok || key.TypeName != s.obj.Name() || key.PkgPath != s.obj.Pkg().Path() {
+		return "", false
+	}
+	return key.FieldName, true
+}
+
+// waitsBetween reports whether the function can wait for another goroutine,
+// other than for a lock, after a and before b.
+func (r *runner) waitsBetween(a, b ssa.Instruction) bool {
+	for _, block := range a.Parent().Blocks {
+		for _, instr := range block.Instrs {
+			if r.waits.CanWait(instr) && engine.MayPrecede(a, instr, nil) && engine.MayPrecede(instr, b, a) {
+				return true
+			}
+		}
+	}
+	return false
+}

@@ -30,7 +30,10 @@ type Summary struct {
 	Total      int            `json:"total"`
 	BySeverity map[string]int `json:"bySeverity"`
 	ByRule     map[string]int `json:"byRule"`
-	Structs    int            `json:"structs"` // structs with a lock matrix
+	// ByConsequence and ByConfidence count the findings by their impact.
+	ByConsequence map[string]int `json:"byConsequence,omitempty"`
+	ByConfidence  map[string]int `json:"byConfidence,omitempty"`
+	Structs       int            `json:"structs"` // structs with a lock matrix
 }
 
 // NewReport builds a report and its summary. The findings must be ready
@@ -59,11 +62,18 @@ func NewReport(findings []Finding, matrices []LockMatrixReport, root string) *Re
 			BySeverity: map[string]int{},
 			ByRule:     map[string]int{},
 			Structs:    len(matrices),
+
+			ByConsequence: map[string]int{},
+			ByConfidence:  map[string]int{},
 		},
 	}
 	for _, f := range findings {
 		r.Summary.BySeverity[f.Severity]++
 		r.Summary.ByRule[f.Rule]++
+		if f.Confidence != "" {
+			r.Summary.ByConsequence[f.Consequence]++
+			r.Summary.ByConfidence[f.Confidence]++
+		}
 	}
 	return r
 }
@@ -138,6 +148,7 @@ type (
 		Locations           []sarifLocation   `json:"locations"`
 		PartialFingerprints map[string]string `json:"partialFingerprints,omitempty"`
 		CodeFlows           []sarifCodeFlow   `json:"codeFlows,omitempty"`
+		Properties          *Impact           `json:"properties,omitempty"`
 	}
 	sarifLocation struct {
 		PhysicalLocation sarifPhysical  `json:"physicalLocation"`
@@ -218,6 +229,9 @@ func (r *Report) WriteSARIF(w io.Writer, version, base string) error {
 			Level:     f.Severity,
 			Message:   sarifMessage{f.Message},
 			Locations: []sarifLocation{sarifLocate(base, f.File, f.Line, columns.utf16(f.File, f.Line, f.Column), "")},
+		}
+		if f.Confidence != "" {
+			res.Properties = &f.Impact
 		}
 		if f.Symbol != "" {
 			res.Locations[0].LogicalLocations = []sarifLogical{{FullyQualifiedName: f.Package + "." + f.Symbol}}

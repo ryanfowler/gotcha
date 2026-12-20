@@ -42,6 +42,8 @@ type benchRace struct {
 	At []string `json:"at,omitempty"`
 	// Found is the rule that finds the race, or "" if no rule does.
 	Found string `json:"found,omitempty"`
+	// Other is a rule that finds a different defect on the same lines.
+	Other string `json:"other,omitempty"`
 }
 
 // TestRaceBench tells how many real data races gotcha finds. It runs
@@ -57,13 +59,15 @@ type benchRace struct {
 // The corpus is a directory of Git repositories with their history. Name
 // the directory to run the test:
 //
-//	GOTCHA_CORPUS=/path/to/modules go test -run TestRaceBench -v -timeout 60m ./cmd/gotcha
+//	GOTCHA_CORPUS=/path/to/modules go test -run TestRaceBench -v -timeout 110m ./cmd/gotcha
 //
 // The test makes a Git worktree for each commit and removes it again. The
 // go command can download the modules that an old commit needs.
 //
-// The list is a small sample: the newest small commits of each repository
-// that mention a data race and change code outside of tests.
+// The list is a sample: the newest small commits of each repository that
+// mention a data race and change code outside of tests. The development of the
+// rules used the first 31 races. Thus the share of the other races that the
+// rules find is the better estimate for code that gotcha did not see before.
 func TestRaceBench(t *testing.T) {
 	corpus := os.Getenv("GOTCHA_CORPUS")
 	if corpus == "" {
@@ -109,9 +113,12 @@ func TestRaceBench(t *testing.T) {
 			total[race.Class]++
 			var rules []string
 			for _, f := range findings {
-				if onChangedLine(f, lines) {
+				if onChangedLine(f, lines) && f.Rule != race.Other {
 					rules = append(rules, f.Rule)
 					t.Logf("%s:%d: %s [%s]", f.File, f.Line, f.Message, f.Rule)
+				} else if race.Found == "" && nearChangedLine(f, lines) {
+					// The fix can add the lock some lines before the access.
+					t.Logf("near the change, add the line to \"at\" if it is the race: %s:%d: %s [%s]", f.File, f.Line, f.Message, f.Rule)
 				}
 			}
 			if len(rules) > 0 {
@@ -132,6 +139,17 @@ func TestRaceBench(t *testing.T) {
 		all += total[class]
 	}
 	t.Logf("%-8s found %d of %d", "all", foundAll, all)
+}
+
+// nearChangedLine reports whether the finding is close to a line of the commit.
+func nearChangedLine(f report.Finding, lines map[string]map[int]bool) bool {
+	const distance = 15
+	for n := range lines[f.File] {
+		if f.Line-n <= distance && n-f.Line <= distance {
+			return true
+		}
+	}
+	return false
 }
 
 // onChangedLine reports whether the defect of a finding is on one of the

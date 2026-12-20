@@ -291,8 +291,80 @@ func TestCheckFormats(t *testing.T) {
 	}
 }
 
-func TestCheckModulesAndTuning(t *testing.T) {
+// TestConfidence checks the impact of the findings in each format, and the
+// filter. The race of the locks module depends on an assumption: that another
+// goroutine uses the same object. The unsafe conversion does not.
+func TestConfidence(t *testing.T) {
 	module(t, map[string]string{"demo.go": demo})
+
+	_, out, _ := gotcha(t, "-format=json", ".")
+	var rep report.Report
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{report.RuleUnlockedFieldAccess: report.ConfidenceLikely, report.RuleUintptrSafepoint: report.ConfidenceProven}
+	for _, f := range rep.Findings {
+		if f.Confidence != want[f.Rule] || (f.Confidence == report.ConfidenceLikely) != (len(f.Assumptions) > 0) {
+			t.Errorf("%s: confidence %q with the assumptions %q", f.Rule, f.Confidence, f.Assumptions)
+		}
+		if f.Consequence == "" || f.Exposure == "" || f.Trigger == "" {
+			t.Errorf("%s: incomplete impact: %+v", f.Rule, f.Impact)
+		}
+	}
+	if rep.Summary.ByConfidence[report.ConfidenceLikely] != 1 || rep.Summary.ByConsequence[report.ConsequenceCorruption] != 1 {
+		t.Errorf("summary: %+v", rep.Summary)
+	}
+
+	_, out, _ = gotcha(t, "-format=sarif", ".")
+	var log struct {
+		Runs []struct {
+			Results []struct {
+				RuleID     string
+				Properties report.Impact
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(out), &log); err != nil {
+		t.Fatal(err)
+	}
+	for _, res := range log.Runs[0].Results {
+		if res.Properties.Confidence != want[res.RuleID] {
+			t.Errorf("SARIF: %s has the confidence %q", res.RuleID, res.Properties.Confidence)
+		}
+	}
+
+	_, out, _ = gotcha(t, "-format=pretty", "-confidence=proven", ".")
+	for _, text := range []string{"─ impact: corruption in library code (proven)\n", "─ trigger: The garbage collector runs", "not shown: 1 finding without proof"} {
+		if !strings.Contains(out, text) {
+			t.Errorf("the output does not contain %q:\n%s", text, out)
+		}
+	}
+	if strings.Contains(out, report.RuleUnlockedFieldAccess) {
+		t.Errorf("-confidence=proven shows a likely finding:\n%s", out)
+	}
+
+	// The file sets the default, and the flag replaces it.
+	if err := os.WriteFile(".gotcha.json", []byte(`{"confidence": "proven"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		args   []string
+		likely bool
+	}{{[]string{"."}, false}, {[]string{"-confidence=likely", "."}, true}} {
+		if _, out, _ := gotcha(t, tt.args...); strings.Contains(out, report.RuleUnlockedFieldAccess) != tt.likely {
+			t.Errorf("gotcha %v with a configuration file:\n%s", tt.args, out)
+		}
+	}
+	if status, _, errOut := gotcha(t, "-confidence=sure", "."); status != exitError || !strings.Contains(errOut, `unknown confidence "sure"`) {
+		t.Errorf("-confidence=sure: status %d, %q", status, errOut)
+	}
+}
+
+func TestCheckModulesAndTuning(t *testing.T) {
+	// Peek writes the field after it releases the lock. Not every write holds the
+	// lock, so only the statistics show the guard, and the tuning has an effect.
+	module(t, map[string]string{"demo.go": strings.Replace(demo, "s.mu.Lock(); n := s.n; s.mu.Unlock(); return n + s.n",
+		"s.mu.Lock(); n := s.n; s.mu.Unlock(); s.n = n + 1; return n", 1)})
 	for _, tc := range []struct {
 		args       []string
 		want       int

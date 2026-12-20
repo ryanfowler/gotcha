@@ -20,11 +20,12 @@ import (
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/packages"
 
+	"github.com/ryanfowler/gotcha/internal/reach"
 	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/suite"
 )
 
-const cacheSchemaVersion = "gotcha-cache-v4"
+const cacheSchemaVersion = "gotcha-cache-v6"
 
 const factsFileMagic = "GTFA"
 
@@ -67,6 +68,7 @@ func goEnvSnapshot() ([]byte, error) {
 type pkgCacheEntry struct {
 	Findings []report.Finding          `json:"findings,omitempty"`
 	Matrices []report.LockMatrixReport `json:"matrices,omitempty"`
+	Reach    *reach.Summary            `json:"reach,omitempty"`
 }
 
 type diskCache struct {
@@ -156,7 +158,7 @@ func computeFactConfigHash(binHash string, goEnv []byte, o *options, s *suite.Su
 	writeStr(cacheSchemaVersion + ":facts")
 	writeStr(binHash)
 	writeBytes(goEnv)
-	for _, rule := range s.EnabledRules() {
+	for _, rule := range s.Key() {
 		writeStr(rule)
 	}
 	writeStr(fmt.Sprintf("%t", o.includeTests))
@@ -198,7 +200,7 @@ func computeConfigHash(binHash string, goEnv []byte, o *options, s *suite.Suite)
 	writeStr(cacheSchemaVersion)
 	writeStr(binHash)
 	writeBytes(goEnv)
-	for _, rule := range s.EnabledRules() {
+	for _, rule := range s.Key() {
 		writeStr(rule)
 	}
 	writeStr(fmt.Sprintf("%t:%d:%x", o.includeTests, o.locks.MinAccesses, math.Float64bits(o.locks.DominanceRatio)))

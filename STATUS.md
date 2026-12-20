@@ -1,0 +1,165 @@
+# Status and next tasks
+
+Date: 2026-12-20.
+
+The current goal is to find more real data races, and to keep reports of correct
+code near zero.
+
+## Summary
+
+- gotcha is precise. In the reviewed projects, 1 of 129 default findings is in
+  correct code.
+- gotcha misses most races in code that it was not developed on. It finds 10 of
+  the 75 benchmark races outside the development set (13%).
+
+## Measurements
+
+| Measurement | Result |
+| --- | --- |
+| Benchmark races found, all | 30 of 106 |
+| Benchmark races found, development set (the first 31) | 20 of 31 |
+| Benchmark races found, other races | 10 of 75 |
+| Default findings in the reviewed projects | 129 |
+| Of these, in correct code | 1 |
+
+The two tests use different rules. The benchmark (`TestRaceBench`) also runs three
+opt-in rules: `protected-data`, `mixed-atomic-access`, and
+`unlocked-access-outlier`. The precision test (`TestPrecision`) runs only the
+default rules. Thus a default run can find fewer races than the benchmark shows,
+and the precision result does not apply to the opt-in rules.
+
+The one finding in correct code is in nats-server: `goroutine-race` for `se.rtmr` in
+`server/accounts.go`. The branch that reads the field cannot run, and the analysis
+cannot see this.
+
+### The races that gotcha misses
+
+This table contains only the 75 races outside the development set.
+
+| Class | Found | Missed | What the code does wrong |
+| --- | --- | --- | --- |
+| `escape` | 0 of 19 | 19 | It gets shared data correctly, and then uses it without protection |
+| `guard` | 8 of 26 | 18 | It does not hold the lock that protects the data in other places |
+| `none` | 2 of 18 | 16 | Nothing protects the data |
+| `append` | 0 of 5 | 5 | `append` writes into a buffer that other code shares |
+| `order` | 0 of 5 | 5 | A goroutine starts too early or ends too late |
+| `atomic` | 0 of 2 | 2 | It mixes atomic and plain accesses |
+
+The file `cmd/gotcha/testdata/racefixes.json` describes each race.
+
+## What the latest work changed
+
+The analysis changed in these ways:
+
+- gotcha trusts the callers of an interface method that it can see, unless other code
+  can call the method while a lock is held.
+- If gotcha does not see all the callers of a method named `...Locked`, it assumes
+  that they hold the main mutex of the receiver.
+- `request-race` also reports data that a background goroutine changes again and
+  again while requests use it.
+- `write-under-rlock` also reports a function that reads a field and then writes it
+  under only a read lock.
+- A write that completes a new object does not hide the lock that protects the data.
+
+The benchmark is also more exact. It had missed two races
+that gotcha already found, so the real gain of this work is 28 to 30 races.
+
+## Limits of the evidence
+
+- **The benchmark is not independent.** Many of the 75 other races were studied
+  during this work. The real rate on new code can be lower than 13%.
+- **There are few findings on new projects.** The final version gave 12 new findings
+  on 16 other projects (argo-cd, cubefs, and seaweedfs). All are real, but they are
+  about only 8 different fields. The target was 20 findings before new behavior
+  became a default.
+- **One project supports the background-goroutine check.** All four of its findings
+  on new projects are in cubefs.
+- **The comparison is not complete.** An earlier version ran on about 50 projects.
+  The final version ran on only 16 of them.
+- **Two projects are not measured.** `TestPrecision` skips cockroach and gvisor,
+  because they do not load.
+
+## Recommended next tasks
+
+Do the tasks in this order.
+
+### 1. Build an independent benchmark
+
+Collect race fixes from projects that are not in `racefixes.json` or
+`precision.json`. Classify each race before you run gotcha on it. Aim for at least 50
+races.
+
+Keep this set separate, and use it only to measure. Do not read its missed races
+to develop a rule. Report the result for the default rules and for the benchmark
+rules.
+
+This task comes before new rules, because the current benchmark cannot show
+whether a new rule helps on new code.
+
+### 2. Find more `guard` races
+
+This class is the best place to start. gotcha already finds 8 of 26, and the code
+itself shows which lock is necessary.
+
+First, record why gotcha misses each of the 18 races. Then correct the most common
+cause. One known cause is data that the lock of an outer struct protects.
+
+Do not bring back the wider rule that lets one run of the code race with itself. It
+found one more race (tailscale `cae6edf485`), but it also reported correct code in
+badger, where all writes stop first.
+
+### 3. Find `escape` races
+
+This class has the most misses, but it needs new analysis. Start with the narrow
+patterns that occur more than once in the benchmark:
+
+- A buffer goes back to a pool while the HTTP transport can still read it
+  (VictoriaMetrics `ad0b71699c` and `7ba71f7f65`).
+- A function logs an object after it adds the object to the queue of another
+  goroutine (kubernetes `c098c6272c` and `d952a85cb8`).
+- A function changes a cached or shared object in place (kubernetes `317c96a062`,
+  `3532789fdb`, and `55ec09d377`).
+
+Make each new check opt-in until it has enough reviewed findings.
+
+### 4. Get more evidence for the new defaults
+
+Run the final version on more servers that have background goroutines. Review each
+new finding until there are at least 20, from several projects. If the
+background-goroutine check reports correct code that you cannot exclude, make it
+opt-in.
+
+### Later
+
+- Find `append` races that go through function arguments (5 missed).
+- Correct the nats-server finding.
+- Make cockroach and gvisor load, so that `TestPrecision` can include them.
+
+## How to measure a change
+
+CI runs `TestPrecision` on only nine projects. Run it on the complete corpus before a
+release.
+
+`GOTCHA_CORPUS` is a directory of Git repositories. The benchmark needs their
+history.
+
+```sh
+go test ./...
+
+# Precision. The script gets the projects at their reviewed commits.
+cmd/gotcha/testdata/corpus.sh /path/to/corpus
+GOTCHA_CORPUS=/path/to/corpus go test -run 'TestPrecision$' -v -timeout 2h ./cmd/gotcha
+
+# Missed races. Use full clones of the repositories in racefixes.json.
+GOTCHA_CORPUS=/path/to/repos go test -run TestRaceBench -v -timeout 110m ./cmd/gotcha
+```
+
+Both tests need much disk space. If the disk becomes full, packages fail to load and
+the benchmark reports "the analysis did not complete". This is not a defect in
+gotcha.
+
+For each change to a rule:
+
+1. Run both tests.
+2. Compare the old and new versions on projects that are not in the corpus.
+3. Read the code of each finding that is new or lost.

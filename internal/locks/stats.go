@@ -16,6 +16,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/lockset"
+	"github.com/ryanfowler/gotcha/internal/reach"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -100,11 +101,46 @@ type fieldStats struct {
 }
 
 // everyWriteHolds reports whether every counted write to the field
-// holds lock g in some mode.
+// holds lock g in some mode. A write before the first use
+// proves nothing.
 func (f *fieldStats) everyWriteHolds(g guardID) bool {
 	for _, a := range f.accesses {
-		if _, holds := a.guards[g]; a.counted() && a.touch.Kind == accessWrite && !holds {
+		if _, holds := a.guards[g]; a.counted() && a.touch.Kind == accessWrite && !holds && !beforeUse(a.touch.Addr, a.touch.At()) {
 			return false
+		}
+	}
+	return true
+}
+
+// beforeUse reports whether the instruction at writes to an object that other
+// code seldom uses already: the function makes the object, or it is a method that
+// completes a new object. Such a write does not show which lock protects the
+// data.
+func beforeUse(addr ssa.Value, at ssa.Instruction) bool {
+	fn := engine.Frame(at.Parent())
+	if fn.Signature.Recv() != nil {
+		switch strings.ToLower(fn.Name()) {
+		case "init", "initialize", "setup":
+			return true
+		}
+	}
+	return constructs(addr, at)
+}
+
+// constructs reports whether the instruction at writes to an object that its
+// function makes, and no goroutine that the function starts can run before. Other
+// code can already refer to the object, but it seldom uses an object that is
+// not complete.
+func constructs(addr ssa.Value, at ssa.Instruction) bool {
+	object, ok := engine.ObjectRoot(addr).(*ssa.Alloc)
+	if !ok || object.Parent() != at.Parent() {
+		return false
+	}
+	for _, b := range at.Parent().Blocks {
+		for _, instr := range b.Instrs {
+			if _, starts := instr.(*ssa.Go); starts && engine.MayPrecede(instr, at, object) {
+				return false
+			}
 		}
 	}
 	return true
@@ -121,6 +157,7 @@ type structStats struct {
 type runner struct {
 	pass  *analysis.Pass
 	cfg   Config
+	prog  *engine.Program
 	locks *lockset.Result
 	waits *lockset.WaitResult
 
@@ -130,9 +167,23 @@ type runner struct {
 	fieldOf  map[*access]*fieldStats
 	reported map[token.Pos]bool
 	findings []report.Finding
+	// generated holds the files that a program wrote.
+	generated map[*token.File]bool
+	again     map[string]bool                       // the symbols that reportUsedAgain reported
+	callers   map[*ssa.Function][]*lockset.CallSite // static calls only
 }
 
 func (r *runner) run() *Result {
+	r.generated = r.generatedFiles()
+	r.again = make(map[string]bool)
+	r.callers = make(map[*ssa.Function][]*lockset.CallSite)
+	for _, fi := range r.locks.Funcs {
+		for _, site := range fi.Calls {
+			if callee := site.Instr.Common().StaticCallee(); callee != nil {
+				r.callers[callee] = append(r.callers[callee], site)
+			}
+		}
+	}
 	r.collect()
 	names := slices.Sorted(maps.Keys(r.structs))
 	for _, name := range names {
@@ -150,7 +201,7 @@ func (r *runner) run() *Result {
 		r.reportOutliers()
 	}
 	r.checkDeadlocks()
-	if r.cfg.enabled(report.RuleProtectedData) {
+	if r.cfg.wants(report.RuleProtectedData) || r.cfg.enabled(report.RuleMapAfterUnlock) {
 		r.checkProtectedData()
 	}
 
@@ -449,7 +500,10 @@ func (r *runner) reportField(s *structStats, f *fieldStats) {
 	for _, a := range f.accesses {
 		if !a.counted() {
 			a.status = report.CellExempt
-			if a.exempt == exemptAmbiguous && r.cfg.enabled(report.RuleUnlockedOutlier) && !afterUnlock[a.touch.Fn] {
+			if a.exempt != exemptAmbiguous || r.reportUsedAgain(s, f, a, writeLocks) {
+				continue
+			}
+			if r.cfg.wants(report.RuleUnlockedOutlier) && !afterUnlock[a.touch.Fn] {
 				afterUnlock[a.touch.Fn] = r.reportAfterUnlock(s, f, a, writeLocks)
 			}
 			continue
@@ -463,7 +517,10 @@ func (r *runner) reportField(s *structStats, f *fieldStats) {
 			continue
 		}
 		if !f.hasGuard {
-			if r.cfg.enabled(report.RuleUnlockedOutlier) && !afterUnlock[a.touch.Fn] {
+			if r.reportUsedAgain(s, f, a, writeLocks) {
+				continue
+			}
+			if r.cfg.wants(report.RuleUnlockedOutlier) && !afterUnlock[a.touch.Fn] {
 				afterUnlock[a.touch.Fn] = r.reportAfterUnlock(s, f, a, writeLocks)
 			}
 			continue
@@ -477,16 +534,43 @@ func (r *runner) reportField(s *structStats, f *fieldStats) {
 			a.status, a.exempt = report.CellExempt, exemptAmbiguous
 		default:
 			a.status = report.CellUnlocked
-			if r.cfg.enabled(report.RuleUnlockedFieldAccess) || r.cfg.enabled(report.RuleUnlockedOutlier) {
-				r.reportUnlocked(s, f, a)
+			if r.cfg.wants(report.RuleUnlockedFieldAccess) || r.cfg.wants(report.RuleUnlockedOutlier) {
+				r.reportUnlocked(s, f, a, writeLocks)
 			}
 		}
 	}
 }
 
+// checkedBefore reports whether the function of write a reads the field with
+// lock g held before the write.
+func (f *fieldStats) checkedBefore(a *access, g guardID) bool {
+	return slices.ContainsFunc(f.accesses, func(r *access) bool {
+		_, holds := r.guards[g]
+		return holds && r.touch.Kind != accessWrite && r.touch.Fn == a.touch.Fn && engine.Dominates(r.touch.At(), a.touch.At())
+	})
+}
+
+// choosesMode reports whether the function of a also takes lock g
+// exclusively, for an earlier step. The author then knows that a read lock does not exclude the same
+// function: something else lets only one goroutine call it.
+func (r *runner) choosesMode(a *access, g guardID) bool {
+	return slices.ContainsFunc(r.releases[a.touch.Fn], func(l *lockset.LockRelease) bool {
+		id, ok := guardOf(a.touch, l.Key)
+		return ok && id == g && l.Mode == facts.LockExclusive && engine.MayPrecede(l.Instr, a.touch.At(), nil)
+	})
+}
+
 // writeUnderRLock reports whether a is a write that holds lock g only in
 // shared mode. g is the inferred guard, or a lock that every counted
-// write to the field holds and at least one holds exclusively.
+// write to the field holds. At least one of these writes holds it exclusively,
+// or the function first reads the field under g:
+//
+//	w.mu.RLock()
+//	defer w.mu.RUnlock()
+//	if w.done {
+//		return
+//	}
+//	w.done = true // two calls can do this at the same time
 //
 // A write that also holds another lock exclusively is accepted: that
 // lock may be the real write guard. A write whose lock state is not
@@ -499,10 +583,10 @@ func (r *runner) writeUnderRLock(f *fieldStats, a *access, writeLocks map[guardI
 	}
 	ids := slices.SortedFunc(maps.Keys(a.guards), compareGuards)
 	for _, g := range ids {
-		if a.guards[g].mode != facts.LockShared || a.holdsOtherExclusive(g) {
+		if a.guards[g].mode != facts.LockShared || a.holdsOtherExclusive(g) || r.choosesMode(a, g) {
 			continue
 		}
-		if (f.hasGuard && f.guard == g) || (len(writeLocks[g]) > 0 && f.everyWriteHolds(g)) {
+		if (f.hasGuard && f.guard == g) || (len(writeLocks[g]) > 0 || f.checkedBefore(a, g)) && f.everyWriteHolds(g) {
 			return g, true
 		}
 	}
@@ -552,7 +636,7 @@ func (r *runner) reportAfterUnlock(s *structStats, f *fieldStats, a *access, wri
 		r.emit(s, report.RuleUnlockedOutlier, a.touch.Pos, r.symbol(a.touch.Fn, s, f),
 			fmt.Sprintf("%s.%s is %s after %s was released", s.obj.Name(), f.name, verb, name),
 			fmt.Sprintf("field %s.%s is %s after the function released %s, which every write to the field holds (e.g. %s)",
-				s.obj.Name(), f.name, verb, name, examples), evidence)
+				s.obj.Name(), f.name, verb, name, examples), evidence, r.claim(a, writeLocks[g]))
 		return true
 	}
 	return false
@@ -579,15 +663,27 @@ func compareGuards(a, b guardID) int {
 	return cmp.Compare(a.name, b.name)
 }
 
+// consequence returns what the access a to the field f can do without the
+// lock.
+func consequence(f *fieldStats, a *access) string {
+	if load, ok := a.touch.At().(*ssa.UnOp); ok && a.touch.Kind != accessWrite {
+		return report.ReadConsequence(load)
+	}
+	return report.RaceConsequence(f.v.Type())
+}
+
 // reportUnlocked reports an access without the guard. The rule tells
 // whether there is proof of a defect or only a statistical outlier.
-func (r *runner) reportUnlocked(s *structStats, f *fieldStats, a *access) {
+func (r *runner) reportUnlocked(s *structStats, f *fieldStats, a *access, writeLocks map[guardID][]*access) {
 	locked, beforeLock := r.provenUnlocked(s, f, a)
+	if locked == nil && r.reportUsedAgain(s, f, a, writeLocks) {
+		return
+	}
 	rule := report.RuleUnlockedOutlier
 	if locked != nil {
 		rule = report.RuleUnlockedFieldAccess
 	}
-	if !r.cfg.enabled(rule) {
+	if !r.cfg.wants(rule) {
 		return
 	}
 	verb := "read"
@@ -619,7 +715,9 @@ func (r *runner) reportUnlocked(s *structStats, f *fieldStats, a *access) {
 		evidence = append(evidence, report.Evidence{Pos: locked.touch.Pos, Label: "this function holds " + f.guardName + " here"})
 	}
 	evidence = append(evidence, report.Evidence{Pos: a.touch.Pos, Label: fmt.Sprintf("%s without %s", verb, f.guardName), Kind: report.StepConflict})
-	r.emit(s, rule, a.touch.Pos, r.symbol(a.touch.Fn, s, f), title, msg, evidence)
+	if finding := r.emit(s, rule, a.touch.Pos, r.symbol(a.touch.Fn, s, f), title, msg, evidence, r.claim(a, guarded)); finding != nil {
+		finding.Consequence = consequence(f, a)
+	}
 }
 
 func (r *runner) reportRLockWrite(s *structStats, f *fieldStats, a *access, g guardID, exclusive []*access) {
@@ -637,7 +735,9 @@ func (r *runner) reportRLockWrite(s *structStats, f *fieldStats, a *access, g gu
 		s.obj.Name(), f.name, name, detail)
 	evidence = append(evidence, report.Evidence{Pos: a.touch.Pos, Label: "written with only a read lock held", Kind: report.StepConflict})
 	title := fmt.Sprintf("%s.%s is written under a read lock on %s", s.obj.Name(), f.name, name)
-	r.emit(s, report.RuleWriteUnderRLock, a.touch.Pos, r.symbol(a.touch.Fn, s, f), title, msg, evidence)
+	if finding := r.emit(s, report.RuleWriteUnderRLock, a.touch.Pos, r.symbol(a.touch.Fn, s, f), title, msg, evidence, r.claim(a, []*access{a})); finding != nil {
+		finding.Consequence = consequence(f, a)
+	}
 }
 
 // reportOutliers reports the call sites that invoke a helper without a
@@ -678,7 +778,7 @@ func (r *runner) reportOutliers() {
 		symbol := fmt.Sprintf("%s:%s", engine.Frame(o.Site.Caller).RelString(r.pass.Pkg), callee)
 		evidence = append(evidence, report.Evidence{Pos: o.Site.Instr.Pos(), Label: fmt.Sprintf("%s called without %s", callee, r.guardName(s, hitField, guard)), Kind: report.StepConflict})
 		title := fmt.Sprintf("%s is called without %s, which %d of %d call sites hold", callee, r.guardName(s, hitField, guard), o.Holders, o.Total)
-		r.emit(s, report.RuleUnlockedOutlier, o.Site.Instr.Pos(), symbol, title, msg, evidence)
+		r.emit(s, report.RuleUnlockedOutlier, o.Site.Instr.Pos(), symbol, title, msg, evidence, nil)
 	}
 }
 
@@ -700,16 +800,53 @@ func (r *runner) guards(f *fieldStats, g guardID) bool {
 }
 
 // emit reports one finding. A position is reported once.
-func (r *runner) emit(s *structStats, rule string, pos token.Pos, symbol, title, msg string, evidence []report.Evidence) {
-	if !r.cfg.enabled(rule) || r.reported[pos] {
-		return
+//
+// A finding with a claim is more certain if the whole program proves the claim.
+func (r *runner) emit(s *structStats, rule string, pos token.Pos, symbol, title, msg string, evidence []report.Evidence, claim *report.Claim) *report.Finding {
+	if r.reported[pos] || !r.settles(rule, claim) {
+		return nil
 	}
-	r.reported[pos] = true
+	if claim == nil || !claim.Required {
+		r.reported[pos] = true
+	}
 	s.findings++
 	f := report.Emit(r.pass, rule, pos, symbol, msg, evidence)
 	f.Title = title
 	f.Struct = s.obj.Name()
+	f.Claim = claim
 	r.findings = append(r.findings, f)
+	return &r.findings[len(r.findings)-1]
+}
+
+// settles reports whether to make a finding of a rule with this claim, and
+// marks a claim that the finding depends on.
+func (r *runner) settles(rule string, claim *report.Claim) bool {
+	if r.cfg.enabled(rule) {
+		return true
+	}
+	if claim == nil || !r.cfg.IfProven[rule] {
+		return false
+	}
+	claim.Required = true
+	return true
+}
+
+// claim states that access a runs while other code does one of the writes
+// among others. It returns nil if the code does not name the object of a.
+func (r *runner) claim(a *access, others []*access) *report.Claim {
+	if !a.touch.BaseOK {
+		return nil
+	}
+	c := &report.Claim{Use: reach.Access(a.touch.Fn, a.touch.Base)}
+	for _, o := range others {
+		if o.counted() && o.touch.Kind == accessWrite && o.touch.BaseOK {
+			c.Changes = append(c.Changes, reach.Access(o.touch.Fn, o.touch.Base))
+		}
+	}
+	if len(c.Changes) == 0 {
+		return nil
+	}
+	return c
 }
 
 // examples formats up to two accesses as "Get at store.go:42" and returns

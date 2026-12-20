@@ -28,6 +28,7 @@ type fileConfig struct {
 	Jobs           *int     `json:"jobs"`
 	Baseline       string   `json:"baseline"`
 	Format         string   `json:"format"`
+	Confidence     string   `json:"confidence"`
 }
 
 // loadedConfig holds a decoded config file together with its path.
@@ -135,7 +136,7 @@ func visitedFlags(fs *flag.FlagSet) map[string]bool {
 // apply merges lc into o (and optionally format and baselinePath when
 // not serving) for every option that was not explicitly set on the
 // command line.
-func (lc *loadedConfig) apply(o *options, set map[string]bool, format, baselinePath *string) {
+func (lc *loadedConfig) apply(o *options, set map[string]bool, format, baselinePath, confidence *string) {
 	if lc == nil || lc.cfg == nil {
 		return
 	}
@@ -160,6 +161,9 @@ func (lc *loadedConfig) apply(o *options, set map[string]bool, format, baselineP
 	}
 	if format != nil && !set["format"] && cfg.Format != "" {
 		*format = cfg.Format
+	}
+	if confidence != nil && !set["confidence"] && cfg.Confidence != "" {
+		*confidence = cfg.Confidence
 	}
 	if baselinePath != nil && !set["baseline"] && cfg.Baseline != "" {
 		if filepath.IsAbs(cfg.Baseline) {

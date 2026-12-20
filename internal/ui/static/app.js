@@ -13,10 +13,12 @@ const LOCK_RULES = [
   "double-unlock",
   "missing-unlock",
   "cond-wait-unlocked",
+  "map-use-after-unlock",
 ];
 const LEAK_RULES = [
   "goroutine-leak",
   "http-body-leak",
+  "resource-leak",
   "defer-in-loop",
 ];
 
@@ -30,6 +32,8 @@ const UNSAFE_RULES = [
 ];
 const RACE_RULES = [
   "goroutine-race",
+  "request-race",
+  "lazy-init-race",
   "close-send-race",
   "double-close",
   "send-after-close",
@@ -174,7 +178,22 @@ function findingHeader(finding) {
     " ",
     el("code", null, finding.rule),
     el("p", { class: "message" }, finding.message),
+    impactView(finding),
   );
+}
+
+// impactView shows what a finding means. A report of an older version has no
+// impact.
+function impactView(finding) {
+  if (!finding.confidence) return "";
+  const rows = [
+    ["Consequence", finding.consequence],
+    ["Exposure", finding.exposure],
+    ["Confidence", finding.confidence],
+    ["Trigger", finding.trigger],
+    ["Assumes", (finding.assumptions || []).join(" ")],
+  ];
+  return el("dl", { class: "impact" }, ...rows.filter(([, v]) => v).flatMap(([k, v]) => [el("dt", null, k), el("dd", null, v)]));
 }
 
 // ---- Tab 1: the lock-access matrix.
