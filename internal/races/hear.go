@@ -111,6 +111,9 @@ func (h *hearing) deafCase(st *ssa.SelectState) bool {
 	if obj := channelObject(st.Chan); obj != nil {
 		return h.deafObject(obj)
 	}
+	if root := cancelSelectObject(st); root != nil {
+		return h.deafObject(root)
+	}
 	return st.Dir == types.RecvOnly && h.deafFieldChan(channelFieldKey(st.Chan))
 }
 
@@ -576,18 +579,33 @@ func waitsOn(instr ssa.Instruction) (objects []ssa.Value, ok bool) {
 	switch x := instr.(type) {
 	case *ssa.UnOp:
 		if x.Op == token.ARROW {
-			return []ssa.Value{channelObject(x.X)}, true
+			if obj := channelObject(x.X); obj != nil {
+				return []ssa.Value{obj}, true
+			}
+			if root := cancelDoneObject(x.X); root != nil {
+				return []ssa.Value{root}, true
+			}
+			return []ssa.Value{nil}, true
 		}
 	case *ssa.Send:
 		return []ssa.Value{channelObject(x.Chan)}, true
 	case *ssa.Select:
 		for _, st := range x.States {
 			if !isTimer(st.Chan) {
-				objects = append(objects, channelObject(st.Chan))
+				if obj := channelObject(st.Chan); obj != nil {
+					objects = append(objects, obj)
+				} else if root := cancelSelectObject(st); root != nil {
+					objects = append(objects, root)
+				} else {
+					objects = append(objects, nil)
+				}
 			}
 		}
 		return objects, true
 	case *ssa.Call:
+		if root := isCancelErrCall(x); root != nil {
+			return []ssa.Value{root}, true
+		}
 		if callee := x.Call.StaticCallee(); callee != nil && len(x.Call.Args) >= 1 {
 			if m, ok := callee.Object().(*types.Func); ok {
 				switch {
@@ -1231,6 +1249,11 @@ func (c *checker) chanOps(object ssa.Value, wantRecv bool) (ops []ssa.Instructio
 // signalers returns the functions that can signal on a channel or a wait
 // group. ok is false if code that is not known can use the object.
 func (c *checker) signalers(object ssa.Value) (users map[*ssa.Function]bool, ok bool) {
+	if call, isCall := object.(*ssa.Call); isCall {
+		if _, isCancel := isCancelConstructor(call); isCancel {
+			return c.cancelSignalers(call)
+		}
+	}
 	users = make(map[*ssa.Function]bool)
 	seen := make(map[ssa.Value]bool)
 	var visit func(v ssa.Value) bool
