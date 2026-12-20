@@ -92,6 +92,18 @@ type Result struct {
 	// locks which some function locks through an index or a map lookup.
 	// The value is always true.
 	DynamicLockTypes map[TypeKey]bool
+	// ForeignSummaries holds imported LockSummary facts for foreign functions
+	// referenced by this package (keyed by obj.Origin()).
+	ForeignSummaries map[*types.Func]*facts.LockSummary
+}
+
+// ForeignSummary returns the imported LockSummary for fn, if any.
+func (r *Result) ForeignSummary(fn *types.Func) (*facts.LockSummary, bool) {
+	if r == nil || fn == nil || r.ForeignSummaries == nil {
+		return nil, false
+	}
+	s := r.ForeignSummaries[fn.Origin()]
+	return s, s != nil
 }
 
 // TypeKey identifies a named type.
@@ -309,7 +321,7 @@ func run(pass *analysis.Pass, mode runMode) (any, error) {
 	for _, fn := range a.prog.Funcs {
 		a.info(fn)
 	}
-	res := &Result{Package: a.prog.SSA.Pkg, DynamicLockTypes: a.dynamic}
+	res := &Result{Package: a.prog.SSA.Pkg, DynamicLockTypes: a.dynamic, ForeignSummaries: a.foreignSummary}
 	for _, fn := range a.prog.Funcs {
 		if fi := a.infos[fn]; fi != nil {
 			res.Funcs = append(res.Funcs, fi)
@@ -372,7 +384,7 @@ func hasLockEffect(s *facts.LockSummary) bool {
 		return false
 	}
 	return len(s.Acquires) > 0 || len(s.Releases) > 0 || len(s.Uncertain) > 0 ||
-		len(s.RequiredLocks) > 0 || s.UnknownAcquired || s.UnknownReleased ||
+		len(s.RequiredLocks) > 0 || len(s.ReturnedAliases) > 0 || s.UnknownAcquired || s.UnknownReleased ||
 		s.IsLockWrapper || s.Opaque
 }
 

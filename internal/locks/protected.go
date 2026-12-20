@@ -37,6 +37,22 @@ type origin struct {
 	roots []datum
 	// localPkg is true when the root container is declared in the current package.
 	localPkg bool
+	// recv is the root receiver/object value in the caller's function, used to
+	// distinguish accesses on the same receiver from a distinct instance.
+	recv ssa.Value
+	// fieldPath is the typed field path from recv (e.g. "conns", "inner.m").
+	fieldPath string
+	// guardLock is the lock class known to guard the read at `at` (populated
+	// for imported protected-getter facts).
+	guardLock lockClass
+	// unlockAt is the instruction where lock protection ends (e.g. call site).
+	unlockAt ssa.Instruction
+	// shallow is true when the reference was obtained via a shallow copy
+	// (e.g. maps.Clone/slices.Clone/copy) whose elements remain shared.
+	shallow bool
+	// foreignMutated is true when an imported fact proves the declaring
+	// package mutates this data under guardLock.
+	foreignMutated bool
 }
 
 // dataAccess is one read or write of shared data.
@@ -239,6 +255,11 @@ func (p *protection) collectAccess(fi *lockset.FuncInfo, instr ssa.Instruction) 
 		p.data[d] = append(p.data[d], a)
 		p.byFn[fi.Fn] = append(p.byFn[fi.Fn], a)
 	}
+	contents := func(m ssa.Value, write bool, pos token.Pos) {
+		if o := p.originOf(fi, m, nil); o != nil {
+			add(o.data+"[*]", write, m, o, "", pos)
+		}
+	}
 	cell := func(addr ssa.Value, write bool) {
 		if fa, ok := addr.(*ssa.FieldAddr); ok {
 			d, ok := fieldDatum(fa)
@@ -253,11 +274,10 @@ func (p *protection) collectAccess(fi *lockset.FuncInfo, instr ssa.Instruction) 
 			add(d, write, fa, p.originOf(fi, fa.X, nil), key.TypeName, fa.Pos())
 		} else if g, ok := addr.(*ssa.Global); ok && g.Pkg == p.locks.Package {
 			add(globalDatum(g), write, g, nil, "", instr.Pos())
-		}
-	}
-	contents := func(m ssa.Value, write bool, pos token.Pos) {
-		if o := p.originOf(fi, m, nil); o != nil {
-			add(o.data+"[*]", write, m, o, "", pos)
+		} else if ia, ok := addr.(*ssa.IndexAddr); ok {
+			if _, isSlice := ia.X.Type().Underlying().(*types.Slice); isSlice {
+				contents(ia.X, write, ia.Pos())
+			}
 		}
 	}
 	switch x := instr.(type) {
@@ -401,21 +421,34 @@ func (p *protection) originOfIn(fi *lockset.FuncInfo, v ssa.Value, frame *origin
 	defer delete(seen, visit)
 	element := func(m ssa.Value, at ssa.Instruction) *origin {
 		o := p.originOfIn(fi, m, frame, seen)
+		shallow := false
+		if o == nil && hasRefElem(m.Type()) {
+			if src := shallowCopySource(m); src != nil {
+				o = p.originOfIn(fi, src, frame, seen)
+				shallow = true
+			}
+		}
 		if o == nil {
 			return nil
 		}
 		resAt, resIn := at, fi
-		if o.in != fi {
+		if o.in != fi || shallow {
 			if point, ok := fi.PointAt(at); !ok || !point.Held.MayHold() {
 				resAt, resIn = o.at, o.in
 			}
 		}
 		return &origin{
-			data:     o.data + "[*]",
-			at:       resAt,
-			in:       resIn,
-			roots:    append(slices.Clone(o.roots), o.data+"[*]"),
-			localPkg: o.localPkg,
+			data:           o.data + "[*]",
+			at:             resAt,
+			in:             resIn,
+			roots:          append(slices.Clone(o.roots), o.data+"[*]"),
+			localPkg:       o.localPkg,
+			recv:           o.recv,
+			fieldPath:      o.fieldPath + "[*]",
+			guardLock:      o.guardLock,
+			unlockAt:       o.unlockAt,
+			shallow:        o.shallow || shallow,
+			foreignMutated: false,
 		}
 	}
 	switch x := v.(type) {
@@ -434,20 +467,27 @@ func (p *protection) originOfIn(fi *lockset.FuncInfo, v ssa.Value, frame *origin
 			if d, ok := fieldDatum(a); ok {
 				fv := fieldVarOf(a)
 				localPkg := fv != nil && fv.Pkg() == p.pass.Pkg
+				recv, fpath := resolveRecvAndPath(fi, a, frame)
 				if frame != nil {
 					if callerO := p.originOfIn(fi, a.X, frame, seen); callerO != nil && callerO.in != fi {
 						if point, ok := fi.PointAt(x); !ok || !point.Held.MayHold() {
 							return &origin{
-								data:     d,
-								at:       callerO.at,
-								in:       callerO.in,
-								roots:    append(slices.Clone(callerO.roots), d),
-								localPkg: callerO.localPkg && localPkg,
+								data:           d,
+								at:             callerO.at,
+								in:             callerO.in,
+								roots:          append(slices.Clone(callerO.roots), d),
+								localPkg:       callerO.localPkg && localPkg,
+								recv:           callerO.recv,
+								fieldPath:      joinFieldPath(callerO.fieldPath, fv.Name()),
+								guardLock:      callerO.guardLock,
+								unlockAt:       callerO.unlockAt,
+								shallow:        callerO.shallow,
+								foreignMutated: callerO.foreignMutated,
 							}
 						}
 					}
 				}
-				return &origin{data: d, at: x, in: fi, roots: []datum{d}, localPkg: localPkg}
+				return &origin{data: d, at: x, in: fi, roots: []datum{d}, localPkg: localPkg, recv: recv, fieldPath: fpath}
 			}
 		case *ssa.Global:
 			if a.Pkg == p.locks.Package {
@@ -524,8 +564,49 @@ func (p *protection) originOfIn(fi *lockset.FuncInfo, v ssa.Value, frame *origin
 // resultOriginIn returns the origin of one result of a call.
 func (p *protection) resultOriginIn(caller *lockset.FuncInfo, call *ssa.Call, i int, frame *originFrame, seen map[originVisit]bool) *origin {
 	callee := call.Call.StaticCallee()
+	if callee == nil {
+		return nil
+	}
 	fi := p.infos[callee]
-	if callee == nil || fi == nil {
+	if fi == nil {
+		// Foreign-package callee: consult imported LockSummary ReturnAlias facts.
+		obj, ok := callee.Object().(*types.Func)
+		if !ok {
+			return nil
+		}
+		sum, ok := p.locks.ForeignSummary(obj)
+		if !ok || len(sum.ReturnedAliases) == 0 {
+			return nil
+		}
+		for _, ra := range sum.ReturnedAliases {
+			if ra.ResultIdx != i {
+				continue
+			}
+			// Pure argument-to-result pass-through (e.g. generic helper).
+			if ra.GuardLock == "" && ra.FieldPath == "" && ra.ParamIdx >= 0 && ra.ParamIdx < len(call.Call.Args) {
+				return p.originOfIn(caller, call.Call.Args[ra.ParamIdx], frame, seen)
+			}
+			// Protected getter returning a live reference read under GuardLock.
+			if ra.GuardLock != "" && ra.Datum != "" {
+				var recv ssa.Value
+				if ra.ParamIdx >= 0 && ra.ParamIdx < len(call.Call.Args) {
+					recv = mapToTopFrame(caller, call.Call.Args[ra.ParamIdx], frame)
+				}
+				return &origin{
+					data:           datum(ra.Datum),
+					at:             call,
+					in:             caller,
+					roots:          []datum{datum(ra.Datum)},
+					localPkg:       false,
+					recv:           recv,
+					fieldPath:      ra.FieldPath,
+					guardLock:      lockClass(ra.GuardLock),
+					unlockAt:       call,
+					shallow:        ra.Shallow,
+					foreignMutated: ra.Mutated,
+				}
+			}
+		}
 		return nil
 	}
 	depth := 1
@@ -552,7 +633,162 @@ func (p *protection) resultOriginIn(caller *lockset.FuncInfo, call *ssa.Call, i 
 		}
 		found = o
 	}
+	if found != nil && found.unlockAt == nil {
+		cp := *found
+		cp.unlockAt = call
+		return &cp
+	}
 	return found
+}
+
+// hasRefElem reports whether a map or slice type has reference-typed elements
+// (pointer, map, slice, or interface) so a shallow copy still shares elements.
+func hasRefElem(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	var elem types.Type
+	switch u := t.Underlying().(type) {
+	case *types.Map:
+		elem = u.Elem()
+	case *types.Slice:
+		elem = u.Elem()
+	default:
+		return false
+	}
+	switch elem.Underlying().(type) {
+	case *types.Pointer, *types.Map, *types.Slice, *types.Interface:
+		return true
+	}
+	return false
+}
+
+// shallowCopySource returns the source container if v was produced by a shallow
+// copy (maps.Clone, slices.Clone, or make([]T, n) + copy(dst, src)).
+func shallowCopySource(v ssa.Value) ssa.Value {
+	switch x := v.(type) {
+	case *ssa.Call:
+		callee := x.Call.StaticCallee()
+		if callee == nil || len(x.Call.Args) != 1 {
+			return nil
+		}
+		orig := callee
+		if o := callee.Origin(); o != nil {
+			orig = o
+		}
+		if orig.Pkg == nil {
+			return nil
+		}
+		path := orig.Pkg.Pkg.Path()
+		name := orig.Name()
+		if (path == "maps" || path == "slices") && name == "Clone" {
+			return x.Call.Args[0]
+		}
+	case *ssa.MakeSlice:
+		refs := x.Referrers()
+		if refs == nil {
+			return nil
+		}
+		var src ssa.Value
+		for _, r := range *refs {
+			call, ok := r.(*ssa.Call)
+			if !ok {
+				continue
+			}
+			b, ok := call.Call.Value.(*ssa.Builtin)
+			if !ok || b.Name() != "copy" || len(call.Call.Args) != 2 || call.Call.Args[0] != x {
+				continue
+			}
+			if src != nil && src != call.Call.Args[1] {
+				return nil
+			}
+			src = call.Call.Args[1]
+		}
+		return src
+	}
+	return nil
+}
+
+func joinFieldPath(base, field string) string {
+	if base == "" {
+		return field
+	}
+	if field == "" {
+		return base
+	}
+	return base + "." + field
+}
+
+func mapToTopFrame(fi *lockset.FuncInfo, v ssa.Value, frame *originFrame) ssa.Value {
+	curFi := fi
+	curV := v
+	curFrame := frame
+	for curFrame != nil {
+		param, ok := curV.(*ssa.Parameter)
+		if !ok || curFrame.call.Call.IsInvoke() {
+			break
+		}
+		idx := slices.Index(curFi.Fn.Params, param)
+		if idx < 0 || idx >= len(curFrame.call.Call.Args) {
+			break
+		}
+		curV = curFrame.call.Call.Args[idx]
+		curFi = curFrame.caller
+		curFrame = curFrame.prev
+	}
+	return peelRecv(curV)
+}
+
+func peelRecv(v ssa.Value) ssa.Value {
+	for range 8 {
+		switch x := v.(type) {
+		case *ssa.ChangeType:
+			v = x.X
+			continue
+		case *ssa.MakeInterface:
+			v = x.X
+			continue
+		case *ssa.ChangeInterface:
+			v = x.X
+			continue
+		case *ssa.UnOp:
+			if x.Op == token.MUL {
+				if alloc, ok := x.X.(*ssa.Alloc); ok {
+					if val, ok := engine.SoleValue(alloc); ok {
+						v = val
+						continue
+					}
+				}
+			}
+		}
+		break
+	}
+	return v
+}
+
+func resolveRecvAndPath(fi *lockset.FuncInfo, fa *ssa.FieldAddr, frame *originFrame) (ssa.Value, string) {
+	var parts []string
+	cur := ssa.Value(fa)
+	for range 8 {
+		switch x := cur.(type) {
+		case *ssa.FieldAddr:
+			if fv := fieldVarOf(x); fv != nil {
+				parts = append(parts, fv.Name())
+			}
+			cur = x.X
+			continue
+		case *ssa.UnOp:
+			if x.Op == token.MUL {
+				if _, isFA := x.X.(*ssa.FieldAddr); isFA {
+					cur = x.X
+					continue
+				}
+			}
+		}
+		break
+	}
+	slices.Reverse(parts)
+	return mapToTopFrame(fi, cur, frame), strings.Join(parts, ".")
 }
 
 // class names the lock k of function fn by its declaration.
@@ -742,6 +978,11 @@ func (p *protection) escaped(a *dataAccess, c lockClass) (*origin, string) {
 	}
 	if p.waitsBefore(a.instr, o) {
 		return nil, "ordered by wait before access"
+	}
+	// Imported protected-getter origin: the foreign getter acquired and released
+	// o.guardLock before returning the live reference.
+	if o.foreignMutated && o.guardLock == c {
+		return o, ""
 	}
 	point, ok := o.in.PointAt(o.at)
 	if !ok {

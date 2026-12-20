@@ -38,8 +38,13 @@ func TestLockSummaryRoundTrip(t *testing.T) {
 		IsLockWrapper:   true,
 		WrapperParam:    1,
 		WrapperLocks:    []LockTransition{{paramKey(0, "mu"), LockExclusive}},
-		ReturnsFresh:    true,
-		Opaque:          true,
+		ReturnsFresh: true,
+		ReturnedAliases: []ReturnAlias{
+			{ResultIdx: 1, ParamIdx: 0, FieldPath: "z", Datum: "p.Store.z", GuardLock: "p.Store.mu", Mutated: false},
+			{ResultIdx: 0, ParamIdx: 0, FieldPath: "m", Datum: "p.Store.m", GuardLock: "p.Store.mu", Mutated: true},
+			{ResultIdx: 0, ParamIdx: 0, FieldPath: "m", Datum: "p.Store.m", GuardLock: "p.Store.mu", Mutated: true},
+		},
+		Opaque: true,
 	}
 	in.Normalize()
 
@@ -53,6 +58,9 @@ func TestLockSummaryRoundTrip(t *testing.T) {
 	}
 	if !reflect.DeepEqual(in, out) {
 		t.Errorf("round trip mismatch:\n in: %+v\nout: %+v", in, out)
+	}
+	if len(out.ReturnedAliases) != 2 || out.ReturnedAliases[0].ResultIdx != 0 || out.ReturnedAliases[1].ResultIdx != 1 {
+		t.Errorf("ReturnedAliases not sorted/deduplicated: %+v", out.ReturnedAliases)
 	}
 }
 

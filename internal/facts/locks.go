@@ -114,6 +114,18 @@ type FieldTouch struct {
 	Ambiguous bool
 }
 
+// ReturnAlias describes a return value that aliases a parameter or a field
+// read under a lock that the function releases before returning.
+type ReturnAlias struct {
+	ResultIdx int    // 0-based return value index
+	ParamIdx  int    // parameter index (-1 if global)
+	FieldPath string // dot-separated path from ParamIdx ("" for direct pass-through)
+	Datum     string // canonical datum name, e.g. "pkg.Store.m" or "pkg.Store.m[*]"
+	GuardLock string // lock class held at read & released before return ("" for pure pass-through)
+	Mutated   bool   // true if another function in the declaring package mutates Datum under GuardLock
+	Shallow   bool   // true if returned via a shallow copy (elements still shared)
+}
+
 // LockSummary describes the locking behavior of one function.
 //
 // The net effect of the function on each lock is in exactly one of
@@ -149,6 +161,10 @@ type LockSummary struct {
 	// some paths only, as for a function that takes an object from a
 	// free list or else allocates one.
 	MaybeFresh bool
+
+	// ReturnedAliases records return values that pass through a parameter
+	// or return a live reference read under a lock released before return.
+	ReturnedAliases []ReturnAlias
 
 	// Opaque is true if the analysis bailed out. A caller must not draw
 	// conclusions from the other fields of an opaque summary.

@@ -1299,12 +1299,16 @@ func (a *pkgAnalysis) inTestFile(fn *ssa.Function) bool {
 
 // exportFacts attaches the final LockSummary to every declared function.
 func (a *pkgAnalysis) exportFacts(infos []*FuncInfo) {
+	mutated := mutatedUnderLock(infos, a.pass.Pkg)
 	for _, fi := range infos {
 		obj, ok := fi.Fn.Object().(*types.Func)
 		if !ok || fi.Fn.Parent() != nil {
 			continue
 		}
 		sum := *fi.Summary
+		if aliases := computeReturnAliases(fi, a.pass.Pkg, mutated); len(aliases) > 0 {
+			sum.ReturnedAliases = aliases
+		}
 		facts.ExportLockSummary(a.pass, obj, &sum)
 	}
 }
