@@ -234,12 +234,6 @@ func (c *checker) onlyDirectCall(fn *ssa.Function) *ssa.Call {
 	}
 	if c.singleCalls == nil {
 		c.singleCalls = make(map[*ssa.Function]*ssa.Call)
-		uses := make(map[types.Object]int)
-		for _, obj := range c.pass.TypesInfo.Uses {
-			if _, ok := obj.(*types.Func); ok {
-				uses[obj]++
-			}
-		}
 		for _, f := range c.prog.Funcs {
 			for _, b := range f.Blocks {
 				for _, instr := range b.Instrs {
@@ -248,7 +242,7 @@ func (c *checker) onlyDirectCall(fn *ssa.Function) *ssa.Call {
 						continue
 					}
 					target, ok := call.Call.Value.(*ssa.Function)
-					if !ok || uses[target.Object()] != 1 {
+					if !ok || !c.prog.SingleUse(target) {
 						continue
 					}
 

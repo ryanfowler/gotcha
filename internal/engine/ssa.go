@@ -53,6 +53,8 @@ type Program struct {
 	// nested anonymous functions, in a deterministic order.
 	Funcs []*ssa.Function
 
+	singleUse map[types.Object]bool
+
 	cgOnce sync.Once
 	cg     *callgraph.Graph
 
@@ -128,10 +130,27 @@ func runSSA(pass *analysis.Pass) (any, error) {
 		}
 	}
 
+	// Dependency passes release types.Info after SSA construction. Keep
+	// only the source-use distinction needed to rule out indirect callers.
+	singleUse := make(map[types.Object]bool)
+	for _, obj := range pass.TypesInfo.Uses {
+		if fn, ok := obj.(*types.Func); ok && fn.Pkg() == self && !fn.Exported() {
+			_, seen := singleUse[fn]
+			singleUse[fn] = !seen
+		}
+	}
+
 	return &Program{
-		SSA:   &buildssa.SSA{Pkg: ssapkg, SrcFuncs: funcs},
-		Funcs: funcs,
+		singleUse: singleUse,
+		SSA:       &buildssa.SSA{Pkg: ssapkg, SrcFuncs: funcs},
+		Funcs:     funcs,
 	}, nil
+}
+
+// SingleUse reports whether a private function has exactly one source
+// reference in the package. Without source information it returns false.
+func (p *Program) SingleUse(fn *ssa.Function) bool {
+	return p.singleUse[fn.Object()]
 }
 
 // NewProgram wraps a buildssa.SSA value into a Program (used by tests).
