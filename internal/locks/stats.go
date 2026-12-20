@@ -273,6 +273,181 @@ func (r *runner) guardAllocatedForAccess(a *access, g guardID) bool {
 	return false
 }
 
+// wgWaitDominates reports whether a call to (*sync.WaitGroup).Wait on a
+// WaitGroup field of the exact same SSA struct value dominates a.touch.At(),
+// where fn itself adds work to that WaitGroup before waiting, every direct go
+// statement in fn preceding Wait calls WaitGroup.Done, and no goroutine launch,
+// spawning helper call, Add/Go on the same WaitGroup, or release of guard g
+// occurs between Wait and a.touch.At().
+func (r *runner) wgWaitDominates(a *access, g guardID) bool {
+	fn := a.touch.Fn
+	if fn == nil || a.touch.Addr == nil {
+		return false
+	}
+	at := a.touch.At()
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			call, ok := instr.(*ssa.Call)
+			if !ok || call.Call.IsInvoke() {
+				continue
+			}
+			callee := call.Call.StaticCallee()
+			if callee == nil || !isWaitGroupMethod(callee, "Wait") || len(call.Call.Args) != 1 {
+				continue
+			}
+			if !engine.Dominates(call, at) {
+				continue
+			}
+			wgFA := waitGroupFieldAddr(call.Call.Args[0])
+			if wgFA == nil || unwrapSoleLocal(wgFA.X) != unwrapSoleLocal(a.touch.Addr.X) {
+				continue
+			}
+			if !r.wgCoordinatedInFunc(fn, call, wgFA) {
+				continue
+			}
+			if r.spawnOrReleaseBetween(fn, call, wgFA, a, g) {
+				continue
+			}
+			return true
+		}
+	}
+	return false
+}
+
+func isWaitGroupMethod(callee *ssa.Function, name string) bool {
+	if callee == nil || callee.Pkg == nil || callee.Pkg.Pkg == nil ||
+		callee.Pkg.Pkg.Path() != "sync" || callee.Name() != name {
+		return false
+	}
+	recv := callee.Signature.Recv()
+	return recv != nil && strings.HasSuffix(recv.Type().String(), "sync.WaitGroup")
+}
+
+func waitGroupFieldAddr(v ssa.Value) *ssa.FieldAddr {
+	if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
+		v = load.X
+	}
+	fa, _ := v.(*ssa.FieldAddr)
+	return fa
+}
+
+func unwrapSoleLocal(v ssa.Value) ssa.Value {
+	if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
+		if sv, ok := engine.SoleValue(load.X); ok {
+			return sv
+		}
+	}
+	return v
+}
+
+func sameWaitGroupField(v ssa.Value, target *ssa.FieldAddr) bool {
+	fa := waitGroupFieldAddr(v)
+	return fa != nil && unwrapSoleLocal(fa.X) == unwrapSoleLocal(target.X) && fa.Field == target.Field
+}
+
+// wgCoordinatedInFunc verifies that fn adds work to wgFA before waitCall, and
+// that every direct go statement in fn preceding waitCall actually calls Done
+// on a WaitGroup (rejecting unrelated background goroutines such as
+// `go c.SetErr(nil); c.wg.Wait()`).
+func (r *runner) wgCoordinatedInFunc(fn *ssa.Function, waitCall ssa.Instruction, wgFA *ssa.FieldAddr) bool {
+	hasAdd := false
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			switch x := instr.(type) {
+			case *ssa.Call:
+				if x.Call.IsInvoke() || len(x.Call.Args) == 0 {
+					continue
+				}
+				callee := x.Call.StaticCallee()
+				if (isWaitGroupMethod(callee, "Add") || isWaitGroupMethod(callee, "Go")) &&
+					sameWaitGroupField(x.Call.Args[0], wgFA) && engine.MayPrecede(x, waitCall, nil) {
+					hasAdd = true
+				}
+			case *ssa.Go:
+				if !engine.MayPrecede(x, waitCall, nil) {
+					continue
+				}
+				if !goCallsWaitGroupDone(x) {
+					return false
+				}
+			}
+		}
+	}
+	return hasAdd
+}
+
+func goCallsWaitGroupDone(g *ssa.Go) bool {
+	var fn *ssa.Function
+	switch v := g.Call.Value.(type) {
+	case *ssa.Function:
+		fn = v
+	case *ssa.MakeClosure:
+		fn, _ = v.Fn.(*ssa.Function)
+	}
+	if fn == nil || len(fn.Blocks) == 0 {
+		return false
+	}
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if ci, ok := instr.(ssa.CallInstruction); ok {
+				if isWaitGroupMethod(ci.Common().StaticCallee(), "Done") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (r *runner) spawnOrReleaseBetween(fn *ssa.Function, waitCall ssa.Instruction, wgFA *ssa.FieldAddr, a *access, g guardID) bool {
+	at := a.touch.At()
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if instr == waitCall || instr == at {
+				continue
+			}
+			switch x := instr.(type) {
+			case *ssa.Go:
+				if engine.MayPrecede(waitCall, x, nil) && engine.MayPrecede(x, at, waitCall) {
+					return true
+				}
+			case *ssa.Call:
+				if !engine.MayPrecede(waitCall, x, nil) || !engine.MayPrecede(x, at, waitCall) {
+					continue
+				}
+				if _, isBuiltin := x.Call.Value.(*ssa.Builtin); isBuiltin || lockset.IsLockOp(&x.Call) {
+					continue
+				}
+				callee := x.Call.StaticCallee()
+				if callee == nil {
+					return true
+				}
+				if isWaitGroupMethod(callee, "Add") || isWaitGroupMethod(callee, "Go") {
+					if len(x.Call.Args) > 0 && sameWaitGroupField(x.Call.Args[0], wgFA) {
+						return true
+					}
+					continue
+				}
+				if callee.Pkg != nil && callee.Pkg.Pkg == r.pass.Pkg {
+					if r.localFuncMaySpawn(callee, nil) {
+						return true
+					}
+				} else if r.waits.CanWait(x) {
+					return true
+				}
+			}
+		}
+	}
+	for _, rel := range r.releases[fn] {
+		if rel.At != nil && engine.MayPrecede(waitCall, rel.At, nil) && engine.MayPrecede(rel.At, at, waitCall) {
+			if k, ok := guardOf(a.touch, rel.Key); ok && k == g {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func noGoBefore(at, stop ssa.Instruction) bool {
 	for _, b := range at.Parent().Blocks {
 		for _, instr := range b.Instrs {
@@ -1114,7 +1289,7 @@ func (r *runner) reportUnlocked(s *structStats, f *fieldStats, a *access, applic
 	rule := report.RuleUnlockedOutlier
 	if locked != nil {
 		rule = report.RuleUnlockedFieldAccess
-	} else if r.isBeforeUseOutlier(a, ig.guard) {
+	} else if r.isBeforeUseOutlier(a, ig.guard) || r.wgWaitDominates(a, ig.guard) {
 		return
 	}
 	if !r.cfg.wants(rule) {
