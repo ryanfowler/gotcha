@@ -1198,21 +1198,32 @@ func (r *runner) writeUnderRLock(f *fieldStats, a *access, writeLocks map[guardI
 // returns whether there is a finding.
 func (r *runner) reportAfterUnlock(s *structStats, f *fieldStats, a *access, writeLocks map[guardID][]*access) bool {
 	// A caller that is not known cannot hold the lock: the function would
-	// wait for that lock forever.
-	if a.unrelated || len(a.guards) > 0 || len(a.maybe) > 0 || a.touch.Ambiguous && !a.touch.OnlyCallersUnknown() {
+	// wait for that lock forever. Pointee writes (e.g. d.fileCache.Close())
+	// mutate the object behind a pointer field without reassigning the field
+	// itself, so they are excluded here just as in reportUsedAgain.
+	if a.touch.Pointee || a.unrelated || len(a.guards) > 0 || len(a.maybe) > 0 || a.touch.Ambiguous && !a.touch.OnlyCallersUnknown() {
 		return false
 	}
 	for _, g := range slices.SortedFunc(maps.Keys(writeLocks), compareGuards) {
 		if g.match(a.touch) != scopeSame {
 			continue
 		}
+		var fieldWrites []*access
+		for _, w := range writeLocks[g] {
+			if !w.touch.Pointee {
+				fieldWrites = append(fieldWrites, w)
+			}
+		}
+		if len(fieldWrites) == 0 {
+			continue
+		}
 		writes := 0
 		for _, o := range f.accesses {
-			if o.counted() && o.touch.Kind == accessWrite && g.match(o.touch) != scopeDifferent {
+			if o.counted() && o.touch.Kind == accessWrite && !o.touch.Pointee && g.match(o.touch) != scopeDifferent {
 				writes++
 			}
 		}
-		if len(writeLocks[g]) != writes {
+		if len(fieldWrites) != writes {
 			continue
 		}
 		if r.isBeforeUseOutlier(a, g) || r.wgWaitDominates(a, g) {
@@ -1237,14 +1248,14 @@ func (r *runner) reportAfterUnlock(s *structStats, f *fieldStats, a *access, wri
 		if a.touch.Kind == accessWrite {
 			verb = "written"
 		}
-		examples, evidence := r.examples(writeLocks[g], "writes with "+name+" held")
+		examples, evidence := r.examples(fieldWrites, "writes with "+name+" held")
 		evidence = append(evidence,
 			report.Evidence{Pos: relPos, Label: relLabel},
 			report.Evidence{Pos: a.touch.Pos, Label: fmt.Sprintf("%s without %s", verb, name), Kind: report.StepConflict})
 		r.emit(s, report.RuleUnlockedOutlier, a.touch.Pos, r.symbol(a.touch.Fn, s, f),
 			fmt.Sprintf("%s.%s is %s after %s was released", s.obj.Name(), f.name, verb, name),
 			fmt.Sprintf("field %s.%s is %s %s, which every write to the field holds (e.g. %s)",
-				s.obj.Name(), f.name, verb, relMsg, examples), evidence, r.claim(a, writeLocks[g]))
+				s.obj.Name(), f.name, verb, relMsg, examples), evidence, r.claim(a, fieldWrites))
 		return true
 	}
 	return false

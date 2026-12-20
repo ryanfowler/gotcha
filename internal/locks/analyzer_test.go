@@ -2210,6 +2210,15 @@ func NewFixOnlyHeap() *FixOnlyHeap {
 func (h *FixOnlyHeap) FixOnly() {
 	heap.Fix(h.d, 0)
 }
+
+// Handle is thread-safe during normal use (Metrics) and only mutates
+// its state in Close() (modeled after pebble's DB.fileCache).
+type Handle struct {
+	closed bool
+}
+
+func (h *Handle) Close()       { h.closed = true }
+func (h *Handle) Metrics() int { return 1 }
 `,
 		"p/p.go": `package p
 
@@ -2357,6 +2366,59 @@ func (q *Queue) SafeBoxUnderRLock(v int) {
 	q.safe.SafeDeferLockedClosure()
 	q.chanBox.Inc()
 	q.fixHeap.FixOnly()
+}
+
+type DB struct {
+	mu         sync.Mutex
+	handle     *dep.Handle
+	reassigned *dep.Handle
+	mixed      *dep.Handle
+}
+
+func NewDB() *DB {
+	return &DB{
+		handle:     &dep.Handle{},
+		reassigned: &dep.Handle{},
+		mixed:      &dep.Handle{},
+	}
+}
+
+func (d *DB) Close() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.handle.Close()
+	d.mixed.Close()
+}
+
+// Safe: d.handle is never reassigned under d.mu (only its pointee is closed);
+// reading d.handle after d.mu.Unlock to call a thread-safe method is safe.
+func (d *DB) SafeMetricsAfterUnlock() int {
+	d.mu.Lock()
+	d.mu.Unlock()
+	return d.handle.Metrics()
+}
+
+func (d *DB) Replace(h *dep.Handle) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.reassigned = h
+	d.mixed = h
+}
+
+// Bad: d.reassigned itself is reassigned under d.mu, so reading it after
+// d.mu.Unlock is still reported.
+func (d *DB) BadReassignedAfterUnlock() int {
+	d.mu.Lock()
+	d.mu.Unlock()
+	return d.reassigned.Metrics() // want "field DB\\.reassigned is read after the function released DB\\.mu"
+}
+
+// Bad: d.mixed has both pointee writes (Close) and direct field writes (Replace)
+// under d.mu, so reading it after d.mu.Unlock is still reported.
+func (d *DB) BadMixedAfterUnlock() int {
+	d.mu.Lock()
+	d.mu.Unlock()
+	return d.mixed.Metrics() // want "field DB\\.mixed is read after the function released DB\\.mu"
 }
 `,
 	})
