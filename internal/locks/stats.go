@@ -34,6 +34,9 @@ type guardID struct {
 	// lock: "mu" for a sibling field, "^mu" for a field of the enclosing
 	// struct, one "^" per level.
 	name string
+	// Distinguish Store.live.n from Store.snapshot.n and Cache.live.n
+	// when each uses a lock named "^mu".
+	scope engine.FieldKey
 }
 
 // heldGuard is a candidate guard as held at one access.
@@ -87,25 +90,83 @@ func (a *access) holdsOtherExclusive(g guardID) bool {
 	return false
 }
 
+type inferredGuard struct {
+	guard     guardID
+	name      string
+	protected int
+	total     int
+}
+
 type fieldStats struct {
 	name     string
 	v        *types.Var
 	accesses []*access
 
-	// Set by infer when a guard is found.
-	hasGuard  bool
-	guard     guardID
-	guardName string
-	protected int
-	total     int
+	// Set by infer when one or more scoped or unscoped guards are found.
+	inferred []inferredGuard
 }
 
-// everyWriteHolds reports whether every counted write to the field
-// holds lock g in some mode. A write before the first use
-// proves nothing.
+func (f *fieldStats) guardsFor(t *lockset.Touch) []inferredGuard {
+	var out []inferredGuard
+	for _, ig := range f.inferred {
+		if ig.guard.match(t) == scopeSame {
+			out = append(out, ig)
+		}
+	}
+	return out
+}
+
+func (f *fieldStats) guardFor(t *lockset.Touch) (inferredGuard, bool) {
+	applicable := f.guardsFor(t)
+	if len(applicable) == 0 {
+		return inferredGuard{}, false
+	}
+	best := applicable[0]
+	for _, ig := range applicable[1:] {
+		if ig.protected > best.protected {
+			best = ig
+		}
+	}
+	return best, true
+}
+
+func (f *fieldStats) isInferredGuard(g guardID) bool {
+	return slices.ContainsFunc(f.inferred, func(ig inferredGuard) bool {
+		return ig.guard == g
+	})
+}
+
+func (f *fieldStats) inferredFor(g guardID) (inferredGuard, bool) {
+	for _, ig := range f.inferred {
+		if ig.guard == g {
+			return ig, true
+		}
+	}
+	return inferredGuard{}, false
+}
+
+func (f *fieldStats) primaryGuard() (inferredGuard, bool) {
+	if len(f.inferred) == 0 {
+		return inferredGuard{}, false
+	}
+	best := f.inferred[0]
+	for _, ig := range f.inferred[1:] {
+		if ig.protected > best.protected {
+			best = ig
+		}
+	}
+	return best, true
+}
+
+// everyWriteHolds reports whether every counted write to the field that may be
+// in g's scope holds lock g in some mode. A write before the first use proves
+// nothing.
 func (f *fieldStats) everyWriteHolds(g guardID) bool {
 	for _, a := range f.accesses {
-		if _, holds := a.guards[g]; a.counted() && a.touch.Kind == accessWrite && !holds && !beforeUse(a.touch.Addr, a.touch.At()) {
+		if !a.counted() || a.touch.Kind != accessWrite || g.match(a.touch) == scopeDifferent || beforeUse(a.touch.Addr, a.touch.At()) {
+			continue
+		}
+		if _, holds := a.guards[g]; !holds {
 			return false
 		}
 	}
@@ -197,9 +258,9 @@ func (r *runner) run() *Result {
 			if trace := r.cfg.TraceGuard; trace != nil {
 				for _, a := range f.accesses {
 					detail := "no guard inferred"
-					if f.hasGuard {
-						_, held := a.guards[f.guard]
-						detail = fmt.Sprintf("inferred %s (%d/%d accesses), definitely held here: %t", f.guardName, f.protected, f.total, held)
+					if ig, ok := f.guardFor(a.touch); ok {
+						_, held := a.guards[ig.guard]
+						detail = fmt.Sprintf("inferred %s (%d/%d accesses), definitely held here: %t", ig.name, ig.protected, ig.total, held)
 					}
 					if !a.counted() {
 						detail += ", excluded: " + string(a.exempt)
@@ -302,11 +363,108 @@ func newAccess(t *lockset.Touch) *access {
 func guardOf(t *lockset.Touch, k engine.LockKey) (guardID, bool) {
 	switch {
 	case t.BaseOK && k.SameRoot(t.Base):
-		return guardID{name: relativePath(t.Base.FieldPath, k.FieldPath)}, true
+		g := guardID{name: relativePath(t.Base.FieldPath, k.FieldPath)}
+		if up := strings.Count(g.name, "^"); up > 0 {
+			var ok bool
+			g.scope, ok = touchScope(t, up)
+			if !ok {
+				return guardID{}, false
+			}
+		}
+		return g, true
 	case k.IsGlobal():
 		return guardID{global: true, name: k.PkgPath + "." + k.String()}, true
 	}
 	return guardID{}, false
+}
+
+// touchScope identifies the enclosing-object path for an access that uses a
+// lock up levels above its immediate struct. Inline fields use InlineFieldKey;
+// pointer paths and unnamed/local enclosing structs walk up to the nearest
+// named ancestor (or fall back to the global/anonymous root type) plus the
+// field path.
+func touchScope(t *lockset.Touch, up int) (engine.FieldKey, bool) {
+	if key, ok := engine.InlineFieldKey(t.Addr, up); ok {
+		return key, true
+	}
+	if !t.BaseOK {
+		return engine.FieldKey{}, false
+	}
+	parts := splitPath(t.Base.FieldPath)
+	if len(parts) < up {
+		return engine.FieldKey{}, false
+	}
+	ownerLen := len(parts) - up
+	for i := ownerLen; i >= 0; i-- {
+		ownerType := rootTypeAt(t.Fn, t.Base, parts[:i])
+		if ownerType == nil {
+			continue
+		}
+		if ptr, ok := ownerType.Underlying().(*types.Pointer); ok {
+			ownerType = ptr.Elem()
+		}
+		if named, ok := types.Unalias(ownerType).(*types.Named); ok {
+			obj := named.Origin().Obj()
+			if obj.Pkg() != nil {
+				tailPath := strings.Join(parts[i:], ".") + "." + t.Field.FieldName
+				if obj.Parent() == obj.Pkg().Scope() {
+					return engine.FieldKey{PkgPath: obj.Pkg().Path(), TypeName: obj.Name(), FieldName: tailPath}, true
+				}
+				return engine.FieldKey{PkgPath: obj.Pkg().Path(), TypeName: "local:" + engine.Frame(t.Fn).String() + ":" + obj.Name(), FieldName: tailPath}, true
+			}
+		}
+	}
+	tailPath := strings.Join(parts, ".") + "." + t.Field.FieldName
+	if t.Base.IsGlobal() {
+		return engine.FieldKey{PkgPath: t.Base.PkgPath, TypeName: "global:" + t.Base.Symbol, FieldName: tailPath}, true
+	}
+	if rootType := rootTypeAt(t.Fn, t.Base, nil); rootType != nil {
+		if ptr, ok := rootType.Underlying().(*types.Pointer); ok {
+			rootType = ptr.Elem()
+		}
+		return engine.FieldKey{TypeName: "anon:" + types.TypeString(rootType, nil), FieldName: tailPath}, true
+	}
+	return engine.FieldKey{TypeName: "local:" + engine.Frame(t.Fn).String(), FieldName: tailPath}, true
+}
+
+func rootTypeAt(fn *ssa.Function, key engine.LockKey, path []string) types.Type {
+	var t types.Type
+	if key.IsGlobal() {
+		if fn == nil || fn.Pkg == nil || fn.Pkg.Pkg == nil || key.PkgPath != fn.Pkg.Pkg.Path() {
+			return nil
+		}
+		obj := fn.Pkg.Pkg.Scope().Lookup(key.Symbol)
+		if obj == nil {
+			return nil
+		}
+		t = obj.Type()
+	} else {
+		if fn == nil {
+			return nil
+		}
+		fn = engine.Frame(fn)
+		if key.ParamIdx >= len(fn.Params) {
+			return nil
+		}
+		t = fn.Params[key.ParamIdx].Type()
+	}
+	for _, name := range path {
+		st, ok := derefStruct(t)
+		if !ok {
+			return nil
+		}
+		found := false
+		for i := range st.NumFields() {
+			if st.Field(i).Name() == name {
+				t, found = st.Field(i).Type(), true
+				break
+			}
+		}
+		if !found {
+			return nil
+		}
+	}
+	return t
 }
 
 // relativePath returns the path from the struct at field path base to the
@@ -356,56 +514,110 @@ func (r *runner) classify(s *structStats) {
 	}
 }
 
-// infer finds the guard of a field: the one lock that at least
-// DominanceRatio of the counted accesses hold.
+// infer finds the guard of a field per scope: the one lock that at least
+// DominanceRatio of the counted accesses in that scope hold.
 //
 // An access counts for a lock if it holds the lock, or if it holds no
 // lock for certain. See access.unlocked.
 func (r *runner) infer(s *structStats, f *fieldStats) {
-	held := make(map[guardID]int)
+	byScope := make(map[engine.FieldKey]map[guardID]int)
 	for _, a := range f.accesses {
 		if !a.counted() {
 			continue
 		}
 		for g := range a.guards {
-			held[g]++
+			if byScope[g.scope] == nil {
+				byScope[g.scope] = make(map[guardID]int)
+			}
+			byScope[g.scope][g]++
 		}
 	}
-	var best guardID
-	bestCount, tie := 0, false
-	for g, n := range held {
-		switch {
-		case n > bestCount:
-			best, bestCount, tie = g, n, false
-		case n == bestCount:
-			tie = true
+	for _, sc := range slices.SortedFunc(maps.Keys(byScope), compareFieldKeys) {
+		held := byScope[sc]
+		var best guardID
+		bestCount, tie := 0, false
+		for g, n := range held {
+			switch {
+			case n > bestCount:
+				best, bestCount, tie = g, n, false
+			case n == bestCount:
+				tie = true
+			}
 		}
-	}
-	total := 0
-	for _, a := range f.accesses {
-		if _, holds := a.guards[best]; a.counted() && (holds || a.unlocked()) {
-			total++
+		if tie || bestCount < minGuarded {
+			continue
 		}
-	}
-	if tie || bestCount < minGuarded || total < r.cfg.MinAccesses ||
-		float64(bestCount) < r.cfg.DominanceRatio*float64(total) {
-		return
-	}
-	// One function that selects the field many times under a lock is
-	// one piece of evidence, not many. That lock may be held there for
-	// another reason.
-	holders := make(map[*ssa.Function]bool)
-	for _, a := range f.accesses {
-		if _, holds := a.guards[best]; holds && a.counted() {
-			holders[engine.Frame(a.touch.Fn)] = true
+		// Check whether an unscoped guard ties or beats best within this scope,
+		// or whether a scoped guard ties or beats an unscoped best overall.
+		if sc != (engine.FieldKey{}) {
+			unscopedInScope := make(map[guardID]int)
+			for _, a := range f.accesses {
+				if !a.counted() || best.match(a.touch) != scopeSame {
+					continue
+				}
+				for g := range a.guards {
+					if g.scope == (engine.FieldKey{}) {
+						unscopedInScope[g]++
+					}
+				}
+			}
+			for _, n := range unscopedInScope {
+				if n >= bestCount {
+					tie = true
+					break
+				}
+			}
+		} else {
+			for otherScope, otherHeld := range byScope {
+				if otherScope == (engine.FieldKey{}) {
+					continue
+				}
+				for _, n := range otherHeld {
+					if n >= bestCount {
+						tie = true
+						break
+					}
+				}
+				if tie {
+					break
+				}
+			}
 		}
+		if tie {
+			continue
+		}
+		total := 0
+		for _, a := range f.accesses {
+			if _, holds := a.guards[best]; a.counted() && (holds || a.unlocked() && best.match(a.touch) != scopeDifferent) {
+				total++
+			}
+		}
+		if total < r.cfg.MinAccesses ||
+			float64(bestCount) < r.cfg.DominanceRatio*float64(total) {
+			continue
+		}
+		// One function that selects the field many times under a lock is
+		// one piece of evidence, not many. That lock may be held there for
+		// another reason.
+		holders := make(map[*ssa.Function]bool)
+		for _, a := range f.accesses {
+			if _, holds := a.guards[best]; holds && a.counted() {
+				holders[engine.Frame(a.touch.Fn)] = true
+			}
+		}
+		if len(holders) < minHolderFuncs {
+			continue
+		}
+		f.inferred = append(f.inferred, inferredGuard{
+			guard:     best,
+			name:      r.guardName(s, f, best),
+			protected: bestCount,
+			total:     total,
+		})
 	}
-	if len(holders) < minHolderFuncs {
-		return
-	}
-	f.hasGuard, f.guard = true, best
-	f.protected, f.total = bestCount, total
-	f.guardName = r.guardName(s, f, best)
+	slices.SortFunc(f.inferred, func(a, b inferredGuard) int {
+		return compareGuards(a.guard, b.guard)
+	})
 }
 
 // guardName returns the display name of a guard, e.g. "Store.mu".
@@ -529,7 +741,8 @@ func (r *runner) reportField(s *structStats, f *fieldStats) {
 			}
 			continue
 		}
-		if !f.hasGuard {
+		applicable := f.guardsFor(a.touch)
+		if len(applicable) == 0 {
 			if r.reportUsedAgain(s, f, a, writeLocks) {
 				continue
 			}
@@ -538,20 +751,95 @@ func (r *runner) reportField(s *structStats, f *fieldStats) {
 			}
 			continue
 		}
-		switch h, held := a.guards[f.guard]; {
-		case held && h.mode == facts.LockExclusive:
+		heldExclusive, heldShared := false, false
+		for _, ig := range applicable {
+			if h, held := a.guards[ig.guard]; held {
+				if h.mode == facts.LockExclusive {
+					heldExclusive = true
+				} else {
+					heldShared = true
+				}
+			}
+		}
+		switch {
+		case heldExclusive:
 			a.status = report.CellLock
-		case held:
+		case heldShared:
 			a.status = report.CellRLock
 		case !a.unlocked():
 			a.status, a.exempt = report.CellExempt, exemptAmbiguous
 		default:
 			a.status = report.CellUnlocked
 			if r.cfg.wants(report.RuleUnlockedFieldAccess) || r.cfg.wants(report.RuleUnlockedOutlier) {
-				r.reportUnlocked(s, f, a, writeLocks)
+				r.reportUnlocked(s, f, a, applicable, writeLocks)
 			}
 		}
 	}
+}
+
+type scopeMatch uint8
+
+const (
+	scopeDifferent scopeMatch = iota
+	scopeSame
+	scopeUnknown
+)
+
+func (g guardID) match(t *lockset.Touch) scopeMatch {
+	if g.scope == (engine.FieldKey{}) {
+		return scopeSame
+	}
+	key, ok := touchScope(t, strings.Count(g.name, "^"))
+	if !ok {
+		return scopeUnknown
+	}
+	if key == g.scope {
+		return scopeSame
+	}
+	return scopeDifferent
+}
+
+func sameBase(a, b *lockset.Touch) bool {
+	if a.BaseOK || b.BaseOK {
+		return a.BaseOK && b.BaseOK && a.Base == b.Base
+	}
+	return a.Addr != nil && b.Addr != nil && sameAddrExpr(a.Addr.X, b.Addr.X)
+}
+
+func sameAddrExpr(x, y ssa.Value) bool {
+	if x == y {
+		return true
+	}
+	switch a := x.(type) {
+	case *ssa.Lookup:
+		b, ok := y.(*ssa.Lookup)
+		return ok && sameAddrExpr(a.X, b.X) && sameAddrExpr(a.Index, b.Index)
+	case *ssa.IndexAddr:
+		b, ok := y.(*ssa.IndexAddr)
+		return ok && sameAddrExpr(a.X, b.X) && sameAddrExpr(a.Index, b.Index)
+	case *ssa.FieldAddr:
+		b, ok := y.(*ssa.FieldAddr)
+		return ok && a.Field == b.Field && sameAddrExpr(a.X, b.X)
+	case *ssa.UnOp:
+		b, ok := y.(*ssa.UnOp)
+		return ok && a.Op != token.ARROW && a.Op == b.Op && sameAddrExpr(a.X, b.X)
+	case *ssa.BinOp:
+		b, ok := y.(*ssa.BinOp)
+		return ok && a.Op == b.Op && sameAddrExpr(a.X, b.X) && sameAddrExpr(a.Y, b.Y)
+	case *ssa.Convert:
+		b, ok := y.(*ssa.Convert)
+		return ok && types.Identical(a.Type(), b.Type()) && sameAddrExpr(a.X, b.X)
+	case *ssa.ChangeType:
+		b, ok := y.(*ssa.ChangeType)
+		return ok && types.Identical(a.Type(), b.Type()) && sameAddrExpr(a.X, b.X)
+	case *ssa.Extract:
+		b, ok := y.(*ssa.Extract)
+		return ok && a.Index == b.Index && sameAddrExpr(a.Tuple, b.Tuple)
+	case *ssa.Const:
+		b, ok := y.(*ssa.Const)
+		return ok && a.Value != nil && b.Value != nil && a.Value.ExactString() == b.Value.ExactString()
+	}
+	return false
 }
 
 // checkedBefore reports whether the function of write a reads the field with
@@ -559,7 +847,8 @@ func (r *runner) reportField(s *structStats, f *fieldStats) {
 func (f *fieldStats) checkedBefore(a *access, g guardID) bool {
 	return slices.ContainsFunc(f.accesses, func(r *access) bool {
 		_, holds := r.guards[g]
-		return holds && r.touch.Kind != accessWrite && r.touch.Fn == a.touch.Fn && engine.Dominates(r.touch.At(), a.touch.At())
+		return holds && r.touch.Kind != accessWrite && r.touch.Fn == a.touch.Fn &&
+			sameBase(r.touch, a.touch) && engine.Dominates(r.touch.At(), a.touch.At())
 	})
 }
 
@@ -599,7 +888,7 @@ func (r *runner) writeUnderRLock(f *fieldStats, a *access, writeLocks map[guardI
 		if a.guards[g].mode != facts.LockShared || a.holdsOtherExclusive(g) || r.choosesMode(a, g) {
 			continue
 		}
-		if (f.hasGuard && f.guard == g) || (len(writeLocks[g]) > 0 || f.checkedBefore(a, g)) && f.everyWriteHolds(g) {
+		if f.isInferredGuard(g) || (len(writeLocks[g]) > 0 || f.checkedBefore(a, g)) && f.everyWriteHolds(g) {
 			return g, true
 		}
 	}
@@ -623,13 +912,16 @@ func (r *runner) reportAfterUnlock(s *structStats, f *fieldStats, a *access, wri
 	if a.unrelated || len(a.guards) > 0 || len(a.maybe) > 0 || a.touch.Ambiguous && !a.touch.OnlyCallersUnknown() {
 		return false
 	}
-	writes := 0
-	for _, o := range f.accesses {
-		if o.counted() && o.touch.Kind == accessWrite {
-			writes++
-		}
-	}
 	for _, g := range slices.SortedFunc(maps.Keys(writeLocks), compareGuards) {
+		if g.match(a.touch) != scopeSame {
+			continue
+		}
+		writes := 0
+		for _, o := range f.accesses {
+			if o.counted() && o.touch.Kind == accessWrite && g.match(o.touch) != scopeDifferent {
+				writes++
+			}
+		}
 		if len(writeLocks[g]) != writes {
 			continue
 		}
@@ -666,6 +958,10 @@ func (r *runner) releaseBefore(a *access, g guardID) *lockset.LockRelease {
 	return nil
 }
 
+func compareFieldKeys(a, b engine.FieldKey) int {
+	return cmp.Or(cmp.Compare(a.PkgPath, b.PkgPath), cmp.Compare(a.TypeName, b.TypeName), cmp.Compare(a.FieldName, b.FieldName))
+}
+
 func compareGuards(a, b guardID) int {
 	if a.global != b.global {
 		if b.global {
@@ -673,7 +969,7 @@ func compareGuards(a, b guardID) int {
 		}
 		return 1
 	}
-	return cmp.Compare(a.name, b.name)
+	return cmp.Or(cmp.Compare(a.name, b.name), compareFieldKeys(a.scope, b.scope))
 }
 
 // consequence returns what the access a to the field f can do without the
@@ -687,10 +983,26 @@ func consequence(f *fieldStats, a *access) string {
 
 // reportUnlocked reports an access without the guard. The rule tells
 // whether there is proof of a defect or only a statistical outlier.
-func (r *runner) reportUnlocked(s *structStats, f *fieldStats, a *access, writeLocks map[guardID][]*access) {
-	locked, beforeLock := r.provenUnlocked(s, f, a)
-	if locked == nil && r.reportUsedAgain(s, f, a, writeLocks) {
-		return
+func (r *runner) reportUnlocked(s *structStats, f *fieldStats, a *access, applicable []inferredGuard, writeLocks map[guardID][]*access) {
+	var ig inferredGuard
+	var locked *access
+	var beforeLock bool
+	for _, cand := range applicable {
+		l, b := r.provenUnlocked(s, f, a, cand.guard)
+		if l != nil && (locked == nil || cand.protected > ig.protected) {
+			ig, locked, beforeLock = cand, l, b
+		}
+	}
+	if locked == nil {
+		if r.reportUsedAgain(s, f, a, writeLocks) {
+			return
+		}
+		ig = applicable[0]
+		for _, cand := range applicable[1:] {
+			if cand.protected > ig.protected {
+				ig = cand
+			}
+		}
 	}
 	rule := report.RuleUnlockedOutlier
 	if locked != nil {
@@ -705,29 +1017,29 @@ func (r *runner) reportUnlocked(s *structStats, f *fieldStats, a *access, writeL
 	}
 	var guarded []*access
 	for _, o := range f.accesses {
-		if _, ok := o.guards[f.guard]; ok && o.counted() {
+		if _, ok := o.guards[ig.guard]; ok && o.counted() {
 			guarded = append(guarded, o)
 		}
 	}
-	examples, evidence := r.examples(guarded, "holds "+f.guardName)
+	examples, evidence := r.examples(guarded, "holds "+ig.name)
 	msg := fmt.Sprintf("field %s.%s is %s without holding %s (guarded in %d/%d accesses; e.g. %s)",
-		s.obj.Name(), f.name, verb, f.guardName, f.protected, f.total, examples)
+		s.obj.Name(), f.name, verb, ig.name, ig.protected, ig.total, examples)
 	title := fmt.Sprintf("%s.%s is %s without %s, which guards %d of %d accesses",
-		s.obj.Name(), f.name, verb, f.guardName, f.protected, f.total)
+		s.obj.Name(), f.name, verb, ig.name, ig.protected, ig.total)
 	if locked != nil {
 		line := r.pass.Fset.Position(locked.touch.Pos).Line
 		if beforeLock {
 			msg = fmt.Sprintf("field %s.%s is %s without holding %s, which the function acquires for the same field at line %d (guarded in %d/%d accesses; e.g. %s)",
-				s.obj.Name(), f.name, verb, f.guardName, line, f.protected, f.total, examples)
-			title = fmt.Sprintf("%s.%s is %s before %s is acquired", s.obj.Name(), f.name, verb, f.guardName)
+				s.obj.Name(), f.name, verb, ig.name, line, ig.protected, ig.total, examples)
+			title = fmt.Sprintf("%s.%s is %s before %s is acquired", s.obj.Name(), f.name, verb, ig.name)
 		} else {
 			msg = fmt.Sprintf("field %s.%s is %s without holding %s, which the function held for the same field at line %d and then released (guarded in %d/%d accesses; e.g. %s)",
-				s.obj.Name(), f.name, verb, f.guardName, line, f.protected, f.total, examples)
-			title = fmt.Sprintf("%s.%s is %s after %s was released", s.obj.Name(), f.name, verb, f.guardName)
+				s.obj.Name(), f.name, verb, ig.name, line, ig.protected, ig.total, examples)
+			title = fmt.Sprintf("%s.%s is %s after %s was released", s.obj.Name(), f.name, verb, ig.name)
 		}
-		evidence = append(evidence, report.Evidence{Pos: locked.touch.Pos, Label: "this function holds " + f.guardName + " here"})
+		evidence = append(evidence, report.Evidence{Pos: locked.touch.Pos, Label: "this function holds " + ig.name + " here"})
 	}
-	evidence = append(evidence, report.Evidence{Pos: a.touch.Pos, Label: fmt.Sprintf("%s without %s", verb, f.guardName), Kind: report.StepConflict})
+	evidence = append(evidence, report.Evidence{Pos: a.touch.Pos, Label: fmt.Sprintf("%s without %s", verb, ig.name), Kind: report.StepConflict})
 	if finding := r.emit(s, rule, a.touch.Pos, r.symbol(a.touch.Fn, s, f), title, msg, evidence, r.claim(a, guarded)); finding != nil {
 		finding.Consequence = consequence(f, a)
 	}
@@ -741,8 +1053,10 @@ func (r *runner) reportRLockWrite(s *structStats, f *fieldStats, a *access, g gu
 		var examples string
 		examples, evidence = r.examples(exclusive, "writes with "+name+" held exclusively")
 		detail = fmt.Sprintf("written under the write lock in %d other place(s); e.g. %s", len(exclusive), examples)
+	} else if ig, ok := f.inferredFor(g); ok {
+		detail = fmt.Sprintf("guarded in %d/%d accesses", ig.protected, ig.total)
 	} else {
-		detail = fmt.Sprintf("guarded in %d/%d accesses", f.protected, f.total)
+		detail = "the function checks the field under the same read lock"
 	}
 	msg := fmt.Sprintf("field %s.%s is written while holding only a read lock on %s (%s)",
 		s.obj.Name(), f.name, name, detail)
@@ -772,7 +1086,7 @@ func (r *runner) reportOutliers() {
 			}
 			f := r.fieldOf[a]
 			g, ok := guardOf(a.touch, at.Lock)
-			if ok && r.guards(f, g) {
+			if ok && r.guards(f, a.touch, g) {
 				hit, hitField, guard = a, f, g
 				break
 			}
@@ -800,12 +1114,14 @@ func (r *runner) reportOutliers() {
 // for an inference and every access with a known lock state holds g.
 // The second case covers a field that only the helper accesses. The
 // call sites of the helper are then the statistical evidence.
-func (r *runner) guards(f *fieldStats, g guardID) bool {
-	if f.hasGuard {
-		return f.guard == g
+func (r *runner) guards(f *fieldStats, t *lockset.Touch, g guardID) bool {
+	if applicable := f.guardsFor(t); len(applicable) > 0 {
+		return slices.ContainsFunc(applicable, func(ig inferredGuard) bool {
+			return ig.guard == g
+		})
 	}
 	for _, a := range f.accesses {
-		if _, holds := a.guards[g]; a.counted() && !holds && a.unlocked() {
+		if _, holds := a.guards[g]; a.counted() && !holds && a.unlocked() && g.match(a.touch) != scopeDifferent {
 			return false
 		}
 	}

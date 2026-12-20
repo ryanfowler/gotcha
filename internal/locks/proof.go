@@ -50,7 +50,7 @@ import (
 //   - for an access before the lock, the access is a write (such as setup
 //     initialization), a goroutine starts after a, or a non-quiet / spawning
 //     call can run between a and the locked access.
-func (r *runner) provenUnlocked(s *structStats, f *fieldStats, a *access) (*access, bool) {
+func (r *runner) provenUnlocked(s *structStats, f *fieldStats, a *access, g guardID) (*access, bool) {
 	if f.v.Exported() || !a.touch.BaseOK {
 		return nil, false
 	}
@@ -59,7 +59,7 @@ func (r *runner) provenUnlocked(s *structStats, f *fieldStats, a *access) (*acce
 	var lockedAfter *access
 	written := false
 	for _, o := range f.accesses {
-		_, holds := o.guards[f.guard]
+		_, holds := o.guards[g]
 		switch {
 		case !holds || !o.counted():
 		case o.touch.Fn == fn:
@@ -74,7 +74,7 @@ func (r *runner) provenUnlocked(s *structStats, f *fieldStats, a *access) (*acce
 					}
 				}
 			}
-		case o.touch.Kind == accessWrite && !o.touch.Pointee && o.guards[f.guard].mode == facts.LockExclusive:
+		case o.touch.Kind == accessWrite && !o.touch.Pointee && o.guards[g].mode == facts.LockExclusive:
 			written = true
 		}
 	}

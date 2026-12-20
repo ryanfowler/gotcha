@@ -23,13 +23,13 @@ func (r *runner) matrix(s *structStats) report.LockMatrixReport {
 	methods := make(map[string]bool)
 	for _, f := range r.sortedFields(s) {
 		row := report.MatrixField{
-			Name:      f.name,
-			Type:      types.TypeString(f.v.Type(), types.RelativeTo(r.pass.Pkg)),
-			Protected: f.protected,
-			Total:     f.total,
+			Name: f.name,
+			Type: types.TypeString(f.v.Type(), types.RelativeTo(r.pass.Pkg)),
 		}
-		if f.hasGuard {
-			row.Guard = f.guardName
+		if ig, ok := f.primaryGuard(); ok {
+			row.Guard = ig.name
+			row.Protected = ig.protected
+			row.Total = ig.total
 		}
 		accesses := slices.Clone(f.accesses)
 		slices.SortFunc(accesses, r.byPosition)
