@@ -102,7 +102,7 @@ func (t *Trace) collect(fs *token.FileSet, m *meter) {
 		record(p, 0, "unresolved function value")
 	}
 	for p := range m.guarded {
-		record(p, 0, "guard depends on state the analysis cannot settle")
+		record(p, 0, "guard is false or cannot be resolved at launch")
 	}
 }
 

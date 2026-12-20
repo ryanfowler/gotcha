@@ -2332,3 +2332,31 @@ func (s *S) Start() {
 		t.Fatalf("%d %s", status, msg)
 	}
 }
+
+// The CLI releases type information before analyzing dependencies for facts.
+// A private launcher's single caller must still decide the exported access.
+func TestLaunchGuardDependency(t *testing.T) {
+	module(t, map[string]string{
+		"dep/dep.go": `package dep
+func Start(n *int) { start(n, true) }
+func start(n *int, enabled bool) {
+	go func() { if enabled { *n = 1 } }()
+}
+func Skip(n *int) { skip(n, false) }
+func skip(n *int, enabled bool) {
+	go func() { if enabled { *n = 1 } }()
+}
+`,
+		"root/root.go": `package root
+import "example.com/demo/dep"
+func Race() int { var n int; dep.Start(&n); return n }
+func Safe() int { var n int; dep.Skip(&n); return n }
+`,
+	})
+	for _, pattern := range []string{"./root", "./..."} {
+		status, out, errOut := gotcha(t, "-enable=goroutine-race", pattern)
+		if status != exitFindings || !strings.Contains(out, "root.go:3:") || strings.Contains(out, "root.go:4:") {
+			t.Fatalf("%s: status=%d out=%q err=%q", pattern, status, out, errOut)
+		}
+	}
+}
