@@ -4570,3 +4570,170 @@ func UseShardHelperGo() {
 	})
 	analysistest.Run(t, dir, diagOnly(a), "atomicinit")
 }
+
+func TestDeferredSendAfterClose(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"defersend/defersend.go": `package defersend
+
+import "os"
+
+func sendHelper(ch chan int, v int) {
+	ch <- v
+}
+
+func closeOrPanic(ch chan int, b bool) {
+	if b {
+		panic("boom")
+	}
+	close(ch)
+}
+
+// --- Positives ---
+
+func DeferSendBeforeDirectClose() {
+	ch := make(chan int, 1)
+	defer func() { // want "deferred send on channel .* runs after .* was closed"
+		ch <- 1
+	}()
+	close(ch)
+}
+
+func DirectCloseBeforeDeferSend() {
+	ch := make(chan int, 1)
+	close(ch)
+	defer func() { // want "deferred send on channel .* runs after .* was closed"
+		ch <- 1
+	}()
+}
+
+func DeferHelperSendBeforeDirectClose() {
+	ch := make(chan int, 1)
+	defer sendHelper(ch, 1) // want "deferred send on channel .* runs after .* was closed"
+	close(ch)
+}
+
+func ConditionalDeferSendBeforeClose(b bool) {
+	ch := make(chan int, 1)
+	if b {
+		defer sendHelper(ch, 1) // want "deferred send on channel .* runs after .* was closed"
+	}
+	close(ch)
+}
+
+func DeferClosureCallingSendHelper() {
+	ch := make(chan int, 1)
+	defer func() { // want "deferred send on channel .* runs after .* was closed"
+		sendHelper(ch, 1)
+	}()
+	close(ch)
+}
+
+func DeferSendThenPanic() {
+	ch := make(chan int, 1)
+	defer func() { // want "deferred send on channel .* runs after .* was closed"
+		ch <- 1
+		panic("after send")
+	}()
+	close(ch)
+}
+
+func LIFODeferSendBeforeDeferClose() {
+	ch := make(chan int, 1)
+	defer func() { // want "deferred send on channel .* is registered before deferred close"
+		ch <- 1
+	}()
+	defer close(ch)
+}
+
+func LIFODeferSendBeforeDeferClosureClose() {
+	ch := make(chan int, 1)
+	defer sendHelper(ch, 1) // want "deferred send on channel .* is registered before deferred close"
+	defer func() {
+		close(ch)
+	}()
+}
+
+// --- Negatives ---
+
+// Safe: defer close registered first runs AFTER defer send registered second (LIFO).
+func SafeLIFODeferCloseBeforeDeferSend() {
+	ch := make(chan int, 1)
+	defer close(ch)
+	defer func() {
+		ch <- 1
+	}()
+}
+
+// Safe: later defer os.Exit prevents earlier deferred send from running.
+func SafeLaterDeferOSExit() {
+	ch := make(chan int, 1)
+	defer sendHelper(ch, 1)
+	close(ch)
+	defer os.Exit(1)
+}
+
+func SafeLaterDeferOSExitLIFO() {
+	ch := make(chan int, 1)
+	defer sendHelper(ch, 1)
+	defer close(ch)
+	defer os.Exit(1)
+}
+
+// Safe: helper may panic before closing ch, in which case deferred send runs on an open ch.
+func SafeHelperCloseOrPanic(b bool) {
+	ch := make(chan int, 1)
+	defer sendHelper(ch, 1)
+	closeOrPanic(ch, b)
+}
+
+func SafeDeferSendWithRecover() {
+	ch := make(chan int, 1)
+	defer func() {
+		defer func() { _ = recover() }()
+		ch <- 1
+	}()
+	close(ch)
+}
+
+func SafeConditionalDeferSend(send bool) {
+	ch := make(chan int, 1)
+	defer func() {
+		if send {
+			ch <- 1
+		}
+	}()
+	close(ch)
+}
+
+func SafeDeferSelectDefault() {
+	ch := make(chan int, 1)
+	defer func() {
+		select {
+		case ch <- 1:
+		default:
+		}
+	}()
+	close(ch)
+}
+
+type holder struct {
+	ch chan int
+}
+
+func SafeDeferSendAfterReassign(h *holder) {
+	defer sendHelper(h.ch, 1)
+	h.ch = make(chan int, 1)
+	close(h.ch)
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	a := races.NewAnalyzer(races.Config{
+		Rules: map[string]bool{report.RuleSendAfterClose: true},
+	})
+	analysistest.Run(t, dir, diagOnly(a), "defersend")
+}
