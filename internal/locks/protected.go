@@ -241,7 +241,11 @@ func (p *protection) collectAccess(fi *lockset.FuncInfo, instr ssa.Instruction) 
 	cell := func(addr ssa.Value, write bool) {
 		if fa, ok := addr.(*ssa.FieldAddr); ok {
 			d, ok := fieldDatum(fa)
-			if !ok || engine.IsSyncPrimitive(fieldVarOf(fa).Type()) {
+			if !ok {
+				return
+			}
+			fv := fieldVarOf(fa)
+			if fv == nil || engine.IsSyncPrimitive(fv.Type()) {
 				return
 			}
 			key, _ := engine.ResolveFieldKey(fa)
@@ -345,7 +349,8 @@ func isMap(t types.Type) bool {
 }
 
 func fieldVarOf(fa *ssa.FieldAddr) *types.Var {
-	return fa.X.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Struct).Field(fa.Field)
+	v, _ := engine.FieldVar(fa)
+	return v
 }
 
 // fieldDatum names the field that fa selects.
@@ -354,7 +359,11 @@ func fieldDatum(fa *ssa.FieldAddr) (datum, bool) {
 	if !ok {
 		return "", false
 	}
-	return datum(fieldVarOf(fa).Pkg().Name() + "." + key.String()), true
+	fv := fieldVarOf(fa)
+	if fv == nil || fv.Pkg() == nil {
+		return "", false
+	}
+	return datum(fv.Pkg().Name() + "." + key.String()), true
 }
 
 func globalDatum(g *ssa.Global) datum { return datum(g.Pkg.Pkg.Name() + "." + g.Name()) }
@@ -422,7 +431,8 @@ func (p *protection) originOfIn(fi *lockset.FuncInfo, v ssa.Value, frame *origin
 		switch a := x.X.(type) {
 		case *ssa.FieldAddr:
 			if d, ok := fieldDatum(a); ok {
-				localPkg := fieldVarOf(a).Pkg() == p.pass.Pkg
+				fv := fieldVarOf(a)
+				localPkg := fv != nil && fv.Pkg() == p.pass.Pkg
 				if frame != nil {
 					if callerO := p.originOfIn(fi, a.X, frame, seen); callerO != nil && callerO.in != fi {
 						if point, ok := fi.PointAt(x); !ok || !point.Held.MayHold() {

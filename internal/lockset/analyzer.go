@@ -1288,8 +1288,10 @@ func (fa *funcAnalysis) observeCall(st *State, instr ssa.CallInstruction) {
 		if f := fieldOfAddr(mutArg); f != nil {
 			fa.touch(f, facts.AccessWrite, false, instr, st, nil)
 		} else if f, load := loadedField(mutArg); f != nil {
-			_, isPtrField := fieldVar(f).Type().Underlying().(*types.Pointer)
-			fa.touchPointee(f, facts.AccessWrite, false, isPtrField, instr, st, load)
+			if fv := fieldVar(f); fv != nil {
+				_, isPtrField := fv.Type().Underlying().(*types.Pointer)
+				fa.touchPointee(f, facts.AccessWrite, false, isPtrField, instr, st, load)
+			}
 		}
 	}
 	atomic, kind := false, facts.AccessRead
@@ -1688,6 +1690,9 @@ func (fa *funcAnalysis) touchPointee(f *ssa.FieldAddr, kind facts.AccessKind, at
 		return
 	}
 	fv := fieldVar(f)
+	if fv == nil {
+		return
+	}
 	if !full {
 		// In FactsOnly mode, only local-package fields are inspected by races
 		// (findReassigned checks writes; exportAtomicFields checks exported
@@ -1805,10 +1810,11 @@ func isElementStore(instr ssa.Instruction) bool {
 	return isSlice
 }
 
-// fieldVar returns the declaration of the field that f selects.
+// fieldVar returns the declaration of the field that f selects, or nil if f.X
+// does not point to a concrete struct type.
 func fieldVar(f *ssa.FieldAddr) *types.Var {
-	st := f.X.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Struct)
-	return st.Field(f.Field)
+	v, _ := engine.FieldVar(f)
+	return v
 }
 
 // fieldOfAddr returns the field whose storage addr points into: addr is a

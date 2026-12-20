@@ -39,7 +39,10 @@ func resolve(v ssa.Value, fn *ssa.Function, depth int) (report.Object, bool) {
 	}
 	switch x := v.(type) {
 	case *ssa.FieldAddr:
-		name := fieldName(deref(x.X.Type()), x.Field)
+		name, ok := fieldName(deref(x.X.Type()), x.Field)
+		if !ok {
+			return report.Object{}, false
+		}
 		if cell, ok := x.X.(*ssa.Alloc); ok {
 			if val := copied(cell, x); val != nil {
 				return step(val, name)
@@ -48,7 +51,11 @@ func resolve(v ssa.Value, fn *ssa.Function, depth int) (report.Object, bool) {
 		}
 		return step(x.X, name)
 	case *ssa.Field:
-		return step(x.X, fieldName(x.X.Type(), x.Field))
+		name, ok := fieldName(x.X.Type(), x.Field)
+		if !ok {
+			return report.Object{}, false
+		}
+		return step(x.X, name)
 	case *ssa.IndexAddr:
 		return step(x.X, element)
 	case *ssa.Lookup:
@@ -163,9 +170,14 @@ func copied(cell *ssa.Alloc, at ssa.Instruction) ssa.Value {
 	return from.Val
 }
 
-// fieldName returns the name of field i of the struct type t.
-func fieldName(t types.Type, i int) string {
-	return t.Underlying().(*types.Struct).Field(i).Name()
+// fieldName returns the name of field i of the struct type t, or ("", false)
+// if t is not a concrete struct (e.g. a struct-constrained type parameter).
+func fieldName(t types.Type, i int) (string, bool) {
+	st, ok := t.Underlying().(*types.Struct)
+	if !ok || i < 0 || i >= st.NumFields() {
+		return "", false
+	}
+	return st.Field(i).Name(), true
 }
 
 // isCopy reports whether addr is a part of a local copy of a struct. Other

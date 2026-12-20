@@ -352,13 +352,24 @@ func collectStores(cell ssa.Value, out *[]*ssa.Store) bool {
 	return true
 }
 
+// FieldVar returns the *types.Var selected by fa, or (nil, false) if fa.X
+// does not point to a concrete struct type (e.g. a struct-constrained type
+// parameter) or fa.Field is out of range.
+func FieldVar(fa *ssa.FieldAddr) (*types.Var, bool) {
+	st, ok := structOf(fa.X.Type())
+	if !ok || fa.Field < 0 || fa.Field >= st.NumFields() {
+		return nil, false
+	}
+	return st.Field(fa.Field), true
+}
+
 // fieldAddrName returns the name of the field that fa selects.
 func fieldAddrName(fa *ssa.FieldAddr) (string, bool) {
-	st, ok := structOf(fa.X.Type())
-	if !ok || fa.Field >= st.NumFields() {
+	v, ok := FieldVar(fa)
+	if !ok {
 		return "", false
 	}
-	return st.Field(fa.Field).Name(), true
+	return v.Name(), true
 }
 
 // structOf returns the struct type that the pointer type t points to.

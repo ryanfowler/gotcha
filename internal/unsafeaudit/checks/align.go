@@ -158,7 +158,11 @@ func (c *checker) accessEnd(ptr ssa.Value) int64 {
 				end = max(end, sizes.Sizeof(elem))
 			}
 		case *ssa.FieldAddr:
-			offset = fieldOffsets(sizes, elem.Underlying().(*types.Struct))[x.Field]
+			st, ok := elem.Underlying().(*types.Struct)
+			if !ok || x.Field < 0 || x.Field >= st.NumFields() {
+				continue
+			}
+			offset = fieldOffsets(sizes, st)[x.Field]
 			part = x
 		case *ssa.IndexAddr:
 			// An index that is not constant counts as 0.
