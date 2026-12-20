@@ -26,6 +26,13 @@
         "symbol": "goroutine-leak",
         "code": "exit <- err       // sending on separate line ensures select won't trigger until after Wait unblocks",
         "why": "If the success case of the select statement runs, the function returns. When the child process stops, the goroutine sends on the unbuffered channel exit and no code receives. In the usual case the command exits first."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "cmd/commandfuncs.go",
+        "symbol": "cmdRun",
+        "code": "conn, err := net.Dial(\"tcp\", pingbackFlag)",
+        "why": "If writing confirmation bytes to conn fails, cmdRun returns without closing conn."
       }
     ]
   },

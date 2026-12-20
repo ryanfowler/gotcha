@@ -28,6 +28,8 @@ var (
 	rootDir     = &resource{"root directory", []string{"Close"}, "", "", "call defer Close after the error check"}
 	zipReader   = &resource{"zip reader", []string{"Close"}, "", "", "call defer Close after the error check"}
 	dbConn      = &resource{"database connection", []string{"Close"}, "", "", "call defer conn.Close() after the error check"}
+	netConn     = &resource{"network connection", []string{"Close"}, "", "", "call defer conn.Close() after the error check"}
+	netListener = &resource{"network listener", []string{"Close"}, "", "", "call defer ln.Close() after the error check"}
 	rows        = &resource{"result set", []string{"Close"}, "Next", "Err", "call defer rows.Close() after the error check"}
 	statement   = &resource{"prepared statement", []string{"Close"}, "", "", "call defer Close after the error check"}
 	transaction = &resource{"transaction", []string{"Commit", "Rollback"}, "", "", "call defer tx.Rollback() after the error check; it does nothing after a Commit"}
@@ -48,6 +50,18 @@ var acquirers = map[string]*resource{
 	"(*os.Root).OpenRoot": rootDir,
 
 	"archive/zip.OpenReader": zipReader,
+
+	"net.Dial":                         netConn,
+	"net.DialTimeout":                  netConn,
+	"(*net.Dialer).Dial":               netConn,
+	"(*net.Dialer).DialContext":        netConn,
+	"net.Listen":                       netListener,
+	"(*net.ListenConfig).Listen":       netListener,
+	"crypto/tls.Dial":                  netConn,
+	"crypto/tls.DialWithDialer":        netConn,
+	"(*crypto/tls.Dialer).Dial":        netConn,
+	"(*crypto/tls.Dialer).DialContext": netConn,
+	"crypto/tls.Listen":                netListener,
 
 	"(*database/sql.DB).Conn":             dbConn,
 	"(*database/sql.DB).Query":            rows,
@@ -145,6 +159,11 @@ func (u *resourceUses) visit(v ssa.Value, own bool) {
 		case *ssa.DebugRef, *ssa.BinOp:
 		case *ssa.MakeInterface:
 			u.visit(x, own)
+		case *ssa.ChangeInterface:
+			if own {
+				u.acquisition.nothing = append(u.acquisition.nothing, nilCheckEdges(x, true)...)
+			}
+			u.visit(x, own)
 		case *ssa.Extract:
 			u.visit(x, false)
 		case *ssa.FieldAddr:
@@ -175,6 +194,9 @@ func (u *resourceUses) visit(v ssa.Value, own bool) {
 }
 
 func (u *resourceUses) isRelease(call *ssa.CallCommon, v ssa.Value) bool {
+	if call.IsInvoke() {
+		return call.Value == v && slices.Contains(u.releases, call.Method.Name())
+	}
 	callee := call.StaticCallee()
 	return callee != nil && callee.Signature.Recv() != nil && call.Args[0] == v && slices.Contains(u.releases, callee.Name())
 }
@@ -215,6 +237,10 @@ func (u *resourceUses) call(x *ssa.Call, v ssa.Value, own bool) {
 	switch {
 	case own && u.isRelease(&x.Call, v):
 		u.acquisition.releases = append(u.acquisition.releases, x)
+	case x.Call.IsInvoke():
+		if x.Call.Value != v || !isNonEscapingIfaceMethod(x.Call.Method.Name()) {
+			u.escapes = true
+		}
 	case callee == nil || callee.Pkg == nil:
 		u.escapes = true
 	case callee.Signature.Recv() != nil && x.Call.Args[0] == v:
@@ -231,12 +257,17 @@ func (u *resourceUses) call(x *ssa.Call, v ssa.Value, own bool) {
 			u.acquisition.nothing = append(u.acquisition.nothing, nilCheckEdges(x, false)...)
 		case own && name == "FS":
 			u.visit(x, false)
-		case own && (name == "Fd" || name == "SyscallConn" || name == "NextResultSet" || name == "Stmt"):
-			u.escapes = true // the program can need the open file
+		case own && (name == "Fd" || name == "SyscallConn" || name == "NextResultSet" || name == "Stmt" || name == "NetConn"):
+			u.escapes = true // the program can need the open file or underlying connection
 		}
 	case slices.Contains(readers, callee.Pkg.Pkg.Path()):
-		// Only a constructor, such as bufio.NewReader, keeps its argument.
-		if strings.HasPrefix(callee.Name(), "New") {
+		// A Reset method stores the resource into an existing wrapper owned by
+		// the caller. Wrapper constructors (New*, LimitReader, TeeReader,
+		// NopCloser) keep the resource in their return value.
+		switch name := callee.Name(); {
+		case callee.Signature.Recv() != nil && name == "Reset":
+			u.escapes = true
+		case strings.HasPrefix(name, "New") || name == "LimitReader" || name == "TeeReader" || name == "NopCloser":
 			u.visit(x, false)
 		}
 	default:
@@ -278,6 +309,16 @@ func (u *resourceUses) releasedIn(lit *ssa.Function, cell ssa.Value) bool {
 				return true
 			}
 		}
+	}
+	return false
+}
+
+func isNonEscapingIfaceMethod(name string) bool {
+	switch name {
+	case "Read", "Write", "LocalAddr", "RemoteAddr",
+		"SetDeadline", "SetReadDeadline", "SetWriteDeadline",
+		"Addr", "Accept":
+		return true
 	}
 	return false
 }
