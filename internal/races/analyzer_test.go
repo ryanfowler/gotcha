@@ -4329,3 +4329,244 @@ func SafeSendAfterRecoverHelper() {
 	})
 	analysistest.Run(t, dir, a, "closehelper")
 }
+
+func TestMixedAtomicInitStructWrite(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"atomicinit/atomicinit.go": `package atomicinit
+
+import "sync/atomic"
+
+// Safe: unexported generic shard initialized via Init on fresh slice elements.
+type genShard[T any] struct {
+	capacity int
+	hits     atomic.Int64
+	zero     T
+}
+
+func (s *genShard[T]) Init(cap int) {
+	*s = genShard[T]{capacity: cap}
+	go s.loop()
+}
+
+func (s *genShard[T]) loop() {
+	s.hits.Add(1)
+}
+
+type Cache[T any] struct {
+	shards []genShard[T]
+}
+
+func (c *Cache[T]) Init(n int) {
+	c.shards = make([]genShard[T], n)
+	for i := range c.shards {
+		c.shards[i].Init(10)
+	}
+}
+
+func UseCache() *Cache[int] {
+	c := &Cache[int]{}
+	c.Init(4)
+	return c
+}
+
+// Safe: unexported init method initializing fresh local struct with explicit zero value.
+type localShard struct {
+	capacity int
+	hits     atomic.Int64
+}
+
+func (s *localShard) setup() {
+	*s = localShard{}
+	go s.loop()
+}
+
+func (s *localShard) loop() {
+	s.hits.Add(1)
+}
+
+func UseLocalShard() *localShard {
+	var s localShard
+	s.setup()
+	return &s
+}
+
+// Unsafe: exported type's exported Init method (callers outside package unknown).
+type ExportedShard struct {
+	capacity int
+	hits     atomic.Int64
+}
+
+func (s *ExportedShard) Init(cap int) {
+	*s = ExportedShard{capacity: cap} // want "struct ExportedShard .* is written without sync/atomic"
+}
+
+func (s *ExportedShard) Inc() {
+	s.hits.Add(1)
+}
+
+// Unsafe: copying from another struct via local tmp (tmp = *other; tmp.x = 1; *s = tmp).
+type shardTmpCopy struct {
+	capacity int
+	hits     atomic.Int64
+}
+
+func (s *shardTmpCopy) init(other *shardTmpCopy) {
+	var tmp shardTmpCopy
+	tmp = *other // want "struct shardTmpCopy .* is read without sync/atomic"
+	tmp.capacity = 1
+	*s = tmp // want "struct shardTmpCopy .* is written without sync/atomic"
+}
+
+func (s *shardTmpCopy) inc() {
+	s.hits.Add(1)
+}
+
+func UseShardTmpCopy(other *shardTmpCopy) *shardTmpCopy {
+	var s shardTmpCopy
+	s.init(other)
+	return &s
+}
+
+// Unsafe: indirect goroutine invocation via closure (go func() { s.init() }()).
+type shardGoClosure struct {
+	capacity int
+	hits     atomic.Int64
+}
+
+func (s *shardGoClosure) init() {
+	*s = shardGoClosure{capacity: 1} // want "struct shardGoClosure .* is written without sync/atomic"
+}
+
+func (s *shardGoClosure) inc() {
+	s.hits.Add(1)
+}
+
+func UseShardGoClosure() {
+	var s shardGoClosure
+	go func() {
+		s.init()
+	}()
+}
+
+// Unsafe: interface invocation (go iface.Init()).
+type inits interface {
+	Init()
+}
+
+type shardIface struct {
+	capacity int
+	hits     atomic.Int64
+}
+
+func (s *shardIface) Init() {
+	*s = shardIface{capacity: 1} // want "struct shardIface .* is written without sync/atomic"
+}
+
+func (s *shardIface) inc() {
+	s.hits.Add(1)
+}
+
+func UseShardIface() {
+	var s shardIface
+	s.Init()
+	var iface inits = &s
+	go iface.Init()
+}
+
+// Unsafe: bound method value escape (f := s.init; go f()).
+type shardBound struct {
+	capacity int
+	hits     atomic.Int64
+}
+
+func (s *shardBound) init() {
+	*s = shardBound{capacity: 1} // want "struct shardBound .* is written without sync/atomic"
+}
+
+func (s *shardBound) inc() {
+	s.hits.Add(1)
+}
+
+func UseShardBound() {
+	var s shardBound
+	s.init()
+	f := s.init
+	go f()
+}
+
+// Unsafe: receiver already published by preceding go s.inc() before s.init().
+type shardPublished struct {
+	capacity int
+	hits     atomic.Int64
+}
+
+func (s *shardPublished) init() {
+	*s = shardPublished{capacity: 1} // want "struct shardPublished .* is written without sync/atomic"
+}
+
+func (s *shardPublished) inc() {
+	s.hits.Add(1)
+}
+
+func UseShardPublished() {
+	var s shardPublished
+	go s.inc()
+	s.init()
+}
+
+// Unsafe: repeated s.init() calls where first call launches a worker.
+type shardRepeated struct {
+	capacity int
+	hits     atomic.Int64
+}
+
+func (s *shardRepeated) init() {
+	*s = shardRepeated{capacity: 1} // want "struct shardRepeated .* is written without sync/atomic"
+	go s.inc()
+}
+
+func (s *shardRepeated) inc() {
+	s.hits.Add(1)
+}
+
+func UseShardRepeated() {
+	var s shardRepeated
+	s.init()
+	s.init()
+}
+
+// Unsafe: helper call launching goroutine before *s = T{} inside init.
+type shardHelperGo struct {
+	capacity int
+	hits     atomic.Int64
+}
+
+func (s *shardHelperGo) start() {
+	go s.inc()
+}
+
+func (s *shardHelperGo) init() {
+	s.start()
+	*s = shardHelperGo{capacity: 1} // want "struct shardHelperGo .* is written without sync/atomic"
+}
+
+func (s *shardHelperGo) inc() {
+	s.hits.Add(1)
+}
+
+func UseShardHelperGo() {
+	var s shardHelperGo
+	s.init()
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	a := races.NewAnalyzer(races.Config{
+		Rules: map[string]bool{report.RuleMixedAtomic: true},
+	})
+	analysistest.Run(t, dir, diagOnly(a), "atomicinit")
+}
