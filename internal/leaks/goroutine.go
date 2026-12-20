@@ -160,8 +160,9 @@ func (c *checker) checkLocalChanLeak(fn *ssa.Function, mc *ssa.MakeChan, chanCap
 				}
 				return false
 			}
+			infeasible := infeasibleEdgeFromGo(g.goInstr)
 			blocked := func(from, to *ssa.BasicBlock) bool {
-				return blockedEdges[cfgEdge{from, to}]
+				return blockedEdges[cfgEdge{from, to}] || infeasible(from, to)
 			}
 			send := g.sends[0]
 			for _, b := range fn.Blocks {
@@ -921,6 +922,226 @@ func fnReceivesFrom(fn *ssa.Function, ch ssa.Value) bool {
 	return false
 }
 
+// normCond is a canonicalized branch condition (either a boolean value or a
+// binary comparison) with its polarity.
+type normCond struct {
+	branch *ssa.If
+	op     token.Token // token.ILLEGAL for bare boolean values; otherwise EQL, LSS, or unnormalized comparison
+	x, y   ssa.Value
+	taken  bool
+}
+
+func isIntOrStringType(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && (b.Info()&types.IsInteger != 0 || b.Info()&types.IsString != 0)
+}
+
+func isLenOrCapCall(v ssa.Value) bool {
+	call, ok := v.(*ssa.Call)
+	if !ok {
+		return false
+	}
+	b, ok := call.Call.Value.(*ssa.Builtin)
+	return ok && (b.Name() == "len" || b.Name() == "cap")
+}
+
+func intConstVal(v ssa.Value) (int64, bool) {
+	k, ok := v.(*ssa.Const)
+	if !ok || k.Value == nil || k.Value.Kind() != constant.Int {
+		return 0, false
+	}
+	return constant.Int64Val(k.Value)
+}
+
+func boolConstVal(v ssa.Value) (bool, bool) {
+	k, ok := v.(*ssa.Const)
+	if !ok || k.Value == nil || k.Value.Kind() != constant.Bool {
+		return false, false
+	}
+	return constant.BoolVal(k.Value), true
+}
+
+func normalizeCond(branch *ssa.If, cond ssa.Value, taken bool) normCond {
+	for {
+		un, ok := cond.(*ssa.UnOp)
+		if !ok || un.Op != token.NOT {
+			break
+		}
+		cond, taken = un.X, !taken
+	}
+	bin, ok := cond.(*ssa.BinOp)
+	if !ok {
+		return normCond{branch: branch, op: token.ILLEGAL, x: cond, taken: taken}
+	}
+	op, x, y := bin.Op, bin.X, bin.Y
+	if op == token.NEQ {
+		op, taken = token.EQL, !taken
+	} else if isIntOrStringType(x.Type()) && isIntOrStringType(y.Type()) {
+		switch op {
+		case token.GEQ:
+			op, taken = token.LSS, !taken
+		case token.GTR:
+			op, x, y = token.LSS, y, x
+		case token.LEQ:
+			op, x, y, taken = token.LSS, y, x, !taken
+		}
+		// len/cap are always >= 0, so 0 < len(s) <=> len(s) != 0 and
+		// len(s) < 1 <=> len(s) == 0.
+		if op == token.LSS {
+			if n, ok := intConstVal(x); ok && n == 0 && isLenOrCapCall(y) {
+				op, x, y, taken = token.EQL, y, x, !taken
+			} else if n, ok := intConstVal(y); ok && n == 1 && isLenOrCapCall(x) {
+				return normCond{branch: branch, op: token.EQL, x: x, y: ssa.NewConst(constant.MakeInt64(0), y.Type()), taken: taken}
+			}
+		}
+	}
+	return normCond{branch: branch, op: op, x: x, y: y, taken: taken}
+}
+
+func sameNormCondExpr(a, b normCond, eq func(ssa.Value, ssa.Value, int) bool) bool {
+	if a.op != b.op {
+		return false
+	}
+	if a.op == token.ILLEGAL {
+		return eq(a.x, b.x, 0)
+	}
+	if eq(a.x, b.x, 0) && eq(a.y, b.y, 0) {
+		return true
+	}
+	if a.op == token.EQL || a.op == token.NEQ {
+		return eq(a.x, b.y, 0) && eq(a.y, b.x, 0)
+	}
+	return false
+}
+
+// contradictsNormCond reports whether two normalized conditions from distinct
+// branches cannot both hold.
+func contradictsNormCond(a, b normCond) bool {
+	if a.branch == b.branch {
+		return false
+	}
+	if sameNormCondExpr(a, b, sameStableCondExpr) {
+		return a.taken != b.taken
+	}
+	// Mutually exclusive comparisons on the same stable non-float operands:
+	// x < y (true) contradicts x == y (true) and y < x (true).
+	if a.taken && b.taken {
+		if a.op == token.LSS && b.op == token.EQL {
+			if (sameStableCondExpr(a.x, b.x, 0) && sameStableCondExpr(a.y, b.y, 0)) ||
+				(sameStableCondExpr(a.x, b.y, 0) && sameStableCondExpr(a.y, b.x, 0)) {
+				return true
+			}
+		}
+		if b.op == token.LSS && a.op == token.EQL {
+			if (sameStableCondExpr(b.x, a.x, 0) && sameStableCondExpr(b.y, a.y, 0)) ||
+				(sameStableCondExpr(b.x, a.y, 0) && sameStableCondExpr(b.y, a.x, 0)) {
+				return true
+			}
+		}
+		if a.op == token.LSS && b.op == token.LSS {
+			if sameStableCondExpr(a.x, b.y, 0) && sameStableCondExpr(a.y, b.x, 0) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// infeasibleEdgeFromGo returns a CFG edge predicate that reports whether taking
+// edge from -> to is impossible on any execution path that ran goInstr, because:
+//  1. the edge's branch condition contradicts a dominating condition of goInstr
+//     (e.g. `if err == nil { go ... }; if err != nil { return err }`), or
+//  2. the branch tests a bool *ssa.Phi flag that is guaranteed to have the
+//     opposite value whenever goInstr ran (e.g. `started := false; if a { started = true; go ... }; if started { close(ch) }`).
+func infeasibleEdgeFromGo(goInstr *ssa.Go) func(from, to *ssa.BasicBlock) bool {
+	never := func(_, _ *ssa.BasicBlock) bool { return false }
+	// Do not compare conditions across loop iterations: one SSA value holds a
+	// fresh result on each pass.
+	if engine.Reaches(goInstr, goInstr, func(ssa.Instruction) bool { return false }, nil) {
+		return never
+	}
+	var goConds []normCond
+	engine.Conditions(goInstr, func(branch *ssa.If, taken bool) {
+		goConds = append(goConds, normalizeCond(branch, branch.Cond, taken))
+	})
+	if len(goConds) == 0 {
+		return never
+	}
+	cache := make(map[cfgEdge]bool)
+	return func(from, to *ssa.BasicBlock) bool {
+		if len(from.Instrs) == 0 || len(from.Succs) != 2 || from.Succs[0] == from.Succs[1] {
+			return false
+		}
+		branch, ok := from.Instrs[len(from.Instrs)-1].(*ssa.If)
+		if !ok {
+			return false
+		}
+		key := cfgEdge{from, to}
+		if res, seen := cache[key]; seen {
+			return res
+		}
+		taken := from.Succs[0] == to
+		nc := normalizeCond(branch, branch.Cond, taken)
+		infeasible := false
+		for _, gc := range goConds {
+			if contradictsNormCond(gc, nc) {
+				infeasible = true
+				break
+			}
+		}
+		if !infeasible && phiCorrelatedWithGo(branch.Cond, !taken, goInstr) {
+			infeasible = true
+		}
+		cache[key] = infeasible
+		return infeasible
+	}
+}
+
+// phiCorrelatedWithGo reports whether a branch condition (after peeling !) is
+// a bool *ssa.Phi that runs strictly after goInstr, is guaranteed to equal want
+// on every path from goInstr (including any subsequent loop iterations), and is
+// !want on at least one other incoming edge.
+func phiCorrelatedWithGo(cond ssa.Value, want bool, goInstr *ssa.Go) bool {
+	for {
+		un, ok := cond.(*ssa.UnOp)
+		if !ok || un.Op != token.NOT {
+			break
+		}
+		cond, want = un.X, !want
+	}
+	phi, ok := cond.(*ssa.Phi)
+	if !ok || len(phi.Edges) < 2 {
+		return false
+	}
+	noStop := func(ssa.Instruction) bool { return false }
+	if engine.Reaches(phi, goInstr, noStop, nil) {
+		return false
+	}
+	hasOpposite := false
+	reachedFromGo := false
+	for i, edge := range phi.Edges {
+		pred := phi.Block().Preds[i]
+		if len(pred.Instrs) == 0 {
+			return false
+		}
+		predTerm := pred.Instrs[len(pred.Instrs)-1]
+		fromGo := goInstr.Block() == pred || engine.Reaches(goInstr, predTerm, noStop, nil)
+		val, isBool := boolConstVal(edge)
+		if fromGo {
+			reachedFromGo = true
+			if !isBool || val != want {
+				return false
+			}
+		} else if isBool && val != want {
+			hasOpposite = true
+		}
+	}
+	return reachedFromGo && hasOpposite
+}
+
 // hasCorrelatedCondition reports whether goInstr and any receive/select on the
 // channel are controlled by two distinct *ssa.If branches testing the same
 // condition with the same polarity (e.g. `if async { go ... }; if async { <-ch }`).
@@ -967,6 +1188,141 @@ func hasCorrelatedCondition(goInstr *ssa.Go, recvOps []ssa.Instruction, selects 
 	return false
 }
 
+// sameStableCondExpr reports whether two SSA values are guaranteed to have the
+// same value without equating separate memory loads that could be mutated
+// between two branches.
+func sameStableCondExpr(a, b ssa.Value, depth int) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil || depth > 8 {
+		return false
+	}
+	switch x := a.(type) {
+	case *ssa.Const:
+		y, ok := b.(*ssa.Const)
+		if !ok {
+			return false
+		}
+		if x.IsNil() && y.IsNil() {
+			return true
+		}
+		return x.Value != nil && y.Value != nil &&
+			x.Value.Kind() == y.Value.Kind() &&
+			types.Identical(x.Type(), y.Type()) &&
+			constant.Compare(x.Value, token.EQL, y.Value)
+	case *ssa.BinOp:
+		y, ok := b.(*ssa.BinOp)
+		if !ok || x.Op != y.Op {
+			return false
+		}
+		if sameStableCondExpr(x.X, y.X, depth+1) && sameStableCondExpr(x.Y, y.Y, depth+1) {
+			return true
+		}
+		if x.Op == token.EQL || x.Op == token.NEQ {
+			return sameStableCondExpr(x.X, y.Y, depth+1) && sameStableCondExpr(x.Y, y.X, depth+1)
+		}
+		return false
+	case *ssa.UnOp:
+		y, ok := b.(*ssa.UnOp)
+		if !ok || x.Op != y.Op || x.Op == token.ARROW {
+			return false
+		}
+		if x.Op == token.MUL {
+			alloc, ok := x.X.(*ssa.Alloc)
+			return ok && x.X == y.X && isImmutableAllocForLoads(alloc, x, y)
+		}
+		return sameStableCondExpr(x.X, y.X, depth+1)
+	case *ssa.Call:
+		y, ok := b.(*ssa.Call)
+		if !ok {
+			return false
+		}
+		bx, ok1 := x.Call.Value.(*ssa.Builtin)
+		by, ok2 := y.Call.Value.(*ssa.Builtin)
+		if !ok1 || !ok2 || bx.Name() != by.Name() || (bx.Name() != "len" && bx.Name() != "cap") {
+			return false
+		}
+		if len(x.Call.Args) != 1 || len(y.Call.Args) != 1 {
+			return false
+		}
+		if !isStableLenType(x.Call.Args[0].Type()) {
+			return false
+		}
+		return sameStableCondExpr(x.Call.Args[0], y.Call.Args[0], depth+1)
+	}
+	return false
+}
+
+// isStableLenType reports whether len/cap of a value of type t cannot change
+// without replacing the SSA value itself (slices, arrays, and strings; not
+// maps or channels).
+func isStableLenType(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Slice, *types.Array:
+		return true
+	case *types.Basic:
+		return u.Info()&types.IsString != 0
+	}
+	return false
+}
+
+// isImmutableAllocForLoads reports whether alloc has a single store dominating
+// both loads and no other referrer that can write to or escape alloc.
+func isImmutableAllocForLoads(alloc *ssa.Alloc, a, b ssa.Instruction) bool {
+	refs := alloc.Referrers()
+	if refs == nil {
+		return false
+	}
+	var soleStore *ssa.Store
+	for _, ref := range *refs {
+		switch x := ref.(type) {
+		case *ssa.DebugRef:
+		case *ssa.UnOp:
+			if x.Op != token.MUL {
+				return false
+			}
+		case *ssa.Store:
+			if x.Addr != alloc || soleStore != nil {
+				return false
+			}
+			soleStore = x
+		case *ssa.MakeClosure:
+			fn, ok := x.Fn.(*ssa.Function)
+			if !ok {
+				return false
+			}
+			for i, bind := range x.Bindings {
+				if bind != alloc {
+					continue
+				}
+				fv := fn.FreeVars[i]
+				fvRefs := fv.Referrers()
+				if fvRefs == nil {
+					continue
+				}
+				for _, fvRef := range *fvRefs {
+					switch fx := fvRef.(type) {
+					case *ssa.DebugRef:
+					case *ssa.UnOp:
+						if fx.Op != token.MUL {
+							return false
+						}
+					default:
+						return false
+					}
+				}
+			}
+		default:
+			return false
+		}
+	}
+	return soleStore != nil && engine.Dominates(soleStore, a) && engine.Dominates(soleStore, b)
+}
+
 // sameCondExpr reports whether two SSA values represent the same condition
 // expression structurally (matching identical values, field loads, and
 // binary/unary comparisons).
@@ -986,7 +1342,10 @@ func sameCondExpr(a, b ssa.Value, depth int) bool {
 		if x.IsNil() && y.IsNil() {
 			return true
 		}
-		return x.Value != nil && y.Value != nil && constant.Compare(x.Value, token.EQL, y.Value)
+		return x.Value != nil && y.Value != nil &&
+			x.Value.Kind() == y.Value.Kind() &&
+			types.Identical(x.Type(), y.Type()) &&
+			constant.Compare(x.Value, token.EQL, y.Value)
 	case *ssa.BinOp:
 		y, ok := b.(*ssa.BinOp)
 		if !ok || x.Op != y.Op {

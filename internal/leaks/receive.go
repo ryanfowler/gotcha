@@ -74,7 +74,10 @@ func (c *checker) checkStuckReceiver(fn *ssa.Function, ch *ssa.MakeChan) {
 		call, ok := instr.(*ssa.Call)
 		return ok && isNoReturnCall(call) || slices.Contains(ends, instr)
 	}
-	blocked := func(from, to *ssa.BasicBlock) bool { return slices.Contains(ended, edge{from, to}) }
+	infeasible := infeasibleEdgeFromGo(r.start)
+	blocked := func(from, to *ssa.BasicBlock) bool {
+		return slices.Contains(ended, edge{from, to}) || infeasible(from, to)
+	}
 	for _, b := range fn.Blocks {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
 		if !ok || unreachableBlock(b) || !engine.Reaches(r.start, ret, stop, blocked) {
