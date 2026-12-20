@@ -297,7 +297,9 @@
   "repo": "kubernetes",
   "commit": "e848127a49452c72fad7b83d9bb606fea6e97c3a",
   "class": "guard",
-  "why": "stopWithStatus holds only the read lock, so two calls can run at the same time."
+  "why": "stopWithStatus holds only the read lock, so two calls can run at the same time.",
+  "at": ["pkg/scheduler/framework/runtime/waiting_pods_map.go:179"],
+  "found": "goroutine-race"
  },
  {
   "repo": "kubernetes",
@@ -513,7 +515,8 @@
   "repo": "tailscale",
   "commit": "4cccd15eeb13d5d7f8f831e5406a567b8f18378b",
   "class": "guard",
-  "why": "Some functions read b.appConnector without the lock."
+  "why": "Some functions read b.appConnector without the lock.",
+  "found": "protected-data"
  },
  {
   "repo": "tailscale",
@@ -621,7 +624,8 @@
   "repo": "kubernetes",
   "commit": "6a194182a141665cfcb9b03815d77cd1e468d34e",
   "class": "guard",
-  "why": "ListedPaths reads the paths without the lock."
+  "why": "ListedPaths reads the paths without the lock.",
+  "found": "unlocked-access-outlier"
  },
  {
   "repo": "kubernetes",
@@ -645,7 +649,9 @@
   "repo": "kubernetes",
   "commit": "d567d61aa5658e7e2f585a83470dfd2fc30abccc",
   "class": "guard",
-  "why": "getAllocations reads two fields before it locks the mutex."
+  "why": "getAllocations reads two fields before it locks the mutex.",
+  "at": ["pkg/controller/endpointslice/topologycache/topologycache.go:274"],
+  "found": "unlocked-field-access"
  },
  {
   "repo": "kubernetes",

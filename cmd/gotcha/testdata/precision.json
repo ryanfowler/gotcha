@@ -67,6 +67,13 @@
       },
       {
         "rule": "write-under-rlock",
+        "file": "agent/consul/controller/queue/rate.go",
+        "symbol": "(*ratelimiter[T]).NextRetry:ratelimiter.failures",
+        "code": "r.failures[request.Key()] = r.failures[request.Key()] + 1",
+        "why": "NextRetry writes the map with only a read lock. Two calls can write it at the same time, and the program then stops."
+      },
+      {
+        "rule": "write-under-rlock",
         "file": "agent/token/persistence.go",
         "symbol": "(*Store).Load:Store.persistence",
         "code": "t.persistence = nil",
@@ -679,6 +686,20 @@
         "symbol": "(*retryAfterTracker).retryAfterS:retryAfterTracker.currentDelay",
         "code": "minD := max(notFoundRetryUnknownMinSeconds, t.currentDelay/2)",
         "why": "The function releases the lock and then reads t.currentDelay. Another request can change the field between the reads."
+      },
+      {
+        "rule": "unlocked-field-access",
+        "file": "lib/discover/manager.go",
+        "symbol": "(*manager).ChildErrors:manager.finders",
+        "code": "children := make(map[string]error, len(m.finders))",
+        "why": "ChildErrors reads the length of the map before it takes the lock. addLocked can write the map at the same time."
+      },
+      {
+        "rule": "unlocked-field-access",
+        "file": "lib/model/model.go",
+        "symbol": "(*model).ScanFolders:model.folderCfgs",
+        "code": "errors := make(map[string]error, len(m.folderCfgs))",
+        "why": "ScanFolders reads the length of the map after it releases the lock. A change of the configuration can write the map at the same time."
       }
     ]
   },

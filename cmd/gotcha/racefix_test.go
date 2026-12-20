@@ -201,42 +201,51 @@ func findingsBefore(t *testing.T, repo string, fix raceFix, rules string) ([]rep
 			dirs[root] = append(dirs[root], pattern)
 		}
 	}
+	relative := func(file string) string {
+		if rel, err := filepath.Rel(tree, file); err == nil {
+			return filepath.ToSlash(rel)
+		}
+		return file
+	}
 	var findings []report.Finding
 	for root, patterns := range dirs {
-		out := filepath.Join(t.TempDir(), "findings.json")
 		t.Chdir(root)
-		args := append([]string{"-config=", "-enable=" + rules, "-format=json", "-out=" + out}, patterns...)
-		status, _, errOut := gotcha(t, append([]string{"-include-tests"}, args...)...)
-		if status != exitClean && status != exitFindings {
-			// The test files of an old commit can have type errors with the
-			// installed version of Go.
-			status, _, errOut = gotcha(t, args...)
-		}
-		if status != exitClean && status != exitFindings {
-			return nil, errors.New(firstLine(errOut))
-		}
-		data, err := os.ReadFile(out)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var doc struct {
-			Findings []report.Finding `json:"findings"`
-		}
-		if err := json.Unmarshal(data, &doc); err != nil {
-			t.Fatal(err)
-		}
-		relative := func(file string) string {
-			if rel, err := filepath.Rel(tree, file); err == nil {
-				return filepath.ToSlash(rel)
+		// The accesses of tests count in the statistics of the locks module, so
+		// a run with the tests can miss a finding of a run without them. The
+		// test files of an old commit can also have type errors with the
+		// installed version of Go: one complete run is enough.
+		complete := false
+		var problem error
+		for _, tests := range []string{"-include-tests=false", "-include-tests"} {
+			out := filepath.Join(t.TempDir(), "findings.json")
+			args := append([]string{tests, "-config=", "-enable=" + rules, "-format=json", "-out=" + out}, patterns...)
+			status, _, errOut := gotcha(t, args...)
+			if status != exitClean && status != exitFindings {
+				problem = errors.New(firstLine(errOut))
+				continue
 			}
-			return file
-		}
-		for _, f := range doc.Findings {
-			f.File = relative(f.File)
-			for i := range f.Evidence {
-				f.Evidence[i].File = relative(f.Evidence[i].File)
+			complete = true
+			data, err := os.ReadFile(out)
+			if err != nil {
+				t.Fatal(err)
 			}
-			findings = append(findings, f)
+			var doc struct {
+				Findings []report.Finding `json:"findings"`
+			}
+			if err := json.Unmarshal(data, &doc); err != nil {
+				t.Fatal(err)
+			}
+			findings = append(findings, doc.Findings...)
+		}
+		if !complete {
+			return nil, problem
+		}
+	}
+	for i := range findings {
+		f := &findings[i]
+		f.File = relative(f.File)
+		for j := range f.Evidence {
+			f.Evidence[j].File = relative(f.Evidence[j].File)
 		}
 	}
 	return findings, nil

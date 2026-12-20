@@ -116,6 +116,9 @@ func TestRaceBench(t *testing.T) {
 				if onChangedLine(f, lines) && f.Rule != race.Other {
 					rules = append(rules, f.Rule)
 					t.Logf("%s:%d: %s [%s]", f.File, f.Line, f.Message, f.Rule)
+				} else if race.Found == "" && nearChangedLine(f, lines) {
+					// The fix can add the lock some lines before the access.
+					t.Logf("near the change, add the line to \"at\" if it is the race: %s:%d: %s [%s]", f.File, f.Line, f.Message, f.Rule)
 				}
 			}
 			if len(rules) > 0 {
@@ -136,6 +139,17 @@ func TestRaceBench(t *testing.T) {
 		all += total[class]
 	}
 	t.Logf("%-8s found %d of %d", "all", foundAll, all)
+}
+
+// nearChangedLine reports whether the finding is close to a line of the commit.
+func nearChangedLine(f report.Finding, lines map[string]map[int]bool) bool {
+	const distance = 15
+	for n := range lines[f.File] {
+		if f.Line-n <= distance && n-f.Line <= distance {
+			return true
+		}
+	}
+	return false
 }
 
 // onChangedLine reports whether the defect of a finding is on one of the
