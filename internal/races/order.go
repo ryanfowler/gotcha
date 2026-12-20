@@ -198,6 +198,11 @@ func (o *orders) call(instr ssa.CallInstruction) order {
 		}
 		return unknownOrder
 	}
+	if !common.IsInvoke() && (isNamed(common.Value.Type(), "context", "CancelFunc") || isNamed(common.Value.Type(), "context", "CancelCauseFunc")) {
+		if cancelFuncOriginatesFromContext(common.Value) {
+			return order{release: byCancel | bySignal}
+		}
+	}
 	callees := o.prog.Callees(instr)
 	if len(callees) == 0 && o.prog.CanResolveDynamic(instr) {
 		callees = wrappedCallees(o.prog.CallGraph(), instr)
