@@ -1115,7 +1115,7 @@ func (c *checker) racesWithStarter(s *summary, g spawn, x, y access) silence {
 		return silentReturn
 	}
 	// Can an event after y be seen before x?
-	if !x.enter.has(relevant(y.release, x)) {
+	if !c.entersWithoutStarter(s, g, x, relevant(y.release, x), y, after) {
 		return silentWait
 	}
 	return racy
@@ -1266,6 +1266,20 @@ func sameCell(a, b ssa.Value) bool {
 		return ok && types.Identical(x.X.Type(), y.X.Type())
 	}
 	return false
+}
+
+// entersWithoutStarter reports whether access x in goroutine g can run without
+// waiting on any signal in after that can come from s.fn after y.at (or from a
+// caller after s.fn returns).
+func (c *checker) entersWithoutStarter(s *summary, g spawn, x access, after channel, y access, xRelease channel) bool {
+	if x.enter.has(after) {
+		return true
+	}
+	if x.bodyAt == nil || g.body == nil || !x.calleeEnter.has(after) || !x.enter.has(after&^bySignal) {
+		return false
+	}
+	f := c.flow(g.body)
+	return f != nil && f.enters(x.bodyAt, after, c.starterAfterHearing(s, g, y.at, x.bodyAt, xRelease))
 }
 
 // entersWithoutHearing reports whether access a in listener can run without
