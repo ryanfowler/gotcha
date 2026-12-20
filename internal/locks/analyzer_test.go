@@ -1470,6 +1470,264 @@ func (s *Service) Neg() {
 	}
 	defer cleanup()
 	cfg := locks.DefaultConfig()
+	cfg.DominanceRatio = 0.5
+	cfg.Rules = map[string]bool{
+		report.RuleUnlockedFieldAccess: true,
+		report.RuleUnlockedOutlier:     true,
+	}
+	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+}
+
+func TestOutlierPointerMutexAlloc(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import "sync"
+
+type PtrMutexSvc struct {
+	mu      *sync.Mutex
+	configs map[int]int
+}
+
+func publishPtrMutex(s *PtrMutexSvc) {
+	go s.loop()
+}
+
+func pubAny(x any) {
+	publishPtrMutex(x.(*PtrMutexSvc))
+}
+
+var sharedPtrMutex PtrMutexSvc
+
+// Safe: writes field immediately before allocating pointer mutex in same block.
+func (s *PtrMutexSvc) ProvisionBefore() {
+	s.configs = make(map[int]int)
+	s.mu = new(sync.Mutex)
+}
+
+// Safe: allocates pointer mutex with &sync.Mutex{} then initializes field using builtin len.
+func (s *PtrMutexSvc) ProvisionAfter(m map[int]int) {
+	s.mu = &sync.Mutex{}
+	s.configs = make(map[int]int, len(m))
+	defer publishPtrMutex(s)
+}
+
+// Unsafe: conditional mutex allocation in another block must not suppress earlier access.
+func (s *PtrMutexSvc) BadLazyAlloc(cond bool) {
+	s.configs = nil // want "PtrMutexSvc.configs is written without holding PtrMutexSvc.mu"
+	if cond {
+		s.mu = new(sync.Mutex)
+	}
+}
+
+// Unsafe: goroutine launched between mutex allocation and field write.
+func (s *PtrMutexSvc) BadAfterGo() {
+	s.mu = new(sync.Mutex)
+	go s.loop()
+	s.configs = nil // want "PtrMutexSvc.configs is written without holding PtrMutexSvc.mu"
+}
+
+// Unsafe: call between mutex allocation and field write may publish s.
+func (s *PtrMutexSvc) BadAfterPublish() {
+	s.mu = new(sync.Mutex)
+	publishPtrMutex(s)
+	s.configs = nil // want "PtrMutexSvc.configs is written without holding PtrMutexSvc.mu"
+}
+
+// Unsafe: call passing s before field write may publish s.
+func (s *PtrMutexSvc) BadBeforePublish() {
+	publishPtrMutex(s)
+	s.configs = nil // want "PtrMutexSvc.configs is written without holding PtrMutexSvc.mu"
+	s.mu = new(sync.Mutex)
+}
+
+// Unsafe: publication before mutex allocation with access after allocation.
+func (s *PtrMutexSvc) BadPublishBeforeAllocAfterAccess() {
+	publishPtrMutex(s)
+	s.mu = new(sync.Mutex)
+	s.configs = nil // want "PtrMutexSvc.configs is written without holding PtrMutexSvc.mu"
+}
+
+// Unsafe: loop publishes on iteration 0 before iteration 1 writes s.configs.
+func (s *PtrMutexSvc) BadLoopPublish() {
+	for i := 0; i < 2; i++ {
+		s.mu = new(sync.Mutex)
+		s.configs = nil // want "PtrMutexSvc.configs is written without holding PtrMutexSvc.mu"
+		publishPtrMutex(s)
+	}
+}
+
+// Unsafe: interface boxing publication before access.
+func (s *PtrMutexSvc) BadInterfaceBoxPublish() {
+	pubAny(s)
+	s.configs = nil // want "PtrMutexSvc.configs is written without holding PtrMutexSvc.mu"
+	s.mu = new(sync.Mutex)
+}
+
+// Unsafe: channel send before access.
+func (s *PtrMutexSvc) BadChanSendBefore(out chan *PtrMutexSvc) {
+	out <- s
+	s.configs = nil // want "PtrMutexSvc.configs is written without holding PtrMutexSvc.mu"
+	s.mu = new(sync.Mutex)
+}
+
+// Unsafe: channel send between allocation and access.
+func (s *PtrMutexSvc) BadChanSendBetween(out chan *PtrMutexSvc) {
+	s.mu = new(sync.Mutex)
+	out <- s
+	s.configs = nil // want "PtrMutexSvc.configs is written without holding PtrMutexSvc.mu"
+}
+
+// Unsafe: global struct unrelated to receiver.
+func (s *PtrMutexSvc) BadGlobalStruct() {
+	sharedPtrMutex.configs = nil // want "PtrMutexSvc.configs is written without holding PtrMutexSvc.mu"
+	sharedPtrMutex.mu = new(sync.Mutex)
+}
+
+// Unsafe: prior guard release before re-allocating mutex.
+func (s *PtrMutexSvc) BadPriorRelease() {
+	s.mu.Lock()
+	s.mu.Unlock()
+	s.mu = new(sync.Mutex)
+	s.configs = nil // want "PtrMutexSvc.configs is written without holding PtrMutexSvc.mu"
+}
+
+func (s *PtrMutexSvc) loop() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.configs[0] = 1
+}
+
+func (s *PtrMutexSvc) Get(k int) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.configs[k]
+}
+
+func (s *PtrMutexSvc) Set(k, v int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.configs[k] = v
+}
+
+func (s *PtrMutexSvc) Del(k int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.configs, k)
+}
+
+func (s *PtrMutexSvc) Len() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.configs)
+}
+
+func (s *PtrMutexSvc) Has(k int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.configs[k]
+	return ok
+}
+
+func (s *PtrMutexSvc) Clear() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.configs = nil
+}
+
+func (s *PtrMutexSvc) Reset() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.configs = make(map[int]int)
+}
+
+func (s *PtrMutexSvc) Copy() map[int]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.configs
+}
+
+func (s *PtrMutexSvc) Empty() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.configs) == 0
+}
+
+func (s *PtrMutexSvc) Clone() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.configs) + 1
+}
+
+func (s *PtrMutexSvc) Count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.configs) + 2
+}
+
+func (s *PtrMutexSvc) Swap(m map[int]int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.configs = m
+}
+
+func (s *PtrMutexSvc) Keys() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for range s.configs {
+		n++
+	}
+	return n
+}
+
+func (s *PtrMutexSvc) Values() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, v := range s.configs {
+		n += v
+	}
+	return n
+}
+
+func (s *PtrMutexSvc) First() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.configs[1]
+}
+
+func (s *PtrMutexSvc) Second() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.configs[2]
+}
+
+func (s *PtrMutexSvc) Third() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.configs[3]
+}
+
+func (s *PtrMutexSvc) Fourth() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.configs[4]
+}
+
+func (s *PtrMutexSvc) Fifth() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.configs[5] + s.configs[6] + s.configs[7] + s.configs[8] + s.configs[9] + s.configs[10] + s.configs[11]
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cfg := locks.DefaultConfig()
+	cfg.DominanceRatio = 0.5
 	cfg.Rules = map[string]bool{
 		report.RuleUnlockedFieldAccess: true,
 		report.RuleUnlockedOutlier:     true,
