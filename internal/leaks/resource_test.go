@@ -1972,3 +1972,236 @@ func SafeFetchReturnAlways(url string) (*http.Response, error) {
 }
 `)
 }
+
+func TestOpenInRootAndBoundCloseLeaks(t *testing.T) {
+	runRule(t, report.RuleResourceLeak, `package p
+
+import (
+	"errors"
+	"io"
+	"os"
+)
+
+// --- Positives ---
+
+func LeakOpenInRoot(dir, name string) error {
+	f, err := os.OpenInRoot(dir, name) // want "the file from OpenInRoot is not closed"
+	if err != nil {
+		return err
+	}
+	_, err = io.ReadAll(f)
+	return err
+}
+
+func LeakBoundMethodEarlyReturn(path string, fail bool) error {
+	f, err := os.Open(path) // want "the file from Open is not closed"
+	if err != nil {
+		return err
+	}
+	closer := f.Close
+	if fail {
+		return errors.New("early")
+	}
+	defer closer()
+	_, err = io.ReadAll(f)
+	return err
+}
+
+func LeakUnusedBoundMethod(path string) error {
+	f, err := os.Open(path) // want "the file from Open is not closed"
+	if err != nil {
+		return err
+	}
+	_ = f.Close
+	_, err = io.ReadAll(f)
+	return err
+}
+
+// Early return before an unconditional defer-closure helper gets defer-Close
+// advice (proving the defer closure was classified as a release, not unknown).
+func LeakEarlyBeforeDeferClosureHelper(path string, fail bool) error {
+	f, err := os.Open(path) // want "call defer Close after the error check"
+	if err != nil {
+		return err
+	}
+	if fail {
+		return errors.New("early")
+	}
+	defer func() {
+		closeFileHelper(f)
+	}()
+	_, err = io.ReadAll(f)
+	return err
+}
+
+// Early return before a conditional defer-closure helper keeps path-specific
+// advice (the conditional closure is NOT misclassified as an unconditional release).
+func LeakEarlyBeforeConditionalDeferClosureHelper(path string, fail, flag bool) error {
+	f, err := os.Open(path) // want "call Close before returning on this path"
+	if err != nil {
+		return err
+	}
+	if fail {
+		return errors.New("early")
+	}
+	defer func() {
+		if flag {
+			closeFileHelper(f)
+		}
+	}()
+	_, err = io.ReadAll(f)
+	return err
+}
+
+// Calling Close on io.NopCloser(f) does not close f.
+func LeakBorrowedNopCloserBoundClose(path string) error {
+	f, err := os.Open(path) // want "the file from Open is not closed"
+	if err != nil {
+		return err
+	}
+	nc := io.NopCloser(f)
+	closer := nc.Close
+	defer closer()
+	_, err = io.ReadAll(nc)
+	return err
+}
+
+// --- Negatives ---
+
+func SafeOpenInRootDefer(dir, name string) error {
+	f, err := os.OpenInRoot(dir, name)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = io.ReadAll(f)
+	return err
+}
+
+// Bound method value defer (closer := f.Close; defer closer()) is recognized as a release.
+func SafeBoundMethodDefer(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	closer := f.Close
+	defer closer()
+	_, err = io.ReadAll(f)
+	return err
+}
+
+// Complementary integer conditions close on every feasible path.
+func SafeBoundMethodComplementaryCond(path string, n int) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	closer := f.Close
+	if n > 0 {
+		defer closer()
+	}
+	_, _ = f.Stat()
+	if n <= 0 {
+		_ = closer()
+	}
+	return nil
+}
+
+func SafeBoundMethodMultiCall(path string, fast bool) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	closer := f.Close
+	if fast {
+		return closer()
+	}
+	_, err = io.ReadAll(f)
+	_ = closer()
+	return err
+}
+
+func SafeBoundMethodEscape(path string, register func(func() error)) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	register(f.Close)
+	_, err = io.ReadAll(f)
+	return err
+}
+
+func closeFileHelper(f *os.File) {
+	if f != nil {
+		_ = f.Close()
+	}
+}
+
+// Defer closure calling a same-package release helper.
+func SafeDeferClosureHelper(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		closeFileHelper(f)
+	}()
+	_, err = io.ReadAll(f)
+	return err
+}
+`)
+
+	runRule(t, report.RuleHTTPBodyLeak, `package p
+
+import (
+	"errors"
+	"io"
+	"net/http"
+)
+
+func LeakHTTPBoundCloseEarlyReturn(url string, fail bool) error {
+	resp, err := http.Get(url) // want "HTTP response body"
+	if err != nil {
+		return err
+	}
+	closer := resp.Body.Close
+	if fail {
+		return errors.New("early")
+	}
+	defer closer()
+	_, err = io.ReadAll(resp.Body)
+	return err
+}
+
+func LeakHTTPUnusedBoundClose(url string) error {
+	resp, err := http.Get(url) // want "HTTP response body"
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close
+	_, err = io.ReadAll(resp.Body)
+	return err
+}
+
+func SafeHTTPBoundCloseDefer(url string) error {
+	resp, err := http.Get(url)
+	if err != nil {
+		return err
+	}
+	closer := resp.Body.Close
+	defer closer()
+	_, err = io.ReadAll(resp.Body)
+	return err
+}
+
+func SafeHTTPBoundCloseEscape(url string, register func(func() error)) error {
+	resp, err := http.Get(url)
+	if err != nil {
+		return err
+	}
+	register(resp.Body.Close)
+	_, err = io.ReadAll(resp.Body)
+	return err
+}
+`)
+}

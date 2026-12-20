@@ -378,6 +378,13 @@ func inspectHTTPResp(fn *ssa.Function, resp ssa.Value, acq *acquisition) (bodyVa
 				} else {
 					acq.addUnknown(x, activePhi)
 				}
+			case *ssa.TypeAssert:
+				// go/ssa emits a discarded typeassert v.(I) as a nil check before
+				// creating a bound interface method closure (e.g. resp.Body.Close).
+				if !x.CommaOk && x.X == v && types.IsInterface(x.AssertedType) && types.AssignableTo(v.Type(), x.AssertedType) && (x.Referrers() == nil || len(*x.Referrers()) == 0) {
+					continue
+				}
+				acq.addUnknown(x, activePhi)
 			case *ssa.Return:
 				if slices.Contains(x.Results, v) {
 					acq.addTransfer(x, activePhi)
@@ -431,6 +438,16 @@ func inspectHTTPResp(fn *ssa.Function, resp ssa.Value, acq *acquisition) (bodyVa
 				if x.Val == v && x.Parent() == fn {
 					if alloc, ok := x.Addr.(*ssa.Alloc); ok && soleAllocStore(fn, alloc) == x {
 						visitBodyCell(fn, alloc, x, acq, activePhi, visitBody)
+						continue
+					}
+				}
+				acq.addUnknown(x, activePhi)
+			case *ssa.MakeClosure:
+				if isBoundMethod(x, v, []string{"Close"}) {
+					if calls, ok := boundReleaseCalls(x); ok {
+						for _, ci := range calls {
+							acq.addRelease(ci, activePhi)
+						}
 						continue
 					}
 				}
