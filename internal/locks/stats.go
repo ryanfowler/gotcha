@@ -203,15 +203,74 @@ func (r *runner) isBeforeUseOutlier(a *access, g guardID) bool {
 	if fn == nil || fn.Parent() != nil || fn.Signature.Recv() == nil || r.spawned[fn] {
 		return false
 	}
+	if !a.touch.BaseOK || a.touch.Base.IsGlobal() || a.touch.Base.ParamIdx != 0 {
+		return false
+	}
+	if r.guardAllocatedForAccess(a, g) {
+		return true
+	}
 	switch strings.ToLower(fn.Name()) {
 	case "init", "initialize", "setup":
 	default:
 		return false
 	}
-	if !a.touch.BaseOK || a.touch.Base.IsGlobal() || a.touch.Base.ParamIdx != 0 {
+	return noGoBefore(a.touch.At(), nil)
+}
+
+// guardAllocatedForAccess reports whether fn allocates the pointer mutex guard
+// g (e.g. `s.mu = new(sync.Mutex)` or `&sync.Mutex{}`) on the receiver before
+// any publication or goroutine launch:
+//   - a.touch precedes `s.mu = new(sync.Mutex)` in the same basic block; or
+//   - `s.mu = new(sync.Mutex)` dominates a.touch.
+//
+// In both cases, no goroutine launch and no escape of the receiver (via go,
+// channel send, store to non-local memory, or non-builtin call, including
+// across loop back-edges) may precede a.touch.
+func (r *runner) guardAllocatedForAccess(a *access, g guardID) bool {
+	if g.global || strings.HasPrefix(g.name, "^") || strings.Contains(g.name, ".") {
 		return false
 	}
-	return noGoBefore(a.touch.At(), nil)
+	fn := a.touch.Fn
+	if a.touch.Addr == nil || len(fn.Params) == 0 || !sameAddrExpr(a.touch.Addr.X, fn.Params[0]) {
+		return false
+	}
+	at := a.touch.At()
+	if !noGoBefore(at, nil) {
+		return false
+	}
+	escapes := engine.CallEscapes(fn.Params[0], func(call *ssa.Call, _ int) bool {
+		_, isBuiltin := call.Call.Value.(*ssa.Builtin)
+		return !isBuiltin
+	})
+	for _, esc := range escapes {
+		if engine.MayPrecede(esc, at, nil) {
+			return false
+		}
+	}
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			st, ok := instr.(*ssa.Store)
+			if !ok {
+				continue
+			}
+			fa, ok := st.Addr.(*ssa.FieldAddr)
+			if !ok || !sameAddrExpr(fa.X, fn.Params[0]) {
+				continue
+			}
+			fv, ok := engine.FieldVar(fa)
+			if !ok || fv.Name() != g.name {
+				continue
+			}
+			alloc, ok := st.Val.(*ssa.Alloc)
+			if !ok || alloc.Parent() != fn {
+				continue
+			}
+			if (st.Block() == at.Block() && engine.Dominates(at, st)) || engine.Dominates(st, at) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func noGoBefore(at, stop ssa.Instruction) bool {
