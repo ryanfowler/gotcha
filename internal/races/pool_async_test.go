@@ -1,0 +1,306 @@
+package races_test
+
+import (
+	"testing"
+
+	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/ryanfowler/gotcha/internal/races"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// TestPoolAsyncConsumers tests buffers retained by asynchronous consumers:
+// early pool return, deferred return, retry, cloned payload, explicit
+// completion, and exclusive handoff.
+func TestPoolAsyncConsumers(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"poolasync/poolasync.go": `package poolasync
+
+import (
+	"bytes"
+	"io"
+	"net/http"
+	"slices"
+	"sync"
+)
+
+var bufPool = sync.Pool{
+	New: func() any { return new(bytes.Buffer) },
+}
+
+type job struct {
+	payload []byte
+}
+
+// --- Positives ---
+
+// 1. Early pool return before http.Client.Do reads req.Body wrapping buf.Bytes().
+func EarlyPutBeforeHTTPDo(client *http.Client, url string) error {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.WriteString("hello")
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		bufPool.Put(buf)
+		return err
+	}
+	bufPool.Put(buf)
+	resp, err := client.Do(req) // want "used here after being put into sync.Pool"
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	return nil
+}
+
+// 2. Deferred pool return while returning an io.ReadCloser wrapping buf.Bytes().
+func DeferPutReturningReader() io.ReadCloser {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.WriteString("data")
+	defer bufPool.Put(buf)
+	return io.NopCloser(bytes.NewReader(buf.Bytes())) // want "is returned here, but deferred sync.Pool.Put"
+}
+
+// 3. Deferred pool return after sending pooled slice to async channel consumer.
+func DeferPutChannelConsumer(ch chan<- []byte) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.WriteString("msg")
+	defer bufPool.Put(buf) // want "returned to sync.Pool while an asynchronous consumer still holds an alias"
+	ch <- buf.Bytes()
+}
+
+// 4. Deferred pool return after sending struct holding pooled slice on channel.
+func DeferPutStructChannelConsumer(ch chan<- *job) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.WriteString("msg")
+	defer bufPool.Put(buf) // want "returned to sync.Pool while an asynchronous consumer still holds an alias"
+	ch <- &job{payload: buf.Bytes()}
+}
+
+// 5. Direct pool return after launching goroutine using pooled buffer without wait.
+func DirectPutGoroutineConsumer(consume func([]byte)) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.WriteString("msg")
+	go consume(buf.Bytes())
+	bufPool.Put(buf) // want "returned to sync.Pool while an asynchronous consumer still holds an alias"
+}
+
+// 6. Struct sent by value on channel with deferred Put.
+func DeferPutStructValueChannelConsumer(ch chan<- job) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.WriteString("msg")
+	defer bufPool.Put(buf) // want "returned to sync.Pool while an asynchronous consumer still holds an alias"
+	ch <- job{payload: buf.Bytes()}
+}
+
+// 7. Defer Put registered AFTER send still runs before consumer finishes.
+func DeferPutAfterSend(ch chan<- []byte) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.WriteString("msg")
+	ch <- buf.Bytes()
+	defer bufPool.Put(buf) // want "returned to sync.Pool while an asynchronous consumer still holds an alias"
+}
+
+// 8. Unrelated mutex lock does NOT wait for async consumer completion.
+func PutAfterUnrelatedMutex(ch chan<- []byte, mu *sync.Mutex) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.WriteString("msg")
+	ch <- buf.Bytes()
+	mu.Lock()
+	mu.Unlock()
+	bufPool.Put(buf) // want "returned to sync.Pool while an asynchronous consumer still holds an alias"
+}
+
+// 9. LIFO defer ordering: defer wg.Wait() registered BEFORE defer Put runs AFTER Put!
+func DeferPutBeforeDeferWaitLIFO(consume func([]byte)) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.WriteString("msg")
+	var wg sync.WaitGroup
+	wg.Add(1)
+	defer wg.Wait()
+	defer bufPool.Put(buf) // want "returned to sync.Pool while an asynchronous consumer still holds an alias"
+	go func(b []byte) {
+		defer wg.Done()
+		consume(b)
+	}(buf.Bytes())
+}
+
+// 10. Retry loop: putting buffer back before retrying client.Do(req).
+func RetryWithEarlyPut(client *http.Client, url string) error {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.WriteString("retry-body")
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		bufPool.Put(buf)
+		return err
+	}
+	bufPool.Put(buf)
+	for i := 0; i < 2; i++ {
+		resp, err := client.Do(req) // want "used here after being put into sync.Pool"
+		if err == nil {
+			resp.Body.Close()
+			return nil
+		}
+	}
+	return nil
+}
+
+// --- Negatives ---
+
+// Safe: non-blocking select puts buffer only on default (send did not happen).
+func SafeNonBlockingSelectDefaultPut(ch chan<- []byte) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.WriteString("msg")
+	select {
+	case ch <- buf.Bytes():
+		return
+	default:
+		bufPool.Put(buf)
+	}
+}
+
+// Safe: loop reacquires fresh buffer each iteration; transfers or puts independently.
+func SafeLoopFreshBuffer(ch chan<- []byte, items []string) {
+	for _, s := range items {
+		buf := bufPool.Get().(*bytes.Buffer)
+		buf.Reset()
+		buf.WriteString(s)
+		if len(s) > 0 {
+			ch <- buf.Bytes()
+			continue
+		}
+		bufPool.Put(buf)
+	}
+}
+
+// Safe: struct field overwritten with clone before send.
+func SafeStructFieldOverwrittenWithClone(ch chan<- *job) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.WriteString("msg")
+	defer bufPool.Put(buf)
+	j := &job{payload: buf.Bytes()}
+	j.payload = bytes.Clone(buf.Bytes())
+	ch <- j
+}
+
+// Safe: reading req.Method (non-Body metadata) after Put.
+func SafeReadReqMethodAfterPut(url string) (string, error) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.WriteString("hello")
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		bufPool.Put(buf)
+		return "", err
+	}
+	bufPool.Put(buf)
+	return req.Method, nil
+}
+
+// Safe: whole-struct overwrite detaches backing storage before Put.
+func SafeWholeStructDetachBeforePut(ch chan<- []byte) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.WriteString("msg")
+	ch <- buf.Bytes()
+	*buf = bytes.Buffer{}
+	bufPool.Put(buf)
+}
+
+// Safe: goroutine only evaluates len(slice), never reads backing storage.
+func SafeGoroutineLenOnly(out chan<- int) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.WriteString("msg")
+	defer bufPool.Put(buf)
+	go func(b []byte) {
+		out <- len(b)
+	}(buf.Bytes())
+}
+
+// Safe: LIFO defer ordering where defer wg.Wait() is registered AFTER defer Put.
+func SafeLIFODeferWaitRunsBeforePut(consume func([]byte)) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.WriteString("msg")
+	var wg sync.WaitGroup
+	wg.Add(1)
+	defer bufPool.Put(buf)
+	defer wg.Wait()
+	go func(b []byte) {
+		defer wg.Done()
+		consume(b)
+	}(buf.Bytes())
+}
+
+// Safe: cloned payload sent to channel consumer.
+func SafeClonedPayload(ch chan<- []byte) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.WriteString("msg")
+	defer bufPool.Put(buf)
+	ch <- bytes.Clone(buf.Bytes())
+}
+
+// Safe: cloned slice via slices.Clone sent to channel consumer.
+func SafeSlicesClonedPayload(ch chan<- []byte) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.WriteString("msg")
+	defer bufPool.Put(buf)
+	ch <- slices.Clone(buf.Bytes())
+}
+
+// Safe: explicit completion wait before returning buffer to pool.
+func SafeExplicitCompletionChannel(ch chan<- []byte, ack <-chan struct{}) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.WriteString("msg")
+	ch <- buf.Bytes()
+	<-ack
+	bufPool.Put(buf)
+}
+
+// Safe: explicit WaitGroup join before deferred Put runs.
+func SafeExplicitCompletionWG(consume func([]byte)) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.WriteString("msg")
+	defer bufPool.Put(buf)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func(b []byte) {
+		defer wg.Done()
+		consume(b)
+	}(buf.Bytes())
+	wg.Wait()
+}
+
+// Safe: exclusive handoff (buffer is not returned to pool).
+func SafeExclusiveHandoff(ch chan<- []byte) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.WriteString("msg")
+	ch <- buf.Bytes()
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RulePoolUseAfterPut: true}})
+	analysistest.Run(t, dir, diagOnly(a), "poolasync")
+}
