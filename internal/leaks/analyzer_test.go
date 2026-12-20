@@ -494,6 +494,34 @@ func SafeHelperErrorCheck(url string) error {
 	defer resp.Body.Close()
 	return nil
 }
+
+func SafeHTTPWrappedErrorCheck(url string) error {
+	resp, err := http.Get(url)
+	if err != nil {
+		err = io.ErrUnexpectedEOF
+	}
+	if err != nil {
+		return err
+	}
+	return resp.Body.Close()
+}
+
+func LeakHTTPBoolPhiLoopAfterCall(url string) error {
+	resp, err := http.Get(url) // want "HTTP response body"
+	first := true
+	for {
+		if err != nil {
+			return err
+		}
+		if first && resp.StatusCode == 500 {
+			return io.EOF
+		}
+		if !first {
+			return resp.Body.Close()
+		}
+		first = false
+	}
+}
 `,
 	})
 	if err != nil {
