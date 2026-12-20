@@ -89,7 +89,7 @@ var flagGroups = []struct {
 	names []string
 }{
 	{"Rule selection", []string{"enable", "disable", "include-tests"}},
-	{"Output", []string{"format", "out", "color", "fix", "export-ui-data", "explain-race"}},
+	{"Output", []string{"format", "out", "color", "fix", "export-ui-data", "explain", "explain-race"}},
 	{"Web UI", []string{"serve", "port", "from-json"}},
 	{"Filtering & baselines", []string{"baseline", "write-baseline", "diff-base", "changed-files", "confidence"}},
 	{"Performance & config", []string{"config", "cache", "cache-dir", "jobs"}},

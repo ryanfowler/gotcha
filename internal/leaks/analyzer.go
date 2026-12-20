@@ -36,6 +36,11 @@ type Config struct {
 	IncludeTests bool
 	// Rules selects which rules to run. A nil map enables all rules.
 	Rules map[string]bool
+	// Trace optionally records explanation decisions at a targeted file:line.
+	// Nil disables all explanation tracing with zero overhead.
+	Trace func(token.Position, string)
+	// MarkFile optionally records analyzed file paths for -explain diagnostics.
+	MarkFile func(string)
 }
 
 func (c Config) enabled(rule string) bool {
@@ -73,6 +78,11 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 				prog:     prog,
 				reported: make(map[token.Pos]bool),
 			}
+			if cfg.MarkFile != nil {
+				for _, file := range pass.Files {
+					cfg.MarkFile(pass.Fset.Position(file.Pos()).Filename)
+				}
+			}
 			if cfg.enabled(report.RuleGoroutineLeak) {
 				c.checkGoroutineLeaks()
 				c.checkStuckReceivers()
@@ -109,6 +119,13 @@ func (c *checker) skip(pos token.Pos) bool {
 func (c *checker) at(pos token.Pos) string {
 	p := c.pass.Fset.Position(pos)
 	return fmt.Sprintf("%s:%d", filepath.Base(p.Filename), p.Line)
+}
+
+func (c *checker) traceAt(pos token.Pos, format string, args ...any) {
+	if c.cfg.Trace == nil || !pos.IsValid() {
+		return
+	}
+	c.cfg.Trace(c.pass.Fset.Position(pos), fmt.Sprintf(format, args...))
 }
 
 func (c *checker) emit(fn *ssa.Function, rule string, pos token.Pos, symbol, title, msg string, evidence []report.Evidence) {

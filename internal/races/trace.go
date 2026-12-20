@@ -17,6 +17,7 @@ type Trace struct {
 	file     string
 	info     os.FileInfo
 	analyzed bool
+	general  bool
 	matches  sync.Map
 	line     int
 	mu       sync.Mutex
@@ -24,6 +25,10 @@ type Trace struct {
 }
 
 func NewTrace(at string) (*Trace, error) {
+	return NewTraceWithFlag("-explain-race", at)
+}
+
+func NewTraceWithFlag(flagName, at string) (*Trace, error) {
 	i := strings.LastIndexByte(at, ':')
 	if i > 0 {
 		if line, err := strconv.Atoi(at[i+1:]); err == nil && line > 0 {
@@ -38,10 +43,16 @@ func NewTrace(at string) (*Trace, error) {
 			if info.IsDir() {
 				return nil, fmt.Errorf("%s is a directory", file)
 			}
-			return &Trace{file: file, info: info, line: line, entries: make(map[string]string)}, nil
+			return &Trace{
+				file:    file,
+				info:    info,
+				general: flagName == "-explain",
+				line:    line,
+				entries: make(map[string]string),
+			}, nil
 		}
 	}
-	return nil, fmt.Errorf("-explain-race expects file:line, got %q", at)
+	return nil, fmt.Errorf("%s expects file:line, got %q", flagName, at)
 }
 
 // Category constants name why an analysis did not report a defect at a traced line.
@@ -50,6 +61,7 @@ const (
 	CategoryAlias          = "alias"
 	CategoryBranch         = "branch"
 	CategoryLifetime       = "lifetime"
+	CategoryOwnership      = "ownership"
 	CategorySync           = "synchronization"
 	CategorySummaryLimits  = "summary-limits"
 	CategoryMissingFacts   = "missing-facts"
@@ -66,8 +78,14 @@ func ClassifyReason(reason string) string {
 		strings.Contains(reason, "unresolved function value"):
 		return CategoryDispatch
 	case strings.Contains(reason, "conditional access omitted"),
-		strings.Contains(reason, "guard is false or cannot be resolved"):
+		strings.Contains(reason, "guard is false or cannot be resolved"),
+		strings.Contains(reason, "constructor invariant:"),
+		strings.Contains(reason, "no proven feasible success path"):
 		return CategoryBranch
+	case strings.Contains(reason, "ownership handed to unknown use"),
+		strings.Contains(reason, "every feasible path releases or transfers ownership"),
+		strings.Contains(reason, "deferred release registered"):
+		return CategoryOwnership
 	case strings.Contains(reason, "analysis assumes the return waits"),
 		strings.Contains(reason, "analysis assumes an order or no overlap"),
 		strings.Contains(reason, "private or init-only"),
@@ -85,15 +103,38 @@ func ClassifyReason(reason string) string {
 		return CategorySync
 	case strings.Contains(reason, "goroutines work on separate values"):
 		return CategoryAlias
-	case strings.Contains(reason, "summary truncated"):
+	case strings.Contains(reason, "summary truncated"),
+		strings.Contains(reason, "path-state budget exceeded"):
 		return CategorySummaryLimits
 	case strings.Contains(reason, "imported package fact was truncated"),
 		strings.Contains(reason, "file not analyzed"):
 		return CategoryMissingFacts
-	case strings.Contains(reason, "no goroutine race decision recorded"):
+	case strings.Contains(reason, "no goroutine race decision recorded"),
+		strings.Contains(reason, "no analysis decision recorded"):
 		return CategoryMissingEffects
 	}
 	return ""
+}
+
+// AggregateSuppressions groups recorded trace reasons by rule prefix (or
+// "goroutine-race" when unprefixed) and miss-classification category.
+func AggregateSuppressions(reasons []string) map[string]map[string]int {
+	out := make(map[string]map[string]int)
+	for _, r := range reasons {
+		cat := ClassifyReason(r)
+		if cat == "" {
+			continue
+		}
+		rule := "goroutine-race"
+		if prefix, _, ok := strings.Cut(r, ":"); ok && !strings.ContainsAny(prefix, " \t") {
+			rule = prefix
+		}
+		if out[rule] == nil {
+			out[rule] = make(map[string]int)
+		}
+		out[rule][cat]++
+	}
+	return out
 }
 
 // Categories returns the sorted, deduplicated miss categories observed in this trace.
@@ -122,6 +163,9 @@ func (t *Trace) String() string {
 		return t.file + ": file not analyzed"
 	}
 	if len(t.entries) == 0 {
+		if t.general {
+			return fmt.Sprintf("%s:%d: no analysis decision recorded", t.file, t.line)
+		}
 		return fmt.Sprintf("%s:%d: no goroutine race decision recorded", t.file, t.line)
 	}
 	return strings.Join(slices.Sorted(maps.Keys(t.entries)), "\n")
@@ -205,6 +249,13 @@ func (t *Trace) sameFile(name string) bool {
 	hit := err == nil && os.SameFile(t.info, info)
 	t.matches.Store(name, hit)
 	return hit
+}
+
+// MarkFile records that file name was analyzed by a module.
+func (t *Trace) MarkFile(name string) {
+	if t != nil {
+		t.markFile(name)
+	}
 }
 
 func (t *Trace) markFile(name string) {

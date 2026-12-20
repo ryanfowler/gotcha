@@ -70,18 +70,26 @@ type leakWitness struct {
 	path []*ssa.BasicBlock
 }
 
+// leakOutcome describes either a proven leaking return or the reason the
+// candidate was suppressed (distinguishing disproven vs unknown facts).
+type leakOutcome struct {
+	witness  *leakWitness
+	suppress string    // non-empty when witness == nil
+	pos      token.Pos // optional source position of the suppressing instruction
+}
+
 // leakingReturn returns a return of fn that the code can reach after the call
 // succeeds, without a release, transfer, or unknown escaping use. It returns nil
 // if there is none, or if the code does not show that the call can succeed.
 func (a acquisition) leakingReturn(fn *ssa.Function) (*ssa.Return, token.Pos) {
-	w := a.findLeak(fn)
-	if w == nil {
+	out := a.analyzeLeak(fn)
+	if out.witness == nil {
 		return nil, token.NoPos
 	}
-	return w.ret, w.pos
+	return out.witness.ret, out.witness.pos
 }
 
-func (a acquisition) findLeak(fn *ssa.Function) *leakWitness {
+func (a acquisition) analyzeLeak(fn *ssa.Function) leakOutcome {
 	// A deferred function that captures the variable also releases a value that
 	// the variable gets later:
 	//
@@ -91,7 +99,7 @@ func (a acquisition) findLeak(fn *ssa.Function) *leakWitness {
 	for _, r := range a.releases {
 		if r.scope == nil {
 			if _, ok := r.instr.(*ssa.Defer); ok && engine.MayPrecede(r.instr, a.call, nil) {
-				return nil
+				return leakOutcome{suppress: "disproven: deferred release registered", pos: r.instr.Pos()}
 			}
 		}
 	}
@@ -157,12 +165,24 @@ func (a acquisition) findLeak(fn *ssa.Function) *leakWitness {
 			}
 		}
 	}
+	if len(starts) == 0 {
+		return leakOutcome{suppress: "unknown: no proven feasible success path after error check"}
+	}
+	var lastSuppress string
+	var lastPos token.Pos
 	for _, sp := range starts {
-		if w := a.searchLeak(sp.block, sp.startAt, sp.from, uncondStop, blocked, sp.blocked); w != nil {
-			return w
+		w, sup, supPos := a.searchLeak(sp.block, sp.startAt, sp.from, uncondStop, blocked, sp.blocked)
+		if w != nil {
+			return leakOutcome{witness: w}
+		}
+		if sup != "" && lastSuppress == "" {
+			lastSuppress, lastPos = sup, supPos
 		}
 	}
-	return nil
+	if lastSuppress != "" {
+		return leakOutcome{suppress: lastSuppress, pos: lastPos}
+	}
+	return leakOutcome{suppress: "disproven: every feasible path releases or transfers ownership"}
 }
 
 // leakingReturnFromEntry reports whether fn can reach a return from its entry
@@ -174,7 +194,8 @@ func (a acquisition) leakingReturnFromEntry(fn *ssa.Function) bool {
 	}
 	nothing := slices.Concat(a.nothing, nilCheckEdges(a.value, true), endlessEdges(fn))
 	blocked := func(from, to *ssa.BasicBlock) bool { return slices.Contains(nothing, edge{from, to}) }
-	return a.searchLeak(fn.Blocks[0], 0, nil, nil, blocked, blocked) != nil
+	w, _, _ := a.searchLeak(fn.Blocks[0], 0, nil, nil, blocked, blocked)
+	return w != nil
 }
 
 const (
@@ -185,7 +206,7 @@ const (
 // searchLeak performs a bounded forward CFG search from (startBlock, startAt)
 // tracking per-path ownership state (owned vs released/transferred/unknown)
 // and phi-carrying edge masks.
-func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPred *ssa.BasicBlock, uncondStop func(ssa.Instruction) bool, preBlocked, blocked func(from, to *ssa.BasicBlock) bool) *leakWitness {
+func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPred *ssa.BasicBlock, uncondStop func(ssa.Instruction) bool, preBlocked, blocked func(from, to *ssa.BasicBlock) bool) (*leakWitness, string, token.Pos) {
 	// Index distinct phi scopes (bounded to maxPhiScopes; if more, bail out
 	// conservatively to avoid false positives).
 	var scopes []*phiScope
@@ -207,43 +228,52 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 	}
 
 	// Map each instruction to the list of scope masks that discharge ownership
-	// at that instruction (nil scope => unconditional).
+	// at that instruction (nil scope => unconditional), preserving whether the
+	// discharge is an unknown/escaping use vs a proven release/transfer.
 	type actionMask struct {
-		uncond bool
-		bit    uint8
+		uncond  bool
+		bit     uint8
+		unknown bool
 	}
 	discharges := make(map[ssa.Instruction][]actionMask)
-	addActions := func(actions []ownedAction) bool {
+	addActions := func(actions []ownedAction, isUnknown bool) bool {
 		for _, act := range actions {
 			if act.instr == nil {
 				continue
 			}
 			if act.scope == nil {
-				discharges[act.instr] = append(discharges[act.instr], actionMask{uncond: true})
+				discharges[act.instr] = append(discharges[act.instr], actionMask{uncond: true, unknown: isUnknown})
 				continue
 			}
 			idx, ok := registerScope(act.scope)
 			if !ok {
 				return false
 			}
-			discharges[act.instr] = append(discharges[act.instr], actionMask{bit: idx})
+			discharges[act.instr] = append(discharges[act.instr], actionMask{bit: idx, unknown: isUnknown})
 		}
 		return true
 	}
-	if !addActions(a.releases) || !addActions(a.transfers) || !addActions(a.unknowns) {
-		return nil
+	if !addActions(a.releases, false) || !addActions(a.transfers, false) || !addActions(a.unknowns, true) {
+		return nil, "unknown: path-state budget exceeded", token.NoPos
 	}
 
-	discharged := func(instr ssa.Instruction, mask uint8) bool {
+	// discharged returns (stopped, isUnknown). Proven release/transfer wins over
+	// unknown if both attach to the same instruction.
+	discharged := func(instr ssa.Instruction, mask uint8) (bool, bool) {
 		if call, ok := instr.(*ssa.Call); ok && isNoReturnCall(call) {
-			return true
+			return true, false
 		}
+		matched := false
+		onlyUnknown := true
 		for _, am := range discharges[instr] {
 			if am.uncond || (mask&(1<<am.bit)) != 0 {
-				return true
+				matched = true
+				if !am.unknown {
+					onlyUnknown = false
+				}
 			}
 		}
-		return false
+		return matched, matched && onlyUnknown
 	}
 
 	// Map block -> scope indices whose phi lives in that block.
@@ -265,9 +295,13 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 	// check (e.g. a phi occurred between a.call and the err == nil branch).
 	initMasks := []uint8{0}
 	if startPred != nil && a.call != nil && len(scopes) > 0 {
-		initMasks = initialPhiMasks(a.call, startPred, startBlock, scopes, blockScopes, uncondStop, preBlocked)
+		var budgetExceeded bool
+		initMasks, budgetExceeded = initialPhiMasks(a.call, startPred, startBlock, scopes, blockScopes, uncondStop, preBlocked)
+		if budgetExceeded {
+			return nil, "unknown: path-state budget exceeded", token.NoPos
+		}
 		if len(initMasks) == 0 {
-			return nil
+			return nil, "", token.NoPos
 		}
 	}
 
@@ -340,6 +374,7 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 		return false
 	}
 
+	var hitUnknownPos token.Pos
 	for len(queue) > 0 {
 		cur := queue[0]
 		queue = queue[1:]
@@ -351,7 +386,10 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 		stopped := false
 		for i := cur.startAt; i < len(b.Instrs); i++ {
 			instr := b.Instrs[i]
-			if discharged(instr, cur.st.mask) {
+			if isDischarged, isUnknown := discharged(instr, cur.st.mask); isDischarged {
+				if isUnknown && !hitUnknownPos.IsValid() {
+					hitUnknownPos = instr.Pos()
+				}
 				stopped = true
 				break
 			}
@@ -367,7 +405,7 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 					s = p
 				}
 				slices.Reverse(path)
-				return &leakWitness{ret: ret, pos: ret.Pos(), path: path}
+				return &leakWitness{ret: ret, pos: ret.Pos(), path: path}, "", token.NoPos
 			}
 		}
 		if stopped {
@@ -392,23 +430,26 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 			}
 			if len(visited) >= maxVisitStates {
 				// State budget exceeded: stay conservative and suppress.
-				return nil
+				return nil, "unknown: path-state budget exceeded", token.NoPos
 			}
 			visited[next] = true
 			parent[next] = cur.st
 			queue = append(queue, node{st: next, startAt: 0})
 		}
 	}
-	return nil
+	if hitUnknownPos.IsValid() {
+		return nil, "unknown: ownership handed to unknown use", hitUnknownPos
+	}
+	return nil, "", token.NoPos
 }
 
 // initialPhiMasks propagates phi-carrying-edge masks from a.call through
 // edge (startPred -> startBlock) so phi scopes established before the
-// success check are preserved.
-func initialPhiMasks(call *ssa.Call, startPred, startBlock *ssa.BasicBlock, scopes []*phiScope, blockScopes map[*ssa.BasicBlock][]uint8, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) []uint8 {
+// success check are preserved. Returns (masks, budgetExceeded).
+func initialPhiMasks(call *ssa.Call, startPred, startBlock *ssa.BasicBlock, scopes []*phiScope, blockScopes map[*ssa.BasicBlock][]uint8, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) ([]uint8, bool) {
 	callIdx := slices.Index(call.Block().Instrs, ssa.Instruction(call))
 	if callIdx < 0 {
-		return nil
+		return nil, false
 	}
 	type state struct {
 		block *ssa.BasicBlock
@@ -463,13 +504,13 @@ func initialPhiMasks(call *ssa.Call, startPred, startBlock *ssa.BasicBlock, scop
 				continue
 			}
 			if len(visited) >= maxVisitStates {
-				return nil
+				return nil, true
 			}
 			visited[next] = true
 			queue = append(queue, node{st: next, startAt: 0})
 		}
 	}
-	return masks
+	return masks, false
 }
 
 // infeasiblePhiEdges returns CFG edges that cannot be taken on any path

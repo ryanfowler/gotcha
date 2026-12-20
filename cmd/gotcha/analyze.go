@@ -23,6 +23,7 @@ import (
 
 // options select and tune the analysis.
 type options struct {
+	explain       string
 	explainRace   string
 	trace         *races.Trace
 	locks         locks.Config
@@ -42,6 +43,7 @@ type options struct {
 // register adds the analysis flags to a flag set.
 func (o *options) register(fs *flag.FlagSet) {
 	o.locks = locks.DefaultConfig()
+	fs.StringVar(&o.explain, "explain", "", "show analysis decisions (races, locks, resource-leak) at `file:line` on stderr (disables cache)")
 	fs.StringVar(&o.explainRace, "explain-race", "", "show goroutine race decisions at `file:line` on stderr (disables cache)")
 	o.color = tty.ColorAuto
 	fs.Func("color", "`mode` of the colors in the output: auto, always, or never; the default is auto, which uses colors on a terminal if the environment variable NO_COLOR is not set",
@@ -75,7 +77,19 @@ func (o *options) register(fs *flag.FlagSet) {
 
 // suite returns the analyzers and the rules that the options select.
 func (o *options) suite() (*suite.Suite, error) {
-	if o.explainRace != "" {
+	explainAll := false
+	if o.explain != "" && o.explainRace != "" {
+		return nil, errors.New("-explain and -explain-race cannot be combined")
+	}
+	if o.explain != "" {
+		trace, err := races.NewTraceWithFlag("-explain", o.explain)
+		if err != nil {
+			return nil, err
+		}
+		o.trace = trace
+		o.cacheDir = "off"
+		explainAll = true
+	} else if o.explainRace != "" {
 		trace, err := races.NewTrace(o.explainRace)
 		if err != nil {
 			return nil, err
@@ -85,6 +99,7 @@ func (o *options) suite() (*suite.Suite, error) {
 	}
 	return suite.New(suite.Config{
 		RaceTrace:    o.trace,
+		ExplainAll:   explainAll,
 		Locks:        o.locks,
 		IncludeTests: o.includeTests,
 		Enable:       strings.Split(o.enable, ","),
@@ -168,6 +183,11 @@ func loadAndAnalyze(o *options, s *suite.Suite, patterns []string) (rep *report.
 			skipped = append(skipped, pkg.ID)
 		} else {
 			pkgs = append(pkgs, pkg)
+			if o.trace != nil {
+				for _, f := range pkg.CompiledGoFiles {
+					o.trace.MarkFile(f)
+				}
+			}
 		}
 	}
 

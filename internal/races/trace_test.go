@@ -65,3 +65,24 @@ func TestTraceCategories(t *testing.T) {
 		t.Fatalf("categories = %v, want %v", got, want)
 	}
 }
+
+func TestAggregateSuppressions(t *testing.T) {
+	reasons := []string{
+		"resource-leak: file from Open silent (unknown: ownership handed to unknown use at a.go:9)",
+		"resource-leak: file from Open silent (disproven: every feasible path releases or transfers ownership)",
+		"resource-leak: file from Open silent (unknown: path-state budget exceeded)",
+		"goroutine-race: branch excluded (constructor invariant: serviceExport.acc is always non-nil)",
+		"possible common lock",
+		"resource-leak: file from Open reported (leaks at a.go:12)",
+	}
+	agg := AggregateSuppressions(reasons)
+	if agg["resource-leak"][CategoryOwnership] != 2 {
+		t.Errorf("resource-leak ownership = %d, want 2", agg["resource-leak"][CategoryOwnership])
+	}
+	if agg["resource-leak"][CategorySummaryLimits] != 1 {
+		t.Errorf("resource-leak summary-limits = %d, want 1", agg["resource-leak"][CategorySummaryLimits])
+	}
+	if agg["goroutine-race"][CategoryBranch] != 1 || agg["goroutine-race"][CategorySync] != 1 {
+		t.Errorf("goroutine-race = %v, want branch=1 sync=1", agg["goroutine-race"])
+	}
+}
