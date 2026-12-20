@@ -105,7 +105,7 @@ func (c *checker) checkLocalChanLeak(fn *ssa.Function, mc *ssa.MakeChan, chanCap
 
 	type resolvedSender struct {
 		chanGoSender
-		sends []*ssa.Send
+		sends []chanSendSite
 	}
 	var senders []resolvedSender
 	for _, g := range u.gos {
@@ -136,7 +136,8 @@ func (c *checker) checkLocalChanLeak(fn *ssa.Function, mc *ssa.MakeChan, chanCap
 	// or performs multiple sends).
 	if chanCap == 0 && len(u.gos) == 1 && len(senders) == 1 {
 		g := senders[0]
-		if !hasCorrelatedCondition(g.goInstr, u.recvOps, u.selects) {
+		if !hasCorrelatedCondition(g.goInstr, u.recvOps, u.selects) &&
+			!senderSignalsCompletionChan(fn, mc, g.goInstr, g.goFn, g.sends[0]) {
 			stopInstrs := make(map[ssa.Instruction]bool, len(u.recvOps))
 			for _, r := range u.recvOps {
 				stopInstrs[r] = true
@@ -164,7 +165,7 @@ func (c *checker) checkLocalChanLeak(fn *ssa.Function, mc *ssa.MakeChan, chanCap
 			blocked := func(from, to *ssa.BasicBlock) bool {
 				return blockedEdges[cfgEdge{from, to}] || infeasible(from, to)
 			}
-			send := g.sends[0]
+			send := g.sends[0].send
 			for _, b := range fn.Blocks {
 				if unreachableBlock(b) {
 					continue
@@ -195,7 +196,7 @@ func (c *checker) checkLocalChanLeak(fn *ssa.Function, mc *ssa.MakeChan, chanCap
 	// that fn receives from (e.g. `ch <- a; ch <- b; close(done)` with
 	// `select { case <-ch: ... case <-done: ... }`).
 	for _, g := range senders {
-		if senderSignalsCompletionChan(fn, g.goInstr, g.goFn, g.sends[len(g.sends)-1]) {
+		if senderSignalsCompletionChan(fn, mc, g.goInstr, g.goFn, g.sends[len(g.sends)-1]) {
 			return
 		}
 	}
@@ -260,11 +261,11 @@ func (c *checker) checkLocalChanLeak(fn *ssa.Function, mc *ssa.MakeChan, chanCap
 					if idx >= len(domSenders[0].sends) {
 						idx = len(domSenders[0].sends) - 1
 					}
-					targetSend = domSenders[0].sends[idx]
+					targetSend = domSenders[0].sends[idx].send
 				} else {
 					last := domSenders[len(domSenders)-1]
 					targetGo = last.goInstr
-					targetSend = last.sends[0]
+					targetSend = last.sends[0].send
 				}
 				c.emitSendLeak(fn, mc, targetGo, targetSend, ret, chanCap, len(domSenders), totalSends, gotRecvs)
 				return
@@ -601,10 +602,38 @@ func soleGoOfClosure(mc *ssa.MakeClosure) *ssa.Go {
 // inside goFn (permitting only Send, FreeVar loads, ChangeType, close, and
 // DebugRef) and returns all blocking *ssa.Send instructions on ch that
 // dominate every normal *ssa.Return of goFn.
-func findUnconditionalChanSends(goFn *ssa.Function, ch ssa.Value) ([]*ssa.Send, bool) {
+type chanSendSite struct {
+	send       *ssa.Send
+	deferInstr *ssa.Defer // nil for direct sends in goFn
+}
+
+func findUnconditionalChanSends(goFn *ssa.Function, ch ssa.Value) ([]chanSendSite, bool) {
+	return findUnconditionalChanSendsDepth(goFn, ch, 0)
+}
+
+func isExitDefer(d *ssa.Defer) bool {
+	if callee := d.Call.StaticCallee(); callee != nil && callee.Pkg != nil && callee.Pkg.Pkg != nil {
+		switch callee.Pkg.Pkg.Path() {
+		case "os", "syscall":
+			return callee.Name() == "Exit"
+		case "log":
+			return len(callee.Name()) >= 5 && callee.Name()[:5] == "Fatal"
+		}
+	}
+	return false
+}
+
+func findUnconditionalChanSendsDepth(goFn *ssa.Function, ch ssa.Value, depth int) ([]chanSendSite, bool) {
 	// Collect all SSA values inside goFn representing ch (either ch directly if
 	// it is a Parameter, or loads *fv if ch is a *ssa.FreeVar, plus ChangeType),
 	// rejecting any escape, nested capture, receive, or call.
+	type deferredSend struct {
+		def   *ssa.Defer
+		sends []chanSendSite
+	}
+	var deferSends []deferredSend
+	var deferCloses []*ssa.Defer
+	seenDefer := make(map[*ssa.Defer]bool)
 	chVals := map[ssa.Value]bool{}
 	seen := map[ssa.Value]bool{ch: true}
 	queue := []ssa.Value{ch}
@@ -652,9 +681,74 @@ func findUnconditionalChanSends(goFn *ssa.Function, ch ssa.Value) ([]*ssa.Send, 
 					continue
 				}
 				return nil, false
+			case *ssa.Defer:
+				// Permit defer close(ch).
+				if b, ok := x.Call.Value.(*ssa.Builtin); ok && b.Name() == "close" &&
+					len(x.Call.Args) == 1 && x.Call.Args[0] == cur && x.Parent() == goFn {
+					deferCloses = append(deferCloses, x)
+					continue
+				}
+				// Permit defer sendHelper(ch, ...) for a same-package helper.
+				if depth == 0 && x.Parent() == goFn && !x.Call.IsInvoke() {
+					if callee := x.Call.StaticCallee(); callee != nil && callee != goFn && callee.Pkg == goFn.Pkg && len(callee.Blocks) > 0 {
+						argIdx := -1
+						matched := 0
+						for i, arg := range x.Call.Args {
+							if arg == cur {
+								argIdx = i
+								matched++
+							}
+						}
+						if matched == 1 && argIdx < len(callee.Params) {
+							sub, ok := findUnconditionalChanSendsDepth(callee, callee.Params[argIdx], depth+1)
+							if !ok {
+								return nil, false
+							}
+							if len(sub) > 0 && !seenDefer[x] {
+								seenDefer[x] = true
+								for i := range sub {
+									sub[i].deferInstr = x
+								}
+								deferSends = append(deferSends, deferredSend{def: x, sends: sub})
+							}
+							continue
+						}
+					}
+				}
+				return nil, false
+			case *ssa.MakeClosure:
+				// Permit a deferred closure `defer func() { ch <- v }()` inside goFn.
+				if depth == 0 && x.Parent() == goFn {
+					if d := soleDeferOfClosure(x); d != nil && d.Parent() == goFn {
+						if lit, ok := x.Fn.(*ssa.Function); ok && len(lit.Blocks) > 0 {
+							idx := -1
+							matched := 0
+							for i, b := range x.Bindings {
+								if b == cur {
+									idx = i
+									matched++
+								}
+							}
+							if matched == 1 && idx < len(lit.FreeVars) {
+								sub, ok := findUnconditionalChanSendsDepth(lit, lit.FreeVars[idx], depth+1)
+								if !ok {
+									return nil, false
+								}
+								if len(sub) > 0 && !seenDefer[d] {
+									seenDefer[d] = true
+									for i := range sub {
+										sub[i].deferInstr = d
+									}
+									deferSends = append(deferSends, deferredSend{def: d, sends: sub})
+								}
+								continue
+							}
+						}
+					}
+				}
+				return nil, false
 			default:
-				// Reject MakeClosure (nested goroutine), Go, Store, Select,
-				// UnOp(ARROW), Return, etc.
+				// Reject Go, Store, Select, UnOp(ARROW), Return, etc.
 				return nil, false
 			}
 		}
@@ -662,6 +756,7 @@ func findUnconditionalChanSends(goFn *ssa.Function, ch ssa.Value) ([]*ssa.Send, 
 
 	var sends []*ssa.Send
 	var rets []*ssa.Return
+	var deferExits []*ssa.Defer
 	for _, b := range goFn.Blocks {
 		if unreachableBlock(b) {
 			continue
@@ -672,15 +767,19 @@ func findUnconditionalChanSends(goFn *ssa.Function, ch ssa.Value) ([]*ssa.Send, 
 				if chVals[x.Chan] {
 					sends = append(sends, x)
 				}
+			case *ssa.Defer:
+				if isExitDefer(x) {
+					deferExits = append(deferExits, x)
+				}
 			case *ssa.Return:
 				rets = append(rets, x)
 			}
 		}
 	}
-	if len(sends) == 0 || len(rets) == 0 {
+	if (len(sends) == 0 && len(deferSends) == 0) || len(rets) == 0 {
 		return nil, true
 	}
-	var domSends []*ssa.Send
+	var directSends []*ssa.Send
 	for _, s := range sends {
 		ok := true
 		for _, ret := range rets {
@@ -690,10 +789,10 @@ func findUnconditionalChanSends(goFn *ssa.Function, ch ssa.Value) ([]*ssa.Send, 
 			}
 		}
 		if ok {
-			domSends = append(domSends, s)
+			directSends = append(directSends, s)
 		}
 	}
-	slices.SortFunc(domSends, func(a, b *ssa.Send) int {
+	slices.SortFunc(directSends, func(a, b *ssa.Send) int {
 		if engine.Dominates(a, b) {
 			return -1
 		}
@@ -702,6 +801,57 @@ func findUnconditionalChanSends(goFn *ssa.Function, ch ssa.Value) ([]*ssa.Send, 
 		}
 		return 0
 	})
+	domSends := make([]chanSendSite, 0, len(directSends)+len(deferSends))
+	for _, s := range directSends {
+		domSends = append(domSends, chanSendSite{send: s})
+	}
+	// Order deferred sends in LIFO execution order (reverse registration dominance)
+	// and skip any deferred send preceded in execution by a later defer close(ch)
+	// or defer os.Exit/log.Fatal (which panics or exits before the send runs).
+	slices.SortFunc(deferSends, func(a, b deferredSend) int {
+		if engine.Dominates(b.def, a.def) {
+			return -1 // a registered after b => a executes before b
+		}
+		if engine.Dominates(a.def, b.def) {
+			return 1
+		}
+		return 0
+	})
+	noStop := func(ssa.Instruction) bool { return false }
+	for _, ds := range deferSends {
+		if unreachableBlock(ds.def.Block()) || engine.Reaches(ds.def, ds.def, noStop, nil) {
+			continue
+		}
+		ok := true
+		for _, ret := range rets {
+			if !engine.Dominates(ds.def, ret) {
+				ok = false
+				break
+			}
+		}
+		if !ok {
+			continue
+		}
+		blockedByLater := false
+		for _, dc := range deferCloses {
+			if dc != ds.def && !unreachableBlock(dc.Block()) && engine.Dominates(ds.def, dc) {
+				blockedByLater = true
+				break
+			}
+		}
+		if !blockedByLater {
+			for _, de := range deferExits {
+				if de != ds.def && !unreachableBlock(de.Block()) && engine.Dominates(ds.def, de) {
+					blockedByLater = true
+					break
+				}
+			}
+		}
+		if blockedByLater {
+			continue
+		}
+		domSends = append(domSends, ds.sends...)
+	}
 	return domSends, true
 }
 
@@ -799,8 +949,9 @@ func negatedCondExpr(a, b ssa.Value) bool {
 }
 
 // senderSignalsCompletionChan reports whether goFn closes or sends on another
-// channel created in fn after lastSend, and fn receives from that channel.
-func senderSignalsCompletionChan(fn *ssa.Function, goInstr *ssa.Go, goFn *ssa.Function, lastSend *ssa.Send) bool {
+// channel created in fn (distinct from dataChan) after lastSend, and fn
+// receives from that channel.
+func senderSignalsCompletionChan(fn *ssa.Function, dataChan *ssa.MakeChan, goInstr *ssa.Go, goFn *ssa.Function, lastSend chanSendSite) bool {
 	var signaled []ssa.Value
 	for _, b := range goFn.Blocks {
 		if unreachableBlock(b) {
@@ -809,16 +960,72 @@ func senderSignalsCompletionChan(fn *ssa.Function, goInstr *ssa.Go, goFn *ssa.Fu
 		for _, instr := range b.Instrs {
 			switch x := instr.(type) {
 			case *ssa.Send:
-				if x != lastSend && engine.Dominates(lastSend, x) {
+				if lastSend.deferInstr == nil && x != lastSend.send && engine.Dominates(lastSend.send, x) {
 					signaled = append(signaled, x.Chan)
 				}
 			case *ssa.Call:
-				if b, ok := x.Call.Value.(*ssa.Builtin); ok && b.Name() == "close" && len(x.Call.Args) == 1 && engine.Dominates(lastSend, x) {
+				if b, ok := x.Call.Value.(*ssa.Builtin); ok && b.Name() == "close" && len(x.Call.Args) == 1 && lastSend.deferInstr == nil && engine.Dominates(lastSend.send, x) {
 					signaled = append(signaled, x.Call.Args[0])
 				}
 			case *ssa.Defer:
 				if b, ok := x.Call.Value.(*ssa.Builtin); ok && b.Name() == "close" && len(x.Call.Args) == 1 {
-					signaled = append(signaled, x.Call.Args[0])
+					// If lastSend is deferred, defer close(done) only runs AFTER
+					// lastSend under LIFO when registered BEFORE lastSend.deferInstr.
+					if lastSend.deferInstr == nil || (x != lastSend.deferInstr && engine.Dominates(x, lastSend.deferInstr)) {
+						signaled = append(signaled, x.Call.Args[0])
+					}
+				}
+			}
+		}
+	}
+	// If lastSend is inside a deferred closure, also check sends/closes on other
+	// channels inside that closure dominated by lastSend.send.
+	if lastSend.deferInstr != nil && lastSend.send.Parent() != goFn {
+		if mc, ok := lastSend.deferInstr.Call.Value.(*ssa.MakeClosure); ok {
+			if lit, ok := mc.Fn.(*ssa.Function); ok && lit == lastSend.send.Parent() {
+				resolveFromLit := func(v ssa.Value) ssa.Value {
+					for range 4 {
+						switch x := v.(type) {
+						case *ssa.UnOp:
+							if x.Op == token.MUL {
+								v = x.X
+								continue
+							}
+						case *ssa.ChangeType:
+							v = x.X
+							continue
+						case *ssa.FreeVar:
+							for i, fv := range lit.FreeVars {
+								if fv == x && i < len(mc.Bindings) {
+									return mc.Bindings[i]
+								}
+							}
+							return nil
+						}
+						break
+					}
+					return nil
+				}
+				for _, b := range lit.Blocks {
+					if unreachableBlock(b) {
+						continue
+					}
+					for _, instr := range b.Instrs {
+						switch x := instr.(type) {
+						case *ssa.Send:
+							if x != lastSend.send && engine.Dominates(lastSend.send, x) {
+								if outer := resolveFromLit(x.Chan); outer != nil {
+									signaled = append(signaled, outer)
+								}
+							}
+						case *ssa.Call:
+							if b, ok := x.Call.Value.(*ssa.Builtin); ok && b.Name() == "close" && len(x.Call.Args) == 1 && engine.Dominates(lastSend.send, x) {
+								if outer := resolveFromLit(x.Call.Args[0]); outer != nil {
+									signaled = append(signaled, outer)
+								}
+							}
+						}
+					}
 				}
 			}
 		}
@@ -866,7 +1073,7 @@ func senderSignalsCompletionChan(fn *ssa.Function, goInstr *ssa.Go, goFn *ssa.Fu
 	}
 	for _, s := range signaled {
 		callerCh := resolveToCallerChan(s)
-		if callerCh == nil {
+		if callerCh == nil || callerCh == dataChan {
 			continue
 		}
 		if fnReceivesFrom(fn, callerCh) {

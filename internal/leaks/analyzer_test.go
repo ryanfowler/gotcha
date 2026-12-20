@@ -1648,3 +1648,299 @@ func SafeRoundTripperOwnDialTransport(req *http.Request) (int, error) {
 	})
 	analysistest.Run(t, dir, diagOnly(a), "p")
 }
+
+func TestGoroutineLeakDeferredSend(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import (
+	"context"
+	"os"
+)
+
+func doWork() {}
+
+func sendDone(ch chan struct{}) {
+	ch <- struct{}{} // want "goroutine started at .* blocks forever"
+}
+
+// --- Positives ---
+
+func LeakDeferClosureSend(ctx context.Context) error {
+	ch := make(chan struct{})
+	go func() {
+		defer func() {
+			ch <- struct{}{} // want "goroutine started at .* blocks forever"
+		}()
+		doWork()
+	}()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-ch:
+		return nil
+	}
+}
+
+func LeakDeferHelperSend(ctx context.Context) error {
+	ch := make(chan struct{})
+	go func() {
+		defer sendDone(ch)
+		doWork()
+	}()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-ch:
+		return nil
+	}
+}
+
+func LeakDeferCloseWithSend(ctx context.Context) error {
+	ch := make(chan int)
+	go func() {
+		defer close(ch)
+		ch <- 1 // want "goroutine started at .* blocks forever"
+	}()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-ch:
+		return nil
+	}
+}
+
+func LeakDirectPlusDeferSendBufferedOne(ctx context.Context) error {
+	ch := make(chan int, 1)
+	go func() {
+		defer func() {
+			ch <- 2 // want "goroutine started at .* blocks forever"
+		}()
+		ch <- 1
+	}()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-ch:
+		<-ch
+		return nil
+	}
+}
+
+func LeakBufferedDeferCloseSameChan(ctx context.Context) error {
+	ch := make(chan int, 1)
+	go func() {
+		defer close(ch)
+		ch <- 1
+		ch <- 2 // want "goroutine started at .* blocks forever"
+	}()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-ch:
+		return nil
+	}
+}
+
+func LeakDeferSendBeforeDeferCloseDone(ctx context.Context) error {
+	ch := make(chan int, 1)
+	done := make(chan struct{})
+	go func() {
+		defer func() {
+			ch <- 2 // want "goroutine started at .* blocks forever"
+		}()
+		defer close(done)
+		ch <- 1
+	}()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-done:
+		return nil
+	case <-ch:
+		return nil
+	}
+}
+
+// Under LIFO order, the second-registered defer executes first (blocking on unbuffered ch).
+func LeakTwoDeferredSendsUnbufferedLIFO(ctx context.Context) error {
+	ch := make(chan int)
+	go func() {
+		defer func() {
+			ch <- 1
+		}()
+		defer func() {
+			ch <- 2 // want "goroutine started at .* blocks forever"
+		}()
+		doWork()
+	}()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-ch:
+		return nil
+	}
+}
+
+// Under LIFO order with cap 1, ch <- 2 fills the buffer and ch <- 1 blocks.
+func LeakTwoDeferredSendsBufferedOneLIFO(ctx context.Context) error {
+	ch := make(chan int, 1)
+	go func() {
+		defer func() {
+			ch <- 1 // want "goroutine started at .* blocks forever"
+		}()
+		defer func() {
+			ch <- 2
+		}()
+		doWork()
+	}()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-ch:
+		return nil
+	}
+}
+
+// --- Negatives ---
+
+func SafeDeferCloseDoneBeforeDeferSend() {
+	ch := make(chan int)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer func() {
+			ch <- 1
+		}()
+		doWork()
+	}()
+	select {
+	case <-ch:
+	case <-done:
+	}
+}
+
+func SafeDeferClosureCompletionSend() {
+	ch := make(chan int, 1)
+	done := make(chan int, 1)
+	go func() {
+		defer func() {
+			ch <- 2
+			done <- 1
+		}()
+		ch <- 1
+	}()
+	select {
+	case <-ch:
+	case <-done:
+	}
+}
+
+func SafeDeferSendBeforeDeferCloseSameChan(ctx context.Context) error {
+	ch := make(chan int)
+	go func() {
+		defer func() {
+			ch <- 1
+		}()
+		defer close(ch)
+		doWork()
+	}()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-ch:
+		return nil
+	}
+}
+
+func SafeDeferSendBeforeDeferOSExit(ctx context.Context) error {
+	ch := make(chan int)
+	go func() {
+		defer func() {
+			ch <- 1
+		}()
+		defer os.Exit(1)
+		doWork()
+	}()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-ch:
+		return nil
+	}
+}
+
+func SafeDeferClosureSendBuffered(ctx context.Context) error {
+	ch := make(chan struct{}, 1)
+	go func() {
+		defer func() {
+			ch <- struct{}{}
+		}()
+		doWork()
+	}()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-ch:
+		return nil
+	}
+}
+
+func SafeDeferClosureConditionalSend(ctx context.Context, ok bool) error {
+	ch := make(chan struct{})
+	go func() {
+		defer func() {
+			if ok {
+				ch <- struct{}{}
+			}
+		}()
+		doWork()
+	}()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-ch:
+		return nil
+	}
+}
+
+func SafeDeferClosureSendAlwaysReceived() {
+	ch := make(chan struct{})
+	go func() {
+		defer func() {
+			ch <- struct{}{}
+		}()
+		doWork()
+	}()
+	<-ch
+}
+
+func SafeDeferClosureSelectSend(ctx context.Context) error {
+	ch := make(chan struct{})
+	go func() {
+		defer func() {
+			select {
+			case ch <- struct{}{}:
+			case <-ctx.Done():
+			}
+		}()
+		doWork()
+	}()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-ch:
+		return nil
+	}
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := leaks.NewAnalyzer(leaks.Config{
+		Rules: map[string]bool{report.RuleGoroutineLeak: true},
+	})
+	analysistest.Run(t, dir, diagOnly(a), "p")
+}
