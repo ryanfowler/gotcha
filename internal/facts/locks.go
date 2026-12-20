@@ -162,6 +162,11 @@ type LockSummary struct {
 	// free list or else allocates one.
 	MaybeFresh bool
 
+	// MutatesRecv is true for a method that performs an unlocked, non-atomic
+	// write to state reachable from its receiver without holding any lock
+	// acquired inside the method.
+	MutatesRecv bool
+
 	// ReturnedAliases records return values that pass through a parameter
 	// or return a live reference read under a lock released before return.
 	ReturnedAliases []ReturnAlias

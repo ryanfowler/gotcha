@@ -644,6 +644,20 @@ func (s *State) hasLocalHeld() bool {
 	return false
 }
 
+// mayHoldLocal reports whether this function may hold any lock acquired
+// locally (including unnamed locks).
+func (s *State) mayHoldLocal() bool {
+	if s.unknown > 0 {
+		return true
+	}
+	for _, st := range s.locks {
+		if st.bits&facts.MayIfFree != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // LocalMode returns the mode in which the function itself acquired k on every
 // path reaching this point, if every path agrees on the same mode and no
 // unknown release invalidated local lock tracking.

@@ -554,8 +554,9 @@ type funcAnalysis struct {
 
 	// recording is true during the final pass over the converged states.
 	// Only that pass creates touches and call sites.
-	recording  bool
-	touches    map[touchKey]*Touch
+	recording   bool
+	mutatesRecv bool
+	touches     map[touchKey]*Touch
 	loads      map[*ssa.UnOp]Held
 	deferSites map[ssa.Instruction]*CallSite
 	// wrapper maps the index of a function-typed parameter to the locks
@@ -661,14 +662,15 @@ func (fa *funcAnalysis) run() *FuncInfo {
 	return fa.info
 }
 
-// runLockFreeSummaryOnly computes only ReturnsFresh/MaybeFresh for a function
-// in a lock-free dependency package when races is disabled, avoiding touch and
-// call-site work.
+// runLockFreeSummaryOnly computes only ReturnsFresh/MaybeFresh and
+// MutatesRecv for a function in a lock-free dependency package when races is
+// disabled, avoiding touch and call-site work.
 func (fa *funcAnalysis) runLockFreeSummaryOnly() *FuncInfo {
 	fresh, maybe := fa.returnsFresh()
 	fa.info.Summary = &facts.LockSummary{
 		ReturnsFresh: fresh,
 		MaybeFresh:   maybe,
+		MutatesRecv:  fa.detectMutatesRecv(),
 	}
 	return fa.info
 }
@@ -725,8 +727,9 @@ func (fa *funcAnalysis) runLockFree() *FuncInfo {
 	}
 	markReachable(blocks, reachable)
 	recordCalls := fa.pkg.mode != modeFactsWithTouches
+	checkMut := canMutateRecv(fa.fn)
 	hasRunDefers := false
-	if recordCalls {
+	if recordCalls || checkMut {
 		hasRunDefers = hasReachableRunDefers(blocks, reachable)
 	}
 	fa.recording = true
@@ -736,6 +739,11 @@ func (fa *funcAnalysis) runLockFree() *FuncInfo {
 		}
 		for _, instr := range b.Instrs {
 			fa.observe(emptyLockState, instr)
+			if checkMut && hasRunDefers && !fa.mutatesRecv {
+				if d, ok := instr.(*ssa.Defer); ok && fa.callMutatesRecv(&d.Call) {
+					fa.mutatesRecv = true
+				}
+			}
 			if recordCalls {
 				if ci, ok := instr.(ssa.CallInstruction); ok {
 					if _, isDefer := ci.(*ssa.Defer); isDefer && !hasRunDefers {
@@ -747,9 +755,14 @@ func (fa *funcAnalysis) runLockFree() *FuncInfo {
 		}
 	}
 	fresh, maybe := fa.returnsFresh()
+	mutatesRecv := fa.mutatesRecv
+	if mutatesRecv && fnUsesChanSync(fa.fn) {
+		mutatesRecv = false
+	}
 	fa.info.Summary = &facts.LockSummary{
 		ReturnsFresh: fresh,
 		MaybeFresh:   maybe,
+		MutatesRecv:  mutatesRecv,
 	}
 	return fa.info
 }
@@ -837,8 +850,12 @@ func (fa *funcAnalysis) transfer(b *ssa.BasicBlock, in *State) *State {
 	st := in
 	cloned := false
 	for _, instr := range b.Instrs {
-		if fa.recording && fa.pkg.mode != modeSummaryOnly {
-			fa.observe(st, instr)
+		if fa.recording {
+			if fa.pkg.mode != modeSummaryOnly {
+				fa.observe(st, instr)
+			} else if !fa.mutatesRecv && canMutateRecv(fa.fn) && !st.mayHoldLocal() && fa.instrMutatesRecv(instr) {
+				fa.mutatesRecv = true
+			}
 		}
 		fa.step(&st, &cloned, instr)
 	}
@@ -955,6 +972,9 @@ func (fa *funcAnalysis) step(stp **State, cloned *bool, instr ssa.Instruction) {
 		if len((*stp).DeferStack) > 0 {
 			own().RunDefers(func(site *ssa.Defer, at *State, maybe bool) {
 				op, isLockOp := classifyLockOp(&site.Call)
+				if fa.recording && !isLockOp && !fa.mutatesRecv && canMutateRecv(fa.fn) && !at.mayHoldLocal() && fa.callMutatesRecv(&site.Call) {
+					fa.mutatesRecv = true
+				}
 				if fa.recording && fa.pkg.mode != modeSummaryOnly && !isLockOp {
 					fa.addCallSite(site, at.Snapshot())
 					return
@@ -1245,6 +1265,9 @@ func (fa *funcAnalysis) observe(st *State, instr ssa.Instruction) {
 	if fa.pkg.mode == modeFull {
 		fa.recordPoint(st, instr)
 	}
+	if !fa.mutatesRecv && canMutateRecv(fa.fn) && !st.mayHoldLocal() && fa.instrMutatesRecv(instr) {
+		fa.mutatesRecv = true
+	}
 	switch x := instr.(type) {
 	case *ssa.Store:
 		if f := fieldOfAddr(x.Addr); f != nil {
@@ -1289,7 +1312,7 @@ func (fa *funcAnalysis) observeCall(st *State, instr ssa.CallInstruction) {
 			fa.touch(f, facts.AccessWrite, false, instr, st, load)
 		}
 	}
-	if mutArg, ok := mutatingStdlibArg(call); ok {
+	if mutArg, ok := fa.mutatingCallArg(call); ok {
 		for {
 			if ct, isCT := mutArg.(*ssa.ChangeType); isCT {
 				mutArg = ct.X
@@ -1655,6 +1678,393 @@ func mutatingStdlibArg(call *ssa.CallCommon) (ssa.Value, bool) {
 		}
 	}
 	return nil, false
+}
+
+// canMutateRecv reports whether fn is a method whose receiver can carry
+// mutable state visible to the caller (pointer, map, slice, or struct with
+// reference fields).
+func canMutateRecv(fn *ssa.Function) bool {
+	if fn == nil || fn.Parent() != nil || fn.Signature.Recv() == nil || len(fn.Params) == 0 {
+		return false
+	}
+	switch fn.Params[0].Type().Underlying().(type) {
+	case *types.Pointer, *types.Map, *types.Slice, *types.Struct:
+		return true
+	}
+	return false
+}
+
+// fnUsesChanSync reports whether fn contains any channel send, receive, or
+// select in reachable blocks. Methods that synchronize via channels (such as
+// capacity-1 semaphores) are conservatively excluded from MutatesRecv.
+func fnUsesChanSync(fn *ssa.Function) bool {
+	if fn == nil || len(fn.Blocks) == 0 {
+		return false
+	}
+	blocks := fn.Blocks
+	var reachBuf [32]bool
+	var reachable []bool
+	if len(blocks) <= len(reachBuf) {
+		reachable = reachBuf[:len(blocks)]
+	} else {
+		reachable = make([]bool, len(blocks))
+	}
+	markReachable(blocks, reachable)
+	for _, b := range blocks {
+		if !reachable[b.Index] {
+			continue
+		}
+		for _, instr := range b.Instrs {
+			switch x := instr.(type) {
+			case *ssa.Send, *ssa.Select:
+				return true
+			case *ssa.UnOp:
+				if x.Op == token.ARROW {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// detectMutatesRecv scans reachable blocks of a lock-free function to
+// determine whether it mutates state reachable from its receiver.
+func (fa *funcAnalysis) detectMutatesRecv() bool {
+	if !canMutateRecv(fa.fn) || len(fa.fn.Blocks) == 0 || fnUsesChanSync(fa.fn) {
+		return false
+	}
+	blocks := fa.fn.Blocks
+	var reachBuf [32]bool
+	var reachable []bool
+	if len(blocks) <= len(reachBuf) {
+		reachable = reachBuf[:len(blocks)]
+	} else {
+		reachable = make([]bool, len(blocks))
+	}
+	markReachable(blocks, reachable)
+	hasRunDefers := hasReachableRunDefers(blocks, reachable)
+	for _, b := range blocks {
+		if !reachable[b.Index] {
+			continue
+		}
+		for _, instr := range b.Instrs {
+			if fa.instrMutatesRecv(instr) {
+				return true
+			}
+			if hasRunDefers {
+				if d, ok := instr.(*ssa.Defer); ok && fa.callMutatesRecv(&d.Call) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// instrMutatesRecv reports whether instr performs an immediate non-atomic
+// write to memory reachable from the receiver of fa.fn. Deferred calls are
+// evaluated at RunDefers (or when RunDefers is reachable in lock-free code)
+// so they observe execution-time rather than registration-time lock state.
+func (fa *funcAnalysis) instrMutatesRecv(instr ssa.Instruction) bool {
+	recv := fa.fn.Params[0]
+	switch x := instr.(type) {
+	case *ssa.Store:
+		return rootsAtValue(x.Addr, recv, 0, false)
+	case *ssa.MapUpdate:
+		return rootsAtValue(x.Map, recv, 0, true)
+	case *ssa.Call:
+		return fa.callMutatesRecv(&x.Call)
+	}
+	return false
+}
+
+// callMutatesRecv reports whether call performs a non-atomic write to memory
+// reachable from the receiver of fa.fn.
+func (fa *funcAnalysis) callMutatesRecv(call *ssa.CallCommon) bool {
+	return fa.callMutatesTarget(call, fa.fn.Params[0])
+}
+
+func (fa *funcAnalysis) callMutatesTarget(call *ssa.CallCommon, target ssa.Value) bool {
+	if _, isLockOp := classifyLockOp(call); isLockOp {
+		return false
+	}
+	if callee := call.StaticCallee(); callee != nil {
+		if obj := callee.Object(); obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == "sync/atomic" {
+			return false
+		}
+	}
+	if isMutatingBuiltin(call) && len(call.Args) > 0 && rootsAtValue(call.Args[0], target, 0, true) {
+		return true
+	}
+	if mutArg, ok := fa.mutatingCallArg(call); ok && rootsAtValue(mutArg, target, 0, true) {
+		return true
+	}
+	if mc, ok := call.Value.(*ssa.MakeClosure); ok {
+		if closureFn, ok := mc.Fn.(*ssa.Function); ok {
+			return fa.closureMutatesTarget(closureFn, mc.Bindings, target)
+		}
+	}
+	return false
+}
+
+// closureMutatesTarget reports whether a directly-invoked or deferred closure
+// mutates state reachable from target via a captured binding, without
+// performing its own lock or channel synchronization.
+func (fa *funcAnalysis) closureMutatesTarget(closureFn *ssa.Function, bindings []ssa.Value, target ssa.Value) bool {
+	if closureFn == nil || len(closureFn.Blocks) == 0 || len(bindings) != len(closureFn.FreeVars) {
+		return false
+	}
+	var recvVars []ssa.Value
+	for i, b := range bindings {
+		if rootsAtValue(b, target, 0, true) {
+			recvVars = append(recvVars, closureFn.FreeVars[i])
+		}
+	}
+	if len(recvVars) == 0 || fnUsesChanSync(closureFn) {
+		return false
+	}
+	blocks := closureFn.Blocks
+	var reachBuf [32]bool
+	var reachable []bool
+	if len(blocks) <= len(reachBuf) {
+		reachable = reachBuf[:len(blocks)]
+	} else {
+		reachable = make([]bool, len(blocks))
+	}
+	markReachable(blocks, reachable)
+	// Skip closures that perform lock operations internally; their writes may
+	// be protected by those locks.
+	for _, b := range blocks {
+		if !reachable[b.Index] {
+			continue
+		}
+		for _, instr := range b.Instrs {
+			if ci, ok := instr.(ssa.CallInstruction); ok {
+				if _, isLockOp := classifyLockOp(ci.Common()); isLockOp {
+					return false
+				}
+			}
+		}
+	}
+	for _, b := range blocks {
+		if !reachable[b.Index] {
+			continue
+		}
+		for _, instr := range b.Instrs {
+			for _, fv := range recvVars {
+				switch x := instr.(type) {
+				case *ssa.Store:
+					if rootsAtValue(x.Addr, fv, 0, false) {
+						return true
+					}
+				case *ssa.MapUpdate:
+					if rootsAtValue(x.Map, fv, 0, true) {
+						return true
+					}
+				case *ssa.Call:
+					if fa.callMutatesTarget(&x.Call, fv) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// rootsAtValue reports whether v is a memory address or container value
+// derived from target through field selections, indexing, slicing, and loads.
+// deref is true once an indirection (pointer load, slice/map container op)
+// has been crossed, allowing sole-store local copies of target to be unwrapped
+// without misclassifying stores into a local copy itself as receiver writes.
+func rootsAtValue(v, target ssa.Value, depth int, deref bool) bool {
+	if depth > 8 || v == nil {
+		return false
+	}
+	if v == target {
+		return true
+	}
+	switch x := v.(type) {
+	case *ssa.FieldAddr:
+		return rootsAtValue(x.X, target, depth+1, deref)
+	case *ssa.Field:
+		return rootsAtValue(x.X, target, depth+1, deref)
+	case *ssa.IndexAddr:
+		_, isSlice := x.X.Type().Underlying().(*types.Slice)
+		return rootsAtValue(x.X, target, depth+1, deref || isSlice)
+	case *ssa.Slice:
+		return rootsAtValue(x.X, target, depth+1, true)
+	case *ssa.ChangeType:
+		return rootsAtValue(x.X, target, depth+1, deref)
+	case *ssa.UnOp:
+		if x.Op == token.MUL {
+			return rootsAtValue(x.X, target, depth+1, true)
+		}
+	case *ssa.Alloc:
+		if deref {
+			if sv, ok := soleAllocInit(x); ok {
+				return rootsAtValue(sv, target, depth+1, true)
+			}
+		}
+	}
+	return false
+}
+
+// soleAllocInit returns the sole value stored directly into alloc a when no
+// other store writes to a or any of its fields. Unlike engine.SoleValue, this
+// permits read-only FieldAddr referrers such as &t0.m on a spilled struct
+// value receiver.
+func soleAllocInit(a *ssa.Alloc) (ssa.Value, bool) {
+	refs := a.Referrers()
+	if refs == nil {
+		return nil, false
+	}
+	var val ssa.Value
+	for _, ref := range *refs {
+		switch r := ref.(type) {
+		case *ssa.Store:
+			if r.Addr == a {
+				if val != nil {
+					return nil, false
+				}
+				val = r.Val
+			}
+		case *ssa.FieldAddr:
+			if faRefs := r.Referrers(); faRefs != nil {
+				for _, fr := range *faRefs {
+					if st, ok := fr.(*ssa.Store); ok && st.Addr == r {
+						return nil, false
+					}
+				}
+			}
+		}
+	}
+	return val, val != nil
+}
+
+// mutatingCallArg returns the argument that call mutates in place, checking
+// both known stdlib mutators and summarized methods with MutatesRecv.
+func (fa *funcAnalysis) mutatingCallArg(call *ssa.CallCommon) (ssa.Value, bool) {
+	if arg, ok := mutatingStdlibArg(call); ok {
+		return arg, true
+	}
+	if call.IsInvoke() || len(call.Args) == 0 {
+		return nil, false
+	}
+	callee := call.StaticCallee()
+	if callee == nil || callee == fa.fn || strings.HasPrefix(callee.Synthetic, "bound method") {
+		return nil, false
+	}
+	if obj, ok := callee.Object().(*types.Func); ok && obj.Pkg() != nil && obj.Pkg().Path() == "container/heap" {
+		var methods []string
+		switch obj.Name() {
+		case "Init", "Fix":
+			methods = []string{"Swap"}
+		case "Push":
+			methods = []string{"Push", "Swap"}
+		case "Pop", "Remove":
+			methods = []string{"Pop", "Swap"}
+		}
+		if len(methods) > 0 {
+			if mi, ok := call.Args[0].(*ssa.MakeInterface); ok && fa.heapInterfaceMutates(mi.X.Type(), methods) {
+				return mi.X, true
+			}
+		}
+		return nil, false
+	}
+	if callee.Signature.Recv() == nil {
+		return nil, false
+	}
+	if strings.HasPrefix(callee.Synthetic, "wrapper for ") {
+		if target := unwrapMethodWrapper(callee); target != nil {
+			callee = target
+		}
+	}
+	if origin := callee.Origin(); origin != nil {
+		callee = origin
+	}
+	if obj, ok := callee.Object().(*types.Func); ok && obj.Pkg() != nil && obj.Pkg() != fa.pkg.pass.Pkg && isStdlibPkg(obj.Pkg().Path()) {
+		return nil, false
+	}
+	if sum := fa.pkg.summary(callee); sum != nil && !sum.Opaque && sum.MutatesRecv {
+		return call.Args[0], true
+	}
+	return nil, false
+}
+
+// unwrapMethodWrapper returns the underlying method called by a go/ssa
+// synthetic pointer/embedded method wrapper, or nil.
+func unwrapMethodWrapper(fn *ssa.Function) *ssa.Function {
+	if fn == nil || len(fn.Blocks) == 0 {
+		return nil
+	}
+	var target *ssa.Function
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			c, ok := instr.(*ssa.Call)
+			if !ok {
+				continue
+			}
+			callee := c.Call.StaticCallee()
+			if callee == nil || target != nil && target != callee {
+				return nil
+			}
+			target = callee
+		}
+	}
+	return target
+}
+
+// isStdlibPkg reports whether pkgPath is a Go standard library package.
+func isStdlibPkg(pkgPath string) bool {
+	if pkgPath == "" {
+		return false
+	}
+	first := pkgPath
+	if i := strings.IndexByte(first, '/'); i >= 0 {
+		first = first[:i]
+	}
+	switch first {
+	case "archive", "bufio", "bytes", "cmp", "compress", "container",
+		"context", "crypto", "database", "debug", "embed", "encoding",
+		"errors", "expvar", "flag", "fmt", "go", "hash", "html", "image",
+		"index", "internal", "io", "iter", "log", "maps", "math", "mime",
+		"net", "os", "path", "plugin", "reflect", "regexp", "runtime",
+		"slices", "sort", "strconv", "strings", "structs", "sync",
+		"syscall", "testing", "text", "time", "unicode", "unique",
+		"unsafe", "weak":
+		return true
+	}
+	return false
+}
+
+// heapInterfaceMutates reports whether concrete type t implements
+// container/heap.Interface with any mutating method among methods.
+func (fa *funcAnalysis) heapInterfaceMutates(t types.Type, methods []string) bool {
+	ms := types.NewMethodSet(t)
+	for _, name := range methods {
+		sel := ms.Lookup(nil, name)
+		if sel == nil {
+			continue
+		}
+		obj, ok := sel.Obj().(*types.Func)
+		if !ok {
+			continue
+		}
+		var sum *facts.LockSummary
+		if obj.Pkg() == fa.pkg.pass.Pkg {
+			if mFn := fa.pkg.prog.SSA.Pkg.Prog.FuncValue(obj.Origin()); mFn != nil && mFn != fa.fn {
+				sum = fa.pkg.summary(mFn)
+			}
+		} else {
+			sum = fa.pkg.foreignLockSummary(obj)
+		}
+		if sum != nil && !sum.Opaque && sum.MutatesRecv {
+			return true
+		}
+	}
+	return false
 }
 
 // touch records an access to the field that f selects. Each source-level

@@ -39,6 +39,7 @@ func TestLockSummaryRoundTrip(t *testing.T) {
 		WrapperParam:    1,
 		WrapperLocks:    []LockTransition{{paramKey(0, "mu"), LockExclusive}},
 		ReturnsFresh: true,
+		MutatesRecv:  true,
 		ReturnedAliases: []ReturnAlias{
 			{ResultIdx: 1, ParamIdx: 0, FieldPath: "z", Datum: "p.Store.z", GuardLock: "p.Store.mu", Mutated: false},
 			{ResultIdx: 0, ParamIdx: 0, FieldPath: "m", Datum: "p.Store.m", GuardLock: "p.Store.mu", Mutated: true},
@@ -69,6 +70,9 @@ func TestEmptySummariesRoundTrip(t *testing.T) {
 	lock.Normalize()
 	if !lock.IsZero() {
 		t.Error("empty LockSummary is not zero")
+	}
+	if (&LockSummary{MutatesRecv: true}).IsZero() {
+		t.Error("LockSummary with MutatesRecv is reported zero")
 	}
 	data, err := Encode(lock)
 	if err != nil {
