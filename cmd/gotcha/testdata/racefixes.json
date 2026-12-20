@@ -143,7 +143,8 @@
   "repo": "pebble",
   "commit": "bec1aa20c1fd24ffea9323f54b0f4a1087a2c313",
   "class": "atomic",
-  "why": "compactionNotified reads a counter without sync/atomic. An event handler adds to it atomically."
+  "why": "compactionNotified reads a counter without sync/atomic. An event handler adds to it atomically.",
+  "found": "mixed-atomic-access"
  },
  {
   "repo": "caddy",
