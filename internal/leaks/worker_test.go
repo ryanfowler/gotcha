@@ -1,0 +1,192 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+func TestWorkerShutdownLeaks(t *testing.T) {
+	runRule(t, report.RuleGoroutineLeak, `package p
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+var errEarly = errors.New("early")
+
+// --- Positives ---
+
+// Worker blocked in select on local jobs + local done; early return closes neither.
+func LeakSelectLocalChannels(fail bool) error {
+	jobs := make(chan int)
+	done := make(chan struct{})
+	go func() {
+		for {
+			select { // want "goroutine started at.*waits forever"
+			case j := <-jobs:
+				println(j)
+			case <-done:
+				return
+			}
+		}
+	}()
+	if fail {
+		return errEarly
+	}
+	close(done)
+	return nil
+}
+
+// Multiple workers waiting on a single-receive channel; early return neither sends nor closes.
+func LeakMultipleWorkersEarlyReturn(fail bool) error {
+	stop := make(chan struct{})
+	for i := 0; i < 2; i++ {
+		go func() {
+			<-stop // want "goroutine started at.*waits forever"
+		}()
+	}
+	if fail {
+		return errEarly
+	}
+	close(stop)
+	return nil
+}
+
+// Looping select: sending a job does not terminate the worker; forgetting close(done) leaks.
+func LeakLoopingSelectJobSentNoDone() {
+	jobs := make(chan int, 1)
+	done := make(chan struct{})
+	go func() {
+		for {
+			select { // want "goroutine started at.*waits forever"
+			case j := <-jobs:
+				println(j)
+			case <-done:
+				return
+			}
+		}
+	}()
+	jobs <- 1
+}
+
+// --- Negatives ---
+
+// Safe: buffered non-blocking send on alternative channel unblocks single-shot select.
+func SafeSelectBufferedNonBlockingSend() {
+	a := make(chan int)
+	b := make(chan int, 1)
+	go func() {
+		select {
+		case <-a:
+		case <-b:
+		}
+	}()
+	select {
+	case b <- 1:
+	default:
+	}
+}
+
+// Safe: buffered send on alternative channel precedes goroutine launch.
+func SafeSelectBufferedSendBeforeLaunch() {
+	a := make(chan int)
+	b := make(chan int, 1)
+	b <- 1
+	go func() {
+		select {
+		case <-a:
+		case <-b:
+		}
+	}()
+}
+
+// Safe: two workers receiving two buffered sends.
+func SafeTwoWorkersTwoBufferedSends() {
+	ch := make(chan int, 2)
+	ch <- 1
+	ch <- 2
+	go func() { <-ch }()
+	go func() { <-ch }()
+}
+
+// Safe: defer close(done) covers all return paths.
+func SafeSelectDeferCloseDone(fail bool) error {
+	jobs := make(chan int)
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		for {
+			select {
+			case j := <-jobs:
+				println(j)
+			case <-done:
+				return
+			}
+		}
+	}()
+	if fail {
+		return errEarly
+	}
+	return nil
+}
+
+// Safe: select has external context cancellation exit.
+func SafeSelectExternalCtx(ctx context.Context, fail bool) error {
+	jobs := make(chan int)
+	go func() {
+		for {
+			select {
+			case j := <-jobs:
+				println(j)
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	if fail {
+		return errEarly
+	}
+	close(jobs)
+	return nil
+}
+
+// Safe: select has non-blocking default branch.
+func SafeSelectNonBlocking(fail bool) error {
+	jobs := make(chan int)
+	go func() {
+		select {
+		case j := <-jobs:
+			println(j)
+		default:
+			return
+		}
+	}()
+	if fail {
+		return errEarly
+	}
+	close(jobs)
+	return nil
+}
+
+// Safe: select has timer exit.
+func SafeSelectTimeout(fail bool) error {
+	jobs := make(chan int)
+	go func() {
+		select {
+		case j := <-jobs:
+			println(j)
+		case <-time.After(time.Second):
+			return
+		}
+	}()
+	if fail {
+		return errEarly
+	}
+	close(jobs)
+	return nil
+}
+`)
+}
