@@ -29,6 +29,7 @@ var (
 	zipReader   = &resource{"zip reader", []string{"Close"}, "", "", "call defer Close after the error check"}
 	dbConn      = &resource{"database connection", []string{"Close"}, "", "", "call defer conn.Close() after the error check"}
 	netConn     = &resource{"network connection", []string{"Close"}, "", "", "call defer conn.Close() after the error check"}
+	packetConn  = &resource{"packet connection", []string{"Close"}, "", "", "call defer conn.Close() after the error check"}
 	netListener = &resource{"network listener", []string{"Close"}, "", "", "call defer ln.Close() after the error check"}
 	rows        = &resource{"result set", []string{"Close"}, "Next", "Err", "call defer rows.Close() after the error check"}
 	statement   = &resource{"prepared statement", []string{"Close"}, "", "", "call defer Close after the error check"}
@@ -53,10 +54,20 @@ var acquirers = map[string]*resource{
 
 	"net.Dial":                         netConn,
 	"net.DialTimeout":                  netConn,
+	"net.DialTCP":                      netConn,
+	"net.DialUDP":                      netConn,
+	"net.DialUnix":                     netConn,
+	"net.DialIP":                       netConn,
 	"(*net.Dialer).Dial":               netConn,
 	"(*net.Dialer).DialContext":        netConn,
 	"net.Listen":                       netListener,
+	"net.ListenTCP":                    netListener,
+	"net.ListenUnix":                   netListener,
+	"net.ListenUDP":                    packetConn,
+	"net.ListenIP":                     packetConn,
+	"net.ListenPacket":                 packetConn,
 	"(*net.ListenConfig).Listen":       netListener,
+	"(*net.ListenConfig).ListenPacket": packetConn,
 	"crypto/tls.Dial":                  netConn,
 	"crypto/tls.DialWithDialer":        netConn,
 	"(*crypto/tls.Dialer).Dial":        netConn,
@@ -168,7 +179,7 @@ func (u *resourceUses) visit(v ssa.Value, own bool) {
 			u.visit(x, false)
 		case *ssa.FieldAddr:
 			if x.X == v {
-				u.visitField(x)
+				u.visitField(x, own)
 			} else {
 				u.escapes = true
 			}
@@ -201,23 +212,37 @@ func (u *resourceUses) isRelease(call *ssa.CallCommon, v ssa.Value) bool {
 	return callee != nil && callee.Signature.Recv() != nil && call.Args[0] == v && slices.Contains(u.releases, callee.Name())
 }
 
-func (u *resourceUses) visitField(fa *ssa.FieldAddr) {
+func (u *resourceUses) visitField(fa *ssa.FieldAddr, own bool) {
 	if u.seen[fa] || fa.Referrers() == nil {
 		return
 	}
 	u.seen[fa] = true
+	fv, ok := engine.FieldVar(fa)
+	embedded := ok && fv.Embedded()
 	for _, ref := range *fa.Referrers() {
 		switch x := ref.(type) {
 		case *ssa.DebugRef:
 		case *ssa.FieldAddr:
 			if x.X == fa {
-				u.visitField(x)
+				u.visitField(x, own && embedded)
 			} else {
 				u.escapes = true
 			}
 		case *ssa.UnOp:
 			if x.Op == token.MUL && x.X == fa {
 				u.visit(x, false)
+			} else {
+				u.escapes = true
+			}
+		case *ssa.Call:
+			if embedded {
+				u.call(x, fa, own)
+			} else {
+				u.escapes = true
+			}
+		case *ssa.Defer:
+			if embedded && own && u.isRelease(&x.Call, fa) {
+				u.acquisition.releases = append(u.acquisition.releases, x)
 			} else {
 				u.escapes = true
 			}
@@ -257,8 +282,23 @@ func (u *resourceUses) call(x *ssa.Call, v ssa.Value, own bool) {
 			u.acquisition.nothing = append(u.acquisition.nothing, nilCheckEdges(x, false)...)
 		case own && name == "FS":
 			u.visit(x, false)
-		case own && (name == "Fd" || name == "SyscallConn" || name == "NextResultSet" || name == "Stmt" || name == "NetConn"):
-			u.escapes = true // the program can need the open file or underlying connection
+		case own && u.resource == zipReader && name == "Open":
+			// The opened fs.File reads from the zip reader; the error result does not.
+			if x.Referrers() != nil {
+				for _, ref := range *x.Referrers() {
+					if ext, ok := ref.(*ssa.Extract); ok && ext.Index == 1 {
+						continue
+					} else if ok {
+						u.visit(ext, false)
+					} else if _, ok := ref.(*ssa.DebugRef); !ok {
+						u.escapes = true
+					}
+				}
+			}
+		case own && (name == "Fd" || name == "File" || name == "SyscallConn" || name == "NextResultSet" || name == "Stmt" || name == "NetConn"):
+			// Conservatively treat raw FD/connection handoff (including File(),
+			// e.g. UnixListener socket lifecycle) as escaping.
+			u.escapes = true
 		}
 	case slices.Contains(readers, callee.Pkg.Pkg.Path()):
 		// A Reset method stores the resource into an existing wrapper owned by
@@ -297,7 +337,8 @@ func (u *resourceUses) cell(cell *ssa.Alloc, own bool) {
 }
 
 // releasedIn reports whether the function literal lit, which captures the
-// resource as cell, contains a release.
+// resource as cell, contains a release (directly or via a promoted method on
+// an embedded struct field).
 func (u *resourceUses) releasedIn(lit *ssa.Function, cell ssa.Value) bool {
 	for _, ref := range *cell.Referrers() {
 		load, ok := ref.(*ssa.UnOp)
@@ -305,8 +346,22 @@ func (u *resourceUses) releasedIn(lit *ssa.Function, cell ssa.Value) bool {
 			continue
 		}
 		for _, use := range *load.Referrers() {
-			if call, ok := use.(ssa.CallInstruction); ok && u.isRelease(call.Common(), load) {
-				return true
+			switch x := use.(type) {
+			case ssa.CallInstruction:
+				if u.isRelease(x.Common(), load) {
+					return true
+				}
+			case *ssa.FieldAddr:
+				if x.X != load || x.Referrers() == nil {
+					continue
+				}
+				if fv, ok := engine.FieldVar(x); ok && fv.Embedded() {
+					for _, fuse := range *x.Referrers() {
+						if call, ok := fuse.(ssa.CallInstruction); ok && u.isRelease(call.Common(), x) {
+							return true
+						}
+					}
+				}
 			}
 		}
 	}
@@ -315,7 +370,8 @@ func (u *resourceUses) releasedIn(lit *ssa.Function, cell ssa.Value) bool {
 
 func isNonEscapingIfaceMethod(name string) bool {
 	switch name {
-	case "Read", "Write", "LocalAddr", "RemoteAddr",
+	case "Read", "Write", "ReadFrom", "WriteTo",
+		"LocalAddr", "RemoteAddr",
 		"SetDeadline", "SetReadDeadline", "SetWriteDeadline",
 		"Addr", "Accept":
 		return true
