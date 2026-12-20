@@ -1,6 +1,7 @@
 package leaks
 
 import (
+	"go/constant"
 	"go/token"
 	"go/types"
 	"slices"
@@ -316,15 +317,58 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 		}
 	}
 
-	// branchCond extracts (baseVal, tookTrue) when edge (from -> to) is a
-	// conditional branch on an immutable SSA value (unwrapping !).
-	branchCond := func(from, to *ssa.BasicBlock) (ssa.Value, bool, bool) {
+	type branchFact struct {
+		val ssa.Value
+		op  token.Token // 0 for plain bool, or token.EQL / token.LSS
+		x   ssa.Value
+		y   ssa.Value
+	}
+
+	isFloatType := func(t types.Type) bool {
+		b, ok := t.Underlying().(*types.Basic)
+		return ok && b.Info()&types.IsFloat != 0
+	}
+
+	sameOperand := func(a, b ssa.Value) bool {
+		if a == b {
+			return true
+		}
+		ca, okA := a.(*ssa.Const)
+		cb, okB := b.(*ssa.Const)
+		if !okA || !okB || !types.Identical(ca.Type(), cb.Type()) {
+			return false
+		}
+		if ca.Value == nil || cb.Value == nil {
+			return ca.Value == nil && cb.Value == nil
+		}
+		return constant.Compare(ca.Value, token.EQL, cb.Value)
+	}
+
+	sameFact := func(a, b branchFact) bool {
+		if a.op != b.op {
+			return false
+		}
+		if a.op == 0 {
+			return a.val == b.val
+		}
+		if sameOperand(a.x, b.x) && sameOperand(a.y, b.y) {
+			return true
+		}
+		if a.op == token.EQL && sameOperand(a.x, b.y) && sameOperand(a.y, b.x) {
+			return true
+		}
+		return false
+	}
+
+	// branchCond extracts a normalized (fact, tookTrue) when edge (from -> to)
+	// is a conditional branch on an immutable SSA value or non-float comparison.
+	branchCond := func(from, to *ssa.BasicBlock) (branchFact, bool, bool) {
 		if len(from.Instrs) == 0 || len(from.Succs) != 2 {
-			return nil, false, false
+			return branchFact{}, false, false
 		}
 		ifInstr, ok := from.Instrs[len(from.Instrs)-1].(*ssa.If)
 		if !ok {
-			return nil, false, false
+			return branchFact{}, false, false
 		}
 		var want bool
 		switch to {
@@ -333,7 +377,7 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 		case from.Succs[1]:
 			want = false
 		default:
-			return nil, false, false
+			return branchFact{}, false, false
 		}
 		cond := ifInstr.Cond
 		for range 4 {
@@ -344,29 +388,57 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 			cond = unop.X
 			want = !want
 		}
-		return cond, want, true
+		if bin, ok := cond.(*ssa.BinOp); ok && !isFloatType(bin.X.Type()) && !isFloatType(bin.Y.Type()) {
+			switch bin.Op {
+			case token.EQL:
+				return branchFact{op: token.EQL, x: bin.X, y: bin.Y}, want, true
+			case token.NEQ:
+				return branchFact{op: token.EQL, x: bin.X, y: bin.Y}, !want, true
+			case token.LSS:
+				return branchFact{op: token.LSS, x: bin.X, y: bin.Y}, want, true
+			case token.GEQ:
+				return branchFact{op: token.LSS, x: bin.X, y: bin.Y}, !want, true
+			case token.GTR:
+				return branchFact{op: token.LSS, x: bin.Y, y: bin.X}, want, true
+			case token.LEQ:
+				return branchFact{op: token.LSS, x: bin.Y, y: bin.X}, !want, true
+			}
+		}
+		return branchFact{val: cond}, want, true
+	}
+
+	factStopsAt := func(f branchFact, b *ssa.BasicBlock) bool {
+		if f.op == 0 {
+			def, ok := f.val.(ssa.Instruction)
+			return ok && def.Block() == b
+		}
+		if def, ok := f.x.(ssa.Instruction); ok && def.Block() == b {
+			return true
+		}
+		if def, ok := f.y.(ssa.Instruction); ok && def.Block() == b {
+			return true
+		}
+		return false
 	}
 
 	contradictsPath := func(cur state, succ *ssa.BasicBlock) bool {
-		cond, want, ok := branchCond(cur.block, succ)
+		fact, want, ok := branchCond(cur.block, succ)
 		if !ok {
 			return false
 		}
-		var defBlock *ssa.BasicBlock
-		if def, ok := cond.(ssa.Instruction); ok {
-			defBlock = def.Block()
-		}
-		// Walk backward along the witness path up to defBlock.
+		// Walk backward along the witness path up to the definition of any
+		// operand in fact so loop iterations with fresh definitions don't
+		// falsely contradict earlier iterations.
 		child := cur
 		for {
 			prev, hasPrev := parent[child]
 			if !hasPrev {
 				break
 			}
-			if prevCond, prevWant, ok := branchCond(prev.block, child.block); ok && prevCond == cond && prevWant != want {
+			if prevFact, prevWant, ok := branchCond(prev.block, child.block); ok && sameFact(prevFact, fact) && prevWant != want {
 				return true
 			}
-			if defBlock != nil && prev.block == defBlock {
+			if factStopsAt(fact, prev.block) {
 				break
 			}
 			child = prev

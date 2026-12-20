@@ -3,6 +3,7 @@ package leaks
 import (
 	"fmt"
 	"go/token"
+	"go/types"
 	"slices"
 	"strings"
 
@@ -45,6 +46,7 @@ var acquirers = map[string]*resource{
 	"os.OpenFile":         file,
 	"os.CreateTemp":       file,
 	"os.OpenRoot":         rootDir,
+	"os.OpenInRoot":       file,
 	"(*os.Root).Open":     file,
 	"(*os.Root).Create":   file,
 	"(*os.Root).OpenFile": file,
@@ -211,6 +213,13 @@ func (u *resourceUses) visit(v ssa.Value, own bool) {
 				u.acquisition.nothing = append(u.acquisition.nothing, nilCheckEdges(x, true)...)
 			}
 			u.visit(x, own)
+		case *ssa.TypeAssert:
+			// go/ssa emits a discarded typeassert v.(I) as a nil check before
+			// creating a bound interface method closure (e.g. c.Close).
+			if !x.CommaOk && x.X == v && types.IsInterface(x.AssertedType) && types.AssignableTo(v.Type(), x.AssertedType) && (x.Referrers() == nil || len(*x.Referrers()) == 0) {
+				continue
+			}
+			u.acquisition.addUnknown(x, u.activePhi)
 		case *ssa.Extract:
 			u.visit(x, false)
 		case *ssa.FieldAddr:
@@ -263,6 +272,21 @@ func (u *resourceUses) visit(v ssa.Value, own bool) {
 				continue
 			}
 			u.cell(cell, x, own)
+		case *ssa.MakeClosure:
+			// Recognize bound release method values such as:
+			//   closer := f.Close
+			//   defer closer()
+			if u.isBoundReleaseMethod(x, v) {
+				if calls, ok := boundReleaseCalls(x); ok {
+					if own {
+						for _, ci := range calls {
+							u.acquisition.addRelease(ci, u.activePhi)
+						}
+					}
+					continue
+				}
+			}
+			u.acquisition.addUnknown(x, u.activePhi)
 		default:
 			u.acquisition.addUnknown(ref, u.activePhi)
 		}
@@ -275,6 +299,55 @@ func (u *resourceUses) isRelease(call *ssa.CallCommon, v ssa.Value) bool {
 	}
 	callee := call.StaticCallee()
 	return callee != nil && callee.Signature.Recv() != nil && call.Args[0] == v && slices.Contains(u.releases, callee.Name())
+}
+
+// isBoundReleaseMethod reports whether mc is a bound method value for one of
+// u.releases on receiver v (e.g. `f.Close` bound to a func value).
+func (u *resourceUses) isBoundReleaseMethod(mc *ssa.MakeClosure, v ssa.Value) bool {
+	return isBoundMethod(mc, v, u.releases)
+}
+
+func isBoundMethod(mc *ssa.MakeClosure, v ssa.Value, names []string) bool {
+	if len(mc.Bindings) != 1 || mc.Bindings[0] != v {
+		return false
+	}
+	fn, ok := mc.Fn.(*ssa.Function)
+	if !ok || !strings.HasPrefix(fn.Synthetic, "bound method wrapper") {
+		return false
+	}
+	name := strings.TrimSuffix(fn.Name(), "$bound")
+	return slices.Contains(names, name)
+}
+
+// boundReleaseCalls returns all direct *ssa.Call and *ssa.Defer instructions
+// that invoke mc, returning false if mc has any non-debug referrer that is not
+// a direct call/defer of mc. An unused bound method value (zero non-debug
+// referrers, e.g. `_ = f.Close`) returns (nil, true) so it does not suppress a
+// leak as an unknown escape.
+func boundReleaseCalls(mc *ssa.MakeClosure) ([]ssa.Instruction, bool) {
+	refs := mc.Referrers()
+	if refs == nil {
+		return nil, true
+	}
+	var calls []ssa.Instruction
+	for _, r := range *refs {
+		switch x := r.(type) {
+		case *ssa.DebugRef:
+		case *ssa.Call:
+			if x.Call.Value != mc {
+				return nil, false
+			}
+			calls = append(calls, x)
+		case *ssa.Defer:
+			if x.Call.Value != mc {
+				return nil, false
+			}
+			calls = append(calls, x)
+		default:
+			return nil, false
+		}
+	}
+	return calls, true
 }
 
 func (u *resourceUses) visitField(fa *ssa.FieldAddr, own bool) {
@@ -479,6 +552,14 @@ func (u *resourceUses) releasedIn(lit *ssa.Function, cell ssa.Value) bool {
 				if u.isRelease(x.Common(), load) {
 					return true
 				}
+				if call, ok := x.(*ssa.Call); ok {
+					callee := call.Call.StaticCallee()
+					if callee != nil && callee.Pkg == u.fn.Pkg && len(callee.Blocks) > 0 && u.depth < 2 && !u.visitedFn[callee] {
+						if u.classifyHelperCall(callee, call, load) == helperRelease && closureAlwaysReaches(lit, call.Block(), load) {
+							return true
+						}
+					}
+				}
 			case *ssa.FieldAddr:
 				if x.X != load || x.Referrers() == nil {
 					continue
@@ -494,6 +575,39 @@ func (u *resourceUses) releasedIn(lit *ssa.Function, cell ssa.Value) bool {
 		}
 	}
 	return false
+}
+
+// closureAlwaysReaches reports whether every non-nil path through lit from its
+// entry block to a return passes through target. Edges where val is proven nil
+// are skipped so `defer func() { if f != nil { closeHelper(f) } }()` is accepted.
+func closureAlwaysReaches(lit *ssa.Function, target *ssa.BasicBlock, val ssa.Value) bool {
+	if len(lit.Blocks) == 0 {
+		return false
+	}
+	nilEdges := nilCheckEdges(val, true)
+	seen := make([]bool, len(lit.Blocks))
+	queue := []*ssa.BasicBlock{lit.Blocks[0]}
+	seen[lit.Blocks[0].Index] = true
+	for len(queue) > 0 {
+		b := queue[0]
+		queue = queue[1:]
+		if b == target || unreachableBlock(b) {
+			continue
+		}
+		if len(b.Instrs) > 0 {
+			if _, isRet := b.Instrs[len(b.Instrs)-1].(*ssa.Return); isRet {
+				return false
+			}
+		}
+		for _, succ := range b.Succs {
+			if seen[succ.Index] || slices.Contains(nilEdges, edge{b, succ}) {
+				continue
+			}
+			seen[succ.Index] = true
+			queue = append(queue, succ)
+		}
+	}
+	return true
 }
 
 func isNonEscapingIfaceMethod(name string) bool {
