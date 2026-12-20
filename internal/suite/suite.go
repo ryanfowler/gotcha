@@ -23,6 +23,7 @@ import (
 
 // Config selects and tunes the analysis.
 type Config struct {
+	RaceTrace *races.Trace
 	// Locks tunes the lock module.
 	Locks locks.Config
 	// IncludeTests makes code in _test.go files reportable across all
@@ -95,8 +96,14 @@ func New(cfg Config) (*Suite, error) {
 			s.ifProven[rule.ID] = true
 		}
 	}
+	if cfg.RaceTrace != nil && !s.rules[report.RuleGoroutineRace] {
+		return nil, errors.New("-explain-race requires the goroutine-race rule")
+	}
 	if modules[report.ModuleLocks] {
 		locksCfg := cfg.Locks
+		if cfg.RaceTrace != nil {
+			locksCfg.TraceGuard = cfg.RaceTrace.Record
+		}
 		locksCfg.IncludeTests = cfg.IncludeTests
 		locksCfg.Rules = s.rules
 		locksCfg.IfProven = s.ifProven
@@ -122,6 +129,7 @@ func New(cfg Config) (*Suite, error) {
 	}
 	if modules[report.ModuleRaces] {
 		racesCfg := races.Config{
+			Trace:        cfg.RaceTrace,
 			IncludeTests: cfg.IncludeTests,
 			Rules:        s.rules,
 		}

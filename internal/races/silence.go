@@ -71,6 +71,7 @@ type Stats struct {
 // meter collects the numbers of Stats for one package. A nil meter
 // collects nothing.
 type meter struct {
+	guarded     map[token.Pos]bool
 	pairs       map[pairKey]silence
 	conditional map[token.Pos]bool
 	unknownGo   map[token.Pos]bool
@@ -82,10 +83,11 @@ type meter struct {
 // A package that the analysis reads only for its facts has no reports to
 // measure.
 func newMeter(cfg Config) *meter {
-	if cfg.FactsOnly || os.Getenv("GOTCHA_RACES_STATS") == "" {
+	if cfg.FactsOnly || cfg.Trace == nil && os.Getenv("GOTCHA_RACES_STATS") == "" {
 		return nil
 	}
 	return &meter{
+		guarded:     make(map[token.Pos]bool),
 		pairs:       make(map[pairKey]silence),
 		conditional: make(map[token.Pos]bool),
 		unknownGo:   make(map[token.Pos]bool),
@@ -151,6 +153,9 @@ func (m *meter) unknownCall(call ssa.CallInstruction, isGo bool) {
 // not change the result of the analysis: write only tells the user.
 func (m *meter) write(pkg string) {
 	if m == nil {
+		return
+	}
+	if os.Getenv("GOTCHA_RACES_STATS") == "" {
 		return
 	}
 	if err := m.append(pkg); err != nil {

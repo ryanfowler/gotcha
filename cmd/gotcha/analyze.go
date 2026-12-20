@@ -15,6 +15,7 @@ import (
 	"golang.org/x/tools/go/packages"
 
 	"github.com/ryanfowler/gotcha/internal/locks"
+	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/suite"
 	"github.com/ryanfowler/gotcha/internal/tty"
@@ -22,6 +23,8 @@ import (
 
 // options select and tune the analysis.
 type options struct {
+	explainRace   string
+	trace         *races.Trace
 	locks         locks.Config
 	includeTests  bool
 	enable        string
@@ -39,6 +42,7 @@ type options struct {
 // register adds the analysis flags to a flag set.
 func (o *options) register(fs *flag.FlagSet) {
 	o.locks = locks.DefaultConfig()
+	fs.StringVar(&o.explainRace, "explain-race", "", "show goroutine race decisions at `file:line` on stderr (disables cache)")
 	o.color = tty.ColorAuto
 	fs.Func("color", "`mode` of the colors in the output: auto, always, or never; the default is auto, which uses colors on a terminal if the environment variable NO_COLOR is not set",
 		func(mode string) error {
@@ -71,7 +75,16 @@ func (o *options) register(fs *flag.FlagSet) {
 
 // suite returns the analyzers and the rules that the options select.
 func (o *options) suite() (*suite.Suite, error) {
+	if o.explainRace != "" {
+		trace, err := races.NewTrace(o.explainRace)
+		if err != nil {
+			return nil, err
+		}
+		o.trace = trace
+		o.cacheDir = "off"
+	}
 	return suite.New(suite.Config{
+		RaceTrace:    o.trace,
 		Locks:        o.locks,
 		IncludeTests: o.includeTests,
 		Enable:       strings.Split(o.enable, ","),

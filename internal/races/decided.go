@@ -499,6 +499,8 @@ func (c *checker) undecided(s *summary, g spawn) []access {
 		for _, x := range g.accesses {
 			if !x.blind && len(x.guards) == 0 {
 				out = append(out, x)
+			} else if c.meter != nil {
+				c.meter.guarded[x.pos] = true
 			}
 		}
 		return out
@@ -513,6 +515,8 @@ func (c *checker) undecided(s *summary, g spawn) []access {
 			return slices.ContainsFunc(changed, func(w engine.Location) bool { return canDecide(w, l) })
 		}) {
 			out = append(out, x)
+		} else if c.meter != nil {
+			c.meter.guarded[x.pos] = true
 		}
 	}
 	return out

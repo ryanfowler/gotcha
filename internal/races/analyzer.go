@@ -63,6 +63,7 @@ import (
 
 // Config holds the parameters of the races module.
 type Config struct {
+	Trace *Trace
 	// IncludeTests makes code in _test.go files reportable.
 	IncludeTests bool
 	// Rules selects which rules to run. A nil map enables all rules.
@@ -169,6 +170,12 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 				} else {
 					c.checkAtomics()
 				}
+			}
+			if cfg.Trace != nil && !cfg.FactsOnly {
+				for _, file := range pass.Files {
+					cfg.Trace.markFile(pass.Fset.Position(file.Pos()).Filename)
+				}
+				cfg.Trace.collect(pass.Fset, c.meter)
 			}
 			c.meter.write(pass.Pkg.Path())
 			return &Result{Findings: c.findings}, nil

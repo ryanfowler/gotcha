@@ -9,6 +9,7 @@ package locks
 import (
 	"flag"
 	"fmt"
+	"go/token"
 	"maps"
 	"reflect"
 
@@ -21,6 +22,7 @@ import (
 
 // Config holds the tuning parameters of the locks module.
 type Config struct {
+	TraceGuard func(token.Position, string)
 	// MinAccesses is the smallest number of counted accesses to a field
 	// for which a guard is inferred.
 	MinAccesses int

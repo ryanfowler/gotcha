@@ -194,6 +194,19 @@ func (r *runner) run() *Result {
 		}
 		for _, f := range r.sortedFields(s) {
 			r.infer(s, f)
+			if trace := r.cfg.TraceGuard; trace != nil {
+				for _, a := range f.accesses {
+					detail := "no guard inferred"
+					if f.hasGuard {
+						_, held := a.guards[f.guard]
+						detail = fmt.Sprintf("inferred %s (%d/%d accesses), definitely held here: %t", f.guardName, f.protected, f.total, held)
+					}
+					if !a.counted() {
+						detail += ", excluded: " + string(a.exempt)
+					}
+					trace(r.pass.Fset.Position(a.touch.Pos), s.obj.Name()+"."+f.name+": "+detail)
+				}
+			}
 			r.reportField(s, f)
 		}
 	}

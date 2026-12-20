@@ -64,6 +64,19 @@ sum.go:11:9: error: total is read here and written at sum.go:8 in the goroutine 
 Package patterns are the same as those of the `go` command. The default is `.`.
 Put the flags before the packages. Run `gotcha -h` to see all the flags.
 
+### Investigate a missing race
+
+Run `gotcha -explain-race sum.go:11 .` to see the goroutine race decisions
+recorded for a source line. Use a path relative to the working directory
+or an absolute path. The trace goes to standard error and bypasses the
+disk cache. Findings and exit status follow the usual rules.
+
+The trace can show a possible common lock, assumed ordering, a conditional
+access dropped from a caller, or an unresolved call. It covers the
+goroutine race analysis before report filters and field guard inference
+when the locks module runs. It requires the `goroutine-race` rule. A line with no recorded
+decision can still race.
+
 ### Exit status
 
 | Status | Meaning |
