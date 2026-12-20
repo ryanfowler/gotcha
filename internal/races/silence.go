@@ -78,16 +78,20 @@ type Stats struct {
 // meter collects the numbers of Stats for one package. A nil meter
 // collects nothing.
 type meter struct {
-	guarded           map[token.Pos]bool
-	pairs             map[pairKey]silence
-	conditional       map[token.Pos]bool
-	unknownGo         map[token.Pos]bool
-	interfaces        map[token.Pos]bool
-	funcValues        map[token.Pos]bool
-	truncatedAccesses map[token.Pos]bool
-	truncatedSpawns   map[token.Pos]bool
-	truncatedFacts    map[token.Pos]bool
-	refinedSummaries  map[token.Pos]bool
+	guarded            map[token.Pos]bool
+	pairs              map[pairKey]silence
+	conditional        map[token.Pos]bool
+	unknownGo          map[token.Pos]bool
+	interfaces         map[token.Pos]bool
+	funcValues         map[token.Pos]bool
+	truncatedAccesses  map[token.Pos]bool
+	truncatedSpawns    map[token.Pos]bool
+	truncatedFacts     map[token.Pos]bool
+	refinedSummaries   map[token.Pos]bool
+	recoveredAccesses  map[token.Pos]bool
+	unresolvedAccesses map[token.Pos]bool
+	recoveredSpawns    map[token.Pos]bool
+	unresolvedSpawns   map[token.Pos]bool
 }
 
 // newMeter returns a meter if the measurement is on, and nil if not.
@@ -98,16 +102,20 @@ func newMeter(cfg Config) *meter {
 		return nil
 	}
 	return &meter{
-		guarded:           make(map[token.Pos]bool),
-		pairs:             make(map[pairKey]silence),
-		conditional:       make(map[token.Pos]bool),
-		unknownGo:         make(map[token.Pos]bool),
-		interfaces:        make(map[token.Pos]bool),
-		funcValues:        make(map[token.Pos]bool),
-		truncatedAccesses: make(map[token.Pos]bool),
-		truncatedSpawns:   make(map[token.Pos]bool),
-		truncatedFacts:    make(map[token.Pos]bool),
-		refinedSummaries:  make(map[token.Pos]bool),
+		guarded:            make(map[token.Pos]bool),
+		pairs:              make(map[pairKey]silence),
+		conditional:        make(map[token.Pos]bool),
+		unknownGo:          make(map[token.Pos]bool),
+		interfaces:         make(map[token.Pos]bool),
+		funcValues:         make(map[token.Pos]bool),
+		truncatedAccesses:  make(map[token.Pos]bool),
+		truncatedSpawns:    make(map[token.Pos]bool),
+		truncatedFacts:     make(map[token.Pos]bool),
+		refinedSummaries:   make(map[token.Pos]bool),
+		recoveredAccesses:  make(map[token.Pos]bool),
+		unresolvedAccesses: make(map[token.Pos]bool),
+		recoveredSpawns:    make(map[token.Pos]bool),
+		unresolvedSpawns:   make(map[token.Pos]bool),
 	}
 }
 
@@ -163,6 +171,38 @@ func (m *meter) truncatedFact(pos token.Pos) {
 func (m *meter) refined(pos token.Pos) {
 	if m != nil && pos.IsValid() {
 		m.refinedSummaries[pos] = true
+	}
+}
+
+func (m *meter) resolveAccessTruncation(positions []token.Pos, recovered bool) {
+	if m == nil {
+		return
+	}
+	for _, pos := range positions {
+		if !pos.IsValid() {
+			continue
+		}
+		if recovered {
+			m.recoveredAccesses[pos] = true
+		} else {
+			m.unresolvedAccesses[pos] = true
+		}
+	}
+}
+
+func (m *meter) resolveSpawnTruncation(positions []token.Pos, recovered bool) {
+	if m == nil {
+		return
+	}
+	for _, pos := range positions {
+		if !pos.IsValid() {
+			continue
+		}
+		if recovered {
+			m.recoveredSpawns[pos] = true
+		} else {
+			m.unresolvedSpawns[pos] = true
+		}
 	}
 }
 

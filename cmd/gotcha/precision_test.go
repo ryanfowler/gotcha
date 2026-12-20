@@ -6,9 +6,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -110,8 +112,19 @@ func TestPrecision(t *testing.T) {
 	t.Setenv("GOTCHA_RACES_STATS", stats)
 	defer logSilence(t, stats)
 
+	start := time.Now()
 	var total, wrong int
-	defer func() { t.Logf("%d findings, %d of them in correct code", total, wrong) }()
+	byRule := make(map[string]int)
+	byRuleWrong := make(map[string]int)
+	defer func() {
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		t.Logf("%d findings, %d of them in correct code (elapsed %s, total alloc %d MiB, sys %d MiB)",
+			total, wrong, time.Since(start).Round(time.Millisecond), ms.TotalAlloc>>20, ms.Sys>>20)
+		for _, rule := range slices.Sorted(maps.Keys(byRule)) {
+			t.Logf("  rule %-24s %4d (%d wrong)", rule, byRule[rule], byRuleWrong[rule])
+		}
+	}()
 
 	for _, m := range modules {
 		t.Run(m.name, func(t *testing.T) {
@@ -128,6 +141,7 @@ func TestPrecision(t *testing.T) {
 			seen := make(map[string]bool)
 			for _, f := range defaultFindings(t, m.dir, m.pattern) {
 				total++
+				byRule[f.Rule]++
 				rel, err := filepath.Rel(m.dir, f.File)
 				if err != nil {
 					t.Fatal(err)
@@ -138,6 +152,7 @@ func TestPrecision(t *testing.T) {
 				switch {
 				case i >= 0 && want.Findings[i].Wrong:
 					wrong++
+					byRuleWrong[f.Rule]++
 				case i < 0:
 					t.Errorf("finding without a review: %s:%d: %s\n\tkey: %s", rel, f.Line, f.Message, key)
 				}

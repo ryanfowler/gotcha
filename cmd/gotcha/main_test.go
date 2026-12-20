@@ -2515,3 +2515,156 @@ func Run() int {
 		t.Errorf("expected truncated fact explanation on stderr, got %q", errOut)
 	}
 }
+
+func TestExplainRaceExtendedChecks(t *testing.T) {
+	module(t, map[string]string{
+		"demo.go": `package demo
+
+import (
+	"sync"
+	"sync/atomic"
+)
+
+var (
+	flag int64
+	done = make(chan struct{})
+)
+
+func AtomicWriter() {
+	atomic.StoreInt64(&flag, 1)
+	close(done)
+}
+
+func PlainReadAfterSignal() int64 {
+	<-done
+	return flag
+}
+
+func PlainReadRacy() int64 {
+	return flag
+}
+
+var slicePool = sync.Pool{New: func() any { b := make([]byte, 8); return &b }}
+
+func PoolDetached() []byte {
+	bp := slicePool.Get().(*[]byte)
+	b := *bp
+	*bp = nil
+	defer slicePool.Put(bp)
+	return b
+}
+
+func PoolRacy() []byte {
+	bp := slicePool.Get().(*[]byte)
+	b := *bp
+	defer slicePool.Put(bp)
+	return b
+}
+
+type item struct{ v int }
+type store struct {
+	mu    sync.Mutex
+	items map[string]*item
+}
+
+func (s *store) Set(k string, v int) {
+	s.mu.Lock()
+	s.items[k].v = v
+	s.mu.Unlock()
+}
+
+func (s *store) Take(k string) int {
+	s.mu.Lock()
+	it := s.items[k]
+	delete(s.items, k)
+	s.mu.Unlock()
+	return it.v
+}
+`,
+	})
+	cases := []struct {
+		name      string
+		flags     []string
+		at        string
+		want      string
+		forbid    string
+		wantFound bool
+	}{
+		{"atomic-signal", []string{"-enable=all"}, "demo.go:20", "mixed-atomic-access: flag silent (preceding signal)", "reported", false},
+		{"atomic-report", []string{"-enable=all"}, "demo.go:24", "mixed-atomic-access: flag reported", "silent", true},
+		{"pool-detached", []string{"-enable=all"}, "demo.go:34", "pool-use-after-put: silent (detached or caller-owned slice)", "reported", false},
+		{"pool-report", []string{"-enable=all"}, "demo.go:41", "pool-use-after-put: pooled object reported", "silent", true},
+		{"protected-take", []string{"-enable=all"}, "demo.go:61", "protected-data: demo.item.v silent (reference removed from container)", "reported", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append(append([]string{}, tc.flags...), "-format=json", "-explain-race="+tc.at, ".")
+			status, _, errOut := gotcha(t, args...)
+			if !strings.Contains(errOut, tc.want) {
+				t.Errorf("stderr = %q, want substring %q", errOut, tc.want)
+			}
+			if tc.forbid != "" && strings.Contains(errOut, tc.forbid) {
+				t.Errorf("stderr = %q, must not contain %q", errOut, tc.forbid)
+			}
+			if tc.wantFound && status == exitClean {
+				t.Errorf("expected finding for %s, got clean exit", tc.name)
+			}
+		})
+	}
+}
+
+func TestExplainRaceRefinedTruncation(t *testing.T) {
+	makeSrc := func(n int) string {
+		var fields, writes strings.Builder
+		for i := range n {
+			fmt.Fprintf(&fields, "\tF%d int\n", i)
+			fmt.Fprintf(&writes, "\tb.F%d = %d\n", i, i)
+		}
+		return fmt.Sprintf("package demo\ntype Big struct {\n%s}\nfunc touch(b *Big) {\n%s}\nfunc Start(b *Big) int {\n\tgo touch(b)\n\treturn b.F%d\n}\n",
+			fields.String(), writes.String(), n-1)
+	}
+	t.Run("recovered", func(t *testing.T) {
+		module(t, map[string]string{"demo.go": makeSrc(250)})
+		// Line of the 201st write inside touch (250 fields + header lines):
+		// locate "b.F200 = 200" line number.
+		data, err := os.ReadFile("demo.go")
+		if err != nil {
+			t.Fatal(err)
+		}
+		line := 0
+		for i, l := range strings.Split(string(data), "\n") {
+			if strings.Contains(l, "go touch(b)") {
+				line = i + 1
+				break
+			}
+		}
+		if line == 0 {
+			t.Fatal("could not find go touch(b) line")
+		}
+		_, _, errOut := gotcha(t, "-enable=goroutine-race", fmt.Sprintf("-explain-race=demo.go:%d", line), ".")
+		if !strings.Contains(errOut, "summary refined after access limit reached") {
+			t.Errorf("expected refined message, got %q", errOut)
+		}
+	})
+	t.Run("still-truncated", func(t *testing.T) {
+		module(t, map[string]string{"demo.go": makeSrc(900)})
+		data, err := os.ReadFile("demo.go")
+		if err != nil {
+			t.Fatal(err)
+		}
+		line := 0
+		for i, l := range strings.Split(string(data), "\n") {
+			if strings.Contains(l, "go touch(b)") {
+				line = i + 1
+				break
+			}
+		}
+		if line == 0 {
+			t.Fatal("could not find go touch(b) line")
+		}
+		_, _, errOut := gotcha(t, "-enable=goroutine-race", fmt.Sprintf("-explain-race=demo.go:%d", line), ".")
+		if !strings.Contains(errOut, "summary truncated: access limit reached") {
+			t.Errorf("expected still-truncated message, got %q", errOut)
+		}
+	})
+}

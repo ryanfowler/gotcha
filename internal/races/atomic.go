@@ -19,6 +19,12 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
+func (c *checker) traceAt(pos token.Pos, format string, args ...any) {
+	if c.cfg.Trace != nil && !c.cfg.FactsOnly && pos.IsValid() {
+		c.cfg.Trace.Record(c.pass.Fset.Position(pos), fmt.Sprintf(format, args...))
+	}
+}
+
 // checkAtomics implements mixed-atomic-access: a plain read or write of
 // a struct field that other code uses with the functions of sync/atomic.
 func (c *checker) checkAtomics() {
@@ -30,14 +36,28 @@ func (c *checker) checkAtomics() {
 		sortBy(c, atomics[key], func(t *lockset.Touch) token.Pos { return t.Pos })
 		for _, p := range plain[key] {
 			if c.mayBePrivate(p) {
+				c.traceAt(p.Pos, "mixed-atomic-access: %s silent (private or init-only)", key)
 				continue
 			}
+			reported := false
+			hasWrite := p.Kind == facts.AccessWrite
 			for _, a := range atomics[key] {
+				if a.Kind == facts.AccessWrite {
+					hasWrite = true
+				}
 				if !c.conflictsWithAtomic(p, a) {
 					continue
 				}
 				c.reportMixed(p, a)
+				reported = true
 				break
+			}
+			if !reported {
+				if !hasWrite {
+					c.traceAt(p.Pos, "mixed-atomic-access: %s silent (read-only)", key)
+				} else {
+					c.traceAt(p.Pos, "mixed-atomic-access: %s silent (possible common lock)", key)
+				}
 			}
 		}
 	}
@@ -429,9 +449,15 @@ func (c *checker) checkAtomicGlobals() {
 		elemType := g.Type().Underlying().(*types.Pointer).Elem()
 		for _, p := range plain[g] {
 			if c.hasPrecedingSignal(p.fn, p.instr) {
+				c.traceAt(p.pos, "mixed-atomic-access: %s silent (preceding signal)", g.Name())
 				continue
 			}
+			reported := false
+			hasWrite := p.write
 			for _, a := range atomics[g] {
+				if a.write {
+					hasWrite = true
+				}
 				if (!p.write && !a.write) || (p.mayLock && a.mayLock) {
 					continue
 				}
@@ -443,7 +469,15 @@ func (c *checker) checkAtomicGlobals() {
 						{Pos: a.pos, Label: fmt.Sprintf("%s %s atomically", g.Name(), verb(a.write)), Kind: report.StepConflict},
 						{Pos: p.pos, Label: fmt.Sprintf("%s %s without sync/atomic", g.Name(), verb(p.write)), Kind: report.StepConflict},
 					}, fixes)
+				reported = true
 				break
+			}
+			if !reported {
+				if !hasWrite {
+					c.traceAt(p.pos, "mixed-atomic-access: %s silent (read-only)", g.Name())
+				} else {
+					c.traceAt(p.pos, "mixed-atomic-access: %s silent (possible common lock)", g.Name())
+				}
 			}
 		}
 	}

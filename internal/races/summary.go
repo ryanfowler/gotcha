@@ -86,6 +86,8 @@ type summary struct {
 	localTruncatedSpawns   bool
 	factTruncatedAccesses  bool
 	factTruncatedSpawns    bool
+	truncAccessPos         []token.Pos
+	truncSpawnPos          []token.Pos
 	// certain and onResult are the results of cover.
 	coverDone bool
 	certain   []access
@@ -325,6 +327,25 @@ func (s *summary) spawnsTruncated() bool {
 	return s.localTruncatedSpawns || s.factTruncatedSpawns
 }
 
+func appendTruncPos(dst []token.Pos, pos token.Pos) []token.Pos {
+	if !pos.IsValid() || len(dst) >= 16 || slices.Contains(dst, pos) {
+		return dst
+	}
+	return append(dst, pos)
+}
+
+func (s *summary) markLocalTruncatedAccess(c *checker, pos token.Pos) {
+	s.localTruncatedAccesses = true
+	s.truncAccessPos = appendTruncPos(s.truncAccessPos, pos)
+	c.meter.truncatedAccess(pos)
+}
+
+func (s *summary) markLocalTruncatedSpawn(c *checker, pos token.Pos) {
+	s.localTruncatedSpawns = true
+	s.truncSpawnPos = appendTruncPos(s.truncSpawnPos, pos)
+	c.meter.truncatedSpawn(pos)
+}
+
 func (s *summary) inheritTruncation(inner *summary) {
 	if inner == nil {
 		return
@@ -333,6 +354,12 @@ func (s *summary) inheritTruncation(inner *summary) {
 	s.localTruncatedSpawns = s.localTruncatedSpawns || inner.localTruncatedSpawns
 	s.factTruncatedAccesses = s.factTruncatedAccesses || inner.factTruncatedAccesses
 	s.factTruncatedSpawns = s.factTruncatedSpawns || inner.factTruncatedSpawns
+	for _, pos := range inner.truncAccessPos {
+		s.truncAccessPos = appendTruncPos(s.truncAccessPos, pos)
+	}
+	for _, pos := range inner.truncSpawnPos {
+		s.truncSpawnPos = appendTruncPos(s.truncSpawnPos, pos)
+	}
 }
 
 // refineSummary rebuilds the summary of a truncated starter (and any locally
@@ -738,8 +765,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 				continue
 			}
 			if added >= limit {
-				s.localTruncatedAccesses = true
-				c.meter.truncatedAccess(call.Pos())
+				s.markLocalTruncatedAccess(c, call.Pos())
 				break
 			}
 			var splitOn []engine.Location
@@ -832,8 +858,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 				continue
 			}
 			if len(s.spawns) >= c.spawnLimit() {
-				s.localTruncatedSpawns = true
-				c.meter.truncatedSpawn(call.Pos())
+				s.markLocalTruncatedSpawn(c, call.Pos())
 				break
 			}
 			start := func(access) signals { return inner.freeAt(g.at) & g.starts }
@@ -884,8 +909,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 				continue
 			}
 			if len(s.spawns) >= c.spawnLimit() {
-				s.localTruncatedSpawns = true
-				c.meter.truncatedSpawn(call.Pos())
+				s.markLocalTruncatedSpawn(c, call.Pos())
 				break
 			}
 			s.addSpawnAtEnd(c, d, spawn{
@@ -921,8 +945,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		if rem > 0 {
 			s.accesses = threadInto(s.accesses, min(c.accessLimit(), rem), called, onlyCertain, whole, rest, callHeld, via, false)
 		} else {
-			s.localTruncatedAccesses = true
-			c.meter.truncatedAccess(call.Pos())
+			s.markLocalTruncatedAccess(c, call.Pos())
 		}
 	}
 	if inner.ends {
@@ -949,8 +972,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			continue
 		}
 		if len(s.spawns) >= c.spawnLimit() {
-			s.localTruncatedSpawns = true
-			c.meter.truncatedSpawn(call.Pos())
+			s.markLocalTruncatedSpawn(c, call.Pos())
 			break
 		}
 		once := movedOnce(g.once, guard, move)
@@ -1092,8 +1114,7 @@ func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, c
 			continue
 		}
 		if len(s.spawns) >= c.spawnLimit() {
-			s.localTruncatedSpawns = true
-			c.meter.truncatedSpawn(call.Pos())
+			s.markLocalTruncatedSpawn(c, call.Pos())
 			break
 		}
 		var out []access
@@ -1165,8 +1186,7 @@ func (s *summary) addSpawnAtEnd(c *checker, d *ssa.Defer, g spawn) {
 				continue
 			}
 			if len(s.spawns) >= c.spawnLimit() {
-				s.localTruncatedSpawns = true
-				c.meter.truncatedSpawn(d.Pos())
+				s.markLocalTruncatedSpawn(c, d.Pos())
 				return
 			}
 			sp := g
@@ -1197,8 +1217,7 @@ func (s *summary) add(c *checker, a access) {
 		s.accesses = append(s.accesses, a)
 		return
 	}
-	s.localTruncatedAccesses = true
-	c.meter.truncatedAccess(a.pos)
+	s.markLocalTruncatedAccess(c, a.pos)
 }
 
 // translator returns a function that translates the locations of a

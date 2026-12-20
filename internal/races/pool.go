@@ -112,6 +112,10 @@ func (c *checker) checkPoolDirectUses(fn *ssa.Function, directPuts []poolPutSite
 					continue
 				}
 				if isDetachedPoolUse(instr, p.val, p.instr) {
+					if !pos.IsValid() {
+						pos = instr.Pos()
+					}
+					c.traceAt(pos, "pool-use-after-put: silent (detached or caller-owned slice)")
 					continue
 				}
 				if c.precededByNoReturn(instr) {
@@ -192,9 +196,13 @@ func (c *checker) checkPoolDeferReturns(fn *ssa.Function, deferPuts []poolPutSit
 					continue
 				}
 				for _, res := range ret.Results {
-					if engine.Dominates(d.instr, ret) && isReturnedPoolAlias(res, d.val, retAliases, ret, d.fieldDetached) {
-						emitDeferReturn(ret.Pos())
-						continue
+					if engine.Dominates(d.instr, ret) {
+						if isReturnedPoolAlias(res, d.val, retAliases, ret, d.fieldDetached) {
+							emitDeferReturn(ret.Pos())
+							continue
+						} else if retAliases[res] {
+							c.traceAt(ret.Pos(), "pool-use-after-put: silent (detached or caller-owned slice)")
+						}
 					}
 					// Synthetic return-slot pattern: *retSlot = val; rundefers; return *retSlot.
 					load, ok := res.(*ssa.UnOp)
@@ -217,12 +225,14 @@ func (c *checker) checkPoolDeferReturns(fn *ssa.Function, deferPuts []poolPutSit
 						if !storeReachesReturn(st, alloc, ret) {
 							continue
 						}
+						pos := st.Pos()
+						if !pos.IsValid() {
+							pos = ret.Pos()
+						}
 						if isReturnedPoolAlias(st.Val, d.val, retAliases, ret, d.fieldDetached) {
-							pos := st.Pos()
-							if !pos.IsValid() {
-								pos = ret.Pos()
-							}
 							emitDeferReturn(pos)
+						} else if retAliases[st.Val] {
+							c.traceAt(pos, "pool-use-after-put: silent (detached or caller-owned slice)")
 						}
 					}
 				}

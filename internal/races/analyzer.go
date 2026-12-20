@@ -337,6 +337,9 @@ func (c *checker) emitWithFixes(fn *ssa.Function, rule string, pos token.Pos, wh
 	f := report.EmitWithFixes(c.pass, rule, pos, symbol, msg, evidence, fixes)
 	f.Title = title
 	c.findings = append(c.findings, f)
+	if rule == report.RuleMixedAtomic || rule == report.RulePoolUseAfterPut {
+		c.traceAt(pos, "%s: %s reported", rule, what)
+	}
 	return &c.findings[len(c.findings)-1]
 }
 
