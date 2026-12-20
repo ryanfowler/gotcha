@@ -7,8 +7,9 @@
 //     leave open;
 //   - http-body-leak: an *http.Response.Body from net/http is not closed on a
 //     successful return path;
-//   - resource-leak: a file, a result set, a statement, or a transaction is not
-//     closed on a return path;
+//   - resource-leak: a file, root directory, zip reader, network connection or
+//     listener, database connection, result set, statement, or transaction is
+//     not closed on a return path;
 //   - defer-in-loop: a defer statement inside an unbounded loop (for {},
 //     for range chan, for rows.Next(), for sc.Scan(), or for ctx.Err() == nil)
 //     can execute repeatedly without returning.

@@ -1082,3 +1082,170 @@ func SafeZipOpen(name string) (fs.File, error) {
 }
 `)
 }
+
+func TestNetResourceLeaks(t *testing.T) {
+	runRule(t, report.RuleResourceLeak, `package p
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"io"
+	"net"
+	"net/http"
+	"time"
+)
+
+func LeakNetDial(addr string, payload []byte) error {
+	conn, err := net.Dial("tcp", addr) // want "the network connection from Dial is not closed"
+	if err != nil {
+		return err
+	}
+	if _, err := conn.Write(payload); err != nil {
+		return err
+	}
+	return conn.Close()
+}
+
+func LeakNetDialTimeout(addr string) ([]byte, error) {
+	conn, err := net.DialTimeout("tcp", addr, time.Second) // want "the network connection from DialTimeout is not closed"
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(conn)
+}
+
+func LeakDialerContext(ctx context.Context, addr string) (string, error) {
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "tcp", addr) // want "the network connection from DialContext is not closed"
+	if err != nil {
+		return "", err
+	}
+	return bufio.NewReader(conn).ReadString('\n')
+}
+
+func LeakNetListen(addr string) error {
+	ln, err := net.Listen("tcp", addr) // want "the network listener from Listen is not closed"
+	if err != nil {
+		return err
+	}
+	_, err = ln.Accept()
+	return err
+}
+
+func LeakTLSDial(addr string, cfg *tls.Config) error {
+	conn, err := tls.Dial("tcp", addr, cfg) // want "the network connection from Dial is not closed"
+	if err != nil {
+		return err
+	}
+	return conn.Handshake()
+}
+
+func LeakTLSListen(addr string, cfg *tls.Config) error {
+	ln, err := tls.Listen("tcp", addr, cfg) // want "the network listener from Listen is not closed"
+	if err != nil {
+		return err
+	}
+	_, err = ln.Accept()
+	return err
+}
+
+// --- Negatives ---
+
+func SafeNetDialDefer(addr string, payload []byte) error {
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	_, err = conn.Write(payload)
+	return err
+}
+
+func SafeNetDialDeferClosure(addr string, payload []byte) error {
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	_, err = conn.Write(payload)
+	return err
+}
+
+func SafeNetDialReturned(addr string) (net.Conn, error) {
+	return net.Dial("tcp", addr)
+}
+
+func SafeNetListenServe(addr string) error {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	return http.Serve(ln, nil)
+}
+
+func SafeTLSDialNetConn(addr string, cfg *tls.Config) (net.Conn, error) {
+	conn, err := tls.Dial("tcp", addr, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return conn.NetConn(), nil
+}
+
+func SafeNetDialTypeAssert(addr string) error {
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		return err
+	}
+	tc := conn.(*net.TCPConn)
+	return tc.Close()
+}
+
+func SafeNetDialLimitReaderReturn(addr string) (io.Reader, error) {
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	return io.LimitReader(conn, 4), nil
+}
+
+func SafeNetDialBufioReset(addr string, br *bufio.Reader) error {
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		return err
+	}
+	br.Reset(conn)
+	return nil
+}
+
+func SafeNetDialNilCheckConvertedIface(addr string) error {
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		return err
+	}
+	var rc io.Closer = conn
+	if rc != nil {
+		return rc.Close()
+	}
+	return nil
+}
+
+func SafeNetDialChangeInterfaceDeferClose(addr string) ([]byte, error) {
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	var c io.Closer = conn
+	defer c.Close()
+	return io.ReadAll(conn)
+}
+
+func LeakNetDialLimitReaderReadAll(addr string) ([]byte, error) {
+	conn, err := net.Dial("tcp", addr) // want "the network connection from Dial is not closed"
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(io.LimitReader(conn, 16))
+}
+`)
+}
