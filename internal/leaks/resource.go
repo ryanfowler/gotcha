@@ -25,6 +25,9 @@ type resource struct {
 
 var (
 	file        = &resource{"file", []string{"Close"}, "", "", "call defer Close after the error check"}
+	rootDir     = &resource{"root directory", []string{"Close"}, "", "", "call defer Close after the error check"}
+	zipReader   = &resource{"zip reader", []string{"Close"}, "", "", "call defer Close after the error check"}
+	dbConn      = &resource{"database connection", []string{"Close"}, "", "", "call defer conn.Close() after the error check"}
 	rows        = &resource{"result set", []string{"Close"}, "Next", "Err", "call defer rows.Close() after the error check"}
 	statement   = &resource{"prepared statement", []string{"Close"}, "", "", "call defer Close after the error check"}
 	transaction = &resource{"transaction", []string{"Commit", "Rollback"}, "", "", "call defer tx.Rollback() after the error check; it does nothing after a Commit"}
@@ -34,11 +37,19 @@ var (
 // transaction also closes its result sets and statements, so the methods of
 // sql.Tx are not here.
 var acquirers = map[string]*resource{
-	"os.Open":       file,
-	"os.Create":     file,
-	"os.OpenFile":   file,
-	"os.CreateTemp": file,
+	"os.Open":             file,
+	"os.Create":           file,
+	"os.OpenFile":         file,
+	"os.CreateTemp":       file,
+	"os.OpenRoot":         rootDir,
+	"(*os.Root).Open":     file,
+	"(*os.Root).Create":   file,
+	"(*os.Root).OpenFile": file,
+	"(*os.Root).OpenRoot": rootDir,
 
+	"archive/zip.OpenReader": zipReader,
+
+	"(*database/sql.DB).Conn":             dbConn,
 	"(*database/sql.DB).Query":            rows,
 	"(*database/sql.DB).QueryContext":     rows,
 	"(*database/sql.Conn).QueryContext":   rows,
@@ -136,6 +147,12 @@ func (u *resourceUses) visit(v ssa.Value, own bool) {
 			u.visit(x, own)
 		case *ssa.Extract:
 			u.visit(x, false)
+		case *ssa.FieldAddr:
+			if x.X == v {
+				u.visitField(x)
+			} else {
+				u.escapes = true
+			}
 		case *ssa.Call:
 			u.call(x, v, own)
 		case *ssa.Defer:
@@ -162,7 +179,38 @@ func (u *resourceUses) isRelease(call *ssa.CallCommon, v ssa.Value) bool {
 	return callee != nil && callee.Signature.Recv() != nil && call.Args[0] == v && slices.Contains(u.releases, callee.Name())
 }
 
+func (u *resourceUses) visitField(fa *ssa.FieldAddr) {
+	if u.seen[fa] || fa.Referrers() == nil {
+		return
+	}
+	u.seen[fa] = true
+	for _, ref := range *fa.Referrers() {
+		switch x := ref.(type) {
+		case *ssa.DebugRef:
+		case *ssa.FieldAddr:
+			if x.X == fa {
+				u.visitField(x)
+			} else {
+				u.escapes = true
+			}
+		case *ssa.UnOp:
+			if x.Op == token.MUL && x.X == fa {
+				u.visit(x, false)
+			} else {
+				u.escapes = true
+			}
+		default:
+			u.escapes = true
+		}
+	}
+}
+
 func (u *resourceUses) call(x *ssa.Call, v ssa.Value, own bool) {
+	if !own {
+		if b, ok := x.Call.Value.(*ssa.Builtin); ok && (b.Name() == "len" || b.Name() == "cap") {
+			return
+		}
+	}
 	callee := x.Call.StaticCallee()
 	switch {
 	case own && u.isRelease(&x.Call, v):
@@ -181,6 +229,8 @@ func (u *resourceUses) call(x *ssa.Call, v ssa.Value, own bool) {
 			}
 		case own && name == u.failed:
 			u.acquisition.nothing = append(u.acquisition.nothing, nilCheckEdges(x, false)...)
+		case own && name == "FS":
+			u.visit(x, false)
 		case own && (name == "Fd" || name == "SyscallConn" || name == "NextResultSet" || name == "Stmt"):
 			u.escapes = true // the program can need the open file
 		}

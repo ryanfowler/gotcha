@@ -28,8 +28,14 @@ func (c *checker) checkHTTPBodyLeaks() {
 			}
 			for _, instr := range b.Instrs {
 				call, ok := instr.(*ssa.Call)
-				if !ok || !isHTTPResponseCall(&call.Call) ||
-					len(call.Call.Args) > 0 && c.answersItself(call.Call.Args[0]) {
+				if !ok || !isHTTPResponseCall(&call.Call) {
+					continue
+				}
+				if call.Call.IsInvoke() {
+					if c.answersItself(call.Call.Value) {
+						continue
+					}
+				} else if len(call.Call.Args) > 0 && c.answersItself(call.Call.Args[0]) {
 					continue
 				}
 				c.checkHTTPRespCall(fn, call)
@@ -40,7 +46,14 @@ func (c *checker) checkHTTPBodyLeaks() {
 
 func isHTTPResponseCall(common *ssa.CallCommon) bool {
 	if common.IsInvoke() {
-		return false
+		if common.Method == nil || common.Method.Name() != "RoundTrip" || len(common.Args) < 1 {
+			return false
+		}
+		named, ok := types.Unalias(common.Value.Type()).(*types.Named)
+		if !ok || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != "net/http" || named.Obj().Name() != "RoundTripper" {
+			return false
+		}
+		return !isHeadRequest(common.Args[0])
 	}
 	callee := common.StaticCallee()
 	if callee == nil {
@@ -167,6 +180,64 @@ func isRequest(t types.Type) bool {
 //
 // Such a response does not hold a connection to a server.
 func (c *checker) answersItself(transport ssa.Value) bool {
+	return c.answersItselfDepth(transport, 0)
+}
+
+func (c *checker) answersItselfDepth(transport ssa.Value, depth int) bool {
+	if transport == nil || depth > 3 {
+		return false
+	}
+	for range 6 {
+		switch x := transport.(type) {
+		case *ssa.MakeInterface:
+			if c.isOwnType(x.X.Type()) {
+				return true
+			}
+			transport = x.X
+			continue
+		case *ssa.ChangeInterface:
+			transport = x.X
+			continue
+		case *ssa.ChangeType:
+			transport = x.X
+			continue
+		case *ssa.UnOp:
+			if x.Op == token.MUL {
+				if val, ok := engine.SoleValue(x.X); ok {
+					transport = val
+					continue
+				}
+			}
+		case *ssa.Call:
+			callee := x.Call.StaticCallee()
+			if callee == nil || callee.Pkg != c.prog.SSA.Pkg || len(callee.Blocks) == 0 {
+				return false
+			}
+			found := false
+			for _, b := range callee.Blocks {
+				if len(b.Instrs) == 0 || b == callee.Recover {
+					continue
+				}
+				ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+				if !ok || len(ret.Results) == 0 {
+					continue
+				}
+				v := engine.ReturnedValue(ret, 0)
+				if k, ok := v.(*ssa.Const); ok && k.IsNil() {
+					continue
+				}
+				found = true
+				if !c.answersItselfDepth(v, depth+1) {
+					return false
+				}
+			}
+			return found
+		}
+		break
+	}
+	if c.isOwnType(transport.Type()) {
+		return true
+	}
 	alloc, ok := transport.(*ssa.Alloc)
 	if !ok {
 		return false
