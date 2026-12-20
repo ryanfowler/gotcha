@@ -218,6 +218,184 @@ func SafeEachIteration(n int) {
 		close(stop)
 	}
 }
+
+func closeJobs(ch chan int) {
+	if ch != nil {
+		close(ch)
+	}
+}
+
+func DeferClosureAfterReturn(fail bool) error {
+	jobs := make(chan int)
+	go func() {
+		for j := range jobs { // want "waits forever for a close of the channel"
+			println(j)
+		}
+	}()
+	if fail {
+		return errFail
+	}
+	defer func() { close(jobs) }()
+	jobs <- 1
+	return nil
+}
+
+func DeferClosureParamAfterReturn(fail bool) error {
+	jobs := make(chan int)
+	go func() {
+		for j := range jobs { // want "waits forever for a close of the channel"
+			println(j)
+		}
+	}()
+	if fail {
+		return errFail
+	}
+	defer func(c chan int) { close(c) }(jobs)
+	jobs <- 1
+	return nil
+}
+
+func DeferClosureNilCheckAfterReturn(fail bool) error {
+	jobs := make(chan int)
+	go func() {
+		for j := range jobs { // want "waits forever for a close of the channel"
+			println(j)
+		}
+	}()
+	if fail {
+		return errFail
+	}
+	defer func() {
+		if jobs != nil {
+			close(jobs)
+		}
+	}()
+	return nil
+}
+
+func HelperCloseAfterReturn(fail bool) error {
+	jobs := make(chan int)
+	go func() {
+		for j := range jobs { // want "waits forever for a close of the channel"
+			println(j)
+		}
+	}()
+	if fail {
+		return errFail
+	}
+	closeJobs(jobs)
+	return nil
+}
+
+func DeferHelperCloseAfterReturn(fail bool) error {
+	jobs := make(chan int)
+	go func() {
+		for j := range jobs { // want "waits forever for a close of the channel"
+			println(j)
+		}
+	}()
+	if fail {
+		return errFail
+	}
+	defer closeJobs(jobs)
+	return nil
+}
+
+func SafeDeferClosureParamBeforeReturn(fail bool) error {
+	jobs := make(chan int)
+	go func() {
+		for j := range jobs {
+			println(j)
+		}
+	}()
+	defer func(c chan int) { close(c) }(jobs)
+	if fail {
+		return errFail
+	}
+	return nil
+}
+
+func SafeDeferHelperBeforeReturn(fail bool) error {
+	jobs := make(chan int)
+	go func() {
+		for j := range jobs {
+			println(j)
+		}
+	}()
+	defer closeJobs(jobs)
+	if fail {
+		return errFail
+	}
+	return nil
+}
+
+func sendAndClose(ch chan int) {
+	ch <- 1
+	close(ch)
+}
+
+func SafeHelperSendsAndCloses(fail bool) error {
+	jobs := make(chan int)
+	go func() {
+		for j := range jobs {
+			println(j)
+		}
+	}()
+	if fail {
+		return errFail
+	}
+	sendAndClose(jobs)
+	return nil
+}
+
+func SafeDeferClosureSpawnsCloser(fail bool) error {
+	jobs := make(chan int)
+	go func() {
+		for j := range jobs {
+			println(j)
+		}
+	}()
+	defer func() {
+		go func() { close(jobs) }()
+	}()
+	if fail {
+		return errFail
+	}
+	return nil
+}
+
+type closerHelper struct{}
+
+func (closerHelper) closeIt(ch chan int) { close(ch) }
+
+func MethodHelperCloseAfterReturn(fail bool) error {
+	var h closerHelper
+	jobs := make(chan int)
+	go func() {
+		for j := range jobs { // want "waits forever for a close of the channel"
+			println(j)
+		}
+	}()
+	if fail {
+		return errFail
+	}
+	h.closeIt(jobs)
+	return nil
+}
+
+func DirectClosureCallAfterReturn(fail bool) error {
+	jobs := make(chan int)
+	go func() {
+		for j := range jobs { // want "waits forever for a close of the channel"
+			println(j)
+		}
+	}()
+	if fail {
+		return errFail
+	}
+	func() { close(jobs) }()
+	return nil
+}
 `)
 }
 
