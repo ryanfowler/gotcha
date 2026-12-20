@@ -3152,3 +3152,483 @@ func TestLaunchGuards(t *testing.T) {
 func TestAppendRace(t *testing.T) {
 	analysistest.Run(t, testdata(t), diagOnly(races.Analyzer), "races/appendrace")
 }
+
+func TestGoroutineLifetimesAndOrdering(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import (
+	"context"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+func SignalBeforeWrite() int {
+	var res int
+	ch := make(chan struct{})
+	go func() {
+		ch <- struct{}{}
+		res = 42
+	}()
+	<-ch
+	return res // want ` + "`" + `res is read here and written` + "`" + `
+}
+
+func signalWorker(ch chan struct{}, res *int) {
+	ch <- struct{}{}
+	*res = 42
+}
+
+func SignalBeforeWriteNamedWorker() int {
+	var res int
+	ch := make(chan struct{})
+	go signalWorker(ch, &res)
+	<-ch
+	return res // want ` + "`" + `res is read here and written` + "`" + `
+}
+
+func WriteBeforeSignalSafe() int {
+	var res int
+	ch := make(chan struct{})
+	go func() {
+		res = 42
+		ch <- struct{}{}
+	}()
+	<-ch
+	return res
+}
+
+func SingleOwnerHandoffSafe() int {
+	var res int
+	ch := make(chan struct{})
+	go func() {
+		<-ch
+		res = 42
+	}()
+	v := res
+	ch <- struct{}{}
+	return v
+}
+
+func UnbufferedSendBlocksUntilAfterReadSafe() int {
+	var res int
+	ch := make(chan struct{})
+	go func() {
+		ch <- struct{}{}
+		res = 42
+	}()
+	v := res
+	<-ch
+	return v
+}
+
+func LoopReceiveSafe() int {
+	var res int
+	ch := make(chan struct{})
+	go func() {
+		ch <- struct{}{}
+		res = 42
+	}()
+	v := 0
+	for range 2 {
+		<-ch
+		v = res
+	}
+	return v
+}
+
+func EscapedChannelSafe() chan struct{} {
+	var res int
+	ch := make(chan struct{})
+	go func() {
+		<-ch
+		res = 42
+	}()
+	_ = res
+	return ch
+}
+
+func ThirdGoroutineReceiverSafe() int {
+	var res int
+	ch := make(chan struct{})
+	go func() {
+		ch <- struct{}{}
+		res = 42
+	}()
+	go func() {
+		<-ch
+	}()
+	return res
+}
+
+func BufferedSendBeforeReadRacy() int {
+	var res int
+	ch := make(chan struct{}, 1)
+	ch <- struct{}{}
+	go func() {
+		<-ch
+		res = 42
+	}()
+	return res // want ` + "`" + `res is read here and written` + "`" + `
+}
+
+type bgWorker struct {
+	table map[string]int
+	stop  chan struct{}
+}
+
+func (w *bgWorker) run() {
+	for {
+		select {
+		case <-w.stop:
+			return
+		case <-time.After(time.Millisecond):
+			_ = w.table["a"]
+		}
+	}
+}
+
+func WorkerBeforeInitRacy() *bgWorker {
+	w := &bgWorker{stop: make(chan struct{})}
+	go w.run()
+	w.table = map[string]int{"a": 1} // want ` + "`" + `bgWorker\.table is written here and read` + "`" + `
+	return w
+}
+
+func WorkerAfterInitSafe() *bgWorker {
+	w := &bgWorker{stop: make(chan struct{}), table: map[string]int{"a": 1}}
+	go w.run()
+	return w
+}
+
+func SelectTimeoutRacy(ctx context.Context) int {
+	var res int
+	done := make(chan struct{})
+	go func() {
+		res = 42
+		close(done)
+	}()
+	select {
+	case <-done:
+		return res
+	case <-ctx.Done():
+		return res // want ` + "`" + `res is read here and written` + "`" + `
+	}
+}
+
+func CancelWithoutWaitRacy() int {
+	ctx, cancel := context.WithCancel(context.Background())
+	var n int
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			default:
+				n++
+			}
+		}
+	}()
+	cancel()
+	return n // want ` + "`" + `n is read here and written` + "`" + `
+}
+
+func CancelWithWaitSafe() int {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	var n int
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			default:
+				n++
+			}
+		}
+	}()
+	cancel()
+	<-done
+	return n
+}
+
+func MutuallyExclusivePathsSafe(cond bool) {
+	var n int
+	if cond {
+		go func() { n++ }()
+	} else {
+		go func() { n++ }()
+	}
+}
+
+var atomicGlobal int64
+
+func AtomicGlobalInc() {
+	atomic.AddInt64(&atomicGlobal, 1)
+}
+
+func AtomicGlobalTimeoutRead(done <-chan struct{}) int64 {
+	select {
+	case <-done:
+		return 0
+	case <-time.After(time.Millisecond):
+		return atomicGlobal // want ` + "`" + `variable atomicGlobal is read without sync/atomic` + "`" + `
+	}
+}
+
+func AtomicGlobalJoinedRead(done <-chan struct{}) int64 {
+	<-done
+	return atomicGlobal
+}
+
+func DeferCloseSafe() {
+	stop := make(chan struct{})
+	defer close(stop)
+	var res int
+	go func() {
+		<-stop
+		_ = res
+	}()
+	res = 1
+}
+
+func ErrorPathNeverClosesSafe(bad bool) int {
+	var res int
+	start := make(chan struct{})
+	go func() {
+		<-start
+		res = 42
+	}()
+	if bad {
+		return res
+	}
+	close(start)
+	return 0
+}
+
+func TimeoutPathNeverReceivesSafe() int {
+	var res int
+	ch := make(chan struct{})
+	go func() {
+		ch <- struct{}{}
+		res = 42
+	}()
+	select {
+	case <-ch:
+		return 0
+	case <-time.After(time.Millisecond):
+		return res
+	}
+}
+
+func NoPartnerRecvSafe() int {
+	var res int
+	ch := make(chan struct{})
+	go func() {
+		<-ch
+		res = 42
+	}()
+	return res
+}
+
+func NoPartnerSendSafe() int {
+	var res int
+	ch := make(chan struct{})
+	go func() {
+		ch <- struct{}{}
+		res = 42
+	}()
+	return res
+}
+
+func TwoSendsOneRecvSafe() int {
+	var res int
+	ch := make(chan struct{})
+	go func() {
+		ch <- struct{}{}
+		ch <- struct{}{}
+		res = 42
+	}()
+	<-ch
+	return res
+}
+
+func TwoRecvsOneBufferedTokenSafe() int {
+	var res int
+	ch := make(chan struct{}, 1)
+	ch <- struct{}{}
+	go func() {
+		<-ch
+		<-ch
+		res = 42
+	}()
+	return res
+}
+
+func BufferedSendNoReceiverRacy() int {
+	var res int
+	ch := make(chan struct{}, 1)
+	go func() {
+		ch <- struct{}{}
+		res = 42
+	}()
+	return res // want ` + "`" + `res is read here and written` + "`" + `
+}
+
+func waitTimeoutHelper(done <-chan struct{}) bool {
+	select {
+	case <-done:
+		return true
+	case <-time.After(time.Millisecond):
+		return false
+	}
+}
+
+func WaitTimeoutGuardAtomicSafe(done <-chan struct{}) int64 {
+	if !waitTimeoutHelper(done) {
+		return 0
+	}
+	return atomicGlobal
+}
+
+type atomicHolder struct {
+	n int64
+}
+
+func (h *atomicHolder) Inc() {
+	atomic.AddInt64(&h.n, 1)
+}
+
+func AtomicStructDerefTimeoutRacy(h *atomicHolder, done <-chan struct{}) atomicHolder {
+	select {
+	case <-done:
+		return atomicHolder{}
+	case <-time.After(time.Millisecond):
+		return *h // want ` + "`" + `struct atomicHolder \(containing atomicHolder\.n\) is read without sync/atomic` + "`" + `
+	}
+}
+
+func PartnerFollowedByJoinWGSafe(run bool, items []int) int {
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	var n int
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-start
+		n = len(items)
+	}()
+	if run {
+		close(start)
+		wg.Wait()
+	}
+	return n
+}
+
+func PartnerFollowedByJoinSendSafe(run bool) int {
+	done := make(chan struct{})
+	ch := make(chan struct{})
+	var n int
+	go func() {
+		defer close(done)
+		ch <- struct{}{}
+		n = 1
+	}()
+	if run {
+		<-ch
+		<-done
+	}
+	return n
+}
+
+func PartnerFollowedByJoinSelectSafe() int {
+	done := make(chan struct{})
+	ch := make(chan struct{})
+	var n int
+	go func() {
+		defer close(done)
+		ch <- struct{}{}
+		n = 1
+	}()
+	select {
+	case <-ch:
+		<-done
+	case <-time.After(time.Millisecond):
+	}
+	return n
+}
+
+func PhiGuardAndWaitSafe(a bool, done <-chan struct{}) int64 {
+	ok := a && waitTimeoutHelper(done)
+	if ok {
+		return atomicGlobal
+	}
+	return 0
+}
+
+func PhiGuardSelectBoolSafe(done <-chan struct{}) int64 {
+	ok := false
+	select {
+	case <-done:
+		ok = true
+	case <-time.After(time.Millisecond):
+	}
+	if ok {
+		return atomicGlobal
+	}
+	return 0
+}
+
+func CloseOnlyRangeSafe(bad bool) int {
+	ch := make(chan int)
+	done := make(chan struct{})
+	var sum int
+	go func() {
+		defer close(done)
+		for v := range ch {
+			sum += v
+		}
+	}()
+	if bad {
+		close(ch)
+		return sum
+	}
+	close(ch)
+	<-done
+	return sum
+}
+
+func CloseOnlyCommaOkSafe(bad bool) int {
+	ch := make(chan int)
+	done := make(chan struct{})
+	var sum int
+	go func() {
+		defer close(done)
+		if v, ok := <-ch; ok {
+			sum += v
+		}
+	}()
+	if bad {
+		close(ch)
+		return sum
+	}
+	close(ch)
+	<-done
+	return sum
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := races.NewAnalyzer(races.Config{
+		Rules: map[string]bool{
+			report.RuleGoroutineRace: true,
+			report.RuleMixedAtomic:   true,
+		},
+	})
+	analysistest.Run(t, dir, diagOnly(a), "p")
+}

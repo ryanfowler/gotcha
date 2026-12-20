@@ -541,12 +541,56 @@ func (c *checker) checkAtomicStructDerefs(atomics map[engine.FieldKey][]*lockset
 }
 
 func (c *checker) hasPrecedingSignal(fn *ssa.Function, instr ssa.Instruction) bool {
-	for _, b := range fn.Blocks {
-		for _, other := range b.Instrs {
-			if c.orders.of(other).acquire&bySignal != 0 && engine.MayPrecede(other, instr, nil) {
+	f := c.flow(fn)
+	if !f.freeAt(instr).has(bySignal) {
+		return true
+	}
+	// A preceding call that can acquire bySignal (e.g. waitTimeout(done))
+	// or a phi merging paths that differ in bySignal (e.g. ok := false; select
+	// { case <-done: ok = true; ... }; if ok { ... }) may have already
+	// synchronized this path.
+	guarded := false
+	engine.Conditions(instr, func(branch *ssa.If, _ bool) {
+		if c.condDependsOnSignal(f, branch.Cond, 0) {
+			guarded = true
+		}
+	})
+	return guarded
+}
+
+func (c *checker) condDependsOnSignal(f *flow, v ssa.Value, depth int) bool {
+	if v == nil || depth > 4 {
+		return false
+	}
+	switch x := v.(type) {
+	case *ssa.Call:
+		return c.orders.of(x).acquire&bySignal != 0
+	case *ssa.Extract:
+		return c.condDependsOnSignal(f, x.Tuple, depth+1)
+	case *ssa.BinOp:
+		return c.condDependsOnSignal(f, x.X, depth+1) || c.condDependsOnSignal(f, x.Y, depth+1)
+	case *ssa.UnOp:
+		return c.condDependsOnSignal(f, x.X, depth+1)
+	case *ssa.Phi:
+		for _, e := range x.Edges {
+			if c.condDependsOnSignal(f, e, depth+1) {
 				return true
 			}
 		}
+		seenFree, seenSynced := false, false
+		for _, pred := range x.Block().Preds {
+			if len(pred.Instrs) == 0 {
+				continue
+			}
+			last := pred.Instrs[len(pred.Instrs)-1]
+			s := f.freeAt(last) & f.passes(last) & without(f.left(pred, x.Block(), nil, nil)|acquiredBy(chosen(pred, x.Block())))
+			if s.has(bySignal) {
+				seenFree = true
+			} else {
+				seenSynced = true
+			}
+		}
+		return seenFree && seenSynced
 	}
 	return false
 }

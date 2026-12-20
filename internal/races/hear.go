@@ -32,6 +32,16 @@ type hearing struct {
 	// recvOnly limits deaf checks to channel receives (used inside a
 	// goroutine body to test whether a receive can hear speaker).
 	recvOnly bool
+	// afterInstr, when non-nil, checks whether a channel wait/send inside
+	// speaker.body cannot hear any operation in s.fn that may run after
+	// afterInstr (nor any other goroutine or escaped caller), and has positive
+	// evidence that it can complete before afterInstr.
+	afterInstr ssa.Instruction
+	// targetAt is x.bodyAt inside speaker.body when afterInstr != nil.
+	targetAt ssa.Instruction
+	// xRelease is relevant(x.release, y) when afterInstr != nil, used to check
+	// that a starter partner reaches afterInstr without passing through a join.
+	xRelease channel
 	// deafTo holds the objects that have an answer. An object in progress
 	// counts as deaf: a signal must come from the speaker, and not from a
 	// cycle of goroutines.
@@ -47,11 +57,18 @@ func (c *checker) recvHearing(s *summary, g spawn) *hearing {
 	return &hearing{c: c, s: s, speaker: g, recvOnly: true, deafTo: make(map[ssa.Value]bool), deafFieldTo: make(map[engine.FieldKey]bool)}
 }
 
+func (c *checker) starterAfterHearing(s *summary, g spawn, after, targetAt ssa.Instruction, xRelease channel) *hearing {
+	return &hearing{c: c, s: s, speaker: g, afterInstr: after, targetAt: targetAt, xRelease: xRelease}
+}
+
 // deaf reports whether an instruction that waits cannot wait for the
 // speaker.
 func (h *hearing) deaf(instr ssa.Instruction) bool {
 	if h == nil {
 		return false
+	}
+	if h.afterInstr != nil {
+		return h.deafAfterStarter(instr)
 	}
 	if h.recvOnly {
 		return h.deafRecv(instr)
@@ -82,6 +99,9 @@ func (h *hearing) deafCase(st *ssa.SelectState) bool {
 	if h == nil {
 		return false
 	}
+	if h.afterInstr != nil {
+		return h.deafCaseAfterStarter(st)
+	}
 	if h.recvOnly {
 		return st.Dir == types.RecvOnly && (h.deafRecvObject(channelObject(st.Chan)) || h.deafFieldChan(channelFieldKey(st.Chan)))
 	}
@@ -92,6 +112,261 @@ func (h *hearing) deafCase(st *ssa.SelectState) bool {
 		return h.deafObject(obj)
 	}
 	return st.Dir == types.RecvOnly && h.deafFieldChan(channelFieldKey(st.Chan))
+}
+
+// deafAfterStarter reports whether instr inside speaker.body is a channel send,
+// receive, or select that cannot synchronize with any operation in s.fn after
+// h.afterInstr (nor with any other goroutine or escaped caller) and can
+// complete before h.afterInstr.
+func (h *hearing) deafAfterStarter(instr ssa.Instruction) bool {
+	switch x := instr.(type) {
+	case *ssa.Send:
+		return h.deafChanOpAfterStarter(x.Chan, true)
+	case *ssa.UnOp:
+		return x.Op == token.ARROW && h.deafChanOpAfterStarter(x.X, false)
+	case *ssa.Select:
+		for _, st := range x.States {
+			if !isTimer(st.Chan) && !h.deafCaseAfterStarter(st) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func (h *hearing) deafCaseAfterStarter(st *ssa.SelectState) bool {
+	if isTimer(st.Chan) {
+		return true
+	}
+	switch st.Dir {
+	case types.SendOnly:
+		return h.deafChanOpAfterStarter(st.Chan, true)
+	case types.RecvOnly:
+		return h.deafChanOpAfterStarter(st.Chan, false)
+	}
+	return false
+}
+
+func (h *hearing) chanInStarter(v ssa.Value) ssa.Value {
+	if obj := channelObject(v); obj != nil && obj.Parent() == h.s.fn {
+		return obj
+	}
+	for range engine.MaxSteps {
+		switch x := v.(type) {
+		case *ssa.Parameter:
+			if h.speaker.body != nil && x.Parent() == h.speaker.body {
+				if goInstr, ok := h.speaker.at.(*ssa.Go); ok {
+					common := goInstr.Common()
+					if common.StaticCallee() == h.speaker.body {
+						for i, param := range h.speaker.body.Params {
+							if param == x && i < len(common.Args) {
+								if argObj := channelObject(common.Args[i]); argObj != nil && argObj.Parent() == h.s.fn {
+									return argObj
+								}
+							}
+						}
+					}
+				}
+			}
+			return nil
+		case *ssa.ChangeType:
+			v = x.X
+		case *ssa.UnOp:
+			if value, ok := engine.SoleValue(x.X); ok && isLoad(x) {
+				v = value
+			} else {
+				return nil
+			}
+		case *ssa.FreeVar:
+			if val, ok := engine.CapturedValue(x); ok {
+				v = val
+			} else {
+				return nil
+			}
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
+// deafChanOpAfterStarter reports whether a send (isSend=true) or receive
+// (isSend=false) on ch cannot be unblocked by any operation after h.afterInstr
+// AND has positive evidence that it can complete before h.afterInstr.
+func (h *hearing) deafChanOpAfterStarter(ch ssa.Value, isSend bool) bool {
+	object := h.chanInStarter(ch)
+	if object == nil {
+		return false
+	}
+	partners, ok := h.c.chanOps(object, isSend)
+	if !ok {
+		return false
+	}
+	for _, op := range partners {
+		if _, isDefer := op.(*ssa.Defer); isDefer {
+			return false
+		}
+		if op.Parent() != h.s.fn {
+			return false
+		}
+		if engine.MayPrecede(h.afterInstr, op, nil) {
+			return false
+		}
+	}
+	bufCap := chanBufferCap(object)
+	multiWait := h.multipleWaitsBeforeTarget(object, isSend)
+	if isSend && bufCap > 0 && !multiWait {
+		return true
+	}
+	needsValue := !isSend && h.guardedByRecvOK(object)
+	for _, op := range partners {
+		if !h.partnerCompletesBeforeAfter(op, object, isSend, bufCap, multiWait, needsValue) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func (h *hearing) guardedByRecvOK(object ssa.Value) bool {
+	if h.targetAt == nil {
+		return false
+	}
+	guarded := false
+	engine.Conditions(h.targetAt, func(branch *ssa.If, holds bool) {
+		if !holds {
+			return
+		}
+		ext, ok := branch.Cond.(*ssa.Extract)
+		if !ok || ext.Index != 1 {
+			return
+		}
+		if recv, ok := ext.Tuple.(*ssa.UnOp); ok && recv.Op == token.ARROW && h.chanInStarter(recv.X) == object {
+			guarded = true
+		}
+	})
+	return guarded
+}
+
+func chanBufferCap(object ssa.Value) int64 {
+	mc, ok := object.(*ssa.MakeChan)
+	if !ok {
+		return 0
+	}
+	k, ok := mc.Size.(*ssa.Const)
+	if !ok || k.Value == nil {
+		return 0
+	}
+	if n := k.Int64(); n > 0 {
+		return n
+	}
+	return 0
+}
+
+func isCloseCall(instr ssa.Instruction) bool {
+	call, ok := instr.(ssa.CallInstruction)
+	if !ok {
+		return false
+	}
+	b, ok := call.Common().Value.(*ssa.Builtin)
+	return ok && b.Name() == "close"
+}
+
+func (h *hearing) multipleWaitsBeforeTarget(object ssa.Value, isSend bool) bool {
+	if h.speaker.body == nil || h.targetAt == nil {
+		return true
+	}
+	count := 0
+	for _, b := range h.speaker.body.Blocks {
+		for _, instr := range b.Instrs {
+			if !h.isSameChanWait(instr, object, isSend) {
+				continue
+			}
+			if !engine.MayPrecede(instr, h.targetAt, nil) {
+				continue
+			}
+			if engine.MayPrecede(instr, instr, nil) {
+				return true
+			}
+			count++
+			if count > 1 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (h *hearing) isSameChanWait(instr ssa.Instruction, object ssa.Value, isSend bool) bool {
+	switch x := instr.(type) {
+	case *ssa.Send:
+		return isSend && h.chanInStarter(x.Chan) == object
+	case *ssa.UnOp:
+		return !isSend && x.Op == token.ARROW && h.chanInStarter(x.X) == object
+	case *ssa.Select:
+		for _, st := range x.States {
+			if (isSend && st.Dir == types.SendOnly || !isSend && st.Dir == types.RecvOnly) && h.chanInStarter(st.Chan) == object {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (h *hearing) partnerCompletesBeforeAfter(op ssa.Instruction, object ssa.Value, isSend bool, bufCap int64, multiWait, needsValue bool) bool {
+	isClose := !isSend && isCloseCall(op)
+	if isClose && needsValue {
+		return false
+	}
+	if multiWait && !isClose {
+		return false
+	}
+	if bufCap == 0 && !isClose && !engine.MayPrecede(h.speaker.at, op, nil) {
+		return false
+	}
+	if sel, ok := op.(*ssa.Select); ok {
+		return h.selectPartnerPrecedesAfter(sel, object, isSend)
+	}
+	return h.c.flow(h.s.fn).reaches(op, h.afterInstr, h.xRelease, nil, h.c.hearing(h.s, h.speaker))
+}
+
+func (h *hearing) selectPartnerPrecedesAfter(sel *ssa.Select, object ssa.Value, wantRecv bool) bool {
+	wantDir := types.SendOnly
+	if wantRecv {
+		wantDir = types.RecvOnly
+	}
+	f := h.c.flow(h.s.fn)
+	joinH := h.c.hearing(h.s, h.speaker)
+	for _, b := range h.s.fn.Blocks {
+		for _, succ := range b.Succs {
+			st := chosen(b, succ)
+			if st == nil || st.Dir != wantDir || channelObject(st.Chan) != object {
+				continue
+			}
+			found := false
+			for _, s := range sel.States {
+				if s == st {
+					found = true
+					break
+				}
+			}
+			if !found || len(succ.Instrs) == 0 {
+				continue
+			}
+			first := succ.Instrs[0]
+			if first == h.afterInstr {
+				return true
+			}
+			if h.c.orders.of(first).acquire&h.xRelease != 0 && !joinH.deaf(first) {
+				continue
+			}
+			if f.reaches(first, h.afterInstr, h.xRelease, nil, joinH) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // deafRecv reports whether a receive instruction cannot be unblocked by
@@ -862,6 +1137,12 @@ func (h *hearing) speakerSilentExternally(infos map[engine.FieldKey]*fieldChanIn
 // senders returns the send and close instructions that can unblock a
 // receive on the channel object. ok is false if unknown code can use it.
 func (c *checker) senders(object ssa.Value) (sends []ssa.Instruction, ok bool) {
+	return c.chanOps(object, false)
+}
+
+// chanOps returns the send/close (wantRecv=false) or receive (wantRecv=true)
+// instructions on the channel object. ok is false if unknown code can use it.
+func (c *checker) chanOps(object ssa.Value, wantRecv bool) (ops []ssa.Instruction, ok bool) {
 	seen := make(map[ssa.Value]bool)
 	var visit func(v ssa.Value) bool
 	visit = func(v ssa.Value) bool {
@@ -878,7 +1159,9 @@ func (c *checker) senders(object ssa.Value) (sends []ssa.Instruction, ok bool) {
 			case *ssa.DebugRef, *ssa.BinOp:
 				ok = true
 			case *ssa.Send:
-				sends = append(sends, x)
+				if !wantRecv {
+					ops = append(ops, x)
+				}
 				ok = x.X != v
 			case *ssa.Select:
 				ok = true
@@ -886,13 +1169,16 @@ func (c *checker) senders(object ssa.Value) (sends []ssa.Instruction, ok bool) {
 					if st.Send == v {
 						ok = false
 					}
-					if st.Chan == v && st.Dir == types.SendOnly {
-						sends = append(sends, x)
+					if st.Chan == v && ((wantRecv && st.Dir == types.RecvOnly) || (!wantRecv && st.Dir == types.SendOnly)) {
+						ops = append(ops, x)
 					}
 				}
 			case *ssa.UnOp:
 				if x.Op == token.ARROW {
-					ok = true // a receive does not unblock another receive
+					if wantRecv {
+						ops = append(ops, x)
+					}
+					ok = true
 				} else {
 					ok = visit(x)
 				}
@@ -915,10 +1201,10 @@ func (c *checker) senders(object ssa.Value) (sends []ssa.Instruction, ok bool) {
 			case ssa.CallInstruction:
 				common := x.Common()
 				if b, isBuiltin := common.Value.(*ssa.Builtin); isBuiltin {
-					if b.Name() == "close" {
-						sends = append(sends, x)
+					if !wantRecv && b.Name() == "close" {
+						ops = append(ops, x)
 					}
-					ok = true
+					ok = !wantRecv || b.Name() == "close" || b.Name() == "len" || b.Name() == "cap"
 					break
 				}
 				callee := common.StaticCallee()
@@ -939,7 +1225,7 @@ func (c *checker) senders(object ssa.Value) (sends []ssa.Instruction, ok bool) {
 		}
 		return true
 	}
-	return sends, visit(object)
+	return ops, visit(object)
 }
 
 // signalers returns the functions that can signal on a channel or a wait
