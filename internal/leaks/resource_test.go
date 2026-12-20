@@ -412,3 +412,165 @@ func SafeHelper(name string) error {
 }
 `)
 }
+
+func TestExtendedResourceAcquirers(t *testing.T) {
+	runRule(t, report.RuleResourceLeak, `package p
+
+import (
+	"archive/zip"
+	"context"
+	"database/sql"
+	"io/fs"
+	"net/http"
+	"os"
+)
+
+func LeakOpenRoot(dir string) error {
+	r, err := os.OpenRoot(dir) // want "the root directory from OpenRoot is not closed"
+	if err != nil {
+		return err
+	}
+	_, err = r.Stat("a")
+	return err
+}
+
+func LeakRootOpen(r *os.Root) error {
+	f, err := r.Open("a") // want "the file from Open is not closed"
+	if err != nil {
+		return err
+	}
+	_, err = f.Stat()
+	return err
+}
+
+func LeakZipOpenReader(name string) (int, error) {
+	rc, err := zip.OpenReader(name) // want "the zip reader from OpenReader is not closed"
+	if err != nil {
+		return 0, err
+	}
+	return len(rc.File), nil
+}
+
+func LeakDBConn(ctx context.Context, db *sql.DB) error {
+	conn, err := db.Conn(ctx) // want "the database connection from Conn is not closed"
+	if err != nil {
+		return err
+	}
+	return conn.PingContext(ctx)
+}
+
+func SafeOpenRootAndOpen(dir string) error {
+	r, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	f, err := r.Open("a")
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.Stat()
+	return err
+}
+
+func SafeZipOpenReader(name string) (int, error) {
+	rc, err := zip.OpenReader(name)
+	if err != nil {
+		return 0, err
+	}
+	defer rc.Close()
+	return len(rc.File), nil
+}
+
+func SafeDBConn(ctx context.Context, db *sql.DB) error {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	return conn.PingContext(ctx)
+}
+
+func SafeReturnedDBConn(ctx context.Context, db *sql.DB) (*sql.Conn, error) {
+	return db.Conn(ctx)
+}
+
+func LeakRootCreate(r *os.Root) error {
+	f, err := r.Create("a") // want "the file from Create is not closed"
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString("hi")
+	return err
+}
+
+func LeakRootOpenFile(r *os.Root) error {
+	f, err := r.OpenFile("a", os.O_RDONLY, 0) // want "the file from OpenFile is not closed"
+	if err != nil {
+		return err
+	}
+	_, err = f.Stat()
+	return err
+}
+
+func LeakRootOpenRoot(r *os.Root) error {
+	sub, err := r.OpenRoot("sub") // want "the root directory from OpenRoot is not closed"
+	if err != nil {
+		return err
+	}
+	_, err = sub.Stat("a")
+	return err
+}
+
+func LeakRootUnusedFS(dir string) error {
+	r, err := os.OpenRoot(dir) // want "the root directory from OpenRoot is not closed"
+	if err != nil {
+		return err
+	}
+	_ = r.FS()
+	return nil
+}
+
+func SafeRootReturnFS(dir string) (fs.FS, error) {
+	r, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	return r.FS(), nil
+}
+
+func SafeRootRegisterFS(dir string) error {
+	r, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	http.Handle("/", http.FileServerFS(r.FS()))
+	return nil
+}
+
+func SafeZipReturnFiles(name string) ([]*zip.File, error) {
+	rc, err := zip.OpenReader(name)
+	if err != nil {
+		return nil, err
+	}
+	return rc.File, nil
+}
+
+func SafeZipReturnReader(name string) (*zip.Reader, error) {
+	rc, err := zip.OpenReader(name)
+	if err != nil {
+		return nil, err
+	}
+	return &rc.Reader, nil
+}
+
+func SafeZipOpen(name string) (fs.File, error) {
+	rc, err := zip.OpenReader(name)
+	if err != nil {
+		return nil, err
+	}
+	return rc.Open("a")
+}
+`)
+}

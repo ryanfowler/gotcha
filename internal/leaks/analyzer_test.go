@@ -863,3 +863,117 @@ func main() {
 	})
 	analysistest.Run(t, dir, diagOnly(a), "p", "mainpkg")
 }
+
+func TestRoundTripperHTTPBodyLeak(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import (
+	"io"
+	"net"
+	"net/http"
+)
+
+func LeakRoundTripper(rt http.RoundTripper, req *http.Request) (int, error) {
+	resp, err := rt.RoundTrip(req) // want "HTTP response body from .* is not closed"
+	if err != nil {
+		return 0, err
+	}
+	return resp.StatusCode, nil
+}
+
+func LeakDefaultTransport(req *http.Request) ([]byte, error) {
+	resp, err := http.DefaultTransport.RoundTrip(req) // want "HTTP response body from .* is not closed"
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(resp.Body)
+}
+
+func SafeRoundTripperClosed(rt http.RoundTripper, req *http.Request) (int, error) {
+	resp, err := rt.RoundTrip(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode, nil
+}
+
+func SafeRoundTripperMiddleware(rt http.RoundTripper, req *http.Request) (*http.Response, error) {
+	resp, err := rt.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+func SafeRoundTripperHead(rt http.RoundTripper, url string) (int, error) {
+	req, err := http.NewRequest(http.MethodHead, url, nil)
+	if err != nil {
+		return 0, err
+	}
+	resp, err := rt.RoundTrip(req)
+	if err != nil {
+		return 0, err
+	}
+	return resp.StatusCode, nil
+}
+
+type fakeConn struct{ net.Conn }
+type fakeRT struct{}
+
+func (fakeRT) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+}
+
+func newFakeRT() http.RoundTripper { return &fakeRT{} }
+
+func SafeRoundTripperOwnFakeValue(req *http.Request) (int, error) {
+	var rt http.RoundTripper = fakeRT{}
+	resp, err := rt.RoundTrip(req)
+	if err != nil {
+		return 0, err
+	}
+	return resp.StatusCode, nil
+}
+
+func SafeRoundTripperOwnFakePtr(req *http.Request) (int, error) {
+	var rt http.RoundTripper = &fakeRT{}
+	resp, err := rt.RoundTrip(req)
+	if err != nil {
+		return 0, err
+	}
+	return resp.StatusCode, nil
+}
+
+func SafeRoundTripperOwnConstructor(req *http.Request) (int, error) {
+	resp, err := newFakeRT().RoundTrip(req)
+	if err != nil {
+		return 0, err
+	}
+	return resp.StatusCode, nil
+}
+
+func SafeRoundTripperOwnDialTransport(req *http.Request) (int, error) {
+	var rt http.RoundTripper = &http.Transport{
+		Dial: func(network, addr string) (net.Conn, error) {
+			return &fakeConn{}, nil
+		},
+	}
+	resp, err := rt.RoundTrip(req)
+	if err != nil {
+		return 0, err
+	}
+	return resp.StatusCode, nil
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := leaks.NewAnalyzer(leaks.Config{
+		Rules: map[string]bool{report.RuleHTTPBodyLeak: true},
+	})
+	analysistest.Run(t, dir, diagOnly(a), "p")
+}
