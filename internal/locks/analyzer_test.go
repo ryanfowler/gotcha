@@ -1734,3 +1734,193 @@ func (s *PtrMutexSvc) Fifth() int {
 	}
 	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
+
+func TestOutlierAfterWaitGroupWait(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import "sync"
+
+type StreamCtx struct {
+	wg  sync.WaitGroup
+	mu  sync.Mutex
+	err error
+}
+
+func (c *StreamCtx) worker() {
+	defer c.wg.Done()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.err == nil {
+		c.err = nil
+	}
+}
+
+func (c *StreamCtx) SetErr(e error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.err = e
+}
+
+func (c *StreamCtx) GetErr() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err
+}
+
+func (c *StreamCtx) HasErr() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err != nil
+}
+
+func (c *StreamCtx) ClearErr() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.err = nil
+}
+
+// Safe: reading after dominating WaitGroup.Wait on the same struct.
+func SafeReadAfterWait(c *StreamCtx) error {
+	c.wg.Add(1)
+	go c.worker()
+	c.wg.Wait()
+	return c.err
+}
+
+// Safe: writing after dominating WaitGroup.Wait on the same struct.
+func SafeWriteAfterWait(c *StreamCtx) {
+	c.wg.Add(1)
+	go c.worker()
+	c.wg.Wait()
+	c.err = nil
+}
+
+// Safe: unrelated WaitGroup.Add between Wait and read does not invalidate c.wg.Wait().
+func SafeUnrelatedWGAddAfterWait(c *StreamCtx, otherWG *sync.WaitGroup) error {
+	c.wg.Add(1)
+	go c.worker()
+	c.wg.Wait()
+	otherWG.Add(1)
+	return c.err
+}
+
+// Safe: WaitGroup.Go coordinates the worker before Wait.
+func SafeWaitGroupGoAfterWait(c *StreamCtx) error {
+	c.wg.Go(func() {
+		c.SetErr(nil)
+	})
+	c.wg.Wait()
+	return c.err
+}
+
+// Unsafe: helper call restarts workers between Wait and read.
+func restartStream(c *StreamCtx) {
+	c.wg.Add(1)
+	go c.worker()
+}
+
+func BadHelperRestartAfterWait(c *StreamCtx) error {
+	c.wg.Add(1)
+	go c.worker()
+	c.wg.Wait()
+	restartStream(c)
+	return c.err // want "StreamCtx.err is read without holding StreamCtx.mu"
+}
+
+// Unsafe: goroutine spawned without participating in c.wg.
+func BadUnrelatedGoBeforeWait(c *StreamCtx) error {
+	c.wg.Add(1)
+	go c.worker()
+	go c.SetErr(nil)
+	c.wg.Wait()
+	return c.err // want "StreamCtx.err is read without holding StreamCtx.mu"
+}
+
+// Unsafe: receiver field reassigned between Wait and read.
+type StreamHolder struct {
+	c *StreamCtx
+}
+
+func BadReassignedReceiverAfterWait(h *StreamHolder, other *StreamCtx) error {
+	h.c.wg.Add(1)
+	go h.c.worker()
+	h.c.wg.Wait()
+	h.c = other
+	return h.c.err // want "StreamCtx.err is read without holding StreamCtx.mu"
+}
+
+// Unsafe: concurrent waiter calling Wait without coordinating Add/Go.
+func BadConcurrentWaiterOnly(c *StreamCtx) error {
+	c.wg.Wait()
+	return c.err // want "StreamCtx.err is read without holding StreamCtx.mu"
+}
+
+// Unsafe: reading before WaitGroup.Wait.
+func BadReadBeforeWait(c *StreamCtx) error {
+	c.wg.Add(1)
+	go c.worker()
+	e := c.err // want "StreamCtx.err is read without holding StreamCtx.mu"
+	c.wg.Wait()
+	return e
+}
+
+// Unsafe: launching a goroutine after WaitGroup.Wait.
+func BadGoAfterWait(c *StreamCtx) error {
+	c.wg.Add(1)
+	go c.worker()
+	c.wg.Wait()
+	go c.worker()
+	return c.err // want "StreamCtx.err is read without holding StreamCtx.mu"
+}
+
+// Unsafe: calling WaitGroup.Add after WaitGroup.Wait.
+func BadAddAfterWait(c *StreamCtx) error {
+	c.wg.Add(1)
+	go c.worker()
+	c.wg.Wait()
+	c.wg.Add(1)
+	return c.err // want "StreamCtx.err is read without holding StreamCtx.mu"
+}
+
+// Unsafe: waiting on a different struct's WaitGroup.
+func BadUnrelatedWait(c, other *StreamCtx) error {
+	other.wg.Add(1)
+	go other.worker()
+	other.wg.Wait()
+	return c.err // want "StreamCtx.err is read without holding StreamCtx.mu"
+}
+
+// Unsafe: releasing the guard lock after WaitGroup.Wait.
+func BadReleaseAfterWait(c *StreamCtx) error {
+	c.wg.Add(1)
+	go c.worker()
+	c.wg.Wait()
+	c.mu.Lock()
+	c.mu.Unlock()
+	return c.err // want "StreamCtx.err is read without holding StreamCtx.mu"
+}
+
+// Unsafe: conditional WaitGroup.Wait does not dominate the read.
+func BadConditionalWait(c *StreamCtx, wait bool) error {
+	c.wg.Add(1)
+	go c.worker()
+	if wait {
+		c.wg.Wait()
+	}
+	return c.err // want "StreamCtx.err is read without holding StreamCtx.mu"
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cfg := locks.DefaultConfig()
+	cfg.DominanceRatio = 0.25
+	cfg.Rules = map[string]bool{
+		report.RuleUnlockedFieldAccess: true,
+		report.RuleUnlockedOutlier:     true,
+	}
+	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+}
