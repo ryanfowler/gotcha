@@ -140,7 +140,7 @@ func (s *LockSummary) IsZero() bool {
 		len(s.RequiredLocks) == 0 && len(s.FieldTouches) == 0 &&
 		len(s.ReturnedAliases) == 0 &&
 		!s.UnknownAcquired && !s.UnknownReleased &&
-		!s.IsLockWrapper && !s.ReturnsFresh && !s.MaybeFresh && !s.MutatesRecv && !s.Opaque
+		!s.IsLockWrapper && !s.ReturnsFresh && !s.MaybeFresh && !s.MutatesRecv && !s.MutatesChanOrWhole && !s.Opaque
 }
 
 // Normalize sorts and deduplicates the index lists, and makes the two

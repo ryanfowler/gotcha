@@ -2073,6 +2073,7 @@ func TestMutatingMethodSummary(t *testing.T) {
 import (
 	"container/heap"
 	"sync"
+	"sync/atomic"
 )
 
 type data[T any] struct {
@@ -2091,11 +2092,14 @@ func (d *data[T]) Pop() any {
 }
 
 type Heap[T any] struct {
-	data *data[T]
+	data     *data[T]
+	NotifyCh chan struct{}
+	Flag     atomic.Bool
+	Count    int
 }
 
 func NewHeap[T any]() *Heap[T] {
-	return &Heap[T]{data: &data[T]{}}
+	return &Heap[T]{data: &data[T]{}, NotifyCh: make(chan struct{}, 1)}
 }
 
 func (h *Heap[T]) Add(v T) {
@@ -2219,6 +2223,21 @@ type Handle struct {
 
 func (h *Handle) Close()       { h.closed = true }
 func (h *Handle) Metrics() int { return 1 }
+
+// MutChanHeap reassigns its NotifyCh channel field on Add (cross-package).
+type MutChanHeap struct {
+	NotifyCh chan struct{}
+	FlagPtr  *atomic.Bool
+}
+
+func NewMutChanHeap() *MutChanHeap {
+	return &MutChanHeap{NotifyCh: make(chan struct{}, 1), FlagPtr: &atomic.Bool{}}
+}
+
+func (h *MutChanHeap) Add() {
+	h.NotifyCh = make(chan struct{}, 1)
+	h.FlagPtr = &atomic.Bool{}
+}
 `,
 		"p/p.go": `package p
 
@@ -2296,14 +2315,65 @@ func (q *Queue) PeekLen3() int {
 	return q.queue.Len()
 }
 
-// Safe: pointer nil check is safe even when pointee is mutated under lock
-// (verified under default rules below, where unlocked-field-access must not flag it).
+func (q *Queue) PeekLen4() int {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	return q.queue.Len()
+}
+
+func (q *Queue) PeekLen5() int {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	return q.queue.Len()
+}
+
+func (q *Queue) PeekLen6() int {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	return q.queue.Len()
+}
+
+// Safe: pointer nil check is safe when pointee is only mutated in place.
 func (q *Queue) SafeNilCheck() bool {
-	return q.queue != nil // want "field Queue\\.queue is read without holding Queue\\.mu"
+	return q.queue != nil
+}
+
+// Bad: reading a non-sync data field on the pointee without Queue.mu.
+func (q *Queue) BadDataFieldRead() int {
+	return q.queue.Count // want "field Queue\\.queue is read without holding Queue\\.mu"
 }
 
 func (q *Queue) BadLen() int {
 	return q.queue.Len() // want "field Queue\\.queue is read without holding Queue\\.mu"
+}
+
+type SyncFieldQueue struct {
+	mu   sync.Mutex
+	heap *dep.Heap[int]
+}
+
+func NewSyncFieldQueue() *SyncFieldQueue {
+	return &SyncFieldQueue{heap: dep.NewHeap[int]()}
+}
+
+func (s *SyncFieldQueue) Op1() { s.mu.Lock(); defer s.mu.Unlock(); s.heap.Add(1) }
+func (s *SyncFieldQueue) Op2() { s.mu.Lock(); defer s.mu.Unlock(); s.heap.Add(2) }
+func (s *SyncFieldQueue) Op3() { s.mu.Lock(); defer s.mu.Unlock(); s.heap.Add(3) }
+func (s *SyncFieldQueue) Op4() { s.mu.Lock(); defer s.mu.Unlock(); s.heap.Add(4) }
+func (s *SyncFieldQueue) Op5() { s.mu.Lock(); defer s.mu.Unlock(); s.heap.Add(5) }
+func (s *SyncFieldQueue) Op6() { s.mu.Lock(); defer s.mu.Unlock(); s.heap.Add(6) }
+func (s *SyncFieldQueue) Op7() { s.mu.Lock(); defer s.mu.Unlock(); s.heap.Add(7) }
+
+// Safe: reading a channel or atomic field on a non-reassigned pointee is safe.
+func (s *SyncFieldQueue) SafeNotifySelect(stop <-chan struct{}) {
+	select {
+	case <-stop:
+	case <-s.heap.NotifyCh:
+	}
+}
+
+func (s *SyncFieldQueue) SafeFlagLoad() bool {
+	return s.heap.Flag.Load()
 }
 
 func (q *Queue) BadLocalValUnlocked() int {
@@ -2419,6 +2489,155 @@ func (d *DB) BadMixedAfterUnlock() int {
 	d.mu.Lock()
 	d.mu.Unlock()
 	return d.mixed.Metrics() // want "field DB\\.mixed is read after the function released DB\\.mu"
+}
+
+type localChanBox struct {
+	ch chan struct{}
+	v  int
+}
+
+func (b *localChanBox) Reset() {
+	b.v++
+	b.ch = make(chan struct{})
+}
+
+type PtrOutlierCases struct {
+	mu          sync.Mutex
+	reassigned  *dep.Heap[int]
+	Exported    *dep.Heap[int]
+	localRechan *localChanBox
+}
+
+func NewPtrOutlierCases() *PtrOutlierCases {
+	return &PtrOutlierCases{
+		reassigned:  dep.NewHeap[int](),
+		Exported:    dep.NewHeap[int](),
+		localRechan: &localChanBox{ch: make(chan struct{})},
+	}
+}
+
+func (p *PtrOutlierCases) Mut1() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.reassigned = dep.NewHeap[int]()
+	p.Exported.Add(1)
+	p.localRechan.Reset()
+}
+
+func (p *PtrOutlierCases) Mut2() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.reassigned.Add(2)
+	p.Exported.Add(2)
+	p.localRechan.Reset()
+}
+
+func (p *PtrOutlierCases) Mut3() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.reassigned.Add(3)
+	p.Exported.Add(3)
+	p.localRechan.Reset()
+}
+
+func (p *PtrOutlierCases) Mut4() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.reassigned.Add(4)
+	p.Exported.Add(4)
+	p.localRechan.Reset()
+}
+
+// Bad: p.reassigned is reassigned under p.mu, so even a nil check races.
+func (p *PtrOutlierCases) BadReassignedNilCheck() bool {
+	return p.reassigned != nil // want "field PtrOutlierCases\\.reassigned is read without holding PtrOutlierCases\\.mu"
+}
+
+// Bad: p.Exported is exported, so external packages may reassign it.
+func (p *PtrOutlierCases) BadExportedNilCheck() bool {
+	return p.Exported != nil // want "field PtrOutlierCases\\.Exported is read without holding PtrOutlierCases\\.mu"
+}
+
+// Bad: localChanBox.ch is reassigned by Reset(), so reading it unlocked races.
+func (p *PtrOutlierCases) BadLocalReassignedChan(stop <-chan struct{}) {
+	select {
+	case <-stop:
+	case <-p.localRechan.ch: // want "field PtrOutlierCases\\.localRechan is read without holding PtrOutlierCases\\.mu"
+	}
+}
+
+type ForeignMutCases struct {
+	mu   sync.Mutex
+	heap *dep.MutChanHeap
+}
+
+func NewForeignMutCases() *ForeignMutCases {
+	return &ForeignMutCases{heap: dep.NewMutChanHeap()}
+}
+
+func (f *ForeignMutCases) Mut1() { f.mu.Lock(); defer f.mu.Unlock(); f.heap.Add() }
+func (f *ForeignMutCases) Mut2() { f.mu.Lock(); defer f.mu.Unlock(); f.heap.Add() }
+func (f *ForeignMutCases) Mut3() { f.mu.Lock(); defer f.mu.Unlock(); f.heap.Add() }
+func (f *ForeignMutCases) Mut4() { f.mu.Lock(); defer f.mu.Unlock(); f.heap.Add() }
+func (f *ForeignMutCases) Mut5() { f.mu.Lock(); defer f.mu.Unlock(); f.heap.Add() }
+func (f *ForeignMutCases) Mut6() { f.mu.Lock(); defer f.mu.Unlock(); f.heap.Add() }
+
+// Bad: dep.MutChanHeap.Add reassigns NotifyCh, so unlocked select races.
+func (f *ForeignMutCases) BadForeignReassignedChan(stop <-chan struct{}) {
+	select {
+	case <-stop:
+	case <-f.heap.NotifyCh: // want "field ForeignMutCases\\.heap is read without holding ForeignMutCases\\.mu"
+	}
+}
+
+// Bad: FlagPtr is a pointer (*atomic.Bool) reassigned by Add, so unlocked Load races.
+func (f *ForeignMutCases) BadPtrAtomicField() bool {
+	return f.heap.FlagPtr.Load() // want "field ForeignMutCases\\.heap is read without holding ForeignMutCases\\.mu"
+}
+
+type localWholeChanBox struct {
+	ch chan struct{}
+	v  int
+}
+
+func (b *localWholeChanBox) Overwrite() {
+	*b = localWholeChanBox{ch: make(chan struct{}), v: b.v + 1}
+}
+
+type WholeOverwriteCases struct {
+	mu    sync.Mutex
+	queue *dep.Heap[int]
+	box   *localWholeChanBox
+}
+
+func NewWholeOverwriteCases() *WholeOverwriteCases {
+	return &WholeOverwriteCases{
+		queue: dep.NewHeap[int](),
+		box:   &localWholeChanBox{ch: make(chan struct{})},
+	}
+}
+
+func (w *WholeOverwriteCases) Op1() { w.mu.Lock(); defer w.mu.Unlock(); w.queue.Add(1); w.box.Overwrite() }
+func (w *WholeOverwriteCases) Op2() { w.mu.Lock(); defer w.mu.Unlock(); w.queue.Add(2); w.box.Overwrite() }
+func (w *WholeOverwriteCases) Op3() { w.mu.Lock(); defer w.mu.Unlock(); w.queue.Add(3); w.box.Overwrite() }
+func (w *WholeOverwriteCases) Op4() { w.mu.Lock(); defer w.mu.Unlock(); w.queue.Add(4); w.box.Overwrite() }
+func (w *WholeOverwriteCases) ResetWhole() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	*w = WholeOverwriteCases{}
+}
+
+// Bad: ResetWhole overwrites *w, so even a nil check on w.queue races.
+func (w *WholeOverwriteCases) BadNilCheckAfterWholeOverwrite() bool {
+	return w.queue != nil // want "field WholeOverwriteCases\\.queue is read without holding WholeOverwriteCases\\.mu"
+}
+
+// Bad: box.Overwrite() overwrites *b, so selecting on w.box.ch races.
+func (w *WholeOverwriteCases) BadChanAfterWholeOverwrite(stop <-chan struct{}) {
+	select {
+	case <-stop:
+	case <-w.box.ch: // want "field WholeOverwriteCases\\.box is read without holding WholeOverwriteCases\\.mu"
+	}
 }
 `,
 	})
