@@ -626,3 +626,240 @@ func SafeInnerForBreaksInOuterLoop(cleanup func(), items []int) {
 	})
 	analysistest.Run(t, dir, diagOnly(a), "p")
 }
+
+func TestMultiSenderAndBufferedGoroutineLeak(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import (
+	"context"
+	"errors"
+)
+
+func workA() error { return errors.New("a") }
+func workB() error { return nil }
+
+func TwoSendersUnbufferedEarlyReturn() error {
+	ch := make(chan error)
+	go func() { ch <- workA() }()
+	go func() { ch <- workB() }() // want "blocks forever sending on unbuffered channel"
+	if err := <-ch; err != nil {
+		return err
+	}
+	return <-ch
+}
+
+func TwoSendersCap1Timeout(ctx context.Context) error {
+	ch := make(chan error, 1)
+	go func() { ch <- workA() }()
+	go func() { ch <- workB() }() // want "blocks forever sending on channel \\(cap 1\\)"
+	select {
+	case err := <-ch:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func SafeTwoSendersCap1OneReceive() error {
+	ch := make(chan error, 1)
+	go func() { ch <- workA() }()
+	go func() { ch <- workB() }()
+	if err := <-ch; err != nil {
+		return err
+	}
+	return <-ch
+}
+
+func SafeTwoSendersCap2Timeout(ctx context.Context) error {
+	ch := make(chan error, 2)
+	go func() { ch <- workA() }()
+	go func() { ch <- workB() }()
+	select {
+	case err := <-ch:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func SingleSenderTwoSendsCap1(ctx context.Context) error {
+	ch := make(chan error, 1)
+	go func() {
+		ch <- workA()
+		ch <- workB() // want "blocks forever sending on channel \\(cap 1\\)"
+	}()
+	select {
+	case err := <-ch:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func SafeSingleSenderTwoSendsCap1OneRecv() error {
+	ch := make(chan error, 1)
+	go func() {
+		ch <- workA()
+		ch <- workB()
+	}()
+	if err := <-ch; err != nil {
+		return err
+	}
+	return <-ch
+}
+
+func SafeConditionalSecondSenderCap1(both bool, ctx context.Context) error {
+	ch := make(chan error, 1)
+	go func() { ch <- workA() }()
+	if both {
+		go func() { ch <- workB() }()
+	}
+	select {
+	case err := <-ch:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func StuckSingleCaseSelectReceiver(bad bool) error {
+	ch := make(chan struct{})
+	go func() {
+		select {
+		case <-ch: // want "waits forever for the channel"
+		}
+	}()
+	if bad {
+		return errors.New("fail")
+	}
+	close(ch)
+	return nil
+}
+
+func SafeSingleCaseSelectReceiverDeferredClose(bad bool) error {
+	ch := make(chan struct{})
+	defer close(ch)
+	go func() {
+		select {
+		case <-ch:
+		}
+	}()
+	if bad {
+		return errors.New("fail")
+	}
+	return nil
+}
+
+// S1: conditional go with two sends on unbuffered channel still reported on first send (S4).
+func ConditionalGoTwoSendsUnbuffered(cond bool) {
+	ch := make(chan error)
+	if cond {
+		go func() {
+			ch <- workA() // want "blocks forever sending on unbuffered channel"
+			ch <- workB()
+		}()
+	}
+}
+
+// S2: correlated receives in complementary branches must stay silent.
+func SafeCorrelatedReceivesComplementary(cancel func()) error {
+	ch := make(chan error)
+	go func() { ch <- workA() }()
+	go func() { ch <- workB() }()
+	err := <-ch
+	if err != nil {
+		cancel()
+		<-ch
+	}
+	if err == nil {
+		err = <-ch
+	}
+	return err
+}
+
+func SafeCorrelatedReceivesPhiFlag(ctx context.Context) {
+	ch := make(chan error)
+	go func() { ch <- workA() }()
+	go func() { ch <- workB() }()
+	got := false
+	select {
+	case <-ch:
+		got = true
+	case <-ctx.Done():
+	}
+	if !got {
+		<-ch
+	}
+	<-ch
+}
+
+// S3: completion channel closed after sends proves both sends completed.
+func SafeCompletionChannelAfterSends() error {
+	ch := make(chan error, 1)
+	done := make(chan struct{})
+	go func() {
+		ch <- workA()
+		ch <- workB()
+		close(done)
+	}()
+	select {
+	case err := <-ch:
+		return err
+	case <-done:
+		return nil
+	}
+}
+
+// Parameter worker spawned twice on cap 1 with nonblocking select default.
+func paramWorker(ch chan error) {
+	ch <- workA() // want "blocks forever sending on channel \\(cap 1\\)"
+}
+
+func TwoParamWorkersNonblockingSelect() error {
+	ch := make(chan error, 1)
+	go paramWorker(ch)
+	go paramWorker(ch)
+	select {
+	case err := <-ch:
+		return err
+	default:
+		return nil
+	}
+}
+
+// Non-constant capacity must stay silent.
+func SafeNonConstantCap(n int) {
+	ch := make(chan error, n)
+	go func() { ch <- workA() }()
+	go func() { ch <- workB() }()
+}
+`,
+		"mainpkg/main.go": `package main
+
+import (
+	"errors"
+	"fmt"
+)
+
+func workA() error { return errors.New("a") }
+func workB() error { return nil }
+
+// B1: main.main exits the process, so wait-for-first-error does not leak.
+func main() {
+	errc := make(chan error)
+	go func() { errc <- workA() }()
+	go func() { errc <- workB() }()
+	fmt.Println("exit", <-errc)
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := leaks.NewAnalyzer(leaks.Config{
+		Rules: map[string]bool{report.RuleGoroutineLeak: true},
+	})
+	analysistest.Run(t, dir, diagOnly(a), "p", "mainpkg")
+}
