@@ -637,3 +637,110 @@ func main() {
 		t.Errorf("got %+v, want one finding in (*server).Proxy", rep.Findings)
 	}
 }
+
+// TestProtectedDataClaimAllWriters checks that protected-data includes every
+// eligible writer in its claim, so an unreachable exported writer listed first
+// does not prevent a reachable HTTP handler writer from proving the defect.
+func TestProtectedDataClaimAllWriters(t *testing.T) {
+	module(t, map[string]string{
+		"store/store.go": `package store
+
+import "sync"
+
+type Store struct {
+	mu sync.RWMutex
+	n  int
+}
+
+func (s *Store) UnusedSet(v int) { s.mu.Lock(); s.n = v; s.mu.Unlock() }
+func (s *Store) Set(v int)       { s.mu.Lock(); s.n = v; s.mu.Unlock() }
+func (s *Store) Get() int        { s.mu.RLock(); defer s.mu.RUnlock(); return s.n }
+func (s *Store) Peek() int       { return s.n }
+`,
+		"main.go": `package main
+
+import (
+	"net/http"
+
+	"example.com/demo/store"
+)
+
+type server struct{ s *store.Store }
+
+func (sv *server) set(w http.ResponseWriter, r *http.Request)  { sv.s.Set(1) }
+func (sv *server) peek(w http.ResponseWriter, r *http.Request) { _ = sv.s.Peek() }
+
+func main() {
+	sv := &server{s: &store.Store{}}
+	http.HandleFunc("/set", sv.set)
+	http.HandleFunc("/peek", sv.peek)
+	http.ListenAndServe("localhost:0", nil)
+}
+`,
+	})
+	_, out, errOut := gotcha(t, "-format=json", "-enable=locks", "-disable=unlocked-access-outlier", "./...")
+	var rep report.Report
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatalf("%v\n%s%s", err, out, errOut)
+	}
+	if len(rep.Findings) != 1 || rep.Findings[0].Rule != report.RuleProtectedData || rep.Findings[0].Confidence != report.ConfidenceProven {
+		t.Errorf("got %+v, want one proven protected-data finding", rep.Findings)
+	}
+}
+
+// TestProtectedDataClaimAcrossReads checks that unlocked() collects eligible
+// writers across all qualifying locked reads, so an internal goroutine read
+// does not hide an externally reachable writer.
+func TestProtectedDataClaimAcrossReads(t *testing.T) {
+	module(t, map[string]string{
+		"store/store.go": `package store
+
+import "sync"
+
+type Store struct {
+	mu sync.RWMutex
+	n  int
+}
+
+func (s *Store) Start() { go s.loop() }
+func (s *Store) loop() {
+	s.tick()
+	_ = s.size()
+}
+func (s *Store) tick()     { s.mu.Lock(); s.n++; s.mu.Unlock() }
+func (s *Store) size() int { s.mu.RLock(); defer s.mu.RUnlock(); return s.n }
+
+func (s *Store) Set(v int) { s.mu.Lock(); s.n = v; s.mu.Unlock() }
+func (s *Store) Len() int  { s.mu.RLock(); defer s.mu.RUnlock(); return s.n }
+func (s *Store) Peek() int { return s.n }
+`,
+		"main.go": `package main
+
+import (
+	"net/http"
+
+	"example.com/demo/store"
+)
+
+type server struct{ s *store.Store }
+
+func (sv *server) set(w http.ResponseWriter, r *http.Request)  { sv.s.Set(1) }
+func (sv *server) peek(w http.ResponseWriter, r *http.Request) { _ = sv.s.Peek() }
+
+func main() {
+	sv := &server{s: &store.Store{}}
+	http.HandleFunc("/set", sv.set)
+	http.HandleFunc("/peek", sv.peek)
+	http.ListenAndServe("localhost:0", nil)
+}
+`,
+	})
+	_, out, errOut := gotcha(t, "-format=json", "-enable=locks", "-disable=unlocked-access-outlier", "./...")
+	var rep report.Report
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatalf("%v\n%s%s", err, out, errOut)
+	}
+	if len(rep.Findings) != 1 || rep.Findings[0].Rule != report.RuleProtectedData || rep.Findings[0].Confidence != report.ConfidenceProven {
+		t.Errorf("got %+v, want one proven protected-data finding", rep.Findings)
+	}
+}

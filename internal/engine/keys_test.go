@@ -118,6 +118,7 @@ func phiWalk(n *node) {
 func (g *Box[T]) lockGeneric(s *Store) { s.mu.Lock() }
 
 func (s *Store) fData() int    { return s.data["k"] }
+func (s *Store) fPtr() int     { return s.ptr.n }
 func (s *Store) fInner() int   { return s.inner.n }
 func (s *Store) fAnon() int    { return s.anon.x }
 func (b *Box[T]) fGeneric() T  { return b.v }
@@ -206,23 +207,50 @@ func TestResolveFieldKey(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.fn, func(t *testing.T) {
-			// The last FieldAddr of the function selects the field under test.
-			var last *ssa.FieldAddr
-			for _, b := range srcFunc(t, res, tt.fn).Blocks {
-				for _, instr := range b.Instrs {
-					if fa, ok := instr.(*ssa.FieldAddr); ok {
-						last = fa
-					}
-				}
-			}
-			if last == nil {
-				t.Fatal("no FieldAddr found")
-			}
+			last := lastFieldAddr(t, srcFunc(t, res, tt.fn))
 			got, gotOK := ResolveFieldKey(last)
 			if gotOK != tt.ok || got != tt.want {
 				t.Errorf("ResolveFieldKey = %+v, %v; want %+v, %v", got, gotOK, tt.want, tt.ok)
 			}
 		})
+	}
+}
+
+func lastFieldAddr(t *testing.T, fn *ssa.Function) *ssa.FieldAddr {
+	t.Helper()
+	var last *ssa.FieldAddr
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if fa, ok := instr.(*ssa.FieldAddr); ok {
+				last = fa
+			}
+		}
+	}
+	if last == nil {
+		t.Fatalf("%s has no field address", fn.Name())
+	}
+	return last
+}
+
+func TestInlineFieldKey(t *testing.T) {
+	res := buildSSA(t, keysSrc)
+	for _, tc := range []struct {
+		fn   string
+		up   int
+		want FieldKey
+	}{
+		{"fInner", 0, FieldKey{"example.com/p", "Inner", "n"}},
+		{"fInner", 1, FieldKey{"example.com/p", "Store", "inner.n"}},
+		{"fAnon", 1, FieldKey{"example.com/p", "Store", "anon.x"}},
+		{"fInner", 2, FieldKey{}},
+		{"fPtr", 1, FieldKey{}},
+	} {
+		fn := srcFunc(t, res, tc.fn)
+		last := lastFieldAddr(t, fn)
+		got, ok := InlineFieldKey(last, tc.up)
+		if got != tc.want || ok != (tc.want != (FieldKey{})) {
+			t.Errorf("%s up %d = %+v, %v, want %+v", tc.fn, tc.up, got, ok, tc.want)
+		}
 	}
 }
 

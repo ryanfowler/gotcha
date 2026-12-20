@@ -547,10 +547,11 @@ func (p *protection) guards(d datum) (locks map[lockClass][]*dataAccess) {
 // violation is an access that does not hold lock c, although write holds it.
 type violation struct {
 	*dataAccess
-	c        lockClass
-	write    *dataAccess
-	how      string            // how the access relates to the lock
-	evidence []report.Evidence // why the lock protects the data at the access
+	c         lockClass
+	write     *dataAccess
+	witnesses []*dataAccess     // writers eligible for the whole-program claim
+	how       string            // how the access relates to the lock
+	evidence  []report.Evidence // why the lock protects the data at the access
 }
 
 // check reports the accesses to d that do not hold its lock. They are one
@@ -589,7 +590,7 @@ func (p *protection) check(d datum) {
 
 // violates reports whether the code shows that access a needs lock c.
 func (p *protection) violates(a *dataAccess, c lockClass, locks map[lockClass][]*dataAccess) (violation, bool) {
-	v := violation{dataAccess: a, c: c, write: locks[c][0]}
+	v := violation{dataAccess: a, c: c, write: locks[c][0], witnesses: p.data[a.data]}
 	if ref := p.escaped(a, c); ref != nil {
 		v.how = fmt.Sprintf("after the release of %s, through a reference that was read under that lock", c)
 		v.evidence = []report.Evidence{{Pos: ref.at.Pos(), Label: fmt.Sprintf("the reference is read under %s here", c), Kind: report.StepConflict}}
@@ -603,8 +604,9 @@ func (p *protection) violates(a *dataAccess, c lockClass, locks map[lockClass][]
 		v.how = fmt.Sprintf("with %s held, but not %s", strings.Join(held, " and "), c)
 		return v, true
 	}
-	if w, read := p.unlocked(a, c, locks[c]); w != nil {
-		v.write = w
+	if writers, read := p.unlocked(a, c, locks[c]); len(writers) > 0 {
+		v.write = writers[0]
+		v.witnesses = writers
 		v.how = "without a lock"
 		v.evidence = []report.Evidence{{Pos: read.pos, Label: fmt.Sprintf("this function takes %s only to read the data", c)}}
 		return v, true
@@ -688,26 +690,34 @@ func waits(instr ssa.Instruction) bool {
 	return false
 }
 
-// ownLock reports whether write w holds lock c of the same object that it
-// changes, and the object is not under construction.
-func (p *protection) ownLock(w *dataAccess, c lockClass) bool {
+// guardField pairs the concrete lock with the path from its owner to
+// the data. Only inline fields belong to an enclosing object by construction.
+func (p *protection) guardField(a *dataAccess, c lockClass) (engine.FieldKey, engine.LockKey, bool) {
+	fa, ok := a.base.(*ssa.FieldAddr)
+	if !ok {
+		return engine.FieldKey{}, engine.LockKey{}, false
+	}
+	base, ok := engine.ResolveLockKey(fa.X, a.fi.Fn)
+	if !ok {
+		return engine.FieldKey{}, engine.LockKey{}, false
+	}
+	lock, ok := p.lockOf(a.fi.Fn, base, c)
+	if !ok {
+		return engine.FieldKey{}, engine.LockKey{}, false
+	}
+	up := strings.Count(relativePath(base.FieldPath, lock.FieldPath), "^")
+	field, ok := engine.InlineFieldKey(fa, up)
+	return field, lock, ok && field.PkgPath == p.pass.Pkg.Path()
+}
+
+// ownLock reports which field w changes under its own exclusive lock.
+// Writes during unmarshalling may be initializing a private object.
+func (p *protection) ownLock(w *dataAccess, c lockClass) (engine.FieldKey, bool) {
 	if strings.HasPrefix(w.fi.Fn.Name(), "Unmarshal") {
-		return false
+		return engine.FieldKey{}, false
 	}
-	fa, ok := w.base.(*ssa.FieldAddr)
-	if !ok {
-		return false
-	}
-	base, ok := engine.ResolveLockKey(fa.X, w.fi.Fn)
-	if !ok {
-		return false
-	}
-	for k := range w.point.Locks {
-		if kc, ok := p.class(w.fi.Fn, k); ok && kc == c && k.SameRoot(base) {
-			return true
-		}
-	}
-	return false
+	field, lock, ok := p.guardField(w, c)
+	return field, ok && w.point.Locks[lock] == facts.LockExclusive
 }
 
 // wrongLock reports whether access a holds locks, but none that the writes
@@ -750,7 +760,7 @@ func (p *protection) wrongLock(a *dataAccess, c lockClass, locks map[lockClass][
 	}
 	// One write must run without any lock of the access.
 	return slices.ContainsFunc(locks[c], func(w *dataAccess) bool {
-		if !p.ownLock(w, c) || w.point.LocalUnknown || (!w.certain && !ast.IsExported(engine.Frame(w.fi.Fn).Name()) && !p.startsWithoutLock(w.fi.Fn, "", nil)) {
+		if _, ok := p.ownLock(w, c); !ok || w.point.LocalUnknown || (!w.certain && !ast.IsExported(engine.Frame(w.fi.Fn).Name()) && !p.startsWithoutLock(w.fi.Fn, "", nil)) {
 			return false
 		}
 		for g := range a.locks {
@@ -763,20 +773,23 @@ func (p *protection) wrongLock(a *dataAccess, c lockClass, locks map[lockClass][
 }
 
 // unlocked reports whether access a holds no lock, although the code shows
-// that lock c protects the data. It returns a write that can run at the same
-// time, and a read in a function that takes the lock only for that read.
-func (p *protection) unlocked(a *dataAccess, c lockClass, writes []*dataAccess) (write, read *dataAccess) {
+// that lock c protects the data. It returns every eligible write that can run
+// at the same time, and a read in a function that takes the lock only for that
+// read.
+func (p *protection) unlocked(a *dataAccess, c lockClass, writes []*dataAccess) (writers []*dataAccess, read *dataAccess) {
 	if len(a.locks) > 0 || len(a.maybe) > 0 || a.point.LocalUnknown || a.own == "" || p.waitsBefore(a.instr, nil) {
 		return nil, nil
 	}
 	if !a.certain && !p.startsWithoutLock(a.fi.Fn, c, nil) {
 		return nil, nil
 	}
-	if !strings.HasPrefix(string(c), p.pass.Pkg.Name()+"."+a.own+".") {
+	scope, _, ok := p.guardField(a, c)
+	if !ok {
 		return nil, nil
 	}
+	seen := make(map[*dataAccess]bool)
 	for _, r := range p.data[a.data] {
-		if !p.lockedRead(r, c) {
+		if !p.lockedRead(r, c, scope) {
 			continue
 		}
 		// The lock can be there for a goroutine of the package only. Such a
@@ -784,15 +797,22 @@ func (p *protection) unlocked(a *dataAccess, c lockClass, writes []*dataAccess) 
 		// package at the same time.
 		outside := p.sched.roots(r.instr, fromOutside)
 		for _, w := range writes {
-			if !p.ownLock(w, c) || setOnce(w) {
+			if seen[w] {
+				continue
+			}
+			if field, ok := p.ownLock(w, c); !ok || field != scope || setOnce(w) {
 				continue
 			}
 			if p.sched.parallel(w.instr, a.instr, len(outside) > 0) {
-				return w, r
+				seen[w] = true
+				writers = append(writers, w)
+				if read == nil {
+					read = r
+				}
 			}
 		}
 	}
-	return nil, nil
+	return writers, read
 }
 
 // startsWithoutLock reports whether fn starts with no lock held, although
@@ -883,13 +903,23 @@ func isZero(c *ssa.Const) bool {
 
 // lockedRead reports whether the function of r takes lock c only to read the
 // data of r.
-func (p *protection) lockedRead(r *dataAccess, c lockClass) bool {
-	if r.write || !p.takes(r, c) {
+func (p *protection) lockedRead(r *dataAccess, c lockClass, scope engine.FieldKey) bool {
+	if r.write || r.locks[c] == facts.LockNone {
+		return false
+	}
+	field, lock, ok := p.guardField(r, c)
+	if !ok || field != scope || !r.point.Held.Acquired()[lock] {
 		return false
 	}
 	return !slices.ContainsFunc(p.byFn[r.fi.Fn], func(o *dataAccess) bool {
-		_, held := o.locks[c]
-		return held && (o.write || o.data != r.data)
+		if _, held := o.locks[c]; !held {
+			return false
+		}
+		if o.write || o.data != r.data {
+			return true
+		}
+		of, _, ok := p.guardField(o, c)
+		return !ok || of != scope
 	})
 }
 
@@ -924,7 +954,7 @@ func (p *protection) report(found []violation) {
 	} else if n > 1 {
 		more = fmt.Sprintf("; %d other functions do the same", n)
 	}
-	claim := p.claim(v.dataAccess)
+	claim := p.claimWith(v.dataAccess, v.witnesses)
 	if !p.settles(report.RuleProtectedData, claim) {
 		return
 	}
@@ -941,12 +971,16 @@ func (p *protection) report(found []violation) {
 // claim states that access a runs while other code writes the same data. It
 // returns nil if the code does not name the object of a.
 func (p *protection) claim(a *dataAccess) *report.Claim {
+	return p.claimWith(a, p.data[a.data])
+}
+
+func (p *protection) claimWith(a *dataAccess, writes []*dataAccess) *report.Claim {
 	use, ok := engine.ResolveLockKey(a.object(), a.fi.Fn)
 	if !ok {
 		return nil
 	}
 	c := &report.Claim{Use: reach.Access(a.fi.Fn, use)}
-	for _, w := range p.data[a.data] {
+	for _, w := range writes {
 		if !w.write || w.private || setOnce(w) {
 			continue
 		}

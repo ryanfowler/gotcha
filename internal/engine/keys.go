@@ -402,3 +402,25 @@ func ResolveFieldKey(fa *ssa.FieldAddr) (FieldKey, bool) {
 	key.FieldName += "." + name
 	return key, true
 }
+
+// InlineFieldKey names a field relative to an enclosing struct up levels
+// above its immediate owner. For s.live.n, one level gives Store.live.n.
+// A pointer load breaks containment since the pointee may have other owners.
+func InlineFieldKey(fa *ssa.FieldAddr, up int) (FieldKey, bool) {
+	var suffix string
+	for range up {
+		name, ok := fieldAddrName(fa)
+		parent, inline := fa.X.(*ssa.FieldAddr)
+		if !ok || !inline {
+			return FieldKey{}, false
+		}
+		suffix = "." + name + suffix
+		fa = parent
+	}
+	key, ok := ResolveFieldKey(fa)
+	if !ok {
+		return FieldKey{}, false
+	}
+	key.FieldName += suffix
+	return key, true
+}
