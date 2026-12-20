@@ -1185,6 +1185,255 @@ func (r *runner) writeUnderRLock(f *fieldStats, a *access, writeLocks map[guardI
 	return guardID{}, false
 }
 
+// safePointeeOnlyRead reports whether a is an unlocked read of a non-exported
+// pointer field f that is never reassigned after construction (every post-init
+// write is a Pointee mutation of the referenced object and the owning struct
+// has no whole-struct overwrites), and a only uses the loaded pointer for a
+// nil comparison or to access a non-pointer sync-primitive or non-reassigned
+// channel field (such as <-c.entriesExpiryHeap.NotifyCh).
+func (r *runner) safePointeeOnlyRead(s *structStats, f *fieldStats, a *access) bool {
+	if a.touch.Kind == accessWrite || f.v == nil || f.v.Exported() {
+		return false
+	}
+	if _, isPtr := f.v.Type().Underlying().(*types.Pointer); !isPtr {
+		return false
+	}
+	if !r.onlyPointeeWrites(f) || r.structHasWholeStore(s.obj.Type()) {
+		return false
+	}
+	load, ok := a.touch.At().(*ssa.UnOp)
+	if !ok || load.Op != token.MUL {
+		return false
+	}
+	refs := load.Referrers()
+	if refs == nil {
+		return false
+	}
+	used := false
+	for _, ref := range *refs {
+		if _, isDbg := ref.(*ssa.DebugRef); isDbg {
+			continue
+		}
+		used = true
+		switch u := ref.(type) {
+		case *ssa.BinOp:
+			if !isNilComparison(u, load) {
+				return false
+			}
+		case *ssa.FieldAddr:
+			if u.X != load || !r.isSafePointeeSyncField(f, u) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return used
+}
+
+// onlyPointeeWrites reports whether f has at least one post-init Pointee write
+// and no non-Pointee post-init writes (so the pointer field itself is never
+// reassigned after construction).
+func (r *runner) onlyPointeeWrites(f *fieldStats) bool {
+	hasPointee := false
+	for _, o := range f.accesses {
+		t := o.touch
+		if t.Kind != accessWrite || t.Private || t.Once {
+			continue
+		}
+		if t.InTest && !r.cfg.IncludeTests {
+			continue
+		}
+		if !t.Pointee {
+			return false
+		}
+		hasPointee = true
+	}
+	return hasPointee
+}
+
+func isNilComparison(b *ssa.BinOp, v ssa.Value) bool {
+	if b.Op != token.EQL && b.Op != token.NEQ {
+		return false
+	}
+	var other ssa.Value
+	if b.X == v {
+		other = b.Y
+	} else if b.Y == v {
+		other = b.X
+	} else {
+		return false
+	}
+	c, ok := other.(*ssa.Const)
+	return ok && c.Value == nil
+}
+
+// isSafePointeeSyncField reports whether fa selects a non-pointer
+// sync-primitive or non-reassigned channel field on a pointee struct and is
+// only used for non-mutating synchronization (or nil checks), never stored to.
+func (r *runner) isSafePointeeSyncField(f *fieldStats, fa *ssa.FieldAddr) bool {
+	ptr, ok := fa.X.Type().Underlying().(*types.Pointer)
+	if !ok {
+		return false
+	}
+	st, ok := ptr.Elem().Underlying().(*types.Struct)
+	if !ok || fa.Field < 0 || fa.Field >= st.NumFields() {
+		return false
+	}
+	ft := st.Field(fa.Field).Type()
+	refs := fa.Referrers()
+	if refs == nil {
+		return false
+	}
+	// Reject if the pointee struct itself can be overwritten as a whole.
+	if fk, ok := engine.ResolveFieldKey(fa); ok && fk.PkgPath == r.pass.Pkg.Path() {
+		if r.structHasWholeStore(ptr.Elem()) {
+			return false
+		}
+	} else if !r.pointeeWritesPreserveChanAndWhole(f) {
+		return false
+	}
+	if _, isPtr := ft.Underlying().(*types.Pointer); !isPtr && engine.IsSyncPrimitive(ft) {
+		for _, ref := range *refs {
+			if st, isStore := ref.(*ssa.Store); isStore && st.Addr == fa {
+				return false
+			}
+		}
+		return true
+	}
+	if _, isChan := ft.Underlying().(*types.Chan); !isChan {
+		return false
+	}
+	// If the pointee struct is declared in this package, verify the channel
+	// field itself is not reassigned after construction.
+	if fk, ok := engine.ResolveFieldKey(fa); ok && fk.PkgPath == r.pass.Pkg.Path() {
+		if r.fieldHasNonPrivateWrite(fk) {
+			return false
+		}
+	}
+	used := false
+	for _, ref := range *refs {
+		if _, isDbg := ref.(*ssa.DebugRef); isDbg {
+			continue
+		}
+		used = true
+		load, ok := ref.(*ssa.UnOp)
+		if !ok || load.Op != token.MUL || load.X != fa {
+			return false
+		}
+		lrefs := load.Referrers()
+		if lrefs == nil {
+			return false
+		}
+		lused := false
+		for _, lr := range *lrefs {
+			if _, isDbg := lr.(*ssa.DebugRef); isDbg {
+				continue
+			}
+			lused = true
+			switch u := lr.(type) {
+			case *ssa.Send, *ssa.Select:
+			case *ssa.UnOp:
+				if u.Op != token.ARROW {
+					return false
+				}
+			case *ssa.BinOp:
+				if !isNilComparison(u, load) {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+		if !lused {
+			return false
+		}
+	}
+	return used
+}
+
+// pointeeWritesPreserveChanAndWhole reports whether every post-init Pointee
+// write on f is a call to a method whose LockSummary is known, non-opaque,
+// and does not overwrite the receiver struct or any channel field.
+func (r *runner) pointeeWritesPreserveChanAndWhole(f *fieldStats) bool {
+	for _, o := range f.accesses {
+		t := o.touch
+		if t.Kind != accessWrite || t.Private || t.Once {
+			continue
+		}
+		if t.InTest && !r.cfg.IncludeTests {
+			continue
+		}
+		ci, ok := t.At().(ssa.CallInstruction)
+		if !ok {
+			return false
+		}
+		callee := ci.Common().StaticCallee()
+		if callee == nil {
+			return false
+		}
+		if origin := callee.Origin(); origin != nil {
+			callee = origin
+		}
+		var sum *facts.LockSummary
+		if fi := r.funcInfo[callee]; fi != nil {
+			sum = fi.Summary
+		} else if obj, ok := callee.Object().(*types.Func); ok {
+			sum, _ = r.locks.ForeignSummary(obj)
+		}
+		if sum == nil || sum.Opaque || sum.MutatesChanOrWhole {
+			return false
+		}
+	}
+	return true
+}
+
+// structHasWholeStore reports whether any function in this package performs a
+// non-local whole-struct store (*p = ...) into a value of type target (such
+// as *q = Queue{}).
+func (r *runner) structHasWholeStore(target types.Type) bool {
+	for _, fi := range r.locks.Funcs {
+		if !r.cfg.IncludeTests && r.inTestFile(fi.Fn.Pos()) {
+			continue
+		}
+		for _, b := range fi.Fn.Blocks {
+			for _, instr := range b.Instrs {
+				st, ok := instr.(*ssa.Store)
+				if !ok {
+					continue
+				}
+				// Ignore initialization stores into freshly allocated locals.
+				if _, isAlloc := st.Addr.(*ssa.Alloc); isAlloc {
+					continue
+				}
+				ptr, ok := st.Addr.Type().Underlying().(*types.Pointer)
+				if !ok {
+					continue
+				}
+				if types.Identical(ptr.Elem(), target) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (r *runner) fieldHasNonPrivateWrite(fk engine.FieldKey) bool {
+	for _, fi := range r.locks.Funcs {
+		for _, t := range fi.Touches {
+			if t.Field != fk || t.Kind != accessWrite || t.Private || t.Once {
+				continue
+			}
+			if t.InTest && !r.cfg.IncludeTests {
+				continue
+			}
+			return true
+		}
+	}
+	return false
+}
+
 // reportAfterUnlock reports access a if its function released a lock
 // before a, and each write to the field holds that lock:
 //
@@ -1434,7 +1683,7 @@ func (r *runner) reportUnlocked(s *structStats, f *fieldStats, a *access, applic
 	rule := report.RuleUnlockedOutlier
 	if locked != nil {
 		rule = report.RuleUnlockedFieldAccess
-	} else if r.isBeforeUseOutlier(a, ig.guard) || r.wgWaitDominates(a, ig.guard) {
+	} else if r.isBeforeUseOutlier(a, ig.guard) || r.wgWaitDominates(a, ig.guard) || r.safePointeeOnlyRead(s, f, a) {
 		return
 	}
 	if !r.cfg.wants(rule) {

@@ -668,9 +668,10 @@ func (fa *funcAnalysis) run() *FuncInfo {
 func (fa *funcAnalysis) runLockFreeSummaryOnly() *FuncInfo {
 	fresh, maybe := fa.returnsFresh()
 	fa.info.Summary = &facts.LockSummary{
-		ReturnsFresh: fresh,
-		MaybeFresh:   maybe,
-		MutatesRecv:  fa.detectMutatesRecv(),
+		ReturnsFresh:       fresh,
+		MaybeFresh:         maybe,
+		MutatesRecv:        fa.detectMutatesRecv(),
+		MutatesChanOrWhole: fa.detectMutatesChanOrWhole(),
 	}
 	return fa.info
 }
@@ -760,9 +761,10 @@ func (fa *funcAnalysis) runLockFree() *FuncInfo {
 		mutatesRecv = false
 	}
 	fa.info.Summary = &facts.LockSummary{
-		ReturnsFresh: fresh,
-		MaybeFresh:   maybe,
-		MutatesRecv:  mutatesRecv,
+		ReturnsFresh:       fresh,
+		MaybeFresh:         maybe,
+		MutatesRecv:        mutatesRecv,
+		MutatesChanOrWhole: fa.detectMutatesChanOrWhole(),
 	}
 	return fa.info
 }
@@ -1758,6 +1760,114 @@ func (fa *funcAnalysis) detectMutatesRecv() bool {
 				}
 			}
 		}
+	}
+	return false
+}
+
+// detectMutatesChanOrWhole reports whether fa.fn is a method that overwrites
+// the entire receiver (*r = ...) or stores to a channel-typed field reachable
+// from its receiver.
+func (fa *funcAnalysis) detectMutatesChanOrWhole() bool {
+	if !canMutateRecv(fa.fn) || len(fa.fn.Blocks) == 0 {
+		return false
+	}
+	recv := fa.fn.Params[0]
+	blocks := fa.fn.Blocks
+	var reachBuf [32]bool
+	var reachable []bool
+	if len(blocks) <= len(reachBuf) {
+		reachable = reachBuf[:len(blocks)]
+	} else {
+		reachable = make([]bool, len(blocks))
+	}
+	markReachable(blocks, reachable)
+	hasRunDefers := hasReachableRunDefers(blocks, reachable)
+	for _, b := range blocks {
+		if !reachable[b.Index] {
+			continue
+		}
+		for _, instr := range b.Instrs {
+			switch x := instr.(type) {
+			case *ssa.Store:
+				if storeMutatesChanOrWhole(x, recv) {
+					return true
+				}
+			case *ssa.Call:
+				if fa.callMutatesChanOrWhole(&x.Call, recv) {
+					return true
+				}
+			case *ssa.Defer:
+				if hasRunDefers && fa.callMutatesChanOrWhole(&x.Call, recv) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func storeMutatesChanOrWhole(st *ssa.Store, target ssa.Value) bool {
+	if st.Addr == target {
+		return true
+	}
+	if unop, ok := st.Addr.(*ssa.UnOp); ok && unop.Op == token.MUL && unop.X == target {
+		return true
+	}
+	if fa, ok := st.Addr.(*ssa.FieldAddr); ok && rootsAtValue(fa.X, target, 0, false) {
+		if ptr, ok := fa.X.Type().Underlying().(*types.Pointer); ok {
+			if stType, ok := ptr.Elem().Underlying().(*types.Struct); ok && fa.Field >= 0 && fa.Field < stType.NumFields() {
+				if _, isChan := stType.Field(fa.Field).Type().Underlying().(*types.Chan); isChan {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (fa *funcAnalysis) callMutatesChanOrWhole(call *ssa.CallCommon, target ssa.Value) bool {
+	if call.IsInvoke() {
+		return false
+	}
+	if mc, ok := call.Value.(*ssa.MakeClosure); ok {
+		closureFn, ok := mc.Fn.(*ssa.Function)
+		if !ok || closureFn == nil || len(closureFn.Blocks) == 0 || len(mc.Bindings) != len(closureFn.FreeVars) {
+			return false
+		}
+		var recvVars []ssa.Value
+		for i, b := range mc.Bindings {
+			if rootsAtValue(b, target, 0, true) {
+				recvVars = append(recvVars, closureFn.FreeVars[i])
+			}
+		}
+		if len(recvVars) == 0 {
+			return false
+		}
+		for _, b := range closureFn.Blocks {
+			for _, instr := range b.Instrs {
+				if st, ok := instr.(*ssa.Store); ok {
+					for _, fv := range recvVars {
+						if storeMutatesChanOrWhole(st, fv) {
+							return true
+						}
+					}
+				}
+			}
+		}
+		return false
+	}
+	callee := call.StaticCallee()
+	if callee == nil || callee == fa.fn || callee.Signature.Recv() == nil || len(call.Args) == 0 {
+		return false
+	}
+	if !rootsAtValue(call.Args[0], target, 0, true) {
+		return false
+	}
+	if origin := callee.Origin(); origin != nil {
+		callee = origin
+	}
+	if sum := fa.pkg.summary(callee); sum != nil && (sum.Opaque || sum.MutatesChanOrWhole) {
+		return true
 	}
 	return false
 }

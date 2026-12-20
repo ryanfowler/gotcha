@@ -167,6 +167,10 @@ type LockSummary struct {
 	// acquired inside the method.
 	MutatesRecv bool
 
+	// MutatesChanOrWhole is true for a method that stores to a channel-typed
+	// field of its receiver or overwrites the entire receiver struct (*r = ...).
+	MutatesChanOrWhole bool
+
 	// ReturnedAliases records return values that pass through a parameter
 	// or return a live reference read under a lock released before return.
 	ReturnedAliases []ReturnAlias
