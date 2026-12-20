@@ -105,12 +105,40 @@ func (s *LockSummary) Normalize() {
 	if len(s.FieldTouches) == 0 {
 		s.FieldTouches = nil
 	}
+	slices.SortFunc(s.ReturnedAliases, compareReturnAliases)
+	s.ReturnedAliases = slices.Compact(s.ReturnedAliases)
+	if len(s.ReturnedAliases) == 0 {
+		s.ReturnedAliases = nil
+	}
+}
+
+func cmpBool(a, b bool) int {
+	if a == b {
+		return 0
+	}
+	if !a {
+		return -1
+	}
+	return 1
+}
+
+func compareReturnAliases(a, b ReturnAlias) int {
+	return cmp.Or(
+		cmp.Compare(a.ResultIdx, b.ResultIdx),
+		cmp.Compare(a.ParamIdx, b.ParamIdx),
+		cmp.Compare(a.FieldPath, b.FieldPath),
+		cmp.Compare(a.Datum, b.Datum),
+		cmp.Compare(a.GuardLock, b.GuardLock),
+		cmpBool(a.Mutated, b.Mutated),
+		cmpBool(a.Shallow, b.Shallow),
+	)
 }
 
 // IsZero reports whether the summary carries no information.
 func (s *LockSummary) IsZero() bool {
 	return len(s.Acquires) == 0 && len(s.Releases) == 0 && len(s.Uncertain) == 0 &&
 		len(s.RequiredLocks) == 0 && len(s.FieldTouches) == 0 &&
+		len(s.ReturnedAliases) == 0 &&
 		!s.UnknownAcquired && !s.UnknownReleased &&
 		!s.IsLockWrapper && !s.ReturnsFresh && !s.MaybeFresh && !s.Opaque
 }

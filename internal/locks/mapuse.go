@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 
+	"golang.org/x/tools/go/ssa"
+
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -34,7 +36,10 @@ func (p *protection) checkMapUse(d datum) {
 		seen := map[string]bool{}
 		for _, a := range p.data[d] {
 			frame := engine.Frame(a.fi.Fn).String()
-			if a.private || !isMap(a.base.Type()) || seen[frame] || p.reported[a.pos] || len(a.locks) > 0 || len(a.maybe) > 0 {
+			if a.private || !isMap(a.base.Type()) || seen[frame] || p.reported[a.pos] {
+				continue
+			}
+			if p.holdsMapProtection(a, c) {
 				continue
 			}
 			ref, escReason := p.escaped(a, c)
@@ -59,6 +64,115 @@ func (p *protection) checkMapUse(d datum) {
 			return
 		}
 	}
+
+	// Cross-package protected map getters: when no local writes exist because
+	// mutations live in the declaring package, consult imported ReturnAlias facts.
+	var foreignFound []violation
+	seenForeign := map[string]bool{}
+	for _, a := range p.data[d] {
+		if a.from == nil || !a.from.foreignMutated || a.from.guardLock == "" {
+			continue
+		}
+		frame := engine.Frame(a.fi.Fn).String()
+		if a.private || !isMap(a.base.Type()) || seenForeign[frame] || p.reported[a.pos] {
+			continue
+		}
+		c := a.from.guardLock
+		if p.holdsMapProtection(a, c) {
+			continue
+		}
+		ref, escReason := p.escaped(a, c)
+		if ref == nil {
+			if escReason != "" {
+				p.traceAt(a.pos, "map-use-after-unlock: %s silent (%s)", strings.TrimSuffix(string(d), "[*]"), escReason)
+			}
+			continue
+		}
+		seenForeign[frame] = true
+		foreignFound = append(foreignFound, violation{
+			dataAccess: a,
+			c:          c,
+			evidence:   []report.Evidence{{Pos: ref.at.Pos(), Label: fmt.Sprintf("the map is returned after releasing %s, without copying", c)}},
+		})
+	}
+	if len(foreignFound) > 0 {
+		p.reportForeignMapUse(foreignFound)
+	}
+}
+
+// holdsMapProtection reports whether access a is protected by a lock for the
+// map's receiver. If a holds any lock other than c, it conservatively returns
+// true; if a holds c only on a proven distinct receiver instance (e.g. b.mu
+// while the map came from a.GetMap()), it returns false.
+func (p *protection) holdsMapProtection(a *dataAccess, c lockClass) bool {
+	if len(a.locks) == 0 && len(a.maybe) == 0 {
+		return false
+	}
+	if a.from == nil || a.from.recv == nil {
+		return true
+	}
+	// If any lock of a different class is held or maybe-held, stay conservative.
+	for k := range a.locks {
+		if k != c {
+			return true
+		}
+	}
+	for k := range a.maybe {
+		if k != c {
+			return true
+		}
+	}
+	// Only lockClass c is held/maybe-held. Check whether any held LockKey of
+	// class c can alias a.from.recv.
+	recvParamIdx := -1
+	if param, ok := a.from.recv.(*ssa.Parameter); ok {
+		recvParamIdx = slices.Index(a.fi.Fn.Params, param)
+	}
+	if recvParamIdx < 0 {
+		return true
+	}
+	for k := range a.point.Locks {
+		kc, ok := p.class(a.fi.Fn, k)
+		if !ok || kc != c {
+			continue
+		}
+		if k.Origin != engine.LockOriginParamField || k.ParamIdx == recvParamIdx {
+			return true
+		}
+	}
+	for k := range a.point.Maybe {
+		kc, ok := p.class(a.fi.Fn, k)
+		if !ok || kc != c {
+			continue
+		}
+		if k.Origin != engine.LockOriginParamField || k.ParamIdx == recvParamIdx {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *protection) reportForeignMapUse(found []violation) {
+	v := found[0]
+	evidence := append([]report.Evidence{}, v.evidence...)
+	for i, o := range found {
+		p.reported[o.pos] = true
+		if i <= maxPlaces {
+			evidence = append(evidence, report.Evidence{Pos: o.pos, Label: fmt.Sprintf("the same map is %s without %s", o.verb(), v.c), Kind: report.StepConflict})
+		}
+	}
+	if !p.cfg.enabled(report.RuleMapAfterUnlock) {
+		return
+	}
+	name := strings.TrimSuffix(string(v.data), "[*]")
+	f := report.Emit(p.pass, report.RuleMapAfterUnlock, v.pos,
+		fmt.Sprintf("%s:%s", engine.Frame(v.fi.Fn).RelString(p.pass.Pkg), name),
+		fmt.Sprintf("map %s is %s after the release of %s; methods of its package change the same map with the lock held",
+			name, v.verb(), v.c), evidence)
+	f.Title = fmt.Sprintf("map %s is %s after %s was released", name, v.verb(), v.c)
+	f.Claim = p.claim(v.dataAccess)
+	p.findings = append(p.findings, f)
+	p.traceAt(v.pos, "map-use-after-unlock: %s reported (cross-package)", name)
 }
 
 // registers reports whether write w adds to a package variable in a function
