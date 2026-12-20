@@ -1069,6 +1069,21 @@ func SafeRetryNestedStructLimit(c *nestedRetryCfg, cleanup func(), try func() er
 	}
 }
 
+func EqualityExitSkippedByContinueLeaks(skip func() bool, cleanup func()) {
+	n := 0
+	for {
+		if skip() {
+			n++
+			continue
+		}
+		defer cleanup() // want ` + "`" + `defer at .* is inside an unbounded loop` + "`" + `
+		n++
+		if n == 3 {
+			return
+		}
+	}
+}
+
 func SafeBoundedSliceLoop(items []io.Closer) {
 	for _, c := range items {
 		defer c.Close()

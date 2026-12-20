@@ -75,7 +75,7 @@ func (a acquisition) leakingReturn(fn *ssa.Function) (*ssa.Return, token.Pos) {
 			if engine.Reaches(a.call, first, stop, blocked) {
 				seen = append(seen, e)
 				spBlocked := blocked
-				if extra := infeasiblePhiEdges(fn, a.err, e, blocked); len(extra) > 0 {
+				if extra := infeasiblePhiEdges(fn, a.err, e, stop, blocked); len(extra) > 0 {
 					spBlocked = func(from, to *ssa.BasicBlock) bool {
 						return blocked(from, to) || slices.Contains(extra, edge{from, to})
 					}
@@ -103,8 +103,10 @@ func (a acquisition) leakingReturn(fn *ssa.Function) (*ssa.Return, token.Pos) {
 //     if ok { c.Close() }`) blocks the !val branch of any *ssa.If testing it.
 //   - An error/interface *ssa.Phi whose every reachable incoming edge is aErr
 //     or nil (e.g. `if err != nil { err = fmt.Errorf(...) }; if err != nil
-//     { return err }`) blocks its non-nil check edges.
-func infeasiblePhiEdges(fn *ssa.Function, aErr ssa.Value, startEdge edge, baseBlocked func(from, to *ssa.BasicBlock) bool) []edge {
+//     { return err }`) blocks its non-nil check edges. If aErr can be
+//     re-executed around a loop without first hitting a release (stop), aErr
+//     is not treated as nil across iterations.
+func infeasiblePhiEdges(fn *ssa.Function, aErr ssa.Value, startEdge edge, stop func(ssa.Instruction) bool, baseBlocked func(from, to *ssa.BasicBlock) bool) []edge {
 	// Single BFS from startEdge[1] under baseBlocked to find all reachable blocks.
 	reached := map[*ssa.BasicBlock]bool{startEdge[1]: true}
 	queue := []*ssa.BasicBlock{startEdge[1]}
@@ -118,8 +120,13 @@ func infeasiblePhiEdges(fn *ssa.Function, aErr ssa.Value, startEdge edge, baseBl
 			}
 		}
 	}
+	aErrRepeats := false
+	if errInstr, ok := aErr.(ssa.Instruction); ok && len(startEdge[1].Instrs) > 0 &&
+		engine.Reaches(startEdge[1].Instrs[0], errInstr, stop, baseBlocked) {
+		aErrRepeats = true
+	}
 	isNilOrErr := func(v ssa.Value) bool {
-		if aErr != nil && v == aErr {
+		if aErr != nil && !aErrRepeats && v == aErr {
 			return true
 		}
 		k, ok := v.(*ssa.Const)
