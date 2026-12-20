@@ -113,6 +113,12 @@ func (c *checker) guarded(body *summary, accesses []access, strict bool, start *
 					}
 					return runs
 				}
+				if runs, known, _ := c.evalInitInvariant(a.at, g); known {
+					if !runs {
+						r.blind = true
+					}
+					return runs
+				}
 				r.read(g)
 				return !r.blind
 			})

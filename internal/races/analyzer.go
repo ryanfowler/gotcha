@@ -218,6 +218,7 @@ type checker struct {
 	stableMaps   map[*ssa.MakeMap]bool                 // cached immutable-after-init local maps
 	localWGs     map[*ssa.Alloc]*localWGInfo           // cached local WaitGroup inspections
 	fieldWGs         map[engine.FieldKey]*fieldWGInfo      // lazily computed closed-world unexported WaitGroup fields
+	initInv          *initInvariants                       // lazily computed constructor invariants for unexported structs
 	poolWrappers     map[*ssa.Function]int                 // local sync.Pool.Put wrappers -> param index
 	refined          bool                                  // true while selectively refining a truncated starter
 	refinements      int                                   // number of selective refinements performed in this package

@@ -126,7 +126,14 @@ func (u *timerUse) runsAtOnce(instr ssa.Instruction, ctx context, move mover) bo
 	}
 	holds := true
 	visitGuards(instr, func(g guard) bool {
-		holds = g.after || u.c.canHoldNow(g.cond, g.holds)
+		if g.after {
+			return true
+		}
+		if runs, known, _ := u.c.evalInitInvariant(instr, g); known {
+			holds = runs
+			return holds
+		}
+		holds = u.c.canHoldNow(g.cond, g.holds)
 		return holds
 	})
 	return holds
