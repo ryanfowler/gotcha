@@ -396,6 +396,336 @@ func DirectClosureCallAfterReturn(fail bool) error {
 	func() { close(jobs) }()
 	return nil
 }
+
+func openWork() error { return nil }
+
+func SafeComplementaryErrNil() error {
+	ch := make(chan int)
+	err := openWork()
+	if err == nil {
+		go func() {
+			for range ch {
+			}
+		}()
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { close(ch) }()
+	return nil
+}
+
+func SafeComplementaryCount(n int) {
+	ch := make(chan int)
+	if n > 0 {
+		go func() {
+			for range ch {
+			}
+		}()
+	}
+	if n == 0 {
+		return
+	}
+	close(ch)
+}
+
+func SafeComplementaryLen(xs []int) {
+	ch := make(chan int)
+	if len(xs) > 0 {
+		go func() {
+			for range ch {
+			}
+		}()
+	}
+	if len(xs) == 0 {
+		return
+	}
+	close(ch)
+}
+
+func SafeStartedFlagPhi(a bool) {
+	ch := make(chan int)
+	started := false
+	if a {
+		started = true
+		go func() {
+			for range ch {
+			}
+		}()
+	}
+	if started {
+		func() { close(ch) }()
+	}
+}
+
+func SafeComplementarySendLeak() error {
+	ch := make(chan int)
+	err := openWork()
+	if err == nil {
+		go func() { ch <- 1 }()
+	}
+	if err != nil {
+		return err
+	}
+	<-ch
+	return nil
+}
+
+func SafeStartedFlagSendLeak(a bool) {
+	ch := make(chan int)
+	started := false
+	if a {
+		started = true
+		go func() { ch <- 1 }()
+	}
+	if started {
+		<-ch
+	}
+}
+
+func LeakSecondErrAfterComplementary() error {
+	ch := make(chan int)
+	err := openWork()
+	if err == nil {
+		go func() {
+			for range ch { // want "waits forever for a close of the channel"
+			}
+		}()
+	}
+	if err != nil {
+		return err
+	}
+	if err2 := openWork(); err2 != nil {
+		return err2
+	}
+	defer close(ch)
+	return nil
+}
+
+func LeakWrongPolarity(a bool) {
+	ch := make(chan int)
+	if a {
+		go func() {
+			for range ch { // want "waits forever for a close of the channel"
+			}
+		}()
+	}
+	if !a {
+		close(ch)
+	}
+}
+
+func LeakFlagNotSetOnGoBranch(a, b bool) {
+	ch := make(chan int)
+	started := false
+	if a {
+		go func() {
+			for range ch { // want "waits forever for a close of the channel"
+			}
+		}()
+	}
+	if b {
+		started = true
+	}
+	if started {
+		close(ch)
+	}
+}
+
+func LeakReassignedErr() error {
+	ch := make(chan int)
+	err := openWork()
+	if err == nil {
+		go func() {
+			for range ch { // want "waits forever for a close of the channel"
+			}
+		}()
+	}
+	err = openWork()
+	if err != nil {
+		return err
+	}
+	close(ch)
+	return nil
+}
+
+func LeakSecondErrBeforeStartedFlag(a bool) error {
+	ch := make(chan int)
+	started := false
+	if a {
+		started = true
+		go func() {
+			for range ch { // want "waits forever for a close of the channel"
+			}
+		}()
+	}
+	if err := openWork(); err != nil {
+		return err
+	}
+	if started {
+		close(ch)
+	}
+	return nil
+}
+
+// Regression: conditions must not be compared across loop iterations.
+func LeakLoopErr(n int) error {
+	ch := make(chan int)
+	for i := 0; i < n; i++ {
+		err := openWork()
+		if err == nil {
+			go func() {
+				for range ch { // want "waits forever for a close of the channel"
+				}
+			}()
+		}
+		if err != nil {
+			return err
+		}
+	}
+	close(ch)
+	return nil
+}
+
+// Regression: phi running before go must not block feasible exit.
+func LeakPhiBeforeGo(xs []int) error {
+	ch := make(chan int)
+	first := true
+	for _, x := range xs {
+		if x > 0 {
+			go func() {
+				for range ch { // want "waits forever for a close of the channel"
+				}
+			}()
+		}
+		if first {
+			if err := openWork(); err != nil {
+				return err
+			}
+		}
+		first = false
+	}
+	close(ch)
+	return nil
+}
+
+// Regression: phi mutated in a later loop must not block feasible exit.
+func LeakPhiMutatedInLaterLoop(a bool) {
+	ch := make(chan int)
+	pending := false
+	if a {
+		pending = true
+		go func() {
+			for range ch { // want "waits forever for a close of the channel"
+			}
+		}()
+	}
+	for {
+		if !pending {
+			return
+		}
+		pending = false
+		_ = openWork()
+	}
+}
+
+// Regression: len of a map can change without changing the map SSA value.
+func LeakLenMapMutated(m map[int]int) {
+	ch := make(chan int)
+	if len(m) == 0 {
+		go func() {
+			for range ch { // want "waits forever for a close of the channel"
+			}
+		}()
+	}
+	m[1] = 1
+	if len(m) > 0 {
+		return
+	}
+	close(ch)
+}
+
+func zeroPtr(p *int) { *p = 0 }
+
+// Regression: variable mutated via pointer between branches.
+func LeakAddrMutated(n int) {
+	ch := make(chan int)
+	if n > 0 {
+		go func() {
+			for range ch { // want "waits forever for a close of the channel"
+			}
+		}()
+	}
+	zeroPtr(&n)
+	if n <= 0 {
+		return
+	}
+	close(ch)
+}
+
+// Regression: captured variable mutated by closure between branches.
+func LeakClosureMutated(n int) {
+	ch := make(chan int)
+	if n > 0 {
+		go func() {
+			for range ch { // want "waits forever for a close of the channel"
+			}
+		}()
+	}
+	func() { n = 0 }()
+	if n <= 0 {
+		return
+	}
+	close(ch)
+}
+
+// Regression: single store to captured variable occurs between the two loads.
+func LeakCapturedStoreBetweenLoads() error {
+	ch := make(chan int)
+	var err error
+	defer func() { _ = err }()
+	if err == nil {
+		go func() {
+			for range ch { // want "waits forever for a close of the channel"
+			}
+		}()
+	}
+	err = openWork()
+	if err != nil {
+		return err
+	}
+	close(ch)
+	return nil
+}
+
+// Regression: comparing constants of different kinds must not panic.
+func LeakDifferentConstKinds(b bool, s string) {
+	ch := make(chan int)
+	if "a" == s {
+		go func() {
+			ch <- 1 // want "blocks forever sending"
+		}()
+	}
+	if true == b {
+		return
+	}
+	<-ch
+}
+
+// Regression: two separate channel receives can return different values.
+func LeakTwoReceivesSend(sig chan error) error {
+	ch := make(chan int)
+	if <-sig == nil {
+		go func() {
+			ch <- 1 // want "blocks forever sending"
+		}()
+	}
+	if err := <-sig; err != nil {
+		return err
+	}
+	<-ch
+	return nil
+}
 `)
 }
 
