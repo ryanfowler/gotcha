@@ -197,24 +197,21 @@ func elementRange(a *access) (engine.Location, ssa.Value, int64, int64, bool) {
 		}
 		return arrLoc, v.array, v.start, v.start + n, true
 	}
-	if !strings.HasPrefix(path, "[") {
+	steps, ok := engine.ParsePath(path)
+	if !ok || len(steps) == 0 || steps[0].Kind != engine.StepIndex {
 		return engine.Location{}, nil, 0, 0, false
 	}
-	digits, rest, ok := strings.Cut(path[1:], "]")
-	if !ok {
-		return engine.Location{}, nil, 0, 0, false
-	}
-	if rest != "" {
+	if len(steps) > 1 {
 		// The whole element includes inline fields and array elements,
 		// but not the data behind a pointer, map or slice stored in it.
 		element := a.loc
-		element.Path = path[:len(path)-len(rest)]
+		element.Path = steps[0].String()
 		if a.use != useMemory || !element.Overlaps(a.loc) {
 			return engine.Location{}, nil, 0, 0, false
 		}
 	}
-	idx, err := strconv.ParseInt(digits, 10, 64)
-	if err != nil || idx < 0 || idx >= v.limit-v.start {
+	idx := steps[0].Index
+	if idx < 0 || idx >= v.limit-v.start {
 		return engine.Location{}, nil, 0, 0, false
 	}
 	start := v.start + idx
@@ -236,60 +233,46 @@ func elementRange(a *access) (engine.Location, ssa.Value, int64, int64, bool) {
 // indexed container to be a fixed-size Go array. Returns the prefix before [k],
 // index k, and the array's length.
 func resolveFieldArray(root ssa.Value, path string) (prefix string, idx, limit int64, ok bool) {
-	if root == nil || strings.Contains(path, "*") || strings.Contains(path, "[?]") {
+	if root == nil {
+		return "", 0, 0, false
+	}
+	steps, parsed := engine.ParsePath(path)
+	if !parsed || len(steps) == 0 {
 		return "", 0, 0, false
 	}
 	t := root.Type()
 	if ptr, isPtr := t.Underlying().(*types.Pointer); isPtr {
 		t = ptr.Elem()
 	}
-	pos := 0
-	for pos < len(path) {
-		switch path[pos] {
-		case '.':
+	for i, step := range steps {
+		switch step.Kind {
+		case engine.StepField:
 			st, isStruct := t.Underlying().(*types.Struct)
 			if !isStruct {
 				return "", 0, 0, false
 			}
-			end := pos + 1
-			for end < len(path) && path[end] != '.' && path[end] != '[' {
-				end++
-			}
-			name := path[pos+1 : end]
 			found := false
-			for i := range st.NumFields() {
-				if st.Field(i).Name() == name {
-					t, found = st.Field(i).Type(), true
+			for j := range st.NumFields() {
+				if st.Field(j).Name() == step.Name {
+					t, found = st.Field(j).Type(), true
 					break
 				}
 			}
 			if !found {
 				return "", 0, 0, false
 			}
-			pos = end
-		case '[':
+		case engine.StepIndex:
 			arr, isArr := t.Underlying().(*types.Array)
-			if !isArr {
+			if !isArr || step.Index < 0 || step.Index > arr.Len() {
 				return "", 0, 0, false
 			}
-			closeIdx := strings.IndexByte(path[pos+1:], ']')
-			if closeIdx < 0 {
-				return "", 0, 0, false
+			if i == len(steps)-1 {
+				return engine.FormatPath(steps[:i]), step.Index, arr.Len(), true
 			}
-			digits := path[pos+1 : pos+1+closeIdx]
-			k, err := strconv.ParseInt(digits, 10, 64)
-			if err != nil || k < 0 || k > arr.Len() {
-				return "", 0, 0, false
-			}
-			nextPos := pos + 1 + closeIdx + 1
-			if nextPos == len(path) {
-				return path[:pos], k, arr.Len(), true
-			}
-			if k >= arr.Len() {
+			if step.Index >= arr.Len() {
 				return "", 0, 0, false
 			}
 			t = arr.Elem()
-			pos = nextPos
 		default:
 			return "", 0, 0, false
 		}
@@ -304,26 +287,28 @@ func memoryIndexInArray(a *access, arrLoc engine.Location) (int64, int64, bool) 
 	if a.use != useMemory || a.loc.Root != arrLoc.Root {
 		return 0, 0, false
 	}
-	prefix := arrLoc.Path + "["
-	if !strings.HasPrefix(a.loc.Path, prefix) {
+	arrSteps, ok1 := engine.ParsePath(arrLoc.Path)
+	accSteps, ok2 := engine.ParsePath(a.loc.Path)
+	if !ok1 || !ok2 || len(accSteps) <= len(arrSteps) {
 		return 0, 0, false
 	}
-	digits, rest, ok := strings.Cut(a.loc.Path[len(prefix):], "]")
-	if !ok {
+	for i := range arrSteps {
+		if accSteps[i] != arrSteps[i] {
+			return 0, 0, false
+		}
+	}
+	elemStep := accSteps[len(arrSteps)]
+	if elemStep.Kind != engine.StepIndex || elemStep.Index < 0 {
 		return 0, 0, false
 	}
-	if rest != "" {
+	if len(accSteps) > len(arrSteps)+1 {
 		element := a.loc
-		element.Path = a.loc.Path[:len(a.loc.Path)-len(rest)]
+		element.Path = engine.FormatPath(accSteps[:len(arrSteps)+1])
 		if !element.Overlaps(a.loc) {
 			return 0, 0, false
 		}
 	}
-	idx, err := strconv.ParseInt(digits, 10, 64)
-	if err != nil || idx < 0 {
-		return 0, 0, false
-	}
-	return idx, idx + 1, true
+	return elemStep.Index, elemStep.Index + 1, true
 }
 
 func copyAccessLen(a *access, v sliceView) (int64, bool) {
