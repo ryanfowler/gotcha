@@ -71,6 +71,10 @@ func (c *checker) checkGoroutines(s *summary) {
 			case useWaitGroupDone:
 				rule, title = report.RuleWGAddAfterGo, fmt.Sprintf("%s.Done can run before %s.Add", x.loc, x.loc)
 			}
+			if tr := c.cfg.Trace; tr != nil {
+				tr.Record(c.pass.Fset.Position(x.pos), rule+" candidate before report filters")
+				tr.Record(c.pass.Fset.Position(y.pos), rule+" candidate before report filters")
+			}
 			f := c.emit(s.fn, rule, y.pos, x.loc.String(), title, msg, evidence)
 			if f == nil {
 				return

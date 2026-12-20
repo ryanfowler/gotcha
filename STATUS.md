@@ -163,3 +163,27 @@ For each change to a rule:
 1. Run both tests.
 2. Compare the old and new versions on projects that are not in the corpus.
 3. Read the code of each finding that is new or lost.
+
+### Independent race fixes
+
+TestRaceHoldout is a small pilot. Its three fixes are too few to estimate
+recall. Grow the set toward 50 fixes from independent projects. Freeze each
+classification and both conflicting accesses in both revisions before
+measuring. The pilot uses small fixes selected by inspecting commits that
+mention data races in projects outside both ledgers. Independence is by
+repository. The NATS client shares an organization with nats-server. Do not use the
+misses to develop rules.
+
+```sh
+mkdir -p /tmp/gotcha-eval
+git clone --no-checkout https://github.com/nats-io/nats.go /tmp/gotcha-eval/nats.go
+git clone --no-checkout https://github.com/open-telemetry/opentelemetry-go /tmp/gotcha-eval/opentelemetry-go
+GOTCHA_HOLDOUT=/tmp/gotcha-eval go test -count=1 -run '^TestRaceHoldout$' -v -timeout 20m ./cmd/gotcha
+```
+
+The test runs default and extended race benchmark selections separately,
+without test files. Each run checks the parent and fixed revision at the
+recorded lines. It counts each matching race or guard rule once per case,
+including matches through conflict evidence. A hit is a candidate for review. A report that remains
+after a fix may be another defect. Missing repositories and analysis errors
+fail the test.

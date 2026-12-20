@@ -149,13 +149,18 @@ func analyzeBefore(t *testing.T, repo string, fix raceFix) string {
 // directory of the test is a temporary worktree after the call.
 func findingsBefore(t *testing.T, repo string, fix raceFix, rules string) ([]report.Finding, error) {
 	t.Helper()
+	return findingsAt(t, repo, fix.hash+"^", fix.files, rules, true)
+}
+
+func findingsAt(t *testing.T, repo, revision string, files []string, rules string, includeTests bool) ([]report.Finding, error) {
+	t.Helper()
 	// The analysis reports the real path of a file.
 	temp, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	tree := filepath.Join(temp, "tree")
-	git(t, repo, "worktree", "add", "--detach", "--force", tree, fix.hash+"^")
+	git(t, repo, "worktree", "add", "--detach", "--force", tree, revision)
 	// Cleanup functions run last-in, first-out. t.Chdir below thus
 	// leaves the worktree before this function removes it.
 	t.Cleanup(func() {
@@ -184,7 +189,7 @@ func findingsBefore(t *testing.T, repo string, fix raceFix, rules string) ([]rep
 	// A repository can hold several modules. Analyze each package in the
 	// module that contains it.
 	dirs := make(map[string][]string) // module directory -> package patterns
-	for _, file := range fix.files {
+	for _, file := range files {
 		dir := filepath.Dir(filepath.Join(tree, file))
 		root := dir
 		for root != tree {
@@ -216,7 +221,11 @@ func findingsBefore(t *testing.T, repo string, fix raceFix, rules string) ([]rep
 		// installed version of Go: one complete run is enough.
 		complete := false
 		var problem error
-		for _, tests := range []string{"-include-tests=false", "-include-tests"} {
+		modes := []string{"-include-tests=false"}
+		if includeTests {
+			modes = append(modes, "-include-tests")
+		}
+		for _, tests := range modes {
 			out := filepath.Join(t.TempDir(), "findings.json")
 			args := append([]string{tests, "-config=", "-enable=" + rules, "-format=json", "-out=" + out}, patterns...)
 			status, _, errOut := gotcha(t, args...)

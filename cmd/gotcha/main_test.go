@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -2231,5 +2232,103 @@ func TestFlagGroupsCoverAllFlags(t *testing.T) {
 	}
 	if strings.Contains(out, "\nOther:\n") {
 		t.Errorf("-h has uncategorized flags under Other:\n%s", out)
+	}
+}
+
+func TestExplainRace(t *testing.T) {
+	module(t, map[string]string{"demo.go": `package demo
+func Read() int {
+ var n int
+ go func(){ n++ }()
+ return n
+}
+func Joined() int {
+ var n int
+ done := make(chan struct{})
+ go func(){ n++; close(done) }()
+ <-done
+ return n
+}
+`})
+	for _, tc := range []struct{ at, want string }{
+		{"demo.go:4", "potential race"},
+		{"demo.go:5", "other access at"},
+		{"demo.go:10", "analysis assumes an order"},
+		{"demo.go:1", "no goroutine race decision recorded"},
+	} {
+		status, out, errOut := gotcha(t, "-format=json", "-explain-race", tc.at, ".")
+		if status != exitFindings || !json.Valid([]byte(out)) || !strings.Contains(errOut, tc.want) {
+			t.Errorf("%s: status %d, stderr %q", tc.at, status, errOut)
+		}
+	}
+	if status, _, _ := gotcha(t, "-explain-race", "demo.go:0"); status != exitError {
+		t.Errorf("invalid line: status %d", status)
+	}
+}
+
+func TestExplainRacePaths(t *testing.T) {
+	const src = "package demo\nfunc Read() int {var n int;go func(){n++}();return n}\n"
+	for _, kind := range []string{"directory", "file", "cgo"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := module(t, map[string]string{"demo.go": src})
+			at := "demo.go:2"
+			switch kind {
+			case "directory":
+				link := filepath.Join(t.TempDir(), "link")
+				if err := os.Symlink(dir, link); err != nil {
+					t.Skip(err)
+				}
+				t.Chdir(link)
+			case "file":
+				if err := os.Rename("demo.go", "source"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("source", "demo.go"); err != nil {
+					t.Skip(err)
+				}
+			case "cgo":
+				if out, err := exec.Command("go", "env", "CGO_ENABLED").Output(); err != nil || strings.TrimSpace(string(out)) != "1" {
+					t.Skip("needs cgo")
+				}
+				if err := os.WriteFile("demo.go", []byte(strings.Replace(src, "package demo", "package demo\nimport \"C\"", 1)), 0644); err != nil {
+					t.Fatal(err)
+				}
+				at = "demo.go:3"
+			}
+			status, _, trace := gotcha(t, "-explain-race", at, ".")
+			if status != exitFindings || !strings.Contains(trace, "potential race") {
+				t.Fatalf("%d %s", status, trace)
+			}
+		})
+	}
+}
+
+func TestExplainRaceSelection(t *testing.T) {
+	module(t, map[string]string{"demo.go": demo, "other/other.go": "package other\n"})
+	for _, args := range [][]string{{"-explain-race="}, {"-explain-race=missing.go:1"}, {"-explain-race=demo.go:1", "-disable=races"}, {"-explain-race=demo.go:1", "-serve"}} {
+		if status, _, msg := gotcha(t, args...); status != exitError {
+			t.Errorf("%v: %d %s", args, status, msg)
+		}
+	}
+	if _, _, msg := gotcha(t, "-explain-race=other/other.go:1", "."); !strings.Contains(msg, "file not analyzed") {
+		t.Error(msg)
+	}
+	line := strings.Count(strings.Split(demo, "return n + s.n")[0], "\n") + 1
+	if _, _, msg := gotcha(t, "-explain-race=demo.go:"+strconv.Itoa(line), "."); !strings.Contains(msg, "Store.n: inferred") {
+		t.Error(msg)
+	}
+}
+
+func TestExplainTimerStore(t *testing.T) {
+	module(t, map[string]string{"demo.go": `package demo
+import "time"
+type S struct { timer *time.Timer }
+func (s *S) Start() {
+ s.timer = time.AfterFunc(time.Millisecond, func(){ s.timer.Stop() })
+}
+`})
+	status, _, msg := gotcha(t, "-explain-race=demo.go:5", ".")
+	if status != exitFindings || !strings.Contains(msg, "goroutine-race candidate") {
+		t.Fatalf("%d %s", status, msg)
 	}
 }

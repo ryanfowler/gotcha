@@ -120,7 +120,13 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return exitError
 	}
 	set := visitedFlags(fs)
+	if set["explain-race"] && opts.explainRace == "" {
+		return fail(errors.New("-explain-race expects file:line"))
+	}
 	if *serveMode {
+		if opts.explainRace != "" {
+			return fail(fmt.Errorf("-explain-race cannot be combined with -serve"))
+		}
 		for _, name := range []string{"format", "out", "baseline", "write-baseline", "export-ui-data", "changed-files", "diff-base", "confidence", "fix"} {
 			if set[name] {
 				return fail(fmt.Errorf("-%s cannot be combined with -serve", name))
@@ -181,6 +187,9 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	opts.status = startStatus(con)
 	all, broken, err := loadAndAnalyze(&opts, selection, patterns)
 	opts.status.stop()
+	if opts.trace != nil && err == nil {
+		fmt.Fprintln(stderr, opts.trace)
+	}
 	if err != nil {
 		return fail(err)
 	}
