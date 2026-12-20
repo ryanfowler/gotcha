@@ -139,6 +139,7 @@ func (r *runner) checkProtectedData() {
 	}
 	p.checkHandouts()
 	p.checkSnapshots()
+	p.checkPublished()
 }
 
 // addContext completes the accesses of one function with the things that
