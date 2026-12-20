@@ -2589,6 +2589,208 @@ func SafeConditionalDeferClosure(fail bool) (*item, bool) {
 	analysistest.Run(t, dir, diagOnly(a), "p")
 }
 
+func TestPoolWrappersAndCrossPackage(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"poolpkg/pool.go": `package poolpkg
+
+import (
+	"bytes"
+	"sync"
+	"sync/atomic"
+)
+
+var (
+	bufPool = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+	msgPool = sync.Pool{New: func() any { return new(Msg) }}
+	refPool = sync.Pool{New: func() any { return new(RefMsg) }}
+)
+
+type Msg struct {
+	ID   int
+	Body []byte
+}
+
+func GetBuf() *bytes.Buffer { return bufPool.Get().(*bytes.Buffer) }
+
+func PutBuf(b *bytes.Buffer) {
+	if b == nil {
+		return
+	}
+	b.Reset()
+	bufPool.Put(b)
+}
+
+func GetMsg() *Msg { return msgPool.Get().(*Msg) }
+
+func (m *Msg) Release() {
+	if m == nil {
+		return
+	}
+	m.Body = nil
+	msgPool.Put(m)
+}
+
+func (m *Msg) Close() {
+	m.Release()
+}
+
+type RefMsg struct {
+	ID   int
+	refs atomic.Int32
+}
+
+func GetRefMsg() *RefMsg {
+	m := refPool.Get().(*RefMsg)
+	m.refs.Store(2)
+	return m
+}
+
+func (m *RefMsg) Release() {
+	if m.refs.Add(-1) != 0 {
+		return
+	}
+	refPool.Put(m)
+}
+
+type CondMsg struct {
+	ID   int
+	Keep bool
+}
+
+var condPool = sync.Pool{New: func() any { return new(CondMsg) }}
+
+func GetCondMsg() *CondMsg { return condPool.Get().(*CondMsg) }
+
+func (m *CondMsg) MaybeRelease() {
+	if m.Keep {
+		return
+	}
+	condPool.Put(m)
+}
+
+var slicePool = sync.Pool{New: func() any { b := make([]byte, 16); return &b }}
+
+func GetSlicePtr() *[]byte { return slicePool.Get().(*[]byte) }
+
+func PutDetached(p *[]byte) {
+	*p = nil
+	slicePool.Put(p)
+}
+
+func PutBufDetached(b *bytes.Buffer) {
+	*b = bytes.Buffer{}
+	bufPool.Put(b)
+}
+
+func AInner(m *Msg) { msgPool.Put(m) }
+
+func OuterB(m *Msg) {
+	if m.ID == 0 {
+		AInner(m)
+	}
+	msgPool.Put(m)
+}
+
+var genPool = sync.Pool{}
+
+func PutG[T any](p *T) {
+	if p == nil {
+		return
+	}
+	genPool.Put(p)
+}
+`,
+		"caller/caller.go": `package caller
+
+import "poolpkg"
+
+func UseAfterCrossPkgRelease() int {
+	m := poolpkg.GetMsg()
+	m.Release()
+	return m.ID // want ` + "`" + `after being put into sync\.Pool` + "`" + `
+}
+
+func UseAfterTransitiveClose() int {
+	m := poolpkg.GetMsg()
+	m.Close()
+	return m.ID // want ` + "`" + `after being put into sync\.Pool` + "`" + `
+}
+
+func DeferCrossPkgPutReturn() []byte {
+	b := poolpkg.GetBuf()
+	defer poolpkg.PutBuf(b)
+	b.WriteString("hello")
+	return b.Bytes() // want ` + "`" + `deferred sync\.Pool\.Put` + "`" + `
+}
+
+func DoubleCrossPkgRelease() {
+	m := poolpkg.GetMsg()
+	m.Release()
+	m.Release() // want ` + "`" + `put into sync\.Pool again` + "`" + `
+}
+
+func SafeCopyBeforeDeferPut() []byte {
+	b := poolpkg.GetBuf()
+	defer poolpkg.PutBuf(b)
+	b.WriteString("hello")
+	return append([]byte(nil), b.Bytes()...)
+}
+
+func SafeRefCountedRelease() int {
+	m := poolpkg.GetRefMsg()
+	m.Release()
+	return m.ID
+}
+
+func SafeConditionalRelease() int {
+	m := poolpkg.GetCondMsg()
+	m.MaybeRelease()
+	return m.ID
+}
+
+func SafePutDetachedSlice() []byte {
+	p := poolpkg.GetSlicePtr()
+	b := *p
+	poolpkg.PutDetached(p)
+	return b
+}
+
+func SafePutDetachedBuf() []byte {
+	b := poolpkg.GetBuf()
+	out := b.Bytes()
+	poolpkg.PutBufDetached(b)
+	return out
+}
+
+func SafeDeferPutDetachedBuf() []byte {
+	b := poolpkg.GetBuf()
+	defer poolpkg.PutBufDetached(b)
+	return b.Bytes()
+}
+
+func UseAfterOuterB() int {
+	m := poolpkg.GetMsg()
+	poolpkg.OuterB(m)
+	return m.ID // want ` + "`" + `after being put into sync\.Pool` + "`" + `
+}
+
+func UseAfterGenericPut() int {
+	m := poolpkg.GetMsg()
+	poolpkg.PutG(m)
+	return m.ID // want ` + "`" + `after being put into sync\.Pool` + "`" + `
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := races.NewAnalyzer(races.Config{
+		Rules: map[string]bool{report.RulePoolUseAfterPut: true},
+	})
+	analysistest.Run(t, dir, diagOnly(a), "poolpkg", "caller")
+}
+
 func TestHTTPHandlerRaces(t *testing.T) {
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"p/p.go": `package p

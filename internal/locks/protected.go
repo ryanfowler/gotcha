@@ -35,6 +35,8 @@ type origin struct {
 	in *lockset.FuncInfo
 	// roots are the containers on the way to the reference.
 	roots []datum
+	// localPkg is true when the root container is declared in the current package.
+	localPkg bool
 }
 
 // dataAccess is one read or write of shared data.
@@ -373,7 +375,13 @@ func (p *protection) originOf(fi *lockset.FuncInfo, v ssa.Value, seen map[ssa.Va
 		if o == nil {
 			return nil
 		}
-		return &origin{data: o.data + "[*]", at: at, in: fi, roots: append(slices.Clone(o.roots), o.data+"[*]")}
+		return &origin{
+			data:     o.data + "[*]",
+			at:       at,
+			in:       fi,
+			roots:    append(slices.Clone(o.roots), o.data+"[*]"),
+			localPkg: o.localPkg,
+		}
 	}
 	switch x := v.(type) {
 	case *ssa.UnOp:
@@ -383,12 +391,12 @@ func (p *protection) originOf(fi *lockset.FuncInfo, v ssa.Value, seen map[ssa.Va
 		switch a := x.X.(type) {
 		case *ssa.FieldAddr:
 			if d, ok := fieldDatum(a); ok {
-				return &origin{data: d, at: x, in: fi, roots: []datum{d}}
+				return &origin{data: d, at: x, in: fi, roots: []datum{d}, localPkg: fieldVarOf(a).Pkg() == p.pass.Pkg}
 			}
 		case *ssa.Global:
 			if a.Pkg == p.locks.Package {
 				d := globalDatum(a)
-				return &origin{data: d, at: x, in: fi, roots: []datum{d}}
+				return &origin{data: d, at: x, in: fi, roots: []datum{d}, localPkg: true}
 			}
 		case *ssa.IndexAddr:
 			if _, ok := a.X.Type().Underlying().(*types.Slice); ok {
@@ -403,6 +411,20 @@ func (p *protection) originOf(fi *lockset.FuncInfo, v ssa.Value, seen map[ssa.Va
 		return p.originOf(fi, x.X, seen)
 	case *ssa.ChangeType:
 		return p.originOf(fi, x.X, seen)
+	case *ssa.MakeInterface:
+		return p.originOf(fi, x.X, seen)
+	case *ssa.ChangeInterface:
+		return p.originOf(fi, x.X, seen)
+	case *ssa.TypeAssert:
+		// Only follow type assertions on containers declared in the current
+		// package; foreign containers (e.g. container/list.Element.Value) hide
+		// their removals from takesOut.
+		if o := p.originOf(fi, x.X, seen); o != nil && o.localPkg {
+			return o
+		}
+		return nil
+	case *ssa.Slice:
+		return p.originOf(fi, x.X, seen)
 	case *ssa.Lookup:
 		return element(x.X, x)
 	case *ssa.Extract:
@@ -410,6 +432,12 @@ func (p *protection) originOf(fi *lockset.FuncInfo, v ssa.Value, seen map[ssa.Va
 		case *ssa.Lookup:
 			if x.Index == 0 {
 				return element(t.X, t)
+			}
+		case *ssa.TypeAssert:
+			if x.Index == 0 {
+				if o := p.originOf(fi, t.X, seen); o != nil && o.localPkg {
+					return o
+				}
 			}
 		case *ssa.Next:
 			if rng, ok := t.Iter.(*ssa.Range); ok && x.Index == 2 {
@@ -642,17 +670,47 @@ func (p *protection) escaped(a *dataAccess, c lockClass) *origin {
 	return o
 }
 
-// takesOut reports whether the function that reads a reference also
-// removes it from the shared data. The function can then own the data.
+// takesOut reports whether the function that reads a reference (or a static
+// local helper it calls) also removes it from the shared data. The function
+// can then own the data.
 func (p *protection) takesOut(o *origin) bool {
+	callees := make(map[*ssa.Function]bool)
+	p.collectLocalCallees(o.in, callees)
+	originFrame := engine.Frame(o.in.Fn)
 	for _, root := range o.roots {
 		for _, w := range p.data[root] {
-			if w.write && engine.Frame(w.fi.Fn) == engine.Frame(o.in.Fn) {
+			if !w.write {
+				continue
+			}
+			wf := engine.Frame(w.fi.Fn)
+			if wf == originFrame || callees[wf] {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func (p *protection) collectLocalCallees(fi *lockset.FuncInfo, seen map[*ssa.Function]bool) {
+	if fi == nil {
+		return
+	}
+	for _, site := range fi.Calls {
+		callee := site.Instr.Common().StaticCallee()
+		if callee == nil {
+			continue
+		}
+		cf := engine.Frame(callee)
+		if seen[cf] {
+			continue
+		}
+		cfi := p.infos[callee]
+		if cfi == nil {
+			continue
+		}
+		seen[cf] = true
+		p.collectLocalCallees(cfi, seen)
+	}
 }
 
 // waitsBefore reports whether the function waits for another goroutine

@@ -2414,3 +2414,74 @@ func Returned() int {
 		}
 	}
 }
+
+func TestPoolPutDependency(t *testing.T) {
+	module(t, map[string]string{
+		"dep/dep.go": `package dep
+
+import (
+	"bytes"
+	"sync"
+)
+
+var (
+	bufPool = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+	msgPool = sync.Pool{New: func() any { return new(Msg) }}
+)
+
+type Msg struct{ ID int }
+
+func GetBuf() *bytes.Buffer { return bufPool.Get().(*bytes.Buffer) }
+func PutBuf(b *bytes.Buffer) {
+	if b == nil {
+		return
+	}
+	b.Reset()
+	bufPool.Put(b)
+}
+func GetMsg() *Msg { return msgPool.Get().(*Msg) }
+func (m *Msg) Release() {
+	if m == nil {
+		return
+	}
+	msgPool.Put(m)
+}
+`,
+		"root/root.go": `package root
+
+import "example.com/demo/dep"
+
+func UseAfterRelease() int {
+	m := dep.GetMsg()
+	m.Release()
+	return m.ID
+}
+
+func DeferReturnBuf() []byte {
+	b := dep.GetBuf()
+	defer dep.PutBuf(b)
+	b.WriteString("ok")
+	return b.Bytes()
+}
+
+func SafeCopyBuf() []byte {
+	b := dep.GetBuf()
+	defer dep.PutBuf(b)
+	b.WriteString("ok")
+	return append([]byte(nil), b.Bytes()...)
+}
+`,
+	})
+	cache := t.TempDir()
+	for _, pattern := range []string{"./root", "./...", "./root"} {
+		status, out, errOut := gotcha(t, "-enable=pool-use-after-put", "-cache-dir="+cache, pattern)
+		if status != exitFindings || strings.Contains(out, "root.go:22:") {
+			t.Fatalf("%s: status=%d out=%q err=%q", pattern, status, out, errOut)
+		}
+		for _, line := range []string{"8", "15"} {
+			if !strings.Contains(out, "root.go:"+line+":") {
+				t.Errorf("%s: missing pool-use-after-put on line %s in %q", pattern, line, out)
+			}
+		}
+	}
+}

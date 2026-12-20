@@ -112,10 +112,11 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 		Run: func(pass *analysis.Pass) (any, error) {
 			needGoroutines := cfg.enabled(report.RuleGoroutineRace) || cfg.enabled(report.RuleCloseRace) || cfg.enabled(report.RuleTestEnd) || cfg.enabled(report.RuleTestFatal) || cfg.enabled(report.RuleWGAddInGoroutine) || cfg.enabled(report.RuleWGAddAfterGo)
 			needCloseChecks := !cfg.FactsOnly && (cfg.enabled(report.RuleDoubleClose) || cfg.enabled(report.RuleSendAfterClose))
-			needPoolChecks := !cfg.FactsOnly && cfg.enabled(report.RulePoolUseAfterPut)
+			needPoolFacts := cfg.enabled(report.RulePoolUseAfterPut)
+			needPoolChecks := !cfg.FactsOnly && needPoolFacts
 			needAtomics := cfg.enabled(report.RuleMixedAtomic)
 			if cfg.FactsOnly {
-				if (!needGoroutines && !needAtomics) || skipFactPkg(pass.Pkg.Path()) {
+				if (!needGoroutines && !needAtomics && !needPoolFacts) || skipFactPkg(pass.Pkg.Path()) {
 					return &Result{}, nil
 				}
 			}
@@ -141,6 +142,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			if needGoroutines || needAtomics || needCloseChecks {
 				c.findReassigned()
 			}
+			if needGoroutines || needPoolFacts {
+				c.poolWrappers = c.findPoolPutWrappers()
+			}
 			if needGoroutines {
 				starts := c.starters()
 				c.starterFns = starts
@@ -157,6 +161,8 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 					visit(s)
 				}
 				c.exportFacts()
+			} else if needPoolFacts {
+				c.exportPoolFacts()
 			}
 			if needCloseChecks {
 				c.checkChannelClose()
@@ -212,6 +218,7 @@ type checker struct {
 	stableMaps   map[*ssa.MakeMap]bool                 // cached immutable-after-init local maps
 	localWGs     map[*ssa.Alloc]*localWGInfo           // cached local WaitGroup inspections
 	fieldWGs     map[engine.FieldKey]*fieldWGInfo      // lazily computed closed-world unexported WaitGroup fields
+	poolWrappers map[*ssa.Function]int                 // local sync.Pool.Put wrappers -> param index
 
 	confinedObjs map[*ssa.Function]*confined              // see confinedIn
 	called       map[*ssa.Function]map[*ssa.Function]bool // see calls
