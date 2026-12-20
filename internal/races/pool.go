@@ -14,9 +14,15 @@ import (
 )
 
 type poolPutSite struct {
-	instr ssa.Instruction
-	val   ssa.Value // unwrapped root object passed to Put
-	pos   token.Pos
+	instr         ssa.Instruction
+	val           ssa.Value // unwrapped root object passed to Put
+	pos           token.Pos
+	fieldDetached bool // deferred closure detaches a slice field before Put
+}
+
+type deferPutRoot struct {
+	val           ssa.Value
+	fieldDetached bool
 }
 
 // checkPoolUseAfterPut reports functions that:
@@ -57,7 +63,12 @@ func (c *checker) checkPoolUseAfterPut() {
 						}
 					} else if roots := c.deferClosurePoolPutRoots(fn, x, wrappers); len(roots) > 0 {
 						for _, root := range roots {
-							deferPuts = append(deferPuts, poolPutSite{instr: x, val: root, pos: x.Pos()})
+							deferPuts = append(deferPuts, poolPutSite{
+								instr:         x,
+								val:           root.val,
+								pos:           x.Pos(),
+								fieldDetached: root.fieldDetached,
+							})
 						}
 					}
 				}
@@ -181,7 +192,7 @@ func (c *checker) checkPoolDeferReturns(fn *ssa.Function, deferPuts []poolPutSit
 					continue
 				}
 				for _, res := range ret.Results {
-					if engine.Dominates(d.instr, ret) && isReturnedPoolAlias(res, d.val, retAliases, ret) {
+					if engine.Dominates(d.instr, ret) && isReturnedPoolAlias(res, d.val, retAliases, ret, d.fieldDetached) {
 						emitDeferReturn(ret.Pos())
 						continue
 					}
@@ -206,7 +217,7 @@ func (c *checker) checkPoolDeferReturns(fn *ssa.Function, deferPuts []poolPutSit
 						if !storeReachesReturn(st, alloc, ret) {
 							continue
 						}
-						if isReturnedPoolAlias(st.Val, d.val, retAliases, ret) {
+						if isReturnedPoolAlias(st.Val, d.val, retAliases, ret, d.fieldDetached) {
 							pos := st.Pos()
 							if !pos.IsValid() {
 								pos = ret.Pos()
@@ -581,7 +592,7 @@ func poolRootValue(fn *ssa.Function, v ssa.Value) ssa.Value {
 // Only Put calls that dominate every Return of the deferred closure are
 // included, so conditional defers like `if err != nil { pool.Put(x) }` are
 // ignored.
-func (c *checker) deferClosurePoolPutRoots(fn *ssa.Function, d *ssa.Defer, wrappers map[*ssa.Function]int) []ssa.Value {
+func (c *checker) deferClosurePoolPutRoots(fn *ssa.Function, d *ssa.Defer, wrappers map[*ssa.Function]int) []deferPutRoot {
 	if d.Call.IsInvoke() {
 		return nil
 	}
@@ -619,7 +630,7 @@ func (c *checker) deferClosurePoolPutRoots(fn *ssa.Function, d *ssa.Defer, wrapp
 	if len(rets) == 0 || len(puts) == 0 {
 		return nil
 	}
-	var roots []ssa.Value
+	var roots []deferPutRoot
 	for _, put := range puts {
 		uncond := true
 		for _, ret := range rets {
@@ -636,6 +647,7 @@ func (c *checker) deferClosurePoolPutRoots(fn *ssa.Function, d *ssa.Defer, wrapp
 		if closureDetachesBeforePut(arg, put) {
 			continue
 		}
+		fieldDetached := closureDetachesSliceField(arg, put)
 		var outerVal ssa.Value
 		if load, ok := arg.(*ssa.UnOp); ok && load.Op == token.MUL {
 			if fv, ok := load.X.(*ssa.FreeVar); ok {
@@ -658,7 +670,7 @@ func (c *checker) deferClosurePoolPutRoots(fn *ssa.Function, d *ssa.Defer, wrapp
 		}
 		if outerVal != nil {
 			if root := poolRootValue(fn, outerVal); root != nil {
-				roots = append(roots, root)
+				roots = append(roots, deferPutRoot{val: root, fieldDetached: fieldDetached})
 			}
 		}
 	}
@@ -688,6 +700,120 @@ func closureDetachesBeforePut(arg ssa.Value, put *ssa.Call) bool {
 			}
 			if engine.Dominates(st, put) && !reusesBacking(st.Val, checkAddr, make(map[ssa.Value]bool)) {
 				return true
+			}
+		}
+	}
+	return false
+}
+
+// isSliceFieldAddr reports whether fa addresses a slice-typed struct field.
+func isSliceFieldAddr(fa *ssa.FieldAddr) bool {
+	ptr, ok := fa.Type().Underlying().(*types.Pointer)
+	if !ok {
+		return false
+	}
+	_, isSlice := ptr.Elem().Underlying().(*types.Slice)
+	return isSlice
+}
+
+// closureDetachesSliceField reports whether the deferred closure stores a
+// non-reused value into a slice field of arg (or calls a local helper that
+// does so) before put (or anywhere in the closure when put is nil).
+func closureDetachesSliceField(arg ssa.Value, put *ssa.Call) bool {
+	checkAddr := func(addr ssa.Value) bool {
+		if addr == arg {
+			return true
+		}
+		l1, ok1 := arg.(*ssa.UnOp)
+		l2, ok2 := addr.(*ssa.UnOp)
+		return ok1 && ok2 && l1.Op == token.MUL && l2.Op == token.MUL && l1.X == l2.X
+	}
+	checkFieldAddr := func(field int) func(ssa.Value) bool {
+		return func(addr ssa.Value) bool {
+			fa, ok := addr.(*ssa.FieldAddr)
+			return ok && fa.Field == field && checkAddr(fa.X)
+		}
+	}
+	var fn *ssa.Function
+	if put != nil {
+		fn = put.Parent()
+	} else if instr, ok := arg.(ssa.Instruction); ok {
+		fn = instr.Parent()
+	}
+	if fn == nil {
+		return false
+	}
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			switch x := instr.(type) {
+			case *ssa.Store:
+				if put != nil && !engine.Dominates(x, put) {
+					continue
+				}
+				if checkAddr(x.Addr) && !reusesBacking(x.Val, checkAddr, make(map[ssa.Value]bool)) {
+					return true
+				}
+				if fa, ok := x.Addr.(*ssa.FieldAddr); ok && isSliceFieldAddr(fa) && checkAddr(fa.X) &&
+					!reusesBacking(x.Val, checkFieldAddr(fa.Field), make(map[ssa.Value]bool)) {
+					return true
+				}
+			case *ssa.Call:
+				if x == put || isSafePostPutBuiltin(&x.Call) {
+					continue
+				}
+				if put != nil && !engine.Dominates(x, put) {
+					continue
+				}
+				callee := x.Call.StaticCallee()
+				if callee == nil || x.Call.IsInvoke() || len(callee.Blocks) == 0 {
+					continue
+				}
+				for i, a := range x.Call.Args {
+					if i < len(callee.Params) && checkAddr(a) && funcDetachesSliceField(callee, callee.Params[i], 0) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// funcDetachesSliceField reports whether a local helper stores a non-reused
+// value into param or a slice-typed field of param (e.g. o.data = nil or
+// o.data = in), ignoring scalar field resets like o.n = 0.
+func funcDetachesSliceField(fn *ssa.Function, param *ssa.Parameter, depth int) bool {
+	if fn == nil || len(fn.Blocks) == 0 || depth > 3 {
+		return false
+	}
+	isParam := func(addr ssa.Value) bool { return addr == param }
+	isParamField := func(field int) func(ssa.Value) bool {
+		return func(addr ssa.Value) bool {
+			fa, ok := addr.(*ssa.FieldAddr)
+			return ok && fa.Field == field && fa.X == param
+		}
+	}
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			switch x := instr.(type) {
+			case *ssa.Store:
+				if x.Addr == param && !reusesBacking(x.Val, isParam, make(map[ssa.Value]bool)) {
+					return true
+				}
+				if fa, ok := x.Addr.(*ssa.FieldAddr); ok && isSliceFieldAddr(fa) && fa.X == param &&
+					!reusesBacking(x.Val, isParamField(fa.Field), make(map[ssa.Value]bool)) {
+					return true
+				}
+			case *ssa.Call:
+				callee := x.Call.StaticCallee()
+				if callee == nil || x.Call.IsInvoke() {
+					continue
+				}
+				for i, a := range x.Call.Args {
+					if a == param && i < len(callee.Params) && funcDetachesSliceField(callee, callee.Params[i], depth+1) {
+						return true
+					}
+				}
 			}
 		}
 	}
@@ -834,12 +960,13 @@ func freeVarReadOnly(fv *ssa.FreeVar) bool {
 // collectPoolAliases collects SSA values in the same function that directly
 // alias root's backing memory: root itself, loads from an unmutated local
 // capture cell storing root, address derivations (FieldAddr, IndexAddr),
-// subslices (Slice), (*bytes.Buffer).Bytes()/AvailableBuffer(), and direct
+// subslices (Slice), (*bytes.Buffer).Bytes()/AvailableBuffer(), local pure
+// backing-slice getters (via engine.ResultAliasesParamBacking), and direct
 // dereference *root when root is *[]T or *map[K]V.
 //
-// It intentionally does not follow loads of slice/map struct fields (e.g. t.b)
-// because a struct field may hold caller-owned or freshly allocated data, or be
-// detached by a helper method before Put.
+// It does not follow loads of pointer, interface, map, or slice-element fields,
+// because those may hold caller-owned or freshly allocated objects rather than
+// pooled backing storage.
 func collectPoolAliases(fn *ssa.Function, root ssa.Value) map[ssa.Value]bool {
 	aliases := map[ssa.Value]bool{root: true}
 	rootVals := map[ssa.Value]bool{root: true}
@@ -909,6 +1036,20 @@ func collectPoolAliases(fn *ssa.Function, root ssa.Value) map[ssa.Value]bool {
 			case *ssa.Call:
 				if isBytesBufferAliasMethod(&x.Call, cur) {
 					add(x)
+				} else if callee := x.Call.StaticCallee(); callee != nil && !x.Call.IsInvoke() && callee.Signature != nil {
+					if callee.Signature.Results().Len() == 1 {
+						if idx, ok := engine.ResultAliasesParamBacking(callee, 0); ok && idx < len(x.Call.Args) && x.Call.Args[idx] == cur {
+							add(x)
+						}
+					} else if crefs := x.Referrers(); crefs != nil {
+						for _, cr := range *crefs {
+							if ext, ok := cr.(*ssa.Extract); ok {
+								if idx, ok := engine.ResultAliasesParamBacking(callee, ext.Index); ok && idx < len(x.Call.Args) && x.Call.Args[idx] == cur {
+									add(ext)
+								}
+							}
+						}
+					}
 				}
 			}
 		}
@@ -935,15 +1076,16 @@ func isBytesBufferAliasMethod(common *ssa.CallCommon, recv ssa.Value) bool {
 
 // isReturnedPoolAlias reports whether retVal aliases the pooled object root
 // when ret executes (under an active defer Put(root)).
-func isReturnedPoolAlias(retVal, root ssa.Value, retAliases map[ssa.Value]bool, ret *ssa.Return) bool {
+func isReturnedPoolAlias(retVal, root ssa.Value, retAliases map[ssa.Value]bool, ret *ssa.Return, fieldDetached bool) bool {
 	if !retAliases[retVal] {
 		return false
 	}
-	// If retVal came from dereferencing *bp (where bp is *[]T or *map[K]V),
-	// check whether bp was detached via a store or a helper call between the
-	// load and the return (e.g. b := *bp; *bp = nil; or take(bp)).
-	if load := findPoolSliceLoad(retVal, root); load != nil {
-		if hasInterveningDetach(load, ret) {
+	// If retVal came from dereferencing *bp (where bp is *[]T or *map[K]V)
+	// or from a local pure backing-slice getter (e.g. b.Bytes()), check whether
+	// the pooled object's backing slice was detached or populated with
+	// caller-owned data before the return.
+	if src, target := findPoolAliasSource(retVal, root); src != nil {
+		if fieldDetached || hasInterveningDetach(src, target, ret) {
 			return false
 		}
 	}
@@ -951,11 +1093,12 @@ func isReturnedPoolAlias(retVal, root ssa.Value, retAliases map[ssa.Value]bool, 
 }
 
 // isDetachedPoolUse reports whether every pooled alias operand of instr comes
-// from a *bp dereference that was detached before putInstr ran.
+// from a *bp dereference or local alias getter that was detached before
+// putInstr ran.
 func isDetachedPoolUse(instr ssa.Instruction, root ssa.Value, putInstr ssa.Instruction) bool {
 	var rands []*ssa.Value
 	rands = instr.Operands(rands)
-	foundLoad := false
+	foundSrc := false
 	for _, vp := range rands {
 		if vp == nil || *vp == nil {
 			continue
@@ -964,17 +1107,17 @@ func isDetachedPoolUse(instr ssa.Instruction, root ssa.Value, putInstr ssa.Instr
 		if v == root {
 			return false
 		}
-		if load := findPoolSliceLoad(v, root); load != nil {
-			foundLoad = true
-			if !hasInterveningDetach(load, putInstr) {
+		if src, target := findPoolAliasSource(v, root); src != nil {
+			foundSrc = true
+			if !hasInterveningDetach(src, target, putInstr) {
 				return false
 			}
 		}
 	}
-	return foundLoad
+	return foundSrc
 }
 
-func findPoolSliceLoad(v, root ssa.Value) *ssa.UnOp {
+func findPoolAliasSource(v, root ssa.Value) (ssa.Instruction, ssa.Value) {
 	seen := make(map[ssa.Value]bool)
 	for v != nil && !seen[v] {
 		seen[v] = true
@@ -982,16 +1125,44 @@ func findPoolSliceLoad(v, root ssa.Value) *ssa.UnOp {
 		case *ssa.UnOp:
 			if x.Op == token.MUL {
 				if x.X == root {
-					return x
+					return x, x.X
 				}
 				// Also match *bp where bp was loaded from a local capture cell storing root.
 				if cellLoad, ok := x.X.(*ssa.UnOp); ok && cellLoad.Op == token.MUL {
 					if alloc, ok := cellLoad.X.(*ssa.Alloc); ok && soleStoreInFunc(x.Parent(), alloc) == root {
-						return x
+						return x, x.X
 					}
 				}
 			}
-			return nil
+			return nil, nil
+		case *ssa.Call:
+			if callee := x.Call.StaticCallee(); callee != nil && !x.Call.IsInvoke() && !isBytesBufferAliasMethod(&x.Call, root) {
+				if idx, ok := engine.ResultAliasesParamBacking(callee, 0); ok && idx < len(x.Call.Args) {
+					arg := x.Call.Args[idx]
+					if innerSrc, innerTarget := findPoolAliasSource(arg, root); innerSrc != nil {
+						return innerSrc, innerTarget
+					}
+					if target, ok := poolAliasTarget(arg, root, x.Parent()); ok {
+						return x, target
+					}
+				}
+			}
+			return nil, nil
+		case *ssa.Extract:
+			if call, ok := x.Tuple.(*ssa.Call); ok {
+				if callee := call.Call.StaticCallee(); callee != nil && !call.Call.IsInvoke() {
+					if idx, ok := engine.ResultAliasesParamBacking(callee, x.Index); ok && idx < len(call.Call.Args) {
+						arg := call.Call.Args[idx]
+						if innerSrc, innerTarget := findPoolAliasSource(arg, root); innerSrc != nil {
+							return innerSrc, innerTarget
+						}
+						if target, ok := poolAliasTarget(arg, root, call.Parent()); ok {
+							return call, target
+						}
+					}
+				}
+			}
+			return nil, nil
 		case *ssa.Slice:
 			v = x.X
 		case *ssa.IndexAddr:
@@ -1003,54 +1174,212 @@ func findPoolSliceLoad(v, root ssa.Value) *ssa.UnOp {
 		case *ssa.ChangeType:
 			v = x.X
 		default:
-			return nil
+			return nil, nil
 		}
 	}
-	return nil
+	return nil, nil
 }
 
-// hasInterveningDetach reports whether a store to load.X (or any sibling load
-// of the same capture cell) or a call taking it can execute on a path from
-// load to before without re-executing load (preventing loop back-edges from
-// matching calls before load).
-func hasInterveningDetach(load *ssa.UnOp, before ssa.Instruction) bool {
-	targets := []ssa.Value{load.X}
-	if cellLoad, ok := load.X.(*ssa.UnOp); ok && cellLoad.Op == token.MUL {
+func poolAliasTarget(v, root ssa.Value, fn *ssa.Function) (ssa.Value, bool) {
+	seen := make(map[ssa.Value]bool)
+	for v != nil && !seen[v] {
+		seen[v] = true
+		if v == root {
+			return v, true
+		}
+		switch x := v.(type) {
+		case *ssa.UnOp:
+			if x.Op == token.MUL {
+				if alloc, ok := x.X.(*ssa.Alloc); ok && soleStoreInFunc(fn, alloc) == root {
+					return x, true
+				}
+			}
+			return nil, false
+		case *ssa.FieldAddr:
+			v = x.X
+		case *ssa.ChangeType:
+			v = x.X
+		case *ssa.MakeInterface:
+			v = x.X
+		case *ssa.ChangeInterface:
+			v = x.X
+		default:
+			return nil, false
+		}
+	}
+	return nil, false
+}
+
+// hasInterveningDetach reports whether a store to target (or a field of target,
+// or any sibling load of the same capture cell) or a call taking it can execute
+// on a path from src to before without re-executing src (preventing loop
+// back-edges from matching calls before src).
+func hasInterveningDetach(src ssa.Instruction, target ssa.Value, before ssa.Instruction) bool {
+	targets := []ssa.Value{target}
+	if cellLoad, ok := target.(*ssa.UnOp); ok && cellLoad.Op == token.MUL {
 		if alloc, ok := cellLoad.X.(*ssa.Alloc); ok && alloc.Referrers() != nil {
 			for _, ar := range *alloc.Referrers() {
-				if l, ok := ar.(*ssa.UnOp); ok && l.Op == token.MUL && l != load.X && l.Parent() == load.Parent() {
+				if l, ok := ar.(*ssa.UnOp); ok && l.Op == token.MUL && l != target && l.Parent() == src.Parent() {
 					targets = append(targets, l)
 				}
 			}
 		}
 	}
-	stopAtLoadOrBefore := func(instr ssa.Instruction) bool {
-		return instr == load || instr == before
+	stopAtSrcOrBefore := func(instr ssa.Instruction) bool {
+		return instr == src || instr == before
 	}
-	stopAtLoad := func(instr ssa.Instruction) bool {
-		return instr == load
+	stopAtSrc := func(instr ssa.Instruction) bool {
+		return instr == src
 	}
-	for _, target := range targets {
-		refs := target.Referrers()
+	_, isCallSrc := src.(*ssa.Call)
+	reachesBetween := func(instr ssa.Instruction) bool {
+		return engine.Reaches(src, instr, stopAtSrcOrBefore, nil) &&
+			engine.Reaches(instr, before, stopAtSrc, nil)
+	}
+	// Collect any capture cells that store target so we can inspect deferred
+	// closures capturing target (e.g. defer func() { o.data = nil }()).
+	var captureAllocs []*ssa.Alloc
+	if cellLoad, ok := target.(*ssa.UnOp); ok && cellLoad.Op == token.MUL {
+		if alloc, ok := cellLoad.X.(*ssa.Alloc); ok {
+			captureAllocs = append(captureAllocs, alloc)
+		}
+	}
+	for _, t := range targets {
+		refs := t.Referrers()
 		if refs == nil {
 			continue
 		}
+		isTarget := func(addr ssa.Value) bool { return addr == t }
+		isTargetField := func(field int) func(ssa.Value) bool {
+			return func(addr ssa.Value) bool {
+				fa, ok := addr.(*ssa.FieldAddr)
+				return ok && fa.Field == field && fa.X == t
+			}
+		}
 		for _, r := range *refs {
-			if r == before || r == load {
+			if r == before || r == src {
 				continue
 			}
 			switch x := r.(type) {
 			case *ssa.Store:
-				if x.Addr == target &&
-					engine.Reaches(load, x, stopAtLoadOrBefore, nil) &&
-					engine.Reaches(x, before, stopAtLoad, nil) {
-					return true
+				if x.Addr == t {
+					if reachesBetween(x) {
+						return true
+					}
+					// Whole-object store before getter (e.g. *o = B{data: in}).
+					if isCallSrc && engine.MayPrecede(x, src, nil) &&
+						!reusesBacking(x.Val, isTarget, make(map[ssa.Value]bool)) {
+						return true
+					}
+				} else if x.Val == t {
+					if alloc, ok := x.Addr.(*ssa.Alloc); ok && soleStoreInFunc(src.Parent(), alloc) == t {
+						captureAllocs = append(captureAllocs, alloc)
+					}
+				}
+			case *ssa.FieldAddr:
+				if x.X == t && isSliceFieldAddr(x) && x.Referrers() != nil {
+					for _, fr := range *x.Referrers() {
+						st, ok := fr.(*ssa.Store)
+						if !ok || st.Addr != x {
+							continue
+						}
+						if reachesBetween(st) &&
+							!reusesBacking(st.Val, isTargetField(x.Field), make(map[ssa.Value]bool)) {
+							return true
+						}
+						// A non-reused store to a slice field before a backing-slice getter
+						// (e.g. o.data = callerSlice; return o.Bytes()) means the field
+						// holds caller-owned data rather than pooled backing storage.
+						if isCallSrc && engine.MayPrecede(st, src, nil) &&
+							!reusesBacking(st.Val, isTargetField(x.Field), make(map[ssa.Value]bool)) {
+							return true
+						}
+					}
 				}
 			case *ssa.Call:
-				if !isSafePostPutBuiltin(&x.Call) &&
-					engine.Reaches(load, x, stopAtLoadOrBefore, nil) &&
-					engine.Reaches(x, before, stopAtLoad, nil) {
-					return true
+				if isSafePostPutBuiltin(&x.Call) {
+					continue
+				}
+				if reachesBetween(x) {
+					if !isCallSrc {
+						return true
+					}
+					callee := x.Call.StaticCallee()
+					if callee == nil || x.Call.IsInvoke() || len(callee.Blocks) == 0 {
+						return true
+					}
+					for i, a := range x.Call.Args {
+						if a == t && i < len(callee.Params) && funcDetachesSliceField(callee, callee.Params[i], 0) {
+							return true
+						}
+					}
+				} else if isCallSrc && engine.MayPrecede(x, src, nil) {
+					// A local initializer before the getter (e.g. o.Init(in)) that stores
+					// a non-reused slice into a slice field means caller-owned data.
+					if callee := x.Call.StaticCallee(); callee != nil && !x.Call.IsInvoke() {
+						for i, a := range x.Call.Args {
+							if a == t && i < len(callee.Params) && funcDetachesSliceField(callee, callee.Params[i], 0) {
+								return true
+							}
+						}
+					}
+				}
+			case *ssa.Defer:
+				// A separate defer on the pooled object (e.g. defer P.Put(o); defer o.reset())
+				// runs before an earlier defer Put at function exit. Ignore pool.Put itself.
+				if _, isRet := before.(*ssa.Return); isRet && !isSafePostPutBuiltin(&x.Call) && engine.MayPrecede(x, before, nil) {
+					if callee := x.Call.StaticCallee(); callee != nil && !x.Call.IsInvoke() {
+						for i, a := range x.Call.Args {
+							if a == t && i < len(callee.Params) && funcDetachesSliceField(callee, callee.Params[i], 0) {
+								return true
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	// Check separate deferred closures capturing target's cell
+	// (e.g. defer P.Put(o); defer func() { o.data = nil }()).
+	if _, isRet := before.(*ssa.Return); isRet {
+		for _, alloc := range captureAllocs {
+			refs := alloc.Referrers()
+			if refs == nil {
+				continue
+			}
+			for _, r := range *refs {
+				mc, ok := r.(*ssa.MakeClosure)
+				if !ok {
+					continue
+				}
+				clFn, ok := mc.Fn.(*ssa.Function)
+				if !ok || mc.Referrers() == nil {
+					continue
+				}
+				var fv *ssa.FreeVar
+				for i, b := range mc.Bindings {
+					if b == alloc && i < len(clFn.FreeVars) {
+						fv = clFn.FreeVars[i]
+						break
+					}
+				}
+				if fv == nil {
+					continue
+				}
+				hasDefer := false
+				for _, cr := range *mc.Referrers() {
+					if def, ok := cr.(*ssa.Defer); ok && def.Call.Value == mc && engine.MayPrecede(def, before, nil) {
+						hasDefer = true
+						break
+					}
+				}
+				if !hasDefer || fv.Referrers() == nil {
+					continue
+				}
+				for _, fr := range *fv.Referrers() {
+					if load, ok := fr.(*ssa.UnOp); ok && load.Op == token.MUL && closureDetachesSliceField(load, nil) {
+						return true
+					}
 				}
 			}
 		}

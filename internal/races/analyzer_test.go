@@ -3766,3 +3766,327 @@ func Start(b *Big, cancel func()) {
 		t.Fatalf("FactsOnly parity mismatch on truncated starter:\nfull: %+v\nonly: %+v", full["Start"], only["Start"])
 	}
 }
+
+func TestPoolAliasGetters(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"poolalias/p.go": `package poolalias
+
+import (
+	"io"
+	"sync"
+)
+
+type cfg struct{ x int }
+type item struct{ v int }
+
+type customBuf struct {
+	data  []byte
+	n     int
+	err   error
+	cfg   *cfg
+	w     io.Writer
+	conns map[string]*cfg
+	items []*item
+	next  *customBuf
+}
+
+func (b *customBuf) Bytes() []byte {
+	return b.data[:b.n]
+}
+
+func (b *customBuf) View() []byte {
+	return b.Bytes()[:1]
+}
+
+func (b *customBuf) BytesOK() ([]byte, bool) {
+	if b == nil {
+		return nil, false
+	}
+	return b.data, true
+}
+
+func (b *customBuf) Take() []byte {
+	out := b.data
+	b.data = nil
+	return out
+}
+
+func (b *customBuf) DeferTake() []byte {
+	defer func() { b.data = nil }()
+	return b.data
+}
+
+func (b *customBuf) reset() {
+	b.data = nil
+}
+
+func (b *customBuf) softReset() {
+	b.n = 0
+}
+
+func (b *customBuf) Init(in []byte) {
+	b.data = in
+	b.n = len(in)
+}
+
+func trimSlice(p []byte) []byte {
+	return p[:1]
+}
+
+var slicePool = sync.Pool{New: func() any { b := make([]byte, 16); return &b }}
+
+func (b *customBuf) CopyBytes() []byte {
+	return append([]byte(nil), b.data...)
+}
+
+func (b *customBuf) Len() int               { return b.n }
+func (b *customBuf) Err() error             { return b.err }
+func (b *customBuf) Cfg() *cfg              { return b.cfg }
+func (b *customBuf) Writer() io.Writer      { return b.w }
+func (b *customBuf) Conn(k string) *cfg     { return b.conns[k] }
+func (b *customBuf) Item(i int) *item       { return b.items[i] }
+func (b *customBuf) Next() *customBuf       { return b.next }
+
+var customPool = sync.Pool{New: func() any { return new(customBuf) }}
+
+func DeferReturnMethodAlias() []byte {
+	b := customPool.Get().(*customBuf)
+	defer customPool.Put(b)
+	return b.Bytes() // want "pooled object \\(or a slice/pointer backed by it\\) is returned here"
+}
+
+func DeferReturnTransitiveAlias() []byte {
+	b := customPool.Get().(*customBuf)
+	defer customPool.Put(b)
+	return b.View() // want "pooled object \\(or a slice/pointer backed by it\\) is returned here"
+}
+
+func DeferReturnMultiResultAlias() []byte {
+	b := customPool.Get().(*customBuf)
+	defer customPool.Put(b)
+	out, ok := b.BytesOK()
+	if !ok {
+		return nil
+	}
+	return out // want "pooled object \\(or a slice/pointer backed by it\\) is returned here"
+}
+
+func DirectUseAfterPutMethodAlias() byte {
+	b := customPool.Get().(*customBuf)
+	out := b.Bytes()
+	customPool.Put(b)
+	return out[0] // want "pooled object is read here after being put into sync.Pool"
+}
+
+func SafeDeferTakeDetached() []byte {
+	b := customPool.Get().(*customBuf)
+	defer customPool.Put(b)
+	return b.Take()
+}
+
+func SafeDeferTakeInCalleeDefer() []byte {
+	b := customPool.Get().(*customBuf)
+	defer customPool.Put(b)
+	return b.DeferTake()
+}
+
+func SafeDeferCopyBytes() []byte {
+	b := customPool.Get().(*customBuf)
+	defer customPool.Put(b)
+	return b.CopyBytes()
+}
+
+func SafeCallerDetachBeforePut() []byte {
+	b := customPool.Get().(*customBuf)
+	out := b.Bytes()
+	b.data = nil
+	customPool.Put(b)
+	return out
+}
+
+func SafeCallerOwnedSlice(in []byte) []byte {
+	b := customPool.Get().(*customBuf)
+	defer customPool.Put(b)
+	b.data = in
+	return b.Bytes()
+}
+
+func SafeDeferClosureDetachField() []byte {
+	b := customPool.Get().(*customBuf)
+	defer func() {
+		b.data = nil
+		customPool.Put(b)
+	}()
+	return b.Bytes()
+}
+
+func SafeDeferClosureDetachReset() []byte {
+	b := customPool.Get().(*customBuf)
+	defer func() {
+		b.reset()
+		customPool.Put(b)
+	}()
+	return b.Bytes()
+}
+
+func SafeSeparateDeferReset() []byte {
+	b := customPool.Get().(*customBuf)
+	defer customPool.Put(b)
+	defer b.reset()
+	return b.Bytes()
+}
+
+func SafeDeferReturnErr() error {
+	b := customPool.Get().(*customBuf)
+	defer customPool.Put(b)
+	return b.Err()
+}
+
+func SafeDeferReturnCallerCfg(c *cfg) *cfg {
+	b := customPool.Get().(*customBuf)
+	defer customPool.Put(b)
+	b.cfg = c
+	return b.Cfg()
+}
+
+func SafeDeferReturnWriter(w io.Writer) io.Writer {
+	b := customPool.Get().(*customBuf)
+	b.w = w
+	defer customPool.Put(b)
+	return b.Writer()
+}
+
+func SafeDeferReturnMapElem(k string) *cfg {
+	b := customPool.Get().(*customBuf)
+	defer customPool.Put(b)
+	return b.Conn(k)
+}
+
+func SafeDeferReturnSliceElem() *item {
+	b := customPool.Get().(*customBuf)
+	defer customPool.Put(b)
+	return b.Item(0)
+}
+
+func SafeNextDetached() *customBuf {
+	b := customPool.Get().(*customBuf)
+	next := b.Next()
+	b.next = nil
+	customPool.Put(b)
+	return next
+}
+
+func SafeDeferReturnScalar() int {
+	b := customPool.Get().(*customBuf)
+	defer customPool.Put(b)
+	return b.Len()
+}
+
+// N1: field stores in a deferred closure must not hide returning the pooled object itself.
+func DeferClosureScalarResetReturnSelf() *customBuf {
+	b := customPool.Get().(*customBuf)
+	defer func() {
+		b.n = 0
+		customPool.Put(b)
+	}()
+	return b // want "pooled object \\(or a slice/pointer backed by it\\) is returned here"
+}
+
+func DeferClosureSliceClearReturnSelf() *customBuf {
+	b := customPool.Get().(*customBuf)
+	defer func() {
+		b.data = nil
+		customPool.Put(b)
+	}()
+	return b // want "pooled object \\(or a slice/pointer backed by it\\) is returned here"
+}
+
+func DeferClosureSoftResetReturnSelf() *customBuf {
+	b := customPool.Get().(*customBuf)
+	defer func() {
+		b.softReset()
+		customPool.Put(b)
+	}()
+	return b // want "pooled object \\(or a slice/pointer backed by it\\) is returned here"
+}
+
+// N3: scalar field stores must not suppress backing-slice getter reports.
+func ScalarStoreBeforeGetter() []byte {
+	b := customPool.Get().(*customBuf)
+	b.n = 4
+	defer customPool.Put(b)
+	return b.Bytes() // want "pooled object \\(or a slice/pointer backed by it\\) is returned here"
+}
+
+func ScalarStoreBetweenGetterAndPut() byte {
+	b := customPool.Get().(*customBuf)
+	d := b.Bytes()
+	b.n = 0
+	customPool.Put(b)
+	return d[0] // want "pooled object is read here after being put into sync.Pool"
+}
+
+func SeparateDeferSoftReset() []byte {
+	b := customPool.Get().(*customBuf)
+	defer customPool.Put(b)
+	defer b.softReset()
+	return b.Bytes() // want "pooled object \\(or a slice/pointer backed by it\\) is returned here"
+}
+
+// N2: nested getter on *bp load or another getter respects detach/caller-owned slice.
+func SafeTrimDetachedSlicePtr() byte {
+	bp := slicePool.Get().(*[]byte)
+	d := trimSlice(*bp)
+	*bp = nil
+	slicePool.Put(bp)
+	return d[0]
+}
+
+func SafeTrimDetachedGetter() byte {
+	b := customPool.Get().(*customBuf)
+	d := trimSlice(b.Bytes())
+	b.data = nil
+	customPool.Put(b)
+	return d[0]
+}
+
+func SafeTrimCallerOwnedSlice(in []byte) []byte {
+	b := customPool.Get().(*customBuf)
+	b.data = in
+	defer customPool.Put(b)
+	return trimSlice(b.Bytes())
+}
+
+// N4: initializer helper, whole-object store, and captured-cell separate defer.
+func SafeInitHelper(in []byte) []byte {
+	b := customPool.Get().(*customBuf)
+	b.Init(in)
+	defer customPool.Put(b)
+	return b.Bytes()
+}
+
+func SafeWholeStructStore(in []byte) []byte {
+	b := customPool.Get().(*customBuf)
+	*b = customBuf{data: in}
+	defer customPool.Put(b)
+	return b.Bytes()
+}
+
+func SafeSeparateDeferClosureDetach() []byte {
+	b := customPool.Get().(*customBuf)
+	defer customPool.Put(b)
+	defer func() { b.data = nil }()
+	return b.Bytes()
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	a := races.NewAnalyzer(races.Config{
+		Rules: map[string]bool{report.RulePoolUseAfterPut: true},
+	})
+	analysistest.Run(t, dir, a, "poolalias")
+}
