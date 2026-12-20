@@ -357,7 +357,11 @@ func embeddedPath(sel *types.Selection) string {
 		if ptr, ok := t.Underlying().(*types.Pointer); ok {
 			t = ptr.Elem()
 		}
-		field := t.Underlying().(*types.Struct).Field(i)
+		st, ok := t.Underlying().(*types.Struct)
+		if !ok || i < 0 || i >= st.NumFields() {
+			return ""
+		}
+		field := st.Field(i)
 		path = append(path, field.Name())
 		t = field.Type()
 	}

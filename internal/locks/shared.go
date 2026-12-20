@@ -183,7 +183,7 @@ func (p *protection) changesHandout(w *dataAccess, handouts map[datum][]handout)
 	}
 	object := w.base
 	if fa, ok := w.base.(*ssa.FieldAddr); ok {
-		if !fieldVarOf(fa).Exported() {
+		if fv := fieldVarOf(fa); fv == nil || !fv.Exported() {
 			return handout{}, false
 		}
 		object = fa.X
@@ -295,8 +295,10 @@ func (p *protection) snapshotUse(fi *lockset.FuncInfo, instr ssa.Instruction) (s
 	var part string
 	write := false
 	field := func(addr ssa.Value) {
-		if fa, ok := addr.(*ssa.FieldAddr); ok && !engine.IsSyncPrimitive(fieldVarOf(fa).Type()) {
-			base, part = fa.X, "."+fieldVarOf(fa).Name()
+		if fa, ok := addr.(*ssa.FieldAddr); ok {
+			if fv := fieldVarOf(fa); fv != nil && !engine.IsSyncPrimitive(fv.Type()) {
+				base, part = fa.X, "."+fv.Name()
+			}
 		}
 	}
 	element := func(m ssa.Value) {
@@ -384,7 +386,11 @@ func (p *protection) snapshotPath(v ssa.Value, frame *originFrame, depth int) (s
 	case *ssa.Lookup:
 		return next(x.X, "[*]")
 	case *ssa.FieldAddr:
-		return next(x.X, "."+fieldVarOf(x).Name())
+		fv := fieldVarOf(x)
+		if fv == nil {
+			return "", false
+		}
+		return next(x.X, "."+fv.Name())
 	case *ssa.UnOp:
 		if x.Op != token.MUL {
 			return "", false

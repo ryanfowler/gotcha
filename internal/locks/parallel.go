@@ -76,8 +76,10 @@ func (s *schedule) noteKept(fn *ssa.Function) {
 			}
 			obj := method.Fn.(*ssa.Function).Object() // nil for a function literal
 			fa, ok := store.Addr.(*ssa.FieldAddr)
-			if ok && obj != nil && fieldVarOf(fa).Pkg() == obj.Pkg() {
-				s.kept[obj] = true
+			if ok && obj != nil {
+				if fv := fieldVarOf(fa); fv != nil && fv.Pkg() == obj.Pkg() {
+					s.kept[obj] = true
+				}
 			}
 		}
 	}

@@ -172,9 +172,13 @@ func variableName(v ssa.Value) string {
 	case *ssa.Global:
 		return x.RelString(nil)
 	case *ssa.FieldAddr:
-		return types.TypeString(deref(x.X.Type()), nil) + "." + fieldName(deref(x.X.Type()), x.Field)
+		if name, ok := fieldName(deref(x.X.Type()), x.Field); ok {
+			return types.TypeString(deref(x.X.Type()), nil) + "." + name
+		}
 	case *ssa.Field:
-		return types.TypeString(x.X.Type(), nil) + "." + fieldName(x.X.Type(), x.Field)
+		if name, ok := fieldName(x.X.Type(), x.Field); ok {
+			return types.TypeString(x.X.Type(), nil) + "." + name
+		}
 	}
 	return ""
 }

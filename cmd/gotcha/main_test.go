@@ -2668,3 +2668,71 @@ func TestExplainRaceRefinedTruncation(t *testing.T) {
 		}
 	})
 }
+
+func TestGenericStructTypeParamNoPanic(t *testing.T) {
+	t.Run("locks-all", func(t *testing.T) {
+		module(t, map[string]string{
+			"demo.go": `package demo
+
+import (
+	"net/http"
+	"unsafe"
+)
+
+type box struct {
+	x int
+	y int
+}
+
+func makeGeneric[T ~struct {
+	x int
+	y int
+}](m map[T]bool, a, b int) bool {
+	v := T{x: a, y: b}
+	_ = unsafe.Pointer(&v)
+	return m[v]
+}
+
+func Serve(w http.ResponseWriter, r *http.Request) {
+	m := map[box]bool{}
+	if makeGeneric(m, 1, 2) {
+		w.WriteHeader(http.StatusOK)
+	}
+}
+`,
+		})
+		status, _, errOut := gotcha(t, "-enable=all", "-format=json", ".")
+		if status == exitError {
+			t.Fatalf("gotcha errored on generic struct constraint: %s", errOut)
+		}
+	})
+	t.Run("reach-guard", func(t *testing.T) {
+		module(t, map[string]string{
+			"demo.go": `package demo
+
+import "net/http"
+
+var ready bool
+
+type box struct{ x int }
+
+func Make[T ~struct{ x int }](p *T) {
+	if !ready {
+		*p = T{x: 1}
+		ready = true
+	}
+}
+
+var g box
+
+func Serve(w http.ResponseWriter, r *http.Request) { Make(&g) }
+`,
+		})
+		for _, args := range [][]string{{"-format=json", "."}, {"-enable=all", "-format=json", "."}} {
+			status, _, errOut := gotcha(t, args...)
+			if status == exitError {
+				t.Fatalf("gotcha %v errored on generic struct constraint: %s", args, errOut)
+			}
+		}
+	})
+}
