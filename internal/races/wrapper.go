@@ -50,7 +50,7 @@ func (c *checker) importNested(s *summary, call *ssa.Call, inner *summary, threa
 	}
 	for _, a := range thread(nested) {
 		a.uncertain, a.nested = true, true
-		s.add(a)
+		s.add(c, a)
 	}
 }
 

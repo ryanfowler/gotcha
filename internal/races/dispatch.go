@@ -49,6 +49,7 @@ func (c *checker) importEachCallee(s *summary, call *ssa.Call, held map[ssa.Inst
 		if inner == nil || inner.ends {
 			return true
 		}
+		s.inheritTruncation(inner)
 		move := c.translator(s, call, inner, t)
 		seen := make(map[coverKey]bool)
 		for _, a := range c.certain(inner) {
@@ -90,7 +91,7 @@ func (c *checker) importEachCallee(s *summary, call *ssa.Call, held map[ssa.Inst
 	}
 	for _, k := range keys {
 		if members := groups[k]; len(members) == len(targets) {
-			s.add(c.representative(s, members))
+			s.add(c, c.representative(s, members))
 		}
 	}
 	return true

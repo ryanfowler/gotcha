@@ -15,11 +15,30 @@ import (
 )
 
 // These limits bound the size of a summary. Each caller gets a copy of
-// the accesses and goroutines of its callees.
+// the accesses and goroutines of its callees. Truncated starter summaries are
+// selectively refined up to maxRefinements times per package with 4x budgets,
+// subject to a pair-checking work budget.
 const (
-	maxAccesses = 200
-	maxSpawns   = 40
+	maxAccesses             = 200
+	maxSpawns               = 40
+	maxRefinements          = 16
+	maxRefinedSpawnAccesses = 8000
+	maxRefinedPairs         = 2_000_000
 )
+
+func (c *checker) accessLimit() int {
+	if c.refined {
+		return 4 * maxAccesses
+	}
+	return maxAccesses
+}
+
+func (c *checker) spawnLimit() int {
+	if c.refined {
+		return 4 * maxSpawns
+	}
+	return maxSpawns
+}
 
 // summary describes what a call of one function does to memory that the
 // caller can also reach, including the work of its callees in the
@@ -60,6 +79,13 @@ type summary struct {
 	// Lazily computed certain-marking flags for accesses and spawns.
 	certainAccDone bool
 	certainSpwDone bool
+	// localTruncated* report locally recoverable truncation (size limits hit
+	// in this function or a local callee). factTruncated* report truncation
+	// inherited from imported foreign facts (not recoverable locally).
+	localTruncatedAccesses bool
+	localTruncatedSpawns   bool
+	factTruncatedAccesses  bool
+	factTruncatedSpawns    bool
 	// certain and onResult are the results of cover.
 	coverDone bool
 	certain   []access
@@ -254,7 +280,7 @@ func (c *checker) summary(fn *ssa.Function, ctx context) *summary {
 				}
 				alias := a
 				alias.loc = engine.Location{Root: mi.dst.Root, Path: mi.dst.Path + a.loc.Path}
-				s.add(alias)
+				s.add(c, alias)
 			}
 		}
 	}
@@ -289,10 +315,52 @@ func (c *checker) summary(fn *ssa.Function, ctx context) *summary {
 		}
 	}
 	c.summaries[key] = s
-	if len(ctx) > 0 && len(s.spawns) > 0 {
+	if !c.refined && len(ctx) > 0 && len(s.spawns) > 0 {
 		c.special = append(c.special, s)
 	}
 	return s
+}
+
+func (s *summary) spawnsTruncated() bool {
+	return s.localTruncatedSpawns || s.factTruncatedSpawns
+}
+
+func (s *summary) inheritTruncation(inner *summary) {
+	if inner == nil {
+		return
+	}
+	s.localTruncatedAccesses = s.localTruncatedAccesses || inner.localTruncatedAccesses
+	s.localTruncatedSpawns = s.localTruncatedSpawns || inner.localTruncatedSpawns
+	s.factTruncatedAccesses = s.factTruncatedAccesses || inner.factTruncatedAccesses
+	s.factTruncatedSpawns = s.factTruncatedSpawns || inner.factTruncatedSpawns
+}
+
+// refineSummary rebuilds the summary of a truncated starter (and any locally
+// truncated callees it reaches) with a larger bounded budget without mutating
+// the cached summaries used for fact export.
+func (c *checker) refineSummary(fn *ssa.Function, ctx context) *summary {
+	saved := c.summaries
+	if c.refinedSummaries == nil {
+		c.refinedSummaries = make(map[summaryKey]*summary, len(saved))
+	}
+	for k, v := range saved {
+		if v != nil && !v.localTruncatedAccesses && !v.localTruncatedSpawns {
+			if _, exists := c.refinedSummaries[k]; !exists {
+				c.refinedSummaries[k] = v
+			}
+		}
+	}
+	key := summaryKey{fn, ctx.key()}
+	if prev := c.refinedSummaries[key]; prev != nil && prev == saved[key] {
+		delete(c.refinedSummaries, key)
+	}
+	c.summaries = c.refinedSummaries
+	c.refined = true
+	defer func() {
+		c.summaries = saved
+		c.refined = false
+	}()
+	return c.summary(fn, ctx)
 }
 
 func (c *checker) recordAccess(s *summary, b *ssa.BasicBlock, i int, instr ssa.Instruction, held map[ssa.Instruction]heldLocks, a access) {
@@ -590,6 +658,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 	if inner == nil {
 		return
 	}
+	s.inheritTruncation(inner)
 	s.addRelays(inner.relays)
 	_, isDefer := call.(*ssa.Defer)
 	called := inner.accesses
@@ -668,6 +737,11 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			if !isGo && !isOnce && s.ranOnce(a.once, call) {
 				continue
 			}
+			if added >= limit {
+				s.localTruncatedAccesses = true
+				c.meter.truncatedAccess(call.Pos())
+				break
+			}
 			var splitOn []engine.Location
 			for _, l := range a.splitOn {
 				if l, ok := move(l); ok {
@@ -681,14 +755,11 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			applyBlockSplit(&a, callSplit)
 			dst = append(dst, a)
 			added++
-			if added == limit {
-				break
-			}
 		}
 		return dst
 	}
 	thread := func(accesses []access, onlyCertain bool, enter func(access) signals, release func(access) channel, held heldLocks, via []token.Pos, recordBody bool) []access {
-		return threadInto(nil, maxAccesses, accesses, onlyCertain, enter, release, held, via, recordBody)
+		return threadInto(nil, c.accessLimit(), accesses, onlyCertain, enter, release, held, via, recordBody)
 	}
 	whole := func(a access) signals { return inner.freeAt(a.at) }
 	rest := func(a access) channel { return inner.afterAt(a.at) }
@@ -760,7 +831,9 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			if g.how.onEvent() || c.deadLaunch(call, inner.fn, g.at) {
 				continue
 			}
-			if len(s.spawns) >= maxSpawns {
+			if len(s.spawns) >= c.spawnLimit() {
+				s.localTruncatedSpawns = true
+				c.meter.truncatedSpawn(call.Pos())
 				break
 			}
 			start := func(access) signals { return inner.freeAt(g.at) & g.starts }
@@ -810,7 +883,9 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			if g.uncertain || g.how.onEvent() {
 				continue
 			}
-			if len(s.spawns) >= maxSpawns {
+			if len(s.spawns) >= c.spawnLimit() {
+				s.localTruncatedSpawns = true
+				c.meter.truncatedSpawn(call.Pos())
 				break
 			}
 			s.addSpawnAtEnd(c, d, spawn{
@@ -841,15 +916,21 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			}
 		}
 	}
-	if rem := 5*maxAccesses - len(s.accesses); rem > 0 && len(called) > 0 {
-		s.accesses = threadInto(s.accesses, min(maxAccesses, rem), called, onlyCertain, whole, rest, callHeld, via, false)
+	if len(called) > 0 {
+		rem := 5*c.accessLimit() - len(s.accesses)
+		if rem > 0 {
+			s.accesses = threadInto(s.accesses, min(c.accessLimit(), rem), called, onlyCertain, whole, rest, callHeld, via, false)
+		} else {
+			s.localTruncatedAccesses = true
+			c.meter.truncatedAccess(call.Pos())
+		}
 	}
 	if inner.ends {
 		return
 	}
 	if x, isCall := call.(*ssa.Call); isCall && !isOnce {
 		c.importNested(s, x, inner, func(nested []access) []access {
-			return threadInto(nil, maxAccesses, nested, false, whole, rest, callHeld, []token.Pos{call.Pos()}, false)
+			return threadInto(nil, c.accessLimit(), nested, false, whole, rest, callHeld, []token.Pos{call.Pos()}, false)
 		})
 	}
 	if _, isCall := call.(*ssa.Call); isCall && !isOnce {
@@ -867,7 +948,9 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 		if g.uncertain {
 			continue
 		}
-		if len(s.spawns) >= maxSpawns {
+		if len(s.spawns) >= c.spawnLimit() {
+			s.localTruncatedSpawns = true
+			c.meter.truncatedSpawn(call.Pos())
 			break
 		}
 		once := movedOnce(g.once, guard, move)
@@ -985,6 +1068,7 @@ func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, c
 	if inner == nil || inner.ends {
 		return
 	}
+	s.inheritTruncation(inner)
 	s.addRelays(inner.relays)
 	move := c.translator(s, call, inner, t)
 	via := []token.Pos{call.Pos()}
@@ -1000,14 +1084,16 @@ func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, c
 		a.calls = prependCalls(via, a.calls)
 		a.held = a.held.translated(move).union(held[call])
 		c.noteSplit(&a, call)
-		s.add(a)
+		s.add(c, a)
 	}
 	c.markCertainSpawns(inner)
 	for _, g := range inner.spawns {
 		if g.uncertain {
 			continue
 		}
-		if len(s.spawns) >= maxSpawns {
+		if len(s.spawns) >= c.spawnLimit() {
+			s.localTruncatedSpawns = true
+			c.meter.truncatedSpawn(call.Pos())
 			break
 		}
 		var out []access
@@ -1056,7 +1142,7 @@ func (s *summary) addAtEnd(c *checker, d *ssa.Defer, accesses []access, held map
 				a.enter &= without(others.acquire)
 				a.release |= others.release
 				a.held = a.held.union(held[instr])
-				s.add(a)
+				s.add(c, a)
 			}
 		}
 	}
@@ -1078,7 +1164,9 @@ func (s *summary) addSpawnAtEnd(c *checker, d *ssa.Defer, g spawn) {
 			if _, ok := instr.(*ssa.RunDefers); !ok || !engine.MayPrecede(d, instr, nil) {
 				continue
 			}
-			if len(s.spawns) >= maxSpawns {
+			if len(s.spawns) >= c.spawnLimit() {
+				s.localTruncatedSpawns = true
+				c.meter.truncatedSpawn(d.Pos())
 				return
 			}
 			sp := g
@@ -1104,10 +1192,13 @@ func (s *summary) relayed(release channel) channel {
 	return release
 }
 
-func (s *summary) add(a access) {
-	if len(s.accesses) < 5*maxAccesses {
+func (s *summary) add(c *checker, a access) {
+	if len(s.accesses) < 5*c.accessLimit() {
 		s.accesses = append(s.accesses, a)
+		return
 	}
+	s.localTruncatedAccesses = true
+	c.meter.truncatedAccess(a.pos)
 }
 
 // translator returns a function that translates the locations of a

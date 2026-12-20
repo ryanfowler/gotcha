@@ -390,7 +390,7 @@ func (h *hearing) deafRecv(instr ssa.Instruction) bool {
 }
 
 func (h *hearing) deafRecvObject(object ssa.Value) bool {
-	if object == nil || object.Parent() != h.s.fn || len(h.s.spawns) >= maxSpawns {
+	if object == nil || object.Parent() != h.s.fn || h.s.spawnsTruncated() {
 		return false
 	}
 	if deaf, ok := h.deafTo[object]; ok {
@@ -468,7 +468,7 @@ func (h *hearing) starterRelays(object ssa.Value, target ssa.Instruction, starte
 }
 
 func (h *hearing) deafObject(object ssa.Value) bool {
-	if object == nil || object.Parent() != h.s.fn || len(h.s.spawns) >= maxSpawns {
+	if object == nil || object.Parent() != h.s.fn || h.s.spawnsTruncated() {
 		return false
 	}
 	if deaf, ok := h.deafTo[object]; ok {
@@ -982,7 +982,7 @@ func (c *checker) buildFieldChans() map[engine.FieldKey]*fieldChanInfo {
 }
 
 func (h *hearing) deafFieldChan(key engine.FieldKey, ok bool) bool {
-	if !ok || len(h.s.spawns) >= maxSpawns {
+	if !ok || h.s.spawnsTruncated() {
 		return false
 	}
 	if deaf, seen := h.deafFieldTo[key]; seen {

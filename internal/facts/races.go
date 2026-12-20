@@ -22,6 +22,10 @@ type RaceSummary struct {
 	// unconditionally passes to (*sync.Pool).Put on all non-nil paths without
 	// detaching its backing storage first.
 	PoolPutParam int
+	// TruncatedAccesses and TruncatedSpawns report whether the local summary
+	// or exported fact omitted accesses or spawns due to size bounds.
+	TruncatedAccesses bool
+	TruncatedSpawns   bool
 	// Accesses are parameter-rooted accesses made by the calling goroutine.
 	Accesses []RaceAccess
 	// Spawns are goroutines started by the function with parameter-rooted accesses.

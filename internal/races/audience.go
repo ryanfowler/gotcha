@@ -408,7 +408,7 @@ func (c *checker) audience(s *summary, speaker spawn) *audience {
 }
 
 func (c *checker) newAudience(s *summary, speaker spawn) *audience {
-	if speaker.body == nil || len(s.spawns) >= maxSpawns || c.waitsForIdle() {
+	if speaker.body == nil || s.spawnsTruncated() || c.waitsForIdle() {
 		return nil
 	}
 	conf := c.confinedIn(s.fn)

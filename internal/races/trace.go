@@ -104,6 +104,15 @@ func (t *Trace) collect(fs *token.FileSet, m *meter) {
 	for p := range m.guarded {
 		record(p, 0, "guard is false or cannot be resolved at launch")
 	}
+	for p := range m.truncatedAccesses {
+		record(p, 0, "summary truncated: access limit reached")
+	}
+	for p := range m.truncatedSpawns {
+		record(p, 0, "summary truncated: goroutine spawn limit reached")
+	}
+	for p := range m.truncatedFacts {
+		record(p, 0, "imported package fact was truncated")
+	}
 }
 
 func (t *Trace) sameFile(name string) bool {

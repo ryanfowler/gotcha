@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -2483,5 +2484,34 @@ func SafeCopyBuf() []byte {
 				t.Errorf("%s: missing pool-use-after-put on line %s in %q", pattern, line, out)
 			}
 		}
+	}
+}
+
+func TestTruncatedFactExplain(t *testing.T) {
+	var fields strings.Builder
+	var writes strings.Builder
+	for i := range 50 {
+		fmt.Fprintf(&fields, "\tF%d int\n", i)
+		fmt.Fprintf(&writes, "\tb.F%d = %d\n", i, i)
+	}
+	module(t, map[string]string{
+		"dep/dep.go": fmt.Sprintf("package dep\ntype Big struct {\n%s}\nfunc Touch(b *Big) {\n%s}\n", fields.String(), writes.String()),
+		"root/root.go": `package root
+
+import "example.com/demo/dep"
+
+func Run() int {
+	var b dep.Big
+	go dep.Touch(&b)
+	return b.F49
+}
+`,
+	})
+	status, _, errOut := gotcha(t, "-enable=goroutine-race", "-explain-race=root/root.go:7", "./root")
+	if status != exitClean {
+		t.Fatalf("status=%d, want %d; err=%q", status, exitClean, errOut)
+	}
+	if !strings.Contains(errOut, "imported package fact was truncated") {
+		t.Errorf("expected truncated fact explanation on stderr, got %q", errOut)
 	}
 }
