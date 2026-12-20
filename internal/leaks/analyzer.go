@@ -60,7 +60,8 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"channel after its caller returns without receiving, or waiting for a value\n" +
 			"or a close that its caller does not supply.\n" +
 			"http-body-leak: an *http.Response.Body is not closed on a return path.\n" +
-			"resource-leak: a file or a database resource is not closed on a return path.\n" +
+			"resource-leak: a file, root, zip reader, network/packet connection or listener,\n" +
+			"or database resource is not closed on a return path.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
 		Requires:   []*analysis.Analyzer{engine.Analyzer},
 		ResultType: reflect.TypeFor[*Result](),

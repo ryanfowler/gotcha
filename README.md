@@ -134,7 +134,7 @@ packages.
 | `cgo-nested-ptr` | `unsafe` | Go memory that contains Go pointers and is passed to C |
 | `goroutine-leak` | `leaks` | A goroutine that blocks forever on a local channel after its caller returns. It sends and no code receives, or it receives and no code sends or closes the channel |
 | `http-body-leak` | `leaks` | An `*http.Response.Body` that is not closed on a successful return path |
-| `resource-leak` | `leaks` | A file, root directory, zip reader, network connection/listener, database connection, result set, statement, or transaction that is not closed on a return path |
+| `resource-leak` | `leaks` | A file, root directory, zip reader, network/packet connection or listener, database connection, result set, statement, or transaction that is not closed on a return path |
 | `defer-in-loop` | `leaks` | A `defer` statement inside an unbounded loop (`for {}`, `for range ch`, `for rows.Next()`, `for sc.Scan()`, or `for ctx.Err() == nil`) that accumulates deferred calls |
 
 An opt-in rule finds suspicious code, but the code can be correct. An opt-in
