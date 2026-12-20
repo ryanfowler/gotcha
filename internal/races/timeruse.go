@@ -129,7 +129,10 @@ func (u *timerUse) runsAtOnce(instr ssa.Instruction, ctx context, move mover) bo
 		if g.after {
 			return true
 		}
-		if runs, known, _ := u.c.evalInitInvariant(instr, g); known {
+		if runs, known, reason := u.c.evalInitInvariant(instr, g); known {
+			if !runs && u.c.cfg.Trace != nil {
+				u.c.traceAt(instr.Pos(), "goroutine-race: branch excluded (%s)", reason)
+			}
 			holds = runs
 			return holds
 		}

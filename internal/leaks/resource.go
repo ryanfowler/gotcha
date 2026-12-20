@@ -126,6 +126,7 @@ func (c *checker) checkResource(fn *ssa.Function, call *ssa.Call, r *resource) {
 		}
 	}
 	if a.value == nil {
+		c.traceAt(call.Pos(), "resource-leak: %s from %s silent (disproven: return value ignored)", r.name, call.Call.StaticCallee().Name())
 		return
 	}
 	uses := resourceUses{
@@ -138,10 +139,18 @@ func (c *checker) checkResource(fn *ssa.Function, call *ssa.Call, r *resource) {
 	}
 	a.unused = len(*a.value.Referrers()) == 0
 	uses.visit(a.value, true)
-	ret, pos := a.leakingReturn(fn)
-	if ret == nil {
+	out := a.analyzeLeak(fn)
+	if out.witness == nil {
+		if c.cfg.Trace != nil {
+			detail := out.suppress
+			if out.pos.IsValid() {
+				detail += " at " + c.at(out.pos)
+			}
+			c.traceAt(call.Pos(), "resource-leak: %s from %s silent (%s)", r.name, call.Call.StaticCallee().Name(), detail)
+		}
 		return
 	}
+	pos := out.witness.pos
 	evidence := []report.Evidence{{Pos: call.Pos(), Label: "the function gets the " + r.name + " here", Kind: report.StepConflict}}
 	where := ""
 	if pos.IsValid() {
@@ -152,6 +161,7 @@ func (c *checker) checkResource(fn *ssa.Function, call *ssa.Call, r *resource) {
 	if a.hasTransfers() || a.hasUnknowns() {
 		fix = "call " + strings.Join(r.releases, " or ") + " before returning on this path"
 	}
+	c.traceAt(call.Pos(), "resource-leak: %s from %s reported (leaks%s)", r.name, call.Call.StaticCallee().Name(), where)
 	c.emit(fn, report.RuleResourceLeak, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
 		r.name+" is not closed on each path",
 		fmt.Sprintf("the %s from %s is not closed if the function returns%s; %s", r.name, call.Call.StaticCallee().Name(), where, fix),

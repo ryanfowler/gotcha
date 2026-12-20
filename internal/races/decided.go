@@ -113,8 +113,11 @@ func (c *checker) guarded(body *summary, accesses []access, strict bool, start *
 					}
 					return runs
 				}
-				if runs, known, _ := c.evalInitInvariant(a.at, g); known {
+				if runs, known, reason := c.evalInitInvariant(a.at, g); known {
 					if !runs {
+						if c.cfg.Trace != nil {
+							c.traceAt(a.pos, "goroutine-race: branch excluded (%s)", reason)
+						}
 						r.blind = true
 					}
 					return runs

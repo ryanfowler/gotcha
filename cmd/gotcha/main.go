@@ -120,10 +120,16 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return exitError
 	}
 	set := visitedFlags(fs)
+	if set["explain"] && opts.explain == "" {
+		return fail(errors.New("-explain expects file:line"))
+	}
 	if set["explain-race"] && opts.explainRace == "" {
 		return fail(errors.New("-explain-race expects file:line"))
 	}
 	if *serveMode {
+		if opts.explain != "" {
+			return fail(fmt.Errorf("-explain cannot be combined with -serve"))
+		}
 		if opts.explainRace != "" {
 			return fail(fmt.Errorf("-explain-race cannot be combined with -serve"))
 		}
