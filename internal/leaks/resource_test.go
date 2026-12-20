@@ -1628,3 +1628,347 @@ func SafeFileConnDefer(f *os.File, payload []byte) error {
 }
 `)
 }
+
+func TestResourceOwnershipTransfer(t *testing.T) {
+	runRule(t, report.RuleResourceLeak, `package p
+
+import (
+	"database/sql"
+	"io"
+	"net"
+	"os"
+)
+
+// --- Positives ---
+
+// Exact example from Phase 2: success transfers ownership, error path leaks.
+func OpenLeakOnFail(path string, fail bool) (*os.File, error) {
+	f, err := os.Open(path) // want "call Close before returning on this path"
+	if err != nil {
+		return nil, err
+	}
+	if fail {
+		return nil, os.ErrInvalid
+	}
+	return f, nil
+}
+
+// Control: closes on success, leaks on fail.
+func OpenControlLeak(path string, fail bool) error {
+	f, err := os.Open(path) // want "call defer Close after the error check"
+	if err != nil {
+		return err
+	}
+	if fail {
+		return os.ErrInvalid
+	}
+	return f.Close()
+}
+
+// Named return leaking on an error return.
+func OpenNamedReturnLeak(path string, fail bool) (f *os.File, err error) {
+	f, err = os.Open(path) // want "call Close before returning on this path"
+	if err != nil {
+		return nil, err
+	}
+	if fail {
+		return nil, os.ErrInvalid
+	}
+	return
+}
+
+// Partial phi overwrite: overwriting f with nil does NOT transfer ownership.
+func OpenOverwriteNilLeak(path string, fail bool) (*os.File, error) {
+	f, err := os.Open(path) // want "call Close before returning on this path"
+	if err != nil {
+		return nil, err
+	}
+	if fail {
+		f = nil
+	}
+	return f, nil
+}
+
+// Same-package borrowing helper does not transfer or release ownership.
+func readHeader(f *os.File) error {
+	var buf [8]byte
+	_, err := f.Read(buf[:])
+	return err
+}
+
+func OpenBorrowHelperLeak(path string) (*os.File, error) {
+	f, err := os.Open(path) // want "call Close before returning on this path"
+	if err != nil {
+		return nil, err
+	}
+	if err := readHeader(f); err != nil {
+		return nil, err
+	}
+	return f, nil
+}
+
+// Network connection transfer on success, leak on error path.
+func DialLeakOnFail(addr string, fail bool) (net.Conn, error) {
+	conn, err := net.Dial("tcp", addr) // want "call Close before returning on this path"
+	if err != nil {
+		return nil, err
+	}
+	if fail {
+		return nil, os.ErrInvalid
+	}
+	return conn, nil
+}
+
+// Database transaction transfer on success, leak on error path.
+func BeginLeakOnFail(db *sql.DB, fail bool) (*sql.Tx, error) {
+	tx, err := db.Begin() // want "call Commit or Rollback before returning on this path"
+	if err != nil {
+		return nil, err
+	}
+	if fail {
+		return nil, os.ErrInvalid
+	}
+	return tx, nil
+}
+
+// --- Negatives ---
+
+func SafeOpenReturnAlways(path string) (*os.File, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	return f, nil
+}
+
+func SafeOpenCloseOnFail(path string, fail bool) (*os.File, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	if fail {
+		f.Close()
+		return nil, os.ErrInvalid
+	}
+	return f, nil
+}
+
+func SafeOpenDeferCloseOnFail(path string, fail bool) (*os.File, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	if fail {
+		defer f.Close()
+		return nil, os.ErrInvalid
+	}
+	return f, nil
+}
+
+func SafeOpenNamedReturn(path string, fail bool) (f *os.File, err error) {
+	f, err = os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	if fail {
+		f.Close()
+		return nil, os.ErrInvalid
+	}
+	return
+}
+
+func SafeOpenOverwriteNilClosed(path string, fail bool) (*os.File, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	if fail {
+		f.Close()
+		f = nil
+	}
+	return f, nil
+}
+
+func closeQuietly(f *os.File) {
+	if f != nil {
+		_ = f.Close()
+	}
+}
+
+func SafeOpenReleaseHelper(path string) (*os.File, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := readHeader(f); err != nil {
+		closeQuietly(f)
+		return nil, err
+	}
+	return f, nil
+}
+
+func SafeDialCloseOnFail(addr string, fail bool) (net.Conn, error) {
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	if fail {
+		conn.Close()
+		return nil, os.ErrInvalid
+	}
+	return conn, nil
+}
+
+func SafeBeginRollbackOnFail(db *sql.DB, fail bool) (*sql.Tx, error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	if fail {
+		tx.Rollback()
+		return nil, os.ErrInvalid
+	}
+	return tx, nil
+}
+
+// Phi aliases across branches (both assign f to io.Closer) must merge carrying preds.
+func SafeOpenPhiAliases(path string, cond bool) (io.Closer, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	var c io.Closer
+	if cond {
+		c = f
+	} else {
+		c = f
+	}
+	return c, nil
+}
+
+// Phi established before the err == nil check must preserve its carrying mask.
+func SafeOpenPhiBeforeErrCheck(path string, cond bool) (*os.File, error) {
+	f, err := os.Open(path)
+	var out *os.File
+	if cond {
+		out = f
+	} else {
+		out = f
+	}
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// Helper exhausting sql.Rows via Next() + Err() implicitly releases rows.
+func drainRows(rows *sql.Rows) error {
+	for rows.Next() {
+	}
+	return rows.Err()
+}
+
+func SafeQueryExhaustedInHelper(db *sql.DB, q string) error {
+	rows, err := db.Query(q)
+	if err != nil {
+		return err
+	}
+	return drainRows(rows)
+}
+
+// Correlated branches: closing on b and returning on b cannot both fail/succeed.
+func SafeOpenCorrelatedBranches(path string, b bool) (*os.File, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	if b {
+		f.Close()
+	}
+	if b {
+		return nil, os.ErrInvalid
+	}
+	return f, nil
+}
+
+// Unknown handoff on one branch (channel send) must use path-specific fix advice.
+func LeakOpenUnknownHandoff(path string, fail bool, ch chan<- *os.File) error {
+	f, err := os.Open(path) // want "call Close before returning on this path"
+	if err != nil {
+		return err
+	}
+	if fail {
+		return os.ErrInvalid
+	}
+	ch <- f
+	return nil
+}
+`)
+}
+
+func TestHTTPBodyOwnershipTransfer(t *testing.T) {
+	runRule(t, report.RuleHTTPBodyLeak, `package p
+
+import (
+	"errors"
+	"net/http"
+)
+
+func FetchLeakOnBadStatus(url string) (*http.Response, error) {
+	resp, err := http.Get(url) // want "close resp.Body before returning on this path"
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, errors.New("bad status")
+	}
+	return resp, nil
+}
+
+func FetchLeakUnknownHandoff(url string, fail bool, ch chan<- *http.Response) error {
+	resp, err := http.Get(url) // want "close resp.Body before returning on this path"
+	if err != nil {
+		return err
+	}
+	if fail {
+		return errors.New("fail")
+	}
+	ch <- resp
+	return nil
+}
+
+func SafeFetchCorrelatedBranches(url string, b bool) (*http.Response, error) {
+	resp, err := http.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	if b {
+		resp.Body.Close()
+	}
+	if b {
+		return nil, errors.New("bad")
+	}
+	return resp, nil
+}
+
+func SafeFetchCloseOnBadStatus(url string) (*http.Response, error) {
+	resp, err := http.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return nil, errors.New("bad status")
+	}
+	return resp, nil
+}
+
+func SafeFetchReturnAlways(url string) (*http.Response, error) {
+	resp, err := http.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+`)
+}

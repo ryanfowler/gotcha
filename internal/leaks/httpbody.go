@@ -298,12 +298,9 @@ func (c *checker) checkHTTPRespCall(fn *ssa.Function, call *ssa.Call) {
 		return
 	}
 
-	closeInstrs, deferCloses, bodyVals, respUnused, escaped := inspectHTTPResp(fn, respExt)
-	if escaped {
-		return
-	}
-
-	acquired := acquisition{call: call, value: respExt, err: errExt, unused: respUnused, releases: append(closeInstrs, deferCloses...)}
+	acquired := acquisition{call: call, value: respExt, err: errExt}
+	bodyVals, respUnused := inspectHTTPResp(fn, respExt, &acquired)
+	acquired.unused = respUnused
 	for _, bv := range bodyVals {
 		// No connection waits for a nil body or for http.NoBody.
 		acquired.nothing = append(acquired.nothing, nilCheckEdges(bv, true)...)
@@ -323,11 +320,15 @@ func (c *checker) checkHTTPRespCall(fn *ssa.Function, call *ssa.Call) {
 			Kind:  report.StepConflict,
 		})
 	}
-	msg := fmt.Sprintf("HTTP response body from %s is not closed before returning at %s; call defer resp.Body.Close() after checking err == nil",
-		c.at(call.Pos()), c.at(retPos))
+	fix := "call defer resp.Body.Close() after checking err == nil"
+	if acquired.hasTransfers() || acquired.hasUnknowns() {
+		fix = "close resp.Body before returning on this path"
+	}
+	msg := fmt.Sprintf("HTTP response body from %s is not closed before returning at %s; %s",
+		c.at(call.Pos()), c.at(retPos), fix)
 	if !retPos.IsValid() {
-		msg = fmt.Sprintf("HTTP response body from %s is not closed before returning; call defer resp.Body.Close() after checking err == nil",
-			c.at(call.Pos()))
+		msg = fmt.Sprintf("HTTP response body from %s is not closed before returning; %s",
+			c.at(call.Pos()), fix)
 	}
 	c.emit(fn, report.RuleHTTPBodyLeak, call.Pos(), "http-body-leak",
 		"HTTP response body is not closed",
@@ -335,10 +336,9 @@ func (c *checker) checkHTTPRespCall(fn *ssa.Function, call *ssa.Call) {
 		evidence)
 }
 
-// inspectHTTPResp traces resp and resp.Body within fn, returning direct Close
-// instructions, defer Close registrations, and whether resp or resp.Body
-// escapes to unknown code.
-func inspectHTTPResp(fn *ssa.Function, resp ssa.Value) (closes []ssa.Instruction, deferCloses []ssa.Instruction, bodyVals []ssa.Value, respUnused bool, escaped bool) {
+// inspectHTTPResp traces resp and resp.Body within fn, recording releases,
+// transfers, and unknown escaping uses on acq.
+func inspectHTTPResp(fn *ssa.Function, resp ssa.Value, acq *acquisition) (bodyVals []ssa.Value, respUnused bool) {
 	seen := make(map[ssa.Value]bool)
 	respUnused = true
 	if refs := resp.Referrers(); refs != nil {
@@ -349,11 +349,13 @@ func inspectHTTPResp(fn *ssa.Function, resp ssa.Value) (closes []ssa.Instruction
 			}
 		}
 	}
+	var activePhi *phiScope
+	phiScopes := make(map[*ssa.Phi]*phiScope)
 	var visitResp func(v ssa.Value)
 	var visitBody func(v ssa.Value)
 
 	visitBody = func(v ssa.Value) {
-		if seen[v] || escaped {
+		if seen[v] {
 			return
 		}
 		seen[v] = true
@@ -363,27 +365,53 @@ func inspectHTTPResp(fn *ssa.Function, resp ssa.Value) (closes []ssa.Instruction
 			return
 		}
 		for _, r := range *refs {
-			if escaped {
-				return
-			}
 			switch x := r.(type) {
 			case *ssa.DebugRef:
 			case *ssa.BinOp:
 				// Nil checks like resp.Body != nil are safe.
 				if x.Op != token.EQL && x.Op != token.NEQ {
-					escaped = true
+					acq.addUnknown(x, activePhi)
 				}
 			case *ssa.ChangeInterface:
 				if x.X == v {
 					visitBody(x)
 				} else {
-					escaped = true
+					acq.addUnknown(x, activePhi)
 				}
+			case *ssa.Return:
+				if slices.Contains(x.Results, v) {
+					acq.addTransfer(x, activePhi)
+				} else {
+					acq.addUnknown(x, activePhi)
+				}
+			case *ssa.Phi:
+				if activePhi != nil {
+					acq.addUnknown(x, activePhi)
+					continue
+				}
+				scope, existed := phiScopes[x]
+				if !existed {
+					scope = &phiScope{phi: x}
+					phiScopes[x] = scope
+				}
+				added := false
+				for i, ev := range x.Edges {
+					if ev == v && !slices.Contains(scope.carrying, x.Block().Preds[i]) {
+						scope.carrying = append(scope.carrying, x.Block().Preds[i])
+						added = true
+					}
+				}
+				if existed || !added {
+					continue
+				}
+				activePhi = scope
+				visitBody(x)
+				activePhi = nil
 			case *ssa.Call:
 				if x.Call.IsInvoke() && x.Call.Value == v {
 					switch x.Call.Method.Name() {
 					case "Close":
-						closes = append(closes, x)
+						acq.addRelease(x, activePhi)
 						continue
 					case "Read":
 						continue
@@ -392,29 +420,29 @@ func inspectHTTPResp(fn *ssa.Function, resp ssa.Value) (closes []ssa.Instruction
 				if isSafeNonClosingBodyReader(&x.Call, v) {
 					continue
 				}
-				escaped = true
+				acq.addUnknown(x, activePhi)
 			case *ssa.Defer:
 				if x.Call.IsInvoke() && x.Call.Value == v && x.Call.Method.Name() == "Close" {
-					deferCloses = append(deferCloses, x)
+					acq.addRelease(x, activePhi)
 					continue
 				}
-				escaped = true
+				acq.addUnknown(x, activePhi)
 			case *ssa.Store:
 				if x.Val == v && x.Parent() == fn {
 					if alloc, ok := x.Addr.(*ssa.Alloc); ok && soleAllocStore(fn, alloc) == x {
-						visitBodyCell(fn, alloc, &closes, &deferCloses, &escaped, visitBody)
+						visitBodyCell(fn, alloc, x, acq, activePhi, visitBody)
 						continue
 					}
 				}
-				escaped = true
+				acq.addUnknown(x, activePhi)
 			default:
-				escaped = true
+				acq.addUnknown(r, activePhi)
 			}
 		}
 	}
 
 	visitResp = func(v ssa.Value) {
-		if seen[v] || escaped {
+		if seen[v] {
 			return
 		}
 		seen[v] = true
@@ -423,18 +451,44 @@ func inspectHTTPResp(fn *ssa.Function, resp ssa.Value) (closes []ssa.Instruction
 			return
 		}
 		for _, r := range *refs {
-			if escaped {
-				return
-			}
 			switch x := r.(type) {
 			case *ssa.DebugRef:
 			case *ssa.BinOp:
 				if x.Op != token.EQL && x.Op != token.NEQ {
-					escaped = true
+					acq.addUnknown(x, activePhi)
 				}
+			case *ssa.Return:
+				if slices.Contains(x.Results, v) {
+					acq.addTransfer(x, activePhi)
+				} else {
+					acq.addUnknown(x, activePhi)
+				}
+			case *ssa.Phi:
+				if activePhi != nil {
+					acq.addUnknown(x, activePhi)
+					continue
+				}
+				scope, existed := phiScopes[x]
+				if !existed {
+					scope = &phiScope{phi: x}
+					phiScopes[x] = scope
+				}
+				added := false
+				for i, ev := range x.Edges {
+					if ev == v && !slices.Contains(scope.carrying, x.Block().Preds[i]) {
+						scope.carrying = append(scope.carrying, x.Block().Preds[i])
+						added = true
+					}
+				}
+				if existed || !added {
+					continue
+				}
+				activePhi = scope
+				visitResp(x)
+				activePhi = nil
 			case *ssa.FieldAddr:
 				if x.X != v {
-					escaped = true
+					acq.addUnknown(x, activePhi)
 					continue
 				}
 				if isHTTPResponseBodyField(x) {
@@ -448,10 +502,10 @@ func inspectHTTPResp(fn *ssa.Function, resp ssa.Value) (closes []ssa.Instruction
 							if bx.Op == token.MUL && bx.X == x {
 								visitBody(bx)
 							} else {
-								escaped = true
+								acq.addUnknown(bx, activePhi)
 							}
 						default:
-							escaped = true
+							acq.addUnknown(br, activePhi)
 						}
 					}
 				}
@@ -463,87 +517,97 @@ func inspectHTTPResp(fn *ssa.Function, resp ssa.Value) (closes []ssa.Instruction
 						continue
 					}
 				}
-				escaped = true
+				acq.addUnknown(x, activePhi)
 			case *ssa.Store:
 				if x.Val == v && x.Parent() == fn {
 					if alloc, ok := x.Addr.(*ssa.Alloc); ok && soleAllocStore(fn, alloc) == x {
-						visitRespCell(fn, alloc, &deferCloses, &escaped, visitResp)
+						visitRespCell(fn, alloc, x, acq, activePhi, visitResp)
 						continue
 					}
 				}
-				escaped = true
+				acq.addUnknown(x, activePhi)
 			default:
-				escaped = true
+				acq.addUnknown(r, activePhi)
 			}
 		}
 	}
 
 	visitResp(resp)
-	return closes, deferCloses, bodyVals, respUnused, escaped
+	return bodyVals, respUnused
 }
 
-func visitRespCell(fn *ssa.Function, alloc *ssa.Alloc, deferCloses *[]ssa.Instruction, escaped *bool, visitResp func(ssa.Value)) {
+func visitRespCell(fn *ssa.Function, alloc *ssa.Alloc, store *ssa.Store, acq *acquisition, scope *phiScope, visitResp func(ssa.Value)) {
 	refs := alloc.Referrers()
 	if refs == nil {
 		return
 	}
 	for _, r := range *refs {
-		if *escaped {
-			return
-		}
 		switch x := r.(type) {
 		case *ssa.DebugRef:
 		case *ssa.Store:
 			if x.Addr != alloc {
-				*escaped = true
+				acq.addUnknown(x, scope)
 			}
 		case *ssa.UnOp:
 			if x.Op == token.MUL && x.X == alloc && x.Parent() == fn {
 				visitResp(x)
 				continue
 			}
-			*escaped = true
+			acq.addUnknown(x, scope)
 		case *ssa.MakeClosure:
 			if d := soleDeferOfClosure(x); d != nil && deferClosureClosesRespBody(x, alloc) {
-				*deferCloses = append(*deferCloses, d)
+				acq.addRelease(d, scope)
 				continue
 			}
-			*escaped = true
+			if acq.call != nil && engine.MayPrecede(x, acq.call, nil) {
+				acq.addUnknown(store, scope)
+			} else {
+				acq.addUnknown(x, scope)
+			}
 		default:
-			*escaped = true
+			if acq.call != nil && engine.MayPrecede(r, acq.call, nil) {
+				acq.addUnknown(store, scope)
+			} else {
+				acq.addUnknown(r, scope)
+			}
 		}
 	}
 }
 
-func visitBodyCell(fn *ssa.Function, alloc *ssa.Alloc, closes, deferCloses *[]ssa.Instruction, escaped *bool, visitBody func(ssa.Value)) {
+func visitBodyCell(fn *ssa.Function, alloc *ssa.Alloc, store *ssa.Store, acq *acquisition, scope *phiScope, visitBody func(ssa.Value)) {
 	refs := alloc.Referrers()
 	if refs == nil {
 		return
 	}
 	for _, r := range *refs {
-		if *escaped {
-			return
-		}
 		switch x := r.(type) {
 		case *ssa.DebugRef:
 		case *ssa.Store:
 			if x.Addr != alloc {
-				*escaped = true
+				acq.addUnknown(x, scope)
 			}
 		case *ssa.UnOp:
 			if x.Op == token.MUL && x.X == alloc && x.Parent() == fn {
 				visitBody(x)
 				continue
 			}
-			*escaped = true
+			acq.addUnknown(x, scope)
 		case *ssa.MakeClosure:
 			if d := soleDeferOfClosure(x); d != nil && deferClosureClosesBody(x, alloc) {
-				*deferCloses = append(*deferCloses, d)
+				acq.addRelease(d, scope)
 				continue
 			}
-			*escaped = true
+			if acq.call != nil && engine.MayPrecede(x, acq.call, nil) {
+				acq.addUnknown(store, scope)
+			} else {
+				acq.addUnknown(x, scope)
+			}
 		default:
-			*escaped = true
+			if acq.call != nil && engine.MayPrecede(r, acq.call, nil) {
+				acq.addUnknown(store, scope)
+			} else {
+				acq.addUnknown(r, scope)
+			}
 		}
 	}
 }
