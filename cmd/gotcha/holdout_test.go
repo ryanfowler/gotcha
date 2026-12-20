@@ -1,10 +1,12 @@
 package main
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -29,14 +31,26 @@ var holdout = []struct {
 	{"opentelemetry-go", "d760665e7af90e4acb71a4177098e17d2f2b3a74", "order", []accessSite{{"sdk/metric/periodic_reader.go", 154, 149}, {"sdk/metric/periodic_reader.go", 302, 302}}},
 }
 
+func isRaceOrGuardRule(rule string) bool {
+	switch rule {
+	case report.RuleGoroutineRace, report.RuleRequestRace, report.RuleLazyInitRace, report.RuleMixedAtomic, report.RulePoolUseAfterPut, report.RuleUnlockedFieldAccess, report.RuleUnlockedOutlier, report.RuleWriteUnderRLock, report.RuleProtectedData, report.RuleMapAfterUnlock:
+		return true
+	}
+	return false
+}
+
 func raceCandidates(findings []report.Finding, lines map[string]map[int]bool) []string {
+	return raceCandidatesExcluding(findings, lines, "")
+}
+
+func raceCandidatesExcluding(findings []report.Finding, lines map[string]map[int]bool, exclude string) []string {
 	var rules []string
 	for _, f := range findings {
-		switch f.Rule {
-		case report.RuleGoroutineRace, report.RuleRequestRace, report.RuleLazyInitRace, report.RuleMixedAtomic, report.RulePoolUseAfterPut, report.RuleUnlockedFieldAccess, report.RuleUnlockedOutlier, report.RuleWriteUnderRLock, report.RuleProtectedData, report.RuleMapAfterUnlock:
-			if onChangedLine(f, lines) && !slices.Contains(rules, f.Rule) {
-				rules = append(rules, f.Rule)
-			}
+		if !isRaceOrGuardRule(f.Rule) || f.Rule == exclude {
+			continue
+		}
+		if onChangedLine(f, lines) && !slices.Contains(rules, f.Rule) {
+			rules = append(rules, f.Rule)
 		}
 	}
 	slices.Sort(rules)
@@ -54,7 +68,15 @@ func TestRaceHoldout(t *testing.T) {
 	}
 	for _, mode := range []struct{ name, rules string }{{"default", ""}, {"extended", benchRules}} {
 		t.Run(mode.name, func(t *testing.T) {
+			stats := filepath.Join(t.TempDir(), "stats.jsonl")
+			t.Setenv("GOTCHA_RACES_STATS", stats)
+			defer logSummaryTruncations(t, stats)
+
+			logEvalEnv(t, currentEvalEnv(mode.rules, "false"))
+			start := time.Now()
 			var complete, before, after, cleared int
+			byClassTotal := make(map[string]int)
+			byClassCleared := make(map[string]int)
 			for _, r := range holdout {
 				t.Run(r.repo+"/"+r.commit[:10], func(t *testing.T) {
 					repo := filepath.Join(root, r.repo)
@@ -82,18 +104,27 @@ func TestRaceHoldout(t *testing.T) {
 					}
 					a, b := match(r.commit+"^"), match(r.commit)
 					complete++
+					byClassTotal[r.class]++
 					before += len(a)
 					after += len(b)
+					caseCleared := false
 					for _, rule := range a {
 						if !slices.Contains(b, rule) {
 							cleared++
+							caseCleared = true
 							t.Logf("%s only before", rule)
 						}
 					}
-
+					if caseCleared {
+						byClassCleared[r.class]++
+					}
 				})
 			}
-			t.Logf("%d complete, %d case/rule pairs before, %d after, %d only before", complete, before, after, cleared)
+			for _, class := range slices.Sorted(maps.Keys(byClassTotal)) {
+				t.Logf("  class %-8s %d of %d cleared", class, byClassCleared[class], byClassTotal[class])
+			}
+			t.Logf("%d complete, %d case/rule pairs before, %d after, %d only before (elapsed=%s proc_peak_rss=%dMiB)",
+				complete, before, after, cleared, time.Since(start).Round(time.Millisecond), peakRSSMiB())
 		})
 	}
 }

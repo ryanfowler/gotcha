@@ -12,13 +12,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // precisionLedger is the file that holds the reviewed findings of the
 // default rules in real code.
 const precisionLedger = "testdata/precision.json"
+
+// optInPrecisionLedger holds reviewed findings for opt-in race/lock rules.
+const optInPrecisionLedger = "testdata/precision_optin.json"
+
+// optInRules are the opt-in race and lock rules tracked separately from defaults.
+const optInRules = "protected-data,mixed-atomic-access,unlocked-access-outlier"
 
 // ledger maps the name of a module to its reviewed findings.
 type ledger map[string]*ledgerModule
@@ -107,20 +112,22 @@ func TestPrecision(t *testing.T) {
 		modules = append(modules, module{e.Name(), dir, "./...", revision(dir)})
 	}
 
+	logEvalEnv(t, currentEvalEnv("", "default"))
+
 	// The analysis also counts where it stays silent; see logSilence.
 	stats := filepath.Join(t.TempDir(), "stats.jsonl")
 	t.Setenv("GOTCHA_RACES_STATS", stats)
 	defer logSilence(t, stats)
 
 	start := time.Now()
-	var total, wrong int
+	var total, wrong, analyzed, skipped int
 	byRule := make(map[string]int)
 	byRuleWrong := make(map[string]int)
 	defer func() {
 		var ms runtime.MemStats
 		runtime.ReadMemStats(&ms)
-		t.Logf("%d findings, %d of them in correct code (elapsed %s, total alloc %d MiB, sys %d MiB)",
-			total, wrong, time.Since(start).Round(time.Millisecond), ms.TotalAlloc>>20, ms.Sys>>20)
+		t.Logf("%d findings, %d of them in correct code (modules=%d skipped=%d elapsed=%s total_alloc=%dMiB sys=%dMiB proc_peak_rss=%dMiB)",
+			total, wrong, analyzed, skipped, time.Since(start).Round(time.Millisecond), ms.TotalAlloc>>20, ms.Sys>>20, peakRSSMiB())
 		for _, rule := range slices.Sorted(maps.Keys(byRule)) {
 			t.Logf("  rule %-24s %4d (%d wrong)", rule, byRule[rule], byRuleWrong[rule])
 		}
@@ -133,8 +140,10 @@ func TestPrecision(t *testing.T) {
 				want = &ledgerModule{}
 			}
 			if want.Skip != "" {
+				skipped++
 				t.Skip(want.Skip)
 			}
+			analyzed++
 			if want.Commit != "" && want.Commit != m.commit {
 				t.Logf("the module is at revision %s; the review was at %s", m.commit, want.Commit)
 			}
@@ -171,9 +180,106 @@ func TestPrecision(t *testing.T) {
 	}
 }
 
+// TestPrecisionOptIn measures precision of the opt-in race/lock rules against
+// the separate opt-in review ledger (testdata/precision_optin.json).
+func TestPrecisionOptIn(t *testing.T) {
+	corpus := os.Getenv("GOTCHA_CORPUS")
+	if corpus == "" {
+		t.Skip("GOTCHA_CORPUS is not set")
+	}
+	corpus, err := filepath.Abs(corpus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewed := readLedgerFile(t, optInPrecisionLedger)
+	logEvalEnv(t, currentEvalEnv(optInRules, "default"))
+
+	stats := filepath.Join(t.TempDir(), "stats.jsonl")
+	t.Setenv("GOTCHA_RACES_STATS", stats)
+	defer logSummaryTruncations(t, stats)
+
+	entries, err := os.ReadDir(corpus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	var total, wrong, unreviewed, analyzed, skipped int
+	byRule := make(map[string]int)
+	byRuleWrong := make(map[string]int)
+	defer func() {
+		t.Logf("opt-in: %d findings (%d wrong, %d unreviewed, modules=%d skipped=%d elapsed=%s proc_peak_rss=%dMiB)",
+			total, wrong, unreviewed, analyzed, skipped, time.Since(start).Round(time.Millisecond), peakRSSMiB())
+		for _, rule := range slices.Sorted(maps.Keys(byRule)) {
+			t.Logf("  rule %-24s %4d (%d wrong)", rule, byRule[rule], byRuleWrong[rule])
+		}
+	}()
+
+	for _, e := range entries {
+		dir := filepath.Join(corpus, e.Name())
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err != nil {
+			continue
+		}
+		commit := revision(dir)
+		t.Run(e.Name(), func(t *testing.T) {
+			want := reviewed[e.Name()]
+			if want == nil {
+				want = &ledgerModule{}
+			}
+			if want.Skip != "" {
+				skipped++
+				t.Skip(want.Skip)
+			}
+			analyzed++
+			if want.Commit != "" && want.Commit != commit {
+				t.Logf("the module is at revision %s; the review was at %s", commit, want.Commit)
+			}
+			seen := make(map[string]bool)
+			for _, f := range rulesFindings(t, dir, "./...", optInRules) {
+				total++
+				byRule[f.Rule]++
+				rel, err := filepath.Rel(dir, f.File)
+				if err != nil {
+					t.Fatal(err)
+				}
+				key := ledgerFinding{Rule: f.Rule, File: filepath.ToSlash(rel), Symbol: f.Symbol, Code: sourceLine(t, f.File, f.Line)}.key()
+				seen[key] = true
+				i := slices.IndexFunc(want.Findings, func(w ledgerFinding) bool { return w.key() == key })
+				switch {
+				case i >= 0 && want.Findings[i].Wrong:
+					wrong++
+					byRuleWrong[f.Rule]++
+				case i < 0:
+					unreviewed++
+					t.Logf("unreviewed opt-in candidate: %s:%d: %s [%s]", rel, f.Line, f.Message, f.Rule)
+				}
+			}
+			for _, w := range want.Findings {
+				if seen[w.key()] {
+					continue
+				}
+				if want.Commit == commit {
+					t.Errorf("reviewed opt-in finding is not reported: %s", w.key())
+				} else {
+					t.Logf("reviewed opt-in finding is not reported at revision %s (reviewed at %s): %s", commit, want.Commit, w.key())
+				}
+			}
+		})
+	}
+}
+
+// TestOptInLedger checks the opt-in review ledger structure.
+func TestOptInLedger(t *testing.T) {
+	validateLedger(t, readLedgerFile(t, optInPrecisionLedger))
+}
+
 // TestLedger checks the ledger itself.
 func TestLedger(t *testing.T) {
-	for name, m := range readLedger(t) {
+	validateLedger(t, readLedger(t))
+}
+
+func validateLedger(t *testing.T, l ledger) {
+	t.Helper()
+	for name, m := range l {
 		if m.Skip == "" && m.Commit == "" {
 			t.Errorf("%s: no commit", name)
 		}
@@ -195,13 +301,18 @@ func TestLedger(t *testing.T) {
 
 func readLedger(t *testing.T) ledger {
 	t.Helper()
-	data, err := os.ReadFile(precisionLedger)
+	return readLedgerFile(t, precisionLedger)
+}
+
+func readLedgerFile(t *testing.T, path string) ledger {
+	t.Helper()
+	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var l ledger
 	if err := json.Unmarshal(data, &l); err != nil {
-		t.Fatalf("%s: %v", precisionLedger, err)
+		t.Fatalf("%s: %v", path, err)
 	}
 	return l
 }
@@ -212,36 +323,13 @@ func readLedger(t *testing.T) ledger {
 // with -v to see the numbers. They tell which rule keeps the most pairs
 // silent; see races.Stats for each number.
 func logSilence(t *testing.T, file string) {
-	data, err := os.ReadFile(file)
+	total, err := readRaceStats(file)
 	if err != nil {
 		t.Logf("no measurement: %v", err)
 		return
 	}
-	total := races.Stats{Pairs: make(map[string]int)}
-	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
-		var one races.Stats
-		if err := json.Unmarshal([]byte(line), &one); err != nil {
-			t.Errorf("%s: %v", file, err)
-			return
-		}
-		for why, n := range one.Pairs {
-			total.Pairs[why] += n
-		}
-		total.Conditional += one.Conditional
-		total.UnknownGo += one.UnknownGo
-		total.InterfaceCalls += one.InterfaceCalls
-		total.FuncValueCalls += one.FuncValueCalls
-		total.TruncatedAccesses += one.TruncatedAccesses
-		total.TruncatedSpawns += one.TruncatedSpawns
-		total.TruncatedFacts += one.TruncatedFacts
-		total.RefinedSummaries += one.RefinedSummaries
-	}
-	reasons := slices.Sorted(maps.Keys(total.Pairs))
-	slices.SortStableFunc(reasons, func(a, b string) int { return total.Pairs[b] - total.Pairs[a] })
 	t.Log("pairs of accesses to the same memory, by the result of the check:")
-	for _, why := range reasons {
-		t.Logf("  %-10s %6d", why, total.Pairs[why])
-	}
+	logRankedReasons(t, total.Pairs)
 	t.Log("code that the analysis did not follow:")
 	t.Logf("  %-34s %6d", "accesses under a condition", total.Conditional)
 	t.Logf("  %-34s %6d", "go statements, function not known", total.UnknownGo)
@@ -258,9 +346,19 @@ func logSilence(t *testing.T, file string) {
 // test fails if the analysis does not complete.
 func defaultFindings(t *testing.T, dir, pattern string) []report.Finding {
 	t.Helper()
+	return rulesFindings(t, dir, pattern, "")
+}
+
+func rulesFindings(t *testing.T, dir, pattern, rules string) []report.Finding {
+	t.Helper()
 	out := filepath.Join(t.TempDir(), "findings.json")
 	t.Chdir(dir)
-	status, _, errOut := gotcha(t, "-config=", "-format=json", "-out="+out, pattern)
+	args := []string{"-config=", "-format=json", "-out=" + out}
+	if rules != "" {
+		args = append(args, "-enable="+rules)
+	}
+	args = append(args, pattern)
+	status, _, errOut := gotcha(t, args...)
 	if status != exitClean && status != exitFindings {
 		t.Fatalf("the analysis did not complete (status %d): %s", status, firstLine(errOut))
 	}
