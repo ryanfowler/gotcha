@@ -33,6 +33,7 @@ func (s *RaceSummary) String() string {
 
 // RaceAccess is one parameter- or result-rooted memory, channel, or test access.
 type RaceAccess struct {
+	AppendLen   int64 // number of elements appended to a slice argument
 	ParamIdx    int
 	IsResult    bool
 	Path        string

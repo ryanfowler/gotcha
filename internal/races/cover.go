@@ -48,15 +48,16 @@ type resultAccess struct {
 
 // coverKey identifies the accesses that are interchangeable for a caller.
 type coverKey struct {
-	root   ssa.Value
-	path   string
-	use    use
-	write  bool
-	atomic bool
+	appendLen int64
+	root      ssa.Value
+	path      string
+	use       use
+	write     bool
+	atomic    bool
 }
 
 func keyOf(a *access) coverKey {
-	return coverKey{root: a.loc.Root, path: a.loc.Path, use: a.use, write: a.write, atomic: a.atomic}
+	return coverKey{appendLen: a.appendLen, root: a.loc.Root, path: a.loc.Path, use: a.use, write: a.write, atomic: a.atomic}
 }
 
 // certain returns the accesses that every call of s makes. The caller must not change the result.

@@ -2360,3 +2360,57 @@ func Safe() int { var n int; dep.Skip(&n); return n }
 		}
 	}
 }
+
+func TestAppendDependency(t *testing.T) {
+	module(t, map[string]string{
+		"dep/dep.go": `package dep
+func Add(s []int) []int { return append(s, 1, 2) }
+func At(s []int) { _ = append(s[1:2], 9) }
+func Array(p *[4]int) { _ = append(p[:2], 3) }
+func New() *[4]int {
+ p:=new([4]int)
+ go Array(p)
+ return p
+}
+`,
+		"root/root.go": `package root
+import "example.com/demo/dep"
+func Race() int {
+ s:=make([]int, 4)
+ go dep.Add(s[:1])
+ return s[2]
+}
+func Safe() int {
+ s:=make([]int, 4)
+ go dep.Add(s[:1:2])
+ return s[2]
+}
+func Reslice() int {
+ s:=make([]int,4)
+ go dep.At(s)
+ return s[2]
+}
+func Array() int {
+ p:=new([4]int)
+ go dep.Array(p)
+ return p[2]
+}
+func Returned() int {
+ p:=dep.New()
+ return p[2]
+}
+`,
+	})
+	cache := t.TempDir()
+	for _, pattern := range []string{"./root", "./...", "./root"} {
+		status, out, errOut := gotcha(t, "-enable=goroutine-race", "-cache-dir="+cache, pattern)
+		if status != exitFindings || strings.Contains(out, "root.go:11:") {
+			t.Fatalf("%s: status=%d out=%q err=%q", pattern, status, out, errOut)
+		}
+		for _, line := range []string{"6", "16", "21", "25"} {
+			if !strings.Contains(out, "root.go:"+line+":") {
+				t.Errorf("%s: missing race on line %s in %q", pattern, line, out)
+			}
+		}
+	}
+}

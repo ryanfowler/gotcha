@@ -59,7 +59,8 @@ func (c *checker) checkGoroutines(s *summary) {
 	found := func(x, y access, trigger, msg string, evidence []report.Evidence) {
 		done = append(done, x)
 		// Another function can call the same code and see the same race.
-		pair := [2]token.Pos{min(x.pos, y.pos), max(x.pos, y.pos)}
+		xp, yp := x.reportPos(), y.reportPos()
+		pair := [2]token.Pos{min(xp, yp), max(xp, yp)}
 		if !c.pairs[pair] {
 			c.pairs[pair] = true
 			rule, title := report.RuleGoroutineRace, fmt.Sprintf("data race on %s", x.loc)
@@ -75,7 +76,11 @@ func (c *checker) checkGoroutines(s *summary) {
 				tr.Record(c.pass.Fset.Position(x.pos), rule+" candidate before report filters")
 				tr.Record(c.pass.Fset.Position(y.pos), rule+" candidate before report filters")
 			}
-			f := c.emit(s.fn, rule, y.pos, x.loc.String(), title, msg, evidence)
+			if x.appendLen != 0 || y.appendLen != 0 {
+				msg += ". The append reuses spare capacity in the shared backing array. Clip the destination slice before appending or synchronize the accesses."
+				title = "append races on the backing array at " + x.loc.String()
+			}
+			f := c.emit(s.fn, rule, yp, x.loc.String(), title, msg, evidence)
 			if f == nil {
 				return
 			}
@@ -88,10 +93,13 @@ func (c *checker) checkGoroutines(s *summary) {
 			}
 		}
 	}
-	// overlap reports whether x and y use the same memory in a way that
-	// needs an order. settled reports whether that memory has a finding.
-	overlap := func(x, y access) bool {
-		return x.use == y.use && (x.write || y.write) && !(x.atomic && y.atomic) && x.loc.Overlaps(y.loc)
+	// conflict resolves an append to the shared element before checking
+	// order and deciding whether the memory already has a finding.
+	conflict := func(x, y access) (access, access, bool) {
+		if x.appendLen != 0 || y.appendLen != 0 {
+			return c.appendConflict(x, y)
+		}
+		return x, y, x.use == y.use && (x.write || y.write) && !(x.atomic && y.atomic) && x.loc.Overlaps(y.loc)
 	}
 	settled := func(x, y access) bool {
 		return slices.ContainsFunc(done, func(d access) bool {
@@ -137,7 +145,8 @@ func (c *checker) checkGoroutines(s *summary) {
 					}
 					continue
 				}
-				if !overlap(x, y) || strings.Contains(x.loc.Path, "[?]") && engine.SameSweep(y.at, g.at) {
+				x, y, ok := conflict(x, y)
+				if !ok || strings.Contains(x.loc.Path, "[?]") && engine.SameSweep(y.at, g.at) {
 					continue
 				}
 				if settled(x, y) {
@@ -197,7 +206,8 @@ func (c *checker) checkGoroutines(s *summary) {
 					continue
 				}
 				for _, y := range live[j] {
-					if !overlap(x, y) {
+					x, y, ok := conflict(x, y)
+					if !ok {
 						continue
 					}
 					if settled(x, y) {

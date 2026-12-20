@@ -152,6 +152,12 @@ func (l Location) Birth() ssa.Instruction {
 	return birth
 }
 
+// WithRootName changes the display name without changing memory identity.
+func (l Location) WithRootName(name string) Location {
+	l.name = name
+	return l
+}
+
 // String returns the location as the source code writes it, such as
 // "s.count". A root without a name is shown as its type.
 func (l Location) String() string {
