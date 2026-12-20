@@ -30,6 +30,20 @@ func (c *checker) relay(s *summary) {
 	}
 }
 
+func withinRefinedBudget(s *summary) bool {
+	if len(s.spawns) == 0 {
+		return false
+	}
+	totalSpawnAcc := 0
+	for _, g := range s.spawns {
+		totalSpawnAcc += len(g.accesses)
+	}
+	if totalSpawnAcc > maxRefinedSpawnAccesses {
+		return false
+	}
+	return totalSpawnAcc*(len(s.accesses)+totalSpawnAcc) <= maxRefinedPairs
+}
+
 // checkGoroutines reports the races between the goroutines that the
 // function of s and its callees start, and between these goroutines and
 // the function itself.
@@ -37,7 +51,16 @@ func (c *checker) checkGoroutines(s *summary) {
 	if s == nil || len(s.spawns) == 0 {
 		return
 	}
+	// Always relay the cached summary first so exportFacts matches FactsOnly.
 	c.relay(s)
+	if (s.localTruncatedAccesses || s.localTruncatedSpawns) && c.refinements < maxRefinements {
+		c.refinements++
+		if refined := c.refineSummary(s.fn, s.ctx); refined != nil && withinRefinedBudget(refined) {
+			s = refined
+			c.relay(s)
+			c.meter.refined(s.fn.Pos())
+		}
+	}
 	self := make([]access, 0, len(s.accesses))
 	entry := c.locks[s.fn]
 	for _, y := range s.accesses {

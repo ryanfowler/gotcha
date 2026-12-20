@@ -66,17 +66,28 @@ type Stats struct {
 	// not known, in the functions that the analysis follows.
 	InterfaceCalls int `json:"interfaceCalls"`
 	FuncValueCalls int `json:"funcValueCalls"`
+	// TruncatedAccesses, TruncatedSpawns, and TruncatedFacts count where
+	// summary or fact size bounds omitted evidence. RefinedSummaries counts
+	// truncated starter summaries re-analyzed with a larger budget.
+	TruncatedAccesses int `json:"truncatedAccesses,omitempty"`
+	TruncatedSpawns   int `json:"truncatedSpawns,omitempty"`
+	TruncatedFacts    int `json:"truncatedFacts,omitempty"`
+	RefinedSummaries  int `json:"refinedSummaries,omitempty"`
 }
 
 // meter collects the numbers of Stats for one package. A nil meter
 // collects nothing.
 type meter struct {
-	guarded     map[token.Pos]bool
-	pairs       map[pairKey]silence
-	conditional map[token.Pos]bool
-	unknownGo   map[token.Pos]bool
-	interfaces  map[token.Pos]bool
-	funcValues  map[token.Pos]bool
+	guarded           map[token.Pos]bool
+	pairs             map[pairKey]silence
+	conditional       map[token.Pos]bool
+	unknownGo         map[token.Pos]bool
+	interfaces        map[token.Pos]bool
+	funcValues        map[token.Pos]bool
+	truncatedAccesses map[token.Pos]bool
+	truncatedSpawns   map[token.Pos]bool
+	truncatedFacts    map[token.Pos]bool
+	refinedSummaries  map[token.Pos]bool
 }
 
 // newMeter returns a meter if the measurement is on, and nil if not.
@@ -87,12 +98,16 @@ func newMeter(cfg Config) *meter {
 		return nil
 	}
 	return &meter{
-		guarded:     make(map[token.Pos]bool),
-		pairs:       make(map[pairKey]silence),
-		conditional: make(map[token.Pos]bool),
-		unknownGo:   make(map[token.Pos]bool),
-		interfaces:  make(map[token.Pos]bool),
-		funcValues:  make(map[token.Pos]bool),
+		guarded:           make(map[token.Pos]bool),
+		pairs:             make(map[pairKey]silence),
+		conditional:       make(map[token.Pos]bool),
+		unknownGo:         make(map[token.Pos]bool),
+		interfaces:        make(map[token.Pos]bool),
+		funcValues:        make(map[token.Pos]bool),
+		truncatedAccesses: make(map[token.Pos]bool),
+		truncatedSpawns:   make(map[token.Pos]bool),
+		truncatedFacts:    make(map[token.Pos]bool),
+		refinedSummaries:  make(map[token.Pos]bool),
 	}
 }
 
@@ -124,6 +139,30 @@ func (m *meter) pair(x, y access, why silence) {
 func (m *meter) dropped(a access) {
 	if m != nil {
 		m.conditional[a.pos] = true
+	}
+}
+
+func (m *meter) truncatedAccess(pos token.Pos) {
+	if m != nil && pos.IsValid() {
+		m.truncatedAccesses[pos] = true
+	}
+}
+
+func (m *meter) truncatedSpawn(pos token.Pos) {
+	if m != nil && pos.IsValid() {
+		m.truncatedSpawns[pos] = true
+	}
+}
+
+func (m *meter) truncatedFact(pos token.Pos) {
+	if m != nil && pos.IsValid() {
+		m.truncatedFacts[pos] = true
+	}
+}
+
+func (m *meter) refined(pos token.Pos) {
+	if m != nil && pos.IsValid() {
+		m.refinedSummaries[pos] = true
 	}
 }
 
@@ -165,12 +204,16 @@ func (m *meter) write(pkg string) {
 
 func (m *meter) append(pkg string) error {
 	stats := Stats{
-		Package:        pkg,
-		Pairs:          make(map[string]int),
-		Conditional:    len(m.conditional),
-		UnknownGo:      len(m.unknownGo),
-		InterfaceCalls: len(m.interfaces),
-		FuncValueCalls: len(m.funcValues),
+		Package:           pkg,
+		Pairs:             make(map[string]int),
+		Conditional:       len(m.conditional),
+		UnknownGo:         len(m.unknownGo),
+		InterfaceCalls:    len(m.interfaces),
+		FuncValueCalls:    len(m.funcValues),
+		TruncatedAccesses: len(m.truncatedAccesses),
+		TruncatedSpawns:   len(m.truncatedSpawns),
+		TruncatedFacts:    len(m.truncatedFacts),
+		RefinedSummaries:  len(m.refinedSummaries),
 	}
 	for _, why := range m.pairs {
 		stats.Pairs[silenceNames[why]]++

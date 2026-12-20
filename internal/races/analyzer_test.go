@@ -1,8 +1,10 @@
 package races_test
 
 import (
+	"fmt"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/analysis"
@@ -3631,4 +3633,136 @@ func CloseOnlyCommaOkSafe(bad bool) int {
 		},
 	})
 	analysistest.Run(t, dir, diagOnly(a), "p")
+}
+
+func TestSelectiveRefinement(t *testing.T) {
+	var depFields, depWrites strings.Builder
+	for i := range 50 {
+		fmt.Fprintf(&depFields, "\tF%d int\n", i)
+		fmt.Fprintf(&depWrites, "\tb.F%d = %d\n", i, i)
+	}
+	var preStarters strings.Builder
+	for i := range 20 {
+		fmt.Fprintf(&preStarters, "func Pre%d(b *dep.Big) { go dep.Touch(b) }\n", i)
+	}
+	var fields, writes, spawns strings.Builder
+	for i := range 220 {
+		fmt.Fprintf(&fields, "\tf%d int\n", i)
+		fmt.Fprintf(&writes, "\tb.f%d = %d\n", i, i)
+	}
+	for i := range 44 {
+		fmt.Fprintf(&spawns, "\tgo func(i int) { _ = i }(%d)\n", i)
+	}
+	depSrc := fmt.Sprintf("package dep\ntype Big struct {\n%s}\nfunc Touch(b *Big) {\n%s}\n", depFields.String(), depWrites.String())
+	src := fmt.Sprintf(`package p
+
+import (
+	"dep"
+	"sync"
+)
+
+%s
+type Big struct {
+%s	target int
+	mu     sync.Mutex
+	safe   int
+}
+
+func touchMany(b *Big) {
+%s	b.target = 1
+}
+
+func touchManySafe(b *Big) {
+%s	b.mu.Lock()
+	b.safe = 1
+	b.mu.Unlock()
+}
+
+func RacePastDefaultLimit() int {
+	var b Big
+	go touchMany(&b)
+	return b.target // want `+"`"+`b\.target is read here and written`+"`"+`
+}
+
+func SafePastDefaultLimit() int {
+	var b Big
+	go touchManySafe(&b)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.safe
+}
+
+func RacePastSpawnLimit() int {
+	var x int
+%s	go func() { x = 1 }()
+	return x // want `+"`"+`x is read here and written`+"`"+`
+}
+`, preStarters.String(), fields.String(), writes.String(), writes.String(), spawns.String())
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"dep/dep.go": depSrc,
+		"p/p.go":     src,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := races.NewAnalyzer(races.Config{
+		Rules: map[string]bool{report.RuleGoroutineRace: true},
+	})
+	analysistest.Run(t, dir, diagOnly(a), "dep", "p")
+}
+
+func TestFactsOnlyParityTruncatedStarter(t *testing.T) {
+	var fields, writes strings.Builder
+	for i := range 220 {
+		fmt.Fprintf(&fields, "\tF%d int\n", i)
+		fmt.Fprintf(&writes, "\tb.F%d = %d\n", i, i)
+	}
+	src := fmt.Sprintf(`package p
+
+type Big struct {
+%s}
+
+func touch(b *Big) {
+%s}
+
+func Start(b *Big, cancel func()) {
+	done := make(chan struct{})
+	go func() {
+		touch(b)
+		close(done)
+	}()
+	go func() {
+		<-done
+		cancel()
+	}()
+}
+`, fields.String(), writes.String())
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"p/p.go": src})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	run := func(factsOnly bool) map[string]*facts.RaceSummary {
+		a := races.NewAnalyzer(races.Config{
+			Rules:     map[string]bool{report.RuleGoroutineRace: true},
+			FactsOnly: factsOnly,
+		})
+		res := analysistest.Run(discard{t}, dir, a, "p")
+		out := make(map[string]*facts.RaceSummary)
+		for _, r := range res {
+			for _, f := range r.Pass.AllObjectFacts() {
+				if rs, ok := f.Fact.(*facts.RaceSummary); ok {
+					out[f.Object.Name()] = rs
+				}
+			}
+		}
+		return out
+	}
+	full := run(false)
+	only := run(true)
+	if !reflect.DeepEqual(full, only) {
+		t.Fatalf("FactsOnly parity mismatch on truncated starter:\nfull: %+v\nonly: %+v", full["Start"], only["Start"])
+	}
 }

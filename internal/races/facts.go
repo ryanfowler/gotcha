@@ -119,14 +119,17 @@ func (c *checker) exportFacts() {
 		}
 		if s := c.summary(fn, nil); s != nil {
 			rs.Ends = s.ends
+			rs.TruncatedAccesses = s.localTruncatedAccesses || s.factTruncatedAccesses
+			rs.TruncatedSpawns = s.localTruncatedSpawns || s.factTruncatedSpawns
 			if len(s.accesses) > 0 || len(s.spawns) > 0 {
 				retObjs := c.returnedObjects(s)
 				for _, a := range c.certain(s) {
 					if ra, ok := encodeAccess(fn, retObjs, a, s.freeAt(a.at), s.afterAt(a.at)); ok {
-						rs.Accesses = append(rs.Accesses, ra)
 						if len(rs.Accesses) >= maxFactAccesses {
+							rs.TruncatedAccesses = true
 							break
 						}
+						rs.Accesses = append(rs.Accesses, ra)
 					}
 				}
 				c.markCertainSpawns(s)
@@ -135,9 +138,6 @@ func (c *checker) exportFacts() {
 					// a starter with several. A caller cannot add to that.
 					if g.uncertain || g.how.several() {
 						continue
-					}
-					if len(rs.Spawns) >= maxFactSpawns {
-						break
 					}
 					var spAccesses []facts.RaceAccess
 					for _, a := range g.accesses {
@@ -148,14 +148,19 @@ func (c *checker) exportFacts() {
 							continue
 						}
 						if ra, ok := encodeAccess(fn, retObjs, a, everySignal, 0); ok {
-							spAccesses = append(spAccesses, ra)
 							if len(spAccesses) >= maxFactAccesses {
+								rs.TruncatedAccesses = true
 								break
 							}
+							spAccesses = append(spAccesses, ra)
 						}
 					}
 					if len(spAccesses) == 0 {
 						continue
+					}
+					if len(rs.Spawns) >= maxFactSpawns {
+						rs.TruncatedSpawns = true
+						break
 					}
 					rs.Spawns = append(rs.Spawns, facts.RaceSpawn{
 						Starts:          uint16(s.freeAt(g.at) & g.starts),
@@ -171,7 +176,8 @@ func (c *checker) exportFacts() {
 			}
 		}
 		if rs.Acquire == 0 && rs.Release == 0 && rs.Through == uint16(everySignal) && !rs.Ends &&
-			rs.PoolPutParam == 0 && len(rs.Accesses) == 0 && len(rs.Spawns) == 0 && len(rs.Callbacks) == 0 {
+			rs.PoolPutParam == 0 && !rs.TruncatedAccesses && !rs.TruncatedSpawns &&
+			len(rs.Accesses) == 0 && len(rs.Spawns) == 0 && len(rs.Callbacks) == 0 {
 			c.pass.ExportObjectFact(obj, pureRaceSummary)
 		} else {
 			// Copy to a fresh variable so rs stays stack-allocated in the pure case above.
@@ -613,7 +619,11 @@ func (o *orders) lookupFact(fn *ssa.Function, accesses bool) (*facts.RaceSummary
 	var res *facts.RaceSummary
 	if o.pass.ImportObjectFact(obj, &rs) {
 		if accessOnly {
-			rs = facts.RaceSummary{Through: uint16(everySignal), Accesses: rs.Accesses}
+			rs = facts.RaceSummary{
+				Through:           uint16(everySignal),
+				TruncatedAccesses: rs.TruncatedAccesses,
+				Accesses:          rs.Accesses,
+			}
 		}
 		res = &rs
 	}
@@ -638,6 +648,14 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 	rs, ok := c.accessFact(callee)
 	if !ok {
 		return
+	}
+	if rs.TruncatedAccesses {
+		s.factTruncatedAccesses = true
+		c.meter.truncatedFact(call.Pos())
+	}
+	if rs.TruncatedSpawns {
+		s.factTruncatedSpawns = true
+		c.meter.truncatedFact(call.Pos())
 	}
 	_, isGo := call.(*ssa.Go)
 	_, isDefer := call.(*ssa.Defer)
@@ -702,7 +720,7 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 	callSplit := c.blockSplit(call.Block())
 	open := !c.prog.KnowsCallees(call)
 	decodeInto := func(dst []access, limit int, ras []facts.RaceAccess, callHeld heldLocks, extraRelease channel) []access {
-		if limit <= 0 || len(ras) == 0 {
+		if len(ras) == 0 {
 			return dst
 		}
 		added := 0
@@ -714,6 +732,11 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 			loc, ok := lc.Rebase(engine.Location{Path: ra.Path}, v)
 			if !ok {
 				continue
+			}
+			if added >= limit {
+				s.localTruncatedAccesses = true
+				c.meter.truncatedAccess(call.Pos())
+				break
 			}
 			aHeld := callHeld
 			if len(ra.Locks) > 0 || ra.UnknownLock {
@@ -753,14 +776,11 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 			applyBlockSplit(&a, callSplit)
 			dst = append(dst, a)
 			added++
-			if added == limit {
-				break
-			}
 		}
 		return dst
 	}
 	decode := func(ras []facts.RaceAccess, callHeld heldLocks, extraRelease channel) []access {
-		return decodeInto(nil, maxAccesses, ras, callHeld, extraRelease)
+		return decodeInto(nil, c.accessLimit(), ras, callHeld, extraRelease)
 	}
 	// Import callbacks passed to the foreign function.
 	if !rs.Ends || isGo {
@@ -784,6 +804,7 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 			if inner == nil {
 				continue
 			}
+			s.inheritTruncation(inner)
 			move := c.translator(s, call, inner, t)
 			var cbAccesses []access
 			for _, a := range inner.accesses {
@@ -820,18 +841,21 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 				continue
 			}
 			if rcb.Async || isGo {
-				if len(s.spawns) < maxSpawns {
+				if len(s.spawns) < c.spawnLimit() {
 					s.spawns = append(s.spawns, spawn{
 						at: call, pos: call.Pos(), body: t.fn, ctx: t.ctx,
 						starts: signals(rcb.Starts), leaves: signals(rcb.Leaves),
 						accesses: cbAccesses,
 					})
+				} else {
+					s.localTruncatedSpawns = true
+					c.meter.truncatedSpawn(call.Pos())
 				}
 			} else if isDefer {
 				s.addAtEnd(c, call.(*ssa.Defer), cbAccesses, held)
 			} else {
 				for _, a := range cbAccesses {
-					s.add(a)
+					s.add(c, a)
 				}
 			}
 		}
@@ -845,7 +869,9 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 			})
 		}
 		for _, g := range rs.Spawns {
-			if len(s.spawns) >= maxSpawns {
+			if len(s.spawns) >= c.spawnLimit() {
+				s.localTruncatedSpawns = true
+				c.meter.truncatedSpawn(call.Pos())
 				break
 			}
 			if ga := decode(g.Accesses, nil, 0); len(ga) > 0 {
@@ -863,12 +889,14 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 		s.addAtEnd(c, call.(*ssa.Defer), decode(ras, nil, 0), held)
 		return
 	}
-	s.accesses = decodeInto(s.accesses, 5*maxAccesses-len(s.accesses), ras, held[call], 0)
+	s.accesses = decodeInto(s.accesses, 5*c.accessLimit()-len(s.accesses), ras, held[call], 0)
 	if rs.Ends {
 		return
 	}
 	for _, g := range rs.Spawns {
-		if len(s.spawns) >= maxSpawns {
+		if len(s.spawns) >= c.spawnLimit() {
+			s.localTruncatedSpawns = true
+			c.meter.truncatedSpawn(call.Pos())
 			break
 		}
 		if ga := decode(g.Accesses, nil, 0); len(ga) > 0 {

@@ -216,6 +216,10 @@ func logSilence(t *testing.T, file string) {
 		total.UnknownGo += one.UnknownGo
 		total.InterfaceCalls += one.InterfaceCalls
 		total.FuncValueCalls += one.FuncValueCalls
+		total.TruncatedAccesses += one.TruncatedAccesses
+		total.TruncatedSpawns += one.TruncatedSpawns
+		total.TruncatedFacts += one.TruncatedFacts
+		total.RefinedSummaries += one.RefinedSummaries
 	}
 	reasons := slices.Sorted(maps.Keys(total.Pairs))
 	slices.SortStableFunc(reasons, func(a, b string) int { return total.Pairs[b] - total.Pairs[a] })
@@ -228,6 +232,10 @@ func logSilence(t *testing.T, file string) {
 	t.Logf("  %-34s %6d", "go statements, function not known", total.UnknownGo)
 	t.Logf("  %-34s %6d", "calls through an interface", total.InterfaceCalls)
 	t.Logf("  %-34s %6d", "calls of a function value", total.FuncValueCalls)
+	t.Logf("  %-34s %6d", "truncated access summaries", total.TruncatedAccesses)
+	t.Logf("  %-34s %6d", "truncated spawn summaries", total.TruncatedSpawns)
+	t.Logf("  %-34s %6d", "truncated imported facts", total.TruncatedFacts)
+	t.Logf("  %-34s %6d", "refined starter summaries", total.RefinedSummaries)
 }
 
 // defaultFindings runs the default rules on the packages of pattern in dir.
