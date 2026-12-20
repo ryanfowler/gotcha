@@ -183,6 +183,194 @@ func SafeHelperForcedGrowth() {
 	}()
 	_ = append(b, 2)
 }
+
+// --- Parameter prefix reslice and len(x)+k capacity ---
+
+func RaceParamPrefixReslice(s []int) {
+	if len(s) == 0 {
+		return
+	}
+	prefix := s[:len(s)-1]
+	go func() {
+		_ = append(prefix, 1)
+	}()
+	_ = append(prefix, 2) // want "append reuses spare capacity"
+}
+
+func RaceMakeZeroLenPlusK(items []int) {
+	s := make([]int, 0, len(items)+2)
+	go func() {
+		_ = append(s, 1)
+	}()
+	_ = append(s, 2) // want "append reuses spare capacity"
+}
+
+func RaceMakeLenToLenPlusK(items []int) {
+	s := make([]int, len(items), len(items)+2)
+	go func() {
+		_ = append(s, 1)
+	}()
+	_ = append(s, 2) // want "append reuses spare capacity"
+}
+
+func RaceMakeSubPrefix(n int) {
+	s := make([]int, n, n)
+	if len(s) == 0 {
+		return
+	}
+	sub := s[:len(s)-1]
+	go func() {
+		_ = append(sub, 1)
+	}()
+	_ = append(sub, 2) // want "append reuses spare capacity"
+}
+
+// Lower-bound cap(s) >= 2 does NOT make cap(s) > 2 impossible.
+func RaceCapGreaterThanLowerBound(items []int) {
+	s := make([]int, 0, len(items)+2)
+	if cap(s) > 2 {
+		go func() {
+			_ = append(s, 1)
+		}()
+		_ = append(s, 2) // want "append reuses spare capacity"
+	}
+}
+
+// Safe: three-index slice caps capacity at len(s)-1.
+func SafeParamPrefixThreeIndex(s []int) {
+	if len(s) == 0 {
+		return
+	}
+	prefix := s[:len(s)-1:len(s)-1]
+	go func() {
+		_ = append(prefix, 1)
+	}()
+	_ = append(prefix, 2)
+}
+
+// Safe: disjoint offsets [len(s)-2, len(s)-1) and [len(s)-1, len(s)).
+func SafeParamDisjointPrefixes(s []int) {
+	if len(s) < 2 {
+		return
+	}
+	a := s[:len(s)-2]
+	b := s[:len(s)-1]
+	go func() {
+		_ = append(a, 1)
+	}()
+	_ = append(b, 2)
+}
+
+// Safe: len(items) may be 0, so spare capacity is not guaranteed.
+func SafeMakeZeroLenOnly(items []int) {
+	s := make([]int, 0, len(items))
+	go func() {
+		_ = append(s, 1)
+	}()
+	_ = append(s, 2)
+}
+
+// Safe: arbitrary int n may be -2, so n+2 may be 0.
+func SafeMakeZeroArbitraryIntPlusK(n int) {
+	s := make([]int, 0, n+2)
+	go func() {
+		_ = append(s, 1)
+	}()
+	_ = append(s, 2)
+}
+
+// Safe: impossible guard (prefix has cap >= len + 1).
+func SafeParamImpossibleCapGuard(s []int) {
+	if len(s) == 0 {
+		return
+	}
+	prefix := s[:len(s)-1]
+	if len(prefix) == cap(prefix) {
+		go func() {
+			_ = append(prefix, 1)
+		}()
+		_ = append(prefix, 2)
+	}
+}
+
+// Safe: map length mutates between two len(m) calls, so cap(s) == len(s) == 1.
+func SafeMutatedMapLen() {
+	m := map[int]int{0: 1}
+	n := len(m)
+	delete(m, 0)
+	s := make([]int, n, len(m)+1)
+	go func() {
+		_ = append(s, 1)
+	}()
+	_ = append(s, 2)
+}
+
+// Safe: equal lower-bound guard cap(s) >= 2 is always true, so code after return is dead.
+func SafeEqualLowerBoundGuard(items []int) {
+	s := make([]int, 0, len(items)+2)
+	if cap(s) >= 2 {
+		return
+	}
+	go func() {
+		_ = append(s, 1)
+	}()
+	_ = append(s, 2)
+}
+
+// Safe: equal lower-bound guard with reversed operands (2 <= cap(s)).
+func SafeEqualLowerBoundGuardReversed(items []int) {
+	s := make([]int, 0, len(items)+2)
+	if 2 <= cap(s) {
+		return
+	}
+	go func() {
+		_ = append(s, 1)
+	}()
+	_ = append(s, 2)
+}
+
+// Race: three-index slice raising explicit cap on a lower-bound slice.
+func RaceLowerBoundThreeIndexCap(x []int) {
+	b := make([]int, 0, len(x)+2)
+	s := b[:0:3]
+	go func() {
+		_ = append(s, 1)
+	}()
+	_ = append(s, 2) // want "append reuses spare capacity"
+}
+
+// Race: non-zero low index with len(x)-1 high bound.
+func RaceParamNonZeroLowPrefix(x []int) {
+	if len(x) < 2 {
+		return
+	}
+	s := x[1 : len(x)-1]
+	go func() {
+		_ = append(s, 1)
+	}()
+	_ = append(s, 2) // want "append reuses spare capacity"
+}
+
+// Race: make([]int, 0, len(b)+2) where b := make([]int, n).
+func RaceMakeZeroLenOfMakeSlice(n int) {
+	b := make([]int, n)
+	s := make([]int, 0, len(b)+2)
+	go func() {
+		_ = append(s, 1)
+	}()
+	_ = append(s, 2) // want "append reuses spare capacity"
+}
+
+// Race: reslicing a constant-length slice derived from a lower-bound make.
+func RaceResliceConstantLenFromLowerBound(x []int) {
+	b := make([]int, 0, len(x)+2)
+	b = b[:2]
+	s := b[:len(b)-1]
+	go func() {
+		_ = append(s, 1)
+	}()
+	_ = append(s, 2) // want "append reuses spare capacity"
+}
 `,
 	})
 	if err != nil {
