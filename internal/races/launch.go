@@ -543,8 +543,11 @@ func (c *checker) deadLaunch(call ssa.CallInstruction, body *ssa.Function, at ss
 	dead := false
 	visitGuards(at, func(g guard) bool {
 		if !g.after {
-			runs, known := c.launchGuard(start, body, g)
-			dead = known && !runs
+			if runs, known := c.launchGuard(start, body, g); known {
+				dead = !runs
+			} else if runs, known, _ := c.evalInitInvariant(at, g); known {
+				dead = !runs
+			}
 		}
 		return !dead
 	})
