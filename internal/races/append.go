@@ -13,11 +13,67 @@ import (
 	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
-// sliceView uses absolute element offsets in a single backing array.
-// end and limit are the exclusive length and capacity bounds.
+// sliceView uses element offsets in a single backing array.
+// When sym is nil, start/end/limit are absolute constant offsets.
+// When sym is non-nil, end/limit are offsets relative to symbolic base sym
+// (used for dynamic makes such as make([]T, n, n+k) and reslices s[:n+a:n+b]).
 type sliceView struct {
 	array             ssa.Value
+	sym               ssa.Value
 	start, end, limit int64
+}
+
+const maxLinearOffset = 1 << 20
+
+func isSafeIndexInt(t types.Type) bool {
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && (b.Kind() == types.Int || b.Kind() == types.Int64)
+}
+
+// parseLinear decomposes v into (sym, offset, ok) representing sym + offset
+// (with sym == nil for a pure integer constant). To avoid wraparound on small
+// integer types, symbolic arithmetic is restricted to int/int64 with small
+// non-negative additive offsets.
+func parseLinear(v ssa.Value) (ssa.Value, int64, bool) {
+	return parseLinearDepth(v, 0)
+}
+
+func parseLinearDepth(v ssa.Value, depth int) (ssa.Value, int64, bool) {
+	if v == nil || depth > 4 {
+		return nil, 0, false
+	}
+	if k, ok := v.(*ssa.Const); ok && k.Value != nil && k.Value.Kind() == constant.Int {
+		n, exact := constant.Int64Val(k.Value)
+		return nil, n, exact && n >= 0 && n <= maxLinearOffset
+	}
+	if !isSafeIndexInt(v.Type()) {
+		return nil, 0, false
+	}
+	if bin, ok := v.(*ssa.BinOp); ok && bin.Op == token.ADD {
+		if k, ok := bin.Y.(*ssa.Const); ok && k.Value != nil && k.Value.Kind() == constant.Int {
+			if n, exact := constant.Int64Val(k.Value); exact && n >= 0 && n <= maxLinearOffset {
+				if sym, baseOff, bok := parseLinearDepth(bin.X, depth+1); bok && baseOff+n <= maxLinearOffset {
+					return sym, baseOff + n, true
+				}
+			}
+		}
+		if k, ok := bin.X.(*ssa.Const); ok && k.Value != nil && k.Value.Kind() == constant.Int {
+			if n, exact := constant.Int64Val(k.Value); exact && n >= 0 && n <= maxLinearOffset {
+				if sym, baseOff, bok := parseLinearDepth(bin.Y, depth+1); bok && baseOff+n <= maxLinearOffset {
+					return sym, baseOff + n, true
+				}
+			}
+		}
+		return nil, 0, false
+	}
+	if call, ok := v.(*ssa.Call); ok {
+		if b, ok := call.Call.Value.(*ssa.Builtin); ok && b.Name() == "len" && len(call.Call.Args) == 1 {
+			if ms, ok := call.Call.Args[0].(*ssa.MakeSlice); ok {
+				return parseLinearDepth(ms.Len, depth+1)
+			}
+		}
+	}
+	return v, 0, true
 }
 
 func bound(v ssa.Value, fallback int64) (int64, bool) {
@@ -36,7 +92,7 @@ func appendCount(src ssa.Value) (int64, bool) {
 	if k, ok := src.(*ssa.Const); ok && k.Value != nil && k.Value.Kind() == constant.String {
 		return int64(len(constant.StringVal(k.Value))), true
 	}
-	if view, ok := viewOf(src, 0); ok {
+	if view, ok := viewOf(src, 0); ok && view.sym == nil {
 		return view.end - view.start, true
 	}
 	return 0, false
@@ -65,25 +121,133 @@ func viewOf(v ssa.Value, depth int) (sliceView, bool) {
 			if !ok || n < 0 || base.end+n > base.limit {
 				return sliceView{}, false
 			}
-			return sliceView{base.array, base.start, base.end + n, base.limit}, true
+			return sliceView{base.array, base.sym, base.start, base.end + n, base.limit}, true
 		}
-	// Go SSA lowers a constant-capacity make to a slice of an array.
-	// A MakeSlice has a dynamic capacity, so leave it unresolved.
+		if callee := x.Call.StaticCallee(); callee != nil && !x.Call.IsInvoke() && callee.Pkg != nil && len(callee.Blocks) > 0 && callee.Signature.Results().Len() == 1 {
+			if view, ok := helperSliceView(callee, x.Call.Args, depth+1); ok {
+				return view, true
+			}
+		}
+	case *ssa.MakeSlice:
+		lenSym, lenOff, lok := parseLinear(x.Len)
+		capSym, capOff, cok := parseLinear(x.Cap)
+		if lok && cok && lenSym == capSym && capOff >= lenOff {
+			if lenSym == nil {
+				if lenOff >= 0 {
+					return sliceView{array: x, start: 0, end: lenOff, limit: capOff}, true
+				}
+			} else {
+				return sliceView{array: x, sym: lenSym, start: 0, end: lenOff, limit: capOff}, true
+			}
+		}
 	case *ssa.Slice:
 		base, ok := viewOf(x.X, depth+1)
 		if !ok {
+			return sliceView{}, false
+		}
+		if base.sym != nil {
+			// Dynamic symbolic slice: require low == 0 (or omitted), and high/max
+			// linear in base.sym.
+			if x.Low != nil {
+				if low, lok := bound(x.Low, 0); !lok || low != 0 {
+					return sliceView{}, false
+				}
+			}
+			hiOff := base.end
+			if x.High != nil {
+				hSym, ho, hok := parseLinear(x.High)
+				if !hok || hSym != base.sym {
+					return sliceView{}, false
+				}
+				hiOff = ho
+			}
+			maxOff := base.limit
+			if x.Max != nil {
+				mSym, mo, mok := parseLinear(x.Max)
+				if !mok || mSym != base.sym {
+					return sliceView{}, false
+				}
+				maxOff = mo
+			}
+			if hiOff <= maxOff && maxOff <= base.limit {
+				return sliceView{array: base.array, sym: base.sym, start: 0, end: hiOff, limit: maxOff}, true
+			}
 			return sliceView{}, false
 		}
 		low, lok := bound(x.Low, 0)
 		high, hok := bound(x.High, base.end-base.start)
 		max, mok := bound(x.Max, base.limit-base.start)
 		if lok && hok && mok && low <= high && high <= max && max <= base.limit-base.start {
-			return sliceView{base.array, base.start + low, base.start + high, base.start + max}, true
+			return sliceView{base.array, nil, base.start + low, base.start + high, base.start + max}, true
 		}
 	}
 	if ptr, ok := v.Type().Underlying().(*types.Pointer); ok {
 		if arr, ok := ptr.Elem().Underlying().(*types.Array); ok {
-			return sliceView{v, 0, arr.Len(), arr.Len()}, true
+			return sliceView{v, nil, 0, arr.Len(), arr.Len()}, true
+		}
+	}
+	return sliceView{}, false
+}
+
+// helperSliceView resolves a same-package helper function that unconditionally
+// returns one of its slice parameters (or a constant reslice of that parameter)
+// without any deferred functions that could mutate named results.
+func helperSliceView(callee *ssa.Function, args []ssa.Value, depth int) (sliceView, bool) {
+	if depth >= engine.MaxSteps {
+		return sliceView{}, false
+	}
+	// Reject helpers with any defer that could modify named results.
+	for _, b := range callee.Blocks {
+		for _, instr := range b.Instrs {
+			if _, isDefer := instr.(*ssa.Defer); isDefer {
+				return sliceView{}, false
+			}
+		}
+	}
+	var retVal ssa.Value
+	for _, b := range callee.Blocks {
+		if len(b.Instrs) == 0 || b == callee.Recover {
+			continue
+		}
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok || len(ret.Results) != 1 {
+			continue
+		}
+		v := engine.ReturnedValue(ret, 0)
+		if retVal != nil && retVal != v {
+			return sliceView{}, false
+		}
+		retVal = v
+	}
+	if retVal == nil {
+		return sliceView{}, false
+	}
+	// Peel at most one reslice around a parameter.
+	switch x := retVal.(type) {
+	case *ssa.Parameter:
+		for i, p := range callee.Params {
+			if p == x && i < len(args) {
+				return viewOf(args[i], depth+1)
+			}
+		}
+	case *ssa.Slice:
+		param, ok := x.X.(*ssa.Parameter)
+		if !ok {
+			return sliceView{}, false
+		}
+		for i, p := range callee.Params {
+			if p == param && i < len(args) {
+				base, ok := viewOf(args[i], depth+1)
+				if !ok || base.sym != nil {
+					return sliceView{}, false
+				}
+				low, lok := bound(x.Low, 0)
+				high, hok := bound(x.High, base.end-base.start)
+				max, mok := bound(x.Max, base.limit-base.start)
+				if lok && hok && mok && low <= high && high <= max && max <= base.limit-base.start {
+					return sliceView{base.array, nil, base.start + low, base.start + high, base.start + max}, true
+				}
+			}
 		}
 	}
 	return sliceView{}, false
@@ -105,6 +269,15 @@ func (c *checker) appendWrite(instr ssa.CallInstruction, lc engine.Locator, dst,
 	if view, known := viewOf(dst, 0); known {
 		if n > view.limit-view.end {
 			return access{}, false
+		}
+		if view.sym != nil {
+			// Dynamic symbolic slice: keep useAppend on dst so elementRange
+			// recovers (view.array, view.sym, view.end, view.end+n).
+			loc, ok := lc.Locate(dst)
+			if !ok {
+				return access{}, false
+			}
+			return access{at: instr, pos: instr.Pos(), loc: loc, use: useAppend, write: true, appendLen: n}, true
 		}
 		loc := engine.Location{Root: view.array, Path: indexPath(view.end)}
 		if _, isField := view.array.(*ssa.FieldAddr); isField {
@@ -149,57 +322,61 @@ func (c *checker) appendWrite(instr ssa.CallInstruction, lc engine.Locator, dst,
 // array value (when known), and half-open element interval [start, end).
 // Note: copy is only resolved when a.at is the builtin copy call itself, and
 // clear/copy on struct array fields are not resolved through the field fallback.
-func elementRange(a *access) (engine.Location, ssa.Value, int64, int64, bool) {
+func elementRange(a *access) (engine.Location, ssa.Value, ssa.Value, int64, int64, bool) {
 	path := a.loc.Path
 	switch a.use {
 	case useAppend:
 		if path != "" {
-			return engine.Location{}, nil, 0, 0, false
+			return engine.Location{}, nil, nil, 0, 0, false
 		}
 	case useMemory, useAppendAt:
 		if path == "" {
-			return engine.Location{}, nil, 0, 0, false
+			return engine.Location{}, nil, nil, 0, 0, false
 		}
 	default:
-		return engine.Location{}, nil, 0, 0, false
+		return engine.Location{}, nil, nil, 0, 0, false
 	}
 	v, ok := viewOf(a.loc.Root, 0)
 	if !ok {
 		if a.use == useAppendAt {
 			if prefix, idx, limit, ok := resolveFieldArray(a.loc.Root, path); ok {
 				if a.appendLen > 0 && idx+a.appendLen <= limit {
-					return engine.Location{Root: a.loc.Root, Path: prefix}, nil, idx, idx + a.appendLen, true
+					return engine.Location{Root: a.loc.Root, Path: prefix}, nil, nil, idx, idx + a.appendLen, true
 				}
 			}
 		}
-		return engine.Location{}, nil, 0, 0, false
+		return engine.Location{}, nil, nil, 0, 0, false
 	}
 	arrLoc, ok := (engine.Locator{}).Locate(v.array)
 	if !ok {
-		return engine.Location{}, nil, 0, 0, false
+		return engine.Location{}, nil, nil, 0, 0, false
 	}
 	if a.use == useAppend {
 		if a.appendLen > v.limit-v.end {
-			return engine.Location{}, nil, 0, 0, false
+			return engine.Location{}, nil, nil, 0, 0, false
 		}
-		return arrLoc, v.array, v.end, v.end + a.appendLen, true
+		return arrLoc, v.array, v.sym, v.end, v.end + a.appendLen, true
+	}
+	if v.sym != nil {
+		// Symbolic dynamic views only compare append intervals relative to v.sym.
+		return engine.Location{}, nil, nil, 0, 0, false
 	}
 	if a.use == useMemory && path == "[*]" {
 		if v.end <= v.start {
-			return engine.Location{}, nil, 0, 0, false
+			return engine.Location{}, nil, nil, 0, 0, false
 		}
-		return arrLoc, v.array, v.start, v.end, true
+		return arrLoc, v.array, nil, v.start, v.end, true
 	}
 	if a.use == useMemory && path == "[0..]" {
 		n, ok := copyAccessLen(a, v)
 		if !ok || n <= 0 {
-			return engine.Location{}, nil, 0, 0, false
+			return engine.Location{}, nil, nil, 0, 0, false
 		}
-		return arrLoc, v.array, v.start, v.start + n, true
+		return arrLoc, v.array, nil, v.start, v.start + n, true
 	}
 	steps, ok := engine.ParsePath(path)
 	if !ok || len(steps) == 0 || steps[0].Kind != engine.StepIndex {
-		return engine.Location{}, nil, 0, 0, false
+		return engine.Location{}, nil, nil, 0, 0, false
 	}
 	if len(steps) > 1 {
 		// The whole element includes inline fields and array elements,
@@ -207,24 +384,24 @@ func elementRange(a *access) (engine.Location, ssa.Value, int64, int64, bool) {
 		element := a.loc
 		element.Path = steps[0].String()
 		if a.use != useMemory || !element.Overlaps(a.loc) {
-			return engine.Location{}, nil, 0, 0, false
+			return engine.Location{}, nil, nil, 0, 0, false
 		}
 	}
 	idx := steps[0].Index
 	if idx < 0 || idx >= v.limit-v.start {
-		return engine.Location{}, nil, 0, 0, false
+		return engine.Location{}, nil, nil, 0, 0, false
 	}
 	start := v.start + idx
 	if a.use == useAppendAt {
 		if a.appendLen > v.limit-start {
-			return engine.Location{}, nil, 0, 0, false
+			return engine.Location{}, nil, nil, 0, 0, false
 		}
-		return arrLoc, v.array, start, start + a.appendLen, true
+		return arrLoc, v.array, nil, start, start + a.appendLen, true
 	}
 	if start >= v.end {
-		return engine.Location{}, nil, 0, 0, false
+		return engine.Location{}, nil, nil, 0, 0, false
 	}
-	return arrLoc, v.array, start, start + 1, true
+	return arrLoc, v.array, nil, start, start + 1, true
 }
 
 // resolveFieldArray walks root's type along path to the final constant index
@@ -336,18 +513,18 @@ func indexPath(i int64) string { return "[" + strconv.FormatInt(i, 10) + "]" }
 // appendConflict resolves copies of the two accesses to one element
 // in their intersection. Ordering uses the birth of the backing array.
 func (c *checker) appendConflict(x, y access) (access, access, bool) {
-	locA, rawA, aStart, aEnd, okA := elementRange(&x)
-	locB, rawB, bStart, bEnd, okB := elementRange(&y)
-	if okA && !okB {
+	locA, rawA, symA, aStart, aEnd, okA := elementRange(&x)
+	locB, rawB, symB, bStart, bEnd, okB := elementRange(&y)
+	if okA && !okB && symA == nil {
 		if bs, be, ok := memoryIndexInArray(&y, locA); ok {
-			locB, rawB, bStart, bEnd, okB = locA, rawA, bs, be, true
+			locB, rawB, symB, bStart, bEnd, okB = locA, rawA, nil, bs, be, true
 		}
-	} else if !okA && okB {
+	} else if !okA && okB && symB == nil {
 		if as, ae, ok := memoryIndexInArray(&x, locB); ok {
-			locA, rawA, aStart, aEnd, okA = locB, rawB, as, ae, true
+			locA, rawA, symA, aStart, aEnd, okA = locB, rawB, nil, as, ae, true
 		}
 	}
-	if !okA || !okB || aStart >= bEnd || bStart >= aEnd || !locA.Same(locB) {
+	if !okA || !okB || symA != symB || aStart >= bEnd || bStart >= aEnd || !locA.Same(locB) {
 		return x, y, false
 	}
 	if strings.Contains(locA.Path, "[?]") && (rawA == nil || rawA != rawB) {
@@ -358,8 +535,16 @@ func (c *checker) appendConflict(x, y access) (access, access, bool) {
 	}
 	if alloc, ok := locA.Root.(*ssa.Alloc); ok && alloc.Comment == "makeslice" {
 		locA = locA.WithRootName(c.makeSliceName(alloc.Pos()))
+	} else if ms, ok := locA.Root.(*ssa.MakeSlice); ok {
+		if name := c.makeSliceName(ms.Pos()); name != "" {
+			locA = locA.WithRootName(name)
+		}
 	}
-	locA.Path += indexPath(max(aStart, bStart))
+	if symA == nil {
+		locA.Path += indexPath(max(aStart, bStart))
+	} else {
+		locA.Path += "[*]"
+	}
 	x.loc, y.loc = locA, locA
 	x.use, y.use = useMemory, useMemory
 	return x, y, true
@@ -417,26 +602,27 @@ func impossibleSliceGuard(at ssa.Instruction) bool {
 	if at == nil {
 		return false
 	}
-	size := func(v ssa.Value) (int64, bool) {
+	size := func(v ssa.Value) (ssa.Value, int64, bool) {
 		call, ok := v.(*ssa.Call)
 		if !ok {
-			return bound(v, 0)
+			n, bok := bound(v, 0)
+			return nil, n, bok
 		}
 		b, ok := call.Call.Value.(*ssa.Builtin)
 		if !ok || len(call.Call.Args) != 1 {
-			return 0, false
+			return nil, 0, false
 		}
 		view, ok := viewOf(call.Call.Args[0], 0)
 		if !ok {
-			return 0, false
+			return nil, 0, false
 		}
 		switch b.Name() {
 		case "len":
-			return view.end - view.start, true
+			return view.sym, view.end - view.start, true
 		case "cap":
-			return view.limit - view.start, true
+			return view.sym, view.limit - view.start, true
 		}
-		return 0, false
+		return nil, 0, false
 	}
 	dead := false
 	visitGuards(at, func(g guard) bool {
@@ -446,9 +632,9 @@ func impossibleSliceGuard(at ssa.Instruction) bool {
 		}
 		switch cmp.Op {
 		case token.EQL, token.NEQ, token.LSS, token.GTR, token.LEQ, token.GEQ:
-			x, xok := size(cmp.X)
-			y, yok := size(cmp.Y)
-			dead = xok && yok && constant.Compare(constant.MakeInt64(x), cmp.Op, constant.MakeInt64(y)) != g.holds
+			xSym, x, xok := size(cmp.X)
+			ySym, y, yok := size(cmp.Y)
+			dead = xok && yok && xSym == ySym && constant.Compare(constant.MakeInt64(x), cmp.Op, constant.MakeInt64(y)) != g.holds
 		}
 		return !dead
 	})
