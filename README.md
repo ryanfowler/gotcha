@@ -135,7 +135,7 @@ packages.
 | `goroutine-leak` | `leaks` | A goroutine that blocks forever on a local channel after its caller returns. It sends and no code receives, or it receives and no code sends or closes the channel |
 | `http-body-leak` | `leaks` | An `*http.Response.Body` that is not closed on a successful return path |
 | `resource-leak` | `leaks` | A file, a database result set, a statement, or a transaction that is not closed on a return path |
-| `defer-in-loop` | `leaks` | A `defer` statement inside an unbounded loop (`for {}` or `for range ch`) that accumulates deferred calls |
+| `defer-in-loop` | `leaks` | A `defer` statement inside an unbounded loop (`for {}`, `for range ch`, `for rows.Next()`, `for sc.Scan()`, or `for ctx.Err() == nil`) that accumulates deferred calls |
 
 An opt-in rule finds suspicious code, but the code can be correct. An opt-in
 rule runs only if you name it or use `-enable=all`.

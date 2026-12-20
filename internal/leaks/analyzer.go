@@ -9,8 +9,9 @@
 //     successful return path;
 //   - resource-leak: a file, a result set, a statement, or a transaction is not
 //     closed on a return path;
-//   - defer-in-loop: a defer statement inside an unbounded loop (for {} or
-//     for range chan) can execute repeatedly without returning.
+//   - defer-in-loop: a defer statement inside an unbounded loop (for {},
+//     for range chan, for rows.Next(), for sc.Scan(), or for ctx.Err() == nil)
+//     can execute repeatedly without returning.
 package leaks
 
 import (
