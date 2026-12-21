@@ -9,35 +9,35 @@ code near zero.
 
 - gotcha is precise. In the reviewed projects, 4 of 148 default findings are in
   correct code.
-- gotcha misses most races in code that it was not developed on. It finds 13 of
-  the 75 benchmark races outside the development set (17%).
-- On independent projects, the default rules find 2 of 57 races (4%). With the three
-  opt-in rules of the benchmark, gotcha finds 11 of 57 (19%).
+- gotcha misses most races in code that it was not developed on. It finds 15 of
+  the 75 benchmark races outside the development set (20%).
+- On independent projects, the default rules find 2 of 57 races (4%). With the
+  opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
 ## Measurements
 
 | Measurement | Result |
 | --- | --- |
-| Benchmark races found, all | 34 of 106 |
+| Benchmark races found, all | 36 of 106 |
 | Benchmark races found, development set (the first 31) | 21 of 31 |
-| Benchmark races found, other races | 13 of 75 |
+| Benchmark races found, other races | 15 of 75 |
 | Independent races found, default rules | 2 of 57 |
-| Independent races found, benchmark rules | 11 of 57 |
+| Independent races found, benchmark rules | 12 of 57 |
 | Default findings in the reviewed projects | 148 |
 | Of these, in correct code | 4 |
 
-The two tests use different rules. The benchmark (`TestRaceBench`) also runs three
-opt-in rules: `protected-data`, `mixed-atomic-access`, and
-`unlocked-access-outlier`. The precision test (`TestPrecision`) runs only the
+The two tests use different rules. The benchmark (`TestRaceBench`) also runs these
+opt-in rules: `protected-data`, `mixed-atomic-access`, `unlocked-access-outlier`,
+`pool-put-after-failed-request`, and `write-through-shallow-copy`. The precision test (`TestPrecision`) runs only the
 default rules. Thus a default run can find fewer races than the benchmark shows,
 and the precision result does not apply to the opt-in rules.
 
-The opt-in rules find 24 of the 34 races in `racefixes.json` that have a `found`
+The opt-in rules find 26 of the 36 races in `racefixes.json` that have a `found`
 rule. The default rules find 10.
 
 ### Opt-in rules
 
-`TestPrecisionOptIn` measures the five opt-in rules on 15 corpus projects. The
+`TestPrecisionOptIn` measures the seven opt-in rules on 15 corpus projects. The
 file `cmd/gotcha/testdata/precision_optin.json` records the review of each
 finding. The 2 findings whose review was not certain count as correct code.
 
@@ -48,6 +48,8 @@ finding. The 2 findings whose review was not certain count as correct code.
 | `mixed-atomic-access` | 8 | 0 |
 | `lock-order-inversion` | 0 | 0 |
 | `lazy-init-race` | 0 | 0 |
+| `pool-put-after-failed-request` | 1 | 1 |
+| `write-through-shallow-copy` | 0 | 0 |
 
 The counts are of distinct ledger entries. Thus about 3 of 4 opt-in findings are
 in correct code. The opt-in rules are not ready to become defaults.
@@ -67,6 +69,23 @@ reports each place, and the outlier rule runs first. If `protected-data` runs al
 also reports `(*RaftLock).Unlock` and `handleTidyLeases` in vault, and `MapResponse` in
 tailscale. The no-lock check makes all three findings. The opt-in ledger contains
 them as outlier findings.
+
+The after-release check stays opt-in. To become a default, a check needs at least 20
+reviewed findings from 5 projects, with at most 5% in correct code. This check has 10
+findings, and 6 of them are in correct code. All 6 are in moby, and the analysis cannot
+remove them (see below). Thus the check needs at least 120 findings, all the new ones
+real, to be a default.
+
+Two rules are new. Each one has one benchmark race, and no finding in correct code:
+
+- `pool-put-after-failed-request` finds a buffer that goes back to its pool after an
+  HTTP request that uses it failed. The transport can still read the buffer. This finds
+  VictoriaMetrics `7ba71f7f65`. The corpus revision has the same race, because the
+  project removed its correction. The project accepts the race: only the data of a failed
+  request can be wrong.
+- `write-through-shallow-copy` finds a function that copies a struct to change the copy,
+  but then writes through a pointer, a map, or a slice that the original also has. This
+  finds kubernetes `317c96a062`.
 
 The whole-program proof is precise. Two outlier findings are `proven`, and both are
 real defects. A default run reports them.
@@ -168,7 +187,7 @@ This table contains only the 75 races outside the development set.
 
 | Class | Found | Missed | What the code does wrong |
 | --- | --- | --- | --- |
-| `escape` | 1 of 19 | 18 | It gets shared data correctly, and then uses it without protection |
+| `escape` | 3 of 19 | 16 | It gets shared data correctly, and then uses it without protection |
 | `guard` | 10 of 26 | 16 | It does not hold the lock that protects the data in other places |
 | `none` | 2 of 18 | 16 | Nothing protects the data |
 | `append` | 0 of 5 | 5 | `append` writes into a buffer that other code shares |
@@ -239,15 +258,16 @@ badger, where all writes stop first.
 
 ### 2. Find `escape` races
 
-This class has the most misses, but it needs new analysis. Start with the narrow
-patterns that occur more than once in the benchmark:
+This class has many misses, but it needs new analysis. These are the patterns that
+gotcha does not find:
 
-- A buffer goes back to a pool while the HTTP transport can still read it
-  (VictoriaMetrics `ad0b71699c` and `7ba71f7f65`).
+- A buffer gets the response of a request that failed (VictoriaMetrics `ad0b71699c`).
+  The request runs behind a function in a field, so the analysis does not see it.
 - A function logs an object after it adds the object to the queue of another
   goroutine (kubernetes `c098c6272c` and `d952a85cb8`).
-- A function changes a cached or shared object in place (kubernetes `317c96a062`,
-  `3532789fdb`, and `55ec09d377`).
+  The analysis must show that the other goroutine writes to the object.
+- A function changes a cached or shared object in place (kubernetes `3532789fdb` and
+  `55ec09d377`). The change is in another function or package.
 
 Make each new check opt-in until it has enough reviewed findings.
 
@@ -321,13 +341,15 @@ them, because their revisions do not load with the current version of Go.
 
 | Class | Default rules | Benchmark rules |
 | --- | --- | --- |
-| `guard` | 2 of 25 | 8 of 25 |
+| `guard` | 2 of 25 | 9 of 25 |
 | `none` | 0 of 22 | 0 of 22 |
 | `escape` | 0 of 7 | 3 of 7 |
 | `order` | 0 of 3 | 0 of 3 |
-| All | 2 of 57 | 11 of 57 |
+| All | 2 of 57 | 12 of 57 |
 
-The fix removes the report in all cases but one.
+The fix removes the report in all cases but one. The read of protected elements without
+a lock added one race of class `guard`. The rules `pool-put-after-failed-request` and
+`write-through-shallow-copy` added none.
 
 Do not use the misses to develop rules. If you must use a case, move it to the
 regression tests and add a different case. Do not change the class or the lines of a

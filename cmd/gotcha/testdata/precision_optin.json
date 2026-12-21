@@ -906,6 +906,13 @@
     "commit": "2a167e2532cbcdc77e10fc7a69bccac4291d634b",
     "findings": [
       {
+        "rule": "pool-put-after-failed-request",
+        "file": "app/vmalert/remotewrite/client.go",
+        "symbol": "(*Client).flush:pooled object",
+        "code": "defer compressBufPool.Put(zb)",
+        "why": "flush puts zb back into the pool after c.send failed. The transport can still read the body then. Commit 7ba71f7f65 corrected this race. Commit 8e9af3911 removed the later correction in the transport, because it was too complex. The project accepts the race, because only the data of a failed request can be wrong."
+      },
+      {
         "rule": "protected-data",
         "file": "app/vmalert/rule/group.go",
         "symbol": "(*Group).Replay:rule.Group.Limit",

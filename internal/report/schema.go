@@ -47,6 +47,8 @@ const (
 	RuleWGAddInGoroutine    = "wg-add-in-goroutine"
 	RuleWGAddAfterGo        = "wg-add-after-go"
 	RulePoolUseAfterPut     = "pool-use-after-put"
+	RulePoolAfterFailure    = "pool-put-after-failed-request"
+	RuleWriteAfterCopy      = "write-through-shallow-copy"
 	RuleGoroutineLeak       = "goroutine-leak"
 	RuleHTTPBodyLeak        = "http-body-leak"
 	RuleResourceLeak        = "resource-leak"
@@ -133,6 +135,12 @@ var Rules = []RuleInfo{
 	{RulePoolUseAfterPut, ModuleRaces, SeverityError,
 		"Object used or returned after being put back into a sync.Pool",
 		"Once an object is passed to sync.Pool.Put, another goroutine can obtain and modify it immediately. Copy any needed data before calling Put, and do not return a pooled object or slice backed by it when Put is deferred.", false},
+	{RulePoolAfterFailure, ModuleRaces, SeverityWarning,
+		"Request body put back into a pool after the HTTP request failed",
+		"If a request fails, the HTTP transport can still read the request body in another goroutine after the call returns. Other code can then get the buffer from the pool and change it at the same time. Put the buffer back only if the request succeeded, or give the request a copy. The code can be correct if the transport does not read the body after an error.", true},
+	{RuleWriteAfterCopy, ModuleRaces, SeverityWarning,
+		"Write through a shallow copy that changes the original object",
+		"A copy of a struct shares the objects behind its pointers, maps, and slices with the original. If other goroutines use the original, this write is a data race. Copy the object behind the reference before you change it. The code can be correct if no other goroutine uses the original at the same time.", true},
 	{RuleMixedAtomic, ModuleRaces, SeverityWarning,
 		"Struct field accessed both with and without sync/atomic",
 		"An atomic access does not protect against a plain access at the same time. Use sync/atomic for every access, or give the field a type of sync/atomic, such as atomic.Int64. The code can be correct if the plain access cannot run at the same time as another goroutine.", true},

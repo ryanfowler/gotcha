@@ -675,7 +675,7 @@ func TestExplain(t *testing.T) {
 	status, out, _ := gotcha(t, "explain")
 	if status != exitClean || strings.Count(out, "\n") < len(report.Rules) ||
 		!strings.Contains(out, "Races:\n") ||
-		!strings.Contains(out, "  goroutine-race           error  ") ||
+		!regexp.MustCompile(`(?m)^  goroutine-race +error  `).MatchString(out) ||
 		!strings.Contains(out, "(opt-in)") {
 		t.Errorf("explain: status = %d, output:\n%s", status, out)
 	}

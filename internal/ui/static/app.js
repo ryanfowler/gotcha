@@ -38,6 +38,8 @@ const RACE_RULES = [
   "double-close",
   "send-after-close",
   "pool-use-after-put",
+  "pool-put-after-failed-request",
+  "write-through-shallow-copy",
   "mixed-atomic-access",
   "test-use-after-end",
   "test-fatal-in-goroutine",

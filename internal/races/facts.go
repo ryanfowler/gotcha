@@ -188,7 +188,7 @@ func (c *checker) exportFacts() {
 }
 
 // exportPoolFacts exports RaceSummary facts carrying only PoolPutParam when
-// pool-use-after-put is enabled without goroutine race rules.
+// a pool rule is enabled without goroutine race rules.
 func (c *checker) exportPoolFacts() {
 	if skipFactPkg(c.pass.Pkg.Path()) {
 		return
