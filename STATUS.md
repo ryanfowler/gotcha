@@ -39,7 +39,7 @@ finding. The 2 findings whose review was not certain count as correct code.
 
 | Rule | Findings | Real defects |
 | --- | --- | --- |
-| `protected-data` | 27 | 8 |
+| `protected-data` | 26 | 8 |
 | `unlocked-access-outlier` | 91 | 18 |
 | `mixed-atomic-access` | 8 | 0 |
 | `lock-order-inversion` | 0 | 0 |
@@ -54,7 +54,7 @@ The precision of `protected-data` depends on the check that makes the finding.
 | Check | Findings | Real defects |
 | --- | --- | --- |
 | After release: code reads a reference under the lock and uses it later | 10 | 4 |
-| Wrong lock: the access holds a different lock | 7 | 1 |
+| Wrong lock: the access holds a different lock | 6 | 1 |
 | No lock: the access holds no lock | 9 | 2 |
 | Handout: a writer changes an object that a function returned | 1 | 1 |
 
@@ -81,7 +81,7 @@ These are the most frequent reasons for reports of correct code:
 - For `mixed-atomic-access`: the atomic operations also hold a lock, the struct is a
   copy, or two different objects of one type are mixed up.
 
-Two changes removed reports of correct code:
+These changes removed reports of correct code:
 
 - An outlier read needs a proof of the whole program if the one run that executes
   the read also does every write to the field. This removed 13 findings. All were
@@ -103,8 +103,24 @@ Two changes removed reports of correct code:
   interface, or a function that skipped code (tests, mocks) calls. This removed 7
   findings in vault and pebble. All were correct code. The proof assumes that the
   analyzed packages are the complete program.
+- `protected-data` accepts a second lock that the callers hold. Every run of the
+  access and of each known write must hold it, at least one side exclusively. The lock
+  must be a package variable, or belong to the one object that contains the data. All
+  the callers must be known: the function has no exported name, is not a value, does
+  not start as a goroutine, and cannot be the target of an interface call. This
+  removed no finding in the corpus.
+- A struct type with a second name (`type devices Client`) now has the same lock as
+  the first type. This removed 1 finding in tailscale, which was correct code.
 
-A third change corrects a defect. The locks module took each file of a cgo package
+The 6 wrong after-release findings in moby stay. The analysis cannot prove that the
+callers hold one lock. `updateGateway` runs with the lock of a sandbox, and drivers in
+other packages write the endpoint through an interface. The sandbox and the endpoint
+are separate arguments, so the calls do not show that one endpoint always has the same
+sandbox. The other cases have the same form, or a caller that is not known: any code
+can marshal a `Network`. Thus the lock identity is not in the summaries of the whole
+program: it would not remove any of these findings.
+
+One more change corrects a defect. The locks module took each file of a cgo package
 for generated code, so `protected-data` and the outlier rule did not report it.
 This added 4 `protected-data` findings in go-sqlite3. All are correct code under
 the `database/sql` driver contract.

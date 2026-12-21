@@ -30,6 +30,11 @@ type schedule struct {
 	goValues  bool
 	// taken holds the functions that the package uses as values.
 	taken map[*ssa.Function]bool
+	// values holds the declared functions behind taken: a method value stands
+	// for its method. invokes holds the names of the interface methods that the
+	// package calls.
+	values  map[types.Object]bool
+	invokes map[string]bool
 	// runs keeps the results of onlyRun.
 	runs map[*ssa.Function]onlyRunResult
 }
@@ -53,6 +58,8 @@ func newSchedule(funcs []*lockset.FuncInfo) *schedule {
 
 		goInvokes: make(map[string]bool),
 		taken:     make(map[*ssa.Function]bool),
+		values:    make(map[types.Object]bool),
+		invokes:   make(map[string]bool),
 		runs:      make(map[*ssa.Function]onlyRunResult),
 	}
 	for _, fi := range funcs {
@@ -92,16 +99,27 @@ func (s *schedule) noteValues(fn *ssa.Function) {
 			var callee ssa.Value
 			if call, ok := instr.(ssa.CallInstruction); ok {
 				callee = call.Common().Value
+				if call.Common().IsInvoke() {
+					s.invokes[call.Common().Method.Name()] = true
+				}
 			}
 			for _, op := range instr.Operands(ops[:0]) {
 				if f, ok := (*op).(*ssa.Function); ok && *op != callee {
-					s.taken[f] = true
+					s.take(f)
 				}
 			}
 			if mc, ok := instr.(*ssa.MakeClosure); ok {
-				s.taken[mc.Fn.(*ssa.Function)] = true
+				s.take(mc.Fn.(*ssa.Function))
 			}
 		}
+	}
+}
+
+// take records that the package uses fn as a value.
+func (s *schedule) take(fn *ssa.Function) {
+	s.taken[fn] = true
+	if obj := fn.Object(); obj != nil {
+		s.values[obj] = true
 	}
 }
 

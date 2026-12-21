@@ -613,6 +613,17 @@ func (h Held) KeepsHeld(k engine.LockKey) bool {
 	return !ok || st.bits&facts.MustIfHeld != 0
 }
 
+// MayRelease returns the locks with a name that h does not keep on every path
+// if they were held on function entry. all is true if h can release any lock.
+func (h Held) MayRelease() (locks []engine.LockKey, all bool) {
+	for k, st := range h.locks {
+		if st.bits&facts.MustIfHeld == 0 {
+			locks = append(locks, k)
+		}
+	}
+	return locks, h.weak
+}
+
 // MustLocal reports whether h itself acquired k on every path within the
 // function (independently of locks held on entry).
 func (h Held) MustLocal(k engine.LockKey) bool {
