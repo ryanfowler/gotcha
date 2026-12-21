@@ -33,6 +33,13 @@
         "symbol": "cmdRun",
         "code": "conn, err := net.Dial(\"tcp\", pingbackFlag)",
         "why": "If writing confirmation bytes to conn fails, cmdRun returns without closing conn."
+      },
+      {
+        "rule": "http-body-leak",
+        "file": "cmd/commandfuncs.go",
+        "symbol": "http-body-leak",
+        "code": "resp, err := client.Do(req) //nolint:gosec // the only SSRF here would be self-sabotage I think",
+        "why": "When resp.StatusCode >= 400, the function reads up to 2 MiB of resp.Body and returns an error without closing resp.Body."
       }
     ]
   },
@@ -149,6 +156,13 @@
         "symbol": "(*ClientConn).ResetConnectBackoff:grpc.ClientConn.conns",
         "code": "for ac := range conns {",
         "why": "ResetConnectBackoff copies the reference to the map and releases cc.mu. removeAddrConn can delete from the same map during the range."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "benchmark/worker/benchmark_server.go",
+        "symbol": "startBenchmarkServer",
+        "code": "lis, err := net.Listen(\"tcp\", fmt.Sprintf(\":%d\", port))",
+        "why": "When PayloadConfig is ComplexParams or an unknown type, startBenchmarkServer returns an error without closing lis."
       }
     ]
   },
@@ -707,6 +721,34 @@
         "symbol": "(*model).ScanFolders:model.folderCfgs",
         "code": "errors := make(map[string]error, len(m.folderCfgs))",
         "why": "ScanFolders reads the length of the map after it releases the lock. A change of the configuration can write the map at the same time."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "cmd/dev/stgenfiles/main.go",
+        "symbol": "generateFiles",
+        "code": "fd, err := os.Open(srcname)",
+        "why": "generateFiles opens srcname and never closes fd on any return path."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "cmd/infra/ursrv/serve/serve.go",
+        "symbol": "(*CLI).Run",
+        "code": "urListener, err := net.Listen(\"tcp\", cli.Listen)",
+        "why": "If creating internalListener fails, Run returns the error without closing urListener."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "cmd/infra/ursrv/serve/serve.go",
+        "symbol": "(*CLI).Run",
+        "code": "internalListener, err := net.Listen(\"tcp\", cli.ListenInternal)",
+        "why": "If initializing GeoIP fails, Run returns the error without closing internalListener."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "lib/api/api.go",
+        "symbol": "(*service).getListener",
+        "code": "rawListener, err := net.Listen(guiCfg.Network(), guiCfg.Address())",
+        "why": "If os.Chmod fails on the Unix socket, getListener returns an error without closing rawListener."
       }
     ]
   },

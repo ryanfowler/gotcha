@@ -2,6 +2,7 @@ package locks
 
 import (
 	"fmt"
+	"go/types"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -136,7 +137,9 @@ func (p *protection) holdsMapProtection(a *dataAccess, c lockClass) bool {
 		if !ok || kc != c {
 			continue
 		}
-		if k.Origin != engine.LockOriginParamField || k.ParamIdx == recvParamIdx {
+		if k.Origin != engine.LockOriginParamField || k.ParamIdx == recvParamIdx ||
+			k.ParamIdx < 0 || k.ParamIdx >= len(a.fi.Fn.Params) ||
+			!types.Identical(a.fi.Fn.Params[k.ParamIdx].Type(), a.from.recv.Type()) {
 			return true
 		}
 	}
@@ -145,7 +148,9 @@ func (p *protection) holdsMapProtection(a *dataAccess, c lockClass) bool {
 		if !ok || kc != c {
 			continue
 		}
-		if k.Origin != engine.LockOriginParamField || k.ParamIdx == recvParamIdx {
+		if k.Origin != engine.LockOriginParamField || k.ParamIdx == recvParamIdx ||
+			k.ParamIdx < 0 || k.ParamIdx >= len(a.fi.Fn.Params) ||
+			!types.Identical(a.fi.Fn.Params[k.ParamIdx].Type(), a.from.recv.Type()) {
 			return true
 		}
 	}

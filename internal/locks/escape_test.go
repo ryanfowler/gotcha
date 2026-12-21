@@ -214,6 +214,29 @@ func SafeValueSliceCopy(c *Cache, i int) int {
 	c.mu.Unlock()
 	return cp[i]
 }
+
+// Owning-struct lock protecting a map on a child struct (modeled after
+// nats-server's js.mu guarding sa.consumers).
+type Child struct {
+	consumers map[string]int
+}
+
+type Owner struct {
+	mu sync.RWMutex
+}
+
+func (o *Owner) MutateChild(sa *Child, k string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	delete(sa.consumers, k)
+}
+
+func (o *Owner) SafeReadChildUnderOwnerLock(sa *Child) int {
+	o.mu.RLock()
+	n := len(sa.consumers)
+	o.mu.RUnlock()
+	return n
+}
 `,
 	})
 	if err != nil {
