@@ -123,6 +123,7 @@ packages.
 | `pool-use-after-put` | `races` | An object used or returned after being put back into a `sync.Pool` |
 | `pool-put-after-failed-request` (opt-in) | `races` | A buffer that goes back to a pool after an HTTP request that uses it as the body failed |
 | `write-through-shallow-copy` (opt-in) | `races` | A write through a copy of a struct that changes an object of the original |
+| `append-to-package-slice` (opt-in) | `races` | An append that can write to the array of a package variable |
 | `test-use-after-end` | `races` | A goroutine that can use a test after the test ends |
 | `test-fatal-in-goroutine` | `races` | A goroutine that calls `Fatal`, `FailNow`, or `Skip` on a test |
 | `wg-add-in-goroutine` | `races` | A `sync.WaitGroup.Add` called inside a goroutine that `Wait` can outrun |

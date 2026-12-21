@@ -171,6 +171,7 @@ var ruleImpacts = map[string]ruleImpact{
 	RulePoolUseAfterPut:  {ConsequenceCorruption, "Another goroutine gets the object from the pool before the marked use.", ""},
 	RulePoolAfterFailure: {ConsequenceWrong, "The request fails while the transport reads the body, and other code gets the buffer from the pool.", "The transport can read the body after the call returns, as the transport of net/http can."},
 	RuleWriteAfterCopy:   {ConsequenceWrong, "Another goroutine reads the original object while this function changes it.", "Other goroutines can use the original object."},
+	RulePackageAppend:    {ConsequenceCorruption, "Two goroutines call the function at the same time.", "The slice in the package variable has spare capacity, and the function can run in two goroutines at the same time."},
 	RuleMixedAtomic:      {ConsequenceWrong, "The plain access runs while another goroutine does an atomic access.", assumesConcurrent},
 	RuleTestEnd:          {ConsequenceCrash, "The test returns before the goroutine does the marked call.", ""},
 	RuleTestFatal:        {ConsequenceWrong, "The goroutine does the marked call: only the goroutine stops, and the test continues.", ""},

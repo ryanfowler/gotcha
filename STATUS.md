@@ -9,8 +9,8 @@ code near zero.
 
 - gotcha is precise. In the reviewed projects, 4 of 148 default findings are in
   correct code.
-- gotcha misses most races in code that it was not developed on. It finds 15 of
-  the 75 benchmark races outside the development set (20%).
+- gotcha misses most races in code that it was not developed on. It finds 16 of
+  the 75 benchmark races outside the development set (21%).
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -18,9 +18,9 @@ code near zero.
 
 | Measurement | Result |
 | --- | --- |
-| Benchmark races found, all | 36 of 106 |
+| Benchmark races found, all | 37 of 106 |
 | Benchmark races found, development set (the first 31) | 21 of 31 |
-| Benchmark races found, other races | 15 of 75 |
+| Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
 | Default findings in the reviewed projects | 148 |
@@ -28,16 +28,17 @@ code near zero.
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also runs these
 opt-in rules: `protected-data`, `mixed-atomic-access`, `unlocked-access-outlier`,
-`pool-put-after-failed-request`, and `write-through-shallow-copy`. The precision test (`TestPrecision`) runs only the
+`pool-put-after-failed-request`, `write-through-shallow-copy`, and
+`append-to-package-slice`. The precision test (`TestPrecision`) runs only the
 default rules. Thus a default run can find fewer races than the benchmark shows,
 and the precision result does not apply to the opt-in rules.
 
-The opt-in rules find 26 of the 36 races in `racefixes.json` that have a `found`
+The opt-in rules find 27 of the 37 races in `racefixes.json` that have a `found`
 rule. The default rules find 10.
 
 ### Opt-in rules
 
-`TestPrecisionOptIn` measures the seven opt-in rules on 15 corpus projects. The
+`TestPrecisionOptIn` measures the eight opt-in rules on 15 corpus projects. The
 file `cmd/gotcha/testdata/precision_optin.json` records the review of each
 finding. The 2 findings whose review was not certain count as correct code.
 
@@ -50,6 +51,7 @@ finding. The 2 findings whose review was not certain count as correct code.
 | `lazy-init-race` | 0 | 0 |
 | `pool-put-after-failed-request` | 1 | 1 |
 | `write-through-shallow-copy` | 0 | 0 |
+| `append-to-package-slice` | 0 | 0 |
 
 The counts are of distinct ledger entries. Thus about 3 of 4 opt-in findings are
 in correct code. The opt-in rules are not ready to become defaults.
@@ -76,7 +78,7 @@ findings, and 6 of them are in correct code. All 6 are in moby, and the analysis
 remove them (see below). Thus the check needs at least 120 findings, all the new ones
 real, to be a default.
 
-Two rules are new. Each one has one benchmark race, and no finding in correct code:
+Three rules are new. Each one has one benchmark race, and no finding in correct code:
 
 - `pool-put-after-failed-request` finds a buffer that goes back to its pool after an
   HTTP request that uses it failed. The transport can still read the buffer. This finds
@@ -86,6 +88,9 @@ Two rules are new. Each one has one benchmark race, and no finding in correct co
 - `write-through-shallow-copy` finds a function that copies a struct to change the copy,
   but then writes through a pointer, a map, or a slice that the original also has. This
   finds kubernetes `317c96a062`.
+- `append-to-package-slice` finds an append to the slice of a package variable, if the
+  function does not assign the result to the variable. The package must show that the
+  slice can have spare capacity. This finds moby `5ef9e2632f`.
 
 The whole-program proof is precise. Two outlier findings are `proven`, and both are
 real defects. A default run reports them.
@@ -190,7 +195,7 @@ This table contains only the 75 races outside the development set.
 | `escape` | 3 of 19 | 16 | It gets shared data correctly, and then uses it without protection |
 | `guard` | 10 of 26 | 16 | It does not hold the lock that protects the data in other places |
 | `none` | 2 of 18 | 16 | Nothing protects the data |
-| `append` | 0 of 5 | 5 | `append` writes into a buffer that other code shares |
+| `append` | 1 of 5 | 4 | `append` writes into a buffer that other code shares |
 | `order` | 0 of 5 | 5 | A goroutine starts too early or ends too late |
 | `atomic` | 0 of 2 | 2 | It mixes atomic and plain accesses |
 
@@ -291,7 +296,11 @@ the opt-in ledger. Do not lose a real defect. Possible next steps:
 
 ### Later
 
-- Find `append` races that go through function arguments (5 missed).
+- Find the other `append` races (4 missed). The code of each one does not show that
+  another goroutine uses the array: a caller gives the slice to a builder (kubernetes
+  `af36d192c3`), the expression comes from a cache (VictoriaMetrics `449b22a757`), a
+  function value returns a shared certificate (tailscale `bf7d815631`), or the code sorts
+  a list in place after the append (prometheus `50ef0dc954`).
 - Correct the nats-server finding.
 - Make cockroach and gvisor load, so that `TestPrecision` can include them.
 
@@ -348,8 +357,8 @@ them, because their revisions do not load with the current version of Go.
 | All | 2 of 57 | 12 of 57 |
 
 The fix removes the report in all cases but one. The read of protected elements without
-a lock added one race of class `guard`. The rules `pool-put-after-failed-request` and
-`write-through-shallow-copy` added none.
+a lock added one race of class `guard`. The rules `pool-put-after-failed-request`,
+`write-through-shallow-copy`, and `append-to-package-slice` added none.
 
 Do not use the misses to develop rules. If you must use a case, move it to the
 regression tests and add a different case. Do not change the class or the lines of a

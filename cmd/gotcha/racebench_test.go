@@ -23,7 +23,7 @@ const defaultBenchRules = ""
 
 // benchRules are the rules that can find a data race. The benchmark also
 // runs the opt-in rules.
-const benchRules = "races,locks,protected-data,mixed-atomic-access,unlocked-access-outlier,pool-put-after-failed-request,write-through-shallow-copy"
+const benchRules = "races,locks,protected-data,mixed-atomic-access,unlocked-access-outlier,pool-put-after-failed-request,write-through-shallow-copy,append-to-package-slice"
 
 // benchAccessSite records a conflicting access location before and after a fix.
 type benchAccessSite struct {

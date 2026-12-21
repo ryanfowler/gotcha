@@ -40,6 +40,7 @@ const RACE_RULES = [
   "pool-use-after-put",
   "pool-put-after-failed-request",
   "write-through-shallow-copy",
+  "append-to-package-slice",
   "mixed-atomic-access",
   "test-use-after-end",
   "test-fatal-in-goroutine",

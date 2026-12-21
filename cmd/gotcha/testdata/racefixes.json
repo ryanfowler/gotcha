@@ -414,7 +414,8 @@
   "repo": "moby",
   "commit": "5ef9e2632f0e87758c62431969374aa4a9bf5d0b",
   "class": "append",
-  "why": "Key appends into the package variable rootChain. Two calls can write to the same array."
+  "why": "Key appends into the package variable rootChain. Two calls can write to the same array.",
+  "found": "append-to-package-slice"
  },
  {
   "repo": "moby",

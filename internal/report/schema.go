@@ -48,6 +48,7 @@ const (
 	RuleWGAddAfterGo        = "wg-add-after-go"
 	RulePoolUseAfterPut     = "pool-use-after-put"
 	RulePoolAfterFailure    = "pool-put-after-failed-request"
+	RulePackageAppend       = "append-to-package-slice"
 	RuleWriteAfterCopy      = "write-through-shallow-copy"
 	RuleGoroutineLeak       = "goroutine-leak"
 	RuleHTTPBodyLeak        = "http-body-leak"
@@ -141,6 +142,9 @@ var Rules = []RuleInfo{
 	{RuleWriteAfterCopy, ModuleRaces, SeverityWarning,
 		"Write through a shallow copy that changes the original object",
 		"A copy of a struct shares the objects behind its pointers, maps, and slices with the original. If other goroutines use the original, this write is a data race. Copy the object behind the reference before you change it. The code can be correct if no other goroutine uses the original at the same time.", true},
+	{RulePackageAppend, ModuleRaces, SeverityWarning,
+		"Append to the slice of a package variable without an assignment to it",
+		"If the slice in a package variable has spare capacity, append writes to its array. Two calls at the same time then write to the same elements. Clip the slice with slices.Clip, or copy it, before you append. The code can be correct if the slice has no spare capacity, or if only one goroutine calls the function.", true},
 	{RuleMixedAtomic, ModuleRaces, SeverityWarning,
 		"Struct field accessed both with and without sync/atomic",
 		"An atomic access does not protect against a plain access at the same time. Use sync/atomic for every access, or give the field a type of sync/atomic, such as atomic.Int64. The code can be correct if the plain access cannot run at the same time as another goroutine.", true},
