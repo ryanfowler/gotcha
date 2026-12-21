@@ -514,22 +514,6 @@
       },
       {
         "rule": "unlocked-access-outlier",
-        "file": "replay/replay.go",
-        "symbol": "(*Runner).Run:Runner.compactionOrFlushMu.ch",
-        "code": "r.compactionOrFlushMu.ch = make(chan struct{})",
-        "wrong": true,
-        "why": "Run writes compactionOrFlushMu.ch at replay.go:373 before it registers the event listener (replay.go:374) and before pebble.Open. No goroutine that reads the channel exists yet."
-      },
-      {
-        "rule": "unlocked-access-outlier",
-        "file": "replay/replay.go",
-        "symbol": "(*Runner).Run:Runner.dbMetrics",
-        "code": "r.dbMetrics = r.d.Metrics()",
-        "wrong": true,
-        "why": "Run writes dbMetrics at replay.go:385 before it starts the errgroup goroutines (replay.go:397-399) that read dbMetrics through waitForReadAmpLE and refreshMetrics. errgroup.Go orders the write before those reads."
-      },
-      {
-        "rule": "unlocked-access-outlier",
         "file": "replay/workload_capture.go",
         "symbol": "(*WorkloadCollector).Stop:WorkloadCollector.copier.done",
         "code": "<-w.copier.done",
@@ -974,46 +958,6 @@
         "symbol": "(*serviceRegistration).runCheck:serviceRegistration.Client",
         "code": "agent := c.Client.Agent()",
         "why": "The check goroutine in runEventDemuxer calls runCheck, which reads c.Client without serviceLock (consul_service_registration.go:642). A SIGHUP calls NotifyConfigurationReload, which sets c.Client = nil (line 381) or a new client in merge (line 307) under serviceLock at the same time. The check can then use a nil or torn client."
-      },
-      {
-        "rule": "unlocked-access-outlier",
-        "file": "vault/activity_log.go",
-        "symbol": "(*ActivityLog).SetConfigInit:ActivityLog.enabled",
-        "code": "a.enabled = true",
-        "wrong": true,
-        "why": "SetConfigInit is called only from NewActivityLog (activity_log.go:374) on a fresh object before it is returned. No other goroutine can see the ActivityLog yet, so the write at activity_log.go:1094 cannot race."
-      },
-      {
-        "rule": "unlocked-access-outlier",
-        "file": "vault/activity_log.go",
-        "symbol": "(*ActivityLog).SetConfigInit:ActivityLog.enabled",
-        "code": "a.enabled = activityLogEnabledDefault",
-        "wrong": true,
-        "why": "SetConfigInit is called only from NewActivityLog (activity_log.go:374) before the object is published. The write at activity_log.go:1096 cannot race."
-      },
-      {
-        "rule": "unlocked-access-outlier",
-        "file": "vault/activity_log.go",
-        "symbol": "(*ActivityLog).SetConfigInit:ActivityLog.enabled",
-        "code": "a.enabled = false",
-        "wrong": true,
-        "why": "SetConfigInit is called only from NewActivityLog (activity_log.go:374) before the object is published. The write at activity_log.go:1098 cannot race."
-      },
-      {
-        "rule": "unlocked-access-outlier",
-        "file": "vault/activity_log.go",
-        "symbol": "(*ActivityLog).SetConfigInit:ActivityLog.retentionMonths",
-        "code": "a.retentionMonths = config.RetentionMonths",
-        "wrong": true,
-        "why": "SetConfigInit is called only from NewActivityLog (activity_log.go:374) before the object is published. The write to retentionMonths at activity_log.go:1106 cannot race."
-      },
-      {
-        "rule": "unlocked-access-outlier",
-        "file": "vault/activity_log.go",
-        "symbol": "(*ActivityLog).SetConfigInit:ActivityLog.retentionMonths",
-        "code": "a.retentionMonths = a.configOverrides.MinimumRetentionMonths",
-        "wrong": true,
-        "why": "SetConfigInit is called only from NewActivityLog (activity_log.go:374) before the object is published. The write to retentionMonths at activity_log.go:1110 cannot race."
       },
       {
         "rule": "unlocked-access-outlier",

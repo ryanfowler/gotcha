@@ -6,6 +6,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
 )
 
@@ -68,6 +69,29 @@ func (fi *FuncInfo) PointAt(instr ssa.Instruction) (Point, bool) {
 func (fi *FuncInfo) PrivateAt(addr ssa.Value, instr ssa.Instruction) bool {
 	a := fi.pkg
 	return fi.Entry.Once || a.runsInInit(fi.Fn) || a.private(fi, fi.maybeFresh, addr, instr) || a.beforeGoroutines(instr)
+}
+
+// NewAt reports whether the object behind addr is new for certain, and no
+// other goroutine can see it yet when instr executes.
+func (fi *FuncInfo) NewAt(addr ssa.Value, instr ssa.Instruction) bool {
+	return fi.fresh != nil && fi.pkg.private(fi, fi.fresh, addr, instr)
+}
+
+// NewIfParamAt is like NewAt, but also takes parameter param of the function
+// for a new object. The whole program can show that every call of the
+// function passes such an object.
+func (fi *FuncInfo) NewIfParamAt(param int, addr ssa.Value, instr ssa.Instruction) bool {
+	if fi.fresh == nil || param < 0 || param >= len(fi.Fn.Params) {
+		return false
+	}
+	p, base := fi.Fn.Params[param], fi.fresh.IsPrivateParam
+	fresh := &engine.Freshness{
+		IsFreshCall: fi.fresh.IsFreshCall,
+		IsPrivateParam: func(q *ssa.Parameter) bool {
+			return q == p || base != nil && base(q)
+		},
+	}
+	return fi.pkg.private(fi, fresh, addr, instr)
 }
 
 // Acquired returns the locks that the function itself took before this

@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -742,5 +744,92 @@ func main() {
 	}
 	if len(rep.Findings) != 1 || rep.Findings[0].Rule != report.RuleProtectedData || rep.Findings[0].Confidence != report.ConfidenceProven {
 		t.Errorf("got %+v, want one proven protected-data finding", rep.Findings)
+	}
+}
+
+// TestReachPrivate checks that the whole program removes an outlier finding in
+// an exported method if every call of the method passes a new object.
+func TestReachPrivate(t *testing.T) {
+	const call = "l.Configure(1)"
+	const gets = "\n\nfunc (l *Log) Get4() int { l.mu.Lock(); defer l.mu.Unlock(); return l.n + 3 }\nfunc (l *Log) Get5() int { l.mu.Lock(); defer l.mu.Unlock(); return l.n + 4 }\nfunc (l *Log) Get6() int { l.mu.Lock(); defer l.mu.Unlock(); return l.n + 5 }"
+	for _, tc := range []struct {
+		name     string
+		old, new string            // a change to main.go
+		more     string            // code to add to main.go
+		store    string            // code to add to store.go
+		files    map[string]string // more files
+		at       string            // the code of the finding in store.go, if not in Configure
+		found    bool
+	}{
+		{name: "a new object"},
+		{name: "through a private parameter", old: call, new: "configure(l)", more: "func configure(x *store.Log) { x.Configure(1) }"},
+		{name: "a helper that gives it away later", old: call, new: "configure(l)", more: "func configure(x *store.Log) { x.Configure(1); go x.Inc() }"},
+		{name: "a shared object", old: call, new: "shared.Configure(1)", found: true},
+		{name: "one of two calls shares", old: call, new: call + "; shared.Configure(1)", found: true},
+		{name: "no call", old: call, new: "", found: true},
+		{name: "a helper without callers", more: "func configure(x *store.Log) { x.Configure(1) }", found: true},
+		{name: "a method value", old: call, new: "f := l.Configure; f(1)", found: true},
+		{name: "after a goroutine gets it", old: call, new: "go l.Inc(); " + call, found: true},
+		{name: "a parameter that is shared", old: call, new: "configure(shared)", more: "func configure(x *store.Log) { x.Configure(1) }", found: true},
+		{name: "a parameter that is shared again", old: call, new: "configure(l); configure(shared)", more: "func configure(x *store.Log) { x.Configure(1) }", found: true},
+		{name: "a helper that gives it away first", old: call, new: "configure(l)", more: "func configure(x *store.Log) { go x.Inc(); x.Configure(1) }", found: true},
+		{name: "a deferred call", old: call, new: "defer " + call, found: true},
+		{name: "generic code", old: call, new: call + "; apply(shared)", more: "func apply[T interface{ Configure(int) }](t T) { t.Configure(1) }", found: true},
+		{name: "a method expression of a promoted method", old: call, new: call + "; f := W.Configure; f(W{shared}, 1)", more: "type W struct{ *store.Log }", found: true},
+		{name: "a shared object in a new wrapper", old: call, new: "o := &store.Outer{L: shared}; o.Set(1)", store: "type Outer struct{ L *Log }\n\nfunc (o *Outer) Set(n int) { o.L.n = n }\n\nfunc (l *Log) Get4() int { l.mu.Lock(); defer l.mu.Unlock(); return l.n + 3 }\nfunc (l *Log) Get5() int { l.mu.Lock(); defer l.mu.Unlock(); return l.n + 4 }\nfunc (l *Log) Get6() int { l.mu.Lock(); defer l.mu.Unlock(); return l.n + 5 }", at: "o.L.n = n", found: true},
+		{name: "a closure reads the receiver", old: call, new: "l.Prepare(1)", store: "func (l *Log) Prepare(n int) { defer func() { _ = l }(); l.n = n + 1 }" + gets, at: "l.n = n + 1"},
+		{name: "a call can replace the receiver", old: call, new: "l.Prepare(1)", store: "func (l *Log) Prepare(n int) { swap(&l); l.n = n + 1 }\n\nfunc swap(p **Log) {}" + gets, at: "l.n = n + 1", found: true},
+		{name: "a call in a skipped file", files: map[string]string{"testing_hooks.go": "package main\n\nfunc hook() { shared.Configure(1) }\n"}, found: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			main := strings.Replace(`package main
+
+import "example.com/demo/store"
+
+var shared = &store.Log{}
+
+func main() {
+	l := &store.Log{}
+	l.Configure(1)
+	go shared.Inc()
+	go l.Inc()
+	_ = shared.Get() + l.Get()
+}
+`, tc.old, tc.new, 1) + "\n" + tc.more + "\n"
+			files := map[string]string{
+				"store/store.go": `package store
+
+import "sync"
+
+type Log struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (l *Log) Configure(n int) { l.n = n }
+
+func (l *Log) Inc()       { l.mu.Lock(); l.n++; l.mu.Unlock() }
+func (l *Log) Get() int   { l.mu.Lock(); defer l.mu.Unlock(); return l.n }
+func (l *Log) Get2() int  { l.mu.Lock(); defer l.mu.Unlock(); return l.n + 1 }
+func (l *Log) Get3() int  { l.mu.Lock(); defer l.mu.Unlock(); return l.n + 2 }
+` + "\n" + tc.store + "\n",
+				"main.go": main,
+			}
+			maps.Copy(files, tc.files)
+			module(t, files)
+			_, out, errOut := gotcha(t, "-format=json", "-enable="+report.RuleUnlockedOutlier, "./...")
+			var rep report.Report
+			if err := json.Unmarshal([]byte(out), &rep); err != nil {
+				t.Fatalf("%v\n%s%s", err, out, errOut)
+			}
+			at := cmp.Or(tc.at, "l.n = n")
+			line := slices.IndexFunc(strings.Split(files["store/store.go"], "\n"), func(s string) bool { return strings.Contains(s, at) }) + 1
+			found := slices.ContainsFunc(rep.Findings, func(f report.Finding) bool {
+				return f.Rule == report.RuleUnlockedOutlier && strings.HasSuffix(f.File, "store.go") && f.Line == line
+			})
+			if found != tc.found {
+				t.Errorf("found = %v, want %v:\n%s", found, tc.found, out)
+			}
+		})
 	}
 }

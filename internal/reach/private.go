@@ -1,0 +1,89 @@
+package reach
+
+import "slices"
+
+// privacy knows which parameters get only new objects in the whole program.
+type privacy struct {
+	// calledBy holds the static calls of each function.
+	calledBy map[string][]call
+	// hidden holds the functions that code which the summaries do not show
+	// can call: the entries, and the methods that the program converts to an
+	// interface.
+	hidden map[string]bool
+	known  map[privateKey]bool
+}
+
+type privateKey struct {
+	fn    string
+	param int
+}
+
+// private reports whether every call of fn in the program passes, at parameter
+// param, a new object that no other goroutine can see yet. An argument can also
+// be a parameter of the caller that is private in the same way, if the caller
+// has not given it away before the call.
+//
+// fn must have at least one call, and only the calls that the summaries show
+// can run it: fn is not a value, an entry, or a method that the program
+// converts to an interface. The program must be complete: a package that the
+// summaries do not contain, such as one that does not compile, can call an
+// exported function. Calls in code that a summary skips, such as tests, only
+// make their callees hidden.
+//
+// As in the analysis of one package, a plain call does not give an object
+// away: the callee can keep the object, but code seldom does this before the
+// object is complete.
+func (p *Program) private(fn string, param int) bool {
+	if p.privacy == nil {
+		p.privacy = p.newPrivacy()
+	}
+	key := privateKey{fn, param}
+	if ok, done := p.privacy.known[key]; done {
+		return ok
+	}
+	p.privacy.known[key] = false // a recursive call proves nothing
+	ok := p.findPrivate(fn, param)
+	p.privacy.known[key] = ok
+	return ok
+}
+
+func (p *Program) findPrivate(fn string, param int) bool {
+	calls := p.privacy.calledBy[fn]
+	if len(calls) == 0 || p.values[fn] || p.privacy.hidden[fn] {
+		return false
+	}
+	for _, c := range calls {
+		if slices.Contains(c.New, param) {
+			continue
+		}
+		if slices.Contains(c.Fwd, param) && p.private(c.Caller, c.Args[param].Param) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func (p *Program) newPrivacy() *privacy {
+	v := &privacy{
+		calledBy: make(map[string][]call),
+		hidden:   make(map[string]bool),
+		known:    make(map[privateKey]bool),
+	}
+	for _, calls := range p.calls {
+		for _, c := range calls {
+			if c.Callee != "" {
+				v.calledBy[c.Callee] = append(v.calledBy[c.Callee], c)
+			}
+		}
+	}
+	for _, e := range p.entries {
+		v.hidden[e.Func] = true
+	}
+	for _, methods := range p.boxed {
+		for _, m := range methods {
+			v.hidden[m.Func] = true
+		}
+	}
+	return v
+}

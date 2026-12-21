@@ -40,7 +40,7 @@ finding. The 2 findings whose review was not certain count as correct code.
 | Rule | Findings | Real defects |
 | --- | --- | --- |
 | `protected-data` | 27 | 8 |
-| `unlocked-access-outlier` | 98 | 18 |
+| `unlocked-access-outlier` | 91 | 18 |
 | `mixed-atomic-access` | 8 | 0 |
 | `lock-order-inversion` | 0 | 0 |
 | `lazy-init-race` | 0 | 0 |
@@ -76,6 +76,17 @@ Two changes removed reports of correct code:
   interface or a function value can start a function many times.
 - `unlocked-access-outlier` does not report code that a program wrote, such as
   mocks. This removed 12 findings. All were correct code.
+- The whole program can show that an outlier access is to a private object. The
+  access must be to a field of the object that a parameter of its function gets,
+  before the object can reach another goroutine. An object that the new object
+  points to does not count. Every call of the function in the program must pass a
+  new object there, or a parameter of the caller that is still private at the
+  call. A go or defer statement passes no new object. The function must have a
+  call, and it must not be a value, an entry, a wrapper's method, a method of a
+  type argument of generic code, a method that the program converts to an
+  interface, or a function that skipped code (tests, mocks) calls. This removed 7
+  findings in vault and pebble. All were correct code. The proof assumes that the
+  analyzed packages are the complete program.
 
 A third change corrects a defect. The locks module took each file of a cgo package
 for generated code, so `protected-data` and the outlier rule did not report it.
@@ -188,8 +199,9 @@ opt-in.
 Use `TestPrecisionOptIn` for each change. Review each new finding and add it to
 the opt-in ledger. Do not lose a real defect. Possible next steps:
 
-- Use the whole program to prove that an object is private when an exported
-  method or a helper of the constructor writes it.
+- Use the whole-program proof of a private object also for `protected-data`.
+- A helper of a constructor that lets the object escape through a call, such as
+  `json.Decode(&store)` in moby, is not proven private.
 - Accept an unlocked load of a pointer field that never changes after
   construction, if the code then uses the object only with the lock held.
 - For `mixed-atomic-access`, tell the objects of one type apart, as for the private
