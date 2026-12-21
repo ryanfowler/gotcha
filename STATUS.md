@@ -11,6 +11,8 @@ code near zero.
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 11 of
   the 75 benchmark races outside the development set (15%).
+- On independent projects, the default rules find 2 of 57 races (4%). With the three
+  opt-in rules of the benchmark, gotcha finds 11 of 57 (19%).
 
 ## Measurements
 
@@ -19,6 +21,8 @@ code near zero.
 | Benchmark races found, all | 32 of 106 |
 | Benchmark races found, development set (the first 31) | 21 of 31 |
 | Benchmark races found, other races | 11 of 75 |
+| Independent races found, default rules | 2 of 57 |
+| Independent races found, benchmark rules | 11 of 57 |
 | Default findings in the reviewed projects | 148 |
 | Of these, in correct code | 4 |
 
@@ -186,7 +190,9 @@ benchmark now expects 32.
 ## Limits of the evidence
 
 - **The benchmark is not independent.** Many of the 75 other races were studied
-  during this work. The real rate on new code can be lower than 15%.
+  during this work. Use the independent races to estimate the rate on new code.
+- **The independent set is small.** It has 57 races, and only 3 of class `order`. It
+  has only small fixes, so it does not represent all races.
 - **There are few findings on new projects.** The final version gave 12 new findings
   on 16 other projects (argo-cd, cubefs, and seaweedfs). All are real, but they are
   about only 8 different fields. The target was 20 findings before new behavior
@@ -202,20 +208,7 @@ benchmark now expects 32.
 
 Do the tasks in this order.
 
-### 1. Build an independent benchmark
-
-Collect race fixes from projects that are not in `racefixes.json` or
-`precision.json`. Classify each race before you run gotcha on it. Aim for at least 50
-races.
-
-Keep this set separate, and use it only to measure. Do not read its missed races
-to develop a rule. Report the result for the default rules and for the benchmark
-rules.
-
-This task comes before new rules, because the current benchmark cannot show
-whether a new rule helps on new code.
-
-### 2. Find more `guard` races
+### 1. Find more `guard` races
 
 This class is the best place to start. gotcha already finds 8 of 26, and the code
 itself shows which lock is necessary.
@@ -227,7 +220,7 @@ Do not bring back the wider rule that lets one run of the code race with itself.
 found one more race (tailscale `cae6edf485`), but it also reported correct code in
 badger, where all writes stop first.
 
-### 3. Find `escape` races
+### 2. Find `escape` races
 
 This class has the most misses, but it needs new analysis. Start with the narrow
 patterns that occur more than once in the benchmark:
@@ -241,7 +234,7 @@ patterns that occur more than once in the benchmark:
 
 Make each new check opt-in until it has enough reviewed findings.
 
-### 4. Get more evidence for the new defaults
+### 3. Get more evidence for the new defaults
 
 Run the final version on more servers that have background goroutines. Review each
 new finding until there are at least 20, from several projects. If the
@@ -296,19 +289,40 @@ For each change to a rule:
 
 ### Independent race fixes
 
-TestRaceHoldout is a small pilot. Its six fixes, from two repositories, are too few to estimate
-recall. Grow the set toward 50 fixes from independent projects. Freeze each
-classification and both conflicting accesses in both revisions before
-measuring. The pilot uses small fixes selected by inspecting commits that
-mention data races in projects outside both ledgers. Independence is by
-repository. The NATS client shares an organization with nats-server. Do not use the
-misses to develop rules.
+`TestRaceHoldout` measures gotcha on projects that did not help to develop it. The
+file `cmd/gotcha/testdata/holdout.json` lists 57 race fixes from 20 repositories.
+None of these repositories is in another ledger; `TestHoldoutList` checks this.
+Independence is by repository. memberlist, serf, minio-go, nats.go, and ristretto
+have the same organization as a project in another ledger.
+
+The class and both conflicting accesses of each race were recorded before gotcha
+ran on it. The fixes come from commits that mention a data race and change little
+code. Thus races with large fixes are not in the set.
+
+Three more fixes were recorded before the first measurement. The set does not contain
+them, because their revisions do not load with the current version of Go.
+
+| Class | Default rules | Benchmark rules |
+| --- | --- | --- |
+| `guard` | 2 of 25 | 8 of 25 |
+| `none` | 0 of 22 | 0 of 22 |
+| `escape` | 0 of 7 | 3 of 7 |
+| `order` | 0 of 3 | 0 of 3 |
+| All | 2 of 57 | 11 of 57 |
+
+The fix removes the report in all cases but one.
+
+Do not use the misses to develop rules. If you must use a case, move it to the
+regression tests and add a different case. Do not change the class or the lines of a
+case after a measurement.
 
 ```sh
 mkdir -p /tmp/gotcha-eval
-git clone --no-checkout https://github.com/nats-io/nats.go /tmp/gotcha-eval/nats.go
-git clone --no-checkout https://github.com/open-telemetry/opentelemetry-go /tmp/gotcha-eval/opentelemetry-go
-GOTCHA_HOLDOUT=/tmp/gotcha-eval go test -count=1 -run '^TestRaceHoldout$' -v -timeout 20m ./cmd/gotcha
+jq -r '.repos | to_entries[] | "\(.value) \(.key)"' cmd/gotcha/testdata/holdout.json |
+  while read -r url name; do
+    git clone --filter=blob:none --no-checkout "$url" "/tmp/gotcha-eval/$name"
+  done
+GOTCHA_HOLDOUT=/tmp/gotcha-eval go test -count=1 -run '^TestRaceHoldout$' -v -timeout 2h ./cmd/gotcha
 ```
 
 The test runs default and extended race benchmark selections separately,

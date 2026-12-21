@@ -1,40 +1,94 @@
 package main
 
 import (
+	"encoding/json"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// Freeze the classification and both access locations before running Gotcha.
-// Keep these projects out of rule development. Count candidates, not confirmed
-// bugs: another defect can still occur at the same location.
-type accessSite struct {
-	file          string
-	before, after int
+// holdoutFile lists race fixes in projects that no ledger uses. A person
+// recorded the class and both accesses of each race before gotcha ran on it.
+// Do not use the misses to develop rules: that makes the measurement useless.
+const holdoutFile = "testdata/holdout.json"
+
+type holdoutList struct {
+	Repos map[string]string `json:"repos"` // name -> URL
+	Races []benchRace       `json:"races"`
 }
 
-var holdout = []struct {
-	repo, commit, class string
-	sites               []accessSite
-}{
-	// Subscription.StatusChanged reads status outside the lock.
-	{"nats.go", "ea6006302a4888f6049cfa764e62631f3e998d63", "guard", []accessSite{{"nats.go", 4606, 4608}, {"nats.go", 4663, 4664}}},
-	// applyNewSID writes sid after releasing the lock.
-	{"nats.go", "d455dd93453cc16c0739dd2194469c3593f2d3f3", "guard", []accessSite{{"js.go", 2203, 2200}, {"nats.go", 5104, 5119}}},
-	// resetOrderedConsumer mutates shared ConsumerConfig under sub.mu while upsertConsumer marshals it outside sub.mu.
-	{"nats.go", "15d96caf3a5947dcfde1c84b613dd77205e9e892", "escape", []accessSite{{"js.go", 2275, 2280}, {"jsm.go", 500, 500}}},
-	// WatchFiltered closes w.updates channel without holding w.mu while sends hold w.mu.
-	{"nats.go", "1949406fa68390b46b1963f0f4a04ec972c5152d", "guard", []accessSite{{"jetstream/kv.go", 1294, 1296}, {"jetstream/kv.go", 1248, 1248}, {"jetstream/kv.go", 1257, 1257}, {"jetstream/kv.go", 1304, 1306}}},
-	// WithHeaders aliases caller header map/slices across concurrent handlers.
-	{"nats.go", "24a26d897bd26f02666c749e9052a0513a13cedc", "escape", []accessSite{{"micro/request.go", 167, 171}, {"micro/request.go", 171, 174}, {"micro/request.go", 172, 175}}},
-	// The worker starts before inst is set.
-	{"opentelemetry-go", "d760665e7af90e4acb71a4177098e17d2f2b3a74", "order", []accessSite{{"sdk/metric/periodic_reader.go", 154, 149}, {"sdk/metric/periodic_reader.go", 302, 302}}},
+func readHoldout(t *testing.T) holdoutList {
+	t.Helper()
+	var list holdoutList
+	readJSON(t, holdoutFile, &list)
+	return list
+}
+
+// TestHoldoutList checks that each race has the necessary data, and that its
+// project is in no other ledger.
+func TestHoldoutList(t *testing.T) {
+	used := make(map[string]bool) // names and URLs, in lower case
+	for _, file := range []string{"testdata/precision.json", "testdata/precision_optin.json"} {
+		var ledger map[string]struct {
+			URL string `json:"url"`
+		}
+		readJSON(t, file, &ledger)
+		for name, project := range ledger {
+			used[strings.ToLower(name)] = true
+			used[strings.ToLower(project.URL)] = true
+		}
+	}
+	var bench []benchRace
+	readJSON(t, raceBenchFile, &bench)
+	for _, race := range bench {
+		used[strings.ToLower(race.Repo)] = true
+	}
+
+	list := readHoldout(t)
+	seen := make(map[string]bool)
+	for _, race := range list.Races {
+		id := race.Repo + "/" + race.Commit
+		url := list.Repos[race.Repo]
+		if url == "" {
+			t.Errorf("%s: the project has no URL", id)
+		}
+		if used[strings.ToLower(race.Repo)] || used[strings.ToLower(url)] {
+			t.Errorf("%s: another ledger uses the project", id)
+		}
+		if seen[id] {
+			t.Errorf("%s: two entries", id)
+		}
+		seen[id] = true
+		if len(race.Commit) != 40 || race.Why == "" || len(race.Sites) < 2 ||
+			!slices.Contains([]string{"guard", "escape", "order", "atomic", "append", "none"}, race.Class) {
+			t.Errorf("%s: the entry is not complete", id)
+		}
+		for _, site := range race.Sites {
+			if site.File == "" || site.Before <= 0 || site.After <= 0 {
+				t.Errorf("%s: a site has no file or line", id)
+			}
+		}
+		if race.Found != "" || race.FoundDefault != "" {
+			t.Errorf("%s: the holdout does not record results", id)
+		}
+	}
+}
+
+func readJSON(t *testing.T, file string, v any) {
+	t.Helper()
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, v); err != nil {
+		t.Fatalf("%s: %v", file, err)
+	}
 }
 
 func isRaceOrGuardRule(rule string) bool {
@@ -80,37 +134,41 @@ func TestRaceHoldout(t *testing.T) {
 
 			logEvalEnv(t, currentEvalEnv(mode.rules, "false"))
 			start := time.Now()
-			var complete, before, after, cleared int
+			var complete, before, after, cleared, found, clearedCases int
 			byClassTotal := make(map[string]int)
+			byClassFound := make(map[string]int)
 			byClassCleared := make(map[string]int)
-			for _, r := range holdout {
-				t.Run(r.repo+"/"+r.commit[:10], func(t *testing.T) {
-					repo := filepath.Join(root, r.repo)
+			for _, r := range readHoldout(t).Races {
+				t.Run(r.Repo+"/"+r.Commit[:10], func(t *testing.T) {
+					repo := filepath.Join(root, r.Repo)
 					match := func(rev string) []string {
 						lines := make(map[string]map[int]bool)
 						var files []string
-						for _, site := range r.sites {
-							if lines[site.file] == nil {
-								lines[site.file] = make(map[int]bool)
-								files = append(files, site.file)
+						for _, site := range r.Sites {
+							if lines[site.File] == nil {
+								lines[site.File] = make(map[int]bool)
+								files = append(files, site.File)
 							}
-							n := site.before
-							if rev == r.commit {
-								n = site.after
+							n := site.Before
+							if rev == r.Commit {
+								n = site.After
 							}
-							lines[site.file][n] = true
+							lines[site.File][n] = true
 						}
 						findings, err := findingsAt(t, repo, rev, files, mode.rules, false)
 						if err != nil {
 							t.Fatal(err)
 						}
 						rules := raceCandidates(findings, lines)
-						t.Logf("%s %s %v", r.class, rev, rules)
+						t.Logf("%s %s %v", r.Class, rev, rules)
 						return rules
 					}
-					a, b := match(r.commit+"^"), match(r.commit)
+					a, b := match(r.Commit+"^"), match(r.Commit)
 					complete++
-					byClassTotal[r.class]++
+					byClassTotal[r.Class]++
+					if len(a) > 0 {
+						byClassFound[r.Class]++
+					}
 					before += len(a)
 					after += len(b)
 					caseCleared := false
@@ -122,13 +180,16 @@ func TestRaceHoldout(t *testing.T) {
 						}
 					}
 					if caseCleared {
-						byClassCleared[r.class]++
+						byClassCleared[r.Class]++
 					}
 				})
 			}
 			for _, class := range slices.Sorted(maps.Keys(byClassTotal)) {
-				t.Logf("  class %-8s %d of %d cleared", class, byClassCleared[class], byClassTotal[class])
+				t.Logf("  class %-8s %d of %d found, %d cleared by the fix", class, byClassFound[class], byClassTotal[class], byClassCleared[class])
+				found += byClassFound[class]
+				clearedCases += byClassCleared[class]
 			}
+			t.Logf("%d of %d races found, %d cleared by the fix", found, complete, clearedCases)
 			t.Logf("%d complete, %d case/rule pairs before, %d after, %d only before (elapsed=%s proc_peak_rss=%dMiB)",
 				complete, before, after, cleared, time.Since(start).Round(time.Millisecond), peakRSSMiB())
 		})

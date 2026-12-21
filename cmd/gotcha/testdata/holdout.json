@@ -1,0 +1,1067 @@
+{
+  "repos": {
+    "ants": "https://github.com/panjf2000/ants",
+    "bigcache": "https://github.com/allegro/bigcache",
+    "containerd": "https://github.com/containerd/containerd",
+    "fasthttp": "https://github.com/valyala/fasthttp",
+    "fsnotify": "https://github.com/fsnotify/fsnotify",
+    "fx": "https://github.com/uber-go/fx",
+    "gocql": "https://github.com/gocql/gocql",
+    "ice": "https://github.com/pion/ice",
+    "kafka-go": "https://github.com/segmentio/kafka-go",
+    "memberlist": "https://github.com/hashicorp/memberlist",
+    "minio-go": "https://github.com/minio/minio-go",
+    "nats.go": "https://github.com/nats-io/nats.go",
+    "opentelemetry-go": "https://github.com/open-telemetry/opentelemetry-go",
+    "pgx": "https://github.com/jackc/pgx",
+    "quic-go": "https://github.com/quic-go/quic-go",
+    "ristretto": "https://github.com/dgraph-io/ristretto",
+    "sarama": "https://github.com/IBM/sarama",
+    "sdk-go": "https://github.com/temporalio/sdk-go",
+    "serf": "https://github.com/hashicorp/serf",
+    "webrtc": "https://github.com/pion/webrtc"
+  },
+  "races": [
+    {
+      "repo": "ants",
+      "commit": "b40e489286d17a26c88461e70e018fabefa23c95",
+      "class": "none",
+      "why": "ticktock reads p.ticktockCtx in its loop while Reboot stores a new context.",
+      "sites": [
+        {
+          "file": "pool.go",
+          "before": 140,
+          "after": 138
+        },
+        {
+          "file": "pool.go",
+          "before": 165,
+          "after": 166
+        }
+      ]
+    },
+    {
+      "repo": "ants",
+      "commit": "95dad45c7d353b1cd30e46414d5bfd73ce145ba1",
+      "class": "none",
+      "why": "purgeStaleWorkers reads p.purgeCtx in its loop while Reboot stores a new context.",
+      "sites": [
+        {
+          "file": "pool.go",
+          "before": 96,
+          "after": 94
+        },
+        {
+          "file": "pool.go",
+          "before": 158,
+          "after": 159
+        }
+      ]
+    },
+    {
+      "repo": "bigcache",
+      "commit": "21e5ca5c3d539f94e8dc563350acd97c5400154f",
+      "class": "guard",
+      "why": "getKeyMetadata reads the statistics map without the shard lock.",
+      "sites": [
+        {
+          "file": "shard.go",
+          "before": 346,
+          "after": 346
+        },
+        {
+          "file": "shard.go",
+          "before": 354,
+          "after": 363
+        }
+      ]
+    },
+    {
+      "repo": "containerd",
+      "commit": "38e2f0038266ecc0fa9de68b3702c3e67ee6acab",
+      "class": "none",
+      "why": "Concurrent requests read and write the fallback host.",
+      "sites": [
+        {
+          "file": "core/remotes/docker/resolver.go",
+          "before": 749,
+          "after": 757
+        },
+        {
+          "file": "core/remotes/docker/resolver.go",
+          "before": 735,
+          "after": 737
+        }
+      ]
+    },
+    {
+      "repo": "fasthttp",
+      "commit": "392aeed443a70b576230d174ad698abccfdc6816",
+      "class": "escape",
+      "why": "closeIdleConns returns the time stamp to a pool while the connection still stores into it.",
+      "sites": [
+        {
+          "file": "server.go",
+          "before": 3151,
+          "after": 3152
+        },
+        {
+          "file": "server.go",
+          "before": 2728,
+          "after": 2728
+        }
+      ]
+    },
+    {
+      "repo": "fasthttp",
+      "commit": "4cf334be9501778585aa18a8965ba128e71d114e",
+      "class": "none",
+      "why": "Reset reads the pool limit while SetBodySizePoolLimit writes it.",
+      "sites": [
+        {
+          "file": "http.go",
+          "before": 28,
+          "after": 29
+        },
+        {
+          "file": "http.go",
+          "before": 1257,
+          "after": 1258
+        }
+      ]
+    },
+    {
+      "repo": "fasthttp",
+      "commit": "f0865d4aabbbea51a81d56ab31a3de2dfc5a9b05",
+      "class": "none",
+      "why": "Each file system stores into the package map of file suffixes.",
+      "sites": [
+        {
+          "file": "fs.go",
+          "before": 430,
+          "after": 431
+        },
+        {
+          "file": "fs.go",
+          "before": 435,
+          "after": 439
+        }
+      ]
+    },
+    {
+      "repo": "fasthttp",
+      "commit": "b4152d1a992acd8e257c11cc29b5eab98faae483",
+      "class": "none",
+      "why": "acquireCtx writes the server field that Done reads.",
+      "sites": [
+        {
+          "file": "server.go",
+          "before": 2641,
+          "after": 2637
+        },
+        {
+          "file": "server.go",
+          "before": 2701,
+          "after": 2701
+        }
+      ]
+    },
+    {
+      "repo": "fasthttp",
+      "commit": "6d4db9bb7ebb00084c15ad164a204452cacd1bd4",
+      "class": "none",
+      "why": "Concurrent dials set pending of one cache entry.",
+      "sites": [
+        {
+          "file": "tcpdialer.go",
+          "before": 388,
+          "after": 389
+        },
+        {
+          "file": "tcpdialer.go",
+          "before": 387,
+          "after": 389
+        }
+      ]
+    },
+    {
+      "repo": "fasthttp",
+      "commit": "8713335f548d2c18effe36c9686f5a88b65eefce",
+      "class": "none",
+      "why": "A read uses the deadline channel while SetReadDeadline replaces it.",
+      "sites": [
+        {
+          "file": "fasthttputil/pipeconns.go",
+          "before": 163,
+          "after": 164
+        },
+        {
+          "file": "fasthttputil/pipeconns.go",
+          "before": 217,
+          "after": 224
+        }
+      ]
+    },
+    {
+      "repo": "fsnotify",
+      "commit": "9a268ac2eb6ee7cc35d33a2cea507fdd5440d3c4",
+      "class": "guard",
+      "why": "readEvents reads the path map without the lock of watches.",
+      "sites": [
+        {
+          "file": "backend_inotify.go",
+          "before": 534,
+          "after": 535
+        },
+        {
+          "file": "backend_inotify.go",
+          "before": 117,
+          "after": 117
+        }
+      ]
+    },
+    {
+      "repo": "fx",
+      "commit": "c9134b83dea32bf011996d3d9532604cb763d6c6",
+      "class": "guard",
+      "why": "Stop reads and changes numStarted after it releases the lock.",
+      "sites": [
+        {
+          "file": "internal/lifecycle/lifecycle.go",
+          "before": 287,
+          "after": 285
+        },
+        {
+          "file": "internal/lifecycle/lifecycle.go",
+          "before": 229,
+          "after": 229
+        }
+      ]
+    },
+    {
+      "repo": "fx",
+      "commit": "73030cdc526db64bede3238dba05bf510864a24d",
+      "class": "none",
+      "why": "Spy appends events from more than one goroutine.",
+      "sites": [
+        {
+          "file": "internal/fxlog/spy.go",
+          "before": 57,
+          "after": 60
+        },
+        {
+          "file": "internal/fxlog/spy.go",
+          "before": 63,
+          "after": 70
+        }
+      ]
+    },
+    {
+      "repo": "gocql",
+      "commit": "b3e02793c8d425416ccb14b105445255a90ee811",
+      "class": "none",
+      "why": "HostnameAndPort stores the host name, and no function locks the mutex for it.",
+      "sites": [
+        {
+          "file": "host_source.go",
+          "before": 371,
+          "after": 374
+        },
+        {
+          "file": "host_source.go",
+          "before": 370,
+          "after": 372
+        }
+      ]
+    },
+    {
+      "repo": "ice",
+      "commit": "cf6f758882661476a2d9b7d6eb0a19d9ff74cab8",
+      "class": "order",
+      "why": "The old gathering goroutine reads the done channel that a new call replaces.",
+      "sites": [
+        {
+          "file": "gather.go",
+          "before": 64,
+          "after": 65
+        },
+        {
+          "file": "gather.go",
+          "before": 54,
+          "after": 55
+        }
+      ]
+    },
+    {
+      "repo": "ice",
+      "commit": "444e6c46fb342232f6914975b22a549c38e8f8b3",
+      "class": "order",
+      "why": "Close reads gatherCandidateCancel outside the agent loop.",
+      "sites": [
+        {
+          "file": "agent.go",
+          "before": 899,
+          "after": 896
+        },
+        {
+          "file": "gather.go",
+          "before": 73,
+          "after": 73
+        }
+      ]
+    },
+    {
+      "repo": "kafka-go",
+      "commit": "2af3101bdba0698ff97117cd2b0051510d996df7",
+      "class": "none",
+      "why": "The balancer sets ChunkSize without a lock.",
+      "sites": [
+        {
+          "file": "balancer.go",
+          "before": 56,
+          "after": 60
+        },
+        {
+          "file": "balancer.go",
+          "before": 55,
+          "after": 59
+        }
+      ]
+    },
+    {
+      "repo": "kafka-go",
+      "commit": "433ef0790ad72f6d2bef18d3cd5392f8f812d353",
+      "class": "none",
+      "why": "Concurrent calls of Balance use one hasher.",
+      "sites": [
+        {
+          "file": "balancer.go",
+          "before": 150,
+          "after": 158
+        },
+        {
+          "file": "balancer.go",
+          "before": 151,
+          "after": 159
+        }
+      ]
+    },
+    {
+      "repo": "memberlist",
+      "commit": "e15ee5d96b92b3caca5127b30c58f2b5146004de",
+      "class": "escape",
+      "why": "Leave reads the node state after it releases the lock.",
+      "sites": [
+        {
+          "file": "memberlist.go",
+          "before": 673,
+          "after": 662
+        },
+        {
+          "file": "state.go",
+          "before": 1132,
+          "after": 1132
+        }
+      ]
+    },
+    {
+      "repo": "memberlist",
+      "commit": "313d20ccb3ce4c0697fca9c6319db6d3c77d67d6",
+      "class": "guard",
+      "why": "AddKey and UseKey read the keys without the lock.",
+      "sites": [
+        {
+          "file": "keyring.go",
+          "before": 105,
+          "after": 110
+        },
+        {
+          "file": "keyring.go",
+          "before": 142,
+          "after": 147
+        }
+      ]
+    },
+    {
+      "repo": "memberlist",
+      "commit": "eb33b03311ad10602a44ac3ef330d3c9115c4a40",
+      "class": "escape",
+      "why": "The suspicion callback reads the node state after it releases the lock.",
+      "sites": [
+        {
+          "file": "state.go",
+          "before": 1213,
+          "after": 1207
+        },
+        {
+          "file": "state.go",
+          "before": 1106,
+          "after": 1106
+        }
+      ]
+    },
+    {
+      "repo": "minio-go",
+      "commit": "438fd0f99b851d0d4fd2628fa17f7e9491bd5dde",
+      "class": "none",
+      "why": "The upload goroutines share one MD5 hasher.",
+      "sites": [
+        {
+          "file": "api-put-object-streaming.go",
+          "before": 573,
+          "after": 571
+        },
+        {
+          "file": "api-put-object-streaming.go",
+          "before": 574,
+          "after": 572
+        }
+      ]
+    },
+    {
+      "repo": "minio-go",
+      "commit": "bb942b2c2341455b194a8b4ceeb3e6fd69255cf9",
+      "class": "escape",
+      "why": "getBucketLocationRequest changes the URL that all requests share.",
+      "sites": [
+        {
+          "file": "bucket-cache.go",
+          "before": 182,
+          "after": 182
+        },
+        {
+          "file": "bucket-cache.go",
+          "before": 176,
+          "after": 176
+        }
+      ]
+    },
+    {
+      "repo": "nats.go",
+      "commit": "ea6006302a4888f6049cfa764e62631f3e998d63",
+      "class": "guard",
+      "why": "Subscription.StatusChanged reads status outside the lock.",
+      "sites": [
+        {
+          "file": "nats.go",
+          "before": 4606,
+          "after": 4608
+        },
+        {
+          "file": "nats.go",
+          "before": 4663,
+          "after": 4664
+        }
+      ]
+    },
+    {
+      "repo": "nats.go",
+      "commit": "d455dd93453cc16c0739dd2194469c3593f2d3f3",
+      "class": "guard",
+      "why": "applyNewSID writes sid after releasing the lock.",
+      "sites": [
+        {
+          "file": "js.go",
+          "before": 2203,
+          "after": 2200
+        },
+        {
+          "file": "nats.go",
+          "before": 5104,
+          "after": 5119
+        }
+      ]
+    },
+    {
+      "repo": "nats.go",
+      "commit": "15d96caf3a5947dcfde1c84b613dd77205e9e892",
+      "class": "escape",
+      "why": "resetOrderedConsumer mutates shared ConsumerConfig under sub.mu while upsertConsumer marshals it outside sub.mu.",
+      "sites": [
+        {
+          "file": "js.go",
+          "before": 2275,
+          "after": 2280
+        },
+        {
+          "file": "jsm.go",
+          "before": 500,
+          "after": 500
+        }
+      ]
+    },
+    {
+      "repo": "nats.go",
+      "commit": "1949406fa68390b46b1963f0f4a04ec972c5152d",
+      "class": "guard",
+      "why": "WatchFiltered closes w.updates channel without holding w.mu while sends hold w.mu.",
+      "sites": [
+        {
+          "file": "jetstream/kv.go",
+          "before": 1294,
+          "after": 1296
+        },
+        {
+          "file": "jetstream/kv.go",
+          "before": 1248,
+          "after": 1248
+        },
+        {
+          "file": "jetstream/kv.go",
+          "before": 1257,
+          "after": 1257
+        },
+        {
+          "file": "jetstream/kv.go",
+          "before": 1304,
+          "after": 1306
+        }
+      ]
+    },
+    {
+      "repo": "nats.go",
+      "commit": "24a26d897bd26f02666c749e9052a0513a13cedc",
+      "class": "escape",
+      "why": "WithHeaders aliases caller header map/slices across concurrent handlers.",
+      "sites": [
+        {
+          "file": "micro/request.go",
+          "before": 167,
+          "after": 171
+        },
+        {
+          "file": "micro/request.go",
+          "before": 171,
+          "after": 174
+        },
+        {
+          "file": "micro/request.go",
+          "before": 172,
+          "after": 175
+        }
+      ]
+    },
+    {
+      "repo": "opentelemetry-go",
+      "commit": "d760665e7af90e4acb71a4177098e17d2f2b3a74",
+      "class": "order",
+      "why": "The worker starts before inst is set.",
+      "sites": [
+        {
+          "file": "sdk/metric/periodic_reader.go",
+          "before": 154,
+          "after": 149
+        },
+        {
+          "file": "sdk/metric/periodic_reader.go",
+          "before": 302,
+          "after": 302
+        }
+      ]
+    },
+    {
+      "repo": "pgx",
+      "commit": "ce66b1dae4d1e9fc68d576c029463562e2324d63",
+      "class": "none",
+      "why": "The tracer makes its configuration on first use without a lock.",
+      "sites": [
+        {
+          "file": "tracelog/tracelog.go",
+          "before": 143,
+          "after": 148
+        },
+        {
+          "file": "tracelog/tracelog.go",
+          "before": 142,
+          "after": 147
+        }
+      ]
+    },
+    {
+      "repo": "quic-go",
+      "commit": "79da53690c3dea9a25fc611008641cc5dc5ba5bf",
+      "class": "guard",
+      "why": "GetOrOpenStream reads the limit after it releases the lock.",
+      "sites": [
+        {
+          "file": "streams_map_incoming.go",
+          "before": 121,
+          "after": 121
+        },
+        {
+          "file": "streams_map_incoming.go",
+          "before": 218,
+          "after": 218
+        }
+      ]
+    },
+    {
+      "repo": "quic-go",
+      "commit": "e8426b2f413c1cdaddf4bf3f3a8f9fb0161e0826",
+      "class": "none",
+      "why": "LocalAddr reads the connection while the run loop replaces it.",
+      "sites": [
+        {
+          "file": "connection.go",
+          "before": 3214,
+          "after": 3219
+        },
+        {
+          "file": "connection.go",
+          "before": 933,
+          "after": 934
+        }
+      ]
+    },
+    {
+      "repo": "quic-go",
+      "commit": "86ebed7cf7c7d96d201faca419c48c163000f3d9",
+      "class": "none",
+      "why": "Concurrent packets change the counter.",
+      "sites": [
+        {
+          "file": "closed_conn.go",
+          "before": 31,
+          "after": 32
+        },
+        {
+          "file": "closed_conn.go",
+          "before": 34,
+          "after": 35
+        }
+      ]
+    },
+    {
+      "repo": "quic-go",
+      "commit": "a44c81e210c6a74e69289e6f313396cd6be94b27",
+      "class": "none",
+      "why": "Each call of Serve sets the logger of the server.",
+      "sites": [
+        {
+          "file": "http3/server.go",
+          "before": 115,
+          "after": 117
+        },
+        {
+          "file": "http3/server.go",
+          "before": 184,
+          "after": 187
+        }
+      ]
+    },
+    {
+      "repo": "quic-go",
+      "commit": "288c5af63597a908497c649172b22c10d42b2217",
+      "class": "none",
+      "why": "Concurrent calls use one hasher.",
+      "sites": [
+        {
+          "file": "packet_handler_map.go",
+          "before": 262,
+          "after": 264
+        },
+        {
+          "file": "packet_handler_map.go",
+          "before": 264,
+          "after": 266
+        }
+      ]
+    },
+    {
+      "repo": "ristretto",
+      "commit": "62cb7310fc96c126a3eb056bb00a286276585043",
+      "class": "none",
+      "why": "Clear replaces the channel that Set uses.",
+      "sites": [
+        {
+          "file": "cache.go",
+          "before": 284,
+          "after": 288
+        },
+        {
+          "file": "cache.go",
+          "before": 234,
+          "after": 234
+        }
+      ]
+    },
+    {
+      "repo": "sarama",
+      "commit": "b196db14f51b010758139d3640f00ad6cdc4242b",
+      "class": "none",
+      "why": "The producer goroutines set epochBumpRequired while the user goroutine reads it.",
+      "sites": [
+        {
+          "file": "async_producer.go",
+          "before": 1727,
+          "after": 1727
+        },
+        {
+          "file": "transaction_manager.go",
+          "before": 650,
+          "after": 652
+        }
+      ]
+    },
+    {
+      "repo": "sarama",
+      "commit": "a8b3b3d59f7f4e9200fbffc19da3b1eb9dfa4ca0",
+      "class": "none",
+      "why": "Concurrent requests use the throttle timer without a lock.",
+      "sites": [
+        {
+          "file": "broker.go",
+          "before": 1706,
+          "after": 1709
+        },
+        {
+          "file": "broker.go",
+          "before": 1710,
+          "after": 1715
+        }
+      ]
+    },
+    {
+      "repo": "sarama",
+      "commit": "56d50441fe9adb8249a37d99a04d382c992b51f9",
+      "class": "guard",
+      "why": "AsyncProduce reads the registry without the broker lock.",
+      "sites": [
+        {
+          "file": "broker.go",
+          "before": 438,
+          "after": 446
+        },
+        {
+          "file": "broker.go",
+          "before": 181,
+          "after": 181
+        }
+      ]
+    },
+    {
+      "repo": "sarama",
+      "commit": "3c7163ef66daa946f960961aeff2f555d753d6e9",
+      "class": "none",
+      "why": "version sets a package variable on first use without a lock.",
+      "sites": [
+        {
+          "file": "version.go",
+          "before": 16,
+          "after": 22
+        },
+        {
+          "file": "version.go",
+          "before": 19,
+          "after": 25
+        }
+      ]
+    },
+    {
+      "repo": "sdk-go",
+      "commit": "80b08610ee1f242187e557df6db715b9d416d5d5",
+      "class": "guard",
+      "why": "The worker reads dynamicWorkflow without the registry lock.",
+      "sites": [
+        {
+          "file": "internal/internal_worker.go",
+          "before": 1081,
+          "after": 1082
+        },
+        {
+          "file": "internal/internal_worker.go",
+          "before": 829,
+          "after": 829
+        }
+      ]
+    },
+    {
+      "repo": "sdk-go",
+      "commit": "262766c98ab04f37dec6b5db22494988bf4c7516",
+      "class": "guard",
+      "why": "NewWorkerCache reads the cache size without the lock.",
+      "sites": [
+        {
+          "file": "internal/internal_worker_cache.go",
+          "before": 86,
+          "after": 87
+        },
+        {
+          "file": "internal/internal_worker_cache.go",
+          "before": 69,
+          "after": 69
+        }
+      ]
+    },
+    {
+      "repo": "sdk-go",
+      "commit": "3b37e0fe044d1a0e7ebb0fc81ddff24f25d69787",
+      "class": "guard",
+      "why": "SetPreviousStartedEventID writes the field without the mutex.",
+      "sites": [
+        {
+          "file": "internal/internal_task_handlers.go",
+          "before": 1169,
+          "after": 1171
+        },
+        {
+          "file": "internal/internal_task_handlers.go",
+          "before": 493,
+          "after": 493
+        }
+      ]
+    },
+    {
+      "repo": "sdk-go",
+      "commit": "7abca668facadd88ea0392aabbd7314a30c8db52",
+      "class": "guard",
+      "why": "The dispatcher clears and reads executing without the mutex.",
+      "sites": [
+        {
+          "file": "internal/internal_workflow.go",
+          "before": 956,
+          "after": 958
+        },
+        {
+          "file": "internal/internal_workflow.go",
+          "before": 999,
+          "after": 1007
+        }
+      ]
+    },
+    {
+      "repo": "sdk-go",
+      "commit": "33440901cb1265a8c06ca5089d0bffb137336aa9",
+      "class": "guard",
+      "why": "getRegisteredActivities reads the map without the lock.",
+      "sites": [
+        {
+          "file": "internal/internal_worker.go",
+          "before": 674,
+          "after": 676
+        },
+        {
+          "file": "internal/internal_worker.go",
+          "before": 651,
+          "after": 651
+        }
+      ]
+    },
+    {
+      "repo": "serf",
+      "commit": "7c00845a50774c4147201473917e70356e77e16c",
+      "class": "guard",
+      "why": "handleQueryResponse uses the acknowledgment channel without the lock that Close holds.",
+      "sites": [
+        {
+          "file": "serf/serf.go",
+          "before": 1428,
+          "after": 1427
+        },
+        {
+          "file": "serf/query.go",
+          "before": 140,
+          "after": 140
+        }
+      ]
+    },
+    {
+      "repo": "serf",
+      "commit": "25a2db0b2b36daacab12a2c0ae9ab91b1af0f846",
+      "class": "guard",
+      "why": "The listener goroutines read stop without the lock.",
+      "sites": [
+        {
+          "file": "cmd/serf/command/agent/ipc.go",
+          "before": 371,
+          "after": 375
+        },
+        {
+          "file": "cmd/serf/command/agent/ipc.go",
+          "before": 356,
+          "after": 356
+        }
+      ]
+    },
+    {
+      "repo": "serf",
+      "commit": "e49b6aff0f909a1512188ba93d47115b05fe2c57",
+      "class": "guard",
+      "why": "handleNodeLeaveIntent reads the state without the state lock.",
+      "sites": [
+        {
+          "file": "serf/serf.go",
+          "before": 1111,
+          "after": 1112
+        },
+        {
+          "file": "serf/serf.go",
+          "before": 867,
+          "after": 867
+        }
+      ]
+    },
+    {
+      "repo": "serf",
+      "commit": "affea64cac4f673e375bb31e6ea60b674c3bec1e",
+      "class": "escape",
+      "why": "reconnect reads the member after it releases the lock.",
+      "sites": [
+        {
+          "file": "serf/serf.go",
+          "before": 1645,
+          "after": 1644
+        },
+        {
+          "file": "serf/serf.go",
+          "before": 961,
+          "after": 961
+        }
+      ]
+    },
+    {
+      "repo": "webrtc",
+      "commit": "a497859f4f94f237d529adae587c1773749e0eee",
+      "class": "guard",
+      "why": "Read uses the interceptor without the lock of the receiver.",
+      "sites": [
+        {
+          "file": "rtpreceiver.go",
+          "before": 303,
+          "after": 300
+        },
+        {
+          "file": "rtpreceiver.go",
+          "before": 584,
+          "after": 594
+        }
+      ]
+    },
+    {
+      "repo": "webrtc",
+      "commit": "6b5b4f1f05b9e7f279e3a7770f37b2444006874d",
+      "class": "guard",
+      "why": "read changes the slice of peeked packets with only the read lock held.",
+      "sites": [
+        {
+          "file": "track_remote.go",
+          "before": 138,
+          "after": 138
+        },
+        {
+          "file": "track_remote.go",
+          "before": 227,
+          "after": 227
+        }
+      ]
+    },
+    {
+      "repo": "webrtc",
+      "commit": "3f017b422a97b396e1a7fcb8be93900ad7d8219b",
+      "class": "guard",
+      "why": "configureRTXAndFEC writes the fields with only the read lock held.",
+      "sites": [
+        {
+          "file": "rtpsender.go",
+          "before": 523,
+          "after": 523
+        },
+        {
+          "file": "rtpsender.go",
+          "before": 131,
+          "after": 131
+        }
+      ]
+    },
+    {
+      "repo": "webrtc",
+      "commit": "d08789bd8fe48f26e070c5d2761085d2a1a9bee5",
+      "class": "guard",
+      "why": "ReadSimulcast reads the encodings without the lock.",
+      "sites": [
+        {
+          "file": "rtpsender.go",
+          "before": 440,
+          "after": 441
+        },
+        {
+          "file": "rtpsender.go",
+          "before": 215,
+          "after": 215
+        }
+      ]
+    },
+    {
+      "repo": "webrtc",
+      "commit": "e53cbc423a41babfc4da69af404e61228cce4e48",
+      "class": "guard",
+      "why": "stop reads mux after it releases the lock.",
+      "sites": [
+        {
+          "file": "icetransport.go",
+          "before": 224,
+          "after": 224
+        },
+        {
+          "file": "icetransport.go",
+          "before": 177,
+          "after": 177
+        }
+      ]
+    },
+    {
+      "repo": "webrtc",
+      "commit": "d5095a146457d64a19335aaf3ef123b7a7fc198c",
+      "class": "guard",
+      "why": "startReceiver reads the SSRC without the lock of the track.",
+      "sites": [
+        {
+          "file": "peerconnection.go",
+          "before": 1184,
+          "after": 1184
+        },
+        {
+          "file": "rtpreceiver.go",
+          "before": 289,
+          "after": 289
+        }
+      ]
+    },
+    {
+      "repo": "webrtc",
+      "commit": "4541f49b80f9ab7b4f39b95e63cd68a6707105db",
+      "class": "guard",
+      "why": "ConnectionState reads the state without the lock.",
+      "sites": [
+        {
+          "file": "peerconnection.go",
+          "before": 1581,
+          "after": 1584
+        },
+        {
+          "file": "peerconnection.go",
+          "before": 508,
+          "after": 508
+        }
+      ]
+    },
+    {
+      "repo": "webrtc",
+      "commit": "36a5685154a027a9ae875e91a8b6d524126ed6b0",
+      "class": "guard",
+      "why": "checkDetachAfterOpen reads detachCalled without the lock.",
+      "sites": [
+        {
+          "file": "datachannel.go",
+          "before": 203,
+          "after": 206
+        },
+        {
+          "file": "datachannel.go",
+          "before": 393,
+          "after": 396
+        }
+      ]
+    }
+  ]
+}
