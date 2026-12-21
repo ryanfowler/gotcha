@@ -34,6 +34,11 @@ type Program struct {
 	// shared holds the objects that each function gets from requests.
 	shared map[string]map[binding]origin
 	data   []packageDatum
+
+	// values holds the functions that the program uses as values.
+	values map[string]bool
+	// privacy keeps the results of private; see private.go.
+	privacy *privacy
 }
 
 type packageDatum struct {
@@ -89,9 +94,13 @@ func Join(summaries []*Summary) *Program {
 		requests: make(map[string]string),
 		early:    make(map[string]bool),
 		shared:   make(map[string]map[binding]origin),
+		values:   make(map[string]bool),
 	}
 	for _, s := range summaries {
 		p.entries = append(p.entries, s.Entries...)
+		for _, fn := range s.Values {
+			p.values[fn] = true
+		}
 		p.pkgs[s.Package] = true
 		for to, from := range s.Widened {
 			p.widened[to] = append(p.widened[to], from...)
@@ -320,7 +329,8 @@ func join(a, b string) string {
 }
 
 // Settle decides the claims of the findings. It drops a finding that needs a
-// proof for its claim and has none. A finding with a proven claim no longer
+// proof for its claim and has none, and a finding about an object that the
+// program shows to be private. A finding with a proven claim no longer
 // depends on the assumption that its accesses are concurrent.
 func (p *Program) Settle(findings []report.Finding) []report.Finding {
 	type place struct {
@@ -329,6 +339,9 @@ func (p *Program) Settle(findings []report.Finding) []report.Finding {
 	}
 	var out []report.Finding
 	places, symbols := make(map[place]bool), make(map[string]bool)
+	findings = slices.DeleteFunc(slices.Clone(findings), func(f report.Finding) bool {
+		return f.Claim != nil && f.Claim.Private != nil && p.private(f.Claim.Private.Func, f.Claim.Private.Object.Param)
+	})
 	for _, f := range findings {
 		if f.Claim == nil || !f.Claim.Required {
 			places[place{f.File, f.Line, f.Column}] = true

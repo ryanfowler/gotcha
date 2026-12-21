@@ -2194,6 +2194,9 @@ func (r *runner) outlierClaim(f *fieldStats, a *access, others []*access) (*repo
 		return nil, false
 	}
 	claim := r.claim(a, others)
+	if claim != nil {
+		claim.Private = r.privateIfCalled(a)
+	}
 	if a.touch.Kind == accessWrite || !r.ownWrites(f, a) {
 		return claim, true
 	}
@@ -2202,6 +2205,90 @@ func (r *runner) outlierClaim(f *fieldStats, a *access, others []*access) (*repo
 	}
 	claim.Required = true
 	return claim, true
+}
+
+// privateIfCalled returns the parameter of the function of access a that
+// makes the access private: the access is to a field of the object that the
+// parameter points to, and the object is new if the parameter gets a new
+// object. It returns nil if there is no such parameter. Only the
+// whole program can show what the callers pass; see report.Claim.
+func (r *runner) privateIfCalled(a *access) *report.Access {
+	// Only a field of the object itself counts. An object that the new object
+	// points to, such as a dependency that the caller injects, can be shared.
+	var x ssa.Value = a.touch.Addr
+	for {
+		fa, ok := x.(*ssa.FieldAddr)
+		if !ok {
+			break
+		}
+		x = fa.X
+	}
+	if load, ok := x.(*ssa.UnOp); ok && load.Op == token.MUL {
+		x = paramIn(load.X) // a closure of the function captures the parameter
+	}
+	param, ok := x.(*ssa.Parameter)
+	fi := r.funcInfo[a.touch.Fn]
+	if !ok || fi == nil || param.Parent() != a.touch.Fn {
+		return nil
+	}
+	i := slices.Index(a.touch.Fn.Params, param)
+	if !fi.NewIfParamAt(i, a.touch.Addr, a.touch.At()) {
+		return nil
+	}
+	access := reach.Access(a.touch.Fn, engine.LockKey{Origin: engine.LockOriginParamField, ParamIdx: i})
+	return &access
+}
+
+// paramIn returns the parameter that the local variable cell holds, if the
+// function stores only that parameter in it, and other code only reads the
+// variable. It returns nil otherwise. A closure that only reads the variable
+// can use it.
+func paramIn(cell ssa.Value) ssa.Value {
+	alloc, ok := cell.(*ssa.Alloc)
+	if !ok || alloc.Referrers() == nil {
+		return nil
+	}
+	var param *ssa.Parameter
+	for _, ref := range *alloc.Referrers() {
+		switch r := ref.(type) {
+		case *ssa.Store:
+			p, ok := r.Val.(*ssa.Parameter)
+			if !ok || r.Addr != alloc || param != nil && p != param {
+				return nil
+			}
+			param = p
+		case *ssa.MakeClosure:
+			for i, b := range r.Bindings {
+				if fv := r.Fn.(*ssa.Function).FreeVars[i]; b == alloc && fv.Referrers() != nil && !onlyReads(*fv.Referrers()) {
+					return nil
+				}
+			}
+		default:
+			if !onlyReads([]ssa.Instruction{ref}) {
+				return nil
+			}
+		}
+	}
+	if param == nil {
+		return nil
+	}
+	return param
+}
+
+// onlyReads reports whether each of the uses of a variable reads it.
+func onlyReads(uses []ssa.Instruction) bool {
+	for _, use := range uses {
+		switch u := use.(type) {
+		case *ssa.DebugRef:
+		case *ssa.UnOp:
+			if u.Op != token.MUL {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // ownWrites reports whether the one run that executes access a also does every

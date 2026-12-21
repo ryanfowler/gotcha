@@ -273,6 +273,11 @@ type Claim struct {
 	Changes []Access `json:"changes"` // one of them is sufficient
 	// Required tells to drop the finding if nothing proves the claim.
 	Required bool `json:"required,omitempty"`
+	// Private names a parameter of a function, as Func and Object.Param. The
+	// use happens before the object that the function gets there can reach
+	// another goroutine. If every call of the function in the program passes a
+	// new object there, the use cannot race, and the finding is dropped.
+	Private *Access `json:"private,omitempty"`
 }
 
 // Access is a use of an object by a function. The function has its full name,

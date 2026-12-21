@@ -40,6 +40,11 @@ type Summary struct {
 	// client of the connection can avoid two requests at the same time, so the
 	// code can depend on that.
 	OneClient []string `json:"one_client,omitempty"`
+	// Values holds the functions that code which the summaries do not show
+	// can call: the functions that the package uses as values, the methods of
+	// the type arguments of generic code, and the functions that code which
+	// the summary skips calls.
+	Values []string `json:"values,omitempty"`
 	// Package is the path of the package of Data.
 	Package string  `json:"package"`
 	Data    []datum `json:"data,omitempty"`
@@ -83,6 +88,13 @@ type call struct {
 	Guarded bool `json:"b,omitempty"`
 	// Again is true for a call in a loop.
 	Again bool `json:"g,omitempty"`
+	// New holds the indices of the arguments that are new objects, which no
+	// other goroutine can see yet. A go or defer statement has none.
+	New []int `json:"n,omitempty"`
+	// Fwd holds the indices of the arguments that are parameters of Caller, as
+	// Args names them, and that are still new at the call if Caller got a new
+	// object there.
+	Fwd []int `json:"w,omitempty"`
 }
 
 // method is a method of a type that the package converts to an interface.
@@ -129,19 +141,25 @@ func summarize(res *lockset.Result, files []*ast.File) *Summary {
 		Summary: &Summary{Ifaces: make(map[string][]string), Widened: make(map[string][]string), Boxed: make(map[string]map[string]method), Package: res.Package.Pkg.Path()},
 		pkg:     res.Package,
 		data:    newData(res.Package, files),
+		values:  make(map[string]bool),
 	}
-	if path := res.Package.Pkg.Path(); testPackage(path) {
-		return s.Summary
-	}
+	skipPackage := testPackage(res.Package.Pkg.Path())
 	for _, fi := range res.Funcs {
 		file := filepath.Base(fi.Fn.Prog.Fset.Position(fi.Fn.Pos()).Filename)
-		if strings.HasSuffix(file, "_test.go") || strings.Contains(file, "testing") {
+		if skipPackage || strings.HasSuffix(file, "_test.go") || strings.Contains(file, "testing") {
+			s.hide(fi)
 			continue
 		}
 		s.function(fi)
 		s.data.function(fi)
 	}
+	if skipPackage {
+		s.Data = nil
+		s.Values = sorted(s.values)
+		return s.Summary
+	}
 	s.Data = s.data.result()
+	s.Values = sorted(s.values)
 	return s.Summary
 }
 
@@ -156,8 +174,9 @@ func testPackage(path string) bool {
 
 type summarizer struct {
 	*Summary
-	pkg  *ssa.Package
-	data *data
+	pkg    *ssa.Package
+	data   *data
+	values map[string]bool
 }
 
 func (s *summarizer) function(fi *lockset.FuncInfo) {
@@ -169,7 +188,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo) {
 		if !site.Async {
 			c.Locked, c.Guarded = site.Held.MayHold() || ifNotSet(site.Instr), locks.protect(site.Instr)
 		}
-		s.call(c, site, called)
+		s.call(c, fi, site, called)
 	}
 	var ops []*ssa.Value
 	for _, b := range fi.Fn.Blocks {
@@ -194,6 +213,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo) {
 				// The first operand of a call is the function to call.
 				if _, isCall := instr.(ssa.CallInstruction); !isCall || i > 0 {
 					s.value(id, *op)
+					s.noteValue(*op)
 				}
 			}
 		}
@@ -208,7 +228,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo) {
 
 // call records the targets of one call. c has the properties of the call that do
 // not depend on the target.
-func (s *summarizer) call(c call, site *lockset.CallSite, called map[*ssa.Function]bool) {
+func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, called map[*ssa.Function]bool) {
 	common := site.Instr.Common()
 	args := common.Args
 	if common.IsInvoke() {
@@ -221,6 +241,14 @@ func (s *summarizer) call(c call, site *lockset.CallSite, called map[*ssa.Functi
 			obj, last = &o, i+1
 		}
 		c.Args = append(c.Args, obj)
+		if _, deferred := site.Instr.(*ssa.Defer); site.Async || deferred || !refers(arg.Type()) {
+			continue
+		}
+		if fi.NewAt(arg, site.Instr) {
+			c.New = append(c.New, i)
+		} else if obj != nil && obj.Global == "" && obj.Path == "" && site.Caller.Parent() == nil && fi.NewIfParamAt(obj.Param, arg, site.Instr) {
+			c.Fwd = append(c.Fwd, i)
+		}
 	}
 	c.Args = c.Args[:last]
 	switch {
@@ -239,6 +267,7 @@ func (s *summarizer) call(c call, site *lockset.CallSite, called map[*ssa.Functi
 		s.Calls = append(s.Calls, c)
 	case common.StaticCallee() != nil:
 		callee := common.StaticCallee()
+		s.hideHidden(callee)
 		if site.Async && waitsInLoop(callee) {
 			s.goroutine(c.Caller, site.Caller, callee, common.Args)
 		}
@@ -397,6 +426,99 @@ func (s *summarizer) value(in string, v ssa.Value) {
 	}
 	if !slices.ContainsFunc(s.Entries, func(o entry) bool { return o.Func == e.Func && o.In == e.In }) {
 		s.Entries = append(s.Entries, e)
+	}
+}
+
+// noteValue records a function that the package uses as a value. A method
+// value or a method expression stands for its method.
+func (s *summarizer) noteValue(v ssa.Value) {
+	switch x := v.(type) {
+	case *ssa.Function:
+		s.values[s.declared(x)] = true
+	case *ssa.MakeClosure:
+		s.values[s.declared(x.Fn.(*ssa.Function))] = true
+	}
+}
+
+// declared returns the name of the function that fn stands for: the method of
+// a wrapper, such as a method value, or fn itself.
+func (s *summarizer) declared(fn *ssa.Function) string {
+	if m, ok := fn.Object().(*types.Func); ok && isWrapper(fn) {
+		return s.methodID(m)
+	}
+	return funcID(fn)
+}
+
+// isWrapper reports whether fn is a function that SSA makes to call a method:
+// a method value, a method expression, or a promoted method.
+func isWrapper(fn *ssa.Function) bool {
+	for _, prefix := range []string{"thunk for ", "wrapper for ", "bound method wrapper for "} {
+		if strings.HasPrefix(fn.Synthetic, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// methodID names a method in the same way as funcID, also for a method of an
+// instance of a generic type.
+func (s *summarizer) methodID(m *types.Func) string {
+	if fn := s.pkg.Prog.FuncValue(m.Origin()); fn != nil {
+		return funcID(fn)
+	}
+	return m.Origin().FullName()
+}
+
+// hideHidden records the functions that a call of callee can run without a
+// call that the summary shows: the method of a synthetic wrapper, and the
+// methods of the type arguments of generic code.
+func (s *summarizer) hideHidden(callee *ssa.Function) {
+	if isWrapper(callee) {
+		s.values[s.declared(callee)] = true
+	}
+	for _, t := range callee.TypeArgs() {
+		s.hideMethods(t)
+	}
+}
+
+// hideMethods records the methods of t and *t.
+func (s *summarizer) hideMethods(t types.Type) {
+	if types.IsInterface(t) {
+		return
+	}
+	if _, isParam := t.(*types.TypeParam); isParam {
+		return
+	}
+	all := []types.Type{t}
+	if _, isPtr := t.Underlying().(*types.Pointer); !isPtr {
+		all = append(all, types.NewPointer(t))
+	}
+	for _, x := range all {
+		ms := s.pkg.Prog.MethodSets.MethodSet(x)
+		for i := range ms.Len() {
+			if m, ok := ms.At(i).Obj().(*types.Func); ok {
+				s.values[s.methodID(m)] = true
+			}
+		}
+	}
+}
+
+// hide records what code that the summary skips can call: its callees and
+// the functions that it uses as values.
+func (s *summarizer) hide(fi *lockset.FuncInfo) {
+	for _, site := range fi.Calls {
+		for _, callee := range site.Callees {
+			s.values[s.declared(callee)] = true
+			s.hideHidden(callee)
+		}
+	}
+	var ops []*ssa.Value
+	for _, b := range fi.Fn.Blocks {
+		for _, instr := range b.Instrs {
+			for _, op := range instr.Operands(ops[:0]) {
+				s.noteValue(*op)
+			}
+		}
 	}
 }
 
