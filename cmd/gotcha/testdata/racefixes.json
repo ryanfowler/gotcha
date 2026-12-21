@@ -225,7 +225,8 @@
   "repo": "VictoriaMetrics",
   "commit": "7ba71f7f6582c7fd7f071b53dc9eaae198399705",
   "class": "escape",
-  "why": "If a send fails, the function puts the buffer back into the pool while the HTTP transport can still read it."
+  "why": "If a send fails, the function puts the buffer back into the pool while the HTTP transport can still read it.",
+  "found": "pool-put-after-failed-request"
  },
  {
   "repo": "VictoriaMetrics",
@@ -331,7 +332,8 @@
   "repo": "kubernetes",
   "commit": "317c96a0627fdaa12ce1ed64df1d4014912046e3",
   "class": "escape",
-  "why": "The function changes fields of a schema that other code shares."
+  "why": "The function changes fields of a schema that other code shares.",
+  "found": "write-through-shallow-copy"
  },
  {
   "repo": "kubernetes",

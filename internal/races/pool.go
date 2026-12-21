@@ -5,6 +5,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -75,6 +76,12 @@ func (c *checker) checkPoolUseAfterPut() {
 			}
 		}
 		if len(directPuts) == 0 && len(deferPuts) == 0 {
+			continue
+		}
+		if c.cfg.enabled(report.RulePoolAfterFailure) {
+			c.checkFailedRequests(fn, slices.Concat(directPuts, deferPuts))
+		}
+		if !c.cfg.enabled(report.RulePoolUseAfterPut) {
 			continue
 		}
 		c.checkPoolDirectUses(fn, directPuts, wrappers)

@@ -12,6 +12,10 @@
 //   - double-close: a channel is closed more than once on the same path;
 //   - send-after-close: a channel is sent on after it was already closed;
 //   - pool-use-after-put: an object is used or returned after sync.Pool.Put;
+//   - pool-put-after-failed-request: a request body goes back to its pool after
+//     the request failed;
+//   - write-through-shallow-copy: a write through a copy of a struct changes
+//     memory of the original;
 //   - mixed-atomic-access: a struct field is used with sync/atomic in
 //     one place and without it in another;
 //   - test-use-after-end: a goroutine uses a *testing.T, and the test can
@@ -102,6 +106,10 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"double-close: a channel is closed more than once on the same path.\n" +
 			"send-after-close: a channel is sent on after it was already closed.\n" +
 			"pool-use-after-put: an object is used or returned after sync.Pool.Put.\n" +
+			"pool-put-after-failed-request: a request body goes back to its pool after\n" +
+			"the request failed.\n" +
+			"write-through-shallow-copy: a write through a copy of a struct changes\n" +
+			"memory of the original.\n" +
 			"mixed-atomic-access: a struct field is used with sync/atomic in one\n" +
 			"place and without it in another.\n" +
 			"test-use-after-end: a goroutine can use a test after the test ends.\n" +
@@ -112,7 +120,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 		Run: func(pass *analysis.Pass) (any, error) {
 			needGoroutines := cfg.enabled(report.RuleGoroutineRace) || cfg.enabled(report.RuleCloseRace) || cfg.enabled(report.RuleTestEnd) || cfg.enabled(report.RuleTestFatal) || cfg.enabled(report.RuleWGAddInGoroutine) || cfg.enabled(report.RuleWGAddAfterGo)
 			needCloseChecks := !cfg.FactsOnly && (cfg.enabled(report.RuleDoubleClose) || cfg.enabled(report.RuleSendAfterClose))
-			needPoolFacts := cfg.enabled(report.RulePoolUseAfterPut)
+			needPoolFacts := cfg.enabled(report.RulePoolUseAfterPut) || cfg.enabled(report.RulePoolAfterFailure)
 			needPoolChecks := !cfg.FactsOnly && needPoolFacts
 			needAtomics := cfg.enabled(report.RuleMixedAtomic)
 			if cfg.FactsOnly {
@@ -169,6 +177,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if needPoolChecks {
 				c.checkPoolUseAfterPut()
+			}
+			if !cfg.FactsOnly && cfg.enabled(report.RuleWriteAfterCopy) {
+				c.checkShallowCopies()
 			}
 			if needAtomics {
 				if cfg.FactsOnly {
