@@ -206,11 +206,17 @@ func TestPrecisionOptIn(t *testing.T) {
 	var total, wrong, unreviewed, analyzed, skipped int
 	byRule := make(map[string]int)
 	byRuleWrong := make(map[string]int)
+	byPath := make(map[string]int) // the findings of protected-data
+	byPathWrong := make(map[string]int)
+	byPathUnreviewed := make(map[string]int)
 	defer func() {
 		t.Logf("opt-in: %d findings (%d wrong, %d unreviewed, modules=%d skipped=%d elapsed=%s proc_peak_rss=%dMiB)",
 			total, wrong, unreviewed, analyzed, skipped, time.Since(start).Round(time.Millisecond), peakRSSMiB())
 		for _, rule := range slices.Sorted(maps.Keys(byRule)) {
 			t.Logf("  rule %-24s %4d (%d wrong)", rule, byRule[rule], byRuleWrong[rule])
+		}
+		for _, path := range slices.Sorted(maps.Keys(byPath)) {
+			t.Logf("  protected-data path %-20s %4d (%d wrong, %d unreviewed)", path, byPath[path], byPathWrong[path], byPathUnreviewed[path])
 		}
 	}()
 
@@ -244,12 +250,28 @@ func TestPrecisionOptIn(t *testing.T) {
 				key := ledgerFinding{Rule: f.Rule, File: filepath.ToSlash(rel), Symbol: f.Symbol, Code: sourceLine(t, f.File, f.Line)}.key()
 				seen[key] = true
 				i := slices.IndexFunc(want.Findings, func(w ledgerFinding) bool { return w.key() == key })
+				path := ""
+				if f.Rule == report.RuleProtectedData {
+					path = protectedDataPath(f.Message)
+					if path == "" {
+						t.Errorf("no detection path for the message: %s", f.Message)
+						path = "unknown"
+					}
+					byPath[path]++
+					t.Logf("protected-data path %q: %s", path, key)
+				}
 				switch {
 				case i >= 0 && want.Findings[i].Wrong:
 					wrong++
 					byRuleWrong[f.Rule]++
+					if path != "" {
+						byPathWrong[path]++
+					}
 				case i < 0:
 					unreviewed++
+					if path != "" {
+						byPathUnreviewed[path]++
+					}
 					t.Logf("unreviewed opt-in candidate: %s:%d: %s [%s]", rel, f.Line, f.Message, f.Rule)
 				}
 			}
@@ -264,6 +286,158 @@ func TestPrecisionOptIn(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// protectedDataPath names the check of protected-data that wrote a message, or
+// returns "" for an unknown message. The precision of the checks differs much,
+// so the test counts each one separately.
+func protectedDataPath(message string) string {
+	for _, path := range []struct{ name, text string }{
+		{"after release", "after the release of "},
+		{"wrong lock", " held, but not "},
+		{"no lock", " without a lock; every known write holds "},
+		{"unlocked call", "this call reads "},
+		{"handout", " returns the same object at "},
+		{"snapshot", " publishes is changed in place"},
+		{"published", "an object sent on "},
+		{"replaced", "this goroutine reads "},
+		{"early write", " is written here, before the function takes "},
+	} {
+		if strings.Contains(message, path.text) {
+			return path.name
+		}
+	}
+	return ""
+}
+
+// TestProtectedDataPath checks the names against messages that the rule writes.
+func TestProtectedDataPath(t *testing.T) {
+	for _, tc := range []struct{ path, src string }{
+		{"after release", `package demo
+
+import "sync"
+
+type item struct{ on bool }
+
+type store struct {
+	mu    sync.Mutex
+	items map[string]*item
+}
+
+func (s *store) Set(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.items[id].on = true
+}
+
+func (s *store) On(id string) bool {
+	s.mu.Lock()
+	it := s.items[id]
+	s.mu.Unlock()
+	return it.on
+}
+`},
+		{"wrong lock", `package demo
+
+import "sync"
+
+type store struct {
+	mu    sync.Mutex
+	other sync.Mutex
+	n     int
+}
+
+func (s *store) Set(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.n = n
+}
+
+func (s *store) Get() int {
+	s.other.Lock()
+	defer s.other.Unlock()
+	return s.n
+}
+`},
+		{"no lock", `package demo
+
+import "sync"
+
+type store struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (s *store) Set(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.n = n
+}
+
+func (s *store) Get() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.n
+}
+
+func (s *store) Double() int { return 2 * s.n }
+`},
+		{"handout", `package demo
+
+import "sync"
+
+type Item struct{ Tags []string }
+
+type Store struct {
+	mu    sync.Mutex
+	items map[string]*Item
+}
+
+func (s *Store) Item(id string) *Item {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.items[id]
+}
+
+func (s *Store) Clear(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.items[id].Tags = nil
+}
+`},
+		{"early write", `package demo
+
+import "sync"
+
+type store struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (s *store) Set(n int) {
+	s.n = n
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.n++
+}
+`},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			dir := module(t, map[string]string{"demo.go": tc.src})
+			var got []string
+			for _, f := range rulesFindings(t, dir, "./...", report.RuleProtectedData) {
+				if f.Rule == report.RuleProtectedData {
+					got = append(got, protectedDataPath(f.Message))
+				}
+			}
+			if !slices.Equal(got, []string{tc.path}) {
+				t.Errorf("paths = %q, want %q", got, tc.path)
+			}
+		})
+	}
+	if got := protectedDataPath("another message"); got != "" {
+		t.Errorf("path of an unknown message = %q", got)
 	}
 }
 

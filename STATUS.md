@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 1 of 129 default findings is in
+- gotcha is precise. In the reviewed projects, 4 of 148 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 10 of
   the 75 benchmark races outside the development set (13%).
@@ -16,11 +16,11 @@ code near zero.
 
 | Measurement | Result |
 | --- | --- |
-| Benchmark races found, all | 30 of 106 |
-| Benchmark races found, development set (the first 31) | 20 of 31 |
+| Benchmark races found, all | 31 of 106 |
+| Benchmark races found, development set (the first 31) | 21 of 31 |
 | Benchmark races found, other races | 10 of 75 |
-| Default findings in the reviewed projects | 129 |
-| Of these, in correct code | 1 |
+| Default findings in the reviewed projects | 148 |
+| Of these, in correct code | 4 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also runs three
 opt-in rules: `protected-data`, `mixed-atomic-access`, and
@@ -47,6 +47,22 @@ finding. The 2 findings whose review was not certain count as correct code.
 
 The counts are of distinct ledger entries. Thus about 4 of 5 opt-in findings are
 in correct code. The opt-in rules are not ready to become defaults.
+
+The precision of `protected-data` depends on the check that makes the finding.
+`TestPrecisionOptIn` logs the check of each finding and these totals:
+
+| Check | Findings | Real defects |
+| --- | --- | --- |
+| After release: code reads a reference under the lock and uses it later | 10 | 4 |
+| Wrong lock: the access holds a different lock | 7 | 1 |
+| No lock: the access holds no lock | 9 | 2 |
+| Handout: a writer changes an object that a function returned | 1 | 1 |
+
+These totals apply only when all the opt-in rules run. Only one rule
+reports each place, and the outlier rule runs first. If `protected-data` runs alone, it
+also reports `(*RaftLock).Unlock` and `handleTidyLeases` in vault, and `MapResponse` in
+tailscale. The no-lock check makes all three findings. The opt-in ledger contains
+them as outlier findings.
 
 The whole-program proof is precise. Two outlier findings are `proven`, and both are
 real defects. A default run reports them.
@@ -93,9 +109,20 @@ for generated code, so `protected-data` and the outlier rule did not report it.
 This added 4 `protected-data` findings in go-sqlite3. All are correct code under
 the `database/sql` driver contract.
 
-The one finding in correct code is in nats-server: `goroutine-race` for `se.rtmr` in
-`server/accounts.go`. The branch that reads the field cannot run, and the analysis
-cannot see this.
+### Default findings in correct code
+
+The default ledger marks 4 findings as wrong:
+
+- nats-server, `goroutine-race` for `se.rtmr` in `server/accounts.go`. The branch that
+  reads the field cannot run. A check on 2026-12-21 at the reviewed commit shows that
+  gotcha still reports it. The constructor invariants suppress only a reduced version
+  of this code.
+- kubernetes, `http-body-leak` in `extractRT.RoundTrip`. The response of the test has no
+  body.
+- kubernetes, `resource-leak` in `(*closeWaitClient).Run`. The test keeps the connection
+  open on purpose.
+- tailscale, `resource-leak` in `NewFileServer`. The error path cannot run, because
+  `crypto/rand.Read` does not return an error in Go 1.24 and later.
 
 ### The races that gotcha misses
 
@@ -127,7 +154,8 @@ The analysis changed in these ways:
 - A write that completes a new object does not hide the lock that protects the data.
 
 The benchmark is also more exact. It had missed two races
-that gotcha already found, so the real gain of this work is 28 to 30 races.
+that gotcha already found, so the real gain of that work was 28 to 30 races. The
+benchmark now expects 31.
 
 ## Limits of the evidence
 
@@ -244,7 +272,7 @@ For each change to a rule:
 
 ### Independent race fixes
 
-TestRaceHoldout is a small pilot. Its three fixes are too few to estimate
+TestRaceHoldout is a small pilot. Its six fixes, from two repositories, are too few to estimate
 recall. Grow the set toward 50 fixes from independent projects. Freeze each
 classification and both conflicting accesses in both revisions before
 measuring. The pilot uses small fixes selected by inspecting commits that
