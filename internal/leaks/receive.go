@@ -96,7 +96,12 @@ func (c *checker) checkStuckReceiver(fn *ssa.Function, ch *ssa.MakeChan) {
 			wait, need, fix = "for", "a send or a close", "select on context cancellation, or close the channel on each path"
 		}
 	}
-	before := func(instr ssa.Instruction) bool { return engine.MayPrecede(instr, r.start, ch) }
+	before := func(instr ssa.Instruction) bool {
+		if _, isDefer := instr.(*ssa.Defer); isDefer && engine.Dominates(instr, r.start) {
+			return true
+		}
+		return engine.MayPrecede(instr, r.start, ch)
+	}
 	if slices.ContainsFunc(ends, before) || slices.ContainsFunc(ends, loops) || hasCorrelatedCondition(r.start, ends, nil) {
 		return
 	}
