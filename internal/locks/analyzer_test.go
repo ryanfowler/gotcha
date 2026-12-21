@@ -65,7 +65,7 @@ func TestTraps(t *testing.T) {
 func TestProtectedData(t *testing.T) {
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleProtectedData: true, report.RuleMapAfterUnlock: true}
-	analysistest.Run(t, testdata(t), locks.NewAnalyzer(cfg), "inference/protected", "inference/callers", "inference/outer")
+	analysistest.Run(t, testdata(t), locks.NewAnalyzer(cfg), "inference/protected", "inference/callers", "inference/outer", "inference/elements")
 }
 
 // TestOuterLockReason checks that a trace names the lock of the callers.

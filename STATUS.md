@@ -9,8 +9,8 @@ code near zero.
 
 - gotcha is precise. In the reviewed projects, 4 of 148 default findings are in
   correct code.
-- gotcha misses most races in code that it was not developed on. It finds 11 of
-  the 75 benchmark races outside the development set (15%).
+- gotcha misses most races in code that it was not developed on. It finds 13 of
+  the 75 benchmark races outside the development set (17%).
 - On independent projects, the default rules find 2 of 57 races (4%). With the three
   opt-in rules of the benchmark, gotcha finds 11 of 57 (19%).
 
@@ -18,9 +18,9 @@ code near zero.
 
 | Measurement | Result |
 | --- | --- |
-| Benchmark races found, all | 32 of 106 |
+| Benchmark races found, all | 34 of 106 |
 | Benchmark races found, development set (the first 31) | 21 of 31 |
-| Benchmark races found, other races | 11 of 75 |
+| Benchmark races found, other races | 13 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 11 of 57 |
 | Default findings in the reviewed projects | 148 |
@@ -32,7 +32,7 @@ opt-in rules: `protected-data`, `mixed-atomic-access`, and
 default rules. Thus a default run can find fewer races than the benchmark shows,
 and the precision result does not apply to the opt-in rules.
 
-The opt-in rules find 22 of the 32 races in `racefixes.json` that have a `found`
+The opt-in rules find 24 of the 34 races in `racefixes.json` that have a `found`
 rule. The default rules find 10.
 
 ### Opt-in rules
@@ -43,7 +43,7 @@ finding. The 2 findings whose review was not certain count as correct code.
 
 | Rule | Findings | Real defects |
 | --- | --- | --- |
-| `protected-data` | 26 | 8 |
+| `protected-data` | 30 | 10 |
 | `unlocked-access-outlier` | 74 | 18 |
 | `mixed-atomic-access` | 8 | 0 |
 | `lock-order-inversion` | 0 | 0 |
@@ -59,7 +59,7 @@ The precision of `protected-data` depends on the check that makes the finding.
 | --- | --- | --- |
 | After release: code reads a reference under the lock and uses it later | 10 | 4 |
 | Wrong lock: the access holds a different lock | 6 | 1 |
-| No lock: the access holds no lock | 9 | 2 |
+| No lock: the access holds no lock | 13 | 4 |
 | Handout: a writer changes an object that a function returned | 1 | 1 |
 
 These totals apply only when all the opt-in rules run. Only one rule
@@ -134,6 +134,14 @@ sandbox. The other cases have the same form, or a caller that is not known: any 
 can marshal a `Network`. Thus the lock identity is not in the summaries of the whole
 program: it would not remove any of these findings.
 
+The no-lock check also reports a read of the elements of a map or a slice, if every
+known write of the elements holds the lock and the function also reads the field with
+the map or slice without it. This added 4 findings in the corpus. 2 of them are real
+defects (syncthing `ChildErrors` and `ScanFolders`). `protected-data` now also ignores
+a write to an object that a function of the package made and returned. This found the
+benchmark race etcd `836bd6bc3a`. The benchmark also did not have the line where gotcha
+already reported kubernetes `66d4bd3206`.
+
 One more change corrects a defect. The locks module took each file of a cgo package
 for generated code, so `protected-data` and the outlier rule did not report it.
 This added 4 `protected-data` findings in go-sqlite3. All are correct code under
@@ -161,7 +169,7 @@ This table contains only the 75 races outside the development set.
 | Class | Found | Missed | What the code does wrong |
 | --- | --- | --- | --- |
 | `escape` | 1 of 19 | 18 | It gets shared data correctly, and then uses it without protection |
-| `guard` | 8 of 26 | 18 | It does not hold the lock that protects the data in other places |
+| `guard` | 10 of 26 | 16 | It does not hold the lock that protects the data in other places |
 | `none` | 2 of 18 | 16 | Nothing protects the data |
 | `append` | 0 of 5 | 5 | `append` writes into a buffer that other code shares |
 | `order` | 0 of 5 | 5 | A goroutine starts too early or ends too late |
@@ -185,7 +193,7 @@ The analysis changed in these ways:
 
 The benchmark is also more exact. It had missed three races
 that gotcha already found, so the real gain of that work was 29 to 31 races. The
-benchmark now expects 32.
+benchmark expected 32 after that work.
 
 ## Limits of the evidence
 
@@ -210,11 +218,20 @@ Do the tasks in this order.
 
 ### 1. Find more `guard` races
 
-This class is the best place to start. gotcha already finds 8 of 26, and the code
-itself shows which lock is necessary.
+gotcha finds 10 of 26. These are the causes of all the misses. The pebble case is in the
+development set.
 
-First, record why gotcha misses each of the 18 races. Then correct the most common
-cause. One known cause is data that the lock of an outer struct protects.
+| Cause | Races |
+| --- | --- |
+| The code does not show which lock protects the data: some writes hold no lock, or no function takes the lock only to read | kubernetes `7632fe7a9b`, `8e0be64b8f`; moby `a88e13f4f9`; prometheus `b49d143595`; VictoriaMetrics `317a273c6d`; sqlite `129378c6d1`; tailscale `514e50bd1b`; vault `418082d3d3`, `28537ef63e`, `e2c4f2d382`, `6d66990cb6` |
+| The data is in an object of another package, or a caller holds a lock that has no name in the called function | kubernetes `bfc60b39f7`; moby `c9b01e0c4c` |
+| The write under the lock runs in a callback of another package | moby `ec65f2d21b` |
+| The lock belongs to an object that the code cannot reach from the data | pebble `7d6390ed10` |
+| The callers of a read before the lock are not known | prometheus `003a2270e9` |
+| Only a run that races with itself shows the defect | tailscale `cae6edf485` |
+
+The first cause is the most frequent one. A rule for it must guess the lock, and such
+a rule reports much correct code. Thus the next step here is the second cause.
 
 Do not bring back the wider rule that lets one run of the code race with itself. It
 found one more race (tailscale `cae6edf485`), but it also reported correct code in

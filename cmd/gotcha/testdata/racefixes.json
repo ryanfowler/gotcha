@@ -279,7 +279,8 @@
   "repo": "etcd",
   "commit": "836bd6bc3a7669b25169b4d666c404ad1cdc751f",
   "class": "guard",
-  "why": "Some functions read the backend without the mutex that applySnapshot holds to replace it."
+  "why": "Some functions read the backend without the mutex that applySnapshot holds to replace it.",
+  "found": "protected-data"
  },
  {
   "repo": "kubernetes",
@@ -373,7 +374,9 @@
   "repo": "kubernetes",
   "commit": "66d4bd320604a73c978c15109e3c249f040d41d0",
   "class": "guard",
-  "why": "UnschedulablePods reads the queue without the lock."
+  "why": "UnschedulablePods reads the queue without the lock.",
+  "at": ["pkg/scheduler/backend/queue/scheduling_queue.go:1306"],
+  "found": "unlocked-access-outlier"
  },
  {
   "repo": "moby",
