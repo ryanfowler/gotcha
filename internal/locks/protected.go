@@ -1341,8 +1341,17 @@ func keptInField(fn *ssa.Function) bool {
 
 // setOnce reports whether write w runs only if the data has no value yet. A
 // reader that saw the value then sees no more changes.
-func setOnce(w *dataAccess) (once bool) {
-	engine.Conditions(w.instr, func(branch *ssa.If, holds bool) {
+func setOnce(w *dataAccess) bool {
+	return onlyIfZero(w.instr, func(fa *ssa.FieldAddr) bool {
+		field, ok := fieldDatum(fa)
+		return ok && field == w.data
+	})
+}
+
+// onlyIfZero reports whether at runs only if a field that isField accepts has
+// its zero value.
+func onlyIfZero(at ssa.Instruction, isField func(*ssa.FieldAddr) bool) (once bool) {
+	engine.Conditions(at, func(branch *ssa.If, holds bool) {
 		cmp, ok := branch.Cond.(*ssa.BinOp)
 		if !ok || cmp.Op != token.EQL && cmp.Op != token.NEQ || holds != (cmp.Op == token.EQL) {
 			return
@@ -1353,8 +1362,7 @@ func setOnce(w *dataAccess) (once bool) {
 		}
 		if load, ok := cmp.X.(*ssa.UnOp); ok && load.Op == token.MUL {
 			if fa, ok := load.X.(*ssa.FieldAddr); ok {
-				field, ok := fieldDatum(fa)
-				once = once || ok && field == w.data
+				once = once || isField(fa)
 			}
 		}
 	})

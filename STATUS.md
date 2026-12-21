@@ -9,16 +9,16 @@ code near zero.
 
 - gotcha is precise. In the reviewed projects, 4 of 148 default findings are in
   correct code.
-- gotcha misses most races in code that it was not developed on. It finds 10 of
-  the 75 benchmark races outside the development set (13%).
+- gotcha misses most races in code that it was not developed on. It finds 11 of
+  the 75 benchmark races outside the development set (15%).
 
 ## Measurements
 
 | Measurement | Result |
 | --- | --- |
-| Benchmark races found, all | 31 of 106 |
+| Benchmark races found, all | 32 of 106 |
 | Benchmark races found, development set (the first 31) | 21 of 31 |
-| Benchmark races found, other races | 10 of 75 |
+| Benchmark races found, other races | 11 of 75 |
 | Default findings in the reviewed projects | 148 |
 | Of these, in correct code | 4 |
 
@@ -28,8 +28,8 @@ opt-in rules: `protected-data`, `mixed-atomic-access`, and
 default rules. Thus a default run can find fewer races than the benchmark shows,
 and the precision result does not apply to the opt-in rules.
 
-The opt-in rules find 22 of the 31 races in `racefixes.json` that have a `found`
-rule. The default rules find 9.
+The opt-in rules find 22 of the 32 races in `racefixes.json` that have a `found`
+rule. The default rules find 10.
 
 ### Opt-in rules
 
@@ -40,12 +40,12 @@ finding. The 2 findings whose review was not certain count as correct code.
 | Rule | Findings | Real defects |
 | --- | --- | --- |
 | `protected-data` | 26 | 8 |
-| `unlocked-access-outlier` | 91 | 18 |
+| `unlocked-access-outlier` | 74 | 18 |
 | `mixed-atomic-access` | 8 | 0 |
 | `lock-order-inversion` | 0 | 0 |
 | `lazy-init-race` | 0 | 0 |
 
-The counts are of distinct ledger entries. Thus about 4 of 5 opt-in findings are
+The counts are of distinct ledger entries. Thus about 3 of 4 opt-in findings are
 in correct code. The opt-in rules are not ready to become defaults.
 
 The precision of `protected-data` depends on the check that makes the finding.
@@ -76,8 +76,6 @@ These are the most frequent reasons for reports of correct code:
   `database/sql` driver contract, or a type that its documentation calls unsafe for
   concurrent use.
 - No code calls the method at the same time, or only tests call it.
-- The lock protects the object behind a pointer. The pointer field never changes
-  after construction.
 - For `mixed-atomic-access`: the atomic operations also hold a lock, the struct is a
   copy, or two different objects of one type are mixed up.
 
@@ -111,6 +109,18 @@ These changes removed reports of correct code:
   removed no finding in the corpus.
 - A struct type with a second name (`type devices Client`) now has the same lock as
   the first type. This removed 1 finding in tailscale, which was correct code.
+
+- The outlier rule separates a field from the data behind it. It accepts a load of a
+  map, slice, or pointer without the lock if the field never changes after
+  construction and each use of the data holds the lock. It also accepts:
+  - a pointer to a type of another package, if no change to the object holds the lock,
+  - a write to an object that a function of the package made and returned,
+  - a field that a helper gives a value one time, if the code called the helper before
+    with the lock held,
+  - an access in a `Start` method, before the method starts a goroutine, if no other
+    code assigns the field.
+
+  This removed 17 findings in 8 projects. All were correct code.
 
 The 6 wrong after-release findings in moby stay. The analysis cannot prove that the
 callers hold one lock. `updateGateway` runs with the lock of a sandbox, and drivers in
@@ -146,7 +156,7 @@ This table contains only the 75 races outside the development set.
 
 | Class | Found | Missed | What the code does wrong |
 | --- | --- | --- | --- |
-| `escape` | 0 of 19 | 19 | It gets shared data correctly, and then uses it without protection |
+| `escape` | 1 of 19 | 18 | It gets shared data correctly, and then uses it without protection |
 | `guard` | 8 of 26 | 18 | It does not hold the lock that protects the data in other places |
 | `none` | 2 of 18 | 16 | Nothing protects the data |
 | `append` | 0 of 5 | 5 | `append` writes into a buffer that other code shares |
@@ -169,14 +179,14 @@ The analysis changed in these ways:
   under only a read lock.
 - A write that completes a new object does not hide the lock that protects the data.
 
-The benchmark is also more exact. It had missed two races
-that gotcha already found, so the real gain of that work was 28 to 30 races. The
-benchmark now expects 31.
+The benchmark is also more exact. It had missed three races
+that gotcha already found, so the real gain of that work was 29 to 31 races. The
+benchmark now expects 32.
 
 ## Limits of the evidence
 
 - **The benchmark is not independent.** Many of the 75 other races were studied
-  during this work. The real rate on new code can be lower than 13%.
+  during this work. The real rate on new code can be lower than 15%.
 - **There are few findings on new projects.** The final version gave 12 new findings
   on 16 other projects (argo-cd, cubefs, and seaweedfs). All are real, but they are
   about only 8 different fields. The target was 20 findings before new behavior
@@ -246,8 +256,6 @@ the opt-in ledger. Do not lose a real defect. Possible next steps:
 - Use the whole-program proof of a private object also for `protected-data`.
 - A helper of a constructor that lets the object escape through a call, such as
   `json.Decode(&store)` in moby, is not proven private.
-- Accept an unlocked load of a pointer field that never changes after
-  construction, if the code then uses the object only with the lock held.
 - For `mixed-atomic-access`, tell the objects of one type apart, as for the private
   `Tx.stats` and the shared `DB.stats` in bbolt.
 

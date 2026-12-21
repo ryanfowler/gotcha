@@ -168,6 +168,10 @@ type Touch struct {
 	// does not change, so unlocked nil-checks remain safe, while mutating
 	// under RLock is still a write-under-rlock bug.
 	Pointee bool
+	// Contents is true for a write to the data behind the field: an element
+	// of the map or slice, or the object of the pointer. The field itself
+	// does not change.
+	Contents bool
 
 	// Base names the struct that owns the field, in the same frame as
 	// Locks. BaseOK is false if the struct has no canonical key.
@@ -2213,6 +2217,7 @@ func (fa *funcAnalysis) touchPointee(f *ssa.FieldAddr, kind facts.AccessKind, at
 			if full {
 				t.Element = isElementStore(use)
 				t.Pointee = pointee
+				t.Contents = via != nil
 			}
 		}
 		return
@@ -2260,6 +2265,7 @@ func (fa *funcAnalysis) touchPointee(f *ssa.FieldAddr, kind facts.AccessKind, at
 	if full {
 		t.Element = kind == facts.AccessWrite && isElementStore(use)
 		t.Pointee = kind == facts.AccessWrite && pointee
+		t.Contents = kind == facts.AccessWrite && via != nil
 		t.Base, t.BaseOK = engine.ResolveLockKey(f.X, fa.fn)
 	}
 	if fa.touches == nil {

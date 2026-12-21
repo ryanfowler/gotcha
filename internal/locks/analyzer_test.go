@@ -81,6 +81,14 @@ func TestOuterLockReason(t *testing.T) {
 	}
 }
 
+// TestContents tests locks that protect the data behind a field, and not the
+// field.
+func TestContents(t *testing.T) {
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
+	analysistest.Run(t, testdata(t), locks.NewAnalyzer(cfg), "inference/contents")
+}
+
 // TestMapUse tests the uses of a map after the release of its lock.
 func TestMapUse(t *testing.T) {
 	cfg := locks.DefaultConfig()

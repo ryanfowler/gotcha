@@ -196,7 +196,7 @@ func (r *runner) isBeforeUseOutlier(a *access, g guardID) bool {
 	if r.releaseBefore(a, g) != nil {
 		return false
 	}
-	if constructs(a.touch.Addr, a.touch.At()) {
+	if completes(a.touch.Addr, a.touch.At()) {
 		return true
 	}
 	fn := a.touch.Fn
@@ -504,6 +504,10 @@ type runner struct {
 	funcInfo  map[*ssa.Function]*lockset.FuncInfo
 	spawned   map[*ssa.Function]bool // functions invoked directly by a go statement
 	sched     *schedule              // made on first use; see runner.schedule
+	taken     map[*types.Var]bool    // made on first use; see addressTaken
+	// stored holds the types of the whole-struct stores. It is made on first
+	// use; see structHasWholeStore.
+	stored map[types.Type]bool
 }
 
 // schedule returns the runs of the package.
@@ -1422,6 +1426,22 @@ func (r *runner) pointeeWritesPreserveChanAndWhole(f *fieldStats) bool {
 // non-local whole-struct store (*p = ...) into a value of type target (such
 // as *q = Queue{}).
 func (r *runner) structHasWholeStore(target types.Type) bool {
+	if r.stored == nil {
+		r.stored = r.wholeStores()
+	}
+	if r.stored[target] {
+		return true
+	}
+	for t := range r.stored {
+		if types.Identical(t, target) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *runner) wholeStores() map[types.Type]bool {
+	stored := make(map[types.Type]bool)
 	for _, fi := range r.locks.Funcs {
 		if !r.cfg.IncludeTests && r.inTestFile(fi.Fn.Pos()) {
 			continue
@@ -1436,17 +1456,13 @@ func (r *runner) structHasWholeStore(target types.Type) bool {
 				if _, isAlloc := st.Addr.(*ssa.Alloc); isAlloc {
 					continue
 				}
-				ptr, ok := st.Addr.Type().Underlying().(*types.Pointer)
-				if !ok {
-					continue
-				}
-				if types.Identical(ptr.Elem(), target) {
-					return true
+				if ptr, ok := st.Addr.Type().Underlying().(*types.Pointer); ok {
+					stored[ptr.Elem()] = true
 				}
 			}
 		}
 	}
-	return false
+	return stored
 }
 
 // fieldMayMutateAfterInit reports whether field fk has any non-private write
@@ -2015,7 +2031,8 @@ func (r *runner) reportUnlocked(s *structStats, f *fieldStats, a *access, applic
 	rule := report.RuleUnlockedOutlier
 	if locked != nil {
 		rule = report.RuleUnlockedFieldAccess
-	} else if r.isBeforeUseOutlier(a, ig.guard) || r.wgWaitDominates(a, ig.guard) || r.safePointeeOnlyRead(s, f, a) || r.isPoolPutReset(a) {
+	} else if r.isBeforeUseOutlier(a, ig.guard) || r.wgWaitDominates(a, ig.guard) || r.safePointeeOnlyRead(s, f, a) || r.isPoolPutReset(a) ||
+		r.loadsReference(s, f, a, ig.guard) || r.setBefore(s, f, a, ig.guard) || r.startsUse(s, f, a) {
 		return
 	}
 	if !r.cfg.wants(rule) {
