@@ -56,7 +56,9 @@ func (p *protection) checkWays(d datum) {
 	for _, a := range accesses {
 		if a.write && !a.private {
 			writes = append(writes, a)
-			p.lockCandidates(a, classes)
+			if base, ok := engine.ResolveLockKey(a.object(), a.fi.Fn); ok {
+				p.lockCandidates(a, base, classes)
+			}
 		}
 	}
 	for _, c := range slices.Sorted(maps.Keys(classes)) {
@@ -94,10 +96,9 @@ func (p *protection) checkWays(d datum) {
 }
 
 // lockCandidates adds the locks that the callers of the function of a hold
-// for an object that contains the data.
-func (p *protection) lockCandidates(a *dataAccess, out map[lockClass]bool) {
-	base, ok := engine.ResolveLockKey(a.object(), a.fi.Fn)
-	if !ok || base.IsGlobal() {
+// for an object that contains base, the object of the access.
+func (p *protection) lockCandidates(a *dataAccess, base engine.LockKey, out map[lockClass]bool) {
+	if base.IsGlobal() {
 		return
 	}
 	seen := make(map[*ssa.Function]bool)

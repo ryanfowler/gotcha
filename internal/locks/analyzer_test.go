@@ -1,6 +1,7 @@
 package locks_test
 
 import (
+	"go/token"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,7 +65,20 @@ func TestTraps(t *testing.T) {
 func TestProtectedData(t *testing.T) {
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleProtectedData: true, report.RuleMapAfterUnlock: true}
-	analysistest.Run(t, testdata(t), locks.NewAnalyzer(cfg), "inference/protected", "inference/callers")
+	analysistest.Run(t, testdata(t), locks.NewAnalyzer(cfg), "inference/protected", "inference/callers", "inference/outer")
+}
+
+// TestOuterLockReason checks that a trace names the lock of the callers.
+func TestOuterLockReason(t *testing.T) {
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{report.RuleProtectedData: true}
+	const want = "all runs of the access and of the writes hold outer.client.mu"
+	found := false
+	cfg.TraceGuard = func(_ token.Position, msg string) { found = found || strings.Contains(msg, want) }
+	analysistest.Run(discard{t}, testdata(t), locks.NewAnalyzer(cfg), "inference/outer")
+	if !found {
+		t.Errorf("no trace contains %q", want)
+	}
 }
 
 // TestMapUse tests the uses of a map after the release of its lock.

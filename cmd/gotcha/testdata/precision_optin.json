@@ -740,14 +740,6 @@
         "why": "httpServer is set in NewUnstartedServer (server.go:58) before the Server is returned and is cleared only in Close (server.go:223), which runs from tb.Cleanup after the test body returns. All ClientFor callers (e.g. ipnserver/server_test.go:33,121,224) run on the test goroutine before cleanup, so the read at server.go:115 cannot overlap the write."
       },
       {
-        "rule": "protected-data",
-        "file": "k8s-operator/reconciler/reconcilertest/tsclient.go",
-        "symbol": "(*fakeDevices).List:reconcilertest.FakeClient.devices",
-        "code": "return slices.Clone(c.devices), nil",
-        "wrong": true,
-        "why": "fakeDevices is a type conversion of FakeClient (tsclient.go:100), so (*FakeClient)(d).mu at tsclient.go:112 is the same mutex as FakeClient.mu. List holds the same lock that SetDevices holds at tsclient.go:97."
-      },
-      {
         "rule": "unlocked-access-outlier",
         "file": "logtail/filch/filch.go",
         "symbol": "New:Filch.maxLineSize",

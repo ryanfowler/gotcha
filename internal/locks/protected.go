@@ -103,6 +103,8 @@ type protection struct {
 	// ways and entry keep the results of waysTo and heldAt.
 	ways  map[wayKey]ways
 	entry map[wayKey]lockState
+	// declared keeps the results of declaredAs.
+	declared map[*types.Named]*types.TypeName
 }
 
 // checkProtectedData reports uses of data without its lock. The rule
@@ -117,6 +119,8 @@ func (r *runner) checkProtectedData() {
 		aliased: make(map[lockClass]bool),
 		ways:    make(map[wayKey]ways),
 		entry:   make(map[wayKey]lockState),
+
+		declared: make(map[*types.Named]*types.TypeName),
 	}
 	for _, fi := range r.locks.Funcs {
 		if r.generated[r.pass.Fset.File(fi.Fn.Pos())] {
@@ -839,7 +843,7 @@ func (p *protection) class(fn *ssa.Function, k engine.LockKey) (lockClass, bool)
 			t = ptr.Elem()
 		}
 		if named, ok := types.Unalias(t).(*types.Named); ok {
-			name = named.Obj().Name()
+			name = p.declaredAs(named).Name()
 			if pkg := named.Obj().Pkg(); pkg != nil {
 				name = pkg.Name() + "." + name
 			}
@@ -863,6 +867,39 @@ func (p *protection) class(fn *ssa.Function, k engine.LockKey) (lockClass, bool)
 		p.aliased[lockClass(name)] = true
 	}
 	return lockClass(name), true
+}
+
+// declaredAs returns the type whose declaration contains the struct of named.
+// After
+//
+//	type devices Client
+//
+// a pointer to devices leads to the lock of a Client, under another name.
+func (p *protection) declaredAs(named *types.Named) *types.TypeName {
+	obj, known := p.declared[named]
+	if !known {
+		obj = p.findDeclaration(named)
+		p.declared[named] = obj
+	}
+	return obj
+}
+
+func (p *protection) findDeclaration(named *types.Named) *types.TypeName {
+	obj := named.Obj()
+	st, ok := named.Underlying().(*types.Struct)
+	if !ok || obj.Pkg() != p.pass.Pkg || st.NumFields() == 0 {
+		return obj
+	}
+	first := st.Field(0).Pos()
+	// The struct belongs to the last declaration before its first field.
+	for _, name := range p.pass.Pkg.Scope().Names() {
+		other, ok := p.pass.Pkg.Scope().Lookup(name).(*types.TypeName)
+		if ok && !other.IsAlias() && other.Type().Underlying() == st && other.Pos() < first &&
+			(obj.Pos() > first || other.Pos() > obj.Pos()) {
+			obj = other
+		}
+	}
+	return obj
 }
 
 // guards returns the locks that each write to the data holds exclusively.
@@ -941,7 +978,13 @@ func (p *protection) check(d datum) {
 				}
 				continue
 			}
-			if v, reason, ok := p.violates(a, c, locks); ok {
+			v, reason, ok := p.violates(a, c, locks)
+			if ok {
+				if why, ordered := p.ordered(a, c); ordered {
+					reason, ok = why, false
+				}
+			}
+			if ok {
 				seen[a.fi.Fn] = true
 				found = append(found, v)
 				violated = true
