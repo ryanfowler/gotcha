@@ -4,22 +4,6 @@
     "commit": "dd14c152b0da15b6d1568e146295dfdd57906cff",
     "findings": [
       {
-        "rule": "unlocked-access-outlier",
-        "file": "db.go",
-        "symbol": "Open:DB.stats",
-        "code": "db.stats = new(Stats)",
-        "wrong": true,
-        "why": "Open writes db.stats at db.go:202 before it returns the DB, so no other goroutine can see the object yet. The pointer never changes later; statlock only guards the Stats contents."
-      },
-      {
-        "rule": "unlocked-access-outlier",
-        "file": "db.go",
-        "symbol": "(*DB).Stats:DB.stats",
-        "code": "if db.stats != nil {",
-        "wrong": true,
-        "why": "db.stats is a pointer that Open sets once (db.go:202) before it publishes the DB and that never changes. The nil check at db.go:1114 reads an immutable field; the contents are copied under statlock.RLock at db.go:1115-1116."
-      },
-      {
         "rule": "mixed-atomic-access",
         "file": "db.go",
         "symbol": "(*DB).Stats:TxStats.PageCount",
@@ -72,14 +56,6 @@
         "code": "case now := <-s.timer.C:",
         "wrong": true,
         "why": "Initialize sets s.timer (stek.go:70) before SessionTicketService calls Next (sessiontickets.go:104,133). Next starts the rotate goroutine, so the go statement orders the write before the read at stek.go:92. Nothing writes s.timer after that."
-      },
-      {
-        "rule": "unlocked-access-outlier",
-        "file": "replacer.go",
-        "symbol": "(*Replacer).WithoutFile:Replacer.static",
-        "code": "rep := &Replacer{static: r.static}",
-        "wrong": true,
-        "why": "The static field is assigned only in NewReplacer (replacer.go:39,54) before the Replacer is shared. Set/Delete change the map's contents under mapMutex but never reassign the field, so the read of the map pointer at replacer.go:78 cannot race."
       }
     ]
   },
@@ -108,14 +84,6 @@
         "symbol": "(*Cache).Prepopulate:Options.EntryFetchMaxBurst",
         "code": "c.options.EntryFetchMaxBurst,",
         "why": "The same as EntryFetchRate: Prepopulate reads EntryFetchMaxBurst at cache.go:981 from the auto-config fallback path, and ReloadOptions writes it at cache.go:304 on agent reload holding only RLock."
-      },
-      {
-        "rule": "unlocked-access-outlier",
-        "file": "agent/mock/notify.go",
-        "symbol": "(*Notify).UpdatesMap:Notify.updates",
-        "code": "func (m *Notify) UpdatesMap() string { return m.sprintf(m.updates) }",
-        "wrong": true,
-        "why": "NewNotify sets the updates map pointer and no code reassigns it. sprintf (notify.go:55-58) holds RLock while it formats, which reads the map contents, so the unlocked load of the pointer at notify.go:62 is safe."
       },
       {
         "rule": "unlocked-access-outlier",
@@ -225,30 +193,6 @@
         "code": "return asw.nodesToUpdateStatusFor",
         "wrong": true,
         "why": "The constructor sets the nodesToUpdateStatusFor map at actual_state_of_world.go:191 and no code reassigns the field. Only the single-goroutine tests (actual_state_of_world_test.go:1278, 1309) call GetNodesToUpdateStatusFor, so no concurrent writer exists."
-      },
-      {
-        "rule": "unlocked-access-outlier",
-        "file": "pkg/kubelet/cm/cpumanager/cpu_manager.go",
-        "symbol": "(*manager).Start:manager.containerMap",
-        "code": "m.containerMap = initialContainers",
-        "wrong": true,
-        "why": "Start (cpu_manager.go:255) runs once during container manager startup (container_manager_linux.go:671) before pods are admitted. AddContainer and the reconcile goroutine (started at cpu_manager.go:280, after the write) cannot run yet."
-      },
-      {
-        "rule": "unlocked-access-outlier",
-        "file": "pkg/kubelet/cm/cpumanager/cpu_manager.go",
-        "symbol": "(*manager).Start:manager.containerMap",
-        "code": "stateImpl, err := state.NewCheckpointState(logger, m.stateFileDirectory, cpuManagerStateFileName, m.policy.Name(), m.containerMap)",
-        "wrong": true,
-        "why": "Start reads containerMap at cpu_manager.go:257 right after it set it, during startup, before AddContainer callers and before the reconcile goroutine starts at cpu_manager.go:280."
-      },
-      {
-        "rule": "unlocked-access-outlier",
-        "file": "pkg/kubelet/cm/memorymanager/memory_manager.go",
-        "symbol": "(*manager).Start:manager.containerMap",
-        "code": "m.containerMap = initialContainers",
-        "wrong": true,
-        "why": "Start (memory_manager.go:218) runs once at kubelet container manager startup (container_manager_linux.go:677) before any AddContainer or RemoveContainer call. It starts no goroutine that touches containerMap."
       },
       {
         "rule": "unlocked-access-outlier",
@@ -429,22 +373,6 @@
         "code": "case <-q.closed:",
         "wrong": true,
         "why": "init (queue.go:59) writes closed only while it is nil, and the field never changes after that. Enqueue calls init under mu (queue.go:77-78) before it reads closed at queue.go:100, so the unlock orders every write before the read."
-      },
-      {
-        "rule": "unlocked-access-outlier",
-        "file": "daemon/logger/loggerutils/queue.go",
-        "symbol": "(*MessageQueue).Enqueue:MessageQueue.ch",
-        "code": "case q.ch <- m:",
-        "wrong": true,
-        "why": "init (queue.go:54) writes ch only while it is nil, and the field never changes after that. Enqueue calls init under mu before it reads ch at queue.go:110. Close closes the channel but does not reassign the field."
-      },
-      {
-        "rule": "unlocked-access-outlier",
-        "file": "daemon/logger/loggerutils/queue.go",
-        "symbol": "(*MessageQueue).Close:MessageQueue.closeWait",
-        "code": "<-q.closeWait",
-        "wrong": true,
-        "why": "init (queue.go:62) writes closeWait only while it is nil, and the field never changes after that. Close calls init under mu (queue.go:118) before it reads closeWait at queue.go:125 after the unlock."
       },
       {
         "rule": "protected-data",
@@ -681,14 +609,6 @@
       },
       {
         "rule": "unlocked-access-outlier",
-        "file": "lib/model/indexhandler.go",
-        "symbol": "(*indexHandlerRegistry).Serve:indexHandlerRegistry.indexHandlers",
-        "code": "return r.indexHandlers.Serve(ctx)",
-        "wrong": true,
-        "why": "The constructor sets indexHandlers (indexhandler.go:518), and no code assigns the field after that. Serve at indexhandler.go:533 only reads the pointer, and serviceMap does its own internal synchronization."
-      },
-      {
-        "rule": "unlocked-access-outlier",
         "file": "lib/rc/rc.go",
         "symbol": "(*Process).eventLoop:Process.folders",
         "code": "if len(p.folders) == 0 {",
@@ -710,22 +630,6 @@
       },
       {
         "rule": "unlocked-access-outlier",
-        "file": "feature/conn25/flowtable.go",
-        "symbol": "(*FlowTable).lookup:FlowTable.fromTunCache",
-        "code": "cache = t.fromTunCache",
-        "wrong": true,
-        "why": "fromTunCache is set only in the constructor (flowtable.go:142) before the FlowTable is published and the map header is never reassigned. Map contents are read and changed only under t.mu (flowtable.go:178ff, 231, 305), so the unlocked load of the map reference at flowtable.go:171 does not race."
-      },
-      {
-        "rule": "unlocked-access-outlier",
-        "file": "feature/conn25/flowtable.go",
-        "symbol": "(*FlowTable).lookup:FlowTable.fromWGCache",
-        "code": "cache = t.fromWGCache",
-        "wrong": true,
-        "why": "fromWGCache is set only in the constructor (flowtable.go:143) before the FlowTable is published and the map header is never reassigned. Map contents are read and changed only under t.mu, so the unlocked load of the map reference at flowtable.go:173 does not race."
-      },
-      {
-        "rule": "unlocked-access-outlier",
         "file": "ipn/auditlog/auditlog.go",
         "symbol": "(*Logger).stop:Logger.profileID",
         "code": "al.logf(\"stopped for profileID: %v\", al.profileID)",
@@ -738,22 +642,6 @@
         "code": "client.Client = &local.Client{Transport: newRoundTripper(client, s.httpServer)}",
         "wrong": true,
         "why": "httpServer is set in NewUnstartedServer (server.go:58) before the Server is returned and is cleared only in Close (server.go:223), which runs from tb.Cleanup after the test body returns. All ClientFor callers (e.g. ipnserver/server_test.go:33,121,224) run on the test goroutine before cleanup, so the read at server.go:115 cannot overlap the write."
-      },
-      {
-        "rule": "unlocked-access-outlier",
-        "file": "logtail/filch/filch.go",
-        "symbol": "New:Filch.maxLineSize",
-        "code": "f.maxLineSize = int(cmp.Or(max(0, opts.MaxLineSize), DefaultMaxLineSize))",
-        "wrong": true,
-        "why": "New writes maxLineSize at filch.go:459 on a freshly allocated Filch before it returns it (filch.go:509); no other goroutine can see the object yet."
-      },
-      {
-        "rule": "unlocked-access-outlier",
-        "file": "logtail/filch/filch.go",
-        "symbol": "New:Filch.newlyWrittenBytes",
-        "code": "f.newlyWrittenBytes = fi.Size()",
-        "wrong": true,
-        "why": "New writes newlyWrittenBytes at filch.go:486 on a freshly allocated Filch before it returns it; no other goroutine can see the object yet."
       },
       {
         "rule": "unlocked-access-outlier",
@@ -874,30 +762,6 @@
     "url": "https://github.com/hashicorp/vault",
     "commit": "1dbd3f21bceca24be1b451bdc071e2d8711686a3",
     "findings": [
-      {
-        "rule": "unlocked-access-outlier",
-        "file": "builtin/credential/aws/backend.go",
-        "symbol": "Factory:backend.Backend",
-        "code": "if err := b.Setup(ctx, conf); err != nil {",
-        "wrong": true,
-        "why": "The embedded *framework.Backend is assigned once in the constructor Backend (backend.go:165) and never reassigned. Factory calls b.Setup (backend.go:44) before it returns b, so no other goroutine has the object yet. configMutex guards config fields, not the embedded pointer."
-      },
-      {
-        "rule": "unlocked-access-outlier",
-        "file": "builtin/credential/aws/path_tidy_identity_accesslist.go",
-        "symbol": "(*backend).tidyAccessListIdentity:backend.Backend",
-        "code": "logger := b.Logger().Named(\"wltidy\")",
-        "wrong": true,
-        "why": "The embedded Backend pointer is set once in the constructor (backend.go:165) and never written again. The tidy goroutine reads it (path_tidy_identity_accesslist.go:73) long after publication, so no write can race."
-      },
-      {
-        "rule": "unlocked-access-outlier",
-        "file": "builtin/credential/aws/path_tidy_roletag_denylist.go",
-        "symbol": "(*backend).tidyDenyListRoleTag:backend.Backend",
-        "code": "logger := b.Logger().Named(\"bltidy\")",
-        "wrong": true,
-        "why": "The embedded Backend pointer is set once in the constructor (backend.go:165) and never written again. The tidy goroutine reads it (path_tidy_roletag_denylist.go:77) long after publication, so no write can race."
-      },
       {
         "rule": "unlocked-access-outlier",
         "file": "physical/raft/raft.go",

@@ -422,7 +422,9 @@
   "repo": "moby",
   "commit": "90c54320c88ca342a545363409a32b531f8e3e4f",
   "class": "escape",
-  "why": "The function reads a field of the message after it puts the message into the pool."
+  "why": "The function reads a field of the message after it puts the message into the pool.",
+  "found": "pool-use-after-put",
+  "found_default": "pool-use-after-put"
  },
  {
   "repo": "pebble",
