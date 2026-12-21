@@ -960,7 +960,7 @@ func (p *protection) check(d datum) {
 	var found []violation
 	seen := make(map[*ssa.Function]bool)
 	for _, a := range p.data[d] {
-		if a.private || seen[a.fi.Fn] || p.reported[a.pos] || a.write && beforeUse(a.base, a.instr) {
+		if a.private || seen[a.fi.Fn] || p.hasFinding(a) || a.write && beforeUse(a.base, a.instr) {
 			continue
 		}
 		var silentReasons []string
@@ -1154,10 +1154,17 @@ func waits(instr ssa.Instruction) bool {
 	return false
 }
 
+// hasFinding reports whether a has a finding: at the access, or at the field with
+// the map or slice whose contents it uses.
+func (p *protection) hasFinding(a *dataAccess) bool {
+	fa, ok := a.field()
+	return p.reported[a.pos] || ok && p.reported[fa.Pos()]
+}
+
 // guardField pairs the concrete lock with the path from its owner to
 // the data. Only inline fields belong to an enclosing object by construction.
 func (p *protection) guardField(a *dataAccess, c lockClass) (engine.FieldKey, engine.LockKey, bool) {
-	fa, ok := a.base.(*ssa.FieldAddr)
+	fa, ok := a.field()
 	if !ok {
 		return engine.FieldKey{}, engine.LockKey{}, false
 	}
@@ -1241,8 +1248,14 @@ func (p *protection) wrongLock(a *dataAccess, c lockClass, locks map[lockClass][
 // at the same time, and a read in a function that takes the lock only for that
 // read.
 func (p *protection) unlocked(a *dataAccess, c lockClass, writes []*dataAccess) (writers []*dataAccess, read *dataAccess) {
-	if len(a.locks) > 0 || len(a.maybe) > 0 || a.point.LocalUnknown || a.own == "" || p.waitsBefore(a.instr, nil) {
+	if len(a.locks) > 0 || len(a.maybe) > 0 || a.point.LocalUnknown || p.waitsBefore(a.instr, nil) {
 		return nil, nil
+	}
+	if a.from != nil && a.own == "" {
+		// The lock can protect only the reference; see escaped.
+		if load, ok := a.from.in.PointAt(a.from.at); !ok || load.Held.MayHold() {
+			return nil, nil
+		}
 	}
 	if !a.certain && !p.startsWithoutLock(a.fi.Fn, c, nil) {
 		return nil, nil
@@ -1387,7 +1400,8 @@ func (p *protection) lockedRead(r *dataAccess, c lockClass, scope engine.FieldKe
 		if _, held := o.locks[c]; !held {
 			return false
 		}
-		if o.write || o.data != r.data {
+		// To read the contents, the function also loads the reference.
+		if o.write || o.data != r.data && o.data+"[*]" != r.data {
 			return true
 		}
 		of, _, ok := p.guardField(o, c)

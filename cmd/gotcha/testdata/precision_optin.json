@@ -394,6 +394,14 @@
         "symbol": "(*Store).Add:plugin.Store.plugins[*]",
         "code": "ps.plugins[p.GetID()] = p",
         "why": "Add writes ps.plugins (store.go:125) under the lock. GetAll (store.go:60) returns this same map to Manager.List (backend_linux.go:337) and GC (manager.go:301), which range over it without the lock. Concurrent install and list requests race on the map."
+      },
+      {
+        "rule": "protected-data",
+        "file": "daemon/logger/factory.go",
+        "symbol": "(*logdriverFactory).list:logger.logdriverFactory.registry[*]",
+        "code": "ls := make([]string, 0, len(lf.registry))",
+        "wrong": true,
+        "why": "list reads the length of the registry before it takes lf.m. Only register changes the registry, and only the init functions of the driver packages call RegisterLogDriver. Thus no write can run at the same time."
       }
     ]
   },
@@ -614,6 +622,20 @@
         "code": "if len(p.folders) == 0 {",
         "wrong": true,
         "why": "Only the eventLoop goroutine writes p.folders (rc.go:509), and the read at rc.go:520 is in that same goroutine. No other code in the file accesses p.folders."
+      },
+      {
+        "rule": "protected-data",
+        "file": "lib/discover/manager.go",
+        "symbol": "(*manager).ChildErrors:discover.manager.finders[*]",
+        "code": "children := make(map[string]error, len(m.finders))",
+        "why": "ChildErrors reads the length of m.finders before it takes m.mut. A request for the system status calls it (api.go:1051), while CommitConfiguration adds and removes finders under m.mut. The length only sets the size of a new map, so the effect is small."
+      },
+      {
+        "rule": "protected-data",
+        "file": "lib/model/model.go",
+        "symbol": "(*model).ScanFolders:model.model.folderCfgs[*]",
+        "code": "errors := make(map[string]error, len(m.folderCfgs))",
+        "why": "ScanFolders reads the length of m.folderCfgs after it releases m.mut. A request for a scan calls it (api.go:1561), while a configuration change adds and removes folders under m.mut. The length only sets the size of a new map, so the effect is small."
       }
     ]
   },
@@ -922,6 +944,14 @@
         "code": "b.hint = 0",
         "wrong": true,
         "why": "bucket32.intersect writes hint at uint64set.go:578 as part of a Set mutation, which is single-goroutine by contract (uint64set.go:21). Every hint access (getHint/setHint) is in a mutating path; read-only has() at uint64set.go:716 does not use hint."
+      },
+      {
+        "rule": "protected-data",
+        "file": "app/vmalert/rule/alerting.go",
+        "symbol": "(*AlertingRule).execRange:rule.AlertingRule.alerts[*]",
+        "code": "if _, ok := ar.alerts[alertID]; ok {",
+        "wrong": true,
+        "why": "Only the replay mode calls execRange (replayRule, rule.go:128). This mode does not start the groups that call exec, so the writes in exec do not run."
       }
     ]
   }

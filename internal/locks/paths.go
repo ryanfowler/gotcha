@@ -128,15 +128,22 @@ func (p *protection) lockCandidates(a *dataAccess, base engine.LockKey, out map[
 
 // object returns the pointer to the object that the access uses.
 func (a *dataAccess) object() ssa.Value {
-	if fa, ok := a.base.(*ssa.FieldAddr); ok {
+	if fa, ok := a.field(); ok {
 		return fa.X
 	}
-	if load, ok := a.base.(*ssa.UnOp); ok && load.Op == token.MUL {
-		if fa, ok := load.X.(*ssa.FieldAddr); ok {
-			return fa.X // the map in a field
-		}
-	}
 	return a.base
+}
+
+// field returns the field that a uses: the field itself, or the field with the
+// map or slice whose contents a uses. The base of an access to contents is the
+// loaded map or slice.
+func (a *dataAccess) field() (*ssa.FieldAddr, bool) {
+	base := a.base
+	if load, ok := base.(*ssa.UnOp); ok && load.Op == token.MUL {
+		base = load.X
+	}
+	fa, ok := base.(*ssa.FieldAddr)
+	return fa, ok
 }
 
 // maxObjectPath is the maximum number of steps in the path to an object.

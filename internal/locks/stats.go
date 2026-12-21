@@ -185,7 +185,7 @@ func beforeUse(addr ssa.Value, at ssa.Instruction) bool {
 			return noGoBefore(at, nil)
 		}
 	}
-	return constructs(addr, at)
+	return completes(addr, at)
 }
 
 // isBeforeUseOutlier reports whether an unlocked-access-outlier candidate is an
