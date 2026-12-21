@@ -503,6 +503,15 @@ type runner struct {
 	callers   map[*ssa.Function][]*lockset.CallSite // static calls only
 	funcInfo  map[*ssa.Function]*lockset.FuncInfo
 	spawned   map[*ssa.Function]bool // functions invoked directly by a go statement
+	sched     *schedule              // made on first use; see runner.schedule
+}
+
+// schedule returns the runs of the package.
+func (r *runner) schedule() *schedule {
+	if r.sched == nil {
+		r.sched = newSchedule(r.locks.Funcs)
+	}
+	return r.sched
 }
 
 func (r *runner) run() *Result {
@@ -1816,6 +1825,10 @@ func (r *runner) reportAfterUnlock(s *structStats, f *fieldStats, a *access, wri
 		if a.touch.Kind == accessWrite {
 			verb = "written"
 		}
+		claim, ok := r.outlierClaim(f, a, fieldWrites)
+		if !ok {
+			return false
+		}
 		examples, evidence := r.examples(fieldWrites, "writes with "+name+" held")
 		evidence = append(evidence,
 			report.Evidence{Pos: relPos, Label: relLabel},
@@ -1823,7 +1836,7 @@ func (r *runner) reportAfterUnlock(s *structStats, f *fieldStats, a *access, wri
 		r.emit(s, report.RuleUnlockedOutlier, a.touch.Pos, r.symbol(a.touch.Fn, s, f),
 			fmt.Sprintf("%s.%s is %s after %s was released", s.obj.Name(), f.name, verb, name),
 			fmt.Sprintf("field %s.%s is %s %s, which every write to the field holds (e.g. %s)",
-				s.obj.Name(), f.name, verb, relMsg, examples), evidence, r.claim(a, fieldWrites))
+				s.obj.Name(), f.name, verb, relMsg, examples), evidence, claim)
 		return true
 	}
 	return false
@@ -2018,6 +2031,13 @@ func (r *runner) reportUnlocked(s *structStats, f *fieldStats, a *access, applic
 			guarded = append(guarded, o)
 		}
 	}
+	claim := r.claim(a, guarded)
+	if rule == report.RuleUnlockedOutlier {
+		var ok bool
+		if claim, ok = r.outlierClaim(f, a, guarded); !ok {
+			return
+		}
+	}
 	examples, evidence := r.examples(guarded, "holds "+ig.name)
 	msg := fmt.Sprintf("field %s.%s is %s without holding %s (guarded in %d/%d accesses; e.g. %s)",
 		s.obj.Name(), f.name, verb, ig.name, ig.protected, ig.total, examples)
@@ -2037,7 +2057,7 @@ func (r *runner) reportUnlocked(s *structStats, f *fieldStats, a *access, applic
 		evidence = append(evidence, report.Evidence{Pos: locked.touch.Pos, Label: "this function holds " + ig.name + " here"})
 	}
 	evidence = append(evidence, report.Evidence{Pos: a.touch.Pos, Label: fmt.Sprintf("%s without %s", verb, ig.name), Kind: report.StepConflict})
-	if finding := r.emit(s, rule, a.touch.Pos, r.symbol(a.touch.Fn, s, f), title, msg, evidence, r.claim(a, guarded)); finding != nil {
+	if finding := r.emit(s, rule, a.touch.Pos, r.symbol(a.touch.Fn, s, f), title, msg, evidence, claim); finding != nil {
 		finding.Consequence = consequence(f, a)
 	}
 }
@@ -2155,6 +2175,60 @@ func (r *runner) settles(rule string, claim *report.Claim) bool {
 	}
 	claim.Required = true
 	return true
+}
+
+// outlierClaim returns the claim of an unlocked-access-outlier finding for
+// access a. It returns false if the finding must not be made.
+//
+// Code that a program wrote is not reported: the user cannot correct it
+// there. Its accesses still count as evidence for the guard.
+//
+// A read by the run that does every write cannot see a write in progress:
+// the run waits for its own writes. The goroutine that owns a field often
+// writes it under the lock for its readers, and then reads it without the
+// lock. Such a read is a defect only if two runs of that code can use the
+// same object at the same time, as two requests can. Only the whole program
+// shows this, so the finding then needs a proof.
+func (r *runner) outlierClaim(f *fieldStats, a *access, others []*access) (*report.Claim, bool) {
+	if r.generated[r.pass.Fset.File(a.touch.Pos)] {
+		return nil, false
+	}
+	claim := r.claim(a, others)
+	if a.touch.Kind == accessWrite || !r.ownWrites(f, a) {
+		return claim, true
+	}
+	if claim == nil {
+		return nil, false // nothing can prove the finding
+	}
+	claim.Required = true
+	return claim, true
+}
+
+// ownWrites reports whether the one run that executes access a also does every
+// write to field f, and nothing else does a write. See schedule.onlyRun. Writes
+// before the object is shared and writes in tests do not count. A write that
+// is exempt for another reason, such as an unknown lock state, still counts:
+// another goroutine can do it.
+func (r *runner) ownWrites(f *fieldStats, a *access) bool {
+	sched := r.schedule()
+	run, ok := sched.onlyRun(a.touch.Fn)
+	if !ok {
+		return false
+	}
+	writes := 0
+	for _, o := range f.accesses {
+		switch {
+		case o.touch.Kind != accessWrite || o.touch.Pointee:
+			continue
+		case o.exempt == exemptTest || o.exempt == exemptConstructor || o.exempt == exemptImmutable:
+			continue
+		}
+		if other, ok := sched.onlyRun(o.touch.Fn); !ok || other != run {
+			return false
+		}
+		writes++
+	}
+	return writes > 0
 }
 
 // claim states that access a runs while other code does one of the writes

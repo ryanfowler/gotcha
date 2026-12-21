@@ -23,6 +23,15 @@ type schedule struct {
 	// replicas holds one method of each type that implements raft.FSM. It
 	// stands for all the methods that the raft library calls one at a time.
 	replicas map[*types.TypeName]*ssa.Function
+
+	// goInvokes holds the names of the interface methods that go statements
+	// call. goValues is true if a go statement calls a function value.
+	goInvokes map[string]bool
+	goValues  bool
+	// taken holds the functions that the package uses as values.
+	taken map[*ssa.Function]bool
+	// runs keeps the results of onlyRun.
+	runs map[*ssa.Function]onlyRunResult
 }
 
 // root is a place where a run of the package begins.
@@ -41,10 +50,15 @@ func newSchedule(funcs []*lockset.FuncInfo) *schedule {
 		kept:    make(map[types.Object]bool),
 
 		replicas: make(map[*types.TypeName]*ssa.Function),
+
+		goInvokes: make(map[string]bool),
+		taken:     make(map[*ssa.Function]bool),
+		runs:      make(map[*ssa.Function]onlyRunResult),
 	}
 	for _, fi := range funcs {
 		s.infos[fi.Fn] = fi
 		s.noteKept(fi.Fn)
+		s.noteValues(fi.Fn)
 		for _, site := range fi.Calls {
 			to := s.callers
 			if site.Async {
@@ -59,6 +73,36 @@ func newSchedule(funcs []*lockset.FuncInfo) *schedule {
 		}
 	}
 	return s
+}
+
+// noteValues records the go statements of fn that do not name their function,
+// and the functions that fn uses as values.
+func (s *schedule) noteValues(fn *ssa.Function) {
+	var ops []*ssa.Value
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if g, ok := instr.(*ssa.Go); ok {
+				switch {
+				case g.Call.IsInvoke():
+					s.goInvokes[g.Call.Method.Name()] = true
+				case g.Call.StaticCallee() == nil:
+					s.goValues = true
+				}
+			}
+			var callee ssa.Value
+			if call, ok := instr.(ssa.CallInstruction); ok {
+				callee = call.Common().Value
+			}
+			for _, op := range instr.Operands(ops[:0]) {
+				if f, ok := (*op).(*ssa.Function); ok && *op != callee {
+					s.taken[f] = true
+				}
+			}
+			if mc, ok := instr.(*ssa.MakeClosure); ok {
+				s.taken[mc.Fn.(*ssa.Function)] = true
+			}
+		}
+	}
 }
 
 // noteKept records the methods that fn stores as values in the structs of the
@@ -156,6 +200,129 @@ func (s *schedule) roots(at ssa.Instruction, want func(root) bool) []root {
 		}
 	})
 	return out
+}
+
+// onlyRun returns the run that executes the instructions of fn, if there is
+// exactly one: a goroutine that the package starts once, or a function that
+// other code calls.
+//
+// The analysis assumes that other code does not call a function twice at the
+// same time. Only the whole program can show that it does, as for a request
+// handler. A function that a go statement of the package can start through an
+// interface or a function value is not such a run: the package can start it
+// many times.
+func (s *schedule) onlyRun(fn *ssa.Function) (root, bool) {
+	if run, ok := s.runs[fn]; ok {
+		return run.root, run.ok
+	}
+	r, ok := s.findOnlyRun(fn)
+	s.runs[fn] = onlyRunResult{r, ok}
+	return r, ok
+}
+
+type onlyRunResult struct {
+	root root
+	ok   bool
+}
+
+func (s *schedule) findOnlyRun(fn *ssa.Function) (root, bool) {
+	if len(fn.Blocks) == 0 || len(fn.Blocks[0].Instrs) == 0 {
+		return root{}, false
+	}
+	roots := s.roots(fn.Blocks[0].Instrs[0], anyRoot)
+	if len(roots) != 1 {
+		return root{}, false
+	}
+	r := roots[0]
+	if r.started && !s.startedOnce(r.fn) {
+		return root{}, false
+	}
+	if !r.started && s.dynamicStart(r.fn) {
+		return root{}, false
+	}
+	return r, true
+}
+
+// dynamicStart reports whether a go statement of the package can start fn
+// without naming it: through an interface method of the same name, or
+// through a function value.
+func (s *schedule) dynamicStart(fn *ssa.Function) bool {
+	if fn.Signature.Recv() != nil && s.goInvokes[fn.Name()] {
+		return true
+	}
+	return s.goValues && s.taken[fn]
+}
+
+// startedOnce reports whether a run of the package can start goroutine fn only
+// once. It cannot if one of these can run the go statement more than once:
+//
+//   - a loop or a recursive call;
+//   - two callers of a function;
+//   - a closure that code the analysis does not see calls, such as a callback
+//     or the body of a range-over-func loop;
+//   - other code, unless each call that starts fn also makes the object that
+//     the goroutine gets.
+func (s *schedule) startedOnce(fn *ssa.Function) bool {
+	if len(s.starts[fn]) != 1 {
+		return false
+	}
+	site := s.starts[fn][0].Instr
+	once := true
+	visits := make(map[*ssa.Function]int)
+	s.above(site, func(caller *ssa.Function, at ssa.Instruction) {
+		visits[caller]++
+		switch {
+		case visits[caller] > 1, len(s.callers[caller]) > 1, inLoop(at.Block()):
+			once = false
+		case caller.Parent() != nil && len(s.callers[caller]) == 0 && len(s.starts[caller]) == 0:
+			once = false
+		case s.calledFromOutside(caller) && (caller != site.Parent() || !startsNewObject(site)):
+			once = false
+		}
+	})
+	return once
+}
+
+// startsNewObject reports whether the go statement site gives the goroutine an
+// object that its function makes.
+func startsNewObject(site ssa.Instruction) bool {
+	call, ok := site.(ssa.CallInstruction)
+	if !ok {
+		return false
+	}
+	common := call.Common()
+	values := append([]ssa.Value{common.Value}, common.Args...)
+	for i := 0; i < len(values); i++ {
+		if mc, ok := values[i].(*ssa.MakeClosure); ok {
+			values = append(values, mc.Bindings...)
+			continue
+		}
+		if alloc, ok := engine.ObjectRoot(values[i]).(*ssa.Alloc); ok && alloc.Heap && alloc.Parent() == site.Parent() {
+			return true
+		}
+	}
+	return false
+}
+
+// inLoop reports whether block b can run again after it runs.
+func inLoop(b *ssa.BasicBlock) bool {
+	if b == nil {
+		return false
+	}
+	seen := make(map[*ssa.BasicBlock]bool)
+	work := slices.Clone(b.Succs)
+	for len(work) > 0 {
+		x := work[len(work)-1]
+		work = work[:len(work)-1]
+		if x == b {
+			return true
+		}
+		if !seen[x] {
+			seen[x] = true
+			work = append(work, x.Succs...)
+		}
+	}
+	return false
 }
 
 // serialized returns one function that stands for all the functions that never

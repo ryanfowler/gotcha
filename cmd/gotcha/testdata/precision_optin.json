@@ -1,1 +1,1128 @@
-{}
+{
+  "bbolt": {
+    "url": "https://github.com/etcd-io/bbolt",
+    "commit": "dd14c152b0da15b6d1568e146295dfdd57906cff",
+    "findings": [
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "db.go",
+        "symbol": "Open:DB.stats",
+        "code": "db.stats = new(Stats)",
+        "wrong": true,
+        "why": "Open writes db.stats at db.go:202 before it returns the DB, so no other goroutine can see the object yet. The pointer never changes later; statlock only guards the Stats contents."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "db.go",
+        "symbol": "(*DB).Stats:DB.stats",
+        "code": "if db.stats != nil {",
+        "wrong": true,
+        "why": "db.stats is a pointer that Open sets once (db.go:202) before it publishes the DB and that never changes. The nil check at db.go:1114 reads an immutable field; the contents are copied under statlock.RLock at db.go:1115-1116."
+      },
+      {
+        "rule": "mixed-atomic-access",
+        "file": "db.go",
+        "symbol": "(*DB).Stats:TxStats.PageCount",
+        "code": "s = *db.stats",
+        "wrong": true,
+        "why": "Stats copies *db.stats under statlock.RLock (db.go:1115-1116). Every write to db.stats.TxStats goes through TxStats.add under statlock.Lock (db.go:893, tx.go:366), so the atomic write at tx.go:784 on the shared struct is always also under the lock."
+      },
+      {
+        "rule": "mixed-atomic-access",
+        "file": "db.go",
+        "symbol": "(*Stats).Sub:TxStats.PageCount",
+        "code": "return *s",
+        "wrong": true,
+        "why": "Sub dereferences s at db.go:1440, and callers pass Stats values that DB.Stats returned as private copies (db.go:1116). No other goroutine writes those copies; the atomic writes at tx.go:784 go to live Tx and DB stats, not to these copies."
+      },
+      {
+        "rule": "mixed-atomic-access",
+        "file": "tx.go",
+        "symbol": "(*Tx).Stats:TxStats.PageCount",
+        "code": "return tx.stats",
+        "wrong": true,
+        "why": "tx.stats belongs to one Tx, and the README (README.md:159-161) says a transaction is not thread-safe and must be used by one goroutine at a time. The atomic increments (e.g. tx.go:513) and the plain copy at tx.go:100 run on the same goroutine, so they do not race."
+      }
+    ]
+  },
+  "caddy": {
+    "url": "https://github.com/caddyserver/caddy",
+    "commit": "23ef0d17ecbf79da414e48e2918886d4d1356d34",
+    "findings": [
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "logging.go",
+        "symbol": "(*Logging).setupNewDefault:defaultCustomLog.logger",
+        "code": "oldDefault.logger.Info(\"redirected default logger\",",
+        "wrong": true,
+        "why": "After the swap at logging.go:180-181, oldDefault is no longer the current default. BufferedLog and UnbufferDefaultLogger write only defaultLogger.logger under defaultLoggerMu (logging.go:877,889), so the mutex orders any write to oldDefault before the swap. BufferedLog runs once in cmdRun before the first Load."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "modules/caddytls/connpolicy.go",
+        "symbol": "(ConnectionPolicies).TLSConfig:ECH.configs",
+        "code": "if tlsApp.EncryptedClientHello != nil && len(tlsApp.EncryptedClientHello.configs) > 0 {",
+        "wrong": true,
+        "why": "TLSConfig (connpolicy.go:176) runs from the http app's Start (caddyhttp/app.go:540) in the same run() call as the TLS app's Provision/Start. Provision writes configs earlier in the same goroutine. The only later writer is the ECH rotation ticker (tls.go:467), which fires after 1 hour, so in practice it cannot run while Start runs. Note: this safety depends on timing, not on a happens-before edge."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "modules/caddytls/standardstek/stek.go",
+        "symbol": "(*standardSTEKProvider).rotate:standardSTEKProvider.timer",
+        "code": "case now := <-s.timer.C:",
+        "wrong": true,
+        "why": "Initialize sets s.timer (stek.go:70) before SessionTicketService calls Next (sessiontickets.go:104,133). Next starts the rotate goroutine, so the go statement orders the write before the read at stek.go:92. Nothing writes s.timer after that."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "replacer.go",
+        "symbol": "(*Replacer).WithoutFile:Replacer.static",
+        "code": "rep := &Replacer{static: r.static}",
+        "wrong": true,
+        "why": "The static field is assigned only in NewReplacer (replacer.go:39,54) before the Replacer is shared. Set/Delete change the map's contents under mapMutex but never reassign the field, so the read of the map pointer at replacer.go:78 cannot race."
+      }
+    ]
+  },
+  "consul": {
+    "url": "https://github.com/hashicorp/consul",
+    "commit": "f0d9b47d7afd4352f4a891ced1c6625fabac3f18",
+    "findings": [
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "agent/auto-config/auto_config.go",
+        "symbol": "(*AutoConfig).recordInitialConfiguration:AutoConfig.autoConfigResponse",
+        "code": "ac.autoConfigResponse = resp",
+        "wrong": true,
+        "why": "recordInitialConfiguration runs either from InitialConfiguration at startup, before Start launches the run goroutine (auto_config.go:388), or from handleFallback inside the run goroutine (run.go:98). updateCARoots and updateLeafCert also run only inside the run goroutine (via handleCacheEvent), so all accesses to autoConfigResponse are on one goroutine."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "agent/cache/cache.go",
+        "symbol": "(*Cache).Prepopulate:Options.EntryFetchRate",
+        "code": "c.options.EntryFetchRate,",
+        "why": "The auto-config run goroutine calls handleFallback, then setInitialTLSCertificates or recordInitialConfiguration, then Prepopulate, which reads c.options.EntryFetchRate at cache.go:980 without a lock. An agent reload (agent.go:4427) calls ReloadOptions, which writes the same field at cache.go:303 holding only RLock. No lock orders the two paths."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "agent/cache/cache.go",
+        "symbol": "(*Cache).Prepopulate:Options.EntryFetchMaxBurst",
+        "code": "c.options.EntryFetchMaxBurst,",
+        "why": "The same as EntryFetchRate: Prepopulate reads EntryFetchMaxBurst at cache.go:981 from the auto-config fallback path, and ReloadOptions writes it at cache.go:304 on agent reload holding only RLock."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "agent/mock/notify.go",
+        "symbol": "(*Notify).UpdatesMap:Notify.updates",
+        "code": "func (m *Notify) UpdatesMap() string { return m.sprintf(m.updates) }",
+        "wrong": true,
+        "why": "NewNotify sets the updates map pointer and no code reassigns it. sprintf (notify.go:55-58) holds RLock while it formats, which reads the map contents, so the unlocked load of the pointer at notify.go:62 is safe."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "internal/controller/dependencies.go",
+        "symbol": "(*Manager).CalculateDependencies:Manager.controllers",
+        "code": "for _, c := range m.controllers {",
+        "wrong": true,
+        "why": "CalculateDependencies runs from ValidateDependencies in registerControllers (server.go:919). That happens before the go statement that starts controllerManager.Run (server.go:853 follows 850). Register panics after Run, and Run does not write controllers, so no concurrent write exists."
+      },
+      {
+        "rule": "protected-data",
+        "file": "tlsutil/config.go",
+        "symbol": "(*Configurator).commonTLSConfig:tlsutil.Configurator.base",
+        "code": "if !c.base.ServerMode && c.autoTLS.cert != nil {",
+        "why": "The GetClientCertificate closure built at config.go:631 runs during TLS handshakes on connection goroutines. It reads c.base without the lock while an agent reload calls Configurator.Update (agent.go:4362), which replaces c.base under lock at config.go:296."
+      },
+      {
+        "rule": "protected-data",
+        "file": "tlsutil/config.go",
+        "symbol": "(*Configurator).IncomingGRPCConfig:tlsutil.Configurator.autoTLS.peeringServerName",
+        "code": "if c.autoTLS.peeringServerName != \"\" && info.ServerName == c.autoTLS.peeringServerName {",
+        "why": "The GetConfigForClient and GetCertificate closures (config.go:802, 808) run during gRPC TLS handshakes and read c.autoTLS.peeringServerName without the lock. The servercert manager CA-config watch calls UpdateAutoTLSPeeringServerName (servercert/manager.go:209), which writes the field under lock at config.go:419."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "tlsutil/config.go",
+        "symbol": "(*Configurator).IncomingRPCConfig:Configurator.base",
+        "code": "config := c.internalRPCTLSConfig(c.base.InternalRPC.VerifyIncoming)",
+        "why": "IncomingRPCConfig reads c.base.InternalRPC.VerifyIncoming at config.go:825 without the lock. It runs on every incoming RPC TLS connection (rpc.go:231) and again from GetConfigForClient during handshakes. An agent reload calls Update, which writes c.base under lock at config.go:296."
+      }
+    ]
+  },
+  "etcd": {
+    "url": "https://github.com/etcd-io/etcd",
+    "commit": "175b34a94ac1af47ca00c2bdac1f81a7bc120b98"
+  },
+  "go-sqlite3": {
+    "url": "https://github.com/mattn/go-sqlite3",
+    "commit": "99e5562bb6b95c2eb99273e101a8e56674d5949f",
+    "findings": [
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "sqlite3.go",
+        "symbol": "(*SQLiteRows).DeclTypes:SQLiteRows.decltype",
+        "code": "return rc.decltype",
+        "wrong": true,
+        "why": "DeclTypes reads rc.decltype without the lock only when rc.s is nil (sqlite3.go:3078), which means the rows were closed. The field is written only in declTypes while rc.s is non-nil. A driver.Rows is not used by two goroutines at once: database/sql serializes driver calls through the driverConn lock, and cancellation only interrupts (sqlite3.go:2956)."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "sqlite3_type.go",
+        "symbol": "(*SQLiteRows).ColumnTypeDatabaseTypeName:SQLiteStmt.s",
+        "code": "return C.GoString(C.sqlite3_column_decltype(rc.s.s, C.int(i)))",
+        "wrong": true,
+        "why": "database/sql calls ColumnTypeDatabaseTypeName (sqlite3_type.go:24) from Rows.ColumnTypes while it holds the driverConn lock. It closes the statement (sqlite3.go:2526) under the same lock, and only after the dependent rows close. The driver's cancellation callback only calls sqlite3_interrupt and does not write s.s."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "sqlite3_type.go",
+        "symbol": "(*SQLiteRows).ColumnTypeScanType:SQLiteStmt.s",
+        "code": "return scanType(C.GoString(C.sqlite3_column_decltype(rc.s.s, C.int(i))))",
+        "wrong": true,
+        "why": "database/sql calls ColumnTypeScanType (sqlite3_type.go:45) from Rows.ColumnTypes while it holds the driverConn lock. It closes the statement (sqlite3.go:2526) under the same lock, and only after the dependent rows close. The driver's cancellation callback only calls sqlite3_interrupt and does not write s.s."
+      },
+      {
+        "rule": "protected-data",
+        "file": "sqlite3.go",
+        "symbol": "(*SQLiteRows).Close:sqlite3.SQLiteStmt.c",
+        "code": "return s.c.lastError()",
+        "wrong": true,
+        "why": "database/sql serializes the driver objects of one connection. It closes a statement only after its rows close, under the driverConn lock, so Stmt.Close cannot write s.c while Rows.Close reads it."
+      },
+      {
+        "rule": "protected-data",
+        "file": "sqlite3.go",
+        "symbol": "(*SQLiteRows).Columns:sqlite3.SQLiteRows.s",
+        "code": "defer rc.s.mu.Unlock()",
+        "wrong": true,
+        "why": "database/sql calls Rows.Columns under rs.closemu.RLock and Rows.Close under rs.closemu.Lock, so the driver never runs Columns and Close at the same time."
+      },
+      {
+        "rule": "protected-data",
+        "file": "sqlite3.go",
+        "symbol": "(*SQLiteRows).Next:sqlite3.SQLiteRows.colvals",
+        "code": "rv := C._sqlite3_step_values(rc.s.s, C.int(len(dest)), rc.colvals)",
+        "wrong": true,
+        "why": "database/sql calls Rows.Next under rs.closemu.RLock and Rows.Close (also from the context watcher) under rs.closemu.Lock, so Next cannot read colvals while Close clears it."
+      },
+      {
+        "rule": "protected-data",
+        "file": "sqlite3_sql.go",
+        "symbol": "(*SQLiteConn).Ping:sqlite3.SQLiteConn.db",
+        "code": "if c.db == nil {",
+        "wrong": true,
+        "why": "database/sql holds the driverConn lock around Ping and Close of one connection, so Ping cannot read c.db while Close writes it."
+      }
+    ]
+  },
+  "kubernetes": {
+    "url": "https://github.com/kubernetes/kubernetes",
+    "commit": "b63bb470f728d1215ebf2aa9c11c91ca3cdcd210",
+    "findings": [
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "pkg/controller/volume/attachdetach/cache/actual_state_of_world.go",
+        "symbol": "(*actualStateOfWorld).GetNodesToUpdateStatusFor:actualStateOfWorld.nodesToUpdateStatusFor",
+        "code": "return asw.nodesToUpdateStatusFor",
+        "wrong": true,
+        "why": "The constructor sets the nodesToUpdateStatusFor map at actual_state_of_world.go:191 and no code reassigns the field. Only the single-goroutine tests (actual_state_of_world_test.go:1278, 1309) call GetNodesToUpdateStatusFor, so no concurrent writer exists."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "pkg/kubelet/cm/cpumanager/cpu_manager.go",
+        "symbol": "(*manager).Start:manager.containerMap",
+        "code": "m.containerMap = initialContainers",
+        "wrong": true,
+        "why": "Start (cpu_manager.go:255) runs once during container manager startup (container_manager_linux.go:671) before pods are admitted. AddContainer and the reconcile goroutine (started at cpu_manager.go:280, after the write) cannot run yet."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "pkg/kubelet/cm/cpumanager/cpu_manager.go",
+        "symbol": "(*manager).Start:manager.containerMap",
+        "code": "stateImpl, err := state.NewCheckpointState(logger, m.stateFileDirectory, cpuManagerStateFileName, m.policy.Name(), m.containerMap)",
+        "wrong": true,
+        "why": "Start reads containerMap at cpu_manager.go:257 right after it set it, during startup, before AddContainer callers and before the reconcile goroutine starts at cpu_manager.go:280."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "pkg/kubelet/cm/memorymanager/memory_manager.go",
+        "symbol": "(*manager).Start:manager.containerMap",
+        "code": "m.containerMap = initialContainers",
+        "wrong": true,
+        "why": "Start (memory_manager.go:218) runs once at kubelet container manager startup (container_manager_linux.go:677) before any AddContainer or RemoveContainer call. It starts no goroutine that touches containerMap."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "pkg/scheduler/framework/api_calls/pod_status_patch.go",
+        "symbol": "(*PodStatusPatchCall).Execute:PodStatusPatchCall.podStatus",
+        "code": "err := util.PatchPodStatus(ctx, client, psuc.podRef.Name, psuc.podRef.Namespace, psuc.podStatus, podStatusCopy)",
+        "wrong": true,
+        "why": "Execute sets executed=true under lock at pod_status_patch.go:91 before it unlocks. Sync writes podStatus at pod_status_patch.go:133 only when !executed, so no write can follow the unlocked read at pod_status_patch.go:114."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "pkg/volume/flexvolume/probe.go",
+        "symbol": "(*flexVolumeProber).Probe:flexVolumeProber.probeAllNeeded",
+        "code": "if prober.probeAllNeeded {",
+        "wrong": true,
+        "why": "Only Init (probe.go:61, before the watcher starts) and Probe (probe.go:78) write probeAllNeeded. Every Probe caller goes through VolumePluginMgr.refreshProbedPlugins under pm.mutex (plugins.go:603/671/706/904), so Probe calls are serialized. The watcher goroutine only reads the flag under the mutex (probe.go:222)."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "pkg/volume/testing/testing.go",
+        "symbol": "(*FakeVolume).GetStagingPath:FakeVolumePlugin.Host",
+        "code": "return filepath.Join(fv.Plugin.Host.GetVolumeDevicePluginDir(utilstrings.EscapeQualifiedName(fv.Plugin.PluginName)), \"staging\", fv.VolName)",
+        "wrong": true,
+        "why": "Host belongs to FakeVolumePlugin, not FakeVolume, and FakeVolumePlugin.Init sets it once at testing.go:260 before the plugin creates volumes. No other code writes Host, so the unlocked read at testing.go:897 has no concurrent writer."
+      },
+      {
+        "rule": "protected-data",
+        "file": "test/e2e/storage/drivers/csi-test/driver/driver.go",
+        "symbol": "(*CSIDriver).Stop:driver.CSIDriver.running",
+        "code": "stop(&c.lock, &c.wg, c.server, c.running)",
+        "wrong": true,
+        "why": "The only caller (test/e2e/storage/drivers/csi.go:748-753) calls Start and then, in the cleanup function on the same goroutine, Stop. Start sets running at driver.go:128 before returning, so the read at driver.go:133 cannot overlap the write."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "test/e2e_node/resource_collector.go",
+        "symbol": "(*ResourceCollector).GetResourceTimeSeries:ResourceCollector.buffers",
+        "code": "for _, usage := range r.buffers[name] {",
+        "why": "The collectStats goroutine (started at resource_collector.go:150) appends to r.buffers at resource_collector.go:203 without the lock. logDensityTimeSeries (benchmark_util.go:85) calls GetResourceTimeSeries while that goroutine still runs (density_test.go:356-408; Stop is only deferred), so the map read at resource_collector.go:481 races with the map write."
+      }
+    ]
+  },
+  "moby": {
+    "url": "https://github.com/moby/moby",
+    "commit": "30f94a5c7fc70fcffdcd9fa6db6095adc72b334f",
+    "findings": [
+      {
+        "rule": "protected-data",
+        "file": "daemon/container_operations_unix.go",
+        "symbol": "(*Daemon).addLegacyLinks:daemon.linkIndex.idx[*][*]",
+        "code": "for _, child := range children {",
+        "why": "children() at links.go:55-58 returns the inner idx[parent] map after it releases mu. `docker rm --link /parent/alias` runs rmLink (delete.go:82), which calls unlink and deletes from that same inner map (links.go:48) without the parent's container lock. Meanwhile a start of the parent iterates the map in addLegacyLinks (container_operations_unix.go:90), so a map iteration races with a map delete."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "daemon/internal/refstore/store.go",
+        "symbol": "(*refStore).reload:refStore.Repositories",
+        "code": "for _, repo := range store.Repositories {",
+        "wrong": true,
+        "why": "reload is called only from NewReferenceStore (store.go:83), before the store is returned to any caller. No other goroutine can see the object yet."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "daemon/internal/refstore/store.go",
+        "symbol": "(*refStore).reload:refStore.referencesByIDCache",
+        "code": "if store.referencesByIDCache[refID] == nil {",
+        "wrong": true,
+        "why": "reload is called only from NewReferenceStore (store.go:83), before the store is returned to any caller. No other goroutine can see the object yet."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "daemon/internal/refstore/store.go",
+        "symbol": "(*refStore).reload:refStore.referencesByIDCache",
+        "code": "store.referencesByIDCache[refID] = make(map[string]reference.Named)",
+        "wrong": true,
+        "why": "reload is called only from NewReferenceStore (store.go:83), before the store is returned to any caller. No other goroutine can see the object yet."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "daemon/internal/refstore/store.go",
+        "symbol": "(*refStore).reload:refStore.referencesByIDCache",
+        "code": "store.referencesByIDCache[refID][refStr] = ref",
+        "wrong": true,
+        "why": "reload is called only from NewReferenceStore (store.go:83), before the store is returned to any caller. No other goroutine can see the object yet."
+      },
+      {
+        "rule": "protected-data",
+        "file": "daemon/libnetwork/drivers/bridge/bridge_linux.go",
+        "symbol": "(*driver).EndpointOperInfo:bridge.bridgeEndpoint.portMapping",
+        "code": "if ep.portMapping != nil {",
+        "wrong": true,
+        "why": "EndpointOperInfo (bridge_linux.go:1413) is reached only through getPortMapInfo (daemon/network.go:1078). Its callers (connect, disconnect, start, restore) hold the container lock. The writers ProgramExternalConnectivity and Leave/releasePorts for the same endpoint run only from sbJoin/sbLeave, also under the container lock and sb.joinLeaveMu, so the accesses do not overlap."
+      },
+      {
+        "rule": "protected-data",
+        "file": "daemon/libnetwork/drivers/bridge/bridge_linux.go",
+        "symbol": "(*driver).Leave:bridge.bridgeEndpoint.ephemeralPortMapping",
+        "code": "if endpoint.portMapping != nil || endpoint.ephemeralPortMapping != nil {",
+        "wrong": true,
+        "why": "Unconfirmed, counted as wrong. Leave (bridge_linux.go:1528) runs under sb.joinLeaveMu and reads ephemeralPortMapping without configNetwork. AddEphemeralPorts/DelEphemeralPorts (bridge_linux.go:1736) write the field under configNetwork only, and releasePorts (port_mapping_linux.go:389) writes it under n.Lock only, so the two lock sets do not overlap. Missing fact: whether Swarm can change ingress ports (service_linux.go:418/444) on the LB gateway endpoint while that sandbox leaves the endpoint."
+      },
+      {
+        "rule": "protected-data",
+        "file": "daemon/libnetwork/drivers/bridge/bridge_linux.go",
+        "symbol": "(*driver).ProgramExternalConnectivity:bridge.bridgeEndpoint.portBindingState",
+        "code": "if endpoint.portBindingState == pbmReq {",
+        "wrong": true,
+        "why": "ProgramExternalConnectivity (bridge_linux.go:1603) and Leave/releasePorts (port_mapping_linux.go:390) are called for an endpoint only from sbJoin/sbLeave/Delete. These hold the same sandbox's joinLeaveMu (libnetwork/endpoint.go:450,768,980). AddEphemeralPorts reads the field under the configNetwork lock that ProgramExternalConnectivity also holds."
+      },
+      {
+        "rule": "protected-data",
+        "file": "daemon/libnetwork/endpoint.go",
+        "symbol": "(*Endpoint).Network:libnetwork.Endpoint.network",
+        "code": "if ep.network == nil {",
+        "wrong": true,
+        "why": "Endpoint.Network (endpoint.go:306) has no production callers, and Key (endpoint.go:363) runs on objects that the caller owns. Every write to ep.network (endpoint.go:493,815; network.go:1193) is to an Endpoint that getEndpointFromStore or createEndpoint just made and has not published yet. The only exception is the sbJoin rollback, which runs under sb.joinLeaveMu."
+      },
+      {
+        "rule": "protected-data",
+        "file": "daemon/libnetwork/endpoint.go",
+        "symbol": "(*Endpoint).UpdateDNSNames:libnetwork.Endpoint.sandboxID",
+        "code": "\"sandboxID\":  ep.sandboxID,",
+        "wrong": true,
+        "why": "UpdateDNSNames (endpoint.go:725) runs only from ContainerRename, which holds the container lock (rename.go:31). It runs on a sandbox endpoint. sandboxID is written only on fresh store copies in sbJoin/sbLeave (endpoint.go:494,814), or in join rollback, under the same container lock."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "daemon/libnetwork/endpoint.go",
+        "symbol": "(*Endpoint).sbLeave:Endpoint.sandboxID",
+        "code": "return types.ForbiddenErrorf(\"unexpected sandbox ID in leave request. Expected %s. Got %s\", ep.sandboxID, sb.ID())",
+        "wrong": true,
+        "why": "In Leave and Delete, sbLeave runs on storedEp, a fresh private copy from getEndpointFromStore (endpoint.go:777,962). The only write (endpoint.go:814) is later in the same goroutine. In the sbJoin rollback, sb.joinLeaveMu serializes all join and leave calls."
+      },
+      {
+        "rule": "protected-data",
+        "file": "daemon/libnetwork/network.go",
+        "symbol": "(*Network).MarshalJSON:libnetwork.Network.scope",
+        "code": "netMap[\"scope\"] = n.scope",
+        "wrong": true,
+        "why": "MarshalJSON is called only by json.Marshal inside Network.Value (network.go:303-306), which holds n.mu. The write in driver() (network.go:978) holds the same mutex."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "daemon/libnetwork/sandbox.go",
+        "symbol": "(*Endpoint).Less:Endpoint.network",
+        "code": "return ep.network.Name() < epj.network.Name()",
+        "wrong": true,
+        "why": "Less (sandbox.go:668) runs only from addEndpoint/updateGwPriorityOrdering under sb.mu, which run in join paths under sb.joinLeaveMu. ep.network on a sandbox endpoint is written only on unpublished fresh copies (endpoint.go:493,815) or in join rollback under the same joinLeaveMu."
+      },
+      {
+        "rule": "protected-data",
+        "file": "daemon/libnetwork/sandbox_linux.go",
+        "symbol": "(*Sandbox).updateGateway:libnetwork.endpointJoinInfo.forceGw4",
+        "code": "} else if !joinInfo.forceGw4 {",
+        "wrong": true,
+        "why": "ForceGw4 (endpoint_info.go:412) is called only by drivers inside d.Join during sbJoin, which holds sb.joinLeaveMu. updateGateway (sandbox_linux.go:106) runs from sbJoin, sbLeave, and SetKey, and all of them hold the same joinLeaveMu (endpoint.go:450,768; sandbox_linux.go:168)."
+      },
+      {
+        "rule": "protected-data",
+        "file": "daemon/libnetwork/sandbox_linux.go",
+        "symbol": "(*Sandbox).updateGateway:libnetwork.endpointJoinInfo.forceGw6",
+        "code": "} else if !joinInfo.forceGw6 {",
+        "wrong": true,
+        "why": "ForceGw6 (endpoint_info.go:418) is called only by drivers inside d.Join during sbJoin, which holds sb.joinLeaveMu. updateGateway (sandbox_linux.go:122) runs from sbJoin, sbLeave, and SetKey, and all of them hold the same joinLeaveMu."
+      },
+      {
+        "rule": "protected-data",
+        "file": "daemon/libnetwork/sandbox_linux.go",
+        "symbol": "(*Sandbox).populateNetworkResourcesOS:libnetwork.EndpointInterface.routes",
+        "code": "ifaceOptions = append(ifaceOptions, osl.WithIPv4Address(i.addr), osl.WithRoutes(i.routes))",
+        "wrong": true,
+        "why": "AddStaticRoute (endpoint_info.go:316) is called only by drivers inside d.Join (remote, overlay, ipvlan), so the caller holds sb.joinLeaveMu. populateNetworkResourcesOS (sandbox_linux.go:376) runs from sbJoin or SetKey under the same joinLeaveMu."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "daemon/logger/loggerutils/queue.go",
+        "symbol": "(*MessageQueue).Enqueue:MessageQueue.closed",
+        "code": "case <-q.closed:",
+        "wrong": true,
+        "why": "init (queue.go:59) writes closed only while it is nil, and the field never changes after that. Enqueue calls init under mu (queue.go:77-78) before it reads closed at queue.go:100, so the unlock orders every write before the read."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "daemon/logger/loggerutils/queue.go",
+        "symbol": "(*MessageQueue).Enqueue:MessageQueue.ch",
+        "code": "case q.ch <- m:",
+        "wrong": true,
+        "why": "init (queue.go:54) writes ch only while it is nil, and the field never changes after that. Enqueue calls init under mu before it reads ch at queue.go:110. Close closes the channel but does not reassign the field."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "daemon/logger/loggerutils/queue.go",
+        "symbol": "(*MessageQueue).Close:MessageQueue.closeWait",
+        "code": "<-q.closeWait",
+        "wrong": true,
+        "why": "init (queue.go:62) writes closeWait only while it is nil, and the field never changes after that. Close calls init under mu (queue.go:118) before it reads closeWait at queue.go:125 after the unlock."
+      },
+      {
+        "rule": "protected-data",
+        "file": "daemon/pkg/plugin/backend_linux.go",
+        "symbol": "(*Manager).List:plugin.Store.plugins[*]",
+        "code": "for _, p := range plugins {",
+        "why": "GetAll (store.go:57-60) returns the live plugins map after it releases the RWMutex. Manager.List ranges over it (backend_linux.go:337), and the GC goroutine does too (manager.go:301). A concurrent `docker plugin install` or `rm` calls Store.Add/Remove (store.go:125), which writes the same map, so a map iteration races with a map write."
+      },
+      {
+        "rule": "protected-data",
+        "file": "daemon/pkg/plugin/backend_linux.go",
+        "symbol": "(*Manager).List:plugin.Plugin.Enabled",
+        "code": "if enabledOnly && !p.PluginObj.Enabled {",
+        "why": "Manager.List reads p.PluginObj.Enabled (backend_linux.go:338) on plugins from GetAll without the store lock. A concurrent `docker plugin enable/disable` writes the field in SetState (store.go:94) under the store lock, so a list request races with the write."
+      },
+      {
+        "rule": "protected-data",
+        "file": "daemon/pkg/plugin/store.go",
+        "symbol": "(*Store).Add:plugin.Store.plugins[*]",
+        "code": "ps.plugins[p.GetID()] = p",
+        "why": "Add writes ps.plugins (store.go:125) under the lock. GetAll (store.go:60) returns this same map to Manager.List (backend_linux.go:337) and GC (manager.go:301), which range over it without the lock. Concurrent install and list requests race on the map."
+      }
+    ]
+  },
+  "pebble": {
+    "url": "https://github.com/cockroachdb/pebble",
+    "commit": "e09f2be8290cca17cbc2edcf3ee6efc04935df06",
+    "findings": [
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "db.go",
+        "symbol": "(*DB).rotateWAL:DB.mu.log.writer",
+        "code": "offset, err := d.mu.log.writer.Close()",
+        "wrong": true,
+        "why": "Every write to d.mu.log.writer (open.go:456 at Open, db.go:2950 in rotateWAL) happens with commitPipeline.mu held. rotateWAL's callers (makeRoomForWrite, ingest) also hold commitPipeline.mu, so no write can run during the read at db.go:2928."
+      },
+      {
+        "rule": "protected-data",
+        "file": "internal/pacertoy/rocksdb/main.go",
+        "symbol": "(*DB).delayUserWrites:main.DB.L0",
+        "code": "if len(db.L0) > l0SlowdownThreshold || compactionDebt > compactionDebtSlowdownThreshold {",
+        "why": "The drainMemtable goroutine calls delayUserWrites (main.go:241), which reads len(db.L0) at main.go:255 under db.mu only. The drainCompaction goroutine writes db.L0 at main.go:167, and fillCompaction at main.go:210, under compactionMu only. No common lock orders these accesses."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "record/log_writer.go",
+        "symbol": "(*LogWriter).SyncRecordGeneralized:LogWriter.block",
+        "code": "offset := w.blockNum*blockSize + int64(w.block.written.Load())",
+        "wrong": true,
+        "why": "Only queueBlock (log_writer.go:885) writes w.block, and only the record-writer side calls it. commitPipeline.mu (or the failover recordQueue.mu) serializes that side. The read at log_writer.go:1022 is on that same writer side, and flushLoop only reads w.block, so the unlocked read has no concurrent writer."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "record/log_writer.go",
+        "symbol": "(*LogWriter).Size:LogWriter.block",
+        "code": "return w.blockNum*blockSize + int64(w.block.written.Load())",
+        "wrong": true,
+        "why": "Size runs on the writer side under external synchronization: standalone Close (standalone_manager.go:319) and failoverWriter.closeInternal under ww.mu (failover_writer.go:867), after the last WriteRecord. queueBlock is the only writer of w.block and runs on that same side, so no write overlaps log_writer.go:1033."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "record/log_writer.go",
+        "symbol": "(*LogWriter).emitEOFTrailer:LogWriter.block",
+        "code": "b := w.block",
+        "wrong": true,
+        "why": "emitEOFTrailer runs only from LogWriter.Close (log_writer.go:911), which the writer side calls under external synchronization. The only writer of w.block, queueBlock, also runs on that side, so the read at log_writer.go:1072 cannot overlap it."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "replay/replay.go",
+        "symbol": "(*Runner).Run:Runner.compactionOrFlushMu.ch",
+        "code": "r.compactionOrFlushMu.ch = make(chan struct{})",
+        "wrong": true,
+        "why": "Run writes compactionOrFlushMu.ch at replay.go:373 before it registers the event listener (replay.go:374) and before pebble.Open. No goroutine that reads the channel exists yet."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "replay/replay.go",
+        "symbol": "(*Runner).Run:Runner.dbMetrics",
+        "code": "r.dbMetrics = r.d.Metrics()",
+        "wrong": true,
+        "why": "Run writes dbMetrics at replay.go:385 before it starts the errgroup goroutines (replay.go:397-399) that read dbMetrics through waitForReadAmpLE and refreshMetrics. errgroup.Go orders the write before those reads."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "replay/workload_capture.go",
+        "symbol": "(*WorkloadCollector).Stop:WorkloadCollector.copier.done",
+        "code": "<-w.copier.done",
+        "wrong": true,
+        "why": "Only a concurrent Start could write copier.done (workload_capture.go:384) after Stop releases the lock at workload_capture.go:412. The only callers (replay_test.go, workload_capture_test.go) call Start and Stop/WaitAndStop sequentially on one goroutine. A concurrent Start and Stop would race, but no caller does that."
+      },
+      {
+        "rule": "protected-data",
+        "file": "vfs/mem_fs.go",
+        "symbol": "(*MemFS).CrashClone:vfs.MemFS.windowsSemantics",
+        "code": "newFS.windowsSemantics = y.windowsSemantics",
+        "wrong": true,
+        "why": "UseWindowsSemantics (mem_fs.go:116) is a setup call: its only caller (ingest_test.go:3334) runs it right after vfs.NewMem, before any other use. No write can overlap CrashClone's read at mem_fs.go:153."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "vfs/mem_fs.go",
+        "symbol": "(*MemFS).UnsafeGetFileDataBuffer:memNode.mu.data",
+        "code": "return f.(*memFile).n.mu.data, nil",
+        "wrong": true,
+        "why": "UnsafeGetFileDataBuffer documents that it must not be used during concurrent updates. Its only callers (event_listener_test.go:599/603) use it on a finished sstable that nothing writes any more, so the unlocked read at mem_fs.go:648 has no concurrent writer."
+      }
+    ]
+  },
+  "prometheus": {
+    "url": "https://github.com/prometheus/prometheus",
+    "commit": "d1b193ef81573662daefb7d03f52f08eb9f25d11",
+    "findings": [
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "cmd/prometheus/main.go",
+        "symbol": "(*readyStorage).StartTime:readyStorage.startTimeMargin",
+        "code": "return startTime + s.startTimeMargin, nil",
+        "wrong": true,
+        "why": "Set writes db and startTimeMargin together under mtx (main.go:1982-1983), and the program calls Set only once (main.go:1622 or 1683). StartTime reads startTimeMargin at main.go:2012 only after get() saw a non-nil db under the same lock, so it is ordered after the single write."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "rules/group.go",
+        "symbol": "(*Group).CopyState:AlertingRule.active",
+        "code": "maps.Copy(ar.active, far.active)",
+        "wrong": true,
+        "why": "The write at group.go:494 changes newg's rule, and newg is not visible to other goroutines yet: Update holds m.mtx and publishes m.groups only after wg.Wait (manager.go:361-362). newg.run starts after CopyState in the same goroutine (manager.go:326-334), and oldg.stop() waits for the old evaluation loop to end."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "scrape/manager.go",
+        "symbol": "(*Manager).ApplyConfig:Manager.scrapeFailureLoggers",
+        "code": "if l, ok := m.scrapeFailureLoggers[cfg.ScrapeFailureLogFile]; ok {",
+        "wrong": true,
+        "why": "ApplyConfig holds mtxScrape for its whole body (manager.go:370-371) and writes scrapeFailureLoggers at manager.go:407 before it starts the goroutines. The go statement orders that write before the read at manager.go:450, and other writers must wait for mtxScrape, which ApplyConfig keeps until after wg.Wait."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "scrape/manager.go",
+        "symbol": "(*Manager).ApplyConfig:scrapePool.config",
+        "code": "if !reflect.DeepEqual(sp.config, cfg) {",
+        "wrong": true,
+        "why": "Only sp.reload writes sp.config (scrape.go:344), and only the ApplyConfig goroutine for that pool calls reload, at manager.go:456, while mtxScrape is held. The read at manager.go:455 is in that same goroutine, and other goroutines only read config."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "storage/remote/queue_manager.go",
+        "symbol": "(*shards).runShard:shards.done",
+        "code": "close(s.done)",
+        "wrong": true,
+        "why": "start writes s.done under mtx (queue_manager.go:1884) before it starts the runShard goroutines, and the go statement orders it before the read at queue_manager.go:2128. The next start runs only after stop receives from the closed s.done (queue_manager.go:1916/1923), so close happens before that rewrite."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "tsdb/block.go",
+        "symbol": "(*Block).Close:Block.tombstones",
+        "code": "pb.tombstones.Close(),",
+        "wrong": true,
+        "why": "Close sets closing under mtx (block.go:414-416), and Delete takes mtx and returns ErrClosing when closing is set (block.go:631-635). Any Delete that writes tombstones finishes before Close gets the lock, so the read at block.go:423 is ordered after every write."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "tsdb/wlog/wlog.go",
+        "symbol": "(*WL).Repair:flushPage",
+        "code": "if err := w.flushPage(true); err != nil {",
+        "wrong": true,
+        "why": "Repair runs only during DB open (tsdb/db.go:1251/1257, tsdb/agent/db.go:373), before Open returns the WAL to appenders. The WL run goroutine only executes segment actor functions and does not touch w.page, so no concurrent page access exists."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "util/teststorage/appender.go",
+        "symbol": "(*Appendable).String:Appendable.resultSamples",
+        "code": "for _, s := range a.resultSamples {",
+        "wrong": true,
+        "why": "Appendable.String (appender.go:310-327) has no caller in the repository, explicit or through fmt on an Appendable value. Without a caller, no concurrent path exists for the read at appender.go:313."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "util/teststorage/appender.go",
+        "symbol": "(*Appendable).String:Appendable.pendingSamples",
+        "code": "for _, s := range a.pendingSamples {",
+        "wrong": true,
+        "why": "Appendable.String has no caller in the repository, explicit or through fmt on an Appendable value. Without a caller, no concurrent path exists for the read at appender.go:318."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "util/teststorage/appender.go",
+        "symbol": "(*Appendable).String:Appendable.rolledbackSamples",
+        "code": "for _, s := range a.rolledbackSamples {",
+        "wrong": true,
+        "why": "Appendable.String has no caller in the repository, explicit or through fmt on an Appendable value. Without a caller, no concurrent path exists for the read at appender.go:323."
+      }
+    ]
+  },
+  "proxy": {
+    "url": "https://github.com/routatic/proxy",
+    "commit": "142b8362466561d3c06a62549089259c281985af",
+    "findings": [
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "internal/handlers/messages.go",
+        "symbol": "(*MessagesHandler).handleStreaming:responseWriter.wroteHeader",
+        "code": "if !rw.wroteHeader {",
+        "wrong": true,
+        "why": "handleStreaming sets wroteHeader to true through rw.WriteHeader (messages.go:479) before it starts the heartbeat goroutine. All later writers (lines 74 and 83) write only when the field is false, so the field never changes after the go statement, and the read at messages.go:753 cannot race."
+      }
+    ]
+  },
+  "sqlite": {
+    "url": "https://github.com/modernc-org/sqlite",
+    "commit": "f68ea8f0f8d8e1d37b6267efaae4bf3a4c50f2e2",
+    "findings": [
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "vfs/xts/walnode.go",
+        "symbol": "(*shimFile).wal:shimFile.node",
+        "code": "return f.node",
+        "wrong": true,
+        "why": "f.node is per-handle state of one SQLite file, and it is accessed only through that handle's VFS callbacks (walnode.go:291-299, 413; shim.go:608). SQLite serializes those callbacks per connection. nodesMu guards only the shared r.nodes map, so the read after unlock at walnode.go:299 has no concurrent writer."
+      }
+    ]
+  },
+  "syncthing": {
+    "url": "https://github.com/syncthing/syncthing",
+    "commit": "f685b987280a4f07578ace610671947b80dd022d",
+    "findings": [
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "cmd/stdiscosrv/apisrv.go",
+        "symbol": "(*retryAfterTracker).retryAfterS:retryAfterTracker.currentDelay",
+        "code": "minD := max(notFoundRetryUnknownMinSeconds, t.currentDelay/2)",
+        "why": "The HTTP handler (apisrv.go:226/229) calls retryAfterS for each request on the shared seenTracker/notSeenTracker. One request reads t.currentDelay at apisrv.go:590-595 after Unlock while another request writes it under mut at apisrv.go:573/576."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "cmd/strelaysrv/session.go",
+        "symbol": "(*session).Serve:session.conns",
+        "code": "if len(s.conns) < 2 {",
+        "wrong": true,
+        "why": "Only the Serve goroutine writes s.conns (session.go:147); the read at session.go:150 is in the same goroutine and reads its own write. CloseConns (session.go:241) only reads under mut, so no write conflicts with this read."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "lib/geoip/geoip.go",
+        "symbol": "(*Provider).download:Provider.currentDBDir",
+        "code": "_ = os.RemoveAll(p.currentDBDir)",
+        "wrong": true,
+        "why": "Only download writes currentDBDir (geoip.go:115), and download runs in the constructor and then only in the single Serve goroutine, so the read at geoip.go:120 is in the writer's goroutine. Separate logic bug, not a race: line 120 removes the new p.currentDBDir where it should remove prevDBDir."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "lib/model/indexhandler.go",
+        "symbol": "(*indexHandlerRegistry).Serve:indexHandlerRegistry.indexHandlers",
+        "code": "return r.indexHandlers.Serve(ctx)",
+        "wrong": true,
+        "why": "The constructor sets indexHandlers (indexhandler.go:518), and no code assigns the field after that. Serve at indexhandler.go:533 only reads the pointer, and serviceMap does its own internal synchronization."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "lib/rc/rc.go",
+        "symbol": "(*Process).eventLoop:Process.folders",
+        "code": "if len(p.folders) == 0 {",
+        "wrong": true,
+        "why": "Only the eventLoop goroutine writes p.folders (rc.go:509), and the read at rc.go:520 is in that same goroutine. No other code in the file accesses p.folders."
+      }
+    ]
+  },
+  "tailscale": {
+    "url": "https://github.com/tailscale/tailscale",
+    "commit": "5605bf8abe27150a024e00022fe21f28116b3f3e",
+    "findings": [
+      {
+        "rule": "protected-data",
+        "file": "cmd/tsidp/tsidp.go",
+        "symbol": "(*idpServer).authorize:main.funnelClient.RedirectURI",
+        "code": "if redirectURI != c.RedirectURI {",
+        "why": "authorize reads c.RedirectURI at tsidp.go:472 after it releases s.mu (tsidp.go:457); c is a shared *funnelClient. handleEditClient, another HTTP handler, writes the same object's RedirectURI under s.mu at ui.go:242, so an /authorize request can race a client edit request."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "feature/conn25/flowtable.go",
+        "symbol": "(*FlowTable).lookup:FlowTable.fromTunCache",
+        "code": "cache = t.fromTunCache",
+        "wrong": true,
+        "why": "fromTunCache is set only in the constructor (flowtable.go:142) before the FlowTable is published and the map header is never reassigned. Map contents are read and changed only under t.mu (flowtable.go:178ff, 231, 305), so the unlocked load of the map reference at flowtable.go:171 does not race."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "feature/conn25/flowtable.go",
+        "symbol": "(*FlowTable).lookup:FlowTable.fromWGCache",
+        "code": "cache = t.fromWGCache",
+        "wrong": true,
+        "why": "fromWGCache is set only in the constructor (flowtable.go:143) before the FlowTable is published and the map header is never reassigned. Map contents are read and changed only under t.mu, so the unlocked load of the map reference at flowtable.go:173 does not race."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "ipn/auditlog/auditlog.go",
+        "symbol": "(*Logger).stop:Logger.profileID",
+        "code": "al.logf(\"stopped for profileID: %v\", al.profileID)",
+        "why": "stop reads al.profileID at auditlog.go:326 without al.mu. LocalBackend.DisconnectControl (local.go:1230, reachable from the LocalAPI handler at localapi.go:734) calls cc.Shutdown outside b.mu, which runs FlushAndStop -> stop, while an EditPrefs request can fire NotifyProfilePrefsChanged -> extension.profileChanged (extension.go:153) -> SetProfileID, which writes al.profileID at auditlog.go:150 on the same logger. The write usually stores the same value, but it is still an unsynchronized write."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "ipn/lapitest/server.go",
+        "symbol": "(*Server).ClientFor:Server.httpServer",
+        "code": "client.Client = &local.Client{Transport: newRoundTripper(client, s.httpServer)}",
+        "wrong": true,
+        "why": "httpServer is set in NewUnstartedServer (server.go:58) before the Server is returned and is cleared only in Close (server.go:223), which runs from tb.Cleanup after the test body returns. All ClientFor callers (e.g. ipnserver/server_test.go:33,121,224) run on the test goroutine before cleanup, so the read at server.go:115 cannot overlap the write."
+      },
+      {
+        "rule": "protected-data",
+        "file": "k8s-operator/reconciler/reconcilertest/tsclient.go",
+        "symbol": "(*fakeDevices).List:reconcilertest.FakeClient.devices",
+        "code": "return slices.Clone(c.devices), nil",
+        "wrong": true,
+        "why": "fakeDevices is a type conversion of FakeClient (tsclient.go:100), so (*FakeClient)(d).mu at tsclient.go:112 is the same mutex as FakeClient.mu. List holds the same lock that SetDevices holds at tsclient.go:97."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "logtail/filch/filch.go",
+        "symbol": "New:Filch.maxLineSize",
+        "code": "f.maxLineSize = int(cmp.Or(max(0, opts.MaxLineSize), DefaultMaxLineSize))",
+        "wrong": true,
+        "why": "New writes maxLineSize at filch.go:459 on a freshly allocated Filch before it returns it (filch.go:509); no other goroutine can see the object yet."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "logtail/filch/filch.go",
+        "symbol": "New:Filch.newlyWrittenBytes",
+        "code": "f.newlyWrittenBytes = fi.Size()",
+        "wrong": true,
+        "why": "New writes newlyWrittenBytes at filch.go:486 on a freshly allocated Filch before it returns it; no other goroutine can see the object yet."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "net/tsdial/tsdial.go",
+        "symbol": "(*Dialer).Close:Dialer.eventClient",
+        "code": "if d.eventClient != nil {",
+        "wrong": true,
+        "why": "SetNetMon and SetBus are called only during setup (tsdial.go:50, wgengine/userspace.go:356/428-429, tsnet.go:1010, net/dns/manager.go:849-850) before the Dialer is in use. Close (called e.g. at tsnet.go:818 on shutdown) runs after setup completes, so the unlocked read of eventClient at tsdial.go:207 does not overlap a write."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "prober/derp.go",
+        "symbol": "(*derpProber).probeMesh:derpProber.lastDERPMap",
+        "code": "dm := d.lastDERPMap",
+        "why": "probeMapFn (derp.go:184) runs as its own prober probe and calls updateMap, which writes lastDERPMap under the mutex at derp.go:602. The mesh probe runs on a separate prober goroutine and reads d.lastDERPMap at derp.go:295 after getNodePair unlocks, so a map refresh can race the read."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "prober/derp.go",
+        "symbol": "(*derpProber).probeBandwidth:derpProber.lastDERPMap",
+        "code": "return derpProbeBandwidth(ctx, d.lastDERPMap, fromN, toN, size, &transferTimeSeconds, &totalBytesTransferred, d.bwTUNIPv4Prefix, d.meshKey)",
+        "why": "probeMapFn (derp.go:184) runs as its own prober probe and calls updateMap, which writes lastDERPMap under the mutex at derp.go:602. The bandwidth probe runs on a separate prober goroutine and reads d.lastDERPMap at derp.go:320 after getNodePair unlocks, so a map refresh can race the read."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "prober/derp.go",
+        "symbol": "(*derpProber).probeQueuingDelay:derpProber.lastDERPMap",
+        "code": "return derpProbeQueuingDelay(ctx, d.lastDERPMap, fromN, toN, packetsPerSecond, packetTimeout, &packetsDropped, qdh, meshKey)",
+        "why": "probeMapFn (derp.go:184) runs as its own prober probe and calls updateMap, which writes lastDERPMap under the mutex at derp.go:602. The queuing-delay probe runs on a separate prober goroutine and reads d.lastDERPMap at derp.go:361 after getNodePair unlocks, so a map refresh can race the read."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "tempfork/sshtest/ssh/channel.go",
+        "symbol": "(*channel).Accept:channel.myWindow",
+        "code": "MyWindow:      ch.myWindow,",
+        "wrong": true,
+        "why": "Accept reads ch.myWindow at channel.go:570 before it stores established=true at channel.go:574. handlePacket drops data packets until established.Load() is true (channel.go:447), so handleData (channel.go:340) and adjustWindow cannot write myWindow before the atomic store, which orders the read before any write."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "tempfork/sshtest/ssh/handshake.go",
+        "symbol": "(*handshakeTransport).enterKeyExchange:handshakeTransport.sentInitMsg",
+        "code": "serverInit := t.sentInitMsg",
+        "wrong": true,
+        "why": "sentInitMsg is written only on the kexLoop goroutine (sendKexInit at handshake.go:577 called only from handshake.go:329, and handshake.go:357). enterKeyExchange runs on that same kexLoop goroutine (handshake.go:352), so its unlocked read at handshake.go:675 cannot race a write; other goroutines only read the field under t.mu."
+      },
+      {
+        "rule": "protected-data",
+        "file": "tstest/clock.go",
+        "symbol": "(*Ticker).Fire:tstest.eventManager.advanceTo",
+        "code": "if target := t.em.advanceTo; t.nextTrigger.Before(target) {",
+        "wrong": true,
+        "why": "Ticker.Fire is called only from eventManager.processEventsLocked (clock.go:484), which every caller (AdvanceTo, Reschedule, handleTimer) runs with em.mu held. So the read of em.advanceTo at clock.go:572 is protected by em.mu held by the caller."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "tstest/clock.go",
+        "symbol": "(*Ticker).Reset:Ticker.nextTrigger",
+        "code": "t.em.Reschedule(t, t.nextTrigger)",
+        "why": "Ticker.Reset reads t.nextTrigger at clock.go:595 after it releases t.mu. Fire writes nextTrigger under t.mu (clock.go:566-574) from eventManager.processEventsLocked, which runs on the goroutine that calls Clock.AdvanceTo or on the real-clock timer goroutine (handleTimer), so a test goroutine that resets a ticker while another goroutine advances the clock races."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "tstest/clock.go",
+        "symbol": "(*Ticker).ResetAbsolute:Ticker.nextTrigger",
+        "code": "t.em.Reschedule(t, t.nextTrigger)",
+        "why": "Ticker.ResetAbsolute reads t.nextTrigger at clock.go:612 after it releases t.mu. Fire writes nextTrigger under t.mu (clock.go:566-574) from eventManager.processEventsLocked, which runs on the goroutine that calls Clock.AdvanceTo or on the real-clock timer goroutine (handleTimer), so a test goroutine that resets a ticker while another goroutine advances the clock races."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "tstest/integration/testcontrol/testcontrol.go",
+        "symbol": "(*Server).MapResponse:Server.tkaStorage",
+        "code": "if s.tkaStorage != nil {",
+        "why": "serveTKAInitBegin, an HTTP handler, writes s.tkaStorage under s.mu at testcontrol.go:1240. MapResponse runs from the streaming map poll handler (testcontrol.go:1616) and reads s.tkaStorage at testcontrol.go:1849 without s.mu, so a TKA init request can race a concurrent long-poll map response."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "tstest/integration/testcontrol/testcontrol.go",
+        "symbol": "(*Server).MapResponse:Server.tkaStorage",
+        "code": "heads, err := s.tkaStorage.Heads()",
+        "why": "serveTKAInitBegin, an HTTP handler, writes s.tkaStorage under s.mu at testcontrol.go:1240. MapResponse runs from the streaming map poll handler (testcontrol.go:1616) and reads s.tkaStorage at testcontrol.go:1850 without s.mu, so a TKA init request can race a concurrent long-poll map response."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "tstest/natlab/vmtest/vmstatus.go",
+        "symbol": "(*Step).Begin:Step.status",
+        "code": "panic(fmt.Sprintf(\"Step %q: Begin called in state %s\", s.name, s.status))",
+        "wrong": true,
+        "why": "The read at vmstatus.go:103 runs only on the panic path when Begin is called twice on the same step. Every Begin caller (vmtest.go:818,848,2100,2128, qemu.go:71,101, tailmac.go:38,46, connectivity.go:24,47) begins its own step once, so no concurrent writer exists in valid use."
+      },
+      {
+        "rule": "mixed-atomic-access",
+        "file": "types/lazy/lazy.go",
+        "symbol": "(*SyncValue[T]).SetForTest:SyncValue.err",
+        "code": "*z = SyncValue[T]{}",
+        "wrong": true,
+        "why": "SetForTest is documented as not safe for concurrent use with any SyncValue method (lazy.go:134-136), and the reset at lazy.go:153 runs in tb.Cleanup after the test and its subtests finish. The atomic accessors cannot run concurrently under that contract."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "util/syspolicy/source/policy_reader.go",
+        "symbol": "(*Reader).Close:Reader.store",
+        "code": "if closer, ok := r.store.(io.Closer); ok {",
+        "wrong": true,
+        "why": "Only one goroutine passes the r.closing check in Close (policy_reader.go:271-276), and that goroutine is the only writer of r.store (policy_reader.go:294, after the read at policy_reader.go:283). Other goroutines only read r.store under r.mu and skip it once closing is set, so the unlocked read races only with other reads."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "wgengine/bench/trafficgen.go",
+        "symbol": "(*TrafficGen).Generate:Snapshot.timeAcc",
+        "code": "time.Sleep(time.Duration(t.cur.timeAcc-now) * time.Nanosecond)",
+        "wrong": true,
+        "why": "Only Generate writes cur.timeAcc (trafficgen.go:149,164), and each benchmark setup calls Generate from a single goroutine (bench.go:138ff, wg.go:171 via wireguard-go's single TUN reader). Snap and GotPacket write other fields of cur, so the unlocked read at trafficgen.go:154 has no concurrent writer."
+      }
+    ]
+  },
+  "vault": {
+    "url": "https://github.com/hashicorp/vault",
+    "commit": "1dbd3f21bceca24be1b451bdc071e2d8711686a3",
+    "findings": [
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "builtin/credential/aws/backend.go",
+        "symbol": "Factory:backend.Backend",
+        "code": "if err := b.Setup(ctx, conf); err != nil {",
+        "wrong": true,
+        "why": "The embedded *framework.Backend is assigned once in the constructor Backend (backend.go:165) and never reassigned. Factory calls b.Setup (backend.go:44) before it returns b, so no other goroutine has the object yet. configMutex guards config fields, not the embedded pointer."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "builtin/credential/aws/path_tidy_identity_accesslist.go",
+        "symbol": "(*backend).tidyAccessListIdentity:backend.Backend",
+        "code": "logger := b.Logger().Named(\"wltidy\")",
+        "wrong": true,
+        "why": "The embedded Backend pointer is set once in the constructor (backend.go:165) and never written again. The tidy goroutine reads it (path_tidy_identity_accesslist.go:73) long after publication, so no write can race."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "builtin/credential/aws/path_tidy_roletag_denylist.go",
+        "symbol": "(*backend).tidyDenyListRoleTag:backend.Backend",
+        "code": "logger := b.Logger().Named(\"bltidy\")",
+        "wrong": true,
+        "why": "The embedded Backend pointer is set once in the constructor (backend.go:165) and never written again. The tidy goroutine reads it (path_tidy_roletag_denylist.go:77) long after publication, so no write can race."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "physical/raft/raft.go",
+        "symbol": "(*RaftLock).Unlock:RaftBackend.raft",
+        "code": "if l.b.raft == nil {",
+        "wrong": true,
+        "why": "Only the HA holder calls RaftLock.Unlock, from runStandby/waitForLeadership (vault/ha.go:791). sealInternal closes standbyStopCh and waits on standbyDoneCh (core.go:2700) before TeardownCluster writes b.raft = nil (raft.go:1482), and SetupCluster writes b.raft (raft.go:1381) during unseal before runStandby starts."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "physical/raft/raft.go",
+        "symbol": "(*RaftLock).Unlock:RaftBackend.raft",
+        "code": "return l.b.raft.LeadershipTransfer().Error()",
+        "wrong": true,
+        "why": "Same as the nil check at raft.go:2287: Unlock runs only in the runStandby goroutine, and sealInternal waits on standbyDoneCh (core.go:2700) before TeardownCluster writes b.raft (raft.go:1482)."
+      },
+      {
+        "rule": "protected-data",
+        "file": "physical/raft/raft_autopilot.go",
+        "symbol": "(*Delegate).NotifyState:raft.RaftBackend.raft",
+        "code": "if d.raft.State() == raft.Leader {",
+        "wrong": true,
+        "why": "The autopilot library calls NotifyState (raft_autopilot.go:444) only from its own goroutines. StopAutopilot waits for those goroutines on stopCh (raft_autopilot.go:827) in preSeal, which runs before sealInternal calls TeardownCluster (raft.go:1482). b.raft is set in SetupCluster before SetupAutopilot starts autopilot."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "physical/raft/raft_autopilot.go",
+        "symbol": "(*Delegate).RemoveFailedServer:RaftBackend.raft",
+        "code": "if future := d.raft.RemoveServer(server.ID, 0, 0); future.Error() != nil {",
+        "why": "RemoveFailedServer starts a detached goroutine that reads d.raft (raft_autopilot.go:716) without b.l. StopAutopilot does not wait for this goroutine, so a seal can run TeardownCluster, which writes b.raft = nil under b.l (raft.go:1482), at the same time. The goroutine can then read a torn or nil pointer."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "physical/raft/raft_autopilot.go",
+        "symbol": "(*Delegate).RemoveFailedServer:RaftBackend.followerStates",
+        "code": "d.followerStates.Delete(string(server.ID))",
+        "why": "The detached RemoveFailedServer goroutine reads d.followerStates (raft_autopilot.go:721) without b.l after RemoveServer returns. StopAutopilot does not wait for it, so a later SetupAutopilot on a new leadership term can write b.followerStates under b.l (raft_autopilot.go:1069) at the same time. The window is very small, but no happens-before edge exists."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "physical/raft/raft_autopilot.go",
+        "symbol": "(*RaftBackend).SetupAutopilot:RaftBackend.autopilot",
+        "code": "b.autopilot.Start(ctx)",
+        "wrong": true,
+        "why": "SetupAutopilot (raft_autopilot.go:1068-1074) and StopAutopilot (raft_autopilot.go:828) are called only from setupRaftActiveNode in postUnseal and stopRaftActiveNode in preSeal (vault/raft.go:367,408). Both run with Core.stateLock held, so they never overlap, and the read after unlock cannot race with a write."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "serviceregistration/consul/consul_service_registration.go",
+        "symbol": "(*serviceRegistration).runCheck:serviceRegistration.Client",
+        "code": "agent := c.Client.Agent()",
+        "why": "The check goroutine in runEventDemuxer calls runCheck, which reads c.Client without serviceLock (consul_service_registration.go:642). A SIGHUP calls NotifyConfigurationReload, which sets c.Client = nil (line 381) or a new client in merge (line 307) under serviceLock at the same time. The check can then use a nil or torn client."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "vault/activity_log.go",
+        "symbol": "(*ActivityLog).SetConfigInit:ActivityLog.enabled",
+        "code": "a.enabled = true",
+        "wrong": true,
+        "why": "SetConfigInit is called only from NewActivityLog (activity_log.go:374) on a fresh object before it is returned. No other goroutine can see the ActivityLog yet, so the write at activity_log.go:1094 cannot race."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "vault/activity_log.go",
+        "symbol": "(*ActivityLog).SetConfigInit:ActivityLog.enabled",
+        "code": "a.enabled = activityLogEnabledDefault",
+        "wrong": true,
+        "why": "SetConfigInit is called only from NewActivityLog (activity_log.go:374) before the object is published. The write at activity_log.go:1096 cannot race."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "vault/activity_log.go",
+        "symbol": "(*ActivityLog).SetConfigInit:ActivityLog.enabled",
+        "code": "a.enabled = false",
+        "wrong": true,
+        "why": "SetConfigInit is called only from NewActivityLog (activity_log.go:374) before the object is published. The write at activity_log.go:1098 cannot race."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "vault/activity_log.go",
+        "symbol": "(*ActivityLog).SetConfigInit:ActivityLog.retentionMonths",
+        "code": "a.retentionMonths = config.RetentionMonths",
+        "wrong": true,
+        "why": "SetConfigInit is called only from NewActivityLog (activity_log.go:374) before the object is published. The write to retentionMonths at activity_log.go:1106 cannot race."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "vault/activity_log.go",
+        "symbol": "(*ActivityLog).SetConfigInit:ActivityLog.retentionMonths",
+        "code": "a.retentionMonths = a.configOverrides.MinimumRetentionMonths",
+        "wrong": true,
+        "why": "SetConfigInit is called only from NewActivityLog (activity_log.go:374) before the object is published. The write to retentionMonths at activity_log.go:1110 cannot race."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "vault/activity_log.go",
+        "symbol": "(*ActivityLog).regeneratePrecomputedQueries:ActivityLog.clock",
+        "code": "regenerationIntentLog, err := a.createRegenerationIntentLog(ctx, a.clock.Now().UTC())",
+        "wrong": true,
+        "why": "In production the clock is set only in the NewActivityLog constructor. The only other writer is the test helper SetClock (activity_log_testing_util.go:256), so the read at activity_log.go:1432 has no concurrent production writer."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "vault/barrier_aes_gcm.go",
+        "symbol": "(*AESGCMBarrier).ConsumeEncryptionCount:AESGCMBarrier.keyring",
+        "code": "if b.keyring != nil {",
+        "wrong": true,
+        "why": "Unconfirmed, counted as wrong. ConsumeEncryptionCount reads b.keyring before it takes b.l (barrier_aes_gcm.go:1181), and Seal writes keyring = nil under b.l (barrier_aes_gcm.go:602). This checkout has no caller of ConsumeEncryptionCount, so I cannot tell if a caller runs it during seal or rotation. It is likely an Enterprise background reporter, which would make this a defect."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "vault/eventbus/filter.go",
+        "symbol": "(*Filters).String:Filters.filters",
+        "code": "for k, v := range f.filters {",
+        "wrong": true,
+        "why": "Filters.String (filter.go:145) has no production caller. Only tests call String on ClusterNodeFilter, and nothing formats a *Filters. This is a latent bug if someone logs it, but no concurrent execution exists today."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "vault/expiration.go",
+        "symbol": "(*Core).setupExpiration:Core.expiration",
+        "code": "c.expiration.attemptIrrevocableLeasesRevoke(c.removeIrrevocableLeaseAfter)",
+        "why": "The 24-hour goroutine in setupExpiration reads c.expiration (expiration.go:463) without metricsMutex. stopExpiration closes quitCh via Stop and then writes c.expiration = nil under metricsMutex (expiration.go:484). If the timer fires as a seal begins, select can take t.C and then read c.expiration as it is set to nil."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "vault/logical_system.go",
+        "symbol": "(*SystemBackend).handleTidyLeases:Core.expiration",
+        "code": "err := b.Core.expiration.Tidy(tidyCtx)",
+        "why": "handleTidyLeases starts a detached goroutine that reads b.Core.expiration (logical_system.go:406). The request has returned, so stateLock no longer protects the read. A seal can run stopExpiration and write c.expiration = nil (expiration.go:484) at the same time, which can cause a nil dereference."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "vault/plugincatalog/plugin_catalog.go",
+        "symbol": "(*PluginCatalog).Processes:PluginCatalog.externalPlugins",
+        "code": "return len(c.externalPlugins)",
+        "wrong": true,
+        "why": "Processes (plugin_catalog.go:306) has no production caller. Only tests in vault/external_plugin_test.go call it, so no concurrent production path reaches this unlocked read."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "vault/quotas/quotas_rate_limit.go",
+        "symbol": "(*RateLimitQuota).purgeBlockedClients:RateLimitQuota.closePurgeBlockedCh",
+        "code": "case <-rlq.closePurgeBlockedCh:",
+        "wrong": true,
+        "why": "initialize creates closePurgeBlockedCh under lock and before go purgeBlockedClients (quotas_rate_limit.go:231-232), so the go statement orders the write before the read at line 266. A new write needs purgeBlocked to be false, and the old goroutine sets it false under lock only after its last read of the channel."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "vault/token_store.go",
+        "symbol": "NewTokenStore:Core.systemBarrierView",
+        "code": "view := core.systemBarrierView.SubView(tokenSubPath)",
+        "wrong": true,
+        "why": "The only writers of systemBarrierView are setCoreBackend (mount.go:2144) and unloadMounts (mount.go:1806). They run during unseal and seal with stateLock held. NewTokenStore runs from the token credential factory during setupCredentials in the same unseal sequence, and the token mount cannot be created through the API."
+      }
+    ]
+  },
+  "VictoriaMetrics": {
+    "url": "https://github.com/VictoriaMetrics/VictoriaMetrics",
+    "commit": "2a167e2532cbcdc77e10fc7a69bccac4291d634b",
+    "findings": [
+      {
+        "rule": "protected-data",
+        "file": "app/vmalert/rule/group.go",
+        "symbol": "(*Group).Replay:rule.Group.Limit",
+        "code": "if g.Limit > 0 {",
+        "wrong": true,
+        "why": "Replay runs only from replay.go:77-78 on a group that NewGroup just built and that never starts. No Start goroutine exists, so updateWith (group.go:271) never writes Limit while Replay reads it at group.go:554."
+      },
+      {
+        "rule": "mixed-atomic-access",
+        "file": "lib/uint64set/uint64set.go",
+        "symbol": "(*bucket32Sorter).Swap:bucket32.hint",
+        "code": "a[i], a[j] = a[j], a[i]",
+        "wrong": true,
+        "why": "The hint field is read and written only by mutating methods (Add at uint64set.go:154, add/del/addSlow/delSlow, sort Swap at uint64set.go:40). Set documents that its methods are unsafe for concurrent use (uint64set.go:21), and the concurrent read path has() at uint64set.go:716 never touches hint, so the plain Swap write cannot race."
+      },
+      {
+        "rule": "mixed-atomic-access",
+        "file": "lib/uint64set/uint64set.go",
+        "symbol": "(*Set).union:bucket32.hint",
+        "code": "*s = *a",
+        "wrong": true,
+        "why": "union (uint64set.go:321) mutates s, and Set is documented as unsafe for concurrent calls (uint64set.go:21). All hint accesses (uint64set.go:630) occur in mutating methods on the same goroutine; the concurrent-safe read path has() never reads hint."
+      },
+      {
+        "rule": "mixed-atomic-access",
+        "file": "lib/uint64set/uint64set.go",
+        "symbol": "(*Set).Intersect:bucket32.hint",
+        "code": "*s = Set{}",
+        "wrong": true,
+        "why": "Intersect (uint64set.go:366) mutates s, which callers must not share across goroutines during mutation (uint64set.go:21). The atomic hint read at uint64set.go:630 occurs only in add/del, which are also mutators, so no concurrent access to hint exists."
+      },
+      {
+        "rule": "mixed-atomic-access",
+        "file": "lib/uint64set/uint64set.go",
+        "symbol": "(*bucket32).intersect:bucket32.hint",
+        "code": "b.hint = 0",
+        "wrong": true,
+        "why": "bucket32.intersect writes hint at uint64set.go:578 as part of a Set mutation, which is single-goroutine by contract (uint64set.go:21). Every hint access (getHint/setHint) is in a mutating path; read-only has() at uint64set.go:716 does not use hint."
+      }
+    ]
+  }
+}
