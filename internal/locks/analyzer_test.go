@@ -1,6 +1,7 @@
 package locks_test
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -2809,5 +2810,496 @@ func BadNonPutResetCaller(w *PooledWriter) {
 		report.RuleUnlockedFieldAccess: true,
 		report.RuleUnlockedOutlier:     true,
 	}
+	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+}
+
+// TestOutlierOwnWrites checks that an unlocked read by the one run that does
+// every write to the field needs a proof of the whole program. Other
+// outliers do not.
+func TestOutlierOwnWrites(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import "sync"
+
+// Loop is the only goroutine that writes cfg. It reads cfg after it releases
+// mu. Other goroutines read cfg under mu.
+type Loop struct {
+	mu   sync.Mutex
+	cfg  int
+	upd  chan int
+	stop chan struct{}
+}
+
+func NewLoop() *Loop {
+	l := &Loop{upd: make(chan int), stop: make(chan struct{})}
+	go l.run()
+	return l
+}
+
+func (l *Loop) run() {
+	for {
+		select {
+		case c := <-l.upd:
+			l.mu.Lock()
+			l.cfg = c
+			l.mu.Unlock()
+			_ = l.cfg // own write
+		case <-l.stop:
+			return
+		}
+	}
+}
+
+func (l *Loop) Get() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.cfg
+}
+
+func (l *Loop) Get2() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.cfg + 1
+}
+
+// Pool starts many workers. Each one writes n and then reads it without mu,
+// so one worker can read while another writes.
+type Pool struct {
+	mu sync.Mutex
+	n  int
+}
+
+func StartPool(k int) *Pool {
+	p := &Pool{}
+	for i := 0; i < k; i++ {
+		go p.work()
+	}
+	return p
+}
+
+func (p *Pool) work() {
+	p.mu.Lock()
+	p.n++
+	p.mu.Unlock()
+	_ = p.n // other workers
+}
+
+func (p *Pool) Get() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.n
+}
+
+func (p *Pool) Get2() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.n + 1
+}
+
+// Tracker.Next writes and reads n. Other code can call Next twice at the same
+// time, for example from two requests. Only the whole program shows that.
+type Tracker struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (t *Tracker) Next() int {
+	t.mu.Lock()
+	t.n++
+	t.mu.Unlock()
+	return t.n // own write, needs proof
+}
+
+func (t *Tracker) Get() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.n
+}
+
+func (t *Tracker) Get2() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.n + 1
+}
+
+// Feed is written by its goroutine. Peek reads it in another run.
+type Feed struct {
+	mu sync.Mutex
+	v  int
+}
+
+func NewFeed(ch chan int) *Feed {
+	f := &Feed{}
+	go f.pump(ch)
+	return f
+}
+
+func (f *Feed) pump(ch chan int) {
+	for v := range ch {
+		f.mu.Lock()
+		f.v = v
+		f.mu.Unlock()
+	}
+}
+
+func (f *Feed) Peek() int {
+	return f.v // another run
+}
+
+func (f *Feed) Get() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.v
+}
+
+func (f *Feed) Get2() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.v + 1
+}
+
+// Owner writes s without mu. The readers hold mu, so the write is a race
+// even though the owner does every write.
+type Owner struct {
+	mu sync.Mutex
+	s  int
+}
+
+func NewOwner(ch chan int) *Owner {
+	o := &Owner{}
+	go o.own(ch)
+	return o
+}
+
+func (o *Owner) own(ch chan int) {
+	for v := range ch {
+		o.mu.Lock()
+		o.s = v
+		o.mu.Unlock()
+		o.s = v + 1 // unlocked write
+	}
+}
+
+func (o *Owner) Get() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.s
+}
+
+func (o *Owner) Get2() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.s + 1
+}
+`,
+		"p/more.go": `package p
+
+import (
+	"iter"
+	"sync"
+)
+
+type Other struct{ mu sync.Mutex }
+
+// U: a second goroutine writes n while it holds a lock whose relation to U is
+// not known.
+type U struct {
+	mu  sync.Mutex
+	n   int
+	upd chan int
+}
+
+func NewU(o *Other) *U {
+	u := &U{upd: make(chan int)}
+	go u.loop()
+	go u.side(o)
+	return u
+}
+
+func (x *U) loop() {
+	for v := range x.upd {
+		x.mu.Lock()
+		x.n = v
+		x.mu.Unlock()
+		_ = x.n // unrelated writer
+	}
+}
+
+func (x *U) side(o *Other) {
+	for {
+		o.mu.Lock()
+		x.n = 7
+		o.mu.Unlock()
+	}
+}
+
+func (x *U) Get() int  { x.mu.Lock(); defer x.mu.Unlock(); return x.n }
+func (x *U) Get2() int { x.mu.Lock(); defer x.mu.Unlock(); return x.n + 1 }
+func (x *U) Get3() int { x.mu.Lock(); defer x.mu.Unlock(); return x.n + 2 }
+
+// A: a callback writes n with a lock state that is not known.
+type A struct {
+	mu  sync.Mutex
+	n   int
+	upd chan int
+}
+
+func NewA(reg func(func())) *A {
+	a := &A{upd: make(chan int)}
+	go a.loop()
+	reg(a.reset)
+	return a
+}
+
+func (x *A) reset() { x.n = 0 }
+
+func (x *A) loop() {
+	for v := range x.upd {
+		x.mu.Lock()
+		x.n = v
+		x.mu.Unlock()
+		_ = x.n // ambiguous writer
+	}
+}
+
+func (x *A) Get() int  { x.mu.Lock(); defer x.mu.Unlock(); return x.n }
+func (x *A) Get2() int { x.mu.Lock(); defer x.mu.Unlock(); return x.n + 1 }
+func (x *A) Get3() int { x.mu.Lock(); defer x.mu.Unlock(); return x.n + 2 }
+
+// Bus: other code can call Subscribe many times on one Bus.
+type Bus struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (x *Bus) Subscribe() { go x.work() }
+
+func (x *Bus) work() {
+	x.mu.Lock()
+	x.n++
+	x.mu.Unlock()
+	_ = x.n // outside starter
+}
+
+func (x *Bus) Get() int  { x.mu.Lock(); defer x.mu.Unlock(); return x.n }
+func (x *Bus) Get2() int { x.mu.Lock(); defer x.mu.Unlock(); return x.n + 1 }
+func (x *Bus) Get3() int { x.mu.Lock(); defer x.mu.Unlock(); return x.n + 2 }
+
+// Rec: spawn starts a worker and calls itself.
+type Rec struct {
+	mu sync.Mutex
+	n  int
+}
+
+func NewRec(k int) *Rec {
+	r := &Rec{}
+	r.spawn(k)
+	return r
+}
+
+func (x *Rec) spawn(k int) {
+	if k == 0 {
+		return
+	}
+	go x.work()
+	x.spawn(k - 1)
+}
+
+func (x *Rec) work() {
+	x.mu.Lock()
+	x.n++
+	x.mu.Unlock()
+	_ = x.n // recursive starter
+}
+
+func (x *Rec) Get() int  { x.mu.Lock(); defer x.mu.Unlock(); return x.n }
+func (x *Rec) Get2() int { x.mu.Lock(); defer x.mu.Unlock(); return x.n + 1 }
+func (x *Rec) Get3() int { x.mu.Lock(); defer x.mu.Unlock(); return x.n + 2 }
+
+// Seq: the body of a range-over-func loop starts a worker for each element.
+type Seq struct {
+	mu sync.Mutex
+	n  int
+}
+
+func NewSeq(seq iter.Seq[int]) *Seq {
+	s := &Seq{}
+	for range seq {
+		go s.work()
+	}
+	return s
+}
+
+func (x *Seq) work() {
+	x.mu.Lock()
+	x.n++
+	x.mu.Unlock()
+	_ = x.n // range-over-func
+}
+
+func (x *Seq) Get() int  { x.mu.Lock(); defer x.mu.Unlock(); return x.n }
+func (x *Seq) Get2() int { x.mu.Lock(); defer x.mu.Unlock(); return x.n + 1 }
+func (x *Seq) Get3() int { x.mu.Lock(); defer x.mu.Unlock(); return x.n + 2 }
+
+// Cb: a callback starts a worker each time unknown code calls it.
+type Cb struct {
+	mu sync.Mutex
+	n  int
+}
+
+func NewCb(reg func(func())) *Cb {
+	c := &Cb{}
+	reg(func() { go c.work() })
+	return c
+}
+
+func (x *Cb) work() {
+	x.mu.Lock()
+	x.n++
+	x.mu.Unlock()
+	_ = x.n // callback starter
+}
+
+func (x *Cb) Get() int  { x.mu.Lock(); defer x.mu.Unlock(); return x.n }
+func (x *Cb) Get2() int { x.mu.Lock(); defer x.mu.Unlock(); return x.n + 1 }
+func (x *Cb) Get3() int { x.mu.Lock(); defer x.mu.Unlock(); return x.n + 2 }
+
+// Handler: a go statement in a loop starts Handle through the interface.
+type Handler interface{ Handle() }
+
+func Serve(hs []Handler) {
+	for _, h := range hs {
+		go h.Handle()
+	}
+}
+
+// Iface implements Handler.
+type Iface struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (x *Iface) Handle() {
+	x.mu.Lock()
+	x.n++
+	x.mu.Unlock()
+	_ = x.n // interface start
+}
+
+func (x *Iface) Get() int  { x.mu.Lock(); defer x.mu.Unlock(); return x.n }
+func (x *Iface) Get2() int { x.mu.Lock(); defer x.mu.Unlock(); return x.n + 1 }
+func (x *Iface) Get3() int { x.mu.Lock(); defer x.mu.Unlock(); return x.n + 2 }
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
+	got := make(map[string]bool) // the comment at the line: needs proof
+	for _, r := range analysistest.Run(discard{t}, dir, locks.NewAnalyzer(cfg), "p") {
+		for _, f := range r.Result.(*locks.Result).Findings {
+			line := strings.Split(readFile(t, f.File), "\n")[f.Line-1]
+			_, comment, _ := strings.Cut(line, "// ")
+			got[comment] = f.Claim != nil && f.Claim.Required
+		}
+	}
+	want := map[string]bool{
+		"own write":              true,
+		"own write, needs proof": true,
+		"other workers":          false,
+		"another run":            false,
+		"unlocked write":         false,
+		"unrelated writer":       false,
+		"ambiguous writer":       false,
+		"outside starter":        false,
+		"recursive starter":      false,
+		"range-over-func":        false,
+		"callback starter":       false,
+		"interface start":        false,
+	}
+	for comment, required := range want {
+		r, ok := got[comment]
+		switch {
+		case !ok:
+			t.Errorf("%q: no finding", comment)
+		case r != required:
+			t.Errorf("%q: needs proof = %v, want %v", comment, r, required)
+		}
+	}
+}
+
+func readFile(t *testing.T, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// TestOutlierGenerated checks that unlocked-access-outlier does not report
+// code that a program wrote, and still counts its accesses.
+func TestOutlierGenerated(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/mock.go": `// Code generated by counterfeiter. DO NOT EDIT.
+package p
+
+import "sync"
+
+type Fake struct {
+	mu   sync.Mutex
+	Stub func() int
+}
+
+func (f *Fake) Call() int {
+	f.mu.Lock()
+	stub := f.Stub
+	f.mu.Unlock()
+	if stub != nil {
+		return f.Stub()
+	}
+	return 0
+}
+
+func (f *Fake) Returns(fn func() int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Stub = fn
+}
+
+func (f *Fake) Has() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.Stub != nil
+}
+
+func (f *Fake) Reset() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Stub = nil
+}
+`,
+		"p/p.go": `package p
+
+func (f *Fake) Peek() int {
+	f.mu.Lock()
+	stub := f.Stub
+	f.mu.Unlock()
+	if stub != nil {
+		return f.Stub() // want "Fake.Stub is read after the function released Fake.mu"
+	}
+	return 0
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
 	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }

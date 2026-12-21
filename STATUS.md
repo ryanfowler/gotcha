@@ -1,6 +1,6 @@
 # Status and next tasks
 
-Date: 2026-12-20.
+Date: 2026-12-21.
 
 The current goal is to find more real data races, and to keep reports of correct
 code near zero.
@@ -27,6 +27,60 @@ opt-in rules: `protected-data`, `mixed-atomic-access`, and
 `unlocked-access-outlier`. The precision test (`TestPrecision`) runs only the
 default rules. Thus a default run can find fewer races than the benchmark shows,
 and the precision result does not apply to the opt-in rules.
+
+The opt-in rules find 22 of the 31 races in `racefixes.json` that have a `found`
+rule. The default rules find 9.
+
+### Opt-in rules
+
+`TestPrecisionOptIn` measures the five opt-in rules on 15 corpus projects. The
+file `cmd/gotcha/testdata/precision_optin.json` records the review of each
+finding. The 2 findings whose review was not certain count as correct code.
+
+| Rule | Findings | Real defects |
+| --- | --- | --- |
+| `protected-data` | 27 | 8 |
+| `unlocked-access-outlier` | 98 | 18 |
+| `mixed-atomic-access` | 8 | 0 |
+| `lock-order-inversion` | 0 | 0 |
+| `lazy-init-race` | 0 | 0 |
+
+The counts are of distinct ledger entries. Thus about 4 of 5 opt-in findings are
+in correct code. The opt-in rules are not ready to become defaults.
+
+The whole-program proof is precise. Two outlier findings are `proven`, and both are
+real defects. A default run reports them.
+
+These are the most frequent reasons for reports of correct code:
+
+- The code writes the data before other goroutines can see the object. The write is
+  in an exported method or in a helper of the constructor, so the analysis of one
+  package cannot prove this.
+- A caller serializes the code: a lock of a higher level, one reconcile worker, the
+  `database/sql` driver contract, or a type that its documentation calls unsafe for
+  concurrent use.
+- No code calls the method at the same time, or only tests call it.
+- The lock protects the object behind a pointer. The pointer field never changes
+  after construction.
+- For `mixed-atomic-access`: the atomic operations also hold a lock, the struct is a
+  copy, or two different objects of one type are mixed up.
+
+Two changes removed reports of correct code:
+
+- An outlier read needs a proof of the whole program if the one run that executes
+  the read also does every write to the field. This removed 13 findings. All were
+  correct code. The proof keeps the real defect in syncthing `retryAfterS`, which
+  two requests run at the same time. A goroutine is one run only if the package
+  starts it once: not in a loop, not by recursion, not from a callback, and not
+  from other code unless each call makes a new object. A go statement through an
+  interface or a function value can start a function many times.
+- `unlocked-access-outlier` does not report code that a program wrote, such as
+  mocks. This removed 12 findings. All were correct code.
+
+A third change corrects a defect. The locks module took each file of a cgo package
+for generated code, so `protected-data` and the outlier rule did not report it.
+This added 4 `protected-data` findings in go-sqlite3. All are correct code under
+the `database/sql` driver contract.
 
 The one finding in correct code is in nats-server: `goroutine-race` for `se.rtmr` in
 `server/accounts.go`. The branch that reads the field cannot run, and the analysis
@@ -128,6 +182,18 @@ Run the final version on more servers that have background goroutines. Review ea
 new finding until there are at least 20, from several projects. If the
 background-goroutine check reports correct code that you cannot exclude, make it
 opt-in.
+
+### Make the opt-in rules more exact
+
+Use `TestPrecisionOptIn` for each change. Review each new finding and add it to
+the opt-in ledger. Do not lose a real defect. Possible next steps:
+
+- Use the whole program to prove that an object is private when an exported
+  method or a helper of the constructor writes it.
+- Accept an unlocked load of a pointer field that never changes after
+  construction, if the code then uses the object only with the lock held.
+- For `mixed-atomic-access`, tell the objects of one type apart, as for the private
+  `Tx.stats` and the shared `DB.stats` in bbolt.
 
 ### Later
 
