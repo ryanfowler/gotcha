@@ -2639,6 +2639,164 @@ func (w *WholeOverwriteCases) BadChanAfterWholeOverwrite(stop <-chan struct{}) {
 	case <-w.box.ch: // want "field WholeOverwriteCases\\.box is read without holding WholeOverwriteCases\\.mu"
 	}
 }
+
+type localImmutableQueue struct {
+	dir        string
+	escapedDir string
+	onceDir    string
+	once       sync.Once
+	mutable    int
+}
+
+func (q *localImmutableQueue) Push(v int) { q.mutable += v }
+func (q *localImmutableQueue) EscapedDirPtr() *string {
+	return &q.escapedDir
+}
+func (q *localImmutableQueue) LazyInitDir(s string) {
+	q.once.Do(func() { q.onceDir = s })
+}
+
+type FastQ struct {
+	mu sync.Mutex
+	pq *localImmutableQueue
+}
+
+func NewFastQ(dir string) *FastQ {
+	return &FastQ{pq: &localImmutableQueue{dir: dir}}
+}
+
+func (f *FastQ) Push1()  { f.mu.Lock(); defer f.mu.Unlock(); f.pq.Push(1) }
+func (f *FastQ) Push2()  { f.mu.Lock(); defer f.mu.Unlock(); f.pq.Push(2) }
+func (f *FastQ) Push3()  { f.mu.Lock(); defer f.mu.Unlock(); f.pq.Push(3) }
+func (f *FastQ) Push4()  { f.mu.Lock(); defer f.mu.Unlock(); f.pq.Push(4) }
+func (f *FastQ) Push5()  { f.mu.Lock(); defer f.mu.Unlock(); f.pq.Push(5) }
+func (f *FastQ) Push6()  { f.mu.Lock(); defer f.mu.Unlock(); f.pq.Push(6) }
+func (f *FastQ) Push7()  { f.mu.Lock(); defer f.mu.Unlock(); f.pq.Push(7) }
+func (f *FastQ) Push8()  { f.mu.Lock(); defer f.mu.Unlock(); f.pq.Push(8) }
+func (f *FastQ) Push9()  { f.mu.Lock(); defer f.mu.Unlock(); f.pq.Push(9) }
+func (f *FastQ) Push10() { f.mu.Lock(); defer f.mu.Unlock(); f.pq.Push(10) }
+func (f *FastQ) Push11() { f.mu.Lock(); defer f.mu.Unlock(); f.pq.Push(11) }
+func (f *FastQ) Push12() { f.mu.Lock(); defer f.mu.Unlock(); f.pq.Push(12) }
+
+// Safe: pq is never reassigned and pq.dir is an unexported immutable basic field.
+func (f *FastQ) SafeDirname() string {
+	return f.pq.dir
+}
+
+// Bad: pq.mutable is written by Push, so unlocked read races.
+func (f *FastQ) BadMutableRead() int {
+	return f.pq.mutable // want "field FastQ\\.pq is read without holding FastQ\\.mu"
+}
+
+// Bad: &pq.escapedDir escapes via EscapedDirPtr, so pq.escapedDir may mutate.
+func (f *FastQ) BadEscapedDirRead() string {
+	return f.pq.escapedDir // want "field FastQ\\.pq is read without holding FastQ\\.mu"
+}
+
+// Bad: pq.onceDir is lazily written in sync.Once, so an unlocked reader outside
+// Once can race with it.
+func (f *FastQ) BadOnceDirRead() string {
+	return f.pq.onceDir // want "field FastQ\\.pq is read without holding FastQ\\.mu"
+}
+
+var pooledWriterPool sync.Pool
+
+type PooledWriter struct {
+	mu  sync.Mutex
+	err error
+}
+
+func (w *PooledWriter) reset() {
+	w.err = nil
+}
+
+func (w *PooledWriter) mixedReset() {
+	w.err = nil // want "field PooledWriter\\.err is written without holding PooledWriter\\.mu"
+}
+
+func (w *PooledWriter) Write1(e error)  { w.mu.Lock(); defer w.mu.Unlock(); w.err = e }
+func (w *PooledWriter) Write2(e error)  { w.mu.Lock(); defer w.mu.Unlock(); w.err = e }
+func (w *PooledWriter) Write3(e error)  { w.mu.Lock(); defer w.mu.Unlock(); w.err = e }
+func (w *PooledWriter) Write4(e error)  { w.mu.Lock(); defer w.mu.Unlock(); w.err = e }
+func (w *PooledWriter) Write5(e error)  { w.mu.Lock(); defer w.mu.Unlock(); w.err = e }
+func (w *PooledWriter) Write6(e error)  { w.mu.Lock(); defer w.mu.Unlock(); w.err = e }
+func (w *PooledWriter) Write7(e error)  { w.mu.Lock(); defer w.mu.Unlock(); w.err = e }
+func (w *PooledWriter) Write8(e error)  { w.mu.Lock(); defer w.mu.Unlock(); w.err = e }
+func (w *PooledWriter) Write9(e error)  { w.mu.Lock(); defer w.mu.Unlock(); w.err = e }
+func (w *PooledWriter) Write10(e error) { w.mu.Lock(); defer w.mu.Unlock(); w.err = e }
+func (w *PooledWriter) Write11(e error) { w.mu.Lock(); defer w.mu.Unlock(); w.err = e }
+func (w *PooledWriter) Write12(e error) { w.mu.Lock(); defer w.mu.Unlock(); w.err = e }
+func (w *PooledWriter) Write13(e error) { w.mu.Lock(); defer w.mu.Unlock(); w.err = e }
+func (w *PooledWriter) Write14(e error) { w.mu.Lock(); defer w.mu.Unlock(); w.err = e }
+func (w *PooledWriter) Write15(e error) { w.mu.Lock(); defer w.mu.Unlock(); w.err = e }
+func (w *PooledWriter) Write16(e error) { w.mu.Lock(); defer w.mu.Unlock(); w.err = e }
+func (w *PooledWriter) Write17(e error) { w.mu.Lock(); defer w.mu.Unlock(); w.err = e }
+func (w *PooledWriter) Write18(e error) { w.mu.Lock(); defer w.mu.Unlock(); w.err = e }
+func (w *PooledWriter) Write19(e error) { w.mu.Lock(); defer w.mu.Unlock(); w.err = e }
+func (w *PooledWriter) Write20(e error) { w.mu.Lock(); defer w.mu.Unlock(); w.err = e }
+func (w *PooledWriter) Write21(e error) { w.mu.Lock(); defer w.mu.Unlock(); w.err = e }
+func (w *PooledWriter) Write22(e error) { w.mu.Lock(); defer w.mu.Unlock(); w.err = e }
+func (w *PooledWriter) Write23(e error) { w.mu.Lock(); defer w.mu.Unlock(); w.err = e }
+func (w *PooledWriter) Write24(e error) { w.mu.Lock(); defer w.mu.Unlock(); w.err = e }
+
+// Safe: Put resets w immediately before returning it to sync.Pool.
+func PutPooledWriter(w *PooledWriter) {
+	w.reset()
+	pooledWriterPool.Put(w)
+}
+
+// Safe: direct reset immediately before sync.Pool.Put.
+func PutPooledWriterDirect(w *PooledWriter) {
+	w.err = nil
+	pooledWriterPool.Put(w)
+}
+
+// Bad: unlocked write NOT followed by sync.Pool.Put.
+func (w *PooledWriter) BadUnlockedReset() {
+	w.err = nil // want "field PooledWriter\\.err is written without holding PooledWriter\\.mu"
+}
+
+// Bad: conditional Put does not prove exclusive ownership.
+func BadConditionalPut(w *PooledWriter, cond bool) {
+	w.err = nil // want "field PooledWriter\\.err is written without holding PooledWriter\\.mu"
+	if cond {
+		pooledWriterPool.Put(w)
+	}
+}
+
+// Bad: Put on a different object.
+func BadDifferentObjectPut(w, other *PooledWriter) {
+	w.err = nil // want "field PooledWriter\\.err is written without holding PooledWriter\\.mu"
+	pooledWriterPool.Put(other)
+}
+
+func publishPooled(w *PooledWriter) {
+	go func() { w.Write1(nil) }()
+}
+
+// Bad: publishing w before Put can race with the reset.
+func BadPublishBeforePut(w *PooledWriter) {
+	w.err = nil // want "field PooledWriter\\.err is written without holding PooledWriter\\.mu"
+	publishPooled(w)
+	pooledWriterPool.Put(w)
+}
+
+// Bad: repeated Put (use-after-Put).
+func BadRepeatedPut(w *PooledWriter) {
+	pooledWriterPool.Put(w)
+	w.err = nil // want "field PooledWriter\\.err is written without holding PooledWriter\\.mu"
+	pooledWriterPool.Put(w)
+}
+
+// Bad: helper called from both Put and a non-Put caller.
+func BadMixedResetHelper(w *PooledWriter) {
+	w.mixedReset()
+	pooledWriterPool.Put(w)
+}
+
+func BadNonPutResetCaller(w *PooledWriter) {
+	w.mixedReset()
+}
 `,
 	})
 	if err != nil {
