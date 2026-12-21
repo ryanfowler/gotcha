@@ -1933,6 +1933,51 @@ func SafeDeferClosureSelectSend(ctx context.Context) error {
 		return nil
 	}
 }
+
+// Safe: deferred close closure registered before ch = make(chan int) dominates
+// the goroutine launch, so it runs on every early return (modeled after
+// prometheus/tsdb/head_wal.go).
+func SafeDeferCloseBeforeMakeChan(fail bool) error {
+	var ch chan int
+	defer func() {
+		if ch != nil {
+			close(ch)
+		}
+	}()
+	ch = make(chan int, 1)
+	go func(in <-chan int) {
+		for range in {
+		}
+	}(ch)
+	if fail {
+		return context.Canceled
+	}
+	close(ch)
+	return nil
+}
+
+// Bad: conditional defer before make(chan) does not dominate the goroutine
+// launch, so when cond is false and fail is true the worker leaks.
+func LeakConditionalDeferCloseBeforeMakeChan(cond, fail bool) error {
+	var ch chan int
+	if cond {
+		defer func() {
+			if ch != nil {
+				close(ch)
+			}
+		}()
+	}
+	ch = make(chan int, 1)
+	go func(in <-chan int) {
+		for range in { // want "goroutine started at .* waits forever for a close"
+		}
+	}(ch)
+	if fail {
+		return context.Canceled
+	}
+	close(ch)
+	return nil
+}
 `,
 	})
 	if err != nil {

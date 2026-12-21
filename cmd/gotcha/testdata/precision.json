@@ -99,6 +99,27 @@
         "symbol": "(*Store).Load:Store.persistence",
         "code": "t.persistence = &fileStore{",
         "why": "Load holds persistenceLock with RLock while it writes t.persistence. Two calls of Load, or Load and a reader, can run at the same time."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "agent/agent.go",
+        "symbol": "(*Agent).listenSocket",
+        "code": "l, err := net.Listen(\"unix\", path)",
+        "why": "If setFilePermissions fails after net.Listen succeeds, listenSocket returns the error without closing l."
+      },
+      {
+        "rule": "defer-in-loop",
+        "file": "agent/rpc/peering/service.go",
+        "symbol": "defer-in-loop",
+        "code": "defer cancel()",
+        "why": "Each iteration of the retryCtx.Err() == nil loop defers cancel(), accumulating deferred calls until the function returns."
+      },
+      {
+        "rule": "defer-in-loop",
+        "file": "agent/rpc/peering/service.go",
+        "symbol": "defer-in-loop",
+        "code": "defer conn.Close()",
+        "why": "Each iteration of the retryCtx.Err() == nil loop defers conn.Close(), keeping dialed connections open until the function returns."
       }
     ]
   },
@@ -284,6 +305,78 @@
         "symbol": "(*containerManagerImpl).validateNodeAllocatable:containerManagerImpl.RWMutex",
         "code": "nar := cm.GetNodeAllocatableReservation()",
         "why": "validateNodeAllocatable holds the read lock and calls GetNodeAllocatableReservation, which gets the read lock again. If a writer waits between the two, both wait forever."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "pkg/kubelet/cm/devicemanager/plugin/v1beta1/stub.go",
+        "symbol": "(*Stub).Start",
+        "code": "sock, err := net.Listen(\"unix\", m.socket)",
+        "why": "If m.kubeletRestartWatcher.Add fails, Start returns the error without closing sock."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "pkg/kubelet/pluginmanager/pluginwatcher/example_plugin.go",
+        "symbol": "(*examplePlugin).Serve",
+        "code": "lis, err := net.Listen(\"unix\", e.endpoint)",
+        "why": "If an unsupported service name is passed, Serve returns an error without closing lis."
+      },
+      {
+        "rule": "http-body-leak",
+        "file": "test/e2e/framework/manifest/manifest.go",
+        "symbol": "http-body-leak",
+        "code": "response, err = http.DefaultClient.Do(request)",
+        "why": "If response.StatusCode != 200, the function returns an error before defer response.Body.Close() is registered."
+      },
+      {
+        "rule": "http-body-leak",
+        "file": "test/e2e/framework/websocket/websocket_util.go",
+        "symbol": "http-body-leak",
+        "code": "if _, err := rt.RoundTrip(request); err != nil {",
+        "why": "extractRT.RoundTrip is a custom test RoundTripper that returns an empty &http.Response{} with a nil Body, so there is no body to close.",
+        "wrong": true
+      },
+      {
+        "rule": "resource-leak",
+        "file": "test/e2e/network/service.go",
+        "symbol": "PokeUDP",
+        "code": "con, err := net.Dial(\"udp\", hostPort)",
+        "why": "PokeUDP returns without closing con on error paths."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "test/images/agnhost/connect/connect.go",
+        "symbol": "connectUDP",
+        "code": "conn, err := net.Dial(\"udp\", dest)",
+        "why": "connectUDP never closes conn before returning."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "test/images/agnhost/net/nat/closewait.go",
+        "symbol": "(*closeWaitClient).Run",
+        "code": "conn, err := net.DialTCP(\"tcp\", nil, addr)",
+        "why": "The closewait test intentionally omits defer conn.Close() when LeakConnection is set and retains conn in the global leakedConnection variable.",
+        "wrong": true
+      },
+      {
+        "rule": "resource-leak",
+        "file": "test/images/agnhost/port-forward-tester/portforwardtester.go",
+        "symbol": "main",
+        "code": "listener, err := net.ListenTCP(\"tcp\", addr)",
+        "why": "main never closes listener before returning."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "third_party/forked/go-kmsg-parser/kmsgparser/kmsgparser_linux.go",
+        "symbol": "NewParser",
+        "code": "f, err := os.Open(\"/dev/kmsg\")",
+        "why": "If getBootTime fails, NewParser returns an error without closing f."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "third_party/forked/vishhstress/stress.go",
+        "symbol": "burnCPU",
+        "code": "src, err := os.Open(\"/dev/zero\")",
+        "why": "If argCpus is 0, burnCPU spawns no goroutines and returns without closing src."
       }
     ]
   },
@@ -895,6 +988,28 @@
         "symbol": "(*Handler).Close:Handler.children",
         "code": "h.children = nil",
         "why": "Close assigns nil to h.children while it holds childrenMu with RLock. Other methods, such as GetChild, read it with the same read lock."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "drive/driveimpl/fileserver.go",
+        "symbol": "NewFileServer",
+        "code": "ln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")",
+        "why": "generateSecretToken only calls crypto/rand.Read, which cannot return an error in Go 1.24+, making the error return path unreachable.",
+        "wrong": true
+      },
+      {
+        "rule": "defer-in-loop",
+        "file": "tempfork/autocert/autocert.go",
+        "symbol": "defer-in-loop",
+        "code": "defer func(urls []string) {",
+        "why": "Each iteration of AuthorizeOrderLoop defers a cleanup closure until the enclosing function returns."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "tempfork/autocert/internal/acmetest/ca.go",
+        "symbol": "(*CAServer).verifyALPNChallenge",
+        "code": "conn, err := tls.Dial(\"tcp\", addr, &tls.Config{",
+        "why": "verifyALPNChallenge dials a TLS connection and never closes conn on any return path."
       }
     ]
   },
@@ -1019,6 +1134,13 @@
         "symbol": "(*RateLimitQuota).purgeBlockedClients:RateLimitQuota.purgeInterval",
         "code": "rlq.purgeInterval = DefaultRateLimitPurgeInterval",
         "why": "purgeBlockedClients assigns the default to rlq.purgeInterval while it holds only the read lock. Another reader can read the field at the same time."
+      },
+      {
+        "rule": "write-under-rlock",
+        "file": "builtin/logical/transit/backend.go",
+        "symbol": "(*backend).GetPolicy:backend.lm",
+        "code": "err = b.lm.InitCache(storedCacheSize)",
+        "why": "GetPolicy calls b.lm.InitCache (which mutates lm.cache without a lock) while holding only b.configMutex.RLock(), before upgrading to b.configMutex.Lock()."
       }
     ]
   },
@@ -1053,6 +1175,13 @@
         "symbol": "(*FS).UploadPart",
         "code": "w, err := os.Create(path)",
         "why": "If Sync fails, the function returns and does not close the file."
+      },
+      {
+        "rule": "http-body-leak",
+        "file": "lib/promscrape/discovery/kubernetes/api_watcher.go",
+        "symbol": "http-body-leak",
+        "code": "resp, err := gw.client.Do(req)",
+        "why": "When resp.StatusCode is 404 for a v1 networking or discovery URL, doRequest retries recursively without closing resp.Body."
       }
     ]
   },
