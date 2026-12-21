@@ -93,7 +93,7 @@ func readJSON(t *testing.T, file string, v any) {
 
 func isRaceOrGuardRule(rule string) bool {
 	switch rule {
-	case report.RuleGoroutineRace, report.RuleRequestRace, report.RuleLazyInitRace, report.RuleMixedAtomic, report.RulePoolUseAfterPut, report.RulePoolAfterFailure, report.RuleWriteAfterCopy, report.RuleUnlockedFieldAccess, report.RuleUnlockedOutlier, report.RuleWriteUnderRLock, report.RuleProtectedData, report.RuleMapAfterUnlock:
+	case report.RuleGoroutineRace, report.RuleRequestRace, report.RuleLazyInitRace, report.RuleMixedAtomic, report.RulePoolUseAfterPut, report.RulePoolAfterFailure, report.RuleWriteAfterCopy, report.RulePackageAppend, report.RuleUnlockedFieldAccess, report.RuleUnlockedOutlier, report.RuleWriteUnderRLock, report.RuleProtectedData, report.RuleMapAfterUnlock:
 		return true
 	}
 	return false

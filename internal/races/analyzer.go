@@ -16,6 +16,8 @@
 //     the request failed;
 //   - write-through-shallow-copy: a write through a copy of a struct changes
 //     memory of the original;
+//   - append-to-package-slice: append can write to the array of a package
+//     variable;
 //   - mixed-atomic-access: a struct field is used with sync/atomic in
 //     one place and without it in another;
 //   - test-use-after-end: a goroutine uses a *testing.T, and the test can
@@ -110,6 +112,8 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"the request failed.\n" +
 			"write-through-shallow-copy: a write through a copy of a struct changes\n" +
 			"memory of the original.\n" +
+			"append-to-package-slice: append can write to the array of a package\n" +
+			"variable.\n" +
 			"mixed-atomic-access: a struct field is used with sync/atomic in one\n" +
 			"place and without it in another.\n" +
 			"test-use-after-end: a goroutine can use a test after the test ends.\n" +
@@ -180,6 +184,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if !cfg.FactsOnly && cfg.enabled(report.RuleWriteAfterCopy) {
 				c.checkShallowCopies()
+			}
+			if !cfg.FactsOnly && cfg.enabled(report.RulePackageAppend) {
+				c.checkSharedAppends()
 			}
 			if needAtomics {
 				if cfg.FactsOnly {
