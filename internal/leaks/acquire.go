@@ -136,7 +136,8 @@ func (a *acquisition) requiresError(call *ssa.Call) bool {
 	}
 	switch strings.TrimSuffix(callee.Name(), "f") {
 	case "Error", "ErrorIs", "ErrorAs", "ErrorContains", "EqualError":
-		return slices.Contains(call.Call.Args, ssa.Value(a.err))
+		// The first argument is the test, or the receiver.
+		return len(call.Call.Args) > 1 && call.Call.Args[1] == a.err
 	}
 	return false
 }

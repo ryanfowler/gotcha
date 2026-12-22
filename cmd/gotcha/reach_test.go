@@ -282,6 +282,7 @@ type server struct {
 	users     map[string]*user
 	flights   map[string]*flight
 	round     round
+	lap       lap
 }
 
 type account struct {
@@ -305,7 +306,7 @@ func main() {
 		"/full": s.full, "/record": s.record, "/prepare": s.prepare, "/wait": s.wait, "/warm": s.warm,
 		"/debug": s.unlessDebug, "/empty": s.ifEmpty,
 		"/service": useService, "/config": useConfig, "/reset": useReset, "/page": page, "/same": same, "/panic": usePanic,
-		"/search": s.search, "/round": s.nextRound,
+		"/search": s.search, "/round": s.nextRound, "/lap": s.nextLap,
 		"/mixed": s.mixedFree, "/mixedlocked": s.mixedLocked,
 	} {
 		http.HandleFunc(path, h)
@@ -692,6 +693,20 @@ func (o *round) next() {
 	o.done = make(chan struct{})
 }
 
+// lap is a round that the code replaces.
+type lap struct {
+	done  chan struct{}
+	count int
+}
+
+func (s *server) nextLap(w http.ResponseWriter, r *http.Request) { s.lap.next() }
+
+func (o *lap) next() {
+	o.count++
+	close(o.done)
+	*o = lap{done: make(chan struct{})}
+}
+
 func (s *server) ignore(w http.ResponseWriter, r *http.Request) {
 	//gotcha:ignore request-race the value is only a hint
 	s.ignored++
@@ -730,6 +745,7 @@ func (s *server) ignore(w http.ResponseWriter, r *http.Request) {
 		"(*server).free":        report.ConsequenceWrong,
 		"(*plugin).ServeHTTP":   report.ConsequenceWrong,
 		"(*round).next":         report.ConsequenceWrong,
+		"(*lap).next":           report.ConsequenceWrong,
 	}
 	for _, f := range rep.Findings {
 		if want[f.Symbol] != f.Consequence || likely[f.Symbol] != (f.Confidence == report.ConfidenceLikely) || f.Exposure != report.ExposureRequest ||

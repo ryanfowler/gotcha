@@ -307,10 +307,9 @@ func (r *runner) canInterleave(fi *lockset.FuncInfo, lookup, store mapUse, looku
 	if !ok || !ok2 || from.LocalUnknown || to.LocalUnknown {
 		return false
 	}
-	// releases reports whether each path between the use from and the store releases the
-	// lock k.
-	releases := func(from mapUse, k engine.LockKey) bool {
-		return !engine.Reaches(from.instr, store.instr, func(instr ssa.Instruction) bool {
+	// releases reports whether each path between the two uses releases the lock k.
+	releases := func(k engine.LockKey) bool {
+		return !engine.Reaches(lookup.instr, store.instr, func(instr ssa.Instruction) bool {
 			return slices.ContainsFunc(fi.Releases, func(l *lockset.LockRelease) bool {
 				return !l.IsDefer && l.Instr == instr && l.Key == k
 			})
@@ -326,7 +325,7 @@ func (r *runner) canInterleave(fi *lockset.FuncInfo, lookup, store mapUse, looku
 		if from.Locks[k] == facts.LockNone {
 			continue
 		}
-		if !releases(lookup, k) {
+		if !releases(k) {
 			if mode == facts.LockExclusive && from.Locks[k] == facts.LockExclusive {
 				return false
 			}
@@ -345,7 +344,9 @@ func (r *runner) canInterleave(fi *lockset.FuncInfo, lookup, store mapUse, looku
 			}
 			at, ok := lockPoint(fi, l.instr)
 			for k, mode := range at.Locks {
-				if ok && mode == facts.LockExclusive && to.Locks[k] == facts.LockExclusive && !releases(l, k) {
+				if ok && mode == facts.LockExclusive && to.Locks[k] == facts.LockExclusive && !slices.ContainsFunc(fi.Releases, func(u *lockset.LockRelease) bool {
+					return !u.IsDefer && u.Key == k && engine.MayPrecede(l.instr, u.Instr, nil) && engine.MayPrecede(u.Instr, store.instr, l.instr)
+				}) {
 					return true
 				}
 			}

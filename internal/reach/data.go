@@ -50,7 +50,7 @@ type use struct {
 	Column int    `json:"c"`
 
 	// completes is the channel field that the function of a write closes; see
-	// data.completes.
+	// completedBy.
 	completes string
 }
 
@@ -86,11 +86,14 @@ type data struct {
 	// remade holds the channel fields that get a new channel in an object that other
 	// code can already use.
 	remade map[string]bool
+	// completed holds the results of completedBy.
+	completed map[*ssa.Function]map[ssa.Value]string
 }
 
 func newData(pkg *ssa.Package, files []*ast.File) *data {
 	d := &data{pkg: pkg, byName: make(map[string]*datum), generated: make(map[string]bool),
-		roomy: make(map[string]bool), extended: make(map[string]string), remade: make(map[string]bool)}
+		roomy: make(map[string]bool), extended: make(map[string]string), remade: make(map[string]bool),
+		completed: make(map[*ssa.Function]map[ssa.Value]string)}
 	for _, f := range files {
 		if ast.IsGenerated(f) {
 			d.generated[pkg.Prog.Fset.Position(f.FileStart).Filename] = true
@@ -260,7 +263,7 @@ func (d *data) function(fi *lockset.FuncInfo) {
 		}
 		u := use{Object: object, Write: t.Kind == facts.AccessWrite}
 		if u.Write {
-			u.completes = completes(fi.Fn, t.Addr.X, 0)
+			u.completes = d.completedBy(fi.Fn)[t.Addr.X]
 		}
 		if point, ok := fi.PointAt(t.At()); ok {
 			u.Free = free(point)
@@ -286,22 +289,31 @@ func (d *data) function(fi *lockset.FuncInfo) {
 }
 
 // noteRemade records a channel field that gets a new channel in an object that the
-// function did not make.
+// function did not make. The store can also replace all the fields of the object.
 func (d *data) noteRemade(store *ssa.Store) {
-	field, ok := store.Addr.(*ssa.FieldAddr)
-	if !ok {
+	if field, ok := store.Addr.(*ssa.FieldAddr); ok {
+		if _, fresh := field.X.(*ssa.Alloc); !fresh && isChan(store.Val.Type()) {
+			d.remade[variableName(field)] = true
+		}
+	}
+	st, ok := store.Val.Type().Underlying().(*types.Struct)
+	if _, fresh := store.Addr.(*ssa.Alloc); !ok || fresh {
 		return
 	}
-	if _, isChan := store.Val.Type().Underlying().(*types.Chan); !isChan {
-		return
-	}
-	if _, fresh := field.X.(*ssa.Alloc); !fresh {
-		d.remade[variableName(field)] = true
+	for field := range st.Fields() {
+		if isChan(field.Type()) {
+			d.remade[types.TypeString(store.Val.Type(), nil)+"."+field.Name()] = true
+		}
 	}
 }
 
-// completes returns the channel field of the object base that each call of fn closes, or
-// "" if there is none:
+func isChan(t types.Type) bool {
+	_, ok := t.Underlying().(*types.Chan)
+	return ok
+}
+
+// completedBy returns the parameters, and the other objects, for which each call of fn
+// closes a channel. It gives the field of the channel for each:
 //
 //	func (g *group) lead(f *flight) {
 //		defer close(f.done)
@@ -310,7 +322,12 @@ func (d *data) noteRemade(store *ssa.Store) {
 //
 // A second close of the channel panics. Thus only one goroutine makes the call for one
 // object. That is not correct if the object gets a new channel; see noteRemade.
-func completes(fn *ssa.Function, base ssa.Value, depth int) string {
+func (d *data) completedBy(fn *ssa.Function) map[ssa.Value]string {
+	if known, ok := d.completed[fn]; ok {
+		return known
+	}
+	closed := make(map[ssa.Value]string)
+	d.completed[fn] = closed // for a recursive call
 	always := func(b *ssa.BasicBlock) bool {
 		return !slices.ContainsFunc(fn.Blocks, func(end *ssa.BasicBlock) bool {
 			_, returns := end.Instrs[len(end.Instrs)-1].(*ssa.Return)
@@ -324,35 +341,27 @@ func completes(fn *ssa.Function, base ssa.Value, depth int) string {
 				continue
 			}
 			common := call.Common()
-			if builtin, ok := common.Value.(*ssa.Builtin); ok {
-				if builtin.Name() != "close" {
-					continue
+			if builtin, ok := common.Value.(*ssa.Builtin); ok && builtin.Name() == "close" {
+				if load, ok := common.Args[0].(*ssa.UnOp); ok {
+					if field, ok := load.X.(*ssa.FieldAddr); ok && always(b) {
+						closed[field.X] = variableName(field)
+					}
 				}
-				load, ok := common.Args[0].(*ssa.UnOp)
-				if !ok {
-					continue
-				}
-				if field, ok := load.X.(*ssa.FieldAddr); ok && field.X == base && always(b) {
-					return variableName(field)
-				}
-				continue
 			}
 			callee := common.StaticCallee()
-			if callee == nil || depth == maxCompleteDepth || len(callee.Params) != len(common.Args) {
+			if callee == nil || len(callee.Params) != len(common.Args) {
 				continue
 			}
-			if i := slices.Index(common.Args, base); i >= 0 && always(b) {
-				if name := completes(callee, callee.Params[i], depth+1); name != "" {
-					return name
+			inner := d.completedBy(callee)
+			for i, param := range callee.Params {
+				if name := inner[param]; name != "" && always(b) {
+					closed[common.Args[i]] = name
 				}
 			}
 		}
 	}
-	return ""
+	return closed
 }
-
-// maxCompleteDepth is the maximum number of calls that completes follows.
-const maxCompleteDepth = 2
 
 // variable adds an access to a package variable.
 func (d *data) variable(fi *lockset.FuncInfo, instr ssa.Instruction, locks guards) {

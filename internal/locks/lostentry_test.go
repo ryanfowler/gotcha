@@ -160,6 +160,24 @@ func (s *store) CountAgain(key string) {
 	v.(*atomic.Int64).Add(1)
 }
 
+// One path releases the lock after the second lookup.
+func (s *store) CountSlowly(key string, slow bool) {
+	v, ok := s.counts.Load(key)
+	if !ok {
+		s.mu.Lock()
+		if v, ok = s.counts.Load(key); !ok {
+			if slow {
+				s.mu.Unlock()
+				s.mu.Lock()
+			}
+			v = new(atomic.Int64)
+			s.counts.Store(key, v) // want "this store to s.counts can replace the entry"
+		}
+		s.mu.Unlock()
+	}
+	v.(*atomic.Int64).Add(1)
+}
+
 // Correct: the callers hold the lock.
 func (s *store) add(key string) {
 	v, ok := s.counts.Load(key)

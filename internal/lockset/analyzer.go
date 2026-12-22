@@ -1293,7 +1293,8 @@ func (fa *funcAnalysis) observe(st *State, instr ssa.Instruction) {
 				fa.loads[x] = st.Snapshot()
 			}
 			// The code can load an array only for its length, as in "for i := range s.a".
-			if len(*x.Referrers()) > 0 && !feedsOnlyWrites(x) {
+			_, isArray := x.Type().Underlying().(*types.Array)
+			if forLength := isArray && len(*x.Referrers()) == 0; !forLength && !feedsOnlyWrites(x) {
 				fa.touch(f, facts.AccessRead, false, x, st, nil)
 			}
 		}

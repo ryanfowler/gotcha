@@ -61,6 +61,16 @@ func Found(t require.TestingT, url string) {
 	println(resp.StatusCode)
 }
 
+// If the two errors are nil, the assertion does not stop the test.
+func Target(t require.TestingT, name string, other error) {
+	f, err := os.Open(name) // want "is not closed"
+	if err != nil {
+		return
+	}
+	require.New(t).ErrorIs(other, err)
+	println(f.Name())
+}
+
 // The assertion is about another error.
 func Other(t require.TestingT, name string, other error) {
 	f, err := os.Open(name) // want "is not closed"
