@@ -1026,6 +1026,13 @@
         "symbol": "http-body-leak",
         "code": "res, err := lc.doLocalRequestNiceError(req)",
         "why": "The function returns for a status and does not close the body. 3 functions have this line."
+      },
+      {
+        "rule": "http-body-leak",
+        "file": "cmd/tailscale/cli/debug.go",
+        "symbol": "http-body-leak",
+        "code": "res, err := localClient.DoLocalRequest(req)",
+        "why": "The function returns and never closes the body."
       }
     ]
   },
@@ -1240,6 +1247,13 @@
         "symbol": "http-body-leak",
         "code": "resp, err := gw.client.Do(req)",
         "why": "When resp.StatusCode is 404 for a v1 networking or discovery URL, doRequest retries recursively without closing resp.Body."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "lib/proxy/dial.go",
+        "symbol": "(*URL).NewDialFunc",
+        "code": "proxyConn, err := netutil.DialMaybeSRV(ctx, network, proxyAddr)",
+        "why": "If getAuthHeader fails, the function returns and does not close the connection to the proxy."
       },
       {
         "rule": "http-body-leak",

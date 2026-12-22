@@ -150,6 +150,7 @@ func New(cfg Config) (*Suite, error) {
 			leaksCfg.MarkFile = cfg.RaceTrace.MarkFile
 		}
 		s.Analyzers = append(s.Analyzers, leaks.NewAnalyzer(leaksCfg))
+		s.DepAnalyzers = append(s.DepAnalyzers, leaks.HelperAnalyzer)
 	}
 	return s, nil
 }

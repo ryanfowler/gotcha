@@ -81,17 +81,11 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"resource-leak: a file, root, zip reader, network/packet connection or listener,\n" +
 			"or database resource is not closed on a return path.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
-		Requires:   []*analysis.Analyzer{engine.Analyzer},
+		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer},
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {
-			prog := pass.ResultOf[engine.Analyzer].(*engine.Program)
-			c := &checker{
-				pass:     pass,
-				cfg:      cfg,
-				prog:     prog,
-				reported: make(map[token.Pos]bool),
-				helpers:  make(map[*ssa.Function]*helper),
-			}
+			c := newChecker(pass, cfg)
+			c.helpers, c.helpersFound = pass.ResultOf[HelperAnalyzer].(helpers), true
 			if cfg.MarkFile != nil {
 				for _, file := range pass.Files {
 					cfg.MarkFile(pass.Fset.Position(file.Pos()).Filename)
@@ -129,9 +123,21 @@ type checker struct {
 	cfg      Config
 	prog     *engine.Program
 	reported map[token.Pos]bool
-	helpers  map[*ssa.Function]*helper
-	closed   []types.Type // the elements of the channels that the package can close; see closes
-	findings []report.Finding
+	helpers  helpers
+	// helpersFound is true if helpers has each function that the package calls.
+	helpersFound bool
+	closed       []types.Type // the elements of the channels that the package can close; see closes
+	findings     []report.Finding
+}
+
+func newChecker(pass *analysis.Pass, cfg Config) *checker {
+	return &checker{
+		pass:     pass,
+		cfg:      cfg,
+		prog:     pass.ResultOf[engine.Analyzer].(*engine.Program),
+		reported: make(map[token.Pos]bool),
+		helpers:  make(helpers),
+	}
 }
 
 func (c *checker) skip(pos token.Pos) bool {

@@ -3,39 +3,98 @@ package leaks
 import (
 	"go/token"
 	"go/types"
+	"reflect"
 	"slices"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/facts"
 )
 
-// helper is a function of the package that gets something and gives it to its caller,
-// who must then release it:
+// HelperAnalyzer finds the functions of a package that get something for their callers. It
+// exports a fact for each of them, so that the leaks module also knows the helpers of other
+// packages.
+var HelperAnalyzer = &analysis.Analyzer{
+	Name:       "gotchahelpers",
+	Doc:        "finds the functions that give a resource or an HTTP response to their caller",
+	Requires:   []*analysis.Analyzer{engine.Analyzer},
+	FactTypes:  []analysis.Fact{new(facts.Helper)},
+	ResultType: reflect.TypeFor[helpers](),
+	Run: func(pass *analysis.Pass) (any, error) {
+		c := newChecker(pass, Config{})
+		for _, fn := range c.prog.Funcs {
+			if h := c.helperOf(fn); h != nil && fn.Object().(*types.Func).Origin() == fn.Object() {
+				pass.ExportObjectFact(fn.Object(), h.fact())
+			}
+			for _, b := range fn.Blocks {
+				for _, instr := range b.Instrs {
+					if call, ok := instr.(*ssa.Call); ok && call.Call.StaticCallee() != nil {
+						c.helperOf(call.Call.StaticCallee())
+					}
+				}
+			}
+		}
+		return c.helpers, nil
+	},
+}
+
+// helpers holds the result of the search for each function that a package has or calls.
+// The value is nil for a function that is not a helper.
+type helpers map[*ssa.Function]*helper
+
+// helper is a function that gets something and gives it to its caller, who must then
+// release it:
 //
 //	func openConfig(dir string) (*os.File, error) {
 //		return os.Open(filepath.Join(dir, "config"))
 //	}
 type helper struct {
 	resource *resource // nil for an HTTP response
-	source   *ssa.Call // the call that gets it
+	pos      token.Pos // where the function gets it, or token.NoPos for another package
+}
+
+func (h *helper) fact() *facts.Helper {
+	if h.resource == nil {
+		return new(facts.Helper)
+	}
+	return &facts.Helper{Resource: h.resource.name}
 }
 
 // helperOf returns what fn is a helper for, or nil. Each return of fn must give nil or
 // something that fn got, and fn must not keep it or release it before.
 func (c *checker) helperOf(fn *ssa.Function) *helper {
-	if h, ok := c.helpers[fn]; ok {
+	if h, ok := c.helpers[fn]; ok || c.helpersFound {
 		return h
 	}
 	c.helpers[fn] = nil // for a function that calls itself
-	h := c.findHelper(fn)
+	var h *helper
+	if obj, ok := fn.Object().(*types.Func); !ok {
+		// A function literal has no name for the message.
+	} else if obj.Pkg() == c.pass.Pkg {
+		h = c.findHelper(fn)
+	} else if fact := new(facts.Helper); c.pass.ImportObjectFact(obj.Origin(), fact) {
+		if r, ok := resourceNamed[fact.Resource]; ok {
+			h = &helper{resource: r}
+		}
+	}
 	c.helpers[fn] = h
 	return h
 }
 
+// resourceNamed maps the name of each kind of resource to it, and "" to nil for an HTTP
+// response.
+var resourceNamed = func() map[string]*resource {
+	named := map[string]*resource{"": nil, openReader.name: openReader}
+	for _, r := range acquirers {
+		named[r.name] = r
+	}
+	return named
+}()
+
 func (c *checker) findHelper(fn *ssa.Function) *helper {
-	// A function literal has no name for the message.
-	if fn.Object() == nil || fn.Pkg != c.prog.SSA.Pkg || len(fn.Blocks) == 0 {
+	if len(fn.Blocks) == 0 {
 		return nil
 	}
 	results := fn.Signature.Results()
@@ -48,7 +107,7 @@ func (c *checker) findHelper(fn *ssa.Function) *helper {
 	}
 	var found *helper
 	for _, call := range sources {
-		h := &helper{source: call}
+		h := &helper{pos: call.Pos()}
 		if !c.givesResponse(call) {
 			if h.resource = c.resourceFrom(&call.Call); h.resource == nil {
 				return nil
@@ -176,11 +235,11 @@ func cancelsAtReturn(fn *ssa.Function) bool {
 }
 
 // helperPos returns the position where the helper that call calls gets its value, or
-// token.NoPos if call does not call a helper.
+// token.NoPos if call does not call one, or if it is in a different package.
 func (c *checker) helperPos(call *ssa.Call) token.Pos {
 	if fn := call.Call.StaticCallee(); fn != nil {
 		if h := c.helperOf(fn); h != nil {
-			return h.source.Pos()
+			return h.pos
 		}
 	}
 	return token.NoPos
