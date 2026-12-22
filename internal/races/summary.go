@@ -111,6 +111,9 @@ type access struct {
 	// at is the instruction of the summarized function that makes the
 	// access: a load or store, or a call of a function that does.
 	at ssa.Instruction
+	// deferred is the defer statement of the summarized function that makes the
+	// access at its end, or nil.
+	deferred *ssa.Defer
 	// bodyAt is the instruction in spawn.body that makes or calls the
 	// access, and calleeEnter is its enter mask inside bodyAt.
 	bodyAt ssa.Instruction
@@ -1159,7 +1162,7 @@ func (s *summary) addAtEnd(c *checker, d *ssa.Defer, accesses []access, held map
 				continue
 			}
 			for _, a := range accesses {
-				a.at = instr
+				a.at, a.deferred = instr, d
 				a.enter &= without(others.acquire)
 				a.release |= others.release
 				a.held = a.held.union(held[instr])

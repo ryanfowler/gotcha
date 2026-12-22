@@ -1,14 +1,17 @@
 package checks
 
 import (
+	"cmp"
 	"fmt"
 	"go/build"
 	"go/constant"
 	"go/token"
 	"go/types"
+	"maps"
 	"math"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -427,6 +430,9 @@ var sizes32 = types.SizesFor("gc", "386")
 // 64-bit aligned. The offset is therefore measured from the start of the
 // outermost struct that the code shows. If another struct contains that
 // struct, its start can be at any multiple of 4, and the check is silent.
+//
+// The place of the field is the defect, so all the calls for one field give one
+// finding: see emitMisaligned.
 func (c *checker) checkAtomicAlign(fn *ssa.Function, instr ssa.Instruction) {
 	call, ok := instr.(ssa.CallInstruction)
 	if !ok {
@@ -445,9 +451,57 @@ func (c *checker) checkAtomicAlign(fn *ssa.Function, instr ssa.Instruction) {
 	if !ok || offset%8 == 0 || c.shifted32(outer) || !c.buildsFor32(instr.Pos()) {
 		return
 	}
-	c.emit(fn, report.RuleAtomicAlign32, instr.Pos(), fmt.Sprintf(
-		"atomic.%s on field %s, which is at offset %d on 32-bit platforms: the address is not 64-bit aligned and the call panics there; make it the first field or use atomic.Int64 or atomic.Uint64",
-		obj.Name(), path, offset))
+	if file := c.pass.Fset.Position(instr.Pos()).Filename; !c.cfg.IncludeTests && strings.HasSuffix(file, "_test.go") {
+		return
+	}
+	// Two struct types without a name can look the same.
+	key := fmt.Sprint(types.TypeString(outer, nil), " ", path, " ", firstField(outer))
+	c.misaligned[key] = append(c.misaligned[key], atomicUse{fn, instr.Pos(), obj.Name(), path, offset})
+}
+
+// firstField returns the position of the first field of a struct type.
+func firstField(t types.Type) token.Pos {
+	if st, ok := t.Underlying().(*types.Struct); ok && st.NumFields() > 0 {
+		return st.Field(0).Pos()
+	}
+	return token.NoPos
+}
+
+// atomicUse is a call of a 64-bit atomic function for a field that is not
+// aligned on a 32-bit platform.
+type atomicUse struct {
+	fn     *ssa.Function
+	pos    token.Pos
+	op     string // the name of the function of sync/atomic
+	path   string // of the field
+	offset int64
+}
+
+// maxOtherUses is the largest number of other calls that a finding shows.
+const maxOtherUses = 3
+
+// emitMisaligned reports each field that checkAtomicAlign found, at the first of
+// its calls.
+func (c *checker) emitMisaligned() {
+	fields := slices.Collect(maps.Values(c.misaligned))
+	for _, uses := range fields {
+		slices.SortFunc(uses, func(a, b atomicUse) int { return cmp.Compare(a.pos, b.pos) })
+	}
+	slices.SortFunc(fields, func(a, b []atomicUse) int { return cmp.Compare(a[0].pos, b[0].pos) })
+	for _, uses := range fields {
+		first, others := uses[0], uses[1:]
+		more := ""
+		if len(others) > 0 {
+			more = fmt.Sprintf(" (%d more 64-bit atomic calls use the field)", len(others))
+		}
+		var evidence []report.Evidence
+		for _, u := range others[:min(len(others), maxOtherUses)] {
+			evidence = append(evidence, report.Evidence{Pos: u.pos, Label: "atomic." + u.op + " also uses the field"})
+		}
+		c.emit(first.fn, report.RuleAtomicAlign32, first.pos, fmt.Sprintf(
+			"atomic.%s on field %s, which is at offset %d on 32-bit platforms: the address is not 64-bit aligned and the call panics there%s; make it the first field or use atomic.Int64 or atomic.Uint64",
+			first.op, first.path, first.offset, more), evidence...)
+	}
 }
 
 // fieldOffset32 returns the offset of the memory that addr points to,

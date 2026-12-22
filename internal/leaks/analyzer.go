@@ -64,6 +64,8 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"goroutine-leak: a goroutine blocks forever sending on a local unbuffered\n" +
 			"channel after its caller returns without receiving, or waiting for a value\n" +
 			"or a close that its caller does not supply.\n" +
+			"missing-signal: a goroutine can return without the signal that other code\n" +
+			"waits for.\n" +
 			"http-body-leak: an *http.Response.Body is not closed on a return path.\n" +
 			"resource-leak: a file, root, zip reader, network/packet connection or listener,\n" +
 			"or database resource is not closed on a return path.\n" +
@@ -86,6 +88,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			if cfg.enabled(report.RuleGoroutineLeak) {
 				c.checkGoroutineLeaks()
 				c.checkStuckReceivers()
+			}
+			if cfg.enabled(report.RuleMissingSignal) {
+				c.checkMissingSignals()
 			}
 			if cfg.enabled(report.RuleHTTPBodyLeak) {
 				c.checkHTTPBodyLeaks()

@@ -1,0 +1,333 @@
+package leaks
+
+import (
+	"fmt"
+	"go/token"
+	"go/types"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// checkMissingSignals reports a goroutine that can return without a signal that
+// other code waits for: a value on a channel, the close of a channel, or a call of
+// WaitGroup.Done. The other code then waits forever.
+func (c *checker) checkMissingSignals() {
+	doneIn := c.callsDone()
+	for _, fn := range c.prog.Funcs {
+		if len(fn.Blocks) == 0 || c.skip(fn.Pos()) {
+			continue
+		}
+		for _, b := range fn.Blocks {
+			if unreachableBlock(b) {
+				continue
+			}
+			for _, instr := range b.Instrs {
+				switch x := instr.(type) {
+				case *ssa.MakeChan:
+					c.checkMissingSend(fn, x)
+				case *ssa.Go:
+					c.checkMissingDone(fn, x, doneIn)
+				}
+			}
+		}
+	}
+}
+
+// checkMissingSend checks a channel that only fn and one goroutine use.
+func (c *checker) checkMissingSend(fn *ssa.Function, mc *ssa.MakeChan) {
+	u := inspectLocalChan(fn, mc)
+	if u.escaped || len(u.gos) != 1 || len(u.recvOps) != 1 || len(u.selects) > 0 {
+		return
+	}
+	g, recv := u.gos[0], u.recvOps[0].(*ssa.UnOp)
+	if repeats(g.goInstr) || !engine.Reaches(g.goInstr, recv, never, nil) || !sameConditions(g.goInstr, recv) {
+		return
+	}
+	uses := usesOf(g.goFn, g.goChan)
+	onlyClose := false
+	if repeats(recv) {
+		// The loop of a range statement ends only if the goroutine closes the
+		// channel.
+		if !recv.CommaOk {
+			return
+		}
+		onlyClose = true
+	}
+	signals := make(map[ssa.Instruction]bool)
+	for _, use := range uses {
+		if onlyClose && isSend(use) || onlyExamines(use) {
+			continue
+		}
+		if repeats(use) {
+			return // the number of iterations is not known
+		}
+		signals[use] = true
+	}
+	what := "a value on"
+	if onlyClose {
+		what = "the close of"
+	}
+	c.reportMissing(fn, g.goInstr, g.goFn, signals, recv.Pos(), what+" "+c.name(mc))
+}
+
+// checkMissingDone checks a goroutine that calls Done on some of its paths.
+func (c *checker) checkMissingDone(fn *ssa.Function, start *ssa.Go, doneIn map[*ssa.Function]bool) {
+	goFn := start.Call.StaticCallee()
+	if goFn == nil || len(goFn.Blocks) == 0 || goFn.Pkg != fn.Pkg || c.skip(goFn.Pos()) {
+		return
+	}
+	signals := make(map[ssa.Instruction]bool)
+	var done ssa.CallInstruction
+	for _, b := range goFn.Blocks {
+		for _, instr := range b.Instrs {
+			// A function literal can call Done later.
+			if lit, ok := instr.(*ssa.MakeClosure); ok && doneIn[lit.Fn.(*ssa.Function)] {
+				signals[instr] = true
+			}
+			call, ok := instr.(ssa.CallInstruction)
+			if !ok {
+				continue
+			}
+			if isWaitGroupCall(call.Common(), "Done") {
+				if done != nil && !sameGroup(done, call) || repeats(call) {
+					return
+				}
+				done = call
+				signals[instr] = true
+			} else if callee := call.Common().StaticCallee(); callee == nil && takesGroup(call.Common()) || callee != nil && (doneIn[callee] || takesGroup(call.Common())) {
+				signals[instr] = true
+			}
+		}
+	}
+	if done != nil {
+		c.reportMissing(fn, start, goFn, signals, token.NoPos, "WaitGroup.Done")
+	}
+}
+
+// reportMissing reports a return of goFn that no signal comes before.
+func (c *checker) reportMissing(fn *ssa.Function, start *ssa.Go, goFn *ssa.Function, signals map[ssa.Instruction]bool, wait token.Pos, what string) {
+	var signal ssa.Instruction
+	for _, b := range goFn.Blocks {
+		for _, instr := range b.Instrs {
+			if signals[instr] && (signal == nil || instr.Pos() < signal.Pos()) {
+				signal = instr
+			}
+		}
+	}
+	if signal == nil || goFn.Blocks[0].Instrs[0] == signal {
+		return
+	}
+	stop := func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		return signals[instr] || ok && isNoReturnCall(call)
+	}
+	for _, b := range goFn.Blocks {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok || unreachableBlock(b) || !reachesFromEntry(goFn, ret, stop) {
+			continue
+		}
+		pos := returnPos(ret)
+		evidence := []report.Evidence{
+			{Pos: start.Pos(), Label: "the goroutine starts here"},
+			{Pos: signal.Pos(), Label: "another path gives the signal here"},
+			{Pos: pos, Label: "the goroutine can return here without the signal", Kind: report.StepConflict},
+		}
+		msg := fmt.Sprintf("the goroutine that starts at %s can return here without %s", c.at(start.Pos()), what)
+		if wait.IsValid() {
+			evidence = append(evidence, report.Evidence{Pos: wait, Label: "waits for the signal here", Kind: report.StepConflict})
+			msg += ", and the wait at " + c.at(wait) + " then blocks forever"
+		} else {
+			msg += ", and a call of Wait then blocks forever"
+		}
+		c.emit(fn, report.RuleMissingSignal, pos, "missing-signal", "the goroutine can end without its signal", msg, evidence)
+		return
+	}
+}
+
+func never(ssa.Instruction) bool { return false }
+
+func repeats(instr ssa.Instruction) bool { return engine.Reaches(instr, instr, never, nil) }
+
+// reachesFromEntry reports whether a path from the start of fn leads to ret and
+// executes no instruction for which stop returns true.
+func reachesFromEntry(fn *ssa.Function, ret *ssa.Return, stop func(ssa.Instruction) bool) bool {
+	first := fn.Blocks[0].Instrs[0]
+	return !stop(first) && (first == ssa.Instruction(ret) || engine.Reaches(first, ret, stop, nil))
+}
+
+// returnPos returns the position of ret. The end of a function has no return
+// statement, so its position is that of the last instruction that has one.
+func returnPos(ret *ssa.Return) token.Pos {
+	if ret.Pos().IsValid() {
+		return ret.Pos()
+	}
+	for b := ret.Block(); b != nil; b = b.Idom() {
+		for i := len(b.Instrs) - 1; i >= 0; i-- {
+			if pos := b.Instrs[i].Pos(); pos.IsValid() {
+				return pos
+			}
+		}
+	}
+	return ret.Parent().Pos()
+}
+
+// sameConditions reports whether the wait runs whenever the code after the start of
+// the goroutine runs, so far as if statements decide it.
+func sameConditions(start, wait ssa.Instruction) bool {
+	known := make(map[*ssa.If]bool)
+	engine.Conditions(start, func(branch *ssa.If, _ bool) { known[branch] = true })
+	same := true
+	engine.Conditions(wait, func(branch *ssa.If, _ bool) {
+		// A loop around the wait is no condition on the goroutine.
+		same = same && (known[branch] || engine.Reaches(wait, branch, never, nil))
+	})
+	return same
+}
+
+// usesOf returns the instructions of fn that use the channel ch: a value, or the
+// address of the variable that holds it.
+func usesOf(fn *ssa.Function, ch ssa.Value) []ssa.Instruction {
+	var out []ssa.Instruction
+	var visit func(v ssa.Value)
+	visit = func(v ssa.Value) {
+		if v.Referrers() == nil {
+			return
+		}
+		for _, ref := range *v.Referrers() {
+			switch x := ref.(type) {
+			case *ssa.DebugRef:
+			case *ssa.ChangeType:
+				visit(x)
+			case *ssa.UnOp:
+				if x.Op == token.MUL {
+					visit(x)
+				} else {
+					out = append(out, x)
+				}
+			default:
+				out = append(out, ref)
+			}
+		}
+	}
+	visit(ch)
+	return out
+}
+
+// onlyExamines reports whether instr compares a channel, or gets its length or
+// capacity.
+func onlyExamines(instr ssa.Instruction) bool {
+	switch x := instr.(type) {
+	case *ssa.BinOp:
+		return true
+	case *ssa.Call:
+		b, ok := x.Call.Value.(*ssa.Builtin)
+		return ok && (b.Name() == "len" || b.Name() == "cap")
+	}
+	return false
+}
+
+func isSend(instr ssa.Instruction) bool {
+	switch x := instr.(type) {
+	case *ssa.Send:
+		return true
+	case *ssa.Select:
+		for _, st := range x.States {
+			if st.Dir == types.SendOnly {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// name returns the name of the variable that holds a new channel.
+func (c *checker) name(mc *ssa.MakeChan) string {
+	if refs := mc.Referrers(); refs != nil {
+		for _, ref := range *refs {
+			if store, ok := ref.(*ssa.Store); ok {
+				if cell, ok := store.Addr.(*ssa.Alloc); ok && cell.Comment != "" {
+					return cell.Comment
+				}
+			}
+		}
+	}
+	return "the channel"
+}
+
+// callsDone returns the functions that call Done on a WaitGroup, themselves or in a
+// function of the package that they call.
+func (c *checker) callsDone() map[*ssa.Function]bool {
+	out := make(map[*ssa.Function]bool)
+	for changed := true; changed; {
+		changed = false
+		for _, fn := range c.prog.Funcs {
+			if !out[fn] && callsAny(fn, out) {
+				out[fn] = true
+				changed = true
+			}
+		}
+	}
+	return out
+}
+
+func callsAny(fn *ssa.Function, known map[*ssa.Function]bool) bool {
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			switch x := instr.(type) {
+			case ssa.CallInstruction:
+				if isWaitGroupCall(x.Common(), "Done") {
+					return true
+				}
+				if callee := x.Common().StaticCallee(); callee != nil && known[callee] {
+					return true
+				}
+			case *ssa.MakeClosure:
+				if known[x.Fn.(*ssa.Function)] {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func isWaitGroupCall(call *ssa.CallCommon, method string) bool {
+	callee := call.StaticCallee()
+	return callee != nil && callee.Name() == method && len(call.Args) > 0 && isWaitGroup(call.Args[0].Type())
+}
+
+// takesGroup reports whether a call gets a WaitGroup, and then can call Done. The
+// methods of a WaitGroup that signal nothing do not count.
+func takesGroup(call *ssa.CallCommon) bool {
+	if isWaitGroupCall(call, "Wait") || isWaitGroupCall(call, "Go") {
+		return false
+	}
+	if isWaitGroupCall(call, "Add") { // wg.Add(-1) is a signal
+		n, known := intConstVal(call.Args[1])
+		return !known || n < 0
+	}
+	for _, arg := range call.Args {
+		if isWaitGroup(arg.Type()) {
+			return true
+		}
+	}
+	return false
+}
+
+func isWaitGroup(t types.Type) bool {
+	ptr, ok := t.Underlying().(*types.Pointer)
+	if !ok {
+		return false
+	}
+	named, ok := types.Unalias(ptr.Elem()).(*types.Named)
+	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "sync" && named.Obj().Name() == "WaitGroup"
+}
+
+// sameGroup reports whether two calls of Done use the same variable.
+func sameGroup(a, b ssa.CallInstruction) bool {
+	x, y := a.Common().Args[0], b.Common().Args[0]
+	return x == y || sameStableCondExpr(x, y, 0)
+}

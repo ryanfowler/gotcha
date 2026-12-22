@@ -43,6 +43,32 @@ func VisitConditions(instr ssa.Instruction, yield func(branch *ssa.If, holds boo
 	}
 }
 
+// SelectedCase returns the case of a select statement whose body the edge
+// enters, or nil.
+func SelectedCase(from, to *ssa.BasicBlock) *ssa.SelectState {
+	branch, ok := from.Instrs[len(from.Instrs)-1].(*ssa.If)
+	if !ok || from.Succs[0] != to || from.Succs[1] == to {
+		return nil
+	}
+	cond, ok := branch.Cond.(*ssa.BinOp)
+	if !ok || cond.Op != token.EQL {
+		return nil
+	}
+	index, ok := cond.X.(*ssa.Extract)
+	if !ok || index.Index != 0 {
+		return nil
+	}
+	sel, ok := index.Tuple.(*ssa.Select)
+	if !ok {
+		return nil
+	}
+	k, ok := cond.Y.(*ssa.Const)
+	if !ok || k.Int64() < 0 || k.Int64() >= int64(len(sel.States)) {
+		return nil
+	}
+	return sel.States[k.Int64()]
+}
+
 // Sources returns the loads and the calls that give v its value, through
 // arithmetic, comparisons, and the paths that join.
 func Sources(v ssa.Value) []ssa.Value {

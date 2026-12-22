@@ -380,24 +380,10 @@
       },
       {
         "rule": "resource-leak",
-        "file": "test/images/agnhost/port-forward-tester/portforwardtester.go",
-        "symbol": "main",
-        "code": "listener, err := net.ListenTCP(\"tcp\", addr)",
-        "why": "main never closes listener before returning."
-      },
-      {
-        "rule": "resource-leak",
         "file": "third_party/forked/go-kmsg-parser/kmsgparser/kmsgparser_linux.go",
         "symbol": "NewParser",
         "code": "f, err := os.Open(\"/dev/kmsg\")",
         "why": "If getBootTime fails, NewParser returns an error without closing f."
-      },
-      {
-        "rule": "resource-leak",
-        "file": "third_party/forked/vishhstress/stress.go",
-        "symbol": "burnCPU",
-        "code": "src, err := os.Open(\"/dev/zero\")",
-        "why": "If argCpus is 0, burnCPU spawns no goroutines and returns without closing src."
       }
     ]
   },
@@ -421,58 +407,9 @@
       },
       {
         "rule": "atomic-align-32",
-        "file": "internal/logger/target/kafka/kafka.go",
-        "symbol": "(*Target).logEntry",
-        "code": "atomic.AddInt64(&h.totalMessages, 1)",
-        "why": "On 32-bit platforms, the offset of Target.totalMessages is 4, which is not a multiple of 8. The operation panics there."
-      },
-      {
-        "rule": "atomic-align-32",
-        "file": "internal/logger/target/kafka/kafka.go",
-        "symbol": "(*Target).logEntry",
-        "code": "atomic.AddInt64(&h.failedMessages, 1)",
-        "why": "On 32-bit platforms, the offset of Target.failedMessages is 12, which is not a multiple of 8. The operation panics there."
-      },
-      {
-        "rule": "atomic-align-32",
-        "file": "internal/logger/target/kafka/kafka.go",
-        "symbol": "(*Target).Send",
-        "code": "atomic.AddInt64(&h.totalMessages, 1)",
-        "why": "On 32-bit platforms, the offset of Target.totalMessages is 4, which is not a multiple of 8. The operation panics there."
-      },
-      {
-        "rule": "atomic-align-32",
-        "file": "internal/logger/target/kafka/kafka.go",
-        "symbol": "(*Target).Send",
-        "code": "atomic.AddInt64(&h.failedMessages, 1)",
-        "why": "On 32-bit platforms, the offset of Target.failedMessages is 12, which is not a multiple of 8. The operation panics there."
-      },
-      {
-        "rule": "atomic-align-32",
-        "file": "internal/logger/target/kafka/kafka.go",
-        "symbol": "(*Target).SendFromStore",
-        "code": "atomic.AddInt64(&h.totalMessages, 1)",
-        "why": "On 32-bit platforms, the offset of Target.totalMessages is 4, which is not a multiple of 8. The operation panics there."
-      },
-      {
-        "rule": "atomic-align-32",
-        "file": "internal/logger/target/kafka/kafka.go",
-        "symbol": "(*Target).SendFromStore",
-        "code": "atomic.AddInt64(&h.failedMessages, 1)",
-        "why": "On 32-bit platforms, the offset of Target.failedMessages is 12, which is not a multiple of 8. The operation panics there."
-      },
-      {
-        "rule": "atomic-align-32",
         "file": "internal/s3select/message.go",
         "symbol": "(*messageWriter).start",
         "code": "bytesReturned := atomic.LoadInt64(&writer.bytesReturned)",
-        "why": "On 32-bit platforms, the offset of messageWriter.bytesReturned is 12, which is not a multiple of 8. The operation panics there."
-      },
-      {
-        "rule": "atomic-align-32",
-        "file": "internal/s3select/message.go",
-        "symbol": "(*messageWriter).flushRecords",
-        "code": "atomic.AddInt64(&writer.bytesReturned, int64(writer.payloadBufferIndex))",
         "why": "On 32-bit platforms, the offset of messageWriter.bytesReturned is 12, which is not a multiple of 8. The operation panics there."
       },
       {
@@ -682,20 +619,6 @@
         "file": "server/jetstream_cluster.go",
         "symbol": "(*jetStream).encodeMetaSnapshot",
         "code": "atomic.StoreInt64(&cc.lastMetaSnapDuration, int64(took))",
-        "why": "On 32-bit platforms, the offset of jetStreamCluster.lastMetaSnapDuration is 116, which is not a multiple of 8. The operation panics there."
-      },
-      {
-        "rule": "atomic-align-32",
-        "file": "server/monitor.go",
-        "symbol": "(*Server).metaClusterSnapshotStats",
-        "code": "timeNanos := atomic.LoadInt64(&cluster.lastMetaSnapTime)",
-        "why": "On 32-bit platforms, the offset of jetStreamCluster.lastMetaSnapTime is 108, which is not a multiple of 8. The operation panics there."
-      },
-      {
-        "rule": "atomic-align-32",
-        "file": "server/monitor.go",
-        "symbol": "(*Server).metaClusterSnapshotStats",
-        "code": "durationNanos := atomic.LoadInt64(&cluster.lastMetaSnapDuration)",
         "why": "On 32-bit platforms, the offset of jetStreamCluster.lastMetaSnapDuration is 116, which is not a multiple of 8. The operation panics there."
       },
       {

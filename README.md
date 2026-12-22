@@ -112,6 +112,7 @@ packages.
 | `missing-unlock` | `locks` | A mutex acquired in a function and not released on a return path |
 | `cond-wait-unlocked` | `locks` | `sync.Cond.Wait` called without holding its associated mutex |
 | `lock-order-inversion` (opt-in) | `locks` | Two mutexes acquired in opposite orders |
+| `wait-with-lock` (opt-in) | `locks` | A wait for a goroutine while holding a mutex that the goroutine needs |
 | `unlocked-access-outlier` (if supported) | `locks` | A field that is accessed without the mutex that most accesses hold, or after the function released the mutex that all writes hold |
 | `protected-data` (if supported) | `locks` | Data that is used after the release of its lock, with a different lock held, or with no lock; a shared object that is changed in place while other code reads it |
 | `goroutine-race` | `races` | A variable that goroutines share without synchronization |
@@ -136,6 +137,7 @@ packages.
 | `legacy-header` | `unsafe` | A slice or string that is made from a `reflect.SliceHeader` or `reflect.StringHeader` variable |
 | `cgo-nested-ptr` | `unsafe` | Go memory that contains Go pointers and is passed to C |
 | `goroutine-leak` | `leaks` | A goroutine that blocks forever on a local channel after its caller returns. It sends and no code receives, or it receives and no code sends or closes the channel |
+| `missing-signal` (opt-in) | `leaks` | A goroutine that can return without the send, the close, or the `WaitGroup.Done` that other code waits for |
 | `http-body-leak` | `leaks` | An `*http.Response.Body` that is not closed on a successful return path |
 | `resource-leak` | `leaks` | A file, root directory, zip reader, network/packet connection or listener, database connection, result set, statement, or transaction that is not closed on a return path |
 | `defer-in-loop` | `leaks` | A `defer` statement inside an unbounded loop (`for {}`, `for range ch`, `for rows.Next()`, `for sc.Scan()`, or `for ctx.Err() == nil`) that accumulates deferred calls |

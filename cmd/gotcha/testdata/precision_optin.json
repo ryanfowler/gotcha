@@ -113,6 +113,13 @@
         "symbol": "(*Configurator).IncomingRPCConfig:Configurator.base",
         "code": "config := c.internalRPCTLSConfig(c.base.InternalRPC.VerifyIncoming)",
         "why": "IncomingRPCConfig reads c.base.InternalRPC.VerifyIncoming at config.go:825 without the lock. It runs on every incoming RPC TLS connection (rpc.go:231) and again from GetConfigForClient during handshakes. An agent reload calls Update, which writes c.base under lock at config.go:296."
+      },
+      {
+        "rule": "wait-with-lock",
+        "file": "agent/consul/wanfed/pool.go",
+        "symbol": "(*connPool).Close:connPool.mu",
+        "code": "p.reapWg.Wait()",
+        "why": "Close holds mu while it waits for the goroutine of reap. If the timer of reap fires first, reapOnce waits for mu (pool.go:154), so the goroutine does not end and Close does not return."
       }
     ]
   },
