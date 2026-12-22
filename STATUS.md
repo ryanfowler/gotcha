@@ -567,8 +567,8 @@ Seven rules of this work are opt-in:
   it examines the error. The first runs gave 11 findings from 7 projects, and all are real
   defects. It needs 20 findings before it can become a default.
 - `use-after-cancel`: the code cancels a context, and then uses or returns a response, a
-  result set, or a stream that needs it. On 49 projects that contain such calls, and on
-  tailscale, it has 5 findings, and all are real defects.
+  result set, or a stream that needs it. On about 150 projects that contain such calls, and on
+  tailscale, it has 6 findings, and all are real defects.
 - `ended-context`: a call gets a context that already ended. The rule ran on 132 projects that
   contain a similar pattern, and 108 of them gave a result. After corrections, it has 4
   findings, and all are real defects (2 in clickhouse-backup, and 1 each in go-hass-agent and

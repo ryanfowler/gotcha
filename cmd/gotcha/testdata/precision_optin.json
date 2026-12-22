@@ -239,6 +239,13 @@
         "symbol": "(*ResourceCollector).GetResourceTimeSeries:ResourceCollector.buffers",
         "code": "for _, usage := range r.buffers[name] {",
         "why": "The collectStats goroutine (started at resource_collector.go:150) appends to r.buffers at resource_collector.go:203 without the lock. logDensityTimeSeries (benchmark_util.go:85) calls GetResourceTimeSeries while that goroutine still runs (density_test.go:356-408; Stop is only deferred), so the map read at resource_collector.go:481 races with the map write."
+      },
+      {
+        "rule": "ended-context",
+        "file": "test/integration/apiserver/discovery/service.go",
+        "symbol": "(*fakeService).Run",
+        "code": "err = f.client.CoreV1().Services(\"default\").Delete(ctx, service.Name, metav1.DeleteOptions{})",
+        "why": "The function waits for the end of ctx, and then gives ctx to Delete. The call fails with context.Canceled, which the function ignores, so the service stays in the cluster."
       }
     ]
   },
