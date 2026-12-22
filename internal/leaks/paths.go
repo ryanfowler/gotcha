@@ -241,15 +241,32 @@ func (f fact) answer(phis phiFacts, tested []testedPhi) (holds, known bool) {
 	case *ssa.MakeInterface, *ssa.Alloc, *ssa.MakeClosure, *ssa.Function, *ssa.Global, *ssa.FieldAddr:
 		return false, f.y != nil
 	case *ssa.Call:
-		// These functions always make an error.
 		if callee := x.Call.StaticCallee(); callee != nil && f.y != nil {
 			switch callee.RelString(nil) {
 			case "errors.New", "fmt.Errorf":
 				return false, true
 			}
+			if alwaysNil(callee) {
+				return true, true
+			}
 		}
 	}
 	return false, false
+}
+
+// alwaysNil reports whether each return of fn gives the constant nil. Generated code
+// has such functions, for example a validation with nothing to examine.
+func alwaysNil(fn *ssa.Function) bool {
+	returns := false
+	for _, b := range fn.Blocks {
+		if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok {
+			if len(ret.Results) != 1 || !isNilConst(ret.Results[0]) {
+				return false
+			}
+			returns = true
+		}
+	}
+	return returns
 }
 
 // implied returns a fact about the last operand of "a || b" or "a && b", if f
@@ -393,6 +410,105 @@ func unchangedVariable(v ssa.Value) (*ssa.Alloc, []int, bool) {
 		return nil, nil, false
 	}
 	return variable, fields, true
+}
+
+// changingVariable returns the local variable that v is loaded from, if it can get
+// more than one value. A closure that captures a variable keeps it in memory:
+//
+//	defer func() { log(err) }()
+//	f, err := os.Open(name) // stores to err
+//	if err != nil { ... }   // loads err
+func changingVariable(v ssa.Value) (*ssa.UnOp, *ssa.Alloc, bool) {
+	load, ok := v.(*ssa.UnOp)
+	if !ok || load.Op != token.MUL {
+		return nil, nil, false
+	}
+	variable, ok := load.X.(*ssa.Alloc)
+	if !ok {
+		return nil, nil, false
+	}
+	_, _, unchanged := unchangedVariable(v)
+	return load, variable, !unchanged
+}
+
+// changesOf returns a function that reports whether an instruction can give the
+// variable a new value: a store, or, if other code has the address of the variable, a
+// call or an operation that waits for another goroutine. A closure that only a defer statement uses does not run before the
+// function returns.
+func changesOf(variable *ssa.Alloc) func(ssa.Instruction) bool {
+	private := true
+	for _, ref := range *variable.Referrers() {
+		switch x := ref.(type) {
+		case *ssa.Store:
+			private = private && x.Val != variable
+		case *ssa.MakeClosure:
+			private = private && (onlyDeferred(x) || onlyReads(x, variable))
+		default:
+			private = private && onlyLoads(ref)
+		}
+	}
+	return func(instr ssa.Instruction) bool {
+		switch x := instr.(type) {
+		case *ssa.Store:
+			return x.Addr == variable
+		case *ssa.Call:
+			_, builtin := x.Call.Value.(*ssa.Builtin)
+			return !private && !builtin
+		case *ssa.Select, *ssa.Send:
+			return !private
+		case *ssa.UnOp:
+			return !private && x.Op == token.ARROW
+		case *ssa.RunDefers:
+			return true
+		}
+		return false
+	}
+}
+
+// onlyDeferred reports whether only defer statements use the closure.
+func onlyDeferred(closure *ssa.MakeClosure) bool {
+	return !slices.ContainsFunc(*closure.Referrers(), func(ref ssa.Instruction) bool {
+		switch ref.(type) {
+		case *ssa.Defer, *ssa.DebugRef:
+			return false
+		}
+		return true
+	})
+}
+
+// onlyReads reports whether the closure only loads the variable that it captures.
+func onlyReads(closure *ssa.MakeClosure, variable *ssa.Alloc) bool {
+	for i, captured := range closure.Bindings {
+		if captured != variable {
+			continue
+		}
+		uses := *closure.Fn.(*ssa.Function).FreeVars[i].Referrers()
+		if slices.ContainsFunc(uses, func(ref ssa.Instruction) bool { return !onlyLoads(ref) }) {
+			return false
+		}
+	}
+	return true
+}
+
+// lastChange returns the last of the instructions that changes reports, or nil.
+func lastChange(instrs []ssa.Instruction, changes func(ssa.Instruction) bool) ssa.Instruction {
+	for _, instr := range slices.Backward(instrs) {
+		if changes(instr) {
+			return instr
+		}
+	}
+	return nil
+}
+
+// examinesLast reports whether f, the fact after a branch at the end of b, is
+// about the value that the variable has at the end of b.
+func (f fact) examinesLast(variable *ssa.Alloc, b *ssa.BasicBlock, changes func(ssa.Instruction) bool) bool {
+	load, ok := f.x.(*ssa.UnOp)
+	if !ok || load.Op != token.MUL || load.X != variable || load.Block() != b {
+		return false
+	}
+	after := b.Instrs[slices.Index(b.Instrs, ssa.Instruction(load)):]
+	return lastChange(after, changes) == nil
 }
 
 // onlyLoads reports whether ref, which uses the address of a variable, only loads

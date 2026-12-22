@@ -306,6 +306,14 @@ These wrong findings stay:
 - `unlocked-field-access` does not know that only the registration of the plugins changes a
   map (k8m).
 
+`resource-leak` also knows the connections, clients, and cursors of common packages, such as
+gRPC, WebSocket, SSH, AMQP, etcd, and MongoDB. On 24 local projects and 84 projects of the
+earlier first runs, these resources gave 31 findings. The rule now knows the correct code of
+6 of them: an error that a closure captures (kubernetes, koordinator), the `Close` method of
+an embedded interface (nocalhost, rack), and a function that always returns nil (loxilb). Of
+the other findings, 1 is in correct code: plik ignores the connection of a call of `Dial`
+that always fails.
+
 A rule for a semaphore slot or a `WaitGroup` count that one path does not give back had 1
 finding on about 180 local and unseen projects, and it was in correct code. Thus gotcha
 does not have this rule.

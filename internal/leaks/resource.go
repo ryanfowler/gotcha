@@ -37,6 +37,21 @@ var (
 	transaction = &resource{"transaction", []string{"Commit", "Rollback"}, "", "", "call defer tx.Rollback() after the error check; it does nothing after a Commit"}
 )
 
+// The resources of packages outside the standard library.
+var (
+	upload        = &resource{"uploaded file", []string{"Close"}, "", "", "call defer Close after the error check"}
+	grpcConn      = &resource{"gRPC connection", []string{"Close"}, "", "", "call defer conn.Close() after the error check"}
+	websocketConn = &resource{"WebSocket connection", []string{"Close", "CloseNow"}, "", "", "call defer conn.Close() after the error check"}
+	sshConn       = &resource{"SSH connection", []string{"Close"}, "", "", "call defer client.Close() after the error check"}
+	brokerConn    = &resource{"connection to the message broker", []string{"Close", "Drain"}, "", "", "call defer conn.Close() after the error check"}
+	brokerChannel = &resource{"channel of the message broker", []string{"Close"}, "", "", "call defer ch.Close() after the error check"}
+	etcdClient    = &resource{"etcd client", []string{"Close"}, "", "", "call defer client.Close() after the error check"}
+	watcher       = &resource{"file watcher", []string{"Close"}, "", "", "call defer watcher.Close() after the error check"}
+	pooledConn    = &resource{"pooled database connection", []string{"Release", "Hijack"}, "", "", "call defer conn.Release() after the error check"}
+	cursor        = &resource{"cursor", []string{"Close", "All"}, "Next", "", "call defer cursor.Close(ctx) after the error check"}
+	objectReader  = &resource{"object reader", []string{"Close"}, "", "", "call defer Close after the error check"}
+)
+
 // acquirers maps a function to the resource that it returns. The end of a
 // transaction also closes its result sets and statements, so the methods of
 // sql.Tx are not here.
@@ -93,6 +108,63 @@ var acquirers = map[string]*resource{
 	"(*database/sql.DB).Begin":            transaction,
 	"(*database/sql.DB).BeginTx":          transaction,
 	"(*database/sql.Conn).BeginTx":        transaction,
+
+	"io/ioutil.TempFile":                                 file,
+	"debug/elf.Open":                                     file,
+	"debug/macho.Open":                                   file,
+	"debug/pe.Open":                                      file,
+	"(*net/http.Request).FormFile":                       upload,
+	"(*mime/multipart.FileHeader).Open":                  upload,
+	"net/smtp.Dial":                                      {"SMTP connection", []string{"Close", "Quit"}, "", "", "call defer client.Close() after the error check"},
+	"google.golang.org/grpc.Dial":                        grpcConn,
+	"google.golang.org/grpc.DialContext":                 grpcConn,
+	"google.golang.org/grpc.NewClient":                   grpcConn,
+	"golang.org/x/crypto/ssh.Dial":                       sshConn,
+	"github.com/fsnotify/fsnotify.NewWatcher":            watcher,
+	"(*github.com/gorilla/websocket.Dialer).Dial":        websocketConn,
+	"(*github.com/gorilla/websocket.Dialer).DialContext": websocketConn,
+	"(*github.com/gorilla/websocket.Upgrader).Upgrade":   websocketConn,
+	"github.com/coder/websocket.Dial":                    websocketConn,
+	"github.com/coder/websocket.Accept":                  websocketConn,
+	"nhooyr.io/websocket.Dial":                           websocketConn,
+	"nhooyr.io/websocket.Accept":                         websocketConn,
+
+	"github.com/nats-io/nats.go.Connect":                   brokerConn,
+	"github.com/rabbitmq/amqp091-go.Dial":                  brokerConn,
+	"github.com/streadway/amqp.Dial":                       brokerConn,
+	"(*github.com/rabbitmq/amqp091-go.Connection).Channel": brokerChannel,
+	"(*github.com/streadway/amqp.Connection).Channel":      brokerChannel,
+	"go.etcd.io/etcd/client/v3.New":                        etcdClient,
+	"go.etcd.io/etcd/clientv3.New":                         etcdClient,
+
+	"(*github.com/jmoiron/sqlx.DB).Queryx":            rows,
+	"(*github.com/jmoiron/sqlx.DB).QueryxContext":     rows,
+	"(*github.com/jmoiron/sqlx.DB).NamedQuery":        rows,
+	"(*github.com/jmoiron/sqlx.DB).NamedQueryContext": rows,
+	"(*github.com/jmoiron/sqlx.DB).Preparex":          statement,
+	"(*github.com/jmoiron/sqlx.DB).PreparexContext":   statement,
+	"(*github.com/jmoiron/sqlx.DB).PrepareNamed":      statement,
+	"(*github.com/jmoiron/sqlx.DB).Beginx":            transaction,
+	"(*github.com/jmoiron/sqlx.DB).BeginTxx":          transaction,
+	"(*gorm.io/gorm.DB).Rows":                         rows,
+	"(*github.com/jinzhu/gorm.DB).Rows":               rows,
+
+	"(*github.com/jackc/pgx/v4/pgxpool.Pool).Acquire": pooledConn,
+	"(*github.com/jackc/pgx/v4/pgxpool.Pool).Query":   rows,
+	"(*github.com/jackc/pgx/v4/pgxpool.Pool).Begin":   transaction,
+	"(*github.com/jackc/pgx/v4/pgxpool.Pool).BeginTx": transaction,
+	"(*github.com/jackc/pgx/v5/pgxpool.Pool).Acquire": pooledConn,
+	"(*github.com/jackc/pgx/v5/pgxpool.Pool).Query":   rows,
+	"(*github.com/jackc/pgx/v5/pgxpool.Pool).Begin":   transaction,
+	"(*github.com/jackc/pgx/v5/pgxpool.Pool).BeginTx": transaction,
+
+	"(*go.mongodb.org/mongo-driver/mongo.Collection).Find":         cursor,
+	"(*go.mongodb.org/mongo-driver/mongo.Collection).Aggregate":    cursor,
+	"(*go.mongodb.org/mongo-driver/v2/mongo.Collection).Find":      cursor,
+	"(*go.mongodb.org/mongo-driver/v2/mongo.Collection).Aggregate": cursor,
+
+	"(*cloud.google.com/go/storage.ObjectHandle).NewReader":      objectReader,
+	"(*cloud.google.com/go/storage.ObjectHandle).NewRangeReader": objectReader,
 }
 
 // checkResources reports a file or a database resource that a function gets and
@@ -123,7 +195,7 @@ func (c *checker) checkResource(fn *ssa.Function, call *ssa.Call, r *resource) {
 	for _, ref := range *call.Referrers() {
 		if ext, ok := ref.(*ssa.Extract); ok && ext.Index == 0 {
 			a.value = ext
-		} else if ok {
+		} else if ok && ext.Index == call.Type().(*types.Tuple).Len()-1 {
 			a.err = ext
 		}
 	}
@@ -263,7 +335,10 @@ func (u *resourceUses) visit(v ssa.Value, own bool) {
 			}
 			u.acquisition.addUnknown(x, u.activePhi)
 		case *ssa.Extract:
-			u.visit(x, false)
+			// An error does not use the resource.
+			if !types.Identical(x.Type(), types.Universe.Lookup("error").Type()) {
+				u.visit(x, false)
+			}
 		case *ssa.FieldAddr:
 			if x.X == v {
 				u.visitField(x, own)
@@ -413,7 +488,8 @@ func (u *resourceUses) visitField(fa *ssa.FieldAddr, own bool) {
 			}
 		case *ssa.UnOp:
 			if x.Op == token.MUL && x.X == fa {
-				u.visit(x, false)
+				// The Close method of an ssh.Client is that of its embedded Conn.
+				u.visit(x, own && embedded)
 			} else {
 				u.acquisition.addUnknown(x, u.activePhi)
 			}
@@ -446,45 +522,37 @@ func (u *resourceUses) call(x *ssa.Call, v ssa.Value, own bool) {
 	case own && u.isRelease(&x.Call, v):
 		u.acquisition.addRelease(x, u.activePhi)
 	case x.Call.IsInvoke():
-		if x.Call.Value != v || !isNonEscapingIfaceMethod(x.Call.Method.Name()) {
+		name := x.Call.Method.Name()
+		switch {
+		case x.Call.Value != v:
+			u.acquisition.addUnknown(x, u.activePhi)
+		case own && u.endedBy(x, name):
+		case own && v == u.acquisition.value && name != "Conn":
+			// The resource itself is an interface, such as a net.Conn.
+		case !own && u.resource == grpcConn:
+			// v is a client that uses the connection. A stream that it opens also does.
+			if results := x.Call.Signature().Results(); results.Len() > 1 && types.IsInterface(results.At(0).Type()) {
+				u.visit(x, false)
+			}
+		case !isNonEscapingIfaceMethod(name):
 			u.acquisition.addUnknown(x, u.activePhi)
 		}
 	case callee == nil || callee.Pkg == nil:
 		u.acquisition.addUnknown(x, u.activePhi)
 	case callee.Signature.Recv() != nil && x.Call.Args[0] == v:
 		switch name := callee.Name(); {
-		case own && name == u.done:
-			u.implicitRelease = true
-			for _, ref := range *x.Referrers() {
-				if branch, ok := ref.(*ssa.If); ok {
-					u.acquisition.nothing = append(u.acquisition.nothing, edge{branch.Block(), branch.Block().Succs[1]})
-				} else {
-					u.acquisition.addUnknown(ref, u.activePhi)
-				}
-			}
-		case own && name == u.failed:
-			u.implicitRelease = true
-			u.acquisition.nothing = append(u.acquisition.nothing, nilCheckEdges(x, false)...)
+		case own && u.endedBy(x, name):
 		case own && name == "FS":
 			u.visit(x, false)
 		case own && u.resource == zipReader && name == "Open":
-			// The opened fs.File reads from the zip reader; the error result does not.
-			if x.Referrers() != nil {
-				for _, ref := range *x.Referrers() {
-					if ext, ok := ref.(*ssa.Extract); ok && ext.Index == 1 {
-						continue
-					} else if ok {
-						u.visit(ext, false)
-					} else if _, ok := ref.(*ssa.DebugRef); !ok {
-						u.acquisition.addUnknown(ref, u.activePhi)
-					}
-				}
-			}
-		case own && (name == "Fd" || name == "File" || name == "SyscallConn" || name == "NextResultSet" || name == "Stmt" || name == "NetConn"):
+			u.visit(x, false) // the opened fs.File reads from the zip reader
+		case own && (name == "Fd" || name == "File" || name == "SyscallConn" || name == "NextResultSet" || name == "Stmt" || name == "NetConn" || name == "UnderlyingConn"):
 			// Conservatively treat raw FD/connection handoff (including File(),
 			// e.g. UnixListener socket lifecycle) as escaping.
 			u.acquisition.addUnknown(x, u.activePhi)
 		}
+	case u.resource == grpcConn && strings.HasPrefix(callee.Name(), "New") && strings.HasSuffix(callee.Name(), "Client"):
+		u.visit(x, false) // the generated client of a service
 	case slices.Contains(readers, callee.Pkg.Pkg.Path()):
 		// A Reset method stores the resource into an existing wrapper owned by
 		// the caller. Wrapper constructors (New*, LimitReader, TeeReader,
@@ -507,6 +575,28 @@ func (u *resourceUses) call(x *ssa.Call, v ssa.Value, own bool) {
 	default:
 		u.acquisition.addUnknown(x, u.activePhi)
 	}
+}
+
+// endedBy reports whether the result of x, a call of the method name of the resource,
+// tells if the resource is still open. It records the paths on which it is not.
+func (u *resourceUses) endedBy(x *ssa.Call, name string) bool {
+	switch name {
+	case u.done:
+		u.implicitRelease = true
+		for _, ref := range *x.Referrers() {
+			if branch, ok := ref.(*ssa.If); ok {
+				u.acquisition.nothing = append(u.acquisition.nothing, edge{branch.Block(), branch.Block().Succs[1]})
+			} else {
+				u.acquisition.addUnknown(ref, u.activePhi)
+			}
+		}
+		return true
+	case u.failed:
+		u.implicitRelease = true
+		u.acquisition.nothing = append(u.acquisition.nothing, nilCheckEdges(x, false)...)
+		return true
+	}
+	return false
 }
 
 // classifyHelperCall inspects a same-package helper function to determine
@@ -631,6 +721,13 @@ func (u *resourceUses) releasedIn(lit *ssa.Function, cell ssa.Value) bool {
 				if fv, ok := engine.FieldVar(x); ok && fv.Embedded() {
 					for _, fuse := range *x.Referrers() {
 						if call, ok := fuse.(ssa.CallInstruction); ok && u.isRelease(call.Common(), x) {
+							return true
+						}
+						inner, ok := fuse.(*ssa.UnOp)
+						if ok && inner.Op == token.MUL && slices.ContainsFunc(*inner.Referrers(), func(ref ssa.Instruction) bool {
+							call, ok := ref.(ssa.CallInstruction)
+							return ok && u.isRelease(call.Common(), inner)
+						}) {
 							return true
 						}
 					}
