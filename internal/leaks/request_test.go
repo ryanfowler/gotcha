@@ -3,6 +3,9 @@ package leaks_test
 import (
 	"testing"
 
+	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -115,6 +118,22 @@ func (s *server) GoodWatch(w http.ResponseWriter, r *http.Request) {
 	}()
 }
 
+func (s *server) BadBodyWithCheck(w http.ResponseWriter, r *http.Request) {
+	go func() {
+		s.db.PingContext(r.Context())
+		if r.Context().Err() == nil {
+			io.ReadAll(r.Body) // want "uses the body of the request"
+		}
+	}()
+}
+
+func (s *server) GoodSelfReference(w http.ResponseWriter, r *http.Request) {
+	var ctx context.Context
+	set := func() { ctx = context.WithValue(ctx, "key", "value") }
+	set()
+	go s.db.PingContext(ctx)
+}
+
 func (s *server) GoodLog(w http.ResponseWriter, r *http.Request) {
 	go func() { slog.InfoContext(r.Context(), "created", "path", r.URL.Path) }()
 }
@@ -128,8 +147,21 @@ type message struct{}
 
 func (*message) ProtoMessage() {}
 
-func (s *server) BadRPC(ctx context.Context, in *message) (*message, error) {
+type UnimplementedStoreServer struct{}
+
+type storeServer struct {
+	UnimplementedStoreServer
+	*server
+}
+
+func (s *storeServer) BadRPC(ctx context.Context, in *message) (*message, error) {
 	go s.save3(ctx)
+	return &message{}, nil
+}
+
+// GoodClientRPC does not end a request.
+func (s *server) GoodClientRPC(ctx context.Context, in *message) (*message, error) {
+	go s.save2(ctx)
 	return &message{}, nil
 }
 
@@ -143,4 +175,61 @@ func (s *server) GoodCall(ctx context.Context, name string) (*message, error) {
 	return &message{}, nil
 }
 `)
+}
+
+func TestPooledContext(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"github.com/gin-gonic/gin/gin.go": `package gin
+
+import "net/http"
+
+type Context struct {
+	Request *http.Request
+	Writer  http.ResponseWriter
+}
+
+func (c *Context) Copy() *Context                { return &Context{Request: c.Request} }
+func (c *Context) JSON(code int, body any)       {}
+func (c *Context) Query(key string) string       { return "" }
+`,
+		"p/p.go": `package p
+
+import (
+	"database/sql"
+
+	"github.com/gin-gonic/gin"
+)
+
+func BadQuery(c *gin.Context) {
+	go func() {
+		println(c.Query("name")) // want "uses the context of the web framework"
+	}()
+	c.JSON(200, nil)
+}
+
+func BadContext(db *sql.DB) func(c *gin.Context) {
+	return func(c *gin.Context) {
+		ctx := c.Request.Context()
+		go db.PingContext(ctx) // want "uses the context of the request"
+		c.JSON(200, nil)
+	}
+}
+
+func GoodCopy(c *gin.Context) {
+	cc := c.Copy()
+	go func() { println(cc.Query("name")) }()
+	c.JSON(200, nil)
+}
+
+func GoodValue(c *gin.Context) {
+	name := c.Query("name")
+	go func() { println(name) }()
+}
+`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleRequestUse: true}})
+	analysistest.Run(t, dir, diagOnly(a), "p")
 }

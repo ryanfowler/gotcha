@@ -60,13 +60,32 @@ func handlerPart(p *ssa.Parameter) requestPart {
 	return noPart
 }
 
-// isRPC reports whether fn has the form of a gRPC method:
+// isRPC reports whether fn is a method of a gRPC server:
 //
-//	func(ctx context.Context, in *pb.Request) (*pb.Response, error)
+//	func (s *server) Get(ctx context.Context, in *pb.Request) (*pb.Response, error)
+//
+// A method of a client can have the same form. Only the server embeds a type such as
+// pb.UnimplementedStoreServer.
 func isRPC(fn *ssa.Function) bool {
 	params, results := fn.Signature.Params(), fn.Signature.Results()
-	return fn.Signature.Recv() != nil && params.Len() == 2 && results.Len() == 2 &&
-		isMessage(params.At(1).Type()) && isMessage(results.At(0).Type())
+	if fn.Signature.Recv() == nil || params.Len() != 2 || results.Len() != 2 ||
+		!isMessage(params.At(1).Type()) || !isMessage(results.At(0).Type()) || types.TypeString(results.At(1).Type(), nil) != "error" {
+		return false
+	}
+	t := fn.Signature.Recv().Type()
+	if ptr, ok := t.(*types.Pointer); ok {
+		t = ptr.Elem()
+	}
+	st, ok := t.Underlying().(*types.Struct)
+	if !ok {
+		return false
+	}
+	for i := range st.NumFields() {
+		if f := st.Field(i); f.Embedded() && strings.HasSuffix(f.Name(), "Server") {
+			return true
+		}
+	}
+	return false
 }
 
 // isMessage reports whether t is a type that the protobuf compiler made.
@@ -126,7 +145,7 @@ func (c *checker) checkRequestUse(fn *ssa.Function, start *ssa.Go) {
 	} else {
 		u.examine(start, 0)
 	}
-	if u.use == nil || u.ends {
+	if u.use == nil || u.part == requestCtx && u.ends {
 		return
 	}
 	var what, effect string
@@ -198,7 +217,7 @@ const maxUseCalls = 3
 
 // requestUses finds the first use of a part of a request in a goroutine.
 type requestUses struct {
-	parts map[ssa.Value]requestPart // the parts that the parameters hold
+	parts map[ssa.Value]requestPart // the part that each known value holds
 	seen  map[*ssa.Function]bool
 	use   ssa.Instruction
 	part  requestPart
@@ -210,9 +229,18 @@ type requestUses struct {
 // of returns the part of a request that v holds.
 func (u *requestUses) of(v ssa.Value) requestPart {
 	v = origin(v)
+	part, known := u.parts[v]
+	if !known {
+		u.parts[v] = noPart // a variable can get a value that is made from the variable
+		part = u.find(v)
+		u.parts[v] = part
+	}
+	return part
+}
+
+// find returns the part of a request that v holds, for a value that is not in u.parts.
+func (u *requestUses) find(v ssa.Value) requestPart {
 	switch x := v.(type) {
-	case *ssa.Parameter:
-		return u.parts[x]
 	case *ssa.MakeInterface:
 		return u.of(x.X)
 	case *ssa.ChangeInterface:
@@ -307,9 +335,10 @@ func (u *requestUses) call(common *ssa.CallCommon, depth int) {
 	}
 }
 
-// found records the use of a part.
+// found records the use of a part. A use of the context is only a defect if the goroutine
+// does not examine the context, so a use of another part is better.
 func (u *requestUses) found(instr ssa.Instruction, part requestPart) {
-	if u.use == nil {
+	if u.use == nil || u.part == requestCtx && part != requestCtx {
 		u.use, u.part = instr, part
 	}
 }
