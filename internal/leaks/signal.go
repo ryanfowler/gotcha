@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -70,7 +71,7 @@ func (c *checker) checkMissingSend(fn *ssa.Function, mc *ssa.MakeChan) {
 	if onlyClose {
 		what = "the close of"
 	}
-	c.reportMissing(fn, g.goInstr, g.goFn, signals, recv.Pos(), what+" "+c.name(mc))
+	c.reportMissing(fn, g.goInstr, g.goFn, signals, g.goChan, recv.Pos(), what+" "+c.name(mc))
 }
 
 // checkMissingDone checks a goroutine that calls Done on some of its paths.
@@ -102,13 +103,72 @@ func (c *checker) checkMissingDone(fn *ssa.Function, start *ssa.Go, doneIn map[*
 			}
 		}
 	}
-	if done != nil {
-		c.reportMissing(fn, start, goFn, signals, token.NoPos, "WaitGroup.Done")
+	if done != nil && !addsSometimes(start, done) {
+		c.reportMissing(fn, start, goFn, signals, done.Common().Args[0], token.NoPos, "WaitGroup.Done")
 	}
 }
 
-// reportMissing reports a return of goFn that no signal comes before.
-func (c *checker) reportMissing(fn *ssa.Function, start *ssa.Go, goFn *ssa.Function, signals map[ssa.Instruction]bool, wait token.Pos, what string) {
+// addsSometimes reports whether the starter calls Add before it starts a goroutine,
+// but not each time. The goroutine then calls Done under the same condition:
+//
+//	if ctx != nil {
+//		wg.Add(1)
+//	}
+//	go func() {
+//		if ctx != nil {
+//			defer wg.Done()
+//		}
+//	}()
+func addsSometimes(start *ssa.Go, done ssa.CallInstruction) bool {
+	fn := start.Parent()
+	group := groupOf(done.Common().Args[0], start)
+	sometimes := false
+	adds := func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		return ok && isWaitGroupCall(&call.Call, "Add") && groupOf(call.Call.Args[0], nil) == group
+	}
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			sometimes = sometimes || adds(instr) && engine.MayPrecede(instr, start, nil)
+		}
+	}
+	return sometimes && reachesFromEntry(fn, start, adds, nil)
+}
+
+// groupOf returns a key for the WaitGroup that addr points to: the field, or the
+// variable. If start is not nil, addr is in the function that start runs, and the
+// key is that of the starter.
+func groupOf(addr ssa.Value, start *ssa.Go) any {
+	if field, ok := addr.(*ssa.FieldAddr); ok {
+		if key, ok := engine.ResolveFieldKey(field); ok {
+			return key
+		}
+	}
+	if load, ok := addr.(*ssa.UnOp); ok && load.Op == token.MUL {
+		addr = load.X
+	}
+	if start == nil {
+		return addr
+	}
+	switch x := addr.(type) {
+	case *ssa.FreeVar:
+		if lit, ok := start.Call.Value.(*ssa.MakeClosure); ok {
+			addr = lit.Bindings[slices.Index(x.Parent().FreeVars, x)]
+		}
+	case *ssa.Parameter:
+		addr = start.Call.Args[slices.Index(x.Parent().Params, x)]
+	}
+	if field, ok := addr.(*ssa.FieldAddr); ok {
+		if key, ok := engine.ResolveFieldKey(field); ok {
+			return key
+		}
+	}
+	return addr
+}
+
+// reportMissing reports a return of goFn that no signal comes before. waited is
+// the channel or the WaitGroup in goFn. If it is nil, no code waits.
+func (c *checker) reportMissing(fn *ssa.Function, start *ssa.Go, goFn *ssa.Function, signals map[ssa.Instruction]bool, waited ssa.Value, wait token.Pos, what string) {
 	var signal ssa.Instruction
 	for _, b := range goFn.Blocks {
 		for _, instr := range b.Instrs {
@@ -124,9 +184,11 @@ func (c *checker) reportMissing(fn *ssa.Function, start *ssa.Go, goFn *ssa.Funct
 		call, ok := instr.(*ssa.Call)
 		return signals[instr] || ok && isNoReturnCall(call)
 	}
+	nilEdges := edgesIfNil(goFn, waited)
+	blocked := func(from, to *ssa.BasicBlock) bool { return slices.Contains(nilEdges, edge{from, to}) }
 	for _, b := range goFn.Blocks {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		if !ok || unreachableBlock(b) || !reachesFromEntry(goFn, ret, stop) {
+		if !ok || unreachableBlock(b) || !reachesFromEntry(goFn, ret, stop, blocked) {
 			continue
 		}
 		pos := returnPos(ret)
@@ -151,11 +213,32 @@ func never(ssa.Instruction) bool { return false }
 
 func repeats(instr ssa.Instruction) bool { return engine.Reaches(instr, instr, never, nil) }
 
-// reachesFromEntry reports whether a path from the start of fn leads to ret and
-// executes no instruction for which stop returns true.
-func reachesFromEntry(fn *ssa.Function, ret *ssa.Return, stop func(ssa.Instruction) bool) bool {
+// reachesFromEntry reports whether a path from the start of fn leads to instr and
+// executes no instruction for which stop returns true. The path does not take a
+// blocked edge.
+func reachesFromEntry(fn *ssa.Function, instr ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) bool {
 	first := fn.Blocks[0].Instrs[0]
-	return !stop(first) && (first == ssa.Instruction(ret) || engine.Reaches(first, ret, stop, nil))
+	return !stop(first) && (first == instr || engine.Reaches(first, instr, stop, blocked))
+}
+
+// edgesIfNil returns the edges that fn takes only if v is nil. v can also be the
+// address of the variable that holds the value, or one of its loads.
+func edgesIfNil(fn *ssa.Function, v ssa.Value) []edge {
+	variable := func(v ssa.Value) ssa.Value {
+		if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
+			return load.X
+		}
+		return v
+	}
+	var edges []edge
+	for _, b := range fn.Blocks {
+		for _, succ := range b.Succs {
+			if f, ok := factAfter(b, succ); ok && f.isNilCheck() && f.holds && variable(f.x) == variable(v) {
+				edges = append(edges, edge{b, succ})
+			}
+		}
+	}
+	return edges
 }
 
 // returnPos returns the position of ret. The end of a function has no return

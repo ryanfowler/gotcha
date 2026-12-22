@@ -44,6 +44,9 @@ func factOf(cond ssa.Value, holds bool) (fact, bool) {
 		cond, holds = not.X, !holds
 	}
 	if cmp, ok := cond.(*ssa.BinOp); ok && !isFloat(cmp.X.Type()) && !isFloat(cmp.Y.Type()) {
+		if isNilConst(cmp.X) && (cmp.Op == token.EQL || cmp.Op == token.NEQ) {
+			return fact{token.EQL, cmp.Y, cmp.X, holds == (cmp.Op == token.EQL)}, true
+		}
 		switch cmp.Op {
 		case token.EQL:
 			return fact{token.EQL, cmp.X, cmp.Y, holds}, true
@@ -69,7 +72,12 @@ func isFloat(t types.Type) bool {
 
 // contradicts reports whether f and g cannot both be true.
 func (f fact) contradicts(g fact) bool {
-	if f.op != g.op || f.holds == g.holds {
+	return f.holds != g.holds && f.sameQuestion(g)
+}
+
+// sameQuestion reports whether f and g are about the same comparison or bool.
+func (f fact) sameQuestion(g fact) bool {
+	if f.op != g.op {
 		return false
 	}
 	if f.y == nil || g.y == nil {
@@ -77,6 +85,171 @@ func (f fact) contradicts(g fact) bool {
 	}
 	return sameValue(f.x, g.x) && sameValue(f.y, g.y) ||
 		f.op == token.EQL && sameValue(f.x, g.y) && sameValue(f.y, g.x)
+}
+
+// isNilCheck reports whether f is about the comparison "x == nil".
+func (f fact) isNilCheck() bool {
+	return f.op == token.EQL && isNilConst(f.y)
+}
+
+func isNilConst(v ssa.Value) bool {
+	k, ok := v.(*ssa.Const)
+	return ok && k.IsNil()
+}
+
+// truthOf returns the fact that is true if v is true, or if v is nil. It returns
+// false if v is not a bool and cannot be nil.
+func truthOf(v ssa.Value) (fact, bool) {
+	if isBasic(v.Type(), types.IsBoolean) {
+		return factOf(v, true)
+	}
+	switch v.Type().Underlying().(type) {
+	case *types.Pointer, *types.Interface:
+		return fact{op: token.EQL, x: v, y: ssa.NewConst(nil, v.Type()), holds: true}, true
+	}
+	return fact{}, false
+}
+
+// phiFacts holds what a path knows about each phi of testedPhis: that it is
+// true or nil, or that it is not. It is comparable, and is thus a part of the
+// state of a path.
+type phiFacts struct{ yes, no uint32 }
+
+const maxTestedPhis = 32
+
+func (p phiFacts) forget(i int) phiFacts {
+	return phiFacts{p.yes &^ (1 << i), p.no &^ (1 << i)}
+}
+
+func (p phiFacts) learn(i int, truth bool) phiFacts {
+	if truth {
+		p.yes |= 1 << i
+	} else {
+		p.no |= 1 << i
+	}
+	return p
+}
+
+// enter returns what a path knows about the tested phis after the step e. The
+// function answer tells what the path knows before the step. If paths meet, the
+// answer is that of the first one.
+func enter(phis phiFacts, tested []testedPhi, e edge, answer func(fact) (holds, known bool)) phiFacts {
+	after, branches := factAfter(e[0], e[1])
+	next := phis
+	for i, t := range tested {
+		phi := t.phi
+		if !t.live[e[1].Index] {
+			next = next.forget(i)
+			continue
+		}
+		if phi.Block() != e[1] {
+			continue
+		}
+		next = next.forget(i)
+		f, ok := truthOf(phi.Edges[slices.Index(e[1].Preds, e[0])])
+		if !ok || e[0].Succs[0] == e[0].Succs[len(e[0].Succs)-1] && len(e[0].Succs) > 1 {
+			continue
+		}
+		holds, known := after.holds, branches && after.sameQuestion(f)
+		if !known {
+			holds, known = answer(f)
+		}
+		if known {
+			next = next.learn(i, holds == f.holds)
+		}
+	}
+	return next
+}
+
+// testedPhis returns the phis that a branch of fn compares with nil or uses as
+// a bool, and the phis that give them a value. A path that knows which edge set
+// such a phi knows which side of the branch comes next:
+//
+//	if err == nil {
+//		err = f.Close()
+//	}
+//	if err != nil { ... } // f can be open
+func testedPhis(fn *ssa.Function) []testedPhi {
+	var phis []testedPhi
+	// use records that the fact f, which a branch in b or a phi after b uses, can
+	// be about a phi.
+	use := func(f fact, b *ssa.BasicBlock) {
+		phi, ok := f.x.(*ssa.Phi)
+		if !ok || f.y != nil && !f.isNilCheck() {
+			return
+		}
+		i := slices.IndexFunc(phis, func(t testedPhi) bool { return t.phi == phi })
+		if i < 0 {
+			if len(phis) == maxTestedPhis {
+				return
+			}
+			i = len(phis)
+			phis = append(phis, testedPhi{phi, make([]bool, len(fn.Blocks))})
+		}
+		for work := []*ssa.BasicBlock{b}; len(work) > 0; {
+			b := work[len(work)-1]
+			work = work[:len(work)-1]
+			if !phis[i].live[b.Index] {
+				phis[i].live[b.Index] = true
+				work = append(work, b.Preds...)
+			}
+		}
+	}
+	for _, b := range fn.Blocks {
+		if len(b.Succs) == 2 {
+			if f, ok := factAfter(b, b.Succs[0]); ok {
+				use(f, b)
+			}
+		}
+	}
+	for i := 0; i < len(phis); i++ {
+		phi := phis[i].phi
+		for j, v := range phi.Edges {
+			if f, ok := truthOf(v); ok {
+				use(f, phi.Block().Preds[j])
+			}
+		}
+	}
+	return phis
+}
+
+// testedPhi is a phi whose value a branch examines.
+type testedPhi struct {
+	phi *ssa.Phi
+	// live holds, by block index, the blocks from which the function can get to
+	// such a branch. After them, the value is of no interest, and paths that differ
+	// only in it are the same.
+	live []bool
+}
+
+// answer returns whether the comparison or bool of f is true, without regard to
+// f.holds, if its operands or the known phis tell.
+func (f fact) answer(phis phiFacts, tested []testedPhi) (holds, known bool) {
+	if f.y != nil && !f.isNilCheck() {
+		return false, false
+	}
+	switch x := f.x.(type) {
+	case *ssa.Const:
+		if f.y == nil {
+			return boolConstVal(x)
+		}
+		return x.IsNil(), true
+	case *ssa.Phi:
+		if i := slices.IndexFunc(tested, func(t testedPhi) bool { return t.phi == x }); i >= 0 {
+			return phis.yes&(1<<i) != 0, (phis.yes|phis.no)&(1<<i) != 0
+		}
+	case *ssa.MakeInterface, *ssa.Alloc, *ssa.MakeClosure, *ssa.Function, *ssa.Global, *ssa.FieldAddr:
+		return false, f.y != nil
+	case *ssa.Call:
+		// These functions always make an error.
+		if callee := x.Call.StaticCallee(); callee != nil && f.y != nil {
+			switch callee.RelString(nil) {
+			case "errors.New", "fmt.Errorf":
+				return false, true
+			}
+		}
+	}
+	return false, false
 }
 
 // implied returns a fact about the last operand of "a || b" or "a && b", if f

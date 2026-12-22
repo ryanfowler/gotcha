@@ -328,3 +328,246 @@ func BadRetry(c, other *http.Client, req *http.Request) (int, error) {
 }
 `)
 }
+
+// TestMergedErrors has errors that more than one call can set. The path tells
+// which call set the error, and thus whether the resource is open.
+func TestMergedErrors(t *testing.T) {
+	runRule(t, report.RuleResourceLeak, `package p
+
+import (
+	"errors"
+	"net"
+	"os"
+)
+
+func GoodCloseSetsError(path string) error {
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	if _, err = f.WriteString("text"); err == nil {
+		err = f.Close()
+	}
+	if err != nil {
+		f.Close()
+		return err
+	}
+	return nil
+}
+
+func BadCloseSetsError(path string) error {
+	f, err := os.Create(path) // want "is not closed if the function returns"
+	if err != nil {
+		return err
+	}
+	if _, err = f.WriteString("text"); err == nil {
+		err = f.Close()
+	}
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+func GoodChmod(path string) (*os.File, error) {
+	f, err := os.Create(path)
+	if err == nil {
+		err = f.Chmod(0o600)
+		if err != nil {
+			f.Close()
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return f, nil
+}
+
+func BadChmod(path string) (*os.File, error) {
+	f, err := os.Create(path) // want "is not closed if the function returns"
+	if err == nil {
+		err = f.Chmod(0o600)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return f, nil
+}
+
+var errAddr = errors.New("no address")
+
+func GoodDialRetry(addrs []string) (net.Conn, error) {
+	var conn net.Conn
+	last := errAddr
+	for _, a := range addrs {
+		conn, last = net.Dial("tcp", a)
+		if last == nil {
+			break
+		}
+	}
+	if last != nil {
+		return nil, last
+	}
+	return conn, nil
+}
+
+func BadManyFlags(path string, n int) error {
+	f, err := os.Open(path) // want "is not closed if the function returns"
+	if err != nil {
+		return err
+	}
+	_, _ = f.Seek(1, 0)
+	ok0 := false
+	if n&1 != 0 {
+		ok0 = true
+	}
+	if ok0 {
+		println(0)
+	}
+	ok1 := false
+	if n&2 != 0 {
+		ok1 = true
+	}
+	if ok1 {
+		println(1)
+	}
+	ok2 := false
+	if n&4 != 0 {
+		ok2 = true
+	}
+	if ok2 {
+		println(2)
+	}
+	ok3 := false
+	if n&8 != 0 {
+		ok3 = true
+	}
+	if ok3 {
+		println(3)
+	}
+	ok4 := false
+	if n&16 != 0 {
+		ok4 = true
+	}
+	if ok4 {
+		println(4)
+	}
+	ok5 := false
+	if n&32 != 0 {
+		ok5 = true
+	}
+	if ok5 {
+		println(5)
+	}
+	ok6 := false
+	if n&64 != 0 {
+		ok6 = true
+	}
+	if ok6 {
+		println(6)
+	}
+	ok7 := false
+	if n&128 != 0 {
+		ok7 = true
+	}
+	if ok7 {
+		println(7)
+	}
+	ok8 := false
+	if n&256 != 0 {
+		ok8 = true
+	}
+	if ok8 {
+		println(8)
+	}
+	ok9 := false
+	if n&512 != 0 {
+		ok9 = true
+	}
+	if ok9 {
+		println(9)
+	}
+	ok10 := false
+	if n&1024 != 0 {
+		ok10 = true
+	}
+	if ok10 {
+		println(10)
+	}
+	ok11 := false
+	if n&2048 != 0 {
+		ok11 = true
+	}
+	if ok11 {
+		println(11)
+	}
+	ok12 := false
+	if n&4096 != 0 {
+		ok12 = true
+	}
+	if ok12 {
+		println(12)
+	}
+	ok13 := false
+	if n&8192 != 0 {
+		ok13 = true
+	}
+	if ok13 {
+		println(13)
+	}
+	return nil
+}
+
+func GoodFlag(path string) (*os.File, error) {
+	f, err := os.Open(path)
+	failed := err != nil
+	if !failed {
+		if _, err := f.Seek(1, 0); err != nil {
+			f.Close()
+			failed = true
+		}
+	}
+	if failed {
+		return nil, errAddr
+	}
+	return f, nil
+}
+`)
+	runRule(t, report.RuleHTTPBodyLeak, `package p
+
+import "net/http"
+
+func GoodRetry(c *http.Client, req *http.Request) (*http.Response, error) {
+	var resp *http.Response
+	var last error
+	for i := 0; i < 3; i++ {
+		resp, last = c.Do(req)
+		if last == nil && resp.StatusCode == 200 {
+			break
+		}
+		if resp != nil {
+			resp.Body.Close()
+		}
+	}
+	if last != nil {
+		return nil, last
+	}
+	return resp, nil
+}
+
+func GoodChallenge(c *http.Client, req *http.Request, retry bool) error {
+	resp, err := c.Do(req)
+	if err == nil && retry && resp.StatusCode == 401 {
+		if v := resp.Header.Get("Challenge"); v != "" {
+			resp.Body.Close()
+			resp, err = c.Do(req)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	return nil
+}
+`)
+}

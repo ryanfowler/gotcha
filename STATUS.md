@@ -108,8 +108,32 @@ contain them now. One is a listener in the function `main` of a command. The oth
 file that a loop gives to its worker goroutines. The program uses both until it ends.
 
 The corrected version does not report these findings on new copies of the projects. It
-reports all their other findings. The precision of the corrected version on new
-projects is not known.
+reports all their other findings.
+
+A second first run, with that version, used 137 other projects. The analysis gave a report
+for 130 of them:
+
+| Rules | Findings | In correct code | Not certain |
+| --- | --- | --- | --- |
+| Races and locks | 94 | 7 (7%) | 4 |
+| Goroutine leaks | 8 | 0 | 0 |
+| `http-body-leak` | 61 | 4 (7%) | 0 |
+| `resource-leak` | 69 | 1 (1%) | 0 |
+| `missing-signal` (opt-in) | 3 | 3 | 0 |
+
+One project, CLIProxyAPI, has 44 of the race and lock findings: request handlers read the
+configuration while other requests replace it. Without that project, 6 of 50 race and lock
+findings are in correct code (12%). Thus the race and lock rules do not meet the target yet.
+Each cause got a correction:
+
+- An error that more than one call can set, when its value tells whether the resource is
+  open (ARTEX, pansou, posting).
+- A `sync.Once` of another package that already ran (hey).
+- An object that only a local map holds (infracost).
+- A method that changes its copy of the receiver (gastown).
+- The read side of a connection, when the lock protects only the writes (CLIProxyAPI).
+- A goroutine that signals only if there is a channel or a group to signal, or only if the
+  starter called `Add` (crush, esbuild, fscan).
 
 `atomic-align-32` gave 99 findings, and 67 of them were in gh-ost for 14 fields. The rule
 now gives one finding for each field.

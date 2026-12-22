@@ -147,3 +147,135 @@ func (d *Bad) once() bool {
 	cfg.Rules = map[string]bool{report.RuleWriteUnderRLock: true, report.RuleUnlockedFieldAccess: true}
 	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "pointer", "start")
 }
+
+// TestMethodChangesCopy has methods with a value receiver that change their copy
+// through a method with a pointer receiver.
+func TestMethodChangesCopy(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"style/a.go": `package style
+
+type Style struct {
+	width int
+	tags  map[string]bool
+	uses  *int
+}
+
+func (s *Style) unset()           { s.width = 0 }
+func (s *Style) reset()           { s.unset() }
+func (s *Style) tag(name string)  { s.tags[name] = true }
+func (s Style) Render() string    { s.reset(); return "" }
+func (s Style) RenderTag() string { s.tag("x"); return "" }
+func (s *Style) Resize(n int)     { s.width = n }
+func (s Style) RenderOne() string { s.count(true, new(int)); return "" }
+
+func (s *Style) count(own bool, other *int) {
+	p := s.uses
+	if !own {
+		p = other
+	}
+	s.width = *p
+	*p = 1
+	*s.uses = 2
+}
+`,
+		"view/a.go": `package view
+
+import (
+	"style"
+	"sync"
+)
+
+type Safe struct {
+	mu    sync.RWMutex
+	style style.Style
+}
+
+func (v *Safe) Resize(n int) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.style.Resize(n)
+}
+
+func (v *Safe) View() string {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.style.Render()
+}
+
+type Bad struct {
+	mu    sync.RWMutex
+	style style.Style
+}
+
+func (v *Bad) Resize(n int) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.style.Resize(n)
+}
+
+func (v *Bad) View() string {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.style.RenderTag() // want "written while holding only a read lock"
+}
+
+func (v *Bad) ViewOne() string {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.style.RenderOne() // want "written while holding only a read lock"
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{report.RuleWriteUnderRLock: true}
+	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "view")
+}
+
+// TestConnection has a lock for the writes to a connection. Its reads need none.
+func TestConnection(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"ws/a.go": `package ws
+
+import "time"
+
+type Conn struct{ reads, writes int }
+
+func (c *Conn) NextReader() int                  { c.reads++; return c.reads }
+func (c *Conn) WriteMessage(b []byte)            { c.writes++ }
+func (c *Conn) SetReadDeadline(time.Time) error  { return nil }
+func (c *Conn) SetWriteDeadline(time.Time) error { return nil }
+`,
+		"peer/a.go": `package peer
+
+import (
+	"sync"
+	"ws"
+)
+
+type Peer struct {
+	mu   sync.Mutex
+	conn *ws.Conn
+}
+
+func (p *Peer) Text(b []byte)  { p.mu.Lock(); defer p.mu.Unlock(); p.conn.WriteMessage(b) }
+func (p *Peer) Bytes(b []byte) { p.mu.Lock(); defer p.mu.Unlock(); p.conn.WriteMessage(b) }
+func (p *Peer) Ping()          { p.mu.Lock(); defer p.mu.Unlock(); p.conn.WriteMessage(nil) }
+func (p *Peer) Pong()          { p.mu.Lock(); defer p.mu.Unlock(); p.conn.WriteMessage(nil) }
+func (p *Peer) Open()          { p.mu.Lock(); defer p.mu.Unlock(); p.conn.WriteMessage(nil) }
+func (p *Peer) Flush()         { p.mu.Lock(); defer p.mu.Unlock(); p.conn.WriteMessage(nil) }
+func (p *Peer) Read() int      { return p.conn.NextReader() }
+func (p *Peer) End()           { p.conn.WriteMessage(nil) } // want "is written without holding"
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
+	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "peer")
+}

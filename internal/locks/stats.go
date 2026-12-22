@@ -1213,8 +1213,9 @@ func (r *runner) ownObject(f *fieldStats) bool {
 // pointer field f that is never reassigned after construction (every post-init
 // write is a Pointee mutation of the referenced object and the owning struct
 // has no whole-struct overwrites), and a only uses the loaded pointer for a
-// nil comparison or to access a non-pointer sync-primitive or non-reassigned
-// channel field (such as <-c.entriesExpiryHeap.NotifyCh).
+// nil comparison, to access a non-pointer sync-primitive or non-reassigned
+// channel field (such as <-c.entriesExpiryHeap.NotifyCh), or to read from a
+// connection.
 func (r *runner) safePointeeOnlyRead(s *structStats, f *fieldStats, a *access) bool {
 	if a.touch.Kind == accessWrite || f.v == nil || f.v.Exported() {
 		return false
@@ -1246,6 +1247,11 @@ func (r *runner) safePointeeOnlyRead(s *structStats, f *fieldStats, a *access) b
 			}
 		case *ssa.FieldAddr:
 			if u.X != load || !r.isSafePointeeSyncField(f, u) {
+				return false
+			}
+		case *ssa.Call:
+			callee := u.Call.StaticCallee()
+			if callee == nil || !lockset.ReadsConnection(callee, r.pass.Pkg) || u.Call.Args[0] != load || slices.Contains(u.Call.Args[1:], ssa.Value(load)) {
 				return false
 			}
 		default:
