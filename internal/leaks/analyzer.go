@@ -5,6 +5,10 @@
 //     local unbuffered channel while the caller can return without receiving, or
 //     waits for a value or a close of a local channel that the caller can
 //     leave open;
+//   - missing-signal: a goroutine can return without the signal that other code
+//     waits for;
+//   - shutdown-without-wait: a server shuts down without a wait for its active
+//     requests;
 //   - http-body-leak: an *http.Response.Body from net/http is not closed on a
 //     successful return path;
 //   - resource-leak: a file, root directory, zip reader, network connection or
@@ -66,6 +70,8 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"or a close that its caller does not supply.\n" +
 			"missing-signal: a goroutine can return without the signal that other code\n" +
 			"waits for.\n" +
+			"shutdown-without-wait: a server shuts down without a wait for its active\n" +
+			"requests.\n" +
 			"http-body-leak: an *http.Response.Body is not closed on a return path.\n" +
 			"resource-leak: a file, root, zip reader, network/packet connection or listener,\n" +
 			"or database resource is not closed on a return path.\n" +
@@ -91,6 +97,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleMissingSignal) {
 				c.checkMissingSignals()
+			}
+			if cfg.enabled(report.RuleShutdownWait) {
+				c.checkShutdowns()
 			}
 			if cfg.enabled(report.RuleHTTPBodyLeak) {
 				c.checkHTTPBodyLeaks()

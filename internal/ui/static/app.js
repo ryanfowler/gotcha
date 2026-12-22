@@ -19,6 +19,7 @@ const LOCK_RULES = [
 const LEAK_RULES = [
   "goroutine-leak",
   "missing-signal",
+  "shutdown-without-wait",
   "http-body-leak",
   "resource-leak",
   "defer-in-loop",

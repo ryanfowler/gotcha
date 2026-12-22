@@ -1,0 +1,247 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+func TestShutdownDoneContext(t *testing.T) {
+	runRule(t, report.RuleShutdownWait, `package p
+
+import (
+	"context"
+	"net/http"
+	"os/signal"
+	"syscall"
+	"time"
+)
+
+type app struct {
+	ctx context.Context
+	srv *http.Server
+}
+
+func BadSame(ctx context.Context, srv *http.Server) {
+	<-ctx.Done()
+	srv.Shutdown(ctx) // want "the context of Shutdown is already done at p.go:17"
+}
+
+func BadChild(ctx context.Context, srv *http.Server) {
+	go func() {
+		<-ctx.Done()
+		c, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		srv.Shutdown(c) // want "already done at p.go:23"
+	}()
+}
+
+func BadSelect(ctx context.Context, srv *http.Server, errs chan error) error {
+	select {
+	case err := <-errs:
+		return err
+	case <-ctx.Done():
+		return srv.Shutdown(ctx) // want "already done"
+	}
+}
+
+func BadCanceled(srv *http.Server, stop chan bool) {
+	ctx, cancel := context.WithCancel(context.Background())
+	<-stop
+	cancel()
+	srv.Shutdown(ctx) // want "already done"
+}
+
+func BadSignal(srv *http.Server) {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+	defer stop()
+	go srv.ListenAndServe()
+	<-ctx.Done()
+	srv.Shutdown(ctx) // want "already done"
+}
+
+func (a *app) BadField() {
+	<-a.ctx.Done()
+	a.srv.Shutdown(a.ctx) // want "already done"
+}
+
+func GoodNew(ctx context.Context, srv *http.Server) {
+	<-ctx.Done()
+	c, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	srv.Shutdown(c)
+}
+
+func GoodWithoutCancel(ctx context.Context, srv *http.Server) {
+	<-ctx.Done()
+	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	srv.Shutdown(c)
+}
+
+func GoodOtherCase(ctx context.Context, srv *http.Server, stop chan bool) {
+	select {
+	case <-stop:
+	case <-ctx.Done():
+	}
+	srv.Shutdown(ctx)
+}
+
+func GoodReassigned(ctx context.Context, srv *http.Server) {
+	<-ctx.Done()
+	ctx = context.Background()
+	srv.Shutdown(ctx)
+}
+
+func GoodStopSignal(srv *http.Server) {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+	<-ctx.Done()
+	stop()
+	c, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	srv.Shutdown(c)
+}
+`)
+}
+
+func TestShutdownInMain(t *testing.T) {
+	const imports = `package main
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"sync"
+)
+
+var (
+	_ = errors.Is
+	_ sync.WaitGroup
+	_ = log.Println
+)
+
+func signals() chan os.Signal {
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, os.Interrupt)
+	return ch
+}
+
+`
+	for name, body := range map[string]string{
+		"return": `func main() {
+	srv := &http.Server{}
+	go func() {
+		<-signals()
+		srv.Shutdown(context.Background()) // want "the program then ends at p.go"
+	}()
+	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
+		log.Fatal(err)
+	}
+}`,
+		"exit": `func main() {
+	srv := &http.Server{}
+	go func() {
+		<-signals()
+		srv.Shutdown(context.Background()) // want "the program then ends at p.go"
+	}()
+	if err := srv.ListenAndServe(); err != nil {
+		log.Fatal(err)
+	}
+	select {}
+}`,
+		"function": `func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
+	srv := &http.Server{}
+	go func() {
+		<-signals()
+		srv.Shutdown(context.Background()) // want "the program then ends at p.go"
+	}()
+	return srv.ListenAndServe()
+}`,
+		"waits": `func main() {
+	srv := &http.Server{}
+	done := make(chan bool)
+	go func() {
+		<-signals()
+		srv.Shutdown(context.Background())
+		close(done)
+	}()
+	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		log.Println(err)
+		return
+	}
+	<-done
+}`,
+		"nil": `func main() {
+	srv := &http.Server{}
+	done := make(chan bool)
+	go func() {
+		<-signals()
+		srv.Shutdown(context.Background())
+		close(done)
+	}()
+	err := srv.ListenAndServe()
+	if err != nil && err != http.ErrServerClosed {
+		log.Fatal(err)
+	}
+	if err == nil {
+		return
+	}
+	<-done
+}`,
+		"deferred": `func main() {
+	srv := &http.Server{}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	defer wg.Wait()
+	go func() {
+		defer wg.Done()
+		<-signals()
+		srv.Shutdown(context.Background())
+	}()
+	srv.ListenAndServe()
+}`,
+		"caller waits": `func main() {
+	var wg sync.WaitGroup
+	run(&wg)
+	finish(&wg)
+}
+
+func finish(wg *sync.WaitGroup) { wg.Wait() }
+
+func run(wg *sync.WaitGroup) {
+	srv := &http.Server{}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-signals()
+		srv.Shutdown(context.Background())
+	}()
+	srv.ListenAndServe()
+}`,
+		"goroutine serves": `func main() {
+	srv := &http.Server{}
+	go func() { srv.ListenAndServe() }()
+	<-signals()
+	srv.Shutdown(context.Background())
+}`,
+		"other server": `func main() {
+	admin, srv := &http.Server{}, &http.Server{}
+	go func() {
+		<-signals()
+		admin.Shutdown(context.Background())
+	}()
+	srv.ListenAndServe()
+}`,
+	} {
+		t.Run(name, func(t *testing.T) { runRule(t, report.RuleShutdownWait, imports+body+"\n") })
+	}
+}
