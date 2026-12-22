@@ -70,6 +70,59 @@ func After(ids []string) []view {
 	return views
 }
 
+// The goroutines can still run after their loop.
+func SecondLoop(ids []string) []view {
+	views := make([]view, len(ids))
+	var wg sync.WaitGroup
+	for i := range views {
+		wg.Add(1)
+		go func(v *view) {
+			defer wg.Done()
+			v.visible = v.id != ""
+		}(&views[i])
+	}
+	for i := range views {
+		views[i].id = ids[i] // want "no lock or synchronization orders the two accesses"
+	}
+	wg.Wait()
+	return views
+}
+
+func SecondLoopPointers(ids []string) []*view {
+	views := make([]*view, len(ids))
+	for i := range views {
+		views[i] = &view{}
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < len(views); i++ {
+		wg.Add(1)
+		go func(v *view) {
+			defer wg.Done()
+			v.visible = v.id != ""
+		}(views[i])
+	}
+	for i := 0; i < len(views); i++ {
+		views[i].id = ids[i] // want "no lock or synchronization orders the two accesses"
+	}
+	wg.Wait()
+	return views
+}
+
+func AfterLoop(ids []string) []view {
+	views := make([]view, len(ids))
+	var wg sync.WaitGroup
+	for i := range views {
+		wg.Add(1)
+		go func(v *view) {
+			defer wg.Done()
+			v.visible = v.id != ""
+		}(&views[i])
+	}
+	views[0].id = "first" // want "no lock or synchronization orders the two accesses"
+	wg.Wait()
+	return views
+}
+
 // Each iteration writes the same element.
 func Same(ids []string) []view {
 	views := make([]view, 1)

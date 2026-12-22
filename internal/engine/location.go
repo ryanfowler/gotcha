@@ -428,10 +428,17 @@ func (lc Locator) locateLoaded(load *ssa.UnOp) (Location, bool) {
 }
 
 // elementBirth returns the instruction after which the code uses another element: the
-// step of the index if a loop increases it, and otherwise instr.
+// start of the body of the loop that increases the index, and otherwise instr. The head of
+// the loop is not correct, because it also runs before the code after the loop.
 func elementBirth(idx *ssa.IndexAddr, instr ssa.Instruction) ssa.Instruction {
-	if step, ok := idx.Index.(ssa.Instruction); ok && sliceIndexStep(idx) != "[?]" {
-		return step
+	step, ok := idx.Index.(ssa.Instruction)
+	if !ok || sliceIndexStep(idx) == "[?]" {
+		return instr
+	}
+	for _, body := range step.Block().Succs {
+		if body != step.Block() && body.Dominates(idx.Block()) {
+			return body.Instrs[0]
+		}
 	}
 	return instr
 }

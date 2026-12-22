@@ -531,9 +531,10 @@ Four rules of this work are opt-in:
 
 ### Rules that the user names
 
-`TestPrecisionOptIn` names the four rules above and the six opt-in rules on 15 corpus
-projects. The file `cmd/gotcha/testdata/precision_optin.json` records the review of each
-finding. The 2 findings whose review was not certain count as correct code.
+`TestPrecisionOptIn` names each opt-in rule, and the rules that a default run reports only with
+support, on 15 corpus projects. The file `cmd/gotcha/testdata/precision_optin.json` records the
+review of each finding. The 2 findings whose review was not certain count as correct code.
+The rules without a line in the table have no finding there.
 
 | Rule | Findings | Real defects |
 | --- | --- | --- |
