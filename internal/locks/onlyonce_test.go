@@ -328,6 +328,43 @@ func (c *cursor) Next() {
 	}
 }
 
+// The iterator has the mutex of the list.
+type borrower struct {
+	mu    *sync.RWMutex
+	items []int
+	i     int
+}
+
+func (l *list) borrow() *borrower { return &borrower{mu: &l.mu, items: l.items} }
+
+func (b *borrower) Next() bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if b.i+1 >= len(b.items) {
+		return false
+	}
+	b.i++
+	return true
+}
+
+type sharer struct {
+	mu    *sync.RWMutex
+	items []int
+	i     int
+}
+
+func share(items []int) *sharer { return &sharer{mu: new(sync.RWMutex), items: items} }
+
+func (s *sharer) Next() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.i+1 >= len(s.items) {
+		return false
+	}
+	s.i++ // want "written while holding only a read lock"
+	return true
+}
+
 type own struct {
 	mu   sync.RWMutex
 	done bool
@@ -427,4 +464,100 @@ func (c *cache) Check() bool {
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleWriteUnderRLock: true, report.RuleUnlockedFieldAccess: true}
 	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "list", "upgrade")
+}
+
+// TestOnlyReceives checks a connection with a lock for the goroutines that send.
+func TestOnlyReceives(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"wire/wire.go": `package wire
+
+type Conn struct {
+	in, out []byte
+	header  int
+}
+
+func (c *Conn) Receive() byte { c.header++; c.in = c.in[1:]; return c.in[0] }
+func (c *Conn) Send(b byte)   { c.out = append(c.out, b) }
+func (c *Conn) Flush()        { c.out = c.out[:0] }
+`,
+		"p/p.go": `package p
+
+import (
+	"sync"
+	"wire"
+)
+
+type relay struct {
+	sendMu sync.Mutex
+	conn   *wire.Conn
+}
+
+func (r *relay) receive() {
+	for r.conn.Receive() != 0 {
+	}
+}
+
+func (r *relay) A() { r.sendMu.Lock(); defer r.sendMu.Unlock(); r.conn.Send(1); r.conn.Flush() }
+func (r *relay) B() { r.sendMu.Lock(); defer r.sendMu.Unlock(); r.conn.Send(2) }
+func (r *relay) C() { r.sendMu.Lock(); defer r.sendMu.Unlock(); r.conn.Send(3) }
+func (r *relay) D() { r.sendMu.Lock(); defer r.sendMu.Unlock(); r.conn.Send(4) }
+
+func start() *relay {
+	r := &relay{conn: new(wire.Conn)}
+	go r.receive()
+	return r
+}
+
+// The lock is also for the goroutines that receive.
+type both struct {
+	mu   sync.Mutex
+	conn *wire.Conn
+}
+
+func (r *both) receive() {
+	for r.conn.Receive() != 0 { // want "field both.conn is written without holding both.mu"
+	}
+}
+
+func (r *both) A() { r.mu.Lock(); defer r.mu.Unlock(); r.conn.Send(1); r.conn.Flush() }
+func (r *both) B() { r.mu.Lock(); defer r.mu.Unlock(); r.conn.Receive() }
+func (r *both) C() { r.mu.Lock(); defer r.mu.Unlock(); r.conn.Send(3) }
+func (r *both) D() { r.mu.Lock(); defer r.mu.Unlock(); r.conn.Send(4) }
+
+func startBoth() *both {
+	r := &both{conn: new(wire.Conn)}
+	go r.receive()
+	return r
+}
+
+type sender struct {
+	sendMu sync.Mutex
+	conn   *wire.Conn
+}
+
+func (r *sender) ping() {
+	r.conn.Send(0) // want "field sender.conn is written without holding sender.sendMu"
+}
+
+func (r *sender) A() { r.sendMu.Lock(); defer r.sendMu.Unlock(); r.conn.Send(1); r.conn.Flush() }
+func (r *sender) B() { r.sendMu.Lock(); defer r.sendMu.Unlock(); r.conn.Send(2) }
+func (r *sender) C() { r.sendMu.Lock(); defer r.sendMu.Unlock(); r.conn.Send(3) }
+func (r *sender) D() { r.sendMu.Lock(); defer r.sendMu.Unlock(); r.conn.Send(4) }
+
+func startSender() *sender {
+	r := &sender{conn: new(wire.Conn)}
+	go r.ping()
+	return r
+}
+
+var _, _, _ = start, startBoth, startSender
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
+	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }

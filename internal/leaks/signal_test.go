@@ -304,6 +304,39 @@ func (t *T) BadField() {
 	}()
 }
 
+func (s *S) serve() {
+	if s == nil {
+		return
+	}
+	defer s.wg.Done()
+	_, _ = work()
+}
+
+func (s *S) tryServe() {
+	if s == nil {
+		return
+	}
+	if _, err := work(); err != nil {
+		return // want "can return here without WaitGroup.Done"
+	}
+	s.wg.Done()
+}
+
+// The receiver is not nil.
+func GoodNewObject() *S {
+	s := &S{}
+	s.wg.Add(1)
+	go s.serve()
+	return s
+}
+
+func BadNewObject() *S {
+	s := &S{}
+	s.wg.Add(1)
+	go s.tryServe()
+	return s
+}
+
 type options struct{ wg *sync.WaitGroup }
 
 var kept *options

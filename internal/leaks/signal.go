@@ -225,6 +225,11 @@ func (c *checker) reportMissing(fn *ssa.Function, start *ssa.Go, goFn *ssa.Funct
 		return signals[instr] || ok && isNoReturnCall(call)
 	}
 	nilEdges := edgesIfNil(goFn, waited)
+	for i, arg := range start.Call.Args {
+		if _, object := arg.(*ssa.Alloc); object && i < len(goFn.Params) {
+			nilEdges = append(nilEdges, edgesIfNil(goFn, goFn.Params[i])...)
+		}
+	}
 	blocked := func(from, to *ssa.BasicBlock) bool { return slices.Contains(nilEdges, edge{from, to}) }
 	for _, b := range goFn.Blocks {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)

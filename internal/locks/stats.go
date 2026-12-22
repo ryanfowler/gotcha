@@ -1221,7 +1221,7 @@ func (r *runner) ofOtherObject(a *access, g guardID) bool {
 	}
 	t := deref(a.touch.Addr.X.Type())
 	path := splitPath(g.name)
-	for _, name := range path[:max(len(path)-1, 0)] {
+	for depth, name := range path {
 		st, ok := t.Underlying().(*types.Struct)
 		if !ok {
 			return false
@@ -1233,6 +1233,9 @@ func (r *runner) ofOtherObject(a *access, g guardID) bool {
 		if i == st.NumFields() {
 			return false
 		}
+		if depth == len(path)-1 {
+			return r.borrowsMutex(st.Field(i))
+		}
 		t = deref(st.Field(i).Type())
 		if st.Field(i).Embedded() {
 			continue // a part of the struct
@@ -1243,6 +1246,26 @@ func (r *runner) ofOtherObject(a *access, g guardID) bool {
 		}
 	}
 	return false
+}
+
+// borrowsMutex reports whether the package stores the address of a mutex in another
+// object in field v:
+//
+//	&iterator{mu: &list.mu}
+func (r *runner) borrowsMutex(v *types.Var) bool {
+	if _, ok := v.Type().Underlying().(*types.Pointer); !ok {
+		return false
+	}
+	return slices.ContainsFunc(r.addressesOf(v), func(field *ssa.FieldAddr) bool {
+		return slices.ContainsFunc(*field.Referrers(), func(use ssa.Instruction) bool {
+			store, ok := use.(*ssa.Store)
+			if !ok || store.Addr != field {
+				return false
+			}
+			_, inObject := store.Val.(*ssa.FieldAddr)
+			return inObject
+		})
+	})
 }
 
 // ownObject reports whether field f points to an object of a type of this package.
@@ -2103,7 +2126,7 @@ func (r *runner) reportUnlocked(s *structStats, f *fieldStats, a *access, applic
 	if locked != nil {
 		rule = report.RuleUnlockedFieldAccess
 	} else if r.isBeforeUseOutlier(a, ig.guard) || r.wgWaitDominates(a, ig.guard) || r.safePointeeOnlyRead(s, f, a) || r.isPoolPutReset(a) ||
-		r.loadsReference(s, f, a, ig.guard) || r.setBefore(s, f, a, ig.guard) || r.startsUse(s, f, a) {
+		r.loadsReference(s, f, a, ig.guard) || r.onlyReceives(f, a, ig.guard) || r.setBefore(s, f, a, ig.guard) || r.startsUse(s, f, a) {
 		return
 	}
 	if !r.cfg.wants(rule) {
