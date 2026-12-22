@@ -1,0 +1,219 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/ryanfowler/gotcha/internal/leaks"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+func TestEndedContext(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"golang.org/x/sync/errgroup/errgroup.go": `package errgroup
+
+import "context"
+
+type Group struct{ cancel func() }
+
+func WithContext(ctx context.Context) (*Group, context.Context) {
+	ctx, cancel := context.WithCancel(ctx)
+	return &Group{cancel}, ctx
+}
+
+func (g *Group) Go(f func() error) {}
+func (g *Group) Wait() error       { g.cancel(); return nil }
+`,
+		"p/p.go": `package p
+
+import (
+	"context"
+	"database/sql"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"time"
+
+	"golang.org/x/sync/errgroup"
+)
+
+type server struct {
+	ctx context.Context
+	srv *http.Server
+	db  *sql.DB
+}
+
+type store interface {
+	Save(ctx context.Context, n int) error
+	WrapError(ctx context.Context, n int) error
+}
+
+func (s *server) serve(ctx context.Context) error {
+	go s.srv.ListenAndServe()
+	<-ctx.Done()
+	return s.srv.Shutdown(ctx) // want "the function calls Shutdown with a context that ended at p.go:28; the server does not wait"
+}
+
+func (s *server) serveField() error {
+	<-s.ctx.Done()
+	return s.srv.Shutdown(s.ctx) // want "calls Shutdown with a context that ended"
+}
+
+func (s *server) newField() error {
+	<-s.ctx.Done()
+	s.ctx = context.Background()
+	return s.srv.Shutdown(s.ctx)
+}
+
+func (s *server) derived(ctx context.Context) error {
+	<-ctx.Done()
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	return s.srv.Shutdown(ctx) // want "calls Shutdown with a context that ended"
+}
+
+func (s *server) fresh(ctx context.Context) error {
+	<-ctx.Done()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	return s.srv.Shutdown(ctx)
+}
+
+func (s *server) inGoroutine(ctx context.Context) {
+	go func() {
+		<-ctx.Done()
+		s.srv.Shutdown(ctx) // want "calls Shutdown with a context that ended"
+	}()
+	s.srv.ListenAndServe()
+}
+
+func (s *server) variable() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	go func() {
+		<-ctx.Done()
+		stop()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		s.srv.Shutdown(ctx)
+	}()
+	s.srv.ListenAndServe()
+	stop()
+	s.srv.Shutdown(ctx) // want "calls Shutdown with a context that ended"
+}
+
+func (s *server) deferred(ctx context.Context) {
+	defer s.srv.Shutdown(ctx) // want "when it returns, the function calls Shutdown with a context that ended"
+	go s.srv.ListenAndServe()
+	<-ctx.Done()
+}
+
+func (s *server) deferredOther(ctx context.Context, done chan bool) {
+	defer s.srv.Shutdown(ctx)
+	select {
+	case <-ctx.Done():
+	case <-done:
+	}
+}
+
+func (s *server) loop(ctx context.Context, st store, in chan int) error {
+	n := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return st.Save(ctx, n) // want "calls Save with a context that ended"
+		case x := <-in:
+			n += x
+			if err := st.Save(ctx, n); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func (s *server) poll(ctx context.Context, st store) error {
+	for ctx.Err() == nil {
+		if err := st.Save(ctx, 1); err != nil {
+			return st.WrapError(ctx, 1)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		slog.ErrorContext(ctx, "end")
+	}
+	return st.Save(ctx, 2) // want "calls Save with a context that ended"
+}
+
+func (s *server) request(w http.ResponseWriter, r *http.Request, st store) {
+	<-r.Context().Done()
+	st.Save(r.Context(), 1) // want "calls Save with a context that ended"
+}
+
+func (s *server) group(ctx context.Context, st store) error {
+	g, ctx := errgroup.WithContext(ctx)
+	g.Go(func() error { return st.Save(ctx, 1) })
+	if err := g.Wait(); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, "x") // want "calls ExecContext with a context that ended"
+	return err
+}
+
+func (s *server) groupOther(ctx context.Context, st store) error {
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error { return st.Save(gctx, 1) })
+	if err := g.Wait(); err != nil {
+		return err
+	}
+	return st.Save(ctx, 2)
+}
+
+func (s *server) groups(ctx context.Context, st store) error {
+	for range 3 {
+		g, gctx := errgroup.WithContext(ctx)
+		if err := st.Save(gctx, 0); err != nil {
+			return err
+		}
+		g.Wait()
+	}
+	return nil
+}
+
+func (s *server) canceled(st store) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	st.Save(ctx, 1)
+	cancel()
+	return s.finish(ctx, st) // want "calls finish with a context that ended"
+}
+
+func (s *server) finish(ctx context.Context, st store) error { return st.Save(ctx, 1) }
+
+func (s *server) canceledUnused(st store) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	st.Save(ctx, 1)
+	cancel()
+	return s.note(ctx)
+}
+
+func (s *server) note(ctx context.Context) error {
+	slog.InfoContext(ctx, "note")
+	return nil
+}
+
+func (s *server) maybeCanceled(st store, early bool) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	if early {
+		cancel()
+	}
+	defer cancel()
+	return st.Save(ctx, 1)
+}
+`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cfg := leaks.Config{}
+	cfg.Rules = map[string]bool{report.RuleEndedContext: true}
+	analysistest.Run(t, dir, leaks.NewAnalyzer(cfg), "p")
+}

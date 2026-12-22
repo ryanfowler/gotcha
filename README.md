@@ -145,6 +145,7 @@ packages.
 | `resource-leak` | `leaks` | A file, root directory, zip reader, network/packet connection or listener, database connection, result set, statement, or transaction that is not closed on a return path. Also a connection, client, or cursor of common packages, such as gRPC, WebSocket, SSH, MongoDB, and MinIO, and a reader that an interface method, or a function of a different package, opens and returns with an error: `(io.ReadCloser, error)`. The function can also get each of these from a helper function, also one of a different package |
 | `use-before-error-check` (opt-in) | `leaks` | A use of a response, a connection, a result set, or a similar value before the error check, such as `defer resp.Body.Close()`. If the call fails, the value is nil, and the code panics |
 | `use-after-cancel` (opt-in) | `leaks` | A response, a result set, a transaction, or a stream that the code uses, or returns to its caller, after it cancels the context of the call, as in `defer cancel()`. The body of the response is then not readable |
+| `ended-context` (opt-in) | `leaks` | A call that gets a context that already ended, such as `server.Shutdown(ctx)` after `<-ctx.Done()`, or a query with the context of an errgroup after `Wait`. The call fails at once |
 | `defer-in-loop` | `leaks` | A `defer` statement inside an unbounded loop (`for {}`, `for range ch`, `for rows.Next()`, `for sc.Scan()`, or `for ctx.Err() == nil`) that accumulates deferred calls |
 
 An opt-in rule finds suspicious code, but the code can be correct. An opt-in
