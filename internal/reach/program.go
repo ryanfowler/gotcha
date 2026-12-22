@@ -39,6 +39,10 @@ type Program struct {
 	values map[string]bool
 	// privacy keeps the results of private; see private.go.
 	privacy *privacy
+	// loops holds the functions that wait for events in a loop.
+	loops map[string]bool
+	// schedule tells which runs execute a function; see support.go.
+	schedule *schedule
 }
 
 type packageDatum struct {
@@ -95,11 +99,15 @@ func Join(summaries []*Summary) *Program {
 		early:    make(map[string]bool),
 		shared:   make(map[string]map[binding]origin),
 		values:   make(map[string]bool),
+		loops:    make(map[string]bool),
 	}
 	for _, s := range summaries {
 		p.entries = append(p.entries, s.Entries...)
 		for _, fn := range s.Values {
 			p.values[fn] = true
+		}
+		for _, fn := range s.Loops {
+			p.loops[fn] = true
 		}
 		p.pkgs[s.Package] = true
 		for to, from := range s.Widened {
@@ -294,11 +302,11 @@ func (p *Program) findShared() {
 		from := origin{p.shared[s.fn][s.b].handler, s.b.loop != loop{}, s.fn, s.b}
 		for _, c := range p.calls[s.fn] {
 			callee, recv := p.target(c)
-			if callee == "" {
+			if callee == "" || c.Last {
 				continue
 			}
 			to := s.b
-			to.locked, to.guarded = to.locked || c.Locked, to.guarded || c.Guarded
+			to.locked, to.guarded = to.locked || c.Kept || c.Locked && !c.Async, to.guarded || c.Guarded
 			to.again = to.again || c.Again && to.loop != loop{}
 			if c.Same || to.param == noParam {
 				bind(callee, to, from)
@@ -329,8 +337,8 @@ func join(a, b string) string {
 }
 
 // Settle decides the claims of the findings. It drops a finding that needs a
-// proof for its claim and has none, and a finding about an object that the
-// program shows to be private. A finding with a proven claim no longer
+// proof or support for its claim and has none, and a finding about an object that
+// the program shows to be private. A finding with a proven claim no longer
 // depends on the assumption that its accesses are concurrent.
 func (p *Program) Settle(findings []report.Finding) []report.Finding {
 	type place struct {
@@ -343,7 +351,7 @@ func (p *Program) Settle(findings []report.Finding) []report.Finding {
 		return f.Claim != nil && f.Claim.Private != nil && p.private(f.Claim.Private.Func, f.Claim.Private.Object.Param)
 	})
 	for _, f := range findings {
-		if f.Claim == nil || !f.Claim.Required {
+		if f.Claim == nil || f.Claim.Needs == report.NeedsNothing {
 			places[place{f.File, f.Line, f.Column}] = true
 		}
 	}
@@ -352,8 +360,12 @@ func (p *Program) Settle(findings []report.Finding) []report.Finding {
 			f.Exposure = report.ExposureRequest
 		}
 		if c := f.Claim; c != nil {
-			use, change, ok := p.concurrent(c)
-			if c.Required {
+			use, change, proven := p.concurrent(c)
+			ok := proven
+			if c.Needs == report.NeedsSupport && !proven {
+				use, change, ok = p.supported(c)
+			}
+			if c.Needs != report.NeedsNothing {
 				// One place, or one function, has one such finding.
 				at, symbol := place{f.File, f.Line, f.Column}, f.Package+" "+f.Symbol
 				if !ok || places[at] || symbols[symbol] {
@@ -362,7 +374,10 @@ func (p *Program) Settle(findings []report.Finding) []report.Finding {
 				places[at], symbols[symbol] = true, true
 			}
 			if ok {
-				f.Prove(trigger(use, change))
+				f.Trigger = trigger(use, change)
+				if proven {
+					f.Prove(f.Trigger)
+				}
 				if use.goroutine && f.Exposure == report.ExposureLibrary {
 					f.Exposure = report.ExposureBackground
 				}

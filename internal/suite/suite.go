@@ -34,14 +34,13 @@ type Config struct {
 	IncludeTests bool
 	// Enable and Disable hold names of modules ("locks", "unsafe",
 	// "races", "leaks") and of rules. An empty Enable list selects all modules.
-	// Disable takes rules away from that selection. A module does not
-	// select its opt-in rules; see report.RuleInfo. The name AllRules
-	// selects every rule, with the opt-in rules.
+	// Disable takes rules away from that selection. A module selects each
+	// of its rules as report.RuleInfo.Selection tells. The name of a rule
+	// selects all its findings. The name AllRules does so for every rule.
 	Enable, Disable []string
 }
 
-// AllRules is the name that selects every rule of every module, with the
-// opt-in rules.
+// AllRules is the name that selects all the findings of every rule.
 const AllRules = "all"
 
 // Suite is a validated selection of rules, with the analyzers that
@@ -58,9 +57,10 @@ type Suite struct {
 	DepAnalyzers []*analysis.Analyzer
 
 	rules map[string]bool
-	// ifProven holds the opt-in rules of the selected modules. Their
-	// findings count only if the whole program proves them.
-	ifProven map[string]bool
+	// ifSupported holds the rules that only the selection of their module
+	// selects, and whose findings then count only if the whole program
+	// supports them; see report.IfSupported.
+	ifSupported map[string]bool
 }
 
 // New returns the suite for a configuration. It returns an error if a
@@ -81,7 +81,7 @@ func New(cfg Config) (*Suite, error) {
 	if err := cfg.Locks.Validate(); err != nil {
 		return nil, err
 	}
-	s := &Suite{rules: make(map[string]bool), ifProven: make(map[string]bool)}
+	s := &Suite{rules: make(map[string]bool), ifSupported: make(map[string]bool)}
 	modules := make(map[string]bool)
 	for _, rule := range report.Rules {
 		if slices.Contains(enabled, rule.ID) && !slices.Contains(disabled, rule.ID) {
@@ -93,8 +93,8 @@ func New(cfg Config) (*Suite, error) {
 		return nil, errors.New("the enable and disable lists leave no rule to run")
 	}
 	for _, rule := range report.Rules {
-		if rule.OptIn && modules[rule.Module] && !s.rules[rule.ID] && !slices.Contains(disabled, rule.ID) && selectsModule(cfg.Enable, rule.Module) {
-			s.ifProven[rule.ID] = true
+		if rule.Selection == report.IfSupported && modules[rule.Module] && !s.rules[rule.ID] && !slices.Contains(disabled, rule.ID) && selectsModule(cfg.Enable, rule.Module) {
+			s.ifSupported[rule.ID] = true
 		}
 	}
 	if cfg.RaceTrace != nil && !cfg.ExplainAll && !s.rules[report.RuleGoroutineRace] {
@@ -107,7 +107,7 @@ func New(cfg Config) (*Suite, error) {
 		}
 		locksCfg.IncludeTests = cfg.IncludeTests
 		locksCfg.Rules = s.rules
-		locksCfg.IfProven = s.ifProven
+		locksCfg.IfSupported = s.ifSupported
 		s.Analyzers = append(s.Analyzers, locks.NewAnalyzer(locksCfg))
 		locksetDep := lockset.SummaryOnlyAnalyzer
 		if modules[report.ModuleRaces] {
@@ -161,9 +161,9 @@ func selectsModule(enable []string, module string) bool {
 }
 
 // expand returns the rules that a list of module and rule names
-// selects. A module name selects the opt-in rules of the module only if
-// optIn is true. The name AllRules selects every rule. It ignores empty names.
-func expand(names []string, optIn bool) ([]string, error) {
+// selects. A module name selects the rules that do not run by default only if
+// every is true. The name AllRules selects every rule. It ignores empty names.
+func expand(names []string, every bool) ([]string, error) {
 	var out []string
 	for _, name := range names {
 		if name = strings.TrimSpace(name); name == "" {
@@ -171,7 +171,7 @@ func expand(names []string, optIn bool) ([]string, error) {
 		}
 		found := false
 		for _, rule := range report.Rules {
-			if name == AllRules || rule.ID == name || rule.Module == name && (optIn || !rule.OptIn) {
+			if name == AllRules || rule.ID == name || rule.Module == name && (every || rule.Selection == report.ByDefault) {
 				out = append(out, rule.ID)
 				found = true
 			}
@@ -200,7 +200,7 @@ func (s *Suite) Findings(result any) []report.Finding {
 	}
 	var out []report.Finding
 	for _, f := range all {
-		if s.rules[f.Rule] || s.ifProven[f.Rule] && f.Claim != nil && f.Claim.Required {
+		if s.rules[f.Rule] || s.ifSupported[f.Rule] && f.Claim != nil && f.Claim.Needs != report.NeedsNothing {
 			out = append(out, f)
 		}
 	}
@@ -235,8 +235,8 @@ func (s *Suite) findsRequestRaces() bool {
 // same key give the same findings for the same tuning.
 func (s *Suite) Key() []string {
 	key := slices.Sorted(maps.Keys(s.rules))
-	for _, rule := range slices.Sorted(maps.Keys(s.ifProven)) {
-		key = append(key, rule+" if proven")
+	for _, rule := range slices.Sorted(maps.Keys(s.ifSupported)) {
+		key = append(key, rule+" if supported")
 	}
 	return key
 }

@@ -36,7 +36,7 @@ func (r *runner) loadsReference(s *structStats, f *fieldStats, a *access, g guar
 	switch t := f.v.Type().Underlying().(type) {
 	case *types.Map, *types.Slice:
 	case *types.Pointer:
-		if r.foreignObject(t) && !contentsNeed(f, g) {
+		if r.foreignObject(t) && (!contentsNeed(f, g) || onlyCallsMethods(load) && locksItself(t.Elem(), 0)) {
 			return true
 		}
 	default:
@@ -95,6 +95,75 @@ func loadsOrStores(use ssa.Instruction, addr ssa.Value) bool {
 func (r *runner) foreignObject(t *types.Pointer) bool {
 	named, ok := types.Unalias(t.Elem()).(*types.Named)
 	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg() != r.pass.Pkg
+}
+
+// onlyCallsMethods reports whether the code uses the object that load gets only
+// as the receiver of method calls.
+func onlyCallsMethods(load *ssa.UnOp) bool {
+	calls := 0
+	for _, use := range *load.Referrers() {
+		if _, ok := use.(*ssa.DebugRef); ok {
+			continue
+		}
+		site, ok := use.(ssa.CallInstruction)
+		if !ok {
+			return false
+		}
+		callee := site.Common().StaticCallee()
+		if callee == nil || callee.Signature.Recv() == nil || slices.Index(site.Common().Args, ssa.Value(load)) != 0 ||
+			slices.Contains(site.Common().Args[1:], ssa.Value(load)) {
+			return false
+		}
+		calls++
+	}
+	return calls > 0
+}
+
+// locksItself reports whether an object of struct type t has a lock of its own,
+// or keeps its data in a part of the same package that has one. The methods of
+// such an object do not depend on a lock of their caller. The lock of the caller
+// then has another purpose, such as to keep two calls together. This looks only at
+// the types, and not at the code of the methods.
+func locksItself(t types.Type, depth int) bool {
+	const maxParts = 2 // a store with a manager that has the lock
+	named, ok := types.Unalias(t).(*types.Named)
+	if !ok || depth == maxParts {
+		return false
+	}
+	st, ok := named.Underlying().(*types.Struct)
+	if !ok {
+		return false
+	}
+	for field := range st.Fields() {
+		if isLock(field.Type()) {
+			return true
+		}
+	}
+	for field := range st.Fields() {
+		ptr, ok := field.Type().Underlying().(*types.Pointer)
+		if !ok {
+			continue
+		}
+		part, ok := types.Unalias(ptr.Elem()).(*types.Named)
+		if ok && part.Obj().Pkg() == named.Obj().Pkg() && locksItself(part, depth+1) {
+			return true
+		}
+	}
+	return false
+}
+
+// isLock reports whether t is a lock of package sync, a pointer to one, or a
+// condition variable, which has a lock.
+func isLock(t types.Type) bool {
+	if ptr, ok := t.Underlying().(*types.Pointer); ok {
+		t = ptr.Elem()
+	}
+	named, ok := types.Unalias(t).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != "sync" {
+		return false
+	}
+	name := named.Obj().Name()
+	return name == "Mutex" || name == "RWMutex" || name == "Cond"
 }
 
 // contentsNeed reports whether some change to the contents of f holds lock g.

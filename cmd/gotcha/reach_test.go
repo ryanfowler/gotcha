@@ -98,6 +98,7 @@ func TestReach(t *testing.T) {
 		old, new string // a change to main.go
 		more     string // the new body of the handler show, or ""
 		trigger  string // of the finding, or "" for no finding
+		likely   bool   // the program supports the finding and does not prove it
 	}{
 		{name: "two handlers", trigger: "A request for the handler (*demo.server).show (through (*service.Service).Show) runs the marked code while a request for the handler (*demo.server).change (through (*service.Service).Change) changes the data."},
 		{name: "one handler", old: `http.HandleFunc("/change", s.change)`, new: "", more: "s.b.Show(); s.b.Change()", trigger: "Two requests run the handler (*demo.server).show (through (*service.Service).Show) at the same time."},
@@ -108,7 +109,8 @@ func TestReach(t *testing.T) {
 		{name: "no handler", old: `http.HandleFunc("/show", s.show)`, new: "s.show(nil, nil)"},
 		{name: "a goroutine in a loop", old: `http.HandleFunc("/show", s.show)`, new: "go s.watch() }\nfunc (s *server) watch() { for { time.Sleep(time.Second); s.b.Show() }",
 			trigger: "The goroutine (*demo.server).watch (through (*service.Service).Show) runs the marked code while a request for the handler (*demo.server).change (through (*service.Service).Change) changes the data."},
-		{name: "a goroutine that ends", old: `http.HandleFunc("/show", s.show)`, new: "go s.show(nil, nil)"},
+		{name: "a goroutine that ends", old: `http.HandleFunc("/show", s.show)`, new: "go s.show(nil, nil)", likely: true,
+			trigger: "The goroutine (*demo.server).show runs the marked code while a request for the handler (*demo.server).change changes the data."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			files := maps.Clone(reachProgram)
@@ -139,7 +141,11 @@ func TestReach(t *testing.T) {
 					if strings.HasPrefix(tc.trigger, "The goroutine") {
 						exposure = report.ExposureBackground
 					}
-					want = report.RuleUnlockedOutlier + " proven " + exposure + " " + tc.trigger
+					confidence := report.ConfidenceProven
+					if tc.likely {
+						confidence = report.ConfidenceLikely
+					}
+					want = report.RuleUnlockedOutlier + " " + confidence + " " + exposure + " " + tc.trigger
 				}
 				if strings.Join(got, "\n") != want {
 					t.Errorf("findings %q, want %q", got, want)
@@ -152,7 +158,7 @@ func TestReach(t *testing.T) {
 	}
 }
 
-// TestReachSelection tells when an opt-in rule that needs a proof runs.
+// TestReachSelection tells when a rule that needs support of the whole program runs.
 func TestReachSelection(t *testing.T) {
 	module(t, reachProgram)
 	for _, tc := range []struct {

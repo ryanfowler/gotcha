@@ -1466,7 +1466,7 @@ func (p *protection) claimWith(a *dataAccess, writes []*dataAccess) *report.Clai
 	if !ok {
 		return nil
 	}
-	c := &report.Claim{Use: reach.Access(a.fi.Fn, use)}
+	c := &report.Claim{Use: reach.Access(a.fi.Fn, use), Ordered: p.ordersData(a)}
 	for _, w := range writes {
 		if !w.write || w.private || setOnce(w) {
 			continue
@@ -1475,10 +1475,29 @@ func (p *protection) claimWith(a *dataAccess, writes []*dataAccess) *report.Clai
 			c.Changes = append(c.Changes, reach.Access(w.fi.Fn, object))
 		}
 	}
+	for _, w := range p.data[a.data] {
+		if w.write && !w.private {
+			c.Writers = append(c.Writers, reach.FuncID(w.fi.Fn))
+		}
+	}
 	if len(c.Changes) == 0 {
 		return nil
 	}
 	return c
+}
+
+// ordersData is ordersUse for an access to data.
+func (p *protection) ordersData(a *dataAccess) bool {
+	if fa, ok := a.field(); ok {
+		if key, ok := engine.ResolveFieldKey(fa); ok && p.structs[key.TypeName] != nil && p.structs[key.TypeName].fields[key.FieldName] != nil {
+			for _, same := range p.structs[key.TypeName].fields[key.FieldName].accesses {
+				if same.touch.At() == a.instr {
+					return p.ordersUse(same)
+				}
+			}
+		}
+	}
+	return reach.WaitsBefore(a.instr)
 }
 
 func (a *dataAccess) verb() string {

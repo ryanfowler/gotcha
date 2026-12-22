@@ -215,6 +215,29 @@ func writesOther(s *structStats, f *fieldStats, a *access) bool {
 	return false
 }
 
+// stopsWriters reports whether the function of a sets another field of the
+// struct before a, and each write that another function makes runs only if that
+// field has some value:
+//
+//	p.mu.Lock()
+//	p.closed = true
+//	p.mu.Unlock()
+//	for _, c := range p.conns { // no other code changes p.conns now
+func stopsWriters(s *structStats, f *fieldStats, a *access, writes []*access) bool {
+	for name, flag := range s.fields {
+		if flag == f || !slices.ContainsFunc(flag.accesses, func(o *access) bool {
+			return o.touch.Fn == a.touch.Fn && o.touch.Kind == accessWrite && engine.Dominates(o.touch.At(), a.touch.At())
+		}) {
+			continue
+		}
+		isFlag := func(field string) bool { return field == name }
+		if !slices.ContainsFunc(writes, func(w *access) bool { return w.touch.Fn != a.touch.Fn && !dependsOn(s, w, isFlag) }) {
+			return true
+		}
+	}
+	return false
+}
+
 // gatedByOther reports whether a runs only if another field of the struct
 // than f has some value, or a call gives some result.
 func (r *runner) gatedByOther(s *structStats, f *fieldStats, a *access) bool {
@@ -260,13 +283,19 @@ func storesZero(w *access) bool {
 	return ok && (isZero(c) || c.Value.ExactString() == "false")
 }
 
-// conditional reports whether a runs only if a field of the struct has some
-// value.
+// conditional reports whether a runs only if one of the fields of the struct
+// has some value.
 func conditional(s *structStats, a *access) bool {
+	return dependsOn(s, a, func(string) bool { return true })
+}
+
+// dependsOn reports whether a runs only if a field that match accepts has some
+// value.
+func dependsOn(s *structStats, a *access, match func(field string) bool) bool {
 	found := false
 	engine.Conditions(a.touch.At(), func(branch *ssa.If, _ bool) {
 		for _, source := range engine.Sources(branch.Cond) {
-			if _, ok := fieldOfStruct(s, source); ok {
+			if name, ok := fieldOfStruct(s, source); ok && match(name) {
 				found = true
 			}
 		}

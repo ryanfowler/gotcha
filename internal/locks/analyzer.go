@@ -33,9 +33,9 @@ type Config struct {
 	IncludeTests bool
 	// Rules selects which rules to report. A nil map enables all rules.
 	Rules map[string]bool
-	// IfProven holds rules whose findings count only if the analysis of the
-	// whole program proves their claims. Rules does not hold them.
-	IfProven map[string]bool
+	// IfSupported holds rules whose findings count only if the analysis of the
+	// whole program supports their claims. Rules does not hold them.
+	IfSupported map[string]bool
 }
 
 func (c Config) enabled(rule string) bool {
@@ -43,7 +43,7 @@ func (c Config) enabled(rule string) bool {
 }
 
 // wants reports whether the analyzer must look for the findings of a rule.
-func (c Config) wants(rule string) bool { return c.enabled(rule) || c.IfProven[rule] }
+func (c Config) wants(rule string) bool { return c.enabled(rule) || c.IfSupported[rule] }
 
 // DefaultConfig returns the default tuning parameters.
 func DefaultConfig() Config {
@@ -88,7 +88,7 @@ var Analyzer = NewAnalyzer(DefaultConfig())
 // of the returned analyzer change its own copy of the configuration.
 func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	cfg.Rules = maps.Clone(cfg.Rules)
-	cfg.IfProven = maps.Clone(cfg.IfProven)
+	cfg.IfSupported = maps.Clone(cfg.IfSupported)
 	c := &cfg
 	a := &analysis.Analyzer{
 		Name: "gotchalocks",

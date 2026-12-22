@@ -112,8 +112,8 @@ packages.
 | `missing-unlock` | `locks` | A mutex acquired in a function and not released on a return path |
 | `cond-wait-unlocked` | `locks` | `sync.Cond.Wait` called without holding its associated mutex |
 | `lock-order-inversion` (opt-in) | `locks` | Two mutexes acquired in opposite orders |
-| `unlocked-access-outlier` (opt-in) | `locks` | A field that is accessed without the mutex that most accesses hold, or after the function released the mutex that all writes hold |
-| `protected-data` (opt-in) | `locks` | Data that is used after the release of its lock, with a different lock held, or with no lock; a shared object that is changed in place while other code reads it |
+| `unlocked-access-outlier` (if supported) | `locks` | A field that is accessed without the mutex that most accesses hold, or after the function released the mutex that all writes hold |
+| `protected-data` (if supported) | `locks` | Data that is used after the release of its lock, with a different lock held, or with no lock; a shared object that is changed in place while other code reads it |
 | `goroutine-race` | `races` | A variable that goroutines share without synchronization |
 | `request-race` | `races` | Data of a server that requests, or a goroutine in the background, change without a lock while other requests use it |
 | `lazy-init-race` (opt-in) | `races` | Data of a server that the first request sets without a lock. The code is correct if other code always sets the data before the first request |
@@ -143,9 +143,10 @@ packages.
 An opt-in rule finds suspicious code, but the code can be correct. An opt-in
 rule runs only if you name it or use `-enable=all`.
 
-There is one exception. If gotcha proves a finding of
-`unlocked-access-outlier` or `protected-data` from the code of the whole program,
-a default run reports that finding. See [Whole-program analysis](#whole-program-analysis).
+The rules `unlocked-access-outlier` and `protected-data` run by default, but a
+default run reports only the findings that the whole program supports. See
+[Support for a finding](#support-for-a-finding). If you name one of these rules,
+gotcha reports all the findings of the rule. Some of them can be in correct code.
 
 If any other rule reports correct code, that is a bug in gotcha. Please
 [open an issue](https://github.com/ryanfowler/gotcha/issues).
@@ -216,6 +217,28 @@ The proof has one limit. If your program makes two servers of one type, the two
 runs can use different servers.
 
 For the best result, name all the packages of the program: use `./...`.
+
+#### Support for a finding
+
+Some findings have no proof, but the program gives good evidence. gotcha looks for
+two different runs: a request or a goroutine that makes the access, and another one
+that changes the data. Each run must get the object through fields, from an object
+that it starts with or from a package variable. A program seldom has two such objects of one type. If gotcha
+finds two such runs, the program *supports* the finding. The finding stays `likely`,
+and its trigger names the two runs.
+
+The program gives no support if the code can put the two runs in an order. These
+are examples:
+
+- A caller of the access can hold a lock. This includes a function literal that the
+  code gives to another function.
+- The code of the access can wait for an event before it.
+- One run starts the other and waits for its end.
+- Only the last user of the object makes the change.
+- The access is in a function that prepares the object, such as `Init` or `Open`.
+
+gotcha uses support only for the rules `unlocked-access-outlier` and
+`protected-data`.
 
 ### Names of locked functions
 

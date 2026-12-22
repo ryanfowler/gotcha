@@ -2075,6 +2075,27 @@ func (s *Sub) SafeConditionalHelper(cond bool, ch chan int) int {
 	}
 	return s.status
 }
+
+func (s *Sub) current() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.status
+}
+
+// Unsafe: one call of the helper is no wait.
+func (s *Sub) BadAfterOneCall() int {
+	if s.current() != 2 {
+		return 0
+	}
+	return s.status // want "Sub.status is read after current released Sub.mu"
+}
+
+// Safe: the loop polls the object until the other goroutines are done.
+func (s *Sub) SafeAfterPolling() int {
+	for s.current() != 2 {
+	}
+	return s.status
+}
 `,
 	})
 	if err != nil {
@@ -3225,7 +3246,7 @@ func (x *Iface) Get3() int { x.mu.Lock(); defer x.mu.Unlock(); return x.n + 2 }
 		for _, f := range r.Result.(*locks.Result).Findings {
 			line := strings.Split(readFile(t, f.File), "\n")[f.Line-1]
 			_, comment, _ := strings.Cut(line, "// ")
-			got[comment] = f.Claim != nil && f.Claim.Required
+			got[comment] = f.Claim != nil && f.Claim.Needs == report.NeedsProof
 		}
 	}
 	want := map[string]bool{

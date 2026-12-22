@@ -676,7 +676,7 @@ func TestExplain(t *testing.T) {
 	if status != exitClean || strings.Count(out, "\n") < len(report.Rules) ||
 		!strings.Contains(out, "Races:\n") ||
 		!regexp.MustCompile(`(?m)^  goroutine-race +error  `).MatchString(out) ||
-		!strings.Contains(out, "(opt-in)") {
+		!strings.Contains(out, "(opt-in)") || !strings.Contains(out, "(if supported)") {
 		t.Errorf("explain: status = %d, output:\n%s", status, out)
 	}
 	status, out, _ = gotcha(t, "explain", "mixed-atomic-access")
