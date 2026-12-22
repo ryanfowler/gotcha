@@ -140,6 +140,7 @@ packages.
 | `goroutine-leak` | `leaks` | A goroutine that blocks forever on a local channel after its caller returns. It sends and no code receives, or it receives and no code sends or closes the channel |
 | `missing-signal` (opt-in) | `leaks` | A goroutine that can return without the send, the close, or the `WaitGroup.Done` that other code waits for |
 | `shutdown-without-wait` (opt-in) | `leaks` | A call of `Shutdown` that does not wait for the active requests or for other work: its context is already done, or the main function returns while a goroutine shuts down the `http.Server` |
+| `request-use-after-return` (opt-in) | `leaks` | A goroutine that uses the context, the body, or the response of a request after the handler of the request can return |
 | `http-body-leak` | `leaks` | An `*http.Response.Body` that is not closed on a successful return path |
 | `resource-leak` | `leaks` | A file, root directory, zip reader, network/packet connection or listener, database connection, result set, statement, or transaction that is not closed on a return path. Also a connection, client, or cursor of common packages, such as gRPC, WebSocket, SSH, and MongoDB, and a reader that an interface method, or a function of a different package, opens and returns with an error: `(io.ReadCloser, error)` |
 | `defer-in-loop` | `leaks` | A `defer` statement inside an unbounded loop (`for {}`, `for range ch`, `for rows.Next()`, `for sc.Scan()`, or `for ctx.Err() == nil`) that accumulates deferred calls |

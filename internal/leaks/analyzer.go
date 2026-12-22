@@ -9,6 +9,8 @@
 //     waits for;
 //   - shutdown-without-wait: a call of Shutdown does not wait for the active
 //     requests or for other work;
+//   - request-use-after-return: a goroutine uses the context, the body, or the
+//     response of a request after the handler can return;
 //   - http-body-leak: an *http.Response.Body from net/http is not closed on a
 //     successful return path;
 //   - resource-leak: a file, root directory, zip reader, network connection or
@@ -72,6 +74,8 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"waits for.\n" +
 			"shutdown-without-wait: a call of Shutdown does not wait for the active\n" +
 			"requests or for other work.\n" +
+			"request-use-after-return: a goroutine uses a request after its handler can\n" +
+			"return.\n" +
 			"http-body-leak: an *http.Response.Body is not closed on a return path.\n" +
 			"resource-leak: a file, root, zip reader, network/packet connection or listener,\n" +
 			"or database resource is not closed on a return path.\n" +
@@ -100,6 +104,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleShutdownWait) {
 				c.checkShutdowns()
+			}
+			if cfg.enabled(report.RuleRequestUse) {
+				c.checkRequestUses()
 			}
 			if cfg.enabled(report.RuleHTTPBodyLeak) {
 				c.checkHTTPBodyLeaks()

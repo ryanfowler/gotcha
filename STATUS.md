@@ -382,7 +382,7 @@ A rule for a semaphore slot or a `WaitGroup` count that one path does not give b
 finding on about 180 local and unseen projects, and it was in correct code. Thus gotcha
 does not have this rule.
 
-Four rules of this work are opt-in:
+Five rules of this work are opt-in:
 
 - `wait-with-lock`: a function holds a mutex while it waits for a goroutine that needs the
   same mutex. It has one finding in the local corpus, a real deadlock in consul
@@ -399,9 +399,15 @@ Four rules of this work are opt-in:
   then lost. On 18 mature projects it has 1 finding, a real defect in syncthing
   (`(*deviceDownloadState).Update`). It needs more findings before it can become a default.
 
+- `request-use-after-return`: a handler starts a goroutine and does not wait for it, and the
+  goroutine uses the context, the body, or the response of the request. The server ends the
+  request when the handler returns. On 123 projects of the earlier first runs it has 2
+  findings, and both are real defects (Backhaul and rreading-glasses). It needs more
+  findings before it can become a default.
+
 ### Rules that the user names
 
-`TestPrecisionOptIn` names the four rules above and the six opt-in rules on 15 corpus
+`TestPrecisionOptIn` names the five rules above and the six opt-in rules on 15 corpus
 projects. The file `cmd/gotcha/testdata/precision_optin.json` records the review of each
 finding. The 2 findings whose review was not certain count as correct code.
 
