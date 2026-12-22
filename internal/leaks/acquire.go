@@ -304,7 +304,7 @@ func (a acquisition) succeeded(f fact) (holds, known bool) {
 }
 
 // knownStatus returns the result of a test of the response that the call gives with its
-// value, if the success of the call tells the status of the response.
+// value. The dialers of the WebSocket packages fail for each other status.
 func (a acquisition) knownStatus(test statusTest) (holds, known bool) {
 	resp, ok := test.resp.(*ssa.Extract)
 	if !ok || a.status == 0 || a.call == nil || resp.Tuple != a.call || test.op != token.EQL || test.divisor != "" {

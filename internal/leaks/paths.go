@@ -45,7 +45,7 @@ func factOf(cond ssa.Value, holds bool) (fact, bool) {
 		cond, holds = not.X, !holds
 	}
 	if cmp, ok := cond.(*ssa.BinOp); ok && !isFloat(cmp.X.Type()) && !isFloat(cmp.Y.Type()) {
-		if isNilConst(cmp.X) && (cmp.Op == token.EQL || cmp.Op == token.NEQ) {
+		if (isNilConst(cmp.X) || isConstString(cmp.X, true)) && (cmp.Op == token.EQL || cmp.Op == token.NEQ) {
 			return fact{token.EQL, cmp.Y, cmp.X, holds == (cmp.Op == token.EQL)}, true
 		}
 		switch cmp.Op {
@@ -251,8 +251,7 @@ func (f fact) answer(phis phiFacts, tested []testedPhi) (holds, known bool) {
 		}
 		return x.IsNil() || isConstString(x, true), true
 	case *ssa.BinOp:
-		// "prefix" + name is not empty.
-		return false, x.Op == token.ADD && (isConstString(x.X, false) || isConstString(x.Y, false))
+		return false, isNotEmpty(x)
 	case *ssa.Phi:
 		if i := slices.IndexFunc(tested, func(t testedPhi) bool { return t.phi == x }); i >= 0 {
 			return phis.yes&(1<<i) != 0, (phis.yes|phis.no)&(1<<i) != 0
@@ -271,6 +270,14 @@ func (f fact) answer(phis phiFacts, tested []testedPhi) (holds, known bool) {
 		}
 	}
 	return false, false
+}
+
+// isNotEmpty reports whether v is a string with a constant part, such as "a" + b + c.
+func isNotEmpty(v ssa.Value) bool {
+	if sum, ok := v.(*ssa.BinOp); ok && sum.Op == token.ADD {
+		return isNotEmpty(sum.X) || isNotEmpty(sum.Y)
+	}
+	return isConstString(v, false)
 }
 
 // alwaysNil reports whether each return of fn gives the constant nil. Generated code

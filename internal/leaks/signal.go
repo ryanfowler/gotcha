@@ -82,7 +82,6 @@ func (c *checker) checkMissingDone(fn *ssa.Function, start *ssa.Go, doneIn map[*
 	}
 	signals := make(map[ssa.Instruction]bool)
 	var done ssa.CallInstruction
-	var adds []ssa.CallInstruction
 	var stores []*ssa.Store // the stores of a WaitGroup in a struct that other code gets
 	for _, b := range goFn.Blocks {
 		for _, instr := range b.Instrs {
@@ -99,9 +98,6 @@ func (c *checker) checkMissingDone(fn *ssa.Function, start *ssa.Go, doneIn map[*
 			if !ok {
 				continue
 			}
-			if isWaitGroupCall(call.Common(), "Add") {
-				adds = append(adds, call)
-			}
 			if isWaitGroupCall(call.Common(), "Done") {
 				if done != nil && !sameGroup(done, call) || repeats(call) {
 					return
@@ -113,11 +109,7 @@ func (c *checker) checkMissingDone(fn *ssa.Function, start *ssa.Go, doneIn map[*
 			}
 		}
 	}
-	// The call of Done can belong to a call of Add in the goroutine.
-	ownAdd := func(add ssa.CallInstruction) bool {
-		return engine.Dominates(add, done) && groupOf(add.Common().Args[0], nil) == groupOf(done.Common().Args[0], nil)
-	}
-	if done != nil && !slices.ContainsFunc(adds, ownAdd) && !addsSometimes(start, done) {
+	if done != nil && !addsSometimes(start, done) && !addsItself(start, done) {
 		// The code that gets the struct can call Done.
 		for _, store := range stores {
 			if groupOf(store.Val, start) == groupOf(done.Common().Args[0], start) {
@@ -170,17 +162,43 @@ func passesOn(field *ssa.FieldAddr) bool {
 func addsSometimes(start *ssa.Go, done ssa.CallInstruction) bool {
 	fn := start.Parent()
 	group := groupOf(done.Common().Args[0], start)
-	sometimes := false
-	adds := func(instr ssa.Instruction) bool {
-		call, ok := instr.(*ssa.Call)
-		return ok && isWaitGroupCall(&call.Call, "Add") && groupOf(call.Call.Args[0], nil) == group
-	}
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			sometimes = sometimes || adds(instr) && engine.MayPrecede(instr, start, nil)
+	return addBefore(start, group, engine.MayPrecede) != nil &&
+		reachesFromEntry(fn, start, func(instr ssa.Instruction) bool { return addsTo(instr, group) }, nil)
+}
+
+// addsItself reports whether the goroutine always calls Add before it calls Done, and the
+// starter does not call Add. The starter then expects no call of Done:
+//
+//	func (s *server) handle(c net.Conn) {
+//		if s.closed() {
+//			return
+//		}
+//		s.wg.Add(1)
+//		defer s.wg.Done()
+//	}
+func addsItself(start *ssa.Go, done ssa.CallInstruction) bool {
+	dominates := func(a, b, _ ssa.Instruction) bool { return engine.Dominates(a, b) }
+	return addBefore(done, groupOf(done.Common().Args[0], nil), dominates) != nil &&
+		addBefore(start, groupOf(done.Common().Args[0], start), engine.MayPrecede) == nil
+}
+
+// addBefore returns a call of Add for the group that is before instr in its function, as
+// before tells, or nil.
+func addBefore(instr ssa.Instruction, group any, before func(a, b, stop ssa.Instruction) bool) ssa.Instruction {
+	for _, b := range instr.Parent().Blocks {
+		for _, add := range b.Instrs {
+			if addsTo(add, group) && before(add, instr, nil) {
+				return add
+			}
 		}
 	}
-	return sometimes && reachesFromEntry(fn, start, adds, nil)
+	return nil
+}
+
+// addsTo reports whether instr calls Add for the group.
+func addsTo(instr ssa.Instruction, group any) bool {
+	call, ok := instr.(*ssa.Call)
+	return ok && isWaitGroupCall(&call.Call, "Add") && groupOf(call.Call.Args[0], nil) == group
 }
 
 // groupOf returns a key for the WaitGroup that addr points to: the field, or the

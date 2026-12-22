@@ -308,6 +308,19 @@ func (t *T) GoodAddInside(closed bool) {
 	go t.handle(closed)
 }
 
+// The call of Add in the starter needs a call of Done.
+func (t *T) BadAddTwice(closed bool) {
+	t.wg.Add(1)
+	go func() {
+		if closed {
+			return // want "can return here without WaitGroup.Done"
+		}
+		t.wg.Add(1)
+		defer t.wg.Done()
+		_, _ = work()
+	}()
+}
+
 func (t *T) BadField() {
 	t.wg.Add(1)
 	go func() {

@@ -771,9 +771,9 @@ func GoodURL(addr, url string) error {
 		if ln, err = net.Listen("tcp", addr); err != nil {
 			return err
 		}
-		url = "http://" + ln.Addr().String()
+		url = "http://" + ln.Addr().String() + url
 	}
-	if url == "" {
+	if "" == url {
 		return errors.New("no URL")
 	}
 	defer ln.Close()
