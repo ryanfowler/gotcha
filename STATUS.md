@@ -399,6 +399,33 @@ This wrong finding stays:
 - `unlocked-access-outlier` does not know that a flag makes a field constant in a
   demonstration mode (bield).
 
+An eleventh first run, with the version after those corrections and with the resources from
+helper functions, used 71 other projects. The analysis gave a report for 63 of them:
+
+| Rules | Findings | In correct code | Not certain |
+| --- | --- | --- | --- |
+| `request-race` | 4 | 0 | 0 |
+| `goroutine-race` | 3 | 0 | 0 |
+| Other races and locks | 11 | 1 | 1 |
+| `http-body-leak` | 43 | 0 | 0 |
+| `resource-leak` | 30 | 2 | 0 |
+| `atomic-align-32` | 2 | 0 | 0 |
+| `lazy-init-race` (opt-in) | 1 | 0 | 0 |
+| `wait-with-lock` (opt-in) | 1 | 0 | 0 |
+
+One project gives 35 of the `http-body-leak` findings (swiftwave). These correct patterns got
+a correction:
+
+- A function gets the length of a slice without the lock. No code replaces the slice, and the
+  lock protects its elements (tunnel-client).
+- A loop gives a file to other code. The loop is over a map literal, and thus always has an
+  iteration (uniqush-push).
+
+This wrong finding stays:
+
+- `resource-leak` does not know that a test of a setting and a later test of a field that
+  depends on it always agree (tunnel-client).
+
 `resource-leak` also knows the connections, clients, and cursors of common packages, such as
 gRPC, WebSocket, SSH, AMQP, etcd, and MongoDB. On 24 local projects and 84 projects of the
 earlier first runs, these resources gave 31 findings. The rule now knows the correct code of

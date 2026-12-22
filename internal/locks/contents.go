@@ -480,6 +480,9 @@ func (u *contentUses) callSafe(v ssa.Value, call ssa.CallInstruction, at *useFra
 	if _, ok := call.(*ssa.Call); !ok {
 		return false // a go or defer statement uses the reference later
 	}
+	if readsHeader(v, call.Common()) {
+		return true
+	}
 	callee := call.Common().StaticCallee()
 	if callee != nil && callee.Origin() != nil {
 		callee = callee.Origin()
@@ -506,6 +509,17 @@ func (u *contentUses) callSafe(v ssa.Value, call ssa.CallInstruction, at *useFra
 		}
 	}
 	return true
+}
+
+// readsHeader reports whether call only gets the length or the capacity of slice
+// v. They are part of the reference. The length of a map is part of its contents.
+func readsHeader(v ssa.Value, call *ssa.CallCommon) bool {
+	b, ok := call.Value.(*ssa.Builtin)
+	if !ok || b.Name() != "len" && b.Name() != "cap" {
+		return false
+	}
+	_, ok = v.Type().Underlying().(*types.Slice)
+	return ok
 }
 
 // holds reports whether the guard of the access is held at instr. A caller in

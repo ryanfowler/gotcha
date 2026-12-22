@@ -366,6 +366,9 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 		// status is the last step that tested the status of an HTTP response. Paths
 		// with different results can meet after a loop that sends a request again.
 		status edge
+		// decided is the only block that can come next, or nil if the step to block
+		// does not tell.
+		decided *ssa.BasicBlock
 	}
 	type node struct {
 		st      state
@@ -388,15 +391,17 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 
 	tested := testedPhis(startBlock.Parent())
 	var initPhis phiFacts
+	var decided *ssa.BasicBlock
 	if startPred != nil {
 		initPhis = enter(phiFacts{}, tested, edge{startPred, startBlock}, a.succeeded)
+		decided = decidedStep(startPred, startBlock)
 	}
 
 	visited := make(map[state]bool, len(initMasks))
 	parent := make(map[state]state)
 	queue := make([]node, 0, len(initMasks))
 	for _, m := range initMasks {
-		st := state{block: startBlock, mask: m, phis: initPhis}
+		st := state{block: startBlock, mask: m, phis: initPhis, decided: decided}
 		if !visited[st] {
 			visited[st] = true
 			queue = append(queue, node{st: st, startAt: startAt})
@@ -519,6 +524,9 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 	// impossible reports whether the function cannot take the step from cur to
 	// succ, because of the steps before it.
 	impossible := func(cur state, succ *ssa.BasicBlock) bool {
+		if cur.decided != nil && cur.decided != succ {
+			return true
+		}
 		// The phi holds the resource, which is not nil.
 		for i, scope := range scopes.list {
 			if cur.mask&(1<<i) != 0 && slices.Contains(scope.nilEdges, edge{cur.block, succ}) {
@@ -603,7 +611,7 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 					status = edge{b, succ}
 				}
 			}
-			next := state{block: succ, mask: nextMask, again: again, status: status, phis: enter(cur.st.phis, tested, edge{b, succ}, func(f fact) (bool, bool) {
+			next := state{block: succ, mask: nextMask, again: again, status: status, decided: decidedStep(b, succ), phis: enter(cur.st.phis, tested, edge{b, succ}, func(f fact) (bool, bool) {
 				return answer(cur.st, f)
 			})}
 			if visited[next] {

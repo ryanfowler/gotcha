@@ -2115,6 +2115,9 @@ func (r *runner) reportUnlocked(s *structStats, f *fieldStats, a *access, applic
 		if l != nil && r.setBeforeStart(s, f, a, cand.guard) {
 			return
 		}
+		if l != nil && r.loadsReference(s, f, a, cand.guard) {
+			continue // the access is no defect for this lock
+		}
 		if l != nil && (locked == nil || cand.protected > ig.protected) {
 			ig, locked, beforeLock = cand, l, b
 		}
