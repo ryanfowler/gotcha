@@ -139,6 +139,29 @@ Each cause got a correction:
 `atomic-align-32` gave 99 findings, and 67 of them were in gh-ost for 14 fields. The rule
 now gives one finding for each field.
 
+A third first run, with the version after those corrections, used 120 other projects. The
+analysis gave a report for 116 of them:
+
+| Rules | Findings | In correct code | Not certain |
+| --- | --- | --- | --- |
+| Races and locks | 19 | 0 | 1 |
+| Goroutine leaks | 1 | 0 | 0 |
+| `http-body-leak` | 28 | 0 | 0 |
+| `resource-leak` | 63 | 3 (5%) | 0 |
+| `atomic-align-32` | 17 | 0 | 0 |
+| `append-to-package-slice` (opt-in) | 6 | 3 | 0 |
+| `lazy-init-race` (opt-in) | 1 | 0 | 0 |
+| `missing-signal` (opt-in) | 1 | 0 | 0 |
+| `shutdown-without-wait` (opt-in) | 1 | 0 | 0 |
+
+Thus the race and lock rules meet the target of 5% on this set, but 19 findings are few.
+Each cause got a correction:
+
+- A function that closes the complete database, which also closes its prepared statements
+  (indicator).
+- An append to a package slice that has no spare capacity, or that the function sets
+  first (goka, easeprobe, eks-anywhere).
+
 Three rules are new and opt-in:
 
 - `wait-with-lock`: a function holds a mutex while it waits for a goroutine that needs the

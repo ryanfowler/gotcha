@@ -32,12 +32,18 @@ var (
 	allOf       = array[:4]
 	sameLen     = defaultRoot[:len(defaultRoot)]
 	max         = array[:2:2]
+	noElements  = append(defaultRoot)
+	oneMore     = append(defaultRoot, "c")
+	current     []string
+	numbers     = [4]int32{1, 2, 3, 4}
+	partCopy    = append([]int32(nil), numbers[:3]...)
+	limited     = numbers[:2:4]
 )
 
 func SetRoot(name string) { root = append([]string{name}, defaultRoot...) }
 
 func Key(parts ...string) string {
-	chain := append(root, parts...) // want "append can write to the array of the package variable root, .* the assignment at pkgappend.go:24 can give root spare capacity"
+	chain := append(root, parts...) // want "append can write to the array of the package variable root, .* the assignment at pkgappend.go:30 can give root spare capacity"
 	return strings.Join(chain, "/")
 }
 
@@ -61,7 +67,51 @@ func Exact(part string) ([]string, []string) {
 }
 
 func AlsoExact(part string) {
-	print(append(exactMake, part), append(allOf, part), append(sameLen, part), append(max, part))
+	print(append(exactMake, part), append(allOf, part), append(sameLen, part), append(max, part), append(noElements, part))
+}
+
+func OneMore(part string) []string {
+	return append(oneMore, part) // want "append can write to the array of the package variable oneMore"
+}
+
+// Each call sets the variable.
+func SetsFirst(part string) []string {
+	setCurrent()
+	return append(current, part)
+}
+
+func setCurrent() { current = append([]string{part[0]}, defaultRoot...) }
+
+func SetsLater(part string) []string {
+	out := append(current, part) // want "append can write to the array of the package variable current"
+	if len(out) > 100 {
+		current = nil
+	}
+	return out
+}
+
+func SetsElsewhere(reset bool, part string) []string {
+	if reset {
+		setCurrent()
+		return nil
+	}
+	return append(current, part) // want "append can write to the array of the package variable current"
+}
+
+func setIf(reset bool) {
+	if reset {
+		setCurrent()
+	}
+}
+
+func SetsSometimes(reset bool, part string) []string {
+	setIf(reset)
+	return append(current, part) // want "append can write to the array of the package variable current"
+}
+
+func Limits(x int32) ([]int32, []int32) {
+	return append(partCopy, x), // want "append can write to the array of the package variable partCopy"
+		append(limited, x) // want "append can write to the array of the package variable limited"
 }
 
 // The function clips or copies the slice.

@@ -3,12 +3,12 @@ package races
 import (
 	"fmt"
 	"go/token"
-	"go/types"
 	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -58,7 +58,7 @@ func (c *checker) checkSharedAppend(call *ssa.Call, load *ssa.UnOp, global *ssa.
 	if !isAppend(call) {
 		write = load // the lock state is known only for memory accesses
 	}
-	if storedTo(call, global) || c.canHoldLock(write) {
+	if storedTo(call, global) || setBefore(call, global) || c.canHoldLock(write) {
 		return
 	}
 	c.emit(call.Parent(), report.RulePackageAppend, call.Pos(), global.Name(),
@@ -93,74 +93,13 @@ func (c *checker) spareCapacity() map[*ssa.Global]*ssa.Store {
 					continue
 				}
 				global, ok := store.Addr.(*ssa.Global)
-				if ok && spare[global] == nil && !c.skip(store.Pos()) && canHaveSpare(store.Val, make(map[ssa.Value]bool)) {
+				if ok && spare[global] == nil && !c.skip(store.Pos()) && engine.GivesSpareCapacity(store) {
 					spare[global] = store
 				}
 			}
 		}
 	}
 	return spare
-}
-
-// canHaveSpare reports whether the code shows that the capacity of the slice v
-// can be larger than its length.
-func canHaveSpare(v ssa.Value, seen map[ssa.Value]bool) bool {
-	if seen[v] {
-		return false
-	}
-	seen[v] = true
-	switch x := v.(type) {
-	case *ssa.Call:
-		return isAppend(x)
-	case *ssa.MakeSlice:
-		return x.Cap != x.Len && !sameConst(x.Cap, x.Len)
-	case *ssa.Slice:
-		if x.Max != nil {
-			return false
-		}
-		if ptr, ok := x.X.Type().Underlying().(*types.Pointer); ok {
-			length := ptr.Elem().Underlying().(*types.Array).Len()
-			high, isConst := x.High.(*ssa.Const)
-			return x.High != nil && (!isConst || high.Int64() < length)
-		}
-		if x.High == nil || isLenOf(x.High, x.X) {
-			return canHaveSpare(x.X, seen)
-		}
-		return true
-	case *ssa.Phi:
-		for _, edge := range x.Edges {
-			if canHaveSpare(edge, seen) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func sameConst(x, y ssa.Value) bool {
-	a, ok := x.(*ssa.Const)
-	b, ok2 := y.(*ssa.Const)
-	return ok && ok2 && a.Int64() == b.Int64()
-}
-
-// isLenOf reports whether v is len(s). Two loads of one variable count as the
-// same slice.
-func isLenOf(v, s ssa.Value) bool {
-	call, ok := v.(*ssa.Call)
-	if !ok {
-		return false
-	}
-	b, ok := call.Call.Value.(*ssa.Builtin)
-	if !ok || b.Name() != "len" {
-		return false
-	}
-	arg := call.Call.Args[0]
-	if arg == s {
-		return true
-	}
-	x, ok := arg.(*ssa.UnOp)
-	y, ok2 := s.(*ssa.UnOp)
-	return ok && ok2 && x.Op == token.MUL && y.Op == token.MUL && x.X == y.X
 }
 
 // maxAppendDepth is the maximum number of helpers between a function and the
@@ -237,6 +176,41 @@ func storedTo(v ssa.Value, global *ssa.Global) bool {
 		return false
 	}
 	return visit(v)
+}
+
+// setBefore reports whether each path to call assigns global first. Then, no two
+// calls of the function share the slice, or other rules find a missing lock.
+func setBefore(call *ssa.Call, global *ssa.Global) bool {
+	first := call.Parent().Blocks[0].Instrs[0]
+	sets := func(instr ssa.Instruction) bool { return assigns(instr, global, 0) }
+	return sets(first) || first != call && !engine.Reaches(first, call, sets, nil)
+}
+
+// assigns reports whether instr assigns global, itself or in a function of the
+// package that assigns it on each path.
+func assigns(instr ssa.Instruction, global *ssa.Global, depth int) bool {
+	switch x := instr.(type) {
+	case *ssa.Store:
+		return x.Addr == global
+	case *ssa.Call:
+		callee := x.Call.StaticCallee()
+		if callee == nil || callee.Pkg != x.Parent().Pkg || len(callee.Blocks) == 0 || depth >= maxAppendDepth {
+			return false
+		}
+		first := callee.Blocks[0].Instrs[0]
+		sets := func(instr ssa.Instruction) bool { return assigns(instr, global, depth+1) }
+		if sets(first) {
+			return true
+		}
+		for _, b := range callee.Blocks {
+			ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+			if ok && b != callee.Recover && (first == ret || engine.Reaches(first, ret, sets, nil)) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // canHoldLock reports whether the function or its callers can hold a lock at the
