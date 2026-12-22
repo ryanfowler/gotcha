@@ -104,8 +104,8 @@ func newData(pkg *ssa.Package, files []*ast.File) *data {
 
 // noteCapacity records a variable that gets a slice with spare capacity.
 func (d *data) noteCapacity(store *ssa.Store) {
-	if engine.GivesSpareCapacity(store) {
-		d.roomy[variableName(store.Addr)] = true
+	if name := variableName(store.Addr); name != "" && engine.GivesSpareCapacity(store) {
+		d.roomy[name] = true
 	}
 }
 

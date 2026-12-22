@@ -12,6 +12,9 @@ import (
 // have a capacity that is larger than its length. A later append to the variable
 // then writes to the array of the slice, and not to a new array.
 func GivesSpareCapacity(store *ssa.Store) bool {
+	if _, ok := store.Val.Type().Underlying().(*types.Slice); !ok {
+		return false
+	}
 	seen := make(map[ssa.Value]bool)
 	var spare func(ssa.Value) bool
 	spare = func(v ssa.Value) bool {
@@ -37,7 +40,9 @@ func GivesSpareCapacity(store *ssa.Store) bool {
 			return x.Cap != x.Len && !sameConst(x.Cap, x.Len)
 		case *ssa.Slice:
 			if x.Max != nil {
-				return false
+				high, ok := x.High.(*ssa.Const)
+				limit, ok2 := x.Max.(*ssa.Const)
+				return ok && ok2 && limit.Int64() > high.Int64()
 			}
 			if ptr, ok := x.X.Type().Underlying().(*types.Pointer); ok {
 				length := ptr.Elem().Underlying().(*types.Array).Len()
@@ -68,7 +73,7 @@ func fitsExactly(call *ssa.Call, dst ssa.Value) bool {
 		return false
 	}
 	added, ok := call.Call.Args[1].(*ssa.Slice)
-	if !ok {
+	if !ok || added.Low != nil || added.High != nil || added.Max != nil {
 		return false
 	}
 	ptr, ok := added.X.Type().Underlying().(*types.Pointer)
@@ -83,14 +88,14 @@ func fitsExactly(call *ssa.Call, dst ssa.Value) bool {
 var blockSizes = []int64{8, 16, 24, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256}
 
 // sameVariable reports whether two addresses name one package variable, or one field
-// of a type.
+// of one object.
 func sameVariable(a, b ssa.Value) bool {
 	x, ok := a.(*ssa.FieldAddr)
 	y, ok2 := b.(*ssa.FieldAddr)
 	if !ok || !ok2 {
 		return a == b
 	}
-	return x.Field == y.Field && types.Identical(x.X.Type(), y.X.Type())
+	return x.Field == y.Field && sameLoad(x.X, y.X)
 }
 
 func isNilConst(v ssa.Value) bool {
@@ -115,11 +120,16 @@ func isLenOf(v, s ssa.Value) bool {
 	if !ok || b.Name() != "len" {
 		return false
 	}
-	arg := call.Call.Args[0]
-	if arg == s {
+	return sameLoad(call.Call.Args[0], s)
+}
+
+// sameLoad reports whether two values are the same value, or two loads of one
+// variable.
+func sameLoad(a, b ssa.Value) bool {
+	if a == b {
 		return true
 	}
-	x, ok := arg.(*ssa.UnOp)
-	y, ok2 := s.(*ssa.UnOp)
+	x, ok := a.(*ssa.UnOp)
+	y, ok2 := b.(*ssa.UnOp)
 	return ok && ok2 && x.Op == token.MUL && y.Op == token.MUL && sameVariable(x.X, y.X)
 }

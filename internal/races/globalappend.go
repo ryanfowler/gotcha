@@ -58,7 +58,7 @@ func (c *checker) checkSharedAppend(call *ssa.Call, load *ssa.UnOp, global *ssa.
 	if !isAppend(call) {
 		write = load // the lock state is known only for memory accesses
 	}
-	if assigns(call.Parent(), global, 0) || c.canHoldLock(write) {
+	if storedTo(call, global) || setBefore(call, global) || c.canHoldLock(write) {
 		return
 	}
 	c.emit(call.Parent(), report.RulePackageAppend, call.Pos(), global.Name(),
@@ -151,24 +151,64 @@ func isAppend(call *ssa.Call) bool {
 	return ok && b.Name() == "append"
 }
 
-// assigns reports whether fn, or a function of the package that it calls, assigns
-// global. The variable is then not a list that many calls share: it grows, or each
-// call sets it. Other rules find a missing lock.
-func assigns(fn *ssa.Function, global *ssa.Global, depth int) bool {
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			switch x := instr.(type) {
+// storedTo reports whether the function assigns v, or a slice made from it, to
+// global. The variable then grows, which is not the defect of this rule.
+func storedTo(v ssa.Value, global *ssa.Global) bool {
+	seen := make(map[ssa.Value]bool)
+	var visit func(ssa.Value) bool
+	visit = func(v ssa.Value) bool {
+		if seen[v] {
+			return false
+		}
+		seen[v] = true
+		for _, use := range *v.Referrers() {
+			switch x := use.(type) {
 			case *ssa.Store:
-				if x.Addr == global {
+				if x.Addr == ssa.Value(global) {
 					return true
 				}
-			case *ssa.Call:
-				callee := x.Call.StaticCallee()
-				if callee != nil && callee.Pkg == fn.Pkg && depth < maxAppendDepth && assigns(callee, global, depth+1) {
+			case *ssa.Phi, *ssa.Slice, *ssa.Call, *ssa.Extract:
+				if visit(x.(ssa.Value)) {
 					return true
 				}
 			}
 		}
+		return false
+	}
+	return visit(v)
+}
+
+// setBefore reports whether each path to call assigns global first. Then, no two
+// calls of the function share the slice, or other rules find a missing lock.
+func setBefore(call *ssa.Call, global *ssa.Global) bool {
+	first := call.Parent().Blocks[0].Instrs[0]
+	sets := func(instr ssa.Instruction) bool { return assigns(instr, global, 0) }
+	return sets(first) || first != call && !engine.Reaches(first, call, sets, nil)
+}
+
+// assigns reports whether instr assigns global, itself or in a function of the
+// package that assigns it on each path.
+func assigns(instr ssa.Instruction, global *ssa.Global, depth int) bool {
+	switch x := instr.(type) {
+	case *ssa.Store:
+		return x.Addr == global
+	case *ssa.Call:
+		callee := x.Call.StaticCallee()
+		if callee == nil || callee.Pkg != x.Parent().Pkg || len(callee.Blocks) == 0 || depth >= maxAppendDepth {
+			return false
+		}
+		first := callee.Blocks[0].Instrs[0]
+		sets := func(instr ssa.Instruction) bool { return assigns(instr, global, depth+1) }
+		if sets(first) {
+			return true
+		}
+		for _, b := range callee.Blocks {
+			ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+			if ok && b != callee.Recover && (first == ret || engine.Reaches(first, ret, sets, nil)) {
+				return false
+			}
+		}
+		return true
 	}
 	return false
 }

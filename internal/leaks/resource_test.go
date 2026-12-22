@@ -2278,6 +2278,30 @@ func SafeDefer() error {
 	return err
 }
 
+func closeIf(db *sql.DB, err error) error {
+	if err != nil {
+		db.Close()
+	}
+	return err
+}
+
+// A helper that closes the database only for an error counts as a close.
+func SafeConditionalHelper() (*store, error) {
+	db, err := sql.Open("x", "y")
+	if err != nil {
+		return nil, err
+	}
+	get, err := db.Prepare("SELECT 1")
+	if err != nil {
+		return nil, closeIf(db, err)
+	}
+	set, err := db.Prepare("SELECT 2")
+	if err != nil {
+		return nil, closeIf(db, err)
+	}
+	return &store{get, set}, nil
+}
+
 // The close of a database does not end a result set that is in use.
 func Rows() error {
 	db, err := sql.Open("x", "y")

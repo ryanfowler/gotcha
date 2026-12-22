@@ -186,9 +186,10 @@ func (a *acquisition) addCloses(db ssa.Value) {
 	}
 }
 
-// closesArg reports whether call closes v: it is v.Close, or a function that
-// calls v.Close. The body of a function of a different package is not known, so
-// its name must tell.
+// closesArg reports whether call can close v: it is v.Close, or a function that
+// calls v.Close. A helper that closes v only for an error counts too, because the
+// callers use it on the paths of an error. If the body of the function is not known,
+// as for a function of a different package, its name must tell.
 func closesArg(call *ssa.CallCommon, v ssa.Value) bool {
 	callee := call.StaticCallee()
 	if callee == nil {
@@ -202,15 +203,13 @@ func closesArg(call *ssa.CallCommon, v ssa.Value) bool {
 		return callee.Name() == "Close"
 	}
 	if len(callee.Blocks) == 0 {
-		return strings.Contains(strings.ToLower(callee.Name()), "close")
+		return strings.HasPrefix(strings.ToLower(callee.Name()), "close")
 	}
-	for _, ref := range *callee.Params[i].Referrers() {
+	param := callee.Params[i]
+	return slices.ContainsFunc(*param.Referrers(), func(ref ssa.Instruction) bool {
 		inner, ok := ref.(ssa.CallInstruction)
-		if ok && inner.Common().StaticCallee() != nil && inner.Common().StaticCallee().Name() == "Close" && slices.Index(inner.Common().Args, ssa.Value(callee.Params[i])) == 0 {
-			return true
-		}
-	}
-	return false
+		return ok && inner.Common().StaticCallee() != nil && inner.Common().StaticCallee().RelString(nil) == "(*database/sql.DB).Close"
+	})
 }
 
 // resourceUses finds the releases, transfers, and unknown uses of a resource
