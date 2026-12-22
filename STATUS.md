@@ -364,6 +364,40 @@ This wrong finding stays:
 - `lost-map-entry` does not know that only one goroutine calls an exported method
   (ralphex).
 
+A tenth first run, with the version after those corrections, used 140 other projects. The
+analysis gave a report for 135 of them:
+
+| Rules | Findings | In correct code | Not certain |
+| --- | --- | --- | --- |
+| `request-race` | 15 | 0 | 0 |
+| `goroutine-race` | 11 | 0 | 0 |
+| Other races and locks | 27 | 2 | 1 |
+| Goroutine leaks | 5 | 0 | 0 |
+| `http-body-leak` | 22 | 0 | 0 |
+| `resource-leak` | 56 | 0 | 0 |
+| `atomic-align-32`, `defer-in-loop` | 16 | 0 | 0 |
+| `pool-put-after-failed-request` (opt-in) | 1 | 0 | 0 |
+| `missing-signal` (opt-in) | 1 | 1 | 0 |
+| `lost-map-entry` (opt-in) | 4 | 0 | 4 |
+
+The rate of the race and lock rules is 4% (2 of 53). One project gives 13 of the
+`request-race` findings (manifold), and one gives 12 of the other findings
+(certificate-transparency-go). These correct patterns got a correction:
+
+- The name `sealLocked` refers to the mutex of a parameter, and not to the mutex of the
+  receiver (ch-ui). The names also do not tell that the callers hold no other lock.
+- A `sync.WaitGroup` is in a field that can be nil, and the goroutine calls `Done` only if
+  the field is not nil (frostdb).
+
+The run also found a crash. For a slice that is made from itself, such as
+`s = append([]int{1}, s...)` in a goroutine, the analysis used all of the stack (go-base,
+vigolium). It now stops the search. The table includes the 2 findings of these projects.
+
+This wrong finding stays:
+
+- `unlocked-access-outlier` does not know that a flag makes a field constant in a
+  demonstration mode (bield).
+
 `resource-leak` also knows the connections, clients, and cursors of common packages, such as
 gRPC, WebSocket, SSH, AMQP, etcd, and MongoDB. On 24 local projects and 84 projects of the
 earlier first runs, these resources gave 31 findings. The rule now knows the correct code of
