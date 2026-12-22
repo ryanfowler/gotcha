@@ -345,18 +345,18 @@ func worksAsLock(call *ssa.CallCommon) bool {
 // variable that this code does not set, such as a configuration flag, can hold
 // for each request.
 func ifNotSet(instr ssa.Instruction) bool {
-	return slices.ContainsFunc(unsetVariables(instr), func(name string) bool {
-		return sets(instr.Parent(), name, callDepth)
+	return slices.ContainsFunc(unsetVariables(instr), func(v ssa.Value) bool {
+		return sets(instr.Parent(), variableName(v), callDepth)
 	})
 }
 
-// unsetVariables returns the names of the variables that have no value yet if
+// unsetVariables returns the addresses of the variables that have no value yet if
 // instr runs.
-func unsetVariables(instr ssa.Instruction) []string {
-	var names []string
+func unsetVariables(instr ssa.Instruction) []ssa.Value {
+	var unset []ssa.Value
 	engine.Conditions(instr, func(branch *ssa.If, holds bool) {
 		if isVariable(branch.Cond) && !holds {
-			names = append(names, variableName(branch.Cond)) // a flag such as s.initialized
+			unset = append(unset, branch.Cond.(*ssa.UnOp).X) // a flag such as s.initialized
 		}
 		cmp, ok := branch.Cond.(*ssa.BinOp)
 		if !ok {
@@ -374,22 +374,22 @@ func unsetVariables(instr ssa.Instruction) []string {
 		zero, ok := cmp.Y.(*ssa.Const)
 		if ok && (zero.Value == nil || zero.Value.ExactString() == `""` || zero.Value.ExactString() == "0") &&
 			(cmp.Op == token.EQL && holds || cmp.Op == token.NEQ && !holds) {
-			names = append(names, variableName(v))
+			unset = append(unset, v.(*ssa.UnOp).X)
 		}
 	})
-	return names
+	return unset
 }
 
-// setByOnce reports whether instr runs only if a pointer has no value, but a
-// sync.Once gives it one first:
+// setByOnce reports whether instr runs only if a package variable has no
+// value, but a sync.Once gives it one first:
 //
 //	once.Do(func() { service = &Service{name: name} })
 //	if service == nil {
 //		service = &Service{} // does not run
 //	}
 func setByOnce(instr ssa.Instruction) bool {
-	names := unsetVariables(instr)
-	if len(names) == 0 {
+	unset := unsetVariables(instr)
+	if len(unset) == 0 {
 		return false
 	}
 	for b := instr.Block(); b != nil; b = b.Idom() {
@@ -401,7 +401,7 @@ func setByOnce(instr ssa.Instruction) bool {
 			if !ok {
 				continue
 			}
-			if init := onceInit(call); init != nil && slices.ContainsFunc(names, func(name string) bool { return alwaysSets(init, name) }) {
+			if init := onceInit(call); init != nil && slices.ContainsFunc(unset, func(v ssa.Value) bool { return alwaysSets(init, v) }) {
 				return true
 			}
 		}
@@ -425,34 +425,34 @@ func onceInit(call *ssa.Call) *ssa.Function {
 	return nil
 }
 
-// alwaysSets reports whether each return of fn comes after an assignment of a new
-// object to the variable with the given name.
-func alwaysSets(fn *ssa.Function, name string) bool {
-	if len(fn.Blocks) == 0 {
+// alwaysSets reports whether v is a package variable that holds a new object after
+// each run of fn. A panic also ends the run of a sync.Once.
+func alwaysSets(fn *ssa.Function, v ssa.Value) bool {
+	g, ok := v.(*ssa.Global)
+	if !ok || len(fn.Blocks) == 0 {
 		return false
 	}
-	isSet := func(instr ssa.Instruction) bool {
-		store, ok := instr.(*ssa.Store)
-		if !ok || variableName(store.Addr) != name {
-			return false
+	sets := make(map[*ssa.BasicBlock]bool)
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if store, ok := instr.(*ssa.Store); ok && store.Addr == g {
+				if _, object := store.Val.(*ssa.Alloc); !object {
+					return false // it can remove the object
+				}
+				sets[b] = true
+			}
 		}
-		_, object := store.Val.(*ssa.Alloc)
-		return object
 	}
 	seen := make(map[*ssa.BasicBlock]bool)
-	var returns func(b *ssa.BasicBlock) bool // on a path without the assignment
-	returns = func(b *ssa.BasicBlock) bool {
-		if seen[b] {
+	var ends func(b *ssa.BasicBlock) bool // on a path that does not set g
+	ends = func(b *ssa.BasicBlock) bool {
+		if seen[b] || sets[b] {
 			return false
 		}
 		seen[b] = true
-		if slices.ContainsFunc(b.Instrs, isSet) {
-			return false
-		}
-		_, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		return ok || slices.ContainsFunc(b.Succs, returns)
+		return len(b.Succs) == 0 || slices.ContainsFunc(b.Succs, ends)
 	}
-	return !returns(fn.Blocks[0])
+	return !ends(fn.Blocks[0])
 }
 
 // callDepth is the number of calls that sets follows. An initialization usually

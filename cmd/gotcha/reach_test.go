@@ -240,8 +240,8 @@ var (
 	underTest = os.Getenv("DEMO_TEST") != ""
 	recorded  []string
 
-	serviceOnce, configOnce sync.Once
-	service, config         *account
+	serviceOnce, configOnce, resetOnce, panicOnce sync.Once
+	service, config, reset, panicky               *account
 )
 
 type server struct {
@@ -288,7 +288,7 @@ func main() {
 		"/visit": s.visit, "/found": s.visitFound, "/taken": s.visitTaken, "/nottaken": s.visitNotTaken, "/copy": s.changeCopy,
 		"/full": s.full, "/record": s.record, "/prepare": s.prepare,
 		"/debug": s.unlessDebug, "/empty": s.ifEmpty,
-		"/service": useService, "/config": useConfig,
+		"/service": useService, "/config": useConfig, "/reset": useReset, "/panic": usePanic,
 		"/mixed": s.mixedFree, "/mixedlocked": s.mixedLocked,
 	} {
 		http.HandleFunc(path, h)
@@ -366,6 +366,30 @@ func useConfig(w http.ResponseWriter, r *http.Request) {
 	})
 	if config == nil {
 		config = &account{}
+	}
+}
+
+func useReset(w http.ResponseWriter, r *http.Request) {
+	resetOnce.Do(func() {
+		reset = &account{}
+		if underTest {
+			reset = nil
+		}
+	})
+	if reset == nil {
+		reset = &account{}
+	}
+}
+
+func usePanic(w http.ResponseWriter, r *http.Request) {
+	panicOnce.Do(func() {
+		if underTest {
+			panic("no account")
+		}
+		panicky = &account{}
+	})
+	if panicky == nil {
+		panicky = &account{}
 	}
 }
 
@@ -480,8 +504,8 @@ func (s *server) ignore(w http.ResponseWriter, r *http.Request) {
 	if err := json.Unmarshal([]byte(out), &rep); err != nil {
 		t.Fatalf("%v\n%s%s", err, out, errOut)
 	}
-	lazy := map[string]bool{"(*State).Lazy": true, "useConfig": true}
-	likely := map[string]bool{"(*State).Lazy": true, "useConfig": true, "(*server).hash": true, "(account).sum": true, "(*server).visit": true, "(*server).visitFound": true, "(*user).miss": true}
+	lazy := map[string]bool{"(*State).Lazy": true, "useConfig": true, "useReset": true, "usePanic": true}
+	likely := map[string]bool{"useReset": true, "usePanic": true, "(*State).Lazy": true, "useConfig": true, "(*server).hash": true, "(account).sum": true, "(*server).visit": true, "(*server).visitFound": true, "(*user).miss": true}
 	want := map[string]string{ // the function to the consequence
 		"(*server).hash":        report.ConsequenceCorruption,
 		"(account).sum":         report.ConsequenceCorruption,
@@ -492,6 +516,8 @@ func (s *server) ignore(w http.ResponseWriter, r *http.Request) {
 		"(*State).See":          report.ConsequenceCrash,
 		"(*State).Lazy":         report.ConsequenceWrong,
 		"useConfig":             report.ConsequenceWrong,
+		"useReset":              report.ConsequenceWrong,
+		"usePanic":              report.ConsequenceWrong,
 		"(*server).global":      report.ConsequenceWrong,
 		"(*server).unlessDebug": report.ConsequenceWrong,
 		"(*server).addMixed":    report.ConsequenceWrong,

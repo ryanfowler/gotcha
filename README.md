@@ -241,7 +241,9 @@ are examples:
 
 An atomic change needs less evidence. The author of an atomic operation expects that
 other goroutines use the data. Thus gotcha then needs only a run that makes the plain
-access, and it does not need to know the run that makes the atomic change.
+access. It does not need to know the run that makes the atomic change. A default run does
+not report a plain write if all the atomic operations only read the data. It also does not
+report accesses in two packages or copies of the complete struct.
 
 gotcha uses support only for the rules `unlocked-access-outlier`, `protected-data`, and
 `mixed-atomic-access`.

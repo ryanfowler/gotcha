@@ -88,7 +88,7 @@ func (c *checker) mixedClaim(p *lockset.Touch, atomics, plain []*lockset.Touch) 
 		}
 	}
 	for _, a := range atomics {
-		if a.Kind == facts.AccessWrite && a.BaseOK && c.conflictsWithAtomic(p, a) {
+		if a.Kind == facts.AccessWrite && a.BaseOK && !a.Private && c.conflictsWithAtomic(p, a) {
 			claim.Changes = append(claim.Changes, reach.Access(a.Fn, a.Base))
 		}
 	}
@@ -497,7 +497,7 @@ func (c *checker) checkAtomicGlobals() {
 					[]report.Evidence{
 						{Pos: a.pos, Label: fmt.Sprintf("%s %s atomically", g.Name(), verb(a.write)), Kind: report.StepConflict},
 						{Pos: p.pos, Label: fmt.Sprintf("%s %s without sync/atomic", g.Name(), verb(p.write)), Kind: report.StepConflict},
-					}, fixes, c.globalClaim(g, p, atomics[g]))
+					}, fixes, c.globalClaim(g, p, atomics[g], plain[g]))
 				reported = true
 				break
 			}
@@ -513,9 +513,14 @@ func (c *checker) checkAtomicGlobals() {
 }
 
 // globalClaim is like mixedClaim, for the package variable g.
-func (c *checker) globalClaim(g *ssa.Global, p globalAccess, atomics []globalAccess) *report.Claim {
+func (c *checker) globalClaim(g *ssa.Global, p globalAccess, atomics, plain []globalAccess) *report.Claim {
 	object := report.Object{Global: g.RelString(nil)}
 	claim := &report.Claim{Use: report.Access{Func: reach.FuncID(p.fn), Object: object}, Ordered: reach.WaitsBefore(p.instr), Atomic: true}
+	for _, a := range slices.Concat(atomics, plain) {
+		if a.write {
+			claim.Writers = append(claim.Writers, reach.FuncID(a.fn))
+		}
+	}
 	for _, a := range atomics {
 		if a.write && !(p.mayLock && a.mayLock) {
 			claim.Changes = append(claim.Changes, report.Access{Func: reach.FuncID(a.fn), Object: object})

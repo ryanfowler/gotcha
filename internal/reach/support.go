@@ -86,10 +86,11 @@ func (p *Program) supported(c *report.Claim) (use, change run, ok bool) {
 			if w.Func == c.Use.Func {
 				continue
 			}
-			if c.Atomic && !p.onlyIn(u, w) {
+			changes := p.runs(w, true)
+			if c.Atomic && len(changes) == 0 {
 				return run{fn: u.fn, goroutine: u.goroutine}, run{}, true
 			}
-			for _, x := range p.runs(w, true) {
+			for _, x := range changes {
 				if u.other(x) && !p.schedule.follows(u, x, x.goroutine && !p.loops[u.fn]) && !p.schedule.follows(x, u, false) {
 					return run{fn: u.fn, goroutine: u.goroutine}, run{fn: x.fn, goroutine: x.goroutine}, true
 				}
@@ -97,12 +98,6 @@ func (p *Program) supported(c *report.Claim) (use, change run, ok bool) {
 		}
 	}
 	return run{}, run{}, false
-}
-
-// onlyIn reports whether goroutine u is the only known run that makes the change.
-func (p *Program) onlyIn(u starting, change report.Access) bool {
-	runs := p.runs(change, true)
-	return u.goroutine && len(runs) > 0 && !slices.ContainsFunc(runs, func(x starting) bool { return x.fn != u.fn || !x.goroutine })
 }
 
 // prepares reports whether the name of a function tells that it makes an object
@@ -181,9 +176,9 @@ func (p *Program) implementations(iface, name string) []method {
 }
 
 // startedBy reports whether each function in all, or a literal in it, starts
-// goroutine fn.
+// goroutine fn. It is false if all is empty.
 func (s *schedule) startedBy(fn string, all []string) bool {
-	return !slices.ContainsFunc(all, func(f string) bool {
+	return len(all) > 0 && !slices.ContainsFunc(all, func(f string) bool {
 		return !slices.ContainsFunc(s.starters[fn], func(c call) bool { return declared(c.Caller) == declared(f) })
 	})
 }

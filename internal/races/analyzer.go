@@ -86,10 +86,6 @@ func (c Config) enabled(rule string) bool {
 	return c.Rules == nil || c.Rules[rule]
 }
 
-// wants reports whether the rule runs, for all its findings or for the supported
-// ones.
-func (c Config) wants(rule string) bool { return c.enabled(rule) || c.IfSupported[rule] }
-
 // Result is the output of the races module for one package.
 type Result struct {
 	Findings []report.Finding
@@ -135,7 +131,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			needPoolFacts := cfg.enabled(report.RulePoolUseAfterPut) || cfg.enabled(report.RulePoolAfterFailure)
 			needPoolChecks := !cfg.FactsOnly && needPoolFacts
 			// Accesses in two packages have no claim, so support needs no facts.
-			needAtomics := cfg.enabled(report.RuleMixedAtomic) || !cfg.FactsOnly && cfg.wants(report.RuleMixedAtomic)
+			needAtomics := cfg.enabled(report.RuleMixedAtomic) || !cfg.FactsOnly && cfg.IfSupported[report.RuleMixedAtomic]
 			if cfg.FactsOnly {
 				if (!needGoroutines && !needAtomics && !needPoolFacts) || skipFactPkg(pass.Pkg.Path()) {
 					return &Result{}, nil

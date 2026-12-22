@@ -15,7 +15,21 @@ func TestMixedAtomicSupport(t *testing.T) {
 
 import "sync/atomic"
 
-var total int64
+var total, events int64
+
+// No code of the program calls Event.
+func Event() { atomic.AddInt64(&events, 1) }
+
+func Watch() {
+	for {
+		println(events)
+	}
+}
+
+type Job struct{ state int64 }
+
+func (j *Job) Set()       { atomic.StoreInt64(&j.state, 1) }
+func (j *Job) Get() int64 { return j.state }
 
 type Stats struct{ hits, resets, own, ready, limit, seen int64 }
 
@@ -64,6 +78,7 @@ func (s *Stats) SetReady() { atomic.StoreInt64(&s.ready, 1) }
 
 import (
 	"net/http"
+	"sync"
 
 	"example.com/demo/stats"
 )
@@ -77,6 +92,8 @@ func main() {
 	sv := &server{s: stats.New(), done: make(chan bool)}
 	println(sv.s.Resets()) // before the server starts
 	go sv.s.Loop()
+	go stats.Watch()
+	http.HandleFunc("/job", sv.job)
 	http.HandleFunc("/hit", sv.hit)
 	http.HandleFunc("/show", sv.show)
 	http.ListenAndServe("localhost:0", nil)
@@ -86,6 +103,19 @@ func (sv *server) hit(w http.ResponseWriter, r *http.Request) {
 	sv.s.Hit()
 	sv.s.Reset()
 	sv.s.SetReady()
+}
+
+// The handler waits for the goroutine that reads the state.
+func (sv *server) job(w http.ResponseWriter, r *http.Request) {
+	j := &stats.Job{}
+	j.Set()
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		println(j.Get())
+	}()
+	wg.Wait()
 }
 
 func (sv *server) show(w http.ResponseWriter, r *http.Request) {
@@ -113,7 +143,8 @@ func (sv *server) show(w http.ResponseWriter, r *http.Request) {
 		unknown = show + "other code changes the data with sync/atomic."
 	)
 	got := run("./...")
-	for symbol, trigger := range map[string]string{"(*Stats).Hits:Stats.hits": hit, "(*Stats).Total:total": hit, "(*Stats).Seen:Stats.seen": unknown} {
+	for symbol, trigger := range map[string]string{"(*Stats).Hits:Stats.hits": hit, "(*Stats).Total:total": hit, "(*Stats).Seen:Stats.seen": unknown,
+		"Watch:events": "The goroutine stats.Watch runs the marked code while other code changes the data with sync/atomic."} {
 		if got[symbol] != trigger {
 			t.Errorf("%s has the trigger %q, want %q", symbol, got[symbol], trigger)
 		}
