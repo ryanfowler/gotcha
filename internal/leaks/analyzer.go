@@ -85,7 +85,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {
 			c := newChecker(pass, cfg)
-			c.helpers = pass.ResultOf[HelperAnalyzer].(helpers)
+			c.helpers, c.helpersFound = pass.ResultOf[HelperAnalyzer].(helpers), true
 			if cfg.MarkFile != nil {
 				for _, file := range pass.Files {
 					cfg.MarkFile(pass.Fset.Position(file.Pos()).Filename)
@@ -124,8 +124,10 @@ type checker struct {
 	prog     *engine.Program
 	reported map[token.Pos]bool
 	helpers  helpers
-	closed   []types.Type // the elements of the channels that the package can close; see closes
-	findings []report.Finding
+	// helpersFound is true if helpers has each function that the package calls.
+	helpersFound bool
+	closed       []types.Type // the elements of the channels that the package can close; see closes
+	findings     []report.Finding
 }
 
 func newChecker(pass *analysis.Pass, cfg Config) *checker {

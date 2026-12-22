@@ -45,6 +45,19 @@ import (
 
 func Config() (*os.File, error) { return disk.Dir("/etc/").Open("app") }
 
+// Files has the method of an embedded type.
+type Files struct{ disk.Dir }
+
+func OpenAs[T ~string](name T) (*os.File, error) { return os.Open(string(name)) }
+
+func Send(method, url string) (*http.Response, error) {
+	req, err := http.NewRequest(method, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	return http.DefaultClient.Do(req)
+}
+
 func Get(url string) (*http.Response, error) {
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
@@ -96,6 +109,22 @@ func ReadConfig() ([]byte, error) {
 	return io.ReadAll(f)
 }
 
+func ReadPromoted(files api.Files) ([]byte, error) {
+	f, err := files.Open("x") // want "the file from Open is not closed"
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(f)
+}
+
+func ReadGeneric() ([]byte, error) {
+	f, err := api.OpenAs("x") // want "the file from OpenAs is not closed"
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(f)
+}
+
 func Status(url string) (int, error) {
 	resp, err := api.Get(url) // want "HTTP response body"
 	if err != nil {
@@ -121,6 +150,14 @@ func ReadKept(d disk.Dir) ([]byte, error) {
 		return nil, err
 	}
 	return io.ReadAll(f)
+}
+
+func Exists(url string) (bool, error) {
+	resp, err := api.Send("HEAD", url)
+	if err != nil {
+		return false, err
+	}
+	return resp.StatusCode == 200, nil
 }
 
 func StatusAll(url string) (int, error) {

@@ -65,7 +65,7 @@ func (h *helper) fact() *facts.Helper {
 // helperOf returns what fn is a helper for, or nil. Each return of fn must give nil or
 // something that fn got, and fn must not keep it or release it before.
 func (c *checker) helperOf(fn *ssa.Function) *helper {
-	if h, ok := c.helpers[fn]; ok {
+	if h, ok := c.helpers[fn]; ok || c.helpersFound {
 		return h
 	}
 	c.helpers[fn] = nil // for a function that calls itself
@@ -75,15 +75,18 @@ func (c *checker) helperOf(fn *ssa.Function) *helper {
 	} else if obj.Pkg() == c.pass.Pkg {
 		h = c.findHelper(fn)
 	} else if fact := new(facts.Helper); c.pass.ImportObjectFact(obj.Origin(), fact) {
-		h = &helper{resource: resourceNamed[fact.Resource]}
+		if r, ok := resourceNamed[fact.Resource]; ok {
+			h = &helper{resource: r}
+		}
 	}
 	c.helpers[fn] = h
 	return h
 }
 
-// resourceNamed maps the name of each kind of resource to it.
+// resourceNamed maps the name of each kind of resource to it, and "" to nil for an HTTP
+// response.
 var resourceNamed = func() map[string]*resource {
-	named := map[string]*resource{openReader.name: openReader}
+	named := map[string]*resource{"": nil, openReader.name: openReader}
 	for _, r := range acquirers {
 		named[r.name] = r
 	}
@@ -232,7 +235,7 @@ func cancelsAtReturn(fn *ssa.Function) bool {
 }
 
 // helperPos returns the position where the helper that call calls gets its value, or
-// token.NoPos if call does not call a helper of the package.
+// token.NoPos if call does not call one, or if it is in a different package.
 func (c *checker) helperPos(call *ssa.Call) token.Pos {
 	if fn := call.Call.StaticCallee(); fn != nil {
 		if h := c.helperOf(fn); h != nil {
