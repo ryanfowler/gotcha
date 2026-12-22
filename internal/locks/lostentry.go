@@ -71,7 +71,7 @@ func (r *runner) checkLostEntries() {
 }
 
 func (r *runner) reportLostEntry(fi *lockset.FuncInfo, lookup, store mapUse, lookups []mapUse) bool {
-	if store.sync != lookup.sync || !sameLocation(store.m, lookup.m) || !sameKey(lookup, store) ||
+	if store.sync != lookup.sync || !sameLocation(store.m, lookup.m) || !sameKey(lookup, store) || isRandomName(store.key) ||
 		!storesIfMissing(lookup.value, store.instr) || !r.isNew(store.value) ||
 		!r.canInterleave(fi, lookup, store, lookups) || !r.runsTwice(store.instr) {
 		return false
@@ -171,6 +171,68 @@ func sameKey(first, second mapUse) bool {
 	x, okX := variableOf(a)
 	y, okY := variableOf(b)
 	return okX && okY && sameLocation(x, y) && !storesBetween(first.instr, second.instr, x)
+}
+
+// isRandomName reports whether v is a new random name, such as a UUID. Two goroutines
+// do not get the same one. A random number can be from a small range.
+func isRandomName(v ssa.Value) bool {
+	for {
+		mi, ok := v.(*ssa.MakeInterface)
+		if !ok {
+			break
+		}
+		v = mi.X
+	}
+	if b, ok := v.Type().Underlying().(*types.Basic); ok && b.Info()&types.IsString == 0 {
+		return false
+	}
+	return isRandom(v)
+}
+
+// isRandom reports whether v comes from a source of random values: a call of a package
+// that gives them, a method of a random value, or a function without arguments that
+// makes such a call.
+func isRandom(v ssa.Value) bool {
+	switch x := v.(type) {
+	case *ssa.Extract:
+		return isRandom(x.Tuple)
+	case *ssa.Convert:
+		return isRandom(x.X)
+	case *ssa.Call:
+		callee := x.Call.StaticCallee()
+		return callee != nil && (fromRandomPackage(callee) || slices.ContainsFunc(x.Call.Args, isRandom) ||
+			callee.Signature.Params().Len() == 0 && callsRandom(callee, 2))
+	}
+	return false
+}
+
+// callsRandom reports whether fn, or a function that it calls, to the depth, gets a
+// random value.
+func callsRandom(fn *ssa.Function, depth int) bool {
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			call, ok := instr.(*ssa.Call)
+			if !ok {
+				continue
+			}
+			if callee := call.Call.StaticCallee(); callee != nil &&
+				(fromRandomPackage(callee) || depth > 0 && callsRandom(callee, depth-1)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func fromRandomPackage(fn *ssa.Function) bool {
+	if fn.Object() == nil || fn.Object().Pkg() == nil {
+		return false
+	}
+	switch fn.Object().Pkg().Path() {
+	case "crypto/rand", "math/rand", "math/rand/v2", "github.com/google/uuid", "github.com/gofrs/uuid", "github.com/satori/go.uuid", "github.com/rs/xid", "github.com/segmentio/ksuid", "github.com/oklog/ulid/v2", "github.com/matoous/go-nanoid/v2":
+		return true
+	}
+	return false
 }
 
 func sameLocation(a, b engine.Location) bool { return a.Root == b.Root && a.Path == b.Path }

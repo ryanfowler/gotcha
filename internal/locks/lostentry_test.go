@@ -13,6 +13,9 @@ func TestLostMapEntry(t *testing.T) {
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"p/p.go": `package p
 
 import (
+	"crypto/rand"
+	"encoding/hex"
+	"strconv"
 	"sync"
 	"sync/atomic"
 )
@@ -44,7 +47,7 @@ func (s *store) Update(key, name string) {
 	if !ok {
 		e = &entry{files: make(map[string]int)}
 		s.mu.Lock()
-		s.entries[key] = e // want "this store to s.entries can replace the entry that another goroutine made after the lookup at line 30"
+		s.entries[key] = e // want "this store to s.entries can replace the entry that another goroutine made after the lookup at line 33"
 		s.mu.Unlock()
 	}
 	e.add(name)
@@ -435,6 +438,47 @@ func (l *loop) Len() int {
 }
 
 var _ = start
+
+func newID() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// Correct: two goroutines do not get the same random name.
+func (c *store) Create() *entry {
+	id := newID()
+	c.mu.RLock()
+	_, ok := c.entries[id]
+	c.mu.RUnlock()
+	if ok {
+		return nil
+	}
+	e := newEntry()
+	c.mu.Lock()
+	c.entries[id] = e
+	c.mu.Unlock()
+	e.n++
+	return e
+}
+
+func (c *store) Shard() *entry {
+	id := strconv.Itoa(len(c.name()))
+	c.mu.RLock()
+	_, ok := c.entries[id]
+	c.mu.RUnlock()
+	if ok {
+		return nil
+	}
+	e := newEntry()
+	c.mu.Lock()
+	c.entries[id] = e // want "can replace the entry"
+	c.mu.Unlock()
+	e.n++
+	return e
+}
+
+func (c *store) name() string { return "x" }
 `})
 	if err != nil {
 		t.Fatal(err)
