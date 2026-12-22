@@ -436,5 +436,25 @@ func BadAddsOnEachPath(fast bool) {
 	}()
 	wg.Wait()
 }
+
+type persistOptions struct{ wg *sync.WaitGroup }
+
+func persist(opts ...func(*persistOptions)) {
+	o := &persistOptions{}
+	for _, opt := range opts {
+		opt(o)
+	}
+	if o.wg != nil {
+		defer o.wg.Done()
+	}
+	if _, err := work(); err != nil {
+		return
+	}
+	work()
+}
+
+func GoodGroupInOptions() {
+	go persist()
+}
 `)
 }
