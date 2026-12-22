@@ -13,28 +13,18 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// checkShutdowns reports a call of the method Shutdown of an http.Server that does
-// not give the active requests time to end. There are two reasons:
+// checkShutdowns reports a call of a method Shutdown that does not give the active
+// work time to end. There are two reasons:
 //
 //   - The context is already done, so Shutdown does not wait.
-//   - Another goroutine calls Shutdown. The Serve method then returns immediately,
-//     and the main function ends the program.
+//   - A goroutine calls the method Shutdown of an http.Server. The Serve method then
+//     returns immediately, and the main function ends the program.
 func (c *checker) checkShutdowns() {
 	for _, fn := range c.prog.Funcs {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
-				call, ok := instr.(ssa.CallInstruction)
-				if !ok || !isServerMethod(call.Common(), "Shutdown") || c.skip(instr.Pos()) {
-					continue
-				}
-				if done := doneBefore(call.Common().Args[1], instr); done != nil {
-					c.emit(fn, report.RuleShutdownWait, instr.Pos(), "shutdown-without-wait",
-						"the server does not wait for its active requests",
-						fmt.Sprintf("the context of Shutdown is already done at %s, so Shutdown returns without a wait for the active requests; give it a new context with a timeout, such as context.WithTimeout(context.Background(), 10*time.Second)", c.at(done.Pos())),
-						[]report.Evidence{
-							{Pos: done.Pos(), Label: "the context is done after this"},
-							{Pos: instr.Pos(), Label: "Shutdown does not wait", Kind: report.StepConflict},
-						})
+				if call, ok := instr.(ssa.CallInstruction); ok && !c.skip(instr.Pos()) {
+					c.checkShutdownContext(fn, call)
 				}
 			}
 		}
@@ -52,6 +42,50 @@ func (c *checker) checkShutdowns() {
 			}
 		}
 	}
+}
+
+// checkShutdownContext checks the context of a call of a method Shutdown.
+func (c *checker) checkShutdownContext(fn *ssa.Function, call ssa.CallInstruction) {
+	ctx := shutdownContext(call.Common())
+	if ctx == nil {
+		return
+	}
+	done := doneBefore(ctx, call)
+	if done == nil {
+		return
+	}
+	work := "work"
+	if isServerMethod(call.Common(), "Shutdown") {
+		work = "requests"
+	}
+	c.emit(fn, report.RuleShutdownWait, call.Pos(), "shutdown-without-wait",
+		"Shutdown does not wait for the active "+work,
+		fmt.Sprintf("the context of Shutdown is already done at %s, so Shutdown cannot wait for the active %s; give it a new context with a timeout, such as context.WithTimeout(context.Background(), 10*time.Second)", c.at(done.Pos()), work),
+		[]report.Evidence{
+			{Pos: done.Pos(), Label: "the context is done after this"},
+			{Pos: call.Pos(), Label: "Shutdown cannot wait", Kind: report.StepConflict},
+		})
+}
+
+// shutdownContext returns the context that a call gives to a method Shutdown, or
+// nil. A method of this package can make its own context, so it does not count.
+func shutdownContext(call *ssa.CallCommon) ssa.Value {
+	args := call.Args
+	if call.IsInvoke() {
+		if call.Method.Name() != "Shutdown" {
+			return nil
+		}
+	} else {
+		callee := call.StaticCallee()
+		if callee == nil || callee.Name() != "Shutdown" || callee.Signature.Recv() == nil || len(callee.Blocks) > 0 {
+			return nil
+		}
+		args = args[1:]
+	}
+	if len(args) != 1 || types.TypeString(args[0].Type(), nil) != "context.Context" {
+		return nil
+	}
+	return args[0]
 }
 
 // checkShutdownGoroutine checks a goroutine of fn that shuts down the server that
@@ -286,10 +320,69 @@ func isFileMethod(fn *ssa.Function) bool {
 	return fn.Pkg != nil && slices.Contains([]string{"os", "net", "io"}, fn.Pkg.Pkg.Path())
 }
 
-// doneBefore returns an instruction that always runs before at, and after which
+// doneBefore returns an instruction that runs before the call at, and after which
 // the context ctx is done: a receive from its Done channel, or a call of its cancel
 // function. It returns nil if there is none.
-func doneBefore(ctx ssa.Value, at ssa.Instruction) ssa.Instruction {
+func doneBefore(ctx ssa.Value, at ssa.CallInstruction) ssa.Instruction {
+	for range engine.MaxSteps {
+		points := []ssa.Instruction{at}
+		if _, ok := at.(*ssa.Defer); ok {
+			points = runsOf(at)
+		}
+		for _, point := range points {
+			if done := doneAt(ctx, point); done != nil {
+				return done
+			}
+		}
+		if at = soleCall(at.Parent()); at == nil {
+			return nil
+		}
+	}
+	return nil
+}
+
+// runsOf returns the points of the function where a deferred call can run.
+func runsOf(deferred ssa.Instruction) []ssa.Instruction {
+	var runs []ssa.Instruction
+	for _, b := range deferred.Parent().Blocks {
+		for _, instr := range b.Instrs {
+			if _, ok := instr.(*ssa.RunDefers); ok && engine.MayPrecede(deferred, instr, nil) {
+				runs = append(runs, instr)
+			}
+		}
+	}
+	return runs
+}
+
+// soleCall returns the call, the defer statement, or the go statement that runs the
+// function literal fn, if this is the only use of the literal.
+func soleCall(fn *ssa.Function) ssa.CallInstruction {
+	if fn.Parent() == nil {
+		return nil
+	}
+	var sole ssa.CallInstruction
+	for _, b := range fn.Parent().Blocks {
+		for _, instr := range b.Instrs {
+			for _, op := range instr.Operands(nil) {
+				if lit, ok := (*op).(*ssa.MakeClosure); *op == nil || *op != fn && !(ok && lit.Fn == fn) {
+					continue
+				}
+				if _, ok := instr.(*ssa.MakeClosure); ok {
+					continue
+				}
+				call, ok := instr.(ssa.CallInstruction)
+				if !ok || sole != nil {
+					return nil
+				}
+				sole = call
+			}
+		}
+	}
+	return sole
+}
+
+// doneAt is doneBefore for one point of the function.
+func doneAt(ctx ssa.Value, at ssa.Instruction) ssa.Instruction {
 	for range engine.MaxSteps {
 		ctx = origin(ctx)
 		if done := doneItself(ctx, at); done != nil {
@@ -308,6 +401,7 @@ func doneBefore(ctx ssa.Value, at ssa.Instruction) ssa.Instruction {
 	return nil
 }
 
+// doneItself is doneAt without the parents of the context.
 func doneItself(ctx ssa.Value, at ssa.Instruction) ssa.Instruction {
 	isDone := func(ch ssa.Value) bool {
 		call, ok := origin(ch).(*ssa.Call)

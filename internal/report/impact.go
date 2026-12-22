@@ -188,7 +188,7 @@ var ruleImpacts = map[string]ruleImpact{
 
 	RuleGoroutineLeak: {ConsequenceLeak, "The function takes the marked return. Each such call leaves a goroutine.", ""},
 	RuleMissingSignal: {ConsequenceDeadlock, "The goroutine takes the marked return, and other code waits for its signal.", "The goroutine can take the marked return while the other code waits."},
-	RuleShutdownWait:  {ConsequenceWrong, "The server gets the signal to stop while it handles a request. The client then gets no complete response.", ""},
+	RuleShutdownWait:  {ConsequenceWrong, "The program stops while a request or other work is active. The work then ends before it is complete.", ""},
 	RuleHTTPBodyLeak:  {ConsequenceLeak, "The request succeeds, and the function takes the marked return. Each such call keeps one connection.", "The response has a body."},
 	RuleResourceLeak:  {ConsequenceLeak, "The function gets the resource, and takes the marked return. Each such call keeps one open. The garbage collector can close a file later, but it does not close a database resource.", ""},
 	RuleDeferInLoop:   {ConsequenceLeak, "The loop runs many times before the function returns.", "The loop runs many times."},

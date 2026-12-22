@@ -65,6 +65,53 @@ func (a *app) BadField() {
 	a.srv.Shutdown(a.ctx) // want "already done"
 }
 
+type provider interface{ Shutdown(context.Context) error }
+
+func BadDeferred(ctx context.Context, p provider) {
+	defer p.Shutdown(ctx) // want "cannot wait for the active work"
+	<-ctx.Done()
+}
+
+func BadDeferredLiteral(ctx context.Context, p provider) error {
+	defer func() {
+		if err := p.Shutdown(ctx); err != nil { // want "already done"
+			println(err)
+		}
+	}()
+	if p == nil {
+		return nil
+	}
+	<-ctx.Done()
+	return nil
+}
+
+type own struct{ srv *http.Server }
+
+// Shutdown makes its own context.
+func (o *own) Shutdown(ctx context.Context) error {
+	c, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	return o.srv.Shutdown(c)
+}
+
+func GoodOwn(ctx context.Context, o *own) {
+	<-ctx.Done()
+	o.Shutdown(ctx)
+}
+
+func GoodDeferred(p provider, stop chan bool) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	defer p.Shutdown(ctx)
+	<-stop
+}
+
+func GoodKept(ctx context.Context, p provider) func() {
+	stop := func() { p.Shutdown(ctx) }
+	<-ctx.Done()
+	return stop
+}
+
 func GoodNew(ctx context.Context, srv *http.Server) {
 	<-ctx.Done()
 	c, cancel := context.WithTimeout(context.Background(), time.Second)
