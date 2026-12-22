@@ -164,6 +164,15 @@ func PutAfterSelectSend(ch chan<- []byte, done <-chan struct{}) {
 	}
 }
 
+func PutAfterSecondSelectSend(ch, other chan<- []byte) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	select {
+	case ch <- buf.Bytes():
+	case other <- buf.Bytes():
+		bufPool.Put(buf) // want "returned to sync.Pool while an asynchronous consumer still holds an alias"
+	}
+}
+
 // --- Negatives ---
 
 // The send does not occur if the case of done runs.

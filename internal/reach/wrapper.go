@@ -136,7 +136,7 @@ func (f *follower) call(p place, x ssa.CallInstruction) bool {
 		}
 		i := slices.IndexFunc(fi.Calls, func(site *lockset.CallSite) bool { return site.Instr == x })
 		f.called = true
-		return i >= 0 && !fi.Calls[i].Async && fi.Calls[i].Held.MayHold()
+		return i >= 0 && !fi.Calls[i].Async && fi.Calls[i].Held.MustHold()
 	}
 	if b, ok := common.Value.(*ssa.Builtin); ok {
 		return b.Name() == "len"

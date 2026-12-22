@@ -1258,7 +1258,6 @@ func (c *checker) checkPoolAsyncConsumers(fn *ssa.Function, directPuts, deferPut
 								continue
 							}
 							handoffs = append(handoffs, asyncHandoff{instr: x, startInstr: startAt, val: st.Send, desc: "sent on channel", pos: x.Pos()})
-							break
 						}
 					}
 				case *ssa.Go:
@@ -1337,7 +1336,7 @@ func (c *checker) checkPoolAsyncConsumers(fn *ssa.Function, directPuts, deferPut
 }
 
 // selectSendTakenInstr returns the first instruction of the basic block entered
-// when non-blocking select sel chooses state caseIdx, or nil if undetermined.
+// when select sel chooses state caseIdx, or nil if undetermined.
 func selectSendTakenInstr(sel *ssa.Select, caseIdx int) ssa.Instruction {
 	if sel.Referrers() == nil {
 		return nil

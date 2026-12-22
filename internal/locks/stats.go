@@ -1212,7 +1212,7 @@ func (r *runner) writeUnderRLock(f *fieldStats, a *access, writeLocks map[guardI
 //	it.list.mu.RLock()
 //	it.next = it.list.head // each goroutine has its own iterator
 func (r *runner) ofOtherObject(a *access, g guardID) bool {
-	if g.global || strings.HasPrefix(g.name, "^") {
+	if g.global || strings.HasPrefix(g.name, "^") || a.touch.Addr == nil {
 		return false
 	}
 	t := deref(a.touch.Addr.X.Type())
@@ -1229,8 +1229,11 @@ func (r *runner) ofOtherObject(a *access, g guardID) bool {
 		if i == st.NumFields() {
 			return false
 		}
-		t = st.Field(i).Type()
-		switch t.Underlying().(type) {
+		t = deref(st.Field(i).Type())
+		if st.Field(i).Embedded() {
+			continue // a part of the struct
+		}
+		switch st.Field(i).Type().Underlying().(type) {
 		case *types.Pointer, *types.Interface:
 			return true
 		}

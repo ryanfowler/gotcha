@@ -174,7 +174,7 @@ func (r *runner) usedBefore(s *structStats, f *fieldStats, a *access, g guardID)
 	return locked, write
 }
 
-// callerHolds reports whether the function of a releases lock g before it takes it:
+// callerHolds reports whether the function of a releases lock g when it did not take it:
 //
 //	// The caller holds the read lock.
 //	func (c *cache) grow() {

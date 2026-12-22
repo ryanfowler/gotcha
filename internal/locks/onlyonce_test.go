@@ -341,6 +341,22 @@ func (o *own) Once() {
 	}
 }
 
+// The embedded list is a part of the struct.
+type view struct {
+	*list
+	size int
+}
+
+func (v *view) grow() { v.mu.Lock(); defer v.mu.Unlock(); v.size = 2 }
+
+func (v *view) Release() {
+	if v.size != 0 { // want "is read before the function locks view.list.mu"
+		v.mu.Lock()
+		v.reserved -= v.size
+		v.mu.Unlock()
+	}
+}
+
 type transfer struct {
 	list *list
 	size int

@@ -651,7 +651,7 @@ func (ds *deadlockState) checkDoubleUnlocks() {
 				continue
 			}
 			acq := dominatingAcquire(fi.Acquires, rel.Key, rel.At)
-			if acq == nil || rel.Mode == facts.LockShared && readsAgain(fi.Acquires, acq) {
+			if acq == nil || rel.Mode == facts.LockShared && readsAgain(fi.Acquires, acq, rel) {
 				continue
 			}
 			var prev *lockset.LockRelease
@@ -718,12 +718,13 @@ func (ds *deadlockState) checkDoubleUnlocks() {
 	}
 }
 
-// readsAgain reports whether the function takes the read lock of acq when it
-// already holds this lock. The function then releases the lock two times. This is no
-// double unlock: the rule self-deadlock reports it.
-func readsAgain(acquires []*lockset.LockAcquire, acq *lockset.LockAcquire) bool {
-	return !acq.HeldState().DefinitelyNotLocal(acq.Key) || slices.ContainsFunc(acquires, func(other *lockset.LockAcquire) bool {
-		return other.Key == acq.Key && !other.HeldState().DefinitelyNotLocal(other.Key)
+// readsAgain reports whether the function takes the read lock of acq again before
+// rel, when it already holds this lock. The function then releases the lock two
+// times. This is no double unlock: the rule self-deadlock reports it.
+func readsAgain(acquires []*lockset.LockAcquire, acq *lockset.LockAcquire, rel *lockset.LockRelease) bool {
+	return slices.ContainsFunc(acquires, func(other *lockset.LockAcquire) bool {
+		return other.Key == acq.Key && other.Mode == facts.LockShared && other.HeldState().MustLocal(other.Key) &&
+			(other == acq || engine.MayPrecede(acq.Instr, other.Instr, nil)) && engine.MayPrecede(other.Instr, rel.At, nil)
 	})
 }
 

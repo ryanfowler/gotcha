@@ -259,7 +259,7 @@ type server struct {
 	ready *int
 
 	n, ignored int
-	under, requests, traces, frees int
+	under, requests, traces, frees, sometime int
 	quiet, idle int
 	mixed      int
 	debug      bool
@@ -302,6 +302,7 @@ func main() {
 	s.handle("/wrapped", s.wrapped)
 	http.HandleFunc("/authed", s.authed(s.authorized))
 	s.trace("/traced", s.traced)
+	s.lockSometimes("/sometimes", s.sometimes)
 	routes := []struct {
 		path         string
 		locked, free http.HandlerFunc
@@ -353,6 +354,18 @@ func (s *server) trace(path string, h http.HandlerFunc) {
 	})
 }
 
+// lockSometimes does not hold the lock on every path.
+func (s *server) lockSometimes(path string, h http.HandlerFunc) {
+	http.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Lock") != "" {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+		}
+		h(w, r)
+	})
+}
+
+func (s *server) sometimes(w http.ResponseWriter, r *http.Request)            { s.sometime++ }
 func (s *server) wrapped(w http.ResponseWriter, r *http.Request)              { s.under++ }
 func (s *server) authorized(w http.ResponseWriter, r *http.Request, u string) { s.under++ }
 func (s *server) listed(w http.ResponseWriter, r *http.Request)               { s.under++ }
@@ -627,6 +640,7 @@ func (s *server) ignore(w http.ResponseWriter, r *http.Request) {
 		"(*server).addIdle":     report.ConsequenceWrong,
 		"(*server).own":         report.ConsequenceWrong,
 		"(*server).traced":      report.ConsequenceWrong,
+		"(*server).sometimes":   report.ConsequenceWrong,
 		"(*server).free":        report.ConsequenceWrong,
 		"(*plugin).ServeHTTP":   report.ConsequenceWrong,
 	}

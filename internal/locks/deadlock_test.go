@@ -811,6 +811,22 @@ func (s *S) ReadsAgain() int {
 
 // --- Positives: double-unlock ---
 
+// The other branch, which takes the read lock two times, does not explain the
+// second unlock.
+func (s *S) ReadsAgainInOtherBranch(a, b bool) {
+	if a {
+		s.rw.RLock()
+		s.rw.RUnlock()
+		s.rw.RUnlock() // want "unlocked again with RUnlock"
+	}
+	if b {
+		s.rw.RLock()
+		s.rw.RLock()
+		s.rw.RUnlock()
+		s.rw.RUnlock()
+	}
+}
+
 func (s *S) DeferAndExplicitUnlock(cond bool) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()

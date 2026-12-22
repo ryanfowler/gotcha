@@ -114,6 +114,20 @@ func (h Held) Acquired() KeySet {
 	return out
 }
 
+// MustHold is like MayHold, but a lock with a name counts only if the function holds
+// it on every path to this state.
+func (h Held) MustHold() bool {
+	if h.unknown {
+		return true
+	}
+	for _, st := range h.locks {
+		if st.bits&facts.MustIfFree != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // MayHold reports whether the function may hold a lock that it took before
 // this state.
 func (h Held) MayHold() bool {
