@@ -309,11 +309,20 @@ import "io"
 
 func NewReader(r io.Reader) (io.ReadCloser, error) { return nil, nil }
 `,
+		"example.com/codec/zip/zip.go": `package zip
+
+import "io"
+
+type File struct{ Name string }
+
+func (f *File) Open() (io.ReadCloser, error) { return nil, nil }
+`,
 		"example.com/p/p.go": `package p
 
 import (
 	"io"
 
+	"example.com/codec/zip"
 	"example.com/codec/zstd"
 	"example.com/store"
 )
@@ -375,6 +384,13 @@ func GoodDecompressed(r io.Reader) ([]byte, error) {
 	return io.ReadAll(z)
 }
 
+func GoodArchived(f *zip.File) ([]byte, error) {
+	r, err := f.Open()
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(r)
+}
 
 type request struct{ body io.ReadCloser }
 

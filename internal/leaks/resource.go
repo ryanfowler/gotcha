@@ -172,8 +172,9 @@ var acquirers = map[string]*resource{
 // outside the standard library with the results (io.ReadCloser, error) opens something,
 // such as a log or an object of a store, and its type tells the caller to close it. The
 // same is true for an interface method. But a function that gets a reader only decorates it,
-// as a decompressor does, and a function of this package can give such a type to data in
-// memory.
+// as a decompressor does. A function of this package can give such a type to data in
+// memory, and a file in a zip archive has only data of the archive. Other packages have a
+// copy of archive/zip.
 func (c *checker) resourceFrom(call *ssa.CallCommon) *resource {
 	if fn := call.StaticCallee(); fn != nil {
 		if r := acquirers[fn.RelString(nil)]; r != nil {
@@ -182,6 +183,9 @@ func (c *checker) resourceFrom(call *ssa.CallCommon) *resource {
 	}
 	callee := calleeOf(call)
 	if callee == nil || callee.Pkg() == nil || slices.ContainsFunc(call.Args, func(arg ssa.Value) bool { return isReader(arg.Type()) }) {
+		return nil
+	}
+	if callee.Pkg().Name() == "zip" {
 		return nil
 	}
 	domain, _, _ := strings.Cut(callee.Pkg().Path(), "/")
