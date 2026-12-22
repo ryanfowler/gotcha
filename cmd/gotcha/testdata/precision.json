@@ -120,6 +120,27 @@
         "symbol": "defer-in-loop",
         "code": "defer conn.Close()",
         "why": "Each iteration of the retryCtx.Err() == nil loop defers conn.Close(), keeping dialed connections open until the function returns."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "agent/cache/cache.go",
+        "symbol": "(*Cache).Prepopulate:Options.EntryFetchRate",
+        "code": "c.options.EntryFetchRate,",
+        "why": "The auto-config run goroutine calls handleFallback, then setInitialTLSCertificates or recordInitialConfiguration, then Prepopulate, which reads c.options.EntryFetchRate at cache.go:980 without a lock. An agent reload (agent.go:4427) calls ReloadOptions, which writes the same field at cache.go:303 holding only RLock. No lock orders the two paths."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "agent/cache/cache.go",
+        "symbol": "(*Cache).Prepopulate:Options.EntryFetchMaxBurst",
+        "code": "c.options.EntryFetchMaxBurst,",
+        "why": "The same as EntryFetchRate: Prepopulate reads EntryFetchMaxBurst at cache.go:981 from the auto-config fallback path, and ReloadOptions writes it at cache.go:304 on agent reload holding only RLock."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "tlsutil/config.go",
+        "symbol": "(*Configurator).IncomingRPCConfig:Configurator.base",
+        "code": "config := c.internalRPCTLSConfig(c.base.InternalRPC.VerifyIncoming)",
+        "why": "IncomingRPCConfig reads c.base.InternalRPC.VerifyIncoming at config.go:825 without the lock. It runs on every incoming RPC TLS connection (rpc.go:231) and again from GetConfigForClient during handshakes. An agent reload calls Update, which writes c.base under lock at config.go:296."
       }
     ]
   },
@@ -692,7 +713,16 @@
   },
   "pebble": {
     "url": "https://github.com/cockroachdb/pebble",
-    "commit": "e09f2be8290cca17cbc2edcf3ee6efc04935df06"
+    "commit": "e09f2be8290cca17cbc2edcf3ee6efc04935df06",
+    "findings": [
+      {
+        "rule": "protected-data",
+        "file": "internal/pacertoy/rocksdb/main.go",
+        "symbol": "(*DB).delayUserWrites:main.DB.L0",
+        "code": "if len(db.L0) > l0SlowdownThreshold || compactionDebt > compactionDebtSlowdownThreshold {",
+        "why": "The drainMemtable goroutine calls delayUserWrites (main.go:241), which reads len(db.L0) at main.go:255 under db.mu only. The drainCompaction goroutine writes db.L0 at main.go:167, and fillCompaction at main.go:210, under compactionMu only. No common lock orders these accesses."
+      }
+    ]
   },
   "prometheus": {
     "url": "https://github.com/prometheus/prometheus",
@@ -1141,6 +1171,13 @@
         "symbol": "(*backend).GetPolicy:backend.lm",
         "code": "err = b.lm.InitCache(storedCacheSize)",
         "why": "GetPolicy calls b.lm.InitCache (which mutates lm.cache without a lock) while holding only b.configMutex.RLock(), before upgrading to b.configMutex.Lock()."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "vault/expiration.go",
+        "symbol": "(*Core).setupExpiration:Core.expiration",
+        "code": "c.expiration.attemptIrrevocableLeasesRevoke(c.removeIrrevocableLeaseAfter)",
+        "why": "The 24-hour goroutine in setupExpiration reads c.expiration (expiration.go:463) without metricsMutex. stopExpiration closes quitCh via Stop and then writes c.expiration = nil under metricsMutex (expiration.go:484). If the timer fires as a seal begins, select can take t.C and then read c.expiration as it is set to nil."
       }
     ]
   },

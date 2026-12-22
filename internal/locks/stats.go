@@ -1861,7 +1861,9 @@ func (r *runner) reportAfterUnlock(s *structStats, f *fieldStats, a *access, wri
 // calleeReleaseBefore returns a dominating synchronous non-waiting call in
 // a.touch.Fn to a same-package method on the exact same struct object that
 // unconditionally acquires and releases lock g on every normal return path
-// without returning with g held, and with no wait between the call and a.
+// without returning with g held, and with no wait between the call and a. A call
+// that a loop before a repeats is a wait itself: the code polls the object until
+// other goroutines are done with it.
 func (r *runner) calleeReleaseBefore(a *access, g guardID) (token.Pos, string) {
 	if g.global || strings.HasPrefix(g.name, "^") || a.touch.Addr == nil {
 		return token.NoPos, ""
@@ -1878,6 +1880,9 @@ func (r *runner) calleeReleaseBefore(a *access, g guardID) (token.Pos, string) {
 			continue
 		}
 		if !engine.Dominates(call, at) || r.waits.CanWait(call) || r.waitsBetween(call, at) {
+			continue
+		}
+		if inLoop(call.Block()) && !engine.MayPrecede(at, call, nil) {
 			continue
 		}
 		if unwrapSoleLocal(call.Call.Args[0]) != base {
@@ -2169,7 +2174,7 @@ func (r *runner) emit(s *structStats, rule string, pos token.Pos, symbol, title,
 	if r.reported[pos] || !r.settles(rule, claim) {
 		return nil
 	}
-	if claim == nil || !claim.Required {
+	if claim == nil || claim.Needs == report.NeedsNothing {
 		r.reported[pos] = true
 	}
 	s.findings++
@@ -2187,10 +2192,10 @@ func (r *runner) settles(rule string, claim *report.Claim) bool {
 	if r.cfg.enabled(rule) {
 		return true
 	}
-	if claim == nil || !r.cfg.IfProven[rule] {
+	if claim == nil || !r.cfg.IfSupported[rule] {
 		return false
 	}
-	claim.Required = true
+	claim.Needs = max(claim.Needs, report.NeedsSupport)
 	return true
 }
 
@@ -2220,7 +2225,7 @@ func (r *runner) outlierClaim(f *fieldStats, a *access, others []*access) (*repo
 	if claim == nil {
 		return nil, false // nothing can prove the finding
 	}
-	claim.Required = true
+	claim.Needs = report.NeedsProof
 	return claim, true
 }
 
@@ -2335,16 +2340,39 @@ func (r *runner) ownWrites(f *fieldStats, a *access) bool {
 	return writes > 0
 }
 
+// ordersUse reports whether the function of access a shows that a write of the
+// field possibly cannot come at the same time. The function waits before a, it
+// stops the writers, or it saw a value that no code removes, such as an error
+// that closes the object.
+func (r *runner) ordersUse(a *access) bool {
+	if reach.WaitsBefore(a.touch.At()) {
+		return true
+	}
+	s, f := r.structs[a.touch.Field.TypeName], r.fieldOf[a]
+	var writes []*access
+	for _, o := range f.accesses {
+		if o.touch.Kind == accessWrite && !o.touch.Private && (!o.touch.InTest || r.cfg.IncludeTests) {
+			writes = append(writes, o)
+		}
+	}
+	return stopsWriters(s, f, a, writes) || runsIfSet(s, f, a) && !slices.ContainsFunc(writes, storesZero)
+}
+
 // claim states that access a runs while other code does one of the writes
 // among others. It returns nil if the code does not name the object of a.
 func (r *runner) claim(a *access, others []*access) *report.Claim {
 	if !a.touch.BaseOK {
 		return nil
 	}
-	c := &report.Claim{Use: reach.Access(a.touch.Fn, a.touch.Base)}
+	c := &report.Claim{Use: reach.Access(a.touch.Fn, a.touch.Base), Ordered: r.ordersUse(a)}
 	for _, o := range others {
 		if o.counted() && o.touch.Kind == accessWrite && o.touch.BaseOK {
 			c.Changes = append(c.Changes, reach.Access(o.touch.Fn, o.touch.Base))
+		}
+	}
+	for _, o := range r.fieldOf[a].accesses {
+		if o.touch.Kind == accessWrite && o.exempt != exemptTest && o.exempt != exemptConstructor && o.exempt != exemptImmutable {
+			c.Writers = append(c.Writers, reach.FuncID(o.touch.Fn))
 		}
 	}
 	if len(c.Changes) == 0 {

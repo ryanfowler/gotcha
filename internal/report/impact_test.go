@@ -25,8 +25,8 @@ func TestRuleImpacts(t *testing.T) {
 		if proven := i.Confidence == ConfidenceProven; proven != (len(i.Assumptions) == 0) {
 			t.Errorf("%s is %s with %d assumptions", rule.ID, i.Confidence, len(i.Assumptions))
 		}
-		if rule.OptIn && i.Confidence == ConfidenceProven {
-			t.Errorf("%s is opt-in, and thus cannot be proven", rule.ID)
+		if rule.Selection != ByDefault && i.Confidence == ConfidenceProven {
+			t.Errorf("%s can report correct code, and thus cannot be proven", rule.ID)
 		}
 	}
 	if len(ruleImpacts) != len(Rules) {

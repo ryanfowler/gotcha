@@ -13,6 +13,7 @@ import (
 
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/lockset"
+	"github.com/ryanfowler/gotcha/internal/reach"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -24,8 +25,15 @@ import (
 // part of it, and that thus knows the lock.
 type ways struct {
 	with    []ssa.Instruction // a call, or the access, with the lock held
-	without []ssa.Instruction // a call with the lock not held for certain
+	without []way             // a call with the lock not held for certain
 	unknown bool              // some run is not clear
+}
+
+// way is a call that passes on object, which contains the data. The function of
+// the call names the object.
+type way struct {
+	at     ssa.Instruction
+	object engine.LockKey
 }
 
 func (w *ways) add(o ways) {
@@ -80,7 +88,8 @@ func (p *protection) checkWays(d datum) {
 			if len(ways.with) == 0 {
 				continue
 			}
-			for _, at := range ways.without {
+			for _, without := range ways.without {
+				at := without.at
 				if p.reported[at.Pos()] || p.waitsBefore(at, nil) {
 					continue
 				}
@@ -88,7 +97,7 @@ func (p *protection) checkWays(d datum) {
 					return !setOnce(w) && !commonLock(w, a) && p.sched.parallel(w.instr, at, true)
 				})
 				if i >= 0 {
-					p.reportWay(a, writes[i], c, at, ways.with[0])
+					p.reportWay(a, writes[i], c, without, ways.with[0])
 				}
 			}
 		}
@@ -205,7 +214,7 @@ func (p *protection) localWay(fn *ssa.Function, at ssa.Instruction, held lockset
 	case lockHeld:
 		out.with = append(out.with, at)
 	case lockFree:
-		out.without = append(out.without, at)
+		out.without = append(out.without, way{at, object})
 	case lockHeld | lockFree:
 		return true // the function is a helper itself
 	default:
@@ -368,8 +377,13 @@ func (p *protection) heldAt(fn *ssa.Function, held lockset.Held, lock engine.Loc
 	return state
 }
 
-func (p *protection) reportWay(a, w *dataAccess, c lockClass, at, with ssa.Instruction) {
+func (p *protection) reportWay(a, w *dataAccess, c lockClass, without way, with ssa.Instruction) {
+	at := without.at
 	claim := p.claim(a)
+	if claim != nil {
+		// Other calls of the helper can hold the lock. The claim is about this one.
+		claim.Use, claim.Ordered = reach.Access(at.Parent(), without.object), reach.WaitsBefore(at)
+	}
 	if !p.settles(report.RuleProtectedData, claim) {
 		return
 	}

@@ -1,6 +1,7 @@
 package reach
 
 import (
+	"go/constant"
 	"go/token"
 	"go/types"
 	"regexp"
@@ -95,6 +96,28 @@ func onlyInTests(instr ssa.Instruction) bool {
 		found = found || holds && testName.MatchString(name[strings.LastIndex(name, ".")+1:])
 	})
 	return found
+}
+
+// WaitsBefore reports whether the function of instr can wait before it, for an
+// event or for a lock that is not of package sync. The wait can put instr after
+// the work of other goroutines. A receive in a loop gets events, and does not
+// count.
+func WaitsBefore(instr ssa.Instruction) bool {
+	for _, b := range instr.Parent().Blocks {
+		for _, w := range b.Instrs {
+			waits := false
+			switch x := w.(type) {
+			case *ssa.UnOp:
+				waits = x.Op == token.ARROW && !repeats(x)
+			case *ssa.Call:
+				waits = worksAsLock(&x.Call)
+			}
+			if waits && engine.MayPrecede(w, instr, nil) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // worksAsLock reports whether a call can have the effect of a lock. The lock
@@ -206,4 +229,48 @@ func isVariable(v ssa.Value) bool {
 		return true
 	}
 	return false
+}
+
+// passesLock reports whether fn uses the Lock or RLock method of a lock as a
+// value. The code that gets the value can take the lock for fn, so fn can hold
+// the lock at each of its calls.
+func passesLock(fn *ssa.Function) bool {
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if method, ok := instr.(*ssa.MakeClosure); ok && (method.Fn.Name() == "Lock$bound" || method.Fn.Name() == "RLock$bound") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ifLastUser reports whether instr runs only if an atomic counter has a given value
+// after the code decreased it:
+//
+//	if atomic.AddInt32(&c.users, -1) == 0 {
+//		c.close()
+//	}
+func ifLastUser(instr ssa.Instruction) bool {
+	found := false
+	engine.Conditions(instr, func(branch *ssa.If, holds bool) {
+		cmp, ok := branch.Cond.(*ssa.BinOp)
+		if !ok || !(cmp.Op == token.EQL && holds || cmp.Op == token.NEQ && !holds) {
+			return
+		}
+		call, ok := cmp.X.(*ssa.Call)
+		found = found || ok && decreases(call.Common())
+	})
+	return found
+}
+
+// decreases reports whether a call adds a negative constant to an atomic
+// variable.
+func decreases(common *ssa.CallCommon) bool {
+	callee := common.StaticCallee()
+	if callee == nil || callee.Pkg == nil || callee.Pkg.Pkg.Path() != "sync/atomic" || !strings.HasPrefix(callee.Name(), "Add") {
+		return false
+	}
+	delta, ok := common.Args[len(common.Args)-1].(*ssa.Const)
+	return ok && delta.Value != nil && constant.Sign(delta.Value) < 0
 }

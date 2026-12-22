@@ -45,6 +45,8 @@ type Summary struct {
 	// the type arguments of generic code, and the functions that code which
 	// the summary skips calls.
 	Values []string `json:"values,omitempty"`
+	// Loops holds the functions that wait for events in a loop.
+	Loops []string `json:"loops,omitempty"`
 	// Package is the path of the package of Data.
 	Package string  `json:"package"`
 	Data    []datum `json:"data,omitempty"`
@@ -81,7 +83,21 @@ type call struct {
 	Args []*report.Object `json:"a,omitempty"`
 	// Same is true for a function literal, which uses the frame of Caller.
 	Same bool `json:"s,omitempty"`
-	// Locked is true if the caller can hold a lock during the call.
+	// Async is true if the callee runs in a goroutine of its own.
+	Async bool `json:"as,omitempty"`
+	// Joined is true if Caller can wait for the end of the goroutine.
+	Joined bool `json:"j,omitempty"`
+	// Last is true for a call that only the last user of an object makes: the
+	// caller first removed itself from the count of the users. No other run uses
+	// the object during the call.
+	Last bool `json:"z,omitempty"`
+	// Frame holds the object behind each parameter of a goroutine.
+	Frame []root `json:"r,omitempty"`
+	// Kept is true for a function literal that Caller does not call. Other code
+	// can call the literal, with any lock held.
+	Kept bool `json:"k,omitempty"`
+	// Locked is true if Caller can hold a lock during the call, or when it
+	// starts the goroutine.
 	Locked bool `json:"l,omitempty"`
 	// Guarded is true if other runs of Caller possibly cannot make the call at
 	// the same time; see guards.
@@ -117,6 +133,9 @@ func objectAt(key engine.LockKey) report.Object {
 	}
 	return report.Object{Param: key.ParamIdx, Path: key.FieldPath}
 }
+
+// FuncID names a function in the whole program, as in a report.Access.
+func FuncID(fn *ssa.Function) string { return funcID(fn) }
 
 // Access describes a use that fn makes of the object with the key, for the
 // claim of a finding.
@@ -182,11 +201,24 @@ type summarizer struct {
 func (s *summarizer) function(fi *lockset.FuncInfo) {
 	id := funcID(fi.Fn)
 	called := make(map[*ssa.Function]bool)
+	starts := make(map[*ssa.Function]call) // the calls that start a function literal
 	locks := guardsOf(fi)
+	passes := passesLock(fi.Fn)
+	if waitsInLoop(fi.Fn) {
+		s.Loops = append(s.Loops, id)
+	}
 	for _, site := range fi.Calls {
-		c := call{Caller: id, Again: repeats(site.Instr)}
-		if !site.Async {
-			c.Locked, c.Guarded = site.Held.MayHold() || ifNotSet(site.Instr), locks.protect(site.Instr)
+		c := call{Caller: id, Async: site.Async, Again: repeats(site.Instr), Locked: passes || site.Held.MayHold()}
+		if site.Async {
+			c.Joined = joins(site.Instr)
+		} else {
+			c.Last = ifLastUser(site.Instr)
+			c.Locked, c.Guarded = c.Locked || ifNotSet(site.Instr), locks.protect(site.Instr)
+		}
+		if fn := started(site.Instr); fn != nil {
+			start := starts[fn]
+			start.Locked, start.Joined = start.Locked || c.Locked, start.Joined || joins(site.Instr)
+			starts[fn] = start
 		}
 		s.call(c, fi, site, called)
 	}
@@ -219,11 +251,57 @@ func (s *summarizer) function(fi *lockset.FuncInfo) {
 		}
 	}
 	for _, lit := range fi.Fn.AnonFuncs {
-		// Other code can call the literal, with any lock held.
 		if !called[lit] {
-			s.Calls = append(s.Calls, call{Caller: id, Callee: funcID(lit), Same: true, Locked: true})
+			c := call{Caller: id, Callee: funcID(lit), Same: true, Kept: true}
+			if start, ok := starts[lit]; ok {
+				c.Async, c.Locked, c.Joined, c.Frame = true, start.Locked, start.Joined, frameOf(fi.Fn, lit, nil)
+			}
+			s.Calls = append(s.Calls, c)
 		}
 	}
+}
+
+// started returns the function that a call such as WaitGroup.Go(f) or
+// time.AfterFunc(d, f) runs in a goroutine, or nil. It looks only at the names of
+// the methods. The summary uses only the function literals.
+func started(site ssa.CallInstruction) *ssa.Function {
+	common := site.Common()
+	name := calledName(common)
+	if name != "Go" && name != "TryGo" && name != "AfterFunc" || len(common.Args) == 0 {
+		return nil
+	}
+	switch f := common.Args[len(common.Args)-1].(type) {
+	case *ssa.Function:
+		return f
+	case *ssa.MakeClosure:
+		return f.Fn.(*ssa.Function)
+	}
+	return nil
+}
+
+// joins reports whether the function that starts a goroutine at start later calls
+// a method such as WaitGroup.Wait or errgroup.Group.Wait.
+func joins(start ssa.Instruction) bool {
+	for _, b := range start.Parent().Blocks {
+		for _, instr := range b.Instrs {
+			if call, ok := instr.(*ssa.Call); ok && calledName(call.Common()) == "Wait" && engine.MayPrecede(start, call, nil) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// calledName returns the name of the function or the method that a call names,
+// or "" if the call uses a function value.
+func calledName(common *ssa.CallCommon) string {
+	if common.IsInvoke() {
+		return common.Method.Name()
+	}
+	if callee := common.StaticCallee(); callee != nil {
+		return callee.Name()
+	}
+	return ""
 }
 
 // call records the targets of one call. c has the properties of the call that do
@@ -271,6 +349,9 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 		if site.Async && waitsInLoop(callee) {
 			s.goroutine(c.Caller, site.Caller, callee, common.Args)
 		}
+		if site.Async {
+			c.Frame = frameOf(site.Caller, callee, common.Args)
+		}
 		c.Callee = funcID(callee)
 		if c.Same = callee.Parent() != nil; c.Same {
 			called[callee] = true
@@ -282,12 +363,18 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 
 // goroutine records a goroutine that runs for a long time.
 func (s *summarizer) goroutine(in string, starter, fn *ssa.Function, args []ssa.Value) {
-	e := entry{Func: funcID(fn), In: in, Loop: true}
+	s.Entries = append(s.Entries, entry{Func: funcID(fn), Frame: frameOf(starter, fn, args), In: in, Loop: true})
+}
+
+// frameOf names the objects behind the parameters of a goroutine fn that gets
+// args from starter.
+func frameOf(starter, fn *ssa.Function, args []ssa.Value) []root {
+	var frame []root
 	params := engine.Frame(starter).Params
 	if fn.Parent() != nil {
 		args = nil
 		for _, p := range params {
-			e.Frame = append(e.Frame, root{Type: typeName(p.Type())})
+			frame = append(frame, root{Type: typeName(p.Type())})
 		}
 	}
 	for _, arg := range args {
@@ -299,9 +386,9 @@ func (s *summarizer) goroutine(in string, starter, fn *ssa.Function, args []ssa.
 				r = root{typeName(params[o.Param].Type()), o.Path}
 			}
 		}
-		e.Frame = append(e.Frame, r)
+		frame = append(frame, r)
 	}
-	s.Entries = append(s.Entries, e)
+	return frame
 }
 
 // waitsInLoop reports whether fn waits for an event again and again: the usual

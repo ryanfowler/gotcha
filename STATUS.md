@@ -1,16 +1,19 @@
 # Status and next tasks
 
-Date: 2026-12-21.
+Date: 2026-12-22.
 
 The current goal is to find more real data races, and to keep reports of correct
 code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 4 of 148 default findings are in
+- gotcha is precise. In the reviewed projects, 4 of 153 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
+- `unlocked-access-outlier` and `protected-data` now run by default, but a default run
+  reports only the findings that the whole program supports. The other six opt-in rules
+  stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -23,23 +26,59 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 148 |
+| Default findings in the reviewed projects | 153 |
 | Of these, in correct code | 4 |
 
-The two tests use different rules. The benchmark (`TestRaceBench`) also runs these
-opt-in rules: `protected-data`, `mixed-atomic-access`, `unlocked-access-outlier`,
+The two tests use different rules. The benchmark (`TestRaceBench`) also names these
+rules: `protected-data`, `mixed-atomic-access`, `unlocked-access-outlier`,
 `pool-put-after-failed-request`, `write-through-shallow-copy`, and
-`append-to-package-slice`. The precision test (`TestPrecision`) runs only the
-default rules. Thus a default run can find fewer races than the benchmark shows,
-and the precision result does not apply to the opt-in rules.
+`append-to-package-slice`. A rule that the user names reports all its findings. The
+precision test (`TestPrecision`) is a default run. Thus a default run can find fewer
+races than the benchmark shows, and the precision result does not apply to a rule that
+the user names.
 
-The opt-in rules find 27 of the 37 races in `racefixes.json` that have a `found`
+These named rules find 27 of the 37 races in `racefixes.json` that have a `found`
 rule. The default rules find 10.
 
-### Opt-in rules
+### Findings that the whole program supports
 
-`TestPrecisionOptIn` measures the eight opt-in rules on 15 corpus projects. The
-file `cmd/gotcha/testdata/precision_optin.json` records the review of each
+Each rule has one of three selections:
+
+- By default: a default run reports all the findings.
+- If supported: a default run reports a finding only if the whole program supports or
+  proves it. These rules are `unlocked-access-outlier` and `protected-data`.
+- On request: the rule runs only if the user names it.
+
+The program supports a finding if two different runs can use the same object: one makes
+the access, and the other one changes the data. A run is a request or a goroutine. There
+is no support if the code can put the runs in an order, or if a caller can hold a lock.
+`internal/reach/support.go` gives the complete list.
+
+In the 15 local corpus projects, support keeps 7 findings, and all 7 are real defects.
+The complete rules give 104 findings there, and 28 are real. Thus support removes all the
+known reports of correct code, but it also hides 21 real defects. Name the rules to see
+them.
+
+The rules also ran on about 200 projects that are not in a ledger. Each finding was read
+in the source:
+
+| Result | Findings |
+| --- | --- |
+| First run on projects that the rules had not seen, real defects | 52 |
+| First run on projects that the rules had not seen, correct code | 14 |
+| Go standard library, correct code | 5 |
+
+Thus about 1 of 4 findings was in correct code at the first run. Each cause then got a
+correction, and the corrected version reports none of these 19 findings. The last correction (a
+callback can run under a lock) also hides 2 real defects, in vitess and flipt. The last
+31 new projects gave only one finding, and it was in correct code. Thus the
+precision of the final version on new projects is not known. There is no proof that it
+meets the target of 95%.
+
+### Rules that the user names
+
+`TestPrecisionOptIn` names the two rules above and the six opt-in rules on 15 corpus
+projects. The file `cmd/gotcha/testdata/precision_optin.json` records the review of each
 finding. The 2 findings whose review was not certain count as correct code.
 
 | Rule | Findings | Real defects |
@@ -53,8 +92,16 @@ finding. The 2 findings whose review was not certain count as correct code.
 | `write-through-shallow-copy` | 0 | 0 |
 | `append-to-package-slice` | 0 | 0 |
 
-The counts are of distinct ledger entries. Thus about 3 of 4 opt-in findings are
-in correct code. The opt-in rules are not ready to become defaults.
+The counts are of distinct ledger entries. Thus about 3 of 4 of these findings are
+in correct code. This is the reason that a default run needs support.
+
+The six opt-in rules are not ready to become defaults:
+
+- `mixed-atomic-access` reports much correct code: copies of structs, generated code, and
+  statistics.
+- `lock-order-inversion` gave 92 findings on one set of new projects. Nobody
+  reviewed them.
+- The other four rules have too few findings to measure.
 
 The precision of `protected-data` depends on the check that makes the finding.
 `TestPrecisionOptIn` logs the check of each finding and these totals:
@@ -72,11 +119,11 @@ also reports `(*RaftLock).Unlock` and `handleTidyLeases` in vault, and `MapRespo
 tailscale. The no-lock check makes all three findings. The opt-in ledger contains
 them as outlier findings.
 
-The after-release check stays opt-in. To become a default, a check needs at least 20
-reviewed findings from 5 projects, with at most 5% in correct code. This check has 10
+The after-release check needs support, as all the checks of the rule do. To report without
+support, a check needs at least 20 reviewed findings from 5 projects, with at most 5% in correct code. This check has 10
 findings, and 6 of them are in correct code. All 6 are in moby, and the analysis cannot
 remove them (see below). Thus the check needs at least 120 findings, all the new ones
-real, to be a default.
+real.
 
 Three rules are new. Each one has one benchmark race, and no finding in correct code:
 
@@ -278,6 +325,10 @@ Make each new check opt-in until it has enough reviewed findings.
 
 ### 3. Get more evidence for the new defaults
 
+Run the supported findings of `unlocked-access-outlier` and `protected-data` on projects
+that no earlier version saw. Count the findings of the first run only. If more than 1 of
+20 is in correct code, find the general cause or make the rule opt-in again.
+
 Run the final version on more servers that have background goroutines. Review each
 new finding until there are at least 20, from several projects. If the
 background-goroutine check reports correct code that you cannot exclude, make it
@@ -291,6 +342,8 @@ the opt-in ledger. Do not lose a real defect. Possible next steps:
 - Use the whole-program proof of a private object also for `protected-data`.
 - A helper of a constructor that lets the object escape through a call, such as
   `json.Decode(&store)` in moby, is not proven private.
+- Use support also for `mixed-atomic-access`. First ignore copies of structs and
+  generated code.
 - For `mixed-atomic-access`, tell the objects of one type apart, as for the private
   `Tx.stats` and the shared `DB.stats` in bbolt.
 

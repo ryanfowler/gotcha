@@ -64,132 +64,142 @@ const (
 	ModuleLeaks  = "leaks"
 )
 
+// Selection tells when a run reports the findings of a rule.
+//
+// A finding of a default run that is not a defect is a bug in gotcha.
+type Selection int
+
+const (
+	// ByDefault: a default run, or a run of the module, reports all findings.
+	ByDefault Selection = iota
+	// IfSupported: such a run reports only the findings that the whole program
+	// supports; see Claim. The name of the rule selects the other ones also.
+	IfSupported
+	// OnRequest: the rule runs only if the configuration names it. It finds
+	// suspicious code and cannot tell if the code is correct.
+	OnRequest
+)
+
 // RuleInfo describes one rule for documentation and for SARIF output.
 type RuleInfo struct {
-	ID       string
-	Module   string
-	Severity string
-	Summary  string
-	Help     string
-	// OptIn is true for a rule that finds suspicious code and cannot
-	// prove a defect. Such a rule runs only if the configuration names
-	// it: neither the default nor the name of its module selects it.
-	//
-	// A finding of any other rule that is not a defect is a bug in
-	// gotcha.
-	OptIn bool
+	ID        string
+	Module    string
+	Severity  string
+	Summary   string
+	Help      string
+	Selection Selection
 }
 
 // Rules lists every rule that gotcha can report.
 var Rules = []RuleInfo{
 	{RuleUnlockedFieldAccess, ModuleLocks, SeverityWarning,
 		"Struct field used without its mutex in a function that locks it",
-		"The function uses this field without the mutex that it acquires or releases for the same field elsewhere in the function. Another goroutine can change the field concurrently. Acquire the mutex before accessing the field, or copy the value while the mutex is held.", false},
+		"The function uses this field without the mutex that it acquires or releases for the same field elsewhere in the function. Another goroutine can change the field concurrently. Acquire the mutex before accessing the field, or copy the value while the mutex is held.", ByDefault},
 	{RuleUnlockedOutlier, ModuleLocks, SeverityWarning,
 		"Struct field accessed without the mutex that most accesses hold",
-		"Most accesses to this field, or all its writes, hold one mutex. This access does not. The code can be correct, for example if no other goroutine runs yet. Hold the mutex here, or make the field safe to use without it.", true},
+		"Most accesses to this field, or all its writes, hold one mutex. This access does not. The code can be correct, for example if no other goroutine runs yet. Hold the mutex here, or make the field safe to use without it.", IfSupported},
 	{RuleProtectedData, ModuleLocks, SeverityWarning,
 		"Data used without the lock that protects it",
-		"Every write to this data holds one lock, and this access does not hold that lock. Or, this code changes an object that other code can read without the lock, because a function or an atomic variable gave it away. Or, a function replaces data that its goroutine of the last run can still read. Use the data while the lock is held, and take the lock before the first change. Pass a value to a goroutine as a parameter. To give data away, make a copy under the lock. To change data that other code has, change a copy and store the copy.", true},
+		"Every write to this data holds one lock, and this access does not hold that lock. Or, this code changes an object that other code can read without the lock, because a function or an atomic variable gave it away. Or, a function replaces data that its goroutine of the last run can still read. Use the data while the lock is held, and take the lock before the first change. Pass a value to a goroutine as a parameter. To give data away, make a copy under the lock. To change data that other code has, change a copy and store the copy.", IfSupported},
 	{RuleMapAfterUnlock, ModuleLocks, SeverityError,
 		"Map read under a lock, and then used after the release of the lock",
-		"An assignment of a map does not copy it. Other code changes the same map with the lock held, and the program stops with a fatal error if the two accesses run at the same time. Use the map while the lock is held, or make a copy with maps.Clone under the lock.", false},
+		"An assignment of a map does not copy it. Other code changes the same map with the lock held, and the program stops with a fatal error if the two accesses run at the same time. Use the map while the lock is held, or make a copy with maps.Clone under the lock.", ByDefault},
 	{RuleWriteUnderRLock, ModuleLocks, SeverityError,
 		"Struct field written while only a read lock is held",
-		"A read lock lets other readers run at the same time. Take the write lock before you change the field.", false},
+		"A read lock lets other readers run at the same time. Take the write lock before you change the field.", ByDefault},
 	{RuleUintptrSafepoint, ModuleUnsafe, SeverityError,
 		"uintptr derived from a Go pointer is live across a GC safepoint",
-		"The garbage collector does not treat a uintptr as a reference. Convert to uintptr and back to unsafe.Pointer in one expression, or use unsafe.Add.", false},
+		"The garbage collector does not treat a uintptr as a reference. Convert to uintptr and back to unsafe.Pointer in one expression, or use unsafe.Add.", ByDefault},
 	{RuleUnsafeAlign, ModuleUnsafe, SeverityWarning,
 		"unsafe.Pointer cast that accesses memory after an object, or misaligns a pointer",
-		"The object is too small, or not aligned, for the target type. Make the object with the target type, or use encoding/binary to read and write its bytes.", false},
+		"The object is too small, or not aligned, for the target type. Make the object with the target type, or use encoding/binary to read and write its bytes.", ByDefault},
 	{RuleAtomicAlign32, ModuleUnsafe, SeverityWarning,
 		"64-bit atomic operation on a field that is not 64-bit aligned on 32-bit platforms",
-		"Move the field to the start of the struct, or use atomic.Int64 or atomic.Uint64.", false},
+		"Move the field to the start of the struct, or use atomic.Int64 or atomic.Uint64.", ByDefault},
 	{RuleReadonlyMutation, ModuleUnsafe, SeverityError,
 		"Write to a byte slice that aliases a string",
-		"String memory is immutable. Copy the string to a new byte slice before you change it.", false},
+		"String memory is immutable. Copy the string to a new byte slice before you change it.", ByDefault},
 	{RuleLegacyHeader, ModuleUnsafe, SeverityWarning,
 		"Slice or string made from a reflect.SliceHeader or reflect.StringHeader variable",
-		"The header holds the address as a uintptr, which does not keep the data alive. Use unsafe.Slice or unsafe.String.", false},
+		"The header holds the address as a uintptr, which does not keep the data alive. Use unsafe.Slice or unsafe.String.", ByDefault},
 	{RuleCgoNestedPtr, ModuleUnsafe, SeverityError,
 		"Go memory that contains Go pointers is passed to C",
-		"The cgo rules forbid this. Copy the data to C memory, or pass a runtime/cgo.Handle.", false},
+		"The cgo rules forbid this. Copy the data to C memory, or pass a runtime/cgo.Handle.", ByDefault},
 	{RuleGoroutineRace, ModuleRaces, SeverityError,
 		"Variable shared between goroutines without synchronization",
-		"Two goroutines can use this variable at the same time, and one of them writes it. Hold one mutex for both accesses, send the value on a channel, or wait for the goroutine before the next access.", false},
+		"Two goroutines can use this variable at the same time, and one of them writes it. Hold one mutex for both accesses, send the value on a channel, or wait for the goroutine before the next access.", ByDefault},
 	{RuleRequestRace, ModuleRaces, SeverityError,
 		"Data of a server that changes without a lock while requests use it",
-		"A server runs its handlers at the same time, and at the same time as the goroutines in the background. They use the same object. Hold one mutex for each access to the data, or keep the data in the request.", false},
+		"A server runs its handlers at the same time, and at the same time as the goroutines in the background. They use the same object. Hold one mutex for each access to the data, or keep the data in the request.", ByDefault},
 	{RuleLazyInitRace, ModuleRaces, SeverityWarning,
 		"Value that the first request sets without a lock",
-		"Two requests can find that the value is not set, and both set it. Set the value before the server starts, or use sync.Once.", true},
+		"Two requests can find that the value is not set, and both set it. Set the value before the server starts, or use sync.Once.", OnRequest},
 	{RuleCloseRace, ModuleRaces, SeverityError,
 		"Channel closed while another goroutine can send on it or close it",
-		"A send on a closed channel panics, and so does a second close. Close the channel in the goroutine that sends, or wait for all the senders first.", false},
+		"A send on a closed channel panics, and so does a second close. Close the channel in the goroutine that sends, or wait for all the senders first.", ByDefault},
 	{RuleDoubleClose, ModuleRaces, SeverityError,
 		"Channel closed more than once on the same execution path",
-		"Closing a channel that has already been closed panics. Remove the duplicate close, or avoid combining an explicit close with a deferred close on the same path.", false},
+		"Closing a channel that has already been closed panics. Remove the duplicate close, or avoid combining an explicit close with a deferred close on the same path.", ByDefault},
 	{RuleSendAfterClose, ModuleRaces, SeverityError,
 		"Send on a channel after it was already closed on the same execution path",
-		"Sending on a closed channel panics. Move the close after all sends, or stop sending once the channel is closed.", false},
+		"Sending on a closed channel panics. Move the close after all sends, or stop sending once the channel is closed.", ByDefault},
 	{RulePoolUseAfterPut, ModuleRaces, SeverityError,
 		"Object used or returned after being put back into a sync.Pool",
-		"Once an object is passed to sync.Pool.Put, another goroutine can obtain and modify it immediately. Copy any needed data before calling Put, and do not return a pooled object or slice backed by it when Put is deferred.", false},
+		"Once an object is passed to sync.Pool.Put, another goroutine can obtain and modify it immediately. Copy any needed data before calling Put, and do not return a pooled object or slice backed by it when Put is deferred.", ByDefault},
 	{RulePoolAfterFailure, ModuleRaces, SeverityWarning,
 		"Request body put back into a pool after the HTTP request failed",
-		"If a request fails, the HTTP transport can still read the request body in another goroutine after the call returns. Other code can then get the buffer from the pool and change it at the same time. Put the buffer back only if the request succeeded, or give the request a copy. The code can be correct if the transport does not read the body after an error.", true},
+		"If a request fails, the HTTP transport can still read the request body in another goroutine after the call returns. Other code can then get the buffer from the pool and change it at the same time. Put the buffer back only if the request succeeded, or give the request a copy. The code can be correct if the transport does not read the body after an error.", OnRequest},
 	{RuleWriteAfterCopy, ModuleRaces, SeverityWarning,
 		"Write through a shallow copy that changes the original object",
-		"A copy of a struct shares the objects behind its pointers, maps, and slices with the original. If other goroutines use the original, this write is a data race. Copy the object behind the reference before you change it. The code can be correct if no other goroutine uses the original at the same time.", true},
+		"A copy of a struct shares the objects behind its pointers, maps, and slices with the original. If other goroutines use the original, this write is a data race. Copy the object behind the reference before you change it. The code can be correct if no other goroutine uses the original at the same time.", OnRequest},
 	{RulePackageAppend, ModuleRaces, SeverityWarning,
 		"Append to the slice of a package variable without an assignment to it",
-		"If the slice in a package variable has spare capacity, append writes to its array. Two calls at the same time then write to the same elements. Clip the slice with slices.Clip, or copy it, before you append. The code can be correct if the slice has no spare capacity, or if only one goroutine calls the function.", true},
+		"If the slice in a package variable has spare capacity, append writes to its array. Two calls at the same time then write to the same elements. Clip the slice with slices.Clip, or copy it, before you append. The code can be correct if the slice has no spare capacity, or if only one goroutine calls the function.", OnRequest},
 	{RuleMixedAtomic, ModuleRaces, SeverityWarning,
 		"Struct field accessed both with and without sync/atomic",
-		"An atomic access does not protect against a plain access at the same time. Use sync/atomic for every access, or give the field a type of sync/atomic, such as atomic.Int64. The code can be correct if the plain access cannot run at the same time as another goroutine.", true},
+		"An atomic access does not protect against a plain access at the same time. Use sync/atomic for every access, or give the field a type of sync/atomic, such as atomic.Int64. The code can be correct if the plain access cannot run at the same time as another goroutine.", OnRequest},
 	{RuleTestEnd, ModuleRaces, SeverityWarning,
 		"Goroutine can use a test after the test ends",
-		"A call such as t.Log panics after the test ends, and the panic can stop another test. Wait for the goroutine before the test returns.", false},
+		"A call such as t.Log panics after the test ends, and the panic can stop another test. Wait for the goroutine before the test returns.", ByDefault},
 	{RuleTestFatal, ModuleRaces, SeverityError,
 		"Goroutine calls Fatal, FailNow, or Skip on a test",
-		"Fatal, Fatalf, FailNow, Skip, Skipf, and SkipNow call runtime.Goexit and must only be called from the goroutine running the test or benchmark. Report the error with t.Error or send it back to the test goroutine on a channel.", false},
+		"Fatal, Fatalf, FailNow, Skip, Skipf, and SkipNow call runtime.Goexit and must only be called from the goroutine running the test or benchmark. Report the error with t.Error or send it back to the test goroutine on a channel.", ByDefault},
 	{RuleSelfDeadlock, ModuleLocks, SeverityError,
 		"Mutex acquired while already held by the same goroutine",
-		"sync.Mutex and sync.RWMutex are not reentrant, and upgrading an RLock to Lock or calling RLock recursively can deadlock. Release the lock first, or split the locked logic into an internal helper.", false},
+		"sync.Mutex and sync.RWMutex are not reentrant, and upgrading an RLock to Lock or calling RLock recursively can deadlock. Release the lock first, or split the locked logic into an internal helper.", ByDefault},
 	{RuleLockOrder, ModuleLocks, SeverityWarning,
 		"Two mutexes are acquired in opposite orders",
-		"Acquiring two mutexes in opposite orders in different code paths can cause an AB/BA deadlock. Establish a consistent lock acquisition order. The code can be correct if the two paths cannot run at the same time.", true},
+		"Acquiring two mutexes in opposite orders in different code paths can cause an AB/BA deadlock. Establish a consistent lock acquisition order. The code can be correct if the two paths cannot run at the same time.", OnRequest},
 	{RuleMismatchedUnlock, ModuleLocks, SeverityError,
 		"Mutex released with the wrong unlock method",
-		"Calling Unlock on a mutex acquired with RLock, or RUnlock on a mutex acquired with Lock, causes a fatal runtime error. Match Lock with Unlock and RLock with RUnlock.", false},
+		"Calling Unlock on a mutex acquired with RLock, or RUnlock on a mutex acquired with Lock, causes a fatal runtime error. Match Lock with Unlock and RLock with RUnlock.", ByDefault},
 	{RuleDoubleUnlock, ModuleLocks, SeverityError,
 		"Mutex released after it was already unlocked",
-		"Unlocking a mutex that has already been released can cause a fatal runtime error. Remove the duplicate unlock or avoid combining an explicit unlock with a deferred unlock on the same path.", false},
+		"Unlocking a mutex that has already been released can cause a fatal runtime error. Remove the duplicate unlock or avoid combining an explicit unlock with a deferred unlock on the same path.", ByDefault},
 	{RuleMissingUnlock, ModuleLocks, SeverityError,
 		"Mutex acquired in a function is not released on a return path",
-		"Returning while a locally acquired mutex is still held leaves it locked permanently and deadlocks subsequent callers. Release the mutex before returning, or use defer.", false},
+		"Returning while a locally acquired mutex is still held leaves it locked permanently and deadlocks subsequent callers. Release the mutex before returning, or use defer.", ByDefault},
 	{RuleCondWaitUnlocked, ModuleLocks, SeverityError,
 		"sync.Cond.Wait called without holding its associated mutex in the required mode",
-		"sync.Cond.Wait atomically unlocks c.L when called and causes a fatal runtime error if c.L is not held (or is held with RLock instead of Lock). Acquire c.L before calling Wait.", false},
+		"sync.Cond.Wait atomically unlocks c.L when called and causes a fatal runtime error if c.L is not held (or is held with RLock instead of Lock). Acquire c.L before calling Wait.", ByDefault},
 	{RuleWGAddInGoroutine, ModuleRaces, SeverityError,
 		"sync.WaitGroup.Add called inside a goroutine that Wait may outrun",
-		"Call wg.Add before the go statement (or use wg.Go) so that wg.Wait cannot return before the goroutine calls wg.Add.", false},
+		"Call wg.Add before the go statement (or use wg.Go) so that wg.Wait cannot return before the goroutine calls wg.Add.", ByDefault},
 	{RuleWGAddAfterGo, ModuleRaces, SeverityError,
 		"sync.WaitGroup.Add called after a go statement whose goroutine calls Done",
-		"Call wg.Add before the go statement (or use wg.Go) so that wg.Done cannot run before wg.Add and panic with a negative WaitGroup counter.", false},
+		"Call wg.Add before the go statement (or use wg.Go) so that wg.Done cannot run before wg.Add and panic with a negative WaitGroup counter.", ByDefault},
 	{RuleGoroutineLeak, ModuleLeaks, SeverityError,
 		"Goroutine blocks forever on a local channel",
-		"The goroutine sends to or receives from a channel that only its caller uses, but the caller can return first (for example on a timeout or an error). For a send, buffer the channel with capacity 1. For a receive, defer the close of the channel. Or select on ctx.Done() in the goroutine.", false},
+		"The goroutine sends to or receives from a channel that only its caller uses, but the caller can return first (for example on a timeout or an error). For a send, buffer the channel with capacity 1. For a receive, defer the close of the channel. Or select on ctx.Done() in the goroutine.", ByDefault},
 	{RuleHTTPBodyLeak, ModuleLeaks, SeverityWarning,
 		"HTTP response body is not closed on a return path",
-		"An unclosed *http.Response.Body leaks connections, memory, and transport goroutines. Call defer resp.Body.Close() immediately after checking err == nil.", false},
+		"An unclosed *http.Response.Body leaks connections, memory, and transport goroutines. Call defer resp.Body.Close() immediately after checking err == nil.", ByDefault},
 	{RuleResourceLeak, ModuleLeaks, SeverityWarning,
 		"File, root, zip reader, network connection/listener, or database resource that is not closed on a return path",
-		"A database connection, result set, statement, or transaction that is open keeps a connection of the database pool, and an open file, root, zip reader, or network connection/listener keeps a descriptor. Release it on each path, also on the paths that return an error. A defer statement after the error check does this.", false},
+		"A database connection, result set, statement, or transaction that is open keeps a connection of the database pool, and an open file, root, zip reader, or network connection/listener keeps a descriptor. Release it on each path, also on the paths that return an error. A defer statement after the error check does this.", ByDefault},
 	{RuleDeferInLoop, ModuleLeaks, SeverityWarning,
 		"defer statement inside an unbounded loop leaks resources until function returns",
-		"Deferred calls run when the enclosing function returns, not at the end of each loop iteration. In an unbounded loop, each iteration accumulates another deferred call on the stack. Move the loop body into a helper function or release the resource explicitly.", false},
+		"Deferred calls run when the enclosing function returns, not at the end of each loop iteration. In an unbounded loop, each iteration accumulates another deferred call on the stack. Move the loop body into a helper function or release the resource explicitly.", ByDefault},
 }
 
 // LookupRule returns the description of a rule.
@@ -206,7 +216,7 @@ func LookupRule(id string) (RuleInfo, bool) {
 func OptInRules() []string {
 	var out []string
 	for _, r := range Rules {
-		if r.OptIn {
+		if r.Selection == OnRequest {
 			out = append(out, r.ID)
 		}
 	}
@@ -283,14 +293,33 @@ type Finding struct {
 type Claim struct {
 	Use     Access   `json:"use"`
 	Changes []Access `json:"changes"` // one of them is sufficient
-	// Required tells to drop the finding if nothing proves the claim.
-	Required bool `json:"required,omitempty"`
+	// Writers names all the functions that change the data after its object is
+	// complete. Changes holds only the changes that agree on a lock.
+	Writers []string `json:"writers,omitempty"`
+	// Ordered is true if the function of Use shows that a change possibly cannot
+	// come at the same time: the function can wait before the use, for example.
+	Ordered bool `json:"ordered,omitempty"`
+	// Needs tells to drop the finding if the whole program does not give this
+	// evidence for the claim.
+	Needs Need `json:"needs,omitempty"`
 	// Private names a parameter of a function, as Func and Object.Param. The
 	// use happens before the object that the function gets there can reach
 	// another goroutine. If every call of the function in the program passes a
 	// new object there, the use cannot race, and the finding is dropped.
 	Private *Access `json:"private,omitempty"`
 }
+
+// Need is the evidence that a claim needs from the whole program.
+type Need int
+
+const (
+	NeedsNothing Need = iota
+	// NeedsSupport: two separate runs of the program, such as a request and a
+	// goroutine, make the use and one of the changes.
+	NeedsSupport
+	// NeedsProof: two such runs do this for the same object.
+	NeedsProof
+)
 
 // Access is a use of an object by a function. The function has its full name,
 // with the path of the package.

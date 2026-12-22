@@ -76,7 +76,7 @@ func TestSelection(t *testing.T) {
 			continue
 		}
 		if got := s.rules[report.RuleUnlockedOutlier]; got != tc.want {
-			t.Errorf("%s: opt-in rule selected: %t, want %t", tc.name, got, tc.want)
+			t.Errorf("%s: all findings of the rule selected: %t, want %t", tc.name, got, tc.want)
 		}
 	}
 

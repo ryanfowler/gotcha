@@ -418,17 +418,15 @@ func explain(args []string, stdout, stderr io.Writer) int {
 				if rule.Module != mod.id {
 					continue
 				}
-				summary := rule.Summary
-				if rule.OptIn {
-					summary += " (opt-in)"
-				}
+				mark := map[report.Selection]string{report.OnRequest: "(opt-in)", report.IfSupported: "(if supported)"}[rule.Selection]
+				summary := strings.TrimSpace(rule.Summary + " " + mark)
 				lines := []string{summary}
 				if wrapTTY {
 					lines = tty.Wrap(summary, descW)
 				}
 				for j, line := range lines {
-					if rule.OptIn && j == len(lines)-1 && strings.HasSuffix(line, "(opt-in)") {
-						line = strings.TrimSuffix(line, "(opt-in)") + paint.Paint(tty.Dim, "(opt-in)")
+					if text, ok := strings.CutSuffix(line, mark); ok && mark != "" && j == len(lines)-1 {
+						line = text + paint.Paint(tty.Dim, mark)
 					}
 					if j == 0 {
 						fmt.Fprintf(stdout, "  %s%s  %s%s  %s\n",
@@ -473,10 +471,15 @@ func explain(args []string, stdout, stderr io.Writer) int {
 		paragraph("Assumes: " + strings.Join(impact.Assumptions, " "))
 	}
 	fmt.Fprintf(stdout, "\n%s\n", paint.Paint(tty.Bold, "How to select it:"))
-	if rule.OptIn {
+	switch rule.Selection {
+	case report.OnRequest:
 		paragraph("This rule can report correct code, so it runs only on request.")
 		fmt.Fprintf(stdout, "  Run it:       gotcha -enable=%s,%s ./...\n", rule.Module, rule.ID)
-	} else {
+	case report.IfSupported:
+		paragraph(fmt.Sprintf("This rule runs by default with the %s module. It then reports only the findings for which the program shows two separate runs, such as a request and a goroutine. If you name the rule, it reports all its findings, and some of them can be in correct code.", rule.Module))
+		fmt.Fprintf(stdout, "  Report all:   gotcha -enable=%s,%s ./...\n", rule.Module, rule.ID)
+		fmt.Fprintf(stdout, "  Turn it off:  gotcha -disable=%s ./...\n", rule.ID)
+	default:
 		paragraph(fmt.Sprintf("This rule runs by default with the %s module.", rule.Module))
 		fmt.Fprintf(stdout, "  Turn it off:  gotcha -disable=%s ./...\n", rule.ID)
 	}
