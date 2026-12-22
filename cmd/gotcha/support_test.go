@@ -95,6 +95,8 @@ func TestSupport(t *testing.T) {
 		{"no lock of the caller of the starter", change + look + "func (s *server) launch() { s.fork() }\nfunc (s *server) fork() { go s.look() }", true},
 		{"a literal that the function calls", change + look + "func (s *server) launch() { go s.run() }\nfunc (s *server) run() { func() { s.look() }() }", true},
 		{"a literal that other code calls", change + look + "func (s *server) launch() { go s.run() }\nfunc (s *server) run() { s.with(func() { s.look() }) }", false},
+		{"a timer", change + look + "func (s *server) launch() { time.AfterFunc(time.Second, func() { s.look() }) }", true},
+		{"a method Go that starts no goroutine", change + look + "type group struct{}\nfunc (group) Go(f func()) { f() }\nfunc (s *server) launch() { group{}.Go(func() { s.look() }) }", false},
 		{"a lock method as a value", change + look + "func (s *server) launch() { take(s.mu.Lock); go s.look(); s.mu.Unlock() }", false},
 
 		{"two goroutines", none + look + "func (s *server) launch() { go s.look(); go s.update() }\nfunc (s *server) update() { s.t.Add() }", true},

@@ -262,12 +262,18 @@ func (s *summarizer) function(fi *lockset.FuncInfo) {
 }
 
 // started returns the function that a call such as WaitGroup.Go(f) or
-// time.AfterFunc(d, f) runs in a goroutine, or nil. It looks only at the names of
-// the methods. The summary uses only the function literals.
+// time.AfterFunc(d, f) runs in a goroutine, or nil. The summary uses only the
+// function literals. It knows only common packages: a method named Go of other
+// code can call f directly.
 func started(site ssa.CallInstruction) *ssa.Function {
 	common := site.Common()
-	name := calledName(common)
-	if name != "Go" && name != "TryGo" && name != "AfterFunc" || len(common.Args) == 0 {
+	callee := common.StaticCallee()
+	if callee == nil {
+		return nil
+	}
+	switch callee.RelString(nil) {
+	case "time.AfterFunc", "(*sync.WaitGroup).Go", "(*golang.org/x/sync/errgroup.Group).Go", "(*golang.org/x/sync/errgroup.Group).TryGo":
+	default:
 		return nil
 	}
 	switch f := common.Args[len(common.Args)-1].(type) {
