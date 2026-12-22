@@ -65,7 +65,7 @@ func (c *checker) findHelper(fn *ssa.Function) *helper {
 		return nil
 	}
 	if r := found.resource; r != nil && (r == statement || !slices.ContainsFunc(r.releases, func(name string) bool {
-		m, _, _ := types.LookupFieldOrMethod(results.At(0).Type(), true, nil, name)
+		m, _, _ := types.LookupFieldOrMethod(results.At(0).Type(), false, nil, name)
 		_, ok := m.(*types.Func)
 		return ok
 	})) {

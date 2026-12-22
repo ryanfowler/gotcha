@@ -448,10 +448,10 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 		}
 	}
 
-	// answerStatus is the part of answer for a comparison of the status of an HTTP
-	// response with a number. A loop that sends a request again gives the last
+	// answerStatus is the part of answer for a test of the status of an HTTP
+	// response. A loop that sends a request again gives the last
 	// response, and its status, to the code after it.
-	answerStatus := func(cur state, f fact, resp ssa.Value) (holds, known bool) {
+	answerStatus := func(cur state, test statusTest) (holds, known bool) {
 		for child := cur; ; {
 			prev, hasPrev := parent[child]
 			from := prev.block
@@ -461,15 +461,15 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 			if from == nil {
 				return false, false
 			}
-			if def, ok := resp.(ssa.Instruction); ok && def.Block() == child.block {
-				phi, ok := resp.(*ssa.Phi)
+			if def, ok := test.resp.(ssa.Instruction); ok && def.Block() == child.block {
+				phi, ok := test.resp.(*ssa.Phi)
 				if !ok {
 					return false, false
 				}
-				resp = phi.Edges[slices.Index(phi.Block().Preds, from)]
+				test.resp = phi.Edges[slices.Index(phi.Block().Preds, from)]
 			}
-			if earlier, ok := factAfter(from, child.block); ok && earlier.op == f.op && f.y != nil && earlier.y != nil && sameValue(earlier.y, f.y) {
-				if tested, ok := statusOf(earlier.x); ok && tested == resp {
+			if earlier, ok := factAfter(from, child.block); ok {
+				if t, ok := earlier.statusTest(); ok && t == test {
 					return earlier.holds, true
 				}
 			}
@@ -490,8 +490,8 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 		if load, variable, ok := changingVariable(f.x); ok && (f.y == nil || f.isNilCheck()) {
 			return answerLoad(cur, f, load, variable)
 		}
-		if resp, ok := statusOf(f.x); ok {
-			return answerStatus(cur, f, resp)
+		if test, ok := f.statusTest(); ok {
+			return answerStatus(cur, test)
 		}
 		// Walk back along the path to the block that gives a new value to an
 		// operand of the fact. An iteration of a loop does not tell about the
@@ -599,7 +599,7 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 			again := cur.st.again || a.call != nil && succ == a.call.Block()
 			status := cur.st.status
 			if tested, ok := factAfter(b, succ); ok {
-				if _, ok := statusOf(tested.x); ok {
+				if _, ok := tested.statusTest(); ok {
 					status = edge{b, succ}
 				}
 			}
@@ -720,24 +720,15 @@ func (c *checker) endlessEdges(fn *ssa.Function) []edge {
 }
 
 // closes reports whether the package closes a channel with the elements of t, or gives
-// such a channel to a function that it does not know.
+// such a channel to other code that can close it.
 func (c *checker) closes(t types.Type) bool {
 	if c.closed == nil {
 		c.closed = []types.Type{}
 		for _, fn := range c.prog.Funcs {
 			for _, b := range fn.Blocks {
 				for _, instr := range b.Instrs {
-					call, ok := instr.(ssa.CallInstruction)
-					if !ok {
-						continue
-					}
-					builtin, ok := call.Common().Value.(*ssa.Builtin)
-					callee := call.Common().StaticCallee()
-					if ok && builtin.Name() != "close" || callee != nil && len(callee.Blocks) > 0 {
-						continue
-					}
-					for _, arg := range call.Common().Args {
-						if ch, ok := arg.Type().Underlying().(*types.Chan); ok {
+					for _, v := range c.givenAway(instr) {
+						if ch, ok := v.Type().Underlying().(*types.Chan); ok && ch.Dir() != types.RecvOnly {
 							c.closed = append(c.closed, ch.Elem())
 						}
 					}
@@ -747,6 +738,26 @@ func (c *checker) closes(t types.Type) bool {
 	}
 	ch, ok := t.Underlying().(*types.Chan)
 	return !ok || slices.ContainsFunc(c.closed, func(elem types.Type) bool { return types.Identical(elem, ch.Elem()) })
+}
+
+// givenAway returns the values that instr closes, returns, puts in an interface, or gives
+// to a function of a different package.
+func (c *checker) givenAway(instr ssa.Instruction) []ssa.Value {
+	switch x := instr.(type) {
+	case *ssa.Return:
+		return x.Results
+	case *ssa.MakeInterface:
+		return []ssa.Value{x.X}
+	case ssa.CallInstruction:
+		if builtin, ok := x.Common().Value.(*ssa.Builtin); ok && builtin.Name() != "close" {
+			return nil
+		}
+		if callee := x.Common().StaticCallee(); callee != nil && callee.Pkg == c.prog.SSA.Pkg {
+			return nil
+		}
+		return x.Common().Args
+	}
+	return nil
 }
 
 // startsGoroutine reports whether instr is a go statement or makes the closure

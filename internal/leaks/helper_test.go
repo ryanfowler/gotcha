@@ -157,6 +157,7 @@ func First(dir string) (string, error) {
 type sender struct {
 	names  chan string
 	events chan int
+	done   chan struct{}
 }
 
 // No code closes the channel, so the function does not return.
@@ -181,6 +182,19 @@ func (s *sender) count() {
 	}
 	for range s.events {
 		f.WriteString("event")
+	}
+}
+
+// Other code can close the channel.
+func (s *sender) Done() chan struct{} { return s.done }
+
+func (s *sender) wait() {
+	f, err := open("wait") // want "the file from open is not closed"
+	if err != nil {
+		return
+	}
+	for range s.done {
+		f.WriteString("done")
 	}
 }
 
@@ -334,6 +348,63 @@ func (c *client) Retry(url string) ([]byte, error) {
 	return io.ReadAll(resp.Body)
 }
 
+func (c *client) RetryReversed(url string) ([]byte, error) {
+	var resp *http.Response
+	var err error
+	for range 3 {
+		if resp, err = c.do("GET", url); err != nil {
+			continue
+		}
+		if http.StatusOK == resp.StatusCode {
+			break
+		}
+		resp.Body.Close()
+	}
+	if resp == nil || resp.StatusCode != http.StatusOK {
+		return nil, errors.New("fail")
+	}
+	defer resp.Body.Close()
+	return io.ReadAll(resp.Body)
+}
+
+func (c *client) RetryClass(url string) ([]byte, error) {
+	var resp *http.Response
+	var err error
+	for range 3 {
+		if resp, err = c.do("GET", url); err != nil {
+			continue
+		}
+		if resp.StatusCode/100 == 2 {
+			break
+		}
+		resp.Body.Close()
+	}
+	if resp == nil || resp.StatusCode/100 != 2 {
+		return nil, errors.New("fail")
+	}
+	defer resp.Body.Close()
+	return io.ReadAll(resp.Body)
+}
+
+func (c *client) RetryBelow(url string) ([]byte, error) {
+	var resp *http.Response
+	var err error
+	for range 3 {
+		if resp, err = c.do("GET", url); err != nil {
+			continue
+		}
+		if resp.StatusCode <= 299 {
+			break
+		}
+		resp.Body.Close()
+	}
+	if resp == nil || resp.StatusCode > 299 {
+		return nil, errors.New("fail")
+	}
+	defer resp.Body.Close()
+	return io.ReadAll(resp.Body)
+}
+
 // The function reads all of the body.
 func (c *client) buffered(url string) (*http.Response, error) {
 	resp, err := c.http.Get(url)
@@ -370,6 +441,64 @@ func (c *client) Short(req *http.Request) (int, error) {
 		return 0, err
 	}
 	return resp.StatusCode, nil
+}
+`)
+}
+
+// TestNestedMerges checks a variable that gets its value through more than one merge.
+func TestNestedMerges(t *testing.T) {
+	runRule(t, report.RuleResourceLeak, `package p
+
+import (
+	"io"
+	"os"
+)
+
+func Bad(name, other string, first, again bool) error {
+	var f *os.File
+	var err error
+	if first {
+		if again {
+			if f, err = os.Open(name); err != nil { // want "the file from Open is not closed"
+				return err
+			}
+		} else {
+			if f, err = os.Open(other); err != nil { // want "the file from Open is not closed"
+				return err
+			}
+		}
+		println(name)
+	}
+	if f == nil {
+		return nil
+	}
+	if _, err := f.Seek(8, io.SeekStart); err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+func Good(name, other string, first, again bool) error {
+	var f *os.File
+	var err error
+	if first {
+		if again {
+			if f, err = os.Open(name); err != nil {
+				return err
+			}
+		} else {
+			if f, err = os.Open(other); err != nil {
+				return err
+			}
+		}
+		println(name)
+	}
+	if f == nil {
+		return nil
+	}
+	defer f.Close()
+	_, err = f.Seek(8, io.SeekStart)
+	return err
 }
 `)
 }

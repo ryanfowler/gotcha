@@ -419,9 +419,10 @@ of the earlier first runs, this gave 42 findings in 25 projects. 3 were in corre
 and each got a correction:
 
 - A loop closes each response that does not have the status 200, and the code after the loop
-  tests the status again (db-backup, 2 findings). The rules now know that the status does not
-  change.
-- A loop over a private channel does not end, because no code closes the channel (casvisor).
+  tests the status again (db-backup, 2 findings). `http-body-leak` now knows that the status
+  does not change.
+- A loop over a private channel does not end, because no code of the package closes
+  the channel (casvisor).
 
 A rule for a semaphore slot or a `WaitGroup` count that one path does not give back had 1
 finding on about 180 local and unseen projects, and it was in correct code. Thus gotcha
