@@ -60,22 +60,47 @@ func (c *checker) checkEndedContexts() {
 func isGo(instr ssa.Instruction) bool { _, ok := instr.(*ssa.Go); return ok }
 
 // endsBefore returns the point where ctx, or one of its parents, ended before call uses it.
-// A deferred call uses it at each return.
+// A deferred call uses it at each return after the defer statement.
 func endsBefore(ctx ssa.Value, call ssa.CallInstruction) (ending, bool) {
-	if _, deferred := call.(*ssa.Defer); !deferred {
-		return endedAt(ctx, call)
-	}
-	var end ending
-	for _, b := range call.Parent().Blocks {
-		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		if !ok || b == call.Parent().Recover || !engine.Reaches(call, ret, never, nil) {
-			continue
+	fn := call.Parent()
+	if _, deferred := call.(*ssa.Defer); deferred {
+		for _, b := range fn.Blocks {
+			ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+			if !ok || b == fn.Recover || !engine.Reaches(call, ret, never, nil) {
+				continue
+			}
+			if end, ok := endedAt(ctx, ret); ok {
+				return end, true
+			}
 		}
-		if end, ok = endedAt(ctx, ret); !ok {
-			return ending{}, false
+		return ending{}, false
+	}
+	if end, ok := endedAt(ctx, call); ok {
+		return end, true
+	}
+	if outer := deferOf(fn); outer != nil {
+		return endsBefore(ctx, outer)
+	}
+	return ending{}, false
+}
+
+// deferOf returns the defer statement that runs the function literal fn, or nil.
+func deferOf(fn *ssa.Function) *ssa.Defer {
+	if fn.Parent() == nil {
+		return nil
+	}
+	for _, b := range fn.Parent().Blocks {
+		for _, instr := range b.Instrs {
+			d, ok := instr.(*ssa.Defer)
+			if !ok {
+				continue
+			}
+			if lit, ok := d.Call.Value.(*ssa.MakeClosure); ok && lit.Fn == fn || d.Call.Value == fn {
+				return d
+			}
 		}
 	}
-	return end, end.at != nil
+	return nil
 }
 
 // endedAt returns the point where ctx, or one of its parents, ended before instr.
@@ -375,7 +400,7 @@ func (c *checker) reportEndedContext(fn *ssa.Function, call ssa.CallInstruction,
 		effect = "the server does not wait for its active requests"
 	}
 	when := ""
-	if _, ok := call.(*ssa.Defer); ok {
+	if _, ok := call.(*ssa.Defer); ok || end.at.Parent() != fn {
 		when = "when it returns, "
 	}
 	at := engine.PosOf(end.at)

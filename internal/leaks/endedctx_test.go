@@ -109,6 +109,19 @@ func (s *server) deferred(ctx context.Context) {
 	<-ctx.Done()
 }
 
+func (s *server) deferredLiteral(ctx context.Context, start func() error) error {
+	defer func() {
+		if err := s.srv.Shutdown(ctx); err != nil { // want "when it returns, the function calls Shutdown with a context that ended at p.go:94"
+			slog.Error("shutdown", "err", err)
+		}
+	}()
+	if err := start(); err != nil {
+		return err
+	}
+	<-ctx.Done()
+	return nil
+}
+
 func (s *server) deferredOther(ctx context.Context, done chan bool) {
 	defer s.srv.Shutdown(ctx)
 	select {
