@@ -50,6 +50,7 @@ var (
 	pooledConn    = &resource{"pooled database connection", []string{"Release", "Hijack"}, "", "", "call defer conn.Release() after the error check"}
 	cursor        = &resource{"cursor", []string{"Close", "All"}, "Next", "", "call defer cursor.Close(ctx) after the error check"}
 	objectReader  = &resource{"object reader", []string{"Close"}, "", "", "call defer Close after the error check"}
+	openReader    = &resource{"reader", []string{"Close"}, "", "", "call defer Close after the error check"}
 )
 
 // acquirers maps a function to the resource that it returns. The end of a
@@ -167,6 +168,56 @@ var acquirers = map[string]*resource{
 	"(*cloud.google.com/go/storage.ObjectHandle).NewRangeReader": objectReader,
 }
 
+// resourceFrom returns the resource that a call gives to its caller, or nil. A function
+// outside the standard library with the results (io.ReadCloser, error) opens something,
+// such as a log or an object of a store, and its type tells the caller to close it. The
+// same is true for an interface method. But a function that gets a reader only decorates it,
+// as a decompressor does. A function of this package can give such a type to data in
+// memory, and a file in a zip archive has only data of the archive. Other packages have a
+// copy of archive/zip.
+func (c *checker) resourceFrom(call *ssa.CallCommon) *resource {
+	if fn := call.StaticCallee(); fn != nil {
+		if r := acquirers[fn.RelString(nil)]; r != nil {
+			return r
+		}
+	}
+	callee := calleeOf(call)
+	if callee == nil || callee.Pkg() == nil || slices.ContainsFunc(call.Args, func(arg ssa.Value) bool { return isReader(arg.Type()) }) {
+		return nil
+	}
+	if callee.Pkg().Name() == "zip" {
+		return nil
+	}
+	domain, _, _ := strings.Cut(callee.Pkg().Path(), "/")
+	results := call.Signature().Results()
+	if !strings.Contains(domain, ".") || callee.Pkg() == c.pass.Pkg && !call.IsInvoke() ||
+		results.Len() != 2 || types.TypeString(results.At(0).Type(), nil) != "io.ReadCloser" ||
+		!types.Identical(results.At(1).Type(), types.Universe.Lookup("error").Type()) {
+		return nil
+	}
+	return openReader
+}
+
+// isReader reports whether t has the method Read of an io.Reader.
+func isReader(t types.Type) bool {
+	m, _, _ := types.LookupFieldOrMethod(t, false, nil, "Read")
+	fn, ok := m.(*types.Func)
+	return ok && fn.Signature().Params().Len() == 1 && fn.Signature().Results().Len() == 2
+}
+
+// calleeOf returns the function or the interface method that the code calls by name,
+// or nil.
+func calleeOf(call *ssa.CallCommon) *types.Func {
+	if call.IsInvoke() {
+		return call.Method
+	}
+	if fn := call.StaticCallee(); fn != nil {
+		obj, _ := fn.Object().(*types.Func)
+		return obj
+	}
+	return nil
+}
+
 // checkResources reports a file or a database resource that a function gets and
 // does not release on a path to a return. It reports nothing if other code can
 // get the resource.
@@ -179,10 +230,10 @@ func (c *checker) checkResources() {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
 				call, ok := instr.(*ssa.Call)
-				if !ok || call.Call.StaticCallee() == nil || unreachableBlock(b) {
+				if !ok || unreachableBlock(b) {
 					continue
 				}
-				if r := acquirers[call.Call.StaticCallee().RelString(nil)]; r != nil {
+				if r := c.resourceFrom(&call.Call); r != nil {
 					c.checkResource(fn, call, r)
 				}
 			}
@@ -191,6 +242,7 @@ func (c *checker) checkResources() {
 }
 
 func (c *checker) checkResource(fn *ssa.Function, call *ssa.Call, r *resource) {
+	source := calleeOf(&call.Call).Name()
 	a := acquisition{call: call}
 	for _, ref := range *call.Referrers() {
 		if ext, ok := ref.(*ssa.Extract); ok && ext.Index == 0 {
@@ -200,7 +252,7 @@ func (c *checker) checkResource(fn *ssa.Function, call *ssa.Call, r *resource) {
 		}
 	}
 	if a.value == nil {
-		c.traceAt(call.Pos(), "resource-leak: %s from %s silent (disproven: return value ignored)", r.name, call.Call.StaticCallee().Name())
+		c.traceAt(call.Pos(), "resource-leak: %s from %s silent (disproven: return value ignored)", r.name, source)
 		return
 	}
 	uses := resourceUses{
@@ -212,6 +264,10 @@ func (c *checker) checkResource(fn *ssa.Function, call *ssa.Call, r *resource) {
 		visitedFn:   map[*ssa.Function]bool{fn: true},
 	}
 	a.unused = len(*a.value.Referrers()) == 0
+	if a.unused && r == openReader {
+		c.traceAt(call.Pos(), "resource-leak: %s from %s silent (the code does not use the reader, so it can know that there is nothing to read)", r.name, source)
+		return
+	}
 	uses.visit(a.value, true)
 	if r == statement {
 		a.addCloses(call.Call.Args[0])
@@ -223,7 +279,7 @@ func (c *checker) checkResource(fn *ssa.Function, call *ssa.Call, r *resource) {
 			if out.pos.IsValid() {
 				detail += " at " + c.at(out.pos)
 			}
-			c.traceAt(call.Pos(), "resource-leak: %s from %s silent (%s)", r.name, call.Call.StaticCallee().Name(), detail)
+			c.traceAt(call.Pos(), "resource-leak: %s from %s silent (%s)", r.name, source, detail)
 		}
 		return
 	}
@@ -238,10 +294,10 @@ func (c *checker) checkResource(fn *ssa.Function, call *ssa.Call, r *resource) {
 	if a.hasTransfers() || a.hasUnknowns() {
 		fix = "call " + strings.Join(r.releases, " or ") + " before returning on this path"
 	}
-	c.traceAt(call.Pos(), "resource-leak: %s from %s reported (leaks%s)", r.name, call.Call.StaticCallee().Name(), where)
+	c.traceAt(call.Pos(), "resource-leak: %s from %s reported (leaks%s)", r.name, source, where)
 	c.emit(fn, report.RuleResourceLeak, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
 		r.name+" is not closed on each path",
-		fmt.Sprintf("the %s from %s is not closed if the function returns%s; %s", r.name, call.Call.StaticCallee().Name(), where, fix),
+		fmt.Sprintf("the %s from %s is not closed if the function returns%s; %s", r.name, source, where, fix),
 		evidence)
 }
 

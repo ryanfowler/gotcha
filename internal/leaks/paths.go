@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -304,7 +305,7 @@ func (f fact) implied() (fact, bool) {
 func (f fact) operands() []ssa.Value {
 	var out []ssa.Value
 	for _, v := range []ssa.Value{f.x, f.y} {
-		if _, _, ok := unchangedVariable(v); ok {
+		if _, _, ok := unchangedVariable(v); ok || sentinelError(v) != nil {
 			continue
 		}
 		if call, ok := v.(*ssa.Call); ok && examinesArguments(call) {
@@ -356,6 +357,9 @@ func sameValue(a, b ssa.Value) bool {
 		}
 		return constant.Compare(a.Value, token.EQL, b.Value)
 	case *ssa.UnOp:
+		if sentinel := sentinelError(a); sentinel != nil {
+			return sentinel == sentinelError(b)
+		}
 		x, xFields, ok := unchangedVariable(a)
 		y, yFields, ok2 := unchangedVariable(b)
 		return ok && ok2 && x == y && slices.Equal(xFields, yFields)
@@ -372,6 +376,34 @@ func sameValue(a, b ssa.Value) bool {
 		return true
 	}
 	return false
+}
+
+// sentinelError returns the package variable that v is loaded from, if it is a sentinel
+// error, such as io.EOF, or nil. By convention, code does not change such a variable. The
+// name shows a sentinel of another package. A variable of this package must also get its
+// value in its declaration, because a variable without a value is nil.
+func sentinelError(v ssa.Value) *ssa.Global {
+	load, ok := v.(*ssa.UnOp)
+	if !ok || load.Op != token.MUL || !types.Identical(load.Type(), types.Universe.Lookup("error").Type()) {
+		return nil
+	}
+	global, _ := load.X.(*ssa.Global)
+	if global == nil || !strings.HasPrefix(strings.ToLower(global.Name()), "err") && global.Name() != "EOF" ||
+		global.Pkg == load.Parent().Pkg && !declaredWithValue(global) {
+		return nil
+	}
+	return global
+}
+
+// declaredWithValue reports whether the declaration of a package variable gives it a
+// value that is not nil.
+func declaredWithValue(global *ssa.Global) bool {
+	return slices.ContainsFunc(global.Pkg.Func("init").Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			store, ok := instr.(*ssa.Store)
+			return ok && store.Addr == global && !isNilConst(store.Val)
+		})
+	})
 }
 
 // unchangedVariable returns the local variable, and the path of fields in it, that

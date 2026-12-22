@@ -681,6 +681,18 @@ func GoodSecondTry(path string) error {
 	return err
 }
 
+// After a success, the error is not os.ErrNotExist.
+func GoodOptional(p *params, path string) error {
+	f, err := os.Open(path)
+	if err != nil && err != os.ErrNotExist {
+		return err
+	} else if err == os.ErrNotExist {
+		return nil
+	}
+	p.f = f
+	return nil
+}
+
 type params struct{ f *os.File }
 
 func (p *params) valid(f *os.File) error { return nil }
