@@ -2857,8 +2857,8 @@ func BadNonPutResetCaller(w *PooledWriter) {
 }
 
 // TestOutlierOwnWrites checks that an unlocked read by the one run that does
-// every write to the field needs a proof of the whole program. Other
-// outliers do not.
+// every write to the field needs a proof of the whole program, or is not
+// reported if each object has its own run. Other outliers do not.
 func TestOutlierOwnWrites(t *testing.T) {
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"p/p.go": `package p
@@ -3250,7 +3250,6 @@ func (x *Iface) Get3() int { x.mu.Lock(); defer x.mu.Unlock(); return x.n + 2 }
 		}
 	}
 	want := map[string]bool{
-		"own write":              true,
 		"own write, needs proof": true,
 		"other workers":          false,
 		"another run":            false,
@@ -3262,6 +3261,10 @@ func (x *Iface) Get3() int { x.mu.Lock(); defer x.mu.Unlock(); return x.n + 2 }
 		"range-over-func":        false,
 		"callback starter":       false,
 		"interface start":        false,
+	}
+	// The object has only one such goroutine for certain; see readsInWriter.
+	if _, ok := got["own write"]; ok {
+		t.Error("own write: want no finding")
 	}
 	for comment, required := range want {
 		r, ok := got[comment]
