@@ -153,9 +153,9 @@ func (c *checker) checkRequestUse(fn *ssa.Function, start *ssa.Go) {
 // longName matches the names of functions that can run for the rest of the request.
 var longName = regexp.MustCompile(`^(Read|Recv|Receive|Next|Scan|Accept|Serve|Copy|Do$|Listen|Stream|Proxy)`)
 
-// endsAfter returns a return statement that the function can reach soon after start:
-// it does not wait first, and it does not call code that can take as long as the
-// goroutine. It returns nil if there is none.
+// endsAfter returns a return statement that the function can reach soon after start. It
+// returns nil if the function can wait after start on any path, or can call code that takes
+// as long as the goroutine: its author then thought about the end of the goroutine.
 func endsAfter(start *ssa.Go) ssa.Instruction {
 	fn := start.Parent()
 	delays := func(instr ssa.Instruction) bool {
@@ -177,7 +177,7 @@ func endsAfter(start *ssa.Go) ssa.Instruction {
 	}
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
-			if _, ok := instr.(*ssa.Defer); ok && delays(instr) {
+			if _, deferred := instr.(*ssa.Defer); delays(instr) && (deferred || engine.MayPrecede(start, instr, nil)) {
 				return nil
 			}
 		}
@@ -186,7 +186,7 @@ func endsAfter(start *ssa.Go) ssa.Instruction {
 		if b == fn.Recover {
 			continue
 		}
-		if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok && engine.Reaches(start, ret, delays, nil) {
+		if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok && engine.Reaches(start, ret, never, nil) {
 			return ret
 		}
 	}

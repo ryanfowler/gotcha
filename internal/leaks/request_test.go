@@ -82,6 +82,20 @@ func (s *server) GoodWait(w http.ResponseWriter, r *http.Request) {
 	wg.Wait()
 }
 
+func (s *server) GoodResults(w http.ResponseWriter, r *http.Request) {
+	names := r.URL.Query()["name"]
+	results := make(chan error, len(names))
+	for range names {
+		go func() {
+			_, err := s.db.ExecContext(r.Context(), "insert")
+			results <- err
+		}()
+	}
+	for range names {
+		fmt.Fprintln(w, <-results)
+	}
+}
+
 func (s *server) GoodStream(w http.ResponseWriter, r *http.Request) {
 	go s.save2(r.Context())
 	io.Copy(w, r.Body)
