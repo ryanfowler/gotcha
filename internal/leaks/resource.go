@@ -170,8 +170,9 @@ var acquirers = map[string]*resource{
 
 // resourceFrom returns the resource that a call gives to its caller, or nil. A function
 // outside the standard library with the results (io.ReadCloser, error) opens something,
-// such as a log or an object of a store, and its type tells the caller to close it.
-func resourceFrom(call *ssa.CallCommon) *resource {
+// such as a log or an object of a store, and its type tells the caller to close it. A
+// function of this package can give such a type to data in memory.
+func (c *checker) resourceFrom(call *ssa.CallCommon) *resource {
 	callee := calleeOf(call)
 	if callee == nil || callee.Pkg() == nil {
 		return nil
@@ -183,7 +184,7 @@ func resourceFrom(call *ssa.CallCommon) *resource {
 	}
 	domain, _, _ := strings.Cut(callee.Pkg().Path(), "/")
 	results := call.Signature().Results()
-	if !strings.Contains(domain, ".") || strings.Contains(callee.Pkg().Path(), "compress") ||
+	if !strings.Contains(domain, ".") || callee.Pkg() == c.pass.Pkg && !call.IsInvoke() || strings.Contains(callee.Pkg().Path(), "compress") ||
 		results.Len() != 2 || types.TypeString(results.At(0).Type(), nil) != "io.ReadCloser" ||
 		!types.Identical(results.At(1).Type(), types.Universe.Lookup("error").Type()) {
 		return nil
@@ -219,7 +220,7 @@ func (c *checker) checkResources() {
 				if !ok || unreachableBlock(b) {
 					continue
 				}
-				if r := resourceFrom(&call.Call); r != nil {
+				if r := c.resourceFrom(&call.Call); r != nil {
 					c.checkResource(fn, call, r)
 				}
 			}
@@ -250,6 +251,9 @@ func (c *checker) checkResource(fn *ssa.Function, call *ssa.Call, r *resource) {
 		visitedFn:   map[*ssa.Function]bool{fn: true},
 	}
 	a.unused = len(*a.value.Referrers()) == 0
+	if a.unused && r == openReader {
+		return // the code knows that there is nothing to read
+	}
 	uses.visit(a.value, true)
 	if r == statement {
 		a.addCloses(call.Call.Args[0])

@@ -347,6 +347,21 @@ func GoodObject(s store.Store, key string) ([]byte, error) {
 	return io.ReadAll(r)
 }
 
+func GoodDiscarded(name string) error {
+	_, err := store.Logs(name)
+	return err
+}
+
+func body(data io.Reader) (io.ReadCloser, error) { return io.NopCloser(data), nil }
+
+func GoodInMemory(data io.Reader) ([]byte, error) {
+	r, err := body(data)
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(r)
+}
+
 func GoodReturned(s store.Store, key string) (io.Reader, error) {
 	return s.Open(key)
 }
