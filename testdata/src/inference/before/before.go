@@ -116,3 +116,33 @@ func (c *Counter) next() int {
 	c.mu.Unlock()
 	return c.n // want `field Counter.n is read after the function released Counter.mu`
 }
+
+// The mutex protects the elements of aliases. No code replaces the slice after the
+// object became shared, and thus its length is constant.
+type Aliases struct {
+	mu      sync.Mutex
+	aliases []string
+}
+
+func NewAliases(n int) *Aliases { return &Aliases{aliases: make([]string, n+1)} }
+
+func (a *Aliases) Get(i int) string {
+	if i == 0 || i >= len(a.aliases) {
+		return ""
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.aliases[i]
+}
+
+func (a *Aliases) Put(i int, s string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.aliases[i] = s
+}
+
+func (a *Aliases) Reset() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	clear(a.aliases)
+}

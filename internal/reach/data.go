@@ -48,6 +48,10 @@ type use struct {
 	File   string `json:"file"`
 	Line   int    `json:"l"`
 	Column int    `json:"c"`
+
+	// completes is the channel field that the function of a write closes; see
+	// data.completes.
+	completes string
 }
 
 // rule returns the rule that reports the write u. A lazy write has its own rule,
@@ -79,11 +83,14 @@ type data struct {
 	roomy map[string]bool
 	// extended holds the slice that each datum with Append extends.
 	extended map[string]string
+	// remade holds the channel fields that get a new channel in an object that other
+	// code can already use.
+	remade map[string]bool
 }
 
 func newData(pkg *ssa.Package, files []*ast.File) *data {
 	d := &data{pkg: pkg, byName: make(map[string]*datum), generated: make(map[string]bool),
-		roomy: make(map[string]bool), extended: make(map[string]string)}
+		roomy: make(map[string]bool), extended: make(map[string]string), remade: make(map[string]bool)}
 	for _, f := range files {
 		if ast.IsGenerated(f) {
 			d.generated[pkg.Prog.Fset.Position(f.FileStart).Filename] = true
@@ -116,6 +123,9 @@ func (d *data) result() []datum {
 		if slice, ok := d.extended[name]; ok && !d.roomy[slice] {
 			continue
 		}
+		d.byName[name].Uses = slices.DeleteFunc(d.byName[name].Uses, func(u use) bool {
+			return u.completes != "" && !d.remade[u.completes]
+		})
 		if slices.ContainsFunc(d.byName[name].Uses, func(u use) bool { return u.Write && u.Free }) {
 			out = append(out, *d.byName[name])
 		}
@@ -249,6 +259,9 @@ func (d *data) function(fi *lockset.FuncInfo) {
 			continue
 		}
 		u := use{Object: object, Write: t.Kind == facts.AccessWrite}
+		if u.Write {
+			u.completes = completes(fi.Fn, t.Addr.X, 0)
+		}
 		if point, ok := fi.PointAt(t.At()); ok {
 			u.Free = free(point)
 		}
@@ -266,10 +279,80 @@ func (d *data) function(fi *lockset.FuncInfo) {
 				d.extend(fi, x, locks)
 			case *ssa.Store:
 				d.noteCapacity(x)
+				d.noteRemade(x)
 			}
 		}
 	}
 }
+
+// noteRemade records a channel field that gets a new channel in an object that the
+// function did not make.
+func (d *data) noteRemade(store *ssa.Store) {
+	field, ok := store.Addr.(*ssa.FieldAddr)
+	if !ok {
+		return
+	}
+	if _, isChan := store.Val.Type().Underlying().(*types.Chan); !isChan {
+		return
+	}
+	if _, fresh := field.X.(*ssa.Alloc); !fresh {
+		d.remade[variableName(field)] = true
+	}
+}
+
+// completes returns the channel field of the object base that each call of fn closes, or
+// "" if there is none:
+//
+//	func (g *group) lead(f *flight) {
+//		defer close(f.done)
+//		f.val, f.err = g.load()
+//	}
+//
+// A second close of the channel panics. Thus only one goroutine makes the call for one
+// object. That is not correct if the object gets a new channel; see noteRemade.
+func completes(fn *ssa.Function, base ssa.Value, depth int) string {
+	always := func(b *ssa.BasicBlock) bool {
+		return !slices.ContainsFunc(fn.Blocks, func(end *ssa.BasicBlock) bool {
+			_, returns := end.Instrs[len(end.Instrs)-1].(*ssa.Return)
+			return returns && end != fn.Recover && !b.Dominates(end)
+		})
+	}
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			call, ok := instr.(ssa.CallInstruction)
+			if _, async := instr.(*ssa.Go); !ok || async {
+				continue
+			}
+			common := call.Common()
+			if builtin, ok := common.Value.(*ssa.Builtin); ok {
+				if builtin.Name() != "close" {
+					continue
+				}
+				load, ok := common.Args[0].(*ssa.UnOp)
+				if !ok {
+					continue
+				}
+				if field, ok := load.X.(*ssa.FieldAddr); ok && field.X == base && always(b) {
+					return variableName(field)
+				}
+				continue
+			}
+			callee := common.StaticCallee()
+			if callee == nil || depth == maxCompleteDepth || len(callee.Params) != len(common.Args) {
+				continue
+			}
+			if i := slices.Index(common.Args, base); i >= 0 && always(b) {
+				if name := completes(callee, callee.Params[i], depth+1); name != "" {
+					return name
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// maxCompleteDepth is the maximum number of calls that completes follows.
+const maxCompleteDepth = 2
 
 // variable adds an access to a package variable.
 func (d *data) variable(fi *lockset.FuncInfo, instr ssa.Instruction, locks guards) {

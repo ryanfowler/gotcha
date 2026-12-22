@@ -146,6 +146,20 @@ func (s *store) OneLock(key string) {
 	e.n++
 }
 
+// Correct: the function looks again under the lock.
+func (s *store) CountAgain(key string) {
+	v, ok := s.counts.Load(key)
+	if !ok {
+		s.mu.Lock()
+		if v, ok = s.counts.Load(key); !ok {
+			v = new(atomic.Int64)
+			s.counts.Store(key, v)
+		}
+		s.mu.Unlock()
+	}
+	v.(*atomic.Int64).Add(1)
+}
+
 // Correct: the callers hold the lock.
 func (s *store) add(key string) {
 	v, ok := s.counts.Load(key)

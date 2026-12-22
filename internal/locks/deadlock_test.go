@@ -13,7 +13,11 @@ func TestDeadlocks(t *testing.T) {
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"p/p.go": `package p
 
-import "sync"
+import (
+	"io"
+	"os"
+	"sync"
+)
 
 type S struct {
 	mu  sync.Mutex
@@ -56,6 +60,22 @@ func (h *hooked) Wrap() {
 		}
 	}
 }
+
+// The writer that the redactor calls can be of a different package.
+
+type redactor struct{ w io.Writer }
+
+var writing sync.Mutex
+
+func (r redactor) Write(p []byte) (int, error) {
+	writing.Lock()
+	defer writing.Unlock()
+	return r.w.Write(p)
+}
+
+var stdout io.Writer = os.Stdout
+
+func Redact() { stdout = redactor{stdout} }
 
 // --- Positives: self-deadlock ---
 

@@ -426,6 +426,46 @@ This wrong finding stays:
 - `resource-leak` does not know that a test of a setting and a later test of a field that
   depends on it always agree (tunnel-client).
 
+A twelfth first run, with the version after those corrections and with the helper functions of
+other packages, used 190 other projects. The analysis gave a report for 146 of them:
+
+| Rules | Findings | In correct code | Not certain |
+| --- | --- | --- | --- |
+| `request-race` | 9 | 1 | 0 |
+| `goroutine-race` | 5 | 0 | 0 |
+| `goroutine-leak` | 8 | 0 | 1 |
+| Other races and locks | 16 | 6 | 0 |
+| `http-body-leak` | 71 | 2 | 0 |
+| `resource-leak` | 65 | 3 | 0 |
+| `atomic-align-32` | 11 | 0 | 0 |
+| `defer-in-loop` | 1 | 0 | 0 |
+| `missing-signal` (opt-in) | 3 | 0 | 0 |
+| `lost-map-entry` (opt-in) | 3 | 3 | 0 |
+| `lazy-init-race` (opt-in) | 1 | 0 | 0 |
+| `shutdown-without-wait` (opt-in) | 1 | 0 | 0 |
+
+Three projects give 30 of the `http-body-leak` findings (packwiz, shield, ebpfmanager). These
+correct patterns got a correction:
+
+- A type writes to an `io.Writer` with a lock held. The writer is of a different package, and
+  thus it does not call the type again (OpenAgentCore).
+- A function gets the length of a slice before it takes the lock. No code replaces the slice
+  (paho.golang).
+- A loop is over an array with atomic elements. It uses only the length of the array, and
+  does not copy it (tsubasa, 2 findings).
+- One request makes the result of an object, and then closes a channel of the object. A
+  second close panics, so no other request makes the result (mnemon).
+- A function looks for the entry of a `sync.Map` again under the lock of the store (done-hub,
+  queqiao).
+- An assertion of the package testify stops a test if a call gave no error (goshs).
+
+These wrong findings stay:
+
+- `protected-data` does not know that a function sets a field only once, before it starts the
+  goroutines (EasySNI, 2 findings).
+- `resource-leak` does not know that a function refused some values of a setting before it
+  opened the file (goshs, 3 findings).
+
 `resource-leak` also knows the connections, clients, and cursors of common packages, such as
 gRPC, WebSocket, SSH, AMQP, etcd, and MongoDB. On 24 local projects and 84 projects of the
 earlier first runs, these resources gave 31 findings. The rule now knows the correct code of
