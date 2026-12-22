@@ -193,6 +193,39 @@ func (s *store) Copy(from, to string) {
 }
 
 // Correct: only one goroutine makes entries.
+// Correct: one goroutine makes the entry, and the others wait for it.
+type pool struct {
+	mu      sync.Mutex
+	entries map[string]*entry
+	making  map[string]chan struct{}
+}
+
+func (p *pool) Get(key string) *entry {
+	p.mu.Lock()
+	if e := p.entries[key]; e != nil {
+		p.mu.Unlock()
+		return e
+	}
+	wait, ok := p.making[key]
+	if !ok {
+		wait = make(chan struct{})
+		p.making[key] = wait
+	}
+	p.mu.Unlock()
+	if ok {
+		<-wait
+		return nil
+	}
+	e := newEntry()
+	p.mu.Lock()
+	delete(p.making, key)
+	close(wait)
+	p.entries[key] = e
+	p.mu.Unlock()
+	e.n++
+	return e
+}
+
 type loop struct {
 	mu      sync.RWMutex
 	entries map[string]*entry

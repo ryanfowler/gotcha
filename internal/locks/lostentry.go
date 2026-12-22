@@ -221,9 +221,44 @@ func (r *runner) isNew(v ssa.Value) bool {
 	return false
 }
 
+// reserves reports whether the function, before it releases the lock of lookup, records
+// that it makes the entry:
+//
+//	if s.making[key] { ... } // another goroutine makes the entry
+//	s.making[key] = true
+//	s.mu.Unlock()
+//
+// The other goroutines then wait, or leave the entry alone.
+func reserves(fi *lockset.FuncInfo, lookup, store mapUse) bool {
+	released := func(instr ssa.Instruction) bool {
+		return slices.ContainsFunc(fi.Releases, func(l *lockset.LockRelease) bool { return !l.IsDefer && l.Instr == instr })
+	}
+	for _, b := range fi.Fn.Blocks {
+		for _, instr := range b.Instrs {
+			switch x := instr.(type) {
+			case *ssa.MapUpdate:
+				if instr == store.instr {
+					continue
+				}
+			case *ssa.Store:
+				if _, local := x.Addr.(*ssa.Alloc); local || !types.Identical(x.Val.Type().Underlying(), types.Typ[types.Bool]) {
+					continue
+				}
+			default:
+				continue
+			}
+			if runsAfter(lookup.instr, instr, nil) && runsAfter(instr, store.instr, nil) &&
+				engine.Reaches(lookup.instr, instr, released, nil) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // canInterleave reports whether another goroutine can store an entry between lookup
-// and store: no lock prevents it, and the function does not look for the entry again
-// under the lock of the store.
+// and store: no lock prevents it, the function does not reserve the entry, and it does
+// not look for the entry again under the lock of the store.
 func (r *runner) canInterleave(fi *lockset.FuncInfo, lookup, store mapUse, lookups []mapUse) bool {
 	from, ok := lockPoint(fi, lookup.instr)
 	to, ok2 := lockPoint(fi, store.instr)
@@ -256,7 +291,7 @@ func (r *runner) canInterleave(fi *lockset.FuncInfo, lookup, store mapUse, looku
 		}
 		guarded = guarded || mode == facts.LockExclusive
 	}
-	if !guarded {
+	if !guarded || reserves(fi, lookup, store) {
 		return false
 	}
 	if store.sync {
