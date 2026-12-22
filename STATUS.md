@@ -427,22 +427,24 @@ This wrong finding stays:
   depends on it always agree (tunnel-client).
 
 A twelfth first run, with the version after those corrections and with the helper functions of
-other packages, used 190 other projects. The analysis gave a report for 146 of them:
+other packages, used 190 other projects. The analysis gave a report for 179 of them:
 
 | Rules | Findings | In correct code | Not certain |
 | --- | --- | --- | --- |
 | `request-race` | 9 | 1 | 0 |
-| `goroutine-race` | 5 | 0 | 0 |
+| `goroutine-race` | 6 | 1 | 0 |
 | `goroutine-leak` | 8 | 0 | 1 |
 | Other races and locks | 16 | 6 | 0 |
-| `http-body-leak` | 71 | 2 | 0 |
-| `resource-leak` | 65 | 3 | 0 |
-| `atomic-align-32` | 11 | 0 | 0 |
-| `defer-in-loop` | 1 | 0 | 0 |
+| `http-body-leak` | 78 | 2 | 0 |
+| `resource-leak` | 80 | 3 | 0 |
+| `atomic-align-32` | 12 | 0 | 0 |
+| `defer-in-loop` | 2 | 0 | 0 |
 | `missing-signal` (opt-in) | 3 | 0 | 0 |
 | `lost-map-entry` (opt-in) | 3 | 3 | 0 |
 | `lazy-init-race` (opt-in) | 1 | 0 | 0 |
 | `shutdown-without-wait` (opt-in) | 1 | 0 | 0 |
+| `pool-put-after-failed-request` (opt-in) | 1 | 0 | 0 |
+| `lock-order-inversion` (opt-in) | 1 | 1 | 0 |
 
 Three projects give 30 of the `http-body-leak` findings (packwiz, shield, ebpfmanager). These
 correct patterns got a correction:
@@ -465,6 +467,10 @@ These wrong findings stay:
   goroutines (EasySNI, 2 findings).
 - `resource-leak` does not know that a function refused some values of a setting before it
   opened the file (goshs, 3 findings).
+- `lock-order-inversion` reports a copy of `crypto/tls` (howsmyssl). A flag separates the two
+  orders, as in mosn.
+- `goroutine-race` does not know that each iteration of a loop gives the goroutine the address
+  of another element (mobilecli).
 
 `resource-leak` also knows the connections, clients, and cursors of common packages, such as
 gRPC, WebSocket, SSH, AMQP, etcd, and MongoDB. On 24 local projects and 84 projects of the
