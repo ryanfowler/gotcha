@@ -109,7 +109,7 @@ func (c *checker) checkMissingDone(fn *ssa.Function, start *ssa.Go, doneIn map[*
 			}
 		}
 	}
-	if done != nil && !addsSometimes(start, done) {
+	if done != nil && !addsSometimes(start, done) && !othersSignal(start, done, doneIn) {
 		// The code that gets the struct can call Done.
 		for _, store := range stores {
 			if groupOf(store.Val, start) == groupOf(done.Common().Args[0], start) {
@@ -173,6 +173,51 @@ func addsSometimes(start *ssa.Go, done ssa.CallInstruction) bool {
 		}
 	}
 	return sometimes && reachesFromEntry(fn, start, adds, nil)
+}
+
+// othersSignal reports whether the function of start gives the WaitGroup of done to
+// more goroutines than it adds to the count. Any of them can then end the wait:
+//
+//	wg.Add(1)
+//	go read(&wg)
+//	go ping(&wg)
+//	wg.Wait() // the end of read or of ping
+func othersSignal(start *ssa.Go, done ssa.CallInstruction, doneIn map[*ssa.Function]bool) bool {
+	group := groupOf(done.Common().Args[0], start)
+	var goroutines, added int64
+	for _, b := range start.Parent().Blocks {
+		for _, instr := range b.Instrs {
+			switch x := instr.(type) {
+			case *ssa.Go:
+				goFn := x.Call.StaticCallee()
+				if x == start || goFn != nil && doneIn[goFn] && usesGroup(goFn, x, group) {
+					goroutines++
+				}
+			case *ssa.Call:
+				if !isWaitGroupCall(&x.Call, "Add") || groupOf(x.Call.Args[0], nil) != group {
+					continue
+				}
+				n, known := intConstVal(x.Call.Args[1])
+				if !known || repeats(x) {
+					return false
+				}
+				added += n
+			}
+		}
+	}
+	return added > 0 && goroutines > added
+}
+
+// usesGroup reports whether goFn, which start runs, calls Done of the group.
+func usesGroup(goFn *ssa.Function, start *ssa.Go, group any) bool {
+	for _, b := range goFn.Blocks {
+		for _, instr := range b.Instrs {
+			if call, ok := instr.(ssa.CallInstruction); ok && isWaitGroupCall(call.Common(), "Done") && groupOf(call.Common().Args[0], start) == group {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // groupOf returns a key for the WaitGroup that addr points to: the field, or the
