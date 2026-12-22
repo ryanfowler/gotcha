@@ -53,6 +53,7 @@ const (
 	RuleWriteAfterCopy      = "write-through-shallow-copy"
 	RuleGoroutineLeak       = "goroutine-leak"
 	RuleMissingSignal       = "missing-signal"
+	RuleShutdownWait        = "shutdown-without-wait"
 	RuleHTTPBodyLeak        = "http-body-leak"
 	RuleResourceLeak        = "resource-leak"
 	RuleDeferInLoop         = "defer-in-loop"
@@ -199,6 +200,9 @@ var Rules = []RuleInfo{
 	{RuleMissingSignal, ModuleLeaks, SeverityError,
 		"Goroutine can return without the signal that other code waits for",
 		"One path of the goroutine sends a value, closes a channel, or calls WaitGroup.Done. Another path returns without it, and the code that waits then blocks forever. Give the signal in a defer statement at the start of the goroutine.", OnRequest},
+	{RuleShutdownWait, ModuleLeaks, SeverityWarning,
+		"Shutdown does not wait for the active requests or for other work",
+		"The method Shutdown of a server waits for the active requests until its context is done. The Shutdown methods of other objects, such as a trace provider, use the context in the same way. Give it a context that is not done yet: not the context whose end started the shutdown, and not a child of it. If a goroutine calls Shutdown of an http.Server, the Serve method returns immediately. The main function must then wait for the goroutine before the program ends.", OnRequest},
 	{RuleHTTPBodyLeak, ModuleLeaks, SeverityWarning,
 		"HTTP response body is not closed on a return path",
 		"An unclosed *http.Response.Body leaks connections, memory, and transport goroutines. Call defer resp.Body.Close() immediately after checking err == nil.", ByDefault},

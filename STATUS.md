@@ -139,17 +139,21 @@ Each cause got a correction:
 `atomic-align-32` gave 99 findings, and 67 of them were in gh-ost for 14 fields. The rule
 now gives one finding for each field.
 
-Two rules are new and opt-in:
+Three rules are new and opt-in:
 
 - `wait-with-lock`: a function holds a mutex while it waits for a goroutine that needs the
   same mutex. It has one finding in the local corpus, a real deadlock in consul
   (`(*connPool).Close`).
 - `missing-signal`: a goroutine can return without the send, the close, or the call of
   `Done` that other code waits for. It has no finding in the local corpus.
+- `shutdown-without-wait`: a call of `Shutdown` does not wait for the active requests or
+  for other work. The context of the call is already done, or the main function returns
+  first. On 87 local projects it has 2 findings, and both are real defects (prometheus and
+  tailscale). It needs more findings before it can become a default.
 
 ### Rules that the user names
 
-`TestPrecisionOptIn` names the two rules above and the six opt-in rules on 15 corpus
+`TestPrecisionOptIn` names the three rules above and the six opt-in rules on 15 corpus
 projects. The file `cmd/gotcha/testdata/precision_optin.json` records the review of each
 finding. The 2 findings whose review was not certain count as correct code.
 
@@ -163,6 +167,7 @@ finding. The 2 findings whose review was not certain count as correct code.
 | `pool-put-after-failed-request` | 1 | 1 |
 | `write-through-shallow-copy` | 0 | 0 |
 | `append-to-package-slice` | 0 | 0 |
+| `shutdown-without-wait` | 2 | 2 |
 
 The counts are of distinct ledger entries. Thus about 3 of 4 of these findings are
 in correct code. This is the reason that a default run needs support.
