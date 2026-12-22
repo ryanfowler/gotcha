@@ -19,7 +19,7 @@ type resource struct {
 	releases []string // the methods that release it
 	// done is the method that also releases it when it returns false, or "".
 	done string
-	// failed is the method that returns an error only after a release, or "".
+	// failed is the method that also releases it when it returns an error, or "".
 	failed string
 	fix    string
 }
@@ -50,7 +50,10 @@ var (
 	pooledConn    = &resource{"pooled database connection", []string{"Release", "Hijack"}, "", "", "call defer conn.Release() after the error check"}
 	cursor        = &resource{"cursor", []string{"Close", "All"}, "Next", "", "call defer cursor.Close(ctx) after the error check"}
 	objectReader  = &resource{"object reader", []string{"Close"}, "", "", "call defer Close after the error check"}
-	openReader    = &resource{"reader", []string{"Close"}, "", "", "call defer Close after the error check"}
+	// The object of MinIO has a goroutine that waits for Close, or for a failure of its
+	// first request.
+	minioObject = &resource{"MinIO object", []string{"Close"}, "", "Stat", "call defer Close after the error check"}
+	openReader  = &resource{"reader", []string{"Close"}, "", "", "call defer Close after the error check"}
 )
 
 // acquirers maps a function to the resource that it returns. The end of a
@@ -163,6 +166,10 @@ var acquirers = map[string]*resource{
 	"(*go.mongodb.org/mongo-driver/mongo.Collection).Aggregate":    cursor,
 	"(*go.mongodb.org/mongo-driver/v2/mongo.Collection).Find":      cursor,
 	"(*go.mongodb.org/mongo-driver/v2/mongo.Collection).Aggregate": cursor,
+
+	"(*github.com/minio/minio-go/v6.Client).GetObject":            minioObject,
+	"(*github.com/minio/minio-go/v6.Client).GetObjectWithContext": minioObject,
+	"(*github.com/minio/minio-go/v7.Client).GetObject":            minioObject,
 
 	"(*cloud.google.com/go/storage.ObjectHandle).NewReader":      objectReader,
 	"(*cloud.google.com/go/storage.ObjectHandle).NewRangeReader": objectReader,
@@ -645,7 +652,11 @@ func (u *resourceUses) endedBy(x *ssa.Call, name string) bool {
 		return true
 	case u.failed:
 		u.implicitRelease = true
-		u.acquisition.nothing = append(u.acquisition.nothing, nilCheckEdges(x, false)...)
+		if isError(x.Type()) {
+			u.acquisition.nothing = append(u.acquisition.nothing, nilCheckEdges(x, false)...)
+		} else if err := acquired(x).err; err != nil {
+			u.acquisition.nothing = append(u.acquisition.nothing, nilCheckEdges(err, false)...)
+		}
 		return true
 	}
 	return false
