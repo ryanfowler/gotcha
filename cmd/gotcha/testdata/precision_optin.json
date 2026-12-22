@@ -240,6 +240,13 @@
     "commit": "30f94a5c7fc70fcffdcd9fa6db6095adc72b334f",
     "findings": [
       {
+        "rule": "lock-order-inversion",
+        "file": "daemon/cluster/noderunner.go",
+        "symbol": "(*nodeRunner).Stop:Cluster.mu<->nodeRunner.mu",
+        "code": "n.cluster.SendClusterEvent(lncluster.EventNodeLeave)",
+        "why": "If swarmNode is nil (the node is between two restarts), Stop calls SendClusterEvent with nodeRunner.mu held, and SendClusterEvent waits for Cluster.mu (cluster.go:454). AttachNetwork takes Cluster.mu exclusively, and currentNodeState then waits for nodeRunner.mu (networks.go:209, noderunner.go:347). The callers of Stop hold controlMutex, but AttachNetwork does not. A container that attaches to a network during `docker swarm leave` can thus block both."
+      },
+      {
         "rule": "protected-data",
         "file": "daemon/container_operations_unix.go",
         "symbol": "(*Daemon).addLegacyLinks:daemon.linkIndex.idx[*][*]",

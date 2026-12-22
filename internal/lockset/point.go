@@ -64,6 +64,14 @@ func (fi *FuncInfo) PointAt(instr ssa.Instruction) (Point, bool) {
 	return p, true
 }
 
+// AtCall returns the lock state in which the callee of a call of fi starts.
+func (fi *FuncInfo) AtCall(site *CallSite) Point {
+	p := Point{Held: site.Held, LocalUnknown: site.Held.unknown || fi.Opaque}
+	p.Locks, p.Maybe, p.Unknown = fi.Entry.extend(site.Held)
+	p.Unknown = p.Unknown || fi.Opaque
+	return p
+}
+
 // PrivateAt reports whether the object behind addr can be one that no
 // other goroutine sees when instr executes.
 func (fi *FuncInfo) PrivateAt(addr ssa.Value, instr ssa.Instruction) bool {

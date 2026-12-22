@@ -1067,6 +1067,20 @@
         "symbol": "computeHash",
         "code": "file, err := os.Open(filepath)",
         "why": "If the copy fails, the function returns and does not close the file."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "pkg/server/socket_activation_unix.go",
+        "symbol": "populateSocketActivationListeners",
+        "code": "if lc, err := net.FileListener(f); err == nil {",
+        "why": "If two sockets have the same name, the function logs an error and drops the second listener. No code can close it."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "pkg/server/socket_activation_unix.go",
+        "symbol": "populateSocketActivationListeners",
+        "code": "} else if pc, err := net.FilePacketConn(f); err == nil {",
+        "why": "If two sockets have the same name, the function logs an error and drops the second connection. No code can close it."
       }
     ]
   },
