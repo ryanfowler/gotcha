@@ -50,8 +50,8 @@ var (
 	pooledConn    = &resource{"pooled database connection", []string{"Release", "Hijack"}, "", "", "call defer conn.Release() after the error check"}
 	cursor        = &resource{"cursor", []string{"Close", "All"}, "Next", "", "call defer cursor.Close(ctx) after the error check"}
 	objectReader  = &resource{"object reader", []string{"Close"}, "", "", "call defer Close after the error check"}
-	// The object of MinIO has a goroutine that waits for Close, or for a failure of its
-	// first request.
+	// The object of MinIO has a goroutine that waits for Close. The goroutine also stops if
+	// the server gives an error, for example for a call of Stat.
 	minioObject = &resource{"MinIO object", []string{"Close"}, "", "Stat", "call defer Close after the error check"}
 	openReader  = &resource{"reader", []string{"Close"}, "", "", "call defer Close after the error check"}
 )

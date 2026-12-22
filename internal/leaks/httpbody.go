@@ -69,11 +69,20 @@ func (c *checker) getsObject(call *ssa.CallCommon) bool {
 
 // isObjectOutput reports whether t points to the output of the operation GetObject of S3.
 func isObjectOutput(t types.Type) bool {
-	switch types.TypeString(types.Unalias(t), nil) {
-	case "*github.com/aws/aws-sdk-go/service/s3.GetObjectOutput", "*github.com/aws/aws-sdk-go-v2/service/s3.GetObjectOutput":
+	switch pointee(t) {
+	case "github.com/aws/aws-sdk-go/service/s3.GetObjectOutput", "github.com/aws/aws-sdk-go-v2/service/s3.GetObjectOutput":
 		return true
 	}
 	return false
+}
+
+// pointee returns the name of the type that t points to, or "".
+func pointee(t types.Type) string {
+	ptr, ok := t.Underlying().(*types.Pointer)
+	if !ok {
+		return ""
+	}
+	return types.TypeString(types.Unalias(ptr.Elem()), nil)
 }
 
 func isHTTPResponseCall(common *ssa.CallCommon) bool {
@@ -737,7 +746,7 @@ func isHTTPResponseBodyField(fa *ssa.FieldAddr) bool {
 	if !ok {
 		return false
 	}
-	if !isObjectOutput(ptr) && types.TypeString(types.Unalias(ptr), nil) != "*net/http.Response" {
+	if !isObjectOutput(ptr) && pointee(ptr) != "net/http.Response" {
 		return false
 	}
 	st, ok := ptr.Elem().Underlying().(*types.Struct)

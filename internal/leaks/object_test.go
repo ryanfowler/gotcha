@@ -28,6 +28,28 @@ type GetObjectOutput struct {
 
 func (c *Client) GetObject(ctx context.Context, in *GetObjectInput) (*GetObjectOutput, error) { return nil, nil }
 `,
+		"github.com/aws/aws-sdk-go/service/s3/s3.go": `package s3
+
+import "io"
+
+type S3 struct{}
+type GetObjectInput struct{}
+type GetObjectOutput struct{ Body io.ReadCloser }
+
+func (c *S3) GetObjectWithContext(ctx any, in *GetObjectInput) (*GetObjectOutput, error) { return nil, nil }
+`,
+		"store/store.go": `package store
+
+import (
+	"context"
+
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+)
+
+type Output = s3.GetObjectOutput
+
+func Fetch(ctx context.Context, c *s3.Client) (*Output, error) { return c.GetObject(ctx, nil) }
+`,
 		"github.com/minio/minio-go/v7/minio.go": `package minio
 
 import "context"
@@ -50,7 +72,10 @@ import (
 	"io"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3v1 "github.com/aws/aws-sdk-go/service/s3"
 	"github.com/minio/minio-go/v7"
+
+	"store"
 )
 
 type getter interface {
@@ -73,6 +98,31 @@ func Decode(ctx context.Context, g getter, v any) error {
 		return err
 	}
 	return json.NewDecoder(out.Body).Decode(v)
+}
+
+func ReadV1(ctx context.Context, c *s3v1.S3) ([]byte, error) {
+	out, err := c.GetObjectWithContext(ctx, nil) // want "HTTP response body"
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(out.Body)
+}
+
+func ReadHelper(ctx context.Context, c *s3.Client) ([]byte, error) {
+	out, err := store.Fetch(ctx, c) // want "HTTP response body"
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(out.Body)
+}
+
+func IgnoreStat(ctx context.Context, c *minio.Client) (int64, error) {
+	obj, err := c.GetObject(ctx, "b", "x") // want "the MinIO object from GetObject is not closed"
+	if err != nil {
+		return 0, err
+	}
+	info, _ := obj.Stat()
+	return info.Size, nil
 }
 
 func ReadMinio(ctx context.Context, c *minio.Client) ([]byte, error) {
