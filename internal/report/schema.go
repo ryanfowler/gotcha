@@ -55,6 +55,7 @@ const (
 	RuleGoroutineLeak       = "goroutine-leak"
 	RuleMissingSignal       = "missing-signal"
 	RuleShutdownWait        = "shutdown-without-wait"
+	RuleRequestUse          = "request-use-after-return"
 	RuleHTTPBodyLeak        = "http-body-leak"
 	RuleResourceLeak        = "resource-leak"
 	RuleDeferInLoop         = "defer-in-loop"
@@ -207,6 +208,9 @@ var Rules = []RuleInfo{
 	{RuleShutdownWait, ModuleLeaks, SeverityWarning,
 		"Shutdown does not wait for the active requests or for other work",
 		"The method Shutdown of a server waits for the active requests until its context is done. The Shutdown methods of other objects, such as a trace provider, use the context in the same way. Give it a context that is not done yet: not the context whose end started the shutdown, and not a child of it. If a goroutine calls Shutdown of an http.Server, the Serve method returns immediately. The main function must then wait for the goroutine before the program ends.", OnRequest},
+	{RuleRequestUse, ModuleLeaks, SeverityWarning,
+		"Goroutine that uses a request after its handler can return",
+		"A server ends a request when its handler returns. It then cancels the context of the request, closes the body, and uses the response, or the context object of the web framework, for other requests. Read all the data before the go statement. Give the goroutine a context that does not end with the request, such as context.WithoutCancel(r.Context()). Or let the handler wait for the goroutine.", OnRequest},
 	{RuleHTTPBodyLeak, ModuleLeaks, SeverityWarning,
 		"HTTP response body is not closed on a return path",
 		"An unclosed *http.Response.Body leaks connections, memory, and transport goroutines. Call defer resp.Body.Close() immediately after checking err == nil.", ByDefault},

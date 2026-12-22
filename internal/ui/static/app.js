@@ -21,6 +21,7 @@ const LEAK_RULES = [
   "goroutine-leak",
   "missing-signal",
   "shutdown-without-wait",
+  "request-use-after-return",
   "http-body-leak",
   "resource-leak",
   "defer-in-loop",

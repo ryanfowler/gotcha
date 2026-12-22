@@ -1,0 +1,379 @@
+package leaks
+
+import (
+	"fmt"
+	"go/token"
+	"go/types"
+	"regexp"
+	"slices"
+	"strings"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// A server ends a request when its handler returns. It then cancels the context of the
+// request, closes the body, and uses the response for other work. A goroutine that the
+// handler does not wait for must not use them:
+//
+//	func (s *server) create(w http.ResponseWriter, r *http.Request) {
+//		go s.notify(r.Context(), user) // stops when create returns
+//		w.WriteHeader(http.StatusCreated)
+//	}
+
+// requestPart is a part of a request that ends with the handler.
+type requestPart int
+
+const (
+	noPart        requestPart = iota
+	wholeRequest              // *http.Request
+	requestCtx                // the context of a request
+	requestBody               // the Body of a request
+	responseOut               // http.ResponseWriter
+	pooledContext             // the context of a web framework, which uses it again for other requests
+)
+
+// pooledContexts holds the types that a web framework takes from a pool for each request.
+var pooledContexts = map[string]bool{
+	"*github.com/gin-gonic/gin.Context":                  true,
+	"github.com/labstack/echo/v4.Context":                true,
+	"github.com/labstack/echo.Context":                   true,
+	"*github.com/gofiber/fiber/v2.Ctx":                   true,
+	"*github.com/valyala/fasthttp.RequestCtx":            true,
+	"*github.com/cloudwego/hertz/pkg/app.RequestContext": true,
+}
+
+// handlerPart returns the part of a request that a parameter of the handler fn holds.
+func handlerPart(p *ssa.Parameter) requestPart {
+	switch t := types.TypeString(p.Type(), nil); {
+	case t == "*net/http.Request":
+		return wholeRequest
+	case t == "net/http.ResponseWriter":
+		return responseOut
+	case pooledContexts[t]:
+		return pooledContext
+	case t == "context.Context" && isRPC(p.Parent()):
+		return requestCtx
+	}
+	return noPart
+}
+
+// isRPC reports whether fn has the form of a gRPC method:
+//
+//	func(ctx context.Context, in *pb.Request) (*pb.Response, error)
+func isRPC(fn *ssa.Function) bool {
+	params, results := fn.Signature.Params(), fn.Signature.Results()
+	return fn.Signature.Recv() != nil && params.Len() == 2 && results.Len() == 2 &&
+		isMessage(params.At(1).Type()) && isMessage(results.At(0).Type())
+}
+
+// isMessage reports whether t is a type that the protobuf compiler made.
+func isMessage(t types.Type) bool {
+	if _, ok := t.(*types.Pointer); !ok {
+		return false
+	}
+	m, _, _ := types.LookupFieldOrMethod(t, true, nil, "ProtoMessage")
+	_, ok := m.(*types.Func)
+	return ok
+}
+
+// isHandler reports whether a request ends when fn returns. A function that has only a
+// request can also be a part of a client.
+func isHandler(fn *ssa.Function) bool {
+	request, response := false, false
+	for _, p := range fn.Params {
+		switch handlerPart(p) {
+		case wholeRequest:
+			request = true
+		case responseOut:
+			response = true
+		case pooledContext, requestCtx:
+			return true
+		}
+	}
+	return request && response
+}
+
+// checkRequestUses reports the goroutines of a handler that use a request after its end.
+func (c *checker) checkRequestUses() {
+	for _, fn := range c.prog.Funcs {
+		if c.skip(fn.Pos()) || !isHandler(fn) {
+			continue
+		}
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				if start, ok := instr.(*ssa.Go); ok && !unreachableBlock(b) {
+					c.checkRequestUse(fn, start)
+				}
+			}
+		}
+	}
+}
+
+func (c *checker) checkRequestUse(fn *ssa.Function, start *ssa.Go) {
+	end := endsAfter(start)
+	if end == nil {
+		return
+	}
+	u := requestUses{parts: make(map[ssa.Value]requestPart), seen: make(map[*ssa.Function]bool)}
+	for _, p := range fn.Params {
+		u.parts[p] = handlerPart(p)
+	}
+	if fn := start.Call.StaticCallee(); fn != nil && len(fn.Blocks) > 0 {
+		u.call(&start.Call, 0)
+	} else {
+		u.examine(start, 0)
+	}
+	if u.use == nil || u.ends {
+		return
+	}
+	var what, effect string
+	switch u.part {
+	case requestCtx:
+		what, effect = "the context of the request", "the server cancels it when the handler returns, and this work then stops; use context.WithoutCancel, or a new context"
+	case requestBody:
+		what, effect = "the body of the request", "the server closes it when the handler returns; read it before the go statement"
+	case responseOut:
+		what, effect = "the response", "it is not valid after the handler returns; write the response in the handler"
+	case pooledContext:
+		what, effect = "the context of the web framework", "the framework uses it for another request after the handler returns; copy the data before the go statement"
+	}
+	c.emit(fn, report.RuleRequestUse, engine.PosOf(u.use), engine.Frame(fn).RelString(c.pass.Pkg),
+		what+" is used after the handler can return",
+		fmt.Sprintf("the goroutine that starts at %s uses %s, but the handler can return first at %s; %s", c.at(start.Pos()), what, c.at(engine.PosOf(end)), effect),
+		[]report.Evidence{
+			{Pos: start.Pos(), Label: "the handler starts a goroutine"},
+			{Pos: engine.PosOf(end), Label: "the handler can return without a wait for it"},
+			{Pos: engine.PosOf(u.use), Label: "the goroutine uses " + what, Kind: report.StepConflict},
+		})
+}
+
+// longName matches the names of functions that can run for the rest of the request.
+var longName = regexp.MustCompile(`^(Read|Recv|Receive|Next|Scan|Accept|Serve|Copy|Do$|Listen|Stream|Proxy)`)
+
+// endsAfter returns a return statement that the function can reach soon after start:
+// it does not wait first, and it does not call code that can take as long as the
+// goroutine. It returns nil if there is none.
+func endsAfter(start *ssa.Go) ssa.Instruction {
+	fn := start.Parent()
+	delays := func(instr ssa.Instruction) bool {
+		call, ok := instr.(ssa.CallInstruction)
+		if !ok {
+			return waitsHere(instr, 0)
+		}
+		if _, isGo := instr.(*ssa.Go); isGo {
+			return false
+		}
+		name := ""
+		if callee := calleeOf(call.Common()); callee != nil {
+			name = callee.Name()
+			if callee.Pkg() != nil && callee.Pkg().Path() == "sync" && strings.HasSuffix(name, "ock") || name == "Close" {
+				return false
+			}
+		}
+		return longName.MatchString(name) || waitsHere(instr, 0)
+	}
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if _, ok := instr.(*ssa.Defer); ok && delays(instr) {
+				return nil
+			}
+		}
+	}
+	for _, b := range fn.Blocks {
+		if b == fn.Recover {
+			continue
+		}
+		if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok && engine.Reaches(start, ret, delays, nil) {
+			return ret
+		}
+	}
+	return nil
+}
+
+// maxUseCalls is the number of calls that requestUses follows from the goroutine.
+const maxUseCalls = 3
+
+// requestUses finds the first use of a part of a request in a goroutine.
+type requestUses struct {
+	parts map[ssa.Value]requestPart // the parts that the parameters hold
+	seen  map[*ssa.Function]bool
+	use   ssa.Instruction
+	part  requestPart
+	// ends is true if the goroutine examines whether the context is done. Its author
+	// expects that the request ends first.
+	ends bool
+}
+
+// of returns the part of a request that v holds.
+func (u *requestUses) of(v ssa.Value) requestPart {
+	v = origin(v)
+	switch x := v.(type) {
+	case *ssa.Parameter:
+		return u.parts[x]
+	case *ssa.MakeInterface:
+		return u.of(x.X)
+	case *ssa.ChangeInterface:
+		return u.of(x.X)
+	case *ssa.Extract:
+		if call, ok := x.Tuple.(*ssa.Call); ok && x.Index == 0 {
+			return u.derived(call)
+		}
+	case *ssa.Call:
+		return u.derived(x)
+	case *ssa.UnOp:
+		field, ok := x.X.(*ssa.FieldAddr)
+		if !ok || x.Op != token.MUL {
+			return noPart
+		}
+		v, ok := engine.FieldVar(field)
+		if !ok {
+			return noPart
+		}
+		name := v.Name()
+		switch u.of(field.X) {
+		case wholeRequest:
+			if name == "Body" {
+				return requestBody
+			}
+		case pooledContext:
+			switch name {
+			case "Request":
+				return wholeRequest
+			case "Writer":
+				return responseOut
+			}
+		}
+	}
+	return noPart
+}
+
+// derived returns the part of a request that the first result of a call holds.
+func (u *requestUses) derived(call *ssa.Call) requestPart {
+	common := &call.Call
+	callee := calleeOf(common)
+	if callee == nil {
+		return noPart
+	}
+	args := common.Args
+	if common.IsInvoke() {
+		args = append([]ssa.Value{common.Value}, args...)
+	}
+	if len(args) == 0 {
+		return noPart
+	}
+	name := callee.Name()
+	switch u.of(args[0]) {
+	case wholeRequest:
+		if name == "Context" {
+			return requestCtx
+		}
+	case pooledContext:
+		switch name {
+		case "Request": // echo
+			return wholeRequest
+		case "Response", "UserContext":
+			return noPart
+		}
+	case requestCtx:
+		if callee.Pkg() != nil && callee.Pkg().Path() == "context" && name != "WithoutCancel" {
+			return requestCtx
+		}
+	}
+	if name == "Start" && len(args) > 1 && u.of(args[1]) == requestCtx { // a tracer
+		return requestCtx
+	}
+	return noPart
+}
+
+// call examines the function that a call or a go statement runs.
+func (u *requestUses) call(common *ssa.CallCommon, depth int) {
+	fn := common.StaticCallee()
+	if fn == nil || u.seen[fn] {
+		return
+	}
+	u.seen[fn] = true
+	for i, arg := range common.Args {
+		if i < len(fn.Params) {
+			u.parts[fn.Params[i]] = u.of(arg)
+		}
+	}
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			u.examine(instr, depth)
+		}
+	}
+}
+
+// found records the use of a part.
+func (u *requestUses) found(instr ssa.Instruction, part requestPart) {
+	if u.use == nil {
+		u.use, u.part = instr, part
+	}
+}
+
+func (u *requestUses) examine(instr ssa.Instruction, depth int) {
+	call, ok := instr.(ssa.CallInstruction)
+	if !ok {
+		return
+	}
+	common := call.Common()
+	callee := calleeOf(common)
+	if common.IsInvoke() {
+		switch part := u.of(common.Value); part {
+		case requestCtx:
+			u.ends = u.ends || callee.Name() == "Done" || callee.Name() == "Err"
+			return
+		case requestBody:
+			if callee.Name() == "Read" {
+				u.found(instr, part)
+			}
+			return
+		case responseOut, pooledContext:
+			u.found(instr, part)
+			return
+		}
+	}
+	if callee == nil {
+		return
+	}
+	if fn := common.StaticCallee(); fn != nil && len(fn.Blocks) > 0 && depth < maxUseCalls {
+		if slices.ContainsFunc(common.Args, func(arg ssa.Value) bool { return u.of(arg) != noPart }) {
+			u.call(common, depth+1)
+		}
+		return
+	}
+	for i, arg := range common.Args {
+		switch part := u.of(arg); part {
+		case requestCtx:
+			if worksWith(callee) {
+				u.found(instr, part)
+			}
+		case requestBody, responseOut:
+			u.found(instr, part)
+		case pooledContext:
+			// A copy is valid after the request, but the copy itself must be first.
+			if i == 0 && callee.Signature().Recv() != nil {
+				u.found(instr, part)
+			}
+		}
+	}
+}
+
+// logName matches the names of functions that use a context only for its values.
+var logName = regexp.MustCompile(`(?i)(^(debug|info|warn|error|fatal|trace|print|log|with|from|ctx|record|observe|start$|add$|inject|extract|new(incoming|outgoing))|logger|span|metadata|requestid|traceid)`)
+
+// logPath matches the import paths of packages for logs, traces, and metrics.
+var logPath = regexp.MustCompile(`log|otel|opentelemetry|trac|metric|sentry`)
+
+// worksWith reports whether a function that gets a context can stop when the context is
+// done. A logger, for example, only takes values from the context.
+func worksWith(callee *types.Func) bool {
+	results := callee.Signature().Results()
+	if logName.MatchString(callee.Name()) || results.Len() > 0 && types.TypeString(results.At(0).Type(), nil) == "context.Context" {
+		return false
+	}
+	return callee.Pkg() == nil || !strings.HasSuffix(callee.Pkg().Name(), "context") && !logPath.MatchString(callee.Pkg().Path())
+}
