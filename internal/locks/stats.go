@@ -812,6 +812,8 @@ func (r *runner) classify(s *structStats) {
 			case len(a.guards) > 0:
 				// Holds a candidate guard: evidence, even if more
 				// locks may be held.
+			case r.usesOnlyImmutable(a.touch):
+				a.exempt = exemptImmutable
 			case a.unrelated:
 				a.exempt = exemptUnrelated
 			case a.touch.Ambiguous:
