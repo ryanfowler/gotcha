@@ -224,15 +224,15 @@ func (s *summarizer) function(fi *lockset.FuncInfo) {
 		c := call{Caller: id, Async: site.Async, Again: repeats(site.Instr), Locked: passes || site.Held.MayHold()}
 		if site.Async {
 			c.Joined = joins(site.Instr)
-			c.Single = s.flags.single(site.Instr, site.Instr.Common().StaticCallee())
+			c.Single = s.flags.single(fi, site.Instr, site.Instr.Common().StaticCallee())
 		} else {
 			c.Last = ifLastUser(site.Instr)
 			c.Locked, c.Guarded = c.Locked || ifNotSet(site.Instr), locks.protect(site.Instr)
 		}
 		if fn := started(site.Instr); fn != nil {
-			start := starts[fn]
+			start, seen := starts[fn]
 			start.Locked, start.Joined = start.Locked || c.Locked, start.Joined || joins(site.Instr)
-			start.Single = s.flags.single(site.Instr, fn)
+			start.Single = (!seen || start.Single) && s.flags.single(fi, site.Instr, fn)
 			starts[fn] = start
 		}
 		s.call(c, fi, site, called)

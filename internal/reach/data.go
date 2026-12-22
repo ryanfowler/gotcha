@@ -416,6 +416,7 @@ func (p *Program) raceWithGoroutine(d packageDatum) (report.Finding, bool) {
 					continue
 				}
 				use, change := p.path(from), p.path(writes[o])
+				change.started = o.single
 				f := d.finding(w, trigger(use, change),
 					fmt.Sprintf("requests use it at the same time: %s runs in %s, and the handler %s leads to %s", w.Symbol, change, shortName(use.fn), u.Symbol))
 				f.Evidence[0].Label = "the goroutine changes it here, again and again"

@@ -337,12 +337,10 @@ func (p *Program) knows(fn string, b binding) bool {
 	for _, locked := range []bool{false, b.locked} {
 		for _, guarded := range []bool{false, b.guarded} {
 			for _, again := range []bool{true, b.again} {
-				for _, single := range []bool{false, b.single} {
-					k := b
-					k.locked, k.guarded, k.again, k.single = locked, guarded, again, single
-					if _, ok := p.shared[fn][k]; ok {
-						return true
-					}
+				k := b
+				k.locked, k.guarded, k.again = locked, guarded, again
+				if _, ok := p.shared[fn][k]; ok {
+					return true
 				}
 			}
 		}
@@ -483,6 +481,7 @@ func (p *Program) Settle(findings []report.Finding) []report.Finding {
 type run struct {
 	fn        string
 	goroutine bool
+	started   bool     // a goroutine that the request handler fn starts
 	through   []string // the functions between fn and the access
 }
 
@@ -504,6 +503,9 @@ func (r run) String() string {
 	}
 	if r.goroutine {
 		return "the goroutine " + name
+	}
+	if r.started {
+		return "a goroutine of the handler " + name
 	}
 	return "a request for the handler " + name
 }
