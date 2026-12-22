@@ -866,10 +866,10 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			}
 			start := func(access) signals { return inner.freeAt(g.at) & g.starts }
 			accesses := thread(g.accesses, false, start, nothing, nil, nil, false)
-			if c.claims(g.at) {
-				for i := range accesses {
-					accesses[i].claimed = true
-				}
+			for i := range accesses {
+				// The waits before the inner start come before the access also.
+				accesses[i].calleeEnter &= start(accesses[i])
+				accesses[i].claimed = accesses[i].claimed || c.claims(g.at)
 			}
 			s.spawns = append(s.spawns, spawn{
 				at: call, pos: g.pos, body: g.body, ctx: g.ctx, starts: everySignal, leaves: everySignal,

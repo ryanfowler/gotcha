@@ -2068,6 +2068,10 @@ func consequence(f *fieldStats, a *access) string {
 // reportUnlocked reports an access without the guard. The rule tells
 // whether there is proof of a defect or only a statistical outlier.
 func (r *runner) reportUnlocked(s *structStats, f *fieldStats, a *access, applicable []inferredGuard, writeLocks map[guardID][]*access) {
+	if r.readsInWriter(f, a) {
+		r.reported[a.touch.Pos] = true // the other rules skip it also
+		return
+	}
 	var ig inferredGuard
 	var locked *access
 	var beforeLock bool
@@ -2095,7 +2099,7 @@ func (r *runner) reportUnlocked(s *structStats, f *fieldStats, a *access, applic
 	if locked != nil {
 		rule = report.RuleUnlockedFieldAccess
 	} else if r.isBeforeUseOutlier(a, ig.guard) || r.wgWaitDominates(a, ig.guard) || r.safePointeeOnlyRead(s, f, a) || r.isPoolPutReset(a) ||
-		r.loadsReference(s, f, a, ig.guard) || r.setBefore(s, f, a, ig.guard) || r.startsUse(s, f, a) || r.closesOwnChannel(f, a) {
+		r.loadsReference(s, f, a, ig.guard) || r.setBefore(s, f, a, ig.guard) || r.startsUse(s, f, a) {
 		return
 	}
 	if !r.cfg.wants(rule) {

@@ -9,8 +9,9 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// TestClosesOwnChannel checks a goroutine that closes the channel of its own field.
-func TestClosesOwnChannel(t *testing.T) {
+// TestReadsInWriter checks a goroutine that reads the fields of its object without
+// the lock.
+func TestReadsInWriter(t *testing.T) {
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"p/p.go": `package p
 
 import "sync"
@@ -197,12 +198,159 @@ func (s *other) Stop(o *other) {
 func (s *other) run() {
 	close(s.done) // want "field other.done is read without holding other.mu"
 }
+
+// Only the goroutine writes n, thus it reads n without the lock.
+type download struct {
+	mu   sync.Mutex
+	n    int
+	size int
+}
+
+func start(size int) *download {
+	d := &download{size: size}
+	go d.fetch()
+	return d
+}
+
+func startAgain() *download { return start(2) }
+
+func (d *download) fetch() {
+	for d.n < d.size {
+		d.add(1)
+	}
+}
+
+func (d *download) add(n int) {
+	d.mu.Lock()
+	d.n += n
+	d.mu.Unlock()
+}
+
+func (d *download) Len() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.n
+}
+
+func (d *download) Left() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.size - d.n
+}
+
+// Other code writes n also.
+type upload struct {
+	mu   sync.Mutex
+	n    int
+	size int
+}
+
+func startUpload(size int) *upload {
+	u := &upload{size: size}
+	go u.send()
+	return u
+}
+
+func (u *upload) send() {
+	for u.n < u.size { // want "field upload.n is read without holding upload.mu"
+		u.add(1)
+	}
+}
+
+func (u *upload) add(n int) {
+	u.mu.Lock()
+	u.n += n
+	u.mu.Unlock()
+}
+
+func (u *upload) Reset() {
+	u.mu.Lock()
+	u.n = 0
+	u.mu.Unlock()
+}
+
+func (u *upload) Len() int {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.n
+}
+
+// Stop clears the network only after the scan ends.
+type state struct {
+	running bool
+	network *string
+}
+
+type scanner struct {
+	mu    sync.Mutex
+	state state
+	stop  chan bool
+	done  chan bool
+	wg    sync.WaitGroup
+	name  *string
+}
+
+func (s *scanner) Start(network string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.running {
+		return
+	}
+	s.state.running = true
+	s.state.network = &network
+	s.name = &network
+	s.stop = make(chan bool)
+	s.done = make(chan bool)
+	s.wg.Add(1)
+	go s.scan()
+}
+
+func (s *scanner) Stop() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	close(s.stop)
+	go func() {
+		<-s.done
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.state.running = false
+		s.state.network = nil
+	}()
+}
+
+func (s *scanner) Close() {
+	s.wg.Wait()
+	s.mu.Lock()
+	s.name = nil
+	s.mu.Unlock()
+}
+
+func (s *scanner) Network() *string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.running {
+		return s.state.network
+	}
+	return s.name
+}
+
+func (s *scanner) Describe() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return *s.state.network + *s.name
+}
+
+func (s *scanner) scan() {
+	defer close(s.done)
+	defer s.wg.Done()
+	println(*s.state.network, *s.name)
+}
 `})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer cleanup()
 	cfg := locks.DefaultConfig()
-	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
+	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true, report.RuleProtectedData: true}
 	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
