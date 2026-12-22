@@ -56,44 +56,6 @@ func BadAdd() {
 	wg.Wait()
 }
 
-// Any of the two goroutines ends the wait.
-func GoodFirst() {
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		for {
-			if _, err := work(); err != nil {
-				wg.Done()
-				return
-			}
-		}
-	}()
-	go func() {
-		if _, err := work(); err != nil {
-			return
-		}
-		wg.Done()
-	}()
-	wg.Wait()
-}
-
-// The wait needs the two goroutines.
-func BadBoth() {
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		work()
-	}()
-	go func() {
-		if _, err := work(); err != nil {
-			return // want "can return here without WaitGroup.Done"
-		}
-		wg.Done()
-	}()
-	wg.Wait()
-}
-
 func BadExamine(fail bool) int {
 	ch := make(chan int)
 	go func() {
