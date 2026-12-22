@@ -162,6 +162,43 @@ Each cause got a correction:
 - An append to a package slice that has no spare capacity, or that the function sets
   first (goka, easeprobe, eks-anywhere).
 
+A fourth first run, with the version after those corrections, used 130 other projects. The
+analysis gave a report for 129 of them:
+
+| Rules | Findings | In correct code | Not certain |
+| --- | --- | --- | --- |
+| `request-race` | 63 | 18 (29%) | 0 |
+| Other races and locks | 34 | 5 (15%) | 1 |
+| Goroutine leaks | 7 | 0 | 0 |
+| `http-body-leak` | 38 | 1 (3%) | 0 |
+| `resource-leak` | 73 | 0 | 0 |
+| `atomic-align-32` | 11 | 0 | 0 |
+| `defer-in-loop` | 6 | 0 | 1 |
+| Pools and other `unsafe` rules | 6 | 3 | 0 |
+| `lazy-init-race` (opt-in) | 8 | 1 | 0 |
+| `shutdown-without-wait` (opt-in) | 2 | 0 | 0 |
+| `lock-order-inversion`, `missing-signal`, `wait-with-lock` (opt-in) | 3 | 1 | 0 |
+
+Thus the race and lock rules do not meet the target of 5% on this set. One project
+(govmomi) has 16 of the 23 wrong findings, and they have one cause. Each cause got a
+correction. After them, the affected projects do not have the wrong findings, but only a
+new first run can show the new rate. The causes are:
+
+- A function of the package that calls the request handlers with a lock held (govmomi,
+  OpenFlux).
+- An `io.Writer` that also has a method `ServeHTTP` (monibuca).
+- A lock of an object that the data only points to, and a function whose callers hold the
+  lock (avalanchego, gcsfuse, UniClipboard).
+- A second `RLock` before the second `RUnlock` (go-interview-practice).
+- A `select` that sends the pooled object in one case and puts it back in another case (td).
+- Memory from `Mmap`, which the garbage collector does not move or free (emp3r0r).
+- A helper that gets the method `HEAD` as an argument (overseer).
+- A `WaitGroup` that a pointer field holds (kube-router).
+
+A rule for a semaphore slot or a `WaitGroup` count that one path does not give back had 1
+finding on about 180 local and unseen projects, and it was in correct code. Thus gotcha
+does not have this rule.
+
 Three rules are new and opt-in:
 
 - `wait-with-lock`: a function holds a mutex while it waits for a goroutine that needs the
