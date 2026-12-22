@@ -395,28 +395,19 @@ func inspectHTTPResp(fn *ssa.Function, resp ssa.Value, acq *acquisition) (bodyVa
 					acq.addUnknown(x, activePhi)
 				}
 			case *ssa.Phi:
-				if activePhi != nil {
-					acq.addUnknown(x, activePhi)
-					continue
-				}
 				scope, existed := phiScopes[x]
 				if !existed {
 					scope = &phiScope{phi: x, nilEdges: nilCheckEdges(x, true)}
 					phiScopes[x] = scope
 				}
-				added := false
-				for i, ev := range x.Edges {
-					if ev == v && !slices.Contains(scope.carrying, x.Block().Preds[i]) {
-						scope.carrying = append(scope.carrying, x.Block().Preds[i])
-						added = true
-					}
-				}
-				if existed || !added {
+				scope.add(v, activePhi)
+				if existed {
 					continue
 				}
+				before := activePhi
 				activePhi = scope
 				visitBody(x)
-				activePhi = nil
+				activePhi = before
 			case *ssa.Call:
 				if x.Call.IsInvoke() && x.Call.Value == v {
 					switch x.Call.Method.Name() {
@@ -484,28 +475,19 @@ func inspectHTTPResp(fn *ssa.Function, resp ssa.Value, acq *acquisition) (bodyVa
 					acq.addUnknown(x, activePhi)
 				}
 			case *ssa.Phi:
-				if activePhi != nil {
-					acq.addUnknown(x, activePhi)
-					continue
-				}
 				scope, existed := phiScopes[x]
 				if !existed {
 					scope = &phiScope{phi: x, nilEdges: nilCheckEdges(x, true)}
 					phiScopes[x] = scope
 				}
-				added := false
-				for i, ev := range x.Edges {
-					if ev == v && !slices.Contains(scope.carrying, x.Block().Preds[i]) {
-						scope.carrying = append(scope.carrying, x.Block().Preds[i])
-						added = true
-					}
-				}
-				if existed || !added {
+				scope.add(v, activePhi)
+				if existed {
 					continue
 				}
+				before := activePhi
 				activePhi = scope
 				visitResp(x)
-				activePhi = nil
+				activePhi = before
 			case *ssa.FieldAddr:
 				if x.X != v {
 					acq.addUnknown(x, activePhi)

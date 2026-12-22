@@ -412,10 +412,6 @@ func (u *resourceUses) visit(v ssa.Value, own bool) {
 				u.acquisition.addUnknown(x, u.activePhi)
 			}
 		case *ssa.Phi:
-			if u.activePhi != nil {
-				u.acquisition.addUnknown(x, u.activePhi)
-				continue
-			}
 			scope, existed := u.phiScopes[x]
 			if !existed {
 				scope = &phiScope{phi: x}
@@ -424,19 +420,14 @@ func (u *resourceUses) visit(v ssa.Value, own bool) {
 				}
 				u.phiScopes[x] = scope
 			}
-			added := false
-			for i, ev := range x.Edges {
-				if ev == v && !slices.Contains(scope.carrying, x.Block().Preds[i]) {
-					scope.carrying = append(scope.carrying, x.Block().Preds[i])
-					added = true
-				}
-			}
-			if existed || !added {
+			scope.add(v, u.activePhi)
+			if existed {
 				continue
 			}
+			before := u.activePhi
 			u.activePhi = scope
 			u.visit(x, own)
-			u.activePhi = nil
+			u.activePhi = before
 		case *ssa.Call:
 			u.call(x, v, own)
 		case *ssa.Defer:

@@ -240,6 +240,26 @@ func (c *client) Create(url string) error {
 	return resp.Body.Close()
 }
 
+// The loop does not close a response with another status.
+func (c *client) RetryLeak(url string) ([]byte, error) {
+	var resp *http.Response
+	var err error
+	for range 3 {
+		resp, err = c.do("GET", url) // want "HTTP response body from .* is not closed"
+		if err == nil && resp.StatusCode == http.StatusOK {
+			break
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, errors.New("fail")
+	}
+	defer resp.Body.Close()
+	return io.ReadAll(resp.Body)
+}
+
 // --- Traps (must stay silent) ---
 
 func (c *client) Exists(url string) (bool, error) {
