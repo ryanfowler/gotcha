@@ -451,6 +451,11 @@ and each got a correction:
 - A loop over a private channel does not end, because no code of the package closes
   the channel (casvisor).
 
+The two rules also know such a function in a different package. On 12 local projects, this
+gave 2 more findings, and both are real: a connection in VictoriaMetrics and a response in
+tailscale. They also know the objects of S3 and MinIO. On 36 projects of the earlier first
+runs that use these stores, this gave 2 findings, and both are real (go-getter, rack).
+
 A rule for a semaphore slot or a `WaitGroup` count that one path does not give back had 1
 finding on about 180 local and unseen projects, and it was in correct code. Thus gotcha
 does not have this rule.

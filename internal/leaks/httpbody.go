@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -45,6 +46,9 @@ func (c *checker) givesResponse(call *ssa.Call) bool {
 		}
 		return len(call.Call.Args) == 0 || !c.answersItself(call.Call.Args[0])
 	}
+	if c.getsObject(&call.Call) {
+		return true
+	}
 	fn := call.Call.StaticCallee()
 	if fn == nil || slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
 		return isHeadMethod(arg) || isRequest(arg.Type()) && isHeadRequest(arg)
@@ -53,6 +57,32 @@ func (c *checker) givesResponse(call *ssa.Call) bool {
 	}
 	h := c.helperOf(fn)
 	return h != nil && h.resource == nil
+}
+
+// getsObject reports whether call gets an object from S3. The body of the output is the
+// body of the HTTP response. The code often calls an interface, which a test can implement.
+func (c *checker) getsObject(call *ssa.CallCommon) bool {
+	callee, results := calleeOf(call), call.Signature().Results()
+	return callee != nil && (call.IsInvoke() || callee.Pkg() != c.pass.Pkg) && strings.HasPrefix(callee.Name(), "GetObject") &&
+		results.Len() == 2 && isObjectOutput(results.At(0).Type()) && isError(results.At(1).Type())
+}
+
+// isObjectOutput reports whether t points to the output of the operation GetObject of S3.
+func isObjectOutput(t types.Type) bool {
+	switch pointee(t) {
+	case "github.com/aws/aws-sdk-go/service/s3.GetObjectOutput", "github.com/aws/aws-sdk-go-v2/service/s3.GetObjectOutput":
+		return true
+	}
+	return false
+}
+
+// pointee returns the name of the type that t points to, or "".
+func pointee(t types.Type) string {
+	ptr, ok := t.Underlying().(*types.Pointer)
+	if !ok {
+		return ""
+	}
+	return types.TypeString(types.Unalias(ptr.Elem()), nil)
 }
 
 func isHTTPResponseCall(common *ssa.CallCommon) bool {
@@ -716,11 +746,10 @@ func isHTTPResponseBodyField(fa *ssa.FieldAddr) bool {
 	if !ok {
 		return false
 	}
-	named, ok := ptr.Elem().(*types.Named)
-	if !ok || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != "net/http" || named.Obj().Name() != "Response" {
+	if !isObjectOutput(ptr) && pointee(ptr) != "net/http.Response" {
 		return false
 	}
-	st, ok := named.Underlying().(*types.Struct)
+	st, ok := ptr.Elem().Underlying().(*types.Struct)
 	return ok && fa.Field < st.NumFields() && st.Field(fa.Field).Name() == "Body"
 }
 
