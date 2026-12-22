@@ -4,6 +4,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"math"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -24,7 +25,8 @@ import (
 // block from. It returns nil if the step to block to does not decide the branch at the
 // end of the block.
 func decidedStep(from, to *ssa.BasicBlock) *ssa.BasicBlock {
-	if len(to.Instrs) == 0 {
+	// If the two sides of a branch go to the block, the step does not tell the edge.
+	if len(to.Instrs) == 0 || len(from.Succs) == 2 && from.Succs[0] == from.Succs[1] {
 		return nil
 	}
 	branch, ok := to.Instrs[len(to.Instrs)-1].(*ssa.If)
@@ -61,7 +63,10 @@ func valueAfter(v ssa.Value, from, to *ssa.BasicBlock) constant.Value {
 			return k.Value
 		}
 	case *ssa.UnOp:
-		if operand := valueAfter(x.X, from, to); x.Op == token.NOT && operand != nil {
+		if x.Op != token.NOT {
+			return nil
+		}
+		if operand := valueAfter(x.X, from, to); operand != nil {
 			return constant.UnaryOp(token.NOT, operand, 0)
 		}
 	case *ssa.BinOp:
@@ -74,7 +79,11 @@ func valueAfter(v ssa.Value, from, to *ssa.BasicBlock) constant.Value {
 		}
 		switch x.Op {
 		case token.ADD:
-			return constant.BinaryOp(a, token.ADD, b)
+			// Each integer type can hold these sums. A different sum can overflow.
+			sum, exact := constant.Int64Val(constant.BinaryOp(a, token.ADD, b))
+			if exact && 0 <= sum && sum <= math.MaxInt8 {
+				return constant.MakeInt64(sum)
+			}
 		case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
 			return constant.MakeBool(constant.Compare(a, x.Op, b))
 		}

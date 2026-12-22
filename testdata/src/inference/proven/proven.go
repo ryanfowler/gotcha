@@ -307,12 +307,28 @@ func (r *ring) Last() int {
 	return r.entries[r.next]
 }
 
+// Peek loads the slice without the lock, and uses the elements with the lock.
+func (r *ring) Peek() int {
+	entries := r.entries
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return entries[r.next] + r.entries[0]
+}
+
+func (r *ring) Room() int {
+	free := cap(r.entries)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return free - len(r.entries)
+}
+
 func (r *ring) Clear() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for i := range r.entries {
 		r.entries[i] = 0
 	}
+	r.entries[0], r.entries[1], r.entries[2] = 1, 2, 3
 }
 
 // growing gets a new slice when it adds an entry. The length changes too.

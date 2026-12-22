@@ -99,6 +99,46 @@ func BadEmptyMap(name string, all bool) (map[int]*sink, error) {
 	return sinks, nil
 }
 
+func BadClearedMap(name string) (map[int]*sink, error) {
+	f, err := os.Create(name) // want "is not closed"
+	if err != nil {
+		return nil, err
+	}
+	labels := map[int]string{1: "web"}
+	clear(labels)
+	sinks := make(map[int]*sink)
+	for id := range labels {
+		sinks[id] = &sink{f}
+	}
+	return sinks, nil
+}
+
+func BadPart(name string) ([]*sink, error) {
+	f, err := os.Create(name) // want "is not closed"
+	if err != nil {
+		return nil, err
+	}
+	labels := [2]string{"web", "push"}
+	var sinks []*sink
+	for range labels[2:] {
+		sinks = append(sinks, &sink{f})
+	}
+	return sinks, nil
+}
+
+// The sum overflows to 0.
+func BadOverflow(name string) ([]*sink, error) {
+	f, err := os.Create(name) // want "is not closed"
+	if err != nil {
+		return nil, err
+	}
+	var sinks []*sink
+	for i := uint8(255); i+1 > 10; i++ {
+		sinks = append(sinks, &sink{f})
+	}
+	return sinks, nil
+}
+
 func BadNoEntry(name string) (map[int]*sink, error) {
 	f, err := os.Create(name) // want "is not closed"
 	if err != nil {
