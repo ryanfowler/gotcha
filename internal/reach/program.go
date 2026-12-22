@@ -38,6 +38,9 @@ type Program struct {
 	// early holds the functions that other code than a request can run, such as
 	// the start of the program. It can set the variables that have no value.
 	early map[string]bool
+	// setup holds the functions that the code calls outside of requests and of
+	// goroutines. Such a call can come before the first request.
+	setup map[string]bool
 	// shared holds the objects that each function gets from requests.
 	shared map[string]map[binding]origin
 	data   []packageDatum
@@ -105,6 +108,7 @@ func Join(summaries []*Summary) *Program {
 		requests: make(map[string]string),
 		serving:  make(map[string]bool),
 		early:    make(map[string]bool),
+		setup:    make(map[string]bool),
 		shared:   make(map[string]map[binding]origin),
 		values:   make(map[string]bool),
 		loops:    make(map[string]bool),
@@ -144,6 +148,7 @@ func Join(summaries []*Summary) *Program {
 	p.findRequests()
 	p.findServing(summaries)
 	p.findEarly()
+	p.findSetup()
 	p.findShared()
 	return p
 }
@@ -225,8 +230,15 @@ func (p *Program) findRequests() {
 }
 
 // findServing finds the functions that work on one request. A function that has a
-// parameter for a request does, and also the functions that it calls.
+// parameter for a request does, and also a function that only such functions call.
 func (p *Program) findServing(summaries []*Summary) {
+	callers := make(map[string][]string)
+	for fn, calls := range p.calls {
+		for _, c := range calls {
+			callee, _ := p.target(c)
+			callers[callee] = append(callers[callee], fn)
+		}
+	}
 	var work []string
 	visit := func(fn string) {
 		if fn != "" && !p.serving[fn] {
@@ -247,7 +259,10 @@ func (p *Program) findServing(summaries []*Summary) {
 		work = work[1:]
 		for _, c := range p.calls[fn] {
 			callee, _ := p.target(c)
-			visit(callee)
+			// Code that is not known can call a function that is also a value.
+			if !p.values[callee] && !slices.ContainsFunc(callers[callee], func(fn string) bool { return !p.serving[fn] }) {
+				visit(callee)
+			}
 		}
 	}
 }
@@ -277,6 +292,38 @@ func (p *Program) findEarly() {
 		for _, c := range p.calls[fn] {
 			callee, _ := p.target(c)
 			visit(callee)
+		}
+	}
+}
+
+// findSetup finds the functions that the code calls before it can have requests. It
+// starts from the functions that no known code calls or starts, such as main.
+func (p *Program) findSetup() {
+	called := make(map[string]bool)
+	for _, calls := range p.calls {
+		for _, c := range calls {
+			callee, _ := p.target(c)
+			called[callee] = true
+		}
+	}
+	for _, e := range p.entries {
+		called[e.Func] = true
+	}
+	var work []string
+	for fn := range p.calls {
+		if !called[fn] {
+			work = append(work, fn)
+		}
+	}
+	for len(work) > 0 {
+		fn := work[0]
+		work = work[1:]
+		for _, c := range p.calls[fn] {
+			callee, _ := p.target(c)
+			if callee != "" && !c.Async && !p.setup[callee] {
+				p.setup[callee] = true
+				work = append(work, callee)
+			}
 		}
 	}
 }

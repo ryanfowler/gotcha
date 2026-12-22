@@ -306,7 +306,9 @@ func (t *T) BadField() {
 
 type options struct{ wg *sync.WaitGroup }
 
-func start(o *options) { o.wg.Done() }
+var kept *options
+
+func keep(o *options) { kept = o }
 
 func GoodInOptions() {
 	wg := &sync.WaitGroup{}
@@ -317,7 +319,34 @@ func GoodInOptions() {
 			return
 		}
 		o := options{wg: wg}
-		start(&o)
+		keep(&o)
+	}(wg)
+	wg.Wait()
+}
+
+func BadLocalOptions() {
+	wg := &sync.WaitGroup{}
+	wg.Add(1)
+	go func(wg *sync.WaitGroup) {
+		if _, err := work(); err != nil {
+			wg.Done()
+			return
+		}
+		_ = options{wg: wg} // want "can return here without WaitGroup.Done"
+	}(wg)
+	wg.Wait()
+}
+
+func BadOtherInOptions() {
+	wg, other := &sync.WaitGroup{}, &sync.WaitGroup{}
+	wg.Add(1)
+	go func(wg *sync.WaitGroup) {
+		if _, err := work(); err != nil {
+			wg.Done()
+			return
+		}
+		o := options{wg: other}
+		keep(&o) // want "can return here without WaitGroup.Done"
 	}(wg)
 	wg.Wait()
 }

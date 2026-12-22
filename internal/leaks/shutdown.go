@@ -457,7 +457,7 @@ func doneItself(ctx ssa.Value, at ssa.Instruction) token.Pos {
 //	srv.Shutdown(ctx)
 func cancelsNew(cancel *ssa.Call, ctx *ssa.Extract) bool {
 	made, ok := ctx.Tuple.(*ssa.Call)
-	if !ok || made.Block() != cancel.Block() {
+	if !ok || !isContextFunc(made, "WithCancel", "WithCancelCause") || made.Block() != cancel.Block() {
 		return false
 	}
 	instrs := made.Block().Instrs

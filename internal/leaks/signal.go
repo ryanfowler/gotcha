@@ -82,12 +82,12 @@ func (c *checker) checkMissingDone(fn *ssa.Function, start *ssa.Go, doneIn map[*
 	}
 	signals := make(map[ssa.Instruction]bool)
 	var done ssa.CallInstruction
+	var stores []*ssa.Store // the stores of a WaitGroup in a struct that other code gets
 	for _, b := range goFn.Blocks {
 		for _, instr := range b.Instrs {
-			// The code that gets a struct with the WaitGroup can call Done.
 			if store, ok := instr.(*ssa.Store); ok && isWaitGroup(store.Val.Type()) {
-				if _, ok := store.Addr.(*ssa.FieldAddr); ok {
-					signals[instr] = true
+				if field, ok := store.Addr.(*ssa.FieldAddr); ok && passesOn(field) {
+					stores = append(stores, store)
 				}
 			}
 			// A function literal can call Done later.
@@ -110,8 +110,42 @@ func (c *checker) checkMissingDone(fn *ssa.Function, start *ssa.Go, doneIn map[*
 		}
 	}
 	if done != nil && !addsSometimes(start, done) {
+		// The code that gets the struct can call Done.
+		for _, store := range stores {
+			if groupOf(store.Val, start) == groupOf(done.Common().Args[0], start) {
+				signals[store] = true
+			}
+		}
 		c.reportMissing(fn, start, goFn, signals, done.Common().Args[0], token.NoPos, "WaitGroup.Done")
 	}
+}
+
+// passesOn reports whether other code can get the struct that has the field. If the
+// struct is a local variable, the function must use the struct as a whole.
+func passesOn(field *ssa.FieldAddr) bool {
+	base := field.X
+	for {
+		outer, ok := base.(*ssa.FieldAddr)
+		if !ok {
+			break
+		}
+		base = outer.X
+	}
+	local, ok := base.(*ssa.Alloc)
+	if !ok {
+		return true
+	}
+	return slices.ContainsFunc(*local.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.DebugRef, *ssa.FieldAddr:
+			return false
+		case *ssa.Store:
+			return x.Val == ssa.Value(local)
+		case *ssa.UnOp:
+			return len(*x.Referrers()) > 0
+		}
+		return true
+	})
 }
 
 // addsSometimes reports whether the starter calls Add before it starts a goroutine,

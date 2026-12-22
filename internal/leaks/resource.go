@@ -553,7 +553,8 @@ func (u *resourceUses) classifyHelperCall(callee *ssa.Function, call *ssa.Call, 
 	return effect
 }
 
-// cell examines the uses of the variable that holds the resource.
+// cell examines the uses of the variable that holds the resource. Only store
+// assigns the variable.
 func (u *resourceUses) cell(cell *ssa.Alloc, store *ssa.Store, own bool) {
 	for _, ref := range *cell.Referrers() {
 		switch x := ref.(type) {
