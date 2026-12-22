@@ -95,6 +95,8 @@ type call struct {
 	// caller first removed itself from the count of the users. No other run uses
 	// the object during the call.
 	Last bool `json:"z,omitempty"`
+	// Single is true if only one run of the goroutine can exist at a time; see flags.
+	Single bool `json:"o,omitempty"`
 	// Frame holds the object behind each parameter of a goroutine.
 	Frame []root `json:"r,omitempty"`
 	// Kept is true for a function literal that Caller does not call. Other code
@@ -166,6 +168,7 @@ func summarize(res *lockset.Result, files []*ast.File) *Summary {
 		data:     newData(res.Package, files),
 		values:   make(map[string]bool),
 		wrappers: newWrappers(res),
+		flags:    flagsOf(res),
 	}
 	skipPackage := testPackage(res.Package.Pkg.Path())
 	for _, fi := range res.Funcs {
@@ -202,6 +205,7 @@ type summarizer struct {
 	data     *data
 	values   map[string]bool
 	wrappers wrappers
+	flags    flags
 }
 
 func (s *summarizer) function(fi *lockset.FuncInfo) {
@@ -220,6 +224,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo) {
 		c := call{Caller: id, Async: site.Async, Again: repeats(site.Instr), Locked: passes || site.Held.MayHold()}
 		if site.Async {
 			c.Joined = joins(site.Instr)
+			c.Single = s.flags.single(site.Instr, site.Instr.Common().StaticCallee())
 		} else {
 			c.Last = ifLastUser(site.Instr)
 			c.Locked, c.Guarded = c.Locked || ifNotSet(site.Instr), locks.protect(site.Instr)
@@ -227,6 +232,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo) {
 		if fn := started(site.Instr); fn != nil {
 			start := starts[fn]
 			start.Locked, start.Joined = start.Locked || c.Locked, start.Joined || joins(site.Instr)
+			start.Single = s.flags.single(site.Instr, fn)
 			starts[fn] = start
 		}
 		s.call(c, fi, site, called)
@@ -263,7 +269,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo) {
 		if !called[lit] {
 			c := call{Caller: id, Callee: funcID(lit), Same: true, Kept: true}
 			if start, ok := starts[lit]; ok {
-				c.Async, c.Locked, c.Joined, c.Frame = true, start.Locked, start.Joined, frameOf(fi.Fn, lit, nil)
+				c.Async, c.Locked, c.Joined, c.Single, c.Frame = true, start.Locked, start.Joined, start.Single, frameOf(fi.Fn, lit, nil)
 			}
 			s.Calls = append(s.Calls, c)
 		}

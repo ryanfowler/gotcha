@@ -82,6 +82,9 @@ type binding struct {
 	loop    loop
 	// again is true if the goroutine of loop makes the run again and again.
 	again bool
+	// single is true if the run is in a goroutine that a request starts only if
+	// no other such goroutine runs; see flags.
+	single bool
 }
 
 // loop names the goroutine that makes a run, with the function that starts it.
@@ -334,10 +337,12 @@ func (p *Program) knows(fn string, b binding) bool {
 	for _, locked := range []bool{false, b.locked} {
 		for _, guarded := range []bool{false, b.guarded} {
 			for _, again := range []bool{true, b.again} {
-				k := b
-				k.locked, k.guarded, k.again = locked, guarded, again
-				if _, ok := p.shared[fn][k]; ok {
-					return true
+				for _, single := range []bool{false, b.single} {
+					k := b
+					k.locked, k.guarded, k.again, k.single = locked, guarded, again, single
+					if _, ok := p.shared[fn][k]; ok {
+						return true
+					}
 				}
 			}
 		}
@@ -392,6 +397,7 @@ func (p *Program) findShared() {
 			to := s.b
 			to.locked, to.guarded = to.locked || c.Kept || c.Locked && !c.Async, to.guarded || c.Guarded
 			to.again = to.again || c.Again && to.loop != loop{}
+			to.single = c.Single || to.single && !c.Async
 			if c.Same || to.param == noParam {
 				bind(callee, to, from)
 			}
@@ -404,9 +410,9 @@ func (p *Program) findShared() {
 					path = join(path, recv)
 				}
 				if arg.Global != "" && s.b.param == noParam {
-					bind(callee, binding{i, "var " + arg.Global, path, to.locked, to.guarded, s.b.loop, to.again}, from)
+					bind(callee, binding{i, "var " + arg.Global, path, to.locked, to.guarded, s.b.loop, to.again, to.single}, from)
 				} else if arg.Global == "" && arg.Param == s.b.param {
-					bind(callee, binding{i, s.b.root, join(s.b.path, path), to.locked, to.guarded, s.b.loop, to.again}, from)
+					bind(callee, binding{i, s.b.root, join(s.b.path, path), to.locked, to.guarded, s.b.loop, to.again, to.single}, from)
 				}
 			}
 		}
@@ -535,7 +541,7 @@ func (p *Program) concurrent(c *report.Claim) (use, change run, ok bool) {
 		for _, w := range c.Changes {
 			writes := p.objects(w)
 			for _, x := range sortedObjects(writes) {
-				if x.root != o.root || x.path != o.path || !parallel(o.loop, x.loop) {
+				if x.root != o.root || x.path != o.path || !parallel(o.loop, x.loop) || o.single && x.single {
 					continue
 				}
 				use, change, ok = p.path(objects[o]), p.path(writes[x]), true
@@ -555,6 +561,7 @@ type object struct {
 	guarded    bool // see binding
 	loop       loop
 	again      bool // see binding
+	single     bool // see binding
 }
 
 // sortedObjects returns the objects of m in a fixed order. An object that comes
@@ -571,7 +578,7 @@ func sortedObjects(m map[object]origin) []object {
 		return 0
 	}
 	slices.SortFunc(out, func(a, b object) int {
-		return cmp.Or(cmp.Compare(a.root, b.root), cmp.Compare(a.path, b.path), cmp.Compare(a.loop.fn, b.loop.fn), cmp.Compare(a.loop.in, b.loop.in), cmp.Compare(order(a.locked), order(b.locked)), cmp.Compare(order(a.guarded), order(b.guarded)), cmp.Compare(order(a.again), order(b.again)))
+		return cmp.Or(cmp.Compare(a.root, b.root), cmp.Compare(a.path, b.path), cmp.Compare(a.loop.fn, b.loop.fn), cmp.Compare(a.loop.in, b.loop.in), cmp.Compare(order(a.locked), order(b.locked)), cmp.Compare(order(a.guarded), order(b.guarded)), cmp.Compare(order(a.again), order(b.again)), cmp.Compare(order(a.single), order(b.single)))
 	})
 	return out
 }
@@ -584,9 +591,9 @@ func (p *Program) objects(a report.Access) map[object]origin {
 		var o object
 		switch {
 		case a.Object.Global != "" && b.param == noParam:
-			o = object{"var " + a.Object.Global, a.Object.Path, b.locked, b.guarded, b.loop, b.again}
+			o = object{"var " + a.Object.Global, a.Object.Path, b.locked, b.guarded, b.loop, b.again, b.single}
 		case a.Object.Global == "" && a.Object.Param == b.param:
-			o = object{b.root, join(b.path, a.Object.Path), b.locked, b.guarded, b.loop, b.again}
+			o = object{b.root, join(b.path, a.Object.Path), b.locked, b.guarded, b.loop, b.again, b.single}
 		default:
 			continue
 		}
