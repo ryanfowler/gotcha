@@ -2205,3 +2205,92 @@ func SafeHTTPBoundCloseEscape(url string, register func(func() error)) error {
 }
 `)
 }
+
+// The close of a database also closes the statements that it made.
+func TestStatementOfClosedDatabase(t *testing.T) {
+	runRule(t, report.RuleResourceLeak, `package p
+
+import "database/sql"
+
+type store struct{ get, set *sql.Stmt }
+
+func open(db *sql.DB) (*store, error) {
+	get, err := db.Prepare("SELECT 1") // want "the prepared statement from Prepare is not closed"
+	if err != nil {
+		return nil, err
+	}
+	set, err := db.Prepare("SELECT 2")
+	if err != nil {
+		return nil, err
+	}
+	return &store{get, set}, nil
+}
+
+func ping(db *sql.DB, err error) error {
+	db.Ping()
+	return err
+}
+
+func pings(db *sql.DB) (*store, error) {
+	get, err := db.Prepare("SELECT 1") // want "the prepared statement from Prepare is not closed"
+	if err != nil {
+		return nil, err
+	}
+	set, err := db.Prepare("SELECT 2")
+	if err != nil {
+		return nil, ping(db, err)
+	}
+	return &store{get, set}, nil
+}
+
+func closeWith(db *sql.DB, err error) error {
+	db.Close()
+	return err
+}
+
+func SafeHelper() (*store, error) {
+	db, err := sql.Open("x", "y")
+	if err != nil {
+		return nil, err
+	}
+	get, err := db.Prepare("SELECT 1")
+	if err != nil {
+		return nil, closeWith(db, err)
+	}
+	set, err := db.Prepare("SELECT 2")
+	if err != nil {
+		return nil, closeWith(db, err)
+	}
+	return &store{get, set}, nil
+}
+
+func SafeDefer() error {
+	db, err := sql.Open("x", "y")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	get, err := db.Prepare("SELECT 1")
+	if err != nil {
+		return err
+	}
+	_, err = get.Exec()
+	return err
+}
+
+// The close of a database does not end a result set that is in use.
+func Rows() error {
+	db, err := sql.Open("x", "y")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	rows, err := db.Query("SELECT 1") // want "the result set from Query is not closed"
+	if err != nil {
+		return err
+	}
+	var n int
+	return rows.Scan(&n)
+}
+`)
+}

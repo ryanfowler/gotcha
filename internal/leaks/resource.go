@@ -141,6 +141,9 @@ func (c *checker) checkResource(fn *ssa.Function, call *ssa.Call, r *resource) {
 	}
 	a.unused = len(*a.value.Referrers()) == 0
 	uses.visit(a.value, true)
+	if r == statement {
+		a.addCloses(call.Call.Args[0])
+	}
 	out := a.analyzeLeak(fn)
 	if out.witness == nil {
 		if c.cfg.Trace != nil {
@@ -168,6 +171,46 @@ func (c *checker) checkResource(fn *ssa.Function, call *ssa.Call, r *resource) {
 		r.name+" is not closed on each path",
 		fmt.Sprintf("the %s from %s is not closed if the function returns%s; %s", r.name, call.Call.StaticCallee().Name(), where, fix),
 		evidence)
+}
+
+// addCloses adds each close of db, the database that made the statement a. The
+// close of a database also closes its statements.
+func (a *acquisition) addCloses(db ssa.Value) {
+	if db.Referrers() == nil {
+		return
+	}
+	for _, ref := range *db.Referrers() {
+		if call, ok := ref.(ssa.CallInstruction); ok && closesArg(call.Common(), db) {
+			a.addRelease(ref, nil)
+		}
+	}
+}
+
+// closesArg reports whether call closes v: it is v.Close, or a function that
+// calls v.Close. The body of a function of a different package is not known, so
+// its name must tell.
+func closesArg(call *ssa.CallCommon, v ssa.Value) bool {
+	callee := call.StaticCallee()
+	if callee == nil {
+		return false
+	}
+	i := slices.Index(call.Args, v)
+	if i < 0 {
+		return false
+	}
+	if callee.Signature.Recv() != nil && i == 0 {
+		return callee.Name() == "Close"
+	}
+	if len(callee.Blocks) == 0 {
+		return strings.Contains(strings.ToLower(callee.Name()), "close")
+	}
+	for _, ref := range *callee.Params[i].Referrers() {
+		inner, ok := ref.(ssa.CallInstruction)
+		if ok && inner.Common().StaticCallee() != nil && inner.Common().StaticCallee().Name() == "Close" && slices.Index(inner.Common().Args, ssa.Value(callee.Params[i])) == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // resourceUses finds the releases, transfers, and unknown uses of a resource
