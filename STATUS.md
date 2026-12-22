@@ -308,8 +308,8 @@ These wrong findings stay:
 
 `resource-leak` also knows the connections, clients, and cursors of common packages, such as
 gRPC, WebSocket, SSH, AMQP, etcd, and MongoDB. On 24 local projects and 84 projects of the
-earlier first runs, these resources gave 35 findings. The rule now knows the correct code of
-7 of them: an error that a closure captures (kubernetes, koordinator), the `Close` method of
+earlier first runs, these resources gave 31 findings. The rule now knows the correct code of
+6 of them: an error that a closure captures (kubernetes, koordinator), the `Close` method of
 an embedded interface (nocalhost, rack), and a function that always returns nil (loxilb). Of
 the other findings, 1 is in correct code: plik ignores the connection of a call of `Dial`
 that always fails.
