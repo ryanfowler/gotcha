@@ -280,6 +280,9 @@ type server struct {
 	labels    []string
 	accounts  map[string]account
 	users     map[string]*user
+	flights   map[string]*flight
+	round     round
+	lap       lap
 }
 
 type account struct {
@@ -303,6 +306,7 @@ func main() {
 		"/full": s.full, "/record": s.record, "/prepare": s.prepare, "/wait": s.wait, "/warm": s.warm,
 		"/debug": s.unlessDebug, "/empty": s.ifEmpty,
 		"/service": useService, "/config": useConfig, "/reset": useReset, "/page": page, "/same": same, "/panic": usePanic,
+		"/search": s.search, "/round": s.nextRound, "/lap": s.nextLap,
 		"/mixed": s.mixedFree, "/mixedlocked": s.mixedLocked,
 	} {
 		http.HandleFunc(path, h)
@@ -646,6 +650,63 @@ func (s *server) changeCopy(w http.ResponseWriter, r *http.Request) {
 	w.Write(append(a.hash, r.URL.Path...))
 }
 
+// flight is one search that many requests wait for. Only one request can close done.
+type flight struct {
+	done   chan struct{}
+	result string
+	err    error
+}
+
+func (s *server) search(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	f, ok := s.flights[r.URL.Path]
+	if !ok {
+		f = &flight{done: make(chan struct{})}
+		s.flights[r.URL.Path] = f
+	}
+	s.mu.Unlock()
+	if !ok {
+		s.lead(f, r.URL.Path)
+	}
+	<-f.done
+	io.WriteString(w, f.result)
+}
+
+func (s *server) lead(f *flight, path string) {
+	defer f.finish()
+	f.result, f.err = path, nil
+}
+
+func (f *flight) finish() { close(f.done) }
+
+// round gets a new channel for each round. Two requests can change it.
+type round struct {
+	done  chan struct{}
+	count int
+}
+
+func (s *server) nextRound(w http.ResponseWriter, r *http.Request) { s.round.next() }
+
+func (o *round) next() {
+	o.count++
+	close(o.done)
+	o.done = make(chan struct{})
+}
+
+// lap is a round that the code replaces.
+type lap struct {
+	done  chan struct{}
+	count int
+}
+
+func (s *server) nextLap(w http.ResponseWriter, r *http.Request) { s.lap.next() }
+
+func (o *lap) next() {
+	o.count++
+	close(o.done)
+	*o = lap{done: make(chan struct{})}
+}
+
 func (s *server) ignore(w http.ResponseWriter, r *http.Request) {
 	//gotcha:ignore request-race the value is only a hint
 	s.ignored++
@@ -683,6 +744,8 @@ func (s *server) ignore(w http.ResponseWriter, r *http.Request) {
 		"(*server).sometimes":   report.ConsequenceWrong,
 		"(*server).free":        report.ConsequenceWrong,
 		"(*plugin).ServeHTTP":   report.ConsequenceWrong,
+		"(*round).next":         report.ConsequenceWrong,
+		"(*lap).next":           report.ConsequenceWrong,
 	}
 	for _, f := range rep.Findings {
 		if want[f.Symbol] != f.Consequence || likely[f.Symbol] != (f.Confidence == report.ConfidenceLikely) || f.Exposure != report.ExposureRequest ||

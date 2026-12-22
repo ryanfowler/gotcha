@@ -337,7 +337,21 @@ func (r *runner) canInterleave(fi *lockset.FuncInfo, lookup, store mapUse, looku
 		return false
 	}
 	if store.sync {
-		return true
+		// The function can look for the entry again under the lock of the store.
+		return !slices.ContainsFunc(lookups, func(l mapUse) bool {
+			if !l.sync || !sameLocation(l.m, store.m) || !sameKey(l, store) || !storesIfMissing(l.value, store.instr) {
+				return false
+			}
+			at, ok := lockPoint(fi, l.instr)
+			for k, mode := range at.Locks {
+				if ok && mode == facts.LockExclusive && to.Locks[k] == facts.LockExclusive && !slices.ContainsFunc(fi.Releases, func(u *lockset.LockRelease) bool {
+					return !u.IsDefer && u.Key == k && engine.MayPrecede(l.instr, u.Instr, nil) && engine.MayPrecede(u.Instr, store.instr, l.instr)
+				}) {
+					return true
+				}
+			}
+			return false
+		})
 	}
 	// again reports whether instr looks for the entry under the lock of the store.
 	again := func(instr ssa.Instruction) bool {

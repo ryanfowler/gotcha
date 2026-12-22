@@ -4,6 +4,7 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+	"strings"
 	"sync"
 
 	"golang.org/x/tools/go/ssa"
@@ -124,6 +125,23 @@ func (a *acquisition) addUnknown(instr ssa.Instruction, scope *phiScope) {
 	a.unknowns = append(a.unknowns, ownedAction{instr: instr, scope: scope})
 }
 
+// requiresError reports whether a test stops at the call if a gave no error, as in
+//
+//	require.Error(t, err)
+func (a *acquisition) requiresError(call *ssa.Call) bool {
+	callee := call.Call.StaticCallee()
+	if a.err == nil || callee == nil || callee.Object() == nil || callee.Object().Pkg() == nil ||
+		callee.Object().Pkg().Path() != "github.com/stretchr/testify/require" {
+		return false
+	}
+	switch strings.TrimSuffix(callee.Name(), "f") {
+	case "Error", "ErrorIs", "ErrorAs", "ErrorContains", "EqualError":
+		// The first argument is the test, or the receiver.
+		return len(call.Call.Args) > 1 && call.Call.Args[1] == a.err
+	}
+	return false
+}
+
 func (a *acquisition) hasTransfers() bool {
 	return len(a.transfers) > 0
 }
@@ -186,7 +204,7 @@ func (a acquisition) analyzeLeak(fn *ssa.Function) leakOutcome {
 
 	// Unconditional stops between a.call and the feasible success check.
 	uncondStop := func(instr ssa.Instruction) bool {
-		if call, ok := instr.(*ssa.Call); ok && isNoReturnCall(call) {
+		if call, ok := instr.(*ssa.Call); ok && (isNoReturnCall(call) || a.requiresError(call)) {
 			return true
 		}
 		for _, act := range a.releases {
@@ -340,7 +358,7 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 	// discharged returns (stopped, isUnknown). Proven release/transfer wins over
 	// unknown if both attach to the same instruction.
 	discharged := func(instr ssa.Instruction, mask uint8) (bool, bool) {
-		if call, ok := instr.(*ssa.Call); ok && isNoReturnCall(call) {
+		if call, ok := instr.(*ssa.Call); ok && (isNoReturnCall(call) || a.requiresError(call)) {
 			return true, false
 		}
 		matched := false
