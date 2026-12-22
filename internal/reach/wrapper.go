@@ -3,6 +3,7 @@ package reach
 import (
 	"go/token"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -32,58 +33,114 @@ func newWrappers(res *lockset.Result) wrappers {
 // lock reports whether the use of the function value v in instr leads only to calls
 // of v with a lock held.
 func (w wrappers) lock(v ssa.Value, instr ssa.Instruction) bool {
-	return w.follow(v, instr, make(map[ssa.Value]bool))
+	f := &follower{wrappers: w, seen: make(map[place]bool)}
+	return f.use(place{v: v}, instr) && f.called
 }
 
-// uses reports whether v has uses, and each of them leads only to calls with a lock
-// held. v can also be the address of the variable that holds the function.
-func (w wrappers) uses(v ssa.Value, seen map[ssa.Value]bool) bool {
-	if seen[v] || v.Referrers() == nil {
+// follower follows one function value to its calls.
+type follower struct {
+	wrappers
+	seen   map[place]bool
+	called bool // a call was found
+}
+
+// place is where the function is: v, or a part of v. v can also be the address of
+// the variable that holds the function.
+type place struct {
+	v ssa.Value
+	// path has the number of each struct field that leads from v to the function.
+	// The elements of a list are one place.
+	path string
+}
+
+func (p place) in(v ssa.Value) place { return place{v, p.path} }
+
+// field returns the place of the function in field i of v. It is false if the
+// function is in another field.
+func (p place) field(v ssa.Value, i int) (place, bool) {
+	rest, ok := strings.CutPrefix(p.path, string(rune(i)))
+	return place{v, rest}, ok
+}
+
+// uses reports whether each use of p leads only to calls with a lock held.
+func (f *follower) uses(p place) bool {
+	if f.seen[p] {
+		return true
+	}
+	f.seen[p] = true
+	if p.v.Referrers() == nil {
 		return false
 	}
-	seen[v] = true
-	used := false
-	for _, ref := range *v.Referrers() {
-		if _, ok := ref.(*ssa.DebugRef); ok {
-			continue
-		}
-		if store, ok := ref.(*ssa.Store); ok && store.Addr == v {
-			continue // the variable gets its value
-		}
-		if !w.follow(v, ref, seen) {
-			return false
-		}
-		used = true
-	}
-	return used
+	return !slices.ContainsFunc(*p.v.Referrers(), func(ref ssa.Instruction) bool { return !f.use(p, ref) })
 }
 
-func (w wrappers) follow(v ssa.Value, instr ssa.Instruction, seen map[ssa.Value]bool) bool {
+// use is uses for one instruction.
+func (f *follower) use(p place, instr ssa.Instruction) bool {
 	switch x := instr.(type) {
+	case *ssa.DebugRef, *ssa.BinOp: // a comparison with nil
+		return true
 	case *ssa.ChangeType:
-		return w.uses(x, seen)
+		return f.uses(p.in(x))
 	case *ssa.UnOp:
-		return x.Op == token.MUL && w.uses(x, seen)
+		return x.Op == token.MUL && f.uses(p.in(x))
+	case *ssa.FieldAddr:
+		part, ok := p.field(x, x.Field)
+		return !ok || f.uses(part)
+	case *ssa.Field:
+		part, ok := p.field(x, x.Field)
+		return !ok || f.uses(part)
+	case *ssa.IndexAddr:
+		return f.uses(p.in(x))
+	case *ssa.Index:
+		return f.uses(p.in(x))
+	case *ssa.Slice:
+		return f.uses(p.in(x))
 	case *ssa.Store:
-		cell, ok := x.Addr.(*ssa.Alloc)
-		return ok && w.uses(cell, seen)
+		// Another value that the place gets is not the function.
+		return x.Addr == p.v || f.stored(p, x.Addr)
 	case *ssa.MakeClosure:
-		if x.Fn == v {
-			return w.uses(x, seen)
+		if x.Fn == p.v {
+			return f.uses(p.in(x))
 		}
-		return w.uses(x.Fn.(*ssa.Function).FreeVars[slices.Index(x.Bindings, v)], seen)
+		return f.uses(p.in(x.Fn.(*ssa.Function).FreeVars[slices.Index(x.Bindings, p.v)]))
 	case ssa.CallInstruction:
-		common := x.Common()
-		if common.Value == v {
-			fi := w[x.Parent()]
-			if fi == nil {
-				return false
-			}
-			i := slices.IndexFunc(fi.Calls, func(site *lockset.CallSite) bool { return site.Instr == x })
-			return i >= 0 && !fi.Calls[i].Async && fi.Calls[i].Held.MayHold()
-		}
-		callee, i := common.StaticCallee(), slices.Index(common.Args, v)
-		return callee != nil && w[callee] != nil && i >= 0 && i < len(callee.Params) && w.uses(callee.Params[i], seen)
+		return f.call(p, x)
 	}
 	return false
+}
+
+// stored follows the function from p, which the code stores at addr, to the uses of
+// the local variable that addr is a part of.
+func (f *follower) stored(p place, addr ssa.Value) bool {
+	for {
+		switch x := addr.(type) {
+		case *ssa.FieldAddr:
+			p.path = string(rune(x.Field)) + p.path
+			addr = x.X
+		case *ssa.IndexAddr:
+			addr = x.X
+		case *ssa.Alloc:
+			return f.uses(p.in(x))
+		default:
+			return false
+		}
+	}
+}
+
+func (f *follower) call(p place, x ssa.CallInstruction) bool {
+	common := x.Common()
+	if common.Value == p.v {
+		fi := f.wrappers[x.Parent()]
+		if fi == nil {
+			return false
+		}
+		i := slices.IndexFunc(fi.Calls, func(site *lockset.CallSite) bool { return site.Instr == x })
+		f.called = true
+		return i >= 0 && !fi.Calls[i].Async && fi.Calls[i].Held.MayHold()
+	}
+	if b, ok := common.Value.(*ssa.Builtin); ok {
+		return b.Name() == "len"
+	}
+	callee, i := common.StaticCallee(), slices.Index(common.Args, p.v)
+	return callee != nil && f.wrappers[callee] != nil && i >= 0 && i < len(callee.Params) && f.uses(p.in(callee.Params[i]))
 }

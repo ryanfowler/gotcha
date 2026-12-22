@@ -449,9 +449,10 @@ func methodKey(m *types.Func) string {
 	return key.String()
 }
 
-// box records a conversion to an interface. If the interface can lead to the method
-// ServeHTTP, the value is a request handler. A writer that also has this method is
-// not one if the code uses it only as an io.Writer.
+// box records a conversion to an interface. A value that has the method ServeHTTP is
+// then a request handler, unless the code uses it only as an io.Writer or as another
+// interface of package io. An interface of the project can lead to ServeHTTP with a
+// type assertion.
 func (s *summarizer) box(in string, box *ssa.MakeInterface) {
 	t := box.X.Type()
 	name := types.TypeString(t, nil)
@@ -468,8 +469,7 @@ func (s *summarizer) box(in string, box *ssa.MakeInterface) {
 		}
 		s.Boxed[name] = methods
 	}
-	if iface := box.Type().Underlying().(*types.Interface); iface.NumMethods() > 0 &&
-		!slices.ContainsFunc(slices.Collect(iface.Methods()), func(m *types.Func) bool { return m.Name() == "ServeHTTP" }) {
+	if fromIO(box.Type()) {
 		return
 	}
 	for i := range s.pkg.Prog.MethodSets.MethodSet(t).Len() {
@@ -498,6 +498,12 @@ func embeddedPath(sel *types.Selection) string {
 		t = field.Type()
 	}
 	return strings.Join(path, ".")
+}
+
+// fromIO reports whether t is an interface of package io.
+func fromIO(t types.Type) bool {
+	named, ok := types.Unalias(t).(*types.Named)
+	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "io"
 }
 
 // value records v, which instr uses, as an entry if it is a function that takes a

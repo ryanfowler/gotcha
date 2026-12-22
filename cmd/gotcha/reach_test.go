@@ -259,7 +259,7 @@ type server struct {
 	ready *int
 
 	n, ignored int
-	under, requests, traces int
+	under, requests, traces, frees int
 	quiet, idle int
 	mixed      int
 	debug      bool
@@ -302,7 +302,22 @@ func main() {
 	s.handle("/wrapped", s.wrapped)
 	http.HandleFunc("/authed", s.authed(s.authorized))
 	s.trace("/traced", s.traced)
+	routes := []struct {
+		path         string
+		locked, free http.HandlerFunc
+	}{
+		{"/listed", s.listed, s.free},
+		{"/listed2", s.listed, nil},
+	}
+	for i := range routes {
+		r := routes[i]
+		s.handle(r.path, r.locked)
+		if r.free != nil {
+			http.HandleFunc(r.path+"/free", r.free)
+		}
+	}
 	http.HandleFunc("/stream", s.stream)
+	registerPlugin(&plugin{})
 	http.ListenAndServe("localhost:0", nil)
 }
 
@@ -340,7 +355,24 @@ func (s *server) trace(path string, h http.HandlerFunc) {
 
 func (s *server) wrapped(w http.ResponseWriter, r *http.Request)              { s.under++ }
 func (s *server) authorized(w http.ResponseWriter, r *http.Request, u string) { s.under++ }
+func (s *server) listed(w http.ResponseWriter, r *http.Request)               { s.under++ }
+func (s *server) free(w http.ResponseWriter, r *http.Request)                 { s.frees++ }
 func (s *server) traced(w http.ResponseWriter, r *http.Request)               { s.traces++ }
+
+// plugin is a handler that the code finds with a type assertion.
+type plugin struct{ hits int }
+
+type starter interface{ start() }
+
+func (p *plugin) start()                                           {}
+func (p *plugin) ServeHTTP(w http.ResponseWriter, r *http.Request) { p.hits++ }
+
+func registerPlugin(s starter) {
+	s.start()
+	if h, ok := s.(http.Handler); ok {
+		http.Handle("/plugin", h)
+	}
+}
 
 // pageWriter is an io.Writer for one request. Its method ServeHTTP makes it no
 // handler that requests share.
@@ -595,6 +627,8 @@ func (s *server) ignore(w http.ResponseWriter, r *http.Request) {
 		"(*server).addIdle":     report.ConsequenceWrong,
 		"(*server).own":         report.ConsequenceWrong,
 		"(*server).traced":      report.ConsequenceWrong,
+		"(*server).free":        report.ConsequenceWrong,
+		"(*plugin).ServeHTTP":   report.ConsequenceWrong,
 	}
 	for _, f := range rep.Findings {
 		if want[f.Symbol] != f.Consequence || likely[f.Symbol] != (f.Confidence == report.ConfidenceLikely) || f.Exposure != report.ExposureRequest ||
