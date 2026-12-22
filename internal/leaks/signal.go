@@ -82,6 +82,7 @@ func (c *checker) checkMissingDone(fn *ssa.Function, start *ssa.Go, doneIn map[*
 	}
 	signals := make(map[ssa.Instruction]bool)
 	var done ssa.CallInstruction
+	var adds []ssa.CallInstruction
 	var stores []*ssa.Store // the stores of a WaitGroup in a struct that other code gets
 	for _, b := range goFn.Blocks {
 		for _, instr := range b.Instrs {
@@ -98,6 +99,9 @@ func (c *checker) checkMissingDone(fn *ssa.Function, start *ssa.Go, doneIn map[*
 			if !ok {
 				continue
 			}
+			if isWaitGroupCall(call.Common(), "Add") {
+				adds = append(adds, call)
+			}
 			if isWaitGroupCall(call.Common(), "Done") {
 				if done != nil && !sameGroup(done, call) || repeats(call) {
 					return
@@ -109,7 +113,11 @@ func (c *checker) checkMissingDone(fn *ssa.Function, start *ssa.Go, doneIn map[*
 			}
 		}
 	}
-	if done != nil && !addsSometimes(start, done) {
+	// The call of Done can belong to a call of Add in the goroutine.
+	ownAdd := func(add ssa.CallInstruction) bool {
+		return engine.Dominates(add, done) && groupOf(add.Common().Args[0], nil) == groupOf(done.Common().Args[0], nil)
+	}
+	if done != nil && !slices.ContainsFunc(adds, ownAdd) && !addsSometimes(start, done) {
 		// The code that gets the struct can call Done.
 		for _, store := range stores {
 			if groupOf(store.Val, start) == groupOf(done.Common().Args[0], start) {

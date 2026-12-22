@@ -294,6 +294,20 @@ func (t *T) GoodOptionalField() {
 	go t.run()
 }
 
+// A server that is closed does not call Add, and thus not Done.
+func (t *T) handle(closed bool) {
+	if closed {
+		return
+	}
+	t.wg.Add(1)
+	defer t.wg.Done()
+	_, _ = work()
+}
+
+func (t *T) GoodAddInside(closed bool) {
+	go t.handle(closed)
+}
+
 func (t *T) BadField() {
 	t.wg.Add(1)
 	go func() {

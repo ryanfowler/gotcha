@@ -93,16 +93,31 @@ func (f fact) isNilCheck() bool {
 	return f.op == token.EQL && isNilConst(f.y)
 }
 
+// isZeroCheck reports whether f is about the comparison of x with nil or with the
+// empty string.
+func (f fact) isZeroCheck() bool {
+	return f.op == token.EQL && (isNilConst(f.y) || isConstString(f.y, true))
+}
+
+// isConstString reports whether v is a constant string that is empty, or that is not.
+func isConstString(v ssa.Value, empty bool) bool {
+	k, ok := v.(*ssa.Const)
+	return ok && k.Value != nil && k.Value.Kind() == constant.String && (constant.StringVal(k.Value) == "") == empty
+}
+
 func isNilConst(v ssa.Value) bool {
 	k, ok := v.(*ssa.Const)
 	return ok && k.IsNil()
 }
 
-// truthOf returns the fact that is true if v is true, or if v is nil. It returns
-// false if v is not a bool and cannot be nil.
+// truthOf returns the fact that is true if v is true, nil, or the empty string. It
+// returns false if v can be none of them.
 func truthOf(v ssa.Value) (fact, bool) {
 	if isBasic(v.Type(), types.IsBoolean) {
 		return factOf(v, true)
+	}
+	if isBasic(v.Type(), types.IsString) {
+		return fact{op: token.EQL, x: v, y: ssa.NewConst(constant.MakeString(""), v.Type()), holds: true}, true
 	}
 	switch v.Type().Underlying().(type) {
 	case *types.Pointer, *types.Interface:
@@ -112,7 +127,7 @@ func truthOf(v ssa.Value) (fact, bool) {
 }
 
 // phiFacts holds what a path knows about each phi of testedPhis: that it is
-// true or nil, or that it is not. It is comparable, and is thus a part of the
+// true, nil, or the empty string, or that it is not. It is comparable, and is thus a part of the
 // state of a path.
 type phiFacts struct{ yes, no uint32 }
 
@@ -162,8 +177,8 @@ func enter(phis phiFacts, tested []testedPhi, e edge, answer func(fact) (holds, 
 	return next
 }
 
-// testedPhis returns the phis that a branch of fn compares with nil or uses as
-// a bool, and the phis that give them a value. A path that knows which edge set
+// testedPhis returns the phis that a branch of fn compares with nil or the empty
+// string, or uses as a bool, and the phis that give them a value. A path that knows which edge set
 // such a phi knows which side of the branch comes next:
 //
 //	if err == nil {
@@ -176,7 +191,7 @@ func testedPhis(fn *ssa.Function) []testedPhi {
 	// be about a phi.
 	use := func(f fact, b *ssa.BasicBlock) {
 		phi, ok := f.x.(*ssa.Phi)
-		if !ok || f.y != nil && !f.isNilCheck() {
+		if !ok || f.y != nil && !f.isZeroCheck() {
 			return
 		}
 		i := slices.IndexFunc(phis, func(t testedPhi) bool { return t.phi == phi })
@@ -226,7 +241,7 @@ type testedPhi struct {
 // answer returns whether the comparison or bool of f is true, without regard to
 // f.holds, if its operands or the known phis tell.
 func (f fact) answer(phis phiFacts, tested []testedPhi) (holds, known bool) {
-	if f.y != nil && !f.isNilCheck() {
+	if f.y != nil && !f.isZeroCheck() {
 		return false, false
 	}
 	switch x := f.x.(type) {
@@ -234,7 +249,10 @@ func (f fact) answer(phis phiFacts, tested []testedPhi) (holds, known bool) {
 		if f.y == nil {
 			return boolConstVal(x)
 		}
-		return x.IsNil(), true
+		return x.IsNil() || isConstString(x, true), true
+	case *ssa.BinOp:
+		// "prefix" + name is not empty.
+		return false, x.Op == token.ADD && (isConstString(x.X, false) || isConstString(x.Y, false))
 	case *ssa.Phi:
 		if i := slices.IndexFunc(tested, func(t testedPhi) bool { return t.phi == x }); i >= 0 {
 			return phis.yes&(1<<i) != 0, (phis.yes|phis.no)&(1<<i) != 0

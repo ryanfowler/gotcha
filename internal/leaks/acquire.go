@@ -1,6 +1,7 @@
 package leaks
 
 import (
+	"go/constant"
 	"go/token"
 	"go/types"
 	"slices"
@@ -111,6 +112,8 @@ type acquisition struct {
 	nothing []edge
 	// endless holds the edges that the function never takes.
 	endless []edge
+	// status is the status that the HTTP response of the call has after a success, or 0.
+	status int64
 }
 
 func (a *acquisition) addRelease(instr ssa.Instruction, scope *phiScope) {
@@ -298,6 +301,16 @@ func (a acquisition) succeeded(f fact) (holds, known bool) {
 		return false, true
 	}
 	return f.answer(phiFacts{}, nil)
+}
+
+// knownStatus returns the result of a test of the response that the call gives with its
+// value, if the success of the call tells the status of the response.
+func (a acquisition) knownStatus(test statusTest) (holds, known bool) {
+	resp, ok := test.resp.(*ssa.Extract)
+	if !ok || a.status == 0 || a.call == nil || resp.Tuple != a.call || test.op != token.EQL || test.divisor != "" {
+		return false, false
+	}
+	return test.number == ssa.NewConst(constant.MakeInt64(a.status), types.Typ[types.Int]).Name(), true
 }
 
 // leakingReturnFromEntry reports whether fn can reach a return from its entry
@@ -510,10 +523,13 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 		if holds, known = f.answer(cur.phis, tested); known {
 			return holds, true
 		}
-		if load, variable, ok := changingVariable(f.x); ok && (f.y == nil || f.isNilCheck()) {
+		if load, variable, ok := changingVariable(f.x); ok && (f.y == nil || f.isZeroCheck()) {
 			return answerLoad(cur, f, load, variable)
 		}
 		if test, ok := f.statusTest(); ok {
+			if holds, known := a.knownStatus(test); known {
+				return holds, true
+			}
 			return answerStatus(cur, test)
 		}
 		// Walk back along the path to the block that gives a new value to an
