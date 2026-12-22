@@ -112,7 +112,7 @@ The rule reported nothing else, because it did not see most lock orders. It igno
 function if a caller held a lock without a name in that function, and it did not see a
 second lock that a called function takes. The rule now follows calls in one package. It
 names a lock by the type that contains it, and it accepts two orders if all the known
-callers hold one common lock.
+callers hold one common lock, at least one side exclusively.
 
 The new version ran on 104 projects. It gave 8 findings, and 4 are real deadlocks:
 

@@ -18,8 +18,8 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// maxTaken is the largest number of locks that the analysis follows out of one
-// function to its callers.
+// maxTaken is the largest number of takenLock entries that the analysis follows
+// out of one function to its callers.
 const maxTaken = 32
 
 // lockOrder is a place where a function gets one lock while it holds another
@@ -99,7 +99,7 @@ func (ds *deadlockState) checkLockOrderInversions() {
 	sched := ds.r.schedule()
 	type pair struct{ from, to string }
 	byPair := make(map[pair][]*lockOrder)
-	outer := callerGates{sched, make(map[*ssa.Function]map[string]facts.LockMode), make(map[*ssa.Function]bool)}
+	outer := callerGates{sched, make(map[*ssa.Function]map[string]facts.LockMode)}
 	for _, o := range ds.lockOrders() {
 		addGates(o.gates, outer.of(o.fn))
 		delete(o.gates, o.from.id)
@@ -263,6 +263,7 @@ func (ds *deadlockState) lockOrders() []*lockOrder {
 
 // ownerOf names the lock with key k in the frame of fn. A type that only embeds a
 // mutex is not an owner: the owner is the struct that has a field of that type.
+// In the methods of such a type itself, no other owner is known.
 func ownerOf(fn *ssa.Function, k engine.LockKey) (ownedLock, bool) {
 	id, name, ok := canonicalLockID(fn, k)
 	lock := ownedLock{id, name}
@@ -279,7 +280,7 @@ func ownerOf(fn *ssa.Function, k engine.LockKey) (ownedLock, bool) {
 		if !ok {
 			break
 		}
-		if named, ok := types.Unalias(t).(*types.Named); ok && named.Obj().Pkg() != nil && (st.NumFields() > 1 || !st.Field(0).Embedded() || path == k.FieldPath) {
+		if named, ok := types.Unalias(t).(*types.Named); ok && named.Obj().Pkg() != nil && (st.NumFields() != 1 || !st.Field(0).Embedded() || path == k.FieldPath) {
 			obj := named.Origin().Obj()
 			lock = ownedLock{obj.Pkg().Path() + "." + obj.Name() + "." + path, obj.Name() + "." + path}
 		}
@@ -356,28 +357,61 @@ func addGates(gates, more map[string]facts.LockMode) {
 type callerGates struct {
 	sched *schedule
 	known map[*ssa.Function]map[string]facts.LockMode
-	busy  map[*ssa.Function]bool
 }
 
 func (g callerGates) of(fn *ssa.Function) map[string]facts.LockMode {
-	if out, ok := g.known[fn]; ok || len(g.sched.starts[fn]) > 0 {
+	if out, ok := g.known[fn]; ok {
 		return out
 	}
-	g.busy[fn] = true
-	defer delete(g.busy, fn)
+	// The result of a function depends on all its direct and indirect callers.
+	group := []*ssa.Function{fn}
+	seen := map[*ssa.Function]bool{fn: true}
+	for i := 0; i < len(group); i++ {
+		if len(g.sched.starts[group[i]]) > 0 {
+			g.known[group[i]] = nil
+			continue
+		}
+		for _, site := range g.sched.callers[group[i]] {
+			if _, ok := g.known[site.Caller]; !ok && !seen[site.Caller] {
+				seen[site.Caller] = true
+				group = append(group, site.Caller)
+			}
+		}
+	}
+	// Functions can call each other. Each round removes the locks that a caller
+	// does not hold, until nothing changes.
+	for changed := true; changed; {
+		changed = false
+		for _, fn := range slices.Backward(group) {
+			if len(g.sched.starts[fn]) > 0 {
+				continue
+			}
+			old, ok := g.known[fn]
+			if now, ready := g.common(fn); ready && (!ok || !maps.Equal(old, now)) {
+				g.known[fn] = now
+				changed = true
+			}
+		}
+	}
+	return g.known[fn]
+}
+
+// common returns the locks that all the callers of fn with a known result hold.
+// It returns false if fn has callers, but none has a result yet.
+func (g callerGates) common(fn *ssa.Function) (map[string]facts.LockMode, bool) {
 	var common map[string]facts.LockMode
 	for _, site := range g.sched.callers[fn] {
-		if g.busy[site.Caller] {
-			continue // a recursive call
+		outer, ok := g.known[site.Caller]
+		if !ok {
+			continue
 		}
-		var here map[string]facts.LockMode
+		here := make(map[string]facts.LockMode)
 		if in := g.sched.infos[site.Caller]; in != nil {
 			here = gatesAt(in, in.AtCall(site))
-			addGates(here, g.of(site.Caller))
+			addGates(here, outer)
 		}
 		if common == nil {
-			common = make(map[string]facts.LockMode)
-			maps.Copy(common, here)
+			common = here
 			continue
 		}
 		for id, mode := range common {
@@ -388,8 +422,7 @@ func (g callerGates) of(fn *ssa.Function) map[string]facts.LockMode {
 			}
 		}
 	}
-	g.known[fn] = common
-	return common
+	return common, common != nil || len(g.sched.callers[fn]) == 0
 }
 
 func sharesGate(a, b map[string]facts.LockMode) bool {

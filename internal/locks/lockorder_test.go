@@ -385,11 +385,16 @@ func (t *Store) Flush() {
 		"func (s *Server) Count(locked bool) {\n	if !locked {\n		s.mu.Lock()\n		defer s.mu.Unlock()\n	}\n"}
 	add("flag", false, flag...)
 	add("captured_flag", false, append(flag[:3:3], strings.Replace(flag[3], "	if !locked", "	defer func() { println(locked) }()\n	if !locked", 1))...)
+	add("unknown_flag", true, append([]string{"t.s.Count()", "t.s.Count(t.n > 0)"}, flag[2:]...)...)
 	add("other_flag", true, append([]string{"t.s.Count()", "t.s.Count(false)"}, flag[2:]...)...)
 	// The name of a method does not show that its callers hold a lock.
 	add("name", false, "	s.mu.Lock()\n	defer s.mu.Unlock()\n	s.put()", "	s.addUnlessShardLocked()",
 		"func (s *Server) put()", "func (s *Server) addUnlessShardLocked() { s.store.Put() }\n\nfunc (s *Server) put()",
 		"	control sync.Mutex\n", "")
+	// The object of the lock has no other field, and one method takes it directly.
+	add("one_field", true, "	n  int\n}\n\ntype Server", "}\n\ntype Server", "	s  *Server\n", "", "	t.n++\n", "",
+		"func (t *Store) Flush() {\n	t.mu.Lock()\n	defer t.mu.Unlock()\n	t.s.Count()", "func (s *Server) Flush() {\n	s.store.lock()\n	defer s.store.mu.Unlock()\n	s.Count()",
+		"func (t *Store) Put()", "func (t *Store) lock() { t.mu.Lock() }\n\nfunc (t *Store) Put()")
 	// Both types have a lock of a type that wraps a mutex.
 	add("wrapped", true, "Server.mu", "Server.mu.Mutex", "Store.mu", "Store.mu.Mutex", "sync.RWMutex", "lock",
 		"type Store struct", "type lock struct{ sync.Mutex }\n\ntype Store struct")
@@ -402,4 +407,43 @@ func (t *Store) Flush() {
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleLockOrder: true}
 	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), names...)
+}
+
+// TestLockOrderRecursion checks two functions that call each other. Only one of
+// their callers holds the lock h, so h does not separate the two orders.
+func TestLockOrderRecursion(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"recursion/a.go": `package recursion
+
+import "sync"
+
+type S struct{ g, h, x, y, mu, m2 sync.Mutex }
+
+func (s *S) D() { s.g.Lock(); defer s.g.Unlock(); s.A() }
+func (s *S) E() { s.h.Lock(); defer s.h.Unlock(); s.B() }
+
+func (s *S) A() { s.x.Lock(); s.y.Lock(); s.y.Unlock(); s.x.Unlock(); s.B() }
+func (s *S) B() {
+	s.mu.Lock()
+	s.m2.Lock() // want "lock S.m2 is acquired while holding S.mu"
+	s.m2.Unlock()
+	s.mu.Unlock()
+	s.A()
+}
+
+func (s *S) F() {
+	s.h.Lock()
+	defer s.h.Unlock()
+	s.m2.Lock()
+	s.mu.Lock()
+	s.mu.Unlock()
+	s.m2.Unlock()
+}
+`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{report.RuleLockOrder: true}
+	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "recursion")
 }
