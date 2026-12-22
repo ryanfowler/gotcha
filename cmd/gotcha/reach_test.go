@@ -239,6 +239,9 @@ var (
 	hits      int
 	underTest = os.Getenv("DEMO_TEST") != ""
 	recorded  []string
+
+	serviceOnce, configOnce sync.Once
+	service, config         *account
 )
 
 type server struct {
@@ -285,6 +288,7 @@ func main() {
 		"/visit": s.visit, "/found": s.visitFound, "/taken": s.visitTaken, "/nottaken": s.visitNotTaken, "/copy": s.changeCopy,
 		"/full": s.full, "/record": s.record, "/prepare": s.prepare,
 		"/debug": s.unlessDebug, "/empty": s.ifEmpty,
+		"/service": useService, "/config": useConfig,
 		"/mixed": s.mixedFree, "/mixedlocked": s.mixedLocked,
 	} {
 		http.HandleFunc(path, h)
@@ -336,6 +340,33 @@ func (s *server) underFlag(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.busy.Store(false)
 	s.flagged.Under()
+}
+
+// The function of the Once always sets the service, so the second assignment does
+// not run.
+func useService(w http.ResponseWriter, r *http.Request) {
+	serviceOnce.Do(func() {
+		if underTest {
+			service = &account{uses: 1}
+			return
+		}
+		service = &account{}
+	})
+	if service == nil {
+		service = &account{}
+	}
+}
+
+func useConfig(w http.ResponseWriter, r *http.Request) {
+	configOnce.Do(func() {
+		if underTest {
+			return
+		}
+		config = &account{}
+	})
+	if config == nil {
+		config = &account{}
+	}
 }
 
 func (s *server) underOnce(w http.ResponseWriter, r *http.Request) {
@@ -449,7 +480,8 @@ func (s *server) ignore(w http.ResponseWriter, r *http.Request) {
 	if err := json.Unmarshal([]byte(out), &rep); err != nil {
 		t.Fatalf("%v\n%s%s", err, out, errOut)
 	}
-	likely := map[string]bool{"(*State).Lazy": true, "(*server).hash": true, "(account).sum": true, "(*server).visit": true, "(*server).visitFound": true, "(*user).miss": true}
+	lazy := map[string]bool{"(*State).Lazy": true, "useConfig": true}
+	likely := map[string]bool{"(*State).Lazy": true, "useConfig": true, "(*server).hash": true, "(account).sum": true, "(*server).visit": true, "(*server).visitFound": true, "(*user).miss": true}
 	want := map[string]string{ // the function to the consequence
 		"(*server).hash":        report.ConsequenceCorruption,
 		"(account).sum":         report.ConsequenceCorruption,
@@ -459,6 +491,7 @@ func (s *server) ignore(w http.ResponseWriter, r *http.Request) {
 		"(*State).Count":        report.ConsequenceWrong,
 		"(*State).See":          report.ConsequenceCrash,
 		"(*State).Lazy":         report.ConsequenceWrong,
+		"useConfig":             report.ConsequenceWrong,
 		"(*server).global":      report.ConsequenceWrong,
 		"(*server).unlessDebug": report.ConsequenceWrong,
 		"(*server).addMixed":    report.ConsequenceWrong,
@@ -467,7 +500,7 @@ func (s *server) ignore(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, f := range rep.Findings {
 		if want[f.Symbol] != f.Consequence || likely[f.Symbol] != (f.Confidence == report.ConfidenceLikely) || f.Exposure != report.ExposureRequest ||
-			(f.Rule == report.RuleLazyInitRace) != (f.Symbol == "(*State).Lazy") {
+			(f.Rule == report.RuleLazyInitRace) != lazy[f.Symbol] {
 			t.Errorf("%s:%d: %s (%s, %s, %s)", f.File, f.Line, f.Message, f.Consequence, f.Confidence, f.Exposure)
 		}
 		delete(want, f.Symbol)
