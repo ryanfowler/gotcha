@@ -93,6 +93,121 @@ func SafeCancelWithJoin() {
 	analysistest.Run(t, dir, diagOnly(a), "worker")
 }
 
+// TestWaitBeforeInnerStart checks a goroutine that waits, and then starts another
+// goroutine that makes the access.
+func TestWaitBeforeInnerStart(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+type prover struct {
+	value *int
+	out   int
+	ready chan struct{}
+	done  chan struct{}
+}
+
+func (p *prover) set()  { p.value = new(int); close(p.ready) }
+func (p *prover) pass() { <-p.ready; close(p.done) }
+
+func (p *prover) direct() {
+	<-p.ready
+	go func() { p.out = *p.value }()
+}
+
+// The signal goes through another goroutine.
+func (p *prover) indirect() {
+	<-p.done
+	go func() { p.out = *p.value }()
+}
+
+func Direct() {
+	p := &prover{ready: make(chan struct{})}
+	go p.set()
+	go p.direct()
+}
+
+func Indirect() {
+	p := &prover{ready: make(chan struct{}), done: make(chan struct{})}
+	go p.set()
+	go p.pass()
+	go p.indirect()
+}
+
+type early struct {
+	value *int
+	out   int
+	ready chan struct{}
+}
+
+func (e *early) set() { e.value = new(int); close(e.ready) } // want "early.value is written"
+
+// The wait comes after the start.
+func (e *early) read() {
+	go func() { e.out = *e.value }()
+	<-e.ready
+}
+
+func Early() {
+	e := &early{ready: make(chan struct{})}
+	go e.set()
+	go e.read()
+}
+
+type data struct {
+	value *int
+	out   int
+}
+
+// The wait is not for the goroutine that writes.
+func Unrelated() {
+	d := &data{}
+	ready, other := make(chan struct{}), make(chan struct{})
+	go func() {
+		d.value = new(int) // want "d.value is written"
+		close(ready)
+	}()
+	go func() { close(other) }()
+	go func() {
+		<-other
+		go func() { d.out = *d.value }()
+	}()
+	<-ready
+}
+
+// The wait is not for the function that writes.
+func UnrelatedStarter() {
+	d := &data{}
+	ready, other := make(chan struct{}), make(chan struct{})
+	close(other)
+	go func() {
+		<-other
+		go func() { d.out = *d.value }()
+	}()
+	d.value = new(int) // want "d.value is written"
+	close(ready)
+}
+
+// The wait is for the function that writes.
+func Starter() {
+	d := &data{}
+	ready := make(chan struct{})
+	go func() {
+		<-ready
+		go func() { d.out = *d.value }()
+	}()
+	d.value = new(int)
+	close(ready)
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
+	analysistest.Run(t, dir, diagOnly(a), "p")
+}
+
 func TestRestartAndExclusiveDefer(t *testing.T) {
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"restart/a.go": `package restart

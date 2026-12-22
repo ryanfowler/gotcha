@@ -236,6 +236,45 @@ These wrong findings stay:
   findings).
 - `lock-order-inversion` does not know that a process has only one of two roles (aistore).
 
+A sixth first run, with the version after those corrections, used 120 other projects. The
+analysis gave a report for 114 of them:
+
+| Rules | Findings | In correct code | Not certain |
+| --- | --- | --- | --- |
+| `request-race` | 11 | 0 | 1 |
+| `goroutine-race` | 15 | 12 | 0 |
+| Other races and locks | 68 | 10 (15%) | 1 |
+| Goroutine leaks | 13 | 0 | 0 |
+| `http-body-leak` | 49 | 0 | 0 |
+| `resource-leak` | 66 | 0 | 1 |
+| `atomic-align-32` | 34 | 0 | 0 |
+| `legacy-header` | 3 | 0 | 0 |
+| `shutdown-without-wait` (opt-in) | 3 | 0 | 0 |
+| `append-to-package-slice` (opt-in) | 3 | 0 | 0 |
+| `missing-signal` (opt-in) | 2 | 0 | 0 |
+| `lazy-init-race`, `lock-order-inversion` (opt-in) | 2 | 0 | 0 |
+
+The rate of the race and lock rules is 23% (22 of 94). One cause gave 12 of the 22
+findings, all in one project (gnark). These causes got a correction:
+
+- A goroutine that waits, and then starts another goroutine that makes the access. The
+  check did not see the wait before the inner start (gnark).
+- A goroutine that reads a field without the lock, if other code writes the field only
+  before the start or after the end of the goroutine (reconya).
+
+These wrong findings stay. They are 9 of the other 81 findings (11%):
+
+- `unlocked-access-outlier` and `unlocked-field-access` do not know that a count of users
+  shows that a goroutine has ended (mygo-music, 4 findings).
+- `close-send-race` does not know that no goroutine starts if a map is empty (fleet, 2
+  findings).
+- `write-under-rlock` reports a copy of `database/sql.Rows`. A comment tells that its
+  callers do not call it at the same time (seata, 2 findings).
+- `map-use-after-unlock` does not know that a flag stops all changes of the map (any-sync).
+
+One project (batt) has 35 findings of one mistake: each method tests a field before it
+takes the lock.
+
 A rule for a semaphore slot or a `WaitGroup` count that one path does not give back had 1
 finding on about 180 local and unseen projects, and it was in correct code. Thus gotcha
 does not have this rule.
