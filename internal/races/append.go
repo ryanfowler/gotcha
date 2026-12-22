@@ -52,12 +52,11 @@ func isImmutableLenBase(v ssa.Value) bool {
 // when sym is proven >= 0 (e.g. derived from builtin len/cap). To avoid
 // wraparound on small integer types, symbolic arithmetic is restricted to
 // int/int64 with small bounded offsets.
-func parseLinear(v ssa.Value) (ssa.Value, int64, bool, bool) {
-	return parseLinearDepth(v, 0)
-}
-
-func parseLinearDepth(v ssa.Value, depth int) (ssa.Value, int64, bool, bool) {
-	if v == nil || depth > 4 {
+//
+// parseLinear, viewOf, appendCount and helperSliceView call each other. depth
+// counts the steps of all of them, because a variable can be assigned from itself.
+func parseLinear(v ssa.Value, depth int) (ssa.Value, int64, bool, bool) {
+	if v == nil || depth >= engine.MaxSteps {
 		return nil, 0, false, false
 	}
 	if k, ok := v.(*ssa.Const); ok && k.Value != nil && k.Value.Kind() == constant.Int {
@@ -72,7 +71,7 @@ func parseLinearDepth(v ssa.Value, depth int) (ssa.Value, int64, bool, bool) {
 		case token.ADD:
 			if k, ok := bin.Y.(*ssa.Const); ok && k.Value != nil && k.Value.Kind() == constant.Int {
 				if n, exact := constant.Int64Val(k.Value); exact && n >= -maxLinearOffset && n <= maxLinearOffset {
-					if sym, baseOff, nn, bok := parseLinearDepth(bin.X, depth+1); bok {
+					if sym, baseOff, nn, bok := parseLinear(bin.X, depth+1); bok {
 						off := baseOff + n
 						if off >= -maxLinearOffset && off <= maxLinearOffset && (sym != nil || off >= 0) {
 							return sym, off, nn, true
@@ -82,7 +81,7 @@ func parseLinearDepth(v ssa.Value, depth int) (ssa.Value, int64, bool, bool) {
 			}
 			if k, ok := bin.X.(*ssa.Const); ok && k.Value != nil && k.Value.Kind() == constant.Int {
 				if n, exact := constant.Int64Val(k.Value); exact && n >= -maxLinearOffset && n <= maxLinearOffset {
-					if sym, baseOff, nn, bok := parseLinearDepth(bin.Y, depth+1); bok {
+					if sym, baseOff, nn, bok := parseLinear(bin.Y, depth+1); bok {
 						off := baseOff + n
 						if off >= -maxLinearOffset && off <= maxLinearOffset && (sym != nil || off >= 0) {
 							return sym, off, nn, true
@@ -94,7 +93,7 @@ func parseLinearDepth(v ssa.Value, depth int) (ssa.Value, int64, bool, bool) {
 		case token.SUB:
 			if k, ok := bin.Y.(*ssa.Const); ok && k.Value != nil && k.Value.Kind() == constant.Int {
 				if n, exact := constant.Int64Val(k.Value); exact && n >= -maxLinearOffset && n <= maxLinearOffset {
-					if sym, baseOff, nn, bok := parseLinearDepth(bin.X, depth+1); bok {
+					if sym, baseOff, nn, bok := parseLinear(bin.X, depth+1); bok {
 						off := baseOff - n
 						if off >= -maxLinearOffset && off <= maxLinearOffset && (sym != nil || off >= 0) {
 							return sym, off, nn, true
@@ -112,7 +111,7 @@ func parseLinearDepth(v ssa.Value, depth int) (ssa.Value, int64, bool, bool) {
 			case "len":
 				arg := call.Call.Args[0]
 				if ms, ok := arg.(*ssa.MakeSlice); ok {
-					sym, off, _, ok := parseLinearDepth(ms.Len, depth+1)
+					sym, off, _, ok := parseLinear(ms.Len, depth+1)
 					return sym, off, true, ok
 				}
 				if sl, ok := arg.(*ssa.Slice); ok {
@@ -146,11 +145,11 @@ func bound(v ssa.Value, fallback int64) (int64, bool) {
 	return n, ok && n >= 0
 }
 
-func appendCount(src ssa.Value) (int64, bool) {
+func appendCount(src ssa.Value, depth int) (int64, bool) {
 	if k, ok := src.(*ssa.Const); ok && k.Value != nil && k.Value.Kind() == constant.String {
 		return int64(len(constant.StringVal(k.Value))), true
 	}
-	if view, ok := viewOf(src, 0); ok && view.sym == nil {
+	if view, ok := viewOf(src, depth); ok && view.sym == nil {
 		return view.end - view.start, true
 	}
 	return 0, false
@@ -175,7 +174,7 @@ func viewOf(v ssa.Value, depth int) (sliceView, bool) {
 			if !ok {
 				return sliceView{}, false
 			}
-			n, ok := appendCount(x.Call.Args[1])
+			n, ok := appendCount(x.Call.Args[1], depth+1)
 			if !ok || n < 0 || base.end+n > base.limit {
 				return sliceView{}, false
 			}
@@ -187,9 +186,15 @@ func viewOf(v ssa.Value, depth int) (sliceView, bool) {
 			}
 		}
 	case *ssa.MakeSlice:
-		lenSym, lenOff, _, lok := parseLinear(x.Len)
-		capSym, capOff, capNN, cok := parseLinear(x.Cap)
-		if lok && cok && lenSym == capSym && capOff >= lenOff {
+		lenSym, lenOff, lenNN, lok := parseLinear(x.Len, depth+1)
+		if !lok {
+			return sliceView{}, false
+		}
+		capSym, capOff, capNN, cok := lenSym, lenOff, lenNN, true
+		if x.Cap != x.Len {
+			capSym, capOff, capNN, cok = parseLinear(x.Cap, depth+1)
+		}
+		if cok && lenSym == capSym && capOff >= lenOff {
 			if lenSym == nil {
 				if lenOff >= 0 {
 					return sliceView{array: x, start: 0, end: lenOff, limit: capOff}, true
@@ -200,7 +205,7 @@ func viewOf(v ssa.Value, depth int) (sliceView, bool) {
 		}
 		// make([]T, c, nonNeg+k) where c >= 0 and k >= c: since nonNeg >= 0,
 		// cap >= k >= c is guaranteed with limit as a lower bound.
-		if lok && cok && lenSym == nil && lenOff >= 0 && capSym != nil && capNN && capOff >= lenOff {
+		if cok && lenSym == nil && lenOff >= 0 && capSym != nil && capNN && capOff >= lenOff {
 			return sliceView{array: x, start: 0, end: lenOff, limit: capOff, limitLowerBound: true}, true
 		}
 	case *ssa.Slice:
@@ -214,12 +219,12 @@ func viewOf(v ssa.Value, depth int) (sliceView, bool) {
 				if !lok || low < 0 {
 					return sliceView{}, false
 				}
-				hSym, hiOff, _, hok := parseLinear(x.High)
+				hSym, hiOff, _, hok := parseLinear(x.High, depth+1)
 				if hok && hSym == x.X && hiOff < 0 {
 					maxOff := int64(0)
 					lowerBound := true
 					if x.Max != nil {
-						mSym, mo, _, mok := parseLinear(x.Max)
+						mSym, mo, _, mok := parseLinear(x.Max, depth+1)
 						if !mok || mSym != x.X || mo < hiOff || mo > 0 {
 							return sliceView{}, false
 						}
@@ -241,7 +246,7 @@ func viewOf(v ssa.Value, depth int) (sliceView, bool) {
 			}
 			hiOff := base.end
 			if x.High != nil {
-				hSym, ho, _, hok := parseLinear(x.High)
+				hSym, ho, _, hok := parseLinear(x.High, depth+1)
 				if !hok || hSym != base.sym {
 					return sliceView{}, false
 				}
@@ -250,7 +255,7 @@ func viewOf(v ssa.Value, depth int) (sliceView, bool) {
 			maxOff := base.limit
 			lowerBound := base.limitLowerBound
 			if x.Max != nil {
-				mSym, mo, _, mok := parseLinear(x.Max)
+				mSym, mo, _, mok := parseLinear(x.Max, depth+1)
 				if !mok || mSym != base.sym {
 					return sliceView{}, false
 				}
@@ -265,13 +270,13 @@ func viewOf(v ssa.Value, depth int) (sliceView, bool) {
 		low, lok := bound(x.Low, 0)
 		high, hok := bound(x.High, base.end-base.start)
 		if !hok && x.High != nil {
-			if hSym, ho, _, ok := parseLinear(x.High); ok && hSym == nil {
+			if hSym, ho, _, ok := parseLinear(x.High, depth+1); ok && hSym == nil {
 				high, hok = ho, true
 			}
 		}
 		max, mok := bound(x.Max, base.limit-base.start)
 		if !mok && x.Max != nil {
-			if mSym, mo, _, ok := parseLinear(x.Max); ok && mSym == nil {
+			if mSym, mo, _, ok := parseLinear(x.Max, depth+1); ok && mSym == nil {
 				max, mok = mo, true
 			}
 		}
@@ -359,7 +364,7 @@ func (c *checker) appendWrite(instr ssa.CallInstruction, lc engine.Locator, dst,
 	if !ok {
 		return access{}, false
 	}
-	n, _ := appendCount(src)
+	n, _ := appendCount(src, 0)
 	if n == 0 || !engine.Sized(slice.Elem()) || c.pass.TypesSizes.Sizeof(slice.Elem()) <= 0 {
 		return access{}, false
 	}
@@ -600,7 +605,7 @@ func copyAccessLen(a *access, v sliceView) (int64, bool) {
 	if !a.write {
 		other = call.Common().Args[0]
 	}
-	otherLen, ok := appendCount(other)
+	otherLen, ok := appendCount(other, 0)
 	if !ok {
 		return 0, false
 	}

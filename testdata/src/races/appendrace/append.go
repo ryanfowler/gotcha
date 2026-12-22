@@ -217,3 +217,28 @@ func CapacityGuard() {
 		add(s)
 	}
 }
+
+// The only assignment to the captured variable makes the slice from the
+// variable itself. The search for the array must stop.
+
+func PrependInGoroutine() []int {
+	var s []int
+	done := make(chan bool)
+	go func() {
+		s = append([]int{1}, s...)
+		close(done)
+	}()
+	<-done
+	return s
+}
+
+func SameLengthInGoroutine() []int {
+	var s []int
+	done := make(chan bool)
+	go func() {
+		s = make([]int, len(s[:1]))
+		close(done)
+	}()
+	<-done
+	return append(s, 1)
+}
