@@ -139,24 +139,16 @@ func addsSometimes(start *ssa.Go, done ssa.CallInstruction) bool {
 // variable. If start is not nil, addr is in the function that start runs, and the
 // key is that of the starter.
 func groupOf(addr ssa.Value, start *ssa.Go) any {
-	if field, ok := addr.(*ssa.FieldAddr); ok {
-		if key, ok := engine.ResolveFieldKey(field); ok {
-			return key
+	addr = variableOf(addr)
+	if start != nil {
+		switch x := addr.(type) {
+		case *ssa.FreeVar:
+			if lit, ok := start.Call.Value.(*ssa.MakeClosure); ok {
+				addr = variableOf(lit.Bindings[slices.Index(x.Parent().FreeVars, x)])
+			}
+		case *ssa.Parameter:
+			addr = variableOf(start.Call.Args[slices.Index(x.Parent().Params, x)])
 		}
-	}
-	if load, ok := addr.(*ssa.UnOp); ok && load.Op == token.MUL {
-		addr = load.X
-	}
-	if start == nil {
-		return addr
-	}
-	switch x := addr.(type) {
-	case *ssa.FreeVar:
-		if lit, ok := start.Call.Value.(*ssa.MakeClosure); ok {
-			addr = lit.Bindings[slices.Index(x.Parent().FreeVars, x)]
-		}
-	case *ssa.Parameter:
-		addr = start.Call.Args[slices.Index(x.Parent().Params, x)]
 	}
 	if field, ok := addr.(*ssa.FieldAddr); ok {
 		if key, ok := engine.ResolveFieldKey(field); ok {
@@ -164,6 +156,14 @@ func groupOf(addr ssa.Value, start *ssa.Go) any {
 		}
 	}
 	return addr
+}
+
+// variableOf returns the address of the variable that v is loaded from, or v.
+func variableOf(v ssa.Value) ssa.Value {
+	if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
+		return load.X
+	}
+	return v
 }
 
 // reportMissing reports a return of goFn that no signal comes before. waited is
@@ -224,16 +224,10 @@ func reachesFromEntry(fn *ssa.Function, instr ssa.Instruction, stop func(ssa.Ins
 // edgesIfNil returns the edges that fn takes only if v is nil. v can also be the
 // address of the variable that holds the value, or one of its loads.
 func edgesIfNil(fn *ssa.Function, v ssa.Value) []edge {
-	variable := func(v ssa.Value) ssa.Value {
-		if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
-			return load.X
-		}
-		return v
-	}
 	var edges []edge
 	for _, b := range fn.Blocks {
 		for _, succ := range b.Succs {
-			if f, ok := factAfter(b, succ); ok && f.isNilCheck() && f.holds && variable(f.x) == variable(v) {
+			if f, ok := factAfter(b, succ); ok && f.isNilCheck() && f.holds && variableOf(f.x) == variableOf(v) {
 				edges = append(edges, edge{b, succ})
 			}
 		}
