@@ -25,6 +25,16 @@ func WithContext(ctx context.Context) (*Group, context.Context) {
 func (g *Group) Go(f func() error) {}
 func (g *Group) Wait() error       { g.cancel(); return nil }
 `,
+		"go.opentelemetry.io/otel/trace/trace.go": `package trace
+
+import "context"
+
+type Span interface{ End() }
+
+type Tracer interface {
+	Start(ctx context.Context, name string) (context.Context, Span)
+}
+`,
 		"p/p.go": `package p
 
 import (
@@ -36,8 +46,15 @@ import (
 	"os/signal"
 	"time"
 
+	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/errgroup"
 )
+
+func traced(ctx context.Context, t trace.Tracer, st store) error {
+	ctx, span := t.Start(ctx, "save")
+	span.End()
+	return st.Save(ctx, 1)
+}
 
 type server struct {
 	ctx context.Context
@@ -53,7 +70,7 @@ type store interface {
 func (s *server) serve(ctx context.Context) error {
 	go s.srv.ListenAndServe()
 	<-ctx.Done()
-	return s.srv.Shutdown(ctx) // want "the function calls Shutdown with a context that ended at p.go:28; the server does not wait"
+	return s.srv.Shutdown(ctx) // want "the function calls Shutdown with a context that ended at p.go:35; the server does not wait"
 }
 
 func (s *server) serveField() error {
@@ -111,7 +128,7 @@ func (s *server) deferred(ctx context.Context) {
 
 func (s *server) deferredLiteral(ctx context.Context, start func() error) error {
 	defer func() {
-		if err := s.srv.Shutdown(ctx); err != nil { // want "when it returns, the function calls Shutdown with a context that ended at p.go:94"
+		if err := s.srv.Shutdown(ctx); err != nil { // want "when it returns, the function calls Shutdown with a context that ended at p.go:101"
 			slog.Error("shutdown", "err", err)
 		}
 	}()
