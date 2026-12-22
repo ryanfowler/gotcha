@@ -32,10 +32,10 @@ import (
 
 // bound is a value that works only while a context is alive.
 type bound struct {
-	call  *ssa.Call // the call that gives the value
-	ctx   ssa.Value
-	name  string // such as "response"
-	reads string // what fails after the end of the context
+	call  *ssa.Call   // the call that gives the value
+	ctxs  []ssa.Value // the contexts that it can have
+	name  string      // such as "response"
+	reads string      // what fails after the end of the context
 }
 
 // checkAfterCancel reports the bound values that a function uses, or returns, after it
@@ -67,37 +67,37 @@ func (c *checker) boundBy(call *ssa.Call) (bound, bool) {
 		return bound{}, false
 	}
 	if c.getsObject(&call.Call) {
-		return bound{call, contextArg(&call.Call), "object", "a read of its body fails"}, true
+		return bound{call, contextArgs(&call.Call), "object", "a read of its body fails"}, true
 	}
 	if pointee(results.At(0).Type()) == "net/http.Response" {
 		sends := callee.Name() == "Do" || callee.Name() == "RoundTrip"
 		if !sends && !c.givesResponse(call) {
 			return bound{}, false
 		}
-		ctx := contextArg(&call.Call)
+		ctxs := contextArgs(&call.Call)
 		for _, arg := range call.Call.Args {
 			if isRequest(arg.Type()) {
 				if isHeadRequest(arg) {
 					return bound{}, false
 				}
-				ctx = requestContextOf(arg)
+				ctxs = requestContexts(arg)
 			}
 		}
-		return bound{call, ctx, "response", "a read of its body fails"}, true
+		return bound{call, ctxs, "response", "a read of its body fails"}, true
 	}
-	ctx := contextArg(&call.Call)
+	ctxs := contextArgs(&call.Call)
 	if isClientStream(results.At(0).Type()) {
-		return bound{call, ctx, "stream", "the next message fails"}, true
+		return bound{call, ctxs, "stream", "the next message fails"}, true
 	}
 	if fn := call.Call.StaticCallee(); fn != nil {
 		switch r := acquirers[fn.RelString(nil)]; r {
 		case rows, pgxRows:
-			return bound{call, ctx, r.name, "Next then returns false, although there are more rows"}, true
+			return bound{call, ctxs, r.name, "a call of Next can return false before the last row"}, true
 		case transaction:
 			// The context of pgx is only for the start of the transaction.
-			return bound{call, ctx, r.name, "the database rolls it back"}, !strings.Contains(fn.RelString(nil), "/pgx/")
+			return bound{call, ctxs, r.name, "the database rolls it back"}, !strings.Contains(fn.RelString(nil), "/pgx/")
 		case objectReader, minioObject:
-			return bound{call, ctx, r.name, "a read fails"}, true
+			return bound{call, ctxs, r.name, "a read fails"}, true
 		}
 	}
 	return bound{}, false
@@ -126,40 +126,45 @@ func contextArg(call *ssa.CallCommon) ssa.Value {
 	return nil
 }
 
-// requestContextOf returns the context that the function gives to the request req, or nil.
-func requestContextOf(req ssa.Value) ssa.Value {
+func contextArgs(call *ssa.CallCommon) []ssa.Value {
+	if ctx := contextArg(call); ctx != nil {
+		return []ssa.Value{ctx}
+	}
+	return nil
+}
+
+// requestContexts returns the contexts that the function gives to the request req.
+func requestContexts(req ssa.Value) []ssa.Value {
+	var out []ssa.Value
 	seen := make(map[ssa.Value]bool)
-	var find func(v ssa.Value) ssa.Value
-	find = func(v ssa.Value) ssa.Value {
+	var find func(v ssa.Value)
+	find = func(v ssa.Value) {
 		if seen[v] {
-			return nil
+			return
 		}
 		seen[v] = true
 		switch x := v.(type) {
 		case *ssa.Extract:
-			return find(x.Tuple)
+			find(x.Tuple)
 		case *ssa.UnOp:
 			if val, ok := engine.SoleValue(x.X); ok {
-				return find(val)
+				find(val)
 			}
 		case *ssa.Phi:
 			for _, e := range x.Edges {
-				if ctx := find(e); ctx != nil {
-					return ctx
-				}
+				find(e)
 			}
 		case *ssa.Call:
 			// A helper, such as c.newRequest(ctx, path), also gives its context to the request.
 			if ctx := contextArg(&x.Call); ctx != nil {
-				return ctx
-			}
-			if i := slices.IndexFunc(x.Call.Args, func(arg ssa.Value) bool { return isRequest(arg.Type()) }); i >= 0 {
-				return find(x.Call.Args[i])
+				out = append(out, ctx)
+			} else if i := slices.IndexFunc(x.Call.Args, func(arg ssa.Value) bool { return isRequest(arg.Type()) }); i >= 0 {
+				find(x.Call.Args[i])
 			}
 		}
-		return nil
 	}
-	return find(req)
+	find(req)
+	return out
 }
 
 // maxContextDepth is the number of steps to the function that made a context.
@@ -213,25 +218,34 @@ func cancels(instr ssa.Instruction, made *ssa.Call) bool {
 	if isCancel(call.Common().Value) {
 		return true
 	}
+	// A closure must call it on each path.
 	lit, ok := call.Common().Value.(*ssa.MakeClosure)
-	return ok && slices.ContainsFunc(lit.Fn.(*ssa.Function).Blocks[0].Instrs, func(inner ssa.Instruction) bool {
-		call, ok := inner.(*ssa.Call)
-		return ok && isCancel(call.Call.Value)
+	if !ok {
+		return false
+	}
+	return !slices.ContainsFunc(lit.Fn.(*ssa.Function).Blocks, func(b *ssa.BasicBlock) bool {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		return ok && b != b.Parent().Recover && reachesFromEntry(b.Parent(), ret, func(inner ssa.Instruction) bool {
+			call, ok := inner.(*ssa.Call)
+			return ok && isCancel(call.Call.Value)
+		}, nil)
 	})
 }
 
 func (c *checker) checkBound(fn *ssa.Function, v bound) {
 	a := acquired(v.call)
-	if v.ctx == nil || a.value == nil {
+	if a.value == nil {
 		return
 	}
-	for _, made := range cancelers(v.ctx) {
-		if made.Parent() != fn {
-			return
-		}
-		if cancel, use := c.useAfterCancel(fn, v, a, made); use != nil {
-			c.reportAfterCancel(fn, v, cancel, use)
-			return
+	for _, ctx := range v.ctxs {
+		for _, made := range cancelers(ctx) {
+			if made.Parent() != fn {
+				break
+			}
+			if cancel, use := c.useAfterCancel(fn, v, a, made); use != nil {
+				c.reportAfterCancel(fn, v, cancel, use)
+				return
+			}
 		}
 	}
 }
@@ -253,8 +267,8 @@ func (c *checker) useAfterCancel(fn *ssa.Function, v bound, a acquisition, made 
 			}
 		}
 	}
-	if flow.unknown {
-		return nil, nil // the function can read the body and replace it
+	if flow.closed || flow.unknown {
+		return nil, nil // the caller cannot read the value, or the function can read the body and replace it
 	}
 	failed := a.nothingAfter()
 	for _, ret := range flow.returns {
@@ -275,6 +289,7 @@ func (c *checker) useAfterCancel(fn *ssa.Function, v bound, a acquisition, made 
 type boundFlow struct {
 	reads   []ssa.Instruction // the instructions that need the context
 	returns []ssa.Instruction // the returns that give the value to the caller
+	closed  bool              // a deferred call closes the value
 	unknown bool              // other code gets the value, or its body has a new value
 }
 
@@ -341,14 +356,18 @@ func (c *checker) boundCall(flow *boundFlow, call ssa.CallInstruction, v ssa.Val
 	callee := calleeOf(common)
 	value, isCall := call.(*ssa.Call)
 	if callee == nil || !isCall {
-		flow.unknown = flow.unknown || !isRelease(callee)
+		if _, deferred := call.(*ssa.Defer); deferred && callee != nil && callee.Name() == "Close" {
+			flow.closed = true
+		} else {
+			flow.unknown = true
+		}
 		return
 	}
-	if common.IsInvoke() && common.Value == v || callee.Signature().Recv() != nil && common.Args[0] == v {
-		if callee.Pkg() != nil && callee.Pkg().Path() == "net/http" || isRelease(callee) {
-			return // such as resp.Cookies()
+	isReceiver := common.Value == v || !common.IsInvoke() && callee.Signature().Recv() != nil && common.Args[0] == v
+	if isReceiver {
+		if !isSafeHTTPResponseMethod(common) && !needsNoContext[callee.Name()] {
+			flow.reads = append(flow.reads, call)
 		}
-		flow.reads = append(flow.reads, call)
 		return
 	}
 	switch {
@@ -367,9 +386,11 @@ func (c *checker) boundCall(flow *boundFlow, call ssa.CallInstruction, v ssa.Val
 	}
 }
 
-// isRelease reports whether a method only ends the use of a value.
-func isRelease(method *types.Func) bool {
-	return method != nil && slices.Contains([]string{"Close", "CloseSend", "Commit", "Rollback", "Err"}, method.Name())
+// needsNoContext holds the methods that work after the end of the context: they end the use
+// of a value, or give data that is in memory.
+var needsNoContext = map[string]bool{
+	"Close": true, "CloseSend": true, "Rollback": true, "Err": true,
+	"Trailer": true, "Header": true, "Context": true, "Columns": true, "Attrs": true,
 }
 
 // onlyLooksAt reports whether fn uses the response in its parameter i without its body.
@@ -393,10 +414,10 @@ func (c *checker) onlyLooksAt(fn *ssa.Function, i, depth int) bool {
 	})
 }
 
-// callersRead reports whether a caller of fn can need the context of v. The callers in
-// the package that get only the status of a response do not.
+// callersRead reports whether a caller of fn can need the context of v. A caller that gets
+// only the status of a response does not. The callers of an exported function are not known.
 func (c *checker) callersRead(fn *ssa.Function, v bound) bool {
-	if v.name != "response" || fn.Signature.Results().Len() == 0 || pointee(fn.Signature.Results().At(0).Type()) != "net/http.Response" {
+	if v.name != "response" || token.IsExported(fn.Name()) || fn.Signature.Results().Len() == 0 || pointee(fn.Signature.Results().At(0).Type()) != "net/http.Response" {
 		return true
 	}
 	called := false
@@ -433,7 +454,7 @@ func (c *checker) reportAfterCancel(fn *ssa.Function, v bound, cancel, use ssa.I
 	pos := engine.PosOf(use)
 	c.emit(fn, report.RuleAfterCancel, pos, engine.Frame(fn).RelString(c.pass.Pkg),
 		"the "+v.name+" is used after the end of its context",
-		fmt.Sprintf("%s from %s, but it %s; %s after that", what, calleeOf(&v.call.Call).Name(), when, v.reads),
+		fmt.Sprintf("%s from %s, but it %s; after that, %s", what, calleeOf(&v.call.Call).Name(), when, v.reads),
 		[]report.Evidence{
 			{Pos: v.call.Pos(), Label: "the call gives the " + v.name + ", which needs the context"},
 			{Pos: cancel.Pos(), Label: "this call cancels the context", Kind: report.StepConflict},

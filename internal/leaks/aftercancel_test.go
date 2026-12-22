@@ -33,7 +33,7 @@ func (c *client) BadReturn(ctx context.Context, url string) (*http.Response, err
 	if err != nil {
 		return nil, err
 	}
-	return c.http.Do(req) // want "the function returns the response from Do, but it cancels the context when it returns, at p.go:21; a read of its body fails after that"
+	return c.http.Do(req) // want "the function returns the response from Do, but it cancels the context when it returns, at p.go:21; after that, a read of its body fails"
 }
 
 func (c *client) BadWithContext(req *http.Request) (*http.Response, error) {
@@ -101,13 +101,13 @@ func (c *client) BadRead(url string) ([]byte, error) {
 func (c *client) BadRows(ctx context.Context) (*sql.Rows, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	return c.db.QueryContext(ctx, "select 1") // want "Next then returns false, although there are more rows after that"
+	return c.db.QueryContext(ctx, "select 1") // want "after that, a call of Next can return false before the last row"
 }
 
 func (c *client) BadTx(ctx context.Context) (*sql.Tx, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	return c.db.BeginTx(ctx, nil) // want "the database rolls it back"
+	return c.db.BeginTx(ctx, nil) // want "after that, the database rolls it back"
 }
 
 func (c *client) GoodConn(ctx context.Context) (*sql.Conn, error) {
@@ -196,6 +196,61 @@ func (c *client) GoodPing(url string) bool {
 	}
 	defer resp.Body.Close()
 	return resp.StatusCode == 200
+}
+
+type logger interface{ LogStatus(resp *http.Response) }
+
+func (c *client) GoodLog(log logger, url string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	req, _ := c.newRequest(ctx, url)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		cancel()
+		return err
+	}
+	resp.Body.Close()
+	cancel()
+	log.LogStatus(resp)
+	return nil
+}
+
+// The caller cannot read the body, because it is closed.
+func (c *client) GoodClosed(url string) (*http.Response, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	req, _ := c.newRequest(ctx, url)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	return resp, nil
+}
+
+func (c *client) BadWrite(w io.Writer, url string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	req, _ := c.newRequest(ctx, url)
+	resp, err := c.http.Do(req)
+	cancel()
+	if err != nil {
+		return err
+	}
+	return resp.Write(w) // want "the function uses the response"
+}
+
+func (c *client) BadBranch(ctx context.Context, url string, fast bool) (resp *http.Response, err error) {
+	req, _ := c.newRequest(ctx, url)
+	if fast {
+		short, cancel := context.WithTimeout(ctx, time.Second)
+		defer func() {
+			if err != nil {
+				println(url)
+			}
+			cancel()
+		}()
+		req, _ = c.newRequest(short, url)
+	}
+	return c.http.Do(req) // want "the function returns the response"
 }
 
 // Each attempt has its own context.
