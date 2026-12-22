@@ -58,6 +58,7 @@ const (
 	RuleRequestUse          = "request-use-after-return"
 	RuleHTTPBodyLeak        = "http-body-leak"
 	RuleResourceLeak        = "resource-leak"
+	RuleEarlyUse            = "use-before-error-check"
 	RuleDeferInLoop         = "defer-in-loop"
 )
 
@@ -217,6 +218,9 @@ var Rules = []RuleInfo{
 	{RuleResourceLeak, ModuleLeaks, SeverityWarning,
 		"File, root, zip reader, network connection/listener, or database resource that is not closed on a return path",
 		"A database connection, result set, statement, or transaction that is open keeps a connection of the database pool, and an open file, root, zip reader, or network connection/listener keeps a descriptor. Release it on each path, also on the paths that return an error. A defer statement after the error check does this.", ByDefault},
+	{RuleEarlyUse, ModuleLeaks, SeverityError,
+		"Response or resource that the code uses before the error check",
+		"If the call fails, it gives nil and an error. The code uses the value before it examines the error, for example in defer resp.Body.Close(). A method or a field of nil then causes a panic. Move the use after the error check.", OnRequest},
 	{RuleDeferInLoop, ModuleLeaks, SeverityWarning,
 		"defer statement inside an unbounded loop leaks resources until function returns",
 		"Deferred calls run when the enclosing function returns, not at the end of each loop iteration. In an unbounded loop, each iteration accumulates another deferred call on the stack. Move the loop body into a helper function or release the resource explicitly.", ByDefault},

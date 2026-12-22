@@ -1,0 +1,199 @@
+package leaks
+
+import (
+	"fmt"
+	"go/token"
+	"go/types"
+	"slices"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// checkEarlyUses reports a use of a response or a resource that comes before the test of
+// the error, as in
+//
+//	resp, err := http.Get(url)
+//	defer resp.Body.Close()
+//	if err != nil {
+//		return err
+//	}
+//
+// If the call fails, the response is nil, and the use panics.
+func (c *checker) checkEarlyUses() {
+	for _, fn := range c.prog.Funcs {
+		for _, b := range fn.Blocks {
+			if unreachableBlock(b) {
+				continue
+			}
+			for i, instr := range b.Instrs {
+				call, ok := instr.(*ssa.Call)
+				if !ok {
+					continue
+				}
+				if what := c.nilOnFailure(&call.Call); what != "" {
+					c.checkEarlyUse(fn, call, b.Instrs[i+1:], what)
+				}
+			}
+		}
+	}
+}
+
+// nilOnFailure returns the name of the thing that a call opens if the call gives nil for
+// it when it fails, and nil has no methods that work. It returns "" for other calls. A
+// helper function can give something else with its error.
+func (c *checker) nilOnFailure(call *ssa.CallCommon) string {
+	if isHTTPResponseCall(call) || c.getsObject(call) {
+		return "response"
+	}
+	fn := call.StaticCallee()
+	if fn != nil {
+		r := acquirers[fn.RelString(nil)]
+		if r != nil && !nilWorks[types.TypeString(call.Signature().Results().At(0).Type(), nil)] {
+			return r.name
+		}
+		if r != nil || c.helperOf(fn) != nil {
+			return ""
+		}
+	}
+	if r := c.resourceFrom(call); r != nil {
+		return r.name
+	}
+	return ""
+}
+
+// nilWorks holds the types whose methods give an error, or do nothing, for nil. A query of
+// pgx gives a result set that holds the error.
+var nilWorks = map[string]bool{
+	"*os.File":                             true,
+	"*net.TCPConn":                         true,
+	"*net.UDPConn":                         true,
+	"*net.UnixConn":                        true,
+	"*net.IPConn":                          true,
+	"*net.TCPListener":                     true,
+	"*net.UnixListener":                    true,
+	"*github.com/nats-io/nats.go.Conn":     true,
+	"*github.com/minio/minio-go/v6.Object": true,
+	"*github.com/minio/minio-go/v7.Object": true,
+	"github.com/jackc/pgx/v4.Rows":         true,
+	"github.com/jackc/pgx/v5.Rows":         true,
+}
+
+// checkEarlyUse examines the instructions after call in its block. The block ends at the
+// first test.
+func (c *checker) checkEarlyUse(fn *ssa.Function, call *ssa.Call, after []ssa.Instruction, what string) {
+	a := acquired(call)
+	if a.value == nil || a.err == nil {
+		return
+	}
+	failures := nilCheckEdges(a.err, false)
+	if len(failures) == 0 {
+		return
+	}
+	for _, instr := range after {
+		if usesValue(instr, a.err) {
+			return
+		}
+		pos, deferred := panicsOnNil(instr, a.value)
+		if !pos.IsValid() || deferred && !slices.ContainsFunc(failures, returnsAfter) {
+			continue
+		}
+		test := failures[0][0].Instrs[len(failures[0][0].Instrs)-1].(*ssa.If).Cond.Pos()
+		source := calleeOf(&call.Call).Name()
+		consequence := "this code then panics"
+		if deferred {
+			consequence = "this call then panics when the function returns"
+		}
+		c.emit(fn, report.RuleEarlyUse, pos, engine.Frame(fn).RelString(c.pass.Pkg),
+			"the "+what+" is used before the error check",
+			fmt.Sprintf("the %s from %s is nil if the call fails, and %s; move it after the error check at %s", what, source, consequence, c.at(test)),
+			[]report.Evidence{
+				{Pos: call.Pos(), Label: "the call gives the " + what + " and an error here"},
+				{Pos: pos, Label: "the code uses the " + what + " here", Kind: report.StepConflict},
+				{Pos: test, Label: "the code examines the error here"},
+			})
+		return
+	}
+}
+
+// usesValue reports whether instr can examine v, or a variable that holds it.
+func usesValue(instr ssa.Instruction, v ssa.Value) bool {
+	if store, ok := instr.(*ssa.Store); ok && store.Val == v {
+		return false
+	}
+	if load, ok := instr.(*ssa.UnOp); ok && holds(load, v) {
+		return true
+	}
+	return slices.ContainsFunc(instr.Operands(nil), func(op *ssa.Value) bool { return *op == v })
+}
+
+// holds reports whether x is v, or the value of a variable that gets only v.
+func holds(x, v ssa.Value) bool {
+	if x == v {
+		return true
+	}
+	load, ok := x.(*ssa.UnOp)
+	if !ok || load.Op != token.MUL {
+		return false
+	}
+	val, ok := engine.SoleValue(load.X)
+	return ok && val == v
+}
+
+// panicsOnNil returns the position of the code that panics if v is nil when instr runs. For
+// a deferred call that panics at the end of the function, deferred is true.
+func panicsOnNil(instr ssa.Instruction, v ssa.Value) (pos token.Pos, deferred bool) {
+	if field, ok := instr.(*ssa.FieldAddr); ok && holds(field.X, v) {
+		return field.Pos(), false
+	}
+	call, ok := instr.(ssa.CallInstruction)
+	if !ok {
+		return token.NoPos, false
+	}
+	common := call.Common()
+	if common.IsInvoke() {
+		if holds(common.Value, v) {
+			return call.Pos(), false
+		}
+		return token.NoPos, false
+	}
+	_, deferred = instr.(*ssa.Defer)
+	if callee := common.StaticCallee(); callee != nil && callee.Signature.Recv() != nil && len(common.Args) > 0 && holds(common.Args[0], v) {
+		return call.Pos(), deferred
+	}
+	if closure, ok := common.Value.(*ssa.MakeClosure); ok && deferred {
+		for _, inner := range closure.Fn.(*ssa.Function).Blocks[0].Instrs {
+			if at, _ := panicsOnNil(inner, v); at.IsValid() {
+				return at, true
+			}
+		}
+	}
+	return token.NoPos, false
+}
+
+// returnsAfter reports whether the function can return after the edge e. A program that
+// stops, as with log.Fatal, does not run the deferred calls.
+func returnsAfter(e edge) bool {
+	seen := make(map[*ssa.BasicBlock]bool)
+	var visit func(b *ssa.BasicBlock) bool
+	visit = func(b *ssa.BasicBlock) bool {
+		if seen[b] {
+			return false
+		}
+		seen[b] = true
+		for _, instr := range b.Instrs {
+			switch x := instr.(type) {
+			case *ssa.Return:
+				return true
+			case *ssa.Call:
+				if isNoReturnCall(x) {
+					return false
+				}
+			}
+		}
+		return slices.ContainsFunc(b.Succs, visit)
+	}
+	return visit(e[1])
+}
