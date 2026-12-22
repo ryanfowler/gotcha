@@ -378,19 +378,32 @@ func sameValue(a, b ssa.Value) bool {
 	return false
 }
 
-// sentinelError returns the package variable that v is loaded from, if it holds an
-// error, such as io.EOF. Such a variable is not nil, and no code changes it. It returns
-// nil if v is another value.
+// sentinelError returns the package variable that v is loaded from, if it is a sentinel
+// error, such as io.EOF, or nil. By convention, code does not change such a variable. The
+// name shows a sentinel of another package. A variable of this package must also get its
+// value in its declaration, because a variable without a value is nil.
 func sentinelError(v ssa.Value) *ssa.Global {
 	load, ok := v.(*ssa.UnOp)
 	if !ok || load.Op != token.MUL || !types.Identical(load.Type(), types.Universe.Lookup("error").Type()) {
 		return nil
 	}
 	global, _ := load.X.(*ssa.Global)
-	if global == nil || !strings.HasPrefix(strings.ToLower(global.Name()), "err") && global.Name() != "EOF" {
+	if global == nil || !strings.HasPrefix(strings.ToLower(global.Name()), "err") && global.Name() != "EOF" ||
+		global.Pkg == load.Parent().Pkg && !declaredWithValue(global) {
 		return nil
 	}
 	return global
+}
+
+// declaredWithValue reports whether the declaration of a package variable gives it a
+// value that is not nil.
+func declaredWithValue(global *ssa.Global) bool {
+	return slices.ContainsFunc(global.Pkg.Func("init").Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			store, ok := instr.(*ssa.Store)
+			return ok && store.Addr == global && !isNilConst(store.Val)
+		})
+	})
 }
 
 // unchangedVariable returns the local variable, and the path of fields in it, that

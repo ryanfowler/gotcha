@@ -303,7 +303,7 @@ type Store interface {
 
 func Logs(name string) (io.ReadCloser, error) { return nil, nil }
 `,
-		"example.com/compress/zstd/zstd.go": `package zstd
+		"example.com/codec/zstd/zstd.go": `package zstd
 
 import "io"
 
@@ -314,7 +314,7 @@ func NewReader(r io.Reader) (io.ReadCloser, error) { return nil, nil }
 import (
 	"io"
 
-	"example.com/compress/zstd"
+	"example.com/codec/zstd"
 	"example.com/store"
 )
 
@@ -392,4 +392,28 @@ func GoodKept(s store.Store, key string) (*request, error) {
 	}
 	defer cleanup()
 	analysistest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleResourceLeak: true}}), "example.com/p")
+}
+
+// TestSentinelError checks that an error that is equal to a sentinel error is not nil.
+func TestSentinelError(t *testing.T) {
+	runRule(t, report.RuleResourceLeak, `package p
+
+import (
+	"errors"
+	"os"
+)
+
+var errStop = errors.New("stop")
+
+func GoodSentinel(path string) (*os.File, error) {
+	f, err := os.Open(path)
+	if err == errStop {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return f, nil
+}
+`)
 }

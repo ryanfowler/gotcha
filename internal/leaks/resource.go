@@ -170,26 +170,35 @@ var acquirers = map[string]*resource{
 
 // resourceFrom returns the resource that a call gives to its caller, or nil. A function
 // outside the standard library with the results (io.ReadCloser, error) opens something,
-// such as a log or an object of a store, and its type tells the caller to close it. A
-// function of this package can give such a type to data in memory.
+// such as a log or an object of a store, and its type tells the caller to close it. The
+// same is true for an interface method. But a function that gets a reader only decorates it,
+// as a decompressor does, and a function of this package can give such a type to data in
+// memory.
 func (c *checker) resourceFrom(call *ssa.CallCommon) *resource {
-	callee := calleeOf(call)
-	if callee == nil || callee.Pkg() == nil {
-		return nil
-	}
 	if fn := call.StaticCallee(); fn != nil {
 		if r := acquirers[fn.RelString(nil)]; r != nil {
 			return r
 		}
 	}
+	callee := calleeOf(call)
+	if callee == nil || callee.Pkg() == nil || slices.ContainsFunc(call.Args, func(arg ssa.Value) bool { return isReader(arg.Type()) }) {
+		return nil
+	}
 	domain, _, _ := strings.Cut(callee.Pkg().Path(), "/")
 	results := call.Signature().Results()
-	if !strings.Contains(domain, ".") || callee.Pkg() == c.pass.Pkg && !call.IsInvoke() || strings.Contains(callee.Pkg().Path(), "compress") ||
+	if !strings.Contains(domain, ".") || callee.Pkg() == c.pass.Pkg && !call.IsInvoke() ||
 		results.Len() != 2 || types.TypeString(results.At(0).Type(), nil) != "io.ReadCloser" ||
 		!types.Identical(results.At(1).Type(), types.Universe.Lookup("error").Type()) {
 		return nil
 	}
 	return openReader
+}
+
+// isReader reports whether t has the method Read of an io.Reader.
+func isReader(t types.Type) bool {
+	m, _, _ := types.LookupFieldOrMethod(t, false, nil, "Read")
+	fn, ok := m.(*types.Func)
+	return ok && fn.Signature().Params().Len() == 1 && fn.Signature().Results().Len() == 2
 }
 
 // calleeOf returns the function or the interface method that the code calls by name,
@@ -252,7 +261,8 @@ func (c *checker) checkResource(fn *ssa.Function, call *ssa.Call, r *resource) {
 	}
 	a.unused = len(*a.value.Referrers()) == 0
 	if a.unused && r == openReader {
-		return // the code knows that there is nothing to read
+		c.traceAt(call.Pos(), "resource-leak: %s from %s silent (the code does not use the reader, so it can know that there is nothing to read)", r.name, source)
+		return
 	}
 	uses.visit(a.value, true)
 	if r == statement {
