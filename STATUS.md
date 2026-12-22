@@ -545,7 +545,7 @@ or the main function returns first. It has 20 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 20 was in correct code (5%), and that pattern got a correction.
 
-Four rules of this work are opt-in:
+Seven rules of this work are opt-in:
 
 - `wait-with-lock`: a function holds a mutex while it waits for a goroutine that needs the
   same mutex. It has one finding in the local corpus, a real deadlock in consul
@@ -562,6 +562,17 @@ Four rules of this work are opt-in:
   request when the handler returns. On 123 projects of the earlier first runs it has 2
   findings, and both are real defects (Backhaul and rreading-glasses). It needs more
   findings before it can become a default.
+
+- `use-before-error-check`: the code uses a response, a connection, or a similar value before
+  it examines the error. The first runs gave 11 findings from 7 projects, and all are real
+  defects. It needs 20 findings before it can become a default.
+- `use-after-cancel`: the code cancels a context, and then uses or returns a response, a
+  result set, or a stream that needs it. On 49 projects that contain such calls, and on
+  tailscale, it has 5 findings, and all are real defects.
+- `ended-context`: a call gets a context that already ended. The rule ran on 132 projects that
+  contain a similar pattern, and 108 of them gave a result. After corrections, it has 4
+  findings, and all are real defects (2 in clickhouse-backup, and 1 each in go-hass-agent and
+  venus). The same analysis now also finds more calls for `shutdown-without-wait`.
 
 ### Rules that the user names
 
