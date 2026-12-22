@@ -89,7 +89,24 @@ func newData(pkg *ssa.Package, files []*ast.File) *data {
 			d.generated[pkg.Prog.Fset.Position(f.FileStart).Filename] = true
 		}
 	}
+	// The function that sets the package variables is not in the source.
+	if init := pkg.Func("init"); init != nil {
+		for _, b := range init.Blocks {
+			for _, instr := range b.Instrs {
+				if store, ok := instr.(*ssa.Store); ok {
+					d.noteCapacity(store)
+				}
+			}
+		}
+	}
 	return d
+}
+
+// noteCapacity records a variable that gets a slice with spare capacity.
+func (d *data) noteCapacity(store *ssa.Store) {
+	if engine.GivesSpareCapacity(store) {
+		d.roomy[variableName(store.Addr)] = true
+	}
 }
 
 // result returns the data with a write that can be a defect.
@@ -183,58 +200,6 @@ func variableName(v ssa.Value) string {
 	return ""
 }
 
-// hasRoom reports whether a new slice can have spare capacity: append, and the
-// conversion of a string, get a block of memory that can be too large.
-func hasRoom(v ssa.Value, seen map[ssa.Value]bool) bool {
-	if seen[v] {
-		return false
-	}
-	seen[v] = true
-	switch x := v.(type) {
-	case *ssa.Call:
-		b, ok := x.Call.Value.(*ssa.Builtin)
-		return ok && b.Name() == "append" && !fitsExactly(x)
-	case *ssa.Convert:
-		_, constant := x.X.(*ssa.Const)
-		return !constant
-	case *ssa.MakeSlice:
-		return x.Len != x.Cap
-	case *ssa.Slice:
-		return hasRoom(x.X, seen)
-	case *ssa.Phi:
-		return slices.ContainsFunc(x.Edges, func(e ssa.Value) bool { return hasRoom(e, seen) })
-	}
-	return false
-}
-
-// fitsExactly reports whether a call of append makes a slice without spare
-// capacity. This is so if the first slice is empty, and the new elements fill a
-// block of memory. The function assumes that a variable is empty if the call is
-// not in a loop.
-func fitsExactly(call *ssa.Call) bool {
-	if len(call.Call.Args) != 2 || repeats(call) {
-		return false
-	}
-	switch first := call.Call.Args[0].(type) {
-	case *ssa.Const:
-	case *ssa.UnOp:
-		if variableName(first) == "" {
-			return false
-		}
-	default:
-		return false
-	}
-	added, ok := call.Call.Args[1].(*ssa.Slice)
-	if !ok {
-		return false
-	}
-	array, ok := deref(added.X.Type()).Underlying().(*types.Array)
-	return ok && engine.Sized(array) && slices.Contains(blockSizes, types.SizesFor("gc", "amd64").Sizeof(array))
-}
-
-// blockSizes are the sizes of the small blocks of memory that Go allocates.
-var blockSizes = []int64{8, 16, 24, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256}
-
 // assignsBack reports whether the code stores the slice v in object.
 func assignsBack(v ssa.Value, object report.Object, seen map[ssa.Value]bool) bool {
 	if seen[v] {
@@ -300,9 +265,7 @@ func (d *data) function(fi *lockset.FuncInfo) {
 			case *ssa.Call:
 				d.extend(fi, x, locks)
 			case *ssa.Store:
-				if hasRoom(x.Val, make(map[ssa.Value]bool)) {
-					d.roomy[variableName(x.Addr)] = true
-				}
+				d.noteCapacity(x)
 			}
 		}
 	}

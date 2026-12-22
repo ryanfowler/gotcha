@@ -32,12 +32,15 @@ var (
 	allOf       = array[:4]
 	sameLen     = defaultRoot[:len(defaultRoot)]
 	max         = array[:2:2]
+	noElements  = append(defaultRoot)
+	oneMore     = append(defaultRoot, "c")
+	current     []string
 )
 
 func SetRoot(name string) { root = append([]string{name}, defaultRoot...) }
 
 func Key(parts ...string) string {
-	chain := append(root, parts...) // want "append can write to the array of the package variable root, .* the assignment at pkgappend.go:24 can give root spare capacity"
+	chain := append(root, parts...) // want "append can write to the array of the package variable root, .* the assignment at pkgappend.go:27 can give root spare capacity"
 	return strings.Join(chain, "/")
 }
 
@@ -61,8 +64,20 @@ func Exact(part string) ([]string, []string) {
 }
 
 func AlsoExact(part string) {
-	print(append(exactMake, part), append(allOf, part), append(sameLen, part), append(max, part))
+	print(append(exactMake, part), append(allOf, part), append(sameLen, part), append(max, part), append(noElements, part))
 }
+
+func OneMore(part string) []string {
+	return append(oneMore, part) // want "append can write to the array of the package variable oneMore"
+}
+
+// Each call sets the variable.
+func SetsFirst(part string) []string {
+	setCurrent()
+	return append(current, part)
+}
+
+func setCurrent() { current = append([]string{part[0]}, defaultRoot...) }
 
 // The function clips or copies the slice.
 func Clipped(part string) ([]string, []string, []string) {

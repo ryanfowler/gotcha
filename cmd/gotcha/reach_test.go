@@ -240,6 +240,10 @@ var (
 	underTest = os.Getenv("DEMO_TEST") != ""
 	recorded  []string
 
+	pages    = []string{"base", "head", "menu"}
+	allPages = append(pages, "monitor")
+	samePage = append(pages)
+
 	serviceOnce, configOnce, resetOnce, panicOnce sync.Once
 	service, config, reset, panicky               *account
 )
@@ -288,7 +292,7 @@ func main() {
 		"/visit": s.visit, "/found": s.visitFound, "/taken": s.visitTaken, "/nottaken": s.visitNotTaken, "/copy": s.changeCopy,
 		"/full": s.full, "/record": s.record, "/prepare": s.prepare,
 		"/debug": s.unlessDebug, "/empty": s.ifEmpty,
-		"/service": useService, "/config": useConfig, "/reset": useReset, "/panic": usePanic,
+		"/service": useService, "/config": useConfig, "/reset": useReset, "/page": page, "/same": same, "/panic": usePanic,
 		"/mixed": s.mixedFree, "/mixedlocked": s.mixedLocked,
 	} {
 		http.HandleFunc(path, h)
@@ -368,6 +372,14 @@ func useConfig(w http.ResponseWriter, r *http.Request) {
 		config = &account{}
 	}
 }
+
+// Two requests can write their names to one element of allPages.
+func page(w http.ResponseWriter, r *http.Request) { load(append(allPages, r.URL.Path)) }
+
+// The slice has no spare capacity.
+func same(w http.ResponseWriter, r *http.Request) { load(append(samePage, r.URL.Path)) }
+
+func load(names []string) { println(len(names)) }
 
 func useReset(w http.ResponseWriter, r *http.Request) {
 	resetOnce.Do(func() {
@@ -505,7 +517,7 @@ func (s *server) ignore(w http.ResponseWriter, r *http.Request) {
 		t.Fatalf("%v\n%s%s", err, out, errOut)
 	}
 	lazy := map[string]bool{"(*State).Lazy": true, "useConfig": true, "useReset": true, "usePanic": true}
-	likely := map[string]bool{"useReset": true, "usePanic": true, "(*State).Lazy": true, "useConfig": true, "(*server).hash": true, "(account).sum": true, "(*server).visit": true, "(*server).visitFound": true, "(*user).miss": true}
+	likely := map[string]bool{"page": true, "useReset": true, "usePanic": true, "(*State).Lazy": true, "useConfig": true, "(*server).hash": true, "(account).sum": true, "(*server).visit": true, "(*server).visitFound": true, "(*user).miss": true}
 	want := map[string]string{ // the function to the consequence
 		"(*server).hash":        report.ConsequenceCorruption,
 		"(account).sum":         report.ConsequenceCorruption,
@@ -517,6 +529,7 @@ func (s *server) ignore(w http.ResponseWriter, r *http.Request) {
 		"(*State).Lazy":         report.ConsequenceWrong,
 		"useConfig":             report.ConsequenceWrong,
 		"useReset":              report.ConsequenceWrong,
+		"page":                  report.ConsequenceCorruption,
 		"usePanic":              report.ConsequenceWrong,
 		"(*server).global":      report.ConsequenceWrong,
 		"(*server).unlessDebug": report.ConsequenceWrong,
