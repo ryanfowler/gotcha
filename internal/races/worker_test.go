@@ -398,7 +398,12 @@ func Serve` + typ + `(in []int) { (&` + typ + `{}).serve(in) }
 		"p/p.go": "package p\n\nvar names []string\n" +
 			src("once", guard, "") +
 			bad(src("again", "", "")) +
-			bad(src("other", "if len(names) != 0 {\n\t\t\t\treturn\n\t\t\t}", "")),
+			bad(src("other", "if len(names) != 0 {\n\t\t\t\treturn\n\t\t\t}", "")) +
+			// Other code can set the pointer to nil.
+			bad(src("mayBeNil", guard, "")) + "func (t *mayBeNil) load() { t.conn = find() }\nfunc find() *int { return nil }\n" +
+			bad(src("address", guard, "")) + "var kept **int\nfunc (t *address) keep() { kept = &t.conn }\n" +
+			bad(src("whole", guard, "")) + "func (t *whole) clear() { *t = whole{} }\n" +
+			src("dialed", guard, "") + "func (t *dialed) dial() {\n\tconn, err := dial()\n\tif err != nil {\n\t\treturn\n\t}\n\tif t.id > 1 {\n\t\tconn = wrap(conn)\n\t}\n\tt.conn = conn\n\tstop = func() { println(conn) }\n}\nvar stop func()\nfunc wrap(n *int) *int { m := *n; return &m }\nfunc dial() (*int, error) { return new(int), nil }\n",
 	})
 	if err != nil {
 		t.Fatal(err)

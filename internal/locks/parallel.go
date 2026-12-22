@@ -303,10 +303,13 @@ func (s *schedule) startedOnce(fn *ssa.Function) bool {
 
 // startsNewObject reports whether the go statement site gives the goroutine an
 // object that its function makes.
-func startsNewObject(site ssa.Instruction) bool {
+func startsNewObject(site ssa.Instruction) bool { return newObjectOf(site) != nil }
+
+// newObjectOf returns the object that startsNewObject finds, or nil.
+func newObjectOf(site ssa.Instruction) *ssa.Alloc {
 	call, ok := site.(ssa.CallInstruction)
 	if !ok {
-		return false
+		return nil
 	}
 	common := call.Common()
 	values := append([]ssa.Value{common.Value}, common.Args...)
@@ -316,10 +319,10 @@ func startsNewObject(site ssa.Instruction) bool {
 			continue
 		}
 		if alloc, ok := engine.ObjectRoot(values[i]).(*ssa.Alloc); ok && alloc.Heap && alloc.Parent() == site.Parent() {
-			return true
+			return alloc
 		}
 	}
-	return false
+	return nil
 }
 
 // inLoop reports whether block b can run again after it runs.

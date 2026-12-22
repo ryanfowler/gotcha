@@ -288,7 +288,7 @@ analysis gave a report for 126 of them:
 | `resource-leak` | 66 | 2 (3%) | 2 |
 | `atomic-align-32`, `readonly-mutation`, `defer-in-loop` | 8 | 0 | 0 |
 | `shutdown-without-wait` (opt-in) | 5 | 0 | 0 |
-| `missing-signal` (opt-in) | 4 | 4 | 0 |
+| `missing-signal` (opt-in) | 4 | 0 | 0 |
 | `lazy-init-race`, `lock-order-inversion`, `wait-with-lock` (opt-in) | 4 | 0 | 0 |
 | `write-through-shallow-copy` (opt-in) | 1 | 0 | 1 |
 
@@ -298,8 +298,6 @@ The rate of the race and lock rules is 7% (3 of 46). These causes got a correcti
   the field that the function tests first (casvisor).
 - Two tests of the same field of a local struct. The field does not change, and thus both
   tests have the same result (chihaya, 2 `resource-leak` findings).
-- A `WaitGroup` that more than one goroutine can release (k8m, 4 `missing-signal`
-  findings).
 
 These wrong findings stay:
 

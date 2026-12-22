@@ -33,6 +33,8 @@ type store struct {
 	locks   map[string]*sync.Mutex
 	counts  sync.Map
 	closed  bool
+	claimed map[string]bool
+	misses  map[string]int
 }
 
 func (s *store) Update(key, name string) {
@@ -42,7 +44,7 @@ func (s *store) Update(key, name string) {
 	if !ok {
 		e = &entry{files: make(map[string]int)}
 		s.mu.Lock()
-		s.entries[key] = e // want "this store to s.entries can replace the entry that another goroutine made after the lookup at line 28"
+		s.entries[key] = e // want "this store to s.entries can replace the entry that another goroutine made after the lookup at line 30"
 		s.mu.Unlock()
 	}
 	e.add(name)
@@ -192,7 +194,6 @@ func (s *store) Copy(from, to string) {
 	}
 }
 
-// Correct: only one goroutine makes entries.
 // Correct: one goroutine makes the entry, and the others wait for it.
 type pool struct {
 	mu      sync.Mutex
@@ -226,6 +227,148 @@ func (p *pool) Get(key string) *entry {
 	return e
 }
 
+// Correct: a flag tells the other goroutines to leave the entry alone.
+func (s *store) Claim(key string) {
+	s.mu.Lock()
+	_, ok := s.entries[key]
+	claimed := s.claimed[key]
+	s.claimed[key] = true
+	s.mu.Unlock()
+	if ok || claimed {
+		return
+	}
+	e := newEntry()
+	s.mu.Lock()
+	s.entries[key] = e
+	s.mu.Unlock()
+	e.n++
+}
+
+func (s *store) CountMisses(key string) {
+	s.mu.Lock()
+	e, ok := s.entries[key]
+	if !ok {
+		s.misses[key]++
+		s.closed = false
+	}
+	s.mu.Unlock()
+	if !ok {
+		e = newEntry()
+		s.mu.Lock()
+		s.entries[key] = e // want "this store to s.entries can replace the entry"
+		s.mu.Unlock()
+	}
+	e.n++
+}
+
+type request struct{ key string }
+
+func (s *store) FieldKey(r *request) {
+	s.mu.RLock()
+	e, ok := s.entries[r.key]
+	s.mu.RUnlock()
+	if !ok {
+		e = newEntry()
+		s.mu.Lock()
+		s.entries[r.key] = e // want "this store to s.entries can replace the entry"
+		s.mu.Unlock()
+	}
+	e.n++
+}
+
+// Correct: the function changes the key.
+func (s *store) OtherFieldKey(r *request) {
+	s.mu.RLock()
+	e, ok := s.entries[r.key]
+	s.mu.RUnlock()
+	if !ok {
+		r.key = "default"
+		e = newEntry()
+		s.mu.Lock()
+		s.entries[r.key] = e
+		s.mu.Unlock()
+	}
+	e.n++
+}
+
+// Correct: an int and an int64 are different keys.
+func (s *store) TypedKeys() {
+	v, ok := s.counts.Load(int(1))
+	if !ok {
+		v = new(atomic.Int64)
+		s.counts.Store(int64(1), v)
+	}
+	v.(*atomic.Int64).Add(1)
+}
+
+func (s *store) OtherLookups(key string, o *other) {
+	s.mu.RLock()
+	e, ok := s.entries[key]
+	s.mu.RUnlock()
+	if !ok && o.has(key) {
+		s.mu.RLock()
+		_ = s.entries[key]
+		s.mu.RUnlock()
+		s.mu.Lock()
+		_ = s.entries["first"]
+		e = newEntry()
+		s.entries[key] = e // want "this store to s.entries can replace the entry"
+		s.mu.Unlock()
+	}
+	e.n++
+}
+
+type other struct{ entries map[string]int }
+
+func (o *other) has(key string) bool { return o.entries[key] > 0 }
+
+func StartWorkers(n int) {
+	s := &store{entries: make(map[string]*entry)}
+	for range n {
+		go s.work("key")
+	}
+}
+
+func (s *store) work(key string) {
+	s.mu.RLock()
+	e, ok := s.entries[key]
+	s.mu.RUnlock()
+	if !ok {
+		e = newEntry()
+		s.mu.Lock()
+		s.entries[key] = e // want "this store to s.entries can replace the entry"
+		s.mu.Unlock()
+	}
+	e.n++
+}
+
+// Correct: each goroutine has its own object.
+type single struct {
+	mu      sync.RWMutex
+	entries map[string]*entry
+}
+
+func StartSingles(n int) {
+	for range n {
+		s := &single{entries: make(map[string]*entry)}
+		go s.work("key")
+	}
+}
+
+func (s *single) work(key string) {
+	s.mu.RLock()
+	e, ok := s.entries[key]
+	s.mu.RUnlock()
+	if !ok {
+		e = newEntry()
+		s.mu.Lock()
+		s.entries[key] = e
+		s.mu.Unlock()
+	}
+	e.n++
+}
+
+// Correct: only one goroutine makes entries.
 type loop struct {
 	mu      sync.RWMutex
 	entries map[string]*entry

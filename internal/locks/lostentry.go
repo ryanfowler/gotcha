@@ -71,7 +71,7 @@ func (r *runner) checkLostEntries() {
 }
 
 func (r *runner) reportLostEntry(fi *lockset.FuncInfo, lookup, store mapUse, lookups []mapUse) bool {
-	if store.sync != lookup.sync || store.m.Root != lookup.m.Root || store.m.Path != lookup.m.Path || !sameKey(store.key, lookup.key) ||
+	if store.sync != lookup.sync || !sameLocation(store.m, lookup.m) || !sameKey(lookup, store) ||
 		!storesIfMissing(lookup.value, store.instr) || !r.isNew(store.value) ||
 		!r.canInterleave(fi, lookup, store, lookups) || !r.runsTwice(store.instr) {
 		return false
@@ -145,10 +145,15 @@ func variableOf(v ssa.Value) (engine.Location, bool) {
 	return (engine.Locator{}).Locate(v)
 }
 
-// sameKey reports whether two keys have the same value, if no code changes the
-// variables that hold them.
-func sameKey(a, b ssa.Value) bool {
+// sameKey reports whether two uses of a map have the same key. A key that a variable
+// holds is the same if the function does not store to the variable between the uses.
+func sameKey(first, second mapUse) bool {
+	a, b := first.key, second.key
 	for {
+		// An int and an int64 are different keys of a map[any]T.
+		if !types.Identical(a.Type(), b.Type()) {
+			return false
+		}
 		x, okX := a.(*ssa.MakeInterface)
 		y, okY := b.(*ssa.MakeInterface)
 		if !okX || !okY {
@@ -165,7 +170,25 @@ func sameKey(a, b ssa.Value) bool {
 	}
 	x, okX := variableOf(a)
 	y, okY := variableOf(b)
-	return okX && okY && x.Root == y.Root && x.Path == y.Path
+	return okX && okY && sameLocation(x, y) && !storesBetween(first.instr, second.instr, x)
+}
+
+func sameLocation(a, b engine.Location) bool { return a.Root == b.Root && a.Path == b.Path }
+
+// storesBetween reports whether the function can store to l after a and before b.
+func storesBetween(a, b ssa.Instruction, l engine.Location) bool {
+	for _, block := range a.Parent().Blocks {
+		for _, instr := range block.Instrs {
+			store, ok := instr.(*ssa.Store)
+			if !ok {
+				continue
+			}
+			if to, ok := (engine.Locator{}).Locate(store.Addr); ok && sameLocation(to, l) && runsAfter(a, store, nil) && runsAfter(store, b, nil) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // storesIfMissing reports whether a condition on the result of a lookup decides
@@ -181,6 +204,8 @@ func storesIfMissing(result ssa.Value, at ssa.Instruction) bool {
 			decides = decides || partOf(cmp.X, result)
 		} else if found, ok := cond.(*ssa.Extract); ok && !holds && found.Index == 1 {
 			decides = decides || partOf(found, result)
+		} else if cond == result && !holds {
+			decides = true // the value of a map[K]bool
 		}
 	})
 	return decides
@@ -222,38 +247,55 @@ func (r *runner) isNew(v ssa.Value) bool {
 }
 
 // reserves reports whether the function, before it releases the lock of lookup, records
-// that it makes the entry:
+// that it makes the entry, and stores the entry only if no other goroutine had recorded
+// this:
 //
 //	if s.making[key] { ... } // another goroutine makes the entry
 //	s.making[key] = true
 //	s.mu.Unlock()
 //
 // The other goroutines then wait, or leave the entry alone.
-func reserves(fi *lockset.FuncInfo, lookup, store mapUse) bool {
+func reserves(fi *lockset.FuncInfo, lookup, store mapUse, lookups []mapUse) bool {
 	released := func(instr ssa.Instruction) bool {
 		return slices.ContainsFunc(fi.Releases, func(l *lockset.LockRelease) bool { return !l.IsDefer && l.Instr == instr })
 	}
-	for _, b := range fi.Fn.Blocks {
-		for _, instr := range b.Instrs {
-			switch x := instr.(type) {
-			case *ssa.MapUpdate:
-				if instr == store.instr {
-					continue
+	// records reports whether the function sets the variable or the map at l.
+	records := func(l engine.Location) bool {
+		for _, b := range fi.Fn.Blocks {
+			for _, instr := range b.Instrs {
+				var to engine.Location
+				var ok bool
+				switch x := instr.(type) {
+				case *ssa.MapUpdate:
+					to, ok = variableOf(x.Map)
+				case *ssa.Store:
+					to, ok = (engine.Locator{}).Locate(x.Addr)
 				}
-			case *ssa.Store:
-				if _, local := x.Addr.(*ssa.Alloc); local || !types.Identical(x.Val.Type().Underlying(), types.Typ[types.Bool]) {
-					continue
+				if ok && sameLocation(to, l) && instr != store.instr && runsAfter(lookup.instr, instr, nil) &&
+					engine.Reaches(lookup.instr, instr, released, nil) {
+					return true
 				}
-			default:
-				continue
-			}
-			if runsAfter(lookup.instr, instr, nil) && runsAfter(instr, store.instr, nil) &&
-				engine.Reaches(lookup.instr, instr, released, nil) {
-				return true
 			}
 		}
+		return false
 	}
-	return false
+	for _, l := range lookups {
+		if !sameLocation(l.m, store.m) && storesIfMissing(l.value, store.instr) && records(l.m) {
+			return true
+		}
+	}
+	found := false
+	engine.Conditions(store.instr, func(branch *ssa.If, _ bool) {
+		cond := branch.Cond
+		if not, ok := cond.(*ssa.UnOp); ok && not.Op == token.NOT {
+			cond = not.X
+		}
+		if flag, ok := cond.(*ssa.UnOp); ok && flag.Op == token.MUL && !found {
+			l, ok := variableOf(flag)
+			found = ok && records(l)
+		}
+	})
+	return found
 }
 
 // canInterleave reports whether another goroutine can store an entry between lookup
@@ -291,20 +333,35 @@ func (r *runner) canInterleave(fi *lockset.FuncInfo, lookup, store mapUse, looku
 		}
 		guarded = guarded || mode == facts.LockExclusive
 	}
-	if !guarded || reserves(fi, lookup, store) {
+	if !guarded || reserves(fi, lookup, store, lookups) {
 		return false
 	}
 	if store.sync {
 		return true
 	}
-	// again reports whether instr looks in the map.
+	// again reports whether instr looks for the entry under the lock of the store.
 	again := func(instr ssa.Instruction) bool {
-		if call, ok := instr.(ssa.CallInstruction); ok {
-			return usesMap(call.Common().StaticCallee(), store.m)
+		looks := false
+		if call, ok := instr.(*ssa.Call); ok {
+			looks = usesMap(&call.Call, store.m)
+		} else {
+			looks = instr != lookup.instr && slices.ContainsFunc(lookups, func(l mapUse) bool {
+				return l.instr == instr && sameLocation(l.m, store.m) && sameKey(l, store)
+			})
 		}
-		return instr != lookup.instr && slices.ContainsFunc(lookups, func(l mapUse) bool {
-			return l.instr == instr && l.m.Root == store.m.Root && l.m.Path == store.m.Path
-		})
+		if !looks {
+			return false
+		}
+		at, ok := lockPoint(fi, instr)
+		if !ok {
+			return true
+		}
+		for k, mode := range at.Locks {
+			if mode == facts.LockExclusive && to.Locks[k] == facts.LockExclusive {
+				return true
+			}
+		}
+		return false
 	}
 	return slices.ContainsFunc(fi.Releases, func(l *lockset.LockRelease) bool {
 		return !l.IsDefer && to.Locks[l.Key] == facts.LockExclusive && l.Instr.Parent() == fi.Fn &&
@@ -325,9 +382,14 @@ func lockPoint(fi *lockset.FuncInfo, instr ssa.Instruction) (lockset.Point, bool
 	return lockset.Point{}, false
 }
 
-// usesMap reports whether fn looks in a map with the same path as m, such as .entries.
-func usesMap(fn *ssa.Function, m engine.Location) bool {
-	if fn == nil {
+// usesMap reports whether call is a helper, such as s.has(key), that gets the object of
+// the map m and looks in a map with the same path.
+func usesMap(call *ssa.CallCommon, m engine.Location) bool {
+	fn := call.StaticCallee()
+	if fn == nil || !slices.ContainsFunc(call.Args, func(arg ssa.Value) bool {
+		l, ok := variableOf(arg)
+		return ok && l.Root == m.Root
+	}) {
 		return false
 	}
 	for _, b := range fn.Blocks {
@@ -351,7 +413,14 @@ func (r *runner) runsTwice(at ssa.Instruction) bool {
 			}
 			continue
 		}
-		started += len(r.schedule().starts[root.fn])
+		for _, start := range r.schedule().starts[root.fn] {
+			started++
+			// Each iteration of a loop starts a goroutine, with its own object if the
+			// loop also makes the object.
+			if object := newObjectOf(start.Instr); inLoop(start.Instr.Block()) && (object == nil || !inLoop(object.Block())) {
+				started++
+			}
+		}
 	}
 	return started > 1
 }
