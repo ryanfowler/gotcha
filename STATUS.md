@@ -460,6 +460,7 @@ correct patterns got a correction:
 - A function looks for the entry of a `sync.Map` again under the lock of the store (done-hub,
   queqiao).
 - An assertion of the package testify stops a test if a call gave no error (goshs).
+- Each iteration of a loop gives a goroutine the address of another element (mobilecli).
 
 These wrong findings stay:
 
@@ -469,8 +470,6 @@ These wrong findings stay:
   opened the file (goshs, 3 findings).
 - `lock-order-inversion` reports a copy of `crypto/tls` (howsmyssl). A flag separates the two
   orders, as in mosn.
-- `goroutine-race` does not know that each iteration of a loop gives the goroutine the address
-  of another element (mobilecli).
 
 `resource-leak` also knows the connections, clients, and cursors of common packages, such as
 gRPC, WebSocket, SSH, AMQP, etcd, and MongoDB. On 24 local projects and 84 projects of the
