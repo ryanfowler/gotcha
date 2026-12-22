@@ -180,6 +180,9 @@ func (c *checker) resourceFrom(call *ssa.CallCommon) *resource {
 		if r := acquirers[fn.RelString(nil)]; r != nil {
 			return r
 		}
+		if h := c.helperOf(fn); h != nil {
+			return h.resource
+		}
 	}
 	callee := calleeOf(call)
 	if callee == nil || callee.Pkg() == nil || slices.ContainsFunc(call.Args, func(arg ssa.Value) bool { return isReader(arg.Type()) }) {
@@ -243,35 +246,18 @@ func (c *checker) checkResources() {
 
 func (c *checker) checkResource(fn *ssa.Function, call *ssa.Call, r *resource) {
 	source := calleeOf(&call.Call).Name()
-	a := acquisition{call: call}
-	for _, ref := range *call.Referrers() {
-		if ext, ok := ref.(*ssa.Extract); ok && ext.Index == 0 {
-			a.value = ext
-		} else if ok && ext.Index == call.Type().(*types.Tuple).Len()-1 {
-			a.err = ext
-		}
-	}
+	a := acquired(call)
 	if a.value == nil {
 		c.traceAt(call.Pos(), "resource-leak: %s from %s silent (disproven: return value ignored)", r.name, source)
 		return
-	}
-	uses := resourceUses{
-		resource:    r,
-		fn:          fn,
-		acquisition: &a,
-		seen:        make(map[ssa.Value]bool),
-		phiScopes:   make(map[*ssa.Phi]*phiScope),
-		visitedFn:   map[*ssa.Function]bool{fn: true},
 	}
 	a.unused = len(*a.value.Referrers()) == 0
 	if a.unused && r == openReader {
 		c.traceAt(call.Pos(), "resource-leak: %s from %s silent (the code does not use the reader, so it can know that there is nothing to read)", r.name, source)
 		return
 	}
-	uses.visit(a.value, true)
-	if r == statement {
-		a.addCloses(call.Call.Args[0])
-	}
+	c.inspectResource(fn, &a, r)
+	a.endless = c.endlessEdges(fn)
 	out := a.analyzeLeak(fn)
 	if out.witness == nil {
 		if c.cfg.Trace != nil {
@@ -285,6 +271,9 @@ func (c *checker) checkResource(fn *ssa.Function, call *ssa.Call, r *resource) {
 	}
 	pos := out.witness.pos
 	evidence := []report.Evidence{{Pos: call.Pos(), Label: "the function gets the " + r.name + " here", Kind: report.StepConflict}}
+	if at := c.helperPos(call); at.IsValid() {
+		evidence = append([]report.Evidence{{Pos: at, Label: source + " opens the " + r.name + " here"}}, evidence...)
+	}
 	where := ""
 	if pos.IsValid() {
 		where = " at " + c.at(pos)
@@ -299,6 +288,22 @@ func (c *checker) checkResource(fn *ssa.Function, call *ssa.Call, r *resource) {
 		r.name+" is not closed on each path",
 		fmt.Sprintf("the %s from %s is not closed if the function returns%s; %s", r.name, source, where, fix),
 		evidence)
+}
+
+// inspectResource adds to a what fn does with the resource r that a gives.
+func (c *checker) inspectResource(fn *ssa.Function, a *acquisition, r *resource) {
+	uses := resourceUses{
+		resource:    r,
+		fn:          fn,
+		acquisition: a,
+		seen:        make(map[ssa.Value]bool),
+		phiScopes:   make(map[*ssa.Phi]*phiScope),
+		visitedFn:   map[*ssa.Function]bool{fn: true},
+	}
+	uses.visit(a.value, true)
+	if r == statement {
+		a.addCloses(a.call.Call.Args[0])
+	}
 }
 
 // addCloses adds each close of db, the database that made the statement a. The
@@ -408,10 +413,6 @@ func (u *resourceUses) visit(v ssa.Value, own bool) {
 				u.acquisition.addUnknown(x, u.activePhi)
 			}
 		case *ssa.Phi:
-			if u.activePhi != nil {
-				u.acquisition.addUnknown(x, u.activePhi)
-				continue
-			}
 			scope, existed := u.phiScopes[x]
 			if !existed {
 				scope = &phiScope{phi: x}
@@ -420,19 +421,14 @@ func (u *resourceUses) visit(v ssa.Value, own bool) {
 				}
 				u.phiScopes[x] = scope
 			}
-			added := false
-			for i, ev := range x.Edges {
-				if ev == v && !slices.Contains(scope.carrying, x.Block().Preds[i]) {
-					scope.carrying = append(scope.carrying, x.Block().Preds[i])
-					added = true
-				}
-			}
-			if existed || !added {
+			scope.add(v, u.activePhi)
+			if existed {
 				continue
 			}
+			before := u.activePhi
 			u.activePhi = scope
 			u.visit(x, own)
-			u.activePhi = nil
+			u.activePhi = before
 		case *ssa.Call:
 			u.call(x, v, own)
 		case *ssa.Defer:

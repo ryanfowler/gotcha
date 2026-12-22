@@ -40,6 +40,13 @@
         "symbol": "http-body-leak",
         "code": "resp, err := client.Do(req) //nolint:gosec // the only SSRF here would be self-sabotage I think",
         "why": "When resp.StatusCode >= 400, the function reads up to 2 MiB of resp.Body and returns an error without closing resp.Body."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "modules/logging/netwriter.go",
+        "symbol": "(*redialerConn).Write",
+        "code": "conn2, err2 := reconn.dial()",
+        "why": "If the write to the new connection fails, the function returns and does not close conn2."
       }
     ]
   },
@@ -613,6 +620,13 @@
         "symbol": "(*LayerMigrator).MigrateTocontainerd",
         "code": "ts, err := l.TarStream()",
         "why": "If content.Writer fails, the function returns and does not close the stream of the layer."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "daemon/logger/loggerutils/logfile.go",
+        "symbol": "NewLogFile",
+        "code": "logFile, err := openFile(logPath, os.O_WRONLY|os.O_APPEND|os.O_CREATE, perms)",
+        "why": "If Seek fails, the function returns and does not close the file."
       }
     ]
   },
@@ -998,6 +1012,20 @@
         "symbol": "(*CAServer).verifyALPNChallenge",
         "code": "conn, err := tls.Dial(\"tcp\", addr, &tls.Config{",
         "why": "verifyALPNChallenge dials a TLS connection and never closes conn on any return path."
+      },
+      {
+        "rule": "http-body-leak",
+        "file": "client/local/local.go",
+        "symbol": "http-body-leak",
+        "code": "res, err := lc.DoLocalRequest(req)",
+        "why": "For the status 403 or 412, the function reads the body, returns an error, and does not close the body."
+      },
+      {
+        "rule": "http-body-leak",
+        "file": "client/local/local.go",
+        "symbol": "http-body-leak",
+        "code": "res, err := lc.doLocalRequestNiceError(req)",
+        "why": "The function returns for a status and does not close the body. 3 functions have this line."
       }
     ]
   },
@@ -1212,6 +1240,13 @@
         "symbol": "http-body-leak",
         "code": "resp, err := gw.client.Do(req)",
         "why": "When resp.StatusCode is 404 for a v1 networking or discovery URL, doRequest retries recursively without closing resp.Body."
+      },
+      {
+        "rule": "http-body-leak",
+        "file": "app/vmctl/native/client.go",
+        "symbol": "http-body-leak",
+        "code": "resp, err := c.do(req, http.StatusOK)",
+        "why": "If the decoder fails, the function returns and does not close the body. 2 functions have this line."
       }
     ]
   },

@@ -378,6 +378,51 @@ func sameValue(a, b ssa.Value) bool {
 	return false
 }
 
+// statusTest is a comparison of the status of an HTTP response with a constant. Code
+// that gets a response does not change its status, so two equal tests have one result.
+type statusTest struct {
+	resp    ssa.Value
+	op      token.Token
+	number  string
+	divisor string // such as "100" for resp.StatusCode/100 == 2, or ""
+	right   bool   // the status is the right operand of an operator with an order
+}
+
+// statusTest returns the comparison of f, if it examines the status of a response.
+func (f fact) statusTest() (statusTest, bool) {
+	if f.y == nil {
+		return statusTest{}, false
+	}
+	t := statusTest{op: f.op}
+	status, number := f.x, f.y
+	if _, ok := status.(*ssa.Const); ok {
+		status, number = number, status
+		t.right = f.op != token.EQL
+	}
+	if quotient, ok := status.(*ssa.BinOp); ok && quotient.Op == token.QUO {
+		divisor, ok := quotient.Y.(*ssa.Const)
+		if !ok {
+			return statusTest{}, false
+		}
+		status, t.divisor = quotient.X, divisor.Name()
+	}
+	load, ok := status.(*ssa.UnOp)
+	if !ok || load.Op != token.MUL {
+		return statusTest{}, false
+	}
+	field, ok := load.X.(*ssa.FieldAddr)
+	if !ok || types.TypeString(field.X.Type(), nil) != "*net/http.Response" {
+		return statusTest{}, false
+	}
+	variable, ok := engine.FieldVar(field)
+	constant, isConst := number.(*ssa.Const)
+	if !ok || !isConst || variable.Name() != "StatusCode" {
+		return statusTest{}, false
+	}
+	t.resp, t.number = field.X, constant.Name()
+	return t, true
+}
+
 // sentinelError returns the package variable that v is loaded from, if it is a sentinel
 // error, such as io.EOF, or nil. By convention, code does not change such a variable. The
 // name shows a sentinel of another package. A variable of this package must also get its

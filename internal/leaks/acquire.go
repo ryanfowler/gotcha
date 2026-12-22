@@ -14,14 +14,78 @@ import (
 // edge is a step from one block of a function to the next.
 type edge = [2]*ssa.BasicBlock
 
-// phiScope restricts an ownedAction derived through a *ssa.Phi to paths that
-// entered phi.Block() from one of its carrying predecessors.
+// phiScope restricts an ownedAction derived through a *ssa.Phi to paths that gave
+// the value to the phi.
 type phiScope struct {
-	phi      *ssa.Phi
-	carrying []*ssa.BasicBlock
+	phi *ssa.Phi
+	// carrying holds the edges of the phi that give it the value.
+	carrying []carriedEdge
 	// nilEdges holds the edges that the function takes only if phi is nil.
 	// It is empty if phi does not hold the resource itself.
 	nilEdges []edge
+}
+
+// carriedEdge is an edge of a phi that gives it the value. from is the predecessor. If
+// the value comes from another phi, that is by, and the edge gives the value only if by
+// holds it.
+type carriedEdge struct {
+	from *ssa.BasicBlock
+	by   *phiScope
+}
+
+// add records that edges of the phi give it v, which is the value itself, or the phi of
+// by. It reports whether the scope did not have such an edge.
+func (s *phiScope) add(v ssa.Value, by *phiScope) (added bool) {
+	for i, e := range s.phi.Edges {
+		if edge := (carriedEdge{s.phi.Block().Preds[i], by}); e == v && !slices.Contains(s.carrying, edge) {
+			s.carrying = append(s.carrying, edge)
+			added = true
+		}
+	}
+	return added
+}
+
+// phiScopes holds the scopes of a search. The state of a path has one bit for each.
+type phiScopes struct {
+	list    []*phiScope
+	index   map[*phiScope]uint8
+	byBlock map[*ssa.BasicBlock][]uint8
+}
+
+// add returns the bit number of s. It returns false if there are too many scopes.
+func (p *phiScopes) add(s *phiScope) (uint8, bool) {
+	if i, ok := p.index[s]; ok {
+		return i, true
+	}
+	if len(p.list) >= maxPhiScopes {
+		return 0, false
+	}
+	i := uint8(len(p.list))
+	p.list = append(p.list, s)
+	p.index[s] = i
+	p.byBlock[s.phi.Block()] = append(p.byBlock[s.phi.Block()], i)
+	for _, e := range s.carrying {
+		if e.by != nil {
+			if _, ok := p.add(e.by); !ok {
+				return 0, false
+			}
+		}
+	}
+	return i, true
+}
+
+// after returns the bits after a step from one block to the next.
+func (p *phiScopes) after(mask uint8, from, to *ssa.BasicBlock) uint8 {
+	next := mask
+	for _, i := range p.byBlock[to] {
+		next &^= 1 << i
+		if slices.ContainsFunc(p.list[i].carrying, func(e carriedEdge) bool {
+			return e.from == from && (e.by == nil || mask&(1<<p.index[e.by]) != 0)
+		}) {
+			next |= 1 << i
+		}
+	}
+	return next
 }
 
 // ownedAction is an instruction that transitions an owned resource out of the
@@ -44,6 +108,8 @@ type acquisition struct {
 	unknowns  []ownedAction
 	// nothing holds the edges after which there is nothing to release.
 	nothing []edge
+	// endless holds the edges that the function never takes.
+	endless []edge
 }
 
 func (a *acquisition) addRelease(instr ssa.Instruction, scope *phiScope) {
@@ -239,23 +305,7 @@ const (
 func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPred *ssa.BasicBlock, uncondStop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) (*leakWitness, string, token.Pos) {
 	// Index distinct phi scopes (bounded to maxPhiScopes; if more, bail out
 	// conservatively to avoid false positives).
-	var scopes []*phiScope
-	scopeIdx := make(map[*phiScope]uint8)
-	registerScope := func(s *phiScope) (uint8, bool) {
-		if s == nil {
-			return 0, true
-		}
-		if idx, ok := scopeIdx[s]; ok {
-			return idx, true
-		}
-		if len(scopes) >= maxPhiScopes {
-			return 0, false
-		}
-		idx := uint8(len(scopes))
-		scopes = append(scopes, s)
-		scopeIdx[s] = idx
-		return idx, true
-	}
+	scopes := phiScopes{index: make(map[*phiScope]uint8), byBlock: make(map[*ssa.BasicBlock][]uint8)}
 
 	// Map each instruction to the list of scope masks that discharge ownership
 	// at that instruction (nil scope => unconditional), preserving whether the
@@ -275,7 +325,7 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 				discharges[act.instr] = append(discharges[act.instr], actionMask{uncond: true, unknown: isUnknown})
 				continue
 			}
-			idx, ok := registerScope(act.scope)
+			idx, ok := scopes.add(act.scope)
 			if !ok {
 				return false
 			}
@@ -306,12 +356,6 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 		return matched, matched && onlyUnknown
 	}
 
-	// Map block -> scope indices whose phi lives in that block.
-	blockScopes := make(map[*ssa.BasicBlock][]uint8)
-	for i, s := range scopes {
-		blockScopes[s.phi.Block()] = append(blockScopes[s.phi.Block()], uint8(i))
-	}
-
 	type state struct {
 		block *ssa.BasicBlock
 		mask  uint8
@@ -319,6 +363,9 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 		// again is true if the path executes the call again. Then, a failure of
 		// the call does not tell about the value that the path holds.
 		again bool
+		// status is the last step that tested the status of an HTTP response. Paths
+		// with different results can meet after a loop that sends a request again.
+		status edge
 	}
 	type node struct {
 		st      state
@@ -328,9 +375,9 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 	// Compute initial phi masks at startBlock when starting after a success
 	// check (e.g. a phi occurred between a.call and the err == nil branch).
 	initMasks := []uint8{0}
-	if startPred != nil && a.call != nil && len(scopes) > 0 {
+	if startPred != nil && a.call != nil && len(scopes.list) > 0 {
 		var budgetExceeded bool
-		initMasks, budgetExceeded = initialPhiMasks(a.call, startPred, startBlock, scopes, blockScopes, uncondStop, blocked)
+		initMasks, budgetExceeded = initialPhiMasks(a.call, startPred, startBlock, &scopes, uncondStop, blocked)
 		if budgetExceeded {
 			return nil, "unknown: path-state budget exceeded", token.NoPos
 		}
@@ -339,7 +386,6 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 		}
 	}
 
-	endless := endlessEdges(startBlock.Parent())
 	tested := testedPhis(startBlock.Parent())
 	var initPhis phiFacts
 	if startPred != nil {
@@ -402,6 +448,38 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 		}
 	}
 
+	// answerStatus is the part of answer for a test of the status of an HTTP
+	// response. A loop that sends a request again gives the last
+	// response, and its status, to the code after it.
+	answerStatus := func(cur state, test statusTest) (holds, known bool) {
+		for child := cur; ; {
+			prev, hasPrev := parent[child]
+			from := prev.block
+			if !hasPrev {
+				from = startPred
+			}
+			if from == nil {
+				return false, false
+			}
+			if def, ok := test.resp.(ssa.Instruction); ok && def.Block() == child.block {
+				phi, ok := test.resp.(*ssa.Phi)
+				if !ok {
+					return false, false
+				}
+				test.resp = phi.Edges[slices.Index(phi.Block().Preds, from)]
+			}
+			if earlier, ok := factAfter(from, child.block); ok {
+				if t, ok := earlier.statusTest(); ok && t == test {
+					return earlier.holds, true
+				}
+			}
+			if !hasPrev {
+				return false, false
+			}
+			child = prev
+		}
+	}
+
 	// answer returns whether the fact f, without regard to f.holds, is true at
 	// the end of the path to cur. It returns false for known if the path does not
 	// tell.
@@ -411,6 +489,9 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 		}
 		if load, variable, ok := changingVariable(f.x); ok && (f.y == nil || f.isNilCheck()) {
 			return answerLoad(cur, f, load, variable)
+		}
+		if test, ok := f.statusTest(); ok {
+			return answerStatus(cur, test)
 		}
 		// Walk back along the path to the block that gives a new value to an
 		// operand of the fact. An iteration of a loop does not tell about the
@@ -439,7 +520,7 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 	// succ, because of the steps before it.
 	impossible := func(cur state, succ *ssa.BasicBlock) bool {
 		// The phi holds the resource, which is not nil.
-		for i, scope := range scopes {
+		for i, scope := range scopes.list {
 			if cur.mask&(1<<i) != 0 && slices.Contains(scope.nilEdges, edge{cur.block, succ}) {
 				return true
 			}
@@ -510,20 +591,19 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 		}
 
 		for _, succ := range b.Succs {
-			if unreachableBlock(succ) || !cur.st.again && blocked(b, succ) || slices.Contains(endless, edge{b, succ}) ||
+			if unreachableBlock(succ) || !cur.st.again && blocked(b, succ) || slices.Contains(a.endless, edge{b, succ}) ||
 				impossible(cur.st, succ) {
 				continue
 			}
-			nextMask := cur.st.mask
-			for _, idx := range blockScopes[succ] {
-				if slices.Contains(scopes[idx].carrying, b) {
-					nextMask |= 1 << idx
-				} else {
-					nextMask &^= 1 << idx
+			nextMask := scopes.after(cur.st.mask, b, succ)
+			again := cur.st.again || a.call != nil && succ == a.call.Block()
+			status := cur.st.status
+			if tested, ok := factAfter(b, succ); ok {
+				if _, ok := tested.statusTest(); ok {
+					status = edge{b, succ}
 				}
 			}
-			again := cur.st.again || a.call != nil && succ == a.call.Block()
-			next := state{block: succ, mask: nextMask, again: again, phis: enter(cur.st.phis, tested, edge{b, succ}, func(f fact) (bool, bool) {
+			next := state{block: succ, mask: nextMask, again: again, status: status, phis: enter(cur.st.phis, tested, edge{b, succ}, func(f fact) (bool, bool) {
 				return answer(cur.st, f)
 			})}
 			if visited[next] {
@@ -547,7 +627,7 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 // initialPhiMasks propagates phi-carrying-edge masks from a.call through
 // edge (startPred -> startBlock) so phi scopes established before the
 // success check are preserved. Returns (masks, budgetExceeded).
-func initialPhiMasks(call *ssa.Call, startPred, startBlock *ssa.BasicBlock, scopes []*phiScope, blockScopes map[*ssa.BasicBlock][]uint8, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) ([]uint8, bool) {
+func initialPhiMasks(call *ssa.Call, startPred, startBlock *ssa.BasicBlock, scopes *phiScopes, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) ([]uint8, bool) {
 	callIdx := slices.Index(call.Block().Instrs, ssa.Instruction(call))
 	if callIdx < 0 {
 		return nil, false
@@ -586,14 +666,7 @@ func initialPhiMasks(call *ssa.Call, startPred, startBlock *ssa.BasicBlock, scop
 			if unreachableBlock(succ) || blocked(b, succ) {
 				continue
 			}
-			nextMask := cur.st.mask
-			for _, idx := range blockScopes[succ] {
-				if slices.Contains(scopes[idx].carrying, b) {
-					nextMask |= 1 << idx
-				} else {
-					nextMask &^= 1 << idx
-				}
-			}
+			nextMask := scopes.after(cur.st.mask, b, succ)
 			if b == startPred && succ == startBlock {
 				if !slices.Contains(masks, nextMask) {
 					masks = append(masks, nextMask)
@@ -614,9 +687,10 @@ func initialPhiMasks(call *ssa.Call, startPred, startBlock *ssa.BasicBlock, scop
 	return masks, false
 }
 
-// endlessEdges returns the edges that end a loop over the channel of a ticker.
-// No code closes such a channel, so the program does not take these edges.
-func endlessEdges(fn *ssa.Function) []edge {
+// endlessEdges returns the edges that end a loop over a channel that no code closes: the
+// channel of a ticker, or a channel in a field that only this package can use. The
+// program does not take these edges.
+func (c *checker) endlessEdges(fn *ssa.Function) []edge {
 	var edges []edge
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
@@ -630,13 +704,60 @@ func endlessEdges(fn *ssa.Function) []edge {
 					edges = append(edges, closedEdges(receive)...)
 				}
 			case *ssa.UnOp:
-				if field, ok := ch.X.(*ssa.FieldAddr); ok && types.TypeString(field.X.Type(), nil) == "*time.Ticker" {
+				field, ok := ch.X.(*ssa.FieldAddr)
+				if !ok {
+					continue
+				}
+				variable, ok := engine.FieldVar(field)
+				if types.TypeString(field.X.Type(), nil) == "*time.Ticker" ||
+					ok && !variable.Exported() && variable.Pkg() == c.pass.Pkg && !c.closes(ch.Type()) {
 					edges = append(edges, closedEdges(receive)...)
 				}
 			}
 		}
 	}
 	return edges
+}
+
+// closes reports whether the package closes a channel with the elements of t, or gives
+// such a channel to other code that can close it.
+func (c *checker) closes(t types.Type) bool {
+	if c.closed == nil {
+		c.closed = []types.Type{}
+		for _, fn := range c.prog.Funcs {
+			for _, b := range fn.Blocks {
+				for _, instr := range b.Instrs {
+					for _, v := range c.givenAway(instr) {
+						if ch, ok := v.Type().Underlying().(*types.Chan); ok && ch.Dir() != types.RecvOnly {
+							c.closed = append(c.closed, ch.Elem())
+						}
+					}
+				}
+			}
+		}
+	}
+	ch, ok := t.Underlying().(*types.Chan)
+	return !ok || slices.ContainsFunc(c.closed, func(elem types.Type) bool { return types.Identical(elem, ch.Elem()) })
+}
+
+// givenAway returns the values that instr closes, returns, puts in an interface, or gives
+// to a function of a different package.
+func (c *checker) givenAway(instr ssa.Instruction) []ssa.Value {
+	switch x := instr.(type) {
+	case *ssa.Return:
+		return x.Results
+	case *ssa.MakeInterface:
+		return []ssa.Value{x.X}
+	case ssa.CallInstruction:
+		if builtin, ok := x.Common().Value.(*ssa.Builtin); ok && builtin.Name() != "close" {
+			return nil
+		}
+		if callee := x.Common().StaticCallee(); callee != nil && callee.Pkg == c.prog.SSA.Pkg {
+			return nil
+		}
+		return x.Common().Args
+	}
+	return nil
 }
 
 // startsGoroutine reports whether instr is a go statement or makes the closure
