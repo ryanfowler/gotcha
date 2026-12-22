@@ -282,10 +282,14 @@ func (f fact) implied() (fact, bool) {
 }
 
 // operands returns the values that decide the fact. For a call that only
-// examines its arguments, these are the arguments.
+// examines its arguments, these are the arguments. A variable that never changes
+// is not included.
 func (f fact) operands() []ssa.Value {
 	var out []ssa.Value
 	for _, v := range []ssa.Value{f.x, f.y} {
+		if _, _, ok := unchangedVariable(v); ok {
+			continue
+		}
 		if call, ok := v.(*ssa.Call); ok && examinesArguments(call) {
 			out = append(out, call.Call.Args...)
 		} else if v != nil {
@@ -318,7 +322,8 @@ func (f fact) fixed() bool {
 }
 
 // sameValue reports whether a and b are always equal: the same value, equal
-// constants, or two calls that examine the same arguments.
+// constants, two loads of a variable that does not change, or two calls that
+// examine the same arguments.
 func sameValue(a, b ssa.Value) bool {
 	if a == b {
 		return true
@@ -333,6 +338,10 @@ func sameValue(a, b ssa.Value) bool {
 			return a.Value == nil && b.Value == nil
 		}
 		return constant.Compare(a.Value, token.EQL, b.Value)
+	case *ssa.UnOp:
+		x, xFields, ok := unchangedVariable(a)
+		y, yFields, ok2 := unchangedVariable(b)
+		return ok && ok2 && x == y && slices.Equal(xFields, yFields)
 	case *ssa.Call:
 		b, ok := b.(*ssa.Call)
 		if !ok || !examinesArguments(a) || a.Call.StaticCallee() != b.Call.StaticCallee() {
@@ -346,6 +355,64 @@ func sameValue(a, b ssa.Value) bool {
 		return true
 	}
 	return false
+}
+
+// unchangedVariable returns the local variable, and the path of fields in it, that
+// v is loaded from. It returns false if the variable can get another value: the
+// function must store to it one time, before the load, and must not give its
+// address to other code.
+func unchangedVariable(v ssa.Value) (*ssa.Alloc, []int, bool) {
+	load, ok := v.(*ssa.UnOp)
+	if !ok || load.Op != token.MUL {
+		return nil, nil, false
+	}
+	var fields []int
+	addr := load.X
+	for {
+		field, ok := addr.(*ssa.FieldAddr)
+		if !ok {
+			break
+		}
+		fields = append(fields, field.Field)
+		addr = field.X
+	}
+	variable, ok := addr.(*ssa.Alloc)
+	if !ok {
+		return nil, nil, false
+	}
+	var store *ssa.Store
+	for _, ref := range *variable.Referrers() {
+		if s, ok := ref.(*ssa.Store); ok && s.Addr == variable && store == nil {
+			store = s
+		} else if !onlyLoads(ref) {
+			return nil, nil, false
+		}
+	}
+	never := func(ssa.Instruction) bool { return false }
+	if store == nil || !precedes(store, load) || engine.Reaches(store, store, never, nil) {
+		return nil, nil, false
+	}
+	return variable, fields, true
+}
+
+// onlyLoads reports whether ref, which uses the address of a variable, only loads
+// the variable or a field of it.
+func onlyLoads(ref ssa.Instruction) bool {
+	switch x := ref.(type) {
+	case *ssa.UnOp, *ssa.DebugRef:
+		return true
+	case *ssa.FieldAddr:
+		return !slices.ContainsFunc(*x.Referrers(), func(r ssa.Instruction) bool { return !onlyLoads(r) })
+	}
+	return false
+}
+
+// precedes reports whether each path to b executes a before it.
+func precedes(a, b ssa.Instruction) bool {
+	if a.Block() != b.Block() {
+		return a.Block().Dominates(b.Block())
+	}
+	return slices.Index(a.Block().Instrs, a) < slices.Index(b.Block().Instrs, b)
 }
 
 // examinesArguments reports whether a call is a question about its arguments,
