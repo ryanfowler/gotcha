@@ -553,12 +553,16 @@ func (u *resourceUses) classifyHelperCall(callee *ssa.Function, call *ssa.Call, 
 	return effect
 }
 
-// cell examines the uses of the variable that holds the resource.
+// cell examines the uses of the variable that holds the resource. Only store
+// assigns the variable.
 func (u *resourceUses) cell(cell *ssa.Alloc, store *ssa.Store, own bool) {
 	for _, ref := range *cell.Referrers() {
 		switch x := ref.(type) {
 		case *ssa.DebugRef, *ssa.Store:
 		case *ssa.UnOp:
+			if own && u.activePhi == nil && u.alwaysStoredBefore(store, x) {
+				u.acquisition.nothing = append(u.acquisition.nothing, nilCheckEdges(x, true)...)
+			}
 			u.visit(x, own)
 		case *ssa.MakeClosure:
 			lit := x.Fn.(*ssa.Function)
@@ -580,6 +584,21 @@ func (u *resourceUses) cell(cell *ssa.Alloc, store *ssa.Store, own bool) {
 			}
 		}
 	}
+}
+
+// alwaysStoredBefore reports whether each path from the successful call to load
+// passes store. The variable then holds the resource and is not nil:
+//
+//	for _, name := range names {
+//		if f, err := os.Open(name); err == nil {
+//			file = f
+//			break
+//		}
+//	}
+//	if file == nil { return } // no file is open here
+func (u *resourceUses) alwaysStoredBefore(store *ssa.Store, load *ssa.UnOp) bool {
+	a := u.acquisition
+	return a.call != nil && !engine.Reaches(a.call, load, func(instr ssa.Instruction) bool { return instr == store }, a.nothingAfter())
 }
 
 // releasedIn reports whether the function literal lit, which captures the

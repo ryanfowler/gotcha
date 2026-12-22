@@ -2095,7 +2095,7 @@ func (r *runner) reportUnlocked(s *structStats, f *fieldStats, a *access, applic
 	if locked != nil {
 		rule = report.RuleUnlockedFieldAccess
 	} else if r.isBeforeUseOutlier(a, ig.guard) || r.wgWaitDominates(a, ig.guard) || r.safePointeeOnlyRead(s, f, a) || r.isPoolPutReset(a) ||
-		r.loadsReference(s, f, a, ig.guard) || r.setBefore(s, f, a, ig.guard) || r.startsUse(s, f, a) {
+		r.loadsReference(s, f, a, ig.guard) || r.setBefore(s, f, a, ig.guard) || r.startsUse(s, f, a) || r.closesOwnChannel(f, a) {
 		return
 	}
 	if !r.cfg.wants(rule) {

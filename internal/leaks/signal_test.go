@@ -304,6 +304,53 @@ func (t *T) BadField() {
 	}()
 }
 
+type options struct{ wg *sync.WaitGroup }
+
+var kept *options
+
+func keep(o *options) { kept = o }
+
+func GoodInOptions() {
+	wg := &sync.WaitGroup{}
+	wg.Add(1)
+	go func(wg *sync.WaitGroup) {
+		if _, err := work(); err != nil {
+			wg.Done()
+			return
+		}
+		o := options{wg: wg}
+		keep(&o)
+	}(wg)
+	wg.Wait()
+}
+
+func BadLocalOptions() {
+	wg := &sync.WaitGroup{}
+	wg.Add(1)
+	go func(wg *sync.WaitGroup) {
+		if _, err := work(); err != nil {
+			wg.Done()
+			return
+		}
+		_ = options{wg: wg} // want "can return here without WaitGroup.Done"
+	}(wg)
+	wg.Wait()
+}
+
+func BadOtherInOptions() {
+	wg, other := &sync.WaitGroup{}, &sync.WaitGroup{}
+	wg.Add(1)
+	go func(wg *sync.WaitGroup) {
+		if _, err := work(); err != nil {
+			wg.Done()
+			return
+		}
+		o := options{wg: other}
+		keep(&o) // want "can return here without WaitGroup.Done"
+	}(wg)
+	wg.Wait()
+}
+
 func produce(hosts []string, out chan<- string) {
 	if len(hosts) == 0 {
 		if out != nil {

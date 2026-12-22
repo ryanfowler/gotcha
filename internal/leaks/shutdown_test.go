@@ -52,6 +52,20 @@ func BadCanceled(srv *http.Server, stop chan bool) {
 	srv.Shutdown(ctx) // want "already done"
 }
 
+// The code makes a context that is done, to stop the server immediately.
+func GoodForced(srv *http.Server) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	srv.Shutdown(ctx)
+}
+
+// The defer keyword is not there.
+func BadTimeout(srv *http.Server) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	cancel()
+	srv.Shutdown(ctx) // want "already done"
+}
+
 func BadSignal(srv *http.Server) {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
 	defer stop()

@@ -207,8 +207,16 @@ type State struct {
 	Seen  map[string]int
 	Cache *int
 	Limit *int
+	Wait  *int
+	Warm  *int
 }
 
+// SetHost runs before the first request.
+func (s *State) SetHost()      { if s.Wait == nil { s.Wait = new(int) } }
+// WarmUp runs in a goroutine, at the same time as requests.
+func (s *State) WarmUp()       { if s.Warm == nil { s.Warm = new(int) } }
+func (s *State) UseWarm()      { if s.Warm == nil { s.Warm = new(int) } }
+func (s *State) WaitForHost()  { if s.Wait == nil { s.Wait = new(int) } }
 func (s *State) Count()        { s.N++ }
 func (s *State) See(k string)  { s.Seen[k]++ }
 func (s *State) Lazy()         { if s.Cache == nil { s.Cache = new(int) } }
@@ -292,13 +300,17 @@ func main() {
 		"/once": s.underOnce, "/atomic": s.atomic, "/new": s.fresh, "/ignored": s.ignore,
 		"/hash": s.hash, "/copied": s.hashOfCopy, "/clipped": s.clipped, "/constant": s.constant,
 		"/visit": s.visit, "/found": s.visitFound, "/taken": s.visitTaken, "/nottaken": s.visitNotTaken, "/copy": s.changeCopy,
-		"/full": s.full, "/record": s.record, "/prepare": s.prepare,
+		"/full": s.full, "/record": s.record, "/prepare": s.prepare, "/wait": s.wait, "/warm": s.warm,
 		"/debug": s.unlessDebug, "/empty": s.ifEmpty,
 		"/service": useService, "/config": useConfig, "/reset": useReset, "/page": page, "/same": same, "/panic": usePanic,
 		"/mixed": s.mixedFree, "/mixedlocked": s.mixedLocked,
 	} {
 		http.HandleFunc(path, h)
 	}
+	s.state.SetHost()
+	go s.state.WarmUp()
+	addReplies()
+	addShared()
 	s.handle("/wrapped", s.wrapped)
 	http.HandleFunc("/authed", s.authed(s.authorized))
 	s.trace("/traced", s.traced)
@@ -319,6 +331,9 @@ func main() {
 	}
 	http.HandleFunc("/stream", s.stream)
 	registerPlugin(&plugin{})
+	http.HandleFunc("/routes", func(w http.ResponseWriter, r *http.Request) {
+		replies[r.URL.Path](r).ServeHTTP(w, r)
+	})
 	http.ListenAndServe("localhost:0", nil)
 }
 
@@ -372,6 +387,27 @@ func (s *server) listed(w http.ResponseWriter, r *http.Request)               { 
 func (s *server) free(w http.ResponseWriter, r *http.Request)                 { s.frees++ }
 func (s *server) traced(w http.ResponseWriter, r *http.Request)               { s.traces++ }
 
+// reply is a handler that the code makes for one request.
+type reply struct{ text string }
+
+func (p *reply) ServeHTTP(w http.ResponseWriter, r *http.Request) { p.text = r.URL.Path }
+
+func newReply() http.Handler { return &reply{} }
+
+var replies = map[string]func(r *http.Request) http.Handler{}
+
+func addReplies() { replies["/reply"] = func(r *http.Request) http.Handler { return newReply() } }
+
+// shared is a handler for all requests. The setup code makes it, but a function
+// for one request can call the setup code again.
+type shared struct{ hits int }
+
+func (p *shared) ServeHTTP(w http.ResponseWriter, r *http.Request) { p.hits++ }
+
+func addShared() { http.Handle("/shared", &shared{}) }
+
+func addSharedAgain(r *http.Request) { addShared() }
+
 // plugin is a handler that the code finds with a type assertion.
 type plugin struct{ hits int }
 
@@ -412,6 +448,8 @@ func (s *server) mixedLocked(w http.ResponseWriter, r *http.Request) { s.mu.Lock
 func (s *server) addMixed()                                          { s.mixed++ } // one of two callers has the lock
 func (s *server) addIdle()                                           { s.idle++ }
 func (s *server) lazyInit(w http.ResponseWriter, r *http.Request) { s.state.Lazy() }
+func (s *server) warm(w http.ResponseWriter, r *http.Request)     { s.state.UseWarm() }
+func (s *server) wait(w http.ResponseWriter, r *http.Request)     { s.state.WaitForHost() }
 func (s *server) prepare(w http.ResponseWriter, r *http.Request)  { s.state.Prepare() }
 func (s *server) global(w http.ResponseWriter, r *http.Request)   { hits++ }
 func (s *server) own(w http.ResponseWriter, r *http.Request)      { s.n++ }
@@ -619,8 +657,8 @@ func (s *server) ignore(w http.ResponseWriter, r *http.Request) {
 	if err := json.Unmarshal([]byte(out), &rep); err != nil {
 		t.Fatalf("%v\n%s%s", err, out, errOut)
 	}
-	lazy := map[string]bool{"(*State).Lazy": true, "useConfig": true, "useReset": true, "usePanic": true}
-	likely := map[string]bool{"page": true, "useReset": true, "usePanic": true, "(*State).Lazy": true, "useConfig": true, "(*server).hash": true, "(account).sum": true, "(*server).visit": true, "(*server).visitFound": true, "(*user).miss": true}
+	lazy := map[string]bool{"(*State).Lazy": true, "(*State).UseWarm": true, "useConfig": true, "useReset": true, "usePanic": true}
+	likely := map[string]bool{"page": true, "useReset": true, "usePanic": true, "(*State).Lazy": true, "(*State).UseWarm": true, "useConfig": true, "(*server).hash": true, "(account).sum": true, "(*server).visit": true, "(*server).visitFound": true, "(*user).miss": true}
 	want := map[string]string{ // the function to the consequence
 		"(*server).hash":        report.ConsequenceCorruption,
 		"(account).sum":         report.ConsequenceCorruption,
@@ -630,6 +668,8 @@ func (s *server) ignore(w http.ResponseWriter, r *http.Request) {
 		"(*State).Count":        report.ConsequenceWrong,
 		"(*State).See":          report.ConsequenceCrash,
 		"(*State).Lazy":         report.ConsequenceWrong,
+		"(*State).UseWarm":      report.ConsequenceWrong,
+		"(*shared).ServeHTTP":   report.ConsequenceWrong,
 		"useConfig":             report.ConsequenceWrong,
 		"useReset":              report.ConsequenceWrong,
 		"page":                  report.ConsequenceCorruption,
