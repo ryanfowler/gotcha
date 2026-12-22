@@ -31,8 +31,11 @@ func factAfter(from, to *ssa.BasicBlock) (fact, bool) {
 	if !ok {
 		return fact{}, false
 	}
-	holds := to == from.Succs[0]
-	cond := branch.Cond
+	return factOf(branch.Cond, to == from.Succs[0])
+}
+
+// factOf returns the fact that the bool cond has the value holds.
+func factOf(cond ssa.Value, holds bool) (fact, bool) {
 	for {
 		not, ok := cond.(*ssa.UnOp)
 		if !ok || not.Op != token.NOT {
@@ -99,7 +102,10 @@ func (f fact) implied() (fact, bool) {
 			last = v
 		}
 	}
-	return fact{x: last, holds: f.holds}, last != nil
+	if last == nil {
+		return fact{}, false
+	}
+	return factOf(last, f.holds)
 }
 
 // operands returns the values that decide the fact. For a call that only

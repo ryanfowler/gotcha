@@ -150,7 +150,8 @@ func BadNilCheck(udp bool, addr string, accept func() error) error {
 	return nil
 }
 
-func GoodEither(addr string, a, b bool) error {
+func GoodEither(addr string, a bool, kind string) error {
+	b := kind == "b"
 	either := a || b
 	var dst net.Conn
 	if !either {
