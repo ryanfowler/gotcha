@@ -235,6 +235,22 @@ func stopEach(servers []*server) {
 	}
 }
 
+// Correct: the function starts the end of the server, and does not wait for it.
+func (s *server) stop(ctx context.Context) error {
+	go s.srv.Close()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(time.Second):
+		return nil
+	}
+}
+
+func (s *server) stopAtEnd(ctx context.Context) {
+	<-ctx.Done()
+	_ = s.stop(ctx)
+}
+
 // Correct: the deferred call is for the end of the input.
 func (s *server) drain(ctx context.Context, st store, in chan int) {
 	defer st.Save(ctx, 0)

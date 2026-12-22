@@ -428,8 +428,12 @@ func endsGroup(call, made *ssa.Call) bool {
 const maxNeedsDepth = 3
 
 // worksAnyway matches the names of functions that do their work with an ended context: they
-// make a log entry, an error, or an object, or they release an object.
-var worksAnyway = regexp.MustCompile(`(?i)(log|err|cause|wrap|event|metric|record|trace|rollback)|^(close|stop|new|with|from|to|as|is|get|must|parse|debug|info|warn|print)`)
+// make a log entry, an error, or an object.
+var worksAnyway = regexp.MustCompile(`(?i)(log|err|cause|wrap|event|metric|record|trace|rollback)|^(new|with|from|to|as|is|get|must|parse|debug|info|warn|print)`)
+
+// releases matches the names of functions that end the use of an object. With an ended
+// context, such a function often starts the end and does not wait for it, on purpose.
+var releases = regexp.MustCompile(`(?i)^(close|stop)`)
 
 // needsContext reports whether a call fails if its context already ended. The names tell
 // this if the code of the function is not known.
@@ -440,7 +444,7 @@ func needsContext(call *ssa.CallCommon, depth int) bool {
 		return false
 	}
 	callee := calleeOf(call)
-	if callee == nil || callee.Pkg() == nil {
+	if callee == nil || callee.Pkg() == nil || releases.MatchString(callee.Name()) {
 		return false
 	}
 	if fn := call.StaticCallee(); fn != nil && len(fn.Blocks) > 0 {
