@@ -17,8 +17,8 @@ import (
 // A call with a context that already ended does no work: it fails at once. Code often does
 // this when it stops:
 //
-//	<-ctx.Done()
-//	return server.Shutdown(ctx) // does not wait for the active requests
+//	case <-ctx.Done():
+//		return store.Save(ctx, last) // does not save
 //
 // The context of an errgroup also ends when Wait returns:
 //
@@ -39,7 +39,8 @@ type ending struct {
 	tested bool
 }
 
-// checkEndedContexts reports the calls that get a context that already ended.
+// checkEndedContexts reports the calls that get a context that already ended. The rule
+// shutdown-without-wait has the calls of Shutdown.
 func (c *checker) checkEndedContexts() {
 	for _, fn := range c.prog.Funcs {
 		if c.skip(fn.Pos()) {
@@ -50,7 +51,7 @@ func (c *checker) checkEndedContexts() {
 				continue
 			}
 			for _, instr := range b.Instrs {
-				if call, ok := instr.(ssa.CallInstruction); ok && !isGo(instr) && needsContext(call.Common(), 0) {
+				if call, ok := instr.(ssa.CallInstruction); ok && !isGo(instr) && shutdownContext(call.Common()) == nil && needsContext(call.Common(), 0) {
 					if end, ok := endsBefore(contextArg(call.Common()), call); ok {
 						c.reportEndedContext(fn, call, end)
 					}
@@ -85,32 +86,13 @@ func endsBefore(ctx ssa.Value, call ssa.CallInstruction) (ending, bool) {
 	if end, ok := endedAt(ctx, call); ok {
 		return end, true
 	}
-	if outer := deferOf(fn); outer != nil {
+	if outer := soleCall(fn); outer != nil {
 		if param, ok := ctx.(*ssa.Parameter); ok {
-			ctx = outer.Call.Args[slices.Index(fn.Params, param)]
+			ctx = outer.Common().Args[slices.Index(fn.Params, param)]
 		}
 		return endsBefore(ctx, outer)
 	}
 	return ending{}, false
-}
-
-// deferOf returns the defer statement that runs the function literal fn, or nil.
-func deferOf(fn *ssa.Function) *ssa.Defer {
-	if fn.Parent() == nil {
-		return nil
-	}
-	for _, b := range fn.Parent().Blocks {
-		for _, instr := range b.Instrs {
-			d, ok := instr.(*ssa.Defer)
-			if !ok {
-				continue
-			}
-			if lit, ok := d.Call.Value.(*ssa.MakeClosure); ok && lit.Fn == fn || d.Call.Value == fn {
-				return d
-			}
-		}
-	}
-	return nil
 }
 
 // endedAt returns the point where ctx, or one of its parents, ended before instr.
@@ -256,7 +238,7 @@ func lastEnding(ctx ssa.Value, instr ssa.Instruction) (ending, bool) {
 				}
 				if endsGroup(x, made) {
 					why = "Wait ends the context of the group"
-				} else if cancels(x, made) && usedBefore(ctx, x, made) {
+				} else if cancels(x, made) && !cancelsNew(x, made) {
 					why = "this call cancels the context"
 				}
 			}
@@ -409,19 +391,26 @@ func setsField(fn *ssa.Function, field *ssa.FieldAddr, depth int) bool {
 	})
 }
 
-// usedBefore reports whether the function uses ctx before the instruction end. If not, the
-// function ends the context on purpose, so that the next call does not wait. The call made
-// gives the context.
-func usedBefore(ctx ssa.Value, end, made ssa.Instruction) bool {
-	return slices.ContainsFunc(*ctx.Referrers(), func(ref ssa.Instruction) bool {
-		switch x := ref.(type) {
-		case *ssa.DebugRef, *ssa.Defer:
-			return false // a deferred call runs later
-		case *ssa.Store:
-			cell, ok := x.Addr.(*ssa.Alloc)
-			return x.Val == ctx && ok && usedBefore(cell, end, made)
+// cancelsNew reports whether the code calls cancel directly after the call made. The
+// function then makes a context that is done on purpose, so that the next call does not wait:
+//
+//	ctx, cancel := context.WithCancel(context.Background())
+//	cancel()
+//	srv.Shutdown(ctx)
+func cancelsNew(cancel, made *ssa.Call) bool {
+	if !isContextFunc(made, "WithCancel", "WithCancelCause") || made.Block() != cancel.Block() {
+		return false
+	}
+	instrs := made.Block().Instrs
+	between := instrs[slices.Index(instrs, ssa.Instruction(made))+1 : slices.Index(instrs, ssa.Instruction(cancel))]
+	return !slices.ContainsFunc(between, func(instr ssa.Instruction) bool {
+		switch x := instr.(type) {
+		case *ssa.Extract, *ssa.Store, *ssa.DebugRef:
+			return false
+		case *ssa.UnOp:
+			return x.Op != token.MUL
 		}
-		return ref.Parent() == end.Parent() && engine.MayPrecede(ref, end, made)
+		return true
 	})
 }
 
@@ -439,8 +428,8 @@ func endsGroup(call, made *ssa.Call) bool {
 const maxNeedsDepth = 3
 
 // worksAnyway matches the names of functions that do their work with an ended context: they
-// make a log entry, an error, or an object.
-var worksAnyway = regexp.MustCompile(`(?i)(log|err|cause|wrap|event|metric|record|trace|rollback)|^(new|with|from|to|as|is|get|must|parse|debug|info|warn|print)`)
+// make a log entry, an error, or an object, or they release an object.
+var worksAnyway = regexp.MustCompile(`(?i)(log|err|cause|wrap|event|metric|record|trace|rollback)|^(close|stop|new|with|from|to|as|is|get|must|parse|debug|info|warn|print)`)
 
 // needsContext reports whether a call fails if its context already ended. The names tell
 // this if the code of the function is not known.
@@ -492,10 +481,6 @@ func waitsForContext(fn *ssa.Function, ctx *ssa.Parameter, depth int) bool {
 
 func (c *checker) reportEndedContext(fn *ssa.Function, call ssa.CallInstruction, end ending) {
 	name := calleeOf(call.Common()).Name()
-	effect := "the call fails at once"
-	if isServerMethod(call.Common(), "Shutdown") {
-		effect = "the server does not wait for its active requests"
-	}
 	when := ""
 	if _, ok := call.(*ssa.Defer); ok || end.at.Parent() != fn {
 		when = "when it returns, "
@@ -503,7 +488,7 @@ func (c *checker) reportEndedContext(fn *ssa.Function, call ssa.CallInstruction,
 	at := engine.PosOf(end.at)
 	c.emit(fn, report.RuleEndedContext, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
 		"the call of "+name+" gets a context that already ended",
-		fmt.Sprintf("%sthe function calls %s with a context that ended at %s; %s", when, name, c.at(at), effect),
+		fmt.Sprintf("%sthe function calls %s with a context that ended at %s; the call fails at once", when, name, c.at(at)),
 		[]report.Evidence{
 			{Pos: at, Label: end.why},
 			{Pos: call.Pos(), Label: "the code uses the context here", Kind: report.StepConflict},

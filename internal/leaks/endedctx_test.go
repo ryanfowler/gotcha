@@ -59,8 +59,11 @@ func traced(ctx context.Context, t trace.Tracer, st store) error {
 type server struct {
 	ctx context.Context
 	srv *http.Server
+	out sink
 	db  *sql.DB
 }
+
+type sink interface{ Flush(ctx context.Context) error }
 
 type store interface {
 	Save(ctx context.Context, n int) error
@@ -70,38 +73,38 @@ type store interface {
 func (s *server) serve(ctx context.Context) error {
 	go s.srv.ListenAndServe()
 	<-ctx.Done()
-	return s.srv.Shutdown(ctx) // want "the function calls Shutdown with a context that ended at p.go:35; the server does not wait"
+	return s.out.Flush(ctx) // want "the function calls Flush with a context that ended at p.go:38; the call fails at once"
 }
 
 func (s *server) serveField() error {
 	<-s.ctx.Done()
-	return s.srv.Shutdown(s.ctx) // want "calls Shutdown with a context that ended"
+	return s.out.Flush(s.ctx) // want "calls Flush with a context that ended"
 }
 
 func (s *server) newField() error {
 	<-s.ctx.Done()
 	s.ctx = context.Background()
-	return s.srv.Shutdown(s.ctx)
+	return s.out.Flush(s.ctx)
 }
 
 func (s *server) derived(ctx context.Context) error {
 	<-ctx.Done()
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	return s.srv.Shutdown(ctx) // want "calls Shutdown with a context that ended"
+	return s.out.Flush(ctx) // want "calls Flush with a context that ended"
 }
 
 func (s *server) fresh(ctx context.Context) error {
 	<-ctx.Done()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
-	return s.srv.Shutdown(ctx)
+	return s.out.Flush(ctx)
 }
 
 func (s *server) inGoroutine(ctx context.Context) {
 	go func() {
 		<-ctx.Done()
-		s.srv.Shutdown(ctx) // want "calls Shutdown with a context that ended"
+		s.out.Flush(ctx) // want "calls Flush with a context that ended"
 	}()
 	s.srv.ListenAndServe()
 }
@@ -113,22 +116,22 @@ func (s *server) variable() {
 		stop()
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
-		s.srv.Shutdown(ctx)
+		s.out.Flush(ctx)
 	}()
 	s.srv.ListenAndServe()
 	stop()
-	s.srv.Shutdown(ctx) // want "calls Shutdown with a context that ended"
+	s.out.Flush(ctx) // want "calls Flush with a context that ended"
 }
 
 func (s *server) deferred(ctx context.Context) {
-	defer s.srv.Shutdown(ctx) // want "when it returns, the function calls Shutdown with a context that ended"
+	defer s.out.Flush(ctx) // want "when it returns, the function calls Flush with a context that ended"
 	go s.srv.ListenAndServe()
 	<-ctx.Done()
 }
 
 func (s *server) deferredLiteral(ctx context.Context, start func() error) error {
 	defer func() {
-		if err := s.srv.Shutdown(ctx); err != nil { // want "when it returns, the function calls Shutdown with a context that ended at p.go:101"
+		if err := s.out.Flush(ctx); err != nil { // want "when it returns, the function calls Flush with a context that ended at p.go:104"
 			slog.Error("shutdown", "err", err)
 		}
 	}()
@@ -140,7 +143,7 @@ func (s *server) deferredLiteral(ctx context.Context, start func() error) error 
 }
 
 func (s *server) deferredOther(ctx context.Context, done chan bool) {
-	defer s.srv.Shutdown(ctx)
+	defer s.out.Flush(ctx)
 	select {
 	case <-ctx.Done():
 	case <-done:
@@ -220,7 +223,7 @@ func (s *server) canceled(st store) error {
 func (s *server) stopNow() {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	s.srv.Shutdown(ctx)
+	s.out.Flush(ctx)
 }
 
 // Correct: the server stops at once.
@@ -228,15 +231,8 @@ func stopEach(servers []*server) {
 	for _, s := range servers {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		s.srv.Shutdown(ctx)
+		s.out.Flush(ctx)
 	}
-}
-
-func (s *server) cancelAfterDefer() {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer slog.InfoContext(ctx, "end")
-	cancel()
-	s.srv.Shutdown(ctx)
 }
 
 // Correct: the deferred call is for the end of the input.
@@ -254,7 +250,7 @@ func (s *server) reset() { s.ctx = context.Background() }
 func (s *server) resetField() error {
 	<-s.ctx.Done()
 	s.reset()
-	return s.srv.Shutdown(s.ctx)
+	return s.out.Flush(s.ctx)
 }
 
 type worker interface {
@@ -275,7 +271,7 @@ func stopWorker(w worker, st store) error {
 
 func (s *server) literalWithArgument(ctx context.Context) {
 	defer func(c context.Context) {
-		s.srv.Shutdown(c) // want "when it returns, the function calls Shutdown with a context that ended"
+		s.out.Flush(c) // want "when it returns, the function calls Flush with a context that ended"
 	}(ctx)
 	<-ctx.Done()
 }

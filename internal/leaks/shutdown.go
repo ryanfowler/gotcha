@@ -50,10 +50,11 @@ func (c *checker) checkShutdownContext(fn *ssa.Function, call ssa.CallInstructio
 	if ctx == nil {
 		return
 	}
-	done := doneBefore(ctx, call)
-	if !done.IsValid() {
+	end, ok := endsBefore(ctx, call)
+	if !ok {
 		return
 	}
+	done := engine.PosOf(end.at)
 	work := "work"
 	if isServerMethod(call.Common(), "Shutdown") {
 		work = "requests"
@@ -335,40 +336,6 @@ func closesFile(fn *ssa.Function) bool {
 	return fn.Name() == "Close" && fn.Pkg != nil && slices.Contains([]string{"os", "net", "io"}, fn.Pkg.Pkg.Path())
 }
 
-// doneBefore returns the position of the operation that shows that the context ctx is
-// done before the call at runs: a receive from its Done channel, or a call of its
-// cancel function. It returns token.NoPos if there is none.
-func doneBefore(ctx ssa.Value, at ssa.CallInstruction) token.Pos {
-	for range engine.MaxSteps {
-		points := []ssa.Instruction{at}
-		if _, ok := at.(*ssa.Defer); ok {
-			points = runsOf(at)
-		}
-		for _, point := range points {
-			if done := doneAt(ctx, point); done.IsValid() {
-				return done
-			}
-		}
-		if at = soleCall(at.Parent()); at == nil {
-			return token.NoPos
-		}
-	}
-	return token.NoPos
-}
-
-// runsOf returns the points of the function where a deferred call can run.
-func runsOf(deferred ssa.Instruction) []ssa.Instruction {
-	var runs []ssa.Instruction
-	for _, b := range deferred.Parent().Blocks {
-		for _, instr := range b.Instrs {
-			if _, ok := instr.(*ssa.RunDefers); ok && engine.MayPrecede(deferred, instr, nil) {
-				runs = append(runs, instr)
-			}
-		}
-	}
-	return runs
-}
-
 // soleCall returns the call, the defer statement, or the go statement that runs the
 // function literal fn, if this is the only use of the literal.
 func soleCall(fn *ssa.Function) ssa.CallInstruction {
@@ -394,81 +361,6 @@ func soleCall(fn *ssa.Function) ssa.CallInstruction {
 		}
 	}
 	return sole
-}
-
-// doneAt is doneBefore for one point of the function.
-func doneAt(ctx ssa.Value, at ssa.Instruction) token.Pos {
-	for range engine.MaxSteps {
-		ctx = origin(ctx)
-		if done := doneItself(ctx, at); done.IsValid() {
-			return done
-		}
-		// A context is done if its parent is done.
-		if result, ok := ctx.(*ssa.Extract); ok && result.Index == 0 {
-			ctx = result.Tuple
-		}
-		call, ok := ctx.(*ssa.Call)
-		if !ok || !isContextFunc(call, "WithCancel", "WithCancelCause", "WithTimeout", "WithTimeoutCause", "WithDeadline", "WithDeadlineCause", "WithValue") {
-			return token.NoPos
-		}
-		ctx = call.Call.Args[0]
-	}
-	return token.NoPos
-}
-
-// doneItself is doneAt without the parents of the context.
-func doneItself(ctx ssa.Value, at ssa.Instruction) token.Pos {
-	isDone := func(ch ssa.Value) bool {
-		call, ok := origin(ch).(*ssa.Call)
-		return ok && call.Call.IsInvoke() && call.Call.Method.Name() == "Done" && sameOrigin(origin(call.Call.Value), ctx)
-	}
-	for b := at.Block(); b != nil; b = b.Idom() {
-		for _, instr := range b.Instrs {
-			if instr == at {
-				break
-			}
-			switch x := instr.(type) {
-			case *ssa.UnOp:
-				if x.Op == token.ARROW && isDone(x.X) {
-					return x.Pos()
-				}
-			case *ssa.Call:
-				cancel, ok := origin(x.Call.Value).(*ssa.Extract)
-				result, isResult := ctx.(*ssa.Extract)
-				if ok && isResult && isCancelFunc(cancel) && cancel.Tuple == result.Tuple && !cancelsNew(x, result) {
-					return x.Pos()
-				}
-			}
-		}
-		if len(b.Preds) == 1 {
-			if state := engine.SelectedCase(b.Preds[0], b); state != nil && state.Dir == types.RecvOnly && isDone(state.Chan) {
-				return state.Pos
-			}
-		}
-	}
-	return token.NoPos
-}
-
-// cancelsNew reports whether the code calls cancel directly after it makes ctx. The
-// code then makes a context that is done, so that Shutdown does not wait:
-//
-//	ctx, cancel := context.WithCancel(context.Background())
-//	cancel()
-//	srv.Shutdown(ctx)
-func cancelsNew(cancel *ssa.Call, ctx *ssa.Extract) bool {
-	made, ok := ctx.Tuple.(*ssa.Call)
-	if !ok || !isContextFunc(made, "WithCancel", "WithCancelCause") || made.Block() != cancel.Block() {
-		return false
-	}
-	instrs := made.Block().Instrs
-	between := instrs[slices.Index(instrs, ssa.Instruction(made))+1 : slices.Index(instrs, ssa.Instruction(cancel))]
-	return !slices.ContainsFunc(between, func(instr ssa.Instruction) bool {
-		switch instr.(type) {
-		case *ssa.Extract, *ssa.DebugRef:
-			return false
-		}
-		return true
-	})
 }
 
 // isCancelFunc reports whether v is the cancel function of a context.
