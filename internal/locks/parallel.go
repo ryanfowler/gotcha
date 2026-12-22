@@ -2,6 +2,7 @@ package locks
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
 	"slices"
 
@@ -318,11 +319,44 @@ func newObjectOf(site ssa.Instruction) *ssa.Alloc {
 			values = append(values, mc.Bindings...)
 			continue
 		}
-		if alloc, ok := engine.ObjectRoot(values[i]).(*ssa.Alloc); ok && alloc.Heap && alloc.Parent() == site.Parent() {
+		object := engine.ObjectRoot(values[i])
+		if stored := storedBefore(object); stored != nil {
+			object = engine.ObjectRoot(stored)
+		}
+		if alloc, ok := object.(*ssa.Alloc); ok && alloc.Heap && alloc.Parent() == site.Parent() {
 			return alloc
 		}
 	}
 	return nil
+}
+
+// storedBefore returns the value that the function of v always stores in a
+// package variable before it reads v from there. It returns nil if v is a
+// different value, or if the function has more than one such store.
+func storedBefore(v ssa.Value) ssa.Value {
+	load, ok := v.(*ssa.UnOp)
+	if !ok || load.Op != token.MUL {
+		return nil
+	}
+	global, ok := load.X.(*ssa.Global)
+	if !ok {
+		return nil
+	}
+	var only *ssa.Store
+	for _, b := range load.Parent().Blocks {
+		for _, instr := range b.Instrs {
+			if store, ok := instr.(*ssa.Store); ok && store.Addr == global {
+				if only != nil {
+					return nil
+				}
+				only = store
+			}
+		}
+	}
+	if only == nil || !engine.Dominates(only, load) {
+		return nil
+	}
+	return only.Val
 }
 
 // inLoop reports whether block b can run again after it runs.
@@ -457,6 +491,16 @@ func (s *schedule) beforeStart(at ssa.Instruction, r root) bool {
 		})
 	}
 	return common && !after
+}
+
+// startsLater reports whether each run that executes change is a goroutine that
+// starts after use, in the only run that executes use.
+func (s *schedule) startsLater(change, use ssa.Instruction) bool {
+	if _, ok := s.onlyRun(use.Parent()); !ok {
+		return false
+	}
+	roots := s.roots(change, anyRoot)
+	return len(roots) > 0 && !slices.ContainsFunc(roots, func(r root) bool { return !s.beforeStart(use, r) })
 }
 
 // inherited returns the locks that the starter of a goroutine holds during

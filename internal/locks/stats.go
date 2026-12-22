@@ -2454,14 +2454,15 @@ func (r *runner) ordersUse(a *access) bool {
 }
 
 // claim states that access a runs while other code does one of the writes
-// among others. It returns nil if the code does not name the object of a.
+// among others. It returns nil if the code does not name the object of a, or if
+// all the writes come after a: nothing then supports the finding.
 func (r *runner) claim(a *access, others []*access) *report.Claim {
 	if !a.touch.BaseOK {
 		return nil
 	}
 	c := &report.Claim{Use: reach.Access(a.touch.Fn, a.touch.Base), Ordered: r.ordersUse(a)}
 	for _, o := range others {
-		if o.counted() && o.touch.Kind == accessWrite && o.touch.BaseOK {
+		if o.counted() && o.touch.Kind == accessWrite && o.touch.BaseOK && !r.schedule().startsLater(o.touch.At(), a.touch.At()) {
 			c.Changes = append(c.Changes, reach.Access(o.touch.Fn, o.touch.Base))
 		}
 	}
