@@ -115,7 +115,7 @@ func New(cfg Config) (*Suite, error) {
 		}
 		s.DepAnalyzers = append(s.DepAnalyzers, locksetDep, lockset.NoWaitAnalyzer)
 	}
-	if modules[report.ModuleLocks] || s.findsRequestRaces() {
+	if modules[report.ModuleLocks] || modules[report.ModuleRaces] {
 		s.Analyzers = append(s.Analyzers, reach.Analyzer)
 	}
 	if modules[report.ModuleUnsafe] {
@@ -133,6 +133,7 @@ func New(cfg Config) (*Suite, error) {
 			Trace:        cfg.RaceTrace,
 			IncludeTests: cfg.IncludeTests,
 			Rules:        s.rules,
+			IfSupported:  s.ifSupported,
 		}
 		s.Analyzers = append(s.Analyzers, races.NewAnalyzer(racesCfg))
 		depRacesCfg := racesCfg

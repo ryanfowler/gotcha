@@ -159,7 +159,7 @@ var Rules = []RuleInfo{
 		"If the slice in a package variable has spare capacity, append writes to its array. Two calls at the same time then write to the same elements. Clip the slice with slices.Clip, or copy it, before you append. The code can be correct if the slice has no spare capacity, or if only one goroutine calls the function.", OnRequest},
 	{RuleMixedAtomic, ModuleRaces, SeverityWarning,
 		"Struct field accessed both with and without sync/atomic",
-		"An atomic access does not protect against a plain access at the same time. Use sync/atomic for every access, or give the field a type of sync/atomic, such as atomic.Int64. The code can be correct if the plain access cannot run at the same time as another goroutine.", OnRequest},
+		"An atomic access does not protect against a plain access at the same time. Use sync/atomic for every access, or give the field a type of sync/atomic, such as atomic.Int64. The code can be correct if the plain access cannot run at the same time as another goroutine.", IfSupported},
 	{RuleTestEnd, ModuleRaces, SeverityWarning,
 		"Goroutine can use a test after the test ends",
 		"A call such as t.Log panics after the test ends, and the panic can stop another test. Wait for the goroutine before the test returns.", ByDefault},
@@ -307,6 +307,9 @@ type Claim struct {
 	// Ordered is true if the function of Use shows that a change possibly cannot
 	// come at the same time: the function can wait before the use, for example.
 	Ordered bool `json:"ordered,omitempty"`
+	// Atomic is true if the changes are atomic operations. The author of such a
+	// change expects that other goroutines use the data.
+	Atomic bool `json:"atomic,omitempty"`
 	// Needs tells to drop the finding if the whole program does not give this
 	// evidence for the claim.
 	Needs Need `json:"needs,omitempty"`
@@ -315,6 +318,17 @@ type Claim struct {
 	// another goroutine. If every call of the function in the program passes a
 	// new object there, the use cannot race, and the finding is dropped.
 	Private *Access `json:"private,omitempty"`
+}
+
+// NeedSupport marks a claim that its finding depends on, as for a rule with the
+// selection IfSupported. It returns false if there is no claim: nothing can then
+// support the finding.
+func (c *Claim) NeedSupport() bool {
+	if c == nil {
+		return false
+	}
+	c.Needs = max(c.Needs, NeedsSupport)
+	return true
 }
 
 // Need is the evidence that a claim needs from the whole program.

@@ -68,6 +68,9 @@ func (s starting) other(x starting) bool {
 //   - Only the last user of the object makes one of the accesses.
 //   - Only the function of the use makes a change. It then often owns the data.
 //   - The access is a part of the start of the program; see prepares.
+//
+// If the changes are atomic operations, the run of the change can be unknown: the
+// code itself tells that a different run makes it.
 func (p *Program) supported(c *report.Claim) (use, change run, ok bool) {
 	if c.Ordered {
 		return run{}, run{}, false
@@ -83,6 +86,9 @@ func (p *Program) supported(c *report.Claim) (use, change run, ok bool) {
 			if w.Func == c.Use.Func {
 				continue
 			}
+			if c.Atomic && !p.onlyIn(u, w) {
+				return run{fn: u.fn, goroutine: u.goroutine}, run{}, true
+			}
 			for _, x := range p.runs(w, true) {
 				if u.other(x) && !p.schedule.follows(u, x, x.goroutine && !p.loops[u.fn]) && !p.schedule.follows(x, u, false) {
 					return run{fn: u.fn, goroutine: u.goroutine}, run{fn: x.fn, goroutine: x.goroutine}, true
@@ -91,6 +97,12 @@ func (p *Program) supported(c *report.Claim) (use, change run, ok bool) {
 		}
 	}
 	return run{}, run{}, false
+}
+
+// onlyIn reports whether goroutine u is the only known run that makes the change.
+func (p *Program) onlyIn(u starting, change report.Access) bool {
+	runs := p.runs(change, true)
+	return u.goroutine && len(runs) > 0 && !slices.ContainsFunc(runs, func(x starting) bool { return x.fn != u.fn || !x.goroutine })
 }
 
 // prepares reports whether the name of a function tells that it makes an object

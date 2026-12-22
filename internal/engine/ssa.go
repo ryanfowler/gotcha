@@ -3,6 +3,7 @@ package engine
 import (
 	"cmp"
 	"go/ast"
+	"go/token"
 	"go/types"
 	"reflect"
 	"slices"
@@ -487,4 +488,26 @@ func sourceFunc(fn *ssa.Function) (*ssa.Function, bool) {
 		return nil, false
 	}
 	return fn, true
+}
+
+// PosOf returns the position of instr. Some instructions have none, such as the
+// return at the end of a function or the load of an element in a range loop. The
+// result is then the position of the instruction before it.
+func PosOf(instr ssa.Instruction) token.Pos {
+	if pos := instr.Pos(); pos.IsValid() {
+		return pos
+	}
+	b := instr.Block()
+	before := b.Instrs[:slices.Index(b.Instrs, instr)]
+	for {
+		for _, prev := range slices.Backward(before) {
+			if pos := prev.Pos(); pos.IsValid() {
+				return pos
+			}
+		}
+		if b = b.Idom(); b == nil {
+			return instr.Parent().Pos()
+		}
+		before = b.Instrs
+	}
 }

@@ -191,7 +191,7 @@ func (c *checker) reportMissing(fn *ssa.Function, start *ssa.Go, goFn *ssa.Funct
 		if !ok || unreachableBlock(b) || !reachesFromEntry(goFn, ret, stop, blocked) {
 			continue
 		}
-		pos := returnPos(ret)
+		pos := engine.PosOf(ret)
 		evidence := []report.Evidence{
 			{Pos: start.Pos(), Label: "the goroutine starts here"},
 			{Pos: signal.Pos(), Label: "another path gives the signal here"},
@@ -239,22 +239,6 @@ func edgesIfNil(fn *ssa.Function, v ssa.Value) []edge {
 		}
 	}
 	return edges
-}
-
-// returnPos returns the position of ret. The end of a function has no return
-// statement, so its position is that of the last instruction that has one.
-func returnPos(ret *ssa.Return) token.Pos {
-	if ret.Pos().IsValid() {
-		return ret.Pos()
-	}
-	for b := ret.Block(); b != nil; b = b.Idom() {
-		for i := len(b.Instrs) - 1; i >= 0; i-- {
-			if pos := b.Instrs[i].Pos(); pos.IsValid() {
-				return pos
-			}
-		}
-	}
-	return ret.Parent().Pos()
 }
 
 // sameConditions reports whether the wait runs whenever the code after the start of
