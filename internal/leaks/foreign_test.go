@@ -1,0 +1,232 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/ryanfowler/gotcha/internal/leaks"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// TestForeignResources checks the resources of packages outside the standard library.
+func TestForeignResources(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"google.golang.org/grpc/grpc.go": `package grpc
+
+type ClientConnInterface interface{ Invoke(method string) error }
+type ClientConn struct{}
+
+func (c *ClientConn) Invoke(method string) error { return nil }
+func (c *ClientConn) Close() error               { return nil }
+
+func NewClient(target string) (*ClientConn, error) { return nil, nil }
+`,
+		"pb/pb.go": `package pb
+
+import "google.golang.org/grpc"
+
+type UserClient interface{ Get(id int) (string, error) }
+type userClient struct{ cc grpc.ClientConnInterface }
+
+func (c *userClient) Get(id int) (string, error) { return "", c.cc.Invoke("get") }
+
+func NewUserClient(cc grpc.ClientConnInterface) UserClient { return &userClient{cc} }
+`,
+		"github.com/gorilla/websocket/websocket.go": `package websocket
+
+import "net/http"
+
+type Conn struct{}
+type Dialer struct{}
+
+func (c *Conn) WriteMessage(kind int, data []byte) error { return nil }
+func (c *Conn) Close() error                             { return nil }
+
+func (d *Dialer) Dial(url string, header http.Header) (*Conn, *http.Response, error) {
+	return nil, nil, nil
+}
+`,
+		"github.com/jackc/pgx/v5/pgx.go": `package pgx
+
+type Rows interface {
+	Next() bool
+	Scan(dest ...any) error
+	Err() error
+	Close()
+}
+
+type Tx interface {
+	Exec(query string) error
+	Commit() error
+	Rollback() error
+	Conn() any
+}
+`,
+		"github.com/jackc/pgx/v5/pgxpool/pool.go": `package pgxpool
+
+import "github.com/jackc/pgx/v5"
+
+type Pool struct{}
+
+func (p *Pool) Query(query string) (pgx.Rows, error) { return nil, nil }
+func (p *Pool) Begin() (pgx.Tx, error)               { return nil, nil }
+`,
+		"p/p.go": `package p
+
+import (
+	"io"
+	"net/http"
+
+	"github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/grpc"
+	"pb"
+)
+
+func BadClient(target string) (string, error) {
+	conn, err := grpc.NewClient(target) // want "the gRPC connection from NewClient is not closed"
+	if err != nil {
+		return "", err
+	}
+	client := pb.NewUserClient(conn)
+	return client.Get(1)
+}
+
+func GoodClient(target string) (string, error) {
+	conn, err := grpc.NewClient(target)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	return pb.NewUserClient(conn).Get(1)
+}
+
+// The caller uses the connection for as long as the program runs.
+func GoodReturnedClient(target string) (pb.UserClient, error) {
+	conn, err := grpc.NewClient(target)
+	if err != nil {
+		return nil, err
+	}
+	return pb.NewUserClient(conn), nil
+}
+
+type service struct{ users pb.UserClient }
+
+func (s *service) GoodKeptClient(target string) error {
+	conn, err := grpc.NewClient(target)
+	if err != nil {
+		return err
+	}
+	s.users = pb.NewUserClient(conn)
+	return nil
+}
+
+func BadSocket(url string) error {
+	conn, _, err := new(websocket.Dialer).Dial(url, nil) // want "the WebSocket connection from Dial is not closed"
+	if err != nil {
+		return err
+	}
+	if err := conn.WriteMessage(1, []byte("hello")); err != nil {
+		return err
+	}
+	return conn.Close()
+}
+
+func GoodSocket(url string) error {
+	conn, resp, err := new(websocket.Dialer).Dial(url, nil)
+	if err != nil {
+		if resp != nil {
+			println(resp.Status)
+		}
+		return err
+	}
+	defer conn.Close()
+	return conn.WriteMessage(1, []byte("hello"))
+}
+
+func BadUpload(r *http.Request) ([]byte, error) {
+	f, header, err := r.FormFile("file") // want "the uploaded file from FormFile is not closed"
+	if err != nil {
+		return nil, err
+	}
+	println(header.Filename)
+	return io.ReadAll(f)
+}
+
+func GoodUpload(r *http.Request) ([]byte, error) {
+	f, _, err := r.FormFile("file")
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	return io.ReadAll(f)
+}
+
+func BadRows(db *pgxpool.Pool) (int, error) {
+	rows, err := db.Query("select n") // want "the result set from Query is not closed"
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for rows.Next() {
+		if err := rows.Scan(&n); err != nil {
+			return 0, err
+		}
+	}
+	return n, rows.Err()
+}
+
+// The last call of Next closes the result set.
+func GoodRows(db *pgxpool.Pool) (int, error) {
+	rows, err := db.Query("select n")
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for rows.Next() {
+		n++
+	}
+	return n, rows.Err()
+}
+
+func BadTx(db *pgxpool.Pool) error {
+	tx, err := db.Begin() // want "the transaction from Begin is not closed"
+	if err != nil {
+		return err
+	}
+	if err := tx.Exec("delete"); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func GoodTx(db *pgxpool.Pool) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := tx.Exec("delete"); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func GoodConn(db *pgxpool.Pool) (any, error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	return tx.Conn(), nil
+}
+`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analysistest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleResourceLeak: true}}), "p")
+}
