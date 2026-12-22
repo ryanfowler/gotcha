@@ -79,6 +79,9 @@ func endsBefore(ctx ssa.Value, call ssa.CallInstruction) (ending, bool) {
 		return end, true
 	}
 	if outer := deferOf(fn); outer != nil {
+		if param, ok := ctx.(*ssa.Parameter); ok {
+			ctx = outer.Call.Args[slices.Index(fn.Params, param)]
+		}
 		return endsBefore(ctx, outer)
 	}
 	return ending{}, false
@@ -222,7 +225,7 @@ func lastEnding(ctx ssa.Value, instr ssa.Instruction) (ending, bool) {
 		if end == instr {
 			return true
 		}
-		if !engine.Dominates(end, instr) {
+		if !engine.Dominates(end, instr) || replacedBetween(ctx, end, instr) {
 			return false
 		}
 		// A loop can make a new context after end.
@@ -246,7 +249,7 @@ func lastEnding(ctx ssa.Value, instr ssa.Instruction) (ending, bool) {
 				}
 				if endsGroup(x, made) {
 					why = "Wait ends the context of the group"
-				} else if cancels(x, made) && usedBefore(ctx, x) {
+				} else if cancels(x, made) && usedBefore(ctx, x, made) {
 					why = "this call cancels the context"
 				}
 			}
@@ -328,18 +331,90 @@ func sameContext(a, b ssa.Value) bool {
 		slices.EqualFunc(x.Call.Args, y.Call.Args, func(a, b ssa.Value) bool { return sameOrigin(origin(a), origin(b)) })
 }
 
+// replacedBetween reports whether a call between end and instr can replace the object or the
+// field from which the function reads ctx.
+func replacedBetween(ctx ssa.Value, end, instr ssa.Instruction) bool {
+	var replaces func(call *ssa.CallCommon) bool
+	switch x := ctx.(type) {
+	case *ssa.UnOp:
+		field, ok := x.X.(*ssa.FieldAddr)
+		if !ok {
+			return false
+		}
+		replaces = func(call *ssa.CallCommon) bool { return setsField(call.StaticCallee(), field, 0) }
+	case *ssa.Call:
+		callee := calleeOf(&x.Call)
+		if callee == nil || callee.Name() != "Context" || callee.FullName() == "(*net/http.Request).Context" {
+			return false
+		}
+		replaces = func(call *ssa.CallCommon) bool {
+			other := calleeOf(call)
+			return other != nil && other != callee && sameReceiver(call, &x.Call)
+		}
+	default:
+		return false
+	}
+	return slices.ContainsFunc(instr.Parent().Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(between ssa.Instruction) bool {
+			call, ok := between.(*ssa.Call)
+			return ok && between != instr && replaces(&call.Call) && engine.MayPrecede(end, between, nil) && engine.MayPrecede(between, instr, nil)
+		})
+	})
+}
+
+// sameReceiver reports whether a and b are calls of methods of one object.
+func sameReceiver(a, b *ssa.CallCommon) bool {
+	receiver := func(call *ssa.CallCommon) ssa.Value {
+		if call.IsInvoke() {
+			return call.Value
+		}
+		if call.Signature().Recv() == nil {
+			return nil
+		}
+		return call.Args[0]
+	}
+	x, y := receiver(a), receiver(b)
+	return x != nil && y != nil && sameOrigin(origin(x), origin(y))
+}
+
+// setsField reports whether fn, or a function that it calls, stores a value in the given
+// field of some object.
+func setsField(fn *ssa.Function, field *ssa.FieldAddr, depth int) bool {
+	if fn == nil || depth == maxNeedsDepth {
+		return false
+	}
+	want, _ := engine.FieldVar(field)
+	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			switch x := instr.(type) {
+			case *ssa.Store:
+				addr, ok := x.Addr.(*ssa.FieldAddr)
+				if !ok {
+					return false
+				}
+				v, ok := engine.FieldVar(addr)
+				return ok && v == want
+			case *ssa.Call:
+				return setsField(x.Call.StaticCallee(), field, depth+1)
+			}
+			return false
+		})
+	})
+}
+
 // usedBefore reports whether the function uses ctx before the instruction end. If not, the
-// function ends the context on purpose, so that the next call does not wait.
-func usedBefore(ctx ssa.Value, end ssa.Instruction) bool {
+// function ends the context on purpose, so that the next call does not wait. The call made
+// gives the context.
+func usedBefore(ctx ssa.Value, end, made ssa.Instruction) bool {
 	return slices.ContainsFunc(*ctx.Referrers(), func(ref ssa.Instruction) bool {
 		switch x := ref.(type) {
-		case *ssa.DebugRef:
-			return false
+		case *ssa.DebugRef, *ssa.Defer:
+			return false // a deferred call runs later
 		case *ssa.Store:
 			cell, ok := x.Addr.(*ssa.Alloc)
-			return x.Val == ctx && ok && usedBefore(cell, end)
+			return x.Val == ctx && ok && usedBefore(cell, end, made)
 		}
-		return ref.Parent() == end.Parent() && engine.MayPrecede(ref, end, nil)
+		return ref.Parent() == end.Parent() && engine.MayPrecede(ref, end, made)
 	})
 }
 

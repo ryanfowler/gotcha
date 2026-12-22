@@ -223,6 +223,53 @@ func (s *server) stopNow() {
 	s.srv.Shutdown(ctx)
 }
 
+// Correct: the server stops at once.
+func stopEach(servers []*server) {
+	for _, s := range servers {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		s.srv.Shutdown(ctx)
+	}
+}
+
+func (s *server) cancelAfterDefer() {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer slog.InfoContext(ctx, "end")
+	cancel()
+	s.srv.Shutdown(ctx)
+}
+
+func (s *server) reset() { s.ctx = context.Background() }
+
+func (s *server) resetField() error {
+	<-s.ctx.Done()
+	s.reset()
+	return s.srv.Shutdown(s.ctx)
+}
+
+type worker interface {
+	Context() context.Context
+	Reset()
+}
+
+func resetWorker(w worker, st store) error {
+	<-w.Context().Done()
+	w.Reset()
+	return st.Save(w.Context(), 1)
+}
+
+func stopWorker(w worker, st store) error {
+	<-w.Context().Done()
+	return st.Save(w.Context(), 1) // want "calls Save with a context that ended"
+}
+
+func (s *server) literalWithArgument(ctx context.Context) {
+	defer func(c context.Context) {
+		s.srv.Shutdown(c) // want "when it returns, the function calls Shutdown with a context that ended"
+	}(ctx)
+	<-ctx.Done()
+}
+
 func (s *server) finish(ctx context.Context, st store) error { return st.Save(ctx, 1) }
 
 func (s *server) canceledUnused(st store) error {
