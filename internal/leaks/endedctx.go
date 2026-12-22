@@ -34,6 +34,9 @@ import (
 type ending struct {
 	at  ssa.Instruction
 	why string // such as "the function waits for its end"
+	// tested is true if the function only looks if the context ended. It is false if the
+	// function waits for the end, or causes it.
+	tested bool
 }
 
 // checkEndedContexts reports the calls that get a context that already ended.
@@ -60,20 +63,24 @@ func (c *checker) checkEndedContexts() {
 func isGo(instr ssa.Instruction) bool { _, ok := instr.(*ssa.Go); return ok }
 
 // endsBefore returns the point where ctx, or one of its parents, ended before call uses it.
-// A deferred call uses it at each return after the defer statement.
+// A deferred call uses it at each return after the defer statement. If the function only
+// tests the context before some of these returns, the call is for the other returns.
 func endsBefore(ctx ssa.Value, call ssa.CallInstruction) (ending, bool) {
 	fn := call.Parent()
 	if _, deferred := call.(*ssa.Defer); deferred {
+		all, last := true, ending{}
 		for _, b := range fn.Blocks {
 			ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
 			if !ok || b == fn.Recover || !engine.Reaches(call, ret, never, nil) {
 				continue
 			}
-			if end, ok := endedAt(ctx, ret); ok {
+			end, ok := endedAt(ctx, ret)
+			if ok && !end.tested {
 				return end, true
 			}
+			all, last = all && ok, end
 		}
-		return ending{}, false
+		return last, all && last.at != nil
 	}
 	if end, ok := endedAt(ctx, call); ok {
 		return end, true
@@ -254,7 +261,7 @@ func lastEnding(ctx ssa.Value, instr ssa.Instruction) (ending, bool) {
 				}
 			}
 			if why != "" && before(x) {
-				return ending{x, why}, true
+				return ending{at: x, why: why}, true
 			}
 		}
 	}
@@ -267,9 +274,9 @@ func lastEnding(ctx ssa.Value, instr ssa.Instruction) (ending, bool) {
 		state := engine.SelectedCase(branch.Block(), succ)
 		switch {
 		case state != nil && state.Dir == types.RecvOnly && isDoneOf(state.Chan, ctx):
-			end = ending{succ.Instrs[0], "the function sees the end of the context"}
+			end = ending{succ.Instrs[0], "the function sees the end of the context", true}
 		case failsIf(branch.Cond, ctx) == yesNo(holds):
-			end = ending{succ.Instrs[0], "the function sees the end of the context"}
+			end = ending{succ.Instrs[0], "the function sees the end of the context", true}
 		default:
 			return true
 		}

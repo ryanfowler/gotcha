@@ -239,6 +239,16 @@ func (s *server) cancelAfterDefer() {
 	s.srv.Shutdown(ctx)
 }
 
+// Correct: the deferred call is for the end of the input.
+func (s *server) drain(ctx context.Context, st store, in chan int) {
+	defer st.Save(ctx, 0)
+	for range in {
+		if ctx.Err() != nil {
+			return
+		}
+	}
+}
+
 func (s *server) reset() { s.ctx = context.Background() }
 
 func (s *server) resetField() error {
