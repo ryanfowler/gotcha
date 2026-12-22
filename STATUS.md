@@ -385,13 +385,14 @@ The rate of the race and lock rules is 4% (2 of 53). One project gives 13 of the
 (certificate-transparency-go). These correct patterns got a correction:
 
 - The name `sealLocked` refers to the mutex of a parameter, and not to the mutex of the
-  receiver (ch-ui). The names also do not tell that the callers hold no other lock.
+  receiver (ch-ui). A name also does not show that the callers hold no other lock.
 - A `sync.WaitGroup` is in a field that can be nil, and the goroutine calls `Done` only if
   the field is not nil (frostdb).
 
 The run also found a crash. For a slice that is made from itself, such as
 `s = append([]int{1}, s...)` in a goroutine, the analysis used all of the stack (go-base,
-vigolium). It now stops the search. The table includes the 2 findings of these projects.
+vigolium). It now stops the search. The table includes the 2 findings from these two
+projects.
 
 This wrong finding stays:
 

@@ -512,12 +512,12 @@ func isValueLockPath(fn *ssa.Function, paramIdx int, fieldPath string) bool {
 
 // hasExhaustiveDirectCallers reports whether every possible call to fn in the
 // program is a known direct call/go site in sched (not exported, not a closure,
-// not taken as a function value, not marked Entry.Unknown).
+// not taken as a function value, not marked Entry.Unknown or Entry.Named).
 func hasExhaustiveDirectCallers(sched *schedule, fn *ssa.Function) bool {
 	if sched == nil || fn == nil || fn.Parent() != nil || sched.calledFromOutside(fn) {
 		return false
 	}
-	if fi := sched.infos[fn]; fi == nil || fi.Entry.Unknown {
+	if fi := sched.infos[fn]; fi == nil || fi.Entry.Unknown || fi.Entry.Named {
 		return false
 	}
 	for _, fi := range sched.infos {

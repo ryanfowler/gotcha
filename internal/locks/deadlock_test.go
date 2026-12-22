@@ -1948,6 +1948,14 @@ func (p *Pool) Drain(call func(func(*Queue))) {
 	call(p.drainLocked)
 }
 
+func (p *Pool) flushLocked(mu *sync.Mutex) {
+	sync.NewCond(mu).Wait()
+}
+
+func (p *Pool) Flush(call func(func(*sync.Mutex))) {
+	call(p.flushLocked)
+}
+
 func (p *Pool) settleLocked() {
 	p.cond.Wait()
 }

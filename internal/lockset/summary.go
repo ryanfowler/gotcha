@@ -1008,10 +1008,13 @@ func namedLock(fn *ssa.Function) (engine.LockKey, bool) {
 	// The name can refer to the mutex of a parameter: sealLocked(s *stream)
 	// of a type Spool seals a stream that is locked.
 	for v := range fn.Signature.Params().Variables() {
-		if ptr, ok := v.Type().Underlying().(*types.Pointer); ok {
-			if st, ok := ptr.Elem().Underlying().(*types.Struct); ok && len(mutexesOf(st)) > 0 {
-				return engine.LockKey{}, false
-			}
+		ptr, ok := v.Type().Underlying().(*types.Pointer)
+		if !ok {
+			continue
+		}
+		param, ok := ptr.Elem().Underlying().(*types.Struct)
+		if engine.IsMutex(ptr.Elem()) || ok && len(mutexesOf(param)) > 0 {
+			return engine.LockKey{}, false
 		}
 	}
 	// A mutex for a special purpose has a longer name.
