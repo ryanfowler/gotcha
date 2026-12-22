@@ -45,7 +45,8 @@ func (c *checker) checkEarlyUses() {
 // it when it fails, and nil has no methods that work. It returns "" for other calls. A
 // helper function can give something else with its error.
 func (c *checker) nilOnFailure(call *ssa.CallCommon) string {
-	if isHTTPResponseCall(call) || c.getsObject(call) {
+	if callee, results := calleeOf(call), call.Signature().Results(); c.getsObject(call) ||
+		callee != nil && callee.Pkg() != nil && callee.Pkg().Path() == "net/http" && results.Len() == 2 && pointee(results.At(0).Type()) == "net/http.Response" {
 		return "response"
 	}
 	fn := call.StaticCallee()

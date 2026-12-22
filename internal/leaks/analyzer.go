@@ -16,6 +16,8 @@
 //   - resource-leak: a file, root directory, zip reader, network connection or
 //     listener, database connection, result set, statement, or transaction is
 //     not closed on a return path;
+//   - use-before-error-check: the code uses a response or a resource before it
+//     examines the error, and the value can be nil;
 //   - defer-in-loop: a defer statement inside an unbounded loop (for {},
 //     for range chan, for rows.Next(), for sc.Scan(), or for ctx.Err() == nil)
 //     can execute repeatedly without returning.

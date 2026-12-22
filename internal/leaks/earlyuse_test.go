@@ -1,0 +1,167 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// TestEarlyUse tests the use of a response or a resource before the test of the error.
+func TestEarlyUse(t *testing.T) {
+	runRule(t, report.RuleEarlyUse, `package p
+
+import (
+	"database/sql"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+)
+
+func BadDefer(url string) error {
+	resp, err := http.Get(url)
+	defer resp.Body.Close() // want "the response from Get is nil if the call fails, and this code then panics; move it after the error check at p.go:15"
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+func BadLog(url string) error {
+	resp, err := http.Get(url)
+	log.Println(resp.StatusCode) // want "this code then panics"
+	if err != nil {
+		return err
+	}
+	return resp.Body.Close()
+}
+
+func BadArgument(url string) error {
+	resp, err := http.Get(url)
+	defer func(b io.Closer) { b.Close() }(resp.Body) // want "this code then panics"
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+func BadClosure(url string) (err error) {
+	resp, err := http.Get(url)
+	defer func() { _ = resp.Body.Close() }() // want "this call then panics when the function returns"
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+func BadRows(db *sql.DB) error {
+	rows, err := db.Query("SELECT 1")
+	defer rows.Close() // want "the result set from Query is nil if the call fails, and this call then panics when the function returns"
+	if err != nil {
+		return err
+	}
+	return rows.Err()
+}
+
+// The defer statement examines the interface, and panics before log.Fatal runs.
+func BadInterface(addr string) {
+	conn, err := net.Dial("tcp", addr)
+	defer conn.Close() // want "the network connection from Dial is nil"
+	if err != nil {
+		log.Fatal(err)
+	}
+}
+
+func BadUpload(w http.ResponseWriter, r *http.Request) {
+	f, _, err := r.FormFile("name")
+	defer f.Close() // want "the uploaded file from FormFile is nil"
+	if err != nil {
+		return
+	}
+}
+
+func BadLoop(client *http.Client, reqs []*http.Request) {
+	for _, req := range reqs {
+		resp, err := client.Do(req)
+		defer resp.Body.Close() // want "the response from Do is nil"
+		if err != nil {
+			continue
+		}
+		println(resp.StatusCode)
+	}
+}
+
+// Correct: the check comes first.
+func GoodDefer(url string) error {
+	resp, err := http.Get(url)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	return nil
+}
+
+// Correct: the method Close of a nil *os.File returns an error.
+func GoodFile(name string) error {
+	f, err := os.Open(name)
+	defer f.Close()
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+// Correct: log.Fatal does not run the deferred call.
+func GoodFatal(db *sql.DB) {
+	rows, err := db.Query("SELECT 1")
+	defer rows.Close()
+	if err != nil {
+		log.Fatal(err)
+	}
+	rows.Next()
+}
+
+// Correct: the closure examines the response.
+func GoodClosure(url string) (err error) {
+	resp, err := http.Get(url)
+	defer func() {
+		if resp != nil {
+			resp.Body.Close()
+		}
+	}()
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+func GoodNilCheck(url string) error {
+	resp, err := http.Get(url)
+	if resp != nil {
+		defer resp.Body.Close()
+	}
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+// Correct: a helper stops the program for an error.
+func GoodMust(url string) error {
+	resp, err := http.Get(url)
+	must(err)
+	defer resp.Body.Close()
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+func must(err error) {
+	if err != nil {
+		log.Fatal(err)
+	}
+}
+`)
+}
