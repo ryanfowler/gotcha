@@ -1,0 +1,538 @@
+package locks
+
+import (
+	"cmp"
+	"fmt"
+	"go/token"
+	"go/types"
+	"maps"
+	"slices"
+	"strings"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/facts"
+	"github.com/ryanfowler/gotcha/internal/lockset"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// maxTaken is the largest number of locks that the analysis follows out of one
+// function to its callers.
+const maxTaken = 32
+
+// lockOrder is a place where a function gets one lock while it holds another
+// one. The function takes the second lock itself, or a function that it calls
+// does.
+type lockOrder struct {
+	from, to         ownedLock
+	fromMode, toMode facts.LockMode
+	paramIdx         int // >= 0 when both locks are fields of the same parameter; -1 otherwise
+	// gates holds the other locks that are possibly held at the same time. Two
+	// orders with a common gate cannot run at the same time.
+	gates map[string]facts.LockMode
+	fn    *ssa.Function
+	instr ssa.Instruction
+	// callee is the function that instr calls and that takes the second lock,
+	// at position taken. It is nil if instr itself takes the lock.
+	callee *ssa.Function
+	taken  token.Pos
+}
+
+// ownedLock names a mutex by the struct type that contains it. Thus a lock has one
+// name in the methods of its own type and in code that reaches it through a field.
+type ownedLock struct{ id, name string }
+
+// takenLock is a lock that a function takes, itself or in a function that it
+// calls. key is in the frame of the function.
+type takenLock struct {
+	key  engine.LockKey
+	mode facts.LockMode
+	pos  token.Pos
+	// released holds the locks that the function possibly releases before.
+	released []engine.LockKey
+}
+
+// covers reports whether t blocks each goroutine that o blocks.
+func (t takenLock) covers(o takenLock) bool {
+	return t.key == o.key && (t.mode == o.mode || t.mode == facts.LockExclusive) &&
+		!slices.ContainsFunc(t.released, func(k engine.LockKey) bool { return !slices.Contains(o.released, k) })
+}
+
+func (ds *deadlockState) checkLockOrderInversions() {
+	sched := ds.r.schedule()
+	type pair struct{ from, to string }
+	byPair := make(map[pair][]*lockOrder)
+	outer := callerGates{sched, make(map[*ssa.Function]map[string]facts.LockMode), make(map[*ssa.Function]bool)}
+	for _, o := range ds.lockOrders() {
+		addGates(o.gates, outer.of(o.fn))
+		delete(o.gates, o.from.id)
+		delete(o.gates, o.to.id)
+		k := pair{o.from.id, o.to.id}
+		byPair[k] = append(byPair[k], o)
+	}
+	var pairs []pair
+	for k := range byPair {
+		if k.from < k.to {
+			pairs = append(pairs, k)
+		}
+	}
+	slices.SortFunc(pairs, func(a, b pair) int {
+		return cmp.Or(strings.Compare(a.from, b.from), strings.Compare(a.to, b.to))
+	})
+	for _, k := range pairs {
+		ds.reportInversion(sched, byPair[k], byPair[pair{k.to, k.from}])
+	}
+}
+
+// reportInversion reports the first two places that can block each other.
+func (ds *deadlockState) reportInversion(sched *schedule, orders, opposite []*lockOrder) {
+	for _, a := range orders {
+		for _, b := range opposite {
+			if !canBlockEachOther(sched, a, b) {
+				continue
+			}
+			by := ""
+			if b.callee != nil {
+				by = "in this call of " + b.callee.Name() + " "
+			}
+			msg := fmt.Sprintf("lock %s is acquired %swhile holding %s, opposite to the order at %s (%s before %s); this can cause a deadlock",
+				b.to.name, by, b.from.name, ds.r.atPos(a.instr.Pos()), a.from.name, a.to.name)
+			title := fmt.Sprintf("%s and %s are locked in opposite orders", a.from.name, a.to.name)
+			ds.emit(b.fn, report.RuleLockOrder, b.instr.Pos(), a.from.name+"<->"+a.to.name, title, msg, slices.Concat(a.evidence(), b.evidence()))
+			return
+		}
+	}
+}
+
+func (o *lockOrder) evidence() []report.Evidence {
+	out := []report.Evidence{{Pos: o.instr.Pos(), Label: fmt.Sprintf("%s acquired while holding %s", o.to.name, o.from.name), Kind: report.StepConflict}}
+	if o.callee != nil {
+		out[0].Label = fmt.Sprintf("%s called while holding %s", o.callee.Name(), o.from.name)
+		out = append(out, report.Evidence{Pos: o.taken, Label: o.to.name + " acquired here", Kind: report.StepConflict})
+	}
+	return out
+}
+
+// canBlockEachOther reports whether two goroutines can wait for each other, one
+// at a and one at b. The two places take the same two locks in opposite orders.
+func canBlockEachOther(sched *schedule, a, b *lockOrder) bool {
+	shared := func(x, y facts.LockMode) bool { return x != facts.LockExclusive && y != facts.LockExclusive }
+	return !shared(a.fromMode, b.toMode) && !shared(a.toMode, b.fromMode) &&
+		!sharesGate(a.gates, b.gates) &&
+		!(a.fn == b.fn && mutuallyExclusiveBranches(a.instr, b.instr)) &&
+		!serializedInMain(sched, a.instr, b.instr) &&
+		!distinctLockInstances(sched, a, b)
+}
+
+// lockOrders returns the places of the package that get a lock while they hold
+// another one.
+func (ds *deadlockState) lockOrders() []*lockOrder {
+	var out []*lockOrder
+	add := func(fi *lockset.FuncInfo, at lockset.Point, taken takenLock, instr ssa.Instruction, callee *ssa.Function) {
+		to, ok := ownerOf(fi.Fn, taken.key)
+		if _, again := at.Locks[taken.key]; !ok || again {
+			return
+		}
+		held := slices.SortedFunc(maps.Keys(at.Locks), func(a, b engine.LockKey) int { return strings.Compare(a.String(), b.String()) })
+		for _, k := range held {
+			from, ok := ownerOf(fi.Fn, k)
+			// The caller that took the lock has the same order at its call.
+			if !ok || from == to || !at.Held.MustLocal(k) || !validOrderPair(k, taken.key) || slices.Contains(taken.released, k) {
+				continue
+			}
+			o := &lockOrder{
+				from: from, to: to, fromMode: at.Locks[k], toMode: taken.mode, paramIdx: -1,
+				gates: gatesAt(fi, at), fn: fi.Fn, instr: instr, callee: callee, taken: taken.pos,
+			}
+			if i := k.ParamIdx; k.Origin == engine.LockOriginParamField && taken.key.Origin == engine.LockOriginParamField &&
+				isValueLockPath(fi.Fn, i, k.FieldPath) && isValueLockPath(fi.Fn, i, taken.key.FieldPath) {
+				o.paramIdx = i
+			}
+			out = append(out, o)
+		}
+	}
+
+	type step struct {
+		fn    *ssa.Function
+		taken takenLock
+	}
+	var work []step
+	known := make(map[*ssa.Function][]takenLock)
+	follow := func(fn *ssa.Function, t takenLock) {
+		if len(known[fn]) < maxTaken && !slices.ContainsFunc(known[fn], func(k takenLock) bool { return k.covers(t) }) {
+			known[fn] = append(known[fn], t)
+			work = append(work, step{fn, t})
+		}
+	}
+	type caller struct {
+		in   *lockset.FuncInfo
+		site *lockset.CallSite
+	}
+	callers := make(map[*ssa.Function][]caller)
+	for _, fi := range ds.r.locks.Funcs {
+		// Generated mocks often have one lock for each method and one for the
+		// list of all calls. Only tests use such an object.
+		if fi.Opaque || fi.Entry.Init || ds.r.generated[ds.r.pass.Fset.File(fi.Fn.Pos())] {
+			continue
+		}
+		if !ds.r.cfg.IncludeTests && ds.r.inTestFile(fi.Fn.Pos()) {
+			continue
+		}
+		for _, site := range fi.Calls {
+			// The state at a defer statement is not the one of its call.
+			if _, ok := site.Instr.(*ssa.Call); ok {
+				if callee := site.Instr.Common().StaticCallee(); callee != nil {
+					callers[callee] = append(callers[callee], caller{fi, site})
+				}
+			}
+		}
+		for _, acq := range fi.Acquires {
+			if acq.InInit || acq.Private {
+				continue
+			}
+			t := takenLock{key: acq.Key, mode: acq.Mode, pos: acq.Pos}
+			add(fi, lockset.Point{Locks: acq.Locks, Maybe: acq.Maybe, Held: acq.HeldState()}, t, acq.Instr, nil)
+			if released, all := acq.HeldState().MayRelease(); !all {
+				t.released = released
+				follow(fi.Fn, t)
+			}
+		}
+	}
+	for len(work) > 0 {
+		s := work[0]
+		work = work[1:]
+		for _, c := range callers[s.fn] {
+			call := c.site.Instr.Common()
+			key, ok := lockset.KeyInCaller(s.taken.key, call, s.fn, c.in.Fn)
+			if !ok {
+				continue
+			}
+			t := takenLock{key: key, mode: s.taken.mode, pos: s.taken.pos}
+			for _, k := range s.taken.released {
+				if k, ok := lockset.KeyInCaller(k, call, s.fn, c.in.Fn); ok {
+					t.released = append(t.released, k)
+				}
+			}
+			at := c.in.AtCall(c.site)
+			add(c.in, at, t, c.site.Instr, s.fn)
+			if released, all := at.Held.MayRelease(); !all {
+				t.released = append(t.released, released...)
+				follow(c.in.Fn, t)
+			}
+		}
+	}
+	return out
+}
+
+// ownerOf names the lock with key k in the frame of fn. A type that only embeds a
+// mutex is not an owner: the owner is the struct that has a field of that type.
+func ownerOf(fn *ssa.Function, k engine.LockKey) (ownedLock, bool) {
+	id, name, ok := canonicalLockID(fn, k)
+	lock := ownedLock{id, name}
+	if !ok || k.Origin != engine.LockOriginParamField {
+		return lock, ok
+	}
+	t := engine.Frame(fn).Params[k.ParamIdx].Type()
+	path := k.FieldPath
+	for path != "" {
+		if ptr, ok := t.Underlying().(*types.Pointer); ok {
+			t = ptr.Elem()
+		}
+		st, ok := t.Underlying().(*types.Struct)
+		if !ok {
+			break
+		}
+		if named, ok := types.Unalias(t).(*types.Named); ok && named.Obj().Pkg() != nil && (st.NumFields() > 1 || !st.Field(0).Embedded() || path == k.FieldPath) {
+			obj := named.Origin().Obj()
+			lock = ownedLock{obj.Pkg().Path() + "." + obj.Name() + "." + path, obj.Name() + "." + path}
+		}
+		var step string
+		step, path, _ = strings.Cut(path, ".")
+		for f := range st.Fields() {
+			if f.Name() == step {
+				t = f.Type()
+				break
+			}
+		}
+	}
+	return lock, true
+}
+
+func mutuallyExclusiveBranches(a, b ssa.Instruction) bool {
+	if a == nil || b == nil || a == b {
+		return false
+	}
+	condsA := make(map[ssa.Value]bool)
+	engine.Conditions(a, func(branch *ssa.If, holds bool) {
+		condsA[branch.Cond] = holds
+	})
+	exclusive := false
+	engine.Conditions(b, func(branch *ssa.If, holds bool) {
+		if h, ok := condsA[branch.Cond]; ok && h != holds {
+			exclusive = true
+		}
+	})
+	return exclusive
+}
+
+// validOrderPair reports whether the object of one lock leads to the other lock,
+// or one of the locks is global. Two unrelated parameters give no order.
+func validOrderPair(a, b engine.LockKey) bool {
+	isGlobal := func(o engine.LockOrigin) bool {
+		return o == engine.LockOriginGlobal || o == engine.LockOriginGlobalField
+	}
+	if a.Origin == engine.LockOriginParamField && b.Origin == engine.LockOriginParamField {
+		return a.ParamIdx == b.ParamIdx && a.FieldPath != b.FieldPath
+	}
+	return (a.Origin == engine.LockOriginParamField || isGlobal(a.Origin)) &&
+		(b.Origin == engine.LockOriginParamField || isGlobal(b.Origin))
+}
+
+// gatesAt returns the locks that are possibly held at a point of fi. A lock that
+// only some callers hold does not count. The mode of a lock that the function
+// possibly holds is not known. It counts as exclusive, which accepts more code.
+func gatesAt(fi *lockset.FuncInfo, at lockset.Point) map[string]facts.LockMode {
+	out := make(map[string]facts.LockMode)
+	for k, mode := range at.Locks {
+		if lock, ok := ownerOf(fi.Fn, k); ok {
+			addGates(out, map[string]facts.LockMode{lock.id: mode})
+		}
+	}
+	for k := range at.Maybe {
+		if lock, ok := ownerOf(fi.Fn, k); ok && !fi.Entry.Maybe[k] && out[lock.id] == facts.LockNone {
+			out[lock.id] = facts.LockExclusive
+		}
+	}
+	return out
+}
+
+func addGates(gates, more map[string]facts.LockMode) {
+	for id, mode := range more {
+		if gates[id] != facts.LockExclusive {
+			gates[id] = mode
+		}
+	}
+}
+
+// callerGates finds the locks that every known caller of a function holds. It is
+// used only to accept code, so callers in other packages do not matter.
+type callerGates struct {
+	sched *schedule
+	known map[*ssa.Function]map[string]facts.LockMode
+	busy  map[*ssa.Function]bool
+}
+
+func (g callerGates) of(fn *ssa.Function) map[string]facts.LockMode {
+	if out, ok := g.known[fn]; ok || len(g.sched.starts[fn]) > 0 {
+		return out
+	}
+	g.busy[fn] = true
+	defer delete(g.busy, fn)
+	var common map[string]facts.LockMode
+	for _, site := range g.sched.callers[fn] {
+		if g.busy[site.Caller] {
+			continue // a recursive call
+		}
+		var here map[string]facts.LockMode
+		if in := g.sched.infos[site.Caller]; in != nil {
+			here = gatesAt(in, in.AtCall(site))
+			addGates(here, g.of(site.Caller))
+		}
+		if common == nil {
+			common = make(map[string]facts.LockMode)
+			maps.Copy(common, here)
+			continue
+		}
+		for id, mode := range common {
+			if other, ok := here[id]; !ok {
+				delete(common, id)
+			} else if mode != facts.LockExclusive || other != facts.LockExclusive {
+				common[id] = facts.LockShared
+			}
+		}
+	}
+	g.known[fn] = common
+	return common
+}
+
+func sharesGate(a, b map[string]facts.LockMode) bool {
+	for k, modeA := range a {
+		if modeB, ok := b[k]; ok && (modeA == facts.LockExclusive || modeB == facts.LockExclusive) {
+			return true
+		}
+	}
+	return false
+}
+
+// isValueLockPath reports whether walking fieldPath from fn.Params[paramIdx]
+// traverses only embedded/value fields (no pointer dereference after the root
+// receiver pointer). This ensures two distinct struct allocations cannot share
+// the same underlying mutex via a pointer field such as *sync.Mutex.
+func isValueLockPath(fn *ssa.Function, paramIdx int, fieldPath string) bool {
+	if fn == nil || fn.Parent() != nil || paramIdx < 0 || paramIdx >= len(fn.Params) || fieldPath == "" {
+		return false
+	}
+	t := types.Unalias(fn.Params[paramIdx].Type())
+	if ptr, ok := t.(*types.Pointer); ok {
+		t = types.Unalias(ptr.Elem())
+	}
+	for _, step := range strings.Split(fieldPath, ".") {
+		st, ok := t.Underlying().(*types.Struct)
+		if !ok {
+			return false
+		}
+		var fv *types.Var
+		for i := range st.NumFields() {
+			if f := st.Field(i); f.Name() == step {
+				fv = f
+				break
+			}
+		}
+		if fv == nil {
+			return false
+		}
+		ft := types.Unalias(fv.Type())
+		if _, isPtr := ft.(*types.Pointer); isPtr {
+			return false
+		}
+		t = ft
+	}
+	return true
+}
+
+// hasExhaustiveDirectCallers reports whether every possible call to fn in the
+// program is a known direct call/go site in sched (not exported, not a closure,
+// not taken as a function value, not marked Entry.Unknown).
+func hasExhaustiveDirectCallers(sched *schedule, fn *ssa.Function) bool {
+	if sched == nil || fn == nil || fn.Parent() != nil || sched.calledFromOutside(fn) {
+		return false
+	}
+	if fi := sched.infos[fn]; fi == nil || fi.Entry.Unknown {
+		return false
+	}
+	for _, fi := range sched.infos {
+		for _, b := range fi.Fn.Blocks {
+			for _, instr := range b.Instrs {
+				switch x := instr.(type) {
+				case *ssa.MakeClosure:
+					if x.Fn == fn {
+						return false
+					}
+				case ssa.CallInstruction:
+					common := x.Common()
+					for _, arg := range common.Args {
+						if arg == fn {
+							return false
+						}
+					}
+				default:
+					var ops [8]*ssa.Value
+					for _, op := range instr.Operands(ops[:0]) {
+						if op != nil && *op == fn {
+							return false
+						}
+					}
+				}
+			}
+		}
+	}
+	return true
+}
+
+// isMainFunc reports whether fn is the single-execution main.main entry point.
+func isMainFunc(fn *ssa.Function) bool {
+	return fn != nil && fn.Parent() == nil && fn.Name() == "main" && fn.Pkg != nil && fn.Pkg.Pkg.Name() == "main"
+}
+
+// serializedInMain reports whether both a and b are reachable only from the
+// single-execution main.main entry point without any goroutine spawn.
+func serializedInMain(sched *schedule, a, b ssa.Instruction) bool {
+	if sched == nil || a == nil || b == nil {
+		return false
+	}
+	if a.Parent() != nil && !isMainFunc(a.Parent()) && !hasExhaustiveDirectCallers(sched, a.Parent()) {
+		return false
+	}
+	if b.Parent() != nil && !isMainFunc(b.Parent()) && !hasExhaustiveDirectCallers(sched, b.Parent()) {
+		return false
+	}
+	rootsA := sched.roots(a, anyRoot)
+	rootsB := sched.roots(b, anyRoot)
+	if len(rootsA) != 1 || len(rootsB) != 1 {
+		return false
+	}
+	ra, rb := rootsA[0], rootsB[0]
+	return !ra.started && !rb.started && ra.fn == rb.fn && isMainFunc(ra.fn)
+}
+
+// distinctLockInstances reports whether e1 and e2 lock value fields of a
+// parameter whose call/go arguments across all exhaustively known call sites
+// resolve to completely disjoint local allocations.
+func distinctLockInstances(sched *schedule, e1, e2 *lockOrder) bool {
+	if sched == nil || e1.paramIdx < 0 || e2.paramIdx < 0 {
+		return false
+	}
+	allocs1, ok1 := paramCallAllocs(sched, e1.fn, e1.paramIdx)
+	if !ok1 {
+		return false
+	}
+	allocs2, ok2 := paramCallAllocs(sched, e2.fn, e2.paramIdx)
+	if !ok2 {
+		return false
+	}
+	for a := range allocs1 {
+		if allocs2[a] {
+			return false
+		}
+	}
+	return true
+}
+
+func paramCallAllocs(sched *schedule, fn *ssa.Function, paramIdx int) (map[*ssa.Alloc]bool, bool) {
+	if !hasExhaustiveDirectCallers(sched, fn) {
+		return nil, false
+	}
+	sites := append(slices.Clone(sched.callers[fn]), sched.starts[fn]...)
+	if len(sites) == 0 {
+		return nil, false
+	}
+	out := make(map[*ssa.Alloc]bool)
+	for _, site := range sites {
+		common := site.Instr.Common()
+		if common.IsInvoke() || paramIdx >= len(common.Args) {
+			return nil, false
+		}
+		arg := peelLockArg(common.Args[paramIdx])
+		alloc, ok := arg.(*ssa.Alloc)
+		if !ok {
+			return nil, false
+		}
+		out[alloc] = true
+	}
+	return out, len(out) > 0
+}
+
+func peelLockArg(v ssa.Value) ssa.Value {
+	for range 6 {
+		switch x := v.(type) {
+		case *ssa.ChangeType:
+			v = x.X
+			continue
+		case *ssa.UnOp:
+			if x.Op == token.MUL {
+				if val, ok := engine.SoleValue(x.X); ok {
+					v = val
+					continue
+				}
+			}
+		case *ssa.FreeVar:
+			if val, ok := engine.CapturedValue(x); ok {
+				v = val
+				continue
+			}
+		}
+		break
+	}
+	return v
+}

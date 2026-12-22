@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 4 of 153 default findings are in
+- gotcha is precise. In the reviewed projects, 4 of 155 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -26,7 +26,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 153 |
+| Default findings in the reviewed projects | 155 |
 | Of these, in correct code | 4 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -86,7 +86,7 @@ finding. The 2 findings whose review was not certain count as correct code.
 | `protected-data` | 30 | 10 |
 | `unlocked-access-outlier` | 74 | 18 |
 | `mixed-atomic-access` | 8 | 0 |
-| `lock-order-inversion` | 0 | 0 |
+| `lock-order-inversion` | 1 | 1 |
 | `lazy-init-race` | 0 | 0 |
 | `pool-put-after-failed-request` | 1 | 1 |
 | `write-through-shallow-copy` | 0 | 0 |
@@ -99,9 +99,37 @@ The six opt-in rules are not ready to become defaults:
 
 - `mixed-atomic-access` reports much correct code: copies of structs, generated code, and
   statistics.
-- `lock-order-inversion` gave 92 findings on one set of new projects. Nobody
-  reviewed them.
+- `lock-order-inversion` has too few findings, and about half of them are in correct
+  code. See the next section.
 - The other four rules have too few findings to measure.
+
+#### `lock-order-inversion`
+
+An earlier count of 92 findings said nothing about this rule. All 92 were in generated
+mocks of one project (fabric), and the rule now ignores generated code.
+
+The rule reported nothing else, because it did not see most lock orders. It ignored a
+function if a caller held a lock without a name in that function, and it did not see a
+second lock that a called function takes. The rule now follows calls in one package. It
+names a lock by the type that contains it, and it accepts two orders if all the known
+callers hold one common lock.
+
+The new version ran on 104 projects. It gave 8 findings, and 4 are real deadlocks:
+
+| Project | Finding | Result |
+| --- | --- | --- |
+| moby | `(*nodeRunner).Stop` and `AttachNetwork` | Real |
+| rclone | `(*Fs).findRoot` and `purgeCheck` (mega) | Real |
+| telegraf | `(*endpoint).collect` and `discover` (vsphere) | Real |
+| perkeep | `(*importerAcct).start` and `finishArchive` | Real |
+| vitess | `changeTabletType` and `createKeyspaceShard` | Correct: one order occurs only at the start |
+| openbao | `SetupCluster` and `newTransaction` | Not certain: one order occurs at the start |
+| nats-streaming-server | `topologyChanged` and `Shutdown` | Correct: only tests run the call |
+| mosn | `(*Conn).Read` and `Handshake` | Correct: a flag separates the two orders |
+
+The rule stays opt-in. A default needs at least 20 findings with at most 5% in correct
+code. The two orders at the start show the next step: the whole program must show that
+both orders can occur at the same time.
 
 The precision of `protected-data` depends on the check that makes the finding.
 `TestPrecisionOptIn` logs the check of each finding and these totals:
@@ -342,6 +370,8 @@ the opt-in ledger. Do not lose a real defect. Possible next steps:
 - Use the whole-program proof of a private object also for `protected-data`.
 - A helper of a constructor that lets the object escape through a call, such as
   `json.Decode(&store)` in moby, is not proven private.
+- Use support also for `lock-order-inversion`: look for two different runs, one for
+  each order. Follow calls into other packages too.
 - Use support also for `mixed-atomic-access`. First ignore copies of structs and
   generated code.
 - For `mixed-atomic-access`, tell the objects of one type apart, as for the private
