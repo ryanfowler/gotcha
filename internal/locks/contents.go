@@ -97,6 +97,55 @@ func (r *runner) foreignObject(t *types.Pointer) bool {
 	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg() != r.pass.Pkg
 }
 
+// onlyReceives reports whether access a only receives from the connection in field f,
+// and the accesses with lock g do not receive. Each direction of a connection has its
+// own state, and a lock for the senders is not for the one goroutine that receives:
+//
+//	msg, err := s.stream.Recv()
+//
+//	s.sendMu.Lock()
+//	err := s.stream.Send(msg)
+//	s.sendMu.Unlock()
+func (r *runner) onlyReceives(s *structStats, f *fieldStats, a *access, g guardID) bool {
+	ptr, ok := f.v.Type().Underlying().(*types.Pointer)
+	if !ok || !r.foreignObject(ptr) || !receives(a) || !r.assignedOnlyBeforeUse(s, f) {
+		return false
+	}
+	return !slices.ContainsFunc(f.accesses, func(o *access) bool {
+		_, holds := o.guards[g]
+		return (holds || o.maybe[g]) && receives(o)
+	})
+}
+
+// receives reports whether access a only calls methods of a connection that receive a
+// message. A method Read is not enough: the data of a bytes.Buffer has one state.
+func receives(a *access) bool {
+	receiving := func(use ssa.Instruction) bool {
+		site, ok := use.(ssa.CallInstruction)
+		if !ok || site.Common().StaticCallee() == nil || len(site.Common().Args) == 0 {
+			return false
+		}
+		conn, ok := site.Common().Args[0].(*ssa.UnOp)
+		if !ok || conn.X != a.touch.Addr {
+			return false
+		}
+		switch site.Common().StaticCallee().Name() {
+		case "Receive", "Recv", "RecvMsg", "ReceiveMessage", "ReadMessage":
+			return true
+		}
+		return false
+	}
+	// The access is the call itself if the method changes the object.
+	load, ok := a.touch.At().(*ssa.UnOp)
+	if !ok {
+		return receiving(a.touch.At())
+	}
+	return !slices.ContainsFunc(*load.Referrers(), func(use ssa.Instruction) bool {
+		_, debug := use.(*ssa.DebugRef)
+		return !debug && !receiving(use)
+	})
+}
+
 // onlyCallsMethods reports whether the code uses the object that load gets only
 // as the receiver of method calls.
 func onlyCallsMethods(load *ssa.UnOp) bool {
