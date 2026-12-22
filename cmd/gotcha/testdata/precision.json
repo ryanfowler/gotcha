@@ -699,6 +699,13 @@
         "symbol": "repairBadIndexVersion",
         "code": "broken, err := os.Open(filepath.Join(d, indexFilename))",
         "why": "If the copy fails, the function returns and does not close the file."
+      },
+      {
+        "rule": "shutdown-without-wait",
+        "file": "web/web.go",
+        "symbol": "shutdown-without-wait",
+        "code": "httpSrv.Shutdown(ctx)",
+        "why": "This code runs only after ctx is done. Shutdown gets the same context, so it closes the listeners and returns immediately. The program then ends while queries are active."
       }
     ]
   },
@@ -1033,6 +1040,13 @@
         "symbol": "http-body-leak",
         "code": "res, err := localClient.DoLocalRequest(req)",
         "why": "The function returns and never closes the body."
+      },
+      {
+        "rule": "shutdown-without-wait",
+        "file": "cmd/derper/derper.go",
+        "symbol": "shutdown-without-wait",
+        "code": "httpsrv.Shutdown(ctx)",
+        "why": "The goroutine waits for the end of ctx and gives the same context to Shutdown, which then does not wait. The main function also returns when Serve returns, and it does not wait for this goroutine."
       }
     ]
   },
