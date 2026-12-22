@@ -201,6 +201,9 @@ func (a acquisition) nothingAfter() func(from, to *ssa.BasicBlock) bool {
 // succeeded answers f where the call succeeded: the error is nil, and the value
 // is not.
 func (a acquisition) succeeded(f fact) (holds, known bool) {
+	if a.err != nil && (f.x == a.err && sentinelError(f.y) != nil || f.y == a.err && sentinelError(f.x) != nil) {
+		return false, true
+	}
 	if a.call == nil || !f.isNilCheck() {
 		return f.answer(phiFacts{}, nil)
 	}
