@@ -1148,7 +1148,7 @@ func (c *checker) racesWithStarter(s *summary, g spawn, x, y access) silence {
 	if sameOnce(g.once, y.once) && g.at != y.at {
 		return silentClaim // another call of Do runs the code of y, or g does not start
 	}
-	if y.runsWithout(g) || c.restarts(s, g, x, y) {
+	if y.runsWithout(g) || c.restarts(s, g, x, y) || c.onlyBefore(s, g, y) {
 		return silentClaim
 	}
 	// Can an event after x be seen before y?
@@ -1178,6 +1178,77 @@ func (y *access) runsWithout(g spawn) bool {
 	d := y.deferred
 	return d != nil && d.Parent() == g.at.Parent() && y.at.Parent() == d.Parent() &&
 		!engine.MayPrecede(d, g.at, nil) && !engine.MayPrecede(g.at, d, nil)
+}
+
+// onlyBefore reports whether y runs only while a pointer is nil, and the same code
+// sets the pointer before the function starts the goroutine g:
+//
+//	for msg := range in {
+//		if msg.open {
+//			if t.conn != nil {
+//				return
+//			}
+//			t.open() // sets t.conn
+//			go t.pump()
+//		}
+//	}
+//
+// After the start of g, a later iteration of the loop then does not get to y. No code
+// can set the pointer to nil again.
+func (c *checker) onlyBefore(s *summary, g spawn, y access) bool {
+	if y.deferred != nil || !engine.Dominates(y.at, g.at) {
+		return false
+	}
+	found := false
+	engine.Conditions(y.at, func(branch *ssa.If, holds bool) {
+		cmp, ok := branch.Cond.(*ssa.BinOp)
+		if found || !ok || !(cmp.Op == token.EQL && holds || cmp.Op == token.NEQ && !holds) {
+			return
+		}
+		load, ok := cmp.X.(*ssa.UnOp)
+		if null, isConst := cmp.Y.(*ssa.Const); !ok || !isLoad(load) || !isConst || !null.IsNil() {
+			return
+		}
+		field, ok := load.X.(*ssa.FieldAddr)
+		if !ok {
+			return
+		}
+		pointer, ok := c.locator().Locate(field)
+		found = ok && !c.setsNil(field) && slices.ContainsFunc(s.accesses, func(w access) bool {
+			return w.write && w.at == y.at && w.loc.Same(pointer)
+		})
+	})
+	return found
+}
+
+// setsNil reports whether the package can store nil in the field.
+func (c *checker) setsNil(field *ssa.FieldAddr) bool {
+	v, _ := engine.FieldVar(field)
+	for _, fn := range c.prog.Funcs {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				fa, ok := instr.(*ssa.FieldAddr)
+				if !ok {
+					continue
+				}
+				if other, _ := engine.FieldVar(fa); other != v {
+					continue
+				}
+				for _, ref := range *fa.Referrers() {
+					switch x := ref.(type) {
+					case *ssa.DebugRef, *ssa.UnOp, *ssa.FieldAddr:
+					case *ssa.Store:
+						if null, ok := x.Val.(*ssa.Const); ok && null.IsNil() {
+							return true
+						}
+					default:
+						return true // the address goes to other code
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 // restarts reports whether y is in a call that starts the goroutine g again, and

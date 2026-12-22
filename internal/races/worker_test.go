@@ -1,6 +1,7 @@
 package races_test
 
 import (
+	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
@@ -352,4 +353,57 @@ func Bad(ok bool) int {
 
 	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true, report.RuleCloseRace: true}})
 	analysistest.Run(t, dir, diagOnly(a), "restart", "nogate", "exclusive")
+}
+
+// TestSetBeforeStart checks a function that sets a pointer before it starts a
+// goroutine, and only if the pointer is nil.
+func TestSetBeforeStart(t *testing.T) {
+	src := func(typ, guard, reset string) string {
+		return `
+type ` + typ + ` struct {
+	conn *int
+	id   int
+}
+
+func (t *` + typ + `) open() bool {
+	t.conn = new(int)
+	t.id = len(names)
+	return t.id < 3
+}
+
+func (t *` + typ + `) pump() { println(*t.conn, t.id) }
+
+func (t *` + typ + `) serve(in []int) {
+	for _, n := range in {
+		if n == 1 {
+			` + guard + `
+			if !t.open() {
+				return
+			}
+			go t.pump()
+		}
+		` + reset + `
+	}
+}
+
+func Serve` + typ + `(in []int) { (&` + typ + `{}).serve(in) }
+`
+	}
+	bad := func(s string) string {
+		s = strings.Replace(s, "t.conn = new(int)", "t.conn = new(int) // want \"t.conn is written\"", 1)
+		return strings.Replace(s, "t.id = len(names)", "t.id = len(names) // want \"t.id is written\"", 1)
+	}
+	guard := "if t.conn != nil {\n\t\t\t\treturn\n\t\t\t}"
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": "package p\n\nvar names []string\n" +
+			src("once", guard, "") +
+			bad(src("again", "", "")) +
+			bad(src("other", "if len(names) != 0 {\n\t\t\t\treturn\n\t\t\t}", "")),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
+	analysistest.Run(t, dir, diagOnly(a), "p")
 }
