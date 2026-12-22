@@ -110,7 +110,16 @@ const maxMethodDepth = 3
 //
 //	func (s *server) tick() { s.flush() }
 func (r *runner) usesOnlyImmutable(t *lockset.Touch) bool {
-	return t.Kind != accessWrite && r.readsOnlyImmutable(t.Addr, 0)
+	if t.Kind == accessWrite || !r.readsOnlyImmutable(t.Addr, 0) {
+		return false
+	}
+	// A store of a whole struct also changes its fields.
+	return !slices.ContainsFunc(r.structs[t.Field.TypeName].fields[t.Field.FieldName].accesses, func(a *access) bool {
+		return a.touch.Addr != nil && r.changesLater(a) && slices.ContainsFunc(*a.touch.Addr.Referrers(), func(ref ssa.Instruction) bool {
+			store, ok := ref.(*ssa.Store)
+			return ok && store.Addr == a.touch.Addr
+		})
+	})
 }
 
 // readsOnlyImmutable reports whether each use of the struct at addr is such a call.
@@ -125,10 +134,14 @@ func (r *runner) readsOnlyImmutable(addr ssa.Value, depth int) bool {
 				return false
 			}
 		case *ssa.Call:
-			callee, i := x.Call.StaticCallee(), slices.Index(x.Call.Args, addr)
-			if callee == nil || i < 0 || i >= len(callee.Params) || len(callee.Blocks) == 0 || callee.Pkg == nil || callee.Pkg.Pkg != r.pass.Pkg ||
-				depth == maxMethodDepth || !r.readsOnlyImmutable(callee.Params[i], depth+1) {
+			callee := x.Call.StaticCallee()
+			if callee == nil || len(callee.Blocks) == 0 || callee.Pkg == nil || callee.Pkg.Pkg != r.pass.Pkg || depth == maxMethodDepth {
 				return false
+			}
+			for i, arg := range x.Call.Args {
+				if arg == addr && !r.readsOnlyImmutable(callee.Params[i], depth+1) {
+					return false
+				}
 			}
 		default:
 			return false
@@ -138,6 +151,12 @@ func (r *runner) readsOnlyImmutable(addr ssa.Value, depth int) bool {
 	return used || depth > 0
 }
 
+// changesLater reports whether a is a write after the construction. Unlike in
+// immutableAfterInit, a write whose context is not known counts.
+func (r *runner) changesLater(a *access) bool {
+	return a.touch.Kind == accessWrite && !a.touch.Private && !a.touch.Once && r.touchExemption(a.touch) != exemptTest
+}
+
 // readsImmutable reports whether the code only loads the field, and no code changes the
 // field after the construction.
 func (r *runner) readsImmutable(field *ssa.FieldAddr) bool {
@@ -145,10 +164,7 @@ func (r *runner) readsImmutable(field *ssa.FieldAddr) bool {
 	if !ok || r.structs[key.TypeName] == nil || r.structs[key.TypeName].fields[key.FieldName] == nil {
 		return false
 	}
-	// Unlike immutableAfterInit, a write whose context is not known counts.
-	changes := slices.ContainsFunc(r.structs[key.TypeName].fields[key.FieldName].accesses, func(a *access) bool {
-		return a.touch.Kind == accessWrite && !a.touch.Private && !a.touch.Once && r.touchExemption(a.touch) != exemptTest
-	})
+	changes := slices.ContainsFunc(r.structs[key.TypeName].fields[key.FieldName].accesses, r.changesLater)
 	return !changes && !slices.ContainsFunc(*field.Referrers(), func(ref ssa.Instruction) bool {
 		load, ok := ref.(*ssa.UnOp)
 		_, debug := ref.(*ssa.DebugRef)

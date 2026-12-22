@@ -456,9 +456,10 @@ func (t *Table) Dec() int { t.mu.Lock(); defer t.mu.Unlock(); t.n--; return t.n 
 		{"the change starts first", "println(t.n)\n\tgo t.update()", "go t.update()\n\tprintln(t.n)", true},
 		{"many goroutines prepare one table", "single = &Table{}", "println(single)", true},
 		{"a second store of the table", "go single.prepare()", "single = other\n\tgo single.prepare()", true},
+		{"a function that stores a different table", "go single.prepare()", "replace()\n\tgo single.prepare()", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			code := strings.Replace(tables, tc.old, tc.new, 1) + "\nvar other = &Table{}\n"
+			code := strings.Replace(tables, tc.old, tc.new, 1) + "\nvar other = &Table{}\n\nfunc replace() { single = other }\n"
 			module(t, map[string]string{"table/table.go": code, "main.go": main})
 			if got := outliers(t); len(got) > 0 != tc.want {
 				t.Errorf("findings %q, want one: %t", got, tc.want)

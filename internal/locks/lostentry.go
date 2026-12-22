@@ -71,7 +71,7 @@ func (r *runner) checkLostEntries() {
 }
 
 func (r *runner) reportLostEntry(fi *lockset.FuncInfo, lookup, store mapUse, lookups []mapUse) bool {
-	if store.sync != lookup.sync || !sameLocation(store.m, lookup.m) || !sameKey(lookup, store) || isRandomName(store.key) ||
+	if store.sync != lookup.sync || !sameLocation(store.m, lookup.m) || !sameKey(lookup, store) || isRandomName(store.key, 0) ||
 		!storesIfMissing(lookup.value, store.instr) || !r.isNew(store.value) ||
 		!r.canInterleave(fi, lookup, store, lookups) || !r.runsTwice(store.instr) {
 		return false
@@ -173,66 +173,170 @@ func sameKey(first, second mapUse) bool {
 	return okX && okY && sameLocation(x, y) && !storesBetween(first.instr, second.instr, x)
 }
 
-// isRandomName reports whether v is a new random name, such as a UUID. Two goroutines
-// do not get the same one. A random number can be from a small range.
-func isRandomName(v ssa.Value) bool {
-	for {
-		mi, ok := v.(*ssa.MakeInterface)
-		if !ok {
-			break
-		}
-		v = mi.X
-	}
-	if b, ok := v.Type().Underlying().(*types.Basic); ok && b.Info()&types.IsString == 0 {
+// maxRandomDepth is the number of functions, variables, and buffers through which
+// isRandomName follows a value.
+const maxRandomDepth = 4
+
+// isRandomName reports whether v is a new random name, such as a UUID, or text that
+// contains one. Two goroutines do not get the same one. A number can be from a small
+// range, so it is not such a name.
+func isRandomName(v ssa.Value, depth int) bool {
+	if isNumber(v.Type()) || depth > maxRandomDepth {
 		return false
 	}
-	return isRandom(v)
-}
-
-// isRandom reports whether v comes from a source of random values: a call of a package
-// that gives them, a method of a random value, or a function without arguments that
-// makes such a call.
-func isRandom(v ssa.Value) bool {
 	switch x := v.(type) {
-	case *ssa.Extract:
-		return isRandom(x.Tuple)
+	case *ssa.MakeInterface:
+		return isRandomName(x.X, depth)
 	case *ssa.Convert:
-		return isRandom(x.X)
+		return isRandomName(x.X, depth)
+	case *ssa.ChangeType:
+		return isRandomName(x.X, depth)
+	case *ssa.Extract:
+		return x.Index == 0 && isRandomName(x.Tuple, depth)
+	case *ssa.BinOp:
+		return isRandomName(x.X, depth) || isRandomName(x.Y, depth)
+	case *ssa.UnOp:
+		value, ok := engine.SoleValue(x.X)
+		return ok && isRandomName(value, depth+1)
+	case *ssa.Slice, *ssa.Alloc, *ssa.MakeSlice:
+		return getsRandomData(v, depth+1)
 	case *ssa.Call:
 		callee := x.Call.StaticCallee()
-		return callee != nil && (fromRandomPackage(callee) || slices.ContainsFunc(x.Call.Args, isRandom) ||
-			callee.Signature.Params().Len() == 0 && callsRandom(callee, 2))
+		if callee == nil || callee.Object() == nil {
+			return false
+		}
+		if makesRandomName[callee.RelString(nil)] {
+			return true
+		}
+		if callee.Pkg == x.Parent().Pkg {
+			return returnsRandomName(callee, depth+1)
+		}
+		// A function of a different package, such as hex.EncodeToString, keeps the data.
+		return slices.ContainsFunc(x.Call.Args, func(arg ssa.Value) bool { return isRandomName(arg, depth) })
 	}
 	return false
 }
 
-// callsRandom reports whether fn, or a function that it calls, to the depth, gets a
-// random value.
-func callsRandom(fn *ssa.Function, depth int) bool {
+func isNumber(t types.Type) bool {
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && b.Info()&types.IsString == 0
+}
+
+// makesRandomName holds functions that give a new random name.
+var makesRandomName = map[string]bool{
+	"crypto/rand.Text":                          true,
+	"github.com/google/uuid.New":                true,
+	"github.com/google/uuid.NewString":          true,
+	"github.com/google/uuid.NewRandom":          true,
+	"github.com/google/uuid.NewUUID":            true,
+	"github.com/google/uuid.NewV6":              true,
+	"github.com/google/uuid.NewV7":              true,
+	"github.com/gofrs/uuid.NewV1":               true,
+	"github.com/gofrs/uuid.NewV4":               true,
+	"github.com/gofrs/uuid.NewV6":               true,
+	"github.com/gofrs/uuid.NewV7":               true,
+	"github.com/satori/go.uuid.NewV1":           true,
+	"github.com/satori/go.uuid.NewV4":           true,
+	"github.com/rs/xid.New":                     true,
+	"github.com/segmentio/ksuid.New":            true,
+	"github.com/segmentio/ksuid.NewRandom":      true,
+	"github.com/oklog/ulid/v2.Make":             true,
+	"github.com/matoous/go-nanoid/v2.New":       true,
+	"github.com/matoous/go-nanoid/v2.Must":      true,
+	"github.com/hashicorp/go-uuid.GenerateUUID": true,
+}
+
+// returnsRandomName reports whether each return of fn gives a random name, or the empty
+// string.
+func returnsRandomName(fn *ssa.Function, depth int) bool {
+	random := false
 	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			call, ok := instr.(*ssa.Call)
-			if !ok {
-				continue
-			}
-			if callee := call.Call.StaticCallee(); callee != nil &&
-				(fromRandomPackage(callee) || depth > 0 && callsRandom(callee, depth-1)) {
-				return true
-			}
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok || b == fn.Recover || len(ret.Results) == 0 {
+			continue
+		}
+		v := engine.ReturnedValue(ret, 0)
+		if k, ok := v.(*ssa.Const); ok && (k.Value == nil || k.Value.ExactString() == `""`) {
+			continue
+		}
+		if !isRandomName(v, depth) {
+			return false
+		}
+		random = true
+	}
+	return random
+}
+
+// minRandomBytes is the size of a buffer that holds enough random data for a name.
+const minRandomBytes = 4
+
+// getsRandomData reports whether the function fills the buffer v with random data, or
+// stores a random name in it, as in the arguments of fmt.Sprintf.
+func getsRandomData(v ssa.Value, depth int) bool {
+	if s, ok := v.(*ssa.Slice); ok {
+		if isRandomName(s.X, depth) {
+			return true
 		}
 	}
+	if ptr, ok := v.Type().Underlying().(*types.Pointer); ok {
+		if array, ok := ptr.Elem().Underlying().(*types.Array); ok && isNumber(array.Elem()) && array.Len() < minRandomBytes {
+			return false
+		}
+	}
+	return slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.Slice:
+			return slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool { return readsRandomData(ref, x) })
+		case *ssa.IndexAddr:
+			return slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool {
+				store, ok := ref.(*ssa.Store)
+				return ok && store.Addr == x && (isRandomName(store.Val, depth) || isRandomElement(store.Val))
+			})
+		}
+		return readsRandomData(ref, v)
+	})
+}
+
+// readsRandomData reports whether instr fills the buffer buf with random bytes.
+func readsRandomData(instr ssa.Instruction, buf ssa.Value) bool {
+	call, ok := instr.(*ssa.Call)
+	if !ok || call.Call.StaticCallee() == nil {
+		return false
+	}
+	switch args := call.Call.Args; call.Call.StaticCallee().RelString(nil) {
+	case "crypto/rand.Read":
+		return args[0] == buf
+	case "io.ReadFull":
+		load, ok := args[0].(*ssa.UnOp)
+		if !ok || args[1] != buf {
+			return false
+		}
+		reader, ok := load.X.(*ssa.Global)
+		return ok && reader.RelString(nil) == "crypto/rand.Reader"
+	}
 	return false
 }
 
-func fromRandomPackage(fn *ssa.Function) bool {
-	if fn.Object() == nil || fn.Object().Pkg() == nil {
+// isRandomElement reports whether v is an element at a random index, as in
+// letters[rand.Intn(len(letters))].
+func isRandomElement(v ssa.Value) bool {
+	var index ssa.Value
+	switch x := v.(type) {
+	case *ssa.Lookup:
+		index = x.Index
+	case *ssa.Index:
+		index = x.Index
+	case *ssa.UnOp:
+		if addr, ok := x.X.(*ssa.IndexAddr); ok {
+			index = addr.Index
+		}
+	}
+	call, ok := index.(*ssa.Call)
+	if !ok || call.Call.StaticCallee() == nil {
 		return false
 	}
-	switch fn.Object().Pkg().Path() {
-	case "crypto/rand", "math/rand", "math/rand/v2", "github.com/google/uuid", "github.com/gofrs/uuid", "github.com/satori/go.uuid", "github.com/rs/xid", "github.com/segmentio/ksuid", "github.com/oklog/ulid/v2", "github.com/matoous/go-nanoid/v2":
-		return true
-	}
-	return false
+	obj := call.Call.StaticCallee().Object()
+	return obj != nil && obj.Pkg() != nil && slices.Contains([]string{"math/rand", "math/rand/v2"}, obj.Pkg().Path())
 }
 
 func sameLocation(a, b engine.Location) bool { return a.Root == b.Root && a.Path == b.Path }

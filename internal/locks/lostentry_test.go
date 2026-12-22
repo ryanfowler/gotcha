@@ -15,6 +15,9 @@ func TestLostMapEntry(t *testing.T) {
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
+	"io"
+	mrand "math/rand"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -47,7 +50,7 @@ func (s *store) Update(key, name string) {
 	if !ok {
 		e = &entry{files: make(map[string]int)}
 		s.mu.Lock()
-		s.entries[key] = e // want "this store to s.entries can replace the entry that another goroutine made after the lookup at line 33"
+		s.entries[key] = e // want "this store to s.entries can replace the entry that another goroutine made after the lookup at line 36"
 		s.mu.Unlock()
 	}
 	e.add(name)
@@ -479,6 +482,116 @@ func (c *store) Shard() *entry {
 }
 
 func (c *store) name() string { return "x" }
+
+func letters(n int) string {
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = "abcdef"[mrand.Intn(6)]
+	}
+	return "id-" + string(b)
+}
+
+func sampled() string {
+	if mrand.Intn(100) == 0 {
+		println("sampled")
+	}
+	return "main"
+}
+
+func half(b []byte) string {
+	if b[0] > 100 {
+		return "high"
+	}
+	return "low"
+}
+
+func random() []byte {
+	b := make([]byte, 16)
+	if _, err := io.ReadFull(rand.Reader, b); err != nil {
+		return nil
+	}
+	return b
+}
+
+func (c *store) Letters() *entry {
+	id := letters(10)
+	c.mu.RLock()
+	_, ok := c.entries[id]
+	c.mu.RUnlock()
+	if ok {
+		return nil
+	}
+	e := newEntry()
+	c.mu.Lock()
+	c.entries[id] = e
+	c.mu.Unlock()
+	e.n++
+	return e
+}
+
+func (c *store) Formatted() *entry {
+	id := fmt.Sprintf("%x", random())
+	c.mu.RLock()
+	_, ok := c.entries[id]
+	c.mu.RUnlock()
+	if ok {
+		return nil
+	}
+	e := newEntry()
+	c.mu.Lock()
+	c.entries[id] = e
+	c.mu.Unlock()
+	e.n++
+	return e
+}
+
+func (c *store) SmallRange() *entry {
+	id := strconv.Itoa(mrand.Intn(2))
+	c.mu.RLock()
+	_, ok := c.entries[id]
+	c.mu.RUnlock()
+	if ok {
+		return nil
+	}
+	e := newEntry()
+	c.mu.Lock()
+	c.entries[id] = e // want "can replace the entry"
+	c.mu.Unlock()
+	e.n++
+	return e
+}
+
+func (c *store) Sampled() *entry {
+	id := sampled()
+	c.mu.RLock()
+	_, ok := c.entries[id]
+	c.mu.RUnlock()
+	if ok {
+		return nil
+	}
+	e := newEntry()
+	c.mu.Lock()
+	c.entries[id] = e // want "can replace the entry"
+	c.mu.Unlock()
+	e.n++
+	return e
+}
+
+func (c *store) Half() *entry {
+	id := half(random())
+	c.mu.RLock()
+	_, ok := c.entries[id]
+	c.mu.RUnlock()
+	if ok {
+		return nil
+	}
+	e := newEntry()
+	c.mu.Lock()
+	c.entries[id] = e // want "can replace the entry"
+	c.mu.Unlock()
+	e.n++
+	return e
+}
 `})
 	if err != nil {
 		t.Fatal(err)

@@ -619,11 +619,54 @@ func (h *handler) D() { h.mu.Lock(); defer h.mu.Unlock(); h.set(4) }
 func (h *handler) E() { h.mu.Lock(); defer h.mu.Unlock(); h.set(5) }
 func (h *handler) F() { h.mu.Lock(); defer h.mu.Unlock(); h.set(6) }
 func (h *handler) G() { h.mu.Lock(); defer h.mu.Unlock(); h.set(7) }
+func (h *handler) G1() { h.mu.Lock(); defer h.mu.Unlock(); h.set(7) }
+func (h *handler) G2() { h.mu.Lock(); defer h.mu.Unlock(); h.set(7) }
+func (h *handler) G3() { h.mu.Lock(); defer h.mu.Unlock(); h.set(7) }
+func (h *handler) G4() { h.mu.Lock(); defer h.mu.Unlock(); h.set(7) }
+func (h *handler) G5() { h.mu.Lock(); defer h.mu.Unlock(); h.set(7) }
 
 func (h *handler) Tick() { h.flush() }
 
 func (h *handler) Busy() bool {
 	return h.busy() // want "field handler.state is read without holding handler.mu"
+}
+
+func (s *state) both()          { readAndSet(s, s) }
+func readAndSet(a, b *state) { if a.out != nil { b.mode = 1 } }
+
+func (h *handler) Both() {
+	h.both() // want "field handler.state is (read|written) without holding handler.mu"
+}
+
+type replaced struct {
+	state2
+	mu sync.Mutex
+}
+
+type state2 struct {
+	out  port
+	mode int
+}
+
+func (s *state2) flush() {
+	if s.out != nil {
+		s.out.Flush()
+	}
+}
+
+func (s *state2) set(mode int) { s.mode = mode; s.flush() }
+
+func (h *replaced) A() { h.mu.Lock(); defer h.mu.Unlock(); h.set(1) }
+func (h *replaced) B() { h.mu.Lock(); defer h.mu.Unlock(); h.set(2) }
+func (h *replaced) C() { h.mu.Lock(); defer h.mu.Unlock(); h.set(3) }
+func (h *replaced) D() { h.mu.Lock(); defer h.mu.Unlock(); h.set(4) }
+func (h *replaced) E() { h.mu.Lock(); defer h.mu.Unlock(); h.set(5) }
+func (h *replaced) F() { h.mu.Lock(); defer h.mu.Unlock(); h.set(6) }
+
+func (h *replaced) Reset(out port) { h.mu.Lock(); defer h.mu.Unlock(); h.state2 = state2{out: out} }
+
+func (h *replaced) Tick() {
+	h.flush() // want "field replaced.state2 is read without holding replaced.mu"
 }
 
 func start(out port) *handler {
