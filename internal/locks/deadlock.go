@@ -1697,7 +1697,7 @@ func (ds *deadlockState) checkCondWaitUnlocked() {
 		isMain := fi.Fn.Parent() == nil && fi.Fn.Signature.Recv() == nil && fi.Fn.Name() == "main" && ds.r.pass.Pkg.Name() == "main"
 		knownEmptyEntry := isDirectGoOnly(fi.Fn) || isMain ||
 			(!pkgHasInvokeLock && (fi.Entry.Async || (!isExportedFunc(fi.Fn) && calledInPkg[fi.Fn])))
-		if knownEmptyEntry && !fi.Entry.Unknown && fi.Entry.Locks[muKey] == facts.LockNone && !fi.Entry.Maybe[muKey] {
+		if knownEmptyEntry && !fi.Entry.Unknown && !fi.Entry.Named && fi.Entry.Locks[muKey] == facts.LockNone && !fi.Entry.Maybe[muKey] {
 			if !ds.hasLockTouchBefore(fi, cs.Instr) {
 				evidence := []report.Evidence{
 					{Pos: cs.Instr.Pos(), Label: fmt.Sprintf("sync.Cond.Wait called without holding %s", name), Kind: report.StepConflict},

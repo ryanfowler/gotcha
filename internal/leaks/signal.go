@@ -267,13 +267,16 @@ func reachesFromEntry(fn *ssa.Function, instr ssa.Instruction, stop func(ssa.Ins
 }
 
 // edgesIfNil returns the edges that fn takes only if v is nil. v can also be the
-// address of the variable that holds the value, or one of its loads.
+// address of the variable or the field that holds the value, or one of its loads.
 func edgesIfNil(fn *ssa.Function, v ssa.Value) []edge {
 	var edges []edge
+	variable := variableOf(v)
 	for _, b := range fn.Blocks {
 		for _, succ := range b.Succs {
-			if f, ok := factAfter(b, succ); ok && f.isNilCheck() && f.holds && variableOf(f.x) == variableOf(v) {
-				edges = append(edges, edge{b, succ})
+			if f, ok := factAfter(b, succ); ok && f.isNilCheck() && f.holds {
+				if tested := variableOf(f.x); tested == variable || sameVariable(tested, variable) {
+					edges = append(edges, edge{b, succ})
+				}
 			}
 		}
 	}

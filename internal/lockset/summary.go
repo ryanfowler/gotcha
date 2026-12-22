@@ -1004,10 +1004,17 @@ func namedLock(fn *ssa.Function) (engine.LockKey, bool) {
 	if !ok {
 		return engine.LockKey{}, false
 	}
-	var mutexes []string
-	for i := range st.NumFields() {
-		if f := st.Field(i); engine.IsMutex(f.Type()) {
-			mutexes = append(mutexes, f.Name())
+	mutexes := mutexesOf(st)
+	// The name can refer to the mutex of a parameter: sealLocked(s *stream)
+	// of a type Spool seals a stream that is locked.
+	for v := range fn.Signature.Params().Variables() {
+		ptr, ok := v.Type().Underlying().(*types.Pointer)
+		if !ok {
+			continue
+		}
+		param, ok := ptr.Elem().Underlying().(*types.Struct)
+		if engine.IsMutex(ptr.Elem()) || ok && len(mutexesOf(param)) > 0 {
+			return engine.LockKey{}, false
 		}
 	}
 	// A mutex for a special purpose has a longer name.
@@ -1022,9 +1029,19 @@ func namedLock(fn *ssa.Function) (engine.LockKey, bool) {
 	return engine.LockKey{Origin: engine.LockOriginParamField, FieldPath: mutexes[0]}, true
 }
 
+// mutexesOf returns the names of the fields of st that are mutexes.
+func mutexesOf(st *types.Struct) (names []string) {
+	for f := range st.Fields() {
+		if engine.IsMutex(f.Type()) {
+			names = append(names, f.Name())
+		}
+	}
+	return names
+}
+
 // assume changes an unknown entry to one that holds the lock k.
 func (e *Entry) assume(k engine.LockKey) {
-	e.Unknown = false
+	e.Unknown, e.Named = false, true
 	e.Maybe = maps.Clone(e.Maybe)
 	delete(e.Maybe, k)
 	e.Locks = maps.Clone(e.Locks)

@@ -1924,6 +1924,45 @@ func (q *AmbigQueue) WaitAmbigSafe() {
 		q.cond.Wait()
 	}()
 }
+
+// The name refers to the mutex of the parameter, or to the main mutex. It does
+// not tell that the unknown callers hold no other lock.
+
+type Pool struct {
+	mu   sync.Mutex
+	idle sync.Mutex
+	cond *sync.Cond
+}
+
+func NewPool() *Pool {
+	p := &Pool{}
+	p.cond = sync.NewCond(&p.idle)
+	return p
+}
+
+func (p *Pool) drainLocked(q *Queue) {
+	q.cond.Wait()
+}
+
+func (p *Pool) Drain(call func(func(*Queue))) {
+	call(p.drainLocked)
+}
+
+func (p *Pool) flushLocked(mu *sync.Mutex) {
+	sync.NewCond(mu).Wait()
+}
+
+func (p *Pool) Flush(call func(func(*sync.Mutex))) {
+	call(p.flushLocked)
+}
+
+func (p *Pool) settleLocked() {
+	p.cond.Wait()
+}
+
+func (p *Pool) Settle(call func(func())) {
+	call(p.settleLocked)
+}
 `,
 		"p2/p2.go": `package p2
 

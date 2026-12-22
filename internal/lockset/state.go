@@ -578,6 +578,9 @@ type Entry struct {
 	// hold locks that have no canonical key. An access with no known
 	// lock is then ambiguous.
 	Unknown bool
+	// Named is true if the callers are not known, and the name of the
+	// function gives the lock in Locks. The callers can hold other locks too.
+	Named bool
 	// Once is true if the function runs only inside sync.Once.
 	Once bool
 	// Async is true if the function can start on another goroutine or at
@@ -593,7 +596,7 @@ type Entry struct {
 }
 
 func (e Entry) equal(o Entry) bool {
-	return e.Unknown == o.Unknown && e.Once == o.Once && e.Async == o.Async && e.Init == o.Init &&
+	return e.Unknown == o.Unknown && e.Named == o.Named && e.Once == o.Once && e.Async == o.Async && e.Init == o.Init &&
 		maps.Equal(e.Locks, o.Locks) && maps.Equal(e.Maybe, o.Maybe) &&
 		maps.Equal(e.PrivateParams, o.PrivateParams)
 }
