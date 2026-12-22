@@ -145,7 +145,7 @@ packages.
 An opt-in rule finds suspicious code, but the code can be correct. An opt-in
 rule runs only if you name it or use `-enable=all`.
 
-The rules `unlocked-access-outlier` and `protected-data` run by default, but a
+The rules `unlocked-access-outlier`, `protected-data`, and `mixed-atomic-access` run by default, but a
 default run reports only the findings that the whole program supports. See
 [Support for a finding](#support-for-a-finding). If you name one of these rules,
 gotcha reports all the findings of the rule. Some of them can be in correct code.
@@ -239,8 +239,12 @@ are examples:
 - Only the last user of the object makes the change.
 - The access is in a function that prepares the object, such as `Init` or `Open`.
 
-gotcha uses support only for the rules `unlocked-access-outlier` and
-`protected-data`.
+An atomic change needs less evidence. The author of an atomic operation expects that
+other goroutines use the data. Thus gotcha then needs only a run that makes the plain
+access, and it does not need to know the run that makes the atomic change.
+
+gotcha uses support only for the rules `unlocked-access-outlier`, `protected-data`, and
+`mixed-atomic-access`.
 
 ### Names of locked functions
 
