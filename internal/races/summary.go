@@ -188,6 +188,10 @@ type spawn struct {
 	// the end of at can avoid.
 	leaves   signals
 	accesses []access
+	// outer lists the go statements that come before the one at pos, if other
+	// goroutines start this goroutine: each must run before the accesses.
+	// The enter masks of the accesses include them, but calleeEnter does not.
+	outer []launch
 	// how tells what starts the goroutines.
 	how starter
 	// scope is the object that receives the events of a starter with
@@ -200,6 +204,12 @@ type spawn struct {
 	// uncertain is set lazily by markCertainSpawns when the instruction
 	// depends on program state. Always false on newly constructed spawns.
 	uncertain bool
+}
+
+// launch is an instruction of fn that starts a goroutine.
+type launch struct {
+	fn *ssa.Function
+	at ssa.Instruction
 }
 
 // summaryKey names a summary: a function and the key of its context.
@@ -866,14 +876,15 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			}
 			start := func(access) signals { return inner.freeAt(g.at) & g.starts }
 			accesses := thread(g.accesses, false, start, nothing, nil, nil, false)
+			claimed := c.claims(g.at)
 			for i := range accesses {
-				// The waits before the inner start come before the access also.
-				accesses[i].calleeEnter &= start(accesses[i])
-				accesses[i].claimed = accesses[i].claimed || c.claims(g.at)
+				accesses[i].calleeEnter &= g.starts
+				accesses[i].claimed = accesses[i].claimed || claimed
 			}
 			s.spawns = append(s.spawns, spawn{
 				at: call, pos: g.pos, body: g.body, ctx: g.ctx, starts: everySignal, leaves: everySignal,
 				quiet: g.quiet, how: g.how, once: movedOnce(g.once, nil, move),
+				outer:    append(slices.Clone(g.outer), launch{inner.fn, g.at}),
 				accesses: accesses,
 			})
 		}
@@ -919,6 +930,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 				pos: g.pos, body: g.body, ctx: g.ctx,
 				starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
 				quiet: g.quiet, how: g.how, once: movedOnce(g.once, guard, move),
+				outer:    g.outer,
 				accesses: thread(g.accesses, false, asIs, nothing, nil, nil, false),
 			})
 		}
@@ -988,6 +1000,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			always: g.always && inner.alwaysRuns(g.at),
 			quiet:  g.quiet,
 			how:    g.how, scope: scope, scoped: scoped, once: once,
+			outer:    g.outer,
 			accesses: thread(g.accesses, false, asIs, nothing, nil, nil, false),
 		})
 	}
@@ -1138,6 +1151,7 @@ func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, c
 				at: call, pos: g.pos, body: g.body, ctx: g.ctx,
 				starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
 				quiet: g.quiet, how: g.how, scope: scope, scoped: scoped, once: movedOnce(g.once, nil, move),
+				outer:    g.outer,
 				accesses: out,
 			})
 		}

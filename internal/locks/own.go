@@ -1,6 +1,7 @@
 package locks
 
 import (
+	"go/constant"
 	"go/token"
 	"go/types"
 	"slices"
@@ -29,193 +30,305 @@ import (
 //	}
 //
 // Each write of the field must be in the goroutine itself, before its start, or
-// after a wait for its end. Each object must have only one such goroutine.
+// after a wait for its end. Each object must have only one such goroutine at a time.
 func (r *runner) readsInWriter(f *fieldStats, a *access) bool {
 	if a.touch.Kind == accessWrite {
 		return false
 	}
 	g := r.goroutineOf(a)
-	if g == nil || !onReceiver(a) {
+	if g == nil {
 		return false
 	}
 	start, ok := r.schedule().starts[g][0].Instr.(*ssa.Go)
-	if !ok || !startsNewObject(start) && ifFieldTested(start) == nil || engine.MayPrecede(start, start, newObject(start)) {
+	if !ok || len(start.Call.Args) == 0 {
 		return false
 	}
-	var ends []*types.Var // found on first use
+	ends := r.endSignals(g, a)
+	since := r.onlyStart(start, ends)
+	if since == nil {
+		return false
+	}
 	for _, w := range f.accesses {
-		if w.touch.Kind != accessWrite || w.touch.Private {
-			continue
-		}
-		if r.goroutineOf(w) == g && onReceiver(w) || writtenBeforeStart(w, start) {
-			continue
-		}
-		if ends == nil {
-			ends = r.endSignals(g, a)
-		}
-		if !waitsBefore(w, ends) {
+		if w.touch.Kind == accessWrite && !w.touch.Private && r.goroutineOf(w) != g &&
+			!writtenBeforeStart(w, start, since) && !waitsBefore(w.touch.At(), w.touch.Addr, ends) {
 			return false
 		}
 	}
 	return true
 }
 
-// goroutineOf returns the function of the goroutine that alone executes access a,
-// if one go statement starts it, or nil.
+// goroutineOf returns the function of the goroutine that alone executes access a, if
+// one go statement starts it and the access uses the first argument of that
+// statement. It returns nil if there is no such goroutine.
 func (r *runner) goroutineOf(a *access) *ssa.Function {
+	if !a.touch.BaseOK || a.touch.Base.IsGlobal() || a.touch.Base.ParamIdx != 0 {
+		return nil
+	}
 	sched := r.schedule()
 	roots := sched.roots(a.touch.At(), anyRoot)
-	if len(roots) != 1 || !roots[0].started || len(sched.starts[roots[0].fn]) != 1 {
+	if len(roots) != 1 || !roots[0].started {
 		return nil
 	}
-	return roots[0].fn
+	g := roots[0].fn
+	if len(sched.starts[g]) != 1 || !sched.passesObject(g, a.touch.Fn, nil) {
+		return nil
+	}
+	return g
 }
 
-// onReceiver reports whether access a uses the first parameter of its function. The
-// methods of one goroutine get the same object.
-func onReceiver(a *access) bool {
-	return a.touch.BaseOK && !a.touch.Base.IsGlobal() && a.touch.Base.ParamIdx == 0
-}
-
-// newObject returns the instruction that makes the object of the goroutine, or nil.
-func newObject(start *ssa.Go) ssa.Instruction {
-	for _, arg := range start.Call.Args {
-		if alloc, ok := engine.ObjectRoot(arg).(*ssa.Alloc); ok {
-			return alloc
+// passesObject reports whether goroutine g calls fn directly, or through functions
+// that also pass their first parameter on as the first argument. seen holds the
+// functions that call each other.
+func (s *schedule) passesObject(g, fn *ssa.Function, seen []*ssa.Function) bool {
+	if fn == g || slices.Contains(seen, fn) {
+		return true
+	}
+	for _, site := range s.callers[fn] {
+		// A deferred call can come after the signal for the end.
+		call, ok := site.Instr.(*ssa.Call)
+		if !ok || len(call.Call.Args) == 0 || len(call.Parent().Params) == 0 ||
+			variable(call.Call.Args[0]) != call.Parent().Params[0] || !s.passesObject(g, call.Parent(), append(seen, fn)) {
+			return false
 		}
 	}
-	return nil
+	return len(s.callers[fn]) > 0
 }
 
-// writtenBeforeStart reports whether write w always comes before start in the same
-// function, after the test that prevents a second start.
-func writtenBeforeStart(w *access, start *ssa.Go) bool {
-	at := w.touch.At()
-	if at.Parent() != start.Parent() || !engine.Dominates(at, start) {
-		return false
+// onlyStart returns the instruction from which the object of start has no such
+// goroutine until start: the instruction that makes the object, or the test of a field
+// that prevents a second start. It returns nil if there is no such instruction.
+// ends are the signals for the end of the goroutine.
+func (r *runner) onlyStart(start *ssa.Go, ends []*types.Var) ssa.Instruction {
+	object := start.Call.Args[0]
+	if load, ok := object.(*ssa.UnOp); ok && load.Op == token.MUL {
+		if value, ok := engine.SoleValue(load.X); ok {
+			object = value
+		}
 	}
-	test := ifFieldTested(start)
-	return startsNewObject(start) || test != nil && engine.Dominates(test, at)
-}
-
-// ifFieldTested returns the branch that starts the goroutine only for some values of
-// a field of its object, or nil.
-func ifFieldTested(start *ssa.Go) *ssa.If {
-	if len(start.Call.Args) == 0 {
-		return nil
+	if alloc, ok := object.(*ssa.Alloc); ok && alloc.Heap && alloc.Parent() == start.Parent() {
+		if runsAfter(start, start, alloc) {
+			return nil
+		}
+		return alloc
 	}
-	object := variable(start.Call.Args[0])
 	for b := start.Block(); b.Idom() != nil; b = b.Idom() {
 		branch, ok := b.Idom().Instrs[len(b.Idom().Instrs)-1].(*ssa.If)
-		if !ok || len(b.Preds) != 1 {
+		if !ok || len(b.Preds) != 1 || runsAfter(start, start, nil) {
 			continue
 		}
-		cond := branch.Cond
-		for {
-			if not, ok := cond.(*ssa.UnOp); ok && not.Op == token.NOT {
-				cond = not.X
-				continue
-			}
-			if cmp, ok := cond.(*ssa.BinOp); ok {
-				if _, ok := cmp.Y.(*ssa.Const); ok {
-					cond = cmp.X
-					continue
-				}
-			}
-			break
+		field := zeroField(branch.Cond, b == b.Idom().Succs[0])
+		if field != nil && variable(field) == variable(start.Call.Args[0]) && r.keepsSet(field, branch, start, ends) {
+			return branch
 		}
-		if load, ok := cond.(*ssa.UnOp); ok && load.Op == token.MUL {
-			if field, ok := load.X.(*ssa.FieldAddr); ok && variable(field) == object {
-				return branch
+	}
+	return nil
+}
+
+// zeroField returns the field that is nil or false if cond has the value holds, or
+// nil if cond is not such a test.
+func zeroField(cond ssa.Value, holds bool) *ssa.FieldAddr {
+	switch x := cond.(type) {
+	case *ssa.UnOp:
+		if x.Op == token.NOT {
+			return zeroField(x.X, !holds)
+		}
+		if !holds {
+			return fieldLoadedBy(x)
+		}
+	case *ssa.BinOp:
+		if x.Op == token.EQL && holds || x.Op == token.NEQ && !holds {
+			if isNilConst(x.Y) {
+				return fieldLoadedBy(x.X)
+			}
+			if isNilConst(x.X) {
+				return fieldLoadedBy(x.Y)
 			}
 		}
 	}
 	return nil
 }
 
-// endSignals returns the fields with which goroutine g tells that it is after access
-// a: a channel that it closes, or a WaitGroup on which it calls Done.
+// keepsSet reports whether the function of start sets field between test and start,
+// and no code clears the field before the goroutine ends.
+func (r *runner) keepsSet(field *ssa.FieldAddr, test, start ssa.Instruction, ends []*types.Var) bool {
+	set := false
+	for _, store := range r.storesTo(field) {
+		if _, private := variable(store.Addr).(*ssa.Alloc); private {
+			continue
+		}
+		switch {
+		case fieldVarOf(store.Addr.(*ssa.FieldAddr)) != fieldVarOf(field), !isSet(store.Val):
+			if !waitsBefore(store, store.Addr, ends) {
+				return false
+			}
+		case store.Parent() == start.Parent() && variable(store.Addr) == variable(field) &&
+			engine.Dominates(test, store) && engine.Dominates(store, start):
+			set = true
+		}
+	}
+	return set
+}
+
+// storesTo returns the instructions of the package that write the field, or a struct
+// value that contains it.
+func (r *runner) storesTo(field *ssa.FieldAddr) []*ssa.Store {
+	var path []*types.Var
+	for f := field; f != nil; f, _ = f.X.(*ssa.FieldAddr) {
+		path = append(path, fieldVarOf(f))
+	}
+	var out []*ssa.Store
+	for _, fn := range r.prog.Funcs {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				if store, ok := instr.(*ssa.Store); ok {
+					if f, ok := store.Addr.(*ssa.FieldAddr); ok && slices.Contains(path, fieldVarOf(f)) {
+						out = append(out, store)
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// isSet reports whether v is true or a pointer, a channel or another value that the
+// code does not write as nil.
+func isSet(v ssa.Value) bool {
+	if c, ok := v.(*ssa.Const); ok {
+		return c.Value != nil && c.Value.Kind() == constant.Bool && constant.BoolVal(c.Value)
+	}
+	basic, ok := v.Type().Underlying().(*types.Basic)
+	return !ok || basic.Kind() != types.Bool
+}
+
+// runsAfter reports whether instruction b can run after a for the same object, which
+// birth makes. birth is nil if the function does not make the object.
+func runsAfter(a, b, birth ssa.Instruction) bool {
+	return engine.Reaches(a, b, func(instr ssa.Instruction) bool { return instr == birth }, nil)
+}
+
+// writtenBeforeStart reports whether write w to the object of start occurs only
+// between since and start; see onlyStart.
+func writtenBeforeStart(w *access, start *ssa.Go, since ssa.Instruction) bool {
+	at := w.touch.At()
+	return at.Parent() == start.Parent() && variable(w.touch.Addr) == variable(start.Call.Args[0]) &&
+		engine.Dominates(since, at) && engine.Dominates(at, start) && !runsAfter(start, at, since)
+}
+
+// endSignals returns the fields of its object with which goroutine g tells that it
+// is after access a: a channel that it closes, or a WaitGroup on which it calls Done.
 func (r *runner) endSignals(g *ssa.Function, a *access) []*types.Var {
-	ends := []*types.Var{}
+	var ends []*types.Var
 	for _, b := range g.Blocks {
 		for _, instr := range b.Instrs {
 			call, ok := instr.(ssa.CallInstruction)
 			if !ok || len(call.Common().Args) != 1 {
 				continue
 			}
-			if _, deferred := instr.(*ssa.Defer); deferred && a.touch.Fn.Parent() != nil ||
-				!deferred && (a.touch.Fn != g || !engine.Dominates(a.touch.At(), instr)) {
-				continue
+			// The deferred calls of g come after all its other instructions.
+			if _, deferred := instr.(*ssa.Defer); !deferred {
+				at := a.touch.At()
+				if at.Parent() != g || !engine.Dominates(at, instr) || runsAfter(instr, at, nil) {
+					continue
+				}
 			}
 			arg := call.Common().Args[0]
+			var field *ssa.FieldAddr
 			if b, ok := call.Common().Value.(*ssa.Builtin); ok && b.Name() == "close" {
-				if load, ok := arg.(*ssa.UnOp); ok && load.Op == token.MUL {
-					// If the code sends on the channel, a receive does not
-					// wait for the end.
-					if v := fieldOfObject(load.X); v != nil && !r.sendsOn(v) {
-						ends = append(ends, v)
-					}
+				if field = fieldLoadedBy(arg); field != nil && !r.onlyClosedBy(fieldVarOf(field), call) {
+					continue
 				}
 			} else if isWaitGroupMethod(call.Common().StaticCallee(), "Done") {
-				if v := fieldOfObject(arg); v != nil {
-					ends = append(ends, v)
-				}
+				field, _ = arg.(*ssa.FieldAddr)
+			}
+			if field != nil && variable(field) == g.Params[0] {
+				ends = append(ends, fieldVarOf(field))
 			}
 		}
 	}
 	return ends
 }
 
-// sendsOn reports whether the package sends on the channel in field v.
-func (r *runner) sendsOn(v *types.Var) bool {
-	from := func(ch ssa.Value) bool {
-		load, ok := ch.(*ssa.UnOp)
-		if !ok {
-			return false
-		}
-		field, ok := load.X.(*ssa.FieldAddr)
-		return ok && fieldVarOf(field) == v
-	}
+// onlyClosedBy reports whether a receive from the channel in field v waits for the
+// call end, which closes the channel: no other code can send on it or close it.
+func (r *runner) onlyClosedBy(v *types.Var, end ssa.CallInstruction) bool {
 	for _, fn := range r.prog.Funcs {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
-				switch x := instr.(type) {
-				case *ssa.Send:
-					if from(x.Chan) {
-						return true
-					}
-				case *ssa.Select:
-					if slices.ContainsFunc(x.States, func(s *ssa.SelectState) bool { return s.Dir == types.SendOnly && from(s.Chan) }) {
-						return true
+				field, ok := instr.(*ssa.FieldAddr)
+				if !ok || fieldVarOf(field) != v {
+					continue
+				}
+				for _, ref := range *field.Referrers() {
+					switch x := ref.(type) {
+					case *ssa.DebugRef:
+					case *ssa.Store:
+						made, isMade := x.Val.(*ssa.MakeChan)
+						if x.Addr != field || !isNilConst(x.Val) && (!isMade || !onlyWaits(made, end, field)) {
+							return false
+						}
+					case *ssa.UnOp:
+						if !onlyWaits(x, end, field) {
+							return false
+						}
+					default:
+						return false
 					}
 				}
 			}
 		}
 	}
-	return false
+	return true
 }
 
-// waitsBefore reports whether the function of write w always waits for one of the
-// signals of the same object before the write.
-func waitsBefore(w *access, signals []*types.Var) bool {
-	for _, b := range w.touch.Fn.Blocks {
+// onlyWaits reports whether the code uses the channel ch only to receive, to compare
+// it, to store it in field, and to close it in the call end.
+func onlyWaits(ch ssa.Value, end ssa.CallInstruction, field *ssa.FieldAddr) bool {
+	for _, ref := range *ch.Referrers() {
+		switch x := ref.(type) {
+		case *ssa.DebugRef, *ssa.UnOp, *ssa.BinOp:
+		case *ssa.Store:
+			if x.Addr != field {
+				return false
+			}
+		case *ssa.ChangeType:
+			if x.Type().Underlying().(*types.Chan).Dir() != types.RecvOnly {
+				return false
+			}
+		case *ssa.Select:
+			if slices.ContainsFunc(x.States, func(s *ssa.SelectState) bool { return s.Chan == ch && s.Dir != types.RecvOnly || s.Send == ch }) {
+				return false
+			}
+		default:
+			if ref != end {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// waitsBefore reports whether the function of the write at always waits for one of the
+// signals of the same object before the write. addr is the address of the write.
+func waitsBefore(at ssa.Instruction, addr ssa.Value, signals []*types.Var) bool {
+	if len(signals) == 0 {
+		return false
+	}
+	for _, b := range at.Parent().Blocks {
 		for _, instr := range b.Instrs {
-			var field ssa.Value
+			var field *ssa.FieldAddr
 			switch x := instr.(type) {
 			case *ssa.UnOp:
-				if load, ok := x.X.(*ssa.UnOp); ok && x.Op == token.ARROW {
-					field = load.X
+				if x.Op == token.ARROW {
+					field = fieldLoadedBy(x.X)
 				}
 			case *ssa.Call:
 				if isWaitGroupMethod(x.Call.StaticCallee(), "Wait") {
-					field = x.Call.Args[0]
+					field, _ = x.Call.Args[0].(*ssa.FieldAddr)
 				}
 			}
-			if field == nil {
-				continue
-			}
-			if v := fieldOfObject(field); v != nil && slices.Contains(signals, v) &&
-				variable(field) == variable(w.touch.Addr) && engine.Dominates(instr, w.touch.At()) {
+			if field != nil && slices.Contains(signals, fieldVarOf(field)) &&
+				variable(field) == variable(addr) && engine.Dominates(instr, at) {
 				return true
 			}
 		}
@@ -223,37 +336,33 @@ func waitsBefore(w *access, signals []*types.Var) bool {
 	return false
 }
 
-// fieldOfObject returns the field at address v if a variable holds its struct, or
-// nil. The path to the field then names the same object in each method.
-func fieldOfObject(v ssa.Value) *types.Var {
-	field, ok := v.(*ssa.FieldAddr)
-	if !ok {
+// fieldLoadedBy returns the address of the field that v is loaded from, or nil.
+func fieldLoadedBy(v ssa.Value) *ssa.FieldAddr {
+	load, ok := v.(*ssa.UnOp)
+	if !ok || load.Op != token.MUL {
 		return nil
 	}
-	base := field.X
-	if load, ok := base.(*ssa.UnOp); ok && load.Op == token.MUL {
-		base = load.X
-	}
-	if _, nested := base.(*ssa.FieldAddr); nested {
-		return nil
-	}
-	return fieldVarOf(field)
+	field, _ := load.X.(*ssa.FieldAddr)
+	return field
 }
 
-// variable returns the variable at the start of the path v, such as s for the
-// address of s.state.network.
+// variable returns the variable that holds the object at the start of the path v,
+// such as s for the address of s.state.network. If a field points to the struct,
+// as in s.other.network, it returns the value of that field: two such paths can
+// name different objects.
 func variable(v ssa.Value) ssa.Value {
 	for {
-		switch x := v.(type) {
-		case *ssa.FieldAddr:
-			v = x.X
-		case *ssa.UnOp:
-			if x.Op != token.MUL {
-				return v
-			}
-			v = x.X
-		default:
-			return v
+		field, ok := v.(*ssa.FieldAddr)
+		if !ok {
+			break
+		}
+		v = field.X
+	}
+	if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
+		switch load.X.(type) {
+		case *ssa.Alloc, *ssa.FreeVar:
+			return load.X
 		}
 	}
+	return v
 }

@@ -152,6 +152,27 @@ func Early() {
 	go e.set()
 	go e.read()
 }
+
+type data struct {
+	value *int
+	out   int
+}
+
+// The wait is not for the goroutine that writes.
+func Unrelated() {
+	d := &data{}
+	ready, other := make(chan struct{}), make(chan struct{})
+	go func() {
+		d.value = new(int) // want "d.value is written"
+		close(ready)
+	}()
+	go func() { close(other) }()
+	go func() {
+		<-other
+		go func() { d.out = *d.value }()
+	}()
+	<-ready
+}
 `,
 	})
 	if err != nil {

@@ -2069,7 +2069,7 @@ func consequence(f *fieldStats, a *access) string {
 // whether there is proof of a defect or only a statistical outlier.
 func (r *runner) reportUnlocked(s *structStats, f *fieldStats, a *access, applicable []inferredGuard, writeLocks map[guardID][]*access) {
 	if r.readsInWriter(f, a) {
-		r.reported[a.touch.Pos] = true // the other rules skip it also
+		r.reported[a.touch.Pos] = true // protected-data then skips it also
 		return
 	}
 	var ig inferredGuard

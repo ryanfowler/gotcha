@@ -1455,6 +1455,11 @@ func (c *checker) entersWithoutStarter(s *summary, g spawn, x access, after chan
 	if x.bodyAt == nil || g.body == nil || !x.calleeEnter.has(after) || !x.enter.has(after&^bySignal) {
 		return false
 	}
+	for _, l := range g.outer {
+		if f := c.flow(l.fn); f == nil || !f.freeAt(l.at).has(after) {
+			return false
+		}
+	}
 	f := c.flow(g.body)
 	return f != nil && f.enters(x.bodyAt, after, c.starterAfterHearing(s, g, y.at, x.bodyAt, xRelease))
 }
@@ -1468,8 +1473,17 @@ func (c *checker) entersWithoutHearing(s *summary, listener spawn, a access, aft
 	if a.bodyAt == nil || listener.body == nil || !a.calleeEnter.has(after) || !a.enter.has(after&^bySignal) {
 		return false
 	}
-	f := c.flow(listener.body)
-	return f != nil && f.enters(a.bodyAt, after, c.recvHearing(s, speaker))
+	h := c.recvHearing(s, speaker)
+	enters := func(fn *ssa.Function, at ssa.Instruction) bool {
+		f := c.flow(fn)
+		return f != nil && f.enters(at, after, h)
+	}
+	for _, l := range listener.outer {
+		if !enters(l.fn, l.at) {
+			return false
+		}
+	}
+	return enters(listener.body, a.bodyAt)
 }
 
 // relevant returns the channels that can order an access a after an event

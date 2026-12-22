@@ -345,6 +345,397 @@ func (s *scanner) scan() {
 	defer s.wg.Done()
 	println(*s.state.network, *s.name)
 }
+
+// Start runs two goroutines for one object.
+type loops struct {
+	mu   sync.Mutex
+	done chan struct{}
+	name *string
+}
+
+func (s *loops) Start(names []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.done != nil {
+		return
+	}
+	s.done = make(chan struct{})
+	for i := range names {
+		s.name = &names[i]
+		go s.run()
+	}
+}
+
+func (s *loops) Clear() {
+	s.mu.Lock()
+	done := s.done
+	s.mu.Unlock()
+	<-done
+	s.mu.Lock()
+	s.name = nil
+	s.mu.Unlock()
+}
+
+func (s *loops) Name() *string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.name
+}
+
+func (s *loops) Has() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.name != nil
+}
+
+func (s *loops) run() {
+	defer close(s.done) // want "field loops.done is read without holding loops.mu"
+	println(*s.name) // want "field loops.name is read without holding loops.mu"
+}
+
+// The field that Start examines does not prevent a second start.
+type enabled struct {
+	mu   sync.Mutex
+	done chan struct{}
+	name *string
+	on   bool
+}
+
+func (s *enabled) Start(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.on {
+		return
+	}
+	s.done = make(chan struct{})
+	s.name = &name
+	go s.run()
+}
+
+func (s *enabled) Clear() {
+	s.mu.Lock()
+	done := s.done
+	s.mu.Unlock()
+	<-done
+	s.mu.Lock()
+	s.name = nil
+	s.mu.Unlock()
+}
+
+func (s *enabled) Name() *string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.name
+}
+
+func (s *enabled) Has() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.name != nil
+}
+
+func (s *enabled) run() {
+	defer close(s.done)
+	println(*s.name) // want "field enabled.name is read without holding enabled.mu"
+}
+
+// Stop permits a second start while the goroutine runs.
+type restarts struct {
+	mu   sync.Mutex
+	done chan struct{}
+	name *string
+	on   bool
+}
+
+func (s *restarts) Start(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.on {
+		return
+	}
+	s.on = true
+	s.done = make(chan struct{})
+	s.name = &name
+	go s.run()
+}
+
+func (s *restarts) Stop() {
+	s.mu.Lock()
+	s.on = false
+	s.mu.Unlock()
+}
+
+func (s *restarts) Clear() {
+	s.mu.Lock()
+	done := s.done
+	s.mu.Unlock()
+	<-done
+	s.mu.Lock()
+	s.name = nil
+	s.mu.Unlock()
+}
+
+func (s *restarts) Name() *string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.name
+}
+
+func (s *restarts) Has() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.name != nil
+}
+
+func (s *restarts) run() {
+	defer close(s.done)
+	println(*s.name) // want "field restarts.name is read without holding restarts.mu"
+}
+
+// Only the argument is a new object.
+type argument struct {
+	mu   sync.Mutex
+	done chan struct{}
+	name *string
+}
+
+type config struct{ n int }
+
+func (s *argument) Start(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.done = make(chan struct{})
+	s.name = &name
+	go s.run(&config{n: 1})
+}
+
+func (s *argument) Clear() {
+	s.mu.Lock()
+	done := s.done
+	s.mu.Unlock()
+	<-done
+	s.mu.Lock()
+	s.name = nil
+	s.mu.Unlock()
+}
+
+func (s *argument) Name() *string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.name
+}
+
+func (s *argument) Has() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.name != nil
+}
+
+func (s *argument) run(*config) {
+	defer close(s.done)
+	println(*s.name) // want "field argument.name is read without holding argument.mu"
+}
+
+// The goroutine reads the field after the signal.
+type late struct {
+	mu   sync.Mutex
+	done chan struct{}
+	name *string
+	on   bool
+}
+
+func (s *late) Start(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.on {
+		return
+	}
+	s.on = true
+	s.done = make(chan struct{})
+	s.name = &name
+	go s.run()
+}
+
+func (s *late) Clear() {
+	s.mu.Lock()
+	done := s.done
+	s.mu.Unlock()
+	<-done
+	s.mu.Lock()
+	s.name = nil
+	s.mu.Unlock()
+}
+
+func (s *late) Name() *string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.name
+}
+
+func (s *late) Has() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.name != nil
+}
+
+func (s *late) print() {
+	println(*s.name) // want "field late.name is read without holding late.mu"
+}
+
+func (s *late) run() {
+	defer s.print()
+	defer close(s.done)
+}
+
+// Start writes the field of another object.
+type neighbor struct {
+	mu   sync.Mutex
+	done chan struct{}
+	name *string
+	on   bool
+}
+
+func (s *neighbor) Start(o *neighbor, name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.on {
+		return
+	}
+	s.on = true
+	s.done = make(chan struct{})
+	o.mu.Lock()
+	o.name = &name
+	o.mu.Unlock()
+	go s.run()
+}
+
+func (s *neighbor) Clear() {
+	s.mu.Lock()
+	done := s.done
+	s.mu.Unlock()
+	<-done
+	s.mu.Lock()
+	s.name = nil
+	s.mu.Unlock()
+}
+
+func (s *neighbor) Name() *string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.name
+}
+
+func (s *neighbor) Has() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.name != nil
+}
+
+func (s *neighbor) run() {
+	defer close(s.done)
+	println(*s.name) // want "field neighbor.name is read without holding neighbor.mu"
+}
+
+// Clear waits for the goroutine of another object.
+type linked struct {
+	mu   sync.Mutex
+	done chan struct{}
+	name *string
+	on   bool
+	next *linked
+}
+
+func (s *linked) Start(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.on {
+		return
+	}
+	s.on = true
+	s.done = make(chan struct{})
+	s.name = &name
+	go s.run()
+}
+
+func (s *linked) Clear() {
+	s.mu.Lock()
+	done := s.next.done
+	s.mu.Unlock()
+	<-done
+	s.mu.Lock()
+	s.name = nil
+	s.mu.Unlock()
+}
+
+func (s *linked) Name() *string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.name
+}
+
+func (s *linked) Has() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.name != nil
+}
+
+func (s *linked) run() {
+	defer close(s.done)
+	println(*s.name) // want "field linked.name is read without holding linked.mu"
+}
+
+// Other code can close the channel before the goroutine ends.
+type closes struct {
+	mu   sync.Mutex
+	done chan struct{}
+	name *string
+	on   bool
+}
+
+func (s *closes) Start(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.on {
+		return
+	}
+	s.on = true
+	s.done = make(chan struct{})
+	s.name = &name
+	go s.run()
+}
+
+func (s *closes) Cancel() {
+	s.mu.Lock()
+	close(s.done)
+	s.mu.Unlock()
+}
+
+func (s *closes) Clear() {
+	s.mu.Lock()
+	done := s.done
+	s.mu.Unlock()
+	<-done
+	s.mu.Lock()
+	s.name = nil
+	s.mu.Unlock()
+}
+
+func (s *closes) Name() *string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.name
+}
+
+func (s *closes) Has() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.name != nil
+}
+
+func (s *closes) run() {
+	defer close(s.done)
+	println(*s.name) // want "field closes.name is read without holding closes.mu"
+}
 `})
 	if err != nil {
 		t.Fatal(err)
