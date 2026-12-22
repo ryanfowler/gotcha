@@ -127,8 +127,9 @@ func isHeadRequest(req ssa.Value) bool {
 					}
 				}
 			}
+			// A helper can also get the method: s3.NewRequest("HEAD", key).
 			for _, arg := range x.Call.Args {
-				if isRequest(arg.Type()) && head(arg) {
+				if isHeadMethod(arg) || isRequest(arg.Type()) && head(arg) {
 					return true
 				}
 			}

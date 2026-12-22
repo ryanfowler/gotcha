@@ -143,10 +143,12 @@ func (r *runner) usedAgain(s *structStats, f *fieldStats, a *access, g guardID) 
 // returns nil if the function also writes the field, because the goroutine that
 // does all the writes can read the field without the lock. It also returns nil
 // for a pointer that the function does not compare: the pointer can have its
-// value from before the object became shared.
+// value from before the object became shared, for a lock of a different object, and
+// for a function that starts with the lock.
 func (r *runner) usedBefore(s *structStats, f *fieldStats, a *access, g guardID) (locked, write *access) {
 	if _, array := f.v.Type().Underlying().(*types.Array); array || a.touch.Kind == accessWrite || f.v.Exported() ||
-		!a.touch.BaseOK || a.touch.Pointee || !mayChange(f, a) || writesOther(s, f, a) || r.gatedByOther(s, f, a) {
+		!a.touch.BaseOK || a.touch.Pointee || !mayChange(f, a) || writesOther(s, f, a) || r.gatedByOther(s, f, a) ||
+		r.ofOtherObject(a, g) || r.callerHolds(a, g) {
 		return nil, nil
 	}
 	for _, o := range f.accesses {
@@ -170,6 +172,22 @@ func (r *runner) usedBefore(s *structStats, f *fieldStats, a *access, g guardID)
 		return nil, nil
 	}
 	return locked, write
+}
+
+// callerHolds reports whether the function of a releases lock g before it takes it:
+//
+//	// The caller holds the read lock.
+//	func (c *cache) grow() {
+//		if c.size > len(c.data) {
+//			c.mu.RUnlock()
+//			c.mu.Lock()
+//			defer func() { c.mu.Unlock(); c.mu.RLock() }()
+//			...
+func (r *runner) callerHolds(a *access, g guardID) bool {
+	return slices.ContainsFunc(r.releases[a.touch.Fn], func(l *lockset.LockRelease) bool {
+		id, ok := guardOf(a.touch, l.Key)
+		return ok && id == g && l.HeldState().DefinitelyNotLocal(l.Key)
+	})
 }
 
 // sameCaller reports whether one function makes all the static calls of both a

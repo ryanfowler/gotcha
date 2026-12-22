@@ -1196,11 +1196,46 @@ func (r *runner) writeUnderRLock(f *fieldStats, a *access, writeLocks map[guardI
 		if a.touch.Pointee && r.ownObject(f) && !slices.ContainsFunc(writeLocks[g], func(o *access) bool { return o.touch.Pointee }) {
 			continue
 		}
+		if len(writeLocks[g]) == 0 && r.ofOtherObject(a, g) {
+			continue
+		}
 		if f.isInferredGuard(g) || (len(writeLocks[g]) > 0 || f.checkedBefore(a, g)) && f.everyWriteHolds(g) {
 			return g, true
 		}
 	}
 	return guardID{}, false
+}
+
+// ofOtherObject reports whether guard g of access a belongs to an object that the
+// struct only points to. Such a lock can protect the other object and not the struct:
+//
+//	it.list.mu.RLock()
+//	it.next = it.list.head // each goroutine has its own iterator
+func (r *runner) ofOtherObject(a *access, g guardID) bool {
+	if g.global || strings.HasPrefix(g.name, "^") {
+		return false
+	}
+	t := deref(a.touch.Addr.X.Type())
+	path := splitPath(g.name)
+	for _, name := range path[:max(len(path)-1, 0)] {
+		st, ok := t.Underlying().(*types.Struct)
+		if !ok {
+			return false
+		}
+		i := 0
+		for i < st.NumFields() && st.Field(i).Name() != name {
+			i++
+		}
+		if i == st.NumFields() {
+			return false
+		}
+		t = st.Field(i).Type()
+		switch t.Underlying().(type) {
+		case *types.Pointer, *types.Interface:
+			return true
+		}
+	}
+	return false
 }
 
 // ownObject reports whether field f points to an object of a type of this package.

@@ -800,6 +800,15 @@ func ParamMismatchedUnlock(rw *sync.RWMutex) {
 	defer rw.Unlock() // want ` + "`" + `is released with Unlock while held with RLock` + "`" + `
 }
 
+// Each read lock has its unlock. The rule self-deadlock reports the second RLock.
+func (s *S) ReadsAgain() int {
+	s.rw.RLock()
+	defer s.rw.RUnlock()
+	s.rw.RLock()
+	defer s.rw.RUnlock()
+	return s.n
+}
+
 // --- Positives: double-unlock ---
 
 func (s *S) DeferAndExplicitUnlock(cond bool) int {

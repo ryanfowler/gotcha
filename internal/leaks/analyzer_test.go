@@ -440,6 +440,19 @@ func SafeWrappedHead(c *http.Client, url string) error {
 	return err
 }
 
+func newRequest(method string, options ...string) (*http.Request, error) {
+	return http.NewRequest(method, "http://example.com", nil)
+}
+
+func SafeHelperHead(c *http.Client) error {
+	req, err := newRequest("HEAD")
+	if err != nil {
+		return err
+	}
+	_, err = c.Do(req)
+	return err
+}
+
 func SafeAssignedHead(c *http.Client, url string) error {
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {

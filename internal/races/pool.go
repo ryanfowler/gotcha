@@ -1251,15 +1251,11 @@ func (c *checker) checkPoolAsyncConsumers(fn *ssa.Function, directPuts, deferPut
 				case *ssa.Select:
 					for i, st := range x.States {
 						if st.Dir == types.SendOnly && matchesAlias(st.Send, x) {
-							startAt := ssa.Instruction(x)
-							if !x.Blocking {
-								// Non-blocking select: follow only the send-taken branch,
-								// not the default branch where the send did not occur.
-								taken := selectSendTakenInstr(x, i)
-								if taken == nil {
-									continue
-								}
-								startAt = taken
+							// Follow only the branch of the send. In the other
+							// branches, the send did not occur.
+							startAt := selectSendTakenInstr(x, i)
+							if startAt == nil {
+								continue
 							}
 							handoffs = append(handoffs, asyncHandoff{instr: x, startInstr: startAt, val: st.Send, desc: "sent on channel", pos: x.Pos()})
 							break

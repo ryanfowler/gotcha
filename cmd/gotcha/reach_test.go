@@ -226,6 +226,7 @@ func (s *State) Under()        { s.N++ }
 		"main.go": `package main
 
 import (
+	"io"
 	"net/http"
 	"os"
 	"sync"
@@ -258,6 +259,7 @@ type server struct {
 	ready *int
 
 	n, ignored int
+	under, requests, traces int
 	quiet, idle int
 	mixed      int
 	debug      bool
@@ -297,7 +299,63 @@ func main() {
 	} {
 		http.HandleFunc(path, h)
 	}
+	s.handle("/wrapped", s.wrapped)
+	http.HandleFunc("/authed", s.authed(s.authorized))
+	s.trace("/traced", s.traced)
+	http.HandleFunc("/stream", s.stream)
 	http.ListenAndServe("localhost:0", nil)
+}
+
+// handle calls the handler with the lock held.
+func (s *server) handle(path string, h http.HandlerFunc) {
+	http.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		h(w, r)
+	})
+}
+
+type authedHandler func(w http.ResponseWriter, r *http.Request, user string)
+
+func (s *server) authed(h authedHandler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("User") == "" {
+			return
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		h(w, r, r.Header.Get("User"))
+	}
+}
+
+// trace releases the lock before it calls the handler.
+func (s *server) trace(path string, h http.HandlerFunc) {
+	http.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		s.requests++
+		s.mu.Unlock()
+		h(w, r)
+	})
+}
+
+func (s *server) wrapped(w http.ResponseWriter, r *http.Request)              { s.under++ }
+func (s *server) authorized(w http.ResponseWriter, r *http.Request, u string) { s.under++ }
+func (s *server) traced(w http.ResponseWriter, r *http.Request)               { s.traces++ }
+
+// pageWriter is an io.Writer for one request. Its method ServeHTTP makes it no
+// handler that requests share.
+type pageWriter struct {
+	w    io.Writer
+	size int
+}
+
+func (p *pageWriter) Write(b []byte) (int, error)                      { return p.w.Write(b) }
+func (p *pageWriter) ServeHTTP(w http.ResponseWriter, r *http.Request) { p.w = w; p.size++ }
+
+func (s *server) stream(w http.ResponseWriter, r *http.Request) {
+	var p pageWriter
+	p.ServeHTTP(w, r)
+	io.WriteString(&p, "page")
 }
 
 func (s *server) count(w http.ResponseWriter, r *http.Request)    { s.state.Count() }
@@ -536,6 +594,7 @@ func (s *server) ignore(w http.ResponseWriter, r *http.Request) {
 		"(*server).addMixed":    report.ConsequenceWrong,
 		"(*server).addIdle":     report.ConsequenceWrong,
 		"(*server).own":         report.ConsequenceWrong,
+		"(*server).traced":      report.ConsequenceWrong,
 	}
 	for _, f := range rep.Findings {
 		if want[f.Symbol] != f.Consequence || likely[f.Symbol] != (f.Confidence == report.ConfidenceLikely) || f.Exposure != report.ExposureRequest ||
