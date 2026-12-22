@@ -280,3 +280,95 @@ func (c *Closer) Second() {
 	c.servers[1] = new(int)
 	c.mu.Unlock()
 }
+
+// ring gets its slice in the constructor, and the lock protects the elements. The
+// length does not change.
+type ring struct {
+	mu      sync.Mutex
+	entries []int
+	next    int
+}
+
+func newRing(n int) *ring { return &ring{entries: make([]int, n)} }
+
+func (r *ring) Record(v int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.entries[r.next] = v
+	r.next = (r.next + 1) % len(r.entries)
+}
+
+func (r *ring) Last() int {
+	if len(r.entries) == 0 {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.entries[r.next]
+}
+
+func (r *ring) Clear() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.entries {
+		r.entries[i] = 0
+	}
+}
+
+// growing gets a new slice when it adds an entry. The length changes too.
+type growing struct {
+	mu      sync.Mutex
+	entries []int
+}
+
+func newGrowing() *growing { return &growing{entries: make([]int, 0, 8)} }
+
+func (g *growing) Add(v int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.entries = append(g.entries, v)
+}
+
+func (g *growing) Last() int {
+	if len(g.entries) == 0 { // want `field growing.entries is read without holding growing.mu`
+		return 0
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.entries[len(g.entries)-1]
+}
+
+// counts has a map. Its length is a part of its contents.
+type counts struct {
+	mu sync.Mutex
+	m  map[string]int
+}
+
+func newCounts() *counts { return &counts{m: map[string]int{}} }
+
+func (c *counts) Add(k string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.m[k]++
+}
+
+func (c *counts) Remove(k string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.m, k)
+}
+
+func (c *counts) Size() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.m)
+}
+
+func (c *counts) Get(k string) int {
+	if len(c.m) == 0 { // want `field counts.m is read without holding counts.mu`
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.m[k]
+}

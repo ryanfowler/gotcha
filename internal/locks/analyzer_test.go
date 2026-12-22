@@ -33,7 +33,7 @@ func TestProven(t *testing.T) {
 	for _, r := range res {
 		for _, f := range r.Result.(*locks.Result).Findings {
 			want := report.RuleUnlockedOutlier
-			if strings.Contains(f.Message, "held for the same field") {
+			if strings.Contains(f.Message, "held for the same field") || strings.Contains(f.Message, "acquires for the same field") {
 				want = report.RuleUnlockedFieldAccess
 			}
 			if f.Rule != want {
