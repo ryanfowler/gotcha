@@ -3,6 +3,7 @@ package locks
 import (
 	"cmp"
 	"fmt"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"maps"
@@ -51,12 +52,47 @@ type takenLock struct {
 	pos  token.Pos
 	// released holds the locks that the function possibly releases before.
 	released []engine.LockKey
+	// when holds the flags that callers must pass for the function to take the
+	// lock.
+	when []boolArg
+}
+
+// boolArg is the value of a bool parameter of a function, such as haveLock.
+type boolArg struct {
+	param int
+	value bool
+}
+
+// flagsFor returns the flags that a function needs to reach instr.
+func flagsFor(instr ssa.Instruction) []boolArg {
+	var out []boolArg
+	engine.Conditions(instr, func(branch *ssa.If, holds bool) {
+		cond := branch.Cond
+		if not, ok := cond.(*ssa.UnOp); ok && not.Op == token.NOT {
+			cond, holds = not.X, !holds
+		}
+		// A parameter that a function literal uses is in a variable.
+		if p, ok := peelLockArg(cond).(*ssa.Parameter); ok && p.Parent() == instr.Parent() {
+			out = append(out, boolArg{slices.Index(p.Parent().Params, p), holds})
+		}
+	})
+	return out
+}
+
+// passes reports whether a call can pass all the flags to callee.
+func passes(call *ssa.CallCommon, callee *ssa.Function, flags []boolArg) bool {
+	return !slices.ContainsFunc(flags, func(f boolArg) bool {
+		arg, _ := lockset.CallArg(call, callee, f.param)
+		c, ok := arg.(*ssa.Const)
+		return ok && c.Value != nil && constant.BoolVal(c.Value) != f.value
+	})
 }
 
 // covers reports whether t blocks each goroutine that o blocks.
 func (t takenLock) covers(o takenLock) bool {
 	return t.key == o.key && (t.mode == o.mode || t.mode == facts.LockExclusive) &&
-		!slices.ContainsFunc(t.released, func(k engine.LockKey) bool { return !slices.Contains(o.released, k) })
+		!slices.ContainsFunc(t.released, func(k engine.LockKey) bool { return !slices.Contains(o.released, k) }) &&
+		!slices.ContainsFunc(t.when, func(f boolArg) bool { return !slices.Contains(o.when, f) })
 }
 
 func (ds *deadlockState) checkLockOrderInversions() {
@@ -194,7 +230,7 @@ func (ds *deadlockState) lockOrders() []*lockOrder {
 			t := takenLock{key: acq.Key, mode: acq.Mode, pos: acq.Pos}
 			add(fi, lockset.Point{Locks: acq.Locks, Maybe: acq.Maybe, Held: acq.HeldState()}, t, acq.Instr, nil)
 			if released, all := acq.HeldState().MayRelease(); !all {
-				t.released = released
+				t.released, t.when = released, flagsFor(acq.Instr)
 				follow(fi.Fn, t)
 			}
 		}
@@ -205,10 +241,10 @@ func (ds *deadlockState) lockOrders() []*lockOrder {
 		for _, c := range callers[s.fn] {
 			call := c.site.Instr.Common()
 			key, ok := lockset.KeyInCaller(s.taken.key, call, s.fn, c.in.Fn)
-			if !ok {
+			if !ok || !passes(call, s.fn, s.taken.when) {
 				continue
 			}
-			t := takenLock{key: key, mode: s.taken.mode, pos: s.taken.pos}
+			t := takenLock{key: key, mode: s.taken.mode, pos: s.taken.pos, when: flagsFor(c.site.Instr)}
 			for _, k := range s.taken.released {
 				if k, ok := lockset.KeyInCaller(k, call, s.fn, c.in.Fn); ok {
 					t.released = append(t.released, k)

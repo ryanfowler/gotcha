@@ -127,6 +127,13 @@ The new version ran on 104 projects. It gave 8 findings, and 4 are real deadlock
 | nats-streaming-server | `topologyChanged` and `Shutdown` | Correct: only tests run the call |
 | mosn | `(*Conn).Read` and `Handshake` | Correct: a flag separates the two orders |
 
+The Go standard library gives 2 more findings. The one in `crypto/tls` is the same as in
+mosn. The one in `net/http` needs a wrong use of the API, and the code then panics. Neither
+one counts as a defect.
+
+A ninth finding, in erigon, was in correct code: a bool argument told the function that its
+caller already holds the lock. The rule now reads such arguments.
+
 The rule stays opt-in. A default needs at least 20 findings with at most 5% in correct
 code. The two orders at the start show the next step: the whole program must show that
 both orders can occur at the same time.

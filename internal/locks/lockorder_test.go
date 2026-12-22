@@ -380,6 +380,12 @@ func (t *Store) Flush() {
 	add("read_and_write", true, "	s.mu.Lock()\n	defer s.mu.Unlock()\n	s.put()", "	s.mu.RLock()\n	defer s.mu.RUnlock()\n	s.put()",
 		"func (t *Store) Flush() {\n	t.mu.Lock()\n	defer t.mu.Unlock()", "func (t *Store) Flush() {\n	t.mu.RLock()\n	defer t.mu.RUnlock()",
 		"s.store.Put() }", "s.store.get(); s.store.Put() }\n\nfunc (t *Store) get() { t.mu.RLock(); defer t.mu.RUnlock(); println(t.n) }")
+	// A flag tells the callee that the caller holds the lock.
+	flag := []string{"t.s.Count()", "t.s.Count(true)", "func (s *Server) Count() {\n	s.mu.Lock()\n	defer s.mu.Unlock()\n",
+		"func (s *Server) Count(locked bool) {\n	if !locked {\n		s.mu.Lock()\n		defer s.mu.Unlock()\n	}\n"}
+	add("flag", false, flag...)
+	add("captured_flag", false, append(flag[:3:3], strings.Replace(flag[3], "	if !locked", "	defer func() { println(locked) }()\n	if !locked", 1))...)
+	add("other_flag", true, append([]string{"t.s.Count()", "t.s.Count(false)"}, flag[2:]...)...)
 	// The name of a method does not show that its callers hold a lock.
 	add("name", false, "	s.mu.Lock()\n	defer s.mu.Unlock()\n	s.put()", "	s.addUnlessShardLocked()",
 		"func (s *Server) put()", "func (s *Server) addUnlessShardLocked() { s.store.Put() }\n\nfunc (s *Server) put()",
