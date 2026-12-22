@@ -289,3 +289,92 @@ func GoodConn(db *pgxpool.Pool) (any, error) {
 	defer cleanup()
 	analysistest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleResourceLeak: true}}), "p")
 }
+
+// TestOpenReaders checks the calls that return an io.ReadCloser and an error.
+func TestOpenReaders(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"example.com/store/store.go": `package store
+
+import "io"
+
+type Store interface {
+	Open(key string) (io.ReadCloser, error)
+}
+
+func Logs(name string) (io.ReadCloser, error) { return nil, nil }
+`,
+		"example.com/compress/zstd/zstd.go": `package zstd
+
+import "io"
+
+func NewReader(r io.Reader) (io.ReadCloser, error) { return nil, nil }
+`,
+		"example.com/p/p.go": `package p
+
+import (
+	"io"
+
+	"example.com/compress/zstd"
+	"example.com/store"
+)
+
+func BadLogs(name string) ([]byte, error) {
+	logs, err := store.Logs(name) // want "the reader from Logs is not closed"
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(logs)
+}
+
+func BadObject(s store.Store, key string) ([]byte, error) {
+	r, err := s.Open(key) // want "the reader from Open is not closed"
+	if err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return nil, err
+	}
+	return data, r.Close()
+}
+
+func GoodObject(s store.Store, key string) ([]byte, error) {
+	r, err := s.Open(key)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	return io.ReadAll(r)
+}
+
+func GoodReturned(s store.Store, key string) (io.Reader, error) {
+	return s.Open(key)
+}
+
+// This reader only has data in memory.
+func GoodDecompressed(r io.Reader) ([]byte, error) {
+	z, err := zstd.NewReader(r)
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(z)
+}
+
+
+type request struct{ body io.ReadCloser }
+
+func GoodKept(s store.Store, key string) (*request, error) {
+	r, err := s.Open(key)
+	if err != nil {
+		return nil, err
+	}
+	return &request{body: r}, nil
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analysistest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleResourceLeak: true}}), "example.com/p")
+}
