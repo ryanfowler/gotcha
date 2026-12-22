@@ -389,7 +389,7 @@ func unchangedVariable(v ssa.Value) (*ssa.Alloc, []int, bool) {
 		}
 	}
 	never := func(ssa.Instruction) bool { return false }
-	if store == nil || !precedes(store, load) || engine.Reaches(store, store, never, nil) {
+	if store == nil || !engine.Dominates(store, load) || engine.Reaches(store, store, never, nil) {
 		return nil, nil, false
 	}
 	return variable, fields, true
@@ -405,14 +405,6 @@ func onlyLoads(ref ssa.Instruction) bool {
 		return !slices.ContainsFunc(*x.Referrers(), func(r ssa.Instruction) bool { return !onlyLoads(r) })
 	}
 	return false
-}
-
-// precedes reports whether each path to b executes a before it.
-func precedes(a, b ssa.Instruction) bool {
-	if a.Block() != b.Block() {
-		return a.Block().Dominates(b.Block())
-	}
-	return slices.Index(a.Block().Instrs, a) < slices.Index(b.Block().Instrs, b)
 }
 
 // examinesArguments reports whether a call is a question about its arguments,
