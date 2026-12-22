@@ -306,6 +306,7 @@ func (c *checker) checkHTTPRespCall(fn *ssa.Function, call *ssa.Call) {
 		got.nothing = append(got.nothing, nilCheckEdges(bv, true)...)
 		got.nothing = append(got.nothing, httpNoBodyCheckEdges(bv)...)
 	}
+	got.endless = c.endlessEdges(fn)
 	ret, retPos := got.leakingReturn(fn)
 	if ret == nil {
 		return

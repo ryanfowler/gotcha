@@ -413,6 +413,16 @@ Examples are the log of a container and an object in a store. On 11 local projec
 about 100 projects of the earlier first runs, this gave 28 findings, and none is in correct
 code.
 
+`resource-leak` and `http-body-leak` also know a helper function that opens something or
+sends a request, and gives the result to its caller. On 15 local projects and 177 projects
+of the earlier first runs, this gave 42 findings in 25 projects. 3 were in correct code,
+and each got a correction:
+
+- A loop closes each response that does not have the status 200, and the code after the loop
+  tests the status again (db-backup, 2 findings). The rules now know that the status does not
+  change.
+- A loop over a private channel does not end, because no code closes the channel (casvisor).
+
 A rule for a semaphore slot or a `WaitGroup` count that one path does not give back had 1
 finding on about 180 local and unseen projects, and it was in correct code. Thus gotcha
 does not have this rule.

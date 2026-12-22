@@ -108,6 +108,8 @@ type acquisition struct {
 	unknowns  []ownedAction
 	// nothing holds the edges after which there is nothing to release.
 	nothing []edge
+	// endless holds the edges that the function never takes.
+	endless []edge
 }
 
 func (a *acquisition) addRelease(instr ssa.Instruction, scope *phiScope) {
@@ -384,7 +386,6 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 		}
 	}
 
-	endless := endlessEdges(startBlock.Parent())
 	tested := testedPhis(startBlock.Parent())
 	var initPhis phiFacts
 	if startPred != nil {
@@ -590,7 +591,7 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 		}
 
 		for _, succ := range b.Succs {
-			if unreachableBlock(succ) || !cur.st.again && blocked(b, succ) || slices.Contains(endless, edge{b, succ}) ||
+			if unreachableBlock(succ) || !cur.st.again && blocked(b, succ) || slices.Contains(a.endless, edge{b, succ}) ||
 				impossible(cur.st, succ) {
 				continue
 			}
@@ -686,9 +687,10 @@ func initialPhiMasks(call *ssa.Call, startPred, startBlock *ssa.BasicBlock, scop
 	return masks, false
 }
 
-// endlessEdges returns the edges that end a loop over the channel of a ticker.
-// No code closes such a channel, so the program does not take these edges.
-func endlessEdges(fn *ssa.Function) []edge {
+// endlessEdges returns the edges that end a loop over a channel that no code closes: the
+// channel of a ticker, or a channel in a field that only this package can use. The
+// program does not take these edges.
+func (c *checker) endlessEdges(fn *ssa.Function) []edge {
 	var edges []edge
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
@@ -702,13 +704,49 @@ func endlessEdges(fn *ssa.Function) []edge {
 					edges = append(edges, closedEdges(receive)...)
 				}
 			case *ssa.UnOp:
-				if field, ok := ch.X.(*ssa.FieldAddr); ok && types.TypeString(field.X.Type(), nil) == "*time.Ticker" {
+				field, ok := ch.X.(*ssa.FieldAddr)
+				if !ok {
+					continue
+				}
+				variable, ok := engine.FieldVar(field)
+				if types.TypeString(field.X.Type(), nil) == "*time.Ticker" ||
+					ok && !variable.Exported() && variable.Pkg() == c.pass.Pkg && !c.closes(ch.Type()) {
 					edges = append(edges, closedEdges(receive)...)
 				}
 			}
 		}
 	}
 	return edges
+}
+
+// closes reports whether the package closes a channel with the elements of t, or gives
+// such a channel to a function that it does not know.
+func (c *checker) closes(t types.Type) bool {
+	if c.closed == nil {
+		c.closed = []types.Type{}
+		for _, fn := range c.prog.Funcs {
+			for _, b := range fn.Blocks {
+				for _, instr := range b.Instrs {
+					call, ok := instr.(ssa.CallInstruction)
+					if !ok {
+						continue
+					}
+					builtin, ok := call.Common().Value.(*ssa.Builtin)
+					callee := call.Common().StaticCallee()
+					if ok && builtin.Name() != "close" || callee != nil && len(callee.Blocks) > 0 {
+						continue
+					}
+					for _, arg := range call.Common().Args {
+						if ch, ok := arg.Type().Underlying().(*types.Chan); ok {
+							c.closed = append(c.closed, ch.Elem())
+						}
+					}
+				}
+			}
+		}
+	}
+	ch, ok := t.Underlying().(*types.Chan)
+	return !ok || slices.ContainsFunc(c.closed, func(elem types.Type) bool { return types.Identical(elem, ch.Elem()) })
 }
 
 // startsGoroutine reports whether instr is a go statement or makes the closure

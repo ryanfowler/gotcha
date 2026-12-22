@@ -24,6 +24,7 @@ package leaks
 import (
 	"fmt"
 	"go/token"
+	"go/types"
 	"maps"
 	"path/filepath"
 	"reflect"
@@ -129,6 +130,7 @@ type checker struct {
 	prog     *engine.Program
 	reported map[token.Pos]bool
 	helpers  map[*ssa.Function]*helper
+	closed   []types.Type // the elements of the channels that the package can close; see closes
 	findings []report.Finding
 }
 

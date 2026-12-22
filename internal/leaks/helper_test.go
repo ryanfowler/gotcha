@@ -154,6 +154,40 @@ func First(dir string) (string, error) {
 	return bufio.NewReader(r).ReadString('\n')
 }
 
+type sender struct {
+	names  chan string
+	events chan int
+}
+
+// No code closes the channel, so the function does not return.
+func (s *sender) loop() {
+	var f *os.File
+	for name := range s.names {
+		if f == nil {
+			var err error
+			if f, err = open(name); err != nil {
+				f = nil
+				continue
+			}
+		}
+		f.WriteString(name)
+	}
+}
+
+func (s *sender) count() {
+	f, err := open("count") // want "the file from open is not closed"
+	if err != nil {
+		return
+	}
+	for range s.events {
+		f.WriteString("event")
+	}
+}
+
+func (s *sender) Close() {
+	close(s.events)
+}
+
 func Literal(dir string) ([]byte, error) {
 	find := func(name string) (*os.File, error) { return os.Open(name) }
 	f, err := find(dir)

@@ -257,6 +257,7 @@ func (c *checker) checkResource(fn *ssa.Function, call *ssa.Call, r *resource) {
 		return
 	}
 	c.inspectResource(fn, &a, r)
+	a.endless = c.endlessEdges(fn)
 	out := a.analyzeLeak(fn)
 	if out.witness == nil {
 		if c.cfg.Trace != nil {
