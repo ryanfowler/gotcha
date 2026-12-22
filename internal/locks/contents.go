@@ -106,14 +106,14 @@ func (r *runner) foreignObject(t *types.Pointer) bool {
 //	s.sendMu.Lock()
 //	err := s.stream.Send(msg)
 //	s.sendMu.Unlock()
-func (r *runner) onlyReceives(f *fieldStats, a *access, g guardID) bool {
+func (r *runner) onlyReceives(s *structStats, f *fieldStats, a *access, g guardID) bool {
 	ptr, ok := f.v.Type().Underlying().(*types.Pointer)
-	if !ok || !r.foreignObject(ptr) || !receives(a) {
+	if !ok || !r.foreignObject(ptr) || !receives(a) || !r.assignedOnlyBeforeUse(s, f) {
 		return false
 	}
 	return !slices.ContainsFunc(f.accesses, func(o *access) bool {
 		_, holds := o.guards[g]
-		return holds && receives(o)
+		return (holds || o.maybe[g]) && receives(o)
 	})
 }
 
@@ -122,18 +122,25 @@ func (r *runner) onlyReceives(f *fieldStats, a *access, g guardID) bool {
 func receives(a *access) bool {
 	receiving := func(use ssa.Instruction) bool {
 		site, ok := use.(ssa.CallInstruction)
-		if !ok || site.Common().StaticCallee() == nil {
+		if !ok || site.Common().StaticCallee() == nil || len(site.Common().Args) == 0 {
 			return false
 		}
-		name := site.Common().StaticCallee().Name()
-		return strings.HasPrefix(name, "Receive") || strings.HasPrefix(name, "Recv") || strings.HasPrefix(name, "ReadMessage")
+		conn, ok := site.Common().Args[0].(*ssa.UnOp)
+		if !ok || conn.X != a.touch.Addr {
+			return false
+		}
+		switch site.Common().StaticCallee().Name() {
+		case "Receive", "Recv", "RecvMsg", "ReceiveMessage", "ReadMessage":
+			return true
+		}
+		return false
 	}
 	// The access is the call itself if the method changes the object.
 	load, ok := a.touch.At().(*ssa.UnOp)
 	if !ok {
 		return receiving(a.touch.At())
 	}
-	return onlyCallsMethods(load) && !slices.ContainsFunc(*load.Referrers(), func(use ssa.Instruction) bool {
+	return !slices.ContainsFunc(*load.Referrers(), func(use ssa.Instruction) bool {
 		_, debug := use.(*ssa.DebugRef)
 		return !debug && !receiving(use)
 	})

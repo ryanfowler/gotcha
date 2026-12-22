@@ -530,6 +530,28 @@ func startBoth() *both {
 	return r
 }
 
+// Reconnect changes the field that receive reads.
+type client struct {
+	mu   sync.Mutex
+	conn *wire.Conn
+}
+
+func (r *client) receive() {
+	for r.conn.Receive() != 0 { // want "field client.conn is written without holding client.mu"
+	}
+}
+
+func (r *client) A()         { r.mu.Lock(); defer r.mu.Unlock(); r.conn.Send(1); r.conn.Flush() }
+func (r *client) B()         { r.mu.Lock(); defer r.mu.Unlock(); r.conn.Send(2) }
+func (r *client) C()         { r.mu.Lock(); defer r.mu.Unlock(); r.conn.Send(3) }
+func (r *client) Reconnect() { r.mu.Lock(); defer r.mu.Unlock(); r.conn = new(wire.Conn) }
+
+func startClient() *client {
+	r := &client{conn: new(wire.Conn)}
+	go r.receive()
+	return r
+}
+
 type sender struct {
 	sendMu sync.Mutex
 	conn   *wire.Conn

@@ -1248,24 +1248,32 @@ func (r *runner) ofOtherObject(a *access, g guardID) bool {
 	return false
 }
 
-// borrowsMutex reports whether the package stores the address of a mutex in another
-// object in field v:
+// borrowsMutex reports whether the package only stores the addresses of mutexes in
+// other objects in field v:
 //
 //	&iterator{mu: &list.mu}
 func (r *runner) borrowsMutex(v *types.Var) bool {
 	if _, ok := v.Type().Underlying().(*types.Pointer); !ok {
 		return false
 	}
-	return slices.ContainsFunc(r.addressesOf(v), func(field *ssa.FieldAddr) bool {
-		return slices.ContainsFunc(*field.Referrers(), func(use ssa.Instruction) bool {
+	borrows := false
+	for _, field := range r.addressesOf(v) {
+		if r.inTestFile(field.Pos()) {
+			continue
+		}
+		for _, use := range *field.Referrers() {
 			store, ok := use.(*ssa.Store)
 			if !ok || store.Addr != field {
+				continue
+			}
+			mutex, ok := store.Val.(*ssa.FieldAddr)
+			if !ok || engine.ObjectRoot(mutex) == engine.ObjectRoot(field) {
 				return false
 			}
-			_, inObject := store.Val.(*ssa.FieldAddr)
-			return inObject
-		})
-	})
+			borrows = true
+		}
+	}
+	return borrows
 }
 
 // ownObject reports whether field f points to an object of a type of this package.
@@ -2126,7 +2134,7 @@ func (r *runner) reportUnlocked(s *structStats, f *fieldStats, a *access, applic
 	if locked != nil {
 		rule = report.RuleUnlockedFieldAccess
 	} else if r.isBeforeUseOutlier(a, ig.guard) || r.wgWaitDominates(a, ig.guard) || r.safePointeeOnlyRead(s, f, a) || r.isPoolPutReset(a) ||
-		r.loadsReference(s, f, a, ig.guard) || r.onlyReceives(f, a, ig.guard) || r.setBefore(s, f, a, ig.guard) || r.startsUse(s, f, a) {
+		r.loadsReference(s, f, a, ig.guard) || r.onlyReceives(s, f, a, ig.guard) || r.setBefore(s, f, a, ig.guard) || r.startsUse(s, f, a) {
 		return
 	}
 	if !r.cfg.wants(rule) {
