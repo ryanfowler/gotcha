@@ -402,6 +402,38 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 		}
 	}
 
+	// answerStatus is the part of answer for a comparison of the status of an HTTP
+	// response with a number. A loop that sends a request again gives the last
+	// response, and its status, to the code after it.
+	answerStatus := func(cur state, f fact, resp ssa.Value) (holds, known bool) {
+		for child := cur; ; {
+			prev, hasPrev := parent[child]
+			from := prev.block
+			if !hasPrev {
+				from = startPred
+			}
+			if from == nil {
+				return false, false
+			}
+			if def, ok := resp.(ssa.Instruction); ok && def.Block() == child.block {
+				phi, ok := resp.(*ssa.Phi)
+				if !ok {
+					return false, false
+				}
+				resp = phi.Edges[slices.Index(phi.Block().Preds, from)]
+			}
+			if earlier, ok := factAfter(from, child.block); ok && earlier.op == f.op && f.y != nil && earlier.y != nil && sameValue(earlier.y, f.y) {
+				if tested, ok := statusOf(earlier.x); ok && tested == resp {
+					return earlier.holds, true
+				}
+			}
+			if !hasPrev {
+				return false, false
+			}
+			child = prev
+		}
+	}
+
 	// answer returns whether the fact f, without regard to f.holds, is true at
 	// the end of the path to cur. It returns false for known if the path does not
 	// tell.
@@ -411,6 +443,9 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 		}
 		if load, variable, ok := changingVariable(f.x); ok && (f.y == nil || f.isNilCheck()) {
 			return answerLoad(cur, f, load, variable)
+		}
+		if resp, ok := statusOf(f.x); ok {
+			return answerStatus(cur, f, resp)
 		}
 		// Walk back along the path to the block that gives a new value to an
 		// operand of the fact. An iteration of a loop does not tell about the

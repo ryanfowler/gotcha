@@ -34,7 +34,8 @@ func (c *checker) helperOf(fn *ssa.Function) *helper {
 }
 
 func (c *checker) findHelper(fn *ssa.Function) *helper {
-	if fn.Pkg != c.prog.SSA.Pkg || len(fn.Blocks) == 0 {
+	// A function literal has no name for the message.
+	if fn.Object() == nil || fn.Pkg != c.prog.SSA.Pkg || len(fn.Blocks) == 0 {
 		return nil
 	}
 	results := fn.Signature.Results()

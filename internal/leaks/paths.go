@@ -378,6 +378,21 @@ func sameValue(a, b ssa.Value) bool {
 	return false
 }
 
+// statusOf returns the HTTP response whose status v is. Code that gets a response does
+// not change its status.
+func statusOf(v ssa.Value) (resp ssa.Value, ok bool) {
+	load, ok := v.(*ssa.UnOp)
+	if !ok || load.Op != token.MUL {
+		return nil, false
+	}
+	field, ok := load.X.(*ssa.FieldAddr)
+	if !ok || types.TypeString(field.X.Type(), nil) != "*net/http.Response" {
+		return nil, false
+	}
+	variable, ok := engine.FieldVar(field)
+	return field.X, ok && variable.Name() == "StatusCode"
+}
+
 // sentinelError returns the package variable that v is loaded from, if it is a sentinel
 // error, such as io.EOF, or nil. By convention, code does not change such a variable. The
 // name shows a sentinel of another package. A variable of this package must also get its

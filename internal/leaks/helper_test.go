@@ -154,6 +154,15 @@ func First(dir string) (string, error) {
 	return bufio.NewReader(r).ReadString('\n')
 }
 
+func Literal(dir string) ([]byte, error) {
+	find := func(name string) (*os.File, error) { return os.Open(name) }
+	f, err := find(dir)
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(f)
+}
+
 func again(dir string, n int) (*os.File, error) {
 	if n > 0 {
 		return again(dir, n-1)
@@ -216,6 +225,21 @@ func (c *client) Delete(url string) error {
 	return nil
 }
 
+// The two tests of the status are not the same.
+func (c *client) Create(url string) error {
+	resp, err := c.do("POST", url) // want "HTTP response body from .* is not closed"
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+	}
+	if resp.StatusCode != http.StatusCreated {
+		return errors.New(resp.Status)
+	}
+	return resp.Body.Close()
+}
+
 // --- Traps (must stay silent) ---
 
 func (c *client) Exists(url string) (bool, error) {
@@ -230,6 +254,27 @@ func (c *client) Get(url string) ([]byte, error) {
 	resp, err := c.do("GET", url)
 	if err != nil {
 		return nil, err
+	}
+	defer resp.Body.Close()
+	return io.ReadAll(resp.Body)
+}
+
+// After the loop, a response with another status is closed.
+func (c *client) Retry(url string) ([]byte, error) {
+	var resp *http.Response
+	var err error
+	for range 3 {
+		resp, err = c.do("GET", url)
+		if err != nil {
+			continue
+		}
+		if resp.StatusCode == http.StatusOK {
+			break
+		}
+		resp.Body.Close()
+	}
+	if resp == nil || resp.StatusCode != http.StatusOK {
+		return nil, errors.New("fail")
 	}
 	defer resp.Body.Close()
 	return io.ReadAll(resp.Body)
