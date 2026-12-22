@@ -508,7 +508,7 @@ func half(b []byte) string {
 func random() []byte {
 	b := make([]byte, 16)
 	if _, err := io.ReadFull(rand.Reader, b); err != nil {
-		return nil
+		panic(err)
 	}
 	return b
 }
@@ -563,6 +563,22 @@ func (c *store) SmallRange() *entry {
 
 func (c *store) Sampled() *entry {
 	id := sampled()
+	c.mu.RLock()
+	_, ok := c.entries[id]
+	c.mu.RUnlock()
+	if ok {
+		return nil
+	}
+	e := newEntry()
+	c.mu.Lock()
+	c.entries[id] = e // want "can replace the entry"
+	c.mu.Unlock()
+	e.n++
+	return e
+}
+
+func (c *store) ShortPrefix() *entry {
+	id := fmt.Sprintf("%x", random()[:1])
 	c.mu.RLock()
 	_, ok := c.entries[id]
 	c.mu.RUnlock()

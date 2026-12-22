@@ -211,10 +211,19 @@ func isRandomName(v ssa.Value, depth int) bool {
 		if callee.Pkg == x.Parent().Pkg {
 			return returnsRandomName(callee, depth+1)
 		}
-		// A function of a different package, such as hex.EncodeToString, keeps the data.
-		return slices.ContainsFunc(x.Call.Args, func(arg ssa.Value) bool { return isRandomName(arg, depth) })
+		// A method, such as (UUID).String, and a function that formats text keep the data.
+		if callee.Signature.Recv() != nil && isRandomName(x.Call.Args[0], depth) {
+			return true
+		}
+		return callee.Pkg != nil && formatsText(callee.Pkg.Pkg.Path()) &&
+			slices.ContainsFunc(x.Call.Args, func(arg ssa.Value) bool { return isRandomName(arg, depth) })
 	}
 	return false
+}
+
+// formatsText reports whether the functions of a package keep the data of their arguments.
+func formatsText(pkg string) bool {
+	return strings.HasPrefix(pkg, "encoding/") || slices.Contains([]string{"fmt", "strings", "bytes", "path", "path/filepath"}, pkg)
 }
 
 func isNumber(t types.Type) bool {
@@ -246,8 +255,7 @@ var makesRandomName = map[string]bool{
 	"github.com/hashicorp/go-uuid.GenerateUUID": true,
 }
 
-// returnsRandomName reports whether each return of fn gives a random name, or the empty
-// string.
+// returnsRandomName reports whether each return of fn gives a random name, or an error.
 func returnsRandomName(fn *ssa.Function, depth int) bool {
 	random := false
 	for _, b := range fn.Blocks {
@@ -256,7 +264,7 @@ func returnsRandomName(fn *ssa.Function, depth int) bool {
 			continue
 		}
 		v := engine.ReturnedValue(ret, 0)
-		if k, ok := v.(*ssa.Const); ok && (k.Value == nil || k.Value.ExactString() == `""`) {
+		if _, ok := v.(*ssa.Const); ok && len(ret.Results) > 1 {
 			continue
 		}
 		if !isRandomName(v, depth) {
@@ -274,6 +282,9 @@ const minRandomBytes = 4
 // stores a random name in it, as in the arguments of fmt.Sprintf.
 func getsRandomData(v ssa.Value, depth int) bool {
 	if s, ok := v.(*ssa.Slice); ok {
+		if high, ok := s.High.(*ssa.Const); ok && high.Int64() < minRandomBytes {
+			return false
+		}
 		if isRandomName(s.X, depth) {
 			return true
 		}
