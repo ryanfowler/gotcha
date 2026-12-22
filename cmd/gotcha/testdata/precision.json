@@ -537,6 +537,13 @@
         "symbol": "(*netPerfRX).Reset:netPerfRX.RX",
         "code": "n.RX = 0",
         "why": "siteNetperf stops its wait for the connections if its context is canceled, and a new connection can also start after the wait. SiteReplicationDevNull then adds to RX with an atomic operation and without the lock, while Reset writes RX."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "internal/event/target/amqp.go",
+        "symbol": "(*AMQPTarget).channel",
+        "code": "conn, err = amqp091.Dial(target.args.URL.String())",
+        "why": "If Channel fails, the function returns before it keeps the connection in the target. No code closes it."
       }
     ]
   },
@@ -802,6 +809,20 @@
         "symbol": "(*service).getListener",
         "code": "rawListener, err := net.Listen(guiCfg.Network(), guiCfg.Address())",
         "why": "If os.Chmod fails on the Unix socket, getListener returns an error without closing rawListener."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "cmd/stdiscosrv/amqp.go",
+        "symbol": "amqpChannel",
+        "code": "conn, err := amqp.Dial(dst)",
+        "why": "If Channel or ExchangeDeclare fails, the function returns and does not close the connection."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "cmd/stdiscosrv/amqp.go",
+        "symbol": "amqpChannel",
+        "code": "ch, err := conn.Channel()",
+        "why": "If ExchangeDeclare fails, the function returns and does not close the channel."
       }
     ]
   },
@@ -1122,6 +1143,13 @@
         "symbol": "(*Core).setupExpiration:Core.expiration",
         "code": "c.expiration.attemptIrrevocableLeasesRevoke(c.removeIrrevocableLeaseAfter)",
         "why": "The 24-hour goroutine in setupExpiration reads c.expiration (expiration.go:463) without metricsMutex. stopExpiration closes quitCh via Stop and then writes c.expiration = nil under metricsMutex (expiration.go:484). If the timer fires as a seal begins, select can take t.C and then read c.expiration as it is set to nil."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "physical/etcd/etcd3.go",
+        "symbol": "newEtcd3Backend",
+        "code": "etcd, err := clientv3.New(cfg)",
+        "why": "If the timeout or the sync setting is not correct, or if Sync fails, the function returns and does not close the client."
       }
     ]
   },

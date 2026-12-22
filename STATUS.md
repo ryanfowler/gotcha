@@ -306,6 +306,11 @@ These wrong findings stay:
 - `unlocked-field-access` does not know that only the registration of the plugins changes a
   map (k8m).
 
+`resource-leak` also knows the connections, clients, and cursors of common packages, such as
+gRPC, WebSocket, SSH, AMQP, etcd, and MongoDB. On 24 local projects and 67 projects of the
+earlier first runs, these resources gave 21 new findings. One was in correct code
+(kubernetes, an error that a closure captures), and the rule now knows this code.
+
 A rule for a semaphore slot or a `WaitGroup` count that one path does not give back had 1
 finding on about 180 local and unseen projects, and it was in correct code. Thus gotcha
 does not have this rule.
