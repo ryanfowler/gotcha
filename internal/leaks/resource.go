@@ -335,7 +335,10 @@ func (u *resourceUses) visit(v ssa.Value, own bool) {
 			}
 			u.acquisition.addUnknown(x, u.activePhi)
 		case *ssa.Extract:
-			u.visit(x, false)
+			// An error does not use the resource.
+			if !types.Identical(x.Type(), types.Universe.Lookup("error").Type()) {
+				u.visit(x, false)
+			}
 		case *ssa.FieldAddr:
 			if x.X == v {
 				u.visitField(x, own)
@@ -527,7 +530,10 @@ func (u *resourceUses) call(x *ssa.Call, v ssa.Value, own bool) {
 		case own && v == u.acquisition.value && name != "Conn":
 			// The resource itself is an interface, such as a net.Conn.
 		case !own && u.resource == grpcConn:
-			// v is a client that uses the connection.
+			// v is a client that uses the connection. A stream that it opens also does.
+			if results := x.Call.Signature().Results(); results.Len() > 1 && types.IsInterface(results.At(0).Type()) {
+				u.visit(x, false)
+			}
 		case !isNonEscapingIfaceMethod(name):
 			u.acquisition.addUnknown(x, u.activePhi)
 		}
@@ -539,18 +545,7 @@ func (u *resourceUses) call(x *ssa.Call, v ssa.Value, own bool) {
 		case own && name == "FS":
 			u.visit(x, false)
 		case own && u.resource == zipReader && name == "Open":
-			// The opened fs.File reads from the zip reader; the error result does not.
-			if x.Referrers() != nil {
-				for _, ref := range *x.Referrers() {
-					if ext, ok := ref.(*ssa.Extract); ok && ext.Index == 1 {
-						continue
-					} else if ok {
-						u.visit(ext, false)
-					} else if _, ok := ref.(*ssa.DebugRef); !ok {
-						u.acquisition.addUnknown(ref, u.activePhi)
-					}
-				}
-			}
+			u.visit(x, false) // the opened fs.File reads from the zip reader
 		case own && (name == "Fd" || name == "File" || name == "SyscallConn" || name == "NextResultSet" || name == "Stmt" || name == "NetConn" || name == "UnderlyingConn"):
 			// Conservatively treat raw FD/connection handoff (including File(),
 			// e.g. UnixListener socket lifecycle) as escaping.
@@ -729,7 +724,7 @@ func (u *resourceUses) releasedIn(lit *ssa.Function, cell ssa.Value) bool {
 							return true
 						}
 						inner, ok := fuse.(*ssa.UnOp)
-						if ok && slices.ContainsFunc(*inner.Referrers(), func(ref ssa.Instruction) bool {
+						if ok && inner.Op == token.MUL && slices.ContainsFunc(*inner.Referrers(), func(ref ssa.Instruction) bool {
 							call, ok := ref.(ssa.CallInstruction)
 							return ok && u.isRelease(call.Common(), inner)
 						}) {

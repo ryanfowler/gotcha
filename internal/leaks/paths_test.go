@@ -656,7 +656,13 @@ import (
 )
 
 func again(open func() error) error { return open() }
-func work() error                   { return nil }
+
+func work() error {
+	if len(os.Args) > 3 {
+		return io.EOF
+	}
+	return nil
+}
 
 // If the first Open succeeds, the error is nil at the second check.
 func GoodSecondTry(path string) error {
@@ -673,6 +679,24 @@ func GoodSecondTry(path string) error {
 	defer f.Close()
 	_, err = io.Copy(io.Discard, f)
 	return err
+}
+
+type params struct{ f *os.File }
+
+func (p *params) valid(f *os.File) error { return nil }
+
+func GoodAlwaysValid(p *params, path string) error {
+	var problems []error
+	f, err := os.Open(path)
+	if err != nil {
+		problems = append(problems, err)
+	} else if err := p.valid(f); err != nil {
+		return err
+	} else {
+		p.f = f
+	}
+	println(len(problems))
+	return nil
 }
 
 func GoodCloseOnError(path string) (f *os.File, err error) {

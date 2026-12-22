@@ -26,10 +26,16 @@ func NewClient(target string) (*ClientConn, error) { return nil, nil }
 
 import "google.golang.org/grpc"
 
-type UserClient interface{ Get(id int) (string, error) }
+type UserClient interface {
+	Get(id int) (string, error)
+	Watch() (Stream, error)
+}
+type Stream interface{ Recv() (string, error) }
 type userClient struct{ cc grpc.ClientConnInterface }
 
 func (c *userClient) Get(id int) (string, error) { return "", c.cc.Invoke("get") }
+
+func (c *userClient) Watch() (Stream, error) { return nil, c.cc.Invoke("watch") }
 
 func NewUserClient(cc grpc.ClientConnInterface) UserClient { return &userClient{cc} }
 `,
@@ -144,6 +150,15 @@ func GoodClient(target string) (string, error) {
 	}
 	defer conn.Close()
 	return pb.NewUserClient(conn).Get(1)
+}
+
+// The caller reads from the stream, which uses the connection.
+func GoodStream(target string) (pb.Stream, error) {
+	conn, err := grpc.NewClient(target)
+	if err != nil {
+		return nil, err
+	}
+	return pb.NewUserClient(conn).Watch()
 }
 
 // The caller uses the connection for as long as the program runs.

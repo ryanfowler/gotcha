@@ -1032,6 +1032,13 @@
         "symbol": "populateSocketActivationListeners",
         "code": "} else if pc, err := net.FilePacketConn(f); err == nil {",
         "why": "If two sockets have the same name, the function logs an error and drops the second connection. No code can close it."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "pkg/provider/file/file.go",
+        "symbol": "(*Provider).addWatcher",
+        "code": "watcher, err := fsnotify.NewWatcher()",
+        "why": "If Add fails, the function returns before it starts the goroutine that closes the watcher."
       }
     ]
   },

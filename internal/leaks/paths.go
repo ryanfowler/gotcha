@@ -241,15 +241,32 @@ func (f fact) answer(phis phiFacts, tested []testedPhi) (holds, known bool) {
 	case *ssa.MakeInterface, *ssa.Alloc, *ssa.MakeClosure, *ssa.Function, *ssa.Global, *ssa.FieldAddr:
 		return false, f.y != nil
 	case *ssa.Call:
-		// These functions always make an error.
 		if callee := x.Call.StaticCallee(); callee != nil && f.y != nil {
 			switch callee.RelString(nil) {
 			case "errors.New", "fmt.Errorf":
 				return false, true
 			}
+			if alwaysNil(callee) {
+				return true, true
+			}
 		}
 	}
 	return false, false
+}
+
+// alwaysNil reports whether each return of fn gives the constant nil. Generated code
+// has such functions, for example a validation with nothing to examine.
+func alwaysNil(fn *ssa.Function) bool {
+	returns := false
+	for _, b := range fn.Blocks {
+		if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok {
+			if len(ret.Results) != 1 || !isNilConst(ret.Results[0]) {
+				return false
+			}
+			returns = true
+		}
+	}
+	return returns
 }
 
 // implied returns a fact about the last operand of "a || b" or "a && b", if f
@@ -415,8 +432,8 @@ func changingVariable(v ssa.Value) (*ssa.UnOp, *ssa.Alloc, bool) {
 }
 
 // changesOf returns a function that reports whether an instruction can give the
-// variable a new value: a store, or a call if other code has the address of the
-// variable. A closure that only a defer statement uses does not run before the
+// variable a new value: a store, or, if other code has the address of the variable, a
+// call or an operation that waits for another goroutine. A closure that only a defer statement uses does not run before the
 // function returns.
 func changesOf(variable *ssa.Alloc) func(ssa.Instruction) bool {
 	private := true
@@ -437,6 +454,10 @@ func changesOf(variable *ssa.Alloc) func(ssa.Instruction) bool {
 		case *ssa.Call:
 			_, builtin := x.Call.Value.(*ssa.Builtin)
 			return !private && !builtin
+		case *ssa.Select, *ssa.Send:
+			return !private
+		case *ssa.UnOp:
+			return !private && x.Op == token.ARROW
 		case *ssa.RunDefers:
 			return true
 		}
