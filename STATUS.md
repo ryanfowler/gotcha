@@ -12,8 +12,8 @@ code near zero.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
 - `unlocked-access-outlier` and `protected-data` now run by default, but a default run
-  reports only the findings that the whole program supports. The other opt-in rules
-  stay opt-in.
+  reports only the findings that the whole program supports. `shutdown-without-wait` also runs by
+  default. The other opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -506,18 +506,19 @@ A rule for a semaphore slot or a `WaitGroup` count that one path does not give b
 finding on about 180 local and unseen projects, and it was in correct code. Thus gotcha
 does not have this rule.
 
-Five rules of this work are opt-in:
+`shutdown-without-wait` now runs by default. The rule finds a call of `Shutdown` that does
+not wait for the active requests or for other work: the context of the call is already done,
+or the main function returns first. It has 20 reviewed findings from more than 12 projects: 18 in the
+first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
+the 20 was in correct code (5%), and that pattern got a correction.
+
+Four rules of this work are opt-in:
 
 - `wait-with-lock`: a function holds a mutex while it waits for a goroutine that needs the
   same mutex. It has one finding in the local corpus, a real deadlock in consul
   (`(*connPool).Close`).
 - `missing-signal`: a goroutine can return without the send, the close, or the call of
   `Done` that other code waits for. It has no finding in the local corpus.
-- `shutdown-without-wait`: a call of `Shutdown` does not wait for the active requests or
-  for other work. The context of the call is already done, or the main function returns
-  first. On 87 local projects it has 2 findings, and both are real defects (prometheus and
-  tailscale). It needs more findings before it can become a default.
-
 - `lost-map-entry`: a function finds no entry for a key, releases the lock, and then stores
   a new entry without a second lookup. The entry of another goroutine, with its changes, is
   then lost. On 18 mature projects it has 1 finding, a real defect in syncthing
@@ -531,7 +532,7 @@ Five rules of this work are opt-in:
 
 ### Rules that the user names
 
-`TestPrecisionOptIn` names the five rules above and the six opt-in rules on 15 corpus
+`TestPrecisionOptIn` names the four rules above and the six opt-in rules on 15 corpus
 projects. The file `cmd/gotcha/testdata/precision_optin.json` records the review of each
 finding. The 2 findings whose review was not certain count as correct code.
 
@@ -545,7 +546,6 @@ finding. The 2 findings whose review was not certain count as correct code.
 | `pool-put-after-failed-request` | 1 | 1 |
 | `write-through-shallow-copy` | 0 | 0 |
 | `append-to-package-slice` | 0 | 0 |
-| `shutdown-without-wait` | 2 | 2 |
 | `lost-map-entry` | 1 | 1 |
 
 The counts are of distinct ledger entries. Thus about 3 of 4 of these findings are

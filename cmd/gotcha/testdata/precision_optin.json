@@ -571,13 +571,6 @@
         "code": "for _, s := range a.rolledbackSamples {",
         "wrong": true,
         "why": "Appendable.String has no caller in the repository, explicit or through fmt on an Appendable value. Without a caller, no concurrent path exists for the read at appender.go:323."
-      },
-      {
-        "rule": "shutdown-without-wait",
-        "file": "web/web.go",
-        "symbol": "shutdown-without-wait",
-        "code": "httpSrv.Shutdown(ctx)",
-        "why": "This code runs only after ctx is done. Shutdown gets the same context, so it closes the listeners and returns immediately. The program then ends while queries are active."
       }
     ]
   },
@@ -805,13 +798,6 @@
         "code": "time.Sleep(time.Duration(t.cur.timeAcc-now) * time.Nanosecond)",
         "wrong": true,
         "why": "Only Generate writes cur.timeAcc (trafficgen.go:149,164), and each benchmark setup calls Generate from a single goroutine (bench.go:138ff, wg.go:171 via wireguard-go's single TUN reader). Snap and GotPacket write other fields of cur, so the unlocked read at trafficgen.go:154 has no concurrent writer."
-      },
-      {
-        "rule": "shutdown-without-wait",
-        "file": "cmd/derper/derper.go",
-        "symbol": "shutdown-without-wait",
-        "code": "httpsrv.Shutdown(ctx)",
-        "why": "The goroutine waits for the end of ctx and gives the same context to Shutdown, which then does not wait. The main function also returns when Serve returns, and it does not wait for this goroutine."
       }
     ]
   },
