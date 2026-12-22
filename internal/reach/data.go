@@ -369,7 +369,7 @@ func (p *Program) Races(rules map[string]bool) []report.Finding {
 // make at the same time. Such a write competes with itself.
 func (p *Program) race(d packageDatum, rule string) (report.Finding, bool) {
 	for _, w := range d.Uses {
-		if !w.Write || !w.Free || w.Guarded || w.rule() != rule || w.Lazy && p.early[w.Func] && !p.resets(d) {
+		if !w.Write || !w.Free || w.Guarded || w.rule() != rule || w.Lazy && p.setEarly(d) && !p.resets(d) {
 			continue
 		}
 		objects := p.objects(w.access())
@@ -425,6 +425,12 @@ func (p *Program) raceWithGoroutine(d packageDatum) (report.Finding, bool) {
 		}
 	}
 	return report.Finding{}, false
+}
+
+// setEarly reports whether other code than a request gives d its value if it has none.
+// The setup code can do this before the first request.
+func (p *Program) setEarly(d packageDatum) bool {
+	return slices.ContainsFunc(d.Uses, func(u use) bool { return u.Lazy && p.early[u.Func] })
 }
 
 // resets reports whether a request can assign d at any time. A lazy write can

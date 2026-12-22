@@ -207,8 +207,12 @@ type State struct {
 	Seen  map[string]int
 	Cache *int
 	Limit *int
+	Wait  *int
 }
 
+// SetHost runs before the first request.
+func (s *State) SetHost()      { if s.Wait == nil { s.Wait = new(int) } }
+func (s *State) WaitForHost()  { if s.Wait == nil { s.Wait = new(int) } }
 func (s *State) Count()        { s.N++ }
 func (s *State) See(k string)  { s.Seen[k]++ }
 func (s *State) Lazy()         { if s.Cache == nil { s.Cache = new(int) } }
@@ -292,13 +296,14 @@ func main() {
 		"/once": s.underOnce, "/atomic": s.atomic, "/new": s.fresh, "/ignored": s.ignore,
 		"/hash": s.hash, "/copied": s.hashOfCopy, "/clipped": s.clipped, "/constant": s.constant,
 		"/visit": s.visit, "/found": s.visitFound, "/taken": s.visitTaken, "/nottaken": s.visitNotTaken, "/copy": s.changeCopy,
-		"/full": s.full, "/record": s.record, "/prepare": s.prepare,
+		"/full": s.full, "/record": s.record, "/prepare": s.prepare, "/wait": s.wait,
 		"/debug": s.unlessDebug, "/empty": s.ifEmpty,
 		"/service": useService, "/config": useConfig, "/reset": useReset, "/page": page, "/same": same, "/panic": usePanic,
 		"/mixed": s.mixedFree, "/mixedlocked": s.mixedLocked,
 	} {
 		http.HandleFunc(path, h)
 	}
+	s.state.SetHost()
 	s.handle("/wrapped", s.wrapped)
 	http.HandleFunc("/authed", s.authed(s.authorized))
 	s.trace("/traced", s.traced)
@@ -412,6 +417,7 @@ func (s *server) mixedLocked(w http.ResponseWriter, r *http.Request) { s.mu.Lock
 func (s *server) addMixed()                                          { s.mixed++ } // one of two callers has the lock
 func (s *server) addIdle()                                           { s.idle++ }
 func (s *server) lazyInit(w http.ResponseWriter, r *http.Request) { s.state.Lazy() }
+func (s *server) wait(w http.ResponseWriter, r *http.Request)     { s.state.WaitForHost() }
 func (s *server) prepare(w http.ResponseWriter, r *http.Request)  { s.state.Prepare() }
 func (s *server) global(w http.ResponseWriter, r *http.Request)   { hits++ }
 func (s *server) own(w http.ResponseWriter, r *http.Request)      { s.n++ }
