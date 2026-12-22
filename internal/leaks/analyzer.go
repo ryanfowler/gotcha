@@ -7,8 +7,8 @@
 //     leave open;
 //   - missing-signal: a goroutine can return without the signal that other code
 //     waits for;
-//   - shutdown-without-wait: a server shuts down without a wait for its active
-//     requests;
+//   - shutdown-without-wait: a call of Shutdown does not wait for the active
+//     requests or for other work;
 //   - http-body-leak: an *http.Response.Body from net/http is not closed on a
 //     successful return path;
 //   - resource-leak: a file, root directory, zip reader, network connection or
@@ -70,8 +70,8 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"or a close that its caller does not supply.\n" +
 			"missing-signal: a goroutine can return without the signal that other code\n" +
 			"waits for.\n" +
-			"shutdown-without-wait: a server shuts down without a wait for its active\n" +
-			"requests.\n" +
+			"shutdown-without-wait: a call of Shutdown does not wait for the active\n" +
+			"requests or for other work.\n" +
 			"http-body-leak: an *http.Response.Body is not closed on a return path.\n" +
 			"resource-leak: a file, root, zip reader, network/packet connection or listener,\n" +
 			"or database resource is not closed on a return path.\n" +
@@ -142,15 +142,18 @@ func (c *checker) traceAt(pos token.Pos, format string, args ...any) {
 	c.cfg.Trace(c.pass.Fset.Position(pos), fmt.Sprintf(format, args...))
 }
 
-func (c *checker) emit(fn *ssa.Function, rule string, pos token.Pos, symbol, title, msg string, evidence []report.Evidence) {
+// emit reports one finding. The caller can add to the impact of the result, which is
+// nil if there is no new finding.
+func (c *checker) emit(fn *ssa.Function, rule string, pos token.Pos, symbol, title, msg string, evidence []report.Evidence) *report.Finding {
 	if !c.cfg.enabled(rule) || !pos.IsValid() || c.skip(pos) || c.reported[pos] {
-		return
+		return nil
 	}
 	c.reported[pos] = true
 	f := report.Emit(c.pass, rule, pos, symbol, msg, evidence)
 	f.Title = title
 	f.Struct = engine.Frame(fn).RelString(c.pass.Pkg)
 	c.findings = append(c.findings, f)
+	return &c.findings[len(c.findings)-1]
 }
 
 func unreachableBlock(b *ssa.BasicBlock) bool {

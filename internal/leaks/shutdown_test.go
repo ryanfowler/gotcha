@@ -65,6 +65,24 @@ func (a *app) BadField() {
 	a.srv.Shutdown(a.ctx) // want "already done"
 }
 
+func (a *app) GoodFieldReplaced(next context.Context) {
+	<-a.ctx.Done()
+	a.ctx = next
+	a.srv.Shutdown(a.ctx)
+}
+
+var global context.Context
+
+func BadGlobal(srv *http.Server) {
+	<-global.Done()
+	srv.Shutdown(global) // want "already done"
+}
+
+func GoodArgument(ctx context.Context, srv *http.Server, register func(func())) {
+	<-ctx.Done()
+	register(func() { srv.Shutdown(ctx) })
+}
+
 type provider interface{ Shutdown(context.Context) error }
 
 func BadDeferred(ctx context.Context, p provider) {
@@ -255,6 +273,50 @@ func run() error {
 		srv.Shutdown(context.Background())
 	}()
 	srv.ListenAndServe()
+}`,
+		"exit without deferred calls": `func main() {
+	srv := &http.Server{}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	defer wg.Wait()
+	go func() {
+		defer wg.Done()
+		<-signals()
+		srv.Shutdown(context.Background()) // want "the program then ends at p.go"
+	}()
+	if err := srv.ListenAndServe(); err != nil {
+		log.Fatal(err)
+	}
+}`,
+		"caller compares the error": `func main() {
+	done := make(chan bool)
+	if err := run(done); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal(err)
+	}
+	<-done
+}
+
+func run(done chan bool) error {
+	srv := &http.Server{}
+	go func() {
+		<-signals()
+		srv.Shutdown(context.Background())
+		close(done)
+	}()
+	return srv.ListenAndServe()
+}`,
+		"recursive": `func main() { run(true) }
+
+func run(again bool) {
+	srv := &http.Server{}
+	go func() {
+		<-signals()
+		srv.Shutdown(context.Background())
+	}()
+	srv.ListenAndServe()
+	if again {
+		run(false)
+	}
 }`,
 		"caller waits": `func main() {
 	var wg sync.WaitGroup

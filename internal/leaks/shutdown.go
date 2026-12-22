@@ -32,7 +32,7 @@ func (c *checker) checkShutdowns() {
 	if c.pass.Pkg.Name() != "main" {
 		return
 	}
-	ends := &programEnds{checker: c, seen: make(map[*ssa.Function]bool)}
+	ends := c.newProgramEnds()
 	for _, fn := range c.prog.Funcs {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
@@ -51,20 +51,23 @@ func (c *checker) checkShutdownContext(fn *ssa.Function, call ssa.CallInstructio
 		return
 	}
 	done := doneBefore(ctx, call)
-	if done == nil {
+	if !done.IsValid() {
 		return
 	}
-	work := "work"
-	if isServerMethod(call.Common(), "Shutdown") {
+	work, server := "work", isServerMethod(call.Common(), "Shutdown")
+	if server {
 		work = "requests"
 	}
-	c.emit(fn, report.RuleShutdownWait, call.Pos(), "shutdown-without-wait",
+	f := c.emit(fn, report.RuleShutdownWait, call.Pos(), "shutdown-without-wait",
 		"Shutdown does not wait for the active "+work,
-		fmt.Sprintf("the context of Shutdown is already done at %s, so Shutdown cannot wait for the active %s; give it a new context with a timeout, such as context.WithTimeout(context.Background(), 10*time.Second)", c.at(done.Pos()), work),
+		fmt.Sprintf("the context of Shutdown is already done at %s, so Shutdown cannot wait for the active %s; give it a new context with a timeout, such as context.WithTimeout(context.Background(), 10*time.Second)", c.at(done), work),
 		[]report.Evidence{
-			{Pos: done.Pos(), Label: "the context is done after this"},
+			{Pos: done, Label: "the context is done after this"},
 			{Pos: call.Pos(), Label: "Shutdown cannot wait", Kind: report.StepConflict},
 		})
+	if f != nil && !server {
+		f.Assume("This method Shutdown stops its work when its context is done.")
+	}
 }
 
 // shutdownContext returns the context that a call gives to a method Shutdown, or
@@ -105,7 +108,7 @@ func (c *checker) checkShutdownGoroutine(fn *ssa.Function, start *ssa.Go, ends *
 			for _, b := range fn.Blocks {
 				for _, instr := range b.Instrs {
 					serve, ok := instr.(*ssa.Call)
-					if !ok || !isServerMethod(&serve.Call, "Serve", "ServeTLS", "ListenAndServe", "ListenAndServeTLS") ||
+					if !ok || !isServerMethod(&serve.Call, serveMethods...) ||
 						!sameOrigin(origin(serve.Call.Args[0]), server) || !engine.MayPrecede(start, serve, nil) {
 						continue
 					}
@@ -132,12 +135,31 @@ func (c *checker) checkShutdownGoroutine(fn *ssa.Function, start *ssa.Go, ends *
 // programEnds finds the ends of the program.
 type programEnds struct {
 	*checker
-	seen map[*ssa.Function]bool // the functions that after examines
+	uses map[*ssa.Function][]ssa.Instruction // the instructions with each function as an operand
+	seen map[*ssa.Function]bool              // the functions that after examines
+}
+
+func (c *checker) newProgramEnds() *programEnds {
+	p := &programEnds{checker: c, uses: make(map[*ssa.Function][]ssa.Instruction), seen: make(map[*ssa.Function]bool)}
+	var ops []*ssa.Value
+	for _, fn := range c.prog.Funcs {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				ops = instr.Operands(ops[:0])
+				for _, op := range ops {
+					if used, ok := (*op).(*ssa.Function); ok {
+						p.uses[used] = append(p.uses[used], instr)
+					}
+				}
+			}
+		}
+	}
+	return p
 }
 
 // after returns an instruction that ends the program after call, on a path that
-// does not wait for another goroutine. It returns nil if there is none. If call
-// runs a server, the path is the one after a shutdown.
+// does not wait for another goroutine. It returns nil if there is none. The call
+// runs a server, and the path is the one after a shutdown.
 func (p *programEnds) after(call *ssa.Call) ssa.Instruction {
 	fn := call.Parent()
 	if p.seen[fn] {
@@ -145,69 +167,63 @@ func (p *programEnds) after(call *ssa.Call) ssa.Instruction {
 	}
 	p.seen[fn] = true
 	defer delete(p.seen, fn)
-	var ends []ssa.Instruction
-	isMain := fn.Name() == "main" && fn.Parent() == nil
+	var exits, returns []ssa.Instruction
+	waitsAtReturn := false
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			switch x := instr.(type) {
 			case *ssa.Defer:
-				if canWait(&x.Call, 0) {
-					return nil
-				}
+				waitsAtReturn = waitsAtReturn || canWait(&x.Call, 0)
 			case *ssa.Call:
 				if isNoReturnCall(x) {
-					ends = append(ends, x)
+					exits = append(exits, x) // the program does not run deferred calls
 				}
 			case *ssa.Return:
-				if isMain || p.endsAfterReturn(fn) {
-					ends = append(ends, x)
-				}
+				returns = append(returns, x)
 			}
 		}
 	}
-	wait := func(instr ssa.Instruction) bool {
+	ends := exits
+	if !waitsAtReturn && p.endsAfterReturn(fn) {
+		ends = append(ends, returns...)
+	}
+	stop := func(instr ssa.Instruction) bool {
 		return waitsHere(instr, 0) || slices.Contains(ends, instr)
 	}
 	for _, end := range ends {
-		if engine.Reaches(call, end, wait, notAfterShutdown(call)) {
+		if engine.Reaches(call, end, stop, notAfterShutdown(call)) {
 			return end
 		}
 	}
 	return nil
 }
 
-// endsAfterReturn reports whether the program ends after a call of fn returns, at
-// each call in the package.
+// endsAfterReturn reports whether the program ends after fn returns: fn is the main
+// function, or the program ends after each call of fn.
 func (p *programEnds) endsAfterReturn(fn *ssa.Function) bool {
-	found := false
-	for _, caller := range p.prog.Funcs {
-		for _, b := range caller.Blocks {
-			for _, instr := range b.Instrs {
-				for _, op := range instr.Operands(nil) {
-					if *op != fn {
-						continue
-					}
-					call, ok := instr.(*ssa.Call)
-					if !ok || call.Call.Value != fn || p.after(call) == nil {
-						return false
-					}
-					found = true
-				}
-			}
+	if fn.Name() == "main" && fn.Parent() == nil {
+		return true
+	}
+	for _, use := range p.uses[fn] {
+		call, ok := use.(*ssa.Call)
+		if !ok || call.Call.Value != fn || p.after(call) == nil {
+			return false
 		}
 	}
-	return found
+	return len(p.uses[fn]) > 0
 }
 
 // notAfterShutdown returns the edges that the program does not take after the
-// server of the call stops: the error is then http.ErrServerClosed.
-func notAfterShutdown(serve *ssa.Call) func(from, to *ssa.BasicBlock) bool {
-	if !isServerMethod(&serve.Call, "Serve", "ServeTLS", "ListenAndServe", "ListenAndServeTLS") {
-		return nil
-	}
+// server stops. The call is a method of the server, or a function that runs it and
+// can return its error. The error of the server is then http.ErrServerClosed.
+func notAfterShutdown(call *ssa.Call) func(from, to *ssa.BasicBlock) bool {
+	serves := isServerMethod(&call.Call, serveMethods...)
 	isError := func(v ssa.Value) bool {
+		if result, ok := v.(*ssa.Extract); ok {
+			v = result.Tuple
+		}
 		phi, ok := v.(*ssa.Phi)
-		return v == serve || ok && slices.Contains(phi.Edges, ssa.Value(serve))
+		return v == call || ok && slices.Contains(phi.Edges, ssa.Value(call))
 	}
 	return func(from, to *ssa.BasicBlock) bool {
 		branch, ok := from.Instrs[len(from.Instrs)-1].(*ssa.If)
@@ -227,13 +243,12 @@ func notAfterShutdown(serve *ssa.Call) func(from, to *ssa.BasicBlock) bool {
 			if !isError(err) {
 				err, other = other, err
 			}
-			if !isError(err) {
-				return false
-			}
 			switch {
+			case !isError(err):
+				return false
 			case isServerClosed(other):
 				holds = holds == (x.Op == token.EQL)
-			case isNilConst(other):
+			case serves && isNilConst(other):
 				holds = holds == (x.Op == token.NEQ)
 			default:
 				return false
@@ -258,6 +273,9 @@ func isServerClosed(v ssa.Value) bool {
 	g, ok := load.X.(*ssa.Global)
 	return ok && g.RelString(nil) == "net/http.ErrServerClosed"
 }
+
+// serveMethods are the methods of http.Server that return when Shutdown starts.
+var serveMethods = []string{"Serve", "ServeTLS", "ListenAndServe", "ListenAndServeTLS"}
 
 // isServerMethod reports whether a call runs one of the methods of http.Server.
 func isServerMethod(call *ssa.CallCommon, names ...string) bool {
@@ -304,7 +322,7 @@ func canWait(call *ssa.CallCommon, depth int) bool {
 		return !isCancelFunc(origin(call.Value))
 	}
 	if len(callee.Blocks) == 0 {
-		return waitName.MatchString(callee.Name()) && !isFileMethod(callee)
+		return waitName.MatchString(callee.Name()) && !closesFile(callee)
 	}
 	if depth == maxWaitCalls {
 		return true
@@ -314,31 +332,31 @@ func canWait(call *ssa.CallCommon, depth int) bool {
 	})
 }
 
-// isFileMethod reports whether fn is a method of a package whose Close methods
-// do not wait for goroutines of the program.
-func isFileMethod(fn *ssa.Function) bool {
-	return fn.Pkg != nil && slices.Contains([]string{"os", "net", "io"}, fn.Pkg.Pkg.Path())
+// closesFile reports whether fn closes a file or a connection. This does not wait for
+// goroutines of the program.
+func closesFile(fn *ssa.Function) bool {
+	return fn.Name() == "Close" && fn.Pkg != nil && slices.Contains([]string{"os", "net", "io"}, fn.Pkg.Pkg.Path())
 }
 
-// doneBefore returns an instruction that runs before the call at, and after which
-// the context ctx is done: a receive from its Done channel, or a call of its cancel
-// function. It returns nil if there is none.
-func doneBefore(ctx ssa.Value, at ssa.CallInstruction) ssa.Instruction {
+// doneBefore returns the position of the operation that shows that the context ctx is
+// done before the call at runs: a receive from its Done channel, or a call of its
+// cancel function. It returns token.NoPos if there is none.
+func doneBefore(ctx ssa.Value, at ssa.CallInstruction) token.Pos {
 	for range engine.MaxSteps {
 		points := []ssa.Instruction{at}
 		if _, ok := at.(*ssa.Defer); ok {
 			points = runsOf(at)
 		}
 		for _, point := range points {
-			if done := doneAt(ctx, point); done != nil {
+			if done := doneAt(ctx, point); done.IsValid() {
 				return done
 			}
 		}
 		if at = soleCall(at.Parent()); at == nil {
-			return nil
+			return token.NoPos
 		}
 	}
-	return nil
+	return token.NoPos
 }
 
 // runsOf returns the points of the function where a deferred call can run.
@@ -371,7 +389,7 @@ func soleCall(fn *ssa.Function) ssa.CallInstruction {
 					continue
 				}
 				call, ok := instr.(ssa.CallInstruction)
-				if !ok || sole != nil {
+				if !ok || call.Common().Value != *op || sole != nil {
 					return nil
 				}
 				sole = call
@@ -382,10 +400,10 @@ func soleCall(fn *ssa.Function) ssa.CallInstruction {
 }
 
 // doneAt is doneBefore for one point of the function.
-func doneAt(ctx ssa.Value, at ssa.Instruction) ssa.Instruction {
+func doneAt(ctx ssa.Value, at ssa.Instruction) token.Pos {
 	for range engine.MaxSteps {
 		ctx = origin(ctx)
-		if done := doneItself(ctx, at); done != nil {
+		if done := doneItself(ctx, at); done.IsValid() {
 			return done
 		}
 		// A context is done if its parent is done.
@@ -394,15 +412,15 @@ func doneAt(ctx ssa.Value, at ssa.Instruction) ssa.Instruction {
 		}
 		call, ok := ctx.(*ssa.Call)
 		if !ok || !isContextFunc(call, "WithCancel", "WithCancelCause", "WithTimeout", "WithTimeoutCause", "WithDeadline", "WithDeadlineCause", "WithValue") {
-			return nil
+			return token.NoPos
 		}
 		ctx = call.Call.Args[0]
 	}
-	return nil
+	return token.NoPos
 }
 
 // doneItself is doneAt without the parents of the context.
-func doneItself(ctx ssa.Value, at ssa.Instruction) ssa.Instruction {
+func doneItself(ctx ssa.Value, at ssa.Instruction) token.Pos {
 	isDone := func(ch ssa.Value) bool {
 		call, ok := origin(ch).(*ssa.Call)
 		return ok && call.Call.IsInvoke() && call.Call.Method.Name() == "Done" && sameOrigin(origin(call.Call.Value), ctx)
@@ -415,23 +433,23 @@ func doneItself(ctx ssa.Value, at ssa.Instruction) ssa.Instruction {
 			switch x := instr.(type) {
 			case *ssa.UnOp:
 				if x.Op == token.ARROW && isDone(x.X) {
-					return x
+					return x.Pos()
 				}
 			case *ssa.Call:
 				cancel, ok := origin(x.Call.Value).(*ssa.Extract)
 				result, isResult := ctx.(*ssa.Extract)
 				if ok && isResult && isCancelFunc(cancel) && cancel.Tuple == result.Tuple {
-					return x
+					return x.Pos()
 				}
 			}
 		}
 		if len(b.Preds) == 1 {
 			if state := engine.SelectedCase(b.Preds[0], b); state != nil && state.Dir == types.RecvOnly && isDone(state.Chan) {
-				return b.Preds[0].Instrs[len(b.Preds[0].Instrs)-1].(*ssa.If).Cond.(*ssa.BinOp).X.(*ssa.Extract).Tuple.(*ssa.Select)
+				return state.Pos
 			}
 		}
 	}
-	return nil
+	return token.NoPos
 }
 
 // isCancelFunc reports whether v is the cancel function of a context.
@@ -476,22 +494,35 @@ func origin(v ssa.Value) ssa.Value {
 	return v
 }
 
-// sameOrigin reports whether two results of origin are the same value, or the same
-// field of one object.
+// sameOrigin reports whether two results of origin are the same value: one value, or
+// two reads of a package variable or of a field that their functions do not change.
 func sameOrigin(a, b ssa.Value) bool {
 	if a == b {
 		return true
 	}
 	x, ok := a.(*ssa.UnOp)
 	y, ok2 := b.(*ssa.UnOp)
-	if !ok || !ok2 || x.Op != token.MUL || y.Op != token.MUL {
-		return false
+	return ok && ok2 && x.Op == token.MUL && y.Op == token.MUL && sameVariable(x.X, y.X) &&
+		!changes(x.Parent(), x.X) && !changes(y.Parent(), x.X)
+}
+
+// sameVariable reports whether two addresses are those of one package variable, or of
+// one field of an object.
+func sameVariable(a, b ssa.Value) bool {
+	if g, ok := a.(*ssa.Global); ok {
+		return g == b
 	}
-	if x.X == y.X {
-		_, global := x.X.(*ssa.Global)
-		return global
-	}
-	f, ok := x.X.(*ssa.FieldAddr)
-	g, ok2 := y.X.(*ssa.FieldAddr)
+	f, ok := a.(*ssa.FieldAddr)
+	g, ok2 := b.(*ssa.FieldAddr)
 	return ok && ok2 && f.Field == g.Field && sameOrigin(origin(f.X), origin(g.X))
+}
+
+// changes reports whether fn assigns the variable with the given address.
+func changes(fn *ssa.Function, addr ssa.Value) bool {
+	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			store, ok := instr.(*ssa.Store)
+			return ok && sameVariable(store.Addr, addr)
+		})
+	})
 }
