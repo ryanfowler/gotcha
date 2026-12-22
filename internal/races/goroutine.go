@@ -1148,7 +1148,7 @@ func (c *checker) racesWithStarter(s *summary, g spawn, x, y access) silence {
 	if sameOnce(g.once, y.once) && g.at != y.at {
 		return silentClaim // another call of Do runs the code of y, or g does not start
 	}
-	if y.runsWithout(g) || c.restarts(s, g, x, y) {
+	if y.runsWithout(g) || c.restarts(s, g, x, y) || c.onlyBefore(s, g, y) {
 		return silentClaim
 	}
 	// Can an event after x be seen before y?
@@ -1178,6 +1178,164 @@ func (y *access) runsWithout(g spawn) bool {
 	d := y.deferred
 	return d != nil && d.Parent() == g.at.Parent() && y.at.Parent() == d.Parent() &&
 		!engine.MayPrecede(d, g.at, nil) && !engine.MayPrecede(g.at, d, nil)
+}
+
+// onlyBefore reports whether y runs only while a pointer is nil, and the same code
+// sets the pointer before the function starts the goroutine g:
+//
+//	for msg := range in {
+//		if msg.open {
+//			if t.conn != nil {
+//				return
+//			}
+//			t.open() // sets t.conn
+//			go t.pump()
+//		}
+//	}
+//
+// After the start of g, a later iteration of the loop then does not get to y. No code
+// can set the pointer to nil again.
+func (c *checker) onlyBefore(s *summary, g spawn, y access) bool {
+	if y.deferred != nil || !engine.Dominates(y.at, g.at) {
+		return false
+	}
+	found := false
+	engine.Conditions(y.at, func(branch *ssa.If, holds bool) {
+		cmp, ok := branch.Cond.(*ssa.BinOp)
+		if found || !ok || !(cmp.Op == token.EQL && holds || cmp.Op == token.NEQ && !holds) {
+			return
+		}
+		load, ok := cmp.X.(*ssa.UnOp)
+		if null, isConst := cmp.Y.(*ssa.Const); !ok || !isLoad(load) || !isConst || !null.IsNil() {
+			return
+		}
+		field, ok := load.X.(*ssa.FieldAddr)
+		if !ok {
+			return
+		}
+		pointer, ok := c.locator().Locate(field)
+		found = ok && !c.setsNil(field) && slices.ContainsFunc(s.accesses, func(w access) bool {
+			return w.write && w.at == y.at && w.loc.Same(pointer)
+		})
+	})
+	return found
+}
+
+// setsNil reports whether the package can store nil in the field.
+func (c *checker) setsNil(field *ssa.FieldAddr) bool {
+	v, ok := engine.FieldVar(field)
+	if !ok {
+		return true
+	}
+	if sets, ok := c.nilFields[v]; ok {
+		return sets
+	}
+	if c.nilFields == nil {
+		c.nilFields = make(map[*types.Var]bool)
+	}
+	sets := c.findNilStore(v, field.X.Type().Underlying().(*types.Pointer).Elem())
+	c.nilFields[v] = sets
+	return sets
+}
+
+// findNilStore reports whether the package can store nil in the field v of the struct
+// type owner.
+func (c *checker) findNilStore(v *types.Var, owner types.Type) bool {
+	for _, fn := range c.prog.Funcs {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				if store, ok := instr.(*ssa.Store); ok && types.Identical(store.Val.Type(), owner) {
+					return true
+				}
+				fa, ok := instr.(*ssa.FieldAddr)
+				if !ok {
+					continue
+				}
+				if other, ok := engine.FieldVar(fa); !ok || other != v {
+					continue
+				}
+				for _, ref := range *fa.Referrers() {
+					switch x := ref.(type) {
+					case *ssa.DebugRef, *ssa.UnOp, *ssa.FieldAddr:
+					case *ssa.Store:
+						if x.Addr != fa || !neverNil(x.Val, x, 0) {
+							return true
+						}
+					default:
+						return true // the address goes to other code
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// maxNilDepth is the number of calls through which neverNil follows a value.
+const maxNilDepth = 2
+
+// neverNil reports whether v is not nil when at runs: v is a new object, or the result
+// of a call that did not return an error.
+func neverNil(v ssa.Value, at ssa.Instruction, depth int) bool {
+	switch x := v.(type) {
+	case *ssa.Alloc, *ssa.MakeMap, *ssa.MakeChan, *ssa.MakeSlice, *ssa.MakeClosure, *ssa.Function:
+		return true
+	case *ssa.MakeInterface:
+		return neverNil(x.X, at, depth)
+	case *ssa.ChangeInterface:
+		return neverNil(x.X, at, depth)
+	case *ssa.Phi:
+		if depth == maxNilDepth {
+			return false
+		}
+		return !slices.ContainsFunc(x.Edges, func(edge ssa.Value) bool { return !neverNil(edge, at, depth+1) })
+	case *ssa.UnOp:
+		// A variable that a function literal reads.
+		variable, ok := x.X.(*ssa.Alloc)
+		if !ok || x.Op != token.MUL || depth == maxNilDepth {
+			return false
+		}
+		return !slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
+			switch r := ref.(type) {
+			case *ssa.UnOp, *ssa.DebugRef:
+				return false
+			case *ssa.Store:
+				return r.Addr != variable || !neverNil(r.Val, at, depth+1)
+			case *ssa.MakeClosure:
+				i := slices.Index(r.Bindings, ssa.Value(variable))
+				return !readOnlyFreeVar(r.Fn.(*ssa.Function).FreeVars[i])
+			}
+			return true
+		})
+	case *ssa.Call:
+		callee := x.Call.StaticCallee()
+		if callee == nil || len(callee.Blocks) == 0 || depth == maxNilDepth {
+			return false
+		}
+		for _, b := range callee.Blocks {
+			ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+			if ok && (len(ret.Results) != 1 || !neverNil(engine.ReturnedValue(ret, 0), ret, depth+1)) {
+				return false
+			}
+		}
+		return true
+	case *ssa.Extract:
+		if call, ok := x.Tuple.(*ssa.Call); ok && call.Call.StaticCallee() != nil && call.Call.StaticCallee().RelString(nil) == "net.Pipe" {
+			return true
+		}
+		succeeded := false
+		engine.Conditions(at, func(branch *ssa.If, holds bool) {
+			cmp, ok := branch.Cond.(*ssa.BinOp)
+			if !ok || !(cmp.Op == token.EQL && holds || cmp.Op == token.NEQ && !holds) {
+				return
+			}
+			err, ok := cmp.X.(*ssa.Extract)
+			null, isConst := cmp.Y.(*ssa.Const)
+			succeeded = succeeded || ok && isConst && null.IsNil() && err.Tuple == x.Tuple && err != x
+		})
+		return succeeded
+	}
+	return false
 }
 
 // restarts reports whether y is in a call that starts the goroutine g again, and

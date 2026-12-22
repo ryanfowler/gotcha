@@ -1,6 +1,7 @@
 package races_test
 
 import (
+	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
@@ -352,4 +353,62 @@ func Bad(ok bool) int {
 
 	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true, report.RuleCloseRace: true}})
 	analysistest.Run(t, dir, diagOnly(a), "restart", "nogate", "exclusive")
+}
+
+// TestSetBeforeStart checks a function that sets a pointer before it starts a
+// goroutine, and only if the pointer is nil.
+func TestSetBeforeStart(t *testing.T) {
+	src := func(typ, guard, reset string) string {
+		return `
+type ` + typ + ` struct {
+	conn *int
+	id   int
+}
+
+func (t *` + typ + `) open() bool {
+	t.conn = new(int)
+	t.id = len(names)
+	return t.id < 3
+}
+
+func (t *` + typ + `) pump() { println(*t.conn, t.id) }
+
+func (t *` + typ + `) serve(in []int) {
+	for _, n := range in {
+		if n == 1 {
+			` + guard + `
+			if !t.open() {
+				return
+			}
+			go t.pump()
+		}
+		` + reset + `
+	}
+}
+
+func Serve` + typ + `(in []int) { (&` + typ + `{}).serve(in) }
+`
+	}
+	bad := func(s string) string {
+		s = strings.Replace(s, "t.conn = new(int)", "t.conn = new(int) // want \"t.conn is written\"", 1)
+		return strings.Replace(s, "t.id = len(names)", "t.id = len(names) // want \"t.id is written\"", 1)
+	}
+	guard := "if t.conn != nil {\n\t\t\t\treturn\n\t\t\t}"
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": "package p\n\nvar names []string\n" +
+			src("once", guard, "") +
+			bad(src("again", "", "")) +
+			bad(src("other", "if len(names) != 0 {\n\t\t\t\treturn\n\t\t\t}", "")) +
+			// Other code can set the pointer to nil.
+			bad(src("mayBeNil", guard, "")) + "func (t *mayBeNil) load() { t.conn = find() }\nfunc find() *int { return nil }\n" +
+			bad(src("address", guard, "")) + "var kept **int\nfunc (t *address) keep() { kept = &t.conn }\n" +
+			bad(src("whole", guard, "")) + "func (t *whole) clear() { *t = whole{} }\n" +
+			src("dialed", guard, "") + "func (t *dialed) dial() {\n\tconn, err := dial()\n\tif err != nil {\n\t\treturn\n\t}\n\tif t.id > 1 {\n\t\tconn = wrap(conn)\n\t}\n\tt.conn = conn\n\tstop = func() { println(conn) }\n}\nvar stop func()\nfunc wrap(n *int) *int { m := *n; return &m }\nfunc dial() (*int, error) { return new(int), nil }\n",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
+	analysistest.Run(t, dir, diagOnly(a), "p")
 }

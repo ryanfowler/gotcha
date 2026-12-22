@@ -26,6 +26,7 @@ const (
 	RuleSelfDeadlock        = "self-deadlock"
 	RuleLockOrder           = "lock-order-inversion"
 	RuleWaitWithLock        = "wait-with-lock"
+	RuleLostMapEntry        = "lost-map-entry"
 	RuleMismatchedUnlock    = "mismatched-unlock"
 	RuleDoubleUnlock        = "double-unlock"
 	RuleMissingUnlock       = "missing-unlock"
@@ -176,6 +177,9 @@ var Rules = []RuleInfo{
 	{RuleWaitWithLock, ModuleLocks, SeverityError,
 		"Wait for a goroutine while holding a mutex that the goroutine needs",
 		"The function holds the mutex until the goroutine ends, and the goroutine cannot end before it gets the mutex. Release the mutex before the wait.", OnRequest},
+	{RuleLostMapEntry, ModuleLocks, SeverityWarning,
+		"New map entry can replace the entry that another goroutine made",
+		"The function finds no entry for a key, releases the lock, and then stores a new entry. Two goroutines can do this at the same time. The second store replaces the first entry, and the changes to the first entry are lost. Look for the key again after you take the lock for the store, or hold one lock for the lookup and the store. For a sync.Map, use LoadOrStore. The code can be correct if two goroutines never use the same key.", OnRequest},
 	{RuleMismatchedUnlock, ModuleLocks, SeverityError,
 		"Mutex released with the wrong unlock method",
 		"Calling Unlock on a mutex acquired with RLock, or RUnlock on a mutex acquired with Lock, causes a fatal runtime error. Match Lock with Unlock and RLock with RUnlock.", ByDefault},

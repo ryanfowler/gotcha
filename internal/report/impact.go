@@ -158,6 +158,7 @@ var ruleImpacts = map[string]ruleImpact{
 	RuleSelfDeadlock:        {ConsequenceDeadlock, triggerPath, ""},
 	RuleLockOrder:           {ConsequenceDeadlock, "Each of two goroutines holds one of the locks and waits for the other.", "The two paths can run at the same time, for the same two locks."},
 	RuleWaitWithLock:        {ConsequenceDeadlock, "The function waits while the goroutine tries to take the mutex.", "The goroutine is still running at the wait and can reach the marked place."},
+	RuleLostMapEntry:        {ConsequenceWrong, "Two goroutines look for the same key at the same time, and the map has no entry for it.", "Two goroutines can use the same key at the same time."},
 	RuleMismatchedUnlock:    {ConsequenceCrash, triggerPath, ""},
 	RuleDoubleUnlock:        {ConsequenceCrash, triggerPath, ""},
 	RuleMissingUnlock:       {ConsequenceDeadlock, "The function takes the marked return, and then code locks the mutex again.", ""},

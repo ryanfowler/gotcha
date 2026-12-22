@@ -189,6 +189,78 @@ func BadEither(addr string, a, b bool) error {
 	return dst.Close()
 }
 
+type options struct {
+	Name string
+	log  struct{ name string }
+}
+
+func defaults(o options) options { return o }
+
+// The function stores to o one time.
+func GoodSameField(given options) error {
+	o := defaults(given)
+	var f *os.File
+	var err error
+	if o.log.name != "" {
+		if f, err = os.Create(o.log.name); err != nil {
+			return err
+		}
+	}
+	if o.log.name != "" {
+		return f.Close()
+	}
+	return nil
+}
+
+func BadOtherField(given options) error {
+	o := defaults(given)
+	var f *os.File
+	var err error
+	if o.log.name != "" {
+		if f, err = os.Create(o.log.name); err != nil { // want "is not closed if the function returns"
+			return err
+		}
+	}
+	if o.Name != "" {
+		return f.Close()
+	}
+	return nil
+}
+
+func BadChangedField(given options) error {
+	o := defaults(given)
+	var f *os.File
+	var err error
+	if o.Name != "" {
+		if f, err = os.Create(o.Name); err != nil { // want "is not closed if the function returns"
+			return err
+		}
+	}
+	o.Name = given.log.name
+	if o.Name != "" {
+		return f.Close()
+	}
+	return nil
+}
+
+func reset(o *options) { o.Name = "" }
+
+func BadGivenAddress(given options) error {
+	o := defaults(given)
+	var f *os.File
+	var err error
+	if o.Name != "" {
+		if f, err = os.Create(o.Name); err != nil { // want "is not closed if the function returns"
+			return err
+		}
+	}
+	reset(&o)
+	if o.Name != "" {
+		return f.Close()
+	}
+	return nil
+}
+
 func GoodSetToNil(name string) error {
 	f, err := os.Open(name)
 	if err != nil {

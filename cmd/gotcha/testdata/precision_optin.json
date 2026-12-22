@@ -657,6 +657,13 @@
         "symbol": "(*model).ScanFolders:model.model.folderCfgs[*]",
         "code": "errors := make(map[string]error, len(m.folderCfgs))",
         "why": "ScanFolders reads the length of m.folderCfgs after it releases m.mut. A request for a scan calls it (api.go:1561), while a configuration change adds and removes folders under m.mut. The length only sets the size of a new map, so the effect is small."
+      },
+      {
+        "rule": "lost-map-entry",
+        "file": "lib/model/devicedownloadstate.go",
+        "symbol": "(*deviceDownloadState).Update:t.folders",
+        "code": "t.folders[folder] = f",
+        "why": "Update looks for the folder under RLock (line 119-121) and stores a new object under Lock (line 127-129) without a second lookup. A device can have more than one connection, and each has its own goroutine. Two first updates of one folder each store an object, and f.Update changes the object that is no longer in the map."
       }
     ]
   },

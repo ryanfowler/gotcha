@@ -574,6 +574,9 @@ func (r *runner) run() *Result {
 		r.reportOutliers()
 	}
 	r.checkDeadlocks()
+	if r.cfg.enabled(report.RuleLostMapEntry) {
+		r.checkLostEntries()
+	}
 	if r.cfg.wants(report.RuleProtectedData) || r.cfg.enabled(report.RuleMapAfterUnlock) {
 		r.checkProtectedData()
 	}

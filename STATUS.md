@@ -12,7 +12,7 @@ code near zero.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
 - `unlocked-access-outlier` and `protected-data` now run by default, but a default run
-  reports only the findings that the whole program supports. The other six opt-in rules
+  reports only the findings that the whole program supports. The other opt-in rules
   stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
@@ -275,11 +275,42 @@ These wrong findings stay. They are 9 of the other 81 findings (11%):
 One project (batt) has 35 findings of one mistake: each method tests a field before it
 takes the lock.
 
+A seventh first run, with the version after those corrections, used 130 other projects. The
+analysis gave a report for 126 of them:
+
+| Rules | Findings | In correct code | Not certain |
+| --- | --- | --- | --- |
+| `request-race` | 18 | 1 (6%) | 0 |
+| `goroutine-race` | 6 | 1 | 0 |
+| Other races and locks | 22 | 1 (5%) | 0 |
+| Goroutine leaks | 14 | 0 | 0 |
+| `http-body-leak` | 26 | 0 | 0 |
+| `resource-leak` | 66 | 2 (3%) | 2 |
+| `atomic-align-32`, `readonly-mutation`, `defer-in-loop` | 8 | 0 | 0 |
+| `shutdown-without-wait` (opt-in) | 5 | 0 | 0 |
+| `missing-signal` (opt-in) | 4 | 0 | 0 |
+| `lazy-init-race`, `lock-order-inversion`, `wait-with-lock` (opt-in) | 4 | 0 | 0 |
+| `write-through-shallow-copy` (opt-in) | 1 | 0 | 1 |
+
+The rate of the race and lock rules is 7% (3 of 46). These causes got a correction:
+
+- A write that can only occur before the start of the goroutine, because the start sets
+  the field that the function tests first (casvisor).
+- Two tests of the same field of a local struct. The field does not change, and thus both
+  tests have the same result (chihaya, 2 `resource-leak` findings).
+
+These wrong findings stay:
+
+- `request-race` does not know that a status text permits only one run at a time
+  (awg-manager).
+- `unlocked-field-access` does not know that only the registration of the plugins changes a
+  map (k8m).
+
 A rule for a semaphore slot or a `WaitGroup` count that one path does not give back had 1
 finding on about 180 local and unseen projects, and it was in correct code. Thus gotcha
 does not have this rule.
 
-Three rules of this work are opt-in:
+Four rules of this work are opt-in:
 
 - `wait-with-lock`: a function holds a mutex while it waits for a goroutine that needs the
   same mutex. It has one finding in the local corpus, a real deadlock in consul
@@ -291,9 +322,14 @@ Three rules of this work are opt-in:
   first. On 87 local projects it has 2 findings, and both are real defects (prometheus and
   tailscale). It needs more findings before it can become a default.
 
+- `lost-map-entry`: a function finds no entry for a key, releases the lock, and then stores
+  a new entry without a second lookup. The entry of another goroutine, with its changes, is
+  then lost. On 18 mature projects it has 1 finding, a real defect in syncthing
+  (`(*deviceDownloadState).Update`). It needs more findings before it can become a default.
+
 ### Rules that the user names
 
-`TestPrecisionOptIn` names the three rules above and the six opt-in rules on 15 corpus
+`TestPrecisionOptIn` names the four rules above and the six opt-in rules on 15 corpus
 projects. The file `cmd/gotcha/testdata/precision_optin.json` records the review of each
 finding. The 2 findings whose review was not certain count as correct code.
 
@@ -308,6 +344,7 @@ finding. The 2 findings whose review was not certain count as correct code.
 | `write-through-shallow-copy` | 0 | 0 |
 | `append-to-package-slice` | 0 | 0 |
 | `shutdown-without-wait` | 2 | 2 |
+| `lost-map-entry` | 1 | 1 |
 
 The counts are of distinct ledger entries. Thus about 3 of 4 of these findings are
 in correct code. This is the reason that a default run needs support.
@@ -317,11 +354,11 @@ of the complete rule are in correct code here: copies of structs, generated code
 and statistics. Support removes them. In the second first run on unseen projects, support
 kept 4 findings, and all 4 are real defects (git-lfs, nps).
 
-The other five opt-in rules are not ready to become defaults:
+The other opt-in rules are not ready to become defaults:
 
 - `lock-order-inversion` has too few findings, and about half of them are in correct
   code. See the next section.
-- The other four rules have too few findings to measure.
+- The other rules have too few findings to measure.
 
 #### `lock-order-inversion`
 
