@@ -1251,7 +1251,7 @@ func (r *runner) safePointeeOnlyRead(s *structStats, f *fieldStats, a *access) b
 			}
 		case *ssa.Call:
 			callee := u.Call.StaticCallee()
-			if callee == nil || !lockset.ReadsConnection(callee, r.pass.Pkg) || slices.Index(u.Call.Args, ssa.Value(load)) != 0 {
+			if callee == nil || !lockset.ReadsConnection(callee, r.pass.Pkg) || u.Call.Args[0] != load || slices.Contains(u.Call.Args[1:], ssa.Value(load)) {
 				return false
 			}
 		default:

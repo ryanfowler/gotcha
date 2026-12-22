@@ -491,7 +491,15 @@ func mapOfElement(v ssa.Value) (*ssa.MakeMap, bool) {
 func (f *Freshness) holdsPrivate(m *ssa.MakeMap, at ssa.Instruction, seen map[ssa.Value]bool) bool {
 	for _, ref := range *m.Referrers() {
 		switch x := ref.(type) {
-		case *ssa.DebugRef, *ssa.Lookup, *ssa.Range, *ssa.MakeInterface:
+		case *ssa.DebugRef, *ssa.Lookup, *ssa.Range:
+		case *ssa.MakeInterface:
+			// An argument such as that of json.Marshal. A type assertion could
+			// give the map back.
+			for _, use := range *x.Referrers() {
+				if _, ok := use.(*ssa.Call); !ok {
+					return false
+				}
+			}
 		case *ssa.MapUpdate:
 			if x.Map != m || !f.privateObject(ObjectRoot(x.Value), at, seen) {
 				return false

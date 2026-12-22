@@ -103,13 +103,13 @@ func (c *checker) checkMissingDone(fn *ssa.Function, start *ssa.Go, doneIn map[*
 			}
 		}
 	}
-	if done != nil && !addsSometimes(fn, start) {
+	if done != nil && !addsSometimes(start, done) {
 		c.reportMissing(fn, start, goFn, signals, done.Common().Args[0], token.NoPos, "WaitGroup.Done")
 	}
 }
 
-// addsSometimes reports whether fn calls Add before it starts a goroutine, but
-// not each time. The goroutine then calls Done under the same condition:
+// addsSometimes reports whether the starter calls Add before it starts a goroutine,
+// but not each time. The goroutine then calls Done under the same condition:
 //
 //	if ctx != nil {
 //		wg.Add(1)
@@ -119,21 +119,51 @@ func (c *checker) checkMissingDone(fn *ssa.Function, start *ssa.Go, doneIn map[*
 //			defer wg.Done()
 //		}
 //	}()
-func addsSometimes(fn *ssa.Function, start *ssa.Go) bool {
+func addsSometimes(start *ssa.Go, done ssa.CallInstruction) bool {
+	fn := start.Parent()
+	group := groupOf(done.Common().Args[0], start)
 	sometimes := false
+	adds := func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		return ok && isWaitGroupCall(&call.Call, "Add") && groupOf(call.Call.Args[0], nil) == group
+	}
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
-			call, ok := instr.(*ssa.Call)
-			if !ok || !isWaitGroupCall(&call.Call, "Add") || !engine.MayPrecede(call, start, nil) {
-				continue
-			}
-			if engine.Dominates(call, start) {
-				return false
-			}
-			sometimes = true
+			sometimes = sometimes || adds(instr) && engine.MayPrecede(instr, start, nil)
 		}
 	}
-	return sometimes
+	return sometimes && reachesFromEntry(fn, start, adds, nil)
+}
+
+// groupOf returns a key for the WaitGroup that addr points to: the field, or the
+// variable. If start is not nil, addr is in the function that start runs, and the
+// key is that of the starter.
+func groupOf(addr ssa.Value, start *ssa.Go) any {
+	if field, ok := addr.(*ssa.FieldAddr); ok {
+		if key, ok := engine.ResolveFieldKey(field); ok {
+			return key
+		}
+	}
+	if load, ok := addr.(*ssa.UnOp); ok && load.Op == token.MUL {
+		addr = load.X
+	}
+	if start == nil {
+		return addr
+	}
+	switch x := addr.(type) {
+	case *ssa.FreeVar:
+		if lit, ok := start.Call.Value.(*ssa.MakeClosure); ok {
+			addr = lit.Bindings[slices.Index(x.Parent().FreeVars, x)]
+		}
+	case *ssa.Parameter:
+		addr = start.Call.Args[slices.Index(x.Parent().Params, x)]
+	}
+	if field, ok := addr.(*ssa.FieldAddr); ok {
+		if key, ok := engine.ResolveFieldKey(field); ok {
+			return key
+		}
+	}
+	return addr
 }
 
 // reportMissing reports a return of goFn that no signal comes before. waited is
@@ -183,12 +213,12 @@ func never(ssa.Instruction) bool { return false }
 
 func repeats(instr ssa.Instruction) bool { return engine.Reaches(instr, instr, never, nil) }
 
-// reachesFromEntry reports whether a path from the start of fn leads to ret and
+// reachesFromEntry reports whether a path from the start of fn leads to instr and
 // executes no instruction for which stop returns true. The path does not take a
 // blocked edge.
-func reachesFromEntry(fn *ssa.Function, ret *ssa.Return, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) bool {
+func reachesFromEntry(fn *ssa.Function, instr ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) bool {
 	first := fn.Blocks[0].Instrs[0]
-	return !stop(first) && (first == ssa.Instruction(ret) || engine.Reaches(first, ret, stop, blocked))
+	return !stop(first) && (first == instr || engine.Reaches(first, instr, stop, blocked))
 }
 
 // edgesIfNil returns the edges that fn takes only if v is nil. v can also be the

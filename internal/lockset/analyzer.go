@@ -1967,16 +1967,20 @@ func (fa *funcAnalysis) changesOwnFieldsOnly(fn *ssa.Function, depth int) bool {
 		for _, instr := range b.Instrs {
 			switch x := instr.(type) {
 			case *ssa.Store:
-				if rootsAtValue(x.Addr, recv, 0, false) && !own(x.Addr) {
+				if !own(x.Addr) && !isLocalCopy(x.Addr) {
 					return false
 				}
 			case *ssa.MapUpdate:
-				if rootsAtValue(x.Map, recv, 0, true) {
-					return false
-				}
+				return false
 			case ssa.CallInstruction:
 				call := x.Common()
-				if isMutatingBuiltin(call) && len(call.Args) > 0 && rootsAtValue(call.Args[0], recv, 0, true) {
+				if b, ok := call.Value.(*ssa.Builtin); ok {
+					if isMutatingBuiltin(call) || b.Name() == "append" {
+						return false
+					}
+					continue
+				}
+				if call.StaticCallee() == nil {
 					return false
 				}
 				if arg, ok := fa.mutatingCallArg(call); ok && rootsAtValue(arg, recv, 0, true) &&
@@ -2177,7 +2181,8 @@ func (fa *funcAnalysis) mutatingCallArg(call *ssa.CallCommon) (ssa.Value, bool) 
 // ReadsConnection reports whether fn is a method of a package other than pkg that reads
 // from a connection, such as (*websocket.Conn).NextReader. One goroutine can read
 // from a connection while another one writes to it, so a lock for the writes does
-// not guard the reads.
+// not guard the reads. That two goroutines do not read at the same time is an
+// assumption: their lock, if they need one, is another one.
 func ReadsConnection(fn *ssa.Function, pkg *types.Package) bool {
 	obj := fn.Object()
 	if obj == nil || obj.Pkg() == nil || obj.Pkg() == pkg || fn.Signature.Recv() == nil {

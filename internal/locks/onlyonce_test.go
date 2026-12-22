@@ -157,6 +157,7 @@ func TestMethodChangesCopy(t *testing.T) {
 type Style struct {
 	width int
 	tags  map[string]bool
+	uses  *int
 }
 
 func (s *Style) unset()           { s.width = 0 }
@@ -165,6 +166,17 @@ func (s *Style) tag(name string)  { s.tags[name] = true }
 func (s Style) Render() string    { s.reset(); return "" }
 func (s Style) RenderTag() string { s.tag("x"); return "" }
 func (s *Style) Resize(n int)     { s.width = n }
+func (s Style) RenderOne() string { s.count(true, new(int)); return "" }
+
+func (s *Style) count(own bool, other *int) {
+	p := s.uses
+	if !own {
+		p = other
+	}
+	s.width = *p
+	*p = 1
+	*s.uses = 2
+}
 `,
 		"view/a.go": `package view
 
@@ -205,6 +217,12 @@ func (v *Bad) View() string {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
 	return v.style.RenderTag() // want "written while holding only a read lock"
+}
+
+func (v *Bad) ViewOne() string {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.style.RenderOne() // want "written while holding only a read lock"
 }
 `,
 	})

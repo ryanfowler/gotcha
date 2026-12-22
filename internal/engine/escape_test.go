@@ -406,6 +406,13 @@ func sharedInLocalMap(name string) {
 	byName[name].n = 1 // shared
 }
 
+func throughInterface(t *T) {
+	byName := map[string]*T{}
+	var x any = byName
+	x.(map[string]*T)["a"] = t
+	byName["a"].n = 1 // asserted
+}
+
 func oneOfTwo(t *T, isNew bool) {
 	if isNew {
 		t = &T{}
@@ -455,6 +462,7 @@ func TestFreshnessPrivate(t *testing.T) {
 		{"inLocalMap", "local", true},
 		{"inEscapingMap", "escaping", false},
 		{"sharedInLocalMap", "shared", false},
+		{"throughInterface", "asserted", false},
 		{"oneOfTwo", "param", false},
 	}
 	for _, tt := range tests {

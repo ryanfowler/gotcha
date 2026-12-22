@@ -131,17 +131,23 @@ func (p phiFacts) learn(i int, truth bool) phiFacts {
 }
 
 // enter returns what a path knows about the tested phis after the step e. The
-// function answer tells what the path knows before the step.
-func enter(phis phiFacts, tested []*ssa.Phi, e edge, answer func(fact) (holds, known bool)) phiFacts {
+// function answer tells what the path knows before the step. If paths meet, the
+// answer is that of the first one.
+func enter(phis phiFacts, tested []testedPhi, e edge, answer func(fact) (holds, known bool)) phiFacts {
 	after, branches := factAfter(e[0], e[1])
 	next := phis
-	for i, phi := range tested {
+	for i, t := range tested {
+		phi := t.phi
+		if !t.live[e[1].Index] {
+			next = next.forget(i)
+			continue
+		}
 		if phi.Block() != e[1] {
 			continue
 		}
 		next = next.forget(i)
 		f, ok := truthOf(phi.Edges[slices.Index(e[1].Preds, e[0])])
-		if !ok {
+		if !ok || e[0].Succs[0] == e[0].Succs[len(e[0].Succs)-1] && len(e[0].Succs) > 1 {
 			continue
 		}
 		holds, known := after.holds, branches && after.sameQuestion(f)
@@ -163,38 +169,62 @@ func enter(phis phiFacts, tested []*ssa.Phi, e edge, answer func(fact) (holds, k
 //		err = f.Close()
 //	}
 //	if err != nil { ... } // f can be open
-func testedPhis(fn *ssa.Function) []*ssa.Phi {
-	var phis []*ssa.Phi
-	add := func(v ssa.Value) {
-		if phi, ok := v.(*ssa.Phi); ok && len(phis) < maxTestedPhis && !slices.Contains(phis, phi) {
-			phis = append(phis, phi)
+func testedPhis(fn *ssa.Function) []testedPhi {
+	var phis []testedPhi
+	// use records that the fact f, which a branch in b or a phi after b uses, can
+	// be about a phi.
+	use := func(f fact, b *ssa.BasicBlock) {
+		phi, ok := f.x.(*ssa.Phi)
+		if !ok || f.y != nil && !f.isNilCheck() {
+			return
 		}
-	}
-	addFact := func(f fact) {
-		if f.y == nil || f.isNilCheck() {
-			add(f.x)
+		i := slices.IndexFunc(phis, func(t testedPhi) bool { return t.phi == phi })
+		if i < 0 {
+			if len(phis) == maxTestedPhis {
+				return
+			}
+			i = len(phis)
+			phis = append(phis, testedPhi{phi, make([]bool, len(fn.Blocks))})
+		}
+		for work := []*ssa.BasicBlock{b}; len(work) > 0; {
+			b := work[len(work)-1]
+			work = work[:len(work)-1]
+			if !phis[i].live[b.Index] {
+				phis[i].live[b.Index] = true
+				work = append(work, b.Preds...)
+			}
 		}
 	}
 	for _, b := range fn.Blocks {
 		if len(b.Succs) == 2 {
 			if f, ok := factAfter(b, b.Succs[0]); ok {
-				addFact(f)
+				use(f, b)
 			}
 		}
 	}
 	for i := 0; i < len(phis); i++ {
-		for _, v := range phis[i].Edges {
+		phi := phis[i].phi
+		for j, v := range phi.Edges {
 			if f, ok := truthOf(v); ok {
-				addFact(f)
+				use(f, phi.Block().Preds[j])
 			}
 		}
 	}
 	return phis
 }
 
+// testedPhi is a phi whose value a branch examines.
+type testedPhi struct {
+	phi *ssa.Phi
+	// live holds, by block index, the blocks from which the function can get to
+	// such a branch. After them, the value is of no interest, and paths that differ
+	// only in it are the same.
+	live []bool
+}
+
 // answer returns whether the comparison or bool of f is true, without regard to
 // f.holds, if its operands or the known phis tell.
-func (f fact) answer(phis phiFacts, tested []*ssa.Phi) (holds, known bool) {
+func (f fact) answer(phis phiFacts, tested []testedPhi) (holds, known bool) {
 	if f.y != nil && !f.isNilCheck() {
 		return false, false
 	}
@@ -205,7 +235,7 @@ func (f fact) answer(phis phiFacts, tested []*ssa.Phi) (holds, known bool) {
 		}
 		return x.IsNil(), true
 	case *ssa.Phi:
-		if i := slices.Index(tested, x); i >= 0 {
+		if i := slices.IndexFunc(tested, func(t testedPhi) bool { return t.phi == x }); i >= 0 {
 			return phis.yes&(1<<i) != 0, (phis.yes|phis.no)&(1<<i) != 0
 		}
 	case *ssa.MakeInterface, *ssa.Alloc, *ssa.MakeClosure, *ssa.Function, *ssa.Global, *ssa.FieldAddr:

@@ -301,5 +301,33 @@ func GoodOptionalChannel(hosts []string) {
 		_ = h
 	}
 }
+
+func BadOtherGroup(other, wg *sync.WaitGroup, more bool) {
+	if more {
+		other.Add(1)
+	}
+	go func() {
+		if _, err := work(); err != nil {
+			return // want "can return here without WaitGroup.Done"
+		}
+		wg.Done()
+	}()
+}
+
+func BadAddsOnEachPath(fast bool) {
+	var wg sync.WaitGroup
+	if fast {
+		wg.Add(1)
+	} else {
+		wg.Add(1)
+	}
+	go func() {
+		if _, err := work(); err != nil {
+			return // want "can return here without WaitGroup.Done"
+		}
+		wg.Done()
+	}()
+	wg.Wait()
+}
 `)
 }
