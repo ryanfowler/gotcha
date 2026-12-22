@@ -44,7 +44,7 @@ func (r *runner) reportUsedAgain(s *structStats, f *fieldStats, a *access, write
 			when = "before the function locks %s, which it holds for the same field at line %d"
 			title = "%s.%s is %s before %s is locked"
 		}
-		if first == nil {
+		if first == nil || r.loadsReference(s, f, a, g) {
 			continue
 		}
 		symbol := r.symbol(a.touch.Fn, s, f)

@@ -143,8 +143,17 @@ func (p *Program) madeHere(v ssa.Value, seen map[ssa.Value]bool) bool {
 		return true
 	}
 	switch x := v.(type) {
-	case *ssa.Function, *ssa.MakeClosure, *ssa.MakeInterface, *ssa.Const:
+	case *ssa.Function, *ssa.MakeClosure, *ssa.Const:
 		return true
+	case *ssa.MakeInterface:
+		// The call graph does not have the methods of a type of another package, such as
+		// *os.File.
+		t := types.Unalias(x.X.Type())
+		if ptr, ok := t.(*types.Pointer); ok {
+			t = types.Unalias(ptr.Elem())
+		}
+		named, ok := t.(*types.Named)
+		return !ok || p.SSA != nil && named.Obj().Pkg() == p.SSA.Pkg.Pkg
 	case *ssa.ChangeType:
 		return p.madeHere(x.X, seen)
 	case *ssa.ChangeInterface:
