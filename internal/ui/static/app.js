@@ -24,6 +24,7 @@ const LEAK_RULES = [
   "request-use-after-return",
   "http-body-leak",
   "resource-leak",
+  "use-before-error-check",
   "defer-in-loop",
 ];
 

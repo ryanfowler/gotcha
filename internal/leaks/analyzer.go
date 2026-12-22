@@ -16,6 +16,8 @@
 //   - resource-leak: a file, root directory, zip reader, network connection or
 //     listener, database connection, result set, statement, or transaction is
 //     not closed on a return path;
+//   - use-before-error-check: the code uses a response or a resource before it
+//     examines the error, and the value can be nil;
 //   - defer-in-loop: a defer statement inside an unbounded loop (for {},
 //     for range chan, for rows.Next(), for sc.Scan(), or for ctx.Err() == nil)
 //     can execute repeatedly without returning.
@@ -80,6 +82,8 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"http-body-leak: an *http.Response.Body is not closed on a return path.\n" +
 			"resource-leak: a file, root, zip reader, network/packet connection or listener,\n" +
 			"or database resource is not closed on a return path.\n" +
+			"use-before-error-check: the code uses a response or a resource before it\n" +
+			"examines the error, and the value can be nil.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
 		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer},
 		ResultType: reflect.TypeFor[*Result](),
@@ -109,6 +113,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleResourceLeak) {
 				c.checkResources()
+			}
+			if cfg.enabled(report.RuleEarlyUse) {
+				c.checkEarlyUses()
 			}
 			if cfg.enabled(report.RuleDeferInLoop) {
 				c.checkDeferInLoops()
