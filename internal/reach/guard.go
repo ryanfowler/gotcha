@@ -64,12 +64,68 @@ func repeats(instr ssa.Instruction) bool {
 // protect reports whether other runs of the code possibly cannot run instr at
 // the same time: a guard can come before instr, or instr is for tests.
 func (g guards) protect(instr ssa.Instruction) bool {
-	if onlyInTests(instr) {
+	if onlyInTests(instr) || claimed(instr) {
 		return true
 	}
 	for _, at := range g {
 		if at != instr && engine.MayPrecede(at, instr, nil) {
 			return true
+		}
+	}
+	return false
+}
+
+// claimed reports whether instr calls a method of an object that only one run gets:
+// a function takes the object out of a map first, and instr runs only if it did.
+//
+//	if !s.take(job) {
+//		return
+//	}
+//	job.finish()
+func claimed(instr ssa.Instruction) bool {
+	use, ok := instr.(*ssa.Call)
+	if !ok {
+		return false
+	}
+	found := false
+	engine.Conditions(instr, func(branch *ssa.If, holds bool) {
+		cond := branch.Cond
+		if result, ok := cond.(*ssa.Extract); ok {
+			cond = result.Tuple
+		}
+		take, ok := cond.(*ssa.Call)
+		if found || !ok || !holds {
+			return
+		}
+		callee := take.Call.StaticCallee()
+		if callee == nil || callee.Pkg != instr.Parent().Pkg || !removes(callee, 0) {
+			return
+		}
+		for i, arg := range take.Call.Args {
+			_, object := arg.Type().Underlying().(*types.Pointer)
+			if object && (i > 0 || callee.Signature.Recv() == nil) && slices.Contains(use.Call.Args, arg) {
+				found = true
+			}
+		}
+	})
+	return found
+}
+
+// removes reports whether fn, or a function of the package that it calls, deletes
+// an element of a map.
+func removes(fn *ssa.Function, depth int) bool {
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			call, ok := instr.(*ssa.Call)
+			if !ok {
+				continue
+			}
+			if b, ok := call.Call.Value.(*ssa.Builtin); ok && b.Name() == "delete" {
+				return true
+			}
+			if callee := call.Call.StaticCallee(); callee != nil && callee.Pkg == fn.Pkg && depth < 2 && removes(callee, depth+1) {
+				return true
+			}
 		}
 	}
 	return false
@@ -98,26 +154,161 @@ func onlyInTests(instr ssa.Instruction) bool {
 	return found
 }
 
-// WaitsBefore reports whether the function of instr can wait before it, for an
-// event or for a lock that is not of package sync. The wait can put instr after
-// the work of other goroutines. A receive in a loop gets events, and does not
-// count.
+// maxWaitDepth is the largest number of calls that WaitsBefore follows to a wait.
+const maxWaitDepth = 3
+
+// WaitsBefore reports whether the function of instr, or a function of the package
+// that it calls, can wait before instr for an event or for a lock that is not of
+// package sync. The wait can put instr after the work of other goroutines. A
+// receive in a loop gets events, and does not count, unless the event is the end
+// of a goroutine.
 func WaitsBefore(instr ssa.Instruction) bool {
+	if afterEnd(instr) {
+		return true
+	}
 	for _, b := range instr.Parent().Blocks {
 		for _, w := range b.Instrs {
-			waits := false
-			switch x := w.(type) {
-			case *ssa.UnOp:
-				waits = x.Op == token.ARROW && !repeats(x)
-			case *ssa.Call:
-				waits = worksAsLock(&x.Call)
-			}
-			if waits && engine.MayPrecede(w, instr, nil) {
+			if waits(w, 0) && engine.MayPrecede(w, instr, nil) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// afterEnd reports whether instr is in the case of a select statement that
+// receives the end of a goroutine:
+//
+//	case <-done:
+//		use(s.result)
+func afterEnd(instr ssa.Instruction) bool {
+	for b := instr.Block(); b.Idom() != nil; b = b.Idom() {
+		if len(b.Preds) != 1 {
+			continue
+		}
+		st := engine.SelectedCase(b.Preds[0], b)
+		if st != nil && st.Dir == types.RecvOnly && tellsEnd(st.Chan, instr.Parent()) {
+			return true
+		}
+	}
+	return false
+}
+
+// tellsEnd reports whether fn makes the channel ch, and starts a goroutine whose
+// last operation is a send on ch or a close of ch.
+func tellsEnd(ch ssa.Value, fn *ssa.Function) bool {
+	made := channelMade(ch)
+	if made == nil {
+		return false
+	}
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			start, ok := instr.(*ssa.Go)
+			if !ok {
+				continue
+			}
+			lit, ok := start.Call.Value.(*ssa.MakeClosure)
+			if !ok {
+				continue
+			}
+			for i, bound := range lit.Bindings {
+				if (bound == ch || channelMade(bound) == made) && endsWith(lit.Fn.(*ssa.Function), lit.Fn.(*ssa.Function).FreeVars[i]) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// channelMade returns the statement that makes a channel, for the channel or for a
+// variable that always holds it. It returns nil if the code does not show it.
+func channelMade(v ssa.Value) *ssa.MakeChan {
+	if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
+		v = load.X
+	}
+	if cell, ok := v.(*ssa.Alloc); ok {
+		v = nil
+		for _, ref := range *cell.Referrers() {
+			if store, ok := ref.(*ssa.Store); ok && store.Addr == cell {
+				if v != nil {
+					return nil
+				}
+				v = store.Val
+			}
+		}
+	}
+	made, _ := v.(*ssa.MakeChan)
+	return made
+}
+
+// endsWith reports whether fn sends on the channel ch, or closes it, and then
+// returns. ch is the channel or its variable.
+func endsWith(fn *ssa.Function, ch ssa.Value) bool {
+	is := func(v ssa.Value) bool {
+		load, ok := v.(*ssa.UnOp)
+		return v == ch || ok && load.Op == token.MUL && load.X == ch
+	}
+	closes := func(call *ssa.CallCommon) bool {
+		b, ok := call.Value.(*ssa.Builtin)
+		return ok && b.Name() == "close" && is(call.Args[0])
+	}
+	for _, b := range fn.Blocks {
+		told := false
+		for _, instr := range b.Instrs {
+			switch x := instr.(type) {
+			case *ssa.Send:
+				told = is(x.Chan)
+			case *ssa.Defer:
+				if closes(&x.Call) {
+					return true
+				}
+			case *ssa.Call:
+				told = closes(&x.Call)
+			case *ssa.Store, *ssa.MapUpdate, *ssa.Go:
+				told = false // the goroutine still works
+			case *ssa.Return:
+				if told {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func waits(instr ssa.Instruction, depth int) bool {
+	switch x := instr.(type) {
+	case *ssa.UnOp:
+		return x.Op == token.ARROW && !repeats(x)
+	case *ssa.Call:
+		if worksAsLock(&x.Call) {
+			return true
+		}
+		callee := x.Call.StaticCallee()
+		if callee == nil || callee.Pkg == nil || callee.Pkg != instr.Parent().Pkg || depth == maxWaitDepth {
+			return false
+		}
+		for _, b := range callee.Blocks {
+			for _, w := range b.Instrs {
+				// A wait on some paths can be for something else.
+				if waits(w, depth+1) && always(w) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// always reports whether each call of the function of instr that returns runs instr.
+func always(instr ssa.Instruction) bool {
+	for _, b := range instr.Parent().Blocks {
+		if _, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok && !instr.Block().Dominates(b) {
+			return false
+		}
+	}
+	return true
 }
 
 // worksAsLock reports whether a call can have the effect of a lock. The lock
@@ -131,7 +322,7 @@ func worksAsLock(call *ssa.CallCommon) bool {
 		switch pkg := callee.Pkg; {
 		case pkg == nil:
 		case pkg.Pkg.Path() == "sync":
-			return false
+			return name == "Wait" && callee.Signature.Recv() != nil && strings.HasSuffix(callee.Signature.Recv().Type().String(), "sync.WaitGroup")
 		case pkg.Pkg.Path() == "sync/atomic":
 			return strings.Contains(name, "Swap")
 		case pkg.Pkg.Path() == "runtime":

@@ -85,6 +85,9 @@ type checker struct {
 	// construct gives a message once.
 	reported map[reportKey]bool
 	findings []report.Finding
+
+	// misaligned holds the calls that atomic-align-32 found, by field.
+	misaligned map[string][]atomicUse
 }
 
 type reportKey struct {
@@ -98,6 +101,8 @@ func run(pass *analysis.Pass, cfg Config) (any, error) {
 		pass:     pass,
 		cfg:      cfg,
 		reported: make(map[reportKey]bool),
+
+		misaligned: make(map[string][]atomicUse),
 	}
 	if cfg.NeedsProvenance() {
 		c.prov = pass.ResultOf[provenance.Analyzer].(*provenance.Result)
@@ -149,6 +154,7 @@ func run(pass *analysis.Pass, cfg Config) (any, error) {
 			}
 		}
 	}
+	c.emitMisaligned()
 	return &Result{Findings: c.findings}, nil
 }
 

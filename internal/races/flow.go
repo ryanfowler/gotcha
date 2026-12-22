@@ -178,7 +178,7 @@ func newFlow(fn *ssa.Function, o *orders, passes func(ssa.Instruction) signals) 
 		}
 		out[b.Index] = s
 		for _, succ := range b.Succs {
-			if next := in[succ.Index] | s&without(f.left(b, succ, nil, nil)|acquiredBy(chosen(b, succ))); next != in[succ.Index] {
+			if next := in[succ.Index] | s&without(f.left(b, succ, nil, nil)|acquiredBy(engine.SelectedCase(b, succ))); next != in[succ.Index] {
 				in[succ.Index] = next
 				work = append(work, succ)
 			}
@@ -346,32 +346,6 @@ func acquiredBy(st *ssa.SelectState) channel {
 	return selectCase(st).acquire
 }
 
-// chosen returns the case of a select statement whose body the edge
-// enters, or nil.
-func chosen(from, to *ssa.BasicBlock) *ssa.SelectState {
-	branch, ok := from.Instrs[len(from.Instrs)-1].(*ssa.If)
-	if !ok || from.Succs[0] != to || from.Succs[1] == to {
-		return nil
-	}
-	cond, ok := branch.Cond.(*ssa.BinOp)
-	if !ok || cond.Op != token.EQL {
-		return nil
-	}
-	index, ok := cond.X.(*ssa.Extract)
-	if !ok || index.Index != 0 {
-		return nil
-	}
-	sel, ok := index.Tuple.(*ssa.Select)
-	if !ok {
-		return nil
-	}
-	k, ok := cond.Y.(*ssa.Const)
-	if !ok || k.Int64() < 0 || k.Int64() >= int64(len(sel.States)) {
-		return nil
-	}
-	return sel.States[k.Int64()]
-}
-
 // reaches reports whether a path from a to b avoids the channels of m
 // and does not execute the instruction birth. If b is birth, then b works
 // on a new object, and the answer is false. The path can contain the waits
@@ -383,7 +357,7 @@ func (f *flow) reaches(a, b ssa.Instruction, m channel, birth ssa.Instruction, h
 	return engine.Reaches(a, b,
 		func(instr ssa.Instruction) bool { return instr == birth || !f.passes(instr).has(m) && !h.deaf(instr) },
 		func(from, to *ssa.BasicBlock) bool {
-			if st := chosen(from, to); acquiredBy(st)&m != 0 && !h.deafCase(st) {
+			if st := engine.SelectedCase(from, to); acquiredBy(st)&m != 0 && !h.deafCase(st) {
 				return true
 			}
 			return f.left(from, to, a.Block(), nil)&m != 0 && f.left(from, to, a.Block(), h)&m != 0

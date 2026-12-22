@@ -9,6 +9,7 @@ const LOCK_RULES = [
   "write-under-rlock",
   "self-deadlock",
   "lock-order-inversion",
+  "wait-with-lock",
   "mismatched-unlock",
   "double-unlock",
   "missing-unlock",
@@ -17,6 +18,7 @@ const LOCK_RULES = [
 ];
 const LEAK_RULES = [
   "goroutine-leak",
+  "missing-signal",
   "http-body-leak",
   "resource-leak",
   "defer-in-loop",

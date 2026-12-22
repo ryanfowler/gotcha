@@ -25,6 +25,7 @@ const (
 	RuleMapAfterUnlock      = "map-use-after-unlock"
 	RuleSelfDeadlock        = "self-deadlock"
 	RuleLockOrder           = "lock-order-inversion"
+	RuleWaitWithLock        = "wait-with-lock"
 	RuleMismatchedUnlock    = "mismatched-unlock"
 	RuleDoubleUnlock        = "double-unlock"
 	RuleMissingUnlock       = "missing-unlock"
@@ -51,6 +52,7 @@ const (
 	RulePackageAppend       = "append-to-package-slice"
 	RuleWriteAfterCopy      = "write-through-shallow-copy"
 	RuleGoroutineLeak       = "goroutine-leak"
+	RuleMissingSignal       = "missing-signal"
 	RuleHTTPBodyLeak        = "http-body-leak"
 	RuleResourceLeak        = "resource-leak"
 	RuleDeferInLoop         = "defer-in-loop"
@@ -170,6 +172,9 @@ var Rules = []RuleInfo{
 	{RuleLockOrder, ModuleLocks, SeverityWarning,
 		"Two mutexes are acquired in opposite orders",
 		"Acquiring two mutexes in opposite orders in different code paths can cause an AB/BA deadlock. Establish a consistent lock acquisition order. The code can be correct if the two paths cannot run at the same time.", OnRequest},
+	{RuleWaitWithLock, ModuleLocks, SeverityError,
+		"Wait for a goroutine while holding a mutex that the goroutine needs",
+		"The function holds the mutex until the goroutine ends, and the goroutine cannot end before it gets the mutex. Release the mutex before the wait.", OnRequest},
 	{RuleMismatchedUnlock, ModuleLocks, SeverityError,
 		"Mutex released with the wrong unlock method",
 		"Calling Unlock on a mutex acquired with RLock, or RUnlock on a mutex acquired with Lock, causes a fatal runtime error. Match Lock with Unlock and RLock with RUnlock.", ByDefault},
@@ -191,6 +196,9 @@ var Rules = []RuleInfo{
 	{RuleGoroutineLeak, ModuleLeaks, SeverityError,
 		"Goroutine blocks forever on a local channel",
 		"The goroutine sends to or receives from a channel that only its caller uses, but the caller can return first (for example on a timeout or an error). For a send, buffer the channel with capacity 1. For a receive, defer the close of the channel. Or select on ctx.Done() in the goroutine.", ByDefault},
+	{RuleMissingSignal, ModuleLeaks, SeverityError,
+		"Goroutine can return without the signal that other code waits for",
+		"One path of the goroutine sends a value, closes a channel, or calls WaitGroup.Done. Another path returns without it, and the code that waits then blocks forever. Give the signal in a defer statement at the start of the goroutine.", OnRequest},
 	{RuleHTTPBodyLeak, ModuleLeaks, SeverityWarning,
 		"HTTP response body is not closed on a return path",
 		"An unclosed *http.Response.Body leaks connections, memory, and transport goroutines. Call defer resp.Body.Close() immediately after checking err == nil.", ByDefault},

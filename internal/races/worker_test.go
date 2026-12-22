@@ -92,3 +92,149 @@ func SafeCancelWithJoin() {
 	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
 	analysistest.Run(t, dir, diagOnly(a), "worker")
 }
+
+func TestRestartAndExclusiveDefer(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"restart/a.go": `package restart
+
+import "time"
+
+func run(int) error { return nil }
+
+// The goroutine ends before the function starts it again.
+func SafeRestart(stop chan struct{}) {
+	var n int
+	ended := make(chan error)
+	start := func() {
+		n++
+		go func() { ended <- run(n) }()
+	}
+	start()
+	var retry <-chan time.Time
+	for {
+		select {
+		case <-ended:
+			retry = time.After(time.Second)
+		case <-retry:
+			start()
+		case <-stop:
+			return
+		}
+	}
+}
+
+// Nothing tells that the last goroutine ended.
+func BadRestart(stop chan struct{}, retry <-chan time.Time) {
+	var n int
+	start := func() {
+		n++ // want "n is written here"
+		go func() { _ = run(n) }()
+	}
+	start()
+	for {
+		select {
+		case <-retry:
+			start()
+		case <-stop:
+			return
+		}
+	}
+}
+`,
+		"nogate/a.go": `package nogate
+
+import "time"
+
+func run(int) error { return nil }
+
+// The receive does not delay the next start.
+func Bad(stop chan struct{}, retry <-chan time.Time) {
+	var n int
+	ended := make(chan error)
+	start := func() {
+		n++ // want "n is written here"
+		go func() { ended <- run(n) }()
+	}
+	start()
+	for {
+		select {
+		case <-ended:
+		case <-retry:
+			start()
+		case <-stop:
+			return
+		}
+	}
+}
+
+// The flag tells that no goroutine runs.
+func Safe(stop chan struct{}, retry <-chan time.Time) {
+	var n int
+	ended := make(chan error)
+	running := true
+	start := func() {
+		n++
+		go func() { ended <- run(n) }()
+	}
+	start()
+	for {
+		select {
+		case <-ended:
+			running = false
+		case <-retry:
+			if !running {
+				running = true
+				start()
+			}
+		case <-stop:
+			return
+		}
+	}
+}
+`,
+		"exclusive/a.go": `package exclusive
+
+func Safe(ok bool) int {
+	ch := make(chan int, 1)
+	if ok {
+		go func() {
+			ch <- 1
+			close(ch)
+		}()
+	} else {
+		defer close(ch)
+	}
+	select {
+	case n := <-ch:
+		return n
+	default:
+	}
+	return 0
+}
+
+func Bad(ok bool) int {
+	ch := make(chan int, 1)
+	if ok {
+		defer close(ch) // want "ch is closed here"
+	}
+	go func() {
+		ch <- 1
+		close(ch)
+	}()
+	select {
+	case n := <-ch:
+		return n
+	default:
+	}
+	return 0
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true, report.RuleCloseRace: true}})
+	analysistest.Run(t, dir, diagOnly(a), "restart", "nogate", "exclusive")
+}

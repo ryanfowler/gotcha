@@ -48,11 +48,12 @@ type callHop struct {
 func (r *runner) checkDeadlocks() {
 	checkSelf := r.cfg.enabled(report.RuleSelfDeadlock)
 	checkOrder := r.cfg.enabled(report.RuleLockOrder)
+	checkWait := r.cfg.enabled(report.RuleWaitWithLock)
 	checkMismatch := r.cfg.enabled(report.RuleMismatchedUnlock)
 	checkDouble := r.cfg.enabled(report.RuleDoubleUnlock)
 	checkMissing := r.cfg.enabled(report.RuleMissingUnlock)
 	checkCondWait := r.cfg.enabled(report.RuleCondWaitUnlocked)
-	if !checkSelf && !checkOrder && !checkMismatch && !checkDouble && !checkMissing && !checkCondWait {
+	if !checkSelf && !checkOrder && !checkWait && !checkMismatch && !checkDouble && !checkMissing && !checkCondWait {
 		return
 	}
 	ds := &deadlockState{
@@ -93,8 +94,14 @@ func (r *runner) checkDeadlocks() {
 	if checkCondWait {
 		ds.checkCondWaitUnlocked()
 	}
-	if checkOrder {
-		ds.checkLockOrderInversions()
+	if checkOrder || checkWait {
+		taken := ds.takenLocks()
+		if checkOrder {
+			ds.checkLockOrderInversions(taken)
+		}
+		if checkWait {
+			ds.checkWaitsWithLock(taken)
+		}
 	}
 }
 

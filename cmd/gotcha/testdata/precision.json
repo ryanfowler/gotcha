@@ -380,24 +380,10 @@
       },
       {
         "rule": "resource-leak",
-        "file": "test/images/agnhost/port-forward-tester/portforwardtester.go",
-        "symbol": "main",
-        "code": "listener, err := net.ListenTCP(\"tcp\", addr)",
-        "why": "main never closes listener before returning."
-      },
-      {
-        "rule": "resource-leak",
         "file": "third_party/forked/go-kmsg-parser/kmsgparser/kmsgparser_linux.go",
         "symbol": "NewParser",
         "code": "f, err := os.Open(\"/dev/kmsg\")",
         "why": "If getBootTime fails, NewParser returns an error without closing f."
-      },
-      {
-        "rule": "resource-leak",
-        "file": "third_party/forked/vishhstress/stress.go",
-        "symbol": "burnCPU",
-        "code": "src, err := os.Open(\"/dev/zero\")",
-        "why": "If argCpus is 0, burnCPU spawns no goroutines and returns without closing src."
       }
     ]
   },

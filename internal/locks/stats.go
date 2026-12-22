@@ -1181,7 +1181,9 @@ func (r *runner) choosesMode(a *access, g guardID) bool {
 // lock may be the real write guard. A write whose lock state is not
 // fully known is accepted too, and so is a write to a slice element:
 // workers that each own one element can share a read lock that only
-// keeps the slice from being replaced.
+// keeps the slice from being replaced. A write to an object of a type of
+// this package behind a pointer counts only if other code makes such a write with
+// the lock held exclusively: otherwise the lock can protect only the pointer.
 func (r *runner) writeUnderRLock(f *fieldStats, a *access, writeLocks map[guardID][]*access) (guardID, bool) {
 	if a.touch.Kind != accessWrite || !a.certain() || a.touch.Element {
 		return guardID{}, false
@@ -1191,11 +1193,20 @@ func (r *runner) writeUnderRLock(f *fieldStats, a *access, writeLocks map[guardI
 		if a.guards[g].mode != facts.LockShared || a.holdsOtherExclusive(g) || r.choosesMode(a, g) {
 			continue
 		}
+		if a.touch.Pointee && r.ownObject(f) && !slices.ContainsFunc(writeLocks[g], func(o *access) bool { return o.touch.Pointee }) {
+			continue
+		}
 		if f.isInferredGuard(g) || (len(writeLocks[g]) > 0 || f.checkedBefore(a, g)) && f.everyWriteHolds(g) {
 			return g, true
 		}
 	}
 	return guardID{}, false
+}
+
+// ownObject reports whether field f points to an object of a type of this package.
+func (r *runner) ownObject(f *fieldStats) bool {
+	named, ok := types.Unalias(deref(f.v.Type())).(*types.Named)
+	return ok && named.Obj().Pkg() == r.pass.Pkg
 }
 
 // safePointeeOnlyRead reports whether a is an unlocked read of a non-exported
@@ -2018,6 +2029,9 @@ func (r *runner) reportUnlocked(s *structStats, f *fieldStats, a *access, applic
 	var beforeLock bool
 	for _, cand := range applicable {
 		l, b := r.provenUnlocked(s, f, a, cand.guard)
+		if l != nil && r.setBeforeStart(s, f, a, cand.guard) {
+			return
+		}
 		if l != nil && (locked == nil || cand.protected > ig.protected) {
 			ig, locked, beforeLock = cand, l, b
 		}

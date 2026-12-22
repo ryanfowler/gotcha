@@ -1,10 +1,10 @@
 package leaks
 
 import (
-	"go/constant"
 	"go/token"
 	"go/types"
 	"slices"
+	"sync"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -19,6 +19,9 @@ type edge = [2]*ssa.BasicBlock
 type phiScope struct {
 	phi      *ssa.Phi
 	carrying []*ssa.BasicBlock
+	// nilEdges holds the edges that the function takes only if phi is nil.
+	// It is empty if phi does not hold the resource itself.
+	nilEdges []edge
 }
 
 // ownedAction is an instruction that transitions an owned resource out of the
@@ -102,6 +105,15 @@ func (a acquisition) analyzeLeak(fn *ssa.Function) leakOutcome {
 			if _, ok := r.instr.(*ssa.Defer); ok && engine.MayPrecede(r.instr, a.call, nil) {
 				return leakOutcome{suppress: "disproven: deferred release registered", pos: r.instr.Pos()}
 			}
+		}
+	}
+	// A loop that gives the value to goroutines gives it away.
+	for _, act := range a.unknowns {
+		if !startsGoroutine(act.instr) {
+			continue
+		}
+		for _, h := range loopsThatStart(act.instr, a.call) {
+			a.addUnknown(h.Instrs[len(h.Instrs)-1], act.scope)
 		}
 	}
 	nothing := slices.Concat(a.nothing, nilCheckEdges(a.value, true), endlessEdges(fn))
@@ -317,133 +329,46 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 		}
 	}
 
-	type branchFact struct {
-		val ssa.Value
-		op  token.Token // 0 for plain bool, or token.EQL / token.LSS
-		x   ssa.Value
-		y   ssa.Value
-	}
+	before := sync.OnceValue(func() []fact { return factsBefore(a.call) })
 
-	isFloatType := func(t types.Type) bool {
-		b, ok := t.Underlying().(*types.Basic)
-		return ok && b.Info()&types.IsFloat != 0
-	}
-
-	sameOperand := func(a, b ssa.Value) bool {
-		if a == b {
-			return true
-		}
-		ca, okA := a.(*ssa.Const)
-		cb, okB := b.(*ssa.Const)
-		if !okA || !okB || !types.Identical(ca.Type(), cb.Type()) {
-			return false
-		}
-		if ca.Value == nil || cb.Value == nil {
-			return ca.Value == nil && cb.Value == nil
-		}
-		return constant.Compare(ca.Value, token.EQL, cb.Value)
-	}
-
-	sameFact := func(a, b branchFact) bool {
-		if a.op != b.op {
-			return false
-		}
-		if a.op == 0 {
-			return a.val == b.val
-		}
-		if sameOperand(a.x, b.x) && sameOperand(a.y, b.y) {
-			return true
-		}
-		if a.op == token.EQL && sameOperand(a.x, b.y) && sameOperand(a.y, b.x) {
-			return true
-		}
-		return false
-	}
-
-	// branchCond extracts a normalized (fact, tookTrue) when edge (from -> to)
-	// is a conditional branch on an immutable SSA value or non-float comparison.
-	branchCond := func(from, to *ssa.BasicBlock) (branchFact, bool, bool) {
-		if len(from.Instrs) == 0 || len(from.Succs) != 2 {
-			return branchFact{}, false, false
-		}
-		ifInstr, ok := from.Instrs[len(from.Instrs)-1].(*ssa.If)
-		if !ok {
-			return branchFact{}, false, false
-		}
-		var want bool
-		switch to {
-		case from.Succs[0]:
-			want = true
-		case from.Succs[1]:
-			want = false
-		default:
-			return branchFact{}, false, false
-		}
-		cond := ifInstr.Cond
-		for range 4 {
-			unop, ok := cond.(*ssa.UnOp)
-			if !ok || unop.Op != token.NOT {
-				break
-			}
-			cond = unop.X
-			want = !want
-		}
-		if bin, ok := cond.(*ssa.BinOp); ok && !isFloatType(bin.X.Type()) && !isFloatType(bin.Y.Type()) {
-			switch bin.Op {
-			case token.EQL:
-				return branchFact{op: token.EQL, x: bin.X, y: bin.Y}, want, true
-			case token.NEQ:
-				return branchFact{op: token.EQL, x: bin.X, y: bin.Y}, !want, true
-			case token.LSS:
-				return branchFact{op: token.LSS, x: bin.X, y: bin.Y}, want, true
-			case token.GEQ:
-				return branchFact{op: token.LSS, x: bin.X, y: bin.Y}, !want, true
-			case token.GTR:
-				return branchFact{op: token.LSS, x: bin.Y, y: bin.X}, want, true
-			case token.LEQ:
-				return branchFact{op: token.LSS, x: bin.Y, y: bin.X}, !want, true
+	// impossible reports whether the function cannot take the step from cur to
+	// succ, because of the steps before it.
+	impossible := func(cur state, succ *ssa.BasicBlock) bool {
+		// The phi holds the resource, which is not nil.
+		for i, scope := range scopes {
+			if cur.mask&(1<<i) != 0 && slices.Contains(scope.nilEdges, edge{cur.block, succ}) {
+				return true
 			}
 		}
-		return branchFact{val: cond}, want, true
-	}
-
-	factStopsAt := func(f branchFact, b *ssa.BasicBlock) bool {
-		if f.op == 0 {
-			def, ok := f.val.(ssa.Instruction)
-			return ok && def.Block() == b
-		}
-		if def, ok := f.x.(ssa.Instruction); ok && def.Block() == b {
-			return true
-		}
-		if def, ok := f.y.(ssa.Instruction); ok && def.Block() == b {
-			return true
-		}
-		return false
-	}
-
-	contradictsPath := func(cur state, succ *ssa.BasicBlock) bool {
-		fact, want, ok := branchCond(cur.block, succ)
+		after, ok := factAfter(cur.block, succ)
 		if !ok {
 			return false
 		}
-		// Walk backward along the witness path up to the definition of any
-		// operand in fact so loop iterations with fresh definitions don't
-		// falsely contradict earlier iterations.
-		child := cur
-		for {
+		// Only a fact that contradicts a branch can show that the function did
+		// not get to the call.
+		decides := a.call != nil && slices.ContainsFunc(before(), after.contradicts) && after.fixed()
+		// Walk back along the path to the block that gives a new value to an
+		// operand of the fact. An iteration of a loop does not contradict the
+		// iteration before it.
+		current := !after.newIn(cur.block)
+		known := []fact{after}
+		for child := cur; ; {
 			prev, hasPrev := parent[child]
 			if !hasPrev {
 				break
 			}
-			if prevFact, prevWant, ok := branchCond(prev.block, child.block); ok && sameFact(prevFact, fact) && prevWant != want {
-				return true
+			if earlier, ok := factAfter(prev.block, child.block); ok {
+				if current && earlier.contradicts(after) {
+					return true
+				}
+				if decides && slices.ContainsFunc(before(), earlier.contradicts) && earlier.fixed() {
+					known = append(known, earlier)
+				}
 			}
-			if factStopsAt(fact, prev.block) {
-				break
-			}
+			current = current && !after.newIn(prev.block)
 			child = prev
 		}
-		return false
+		return decides && !possibleBefore(a.call, known)
 	}
 
 	var hitUnknownPos token.Pos
@@ -485,7 +410,7 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 		}
 
 		for _, succ := range b.Succs {
-			if unreachableBlock(succ) || blocked(b, succ) || contradictsPath(cur.st, succ) {
+			if unreachableBlock(succ) || blocked(b, succ) || impossible(cur.st, succ) {
 				continue
 			}
 			nextMask := cur.st.mask
@@ -722,4 +647,19 @@ func endlessEdges(fn *ssa.Function) []edge {
 		}
 	}
 	return edges
+}
+
+// startsGoroutine reports whether instr is a go statement or makes the closure
+// of one.
+func startsGoroutine(instr ssa.Instruction) bool {
+	switch x := instr.(type) {
+	case *ssa.Go:
+		return true
+	case *ssa.MakeClosure:
+		return slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool {
+			start, ok := ref.(*ssa.Go)
+			return ok && start.Call.Value == x
+		})
+	}
+	return false
 }

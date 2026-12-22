@@ -398,7 +398,7 @@ func inspectHTTPResp(fn *ssa.Function, resp ssa.Value, acq *acquisition) (bodyVa
 				}
 				scope, existed := phiScopes[x]
 				if !existed {
-					scope = &phiScope{phi: x}
+					scope = &phiScope{phi: x, nilEdges: nilCheckEdges(x, true)}
 					phiScopes[x] = scope
 				}
 				added := false
@@ -487,7 +487,7 @@ func inspectHTTPResp(fn *ssa.Function, resp ssa.Value, acq *acquisition) (bodyVa
 				}
 				scope, existed := phiScopes[x]
 				if !existed {
-					scope = &phiScope{phi: x}
+					scope = &phiScope{phi: x, nilEdges: nilCheckEdges(x, true)}
 					phiScopes[x] = scope
 				}
 				added := false

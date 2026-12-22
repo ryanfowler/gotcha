@@ -1148,6 +1148,9 @@ func (c *checker) racesWithStarter(s *summary, g spawn, x, y access) silence {
 	if sameOnce(g.once, y.once) && g.at != y.at {
 		return silentClaim // another call of Do runs the code of y, or g does not start
 	}
+	if y.runsWithout(g) || c.restarts(s, g, x, y) {
+		return silentClaim
+	}
 	// Can an event after x be seen before y?
 	after := relevant(x.release, y)
 	if !g.leaves.has(after) || !y.enter.has(after) || !s.reaches(g.at, y.at, after, x.loc.Birth(), c.hearing(s, g)) {
@@ -1161,6 +1164,138 @@ func (c *checker) racesWithStarter(s *summary, g spawn, x, y access) silence {
 		return silentWait
 	}
 	return racy
+}
+
+// runsWithout reports whether y is in a deferred call that no run of the function
+// makes if it starts the goroutine g:
+//
+//	if ok {
+//		go func() { close(ch) }()
+//	} else {
+//		defer close(ch)
+//	}
+func (y *access) runsWithout(g spawn) bool {
+	d := y.deferred
+	return d != nil && d.Parent() == g.at.Parent() && y.at.Parent() == d.Parent() &&
+		!engine.MayPrecede(d, g.at, nil) && !engine.MayPrecede(g.at, d, nil)
+}
+
+// restarts reports whether y is in a call that starts the goroutine g again, and
+// the function gets the signal that g sends after x. The code that gets the signal
+// then changes a variable that decides the start, and the paths do not show it:
+//
+//	select {
+//	case <-ended:
+//		retry = time.After(pause)
+//	case <-retry:
+//		start()
+//	}
+func (c *checker) restarts(s *summary, g spawn, x, y access) bool {
+	if x.release&bySignal == 0 || len(y.calls) == 0 ||
+		!slices.ContainsFunc(s.spawns, func(h spawn) bool { return h.at == y.at && h.pos == g.pos }) {
+		return false
+	}
+	gets := func(ch ssa.Value, at ssa.Instruction) bool {
+		object := channelObject(ch)
+		if object == nil || !engine.MayPrecede(at, y.at, nil) {
+			return false
+		}
+		ops, _ := c.chanOps(object, false)
+		return slices.ContainsFunc(ops, func(op ssa.Instruction) bool { return op.Parent() == g.body })
+	}
+	deciders := decidersOf(y.at)
+	for _, b := range s.fn.Blocks {
+		for _, instr := range b.Instrs {
+			switch w := instr.(type) {
+			case *ssa.UnOp:
+				if w.Op == token.ARROW && gets(w.X, w) && deciders.changedAfter(w) {
+					return true
+				}
+			case *ssa.Select:
+				for _, st := range w.States {
+					if st.Dir != types.RecvOnly || !gets(st.Chan, w) {
+						continue
+					}
+					for _, arm := range s.fn.Blocks {
+						if len(arm.Preds) == 1 && engine.SelectedCase(arm.Preds[0], arm) == st && deciders.changedAfter(arm.Instrs[0]) {
+							return true
+						}
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// deciders holds the variables that decide if an instruction runs: the ones in the
+// conditions of the instruction, and in the channel of its case of a select
+// statement.
+type deciders struct {
+	at    ssa.Instruction
+	phis  map[*ssa.Phi]bool
+	cells map[ssa.Value]bool // the addresses of variables
+}
+
+func decidersOf(at ssa.Instruction) deciders {
+	d := deciders{at: at, phis: make(map[*ssa.Phi]bool), cells: make(map[ssa.Value]bool)}
+	var visit func(v ssa.Value)
+	visit = func(v ssa.Value) {
+		switch x := v.(type) {
+		case *ssa.Phi:
+			if !d.phis[x] {
+				d.phis[x] = true
+				for _, edge := range x.Edges {
+					visit(edge)
+				}
+			}
+		case *ssa.UnOp:
+			if x.Op == token.MUL {
+				d.cells[x.X] = true
+			}
+			visit(x.X)
+		case *ssa.BinOp:
+			visit(x.X)
+			visit(x.Y)
+		case *ssa.FieldAddr:
+			visit(x.X) // the channel of a timer
+		}
+	}
+	engine.Conditions(at, func(branch *ssa.If, _ bool) { visit(branch.Cond) })
+	for b := at.Block(); b.Idom() != nil; b = b.Idom() {
+		if len(b.Preds) == 1 {
+			if st := engine.SelectedCase(b.Preds[0], b); st != nil {
+				visit(st.Chan)
+			}
+		}
+	}
+	return d
+}
+
+// changedAfter reports whether the code that runs only after w changes one of the
+// variables, or contains the instruction itself.
+func (d deciders) changedAfter(w ssa.Instruction) bool {
+	if engine.Dominates(w, d.at) {
+		return true
+	}
+	for cell := range d.cells {
+		if cell.Referrers() == nil {
+			continue
+		}
+		for _, ref := range *cell.Referrers() {
+			if store, ok := ref.(*ssa.Store); ok && store.Addr == cell && (store == w || engine.Dominates(w, store)) {
+				return true
+			}
+		}
+	}
+	for phi := range d.phis {
+		for i, pred := range phi.Block().Preds {
+			if phi.Edges[i] != phi && w.Block().Dominates(pred) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // racesWithOther tells whether access x of the goroutine g can run at

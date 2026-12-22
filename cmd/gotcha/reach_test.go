@@ -97,6 +97,7 @@ func TestReach(t *testing.T) {
 		name     string
 		old, new string // a change to main.go
 		more     string // the new body of the handler show, or ""
+		peek     string // the new body of (*Store).Peek, or ""
 		trigger  string // of the finding, or "" for no finding
 		likely   bool   // the program supports the finding and does not prove it
 	}{
@@ -111,6 +112,13 @@ func TestReach(t *testing.T) {
 			trigger: "The goroutine (*demo.server).watch (through (*service.Service).Show) runs the marked code while a request for the handler (*demo.server).change (through (*service.Service).Change) changes the data."},
 		{name: "a goroutine that ends", old: `http.HandleFunc("/show", s.show)`, new: "go s.show(nil, nil)", likely: true,
 			trigger: "The goroutine (*demo.server).show runs the marked code while a request for the handler (*demo.server).change changes the data."},
+		{name: "a goroutine that waits in a callee", old: `http.HandleFunc("/show", s.show)`, new: "go s.show(nil, nil)",
+			peek: "{ drain(); return s.n }\n\nvar done = make(chan int)\n\nfunc drain() { <-done }"},
+		{name: "the end of a goroutine", old: `http.HandleFunc("/show", s.show)`, new: "go s.show(nil, nil)",
+			peek: "{\n\tdone, stop := make(chan int), make(chan int)\n\tgo func() { println(); done <- 1 }()\n\tfor {\n\t\tselect {\n\t\tcase <-done:\n\t\t\tprintln(s.n)\n\t\tcase <-stop:\n\t\t\treturn 0\n\t\t}\n\t}\n}"},
+		{name: "an event of a goroutine", old: `http.HandleFunc("/show", s.show)`, new: "go s.show(nil, nil)", likely: true,
+			peek:    "{\n\tx := 0\n\tprintln(x)\n\tdone, stop := make(chan int), make(chan int)\n\tgo func() { done <- 1; x = 1 }()\n\tfor {\n\t\tselect {\n\t\tcase <-done:\n\t\t\tprintln(s.n)\n\t\tcase <-stop:\n\t\t\treturn 0\n\t\t}\n\t}\n}",
+			trigger: "The goroutine (*demo.server).show runs the marked code while a request for the handler (*demo.server).change changes the data."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			files := maps.Clone(reachProgram)
@@ -122,6 +130,9 @@ func TestReach(t *testing.T) {
 				main = strings.Replace(main, "\"net/http\"\n", "\"net/http\"\n\t\"time\"\n", 1)
 			}
 			files["main.go"] = main
+			if tc.peek != "" {
+				files["store/store.go"] = strings.Replace(files["store/store.go"], "Peek() int { return s.n }", "Peek() int "+tc.peek, 1)
+			}
 			module(t, files)
 			// The second run gets the summaries from the cache.
 			dir := t.TempDir()
@@ -259,7 +270,7 @@ type account struct {
 	uses  int
 }
 
-type user struct{ visits, logins int }
+type user struct{ visits, logins, done, missed int }
 
 func main() {
 	s := &server{sem: sem.New(), salt: []byte(os.Args[0]), tag: []byte("tag"), users: map[string]*user{}, accounts: map[string]account{}}
@@ -271,7 +282,7 @@ func main() {
 		"/locked": s.underLock, "/sem": s.underSem, "/slot": s.underSlot, "/setup": s.setUp, "/busy": s.underFlag,
 		"/once": s.underOnce, "/atomic": s.atomic, "/new": s.fresh, "/ignored": s.ignore,
 		"/hash": s.hash, "/copied": s.hashOfCopy, "/clipped": s.clipped, "/constant": s.constant,
-		"/visit": s.visit, "/found": s.visitFound, "/copy": s.changeCopy,
+		"/visit": s.visit, "/found": s.visitFound, "/taken": s.visitTaken, "/nottaken": s.visitNotTaken, "/copy": s.changeCopy,
 		"/full": s.full, "/record": s.record, "/prepare": s.prepare,
 		"/debug": s.unlessDebug, "/empty": s.ifEmpty,
 		"/mixed": s.mixedFree, "/mixedlocked": s.mixedLocked,
@@ -390,6 +401,33 @@ func (s *server) find(name string) *user {
 	return s.users[name]
 }
 
+func (u *user) finish() { u.done++ }
+func (s *server) take(name string, u *user) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.users[name] != u {
+		return false
+	}
+	delete(s.users, name)
+	return true
+}
+func (s *server) visitTaken(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	u := s.users[r.URL.Path]
+	s.mu.Unlock()
+	if u != nil && s.take(r.URL.Path, u) {
+		u.finish()
+	}
+}
+func (u *user) miss() { u.missed++ }
+func (s *server) visitNotTaken(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	u := s.users[r.URL.Path]
+	s.mu.Unlock()
+	if u != nil && !s.take(r.URL.Path, u) {
+		u.miss()
+	}
+}
 func (s *server) visitFound(w http.ResponseWriter, r *http.Request) { s.find(r.URL.Path).logins++ }
 
 func (s *server) changeCopy(w http.ResponseWriter, r *http.Request) {
@@ -411,12 +449,13 @@ func (s *server) ignore(w http.ResponseWriter, r *http.Request) {
 	if err := json.Unmarshal([]byte(out), &rep); err != nil {
 		t.Fatalf("%v\n%s%s", err, out, errOut)
 	}
-	likely := map[string]bool{"(*State).Lazy": true, "(*server).hash": true, "(account).sum": true, "(*server).visit": true, "(*server).visitFound": true}
+	likely := map[string]bool{"(*State).Lazy": true, "(*server).hash": true, "(account).sum": true, "(*server).visit": true, "(*server).visitFound": true, "(*user).miss": true}
 	want := map[string]string{ // the function to the consequence
 		"(*server).hash":        report.ConsequenceCorruption,
 		"(account).sum":         report.ConsequenceCorruption,
 		"(*server).visit":       report.ConsequenceWrong,
 		"(*server).visitFound":  report.ConsequenceWrong,
+		"(*user).miss":          report.ConsequenceWrong,
 		"(*State).Count":        report.ConsequenceWrong,
 		"(*State).See":          report.ConsequenceCrash,
 		"(*State).Lazy":         report.ConsequenceWrong,

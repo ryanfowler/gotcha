@@ -343,7 +343,7 @@ func (h *hearing) selectPartnerPrecedesAfter(sel *ssa.Select, object ssa.Value, 
 	joinH := h.c.hearing(h.s, h.speaker)
 	for _, b := range h.s.fn.Blocks {
 		for _, succ := range b.Succs {
-			st := chosen(b, succ)
+			st := engine.SelectedCase(b, succ)
 			if st == nil || st.Dir != wantDir || channelObject(st.Chan) != object {
 				continue
 			}

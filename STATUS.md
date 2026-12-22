@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 4 of 155 default findings are in
+- gotcha is precise. In the reviewed projects, 4 of 153 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -26,7 +26,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 155 |
+| Default findings in the reviewed projects | 153 |
 | Of these, in correct code | 4 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -74,6 +74,53 @@ callback can run under a lock) also hides 2 real defects, in vitess and flipt. T
 31 new projects gave only one finding, and it was in correct code. Thus the
 precision of the final version on new projects is not known. There is no proof that it
 meets the target of 95%.
+
+### First run on unseen projects
+
+Version e690be7 ran with the default rules on 116 popular projects that no earlier version
+had seen. For 20 of them, some packages did not load. Each finding of the table was read
+in the source:
+
+| Rules | Findings | In correct code |
+| --- | --- | --- |
+| Races and locks | 59 | 8 (14%) |
+| Goroutine leaks | 12 | 0 |
+| `http-body-leak` | 69 | 1 (1%) |
+| `resource-leak` | 120 | 6 (5%) |
+
+Thus the race and lock rules do not meet the target of 5% on new code, but the leak rules
+almost do. Each of the 15 causes got a correction:
+
+- A deferred call in a branch that excludes the `go` statement (lima).
+- A function that waits for the end of a goroutine before it starts it again, or a use after
+  such a wait (mediamtx, stolon, go2rtc).
+- A function that takes the object out of a map first (docker-agent).
+- A write behind a pointer, when the read lock protects only the pointer (mongo-go-driver).
+- A field that has its value before the only goroutine that reads it starts (river).
+- A variable that holds the resource and is compared with nil (chisel, v2rayA,
+  dnscrypt-proxy).
+- The same question, such as `isTar(path)`, before the resource is opened and at the return
+  (cerbos).
+- A counted loop that starts the goroutines that use a listener (goim).
+
+Two findings of the kubernetes ledger are no longer reported, and the ledger does not
+contain them now. One is a listener in the function `main` of a command. The other is a
+file that a loop gives to its worker goroutines. The program uses both until it ends.
+
+The corrected version does not report these findings on new copies of the projects. It
+reports all their other findings. The precision of the corrected version on new
+projects is not known.
+
+`atomic-align-32` gave 99 findings, and 67 of them were in gh-ost for 14 fields. The rule
+now gives one finding for each field.
+
+Two rules are new and opt-in:
+
+- `wait-with-lock`: a function holds a mutex while it waits for a goroutine that needs the
+  same mutex. It has one finding in the local corpus, a real deadlock in consul
+  (`(*connPool).Close`).
+- `missing-signal`: a goroutine can return without the send, the close, or the call of
+  `Done` that other code waits for. It has no finding in the local corpus.
 
 ### Rules that the user names
 

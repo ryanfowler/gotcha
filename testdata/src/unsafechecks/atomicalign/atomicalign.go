@@ -42,15 +42,15 @@ var global int64
 // ---- True positives.
 
 func (b *Bad) Inc() {
-	atomic.AddInt64(&b.count, 1) // want `atomic.AddInt64 on field Bad.count, which is at offset 4 on 32-bit platforms`
+	atomic.AddInt64(&b.count, 1) // want `atomic.AddInt64 on field Bad.count, which is at offset 4 on 32-bit platforms: .* \(3 more 64-bit atomic calls use the field\)`
 }
 
 func (b *Bad) Load() int64 {
-	return atomic.LoadInt64(&b.count) // want `atomic.LoadInt64 on field Bad.count, which is at offset 4`
+	return atomic.LoadInt64(&b.count)
 }
 
 func (b *Bad) CAS(old, new int64) bool {
-	return atomic.CompareAndSwapInt64(&b.count, old, new) // want `atomic.CompareAndSwapInt64 on field Bad.count`
+	return atomic.CompareAndSwapInt64(&b.count, old, new)
 }
 
 func (o *Outer) Inc() {
@@ -59,7 +59,7 @@ func (o *Outer) Inc() {
 
 func Local() int64 {
 	var b Bad
-	atomic.StoreInt64(&b.count, 1) // want `atomic.StoreInt64 on field Bad.count`
+	atomic.StoreInt64(&b.count, 1)
 	return b.count
 }
 

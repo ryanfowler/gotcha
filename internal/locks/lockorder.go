@@ -45,9 +45,10 @@ type lockOrder struct {
 type ownedLock struct{ id, name string }
 
 // takenLock is a lock that a function takes, itself or in a function that it
-// calls. key is in the frame of the function.
+// calls. key is in the frame of the function. It can also be a signal that the
+// function waits for; then local is set for a signal in a local variable.
 type takenLock struct {
-	key  engine.LockKey
+	signal
 	mode facts.LockMode
 	pos  token.Pos
 	// released holds the locks that the function possibly releases before.
@@ -90,17 +91,17 @@ func passes(call *ssa.CallCommon, callee *ssa.Function, flags []boolArg) bool {
 
 // covers reports whether t blocks each goroutine that o blocks.
 func (t takenLock) covers(o takenLock) bool {
-	return t.key == o.key && (t.mode == o.mode || t.mode == facts.LockExclusive) &&
+	return t.signal == o.signal && (t.mode == o.mode || t.mode == facts.LockExclusive) &&
 		!slices.ContainsFunc(t.released, func(k engine.LockKey) bool { return !slices.Contains(o.released, k) }) &&
 		!slices.ContainsFunc(t.when, func(f boolArg) bool { return !slices.Contains(o.when, f) })
 }
 
-func (ds *deadlockState) checkLockOrderInversions() {
+func (ds *deadlockState) checkLockOrderInversions(taken []blocking) {
 	sched := ds.r.schedule()
 	type pair struct{ from, to string }
 	byPair := make(map[pair][]*lockOrder)
 	outer := callerGates{sched, make(map[*ssa.Function]map[string]facts.LockMode)}
-	for _, o := range ds.lockOrders() {
+	for _, o := range lockOrders(taken) {
 		addGates(o.gates, outer.of(o.fn))
 		delete(o.gates, o.from.id)
 		delete(o.gates, o.to.id)
@@ -161,44 +162,90 @@ func canBlockEachOther(sched *schedule, a, b *lockOrder) bool {
 		!distinctLockInstances(sched, a, b)
 }
 
+// blocking is a place where a function can block: it takes a lock, or waits for a
+// goroutine. The function does it itself, or a function that instr calls does.
+type blocking struct {
+	in    *lockset.FuncInfo
+	at    lockset.Point // the lock state at instr
+	on    takenLock     // in the frame of in
+	instr ssa.Instruction
+	// callee is nil if instr itself blocks.
+	callee *ssa.Function
+}
+
 // lockOrders returns the places of the package that get a lock while they hold
 // another one.
-func (ds *deadlockState) lockOrders() []*lockOrder {
+func lockOrders(taken []blocking) []*lockOrder {
 	var out []*lockOrder
-	add := func(fi *lockset.FuncInfo, at lockset.Point, taken takenLock, instr ssa.Instruction, callee *ssa.Function) {
-		to, ok := ownerOf(fi.Fn, taken.key)
-		if _, again := at.Locks[taken.key]; !ok || again {
-			return
+	for _, b := range taken {
+		fn := b.in.Fn
+		to, ok := ownerOf(fn, b.on.key)
+		if _, again := b.at.Locks[b.on.key]; !ok || again {
+			continue
 		}
-		held := slices.SortedFunc(maps.Keys(at.Locks), func(a, b engine.LockKey) int { return strings.Compare(a.String(), b.String()) })
-		for _, k := range held {
-			from, ok := ownerOf(fi.Fn, k)
-			// The caller that took the lock has the same order at its call.
-			if !ok || from == to || !at.Held.MustLocal(k) || !validOrderPair(k, taken.key) || slices.Contains(taken.released, k) {
+		for _, k := range b.ownLocks() {
+			from, ok := ownerOf(fn, k)
+			if !ok || from == to || !validOrderPair(k, b.on.key) {
 				continue
 			}
 			o := &lockOrder{
-				from: from, to: to, fromMode: at.Locks[k], toMode: taken.mode, paramIdx: -1,
-				gates: gatesAt(fi, at), fn: fi.Fn, instr: instr, callee: callee, taken: taken.pos,
+				from: from, to: to, fromMode: b.at.Locks[k], toMode: b.on.mode, paramIdx: -1,
+				gates: gatesAt(b.in, b.at), fn: fn, instr: b.instr, callee: b.callee, taken: b.on.pos,
 			}
-			if i := k.ParamIdx; k.Origin == engine.LockOriginParamField && taken.key.Origin == engine.LockOriginParamField &&
-				isValueLockPath(fi.Fn, i, k.FieldPath) && isValueLockPath(fi.Fn, i, taken.key.FieldPath) {
+			if i := k.ParamIdx; k.Origin == engine.LockOriginParamField && b.on.key.Origin == engine.LockOriginParamField &&
+				isValueLockPath(fn, i, k.FieldPath) && isValueLockPath(fn, i, b.on.key.FieldPath) {
 				o.paramIdx = i
 			}
 			out = append(out, o)
 		}
 	}
+	return out
+}
 
-	type step struct {
-		fn    *ssa.Function
-		taken takenLock
+// ownLocks returns the locks that the function took itself and still holds when it
+// blocks. The caller that took another lock has the same place at its call.
+func (b *blocking) ownLocks() []engine.LockKey {
+	var out []engine.LockKey
+	for k := range b.at.Locks {
+		if b.at.Held.MustLocal(k) && !slices.Contains(b.on.released, k) {
+			out = append(out, k)
+		}
 	}
-	var work []step
+	slices.SortFunc(out, func(a, b engine.LockKey) int { return strings.Compare(a.String(), b.String()) })
+	return out
+}
+
+// takenLocks returns the places of the package that take a lock.
+func (ds *deadlockState) takenLocks() []blocking {
+	return ds.blockings(func(fi *lockset.FuncInfo) []blocking {
+		var out []blocking
+		for _, acq := range fi.Acquires {
+			if !acq.InInit && !acq.Private {
+				at := lockset.Point{Locks: acq.Locks, Maybe: acq.Maybe, Held: acq.HeldState()}
+				out = append(out, blocking{in: fi, at: at, on: takenLock{signal: signal{key: acq.Key}, mode: acq.Mode, pos: acq.Pos}, instr: acq.Instr})
+			}
+		}
+		return out
+	})
+}
+
+// blockings returns the places that direct finds in each function, and the calls
+// in the package that lead to them.
+func (ds *deadlockState) blockings(direct func(*lockset.FuncInfo) []blocking) []blocking {
+	var out, work []blocking
 	known := make(map[*ssa.Function][]takenLock)
-	follow := func(fn *ssa.Function, t takenLock) {
-		if len(known[fn]) < maxTaken && !slices.ContainsFunc(known[fn], func(k takenLock) bool { return k.covers(t) }) {
+	add := func(b blocking) {
+		out = append(out, b)
+		released, all := b.at.Held.MayRelease()
+		if all {
+			return
+		}
+		t := b.on
+		t.released, t.when = append(t.released, released...), flagsFor(b.instr)
+		if fn := b.in.Fn; len(known[fn]) < maxTaken && !slices.ContainsFunc(known[fn], func(k takenLock) bool { return k.covers(t) }) {
 			known[fn] = append(known[fn], t)
-			work = append(work, step{fn, t})
+			b.on = t
+			work = append(work, b)
 		}
 	}
 	type caller struct {
@@ -223,39 +270,32 @@ func (ds *deadlockState) lockOrders() []*lockOrder {
 				}
 			}
 		}
-		for _, acq := range fi.Acquires {
-			if acq.InInit || acq.Private {
-				continue
-			}
-			t := takenLock{key: acq.Key, mode: acq.Mode, pos: acq.Pos}
-			add(fi, lockset.Point{Locks: acq.Locks, Maybe: acq.Maybe, Held: acq.HeldState()}, t, acq.Instr, nil)
-			if released, all := acq.HeldState().MayRelease(); !all {
-				t.released, t.when = released, flagsFor(acq.Instr)
-				follow(fi.Fn, t)
-			}
+		for _, b := range direct(fi) {
+			add(b)
 		}
 	}
 	for len(work) > 0 {
-		s := work[0]
+		b := work[0]
 		work = work[1:]
-		for _, c := range callers[s.fn] {
+		fn := b.in.Fn
+		for _, c := range callers[fn] {
 			call := c.site.Instr.Common()
-			key, ok := lockset.KeyInCaller(s.taken.key, call, s.fn, c.in.Fn)
-			if !ok || !passes(call, s.fn, s.taken.when) {
+			on, ok := b.on.signal, true
+			if on.local != nil {
+				ok = fn.Parent() != nil // a literal shares the variable
+			} else {
+				on.key, ok = lockset.KeyInCaller(on.key, call, fn, c.in.Fn)
+			}
+			if !ok || !passes(call, fn, b.on.when) {
 				continue
 			}
-			t := takenLock{key: key, mode: s.taken.mode, pos: s.taken.pos, when: flagsFor(c.site.Instr)}
-			for _, k := range s.taken.released {
-				if k, ok := lockset.KeyInCaller(k, call, s.fn, c.in.Fn); ok {
+			t := takenLock{signal: on, mode: b.on.mode, pos: b.on.pos}
+			for _, k := range b.on.released {
+				if k, ok := lockset.KeyInCaller(k, call, fn, c.in.Fn); ok {
 					t.released = append(t.released, k)
 				}
 			}
-			at := c.in.AtCall(c.site)
-			add(c.in, at, t, c.site.Instr, s.fn)
-			if released, all := at.Held.MayRelease(); !all {
-				t.released = append(t.released, released...)
-				follow(c.in.Fn, t)
-			}
+			add(blocking{in: c.in, at: c.in.AtCall(c.site), on: t, instr: c.site.Instr, callee: fn})
 		}
 	}
 	return out

@@ -600,6 +600,43 @@ func (r *runner) setBefore(s *structStats, f *fieldStats, a *access, g guardID) 
 	return false
 }
 
+// setBeforeStart reports whether field f has its final value at access a: only
+// goroutines run a, and the one function that assigns the field, with lock g held
+// and only if it has no value, starts them after that:
+//
+//	if d.timer == nil {
+//		d.timer = time.NewTimer(d.period)
+//	}
+//	go d.wait()
+func (r *runner) setBeforeStart(s *structStats, f *fieldStats, a *access, g guardID) bool {
+	if a.touch.Kind == accessWrite || f.v.Exported() && s.obj.Exported() || r.structHasWholeStore(s.obj.Type()) || r.addressTaken(f.v) {
+		return false
+	}
+	var check *ssa.BasicBlock
+	for _, o := range f.accesses {
+		t := o.touch
+		if t.Kind != accessWrite || t.Contents || t.Private || t.InTest && !r.cfg.IncludeTests {
+			continue
+		}
+		store, ok := t.At().(*ssa.Store)
+		if _, holds := o.guards[g]; !ok || !holds || check != nil ||
+			!onlyIfZero(store, func(fa *ssa.FieldAddr) bool { return fa.X == t.Addr.X && fa.Field == t.Addr.Field }) {
+			return false
+		}
+		check = store.Block().Idom()
+	}
+	if check == nil {
+		return false
+	}
+	sched := r.schedule()
+	runs := sched.roots(a.touch.At(), anyRoot)
+	return len(runs) > 0 && !slices.ContainsFunc(runs, func(run root) bool {
+		return !run.started || slices.ContainsFunc(sched.starts[run.fn], func(site *lockset.CallSite) bool {
+			return site.Caller != check.Parent() || !check.Dominates(site.Instr.Block())
+		})
+	})
+}
+
 // sameReceiver reports whether site calls a method of the object of access a.
 func sameReceiver(site *lockset.CallSite, a *access) bool {
 	args := site.Instr.Common().Args

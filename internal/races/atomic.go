@@ -939,7 +939,7 @@ func (c *checker) condDependsOnSignal(f *flow, v ssa.Value, depth int) bool {
 				continue
 			}
 			last := pred.Instrs[len(pred.Instrs)-1]
-			s := f.freeAt(last) & f.passes(last) & without(f.left(pred, x.Block(), nil, nil)|acquiredBy(chosen(pred, x.Block())))
+			s := f.freeAt(last) & f.passes(last) & without(f.left(pred, x.Block(), nil, nil)|acquiredBy(engine.SelectedCase(pred, x.Block())))
 			if s.has(bySignal) {
 				seenFree = true
 			} else {

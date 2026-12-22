@@ -1,0 +1,247 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+func TestMissingSignal(t *testing.T) {
+	runRule(t, report.RuleMissingSignal, `package p
+
+import (
+	"errors"
+	"log"
+	"os"
+	"sync"
+)
+
+func work() (int, error) { return 0, errors.New("x") }
+
+func BadSend() int {
+	ch := make(chan int)
+	go func() {
+		n, err := work()
+		if err != nil {
+			return // want "can return here without a value on ch, and the wait at p.go:21 then blocks forever"
+		}
+		ch <- n
+	}()
+	return <-ch
+}
+
+func GoodAdd() {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		if _, err := work(); err != nil {
+			wg.Add(-1)
+			return
+		}
+		wg.Done()
+	}()
+	wg.Wait()
+}
+
+func BadAdd() {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		if _, err := work(); err != nil {
+			wg.Add(1)
+			return // want "can return here without WaitGroup.Done"
+		}
+		wg.Done()
+	}()
+	wg.Wait()
+}
+
+func BadExamine(fail bool) int {
+	ch := make(chan int)
+	go func() {
+		if ch != nil && len(ch) == 0 && fail {
+			return // want "can return here without a value on ch"
+		}
+		ch <- 1
+	}()
+	return <-ch
+}
+
+func GoodSend() int {
+	ch := make(chan int)
+	go func() {
+		n, err := work()
+		if err != nil {
+			ch <- -1
+			return
+		}
+		ch <- n
+	}()
+	return <-ch
+}
+
+func GoodDeferClose() int {
+	ch := make(chan int)
+	go func() {
+		defer close(ch)
+		n, err := work()
+		if err != nil {
+			return
+		}
+		ch <- n
+	}()
+	return <-ch
+}
+
+// The process ends.
+func GoodFatal() int {
+	ch := make(chan int)
+	go func() {
+		n, err := work()
+		if err != nil {
+			log.Fatal(err)
+		}
+		if n == 1 {
+			os.Exit(1)
+		}
+		ch <- n
+	}()
+	return <-ch
+}
+
+func GoodSelect(stop chan int) int {
+	ch := make(chan int)
+	go func() {
+		n, err := work()
+		if err != nil {
+			return
+		}
+		ch <- n
+	}()
+	select {
+	case n := <-ch:
+		return n
+	case <-stop:
+		return 0
+	}
+}
+
+// The first iteration always gives the signal.
+func GoodLoop() {
+	ch := make(chan int)
+	go func() {
+		for i := 0; i < 3; i++ {
+			if i == 0 {
+				close(ch)
+			}
+			_, _ = work()
+		}
+	}()
+	<-ch
+}
+
+func BadRange() (sum int) {
+	ch := make(chan int)
+	go func() {
+		for range 3 {
+			n, err := work()
+			if err != nil {
+				return // want "can return here without the close of ch"
+			}
+			ch <- n
+		}
+		close(ch)
+	}()
+	for n := range ch {
+		sum += n
+	}
+	return sum
+}
+
+// The condition that starts the wait can be the one that the goroutine checks.
+func GoodCondition(ok bool) int {
+	ch := make(chan int)
+	go func() {
+		if !ok {
+			return
+		}
+		ch <- 1
+	}()
+	if ok {
+		return <-ch
+	}
+	return 0
+}
+
+func BadDone(xs []int) {
+	var wg sync.WaitGroup
+	for range xs {
+		wg.Add(1)
+		go func() {
+			if _, err := work(); err != nil {
+				return // want "can return here without WaitGroup.Done"
+			}
+			wg.Done()
+		}()
+	}
+	wg.Wait()
+}
+
+func GoodDone(xs []int) {
+	var wg sync.WaitGroup
+	for range xs {
+		wg.Add(1)
+		go func() {
+			if _, err := work(); err != nil {
+				wg.Done()
+				return
+			}
+			wg.Done()
+		}()
+	}
+	wg.Wait()
+}
+
+type S struct{ wg sync.WaitGroup }
+
+func (s *S) fail(err error) {
+	log.Print(err)
+	s.wg.Done()
+}
+
+func (s *S) GoodHelper() {
+	s.wg.Add(1)
+	go func() {
+		if _, err := work(); err != nil {
+			s.fail(err)
+			return
+		}
+		s.wg.Done()
+	}()
+}
+
+func (s *S) run() {
+	if _, err := work(); err != nil {
+		return // want "can return here without WaitGroup.Done"
+	}
+	s.wg.Done()
+}
+
+func (s *S) Start() {
+	s.wg.Add(1)
+	go s.run()
+}
+
+// Each job has its own call of Done.
+func GoodJobs(jobs chan int) {
+	var wg sync.WaitGroup
+	wg.Add(cap(jobs))
+	go func() {
+		for range jobs {
+			wg.Done()
+		}
+	}()
+	wg.Wait()
+}
+`)
+}

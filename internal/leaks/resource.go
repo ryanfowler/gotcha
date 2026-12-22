@@ -101,7 +101,7 @@ var acquirers = map[string]*resource{
 func (c *checker) checkResources() {
 	for _, fn := range c.prog.Funcs {
 		// The files of a command close when the command stops.
-		if fn.Name() == "main" && fn.Parent() == nil && c.pass.Pkg.Name() == "main" {
+		if fn.Name() == "main" && fn.Parent() == nil && fn.Signature.Recv() == nil {
 			continue
 		}
 		for _, b := range fn.Blocks {
@@ -242,6 +242,9 @@ func (u *resourceUses) visit(v ssa.Value, own bool) {
 			scope, existed := u.phiScopes[x]
 			if !existed {
 				scope = &phiScope{phi: x}
+				if own {
+					scope.nilEdges = nilCheckEdges(x, true)
+				}
 				u.phiScopes[x] = scope
 			}
 			added := false

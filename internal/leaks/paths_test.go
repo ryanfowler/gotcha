@@ -1,0 +1,329 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// TestImpossiblePaths has paths that no run of the program takes.
+func TestImpossiblePaths(t *testing.T) {
+	runRule(t, report.RuleResourceLeak, `package p
+
+import (
+	"errors"
+	"io"
+	"net"
+	"os"
+	"strings"
+)
+
+func isTar(path string) bool { return strings.HasSuffix(path, ".tar") }
+func isZip(path string) bool { return strings.HasSuffix(path, ".zip") }
+
+type exporter struct{ w io.Writer }
+
+// The code creates the file only for the cases that return it.
+func GoodSameQuestions(path string) (*exporter, error) {
+	var file io.WriteCloser
+	var err error
+	if isTar(path) || isZip(path) {
+		if file, err = os.Create(path); err != nil {
+			return nil, err
+		}
+	}
+	switch {
+	case isTar(path):
+		return &exporter{file}, nil
+	case isZip(path):
+		return &exporter{file}, nil
+	}
+	return &exporter{}, nil
+}
+
+func BadThirdCase(path string, other bool) (*exporter, error) {
+	var file io.WriteCloser
+	var err error
+	if isTar(path) || isZip(path) || other {
+		if file, err = os.Create(path); err != nil { // want "is not closed if the function returns"
+			return nil, err
+		}
+	}
+	switch {
+	case isTar(path):
+		return &exporter{file}, nil
+	case isZip(path):
+		return &exporter{file}, nil
+	}
+	return &exporter{}, nil
+}
+
+func BadOtherPath(a, b string) error {
+	var file io.WriteCloser
+	var err error
+	if isTar(a) {
+		if file, err = os.Create(a); err != nil { // want "is not closed if the function returns"
+			return err
+		}
+	}
+	if isTar(b) {
+		return file.Close()
+	}
+	return nil
+}
+
+func GoodSameFlag(name string) error {
+	var f *os.File
+	if name != "" {
+		var err error
+		if f, err = os.Create(name); err != nil {
+			return err
+		}
+	}
+	println("work")
+	if name != "" {
+		return f.Close()
+	}
+	return nil
+}
+
+func next() string { return os.Getenv("X") }
+
+// Each iteration has a new name.
+func BadFlagOfIteration() error {
+	var f *os.File
+	for {
+		name := next()
+		if name == "" {
+			return nil
+		}
+		var err error
+		if f, err = os.Create(name); err != nil { // want "is not closed if the function returns"
+			return err
+		}
+		if name == "last" {
+			return f.Close()
+		}
+	}
+}
+
+// The variable holds the connection, so it is not nil.
+func GoodNilCheck(udp bool, addr string, accept func() error) error {
+	var dst net.Conn
+	if !udp {
+		c, err := net.Dial("tcp", addr)
+		if err != nil {
+			return err
+		}
+		dst = c
+	}
+	if err := accept(); err != nil {
+		if dst != nil {
+			dst.Close()
+		}
+		return err
+	}
+	if dst != nil {
+		return dst.Close()
+	}
+	return nil
+}
+
+func BadNilCheck(udp bool, addr string, accept func() error) error {
+	var dst net.Conn
+	if !udp {
+		c, err := net.Dial("tcp", addr) // want "is not closed if the function returns"
+		if err != nil {
+			return err
+		}
+		dst = c
+	}
+	if err := accept(); err != nil {
+		if dst == nil {
+			return errors.New("no connection")
+		}
+		return err
+	}
+	if dst != nil {
+		return dst.Close()
+	}
+	return nil
+}
+
+func GoodEither(addr string, a, b bool) error {
+	either := a || b
+	var dst net.Conn
+	if !either {
+		c, err := net.Dial("tcp", addr)
+		if err != nil {
+			return err
+		}
+		dst = c
+	}
+	if b {
+		return nil
+	}
+	if either {
+		return nil
+	}
+	return dst.Close()
+}
+
+func BadEither(addr string, a, b bool) error {
+	either := a && b
+	var dst net.Conn
+	if !either {
+		c, err := net.Dial("tcp", addr) // want "is not closed if the function returns"
+		if err != nil {
+			return err
+		}
+		dst = c
+	}
+	if b {
+		return nil
+	}
+	if either {
+		return nil
+	}
+	return dst.Close()
+}
+
+func GoodSetToNil(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		f = nil
+	}
+	if f != nil {
+		println("read")
+		f.Close()
+	}
+	return nil
+}
+`)
+}
+
+func TestMainMethod(t *testing.T) {
+	runRule(t, report.RuleResourceLeak, `package p
+
+import "os"
+
+// A command that another package registers.
+func main() {
+	if f, err := os.Open("x"); err == nil {
+		println(f.Name())
+	}
+}
+
+type worker struct{}
+
+func (worker) main() {
+	if f, err := os.Open("x"); err == nil { // want "is not closed if the function returns"
+		println(f.Name())
+	}
+}
+`)
+}
+
+// TestLoopStartsGoroutines has loops that start goroutines for a resource.
+func TestLoopStartsGoroutines(t *testing.T) {
+	runRule(t, report.RuleResourceLeak, `package p
+
+import (
+	"net"
+	"os"
+)
+
+func accept(l net.Listener) {
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		c.Close()
+	}
+}
+
+func GoodWorkers(n int, addrs []string) error {
+	for _, addr := range addrs {
+		l, err := net.Listen("tcp", addr)
+		if err != nil {
+			return err
+		}
+		for i := 0; i < n; i++ {
+			go accept(l)
+		}
+	}
+	return nil
+}
+
+func GoodWorkerClosures(n int, addr string) error {
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	for i := 0; i < n; i++ {
+		go func() { accept(l) }()
+	}
+	return nil
+}
+
+func BadBeforeWorkers(n int, addr string) error {
+	l, err := net.Listen("tcp", addr) // want "is not closed if the function returns"
+	if err != nil {
+		return err
+	}
+	if n > 10 {
+		return os.ErrInvalid
+	}
+	for i := 0; i < n; i++ {
+		go accept(l)
+	}
+	return nil
+}
+
+func BadOneWorker(start bool, addr string) error {
+	l, err := net.Listen("tcp", addr) // want "is not closed if the function returns"
+	if err != nil {
+		return err
+	}
+	if start {
+		go accept(l)
+	}
+	return nil
+}
+`)
+}
+
+func TestNilResponse(t *testing.T) {
+	runRule(t, report.RuleHTTPBodyLeak, `package p
+
+import "net/http"
+
+func GoodRetry(c, other *http.Client, req *http.Request) (int, error) {
+	resp, err := c.Do(req)
+	if err != nil {
+		resp, err = other.Do(req)
+	}
+	status := 0
+	if resp != nil {
+		defer resp.Body.Close()
+		status = resp.StatusCode
+	}
+	if err != nil {
+		return 0, err
+	}
+	return status, nil
+}
+
+func BadRetry(c, other *http.Client, req *http.Request) (int, error) {
+	resp, err := c.Do(req) // want "is not closed before returning"
+	if err != nil {
+		resp, err = other.Do(req)
+	}
+	if resp == nil {
+		return 0, err
+	}
+	return resp.StatusCode, nil
+}
+`)
+}

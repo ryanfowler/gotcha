@@ -157,6 +157,7 @@ var ruleImpacts = map[string]ruleImpact{
 	RuleWriteUnderRLock:     {ConsequenceWrong, "Two goroutines hold the read lock at the same time, and one of them does the marked write.", assumesReaders},
 	RuleSelfDeadlock:        {ConsequenceDeadlock, triggerPath, ""},
 	RuleLockOrder:           {ConsequenceDeadlock, "Each of two goroutines holds one of the locks and waits for the other.", "The two paths can run at the same time, for the same two locks."},
+	RuleWaitWithLock:        {ConsequenceDeadlock, "The function waits while the goroutine tries to take the mutex.", "The goroutine is still running at the wait and can reach the marked place."},
 	RuleMismatchedUnlock:    {ConsequenceCrash, triggerPath, ""},
 	RuleDoubleUnlock:        {ConsequenceCrash, triggerPath, ""},
 	RuleMissingUnlock:       {ConsequenceDeadlock, "The function takes the marked return, and then code locks the mutex again.", ""},
@@ -186,6 +187,7 @@ var ruleImpacts = map[string]ruleImpact{
 	RuleCgoNestedPtr:     {ConsequenceCrash, "The program does the marked call to C.", ""},
 
 	RuleGoroutineLeak: {ConsequenceLeak, "The function takes the marked return. Each such call leaves a goroutine.", ""},
+	RuleMissingSignal: {ConsequenceDeadlock, "The goroutine takes the marked return, and other code waits for its signal.", "The goroutine can take the marked return while the other code waits."},
 	RuleHTTPBodyLeak:  {ConsequenceLeak, "The request succeeds, and the function takes the marked return. Each such call keeps one connection.", "The response has a body."},
 	RuleResourceLeak:  {ConsequenceLeak, "The function gets the resource, and takes the marked return. Each such call keeps one open. The garbage collector can close a file later, but it does not close a database resource.", ""},
 	RuleDeferInLoop:   {ConsequenceLeak, "The loop runs many times before the function returns.", "The loop runs many times."},
