@@ -216,6 +216,13 @@ func (s *server) canceled(st store) error {
 	return s.finish(ctx, st) // want "calls finish with a context that ended"
 }
 
+// Correct: the server stops at once.
+func (s *server) stopNow() {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	s.srv.Shutdown(ctx)
+}
+
 func (s *server) finish(ctx context.Context, st store) error { return st.Save(ctx, 1) }
 
 func (s *server) canceledUnused(st store) error {

@@ -246,7 +246,7 @@ func lastEnding(ctx ssa.Value, instr ssa.Instruction) (ending, bool) {
 				}
 				if endsGroup(x, made) {
 					why = "Wait ends the context of the group"
-				} else if cancels(x, made) {
+				} else if cancels(x, made) && usedBefore(ctx, x) {
 					why = "this call cancels the context"
 				}
 			}
@@ -326,6 +326,21 @@ func sameContext(a, b ssa.Value) bool {
 	return ok && also && calleeOf(&x.Call) != nil && calleeOf(&x.Call).Name() == "Context" && calleeOf(&x.Call) == calleeOf(&y.Call) &&
 		sameOrigin(origin(x.Call.Value), origin(y.Call.Value)) &&
 		slices.EqualFunc(x.Call.Args, y.Call.Args, func(a, b ssa.Value) bool { return sameOrigin(origin(a), origin(b)) })
+}
+
+// usedBefore reports whether the function uses ctx before the instruction end. If not, the
+// function ends the context on purpose, so that the next call does not wait.
+func usedBefore(ctx ssa.Value, end ssa.Instruction) bool {
+	return slices.ContainsFunc(*ctx.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.DebugRef:
+			return false
+		case *ssa.Store:
+			cell, ok := x.Addr.(*ssa.Alloc)
+			return x.Val == ctx && ok && usedBefore(cell, end)
+		}
+		return ref.Parent() == end.Parent() && engine.MayPrecede(ref, end, nil)
+	})
 }
 
 // endsGroup reports whether call is the Wait of the group that the call made gives.
