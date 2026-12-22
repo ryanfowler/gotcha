@@ -606,6 +606,13 @@
         "symbol": "(*pushJobs).status:pushJobs.jobs",
         "code": "statuses := make([]contentStatus, 0, len(p.jobs))",
         "why": "status reads the length of p.jobs before it locks the mutex. add appends to p.jobs with the lock held."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "daemon/containerd/migration/migration.go",
+        "symbol": "(*LayerMigrator).MigrateTocontainerd",
+        "code": "ts, err := l.TarStream()",
+        "why": "If content.Writer fails, the function returns and does not close the stream of the layer."
       }
     ]
   },
@@ -1157,6 +1164,13 @@
         "symbol": "newEtcd3Backend",
         "code": "etcd, err := clientv3.New(cfg)",
         "why": "If the timeout or the sync setting is not correct, or if Sync fails, the function returns and does not close the client."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "physical/alicloudoss/alicloudoss.go",
+        "symbol": "(*AliCloudOSSBackend).Get",
+        "code": "object, err := bucket.GetObject(key)",
+        "why": "The function reads the object and returns. No code closes it, so an error of io.Copy keeps the connection."
       }
     ]
   },

@@ -345,6 +345,12 @@ an embedded interface (nocalhost, rack), and a function that always returns nil 
 the other findings, 1 is in correct code: plik ignores the connection of a call of `Dial`
 that always fails.
 
+`resource-leak` also knows the readers that other code opens: a call of a function of a
+different package, or of an interface method, that returns an `io.ReadCloser` and an error.
+Examples are the log of a container and an object in a store. On 11 local projects and
+about 100 projects of the earlier first runs, this gave 28 findings, and none is in correct
+code.
+
 A rule for a semaphore slot or a `WaitGroup` count that one path does not give back had 1
 finding on about 180 local and unseen projects, and it was in correct code. Thus gotcha
 does not have this rule.
