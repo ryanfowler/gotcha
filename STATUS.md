@@ -195,11 +195,52 @@ new first run can show the new rate. The causes are:
 - A helper that gets the method `HEAD` as an argument (overseer).
 - A `WaitGroup` that a pointer field holds (kube-router).
 
+A fifth first run, with the version after those corrections, used 130 other projects. The
+analysis gave a report for 122 of them:
+
+| Rules | Findings | In correct code | Not certain |
+| --- | --- | --- | --- |
+| `request-race` | 25 | 4 (16%) | 1 |
+| Other races and locks | 27 | 2 (7%) | 1 |
+| Goroutine leaks | 5 | 0 | 0 |
+| `http-body-leak` | 28 | 0 | 0 |
+| `resource-leak` | 59 | 4 (7%) | 1 |
+| `atomic-align-32` | 77 | 0 | 0 |
+| `defer-in-loop`, `legacy-header` | 2 | 0 | 0 |
+| `shutdown-without-wait` (opt-in) | 3 | 1 | 0 |
+| `missing-signal`, `write-through-shallow-copy` (opt-in) | 4 | 4 | 0 |
+| `lazy-init-race`, `lock-order-inversion` (opt-in) | 2 | 2 | 0 |
+
+The rate of the race and lock rules fell from 24% (23 of 97) to 12% (6 of 52). This is
+still more than the target of 5%. One project (gopkg) has 47 of the `atomic-align-32`
+findings, in copies of one type. These causes got a correction:
+
+- A response object that is a request handler, and that the code makes for one request.
+  The code calls the function that makes it through a table (snapd).
+- A goroutine that closes the channel in its own field. The other code changes the field
+  only after it receives from the channel (scion).
+- A variable that a function literal captures, and that is nil only if no file is open
+  (b4, agentmesh, scion).
+- A setup function that gives a value to the field that a request sets only if it has no
+  value (scion).
+- A `WaitGroup` that the code puts in a struct for another function (aistore).
+- A context that the code cancels directly after it makes it, to stop a server immediately
+  (trickster).
+
+These wrong findings stay:
+
+- `request-race` reports a new object if other requests can later get the same type from a
+  map (aistore, 2 findings).
+- `unlocked-access-outlier` reports a read in an assertion that always fails (aistore).
+- `write-through-shallow-copy` does not know that the original is a private copy (fluid, 2
+  findings).
+- `lock-order-inversion` does not know that a process has only one of two roles (aistore).
+
 A rule for a semaphore slot or a `WaitGroup` count that one path does not give back had 1
 finding on about 180 local and unseen projects, and it was in correct code. Thus gotcha
 does not have this rule.
 
-Three rules are new and opt-in:
+Three rules of this work are opt-in:
 
 - `wait-with-lock`: a function holds a mutex while it waits for a goroutine that needs the
   same mutex. It has one finding in the local corpus, a real deadlock in consul
