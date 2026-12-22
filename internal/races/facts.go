@@ -171,13 +171,18 @@ func (c *checker) exportFacts() {
 					})
 				}
 			}
+			for _, o := range s.onces {
+				if once := encodeOnce(fn, nil, &o.loc); !once.Unknown && s.alwaysRuns(o.at) && !slices.Contains(rs.Onces, *once) {
+					rs.Onces = append(rs.Onces, *once)
+				}
+			}
 			if hasCallbackParam(fn) {
 				rs.Callbacks = c.encodeCallbacks(s)
 			}
 		}
 		if rs.Acquire == 0 && rs.Release == 0 && rs.Through == uint16(everySignal) && !rs.Ends &&
 			rs.PoolPutParam == 0 && !rs.TruncatedAccesses && !rs.TruncatedSpawns &&
-			len(rs.Accesses) == 0 && len(rs.Spawns) == 0 && len(rs.Callbacks) == 0 {
+			len(rs.Accesses) == 0 && len(rs.Spawns) == 0 && len(rs.Onces) == 0 && len(rs.Callbacks) == 0 {
 			c.pass.ExportObjectFact(obj, pureRaceSummary)
 		} else {
 			// Copy to a fresh variable so rs stays stack-allocated in the pure case above.
@@ -672,7 +677,7 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 		}
 		ras = fatals
 	}
-	if !isGo && len(ras) == 0 && len(rs.Spawns) == 0 && len(rs.Callbacks) == 0 {
+	if !isGo && len(ras) == 0 && len(rs.Spawns) == 0 && len(rs.Onces) == 0 && len(rs.Callbacks) == 0 {
 		return
 	}
 	lc := c.locatorFor(s.ctx)
@@ -733,6 +738,10 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 			if !ok {
 				continue
 			}
+			once := decodeOnce(ra.Once)
+			if !isGo && s.ranOnce(once, call) {
+				continue
+			}
 			if added >= limit {
 				s.markLocalTruncatedAccess(c, call.Pos())
 				break
@@ -768,7 +777,7 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 				release:   channel(ra.Release) | extraRelease,
 				maybe:     ra.Maybe,
 				split:     ra.Split,
-				once:      decodeOnce(ra.Once),
+				once:      once,
 				effect:    ra.Effect,
 				open:      ra.Open || open,
 			}
@@ -889,6 +898,13 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 	s.accesses = decodeInto(s.accesses, 5*c.accessLimit()-len(s.accesses), ras, held[call], 0)
 	if rs.Ends {
 		return
+	}
+	if !open {
+		for _, o := range rs.Onces {
+			if once := decodeOnce(&o); once.Root != nil {
+				s.onces = append(s.onces, onceCall{at: call, loc: *once})
+			}
+		}
 	}
 	for _, g := range rs.Spawns {
 		if len(s.spawns) >= c.spawnLimit() {

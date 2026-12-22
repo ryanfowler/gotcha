@@ -30,6 +30,9 @@ type RaceSummary struct {
 	Accesses []RaceAccess
 	// Spawns are goroutines started by the function with parameter-rooted accesses.
 	Spawns []RaceSpawn
+	// Onces holds the parameter-rooted sync.Once values whose function has
+	// certainly run when the function returns.
+	Onces []RaceOnce
 	// Callbacks records how the function invokes function-typed parameters.
 	Callbacks []RaceCallback
 }

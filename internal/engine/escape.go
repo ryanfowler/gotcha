@@ -424,15 +424,92 @@ type Freshness struct {
 // execute before at. Memory that is reachable only through a private
 // object is assumed to be private as well.
 //
+// An object that is one of several objects is private if each of them is. An
+// object from a map is private if the map is, and if it holds only such objects:
+//
+//	byName := map[string]*metric{}
+//	m := byName[name]
+//	if m == nil {
+//		m = &metric{}
+//		byName[name] = m
+//	}
+//
 // If at is in a closure of the function that owns the object, the object
 // must never escape, because the order of the closure body relative to an
 // escape is not known. The caller must also make sure that the closure
 // itself runs on the same goroutine; see ObjectRoot.
 func (f *Freshness) Private(addr ssa.Value, at ssa.Instruction) bool {
-	root := ObjectRoot(addr)
+	return f.privateObject(ObjectRoot(addr), at, make(map[ssa.Value]bool))
+}
+
+// privateObject is Private for the owner of the memory. seen holds the values
+// that a caller examines.
+func (f *Freshness) privateObject(root ssa.Value, at ssa.Instruction, seen map[ssa.Value]bool) bool {
+	if m, ok := mapOfElement(root); ok {
+		if seen[m] {
+			return true
+		}
+		seen[m] = true
+		return f.holdsPrivate(m, at, seen)
+	}
+	if phi, ok := root.(*ssa.Phi); ok {
+		if seen[phi] {
+			return true
+		}
+		seen[phi] = true
+		for _, v := range phi.Edges {
+			if k, ok := v.(*ssa.Const); ok && k.IsNil() {
+				continue
+			}
+			if !f.privateObject(ObjectRoot(v), at, seen) {
+				return false
+			}
+		}
+		return true
+	}
 	if !f.isNewObject(root) {
 		return false
 	}
+	return f.beforeEscape(root, at)
+}
+
+// mapOfElement returns the map that v is an element of.
+func mapOfElement(v ssa.Value) (*ssa.MakeMap, bool) {
+	if x, ok := v.(*ssa.Extract); ok && x.Index == 0 {
+		v = x.Tuple
+	}
+	lookup, ok := v.(*ssa.Lookup)
+	if !ok {
+		return nil, false
+	}
+	m, ok := ObjectRoot(lookup.X).(*ssa.MakeMap)
+	return m, ok
+}
+
+// holdsPrivate reports whether the map m is private when at executes, and holds
+// only private objects. Only the function that makes m can change it.
+func (f *Freshness) holdsPrivate(m *ssa.MakeMap, at ssa.Instruction, seen map[ssa.Value]bool) bool {
+	for _, ref := range *m.Referrers() {
+		switch x := ref.(type) {
+		case *ssa.DebugRef, *ssa.Lookup, *ssa.Range, *ssa.MakeInterface:
+		case *ssa.MapUpdate:
+			if x.Map != m || !f.privateObject(ObjectRoot(x.Value), at, seen) {
+				return false
+			}
+		case *ssa.Call:
+			if _, ok := x.Call.Value.(*ssa.Builtin); !ok {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return f.beforeEscape(m, at)
+}
+
+// beforeEscape reports whether no escape of the new object root can execute
+// before at.
+func (f *Freshness) beforeEscape(root ssa.Value, at ssa.Instruction) bool {
 	escapes := f.escapesOf(root)
 	if len(escapes) == 0 {
 		return true

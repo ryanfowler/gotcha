@@ -379,6 +379,39 @@ func goClosure() {
 	t := &T{}
 	go func() { t.n = 1 }() // closure
 }
+
+var shared map[string]*T
+
+func inLocalMap(names []string) {
+	byName := map[string]*T{}
+	for _, name := range names {
+		t := byName[name]
+		if t == nil {
+			t = &T{}
+			byName[name] = t
+		}
+		t.n = 1 // local
+	}
+}
+
+func inEscapingMap(name string) {
+	byName := map[string]*T{name: {}}
+	shared = byName
+	byName[name].n = 1 // escaping
+}
+
+func sharedInLocalMap(name string) {
+	byName := map[string]*T{}
+	byName[name] = shared[name]
+	byName[name].n = 1 // shared
+}
+
+func oneOfTwo(t *T, isNew bool) {
+	if isNew {
+		t = &T{}
+	}
+	t.n = 1 // param
+}
 `
 
 // storeAt returns the Store instruction of fn (or of a closure in fn)
@@ -419,6 +452,10 @@ func TestFreshnessPrivate(t *testing.T) {
 		{"fromParam", "param", false},
 		{"syncClosure", "closure", true},
 		{"goClosure", "closure", false},
+		{"inLocalMap", "local", true},
+		{"inEscapingMap", "escaping", false},
+		{"sharedInLocalMap", "shared", false},
+		{"oneOfTwo", "param", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.fn+"/"+tt.comment, func(t *testing.T) {

@@ -243,5 +243,63 @@ func GoodJobs(jobs chan int) {
 	}()
 	wg.Wait()
 }
+
+// The caller can give no group, and then no code waits.
+func GoodOptionalGroup(wg *sync.WaitGroup) {
+	go func() {
+		if wg != nil {
+			defer wg.Done()
+		}
+		_, _ = work()
+	}()
+}
+
+func BadOptionalGroup(wg *sync.WaitGroup) {
+	go func() {
+		if _, err := work(); err != nil {
+			return // want "can return here without WaitGroup.Done"
+		}
+		if wg != nil {
+			wg.Done()
+		}
+	}()
+}
+
+func (s *S) GoodAddsSometimes(ctx *S) {
+	if ctx != nil {
+		s.wg.Add(1)
+	}
+	go func() {
+		if ctx != nil {
+			defer s.wg.Done()
+		}
+		_, _ = work()
+	}()
+}
+
+func produce(hosts []string, out chan<- string) {
+	if len(hosts) == 0 {
+		if out != nil {
+			close(out)
+		}
+		return
+	}
+	for _, h := range hosts {
+		if out != nil {
+			out <- h
+		}
+	}
+	if out != nil {
+		close(out)
+	}
+}
+
+func GoodOptionalChannel(hosts []string) {
+	out := make(chan string)
+	go produce(hosts, out)
+	for h := range out {
+		_ = h
+	}
+}
 `)
 }

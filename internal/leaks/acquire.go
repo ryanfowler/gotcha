@@ -116,11 +116,7 @@ func (a acquisition) analyzeLeak(fn *ssa.Function) leakOutcome {
 			a.addUnknown(h.Instrs[len(h.Instrs)-1], act.scope)
 		}
 	}
-	nothing := slices.Concat(a.nothing, nilCheckEdges(a.value, true), endlessEdges(fn))
-	if a.err != nil {
-		nothing = append(nothing, nilCheckEdges(a.err, false)...)
-	}
-	blocked := func(from, to *ssa.BasicBlock) bool { return slices.Contains(nothing, edge{from, to}) }
+	blocked := a.nothingAfter()
 
 	// Unconditional stops between a.call and the feasible success check.
 	uncondStop := func(instr ssa.Instruction) bool {
@@ -151,13 +147,12 @@ func (a acquisition) analyzeLeak(fn *ssa.Function) leakOutcome {
 		block   *ssa.BasicBlock
 		startAt int
 		from    *ssa.BasicBlock // predecessor block if started at an edge (nil if at a.call)
-		blocked func(from, to *ssa.BasicBlock) bool
 	}
 	var starts []startPoint
 	if a.err == nil || a.unused {
 		idx := slices.Index(a.call.Block().Instrs, ssa.Instruction(a.call))
 		if idx >= 0 {
-			starts = []startPoint{{block: a.call.Block(), startAt: idx + 1, blocked: blocked}}
+			starts = []startPoint{{block: a.call.Block(), startAt: idx + 1}}
 		}
 	} else {
 		var seen []edge
@@ -168,13 +163,7 @@ func (a acquisition) analyzeLeak(fn *ssa.Function) leakOutcome {
 			first := e[1].Instrs[0]
 			if engine.Reaches(a.call, first, uncondStop, blocked) {
 				seen = append(seen, e)
-				spBlocked := blocked
-				if extra := infeasiblePhiEdges(fn, a.err, e, uncondStop, blocked); len(extra) > 0 {
-					spBlocked = func(from, to *ssa.BasicBlock) bool {
-						return blocked(from, to) || slices.Contains(extra, edge{from, to})
-					}
-				}
-				starts = append(starts, startPoint{block: e[1], startAt: 0, from: e[0], blocked: spBlocked})
+				starts = append(starts, startPoint{block: e[1], startAt: 0, from: e[0]})
 			}
 		}
 	}
@@ -184,7 +173,7 @@ func (a acquisition) analyzeLeak(fn *ssa.Function) leakOutcome {
 	var lastSuppress string
 	var lastPos token.Pos
 	for _, sp := range starts {
-		w, sup, supPos := a.searchLeak(sp.block, sp.startAt, sp.from, uncondStop, blocked, sp.blocked)
+		w, sup, supPos := a.searchLeak(sp.block, sp.startAt, sp.from, uncondStop, blocked)
 		if w != nil {
 			return leakOutcome{witness: w}
 		}
@@ -198,6 +187,32 @@ func (a acquisition) analyzeLeak(fn *ssa.Function) leakOutcome {
 	return leakOutcome{suppress: "disproven: every feasible path releases or transfers ownership"}
 }
 
+// nothingAfter returns a function that reports whether there is nothing to
+// release after a step from one block to the next: the call failed, or it gave a
+// nil value.
+func (a acquisition) nothingAfter() func(from, to *ssa.BasicBlock) bool {
+	nothing := slices.Concat(a.nothing, nilCheckEdges(a.value, true))
+	if a.err != nil {
+		nothing = append(nothing, nilCheckEdges(a.err, false)...)
+	}
+	return func(from, to *ssa.BasicBlock) bool { return slices.Contains(nothing, edge{from, to}) }
+}
+
+// succeeded answers f where the call succeeded: the error is nil, and the value
+// is not.
+func (a acquisition) succeeded(f fact) (holds, known bool) {
+	if a.call == nil || !f.isNilCheck() {
+		return f.answer(phiFacts{}, nil)
+	}
+	switch {
+	case a.err != nil && f.x == a.err:
+		return true, true
+	case f.x == a.value:
+		return false, true
+	}
+	return f.answer(phiFacts{}, nil)
+}
+
 // leakingReturnFromEntry reports whether fn can reach a return from its entry
 // block without releasing, transferring, or escaping a.value. Used to verify
 // that a helper function unconditionally releases its parameter.
@@ -205,9 +220,8 @@ func (a acquisition) leakingReturnFromEntry(fn *ssa.Function) bool {
 	if len(fn.Blocks) == 0 {
 		return true
 	}
-	nothing := slices.Concat(a.nothing, nilCheckEdges(a.value, true), endlessEdges(fn))
-	blocked := func(from, to *ssa.BasicBlock) bool { return slices.Contains(nothing, edge{from, to}) }
-	w, _, _ := a.searchLeak(fn.Blocks[0], 0, nil, nil, blocked, blocked)
+	blocked := a.nothingAfter()
+	w, _, _ := a.searchLeak(fn.Blocks[0], 0, nil, nil, blocked)
 	return w != nil
 }
 
@@ -219,7 +233,7 @@ const (
 // searchLeak performs a bounded forward CFG search from (startBlock, startAt)
 // tracking per-path ownership state (owned vs released/transferred/unknown)
 // and phi-carrying edge masks.
-func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPred *ssa.BasicBlock, uncondStop func(ssa.Instruction) bool, preBlocked, blocked func(from, to *ssa.BasicBlock) bool) (*leakWitness, string, token.Pos) {
+func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPred *ssa.BasicBlock, uncondStop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) (*leakWitness, string, token.Pos) {
 	// Index distinct phi scopes (bounded to maxPhiScopes; if more, bail out
 	// conservatively to avoid false positives).
 	var scopes []*phiScope
@@ -298,6 +312,10 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 	type state struct {
 		block *ssa.BasicBlock
 		mask  uint8
+		phis  phiFacts
+		// again is true if the path executes the call again. Then, a failure of
+		// the call does not tell about the value that the path holds.
+		again bool
 	}
 	type node struct {
 		st      state
@@ -309,7 +327,7 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 	initMasks := []uint8{0}
 	if startPred != nil && a.call != nil && len(scopes) > 0 {
 		var budgetExceeded bool
-		initMasks, budgetExceeded = initialPhiMasks(a.call, startPred, startBlock, scopes, blockScopes, uncondStop, preBlocked)
+		initMasks, budgetExceeded = initialPhiMasks(a.call, startPred, startBlock, scopes, blockScopes, uncondStop, blocked)
 		if budgetExceeded {
 			return nil, "unknown: path-state budget exceeded", token.NoPos
 		}
@@ -318,11 +336,18 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 		}
 	}
 
+	endless := endlessEdges(startBlock.Parent())
+	tested := testedPhis(startBlock.Parent())
+	var initPhis phiFacts
+	if startPred != nil {
+		initPhis = enter(phiFacts{}, tested, edge{startPred, startBlock}, a.succeeded)
+	}
+
 	visited := make(map[state]bool, len(initMasks))
 	parent := make(map[state]state)
 	queue := make([]node, 0, len(initMasks))
 	for _, m := range initMasks {
-		st := state{block: startBlock, mask: m}
+		st := state{block: startBlock, mask: m, phis: initPhis}
 		if !visited[st] {
 			visited[st] = true
 			queue = append(queue, node{st: st, startAt: startAt})
@@ -330,6 +355,36 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 	}
 
 	before := sync.OnceValue(func() []fact { return factsBefore(a.call) })
+
+	// answer returns whether the fact f, without regard to f.holds, is true at
+	// the end of the path to cur. It returns false for known if the path does not
+	// tell.
+	answer := func(cur state, f fact) (holds, known bool) {
+		if holds, known = f.answer(cur.phis, tested); known {
+			return holds, true
+		}
+		// Walk back along the path to the block that gives a new value to an
+		// operand of the fact. An iteration of a loop does not tell about the
+		// iteration before it.
+		for child := cur; ; {
+			prev, hasPrev := parent[child]
+			if !hasPrev && startAt == 0 && f.newIn(child.block) {
+				return false, false
+			}
+			if !hasPrev {
+				return a.succeeded(f)
+			}
+			if f.newIn(child.block) {
+				return false, false
+			}
+			for earlier, ok := factAfter(prev.block, child.block); ok; earlier, ok = earlier.implied() {
+				if earlier.sameQuestion(f) {
+					return earlier.holds, true
+				}
+			}
+			child = prev
+		}
+	}
 
 	// impossible reports whether the function cannot take the step from cur to
 	// succ, because of the steps before it.
@@ -344,31 +399,27 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 		if !ok {
 			return false
 		}
+		if holds, known := answer(cur, after); known && holds != after.holds {
+			return true
+		}
 		// Only a fact that contradicts a branch can show that the function did
 		// not get to the call.
-		decides := a.call != nil && slices.ContainsFunc(before(), after.contradicts) && after.fixed()
-		// Walk back along the path to the block that gives a new value to an
-		// operand of the fact. An iteration of a loop does not contradict the
-		// iteration before it.
-		current := !after.newIn(cur.block)
+		if a.call == nil || !slices.ContainsFunc(before(), after.contradicts) || !after.fixed() {
+			return false
+		}
 		known := []fact{after}
 		for child := cur; ; {
 			prev, hasPrev := parent[child]
 			if !hasPrev {
 				break
 			}
-			if earlier, ok := factAfter(prev.block, child.block); ok {
-				if current && earlier.contradicts(after) {
-					return true
-				}
-				if decides && slices.ContainsFunc(before(), earlier.contradicts) && earlier.fixed() {
-					known = append(known, earlier)
-				}
+			if earlier, ok := factAfter(prev.block, child.block); ok &&
+				slices.ContainsFunc(before(), earlier.contradicts) && earlier.fixed() {
+				known = append(known, earlier)
 			}
-			current = current && !after.newIn(prev.block)
 			child = prev
 		}
-		return decides && !possibleBefore(a.call, known)
+		return !possibleBefore(a.call, known)
 	}
 
 	var hitUnknownPos token.Pos
@@ -410,7 +461,8 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 		}
 
 		for _, succ := range b.Succs {
-			if unreachableBlock(succ) || blocked(b, succ) || impossible(cur.st, succ) {
+			if unreachableBlock(succ) || !cur.st.again && blocked(b, succ) || slices.Contains(endless, edge{b, succ}) ||
+				impossible(cur.st, succ) {
 				continue
 			}
 			nextMask := cur.st.mask
@@ -421,7 +473,10 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 					nextMask &^= 1 << idx
 				}
 			}
-			next := state{block: succ, mask: nextMask}
+			again := cur.st.again || a.call != nil && succ == a.call.Block()
+			next := state{block: succ, mask: nextMask, again: again, phis: enter(cur.st.phis, tested, edge{b, succ}, func(f fact) (bool, bool) {
+				return answer(cur.st, f)
+			})}
 			if visited[next] {
 				continue
 			}
@@ -508,120 +563,6 @@ func initialPhiMasks(call *ssa.Call, startPred, startBlock *ssa.BasicBlock, scop
 		}
 	}
 	return masks, false
-}
-
-// infeasiblePhiEdges returns CFG edges that cannot be taken on any path
-// starting at startEdge = (e0, e1) (where aErr == nil) under baseBlocked:
-//   - A bool *ssa.Phi whose every reachable incoming edge carries the same
-//     boolean constant val (e.g. `ok := false; if err == nil { ok = true };
-//     if ok { c.Close() }`) blocks the !val branch of any *ssa.If testing it.
-//   - An error/interface *ssa.Phi whose every reachable incoming edge is aErr
-//     or nil (e.g. `if err != nil { err = fmt.Errorf(...) }; if err != nil
-//     { return err }`) blocks its non-nil check edges. If aErr can be
-//     re-executed around a loop without first hitting a release (stop), aErr
-//     is not treated as nil across iterations.
-func infeasiblePhiEdges(fn *ssa.Function, aErr ssa.Value, startEdge edge, stop func(ssa.Instruction) bool, baseBlocked func(from, to *ssa.BasicBlock) bool) []edge {
-	// Single BFS from startEdge[1] under baseBlocked to find all reachable blocks.
-	reached := map[*ssa.BasicBlock]bool{startEdge[1]: true}
-	queue := []*ssa.BasicBlock{startEdge[1]}
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		for _, succ := range cur.Succs {
-			if !reached[succ] && !baseBlocked(cur, succ) {
-				reached[succ] = true
-				queue = append(queue, succ)
-			}
-		}
-	}
-	aErrRepeats := false
-	if errInstr, ok := aErr.(ssa.Instruction); ok && len(startEdge[1].Instrs) > 0 &&
-		engine.Reaches(startEdge[1].Instrs[0], errInstr, stop, baseBlocked) {
-		aErrRepeats = true
-	}
-	isNilOrErr := func(v ssa.Value) bool {
-		if aErr != nil && !aErrRepeats && v == aErr {
-			return true
-		}
-		k, ok := v.(*ssa.Const)
-		return ok && k.IsNil()
-	}
-	var extra []edge
-	for _, b := range fn.Blocks {
-		if !reached[b] || unreachableBlock(b) || b.Dominates(startEdge[0]) {
-			continue
-		}
-		for _, instr := range b.Instrs {
-			phi, ok := instr.(*ssa.Phi)
-			if !ok || len(phi.Edges) < 2 {
-				continue
-			}
-			allBool, haveBool, boolVal := true, false, false
-			allNilErr := true
-			fedAny := false
-			for i, ev := range phi.Edges {
-				pred := b.Preds[i]
-				fed := reached[pred] || (b == startEdge[1] && pred == startEdge[0])
-				if !fed {
-					continue
-				}
-				fedAny = true
-				if bv, isB := boolConstVal(ev); isB {
-					if !haveBool {
-						boolVal, haveBool = bv, true
-					} else if boolVal != bv {
-						allBool = false
-					}
-				} else {
-					allBool = false
-				}
-				if !isNilOrErr(ev) {
-					allNilErr = false
-				}
-			}
-			if !fedAny {
-				continue
-			}
-			if allBool && haveBool {
-				extra = append(extra, boolPhiImpossibleEdges(phi, boolVal)...)
-			}
-			if allNilErr {
-				extra = append(extra, nilCheckEdges(phi, false)...)
-			}
-		}
-	}
-	return extra
-}
-
-// boolPhiImpossibleEdges returns the *ssa.If outgoing edges that are impossible
-// when phi is guaranteed to equal val (handling direct uses and !phi).
-func boolPhiImpossibleEdges(phi *ssa.Phi, val bool) []edge {
-	var out []edge
-	var walk func(v ssa.Value, cur bool, depth int)
-	walk = func(v ssa.Value, cur bool, depth int) {
-		if depth > 4 || v.Referrers() == nil {
-			return
-		}
-		for _, ref := range *v.Referrers() {
-			switch x := ref.(type) {
-			case *ssa.UnOp:
-				if x.Op == token.NOT {
-					walk(x, !cur, depth+1)
-				}
-			case *ssa.If:
-				if x.Cond == v && len(x.Block().Succs) == 2 {
-					// When v == cur, the opposite successor cannot be taken.
-					if cur {
-						out = append(out, edge{x.Block(), x.Block().Succs[1]})
-					} else {
-						out = append(out, edge{x.Block(), x.Block().Succs[0]})
-					}
-				}
-			}
-		}
-	}
-	walk(phi, val, 0)
-	return out
 }
 
 // endlessEdges returns the edges that end a loop over the channel of a ticker.

@@ -1911,7 +1911,8 @@ func (fa *funcAnalysis) callMutatesTarget(call *ssa.CallCommon, target ssa.Value
 	if isMutatingBuiltin(call) && len(call.Args) > 0 && rootsAtValue(call.Args[0], target, 0, true) {
 		return true
 	}
-	if mutArg, ok := fa.mutatingCallArg(call); ok && rootsAtValue(mutArg, target, 0, true) {
+	if mutArg, ok := fa.mutatingCallArg(call); ok && rootsAtValue(mutArg, target, 0, true) &&
+		!(isLocalCopy(mutArg) && fa.changesOwnFieldsOnly(call.StaticCallee(), 0)) {
 		return true
 	}
 	if mc, ok := call.Value.(*ssa.MakeClosure); ok {
@@ -1920,6 +1921,72 @@ func (fa *funcAnalysis) callMutatesTarget(call *ssa.CallCommon, target ssa.Value
 		}
 	}
 	return false
+}
+
+// isLocalCopy reports whether addr is the address of a local variable that holds
+// a struct or an array, or of a part of one.
+func isLocalCopy(addr ssa.Value) bool {
+	_, ok := objectOf(addr).(*ssa.Alloc)
+	return ok
+}
+
+// objectOf goes from the address of a field or of an array element to the address
+// of the object that contains it. It does not go through a pointer.
+func objectOf(addr ssa.Value) ssa.Value {
+	for {
+		switch x := addr.(type) {
+		case *ssa.FieldAddr:
+			addr = x.X
+		case *ssa.IndexAddr:
+			if _, isSlice := x.X.Type().Underlying().(*types.Slice); isSlice {
+				return addr
+			}
+			addr = x.X
+		default:
+			return addr
+		}
+	}
+}
+
+// changesOwnFieldsOnly reports whether all that the method fn changes is in the
+// fields of its receiver, and not in memory that a field refers to. Such a method
+// changes only the copy if its receiver is a copy:
+//
+//	func (s *Style) unset()     { s.width = 0 }
+//	func (s Style) Unset() Style { s.unset(); return s }
+func (fa *funcAnalysis) changesOwnFieldsOnly(fn *ssa.Function, depth int) bool {
+	if fn == nil || len(fn.Blocks) == 0 || len(fn.Params) == 0 || len(fn.AnonFuncs) > 0 || depth > 3 {
+		return false
+	}
+	recv := fn.Params[0]
+	if _, ok := recv.Type().Underlying().(*types.Pointer); !ok {
+		return false
+	}
+	own := func(addr ssa.Value) bool { return objectOf(addr) == recv }
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			switch x := instr.(type) {
+			case *ssa.Store:
+				if rootsAtValue(x.Addr, recv, 0, false) && !own(x.Addr) {
+					return false
+				}
+			case *ssa.MapUpdate:
+				if rootsAtValue(x.Map, recv, 0, true) {
+					return false
+				}
+			case ssa.CallInstruction:
+				call := x.Common()
+				if isMutatingBuiltin(call) && len(call.Args) > 0 && rootsAtValue(call.Args[0], recv, 0, true) {
+					return false
+				}
+				if arg, ok := fa.mutatingCallArg(call); ok && rootsAtValue(arg, recv, 0, true) &&
+					!(own(arg) && fa.changesOwnFieldsOnly(call.StaticCallee(), depth+1)) {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 // closureMutatesTarget reports whether a directly-invoked or deferred closure
@@ -2101,10 +2168,31 @@ func (fa *funcAnalysis) mutatingCallArg(call *ssa.CallCommon) (ssa.Value, bool) 
 	if obj, ok := callee.Object().(*types.Func); ok && obj.Pkg() != nil && obj.Pkg() != fa.pkg.pass.Pkg && isStdlibPkg(obj.Pkg().Path()) {
 		return nil, false
 	}
-	if sum := fa.pkg.summary(callee); sum != nil && !sum.Opaque && sum.MutatesRecv {
+	if sum := fa.pkg.summary(callee); sum != nil && !sum.Opaque && sum.MutatesRecv && !ReadsConnection(callee, fa.pkg.pass.Pkg) {
 		return call.Args[0], true
 	}
 	return nil, false
+}
+
+// ReadsConnection reports whether fn is a method of a package other than pkg that reads
+// from a connection, such as (*websocket.Conn).NextReader. One goroutine can read
+// from a connection while another one writes to it, so a lock for the writes does
+// not guard the reads.
+func ReadsConnection(fn *ssa.Function, pkg *types.Package) bool {
+	obj := fn.Object()
+	if obj == nil || obj.Pkg() == nil || obj.Pkg() == pkg || fn.Signature.Recv() == nil {
+		return false
+	}
+	if name := obj.Name(); !strings.HasPrefix(name, "Read") && !strings.HasPrefix(name, "NextReader") && !strings.HasPrefix(name, "SetRead") {
+		return false
+	}
+	recv := fn.Signature.Recv().Type()
+	for _, name := range []string{"SetReadDeadline", "SetWriteDeadline"} {
+		if m, _, _ := types.LookupFieldOrMethod(recv, true, obj.Pkg(), name); m == nil {
+			return false
+		}
+	}
+	return true
 }
 
 // unwrapMethodWrapper returns the underlying method called by a go/ssa
