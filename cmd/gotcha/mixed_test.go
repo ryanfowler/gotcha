@@ -26,12 +26,8 @@ func Watch() {
 	}
 }
 
-type Job struct{ state int64 }
 
-func (j *Job) Set()       { atomic.StoreInt64(&j.state, 1) }
-func (j *Job) Get() int64 { return j.state }
-
-type Stats struct{ hits, resets, own, ready, limit, seen int64 }
+type Stats struct{ hits, resets, own, ready, limit, seen, state int64 }
 
 func New() *Stats {
 	s := &Stats{}
@@ -72,6 +68,9 @@ func (s *Stats) After(done chan bool) int64 {
 func (s *Stats) See()        { atomic.AddInt64(&s.seen, 1) }
 func (s *Stats) Seen() int64 { return s.seen }
 
+func (s *Stats) SetState()    { atomic.StoreInt64(&s.state, 1) }
+func (s *Stats) State() int64 { return s.state }
+
 func (s *Stats) SetReady() { atomic.StoreInt64(&s.ready, 1) }
 `,
 		"main.go": `package main
@@ -93,7 +92,7 @@ func main() {
 	println(sv.s.Resets()) // before the server starts
 	go sv.s.Loop()
 	go stats.Watch()
-	http.HandleFunc("/job", sv.job)
+	go sv.work()
 	http.HandleFunc("/hit", sv.hit)
 	http.HandleFunc("/show", sv.show)
 	http.ListenAndServe("localhost:0", nil)
@@ -105,15 +104,14 @@ func (sv *server) hit(w http.ResponseWriter, r *http.Request) {
 	sv.s.SetReady()
 }
 
-// The handler waits for the goroutine that reads the state.
-func (sv *server) job(w http.ResponseWriter, r *http.Request) {
-	j := &stats.Job{}
-	j.Set()
+// The function waits for the goroutine that reads the state.
+func (sv *server) work() {
+	sv.s.SetState()
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		println(j.Get())
+		println(sv.s.State())
 	}()
 	wg.Wait()
 }
