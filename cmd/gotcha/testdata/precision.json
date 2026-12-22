@@ -530,6 +530,13 @@
         "symbol": "(*ReplicationPool).queueReplicaTask:ReplicationPool.lrgworkers",
         "code": "case p.lrgworkers[h%uint64(len(p.lrgworkers))] <- ri:",
         "why": "The function indexes p.lrgworkers before it takes the read lock. ResizeLrgWorkers assigns the slice with the lock held."
+      },
+      {
+        "rule": "mixed-atomic-access",
+        "file": "cmd/perf-tests.go",
+        "symbol": "(*netPerfRX).Reset:netPerfRX.RX",
+        "code": "n.RX = 0",
+        "why": "siteNetperf stops its wait for the connections if its context is canceled, and a new connection can also start after the wait. SiteReplicationDevNull then adds to RX with an atomic operation and without the lock, while Reset writes RX."
       }
     ]
   },
