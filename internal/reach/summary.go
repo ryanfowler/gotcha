@@ -45,6 +45,8 @@ type Summary struct {
 	// the type arguments of generic code, and the functions that code which
 	// the summary skips calls.
 	Values []string `json:"values,omitempty"`
+	// Serving holds the functions that have a parameter for a request.
+	Serving []string `json:"serving,omitempty"`
 	// Loops holds the functions that wait for events in a loop.
 	Loops []string `json:"loops,omitempty"`
 	// Package is the path of the package of Data.
@@ -208,6 +210,9 @@ func (s *summarizer) function(fi *lockset.FuncInfo) {
 	starts := make(map[*ssa.Function]call) // the calls that start a function literal
 	locks := guardsOf(fi)
 	passes := passesLock(fi.Fn)
+	if slices.ContainsFunc(fi.Fn.Params, func(p *ssa.Parameter) bool { return requestTypes[types.TypeString(p.Type(), nil)] }) {
+		s.Serving = append(s.Serving, id)
+	}
 	if waitsInLoop(fi.Fn) {
 		s.Loops = append(s.Loops, id)
 	}

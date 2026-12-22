@@ -304,6 +304,7 @@ func main() {
 		http.HandleFunc(path, h)
 	}
 	s.state.SetHost()
+	addReplies()
 	s.handle("/wrapped", s.wrapped)
 	http.HandleFunc("/authed", s.authed(s.authorized))
 	s.trace("/traced", s.traced)
@@ -324,6 +325,9 @@ func main() {
 	}
 	http.HandleFunc("/stream", s.stream)
 	registerPlugin(&plugin{})
+	http.HandleFunc("/routes", func(w http.ResponseWriter, r *http.Request) {
+		replies[r.URL.Path](r).ServeHTTP(w, r)
+	})
 	http.ListenAndServe("localhost:0", nil)
 }
 
@@ -376,6 +380,17 @@ func (s *server) authorized(w http.ResponseWriter, r *http.Request, u string) { 
 func (s *server) listed(w http.ResponseWriter, r *http.Request)               { s.under++ }
 func (s *server) free(w http.ResponseWriter, r *http.Request)                 { s.frees++ }
 func (s *server) traced(w http.ResponseWriter, r *http.Request)               { s.traces++ }
+
+// reply is a handler that the code makes for one request.
+type reply struct{ text string }
+
+func (p *reply) ServeHTTP(w http.ResponseWriter, r *http.Request) { p.text = r.URL.Path }
+
+func newReply() http.Handler { return &reply{} }
+
+var replies = map[string]func(r *http.Request) http.Handler{}
+
+func addReplies() { replies["/reply"] = func(r *http.Request) http.Handler { return newReply() } }
 
 // plugin is a handler that the code finds with a type assertion.
 type plugin struct{ hits int }

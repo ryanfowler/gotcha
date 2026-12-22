@@ -2318,3 +2318,61 @@ func Rows() error {
 }
 `)
 }
+
+func TestNilCheckOfCapturedResource(t *testing.T) {
+	runRule(t, report.RuleResourceLeak, `package p
+
+import (
+	"errors"
+	"os"
+)
+
+// The function returns early only if each os.Open failed.
+func SafeFirst(names []string) func() {
+	var file *os.File
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err == nil {
+			file = f
+			break
+		}
+	}
+	if file == nil {
+		return nil
+	}
+	return func() { file.Close() }
+}
+
+func SafeOwned(name string, in *os.File) error {
+	var owned *os.File
+	if in == nil {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		in, owned = f, f
+	}
+	if owned != nil {
+		defer func() { _ = owned.Close() }()
+	}
+	_, err := in.Stat()
+	return err
+}
+
+// The variable is nil if keep is false, and the file is then open.
+func Kept(name string, keep bool) (func(), error) {
+	var file *os.File
+	f, err := os.Open(name) // want "the file from Open is not closed"
+	if err != nil {
+		return nil, err
+	}
+	if keep {
+		file = f
+	}
+	if file == nil {
+		return nil, errors.New("not kept")
+	}
+	return func() { file.Close() }, nil
+}
+`)
+}

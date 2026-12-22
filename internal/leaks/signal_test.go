@@ -304,6 +304,24 @@ func (t *T) BadField() {
 	}()
 }
 
+type options struct{ wg *sync.WaitGroup }
+
+func start(o *options) { o.wg.Done() }
+
+func GoodInOptions() {
+	wg := &sync.WaitGroup{}
+	wg.Add(1)
+	go func(wg *sync.WaitGroup) {
+		if _, err := work(); err != nil {
+			wg.Done()
+			return
+		}
+		o := options{wg: wg}
+		start(&o)
+	}(wg)
+	wg.Wait()
+}
+
 func produce(hosts []string, out chan<- string) {
 	if len(hosts) == 0 {
 		if out != nil {

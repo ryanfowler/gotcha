@@ -307,7 +307,7 @@ func (p *Program) starts(a report.Access, locked bool) []starting {
 	for _, e := range p.schedule.entries[a.Func] {
 		// A goroutine is also a starter. A request can make a handler for
 		// itself only.
-		if _, inRequest := p.requests[e.In]; !e.Loop && !inRequest && (locked || !e.Locked) {
+		if !e.Loop && !p.serving[e.In] && (locked || !e.Locked) {
 			add(false, e.Frame)
 		}
 	}

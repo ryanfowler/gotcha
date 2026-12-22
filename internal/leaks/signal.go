@@ -84,6 +84,12 @@ func (c *checker) checkMissingDone(fn *ssa.Function, start *ssa.Go, doneIn map[*
 	var done ssa.CallInstruction
 	for _, b := range goFn.Blocks {
 		for _, instr := range b.Instrs {
+			// The code that gets a struct with the WaitGroup can call Done.
+			if store, ok := instr.(*ssa.Store); ok && isWaitGroup(store.Val.Type()) {
+				if _, ok := store.Addr.(*ssa.FieldAddr); ok {
+					signals[instr] = true
+				}
+			}
 			// A function literal can call Done later.
 			if lit, ok := instr.(*ssa.MakeClosure); ok && doneIn[lit.Fn.(*ssa.Function)] {
 				signals[instr] = true

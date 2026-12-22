@@ -28,6 +28,13 @@ type Program struct {
 
 	// requests holds the functions that a request can run, with the handler.
 	requests map[string]string
+	// serving holds the functions of requests, and also the functions that work on
+	// one request but that no known handler calls. A handler can call them through
+	// a table of functions:
+	//
+	//	response := routes[path](r)
+	//	response.ServeHTTP(w, r) // the response is for this request only
+	serving map[string]bool
 	// early holds the functions that other code than a request can run, such as
 	// the start of the program. It can set the variables that have no value.
 	early map[string]bool
@@ -96,6 +103,7 @@ func Join(summaries []*Summary) *Program {
 		pkgs:     make(map[string]bool),
 		sole:     make(map[string]method),
 		requests: make(map[string]string),
+		serving:  make(map[string]bool),
 		early:    make(map[string]bool),
 		shared:   make(map[string]map[binding]origin),
 		values:   make(map[string]bool),
@@ -134,6 +142,7 @@ func Join(summaries []*Summary) *Program {
 		}
 	}
 	p.findRequests()
+	p.findServing(summaries)
 	p.findEarly()
 	p.findShared()
 	return p
@@ -215,6 +224,34 @@ func (p *Program) findRequests() {
 	}
 }
 
+// findServing finds the functions that work on one request. A function that has a
+// parameter for a request does, and also the functions that it calls.
+func (p *Program) findServing(summaries []*Summary) {
+	var work []string
+	visit := func(fn string) {
+		if fn != "" && !p.serving[fn] {
+			p.serving[fn] = true
+			work = append(work, fn)
+		}
+	}
+	for fn := range p.requests {
+		visit(fn)
+	}
+	for _, s := range summaries {
+		for _, fn := range s.Serving {
+			visit(fn)
+		}
+	}
+	for len(work) > 0 {
+		fn := work[0]
+		work = work[1:]
+		for _, c := range p.calls[fn] {
+			callee, _ := p.target(c)
+			visit(callee)
+		}
+	}
+}
+
 // findEarly finds the functions that other code than a request can run.
 func (p *Program) findEarly() {
 	handlers := make(map[string]bool)
@@ -287,7 +324,7 @@ func (p *Program) findShared() {
 		bind(e.Func, binding{param: noParam, loop: l, locked: e.Locked}, origin{handler: e.Func, loop: e.Loop})
 		// A request can make a handler for itself only. Other requests do
 		// not use the objects of such a handler.
-		if _, inRequest := p.requests[e.In]; inRequest {
+		if p.serving[e.In] {
 			continue
 		}
 		for i, r := range e.Frame {

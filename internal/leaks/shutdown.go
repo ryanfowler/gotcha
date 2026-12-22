@@ -435,7 +435,7 @@ func doneItself(ctx ssa.Value, at ssa.Instruction) token.Pos {
 			case *ssa.Call:
 				cancel, ok := origin(x.Call.Value).(*ssa.Extract)
 				result, isResult := ctx.(*ssa.Extract)
-				if ok && isResult && isCancelFunc(cancel) && cancel.Tuple == result.Tuple {
+				if ok && isResult && isCancelFunc(cancel) && cancel.Tuple == result.Tuple && !cancelsNew(x, result) {
 					return x.Pos()
 				}
 			}
@@ -447,6 +447,28 @@ func doneItself(ctx ssa.Value, at ssa.Instruction) token.Pos {
 		}
 	}
 	return token.NoPos
+}
+
+// cancelsNew reports whether the code calls cancel directly after it makes ctx. The
+// code then makes a context that is done, so that Shutdown does not wait:
+//
+//	ctx, cancel := context.WithCancel(context.Background())
+//	cancel()
+//	srv.Shutdown(ctx)
+func cancelsNew(cancel *ssa.Call, ctx *ssa.Extract) bool {
+	made, ok := ctx.Tuple.(*ssa.Call)
+	if !ok || made.Block() != cancel.Block() {
+		return false
+	}
+	instrs := made.Block().Instrs
+	between := instrs[slices.Index(instrs, ssa.Instruction(made))+1 : slices.Index(instrs, ssa.Instruction(cancel))]
+	return !slices.ContainsFunc(between, func(instr ssa.Instruction) bool {
+		switch instr.(type) {
+		case *ssa.Extract, *ssa.DebugRef:
+			return false
+		}
+		return true
+	})
 }
 
 // isCancelFunc reports whether v is the cancel function of a context.
