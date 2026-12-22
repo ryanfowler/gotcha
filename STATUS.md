@@ -306,6 +306,37 @@ These wrong findings stay:
 - `unlocked-field-access` does not know that only the registration of the plugins changes a
   map (k8m).
 
+An eighth first run, with the version after those corrections, used 130 other projects. The
+analysis gave a report for 126 of them:
+
+| Rules | Findings | In correct code | Not certain |
+| --- | --- | --- | --- |
+| `request-race` | 23 | 0 | 0 |
+| `goroutine-race` | 8 | 0 | 0 |
+| Other races and locks | 27 | 4 (15%) | 0 |
+| Goroutine leaks | 1 | 0 | 0 |
+| `http-body-leak` | 16 | 1 (6%) | 0 |
+| `resource-leak` | 70 | 0 | 0 |
+| `atomic-align-32`, `defer-in-loop`, `test-fatal-in-goroutine` | 15 | 0 | 0 |
+| `shutdown-without-wait` (opt-in) | 1 | 0 | 0 |
+| `lazy-init-race`, `wait-with-lock` (opt-in) | 2 | 0 | 0 |
+| `missing-signal` (opt-in) | 1 | 1 | 0 |
+
+The rate of the race and lock rules is 7% (4 of 58). These causes got a correction:
+
+- An object that uses the mutex of another object. The code stores the address of that
+  mutex in the object (btcwallet, 2 `write-under-rlock` findings).
+- A connection that one goroutine receives from without the lock. The lock is only for the
+  goroutines that send (iron-proxy).
+- A nil test of a receiver that is always a new object (tegola, `missing-signal`).
+
+These wrong findings stay:
+
+- `unlocked-access-outlier` does not know that a flag stops all changes of a slice
+  (btcwallet).
+- `http-body-leak` does not know that a transport only makes a response in memory
+  (apimachinery).
+
 `resource-leak` also knows the connections, clients, and cursors of common packages, such as
 gRPC, WebSocket, SSH, AMQP, etcd, and MongoDB. On 24 local projects and 84 projects of the
 earlier first runs, these resources gave 31 findings. The rule now knows the correct code of

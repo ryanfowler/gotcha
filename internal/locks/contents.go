@@ -117,8 +117,8 @@ func (r *runner) onlyReceives(f *fieldStats, a *access, g guardID) bool {
 	})
 }
 
-// receives reports whether access a only calls methods of the object that receive or
-// read data.
+// receives reports whether access a only calls methods of a connection that receive a
+// message. A method Read is not enough: the data of a bytes.Buffer has one state.
 func receives(a *access) bool {
 	receiving := func(use ssa.Instruction) bool {
 		site, ok := use.(ssa.CallInstruction)
@@ -126,7 +126,7 @@ func receives(a *access) bool {
 			return false
 		}
 		name := site.Common().StaticCallee().Name()
-		return strings.HasPrefix(name, "Rec") || strings.HasPrefix(name, "Read")
+		return strings.HasPrefix(name, "Receive") || strings.HasPrefix(name, "Recv") || strings.HasPrefix(name, "ReadMessage")
 	}
 	// The access is the call itself if the method changes the object.
 	load, ok := a.touch.At().(*ssa.UnOp)
