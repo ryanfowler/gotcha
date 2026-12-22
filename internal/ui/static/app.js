@@ -10,6 +10,7 @@ const LOCK_RULES = [
   "self-deadlock",
   "lock-order-inversion",
   "wait-with-lock",
+  "lost-map-entry",
   "mismatched-unlock",
   "double-unlock",
   "missing-unlock",
