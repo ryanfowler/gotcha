@@ -423,6 +423,9 @@ func trigger(use, change run) string {
 		return fmt.Sprintf("Two requests run the handler %s at the same time.", strings.TrimPrefix(use.String(), "a request for the handler "))
 	}
 	text := use.String()
+	if change.fn == "" {
+		return strings.ToUpper(text[:1]) + text[1:] + " runs the marked code while other code changes the data with sync/atomic."
+	}
 	return fmt.Sprintf("%s runs the marked code while %s changes the data.", strings.ToUpper(text[:1])+text[1:], change)
 }
 

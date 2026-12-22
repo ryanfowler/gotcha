@@ -2209,14 +2209,7 @@ func (r *runner) emit(s *structStats, rule string, pos token.Pos, symbol, title,
 // settles reports whether to make a finding of a rule with this claim, and
 // marks a claim that the finding depends on.
 func (r *runner) settles(rule string, claim *report.Claim) bool {
-	if r.cfg.enabled(rule) {
-		return true
-	}
-	if claim == nil || !r.cfg.IfSupported[rule] {
-		return false
-	}
-	claim.Needs = max(claim.Needs, report.NeedsSupport)
-	return true
+	return r.cfg.enabled(rule) || r.cfg.IfSupported[rule] && claim.NeedSupport()
 }
 
 // outlierClaim returns the claim of an unlocked-access-outlier finding for

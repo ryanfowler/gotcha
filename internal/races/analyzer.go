@@ -74,6 +74,9 @@ type Config struct {
 	IncludeTests bool
 	// Rules selects which rules to run. A nil map enables all rules.
 	Rules map[string]bool
+	// IfSupported holds rules whose findings count only if the analysis of the
+	// whole program supports their claims. Rules does not hold them.
+	IfSupported map[string]bool
 	// FactsOnly skips diagnostic checks and only computes and exports
 	// cross-package facts (used for non-root dependency packages).
 	FactsOnly bool
@@ -94,6 +97,7 @@ var Analyzer = NewAnalyzer(Config{})
 // NewAnalyzer returns a races analyzer with the given configuration.
 func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	cfg.Rules = maps.Clone(cfg.Rules)
+	cfg.IfSupported = maps.Clone(cfg.IfSupported)
 	locksetAnalyzer := lockset.Analyzer
 	if cfg.FactsOnly {
 		locksetAnalyzer = lockset.FactsOnlyAnalyzer
@@ -126,7 +130,8 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			needCloseChecks := !cfg.FactsOnly && (cfg.enabled(report.RuleDoubleClose) || cfg.enabled(report.RuleSendAfterClose))
 			needPoolFacts := cfg.enabled(report.RulePoolUseAfterPut) || cfg.enabled(report.RulePoolAfterFailure)
 			needPoolChecks := !cfg.FactsOnly && needPoolFacts
-			needAtomics := cfg.enabled(report.RuleMixedAtomic)
+			// Accesses in two packages have no claim, so support needs no facts.
+			needAtomics := cfg.enabled(report.RuleMixedAtomic) || !cfg.FactsOnly && cfg.IfSupported[report.RuleMixedAtomic]
 			if cfg.FactsOnly {
 				if (!needGoroutines && !needAtomics && !needPoolFacts) || skipFactPkg(pass.Pkg.Path()) {
 					return &Result{}, nil
@@ -341,20 +346,23 @@ func (c *checker) skip(pos token.Pos) bool {
 
 // emit reports one finding. A position is reported once.
 func (c *checker) emit(fn *ssa.Function, rule string, pos token.Pos, what, title, msg string, evidence []report.Evidence) *report.Finding {
-	return c.emitWithFixes(fn, rule, pos, what, title, msg, evidence, nil)
+	return c.emitClaim(fn, rule, pos, what, title, msg, evidence, nil, nil)
 }
 
-// emitWithFixes reports one finding with optional suggested fixes. The
-// caller can add to the impact of the result. The result is nil if there is
-// no new finding.
-func (c *checker) emitWithFixes(fn *ssa.Function, rule string, pos token.Pos, what, title, msg string, evidence []report.Evidence, fixes []analysis.SuggestedFix) *report.Finding {
-	if !c.cfg.enabled(rule) || c.reported[pos] || c.skip(pos) {
+// emitClaim reports one finding with optional suggested fixes, and with a claim
+// that the whole program can prove, or nil. The caller can add to the impact of
+// the result. The result is nil if there is no new finding.
+func (c *checker) emitClaim(fn *ssa.Function, rule string, pos token.Pos, what, title, msg string, evidence []report.Evidence, fixes []analysis.SuggestedFix, claim *report.Claim) *report.Finding {
+	if c.reported[pos] || c.skip(pos) || !c.cfg.enabled(rule) && !(c.cfg.IfSupported[rule] && claim.NeedSupport()) {
 		return nil
 	}
-	c.reported[pos] = true
+	if claim == nil || claim.Needs == report.NeedsNothing {
+		c.reported[pos] = true
+	}
 	symbol := engine.Frame(fn).RelString(c.pass.Pkg) + ":" + what
 	f := report.EmitWithFixes(c.pass, rule, pos, symbol, msg, evidence, fixes)
 	f.Title = title
+	f.Claim = claim
 	c.findings = append(c.findings, f)
 	if rule == report.RuleMixedAtomic || rule == report.RulePoolUseAfterPut {
 		c.traceAt(pos, "%s: %s reported", rule, what)

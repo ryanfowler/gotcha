@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 4 of 144 default findings are in
+- gotcha is precise. In the reviewed projects, 4 of 145 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -26,7 +26,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 144 |
+| Default findings in the reviewed projects | 145 |
 | Of these, in correct code | 4 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -46,7 +46,8 @@ Each rule has one of three selections:
 
 - By default: a default run reports all the findings.
 - If supported: a default run reports a finding only if the whole program supports or
-  proves it. These rules are `unlocked-access-outlier` and `protected-data`.
+  proves it. These rules are `unlocked-access-outlier`, `protected-data`, and
+  `mixed-atomic-access`.
 - On request: the rule runs only if the user names it.
 
 The program supports a finding if two different runs can use the same object: one makes
@@ -166,10 +167,13 @@ finding. The 2 findings whose review was not certain count as correct code.
 The counts are of distinct ledger entries. Thus about 3 of 4 of these findings are
 in correct code. This is the reason that a default run needs support.
 
-The six opt-in rules are not ready to become defaults:
+A default run reports `mixed-atomic-access` findings only with support. All the findings
+of the complete rule are in correct code here: copies of structs, generated code,
+and statistics. Support removes them. In the second first run on unseen projects, support
+kept 4 findings, and all 4 are real defects (git-lfs, nps).
 
-- `mixed-atomic-access` reports much correct code: copies of structs, generated code, and
-  statistics.
+The other five opt-in rules are not ready to become defaults:
+
 - `lock-order-inversion` has too few findings, and about half of them are in correct
   code. See the next section.
 - The other four rules have too few findings to measure.
@@ -450,8 +454,6 @@ the opt-in ledger. Do not lose a real defect. Possible next steps:
   `json.Decode(&store)` in moby, is not proven private.
 - Use support also for `lock-order-inversion`: look for two different runs, one for
   each order. Follow calls into other packages too.
-- Use support also for `mixed-atomic-access`. First ignore copies of structs and
-  generated code.
 - For `mixed-atomic-access`, tell the objects of one type apart, as for the private
   `Tx.stats` and the shared `DB.stats` in bbolt.
 

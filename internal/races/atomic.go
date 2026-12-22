@@ -17,6 +17,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/lockset"
+	"github.com/ryanfowler/gotcha/internal/reach"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -49,7 +50,7 @@ func (c *checker) checkAtomics() {
 				if !c.conflictsWithAtomic(p, a) {
 					continue
 				}
-				c.reportMixed(p, a)
+				c.reportMixed(p, a, c.mixedClaim(p, atomics[key], plain[key]))
 				reported = true
 				break
 			}
@@ -62,12 +63,39 @@ func (c *checker) checkAtomics() {
 			}
 		}
 	}
+	c.checkAtomicGlobals()
+	if !c.cfg.enabled(report.RuleMixedAtomic) {
+		return // the other checks make no claims
+	}
 	if len(atomics) > 0 {
 		c.checkAtomicStructDerefs(atomics)
 	}
 	c.exportAtomicFields(atomics, keys, plain)
 	c.checkForeignAtomics()
-	c.checkAtomicGlobals()
+}
+
+// mixedClaim states that the plain access p runs while other code does one of the
+// atomic writes that conflict with it. It returns nil if the code does not name the
+// object, or if there is no such write.
+func (c *checker) mixedClaim(p *lockset.Touch, atomics, plain []*lockset.Touch) *report.Claim {
+	if !p.BaseOK || p.Private {
+		return nil
+	}
+	claim := &report.Claim{Use: reach.Access(p.Fn, p.Base), Ordered: reach.WaitsBefore(p.At()), Atomic: true}
+	for _, t := range slices.Concat(atomics, plain) {
+		if t.Kind == facts.AccessWrite && !t.Private {
+			claim.Writers = append(claim.Writers, reach.FuncID(t.Fn))
+		}
+	}
+	for _, a := range atomics {
+		if a.Kind == facts.AccessWrite && a.BaseOK && !a.Private && c.conflictsWithAtomic(p, a) {
+			claim.Changes = append(claim.Changes, reach.Access(a.Fn, a.Base))
+		}
+	}
+	if len(claim.Changes) == 0 {
+		return nil
+	}
+	return claim
 }
 
 // exportAtomicsOnly collects only exported struct-field atomic/plain touches
@@ -317,10 +345,10 @@ func (c *checker) checkForeignAtomics() {
 				if t.Field == fa.Key {
 					fixes = c.mixedAtomicFix(t.Pos, t.Var, t.Var.Type(), t.Kind == facts.AccessWrite)
 				}
-				c.emitWithFixes(t.Fn, report.RuleMixedAtomic, t.Pos, fa.Key.String(), fmt.Sprintf("%s is accessed with and without sync/atomic", fa.Key), msg,
+				c.emitClaim(t.Fn, report.RuleMixedAtomic, t.Pos, fa.Key.String(), fmt.Sprintf("%s is accessed with and without sync/atomic", fa.Key), msg,
 					[]report.Evidence{
 						{Pos: t.Pos, Label: fmt.Sprintf("%s %s without sync/atomic", t.Field, verb(t.Kind)), Kind: report.StepConflict},
-					}, fixes)
+					}, fixes, nil)
 				break
 			}
 		}
@@ -361,7 +389,7 @@ func (c *checker) checkAtomicGlobals() {
 		}
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
-				if c.skip(instr.Pos()) {
+				if c.skip(engine.PosOf(instr)) {
 					continue
 				}
 				switch x := instr.(type) {
@@ -380,7 +408,7 @@ func (c *checker) checkAtomicGlobals() {
 						continue
 					}
 					atomics[g] = append(atomics[g], globalAccess{
-						fn: fn, instr: instr, pos: instr.Pos(),
+						fn: fn, instr: instr, pos: engine.PosOf(instr),
 						write:   !strings.HasPrefix(callee.Name(), "Load"),
 						mayLock: mayLockAt(instr),
 					})
@@ -394,7 +422,7 @@ func (c *checker) checkAtomicGlobals() {
 						continue
 					}
 					plain[g] = append(plain[g], globalAccess{
-						fn: fn, instr: instr, pos: instr.Pos(),
+						fn: fn, instr: instr, pos: engine.PosOf(instr),
 						write:   true,
 						mayLock: mayLockAt(instr),
 					})
@@ -411,7 +439,7 @@ func (c *checker) checkAtomicGlobals() {
 						continue
 					}
 					plain[g] = append(plain[g], globalAccess{
-						fn: fn, instr: instr, pos: instr.Pos(),
+						fn: fn, instr: instr, pos: engine.PosOf(instr),
 						write:   false,
 						mayLock: mayLockAt(instr),
 					})
@@ -463,13 +491,13 @@ func (c *checker) checkAtomicGlobals() {
 					continue
 				}
 				fixes := c.mixedAtomicFix(p.pos, g.Object(), elemType, p.write)
-				c.emitWithFixes(p.fn, report.RuleMixedAtomic, p.pos, g.Name(), fmt.Sprintf("%s is accessed with and without sync/atomic", g.Name()),
+				c.emitClaim(p.fn, report.RuleMixedAtomic, p.pos, g.Name(), fmt.Sprintf("%s is accessed with and without sync/atomic", g.Name()),
 					fmt.Sprintf("variable %s is %s without sync/atomic, but it is %s atomically at %s; use sync/atomic for every access, or the type atomic.%s",
 						g.Name(), verb(p.write), verb(a.write), c.at(a.pos), atomicType(elemType)),
 					[]report.Evidence{
 						{Pos: a.pos, Label: fmt.Sprintf("%s %s atomically", g.Name(), verb(a.write)), Kind: report.StepConflict},
 						{Pos: p.pos, Label: fmt.Sprintf("%s %s without sync/atomic", g.Name(), verb(p.write)), Kind: report.StepConflict},
-					}, fixes)
+					}, fixes, c.globalClaim(g, p, atomics[g], plain[g]))
 				reported = true
 				break
 			}
@@ -482,6 +510,26 @@ func (c *checker) checkAtomicGlobals() {
 			}
 		}
 	}
+}
+
+// globalClaim is like mixedClaim, for the package variable g.
+func (c *checker) globalClaim(g *ssa.Global, p globalAccess, atomics, plain []globalAccess) *report.Claim {
+	object := report.Object{Global: g.RelString(nil)}
+	claim := &report.Claim{Use: report.Access{Func: reach.FuncID(p.fn), Object: object}, Ordered: reach.WaitsBefore(p.instr), Atomic: true}
+	for _, a := range slices.Concat(atomics, plain) {
+		if a.write {
+			claim.Writers = append(claim.Writers, reach.FuncID(a.fn))
+		}
+	}
+	for _, a := range atomics {
+		if a.write && !(p.mayLock && a.mayLock) {
+			claim.Changes = append(claim.Changes, report.Access{Func: reach.FuncID(a.fn), Object: object})
+		}
+	}
+	if len(claim.Changes) == 0 {
+		return nil
+	}
+	return claim
 }
 
 // checkAtomicStructDerefs reports plain whole-struct loads and stores (*p,
@@ -507,7 +555,7 @@ func (c *checker) checkAtomicStructDerefs(atomics map[engine.FieldKey][]*lockset
 		entryLock := fi != nil && (len(fi.Entry.Locks) > 0 || len(fi.Entry.Maybe) > 0 || fi.Entry.Unknown)
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
-				if c.skip(instr.Pos()) {
+				if c.skip(engine.PosOf(instr)) {
 					continue
 				}
 				var addr ssa.Value
@@ -564,12 +612,12 @@ func (c *checker) checkAtomicStructDerefs(atomics map[engine.FieldKey][]*lockset
 						if ta := isTypedAtomic(a.Var.Type()); ta != "" {
 							hint = fmt.Sprintf("do not copy a struct containing atomic.%s by value", ta)
 						}
-						c.emit(fn, report.RuleMixedAtomic, instr.Pos(), a.Field.String(), fmt.Sprintf("%s is accessed with and without sync/atomic", a.Field),
+						c.emit(fn, report.RuleMixedAtomic, engine.PosOf(instr), a.Field.String(), fmt.Sprintf("%s is accessed with and without sync/atomic", a.Field),
 							fmt.Sprintf("struct %s (containing %s) is %s without sync/atomic, but %s is %s atomically at %s; %s",
 								typeName, a.Field, verb(write), a.Field, verb(aWrite), c.at(a.Pos), hint),
 							[]report.Evidence{
 								{Pos: a.Pos, Label: fmt.Sprintf("%s %s atomically", a.Field, verb(aWrite)), Kind: report.StepConflict},
-								{Pos: instr.Pos(), Label: fmt.Sprintf("%s %s without sync/atomic", typeName, verb(write)), Kind: report.StepConflict},
+								{Pos: engine.PosOf(instr), Label: fmt.Sprintf("%s %s without sync/atomic", typeName, verb(write)), Kind: report.StepConflict},
 							})
 						break
 					}
@@ -1013,7 +1061,8 @@ func (c *checker) callArgEscapes(call *ssa.Call, argIdx int, cache map[paramEsca
 	return false
 }
 
-func (c *checker) reportMixed(p, a *lockset.Touch) {
+// reportMixed reports the plain access p and the atomic access a.
+func (c *checker) reportMixed(p, a *lockset.Touch, claim *report.Claim) {
 	verb := func(t *lockset.Touch) string {
 		if t.Kind == facts.AccessWrite {
 			return "written"
@@ -1034,11 +1083,11 @@ func (c *checker) reportMixed(p, a *lockset.Touch) {
 	if p.Field == a.Field {
 		fixes = c.mixedAtomicFix(p.Pos, p.Var, p.Var.Type(), p.Kind == facts.AccessWrite)
 	}
-	c.emitWithFixes(p.Fn, report.RuleMixedAtomic, p.Pos, a.Field.String(), fmt.Sprintf("%s is accessed with and without sync/atomic", a.Field), msg,
+	c.emitClaim(p.Fn, report.RuleMixedAtomic, p.Pos, a.Field.String(), fmt.Sprintf("%s is accessed with and without sync/atomic", a.Field), msg,
 		[]report.Evidence{
 			{Pos: a.Pos, Label: fmt.Sprintf("%s %s atomically", a.Field, verb(a)), Kind: report.StepConflict},
 			{Pos: p.Pos, Label: fmt.Sprintf("%s %s without sync/atomic", p.Field, verb(p)), Kind: report.StepConflict},
-		}, fixes)
+		}, fixes, claim)
 }
 
 func isAggregate(t types.Type) bool {

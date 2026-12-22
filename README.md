@@ -129,7 +129,7 @@ packages.
 | `test-fatal-in-goroutine` | `races` | A goroutine that calls `Fatal`, `FailNow`, or `Skip` on a test |
 | `wg-add-in-goroutine` | `races` | A `sync.WaitGroup.Add` called inside a goroutine that `Wait` can outrun |
 | `wg-add-after-go` | `races` | A `sync.WaitGroup.Add` called after a `go` statement whose goroutine calls `Done` |
-| `mixed-atomic-access` (opt-in) | `races` | A field that is accessed both with and without `sync/atomic` |
+| `mixed-atomic-access` (if supported) | `races` | A field that is accessed both with and without `sync/atomic` |
 | `uintptr-safepoint` | `unsafe` | A `uintptr` from a Go pointer that is live across a garbage collector safepoint |
 | `unsafe-align` | `unsafe` | A pointer cast that accesses memory after an object, or misaligns a pointer |
 | `atomic-align-32` | `unsafe` | A 64-bit atomic operation on a field that is misaligned on 32-bit platforms |
@@ -145,7 +145,7 @@ packages.
 An opt-in rule finds suspicious code, but the code can be correct. An opt-in
 rule runs only if you name it or use `-enable=all`.
 
-The rules `unlocked-access-outlier` and `protected-data` run by default, but a
+The rules `unlocked-access-outlier`, `protected-data`, and `mixed-atomic-access` run by default, but a
 default run reports only the findings that the whole program supports. See
 [Support for a finding](#support-for-a-finding). If you name one of these rules,
 gotcha reports all the findings of the rule. Some of them can be in correct code.
@@ -239,8 +239,14 @@ are examples:
 - Only the last user of the object makes the change.
 - The access is in a function that prepares the object, such as `Init` or `Open`.
 
-gotcha uses support only for the rules `unlocked-access-outlier` and
-`protected-data`.
+An atomic change needs less evidence. The author of an atomic operation expects that
+other goroutines use the data. Thus gotcha then needs only a run that makes the plain
+access. It does not need to know the run that makes the atomic change. A default run does
+not report a plain write if all the atomic operations only read the data. It also does not
+report accesses in two packages or copies of the complete struct.
+
+gotcha uses support only for the rules `unlocked-access-outlier`, `protected-data`, and
+`mixed-atomic-access`.
 
 ### Names of locked functions
 
