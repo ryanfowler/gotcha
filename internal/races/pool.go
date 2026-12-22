@@ -35,6 +35,9 @@ type deferPutRoot struct {
 //     defer (*sync.Pool).Put(obj) is active.
 //  3. Put the same object into a sync.Pool more than once on the same path.
 func (c *checker) checkPoolUseAfterPut() {
+	if c.poolsShareOneObject() {
+		return
+	}
 	wrappers := c.poolWrappers
 	if wrappers == nil {
 		wrappers = c.findPoolPutWrappers()
@@ -92,6 +95,61 @@ func (c *checker) checkPoolUseAfterPut() {
 		c.checkPoolDeferReturns(fn, deferPuts)
 		c.checkPoolDoublePuts(fn, directPuts, deferPuts)
 	}
+}
+
+// poolsShareOneObject reports whether each pool of the package always gives the same
+// object, because its function New returns a variable from outside:
+//
+//	paths := load()
+//	pool := &sync.Pool{New: func() any { return paths }}
+//
+// All the users of such a pool share the object, and Put changes nothing.
+func (c *checker) poolsShareOneObject() bool {
+	found := false
+	for _, fn := range c.prog.Funcs {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				store, ok := instr.(*ssa.Store)
+				if !ok {
+					continue
+				}
+				addr, ok := store.Addr.(*ssa.FieldAddr)
+				if !ok || !isPoolNew(addr) {
+					continue
+				}
+				if found = true; !returnsCaptured(store.Val) {
+					return false
+				}
+			}
+		}
+	}
+	return found
+}
+
+// isPoolNew reports whether addr is the address of the field New of a sync.Pool.
+func isPoolNew(addr *ssa.FieldAddr) bool {
+	field, ok := engine.FieldVar(addr)
+	return ok && field.Name() == "New" && field.Pkg() != nil && field.Pkg().Path() == "sync"
+}
+
+// returnsCaptured reports whether v is a function literal that only returns a variable that
+// it captures.
+func returnsCaptured(v ssa.Value) bool {
+	lit, ok := v.(*ssa.MakeClosure)
+	if !ok || len(lit.Fn.(*ssa.Function).Blocks) != 1 {
+		return false
+	}
+	block := lit.Fn.(*ssa.Function).Blocks[0]
+	ret, ok := block.Instrs[len(block.Instrs)-1].(*ssa.Return)
+	if !ok || len(ret.Results) != 1 {
+		return false
+	}
+	result := unwrapMakeInterface(ret.Results[0])
+	if load, ok := result.(*ssa.UnOp); ok && load.Op == token.MUL {
+		result = load.X
+	}
+	_, ok = result.(*ssa.FreeVar)
+	return ok
 }
 
 // checkPoolDirectUses reports Case 1: direct Put(x) dominating a use (or second Put)
