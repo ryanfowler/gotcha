@@ -54,20 +54,17 @@ func (c *checker) checkShutdownContext(fn *ssa.Function, call ssa.CallInstructio
 	if !done.IsValid() {
 		return
 	}
-	work, server := "work", isServerMethod(call.Common(), "Shutdown")
-	if server {
+	work := "work"
+	if isServerMethod(call.Common(), "Shutdown") {
 		work = "requests"
 	}
-	f := c.emit(fn, report.RuleShutdownWait, call.Pos(), "shutdown-without-wait",
+	c.emit(fn, report.RuleShutdownWait, call.Pos(), "shutdown-without-wait",
 		"Shutdown does not wait for the active "+work,
 		fmt.Sprintf("the context of Shutdown is already done at %s, so Shutdown cannot wait for the active %s; give it a new context with a timeout, such as context.WithTimeout(context.Background(), 10*time.Second)", c.at(done), work),
 		[]report.Evidence{
 			{Pos: done, Label: "the context is done after this"},
 			{Pos: call.Pos(), Label: "Shutdown cannot wait", Kind: report.StepConflict},
 		})
-	if f != nil && !server {
-		f.Assume("This method Shutdown stops its work when its context is done.")
-	}
 }
 
 // shutdownContext returns the context that a call gives to a method Shutdown, or

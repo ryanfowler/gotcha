@@ -142,18 +142,15 @@ func (c *checker) traceAt(pos token.Pos, format string, args ...any) {
 	c.cfg.Trace(c.pass.Fset.Position(pos), fmt.Sprintf(format, args...))
 }
 
-// emit reports one finding. The caller can add to the impact of the result, which is
-// nil if there is no new finding.
-func (c *checker) emit(fn *ssa.Function, rule string, pos token.Pos, symbol, title, msg string, evidence []report.Evidence) *report.Finding {
+func (c *checker) emit(fn *ssa.Function, rule string, pos token.Pos, symbol, title, msg string, evidence []report.Evidence) {
 	if !c.cfg.enabled(rule) || !pos.IsValid() || c.skip(pos) || c.reported[pos] {
-		return nil
+		return
 	}
 	c.reported[pos] = true
 	f := report.Emit(c.pass, rule, pos, symbol, msg, evidence)
 	f.Title = title
 	f.Struct = engine.Frame(fn).RelString(c.pass.Pkg)
 	c.findings = append(c.findings, f)
-	return &c.findings[len(c.findings)-1]
 }
 
 func unreachableBlock(b *ssa.BasicBlock) bool {
