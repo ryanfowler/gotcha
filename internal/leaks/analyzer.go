@@ -89,6 +89,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 				cfg:      cfg,
 				prog:     prog,
 				reported: make(map[token.Pos]bool),
+				helpers:  make(map[*ssa.Function]*helper),
 			}
 			if cfg.MarkFile != nil {
 				for _, file := range pass.Files {
@@ -127,6 +128,7 @@ type checker struct {
 	cfg      Config
 	prog     *engine.Program
 	reported map[token.Pos]bool
+	helpers  map[*ssa.Function]*helper
 	findings []report.Finding
 }
 

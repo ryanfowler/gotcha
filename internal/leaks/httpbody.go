@@ -28,20 +28,31 @@ func (c *checker) checkHTTPBodyLeaks() {
 			}
 			for _, instr := range b.Instrs {
 				call, ok := instr.(*ssa.Call)
-				if !ok || !isHTTPResponseCall(&call.Call) {
-					continue
+				if ok && c.givesResponse(call) {
+					c.checkHTTPRespCall(fn, call)
 				}
-				if call.Call.IsInvoke() {
-					if c.answersItself(call.Call.Value) {
-						continue
-					}
-				} else if len(call.Call.Args) > 0 && c.answersItself(call.Call.Args[0]) {
-					continue
-				}
-				c.checkHTTPRespCall(fn, call)
 			}
 		}
 	}
+}
+
+// givesResponse reports whether call sends an HTTP request and gives the response to its
+// caller. The call can be of a helper of the package.
+func (c *checker) givesResponse(call *ssa.Call) bool {
+	if isHTTPResponseCall(&call.Call) {
+		if call.Call.IsInvoke() {
+			return !c.answersItself(call.Call.Value)
+		}
+		return len(call.Call.Args) == 0 || !c.answersItself(call.Call.Args[0])
+	}
+	fn := call.Call.StaticCallee()
+	if fn == nil || slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
+		return isHeadMethod(arg) || isRequest(arg.Type()) && isHeadRequest(arg)
+	}) {
+		return false
+	}
+	h := c.helperOf(fn)
+	return h != nil && h.resource == nil
 }
 
 func isHTTPResponseCall(common *ssa.CallCommon) bool {
@@ -284,40 +295,26 @@ func (c *checker) isOwnType(t types.Type) bool {
 }
 
 func (c *checker) checkHTTPRespCall(fn *ssa.Function, call *ssa.Call) {
-	refs := call.Referrers()
-	if refs == nil {
+	got := acquired(call)
+	if got.value == nil {
 		return
 	}
-	var respExt, errExt *ssa.Extract
-	for _, r := range *refs {
-		ext, ok := r.(*ssa.Extract)
-		if !ok {
-			continue
-		}
-		if ext.Index == 0 {
-			respExt = ext
-		} else if ext.Index == 1 {
-			errExt = ext
-		}
-	}
-	if respExt == nil {
-		return
-	}
-
-	acquired := acquisition{call: call, value: respExt, err: errExt}
-	bodyVals, respUnused := inspectHTTPResp(fn, respExt, &acquired)
-	acquired.unused = respUnused
+	bodyVals, respUnused := inspectHTTPResp(fn, got.value, &got)
+	got.unused = respUnused
 	for _, bv := range bodyVals {
 		// No connection waits for a nil body or for http.NoBody.
-		acquired.nothing = append(acquired.nothing, nilCheckEdges(bv, true)...)
-		acquired.nothing = append(acquired.nothing, httpNoBodyCheckEdges(bv)...)
+		got.nothing = append(got.nothing, nilCheckEdges(bv, true)...)
+		got.nothing = append(got.nothing, httpNoBodyCheckEdges(bv)...)
 	}
-	ret, retPos := acquired.leakingReturn(fn)
+	ret, retPos := got.leakingReturn(fn)
 	if ret == nil {
 		return
 	}
 	evidence := []report.Evidence{
 		{Pos: call.Pos(), Label: "HTTP response obtained here", Kind: report.StepConflict},
+	}
+	if at := c.helperPos(call); at.IsValid() {
+		evidence = append([]report.Evidence{{Pos: at, Label: call.Call.StaticCallee().Name() + " sends the request here"}}, evidence...)
 	}
 	if retPos.IsValid() && retPos != call.Pos() {
 		evidence = append(evidence, report.Evidence{
@@ -327,7 +324,7 @@ func (c *checker) checkHTTPRespCall(fn *ssa.Function, call *ssa.Call) {
 		})
 	}
 	fix := "call defer resp.Body.Close() after checking err == nil"
-	if acquired.hasTransfers() || acquired.hasUnknowns() {
+	if got.hasTransfers() || got.hasUnknowns() {
 		fix = "close resp.Body before returning on this path"
 	}
 	msg := fmt.Sprintf("HTTP response body from %s is not closed before returning at %s; %s",
