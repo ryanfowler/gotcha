@@ -154,7 +154,39 @@ func RetryWithEarlyPut(client *http.Client, url string) error {
 	return nil
 }
 
+// 0. The other case of the select gives the buffer to the consumer.
+func PutAfterSelectSend(ch chan<- []byte, done <-chan struct{}) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	select {
+	case ch <- buf.Bytes():
+		bufPool.Put(buf) // want "returned to sync.Pool while an asynchronous consumer still holds an alias"
+	case <-done:
+	}
+}
+
+func PutAfterSecondSelectSend(ch, other chan<- []byte) {
+	buf := bufPool.Get().(*bytes.Buffer)
+	select {
+	case ch <- buf.Bytes():
+	case other <- buf.Bytes():
+		bufPool.Put(buf) // want "returned to sync.Pool while an asynchronous consumer still holds an alias"
+	}
+}
+
 // --- Negatives ---
+
+// The send does not occur if the case of done runs.
+func SafePutInOtherCase(ch chan<- []byte, done <-chan struct{}) {
+	for {
+		buf := bufPool.Get().(*bytes.Buffer)
+		select {
+		case ch <- buf.Bytes():
+		case <-done:
+			bufPool.Put(buf)
+			return
+		}
+	}
+}
 
 // Safe: non-blocking select puts buffer only on default (send did not happen).
 func SafeNonBlockingSelectDefaultPut(ch chan<- []byte) {

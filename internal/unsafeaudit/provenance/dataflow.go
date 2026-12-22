@@ -913,7 +913,7 @@ func (a *pkgAnalysis) callResult(call *ssa.Call, idx int, t types.Type) *value {
 				return &value{kind: ProvForeign, pos: call.Pos()}
 			}
 			return defaultValue(t)
-		case isRawSyscall(callee) && idx == 0:
+		case idx == 0 && (isRawSyscall(callee) || isMmap(callee)):
 			// The first result of a system call can be an address, as
 			// for mmap. The kernel owns that memory.
 			return &value{kind: ProvForeign, pos: call.Pos()}
@@ -1109,6 +1109,16 @@ func isRawSyscall(fn *ssa.Function) bool {
 		return strings.Contains(obj.Name(), "Syscall")
 	}
 	return false
+}
+
+// isMmap reports whether fn maps memory into the process and returns the address or
+// the bytes of the mapping.
+func isMmap(fn *ssa.Function) bool {
+	obj := fn.Object()
+	if obj == nil || obj.Pkg() == nil || obj.Pkg().Path() != "syscall" && obj.Pkg().Path() != "golang.org/x/sys/unix" {
+		return false
+	}
+	return obj.Name() == "Mmap" || obj.Name() == "MmapPtr"
 }
 
 // CFuncName reports whether fn is a C function as cgo presents it, and

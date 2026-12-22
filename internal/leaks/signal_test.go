@@ -277,6 +277,33 @@ func (s *S) GoodAddsSometimes(ctx *S) {
 	}()
 }
 
+// The field holds a pointer, which only a test sets.
+type T struct{ wg *sync.WaitGroup }
+
+func (t *T) run() {
+	if t.wg != nil {
+		defer t.wg.Done()
+	}
+	_, _ = work()
+}
+
+func (t *T) GoodOptionalField() {
+	if t.wg != nil {
+		t.wg.Add(1)
+	}
+	go t.run()
+}
+
+func (t *T) BadField() {
+	t.wg.Add(1)
+	go func() {
+		if _, err := work(); err != nil {
+			return // want "can return here without WaitGroup.Done"
+		}
+		t.wg.Done()
+	}()
+}
+
 func produce(hosts []string, out chan<- string) {
 	if len(hosts) == 0 {
 		if out != nil {

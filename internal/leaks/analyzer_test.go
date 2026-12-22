@@ -440,6 +440,33 @@ func SafeWrappedHead(c *http.Client, url string) error {
 	return err
 }
 
+func newRequest(method string, options ...string) (*http.Request, error) {
+	return http.NewRequest(method, "http://example.com", nil)
+}
+
+func SafeHelperHead(c *http.Client) error {
+	req, err := newRequest("HEAD")
+	if err != nil {
+		return err
+	}
+	_, err = c.Do(req)
+	return err
+}
+
+func refRequest(url, ref string) (*http.Request, error) {
+	return http.NewRequest("GET", url+"/"+ref, nil)
+}
+
+// HEAD is the name of a git reference here.
+func LeakHeadReference(c *http.Client, url string) error {
+	req, err := refRequest(url, "HEAD")
+	if err != nil {
+		return err
+	}
+	_, err = c.Do(req) // want "HTTP response body from .* is not closed"
+	return err
+}
+
 func SafeAssignedHead(c *http.Client, url string) error {
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {

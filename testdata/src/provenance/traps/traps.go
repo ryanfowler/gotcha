@@ -103,6 +103,20 @@ func Mmap(length uintptr) (unsafe.Pointer, error) {
 	return unsafe.Pointer(addr), nil
 }
 
+// The bytes of a mapping are not in the memory of Go.
+func MmapBytes(offsets []uintptr) error {
+	mapping, err := syscall.Mmap(-1, 0, 4096, syscall.PROT_READ, syscall.MAP_PRIVATE|syscall.MAP_ANON)
+	if err != nil {
+		return err
+	}
+	base := uintptr(unsafe.Pointer(&mapping[0]))
+	for _, offset := range offsets {
+		foo()
+		_ = *(*byte)(unsafe.Pointer(base + offset))
+	}
+	return syscall.Munmap(mapping)
+}
+
 // A uintptr parameter has no known origin.
 func FromParam(addr uintptr) unsafe.Pointer {
 	foo()

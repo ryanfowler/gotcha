@@ -284,7 +284,7 @@ func (p *Program) findShared() {
 		if e.Loop {
 			l = loop{e.Func, e.In}
 		}
-		bind(e.Func, binding{param: noParam, loop: l}, origin{handler: e.Func, loop: e.Loop})
+		bind(e.Func, binding{param: noParam, loop: l, locked: e.Locked}, origin{handler: e.Func, loop: e.Loop})
 		// A request can make a handler for itself only. Other requests do
 		// not use the objects of such a handler.
 		if _, inRequest := p.requests[e.In]; inRequest {
@@ -292,7 +292,7 @@ func (p *Program) findShared() {
 		}
 		for i, r := range e.Frame {
 			if r.Type != "" {
-				bind(e.Func, binding{param: i, root: r.Type, path: r.Path, loop: l}, origin{handler: e.Func, loop: e.Loop})
+				bind(e.Func, binding{param: i, root: r.Type, path: r.Path, loop: l, locked: e.Locked}, origin{handler: e.Func, loop: e.Loop})
 			}
 		}
 	}

@@ -61,6 +61,8 @@ type entry struct {
 	Frame []root `json:"t,omitempty"`
 	In    string `json:"in"` // the function that registers or starts Func
 	Loop  bool   `json:"l,omitempty"`
+	// Locked is true if the code calls Func only with a lock held.
+	Locked bool `json:"k,omitempty"`
 }
 
 // root names a shared object by the type of a parameter that leads to it. An
@@ -157,10 +159,11 @@ var Analyzer = &analysis.Analyzer{
 // summarize returns the summary of a package. It ignores test code.
 func summarize(res *lockset.Result, files []*ast.File) *Summary {
 	s := &summarizer{
-		Summary: &Summary{Ifaces: make(map[string][]string), Widened: make(map[string][]string), Boxed: make(map[string]map[string]method), Package: res.Package.Pkg.Path()},
-		pkg:     res.Package,
-		data:    newData(res.Package, files),
-		values:  make(map[string]bool),
+		Summary:  &Summary{Ifaces: make(map[string][]string), Widened: make(map[string][]string), Boxed: make(map[string]map[string]method), Package: res.Package.Pkg.Path()},
+		pkg:      res.Package,
+		data:     newData(res.Package, files),
+		values:   make(map[string]bool),
+		wrappers: newWrappers(res),
 	}
 	skipPackage := testPackage(res.Package.Pkg.Path())
 	for _, fi := range res.Funcs {
@@ -193,9 +196,10 @@ func testPackage(path string) bool {
 
 type summarizer struct {
 	*Summary
-	pkg    *ssa.Package
-	data   *data
-	values map[string]bool
+	pkg      *ssa.Package
+	data     *data
+	values   map[string]bool
+	wrappers wrappers
 }
 
 func (s *summarizer) function(fi *lockset.FuncInfo) {
@@ -244,7 +248,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo) {
 			for i, op := range ops {
 				// The first operand of a call is the function to call.
 				if _, isCall := instr.(ssa.CallInstruction); !isCall || i > 0 {
-					s.value(id, *op)
+					s.value(id, *op, instr)
 					s.noteValue(*op)
 				}
 			}
@@ -445,7 +449,10 @@ func methodKey(m *types.Func) string {
 	return key.String()
 }
 
-// box records a conversion to an interface.
+// box records a conversion to an interface. A value that has the method ServeHTTP is
+// then a request handler, unless the code uses it only as an io.Writer or as another
+// interface of package io. An interface of the project can lead to ServeHTTP with a
+// type assertion.
 func (s *summarizer) box(in string, box *ssa.MakeInterface) {
 	t := box.X.Type()
 	name := types.TypeString(t, nil)
@@ -461,6 +468,9 @@ func (s *summarizer) box(in string, box *ssa.MakeInterface) {
 			methods[methodKey(fn)] = method{Func: fn.Origin().FullName(), Path: embeddedPath(sel)}
 		}
 		s.Boxed[name] = methods
+	}
+	if fromIO(box.Type()) {
+		return
 	}
 	for i := range s.pkg.Prog.MethodSets.MethodSet(t).Len() {
 		sel := s.pkg.Prog.MethodSets.MethodSet(t).At(i)
@@ -490,8 +500,15 @@ func embeddedPath(sel *types.Selection) string {
 	return strings.Join(path, ".")
 }
 
-// value records v as an entry if it is a function that takes a request.
-func (s *summarizer) value(in string, v ssa.Value) {
+// fromIO reports whether t is an interface of package io.
+func fromIO(t types.Type) bool {
+	named, ok := types.Unalias(t).(*types.Named)
+	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "io"
+}
+
+// value records v, which instr uses, as an entry if it is a function that takes a
+// request.
+func (s *summarizer) value(in string, v ssa.Value, instr ssa.Instruction) {
 	var target *ssa.Function
 	switch x := v.(type) {
 	case *ssa.Function:
@@ -504,7 +521,7 @@ func (s *summarizer) value(in string, v ssa.Value) {
 	if !isRequest(target.Signature) {
 		return
 	}
-	e := entry{Func: funcID(target), In: in}
+	e := entry{Func: funcID(target), In: in, Locked: s.wrappers.lock(v, instr)}
 	if target.Parent() != nil {
 		for _, p := range engine.Frame(target).Params {
 			e.Frame = append(e.Frame, root{Type: typeName(p.Type())})
@@ -517,7 +534,7 @@ func (s *summarizer) value(in string, v ssa.Value) {
 			e.Func, e.Frame = method.Origin().FullName(), []root{{Type: typeName(recv.Type())}}
 		}
 	}
-	if !slices.ContainsFunc(s.Entries, func(o entry) bool { return o.Func == e.Func && o.In == e.In }) {
+	if !slices.ContainsFunc(s.Entries, func(o entry) bool { return o.Func == e.Func && o.In == e.In && o.Locked == e.Locked }) {
 		s.Entries = append(s.Entries, e)
 	}
 }

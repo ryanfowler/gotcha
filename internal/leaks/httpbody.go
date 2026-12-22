@@ -127,15 +127,21 @@ func isHeadRequest(req ssa.Value) bool {
 					}
 				}
 			}
-			for _, arg := range x.Call.Args {
-				if isRequest(arg.Type()) && head(arg) {
-					return true
-				}
+			// A helper can also get the method as its first string:
+			// s3.NewRequest("HEAD", key).
+			if i := slices.IndexFunc(x.Call.Args, func(arg ssa.Value) bool { return isString(arg.Type()) }); i >= 0 && isHeadMethod(x.Call.Args[i]) {
+				return true
 			}
+			return slices.ContainsFunc(x.Call.Args, func(arg ssa.Value) bool { return isRequest(arg.Type()) && head(arg) })
 		}
 		return false
 	}
 	return head(req)
+}
+
+func isString(t types.Type) bool {
+	basic, ok := t.Underlying().(*types.Basic)
+	return ok && basic.Info()&types.IsString != 0
 }
 
 // storesHeadMethod reports whether the function assigns "HEAD" to the field

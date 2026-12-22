@@ -1251,18 +1251,13 @@ func (c *checker) checkPoolAsyncConsumers(fn *ssa.Function, directPuts, deferPut
 				case *ssa.Select:
 					for i, st := range x.States {
 						if st.Dir == types.SendOnly && matchesAlias(st.Send, x) {
-							startAt := ssa.Instruction(x)
-							if !x.Blocking {
-								// Non-blocking select: follow only the send-taken branch,
-								// not the default branch where the send did not occur.
-								taken := selectSendTakenInstr(x, i)
-								if taken == nil {
-									continue
-								}
-								startAt = taken
+							// Follow only the branch of the send. In the other
+							// branches, the send did not occur.
+							startAt := selectSendTakenInstr(x, i)
+							if startAt == nil {
+								continue
 							}
 							handoffs = append(handoffs, asyncHandoff{instr: x, startInstr: startAt, val: st.Send, desc: "sent on channel", pos: x.Pos()})
-							break
 						}
 					}
 				case *ssa.Go:
@@ -1341,7 +1336,7 @@ func (c *checker) checkPoolAsyncConsumers(fn *ssa.Function, directPuts, deferPut
 }
 
 // selectSendTakenInstr returns the first instruction of the basic block entered
-// when non-blocking select sel chooses state caseIdx, or nil if undetermined.
+// when select sel chooses state caseIdx, or nil if undetermined.
 func selectSendTakenInstr(sel *ssa.Select, caseIdx int) ssa.Instruction {
 	if sel.Referrers() == nil {
 		return nil

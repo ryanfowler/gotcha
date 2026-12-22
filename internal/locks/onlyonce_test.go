@@ -279,3 +279,152 @@ func (p *Peer) End()           { p.conn.WriteMessage(nil) } // want "is written 
 	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
 	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "peer")
 }
+
+// TestOtherObject has a struct that uses the lock of an object that it points to. The
+// lock protects the other object.
+func TestOtherObject(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"list/a.go": `package list
+
+import "sync"
+
+type list struct {
+	mu       sync.RWMutex
+	items    []int
+	reserved int
+}
+
+// Each goroutine has its own iterator.
+type iterator struct {
+	list    *list
+	started bool
+	i       int
+}
+
+func (it *iterator) Next() bool {
+	it.list.mu.RLock()
+	defer it.list.mu.RUnlock()
+	if !it.started {
+		it.started = true
+		return len(it.list.items) > 0
+	}
+	it.i++
+	return it.i < len(it.list.items)
+}
+
+// A write under the write lock shows that the lock protects the field.
+type cursor struct {
+	list *list
+	pos  int
+}
+
+func (c *cursor) Reset() { c.list.mu.Lock(); defer c.list.mu.Unlock(); c.pos = 0 }
+
+func (c *cursor) Next() {
+	c.list.mu.RLock()
+	defer c.list.mu.RUnlock()
+	if c.pos < len(c.list.items) {
+		c.pos++ // want "written while holding only a read lock"
+	}
+}
+
+type own struct {
+	mu   sync.RWMutex
+	done bool
+}
+
+func (o *own) Once() {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	if !o.done {
+		o.done = true // want "written while holding only a read lock"
+	}
+}
+
+// The embedded list is a part of the struct.
+type view struct {
+	*list
+	size int
+}
+
+func (v *view) grow() { v.mu.Lock(); defer v.mu.Unlock(); v.size = 2 }
+
+func (v *view) Release() {
+	if v.size != 0 { // want "is read before the function locks view.list.mu"
+		v.mu.Lock()
+		v.reserved -= v.size
+		v.mu.Unlock()
+	}
+}
+
+type transfer struct {
+	list *list
+	size int
+}
+
+func (l *list) adopt(t *transfer) { l.mu.Lock(); defer l.mu.Unlock(); l.reserved -= t.size }
+
+func (t *transfer) grow() { t.list.mu.Lock(); defer t.list.mu.Unlock(); t.size = 2 }
+
+func (t *transfer) Release() {
+	if t.size != 0 {
+		l := t.list
+		l.mu.Lock()
+		l.reserved -= t.size
+		l.mu.Unlock()
+	}
+}
+`,
+		"upgrade/a.go": `package upgrade
+
+import "sync"
+
+type cache struct {
+	mu   sync.RWMutex
+	size int
+	data []int
+}
+
+func (c *cache) Set(n int) { c.mu.Lock(); defer c.mu.Unlock(); c.size = n }
+
+func (c *cache) Get() []int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	c.grow()
+	return c.data
+}
+
+// The caller holds the read lock.
+func (c *cache) grow() {
+	if c.size == 0 {
+		return
+	}
+	c.mu.RUnlock()
+	c.mu.Lock()
+	defer func() {
+		c.mu.Unlock()
+		c.mu.RLock()
+	}()
+	if c.size > len(c.data) {
+		c.data = make([]int, c.size)
+	}
+}
+
+func (c *cache) Check() bool {
+	if c.size == 0 { // want "is read without holding cache.mu, which the function acquires"
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.size > len(c.data)
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{report.RuleWriteUnderRLock: true, report.RuleUnlockedFieldAccess: true}
+	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "list", "upgrade")
+}
