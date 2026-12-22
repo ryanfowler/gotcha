@@ -356,12 +356,58 @@ func (a acquisition) searchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 
 	before := sync.OnceValue(func() []fact { return factsBefore(a.call) })
 
+	var answer func(cur state, f fact) (holds, known bool)
+
+	// answerLoad is the part of answer for a fact about a load of a variable that
+	// can get a new value. It walks back along the path to the last store, or to
+	// a branch that examined the variable after its last change.
+	answerLoad := func(cur state, f fact, load *ssa.UnOp, variable *ssa.Alloc) (holds, known bool) {
+		child := cur
+		for child.block != load.Block() {
+			prev, hasPrev := parent[child]
+			if !hasPrev {
+				return false, false
+			}
+			child = prev
+		}
+		changes := changesOf(variable)
+		for end := slices.Index(child.block.Instrs, ssa.Instruction(load)); ; end = len(child.block.Instrs) {
+			if change := lastChange(child.block.Instrs[:end], changes); change != nil {
+				store, ok := change.(*ssa.Store)
+				if !ok {
+					return false, false
+				}
+				return answer(child, fact{op: f.op, x: store.Val, y: f.y})
+			}
+			prev, hasPrev := parent[child]
+			from := prev.block
+			if !hasPrev {
+				from = startPred
+			}
+			if from == nil {
+				return false, false
+			}
+			if earlier, ok := factAfter(from, child.block); ok && earlier.examinesLast(variable, from, changes) {
+				if earlier.sameQuestion(fact{op: f.op, x: earlier.x, y: f.y}) {
+					return earlier.holds, true
+				}
+			}
+			if !hasPrev {
+				return false, false
+			}
+			child = prev
+		}
+	}
+
 	// answer returns whether the fact f, without regard to f.holds, is true at
 	// the end of the path to cur. It returns false for known if the path does not
 	// tell.
-	answer := func(cur state, f fact) (holds, known bool) {
+	answer = func(cur state, f fact) (holds, known bool) {
 		if holds, known = f.answer(cur.phis, tested); known {
 			return holds, true
+		}
+		if load, variable, ok := changingVariable(f.x); ok && (f.y == nil || f.isNilCheck()) {
+			return answerLoad(cur, f, load, variable)
 		}
 		// Walk back along the path to the block that gives a new value to an
 		// operand of the fact. An iteration of a loop does not tell about the

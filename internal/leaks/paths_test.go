@@ -643,3 +643,76 @@ func GoodChallenge(c *http.Client, req *http.Request, retry bool) error {
 }
 `)
 }
+
+// TestCapturedVariable has errors that a closure captures. The compiler keeps such
+// a variable in memory, and each use loads it again.
+func TestCapturedVariable(t *testing.T) {
+	runRule(t, report.RuleResourceLeak, `package p
+
+import (
+	"io"
+	"log"
+	"os"
+)
+
+func again(open func() error) error { return open() }
+func work() error                   { return nil }
+
+// If the first Open succeeds, the error is nil at the second check.
+func GoodSecondTry(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		err = again(func() error {
+			f, err = os.Open(path)
+			return err
+		})
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = io.Copy(io.Discard, f)
+	return err
+}
+
+func GoodCloseOnError(path string) (f *os.File, err error) {
+	defer func() {
+		if err != nil {
+			log.Print(err)
+			err = io.ErrUnexpectedEOF
+		}
+	}()
+	in, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	err = work()
+	if err != nil {
+		log.Print("work")
+	}
+	log.Print("done")
+	if err != nil {
+		in.Close()
+		return nil, err
+	}
+	return in, nil
+}
+
+func BadNewError(path string) (err error) {
+	defer func() {
+		if err != nil {
+			err = io.ErrUnexpectedEOF
+		}
+	}()
+	in, err := os.Open(path) // want "is not closed if the function returns"
+	if err != nil {
+		return err
+	}
+	err = work()
+	if err != nil {
+		return err
+	}
+	return in.Close()
+}
+`)
+}

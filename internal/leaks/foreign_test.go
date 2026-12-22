@@ -72,6 +72,16 @@ type Pool struct{}
 func (p *Pool) Query(query string) (pgx.Rows, error) { return nil, nil }
 func (p *Pool) Begin() (pgx.Tx, error)               { return nil, nil }
 `,
+		"golang.org/x/crypto/ssh/ssh.go": `package ssh
+
+type Conn interface{ Close() error }
+type Client struct{ Conn }
+type ClientConfig struct{}
+
+func (c *Client) Run(command string) error { return nil }
+
+func Dial(network, addr string, config *ClientConfig) (*Client, error) { return nil, nil }
+`,
 		"p/p.go": `package p
 
 import (
@@ -80,9 +90,43 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/crypto/ssh"
 	"google.golang.org/grpc"
 	"pb"
 )
+
+func GoodRemote(addr string) error {
+	client, err := ssh.Dial("tcp", addr, nil)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	return client.Run("true")
+}
+
+func GoodRemoteInLiteral(addr string) error {
+	client, err := ssh.Dial("tcp", addr, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := client.Close(); err != nil {
+			println("close")
+		}
+	}()
+	return client.Run("true")
+}
+
+func BadRemote(addr string) error {
+	client, err := ssh.Dial("tcp", addr, nil) // want "the SSH connection from Dial is not closed"
+	if err != nil {
+		return err
+	}
+	if err := client.Run("true"); err != nil {
+		return err
+	}
+	return client.Close()
+}
 
 func BadClient(target string) (string, error) {
 	conn, err := grpc.NewClient(target) // want "the gRPC connection from NewClient is not closed"

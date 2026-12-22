@@ -485,7 +485,8 @@ func (u *resourceUses) visitField(fa *ssa.FieldAddr, own bool) {
 			}
 		case *ssa.UnOp:
 			if x.Op == token.MUL && x.X == fa {
-				u.visit(x, false)
+				// The Close method of an ssh.Client is that of its embedded Conn.
+				u.visit(x, own && embedded)
 			} else {
 				u.acquisition.addUnknown(x, u.activePhi)
 			}
@@ -725,6 +726,13 @@ func (u *resourceUses) releasedIn(lit *ssa.Function, cell ssa.Value) bool {
 				if fv, ok := engine.FieldVar(x); ok && fv.Embedded() {
 					for _, fuse := range *x.Referrers() {
 						if call, ok := fuse.(ssa.CallInstruction); ok && u.isRelease(call.Common(), x) {
+							return true
+						}
+						inner, ok := fuse.(*ssa.UnOp)
+						if ok && slices.ContainsFunc(*inner.Referrers(), func(ref ssa.Instruction) bool {
+							call, ok := ref.(ssa.CallInstruction)
+							return ok && u.isRelease(call.Common(), inner)
+						}) {
 							return true
 						}
 					}
