@@ -502,9 +502,10 @@ type runner struct {
 	again     map[string]bool                       // the symbols that reportUsedAgain reported
 	callers   map[*ssa.Function][]*lockset.CallSite // static calls only
 	funcInfo  map[*ssa.Function]*lockset.FuncInfo
-	spawned   map[*ssa.Function]bool // functions invoked directly by a go statement
-	sched     *schedule              // made on first use; see runner.schedule
-	taken     map[*types.Var]bool    // made on first use; see addressTaken
+	spawned   map[*ssa.Function]bool          // functions invoked directly by a go statement
+	sched     *schedule                       // made on first use; see runner.schedule
+	taken     map[*types.Var]bool             // made on first use; see addressTaken
+	selected  map[*types.Var][]*ssa.FieldAddr // made on first use; see addressesOf
 	// stored holds the types of the whole-struct stores. It is made on first
 	// use; see structHasWholeStore.
 	stored map[types.Type]bool
@@ -2069,7 +2070,7 @@ func consequence(f *fieldStats, a *access) string {
 // whether there is proof of a defect or only a statistical outlier.
 func (r *runner) reportUnlocked(s *structStats, f *fieldStats, a *access, applicable []inferredGuard, writeLocks map[guardID][]*access) {
 	if r.readsInWriter(f, a) {
-		r.reported[a.touch.Pos] = true // protected-data then skips it also
+		r.reported[a.touch.Pos] = true // protected-data also skips it
 		return
 	}
 	var ig inferredGuard

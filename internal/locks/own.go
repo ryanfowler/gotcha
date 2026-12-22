@@ -70,7 +70,7 @@ func (r *runner) goroutineOf(a *access) *ssa.Function {
 		return nil
 	}
 	g := roots[0].fn
-	if len(sched.starts[g]) != 1 || !sched.passesObject(g, a.touch.Fn, nil) {
+	if len(sched.starts[g]) != 1 || !sched.passesObject(g, a.touch.Fn, make(map[*ssa.Function]bool)) {
 		return nil
 	}
 	return g
@@ -78,16 +78,17 @@ func (r *runner) goroutineOf(a *access) *ssa.Function {
 
 // passesObject reports whether goroutine g calls fn directly, or through functions
 // that also pass their first parameter on as the first argument. seen holds the
-// functions that call each other.
-func (s *schedule) passesObject(g, fn *ssa.Function, seen []*ssa.Function) bool {
-	if fn == g || slices.Contains(seen, fn) {
+// functions that have their own check.
+func (s *schedule) passesObject(g, fn *ssa.Function, seen map[*ssa.Function]bool) bool {
+	if fn == g || seen[fn] {
 		return true
 	}
+	seen[fn] = true
 	for _, site := range s.callers[fn] {
 		// A deferred call can come after the signal for the end.
 		call, ok := site.Instr.(*ssa.Call)
 		if !ok || len(call.Call.Args) == 0 || len(call.Parent().Params) == 0 ||
-			variable(call.Call.Args[0]) != call.Parent().Params[0] || !s.passesObject(g, call.Parent(), append(seen, fn)) {
+			variable(call.Call.Args[0]) != call.Parent().Params[0] || !s.passesObject(g, call.Parent(), seen) {
 			return false
 		}
 	}
@@ -151,54 +152,73 @@ func zeroField(cond ssa.Value, holds bool) *ssa.FieldAddr {
 // keepsSet reports whether the function of start sets field between test and start,
 // and no code clears the field before the goroutine ends.
 func (r *runner) keepsSet(field *ssa.FieldAddr, test, start ssa.Instruction, ends []*types.Var) bool {
-	set := false
-	for _, store := range r.storesTo(field) {
-		if _, private := variable(store.Addr).(*ssa.Alloc); private {
-			continue
+	if r.addressTaken(fieldVarOf(field)) {
+		return false
+	}
+	for f := field; f != nil; f, _ = f.X.(*ssa.FieldAddr) {
+		if r.structHasWholeStore(deref(f.X.Type())) {
+			return false
 		}
-		switch {
-		case fieldVarOf(store.Addr.(*ssa.FieldAddr)) != fieldVarOf(field), !isSet(store.Val):
-			if !waitsBefore(store, store.Addr, ends) {
-				return false
+	}
+	set := false
+	for _, addr := range r.addressesOf(fieldVarOf(field)) {
+		for _, ref := range *addr.Referrers() {
+			store, ok := ref.(*ssa.Store)
+			if !ok {
+				continue
 			}
-		case store.Parent() == start.Parent() && variable(store.Addr) == variable(field) &&
-			engine.Dominates(test, store) && engine.Dominates(store, start):
-			set = true
+			if initializes(store, addr) {
+				continue
+			}
+			if !isSet(store.Val) {
+				if !waitsBefore(store, addr, ends) {
+					return false
+				}
+			} else if store.Parent() == start.Parent() && variable(addr) == variable(field) &&
+				engine.Dominates(test, store) && engine.Dominates(store, start) {
+				set = true
+			}
 		}
 	}
 	return set
 }
 
-// storesTo returns the instructions of the package that write the field, or a struct
-// value that contains it.
-func (r *runner) storesTo(field *ssa.FieldAddr) []*ssa.Store {
-	var path []*types.Var
-	for f := field; f != nil; f, _ = f.X.(*ssa.FieldAddr) {
-		path = append(path, fieldVarOf(f))
-	}
-	var out []*ssa.Store
-	for _, fn := range r.prog.Funcs {
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				if store, ok := instr.(*ssa.Store); ok {
-					if f, ok := store.Addr.(*ssa.FieldAddr); ok && slices.Contains(path, fieldVarOf(f)) {
-						out = append(out, store)
+// initializes reports whether store sets a field of an object that its function
+// makes, and does not use for another purpose before the store.
+func initializes(store *ssa.Store, addr *ssa.FieldAddr) bool {
+	object, ok := variable(addr).(*ssa.Alloc)
+	return ok && !slices.ContainsFunc(*object.Referrers(), func(use ssa.Instruction) bool {
+		_, selects := use.(*ssa.FieldAddr)
+		return !selects && runsAfter(use, store, object)
+	})
+}
+
+// addressesOf returns the instructions of the package that select field v.
+func (r *runner) addressesOf(v *types.Var) []*ssa.FieldAddr {
+	if r.selected == nil {
+		r.selected = make(map[*types.Var][]*ssa.FieldAddr)
+		for _, fn := range r.prog.Funcs {
+			for _, b := range fn.Blocks {
+				for _, instr := range b.Instrs {
+					if fa, ok := instr.(*ssa.FieldAddr); ok {
+						r.selected[fieldVarOf(fa)] = append(r.selected[fieldVarOf(fa)], fa)
 					}
 				}
 			}
 		}
 	}
-	return out
+	return r.selected[v]
 }
 
-// isSet reports whether v is true or a pointer, a channel or another value that the
-// code does not write as nil.
+// isSet reports whether v is certainly true, or not nil.
 func isSet(v ssa.Value) bool {
-	if c, ok := v.(*ssa.Const); ok {
-		return c.Value != nil && c.Value.Kind() == constant.Bool && constant.BoolVal(c.Value)
+	switch x := v.(type) {
+	case *ssa.Const:
+		return x.Value != nil && x.Value.Kind() == constant.Bool && constant.BoolVal(x.Value)
+	case *ssa.Alloc, *ssa.MakeChan, *ssa.MakeMap, *ssa.MakeSlice, *ssa.MakeClosure, *ssa.MakeInterface:
+		return true
 	}
-	basic, ok := v.Type().Underlying().(*types.Basic)
-	return !ok || basic.Kind() != types.Bool
+	return false
 }
 
 // runsAfter reports whether instruction b can run after a for the same object, which
@@ -252,29 +272,21 @@ func (r *runner) endSignals(g *ssa.Function, a *access) []*types.Var {
 // onlyClosedBy reports whether a receive from the channel in field v waits for the
 // call end, which closes the channel: no other code can send on it or close it.
 func (r *runner) onlyClosedBy(v *types.Var, end ssa.CallInstruction) bool {
-	for _, fn := range r.prog.Funcs {
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				field, ok := instr.(*ssa.FieldAddr)
-				if !ok || fieldVarOf(field) != v {
-					continue
+	for _, field := range r.addressesOf(v) {
+		for _, ref := range *field.Referrers() {
+			switch x := ref.(type) {
+			case *ssa.DebugRef:
+			case *ssa.Store:
+				made, isMade := x.Val.(*ssa.MakeChan)
+				if x.Addr != field || !isNilConst(x.Val) && (!isMade || !onlyWaits(made, end, field)) {
+					return false
 				}
-				for _, ref := range *field.Referrers() {
-					switch x := ref.(type) {
-					case *ssa.DebugRef:
-					case *ssa.Store:
-						made, isMade := x.Val.(*ssa.MakeChan)
-						if x.Addr != field || !isNilConst(x.Val) && (!isMade || !onlyWaits(made, end, field)) {
-							return false
-						}
-					case *ssa.UnOp:
-						if !onlyWaits(x, end, field) {
-							return false
-						}
-					default:
-						return false
-					}
+			case *ssa.UnOp:
+				if !onlyWaits(x, end, field) {
+					return false
 				}
+			default:
+				return false
 			}
 		}
 	}
@@ -292,7 +304,7 @@ func onlyWaits(ch ssa.Value, end ssa.CallInstruction, field *ssa.FieldAddr) bool
 				return false
 			}
 		case *ssa.ChangeType:
-			if x.Type().Underlying().(*types.Chan).Dir() != types.RecvOnly {
+			if ch, ok := x.Type().Underlying().(*types.Chan); !ok || ch.Dir() != types.RecvOnly {
 				return false
 			}
 		case *ssa.Select:

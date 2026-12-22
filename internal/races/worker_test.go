@@ -173,6 +173,31 @@ func Unrelated() {
 	}()
 	<-ready
 }
+
+// The wait is not for the function that writes.
+func UnrelatedStarter() {
+	d := &data{}
+	ready, other := make(chan struct{}), make(chan struct{})
+	close(other)
+	go func() {
+		<-other
+		go func() { d.out = *d.value }()
+	}()
+	d.value = new(int) // want "d.value is written"
+	close(ready)
+}
+
+// The wait is for the function that writes.
+func Starter() {
+	d := &data{}
+	ready := make(chan struct{})
+	go func() {
+		<-ready
+		go func() { d.out = *d.value }()
+	}()
+	d.value = new(int)
+	close(ready)
+}
 `,
 	})
 	if err != nil {

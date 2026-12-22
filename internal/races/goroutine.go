@@ -1455,13 +1455,9 @@ func (c *checker) entersWithoutStarter(s *summary, g spawn, x access, after chan
 	if x.bodyAt == nil || g.body == nil || !x.calleeEnter.has(after) || !x.enter.has(after&^bySignal) {
 		return false
 	}
-	for _, l := range g.outer {
-		if f := c.flow(l.fn); f == nil || !f.freeAt(l.at).has(after) {
-			return false
-		}
-	}
-	f := c.flow(g.body)
-	return f != nil && f.enters(x.bodyAt, after, c.starterAfterHearing(s, g, y.at, x.bodyAt, xRelease))
+	return c.entersFrom(g, x, after, func(at ssa.Instruction) *hearing {
+		return c.starterAfterHearing(s, g, y.at, at, xRelease)
+	})
 }
 
 // entersWithoutHearing reports whether access a in listener can run without
@@ -1474,16 +1470,19 @@ func (c *checker) entersWithoutHearing(s *summary, listener spawn, a access, aft
 		return false
 	}
 	h := c.recvHearing(s, speaker)
-	enters := func(fn *ssa.Function, at ssa.Instruction) bool {
-		f := c.flow(fn)
-		return f != nil && f.enters(at, after, h)
-	}
-	for _, l := range listener.outer {
-		if !enters(l.fn, l.at) {
+	return c.entersFrom(listener, a, after, func(ssa.Instruction) *hearing { return h })
+}
+
+// entersFrom reports whether access a in goroutine g, and each go statement that
+// leads to g, can run without a wait on the channels of after. hear returns the
+// waits before an instruction that do not count.
+func (c *checker) entersFrom(g spawn, a access, after channel, hear func(at ssa.Instruction) *hearing) bool {
+	for _, l := range append([]launch{{g.body, a.bodyAt}}, g.outer...) {
+		if f := c.flow(l.fn); f == nil || !f.enters(l.at, after, hear(l.at)) {
 			return false
 		}
 	}
-	return enters(listener.body, a.bodyAt)
+	return true
 }
 
 // relevant returns the channels that can order an access a after an event

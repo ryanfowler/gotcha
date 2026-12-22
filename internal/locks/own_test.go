@@ -492,6 +492,219 @@ func (s *restarts) run() {
 	println(*s.name) // want "field restarts.name is read without holding restarts.mu"
 }
 
+// A function that made the object clears the field.
+type scripted struct {
+	mu   sync.Mutex
+	done chan struct{}
+	name *string
+	on   bool
+}
+
+func (s *scripted) Start(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.on {
+		return
+	}
+	s.on = true
+	s.done = make(chan struct{})
+	s.name = &name
+	go s.run()
+}
+
+func restart() {
+	s := &scripted{}
+	s.Start("a")
+	s.mu.Lock()
+	s.on = false
+	s.mu.Unlock()
+	s.Start("b")
+}
+
+func (s *scripted) Clear() {
+	s.mu.Lock()
+	done := s.done
+	s.mu.Unlock()
+	<-done
+	s.mu.Lock()
+	s.name = nil
+	s.mu.Unlock()
+}
+
+func (s *scripted) Name() *string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.name
+}
+
+func (s *scripted) Has() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.name != nil
+}
+
+func (s *scripted) run() {
+	defer close(s.done)
+	println(*s.name) // want "field scripted.name is read without holding scripted.mu"
+}
+
+// A store of the struct clears the field.
+type replaced struct {
+	mu   sync.Mutex
+	done chan struct{}
+	name *string
+	on   bool
+}
+
+func (s *replaced) Start(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.on {
+		return
+	}
+	s.on = true
+	s.done = make(chan struct{})
+	s.name = &name
+	go s.run()
+}
+
+func (s *replaced) Stop() { *s = replaced{} }
+
+func (s *replaced) Clear() {
+	s.mu.Lock()
+	done := s.done
+	s.mu.Unlock()
+	<-done
+	s.mu.Lock()
+	s.name = nil
+	s.mu.Unlock()
+}
+
+func (s *replaced) Name() *string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.name
+}
+
+func (s *replaced) Has() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.name != nil
+}
+
+func (s *replaced) run() {
+	defer close(s.done)
+	println(*s.name) // want "field replaced.name is read without holding replaced.mu"
+}
+
+// A store through a pointer clears the field.
+type indirect struct {
+	mu   sync.Mutex
+	done chan struct{}
+	name *string
+	on   bool
+}
+
+func (s *indirect) Start(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.on {
+		return
+	}
+	s.on = true
+	s.done = make(chan struct{})
+	s.name = &name
+	go s.run()
+}
+
+func set(p *bool, v bool) { *p = v }
+
+func (s *indirect) Stop() {
+	s.mu.Lock()
+	set(&s.on, false)
+	s.mu.Unlock()
+}
+
+func (s *indirect) Clear() {
+	s.mu.Lock()
+	done := s.done
+	s.mu.Unlock()
+	<-done
+	s.mu.Lock()
+	s.name = nil
+	s.mu.Unlock()
+}
+
+func (s *indirect) Name() *string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.name
+}
+
+func (s *indirect) Has() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.name != nil
+}
+
+func (s *indirect) run() {
+	defer close(s.done)
+	println(*s.name) // want "field indirect.name is read without holding indirect.mu"
+}
+
+// The value that Reset stores can be nil.
+type token struct {
+	mu   sync.Mutex
+	done chan struct{}
+	name *string
+	on   *int
+}
+
+func (s *token) Start(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.on != nil {
+		return
+	}
+	s.on = new(int)
+	s.done = make(chan struct{})
+	s.name = &name
+	go s.run()
+}
+
+func (s *token) Reset(p *int) {
+	s.mu.Lock()
+	s.on = p
+	s.mu.Unlock()
+}
+
+func (s *token) Clear() {
+	s.mu.Lock()
+	done := s.done
+	s.mu.Unlock()
+	<-done
+	s.mu.Lock()
+	s.name = nil
+	s.mu.Unlock()
+}
+
+func (s *token) Name() *string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.name
+}
+
+func (s *token) Has() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.name != nil
+}
+
+func (s *token) run() {
+	defer close(s.done)
+	println(*s.name) // want "field token.name is read without holding token.mu"
+}
+
 // Only the argument is a new object.
 type argument struct {
 	mu   sync.Mutex
