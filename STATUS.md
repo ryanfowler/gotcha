@@ -337,6 +337,33 @@ These wrong findings stay:
 - `http-body-leak` does not know that a transport only makes a response in memory
   (apimachinery).
 
+A ninth first run, with the version after those corrections, used 130 other projects. The
+analysis gave a report for 126 of them:
+
+| Rules | Findings | In correct code | Not certain |
+| --- | --- | --- | --- |
+| `request-race` | 27 | 3 (11%) | 1 |
+| `goroutine-race` | 10 | 0 | 0 |
+| Other races and locks | 14 | 0 | 1 |
+| Goroutine leaks | 2 | 0 | 0 |
+| `http-body-leak` | 9 | 0 | 0 |
+| `resource-leak` | 35 | 0 | 0 |
+| `atomic-align-32`, `defer-in-loop` | 12 | 0 | 0 |
+| `shutdown-without-wait` (opt-in) | 2 | 0 | 0 |
+| `lazy-init-race`, `lock-order-inversion` (opt-in) | 2 | 0 | 0 |
+| `lost-map-entry` (opt-in) | 3 | 1 | 1 |
+
+The rate of the race and lock rules is 6% (3 of 51). The 3 findings have one cause, and it
+got a correction: a request starts a goroutine only if a flag shows that no other such
+goroutine runs, and only the goroutine clears the flag (LitePan). The writes of such a
+goroutine do not race with themselves. They can race with other requests, and
+`request-race` still reports this.
+
+This wrong finding stays:
+
+- `lost-map-entry` does not know that only one goroutine calls an exported method
+  (ralphex).
+
 `resource-leak` also knows the connections, clients, and cursors of common packages, such as
 gRPC, WebSocket, SSH, AMQP, etcd, and MongoDB. On 24 local projects and 84 projects of the
 earlier first runs, these resources gave 31 findings. The rule now knows the correct code of

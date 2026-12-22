@@ -374,7 +374,7 @@ func (p *Program) race(d packageDatum, rule string) (report.Finding, bool) {
 		}
 		objects := p.objects(w.access())
 		for _, o := range sortedObjects(objects) {
-			if o.locked || o.guarded || o.loop != (loop{}) {
+			if o.locked || o.guarded || o.single || o.loop != (loop{}) {
 				continue
 			}
 			request := p.path(objects[o])
@@ -394,7 +394,8 @@ func (p *Program) race(d packageDatum, rule string) (report.Finding, bool) {
 
 // raceWithGoroutine returns a finding for a write to d that a goroutine makes
 // again and again, while requests use d. Neither of the two holds a lock. The
-// guards of the goroutine do not count: there is one such goroutine.
+// guards of the goroutine do not count: there is one such goroutine. A goroutine
+// that a request starts runs while other requests run, and one write is sufficient.
 func (p *Program) raceWithGoroutine(d packageDatum) (report.Finding, bool) {
 	for _, w := range d.Uses {
 		if !w.Write || !w.Free || w.Lazy || w.Append {
@@ -402,7 +403,7 @@ func (p *Program) raceWithGoroutine(d packageDatum) (report.Finding, bool) {
 		}
 		writes := p.objects(w.access())
 		for _, o := range sortedObjects(writes) {
-			if o.locked || o.loop == (loop{}) || !w.Again && !o.again || hasElement(o.path) {
+			if o.locked || !o.single && (o.loop == (loop{}) || !w.Again && !o.again) || hasElement(o.path) {
 				continue
 			}
 			for _, u := range d.Uses {
@@ -415,9 +416,13 @@ func (p *Program) raceWithGoroutine(d packageDatum) (report.Finding, bool) {
 					continue
 				}
 				use, change := p.path(from), p.path(writes[o])
+				change.started = o.single
 				f := d.finding(w, trigger(use, change),
 					fmt.Sprintf("requests use it at the same time: %s runs in %s, and the handler %s leads to %s", w.Symbol, change, shortName(use.fn), u.Symbol))
 				f.Evidence[0].Label = "the goroutine changes it here, again and again"
+				if o.single {
+					f.Evidence[0].Label = "the goroutine changes it here"
+				}
 				f.Evidence = append(f.Evidence, report.EvidenceStep{File: u.File, Line: u.Line, Column: u.Column,
 					Label: u.Symbol + " uses it without a lock", Kind: report.StepConflict})
 				return f, true

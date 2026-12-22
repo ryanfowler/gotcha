@@ -800,6 +800,200 @@ func (x *session) count() { for { time.Sleep(time.Second); x.ticks++ } }
 	}
 }
 
+// TestSingleGoroutine checks a goroutine that a request starts only if a flag shows
+// that no other such goroutine runs. Its writes do not compete with themselves.
+func TestSingleGoroutine(t *testing.T) {
+	module(t, map[string]string{
+		"main.go": `package main
+
+import (
+	"fmt"
+	"net/http"
+	"sync"
+)
+
+type job struct {
+	mu       sync.Mutex
+	running  bool
+	round    int
+	progress int
+}
+
+func (j *job) start(w http.ResponseWriter, r *http.Request) {
+	j.mu.Lock()
+	if j.running {
+		j.mu.Unlock()
+		return
+	}
+	j.running = true
+	j.mu.Unlock()
+	go func() {
+		defer func() {
+			j.mu.Lock()
+			j.running = false
+			j.mu.Unlock()
+		}()
+		j.work()
+		j.report()
+	}()
+}
+
+func (j *job) work()   { j.round++ } // only the goroutine uses it
+func (j *job) report() { j.progress = 1 }
+
+func (j *job) status(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, j.progress) }
+
+// stopped is like job, but a request can clear the flag during the run.
+type stopped struct {
+	mu      sync.Mutex
+	running bool
+	round   int
+}
+
+func (j *stopped) start(w http.ResponseWriter, r *http.Request) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.running {
+		return
+	}
+	j.running = true
+	go j.run()
+}
+
+func (j *stopped) run() { j.round++ }
+
+func (j *stopped) stop(w http.ResponseWriter, r *http.Request) {
+	j.mu.Lock()
+	j.running = false
+	j.mu.Unlock()
+}
+
+// split tests the flag and sets it in two critical sections.
+type split struct {
+	mu      sync.Mutex
+	running bool
+	round   int
+}
+
+func (j *split) start(w http.ResponseWriter, r *http.Request) {
+	j.mu.Lock()
+	running := j.running
+	j.mu.Unlock()
+	if running {
+		return
+	}
+	j.mu.Lock()
+	j.running = true
+	j.mu.Unlock()
+	go j.run()
+}
+
+func (j *split) run() { j.round++ }
+
+// unlocked tests the flag without the lock.
+type unlocked struct {
+	mu      sync.Mutex
+	running bool
+	round   int
+}
+
+func (j *unlocked) start(w http.ResponseWriter, r *http.Request) {
+	if j.running {
+		return
+	}
+	j.mu.Lock()
+	j.running = true
+	j.mu.Unlock()
+	go j.run()
+}
+
+func (j *unlocked) run() { j.round++ }
+
+// helper releases the lock with a function of its own.
+type helper struct {
+	mu      sync.Mutex
+	running bool
+	round   int
+}
+
+func (j *helper) unlock() { j.mu.Unlock() }
+
+func (j *helper) start(w http.ResponseWriter, r *http.Request) {
+	j.mu.Lock()
+	if j.running {
+		j.unlock()
+		return
+	}
+	j.unlock()
+	j.mu.Lock()
+	j.running = true
+	j.unlock()
+	go j.run()
+}
+
+func (j *helper) run() { j.round++ }
+
+// shared gives the address of the flag to other code.
+type shared struct {
+	mu      sync.Mutex
+	running bool
+	round   int
+}
+
+func (j *shared) start(w http.ResponseWriter, r *http.Request) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.running {
+		return
+	}
+	j.running = true
+	go j.run()
+}
+
+func (j *shared) run() { j.round++ }
+
+func reset(flag *bool) { *flag = false }
+
+func (j *shared) stop(w http.ResponseWriter, r *http.Request) {
+	j.mu.Lock()
+	reset(&j.running)
+	j.mu.Unlock()
+}
+
+func main() {
+	j, s, p := &job{}, &stopped{}, &split{}
+	u, h, a := &unlocked{}, &helper{}, &shared{}
+	http.HandleFunc("/unlocked", u.start)
+	http.HandleFunc("/helper", h.start)
+	http.HandleFunc("/shared", a.start)
+	http.HandleFunc("/reset", a.stop)
+	http.HandleFunc("/job", j.start)
+	http.HandleFunc("/status", j.status)
+	http.HandleFunc("/start", s.start)
+	http.HandleFunc("/stop", s.stop)
+	http.HandleFunc("/split", p.start)
+	http.ListenAndServe("localhost:0", nil)
+}
+`,
+	})
+	_, out, errOut := gotcha(t, "-format=json", "-enable=request-race", "./...")
+	var rep report.Report
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatalf("%v\n%s%s", err, out, errOut)
+	}
+	want := map[string]string{"(*job).report": "status runs the marked code while a goroutine of the handler", "(*stopped).run": "Two requests", "(*split).run": "Two requests",
+		"(*unlocked).run": "Two requests", "(*helper).run": "Two requests", "(*shared).run": "Two requests"}
+	for _, f := range rep.Findings {
+		if what := want[f.Symbol]; what == "" || !strings.Contains(f.Trigger, what) {
+			t.Errorf("%s:%d: %s (%s)", f.File, f.Line, f.Message, f.Trigger)
+		}
+		delete(want, f.Symbol)
+	}
+	for symbol := range want {
+		t.Errorf("no finding for %s", symbol)
+	}
+}
+
 // TestOneClient checks that the requests of a handler that serves a single
 // connection are not evidence of a race: its client can send one at a time.
 func TestOneClient(t *testing.T) {
