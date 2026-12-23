@@ -360,7 +360,7 @@ var Rules = []RuleInfo{
 		"strings.TrimLeft, strings.TrimRight, and the same functions of the package bytes remove all the characters of a set, and not a text. For example, strings.TrimRight(name, \".json\") changes person.json to per. Use strings.TrimPrefix or strings.TrimSuffix.", ByDefault},
 	{RuleTimeLayout, ModuleLeaks, SeverityError,
 		"Time layout with a wrong element",
-		"The elements of a layout are the parts of one fixed time: Mon Jan 2 15:04:05 2006. This layout has an element that means something else, or that means nothing. For example, 03 is the hour of a 12-hour clock, so 15:00 becomes 03:00 if the layout has no PM. Use the elements of the package time, or a constant such as time.DateTime.", OnRequest},
+		"The elements of a layout are the parts of one fixed time: Mon Jan 2 15:04:05 2006. This layout has an element that means something else, or that means nothing. For example, 03 is the hour of a 12-hour clock, so 15:00 becomes 03:00 if the layout has no PM. Use the elements of the package time, or a constant such as time.DateTime.", ByDefault},
 	{RuleDecimalFileMode, ModuleLeaks, SeverityError,
 		"Decimal number as a file mode",
 		"The digits of a file mode are octal. Without a 0 at the start, 644 is a decimal number, and it is equal to the octal mode 1204. The file then has wrong permissions: for example, the owner cannot read it. Write 0644 or 0o644.", OnRequest},

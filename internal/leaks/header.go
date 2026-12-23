@@ -131,6 +131,9 @@ func headerChangeOf(instr ssa.Instruction) (headerChange, bool) {
 		change.to, change.key = headerOwner(args[0]), args[1]
 	case "maps.Copy":
 		change.to, change.what = headerOwner(args[0]), "these headers"
+		if change.to != nil && isCloneOf(args[1], change.to) {
+			return change, false // the code restores the headers after a status code of the class 1xx
+		}
 	case "net/http.SetCookie":
 		change.to, change.what = origin(args[0]), "this cookie"
 	case "(*github.com/gin-gonic/gin.Context).Header":
@@ -141,6 +144,16 @@ func headerChangeOf(instr ssa.Instruction) (headerChange, bool) {
 		change.to, change.what = origin(args[0]), "this status code"
 	}
 	return change, change.to != nil
+}
+
+// isCloneOf reports whether h is a copy of the headers of the response to.
+func isCloneOf(h, to ssa.Value) bool {
+	call, ok := origin(h).(*ssa.Call)
+	if !ok || !isNamed(&call.Call, "Clone") || len(call.Call.Args) == 0 {
+		return false
+	}
+	owner := headerOwner(call.Call.Args[0])
+	return owner != nil && sameOrigin(owner, to)
 }
 
 // isStatusOK reports whether v is the constant http.StatusOK.
