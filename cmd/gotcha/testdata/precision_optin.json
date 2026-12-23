@@ -969,14 +969,6 @@
         "code": "view := core.systemBarrierView.SubView(tokenSubPath)",
         "wrong": true,
         "why": "The only writers of systemBarrierView are setCoreBackend (mount.go:2144) and unloadMounts (mount.go:1806). They run during unseal and seal with stateLock held. NewTokenStore runs from the token credential factory during setupCredentials in the same unseal sequence, and the token mount cannot be created through the API."
-      },
-      {
-        "rule": "missing-truncate",
-        "file": "command/server/debug.go",
-        "symbol": "(*DebugCommand).writeLogs",
-        "code": "out, err := os.OpenFile(filepath.Join(c.flagOutput, \"vault.log\"), os.O_CREATE|os.O_WRONLY, 0o600)",
-        "wrong": true,
-        "why": "The command makes a new output directory, and returns an error if the directory exists. The file is thus always new."
       }
     ]
   },

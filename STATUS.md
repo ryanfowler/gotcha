@@ -16,8 +16,8 @@ code near zero.
   `use-before-error-check`, `reply-after-error`, `header-after-reply`,
   `unchecked-iteration-error`, `unchecked-commit-error`, `stale-error-check`,
   `nil-error-return`, `short-read`, `wait-before-read`, `lost-once-error`, `missing-signal`,
-  `use-after-cancel`, `request-use-after-return`, `wait-with-lock`, `nil-error-use`, and `use-after-error` also
-  run by default. The other opt-in rules stay opt-in.
+  `use-after-cancel`, `request-use-after-return`, `wait-with-lock`, `nil-error-use`, `use-after-error`,
+  `missing-truncate`, and `outside-transaction` also run by default. The other opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -710,7 +710,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Sixteen more rules now also run by default:
+Eighteen more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -785,6 +785,17 @@ Sixteen more rules now also run by default:
   test that stops for the error, and a second check of the same error. Both patterns got a
   correction. Examples of real defects are the kubelet, the pipe of the test program of tailscale,
   and the notification of nsqadmin.
+- `missing-truncate`: `os.OpenFile` opens a file with `O_CREATE` and without `O_TRUNC`, and the
+  function writes it from the start. If the old content is longer, its end stays in the file. The
+  rule has 10 findings in 6 projects of the earlier first runs (indigo, apko, yo, mq-container,
+  kubegems, onex), and 21 in 19 projects of a code search. Copies of one project count one time.
+  All are real defects. The first version also reported files that are always new: a name from the
+  time, from random data, or from the content (duffett, Sound, gylib), and a new folder in a field
+  (vault, coreos-assembler). Both patterns got a correction. The reviewed projects have no finding.
+- `outside-transaction`: code writes through the database while its transaction is open. A code
+  search gave 84 findings in more than 25 projects. 83 are real defects: the author opened a
+  transaction, and then used the database variable and not the transaction. One is intentional.
+  The reviewed projects have no finding, because few of them use a SQL database.
 - `short-read`: the code ignores the number of bytes that `Read` gives, and uses the complete
   buffer. A network connection, a decompressor, and a `bufio.Reader` can give only a part of the
   data. On 124 projects of the earlier first runs that contain such a call, the first version had 64 findings
@@ -887,10 +898,6 @@ These rules of this work are opt-in:
   projects it has 2 findings that are real defects (cloudsword, admiral). 2 findings in oneshot
   were in correct code, and the pattern got a correction. A loop that stops at the end of the data (WeatherInfos) was also correct code. The
   rule no longer reports an error from a function that reads the next part of some data.
-- `missing-truncate`: `os.OpenFile` opens a file with `O_CREATE` and without `O_TRUNC`, and the
-  function writes it from the start. On the first unseen projects it has 10 findings in 6 projects
-  (indigo, apko, yo, mq-container, kubegems, onex), and all are real defects. The corpus has 1 finding,
-  in correct code: the debug command of vault always makes a new directory.
 - `transport-per-call`: a function makes an `http.Transport` for its own requests, without a limit
   for the idle connections. The corpus has 9 findings. 5 are real defects, for example in the
   `upnp` package of syncthing. 4 are in code that sends only a few requests before the program ends.
@@ -909,9 +916,6 @@ These rules of this work are opt-in:
   runs, it has 7 findings in 3 projects, and all are real defects: 5 in murex, and 1 each in lark
   and vcfanno. A code search gave 1 more real defect (mediabrowser), and 1 finding in correct
   code (colab-fleet): a loop that stops when no channel has a value. This pattern got a correction.
-- `outside-transaction`: code writes through the database while its transaction is open. On about
-  100 projects of the earlier first runs that use transactions, it has 1 finding, a real defect
-  in swiftwave.
 
 ### Rules that the user names
 
@@ -933,7 +937,6 @@ The rules without a line in the table have no finding there.
 | `lost-map-entry` | 1 | 1 |
 | `ended-context`, `spin-after-done` | 2 | 2 |
 | `transport-per-call` | 9 | 5 |
-| `missing-truncate` | 1 | 0 |
 
 The counts are of distinct ledger entries. Thus about 2 of 3 of these findings are
 in correct code. This is the reason that a default run needs support.
