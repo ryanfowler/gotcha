@@ -39,7 +39,7 @@ func (c *checker) checkCopy(fn *ssa.Function, variable *ssa.Alloc) {
 		return
 	}
 	uses, ok := structUsesOf(variable)
-	if !ok || len(uses.copies) != 1 {
+	if !ok || len(uses.copies) != 1 || variable.Comment == "" {
 		return
 	}
 	original, from := originalOf(fn, uses.copies[0])
@@ -53,7 +53,7 @@ func (c *checker) checkCopy(fn *ssa.Function, variable *ssa.Alloc) {
 		}
 		read := false
 		for _, use := range uses.reads {
-			read = read || engine.Reaches(write, use, resets, nil)
+			read = read || overlap(write.Addr, use.X) && engine.Reaches(write, use, resets, nil)
 		}
 		if !read {
 			c.reportLostWrite(fn, variable, write, uses.copies[0], original, from)
@@ -64,9 +64,30 @@ func (c *checker) checkCopy(fn *ssa.Function, variable *ssa.Alloc) {
 
 // structUses are the instructions that use a struct variable.
 type structUses struct {
-	copies []*ssa.Store      // the stores of a complete struct
-	writes []*ssa.Store      // the stores of one field
-	reads  []ssa.Instruction // the loads of the struct or of a part of it
+	copies []*ssa.Store // the stores of a complete struct
+	writes []*ssa.Store // the stores of one field
+	reads  []*ssa.UnOp  // the loads of the struct or of a part of it
+}
+
+// fieldPath returns the fields that lead from the struct variable to addr, from the outer to the inner one.
+func fieldPath(addr ssa.Value) []*ssa.FieldAddr {
+	field, ok := addr.(*ssa.FieldAddr)
+	if !ok {
+		return nil
+	}
+	return append(fieldPath(field.X), field)
+}
+
+// overlap reports whether a and b, two addresses in one struct variable, have common memory: they are equal,
+// or one is a part of the other.
+func overlap(a, b ssa.Value) bool {
+	x, y := fieldPath(a), fieldPath(b)
+	for i := range min(len(x), len(y)) {
+		if x[i].Field != y[i].Field {
+			return false
+		}
+	}
+	return true
 }
 
 // structUsesOf returns the uses of variable. It returns false if other code can use the variable through its
@@ -116,6 +137,9 @@ func originalOf(fn *ssa.Function, store *ssa.Store) (original, from string) {
 	case *ssa.Extract:
 		switch x.Tuple.(type) {
 		case *ssa.Next:
+			if x.Index != 2 {
+				break // the key
+			}
 			return "the map", "the variable of the loop is a copy of the element"
 		case *ssa.Lookup:
 			return "the map", "the lookup gives a copy of the element"
@@ -137,9 +161,11 @@ func isRangeIndex(index ssa.Value) bool {
 }
 
 func (c *checker) reportLostWrite(fn *ssa.Function, variable *ssa.Alloc, write, made *ssa.Store, original, from string) {
-	field := "a field"
-	if v, ok := engine.FieldVar(write.Addr.(*ssa.FieldAddr)); ok {
-		field = v.Name()
+	name := variable.Comment
+	for _, field := range fieldPath(write.Addr) {
+		if v, ok := engine.FieldVar(field); ok {
+			name += "." + v.Name()
+		}
 	}
 	evidence := []report.Evidence{{Pos: write.Pos(), Label: "the code writes the field of the copy here", Kind: report.StepConflict}}
 	if pos := engine.PosOf(made); pos.IsValid() {
@@ -147,5 +173,5 @@ func (c *checker) reportLostWrite(fn *ssa.Function, variable *ssa.Alloc, write, 
 	}
 	c.emit(fn, report.RuleLostFieldWrite, write.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
 		"the code changes a field of a copy, and the change is lost",
-		fmt.Sprintf("this code sets %s.%s, but %s and no code reads it after this, so %s keeps the old value; write to the original, or use a pointer", variable.Comment, field, from, original), evidence)
+		fmt.Sprintf("this code sets %s, but %s and no code reads it after this, so %s keeps the old value; write to the original, or use a pointer", name, from, original), evidence)
 }

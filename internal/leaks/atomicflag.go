@@ -39,15 +39,16 @@ func (c *checker) checkAtomicFlags() {
 				if flag == nil {
 					continue
 				}
-				value, ok := store.Call.Args[1].(*ssa.Const)
-				if !ok || value.Value == nil || isLocal(flag) || excludesOthers(fn, store, flag) || c.calledWithLock(fn) {
+				value, ok := store.Call.Args[len(store.Call.Args)-1].(*ssa.Const)
+				if !ok || value.Value == nil || isLocal(flag) {
 					continue
 				}
 				load, branch, holds := checkOf(store, flag, value)
 				if load == nil {
 					continue
 				}
-				if work, what := onceWork(branch, holds, store.Block()); work != nil {
+				if work, what := onceWork(branch, holds, store.Block()); work != nil &&
+					!changesInOneStep(fn, flag) && !acquiresLock(fn, store) && !isGuarded(work) && !c.calledAlone(fn) {
 					c.reportAtomicFlag(fn, load, store, work, what)
 				}
 			}
@@ -83,80 +84,102 @@ func isLocal(addr ssa.Value) bool {
 	return false
 }
 
-// excludesOthers reports whether only one goroutine can run the code before store: the function holds a
-// lock or uses a sync.Once, or it changes the flag in one step.
-func excludesOthers(fn *ssa.Function, store ssa.Instruction, flag ssa.Value) bool {
-	if fn.Parent() != nil && givenToOnce(fn) {
-		return true
-	}
+// changesInOneStep reports whether fn also changes the flag in one step, so that only one goroutine can
+// see the old value.
+func changesInOneStep(fn *ssa.Function, flag ssa.Value) bool {
 	path := pathOf(flag)
-	return acquiresLock(fn, store) || slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
-		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
-			call, ok := instr.(*ssa.Call)
-			if !ok {
+	return anyCall(fn, func(call ssa.CallInstruction) bool {
+		other := changedInOneStep(call.Common())
+		return other != nil && pathOf(other) == path
+	})
+}
+
+// changedInOneStep returns the variable that call changes in one step, and whose old value it tells.
+func changedInOneStep(call *ssa.CallCommon) ssa.Value {
+	for _, op := range []string{"CompareAndSwap", "Swap", "Add"} {
+		if addr := atomicOperand(call, op); addr != nil {
+			return addr
+		}
+	}
+	return nil
+}
+
+// isGuarded reports whether the code before work makes sure in a different way that only one goroutine
+// does it: with a lock, or with a change of another flag in one step.
+func isGuarded(work ssa.Instruction) bool {
+	guarded := acquiresLock(work.Parent(), work)
+	engine.Conditions(work, func(branch *ssa.If, _ bool) {
+		cond := branch.Cond
+		if not, ok := cond.(*ssa.UnOp); ok && not.Op == token.NOT {
+			cond = not.X
+		}
+		if compare, ok := cond.(*ssa.BinOp); ok {
+			cond = compare.X
+		}
+		call, ok := cond.(*ssa.Call)
+		guarded = guarded || ok && changedInOneStep(&call.Call) != nil
+	})
+	return guarded
+}
+
+// calledAlone reports whether the callers of fn make sure that only one goroutine runs it: a function of
+// the package holds a lock when it calls fn, or gives fn to a sync.Once.
+func (c *checker) calledAlone(fn *ssa.Function) bool {
+	return slices.ContainsFunc(c.prog.Funcs, func(caller *ssa.Function) bool {
+		return anyCall(caller, func(call ssa.CallInstruction) bool {
+			callee := call.Common().StaticCallee()
+			if callee == nil {
 				return false
 			}
-			for _, op := range []string{"CompareAndSwap", "Swap", "Add"} {
-				if other := atomicOperand(&call.Call, op); other != nil && pathOf(other) == path {
-					return true
-				}
+			if callee == fn || callee.Origin() == fn {
+				return acquiresLock(caller, call)
 			}
-			return false
+			return callee.RelString(nil) == "(*sync.Once).Do" && isFunction(call.Common().Args[1], fn)
 		})
 	})
 }
 
-// calledWithLock reports whether a function of the package acquires a lock before it calls fn. The callers
-// of fn must then hold the lock.
-func (c *checker) calledWithLock(fn *ssa.Function) bool {
-	if token.IsExported(fn.Name()) {
-		return false
+// isFunction reports whether v is the function fn, a function literal, or a method value of fn.
+func isFunction(v ssa.Value, fn *ssa.Function) bool {
+	if literal, ok := v.(*ssa.MakeClosure); ok {
+		v = literal.Fn
 	}
-	return slices.ContainsFunc(c.prog.Funcs, func(caller *ssa.Function) bool {
-		return slices.ContainsFunc(caller.Blocks, func(b *ssa.BasicBlock) bool {
-			return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
-				call, ok := instr.(*ssa.Call)
-				if !ok || call.Call.StaticCallee() == nil {
-					return false
-				}
-				callee := call.Call.StaticCallee()
-				return (callee == fn || callee.Origin() == fn) && acquiresLock(caller, call)
-			})
-		})
+	given, ok := v.(*ssa.Function)
+	return ok && (given == fn || fn.Object() != nil && given.Object() == fn.Object())
+}
+
+// acquiresLock reports whether fn acquires a lock on a path to at, and does not release a lock after that.
+func acquiresLock(fn *ssa.Function, at ssa.Instruction) bool {
+	releases := func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		if !ok {
+			return false
+		}
+		callee := calleeOf(&call.Call)
+		return callee != nil && unlocks.MatchString(callee.Name())
+	}
+	return anyCall(fn, func(instr ssa.CallInstruction) bool {
+		call, ok := instr.(*ssa.Call)
+		if !ok {
+			return false
+		}
+		callee := calleeOf(&call.Call)
+		return callee != nil && locks.MatchString(callee.Name()) && engine.Reaches(call, at, releases, nil)
 	})
 }
 
-// acquiresLock reports whether fn acquires a lock on a path to at.
-func acquiresLock(fn *ssa.Function, at ssa.Instruction) bool {
+// locks and unlocks match the names of functions that acquire and release a lock.
+var (
+	locks   = regexp.MustCompile(`(?i)^(try)?(r?lock|acquire)`)
+	unlocks = regexp.MustCompile(`(?i)^(r?unlock|release)`)
+)
+
+// anyCall reports whether test is true for a call of fn, which can be a defer or go statement.
+func anyCall(fn *ssa.Function, test func(ssa.CallInstruction) bool) bool {
 	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
 		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
-			call, ok := instr.(*ssa.Call)
-			if !ok {
-				return false
-			}
-			callee := calleeOf(&call.Call)
-			return callee != nil && locks.MatchString(callee.Name()) && engine.MayPrecede(call, at, nil)
-		})
-	})
-}
-
-// locks matches the names of functions that acquire a lock.
-var locks = regexp.MustCompile(`(?i)^r?lock|acquire|^trylock`)
-
-// givenToOnce reports whether the code gives the function literal fn to the method Do of a sync.Once.
-func givenToOnce(fn *ssa.Function) bool {
-	return slices.ContainsFunc(fn.Parent().Blocks, func(b *ssa.BasicBlock) bool {
-		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
 			call, ok := instr.(ssa.CallInstruction)
-			if !ok {
-				return false
-			}
-			callee := calleeOf(call.Common())
-			if callee == nil || callee.FullName() != "(*sync.Once).Do" {
-				return false
-			}
-			literal, ok := call.Common().Args[1].(*ssa.MakeClosure)
-			return ok && literal.Fn == fn
+			return ok && test(call)
 		})
 	})
 }
@@ -190,7 +213,7 @@ func checkOf(store ssa.Instruction, flag ssa.Value, value *ssa.Const) (load *ssa
 			}
 			equal := constant.Compare(with.Value, token.EQL, value.Value)
 			fails = equal != (want == (compare.Op == token.EQL))
-		} else {
+		} else if value.Value.Kind() == constant.Bool {
 			fails = constant.BoolVal(value.Value) != want
 		}
 		if fails {

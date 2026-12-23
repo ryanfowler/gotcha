@@ -31,7 +31,7 @@ func BadRange(items []item) {
 func BadNested(items []item) {
 	for _, it := range items {
 		if it.name == "" {
-			it.size.width = 1 // want "this code sets it.width"
+			it.size.width = 1 // want "this code sets it.size.width"
 		}
 	}
 }
@@ -45,6 +45,26 @@ func BadMap(items map[string]item) {
 func BadLookup(items map[string]item, key string) {
 	if it, ok := items[key]; ok {
 		it.done = true // want "the lookup gives a copy of the element and no code reads it after this"
+	}
+}
+
+func BadOtherRead(items []item) {
+	for _, it := range items {
+		it.done = true // want "this code sets it.done"
+		println(it.name)
+	}
+}
+
+func GoodPart(items []item) {
+	for _, it := range items {
+		it.size.width = 1
+		println(it.size == size{})
+	}
+}
+
+func GoodKey(items map[size]int) {
+	for key := range items {
+		key.width = 0
 	}
 }
 

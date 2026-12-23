@@ -797,7 +797,8 @@ Twenty-three more rules now also run by default:
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
   search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
   defects: 13 keep the buffer of a `bufio.Scanner`, which it fills again if the input is larger than the
-  buffer, 22 send a buffer on a channel and then read into it again, and 2 add such a buffer to a slice. In the corpus,
+  buffer, 22 send a buffer on a channel and then read into it again, 2 add such a buffer to a slice, and
+  1 adds a pointer to one variable to a slice. In the corpus,
   `TailFile` of moby keeps the buffer of a scanner, and a page of hugo that is in more than one menu gets
   the name of the last menu in all of them. The first version also reported a pointer to a shared parent
   (caddy) and a list that belongs to a different object in each iteration (tailscale). Both patterns got

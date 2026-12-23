@@ -238,7 +238,7 @@ func examinedBy(branch *ssa.If, holds bool, v ssa.Value) bool {
 	}
 	operands := []ssa.Value{branch.Cond}
 	if compare, ok := branch.Cond.(*ssa.BinOp); ok {
-		if compare.X == v && isNilConst(compare.Y) && holds == (compare.Op == token.EQL) {
+		if (compare.X == v && isNilConst(compare.Y) || compare.Y == v && isNilConst(compare.X)) && holds == (compare.Op == token.EQL) {
 			return false // v is nil
 		}
 		operands = []ssa.Value{compare.X, compare.Y}

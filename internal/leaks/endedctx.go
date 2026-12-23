@@ -50,7 +50,7 @@ func (c *checker) checkEndedContexts() {
 				continue
 			}
 			for _, instr := range b.Instrs {
-				if call, ok := instr.(ssa.CallInstruction); ok && !isGo(instr) && shutdownContext(call.Common()) == nil && c.needsContext.call(call.Common()) {
+				if call, ok := instr.(ssa.CallInstruction); ok && !isGo(instr) && shutdownContext(call.Common()) == nil && (c.needsContext.call(call.Common()) || runsCommand(call.Common())) {
 					if end, ok := endsBefore(contextArg(call.Common()), call); ok {
 						c.reportEndedContext(fn, call, end)
 					}

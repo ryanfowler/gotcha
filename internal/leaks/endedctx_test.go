@@ -291,6 +291,11 @@ func dumpAtEnd(ctx context.Context) error {
 	return dump(ctx) // want "calls dump with a context that ended"
 }
 
+func runAtEnd(ctx context.Context) error {
+	<-ctx.Done()
+	return exec.CommandContext(ctx, "dump").Run() // want "calls CommandContext with a context that ended"
+}
+
 type subscription interface {
 	Next(ctx context.Context) (int, error)
 }

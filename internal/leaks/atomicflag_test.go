@@ -115,6 +115,37 @@ func (s *server) GoodState() {
 	}
 }
 
+func (s *server) BadUnlocked() {
+	s.mu.Lock()
+	s.started = true
+	s.mu.Unlock()
+	if !s.closed.Load() {
+		s.closed.Store(true) // want "the second close of the channel panics"
+		close(s.done)
+	}
+}
+
+func (s *server) GoodSecond() {
+	if s.closed.Load() {
+		return
+	}
+	s.closed.Store(true)
+	if atomic.CompareAndSwapInt32(&s.state, 0, 1) {
+		close(s.done)
+	}
+}
+
+func (s *server) GoodMethodValue() {
+	s.once.Do(s.CloseOnce)
+}
+
+func (s *server) CloseOnce() {
+	if !s.closed.Load() {
+		s.closed.Store(true)
+		close(s.done)
+	}
+}
+
 // GoodOther sets the flag for a different reason than the start of the goroutine.
 func (s *server) GoodOther() {
 	if s.closed.Load() {
