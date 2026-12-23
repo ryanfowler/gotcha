@@ -63,6 +63,8 @@ const (
 	RuleEndedContext        = "ended-context"
 	RuleReplyAfterError     = "reply-after-error"
 	RuleSpinAfterDone       = "spin-after-done"
+	RuleBusyWait            = "busy-wait"
+	RuleOutsideTransaction  = "outside-transaction"
 	RuleDeferInLoop         = "defer-in-loop"
 )
 
@@ -237,6 +239,12 @@ var Rules = []RuleInfo{
 	{RuleSpinAfterDone, ModuleLeaks, SeverityError,
 		"Loop that continues after the end of its context, or after the close of its channel",
 		"The channel of ctx.Done() stays ready after the context ended, and a closed channel is always ready. A loop that sees the end of the context, or that a channel is closed, and then does not stop, runs again and again without a pause. It uses a complete CPU, and its goroutine does not end. A frequent cause is a break statement, which stops only the select statement. If the loop also closes a channel each time, the second close panics. Return from the function, or stop the loop with a label.", OnRequest},
+	{RuleBusyWait, ModuleLeaks, SeverityError,
+		"Loop that waits without a pause",
+		"The loop looks if a channel is ready, or if a variable changed, and does nothing if not. It then looks again at once. Such a loop uses a complete CPU until a different goroutine changes the state. A frequent cause is an empty default case in a select statement. Remove the default case, or wait with a channel, a sync.Cond, or a sync.WaitGroup.", OnRequest},
+	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
+		"Write that is not a part of the open transaction",
+		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", OnRequest},
 	{RuleDeferInLoop, ModuleLeaks, SeverityWarning,
 		"defer statement inside an unbounded loop leaks resources until function returns",
 		"Deferred calls run when the enclosing function returns, not at the end of each loop iteration. In an unbounded loop, each iteration accumulates another deferred call on the stack. Move the loop body into a helper function or release the resource explicitly.", ByDefault},

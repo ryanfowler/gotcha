@@ -23,6 +23,8 @@
 //   - ended-context: a call gets a context that already ended;
 //   - reply-after-error: a handler sends an error, and then continues;
 //   - spin-after-done: a loop sees the end of a context, and does not stop;
+//   - busy-wait: a loop waits for a different goroutine, and does not pause;
+//   - outside-transaction: code writes to a database, and does not use its open transaction;
 //   - defer-in-loop: a defer statement inside an unbounded loop (for {},
 //     for range chan, for rows.Next(), for sc.Scan(), or for ctx.Err() == nil)
 //     can execute repeatedly without returning.
@@ -94,6 +96,8 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"ended-context: a call gets a context that already ended.\n" +
 			"reply-after-error: a handler sends an error, and then continues.\n" +
 			"spin-after-done: a loop sees the end of a context, and does not stop.\n" +
+			"busy-wait: a loop waits for a different goroutine, and does not pause.\n" +
+			"outside-transaction: code writes to a database, and does not use its open transaction.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
 		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer},
 		ResultType: reflect.TypeFor[*Result](),
@@ -139,6 +143,12 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleSpinAfterDone) {
 				c.checkSpins()
+			}
+			if cfg.enabled(report.RuleBusyWait) {
+				c.checkBusyWaits()
+			}
+			if cfg.enabled(report.RuleOutsideTransaction) {
+				c.checkTransactions()
 			}
 			if cfg.enabled(report.RuleDeferInLoop) {
 				c.checkDeferInLoops()

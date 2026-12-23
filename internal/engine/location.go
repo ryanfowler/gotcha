@@ -543,7 +543,7 @@ func SameSweep(at, other ssa.Instruction) bool {
 			if !ok {
 				return false
 			}
-			body, _ := naturalLoop(phi.Block())
+			body, _ := NaturalLoop(phi.Block())
 			return body[other.Block()]
 		default:
 			return false
@@ -552,9 +552,9 @@ func SameSweep(at, other ssa.Instruction) bool {
 	return false
 }
 
-// naturalLoop returns the blocks of the loop that starts at hdr, and the blocks
+// NaturalLoop returns the blocks of the loop that starts at hdr, and the blocks
 // that jump back to hdr.
-func naturalLoop(hdr *ssa.BasicBlock) (body map[*ssa.BasicBlock]bool, backEdges []*ssa.BasicBlock) {
+func NaturalLoop(hdr *ssa.BasicBlock) (body map[*ssa.BasicBlock]bool, backEdges []*ssa.BasicBlock) {
 	body = map[*ssa.BasicBlock]bool{hdr: true}
 	var work []*ssa.BasicBlock
 	add := func(b *ssa.BasicBlock) {
@@ -586,7 +586,7 @@ func isUnconditionalFullLoop(hdr, accessBlock *ssa.BasicBlock) bool {
 	if hdr == nil || accessBlock == nil {
 		return false
 	}
-	body, backEdges := naturalLoop(hdr)
+	body, backEdges := NaturalLoop(hdr)
 	if len(backEdges) == 0 {
 		return false
 	}
