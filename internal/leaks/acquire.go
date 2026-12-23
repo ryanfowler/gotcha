@@ -801,36 +801,41 @@ func initialPhiMasks(call *ssa.Call, startPred, startBlock *ssa.BasicBlock, scop
 	return masks, false
 }
 
-// endlessEdges returns the edges that end a loop over a channel that no code closes: the
-// channel of a ticker, or a channel in a field that only this package can use. The
+// endlessEdges returns the edges that end a loop over a channel that no code closes. The
 // program does not take these edges.
 func (c *checker) endlessEdges(fn *ssa.Function) []edge {
 	var edges []edge
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			receive, ok := instr.(*ssa.UnOp)
-			if !ok || receive.Op != token.ARROW || !receive.CommaOk {
-				continue
-			}
-			switch ch := receive.X.(type) {
-			case *ssa.Call:
-				if callee := ch.Call.StaticCallee(); callee != nil && callee.RelString(nil) == "time.Tick" {
-					edges = append(edges, closedEdges(receive)...)
-				}
-			case *ssa.UnOp:
-				field, ok := ch.X.(*ssa.FieldAddr)
-				if !ok {
-					continue
-				}
-				variable, ok := engine.FieldVar(field)
-				if types.TypeString(field.X.Type(), nil) == "*time.Ticker" ||
-					ok && !variable.Exported() && variable.Pkg() == c.pass.Pkg && !c.closes(ch.Type()) {
-					edges = append(edges, closedEdges(receive)...)
-				}
+			if ok && receive.Op == token.ARROW && receive.CommaOk && c.staysOpen(receive.X) {
+				edges = append(edges, closedEdges(receive)...)
 			}
 		}
 	}
 	return edges
+}
+
+// staysOpen reports whether no code closes the channel ch: it is the channel of a timer or
+// of a ticker, or it is in a field that only this package can use.
+func (c *checker) staysOpen(ch ssa.Value) bool {
+	switch ch := ch.(type) {
+	case *ssa.Call:
+		callee := ch.Call.StaticCallee()
+		return callee != nil && (callee.RelString(nil) == "time.Tick" || callee.RelString(nil) == "time.After")
+	case *ssa.UnOp:
+		field, ok := ch.X.(*ssa.FieldAddr)
+		if !ok {
+			return false
+		}
+		switch types.TypeString(field.X.Type(), nil) {
+		case "*time.Ticker", "*time.Timer":
+			return true
+		}
+		variable, ok := engine.FieldVar(field)
+		return ok && !variable.Exported() && variable.Pkg() == c.pass.Pkg && !c.closes(ch.Type())
+	}
+	return false
 }
 
 // closes reports whether the package closes a channel with the elements of t, or gives

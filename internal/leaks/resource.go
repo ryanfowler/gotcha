@@ -44,7 +44,7 @@ var (
 	grpcConn      = &resource{"gRPC connection", []string{"Close"}, "", nil, "call defer conn.Close() after the error check"}
 	websocketConn = &resource{"WebSocket connection", []string{"Close", "CloseNow"}, "", nil, "call defer conn.Close() after the error check"}
 	sshConn       = &resource{"SSH connection", []string{"Close"}, "", nil, "call defer client.Close() after the error check"}
-	brokerConn    = &resource{"connection to the message broker", []string{"Close", "Drain"}, "", nil, "call defer conn.Close() after the error check"}
+	brokerConn    = &resource{"connection to the message broker", []string{"Close", "CloseDeadline", "Drain"}, "", nil, "call defer conn.Close() after the error check"}
 	brokerChannel = &resource{"channel of the message broker", []string{"Close"}, "", nil, "call defer ch.Close() after the error check"}
 	etcdClient    = &resource{"etcd client", []string{"Close"}, "", nil, "call defer client.Close() after the error check"}
 	watcher       = &resource{"file watcher", []string{"Close"}, "", nil, "call defer watcher.Close() after the error check"}
