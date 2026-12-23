@@ -24,7 +24,8 @@ import (
 //		}
 //	}
 
-// The same is true for a closed channel, if the loop sees that it is closed:
+// The same is true for a channel with a name such as stopCh or quit, and for a closed channel, if
+// the loop sees that it is closed:
 //
 //	case job, ok := <-jobs:
 //		if !ok {
@@ -43,7 +44,7 @@ func (c *checker) checkSpins() {
 				continue
 			}
 			for _, succ := range b.Succs {
-				if e, ok := endSeen(b, succ); ok && !c.staysOpen(e.source) {
+				if e, ok := endSeen(b, succ); ok && !c.staysOpen(e.source) && !(e.closed && c.ownsOpenChannel(e.source)) && !(e.signal && isEvent(e)) {
 					c.checkSpin(fn, succ, e)
 				}
 			}
@@ -57,13 +58,70 @@ type seenEnd struct {
 	source  ssa.Value       // the context, or the channel
 	pos     token.Pos
 	what    string
+	closed  bool   // the loop examines if the channel is closed
+	name    string // the name of the channel, if signal is true
+	// signal is true if the name of the channel shows its purpose, but the loop does not
+	// examine if the channel is closed.
+	signal bool
+}
+
+// stopSignal matches the names of the channels that tell a goroutine to stop.
+var stopSignal = regexp.MustCompile(`^(?i:stop|quit|exit|shutdown|terminate|term|kill|done|closed?|closing)((Ch|C|Chan|Channel|Signal|Sig)?|(?i:_?(ch|chan|channel|signal|sig)))$|[a-z](Stop|Quit|Exit|Shutdown|Done|Close)(Ch|C|Chan|Channel)$`)
+
+// channelName returns the name of the variable or the field that has the channel, or "".
+func channelName(ch ssa.Value) string {
+	if load, ok := ch.(*ssa.UnOp); ok && load.Op == token.MUL {
+		switch variable := load.X.(type) {
+		case *ssa.Alloc:
+			return variable.Comment
+		case *ssa.FreeVar:
+			return variable.Name()
+		}
+	}
+	return nameOf(ch)
+}
+
+// ignoresSignal reports whether the code between the select statement and the next block of all
+// cases only writes to a log. Other code can count the signals, or can change the state.
+func ignoresSignal(arm *ssa.BasicBlock, sel *ssa.Select) bool {
+	for b := arm; len(b.Preds) == 1 && b != sel.Block(); b = b.Succs[0] {
+		if len(b.Succs) != 1 {
+			return false
+		}
+		for _, instr := range b.Instrs {
+			switch x := instr.(type) {
+			case *ssa.Store, *ssa.Send, *ssa.Go, *ssa.Defer, *ssa.MapUpdate, *ssa.Select:
+				if store, ok := x.(*ssa.Store); !ok || !isArgument(store) {
+					return false
+				}
+			case *ssa.Call:
+				if !isLogCall(x) || pausesOrStops(x) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+// isArgument reports whether store fills the array of a variadic argument.
+func isArgument(store *ssa.Store) bool {
+	element, ok := store.Addr.(*ssa.IndexAddr)
+	if !ok {
+		return false
+	}
+	_, ok = element.X.(*ssa.Alloc)
+	return ok
 }
 
 // endSeen returns the end that the function sees when it goes from one block to the next.
 func endSeen(from, to *ssa.BasicBlock) (seenEnd, bool) {
 	if sel, st := engine.Selected(from, to); st != nil && st.Dir == types.RecvOnly {
-		ctx := contextOfDone(st.Chan)
-		return seenEnd{sel, ctx, st.Pos, "the end of the context"}, ctx != nil
+		if ctx := contextOfDone(st.Chan); ctx != nil {
+			return seenEnd{receive: sel, source: ctx, pos: st.Pos, what: "the end of the context"}, true
+		}
+		name := channelName(st.Chan)
+		return seenEnd{receive: sel, source: contextValue(st.Chan), pos: st.Pos, what: "the signal of " + name, name: name, signal: true}, stopSignal.MatchString(name) && ignoresSignal(to, sel)
 	}
 	f, ok := factAfter(from, to)
 	if !ok || f.y != nil || f.holds {
@@ -73,7 +131,7 @@ func endSeen(from, to *ssa.BasicBlock) (seenEnd, bool) {
 	if !ok || received.Index != 1 {
 		return seenEnd{}, false
 	}
-	end := seenEnd{what: "the close of the channel"}
+	end := seenEnd{what: "the close of the channel", closed: true}
 	switch x := received.Tuple.(type) {
 	case *ssa.UnOp:
 		if x.Op != token.ARROW {
@@ -90,6 +148,78 @@ func endSeen(from, to *ssa.BasicBlock) (seenEnd, bool) {
 		}
 	}
 	return seenEnd{}, false
+}
+
+// ownsOpenChannel reports whether this package makes the channel ch, and closes no channel with
+// the same type of elements. A loop then examines if ch is closed only as a precaution.
+func (c *checker) ownsOpenChannel(ch ssa.Value) bool {
+	load, isLoad := ch.(*ssa.UnOp)
+	made := false
+	for _, fn := range c.prog.Funcs {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				switch x := instr.(type) {
+				case *ssa.MakeChan:
+					made = made || sameElements(x, ch) && (x == ch || slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool {
+						store, ok := ref.(*ssa.Store)
+						return ok && store.Val == x && isLoad && sameStorage(store.Addr, load.X)
+					}))
+				case ssa.CallInstruction:
+					if builtin, ok := x.Common().Value.(*ssa.Builtin); ok && builtin.Name() == "close" && sameElements(x.Common().Args[0], ch) {
+						return false
+					}
+				}
+			}
+		}
+	}
+	return made
+}
+
+// workDone matches the names of stopSignal that can also mean the end of some work.
+var workDone = regexp.MustCompile(`(?i)(done|closed?)_?(ch|c|chan|channel|signal|sig)?$`)
+
+// isEvent reports whether the function with the loop makes the channel of end, and a function
+// literal in it sends to the channel, but does not close it. The loop then waits for the end of some
+// work, and can correctly continue:
+//
+//	done := make(chan int)
+//	go func() { work(); done <- 1 }()
+//	for {
+//		select {
+//		case <-done:
+//			log.Print("the work is complete")
+func isEvent(end seenEnd) bool {
+	made, ok := end.source.(*ssa.MakeChan)
+	if !ok || !workDone.MatchString(end.name) || made.Parent() != end.receive.Parent() {
+		return false
+	}
+	sends, closes := false, false
+	var visit func(fn *ssa.Function)
+	visit = func(fn *ssa.Function) {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				switch x := instr.(type) {
+				case *ssa.Send:
+					sends = sends || channelName(x.Chan) == end.name
+				case ssa.CallInstruction:
+					builtin, ok := x.Common().Value.(*ssa.Builtin)
+					closes = closes || ok && builtin.Name() == "close" && channelName(x.Common().Args[0]) == end.name
+				}
+			}
+		}
+		for _, inner := range fn.AnonFuncs {
+			visit(inner)
+		}
+	}
+	visit(made.Parent())
+	return sends && !closes
+}
+
+// sameElements reports whether a and b are channels with the same type of elements.
+func sameElements(a, b ssa.Value) bool {
+	x, ok := a.Type().Underlying().(*types.Chan)
+	y, ok2 := b.Type().Underlying().(*types.Chan)
+	return ok && ok2 && types.Identical(x.Elem(), y.Elem())
 }
 
 // contextOfDone returns the context whose method Done gives ch, or nil.
@@ -145,9 +275,13 @@ func (c *checker) checkSpin(fn *ssa.Function, arm *ssa.BasicBlock, end seenEnd) 
 	}) {
 		return
 	}
+	consequence := "the channel is ready each time, so the loop runs without a pause"
+	if end.signal {
+		consequence = "it does not stop, and if the channel is closed, it runs without a pause"
+	}
 	c.emit(fn, report.RuleSpinAfterDone, end.pos, engine.Frame(fn).RelString(c.pass.Pkg),
 		"the loop does not stop after "+end.what,
-		"the loop sees "+end.what+", and then continues; the channel is ready each time, so the loop runs without a pause; return, or stop the loop with a label",
+		"the loop sees "+end.what+", and then continues; "+consequence+"; return, or stop the loop with a label",
 		[]report.Evidence{
 			{Pos: end.pos, Label: "the loop sees " + end.what + " here, and all paths lead back to this receive", Kind: report.StepConflict},
 		})
@@ -235,16 +369,20 @@ func endsWith(ch, ctx ssa.Value) bool {
 func sameChannel(a, b ssa.Value) bool {
 	x, isLoad := a.(*ssa.UnOp)
 	y, isLoad2 := b.(*ssa.UnOp)
-	if isLoad && isLoad2 {
-		f, ok := x.X.(*ssa.FieldAddr)
-		g, ok2 := y.X.(*ssa.FieldAddr)
-		if ok && ok2 {
-			v, ok := engine.FieldVar(f)
-			w, ok2 := engine.FieldVar(g)
-			return ok && ok2 && v == w
-		}
+	return isLoad && isLoad2 && sameStorage(x.X, y.X) || sameOrigin(a, b)
+}
+
+// sameStorage reports whether the addresses a and b are those of one variable, or of one field
+// of a type. The objects can be different.
+func sameStorage(a, b ssa.Value) bool {
+	f, ok := a.(*ssa.FieldAddr)
+	g, ok2 := b.(*ssa.FieldAddr)
+	if !ok || !ok2 {
+		return a == b
 	}
-	return sameOrigin(a, b)
+	v, ok := engine.FieldVar(f)
+	w, ok2 := engine.FieldVar(g)
+	return ok && ok2 && v == w
 }
 
 // endsByName matches the names of functions that do not return, that wait, or that stop an

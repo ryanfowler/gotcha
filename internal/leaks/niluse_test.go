@@ -83,6 +83,16 @@ func GoodBoth(path string) error {
 	return f.Close()
 }
 
+func GoodThree(path string) error {
+	err1 := os.Remove(path)
+	err2 := os.Remove(path + "~")
+	err3 := os.Remove(path + ".bak")
+	if err1 != nil || err2 != nil || err3 != nil {
+		return fmt.Errorf("remove: %v, %v, %v", err1, err2, err3)
+	}
+	return nil
+}
+
 func GoodText(path string) error {
 	_, err := os.Open(path)
 	if err != nil {

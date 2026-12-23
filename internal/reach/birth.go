@@ -21,10 +21,10 @@ import (
 //	}
 type births struct {
 	pkg *types.Package
-	// made holds the types of which the package makes objects.
+	// made holds the types of which the package makes objects with a value in some fields.
 	made map[string]bool
-	// bare holds the types that can have a zero value in the package, the fields that can
-	// be nil, and the types of other packages of which this package makes objects.
+	// bare holds the types that can have a zero value in the package, and the fields that can
+	// be nil.
 	bare map[string]bool
 }
 
@@ -38,20 +38,17 @@ func newBirths(pkg *ssa.Package) *births {
 	return b
 }
 
-// fills reports whether each object that the package makes has a value in the field. The
-// name is that of variableName.
-func (b *births) fills(field string) bool {
-	owner := ownerOf(field)
-	return b.made[owner] && !b.bare[owner] && !b.bare[field]
-}
+// canFill reports whether the package makes no object without a value in the field. The name is
+// that of variableName.
+func (b *births) canFill(field string) bool { return !b.bare[ownerOf(field)] && !b.bare[field] }
 
 // ownerOf returns the type of the field that variableName names.
 func ownerOf(field string) string { return field[:max(strings.LastIndex(field, "."), 0)] }
 
-// foreign returns the types of other packages of which the package makes objects.
-func (b *births) foreign() []string {
+// foreign returns the names that are not from this package.
+func (b *births) foreign(names map[string]bool) []string {
 	own := b.pkg.Path() + "."
-	return slices.DeleteFunc(sorted(b.bare), func(name string) bool { return strings.HasPrefix(name, own) })
+	return slices.DeleteFunc(sorted(names), func(name string) bool { return strings.HasPrefix(name, own) })
 }
 
 // function adds the objects that fn makes, and the fields that it sets.
@@ -88,7 +85,7 @@ func (b *births) object(object *ssa.Alloc) {
 	t := deref(object.Type())
 	st, ok := t.Underlying().(*types.Struct)
 	named, isNamed := types.Unalias(t).(*types.Named)
-	if !ok || !isNamed || named.Obj().Pkg() != b.pkg {
+	if !ok || !isNamed || named.Obj().Pkg() == nil {
 		b.zero(t)
 		return
 	}
@@ -105,6 +102,10 @@ func (b *births) object(object *ssa.Alloc) {
 				return ok && store.Addr == x && store.Block() == object.Block()
 			})
 		}
+	}
+	if named.Obj().Pkg() != b.pkg && !slices.Contains(set, true) {
+		b.zero(t)
+		return
 	}
 	name := types.TypeString(t, nil)
 	b.made[name] = true
@@ -123,7 +124,7 @@ func (b *births) field(addr *ssa.FieldAddr) {
 		case *ssa.UnOp, *ssa.DebugRef:
 			continue
 		case *ssa.Store:
-			if x.Addr == addr && engine.NeverNil(x.Val, x) {
+			if x.Addr == addr && (hasValue(x.Val, x) || onlyIfUnset(x)) {
 				continue
 			}
 		}
@@ -132,6 +133,37 @@ func (b *births) field(addr *ssa.FieldAddr) {
 		}
 		return
 	}
+}
+
+// hasValue reports whether v is not nil when at runs. A result without an error, from a function
+// whose code is not known here, is normally not nil.
+func hasValue(v ssa.Value, at ssa.Instruction) bool {
+	if phi, ok := v.(*ssa.Phi); ok {
+		for i, edge := range phi.Edges {
+			if !engine.NeverNilOnEdge(phi, i) && !fromUnknown(edge) {
+				return false
+			}
+		}
+		return true
+	}
+	return fromUnknown(v) || engine.NeverNil(v, at)
+}
+
+// fromUnknown reports whether v is the only result of a function whose code is not known here.
+func fromUnknown(v ssa.Value) bool {
+	call, ok := v.(*ssa.Call)
+	if !ok {
+		return false
+	}
+	callee := call.Call.StaticCallee()
+	return callee == nil || len(callee.Blocks) == 0
+}
+
+// onlyIfUnset reports whether the store runs only if its field has no value. Such a store does
+// not remove a value.
+func onlyIfUnset(store *ssa.Store) bool {
+	name := variableName(store.Addr)
+	return slices.ContainsFunc(unsetVariables(store), func(v ssa.Value) bool { return variableName(v) == name })
 }
 
 // zero adds the struct types that are a part of a zero value of type t.

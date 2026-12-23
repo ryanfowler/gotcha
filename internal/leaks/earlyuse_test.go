@@ -202,5 +202,20 @@ func must(err error) {
 		log.Fatal(err)
 	}
 }
+
+func BadStatOrder(name string) (int64, error) {
+	info, err := os.Stat(name)
+	size := info.Size() // want "move it after the error check"
+	if err != nil {
+		return 0, err
+	}
+	return size, nil
+}
+
+// Correct: the program possibly knows that the file exists.
+func GoodStatIgnored(name string) int64 {
+	info, _ := os.Stat(name)
+	return info.Size()
+}
 `)
 }

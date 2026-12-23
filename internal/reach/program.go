@@ -38,6 +38,8 @@ type Program struct {
 	// early holds the functions that other code than a request can run, such as
 	// the start of the program. It can set the variables that have no value.
 	early map[string]bool
+	// registrars holds the functions that give a handler to a server.
+	registrars map[string]bool
 	// setup holds the functions that the code calls outside of requests and of
 	// goroutines. Such a call can come before the first request.
 	setup map[string]bool
@@ -102,24 +104,28 @@ const noParam = -1
 // Join returns the program that the summaries describe.
 func Join(summaries []*Summary) *Program {
 	p := &Program{
-		calls:    make(map[string][]call),
-		ifaces:   make(map[string][]string),
-		boxed:    make(map[string]map[string]method),
-		widened:  make(map[string][]string),
-		pkgs:     make(map[string]bool),
-		sole:     make(map[string]method),
-		requests: make(map[string]string),
-		serving:  make(map[string]bool),
-		early:    make(map[string]bool),
-		setup:    make(map[string]bool),
-		shared:   make(map[string]map[binding]origin),
-		values:   make(map[string]bool),
-		loops:    make(map[string]bool),
+		calls:      make(map[string][]call),
+		ifaces:     make(map[string][]string),
+		boxed:      make(map[string]map[string]method),
+		widened:    make(map[string][]string),
+		pkgs:       make(map[string]bool),
+		sole:       make(map[string]method),
+		requests:   make(map[string]string),
+		serving:    make(map[string]bool),
+		early:      make(map[string]bool),
+		registrars: make(map[string]bool),
+		setup:      make(map[string]bool),
+		shared:     make(map[string]map[binding]origin),
+		values:     make(map[string]bool),
+		loops:      make(map[string]bool),
 	}
-	bare := make(map[string]bool)
+	bare, made := make(map[string]bool), make(map[string]bool)
 	for _, s := range summaries {
 		for _, t := range s.Bare {
 			bare[t] = true
+		}
+		for _, t := range s.Made {
+			made[t] = true
 		}
 	}
 	for _, s := range summaries {
@@ -138,7 +144,7 @@ func Join(summaries []*Summary) *Program {
 			p.calls[c.Caller] = append(p.calls[c.Caller], c)
 		}
 		for _, d := range s.Data {
-			d.Uses = slices.DeleteFunc(slices.Clone(d.Uses), func(u use) bool { return u.Filled != "" && !bare[ownerOf(u.Filled)] && !bare[u.Filled] })
+			d.Uses = slices.DeleteFunc(slices.Clone(d.Uses), func(u use) bool { return made[ownerOf(u.Filled)] && !bare[ownerOf(u.Filled)] && !bare[u.Filled] })
 			p.data = append(p.data, packageDatum{d, s.Package})
 		}
 		for name, methods := range s.Ifaces {
@@ -153,6 +159,11 @@ func Join(summaries []*Summary) *Program {
 			p.entries = slices.DeleteFunc(p.entries, func(e entry) bool {
 				return len(e.Frame) > 0 && e.Frame[0].Type == t && strings.HasSuffix(e.Func, ".ServeHTTP")
 			})
+		}
+	}
+	for _, e := range p.entries {
+		if !e.Loop {
+			p.registrars[e.In] = true
 		}
 	}
 	p.findRequests()

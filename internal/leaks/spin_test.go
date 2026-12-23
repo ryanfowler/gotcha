@@ -471,5 +471,158 @@ func GoodDrain(ctx context.Context, jobs chan int, n int) {
 		}
 	}
 }
+
+func BadSignal(stopCh <-chan struct{}, jobs chan int) {
+	for {
+		select {
+		case <-stopCh: // want "the loop sees the signal of stopCh, and then continues; it does not stop, and if the channel is closed, it runs without a pause"
+			log.Println("stop", 1)
+			break
+		case n := <-jobs:
+			work(n)
+		}
+	}
+}
+
+func BadCaptured(jobs chan int) func() {
+	quit := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case n := <-jobs:
+				work(n)
+			case <-quit: // want "the signal of quit"
+				break
+			}
+		}
+	}()
+	return func() { close(quit) }
+}
+
+func BadClosedByWorker(jobs chan int) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		work(1)
+	}()
+	for {
+		select {
+		case <-done: // want "the signal of done"
+			log.Println("done")
+		case n := <-jobs:
+			work(n)
+		}
+	}
+}
+
+func BadSentByOuter(jobs chan int) {
+	done := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-done: // want "the signal of done"
+				break
+			case n := <-jobs:
+				work(n)
+			}
+		}
+	}()
+	work(1)
+	done <- struct{}{}
+}
+
+// Correct: the goroutine sends one event, and the loop has other work.
+func GoodEvent(jobs chan int) {
+	done := make(chan struct{})
+	go func() {
+		work(1)
+		done <- struct{}{}
+	}()
+	for {
+		select {
+		case <-done:
+			log.Println("done")
+		case n := <-jobs:
+			work(n)
+		}
+	}
+}
+
+// Correct: the loop counts the workers that are complete.
+func GoodCount(done chan bool, jobs chan int) {
+	running := 3
+	for running > 0 {
+		select {
+		case <-done:
+			running--
+		case n := <-jobs:
+			work(n)
+		}
+	}
+}
+
+// Correct: the name does not show that the loop must stop.
+func GoodWake(wake chan bool, jobs chan int) {
+	for {
+		select {
+		case <-wake:
+		case n := <-jobs:
+			work(n)
+		}
+	}
+}
+
+func GoodSignal(stopCh <-chan struct{}, jobs chan int) {
+	for {
+		select {
+		case <-stopCh:
+			return
+		case n := <-jobs:
+			work(n)
+		}
+	}
+}
+
+type hub struct {
+	Tasks chan func()
+	Lines chan []string
+}
+
+func newHub(start func(chan func())) *hub {
+	s := &hub{Tasks: make(chan func()), Lines: make(chan []string)}
+	start(s.Tasks)
+	return s
+}
+
+func (s *hub) stop() { close(s.Lines) }
+
+// Correct: the package makes the channel, and does not close it.
+func (s *hub) goodTasks(jobs chan int) {
+	for {
+		select {
+		case task, ok := <-s.Tasks:
+			if !ok {
+				continue
+			}
+			task()
+		case n := <-jobs:
+			work(n)
+		}
+	}
+}
+
+func (s *hub) badLines(jobs chan int) {
+	for {
+		select {
+		case line, ok := <-s.Lines: // want "the close of the channel"
+			if !ok {
+				continue
+			}
+			log.Println(line[0])
+		case n := <-jobs:
+			work(n)
+		}
+	}
+}
 `)
 }

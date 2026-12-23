@@ -1547,6 +1547,35 @@ func (p *Part) UseEnv() { if p.Env == nil { p.Env = new(int) } }
 type Whole struct{ Part Part }
 
 func NewWhole() *Whole { return &Whole{} }
+
+// Outside is a type of which only other packages make objects.
+type Outside struct{ Env, Other *int }
+
+func (o *Outside) UseEnv()   { if o.Env == nil { o.Env = new(int) } }
+func (o *Outside) UseOther() { if o.Other == nil { o.Other = new(int) } }
+
+// Loaded has a value from the start, but the lazy write can store nil.
+type Loaded struct{ Env *int }
+
+type Source interface{ Env() *int }
+
+func load() (*int, error) { return nil, nil }
+
+func NewLoaded(source Source) (*Loaded, error) {
+	var env *int
+	var err error
+	if source == nil {
+		env, err = load()
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		env = source.Env()
+	}
+	return &Loaded{Env: env}, nil
+}
+
+func (l *Loaded) UseEnv() { if l.Env == nil { l.Env, _ = load() } }
 `,
 		"main.go": `package main
 
@@ -1557,7 +1586,8 @@ import (
 )
 
 func main() {
-	s := &server{store.New(nil), &store.Open{}, store.NewReset(), store.NewPart(), store.NewWhole()}
+	loaded, _ := store.NewLoaded(nil)
+	s := &server{store.New(nil), &store.Open{}, store.NewReset(), store.NewPart(), store.NewWhole(), &store.Outside{Env: new(int)}, loaded}
 	s.r.Env = nil
 	http.HandleFunc("/", s.handle)
 	http.ListenAndServe("localhost:0", nil)
@@ -1569,6 +1599,8 @@ type server struct {
 	r *store.Reset
 	p *store.Part
 	w *store.Whole
+	e *store.Outside
+	l *store.Loaded
 }
 
 func (s *server) handle(http.ResponseWriter, *http.Request) {
@@ -1580,10 +1612,116 @@ func (s *server) handle(http.ResponseWriter, *http.Request) {
 	s.r.UseEnv()
 	s.p.UseEnv()
 	s.w.Part.UseEnv()
+	s.e.UseEnv()
+	s.e.UseOther()
+	s.l.UseEnv()
 }
 `,
 	})
-	checkSymbols(t, "lazy-init-race", "(*Store).UseLate", "(*Store).UseNever", "(*Open).UseEnv", "(*Reset).UseEnv", "(*Part).UseEnv")
+	checkSymbols(t, "lazy-init-race", "(*Store).UseLate", "(*Store).UseNever", "(*Open).UseEnv", "(*Reset).UseEnv", "(*Part).UseEnv", "(*Outside).UseOther")
+}
+
+// TestLazyInitAfterSetup tests a check for nil of a field that the setup code sets.
+func TestLazyInitAfterSetup(t *testing.T) {
+	module(t, map[string]string{
+		"main.go": `package main
+
+import (
+	"net/http"
+	"os"
+)
+
+type server struct{ log, maybe, removed, never, found *int }
+
+func newServer() *server { return &server{} }
+
+func find() *int {
+	if len(os.Args) > 3 {
+		return nil
+	}
+	return new(int)
+}
+
+func main() {
+	if len(os.Args) > 5 {
+		return
+	}
+	if len(os.Args) > 4 {
+		os.Exit(2)
+	}
+	s := newServer()
+	s.log = new(int)
+	if len(os.Args) > 1 {
+		s.maybe = new(int)
+	}
+	s.removed = nil
+	s.found = find()
+	http.HandleFunc("/", s.handle)
+	http.ListenAndServe("localhost:0", nil)
+}
+
+func (s *server) handle(http.ResponseWriter, *http.Request) {
+	s.useLog()
+	s.useMaybe()
+	s.useRemoved()
+	s.useNever()
+	s.useFound()
+}
+
+func (s *server) useFound()   { if s.found == nil { s.found = new(int) } }
+func (s *server) useLog()     { if s.log == nil { s.log = new(int) } }
+func (s *server) useMaybe()   { if s.maybe == nil { s.maybe = new(int) } }
+func (s *server) useRemoved() { if s.removed == nil { s.removed = new(int) } }
+func (s *server) useNever()   { if s.never == nil { s.never = new(int) } }
+`,
+	})
+	checkSymbols(t, "lazy-init-race", "(*server).useFound", "(*server).useMaybe", "(*server).useRemoved", "(*server).useNever")
+}
+
+// TestLazyInitBeforeRegistration tests a field that the code sets before it registers the handler.
+func TestLazyInitBeforeRegistration(t *testing.T) {
+	module(t, map[string]string{
+		"main.go": `package main
+
+import "net/http"
+
+type part interface{ setup(*http.ServeMux) }
+
+type first struct{ client *int }
+
+func (f *first) setup(mux *http.ServeMux) {
+	if f.client == nil {
+		f.client = new(int)
+	}
+	mux.HandleFunc("/first", f.handle)
+}
+
+func (f *first) handle(http.ResponseWriter, *http.Request) {
+	if f.client == nil {
+		f.client = new(int)
+	}
+}
+
+type second struct{ client *int }
+
+func (s *second) setup(mux *http.ServeMux) { mux.HandleFunc("/second", s.handle) }
+
+func (s *second) handle(http.ResponseWriter, *http.Request) {
+	if s.client == nil {
+		s.client = new(int)
+	}
+}
+
+func main() {
+	mux := http.NewServeMux()
+	for _, p := range []part{&first{}, &second{}} {
+		p.setup(mux)
+	}
+	http.ListenAndServe("localhost:0", mux)
+}
+`,
+	})
+	checkSymbols(t, "lazy-init-race", "(*second).handle")
 }
 
 // checkSymbols runs one rule and compares the functions of the findings with want.

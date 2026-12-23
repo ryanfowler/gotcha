@@ -80,6 +80,8 @@ const (
 	RuleSpinAfterDone       = "spin-after-done"
 	RuleBusyWait            = "busy-wait"
 	RuleUnclosedPipe        = "unclosed-pipe"
+	RuleDrainedReader       = "drained-reader"
+	RuleWaitBeforeReceive   = "wait-before-receive"
 	RuleOutsideTransaction  = "outside-transaction"
 	RuleDeferInLoop         = "defer-in-loop"
 )
@@ -284,7 +286,7 @@ var Rules = []RuleInfo{
 		"A sync.Once runs its function one time, also if the function fails. The closure stores its error in a local variable, so only the first caller gets it. Each later caller gets a nil error and continues, but the object is not ready, for example because a pointer is nil. Store the error in a variable next to the sync.Once, or use sync.OnceValue or sync.OnceValues, which give the same result to each caller.", ByDefault},
 	{RuleUnflushedWriter, ModuleLeaks, SeverityError,
 		"Buffer that the code reads before its writer is complete",
-		"A writer that compresses data, makes an archive or a form, or collects small writes keeps the last part of the data until Close or Flush. The code reads the buffer before this call, so the data is not complete. A frequent cause is a deferred Close: it runs after the return statement reads the buffer. Call Close or Flush, examine its error, and then read the buffer.", OnRequest},
+		"A writer that compresses data, makes an archive or a form, or collects small writes keeps the last part of the data until Close or Flush. The code reads the buffer before this call, so the data is not complete. A frequent cause is a deferred Close: it runs after the return statement reads the buffer. Call Close or Flush, examine its error, and then read the buffer.", ByDefault},
 	{RuleMissingTruncate, ModuleLeaks, SeverityWarning,
 		"File that the code writes again without a truncation",
 		"os.OpenFile with O_CREATE and without O_TRUNC keeps the content of a file that exists. If the new content is shorter, the end of the old content stays after it. The result is, for example, a configuration that is not valid JSON, or a wrong process ID. The defect does not show in a test that starts with no file. Add os.O_TRUNC, or use os.Create or os.WriteFile. Use O_EXCL if the file must be new.", ByDefault},
@@ -299,13 +301,19 @@ var Rules = []RuleInfo{
 		"The method Wait of an exec.Cmd closes the pipes of StdoutPipe and StderrPipe when the command ends. A goroutine that still reads such a pipe then gets an error, and the last part of the output is lost. This occurs only sometimes, and more often on a busy computer. First wait for the end of the goroutine, for example with a sync.WaitGroup, and then call Wait. You can also assign a writer to the fields Stdout and Stderr of the command: Wait then waits for all the output.", ByDefault},
 	{RuleSpinAfterDone, ModuleLeaks, SeverityError,
 		"Loop that continues after the end of its context, or after the close of its channel",
-		"The channel of ctx.Done() stays ready after the context ended, and a closed channel is always ready. A loop that sees the end of the context, or that a channel is closed, and then does not stop, runs again and again without a pause. It uses a complete CPU, and its goroutine does not end. A frequent cause is a break statement, which stops only the select statement. If the loop also closes a channel each time, the second close panics. Return from the function, or stop the loop with a label.", OnRequest},
+		"The channel of ctx.Done() stays ready after the context ended, and a closed channel is always ready. A loop that sees the end of the context, or that a channel is closed, and then does not stop, runs again and again without a pause. It uses a complete CPU, and its goroutine does not end. This also applies to a channel with a name such as stopCh. A frequent cause is a break statement, which stops only the select statement. If the loop also closes a channel each time, the second close panics. Return from the function, or stop the loop with a label.", ByDefault},
 	{RuleBusyWait, ModuleLeaks, SeverityError,
 		"Loop that waits without a pause",
 		"The loop looks if a channel is ready, or if a variable changed, and does nothing if not. It then looks again at once. Such a loop uses a complete CPU until a different goroutine changes the state. A frequent cause is an empty default case in a select statement. Remove the default case, or wait with a channel, a sync.Cond, or a sync.WaitGroup.", OnRequest},
 	{RuleUnclosedPipe, ModuleLeaks, SeverityError,
 		"Goroutine that can end without closing its pipe",
 		"A read from a pipe of io.Pipe waits until the writer writes data or closes the pipe. If the goroutine that writes returns without a close, for example after an error, the reader waits forever. Call CloseWithError with the error before each return, or defer Close.", OnRequest},
+	{RuleDrainedReader, ModuleLeaks, SeverityError,
+		"Second read of a stream that has no more data",
+		"The body of a request or a response, and a reader such as bytes.Reader, give their data only one time. The code reads the stream, and then reads it again. The second read gets no data: a decoder gives io.EOF, io.ReadAll gives an empty slice, and a request goes out with an empty body. A frequent cause is a log of the body before the code decodes it, or a loop that sends the same reader again after a failure. Keep the data of the first read and use it, make a new reader for each request, or store a new reader in the field Body.", OnRequest},
+	{RuleWaitBeforeReceive, ModuleLeaks, SeverityError,
+		"Wait for goroutines that wait at a full channel",
+		"A send to a channel waits if the channel is full. The code calls Wait for the goroutines that send, and it receives from the channel only after Wait. If the goroutines send more values than the channel has room for, one of them waits at its send forever, and Wait never returns. A frequent cause is a channel for errors with room for one value, and more than one goroutine that can fail. Make room for one value from each goroutine, or call Wait and close the channel in a different goroutine while the code receives.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},

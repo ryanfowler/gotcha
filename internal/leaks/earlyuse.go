@@ -54,6 +54,9 @@ func (c *checker) nilOnFailure(call *ssa.CallCommon) string {
 		return "response"
 	}
 	fn := call.StaticCallee()
+	if fn != nil && (fn.String() == "os.Stat" || fn.String() == "os.Lstat") {
+		return fileInfo
+	}
 	if fn != nil {
 		r := acquirers[fn.RelString(nil)]
 		if r != nil && !nilWorks[types.TypeString(call.Signature().Results().At(0).Type(), nil)] {
@@ -75,6 +78,9 @@ func (c *checker) nilOnFailure(call *ssa.CallCommon) string {
 // plainValue is the name of the result of a function that opens nothing, but gives nil with
 // an error.
 const plainValue = "value"
+
+// fileInfo is the name of the result of os.Stat.
+const fileInfo = "file information"
 
 // nilWorks holds the types whose method Close gives an error, or does nothing, for nil. A query of
 // pgx gives a result set that holds the error.
@@ -100,8 +106,8 @@ func (c *checker) checkEarlyUse(fn *ssa.Function, call *ssa.Call, what string) {
 		return
 	}
 	ignored := a.err == nil || len(*a.err.Referrers()) == 0
-	if ignored && what == plainValue {
-		return // the call possibly cannot fail with these arguments
+	if ignored && (what == plainValue || what == fileInfo) {
+		return // the call possibly cannot fail with these arguments, such as the path of a file that the program made
 	}
 	var failures []edge
 	if !ignored {

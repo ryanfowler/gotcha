@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 238 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 239 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -17,8 +17,8 @@ code near zero.
   `unchecked-iteration-error`, `unchecked-commit-error`, `stale-error-check`,
   `nil-error-return`, `short-read`, `wait-before-read`, `lost-once-error`, `missing-signal`,
   `use-after-cancel`, `request-use-after-return`, `wait-with-lock`, `nil-error-use`, `use-after-error`,
-  `missing-truncate`, and `outside-transaction` also run by default. The other opt-in rules stay
-  opt-in.
+  `missing-truncate`, `outside-transaction`, `spin-after-done`, and `unflushed-writer` also run by
+  default. The other opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -31,7 +31,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 238 |
+| Default findings in the reviewed projects | 239 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -711,7 +711,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Eighteen more rules now also run by default:
+Twenty more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -844,6 +844,27 @@ Eighteen more rules now also run by default:
   same mutex, as in a method `Stop` that calls `wg.Wait()` between `Lock` and `Unlock`. Code
   searches and the earlier first runs gave 26 different findings, and one more is in the local
   corpus: `(*connPool).Close` of consul. All are real deadlocks.
+- `spin-after-done`: a loop sees the end of its context, the close of its channel, or a signal on
+  a channel with a name such as `stopCh`, and does not stop. The usual cause is a `break` that
+  stops only the `select` statement. The loop then uses a complete CPU, or the goroutine never
+  ends. The local corpus, the earlier first runs, and a code search gave 27 findings in
+  19 projects, and all are real defects. Examples are azure-storage-azcopy, tinkerbell, dataplaneapi,
+  and cello. In dataplaneapi and dcrd, the loop can close a channel two times, and the second close
+  panics. The 2 loops of tinkerbell spin only if other code closes the watcher. The first versions
+  also had 8 findings in correct code, and each pattern got a correction: a call that makes
+  a new stream (kubeskoop, 2), a different case that stops the loop a short time later (moby,
+  VictoriaMetrics, aidea-server), and a channel that the package makes and never closes (Valhalla
+  and servicecomb-service-center, 3). A local channel `done` to which a goroutine sends one value is an
+  event and not a signal to stop.
+- `unflushed-writer`: the code reads a buffer before the writer that fills it is complete, as in
+  `defer zw.Close()` and then `return buf.Bytes()`. On 57 projects of a code search, it has 54 findings
+  in 49 projects, and none is in correct code. 26 of them lose data of a gzip, zip, CSV, zlib, or
+  multipart writer. Examples are the diagnostics archive of pyroscope, ais-etl of NVIDIA, and 1120x of
+  moov-io. The other 28 give a tar archive without its end. Many programs accept such an archive, so the
+  effect is often small. The first versions also reported correct code, and each pattern got
+  a correction: `return &buf` after `defer zw.Close()`, where the deferred call runs before the caller
+  reads the buffer (about 25 findings), code that writes the last boundary of a multipart message
+  itself (suno2api-go), and a function such as `closeq(w)` that gets any value (resty).
 
 `self-deadlock` now also reports a lock that the next iteration of a loop acquires while it is
 held: a deferred `Unlock` in the loop, or a `continue` before `Unlock`. A syntax scan of the
@@ -853,6 +874,17 @@ a struct, such as a value receiver, and a pointer field that only constructors s
 count as changed. Without this, no rule could find the defect of go-capnp. The new names also
 show a real defect in vault: `KnownServers` of the raft autopilot holds a read lock, and calls
 two functions that take the same read lock again.
+
+`nil-error-use` no longer reports a message that contains all the errors of the condition, if these
+errors come directly from calls (go-toolkit). `lazy-init-race` no longer reports a field that
+the setup code sets on each path (flynn-plugin-postgres), that all constructors in other packages
+set (fuse), or that the code sets in the function that registers the handler (Lola). On all packages of 24
+projects from code searches and the earlier first runs, it now has 16 findings: 14 are real defects, and
+2 are in correct code (AntigravitySwissKnife, and codex2api, which also makes an empty object for one call). An earlier review counted three findings as real defects by
+mistake, although the constructor sets the field (Kocoro, Rebecca, iptvtunerr). The rule no longer reports
+them. It stays opt-in. `use-before-error-check` now also knows
+the file information of `os.Stat`, but it does not report code that ignores the error: such code often
+knows that the file exists.
 
 Two default rules find more defects:
 
@@ -887,14 +919,6 @@ These rules of this work are opt-in:
   contain a similar pattern, and 108 of them gave a result. After corrections, it has 6
   findings, and all are real defects (2 in clickhouse-backup, and 1 each in go-hass-agent,
   venus, kubernetes, and Tangentry of the sixteenth first run). The same analysis now also finds more calls for `shutdown-without-wait`.
-- `unflushed-writer`: the code reads a buffer before the writer that fills it is complete, as in
-  `defer zw.Close()` and then `return buf.Bytes()`. A code search and the earlier first runs gave
-  6 real defects in 4 projects (rack, jenkins-cli, opensecurity, go-nopain). The first version also
-  reported `return &buf` after `defer zw.Close()`. That code is correct: the deferred call runs
-  before the caller reads the buffer. An earlier review counted three such findings (apko, one-mcp,
-  aidea-server) as real defects by mistake, and the code search gave about 23 more. The rule now
-  ignores this pattern, and also code that writes the last boundary of a multipart message itself
-  (suno2api-go).
 - `shadowed-error`: a function returns an error variable that is always nil, and an inner variable
   with the same name keeps the failure. The corpus has no such finding. On the first unseen
   projects it has 2 findings that are real defects (cloudsword, admiral). 2 findings in oneshot
@@ -904,15 +928,6 @@ These rules of this work are opt-in:
   for the idle connections. The corpus has 9 findings. 5 are real defects, for example in the
   `upnp` package of syncthing. 4 are in code that sends only a few requests before the program ends.
   Thus the rule stays opt-in.
-- `spin-after-done`: a loop sees the end of its context, or the close of its channel, and does
-  not stop. On the same 362 projects, on 9 local projects, and in the sixteenth first run, it
-  has 8 findings that are real defects: 1 in azure-storage-azcopy, 2 in dataplaneapi (the loop
-  closes a channel two times, and the second close panics), 2 in tinkerbell, 2 in kf, and 1 in
-  an example of prometheus. The 2
-  loops of tinkerbell spin only if other code closes the watcher. The first version also had 5
-  findings in correct code, and each got a correction: a call that makes a new stream
-  (kubeskoop, 2), and a different case that stops the loop a short time later (moby,
-  VictoriaMetrics, aidea-server).
 - `busy-wait`: a loop waits for a different goroutine and does not pause, for example because
   the `default` case of a `select` statement is empty. On about 270 projects of the earlier first
   runs, it has 7 findings in 3 projects, and all are real defects: 5 in murex, and 1 each in lark
@@ -928,6 +943,15 @@ These rules of this work are opt-in:
   defects in 3 projects and one copy (maria-back-me-up, sturdy, wanix). The first version also
   reported a goroutine that starts the reader only after its last early return (go-algorand). This
   pattern got a correction.
+- `drained-reader`: code reads a stream again after its end, as in `json.NewDecoder(r.Body).Decode(&x)`
+  and then `io.ReadAll(r.Body)`. On about 90 projects of a code search it has 8 findings in 8
+  projects. 7 are real defects. In 6 of them, the code reads the body again after a failed decode, and
+  its message or its result then has no body (for example mantium and lnproxy-relay). 1 was in
+  correct code: the first read failed, and only then the code did not store the data again (octojoin).
+  This pattern got a correction.
+- `wait-before-receive`: `Wait` waits for goroutines that send to a channel without room for all their
+  values, and the code receives only after `Wait`. The local corpus has no such defect, and no
+  finding in correct code.
 
 ### Rules that the user names
 
@@ -947,7 +971,7 @@ The rules without a line in the table have no finding there.
 | `write-through-shallow-copy` | 0 | 0 |
 | `append-to-package-slice` | 0 | 0 |
 | `lost-map-entry` | 1 | 1 |
-| `ended-context`, `spin-after-done` | 2 | 2 |
+| `ended-context` | 1 | 1 |
 | `transport-per-call` | 9 | 5 |
 
 The counts are of distinct ledger entries. Thus about 2 of 3 of these findings are
