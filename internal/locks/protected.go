@@ -1066,6 +1066,9 @@ func (p *protection) escaped(a *dataAccess, c lockClass) (*origin, string) {
 	if !p.takes(&dataAccess{fi: o.in, point: point}, c) {
 		return nil, ""
 	}
+	if !p.canGuard(o.in.Fn, point, o.recv, c) {
+		return nil, "the lock is that of a different object"
+	}
 	if p.takesOut(o) || (o.in != a.fi && p.takesOutIn(a.fi, o)) {
 		return nil, "reference removed from container"
 	}

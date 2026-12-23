@@ -314,22 +314,65 @@ func (c *checker) inspectResource(fn *ssa.Function, a *acquisition, r *resource)
 		visitedFn:   map[*ssa.Function]bool{fn: true},
 	}
 	uses.visit(a.value, true)
-	if r == statement {
+	if r == statement || r == brokerChannel {
 		a.addCloses(a.call.Call.Args[0])
 	}
 }
 
-// addCloses adds each close of db, the database that made the statement a. The
-// close of a database also closes its statements.
+// addCloses adds each close of db, the database that made the statement a, or the
+// connection that made the channel a. Such a close also closes what db made.
 func (a *acquisition) addCloses(db ssa.Value) {
-	if db.Referrers() == nil {
+	for _, call := range closesOf(db) {
+		a.addRelease(call, nil)
+	}
+	load, ok := db.(*ssa.UnOp)
+	if !ok || load.Op != token.MUL {
 		return
 	}
-	for _, ref := range *db.Referrers() {
-		if call, ok := ref.(ssa.CallInstruction); ok && closesArg(call.Common(), db) {
-			a.addRelease(ref, nil)
+	// A closure captures the variable that holds db.
+	cell, ok := load.X.(*ssa.Alloc)
+	if !ok || soleAllocStore(load.Parent(), cell) == nil {
+		return
+	}
+	for _, ref := range *cell.Referrers() {
+		switch x := ref.(type) {
+		case *ssa.UnOp:
+			if x == load {
+				continue
+			}
+			for _, call := range closesOf(x) {
+				a.addRelease(call, nil)
+			}
+		case *ssa.MakeClosure:
+			if calls, ok := boundReleaseCalls(x); ok && closesCaptured(x, cell) {
+				for _, call := range calls {
+					a.addRelease(call, nil)
+				}
+			}
 		}
 	}
+}
+
+// closesOf returns the calls that can close v.
+func closesOf(v ssa.Value) []ssa.Instruction {
+	var calls []ssa.Instruction
+	if v.Referrers() != nil {
+		for _, ref := range *v.Referrers() {
+			if call, ok := ref.(ssa.CallInstruction); ok && closesArg(call.Common(), v) {
+				calls = append(calls, ref)
+			}
+		}
+	}
+	return calls
+}
+
+// closesCaptured reports whether the closure can close the value in the variable cell.
+func closesCaptured(closure *ssa.MakeClosure, cell *ssa.Alloc) bool {
+	captured := closure.Fn.(*ssa.Function).FreeVars[slices.Index(closure.Bindings, ssa.Value(cell))]
+	return slices.ContainsFunc(*captured.Referrers(), func(ref ssa.Instruction) bool {
+		load, ok := ref.(*ssa.UnOp)
+		return ok && len(closesOf(load)) > 0
+	})
 }
 
 // closesArg reports whether call can close v: it is v.Close, or a function that
@@ -354,7 +397,10 @@ func closesArg(call *ssa.CallCommon, v ssa.Value) bool {
 	param := callee.Params[i]
 	return slices.ContainsFunc(*param.Referrers(), func(ref ssa.Instruction) bool {
 		inner, ok := ref.(ssa.CallInstruction)
-		return ok && inner.Common().StaticCallee() != nil && inner.Common().StaticCallee().RelString(nil) == "(*database/sql.DB).Close"
+		if !ok || inner.Common().StaticCallee() == nil || inner.Common().StaticCallee().Signature.Recv() == nil {
+			return false
+		}
+		return inner.Common().Args[0] == param && inner.Common().StaticCallee().Name() == "Close"
 	})
 }
 

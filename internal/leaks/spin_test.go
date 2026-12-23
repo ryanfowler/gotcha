@@ -308,6 +308,37 @@ func BadCloseLocal(ctx context.Context, out chan int, done chan int) {
 	}
 }
 
+// Correct: each iteration closes the channel of a different object.
+func GoodOther(ctx context.Context, all []*instance, done chan int) {
+	next := 0
+	for {
+		select {
+		case <-ctx.Done():
+			all[next].stop()
+			next++
+		case <-done:
+			return
+		}
+	}
+}
+
+func (i *instance) stopAndWait(done chan int) {
+	close(i.update)
+	<-done
+}
+
+// The function waits. A different case can then stop the loop.
+func (i *instance) GoodWait(ended, done chan int) {
+	for {
+		select {
+		case <-i.ctx.Done():
+			i.stopAndWait(ended)
+		case <-done:
+			return
+		}
+	}
+}
+
 func (i *instance) restart() {
 	close(i.update)
 	i.update = make(chan int)

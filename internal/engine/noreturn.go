@@ -251,7 +251,7 @@ func knownIntrinsicNoReturn(fn *types.Func) (noreturn, known bool) {
 		isMethodNamed(fn, "go.uber.org/zap", "Logger", "Fatal", "Panic") ||
 		isMethodNamed(fn, "go.uber.org/zap", "SugaredLogger", "Fatal", "Fatalw", "Fatalf", "Panic", "Panicw", "Panicf") ||
 		isMethodNamed(fn, "github.com/sirupsen/logrus", "Logger", "Exit", "Panic", "Panicf", "Panicln") ||
-		isMethodNamed(fn, "github.com/sirupsen/logrus", "Entry", "Panicf", "Panicln") ||
+		isMethodNamed(fn, "github.com/sirupsen/logrus", "Entry", "Panic", "Panicf", "Panicln") ||
 		isFuncNamed(fn, "k8s.io/klog", "Exit", "ExitDepth", "Exitf", "Exitln", "Fatal", "FatalDepth", "Fatalf", "Fatalln") ||
 		isFuncNamed(fn, "k8s.io/klog/v2", "Exit", "ExitDepth", "Exitf", "Exitln", "Fatal", "FatalDepth", "Fatalf", "Fatalln") {
 		return true, true
