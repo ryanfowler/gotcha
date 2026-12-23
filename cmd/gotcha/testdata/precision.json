@@ -359,6 +359,13 @@
         "symbol": "(*Namespace).getscssClientDartSass",
         "code": "ns.scssClientDartSassInit.Do(func() {",
         "why": "If Dart Sass does not start, the next caller gets a nil client and a nil error."
+      },
+      {
+        "rule": "overwritten-element",
+        "file": "navigation/pagemenus.go",
+        "symbol": "PageMenusFromPage",
+        "code": "pm[mname] = &me",
+        "why": "All the menus of the page get a pointer to the same entry, so each entry has the name of the last menu."
       }
     ]
   },
@@ -612,6 +619,13 @@
         "symbol": "TryFunc",
         "code": "err = fmt.Errorf(\"%v\", recoverError)",
         "why": "The function gives the error of a panic to the local variable err. After a panic it returns nil, so the caller never sees the failure."
+      },
+      {
+        "rule": "ended-context",
+        "file": "test/integration/apiserver/discovery/service.go",
+        "symbol": "(*fakeService).Run",
+        "code": "err = f.client.CoreV1().Services(\"default\").Delete(ctx, service.Name, metav1.DeleteOptions{})",
+        "why": "The function waits for the end of ctx, and then gives ctx to Delete. The call fails with context.Canceled, which the function ignores, so the service stays in the cluster."
       }
     ]
   },
@@ -890,6 +904,13 @@
         "symbol": "SwitchRoot",
         "code": "err = errCleanup",
         "why": "SwitchRoot assigns the error of Unmount or Remove to the local variable err after the return statement. The caller gets nil if the cleanup fails."
+      },
+      {
+        "rule": "overwritten-element",
+        "file": "pkg/tailfile/tailfile.go",
+        "symbol": "TailFile",
+        "code": "buf = append(buf, s.Bytes())",
+        "why": "s.Bytes() gives a part of the buffer of the scanner. When the scanner reads the next part of the file, it moves the data in this buffer, so the earlier lines of TailFile change."
       }
     ]
   },

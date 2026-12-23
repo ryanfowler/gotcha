@@ -82,6 +82,8 @@ const (
 	RuleUnclosedPipe        = "unclosed-pipe"
 	RuleDrainedReader       = "drained-reader"
 	RuleWaitBeforeReceive   = "wait-before-receive"
+	RuleLostFieldWrite      = "lost-field-write"
+	RuleAtomicCheck         = "atomic-check-then-set"
 	RuleOverwrittenElement  = "overwritten-element"
 	RuleRemovalInLoop       = "removal-in-loop"
 	RuleTypedNil            = "typed-nil-error"
@@ -260,7 +262,7 @@ var Rules = []RuleInfo{
 		"The body of a response, a result set, a transaction, or a stream works only while the context of its call is alive. The function cancels the context, often in a defer statement, and then uses the value or returns it. A read then fails with the error of the context. Read all the data before the function returns, or give the cancel function to the caller. The code can appear to work if the data is small. The same occurs if the function starts a goroutine with the context, and then returns: call the cancel function in the goroutine.", ByDefault},
 	{RuleEndedContext, ModuleLeaks, SeverityError,
 		"Call that gets a context that already ended",
-		"The function knows that the context ended: it received from ctx.Done(), it called the cancel function, or it called Wait of the errgroup that owns the context. It then gives the same context to a call that needs it. The call fails at once with the error \"context canceled\". For example, Shutdown of an HTTP server then does not wait for the active requests. Make a new context for the call, for example with context.WithoutCancel and a timeout.", OnRequest},
+		"The function knows that the context ended: it received from ctx.Done(), it called the cancel function, or it called Wait of the errgroup that owns the context. It then gives the same context to a call that needs it. The call fails at once with the error \"context canceled\". For example, Shutdown of an HTTP server then does not wait for the active requests. Make a new context for the call, for example with context.WithoutCancel and a timeout.", ByDefault},
 	{RuleReplyAfterError, ModuleLeaks, SeverityError,
 		"Handler that continues after it sends an error",
 		"http.Error and http.Redirect, and the methods of a gin or echo context, do not stop the handler. The handler sends an error or a redirect, and then continues, because a return statement is missing. It then uses the response again: the client gets the text of two responses with the status code of the first one. The handler also does its work for a request that it refused, for example for a user without permission. Add a return statement after the error.", ByDefault},
@@ -329,7 +331,13 @@ var Rules = []RuleInfo{
 		"A removal moves each later element one place to the front, but the loop continues with the next index. The loop thus never examines the element after the removed one. A range statement also computes the length only one time: after a removal, the last indexes are past the end, so the loop examines an element again, or the next removal panics. Use slices.DeleteFunc, make a new slice with the elements to keep, or go through the slice from its end.", OnRequest},
 	{RuleOverwrittenElement, ModuleLeaks, SeverityError,
 		"Kept element that the next iteration overwrites",
-		"The loop adds a pointer or a slice to a collection, or sends it on a channel, but each iteration uses the same memory: a variable that the code declares before the loop, a buffer that the loop fills again, or the buffer of a bufio.Scanner. The next iteration overwrites this memory, so all the kept elements show the last value, or a mix of values. Declare the variable inside the loop, or make a copy, for example with bytes.Clone.", OnRequest},
+		"The loop adds a pointer or a slice to a collection, or sends it on a channel, but each iteration uses the same memory: a variable that the code declares before the loop, a buffer that the loop fills again, or the buffer of a bufio.Scanner. The next iteration overwrites this memory, so all the kept elements show the last value, or a mix of values. Declare the variable inside the loop, or make a copy, for example with bytes.Clone.", ByDefault},
+	{RuleAtomicCheck, ModuleLeaks, SeverityError,
+		"Check and change of an atomic flag in two steps",
+		"The code loads an atomic flag, and then sets it with a separate store. Each step is atomic, but the two steps together are not: two goroutines can both load the old value before one of them stores the new one. Both then do the work that must run only one time. A second close of a channel panics, and a second goroutine does the same work again. Use CompareAndSwap, which does the check and the change in one step, or a sync.Once.", OnRequest},
+	{RuleLostFieldWrite, ModuleLeaks, SeverityError,
+		"Write to a field of a copy",
+		"The variable of a range loop, the result of a map lookup, and a receiver that is not a pointer are copies of a struct. The code writes a field of the copy, and no code reads the copy after that. The element, the map, or the object of the caller keeps the old value, so the change is lost. Write to the element itself, as in items[i].done = true, store the copy again, or use a pointer.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},

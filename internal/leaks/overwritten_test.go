@@ -237,6 +237,58 @@ func GoodParent(names []string) *page {
 	return p
 }
 
+type packet struct{ id string }
+
+func GoodSameKey(rows *sql.Rows, p *packet, all map[string]*user) {
+	u := &user{}
+	for rows.Next() {
+		rows.Scan(&u.id)
+		all[p.id] = u
+	}
+}
+
+func GoodFixedKey(rows *sql.Rows, all map[string]*user) {
+	p := &packet{id: "fixed"}
+	u := &user{}
+	for rows.Next() {
+		rows.Scan(&u.id)
+		all[p.id] = u
+	}
+}
+
+func BadScannedKey(rows *sql.Rows, p *packet, all map[string]*user) {
+	u := &user{}
+	for rows.Next() {
+		rows.Scan(&p.id, &u.name)
+		all[p.id] = u // want "stores it in a map"
+	}
+}
+
+func BadElementKey(rows *sql.Rows, keys []string, all map[string]*user) {
+	u := &user{}
+	for rows.Next() {
+		rows.Scan(&u.id)
+		keys[0] += "x"
+		all[keys[0]] = u // want "stores it in a map"
+	}
+}
+
+func BadOwnKey(rows *sql.Rows, all map[string]*user) {
+	u := &user{}
+	for rows.Next() {
+		rows.Scan(&u.id, &u.name)
+		all[u.name] = u // want "stores it in a map"
+	}
+}
+
+func BadParts(rows *sql.Rows, parts []*packet, all map[string]*user) {
+	u := &user{}
+	for _, p := range parts {
+		rows.Scan(&u.id)
+		all[p.id] = u // want "stores it in a map"
+	}
+}
+
 type network struct{ users []*user }
 
 func GoodOwners(networks []*network) *user {

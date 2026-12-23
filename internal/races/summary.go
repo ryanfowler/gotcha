@@ -251,13 +251,25 @@ func prependCalls(via, existing []token.Pos) []token.Pos {
 	return out
 }
 
-// summary returns the summary of a function in a context. It returns
+// maxContexts is the number of contexts in which one function gets its own summary. Functions that call each
+// other with new callbacks, such as those of a generated parser, can have a very large number of contexts.
+// Normal code has fewer than 100 for one function.
+const maxContexts = 128
+
+// summary returns the summary of a function in a context. If the function already has maxContexts
+// contexts, the summary does not know the callbacks, and thus has no accesses of theirs. It returns
 // nil for a function without a body, and for one whose summary is in
 // progress, which happens on a recursive call.
 func (c *checker) summary(fn *ssa.Function, ctx context) *summary {
 	key := summaryKey{fn, ctx.key()}
 	if s, ok := c.summaries[key]; ok {
 		return s
+	}
+	if len(ctx) > 0 {
+		if c.contexts[fn] >= maxContexts {
+			return c.summary(fn, nil)
+		}
+		c.contexts[fn]++
 	}
 	c.summaries[key] = nil
 	if len(fn.Blocks) == 0 {
@@ -382,9 +394,10 @@ func (s *summary) inheritTruncation(inner *summary) {
 // truncated callees it reaches) with a larger bounded budget without mutating
 // the cached summaries used for fact export.
 func (c *checker) refineSummary(fn *ssa.Function, ctx context) *summary {
-	saved := c.summaries
+	saved, contexts := c.summaries, c.contexts
 	if c.refinedSummaries == nil {
 		c.refinedSummaries = make(map[summaryKey]*summary, len(saved))
+		c.refinedContexts = make(map[*ssa.Function]int)
 	}
 	for k, v := range saved {
 		if v != nil && !v.localTruncatedAccesses && !v.localTruncatedSpawns {
@@ -397,10 +410,10 @@ func (c *checker) refineSummary(fn *ssa.Function, ctx context) *summary {
 	if prev := c.refinedSummaries[key]; prev != nil && prev == saved[key] {
 		delete(c.refinedSummaries, key)
 	}
-	c.summaries = c.refinedSummaries
+	c.summaries, c.contexts = c.refinedSummaries, c.refinedContexts
 	c.refined = true
 	defer func() {
-		c.summaries = saved
+		c.summaries, c.contexts = saved, contexts
 		c.refined = false
 	}()
 	return c.summary(fn, ctx)

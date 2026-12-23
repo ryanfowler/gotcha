@@ -45,6 +45,8 @@
 //   - typed-nil-error: an error contains a nil pointer, and is then not equal to nil;
 //   - removal-in-loop: a loop removes elements from the slice that it reads, and continues;
 //   - overwritten-element: each iteration of a loop keeps a reference to the same memory, and the next iteration overwrites it;
+//   - atomic-check-then-set: two goroutines can both pass the check of an atomic flag before one of them sets it;
+//   - lost-field-write: code changes a field of a copy, and no code reads the copy after that;
 //   - outside-transaction: code writes to a database, and does not use its open transaction;
 //   - defer-in-loop: a defer statement inside an unbounded loop (for {},
 //     for range chan, for rows.Next(), for sc.Scan(), or for ctx.Err() == nil)
@@ -139,6 +141,8 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"typed-nil-error: an error contains a nil pointer, and is then not equal to nil.\n" +
 			"removal-in-loop: a loop removes elements from the slice that it reads, and continues.\n" +
 			"overwritten-element: each iteration of a loop keeps a reference to the same memory, and the next iteration overwrites it.\n" +
+			"atomic-check-then-set: two goroutines can both pass the check of an atomic flag before one of them sets it.\n" +
+			"lost-field-write: code changes a field of a copy, and no code reads the copy after that.\n" +
 			"outside-transaction: code writes to a database, and does not use its open transaction.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
 		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer, NilErrorAnalyzer, ContextAnalyzer},
@@ -255,6 +259,12 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleOverwrittenElement) {
 				c.checkOverwritten()
+			}
+			if cfg.enabled(report.RuleAtomicCheck) {
+				c.checkAtomicFlags()
+			}
+			if cfg.enabled(report.RuleLostFieldWrite) {
+				c.checkLostWrites()
 			}
 			if cfg.enabled(report.RuleOutsideTransaction) {
 				c.checkTransactions()

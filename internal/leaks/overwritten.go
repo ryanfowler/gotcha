@@ -89,7 +89,7 @@ func keeps(instr ssa.Instruction, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]
 		}
 	case *ssa.MapUpdate:
 		if !madeIn(x.Map, body) {
-			if key, ok := x.Key.(ssa.Instruction); ok && body[key.Block()] {
+			if keyChanges(x.Key, body, map[ssa.Value]bool{}) {
 				return keptValue{x.Value, x, "stores it in a map"}, true
 			}
 		}
@@ -99,6 +99,70 @@ func keeps(instr ssa.Instruction, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]
 		}
 	}
 	return keptValue{}, false
+}
+
+// keyChanges reports whether the key of a map can be different in each iteration. If not, the loop stores
+// the same element again, as in all[packet.ID] = user for one packet.
+func keyChanges(key ssa.Value, body map[*ssa.BasicBlock]bool, seen map[ssa.Value]bool) bool {
+	instr, ok := key.(ssa.Instruction)
+	if !ok || !body[instr.Block()] || seen[key] {
+		return false
+	}
+	seen[key] = true
+	switch x := key.(type) {
+	case *ssa.Phi, *ssa.Next, *ssa.Call, *ssa.Select:
+		return true
+	case *ssa.UnOp:
+		if x.Op == token.ARROW || x.Op == token.MUL && givesAddress(x.X, body) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(instr.Operands(nil), func(operand *ssa.Value) bool {
+		return *operand != nil && keyChanges(*operand, body, seen)
+	})
+}
+
+// givesAddress reports whether the loop writes to addr, or gives other code the address of the variable or
+// of the object that has it as a field. The other code can then write to it.
+func givesAddress(addr ssa.Value, body map[*ssa.BasicBlock]bool) bool {
+	paths := []string{pathOf(addr)}
+	switch x := addr.(type) {
+	case *ssa.FieldAddr:
+		paths = append(paths, pathOf(x.X))
+	case *ssa.IndexAddr:
+		paths = append(paths, pathOf(x.X))
+	}
+	for b := range body {
+		for _, instr := range b.Instrs {
+			var given []ssa.Value
+			switch x := instr.(type) {
+			case *ssa.Call:
+				given = x.Call.Args
+			case *ssa.MakeInterface:
+				given = []ssa.Value{x.X}
+			case *ssa.Store:
+				given = []ssa.Value{x.Addr}
+				if element, ok := x.Addr.(*ssa.IndexAddr); ok {
+					given = append(given, element.X)
+				}
+			}
+			if slices.ContainsFunc(given, func(v ssa.Value) bool {
+				return canWrite(v) && slices.Contains(paths, pathOf(v))
+			}) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// canWrite reports whether code that has v can write to the memory that v refers to.
+func canWrite(v ssa.Value) bool {
+	switch v.Type().Underlying().(type) {
+	case *types.Pointer, *types.Slice:
+		return true
+	}
+	return false
 }
 
 // growsInLoop reports whether the result of an append goes to a variable that keeps its elements for

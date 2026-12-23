@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 247 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 250 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -18,7 +18,8 @@ code near zero.
   `nil-error-return`, `short-read`, `wait-before-read`, `lost-once-error`, `missing-signal`,
   `use-after-cancel`, `request-use-after-return`, `wait-with-lock`, `nil-error-use`, `use-after-error`,
   `missing-truncate`, `outside-transaction`, `spin-after-done`, `unflushed-writer`, `drained-reader`,
-  and `lost-deferred-error` also run by default. The other opt-in rules stay opt-in.
+  `lost-deferred-error`, `overwritten-element`, and `ended-context` also run by default. The other
+  opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -31,7 +32,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 247 |
+| Default findings in the reviewed projects | 250 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -671,6 +672,26 @@ With all the rules, `unlocked-access-outlier` has 8 more findings in correct cod
 llm-d-router, scenarigo, rdpgw, rush). A default run does not report them, because
 the whole program does not support them.
 
+An eighteenth first run used 200 other projects, with all the present default rules. The analysis gave a
+report for 185 of them. The default rules have 527 findings in 94 projects. The review covered the
+findings of the rare rules, and samples of the frequent ones. One example is `unchecked-iteration-error`: it
+has 139 findings in 23 projects, and the sample has one finding of each project. The review found
+2 findings in correct code:
+
+- `overwritten-element`: a loop stores the same object again under the same key (go-crypto). The rule now
+  examines if the key can change. This pattern got a correction.
+- `goroutine-race`: a flag and a channel order two accesses (apm-agent-go).
+
+Of the opt-in rules, `atomic-check-then-set` had 3 findings, and all were in correct code: a loop that is
+the only user of the flag (yagpdb, 2 findings), and a flag that the code sets because of the result of
+the goroutine (prismx). Both patterns got a correction. `lost-field-write` had 7 findings: 4 are real
+defects, 1 is not certain (sage-wiki), and 2 had no effect (coca, scoot) and got a correction.
+
+One project (vitess-operator) needed more than 400 seconds and 12 GB. The race analysis examined each
+function of a parser for every combination of callbacks. It now examines a function for at most 128
+combinations, and the analysis of the project needs 44 seconds. No function of the corpus gets to this
+limit.
+
 `resource-leak` also knows the connections, clients, and cursors of common packages, such as
 gRPC, WebSocket, SSH, AMQP, etcd, and MongoDB. On 24 local projects and 84 projects of the
 earlier first runs, these resources gave 31 findings. The rule now knows the correct code of
@@ -711,7 +732,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Twenty-two more rules now also run by default:
+Twenty-four more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -793,6 +814,29 @@ Twenty-two more rules now also run by default:
   All are real defects. The first version also reported files that are always new: a name from the
   time, from random data, or from the content (duffett, Sound, gylib), and a new folder in a field
   (vault, coreos-assembler). Both patterns got a correction. The reviewed projects have no finding.
+- `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
+  iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
+  search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
+  defects: 13 keep the buffer of a `bufio.Scanner`, which it fills again if the input is larger than the
+  buffer, 22 send a buffer on a channel and then read into it again, 2 add such a buffer to a slice, and
+  1 adds a pointer to one variable to a slice. In the corpus,
+  `TailFile` of moby keeps the buffer of a scanner, and a page of hugo that is in more than one menu gets
+  the name of the last menu in all of them. The first version also reported a pointer to a shared parent
+  (caddy) and a list that belongs to a different object in each iteration (tailscale). Both patterns got
+  a correction.
+- `ended-context`: a call gets a context that already ended, so it fails at once. An example is the last
+  `Save` after `<-ctx.Done()`, or a call that gets the context of an errgroup after `Wait`. The rule has
+  27 findings in 23 projects of several code searches, and 1 in kubernetes. 26 of the 27 are real defects.
+  Each multipart upload of clickhouse-backup to COS fails at its last step. The cleanup of the database of
+  Soundcheck never works. mayu, gg-scale, and ktms do not store that their work stopped. In holster, the
+  removal of old election candidates always fails. In some findings, such as an `Unsubscribe` before the
+  end of the connection, the effect is small. 1 finding is probably in correct code: the called function
+  uses only local files (a copy of buildkit). Earlier versions reported more correct code, and each
+  pattern got a correction: a function that only reads values from the context (p2plab), a signal to a
+  process (buildx), a method that reads the configuration (a copy of kratos), a loop that waits for the
+  end of a subscription (go-ds-crdt), a function that examines the context itself (vtafarm), and a forced
+  end of a server (saga-orchestration). The rule examines the code of all functions of the module and
+  the implementations of an interface. The same analysis finds more calls for `shutdown-without-wait`.
 - `outside-transaction`: code writes through the database while its transaction is open. A code
   search gave 81 findings in 27 projects, and all are real defects: the author opened a
   transaction, and then used the database variable and not the transaction. A smaller, earlier
@@ -932,19 +976,6 @@ These rules of this work are opt-in:
   a new entry without a second lookup. The entry of another goroutine, with its changes, is
   then lost. On 18 mature projects it has 1 finding, a real defect in syncthing
   (`(*deviceDownloadState).Update`). It needs more findings before it can become a default.
-- `ended-context`: a call gets a context that already ended. The rule ran on 132 projects that
-  contain a similar pattern, and 108 of them gave a result. After corrections, it has 6
-  findings, and all are real defects (2 in clickhouse-backup, and 1 each in go-hass-agent,
-  venus, kubernetes, and Tangentry of the sixteenth first run). A later code search gave 7 findings in
-  6 projects: 2 are real defects (mayu, KompalWeather). The others are in correct code or not certain,
-  because the called function works with an ended context (p2plab, a fork of buildkit). Before this, the
-  rule also reported dagger and buildkit. It now uses the code of all functions of the module, and not
-  only their names. The same analysis now also finds more calls for `shutdown-without-wait`.
-  A run on 108 more projects then gave real defects in clickhouse-backup (each multipart upload to
-  COS fails at its last step) and Soundcheck (the cleanup of the database never works). It also gave
-  findings in correct code: a function that only reads values from the context (p2plab), a signal to a
-  process (buildx and copies), and a method that reads the configuration (a copy of kratos). Each pattern got
-  a correction. The rule now also examines the implementations of an interface.
 - `shadowed-error`: a function returns an error variable that is always nil, and an inner variable
   with the same name keeps the failure. The corpus has no such finding. On the first unseen
   projects it has 2 findings that are real defects (cloudsword, admiral). 2 findings in oneshot
@@ -992,12 +1023,17 @@ These rules of this work are opt-in:
   golang.org/x/tools (in 2 copies), and moby of the local corpus: for a plugin with two
   mounts below `/dev/`, the loop can keep a mount twice, or panic. The first version also reported a loop that looks for one fixed name (excelize,
   tiup). This pattern got a correction.
-- `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
-  iteration, and the next iteration overwrites it. The corpus has 2 findings, and both are real defects:
-  `TailFile` of moby keeps the buffer of a `bufio.Scanner`, and a page of hugo that is in more than one
-  menu gets the name of the last menu in all of them. The first version also reported a pointer to a shared
-  parent (caddy) and a list that belongs to a different object in each iteration (tailscale). Both patterns got a
-  correction.
+- `atomic-check-then-set`: code loads an atomic flag, and then sets it with a separate store, around work
+  that must run only one time. A code search gave 24 candidate files, and the rule has 13 findings in 11
+  projects. In each of them, two goroutines can both pass the check, but it is often not certain that
+  two goroutines call the function at the same time. The comment of one method (blast) forbids this. The first
+  version also reported a method whose callers hold the lock (bigbluebutton), and a flag that does not
+  protect the goroutine (grpc-go). Both patterns got a correction.
+- `lost-field-write`: code writes a field of a copy, and no code reads the field after that. The copy is the
+  variable of a range loop, the result of a map lookup, or a receiver that is not a pointer. The first
+  run on the corpus gave 7 findings, and all are real defects: 3 in kubernetes, 2 in minio, and 1 each in
+  consul and VictoriaMetrics. The kubelet does not record that it relabeled a volume, minio does not
+  change the tag of a request, and `InternStrings` of VictoriaMetrics has no effect.
 
 `use-after-error` no longer reports a check for an error that the call never gives, such as
 `sql.ErrNoRows` from `Query` (ThinLineRadio), or `os.IsExist` for `os.Stat` (goSearch).
@@ -1022,7 +1058,6 @@ The rules without a line in the table have no finding there.
 | `write-through-shallow-copy` | 0 | 0 |
 | `append-to-package-slice` | 0 | 0 |
 | `lost-map-entry` | 1 | 1 |
-| `ended-context` | 1 | 1 |
 | `transport-per-call` | 9 | 5 |
 
 The counts are of distinct ledger entries. Thus about 2 of 3 of these findings are
