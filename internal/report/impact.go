@@ -198,6 +198,7 @@ var ruleImpacts = map[string]ruleImpact{
 	RuleEndedContext:       {ConsequenceWrong, "The function goes on after the end of the context.", "The call needs its context to do its work."},
 	RuleReplyAfterError:    {ConsequenceWrong, "A request goes to the code that sends the error.", "The second response is a mistake."},
 	RuleHeaderAfterReply:   {ConsequenceWrong, "A request goes to this code.", "The writer of the response does not keep the header and the body in a buffer."},
+	RuleIterationError:     {ConsequenceWrong, "The connection fails, or the context ends, while the loop reads the rows.", "The iterator can fail during the loop."},
 	RuleWaitBeforeRead:     {ConsequenceWrong, "The command ends while the pipe still contains output.", "The program needs all the output of the command."},
 	RuleSpinAfterDone:      {ConsequenceLeak, "The context ends, or other code closes the channel, while the loop runs.", "No other case stops the loop at this time."},
 	RuleBusyWait:           {ConsequenceLeak, "No other goroutine changed the state yet.", "The code does not want to wait without a pause, as a spin lock does."},
