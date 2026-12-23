@@ -116,7 +116,7 @@ packages.
 | `lost-map-entry` (opt-in) | `locks` | A new map entry that can replace the entry of another goroutine, because the function released the lock after it found no entry. The changes to the first entry are then lost |
 | `unlocked-access-outlier` (if supported) | `locks` | A field that is accessed without the mutex that most accesses hold, or after the function released the mutex that all writes hold |
 | `protected-data` (if supported) | `locks` | Data that is used after the release of its lock, with a different lock held, or with no lock; a shared object that is changed in place while other code reads it |
-| `goroutine-race` | `races` | A variable that goroutines share without synchronization |
+| `goroutine-race` | `races` | A variable that goroutines share without synchronization. Also two goroutines that write at the same time to a websocket connection (`gorilla/websocket` and `fasthttp/websocket`), to a gRPC stream, or to an `http.ResponseWriter`, which permit only one writer. For the first two, the same is true for readers |
 | `request-race` | `races` | Data of a server that requests, or a goroutine in the background, change without a lock while other requests use it |
 | `lazy-init-race` (opt-in) | `races` | Data of a server that the first request sets without a lock. The code is correct if other code always sets the data before the first request |
 | `close-send-race` | `races` | A channel that is closed while another goroutine can send on it or close it |
@@ -138,7 +138,7 @@ packages.
 | `legacy-header` | `unsafe` | A slice or string that is made from a `reflect.SliceHeader` or `reflect.StringHeader` variable |
 | `cgo-nested-ptr` | `unsafe` | Go memory that contains Go pointers and is passed to C |
 | `goroutine-leak` | `leaks` | A goroutine that blocks forever on a local channel after its caller returns. It sends and no code receives, or it receives and no code sends or closes the channel |
-| `missing-signal` (opt-in) | `leaks` | A goroutine that can return without the send, the close, or the `WaitGroup.Done` that other code waits for |
+| `missing-signal` | `leaks` | A goroutine that can return without the send, the close, or the `WaitGroup.Done` that other code waits for |
 | `shutdown-without-wait` | `leaks` | A call of `Shutdown` that does not wait for the active requests or for other work: its context is already done, or the main function returns while a goroutine shuts down the `http.Server` |
 | `request-use-after-return` (opt-in) | `leaks` | A goroutine that uses the context, the body, or the response of a request after the handler of the request can return |
 | `http-body-leak` | `leaks` | An `*http.Response.Body` that is not closed on a successful return path. Also the `Body` of an object that the code gets from S3. A helper function, also one of a different package, can send the request |
@@ -153,7 +153,7 @@ packages.
 | `stale-error-check` | `leaks` | A check of an error that is always `nil`, because the code examined it before or never assigns it, directly after a call whose error the code ignores, as in `json.Unmarshal(data, &v); if err != nil`. The code does not see the failure of the call |
 | `nil-error-return` | `leaks` | A function that finds a failure and returns an `err` that is always `nil` there, as in `if resp.StatusCode != 200 { return nil, err }` after the check of `err`. The caller sees a success. The signs of a failure are a wrong status, a different error, a failed type assertion, or a call that logs an error |
 | `shadowed-error` (opt-in) | `leaks` | A return of an error variable that is always nil, after a failure whose error stays in an inner variable with the same name, as in `_, err := f()` inside a loop |
-| `lost-once-error` (opt-in) | `leaks` | A function that keeps the error of a `sync.Once` in a local variable, as in `once.Do(func() { shared, err = connect() })` and then `return shared, err`. If the first call fails, each later caller gets no value and no error. The rule reports a function that also returns a value that the closure sets, or that continues its work after the call |
+| `lost-once-error` | `leaks` | A function that keeps the error of a `sync.Once` in a local variable, as in `once.Do(func() { shared, err = connect() })` and then `return shared, err`. If the first call fails, each later caller gets no value and no error. The rule reports a function that also returns a value that the closure sets, or that continues its work after the call |
 | `unflushed-writer` (opt-in) | `leaks` | A buffer that the code reads before the writer that fills it is complete, for example because `Close` is deferred: `defer zw.Close()` and then `return buf.Bytes()`. The end of the data is missing. It knows the writers of the standard library that compress data, make archives and forms, or collect small writes, and similar packages |
 | `missing-truncate` (opt-in) | `leaks` | A file that `os.OpenFile` opens with `O_CREATE` but without `O_TRUNC`, and that the function writes from its start. If the file exists and is longer, the end of the old content stays |
 | `transport-per-call` (opt-in) | `leaks` | A function that makes an `http.Transport` for its own requests, without a limit for the idle connections. Each call can leave an open connection and two goroutines. Use one client for all requests |

@@ -248,27 +248,6 @@
         "why": "The function waits for the end of ctx, and then gives ctx to Delete. The call fails with context.Canceled, which the function ignores, so the service stays in the cluster."
       },
       {
-        "rule": "lost-once-error",
-        "file": "cmd/kubeadm/app/util/staticpod/utils.go",
-        "symbol": "GetUsersAndGroups",
-        "code": "usersAndGroupsOnce.Do(func() {",
-        "why": "If AddUsersAndGroups fails, the next caller gets a nil *UsersAndGroups and a nil error."
-      },
-      {
-        "rule": "lost-once-error",
-        "file": "test/e2e/framework/metrics/metrics_grabber.go",
-        "symbol": "(*Grabber).GrabFromScheduler",
-        "code": "g.waitForSchedulerReadyOnce.Do(func() {",
-        "why": "If the pod does not become ready, only the first caller gets the error. The next caller continues without the wait."
-      },
-      {
-        "rule": "lost-once-error",
-        "file": "test/e2e/framework/metrics/metrics_grabber.go",
-        "symbol": "(*Grabber).GrabFromControllerManager",
-        "code": "g.waitForControllerManagerReadyOnce.Do(func() {",
-        "why": "If the pod does not become ready, only the first caller gets the error. The next caller continues without the wait."
-      },
-      {
         "rule": "transport-per-call",
         "file": "test/images/agnhost/mtlsclient/client.go",
         "symbol": "pollOnce",

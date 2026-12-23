@@ -176,9 +176,14 @@ func addsSometimes(start *ssa.Go, done ssa.CallInstruction) bool {
 //		s.wg.Add(1)
 //		defer s.wg.Done()
 //	}
+//
+// If a function starts itself, its call of Add is for its own call of Done.
 func addsItself(start *ssa.Go, done ssa.CallInstruction) bool {
 	dominates := func(a, b, _ ssa.Instruction) bool { return engine.Dominates(a, b) }
-	return addBefore(done, groupOf(done.Common().Args[0], nil), dominates) != nil &&
+	if addBefore(done, groupOf(done.Common().Args[0], nil), dominates) == nil {
+		return false
+	}
+	return start.Parent() == done.Parent() ||
 		addBefore(start, groupOf(done.Common().Args[0], start), engine.MayPrecede) == nil
 }
 

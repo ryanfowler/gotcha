@@ -119,6 +119,9 @@ type access struct {
 	bodyAt ssa.Instruction
 	calls  []token.Pos // the calls that lead to the access, outermost first
 	loc    engine.Location
+	// limit is the rule of a library that the access must obey, or nil. See
+	// exclusive.go.
+	limit *limit
 	// once is the sync.Once that guards the access, if it comes from
 	// (*sync.Once).Do. Nil for the common non-Once case. See synconce.go.
 	once *engine.Location
@@ -1719,7 +1722,7 @@ func (c *checker) builtinUses(instr ssa.CallInstruction, ctx context) []access {
 var modelsOff bool
 
 // stdlibUses returns the memory that a call or a deferred call of the
-// standard library uses, as a model tells it.
+// standard library, or of a common library, uses, as a model tells it.
 //
 // The analysis derives the accesses of a library from its source; see
 // exportFacts and cover. A model adds what the source does not show:
@@ -1733,7 +1736,18 @@ var modelsOff bool
 // Do not add a model for an effect that the source shows on each path.
 func (c *checker) stdlibUses(instr ssa.CallInstruction, ctx context) []access {
 	common := instr.Common()
-	if len(common.Args) == 0 || modelsOff {
+	if modelsOff {
+		return nil
+	}
+	if use, ok := c.orders.exclusive(instr); ok {
+		l, ok := c.locatorFor(ctx).Locate(use.object)
+		if !ok {
+			return nil
+		}
+		l.Path += engine.SomeState + use.limit.part
+		return []access{{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: true, limit: use.limit}}
+	}
+	if len(common.Args) == 0 {
 		return nil
 	}
 	if common.IsInvoke() {
