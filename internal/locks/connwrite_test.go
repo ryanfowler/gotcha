@@ -54,6 +54,24 @@ func (c *client) Reload() error {
 	return conn.WriteMessage(1, nil)
 }
 
+// closer sets the field to nil, but does not open the connection.
+type closer struct {
+	mu   sync.Mutex
+	conn *websocket.Conn
+}
+
+func (c *closer) send(v any) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.conn.WriteJSON(v)
+}
+
+func (c *closer) Close() error {
+	err := c.conn.WriteMessage(8, nil) // want "closer.conn is written without closer.mu"
+	c.conn = nil
+	return err
+}
+
 // good holds the lock, or uses a method that needs no lock.
 type good struct {
 	mu   sync.Mutex

@@ -203,13 +203,22 @@ func closedReaderEdges(fn *ssa.Function) []edge {
 // also fail because of a value that it cannot encode, but the types of most values prevent this.
 func failsWithReader(call *ssa.CallCommon) bool {
 	callee := calleeOf(call)
-	if callee == nil {
+	if callee == nil || len(call.Args) > 0 && !call.IsInvoke() && isOtherWriter(call.Args[0]) {
 		return false
 	}
 	switch callee.Name() {
 	case "Write", "WriteString", "WriteByte", "WriteRune", "WriteField", "WriteHeader", "WriteAll",
 		"CreateFormFile", "CreateFormField", "CreatePart", "CreateHeader", "Encode", "EncodeToken",
 		"EncodeElement", "Execute", "ExecuteTemplate", "Flush", "Close", "Fprint", "Fprintf", "Fprintln":
+		return true
+	}
+	return false
+}
+
+// isOtherWriter reports whether v is a file or a buffer, and thus not a writer to a pipe.
+func isOtherWriter(v ssa.Value) bool {
+	switch typeName(madeFrom(v).Type()) {
+	case "os.File", "bytes.Buffer", "strings.Builder":
 		return true
 	}
 	return false

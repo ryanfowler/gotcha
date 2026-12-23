@@ -164,5 +164,23 @@ func GoodOther(name string, done chan bool) io.Reader {
 	pw.Close()
 	return pr
 }
+
+func BadOtherFile(name string) io.Reader {
+	pr, pw := io.Pipe()
+	go func() {
+		f, err := os.Open(name)
+		if err != nil {
+			pw.CloseWithError(err)
+			return
+		}
+		data, _ := io.ReadAll(f)
+		if err := f.Close(); err != nil {
+			return // want "."
+		}
+		pw.Write(data)
+		pw.Close()
+	}()
+	return pr
+}
 `)
 }

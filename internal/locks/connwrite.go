@@ -86,13 +86,22 @@ const maxOpenDepth = 3
 // connection.
 func (r *runner) opens(fn *ssa.Function, f *fieldStats, depth int) bool {
 	if slices.ContainsFunc(f.accesses, func(a *access) bool {
-		return a.touch.Fn == fn && a.touch.Kind == accessWrite && !a.touch.Pointee && !a.touch.Contents
+		return a.touch.Fn == fn && a.touch.Kind == accessWrite && !a.touch.Pointee && !a.touch.Contents && !storesNil(a.touch.Addr)
 	}) {
 		return true
 	}
 	callers := r.callers[fn]
 	return depth > 0 && len(callers) > 0 && !slices.ContainsFunc(callers, func(site *lockset.CallSite) bool {
 		return site.Async || !r.opens(site.Caller, f, depth-1)
+	})
+}
+
+// storesNil reports whether each store to the field at addr stores nil, as code does when it
+// closes a connection.
+func storesNil(addr *ssa.FieldAddr) bool {
+	return !slices.ContainsFunc(*addr.Referrers(), func(ref ssa.Instruction) bool {
+		store, ok := ref.(*ssa.Store)
+		return ok && !isNilConst(store.Val)
 	})
 }
 
