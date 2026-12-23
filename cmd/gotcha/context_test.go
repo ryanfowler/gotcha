@@ -48,7 +48,36 @@ func good(ctx context.Context, s *store.Store) error {
 	<-ctx.Done()
 	return s.Set(ctx, "a")
 }
+
+type saver interface {
+	Save(ctx context.Context, name string) error
+}
+
+func badInterface(ctx context.Context, s saver) error {
+	<-ctx.Done()
+	return s.Save(ctx, "a")
+}
+
+// setter has an implementation in the package store, which does not need the context.
+type setter interface {
+	Set(ctx context.Context, name string) error
+}
+
+func goodInterface(ctx context.Context, s setter) error {
+	<-ctx.Done()
+	return s.Set(ctx, "a")
+}
+
+// deleter has no known implementation, so its name tells that it needs the context.
+type deleter interface {
+	Delete(ctx context.Context, name string) error
+}
+
+func badUnknown(ctx context.Context, s deleter) error {
+	<-ctx.Done()
+	return s.Delete(ctx, "a")
+}
 `,
 	})
-	checkSymbols(t, "ended-context", "bad")
+	checkSymbols(t, "ended-context", "bad", "badInterface", "badUnknown")
 }
