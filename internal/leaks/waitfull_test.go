@@ -506,5 +506,177 @@ func BadNotFirst(items []string) error {
 	_, _, _ = &seen, &count, &all
 	return <-errs
 }
+
+func GoodQuit(events, others <-chan string) error {
+	var wg sync.WaitGroup
+	errs := make(chan error, 1)
+	quit := make(chan struct{})
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case e := <-events:
+				close(quit)
+				errs <- work(e)
+			case o := <-others:
+				close(quit)
+				errs <- work(o)
+			case <-quit:
+				return
+			}
+		}
+	}()
+	wg.Go(func() {
+		if e, ok := <-events; ok {
+			close(quit)
+			errs <- work(e)
+		}
+	})
+	wg.Wait()
+	return <-errs
+}
+
+func BadCloseEach(all []chan int) error {
+	var wg sync.WaitGroup
+	errs := make(chan error, 1)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for _, ch := range all {
+			close(ch)
+			errs <- work("a")
+		}
+	}()
+	wg.Wait() // want "room for only 1 value"
+	return <-errs
+}
+
+func GoodRoles(role string) error {
+	var wg sync.WaitGroup
+	errs := make(chan error, 1)
+	if role == "worker" {
+		wg.Go(func() { errs <- work("a") })
+	}
+	if role == "api" || role == "server" {
+		wg.Go(func() { errs <- work("b") })
+	}
+	wg.Wait()
+	return <-errs
+}
+
+func BadTwoFlags(first, second bool) error {
+	var wg sync.WaitGroup
+	errs := make(chan error, 1)
+	if first {
+		wg.Go(func() { errs <- work("a") })
+	}
+	if second {
+		wg.Go(func() { errs <- work("b") })
+	}
+	wg.Wait() // want "room for only 1 value"
+	return <-errs
+}
+
+type worker struct{ done chan struct{} }
+
+func BadTwoWorkers(a, b *worker) error {
+	var wg sync.WaitGroup
+	errs := make(chan error, 1)
+	wg.Go(func() { close(a.done); errs <- work("a") })
+	wg.Go(func() { close(b.done); errs <- work("b") })
+	wg.Wait() // want "room for only 1 value"
+	return <-errs
+}
+
+func GoodOneWorker(a *worker) error {
+	var wg sync.WaitGroup
+	errs := make(chan error, 1)
+	wg.Go(func() { close(a.done); errs <- work("a") })
+	wg.Go(func() { close(a.done); errs <- work("b") })
+	wg.Wait()
+	return <-errs
+}
+
+func BadTwoLoops(a, b chan struct{}) error {
+	var wg sync.WaitGroup
+	errs := make(chan error, 1)
+	wg.Go(func() {
+		for range 2 {
+			close(a)
+			errs <- work("a")
+		}
+		for range 2 {
+			close(b)
+			errs <- work("b")
+		}
+	})
+	wg.Wait() // want "room for only 1 value"
+	return <-errs
+}
+
+func GoodMap() error {
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for name := range map[string]int{"a": 1, "b": 2} {
+		wg.Go(func() { errs <- work(name) })
+	}
+	wg.Wait()
+	return <-errs
+}
+
+func BadMap() error {
+	var wg sync.WaitGroup
+	errs := make(chan error, 1)
+	for name := range map[string]int{"a": 1, "b": 2} {
+		wg.Go(func() { errs <- work(name) })
+	}
+	wg.Wait() // want "room for only 1 value"
+	return <-errs
+}
+
+func GoodCaptured() error {
+	var wg sync.WaitGroup
+	
+	errs := make(chan error, 2)
+	for i := byte(1); i < 3; i++ {
+		wg.Go(func() { errs <- work(string(rune(i))) })
+	}
+	wg.Wait()
+	return <-errs
+}
+
+func BadCaptured() error {
+	var wg sync.WaitGroup
+	
+	errs := make(chan error, 2)
+	for i := byte(1); i < 4; i++ {
+		wg.Go(func() { errs <- work(string(rune(i))) })
+	}
+	wg.Wait() // want "room for only 2 values"
+	return <-errs
+}
+
+func GoodMade() error {
+	var wg sync.WaitGroup
+	all := make([]int, 8, 9)
+	errs := make(chan error, 8)
+	for i := range all {
+		wg.Go(func() { errs <- work(string(rune(i))) })
+	}
+	wg.Wait()
+	return <-errs
+}
+
+func BadMade() error {
+	var wg sync.WaitGroup
+	all := make([]int, 8)
+	errs := make(chan error, 2)
+	for i := range all {
+		wg.Go(func() { errs <- work(string(rune(i))) })
+	}
+	wg.Wait() // want "room for only 2 values"
+	return <-errs
+}
 `)
 }

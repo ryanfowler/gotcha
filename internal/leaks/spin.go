@@ -422,7 +422,7 @@ func stopsOther(instr ssa.Instruction, depth int) bool {
 		return true // the code of the function is not known, as for cancel()
 	}
 	fn := call.Call.StaticCallee()
-	return fn != nil && depth < maxNeedsDepth && slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+	return fn != nil && depth < maxCallDepth && slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
 		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool { return stopsOther(instr, depth+1) })
 	})
 }

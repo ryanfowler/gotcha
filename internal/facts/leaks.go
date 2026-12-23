@@ -26,3 +26,18 @@ type NilWithError struct{}
 func (*NilWithError) AFact() {}
 
 func (*NilWithError) String() string { return "nil with an error" }
+
+// NilPointerError is the fact that the last result of a function is a pointer of an error type, and
+// that the function can give nil for it.
+type NilPointerError struct{}
+
+func (*NilPointerError) AFact() {}
+
+func (*NilPointerError) String() string { return "can give a nil error pointer" }
+
+// NeedsContext is the fact that a function fails if its context already ended.
+type NeedsContext struct{}
+
+func (*NeedsContext) AFact() {}
+
+func (*NeedsContext) String() string { return "needs its context" }

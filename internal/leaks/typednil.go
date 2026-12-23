@@ -1,0 +1,320 @@
+package leaks
+
+import (
+	"fmt"
+	"go/token"
+	"go/types"
+	"reflect"
+	"regexp"
+	"slices"
+
+	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/facts"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// An interface that contains a nil pointer is not nil. A function with the result error can thus
+// report a failure when there is none:
+//
+//	func check(u *user) *fieldError { ...; return nil }
+//
+//	func save(u *user) error {
+//		return check(u) // never equal to nil
+//	}
+
+// NilErrorAnalyzer finds the functions that can give a nil pointer of an error type as their last
+// result. It exports a fact for each of them, so that the leaks module also knows the functions of
+// other packages.
+var NilErrorAnalyzer = &analysis.Analyzer{
+	Name:       "gotchanilerrors",
+	Doc:        "finds the functions that can give a nil pointer of an error type",
+	Requires:   []*analysis.Analyzer{engine.Analyzer},
+	FactTypes:  []analysis.Fact{new(facts.NilPointerError)},
+	ResultType: reflect.TypeFor[nilErrors](),
+	Run: func(pass *analysis.Pass) (any, error) {
+		n := nilErrors{pass, map[*ssa.Function]bool{}}
+		// The result of a function can come from other functions, which can also call it. Thus the
+		// search continues until it finds no new function.
+		for found := true; found; {
+			found = false
+			for _, fn := range pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs {
+				if n.known[fn] || !n.returnsNil(fn) {
+					continue
+				}
+				n.known[fn], found = true, true
+				if obj, ok := fn.Object().(*types.Func); ok && obj.Origin() == obj {
+					pass.ExportObjectFact(obj, new(facts.NilPointerError))
+				}
+			}
+		}
+		return n, nil
+	},
+}
+
+// nilErrors tells which functions can give a nil pointer of an error type as their last result.
+type nilErrors struct {
+	pass  *analysis.Pass
+	known map[*ssa.Function]bool
+}
+
+func (n nilErrors) gives(fn *ssa.Function) bool {
+	if origin := fn.Origin(); origin != nil {
+		fn = origin
+	}
+	obj, ok := fn.Object().(*types.Func)
+	if !ok || obj.Pkg() == n.pass.Pkg {
+		return n.known[fn]
+	}
+	gives, ok := n.known[fn]
+	if !ok {
+		gives = obj.Pkg() != nil && n.pass.ImportObjectFact(obj.Origin(), new(facts.NilPointerError))
+		n.known[fn] = gives
+	}
+	return gives
+}
+
+// returnsNil reports whether a return statement of fn can give a nil pointer of an error type.
+func (n nilErrors) returnsNil(fn *ssa.Function) bool {
+	results := fn.Signature.Results()
+	if results.Len() == 0 || !isErrorPointer(results.At(results.Len()-1).Type()) {
+		return false
+	}
+	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		return ok && b != fn.Recover && n.source(engine.ReturnedValue(ret, len(ret.Results)-1), ret, map[ssa.Value]bool{}) != nil
+	})
+}
+
+// isErrorPointer reports whether t is a type that implements error, and can be nil, but is not an
+// interface.
+func isErrorPointer(t types.Type) bool {
+	switch t.Underlying().(type) {
+	case *types.Pointer, *types.Slice, *types.Map:
+		return types.Implements(t, types.Universe.Lookup("error").Type().Underlying().(*types.Interface))
+	}
+	return false
+}
+
+// source returns the value that makes v nil when at runs: the constant nil, or the call of a
+// function that can give nil. It returns nil if the code examines v before.
+func (n nilErrors) source(v ssa.Value, at ssa.Instruction, seen map[ssa.Value]bool) ssa.Value {
+	if seen[v] || examines(at, v) {
+		return nil
+	}
+	switch x := v.(type) {
+	case *ssa.Const:
+		if x.IsNil() {
+			return x
+		}
+	case *ssa.ChangeType:
+		return n.source(x.X, at, seen)
+	case *ssa.Phi:
+		seen[v] = true
+		if addsEachPart(x) {
+			return nil
+		}
+		for i, edge := range x.Edges {
+			from := x.Block().Preds[i]
+			if found := n.source(edge, from.Instrs[len(from.Instrs)-1], seen); found != nil {
+				return found
+			}
+		}
+	case *ssa.Extract:
+		if call, ok := x.Tuple.(*ssa.Call); ok && x.Index == call.Call.Signature().Results().Len()-1 && n.calls(call) {
+			return call
+		}
+	case *ssa.Call:
+		if n.calls(x) {
+			return x
+		}
+	}
+	return nil
+}
+
+// calls reports whether the result of call can be a nil pointer. A function that converts an error
+// normally gives nil only for a nil error:
+//
+//	func wrap(err error) *appError
+//
+//	if err != nil {
+//		return wrap(err) // not nil
+//	}
+func (n nilErrors) calls(call *ssa.Call) bool {
+	callee := call.Call.StaticCallee()
+	if callee == nil || !n.gives(callee) {
+		return false
+	}
+	return !slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
+		return (isError(arg.Type()) || isErrorPointer(arg.Type())) && !isUnexamined(arg, call)
+	})
+}
+
+// addsEachPart reports whether v is a list to which each iteration of a loop over an error adds an
+// element. Such an error has at least one part, so the list is not nil after the loop:
+//
+//	for _, part := range err.(validator.ValidationErrors) {
+//		list = append(list, convert(part))
+//	}
+func addsEachPart(v *ssa.Phi) bool {
+	header := v.Block()
+	branch, ok := header.Instrs[len(header.Instrs)-1].(*ssa.If)
+	if !ok {
+		return false
+	}
+	compare, ok := branch.Cond.(*ssa.BinOp)
+	if !ok || compare.Op != token.LSS {
+		return false
+	}
+	length, ok := compare.Y.(*ssa.Call)
+	if !ok || !isBuiltin(&length.Call, "len") || !isErrorPointer(length.Call.Args[0].Type()) {
+		return false
+	}
+	loop := false
+	for i, edge := range v.Edges {
+		if !header.Dominates(header.Preds[i]) {
+			continue // the value before the loop
+		}
+		loop = true
+		call, ok := edge.(*ssa.Call)
+		if !ok || !isBuiltin(&call.Call, "append") || call.Call.Args[0] != v || isNilConst(call.Call.Args[1]) {
+			return false
+		}
+	}
+	return loop
+}
+
+// isUnexamined reports whether err is the error of a call that can succeed, and no condition
+// examines it before at runs.
+func isUnexamined(err ssa.Value, at ssa.Instruction) bool {
+	result := err
+	if part, ok := err.(*ssa.Extract); ok {
+		result = part.Tuple
+	}
+	made, ok := result.(*ssa.Call)
+	if !ok || examines(at, err) {
+		return false
+	}
+	callee := calleeOf(&made.Call)
+	return callee != nil && !makesError.MatchString(callee.Name())
+}
+
+func isBuiltin(call *ssa.CallCommon, name string) bool {
+	builtin, ok := call.Value.(*ssa.Builtin)
+	return ok && builtin.Name() == name
+}
+
+// makesError matches the names of functions that give an error each time.
+var makesError = regexp.MustCompile(`(?i)err|^(new|wrap|with|cause|join|failure)`)
+
+// examines reports whether at runs only for one result of a condition that uses v, a different
+// result of the same call, or a value that a call makes from v, such as its length. The condition can
+// also use a variable that the code sets together with v, such as a counter. A condition that shows
+// that v is nil does not count.
+func examines(at ssa.Instruction, v ssa.Value) bool {
+	result, isResult := v.(*ssa.Extract)
+	related := func(x ssa.Value) bool {
+		if other, ok := x.(*ssa.Extract); ok && isResult && other.Tuple == result.Tuple {
+			return true
+		}
+		phi, ok := v.(*ssa.Phi)
+		counter, ok2 := x.(*ssa.Phi)
+		return x == v || ok && ok2 && phi.Block() == counter.Block()
+	}
+	found := false
+	engine.Conditions(at, func(branch *ssa.If, holds bool) {
+		operands := []ssa.Value{branch.Cond}
+		if compare, ok := branch.Cond.(*ssa.BinOp); ok {
+			if compare.X == v && isNilConst(compare.Y) && holds == (compare.Op == token.EQL) {
+				return // v is nil
+			}
+			operands = []ssa.Value{compare.X, compare.Y}
+		}
+		for _, x := range operands {
+			call, ok := x.(*ssa.Call)
+			found = found || related(x) || ok && slices.ContainsFunc(call.Call.Args, related)
+		}
+	})
+	return found
+}
+
+// checkTypedNils reports the errors that are not equal to nil because they contain a nil pointer.
+func (c *checker) checkTypedNils() {
+	for _, fn := range c.prog.Funcs {
+		if c.skip(fn.Pos()) {
+			continue
+		}
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				boxed, ok := instr.(*ssa.MakeInterface)
+				if !ok || !isError(boxed.Type()) || !isErrorPointer(boxed.X.Type()) || unreachableBlock(b) {
+					continue
+				}
+				use := comparedWithNil(fn, boxed, nil)
+				if use == nil {
+					continue
+				}
+				if from := c.nilErrors.source(boxed.X, boxed, map[ssa.Value]bool{}); from != nil {
+					c.reportTypedNil(fn, boxed, from, use)
+				}
+			}
+		}
+	}
+}
+
+// comparedWithNil returns the instruction that returns err from fn, or compares it with nil. It
+// returns nil if there is none.
+func comparedWithNil(fn *ssa.Function, err ssa.Value, seen []ssa.Value) ssa.Instruction {
+	if slices.Contains(seen, err) {
+		return nil
+	}
+	for _, ref := range *err.Referrers() {
+		switch x := ref.(type) {
+		case *ssa.Return:
+			return x
+		case *ssa.BinOp:
+			if (x.Op == token.EQL || x.Op == token.NEQ) && (isNilConst(x.X) || isNilConst(x.Y)) {
+				return x
+			}
+		case *ssa.Phi:
+			if use := comparedWithNil(fn, x, append(seen, err)); use != nil {
+				return use
+			}
+		case *ssa.Store:
+			for _, b := range fn.Blocks {
+				ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+				if ok && b != fn.Recover && slices.ContainsFunc(ret.Results, func(result ssa.Value) bool {
+					load, ok := result.(*ssa.UnOp)
+					return ok && load.X == x.Addr && lastStore(load) == x
+				}) {
+					return ret
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (c *checker) reportTypedNil(fn *ssa.Function, boxed *ssa.MakeInterface, from ssa.Value, use ssa.Instruction) {
+	kind := types.TypeString(boxed.X.Type(), types.RelativeTo(c.pass.Pkg))
+	cause := "the variable can be nil"
+	pos := engine.PosOf(boxed)
+	if ret, ok := use.(*ssa.Return); ok {
+		pos = ret.Pos()
+	}
+	evidence := []report.Evidence{{Pos: pos, Label: "the error contains the " + kind + " here"}}
+	if call, ok := from.(*ssa.Call); ok {
+		cause = call.Call.StaticCallee().Name() + " can return nil"
+		evidence = slices.Insert(evidence, 0, report.Evidence{Pos: call.Pos(), Label: "this call can give a nil " + kind})
+	}
+	effect := "the caller sees a failure when there is none"
+	if _, ok := use.(*ssa.Return); !ok {
+		effect = "a comparison with nil then finds a failure when there is none"
+	}
+	evidence[len(evidence)-1].Kind = report.StepConflict
+	c.emit(fn, report.RuleTypedNil, pos, engine.Frame(fn).RelString(c.pass.Pkg),
+		"an error that contains a nil pointer is not equal to nil",
+		fmt.Sprintf("%s, and an error that contains a nil %s is not equal to nil, so %s; return nil itself if there is no failure, or use the type error", cause, kind, effect), evidence)
+}

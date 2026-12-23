@@ -72,6 +72,12 @@ func (c *checker) checkWaitBeforeReceive(fn *ssa.Function, mc *ssa.MakeChan) {
 				}
 			}
 			sends, last := mostTogether(waited, func(s *sender) int { return s.values(mc, wait) }, func(a, b *sender) bool {
+				if a.start.Block() != b.start.Block() && dependOnOneValue(a.start, b.start, wait) {
+					return false
+				}
+				if quit := a.closesFirst(); quit != "" && quit == b.closesFirst() {
+					return false // the second one would come after a second close
+				}
 				return engine.MayPrecede(a.start, b.start, mc) || engine.MayPrecede(b.start, a.start, mc)
 			})
 			if sends > room {
@@ -80,6 +86,53 @@ func (c *checker) checkWaitBeforeReceive(fn *ssa.Function, mc *ssa.MakeChan) {
 			}
 		}
 	}
+}
+
+// dependOnOneValue reports whether the code compares the same value with constants to decide if it runs
+// a and if it runs b, before wait. The two conditions can exclude each other, as in role == "api" and
+// role == "worker".
+func dependOnOneValue(a, b, wait ssa.Instruction) bool {
+	compared := func(instr ssa.Instruction) []string {
+		var values []string
+		for block := instr.Block(); block != nil && !block.Dominates(wait.Block()); block = block.Idom() {
+			for _, pred := range block.Preds {
+				branch, ok := pred.Instrs[len(pred.Instrs)-1].(*ssa.If)
+				if !ok {
+					continue
+				}
+				if compare, ok := branch.Cond.(*ssa.BinOp); ok && (compare.Op == token.EQL || compare.Op == token.NEQ) {
+					if want, ok := compare.Y.(*ssa.Const); ok && !want.IsNil() {
+						values = append(values, pathOf(compare.X))
+					}
+				}
+			}
+		}
+		return values
+	}
+	values := compared(b)
+	return slices.ContainsFunc(compared(a), func(value string) bool { return slices.Contains(values, value) })
+}
+
+// pathOf returns a text that is the same for two reads of one variable or field, such as s.done.
+func pathOf(v ssa.Value) string {
+	switch x := origin(v).(type) {
+	case *ssa.UnOp:
+		if x.Op == token.MUL {
+			return pathOf(x.X)
+		}
+	case *ssa.FieldAddr:
+		if field, ok := engine.FieldVar(x); ok {
+			return pathOf(x.X) + "." + field.Name()
+		}
+	case *ssa.Call:
+		if callee := calleeOf(&x.Call); callee != nil {
+			return callee.FullName()
+		}
+	case *ssa.Global:
+		return x.String()
+	}
+	v = origin(v)
+	return fmt.Sprint(v.Parent(), ".", v.Name())
 }
 
 // mostTogether returns the largest sum of the counts of items that can all run in one execution,
@@ -315,6 +368,9 @@ func (s *sender) values(mc *ssa.MakeChan, wait ssa.Instruction) int {
 		}
 	}
 	n, _ := mostTogether(s.sends, func(send *ssa.Send) int { return iterations(send, nil) }, func(a, b *ssa.Send) bool {
+		if quit := closesInLoop(a); quit != "" && quit == closesInLoop(b) && !engine.Dominates(a, b) && !engine.Dominates(b, a) {
+			return false // the second one would come after a second close
+		}
 		return engine.Reaches(a, b, never, nil) || engine.Reaches(b, a, never, nil)
 	})
 	between := func(instr ssa.Instruction) bool { return instr == mc || instr == wait }
@@ -325,7 +381,8 @@ func (s *sender) values(mc *ssa.MakeChan, wait ssa.Instruction) int {
 }
 
 // iterations returns how many times the loops of a function run instr, or manySends if that is not known. A
-// loop that also contains birth does not count.
+// loop that also contains birth does not count, and a loop that closes a channel before instr runs
+// it only one time: a second close panics.
 func iterations(instr, birth ssa.Instruction) int {
 	n := 1
 	for hdr := instr.Block(); hdr != nil; hdr = hdr.Idom() {
@@ -333,7 +390,7 @@ func iterations(instr, birth ssa.Instruction) int {
 			continue
 		}
 		body, backEdges := engine.NaturalLoop(hdr)
-		if !body[instr.Block()] || birth != nil && body[birth.Block()] {
+		if !body[instr.Block()] || birth != nil && body[birth.Block()] || closesBefore(instr, body) != "" {
 			continue
 		}
 		most := manySends
@@ -347,6 +404,67 @@ func iterations(instr, birth ssa.Instruction) int {
 	return n
 }
 
+// closesFirst returns the path of the channel that the goroutine closes before each send, or "".
+func (s *sender) closesFirst() string {
+	name := ""
+	for i, send := range s.sends {
+		closed := ""
+		for b := send.Block(); b != nil; b = b.Idom() {
+			for _, x := range b.Instrs {
+				if call, ok := x.(*ssa.Call); ok && engine.Dominates(call, send) {
+					if builtin, ok := call.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "close" {
+						closed = pathOf(call.Call.Args[0])
+					}
+				}
+			}
+		}
+		if closed == "" || i > 0 && closed != name {
+			return ""
+		}
+		name = closed
+	}
+	return name
+}
+
+// closesInLoop returns the result of closesBefore for a loop that contains instr, or "".
+func closesInLoop(instr ssa.Instruction) string {
+	for hdr := instr.Block(); hdr != nil; hdr = hdr.Idom() {
+		if body, backEdges := engine.NaturalLoop(hdr); len(backEdges) > 0 && body[instr.Block()] {
+			if quit := closesBefore(instr, body); quit != "" {
+				return quit
+			}
+		}
+	}
+	return ""
+}
+
+// closesBefore returns the path of the channel that each iteration closes before it runs instr. It
+// returns "" if there is none, or if each iteration can close a different channel.
+func closesBefore(instr ssa.Instruction, body map[*ssa.BasicBlock]bool) string {
+	for b := range body {
+		for _, x := range b.Instrs {
+			if call, ok := x.(*ssa.Call); ok && engine.Dominates(call, instr) {
+				if builtin, ok := call.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "close" && !changesIn(call.Call.Args[0], body) {
+					return pathOf(call.Call.Args[0])
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// changesIn reports whether ch can be a different channel in each iteration of a loop.
+func changesIn(ch ssa.Value, body map[*ssa.BasicBlock]bool) bool {
+	if load, ok := ch.(*ssa.UnOp); ok && load.Op == token.MUL {
+		if field, ok := load.X.(*ssa.FieldAddr); ok {
+			return changesIn(field.X, body)
+		}
+		ch = load.X // a variable
+	}
+	made, ok := ch.(ssa.Instruction)
+	return ok && body[made.Block()]
+}
+
 // limitOf returns how many times a loop runs instr before the branch at the end of the block test
 // ends the loop. It returns manySends if the loop does not count from one constant to another, and 1
 // if it does this in steps that are not 1.
@@ -354,6 +472,9 @@ func limitOf(test *ssa.BasicBlock, instr ssa.Instruction, hdr *ssa.BasicBlock, b
 	branch, ok := test.Instrs[len(test.Instrs)-1].(*ssa.If)
 	if !ok || !body[test.Succs[0]] || body[test.Succs[1]] {
 		return manySends
+	}
+	if next, ok := branch.Cond.(*ssa.Extract); ok {
+		return entriesOf(next)
 	}
 	compare, ok := branch.Cond.(*ssa.BinOp)
 	if !ok {
@@ -385,10 +506,40 @@ func limitOf(test *ssa.BasicBlock, instr ssa.Instruction, hdr *ssa.BasicBlock, b
 	return int(min(n, manySends))
 }
 
+// entriesOf returns the number of entries of the map literal that a range statement reads, or
+// manySends.
+func entriesOf(next *ssa.Extract) int {
+	step, ok := next.Tuple.(*ssa.Next)
+	if !ok {
+		return manySends
+	}
+	made, ok := step.Iter.(*ssa.Range).X.(*ssa.MakeMap)
+	if !ok {
+		return manySends
+	}
+	n := 0
+	for _, ref := range *made.Referrers() {
+		switch x := ref.(type) {
+		case *ssa.MapUpdate:
+			if x.Block() != made.Block() {
+				return manySends
+			}
+			n++
+		case *ssa.Range, *ssa.DebugRef:
+		default:
+			return manySends
+		}
+	}
+	return n
+}
+
 // counter returns the first value of the loop variable v, and the change after each iteration. The
 // loop can change the variable before it examines it, as in a loop with range. The change is 0 if
 // it is not known, and ok is false if the first value is not a constant.
 func counter(v ssa.Value, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]bool) (first, step int64, ok bool) {
+	if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
+		return capturedCounter(load.X, hdr, body)
+	}
 	phi, _ := v.(*ssa.Phi)
 	next, before := v.(*ssa.BinOp)
 	if before {
@@ -403,11 +554,7 @@ func counter(v ssa.Value, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]bool) (f
 				return 0, 0, false
 			}
 		} else if change, isChange := edge.(*ssa.BinOp); isChange && change.X == phi {
-			if by, isConst := constantLen(change.Y); isConst && change.Op == token.ADD {
-				step = by
-			} else if isConst && change.Op == token.SUB {
-				step = -by
-			}
+			step = stepOf(change)
 		}
 	}
 	if before {
@@ -416,7 +563,51 @@ func counter(v ssa.Value, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]bool) (f
 	return first, step, true
 }
 
-// constantLen returns the value of v if it is a constant, or the length of a slice literal.
+// stepOf returns the constant that change adds to a variable, or 0.
+func stepOf(change *ssa.BinOp) int64 {
+	by, ok := constantLen(change.Y)
+	switch {
+	case ok && change.Op == token.ADD:
+		return by
+	case ok && change.Op == token.SUB:
+		return -by
+	}
+	return 0
+}
+
+// capturedCounter is like counter, for a loop variable that a function literal captures. Each
+// iteration then has its own variable, and the last statement of the iteration copies it.
+func capturedCounter(v ssa.Value, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]bool) (first, step int64, ok bool) {
+	phi, isPhi := v.(*ssa.Phi)
+	if !isPhi || phi.Block() != hdr {
+		return 0, 0, false
+	}
+	for i, edge := range phi.Edges {
+		variable, isAlloc := edge.(*ssa.Alloc)
+		if !isAlloc {
+			return 0, 0, false
+		}
+		var last ssa.Value
+		for _, instr := range variable.Block().Instrs {
+			if store, isStore := instr.(*ssa.Store); isStore && store.Addr == variable {
+				last = store.Val
+			}
+		}
+		if !body[hdr.Preds[i]] {
+			if first, ok = constantLen(last); !ok {
+				return 0, 0, false
+			}
+		} else if change, isChange := last.(*ssa.BinOp); isChange {
+			if load, isLoad := change.X.(*ssa.UnOp); isLoad && load.X == variable {
+				step = stepOf(change)
+			}
+		}
+	}
+	return first, step, true
+}
+
+// constantLen returns the value of v if it is a constant, or the length of a slice literal or of a
+// slice that make gives.
 func constantLen(v ssa.Value) (int64, bool) {
 	switch x := v.(type) {
 	case *ssa.Const:
@@ -425,7 +616,10 @@ func constantLen(v ssa.Value) (int64, bool) {
 		}
 	case *ssa.Call:
 		if builtin, ok := x.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "len" {
-			if part, ok := origin(x.Call.Args[0]).(*ssa.Slice); ok && part.Low == nil && part.High == nil {
+			if part, ok := origin(x.Call.Args[0]).(*ssa.Slice); ok && part.Low == nil {
+				if part.High != nil {
+					return constantLen(part.High)
+				}
 				if array, ok := types.Unalias(part.X.Type()).Underlying().(*types.Pointer); ok {
 					if array, ok := array.Elem().Underlying().(*types.Array); ok {
 						return array.Len(), true

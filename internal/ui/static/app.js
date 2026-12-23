@@ -48,6 +48,8 @@ const LEAK_RULES = [
   "unclosed-pipe",
   "drained-reader",
   "wait-before-receive",
+  "typed-nil-error",
+  "lost-deferred-error",
   "outside-transaction",
   "defer-in-loop",
 ];

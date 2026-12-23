@@ -29,6 +29,13 @@
         "symbol": "Open",
         "code": "lg.Errorf(\"failed to get db file's stats (%s): %v\", path, err)",
         "why": "Stat gives statErr, but the log gets err, which is nil. The log does not show the cause."
+      },
+      {
+        "rule": "lost-deferred-error",
+        "file": "tx.go",
+        "symbol": "(*Tx).WriteTo",
+        "code": "err = cerr",
+        "why": "WriteTo: the condition declares an inner err, and the deferred function assigns the error of Close to it, not to the named result. The caller does not get the error."
       }
     ]
   },
@@ -591,6 +598,20 @@
         "symbol": "init",
         "code": "if len(nodeList.Items) < 2 {",
         "why": "the code only logs the error of the call and then uses the nil result"
+      },
+      {
+        "rule": "lost-deferred-error",
+        "file": "test/e2e/storage/drivers/csi.go",
+        "symbol": "tryFunc",
+        "code": "err = fmt.Errorf(\"%v\", recoverError)",
+        "why": "The function gives the error of a panic to the local variable err. After a panic it returns nil, so the caller never sees the failure."
+      },
+      {
+        "rule": "lost-deferred-error",
+        "file": "test/e2e/storage/utils/utils.go",
+        "symbol": "TryFunc",
+        "code": "err = fmt.Errorf(\"%v\", recoverError)",
+        "why": "The function gives the error of a panic to the local variable err. After a panic it returns nil, so the caller never sees the failure."
       }
     ]
   },
@@ -862,6 +883,13 @@
         "symbol": "NewLogFile",
         "code": "logFile, err := openFile(logPath, os.O_WRONLY|os.O_APPEND|os.O_CREATE, perms)",
         "why": "If Seek fails, the function returns and does not close the file."
+      },
+      {
+        "rule": "lost-deferred-error",
+        "file": "daemon/internal/mounttree/switchroot_linux.go",
+        "symbol": "SwitchRoot",
+        "code": "err = errCleanup",
+        "why": "SwitchRoot assigns the error of Unmount or Remove to the local variable err after the return statement. The caller gets nil if the cleanup fails."
       }
     ]
   },
@@ -972,6 +1000,27 @@
         "symbol": "(*Adapter).runCustomSD",
         "code": "case <-ctx.Done():",
         "why": "The case is empty, so the loop continues after the end of the context, and ctx.Done() is ready each time. The loop uses a complete CPU until the manager closes the channel of the updates."
+      },
+      {
+        "rule": "lost-deferred-error",
+        "file": "cmd/promtool/backfill.go",
+        "symbol": "createBlocks",
+        "code": "err = errors.Join(err, w.Close())",
+        "why": "The function joins the error of Close with the local variable err after the return statement. The caller does not get the error of Close."
+      },
+      {
+        "rule": "lost-deferred-error",
+        "file": "cmd/promtool/tsdb.go",
+        "symbol": "listBlocks",
+        "code": "err = errors.Join(err, db.Close())",
+        "why": "The function joins the error of Close with the local variable err after the return statement. The caller does not get the error of Close."
+      },
+      {
+        "rule": "lost-deferred-error",
+        "file": "cmd/promtool/tsdb.go",
+        "symbol": "analyzeBlock",
+        "code": "err = errors.Join(err, db.Close())",
+        "why": "The function joins the error of Close with the local variable err after the return statement. The caller does not get the error of Close."
       }
     ]
   },
@@ -1014,6 +1063,13 @@
         "symbol": "(*GccgoInstallation).InitFromDriver",
         "code": "for scanner.Scan() {",
         "why": "The function reads the output of gccgo -### with a bufio.Scanner (gccgoinstallation.go:44) and does not call Err. A line of more than 64 KB stops the loop. The function then continues with only a part of LibPaths, and it returns no error."
+      },
+      {
+        "rule": "lost-deferred-error",
+        "file": "go/internal/gcimporter/gcimporter.go",
+        "symbol": "Import",
+        "code": "err = fmt.Errorf(\"%s: %v\", filename, err)",
+        "why": "f, err := os.Open declares an inner err, and the deferred function reads and assigns this variable, not the named result. The error of a damaged file thus never gets the name of the file."
       }
     ]
   },

@@ -3,6 +3,9 @@ package leaks_test
 import (
 	"testing"
 
+	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -190,4 +193,62 @@ func GoodNoRequest(url, text string) *http.Request {
 	return nil
 }
 `)
+}
+
+// TestDrainedReaderOfGin checks the methods of a gin.Context that read the body.
+func TestDrainedReaderOfGin(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"github.com/gin-gonic/gin/gin.go": `package gin
+
+import "net/http"
+
+type Context struct{ Request *http.Request }
+
+func (c *Context) ShouldBindJSON(v any) error  { return nil }
+func (c *Context) GetRawData() ([]byte, error) { return nil, nil }
+`,
+		"p/p.go": `package p
+
+import (
+	"bytes"
+	"io"
+	"log"
+
+	"github.com/gin-gonic/gin"
+)
+
+type item struct{ Name string }
+
+func Bad(c *gin.Context) {
+	var v item
+	if err := c.ShouldBindJSON(&v); err != nil {
+		body, _ := c.GetRawData() // want "the code already read the body"
+		log.Print(string(body))
+	}
+}
+
+func GoodRestored(c *gin.Context) {
+	data, _ := c.GetRawData()
+	log.Print(string(data))
+	c.Request.Body = io.NopCloser(bytes.NewReader(data))
+	var v item
+	c.ShouldBindJSON(&v)
+}
+
+func GoodUnused(c *gin.Context) {
+	var v item
+	c.ShouldBindJSON(&v)
+	body, err := c.GetRawData()
+	if err != nil {
+		body = nil
+	}
+	_ = body
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analysistest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleDrainedReader: true}}), "p")
 }
