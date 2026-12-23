@@ -99,6 +99,15 @@ func (s *S) BadUnrelated(ks []int) {
 	}
 }
 
+// The closure only reads the limit.
+func (s *S) BadCaptured(n int) {
+	for i := 0; i < n; i++ {
+		s.mu.Lock() // want "runs only when the function returns"
+		defer s.mu.Unlock()
+		func() { s.n += n }()
+	}
+}
+
 func (s *S) GoodOneIteration() {
 	for i := 0; i < 1; i++ {
 		s.mu.Lock()

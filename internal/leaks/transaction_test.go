@@ -158,6 +158,18 @@ func BadGormReplacedLater(v any) error {
 	return err
 }
 
+func BadGormReplacedInLoop(all []any) error {
+	for _, v := range all {
+		tx := shared.Begin()
+		saveShared(v) // want "while its transaction"
+		if err := tx.Commit().Error; err != nil {
+			return err
+		}
+		shared = nil
+	}
+	return nil
+}
+
 func conn() *gorm.DB { return shared }
 
 func BadGormFunc(v any) error {

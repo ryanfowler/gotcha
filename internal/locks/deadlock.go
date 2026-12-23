@@ -170,8 +170,8 @@ func (ds *deadlockState) scanSelfDeadlockGuards() {
 	}
 }
 
-// ofNewObject reports whether fa is a field of an object that its function makes, as in a
-// constructor. A store to it does not change a pointer in the name of a lock: such a name starts
+// ofNewObject reports whether fa is a field of a variable or an object that its function makes,
+// as in a constructor. A store to it does not change a pointer in the name of a lock: such a name starts
 // at a parameter or a package variable.
 func ofNewObject(fa *ssa.FieldAddr) bool {
 	for {

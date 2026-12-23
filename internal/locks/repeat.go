@@ -75,6 +75,9 @@ func (ds *deadlockState) locksAgain(fi *lockset.FuncInfo, repeat *lockset.LoopRe
 func leavesNext(repeat *lockset.LoopRepeat, body map[*ssa.BasicBlock]bool) bool {
 	from := slices.Index(repeat.Header.Preds, repeat.From)
 	for b := range body {
+		if len(b.Instrs) == 0 {
+			continue
+		}
 		branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
 		if !ok || body[b.Succs[0]] && body[b.Succs[1]] {
 			continue
@@ -87,7 +90,8 @@ func leavesNext(repeat *lockset.LoopRepeat, body map[*ssa.BasicBlock]bool) bool 
 }
 
 // isState reports whether a condition examines a variable to which the end of the iteration (edge
-// from of the block header) gives a constant, or a local variable that a closure can change.
+// from of the block header) gives a constant, or a local variable in memory that has more than one
+// value, because a closure can change it.
 func isState(cond ssa.Value, header *ssa.BasicBlock, from int) bool {
 	switch x := cond.(type) {
 	case *ssa.Phi:
@@ -100,7 +104,8 @@ func isState(cond ssa.Value, header *ssa.BasicBlock, from int) bool {
 		if x.Op == token.MUL {
 			switch x.X.(type) {
 			case *ssa.Alloc, *ssa.FreeVar:
-				return true
+				_, constant := engine.SoleValue(x.X)
+				return !constant
 			}
 			return false
 		}
@@ -111,8 +116,8 @@ func isState(cond ssa.Value, header *ssa.BasicBlock, from int) bool {
 	return false
 }
 
-// isLastAtOne reports whether cond is the condition of a loop that runs its body one time, such as
-// i < 1 or i < len(s) for a slice s with one element.
+// isLastAtOne reports whether cond is the condition of a loop that runs its body one time if it
+// counts from 0: i < 1, or i < len(s) for a slice s with one element.
 func isLastAtOne(cond ssa.Value) bool {
 	less, ok := cond.(*ssa.BinOp)
 	if !ok || less.Op != token.LSS {
@@ -123,6 +128,9 @@ func isLastAtOne(cond ssa.Value) bool {
 	}
 	length, ok := less.Y.(*ssa.Call)
 	if !ok || len(length.Call.Args) != 1 {
+		return false
+	}
+	if builtin, ok := length.Call.Value.(*ssa.Builtin); !ok || builtin.Name() != "len" {
 		return false
 	}
 	all, ok := length.Call.Args[0].(*ssa.Slice)

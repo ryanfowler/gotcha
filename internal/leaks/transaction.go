@@ -304,7 +304,7 @@ func replacedBefore(call, begin *ssa.Call, db database) bool {
 	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
 		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
 			store, ok := instr.(*ssa.Store)
-			return ok && databaseAt(store.Addr) == db && engine.MayPrecede(store, call, nil) &&
+			return ok && databaseAt(store.Addr) == db && engine.MayPrecede(store, call, begin) &&
 				(fn != begin.Parent() || engine.MayPrecede(begin, store, nil))
 		})
 	})

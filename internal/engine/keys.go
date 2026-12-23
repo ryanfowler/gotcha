@@ -144,7 +144,7 @@ func ResolveLockKey(v ssa.Value, _ *ssa.Function) (LockKey, bool) {
 func resolveKey(v ssa.Value, seen map[*ssa.Phi]bool) (LockKey, bool) {
 	// path collects field names from the leaf toward the root.
 	var path []string
-	// shared is true after the load of a pointer field: the location is then outside the
+	// shared is true after the load of a field that has a reference, such as a pointer: the location is then outside the
 	// struct that has the field, and a copy of the struct leads to the same location.
 	shared := false
 	finish := func(root LockKey) (LockKey, bool) {
