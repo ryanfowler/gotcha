@@ -24,7 +24,8 @@ import (
 //		}
 //	}
 
-// The same is true for a closed channel, if the loop sees that it is closed:
+// The same is true for a channel with a name such as stopCh or quit, and for a closed channel, if
+// the loop sees that it is closed:
 //
 //	case job, ok := <-jobs:
 //		if !ok {
@@ -57,13 +58,68 @@ type seenEnd struct {
 	source  ssa.Value       // the context, or the channel
 	pos     token.Pos
 	what    string
+	// signal is true if the name of the channel shows its purpose, but the loop does not
+	// examine if the channel is closed.
+	signal bool
+}
+
+// stopSignal matches the names of the channels that tell a goroutine to stop.
+var stopSignal = regexp.MustCompile(`^(?i:stop|quit|exit|shutdown|terminate|term|kill|done|closed?|closing)((Ch|C|Chan|Channel|Signal|Sig)?|(?i:_?(ch|chan|channel|signal|sig)))$|[a-z](Stop|Quit|Exit|Shutdown|Done|Close)(Ch|C|Chan|Channel)$`)
+
+// channelName returns the name of the variable or the field that has the channel, or "".
+func channelName(ch ssa.Value) string {
+	if load, ok := ch.(*ssa.UnOp); ok && load.Op == token.MUL {
+		switch variable := load.X.(type) {
+		case *ssa.Alloc:
+			return variable.Comment
+		case *ssa.FreeVar:
+			return variable.Name()
+		}
+	}
+	return nameOf(ch)
+}
+
+// ignoresSignal reports whether the code between the select statement and the next block of all
+// cases only writes to a log. Other code can count the signals, or can change the state.
+func ignoresSignal(arm *ssa.BasicBlock, sel *ssa.Select) bool {
+	for b := arm; len(b.Preds) == 1 && b != sel.Block(); b = b.Succs[0] {
+		if len(b.Succs) != 1 {
+			return false
+		}
+		for _, instr := range b.Instrs {
+			switch x := instr.(type) {
+			case *ssa.Store, *ssa.Send, *ssa.Go, *ssa.Defer, *ssa.MapUpdate, *ssa.Select:
+				if store, ok := x.(*ssa.Store); !ok || !isArgument(store) {
+					return false
+				}
+			case *ssa.Call:
+				if !isLogCall(x) || pausesOrStops(x) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+// isArgument reports whether store fills the array of a variadic argument.
+func isArgument(store *ssa.Store) bool {
+	element, ok := store.Addr.(*ssa.IndexAddr)
+	if !ok {
+		return false
+	}
+	_, ok = element.X.(*ssa.Alloc)
+	return ok
 }
 
 // endSeen returns the end that the function sees when it goes from one block to the next.
 func endSeen(from, to *ssa.BasicBlock) (seenEnd, bool) {
 	if sel, st := engine.Selected(from, to); st != nil && st.Dir == types.RecvOnly {
-		ctx := contextOfDone(st.Chan)
-		return seenEnd{sel, ctx, st.Pos, "the end of the context"}, ctx != nil
+		if ctx := contextOfDone(st.Chan); ctx != nil {
+			return seenEnd{receive: sel, source: ctx, pos: st.Pos, what: "the end of the context"}, true
+		}
+		name := channelName(st.Chan)
+		return seenEnd{sel, contextValue(st.Chan), st.Pos, "the signal of " + name, true}, stopSignal.MatchString(name) && ignoresSignal(to, sel)
 	}
 	f, ok := factAfter(from, to)
 	if !ok || f.y != nil || f.holds {
@@ -145,9 +201,13 @@ func (c *checker) checkSpin(fn *ssa.Function, arm *ssa.BasicBlock, end seenEnd) 
 	}) {
 		return
 	}
+	consequence := "the channel is ready each time, so the loop runs without a pause"
+	if end.signal {
+		consequence = "it does not stop, and if the channel is closed, it runs without a pause"
+	}
 	c.emit(fn, report.RuleSpinAfterDone, end.pos, engine.Frame(fn).RelString(c.pass.Pkg),
 		"the loop does not stop after "+end.what,
-		"the loop sees "+end.what+", and then continues; the channel is ready each time, so the loop runs without a pause; return, or stop the loop with a label",
+		"the loop sees "+end.what+", and then continues; "+consequence+"; return, or stop the loop with a label",
 		[]report.Evidence{
 			{Pos: end.pos, Label: "the loop sees " + end.what + " here, and all paths lead back to this receive", Kind: report.StepConflict},
 		})

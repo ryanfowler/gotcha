@@ -471,5 +471,67 @@ func GoodDrain(ctx context.Context, jobs chan int, n int) {
 		}
 	}
 }
+
+func BadSignal(stopCh <-chan struct{}, jobs chan int) {
+	for {
+		select {
+		case <-stopCh: // want "the loop sees the signal of stopCh, and then continues; it does not stop, and if the channel is closed, it runs without a pause"
+			log.Println("stop", 1)
+			break
+		case n := <-jobs:
+			work(n)
+		}
+	}
+}
+
+func BadCaptured(jobs chan int) func() {
+	quit := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case n := <-jobs:
+				work(n)
+			case <-quit: // want "the signal of quit"
+				break
+			}
+		}
+	}()
+	return func() { close(quit) }
+}
+
+// Correct: the loop counts the workers that are complete.
+func GoodCount(done chan bool, jobs chan int) {
+	running := 3
+	for running > 0 {
+		select {
+		case <-done:
+			running--
+		case n := <-jobs:
+			work(n)
+		}
+	}
+}
+
+// Correct: the name does not show that the loop must stop.
+func GoodWake(wake chan bool, jobs chan int) {
+	for {
+		select {
+		case <-wake:
+		case n := <-jobs:
+			work(n)
+		}
+	}
+}
+
+func GoodSignal(stopCh <-chan struct{}, jobs chan int) {
+	for {
+		select {
+		case <-stopCh:
+			return
+		case n := <-jobs:
+			work(n)
+		}
+	}
+}
 `)
 }
