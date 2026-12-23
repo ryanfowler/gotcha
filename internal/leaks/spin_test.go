@@ -274,6 +274,74 @@ func GoodSecond(ctx context.Context, jobs chan int) *reader {
 	return r
 }
 
+type instance struct {
+	ctx    context.Context
+	update chan int
+}
+
+func (i *instance) stop() {
+	log.Print("stop")
+	close(i.update)
+}
+
+func (i *instance) BadClose() {
+	for {
+		select {
+		case _, ok := <-i.update:
+			if !ok {
+				return
+			}
+		case <-i.ctx.Done():
+			i.stop() // want "the loop closes a channel after the end of the context, and then continues; it can come here again, and the second close panics"
+		}
+	}
+}
+
+func BadCloseLocal(ctx context.Context, out chan int, done chan int) {
+	for {
+		select {
+		case <-ctx.Done():
+			close(out) // want "the second close panics"
+		case <-done:
+			return
+		}
+	}
+}
+
+func (i *instance) restart() {
+	close(i.update)
+	i.update = make(chan int)
+}
+
+// Correct: the loop makes a new channel.
+func (i *instance) GoodRestart(done chan int) {
+	for {
+		select {
+		case <-i.ctx.Done():
+			i.restart()
+		case <-done:
+			return
+		}
+	}
+}
+
+func produce(ctx context.Context) (<-chan int, error) { return nil, nil }
+
+// Correct: the end of the context also ends the source of the other channel.
+func GoodSource(ctx context.Context) {
+	in, _ := produce(ctx)
+	for {
+		select {
+		case <-ctx.Done():
+		case n, ok := <-in:
+			if !ok {
+				return
+			}
+			work(n)
+		}
+	}
+}
+
 type holder interface {
 	Context() context.Context
 	Renew()

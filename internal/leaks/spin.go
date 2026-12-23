@@ -105,6 +105,8 @@ func contextOfDone(ch ssa.Value) ssa.Value {
 // reports the loop if each path leads to the same receive again, and none of them waits.
 func (c *checker) checkSpin(fn *ssa.Function, arm *ssa.BasicBlock, end seenEnd) {
 	loop := end.receive.Block()
+	closing := closesAlways(arm, end.receive)
+	ends := func(instr ssa.Instruction) bool { return instr != closing && endsSpin(instr) }
 	seen := map[*ssa.BasicBlock]bool{arm: true}
 	again := false
 	for queue := []*ssa.BasicBlock{arm}; len(queue) > 0; queue = queue[1:] {
@@ -113,7 +115,7 @@ func (c *checker) checkSpin(fn *ssa.Function, arm *ssa.BasicBlock, end seenEnd) 
 			again = true
 			continue
 		}
-		if len(b.Succs) == 0 || slices.ContainsFunc(b.Instrs, endsSpin) {
+		if len(b.Succs) == 0 || slices.ContainsFunc(b.Instrs, ends) {
 			return
 		}
 		for _, succ := range b.Succs {
@@ -127,8 +129,19 @@ func (c *checker) checkSpin(fn *ssa.Function, arm *ssa.BasicBlock, end seenEnd) 
 	if !again || slices.ContainsFunc(before, endsSpin) || !sameInLoop(end.source, end.receive) || replacedBetween(end.source, arm.Instrs[0], end.receive) {
 		return
 	}
+	if closing != nil {
+		c.emit(fn, report.RuleSpinAfterDone, closing.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+			"the loop closes a channel, and then does not stop",
+			"the loop closes a channel after "+end.what+", and then continues; it can come here again, and the second close panics; return, or stop the loop with a label",
+			[]report.Evidence{
+				{Pos: end.pos, Label: "the loop sees " + end.what + " here, and all paths lead back to this receive"},
+				{Pos: closing.Pos(), Label: "the loop closes the channel here", Kind: report.StepConflict},
+			})
+		return
+	}
 	if sel, ok := end.receive.(*ssa.Select); ok && slices.ContainsFunc(sel.States, func(st *ssa.SelectState) bool {
-		return st.Pos != end.pos && st.Dir == types.RecvOnly && c.endTogether(end.source, contextValue(st.Chan))
+		return st.Pos != end.pos && st.Dir == types.RecvOnly &&
+			(c.endTogether(end.source, contextValue(st.Chan)) || endsWith(contextValue(st.Chan), end.source))
 	}) {
 		return
 	}
@@ -138,6 +151,38 @@ func (c *checker) checkSpin(fn *ssa.Function, arm *ssa.BasicBlock, end seenEnd) 
 		[]report.Evidence{
 			{Pos: end.pos, Label: "the loop sees " + end.what + " here, and all paths lead back to this receive", Kind: report.StepConflict},
 		})
+}
+
+// closesAlways returns the instruction of the block arm that closes a channel each time, and
+// the loop does not make a new channel. It returns nil if there is none.
+func closesAlways(arm *ssa.BasicBlock, loop ssa.Instruction) ssa.Instruction {
+	closed := func(instr ssa.Instruction) ssa.Value {
+		call, ok := instr.(*ssa.Call)
+		if !ok {
+			return nil
+		}
+		if b, ok := call.Call.Value.(*ssa.Builtin); ok && b.Name() == "close" {
+			return contextValue(call.Call.Args[0])
+		}
+		return nil
+	}
+	for _, instr := range arm.Instrs {
+		if ch := closed(instr); ch != nil && sameInLoop(ch, loop) {
+			return instr
+		}
+		call, ok := instr.(*ssa.Call)
+		if !ok || call.Call.StaticCallee() == nil || len(call.Call.StaticCallee().Blocks) == 0 {
+			continue
+		}
+		for _, inner := range call.Call.StaticCallee().Blocks[0].Instrs {
+			if load, ok := closed(inner).(*ssa.UnOp); ok {
+				if field, ok := load.X.(*ssa.FieldAddr); ok && !setsField(loop.Parent(), field, 0) {
+					return instr
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // endTogether reports whether one function closes the channels a and b. The loop then sees
@@ -160,6 +205,19 @@ func (c *checker) endTogether(a, b ssa.Value) bool {
 		}
 		return closesA && closesB
 	})
+}
+
+// endsWith reports whether the channel ch comes from a call that gets the context ctx. The
+// function that sends on ch then stops at the end of ctx, and closes ch.
+func endsWith(ch, ctx ssa.Value) bool {
+	if result, ok := ch.(*ssa.Extract); ok {
+		ch = result.Tuple
+	}
+	call, ok := ch.(*ssa.Call)
+	if !ok || contextArg(&call.Call) == nil {
+		return false
+	}
+	return slices.ContainsFunc(contextChain(contextArg(&call.Call)), func(parent ssa.Value) bool { return sameContext(parent, ctx) })
 }
 
 // sameChannel reports whether a and b are one value, or the same field of an object.
