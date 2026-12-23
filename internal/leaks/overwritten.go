@@ -46,7 +46,10 @@ func (c *checker) checkOverwritten() {
 			if len(backEdges) == 0 || unreachableBlock(hdr) {
 				continue
 			}
-			for b := range body {
+			for _, b := range fn.Blocks {
+				if !body[b] {
+					continue
+				}
 				for _, instr := range b.Instrs {
 					kept, ok := keeps(instr, hdr, body)
 					if !ok || !runsAgain(instr, hdr, body) {
@@ -82,13 +85,13 @@ func keeps(instr ssa.Instruction, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]
 			return keptValue{element, x, "adds it to a slice"}, true
 		}
 	case *ssa.MapUpdate:
-		if made, ok := origin(x.Map).(ssa.Instruction); !ok || !body[made.Block()] {
+		if !madeIn(x.Map, body) {
 			if key, ok := x.Key.(ssa.Instruction); ok && body[key.Block()] {
 				return keptValue{x.Value, x, "stores it in a map"}, true
 			}
 		}
 	case *ssa.Send:
-		if made, ok := origin(x.Chan).(ssa.Instruction); (!ok || !body[made.Block()]) && !waitsIn(body) {
+		if !madeIn(x.Chan, body) && !waitsIn(body) {
 			return keptValue{x.X, x, "sends it on a channel"}, true
 		}
 	}
@@ -116,7 +119,7 @@ func growsInLoop(call *ssa.Call, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]b
 		if !ok {
 			break
 		}
-		if flowsTo(variable, list, nil) && flowsTo(call, variable, nil) {
+		if flowsTo(variable, list) && flowsTo(call, variable) {
 			return true
 		}
 	}
@@ -211,12 +214,12 @@ func reusedBy(ref ssa.Value, kept ssa.Instruction, body map[*ssa.BasicBlock]bool
 	switch x := ref.(type) {
 	case *ssa.Call:
 		callee := calleeOf(&x.Call)
-		if callee != nil && body[x.Block()] && callee.FullName() == "(*bufio.Scanner).Bytes" {
+		if callee != nil && body[x.Block()] && callee.FullName() == "(*bufio.Scanner).Bytes" && !madeIn(x.Call.Args[0], body) {
 			return reused{"the buffer of the scanner", x}, true
 		}
 	case *ssa.Extract:
 		if call, ok := x.Tuple.(*ssa.Call); ok && x.Index == 0 && body[call.Block()] {
-			if callee := calleeOf(&call.Call); callee != nil && (callee.FullName() == "(*bufio.Reader).ReadSlice" || callee.FullName() == "(*bufio.Reader).ReadLine") {
+			if callee := calleeOf(&call.Call); callee != nil && (callee.FullName() == "(*bufio.Reader).ReadSlice" || callee.FullName() == "(*bufio.Reader).ReadLine") && !madeIn(call.Call.Args[0], body) {
 				return reused{"the buffer of the reader", call}, true
 			}
 		}
@@ -243,6 +246,12 @@ func reusedBy(ref ssa.Value, kept ssa.Instruction, body map[*ssa.BasicBlock]bool
 	return reused{}, false
 }
 
+// madeIn reports whether each iteration makes a new object v.
+func madeIn(v ssa.Value, body map[*ssa.BasicBlock]bool) bool {
+	made, ok := origin(v).(ssa.Instruction)
+	return ok && body[made.Block()]
+}
+
 func isArray(v ssa.Value) bool {
 	alloc, ok := v.(*ssa.Alloc)
 	if !ok {
@@ -253,7 +262,7 @@ func isArray(v ssa.Value) bool {
 }
 
 // fills matches the names of functions that write their result to an argument.
-var fills = regexp.MustCompile(`(?i)^(scan|decode|unmarshal|read|recv|receive|bind|structscan|parse)`)
+var fills = regexp.MustCompile(`(?i)^(scan|decode|unmarshal|read|recv|receive|bind|structscan)`)
 
 // fillsIn returns a call in the loop that writes to v, or nil.
 func fillsIn(v ssa.Value, body map[*ssa.BasicBlock]bool) ssa.Instruction {
@@ -303,7 +312,7 @@ func writesIn(variable *ssa.Alloc, body map[*ssa.BasicBlock]bool) ssa.Instructio
 		}
 		for _, instr := range stores {
 			store, ok := instr.(*ssa.Store)
-			if !ok || store.Addr != addr || !body[store.Block()] || !changesWithLoop(store.Val, variable, body, nil) {
+			if !ok || store.Addr != addr || !body[store.Block()] || !changesWithLoop(store.Val, variable, body, map[ssa.Value]bool{}) {
 				continue
 			}
 			return store
@@ -314,28 +323,33 @@ func writesIn(variable *ssa.Alloc, body map[*ssa.BasicBlock]bool) ssa.Instructio
 
 // changesWithLoop reports whether v comes from a value that is new in each iteration, and not from
 // variable.
-func changesWithLoop(v ssa.Value, variable *ssa.Alloc, body map[*ssa.BasicBlock]bool, seen []ssa.Value) bool {
+func changesWithLoop(v ssa.Value, variable *ssa.Alloc, body map[*ssa.BasicBlock]bool, seen map[ssa.Value]bool) bool {
 	instr, ok := v.(ssa.Instruction)
-	if !ok || !body[instr.Block()] || slices.Contains(seen, v) {
+	if !ok || !body[instr.Block()] || seen[v] {
 		return false
 	}
+	seen[v] = true
 	switch v.(type) {
 	case *ssa.Phi, *ssa.Next, *ssa.Call:
-		return !usesVariable(v, variable, nil)
+		return !usesVariable(v, variable, map[ssa.Value]bool{})
 	}
-	return !usesVariable(v, variable, nil) && slices.ContainsFunc(instr.Operands(nil), func(operand *ssa.Value) bool {
-		return *operand != nil && changesWithLoop(*operand, variable, body, append(seen, v))
+	return !usesVariable(v, variable, map[ssa.Value]bool{}) && slices.ContainsFunc(instr.Operands(nil), func(operand *ssa.Value) bool {
+		return *operand != nil && changesWithLoop(*operand, variable, body, seen)
 	})
 }
 
 // usesVariable reports whether the code computes v from variable.
-func usesVariable(v ssa.Value, variable *ssa.Alloc, seen []ssa.Value) bool {
+func usesVariable(v ssa.Value, variable *ssa.Alloc, seen map[ssa.Value]bool) bool {
 	if v == variable {
 		return true
 	}
 	instr, ok := v.(ssa.Instruction)
-	return ok && !slices.Contains(seen, v) && len(seen) < maxContextDepth && slices.ContainsFunc(instr.Operands(nil), func(operand *ssa.Value) bool {
-		return *operand != nil && usesVariable(*operand, variable, append(seen, v))
+	if !ok || seen[v] {
+		return false
+	}
+	seen[v] = true
+	return slices.ContainsFunc(instr.Operands(nil), func(operand *ssa.Value) bool {
+		return *operand != nil && usesVariable(*operand, variable, seen)
 	})
 }
 

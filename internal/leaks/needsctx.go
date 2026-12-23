@@ -25,7 +25,7 @@ var ContextAnalyzer = &analysis.Analyzer{
 	ResultType: reflect.TypeFor[contextNeeds](),
 	Run: func(pass *analysis.Pass) (any, error) {
 		prog := pass.ResultOf[engine.Analyzer].(*engine.Program)
-		n := contextNeeds{pass, prog.SSA.Pkg.Prog, map[*ssa.Function]bool{}, map[*ssa.Function]bool{}}
+		n := contextNeeds{pass, prog.SSA.Pkg.Prog, map[*ssa.Function]bool{}, map[*ssa.Function]bool{}, map[*types.Func][]*types.Func{}}
 		n.find(prog.Funcs, n.known, n.givesContext, func() analysis.Fact { return new(facts.NeedsContext) })
 		n.find(prog.Funcs, n.ignoring, n.usesOnlyValues, func() analysis.Fact { return new(facts.IgnoresContext) })
 		n.exportInterfaces()
@@ -37,7 +37,8 @@ var ContextAnalyzer = &analysis.Analyzer{
 type contextNeeds struct {
 	pass            *analysis.Pass
 	prog            *ssa.Program
-	known, ignoring map[*ssa.Function]bool // the functions of this package that need, or ignore, the context
+	known, ignoring map[*ssa.Function]bool        // the functions of this package that need, or ignore, the context
+	methods         map[*types.Func][]*types.Func // the results of implementations
 }
 
 // find adds the functions for which test is true to set, and exports a fact for each. The result for
@@ -112,7 +113,7 @@ func (n contextNeeds) call(call *ssa.CallCommon) bool {
 			return n.needs(callee)
 		}
 	} else if methods := n.implementations(callee); len(methods) > 0 {
-		return slices.ContainsFunc(methods, n.needs)
+		return n.needs(callee) || slices.ContainsFunc(methods, n.needs)
 	}
 	if n.ignores(callee) {
 		return false
@@ -179,9 +180,17 @@ func (n contextNeeds) usesOnlyValues(fn *ssa.Function) bool {
 	return found && len(fn.Blocks) > 0
 }
 
+// standIn matches the names of types that replace the real implementation, which is in a different
+// package.
+var standIn = regexp.MustCompile(`(?i)noop|nop|mock|fake|stub|mem|test|dummy|null|empty|discard|unimplemented`)
+
 // implementations returns the methods that a call of the interface method can run, from the types of
-// this package and of the packages of the module that it imports.
+// this package and of the packages of the module that it imports. It ignores stand-ins.
 func (n contextNeeds) implementations(method *types.Func) []*types.Func {
+	if known, ok := n.methods[method]; ok {
+		return known
+	}
+	n.methods[method] = nil
 	iface, ok := method.Signature().Recv().Type().Underlying().(*types.Interface)
 	if !ok {
 		return nil
@@ -193,7 +202,7 @@ func (n contextNeeds) implementations(method *types.Func) []*types.Func {
 		}
 		for _, name := range pkg.Scope().Names() {
 			kind, ok := pkg.Scope().Lookup(name).(*types.TypeName)
-			if !ok || types.IsInterface(kind.Type()) || !types.Implements(types.NewPointer(kind.Type()), iface) {
+			if !ok || types.IsInterface(kind.Type()) || standIn.MatchString(name) || !types.Implements(types.NewPointer(kind.Type()), iface) {
 				continue
 			}
 			obj, _, _ := types.LookupFieldOrMethod(kind.Type(), true, method.Pkg(), method.Name())
@@ -202,6 +211,7 @@ func (n contextNeeds) implementations(method *types.Func) []*types.Func {
 			}
 		}
 	}
+	n.methods[method] = out
 	return out
 }
 

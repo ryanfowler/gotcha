@@ -79,6 +79,24 @@ func BadNested(items []item, gone []string) []item {
 	return items
 }
 
+func BadKeepOne(items []item, keep string) []item {
+	for i, it := range items {
+		if !strings.EqualFold(it.name, keep) {
+			items = append(items[:i], items[i+1:]...) // want "a later removal can panic"
+		}
+	}
+	return items
+}
+
+func BadGuard(items []item, mode, target string) []item {
+	for i, it := range items {
+		if mode == target && it.old() {
+			items = append(items[:i], items[i+1:]...) // want "a later removal can panic"
+		}
+	}
+	return items
+}
+
 func GoodBreak(items []item) []item {
 	for i, it := range items {
 		if it.old() {

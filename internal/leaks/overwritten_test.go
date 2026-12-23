@@ -196,6 +196,28 @@ func GoodAnswer(r io.Reader, out chan<- []byte, done <-chan bool) {
 	}
 }
 
+func GoodScannerEach(readers []io.Reader) (lines [][]byte) {
+	for _, r := range readers {
+		s := bufio.NewScanner(r)
+		if s.Scan() {
+			lines = append(lines, s.Bytes())
+		}
+	}
+	return lines
+}
+
+func parseHeader(b []byte) bool { return b[0] == '#' }
+
+func GoodParse(flags []bool) (out [][]byte) {
+	buf := make([]byte, 16)
+	for _, f := range flags {
+		if f && parseHeader(buf) {
+			out = append(out, buf[:8])
+		}
+	}
+	return out
+}
+
 func GoodTargets(rows *sql.Rows, n int) {
 	var u user
 	for rows.Next() {

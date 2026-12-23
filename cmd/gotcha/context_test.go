@@ -51,6 +51,15 @@ func (d *database) Insert(ctx context.Context, name string) error {
 	return err
 }
 
+// Cache has only an implementation for tests in this package.
+type Cache interface {
+	Put(ctx context.Context, name string) error
+}
+
+type NoopCache struct{}
+
+func (NoopCache) Put(ctx context.Context, name string) error { return nil }
+
 func (s *Store) Save(ctx context.Context, name string) error { return s.insert(ctx, name) }
 
 func (s *Store) insert(ctx context.Context, name string) error {
@@ -79,6 +88,11 @@ func good(ctx context.Context, s *store.Store) error {
 func badDB(ctx context.Context, db store.DB) error {
 	<-ctx.Done()
 	return db.Insert(ctx, "a")
+}
+
+func badCache(ctx context.Context, c store.Cache) error {
+	<-ctx.Done()
+	return c.Put(ctx, "a")
 }
 
 func goodDB(ctx context.Context, db store.DB) error {
@@ -116,5 +130,5 @@ func badUnknown(ctx context.Context, s deleter) error {
 }
 `,
 	})
-	checkSymbols(t, "ended-context", "bad", "badDB", "badInterface", "badUnknown")
+	checkSymbols(t, "ended-context", "bad", "badCache", "badDB", "badInterface", "badUnknown")
 }

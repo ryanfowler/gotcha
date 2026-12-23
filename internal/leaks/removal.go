@@ -123,7 +123,7 @@ func (l *indexLoop) replaces(removal *ssa.Call, list ssa.Value) bool {
 		if !ok {
 			break
 		}
-		if (l.list == variable || slices.Contains(variable.Edges, l.list)) && flowsTo(variable, list, nil) && flowsTo(removal, variable, nil) {
+		if (l.list == variable || slices.Contains(variable.Edges, l.list)) && flowsTo(variable, list) && flowsTo(removal, variable) {
 			return true
 		}
 	}
@@ -138,14 +138,19 @@ func (l *indexLoop) replaces(removal *ssa.Call, list ssa.Value) bool {
 }
 
 // flowsTo reports whether variable can have the value v, directly or through other phis.
-func flowsTo(v, variable ssa.Value, seen []ssa.Value) bool {
-	if v == variable {
-		return true
+func flowsTo(v, variable ssa.Value) bool {
+	reached := []ssa.Value{v}
+	for i := 0; i < len(reached); i++ {
+		if reached[i] == variable {
+			return true
+		}
+		for _, ref := range *reached[i].Referrers() {
+			if phi, ok := ref.(*ssa.Phi); ok && !slices.Contains(reached, ssa.Value(phi)) {
+				reached = append(reached, phi)
+			}
+		}
 	}
-	return !slices.Contains(seen, v) && slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
-		phi, ok := ref.(*ssa.Phi)
-		return ok && flowsTo(phi, variable, append(seen, v))
-	})
+	return false
 }
 
 // comparesValues matches the names of functions that compare two values.
@@ -167,23 +172,24 @@ func (l *indexLoop) looksForOne(removal *ssa.Call) bool {
 				compared = []ssa.Value{cond.X, cond.Y}
 			}
 		case *ssa.Call:
-			if callee := calleeOf(&cond.Call); callee != nil && comparesValues.MatchString(callee.Name()) {
+			if callee := calleeOf(&cond.Call); holds && callee != nil && comparesValues.MatchString(callee.Name()) {
 				compared = cond.Call.Args
 				if cond.Call.IsInvoke() {
 					compared = append(compared[:len(compared):len(compared)], cond.Call.Value)
 				}
 			}
 		}
-		found = found || slices.ContainsFunc(compared, func(v ssa.Value) bool {
+		varies := func(v ssa.Value) bool { return l.varies(v, map[ssa.Value]bool{}) }
+		found = found || slices.ContainsFunc(compared, varies) && slices.ContainsFunc(compared, func(v ssa.Value) bool {
 			_, constant := v.(*ssa.Const)
-			return !constant && !l.varies(v, nil)
+			return !constant && !varies(v)
 		})
 	})
 	return found
 }
 
 // varies reports whether v can have a different value in each iteration.
-func (l *indexLoop) varies(v ssa.Value, seen []ssa.Value) bool {
+func (l *indexLoop) varies(v ssa.Value, seen map[ssa.Value]bool) bool {
 	if variable, ok := v.(*ssa.Alloc); ok {
 		return slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
 			store, ok := ref.(*ssa.Store)
@@ -191,15 +197,16 @@ func (l *indexLoop) varies(v ssa.Value, seen []ssa.Value) bool {
 		})
 	}
 	instr, ok := v.(ssa.Instruction)
-	if !ok || !l.body[instr.Block()] || slices.Contains(seen, v) {
+	if !ok || !l.body[instr.Block()] || seen[v] {
 		return false
 	}
+	seen[v] = true
 	switch v.(type) {
 	case *ssa.Phi, *ssa.Next:
 		return true
 	}
 	return slices.ContainsFunc(instr.Operands(nil), func(operand *ssa.Value) bool {
-		return *operand != nil && l.varies(*operand, append(seen, v))
+		return *operand != nil && l.varies(*operand, seen)
 	})
 }
 
