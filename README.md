@@ -112,7 +112,7 @@ packages.
 | `missing-unlock` | `locks` | A mutex acquired in a function and not released on a return path |
 | `cond-wait-unlocked` | `locks` | `sync.Cond.Wait` called without holding its associated mutex |
 | `lock-order-inversion` (opt-in) | `locks` | Two mutexes acquired in opposite orders |
-| `wait-with-lock` (opt-in) | `locks` | A wait for a goroutine while holding a mutex that the goroutine needs |
+| `wait-with-lock` | `locks` | A wait for a goroutine while holding a mutex that the goroutine needs |
 | `lost-map-entry` (opt-in) | `locks` | A new map entry that can replace the entry of another goroutine, because the function released the lock after it found no entry. The changes to the first entry are then lost |
 | `unlocked-access-outlier` (if supported) | `locks` | A field that is accessed without the mutex that most accesses hold, or after the function released the mutex that all writes hold |
 | `protected-data` (if supported) | `locks` | Data that is used after the release of its lock, with a different lock held, or with no lock; a shared object that is changed in place while other code reads it |

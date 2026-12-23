@@ -196,7 +196,7 @@ var Rules = []RuleInfo{
 		"Acquiring two mutexes in opposite orders in different code paths can cause an AB/BA deadlock. Establish a consistent lock acquisition order. The code can be correct if the two paths cannot run at the same time.", OnRequest},
 	{RuleWaitWithLock, ModuleLocks, SeverityError,
 		"Wait for a goroutine while holding a mutex that the goroutine needs",
-		"The function holds the mutex until the goroutine ends, and the goroutine cannot end before it gets the mutex. Release the mutex before the wait.", OnRequest},
+		"The function holds the mutex until the goroutine ends, and the goroutine cannot end before it gets the mutex. Release the mutex before the wait.", ByDefault},
 	{RuleLostMapEntry, ModuleLocks, SeverityWarning,
 		"New map entry can replace the entry that another goroutine made",
 		"The function finds no entry for a key, releases the lock, and then stores a new entry. Two goroutines can do this at the same time. The second store replaces the first entry, and the changes to the first entry are lost. Look for the key again after you take the lock for the store, or hold one lock for the lookup and the store. For a sync.Map, use LoadOrStore. The code can be correct if two goroutines never use the same key.", OnRequest},

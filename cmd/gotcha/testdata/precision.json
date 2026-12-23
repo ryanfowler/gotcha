@@ -199,6 +199,13 @@
         "symbol": "(*Agent).reloadConfig",
         "code": "if err != nil {",
         "why": "The code ignores the error of Replace, and examines the older err, which is always nil here. A failed change of the watched files thus gives no error."
+      },
+      {
+        "rule": "wait-with-lock",
+        "file": "agent/consul/wanfed/pool.go",
+        "symbol": "(*connPool).Close:connPool.mu",
+        "code": "p.reapWg.Wait()",
+        "why": "Close holds mu while it waits for the goroutine of reap. If the timer of reap fires first, reapOnce waits for mu (pool.go:154), so the goroutine does not end and Close does not return."
       }
     ]
   },
