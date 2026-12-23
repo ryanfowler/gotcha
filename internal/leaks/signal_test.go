@@ -12,6 +12,7 @@ func TestMissingSignal(t *testing.T) {
 import (
 	"errors"
 	"log"
+	"net/http"
 	"os"
 	"sync"
 )
@@ -23,7 +24,7 @@ func BadSend() int {
 	go func() {
 		n, err := work()
 		if err != nil {
-			return // want "can return here without a value on ch, and the wait at p.go:21 then blocks forever"
+			return // want "can return here without a value on ch, and the wait at p.go:22 then blocks forever"
 		}
 		ch <- n
 	}()
@@ -711,6 +712,43 @@ func persist(opts ...func(*persistOptions)) {
 
 func GoodGroupInOptions() {
 	go persist()
+}
+
+// GoodServer starts a server, which always gives an error when it returns.
+func GoodServer(h http.Handler) {
+	end := make(chan bool)
+	var err error
+	go func() {
+		err = http.ListenAndServe(":80", h)
+		if err != nil {
+			end <- true
+		}
+	}()
+	<-end
+	log.Print(err)
+}
+
+type pool struct {
+	wg    sync.WaitGroup
+	items []int
+}
+
+// GoodPool counts the items of the pool, and not the goroutines.
+func (p *pool) GoodPool() {
+	p.wg.Add(1)
+	go func() {
+		n, err := work()
+		if err != nil {
+			p.wg.Done()
+			return
+		}
+		p.items = append(p.items, n)
+	}()
+}
+
+func (p *pool) Remove() {
+	p.items = p.items[1:]
+	p.wg.Done()
 }
 `)
 }

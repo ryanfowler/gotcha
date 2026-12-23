@@ -224,6 +224,9 @@ func nilFrom(err ssa.Value, b *ssa.BasicBlock) (from *ssa.BasicBlock, first *ssa
 	for _, pred := range b.Preds {
 		f, ok := factAfter(pred, b)
 		if !ok {
+			if nilSince(err, pred) != nil {
+				return nil, nil // the code also returns the nil error after a step that succeeds
+			}
 			continue
 		}
 		if f.isNilCheck() && !f.holds && sameError(f.x, err) {

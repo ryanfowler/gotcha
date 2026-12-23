@@ -306,6 +306,17 @@ func GoodJoined(url string) error {
 	}
 	return nil
 }
+
+// GoodFlush needs no Flusher.
+func GoodFlush(w io.Writer, data []byte) error {
+	_, err := w.Write(data)
+	if err == nil {
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+	}
+	return err
+}
 `)
 }
 
