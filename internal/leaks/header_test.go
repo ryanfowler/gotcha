@@ -47,6 +47,8 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptrace"
+	"net/textproto"
 
 	"github.com/gin-gonic/gin"
 	"github.com/labstack/echo/v4"
@@ -54,7 +56,7 @@ import (
 
 func BadHeader(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusCreated)
-	w.Header().Set("Content-Type", "text/plain") // want "the client does not get this header: WriteHeader at p.go:15 sent the status code and the headers before"
+	w.Header().Set("Content-Type", "text/plain") // want "the client does not get this header: WriteHeader at p.go:17 sent the status code and the headers before"
 	w.Header().Set("X-Other", "1")
 }
 
@@ -145,10 +147,27 @@ func GoodFailure(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func GoodLateFailure(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(200)
+	if err := json.NewEncoder(w).Encode(1); err != nil {
+		w.WriteHeader(500)
+	}
+}
+
 func GoodEarlyHints(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusEarlyHints)
 	w.Header().Set("Content-Type", "text/plain")
 	w.WriteHeader(http.StatusOK)
+}
+
+func GoodForwardHints(w http.ResponseWriter) *httptrace.ClientTrace {
+	return &httptrace.ClientTrace{
+		Got1xxResponse: func(code int, header textproto.MIMEHeader) error {
+			w.WriteHeader(code)
+			w.Header().Set("Link", "")
+			return nil
+		},
+	}
 }
 
 func GoodTrailer(w http.ResponseWriter, r *http.Request) {

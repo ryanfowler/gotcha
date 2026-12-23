@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/constant"
 	"go/token"
+	"go/types"
 	"slices"
 	"strings"
 
@@ -30,11 +31,13 @@ type headerChange struct {
 	what string
 }
 
+const lateStatus = "this status code"
+
 // checkLateHeaders reports a handler that sets a header or the status code after it sent
 // the response.
 func (c *checker) checkLateHeaders() {
 	for _, fn := range c.prog.Funcs {
-		if c.skip(fn.Pos()) {
+		if c.skip(fn.Pos()) || forwardsHints(fn) {
 			continue
 		}
 		var sent []sentReply
@@ -59,7 +62,7 @@ func (c *checker) checkLateHeaders() {
 		}
 		for _, r := range sent {
 			i := slices.IndexFunc(changes, func(h headerChange) bool {
-				return sameOrigin(h.to, r.to) && engine.Dominates(r.at, h.at) && !afterFailure(h.at, r.at) && !isTrailer(h.key)
+				return sameOrigin(h.to, r.to) && engine.Dominates(r.at, h.at) && !h.afterFailure(r.at) && !isTrailer(h.key)
 			})
 			if i >= 0 {
 				c.reportLateHeader(fn, r, changes[i])
@@ -67,6 +70,14 @@ func (c *checker) checkLateHeaders() {
 			}
 		}
 	}
+}
+
+// forwardsHints reports whether fn has the type of the field Got1xxResponse of an
+// httptrace.ClientTrace. A proxy uses such a function to send a status code of the class
+// 1xx, and then changes the headers for the final response.
+func forwardsHints(fn *ssa.Function) bool {
+	params := fn.Signature.Params()
+	return params.Len() == 2 && types.TypeString(params.At(1).Type(), nil) == "net/textproto.MIMEHeader"
 }
 
 func (c *checker) reportLateHeader(fn *ssa.Function, first sentReply, late headerChange) {
@@ -99,7 +110,7 @@ func headerChangeOf(instr ssa.Instruction) (headerChange, bool) {
 		on := call.Call.Value
 		switch {
 		case callee.Name() == "WriteHeader" && isWriter(on.Type()):
-			change.what = "this status code"
+			change.what = lateStatus
 		case callee.Name() == "SetCookie" && isEchoContext(on.Type()):
 			change.what = "this cookie"
 		default:
@@ -120,7 +131,7 @@ func headerChangeOf(instr ssa.Instruction) (headerChange, bool) {
 	case "(*github.com/gin-gonic/gin.Context).SetCookie", "(*github.com/labstack/echo/v5.Context).SetCookie":
 		change.to, change.what = origin(args[0]), "this cookie"
 	case "(*github.com/gin-gonic/gin.Context).Status":
-		change.to, change.what = origin(args[0]), "this status code"
+		change.to, change.what = origin(args[0]), lateStatus
 	}
 	return change, change.to != nil
 }
@@ -149,11 +160,15 @@ func headerOwner(h ssa.Value) ssa.Value {
 	return nil
 }
 
-// afterFailure reports whether instr runs only if the given call returned an error. The
-// call possibly sent nothing then.
-func afterFailure(instr ssa.Instruction, call ssa.Instruction) bool {
-	for b := instr.Block(); b != nil && b != call.Block(); b = b.Idom() {
-		if len(b.Preds) == 1 && failedCall(b.Preds[0], b) == call {
+// afterFailure reports whether the change runs only if the call that sends the response
+// returned an error: it possibly sent nothing then. For a status code, a failure of a
+// different call counts too. The code cannot tell the client about it in a better way.
+func (h headerChange) afterFailure(call ssa.Instruction) bool {
+	for b := h.at.Block(); b != nil && b != call.Block(); b = b.Idom() {
+		if len(b.Preds) != 1 {
+			continue
+		}
+		if failed := failedCall(b.Preds[0], b); failed == call || failed != nil && h.what == lateStatus {
 			return true
 		}
 	}
