@@ -918,6 +918,16 @@ These rules of this work are opt-in:
   runs, it has 7 findings in 3 projects, and all are real defects: 5 in murex, and 1 each in lark
   and vcfanno. A code search gave 1 more real defect (mediabrowser), and 1 finding in correct
   code (colab-fleet): a loop that stops when no channel has a value. This pattern got a correction.
+- `unlocked-conn-write`: other writes to a websocket connection, a gRPC stream, or a response hold
+  a mutex, and one write does not. In a code search of 1673 files, it has 6 findings, and 4 are
+  real defects in 2 projects and their copies (livekit, smart-home). The first version also reported a goroutine that does
+  all the writes, and the handshake before other code gets the connection. Both patterns got a
+  correction.
+- `unclosed-pipe`: a goroutine can end and not close the writer of its `io.Pipe`. The reader then
+  waits forever. On about 100 projects of a code search it has 4 findings, and all are real
+  defects in 3 projects and one copy (maria-back-me-up, sturdy, wanix). The first version also
+  reported a goroutine that starts the reader only after its last early return (go-algorand). This
+  pattern got a correction.
 
 ### Rules that the user names
 

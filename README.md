@@ -164,12 +164,8 @@ packages.
 | `wait-before-read` | `leaks` | A call of `Wait` or `Run` of an `exec.Cmd` while a goroutine can still read the output from `StdoutPipe` or `StderrPipe`. `Wait` closes the pipe, and the last part of the output is lost |
 | `spin-after-done` (opt-in) | `leaks` | A loop that receives from `ctx.Done()` in a `select` statement and does not stop, for example because `break` stops only the `select` statement. Also a loop that sees that a channel is closed, and continues to receive from it. The loop then runs without a pause |
 | `busy-wait` (opt-in) | `leaks` | A loop that waits for a different goroutine and does not pause, for example a `select` statement with an empty `default` case in a `for` loop. The loop uses a complete CPU |
-<<<<<<< HEAD
-| `outside-transaction` | `leaks` | A write through the database while a transaction of the same database is open. The write stays after a rollback, and it can wait forever for a lock or a connection. The rule knows `database/sql`, sqlx, pgx, and gorm |
-=======
 | `unclosed-pipe` (opt-in) | `leaks` | A goroutine that writes to a pipe of `io.Pipe` and can return without closing it. The reader then waits forever |
-| `outside-transaction` (opt-in) | `leaks` | A write through the database while a transaction of the same database is open. The write stays after a rollback, and it can wait forever for a lock or a connection. The rule knows `database/sql`, sqlx, pgx, and gorm |
->>>>>>> d8f0b3c (unclosed-pipe: a goroutine that can end without closing its pipe)
+| `outside-transaction` | `leaks` | A write through the database while a transaction of the same database is open. The write stays after a rollback, and it can wait forever for a lock or a connection. The rule knows `database/sql`, sqlx, pgx, and gorm |
 | `defer-in-loop` | `leaks` | A `defer` statement inside an unbounded loop (`for {}`, `for range ch`, `for rows.Next()`, `for sc.Scan()`, or `for ctx.Err() == nil`) that accumulates deferred calls |
 
 An opt-in rule finds suspicious code, but the code can be correct. An opt-in
