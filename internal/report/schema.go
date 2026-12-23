@@ -82,6 +82,7 @@ const (
 	RuleUnclosedPipe        = "unclosed-pipe"
 	RuleDrainedReader       = "drained-reader"
 	RuleWaitBeforeReceive   = "wait-before-receive"
+	RuleTypedNil            = "typed-nil-error"
 	RuleDeferredError       = "lost-deferred-error"
 	RuleOutsideTransaction  = "outside-transaction"
 	RuleDeferInLoop         = "defer-in-loop"
@@ -318,6 +319,9 @@ var Rules = []RuleInfo{
 	{RuleDeferredError, ModuleLeaks, SeverityError,
 		"Error that a deferred function assigns after the results are set",
 		"A return statement sets the results of the function before the deferred calls run, and after a panic a result without a name keeps its zero value. A deferred function can change only a named result. The code assigns an error to a local variable in a deferred function, for example after recover, or after a failed Close. No code reads this value: the caller gets a nil error and sees a success after a failure. Give the result a name and assign that name.", OnRequest},
+	{RuleTypedNil, ModuleLeaks, SeverityError,
+		"Error that is not nil because it contains a nil pointer",
+		"An interface is nil only if it contains no type and no value. If the code converts a nil pointer of an error type, such as a *ValidationError, to the type error, the result has a type and is thus not equal to nil. The caller then sees a failure when there is none, and a call of a method of the error can panic. This occurs if a function with the result error returns the result of a function that gives a pointer, or a variable with a pointer type. Declare the result and the variable with the type error, or return nil itself if there is no failure.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},

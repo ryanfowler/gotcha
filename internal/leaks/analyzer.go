@@ -42,6 +42,7 @@
 //   - drained-reader: code reads a stream again after its end;
 //   - wait-before-receive: code waits for goroutines that wait at a send, and receives only later;
 //   - lost-deferred-error: a deferred function assigns an error that the caller does not get;
+//   - typed-nil-error: an error contains a nil pointer, and is then not equal to nil;
 //   - outside-transaction: code writes to a database, and does not use its open transaction;
 //   - defer-in-loop: a defer statement inside an unbounded loop (for {},
 //     for range chan, for rows.Next(), for sc.Scan(), or for ctx.Err() == nil)
@@ -133,14 +134,16 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"drained-reader: code reads a stream again after its end.\n" +
 			"wait-before-receive: code waits for goroutines that wait at a send, and receives only later.\n" +
 			"lost-deferred-error: a deferred function assigns an error that the caller does not get.\n" +
+			"typed-nil-error: an error contains a nil pointer, and is then not equal to nil.\n" +
 			"outside-transaction: code writes to a database, and does not use its open transaction.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
-		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer},
+		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer, NilErrorAnalyzer},
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {
 			c := newChecker(pass, cfg)
 			c.helpers, c.helpersFound = pass.ResultOf[HelperAnalyzer].(helpers), true
 			c.failures = pass.ResultOf[FailureAnalyzer].(failures)
+			c.nilErrors = pass.ResultOf[NilErrorAnalyzer].(nilErrors)
 			if cfg.MarkFile != nil {
 				for _, file := range pass.Files {
 					cfg.MarkFile(pass.Fset.Position(file.Pos()).Filename)
@@ -239,6 +242,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			if cfg.enabled(report.RuleDeferredError) {
 				c.checkDeferredErrors()
 			}
+			if cfg.enabled(report.RuleTypedNil) {
+				c.checkTypedNils()
+			}
 			if cfg.enabled(report.RuleOutsideTransaction) {
 				c.checkTransactions()
 			}
@@ -263,6 +269,7 @@ type checker struct {
 	callers      callers             // see findCallers
 	newFolders   map[*types.Var]bool // see isNewFolder
 	failures     failures
+	nilErrors    nilErrors
 	replies      map[*ssa.Function]reply // see helperReply
 	findings     []report.Finding
 }

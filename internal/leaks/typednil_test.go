@@ -1,0 +1,157 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/ryanfowler/gotcha/internal/leaks"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+func TestTypedNilError(t *testing.T) {
+	runRule(t, report.RuleTypedNil, `package p
+
+import "errors"
+
+type fieldError struct{ name string }
+
+func (e *fieldError) Error() string { return e.name }
+
+type list []error
+
+func (l list) Error() string { return "" }
+
+func check(name string) *fieldError {
+	if name == "" {
+		return &fieldError{"name"}
+	}
+	return nil
+}
+
+func checkAll(name string) (int, *fieldError) {
+	if name == "" {
+		return 0, &fieldError{"name"}
+	}
+	return 1, nil
+}
+
+func always(name string) *fieldError { return &fieldError{name} }
+
+func BadReturn(name string) error {
+	return check(name) // want "check can return nil, and an error that contains a nil .fieldError is not equal to nil, so the caller sees a failure"
+}
+
+func BadVariable(names []string) error {
+	var err *fieldError
+	for _, name := range names {
+		if name == "" {
+			err = &fieldError{name}
+		}
+	}
+	return err // want "the variable can be nil, and an error that contains a nil"
+}
+
+func BadList(names []string) error {
+	var errs list
+	for _, name := range names {
+		if name == "" {
+			errs = append(errs, errors.New("name"))
+		}
+	}
+	return errs // want "contains a nil list is not equal to nil"
+}
+
+func BadCompare(name string) {
+	var err error
+	if err = check(name); err != nil { // want "so a comparison with nil then finds a failure"
+		println("fails")
+	}
+}
+
+func BadNamed(name string) (n int, err error) {
+	n, err = checkAll(name)
+	return n, err // want "checkAll can return nil"
+}
+
+func GoodGuard(name string) error {
+	if err := check(name); err != nil {
+		return err
+	}
+	return nil
+}
+
+func GoodEarly(name string) error {
+	err := check(name)
+	if err == nil {
+		return nil
+	}
+	return err
+}
+
+func GoodLen(names []string) error {
+	var errs list
+	for _, name := range names {
+		if name == "" {
+			errs = append(errs, errors.New("name"))
+		}
+	}
+	if len(errs) == 0 {
+		return nil
+	}
+	return errs
+}
+
+func GoodAlways(name string) error { return always(name) }
+
+func GoodOther(name string) error {
+	n, err := checkAll(name)
+	if n == 0 {
+		return err
+	}
+	return nil
+}
+
+func GoodPointer(name string) *fieldError { return check(name) }
+
+func GoodLogged(name string) { log(check(name)) }
+
+func log(error) {}
+`)
+}
+
+// TestTypedNilOfPackage checks an error pointer that a function of a different package gives.
+func TestTypedNilOfPackage(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"errs/errs.go": `package errs
+
+type Error struct{ Code int }
+
+func (e *Error) Error() string { return "" }
+
+func Check(code int) *Error {
+	if code == 200 {
+		return nil
+	}
+	return New(code)
+}
+
+func New(code int) *Error { return &Error{code} }
+`,
+		"p/p.go": `package p
+
+import "errs"
+
+func Bad(code int) error {
+	return errs.Check(code) // want "Check can return nil, and an error that contains a nil .errs.Error"
+}
+
+func Good(code int) error { return errs.New(code) }
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analysistest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleTypedNil: true}}), "p")
+}
