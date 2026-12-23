@@ -18,6 +18,7 @@ type timer struct {
 	// ctx is the context whose end starts the goroutine. It is nil if the
 	// time starts the goroutine, after delay.
 	ctx, delay ssa.Value
+	call       *ssa.Call // the call that makes the timer
 }
 
 // afterFunc returns the timer that a call makes, and nil for any other
@@ -41,13 +42,13 @@ func (c *checker) afterFunc(call *ssa.Call) *timer {
 			}
 			args = args[1:]
 		}
-		return &timer{fn: args[1], delay: args[0]}
+		return &timer{call: call, fn: args[1], delay: args[0]}
 	}
 	switch m.Pkg().Path() {
 	case "time":
-		return &timer{fn: args[1], delay: args[0]}
+		return &timer{call: call, fn: args[1], delay: args[0]}
 	case "context":
-		return &timer{fn: args[1], ctx: args[0]}
+		return &timer{call: call, fn: args[1], ctx: args[0]}
 	}
 	return nil
 }
@@ -76,10 +77,16 @@ func isClockAfterFunc(sig *types.Signature) bool {
 		types.TypeString(sig.Params().At(0).Type(), nil) == "time.Duration"
 }
 
-// isParked reports whether the timer does not fire while the program
-// runs: the duration is a constant of a year or more. Such code starts the
-// timer later, with Reset.
+// isParked reports whether the timer does not fire after the call that makes
+// it. Such code starts the timer later, with Reset. The duration is a constant
+// of a year or more, or the code stops the timer directly:
+//
+//	d.timer = time.AfterFunc(d.limit, d.clean)
+//	d.timer.Stop()
 func (t *timer) isParked() bool {
+	if name, of := nextMethod(t.call); t.ctx == nil && name == "Stop" && types.Identical(of.Type(), t.call.Type()) {
+		return true
+	}
 	d, ok := t.delay.(*ssa.Const)
 	return ok && d.Value != nil && d.Int64() >= int64(365*24*time.Hour)
 }
@@ -128,14 +135,30 @@ func (t *timer) startsAgain(y access) bool {
 	if _, ok := t.delay.(*ssa.Const); !ok {
 		return false
 	}
-	instrs := y.at.Block().Instrs
-	for _, instr := range instrs[slices.Index(instrs, y.at)+1:] {
-		if call, ok := instr.(*ssa.Call); ok {
-			m := calledFunc(&call.Call)
-			return m != nil && m.Signature().Recv() != nil && (m.Name() == "Reset" || m.Name() == "Stop")
+	m, _ := nextMethod(y.at)
+	return m == "Reset" || m == "Stop"
+}
+
+// nextMethod returns the name and the receiver of the method that the next call after
+// instr in its block runs. The name is "" if there is no such call, or if it runs a
+// function.
+func nextMethod(instr ssa.Instruction) (string, ssa.Value) {
+	instrs := instr.Block().Instrs
+	for _, next := range instrs[slices.Index(instrs, instr)+1:] {
+		call, ok := next.(*ssa.Call)
+		if !ok {
+			continue
 		}
+		m := calledFunc(&call.Call)
+		switch {
+		case m == nil || m.Signature().Recv() == nil:
+			return "", nil
+		case call.Call.IsInvoke():
+			return m.Name(), call.Call.Value
+		}
+		return m.Name(), call.Call.Args[0]
 	}
-	return false
+	return "", nil
 }
 
 // canBeDone reports whether a context can be done before the function that

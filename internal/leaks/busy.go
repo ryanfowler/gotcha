@@ -147,7 +147,7 @@ func isMutexCall(call *ssa.Call) bool {
 func (c *checker) checkEmptyLoops(fn *ssa.Function) {
 	loops := 0
 	for _, b := range fn.Blocks {
-		if !unreachableBlock(b) && len(b.Instrs) == 1 && len(b.Succs) == 1 && b.Succs[0] == b {
+		if len(b.Instrs) == 1 && len(b.Succs) == 1 && b.Succs[0] == b && !unreachableBlock(b) && !afterFault(b) {
 			loops++
 		}
 	}
@@ -167,6 +167,33 @@ func (c *checker) checkEmptyLoops(fn *ssa.Function) {
 		}
 		return true
 	})
+}
+
+// afterFault reports whether the code reads memory through a constant nil pointer before
+// the block b. Code does this to stop the program, and a loop then tells the compiler
+// that the function does not return:
+//
+//	_ = *(*byte)(nil)
+//	for {
+//	}
+func afterFault(b *ssa.BasicBlock) bool {
+	for ; b != nil; b = b.Idom() {
+		for _, instr := range b.Instrs {
+			var addr ssa.Value
+			switch x := instr.(type) {
+			case *ssa.UnOp:
+				if x.Op == token.MUL {
+					addr = x.X
+				}
+			case *ssa.Store:
+				addr = x.Addr
+			}
+			if null, ok := addr.(*ssa.Const); ok && null.IsNil() {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (c *checker) reportBusyWait(fn *ssa.Function, wait idle) {
