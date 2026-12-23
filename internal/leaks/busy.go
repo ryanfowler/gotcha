@@ -59,6 +59,7 @@ func idleIteration(hdr *ssa.BasicBlock) (idle, bool) {
 		return idle{}, false
 	}
 	var out idle
+	again := false
 	seen := map[*ssa.BasicBlock]bool{hdr: true}
 	for queue := []*ssa.BasicBlock{hdr}; len(queue) > 0; queue = queue[1:] {
 		b := queue[0]
@@ -77,21 +78,16 @@ func idleIteration(hdr *ssa.BasicBlock) (idle, bool) {
 			}
 		}
 		for _, succ := range b.Succs {
-			if succ != hdr && body[succ] && !seen[succ] && engine.SelectedCase(b, succ) == nil {
+			switch {
+			case engine.SelectedCase(b, succ) != nil || !body[succ]:
+			case succ == hdr:
+				again = true
+				if changesVariable(b, hdr) {
+					return idle{}, false
+				}
+			case !seen[succ]:
 				seen[succ] = true
 				queue = append(queue, succ)
-			}
-		}
-	}
-	again := false
-	for i, pred := range hdr.Preds {
-		if !seen[pred] {
-			continue
-		}
-		again = true
-		for _, instr := range hdr.Instrs {
-			if phi, ok := instr.(*ssa.Phi); ok && phi.Edges[i] != phi {
-				return idle{}, false
 			}
 		}
 	}
@@ -99,6 +95,16 @@ func idleIteration(hdr *ssa.BasicBlock) (idle, bool) {
 		out.pos = out.choice.Pos()
 	}
 	return out, again && out.pos.IsValid()
+}
+
+// changesVariable reports whether a variable of the loop with the header hdr can have a new
+// value after the block from.
+func changesVariable(from, hdr *ssa.BasicBlock) bool {
+	i := slices.Index(hdr.Preds, from)
+	return slices.ContainsFunc(hdr.Instrs, func(instr ssa.Instruction) bool {
+		phi, ok := instr.(*ssa.Phi)
+		return ok && phi.Edges[i] != phi
+	})
 }
 
 // isInert reports whether instr has no effect that a later iteration can see, and does not
