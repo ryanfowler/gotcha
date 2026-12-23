@@ -64,7 +64,7 @@ func repeats(instr ssa.Instruction) bool {
 // the same time: a guard can come before instr, or instr is for tests, or instr
 // does nothing after a sync.Once.
 func (g guards) protect(instr ssa.Instruction) bool {
-	if onlyInTests(instr) || claimed(instr) || reserved(instr) || setByOnce(instr) {
+	if onlyInTests(instr) || claimed(instr) || reserved(instr, 0) || setByOnce(instr) {
 		return true
 	}
 	for _, at := range g {
@@ -127,7 +127,7 @@ func claimed(instr ssa.Instruction) bool {
 //	if !s.tryStart() {
 //		return
 //	}
-func reserved(instr ssa.Instruction) bool {
+func reserved(instr ssa.Instruction, depth int) bool {
 	found := false
 	engine.Conditions(instr, func(branch *ssa.If, holds bool) {
 		call, ok := branch.Cond.(*ssa.Call)
@@ -135,35 +135,18 @@ func reserved(instr ssa.Instruction) bool {
 			return
 		}
 		callee := call.Call.StaticCallee()
-		found = callee != nil && callee.Pkg == instr.Parent().Pkg && setsFreeFlag(callee)
+		found = callee != nil && callee.Pkg == instr.Parent().Pkg && reserves(callee, depth)
 	})
 	return found
 }
 
-// setsFreeFlag reports whether fn returns true only after it set a flag to true under a lock, and only if the flag
-// was false.
-func setsFreeFlag(fn *ssa.Function) bool {
-	var lock ssa.Instruction
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			if call, ok := instr.(*ssa.Call); ok && lock == nil {
-				if callee := call.Call.StaticCallee(); callee != nil && callee.String() == "(*sync.Mutex).Lock" || callee != nil && callee.String() == "(*sync.RWMutex).Lock" {
-					lock = instr
-				}
-			}
-		}
-	}
-	if lock == nil {
-		return false
-	}
-	var sets []*ssa.Store
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			if store, ok := instr.(*ssa.Store); ok && isTrue(store.Val) && engine.Dominates(lock, store) && wasFree(store) {
-				sets = append(sets, store)
-			}
-		}
-	}
+// maxReserveDepth is the number of functions that reserves follows.
+const maxReserveDepth = 2
+
+// reserves reports whether fn returns true only after it, or a function that it calls, set a flag to true under a
+// lock, and only if the flag was false.
+func reserves(fn *ssa.Function, depth int) bool {
+	sets := setsFreeFlag(fn)
 	gives := false
 	for _, b := range fn.Blocks {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
@@ -177,14 +160,41 @@ func setsFreeFlag(fn *ssa.Function) bool {
 		if !ok || result.Value == nil {
 			return false
 		}
-		if isTrue(result) {
-			gives = true
-			if !slices.ContainsFunc(sets, func(store *ssa.Store) bool { return engine.Dominates(store, ret) }) {
-				return false
-			}
+		if !isTrue(result) {
+			continue
+		}
+		gives = true
+		if !slices.ContainsFunc(sets, func(store *ssa.Store) bool { return engine.Dominates(store, ret) }) &&
+			(depth == maxReserveDepth || !reserved(ret, depth+1)) {
+			return false
 		}
 	}
 	return gives
+}
+
+// setsFreeFlag returns the instructions of fn that set a flag to true under a lock, if the flag was false.
+func setsFreeFlag(fn *ssa.Function) (sets []*ssa.Store) {
+	var lock ssa.Instruction
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if call, ok := instr.(*ssa.Call); ok && lock == nil {
+				if callee := call.Call.StaticCallee(); callee != nil && callee.String() == "(*sync.Mutex).Lock" || callee != nil && callee.String() == "(*sync.RWMutex).Lock" {
+					lock = instr
+				}
+			}
+		}
+	}
+	if lock == nil {
+		return nil
+	}
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if store, ok := instr.(*ssa.Store); ok && isTrue(store.Val) && engine.Dominates(lock, store) && wasFree(store) {
+				sets = append(sets, store)
+			}
+		}
+	}
+	return sets
 }
 
 // wasFree reports whether store runs only if its variable was false.

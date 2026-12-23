@@ -735,8 +735,16 @@ func (s *server) isRunning() bool {
 	return s.running
 }
 
-func (s *server) startRun(w http.ResponseWriter, r *http.Request) {
+func (s *server) begin(w http.ResponseWriter) bool {
 	if !s.tryStart() {
+		w.WriteHeader(http.StatusConflict)
+		return false
+	}
+	return true
+}
+
+func (s *server) startRun(w http.ResponseWriter, r *http.Request) {
+	if !s.begin(w) {
 		return
 	}
 	s.runs++

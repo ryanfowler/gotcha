@@ -240,7 +240,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo) {
 	for _, site := range fi.Calls {
 		c := call{Caller: id, Async: site.Async, Again: repeats(site.Instr), Locked: passes || site.Held.MayHold()}
 		if site.Async {
-			c.Joined, c.Guarded = joins(site.Instr), reserved(site.Instr)
+			c.Joined, c.Guarded = joins(site.Instr), reserved(site.Instr, 0)
 			c.Single = s.flags.single(fi, site.Instr, site.Instr.Common().StaticCallee())
 		} else {
 			c.Last = ifLastUser(site.Instr)
