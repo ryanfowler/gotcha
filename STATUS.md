@@ -12,8 +12,8 @@ code near zero.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
 - `unlocked-access-outlier` and `protected-data` now run by default, but a default run
-  reports only the findings that the whole program supports. `shutdown-without-wait` also runs by
-  default. The other opt-in rules stay opt-in.
+  reports only the findings that the whole program supports. `shutdown-without-wait`,
+  `use-before-error-check`, and `reply-after-error` also run by default. The other opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -586,7 +586,20 @@ or the main function returns first. It has 20 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 20 was in correct code (5%), and that pattern got a correction.
 
-Seven rules of this work are opt-in:
+Two more rules now also run by default:
+
+- `use-before-error-check`: the code uses a response, a connection, or a similar value before
+  it examines the error, or ignores the error. The rule also knows a function that gives nil
+  with each error. It has 25 reviewed findings from 12 projects of the first runs, and all are
+  real defects.
+- `reply-after-error`: a handler sends an error, and then continues, because a return
+  statement is missing. On 362 projects of the earlier first runs that contain a handler or a
+  similar pattern, 302 gave a complete report. With the finding in tailscale, the rule has 21
+  reviewed findings from 14 projects, and all are real defects. Examples are a handler of
+  tailscale that changes the preferences after it sends the status 501, and a handler of
+  dst-admin-go that completes the first setup after it refuses the request.
+
+These rules of this work are opt-in:
 
 - `wait-with-lock`: a function holds a mutex while it waits for a goroutine that needs the
   same mutex. It has one finding in the local corpus, a real deadlock in consul
@@ -604,9 +617,6 @@ Seven rules of this work are opt-in:
   findings, and both are real defects (Backhaul and rreading-glasses). It needs more
   findings before it can become a default.
 
-- `use-before-error-check`: the code uses a response, a connection, or a similar value before
-  it examines the error. The first runs gave 14 findings from 8 projects, and all are real
-  defects. It needs 20 findings before it can become a default.
 - `use-after-cancel`: the code cancels a context, and then uses or returns a response, a
   result set, or a stream that needs it. On about 150 projects that contain such calls, on 200 unseen
   projects, and on tailscale, it has 10 findings, and all are real defects.
@@ -614,6 +624,14 @@ Seven rules of this work are opt-in:
   contain a similar pattern, and 108 of them gave a result. After corrections, it has 5
   findings, and all are real defects (2 in clickhouse-backup, and 1 each in go-hass-agent,
   venus, and kubernetes). The same analysis now also finds more calls for `shutdown-without-wait`.
+- `spin-after-done`: a loop sees the end of its context, or the close of its channel, and does
+  not stop. On the same 362 projects, and on 9 local projects, it has 6 findings that are real
+  defects: 1 in azure-storage-azcopy, 2 in dataplaneapi (the loop closes a channel two times,
+  and the second close panics), 2 in tinkerbell, and 1 in an example of prometheus. The 2
+  loops of tinkerbell spin only if other code closes the watcher. The first version also had 5
+  findings in correct code, and each got a correction: a call that makes a new stream
+  (kubeskoop, 2), and a different case that stops the loop a short time later (moby,
+  VictoriaMetrics, aidea-server).
 
 ### Rules that the user names
 

@@ -95,11 +95,12 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"reply-after-error: a handler sends an error, and then continues.\n" +
 			"spin-after-done: a loop sees the end of a context, and does not stop.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
-		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer},
+		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer},
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {
 			c := newChecker(pass, cfg)
 			c.helpers, c.helpersFound = pass.ResultOf[HelperAnalyzer].(helpers), true
+			c.failures = pass.ResultOf[FailureAnalyzer].(failures)
 			if cfg.MarkFile != nil {
 				for _, file := range pass.Files {
 					cfg.MarkFile(pass.Fset.Position(file.Pos()).Filename)
@@ -156,6 +157,7 @@ type checker struct {
 	// helpersFound is true if helpers has each function that the package calls.
 	helpersFound bool
 	closed       []types.Type // the elements of the channels that the package can close; see closes
+	failures     failures
 	replies      map[*ssa.Function]reply // see helperReply
 	findings     []report.Finding
 }

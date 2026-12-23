@@ -18,3 +18,11 @@ func (h *Helper) String() string {
 	}
 	return "helper(" + h.Resource + ")"
 }
+
+// NilWithError is the fact that the first result of a function is nil each time that the
+// function gives an error.
+type NilWithError struct{}
+
+func (*NilWithError) AFact() {}
+
+func (*NilWithError) String() string { return "nil with an error" }
