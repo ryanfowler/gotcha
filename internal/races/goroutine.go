@@ -1227,7 +1227,7 @@ func (c *checker) onlyBefore(s *summary, g spawn, y access) bool {
 //	var results chan int
 //	if len(jobs) > 0 {
 //		results = make(chan int)
-//		go work(&results)
+//		go func() { results <- work() }()
 //	}
 //	if results == nil {
 //		results = make(chan int) // does not run after the start of g

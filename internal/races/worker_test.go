@@ -589,6 +589,15 @@ func BadOther(limit time.Duration, dial func(), other *time.Timer) *client {
 	return c
 }
 
+// BadSameField stops the timer in the same field of a different object.
+func BadSameField(limit time.Duration, dial func(), other *client) *client {
+	c := &client{limit: limit}
+	c.timer = time.AfterFunc(c.limit, func() { c.connect() }) // want "c.timer is written"
+	other.timer.Stop()
+	c.dial = dial // want "c.dial is written"
+	return c
+}
+
 func Bad(limit time.Duration, dial func()) *client {
 	c := &client{limit: limit}
 	c.timer = time.AfterFunc(c.limit, func() { c.connect() }) // want "c.timer is written"

@@ -131,6 +131,9 @@ func (a *acquisition) addUnknown(instr ssa.Instruction, scope *phiScope) {
 // requiresError reports whether a test fails at the call if a gave no error, as in
 //
 //	require.Error(t, err)
+//
+// The functions of package assert do not stop the test. But a leak in a test that failed is
+// of no interest.
 func (a *acquisition) requiresError(call *ssa.Call) bool {
 	callee := call.Call.StaticCallee()
 	if a.err == nil || callee == nil || callee.Object() == nil || callee.Object().Pkg() == nil {

@@ -161,17 +161,40 @@ func nextMethod(instr ssa.Instruction) (string, ssa.Value) {
 	return "", nil
 }
 
-// holds reports whether v is the result of call, or a load from the variable to which
-// the block of call stores the result.
+// holds reports whether v is the result of call, or a load of the variable to which the
+// code stored the result before in the same block.
 func holds(v ssa.Value, call *ssa.Call) bool {
 	if v == call {
 		return true
 	}
 	load, ok := v.(*ssa.UnOp)
-	return ok && isLoad(load) && slices.ContainsFunc(*call.Referrers(), func(ref ssa.Instruction) bool {
-		store, ok := ref.(*ssa.Store)
-		return ok && store.Val == call && store.Block() == load.Block() && sameCell(store.Addr, load.X)
-	})
+	if !ok || !isLoad(load) || load.Block() != call.Block() {
+		return false
+	}
+	instrs := load.Block().Instrs
+	for _, instr := range slices.Backward(instrs[:slices.Index(instrs, ssa.Instruction(load))]) {
+		if store, ok := instr.(*ssa.Store); ok && sameAddress(store.Addr, load.X) {
+			return store.Val == call
+		}
+	}
+	return false
+}
+
+// sameAddress reports whether two addresses in one block are surely of the same variable: a
+// field of the same object, also if the code loads the pointer to the object two times.
+func sameAddress(a, b ssa.Value) bool {
+	if a == b {
+		return true
+	}
+	switch x := a.(type) {
+	case *ssa.FieldAddr:
+		y, ok := b.(*ssa.FieldAddr)
+		return ok && x.Field == y.Field && sameAddress(x.X, y.X)
+	case *ssa.UnOp:
+		y, ok := b.(*ssa.UnOp)
+		return ok && isLoad(x) && isLoad(y) && sameAddress(x.X, y.X)
+	}
+	return false
 }
 
 // canBeDone reports whether a context can be done before the function that
