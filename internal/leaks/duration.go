@@ -118,6 +118,11 @@ func sourceName(v ssa.Value) string {
 	if _, ok := types.Unalias(v.Type()).(*types.Named); ok {
 		return ""
 	}
+	return variableName(v)
+}
+
+// variableName returns the name of the variable or field that v comes from, or an empty text.
+func variableName(v ssa.Value) string {
 	switch x := v.(type) {
 	case *ssa.Convert:
 		return sourceName(x.X)
@@ -129,6 +134,8 @@ func sourceName(v ssa.Value) string {
 		return x.Name()
 	case *ssa.Alloc:
 		return x.Comment
+	case *ssa.Phi:
+		return x.Comment
 	case *ssa.FreeVar:
 		return x.Name()
 	case *ssa.FieldAddr:
@@ -139,7 +146,7 @@ func sourceName(v ssa.Value) string {
 		return x.X.Type().Underlying().(*types.Struct).Field(x.Field).Name()
 	case *ssa.UnOp:
 		if x.Op == token.MUL {
-			return sourceName(x.X)
+			return variableName(x.X)
 		}
 	}
 	return ""

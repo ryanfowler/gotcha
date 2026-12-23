@@ -18,82 +18,91 @@ const (
 
 // Rule identifiers.
 const (
-	RuleUnlockedFieldAccess = "unlocked-field-access"
-	RuleUnlockedOutlier     = "unlocked-access-outlier"
-	RuleWriteUnderRLock     = "write-under-rlock"
-	RuleProtectedData       = "protected-data"
-	RuleMapAfterUnlock      = "map-use-after-unlock"
-	RuleSelfDeadlock        = "self-deadlock"
-	RuleLockOrder           = "lock-order-inversion"
-	RuleWaitWithLock        = "wait-with-lock"
-	RuleLostMapEntry        = "lost-map-entry"
-	RuleConnWrite           = "unlocked-conn-write"
-	RuleMismatchedUnlock    = "mismatched-unlock"
-	RuleDoubleUnlock        = "double-unlock"
-	RuleMissingUnlock       = "missing-unlock"
-	RuleCondWaitUnlocked    = "cond-wait-unlocked"
-	RuleUintptrSafepoint    = "uintptr-safepoint"
-	RuleUnsafeAlign         = "unsafe-align"
-	RuleAtomicAlign32       = "atomic-align-32"
-	RuleReadonlyMutation    = "readonly-mutation"
-	RuleLegacyHeader        = "legacy-header"
-	RuleCgoNestedPtr        = "cgo-nested-ptr"
-	RuleGoroutineRace       = "goroutine-race"
-	RuleRequestRace         = "request-race"
-	RuleLazyInitRace        = "lazy-init-race"
-	RuleCloseRace           = "close-send-race"
-	RuleDoubleClose         = "double-close"
-	RuleSendAfterClose      = "send-after-close"
-	RuleMixedAtomic         = "mixed-atomic-access"
-	RuleTestEnd             = "test-use-after-end"
-	RuleTestFatal           = "test-fatal-in-goroutine"
-	RuleWGAddInGoroutine    = "wg-add-in-goroutine"
-	RuleWGAddAfterGo        = "wg-add-after-go"
-	RulePoolUseAfterPut     = "pool-use-after-put"
-	RulePoolAfterFailure    = "pool-put-after-failed-request"
-	RulePackageAppend       = "append-to-package-slice"
-	RuleWriteAfterCopy      = "write-through-shallow-copy"
-	RuleGoroutineLeak       = "goroutine-leak"
-	RuleMissingSignal       = "missing-signal"
-	RuleShutdownWait        = "shutdown-without-wait"
-	RuleRequestUse          = "request-use-after-return"
-	RuleHTTPBodyLeak        = "http-body-leak"
-	RuleResourceLeak        = "resource-leak"
-	RuleEarlyUse            = "use-before-error-check"
-	RuleUseAfterError       = "use-after-error"
-	RuleAfterCancel         = "use-after-cancel"
-	RuleEndedContext        = "ended-context"
-	RuleReplyAfterError     = "reply-after-error"
-	RuleHeaderAfterReply    = "header-after-reply"
-	RuleWaitBeforeRead      = "wait-before-read"
-	RuleIterationError      = "unchecked-iteration-error"
-	RuleCommitError         = "unchecked-commit-error"
-	RuleStaleError          = "stale-error-check"
-	RuleNilError            = "nil-error-return"
-	RuleNilUse              = "nil-error-use"
-	RuleShadowedError       = "shadowed-error"
-	RuleOnceError           = "lost-once-error"
-	RuleUnflushedWriter     = "unflushed-writer"
-	RuleMissingTruncate     = "missing-truncate"
-	RuleTransportPerCall    = "transport-per-call"
-	RuleShortRead           = "short-read"
-	RuleSpinAfterDone       = "spin-after-done"
-	RuleBusyWait            = "busy-wait"
-	RuleUnclosedPipe        = "unclosed-pipe"
-	RuleDrainedReader       = "drained-reader"
-	RuleWaitBeforeReceive   = "wait-before-receive"
-	RuleTrimCutset          = "trim-cutset"
-	RuleUnitlessDuration    = "unitless-duration"
-	RuleDeferredNilError    = "deferred-nil-error"
-	RuleLostResult          = "lost-result"
-	RuleLostFieldWrite      = "lost-field-write"
-	RuleAtomicCheck         = "atomic-check-then-set"
-	RuleOverwrittenElement  = "overwritten-element"
-	RuleRemovalInLoop       = "removal-in-loop"
-	RuleTypedNil            = "typed-nil-error"
-	RuleDeferredError       = "lost-deferred-error"
-	RuleOutsideTransaction  = "outside-transaction"
-	RuleDeferInLoop         = "defer-in-loop"
+	RuleUnlockedFieldAccess  = "unlocked-field-access"
+	RuleUnlockedOutlier      = "unlocked-access-outlier"
+	RuleWriteUnderRLock      = "write-under-rlock"
+	RuleProtectedData        = "protected-data"
+	RuleMapAfterUnlock       = "map-use-after-unlock"
+	RuleSelfDeadlock         = "self-deadlock"
+	RuleLockOrder            = "lock-order-inversion"
+	RuleWaitWithLock         = "wait-with-lock"
+	RuleLostMapEntry         = "lost-map-entry"
+	RuleConnWrite            = "unlocked-conn-write"
+	RuleMismatchedUnlock     = "mismatched-unlock"
+	RuleDoubleUnlock         = "double-unlock"
+	RuleMissingUnlock        = "missing-unlock"
+	RuleCondWaitUnlocked     = "cond-wait-unlocked"
+	RuleUintptrSafepoint     = "uintptr-safepoint"
+	RuleUnsafeAlign          = "unsafe-align"
+	RuleAtomicAlign32        = "atomic-align-32"
+	RuleReadonlyMutation     = "readonly-mutation"
+	RuleLegacyHeader         = "legacy-header"
+	RuleCgoNestedPtr         = "cgo-nested-ptr"
+	RuleGoroutineRace        = "goroutine-race"
+	RuleRequestRace          = "request-race"
+	RuleLazyInitRace         = "lazy-init-race"
+	RuleCloseRace            = "close-send-race"
+	RuleDoubleClose          = "double-close"
+	RuleSendAfterClose       = "send-after-close"
+	RuleMixedAtomic          = "mixed-atomic-access"
+	RuleTestEnd              = "test-use-after-end"
+	RuleTestFatal            = "test-fatal-in-goroutine"
+	RuleWGAddInGoroutine     = "wg-add-in-goroutine"
+	RuleWGAddAfterGo         = "wg-add-after-go"
+	RulePoolUseAfterPut      = "pool-use-after-put"
+	RulePoolAfterFailure     = "pool-put-after-failed-request"
+	RulePackageAppend        = "append-to-package-slice"
+	RuleWriteAfterCopy       = "write-through-shallow-copy"
+	RuleGoroutineLeak        = "goroutine-leak"
+	RuleMissingSignal        = "missing-signal"
+	RuleShutdownWait         = "shutdown-without-wait"
+	RuleRequestUse           = "request-use-after-return"
+	RuleHTTPBodyLeak         = "http-body-leak"
+	RuleResourceLeak         = "resource-leak"
+	RuleEarlyUse             = "use-before-error-check"
+	RuleUseAfterError        = "use-after-error"
+	RuleAfterCancel          = "use-after-cancel"
+	RuleEndedContext         = "ended-context"
+	RuleReplyAfterError      = "reply-after-error"
+	RuleHeaderAfterReply     = "header-after-reply"
+	RuleWaitBeforeRead       = "wait-before-read"
+	RuleIterationError       = "unchecked-iteration-error"
+	RuleCommitError          = "unchecked-commit-error"
+	RuleStaleError           = "stale-error-check"
+	RuleNilError             = "nil-error-return"
+	RuleNilUse               = "nil-error-use"
+	RuleShadowedError        = "shadowed-error"
+	RuleOnceError            = "lost-once-error"
+	RuleUnflushedWriter      = "unflushed-writer"
+	RuleMissingTruncate      = "missing-truncate"
+	RuleTransportPerCall     = "transport-per-call"
+	RuleShortRead            = "short-read"
+	RuleSpinAfterDone        = "spin-after-done"
+	RuleBusyWait             = "busy-wait"
+	RuleUnclosedPipe         = "unclosed-pipe"
+	RuleDrainedReader        = "drained-reader"
+	RuleWaitBeforeReceive    = "wait-before-receive"
+	RuleCommandWithArguments = "command-with-arguments"
+	RuleSwappedErrorTarget   = "swapped-error-target"
+	RuleRandomMissesLast     = "random-misses-last"
+	RuleLostFraction         = "lost-fraction"
+	RuleOtherSliceSort       = "other-slice-sort"
+	RuleCopyToEmpty          = "copy-to-empty"
+	RuleAppendAfterZeros     = "append-after-zeros"
+	RuleDecimalFileMode      = "decimal-file-mode"
+	RuleTimeLayout           = "time-layout"
+	RuleTrimCutset           = "trim-cutset"
+	RuleUnitlessDuration     = "unitless-duration"
+	RuleDeferredNilError     = "deferred-nil-error"
+	RuleLostResult           = "lost-result"
+	RuleLostFieldWrite       = "lost-field-write"
+	RuleAtomicCheck          = "atomic-check-then-set"
+	RuleOverwrittenElement   = "overwritten-element"
+	RuleRemovalInLoop        = "removal-in-loop"
+	RuleTypedNil             = "typed-nil-error"
+	RuleDeferredError        = "lost-deferred-error"
+	RuleOutsideTransaction   = "outside-transaction"
+	RuleDeferInLoop          = "defer-in-loop"
 )
 
 // Module names, as used by the -enable and -disable flags.
@@ -344,7 +353,7 @@ var Rules = []RuleInfo{
 		"The variable of a range loop, the result of a map lookup, and a receiver that is not a pointer are copies of a struct. The code writes a field of the copy, and no code reads the copy after that. The element, the map, or the object of the caller keeps the old value, so the change is lost. Write to the element itself, as in items[i].done = true, store the copy again, or use a pointer.", ByDefault},
 	{RuleLostResult, ModuleLeaks, SeverityError,
 		"Unused result of a function that only makes a new value",
-		"The function does not change its input. It gives a new value, and this code drops the value, so the call has no effect. Examples are req.WithContext(ctx), t.Add(d), an append whose result no code reads, and a zerolog event without Msg or Send. Use the result: assign it, return it, or call the function that completes the work.", OnRequest},
+		"The function does not change its input. It gives a new value, and this code drops the value, so the call has no effect. Examples are req.WithContext(ctx), t.Add(d), an append whose result no code reads, and a zerolog event without Msg or Send. Use the result: assign it, return it, or call the function that completes the work.", ByDefault},
 	{RuleDeferredNilError, ModuleLeaks, SeverityError,
 		"Deferred call that gets the error too early, so the error is always nil",
 		"A defer statement computes the arguments of the call immediately, and not when the function returns. This error is always nil at the defer statement, so the deferred call does not see an error that occurs later. It then, for example, commits a transaction or records a success after a failure. Put the call in a function literal, as in defer func() { finish(err) }(), or give the call a pointer to the error.", ByDefault},
@@ -354,6 +363,33 @@ var Rules = []RuleInfo{
 	{RuleTrimCutset, ModuleLeaks, SeverityError,
 		"Set of characters that looks like a prefix or a suffix",
 		"strings.TrimLeft, strings.TrimRight, and the same functions of the package bytes remove all the characters of a set, and not a text. For example, strings.TrimRight(name, \".json\") changes person.json to per. Use strings.TrimPrefix or strings.TrimSuffix.", ByDefault},
+	{RuleTimeLayout, ModuleLeaks, SeverityError,
+		"Time layout with a wrong element",
+		"The elements of a layout are the parts of one fixed time: Mon Jan 2 15:04:05 2006. This layout has an element that means something else, or that means nothing. For example, 03 is the hour of a 12-hour clock, so 15:00 becomes 03:00 if the layout has no PM. Use the elements of the package time, or a constant such as time.DateTime.", ByDefault},
+	{RuleDecimalFileMode, ModuleLeaks, SeverityError,
+		"Decimal number as a file mode",
+		"The digits of a file mode are octal. Without a 0 at the start, 644 is a decimal number, and it is equal to the octal mode 1204. The file then has wrong permissions: for example, the owner cannot read it. Write 0644 or 0o644.", OnRequest},
+	{RuleAppendAfterZeros, ModuleLeaks, SeverityError,
+		"Loop that appends to a slice of empty elements",
+		"make([]T, n) gives a slice with n empty elements, and append adds the new elements after them. The result starts with n empty elements that no code sets. Use make([]T, 0, n), or set the elements by their index.", OnRequest},
+	{RuleCopyToEmpty, ModuleLeaks, SeverityError,
+		"Copy to a slice without elements",
+		"copy copies only as many elements as the shorter slice has. The target has the length 0, so the call copies nothing, although the slice can have a capacity. Use make([]T, len(source)), slices.Clone, or append.", OnRequest},
+	{RuleOtherSliceSort, ModuleLeaks, SeverityError,
+		"Sort that compares the elements of a different slice",
+		"The function argument of sort.Slice gets the present indexes of two elements of the slice that the call sorts. The elements of a different slice do not move, so the function compares wrong elements, and the result has a wrong order. Compare the elements of the slice that the call sorts, or use slices.SortFunc.", OnRequest},
+	{RuleLostFraction, ModuleLeaks, SeverityError,
+		"Integer division that removes a necessary fraction",
+		"The division of two integers has an integer result. A conversion to float64 after the division does not bring back the fraction. Thus math.Ceil and math.Round have no effect, and a percentage is 0 or a multiple of 100. Convert the numbers before the division, or multiply before you divide.", OnRequest},
+	{RuleRandomMissesLast, ModuleLeaks, SeverityError,
+		"Random index that never selects the last element",
+		"Functions such as rand.Intn(n) give a number from 0 to n-1. With the argument len(list)-1, the number is never the index of the last element. If the list has one element, the argument is 0, and the function panics. Use rand.Intn(len(list)).", ByDefault},
+	{RuleSwappedErrorTarget, ModuleLeaks, SeverityError,
+		"Arguments of errors.Is in the wrong order",
+		"errors.Is(err, target) examines err and each error that err wraps. In the wrong order, it examines the fixed error, which wraps nothing. The call is then false for each error that wraps the fixed error. Give the error of the call as the first argument.", ByDefault},
+	{RuleCommandWithArguments, ModuleLeaks, SeverityError,
+		"Name of a program that contains the arguments",
+		"exec.Command does not use a shell. Its first argument is the name of one program, and spaces are a part of the name. A text such as \"git status\" thus names a program that does not exist, and the command always fails. Give each argument separately.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},

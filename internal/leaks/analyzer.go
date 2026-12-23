@@ -51,6 +51,15 @@
 //   - deferred-nil-error: a deferred call gets an error variable before the code assigns the error;
 //   - unitless-duration: a number without a unit, or in a different unit, that the code uses as a number of nanoseconds;
 //   - trim-cutset: a call of strings.TrimLeft or strings.TrimRight with a text that looks like a prefix or a suffix;
+//   - time-layout: a time layout with a wrong element, such as 03 without PM;
+//   - decimal-file-mode: a file mode with decimal digits, such as 644 and not 0644;
+//   - append-after-zeros: a loop that appends to a slice which already has empty elements;
+//   - copy-to-empty: a call of copy whose target has no elements;
+//   - other-slice-sort: a sort whose function compares the elements of a different slice;
+//   - lost-fraction: an integer division that removes a fraction which the code needs;
+//   - random-misses-last: a random index that never selects the last element;
+//   - swapped-error-target: a call of errors.Is with its arguments in the wrong order;
+//   - command-with-arguments: a name of a program that contains the arguments;
 //   - outside-transaction: code writes to a database, and does not use its open transaction;
 //   - defer-in-loop: a defer statement inside an unbounded loop (for {},
 //     for range chan, for rows.Next(), for sc.Scan(), or for ctx.Err() == nil)
@@ -151,6 +160,15 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"deferred-nil-error: a deferred call gets an error variable before the code assigns the error.\n" +
 			"unitless-duration: a number without a unit, or in a different unit, that the code uses as a number of nanoseconds.\n" +
 			"trim-cutset: a call of strings.TrimLeft or strings.TrimRight with a text that looks like a prefix or a suffix.\n" +
+			"time-layout: a time layout with a wrong element, such as 03 without PM.\n" +
+			"decimal-file-mode: a file mode with decimal digits, such as 644 and not 0644.\n" +
+			"append-after-zeros: a loop that appends to a slice which already has empty elements.\n" +
+			"copy-to-empty: a call of copy whose target has no elements.\n" +
+			"other-slice-sort: a sort whose function compares the elements of a different slice.\n" +
+			"lost-fraction: an integer division that removes a fraction which the code needs.\n" +
+			"random-misses-last: a random index that never selects the last element.\n" +
+			"swapped-error-target: a call of errors.Is with its arguments in the wrong order.\n" +
+			"command-with-arguments: a name of a program that contains the arguments.\n" +
 			"outside-transaction: code writes to a database, and does not use its open transaction.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
 		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer, NilErrorAnalyzer, ContextAnalyzer},
@@ -285,6 +303,33 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleTrimCutset) {
 				c.checkCutsets()
+			}
+			if cfg.enabled(report.RuleTimeLayout) {
+				c.checkTimeLayouts()
+			}
+			if cfg.enabled(report.RuleDecimalFileMode) {
+				c.checkFileModes()
+			}
+			if cfg.enabled(report.RuleAppendAfterZeros) {
+				c.checkAppendAfterZeros()
+			}
+			if cfg.enabled(report.RuleCopyToEmpty) {
+				c.checkEmptyCopies()
+			}
+			if cfg.enabled(report.RuleOtherSliceSort) {
+				c.checkOtherSliceSorts()
+			}
+			if cfg.enabled(report.RuleLostFraction) {
+				c.checkLostFractions()
+			}
+			if cfg.enabled(report.RuleRandomMissesLast) {
+				c.checkRandomIndexes()
+			}
+			if cfg.enabled(report.RuleSwappedErrorTarget) {
+				c.checkSwappedErrors()
+			}
+			if cfg.enabled(report.RuleCommandWithArguments) {
+				c.checkCommandNames()
 			}
 			if cfg.enabled(report.RuleOutsideTransaction) {
 				c.checkTransactions()

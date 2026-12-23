@@ -18,7 +18,8 @@ code near zero.
   `nil-error-return`, `short-read`, `wait-before-read`, `lost-once-error`, `missing-signal`,
   `use-after-cancel`, `request-use-after-return`, `wait-with-lock`, `nil-error-use`, `use-after-error`,
   `missing-truncate`, `outside-transaction`, `spin-after-done`, `unflushed-writer`, `drained-reader`,
-  `lost-deferred-error`, `overwritten-element`, `ended-context`, `deferred-nil-error`, `lost-field-write`, `trim-cutset`, and `unitless-duration` also run by default. The other
+  `lost-deferred-error`, `overwritten-element`, `ended-context`, `deferred-nil-error`, `lost-field-write`, `trim-cutset`,
+  `unitless-duration`, `lost-result`, `time-layout`, `random-misses-last`, and `swapped-error-target` also run by default. The other
   opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
@@ -692,6 +693,18 @@ function of a parser for every combination of callbacks. It now examines a funct
 combinations, and the analysis of the project needs 44 seconds. No function of the corpus gets to this
 limit.
 
+A nineteenth first run used 200 other projects. The analysis gave a report for 181 of them. The default rules
+have 220 findings in 65 projects. The review covered all findings of the rare rules, and samples of the frequent
+ones. It found 5 findings in correct code, and all 4 patterns got a correction:
+
+- `header-after-reply`: a proxy restores the headers after a status code of the class 1xx (kamal-proxy).
+- `missing-signal`: a `WaitGroup` counts the resources of a pool, and not the goroutines (puddle, 2 findings).
+- `missing-signal`: a goroutine gives its signal only after an error, but `http.ListenAndServe` always returns an
+  error (think).
+- `nil-error-return`: a successful write calls `Flush` only if the writer has this method (grpchan).
+
+1 more finding of `goroutine-race` is not certain: a window that the user closes early (cpak).
+
 `resource-leak` also knows the connections, clients, and cursors of common packages, such as
 gRPC, WebSocket, SSH, AMQP, etcd, and MongoDB. On 24 local projects and 84 projects of the
 earlier first runs, these resources gave 31 findings. The rule now knows the correct code of
@@ -732,7 +745,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Twenty-eight more rules now also run by default:
+Thirty-two more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -837,9 +850,30 @@ Twenty-eight more rules now also run by default:
   functions remove a set of characters. The rule has 25 findings in 18 projects of a code search, and all give a
   wrong result for some names: `strings.TrimRight(name, ".git")` changes `digit.git` to `d`. The reviewed
   projects have no finding.
+- `lost-result`: code calls a function that only makes a new value, and drops the value. A code search gave 28
+  projects with a similar pattern, and the rule has 18 real defects in 6 of them. All are logs that the
+  code never writes: `WithError` of logrus without a level, or an event of zerolog without `Msg`. Later runs
+  gave 7 more real defects in 2 projects: infra does not write the errors of a commit to its log, and focalboard
+  drops conditions and a limit of its database queries, because a query of squirrel does not change. The first
+  version also reported code that only keeps imports in use, and a parameter that no code reads
+  (noitastats). Both patterns got a correction, and also a method that changes an event which the code writes later
+  (traefik), and a list that is only unused code (vault). The compiler or `go vet` finds most of the
+  other examples, such as a dropped result of `append` or `fmt.Errorf`.
+- `time-layout`: a layout of the package `time` has a wrong element. On candidates of a code search, the rule has
+  49 findings in 34 projects. 48 are real defects: most use `03` for the hour without `PM`, so 15:00 becomes 03:00.
+  Examples are doctl, avd-generator, and the data that terraform-provider-ucloud gives to its user. 1 is an
+  example of a book that shows the result on purpose. The reviewed projects have no finding.
+- `swapped-error-target`: code calls `errors.Is` with its arguments in the wrong order. On candidates of a code
+  search, the rule has 268 findings in 56 projects, and all that the review covered (2 of each project) are real
+  defects. Most of them are `errors.Is(sql.ErrNoRows, err)`. The call is correct only while no code adds a text to
+  the error. The reviewed projects have no finding.
+- `random-misses-last`: code gets a random index with `rand.Intn(len(list)-1)`. On candidates of a code search, the
+  rule has 41 findings in 33 projects, and all are real defects: the code never selects the last element. For a
+  list with one element the call panics, for example for a pool with one connection (stellar-gateway). The rule
+  ignores a list that comes from `strings.Split`, because its last element is often empty.
 - `unitless-duration`: code gives a number without a unit, or in a different unit, to a function or a field of
-  the standard library that needs a duration. On candidates of a code search, the rule has 29 findings in
-  25 projects, and all are real defects. Most of them are an HTTP client whose requests always fail
+  the standard library that needs a duration. On candidates of code searches, the rule has 136 findings in
+  116 projects. 1 is deliberate and has a comment that says so (rancher), and all others are real defects. Most of them are an HTTP client whose requests always fail
   (`http.Client{Timeout: 30}`), or a server that does not wait at its shutdown
   (`context.WithTimeout(ctx, 5)`). The reviewed projects have 1 finding: a test of kubernetes waits 5
   nanoseconds and not 5 seconds. The first version also reported a number with its own type (traefik). This
@@ -1002,6 +1036,24 @@ files or data in memory from the package. A run on unseen projects found these 3
 
 These rules of this work are opt-in:
 
+- `decimal-file-mode`: code gives a decimal number as a file mode, as in `os.WriteFile(name, data, 644)`. On
+  candidates of a code search, the rule has 15 findings in 14 projects, and all are real defects. It needs more
+  findings before it can become a default.
+- `append-after-zeros`: a loop appends to a slice that `make` filled with empty elements. In the nineteenth first
+  run, the rule has 4 findings in 3 projects (bitfinex-api-go, go-ycsb, and src-cli), and all are real defects.
+  A code search gave 2 more (datadog-api-client-go and myply).
+  The reviewed projects have 1: kubernetes compares each topology of a storage class with empty ones first.
+- `copy-to-empty`: code copies to a slice without elements. The only finding is in consul: `AllowedLogLevels`
+  always returns nil, but no code calls it now.
+- `other-slice-sort`: the function argument of `sort.Slice` compares the elements of a different slice. The rule has
+  12 findings in 11 projects. 9 are real defects, for example in metallb, goa, and matrixcube, and in go-nfsd,
+  which sorts numbers to lock them in one order. 3 sort by random bytes to mix a text. This pattern got a
+  correction.
+- `lost-fraction`: code divides two integers, and then needs the fraction. It has 2 real defects: minio
+  gives 0 as the utilization of a disk that is not full, and p3o loses the last page.
+- `command-with-arguments`: code gives a complete command as the name of a program. It has 1 real defect
+  (meteor). The first version also reported a program whose name has a space (music-caster). This pattern got a
+  correction.
 - `lost-map-entry`: a function finds no entry for a key, releases the lock, and then stores
   a new entry without a second lookup. The entry of another goroutine, with its changes, is
   then lost. On 18 mature projects it has 1 finding, a real defect in syncthing
@@ -1059,13 +1111,6 @@ These rules of this work are opt-in:
   two goroutines call the function at the same time. The comment of one method (blast) forbids this. The first
   version also reported a method whose callers hold the lock (bigbluebutton), and a flag that does not
   protect the goroutine (grpc-go). Both patterns got a correction.
-- `lost-result`: code calls a function that only makes a new value, and drops the value. A code search gave 28
-  projects with a similar pattern, and the rule has 18 real defects in 6 of them. All are logs that the
-  code never writes: `WithError` of logrus without a level, or an event of zerolog without `Msg`. The first
-  version also reported code that only keeps imports in use, and a parameter that no code reads
-  (noitastats). Both patterns got a correction, and also a method that changes an event which the code writes later
-  (traefik), and a list that is only unused code (vault). The compiler or `go vet` finds most of the
-  other examples, such as a dropped result of `append` or `fmt.Errorf`.
 
 `use-after-error` no longer reports a check for an error that the call never gives, such as
 `sql.ErrNoRows` from `Query` (ThinLineRadio), or `os.IsExist` for `os.Stat` (goSearch).

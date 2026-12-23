@@ -110,7 +110,7 @@ func (c *checker) checkMissingDone(fn *ssa.Function, start *ssa.Go, doneIn map[*
 			}
 		}
 	}
-	if done != nil && !addsSometimes(start, done) && !addsItself(start, done) {
+	if done != nil && !addsSometimes(start, done) && !addsItself(start, done) && !c.doneElsewhere(goFn, done) {
 		// The code that gets the struct can call Done.
 		for _, store := range stores {
 			if groupOf(store.Val, start) == groupOf(done.Common().Args[0], start) {
@@ -119,6 +119,48 @@ func (c *checker) checkMissingDone(fn *ssa.Function, start *ssa.Go, doneIn map[*
 		}
 		c.reportMissing(fn, start, goFn, signals, done.Common().Args[0], token.NoPos, "WaitGroup.Done")
 	}
+}
+
+// doneElsewhere reports whether a function that is not a goroutine calls Done on the field of done. The group
+// then counts objects, such as the resources of a pool, and not only goroutines.
+func (c *checker) doneElsewhere(goFn *ssa.Function, done ssa.CallInstruction) bool {
+	field, ok := variableOf(done.Common().Args[0]).(*ssa.FieldAddr)
+	if !ok {
+		return false
+	}
+	return slices.ContainsFunc(c.prog.Funcs, func(fn *ssa.Function) bool {
+		// The function of a goroutine usually defers the call.
+		return fn != goFn && fn.Parent() == nil && slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+			return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+				call, ok := instr.(*ssa.Call)
+				return ok && isWaitGroupCall(&call.Call, "Done") && sameStorage(variableOf(call.Call.Args[0]), field)
+			})
+		}) && !c.runsAsGoroutine(fn, maxGoroutineCalls)
+	})
+}
+
+// maxGoroutineCalls is the largest number of calls that runsAsGoroutine follows.
+const maxGoroutineCalls = 3
+
+// runsAsGoroutine reports whether the package calls fn only in go statements, in function literals, and in
+// functions that run only as a goroutine. depth is the number of calls to follow.
+func (c *checker) runsAsGoroutine(fn *ssa.Function, depth int) bool {
+	called := false
+	for _, caller := range c.prog.Funcs {
+		for _, b := range caller.Blocks {
+			for _, instr := range b.Instrs {
+				call, ok := instr.(ssa.CallInstruction)
+				if !ok || call.Common().StaticCallee() != fn {
+					continue
+				}
+				if _, start := instr.(*ssa.Go); !start && caller.Parent() == nil && (depth == 0 || !c.runsAsGoroutine(caller, depth-1)) {
+					return false
+				}
+				called = true
+			}
+		}
+	}
+	return called
 }
 
 // passesOn reports whether other code can get the struct that has the field. If the
@@ -289,7 +331,7 @@ func (c *checker) reportMissing(fn *ssa.Function, start *ssa.Go, goFn *ssa.Funct
 			nilEdges = append(nilEdges, edgesIfNil(goFn, goFn.Params[i])...)
 		}
 	}
-	skipped := slices.Concat(nilEdges, edgesIfUnset(start, goFn))
+	skipped := slices.Concat(nilEdges, edgesIfUnset(start, goFn), edgesAfterServe(goFn))
 	blocked := func(from, to *ssa.BasicBlock) bool { return slices.Contains(skipped, edge{from, to}) }
 	for _, b := range goFn.Blocks {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
@@ -341,6 +383,49 @@ func edgesIfNil(fn *ssa.Function, v ssa.Value) []edge {
 		}
 	}
 	return edges
+}
+
+// edgesAfterServe returns the edges that fn takes only if a function such as http.ListenAndServe gives no
+// error. These functions always give an error when they return.
+func edgesAfterServe(fn *ssa.Function) []edge {
+	var edges []edge
+	for _, b := range fn.Blocks {
+		for _, succ := range b.Succs {
+			f, ok := factAfter(b, succ)
+			if !ok || !f.isNilCheck() || !f.holds {
+				continue
+			}
+			if call, ok := lastValue(f.x).(*ssa.Call); ok && alwaysFails(&call.Call) {
+				edges = append(edges, edge{b, succ})
+			}
+		}
+	}
+	return edges
+}
+
+// lastValue returns the value that v loads, if the block of v stores this value before the load. Otherwise, it
+// returns v.
+func lastValue(v ssa.Value) ssa.Value {
+	load, ok := v.(*ssa.UnOp)
+	if !ok || load.Op != token.MUL {
+		return v
+	}
+	for _, instr := range load.Block().Instrs {
+		if instr == ssa.Instruction(load) {
+			break
+		}
+		if store, ok := instr.(*ssa.Store); ok && store.Addr == load.X {
+			v = store.Val
+		}
+	}
+	return v
+}
+
+// alwaysFails reports whether call runs an HTTP server. Such a call gives an error each time it returns.
+func alwaysFails(call *ssa.CallCommon) bool {
+	callee := call.StaticCallee()
+	return isServerMethod(call, serveMethods...) ||
+		callee != nil && callee.Pkg != nil && callee.Pkg.Pkg.Path() == "net/http" && slices.Contains(serveMethods, callee.Name())
 }
 
 // endsWithFailure reports whether the last call of the returning block b is a helper that
