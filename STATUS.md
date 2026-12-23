@@ -755,13 +755,14 @@ Fifteen more rules now also run by default:
   defect too. Examples are the credentials file of a leaf node of nats-server and the DNS server
   of consul. The rule also knows functions such as `errors.Wrap` of `github.com/pkg/errors`, which
   give nil for a nil error. It now also reports one condition that examines both, as in
-  `if err != nil || resp.StatusCode != 200 { return nil, err }`. With this form, the rule has 52
-  more findings from 27 projects of a code search, and 2 in kubernetes. All are real defects. Some
-  of these projects are forks and have the same defect.
+  `if err != nil || resp.StatusCode != 200 { return nil, err }`. With this form, the rule has 80
+  more findings from 42 projects of a code search, and 2 in kubernetes. 1 is in correct code: a
+  function of astonish returns nil if it finds no entry. Some of these projects are forks and have
+  the same defect.
 - `nil-error-use`: the code describes a failure with an error that is nil. A call of `err.Error()`
   then panics, and a message contains `%!w(<nil>)` or `<nil>` in place of the cause. The rule has
-  16 findings from 16 projects of a code search, and 19 in 9 of the reviewed projects. All are
-  true. In 15 of the 35, only the text of the message is wrong. Two calls in consul and the
+  19 findings from 19 projects of a code search, and 19 in 9 of the reviewed projects. All are
+  true. In 18 of the 38, only the text of the message is wrong. Two calls in consul and the
   authentication of radius and michman can panic. In tailscale, bbolt, syncthing, and vault, the
   log gets the wrong variable, and the real cause is lost. The first version also reported
   `if err != nil || port < 0` with the verb `%w`. The rule no longer reports such a condition for
