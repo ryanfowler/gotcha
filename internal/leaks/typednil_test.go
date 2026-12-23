@@ -139,6 +139,47 @@ func GoodWrap() error {
 func GoodWrapNew() error { return wrap(errors.New("a")) }
 
 func work() error { return nil }
+
+func GoodCount(names []string) error {
+	var err *fieldError
+	n := 0
+	for _, name := range names {
+		if name == "" {
+			err = &fieldError{name}
+			n++
+		}
+	}
+	if n == 0 {
+		return nil
+	}
+	return err
+}
+
+func BadInverted(name string) error {
+	err := check(name)
+	if err == nil {
+		return err // want "check can return nil"
+	}
+	return nil
+}
+
+func first(ok bool) *fieldError {
+	if ok {
+		return second(false)
+	}
+	return nil
+}
+
+func second(ok bool) *fieldError {
+	if ok {
+		return first(false)
+	}
+	return second(true)
+}
+
+func BadRecursive(ok bool) error {
+	return second(ok) // want "second can return nil"
+}
 `)
 }
 

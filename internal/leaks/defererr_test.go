@@ -59,7 +59,7 @@ func BadShadow() (err error) {
 	if f, err := os.Create("a"); err == nil {
 		defer func() {
 			if cerr := f.Close(); cerr != nil {
-				err = cerr // want "assigns err after"
+				err = cerr // want "this err is an inner variable that hides the result with the same name"
 			}
 		}()
 	}
@@ -139,6 +139,36 @@ func GoodOuter() (err error) {
 	if e := run(); e != nil {
 		return e
 	}
+	return err
+}
+
+// GoodLoop reads the error of the deferred call that ran before.
+func GoodLoop(files []*os.File) error {
+	var err error
+	for _, f := range files {
+		defer func() {
+			if err != nil {
+				log.Println(err)
+			}
+			if cerr := f.Close(); cerr != nil {
+				err = cerr
+			}
+		}()
+	}
+	return nil
+}
+
+func BadAfterRecover(f *os.File) error {
+	var err error
+	defer func() {
+		if r := recover(); r != nil {
+			log.Println(r)
+		}
+		if cerr := f.Close(); cerr != nil {
+			err = cerr // want "assigns err after the function has set its results"
+		}
+	}()
+	err = work()
 	return err
 }
 

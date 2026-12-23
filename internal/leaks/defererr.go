@@ -51,7 +51,8 @@ func (c *checker) checkDeferredError(fn *ssa.Function, deferred *ssa.Defer) {
 		if !ok || !isError(variable.Type().(*types.Pointer).Elem()) || isNamedResult(fn, variable) || !onlyReadBy(variable, literal) {
 			continue
 		}
-		if store := lostStore(literal.Fn.(*ssa.Function).FreeVars[i]); store != nil {
+		again := engine.Reaches(deferred, deferred, never, nil)
+		if store := lostStore(literal.Fn.(*ssa.Function).FreeVars[i], again); store != nil {
 			c.reportDeferredError(fn, deferred, variable, store)
 			return
 		}
@@ -100,8 +101,9 @@ func onlyStores(fv *ssa.FreeVar) bool {
 
 // lostStore returns an assignment of an error to fv that no code in the function literal reads,
 // or nil. It ignores an assignment that always runs and does not depend on fv, such as
-// err = file.Close(): often, the author ignores this error on purpose.
-func lostStore(fv *ssa.FreeVar) *ssa.Store {
+// err = file.Close(): often, the author ignores this error on purpose. again tells that a loop defers
+// the literal more than one time, so that a later call can read the value.
+func lostStore(fv *ssa.FreeVar, again bool) *ssa.Store {
 	var stores []*ssa.Store
 	var loads []ssa.Instruction
 	for _, ref := range *fv.Referrers() {
@@ -118,6 +120,9 @@ func lostStore(fv *ssa.FreeVar) *ssa.Store {
 			return nil
 		}
 	}
+	if again && len(loads) > 0 {
+		return nil
+	}
 	i := slices.IndexFunc(stores, func(store *ssa.Store) bool {
 		if isNilConst(store.Val) || store.Block() == store.Parent().Blocks[0] && len(loads) == 0 {
 			return false
@@ -133,12 +138,17 @@ func lostStore(fv *ssa.FreeVar) *ssa.Store {
 func (c *checker) reportDeferredError(fn *ssa.Function, deferred *ssa.Defer, variable *ssa.Alloc, store *ssa.Store) {
 	name := variable.Comment
 	when := "after the function has set its results"
-	if recovers(store.Parent()) {
+	if afterRecover(store) {
 		when = "after a panic, and the function then returns a nil error"
+	}
+	fix := fmt.Sprintf("%s is not a named result, so the caller does not get this error; declare the result as (%s error)", name, name)
+	results := fn.Signature.Results()
+	if results.At(results.Len()-1).Name() == name {
+		fix = fmt.Sprintf("this %s is an inner variable that hides the result with the same name, so the caller does not get this error; assign the result", name)
 	}
 	c.emit(fn, report.RuleDeferredError, store.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
 		"the caller does not get the error that a deferred function assigns",
-		fmt.Sprintf("this deferred function assigns %s %s; %s is not a named result, so the caller does not get this error; declare the result as (%s error)", name, when, name, name),
+		fmt.Sprintf("this deferred function assigns %s %s; %s", name, when, fix),
 		[]report.Evidence{
 			{Pos: variable.Pos(), Label: name + " is a local variable, not a named result"},
 			{Pos: deferred.Pos(), Label: "the deferred function runs after the return statement or the panic"},
@@ -146,16 +156,18 @@ func (c *checker) reportDeferredError(fn *ssa.Function, deferred *ssa.Defer, var
 		})
 }
 
-// recovers reports whether fn calls recover.
-func recovers(fn *ssa.Function) bool {
-	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
-		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
-			call, ok := instr.(*ssa.Call)
-			if !ok {
-				return false
-			}
+// afterRecover reports whether store runs only if recover gave a value.
+func afterRecover(store *ssa.Store) bool {
+	found := false
+	engine.Conditions(store, func(branch *ssa.If, _ bool) {
+		compare, ok := branch.Cond.(*ssa.BinOp)
+		if !ok {
+			return
+		}
+		if call, ok := compare.X.(*ssa.Call); ok {
 			builtin, ok := call.Call.Value.(*ssa.Builtin)
-			return ok && builtin.Name() == "recover"
-		})
+			found = found || ok && builtin.Name() == "recover"
+		}
 	})
+	return found
 }

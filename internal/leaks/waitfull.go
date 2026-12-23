@@ -348,18 +348,30 @@ func iterations(instr, birth ssa.Instruction) int {
 	return n
 }
 
-// closesBefore reports whether each iteration that runs instr closes a channel before it.
+// closesBefore reports whether each iteration that runs instr closes the same channel before it.
 func closesBefore(instr ssa.Instruction, body map[*ssa.BasicBlock]bool) bool {
 	for b := range body {
 		for _, x := range b.Instrs {
 			if call, ok := x.(*ssa.Call); ok && engine.Dominates(call, instr) {
-				if builtin, ok := call.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "close" {
+				if builtin, ok := call.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "close" && !changesIn(call.Call.Args[0], body) {
 					return true
 				}
 			}
 		}
 	}
 	return false
+}
+
+// changesIn reports whether ch can be a different channel in each iteration of a loop.
+func changesIn(ch ssa.Value, body map[*ssa.BasicBlock]bool) bool {
+	if load, ok := ch.(*ssa.UnOp); ok && load.Op == token.MUL {
+		if field, ok := load.X.(*ssa.FieldAddr); ok {
+			return changesIn(field.X, body)
+		}
+		ch = load.X // a variable
+	}
+	made, ok := ch.(ssa.Instruction)
+	return ok && body[made.Block()]
 }
 
 // limitOf returns how many times a loop runs instr before the branch at the end of the block test

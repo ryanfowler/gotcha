@@ -36,9 +36,18 @@ var NilErrorAnalyzer = &analysis.Analyzer{
 	ResultType: reflect.TypeFor[nilErrors](),
 	Run: func(pass *analysis.Pass) (any, error) {
 		n := nilErrors{pass, map[*ssa.Function]bool{}}
-		for _, fn := range pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs {
-			if obj, ok := fn.Object().(*types.Func); ok && n.gives(fn) && obj.Origin() == obj {
-				pass.ExportObjectFact(obj, new(facts.NilPointerError))
+		// The result of a function can come from other functions, which can also call it. Thus the
+		// search continues until it finds no new function.
+		for found := true; found; {
+			found = false
+			for _, fn := range pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs {
+				if n.known[fn] || !n.returnsNil(fn) {
+					continue
+				}
+				n.known[fn], found = true, true
+				if obj, ok := fn.Object().(*types.Func); ok && obj.Origin() == obj {
+					pass.ExportObjectFact(obj, new(facts.NilPointerError))
+				}
 			}
 		}
 		return n, nil
@@ -52,23 +61,31 @@ type nilErrors struct {
 }
 
 func (n nilErrors) gives(fn *ssa.Function) bool {
-	if gives, ok := n.known[fn]; ok {
-		return gives
+	if origin := fn.Origin(); origin != nil {
+		fn = origin
 	}
-	n.known[fn] = false // for a function that calls itself
+	obj, ok := fn.Object().(*types.Func)
+	if !ok || obj.Pkg() == n.pass.Pkg {
+		return n.known[fn]
+	}
+	gives, ok := n.known[fn]
+	if !ok {
+		gives = obj.Pkg() != nil && n.pass.ImportObjectFact(obj.Origin(), new(facts.NilPointerError))
+		n.known[fn] = gives
+	}
+	return gives
+}
+
+// returnsNil reports whether a return statement of fn can give a nil pointer of an error type.
+func (n nilErrors) returnsNil(fn *ssa.Function) bool {
 	results := fn.Signature.Results()
 	if results.Len() == 0 || !isErrorPointer(results.At(results.Len()-1).Type()) {
 		return false
 	}
-	if obj, ok := fn.Object().(*types.Func); ok && obj.Pkg() != n.pass.Pkg {
-		n.known[fn] = obj.Pkg() != nil && n.pass.ImportObjectFact(obj.Origin(), new(facts.NilPointerError))
-		return n.known[fn]
-	}
-	n.known[fn] = slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		return ok && b != fn.Recover && n.source(engine.ReturnedValue(ret, len(ret.Results)-1), ret, nil) != nil
+		return ok && b != fn.Recover && n.source(engine.ReturnedValue(ret, len(ret.Results)-1), ret, map[ssa.Value]bool{}) != nil
 	})
-	return n.known[fn]
 }
 
 // isErrorPointer reports whether t is a type that implements error, and can be nil, but is not an
@@ -83,8 +100,8 @@ func isErrorPointer(t types.Type) bool {
 
 // source returns the value that makes v nil when at runs: the constant nil, or the call of a
 // function that can give nil. It returns nil if the code examines v before.
-func (n nilErrors) source(v ssa.Value, at ssa.Instruction, seen []ssa.Value) ssa.Value {
-	if slices.Contains(seen, v) || examines(at, v) {
+func (n nilErrors) source(v ssa.Value, at ssa.Instruction, seen map[ssa.Value]bool) ssa.Value {
+	if seen[v] || examines(at, v) {
 		return nil
 	}
 	switch x := v.(type) {
@@ -93,11 +110,12 @@ func (n nilErrors) source(v ssa.Value, at ssa.Instruction, seen []ssa.Value) ssa
 			return x
 		}
 	case *ssa.ChangeType:
-		return n.source(x.X, at, append(seen, v))
+		return n.source(x.X, at, seen)
 	case *ssa.Phi:
+		seen[v] = true
 		for i, edge := range x.Edges {
 			from := x.Block().Preds[i]
-			if found := n.source(edge, from.Instrs[len(from.Instrs)-1], append(seen, v)); found != nil {
+			if found := n.source(edge, from.Instrs[len(from.Instrs)-1], seen); found != nil {
 				return found
 			}
 		}
@@ -150,17 +168,26 @@ func isUnexamined(err ssa.Value, at ssa.Instruction) bool {
 var makesError = regexp.MustCompile(`(?i)err|^(new|wrap|with|cause|join|failure)`)
 
 // examines reports whether at runs only for one result of a condition that uses v, a different
-// result of the same call, or a value that a call makes from v, such as its length.
+// result of the same call, or a value that a call makes from v, such as its length. The condition can
+// also use a variable that the code sets together with v, such as a counter. A condition that shows
+// that v is nil does not count.
 func examines(at ssa.Instruction, v ssa.Value) bool {
 	result, isResult := v.(*ssa.Extract)
 	related := func(x ssa.Value) bool {
-		other, ok := x.(*ssa.Extract)
-		return x == v || ok && isResult && other.Tuple == result.Tuple
+		if other, ok := x.(*ssa.Extract); ok && isResult && other.Tuple == result.Tuple {
+			return true
+		}
+		phi, ok := v.(*ssa.Phi)
+		counter, ok2 := x.(*ssa.Phi)
+		return x == v || ok && ok2 && phi.Block() == counter.Block()
 	}
 	found := false
-	engine.Conditions(at, func(branch *ssa.If, _ bool) {
+	engine.Conditions(at, func(branch *ssa.If, holds bool) {
 		operands := []ssa.Value{branch.Cond}
 		if compare, ok := branch.Cond.(*ssa.BinOp); ok {
+			if compare.X == v && isNilConst(compare.Y) && holds == (compare.Op == token.EQL) {
+				return // v is nil
+			}
 			operands = []ssa.Value{compare.X, compare.Y}
 		}
 		for _, x := range operands {
@@ -187,7 +214,7 @@ func (c *checker) checkTypedNils() {
 				if use == nil {
 					continue
 				}
-				if from := c.nilErrors.source(boxed.X, boxed, nil); from != nil {
+				if from := c.nilErrors.source(boxed.X, boxed, map[ssa.Value]bool{}); from != nil {
 					c.reportTypedNil(fn, boxed, from, use)
 				}
 			}

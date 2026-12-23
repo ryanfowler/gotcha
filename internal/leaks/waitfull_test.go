@@ -527,5 +527,20 @@ func GoodQuit(events <-chan string) error {
 	wg.Wait()
 	return <-errs
 }
+
+func BadCloseEach(all []chan int) error {
+	var wg sync.WaitGroup
+	errs := make(chan error, 1)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for _, ch := range all {
+			close(ch)
+			errs <- work("a")
+		}
+	}()
+	wg.Wait() // want "room for only 1 value"
+	return <-errs
+}
 `)
 }
