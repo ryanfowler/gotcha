@@ -82,6 +82,7 @@ const (
 	RuleUnclosedPipe        = "unclosed-pipe"
 	RuleDrainedReader       = "drained-reader"
 	RuleWaitBeforeReceive   = "wait-before-receive"
+	RuleDeferredError       = "lost-deferred-error"
 	RuleOutsideTransaction  = "outside-transaction"
 	RuleDeferInLoop         = "defer-in-loop"
 )
@@ -314,6 +315,9 @@ var Rules = []RuleInfo{
 	{RuleWaitBeforeReceive, ModuleLeaks, SeverityError,
 		"Wait for goroutines that wait at a full channel",
 		"A send to a channel waits if the channel is full. The code calls Wait for the goroutines that send, and it receives from the channel only after Wait. If the goroutines send more values than the channel has room for, one of them waits at its send forever, and Wait never returns. A frequent cause is a channel for errors with room for one value, and more than one goroutine that can fail. Make room for one value from each goroutine, or call Wait and close the channel in a different goroutine while the code receives.", OnRequest},
+	{RuleDeferredError, ModuleLeaks, SeverityError,
+		"Error that a deferred function assigns after the results are set",
+		"A return statement sets the results of the function before the deferred calls run, and after a panic a result without a name keeps its zero value. A deferred function can change only a named result. The code assigns an error to a local variable in a deferred function, for example after recover, or after a failed Close. No code reads this value: the caller gets a nil error and sees a success after a failure. Give the result a name and assign that name.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},

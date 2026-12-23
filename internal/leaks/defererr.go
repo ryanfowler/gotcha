@@ -1,0 +1,161 @@
+package leaks
+
+import (
+	"fmt"
+	"go/types"
+	"slices"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// A return statement gives the results their values before the deferred calls run. A deferred
+// call can then change only a named result. The caller does not get the new value of a different
+// variable:
+//
+//	func load() error { // (err error) is correct
+//		var err error
+//		defer func() {
+//			if r := recover(); r != nil {
+//				err = fmt.Errorf("panic: %v", r) // lost: load returns nil after a panic
+//			}
+//		}()
+
+// checkDeferredErrors reports the assignments of an error, in a deferred function literal, to a
+// variable that no code reads after the assignment.
+func (c *checker) checkDeferredErrors() {
+	for _, fn := range c.prog.Funcs {
+		results := fn.Signature.Results()
+		if c.skip(fn.Pos()) || results.Len() == 0 || !isError(results.At(results.Len()-1).Type()) {
+			continue
+		}
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				if deferred, ok := instr.(*ssa.Defer); ok {
+					c.checkDeferredError(fn, deferred)
+				}
+			}
+		}
+	}
+}
+
+func (c *checker) checkDeferredError(fn *ssa.Function, deferred *ssa.Defer) {
+	literal, ok := deferred.Call.Value.(*ssa.MakeClosure)
+	if !ok {
+		return
+	}
+	for i, bound := range literal.Bindings {
+		variable, ok := bound.(*ssa.Alloc)
+		if !ok || !isError(variable.Type().(*types.Pointer).Elem()) || isNamedResult(fn, variable) || !onlyReadBy(variable, literal) {
+			continue
+		}
+		if store := lostStore(literal.Fn.(*ssa.Function).FreeVars[i]); store != nil {
+			c.reportDeferredError(fn, deferred, variable, store)
+			return
+		}
+	}
+}
+
+// isNamedResult reports whether variable is a named result of fn.
+func isNamedResult(fn *ssa.Function, variable *ssa.Alloc) bool {
+	results := fn.Signature.Results()
+	for i := range results.Len() {
+		if results.At(i).Pos() == variable.Pos() {
+			return true
+		}
+	}
+	return false
+}
+
+// onlyReadBy reports whether no other code than the function that declares variable, and literal,
+// can read it. The function itself does not read it after the deferred calls.
+func onlyReadBy(variable *ssa.Alloc, literal *ssa.MakeClosure) bool {
+	return !slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.UnOp, *ssa.DebugRef:
+			return false
+		case *ssa.Store:
+			return x.Addr != variable
+		case *ssa.MakeClosure:
+			if x == literal {
+				return false
+			}
+			i := slices.Index(x.Bindings, ssa.Value(variable))
+			return !onlyStores(x.Fn.(*ssa.Function).FreeVars[i])
+		}
+		return true
+	})
+}
+
+// onlyStores reports whether a function literal only assigns the variable fv.
+func onlyStores(fv *ssa.FreeVar) bool {
+	return !slices.ContainsFunc(*fv.Referrers(), func(ref ssa.Instruction) bool {
+		store, ok := ref.(*ssa.Store)
+		_, debug := ref.(*ssa.DebugRef)
+		return !debug && (!ok || store.Addr != fv)
+	})
+}
+
+// lostStore returns an assignment of an error to fv that no code in the function literal reads,
+// or nil. It ignores an assignment that always runs and does not depend on fv, such as
+// err = file.Close(): often, the author ignores this error on purpose.
+func lostStore(fv *ssa.FreeVar) *ssa.Store {
+	var stores []*ssa.Store
+	var loads []ssa.Instruction
+	for _, ref := range *fv.Referrers() {
+		switch x := ref.(type) {
+		case *ssa.DebugRef:
+		case *ssa.UnOp:
+			loads = append(loads, x)
+		case *ssa.Store:
+			if x.Addr != fv {
+				return nil
+			}
+			stores = append(stores, x)
+		default:
+			return nil
+		}
+	}
+	i := slices.IndexFunc(stores, func(store *ssa.Store) bool {
+		if isNilConst(store.Val) || store.Block() == store.Parent().Blocks[0] && len(loads) == 0 {
+			return false
+		}
+		return !slices.ContainsFunc(loads, func(load ssa.Instruction) bool { return engine.Reaches(store, load, never, nil) })
+	})
+	if i < 0 {
+		return nil
+	}
+	return stores[i]
+}
+
+func (c *checker) reportDeferredError(fn *ssa.Function, deferred *ssa.Defer, variable *ssa.Alloc, store *ssa.Store) {
+	name := variable.Comment
+	when := "after the function has set its results"
+	if recovers(store.Parent()) {
+		when = "after a panic, and the function then returns a nil error"
+	}
+	c.emit(fn, report.RuleDeferredError, store.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+		"the caller does not get the error that a deferred function assigns",
+		fmt.Sprintf("this deferred function assigns %s %s; %s is not a named result, so the caller does not get this error; declare the result as (%s error)", name, when, name, name),
+		[]report.Evidence{
+			{Pos: variable.Pos(), Label: name + " is a local variable, not a named result"},
+			{Pos: deferred.Pos(), Label: "the deferred function runs after the return statement or the panic"},
+			{Pos: store.Pos(), Label: "no code reads this value", Kind: report.StepConflict},
+		})
+}
+
+// recovers reports whether fn calls recover.
+func recovers(fn *ssa.Function) bool {
+	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			call, ok := instr.(*ssa.Call)
+			if !ok {
+				return false
+			}
+			builtin, ok := call.Call.Value.(*ssa.Builtin)
+			return ok && builtin.Name() == "recover"
+		})
+	})
+}
