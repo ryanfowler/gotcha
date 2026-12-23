@@ -86,7 +86,7 @@ func isLocal(addr ssa.Value) bool {
 // excludesOthers reports whether only one goroutine can run the code before store: the function holds a
 // lock or uses a sync.Once, or it changes the flag in one step.
 func excludesOthers(fn *ssa.Function, store ssa.Instruction, flag ssa.Value) bool {
-	if outer := fn.Parent(); outer != nil && givenToOnce(fn) {
+	if fn.Parent() != nil && givenToOnce(fn) {
 		return true
 	}
 	path := pathOf(flag)
@@ -112,12 +112,20 @@ var locks = regexp.MustCompile(`(?i)^r?lock|acquire|^trylock`)
 
 // givenToOnce reports whether the code gives the function literal fn to the method Do of a sync.Once.
 func givenToOnce(fn *ssa.Function) bool {
-	call := soleCall(fn)
-	if call == nil {
-		return false
-	}
-	callee := calleeOf(call.Common())
-	return callee != nil && callee.FullName() == "(*sync.Once).Do"
+	return slices.ContainsFunc(fn.Parent().Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			call, ok := instr.(ssa.CallInstruction)
+			if !ok {
+				return false
+			}
+			callee := calleeOf(call.Common())
+			if callee == nil || callee.FullName() != "(*sync.Once).Do" {
+				return false
+			}
+			literal, ok := call.Common().Args[1].(*ssa.MakeClosure)
+			return ok && literal.Fn == fn
+		})
+	})
 }
 
 // checkOf returns the load of flag whose result decides if the code comes to store, if the check fails
