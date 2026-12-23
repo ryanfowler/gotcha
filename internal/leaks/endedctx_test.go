@@ -43,6 +43,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"time"
 
@@ -73,7 +74,7 @@ type store interface {
 func (s *server) serve(ctx context.Context) error {
 	go s.srv.ListenAndServe()
 	<-ctx.Done()
-	return s.out.Flush(ctx) // want "the function calls Flush with a context that ended at p.go:38; the call fails at once"
+	return s.out.Flush(ctx) // want "the function calls Flush with a context that ended at p.go:39; the call fails at once"
 }
 
 func (s *server) serveField() error {
@@ -151,7 +152,7 @@ func (s *server) deferred(ctx context.Context) {
 
 func (s *server) deferredLiteral(ctx context.Context, start func() error) error {
 	defer func() {
-		if err := s.out.Flush(ctx); err != nil { // want "when it returns, the function calls Flush with a context that ended at p.go:124"
+		if err := s.out.Flush(ctx); err != nil { // want "when it returns, the function calls Flush with a context that ended at p.go:125"
 			slog.Error("shutdown", "err", err)
 		}
 	}()
@@ -278,6 +279,28 @@ func (s *server) drain(ctx context.Context, st store, in chan int) {
 		if ctx.Err() != nil {
 			return
 		}
+	}
+}
+
+func dump(ctx context.Context) error {
+	return exec.CommandContext(ctx, "dump").Run()
+}
+
+func dumpAtEnd(ctx context.Context) error {
+	<-ctx.Done()
+	return dump(ctx) // want "calls dump with a context that ended"
+}
+
+type subscription interface {
+	Next(ctx context.Context) (int, error)
+}
+
+// Correct: the loop waits until the subscription is closed.
+func drainAll(ctx context.Context, sub subscription) {
+	<-ctx.Done()
+	var err error
+	for err == nil {
+		_, err = sub.Next(ctx)
 	}
 }
 

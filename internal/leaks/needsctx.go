@@ -99,6 +99,10 @@ var changesData = regexp.MustCompile(`(?i)^(save|insert|update|upsert|delete|rem
 // context, such a function often starts the end and does not wait for it, on purpose.
 var releases = regexp.MustCompile(`(?i)^(close|stop|signal|kill|disconnect)`)
 
+// receives matches the names of functions that wait for the next value. After the end of the context, code
+// calls them until they fail, to be sure that nothing comes after that.
+var receives = regexp.MustCompile(`(?i)^(next|recv|receive)`)
+
 // call reports whether a call fails if its context already ended. The code of a function in the
 // same module tells this, also for an interface that it implements. For other interfaces and
 // modules, the names tell this: such code often gives the context to other goroutines or keeps it
@@ -109,7 +113,7 @@ func (n contextNeeds) call(call *ssa.CallCommon) bool {
 		return false
 	}
 	callee := calleeOf(call)
-	if callee == nil || callee.Pkg() == nil || releases.MatchString(callee.Name()) {
+	if callee == nil || callee.Pkg() == nil || releases.MatchString(callee.Name()) || receives.MatchString(callee.Name()) {
 		return false
 	}
 	if call.StaticCallee() != nil {
@@ -242,7 +246,13 @@ func (n contextNeeds) givesContext(fn *ssa.Function) bool {
 				return false
 			}
 			arg := contextArg(&call.Call)
-			return arg != nil && slices.ContainsFunc(contextChain(arg), isParameter) && n.call(&call.Call)
+			return arg != nil && slices.ContainsFunc(contextChain(arg), isParameter) && (n.call(&call.Call) || runsCommand(&call.Call))
 		})
 	})
+}
+
+// runsCommand reports whether call makes a command that does not start if its context already ended.
+func runsCommand(call *ssa.CallCommon) bool {
+	callee := calleeOf(call)
+	return callee != nil && callee.FullName() == "os/exec.CommandContext"
 }

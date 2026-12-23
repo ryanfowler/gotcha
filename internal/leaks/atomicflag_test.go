@@ -80,6 +80,19 @@ func (s *server) GoodLock() {
 	}
 }
 
+func (s *server) GoodCaller() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.finish()
+}
+
+func (s *server) finish() {
+	if !s.closed.Load() {
+		s.closed.Store(true)
+		close(s.done)
+	}
+}
+
 func (s *server) closeLocked() {
 	if !s.closed.Load() {
 		s.closed.Store(true)

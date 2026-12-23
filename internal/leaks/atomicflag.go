@@ -40,7 +40,7 @@ func (c *checker) checkAtomicFlags() {
 					continue
 				}
 				value, ok := store.Call.Args[1].(*ssa.Const)
-				if !ok || value.Value == nil || isLocal(flag) || excludesOthers(fn, store, flag) {
+				if !ok || value.Value == nil || isLocal(flag) || excludesOthers(fn, store, flag) || c.calledWithLock(fn) {
 					continue
 				}
 				load, branch, holds := checkOf(store, flag, value)
@@ -90,7 +90,7 @@ func excludesOthers(fn *ssa.Function, store ssa.Instruction, flag ssa.Value) boo
 		return true
 	}
 	path := pathOf(flag)
-	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+	return acquiresLock(fn, store) || slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
 		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
 			call, ok := instr.(*ssa.Call)
 			if !ok {
@@ -101,8 +101,41 @@ func excludesOthers(fn *ssa.Function, store ssa.Instruction, flag ssa.Value) boo
 					return true
 				}
 			}
+			return false
+		})
+	})
+}
+
+// calledWithLock reports whether a function of the package acquires a lock before it calls fn. The callers
+// of fn must then hold the lock.
+func (c *checker) calledWithLock(fn *ssa.Function) bool {
+	if token.IsExported(fn.Name()) {
+		return false
+	}
+	return slices.ContainsFunc(c.prog.Funcs, func(caller *ssa.Function) bool {
+		return slices.ContainsFunc(caller.Blocks, func(b *ssa.BasicBlock) bool {
+			return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+				call, ok := instr.(*ssa.Call)
+				if !ok || call.Call.StaticCallee() == nil {
+					return false
+				}
+				callee := call.Call.StaticCallee()
+				return (callee == fn || callee.Origin() == fn) && acquiresLock(caller, call)
+			})
+		})
+	})
+}
+
+// acquiresLock reports whether fn acquires a lock on a path to at.
+func acquiresLock(fn *ssa.Function, at ssa.Instruction) bool {
+	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			call, ok := instr.(*ssa.Call)
+			if !ok {
+				return false
+			}
 			callee := calleeOf(&call.Call)
-			return callee != nil && locks.MatchString(callee.Name()) && engine.MayPrecede(call, store, nil)
+			return callee != nil && locks.MatchString(callee.Name()) && engine.MayPrecede(call, at, nil)
 		})
 	})
 }
