@@ -114,6 +114,19 @@ func GoodHeader(h *tar.Header) []byte {
 	return buf.Bytes()
 }
 
+// GoodCopy works, because bufio.Writer keeps no data of io.Copy.
+func GoodCopy(r io.Reader) []byte {
+	var buf bytes.Buffer
+	io.Copy(bufio.NewWriter(&buf), r)
+	return buf.Bytes()
+}
+
+func BadBuilder(r io.Reader) string {
+	var out strings.Builder
+	io.Copy(bufio.NewWriter(&out), r)
+	return out.String() // want "the code does not call Flush"
+}
+
 func writeAll(w *gzip.Writer, data []byte) error {
 	if _, err := w.Write(data); err != nil {
 		return err

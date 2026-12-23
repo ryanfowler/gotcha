@@ -166,6 +166,9 @@ func (w *bufferedWriter) trace(writer ssa.Value, depth int) bool {
 						w.writes = append(w.writes, x)
 					}
 				case types.IsInterface(v.Type()) && isWriterOnly(v.Type()):
+					if w.copiesDirectly(x.Common()) {
+						continue
+					}
 					w.writes = append(w.writes, x)
 				default:
 					callee, i := x.Common().StaticCallee(), slices.Index(x.Common().Args, v)
@@ -183,6 +186,14 @@ func (w *bufferedWriter) trace(writer ssa.Value, depth int) bool {
 	}
 	// If the function has the deferred call, it does not expect that other code ends the writer.
 	return !unknown || w.deferred != nil
+}
+
+// copiesDirectly reports whether a call copies data to the buffer, and keeps no data in the
+// writer. An empty bufio.Writer gives the reader directly to a bytes.Buffer.
+func (w *bufferedWriter) copiesDirectly(call *ssa.CallCommon) bool {
+	callee := calleeOf(call)
+	return w.made != nil && callee != nil && callee.FullName() == "io.Copy" &&
+		calleeOf(&w.made.Call).Pkg().Path() == "bufio" && pointee(w.buffer.Type()) == "bytes.Buffer"
 }
 
 // endsIn reports whether the function that gets the writer as a parameter or as a captured
