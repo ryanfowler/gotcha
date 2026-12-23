@@ -237,3 +237,75 @@ func BadServer(conn net.Conn) string {
 }
 `)
 }
+
+// TestShortReadPackets checks that a read of a packet, or of data in memory, is not a short read.
+func TestShortReadPackets(t *testing.T) {
+	runRule(t, report.RuleShortRead, `package p
+
+import (
+	"bytes"
+	"io"
+	"net"
+	"os"
+)
+
+type voice struct {
+	conn net.Conn
+	ctrl net.Conn
+}
+
+func (v *voice) open() (err error) {
+	v.ctrl, err = net.Dial("tcp", "localhost:1")
+	if err != nil {
+		return err
+	}
+	v.conn, err = net.Dial("udp", "localhost:1")
+	return err
+}
+
+func (v *voice) GoodField() string {
+	buf := make([]byte, 16)
+	v.conn.Read(buf)
+	return string(buf)
+}
+
+func (v *voice) BadField() string {
+	buf := make([]byte, 16)
+	v.ctrl.Read(buf) // want "can fill only a part of the buffer"
+	return string(buf)
+}
+
+type UDPSession struct{ c net.Conn }
+
+func (s *UDPSession) Good() string {
+	buf := make([]byte, 16)
+	s.c.Read(buf)
+	return string(buf)
+}
+
+func GoodMemory(b []byte) (string, error) {
+	f, err := os.Open("a")
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	return magic(bytes.NewReader(b)) + magic(f), nil
+}
+
+func magic(r io.Reader) string {
+	buf := make([]byte, 4)
+	r.Read(buf)
+	return string(buf)
+}
+
+func Both(conn net.Conn, b []byte) string {
+	return header(bytes.NewReader(b)) + header(conn)
+}
+
+func header(r io.Reader) string {
+	buf := make([]byte, 4)
+	r.Read(buf) // want "can fill only a part of the buffer"
+	return string(buf)
+}
+`)
+}

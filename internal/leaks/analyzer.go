@@ -224,6 +224,7 @@ type checker struct {
 	// helpersFound is true if helpers has each function that the package calls.
 	helpersFound bool
 	closed       []types.Type // the elements of the channels that the package can close; see closes
+	callers      callers      // see findCallers
 	failures     failures
 	replies      map[*ssa.Function]reply // see helperReply
 	findings     []report.Finding

@@ -14,7 +14,11 @@ import (
 type callers map[*ssa.Function][]ssa.Instruction
 
 func (c *checker) findCallers() callers {
+	if c.callers != nil {
+		return c.callers
+	}
 	u := make(callers)
+	c.callers = u
 	var ops []*ssa.Value
 	for _, fn := range c.prog.Funcs {
 		for _, b := range fn.Blocks {
