@@ -245,10 +245,13 @@ var notWrites = []string{
 	"Available", "AvailableBuffer", "Boundary", "Buffered", "Error", "FormDataContentType", "SetBoundary", "Size", "WriteHeader",
 }
 
-// isWriterOnly reports whether a value of the interface type t has no method that ends the
-// writer.
+// isWriterOnly reports whether a value of the interface type t has a method to write, and no
+// method that ends the writer. Code that gets an empty interface can convert it to an io.Closer.
 func isWriterOnly(t types.Type) bool {
 	methods := types.NewMethodSet(t)
+	if methods.Len() == 0 {
+		return false
+	}
 	for i := range methods.Len() {
 		if endsWriter(methods.At(i).Obj().Name()) {
 			return false

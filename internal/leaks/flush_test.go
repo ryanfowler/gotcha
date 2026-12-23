@@ -238,5 +238,20 @@ func BadEarlyReturn(early bool, data []byte) *bytes.Buffer {
 	defer w.Close()
 	return &buf
 }
+
+func closeQuietly(v any) {
+	if c, ok := v.(io.Closer); ok {
+		c.Close()
+	}
+}
+
+// GoodCloseQuietly closes the writer with a function that gets any value.
+func GoodCloseQuietly(data []byte) []byte {
+	var buf bytes.Buffer
+	w := gzip.NewWriter(&buf)
+	w.Write(data)
+	closeQuietly(w)
+	return buf.Bytes()
+}
 `)
 }
