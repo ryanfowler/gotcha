@@ -575,5 +575,49 @@ func BadMap() error {
 	wg.Wait() // want "room for only 1 value"
 	return <-errs
 }
+
+func GoodCaptured() error {
+	var wg sync.WaitGroup
+	
+	errs := make(chan error, 2)
+	for i := byte(1); i < 3; i++ {
+		wg.Go(func() { errs <- work(string(rune(i))) })
+	}
+	wg.Wait()
+	return <-errs
+}
+
+func BadCaptured() error {
+	var wg sync.WaitGroup
+	
+	errs := make(chan error, 2)
+	for i := byte(1); i < 4; i++ {
+		wg.Go(func() { errs <- work(string(rune(i))) })
+	}
+	wg.Wait() // want "room for only 2 values"
+	return <-errs
+}
+
+func GoodMade() error {
+	var wg sync.WaitGroup
+	all := make([]int, 8, 9)
+	errs := make(chan error, 8)
+	for i := range all {
+		wg.Go(func() { errs <- work(string(rune(i))) })
+	}
+	wg.Wait()
+	return <-errs
+}
+
+func BadMade() error {
+	var wg sync.WaitGroup
+	all := make([]int, 8)
+	errs := make(chan error, 2)
+	for i := range all {
+		wg.Go(func() { errs <- work(string(rune(i))) })
+	}
+	wg.Wait() // want "room for only 2 values"
+	return <-errs
+}
 `)
 }

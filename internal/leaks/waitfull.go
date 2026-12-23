@@ -455,6 +455,9 @@ func entriesOf(next *ssa.Extract) int {
 // loop can change the variable before it examines it, as in a loop with range. The change is 0 if
 // it is not known, and ok is false if the first value is not a constant.
 func counter(v ssa.Value, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]bool) (first, step int64, ok bool) {
+	if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
+		return capturedCounter(load.X, hdr, body)
+	}
 	phi, _ := v.(*ssa.Phi)
 	next, before := v.(*ssa.BinOp)
 	if before {
@@ -469,11 +472,7 @@ func counter(v ssa.Value, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]bool) (f
 				return 0, 0, false
 			}
 		} else if change, isChange := edge.(*ssa.BinOp); isChange && change.X == phi {
-			if by, isConst := constantLen(change.Y); isConst && change.Op == token.ADD {
-				step = by
-			} else if isConst && change.Op == token.SUB {
-				step = -by
-			}
+			step = stepOf(change)
 		}
 	}
 	if before {
@@ -482,7 +481,49 @@ func counter(v ssa.Value, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]bool) (f
 	return first, step, true
 }
 
-// constantLen returns the value of v if it is a constant, or the length of a slice literal.
+// stepOf returns the constant that change adds to a variable, or 0.
+func stepOf(change *ssa.BinOp) int64 {
+	by, ok := constantLen(change.Y)
+	switch {
+	case ok && change.Op == token.ADD:
+		return by
+	case ok && change.Op == token.SUB:
+		return -by
+	}
+	return 0
+}
+
+// capturedCounter is like counter, for a loop variable that a function literal captures. Each
+// iteration then has its own variable, and the last statement of the iteration copies it.
+func capturedCounter(v ssa.Value, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]bool) (first, step int64, ok bool) {
+	phi, isPhi := v.(*ssa.Phi)
+	if !isPhi || phi.Block() != hdr {
+		return 0, 0, false
+	}
+	for i, edge := range phi.Edges {
+		variable, isAlloc := edge.(*ssa.Alloc)
+		if !isAlloc {
+			return 0, 0, false
+		}
+		var last ssa.Value
+		for _, instr := range variable.Block().Instrs {
+			if store, isStore := instr.(*ssa.Store); isStore && store.Addr == variable {
+				last = store.Val
+			}
+		}
+		if !body[hdr.Preds[i]] {
+			if first, ok = constantLen(last); !ok {
+				return 0, 0, false
+			}
+		} else if change, isChange := last.(*ssa.BinOp); isChange {
+			step = stepOf(change)
+		}
+	}
+	return first, step, true
+}
+
+// constantLen returns the value of v if it is a constant, or the length of a slice literal or of a
+// slice that make gives.
 func constantLen(v ssa.Value) (int64, bool) {
 	switch x := v.(type) {
 	case *ssa.Const:
@@ -491,7 +532,10 @@ func constantLen(v ssa.Value) (int64, bool) {
 		}
 	case *ssa.Call:
 		if builtin, ok := x.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "len" {
-			if part, ok := origin(x.Call.Args[0]).(*ssa.Slice); ok && part.Low == nil && part.High == nil {
+			if part, ok := origin(x.Call.Args[0]).(*ssa.Slice); ok && part.Low == nil {
+				if part.High != nil {
+					return constantLen(part.High)
+				}
 				if array, ok := types.Unalias(part.X.Type()).Underlying().(*types.Pointer); ok {
 					if array, ok := array.Elem().Underlying().(*types.Array); ok {
 						return array.Len(), true
