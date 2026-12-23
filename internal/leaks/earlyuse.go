@@ -66,8 +66,15 @@ func (c *checker) nilOnFailure(call *ssa.CallCommon) string {
 	if r := c.resourceFrom(call); r != nil {
 		return r.name
 	}
+	if fn != nil && c.failures[fn] {
+		return plainValue
+	}
 	return ""
 }
+
+// plainValue is the name of the result of a function that opens nothing, but gives nil with
+// an error.
+const plainValue = "value"
 
 // nilWorks holds the types whose method Close gives an error, or does nothing, for nil. A query of
 // pgx gives a result set that holds the error.
@@ -93,6 +100,9 @@ func (c *checker) checkEarlyUse(fn *ssa.Function, call *ssa.Call, what string) {
 		return
 	}
 	ignored := a.err == nil || len(*a.err.Referrers()) == 0
+	if ignored && what == plainValue {
+		return // the call possibly cannot fail with these arguments
+	}
 	var failures []edge
 	if !ignored {
 		if failures = nilCheckEdges(a.err, false); len(failures) == 0 {
@@ -104,6 +114,9 @@ func (c *checker) checkEarlyUse(fn *ssa.Function, call *ssa.Call, what string) {
 			return
 		}
 		pos, deferred := panicsOnNil(instr, a.value)
+		if call, ok := instr.(ssa.CallInstruction); ok && what == plainValue && !readsReceiver(call.Common()) {
+			continue
+		}
 		if ignored && !pos.IsValid() && givesValue(instr, a.value) {
 			return // such as require.NotNil(t, resp)
 		}
@@ -212,6 +225,19 @@ func panicsOnNil(instr ssa.Instruction, v ssa.Value) (pos token.Pos, deferred bo
 		}
 	}
 	return token.NoPos, false
+}
+
+// readsReceiver reports whether a method always reads its receiver, so that a call of it
+// with nil panics. A method can also work for nil.
+func readsReceiver(call *ssa.CallCommon) bool {
+	if call.IsInvoke() {
+		return true
+	}
+	fn := call.StaticCallee()
+	return fn != nil && len(fn.Blocks) > 0 && fn.Signature.Recv() != nil && slices.ContainsFunc(fn.Blocks[0].Instrs, func(instr ssa.Instruction) bool {
+		field, ok := instr.(*ssa.FieldAddr)
+		return ok && field.X == fn.Params[0]
+	})
 }
 
 // returnsAfter reports whether the function can return after the edge e. A program that
