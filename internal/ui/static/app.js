@@ -35,6 +35,7 @@ const LEAK_RULES = [
   "nil-error-return",
   "lost-once-error",
   "unflushed-writer",
+  "short-read",
   "wait-before-read",
   "spin-after-done",
   "busy-wait",

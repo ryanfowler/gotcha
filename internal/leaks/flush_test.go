@@ -186,5 +186,20 @@ func GoodPart(data []byte, send func([]byte)) {
 	w.Close()
 	send(buf.Bytes())
 }
+
+func copyAll(w io.Writer, r io.Reader) error {
+	_, err := io.Copy(w, r)
+	return err
+}
+
+// GoodCopyAll keeps no data in the writer, because an empty bufio.Writer gives the reader to the
+// buffer.
+func GoodCopyAll(r io.Reader) []byte {
+	var buf bytes.Buffer
+	if err := copyAll(bufio.NewWriter(&buf), r); err != nil {
+		return nil
+	}
+	return buf.Bytes()
+}
 `)
 }

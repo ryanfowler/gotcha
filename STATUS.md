@@ -7,15 +7,15 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 185 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 187 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
 - `unlocked-access-outlier` and `protected-data` now run by default, but a default run
   reports only the findings that the whole program supports. `shutdown-without-wait`,
   `use-before-error-check`, `reply-after-error`, `header-after-reply`,
-  `unchecked-iteration-error`, `unchecked-commit-error`, `stale-error-check`, and
-  `nil-error-return` also run by default. The other opt-in rules stay opt-in.
+  `unchecked-iteration-error`, `unchecked-commit-error`, `stale-error-check`,
+  `nil-error-return`, and `short-read` also run by default. The other opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -28,7 +28,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 185 |
+| Default findings in the reviewed projects | 187 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -58,7 +58,7 @@ is no support if the code can put the runs in an order, or if a caller can hold 
 `internal/reach/support.go` gives the complete list.
 
 In the 15 local corpus projects, support keeps 7 findings, and all 7 are real defects.
-The complete rules give 100 findings there, and 28 are real. Thus support removes all the
+The complete rules give 101 findings there, and 28 are real. Thus support removes all the
 known reports of correct code, but it also hides 21 real defects. Name the rules to see
 them.
 
@@ -708,7 +708,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Seven more rules now also run by default:
+Eight more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -751,7 +751,16 @@ Seven more rules now also run by default:
   same projects, it has 51 findings from 26 projects, and all are real defects. 18 of them
   have the same cause in updatecli. The generated code of old versions of go-bindata has this
   defect too. Examples are the credentials file of a leaf node of nats-server and the DNS server
-  of consul.
+  of consul. The rule also knows functions such as `errors.Wrap` of `github.com/pkg/errors`, which
+  give nil for a nil error.
+- `short-read`: the code ignores the number of bytes that `Read` gives, and uses the complete
+  buffer. A network connection, a decompressor, and a `bufio.Reader` can give only a part of the
+  data. On 124 projects of the earlier first runs that contain such a call, the first version had 64 findings
+  in 22 projects, and 3 were in correct code: a key generator that reads random data
+  (go-cryptobin), the first read of a file (sift), and a read of the data that is already in the buffer
+  (markdown-ninja). The standard library had one more, a random source of tests in package `drbg`.
+  Each pattern got a correction. Examples of real defects are the health check of
+  traefik, the DNS proxy of rospo, and the handshake of capstan.
 
 These rules of this work are opt-in:
 
@@ -823,7 +832,7 @@ The rules without a line in the table have no finding there.
 | Rule | Findings | Real defects |
 | --- | --- | --- |
 | `protected-data` | 30 | 10 |
-| `unlocked-access-outlier` | 70 | 18 |
+| `unlocked-access-outlier` | 71 | 18 |
 | `mixed-atomic-access` | 8 | 0 |
 | `lock-order-inversion` | 1 | 1 |
 | `lazy-init-race` | 0 | 0 |
@@ -831,8 +840,11 @@ The rules without a line in the table have no finding there.
 | `write-through-shallow-copy` | 0 | 0 |
 | `append-to-package-slice` | 0 | 0 |
 | `lost-map-entry` | 1 | 1 |
+| `use-after-cancel`, `lost-once-error` | 6 | 6 |
+| `wait-before-read` | 2 | 2 |
+| `wait-with-lock`, `ended-context`, `spin-after-done` | 3 | 3 |
 
-The counts are of distinct ledger entries. Thus about 3 of 4 of these findings are
+The counts are of distinct ledger entries. Thus about 2 of 3 of these findings are
 in correct code. This is the reason that a default run needs support.
 
 A default run reports `mixed-atomic-access` findings only with support. All the findings

@@ -25,6 +25,8 @@ import (
 //		return nil, err // err is always nil here
 //	}
 //
+// Functions such as errors.Wrap of github.com/pkg/errors also give nil for a nil error.
+//
 // Some functions return nil on purpose, for example if there is no data. The rule thus needs a
 // sign of a failure; see failureSign.
 
@@ -47,13 +49,49 @@ func (c *checker) checkNilErrors() {
 			if _, literal := err.(*ssa.Const); literal {
 				continue
 			}
+			err, wrap := unwrapped(err)
 			if first := nilSince(err, b); first != nil {
-				if pos, sign := failureSign(b, err, first); sign != "" {
+				if pos, sign := failureSign(ret, err, wrap, first); sign != "" {
 					c.reportNilError(fn, ret, first, pos, sign)
 				}
 			}
 		}
 	}
+}
+
+// wrapsError matches the functions that add a text or a stack to an error, and give nil for a
+// nil error. A package that is not in this list can give an error also for nil.
+var wrapsError = regexp.MustCompile(`^(github\.com/(pkg|cockroachdb|pingcap|juju|friendsofgo)|emperror\.dev|cosmossdk\.io)/errors\.(Wrap|Wrapf|WithMessage|WithMessagef|WithStack|Annotate|Annotatef|Trace)$`)
+
+// unwrapped returns the error to which calls of functions such as errors.Wrap add a text, and
+// the last of these calls. It returns err and nil if err does not come from such a call.
+func unwrapped(err ssa.Value) (from ssa.Value, wrap *ssa.Call) {
+	for {
+		call, ok := err.(*ssa.Call)
+		if !ok {
+			return err, wrap
+		}
+		callee := calleeOf(&call.Call)
+		if callee == nil || !wrapsError.MatchString(callee.FullName()) {
+			return err, wrap
+		}
+		if wrap == nil {
+			wrap = call
+		}
+		err = call.Call.Args[0]
+	}
+}
+
+// describesFailure reports whether wrap adds a text to the error of ret, and ret is not the last
+// return statement of its function. The last one often adds a text to each error, also to nil.
+func describesFailure(ret *ssa.Return, wrap *ssa.Call) bool {
+	return wrap != nil && len(wrap.Call.Args) > 1 && slices.ContainsFunc(ret.Parent().Blocks, func(b *ssa.BasicBlock) bool {
+		if len(b.Instrs) == 0 {
+			return false
+		}
+		other, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		return ok && other.Pos() > ret.Pos()
+	})
 }
 
 // returnsOnlyZeros reports whether all the results before the error have their zero value.
@@ -92,13 +130,15 @@ func changesAfterReturn(ret *ssa.Return) bool {
 	})
 }
 
-// failureSign looks for a sign that the code of block b runs because of a failure, and returns
-// its position and a text for it. first is the check that shows that the error is nil. It
-// returns "" if there is no sign, if the function returns directly because of first, or if b
-// never runs because it needs an error that is not nil; see checkStaleErrors.
+// failureSign looks for a sign that ret runs because of a failure, and returns its position and
+// a text for it. err is the error that is nil, wrap is the call that adds a text to it, or nil,
+// and first is the check that shows that err is nil. failureSign returns "" if there is no sign,
+// if the function returns directly because of first, or if ret never runs because it needs an
+// error that is not nil; see checkStaleErrors.
 //
 // A result false can tell the caller about the failure. Only a different error is then a sign.
-func failureSign(b *ssa.BasicBlock, err ssa.Value, first *ssa.If) (token.Pos, string) {
+func failureSign(ret *ssa.Return, err ssa.Value, wrap *ssa.Call, first *ssa.If) (token.Pos, string) {
+	b := ret.Block()
 	results := b.Parent().Signature.Results()
 	hasFlag := false
 	for i := range results.Len() {
@@ -139,8 +179,14 @@ func failureSign(b *ssa.BasicBlock, err ssa.Value, first *ssa.If) (token.Pos, st
 	if hasFlag {
 		return token.NoPos, ""
 	}
-	if logged != nil && len(b.Preds) > 0 {
+	if len(b.Preds) == 0 {
+		return token.NoPos, ""
+	}
+	if logged != nil {
 		return logged.Pos(), "the function logs a failure here"
+	}
+	if describesFailure(ret, wrap) {
+		return wrap.Pos(), "this text describes a failure, but the call gives nil for a nil error"
 	}
 	return token.NoPos, ""
 }

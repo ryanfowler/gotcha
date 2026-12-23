@@ -2,6 +2,7 @@ package leaks
 
 import (
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"slices"
@@ -79,9 +80,9 @@ func idleIteration(hdr *ssa.BasicBlock) (idle, bool) {
 				out.pos = pos
 			}
 		}
-		for _, succ := range b.Succs {
+		for i, succ := range b.Succs {
 			switch {
-			case engine.SelectedCase(b, succ) != nil || !body[succ]:
+			case engine.SelectedCase(b, succ) != nil || !body[succ] || neverTaken(b, i):
 			case succ == hdr:
 				again = true
 				if changesVariable(b, hdr) {
@@ -98,6 +99,17 @@ func idleIteration(hdr *ssa.BasicBlock) (idle, bool) {
 	}
 	// The second iteration waits for a lock that the first one does not release.
 	return out, again && out.lock == unlocks && out.pos.IsValid()
+}
+
+// neverTaken reports whether the condition at the end of block b is a constant that excludes the
+// successor i. Generated lexers have a statement if false { goto label } for each label.
+func neverTaken(b *ssa.BasicBlock, i int) bool {
+	branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
+	if !ok {
+		return false
+	}
+	cond, ok := branch.Cond.(*ssa.Const)
+	return ok && constant.BoolVal(cond.Value) == (i == 1)
 }
 
 // changesVariable reports whether a variable of the loop with the header hdr can have a new
