@@ -14,34 +14,49 @@ import (
 )
 
 // checkShutdowns reports a call of a method Shutdown that does not give the active
-// work time to end. There are two reasons:
+// work time to end. There are three reasons:
 //
 //   - The context is already done, so Shutdown does not wait.
 //   - A goroutine calls the method Shutdown of an http.Server. The Serve method then
 //     returns immediately, and the main function ends the program.
+//   - A goroutine runs the server, and ends the program after each error of the server.
 func (c *checker) checkShutdowns() {
+	var serves, shutdowns []*ssa.Call // the calls of the methods of http.Server
+	var starts []*ssa.Go
 	for _, fn := range c.prog.Funcs {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
-				if call, ok := instr.(ssa.CallInstruction); ok && !c.skip(instr.Pos()) {
+				if c.skip(instr.Pos()) {
+					continue
+				}
+				if call, ok := instr.(ssa.CallInstruction); ok {
 					c.checkShutdownContext(fn, call)
+				}
+				switch x := instr.(type) {
+				case *ssa.Go:
+					starts = append(starts, x)
+				case *ssa.Call:
+					if isServerMethod(&x.Call, serveMethods...) {
+						serves = append(serves, x)
+					} else if isServerMethod(&x.Call, "Shutdown") {
+						shutdowns = append(shutdowns, x)
+					}
 				}
 			}
 		}
 	}
-	if c.pass.Pkg.Name() != "main" {
+	if len(serves) == 0 || len(shutdowns) == 0 {
 		return
 	}
 	ends := c.newProgramEnds()
-	for _, fn := range c.prog.Funcs {
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				if start, ok := instr.(*ssa.Go); ok {
-					c.checkShutdownGoroutine(fn, start, ends)
-				}
+	if c.pass.Pkg.Name() == "main" {
+		for _, start := range starts {
+			if serve := c.checkShutdownGoroutine(start.Parent(), start, ends); serve != nil {
+				serves = slices.DeleteFunc(serves, func(call *ssa.Call) bool { return call == serve })
 			}
 		}
 	}
+	c.checkServeExits(serves, shutdowns, ends)
 }
 
 // checkShutdownContext checks the context of a call of a method Shutdown.
@@ -92,11 +107,11 @@ func shutdownContext(call *ssa.CallCommon) ssa.Value {
 }
 
 // checkShutdownGoroutine checks a goroutine of fn that shuts down the server that
-// fn runs.
-func (c *checker) checkShutdownGoroutine(fn *ssa.Function, start *ssa.Go, ends *programEnds) {
+// fn runs. If it reports a problem, it returns the call that runs the server.
+func (c *checker) checkShutdownGoroutine(fn *ssa.Function, start *ssa.Go, ends *programEnds) *ssa.Call {
 	lit, ok := start.Call.Value.(*ssa.MakeClosure)
 	if !ok {
-		return
+		return nil
 	}
 	for _, b := range lit.Fn.(*ssa.Function).Blocks {
 		for _, instr := range b.Instrs {
@@ -125,11 +140,12 @@ func (c *checker) checkShutdownGoroutine(fn *ssa.Function, start *ssa.Go, ends *
 							{Pos: engine.PosOf(end), Label: "the program can end here"},
 							{Pos: shutdown.Pos(), Label: "Shutdown still waits for the active requests", Kind: report.StepConflict},
 						})
-					return
+					return serve
 				}
 			}
 		}
 	}
+	return nil
 }
 
 // programEnds finds the ends of the program.

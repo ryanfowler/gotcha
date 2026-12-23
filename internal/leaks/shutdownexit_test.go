@@ -1,0 +1,211 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// TestServeExit checks the code that ends the program when a server stops.
+func TestServeExit(t *testing.T) {
+	runRule(t, report.RuleShutdownWait, `package p
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"time"
+)
+
+func stop() <-chan os.Signal { return nil }
+
+func BadGoroutine() {
+	srv := &http.Server{}
+	go func() {
+		log.Fatal(srv.ListenAndServe()) // want "ListenAndServe returns http.ErrServerClosed when Shutdown at p.go:21 starts"
+	}()
+	<-stop()
+	srv.Shutdown(context.Background())
+}
+
+func BadCheck(l net.Listener) {
+	srv := http.Server{}
+	go func() {
+		if err := srv.Serve(l); err != nil {
+			log.Printf("serve: %v", err)
+			os.Exit(1) // want "Serve returns http.ErrServerClosed"
+		}
+	}()
+	<-stop()
+	srv.Shutdown(context.Background())
+}
+
+func BadPanic(cert string) {
+	srv := &http.Server{}
+	go func() {
+		var err error
+		if cert != "" {
+			err = srv.ListenAndServeTLS(cert, cert)
+		} else {
+			err = srv.ListenAndServe()
+		}
+		if err != nil {
+			panic(err) // want "Serve(TLS)? returns http.ErrServerClosed"
+		}
+	}()
+	<-stop()
+	srv.Shutdown(context.Background())
+}
+
+type app struct {
+	srv    *http.Server
+	other  *http.Server
+	closed bool
+}
+
+func (a *app) Start() {
+	go a.run()
+}
+
+func (a *app) run() {
+	err := a.srv.ListenAndServe()
+	if err != nil {
+		log.Fatalln(err) // want "ListenAndServe returns http.ErrServerClosed"
+	}
+}
+
+func (a *app) Stop(ctx context.Context) error { return a.srv.Shutdown(ctx) }
+
+func (a *app) GoodOther() {
+	go func() { log.Fatal(a.other.ListenAndServe()) }()
+}
+
+func start(addr string) *http.Server {
+	srv := &http.Server{Addr: addr}
+	go func() {
+		if err := srv.ListenAndServe(); err != nil {
+			log.Fatal(err) // want "ListenAndServe returns http.ErrServerClosed"
+		}
+	}()
+	return srv
+}
+
+func BadResult() {
+	srv := start(":80")
+	<-stop()
+	srv.Shutdown(context.Background())
+}
+
+func serve(srv *http.Server) {
+	log.Fatal(srv.ListenAndServe()) // want "ListenAndServe returns http.ErrServerClosed"
+}
+
+func BadParameter() {
+	srv := &http.Server{}
+	go serve(srv)
+	<-stop()
+	srv.Shutdown(context.Background())
+}
+
+func GoodClosed() {
+	srv := &http.Server{}
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Fatal(err)
+		}
+	}()
+	<-stop()
+	srv.Shutdown(context.Background())
+}
+
+func GoodIs() {
+	srv := &http.Server{}
+	go func() {
+		err := srv.ListenAndServe()
+		if errors.Is(err, http.ErrServerClosed) {
+			return
+		}
+		log.Fatal(err)
+	}()
+	<-stop()
+	srv.Shutdown(context.Background())
+}
+
+func GoodText() {
+	srv := &http.Server{}
+	go func() {
+		err := srv.ListenAndServe()
+		if err.Error() != "http: Server closed" {
+			log.Fatal(err)
+		}
+	}()
+	<-stop()
+	srv.Shutdown(context.Background())
+}
+
+func (a *app) GoodFlag() {
+	srv := &http.Server{}
+	go func() {
+		err := srv.ListenAndServe()
+		if err != nil && !a.closed {
+			log.Fatal(err)
+		}
+	}()
+	<-stop()
+	a.closed = true
+	srv.Shutdown(context.Background())
+}
+
+func GoodWait(done chan bool) {
+	srv := &http.Server{}
+	go func() {
+		err := srv.ListenAndServe()
+		<-done
+		log.Fatal(err)
+	}()
+	<-stop()
+	srv.Shutdown(context.Background())
+	close(done)
+}
+
+func GoodSelect(ctx context.Context) {
+	srv := &http.Server{}
+	go func() {
+		err := srv.ListenAndServe()
+		select {
+		case <-ctx.Done():
+		default:
+			log.Fatal(err)
+		}
+	}()
+	<-ctx.Done()
+	srv.Shutdown(context.Background())
+}
+
+// Shutdown runs in the same goroutine, so the server does not run at this time.
+func GoodDefer() {
+	srv := &http.Server{}
+	defer func() { srv.Shutdown(context.Background()) }()
+	if err := srv.ListenAndServe(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func GoodOtherServer() {
+	srv, admin := &http.Server{}, &http.Server{}
+	go func() { log.Fatal(admin.ListenAndServe()) }()
+	<-stop()
+	srv.Shutdown(context.Background())
+}
+
+func GoodClose() {
+	srv := &http.Server{}
+	go func() { log.Fatal(srv.ListenAndServe()) }()
+	time.Sleep(time.Second)
+	srv.Close()
+}
+`)
+}
