@@ -65,9 +65,13 @@ func (b *births) function(fn *ssa.Function) {
 			case *ssa.Alloc:
 				b.object(x)
 			case *ssa.MakeSlice:
-				b.zero(x.Type().Underlying().(*types.Slice).Elem())
+				if slice, ok := x.Type().Underlying().(*types.Slice); ok {
+					b.zero(slice.Elem())
+				}
 			case *ssa.MakeMap: // a lookup can find no element
-				b.zero(x.Type().Underlying().(*types.Map).Elem())
+				if m, ok := x.Type().Underlying().(*types.Map); ok {
+					b.zero(m.Elem())
+				}
 			case *ssa.Store:
 				if _, ok := x.Val.(*ssa.Const); ok {
 					b.zero(x.Val.Type())

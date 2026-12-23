@@ -33,18 +33,20 @@ func neverNil(v ssa.Value, at ssa.Instruction, depth int) bool {
 		if !ok || x.Op != token.MUL || depth == maxNilDepth {
 			return false
 		}
+		assigned := false
 		return !slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
 			switch r := ref.(type) {
 			case *ssa.UnOp, *ssa.DebugRef:
 				return false
 			case *ssa.Store:
+				assigned = true
 				return r.Addr != variable || !neverNil(r.Val, at, depth+1)
 			case *ssa.MakeClosure:
 				i := slices.Index(r.Bindings, ssa.Value(variable))
 				return !ReadOnlyFreeVar(r.Fn.(*ssa.Function).FreeVars[i])
 			}
 			return true
-		})
+		}) && assigned
 	case *ssa.Call:
 		callee := x.Call.StaticCallee()
 		if callee == nil || len(callee.Blocks) == 0 || depth == maxNilDepth {

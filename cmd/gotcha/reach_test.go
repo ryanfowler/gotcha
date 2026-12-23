@@ -1368,7 +1368,7 @@ import (
 type job struct {
 	claimed bool
 
-	claims, marks, pops, turns, peeks, takes int
+	claims, marks, pops, turns, peeks, takes, tails, others, lines int
 }
 
 func (j *job) claimedHit() { j.claims++ }
@@ -1377,6 +1377,9 @@ func (j *job) queuedHit()  { j.pops++ }
 func (j *job) turnedHit()  { j.turns++ }
 func (j *job) peekedHit()  { j.peeks++ }
 func (j *job) takenHit()   { j.takes++ }
+func (j *job) tailHit()    { j.tails++ }
+func (j *job) otherHit()   { j.others++ }
+func (j *job) lineHit()    { j.lines++ }
 
 type server struct {
 	mu     sync.Mutex
@@ -1385,6 +1388,38 @@ type server struct {
 	round  []*job
 	active map[string]*job
 	byName map[string]*job
+	tail   []*job
+	lines  map[string][]*job
+}
+
+// peekTail does not change the queue.
+func (s *server) peekTail() *job {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j := s.queue[0]
+	s.tail = s.queue[1:]
+	return j
+}
+
+// other deletes a different job.
+func (s *server) other(name, old string) *job {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j := s.byName[name]
+	delete(s.byName, old)
+	return j
+}
+
+func (s *server) line(name string) *job {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	line := s.lines[name]
+	if len(line) == 0 {
+		return nil
+	}
+	j := line[0]
+	s.lines[name] = line[1:]
+	return j
 }
 
 func (s *server) claim() *job {
@@ -1452,6 +1487,9 @@ func (s *server) all(w http.ResponseWriter, r *http.Request) {
 	s.turn().turnedHit()
 	s.peek().peekedHit()
 	s.take(r.URL.Path).takenHit()
+	s.peekTail().tailHit()
+	s.other(r.URL.Path, r.Host).otherHit()
+	s.line(r.URL.Path).lineHit()
 }
 
 func main() {
@@ -1461,7 +1499,7 @@ func main() {
 }
 `,
 	})
-	checkSymbols(t, "request-race", "(*job).markedHit", "(*job).peekedHit", "(*job).turnedHit")
+	checkSymbols(t, "request-race", "(*job).markedHit", "(*job).otherHit", "(*job).peekedHit", "(*job).tailHit", "(*job).turnedHit")
 }
 
 // TestLazyInitOfFilledField tests a check for nil of a field that always has a value.
@@ -1469,14 +1507,18 @@ func TestLazyInitOfFilledField(t *testing.T) {
 	module(t, map[string]string{
 		"store/store.go": `package store
 
-type Store struct{ Env, Cache, Late *int }
+type Store struct{ Env, Cache, Late, Never *int }
 
-func New(late *int) *Store { return &Store{Env: new(int), Cache: newCache(), Late: late} }
+func New(late *int) *Store {
+	var never *int
+	return &Store{Env: new(int), Cache: newCache(), Late: late, Never: func() *int { return never }()}
+}
 
 func newCache() *int { return new(int) }
 
 func (s *Store) UseEnv()   { if s.Env == nil { s.Env = new(int) } }
 func (s *Store) UseCache() { if s.Cache == nil { s.Cache = new(int) } }
+func (s *Store) UseNever() { if s.Never == nil { s.Never = new(int) } }
 func (s *Store) UseLate()  { if s.Late == nil { s.Late = new(int) } }
 
 // Open is also a type that package main makes.
@@ -1491,7 +1533,6 @@ type Reset struct{ Env *int }
 
 func NewReset() *Reset { return &Reset{Env: new(int)} }
 
-func (r *Reset) Clear()  { r.Env = nil }
 func (r *Reset) UseEnv() { if r.Env == nil { r.Env = new(int) } }
 
 // Part is a type that is a part of another object.
@@ -1515,7 +1556,7 @@ import (
 
 func main() {
 	s := &server{store.New(nil), &store.Open{}, store.NewReset(), store.NewPart(), store.NewWhole()}
-	s.r.Clear()
+	s.r.Env = nil
 	http.HandleFunc("/", s.handle)
 	http.ListenAndServe("localhost:0", nil)
 }
@@ -1532,6 +1573,7 @@ func (s *server) handle(http.ResponseWriter, *http.Request) {
 	s.s.UseEnv()
 	s.s.UseCache()
 	s.s.UseLate()
+	s.s.UseNever()
 	s.o.UseEnv()
 	s.r.UseEnv()
 	s.p.UseEnv()
@@ -1539,7 +1581,7 @@ func (s *server) handle(http.ResponseWriter, *http.Request) {
 }
 `,
 	})
-	checkSymbols(t, "lazy-init-race", "(*Store).UseLate", "(*Open).UseEnv", "(*Reset).UseEnv", "(*Part).UseEnv")
+	checkSymbols(t, "lazy-init-race", "(*Store).UseLate", "(*Store).UseNever", "(*Open).UseEnv", "(*Reset).UseEnv", "(*Part).UseEnv")
 }
 
 // checkSymbols runs one rule and compares the functions of the findings with want.

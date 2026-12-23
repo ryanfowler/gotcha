@@ -2415,6 +2415,21 @@ func LeakOtherTarget(name string, other error) error {
 	return f.Close()
 }
 
+func LeakLoop(names []string) error {
+	var target *os.PathError
+	for _, name := range names {
+		f, err := os.Open(name) // want "the file from Open is not closed"
+		if errors.As(err, &target) && target.Timeout() {
+			continue
+		}
+		if err == nil && target != nil {
+			return nil
+		}
+		f.Close()
+	}
+	return nil
+}
+
 func SafeAs(name string) error {
 	f, err := os.Open(name)
 	var target *os.PathError

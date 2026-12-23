@@ -31,6 +31,26 @@ func (c *cache) Paths() map[string]int {
 
 var _ = newCache
 `,
+		"mixed/p.go": `package mixed
+
+import "sync"
+
+type cache struct{ pool *sync.Pool }
+
+func newCache(paths map[string]int) *cache {
+	return &cache{pool: &sync.Pool{New: func() any { return paths }}}
+}
+
+var others sync.Pool
+
+func Other() map[string]int {
+	paths := others.Get().(map[string]int)
+	defer others.Put(paths)
+	return paths // want "pooled object"
+}
+
+var _ = newCache
+`,
 		"owned/p.go": `package owned
 
 import "sync"
@@ -55,5 +75,5 @@ var _ = newCache
 	}
 	defer cleanup()
 	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RulePoolUseAfterPut: true}})
-	analysistest.Run(t, dir, diagOnly(a), "shared", "owned")
+	analysistest.Run(t, dir, diagOnly(a), "shared", "mixed", "owned")
 }

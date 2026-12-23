@@ -105,25 +105,41 @@ func (c *checker) checkPoolUseAfterPut() {
 //
 // All the users of such a pool share the object, and Put changes nothing.
 func (c *checker) poolsShareOneObject() bool {
-	found := false
+	for _, m := range c.prog.SSA.Pkg.Members {
+		if g, ok := m.(*ssa.Global); ok && isPool(g) {
+			return false // the declaration can omit the function New
+		}
+	}
+	pools, shared := 0, 0
 	for _, fn := range c.prog.Funcs {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
-				store, ok := instr.(*ssa.Store)
-				if !ok {
-					continue
-				}
-				addr, ok := store.Addr.(*ssa.FieldAddr)
-				if !ok || !isPoolNew(addr) {
-					continue
-				}
-				if found = true; !returnsCaptured(store.Val) {
-					return false
+				switch x := instr.(type) {
+				case *ssa.Alloc:
+					if isPool(x) {
+						pools++
+					}
+				case *ssa.FieldAddr:
+					if isPool(x) {
+						return false // each object of the struct type has a pool
+					}
+				case *ssa.Store:
+					if addr, ok := x.Addr.(*ssa.FieldAddr); ok && isPoolNew(addr) {
+						if !returnsCaptured(x.Val) {
+							return false
+						}
+						shared++
+					}
 				}
 			}
 		}
 	}
-	return found
+	return shared > 0 && shared == pools
+}
+
+// isPool reports whether addr is the address of a sync.Pool.
+func isPool(addr ssa.Value) bool {
+	return types.TypeString(addr.Type(), nil) == "*sync.Pool"
 }
 
 // isPoolNew reports whether addr is the address of the field New of a sync.Pool.

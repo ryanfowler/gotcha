@@ -19,30 +19,27 @@ import (
 //	u.claimed = true
 //	return u
 func givesOnce(v ssa.Value, ret *ssa.Return, depth int) bool {
+	from, key := containerOf(v)
+	same := func(container ssa.Value) bool { return from != nil && sameObject(from, container, depth) }
 	found := false
-	for _, b := range ret.Parent().Blocks {
+	for b := ret.Block(); b != nil; b = b.Idom() {
 		for _, instr := range b.Instrs {
-			if !engine.Dominates(instr, ret) {
-				continue
-			}
 			switch x := instr.(type) {
 			case *ssa.Store:
 				if puts(x.Val, v) {
-					return false
+					return false // the function only changes the position of the object
 				}
-				found = found || claims(x, v) || drops(x.Val, v, depth)
+				found = found || claims(x, v) || drops(x.Val, same) && same(x.Addr)
 			case *ssa.MapUpdate:
-				if from := containerOf(v); from != nil && x.Value == v && sameObject(from, x.Map, depth) {
-					return false // the function changes the position of the object only
-				}
-				if puts(x.Value, v) {
+				if puts(x.Value, v) || x.Value == v && same(x.Map) {
 					return false
 				}
-				found = found || drops(x.Value, v, depth)
+				// The queue is an element of a map.
+				queue, ok := from.(*ssa.Lookup)
+				found = found || ok && drops(x.Value, same) && x.Key == queue.Index && sameObject(queue.X, x.Map, depth)
 			case *ssa.Call:
 				b, ok := x.Call.Value.(*ssa.Builtin)
-				from := containerOf(v)
-				found = found || ok && b.Name() == "delete" && from != nil && sameObject(from, x.Call.Args[0], depth)
+				found = found || ok && b.Name() == "delete" && same(x.Call.Args[0]) && x.Call.Args[1] == key
 			}
 		}
 	}
@@ -67,11 +64,14 @@ func claims(store *ssa.Store, v ssa.Value) bool {
 	return found
 }
 
-// drops reports whether rest is the queue of v without its first or its last element.
-func drops(rest, v ssa.Value, depth int) bool {
+// drops reports whether rest is the queue without its first or its last element.
+func drops(rest ssa.Value, isQueue func(ssa.Value) bool) bool {
 	part, ok := rest.(*ssa.Slice)
-	from := containerOf(v)
-	return ok && from != nil && (part.Low != nil) != (part.High != nil) && sameObject(from, part.X, depth)
+	if !ok || (part.Low != nil) == (part.High != nil) {
+		return false
+	}
+	low, isConst := part.Low.(*ssa.Const)
+	return !(isConst && low.Int64() == 0) && isQueue(part.X)
 }
 
 // puts reports whether list is the result of a call of append that adds v.
@@ -98,28 +98,30 @@ func puts(list, v ssa.Value) bool {
 	})
 }
 
-// containerOf returns the map or the slice from which the code got v, or nil.
-func containerOf(v ssa.Value) ssa.Value {
+// containerOf returns the map or the slice from which the code got v, and the key or the
+// index, or nil.
+func containerOf(v ssa.Value) (container, key ssa.Value) {
 	if part, ok := v.(*ssa.Extract); ok && part.Index == 0 {
 		v = part.Tuple
 	}
 	switch x := v.(type) {
 	case *ssa.Lookup:
-		return x.X
+		return x.X, x.Index
 	case *ssa.UnOp:
 		if element, ok := x.X.(*ssa.IndexAddr); ok {
-			return element.X
+			return element.X, element.Index
 		}
 	}
-	return nil
+	return nil, nil
 }
 
-// sameObject reports whether a and b come from the same variable.
+// sameObject reports whether a and b come from the same variable. Two elements of one map
+// or slice have the same name, but can be different.
 func sameObject(a, b ssa.Value, depth int) bool {
 	if a == b {
 		return true
 	}
 	x, ok := resolve(a, a.Parent(), depth+1)
 	y, same := resolve(b, b.Parent(), depth+1)
-	return ok && same && x == y
+	return ok && same && x == y && !hasElement(x.Path)
 }

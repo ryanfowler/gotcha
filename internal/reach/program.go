@@ -138,7 +138,7 @@ func Join(summaries []*Summary) *Program {
 			p.calls[c.Caller] = append(p.calls[c.Caller], c)
 		}
 		for _, d := range s.Data {
-			d.Uses = slices.DeleteFunc(slices.Clone(d.Uses), func(u use) bool { return u.Filled != "" && !bare[ownerOf(u.Filled)] })
+			d.Uses = slices.DeleteFunc(slices.Clone(d.Uses), func(u use) bool { return u.Filled != "" && !bare[ownerOf(u.Filled)] && !bare[u.Filled] })
 			p.data = append(p.data, packageDatum{d, s.Package})
 		}
 		for name, methods := range s.Ifaces {

@@ -316,10 +316,11 @@ func failedEdges(err ssa.Value) []edge {
 }
 
 // foundEdges returns the edges after which the variable behind target is not nil. Only
-// one call can set the variable.
+// one call can set the variable. In a loop, the variable must be a new one for each
+// iteration.
 func foundEdges(target *ssa.MakeInterface) []edge {
 	variable, ok := target.X.(*ssa.Alloc)
-	if !ok {
+	if !ok || engine.Reaches(target, target, func(instr ssa.Instruction) bool { return instr == variable }, nil) {
 		return nil
 	}
 	var edges []edge
