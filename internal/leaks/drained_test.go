@@ -166,5 +166,17 @@ func GoodBranches(url, text string, first bool) {
 		http.Post(url, "text/html", body)
 	}
 }
+
+// GoodRestored stores a new body if the first read is complete.
+func GoodRestored(resp *http.Response, debug bool) ([]byte, error) {
+	if debug {
+		data, err := io.ReadAll(resp.Body)
+		if err == nil {
+			println(string(data))
+			resp.Body = io.NopCloser(bytes.NewReader(data))
+		}
+	}
+	return io.ReadAll(resp.Body)
+}
 `)
 }

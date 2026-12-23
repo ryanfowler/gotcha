@@ -79,12 +79,15 @@ func (c *checker) checkNilUse(fn *ssa.Function, call ssa.CallInstruction) {
 // describes reports whether arg is the error err, or the result of a call that gets err, such as
 // err.Error().
 func describes(arg, err ssa.Value) bool {
+	if isError(arg.Type()) && sameError(arg, err) {
+		return true
+	}
 	if call, ok := arg.(*ssa.Call); ok {
 		return slices.ContainsFunc(append([]ssa.Value{call.Call.Value}, call.Call.Args...), func(v ssa.Value) bool {
 			return isError(v.Type()) && sameError(v, err)
 		})
 	}
-	return isError(arg.Type()) && sameError(arg, err)
+	return false
 }
 
 // nilAt returns the check that shows that err is nil in block b. If err is nil only on the path

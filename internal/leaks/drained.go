@@ -65,13 +65,24 @@ func (c *checker) checkDrained() {
 			}
 			i := slices.IndexFunc(reads, func(first streamRead) bool {
 				return first.stream == again.stream && (first.decoder == nil || first.decoder != again.decoder) &&
-					engine.Reaches(first.call, again.call, first.stream.isNewAt, nil)
+					engine.Reaches(first.call, again.call, first.stream.isNewAt, first.fails)
 			})
 			if i >= 0 {
 				c.reportDrained(fn, reads[i], again)
 			}
 		}
 	}
+}
+
+// fails reports whether the function goes from one block to the next because the read of all the
+// data failed. The stream then has no more useful data. After a failure of a decoder, code often
+// reads the stream again, for example to add the data to a log.
+func (r streamRead) fails(from, to *ssa.BasicBlock) bool {
+	if name := r.call.Call.StaticCallee().Name(); name != "ReadAll" && name != "ReadFrom" && name != "GetRawData" {
+		return false
+	}
+	err := acquired(r.call).err
+	return err != nil && slices.Contains(nilCheckEdges(err, false), edge{from, to})
 }
 
 // readsArgument holds the functions that read the stream in the argument with the given index. The
