@@ -3,6 +3,9 @@ package leaks_test
 import (
 	"testing"
 
+	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -257,4 +260,97 @@ func GoodJoined(url string) error {
 	return nil
 }
 `)
+}
+
+// TestNilErrorWrapped checks the functions that add a text to an error, and give nil for a nil
+// error.
+func TestNilErrorWrapped(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"github.com/pkg/errors/errors.go": `package errors
+
+func Wrap(err error, text string) error { return err }
+func WithStack(err error) error         { return err }
+`,
+		"p/p.go": `package p
+
+import (
+	"os"
+
+	"github.com/pkg/errors"
+)
+
+func BadEmpty(path string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, errors.Wrap(err, "read")
+	}
+	if len(data) == 0 {
+		return nil, errors.Wrap(err, "the file is empty") // want "the error of this return statement is always nil, because the code examined it at p.go:11; the caller sees a success after the failure at p.go:15"
+	}
+	return data, nil
+}
+
+func BadOther(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	if closeErr := f.Close(); closeErr != nil {
+		return errors.WithStack(err) // want "the caller sees a success"
+	}
+	return nil
+}
+
+func GoodLast(path string, again bool) error {
+	err := os.Remove(path)
+	if err != nil {
+		return err
+	}
+	if again {
+		err = os.Remove(path + ".old")
+	}
+	return errors.Wrap(err, "remove")
+}
+
+func GoodEnd(paths []string) error {
+	err := os.Remove("a")
+	if err != nil {
+		return err
+	}
+	for range paths {
+		println("removed")
+	}
+	return errors.Wrap(err, "remove")
+}
+
+// GoodStack has no text that describes a failure.
+func GoodStack(path string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, errors.WithStack(err)
+	}
+	return data, nil
+}
+
+func GoodFlag(path string) (bool, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	if len(data) == 0 {
+		return false, errors.Wrap(err, "empty")
+	}
+	return true, nil
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleNilError: true}})
+	analysistest.Run(t, dir, diagOnly(a), "p")
 }
