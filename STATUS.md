@@ -56,7 +56,7 @@ is no support if the code can put the runs in an order, or if a caller can hold 
 `internal/reach/support.go` gives the complete list.
 
 In the 15 local corpus projects, support keeps 7 findings, and all 7 are real defects.
-The complete rules give 104 findings there, and 28 are real. Thus support removes all the
+The complete rules give 100 findings there, and 28 are real. Thus support removes all the
 known reports of correct code, but it also hides 21 real defects. Name the rules to see
 them.
 
@@ -736,7 +736,7 @@ The rules without a line in the table have no finding there.
 | Rule | Findings | Real defects |
 | --- | --- | --- |
 | `protected-data` | 30 | 10 |
-| `unlocked-access-outlier` | 74 | 18 |
+| `unlocked-access-outlier` | 70 | 18 |
 | `mixed-atomic-access` | 8 | 0 |
 | `lock-order-inversion` | 1 | 1 |
 | `lazy-init-race` | 0 | 0 |
