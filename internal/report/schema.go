@@ -66,6 +66,7 @@ const (
 	RuleWaitBeforeRead      = "wait-before-read"
 	RuleIterationError      = "unchecked-iteration-error"
 	RuleCommitError         = "unchecked-commit-error"
+	RuleUnflushedWriter     = "unflushed-writer"
 	RuleSpinAfterDone       = "spin-after-done"
 	RuleBusyWait            = "busy-wait"
 	RuleOutsideTransaction  = "outside-transaction"
@@ -249,6 +250,9 @@ var Rules = []RuleInfo{
 	{RuleCommitError, ModuleLeaks, SeverityError,
 		"Commit of a transaction without a check of its error",
 		"The changes of a transaction become permanent only if Commit succeeds. Commit fails if the connection is lost, if the context of the transaction ended, or if the database finds a conflict with a different transaction. The code ignores the error. It then continues as if the database has the changes, but the changes are lost. Examine the error of Commit, and give it to the caller.", OnRequest},
+	{RuleUnflushedWriter, ModuleLeaks, SeverityError,
+		"Buffer that the code reads before its writer is complete",
+		"A writer that compresses data, makes an archive or a form, or collects small writes keeps the last part of the data until Close or Flush. The code reads the buffer before this call, so the data is not complete. A frequent cause is a deferred Close: it runs after the return statement reads the buffer. Call Close or Flush, examine its error, and then read the buffer.", OnRequest},
 	{RuleWaitBeforeRead, ModuleLeaks, SeverityError,
 		"Wait for a command before a goroutine has read all its output",
 		"The method Wait of an exec.Cmd closes the pipes of StdoutPipe and StderrPipe when the command ends. A goroutine that still reads such a pipe then gets an error, and the last part of the output is lost. This occurs only sometimes, and more often on a busy computer. First wait for the end of the goroutine, for example with a sync.WaitGroup, and then call Wait. You can also assign a writer to the fields Stdout and Stderr of the command: Wait then waits for all the output.", OnRequest},
