@@ -2,7 +2,9 @@ package locks
 
 import (
 	"fmt"
+	"go/constant"
 	"go/token"
+	"go/types"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -59,26 +61,80 @@ func (ds *deadlockState) locksAgain(fi *lockset.FuncInfo, repeat *lockset.LoopRe
 		return false // an iteration can continue without this call
 	}
 	return !ds.isHandoffLock(fi.Fn, acq.Key) && !ds.hasReassignedLink(acq.Recv) &&
-		!setsState(repeat) && !releasedElsewhere(fi, acq)
+		!leavesNext(repeat, body) && !releasedElsewhere(fi, acq)
 }
 
-// setsState reports whether the end of an iteration gives a variable of the loop a constant.
-// The next iteration can examine such a variable and leave the loop:
+// leavesNext reports whether the iteration after repeat possibly always leaves the loop: the loop
+// has only one iteration, or a condition that leaves the loop examines a state that the
+// iteration changed:
 //
 //	for !done {
 //		mu.Lock()
 //		done = true
 //	}
-func setsState(repeat *lockset.LoopRepeat) bool {
+func leavesNext(repeat *lockset.LoopRepeat, body map[*ssa.BasicBlock]bool) bool {
 	from := slices.Index(repeat.Header.Preds, repeat.From)
-	return slices.ContainsFunc(repeat.Header.Instrs, func(instr ssa.Instruction) bool {
-		phi, ok := instr.(*ssa.Phi)
-		if !ok {
+	for b := range body {
+		branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
+		if !ok || body[b.Succs[0]] && body[b.Succs[1]] {
+			continue
+		}
+		if b == repeat.Header && isLastAtOne(branch.Cond) || isState(branch.Cond, repeat.Header, from) {
+			return true
+		}
+	}
+	return false
+}
+
+// isState reports whether a condition examines a variable to which the end of the iteration (edge
+// from of the block header) gives a constant, or a local variable that a closure can change.
+func isState(cond ssa.Value, header *ssa.BasicBlock, from int) bool {
+	switch x := cond.(type) {
+	case *ssa.Phi:
+		if x.Block() != header {
 			return false
 		}
-		_, constant := phi.Edges[from].(*ssa.Const)
+		_, constant := x.Edges[from].(*ssa.Const)
 		return constant
-	})
+	case *ssa.UnOp:
+		if x.Op == token.MUL {
+			switch x.X.(type) {
+			case *ssa.Alloc, *ssa.FreeVar:
+				return true
+			}
+			return false
+		}
+		return isState(x.X, header, from)
+	case *ssa.BinOp:
+		return isState(x.X, header, from) || isState(x.Y, header, from)
+	}
+	return false
+}
+
+// isLastAtOne reports whether cond is the condition of a loop that runs its body one time, such as
+// i < 1 or i < len(s) for a slice s with one element.
+func isLastAtOne(cond ssa.Value) bool {
+	less, ok := cond.(*ssa.BinOp)
+	if !ok || less.Op != token.LSS {
+		return false
+	}
+	if n, ok := less.Y.(*ssa.Const); ok {
+		return n.Value != nil && n.Value.Kind() == constant.Int && constant.Compare(n.Value, token.LEQ, constant.MakeInt64(1))
+	}
+	length, ok := less.Y.(*ssa.Call)
+	if !ok || len(length.Call.Args) != 1 {
+		return false
+	}
+	all, ok := length.Call.Args[0].(*ssa.Slice)
+	if !ok || all.Low != nil || all.High != nil {
+		return false
+	}
+	ptr, ok := all.X.Type().Underlying().(*types.Pointer)
+	if !ok {
+		return false
+	}
+	array, ok := ptr.Elem().Underlying().(*types.Array)
+	return ok && array.Len() <= 1
 }
 
 // releasedElsewhere reports whether a different part of the function can release the lock that acq
@@ -91,11 +147,10 @@ func releasedElsewhere(fi *lockset.FuncInfo, acq *lockset.LockAcquire) bool {
 	return slices.ContainsFunc(fi.Releases, elsewhere) || slices.ContainsFunc(fi.InterfaceReleases, elsewhere)
 }
 
-// deferredRelease returns the deferred release of the lock of acq in the iteration of repeat, or
-// nil.
+// deferredRelease returns the deferred release that follows acq in the iteration of repeat, or nil.
 func deferredRelease(fi *lockset.FuncInfo, repeat *lockset.LoopRepeat, acq *lockset.LockAcquire) *lockset.LockRelease {
 	for _, rel := range fi.Releases {
-		if rel.IsDefer && rel.Key == acq.Key && rel.Instr.Block().Dominates(repeat.From) {
+		if rel.IsDefer && rel.Key == acq.Key && engine.Dominates(acq.Instr, rel.Instr) && rel.Instr.Block().Dominates(repeat.From) {
 			return rel
 		}
 	}

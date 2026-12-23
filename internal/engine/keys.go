@@ -144,6 +144,9 @@ func ResolveLockKey(v ssa.Value, _ *ssa.Function) (LockKey, bool) {
 func resolveKey(v ssa.Value, seen map[*ssa.Phi]bool) (LockKey, bool) {
 	// path collects field names from the leaf toward the root.
 	var path []string
+	// shared is true after the load of a pointer field: the location is then outside the
+	// struct that has the field, and a copy of the struct leads to the same location.
+	shared := false
 	finish := func(root LockKey) (LockKey, bool) {
 		for _, name := range slices.Backward(path) {
 			root = root.Append(name)
@@ -179,10 +182,15 @@ func resolveKey(v ssa.Value, seen map[*ssa.Phi]bool) (LockKey, bool) {
 			case *ssa.FieldAddr:
 				// Load of a pointer field. The FieldAddr case adds the name.
 				v = cell
+				shared = true
 			case *ssa.Global:
 				// Load of a pointer-typed global, e.g. var store *Store.
 				return finish(globalKey(cell))
 			case *ssa.Alloc, *ssa.FreeVar:
+				if param, ok := structParam(cell); ok {
+					v = param
+					continue
+				}
 				val, ok := cellValue(cell)
 				if !ok {
 					return LockKey{}, false
@@ -191,6 +199,14 @@ func resolveKey(v ssa.Value, seen map[*ssa.Phi]bool) (LockKey, bool) {
 			default:
 				return LockKey{}, false
 			}
+
+		case *ssa.Alloc, *ssa.FreeVar:
+			// A pointer field of a struct parameter, such as a value receiver.
+			param, ok := structParam(x)
+			if !ok || !shared {
+				return LockKey{}, false
+			}
+			v = param
 
 		case *ssa.ChangeType:
 			v = x.X
@@ -276,6 +292,77 @@ func cellValue(cell ssa.Value) (ssa.Value, bool) {
 		return nil, false
 	}
 	return SoleValue(cell)
+}
+
+// structParam returns the parameter whose value the struct variable cell always has. Go copies a
+// struct parameter, such as a value receiver, into a variable. The lookup succeeds only if the
+// function and its closures do no more than read the variable.
+func structParam(cell ssa.Value) (*ssa.Parameter, bool) {
+	if ptr, ok := cell.Type().Underlying().(*types.Pointer); !ok || !isStruct(ptr.Elem()) {
+		return nil, false
+	}
+	for range MaxSteps {
+		captured, ok := cell.(*ssa.FreeVar)
+		if !ok {
+			break
+		}
+		if cell, ok = freeVarBinding(captured); !ok {
+			return nil, false
+		}
+	}
+	variable, ok := cell.(*ssa.Alloc)
+	if !ok {
+		return nil, false
+	}
+	var param *ssa.Parameter
+	for _, ref := range *variable.Referrers() {
+		store, ok := ref.(*ssa.Store)
+		if !ok {
+			continue
+		}
+		p, ok := store.Val.(*ssa.Parameter)
+		if !ok || param != nil || store.Addr != variable {
+			return nil, false
+		}
+		param = p
+	}
+	return param, param != nil && onlyRead(variable, true)
+}
+
+func isStruct(t types.Type) bool {
+	_, ok := t.Underlying().(*types.Struct)
+	return ok
+}
+
+// onlyRead reports whether the code does no more than read the variable at addr. If stored is
+// true, the code can also store to the complete variable.
+func onlyRead(addr ssa.Value, stored bool) bool {
+	for _, ref := range *addr.Referrers() {
+		switch r := ref.(type) {
+		case *ssa.UnOp, *ssa.DebugRef:
+		case *ssa.Store:
+			if !stored || r.Addr != addr {
+				return false
+			}
+		case *ssa.FieldAddr:
+			if !onlyRead(r, false) {
+				return false
+			}
+		case *ssa.MakeClosure:
+			closure, ok := r.Fn.(*ssa.Function)
+			if !ok {
+				return false
+			}
+			for i, bound := range r.Bindings {
+				if bound == addr && (i >= len(closure.FreeVars) || !onlyRead(closure.FreeVars[i], false)) {
+					return false
+				}
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // freeVarBinding returns the value that the parent function binds to fv

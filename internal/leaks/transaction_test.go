@@ -150,6 +150,14 @@ func BadGormOpened(open func() *gorm.DB, v any) error {
 	return tx.Commit().Error
 }
 
+func BadGormReplacedLater(v any) error {
+	tx := shared.Begin()
+	saveShared(v) // want "while its transaction"
+	err := tx.Commit().Error
+	shared = nil
+	return err
+}
+
 func conn() *gorm.DB { return shared }
 
 func BadGormFunc(v any) error {

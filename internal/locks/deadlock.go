@@ -129,6 +129,9 @@ func (ds *deadlockState) scanSelfDeadlockGuards() {
 				switch x := instr.(type) {
 				case *ssa.Store:
 					if fa, ok := x.Addr.(*ssa.FieldAddr); ok {
+						if ofNewObject(fa) {
+							continue
+						}
 						if ptr, ok := fa.Type().Underlying().(*types.Pointer); ok {
 							if _, isPtrField := ptr.Elem().Underlying().(*types.Pointer); isPtrField {
 								if fk, ok := engine.ResolveFieldKey(fa); ok {
@@ -163,6 +166,22 @@ func (ds *deadlockState) scanSelfDeadlockGuards() {
 					}
 				}
 			}
+		}
+	}
+}
+
+// ofNewObject reports whether fa is a field of an object that its function makes, as in a
+// constructor. A store to it does not change a pointer in the name of a lock: such a name starts
+// at a parameter or a package variable.
+func ofNewObject(fa *ssa.FieldAddr) bool {
+	for {
+		switch x := fa.X.(type) {
+		case *ssa.FieldAddr:
+			fa = x
+		case *ssa.Alloc:
+			return true
+		default:
+			return false
 		}
 	}
 }

@@ -291,18 +291,21 @@ func isResultOf(v ssa.Value, call *ssa.Call) bool {
 	return false
 }
 
-// replaces reports whether fn gives the variable of the database db a new value after the call
-// begin. The new value is usually the transaction, and then the writes are a part of it:
+// replacedBefore reports whether the function of call can give the variable of the database db a
+// new value before call, while the transaction of begin is open. The new value is usually the
+// transaction, and then the write is a part of it:
 //
 //	original := DB
 //	DB = tx
 //	err := library.Save()
 //	DB = original
-func replaces(fn *ssa.Function, begin *ssa.Call, db database) bool {
+func replacedBefore(call, begin *ssa.Call, db database) bool {
+	fn := call.Parent()
 	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
 		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
 			store, ok := instr.(*ssa.Store)
-			return ok && databaseAt(store.Addr) == db && (fn != begin.Parent() || engine.MayPrecede(begin, store, nil))
+			return ok && databaseAt(store.Addr) == db && engine.MayPrecede(store, call, nil) &&
+				(fn != begin.Parent() || engine.MayPrecede(begin, store, nil))
 		})
 	})
 }
@@ -311,9 +314,6 @@ func replaces(fn *ssa.Function, begin *ssa.Call, db database) bool {
 // the transaction that starts at begin.
 func (c *checker) reportOutside(fn *ssa.Function, begin *ssa.Call, open func(*ssa.Call) bool) {
 	db := databaseOf(begin.Call.Args[0])
-	if replaces(fn, begin, db) {
-		return
-	}
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			call, ok := instr.(*ssa.Call)
@@ -321,7 +321,7 @@ func (c *checker) reportOutside(fn *ssa.Function, begin *ssa.Call, open func(*ss
 				continue
 			}
 			write := writesTo(call, db, 0)
-			if write == nil || !open(call) {
+			if write == nil || !open(call) || replacedBefore(call, begin, db) {
 				continue
 			}
 			evidence := []report.Evidence{
