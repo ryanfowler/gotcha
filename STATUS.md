@@ -881,7 +881,7 @@ Twenty-two more rules now also run by default:
   projects have 7 more: `WriteTo` of bbolt, `SwitchRoot` of moby, 3 in promtool of prometheus, and 2
   helpers of the storage tests of kubernetes. All are real defects. The first version also had 1
   finding in correct code (vault): `multierror.Append` changes the object that the function already
-  returned, so the caller gets the error. This pattern got a correction.
+  returned, so the caller gets the error if this object is not nil. This pattern got a correction.
 
 `self-deadlock` now also reports a lock that the next iteration of a loop acquires while it is
 held: a deferred `Unlock` in the loop, or a `continue` before `Unlock`. A syntax scan of the
@@ -968,7 +968,7 @@ These rules of this work are opt-in:
   values, and the code receives only after `Wait`. On about 220 projects of a code search, the first
   version had 20 findings, and 15 are real defects (for example kiali, gun, and machine). 5 were in correct code,
   and each pattern got a correction: a loop that closes a channel before the send (bed), two goroutines
-  for different roles (agent-marketplace), a loop over a map literal (go-gin-project), a loop variable
+  that depend on the same value, `role` (agent-marketplace), a loop over a map literal (go-gin-project), a loop variable
   that the goroutine captures (DengueSense), and a slice with a constant length (cortex). A second run found
   4 more: 2 can wait forever, and 2 (mirage-ecs and a copy) need more than 10 failures at the same time,
   which is not probable.

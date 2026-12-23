@@ -71,14 +71,8 @@ func (c *checker) checkWaitBeforeReceive(fn *ssa.Function, mc *ssa.MakeChan) {
 					waited = append(waited, s)
 				}
 			}
-			// optional reports whether an if statement decides if the code starts the goroutine. The
-			// conditions of two such statements can exclude each other, as in
-			// role == "api" and role == "worker".
-			optional := func(s *sender) bool {
-				return !engine.Dominates(s.start, wait) && !engine.Reaches(s.start, s.start, func(x ssa.Instruction) bool { return x == mc }, nil)
-			}
 			sends, last := mostTogether(waited, func(s *sender) int { return s.values(mc, wait) }, func(a, b *sender) bool {
-				if optional(a) && optional(b) && a.start.Block() != b.start.Block() {
+				if a.start.Block() != b.start.Block() && dependOnOneValue(a.start, b.start, wait) {
 					return false
 				}
 				if quit := a.closesFirst(); quit != "" && quit == b.closesFirst() {
@@ -92,6 +86,53 @@ func (c *checker) checkWaitBeforeReceive(fn *ssa.Function, mc *ssa.MakeChan) {
 			}
 		}
 	}
+}
+
+// dependOnOneValue reports whether the code compares the same value with constants to decide if it runs
+// a and if it runs b, before wait. The two conditions can exclude each other, as in role == "api" and
+// role == "worker".
+func dependOnOneValue(a, b, wait ssa.Instruction) bool {
+	compared := func(instr ssa.Instruction) []string {
+		var values []string
+		for block := instr.Block(); block != nil && !block.Dominates(wait.Block()); block = block.Idom() {
+			for _, pred := range block.Preds {
+				branch, ok := pred.Instrs[len(pred.Instrs)-1].(*ssa.If)
+				if !ok {
+					continue
+				}
+				if compare, ok := branch.Cond.(*ssa.BinOp); ok && (compare.Op == token.EQL || compare.Op == token.NEQ) {
+					if want, ok := compare.Y.(*ssa.Const); ok && !want.IsNil() {
+						values = append(values, pathOf(compare.X))
+					}
+				}
+			}
+		}
+		return values
+	}
+	values := compared(b)
+	return slices.ContainsFunc(compared(a), func(value string) bool { return slices.Contains(values, value) })
+}
+
+// pathOf returns a text that is the same for two reads of one variable or field, such as s.done.
+func pathOf(v ssa.Value) string {
+	switch x := origin(v).(type) {
+	case *ssa.UnOp:
+		if x.Op == token.MUL {
+			return pathOf(x.X)
+		}
+	case *ssa.FieldAddr:
+		if field, ok := engine.FieldVar(x); ok {
+			return pathOf(x.X) + "." + field.Name()
+		}
+	case *ssa.Call:
+		if callee := calleeOf(&x.Call); callee != nil {
+			return callee.FullName()
+		}
+	case *ssa.Global:
+		return x.String()
+	}
+	v = origin(v)
+	return fmt.Sprint(v.Parent(), ".", v.Name())
 }
 
 // mostTogether returns the largest sum of the counts of items that can all run in one execution,
@@ -327,7 +368,7 @@ func (s *sender) values(mc *ssa.MakeChan, wait ssa.Instruction) int {
 		}
 	}
 	n, _ := mostTogether(s.sends, func(send *ssa.Send) int { return iterations(send, nil) }, func(a, b *ssa.Send) bool {
-		if closesInLoop(a) && closesInLoop(b) && !engine.Dominates(a, b) && !engine.Dominates(b, a) {
+		if quit := closesInLoop(a); quit != "" && quit == closesInLoop(b) && !engine.Dominates(a, b) && !engine.Dominates(b, a) {
 			return false // the second one would come after a second close
 		}
 		return engine.Reaches(a, b, never, nil) || engine.Reaches(b, a, never, nil)
@@ -349,7 +390,7 @@ func iterations(instr, birth ssa.Instruction) int {
 			continue
 		}
 		body, backEdges := engine.NaturalLoop(hdr)
-		if !body[instr.Block()] || birth != nil && body[birth.Block()] || closesBefore(instr, body) {
+		if !body[instr.Block()] || birth != nil && body[birth.Block()] || closesBefore(instr, body) != "" {
 			continue
 		}
 		most := manySends
@@ -363,7 +404,7 @@ func iterations(instr, birth ssa.Instruction) int {
 	return n
 }
 
-// closesFirst returns the name of the channel that the goroutine closes before each send, or "".
+// closesFirst returns the path of the channel that the goroutine closes before each send, or "".
 func (s *sender) closesFirst() string {
 	name := ""
 	for i, send := range s.sends {
@@ -372,7 +413,7 @@ func (s *sender) closesFirst() string {
 			for _, x := range b.Instrs {
 				if call, ok := x.(*ssa.Call); ok && engine.Dominates(call, send) {
 					if builtin, ok := call.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "close" {
-						closed = channelName(call.Call.Args[0])
+						closed = pathOf(call.Call.Args[0])
 					}
 				}
 			}
@@ -385,28 +426,31 @@ func (s *sender) closesFirst() string {
 	return name
 }
 
-// closesInLoop reports whether closesBefore is true for a loop that contains instr.
-func closesInLoop(instr ssa.Instruction) bool {
+// closesInLoop returns the result of closesBefore for a loop that contains instr, or "".
+func closesInLoop(instr ssa.Instruction) string {
 	for hdr := instr.Block(); hdr != nil; hdr = hdr.Idom() {
-		if body, backEdges := engine.NaturalLoop(hdr); len(backEdges) > 0 && body[instr.Block()] && closesBefore(instr, body) {
-			return true
+		if body, backEdges := engine.NaturalLoop(hdr); len(backEdges) > 0 && body[instr.Block()] {
+			if quit := closesBefore(instr, body); quit != "" {
+				return quit
+			}
 		}
 	}
-	return false
+	return ""
 }
 
-// closesBefore reports whether each iteration that runs instr closes the same channel before it.
-func closesBefore(instr ssa.Instruction, body map[*ssa.BasicBlock]bool) bool {
+// closesBefore returns the path of the channel that each iteration closes before it runs instr. It
+// returns "" if there is none, or if each iteration can close a different channel.
+func closesBefore(instr ssa.Instruction, body map[*ssa.BasicBlock]bool) string {
 	for b := range body {
 		for _, x := range b.Instrs {
 			if call, ok := x.(*ssa.Call); ok && engine.Dominates(call, instr) {
 				if builtin, ok := call.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "close" && !changesIn(call.Call.Args[0], body) {
-					return true
+					return pathOf(call.Call.Args[0])
 				}
 			}
 		}
 	}
-	return false
+	return ""
 }
 
 // changesIn reports whether ch can be a different channel in each iteration of a loop.
@@ -554,7 +598,9 @@ func capturedCounter(v ssa.Value, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]
 				return 0, 0, false
 			}
 		} else if change, isChange := last.(*ssa.BinOp); isChange {
-			step = stepOf(change)
+			if load, isLoad := change.X.(*ssa.UnOp); isLoad && load.X == variable {
+				step = stepOf(change)
+			}
 		}
 	}
 	return first, step, true

@@ -172,15 +172,18 @@ func addsEachPart(v *ssa.Phi) bool {
 	if !ok || !isBuiltin(&length.Call, "len") || !isErrorPointer(length.Call.Args[0].Type()) {
 		return false
 	}
+	loop := false
 	for i, edge := range v.Edges {
 		if !header.Dominates(header.Preds[i]) {
 			continue // the value before the loop
 		}
-		if call, ok := edge.(*ssa.Call); !ok || !isBuiltin(&call.Call, "append") {
+		loop = true
+		call, ok := edge.(*ssa.Call)
+		if !ok || !isBuiltin(&call.Call, "append") || call.Call.Args[0] != v || isNilConst(call.Call.Args[1]) {
 			return false
 		}
 	}
-	return true
+	return loop
 }
 
 // isUnexamined reports whether err is the error of a call that can succeed, and no condition

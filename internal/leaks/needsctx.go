@@ -101,11 +101,10 @@ func (n contextNeeds) inModule(pkg *types.Package) bool {
 // waits for the end of the context is not sufficient: the caller can use it to wait for a
 // goroutine for a short time after the end.
 func (n contextNeeds) givesContext(fn *ssa.Function) bool {
-	i := slices.IndexFunc(fn.Params, func(param *ssa.Parameter) bool { return isContext(param.Type()) })
-	if i < 0 {
-		return false
+	isParameter := func(v ssa.Value) bool {
+		param, ok := v.(*ssa.Parameter)
+		return ok && param.Parent() == fn
 	}
-	ctx := ssa.Value(fn.Params[i])
 	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
 		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
 			call, ok := instr.(*ssa.Call)
@@ -113,7 +112,7 @@ func (n contextNeeds) givesContext(fn *ssa.Function) bool {
 				return false
 			}
 			arg := contextArg(&call.Call)
-			return arg != nil && slices.Contains(contextChain(arg), ctx) && n.call(&call.Call)
+			return arg != nil && slices.ContainsFunc(contextChain(arg), isParameter) && n.call(&call.Call)
 		})
 	})
 }

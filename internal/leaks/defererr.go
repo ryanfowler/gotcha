@@ -52,7 +52,7 @@ func (c *checker) checkDeferredError(fn *ssa.Function, deferred *ssa.Defer) {
 			continue
 		}
 		again := engine.Reaches(deferred, deferred, never, nil)
-		if store := lostStore(literal.Fn.(*ssa.Function).FreeVars[i], again); store != nil {
+		if store := lostStore(variable, literal.Fn.(*ssa.Function).FreeVars[i], again); store != nil {
 			c.reportDeferredError(fn, deferred, variable, store)
 			return
 		}
@@ -99,11 +99,11 @@ func onlyStores(fv *ssa.FreeVar) bool {
 	})
 }
 
-// lostStore returns an assignment of an error to fv that no code in the function literal reads,
+// lostStore returns an assignment of an error to variable, by its name fv, that no code in the function literal reads,
 // or nil. It ignores an assignment that always runs and does not depend on fv, such as
 // err = file.Close(): often, the author ignores this error on purpose. again tells that a loop defers
 // the literal more than one time, so that a later call can read the value.
-func lostStore(fv *ssa.FreeVar, again bool) *ssa.Store {
+func lostStore(variable *ssa.Alloc, fv *ssa.FreeVar, again bool) *ssa.Store {
 	var stores []*ssa.Store
 	var loads []ssa.Instruction
 	for _, ref := range *fv.Referrers() {
@@ -124,7 +124,7 @@ func lostStore(fv *ssa.FreeVar, again bool) *ssa.Store {
 		return nil
 	}
 	i := slices.IndexFunc(stores, func(store *ssa.Store) bool {
-		if isNilConst(store.Val) || extends(store.Val, fv) || store.Block() == store.Parent().Blocks[0] && len(loads) == 0 {
+		if isNilConst(store.Val) || extends(store.Val, fv) && returns(variable) || store.Block() == store.Parent().Blocks[0] && len(loads) == 0 {
 			return false
 		}
 		return !slices.ContainsFunc(loads, func(load ssa.Instruction) bool { return engine.Reaches(store, load, never, nil) })
@@ -136,7 +136,7 @@ func lostStore(fv *ssa.FreeVar, again bool) *ssa.Store {
 }
 
 // extends reports whether v is the result of multierror.Append for the variable fv. The function
-// changes the error that the caller already has:
+// changes the error that the caller already has, if the code returned the variable:
 //
 //	return errs // later, the deferred function adds an error to the same object
 func extends(v ssa.Value, fv *ssa.FreeVar) bool {
@@ -149,6 +149,23 @@ func extends(v ssa.Value, fv *ssa.FreeVar) bool {
 	}
 	load, ok := call.Call.Args[0].(*ssa.UnOp)
 	return ok && load.X == fv
+}
+
+// returns reports whether a return statement gives the value of variable.
+func returns(variable *ssa.Alloc) bool {
+	fn := variable.Parent()
+	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok || b == fn.Recover {
+			return false
+		}
+		for i := range ret.Results {
+			if load, ok := engine.ReturnedValue(ret, i).(*ssa.UnOp); ok && load.X == variable {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 func (c *checker) reportDeferredError(fn *ssa.Function, deferred *ssa.Defer, variable *ssa.Alloc, store *ssa.Store) {

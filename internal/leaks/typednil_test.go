@@ -203,6 +203,14 @@ func BadParts(err error) error {
 	return errs // want "contains a nil list"
 }
 
+func BadEmptyAppend(err error) error {
+	var errs list
+	for range err.(list) {
+		errs = append(errs)
+	}
+	return errs // want "contains a nil list"
+}
+
 func rename(prefix string, err *fieldError) *fieldError {
 	if err == nil {
 		return nil

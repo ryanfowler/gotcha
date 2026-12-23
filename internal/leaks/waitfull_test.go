@@ -565,6 +565,56 @@ func GoodRoles(role string) error {
 	return <-errs
 }
 
+func BadTwoFlags(first, second bool) error {
+	var wg sync.WaitGroup
+	errs := make(chan error, 1)
+	if first {
+		wg.Go(func() { errs <- work("a") })
+	}
+	if second {
+		wg.Go(func() { errs <- work("b") })
+	}
+	wg.Wait() // want "room for only 1 value"
+	return <-errs
+}
+
+type worker struct{ done chan struct{} }
+
+func BadTwoWorkers(a, b *worker) error {
+	var wg sync.WaitGroup
+	errs := make(chan error, 1)
+	wg.Go(func() { close(a.done); errs <- work("a") })
+	wg.Go(func() { close(b.done); errs <- work("b") })
+	wg.Wait() // want "room for only 1 value"
+	return <-errs
+}
+
+func GoodOneWorker(a *worker) error {
+	var wg sync.WaitGroup
+	errs := make(chan error, 1)
+	wg.Go(func() { close(a.done); errs <- work("a") })
+	wg.Go(func() { close(a.done); errs <- work("b") })
+	wg.Wait()
+	return <-errs
+}
+
+func BadTwoLoops(a, b chan struct{}) error {
+	var wg sync.WaitGroup
+	errs := make(chan error, 1)
+	wg.Go(func() {
+		for range 2 {
+			close(a)
+			errs <- work("a")
+		}
+		for range 2 {
+			close(b)
+			errs <- work("b")
+		}
+	})
+	wg.Wait() // want "room for only 1 value"
+	return <-errs
+}
+
 func GoodMap() error {
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)

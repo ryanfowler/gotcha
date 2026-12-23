@@ -222,6 +222,16 @@ func Good(f *os.File) error {
 	}
 	return nil
 }
+
+func Bad(f *os.File) error {
+	var errs error
+	defer func() {
+		if err := f.Close(); err != nil {
+			errs = multierror.Append(errs, err) // want "the caller does not get this error"
+		}
+	}()
+	return nil
+}
 `,
 	})
 	if err != nil {
