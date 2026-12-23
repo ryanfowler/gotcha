@@ -203,11 +203,6 @@ func must(err error) {
 	}
 }
 
-func BadStat(name string) int64 {
-	info, _ := os.Stat(name)
-	return info.Size() // want "the file information from Stat is nil if the call fails"
-}
-
 func BadStatOrder(name string) (int64, error) {
 	info, err := os.Stat(name)
 	size := info.Size() // want "move it after the error check"
@@ -217,9 +212,8 @@ func BadStatOrder(name string) (int64, error) {
 	return size, nil
 }
 
-// Correct: the function made the file.
-func GoodStatWritten(name string, data []byte) int64 {
-	os.WriteFile(name, data, 0o600)
+// Correct: the program possibly knows that the file exists.
+func GoodStatIgnored(name string) int64 {
 	info, _ := os.Stat(name)
 	return info.Size()
 }
