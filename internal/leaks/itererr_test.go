@@ -88,6 +88,75 @@ func BadCursor(ctx context.Context, find func() (cursor, error)) (n int) {
 	return n
 }
 
+// BadBefore examines only the error of the start of the query.
+func BadBefore(db *sql.DB) (n int, err error) {
+	rows, err := db.Query("SELECT name FROM users")
+	if err != nil {
+		return 0, err
+	}
+	if rows.Err() != nil {
+		return 0, rows.Err()
+	}
+	for rows.Next() { // want "Next also gives false"
+		n++
+	}
+	return n, nil
+}
+
+func queryWith(db *sql.DB) (*sql.Rows, func(), error) { return nil, nil, nil }
+
+func BadSecondResult(db *sql.DB) func() {
+	rows, cancel, _ := queryWith(db)
+	for rows.Next() { // want "Next also gives false"
+	}
+	return cancel
+}
+
+func BadReader(cmd *exec.Cmd) {
+	out, _ := cmd.StdoutPipe()
+	var r io.Reader = out
+	cmd.Start()
+	s := bufio.NewScanner(r)
+	for s.Scan() { // want "the command then waits forever"
+		fmt.Println(s.Text())
+	}
+}
+
+func Next(rows *sql.Rows) bool { return false }
+
+func GoodFunction(db *sql.DB) {
+	rows, _ := db.Query("SELECT name FROM users")
+	for Next(rows) {
+	}
+}
+
+func GoodMethodValue(db *sql.DB) error {
+	rows, _ := db.Query("SELECT name FROM users")
+	check := rows.Err
+	for rows.Next() {
+	}
+	return check()
+}
+
+func finishAny[T interface{ Err() error }](it T) error { return it.Err() }
+
+func GoodGeneric(db *sql.DB) error {
+	rows, _ := db.Query("SELECT name FROM users")
+	for rows.Next() {
+	}
+	return finishAny(rows)
+}
+
+func GoodDeferredInLoop(db *sql.DB) (err error) {
+	for range 3 {
+		rows, _ := db.Query("SELECT name FROM users")
+		for rows.Next() {
+			defer func() { err = rows.Err() }()
+		}
+	}
+	return nil
+}
+
 func GoodCheck(db *sql.DB) (n int, err error) {
 	rows, err := db.Query("SELECT name FROM users")
 	if err != nil {

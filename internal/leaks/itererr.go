@@ -60,11 +60,11 @@ func (c *checker) checkIterations() {
 // a different instruction, or if the function did not get the iterator from a call.
 func iterationOf(instr ssa.Instruction) (it iteration, ok bool) {
 	next, ok := instr.(*ssa.Call)
-	if !ok || !isNamed(&next.Call, "Next") && !isNamed(&next.Call, "Scan") {
+	if !ok {
 		return it, false
 	}
-	iterator := receiverOf(&next.Call)
-	if iterator == nil || !isBasic(next.Type(), types.IsBoolean) {
+	method, iterator := methodCall(&next.Call)
+	if method != "Next" && method != "Scan" || !isBasic(next.Type(), types.IsBoolean) {
 		return it, false
 	}
 	it.next, it.check = next, errorMethod(iterator.Type())
@@ -82,10 +82,20 @@ func iterationOf(instr ssa.Instruction) (it iteration, ok bool) {
 	if it.from == nil {
 		return it, false
 	}
-	if calleeOf(&next.Call).Name() == "Scan" {
+	if method == "Scan" {
 		it.stops = stopsScanner(it.from)
 	}
 	return it, it.stops != ""
+}
+
+// methodCall returns the name of the method that a call runs, and its receiver. It returns
+// "" if the call runs something else.
+func methodCall(call *ssa.CallCommon) (name string, on ssa.Value) {
+	callee := calleeOf(call)
+	if callee == nil || callee.Signature().Recv() == nil {
+		return "", nil
+	}
+	return callee.Name(), receiverOf(call)
 }
 
 // stopsScanner tells what can stop the scanner that a call of bufio.NewScanner makes before
@@ -95,11 +105,11 @@ func stopsScanner(made *ssa.Call) string {
 	if callee := calleeOf(&made.Call); callee == nil || callee.FullName() != "bufio.NewScanner" {
 		return ""
 	}
-	reader := made.Call.Args[0]
+	reader := origin(made.Call.Args[0])
 	if change, ok := reader.(*ssa.ChangeInterface); ok {
-		reader = change.X
+		reader = origin(change.X)
 	}
-	switch x := origin(reader).(type) {
+	switch x := reader.(type) {
 	case *ssa.Extract:
 		pipe, ok := x.Tuple.(*ssa.Call)
 		if !ok || !isCmdMethod(&pipe.Call, "StdoutPipe", "StderrPipe") || setsBuffer(made) {
@@ -107,7 +117,11 @@ func stopsScanner(made *ssa.Call) string {
 		}
 		return "Scan also gives false for a line of more than 64 KB, and the command then waits forever because no code reads the rest of its output"
 	case *ssa.UnOp:
-		if body, ok := x.X.(*ssa.FieldAddr); ok && x.Op == token.MUL && pointee(body.X.Type()) == "net/http.Response" {
+		field, ok := x.X.(*ssa.FieldAddr)
+		if !ok || x.Op != token.MUL || pointee(field.X.Type()) != "net/http.Response" {
+			return ""
+		}
+		if v, ok := engine.FieldVar(field); ok && v.Name() == "Body" {
 			return "Scan also gives false if the connection fails, or for a line of more than 64 KB, and the function then uses only a part of the response"
 		}
 	}
@@ -118,7 +132,11 @@ func stopsScanner(made *ssa.Call) string {
 func setsBuffer(scanner *ssa.Call) bool {
 	return slices.ContainsFunc(*scanner.Referrers(), func(ref ssa.Instruction) bool {
 		call, ok := ref.(*ssa.Call)
-		return ok && isNamed(&call.Call, "Buffer")
+		if !ok {
+			return false
+		}
+		method, on := methodCall(&call.Call)
+		return method == "Buffer" && on == ssa.Value(scanner)
 	})
 }
 
@@ -165,10 +183,10 @@ func isEmbedded(field *ssa.FieldAddr) bool {
 // isChecked reports whether other code can examine the error after the loop.
 func (it iteration) isChecked() bool {
 	values := []ssa.Value{it.from}
-	if refs := it.from.Referrers(); it.from.Call.Signature().Results().Len() > 1 {
+	if it.from.Call.Signature().Results().Len() > 1 {
 		values = values[:0]
-		for _, ref := range *refs {
-			if x, ok := ref.(*ssa.Extract); ok && !isError(x.Type()) {
+		for _, ref := range *it.from.Referrers() {
+			if x, ok := ref.(*ssa.Extract); ok && !isError(x.Type()) && errorMethod(x.Type()) != "" {
 				values = append(values, x)
 			}
 		}
@@ -178,20 +196,17 @@ func (it iteration) isChecked() bool {
 }
 
 // examines reports whether code that uses v, which holds the iterator, can examine the error
-// after the loop. Code in the loop runs before the end of the values, and does not see it.
+// after the loop. A call before the loop, or in the loop, runs before the end of the values,
+// and does not see it.
 func (it iteration) examines(v ssa.Value, seen map[ssa.Value]bool) bool {
 	if v == nil || v.Referrers() == nil || seen[v] {
 		return false
 	}
 	seen[v] = true
 	return slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
-		_, deferred := ref.(*ssa.Defer)
-		if it.body[ref.Block()] && !deferred {
-			if store, ok := ref.(*ssa.Store); !ok || store.Val != v {
-				if _, ok := ref.(*ssa.Phi); !ok {
-					return false
-				}
-			}
+		if call, ok := ref.(*ssa.Call); ok && call.Parent() == it.next.Parent() &&
+			(it.body[call.Block()] || !engine.MayPrecede(it.next, call, it.from)) {
+			return false
 		}
 		switch x := ref.(type) {
 		case ssa.CallInstruction:
@@ -221,8 +236,8 @@ func (it iteration) examines(v ssa.Value, seen map[ssa.Value]bool) bool {
 
 // examinesInCall reports whether a call that gets the iterator v can examine its error.
 func (it iteration) examinesInCall(call *ssa.CallCommon, v ssa.Value, seen map[ssa.Value]bool) bool {
-	if method := calleeOf(call); method != nil && method.Signature().Recv() != nil && receiverOf(call) == v {
-		return method.Name() == it.check
+	if method, on := methodCall(call); method != "" && on == v {
+		return method == it.check
 	}
 	callee := call.StaticCallee()
 	for i, arg := range call.Args {
