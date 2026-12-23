@@ -761,13 +761,14 @@ Fifteen more rules now also run by default:
   the same defect.
 - `nil-error-use`: the code describes a failure with an error that is nil. A call of `err.Error()`
   then panics, and a message contains `%!w(<nil>)` or `<nil>` in place of the cause. The rule has
-  19 findings from 19 projects of a code search, and 19 in 9 of the reviewed projects. All are
-  true. In 18 of the 38, only the text of the message is wrong. Two calls in consul and the
+  20 findings from 19 projects of a code search, and 19 in 9 of the reviewed projects. All are
+  true, but the condition of one (userstyles.world) cannot occur in practice. In 17 of the 39, only
+  the text of the message is wrong. Two calls in consul and the
   authentication of radius and michman can panic. In tailscale, bbolt, syncthing, and vault, the
   log gets the wrong variable, and the real cause is lost. The first version also reported
   conditions that are only a second check for the same failure, such as
   `if err != nil || !token.Valid`. A JWT library always gives an error for a token that is not
-  valid. A code search gave 26 such findings, all in correct code. The rule now needs a condition
+  valid. A code search gave 47 such findings, all in correct code. The rule now needs a condition
   that can fail with a nil error: a wrong status, a different error, or a failed type assertion.
 - `short-read`: the code ignores the number of bytes that `Read` gives, and uses the complete
   buffer. A network connection, a decompressor, and a `bufio.Reader` can give only a part of the
