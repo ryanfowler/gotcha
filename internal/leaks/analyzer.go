@@ -27,6 +27,7 @@
 //   - unchecked-commit-error: the code ignores the error of the commit of a transaction;
 //   - stale-error-check: a check examines an old error, and not the error of the last call;
 //   - nil-error-return: a function finds a failure, and returns an error that is nil;
+//   - nil-error-use: the code describes a failure with an error that is nil;
 //   - shadowed-error: a function returns the nil error of an outer variable after a failure;
 //   - lost-once-error: only the first caller gets the error of a sync.Once;
 //   - unflushed-writer: the code reads a buffer before its writer is complete;
@@ -112,6 +113,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"unchecked-commit-error: the code ignores the error of the commit of a transaction.\n" +
 			"stale-error-check: a check examines an old error, and not that of the last call.\n" +
 			"nil-error-return: a function finds a failure, and returns an error that is nil.\n" +
+			"nil-error-use: the code describes a failure with an error that is nil.\n" +
 			"shadowed-error: a function returns the nil error of an outer variable after a failure.\n" +
 			"lost-once-error: only the first caller gets the error of a sync.Once.\n" +
 			"unflushed-writer: the code reads a buffer before its writer is complete.\n" +
@@ -181,6 +183,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleNilError) {
 				c.checkNilErrors()
+			}
+			if cfg.enabled(report.RuleNilUse) {
+				c.checkNilUses()
 			}
 			if cfg.enabled(report.RuleShadowedError) {
 				c.checkShadowedErrors()

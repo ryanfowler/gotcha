@@ -206,5 +206,37 @@ func GoodOther(names []string) (err error) {
 	err = os.Remove("a")
 	return err
 }
+
+func BadFiles(paths []string) (n int, _ error) {
+	var err error
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			break
+		}
+		n += len(data)
+	}
+	return n, err // want "err is always nil here"
+}
+
+type reader struct{}
+
+func (reader) ReadLine() (string, error) { return "", io.EOF }
+
+// GoodEnd leaves the loop at the end of the data.
+func GoodEnd(r reader) (int, error) {
+	n, err := update(0)
+	if err != nil {
+		return 0, err
+	}
+	for {
+		_, err := r.ReadLine()
+		if err != nil {
+			break
+		}
+		n++
+	}
+	return n, err
+}
 `)
 }

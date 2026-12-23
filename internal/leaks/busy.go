@@ -57,6 +57,7 @@ type idle struct {
 // iteration has an effect, can wait, or gives a variable of the loop a new value.
 func idleIteration(hdr *ssa.BasicBlock) (idle, bool) {
 	body, _ := engine.NaturalLoop(hdr)
+	reached := blocksIfIdle(hdr, body)
 	var out idle
 	again, unlocks := false, false
 	seen := map[*ssa.BasicBlock]bool{hdr: true}
@@ -82,7 +83,7 @@ func idleIteration(hdr *ssa.BasicBlock) (idle, bool) {
 		}
 		for i, succ := range b.Succs {
 			switch {
-			case engine.SelectedCase(b, succ) != nil || !body[succ] || neverTaken(b, i):
+			case engine.SelectedCase(b, succ) != nil || !body[succ] || neverTaken(b, i, reached):
 			case succ == hdr:
 				again = true
 				if changesVariable(b, hdr) {
@@ -101,15 +102,64 @@ func idleIteration(hdr *ssa.BasicBlock) (idle, bool) {
 	return out, again && out.lock == unlocks && out.pos.IsValid()
 }
 
-// neverTaken reports whether the condition at the end of block b is a constant that excludes the
-// successor i. Generated lexers have a statement if false { goto label } for each label.
-func neverTaken(b *ssa.BasicBlock, i int) bool {
+// blocksIfIdle returns the blocks of the loop that one iteration can run if no case of a select
+// statement is ready.
+func blocksIfIdle(hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]bool) map[*ssa.BasicBlock]bool {
+	reached := map[*ssa.BasicBlock]bool{hdr: true}
+	for queue := []*ssa.BasicBlock{hdr}; len(queue) > 0; queue = queue[1:] {
+		for _, succ := range queue[0].Succs {
+			if body[succ] && !reached[succ] && engine.SelectedCase(queue[0], succ) == nil {
+				reached[succ] = true
+				queue = append(queue, succ)
+			}
+		}
+	}
+	return reached
+}
+
+// neverTaken reports whether the condition at the end of block b excludes the successor i in an
+// iteration that runs only the blocks in reached. Generated lexers have a statement
+// if false { goto label } for each label. A loop can also use a variable to see that no case was
+// ready, as in if !progress { return }.
+func neverTaken(b *ssa.BasicBlock, i int, reached map[*ssa.BasicBlock]bool) bool {
 	branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
 	if !ok {
 		return false
 	}
-	cond, ok := branch.Cond.(*ssa.Const)
-	return ok && constant.BoolVal(cond.Value) == (i == 1)
+	value, known := constantIn(branch.Cond, reached, 0)
+	return known && value == (i == 1)
+}
+
+// maxPhiDepth is the number of phis that constantIn follows.
+const maxPhiDepth = 8
+
+// constantIn returns the value of the bool v, if it is the same constant on each path that runs
+// only the blocks in reached.
+func constantIn(v ssa.Value, reached map[*ssa.BasicBlock]bool, depth int) (value, known bool) {
+	switch x := v.(type) {
+	case *ssa.Const:
+		return constant.BoolVal(x.Value), true
+	case *ssa.UnOp:
+		if x.Op == token.NOT {
+			value, known = constantIn(x.X, reached, depth)
+			return !value, known
+		}
+	case *ssa.Phi:
+		if depth == maxPhiDepth {
+			return false, false
+		}
+		for i, edge := range x.Edges {
+			if pred := x.Block().Preds[i]; !reached[pred] || engine.SelectedCase(pred, x.Block()) != nil {
+				continue
+			}
+			next, ok := constantIn(edge, reached, depth+1)
+			if !ok || known && next != value {
+				return false, false
+			}
+			value, known = next, true
+		}
+	}
+	return value, known
 }
 
 // changesVariable reports whether a variable of the loop with the header hdr can have a new

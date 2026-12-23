@@ -627,6 +627,52 @@ func BadNilCheck() {
 	wg.Wait()
 }
 
+type node struct {
+	mu     sync.Mutex
+	work   sync.WaitGroup
+	closed bool
+}
+
+func (n *node) begin() error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.closed {
+		return errors.New("closed")
+	}
+	n.work.Add(1)
+	return nil
+}
+
+// goodBegin calls Add for its own call of Done.
+func (n *node) goodBegin() {
+	if n.begin() != nil {
+		return
+	}
+	defer n.work.Done()
+	work()
+}
+
+func (n *node) Start() {
+	go n.goodBegin()
+}
+
+// badBegin has two calls of Add on one path: one of its own, and one of StartBad.
+func (n *node) badBegin(again bool) {
+	if again {
+		return // want "can return here without WaitGroup.Done"
+	}
+	n.begin()
+	defer n.work.Done()
+	work()
+}
+
+func (n *node) StartBad(again bool) {
+	if n.begin() != nil {
+		return
+	}
+	go n.badBegin(again)
+}
+
 type worker struct {
 	wg      sync.WaitGroup
 	running bool

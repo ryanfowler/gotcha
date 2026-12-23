@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"regexp"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -178,6 +179,19 @@ func (c *checker) lostErrors(fn ast.Node) (lost []lostError, returned map[token.
 	return lost, returned
 }
 
+// readName matches the names of functions that read the next part of some data. They give an
+// error such as io.EOF at the end.
+var readName = regexp.MustCompile(`^(Read|Recv|Receive|Next|Decode|Token|F?[sS]can)`)
+
+// readsAllName matches the names of functions that read a complete object. Their errors are failures.
+var readsAllName = regexp.MustCompile(`(File|All|Dir|Config|Request|Response)$`)
+
+// readsNext reports whether call reads the next part of some data.
+func readsNext(call *ast.CallExpr) bool {
+	fun, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	return ok && readName.MatchString(fun.Sel.Name) && !readsAllName.MatchString(fun.Sel.Name)
+}
+
 func loopBody(loop ast.Node) *ast.BlockStmt {
 	if loop, ok := loop.(*ast.ForStmt); ok {
 		return loop.Body
@@ -189,7 +203,8 @@ func loopBody(loop ast.Node) *ast.BlockStmt {
 // test is the statement that follows, and rest is the code after it in the same block. The code
 // loses the error in two cases:
 //
-//   - test finds an error, and does no more than leave the loop;
+//   - test finds an error, and does no more than leave the loop. An error of a function that reads
+//     the next part of the data is different: it is usually the end of the data;
 //   - test finds no error, and the code after it continues without a use of the error. If this is
 //     in a loop over a list, the code ignores one element on purpose. Outside a loop, the result
 //     of the call can be optional.
@@ -209,7 +224,7 @@ func (c *checker) lostIn(assign ast.Stmt, test *ast.IfStmt, rest []ast.Stmt, loo
 	}
 	l := lostError{variable, call, test, false}
 	if c.compares(test.Cond, variable, token.LOR, token.NEQ) {
-		return l, test.Else == nil && len(loops) > 0 && leavesLoop(test.Body) && loopBody(loops[len(loops)-1]).Pos() <= variable.Parent().Pos()
+		return l, test.Else == nil && len(loops) > 0 && !readsNext(call) && leavesLoop(test.Body) && loopBody(loops[len(loops)-1]).Pos() <= variable.Parent().Pos()
 	}
 	if len(loops) > 0 {
 		if _, list := loops[len(loops)-1].(*ast.RangeStmt); list {

@@ -260,6 +260,40 @@ func GoodNested(all [][]int, done chan bool) (sum int) {
 	}
 }
 
+// GoodDrainBoth stops if no channel has a value.
+func GoodDrainBoth(a, b chan int) (sum int) {
+	for {
+		progress := false
+		if a != nil {
+			select {
+			case v, ok := <-a:
+				if !ok {
+					a = nil
+				} else {
+					sum += v
+					progress = true
+				}
+			default:
+			}
+		}
+		if b != nil {
+			select {
+			case v, ok := <-b:
+				if !ok {
+					b = nil
+				} else {
+					sum += v
+					progress = true
+				}
+			default:
+			}
+		}
+		if !progress {
+			return sum
+		}
+	}
+}
+
 // GoodLabels is as the code of a generated lexer. Its loops never run.
 func GoodLabels(state int) int {
 start:

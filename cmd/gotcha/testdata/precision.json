@@ -14,7 +14,16 @@
   },
   "bbolt": {
     "url": "https://github.com/etcd-io/bbolt",
-    "commit": "dd14c152b0da15b6d1568e146295dfdd57906cff"
+    "commit": "dd14c152b0da15b6d1568e146295dfdd57906cff",
+    "findings": [
+      {
+        "rule": "nil-error-use",
+        "file": "db.go",
+        "symbol": "Open",
+        "code": "lg.Errorf(\"failed to get db file's stats (%s): %v\", path, err)",
+        "why": "Stat gives statErr, but the log gets err, which is nil. The log does not show the cause."
+      }
+    ]
   },
   "caddy": {
     "url": "https://github.com/caddyserver/caddy",
@@ -206,6 +215,20 @@
         "symbol": "(*connPool).Close:connPool.mu",
         "code": "p.reapWg.Wait()",
         "why": "Close holds mu while it waits for the goroutine of reap. If the timer of reap fires first, reapOnce waits for mu (pool.go:154), so the goroutine does not end and Close does not return."
+      },
+      {
+        "rule": "nil-error-use",
+        "file": "agent/checks/check.go",
+        "symbol": "(*CheckUDP).check",
+        "code": "c.StatusHandler.updateCheck(c.CheckID, api.HealthCritical, err.Error())",
+        "why": "Write can give a smaller number of bytes and no error. The code then calls err.Error() on a nil error and panics."
+      },
+      {
+        "rule": "nil-error-use",
+        "file": "agent/operator_endpoint.go",
+        "symbol": "(*HTTPHandlers).OperatorRaftTransferLeader",
+        "code": "return nil, HTTPError{StatusCode: http.StatusNotFound, Reason: fmt.Sprintf(\"Failed to transfer Leader: %s\", err.Error())}",
+        "why": "If the transfer has no success and no error, err is nil. The call err.Error() then panics."
       }
     ]
   },
@@ -270,6 +293,13 @@
         "symbol": "startBenchmarkServer",
         "code": "lis, err := net.Listen(\"tcp\", fmt.Sprintf(\":%d\", port))",
         "why": "When PayloadConfig is ComplexParams or an unknown type, startBenchmarkServer returns an error without closing lis."
+      },
+      {
+        "rule": "nil-error-use",
+        "file": "interop/grpclb_fallback/client_linux.go",
+        "symbol": "dialTCPUserTimeout",
+        "code": "errorLog.Fatalf(\"control error setting sockopt TCP_USER_TIMEOUT: %v\", syscallErr)",
+        "why": "The code examines controlErr, but the log gets syscallErr, which is nil here."
       }
     ]
   },
@@ -491,6 +521,41 @@
         "symbol": "(*Grabber).GrabFromControllerManager",
         "code": "g.waitForControllerManagerReadyOnce.Do(func() {",
         "why": "If the pod does not become ready, only the first caller gets the error. The next caller continues without the wait."
+      },
+      {
+        "rule": "nil-error-use",
+        "file": "pkg/controller/storageversionmigrator/storageversionmigrator.go",
+        "symbol": "(*SVMController).sync",
+        "code": "return fmt.Errorf(\"resource does not exist in rest mapper, requeuing to attempt again: %w\", err)",
+        "why": "The code already examined the error, so it is nil here. The text of the new error ends with %!w(<nil>)."
+      },
+      {
+        "rule": "nil-error-use",
+        "file": "pkg/controller/storageversionmigrator/storageversionmigrator.go",
+        "symbol": "(*SVMController).sync",
+        "code": "return fmt.Errorf(\"resource does not exist in GC, requeuing to attempt again: %w\", errMonitor)",
+        "why": "The code already examined the error, so it is nil here. The text of the new error ends with %!w(<nil>)."
+      },
+      {
+        "rule": "nil-error-use",
+        "file": "pkg/controller/storageversionmigrator/storageversionmigrator.go",
+        "symbol": "(*SVMController).sync",
+        "code": "return svmc.failMigration(ctx, toBeProcessedSVM, fmt.Errorf(\"resource does not exist in GC: %w\", errMonitor))",
+        "why": "The code already examined the error, so it is nil here. The text of the new error ends with %!w(<nil>)."
+      },
+      {
+        "rule": "nil-error-return",
+        "file": "test/images/agnhost/guestbook/guestbook.go",
+        "symbol": "dialHTTP",
+        "code": "return \"\", err",
+        "why": "If ReadAll fails, the inner variable err keeps the error. The function returns the outer err, which is nil, with an empty string."
+      },
+      {
+        "rule": "nil-error-return",
+        "file": "test/images/agnhost/netexec/netexec.go",
+        "symbol": "dialHTTP",
+        "code": "return \"\", err",
+        "why": "If ReadAll fails, the inner variable err keeps the error. The function returns the outer err, which is nil, with an empty string."
       }
     ]
   },
@@ -658,6 +723,13 @@
         "symbol": "(objectAPIHandlers).PostRestoreObjectHandler",
         "code": "w.Header().Set(xhttp.RetryAfter, \"60\")",
         "why": "The handler of the restore request sends the response and starts this goroutine for the work in the background. If GetActualSize fails, the goroutine writes an error to the response after the handler returned."
+      },
+      {
+        "rule": "nil-error-use",
+        "file": "internal/config/identity/ldap/ldap.go",
+        "symbol": "(*Config).GetValidatedDNWithGroups",
+        "code": "return nil, nil, fmt.Errorf(\"Unable to find user DN: %w\", err)",
+        "why": "The code already examined the error, so it is nil here. The text of the new error ends with %!w(<nil>). The condition of the if statement needs a nil error."
       }
     ]
   },
@@ -989,6 +1061,20 @@
         "symbol": "(*smallIndex).load",
         "code": "for it.Next() {",
         "why": "The code does not examine the error of the iterator after the loop. If the read fails, it uses a part of the values as if it had all of them."
+      },
+      {
+        "rule": "nil-error-use",
+        "file": "cmd/strelaysrv/pool.go",
+        "symbol": "poolHandler",
+        "code": "log.Printf(\"Joined pool %s, failed to deserialize response: %v\", pool, err)",
+        "why": "The error of json.Unmarshal is in an inner variable. The log gets the outer err, which is nil."
+      },
+      {
+        "rule": "nil-error-use",
+        "file": "internal/db/sqlite/folderdb_update.go",
+        "symbol": "(*folderDB).periodicCheckpointLocked",
+        "code": "slog.Debug(\"Command error\", slog.String(\"db\", s.baseName), slog.String(\"cmd\", cmd), slogutil.Error(err))",
+        "why": "The code examines row.Err(), but the log gets err, which is nil here."
       }
     ]
   },
@@ -1248,6 +1334,27 @@
         "symbol": "(*Env).LANPing",
         "code": "body, _ := io.ReadAll(res.Body)",
         "why": "The function cancels the context directly after Do, and then reads the body. If the body is not in memory yet, the read fails, and the function ignores the error."
+      },
+      {
+        "rule": "nil-error-use",
+        "file": "cmd/natc/ippool/consensusippool.go",
+        "symbol": "(*ConsensusIPPool).IPForDomain",
+        "code": "log.Printf(\"IPForDomain: error returned from state machine: %v\", err)",
+        "why": "The code examines result.Err, but the log gets err, which is nil here."
+      },
+      {
+        "rule": "nil-error-use",
+        "file": "cmd/natc/ippool/consensusippool.go",
+        "symbol": "(*ConsensusIPPool).readDomainForIP",
+        "code": "log.Printf(\"readDomainForIP: error returned from state machine: %v\", err)",
+        "why": "The code examines result.Err, but the log gets err, which is nil here."
+      },
+      {
+        "rule": "nil-error-use",
+        "file": "cmd/natc/ippool/consensusippool.go",
+        "symbol": "(*ConsensusIPPool).markLastUsed",
+        "code": "log.Printf(\"markLastUsed: error returned from state machine: %v\", err)",
+        "why": "The code examines result.Err, but the log gets err, which is nil here."
       }
     ]
   },
@@ -1491,6 +1598,41 @@
         "symbol": "goroutine-leak",
         "code": "for range l.renewTicker.C {",
         "why": "Unlock stops the ticker, but Stop does not close the channel. The goroutine that renews the lock stays blocked. Each cycle of Lock and Unlock leaves one goroutine."
+      },
+      {
+        "rule": "nil-error-use",
+        "file": "audit/entry_formatter.go",
+        "symbol": "(*entryFormatter).Process",
+        "code": "return nil, fmt.Errorf(\"encoded JSONx was nil: %w\", err)",
+        "why": "The code already examined the error, so it is nil here. The text of the new error ends with %!w(<nil>)."
+      },
+      {
+        "rule": "nil-error-use",
+        "file": "builtin/logical/pki/path_tidy.go",
+        "symbol": "(*backend).doTidyMoveCABundle",
+        "code": "return fmt.Errorf(\"refusing to tidy with an empty legacy migration log but present CA bundle: %w\", err)",
+        "why": "The code already examined the error, so it is nil here. The text of the new error ends with %!w(<nil>)."
+      },
+      {
+        "rule": "nil-error-use",
+        "file": "vault/expiration.go",
+        "symbol": "(*ExpirationManager).Tidy",
+        "code": "tidyErrors = multierror.Append(tidyErrors, fmt.Errorf(\"nil entry for lease ID %q: %w\", leaseID, err))",
+        "why": "The code already examined the error, so it is nil here. The text of the new error ends with %!w(<nil>)."
+      },
+      {
+        "rule": "nil-error-use",
+        "file": "vault/plugincatalog/plugin_catalog.go",
+        "symbol": "(*PluginCatalog).getBackendPluginType",
+        "code": "merr = multierror.Append(merr, fmt.Errorf(\"failed to load plugin as backend plugin: %w\", err))",
+        "why": "The code already examined the error, so it is nil here. The text of the new error ends with %!w(<nil>)."
+      },
+      {
+        "rule": "nil-error-use",
+        "file": "vault/core_metrics.go",
+        "symbol": "(*Core).walkKvSecrets",
+        "code": "c.logger.Error(\"failed to get metadata for KVv2 secret\", \"path\", fullPath, \"error\", err)",
+        "why": "The code examines callBackErr, but the log gets err, which is nil here."
       }
     ]
   },
@@ -1574,6 +1716,13 @@
         "symbol": "startApp",
         "code": "err = cmd.Wait()",
         "why": "Wait closes the pipe while the goroutine can still read the last output of the command."
+      },
+      {
+        "rule": "nil-error-use",
+        "file": "app/vmalert-tool/unittest/input.go",
+        "symbol": "parseInputSeries",
+        "code": "return res, fmt.Errorf(\"got invalid input series %s: %w\", data.Series, err)",
+        "why": "The code already examined the error, so it is nil here. The text of the new error ends with %!w(<nil>)."
       }
     ]
   },

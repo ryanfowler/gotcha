@@ -68,6 +68,7 @@ const (
 	RuleCommitError         = "unchecked-commit-error"
 	RuleStaleError          = "stale-error-check"
 	RuleNilError            = "nil-error-return"
+	RuleNilUse              = "nil-error-use"
 	RuleShadowedError       = "shadowed-error"
 	RuleOnceError           = "lost-once-error"
 	RuleUnflushedWriter     = "unflushed-writer"
@@ -263,6 +264,9 @@ var Rules = []RuleInfo{
 	{RuleNilError, ModuleLeaks, SeverityError,
 		"Return of an error that is nil after a failure",
 		"The function finds a failure, such as a wrong status of a response or a different error, and returns the variable of an earlier error. That error is always nil here, because the code examined it before. The caller thus sees a success with an empty result. It can then lose data, or panic because a pointer is nil. Return a new error that describes the failure, or the error of the check.", ByDefault},
+	{RuleNilUse, ModuleLeaks, SeverityError,
+		"Use of a nil error in the description of a failure",
+		"The code finds a failure, and describes it with the variable of an earlier error. That error is nil here, because the code examined it before, or because the failure comes from a different condition of the same if statement. A call of Error then panics. A message from fmt.Errorf with the verb %w contains %!w(<nil>), and a log contains <nil>, so the cause of the failure is lost. Use the error of the last check, or describe the failure without an error.", ByDefault},
 	{RuleShadowedError, ModuleLeaks, SeverityError,
 		"Return of an outer error variable that an inner one hides",
 		"The statement := in an inner block declares a new variable, also if an outer variable has the same name. The call in the inner block fails, and its error stays in the inner variable. The return statement after the block returns the outer variable, which is always nil at this point. The caller sees a success. Declare the other results before the call and use = in place of :=, or return the error in the inner block.", OnRequest},

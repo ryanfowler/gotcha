@@ -70,8 +70,13 @@ func staleCheck(b *ssa.BasicBlock) (failed *ssa.BasicBlock, first *ssa.If) {
 // is no such check.
 func nilSince(err ssa.Value, b *ssa.BasicBlock) *ssa.If {
 	for from := b.Idom(); from != nil; b, from = from, from.Idom() {
-		f, ok := factAfter(from, b)
-		if ok && len(b.Preds) == 1 && f.isNilCheck() && f.holds && sameError(f.x, err) {
+		if len(b.Preds) != 1 {
+			continue
+		}
+		if f, ok := factAfter(from, b); ok && f.isNilCheck() && sameError(f.x, err) {
+			if !f.holds {
+				return nil // the error is not nil, or the code never runs
+			}
 			return from.Instrs[len(from.Instrs)-1].(*ssa.If)
 		}
 	}

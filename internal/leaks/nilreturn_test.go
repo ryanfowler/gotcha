@@ -86,6 +86,53 @@ func BadType(url string) (string, error) {
 	return s, nil
 }
 
+func BadSameCondition(url string) (*http.Response, error) {
+	resp, err := http.Get(url)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		return nil, err // want "the error of this return statement is nil if only the condition at p.go:78 is true"
+	}
+	return resp, nil
+}
+
+func BadBoth(path string) error {
+	_, err := os.Stat(path)
+	_, err2 := os.Lstat(path)
+	if err != nil || err2 != nil {
+		return err // want "is nil if only the condition"
+	}
+	return nil
+}
+
+type apiResponse struct{ *http.Response }
+
+func callAPI(url string) (*apiResponse, error) { return nil, errors.New(url) }
+
+// BadClient uses a type of this package, which does not show that the client examines the status.
+func BadClient(url string) error {
+	resp, err := callAPI(url)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		return err // want "is nil if only the condition"
+	}
+	return nil
+}
+
+// GoodSameFlag tells the caller about the failure with its first result.
+func GoodSameFlag(url string) (bool, error) {
+	resp, err := http.Get(url)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		return false, err
+	}
+	return true, nil
+}
+
+func GoodSameCondition(url string) (*http.Response, error) {
+	resp, err := http.Get(url)
+	if err != nil || resp.StatusCode == http.StatusNotFound {
+		return nil, err
+	}
+	return resp, nil
+}
+
 func GoodNew(url string) (*http.Response, error) {
 	resp, err := http.Get(url)
 	if err != nil {
