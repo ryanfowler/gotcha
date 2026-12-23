@@ -46,6 +46,12 @@ func Good(ctx context.Context, cfg config, seconds int) {
 	_ = &http.Client{}
 }
 
+type duration int64
+
+type file struct{ RefreshSeconds duration }
+
+func GoodType(f file) { time.Sleep(time.Duration(f.RefreshSeconds)) }
+
 func GoodNanosecond() { time.Sleep(10 * time.Nanosecond) }
 `)
 }

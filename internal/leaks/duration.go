@@ -91,7 +91,11 @@ func (c *checker) checkDuration(fn *ssa.Function, v ssa.Value, pos token.Pos, us
 			c.reportDuration(fn, pos, user, fmt.Sprintf("%d nanoseconds, because the number has no unit", n), "multiply it by a unit, such as time.Second")
 		}
 	case *ssa.Convert, *ssa.ChangeType:
-		if name := sourceName(x); otherUnit.MatchString(name) {
+		number := *x.(ssa.Instruction).Operands(nil)[0]
+		if _, ok := types.Unalias(number.Type()).(*types.Basic); !ok {
+			return // a number with its own type, such as the duration of a configuration file, has its own unit
+		}
+		if name := sourceName(number); otherUnit.MatchString(name) {
 			c.reportDuration(fn, pos, user, name+" nanoseconds, although the name of the variable has a different unit", "multiply it by the unit, such as time.Second")
 		}
 	}
