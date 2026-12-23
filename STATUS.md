@@ -794,7 +794,7 @@ Fourteen more rules now also run by default:
   same defect.
 - `wait-with-lock`: a function holds a mutex while it waits for a goroutine that needs the
   same mutex, as in a method `Stop` that calls `wg.Wait()` between `Lock` and `Unlock`. Code
-  searches and the earlier first runs gave 23 different findings, and one more is in the local
+  searches and the earlier first runs gave 26 different findings, and one more is in the local
   corpus: `(*connPool).Close` of consul. All are real deadlocks.
 
 `self-deadlock` now also reports a lock that the next iteration of a loop acquires while it is
