@@ -59,6 +59,13 @@
     "commit": "f0d9b47d7afd4352f4a891ced1c6625fabac3f18",
     "findings": [
       {
+        "rule": "use-before-error-check",
+        "file": "agent/consul/state/usage.go",
+        "symbol": "(*Store).ConfigEntryUsage",
+        "code": "if configEntry.Index > maxIdx {",
+        "why": "firstUsageEntry gives a nil entry with each error. The code reads the index of the entry before it examines the error, and then panics."
+      },
+      {
         "rule": "request-race",
         "file": "agent/netutil/network.go",
         "symbol": "GetAgentBindAddrWithDTO",
@@ -858,6 +865,13 @@
     "url": "https://github.com/tailscale/tailscale",
     "commit": "5605bf8abe27150a024e00022fe21f28116b3f3e",
     "findings": [
+      {
+        "rule": "use-before-error-check",
+        "file": "client/tailscale/dns.go",
+        "symbol": "(*Client).dnsPOSTRequest",
+        "code": "req.Header.Set(\"Content-Type\", \"application/json\")",
+        "why": "NewRequestWithContext gives a nil request for a URL that it cannot parse. The code sets the header before it examines the error, and then panics."
+      },
       {
         "rule": "reply-after-error",
         "file": "ipn/ipnlocal/c2n.go",
