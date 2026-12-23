@@ -81,6 +81,9 @@ func (c *checker) checkWaitBeforeReceive(fn *ssa.Function, mc *ssa.MakeChan) {
 				if optional(a) && optional(b) && a.start.Block() != b.start.Block() {
 					return false
 				}
+				if quit := a.closesFirst(); quit != "" && quit == b.closesFirst() {
+					return false // the second one would come after a second close
+				}
 				return engine.MayPrecede(a.start, b.start, mc) || engine.MayPrecede(b.start, a.start, mc)
 			})
 			if sends > room {
@@ -358,6 +361,28 @@ func iterations(instr, birth ssa.Instruction) int {
 		n = min(n*most, manySends)
 	}
 	return n
+}
+
+// closesFirst returns the name of the channel that the goroutine closes before each send, or "".
+func (s *sender) closesFirst() string {
+	name := ""
+	for i, send := range s.sends {
+		closed := ""
+		for b := send.Block(); b != nil; b = b.Idom() {
+			for _, x := range b.Instrs {
+				if call, ok := x.(*ssa.Call); ok && engine.Dominates(call, send) {
+					if builtin, ok := call.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "close" {
+						closed = channelName(call.Call.Args[0])
+					}
+				}
+			}
+		}
+		if closed == "" || i > 0 && closed != name {
+			return ""
+		}
+		name = closed
+	}
+	return name
 }
 
 // closesInLoop reports whether closesBefore is true for a loop that contains instr.

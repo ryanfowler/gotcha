@@ -527,6 +527,12 @@ func GoodQuit(events, others <-chan string) error {
 			}
 		}
 	}()
+	wg.Go(func() {
+		if e, ok := <-events; ok {
+			close(quit)
+			errs <- work(e)
+		}
+	})
 	wg.Wait()
 	return <-errs
 }
