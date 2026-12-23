@@ -1001,6 +1001,60 @@ func (c *Cache) BadSHAKEReadUnderRLock(dst []byte) {
 	defer c.mu.RUnlock()
 	_, _ = c.xof.Read(dst) // want ` + "`" + `field Cache\.xof is written while holding only a read lock on Cache\.mu` + "`" + `
 }
+
+type names struct{ codes map[string]int }
+
+func (n *names) Encode(name string, create bool) int { return n.encode("a"+name, create) }
+
+func (n *names) encode(name string, create bool) int {
+	code, ok := n.codes[name]
+	if !ok && create {
+		code = len(n.codes)
+		n.codes[name] = code
+	}
+	return code
+}
+
+// Count writes in all calls, and encodes only in some.
+func (n *names) Count(name string, create bool) {
+	n.codes["count"] = 1
+	n.encode(name, create)
+}
+
+type Manager struct {
+	mu sync.RWMutex
+	nm *names
+}
+
+func (m *Manager) Add(name string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.nm.Encode(name, true)
+}
+
+func (m *Manager) Find(name string) int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.nm.Encode(name, false)
+}
+
+func (m *Manager) BadFind(name string) int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.nm.Encode(name, true) // want ` + "`" + `field Manager\.nm is written while holding only a read lock on Manager\.mu` + "`" + `
+}
+
+func (m *Manager) BadFindMaybe(name string, create bool) int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.nm.Encode(name, create) // want ` + "`" + `field Manager\.nm is written while holding only a read lock on Manager\.mu` + "`" + `
+}
+
+func (m *Manager) BadCount(name string) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	m.nm.Count(name, false) // want ` + "`" + `field Manager\.nm is written while holding only a read lock on Manager\.mu` + "`" + `
+}
 `,
 	})
 	if err != nil {

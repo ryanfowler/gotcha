@@ -449,7 +449,7 @@ func needsContext(call *ssa.CallCommon, depth int) bool {
 	}
 	if fn := call.StaticCallee(); fn != nil && len(fn.Blocks) > 0 {
 		i := slices.Index(call.Args, ctx)
-		return depth < maxNeedsDepth && i < len(fn.Params) && waitsForContext(fn, fn.Params[i], depth)
+		return depth < maxNeedsDepth && i < len(fn.Params) && givesContext(fn, fn.Params[i], depth)
 	}
 	if strings.HasPrefix(callee.Name(), "NewRequest") && callee.Pkg().Path() == "net/http" {
 		return true
@@ -463,20 +463,18 @@ func needsContext(call *ssa.CallCommon, depth int) bool {
 	return !worksAnyway.MatchString(callee.Name()) && !strings.Contains(callee.Pkg().Path(), "log")
 }
 
-// waitsForContext reports whether fn gives its parameter ctx to a call that needs it, or
-// stops when ctx ends.
-func waitsForContext(fn *ssa.Function, ctx *ssa.Parameter, depth int) bool {
+// givesContext reports whether fn gives its parameter ctx to a call that needs it. A
+// function that only waits for the end of ctx is not sufficient: the caller can use it to
+// wait for a goroutine for a short time after the end.
+func givesContext(fn *ssa.Function, ctx *ssa.Parameter, depth int) bool {
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
-			switch x := instr.(type) {
-			case *ssa.Select:
-				if slices.ContainsFunc(x.States, func(s *ssa.SelectState) bool { return isDoneOf(s.Chan, ctx) }) {
-					return true
-				}
-			case *ssa.Call:
-				if arg := contextArg(&x.Call); arg != nil && slices.Contains(contextChain(arg), ssa.Value(ctx)) && needsContext(&x.Call, depth+1) {
-					return true
-				}
+			call, ok := instr.(*ssa.Call)
+			if !ok {
+				continue
+			}
+			if arg := contextArg(&call.Call); arg != nil && slices.Contains(contextChain(arg), ssa.Value(ctx)) && needsContext(&call.Call, depth+1) {
+				return true
 			}
 		}
 	}

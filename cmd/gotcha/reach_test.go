@@ -1354,3 +1354,209 @@ func (l *Log) Get3() int  { l.mu.Lock(); defer l.mu.Unlock(); return l.n + 2 }
 		})
 	}
 }
+
+// TestObjectOfOneRequest tests an object that a function gives to one request only.
+func TestObjectOfOneRequest(t *testing.T) {
+	module(t, map[string]string{
+		"main.go": `package main
+
+import (
+	"net/http"
+	"sync"
+)
+
+type job struct {
+	claimed bool
+
+	claims, marks, pops, turns, peeks, takes int
+}
+
+func (j *job) claimedHit() { j.claims++ }
+func (j *job) markedHit()  { j.marks++ }
+func (j *job) queuedHit()  { j.pops++ }
+func (j *job) turnedHit()  { j.turns++ }
+func (j *job) peekedHit()  { j.peeks++ }
+func (j *job) takenHit()   { j.takes++ }
+
+type server struct {
+	mu     sync.Mutex
+	job    *job
+	queue  []*job
+	round  []*job
+	active map[string]*job
+	byName map[string]*job
+}
+
+func (s *server) claim() *job {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j := s.job
+	if j == nil || j.claimed {
+		return nil
+	}
+	j.claimed = true
+	return j
+}
+
+// mark does not test the flag.
+func (s *server) mark() *job {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j := s.job
+	j.claimed = true
+	return j
+}
+
+func (s *server) next(id string) *job {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.queue) == 0 {
+		return nil
+	}
+	j := s.queue[0]
+	s.queue = s.queue[1:]
+	s.active[id] = j
+	return j
+}
+
+// turn puts the job back at the end.
+func (s *server) turn() *job {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j := s.round[0]
+	s.round = append(s.round[1:], j)
+	return j
+}
+
+func (s *server) peek() *job {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.queue[0]
+}
+
+func (s *server) take(name string) *job {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j, ok := s.byName[name]
+	if !ok {
+		return nil
+	}
+	delete(s.byName, name)
+	return j
+}
+
+func (s *server) all(w http.ResponseWriter, r *http.Request) {
+	s.claim().claimedHit()
+	s.mark().markedHit()
+	s.next(r.URL.Path).queuedHit()
+	s.turn().turnedHit()
+	s.peek().peekedHit()
+	s.take(r.URL.Path).takenHit()
+}
+
+func main() {
+	s := &server{job: &job{}, active: map[string]*job{}, byName: map[string]*job{}}
+	http.HandleFunc("/", s.all)
+	http.ListenAndServe("localhost:0", nil)
+}
+`,
+	})
+	checkSymbols(t, "request-race", "(*job).markedHit", "(*job).peekedHit", "(*job).turnedHit")
+}
+
+// TestLazyInitOfFilledField tests a check for nil of a field that always has a value.
+func TestLazyInitOfFilledField(t *testing.T) {
+	module(t, map[string]string{
+		"store/store.go": `package store
+
+type Store struct{ Env, Cache, Late *int }
+
+func New(late *int) *Store { return &Store{Env: new(int), Cache: newCache(), Late: late} }
+
+func newCache() *int { return new(int) }
+
+func (s *Store) UseEnv()   { if s.Env == nil { s.Env = new(int) } }
+func (s *Store) UseCache() { if s.Cache == nil { s.Cache = new(int) } }
+func (s *Store) UseLate()  { if s.Late == nil { s.Late = new(int) } }
+
+// Open is also a type that package main makes.
+type Open struct{ Env *int }
+
+func NewOpen() *Open { return &Open{Env: new(int)} }
+
+func (o *Open) UseEnv() { if o.Env == nil { o.Env = new(int) } }
+
+// Reset is a type with a function that removes the value.
+type Reset struct{ Env *int }
+
+func NewReset() *Reset { return &Reset{Env: new(int)} }
+
+func (r *Reset) Clear()  { r.Env = nil }
+func (r *Reset) UseEnv() { if r.Env == nil { r.Env = new(int) } }
+
+// Part is a type that is a part of another object.
+type Part struct{ Env *int }
+
+func NewPart() *Part { return &Part{Env: new(int)} }
+
+func (p *Part) UseEnv() { if p.Env == nil { p.Env = new(int) } }
+
+type Whole struct{ Part Part }
+
+func NewWhole() *Whole { return &Whole{} }
+`,
+		"main.go": `package main
+
+import (
+	"net/http"
+
+	"example.com/demo/store"
+)
+
+func main() {
+	s := &server{store.New(nil), &store.Open{}, store.NewReset(), store.NewPart(), store.NewWhole()}
+	s.r.Clear()
+	http.HandleFunc("/", s.handle)
+	http.ListenAndServe("localhost:0", nil)
+}
+
+type server struct {
+	s *store.Store
+	o *store.Open
+	r *store.Reset
+	p *store.Part
+	w *store.Whole
+}
+
+func (s *server) handle(http.ResponseWriter, *http.Request) {
+	s.s.UseEnv()
+	s.s.UseCache()
+	s.s.UseLate()
+	s.o.UseEnv()
+	s.r.UseEnv()
+	s.p.UseEnv()
+	s.w.Part.UseEnv()
+}
+`,
+	})
+	checkSymbols(t, "lazy-init-race", "(*Store).UseLate", "(*Open).UseEnv", "(*Reset).UseEnv", "(*Part).UseEnv")
+}
+
+// checkSymbols runs one rule and compares the functions of the findings with want.
+func checkSymbols(t *testing.T, rule string, want ...string) {
+	t.Helper()
+	_, out, errOut := gotcha(t, "-format=json", "-enable="+rule, "./...")
+	var rep report.Report
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatalf("%v\n%s%s", err, out, errOut)
+	}
+	var got []string
+	for _, f := range rep.Findings {
+		got = append(got, f.Symbol)
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("%s: got findings for %v, want %v\n%s", rule, got, want, errOut)
+	}
+}

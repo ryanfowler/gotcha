@@ -61,6 +61,7 @@ func (fa *funcAnalysis) buildSummary() *facts.LockSummary {
 	}
 	sum.ReturnsFresh, sum.MaybeFresh = fa.returnsFresh()
 	sum.MutatesRecv = fa.mutatesRecv && !fnUsesChanSync(fa.fn)
+	sum.MutatesIf = fa.mutatesIf
 	sum.MutatesChanOrWhole = fa.detectMutatesChanOrWhole()
 	return sum
 }

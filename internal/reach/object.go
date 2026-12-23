@@ -110,7 +110,8 @@ func resolve(v ssa.Value, fn *ssa.Function, depth int) (report.Object, bool) {
 
 // resolveResult names the object that a function of the package returns, such as
 // the one that s.find(id) gets from a map of s. Each return must give this
-// object, or nil.
+// object, or nil. An object that only one call gets has no name, because the
+// caller does not share it; see givesOnce.
 func resolveResult(call *ssa.Call, i int, fn *ssa.Function, depth int) (report.Object, bool) {
 	callee := call.Call.StaticCallee()
 	if callee == nil || callee.Pkg != fn.Pkg || callee.Parent() != nil || len(callee.Blocks) == 0 {
@@ -128,7 +129,7 @@ func resolveResult(call *ssa.Call, i int, fn *ssa.Function, depth int) (report.O
 			continue
 		}
 		o, ok := resolve(v, callee, depth)
-		if !ok || any && o != found {
+		if !ok || any && o != found || givesOnce(v, ret, depth) {
 			return report.Object{}, false
 		}
 		found, any = o, true

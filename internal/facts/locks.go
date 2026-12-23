@@ -166,6 +166,9 @@ type LockSummary struct {
 	// write to state reachable from its receiver without holding any lock
 	// acquired inside the method.
 	MutatesRecv bool
+	// MutatesIf has a bit for each boolean parameter that is true when the method
+	// does this write. Bit 0 is the receiver.
+	MutatesIf uint64
 
 	// MutatesChanOrWhole is true for a method that stores to a channel-typed
 	// field of its receiver or overwrites the entire receiver struct (*r = ...).

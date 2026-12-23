@@ -116,6 +116,12 @@ func Join(summaries []*Summary) *Program {
 		values:   make(map[string]bool),
 		loops:    make(map[string]bool),
 	}
+	bare := make(map[string]bool)
+	for _, s := range summaries {
+		for _, t := range s.Bare {
+			bare[t] = true
+		}
+	}
 	for _, s := range summaries {
 		p.entries = append(p.entries, s.Entries...)
 		for _, fn := range s.Values {
@@ -132,6 +138,7 @@ func Join(summaries []*Summary) *Program {
 			p.calls[c.Caller] = append(p.calls[c.Caller], c)
 		}
 		for _, d := range s.Data {
+			d.Uses = slices.DeleteFunc(slices.Clone(d.Uses), func(u use) bool { return u.Filled != "" && !bare[ownerOf(u.Filled)] })
 			p.data = append(p.data, packageDatum{d, s.Package})
 		}
 		for name, methods := range s.Ifaces {
