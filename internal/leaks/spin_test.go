@@ -115,6 +115,50 @@ func GoodClosedNil(quit chan int, jobs chan int) {
 	}
 }
 
+type importer struct{ quit, in chan int }
+
+func (i *importer) stop() {
+	close(i.quit)
+	close(i.in)
+}
+
+// Correct: a different case stops the loop at the same time.
+func (i *importer) GoodTogether() {
+	for {
+		select {
+		case <-i.quit:
+			return
+		case n, ok := <-i.in:
+			if !ok {
+				continue
+			}
+			work(n)
+		}
+	}
+}
+
+type stream interface {
+	Context() context.Context
+	Recv() (int, error)
+}
+
+// Correct: connect makes a new stream.
+func GoodConnect(dial func() stream) {
+	var s stream
+	connect := func(n int) { s = dial() }
+	connect(1)
+	go func() {
+		for {
+			select {
+			case <-s.Context().Done():
+				connect(2)
+			default:
+				s.Recv()
+			}
+		}
+	}()
+}
+
 // Correct: the loop ends when the channels are closed.
 func GoodClosedCount(a, b chan int) {
 	for open := 2; open > 0; {
@@ -228,6 +272,47 @@ func GoodSecond(ctx context.Context, jobs chan int) *reader {
 		}
 	}()
 	return r
+}
+
+type holder interface {
+	Context() context.Context
+	Renew()
+}
+
+// Correct: the object gets a new context.
+func GoodHolder(h holder, jobs chan int) {
+	for {
+		select {
+		case <-h.Context().Done():
+			h.Renew()
+		case n := <-jobs:
+			work(n)
+		}
+	}
+}
+
+// Correct: the server stops, and then the other case stops the loop.
+func GoodShutdown(ctx context.Context, srv *http.Server, done chan int) {
+	for {
+		select {
+		case <-ctx.Done():
+			srv.Shutdown(context.Background())
+		case <-done:
+			return
+		}
+	}
+}
+
+// Correct: the call of stop can end the loop.
+func GoodStop(ctx context.Context, stop func(), done chan int) {
+	for {
+		select {
+		case <-ctx.Done():
+			stop()
+		case <-done:
+			return
+		}
+	}
 }
 
 // Correct: the loop waits, and does not run without a pause.

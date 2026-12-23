@@ -192,6 +192,68 @@ func GoodHeader(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintln(w, "text")
 }
 
+// Correct: the code of the error adds more text.
+func GoodDetails(w http.ResponseWriter, r *http.Request, verbose bool) {
+	if !allowed(r) {
+		http.Error(w, "no", 403)
+		if verbose {
+			fmt.Fprintln(w, "no token")
+		} else {
+			fmt.Fprintln(w, "ask an administrator")
+		}
+		return
+	}
+	fmt.Fprintln(w, "ok")
+}
+
+// Correct: 103 is not the final status code.
+func earlyHints(w http.ResponseWriter) { w.WriteHeader(103) }
+
+func GoodHints(w http.ResponseWriter, r *http.Request) {
+	earlyHints(w)
+	http.Error(w, "failed", 500)
+}
+
+func loop(w http.ResponseWriter, n int) {
+	if n > 0 {
+		loop(w, n-1)
+		return
+	}
+	http.NotFound(w, nil)
+}
+
+// The analysis does not know the response of a function that calls itself.
+func MissedRecursion(w http.ResponseWriter, r *http.Request, mux *http.ServeMux) {
+	if !allowed(r) {
+		loop(w, 3)
+	}
+	mux.ServeHTTP(w, r)
+}
+
+func BadMux(w http.ResponseWriter, r *http.Request, mux *http.ServeMux) {
+	if !allowed(r) {
+		http.NotFound(w, r) // want "NotFound does not stop the handler"
+	}
+	mux.ServeHTTP(w, r)
+}
+
+func reply(code int, w http.ResponseWriter, text string) {
+	if text == "" {
+		w.WriteHeader(code)
+		fmt.Fprint(w, "empty")
+		return
+	}
+	w.WriteHeader(code)
+	fmt.Fprint(w, text)
+}
+
+func BadCode(w http.ResponseWriter, r *http.Request) {
+	if !allowed(r) {
+		reply(403, w, "no") // want "reply does not stop the handler"
+	}
+	reply(200, w, "ok")
+}
+
 // Correct: the code adds more text to the error.
 func GoodText(w http.ResponseWriter, r *http.Request) {
 	http.Error(w, "failed", 500)

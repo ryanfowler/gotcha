@@ -2,7 +2,6 @@ package leaks
 
 import (
 	"fmt"
-	"go/constant"
 	"go/types"
 	"slices"
 
@@ -33,9 +32,6 @@ type reply struct {
 	complete bool
 }
 
-// maxReplyDepth is the number of calls that replyOf follows.
-const maxReplyDepth = 3
-
 // checkRepliesAfterError reports a handler that sends an error, and then continues and
 // sends a second response on each path.
 func (c *checker) checkRepliesAfterError() {
@@ -52,17 +48,19 @@ func (c *checker) checkRepliesAfterError() {
 				if !ok {
 					continue
 				}
-				first, ok := replyOf(&call.Call, 0)
+				first, ok := c.replyOf(&call.Call)
 				if !ok || !first.complete || !first.isRefusal() {
 					continue
 				}
-				next, always := repliesAfter(b, i+1, first.to, false, 0)
-				if !always || len(next) == 0 {
+				next, always := c.repliesAfter(b, i+1, first.to, false)
+				if !always {
 					continue
 				}
-				// The code can add more text to the error on purpose.
-				if again := next[0]; again.status != nil || again.at.Block() != b {
-					c.reportSecondReply(fn, call, again)
+				// Code that runs only after the error uses the response on purpose, for example
+				// to add more text.
+				next = slices.DeleteFunc(next, func(r sentReply) bool { return b.Dominates(r.at.Block()) && !repeats(b.Instrs[0]) })
+				if len(next) > 0 {
+					c.reportSecondReply(fn, call, next[0])
 				}
 			}
 		}
@@ -72,7 +70,7 @@ func (c *checker) checkRepliesAfterError() {
 func (c *checker) reportSecondReply(fn *ssa.Function, refusal *ssa.Call, again sentReply) {
 	name, next := calleeOf(&refusal.Call).Name(), calleeOf(again.at.Common()).Name()
 	c.emit(fn, report.RuleReplyAfterError, refusal.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
-		"the handler continues after it sends an error",
+		"the handler continues after it refuses the request",
 		fmt.Sprintf("%s does not stop the handler; it continues, and %s at %s uses the same response again; add a return statement", name, next, c.at(again.at.Pos())),
 		[]report.Evidence{
 			{Pos: refusal.Pos(), Label: "the handler sends an error or a redirect here"},
@@ -86,11 +84,8 @@ func (r reply) isRefusal() bool {
 	if r.refuses {
 		return true
 	}
-	k, ok := r.status.(*ssa.Const)
-	if !ok || k.Value == nil || k.Value.Kind() != constant.Int {
-		return false
-	}
-	return k.Int64() >= 400
+	code, ok := intConstVal(r.status)
+	return ok && code >= 400
 }
 
 // sentReply is a reply, and the call that sends it.
@@ -104,7 +99,7 @@ type sentReply struct {
 // response, with the status code that the path sent before. always is false if the function
 // can return without a reply. A path that returns because a later call failed does not
 // count.
-func repliesAfter(b *ssa.BasicBlock, i int, to ssa.Value, complete bool, depth int) (replies []sentReply, always bool) {
+func (c *checker) repliesAfter(b *ssa.BasicBlock, i int, to ssa.Value, complete bool) (replies []sentReply, always bool) {
 	type state struct {
 		b      *ssa.BasicBlock
 		status ssa.Value
@@ -124,7 +119,7 @@ func repliesAfter(b *ssa.BasicBlock, i int, to ssa.Value, complete bool, depth i
 					return
 				}
 				after[x] = true
-				r, ok := replyOf(&x.Call, depth)
+				r, ok := c.replyOf(&x.Call)
 				if !ok || !sameOrigin(r.to, to) {
 					continue
 				}
@@ -170,18 +165,19 @@ func failedCall(from, to *ssa.BasicBlock) ssa.Instruction {
 }
 
 // replyOf returns what a call does to the response of a request.
-func replyOf(call *ssa.CallCommon, depth int) (reply, bool) {
+func (c *checker) replyOf(call *ssa.CallCommon) (reply, bool) {
 	callee := calleeOf(call)
 	if callee == nil || callee.Pkg() == nil {
 		return reply{}, false
+	}
+	if args := call.Args; callee.Name() == "ServeHTTP" && len(args) >= 2 && isWriter(args[len(args)-2].Type()) {
+		return reply{to: origin(args[len(args)-2]), complete: true}, true
 	}
 	if call.IsInvoke() {
 		if isEchoContext(call.Value.Type()) {
 			return frameworkReply(callee.Name(), call.Value, call.Args)
 		}
 		switch {
-		case callee.Name() == "ServeHTTP" && len(call.Args) == 2 && isWriter(call.Args[0].Type()):
-			return reply{to: origin(call.Args[0]), complete: true}, true
 		case !isWriter(call.Value.Type()):
 			return reply{}, false
 		case callee.Name() == "WriteHeader" && !isInformational(call.Args[0]):
@@ -215,7 +211,7 @@ func replyOf(call *ssa.CallCommon, depth int) (reply, bool) {
 	if recv := callee.Signature().Recv(); recv != nil && (isGinContext(recv.Type()) || isEchoContext(recv.Type())) {
 		return frameworkReply(callee.Name(), args[0], args[1:])
 	}
-	return helperReply(call, depth)
+	return c.helperReply(call)
 }
 
 // bodyTo returns the reply of a call that writes data to w.
@@ -240,41 +236,55 @@ func frameworkReply(method string, context ssa.Value, args []ssa.Value) (reply, 
 }
 
 // helperReply returns the reply of a function of the program that always sends one.
-func helperReply(call *ssa.CallCommon, depth int) (reply, bool) {
+func (c *checker) helperReply(call *ssa.CallCommon) (reply, bool) {
 	fn := call.StaticCallee()
-	if fn == nil || len(fn.Blocks) == 0 || depth == maxReplyDepth || len(fn.Params) != len(call.Args) {
+	if fn == nil || len(fn.Blocks) == 0 || len(fn.Params) != len(call.Args) {
 		return reply{}, false
 	}
+	r, known := c.replies[fn]
+	if !known {
+		if c.replies == nil {
+			c.replies = make(map[*ssa.Function]reply)
+		}
+		c.replies[fn] = reply{} // for a function that calls itself
+		r = c.findReply(fn)
+		c.replies[fn] = r
+	}
+	if r.to == nil {
+		return reply{}, false
+	}
+	r.to = origin(call.Args[slices.Index(fn.Params, r.to.(*ssa.Parameter))])
+	if param, ok := r.status.(*ssa.Parameter); ok && param.Parent() == fn {
+		r.status = call.Args[slices.Index(fn.Params, param)]
+	}
+	return r, true
+}
+
+// findReply returns the reply that each path of fn sends. The response, and the status, can
+// be parameters of fn. It returns an empty reply if there is none.
+func (c *checker) findReply(fn *ssa.Function) reply {
 	i := slices.IndexFunc(fn.Params, func(p *ssa.Parameter) bool {
 		return isWriter(p.Type()) || isGinContext(p.Type()) || isEchoContext(p.Type())
 	})
 	if i < 0 {
-		return reply{}, false
+		return reply{}
 	}
 	complete := true
-	sent, always := repliesAfter(fn.Blocks[0], 0, fn.Params[i], true, depth+1)
+	sent, always := c.repliesAfter(fn.Blocks[0], 0, fn.Params[i], true)
 	if !always {
 		complete = false
-		sent, always = repliesAfter(fn.Blocks[0], 0, fn.Params[i], false, depth+1)
+		sent, always = c.repliesAfter(fn.Blocks[0], 0, fn.Params[i], false)
 	}
 	if !always || len(sent) == 0 {
-		return reply{}, false
+		return reply{}
 	}
-	out := reply{to: origin(call.Args[i]), complete: complete, refuses: true}
-	for _, r := range sent {
-		if param, ok := r.status.(*ssa.Parameter); ok {
-			r.status = call.Args[slices.Index(fn.Params, param)]
-		}
-		out.refuses = out.refuses && r.isRefusal()
-		if r.status != nil {
-			out.status = r.status
-		}
+	first := sent[0]
+	if !slices.ContainsFunc(sent, func(r sentReply) bool { return r.status != first.status || r.refuses != first.refuses }) {
+		return reply{to: fn.Params[i], status: first.status, refuses: first.refuses, complete: complete}
 	}
-	if len(sent) > 1 {
-		// The paths can send different codes, and refuses has the answer for all of them.
-		out.status = nil
-	}
-	return out, true
+	// The paths can send different codes.
+	refuses := !slices.ContainsFunc(sent, func(r sentReply) bool { return !r.isRefusal() })
+	return reply{to: fn.Params[i], refuses: refuses, complete: complete}
 }
 
 func isWriter(t types.Type) bool { return types.TypeString(t, nil) == "net/http.ResponseWriter" }
@@ -294,6 +304,6 @@ func isEchoContext(t types.Type) bool {
 // isInformational reports whether a status code is of the class 1xx. The final code comes
 // later.
 func isInformational(status ssa.Value) bool {
-	k, ok := status.(*ssa.Const)
-	return ok && k.Value != nil && k.Int64() < 200
+	code, ok := intConstVal(status)
+	return ok && code >= 100 && code < 200
 }

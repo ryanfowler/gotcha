@@ -61,9 +61,9 @@ type seenEnd struct {
 
 // endSeen returns the end that the function sees when it goes from one block to the next.
 func endSeen(from, to *ssa.BasicBlock) (seenEnd, bool) {
-	if st := engine.SelectedCase(from, to); st != nil && st.Dir == types.RecvOnly {
+	if sel, st := engine.Selected(from, to); st != nil && st.Dir == types.RecvOnly {
 		ctx := contextOfDone(st.Chan)
-		return seenEnd{selectOf(from), ctx, st.Pos, "the end of the context"}, ctx != nil
+		return seenEnd{sel, ctx, st.Pos, "the end of the context"}, ctx != nil
 	}
 	f, ok := factAfter(from, to)
 	if !ok || f.y != nil || f.holds {
@@ -83,19 +83,13 @@ func endSeen(from, to *ssa.BasicBlock) (seenEnd, bool) {
 		return end, true
 	case *ssa.Select:
 		for b := from; b.Idom() != nil; b = b.Idom() {
-			if st := engine.SelectedCase(b.Idom(), b); st != nil && selectOf(b.Idom()) == ssa.Instruction(x) {
+			if sel, st := engine.Selected(b.Idom(), b); st != nil && sel == x {
 				end.receive, end.source, end.pos = x, contextValue(st.Chan), st.Pos
 				return end, true
 			}
 		}
 	}
 	return seenEnd{}, false
-}
-
-// selectOf returns the select statement whose case the last instruction of b tests. See
-// engine.SelectedCase.
-func selectOf(b *ssa.BasicBlock) ssa.Instruction {
-	return b.Instrs[len(b.Instrs)-1].(*ssa.If).Cond.(*ssa.BinOp).X.(*ssa.Extract).Tuple.(*ssa.Select)
 }
 
 // contextOfDone returns the context whose method Done gives ch, or nil.
@@ -130,7 +124,12 @@ func (c *checker) checkSpin(fn *ssa.Function, arm *ssa.BasicBlock, end seenEnd) 
 		}
 	}
 	before := loop.Instrs[:slices.Index(loop.Instrs, end.receive)]
-	if !again || slices.ContainsFunc(before, endsSpin) || !sameInLoop(end.source, end.receive) {
+	if !again || slices.ContainsFunc(before, endsSpin) || !sameInLoop(end.source, end.receive) || replacedBetween(end.source, arm.Instrs[0], end.receive) {
+		return
+	}
+	if sel, ok := end.receive.(*ssa.Select); ok && slices.ContainsFunc(sel.States, func(st *ssa.SelectState) bool {
+		return st.Pos != end.pos && c.endTogether(end.source, contextValue(st.Chan))
+	}) {
 		return
 	}
 	c.emit(fn, report.RuleSpinAfterDone, end.pos, engine.Frame(fn).RelString(c.pass.Pkg),
@@ -141,8 +140,47 @@ func (c *checker) checkSpin(fn *ssa.Function, arm *ssa.BasicBlock, end seenEnd) 
 		})
 }
 
-// pauses matches the names of functions that do not return, or that wait.
-var pauses = regexp.MustCompile(`(?i)(fatal|exit|panic|sleep|wait|delay|backoff|pause)`)
+// endTogether reports whether one function closes the channels a and b. The loop then sees
+// the close of b a short time after the close of a.
+func (c *checker) endTogether(a, b ssa.Value) bool {
+	return slices.ContainsFunc(c.prog.Funcs, func(fn *ssa.Function) bool {
+		closesA, closesB := false, false
+		for _, block := range fn.Blocks {
+			for _, instr := range block.Instrs {
+				call, ok := instr.(ssa.CallInstruction)
+				if !ok {
+					continue
+				}
+				if builtin, ok := call.Common().Value.(*ssa.Builtin); ok && builtin.Name() == "close" {
+					ch := contextValue(call.Common().Args[0])
+					closesA = closesA || sameChannel(ch, a)
+					closesB = closesB || sameChannel(ch, b)
+				}
+			}
+		}
+		return closesA && closesB
+	})
+}
+
+// sameChannel reports whether a and b are one value, or the same field of an object.
+func sameChannel(a, b ssa.Value) bool {
+	x, isLoad := a.(*ssa.UnOp)
+	y, isLoad2 := b.(*ssa.UnOp)
+	if isLoad && isLoad2 {
+		f, ok := x.X.(*ssa.FieldAddr)
+		g, ok2 := y.X.(*ssa.FieldAddr)
+		if ok && ok2 {
+			v, ok := engine.FieldVar(f)
+			w, ok2 := engine.FieldVar(g)
+			return ok && ok2 && v == w
+		}
+	}
+	return sameOrigin(a, b)
+}
+
+// endsByName matches the names of functions that do not return, that wait, or that stop an
+// object. When the object stops, a different case can stop the loop.
+var endsByName = regexp.MustCompile(`(?i)(fatal|exit|panic|sleep|wait|delay|backoff|pause|close|stop|shutdown|kill|cancel)|^(read|accept|scan|next|recv|receive)`)
 
 // pausesOrStops reports whether instr can wait, or can stop the goroutine.
 func pausesOrStops(instr ssa.Instruction) bool {
@@ -155,7 +193,7 @@ func pausesOrStops(instr ssa.Instruction) bool {
 		return true
 	case *ssa.Call:
 		callee := calleeOf(&x.Call)
-		return callee != nil && pauses.MatchString(callee.Name()) || isNoReturnCall(x)
+		return callee != nil && endsByName.MatchString(callee.Name()) || isNoReturnCall(x)
 	}
 	return false
 }
@@ -173,9 +211,8 @@ func stopsOther(instr ssa.Instruction, depth int) bool {
 	if b, ok := call.Call.Value.(*ssa.Builtin); ok {
 		return b.Name() == "close"
 	}
-	switch types.TypeString(call.Call.Value.Type(), nil) {
-	case "context.CancelFunc", "context.CancelCauseFunc":
-		return true
+	if calleeOf(&call.Call) == nil || slices.ContainsFunc(call.Call.Args, isFunc) {
+		return true // the code of the function is not known, as for cancel()
 	}
 	fn := call.Call.StaticCallee()
 	return fn != nil && depth < maxNeedsDepth && slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
@@ -183,12 +220,29 @@ func stopsOther(instr ssa.Instruction, depth int) bool {
 	})
 }
 
+func isFunc(v ssa.Value) bool { _, ok := v.Type().Underlying().(*types.Signature); return ok }
+
+// encloses reports whether inner is a function literal in outer.
+func encloses(outer, inner *ssa.Function) bool {
+	for fn := inner.Parent(); fn != nil; fn = fn.Parent() {
+		if fn == outer {
+			return true
+		}
+	}
+	return false
+}
+
 // sameInLoop reports whether each iteration of the loop that contains instr uses the same
 // context or channel ctx.
 func sameInLoop(ctx ssa.Value, instr ssa.Instruction) bool {
 	def, ok := ctx.(ssa.Instruction)
-	if !ok || def.Parent() != instr.Parent() {
+	if !ok {
 		return true
+	}
+	if def.Parent() != instr.Parent() {
+		// A function that encloses the loop runs one time for the loop. A different function
+		// can run again, and give the variable a new value.
+		return encloses(def.Parent(), instr.Parent())
 	}
 	if !engine.Reaches(instr, def, never, nil) {
 		return true

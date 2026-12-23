@@ -196,7 +196,7 @@ var ruleImpacts = map[string]ruleImpact{
 	RuleEarlyUse:        {ConsequenceCrash, "The call fails, for example because of an error in the network.", "The call gives nil if it fails."},
 	RuleAfterCancel:     {ConsequenceWrong, "The rest of the data is not in memory yet when the function cancels the context.", "The data is not completely in memory."},
 	RuleEndedContext:    {ConsequenceWrong, "The function goes on after the end of the context.", "The call needs its context to do its work."},
-	RuleReplyAfterError: {ConsequenceWrong, "A request goes to the code that sends the error.", "The second response is not on purpose."},
+	RuleReplyAfterError: {ConsequenceWrong, "A request goes to the code that sends the error.", "The second response is a mistake."},
 	RuleSpinAfterDone:   {ConsequenceLeak, "The context ends, or other code closes the channel, while the loop runs.", "No other case stops the loop at this time."},
 	RuleDeferInLoop:     {ConsequenceLeak, "The loop runs many times before the function returns.", "The loop runs many times."},
 }
