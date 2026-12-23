@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -19,41 +20,42 @@ type resource struct {
 	releases []string // the methods that release it
 	// done is the method that also releases it when it returns false, or "".
 	done string
-	// failed is the method that also releases it when it returns an error, or "".
-	failed string
+	// failed holds the methods that also release it when they return an error.
+	failed []string
 	fix    string
 }
 
 var (
-	file        = &resource{"file", []string{"Close"}, "", "", "call defer Close after the error check"}
-	rootDir     = &resource{"root directory", []string{"Close"}, "", "", "call defer Close after the error check"}
-	zipReader   = &resource{"zip reader", []string{"Close"}, "", "", "call defer Close after the error check"}
-	dbConn      = &resource{"database connection", []string{"Close"}, "", "", "call defer conn.Close() after the error check"}
-	netConn     = &resource{"network connection", []string{"Close"}, "", "", "call defer conn.Close() after the error check"}
-	packetConn  = &resource{"packet connection", []string{"Close"}, "", "", "call defer conn.Close() after the error check"}
-	netListener = &resource{"network listener", []string{"Close"}, "", "", "call defer ln.Close() after the error check"}
-	rows        = &resource{"result set", []string{"Close"}, "Next", "Err", "call defer rows.Close() after the error check"}
-	statement   = &resource{"prepared statement", []string{"Close"}, "", "", "call defer Close after the error check"}
-	transaction = &resource{"transaction", []string{"Commit", "Rollback"}, "", "", "call defer tx.Rollback() after the error check; it does nothing after a Commit"}
+	file        = &resource{"file", []string{"Close"}, "", nil, "call defer Close after the error check"}
+	rootDir     = &resource{"root directory", []string{"Close"}, "", nil, "call defer Close after the error check"}
+	zipReader   = &resource{"zip reader", []string{"Close"}, "", nil, "call defer Close after the error check"}
+	dbConn      = &resource{"database connection", []string{"Close"}, "", nil, "call defer conn.Close() after the error check"}
+	netConn     = &resource{"network connection", []string{"Close"}, "", nil, "call defer conn.Close() after the error check"}
+	packetConn  = &resource{"packet connection", []string{"Close"}, "", nil, "call defer conn.Close() after the error check"}
+	netListener = &resource{"network listener", []string{"Close"}, "", nil, "call defer ln.Close() after the error check"}
+	rows        = &resource{"result set", []string{"Close"}, "Next", []string{"Err"}, "call defer rows.Close() after the error check"}
+	statement   = &resource{"prepared statement", []string{"Close"}, "", nil, "call defer Close after the error check"}
+	transaction = &resource{"transaction", []string{"Commit", "Rollback"}, "", nil, "call defer tx.Rollback() after the error check; it does nothing after a Commit"}
 )
 
 // The resources of packages outside the standard library.
 var (
-	upload        = &resource{"uploaded file", []string{"Close"}, "", "", "call defer Close after the error check"}
-	grpcConn      = &resource{"gRPC connection", []string{"Close"}, "", "", "call defer conn.Close() after the error check"}
-	websocketConn = &resource{"WebSocket connection", []string{"Close", "CloseNow"}, "", "", "call defer conn.Close() after the error check"}
-	sshConn       = &resource{"SSH connection", []string{"Close"}, "", "", "call defer client.Close() after the error check"}
-	brokerConn    = &resource{"connection to the message broker", []string{"Close", "Drain"}, "", "", "call defer conn.Close() after the error check"}
-	brokerChannel = &resource{"channel of the message broker", []string{"Close"}, "", "", "call defer ch.Close() after the error check"}
-	etcdClient    = &resource{"etcd client", []string{"Close"}, "", "", "call defer client.Close() after the error check"}
-	watcher       = &resource{"file watcher", []string{"Close"}, "", "", "call defer watcher.Close() after the error check"}
-	pooledConn    = &resource{"pooled database connection", []string{"Release", "Hijack"}, "", "", "call defer conn.Release() after the error check"}
-	cursor        = &resource{"cursor", []string{"Close", "All"}, "Next", "", "call defer cursor.Close(ctx) after the error check"}
-	objectReader  = &resource{"object reader", []string{"Close"}, "", "", "call defer Close after the error check"}
+	upload        = &resource{"uploaded file", []string{"Close"}, "", nil, "call defer Close after the error check"}
+	grpcConn      = &resource{"gRPC connection", []string{"Close"}, "", nil, "call defer conn.Close() after the error check"}
+	websocketConn = &resource{"WebSocket connection", []string{"Close", "CloseNow"}, "", nil, "call defer conn.Close() after the error check"}
+	sshConn       = &resource{"SSH connection", []string{"Close"}, "", nil, "call defer client.Close() after the error check"}
+	brokerConn    = &resource{"connection to the message broker", []string{"Close", "Drain"}, "", nil, "call defer conn.Close() after the error check"}
+	brokerChannel = &resource{"channel of the message broker", []string{"Close"}, "", nil, "call defer ch.Close() after the error check"}
+	etcdClient    = &resource{"etcd client", []string{"Close"}, "", nil, "call defer client.Close() after the error check"}
+	watcher       = &resource{"file watcher", []string{"Close"}, "", nil, "call defer watcher.Close() after the error check"}
+	pgxRows       = &resource{"result set", []string{"Close"}, "Next", []string{"Err", "Scan", "Values"}, "call defer rows.Close() after the error check"}
+	pooledConn    = &resource{"pooled database connection", []string{"Release", "Hijack"}, "", nil, "call defer conn.Release() after the error check"}
+	cursor        = &resource{"cursor", []string{"Close", "All"}, "Next", nil, "call defer cursor.Close(ctx) after the error check"}
+	objectReader  = &resource{"object reader", []string{"Close"}, "", nil, "call defer Close after the error check"}
 	// The object of MinIO has a goroutine that waits for Close. The goroutine also stops if
 	// the server gives an error, for example for a call of Stat.
-	minioObject = &resource{"MinIO object", []string{"Close"}, "", "Stat", "call defer Close after the error check"}
-	openReader  = &resource{"reader", []string{"Close"}, "", "", "call defer Close after the error check"}
+	minioObject = &resource{"MinIO object", []string{"Close"}, "", []string{"Stat"}, "call defer Close after the error check"}
+	openReader  = &resource{"reader", []string{"Close"}, "", nil, "call defer Close after the error check"}
 )
 
 // acquirers maps a function to the resource that it returns. The end of a
@@ -119,7 +121,7 @@ var acquirers = map[string]*resource{
 	"debug/pe.Open":                                      file,
 	"(*net/http.Request).FormFile":                       upload,
 	"(*mime/multipart.FileHeader).Open":                  upload,
-	"net/smtp.Dial":                                      {"SMTP connection", []string{"Close", "Quit"}, "", "", "call defer client.Close() after the error check"},
+	"net/smtp.Dial":                                      {"SMTP connection", []string{"Close", "Quit"}, "", nil, "call defer client.Close() after the error check"},
 	"google.golang.org/grpc.Dial":                        grpcConn,
 	"google.golang.org/grpc.DialContext":                 grpcConn,
 	"google.golang.org/grpc.NewClient":                   grpcConn,
@@ -154,11 +156,11 @@ var acquirers = map[string]*resource{
 	"(*github.com/jinzhu/gorm.DB).Rows":               rows,
 
 	"(*github.com/jackc/pgx/v4/pgxpool.Pool).Acquire": pooledConn,
-	"(*github.com/jackc/pgx/v4/pgxpool.Pool).Query":   rows,
+	"(*github.com/jackc/pgx/v4/pgxpool.Pool).Query":   pgxRows,
 	"(*github.com/jackc/pgx/v4/pgxpool.Pool).Begin":   transaction,
 	"(*github.com/jackc/pgx/v4/pgxpool.Pool).BeginTx": transaction,
 	"(*github.com/jackc/pgx/v5/pgxpool.Pool).Acquire": pooledConn,
-	"(*github.com/jackc/pgx/v5/pgxpool.Pool).Query":   rows,
+	"(*github.com/jackc/pgx/v5/pgxpool.Pool).Query":   pgxRows,
 	"(*github.com/jackc/pgx/v5/pgxpool.Pool).Begin":   transaction,
 	"(*github.com/jackc/pgx/v5/pgxpool.Pool).BeginTx": transaction,
 
@@ -265,6 +267,9 @@ func (c *checker) checkResource(fn *ssa.Function, call *ssa.Call, r *resource) {
 	}
 	c.inspectResource(fn, &a, r)
 	a.endless = c.endlessEdges(fn)
+	if r == websocketConn {
+		a.status = http.StatusSwitchingProtocols
+	}
 	out := a.analyzeLeak(fn)
 	if out.witness == nil {
 		if c.cfg.Trace != nil {
@@ -639,8 +644,8 @@ func (u *resourceUses) call(x *ssa.Call, v ssa.Value, own bool) {
 // endedBy reports whether the result of x, a call of the method name of the resource,
 // tells if the resource is still open. It records the paths on which it is not.
 func (u *resourceUses) endedBy(x *ssa.Call, name string) bool {
-	switch name {
-	case u.done:
+	switch {
+	case name == u.done:
 		u.implicitRelease = true
 		for _, ref := range *x.Referrers() {
 			if branch, ok := ref.(*ssa.If); ok {
@@ -650,7 +655,7 @@ func (u *resourceUses) endedBy(x *ssa.Call, name string) bool {
 			}
 		}
 		return true
-	case u.failed:
+	case slices.Contains(u.failed, name):
 		u.implicitRelease = true
 		if isError(x.Type()) {
 			u.acquisition.nothing = append(u.acquisition.nothing, nilCheckEdges(x, false)...)

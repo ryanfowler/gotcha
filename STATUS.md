@@ -471,6 +471,40 @@ These wrong findings stay:
 - `lock-order-inversion` reports a copy of `crypto/tls` (howsmyssl). A flag separates the two
   orders, as in mosn.
 
+A thirteenth first run, with the version that also knows the elements of a loop, used 200
+other projects. The analysis gave a report for 195 of them:
+
+| Rules | Findings | In correct code | Not certain |
+| --- | --- | --- | --- |
+| `request-race` | 16 | 0 | 0 |
+| `goroutine-race` | 6 | 0 | 0 |
+| `goroutine-leak` | 4 | 0 | 0 |
+| Other races and locks | 25 | 2 | 0 |
+| `http-body-leak` | 19 | 0 | 0 |
+| `resource-leak` | 71 | 3 | 0 |
+| `atomic-align-32` | 22 | 0 | 0 |
+| `defer-in-loop` | 7 | 0 | 0 |
+| `shutdown-without-wait` | 1 | 0 | 0 |
+| `request-use-after-return` (opt-in) | 2 | 0 | 0 |
+| `lost-map-entry` (opt-in) | 2 | 2 | 0 |
+| `missing-signal` (opt-in) | 1 | 1 | 0 |
+| `wait-with-lock` (opt-in) | 1 | 0 | 0 |
+| `use-before-error-check` (opt-in) | 1 | 0 | 0 |
+
+Each wrong finding got a correction:
+
+- A failed `Scan` of the package pgx closes the rows (pg_tileserv).
+- A WebSocket library gives the response of the handshake. It has the status 101, and thus
+  no body to close (aiwechat-vercel).
+- A function opens a file only if its name is not empty, and later tests the name again
+  (ccLoad).
+- A method of an embedded struct reads only fields that do not change (neru).
+- A goroutine reads a map without the lock, and then starts the goroutine that changes it
+  (addon-controller).
+- The key of a map is a random name, so two goroutines do not use the same key (nodepass, 2
+  findings).
+- A goroutine calls `Add` for itself, and its starter does not (SimpleBase).
+
 `resource-leak` also knows the connections, clients, and cursors of common packages, such as
 gRPC, WebSocket, SSH, AMQP, etcd, and MongoDB. On 24 local projects and 84 projects of the
 earlier first runs, these resources gave 31 findings. The rule now knows the correct code of

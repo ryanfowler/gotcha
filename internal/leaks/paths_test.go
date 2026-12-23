@@ -752,3 +752,63 @@ func BadNewError(path string) (err error) {
 }
 `)
 }
+
+// TestEmptyString checks that a path knows if a string is empty.
+func TestEmptyString(t *testing.T) {
+	runRule(t, report.RuleResourceLeak, `package p
+
+import (
+	"errors"
+	"net"
+)
+
+func use(net.Listener, string) error { return nil }
+
+func GoodURL(addr, url string) error {
+	var ln net.Listener
+	if addr != "" {
+		var err error
+		if ln, err = net.Listen("tcp", addr); err != nil {
+			return err
+		}
+		url = "http://" + ln.Addr().String() + url
+	}
+	if "" == url {
+		return errors.New("no URL")
+	}
+	defer ln.Close()
+	return use(ln, url)
+}
+
+func BadURL(addr, url string) error {
+	var ln net.Listener
+	if addr != "" {
+		var err error
+		if ln, err = net.Listen("tcp", addr); err != nil { // want "is not closed if the function returns"
+			return err
+		}
+		url = ln.Addr().Network() + ln.Addr().String()
+	}
+	if url == "" {
+		return errors.New("no URL")
+	}
+	defer ln.Close()
+	return use(ln, url)
+}
+
+func BadConstant(path string) error {
+	ln, err := net.Listen("tcp", path) // want "is not closed if the function returns"
+	if err != nil {
+		return err
+	}
+	name := "x"
+	if path == "a" {
+		name = ""
+	}
+	if name == "" {
+		return errors.New("no name")
+	}
+	return ln.Close()
+}
+`)
+}

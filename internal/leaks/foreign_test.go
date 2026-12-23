@@ -91,6 +91,7 @@ func Dial(network, addr string, config *ClientConfig) (*Client, error) { return 
 		"p/p.go": `package p
 
 import (
+	"errors"
 	"io"
 	"net/http"
 
@@ -235,8 +236,49 @@ func BadRows(db *pgxpool.Pool) (int, error) {
 		if err := rows.Scan(&n); err != nil {
 			return 0, err
 		}
+		if n < 0 {
+			return 0, errors.New("n is negative")
+		}
 	}
 	return n, rows.Err()
+}
+
+// A Scan that fails closes the result set.
+func GoodScan(db *pgxpool.Pool) (int, error) {
+	rows, err := db.Query("select n")
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for rows.Next() {
+		if err := rows.Scan(&n); err != nil {
+			return 0, err
+		}
+	}
+	return n, rows.Err()
+}
+
+// A dialer that gives a connection always gives the status 101.
+func GoodStatus(d *websocket.Dialer, url string) error {
+	conn, resp, err := d.Dial(url, nil)
+	if err != nil {
+		return err
+	} else if resp.StatusCode != 101 {
+		return errors.New(resp.Status)
+	}
+	defer conn.Close()
+	return conn.WriteMessage(1, nil)
+}
+
+func BadStatus(d *websocket.Dialer, url string) error {
+	conn, resp, err := d.Dial(url, nil) // want "the WebSocket connection from Dial is not closed"
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		return errors.New(resp.Status)
+	}
+	return conn.Close()
 }
 
 // The last call of Next closes the result set.

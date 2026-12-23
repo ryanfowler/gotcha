@@ -1,7 +1,11 @@
 package locks
 
 import (
+	"go/token"
 	"go/types"
+	"slices"
+
+	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/lockset"
@@ -91,4 +95,79 @@ func (r *runner) immutableAfterInit(f *fieldStats) bool {
 		return false
 	}
 	return true
+}
+
+// maxMethodDepth is the number of calls through which usesOnlyImmutable follows a struct.
+const maxMethodDepth = 3
+
+// usesOnlyImmutable reports whether t only calls methods of a struct in the field, and
+// these methods only read fields that do not change after the construction:
+//
+//	type server struct {
+//		state // has the method flush, which reads only state.out
+//		mu sync.Mutex
+//	}
+//
+//	func (s *server) tick() { s.flush() }
+func (r *runner) usesOnlyImmutable(t *lockset.Touch) bool {
+	if t.Kind == accessWrite || !r.readsOnlyImmutable(t.Addr, 0) {
+		return false
+	}
+	// A store of a whole struct also changes its fields.
+	return !slices.ContainsFunc(r.structs[t.Field.TypeName].fields[t.Field.FieldName].accesses, func(a *access) bool {
+		return a.touch.Addr != nil && r.changesLater(a) && slices.ContainsFunc(*a.touch.Addr.Referrers(), func(ref ssa.Instruction) bool {
+			store, ok := ref.(*ssa.Store)
+			return ok && store.Addr == a.touch.Addr
+		})
+	})
+}
+
+// readsOnlyImmutable reports whether each use of the struct at addr is such a call.
+func (r *runner) readsOnlyImmutable(addr ssa.Value, depth int) bool {
+	used := false
+	for _, ref := range *addr.Referrers() {
+		switch x := ref.(type) {
+		case *ssa.DebugRef:
+			continue
+		case *ssa.FieldAddr:
+			if depth == 0 || !r.readsImmutable(x) {
+				return false
+			}
+		case *ssa.Call:
+			callee := x.Call.StaticCallee()
+			if callee == nil || len(callee.Blocks) == 0 || callee.Pkg == nil || callee.Pkg.Pkg != r.pass.Pkg || depth == maxMethodDepth {
+				return false
+			}
+			for i, arg := range x.Call.Args {
+				if arg == addr && !r.readsOnlyImmutable(callee.Params[i], depth+1) {
+					return false
+				}
+			}
+		default:
+			return false
+		}
+		used = true
+	}
+	return used || depth > 0
+}
+
+// changesLater reports whether a is a write after the construction. Unlike in
+// immutableAfterInit, a write whose context is not known counts.
+func (r *runner) changesLater(a *access) bool {
+	return a.touch.Kind == accessWrite && !a.touch.Private && !a.touch.Once && r.touchExemption(a.touch) != exemptTest
+}
+
+// readsImmutable reports whether the code only loads the field, and no code changes the
+// field after the construction.
+func (r *runner) readsImmutable(field *ssa.FieldAddr) bool {
+	key, ok := engine.ResolveFieldKey(field)
+	if !ok || r.structs[key.TypeName] == nil || r.structs[key.TypeName].fields[key.FieldName] == nil {
+		return false
+	}
+	changes := slices.ContainsFunc(r.structs[key.TypeName].fields[key.FieldName].accesses, r.changesLater)
+	return !changes && !slices.ContainsFunc(*field.Referrers(), func(ref ssa.Instruction) bool {
+		load, ok := ref.(*ssa.UnOp)
+		_, debug := ref.(*ssa.DebugRef)
+		return !debug && (!ok || load.Op != token.MUL)
+	})
 }

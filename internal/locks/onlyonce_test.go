@@ -583,3 +583,105 @@ var _, _, _ = start, startBoth, startSender
 	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
 	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
+
+// TestEmbeddedState has methods of an embedded struct that read only fields that do not
+// change.
+func TestEmbeddedState(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"p/p.go": `package p
+
+import "sync"
+
+type port interface{ Flush() }
+
+type state struct {
+	out  port
+	mode int
+}
+
+func (s *state) flush() {
+	if s.out != nil {
+		s.out.Flush()
+	}
+}
+
+func (s *state) set(mode int) { s.mode = mode; s.flush() }
+func (s *state) busy() bool   { return s.mode != 0 }
+
+type handler struct {
+	state
+	mu sync.Mutex
+}
+
+func (h *handler) A() { h.mu.Lock(); defer h.mu.Unlock(); h.set(1) }
+func (h *handler) B() { h.mu.Lock(); defer h.mu.Unlock(); h.set(2) }
+func (h *handler) C() { h.mu.Lock(); defer h.mu.Unlock(); h.set(3) }
+func (h *handler) D() { h.mu.Lock(); defer h.mu.Unlock(); h.set(4) }
+func (h *handler) E() { h.mu.Lock(); defer h.mu.Unlock(); h.set(5) }
+func (h *handler) F() { h.mu.Lock(); defer h.mu.Unlock(); h.set(6) }
+func (h *handler) G() { h.mu.Lock(); defer h.mu.Unlock(); h.set(7) }
+func (h *handler) G1() { h.mu.Lock(); defer h.mu.Unlock(); h.set(7) }
+func (h *handler) G2() { h.mu.Lock(); defer h.mu.Unlock(); h.set(7) }
+func (h *handler) G3() { h.mu.Lock(); defer h.mu.Unlock(); h.set(7) }
+func (h *handler) G4() { h.mu.Lock(); defer h.mu.Unlock(); h.set(7) }
+func (h *handler) G5() { h.mu.Lock(); defer h.mu.Unlock(); h.set(7) }
+
+func (h *handler) Tick() { h.flush() }
+
+func (h *handler) Busy() bool {
+	return h.busy() // want "field handler.state is read without holding handler.mu"
+}
+
+func (s *state) both()          { readAndSet(s, s) }
+func readAndSet(a, b *state) { if a.out != nil { b.mode = 1 } }
+
+func (h *handler) Both() {
+	h.both() // want "field handler.state is (read|written) without holding handler.mu"
+}
+
+type replaced struct {
+	state2
+	mu sync.Mutex
+}
+
+type state2 struct {
+	out  port
+	mode int
+}
+
+func (s *state2) flush() {
+	if s.out != nil {
+		s.out.Flush()
+	}
+}
+
+func (s *state2) set(mode int) { s.mode = mode; s.flush() }
+
+func (h *replaced) A() { h.mu.Lock(); defer h.mu.Unlock(); h.set(1) }
+func (h *replaced) B() { h.mu.Lock(); defer h.mu.Unlock(); h.set(2) }
+func (h *replaced) C() { h.mu.Lock(); defer h.mu.Unlock(); h.set(3) }
+func (h *replaced) D() { h.mu.Lock(); defer h.mu.Unlock(); h.set(4) }
+func (h *replaced) E() { h.mu.Lock(); defer h.mu.Unlock(); h.set(5) }
+func (h *replaced) F() { h.mu.Lock(); defer h.mu.Unlock(); h.set(6) }
+
+func (h *replaced) Reset(out port) { h.mu.Lock(); defer h.mu.Unlock(); h.state2 = state2{out: out} }
+
+func (h *replaced) Tick() {
+	h.flush() // want "field replaced.state2 is read without holding replaced.mu"
+}
+
+func start(out port) *handler {
+	h := &handler{state: state{out: out}}
+	go h.Tick()
+	return h
+}
+
+var _ = start
+`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
+	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+}

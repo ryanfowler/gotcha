@@ -406,3 +406,64 @@ func (s *Server) Peek() int { return s.k.Len() }
 		t.Errorf("findings %q, want the call in Peek", got)
 	}
 }
+
+// TestSupportStartsLater has a goroutine that prepares a table without the lock,
+// and then starts the goroutine that changes it.
+func TestSupportStartsLater(t *testing.T) {
+	const tables = `package table
+
+import (
+	"sync"
+	"time"
+)
+
+type Table struct {
+	mu sync.Mutex
+	n  int
+}
+
+var single *Table
+
+func Start() {
+	single = &Table{}
+	go single.prepare()
+}
+
+func (t *Table) prepare() {
+	println(t.n)
+	go t.update()
+}
+
+func (t *Table) update() {
+	for range time.Tick(time.Second) {
+		t.mu.Lock()
+		t.n++
+		t.mu.Unlock()
+	}
+}
+
+func (t *Table) Add()     { t.mu.Lock(); t.n++; t.mu.Unlock() }
+func (t *Table) Sub()     { t.mu.Lock(); t.n--; t.mu.Unlock() }
+func (t *Table) Get() int { t.mu.Lock(); defer t.mu.Unlock(); return t.n }
+func (t *Table) Dec() int { t.mu.Lock(); defer t.mu.Unlock(); t.n--; return t.n }
+`
+	const main = "package main\n\nimport \"example.com/demo/table\"\n\nfunc main() { table.Start(); select {} }\n"
+	for _, tc := range []struct {
+		name, old, new string
+		want           bool
+	}{
+		{"the change starts later", "", "", false},
+		{"the change starts first", "println(t.n)\n\tgo t.update()", "go t.update()\n\tprintln(t.n)", true},
+		{"many goroutines prepare one table", "single = &Table{}", "println(single)", true},
+		{"a second store of the table", "go single.prepare()", "single = other\n\tgo single.prepare()", true},
+		{"a function that stores a different table", "go single.prepare()", "replace()\n\tgo single.prepare()", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code := strings.Replace(tables, tc.old, tc.new, 1) + "\nvar other = &Table{}\n\nfunc replace() { single = other }\n"
+			module(t, map[string]string{"table/table.go": code, "main.go": main})
+			if got := outliers(t); len(got) > 0 != tc.want {
+				t.Errorf("findings %q, want one: %t", got, tc.want)
+			}
+		})
+	}
+}
