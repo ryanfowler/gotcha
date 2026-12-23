@@ -30,6 +30,7 @@ const LEAK_RULES = [
   "reply-after-error",
   "spin-after-done",
   "busy-wait",
+  "outside-transaction",
   "defer-in-loop",
 ];
 
