@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 239 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 246 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -17,8 +17,8 @@ code near zero.
   `unchecked-iteration-error`, `unchecked-commit-error`, `stale-error-check`,
   `nil-error-return`, `short-read`, `wait-before-read`, `lost-once-error`, `missing-signal`,
   `use-after-cancel`, `request-use-after-return`, `wait-with-lock`, `nil-error-use`, `use-after-error`,
-  `missing-truncate`, `outside-transaction`, `spin-after-done`, `unflushed-writer`, and `drained-reader`
-  also run by default. The other opt-in rules stay opt-in.
+  `missing-truncate`, `outside-transaction`, `spin-after-done`, `unflushed-writer`, `drained-reader`,
+  and `lost-deferred-error` also run by default. The other opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -31,7 +31,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 239 |
+| Default findings in the reviewed projects | 246 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -711,7 +711,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Twenty-one more rules now also run by default:
+Twenty-two more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -874,6 +874,14 @@ Twenty-one more rules now also run by default:
   empty body. 2 findings were in correct code, and both patterns got a correction: the first read failed, and
   only then the code did not store the data again (octojoin), and code that does not use the result of
   the second read (kafka-and-security-lab).
+- `lost-deferred-error`: a deferred function assigns an error to a local variable, and not to a named
+  result, so the caller does not get it. The usual case is an error that the code makes after `recover`:
+  the function then returns nil after a panic. On 41 projects of a code search, it has 19 findings in 11
+  projects. 4 of the projects are k0s and its copies, so these are 16 different defects. The reviewed
+  projects have 7 more: `WriteTo` of bbolt, `SwitchRoot` of moby, 3 in promtool of prometheus, and 2
+  helpers of the storage tests of kubernetes. All are real defects. The first version also had 1
+  finding in correct code (vault): `multierror.Append` changes the object that the function already
+  returned, so the caller gets the error. This pattern got a correction.
 
 `self-deadlock` now also reports a lock that the next iteration of a loop acquires while it is
 held: a deferred `Unlock` in the loop, or a `continue` before `Unlock`. A syntax scan of the
@@ -961,15 +969,17 @@ These rules of this work are opt-in:
   version had 20 findings, and 15 are real defects (for example kiali, gun, and machine). 5 were in correct code,
   and each pattern got a correction: a loop that closes a channel before the send (bed), two goroutines
   for different roles (agent-marketplace), a loop over a map literal (go-gin-project), a loop variable
-  that the goroutine captures (DengueSense), and a slice with a constant length (cortex).
-- `lost-deferred-error`: a deferred function assigns an error to a local variable, and not to a named
-  result, so the caller does not get it. The usual case is an error that the code makes after `recover`:
-  the function then returns nil after a panic. On 41 projects of a code search, it has 19 findings in 11
-  projects, and all are real defects. 4 of the projects are k0s and its copies. The functions of go-fun for AES
-  return an empty text and no error after a panic.
+  that the goroutine captures (DengueSense), and a slice with a constant length (cortex). A second run found
+  4 more: 2 can wait forever, and 2 (mirage-ecs and a copy) need more than 10 failures at the same time,
+  which is not probable.
 - `typed-nil-error`: a function returns a nil pointer of a type such as `*ValidationError` as an
   `error`. This error is not equal to nil. The first version also reported a function that converts an
-  error, and gives nil only for a nil error (dagger). This pattern got a correction.
+  error, and gives nil only for a nil error (dagger). On 29 projects of a code search, the rule had 15
+  findings. 8 are real defects in 3 projects (fogg, k8s-pipeliner, and otus_go_hw), 3 are in examples
+  that show this mistake, and 4 were in correct code: a list with one element for each part of a
+  failure (whento, virtus), and a converter that gets a value of the concrete type (crimson-ledger,
+  supercargo-sdk-go). These patterns got a correction too. The reviewed projects have 1 real defect, in
+  the login of vault.
 
 ### Rules that the user names
 

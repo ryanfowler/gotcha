@@ -3,6 +3,9 @@ package leaks_test
 import (
 	"testing"
 
+	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -185,4 +188,45 @@ func GoodPointer() error {
 
 func keep(*error) {}
 `)
+}
+
+// TestDeferredMultiError checks an error to which the deferred function adds an error.
+func TestDeferredMultiError(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"github.com/hashicorp/go-multierror/append.go": `package multierror
+
+type Error struct{ Errors []error }
+
+func (e *Error) Error() string { return "" }
+
+func Append(err error, errs ...error) *Error { return nil }
+`,
+		"p/p.go": `package p
+
+import (
+	"os"
+
+	"github.com/hashicorp/go-multierror"
+)
+
+func Good(f *os.File) error {
+	var errs error
+	defer func() {
+		if err := f.Close(); err != nil {
+			errs = multierror.Append(errs, err)
+		}
+	}()
+	if _, err := f.WriteString("a"); err != nil {
+		errs = multierror.Append(errs, err)
+		return errs
+	}
+	return nil
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analysistest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleDeferredError: true}}), "p")
 }

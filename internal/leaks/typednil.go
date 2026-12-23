@@ -113,6 +113,9 @@ func (n nilErrors) source(v ssa.Value, at ssa.Instruction, seen map[ssa.Value]bo
 		return n.source(x.X, at, seen)
 	case *ssa.Phi:
 		seen[v] = true
+		if addsEachPart(x) {
+			return nil
+		}
 		for i, edge := range x.Edges {
 			from := x.Block().Preds[i]
 			if found := n.source(edge, from.Instrs[len(from.Instrs)-1], seen); found != nil {
@@ -145,8 +148,39 @@ func (n nilErrors) calls(call *ssa.Call) bool {
 		return false
 	}
 	return !slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
-		return isError(arg.Type()) && !isUnexamined(arg, call)
+		return (isError(arg.Type()) || isErrorPointer(arg.Type())) && !isUnexamined(arg, call)
 	})
+}
+
+// addsEachPart reports whether v is a list to which each iteration of a loop over an error adds an
+// element. Such an error has at least one part, so the list is not nil after the loop:
+//
+//	for _, part := range err.(validator.ValidationErrors) {
+//		list = append(list, convert(part))
+//	}
+func addsEachPart(v *ssa.Phi) bool {
+	header := v.Block()
+	branch, ok := header.Instrs[len(header.Instrs)-1].(*ssa.If)
+	if !ok {
+		return false
+	}
+	compare, ok := branch.Cond.(*ssa.BinOp)
+	if !ok || compare.Op != token.LSS {
+		return false
+	}
+	length, ok := compare.Y.(*ssa.Call)
+	if !ok || !isBuiltin(&length.Call, "len") || !isErrorPointer(length.Call.Args[0].Type()) {
+		return false
+	}
+	for i, edge := range v.Edges {
+		if !header.Dominates(header.Preds[i]) {
+			continue // the value before the loop
+		}
+		if call, ok := edge.(*ssa.Call); !ok || !isBuiltin(&call.Call, "append") {
+			return false
+		}
+	}
+	return true
 }
 
 // isUnexamined reports whether err is the error of a call that can succeed, and no condition
@@ -162,6 +196,11 @@ func isUnexamined(err ssa.Value, at ssa.Instruction) bool {
 	}
 	callee := calleeOf(&made.Call)
 	return callee != nil && !makesError.MatchString(callee.Name())
+}
+
+func isBuiltin(call *ssa.CallCommon, name string) bool {
+	builtin, ok := call.Value.(*ssa.Builtin)
+	return ok && builtin.Name() == name
 }
 
 // makesError matches the names of functions that give an error each time.

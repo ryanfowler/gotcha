@@ -124,7 +124,7 @@ func lostStore(fv *ssa.FreeVar, again bool) *ssa.Store {
 		return nil
 	}
 	i := slices.IndexFunc(stores, func(store *ssa.Store) bool {
-		if isNilConst(store.Val) || store.Block() == store.Parent().Blocks[0] && len(loads) == 0 {
+		if isNilConst(store.Val) || extends(store.Val, fv) || store.Block() == store.Parent().Blocks[0] && len(loads) == 0 {
 			return false
 		}
 		return !slices.ContainsFunc(loads, func(load ssa.Instruction) bool { return engine.Reaches(store, load, never, nil) })
@@ -133,6 +133,22 @@ func lostStore(fv *ssa.FreeVar, again bool) *ssa.Store {
 		return nil
 	}
 	return stores[i]
+}
+
+// extends reports whether v is the result of multierror.Append for the variable fv. The function
+// changes the error that the caller already has:
+//
+//	return errs // later, the deferred function adds an error to the same object
+func extends(v ssa.Value, fv *ssa.FreeVar) bool {
+	if boxed, ok := v.(*ssa.MakeInterface); ok {
+		v = boxed.X
+	}
+	call, ok := v.(*ssa.Call)
+	if !ok || call.Call.StaticCallee() == nil || call.Call.StaticCallee().String() != "github.com/hashicorp/go-multierror.Append" {
+		return false
+	}
+	load, ok := call.Call.Args[0].(*ssa.UnOp)
+	return ok && load.X == fv
 }
 
 func (c *checker) reportDeferredError(fn *ssa.Function, deferred *ssa.Defer, variable *ssa.Alloc, store *ssa.Store) {

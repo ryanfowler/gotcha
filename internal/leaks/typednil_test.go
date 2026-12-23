@@ -180,6 +180,53 @@ func second(ok bool) *fieldError {
 func BadRecursive(ok bool) error {
 	return second(ok) // want "second can return nil"
 }
+
+func GoodParts(err error) error {
+	parts, ok := err.(list)
+	if !ok {
+		return err
+	}
+	var errs list
+	for _, part := range parts {
+		errs = append(errs, part)
+	}
+	return errs
+}
+
+func BadParts(err error) error {
+	var errs list
+	for _, part := range err.(list) {
+		if part.Error() != "" {
+			errs = append(errs, part)
+		}
+	}
+	return errs // want "contains a nil list"
+}
+
+func rename(prefix string, err *fieldError) *fieldError {
+	if err == nil {
+		return nil
+	}
+	return &fieldError{prefix + err.name}
+}
+
+func GoodRename(name string) error {
+	if err := check(name); err != nil {
+		return rename("a", err)
+	}
+	return nil
+}
+
+func GoodAsserted(err error) error {
+	if e, ok := err.(*fieldError); ok {
+		return rename("a", e)
+	}
+	return err
+}
+
+func BadRename(name string) error {
+	return rename("a", check(name)) // want "rename can return nil"
+}
 `)
 }
 
