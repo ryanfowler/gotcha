@@ -268,6 +268,13 @@
         "symbol": "validateAllowedTopologies",
         "code": "rawTopologies = append(rawTopologies, exprMap)",
         "why": "validateAllowedTopologies makes a list with an empty element for each term, and then appends to it. Each term is compared with these empty maps first. A term without expressions gives an empty map, so the first such term is reported as a duplicate."
+      },
+      {
+        "rule": "wrapped-error-test",
+        "file": "pkg/volume/util/subpath/subpath_linux.go",
+        "symbol": "cleanSubPath",
+        "code": "if err := doCleanSubPath(mounter, containerDir, strconv.Itoa(subpath.VolumeMountIndex)); err != nil && !os.IsNotExist(err) {",
+        "why": "cleanSubPath ignores a directory that does not exist, but doCleanSubPath always makes a new error with fmt.Errorf, so the test is never true and the cleanup fails"
       }
     ]
   },
@@ -514,6 +521,13 @@
         "code": "r.dbMetrics = r.d.Metrics()",
         "why": "The write comes before the function starts the goroutines that use the field.",
         "wrong": true
+      },
+      {
+        "rule": "index-past-check",
+        "file": "internal/datatest/datatest.go",
+        "symbol": "DefineBatch",
+        "code": "if parts[1] == `<nil>` {",
+        "why": "DefineBatch reads the second field of a line, but it examined only that the line is not empty; a line with one word panics in this helper of the tests"
       }
     ]
   },

@@ -35,18 +35,22 @@ var NilErrorAnalyzer = &analysis.Analyzer{
 	FactTypes:  []analysis.Fact{new(facts.NilPointerError)},
 	ResultType: reflect.TypeFor[nilErrors](),
 	Run: func(pass *analysis.Pass) (any, error) {
-		n := nilErrors{pass, map[*ssa.Function]bool{}}
+		n := nilErrors{pass, map[*ssa.Function]*facts.NilPointerError{}}
 		// The result of a function can come from other functions, which can also call it. Thus the
 		// search continues until it finds no new function.
 		for found := true; found; {
 			found = false
 			for _, fn := range pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs {
-				if n.known[fn] || !n.returnsNil(fn) {
+				if n.known[fn] != nil {
 					continue
 				}
-				n.known[fn], found = true, true
+				gives := n.returnsNil(fn)
+				if gives == nil {
+					continue
+				}
+				n.known[fn], found = gives, true
 				if obj, ok := fn.Object().(*types.Func); ok && obj.Origin() == obj {
-					pass.ExportObjectFact(obj, new(facts.NilPointerError))
+					pass.ExportObjectFact(obj, gives)
 				}
 			}
 		}
@@ -57,10 +61,11 @@ var NilErrorAnalyzer = &analysis.Analyzer{
 // nilErrors tells which functions can give a nil pointer of an error type as their last result.
 type nilErrors struct {
 	pass  *analysis.Pass
-	known map[*ssa.Function]bool
+	known map[*ssa.Function]*facts.NilPointerError
 }
 
-func (n nilErrors) gives(fn *ssa.Function) bool {
+// gives returns nil if fn cannot give a nil pointer.
+func (n nilErrors) gives(fn *ssa.Function) *facts.NilPointerError {
 	if origin := fn.Origin(); origin != nil {
 		fn = origin
 	}
@@ -70,22 +75,60 @@ func (n nilErrors) gives(fn *ssa.Function) bool {
 	}
 	gives, ok := n.known[fn]
 	if !ok {
-		gives = obj.Pkg() != nil && n.pass.ImportObjectFact(obj.Origin(), new(facts.NilPointerError))
+		if fact := new(facts.NilPointerError); obj.Pkg() != nil && n.pass.ImportObjectFact(obj.Origin(), fact) {
+			gives = fact
+		}
 		n.known[fn] = gives
 	}
 	return gives
 }
 
-// returnsNil reports whether a return statement of fn can give a nil pointer of an error type.
-func (n nilErrors) returnsNil(fn *ssa.Function) bool {
+// returnsNil returns nil if no return statement of fn can give a nil pointer of an error type.
+func (n nilErrors) returnsNil(fn *ssa.Function) *facts.NilPointerError {
 	results := fn.Signature.Results()
 	if results.Len() == 0 || !isErrorPointer(results.At(results.Len()-1).Type()) {
-		return false
+		return nil
 	}
-	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+	var out *facts.NilPointerError
+	for _, b := range fn.Blocks {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		return ok && b != fn.Recover && n.source(engine.ReturnedValue(ret, len(ret.Results)-1), ret, map[ssa.Value]bool{}) != nil
+		if !ok || b == fn.Recover {
+			continue
+		}
+		value := engine.ReturnedValue(ret, len(ret.Results)-1)
+		if n.source(value, ret, map[ssa.Value]bool{}) == nil {
+			continue
+		}
+		next := facts.NilPointerError{}
+		if isNilConst(value) {
+			next = onlyFor(ret)
+		}
+		if out != nil && *out != next {
+			return new(facts.NilPointerError)
+		}
+		out = &next
+	}
+	return out
+}
+
+// onlyFor returns the constant to which a parameter is equal each time ret runs:
+//
+//	func newStatus(code Code) *Status {
+//		if code == OK {
+//			return nil
+//		}
+func onlyFor(ret *ssa.Return) (out facts.NilPointerError) {
+	engine.Conditions(ret, func(branch *ssa.If, holds bool) {
+		compare, ok := branch.Cond.(*ssa.BinOp)
+		if !ok || !(compare.Op == token.EQL && holds || compare.Op == token.NEQ && !holds) {
+			return
+		}
+		k, ok := compare.Y.(*ssa.Const)
+		if i := slices.IndexFunc(ret.Parent().Params, func(p *ssa.Parameter) bool { return p == compare.X }); ok && i >= 0 && k.Value != nil {
+			out = facts.NilPointerError{OnlyFor: k.Value.ExactString(), Param: i}
+		}
 	})
+	return out
 }
 
 // isErrorPointer reports whether t is a type that implements error, and can be nil, but is not an
@@ -148,8 +191,17 @@ func (n nilErrors) source(v ssa.Value, at ssa.Instruction, seen map[ssa.Value]bo
 //	}
 func (n nilErrors) calls(call *ssa.Call) bool {
 	callee := call.Call.StaticCallee()
-	if callee == nil || !n.gives(callee) {
+	if callee == nil {
 		return false
+	}
+	gives := n.gives(callee)
+	if gives == nil {
+		return false
+	}
+	if gives.OnlyFor != "" {
+		if k, ok := call.Call.Args[gives.Param].(*ssa.Const); ok && k.Value != nil && k.Value.ExactString() != gives.OnlyFor {
+			return false
+		}
 	}
 	return !slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
 		return (isError(arg.Type()) || isErrorPointer(arg.Type())) && !isUnexamined(arg, call)

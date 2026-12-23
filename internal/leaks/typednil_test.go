@@ -282,6 +282,13 @@ func Bad(code int) error {
 }
 
 func Good(code int) error { return errs.New(code) }
+
+// GoodCode gives a code for which the function never gives nil.
+func GoodCode() error { return errs.Check(404) }
+
+func BadCode() error {
+	return errs.Check(200) // want "Check can return nil"
+}
 `,
 	})
 	if err != nil {
