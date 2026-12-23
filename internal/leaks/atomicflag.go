@@ -129,22 +129,30 @@ func checkOf(store ssa.Instruction, flag ssa.Value, value *ssa.Const) (load *ssa
 		if not, ok := cond.(*ssa.UnOp); ok && not.Op == token.NOT {
 			cond, want = not.X, !want
 		}
+		compare, compared := cond.(*ssa.BinOp)
+		if compared {
+			cond = compare.X
+		}
+		call, ok := cond.(*ssa.Call)
+		if !ok {
+			return
+		}
+		loaded := atomicOperand(&call.Call, "Load")
+		if loaded == nil || pathOf(loaded) != path {
+			return
+		}
 		fails := false // whether the check fails for value
-		if compare, ok := cond.(*ssa.BinOp); ok && (compare.Op == token.EQL || compare.Op == token.NEQ) {
+		if compared {
 			with, ok := compare.Y.(*ssa.Const)
-			if !ok || with.Value == nil {
+			if !ok || with.Value == nil || compare.Op != token.EQL && compare.Op != token.NEQ {
 				return
 			}
 			equal := constant.Compare(with.Value, token.EQL, value.Value)
-			cond, fails = compare.X, equal != (want == (compare.Op == token.EQL))
+			fails = equal != (want == (compare.Op == token.EQL))
 		} else {
-			fails = value.Value.Kind() == constant.Bool && constant.BoolVal(value.Value) != want
+			fails = constant.BoolVal(value.Value) != want
 		}
-		call, ok := cond.(*ssa.Call)
-		if !ok || !fails {
-			return
-		}
-		if loaded := atomicOperand(&call.Call, "Load"); loaded != nil && pathOf(loaded) == path {
+		if fails {
 			load, branch, holds = call, b, result
 		}
 	})

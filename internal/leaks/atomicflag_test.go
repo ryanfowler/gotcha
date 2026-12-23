@@ -47,6 +47,13 @@ func (s *server) BadStart() {
 	go s.run()
 }
 
+func (s *server) BadMode(mode string) {
+	if mode == "fast" && !s.closed.Load() {
+		s.closed.Store(true) // want "the second close of the channel panics"
+		close(s.done)
+	}
+}
+
 func (s *server) GoodSwap() {
 	if s.closed.CompareAndSwap(false, true) {
 		close(s.done)
