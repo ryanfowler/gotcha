@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 189 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 191 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -28,7 +28,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 189 |
+| Default findings in the reviewed projects | 191 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -773,7 +773,9 @@ held: a deferred `Unlock` in the loop, or a `continue` before `Unlock`. A syntax
 sources of about 700 projects found two such defects: `ZoneTicker` of loxilb, and a test network
 of go-capnp. The analysis of locks now also names a lock that a function reaches through a copy of
 a struct, such as a value receiver, and a pointer field that only constructors set does not
-count as changed. Without this, no rule could find the defect of go-capnp.
+count as changed. Without this, no rule could find the defect of go-capnp. The new names also
+show a real defect in vault: `KnownServers` of the raft autopilot holds a read lock, and calls
+two functions that take the same read lock again.
 
 These rules of this work are opt-in:
 

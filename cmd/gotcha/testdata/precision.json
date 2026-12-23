@@ -1393,6 +1393,20 @@
         "symbol": "(*MSSQL).revokeUserDefault",
         "code": "for sessionRows.Next() {",
         "why": "The code does not examine the error of the iterator after the loop. If the read fails, it uses a part of the values as if it had all of them."
+      },
+      {
+        "rule": "self-deadlock",
+        "file": "physical/raft/raft_autopilot.go",
+        "symbol": "(*Delegate).KnownServers:Delegate.RaftBackend.l",
+        "code": "UpgradeVersion: d.UpgradeVersion(),",
+        "why": "KnownServers holds the read lock l, and UpgradeVersion takes it again. If another goroutine calls Lock between the two, both wait forever."
+      },
+      {
+        "rule": "self-deadlock",
+        "file": "physical/raft/raft_autopilot.go",
+        "symbol": "(*Delegate).KnownServers:Delegate.RaftBackend.l",
+        "code": "RedundancyZone: d.RedundancyZone(),",
+        "why": "KnownServers holds the read lock l, and RedundancyZone takes it again. If another goroutine calls Lock between the two, both wait forever."
       }
     ]
   },
