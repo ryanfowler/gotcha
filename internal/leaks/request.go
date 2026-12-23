@@ -133,7 +133,7 @@ func (c *checker) checkRequestUses() {
 
 func (c *checker) checkRequestUse(fn *ssa.Function, start *ssa.Go) {
 	end := endsAfter(start)
-	if end == nil {
+	if end == nil || givesWait(fn) {
 		return
 	}
 	u := requestUses{parts: make(map[ssa.Value]requestPart), seen: make(map[*ssa.Function]bool)}
@@ -167,6 +167,29 @@ func (c *checker) checkRequestUse(fn *ssa.Function, start *ssa.Go) {
 			{Pos: engine.PosOf(end), Label: "the handler can return without a wait for it"},
 			{Pos: engine.PosOf(u.use), Label: "the goroutine uses " + what, Kind: report.StepConflict},
 		})
+}
+
+// givesWait reports whether fn returns a closure that can wait. The handler is then the caller
+// of fn, and it waits for the goroutine with this closure:
+//
+//	finish := keepAlive(w, r)
+//	finish(work())
+func givesWait(fn *ssa.Function) bool {
+	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok {
+			return false
+		}
+		for i := range ret.Results {
+			closure, ok := engine.ReturnedValue(ret, i).(*ssa.MakeClosure)
+			if ok && slices.ContainsFunc(closure.Fn.(*ssa.Function).Blocks, func(b *ssa.BasicBlock) bool {
+				return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool { return waitsHere(instr, 0) })
+			}) {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 // longName matches the names of functions that can run for the rest of the request.

@@ -48,6 +48,23 @@ func (s *server) save(ctx context.Context) {
 	s.db.ExecContext(ctx, "insert") // want "the context of the request"
 }
 
+// goodAlive gives the handler a function that waits for the goroutine.
+func goodAlive(w http.ResponseWriter, r *http.Request) func() {
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		select {
+		case <-time.After(time.Second):
+			w.Write([]byte(" "))
+		case <-stop:
+		}
+	}()
+	return func() {
+		close(stop)
+		<-done
+	}
+}
+
 func (s *server) BadBody(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		io.ReadAll(r.Body) // want "uses the body of the request"

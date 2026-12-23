@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 202 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 203 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -30,7 +30,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 202 |
+| Default findings in the reviewed projects | 203 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -786,12 +786,16 @@ Fourteen more rules now also run by default:
   result set, or a stream that needs it, as in `defer cancel()` and then `return resp, err`. The
   caller then cannot read the complete body. A code search gave 442 projects with similar code
   that gotcha could analyze. The rule has 62 findings in 52 of them, 12 findings in 10 projects
-  of the earlier first runs, and 3 in the local corpus. All 77 are real defects.
+  of the earlier first runs, and 3 in the local corpus. All 77 are real defects. 2 more findings were in correct code:
+  the interoperability tests of grpc-go cancel a stream and then expect the error. The rule no
+  longer reports code that compares the error with the one of a canceled context.
 - `request-use-after-return`: a handler starts a goroutine and does not wait for it, and the
   goroutine uses the context, the body, or the response of the request. The server ends the
   request when the handler returns. On the same projects, the rule has 50 findings in 32
   projects, and all are real defects. Some of these projects are forks of netbird and have the
-  same defect.
+  same defect. minio has 1 more: a goroutine writes an error to the response of a restore request
+  after the handler returned. A second finding in minio was in correct code: a function gives the
+  handler a closure that waits for the goroutine. The rule no longer reports this pattern.
 - `wait-with-lock`: a function holds a mutex while it waits for a goroutine that needs the
   same mutex, as in a method `Stop` that calls `wg.Wait()` between `Lock` and `Unlock`. Code
   searches and the earlier first runs gave 26 different findings, and one more is in the local

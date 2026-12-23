@@ -651,6 +651,13 @@
         "symbol": "(*AMQPTarget).channel",
         "code": "conn, err = amqp091.Dial(target.args.URL.String())",
         "why": "If Channel fails, the function returns before it keeps the connection in the target. No code closes it."
+      },
+      {
+        "rule": "request-use-after-return",
+        "file": "cmd/api-response.go",
+        "symbol": "(objectAPIHandlers).PostRestoreObjectHandler",
+        "code": "w.Header().Set(xhttp.RetryAfter, \"60\")",
+        "why": "The handler of the restore request sends the response and starts this goroutine for the work in the background. If GetActualSize fails, the goroutine writes an error to the response after the handler returned."
       }
     ]
   },

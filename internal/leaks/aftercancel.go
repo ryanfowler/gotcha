@@ -264,7 +264,7 @@ func (c *checker) useAfterCancel(fn *ssa.Function, v bound, a acquisition, made 
 				continue
 			}
 			for _, read := range flow.reads {
-				if engine.Dominates(instr, read) && engine.Reaches(v.call, instr, never, nil) {
+				if engine.Dominates(instr, read) && engine.Reaches(v.call, instr, never, nil) && !expectsCancel(read) {
 					return instr, read
 				}
 			}
@@ -287,6 +287,40 @@ func (c *checker) useAfterCancel(fn *ssa.Function, v bound, a acquisition, made 
 	}
 	return nil, nil
 }
+
+// expectsCancel reports whether the code after read compares an error with the one of a
+// canceled context. The author then knows that read fails:
+//
+//	cancel()
+//	if _, err := stream.Recv(); status.Code(err) != codes.Canceled {
+func expectsCancel(read ssa.Instruction) bool {
+	isCanceled := func(v ssa.Value) bool {
+		switch x := v.(type) {
+		case *ssa.Const:
+			return typeName(x.Type()) == "google.golang.org/grpc/codes.Code" && x.Value != nil && x.Int64() == grpcCanceled
+		case *ssa.UnOp:
+			err, ok := x.X.(*ssa.Global)
+			return ok && err.RelString(nil) == "context.Canceled"
+		}
+		return false
+	}
+	return slices.ContainsFunc(read.Parent().Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			compares := false
+			switch x := instr.(type) {
+			case *ssa.BinOp:
+				compares = isCanceled(x.X) || isCanceled(x.Y)
+			case *ssa.Call:
+				callee := calleeOf(&x.Call)
+				compares = callee != nil && callee.FullName() == "errors.Is" && isCanceled(x.Call.Args[1])
+			}
+			return compares && engine.MayPrecede(read, instr, nil)
+		})
+	})
+}
+
+// grpcCanceled is the value of codes.Canceled in google.golang.org/grpc.
+const grpcCanceled = 1
 
 // boundFlow is what a function does with a bound value.
 type boundFlow struct {

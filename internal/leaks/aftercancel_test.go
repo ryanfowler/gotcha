@@ -253,6 +253,23 @@ func (c *client) BadBranch(ctx context.Context, url string, fast bool) (resp *ht
 	return c.http.Do(req) // want "the function returns the response"
 }
 
+// GoodExpected examines the effect of the call of cancel.
+func (c *client) GoodExpected(url string) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, _ := c.newRequest(ctx, url)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	cancel()
+	if _, err := io.ReadAll(resp.Body); !errors.Is(err, context.Canceled) {
+		return errors.New("the read did not stop")
+	}
+	return nil
+}
+
 // Each attempt has its own context.
 func (c *client) GoodRetry(url string) (data []byte, err error) {
 	for range 3 {
