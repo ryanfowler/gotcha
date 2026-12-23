@@ -45,6 +45,7 @@ const LEAK_RULES = [
   "wait-before-read",
   "spin-after-done",
   "busy-wait",
+  "unclosed-pipe",
   "outside-transaction",
   "defer-in-loop",
 ];

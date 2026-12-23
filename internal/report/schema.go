@@ -79,6 +79,7 @@ const (
 	RuleShortRead           = "short-read"
 	RuleSpinAfterDone       = "spin-after-done"
 	RuleBusyWait            = "busy-wait"
+	RuleUnclosedPipe        = "unclosed-pipe"
 	RuleOutsideTransaction  = "outside-transaction"
 	RuleDeferInLoop         = "defer-in-loop"
 )
@@ -302,6 +303,9 @@ var Rules = []RuleInfo{
 	{RuleBusyWait, ModuleLeaks, SeverityError,
 		"Loop that waits without a pause",
 		"The loop looks if a channel is ready, or if a variable changed, and does nothing if not. It then looks again at once. Such a loop uses a complete CPU until a different goroutine changes the state. A frequent cause is an empty default case in a select statement. Remove the default case, or wait with a channel, a sync.Cond, or a sync.WaitGroup.", OnRequest},
+	{RuleUnclosedPipe, ModuleLeaks, SeverityError,
+		"Goroutine that can end without closing its pipe",
+		"A read from a pipe of io.Pipe waits until the writer writes data or closes the pipe. If the goroutine that writes returns without a close, for example after an error, the reader waits forever. Call CloseWithError with the error before each return, or defer Close.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},
