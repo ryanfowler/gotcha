@@ -287,6 +287,20 @@
         "symbol": "(*WebpCodec).DecodeConfig",
         "code": "_, err = r.Read(b)",
         "why": "The reader is any io.Reader. If one Read gives fewer than 32 bytes, the decoder gets zeros in the header of the image."
+      },
+      {
+        "rule": "lost-once-error",
+        "file": "internal/js/esbuild/batch.go",
+        "symbol": "(*BatcherClient).New",
+        "code": "c.once.Do(func() {",
+        "why": "If the template does not parse, the next caller gets a batcher without a runner template and a nil error."
+      },
+      {
+        "rule": "lost-once-error",
+        "file": "tpl/css/css.go",
+        "symbol": "(*Namespace).getscssClientDartSass",
+        "code": "ns.scssClientDartSassInit.Do(func() {",
+        "why": "If Dart Sass does not start, the next caller gets a nil client and a nil error."
       }
     ]
   },

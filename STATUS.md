@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 193 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 198 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -15,7 +15,8 @@ code near zero.
   reports only the findings that the whole program supports. `shutdown-without-wait`,
   `use-before-error-check`, `reply-after-error`, `header-after-reply`,
   `unchecked-iteration-error`, `unchecked-commit-error`, `stale-error-check`,
-  `nil-error-return`, `short-read`, and `wait-before-read` also run by default. The other opt-in rules stay opt-in.
+  `nil-error-return`, `short-read`, `wait-before-read`, `lost-once-error`, and `missing-signal`
+  also run by default. The other opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -28,7 +29,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 193 |
+| Default findings in the reviewed projects | 198 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -708,7 +709,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Nine more rules now also run by default:
+Eleven more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -767,6 +768,17 @@ Nine more rules now also run by default:
   a pipe, and projects from a code search. All are real defects, but in one of them
   (docker-phobia) the lost output has little effect. Examples are cockroach, tailscale,
   VictoriaMetrics, stolon, and chart-testing of Helm.
+- `lost-once-error`: only the first caller gets the error of a `sync.Once`, and a later caller
+  gets a value that is not ready. The first version also reported code that only registers metrics
+  or starts a logger, and whose first caller handles the error. The rule no longer reports this. The
+  present version ran again on 162 projects that had a finding of an opt-in rule in earlier runs. It
+  has 19 findings from 17 of these projects, 3 in kubernetes, and 2 in hugo. All 24 lose a real error.
+  Examples are kubeadm, kpt, symfony-cli, and azure-storage-azcopy.
+- `missing-signal`: a goroutine can return without the send, the close, or the call of
+  `Done` that other code waits for. On the same 162 projects, it has 23 findings from 12
+  projects. 1 is in correct code (4%): a function of mongo-tools that stops the program if its
+  argument is an error. Examples of real defects are the terminal handler of k8m, which waits
+  forever after a failed write, and the monitor command of container-device-interface.
 
 `self-deadlock` now also reports a lock that the next iteration of a loop acquires while it is
 held: a deferred `Unlock` in the loop, or a `continue` before `Unlock`. A syntax scan of the
@@ -797,8 +809,6 @@ These rules of this work are opt-in:
 - `wait-with-lock`: a function holds a mutex while it waits for a goroutine that needs the
   same mutex. It has one finding in the local corpus, a real deadlock in consul
   (`(*connPool).Close`).
-- `missing-signal`: a goroutine can return without the send, the close, or the call of
-  `Done` that other code waits for. It has no finding in the local corpus.
 - `lost-map-entry`: a function finds no entry for a key, releases the lock, and then stores
   a new entry without a second lookup. The entry of another goroutine, with its changes, is
   then lost. On 18 mature projects it has 1 finding, a real defect in syncthing
@@ -820,11 +830,6 @@ These rules of this work are opt-in:
   contain a similar pattern, and 108 of them gave a result. After corrections, it has 6
   findings, and all are real defects (2 in clickhouse-backup, and 1 each in go-hass-agent,
   venus, kubernetes, and Tangentry of the sixteenth first run). The same analysis now also finds more calls for `shutdown-without-wait`.
-- `lost-once-error`: only the first caller gets the error of a `sync.Once`, and a later caller
-  gets a value that is not ready. On the same 134 projects and the local corpus, all findings of the
-  first version ignore a real error, but about half of them only register metrics or start a logger,
-  and their first caller handles the error. The rule no longer reports these. The others include
-  kubernetes (kubeadm), hugo, and azure-storage-azcopy. It needs more findings before it can become a default.
 - `unflushed-writer`: the code reads a buffer before the writer that fills it is complete, as in
   `defer zw.Close()` and then `return buf.Bytes()`. On 45 projects of the earlier first runs that
   contain a similar pattern, it has 4 findings that are real defects: the package index of apko, an
@@ -877,7 +882,7 @@ The rules without a line in the table have no finding there.
 | `write-through-shallow-copy` | 0 | 0 |
 | `append-to-package-slice` | 0 | 0 |
 | `lost-map-entry` | 1 | 1 |
-| `use-after-cancel`, `lost-once-error` | 6 | 6 |
+| `use-after-cancel` | 3 | 3 |
 | `wait-with-lock`, `ended-context`, `spin-after-done` | 3 | 3 |
 | `transport-per-call` | 9 | 5 |
 | `missing-truncate` | 1 | 0 |

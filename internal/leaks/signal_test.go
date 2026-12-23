@@ -309,6 +309,18 @@ func (t *T) GoodAddInside(closed bool) {
 }
 
 // The call of Add in the starter needs a call of Done.
+// More workers start from a worker, and each one counts itself.
+func (t *T) GoodStartsItself(closed, more bool) {
+	if closed {
+		return
+	}
+	t.wg.Add(1)
+	defer t.wg.Done()
+	if more {
+		go t.GoodStartsItself(closed, false)
+	}
+}
+
 func (t *T) BadAddTwice(closed bool) {
 	t.wg.Add(1)
 	go func() {
