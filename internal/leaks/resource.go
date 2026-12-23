@@ -441,7 +441,10 @@ func (u *resourceUses) visit(v ssa.Value, own bool) {
 		switch x := ref.(type) {
 		case *ssa.DebugRef, *ssa.BinOp:
 		case *ssa.MakeInterface:
-			u.visit(x, own)
+			// Code that gets a pipe as an io.Writer does not close it.
+			if u.resource != pipeWriter || canClose(x.Type()) {
+				u.visit(x, own)
+			}
 		case *ssa.ChangeInterface:
 			if own && u.activePhi == nil {
 				u.acquisition.nothing = append(u.acquisition.nothing, nilCheckEdges(x, true)...)

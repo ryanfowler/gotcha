@@ -27,6 +27,7 @@ const (
 	RuleLockOrder           = "lock-order-inversion"
 	RuleWaitWithLock        = "wait-with-lock"
 	RuleLostMapEntry        = "lost-map-entry"
+	RuleConnWrite           = "unlocked-conn-write"
 	RuleMismatchedUnlock    = "mismatched-unlock"
 	RuleDoubleUnlock        = "double-unlock"
 	RuleMissingUnlock       = "missing-unlock"
@@ -78,6 +79,7 @@ const (
 	RuleShortRead           = "short-read"
 	RuleSpinAfterDone       = "spin-after-done"
 	RuleBusyWait            = "busy-wait"
+	RuleUnclosedPipe        = "unclosed-pipe"
 	RuleOutsideTransaction  = "outside-transaction"
 	RuleDeferInLoop         = "defer-in-loop"
 )
@@ -202,6 +204,9 @@ var Rules = []RuleInfo{
 	{RuleLostMapEntry, ModuleLocks, SeverityWarning,
 		"New map entry can replace the entry that another goroutine made",
 		"The function finds no entry for a key, releases the lock, and then stores a new entry. Two goroutines can do this at the same time. The second store replaces the first entry, and the changes to the first entry are lost. Look for the key again after you take the lock for the store, or hold one lock for the lookup and the store. For a sync.Map, use LoadOrStore. The code can be correct if two goroutines never use the same key.", OnRequest},
+	{RuleConnWrite, ModuleLocks, SeverityWarning,
+		"Write to a connection without the mutex that other writes hold",
+		"Only one goroutine at a time can write to a connection of gorilla/websocket, to a gRPC stream, or to an http.ResponseWriter. Two writes at the same time cause a panic or damaged data. Hold the mutex for each write, or let one goroutine do all writes. The code can be correct if the write occurs before other goroutines get the connection.", OnRequest},
 	{RuleMismatchedUnlock, ModuleLocks, SeverityError,
 		"Mutex released with the wrong unlock method",
 		"Calling Unlock on a mutex acquired with RLock, or RUnlock on a mutex acquired with Lock, causes a fatal runtime error. Match Lock with Unlock and RLock with RUnlock.", ByDefault},
@@ -298,6 +303,9 @@ var Rules = []RuleInfo{
 	{RuleBusyWait, ModuleLeaks, SeverityError,
 		"Loop that waits without a pause",
 		"The loop looks if a channel is ready, or if a variable changed, and does nothing if not. It then looks again at once. Such a loop uses a complete CPU until a different goroutine changes the state. A frequent cause is an empty default case in a select statement. Remove the default case, or wait with a channel, a sync.Cond, or a sync.WaitGroup.", OnRequest},
+	{RuleUnclosedPipe, ModuleLeaks, SeverityError,
+		"Goroutine that can end without closing its pipe",
+		"A read from a pipe of io.Pipe waits until the writer writes data or closes the pipe. If the goroutine that writes returns without a close, for example after an error, the reader waits forever. Call CloseWithError with the error before each return, or defer Close.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},

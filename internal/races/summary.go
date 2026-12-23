@@ -121,7 +121,7 @@ type access struct {
 	loc    engine.Location
 	// limit is the rule of a library that the access must obey, or nil. See
 	// exclusive.go.
-	limit *limit
+	limit *engine.Limit
 	// once is the sync.Once that guards the access, if it comes from
 	// (*sync.Once).Do. Nil for the common non-Once case. See synconce.go.
 	once *engine.Location
@@ -1744,7 +1744,7 @@ func (c *checker) stdlibUses(instr ssa.CallInstruction, ctx context) []access {
 		if !ok {
 			return nil
 		}
-		l.Path += engine.SomeState + use.limit.part
+		l.Path += engine.SomeState + use.limit.Part
 		return []access{{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: true, limit: use.limit}}
 	}
 	if len(common.Args) == 0 {

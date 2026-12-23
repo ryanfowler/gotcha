@@ -38,6 +38,7 @@
 //   - wait-before-read: a function waits for a command before it has all the output;
 //   - spin-after-done: a loop sees the end of a context, and does not stop;
 //   - busy-wait: a loop waits for a different goroutine, and does not pause;
+//   - unclosed-pipe: a goroutine can end without closing the pipe that it writes to;
 //   - outside-transaction: code writes to a database, and does not use its open transaction;
 //   - defer-in-loop: a defer statement inside an unbounded loop (for {},
 //     for range chan, for rows.Next(), for sc.Scan(), or for ctx.Err() == nil)
@@ -125,6 +126,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"wait-before-read: a function waits for a command before it has all the output.\n" +
 			"spin-after-done: a loop sees the end of a context, and does not stop.\n" +
 			"busy-wait: a loop waits for a different goroutine, and does not pause.\n" +
+			"unclosed-pipe: a goroutine can end without closing the pipe that it writes to.\n" +
 			"outside-transaction: code writes to a database, and does not use its open transaction.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
 		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer},
@@ -218,6 +220,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleBusyWait) {
 				c.checkBusyWaits()
+			}
+			if cfg.enabled(report.RuleUnclosedPipe) {
+				c.checkPipes()
 			}
 			if cfg.enabled(report.RuleOutsideTransaction) {
 				c.checkTransactions()

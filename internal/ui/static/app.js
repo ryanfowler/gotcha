@@ -11,6 +11,7 @@ const LOCK_RULES = [
   "lock-order-inversion",
   "wait-with-lock",
   "lost-map-entry",
+  "unlocked-conn-write",
   "mismatched-unlock",
   "double-unlock",
   "missing-unlock",
@@ -44,6 +45,7 @@ const LEAK_RULES = [
   "wait-before-read",
   "spin-after-done",
   "busy-wait",
+  "unclosed-pipe",
   "outside-transaction",
   "defer-in-loop",
 ];

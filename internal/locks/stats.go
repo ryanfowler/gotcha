@@ -577,6 +577,9 @@ func (r *runner) run() *Result {
 	if r.cfg.enabled(report.RuleLostMapEntry) {
 		r.checkLostEntries()
 	}
+	if r.cfg.enabled(report.RuleConnWrite) {
+		r.checkConnWrites()
+	}
 	if r.cfg.wants(report.RuleProtectedData) || r.cfg.enabled(report.RuleMapAfterUnlock) {
 		r.checkProtectedData()
 	}
