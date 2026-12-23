@@ -48,7 +48,7 @@ func (c *checker) checkShutdowns() {
 	if len(serves) == 0 || len(shutdowns) == 0 {
 		return
 	}
-	ends := c.newProgramEnds()
+	ends := &programEnds{c.findCallers(), make(map[*ssa.Function]bool)}
 	if c.pass.Pkg.Name() == "main" {
 		for _, start := range starts {
 			if serve := c.checkShutdownGoroutine(start.Parent(), start, ends); serve != nil {
@@ -150,27 +150,8 @@ func (c *checker) checkShutdownGoroutine(fn *ssa.Function, start *ssa.Go, ends *
 
 // programEnds finds the ends of the program.
 type programEnds struct {
-	*checker
-	uses map[*ssa.Function][]ssa.Instruction // the instructions with each function as an operand
-	seen map[*ssa.Function]bool              // the functions that after examines
-}
-
-func (c *checker) newProgramEnds() *programEnds {
-	p := &programEnds{checker: c, uses: make(map[*ssa.Function][]ssa.Instruction), seen: make(map[*ssa.Function]bool)}
-	var ops []*ssa.Value
-	for _, fn := range c.prog.Funcs {
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				ops = instr.Operands(ops[:0])
-				for _, op := range ops {
-					if used, ok := (*op).(*ssa.Function); ok {
-						p.uses[used] = append(p.uses[used], instr)
-					}
-				}
-			}
-		}
-	}
-	return p
+	callers
+	seen map[*ssa.Function]bool // the functions that after examines
 }
 
 // after returns an instruction that ends the program after call, on a path that
@@ -220,13 +201,13 @@ func (p *programEnds) endsAfterReturn(fn *ssa.Function) bool {
 	if fn.Name() == "main" && fn.Parent() == nil {
 		return true
 	}
-	for _, use := range p.uses[fn] {
+	for _, use := range p.callers[fn] {
 		call, ok := use.(*ssa.Call)
 		if !ok || call.Call.Value != fn || p.after(call) == nil {
 			return false
 		}
 	}
-	return len(p.uses[fn]) > 0
+	return len(p.callers[fn]) > 0
 }
 
 // notAfterShutdown returns the edges that the program does not take after the
@@ -338,7 +319,7 @@ func canWait(call *ssa.CallCommon, depth int) bool {
 		return !isCancelFunc(origin(call.Value))
 	}
 	if len(callee.Blocks) == 0 {
-		return waitName.MatchString(callee.Name()) && !closesFile(callee)
+		return waitName.MatchString(callee.Name()) && !closesFile(callee) && !stopsTicker(callee)
 	}
 	if depth == maxWaitCalls {
 		return true
@@ -352,6 +333,11 @@ func canWait(call *ssa.CallCommon, depth int) bool {
 // goroutines of the program.
 func closesFile(fn *ssa.Function) bool {
 	return fn.Name() == "Close" && fn.Pkg != nil && slices.Contains([]string{"os", "net", "io"}, fn.Pkg.Pkg.Path())
+}
+
+// stopsTicker reports whether fn stops a ticker or a timer. This does not wait.
+func stopsTicker(fn *ssa.Function) bool {
+	return fn.Name() == "Stop" && fn.Signature.Recv() != nil && isTicker(fn.Signature.Recv().Type())
 }
 
 // soleCall returns the call, the defer statement, or the go statement that runs the

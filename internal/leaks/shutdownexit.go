@@ -31,9 +31,9 @@ func (c *checker) checkServeExits(serves, shutdowns []*ssa.Call, ends *programEn
 		if end == nil {
 			continue
 		}
-		server := ends.server(serve.Call.Args[0])
+		server := ends.object(serve.Call.Args[0])
 		i := slices.IndexFunc(shutdowns, func(shutdown *ssa.Call) bool {
-			return server != nil && ends.server(shutdown.Call.Args[0]) == server && ends.goroutine(shutdown.Parent()) != ends.goroutine(serve.Parent())
+			return server != nil && ends.object(shutdown.Call.Args[0]) == server && ends.goroutine(shutdown.Parent()) != ends.goroutine(serve.Parent())
 		})
 		if i < 0 {
 			continue
@@ -137,119 +137,4 @@ func logsFatal(call *ssa.Call) bool {
 		call = event
 	}
 	return false
-}
-
-// server returns a value that identifies the http.Server to which v points: the field or the
-// package variable that keeps it, or else the instruction that makes it. It follows the server
-// into and out of the functions of the package. The result is nil if the server is not known.
-func (p *programEnds) server(v ssa.Value) any {
-	for range engine.MaxSteps {
-		v = origin(v)
-		if load, ok := v.(*ssa.UnOp); ok {
-			v = load.X
-		}
-		switch x := v.(type) {
-		case *ssa.FieldAddr:
-			if field, ok := engine.FieldVar(x); ok {
-				return field
-			}
-			return nil
-		case *ssa.Global:
-			return x
-		case *ssa.Alloc:
-			if field := keptIn(x); field != nil {
-				return field
-			}
-			return x
-		case *ssa.Parameter:
-			call := p.soleUse(x.Parent())
-			i := slices.Index(x.Parent().Params, x)
-			if call == nil || i < 0 || i >= len(call.Common().Args) {
-				return nil
-			}
-			v = call.Common().Args[i]
-		case *ssa.Extract:
-			if v = onlyResult(x.Tuple, x.Index); v == nil {
-				return nil
-			}
-		case *ssa.Call:
-			result := onlyResult(x, 0)
-			if result == nil {
-				return x
-			}
-			v = result
-		default:
-			return nil
-		}
-	}
-	return nil
-}
-
-// keptIn returns the field that keeps a pointer to the new object, or nil.
-func keptIn(object *ssa.Alloc) *types.Var {
-	for _, ref := range *object.Referrers() {
-		if store, ok := ref.(*ssa.Store); ok && store.Val == object {
-			if addr, ok := store.Addr.(*ssa.FieldAddr); ok {
-				if field, ok := engine.FieldVar(addr); ok {
-					return field
-				}
-			}
-		}
-	}
-	return nil
-}
-
-// onlyResult returns the value that a function of this package returns as its result with the
-// index i, if each return statement returns this value or nil. Else it returns nil.
-func onlyResult(v ssa.Value, i int) ssa.Value {
-	call, ok := v.(*ssa.Call)
-	if !ok || call.Call.StaticCallee() == nil {
-		return nil
-	}
-	var only ssa.Value
-	for _, b := range call.Call.StaticCallee().Blocks {
-		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		if !ok {
-			continue
-		}
-		result := origin(engine.ReturnedValue(ret, i))
-		if isNilConst(result) {
-			continue
-		}
-		if only != nil && result != only {
-			return nil
-		}
-		only = result
-	}
-	return only
-}
-
-// goroutine returns the outermost function that is known to run in the same goroutine as fn.
-func (p *programEnds) goroutine(fn *ssa.Function) *ssa.Function {
-	for range engine.MaxSteps {
-		call := p.soleUse(fn)
-		if call == nil {
-			break
-		}
-		if _, ok := call.(*ssa.Go); ok {
-			break
-		}
-		fn = call.Parent()
-	}
-	return fn
-}
-
-// soleUse returns the call of fn, if this is the only use of fn in the package.
-func (p *programEnds) soleUse(fn *ssa.Function) ssa.CallInstruction {
-	if fn.Parent() != nil {
-		return soleCall(fn)
-	}
-	if len(p.uses[fn]) != 1 {
-		return nil
-	}
-	call, ok := p.uses[fn][0].(ssa.CallInstruction)
-	if !ok || call.Common().Value != fn {
-		return nil
-	}
-	return call
 }

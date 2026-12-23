@@ -135,6 +135,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			if cfg.enabled(report.RuleGoroutineLeak) {
 				c.checkGoroutineLeaks()
 				c.checkStuckReceivers()
+				c.checkStoppedTickers()
 			}
 			if cfg.enabled(report.RuleMissingSignal) {
 				c.checkMissingSignals()
