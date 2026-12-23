@@ -36,6 +36,7 @@ const LEAK_RULES = [
   "shadowed-error",
   "lost-once-error",
   "unflushed-writer",
+  "missing-truncate",
   "short-read",
   "wait-before-read",
   "spin-after-done",

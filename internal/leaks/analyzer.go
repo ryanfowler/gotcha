@@ -30,6 +30,7 @@
 //   - shadowed-error: a function returns the nil error of an outer variable after a failure;
 //   - lost-once-error: only the first caller gets the error of a sync.Once;
 //   - unflushed-writer: the code reads a buffer before its writer is complete;
+//   - missing-truncate: the old end of a file stays after the new content;
 //   - short-read: the code ignores how much of a buffer a read filled;
 //   - wait-before-read: a function waits for a command before it has all the output;
 //   - spin-after-done: a loop sees the end of a context, and does not stop;
@@ -113,6 +114,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"shadowed-error: a function returns the nil error of an outer variable after a failure.\n" +
 			"lost-once-error: only the first caller gets the error of a sync.Once.\n" +
 			"unflushed-writer: the code reads a buffer before its writer is complete.\n" +
+			"missing-truncate: the old end of a file stays after the new content.\n" +
 			"short-read: the code ignores how much of a buffer a read filled.\n" +
 			"wait-before-read: a function waits for a command before it has all the output.\n" +
 			"spin-after-done: a loop sees the end of a context, and does not stop.\n" +
@@ -185,6 +187,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleUnflushedWriter) {
 				c.checkFlushes()
+			}
+			if cfg.enabled(report.RuleMissingTruncate) {
+				c.checkTruncates()
 			}
 			if cfg.enabled(report.RuleShortRead) {
 				c.checkShortReads()

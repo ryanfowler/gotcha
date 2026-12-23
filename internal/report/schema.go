@@ -71,6 +71,7 @@ const (
 	RuleShadowedError       = "shadowed-error"
 	RuleOnceError           = "lost-once-error"
 	RuleUnflushedWriter     = "unflushed-writer"
+	RuleMissingTruncate     = "missing-truncate"
 	RuleShortRead           = "short-read"
 	RuleSpinAfterDone       = "spin-after-done"
 	RuleBusyWait            = "busy-wait"
@@ -270,6 +271,9 @@ var Rules = []RuleInfo{
 	{RuleUnflushedWriter, ModuleLeaks, SeverityError,
 		"Buffer that the code reads before its writer is complete",
 		"A writer that compresses data, makes an archive or a form, or collects small writes keeps the last part of the data until Close or Flush. The code reads the buffer before this call, so the data is not complete. A frequent cause is a deferred Close: it runs after the return statement reads the buffer. Call Close or Flush, examine its error, and then read the buffer.", OnRequest},
+	{RuleMissingTruncate, ModuleLeaks, SeverityWarning,
+		"File that the code writes again without a truncation",
+		"os.OpenFile with O_CREATE and without O_TRUNC keeps the content of a file that exists. If the new content is shorter, the end of the old content stays after it. The result is, for example, a configuration that is not valid JSON, or a wrong process ID. The defect does not show in a test that starts with no file. Add os.O_TRUNC, or use os.Create or os.WriteFile. Use O_EXCL if the file must be new.", OnRequest},
 	{RuleShortRead, ModuleLeaks, SeverityError,
 		"Read whose number of bytes the code ignores",
 		"A stream, such as a network connection or the body of a response, gives its data in parts. One call of Read can fill only the start of the buffer, and only its first result tells how many bytes are new. The code ignores this number and uses the buffer, so the rest contains zeros or old data. The code usually works in a test, and fails with a slow network or with large data. Use io.ReadFull to fill the buffer, or use only the first n bytes.", ByDefault},

@@ -205,6 +205,7 @@ var ruleImpacts = map[string]ruleImpact{
 	RuleShadowedError:      {ConsequenceWrong, "The call in the inner block fails.", "The function does not ignore the error on purpose."},
 	RuleOnceError:          {ConsequenceWrong, "The first call fails, and other code calls the function again.", "The program calls the function again after a failure."},
 	RuleUnflushedWriter:    {ConsequenceWrong, "The function takes the path to the marked statement.", "The writer keeps a part of the data until Close or Flush."},
+	RuleMissingTruncate:    {ConsequenceWrong, "The file exists, and its content is longer than the new content.", "The file can exist before the call."},
 	RuleShortRead:          {ConsequenceWrong, "The stream gives only a part of the data at one time.", "The stream can give its data in parts."},
 	RuleWaitBeforeRead:     {ConsequenceWrong, "The command ends while the pipe still contains output.", "The program needs all the output of the command."},
 	RuleSpinAfterDone:      {ConsequenceLeak, "The context ends, or other code closes the channel, while the loop runs.", "No other case stops the loop at this time."},
