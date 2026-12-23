@@ -22,7 +22,7 @@ import (
 
 // reply is what a call does to the response of a request.
 type reply struct {
-	// to is the http.ResponseWriter, or the *gin.Context.
+	// to is the http.ResponseWriter, or the context of gin or of echo.
 	to ssa.Value
 	// status is the status code that the call sends. It is nil if the call sends only a
 	// part of the body.
@@ -176,6 +176,9 @@ func replyOf(call *ssa.CallCommon, depth int) (reply, bool) {
 		return reply{}, false
 	}
 	if call.IsInvoke() {
+		if isEchoContext(call.Value.Type()) {
+			return frameworkReply(callee.Name(), call.Value, call.Args)
+		}
 		switch {
 		case callee.Name() == "ServeHTTP" && len(call.Args) == 2 && isWriter(call.Args[0].Type()):
 			return reply{to: origin(call.Args[0]), complete: true}, true
@@ -209,8 +212,8 @@ func replyOf(call *ssa.CallCommon, depth int) (reply, bool) {
 		"(*text/template.Template).Execute", "(*text/template.Template).ExecuteTemplate":
 		return bodyTo(args[1])
 	}
-	if recv := callee.Signature().Recv(); recv != nil && isGinContext(recv.Type()) {
-		return ginReply(callee.Name(), args)
+	if recv := callee.Signature().Recv(); recv != nil && (isGinContext(recv.Type()) || isEchoContext(recv.Type())) {
+		return frameworkReply(callee.Name(), args[0], args[1:])
 	}
 	return helperReply(call, depth)
 }
@@ -223,14 +226,15 @@ func bodyTo(w ssa.Value) (reply, bool) {
 	return reply{to: origin(w)}, isWriter(w.Type())
 }
 
-// ginReply returns the reply of a method of *gin.Context.
-func ginReply(method string, args []ssa.Value) (reply, bool) {
+// frameworkReply returns the reply of a method of the context of gin or of echo.
+func frameworkReply(method string, context ssa.Value, args []ssa.Value) (reply, bool) {
 	switch method {
-	case "JSON", "AbortWithStatusJSON", "IndentedJSON", "PureJSON", "AsciiJSON", "SecureJSON", "JSONP",
-		"String", "HTML", "XML", "YAML", "TOML", "ProtoBuf", "Data", "AbortWithStatus", "AbortWithError":
-		return reply{to: origin(args[0]), status: args[1], complete: true}, true
-	case "Redirect":
-		return reply{to: origin(args[0]), status: args[1], refuses: true, complete: true}, true
+	case "JSON", "AbortWithStatusJSON", "IndentedJSON", "PureJSON", "AsciiJSON", "SecureJSON", "JSONP", "JSONPretty", "JSONBlob",
+		"String", "HTML", "HTMLBlob", "Render", "XML", "YAML", "TOML", "ProtoBuf", "Data", "Blob", "Stream",
+		"AbortWithStatus", "AbortWithError", "NoContent", "Redirect":
+		if len(args) > 0 && types.Identical(args[0].Type(), types.Typ[types.Int]) {
+			return reply{to: origin(context), status: args[0], refuses: method == "Redirect", complete: true}, true
+		}
 	}
 	return reply{}, false
 }
@@ -241,7 +245,9 @@ func helperReply(call *ssa.CallCommon, depth int) (reply, bool) {
 	if fn == nil || len(fn.Blocks) == 0 || depth == maxReplyDepth || len(fn.Params) != len(call.Args) {
 		return reply{}, false
 	}
-	i := slices.IndexFunc(fn.Params, func(p *ssa.Parameter) bool { return isWriter(p.Type()) || isGinContext(p.Type()) })
+	i := slices.IndexFunc(fn.Params, func(p *ssa.Parameter) bool {
+		return isWriter(p.Type()) || isGinContext(p.Type()) || isEchoContext(p.Type())
+	})
 	if i < 0 {
 		return reply{}, false
 	}
@@ -275,6 +281,14 @@ func isWriter(t types.Type) bool { return types.TypeString(t, nil) == "net/http.
 
 func isGinContext(t types.Type) bool {
 	return types.TypeString(t, nil) == "*github.com/gin-gonic/gin.Context"
+}
+
+func isEchoContext(t types.Type) bool {
+	switch types.TypeString(t, nil) {
+	case "github.com/labstack/echo/v4.Context", "github.com/labstack/echo.Context", "*github.com/labstack/echo/v5.Context":
+		return true
+	}
+	return false
 }
 
 // isInformational reports whether a status code is of the class 1xx. The final code comes

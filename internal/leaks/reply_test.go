@@ -19,6 +19,13 @@ type Context struct{}
 func (c *Context) JSON(code int, obj any) {}
 func (c *Context) Next()                  {}
 `,
+		"github.com/labstack/echo/v4/echo.go": `package echo
+
+type Context interface {
+	JSON(code int, obj any) error
+	NoContent(code int) error
+}
+`,
 		"p/p.go": `package p
 
 import (
@@ -29,6 +36,7 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+	"github.com/labstack/echo/v4"
 )
 
 func allowed(r *http.Request) bool { return r.Header.Get("Token") == "a" }
@@ -36,7 +44,7 @@ func allowed(r *http.Request) bool { return r.Header.Get("Token") == "a" }
 func BadMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !allowed(r) {
-			http.Error(w, "no", http.StatusForbidden) // want "Error does not stop the handler; it continues, and ServeHTTP at p.go:20 uses the same response again"
+			http.Error(w, "no", http.StatusForbidden) // want "Error does not stop the handler; it continues, and ServeHTTP at p.go:21 uses the same response again"
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -65,7 +73,7 @@ func BadHelper(w http.ResponseWriter, r *http.Request) {
 // The handler continues, if ReadAll does not fail.
 func BadRead(w http.ResponseWriter, r *http.Request) {
 	if !allowed(r) {
-		http.Error(w, "no", 403) // want "Error does not stop the handler; it continues, and Write at p.go:54"
+		http.Error(w, "no", 403) // want "Error does not stop the handler; it continues, and Write at p.go:55"
 	}
 	data, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -131,6 +139,20 @@ func BadGin(c *gin.Context, err error) {
 		c.JSON(500, err) // want "JSON does not stop the handler"
 	}
 	c.JSON(200, nil)
+}
+
+func BadEcho(c echo.Context, err error) error {
+	if err != nil {
+		c.JSON(500, err) // want "JSON does not stop the handler"
+	}
+	return c.NoContent(204)
+}
+
+func GoodEcho(c echo.Context, err error) error {
+	if err != nil {
+		return c.JSON(500, err)
+	}
+	return c.NoContent(204)
 }
 
 func GoodGin(c *gin.Context, err error) {
