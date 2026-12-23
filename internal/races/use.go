@@ -42,6 +42,8 @@ const (
 
 func (a access) verb() string {
 	switch {
+	case a.limit != nil:
+		return a.limit.verb
 	case a.use == useTest:
 		return "used"
 	case a.use == useTestFatal:

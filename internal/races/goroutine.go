@@ -122,6 +122,9 @@ func (c *checker) checkGoroutines(s *summary) {
 				msg += ". The append reuses spare capacity in the shared backing array. Clip the destination slice before appending or synchronize the accesses."
 				title = "append races on the backing array at " + x.loc.String()
 			}
+			if x.limit != nil {
+				msg += "; " + x.limit.text
+			}
 			f := c.emit(s.fn, rule, yp, x.loc.String(), title, msg, evidence)
 			if f == nil {
 				return

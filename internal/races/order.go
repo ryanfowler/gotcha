@@ -167,6 +167,9 @@ func (o *orders) call(instr ssa.CallInstruction) order {
 		}
 		return order{}
 	}
+	if _, ok := o.exclusive(instr); ok {
+		return order{}
+	}
 	if common.IsInvoke() {
 		if isNamed(common.Value.Type(), "context", "Context") && common.Method.Name() == "Err" {
 			return order{acquire: byCancel}

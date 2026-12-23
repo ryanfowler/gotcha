@@ -38,6 +38,9 @@ type Location struct {
 // It overlaps the whole object and other unnamed state of the object. It
 // does not overlap a field with a name, because nothing tells that the
 // method uses that field.
+//
+// A name can follow, as in ".~writer". Such a part overlaps the whole object
+// and itself.
 const SomeState = ".~"
 
 // Same reports whether l and o are the same location.
@@ -169,7 +172,7 @@ func (l Location) String() string {
 		}
 		name = types.TypeString(t, func(*types.Package) string { return "" })
 	}
-	path := strings.TrimSuffix(l.Path, SomeState)
+	path, _, _ := strings.Cut(l.Path, SomeState)
 	return name + strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(path, "*", ""), "[]", "[...]"), "[0..]", "[...]")
 }
 
