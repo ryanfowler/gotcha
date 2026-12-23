@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -51,7 +50,7 @@ func (c *checker) checkEndedContexts() {
 				continue
 			}
 			for _, instr := range b.Instrs {
-				if call, ok := instr.(ssa.CallInstruction); ok && !isGo(instr) && shutdownContext(call.Common()) == nil && needsContext(call.Common(), 0) {
+				if call, ok := instr.(ssa.CallInstruction); ok && !isGo(instr) && shutdownContext(call.Common()) == nil && c.needsContext.call(call.Common()) {
 					if end, ok := endsBefore(contextArg(call.Common()), call); ok {
 						c.reportEndedContext(fn, call, end)
 					}
@@ -366,10 +365,13 @@ func sameReceiver(a, b *ssa.CallCommon) bool {
 	return x != nil && y != nil && sameOrigin(origin(x), origin(y))
 }
 
+// maxCallDepth is the number of calls that a search in the code of other functions follows.
+const maxCallDepth = 3
+
 // setsField reports whether fn, or a function that it calls, stores a value in the given
 // field of some object.
 func setsField(fn *ssa.Function, field *ssa.FieldAddr, depth int) bool {
-	if fn == nil || depth == maxNeedsDepth {
+	if fn == nil || depth == maxCallDepth {
 		return false
 	}
 	want, _ := engine.FieldVar(field)
@@ -422,63 +424,6 @@ func endsGroup(call, made *ssa.Call) bool {
 	}
 	ext, ok := contextValue(call.Call.Args[0]).(*ssa.Extract)
 	return ok && ext.Index == 0 && ext.Tuple == made
-}
-
-// maxNeedsDepth is the number of calls that needsContext follows.
-const maxNeedsDepth = 3
-
-// worksAnyway matches the names of functions that do their work with an ended context: they
-// make a log entry, an error, or an object.
-var worksAnyway = regexp.MustCompile(`(?i)(log|err|cause|wrap|event|metric|record|trace|rollback)|^(new|with|from|to|as|is|get|must|parse|debug|info|warn|print)`)
-
-// releases matches the names of functions that end the use of an object. With an ended
-// context, such a function often starts the end and does not wait for it, on purpose.
-var releases = regexp.MustCompile(`(?i)^(close|stop)`)
-
-// needsContext reports whether a call fails if its context already ended. The names tell
-// this if the code of the function is not known.
-func needsContext(call *ssa.CallCommon, depth int) bool {
-	ctx := contextArg(call)
-	results := call.Signature().Results()
-	if ctx == nil || results.Len() == 0 || !isError(results.At(results.Len()-1).Type()) {
-		return false
-	}
-	callee := calleeOf(call)
-	if callee == nil || callee.Pkg() == nil || releases.MatchString(callee.Name()) {
-		return false
-	}
-	if fn := call.StaticCallee(); fn != nil && len(fn.Blocks) > 0 {
-		i := slices.Index(call.Args, ctx)
-		return depth < maxNeedsDepth && i < len(fn.Params) && givesContext(fn, fn.Params[i], depth)
-	}
-	if strings.HasPrefix(callee.Name(), "NewRequest") && callee.Pkg().Path() == "net/http" {
-		return true
-	}
-	params := callee.Signature().Params()
-	for i := range params.Len() {
-		if isError(params.At(i).Type()) {
-			return false
-		}
-	}
-	return !worksAnyway.MatchString(callee.Name()) && !strings.Contains(callee.Pkg().Path(), "log")
-}
-
-// givesContext reports whether fn gives its parameter ctx to a call that needs it. A
-// function that only waits for the end of ctx is not sufficient: the caller can use it to
-// wait for a goroutine for a short time after the end.
-func givesContext(fn *ssa.Function, ctx *ssa.Parameter, depth int) bool {
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			call, ok := instr.(*ssa.Call)
-			if !ok {
-				continue
-			}
-			if arg := contextArg(&call.Call); arg != nil && slices.Contains(contextChain(arg), ssa.Value(ctx)) && needsContext(&call.Call, depth+1) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func (c *checker) reportEndedContext(fn *ssa.Function, call ssa.CallInstruction, end ending) {

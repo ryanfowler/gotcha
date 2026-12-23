@@ -71,7 +71,16 @@ func (c *checker) checkWaitBeforeReceive(fn *ssa.Function, mc *ssa.MakeChan) {
 					waited = append(waited, s)
 				}
 			}
+			// optional reports whether an if statement decides if the code starts the goroutine. The
+			// conditions of two such statements can exclude each other, as in
+			// role == "api" and role == "worker".
+			optional := func(s *sender) bool {
+				return !engine.Dominates(s.start, wait) && !engine.Reaches(s.start, s.start, func(x ssa.Instruction) bool { return x == mc }, nil)
+			}
 			sends, last := mostTogether(waited, func(s *sender) int { return s.values(mc, wait) }, func(a, b *sender) bool {
+				if optional(a) && optional(b) && a.start.Block() != b.start.Block() {
+					return false
+				}
 				return engine.MayPrecede(a.start, b.start, mc) || engine.MayPrecede(b.start, a.start, mc)
 			})
 			if sends > room {

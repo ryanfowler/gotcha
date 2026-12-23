@@ -137,13 +137,14 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"typed-nil-error: an error contains a nil pointer, and is then not equal to nil.\n" +
 			"outside-transaction: code writes to a database, and does not use its open transaction.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
-		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer, NilErrorAnalyzer},
+		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer, NilErrorAnalyzer, ContextAnalyzer},
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {
 			c := newChecker(pass, cfg)
 			c.helpers, c.helpersFound = pass.ResultOf[HelperAnalyzer].(helpers), true
 			c.failures = pass.ResultOf[FailureAnalyzer].(failures)
 			c.nilErrors = pass.ResultOf[NilErrorAnalyzer].(nilErrors)
+			c.needsContext = pass.ResultOf[ContextAnalyzer].(contextNeeds)
 			if cfg.MarkFile != nil {
 				for _, file := range pass.Files {
 					cfg.MarkFile(pass.Fset.Position(file.Pos()).Filename)
@@ -270,6 +271,7 @@ type checker struct {
 	newFolders   map[*types.Var]bool // see isNewFolder
 	failures     failures
 	nilErrors    nilErrors
+	needsContext contextNeeds
 	replies      map[*ssa.Function]reply // see helperReply
 	findings     []report.Finding
 }

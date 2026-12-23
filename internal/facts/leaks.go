@@ -34,3 +34,10 @@ type NilPointerError struct{}
 func (*NilPointerError) AFact() {}
 
 func (*NilPointerError) String() string { return "can give a nil error pointer" }
+
+// NeedsContext is the fact that a function fails if its context already ended.
+type NeedsContext struct{}
+
+func (*NeedsContext) AFact() {}
+
+func (*NeedsContext) String() string { return "needs its context" }

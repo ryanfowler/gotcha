@@ -542,5 +542,18 @@ func BadCloseEach(all []chan int) error {
 	wg.Wait() // want "room for only 1 value"
 	return <-errs
 }
+
+func GoodRoles(role string) error {
+	var wg sync.WaitGroup
+	errs := make(chan error, 1)
+	if role == "worker" {
+		wg.Go(func() { errs <- work("a") })
+	}
+	if role == "api" || role == "server" {
+		wg.Go(func() { errs <- work("b") })
+	}
+	wg.Wait()
+	return <-errs
+}
 `)
 }
