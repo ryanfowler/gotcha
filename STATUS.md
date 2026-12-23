@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 176 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 181 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -27,7 +27,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 176 |
+| Default findings in the reviewed projects | 181 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -690,7 +690,7 @@ Four more rules now also run by default:
 - `unchecked-iteration-error`: a loop such as `for rows.Next()` has no check of `rows.Err()` after
   it, so a failure looks like the end of the data. In the earlier first runs, 1 of 4 such loops
   has no check. On 37 of these projects, the rule has about 580 findings. All of a sample of about 40
-  findings from 12 projects are real defects. The local corpus has 9 findings, and 1 is in correct
+  findings from 12 projects are real defects. The local corpus has 14 findings, and 1 is in correct
   code (prometheus). Examples are 4 storage backends of vault, whose method `List` can return a
   part of the keys as if it was the complete list. The rule also knows a `bufio.Scanner` that reads the
   output of a command, or the body of a response. It does not report other scanners, such

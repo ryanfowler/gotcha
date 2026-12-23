@@ -60,6 +60,20 @@
         "symbol": "ChooseRandomQuery",
         "code": "for rows.Next() {",
         "why": "The code does not examine the error of the iterator after the loop. If the read fails, it uses a part of the values as if it had all of them."
+      },
+      {
+        "rule": "unchecked-iteration-error",
+        "file": "pkg/cmd/drtprod/helpers/utils.go",
+        "symbol": "ExecuteCmdWithPrefix",
+        "code": "for outScanner.Scan() {",
+        "why": "The scanner stops at a line of more than 64 KB. No code then reads the rest of the output, and the command waits forever."
+      },
+      {
+        "rule": "unchecked-iteration-error",
+        "file": "pkg/cmd/drtprod/helpers/utils.go",
+        "symbol": "ExecuteCmdWithPrefix",
+        "code": "for errScanner.Scan() {",
+        "why": "The scanner stops at a line of more than 64 KB. No code then reads the rest of the output, and the command waits forever."
       }
     ]
   },
@@ -1099,6 +1113,27 @@
         "symbol": "shutdown-without-wait",
         "code": "httpsrv.Shutdown(ctx)",
         "why": "The goroutine waits for the end of ctx and gives the same context to Shutdown, which then does not wait. The main function also returns when Serve returns, and it does not wait for this goroutine."
+      },
+      {
+        "rule": "unchecked-iteration-error",
+        "file": "drive/driveimpl/remote_impl.go",
+        "symbol": "(*userServer).run",
+        "code": "for stderrScanner.Scan() {",
+        "why": "The scanner stops at a line of more than 64 KB. No code then reads the rest of the output, and the command waits forever."
+      },
+      {
+        "rule": "unchecked-iteration-error",
+        "file": "tstest/mts/mts.go",
+        "symbol": "(*Server).RunInstance",
+        "code": "for bs.Scan() {",
+        "why": "The scanner stops at a line of more than 64 KB. No code then reads the rest of the output, and the command waits forever."
+      },
+      {
+        "rule": "unchecked-iteration-error",
+        "file": "tstest/natlab/vmtest/tailmac.go",
+        "symbol": "(*Env).startTailMacVM",
+        "code": "for scanner.Scan() {",
+        "why": "The scanner stops at a line of more than 64 KB. No code then reads the rest of the output, and the command waits forever."
       }
     ]
   },
