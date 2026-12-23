@@ -44,7 +44,7 @@ var randomSource = regexp.MustCompile(`(?i)rand|rng|entropy|kdf|shake|xof|blake|
 
 // makesKey matches the names of the functions that make a key or a similar value. A reader that
 // they get is a source of random data.
-var makesKey = regexp.MustCompile(`(?i)^(new|gen|make|create|random).*(key|nonce|salt|iv|secret|token|id|bytes)`)
+var makesKey = regexp.MustCompile(`^(?i:new|gen|generate|make|create|random)\w*(Key|Nonce|Salt|IV|Secret|Token|ID|Bytes)([A-Z]\w*)?$`)
 
 // checkShortReads reports a call of Read on a stream whose number of bytes the code ignores,
 // if the code then uses the buffer.
@@ -72,7 +72,7 @@ func (c *checker) checkShortReads() {
 // of bytes.
 func ignoresCount(call *ssa.Call) bool {
 	name, on := methodCall(&call.Call)
-	if name != "Read" || on == nil || !isStream(on) {
+	if name != "Read" || on == nil || !isStream(on, call) {
 		return false
 	}
 	results := call.Call.Signature().Results()
@@ -92,8 +92,8 @@ func isRead(v ssa.Value) bool {
 	return false
 }
 
-// isStream reports whether a reader can give a part of the data at any time.
-func isStream(reader ssa.Value) bool {
+// isStream reports whether the reader of a read can give a part of the data at any time.
+func isStream(reader ssa.Value, read *ssa.Call) bool {
 	from := origin(reader)
 	for {
 		if change, ok := from.(*ssa.ChangeInterface); ok {
@@ -106,12 +106,12 @@ func isStream(reader ssa.Value) bool {
 		}
 		break
 	}
-	return streams[typeName(from.Type())] && !randomSource.MatchString(nameOf(from)) && !isPacketConn(from) && !isFirstRead(from)
+	return streams[typeName(from.Type())] && !randomSource.MatchString(nameOf(from)) && !isPacketConn(from) && !isFirstRead(from, read)
 }
 
 // isFirstRead reports whether a bufio.Reader reads from a file or from memory, and the code
 // uses it only one time. This read has no earlier data in the buffer that can make it short.
-func isFirstRead(reader ssa.Value) bool {
+func isFirstRead(reader ssa.Value, read *ssa.Call) bool {
 	made, ok := reader.(*ssa.Call)
 	if !ok || len(made.Call.Args) == 0 {
 		return false
@@ -130,19 +130,19 @@ func isFirstRead(reader ssa.Value) bool {
 			uses++
 		}
 	}
-	return uses == 1
+	return uses == 1 && !engine.Reaches(read, read, func(instr ssa.Instruction) bool { return instr == made }, nil)
 }
 
 // nameOf returns the name of the variable or the function that gives a reader, or "".
 func nameOf(v ssa.Value) string {
 	switch v := v.(type) {
 	case *ssa.Parameter:
-		if makesKey.MatchString(v.Parent().Name()) {
+		if typeName(v.Type()) == "io.Reader" && makesKey.MatchString(v.Parent().Name()) {
 			return "random"
 		}
 		return v.Name()
 	case *ssa.Global:
-		return v.Name()
+		return v.String()
 	case *ssa.UnOp:
 		if field, ok := v.X.(*ssa.FieldAddr); ok {
 			if f, ok := engine.FieldVar(field); ok {
@@ -207,10 +207,19 @@ func useOfRest(read *ssa.Call) token.Pos {
 func atMostOne(v ssa.Value) bool {
 	switch v := origin(v).(type) {
 	case *ssa.MakeSlice:
-		return isSmall(v.Len)
+		size, ok := intConst(v.Len)
+		return ok && size <= 1
 	case *ssa.Slice:
 		if v.High != nil {
-			return v.Low == nil && isSmall(v.High)
+			low := int64(0)
+			if v.Low != nil {
+				var ok bool
+				if low, ok = intConst(v.Low); !ok {
+					return false
+				}
+			}
+			high, ok := intConst(v.High)
+			return ok && high-low <= 1
 		}
 		if ptr, ok := v.X.Type().Underlying().(*types.Pointer); ok {
 			if array, ok := ptr.Elem().Underlying().(*types.Array); ok {
@@ -222,14 +231,13 @@ func atMostOne(v ssa.Value) bool {
 	return false
 }
 
-func isSmall(v ssa.Value) bool {
-	k, ok := v.(*ssa.Const)
-	return ok && k.Value != nil && k.Value.Kind() == constant.Int && k.Int64() <= 1
-}
-
-func isZero(v ssa.Value) bool {
-	k, ok := v.(*ssa.Const)
-	return ok && k.Value != nil && k.Value.Kind() == constant.Int && k.Int64() == 0
+// intConst returns the value of an integer constant.
+func intConst(v ssa.Value) (value int64, ok bool) {
+	k, isConst := v.(*ssa.Const)
+	if !isConst || k.Value == nil {
+		return 0, false
+	}
+	return constant.Int64Val(constant.ToInt(k.Value))
 }
 
 // usedAfter returns the position of a use of the data of a buffer after a read. made is
@@ -250,18 +258,18 @@ func usedAfter(buffer ssa.Value, made ssa.Instruction, read *ssa.Call, seen map[
 		case *ssa.Phi, *ssa.ChangeType:
 			pos = usedAfter(ref.(ssa.Value), made, read, seen)
 		case *ssa.IndexAddr:
-			if !isZero(ref.Index) && isLoaded(ref) && engine.MayPrecede(read, ref, made) {
+			if index, ok := intConst(ref.Index); (!ok || index != 0) && isLoaded(ref) && engine.MayPrecede(read, ref, made) {
 				pos = ref.Pos()
 			}
 		case *ssa.Store:
-			if ref.Addr != buffer && engine.MayPrecede(read, ref, made) {
-				pos = ref.Pos()
-			} else if variable, ok := ref.Addr.(*ssa.Alloc); ok && ref.Val == buffer {
+			if variable, ok := ref.Addr.(*ssa.Alloc); ok && ref.Val == buffer {
 				for _, load := range *variable.Referrers() {
 					if load, ok := load.(*ssa.UnOp); ok && !pos.IsValid() {
 						pos = usedAfter(load, made, read, seen)
 					}
 				}
+			} else if ref.Val == buffer && engine.MayPrecede(read, ref, made) {
+				pos = ref.Pos()
 			}
 		case ssa.CallInstruction:
 			if ref != read && !isFill(ref.Common(), buffer) && engine.MayPrecede(read, ref, made) {

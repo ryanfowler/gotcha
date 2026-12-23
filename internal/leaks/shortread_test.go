@@ -13,6 +13,7 @@ func TestShortRead(t *testing.T) {
 import (
 	"bufio"
 	"bytes"
+	"crypto/rand"
 	"encoding/binary"
 	"io"
 	"net"
@@ -22,7 +23,7 @@ import (
 
 func BadHeader(conn net.Conn) (uint64, error) {
 	header := make([]byte, 8)
-	if _, err := conn.Read(header); err != nil { // want "one call of Read can fill only a part of the buffer, and the code uses the buffer at p.go:18; use io.ReadFull"
+	if _, err := conn.Read(header); err != nil { // want "one call of Read can fill only a part of the buffer, and the code uses the buffer at p.go:19; use io.ReadFull"
 		return 0, err
 	}
 	return binary.BigEndian.Uint64(header), nil
@@ -77,6 +78,46 @@ func GoodFirst(conn net.Conn) (byte, error) {
 	var buf [64]byte
 	_, err := conn.Read(buf[:])
 	return buf[0], err
+}
+
+func GoodPart(conn net.Conn) ([]byte, error) {
+	buf := make([]byte, 8)
+	if _, err := conn.Read(buf[1:2]); err != nil {
+		return nil, err
+	}
+	return buf, nil
+}
+
+func GoodFirstPart(conn net.Conn) ([]byte, error) {
+	buf := make([]byte, 8)
+	if _, err := conn.Read(buf); err != nil {
+		return nil, err
+	}
+	return buf[0:1], nil
+}
+
+func GoodCrypto() []byte {
+	buf := make([]byte, 32)
+	rand.Reader.Read(buf)
+	return buf
+}
+
+func BadLoop(f *os.File) (sum uint64) {
+	r := bufio.NewReader(f)
+	buf := make([]byte, 8)
+	for range 4 {
+		if _, err := r.Read(buf); err != nil { // want "can fill only a part of the buffer"
+			return 0
+		}
+		sum += binary.BigEndian.Uint64(buf)
+	}
+	return sum
+}
+
+func CreateBridge(conn net.Conn) uint64 {
+	buf := make([]byte, 8)
+	conn.Read(buf) // want "can fill only a part of the buffer"
+	return binary.BigEndian.Uint64(buf)
 }
 
 // GoodWait waits for the other side to close the connection.
