@@ -64,7 +64,7 @@ func repeats(instr ssa.Instruction) bool {
 // the same time: a guard can come before instr, or instr is for tests, or instr
 // does nothing after a sync.Once.
 func (g guards) protect(instr ssa.Instruction) bool {
-	if onlyInTests(instr) || claimed(instr) || setByOnce(instr) {
+	if onlyInTests(instr) || claimed(instr) || reserved(instr) || setByOnce(instr) {
 		return true
 	}
 	for _, at := range g {
@@ -107,6 +107,100 @@ func claimed(instr ssa.Instruction) bool {
 				found = true
 			}
 		}
+	})
+	return found
+}
+
+// reserved reports whether instr runs only if a function of the package gave this run a flag that no other run
+// has:
+//
+//	func (s *server) tryStart() bool {
+//		s.mu.Lock()
+//		defer s.mu.Unlock()
+//		if s.running {
+//			return false
+//		}
+//		s.running = true
+//		return true
+//	}
+//
+//	if !s.tryStart() {
+//		return
+//	}
+func reserved(instr ssa.Instruction) bool {
+	found := false
+	engine.Conditions(instr, func(branch *ssa.If, holds bool) {
+		call, ok := branch.Cond.(*ssa.Call)
+		if found || !ok || !holds {
+			return
+		}
+		callee := call.Call.StaticCallee()
+		found = callee != nil && callee.Pkg == instr.Parent().Pkg && setsFreeFlag(callee)
+	})
+	return found
+}
+
+// setsFreeFlag reports whether fn returns true only after it set a flag to true under a lock, and only if the flag
+// was false.
+func setsFreeFlag(fn *ssa.Function) bool {
+	var lock ssa.Instruction
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if call, ok := instr.(*ssa.Call); ok && lock == nil {
+				if callee := call.Call.StaticCallee(); callee != nil && callee.String() == "(*sync.Mutex).Lock" || callee != nil && callee.String() == "(*sync.RWMutex).Lock" {
+					lock = instr
+				}
+			}
+		}
+	}
+	if lock == nil {
+		return false
+	}
+	var sets []*ssa.Store
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if store, ok := instr.(*ssa.Store); ok && isTrue(store.Val) && engine.Dominates(lock, store) && wasFree(store) {
+				sets = append(sets, store)
+			}
+		}
+	}
+	gives := false
+	for _, b := range fn.Blocks {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok || b == fn.Recover {
+			continue
+		}
+		if len(ret.Results) != 1 {
+			return false
+		}
+		result, ok := engine.ReturnedValue(ret, 0).(*ssa.Const)
+		if !ok || result.Value == nil {
+			return false
+		}
+		if isTrue(result) {
+			gives = true
+			if !slices.ContainsFunc(sets, func(store *ssa.Store) bool { return engine.Dominates(store, ret) }) {
+				return false
+			}
+		}
+	}
+	return gives
+}
+
+// wasFree reports whether store runs only if its variable was false.
+func wasFree(store *ssa.Store) bool {
+	field, ok := store.Addr.(*ssa.FieldAddr)
+	if !ok {
+		return false
+	}
+	found := false
+	engine.Conditions(store, func(branch *ssa.If, holds bool) {
+		load, ok := branch.Cond.(*ssa.UnOp)
+		if !ok || holds || load.Op != token.MUL {
+			return
+		}
+		from, ok := load.X.(*ssa.FieldAddr)
+		found = found || ok && from.X == field.X && from.Field == field.Field
 	})
 	return found
 }

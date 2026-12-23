@@ -82,6 +82,25 @@ func BadConstant(in chan int) []int {
 	return out
 }
 
+func BadMap(users map[string]user) []string {
+	names := make([]string, len(users))
+	for name := range users {
+		names = append(names, name) // want "the slice starts with empty elements"
+	}
+	return names
+}
+
+// GoodPrefix has no owner for the first names.
+func GoodPrefix(admins []string, users []user) ([]string, []int) {
+	names := admins
+	owners := make([]int, len(admins))
+	for i, u := range users {
+		names = append(names, u.name)
+		owners = append(owners, i)
+	}
+	return names, owners
+}
+
 func GoodCapacity(users []user) []string {
 	names := make([]string, 0, len(users))
 	for _, u := range users {

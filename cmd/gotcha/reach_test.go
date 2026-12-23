@@ -285,6 +285,9 @@ type server struct {
 	flights   map[string]*flight
 	round     round
 	lap       lap
+
+	running        bool
+	runs, inquired int
 }
 
 type account struct {
@@ -308,7 +311,7 @@ func main() {
 		"/full": s.full, "/record": s.record, "/prepare": s.prepare, "/wait": s.wait, "/warm": s.warm,
 		"/debug": s.unlessDebug, "/empty": s.ifEmpty,
 		"/service": useService, "/config": useConfig, "/reset": useReset, "/page": page, "/same": same, "/panic": usePanic,
-		"/search": s.search, "/round": s.nextRound, "/lap": s.nextLap,
+		"/search": s.search, "/round": s.nextRound, "/lap": s.nextLap, "/run": s.startRun, "/check": s.checkRun,
 		"/mixed": s.mixedFree, "/mixedlocked": s.mixedLocked,
 	} {
 		http.HandleFunc(path, h)
@@ -709,6 +712,49 @@ func (o *lap) next() {
 	*o = lap{done: make(chan struct{})}
 }
 
+// tryStart gives the run to only one request.
+func (s *server) tryStart() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.running {
+		return false
+	}
+	s.running = true
+	return true
+}
+
+func (s *server) stop() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.running = false
+}
+
+func (s *server) isRunning() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.running
+}
+
+func (s *server) startRun(w http.ResponseWriter, r *http.Request) {
+	if !s.tryStart() {
+		return
+	}
+	s.runs++
+	go func() {
+		defer s.stop()
+		s.work()
+	}()
+}
+
+func (s *server) work() { s.runs++ }
+
+func (s *server) checkRun(w http.ResponseWriter, r *http.Request) {
+	if s.isRunning() {
+		return
+	}
+	s.inquired++
+}
+
 func (s *server) ignore(w http.ResponseWriter, r *http.Request) {
 	//gotcha:ignore request-race the value is only a hint
 	s.ignored++
@@ -748,6 +794,7 @@ func (s *server) ignore(w http.ResponseWriter, r *http.Request) {
 		"(*plugin).ServeHTTP":   report.ConsequenceWrong,
 		"(*round).next":         report.ConsequenceWrong,
 		"(*lap).next":           report.ConsequenceWrong,
+		"(*server).checkRun":    report.ConsequenceWrong,
 	}
 	for _, f := range rep.Findings {
 		if want[f.Symbol] != f.Consequence || likely[f.Symbol] != (f.Confidence == report.ConfidenceLikely) || f.Exposure != report.ExposureRequest ||
