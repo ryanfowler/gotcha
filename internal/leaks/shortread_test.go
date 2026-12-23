@@ -183,6 +183,14 @@ func GenerateKey(reader io.Reader) ([]byte, error) {
 	return key, err
 }
 
+type keygen struct{ reader io.Reader }
+
+func (k *keygen) NewKey() []byte {
+	key := make([]byte, 32)
+	k.reader.Read(key)
+	return key
+}
+
 func GoodBefore(conn net.Conn) {
 	buf := make([]byte, 8)
 	copy(buf, "request")

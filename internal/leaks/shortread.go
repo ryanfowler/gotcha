@@ -42,8 +42,8 @@ var streams = map[string]bool{
 // buffer.
 var randomSource = regexp.MustCompile(`(?i)rand|rng|entropy|kdf|shake|xof|blake|sha3`)
 
-// makesKey matches the names of the functions that make a key or a similar value. A reader that
-// they get is a source of random data.
+// makesKey matches the names of the functions that make a key or a similar value. An io.Reader
+// that they use is a source of random data.
 var makesKey = regexp.MustCompile(`^(?i:new|gen|generate|make|create|random)\w*(Key|Nonce|Salt|IV|Secret|Token|ID|Bytes)([A-Z]\w*)?$`)
 
 // checkShortReads reports a call of Read on a stream whose number of bytes the code ignores,
@@ -106,7 +106,11 @@ func isStream(reader ssa.Value, read *ssa.Call) bool {
 		}
 		break
 	}
-	return streams[typeName(from.Type())] && !randomSource.MatchString(nameOf(from)) && !isPacketConn(from) && !isFirstRead(from, read)
+	kind := typeName(from.Type())
+	if kind == "io.Reader" && makesKey.MatchString(read.Parent().Name()) {
+		return false
+	}
+	return streams[kind] && !randomSource.MatchString(nameOf(from)) && !isPacketConn(from) && !isFirstRead(from, read)
 }
 
 // isFirstRead reports whether a bufio.Reader reads from a file or from memory, and the code
@@ -137,9 +141,6 @@ func isFirstRead(reader ssa.Value, read *ssa.Call) bool {
 func nameOf(v ssa.Value) string {
 	switch v := v.(type) {
 	case *ssa.Parameter:
-		if typeName(v.Type()) == "io.Reader" && makesKey.MatchString(v.Parent().Name()) {
-			return "random"
-		}
 		return v.Name()
 	case *ssa.Global:
 		return v.String()
