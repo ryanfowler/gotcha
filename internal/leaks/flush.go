@@ -233,6 +233,12 @@ func (w *bufferedWriter) usedIn(writer ssa.Value, depth int) (inner bufferedWrit
 // isEnded reports whether a call of Close or Flush ends the writer.
 func (w bufferedWriter) isEnded() bool { return len(w.ends) > 0 || w.deferred != nil }
 
+// endsAfter reports whether a deferred call of Close or Flush can run after instr. It cannot if the
+// function returns before the defer statement.
+func (w bufferedWriter) endsAfter(instr ssa.Instruction) bool {
+	return w.deferred != nil && (engine.MayPrecede(w.deferred, instr, w.made) || engine.MayPrecede(instr, w.deferred, w.made))
+}
+
 // notWrites holds the methods of the writers that leave no data in the writer. A tar.Writer
 // writes a header directly to the buffer.
 var notWrites = []string{
@@ -269,7 +275,8 @@ func (w *bufferedWriter) earlyRead() ssa.Instruction {
 	return nil
 }
 
-// reads reports whether an instruction reads all of the buffer, or gives it to the caller.
+// reads reports whether an instruction reads all of the buffer, or gives it to the caller. The
+// caller gets a pointer to the buffer, and reads it after the deferred calls.
 func (w *bufferedWriter) reads(instr ssa.Instruction, buffer ssa.Value) bool {
 	isBuffer := func(v ssa.Value) bool {
 		if boxed, ok := v.(*ssa.MakeInterface); ok {
@@ -279,6 +286,9 @@ func (w *bufferedWriter) reads(instr ssa.Instruction, buffer ssa.Value) bool {
 	}
 	switch x := instr.(type) {
 	case *ssa.Return:
+		if w.endsAfter(x) {
+			return false
+		}
 		for i := range x.Results {
 			if isBuffer(engine.ReturnedValue(x, i)) {
 				return true
@@ -300,7 +310,7 @@ func (c *checker) reportEarlyRead(fn *ssa.Function, w *bufferedWriter, read ssa.
 	}
 	when := fmt.Sprintf("the code does not call %s", end)
 	evidence := []report.Evidence{{Pos: w.made.Pos(), Label: "this writer fills the buffer"}}
-	if w.deferred != nil {
+	if w.endsAfter(read) {
 		when = fmt.Sprintf("the deferred call of %s runs later", end)
 		evidence = append(evidence, report.Evidence{Pos: w.deferred.Pos(), Label: "this call runs when the function returns"})
 	}

@@ -16,6 +16,7 @@
 //   - resource-leak: a file, root directory, zip reader, network connection or
 //     listener, database connection, result set, statement, or transaction is
 //     not closed on a return path;
+//   - use-after-error: the code uses a nil result after the error of its call;
 //   - use-before-error-check: the code uses a response or a resource before it
 //     examines the error, and the value can be nil;
 //   - use-after-cancel: the code cancels a context, and then uses or returns a
@@ -102,6 +103,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"http-body-leak: an *http.Response.Body is not closed on a return path.\n" +
 			"resource-leak: a file, root, zip reader, network/packet connection or listener,\n" +
 			"or database resource is not closed on a return path.\n" +
+			"use-after-error: the code uses a nil result after the error of its call.\n" +
 			"use-before-error-check: the code uses a response or a resource before it\n" +
 			"examines the error, and the value can be nil.\n" +
 			"use-after-cancel: the code uses or returns a response, a result set, or a\n" +
@@ -155,6 +157,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleResourceLeak) {
 				c.checkResources()
+			}
+			if cfg.enabled(report.RuleUseAfterError) {
+				c.checkUsesAfterError()
 			}
 			if cfg.enabled(report.RuleEarlyUse) {
 				c.checkEarlyUses()

@@ -32,7 +32,8 @@ func Bad(data []byte) ([]byte, error) {
 	return buf.Bytes(), nil // want "the writer of gzip.NewWriter still keeps the last part of the data, because the deferred call of Close runs later"
 }
 
-func BadReader(fields []func(*multipart.Writer) error) (io.Reader, error) {
+// GoodReader returns the buffer itself. The deferred call runs before the caller reads it.
+func GoodReader(fields []func(*multipart.Writer) error) (io.Reader, error) {
 	data := &bytes.Buffer{}
 	w := multipart.NewWriter(data)
 	defer w.Close()
@@ -41,7 +42,7 @@ func BadReader(fields []func(*multipart.Writer) error) (io.Reader, error) {
 			return nil, err
 		}
 	}
-	return data, nil // want "the deferred call of Close runs later"
+	return data, nil
 }
 
 func BadNever(rows [][]string) string {
@@ -105,6 +106,13 @@ func GoodNoWrite() (string, []byte) {
 	w := multipart.NewWriter(&buf)
 	defer w.Close()
 	return w.Boundary(), buf.Bytes()
+}
+
+func BadPointer(data []byte) *bytes.Buffer {
+	var buf bytes.Buffer
+	w := gzip.NewWriter(&buf)
+	w.Write(data)
+	return &buf // want "the code does not call Close"
 }
 
 // GoodHeader needs only the header of an archive.
@@ -218,6 +226,17 @@ func GoodCopyAll(r io.Reader) []byte {
 		return nil
 	}
 	return buf.Bytes()
+}
+
+func BadEarlyReturn(early bool, data []byte) *bytes.Buffer {
+	var buf bytes.Buffer
+	w := gzip.NewWriter(&buf)
+	w.Write(data)
+	if early {
+		return &buf // want "because the code does not call Close"
+	}
+	defer w.Close()
+	return &buf
 }
 `)
 }
