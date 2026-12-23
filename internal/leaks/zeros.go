@@ -64,7 +64,7 @@ func canWantZeros(t types.Type, length ssa.Value) bool {
 	if !ok {
 		return true
 	}
-	if basic, ok := slice.Elem().Underlying().(*types.Basic); ok && basic.Kind() == types.Uint8 {
+	if isBasicKind(slice.Elem(), types.Uint8) {
 		return true
 	}
 	n, ok := length.(*ssa.Const)

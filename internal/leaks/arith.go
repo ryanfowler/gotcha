@@ -1,0 +1,209 @@
+package leaks
+
+import (
+	"go/constant"
+	"go/token"
+	"go/types"
+	"regexp"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// This file finds two mistakes in arithmetic: a fraction that an integer division removes before the code uses
+// it, and a random index that is never the last one.
+
+// checkLostFractions reports the integer divisions whose fraction the code needs:
+//
+//	pages := math.Ceil(float64(total / size)) // Ceil has no effect
+//	percent := done / total * 100             // 0 until done is equal to total
+func (c *checker) checkLostFractions() {
+	for _, fn := range c.prog.Funcs {
+		if c.skip(fn.Pos()) {
+			continue
+		}
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				switch x := instr.(type) {
+				case *ssa.Call:
+					callee := calleeOf(&x.Call)
+					if callee == nil || callee.FullName() != "math.Ceil" && callee.FullName() != "math.Round" {
+						continue
+					}
+					if div := integerDivision(x.Call.Args[0]); div != nil {
+						c.reportLostFraction(fn, div, x.Pos(), "math."+callee.Name()+" gets a number without a fraction, and has no effect")
+					}
+				case *ssa.BinOp:
+					if x.Op != token.MUL || !isHundred(x.Y) && !isHundred(x.X) {
+						continue
+					}
+					part := x.X
+					if isHundred(part) {
+						part = x.Y
+					}
+					if div := integerDivision(part); div != nil && !isConst(div.Y) {
+						c.reportLostFraction(fn, div, x.Pos(), "the percentage is a multiple of 100")
+					}
+				}
+			}
+		}
+	}
+}
+
+func isConst(v ssa.Value) bool {
+	_, ok := v.(*ssa.Const)
+	return ok
+}
+
+func isHundred(v ssa.Value) bool {
+	n, ok := v.(*ssa.Const)
+	return ok && n.Value != nil && constant.Compare(n.Value, token.EQL, constant.MakeInt64(100))
+}
+
+// integerDivision returns the division of two integers that v is a conversion of, or nil.
+func integerDivision(v ssa.Value) *ssa.BinOp {
+	for {
+		switch x := v.(type) {
+		case *ssa.Convert:
+			v = x.X
+		case *ssa.ChangeType:
+			v = x.X
+		case *ssa.BinOp:
+			if basic, ok := x.Type().Underlying().(*types.Basic); ok && x.Op == token.QUO && basic.Info()&types.IsInteger != 0 {
+				return x
+			}
+			return nil
+		default:
+			return nil
+		}
+	}
+}
+
+func (c *checker) reportLostFraction(fn *ssa.Function, div *ssa.BinOp, use token.Pos, effect string) {
+	c.emit(fn, report.RuleLostFraction, div.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+		"an integer division removes a fraction that the code needs",
+		"the division of two integers has no fraction, so "+effect+"; convert the numbers to float64 before the division, or multiply before you divide",
+		[]report.Evidence{
+			{Pos: div.Pos(), Label: "the division removes the fraction here", Kind: report.StepConflict},
+			{Pos: use, Label: "the code needs the fraction here"},
+		})
+}
+
+// randomBelow matches the functions of math/rand that give a number from 0 to n-1.
+var randomBelow = regexp.MustCompile(`^(\(\*)?math/rand(/v2)?\.(Rand\)\.)?(Intn|Int31n|Int63n|IntN|Int32N|Int64N|N)$`)
+
+// checkRandomIndexes reports the random indexes that never select the last element:
+//
+//	return names[rand.Intn(len(names)-1)]
+func (c *checker) checkRandomIndexes() {
+	for _, fn := range c.prog.Funcs {
+		if c.skip(fn.Pos()) {
+			continue
+		}
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				call, ok := instr.(*ssa.Call)
+				if !ok {
+					continue
+				}
+				callee := calleeOf(&call.Call)
+				if callee == nil || !randomBelow.MatchString(callee.FullName()) {
+					continue
+				}
+				list := oneLessThanLength(call.Call.Args[len(call.Call.Args)-1])
+				if list != nil && !endsWithEmpty(list) && onlySelects(call, list) {
+					c.reportRandomIndex(fn, call)
+				}
+			}
+		}
+	}
+}
+
+// oneLessThanLength returns the list if v is len(list)-1.
+func oneLessThanLength(v ssa.Value) ssa.Value {
+	minus, ok := unconverted(v).(*ssa.BinOp)
+	if !ok || minus.Op != token.SUB {
+		return nil
+	}
+	one, ok := minus.Y.(*ssa.Const)
+	if !ok || one.Value == nil || !constant.Compare(one.Value, token.EQL, constant.MakeInt64(1)) {
+		return nil
+	}
+	length, ok := unconverted(minus.X).(*ssa.Call)
+	if !ok || !isBuiltin(&length.Call, "len") {
+		return nil
+	}
+	return length.Call.Args[0]
+}
+
+func unconverted(v ssa.Value) ssa.Value {
+	for {
+		convert, ok := v.(*ssa.Convert)
+		if !ok {
+			return v
+		}
+		v = convert.X
+	}
+}
+
+// endsWithEmpty reports whether the last element of list is often empty: the text after the last newline.
+func endsWithEmpty(list ssa.Value) bool {
+	call, ok := list.(*ssa.Call)
+	if !ok {
+		return false
+	}
+	callee := calleeOf(&call.Call)
+	return callee != nil && callee.Pkg() != nil && (callee.Pkg().Path() == "strings" || callee.Pkg().Path() == "bytes")
+}
+
+// onlySelects reports whether code uses the number only as an index of list.
+func onlySelects(number ssa.Value, list ssa.Value) bool {
+	selects := false
+	for _, ref := range *number.Referrers() {
+		switch x := ref.(type) {
+		case *ssa.DebugRef:
+		case *ssa.Convert:
+			if !onlySelects(x, list) {
+				return false
+			}
+			selects = true
+		case *ssa.IndexAddr:
+			if x.Index != number || !sameList(x.X, list) {
+				return false
+			}
+			selects = true
+		case *ssa.Index:
+			if x.Index != number || !sameList(x.X, list) {
+				return false
+			}
+			selects = true
+		case *ssa.Lookup:
+			if x.Index != number || !sameList(x.X, list) {
+				return false
+			}
+			selects = true
+		default:
+			return false
+		}
+	}
+	return selects
+}
+
+// sameList reports whether a and b are one list: the same value, or two loads of one variable or field.
+func sameList(a, b ssa.Value) bool {
+	if a == b {
+		return true
+	}
+	x, ok := a.(*ssa.UnOp)
+	y, ok2 := b.(*ssa.UnOp)
+	return ok && ok2 && x.Op == token.MUL && y.Op == token.MUL && sameStorage(x.X, y.X)
+}
+
+func (c *checker) reportRandomIndex(fn *ssa.Function, call *ssa.Call) {
+	c.emit(fn, report.RuleRandomMissesLast, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+		"a random index never selects the last element",
+		"the function gives a number that is less than its argument, so the index is never that of the last element, and the call panics if the list has one element; remove the -1",
+		[]report.Evidence{{Pos: call.Pos(), Label: "the code gets the index here", Kind: report.StepConflict}})
+}

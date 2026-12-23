@@ -164,3 +164,190 @@ func Good(in []int) []int {
 }
 `)
 }
+
+func TestOtherSliceSort(t *testing.T) {
+	runRule(t, report.RuleOtherSliceSort, `package p
+
+import (
+	"slices"
+	"sort"
+)
+
+type user struct{ age int }
+
+type group struct{ all, active []user }
+
+func Bad(users []user) []user {
+	sorted := slices.Clone(users)
+	sort.Slice(sorted, func(i, j int) bool {
+		return users[i].age < users[j].age // want "the sort moves the elements of sorted, but this function compares the elements of users"
+	})
+	return sorted
+}
+
+func BadField(g *group) {
+	sort.SliceStable(g.active, func(i, j int) bool {
+		return g.all[i].age < g.all[j].age // want "the sort moves the elements of g.active"
+	})
+}
+
+func Good(users []user) {
+	sort.Slice(users, func(i, j int) bool { return users[i].age < users[j].age })
+}
+
+func GoodSameArray(g *group) {
+	list := g.all[1:]
+	sort.Slice(g.all, func(i, j int) bool { return list[i].age < list[j].age })
+}
+
+// GoodShuffle sorts by random numbers to mix the text.
+func GoodShuffle(text, random []byte) {
+	sort.Slice(text, func(i, j int) bool { return random[i] < random[j] })
+}
+
+// GoodIndexes sorts the indexes of the users.
+func GoodIndexes(users []user, indexes []int) {
+	sort.Slice(indexes, func(i, j int) bool { return users[indexes[i]].age < users[indexes[j]].age })
+}
+`)
+}
+
+func TestLostFraction(t *testing.T) {
+	runRule(t, report.RuleLostFraction, `package p
+
+import (
+	"math"
+	"time"
+)
+
+func BadCeil(total, size int) int {
+	return int(math.Ceil(float64(total / size))) // want "the division of two integers has no fraction, so math.Ceil gets a number without a fraction, and has no effect"
+}
+
+func BadVariable(total int64) float64 {
+	pages := total / 20 // want "math.Round gets a number without a fraction"
+	return math.Round(float64(pages))
+}
+
+func BadPercent(done, total int) float64 {
+	return float64(done/total) * 100 // want "the percentage is a multiple of 100"
+}
+
+func BadIntegers(done, total int) int {
+	return done / total * 100 // want "the percentage is a multiple of 100"
+}
+
+func Good(done, total int) (int, float64, float64) {
+	return done * 100 / total, float64(done) / float64(total) * 100, math.Ceil(float64(done) / float64(total))
+}
+
+// GoodStep rounds a number to a multiple of 100.
+func GoodStep(n int, d time.Duration) (int, float64) {
+	return n / 100 * 100, math.Floor(float64(d / time.Second))
+}
+`)
+}
+
+func TestRandomMissesLast(t *testing.T) {
+	runRule(t, report.RuleRandomMissesLast, `package p
+
+import (
+	"math/rand"
+	"strings"
+)
+
+const letters = "abc"
+
+func Bad(names []string) string {
+	return names[rand.Intn(len(names)-1)] // want "the index is never that of the last element, and the call panics if the list has one element"
+}
+
+func BadVariable(r *rand.Rand, names []string) string {
+	i := r.Int63n(int64(len(names) - 1)) // want "never that of the last element"
+	return names[i]
+}
+
+func BadText(s string) byte {
+	return s[rand.Intn(len(s)-1)] // want "never that of the last element"
+}
+
+func Good(names []string) string {
+	return names[rand.Intn(len(names))]
+}
+
+// GoodNeighbor needs an element that has a next element.
+func GoodNeighbor(names []string) {
+	i := rand.Intn(len(names) - 1)
+	names[i], names[i+1] = names[i+1], names[i]
+}
+
+// GoodLines ignores the empty text after the last newline.
+func GoodLines(text string) string {
+	lines := strings.Split(text, "\n")
+	return lines[rand.Intn(len(lines)-1)]
+}
+`)
+}
+
+func TestSwappedErrorTarget(t *testing.T) {
+	runRule(t, report.RuleSwappedErrorTarget, `package p
+
+import (
+	"context"
+	"errors"
+	"io"
+)
+
+var ErrGone = errors.New("gone")
+
+type failure struct{}
+
+func (failure) Error() string { return "" }
+
+func (failure) Is(err error) bool { return errors.Is(ErrGone, err) }
+
+func Bad(get func() (int, error)) int {
+	n, err := get()
+	if errors.Is(ErrGone, err) { // want "the call looks for the error in the chain of ErrGone, so it is false if the error wraps ErrGone"
+		return 0
+	}
+	return n
+}
+
+func BadParameter(err error) bool {
+	return errors.Is(context.Canceled, err) // want "in the chain of Canceled"
+}
+
+func Good(err error) bool {
+	return errors.Is(err, ErrGone) || errors.Is(ErrGone, io.EOF)
+}
+
+func GoodTarget(target error) bool {
+	return errors.Is(ErrGone, target)
+}
+`)
+}
+
+func TestCommandWithArguments(t *testing.T) {
+	runRule(t, report.RuleCommandWithArguments, `package p
+
+import (
+	"context"
+	"os/exec"
+)
+
+func Bad(ctx context.Context) {
+	exec.Command("git status").Run()                      // want "no program has the name \"git status\""
+	exec.CommandContext(ctx, "/bin/ls -la", "/tmp").Run() // want "no program has the name \"/bin/ls -la\""
+}
+
+func Good(name string) {
+	exec.Command("git", "status").Run()
+	exec.Command("sh", "-c", "git status").Run()
+	exec.Command("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "--headless").Run()
+	exec.Command("C:\\Program Files\\Git\\git.exe").Run()
+	exec.Command("Music Player", "--update").Run()
+	exec.Command(name).Run()
+}
+`)
+}
