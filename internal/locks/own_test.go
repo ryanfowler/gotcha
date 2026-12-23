@@ -958,3 +958,59 @@ func (s *closes) run() {
 	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true, report.RuleProtectedData: true}
 	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
+
+// TestEventLoop checks a field that only one loop writes. The loop never returns, so only
+// one goroutine runs it for each object.
+func TestEventLoop(t *testing.T) {
+	src := func(typ, end, more, want string) string {
+		return `
+type ` + typ + ` struct {
+	mu        sync.RWMutex
+	clients   map[int]bool
+	add, drop chan int
+	quit      chan bool
+}
+
+func (h *` + typ + `) Run() {
+	for {
+		select {
+		case c := <-h.add:
+			h.mu.Lock()
+			h.clients[c] = true
+			h.mu.Unlock()
+			println(len(h.clients)) ` + want + `
+		case c := <-h.drop:
+			h.remove(c)
+		case <-h.quit:
+			` + end + `
+		}
+	}
+}
+
+func (h *` + typ + `) remove(c int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.clients, c)
+}
+
+func (h *` + typ + `) Len() int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.clients)
+}
+` + more
+	}
+	const want = "// want `clients is read after`"
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"p/p.go": "package p\n\nimport \"sync\"\n" +
+		src("hub", "println()", "", "") +
+		src("ends", "return", "", want) +
+		src("other", "println()", "func (h *other) Clear() {\n\th.mu.Lock()\n\th.clients = nil\n\th.mu.Unlock()\n}\n", want),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{report.RuleUnlockedFieldAccess: true}
+	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+}

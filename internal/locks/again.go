@@ -29,7 +29,7 @@ import (
 // It returns whether the access is such a defect, also if the rule is off.
 // See usedAgain for the code of this form that is correct.
 func (r *runner) reportUsedAgain(s *structStats, f *fieldStats, a *access, writeLocks map[guardID][]*access) bool {
-	if !a.noLockHeld() || r.generated[r.pass.Fset.File(a.touch.Pos)] {
+	if !a.noLockHeld() || r.generated[r.pass.Fset.File(a.touch.Pos)] || r.inEventLoop(f, a) {
 		return false
 	}
 	for _, g := range slices.SortedFunc(maps.Keys(writeLocks), compareGuards) {
@@ -75,6 +75,38 @@ func (r *runner) reportUsedAgain(s *structStats, f *fieldStats, a *access, write
 		return true
 	}
 	return false
+}
+
+// inEventLoop reports whether a function that never returns does access a and every write
+// to field f, itself or in the functions that it calls:
+//
+//	func (h *hub) Run() {
+//		for {
+//			select {
+//			case c := <-h.register:
+//				h.mu.Lock()
+//				h.clients[c] = true
+//				h.mu.Unlock()
+//				log.Print(len(h.clients)) // no other goroutine writes the field
+//			case message := <-h.broadcast:
+//				h.deliver(message)
+//			}
+//		}
+//	}
+//
+// A program runs such a loop one time for each object. The lock is for the readers in
+// other goroutines.
+func (r *runner) inEventLoop(f *fieldStats, a *access) bool {
+	run, ok := r.schedule().onlyRun(a.touch.Fn)
+	return ok && !canReturn(run.fn) && r.ownWrites(f, a)
+}
+
+// canReturn reports whether fn has a return statement that it can reach without a panic.
+func canReturn(fn *ssa.Function) bool {
+	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		_, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		return ok && b != fn.Recover
+	})
 }
 
 // noLockHeld reports whether the access holds no lock. A caller that is not
