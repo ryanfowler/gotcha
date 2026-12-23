@@ -58,7 +58,7 @@ is no support if the code can put the runs in an order, or if a caller can hold 
 `internal/reach/support.go` gives the complete list.
 
 In the 15 local corpus projects, support keeps 7 findings, and all 7 are real defects.
-The complete rules give 100 findings there, and 28 are real. Thus support removes all the
+The complete rules give 101 findings there, and 28 are real. Thus support removes all the
 known reports of correct code, but it also hides 21 real defects. Name the rules to see
 them.
 
@@ -823,7 +823,7 @@ The rules without a line in the table have no finding there.
 | Rule | Findings | Real defects |
 | --- | --- | --- |
 | `protected-data` | 30 | 10 |
-| `unlocked-access-outlier` | 70 | 18 |
+| `unlocked-access-outlier` | 71 | 18 |
 | `mixed-atomic-access` | 8 | 0 |
 | `lock-order-inversion` | 1 | 1 |
 | `lazy-init-race` | 0 | 0 |
@@ -831,8 +831,11 @@ The rules without a line in the table have no finding there.
 | `write-through-shallow-copy` | 0 | 0 |
 | `append-to-package-slice` | 0 | 0 |
 | `lost-map-entry` | 1 | 1 |
+| `use-after-cancel`, `lost-once-error` | 6 | 6 |
+| `wait-before-read` | 2 | 2 |
+| `wait-with-lock`, `ended-context`, `spin-after-done` | 3 | 3 |
 
-The counts are of distinct ledger entries. Thus about 3 of 4 of these findings are
+The counts are of distinct ledger entries. Thus about 2 of 3 of these findings are
 in correct code. This is the reason that a default run needs support.
 
 A default run reports `mixed-atomic-access` findings only with support. All the findings

@@ -253,6 +253,20 @@
         "symbol": "GetUsersAndGroups",
         "code": "usersAndGroupsOnce.Do(func() {",
         "why": "If AddUsersAndGroups fails, the next caller gets a nil *UsersAndGroups and a nil error."
+      },
+      {
+        "rule": "lost-once-error",
+        "file": "test/e2e/framework/metrics/metrics_grabber.go",
+        "symbol": "(*Grabber).GrabFromScheduler",
+        "code": "g.waitForSchedulerReadyOnce.Do(func() {",
+        "why": "If the pod does not become ready, only the first caller gets the error. The next caller continues without the wait."
+      },
+      {
+        "rule": "lost-once-error",
+        "file": "test/e2e/framework/metrics/metrics_grabber.go",
+        "symbol": "(*Grabber).GrabFromControllerManager",
+        "code": "g.waitForControllerManagerReadyOnce.Do(func() {",
+        "why": "If the pod does not become ready, only the first caller gets the error. The next caller continues without the wait."
       }
     ]
   },
@@ -491,6 +505,14 @@
         "code": "return f.(*memFile).n.mu.data, nil",
         "wrong": true,
         "why": "UnsafeGetFileDataBuffer documents that it must not be used during concurrent updates. Its only callers (event_listener_test.go:599/603) use it on a finished sstable that nothing writes any more, so the unlocked read at mem_fs.go:648 has no concurrent writer."
+      },
+      {
+        "rule": "unlocked-access-outlier",
+        "file": "replay/replay.go",
+        "symbol": "(*Runner).Run:Runner.dbMetrics",
+        "code": "r.dbMetrics = r.d.Metrics()",
+        "why": "The write comes before the function starts the goroutines that use the field.",
+        "wrong": true
       }
     ]
   },
@@ -816,6 +838,13 @@
         "symbol": "(*Env).LANPing",
         "code": "body, _ := io.ReadAll(res.Body)",
         "why": "The function cancels the context directly after Do, and then reads the body. If the body is not in memory yet, the read fails, and the function ignores the error."
+      },
+      {
+        "rule": "wait-before-read",
+        "file": "tstest/mts/mts.go",
+        "symbol": "(*Server).RunInstance",
+        "code": "err := cmd.Wait()",
+        "why": "Wait closes the pipe while the goroutine can still read the last output of the command."
       }
     ]
   },
@@ -990,6 +1019,13 @@
         "code": "if _, ok := ar.alerts[alertID]; ok {",
         "wrong": true,
         "why": "Only the replay mode calls execRange (replayRule, rule.go:128). This mode does not start the groups that call exec, so the writes in exec do not run."
+      },
+      {
+        "rule": "wait-before-read",
+        "file": "apptest/app.go",
+        "symbol": "startApp",
+        "code": "err = cmd.Wait()",
+        "why": "Wait closes the pipe while the goroutine can still read the last output of the command."
       }
     ]
   }
