@@ -258,7 +258,7 @@ func (c *checker) answersItselfDepth(transport ssa.Value, depth int) bool {
 		case *ssa.Call:
 			callee := x.Call.StaticCallee()
 			if callee == nil || callee.Pkg != c.prog.SSA.Pkg || len(callee.Blocks) == 0 {
-				return false
+				return slices.ContainsFunc(x.Call.Args, wrapsLiteral)
 			}
 			found := false
 			for _, b := range callee.Blocks {
@@ -312,6 +312,27 @@ func (c *checker) answersItselfDepth(transport ssa.Value, depth int) bool {
 		}
 	}
 	return false
+}
+
+// wrapsLiteral reports whether v is a transport that runs a function literal:
+//
+//	debug := wrap(roundTripper(func(req *http.Request) (*http.Response, error) { ... }))
+//
+// The literal then supplies the response, and possibly keeps the original for its caller.
+func wrapsLiteral(v ssa.Value) bool {
+	for {
+		switch x := v.(type) {
+		case *ssa.MakeInterface:
+			v = x.X
+		case *ssa.ChangeType:
+			v = x.X
+		case *ssa.MakeClosure:
+			results := x.Fn.(*ssa.Function).Signature.Results()
+			return results.Len() == 2 && pointee(results.At(0).Type()) == "net/http.Response"
+		default:
+			return false
+		}
+	}
 }
 
 // isOwnType reports whether the package declares t, or the type that t

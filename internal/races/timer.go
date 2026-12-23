@@ -91,6 +91,16 @@ func (t *timer) isParked() bool {
 	return ok && d.Value != nil && d.Int64() >= int64(365*24*time.Hour)
 }
 
+// longDelay is a time in which a function certainly stores the timer that it made. The
+// functions of the runtime can stop a goroutine for a short time only.
+const longDelay = 10 * time.Second
+
+// isLong reports whether the timer fires after longDelay or more.
+func (t *timer) isLong() bool {
+	d, ok := t.delay.(*ssa.Const)
+	return ok && t.ctx == nil && d.Value != nil && d.Int64() >= int64(longDelay)
+}
+
 // storedTimer returns the timer of the goroutine g if access y stores the
 // result of the call that starts g, as in
 //

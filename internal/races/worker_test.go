@@ -598,6 +598,19 @@ func BadSameField(limit time.Duration, dial func(), other *client) *client {
 	return c
 }
 
+// GoodLong stores the timer a long time before it fires.
+func GoodLong(limit time.Duration) *client {
+	c := &client{limit: limit, dial: func() {}}
+	c.timer = time.AfterFunc(30*time.Minute, func() { c.connect() })
+	return c
+}
+
+func BadShort(limit time.Duration) *client {
+	c := &client{limit: limit, dial: func() {}}
+	c.timer = time.AfterFunc(time.Millisecond, func() { c.connect() }) // want "c.timer is written"
+	return c
+}
+
 func Bad(limit time.Duration, dial func()) *client {
 	c := &client{limit: limit}
 	c.timer = time.AfterFunc(c.limit, func() { c.connect() }) // want "c.timer is written"
