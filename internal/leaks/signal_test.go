@@ -541,6 +541,55 @@ func (s *service) GoodFlag() {
 	go s.loop()
 }
 
+func (s *service) BadLaterFlag(stop bool) {
+	s.running = true
+	if stop {
+		s.running = false
+	}
+	s.wg.Add(1)
+	go s.badLoop()
+}
+
+func (s *service) badLoop() {
+	if s.running {
+		defer s.wg.Done()
+	}
+	if _, err := work(); err != nil {
+		return // want "can return here without WaitGroup.Done"
+	}
+	work()
+}
+
+func BadOtherFlag(a, b *service) {
+	a.running = true
+	b.wg.Add(1)
+	go b.otherLoop()
+}
+
+func (s *service) otherLoop() {
+	if s.running {
+		defer s.wg.Done()
+	}
+	if _, err := work(); err != nil {
+		return // want "can return here without WaitGroup.Done"
+	}
+	work()
+}
+
+func BadNilCheck() {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		_, err := work()
+		if err != nil {
+			wg.Done()
+			return
+		}
+		check(err, "work") // want "can return here without WaitGroup.Done"
+	}()
+	wg.Wait()
+}
+
 type worker struct {
 	wg      sync.WaitGroup
 	running bool

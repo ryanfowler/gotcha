@@ -273,6 +273,14 @@ func (s *store) GoodAdvisoryLock(v any) error {
 	})
 }
 
+func (s *store) BadLateLock(v any) error {
+	return s.g.Transaction(func(tx *gorm.DB) error {
+		err := s.create(v) // want "while its transaction"
+		tx.Exec("SELECT pg_advisory_xact_lock(?)", 1)
+		return err
+	})
+}
+
 type nested struct{ *store }
 
 func (n *nested) BadNested(v any) error {

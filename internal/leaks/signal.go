@@ -262,7 +262,7 @@ func (c *checker) reportMissing(fn *ssa.Function, start *ssa.Go, goFn *ssa.Funct
 			nilEdges = append(nilEdges, edgesIfNil(goFn, goFn.Params[i])...)
 		}
 	}
-	skipped := append(nilEdges, edgesIfUnset(start, goFn)...)
+	skipped := slices.Concat(nilEdges, edgesIfUnset(start, goFn))
 	blocked := func(from, to *ssa.BasicBlock) bool { return slices.Contains(skipped, edge{from, to}) }
 	for _, b := range goFn.Blocks {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
@@ -317,44 +317,46 @@ func edgesIfNil(fn *ssa.Function, v ssa.Value) []edge {
 }
 
 // endsWithFailure reports whether the last call of the returning block b is a helper that
-// stops the program if its argument is an error, as in check(err). The path to this call is
-// then the path of the failure.
+// stops the program if its argument is an error, as in check(err). A path to this call is then
+// usually the path of a failure. This is not true if the code knows that the error is nil.
 func endsWithFailure(b *ssa.BasicBlock) bool {
 	for _, instr := range slices.Backward(b.Instrs) {
 		if call, ok := instr.(*ssa.Call); ok {
-			return stopsOnError(call.Call.StaticCallee())
+			return slices.ContainsFunc(stoppingErrors(call.Call.StaticCallee()), func(i int) bool {
+				err := call.Call.Args[i]
+				return !isNilConst(err) && nilSince(err, b) == nil
+			})
 		}
 	}
 	return false
 }
 
-// stopsOnError reports whether fn cannot return if one of its parameters is an error that
-// is not nil.
-func stopsOnError(fn *ssa.Function) bool {
+// stoppingErrors returns the indexes of the parameters of fn that are an error, and with which
+// fn cannot return if the error is not nil.
+func stoppingErrors(fn *ssa.Function) []int {
 	if fn == nil || len(fn.Blocks) == 0 {
-		return false
+		return nil
 	}
 	noReturn := func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
 		return ok && isNoReturnCall(call)
 	}
-	for _, param := range fn.Params {
+	var indexes []int
+	for i, param := range fn.Params {
 		if !isError(param.Type()) {
 			continue
 		}
 		nilEdges := edgesIfNil(fn, param)
-		if len(nilEdges) == 0 {
-			continue
-		}
 		blocked := func(from, to *ssa.BasicBlock) bool { return slices.Contains(nilEdges, edge{from, to}) }
-		if !slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		returns := slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
 			ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
 			return ok && !unreachableBlock(b) && reachesFromEntry(fn, ret, noReturn, blocked)
-		}) {
-			return true
+		})
+		if len(nilEdges) > 0 && !returns {
+			indexes = append(indexes, i)
 		}
 	}
-	return false
+	return indexes
 }
 
 // edgesIfUnset returns the edges that goFn takes only if a flag is false, and the starter
@@ -368,42 +370,57 @@ func stopsOnError(fn *ssa.Function) bool {
 //		}
 //	}()
 func edgesIfUnset(start *ssa.Go, goFn *ssa.Function) []edge {
-	set := make(map[*types.Var]bool)
-	for _, b := range start.Parent().Blocks {
-		for _, instr := range b.Instrs {
-			store, ok := instr.(*ssa.Store)
-			if !ok || !engine.Dominates(store, start) {
-				continue
-			}
-			if value, ok := store.Val.(*ssa.Const); ok && value.Value != nil && value.Value.Kind() == constant.Bool {
-				if field, ok := fieldAt(store.Addr); ok {
-					set[field] = constant.BoolVal(value.Value)
-				}
-			}
-		}
-	}
 	var edges []edge
 	for _, b := range goFn.Blocks {
 		branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
 		if !ok {
 			continue
 		}
-		if load, ok := branch.Cond.(*ssa.UnOp); ok && load.Op == token.MUL {
-			if field, ok := fieldAt(load.X); ok && set[field] {
-				edges = append(edges, edge{b, b.Succs[1]})
-			}
+		load, ok := branch.Cond.(*ssa.UnOp)
+		if !ok || load.Op != token.MUL {
+			continue
+		}
+		if flag, ok := load.X.(*ssa.FieldAddr); ok && len(storesTo(goFn, flag, nil)) == 0 && isSetBefore(start, flag) {
+			edges = append(edges, edge{b, b.Succs[1]})
 		}
 	}
 	return edges
 }
 
-// fieldAt returns the field with the address addr.
-func fieldAt(addr ssa.Value) (*types.Var, bool) {
-	field, ok := addr.(*ssa.FieldAddr)
-	if !ok {
-		return nil, false
+// isSetBefore reports whether flag, a field that the goroutine uses, is always true at start: one
+// store always runs before start, and each store that can run before it gives true.
+func isSetBefore(start *ssa.Go, flag *ssa.FieldAddr) bool {
+	always := false
+	for _, store := range storesTo(start.Parent(), flag, start) {
+		if !engine.MayPrecede(store, start, nil) {
+			continue
+		}
+		value, ok := store.Val.(*ssa.Const)
+		if !ok || value.Value == nil || !constant.BoolVal(value.Value) {
+			return false
+		}
+		always = always || engine.Dominates(store, start)
 	}
-	return engine.FieldVar(field)
+	return always
+}
+
+// storesTo returns the stores in fn to the bool field at addr. If start is not nil, addr is in
+// the function that start runs, and fn is the starter.
+func storesTo(fn *ssa.Function, addr *ssa.FieldAddr, start *ssa.Go) []*ssa.Store {
+	object := groupOf(addr.X, start)
+	var stores []*ssa.Store
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			store, ok := instr.(*ssa.Store)
+			if !ok {
+				continue
+			}
+			if to, ok := store.Addr.(*ssa.FieldAddr); ok && to.Field == addr.Field && groupOf(to.X, nil) == object {
+				stores = append(stores, store)
+			}
+		}
+	}
+	return stores
 }
 
 // sameConditions reports whether the wait runs whenever the code after the start of
