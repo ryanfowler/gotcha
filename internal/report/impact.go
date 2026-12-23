@@ -202,6 +202,7 @@ var ruleImpacts = map[string]ruleImpact{
 	RuleCommitError:        {ConsequenceWrong, "The commit fails, for example because of a lost connection or a conflict.", "The changes of the transaction are important."},
 	RuleStaleError:         {ConsequenceWrong, "The call before the check fails.", "The call can fail."},
 	RuleNilError:           {ConsequenceWrong, "The function finds the failure that this branch examines.", "The caller must know about the failure."},
+	RuleOnceError:          {ConsequenceWrong, "The first call fails, and other code calls the function again.", "The program calls the function again after a failure."},
 	RuleUnflushedWriter:    {ConsequenceWrong, "The function takes the path to the marked statement.", "The writer keeps a part of the data until Close or Flush."},
 	RuleWaitBeforeRead:     {ConsequenceWrong, "The command ends while the pipe still contains output.", "The program needs all the output of the command."},
 	RuleSpinAfterDone:      {ConsequenceLeak, "The context ends, or other code closes the channel, while the loop runs.", "No other case stops the loop at this time."},

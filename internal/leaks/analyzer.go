@@ -27,6 +27,7 @@
 //   - unchecked-commit-error: the code ignores the error of the commit of a transaction;
 //   - stale-error-check: a check examines an old error, and not the error of the last call;
 //   - nil-error-return: a function finds a failure, and returns an error that is nil;
+//   - lost-once-error: only the first caller gets the error of a sync.Once;
 //   - unflushed-writer: the code reads a buffer before its writer is complete;
 //   - wait-before-read: a function waits for a command before it has all the output;
 //   - spin-after-done: a loop sees the end of a context, and does not stop;
@@ -107,6 +108,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"unchecked-commit-error: the code ignores the error of the commit of a transaction.\n" +
 			"stale-error-check: a check examines an old error, and not that of the last call.\n" +
 			"nil-error-return: a function finds a failure, and returns an error that is nil.\n" +
+			"lost-once-error: only the first caller gets the error of a sync.Once.\n" +
 			"unflushed-writer: the code reads a buffer before its writer is complete.\n" +
 			"wait-before-read: a function waits for a command before it has all the output.\n" +
 			"spin-after-done: a loop sees the end of a context, and does not stop.\n" +
@@ -170,6 +172,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleNilError) {
 				c.checkNilErrors()
+			}
+			if cfg.enabled(report.RuleOnceError) {
+				c.checkOnceErrors()
 			}
 			if cfg.enabled(report.RuleUnflushedWriter) {
 				c.checkFlushes()

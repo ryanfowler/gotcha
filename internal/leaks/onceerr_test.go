@@ -1,0 +1,120 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// TestOnceError checks the error of a sync.Once that later callers do not get.
+func TestOnceError(t *testing.T) {
+	runRule(t, report.RuleOnceError, `package p
+
+import (
+	"errors"
+	"os"
+	"sync"
+)
+
+var (
+	once   sync.Once
+	shared *os.File
+	failed error
+)
+
+func Bad() (*os.File, error) {
+	var err error
+	once.Do(func() { // want "the closure stores its error in a local variable at p.go:18, and it runs only one time; if it fails, the next caller of Bad gets a nil error"
+		shared, err = os.Open("a")
+	})
+	return shared, err
+}
+
+func BadInit(path string) (err error) {
+	once.Do(func() { // want "the next caller of BadInit gets a nil error"
+		shared, err = os.Open(path)
+		if err != nil {
+			err = errors.Join(err)
+		}
+	})
+	return err
+}
+
+type cache struct {
+	once sync.Once
+	file *os.File
+	err  error
+}
+
+func (c *cache) BadGet() (*os.File, error) {
+	var err error
+	c.once.Do(func() { // want "the next caller of BadGet gets a nil error"
+		c.file, err = os.Open("a")
+	})
+	return c.file, err
+}
+
+func (c *cache) GoodGet() (*os.File, error) {
+	c.once.Do(func() {
+		c.file, c.err = os.Open("a")
+	})
+	return c.file, c.err
+}
+
+func GoodGlobal() (*os.File, error) {
+	once.Do(func() {
+		shared, failed = os.Open("a")
+	})
+	return shared, failed
+}
+
+func (c *cache) GoodNil() (*os.File, error) {
+	var err error
+	c.once.Do(func() {
+		c.file, err = os.Open("a")
+	})
+	if c.file == nil {
+		return nil, errors.New("no file")
+	}
+	return c.file, err
+}
+
+// GoodClose does nothing the second time.
+func (c *cache) GoodClose() error {
+	var err error
+	c.once.Do(func() { err = c.file.Close() })
+	return err
+}
+
+func GoodFlag() (*os.File, error) {
+	var err error
+	ran := false
+	once.Do(func() {
+		ran = true
+		shared, err = os.Open("a")
+	})
+	if !ran {
+		return shared, failed
+	}
+	return shared, err
+}
+
+func GoodNew() (*cache, error) {
+	var err error
+	c := &cache{}
+	c.once.Do(func() { c.file, err = os.Open("a") })
+	return c, err
+}
+
+func GoodLocal(paths []string) error {
+	var first sync.Once
+	var err error
+	for _, path := range paths {
+		if e := os.Remove(path); e != nil {
+			first.Do(func() { err = e })
+		}
+	}
+	return err
+}
+`)
+}

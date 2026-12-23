@@ -68,6 +68,7 @@ const (
 	RuleCommitError         = "unchecked-commit-error"
 	RuleStaleError          = "stale-error-check"
 	RuleNilError            = "nil-error-return"
+	RuleOnceError           = "lost-once-error"
 	RuleUnflushedWriter     = "unflushed-writer"
 	RuleSpinAfterDone       = "spin-after-done"
 	RuleBusyWait            = "busy-wait"
@@ -258,6 +259,9 @@ var Rules = []RuleInfo{
 	{RuleNilError, ModuleLeaks, SeverityError,
 		"Return of an error that is nil after a failure",
 		"The function finds a failure, such as a wrong status of a response or a different error, and returns the variable of an earlier error. That error is always nil here, because the code examined it before. The caller thus sees a success with an empty result. It can then lose data, or panic because a pointer is nil. Return a new error that describes the failure, or the error of the check.", OnRequest},
+	{RuleOnceError, ModuleLeaks, SeverityError,
+		"Error of a sync.Once that only the first caller gets",
+		"A sync.Once runs its function one time, also if the function fails. The closure stores its error in a local variable, so only the first caller gets it. Each later caller gets a nil error together with a value that is not ready, such as a nil pointer. Store the error in a variable next to the sync.Once, or use sync.OnceValues, which gives the same result to each caller.", OnRequest},
 	{RuleUnflushedWriter, ModuleLeaks, SeverityError,
 		"Buffer that the code reads before its writer is complete",
 		"A writer that compresses data, makes an archive or a form, or collects small writes keeps the last part of the data until Close or Flush. The code reads the buffer before this call, so the data is not complete. A frequent cause is a deferred Close: it runs after the return statement reads the buffer. Call Close or Flush, examine its error, and then read the buffer.", OnRequest},
