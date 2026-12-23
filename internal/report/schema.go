@@ -243,7 +243,7 @@ var Rules = []RuleInfo{
 		"If the call fails, it gives nil and an error. The code uses the value before it examines the error, or ignores the error, for example in defer resp.Body.Close(). A method or a field of nil then causes a panic. Move the use after the error check.", ByDefault},
 	{RuleUseAfterError, ModuleLeaks, SeverityError,
 		"Nil result of a call that the code uses after an error",
-		"The code examines the error of a call, but continues after it. For example, it writes the error to a log and does not return, or it handles only os.IsNotExist. The result of the call is then nil, and a method or a field of nil causes a panic. Return, or stop, if the error is not nil.", OnRequest},
+		"The code examines the error of a call, but continues after it. For example, it writes the error to a log and does not return, or it handles only os.IsNotExist. The result of the call is then nil, and a method or a field of nil causes a panic. Return, or stop, if the error is not nil.", ByDefault},
 	{RuleAfterCancel, ModuleLeaks, SeverityError,
 		"Response, result set, or stream that the code uses after the end of its context",
 		"The body of a response, a result set, a transaction, or a stream works only while the context of its call is alive. The function cancels the context, often in a defer statement, and then uses the value or returns it. A read then fails with the error of the context. Read all the data before the function returns, or give the cancel function to the caller. The code can appear to work if the data is small. The same occurs if the function starts a goroutine with the context, and then returns: call the cancel function in the goroutine.", ByDefault},

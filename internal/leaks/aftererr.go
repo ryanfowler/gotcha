@@ -93,13 +93,13 @@ func (c *checker) checkUseAfterError(fn *ssa.Function, call *ssa.Call, what stri
 			consequence = "this call then panics when the function returns"
 		}
 		check := branch.(*ssa.If).Cond.Pos()
-		why, label := "the code continues after the error at "+c.at(check), "the code examines the error here, and continues"
+		why, label := "this code also runs if the check at "+c.at(check)+" finds an error", "the code examines the error here"
 		if step.partial {
-			why, label = "the check at "+c.at(check)+" is only for one error", "the code examines only one error here"
+			why, label = "the check at "+c.at(check)+" is for only one error", "the code examines only one error here"
 		}
 		c.emit(fn, report.RuleUseAfterError, pos, engine.Frame(fn).RelString(c.pass.Pkg),
-			"the "+what+" is used after an error",
-			fmt.Sprintf("the %s from %s is nil if the call fails, and %s; %s; return if the error is not nil", what, calleeOf(&call.Call).Name(), consequence, why),
+			"the "+what+" is used although the call failed",
+			fmt.Sprintf("the %s from %s is nil if the call fails, and %s; %s; do not use it if the error is not nil", what, calleeOf(&call.Call).Name(), consequence, why),
 			[]report.Evidence{
 				{Pos: call.Pos(), Label: "the call gives the " + what + " and an error here"},
 				{Pos: check, Label: label},

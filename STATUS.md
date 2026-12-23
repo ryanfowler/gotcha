@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 224 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 238 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -16,8 +16,8 @@ code near zero.
   `use-before-error-check`, `reply-after-error`, `header-after-reply`,
   `unchecked-iteration-error`, `unchecked-commit-error`, `stale-error-check`,
   `nil-error-return`, `short-read`, `wait-before-read`, `lost-once-error`, `missing-signal`,
-  `use-after-cancel`, `request-use-after-return`, `wait-with-lock`, and `nil-error-use` also run
-  by default. The other opt-in rules stay opt-in.
+  `use-after-cancel`, `request-use-after-return`, `wait-with-lock`, `nil-error-use`, and `use-after-error` also
+  run by default. The other opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -30,7 +30,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 224 |
+| Default findings in the reviewed projects | 238 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -710,7 +710,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Fifteen more rules now also run by default:
+Sixteen more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -774,6 +774,17 @@ Fifteen more rules now also run by default:
   failed type assertion. For a call of `err.Error()`, an empty result is sufficient too. The rules
   `nil-error-use` and `nil-error-return` ignore the status of a client that examines the status
   itself, such as `github.Response`.
+- `use-after-error`: the code examines the error of a call and still uses the nil result. It logs
+  the error and continues, or it examines only one error, as in
+  `if os.IsNotExist(err) { return false }` and then `return !info.IsDir()`. `os.Stat` can also fail
+  because a permission is missing, and the call of `IsDir` then panics. The rule has 138 findings
+  from 111 of the first 131 projects of a code search, and 14 in 8 of the reviewed projects. All
+  are true, but the failure in one of them (`NewClient` of minio) is not probable. Most findings
+  of the code search are copies of one function, `fileExists`. The
+  first version also had 4 findings in correct code (kubernetes, moby 2, vault): a helper of a
+  test that stops for the error, and a second check of the same error. Both patterns got a
+  correction. Examples of real defects are the kubelet, the pipe of the test program of tailscale,
+  and the notification of nsqadmin.
 - `short-read`: the code ignores the number of bytes that `Read` gives, and uses the complete
   buffer. A network connection, a decompressor, and a `bufio.Reader` can give only a part of the
   data. On 124 projects of the earlier first runs that contain such a call, the first version had 64 findings
@@ -864,10 +875,12 @@ These rules of this work are opt-in:
   findings, and all are real defects (2 in clickhouse-backup, and 1 each in go-hass-agent,
   venus, kubernetes, and Tangentry of the sixteenth first run). The same analysis now also finds more calls for `shutdown-without-wait`.
 - `unflushed-writer`: the code reads a buffer before the writer that fills it is complete, as in
-  `defer zw.Close()` and then `return buf.Bytes()`. On 45 projects of the earlier first runs that
-  contain a similar pattern, it has 4 findings that are real defects: the package index of apko, an
-  export of one-mcp, a form of aidea-server, and an archive of rack. 2 findings were in correct code
-  (agent and apko), and both patterns got a correction. The rule no longer reports code that writes the last boundary of a multipart message itself
+  `defer zw.Close()` and then `return buf.Bytes()`. A code search and the earlier first runs gave
+  6 real defects in 4 projects (rack, jenkins-cli, opensecurity, go-nopain). The first version also
+  reported `return &buf` after `defer zw.Close()`. That code is correct: the deferred call runs
+  before the caller reads the buffer. An earlier review counted three such findings (apko, one-mcp,
+  aidea-server) as real defects by mistake, and the code search gave about 23 more. The rule now
+  ignores this pattern, and also code that writes the last boundary of a multipart message itself
   (suno2api-go).
 - `shadowed-error`: a function returns an error variable that is always nil, and an inner variable
   with the same name keeps the failure. The corpus has no such finding. On the first unseen

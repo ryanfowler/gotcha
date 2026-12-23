@@ -269,7 +269,8 @@ func (w *bufferedWriter) earlyRead() ssa.Instruction {
 	return nil
 }
 
-// reads reports whether an instruction reads all of the buffer, or gives it to the caller.
+// reads reports whether an instruction reads all of the buffer, or gives it to the caller. The
+// caller gets a pointer to the buffer, and reads it after the deferred calls.
 func (w *bufferedWriter) reads(instr ssa.Instruction, buffer ssa.Value) bool {
 	isBuffer := func(v ssa.Value) bool {
 		if boxed, ok := v.(*ssa.MakeInterface); ok {
@@ -279,6 +280,9 @@ func (w *bufferedWriter) reads(instr ssa.Instruction, buffer ssa.Value) bool {
 	}
 	switch x := instr.(type) {
 	case *ssa.Return:
+		if w.deferred != nil {
+			return false
+		}
 		for i := range x.Results {
 			if isBuffer(engine.ReturnedValue(x, i)) {
 				return true

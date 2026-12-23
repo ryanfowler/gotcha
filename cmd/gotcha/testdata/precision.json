@@ -9,6 +9,13 @@
         "symbol": "getKey",
         "code": "fp, err := os.Open(path)",
         "why": "The function reads the file and returns. No code closes the file."
+      },
+      {
+        "rule": "use-after-error",
+        "file": "table/table.go",
+        "symbol": "(*Table).VerifyChecksum",
+        "code": "t.Filename(), i, b.offset)",
+        "why": "block gives a nil block with some errors; the error message reads b.offset"
       }
     ]
   },
@@ -229,6 +236,13 @@
         "symbol": "(*HTTPHandlers).OperatorRaftTransferLeader",
         "code": "return nil, HTTPError{StatusCode: http.StatusNotFound, Reason: fmt.Sprintf(\"Failed to transfer Leader: %s\", err.Error())}",
         "why": "If the transfer has no success and no error, err is nil. The call err.Error() then panics."
+      },
+      {
+        "rule": "use-after-error",
+        "file": "agent/config/file_watcher.go",
+        "symbol": "(*fileWatcher).isWatched",
+        "code": "if os.IsNotExist(err) || (!stat.IsDir() && stat.Mode()&os.ModeSymlink == 0) {",
+        "why": "os.Stat can fail for a different reason, such as a missing permission; the FileInfo is then nil"
       }
     ]
   },
@@ -556,6 +570,27 @@
         "symbol": "dialHTTP",
         "code": "return \"\", err",
         "why": "If ReadAll fails, the inner variable err keeps the error. The function returns the outer err, which is nil, with an empty string."
+      },
+      {
+        "rule": "use-after-error",
+        "file": "pkg/kubelet/kubelet.go",
+        "symbol": "(*Kubelet).HandlePodUpdates",
+        "code": "if !matchResult.IsMatch {",
+        "why": "the code only logs the error of the call and then uses the nil result"
+      },
+      {
+        "rule": "use-after-error",
+        "file": "test/e2e/apps/deployment.go",
+        "symbol": "failureTrap",
+        "code": "options := metav1.ListOptions{LabelSelector: selector.String()}",
+        "why": "the code only logs the error of the call and then uses the nil result"
+      },
+      {
+        "rule": "use-after-error",
+        "file": "test/e2e/storage/non_graceful_node_shutdown.go",
+        "symbol": "init",
+        "code": "if len(nodeList.Items) < 2 {",
+        "why": "the code only logs the error of the call and then uses the nil result"
       }
     ]
   },
@@ -730,6 +765,27 @@
         "symbol": "(*Config).GetValidatedDNWithGroups",
         "code": "return nil, nil, fmt.Errorf(\"Unable to find user DN: %w\", err)",
         "why": "The code already examined the error, so it is nil here. The text of the new error ends with %!w(<nil>). The condition of the if statement needs a nil error."
+      },
+      {
+        "rule": "use-after-error",
+        "file": "cmd/site-replication.go",
+        "symbol": "(*SiteReplicationSys).PeerPolicyMappingHandler",
+        "code": "entityName = foundGroupDN.NormDN",
+        "why": "the code only logs the error of the call and then uses the nil result"
+      },
+      {
+        "rule": "use-after-error",
+        "file": "cmd/site-replication.go",
+        "symbol": "(*SiteReplicationSys).PeerPolicyMappingHandler",
+        "code": "entityName = foundUserDN.NormDN",
+        "why": "the code only logs the error of the call and then uses the nil result"
+      },
+      {
+        "rule": "use-after-error",
+        "file": "internal/rest/client.go",
+        "symbol": "NewClient",
+        "code": "u.Host = removeEmptyPort(u.Host)",
+        "why": "the client only becomes offline if url.Parse fails, and the code then uses the nil URL; the failure is not probable, because the text comes from a URL"
       }
     ]
   },
@@ -853,7 +909,16 @@
   },
   "nsq": {
     "url": "https://github.com/nsqio/nsq",
-    "commit": "85cf10c09c6c3c86160d6f0eb156f62d0efc1648"
+    "commit": "85cf10c09c6c3c86160d6f0eb156f62d0efc1648",
+    "findings": [
+      {
+        "rule": "use-after-error",
+        "file": "nsqadmin/nsqadmin.go",
+        "symbol": "(*NSQAdmin).handleAdminActions",
+        "code": "if err := resp.Body.Close(); err != nil {",
+        "why": "the code only logs the error of the call and then uses the nil result"
+      }
+    ]
   },
   "pebble": {
     "url": "https://github.com/cockroachdb/pebble",
@@ -1355,6 +1420,13 @@
         "symbol": "(*ConsensusIPPool).markLastUsed",
         "code": "log.Printf(\"markLastUsed: error returned from state machine: %v\", err)",
         "why": "The code examines result.Err, but the log gets err, which is nil here."
+      },
+      {
+        "rule": "use-after-error",
+        "file": "cmd/testwrapper/testwrapper.go",
+        "symbol": "runTests",
+        "code": "defer r.Close()",
+        "why": "the code only logs the error of the call and then closes the nil pipe"
       }
     ]
   },
@@ -1633,6 +1705,34 @@
         "symbol": "(*Core).walkKvSecrets",
         "code": "c.logger.Error(\"failed to get metadata for KVv2 secret\", \"path\", fullPath, \"error\", err)",
         "why": "The code examines callBackErr, but the log gets err, which is nil here."
+      },
+      {
+        "rule": "use-after-error",
+        "file": "builtin/logical/aws/rotation.go",
+        "symbol": "(*backend).rotateCredential",
+        "code": "return false, fmt.Errorf(\"failed to pop from queue for role %q: %w\", item.Key, err)",
+        "why": "Pop gives a nil item with each error; the message for an error that is not ErrEmpty reads item.Key"
+      },
+      {
+        "rule": "use-after-error",
+        "file": "builtin/logical/pki/path_intermediate.go",
+        "symbol": "(*backend).pathGenerateIntermediate",
+        "code": "if (entries.DeltaCRLDistributionPoints != nil && len(entries.DeltaCRLDistributionPoints) > 0) &&",
+        "why": "the code examines err only together with a different condition and then reads the fields of the nil entries"
+      },
+      {
+        "rule": "use-after-error",
+        "file": "builtin/logical/pki/path_roles.go",
+        "symbol": "validateRole",
+        "code": "issuerKeyType := strings.ToLower(issuerCertificate.PublicKeyAlgorithm.String())",
+        "why": "the code keeps a warning about the error and then uses the nil certificate"
+      },
+      {
+        "rule": "use-after-error",
+        "file": "builtin/logical/rabbitmq/path_role_create.go",
+        "symbol": "(*backend).pathCredsRead",
+        "code": "if !isIn200s(resp.StatusCode) {",
+        "why": "the code only logs the error of the call and then uses the nil result"
       }
     ]
   },

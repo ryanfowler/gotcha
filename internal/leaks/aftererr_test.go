@@ -24,7 +24,7 @@ func BadLog(url string) ([]byte, error) {
 	if err != nil {
 		log.Println(err)
 	}
-	defer resp.Body.Close() // want "the response from Get is nil if the call fails, and this code then panics; the code continues after the error at p.go:15"
+	defer resp.Body.Close() // want "the response from Get is nil if the call fails, and this code then panics; this code also runs if the check at p.go:15 finds an error"
 	return io.ReadAll(resp.Body)
 }
 
@@ -33,7 +33,7 @@ func BadExists(name string) bool {
 	if os.IsNotExist(err) {
 		return false
 	}
-	return !info.IsDir() // want "the file information from Stat is nil if the call fails, and this code then panics; the check at p.go:24 is only for one error"
+	return !info.IsDir() // want "the file information from Stat is nil if the call fails, and this code then panics; the check at p.go:24 is for only one error"
 }
 
 func BadExistsNew(name string) bool {
@@ -41,7 +41,7 @@ func BadExistsNew(name string) bool {
 	if errors.Is(err, os.ErrNotExist) {
 		return false
 	}
-	return !info.IsDir() // want "only for one error"
+	return !info.IsDir() // want "for only one error"
 }
 
 func BadMissing(name string) (int64, error) {
@@ -49,7 +49,7 @@ func BadMissing(name string) (int64, error) {
 	if err != nil && !os.IsNotExist(err) {
 		return 0, err
 	}
-	return info.Size(), nil // want "only for one error"
+	return info.Size(), nil // want "for only one error"
 }
 
 func BadRows(db *sql.DB) {
