@@ -228,11 +228,13 @@ type checker struct {
 	reassigned        map[engine.FieldKey]bool
 	reassignedGlobals map[*ssa.Global]bool
 
-	flows       map[*ssa.Function]*flow
-	summaries   map[summaryKey]*summary
-	contexts    map[*ssa.Function]int              // the number of contexts of each function in summaries
-	sameResults map[*ssa.Function]*engine.Location // see sameResult
-	meter       *meter                             // nil if the measurement is off; see silence.go
+	flows     map[*ssa.Function]*flow
+	summaries map[summaryKey]*summary
+	contexts  map[*ssa.Function]int // the number of contexts of each function in summaries
+	// refinedContexts is the same for refinedSummaries.
+	refinedContexts map[*ssa.Function]int
+	sameResults     map[*ssa.Function]*engine.Location // see sameResult
+	meter           *meter                             // nil if the measurement is off; see silence.go
 	// looseGlobals and looseFields are filled by findLooseCells.
 	looseGlobals     map[*ssa.Global]bool
 	looseFields      map[engine.FieldKey]bool

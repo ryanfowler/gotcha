@@ -673,10 +673,10 @@ llm-d-router, scenarigo, rdpgw, rush). A default run does not report them, becau
 the whole program does not support them.
 
 An eighteenth first run used 200 other projects, with all the present default rules. The analysis gave a
-report for 185 of them. The default rules have 527 findings in 94 projects. The review covered all the
-findings of the rare rules and samples of the frequent ones: `unchecked-iteration-error` (139),
-`resource-leak` (119), `use-before-error-check` (37), and `http-body-leak` (34). It found 2 findings in
-correct code:
+report for 185 of them. The default rules have 527 findings in 94 projects. The review covered the
+findings of the rare rules, and samples of the frequent ones. One example is `unchecked-iteration-error`: it
+has 139 findings in 23 projects, and the sample has one finding of each project. The review found
+2 findings in correct code:
 
 - `overwritten-element`: a loop stores the same object again under the same key (go-crypto). The rule now
   examines if the key can change. This pattern got a correction.

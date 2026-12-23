@@ -257,7 +257,7 @@ func prependCalls(via, existing []token.Pos) []token.Pos {
 const maxContexts = 128
 
 // summary returns the summary of a function in a context. If the function already has maxContexts
-// contexts, the summary does not know the callbacks. It returns
+// contexts, the summary does not know the callbacks, and thus has no accesses of theirs. It returns
 // nil for a function without a body, and for one whose summary is in
 // progress, which happens on a recursive call.
 func (c *checker) summary(fn *ssa.Function, ctx context) *summary {
@@ -395,9 +395,9 @@ func (s *summary) inheritTruncation(inner *summary) {
 // the cached summaries used for fact export.
 func (c *checker) refineSummary(fn *ssa.Function, ctx context) *summary {
 	saved, contexts := c.summaries, c.contexts
-	c.contexts = make(map[*ssa.Function]int)
 	if c.refinedSummaries == nil {
 		c.refinedSummaries = make(map[summaryKey]*summary, len(saved))
+		c.refinedContexts = make(map[*ssa.Function]int)
 	}
 	for k, v := range saved {
 		if v != nil && !v.localTruncatedAccesses && !v.localTruncatedSpawns {
@@ -410,7 +410,7 @@ func (c *checker) refineSummary(fn *ssa.Function, ctx context) *summary {
 	if prev := c.refinedSummaries[key]; prev != nil && prev == saved[key] {
 		delete(c.refinedSummaries, key)
 	}
-	c.summaries = c.refinedSummaries
+	c.summaries, c.contexts = c.refinedSummaries, c.refinedContexts
 	c.refined = true
 	defer func() {
 		c.summaries, c.contexts = saved, contexts

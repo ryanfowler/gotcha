@@ -62,12 +62,15 @@ func (c *checker) checkCopy(fn *ssa.Function, variable *ssa.Alloc) {
 	}
 }
 
-// isEmpty reports whether v is nil, a zero value, or a slice without elements. A write of it often only
+// isEmpty reports whether v is nil, or a slice without elements. A write of it often only
 // releases memory.
 func isEmpty(v ssa.Value) bool {
 	switch x := v.(type) {
 	case *ssa.Const:
 		return x.Value == nil
+	case *ssa.MakeSlice:
+		length, ok := x.Len.(*ssa.Const)
+		return ok && length.Int64() == 0
 	case *ssa.Slice:
 		array, ok := x.X.(*ssa.Alloc)
 		if !ok {

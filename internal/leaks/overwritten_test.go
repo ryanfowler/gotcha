@@ -247,6 +247,32 @@ func GoodSameKey(rows *sql.Rows, p *packet, all map[string]*user) {
 	}
 }
 
+func GoodFixedKey(rows *sql.Rows, all map[string]*user) {
+	p := &packet{id: "fixed"}
+	u := &user{}
+	for rows.Next() {
+		rows.Scan(&u.id)
+		all[p.id] = u
+	}
+}
+
+func BadScannedKey(rows *sql.Rows, p *packet, all map[string]*user) {
+	u := &user{}
+	for rows.Next() {
+		rows.Scan(&p.id, &u.name)
+		all[p.id] = u // want "stores it in a map"
+	}
+}
+
+func BadElementKey(rows *sql.Rows, keys []string, all map[string]*user) {
+	u := &user{}
+	for rows.Next() {
+		rows.Scan(&u.id)
+		keys[0] += "x"
+		all[keys[0]] = u // want "stores it in a map"
+	}
+}
+
 func BadOwnKey(rows *sql.Rows, all map[string]*user) {
 	u := &user{}
 	for rows.Next() {
