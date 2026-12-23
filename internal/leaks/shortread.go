@@ -106,7 +106,31 @@ func isStream(reader ssa.Value) bool {
 		}
 		break
 	}
-	return streams[typeName(from.Type())] && !randomSource.MatchString(nameOf(from)) && !isPacketConn(from)
+	return streams[typeName(from.Type())] && !randomSource.MatchString(nameOf(from)) && !isPacketConn(from) && !isFirstRead(from)
+}
+
+// isFirstRead reports whether a bufio.Reader reads from a file or from memory, and the code
+// uses it only one time. This read has no earlier data in the buffer that can make it short.
+func isFirstRead(reader ssa.Value) bool {
+	made, ok := reader.(*ssa.Call)
+	if !ok || len(made.Call.Args) == 0 {
+		return false
+	}
+	callee := calleeOf(&made.Call)
+	if callee == nil || !strings.HasPrefix(callee.FullName(), "bufio.NewReader") {
+		return false
+	}
+	from, ok := origin(made.Call.Args[0]).(*ssa.MakeInterface)
+	if !ok || streams[typeName(from.X.Type())] {
+		return false
+	}
+	uses := 0
+	for _, ref := range *made.Referrers() {
+		if _, debug := ref.(*ssa.DebugRef); !debug {
+			uses++
+		}
+	}
+	return uses == 1
 }
 
 // nameOf returns the name of the variable or the function that gives a reader, or "".

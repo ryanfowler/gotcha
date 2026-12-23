@@ -113,6 +113,23 @@ func GoodFile(f *os.File) []byte {
 	return buf
 }
 
+func GoodFirstRead(f *os.File) []byte {
+	buf := make([]byte, 8)
+	r := bufio.NewReader(f)
+	r.Read(buf)
+	return buf
+}
+
+func BadSecondRead(f *os.File) []byte {
+	buf := make([]byte, 8)
+	r := bufio.NewReader(f)
+	if _, err := r.ReadString(' '); err != nil {
+		return nil
+	}
+	r.Read(buf) // want "can fill only a part of the buffer"
+	return buf
+}
+
 func GoodRandom(rand io.Reader) []byte {
 	buf := make([]byte, 8)
 	rand.Read(buf)
