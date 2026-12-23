@@ -48,8 +48,8 @@ func (c *checker) checkCopy(fn *ssa.Function, variable *ssa.Alloc) {
 	}
 	resets := func(instr ssa.Instruction) bool { return instr == uses.copies[0] }
 	for _, write := range uses.writes {
-		if value, ok := write.Val.(*ssa.Const); ok && value.Value == nil {
-			continue // the code only releases memory
+		if isEmpty(write.Val) || keepsValue(write) {
+			continue
 		}
 		read := false
 		for _, use := range uses.reads {
@@ -60,6 +60,33 @@ func (c *checker) checkCopy(fn *ssa.Function, variable *ssa.Alloc) {
 			return
 		}
 	}
+}
+
+// isEmpty reports whether v is nil, a zero value, or a slice without elements. A write of it often only
+// releases memory.
+func isEmpty(v ssa.Value) bool {
+	switch x := v.(type) {
+	case *ssa.Const:
+		return x.Value == nil
+	case *ssa.Slice:
+		array, ok := x.X.(*ssa.Alloc)
+		if !ok {
+			return false
+		}
+		t, ok := array.Type().(*types.Pointer).Elem().Underlying().(*types.Array)
+		return ok && t.Len() == 0
+	}
+	return false
+}
+
+// keepsValue reports whether write gives a field the value that the field already has:
+//
+//	files := item.files
+//	sort.Strings(files)
+//	item.files = files
+func keepsValue(write *ssa.Store) bool {
+	load, ok := write.Val.(*ssa.UnOp)
+	return ok && load.Op == token.MUL && pathOf(load.X) == pathOf(write.Addr)
 }
 
 // structUses are the instructions that use a struct variable.

@@ -149,6 +149,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 				pairs:       make(map[[2]token.Pos]bool),
 				flows:       make(map[*ssa.Function]*flow),
 				summaries:   make(map[summaryKey]*summary),
+				contexts:    make(map[*ssa.Function]int),
 				sameResults: make(map[*ssa.Function]*engine.Location),
 				meter:       newMeter(cfg),
 				reached:     make(map[summaryKey]map[*ssa.Function]bool),
@@ -229,6 +230,7 @@ type checker struct {
 
 	flows       map[*ssa.Function]*flow
 	summaries   map[summaryKey]*summary
+	contexts    map[*ssa.Function]int              // the number of contexts of each function in summaries
 	sameResults map[*ssa.Function]*engine.Location // see sameResult
 	meter       *meter                             // nil if the measurement is off; see silence.go
 	// looseGlobals and looseFields are filled by findLooseCells.

@@ -62,6 +62,20 @@ func GoodPart(items []item) {
 	}
 }
 
+func GoodSame(items []item) {
+	for _, it := range items {
+		tags := it.tags
+		tags[0] = ""
+		it.tags = tags
+	}
+}
+
+func GoodEmpty(items []item) {
+	for _, it := range items {
+		it.tags = []string{}
+	}
+}
+
 func GoodKey(items map[size]int) {
 	for key := range items {
 		key.width = 0
