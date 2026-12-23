@@ -412,3 +412,81 @@ func Serve` + typ + `(in []int) { (&` + typ + `{}).serve(in) }
 	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
 	analysistest.Run(t, dir, diagOnly(a), "p")
 }
+
+// TestRunsOnce checks a flag that permits only one start of a goroutine.
+func TestRunsOnce(t *testing.T) {
+	src := func(name, vars, guard, more string) string {
+		return `
+type ` + name + ` struct{ id int }
+
+func (t *` + name + `) run() {
+	t.id = len(names)
+	go func() { println(t.id) }()
+}
+
+type ` + name + `Flag struct{ started bool }
+
+` + vars + `
+
+func ` + name + `Serve(t *` + name + `, f *` + name + `Flag, in []*` + name + `Flag) {
+	for _, n := range in {
+		if n == nil {
+			continue
+		}
+		` + guard + `
+			t.run()
+		}
+	}
+}
+
+func Call` + name + `() { ` + name + `Serve(&` + name + `{}, &` + name + `Flag{}, nil) }
+` + more
+	}
+	bad := func(s string) string {
+		return strings.Replace(s, "t.id = len(names)", "t.id = len(names) // want \"t.id is written\"", 1)
+	}
+	field := "if !f.started {\n\t\t\tf.started = true"
+	global := func(name string) string { return "if " + name + " == false {\n\t\t\t" + name + " = true" }
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": "package p\n\nvar names []string\n" +
+			src("field", "", field, "") +
+			src("global", "var isStart bool", global("isStart"), "") +
+			bad(src("noflag", "", "if len(names) > 1 {", "")) +
+			// The code sets no flag, or not the flag that it reads.
+			bad(src("notSet", "", "if !f.started {", "")) +
+			bad(src("setsOther", "var other bool", "if !f.started {\n\t\t\tother = true", "")) +
+			bad(src("clears", "", field, "func (f *clearsFlag) stop() { f.started = false }\n")) +
+			bad(src("clearsVar", "var isOpen bool", global("isOpen"), "func Stop() { isOpen = false }\n")) +
+			bad(src("exported", "var IsOpen bool", global("IsOpen"), "")) +
+			bad(src("address", "var isKept bool", global("isKept"), "var kept = &isKept\n")) +
+			// Each iteration has a different flag.
+			bad(src("each", "", "if !n.started {\n\t\t\tn.started = true", "")) +
+			// The flag permits one run, but the write is after the start in that run.
+			`
+type after struct{ id int }
+
+var isAfter bool
+
+func (t *after) run() {
+	go func() { println(t.id) }()
+	t.id = len(names) // want "t.id is written"
+}
+
+func After(in []int) {
+	t := &after{}
+	for range in {
+		if !isAfter {
+			isAfter = true
+			t.run()
+		}
+	}
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
+	analysistest.Run(t, dir, diagOnly(a), "p")
+}
