@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -32,7 +33,7 @@ func (c *checker) checkBusyWaits() {
 			continue
 		}
 		for _, b := range fn.Blocks {
-			if unreachableBlock(b) {
+			if unreachableBlock(b) || !slices.ContainsFunc(b.Preds, b.Dominates) {
 				continue
 			}
 			if idle, ok := idleIteration(b); ok {
@@ -54,12 +55,9 @@ type idle struct {
 // select statement is ready. It reports false if hdr has no loop, or if a part of this
 // iteration has an effect, can wait, or gives a variable of the loop a new value.
 func idleIteration(hdr *ssa.BasicBlock) (idle, bool) {
-	body, back := engine.NaturalLoop(hdr)
-	if len(back) == 0 {
-		return idle{}, false
-	}
+	body, _ := engine.NaturalLoop(hdr)
 	var out idle
-	again := false
+	again, unlocks := false, false
 	seen := map[*ssa.BasicBlock]bool{hdr: true}
 	for queue := []*ssa.BasicBlock{hdr}; len(queue) > 0; queue = queue[1:] {
 		b := queue[0]
@@ -71,7 +69,11 @@ func idleIteration(hdr *ssa.BasicBlock) (idle, bool) {
 				out.choice = sel
 			}
 			if call, ok := instr.(*ssa.Call); ok && isMutexCall(call) {
-				out.lock = true
+				if strings.HasSuffix(calleeOf(&call.Call).Name(), "Unlock") {
+					unlocks = true
+				} else {
+					out.lock = true
+				}
 			}
 			if pos := instr.Pos(); pos.IsValid() && (!out.pos.IsValid() || pos < out.pos) {
 				out.pos = pos
@@ -94,7 +96,8 @@ func idleIteration(hdr *ssa.BasicBlock) (idle, bool) {
 	if out.choice != nil {
 		out.pos = out.choice.Pos()
 	}
-	return out, again && out.pos.IsValid()
+	// The second iteration waits for a lock that the first one does not release.
+	return out, again && out.lock == unlocks && out.pos.IsValid()
 }
 
 // changesVariable reports whether a variable of the loop with the header hdr can have a new
@@ -108,7 +111,7 @@ func changesVariable(from, hdr *ssa.BasicBlock) bool {
 }
 
 // isInert reports whether instr has no effect that a later iteration can see, and does not
-// wait. A mutex that the iteration also releases has no such effect.
+// wait. The caller examines if an iteration releases its locks.
 func isInert(instr ssa.Instruction) bool {
 	switch x := instr.(type) {
 	case *ssa.UnOp:
@@ -142,10 +145,14 @@ func isMutexCall(call *ssa.Call) bool {
 // checkEmptyLoops reports a loop without a condition and without a body. The instructions of
 // such a loop have no position.
 func (c *checker) checkEmptyLoops(fn *ssa.Function) {
+	loops := 0
+	for _, b := range fn.Blocks {
+		if !unreachableBlock(b) && len(b.Instrs) == 1 && len(b.Succs) == 1 && b.Succs[0] == b {
+			loops++
+		}
+	}
 	syntax := fn.Syntax()
-	if syntax == nil || !slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
-		return !unreachableBlock(b) && len(b.Instrs) == 1 && len(b.Succs) == 1 && b.Succs[0] == b
-	}) {
+	if syntax == nil || loops == 0 {
 		return
 	}
 	ast.Inspect(syntax, func(n ast.Node) bool {
@@ -153,7 +160,8 @@ func (c *checker) checkEmptyLoops(fn *ssa.Function) {
 		case *ast.FuncLit:
 			return n == syntax
 		case *ast.ForStmt:
-			if x.Cond == nil && x.Post == nil && len(x.Body.List) == 0 {
+			if x.Cond == nil && x.Post == nil && len(x.Body.List) == 0 && loops > 0 {
+				loops-- // go/ssa has no block for a loop that does not run
 				c.reportBusyWait(fn, idle{pos: x.For})
 			}
 		}

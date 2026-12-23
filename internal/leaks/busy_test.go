@@ -86,6 +86,23 @@ func BadForever() {
 	}
 }
 
+func BadForeverOnce(x bool) {
+	if x {
+		for { // want "the loop does nothing in each iteration"
+		}
+	}
+	return
+	for {
+	}
+}
+
+// A deadlock, and not a loop that spins.
+func (w *worker) GoodNoUnlock() {
+	for {
+		w.mu.Lock()
+	}
+}
+
 // Correct: the default case does work, waits, or stops.
 func GoodWork(done chan bool, w *worker) {
 	for {

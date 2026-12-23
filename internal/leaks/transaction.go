@@ -177,14 +177,12 @@ func (db database) in(call *ssa.Call, callee *ssa.Function) ([]database, bool) {
 		out = append(out, db)
 	}
 	for i, arg := range call.Call.Args {
-		// The function can use the transaction for some of its work.
-		if isTransaction(arg.Type()) {
-			return nil, false
-		}
 		outer := databaseOf(arg)
 		rest, ok := strings.CutPrefix(db.path, outer.path)
 		if ok && outer.base == db.base && (rest == "" || rest[0] == '.') && i < len(callee.Params) {
 			out = append(out, database{callee.Params[i], rest})
+		} else if isTransaction(arg.Type()) {
+			return nil, false // the function can use the transaction for some of its work
 		}
 	}
 	return out, len(out) > 0
@@ -291,11 +289,11 @@ func (c *checker) reportOutside(fn *ssa.Function, begin *ssa.Call, open func(*ss
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			call, ok := instr.(*ssa.Call)
-			if !ok || call == begin || !open(call) {
+			if !ok || call == begin {
 				continue
 			}
 			write := writesTo(call, db, 0)
-			if write == nil {
+			if write == nil || !open(call) {
 				continue
 			}
 			evidence := []report.Evidence{

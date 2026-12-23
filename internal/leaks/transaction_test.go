@@ -132,6 +132,26 @@ func BadGormFunc(v any) error {
 	})
 }
 
+func save(db *gorm.DB, v any) { db.Create(v) }
+
+func BadGormArgument(db *gorm.DB, v any) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		save(tx, v)
+		save(db, v) // want "while its transaction"
+		return nil
+	})
+}
+
+func saveBoth(db, tx *gorm.DB, v any) { tx.Create(v) }
+
+// Correct: the function also gets the transaction.
+func GoodGormBoth(db *gorm.DB, v any) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		saveBoth(db, tx, v)
+		return nil
+	})
+}
+
 // Correct: the write is before the transaction, or after its end.
 func (s *store) GoodOrder(q string) error {
 	if err := s.insert(q); err != nil {
