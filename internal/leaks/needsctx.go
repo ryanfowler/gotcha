@@ -72,8 +72,8 @@ func (n contextNeeds) exportInterfaces() {
 		for i := range iface.NumExplicitMethods() {
 			method := iface.ExplicitMethod(i)
 			params := method.Signature().Params()
-			if params.Len() == 0 || !isContext(params.At(0).Type()) {
-				continue
+			if params.Len() == 0 || !isContext(params.At(0).Type()) || method.Pkg() != n.pass.Pkg || method.Origin() != method {
+				continue // a package can export facts only for its own objects
 			}
 			methods := n.implementations(method)
 			switch {

@@ -100,6 +100,14 @@ func goodDB(ctx context.Context, db store.DB) error {
 	return db.Update(ctx, "a")
 }
 
+// ownDB has the methods of an interface of a different package.
+type ownDB store.DB
+
+type localDB struct{}
+
+func (localDB) Update(ctx context.Context, name string) error { return nil }
+func (localDB) Insert(ctx context.Context, name string) error { return nil }
+
 type saver interface {
 	Save(ctx context.Context, name string) error
 }
