@@ -201,6 +201,7 @@ var ruleImpacts = map[string]ruleImpact{
 	RuleIterationError:     {ConsequenceWrong, "The connection fails, the context ends, or a line is too long, while the loop reads the data.", "The iterator can fail during the loop."},
 	RuleCommitError:        {ConsequenceWrong, "The commit fails, for example because of a lost connection or a conflict.", "The changes of the transaction are important."},
 	RuleStaleError:         {ConsequenceWrong, "The call before the check fails.", "The call can fail."},
+	RuleNilError:           {ConsequenceWrong, "The function finds the failure that this branch examines.", "The caller must know about the failure."},
 	RuleUnflushedWriter:    {ConsequenceWrong, "The function takes the path to the marked statement.", "The writer keeps a part of the data until Close or Flush."},
 	RuleWaitBeforeRead:     {ConsequenceWrong, "The command ends while the pipe still contains output.", "The program needs all the output of the command."},
 	RuleSpinAfterDone:      {ConsequenceLeak, "The context ends, or other code closes the channel, while the loop runs.", "No other case stops the loop at this time."},

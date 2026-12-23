@@ -32,6 +32,7 @@ const LEAK_RULES = [
   "unchecked-iteration-error",
   "unchecked-commit-error",
   "stale-error-check",
+  "nil-error-return",
   "unflushed-writer",
   "wait-before-read",
   "spin-after-done",

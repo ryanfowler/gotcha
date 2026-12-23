@@ -59,14 +59,23 @@ func staleCheck(b *ssa.BasicBlock) (failed *ssa.BasicBlock, first *ssa.If) {
 		if isNilConst(f.x) {
 			return succ, nil
 		}
-		for ok, from := b, b.Idom(); from != nil; ok, from = from, from.Idom() {
-			g, isFact := factAfter(from, ok)
-			if isFact && len(ok.Preds) == 1 && g.isNilCheck() && g.holds && sameError(g.x, f.x) {
-				return succ, from.Instrs[len(from.Instrs)-1].(*ssa.If)
-			}
+		if first := nilSince(f.x, b); first != nil {
+			return succ, first
 		}
 	}
 	return nil, nil
+}
+
+// nilSince returns the check that shows that the error err is nil in block b, or nil if there
+// is no such check.
+func nilSince(err ssa.Value, b *ssa.BasicBlock) *ssa.If {
+	for from := b.Idom(); from != nil; b, from = from, from.Idom() {
+		f, ok := factAfter(from, b)
+		if ok && len(b.Preds) == 1 && f.isNilCheck() && f.holds && sameError(f.x, err) {
+			return from.Instrs[len(from.Instrs)-1].(*ssa.If)
+		}
+	}
+	return nil
 }
 
 // sameError reports whether two checks examine the same error. A closure that captures the

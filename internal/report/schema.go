@@ -67,6 +67,7 @@ const (
 	RuleIterationError      = "unchecked-iteration-error"
 	RuleCommitError         = "unchecked-commit-error"
 	RuleStaleError          = "stale-error-check"
+	RuleNilError            = "nil-error-return"
 	RuleUnflushedWriter     = "unflushed-writer"
 	RuleSpinAfterDone       = "spin-after-done"
 	RuleBusyWait            = "busy-wait"
@@ -254,6 +255,9 @@ var Rules = []RuleInfo{
 	{RuleStaleError, ModuleLeaks, SeverityError,
 		"Check of an old error after a call whose error the code ignores",
 		"The code examines the same error two times. A different call runs between the two checks, and the code does not store its error in the variable. The second check is thus always false. If the call fails, the function continues with a result that is empty or not complete. A frequent cause is a missing assignment, or a new name for the variable of the error. Assign the error of the call, and examine it.", OnRequest},
+	{RuleNilError, ModuleLeaks, SeverityError,
+		"Return of an error that is nil after a failure",
+		"The function finds a failure, such as a wrong status of a response or a different error, and returns the variable of an earlier error. That error is always nil here, because the code examined it before. The caller thus sees a success with an empty result. It can then lose data, or panic because a pointer is nil. Return a new error that describes the failure, or the error of the check.", OnRequest},
 	{RuleUnflushedWriter, ModuleLeaks, SeverityError,
 		"Buffer that the code reads before its writer is complete",
 		"A writer that compresses data, makes an archive or a form, or collects small writes keeps the last part of the data until Close or Flush. The code reads the buffer before this call, so the data is not complete. A frequent cause is a deferred Close: it runs after the return statement reads the buffer. Call Close or Flush, examine its error, and then read the buffer.", OnRequest},

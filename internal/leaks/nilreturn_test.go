@@ -1,0 +1,161 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// TestNilErrorReturn checks a function that returns an old error after a failure.
+func TestNilErrorReturn(t *testing.T) {
+	runRule(t, report.RuleNilError, `package p
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+)
+
+func get(url string) (any, error) { return url, nil }
+
+func BadStatus(url string) (*http.Response, error) {
+	resp, err := http.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return nil, err // want "the error of this return statement is always nil, because the code examined it at p.go:16; the caller sees a success after the failure at p.go:19"
+	}
+	return resp, nil
+}
+
+func BadRange(url string) error {
+	resp, err := http.Get(url)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return err // want "the caller sees a success"
+	}
+	return nil
+}
+
+func BadOther(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, readErr := io.ReadAll(f)
+	if readErr != nil {
+		return nil, err // want "the caller sees a success"
+	}
+	return data, nil
+}
+
+func BadLog(path string) (os.FileInfo, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.IsDir() {
+		slog.Error("the path is a directory")
+		return nil, err // want "after the failure at p.go:57"
+	}
+	return info, nil
+}
+
+func BadType(url string) (string, error) {
+	v, err := get(url)
+	if err != nil {
+		return "", err
+	}
+	s, ok := v.(string)
+	if !ok {
+		return "", err // want "the caller sees a success"
+	}
+	return s, nil
+}
+
+func GoodNew(url string) (*http.Response, error) {
+	resp, err := http.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("status %s", resp.Status)
+	}
+	return resp, err
+}
+
+// GoodMissing gives nil if the server has no object.
+func GoodMissing(url string) (*http.Response, error) {
+	resp, err := http.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, err
+	}
+	return resp, nil
+}
+
+func GoodEmpty(path string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, err
+	}
+	return data, nil
+}
+
+// GoodResponse gives the response to the caller.
+func GoodResponse(url string) (*http.Response, error) {
+	resp, err := http.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return resp, err
+	}
+	return resp, nil
+}
+
+func GoodDeferred(url string) (err error) {
+	failed := false
+	defer func() {
+		if failed {
+			err = errors.New("failed")
+		}
+	}()
+	resp, err := http.Get(url)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		failed = true
+		return err
+	}
+	return nil
+}
+
+func GoodJoined(url string) error {
+	resp, err := http.Get(url)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		_, err = io.Copy(io.Discard, resp.Body)
+		return err
+	}
+	return nil
+}
+`)
+}
