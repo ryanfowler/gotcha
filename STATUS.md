@@ -505,6 +505,47 @@ Each wrong finding got a correction:
   findings).
 - A goroutine calls `Add` for itself, and its starter does not (SimpleBase).
 
+A fourteenth first run, with the three new opt-in rules, used 200 other projects. The analysis
+gave a report for 190 of them:
+
+| Rules | Findings | In correct code | Not certain |
+| --- | --- | --- | --- |
+| `request-race` | 9 | 3 | 1 |
+| `goroutine-race` | 3 | 0 | 1 |
+| `goroutine-leak` | 5 | 0 | 0 |
+| Other races and locks | 30 | 6 | 0 |
+| `http-body-leak` | 20 | 0 | 0 |
+| `resource-leak` | 120 | 5 | 0 |
+| `atomic-align-32` | 11 | 0 | 0 |
+| `defer-in-loop` | 5 | 0 | 0 |
+| `legacy-header` | 1 | 0 | 0 |
+| `use-after-cancel` (opt-in) | 3 | 0 | 0 |
+| `use-before-error-check` (opt-in) | 3 | 0 | 0 |
+| `lock-order-inversion` (opt-in) | 2 | 0 | 0 |
+| `lazy-init-race` (opt-in) | 2 | 2 | 0 |
+| `wait-with-lock` (opt-in) | 1 | 0 | 0 |
+| `pool-put-after-failed-request` (opt-in) | 1 | 0 | 0 |
+| `ended-context` (opt-in) | 1 | 1 | 0 |
+| `missing-signal` (opt-in) | 1 | 1 | 0 |
+
+Each wrong finding got a correction, except that of `missing-signal`:
+
+- A method writes only if a parameter is true, and the caller with the read lock gives
+  false (eliasdb, 5 findings).
+- A function gives an object to one request only. It takes the object from a queue
+  (smokedmeat), or sets a flag in the object (prusa-connect, 2 findings).
+- The `New` function of a `sync.Pool` returns one shared object (kubectl-explore).
+- A check for nil is always false, because the code that makes the object always sets the
+  field (sandboxd, smokedmeat).
+- A variable that `errors.As` sets has a value only if the open failed (BackPack, 2 findings).
+- A flag that only tests set gives an early return (edwood).
+- A helper function returns no file, no error, and false (caddy-defender).
+- The code stores the address of a variable that holds a listener (mirrorbits).
+- A function gets a context that ended, but it only waits for a goroutine a short time more
+  (hypeman).
+- `missing-signal` does not know a function that stops the program if its argument is an
+  error (mongo-tools).
+
 `resource-leak` also knows the connections, clients, and cursors of common packages, such as
 gRPC, WebSocket, SSH, AMQP, etcd, and MongoDB. On 24 local projects and 84 projects of the
 earlier first runs, these resources gave 31 findings. The rule now knows the correct code of
@@ -564,15 +605,15 @@ Seven rules of this work are opt-in:
   findings before it can become a default.
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
-  it examines the error. The first runs gave 11 findings from 7 projects, and all are real
+  it examines the error. The first runs gave 14 findings from 8 projects, and all are real
   defects. It needs 20 findings before it can become a default.
 - `use-after-cancel`: the code cancels a context, and then uses or returns a response, a
-  result set, or a stream that needs it. On about 150 projects that contain such calls, and on
-  tailscale, it has 7 findings, and all are real defects.
+  result set, or a stream that needs it. On about 150 projects that contain such calls, on 200 unseen
+  projects, and on tailscale, it has 10 findings, and all are real defects.
 - `ended-context`: a call gets a context that already ended. The rule ran on 132 projects that
-  contain a similar pattern, and 108 of them gave a result. After corrections, it has 4
-  findings, and all are real defects (2 in clickhouse-backup, and 1 each in go-hass-agent and
-  venus). The same analysis now also finds more calls for `shutdown-without-wait`.
+  contain a similar pattern, and 108 of them gave a result. After corrections, it has 5
+  findings, and all are real defects (2 in clickhouse-backup, and 1 each in go-hass-agent,
+  venus, and kubernetes). The same analysis now also finds more calls for `shutdown-without-wait`.
 
 ### Rules that the user names
 
