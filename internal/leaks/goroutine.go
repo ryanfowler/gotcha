@@ -166,13 +166,14 @@ func (c *checker) checkLocalChanLeak(fn *ssa.Function, mc *ssa.MakeChan, chanCap
 				return blockedEdges[cfgEdge{from, to}] || infeasible(from, to)
 			}
 			send := g.sends[0].send
+			causes := alternativesOf(g.goInstr)
 			for _, b := range fn.Blocks {
 				if unreachableBlock(b) {
 					continue
 				}
 				for _, instr := range b.Instrs {
 					ret, ok := instr.(*ssa.Return)
-					if !ok || !engine.Reaches(g.goInstr, ret, stop, blocked) {
+					if !ok || !reachesWithCause(g.goInstr, ret, stop, blocked, causes) {
 						continue
 					}
 					c.emitSendLeak(fn, mc, g.goInstr, send, ret, 0, 1, 1, 0)
@@ -1355,6 +1356,79 @@ func phiCorrelatedWithGo(cond ssa.Value, want bool, goInstr *ssa.Go) bool {
 		}
 	}
 	return reachedFromGo && hasOpposite
+}
+
+// maxAlternatives limits the number of states that reachesWithCause examines for each block.
+const maxAlternatives = 6
+
+// alternativesOf returns the facts of which at least one is true when instr runs, as a and b in
+// "if a || b { go f() }". It returns nil if they are not known, or can change later.
+func alternativesOf(instr ssa.Instruction) []fact {
+	b := instr.Block()
+	for len(b.Preds) == 1 && len(b.Preds[0].Succs) == 1 {
+		b = b.Preds[0]
+	}
+	if len(b.Preds) < 2 || len(b.Preds) > maxAlternatives {
+		return nil // infeasibleEdgeFromGo knows a single condition
+	}
+	var facts []fact
+	for _, pred := range b.Preds {
+		f, ok := factAfter(pred, b)
+		if !ok || !f.fixed() {
+			return nil
+		}
+		facts = append(facts, f)
+	}
+	return facts
+}
+
+// reachesWithCause reports whether a path leads from one instruction to another as engine.Reaches
+// does, and leaves at least one of the causes of from possible. Without causes, each path is
+// correct.
+func reachesWithCause(from, to ssa.Instruction, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool, causes []fact) bool {
+	type state struct {
+		block    *ssa.BasicBlock
+		excluded uint // a bit for each cause that a branch of the path excludes
+	}
+	if len(causes) == 0 {
+		return engine.Reaches(from, to, stop, blocked)
+	}
+	all := uint(1)<<len(causes) - 1
+	start := state{from.Block(), 0}
+	seen := map[state]bool{}
+	var visit func(s state, instrs []ssa.Instruction) bool
+	visit = func(s state, instrs []ssa.Instruction) bool {
+		for _, instr := range instrs {
+			if instr == to {
+				return true
+			}
+			if stop(instr) {
+				return false
+			}
+		}
+		for _, succ := range s.block.Succs {
+			if blocked(s.block, succ) {
+				continue
+			}
+			next := state{succ, s.excluded}
+			if after, ok := factAfter(s.block, succ); ok {
+				for i, cause := range causes {
+					if cause.contradicts(after) {
+						next.excluded |= 1 << i
+					}
+				}
+			}
+			if next.excluded == all || seen[next] {
+				continue
+			}
+			seen[next] = true
+			if visit(next, succ.Instrs) {
+				return true
+			}
+		}
+		return false
+	}
+	return visit(start, start.block.Instrs[slices.Index(start.block.Instrs, from)+1:])
 }
 
 // hasCorrelatedCondition reports whether goInstr and any receive/select on the

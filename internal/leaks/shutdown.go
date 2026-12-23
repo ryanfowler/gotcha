@@ -14,34 +14,49 @@ import (
 )
 
 // checkShutdowns reports a call of a method Shutdown that does not give the active
-// work time to end. There are two reasons:
+// work time to end. There are three reasons:
 //
 //   - The context is already done, so Shutdown does not wait.
 //   - A goroutine calls the method Shutdown of an http.Server. The Serve method then
 //     returns immediately, and the main function ends the program.
+//   - A goroutine runs the server, and ends the program after each error of the server.
 func (c *checker) checkShutdowns() {
+	var serves, shutdowns []*ssa.Call // the calls of the methods of http.Server
+	var starts []*ssa.Go
 	for _, fn := range c.prog.Funcs {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
-				if call, ok := instr.(ssa.CallInstruction); ok && !c.skip(instr.Pos()) {
+				if c.skip(instr.Pos()) {
+					continue
+				}
+				if call, ok := instr.(ssa.CallInstruction); ok {
 					c.checkShutdownContext(fn, call)
 				}
-			}
-		}
-	}
-	if c.pass.Pkg.Name() != "main" {
-		return
-	}
-	ends := c.newProgramEnds()
-	for _, fn := range c.prog.Funcs {
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				if start, ok := instr.(*ssa.Go); ok {
-					c.checkShutdownGoroutine(fn, start, ends)
+				switch x := instr.(type) {
+				case *ssa.Go:
+					starts = append(starts, x)
+				case *ssa.Call:
+					if isServerMethod(&x.Call, serveMethods...) {
+						serves = append(serves, x)
+					} else if isServerMethod(&x.Call, "Shutdown") {
+						shutdowns = append(shutdowns, x)
+					}
 				}
 			}
 		}
 	}
+	if len(serves) == 0 || len(shutdowns) == 0 {
+		return
+	}
+	ends := &programEnds{c.findCallers(), make(map[*ssa.Function]bool)}
+	if c.pass.Pkg.Name() == "main" {
+		for _, start := range starts {
+			if serve := c.checkShutdownGoroutine(start.Parent(), start, ends); serve != nil {
+				serves = slices.DeleteFunc(serves, func(call *ssa.Call) bool { return call == serve })
+			}
+		}
+	}
+	c.checkServeExits(serves, shutdowns, ends)
 }
 
 // checkShutdownContext checks the context of a call of a method Shutdown.
@@ -92,11 +107,11 @@ func shutdownContext(call *ssa.CallCommon) ssa.Value {
 }
 
 // checkShutdownGoroutine checks a goroutine of fn that shuts down the server that
-// fn runs.
-func (c *checker) checkShutdownGoroutine(fn *ssa.Function, start *ssa.Go, ends *programEnds) {
+// fn runs. If it reports a problem, it returns the call that runs the server.
+func (c *checker) checkShutdownGoroutine(fn *ssa.Function, start *ssa.Go, ends *programEnds) *ssa.Call {
 	lit, ok := start.Call.Value.(*ssa.MakeClosure)
 	if !ok {
-		return
+		return nil
 	}
 	for _, b := range lit.Fn.(*ssa.Function).Blocks {
 		for _, instr := range b.Instrs {
@@ -125,36 +140,18 @@ func (c *checker) checkShutdownGoroutine(fn *ssa.Function, start *ssa.Go, ends *
 							{Pos: engine.PosOf(end), Label: "the program can end here"},
 							{Pos: shutdown.Pos(), Label: "Shutdown still waits for the active requests", Kind: report.StepConflict},
 						})
-					return
+					return serve
 				}
 			}
 		}
 	}
+	return nil
 }
 
 // programEnds finds the ends of the program.
 type programEnds struct {
-	*checker
-	uses map[*ssa.Function][]ssa.Instruction // the instructions with each function as an operand
-	seen map[*ssa.Function]bool              // the functions that after examines
-}
-
-func (c *checker) newProgramEnds() *programEnds {
-	p := &programEnds{checker: c, uses: make(map[*ssa.Function][]ssa.Instruction), seen: make(map[*ssa.Function]bool)}
-	var ops []*ssa.Value
-	for _, fn := range c.prog.Funcs {
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				ops = instr.Operands(ops[:0])
-				for _, op := range ops {
-					if used, ok := (*op).(*ssa.Function); ok {
-						p.uses[used] = append(p.uses[used], instr)
-					}
-				}
-			}
-		}
-	}
-	return p
+	callers
+	seen map[*ssa.Function]bool // the functions that after examines
 }
 
 // after returns an instruction that ends the program after call, on a path that
@@ -204,13 +201,13 @@ func (p *programEnds) endsAfterReturn(fn *ssa.Function) bool {
 	if fn.Name() == "main" && fn.Parent() == nil {
 		return true
 	}
-	for _, use := range p.uses[fn] {
+	for _, use := range p.callers[fn] {
 		call, ok := use.(*ssa.Call)
 		if !ok || call.Call.Value != fn || p.after(call) == nil {
 			return false
 		}
 	}
-	return len(p.uses[fn]) > 0
+	return len(p.callers[fn]) > 0
 }
 
 // notAfterShutdown returns the edges that the program does not take after the
@@ -322,7 +319,7 @@ func canWait(call *ssa.CallCommon, depth int) bool {
 		return !isCancelFunc(origin(call.Value))
 	}
 	if len(callee.Blocks) == 0 {
-		return waitName.MatchString(callee.Name()) && !closesFile(callee)
+		return waitName.MatchString(callee.Name()) && !closesFile(callee) && !stopsTicker(callee)
 	}
 	if depth == maxWaitCalls {
 		return true
@@ -336,6 +333,11 @@ func canWait(call *ssa.CallCommon, depth int) bool {
 // goroutines of the program.
 func closesFile(fn *ssa.Function) bool {
 	return fn.Name() == "Close" && fn.Pkg != nil && slices.Contains([]string{"os", "net", "io"}, fn.Pkg.Pkg.Path())
+}
+
+// stopsTicker reports whether fn stops a ticker or a timer. This does not wait.
+func stopsTicker(fn *ssa.Function) bool {
+	return fn.Name() == "Stop" && fn.Signature.Recv() != nil && isTicker(fn.Signature.Recv().Type())
 }
 
 // soleCall returns the call, the defer statement, or the go statement that runs the

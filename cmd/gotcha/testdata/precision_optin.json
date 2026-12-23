@@ -267,6 +267,28 @@
         "symbol": "(*Grabber).GrabFromControllerManager",
         "code": "g.waitForControllerManagerReadyOnce.Do(func() {",
         "why": "If the pod does not become ready, only the first caller gets the error. The next caller continues without the wait."
+      },
+      {
+        "rule": "transport-per-call",
+        "file": "test/images/agnhost/mtlsclient/client.go",
+        "symbol": "pollOnce",
+        "code": "Transport: &http.Transport{",
+        "why": "The loop polls the URL each 10 seconds, and each poll makes a new transport. Each connection stays until the server closes it."
+      },
+      {
+        "rule": "transport-per-call",
+        "file": "test/utils/localupcluster/localupcluster.go",
+        "symbol": "(*Cluster).checkEndpoint",
+        "code": "client := &http.Client{Transport: &http.Transport{TLSClientConfig: tlsConfig}}",
+        "why": "Eventually calls the function each second until the endpoint is healthy. Each call that gets a response leaves a connection."
+      },
+      {
+        "rule": "transport-per-call",
+        "file": "test/utils/image/manifest.go",
+        "symbol": "readFromURL",
+        "code": "httpTransport := new(http.Transport)",
+        "wrong": true,
+        "why": "The program reads the list of images only one time, at the start."
       }
     ]
   },
@@ -676,6 +698,21 @@
         "symbol": "(*deviceDownloadState).Update:t.folders",
         "code": "t.folders[folder] = f",
         "why": "Update looks for the folder under RLock (line 119-121) and stores a new object under Lock (line 127-129) without a second lookup. A device can have more than one connection, and each has its own goroutine. Two first updates of one folder each store an object, and f.Update changes the object that is no longer in the map."
+      },
+      {
+        "rule": "transport-per-call",
+        "file": "cmd/syncthing/main.go",
+        "symbol": "makeRestCall",
+        "code": "tr := &http.Transport{",
+        "wrong": true,
+        "why": "The command line tool sends one request, and then it ends."
+      },
+      {
+        "rule": "transport-per-call",
+        "file": "lib/upnp/upnp.go",
+        "symbol": "soapRequestWithIP",
+        "code": "transport := &http.Transport{",
+        "why": "The service sends SOAP requests to the router again and again. Each request leaves a connection with two goroutines until the router closes it."
       }
     ]
   },
@@ -838,6 +875,36 @@
         "symbol": "(*Env).LANPing",
         "code": "body, _ := io.ReadAll(res.Body)",
         "why": "The function cancels the context directly after Do, and then reads the body. If the body is not in memory yet, the read fails, and the function ignores the error."
+      },
+      {
+        "rule": "transport-per-call",
+        "file": "client/web/qnap.go",
+        "symbol": "qnapAuthnFinish",
+        "code": "tr := &http.Transport{",
+        "why": "The web client does this for each request that it must authenticate. Each one leaves a connection to the QNAP server."
+      },
+      {
+        "rule": "transport-per-call",
+        "file": "cmd/fbstatus/fbstatus.go",
+        "symbol": "startBreakglass",
+        "code": "Transport: &http.Transport{",
+        "wrong": true,
+        "why": "The program calls the function one time after the start."
+      },
+      {
+        "rule": "transport-per-call",
+        "file": "cmd/k8s-operator/e2e/setup.go",
+        "symbol": "pebbleGet",
+        "code": "Transport: &http.Transport{",
+        "wrong": true,
+        "why": "The setup of the end-to-end test calls the function only a few times."
+      },
+      {
+        "rule": "transport-per-call",
+        "file": "cmd/tta/tta.go",
+        "symbol": "main",
+        "code": "Transport: &http.Transport{",
+        "why": "The handler makes a new transport for each request. Each one leaves a connection until the other server closes it."
       }
     ]
   },
@@ -951,6 +1018,14 @@
         "code": "view := core.systemBarrierView.SubView(tokenSubPath)",
         "wrong": true,
         "why": "The only writers of systemBarrierView are setCoreBackend (mount.go:2144) and unloadMounts (mount.go:1806). They run during unseal and seal with stateLock held. NewTokenStore runs from the token credential factory during setupCredentials in the same unseal sequence, and the token mount cannot be created through the API."
+      },
+      {
+        "rule": "missing-truncate",
+        "file": "command/server/debug.go",
+        "symbol": "(*DebugCommand).writeLogs",
+        "code": "out, err := os.OpenFile(filepath.Join(c.flagOutput, \"vault.log\"), os.O_CREATE|os.O_WRONLY, 0o600)",
+        "wrong": true,
+        "why": "The command makes a new output directory, and returns an error if the directory exists. The file is thus always new."
       }
     ]
   },

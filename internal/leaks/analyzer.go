@@ -27,8 +27,11 @@
 //   - unchecked-commit-error: the code ignores the error of the commit of a transaction;
 //   - stale-error-check: a check examines an old error, and not the error of the last call;
 //   - nil-error-return: a function finds a failure, and returns an error that is nil;
+//   - shadowed-error: a function returns the nil error of an outer variable after a failure;
 //   - lost-once-error: only the first caller gets the error of a sync.Once;
 //   - unflushed-writer: the code reads a buffer before its writer is complete;
+//   - missing-truncate: the old end of a file stays after the new content;
+//   - transport-per-call: each call of a function can leave an open connection;
 //   - short-read: the code ignores how much of a buffer a read filled;
 //   - wait-before-read: a function waits for a command before it has all the output;
 //   - spin-after-done: a loop sees the end of a context, and does not stop;
@@ -109,8 +112,11 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"unchecked-commit-error: the code ignores the error of the commit of a transaction.\n" +
 			"stale-error-check: a check examines an old error, and not that of the last call.\n" +
 			"nil-error-return: a function finds a failure, and returns an error that is nil.\n" +
+			"shadowed-error: a function returns the nil error of an outer variable after a failure.\n" +
 			"lost-once-error: only the first caller gets the error of a sync.Once.\n" +
 			"unflushed-writer: the code reads a buffer before its writer is complete.\n" +
+			"missing-truncate: the old end of a file stays after the new content.\n" +
+			"transport-per-call: each call of a function can leave an open connection.\n" +
 			"short-read: the code ignores how much of a buffer a read filled.\n" +
 			"wait-before-read: a function waits for a command before it has all the output.\n" +
 			"spin-after-done: a loop sees the end of a context, and does not stop.\n" +
@@ -131,6 +137,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			if cfg.enabled(report.RuleGoroutineLeak) {
 				c.checkGoroutineLeaks()
 				c.checkStuckReceivers()
+				c.checkStoppedTickers()
 			}
 			if cfg.enabled(report.RuleMissingSignal) {
 				c.checkMissingSignals()
@@ -175,11 +182,20 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			if cfg.enabled(report.RuleNilError) {
 				c.checkNilErrors()
 			}
+			if cfg.enabled(report.RuleShadowedError) {
+				c.checkShadowedErrors()
+			}
 			if cfg.enabled(report.RuleOnceError) {
 				c.checkOnceErrors()
 			}
 			if cfg.enabled(report.RuleUnflushedWriter) {
 				c.checkFlushes()
+			}
+			if cfg.enabled(report.RuleMissingTruncate) {
+				c.checkTruncates()
+			}
+			if cfg.enabled(report.RuleTransportPerCall) {
+				c.checkTransports()
 			}
 			if cfg.enabled(report.RuleShortRead) {
 				c.checkShortReads()
@@ -210,9 +226,11 @@ type checker struct {
 	prog     *engine.Program
 	reported map[token.Pos]bool
 	helpers  helpers
+	stores   map[*types.Var][]ssa.Value // see fieldStores
 	// helpersFound is true if helpers has each function that the package calls.
 	helpersFound bool
 	closed       []types.Type // the elements of the channels that the package can close; see closes
+	callers      callers      // see findCallers
 	failures     failures
 	replies      map[*ssa.Function]reply // see helperReply
 	findings     []report.Finding

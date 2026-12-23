@@ -68,8 +68,11 @@ const (
 	RuleCommitError         = "unchecked-commit-error"
 	RuleStaleError          = "stale-error-check"
 	RuleNilError            = "nil-error-return"
+	RuleShadowedError       = "shadowed-error"
 	RuleOnceError           = "lost-once-error"
 	RuleUnflushedWriter     = "unflushed-writer"
+	RuleMissingTruncate     = "missing-truncate"
+	RuleTransportPerCall    = "transport-per-call"
 	RuleShortRead           = "short-read"
 	RuleSpinAfterDone       = "spin-after-done"
 	RuleBusyWait            = "busy-wait"
@@ -260,12 +263,21 @@ var Rules = []RuleInfo{
 	{RuleNilError, ModuleLeaks, SeverityError,
 		"Return of an error that is nil after a failure",
 		"The function finds a failure, such as a wrong status of a response or a different error, and returns the variable of an earlier error. That error is always nil here, because the code examined it before. The caller thus sees a success with an empty result. It can then lose data, or panic because a pointer is nil. Return a new error that describes the failure, or the error of the check.", ByDefault},
+	{RuleShadowedError, ModuleLeaks, SeverityError,
+		"Return of an outer error variable that an inner one hides",
+		"The statement := in an inner block declares a new variable, also if an outer variable has the same name. The call in the inner block fails, and its error stays in the inner variable. The return statement after the block returns the outer variable, which is always nil at this point. The caller sees a success. Declare the other results before the call and use = in place of :=, or return the error in the inner block.", OnRequest},
 	{RuleOnceError, ModuleLeaks, SeverityError,
 		"Error of a sync.Once that only the first caller gets",
 		"A sync.Once runs its function one time, also if the function fails. The closure stores its error in a local variable, so only the first caller gets it. Each later caller gets a nil error and continues, but the object is not ready, for example because a pointer is nil. Store the error in a variable next to the sync.Once, or use sync.OnceValue or sync.OnceValues, which give the same result to each caller.", OnRequest},
 	{RuleUnflushedWriter, ModuleLeaks, SeverityError,
 		"Buffer that the code reads before its writer is complete",
 		"A writer that compresses data, makes an archive or a form, or collects small writes keeps the last part of the data until Close or Flush. The code reads the buffer before this call, so the data is not complete. A frequent cause is a deferred Close: it runs after the return statement reads the buffer. Call Close or Flush, examine its error, and then read the buffer.", OnRequest},
+	{RuleMissingTruncate, ModuleLeaks, SeverityWarning,
+		"File that the code writes again without a truncation",
+		"os.OpenFile with O_CREATE and without O_TRUNC keeps the content of a file that exists. If the new content is shorter, the end of the old content stays after it. The result is, for example, a configuration that is not valid JSON, or a wrong process ID. The defect does not show in a test that starts with no file. Add os.O_TRUNC, or use os.Create or os.WriteFile. Use O_EXCL if the file must be new.", OnRequest},
+	{RuleTransportPerCall, ModuleLeaks, SeverityWarning,
+		"New http.Transport for each call of a function",
+		"An http.Transport keeps the connection of a request open for the next request. The zero value of IdleConnTimeout gives no limit for this time. If a function makes a transport for its own requests, no later request can use the connection. The connection, its file descriptor, and two goroutines stay until the server closes the connection. Also, each call makes a new connection and a new TLS handshake. Make one client and use it for all requests. If this is not possible, set IdleConnTimeout or DisableKeepAlives, or call CloseIdleConnections.", OnRequest},
 	{RuleShortRead, ModuleLeaks, SeverityError,
 		"Read whose number of bytes the code ignores",
 		"A stream, such as a network connection or the body of a response, gives its data in parts. One call of Read can fill only the start of the buffer, and only its first result tells how many bytes are new. The code ignores this number and uses the buffer, so the rest contains zeros or old data. The code usually works in a test, and fails with a slow network or with large data. Use io.ReadFull to fill the buffer, or use only the first n bytes.", ByDefault},

@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 191 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 193 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -28,7 +28,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 191 |
+| Default findings in the reviewed projects | 193 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -777,6 +777,21 @@ count as changed. Without this, no rule could find the defect of go-capnp. The n
 show a real defect in vault: `KnownServers` of the raft autopilot holds a read lock, and calls
 two functions that take the same read lock again.
 
+Two default rules find more defects:
+
+- `goroutine-leak` reports a goroutine that waits for a ticker or a timer that other code stops.
+  `Stop` does not close the channel, so the goroutine stays blocked. The corpus has 2 such
+  defects, both in vault: the locks of the cockroachdb and postgresql storage leave a goroutine
+  after each `Unlock`.
+- `shutdown-without-wait` reports code that ends the program after each error of
+  `ListenAndServe`, as in `log.Fatal(srv.ListenAndServe())`, if other code calls `Shutdown`. The
+  server returns `http.ErrServerClosed` when the shutdown starts, and not when it is complete. The
+  corpus has no such defect.
+
+`short-read` no longer reports a UDP connection in a field, or a reader parameter that gets only
+files or data in memory from the package. A run on unseen projects found these 3 wrong patterns
+(disgo, gophertunnel, and time of meta).
+
 These rules of this work are opt-in:
 
 - `wait-with-lock`: a function holds a mutex while it waits for a goroutine that needs the
@@ -815,6 +830,18 @@ These rules of this work are opt-in:
   contain a similar pattern, it has 4 findings that are real defects: the package index of apko, an
   export of one-mcp, a form of aidea-server, and an archive of rack. 2 findings were in correct code
   (agent and apko), and both patterns got a correction.
+- `shadowed-error`: a function returns an error variable that is always nil, and an inner variable
+  with the same name keeps the failure. The corpus has no such finding. On the first unseen
+  projects it has 2 findings that are real defects (cloudsword, admiral). 2 findings in oneshot
+  were in correct code, and the pattern got a correction.
+- `missing-truncate`: `os.OpenFile` opens a file with `O_CREATE` and without `O_TRUNC`, and the
+  function writes it from the start. On the first unseen projects it has 10 findings in 6 projects
+  (indigo, apko, yo, mq-container, kubegems, onex), and all are real defects. The corpus has 1 finding,
+  in correct code: the debug command of vault always makes a new directory.
+- `transport-per-call`: a function makes an `http.Transport` for its own requests, without a limit
+  for the idle connections. The corpus has 9 findings. 5 are real defects, for example in the
+  `upnp` package of syncthing. 4 are in code that sends only a few requests before the program ends.
+  Thus the rule stays opt-in.
 - `spin-after-done`: a loop sees the end of its context, or the close of its channel, and does
   not stop. On the same 362 projects, on 9 local projects, and in the sixteenth first run, it
   has 8 findings that are real defects: 1 in azure-storage-azcopy, 2 in dataplaneapi (the loop
@@ -852,6 +879,8 @@ The rules without a line in the table have no finding there.
 | `lost-map-entry` | 1 | 1 |
 | `use-after-cancel`, `lost-once-error` | 6 | 6 |
 | `wait-with-lock`, `ended-context`, `spin-after-done` | 3 | 3 |
+| `transport-per-call` | 9 | 5 |
+| `missing-truncate` | 1 | 0 |
 
 The counts are of distinct ledger entries. Thus about 2 of 3 of these findings are
 in correct code. This is the reason that a default run needs support.

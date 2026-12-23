@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"go/types"
 	"regexp"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -62,7 +63,7 @@ func (c *checker) checkShortReads() {
 				continue
 			}
 			for _, instr := range b.Instrs {
-				if read, ok := instr.(*ssa.Call); ok && ignoresCount(read) {
+				if read, ok := instr.(*ssa.Call); ok && c.ignoresCount(read) {
 					if use := useOfRest(read); use.IsValid() {
 						c.reportShortRead(fn, read, use)
 					}
@@ -74,13 +75,11 @@ func (c *checker) checkShortReads() {
 
 // ignoresCount reports whether call reads from a stream, and the code does not use the number
 // of bytes.
-func ignoresCount(call *ssa.Call) bool {
+func (c *checker) ignoresCount(call *ssa.Call) bool {
 	name, on := methodCall(&call.Call)
-	if name != "Read" || on == nil || !isStream(on, call) {
-		return false
-	}
 	results := call.Call.Signature().Results()
-	return results.Len() == 2 && isError(results.At(1).Type()) && !isRead(acquired(call).value)
+	return name == "Read" && on != nil && results.Len() == 2 && isError(results.At(1).Type()) &&
+		!isRead(acquired(call).value) && c.isStream(on, call)
 }
 
 // isRead reports whether the code uses a value. The value can be nil.
@@ -97,24 +96,49 @@ func isRead(v ssa.Value) bool {
 }
 
 // isStream reports whether the reader of a read can give a part of the data at any time.
-func isStream(reader ssa.Value, read *ssa.Call) bool {
-	from := origin(reader)
-	for {
-		if change, ok := from.(*ssa.ChangeInterface); ok {
-			from = origin(change.X)
-			continue
-		}
-		if made, ok := from.(*ssa.MakeInterface); ok {
-			from = origin(made.X)
-			continue
-		}
-		break
-	}
+func (c *checker) isStream(reader ssa.Value, read *ssa.Call) bool {
+	from := madeFrom(reader)
 	kind := typeName(from.Type())
-	if kind == "io.Reader" && readsRandom(read.Parent()) {
+	if !streams[kind] || kind == "io.Reader" && readsRandom(read.Parent()) || randomSource.MatchString(nameOf(from)) ||
+		c.isPacketConn(from, read.Parent()) || isFirstRead(from, read) {
 		return false
 	}
-	return streams[kind] && !randomSource.MatchString(nameOf(from)) && !isPacketConn(from) && !isFirstRead(from, read)
+	p, ok := from.(*ssa.Parameter)
+	return !ok || !c.getsOtherReaders(p)
+}
+
+// madeFrom follows a reader to the value from which the code makes the interface value.
+func madeFrom(reader ssa.Value) ssa.Value {
+	from := origin(reader)
+	for {
+		switch x := from.(type) {
+		case *ssa.ChangeInterface:
+			from = origin(x.X)
+		case *ssa.MakeInterface:
+			from = origin(x.X)
+		default:
+			return from
+		}
+	}
+}
+
+// getsOtherReaders reports whether the package calls the function of p, and each call gives it a
+// reader that is not a stream, such as a file or data in memory. Other packages can call an
+// exported function with a stream, but the calls of the package show its purpose.
+func (c *checker) getsOtherReaders(p *ssa.Parameter) bool {
+	i := slices.Index(p.Parent().Params, p)
+	calls := 0
+	for _, use := range c.findCallers()[p.Parent()] {
+		call, ok := use.(ssa.CallInstruction)
+		if !ok || call.Common().Value != p.Parent() {
+			return false
+		}
+		if i >= len(call.Common().Args) || streams[typeName(madeFrom(call.Common().Args[i]).Type())] {
+			return false
+		}
+		calls++
+	}
+	return calls > 0
 }
 
 // readsRandom reports whether an io.Reader in fn is a source of random data, because of the
@@ -174,24 +198,69 @@ func nameOf(v ssa.Value) string {
 	return ""
 }
 
-// isPacketConn reports whether a connection gives one packet for each call of Read.
-func isPacketConn(conn ssa.Value) bool {
+// packetName matches the names of the variables and types for connections that send packets.
+var packetName = regexp.MustCompile(`(?i)udp|dtls|datagram|icmp`)
+
+// isPacketConn reports whether a connection gives one packet for each call of Read. fn is the
+// function that reads.
+func (c *checker) isPacketConn(conn ssa.Value, fn *ssa.Function) bool {
+	if packetName.MatchString(nameOf(conn)) {
+		return true
+	}
+	if recv := engine.Frame(fn).Signature.Recv(); recv != nil && packetName.MatchString(typeName(recv.Type())) {
+		return true
+	}
+	if load, ok := conn.(*ssa.UnOp); ok {
+		if addr, ok := load.X.(*ssa.FieldAddr); ok {
+			field, ok := engine.FieldVar(addr)
+			return ok && slices.ContainsFunc(c.fieldStores()[field], dialsPackets)
+		}
+	}
+	return dialsPackets(conn)
+}
+
+// fieldStores returns the values that the package assigns to each field.
+func (c *checker) fieldStores() map[*types.Var][]ssa.Value {
+	if c.stores != nil {
+		return c.stores
+	}
+	c.stores = make(map[*types.Var][]ssa.Value)
+	for _, fn := range c.prog.Funcs {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				store, ok := instr.(*ssa.Store)
+				if !ok {
+					continue
+				}
+				if addr, ok := store.Addr.(*ssa.FieldAddr); ok {
+					if field, ok := engine.FieldVar(addr); ok {
+						c.stores[field] = append(c.stores[field], madeFrom(store.Val))
+					}
+				}
+			}
+		}
+	}
+	return c.stores
+}
+
+// packetNetwork matches the names of the networks of net.Dial that send packets.
+var packetNetwork = regexp.MustCompile(`^(udp[46]?|ip[46]?(:[\w-]+)?|unixgram|unixpacket)$`)
+
+// dialsPackets reports whether conn is the result of a call that has the name of a network with
+// packets as an argument, such as net.Dial("udp", address).
+func dialsPackets(conn ssa.Value) bool {
 	if ext, ok := conn.(*ssa.Extract); ok {
 		conn = ext.Tuple
 	}
 	call, ok := conn.(*ssa.Call)
-	if !ok {
-		return false
-	}
-	for _, arg := range call.Call.Args {
-		if k, ok := arg.(*ssa.Const); ok && k.Value != nil && k.Value.Kind() == constant.String {
-			network := constant.StringVal(k.Value)
-			if strings.HasPrefix(network, "udp") || strings.HasPrefix(network, "ip") || network == "unixgram" || network == "unixpacket" {
-				return true
-			}
+	return ok && slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
+		k, ok := arg.(*ssa.Const)
+		if !ok || k.Value == nil || k.Value.Kind() != constant.String {
+			return false
 		}
-	}
-	return false
+		network := constant.StringVal(k.Value)
+		return packetNetwork.MatchString(network)
+	})
 }
 
 // useOfRest returns the position where the code uses more than the first byte of the buffer of

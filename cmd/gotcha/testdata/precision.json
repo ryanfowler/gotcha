@@ -1407,6 +1407,20 @@
         "symbol": "(*Delegate).KnownServers:Delegate.RaftBackend.l",
         "code": "RedundancyZone: d.RedundancyZone(),",
         "why": "KnownServers holds the read lock l, and RedundancyZone takes it again. If another goroutine calls Lock between the two, both wait forever."
+      },
+      {
+        "rule": "goroutine-leak",
+        "file": "physical/cockroachdb/cockroachdb_ha.go",
+        "symbol": "goroutine-leak",
+        "code": "for range l.renewTicker.C {",
+        "why": "Unlock stops the ticker, but Stop does not close the channel. The goroutine that renews the lock stays blocked. Each cycle of Lock and Unlock leaves one goroutine."
+      },
+      {
+        "rule": "goroutine-leak",
+        "file": "physical/postgresql/postgresql.go",
+        "symbol": "goroutine-leak",
+        "code": "for range l.renewTicker.C {",
+        "why": "Unlock stops the ticker, but Stop does not close the channel. The goroutine that renews the lock stays blocked. Each cycle of Lock and Unlock leaves one goroutine."
       }
     ]
   },
