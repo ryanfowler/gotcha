@@ -91,6 +91,10 @@ func (n contextNeeds) exportInterfaces() {
 // make a log entry, an error, or an object.
 var worksAnyway = regexp.MustCompile(`(?i:log|err|cause|wrap|event|metric|record|trace|rollback)|^(?i:new|with|from|to|as|is|get|must|parse|debug|info|warn|print)|^In[A-Z]`)
 
+// changesData matches the names of methods that store or send data. An interface of the module without
+// a known implementation has often only values in memory, such as a configuration.
+var changesData = regexp.MustCompile(`(?i)^(save|insert|update|upsert|delete|remove|create|put|store|write|exec|commit|publish|send|upload|clean|mark|flush)`)
+
 // releases matches the names of functions that end the use of an object. With an ended
 // context, such a function often starts the end and does not wait for it, on purpose.
 var releases = regexp.MustCompile(`(?i)^(close|stop|signal|kill)`)
@@ -114,6 +118,8 @@ func (n contextNeeds) call(call *ssa.CallCommon) bool {
 		}
 	} else if methods := n.implementations(callee); len(methods) > 0 {
 		return n.needs(callee) || slices.ContainsFunc(methods, n.needs)
+	} else if n.inModule(callee.Pkg()) {
+		return n.needs(callee) || !n.ignores(callee) && changesData.MatchString(callee.Name())
 	}
 	if n.ignores(callee) {
 		return false

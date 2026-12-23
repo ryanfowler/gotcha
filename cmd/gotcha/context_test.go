@@ -132,6 +132,16 @@ type deleter interface {
 	Delete(ctx context.Context, name string) error
 }
 
+// schemas has no known implementation. Its name does not tell that it needs the context.
+type schemas interface {
+	Schemas(ctx context.Context) error
+}
+
+func goodUnknown(ctx context.Context, s schemas) error {
+	<-ctx.Done()
+	return s.Schemas(ctx)
+}
+
 func badUnknown(ctx context.Context, s deleter) error {
 	<-ctx.Done()
 	return s.Delete(ctx, "a")
