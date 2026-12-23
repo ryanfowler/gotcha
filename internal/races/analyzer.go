@@ -232,15 +232,15 @@ type checker struct {
 	sameResults map[*ssa.Function]*engine.Location // see sameResult
 	meter       *meter                             // nil if the measurement is off; see silence.go
 	// looseGlobals and looseFields are filled by findLooseCells.
-	looseGlobals map[*ssa.Global]bool
-	looseFields  map[engine.FieldKey]bool
-	reached      map[summaryKey]map[*ssa.Function]bool // see runs
-	special      []*summary                            // the summaries that have a context and goroutines
-	fieldChans   map[engine.FieldKey]*fieldChanInfo    // lazily computed closed-world unexported channel fields
-	starterFns   map[*ssa.Function]bool                // functions that start a goroutine, directly or via callees
-	singleCalls  map[*ssa.Function]*ssa.Call           // lazy direct call index; nil entries have multiple calls
-	stableMaps   map[*ssa.MakeMap]bool                 // cached immutable-after-init local maps
-	localWGs     map[*ssa.Alloc]*localWGInfo           // cached local WaitGroup inspections
+	looseGlobals     map[*ssa.Global]bool
+	looseFields      map[engine.FieldKey]bool
+	reached          map[summaryKey]map[*ssa.Function]bool // see runs
+	special          []*summary                            // the summaries that have a context and goroutines
+	fieldChans       map[engine.FieldKey]*fieldChanInfo    // lazily computed closed-world unexported channel fields
+	starterFns       map[*ssa.Function]bool                // functions that start a goroutine, directly or via callees
+	singleCalls      map[*ssa.Function]*ssa.Call           // lazy direct call index; nil entries have multiple calls
+	stableMaps       map[*ssa.MakeMap]bool                 // cached immutable-after-init local maps
+	localWGs         map[*ssa.Alloc]*localWGInfo           // cached local WaitGroup inspections
 	fieldWGs         map[engine.FieldKey]*fieldWGInfo      // lazily computed closed-world unexported WaitGroup fields
 	initInv          *initInvariants                       // lazily computed constructor invariants for unexported structs
 	poolWrappers     map[*ssa.Function]int                 // local sync.Pool.Put wrappers -> param index
@@ -265,8 +265,8 @@ type checker struct {
 	// instruction's basic block (and its dominating branch guards).
 	blockSplits map[*ssa.BasicBlock]blockSplit
 	blockClaims map[*ssa.BasicBlock]bool
-	// nilFields caches the results of setsNil.
-	nilFields map[*types.Var]bool
+	// resetFields caches the results of canReset.
+	resetFields map[*types.Var]bool
 	// onceAt caches the results of once.
 	onceAt map[ssa.Instruction]bool
 	// Per-function cache for heldIn.

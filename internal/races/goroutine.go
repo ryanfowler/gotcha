@@ -1214,7 +1214,7 @@ func (c *checker) onlyBefore(s *summary, g spawn, y access) bool {
 			return
 		}
 		pointer, ok := c.locator().Locate(field)
-		found = ok && oneObject(pointer) && !c.setsNil(field) && slices.ContainsFunc(s.accesses, func(w access) bool {
+		found = ok && oneObject(pointer) && !c.canReset(field) && slices.ContainsFunc(s.accesses, func(w access) bool {
 			return w.write && w.at == y.at && w.loc.Same(pointer)
 		})
 	})
@@ -1249,7 +1249,8 @@ func (c *checker) runsOnce(g spawn, y access) bool {
 		if !ok || !oneObject(flag) || c.clears(load.X) {
 			return
 		}
-		for _, instr := range y.at.Block().Instrs {
+		instrs := y.at.Block().Instrs
+		for _, instr := range instrs[:slices.Index(instrs, y.at)] {
 			store, ok := instr.(*ssa.Store)
 			if !ok {
 				continue
@@ -1264,7 +1265,7 @@ func (c *checker) runsOnce(g spawn, y access) bool {
 // oneObject reports whether l is the same variable in each iteration of a loop.
 func oneObject(l engine.Location) bool {
 	birth := l.Birth()
-	return !strings.Contains(l.Path, "[") && (birth == nil || !engine.Reaches(birth, birth, nil, nil))
+	return !strings.Contains(l.Path, "[") && (birth == nil || !engine.Reaches(birth, birth, func(ssa.Instruction) bool { return false }, nil))
 }
 
 func isFalse(v ssa.Value) bool {
@@ -1277,7 +1278,8 @@ func isFalse(v ssa.Value) bool {
 func (c *checker) clears(flag ssa.Value) bool {
 	switch x := flag.(type) {
 	case *ssa.FieldAddr:
-		return c.setsNil(x)
+		v, ok := engine.FieldVar(x)
+		return !ok || v.Exported() || c.canReset(x)
 	case *ssa.Global:
 		if x.Object() == nil || x.Object().Exported() {
 			return true
@@ -1310,26 +1312,26 @@ func clearsGlobal(fn *ssa.Function, flag *ssa.Global) bool {
 	return false
 }
 
-// setsNil reports whether the package can store nil, or false, in the field.
-func (c *checker) setsNil(field *ssa.FieldAddr) bool {
+// canReset reports whether the package can store nil, or false, in the field.
+func (c *checker) canReset(field *ssa.FieldAddr) bool {
 	v, ok := engine.FieldVar(field)
 	if !ok {
 		return true
 	}
-	if sets, ok := c.nilFields[v]; ok {
+	if sets, ok := c.resetFields[v]; ok {
 		return sets
 	}
-	if c.nilFields == nil {
-		c.nilFields = make(map[*types.Var]bool)
+	if c.resetFields == nil {
+		c.resetFields = make(map[*types.Var]bool)
 	}
-	sets := c.findNilStore(v, field.X.Type().Underlying().(*types.Pointer).Elem())
-	c.nilFields[v] = sets
+	sets := c.findReset(v, field.X.Type().Underlying().(*types.Pointer).Elem())
+	c.resetFields[v] = sets
 	return sets
 }
 
-// findNilStore reports whether the package can store nil, or false, in the field v of the
+// findReset reports whether the package can store nil, or false, in the field v of the
 // struct type owner.
-func (c *checker) findNilStore(v *types.Var, owner types.Type) bool {
+func (c *checker) findReset(v *types.Var, owner types.Type) bool {
 	for _, fn := range c.prog.Funcs {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {

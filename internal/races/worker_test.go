@@ -459,7 +459,12 @@ func Call` + name + `() { ` + name + `Serve(&` + name + `{}, &` + name + `Flag{}
 			bad(src("clearsVar", "var isOpen bool", global("isOpen"), "func Stop() { isOpen = false }\n")) +
 			bad(src("exported", "var IsOpen bool", global("IsOpen"), "")) +
 			bad(src("address", "var isKept bool", global("isKept"), "var kept = &isKept\n")) +
+			strings.Replace(src("local", "", field, ""), "for _, n", "f = &localFlag{}\n\tfor _, n", 1) +
+			bad(strings.Replace(src("exportedField", "", strings.ReplaceAll(field, "started", "Started"), ""), "started bool", "Started bool", 1)) +
+			// The call can panic before the code sets the flag.
+			bad(strings.Replace(src("late", "", "if !f.started {", ""), "t.run()\n", "t.run()\n\t\t\tf.started = true\n", 1)) +
 			// Each iteration has a different flag.
+			bad(strings.Replace(src("fresh", "", field, ""), "if !f.", "f = &freshFlag{}\n\t\tif !f.", 1)) +
 			bad(src("each", "", "if !n.started {\n\t\t\tn.started = true", "")) +
 			// The flag permits one run, but the write is after the start in that run.
 			`
