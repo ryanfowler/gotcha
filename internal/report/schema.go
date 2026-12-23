@@ -66,6 +66,7 @@ const (
 	RuleWaitBeforeRead      = "wait-before-read"
 	RuleIterationError      = "unchecked-iteration-error"
 	RuleCommitError         = "unchecked-commit-error"
+	RuleStaleError          = "stale-error-check"
 	RuleUnflushedWriter     = "unflushed-writer"
 	RuleSpinAfterDone       = "spin-after-done"
 	RuleBusyWait            = "busy-wait"
@@ -250,6 +251,9 @@ var Rules = []RuleInfo{
 	{RuleCommitError, ModuleLeaks, SeverityError,
 		"Commit of a transaction without a check of its error",
 		"The changes of a transaction become permanent only if Commit succeeds. Commit fails if the connection is lost, if the context of the transaction ended, or if the database finds a conflict with a different transaction. The code ignores the error. It then continues as if the database has the changes, but the changes are lost. Examine the error of Commit, and give it to the caller.", ByDefault},
+	{RuleStaleError, ModuleLeaks, SeverityError,
+		"Check of an old error after a call whose error the code ignores",
+		"The code examines the same error two times. A different call runs between the two checks, and the code does not store its error in the variable. The second check is thus always false. If the call fails, the function continues with a result that is empty or not complete. A frequent cause is a missing assignment, or a new name for the variable of the error. Assign the error of the call, and examine it.", OnRequest},
 	{RuleUnflushedWriter, ModuleLeaks, SeverityError,
 		"Buffer that the code reads before its writer is complete",
 		"A writer that compresses data, makes an archive or a form, or collects small writes keeps the last part of the data until Close or Flush. The code reads the buffer before this call, so the data is not complete. A frequent cause is a deferred Close: it runs after the return statement reads the buffer. Call Close or Flush, examine its error, and then read the buffer.", OnRequest},
