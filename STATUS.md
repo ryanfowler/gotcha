@@ -17,7 +17,8 @@ code near zero.
   `unchecked-iteration-error`, `unchecked-commit-error`, `stale-error-check`,
   `nil-error-return`, `short-read`, `wait-before-read`, `lost-once-error`, `missing-signal`,
   `use-after-cancel`, `request-use-after-return`, `wait-with-lock`, `nil-error-use`, `use-after-error`,
-  `missing-truncate`, and `outside-transaction` also run by default. The other opt-in rules stay opt-in.
+  `missing-truncate`, and `outside-transaction` also run by default. The other opt-in rules stay
+  opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -793,8 +794,9 @@ Eighteen more rules now also run by default:
   time, from random data, or from the content (duffett, Sound, gylib), and a new folder in a field
   (vault, coreos-assembler). Both patterns got a correction. The reviewed projects have no finding.
 - `outside-transaction`: code writes through the database while its transaction is open. A code
-  search gave 84 findings in more than 25 projects. 83 are real defects: the author opened a
-  transaction, and then used the database variable and not the transaction. One is intentional.
+  search gave 81 findings in 27 projects, and all are real defects: the author opened a
+  transaction, and then used the database variable and not the transaction. A smaller, earlier
+  search had 14 real defects and 1 intentional write; some projects are possibly in both.
   The reviewed projects have no finding, because few of them use a SQL database.
 - `short-read`: the code ignores the number of bytes that `Read` gives, and uses the complete
   buffer. A network connection, a decompressor, and a `bufio.Reader` can give only a part of the
