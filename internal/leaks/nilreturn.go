@@ -182,15 +182,23 @@ func (f fact) isFailure() bool {
 // errorLevel matches the names of functions that write an error to a log, and then return.
 var errorLevel = regexp.MustCompile(`^(Log|S)?(Error|Err|Critical)(f|ln|w|S|Context|Ctx|Depth)?$`)
 
-// logsFailure reports whether a call writes an error to a log. It must not give the error to
-// its caller, as fmt.Errorf does.
+// logsFailure reports whether a call writes an error to a log. A log package can give an object
+// that does the write, as in log.Error().Msg("failed"). A call that makes an error, a string, or
+// a field of a log entry, such as fmt.Errorf or zap.Error, does not write.
 func logsFailure(call *ssa.CallCommon) bool {
 	callee := calleeOf(call)
 	if callee == nil || !errorLevel.MatchString(callee.Name()) {
 		return false
 	}
 	results := call.Signature().Results()
-	return results.Len() == 0 || results.Len() == 1 && !isError(results.At(0).Type()) && !isBasic(results.At(0).Type(), types.IsString)
+	if results.Len() != 1 {
+		return results.Len() == 0
+	}
+	switch t := results.At(0).Type(); t.Underlying().(type) {
+	case *types.Pointer, *types.Interface:
+		return !isError(t)
+	}
+	return false
 }
 
 func (c *checker) reportNilError(fn *ssa.Function, ret *ssa.Return, first *ssa.If, failure token.Pos, sign string) {

@@ -228,6 +228,23 @@ func GoodFatal(path string) ([]byte, error) {
 	return data, nil
 }
 
+type field struct{ err error }
+
+func Error(err error) field { return field{err} }
+
+// GoodField only makes a field for a log entry.
+func GoodField(path string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		slog.Info("no data", "error", Error(nil))
+		return nil, err
+	}
+	return data, nil
+}
+
 func GoodJoined(url string) error {
 	resp, err := http.Get(url)
 	if err != nil {
