@@ -132,6 +132,27 @@ func BadTwoGoroutines(cmd *exec.Cmd, done chan error) {
 	}()
 }
 
+func BadTwoLiterals(cmd *exec.Cmd, done chan error) {
+	out, _ := cmd.StdoutPipe()
+	cmd.Start()
+	go func() {
+		print(io.TeeReader(out, os.Stderr))
+	}()
+	go cmd.Wait() // want "Wait closes the pipe"
+}
+
+// GoodFirstMessage needs only the first message of the command.
+func GoodFirstMessage(cmd *exec.Cmd, first chan []byte) {
+	out, _ := cmd.StdoutPipe()
+	cmd.Start()
+	go func() {
+		message := make([]byte, 10)
+		io.ReadFull(out, message)
+		first <- message
+	}()
+	go cmd.Wait()
+}
+
 func GoodTwoGoroutines(cmd *exec.Cmd, done chan error) {
 	var wg sync.WaitGroup
 	out, _ := cmd.StdoutPipe()

@@ -117,7 +117,7 @@ func (c *checker) checkPipeRead(fn *ssa.Function, p outputPipe) bool {
 					continue
 				}
 				wait := p.waitAfter(fn, x)
-				if wait == nil && other != nil && other.start != x && !stopsAnyProcess(fn) {
+				if wait == nil && other != nil && other.start != x && !stopsAnyProcess(fn) && p.drainedBy(&x.Call, 0) {
 					wait = other.call
 				}
 				if wait != nil {
@@ -193,6 +193,37 @@ func firstWait(fn *ssa.Function, waits func(*ssa.CallCommon) bool) *ssa.Call {
 		return nil
 	}
 	return found
+}
+
+// maxDrainCalls is the largest number of calls that drainedBy follows.
+const maxDrainCalls = 3
+
+// drainedBy reports whether the function that call runs reads the pipe to its end. Code that
+// reads only the first message of a command does not need the rest.
+func (p *outputPipe) drainedBy(call *ssa.CallCommon, depth int) bool {
+	callee := call.StaticCallee()
+	if callee == nil || depth > maxDrainCalls {
+		return false
+	}
+	inner := outputPipe{values: make(map[ssa.Value]bool)}
+	for i, arg := range call.Args {
+		if p.values[arg] && i < len(callee.Params) {
+			inner.follow(callee.Params[i])
+		}
+	}
+	if lit, ok := call.Value.(*ssa.MakeClosure); ok {
+		for i, bound := range lit.Bindings {
+			if p.values[bound] {
+				inner.follow(callee.FreeVars[i])
+			}
+		}
+	}
+	return len(inner.values) > 0 && slices.ContainsFunc(callee.Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			call, ok := instr.(*ssa.Call)
+			return ok && (inner.readsAll(call) || inner.drainedBy(&call.Call, depth+1))
+		})
+	})
 }
 
 // readsAll reports whether a call reads the pipe to its end, or is the condition of a loop
