@@ -46,6 +46,10 @@ var randomSource = regexp.MustCompile(`(?i)rand|rng|entropy|kdf|shake|xof|blake|
 // that they use is a source of random data.
 var makesKey = regexp.MustCompile(`^(?i:new|gen|generate|make|create|random)\w*(Key|Nonce|Salt|IV|Secret|Token|ID|Bytes)([A-Z]\w*)?$`)
 
+// randomPackage matches the names of the packages that make random data. An io.Reader that
+// they use is a source of random data.
+var randomPackage = regexp.MustCompile(`^(c?rand|random|drbg|entropy)$`)
+
 // checkShortReads reports a call of Read on a stream whose number of bytes the code ignores,
 // if the code then uses the buffer.
 func (c *checker) checkShortReads() {
@@ -107,10 +111,16 @@ func isStream(reader ssa.Value, read *ssa.Call) bool {
 		break
 	}
 	kind := typeName(from.Type())
-	if kind == "io.Reader" && makesKey.MatchString(read.Parent().Name()) {
+	if kind == "io.Reader" && readsRandom(read.Parent()) {
 		return false
 	}
 	return streams[kind] && !randomSource.MatchString(nameOf(from)) && !isPacketConn(from) && !isFirstRead(from, read)
+}
+
+// readsRandom reports whether an io.Reader in fn is a source of random data, because of the
+// name of fn or of its package.
+func readsRandom(fn *ssa.Function) bool {
+	return makesKey.MatchString(fn.Name()) || fn.Pkg != nil && randomPackage.MatchString(fn.Pkg.Pkg.Name())
 }
 
 // isFirstRead reports whether a bufio.Reader reads from a file or from memory, and the code

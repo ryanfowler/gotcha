@@ -758,7 +758,8 @@ Eight more rules now also run by default:
   data. On 124 projects of the earlier first runs that contain such a call, the first version had 64 findings
   in 22 projects, and 3 were in correct code: a key generator that reads random data
   (go-cryptobin), the first read of a file (sift), and a read of the data that is already in the buffer
-  (markdown-ninja). Each pattern got a correction. Examples of real defects are the health check of
+  (markdown-ninja). The standard library had one more, a random source of tests in package `drbg`.
+  Each pattern got a correction. Examples of real defects are the health check of
   traefik, the DNS proxy of rospo, and the handshake of capstan.
 
 These rules of this work are opt-in:

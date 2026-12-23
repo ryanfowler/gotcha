@@ -211,3 +211,29 @@ func GoodBefore(conn net.Conn) {
 }
 `)
 }
+
+// TestShortReadRandomPackage checks that a reader of a package that makes random data is a
+// source of random data.
+func TestShortReadRandomPackage(t *testing.T) {
+	runRule(t, report.RuleShortRead, `package drbg
+
+import (
+	"io"
+	"net"
+)
+
+var testingReader io.Reader
+
+func Read(b []byte) {
+	buf := make([]byte, len(b))
+	testingReader.Read(buf)
+	copy(b, buf)
+}
+
+func BadServer(conn net.Conn) string {
+	buf := make([]byte, 16)
+	conn.Read(buf) // want "can fill only a part of the buffer"
+	return string(buf)
+}
+`)
+}
