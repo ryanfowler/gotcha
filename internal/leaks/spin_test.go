@@ -393,6 +393,20 @@ func GoodAbort(jobs chan int, abort <-chan struct{}) (aborted bool) {
 	}
 }
 
+func BadAbort(jobs chan int, abort <-chan struct{}) {
+	for {
+		select {
+		case n := <-jobs:
+			work(n)
+		case _, ok := <-abort: // want "the loop sees the close of the channel"
+			if !ok {
+				continue
+			}
+			work(1)
+		}
+	}
+}
+
 // Correct: the loop makes a new channel.
 func (i *instance) GoodRestart(done chan int) {
 	for {

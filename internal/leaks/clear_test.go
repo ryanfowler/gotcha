@@ -87,6 +87,23 @@ func GoodGrowsInCall(b *buffer, i int) byte {
 	return b.data[i]
 }
 
+type holder struct{ buf *buffer }
+
+func (h *holder) GoodOuter(i int) byte {
+	if i > len(h.buf.data) {
+		return 0
+	}
+	h.buf = &buffer{make([]byte, i+1)}
+	return h.buf.data[i]
+}
+
+func (h *holder) BadOuter(i int) byte {
+	if 0 <= i && i <= len(h.buf.data) {
+		return h.buf.data[i] // want "lets the index be equal to the length"
+	}
+	return 0
+}
+
 func GoodOther(a, b *buffer) byte {
 	if len(a.data) == 0 {
 		return 0

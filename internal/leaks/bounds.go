@@ -107,7 +107,7 @@ func inclusiveCheck(instr ssa.Instruction) *ssa.If {
 		x, ok := branch.Cond.(*ssa.BinOp)
 		if ok {
 			op, left, right := x.Op, x.X, x.Y
-			if isLengthOf(left, list) {
+			if _, isConst := left.(*ssa.Const); isConst || isLengthOf(left, list) {
 				op, left, right = mirrored(op), right, left
 			}
 			if !holds {
@@ -237,25 +237,30 @@ func sameObjectList(a, b ssa.Value) bool {
 	return false
 }
 
-// listChanges reports whether the variable or the field that has the list can get a new list. This is so if the
-// function stores to it, or calls a function between from and to that does.
+// listChanges reports whether a variable or a field through which the code reads the list can change. This is so if
+// the function stores to it, or calls a function between from and to that possibly does.
 func listChanges(list ssa.Value, from, to ssa.Instruction) bool {
-	load, ok := list.(*ssa.UnOp)
-	if !ok {
-		return false
-	}
-	stores := 0
-	for _, b := range to.Parent().Blocks {
-		for _, instr := range b.Instrs {
-			if store, ok := instr.(*ssa.Store); ok && sameStorage(store.Addr, load.X) {
-				stores++
+	switch x := list.(type) {
+	case *ssa.FieldAddr:
+		return listChanges(x.X, from, to)
+	case *ssa.UnOp:
+		stores := 0
+		for _, b := range to.Parent().Blocks {
+			for _, instr := range b.Instrs {
+				if store, ok := instr.(*ssa.Store); ok && sameStorage(store.Addr, x.X) {
+					stores++
+				}
 			}
 		}
+		if _, variable := x.X.(*ssa.Alloc); variable {
+			return stores > 1 // the first store gives the variable its value
+		}
+		if global, ok := x.X.(*ssa.Global); ok && global.Pkg == to.Parent().Pkg {
+			return true // any function of the package can change it
+		}
+		return stores > 0 || replacedBetween(x, from, to) || listChanges(x.X, from, to)
 	}
-	if _, variable := load.X.(*ssa.Alloc); variable {
-		return stores > 1 // the first store gives the variable its value
-	}
-	return stores > 0 || replacedBetween(list, from, to)
+	return false
 }
 
 func isLengthOf(v, list ssa.Value) bool {

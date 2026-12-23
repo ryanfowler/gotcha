@@ -44,7 +44,7 @@ func (c *checker) checkSpins() {
 				continue
 			}
 			for _, succ := range b.Succs {
-				if e, ok := endSeen(b, succ); ok && !c.staysOpen(e.source) && !(e.closed && (expectsSend(e.source, succ) || c.ownsOpenChannel(e.source))) && !(e.signal && isEvent(e)) {
+				if e, ok := endSeen(b, succ); ok && !c.staysOpen(e.source) && !(e.closed && (expectsSend(e.source, b, succ) || c.ownsOpenChannel(e.source))) && !(e.signal && isEvent(e)) {
 					c.checkSpin(fn, succ, e)
 				}
 			}
@@ -158,11 +158,11 @@ func endSeen(from, to *ssa.BasicBlock) (seenEnd, bool) {
 //			aborted = true
 //		}
 //
-// closed is the block that runs if the channel is closed. It has more than one predecessor if the code has no
-// statement for this case.
-func expectsSend(ch ssa.Value, closed *ssa.BasicBlock) bool {
+// from is the block that examines ok, and closed is the block that runs if the channel is closed. If the code has a
+// branch only for a value, that branch is the body of the if statement.
+func expectsSend(ch ssa.Value, from, closed *ssa.BasicBlock) bool {
 	channel, ok := ch.Type().Underlying().(*types.Chan)
-	if !ok || len(closed.Preds) < 2 {
+	if !ok || len(from.Succs) != 2 || from.Succs[1] != closed || from.Succs[0].Comment != "if.then" || closed.Comment == "if.else" {
 		return false
 	}
 	content, ok := channel.Elem().Underlying().(*types.Struct)

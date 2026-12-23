@@ -287,7 +287,7 @@ type server struct {
 	lap       lap
 
 	running        bool
-	runs, inquired int
+	runs, inquired, late int
 }
 
 type account struct {
@@ -311,7 +311,7 @@ func main() {
 		"/full": s.full, "/record": s.record, "/prepare": s.prepare, "/wait": s.wait, "/warm": s.warm,
 		"/debug": s.unlessDebug, "/empty": s.ifEmpty,
 		"/service": useService, "/config": useConfig, "/reset": useReset, "/page": page, "/same": same, "/panic": usePanic,
-		"/search": s.search, "/round": s.nextRound, "/lap": s.nextLap, "/run": s.startRun, "/check": s.checkRun,
+		"/search": s.search, "/round": s.nextRound, "/lap": s.nextLap, "/run": s.startRun, "/check": s.checkRun, "/late": s.lateRun,
 		"/mixed": s.mixedFree, "/mixedlocked": s.mixedLocked,
 	} {
 		http.HandleFunc(path, h)
@@ -735,6 +735,24 @@ func (s *server) isRunning() bool {
 	return s.running
 }
 
+// tryLate releases the lock before it changes the flag, so two requests can get it.
+func (s *server) tryLate() bool {
+	s.mu.Lock()
+	if s.running {
+		s.mu.Unlock()
+		return false
+	}
+	s.mu.Unlock()
+	s.running = true
+	return true
+}
+
+func (s *server) lateRun(w http.ResponseWriter, r *http.Request) {
+	if s.tryLate() {
+		s.late++
+	}
+}
+
 func (s *server) begin(w http.ResponseWriter) bool {
 	if !s.tryStart() {
 		w.WriteHeader(http.StatusConflict)
@@ -774,8 +792,8 @@ func (s *server) ignore(w http.ResponseWriter, r *http.Request) {
 	if err := json.Unmarshal([]byte(out), &rep); err != nil {
 		t.Fatalf("%v\n%s%s", err, out, errOut)
 	}
-	lazy := map[string]bool{"(*State).Lazy": true, "(*State).UseWarm": true, "useConfig": true, "useReset": true, "usePanic": true}
-	likely := map[string]bool{"page": true, "useReset": true, "usePanic": true, "(*State).Lazy": true, "(*State).UseWarm": true, "useConfig": true, "(*server).hash": true, "(account).sum": true, "(*server).visit": true, "(*server).visitFound": true, "(*user).miss": true}
+	lazy := map[string]bool{"(*server).tryLate": true, "(*State).Lazy": true, "(*State).UseWarm": true, "useConfig": true, "useReset": true, "usePanic": true}
+	likely := map[string]bool{"(*server).tryLate": true, "page": true, "useReset": true, "usePanic": true, "(*State).Lazy": true, "(*State).UseWarm": true, "useConfig": true, "(*server).hash": true, "(account).sum": true, "(*server).visit": true, "(*server).visitFound": true, "(*user).miss": true}
 	want := map[string]string{ // the function to the consequence
 		"(*server).hash":        report.ConsequenceCorruption,
 		"(account).sum":         report.ConsequenceCorruption,
@@ -803,6 +821,8 @@ func (s *server) ignore(w http.ResponseWriter, r *http.Request) {
 		"(*round).next":         report.ConsequenceWrong,
 		"(*lap).next":           report.ConsequenceWrong,
 		"(*server).checkRun":    report.ConsequenceWrong,
+		"(*server).lateRun":     report.ConsequenceWrong,
+		"(*server).tryLate":     report.ConsequenceWrong,
 	}
 	for _, f := range rep.Findings {
 		if want[f.Symbol] != f.Consequence || likely[f.Symbol] != (f.Confidence == report.ConfidenceLikely) || f.Exposure != report.ExposureRequest ||

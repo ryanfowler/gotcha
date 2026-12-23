@@ -172,24 +172,36 @@ func reserves(fn *ssa.Function, depth int) bool {
 	return gives
 }
 
-// setsFreeFlag returns the instructions of fn that set a flag to true under a lock, if the flag was false.
+// setsFreeFlag returns the instructions of fn that set a flag to true if it was false, and that hold one lock from
+// the check of the flag to this change.
 func setsFreeFlag(fn *ssa.Function) (sets []*ssa.Store) {
-	var lock ssa.Instruction
+	var locks, unlocks []ssa.Instruction
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
-			if call, ok := instr.(*ssa.Call); ok && lock == nil {
-				if callee := call.Call.StaticCallee(); callee != nil && callee.String() == "(*sync.Mutex).Lock" || callee != nil && callee.String() == "(*sync.RWMutex).Lock" {
-					lock = instr
-				}
+			call, ok := instr.(*ssa.Call)
+			if !ok || call.Call.StaticCallee() == nil {
+				continue
+			}
+			switch call.Call.StaticCallee().String() {
+			case "(*sync.Mutex).Lock", "(*sync.RWMutex).Lock":
+				locks = append(locks, instr)
+			case "(*sync.Mutex).Unlock", "(*sync.RWMutex).Unlock":
+				unlocks = append(unlocks, instr)
 			}
 		}
 	}
-	if lock == nil {
-		return nil
-	}
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
-			if store, ok := instr.(*ssa.Store); ok && isTrue(store.Val) && engine.Dominates(lock, store) && wasFree(store) {
+			store, ok := instr.(*ssa.Store)
+			if !ok || !isTrue(store.Val) {
+				continue
+			}
+			read := freeCheck(store)
+			if read != nil && slices.ContainsFunc(locks, func(lock ssa.Instruction) bool {
+				return engine.Dominates(lock, read) && !slices.ContainsFunc(unlocks, func(unlock ssa.Instruction) bool {
+					return engine.MayPrecede(lock, unlock, nil) && engine.MayPrecede(unlock, store, nil)
+				})
+			}) {
 				sets = append(sets, store)
 			}
 		}
@@ -197,22 +209,22 @@ func setsFreeFlag(fn *ssa.Function) (sets []*ssa.Store) {
 	return sets
 }
 
-// wasFree reports whether store runs only if its variable was false.
-func wasFree(store *ssa.Store) bool {
+// freeCheck returns the instruction that reads the variable of store, if store runs only if the variable was false.
+func freeCheck(store *ssa.Store) (read ssa.Instruction) {
 	field, ok := store.Addr.(*ssa.FieldAddr)
 	if !ok {
-		return false
+		return nil
 	}
-	found := false
 	engine.Conditions(store, func(branch *ssa.If, holds bool) {
 		load, ok := branch.Cond.(*ssa.UnOp)
 		if !ok || holds || load.Op != token.MUL {
 			return
 		}
-		from, ok := load.X.(*ssa.FieldAddr)
-		found = found || ok && from.X == field.X && from.Field == field.Field
+		if from, ok := load.X.(*ssa.FieldAddr); ok && from.X == field.X && from.Field == field.Field {
+			read = load
+		}
 	})
-	return found
+	return read
 }
 
 // removes reports whether fn, or a function of the package that it calls, deletes
