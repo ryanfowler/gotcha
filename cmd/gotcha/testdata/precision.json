@@ -1063,6 +1063,13 @@
         "symbol": "(*GccgoInstallation).InitFromDriver",
         "code": "for scanner.Scan() {",
         "why": "The function reads the output of gccgo -### with a bufio.Scanner (gccgoinstallation.go:44) and does not call Err. A line of more than 64 KB stops the loop. The function then continues with only a part of LibPaths, and it returns no error."
+      },
+      {
+        "rule": "lost-deferred-error",
+        "file": "go/internal/gcimporter/gcimporter.go",
+        "symbol": "Import",
+        "code": "err = fmt.Errorf(\"%s: %v\", filename, err)",
+        "why": "f, err := os.Open declares an inner err, and the deferred function reads and assigns this variable, not the named result. The error of a damaged file thus never gets the name of the file."
       }
     ]
   },

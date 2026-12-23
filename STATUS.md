@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 246 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 247 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -31,7 +31,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 246 |
+| Default findings in the reviewed projects | 247 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -878,7 +878,7 @@ Twenty-two more rules now also run by default:
   result, so the caller does not get it. The usual case is an error that the code makes after `recover`:
   the function then returns nil after a panic. On 41 projects of a code search, it has 19 findings in 11
   projects. 4 of the projects are k0s and its copies, so these are 16 different defects. The reviewed
-  projects have 7 more: `WriteTo` of bbolt, `SwitchRoot` of moby, 3 in promtool of prometheus, and 2
+  projects have 8 more: `Import` of the package `gcimporter` in the Go standard library, `WriteTo` of bbolt, `SwitchRoot` of moby, 3 in promtool of prometheus, and 2
   helpers of the storage tests of kubernetes. All are real defects. The first version also had 1
   finding in correct code (vault): `multierror.Append` changes the object that the function already
   returned, so the caller gets the error if this object is not nil. This pattern got a correction.
