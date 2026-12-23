@@ -18,7 +18,7 @@ code near zero.
   `nil-error-return`, `short-read`, `wait-before-read`, `lost-once-error`, `missing-signal`,
   `use-after-cancel`, `request-use-after-return`, `wait-with-lock`, `nil-error-use`, `use-after-error`,
   `missing-truncate`, `outside-transaction`, `spin-after-done`, `unflushed-writer`, `drained-reader`,
-  `lost-deferred-error`, `overwritten-element`, and `ended-context` also run by default. The other
+  `lost-deferred-error`, `overwritten-element`, `ended-context`, and `deferred-nil-error` also run by default. The other
   opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
@@ -732,7 +732,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Twenty-four more rules now also run by default:
+Twenty-five more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -814,6 +814,14 @@ Twenty-four more rules now also run by default:
   All are real defects. The first version also reported files that are always new: a name from the
   time, from random data, or from the content (duffett, Sound, gylib), and a new folder in a field
   (vault, coreos-assembler). Both patterns got a correction. The reviewed projects have no finding.
+- `deferred-nil-error`: a defer statement gives an error variable to the call before the code assigns
+  the error, so the call always gets nil. On 126 projects of a code search, the rule has 206 findings in 55
+  projects. The review covered up to 3 findings of each project, and all are real defects. Examples are:
+  a span that never records the failure (datadog-agent, highlight, pocket-id, go-mysql-server), a
+  transaction that commits after an error (ufa_shared), a rollback that never runs (OCR), a cancel cause
+  that is lost (tidb), and a `CloseWithError` that tells the reader that the data is complete
+  (clickhouse-go, honeytrap). 3 of the projects are lessons that show this behavior on purpose. The projects
+  are the result of a search for this pattern, so their number says nothing about how often it occurs.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
   search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
@@ -1029,11 +1037,19 @@ These rules of this work are opt-in:
   two goroutines call the function at the same time. The comment of one method (blast) forbids this. The first
   version also reported a method whose callers hold the lock (bigbluebutton), and a flag that does not
   protect the goroutine (grpc-go). Both patterns got a correction.
+- `lost-result`: code calls a function that only makes a new value, and drops the value. A code search gave 28
+  projects with a similar pattern, and the rule has 18 real defects in 6 of them. All are logs that the
+  code never writes: `WithError` of logrus without a level, or an event of zerolog without `Msg`. The first
+  version also reported code that only keeps imports in use, and a parameter that no code reads
+  (noitastats). Both patterns got a correction. The compiler or `go vet` finds most of the
+  other examples, such as a dropped result of `append` or `fmt.Errorf`.
 - `lost-field-write`: code writes a field of a copy, and no code reads the field after that. The copy is the
   variable of a range loop, the result of a map lookup, or a receiver that is not a pointer. The first
   run on the corpus gave 7 findings, and all are real defects: 3 in kubernetes, 2 in minio, and 1 each in
   consul and VictoriaMetrics. The kubelet does not record that it relabeled a volume, minio does not
-  change the tag of a request, and `InternStrings` of VictoriaMetrics has no effect.
+  change the tag of a request, and `InternStrings` of VictoriaMetrics has no effect. On unseen projects, the
+  rule has 11 more real defects in 6 projects. In one of them (SamoeKrNaz), 6 loops remove unsafe HTML from
+  a copy only, so the server returns the unsafe text.
 
 `use-after-error` no longer reports a check for an error that the call never gives, such as
 `sql.ErrNoRows` from `Query` (ThinLineRadio), or `os.IsExist` for `os.Stat` (goSearch).
