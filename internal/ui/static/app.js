@@ -11,6 +11,7 @@ const LOCK_RULES = [
   "lock-order-inversion",
   "wait-with-lock",
   "lost-map-entry",
+  "unlocked-conn-write",
   "mismatched-unlock",
   "double-unlock",
   "missing-unlock",

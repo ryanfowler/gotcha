@@ -123,7 +123,7 @@ func (c *checker) checkGoroutines(s *summary) {
 				title = "append races on the backing array at " + x.loc.String()
 			}
 			if x.limit != nil {
-				msg += "; " + x.limit.text
+				msg += "; " + x.limit.Text
 			}
 			f := c.emit(s.fn, rule, yp, x.loc.String(), title, msg, evidence)
 			if f == nil {
