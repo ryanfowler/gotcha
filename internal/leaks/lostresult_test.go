@@ -104,6 +104,31 @@ func BadCollect(in []func() error) {
 	}
 }
 
+func BadMapList(names []string) map[string][]string {
+	all := map[string][]string{}
+	for _, name := range names {
+		if list, ok := all[name[:1]]; ok {
+			list = append(list, name) // want "the elements are lost"
+		} else {
+			all[name[:1]] = []string{name}
+		}
+	}
+	return all
+}
+
+func (b *box) BadField(n int) {
+	list := b.list
+	list = append(list, n) // want "the elements are lost"
+}
+
+func GoodKnown(in []func() error) {
+	var errs []error
+	for _, f := range in {
+		errs = append(errs, f())
+	}
+	_ = errs
+}
+
 func GoodRequest(ctx context.Context, req *http.Request) *http.Request {
 	req = req.WithContext(ctx)
 	return req

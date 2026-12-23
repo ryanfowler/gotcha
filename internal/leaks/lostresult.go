@@ -3,6 +3,7 @@ package leaks
 import (
 	"fmt"
 	"go/ast"
+	"go/token"
 	"go/types"
 	"regexp"
 	"slices"
@@ -31,7 +32,7 @@ func (c *checker) checkLostResults() {
 					continue
 				}
 				if isBuiltin(&call.Call, "append") {
-					if losesElements(call) {
+					if c.losesElements(call) {
 						c.reportLostResult(fn, call, "append", "no code reads the slice with the new elements after this, so the elements are lost; return the slice, or store it where the caller can find it")
 					}
 					continue
@@ -64,27 +65,54 @@ func isStatement(call *ssa.Call) (found bool) {
 	return found
 }
 
-// losesElements reports whether call appends to a parameter, or adds an error to a list, and no code reads the
-// result. For other lists, this is often only code that the author no longer needs.
-func losesElements(call *ssa.Call) bool {
+// losesElements reports whether call appends to a list of other code, or adds an error to a list, and no code
+// reads the result. For other lists, this is often only code that the author no longer needs.
+func (c *checker) losesElements(call *ssa.Call) bool {
 	list := call.Call.Args[0]
 	if sharesMemory(list) || isObserved(call, nil) || isAppended(list) {
 		return false
 	}
-	_, isParameter := list.(*ssa.Parameter)
-	return isParameter && !isBlank(call) || isError(call.Type().Underlying().(*types.Slice).Elem())
+	return (fromOutside(list) || isError(call.Type().Underlying().(*types.Slice).Elem())) && !c.isBlank(call)
 }
 
-// isBlank reports whether the source assigns the result of call to _.
-func isBlank(call *ssa.Call) (found bool) {
+// fromOutside reports whether a different variable also holds list: the list is a parameter, a field, or an
+// element of a map.
+func fromOutside(list ssa.Value) bool {
+	switch x := list.(type) {
+	case *ssa.Parameter, *ssa.Lookup:
+		return true
+	case *ssa.UnOp:
+		_, ok := x.X.(*ssa.FieldAddr)
+		return ok && x.Op == token.MUL
+	case *ssa.Extract:
+		_, ok := x.Tuple.(*ssa.Lookup)
+		return ok
+	case *ssa.Phi:
+		return slices.ContainsFunc(x.Edges, func(edge ssa.Value) bool {
+			_, again := edge.(*ssa.Phi)
+			return !again && fromOutside(edge)
+		})
+	}
+	return false
+}
+
+// isBlank reports whether the source assigns the result of call, or a variable of the same type, to _. The
+// author then knows that no code reads it.
+func (c *checker) isBlank(call *ssa.Call) (found bool) {
 	syntax := call.Parent().Syntax()
 	if syntax == nil {
 		return false
 	}
 	ast.Inspect(syntax, func(n ast.Node) bool {
-		if assign, ok := n.(*ast.AssignStmt); ok && len(assign.Lhs) == 1 && assign.Rhs[0].Pos() <= call.Pos() && call.Pos() < assign.Rhs[0].End() {
-			id, ok := assign.Lhs[0].(*ast.Ident)
-			found = found || ok && id.Name == "_"
+		assign, ok := n.(*ast.AssignStmt)
+		if !ok || len(assign.Lhs) != 1 {
+			return !found
+		}
+		if id, ok := assign.Lhs[0].(*ast.Ident); ok && id.Name == "_" {
+			value := assign.Rhs[0]
+			_, isVariable := value.(*ast.Ident)
+			found = value.Pos() <= call.Pos() && call.Pos() < value.End() ||
+				isVariable && types.Identical(c.pass.TypesInfo.TypeOf(value), call.Type())
 		}
 		return !found
 	})
