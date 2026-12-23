@@ -32,6 +32,7 @@ type lostError struct {
 	variable *types.Var
 	call     *ast.CallExpr // the call that gives the error
 	test     *ast.IfStmt   // the only check of the error
+	optional bool          // the code can continue on purpose without the result of the call
 }
 
 // checkShadowedErrors reports the returns of an error that is always nil, if an inner variable
@@ -59,7 +60,11 @@ func (c *checker) checkShadowedErrors() {
 				continue
 			}
 			outer := returned[ret.Pos()]
-			i := slices.IndexFunc(lost, func(l lostError) bool { return l.hides(outer) && l.reaches(ret) })
+			i := slices.IndexFunc(lost, func(l lostError) bool {
+				// If the function never assigns the outer variable, the author thinks that the
+				// inner statement does this.
+				return l.hides(outer) && l.reaches(ret) && (!l.optional || isNilConst(err))
+			})
 			if i >= 0 {
 				c.reportShadowed(fn, ret, outer, lost[i])
 			}
@@ -175,7 +180,8 @@ func loopBody(loop ast.Node) *ast.BlockStmt {
 //
 //   - test finds an error, and does no more than leave the loop;
 //   - test finds no error, and the code after it continues without a use of the error. If this is
-//     in a loop over a list, the code ignores one element on purpose.
+//     in a loop over a list, the code ignores one element on purpose. Outside a loop, the result
+//     of the call can be optional.
 func (c *checker) lostIn(assign ast.Stmt, test *ast.IfStmt, rest []ast.Stmt, loops []ast.Stmt) (lostError, bool) {
 	set, ok := assign.(*ast.AssignStmt)
 	if !ok || len(set.Rhs) != 1 {
@@ -190,7 +196,7 @@ func (c *checker) lostIn(assign ast.Stmt, test *ast.IfStmt, rest []ast.Stmt, loo
 	if !ok || !isError(variable.Type()) || variable.Parent() == nil {
 		return lostError{}, false
 	}
-	l := lostError{variable, call, test}
+	l := lostError{variable, call, test, false}
 	if c.compares(test.Cond, variable, token.LOR, token.NEQ) {
 		return l, test.Else == nil && len(loops) > 0 && leavesLoop(test.Body) && loopBody(loops[len(loops)-1]).Pos() <= variable.Parent().Pos()
 	}
@@ -199,6 +205,7 @@ func (c *checker) lostIn(assign ast.Stmt, test *ast.IfStmt, rest []ast.Stmt, loo
 			return lostError{}, false
 		}
 	}
+	l.optional = len(loops) == 0
 	return l, assign != test.Init && test.Else == nil && c.compares(test.Cond, variable, token.LAND, token.EQL) &&
 		!slices.ContainsFunc(rest, func(stmt ast.Stmt) bool { return c.handles(stmt, variable) })
 }

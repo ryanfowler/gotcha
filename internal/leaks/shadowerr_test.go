@@ -76,6 +76,25 @@ func (c *cert) BadIf() (string, error) {
 	return c.pem, err // want "err is always nil here"
 }
 
+// The flag tells that the call failed.
+func (c *cert) GoodFlag() error {
+	err := os.Remove("a")
+	if err != nil {
+		return err
+	}
+	found := false
+	if c.pem == "" {
+		_, err := os.Stat("b")
+		if err == nil {
+			found = true
+		}
+	}
+	if !found {
+		return errConflict
+	}
+	return err
+}
+
 func GoodAssign() error {
 	var err error
 	for i := 0; i < 3; i++ {
