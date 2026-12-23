@@ -34,6 +34,10 @@ type headerChange struct {
 // checkLateHeaders reports a handler that sets a header or the status code after it sent
 // the response.
 func (c *checker) checkLateHeaders() {
+	// One function can announce the trailers, and a different one can set them.
+	if slices.ContainsFunc(c.prog.Funcs, usesTrailers) {
+		return
+	}
 	for _, fn := range c.prog.Funcs {
 		if c.skip(fn.Pos()) || forwardsHints(fn) {
 			continue
@@ -55,7 +59,7 @@ func (c *checker) checkLateHeaders() {
 				}
 			}
 		}
-		if len(sent) == 0 || len(changes) == 0 || usesTrailers(fn) {
+		if len(sent) == 0 || len(changes) == 0 {
 			continue
 		}
 		for _, r := range sent {
@@ -171,7 +175,10 @@ func (c *checker) afterFailure(h headerChange, sent ssa.Instruction) bool {
 			continue
 		}
 		if failed, ok := failedCall(b.Preds[0], b).(*ssa.Call); ok {
-			if _, sends := c.replyOf(&failed.Call); sends {
+			if slices.ContainsFunc(failed.Call.Args, func(arg ssa.Value) bool { return sameOrigin(origin(arg), h.to) }) {
+				return true
+			}
+			if r, ok := c.replyOf(&failed.Call); ok && sameOrigin(r.to, h.to) {
 				return true
 			}
 		}
@@ -179,7 +186,7 @@ func (c *checker) afterFailure(h headerChange, sent ssa.Instruction) bool {
 	return false
 }
 
-// usesTrailers reports whether fn sends trailers: headers that come after the body.
+// usesTrailers reports whether fn sends or reads trailers: headers that come after the body.
 func usesTrailers(fn *ssa.Function) bool {
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {

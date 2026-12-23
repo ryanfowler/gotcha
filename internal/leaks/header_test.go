@@ -39,6 +39,21 @@ type Context interface {
 	SetCookie(cookie *http.Cookie)
 }
 `,
+		// One function announces the trailer, and a different one sets it.
+		"trailer/trailer.go": `package trailer
+
+import (
+	"fmt"
+	"net/http"
+)
+
+func Announce(w http.ResponseWriter) { w.Header().Set("Trailer", "X-Sum") }
+
+func Reply(w http.ResponseWriter) {
+	fmt.Fprintln(w, "hello")
+	w.Header().Set("X-Sum", "1")
+}
+`,
 		"p/p.go": `package p
 
 import (
@@ -180,10 +195,16 @@ func GoodForwardHints(w http.ResponseWriter) *httptrace.ClientTrace {
 	}
 }
 
-func GoodTrailer(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Trailer", "X-Sum")
-	fmt.Fprintln(w, "hello")
-	w.Header().Set("X-Sum", "1")
+func copyTo(w http.ResponseWriter, r io.Reader) error {
+	_, err := io.Copy(w, r)
+	return err
+}
+
+func GoodCopyFailure(w http.ResponseWriter, r io.Reader) {
+	w.WriteHeader(200)
+	if err := copyTo(w, r); err != nil {
+		w.WriteHeader(500)
+	}
 }
 
 func GoodTrailerPrefix(w http.ResponseWriter, r *http.Request, name string) {
@@ -227,5 +248,5 @@ func GoodGinRedirect(c *gin.Context) {
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleHeaderAfterReply: true}})
-	analysistest.Run(t, dir, a, "p")
+	analysistest.Run(t, dir, a, "p", "trailer")
 }
