@@ -661,6 +661,13 @@
         "symbol": "makeMounts",
         "code": "vol.SELinuxLabeled = true",
         "why": "The mark that the volume has its SELinux label goes to a copy, so the map keeps the old value."
+      },
+      {
+        "rule": "unitless-duration",
+        "file": "test/e2e/node/taints.go",
+        "symbol": "init",
+        "code": "timeoutChannel := time.NewTimer(additionalWaitPerDeleteSeconds).C",
+        "why": "The constant has no unit, so the test waits 5 nanoseconds and not 5 seconds."
       }
     ]
   },
