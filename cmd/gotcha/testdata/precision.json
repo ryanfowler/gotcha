@@ -280,6 +280,13 @@
         "symbol": "goroutine-leak",
         "code": "to <- h.filterAndJoinErrors(errors)",
         "why": "If writeBuildStats returns an error, the function returns before it stops the error collector and before it receives from errs."
+      },
+      {
+        "rule": "short-read",
+        "file": "internal/warpc/webp.go",
+        "symbol": "(*WebpCodec).DecodeConfig",
+        "code": "_, err = r.Read(b)",
+        "why": "The reader is any io.Reader. If one Read gives fewer than 32 bytes, the decoder gets zeros in the header of the image."
       }
     ]
   },
@@ -1212,6 +1219,13 @@
         "symbol": "(*Provider).addWatcher",
         "code": "watcher, err := fsnotify.NewWatcher()",
         "why": "If Add fails, the function returns before it starts the goroutine that closes the watcher."
+      },
+      {
+        "rule": "short-read",
+        "file": "pkg/healthcheck/healthcheck_tcp.go",
+        "symbol": "(*ServiceTCPHealthChecker).executeHealthCheck",
+        "code": "if _, err = conn.Read(buf); err != nil {",
+        "why": "If the answer of the server arrives in two parts, buf has only the first part, and the health check fails."
       }
     ]
   },
