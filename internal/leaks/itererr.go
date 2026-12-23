@@ -23,6 +23,10 @@ import (
 //
 // The rule knows each iterator with the methods Next and Err, such as those of database/sql,
 // pgx, ClickHouse, MongoDB, and Redis.
+//
+// A bufio.Scanner also stops at a line that is longer than its limit, 64 KB by default. The
+// rule knows a scanner that reads the output of a command, or the body of a response. A
+// command then waits forever, because no code reads the rest of its output.
 
 // iteration is a loop over all the values of an iterator.
 type iteration struct {
@@ -31,6 +35,8 @@ type iteration struct {
 	body map[*ssa.BasicBlock]bool
 	// check is the name of the method that gives the error.
 	check string
+	// stops tells what else than the end of the values stops the loop.
+	stops string
 }
 
 // checkIterations reports a loop over an iterator if no code examines the error of the
@@ -54,7 +60,7 @@ func (c *checker) checkIterations() {
 // a different instruction, or if the function did not get the iterator from a call.
 func iterationOf(instr ssa.Instruction) (it iteration, ok bool) {
 	next, ok := instr.(*ssa.Call)
-	if !ok || !isNamed(&next.Call, "Next") {
+	if !ok || !isNamed(&next.Call, "Next") && !isNamed(&next.Call, "Scan") {
 		return it, false
 	}
 	iterator := receiverOf(&next.Call)
@@ -62,6 +68,7 @@ func iterationOf(instr ssa.Instruction) (it iteration, ok bool) {
 		return it, false
 	}
 	it.next, it.check = next, errorMethod(iterator.Type())
+	it.stops = "Next also gives false if the read fails or its context ends, and the function then uses only a part of the result"
 	branch, ok := next.Block().Instrs[len(next.Block().Instrs)-1].(*ssa.If)
 	if it.check == "" || !ok || branch.Cond != ssa.Value(next) {
 		return it, false
@@ -72,7 +79,47 @@ func iterationOf(instr ssa.Instruction) (it iteration, ok bool) {
 		return it, false
 	}
 	it.from = iteratorFrom(iterator)
-	return it, it.from != nil
+	if it.from == nil {
+		return it, false
+	}
+	if calleeOf(&next.Call).Name() == "Scan" {
+		it.stops = stopsScanner(it.from)
+	}
+	return it, it.stops != ""
+}
+
+// stopsScanner tells what can stop the scanner that a call of bufio.NewScanner makes before
+// the end of its data. It returns "" if the scanner does not read the output of a command or
+// the body of a response.
+func stopsScanner(made *ssa.Call) string {
+	if callee := calleeOf(&made.Call); callee == nil || callee.FullName() != "bufio.NewScanner" {
+		return ""
+	}
+	reader := made.Call.Args[0]
+	if change, ok := reader.(*ssa.ChangeInterface); ok {
+		reader = change.X
+	}
+	switch x := origin(reader).(type) {
+	case *ssa.Extract:
+		pipe, ok := x.Tuple.(*ssa.Call)
+		if !ok || !isCmdMethod(&pipe.Call, "StdoutPipe", "StderrPipe") || setsBuffer(made) {
+			return ""
+		}
+		return "Scan also gives false for a line of more than 64 KB, and the command then waits forever because no code reads the rest of its output"
+	case *ssa.UnOp:
+		if body, ok := x.X.(*ssa.FieldAddr); ok && x.Op == token.MUL && pointee(body.X.Type()) == "net/http.Response" {
+			return "Scan also gives false if the connection fails, or for a line of more than 64 KB, and the function then uses only a part of the response"
+		}
+	}
+	return ""
+}
+
+// setsBuffer reports whether the code changes the limit of a scanner.
+func setsBuffer(scanner *ssa.Call) bool {
+	return slices.ContainsFunc(*scanner.Referrers(), func(ref ssa.Instruction) bool {
+		call, ok := ref.(*ssa.Call)
+		return ok && isNamed(&call.Call, "Buffer")
+	})
 }
 
 // errorMethod returns the name of the method that gives the error of an iterator, or "".
@@ -192,9 +239,9 @@ func (it iteration) examinesInCall(call *ssa.CallCommon, v ssa.Value, seen map[s
 func (c *checker) reportIteration(fn *ssa.Function, it iteration) {
 	c.emit(fn, report.RuleIterationError, it.next.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
 		"the loop can end before the last value, and no code examines the error",
-		fmt.Sprintf("Next also gives false if the read fails or its context ends, and the function then uses only a part of the result; examine %s() after the loop", it.check),
+		fmt.Sprintf("%s; examine %s() after the loop", it.stops, it.check),
 		[]report.Evidence{
-			{Pos: it.from.Pos(), Label: "the function gets the result set here"},
+			{Pos: it.from.Pos(), Label: "the function gets the iterator here"},
 			{Pos: it.next.Pos(), Label: "an error also stops this loop", Kind: report.StepConflict},
 		})
 }

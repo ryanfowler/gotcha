@@ -16,6 +16,8 @@ import (
 	"database/sql"
 	"fmt"
 	"io"
+	"net/http"
+	"os/exec"
 )
 
 func Bad(db *sql.DB) ([]string, error) {
@@ -156,6 +158,43 @@ func GoodFirst(db *sql.DB) (name string) {
 		rows.Scan(&name)
 	}
 	return name
+}
+
+func BadCommand(cmd *exec.Cmd) {
+	out, _ := cmd.StdoutPipe()
+	cmd.Start()
+	s := bufio.NewScanner(out)
+	for s.Scan() { // want "the command then waits forever"
+		fmt.Println(s.Text())
+	}
+	cmd.Wait()
+}
+
+func BadBody(resp *http.Response) (lines []string) {
+	s := bufio.NewScanner(resp.Body)
+	for s.Scan() { // want "the function then uses only a part of the response"
+		lines = append(lines, s.Text())
+	}
+	return lines
+}
+
+func GoodLimit(cmd *exec.Cmd) {
+	out, _ := cmd.StdoutPipe()
+	cmd.Start()
+	s := bufio.NewScanner(out)
+	s.Buffer(nil, 1<<30)
+	for s.Scan() {
+		fmt.Println(s.Text())
+	}
+	cmd.Wait()
+}
+
+func GoodBody(resp *http.Response) error {
+	s := bufio.NewScanner(resp.Body)
+	for s.Scan() {
+		fmt.Println(s.Text())
+	}
+	return s.Err()
 }
 
 func GoodScanner(r io.Reader) {
