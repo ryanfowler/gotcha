@@ -288,7 +288,7 @@ func (c *checker) useAfterCancel(fn *ssa.Function, v bound, a acquisition, made 
 	return nil, nil
 }
 
-// expectsCancel reports whether the code after read compares an error with the one of a
+// expectsCancel reports whether the code compares the error of read with the one of a
 // canceled context. The author then knows that read fails:
 //
 //	cancel()
@@ -306,17 +306,31 @@ func expectsCancel(read ssa.Instruction) bool {
 	}
 	return slices.ContainsFunc(read.Parent().Blocks, func(b *ssa.BasicBlock) bool {
 		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
-			compares := false
 			switch x := instr.(type) {
 			case *ssa.BinOp:
-				compares = isCanceled(x.X) || isCanceled(x.Y)
+				return isCanceled(x.Y) && isErrorOf(x.X, read) || isCanceled(x.X) && isErrorOf(x.Y, read)
 			case *ssa.Call:
 				callee := calleeOf(&x.Call)
-				compares = callee != nil && callee.FullName() == "errors.Is" && isCanceled(x.Call.Args[1])
+				return callee != nil && callee.FullName() == "errors.Is" && isCanceled(x.Call.Args[1]) && isErrorOf(x.Call.Args[0], read)
 			}
-			return compares && engine.MayPrecede(read, instr, nil)
+			return false
 		})
 	})
+}
+
+// isErrorOf reports whether v is the error that the call read gives, or its gRPC code.
+func isErrorOf(v ssa.Value, read ssa.Instruction) bool {
+	if code, ok := v.(*ssa.Call); ok {
+		if callee := calleeOf(&code.Call); callee != nil && callee.FullName() == "google.golang.org/grpc/status.Code" {
+			v = code.Call.Args[0]
+		}
+	}
+	v = origin(v)
+	if result, ok := v.(*ssa.Extract); ok {
+		v = result.Tuple
+	}
+	call, ok := v.(*ssa.Call)
+	return ok && call == read
 }
 
 // grpcCanceled is the value of codes.Canceled in google.golang.org/grpc.

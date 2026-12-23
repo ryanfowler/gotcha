@@ -273,6 +273,16 @@ func (s *store) GoodAdvisoryLock(v any) error {
 	})
 }
 
+func (s *store) BadEarlierLock(v any) error {
+	tx := s.g.Begin()
+	tx.Exec("SELECT pg_advisory_xact_lock(?)", 1)
+	tx.Commit()
+	tx = s.g.Begin()
+	s.create(v) // want "while its transaction"
+	tx.Commit()
+	return nil
+}
+
 func (s *store) BadLateLock(v any) error {
 	return s.g.Transaction(func(tx *gorm.DB) error {
 		err := s.create(v) // want "while its transaction"

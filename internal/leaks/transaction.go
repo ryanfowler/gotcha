@@ -310,20 +310,23 @@ func replacedBefore(call, begin *ssa.Call, db database) bool {
 	})
 }
 
-// locksBefore reports whether the function can take a lock before write that the database
-// releases at the end of the transaction, as in "SELECT pg_advisory_xact_lock(1)". Code often
+// locksBefore reports whether the function can take a lock before write that the database db
+// releases at the end of the transaction of begin, as in "SELECT pg_advisory_xact_lock(1)". Code often
 // takes this lock only if the database is PostgreSQL. The
 // transaction can then have only the purpose to hold this lock, and the write outside of it is
 // intended.
-func locksBefore(write *ssa.Call) bool {
+func locksBefore(begin, write *ssa.Call, db database) bool {
 	return slices.ContainsFunc(write.Parent().Blocks, func(b *ssa.BasicBlock) bool {
 		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
 			call, ok := instr.(*ssa.Call)
 			if !ok {
 				return false
 			}
+			if begin.Parent() == call.Parent() && !engine.MayPrecede(begin, call, nil) {
+				return false // the lock of an earlier transaction
+			}
 			tx := receiverOf(&call.Call)
-			return tx != nil && isTransaction(tx.Type()) && engine.MayPrecede(call, write, nil) &&
+			return tx != nil && isTransaction(tx.Type()) && databaseOf(tx) != db && engine.MayPrecede(call, write, nil) &&
 				slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
 					k, ok := arg.(*ssa.Const)
 					return ok && k.Value != nil && k.Value.Kind() == constant.String && strings.Contains(constant.StringVal(k.Value), "advisory_xact_lock")
@@ -343,7 +346,7 @@ func (c *checker) reportOutside(fn *ssa.Function, begin *ssa.Call, open func(*ss
 				continue
 			}
 			write := writesTo(call, db, 0)
-			if write == nil || !open(call) || replacedBefore(call, begin, db) || locksBefore(call) {
+			if write == nil || !open(call) || replacedBefore(call, begin, db) || locksBefore(begin, call, db) {
 				continue
 			}
 			evidence := []report.Evidence{

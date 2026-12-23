@@ -576,6 +576,43 @@ func (s *service) otherLoop() {
 	work()
 }
 
+type nested struct {
+	wg    sync.WaitGroup
+	inner struct{ running bool }
+}
+
+func (n *nested) loop() {
+	if n.inner.running {
+		defer n.wg.Done()
+	}
+	if _, err := work(); err != nil {
+		return // want "can return here without WaitGroup.Done"
+	}
+	work()
+}
+
+func BadNestedFlag(a, b *nested) {
+	a.inner.running = true
+	b.wg.Add(1)
+	go b.loop()
+}
+
+func BadReassigned(a, b *service) {
+	s := a
+	s.running = true
+	s = b
+	s.wg.Add(1)
+	go func() {
+		if s.running {
+			defer s.wg.Done()
+		}
+		if _, err := work(); err != nil {
+			return // want "can return here without WaitGroup.Done"
+		}
+		work()
+	}()
+}
+
 func BadNilCheck() {
 	var wg sync.WaitGroup
 	wg.Add(1)

@@ -390,6 +390,9 @@ func edgesIfUnset(start *ssa.Go, goFn *ssa.Function) []edge {
 // isSetBefore reports whether flag, a field that the goroutine uses, is always true at start: one
 // store always runs before start, and each store that can run before it gives true.
 func isSetBefore(start *ssa.Go, flag *ssa.FieldAddr) bool {
+	if object, ok := groupOf(flag.X, start).(*ssa.Alloc); ok && len(storesAt(object)) > 1 {
+		return false // the variable can refer to different objects
+	}
 	always := false
 	for _, store := range storesTo(start.Parent(), flag, start) {
 		if !engine.MayPrecede(store, start, nil) {
@@ -404,10 +407,25 @@ func isSetBefore(start *ssa.Go, flag *ssa.FieldAddr) bool {
 	return always
 }
 
+// storesAt returns the stores to the variable.
+func storesAt(variable *ssa.Alloc) []*ssa.Store {
+	var stores []*ssa.Store
+	for _, ref := range *variable.Referrers() {
+		if store, ok := ref.(*ssa.Store); ok && store.Addr == variable {
+			stores = append(stores, store)
+		}
+	}
+	return stores
+}
+
 // storesTo returns the stores in fn to the bool field at addr. If start is not nil, addr is in
-// the function that start runs, and fn is the starter.
+// the function that start runs, and fn is the starter. It returns nil if the object of the field
+// is itself in a field, because two such objects can be different.
 func storesTo(fn *ssa.Function, addr *ssa.FieldAddr, start *ssa.Go) []*ssa.Store {
-	object := groupOf(addr.X, start)
+	object, ok := groupOf(addr.X, start).(ssa.Value)
+	if !ok {
+		return nil
+	}
 	var stores []*ssa.Store
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {

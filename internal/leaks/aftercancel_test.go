@@ -270,6 +270,26 @@ func (c *client) GoodExpected(url string) error {
 	return nil
 }
 
+// BadOtherCheck compares the error of a different call.
+func (c *client) BadOtherCheck(url string, other func() error) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, _ := c.newRequest(ctx, url)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	cancel()
+	if _, err := io.ReadAll(resp.Body); err != nil { // want "the function uses the response"
+		return err
+	}
+	if err := other(); !errors.Is(err, context.Canceled) {
+		return err
+	}
+	return nil
+}
+
 // Each attempt has its own context.
 func (c *client) GoodRetry(url string) (data []byte, err error) {
 	for range 3 {

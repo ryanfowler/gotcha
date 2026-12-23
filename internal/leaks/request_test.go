@@ -65,6 +65,14 @@ func goodAlive(w http.ResponseWriter, r *http.Request) func() {
 	}
 }
 
+// badCallback returns a function that does not wait for the goroutine.
+func badCallback(w http.ResponseWriter, r *http.Request, done func()) func() {
+	go func() {
+		w.Write([]byte("late")) // want "uses the response"
+	}()
+	return func() { done() }
+}
+
 func (s *server) BadBody(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		io.ReadAll(r.Body) // want "uses the body of the request"
