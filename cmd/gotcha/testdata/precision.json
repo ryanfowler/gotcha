@@ -785,7 +785,16 @@
     ]
   },
   "std": {
-    "commit": "go1.27.5"
+    "commit": "go1.27.5",
+    "findings": [
+      {
+        "rule": "unchecked-iteration-error",
+        "file": "go/internal/gccgoimporter/gccgoinstallation.go",
+        "symbol": "(*GccgoInstallation).InitFromDriver",
+        "code": "for scanner.Scan() {",
+        "why": "The function reads the output of gccgo -### with a bufio.Scanner (gccgoinstallation.go:44) and does not call Err. A line of more than 64 KB stops the loop. The function then continues with only a part of LibPaths, and it returns no error."
+      }
+    ]
   },
   "syncthing": {
     "url": "https://github.com/syncthing/syncthing",
