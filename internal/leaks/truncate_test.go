@@ -140,6 +140,28 @@ func GoodUpload(name string, data []byte) {
 	f.Write(data)
 }
 
+func dayName(name string) string { return time.Now().Format("2006-01-02") + name }
+
+func BadDay(name string, data []byte) {
+	f, _ := os.OpenFile(dayName(name), os.O_CREATE|os.O_WRONLY, 0o600) // want "its end stays in the file"
+	f.Write(data)
+}
+
+func loggedName(name string) string {
+	fmt.Println("at", time.Now().UnixNano())
+	return "data/" + name
+}
+
+func BadLoggedTime(name string, data []byte) {
+	f, _ := os.OpenFile(loggedName(name), os.O_CREATE|os.O_WRONLY, 0o600) // want "its end stays in the file"
+	f.Write(data)
+}
+
+func GoodConstant(path string) {
+	f, _ := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
+	f.WriteString("1")
+}
+
 func genString(n int) string { return "" }
 
 func GoodGenerated(data []byte) {
@@ -162,9 +184,47 @@ func BadHelper(dir string, data []byte) {
 	f.Write(data)
 }
 
+type debug struct{ out, dir string }
+
+func (d *debug) prepare() error {
+	_, err := os.Stat(d.out)
+	switch {
+	case os.IsNotExist(err):
+		return os.MkdirAll(d.out, 0o700)
+	case err != nil:
+		return err
+	default:
+		return fmt.Errorf("%s exists", d.out)
+	}
+}
+
+func (d *debug) ensure() error {
+	if _, err := os.Stat(d.dir); err != nil {
+		return os.MkdirAll(d.dir, 0o700)
+	}
+	return nil
+}
+
+func (d *debug) GoodChecked(data []byte) {
+	f, _ := os.OpenFile(filepath.Join(d.out, "a.log"), os.O_CREATE|os.O_WRONLY, 0o600)
+	f.Write(data)
+}
+
+func (d *debug) BadEnsured(data []byte) {
+	f, _ := os.OpenFile(filepath.Join(d.dir, "a.log"), os.O_CREATE|os.O_WRONLY, 0o600) // want "its end stays in the file"
+	f.Write(data)
+}
+
 type machine struct{ dir, home string }
 
 func (m *machine) start() error { return os.Mkdir(m.dir, 0o700) }
+
+func (m *machine) startHome() error {
+	if err := os.Mkdir(m.home, 0o700); err != nil && !os.IsExist(err) {
+		return err
+	}
+	return nil
+}
 
 func (m *machine) GoodNewFolder(data []byte) {
 	f, _ := os.OpenFile(filepath.Join(m.dir, "console.txt"), os.O_CREATE|os.O_WRONLY, 0o600)

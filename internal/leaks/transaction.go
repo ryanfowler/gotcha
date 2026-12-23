@@ -126,7 +126,7 @@ func typeName(t types.Type) string {
 }
 
 // noWrite matches the statements that do not change data.
-var noWrite = regexp.MustCompile(`(?i)^\s*(select|pragma|set|analyze|vacuum|show|lock|notify)\b`)
+var noWrite = regexp.MustCompile(`(?i)^\s*(select|pragma|set|analyze|vacuum|show|lock|notify|explain|with\b[^;]*\)\s*select)\b`)
 
 // directWrite returns the database that call changes.
 func directWrite(call *ssa.Call) (database, bool) {

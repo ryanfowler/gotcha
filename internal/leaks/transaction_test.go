@@ -246,6 +246,8 @@ func (s *store) GoodOther(q string) error {
 	s.other.Exec(q)
 	s.db.Exec("PRAGMA optimize")
 	s.db.Query("SELECT 1")
+	s.db.Exec("EXPLAIN SELECT 1")
+	s.db.Exec("WITH a AS (SELECT 1) SELECT * FROM a")
 	return tx.Commit()
 }
 
