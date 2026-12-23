@@ -449,6 +449,27 @@
         "symbol": "NewParser",
         "code": "f, err := os.Open(\"/dev/kmsg\")",
         "why": "If getBootTime fails, NewParser returns an error without closing f."
+      },
+      {
+        "rule": "lost-once-error",
+        "file": "cmd/kubeadm/app/util/staticpod/utils.go",
+        "symbol": "GetUsersAndGroups",
+        "code": "usersAndGroupsOnce.Do(func() {",
+        "why": "If AddUsersAndGroups fails, the next caller gets a nil *UsersAndGroups and a nil error."
+      },
+      {
+        "rule": "lost-once-error",
+        "file": "test/e2e/framework/metrics/metrics_grabber.go",
+        "symbol": "(*Grabber).GrabFromScheduler",
+        "code": "g.waitForSchedulerReadyOnce.Do(func() {",
+        "why": "If the pod does not become ready, only the first caller gets the error. The next caller continues without the wait."
+      },
+      {
+        "rule": "lost-once-error",
+        "file": "test/e2e/framework/metrics/metrics_grabber.go",
+        "symbol": "(*Grabber).GrabFromControllerManager",
+        "code": "g.waitForControllerManagerReadyOnce.Do(func() {",
+        "why": "If the pod does not become ready, only the first caller gets the error. The next caller continues without the wait."
       }
     ]
   },
