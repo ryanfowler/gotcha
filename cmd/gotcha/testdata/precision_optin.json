@@ -113,6 +113,13 @@
         "symbol": "(*Configurator).IncomingRPCConfig:Configurator.base",
         "code": "config := c.internalRPCTLSConfig(c.base.InternalRPC.VerifyIncoming)",
         "why": "IncomingRPCConfig reads c.base.InternalRPC.VerifyIncoming at config.go:825 without the lock. It runs on every incoming RPC TLS connection (rpc.go:231) and again from GetConfigForClient during handshakes. An agent reload calls Update, which writes c.base under lock at config.go:296."
+      },
+      {
+        "rule": "lost-field-write",
+        "file": "agent/structs/config_entry_discoverychain.go",
+        "symbol": "(*ServiceSplitterConfigEntry).Normalize",
+        "code": "split.Namespace = e.NamespaceOrDefault()",
+        "why": "The default namespace goes to a copy of the split, so the split keeps an empty namespace."
       }
     ]
   },
@@ -268,6 +275,13 @@
         "symbol": "SetDefaults_NetworkPolicy",
         "code": "p.Protocol = &proto",
         "why": "The default protocol goes to a copy of the port, so the port keeps no protocol."
+      },
+      {
+        "rule": "lost-field-write",
+        "file": "pkg/kubelet/kubelet_pods.go",
+        "symbol": "makeMounts",
+        "code": "vol.SELinuxLabeled = true",
+        "why": "The mark that the volume has its SELinux label goes to a copy, so the map keeps the old value."
       }
     ]
   },
@@ -1049,7 +1063,7 @@
         "rule": "lost-field-write",
         "file": "lib/promutil/labels.go",
         "symbol": "(*Labels).InternStrings",
-        "code": "label.Value = bytesutil.InternString(label.Value)",
+        "code": "label.Name = bytesutil.InternString(label.Name)",
         "why": "InternStrings writes the strings to a copy of each label, so the labels keep their strings."
       }
     ]
