@@ -96,7 +96,14 @@ func changesAfterReturn(ret *ssa.Return) bool {
 // its position and a text for it. first is the check that shows that the error is nil. It
 // returns "" if there is no sign, if the function returns directly because of first, or if b
 // never runs because it needs an error that is not nil; see checkStaleErrors.
+//
+// A result false can tell the caller about the failure. Only a different error is then a sign.
 func failureSign(b *ssa.BasicBlock, err ssa.Value, first *ssa.If) (token.Pos, string) {
+	results := b.Parent().Signature.Results()
+	hasFlag := false
+	for i := range results.Len() {
+		hasFlag = hasFlag || isBasic(results.At(i).Type(), types.IsBoolean)
+	}
 	var logged ssa.CallInstruction
 	for ; ; b = b.Preds[0] {
 		for _, instr := range b.Instrs {
@@ -109,6 +116,7 @@ func failureSign(b *ssa.BasicBlock, err ssa.Value, first *ssa.If) (token.Pos, st
 		}
 		break
 	}
+	failure := token.NoPos
 	for _, from := range b.Preds {
 		branch, ok := from.Instrs[len(from.Instrs)-1].(*ssa.If)
 		if !ok || branch == first {
@@ -118,9 +126,18 @@ func failureSign(b *ssa.BasicBlock, err ssa.Value, first *ssa.If) (token.Pos, st
 		if f.isNilCheck() && sameError(f.x, err) {
 			return token.NoPos, ""
 		}
-		if f.isFailure() {
-			return branch.Cond.Pos(), "the function finds a failure here"
+		if f.isOtherError() || !hasFlag && f.isFailure() {
+			failure = branch.Cond.Pos()
+			if ok, isExtract := branch.Cond.(*ssa.Extract); isExtract { // the result ok of a type assertion
+				failure = ok.Tuple.Pos()
+			}
 		}
+	}
+	if failure.IsValid() {
+		return failure, "the function finds a failure here"
+	}
+	if hasFlag {
+		return token.NoPos, ""
 	}
 	if logged != nil && len(b.Preds) > 0 {
 		return logged.Pos(), "the function logs a failure here"
@@ -128,13 +145,14 @@ func failureSign(b *ssa.BasicBlock, err ssa.Value, first *ssa.If) (token.Pos, st
 	return token.NoPos, ""
 }
 
-// isFailure reports whether f shows a failure: an error that is not nil, a type assertion
-// that fails, or a status that is not a success. One given status is no sign, because code
-// often returns nil for the status 404.
+// isOtherError reports whether f shows an error that is not nil.
+func (f fact) isOtherError() bool {
+	return f.isNilCheck() && !f.holds && isError(f.x.Type())
+}
+
+// isFailure reports whether f shows a type assertion that fails, or a status that is not a
+// success. One given status, such as 404, is no sign, because code often returns nil for it.
 func (f fact) isFailure() bool {
-	if f.isNilCheck() {
-		return !f.holds && isError(f.x.Type())
-	}
 	if extract, ok := f.x.(*ssa.Extract); ok && f.y == nil && !f.holds {
 		_, assertion := extract.Tuple.(*ssa.TypeAssert)
 		return assertion
@@ -143,23 +161,26 @@ func (f fact) isFailure() bool {
 	if !ok {
 		return false
 	}
+	constantIsX := false
 	number, ok := f.y.(*ssa.Const)
-	if test.right {
-		number, ok = f.x.(*ssa.Const)
-	}
 	if !ok {
-		return false
+		number, constantIsX = f.x.(*ssa.Const), true
 	}
 	limit, _ := constant.Int64Val(number.Value)
 	if f.op == token.EQL {
-		return !f.holds && (limit/100 == 2 || limit == 2 && test.divisor != "")
+		return !f.holds && (limit/100 == 2 || limit == 2 && test.divisor == "100:int")
 	}
-	// The status is not smaller than the limit: limit <= status, or limit < status.
-	return limit >= 200 && limit <= 500 && test.right == f.holds
+	holdsFor := func(status int64) bool {
+		if constantIsX {
+			return (limit < status) == f.holds
+		}
+		return (status < limit) == f.holds
+	}
+	return test.divisor == "" && !holdsFor(200) && (holdsFor(100) || holdsFor(599))
 }
 
-// errorLevel matches the names of functions that write an error to a log.
-var errorLevel = regexp.MustCompile(`^(Log|S)?(Error|Err|Fatal|Critical)(f|ln|w|S|Context|Ctx|Depth)?$`)
+// errorLevel matches the names of functions that write an error to a log, and then return.
+var errorLevel = regexp.MustCompile(`^(Log|S)?(Error|Err|Critical)(f|ln|w|S|Context|Ctx|Depth)?$`)
 
 // logsFailure reports whether a call writes an error to a log. It must not give the error to
 // its caller, as fmt.Errorf does.

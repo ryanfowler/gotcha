@@ -99,7 +99,7 @@ func sameError(first, second ssa.Value) bool {
 }
 
 // callBefore returns the last call that always runs before the end of block b, and after the
-// check first. It ignores the calls that write to a log.
+// check first. It ignores the calls that write to a log or a trace.
 func callBefore(b *ssa.BasicBlock, first *ssa.If) *ssa.Call {
 	for first == nil || b != first.Block() {
 		for _, instr := range slices.Backward(b.Instrs) {

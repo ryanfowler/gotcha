@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"net/http"
 	"os"
@@ -28,7 +29,7 @@ func BadStatus(url string) (*http.Response, error) {
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
-		return nil, err // want "the error of this return statement is always nil, because the code examined it at p.go:16; the caller sees a success after the failure at p.go:19"
+		return nil, err // want "the error of this return statement is always nil, because the code examined it at p.go:17; the caller sees a success after the failure at p.go:20"
 	}
 	return resp, nil
 }
@@ -65,7 +66,7 @@ func BadLog(path string) (os.FileInfo, error) {
 	}
 	if info.IsDir() {
 		slog.Error("the path is a directory")
-		return nil, err // want "after the failure at p.go:57"
+		return nil, err // want "after the failure at p.go:58"
 	}
 	return info, nil
 }
@@ -77,7 +78,7 @@ func BadType(url string) (string, error) {
 	}
 	s, ok := v.(string)
 	if !ok {
-		return "", err // want "the caller sees a success"
+		return "", err // want "the caller sees a success after the failure at p.go:69"
 	}
 	return s, nil
 }
@@ -157,6 +158,74 @@ func GoodStale(path string) error {
 		return err
 	}
 	return nil
+}
+
+func BadReversed(url string) error {
+	resp, err := http.Get(url)
+	if err != nil {
+		return err
+	}
+	if http.StatusOK != resp.StatusCode {
+		return err // want "the caller sees a success"
+	}
+	return nil
+}
+
+func BadLow(url string) error {
+	resp, err := http.Get(url)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode < 200 {
+		return err // want "the caller sees a success"
+	}
+	return nil
+}
+
+func BadFlag(path string) (bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	if _, readErr := io.ReadAll(f); readErr != nil {
+		return false, err // want "the caller sees a success"
+	}
+	return true, nil
+}
+
+// GoodFlag tells the caller about the failure with its first result.
+func GoodFlag(url string) (bool, error) {
+	resp, err := http.Get(url)
+	if err != nil {
+		return false, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return false, err
+	}
+	return true, nil
+}
+
+func GoodHigh(url string) error {
+	resp, err := http.Get(url)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode >= 200 {
+		return err
+	}
+	return errors.New("bad status")
+}
+
+func GoodFatal(path string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		log.Fatal("no data")
+		return nil, err
+	}
+	return data, nil
 }
 
 func GoodJoined(url string) error {
