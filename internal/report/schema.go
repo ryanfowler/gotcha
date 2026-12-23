@@ -82,6 +82,7 @@ const (
 	RuleUnclosedPipe        = "unclosed-pipe"
 	RuleDrainedReader       = "drained-reader"
 	RuleWaitBeforeReceive   = "wait-before-receive"
+	RuleDeferredNilError    = "deferred-nil-error"
 	RuleLostResult          = "lost-result"
 	RuleLostFieldWrite      = "lost-field-write"
 	RuleAtomicCheck         = "atomic-check-then-set"
@@ -342,6 +343,9 @@ var Rules = []RuleInfo{
 	{RuleLostResult, ModuleLeaks, SeverityError,
 		"Result of a function that only makes a new value, without a use",
 		"The function does not change its input. It gives a new value, and this code drops the value, so the call has no effect. Examples are req.WithContext(ctx), t.Add(d), an append whose result no code reads, and a zerolog event without Msg or Send. Use the result: assign it, return it, or call the function that completes the work.", OnRequest},
+	{RuleDeferredNilError, ModuleLeaks, SeverityError,
+		"Deferred call that gets the error too early, so the error is always nil",
+		"A defer statement computes the arguments of the call immediately, and not when the function returns. This error is always nil at the defer statement, so the deferred call does not see an error that occurs later. It then, for example, commits a transaction or records a success after a failure. Put the call in a function literal, as in defer func() { finish(err) }(), or give the call a pointer to the error.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},

@@ -48,6 +48,7 @@ const LEAK_RULES = [
   "unclosed-pipe",
   "drained-reader",
   "wait-before-receive",
+  "deferred-nil-error",
   "lost-result",
   "lost-field-write",
   "atomic-check-then-set",

@@ -48,6 +48,7 @@
 //   - atomic-check-then-set: two goroutines can both pass the check of an atomic flag before one of them sets it;
 //   - lost-field-write: code changes a field of a copy, and no code reads the copy after that;
 //   - lost-result: code drops the result of a function that does nothing except to make it;
+//   - deferred-nil-error: a deferred call gets an error variable before the code assigns the error;
 //   - outside-transaction: code writes to a database, and does not use its open transaction;
 //   - defer-in-loop: a defer statement inside an unbounded loop (for {},
 //     for range chan, for rows.Next(), for sc.Scan(), or for ctx.Err() == nil)
@@ -145,6 +146,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"atomic-check-then-set: two goroutines can both pass the check of an atomic flag before one of them sets it.\n" +
 			"lost-field-write: code changes a field of a copy, and no code reads the copy after that.\n" +
 			"lost-result: code drops the result of a function that does nothing except to make it.\n" +
+			"deferred-nil-error: a deferred call gets an error variable before the code assigns the error.\n" +
 			"outside-transaction: code writes to a database, and does not use its open transaction.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
 		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer, NilErrorAnalyzer, ContextAnalyzer},
@@ -270,6 +272,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleLostResult) {
 				c.checkLostResults()
+			}
+			if cfg.enabled(report.RuleDeferredNilError) {
+				c.checkDeferredArguments()
 			}
 			if cfg.enabled(report.RuleOutsideTransaction) {
 				c.checkTransactions()

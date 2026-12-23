@@ -23,7 +23,7 @@ const precisionLedger = "testdata/precision.json"
 const optInPrecisionLedger = "testdata/precision_optin.json"
 
 // optInRules are the opt-in race and lock rules tracked separately from defaults.
-const optInRules = "protected-data,mixed-atomic-access,unlocked-access-outlier,lock-order-inversion,lazy-init-race,pool-put-after-failed-request,write-through-shallow-copy,append-to-package-slice,lost-map-entry,unlocked-conn-write,shadowed-error,unclosed-pipe,wait-before-receive,lost-result,lost-field-write,atomic-check-then-set,removal-in-loop,typed-nil-error,transport-per-call,busy-wait"
+const optInRules = "protected-data,mixed-atomic-access,unlocked-access-outlier,lock-order-inversion,lazy-init-race,pool-put-after-failed-request,write-through-shallow-copy,append-to-package-slice,lost-map-entry,unlocked-conn-write,shadowed-error,unclosed-pipe,wait-before-receive,deferred-nil-error,lost-result,lost-field-write,atomic-check-then-set,removal-in-loop,typed-nil-error,transport-per-call,busy-wait"
 
 // ledger maps the name of a module to its reviewed findings.
 type ledger map[string]*ledgerModule
