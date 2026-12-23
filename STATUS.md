@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 250 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 262 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -32,7 +32,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 250 |
+| Default findings in the reviewed projects | 262 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -820,7 +820,9 @@ Twenty-five more rules now also run by default:
   a span that never records the failure (datadog-agent, highlight, pocket-id, go-mysql-server), a
   transaction that commits after an error (ufa_shared), a rollback that never runs (OCR), a cancel cause
   that is lost (tidb), and a `CloseWithError` that tells the reader that the data is complete
-  (clickhouse-go, honeytrap). 3 of the projects are lessons that show this behavior on purpose. The projects
+  (clickhouse-go, honeytrap). The reviewed projects have 12 more findings, and all are real defects: the
+  trace of minio shows each failed FTP and SFTP request as a success, a compaction of badger does not see that
+  it could not build a table, and vault does not give the error of a rollback to the code that waits. 3 of the projects are lessons that show this behavior on purpose. The projects
   are the result of a search for this pattern, so their number says nothing about how often it occurs.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
@@ -1041,7 +1043,8 @@ These rules of this work are opt-in:
   projects with a similar pattern, and the rule has 18 real defects in 6 of them. All are logs that the
   code never writes: `WithError` of logrus without a level, or an event of zerolog without `Msg`. The first
   version also reported code that only keeps imports in use, and a parameter that no code reads
-  (noitastats). Both patterns got a correction. The compiler or `go vet` finds most of the
+  (noitastats). Both patterns got a correction, and also a method that changes an event which the code writes later
+  (traefik), and a list that is only unused code (vault). The compiler or `go vet` finds most of the
   other examples, such as a dropped result of `append` or `fmt.Errorf`.
 - `lost-field-write`: code writes a field of a copy, and no code reads the field after that. The copy is the
   variable of a range loop, the result of a map lookup, or a receiver that is not a pointer. The first

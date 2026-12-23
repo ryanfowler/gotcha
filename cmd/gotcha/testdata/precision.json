@@ -16,6 +16,13 @@
         "symbol": "(*Table).VerifyChecksum",
         "code": "t.Filename(), i, b.offset)",
         "why": "block gives a nil block with some errors; the error message reads b.offset"
+      },
+      {
+        "rule": "deferred-nil-error",
+        "file": "levels.go",
+        "symbol": "(*levelsController).subcompact",
+        "code": "defer inflightBuilders.Done(err)",
+        "why": "Throttle.Done always gets nil, so the compaction does not see that it could not build a table."
       }
     ]
   },
@@ -821,6 +828,76 @@
         "symbol": "NewClient",
         "code": "u.Host = removeEmptyPort(u.Host)",
         "why": "the client only becomes offline if url.Parse fails, and the code then uses the nil URL; the failure is not probable, because the text comes from a URL"
+      },
+      {
+        "rule": "deferred-nil-error",
+        "file": "cmd/ftp-server-driver.go",
+        "symbol": "(*ftpDriver).Stat",
+        "code": "defer stopFn(0, err)",
+        "why": "The trace of the request never shows the error."
+      },
+      {
+        "rule": "deferred-nil-error",
+        "file": "cmd/ftp-server-driver.go",
+        "symbol": "(*ftpDriver).ListDir",
+        "code": "defer stopFn(0, err)",
+        "why": "The trace of the request never shows the error."
+      },
+      {
+        "rule": "deferred-nil-error",
+        "file": "cmd/ftp-server-driver.go",
+        "symbol": "(*ftpDriver).DeleteDir",
+        "code": "defer stopFn(0, err)",
+        "why": "The trace of the request never shows the error."
+      },
+      {
+        "rule": "deferred-nil-error",
+        "file": "cmd/ftp-server-driver.go",
+        "symbol": "(*ftpDriver).DeleteFile",
+        "code": "defer stopFn(0, err)",
+        "why": "The trace of the request never shows the error."
+      },
+      {
+        "rule": "deferred-nil-error",
+        "file": "cmd/ftp-server-driver.go",
+        "symbol": "(*ftpDriver).MakeDir",
+        "code": "defer stopFn(0, err)",
+        "why": "The trace of the request never shows the error."
+      },
+      {
+        "rule": "deferred-nil-error",
+        "file": "cmd/ftp-server-driver.go",
+        "symbol": "(*ftpDriver).GetFile",
+        "code": "defer stopFn(n, err)",
+        "why": "The trace of the request never shows the error."
+      },
+      {
+        "rule": "deferred-nil-error",
+        "file": "cmd/ftp-server-driver.go",
+        "symbol": "(*ftpDriver).PutFile",
+        "code": "defer stopFn(n, err)",
+        "why": "The trace of the request never shows the error."
+      },
+      {
+        "rule": "deferred-nil-error",
+        "file": "cmd/sftp-server-driver.go",
+        "symbol": "(*sftpDriver).Fileread",
+        "code": "defer stopFn(0, err)",
+        "why": "The trace of the request never shows the error."
+      },
+      {
+        "rule": "deferred-nil-error",
+        "file": "cmd/sftp-server-driver.go",
+        "symbol": "(*sftpDriver).Filecmd",
+        "code": "defer stopFn(0, err)",
+        "why": "The trace of the request never shows the error."
+      },
+      {
+        "rule": "deferred-nil-error",
+        "file": "cmd/sftp-server-driver.go",
+        "symbol": "(*sftpDriver).Filelist",
+        "code": "defer stopFn(0, err)",
+        "why": "The trace of the request never shows the error."
       }
     ]
   },
@@ -1817,6 +1894,13 @@
         "symbol": "(*backend).pathCredsRead",
         "code": "if !isIn200s(resp.StatusCode) {",
         "why": "the code only logs the error of the call and then uses the nil result"
+      },
+      {
+        "rule": "deferred-nil-error",
+        "file": "vault/rollback.go",
+        "symbol": "(*RollbackManager).attemptRollback",
+        "code": "defer m.finishRollback(rs, err, fullPath, true)",
+        "why": "finishRollback always gets nil, so the code that waits for the rollback does not see its error."
       }
     ]
   },

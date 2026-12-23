@@ -6,6 +6,7 @@ import (
 	"go/types"
 	"regexp"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -30,13 +31,13 @@ func (c *checker) checkLostResults() {
 					continue
 				}
 				if isBuiltin(&call.Call, "append") {
-					if !sharesMemory(call.Call.Args[0]) && !isObserved(call, nil) && !isAppended(call.Call.Args[0]) {
+					if losesElements(call) {
 						c.reportLostResult(fn, call, "append", "no code reads the slice with the new elements after this, so the elements are lost; return the slice, or store it where the caller can find it")
 					}
 					continue
 				}
 				if callee := calleeOf(&call.Call); callee != nil && !isObserved(call, nil) {
-					if effect := effectOfResult(callee); effect != "" && isStatement(call) {
+					if effect := effectOfResult(callee); effect != "" && isStatement(call) && !changesEvent(call) {
 						c.reportLostResult(fn, call, callee.Name(), effect)
 					}
 				}
@@ -61,6 +62,57 @@ func isStatement(call *ssa.Call) (found bool) {
 		return !found
 	})
 	return found
+}
+
+// losesElements reports whether call appends to a parameter, or adds an error to a list, and no code reads the
+// result. For other lists, this is often only code that the author no longer needs.
+func losesElements(call *ssa.Call) bool {
+	list := call.Call.Args[0]
+	if sharesMemory(list) || isObserved(call, nil) || isAppended(list) {
+		return false
+	}
+	_, isParameter := list.(*ssa.Parameter)
+	return isParameter && !isBlank(call) || isError(call.Type().Underlying().(*types.Slice).Elem())
+}
+
+// isBlank reports whether the source assigns the result of call to _.
+func isBlank(call *ssa.Call) (found bool) {
+	syntax := call.Parent().Syntax()
+	if syntax == nil {
+		return false
+	}
+	ast.Inspect(syntax, func(n ast.Node) bool {
+		if assign, ok := n.(*ast.AssignStmt); ok && len(assign.Lhs) == 1 && assign.Rhs[0].Pos() <= call.Pos() && call.Pos() < assign.Rhs[0].End() {
+			id, ok := assign.Lhs[0].(*ast.Ident)
+			found = found || ok && id.Name == "_"
+		}
+		return !found
+	})
+	return found
+}
+
+// changesEvent reports whether call is a method of a zerolog event that other code can still write to the log.
+// Such a method changes the event:
+//
+//	event.Str(key, value)
+//	event.Msg(text)
+func changesEvent(call *ssa.Call) bool {
+	var event ssa.Value = call
+	for range engine.MaxSteps {
+		method, ok := event.(*ssa.Call)
+		if !ok {
+			return true // for example a parameter
+		}
+		if event != call && len(*method.Referrers()) > 1 {
+			return true
+		}
+		recv := method.Call.Signature().Recv()
+		if recv == nil || !strings.HasSuffix(types.TypeString(recv.Type(), nil), "zerolog.Event") {
+			return false
+		}
+		event = method.Call.Args[0]
+	}
+	return true
 }
 
 // isObserved reports whether code uses v for more than another append to the same variable.

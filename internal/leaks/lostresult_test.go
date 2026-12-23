@@ -119,6 +119,24 @@ func _() {
 	strings.TrimSpace("keep the import")
 }
 
+func GoodEvent(l *zerolog.Logger, e *zerolog.Event, err error) {
+	e.Str("a", "b")
+	event := l.Error()
+	event.Err(err)
+	event.Msg("x")
+}
+
+func GoodDeadList(in []int) {
+	var out []int
+	for _, x := range in {
+		out = append(out, x)
+	}
+}
+
+func GoodBlank(list []int, in []int) {
+	_ = append(list, in...)
+}
+
 func GoodDelete(list []int, i int) {
 	_ = append(list[:i], list[i+1:]...)
 }
