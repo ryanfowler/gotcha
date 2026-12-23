@@ -257,6 +257,13 @@
         "symbol": "(*fileWatcher).isWatched",
         "code": "if os.IsNotExist(err) || (!stat.IsDir() && stat.Mode()&os.ModeSymlink == 0) {",
         "why": "os.Stat can fail for a different reason, such as a missing permission; the FileInfo is then nil"
+      },
+      {
+        "rule": "lost-field-write",
+        "file": "agent/structs/config_entry_discoverychain.go",
+        "symbol": "(*ServiceSplitterConfigEntry).Normalize",
+        "code": "split.Namespace = e.NamespaceOrDefault()",
+        "why": "The default namespace goes to a copy of the split, so the split keeps an empty namespace."
       }
     ]
   },
@@ -633,6 +640,27 @@
         "symbol": "(*fakeService).Run",
         "code": "err = f.client.CoreV1().Services(\"default\").Delete(ctx, service.Name, metav1.DeleteOptions{})",
         "why": "The function waits for the end of ctx, and then gives ctx to Delete. The call fails with context.Canceled, which the function ignores, so the service stays in the cluster."
+      },
+      {
+        "rule": "lost-field-write",
+        "file": "pkg/apis/batch/fuzzer/fuzzer.go",
+        "symbol": "init",
+        "code": "rule.Name = &name",
+        "why": "The fuzzer sets the names of copies, so the rules of the policy get no names."
+      },
+      {
+        "rule": "lost-field-write",
+        "file": "pkg/apis/extensions/v1beta1/defaults.go",
+        "symbol": "SetDefaults_NetworkPolicy",
+        "code": "p.Protocol = &proto",
+        "why": "The default protocol goes to a copy of the port, so the port keeps no protocol."
+      },
+      {
+        "rule": "lost-field-write",
+        "file": "pkg/kubelet/kubelet_pods.go",
+        "symbol": "makeMounts",
+        "code": "vol.SELinuxLabeled = true",
+        "why": "The mark that the volume has its SELinux label goes to a copy, so the map keeps the old value."
       }
     ]
   },
@@ -898,6 +926,20 @@
         "symbol": "(*sftpDriver).Filelist",
         "code": "defer stopFn(0, err)",
         "why": "The trace of the request never shows the error."
+      },
+      {
+        "rule": "lost-field-write",
+        "file": "cmd/site-replication-utils.go",
+        "symbol": "(*siteResyncMetrics).updateState",
+        "code": "st.LastUpdate = s.LastUpdate",
+        "why": "The code sets a field of a copy, so the original does not change."
+      },
+      {
+        "rule": "lost-field-write",
+        "file": "internal/logger/reqinfo.go",
+        "symbol": "(*ReqInfo).SetTags",
+        "code": "tag.Val = val",
+        "why": "The code sets a field of a copy, so the original does not change."
       }
     ]
   },
@@ -1991,6 +2033,13 @@
         "symbol": "parseInputSeries",
         "code": "return res, fmt.Errorf(\"got invalid input series %s: %w\", data.Series, err)",
         "why": "The code already examined the error, so it is nil here. The text of the new error ends with %!w(<nil>)."
+      },
+      {
+        "rule": "lost-field-write",
+        "file": "lib/promutil/labels.go",
+        "symbol": "(*Labels).InternStrings",
+        "code": "label.Name = bytesutil.InternString(label.Name)",
+        "why": "InternStrings writes the strings to a copy of each label, so the labels keep their strings."
       }
     ]
   },
