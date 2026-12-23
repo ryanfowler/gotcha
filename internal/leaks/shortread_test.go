@@ -119,6 +119,12 @@ func GoodRandom(rand io.Reader) []byte {
 	return buf
 }
 
+func GenerateKey(reader io.Reader) ([]byte, error) {
+	key := make([]byte, 32)
+	_, err := reader.Read(key)
+	return key, err
+}
+
 func GoodBefore(conn net.Conn) {
 	buf := make([]byte, 8)
 	copy(buf, "request")

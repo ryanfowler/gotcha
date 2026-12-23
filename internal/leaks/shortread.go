@@ -38,8 +38,13 @@ var streams = map[string]bool{
 	"golang.org/x/crypto/ssh.Channel": true,
 }
 
-// randomSource matches the names of the sources of random data, which fill the buffer.
-var randomSource = regexp.MustCompile(`(?i)rand|rng|entropy`)
+// randomSource matches the names of the sources of random data and of keys, which fill the
+// buffer.
+var randomSource = regexp.MustCompile(`(?i)rand|rng|entropy|kdf|shake|xof|blake|sha3`)
+
+// makesKey matches the names of the functions that make a key or a similar value. A reader that
+// they get is a source of random data.
+var makesKey = regexp.MustCompile(`(?i)^(new|gen|make|create|random).*(key|nonce|salt|iv|secret|token|id|bytes)`)
 
 // checkShortReads reports a call of Read on a stream whose number of bytes the code ignores,
 // if the code then uses the buffer.
@@ -104,10 +109,13 @@ func isStream(reader ssa.Value) bool {
 	return streams[typeName(from.Type())] && !randomSource.MatchString(nameOf(from)) && !isPacketConn(from)
 }
 
-// nameOf returns the name of the variable or the function that gives a value, or "".
+// nameOf returns the name of the variable or the function that gives a reader, or "".
 func nameOf(v ssa.Value) string {
 	switch v := v.(type) {
 	case *ssa.Parameter:
+		if makesKey.MatchString(v.Parent().Name()) {
+			return "random"
+		}
 		return v.Name()
 	case *ssa.Global:
 		return v.Name()
