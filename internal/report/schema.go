@@ -68,6 +68,7 @@ const (
 	RuleCommitError         = "unchecked-commit-error"
 	RuleStaleError          = "stale-error-check"
 	RuleNilError            = "nil-error-return"
+	RuleShadowedError       = "shadowed-error"
 	RuleOnceError           = "lost-once-error"
 	RuleUnflushedWriter     = "unflushed-writer"
 	RuleShortRead           = "short-read"
@@ -260,6 +261,9 @@ var Rules = []RuleInfo{
 	{RuleNilError, ModuleLeaks, SeverityError,
 		"Return of an error that is nil after a failure",
 		"The function finds a failure, such as a wrong status of a response or a different error, and returns the variable of an earlier error. That error is always nil here, because the code examined it before. The caller thus sees a success with an empty result. It can then lose data, or panic because a pointer is nil. Return a new error that describes the failure, or the error of the check.", ByDefault},
+	{RuleShadowedError, ModuleLeaks, SeverityError,
+		"Return of an outer error variable that an inner one hides",
+		"The statement := in an inner block declares a new variable, also if an outer variable has the same name. The call in the inner block fails, and its error stays in the inner variable. The return statement after the block returns the outer variable, which is always nil at this point. The caller sees a success. Declare the other results before the call and use = in place of :=, or return the error in the inner block.", OnRequest},
 	{RuleOnceError, ModuleLeaks, SeverityError,
 		"Error of a sync.Once that only the first caller gets",
 		"A sync.Once runs its function one time, also if the function fails. The closure stores its error in a local variable, so only the first caller gets it. Each later caller gets a nil error and continues, but the object is not ready, for example because a pointer is nil. Store the error in a variable next to the sync.Once, or use sync.OnceValue or sync.OnceValues, which give the same result to each caller.", OnRequest},

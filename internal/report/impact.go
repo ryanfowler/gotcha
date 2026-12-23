@@ -202,6 +202,7 @@ var ruleImpacts = map[string]ruleImpact{
 	RuleCommitError:        {ConsequenceWrong, "The commit fails, for example because of a lost connection or a conflict.", "The changes of the transaction are important."},
 	RuleStaleError:         {ConsequenceWrong, "The call before the check fails.", "The call can fail."},
 	RuleNilError:           {ConsequenceWrong, "The function finds the failure that this branch examines.", "The caller must know about the failure."},
+	RuleShadowedError:      {ConsequenceWrong, "The call in the inner block fails.", "The function does not ignore the error on purpose."},
 	RuleOnceError:          {ConsequenceWrong, "The first call fails, and other code calls the function again.", "The program calls the function again after a failure."},
 	RuleUnflushedWriter:    {ConsequenceWrong, "The function takes the path to the marked statement.", "The writer keeps a part of the data until Close or Flush."},
 	RuleShortRead:          {ConsequenceWrong, "The stream gives only a part of the data at one time.", "The stream can give its data in parts."},
