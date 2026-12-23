@@ -60,27 +60,35 @@ func (c *checker) checkNilErrors() {
 }
 
 // wrapsError matches the functions that add a text or a stack to an error, and give nil for a
-// nil error. Several packages have the functions of github.com/pkg/errors.
-var wrapsError = regexp.MustCompile(`[./]\w+/errors\.(Wrap|Wrapf|WithMessage|WithMessagef|WithStack|Annotate|Annotatef|Trace)$`)
+// nil error. A package that is not in this list can give an error also for nil.
+var wrapsError = regexp.MustCompile(`^(github\.com/(pkg|cockroachdb|pingcap|juju|friendsofgo)|emperror\.dev|cosmossdk\.io)/errors\.(Wrap|Wrapf|WithMessage|WithMessagef|WithStack|Annotate|Annotatef|Trace)$`)
 
-// unwrapped returns the error that a call of a function such as errors.Wrap gets, and the call.
-// It returns err and nil if err does not come from such a call.
-func unwrapped(err ssa.Value) (ssa.Value, *ssa.Call) {
-	call, ok := err.(*ssa.Call)
-	if !ok {
-		return err, nil
+// unwrapped returns the error to which calls of functions such as errors.Wrap add a text, and
+// the last of these calls. It returns err and nil if err does not come from such a call.
+func unwrapped(err ssa.Value) (from ssa.Value, wrap *ssa.Call) {
+	for {
+		call, ok := err.(*ssa.Call)
+		if !ok {
+			return err, wrap
+		}
+		callee := calleeOf(&call.Call)
+		if callee == nil || !wrapsError.MatchString(callee.FullName()) {
+			return err, wrap
+		}
+		if wrap == nil {
+			wrap = call
+		}
+		err = call.Call.Args[0]
 	}
-	callee := calleeOf(&call.Call)
-	if callee == nil || !wrapsError.MatchString(callee.FullName()) || !isError(call.Call.Args[0].Type()) {
-		return err, nil
-	}
-	return call.Call.Args[0], call
 }
 
 // describesFailure reports whether wrap adds a text to the error of ret, and ret is not the last
 // return statement of its function. The last one often adds a text to each error, also to nil.
 func describesFailure(ret *ssa.Return, wrap *ssa.Call) bool {
 	return wrap != nil && len(wrap.Call.Args) > 1 && slices.ContainsFunc(ret.Parent().Blocks, func(b *ssa.BasicBlock) bool {
+		if len(b.Instrs) == 0 {
+			return false
+		}
 		other, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
 		return ok && other.Pos() > ret.Pos()
 	})

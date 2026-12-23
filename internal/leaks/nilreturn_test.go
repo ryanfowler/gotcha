@@ -296,7 +296,7 @@ func BadOther(path string) error {
 		return err
 	}
 	if closeErr := f.Close(); closeErr != nil {
-		return errors.WithStack(err) // want "the caller sees a success"
+		return errors.WithStack(errors.Wrap(err, "close")) // want "the caller sees a success"
 	}
 	return nil
 }
