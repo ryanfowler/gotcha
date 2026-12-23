@@ -44,6 +44,22 @@ func BadWork(path string) error {
 	return os.Remove(path)
 }
 
+func login(user string) error { return nil }
+
+func BadStep() error {
+	var err error
+	step := ""
+	once.Do(func() { // want "the next caller of BadStep gets a nil error"
+		step = "open"
+		shared, err = os.Open("a")
+	})
+	if err != nil {
+		println(step)
+		return err
+	}
+	return login("a")
+}
+
 // GoodPrepare gives no value to its callers. The first caller handles the error.
 func GoodPrepare(path string) (err error) {
 	once.Do(func() {

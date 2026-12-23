@@ -119,6 +119,21 @@ func GoodLater(path string) error {
 	return nil
 }
 
+func login(user string) {}
+
+func GoodLogin(path string) error {
+	err := os.Remove(path)
+	if err != nil {
+		return err
+	}
+	os.Remove(path + ".old")
+	login("a")
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
 func GoodPrint(path string) error {
 	err := os.Remove(path)
 	if err != nil {

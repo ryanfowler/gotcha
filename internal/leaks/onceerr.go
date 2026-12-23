@@ -82,11 +82,11 @@ func (c *checker) checkOnce(fn *ssa.Function, do *ssa.Call) {
 	}
 }
 
-// setsFlag reports whether a closure stores a constant, such as true, in a local variable of the
-// function around it.
+// setsFlag reports whether a closure stores true or false in a local variable of the function
+// around it.
 func setsFlag(closure *ssa.MakeClosure) bool {
 	for i, captured := range closure.Bindings {
-		if _, ok := captured.(*ssa.Alloc); !ok {
+		if variable, ok := captured.(*ssa.Alloc); !ok || !isBasic(variable.Type().(*types.Pointer).Elem(), types.IsBoolean) {
 			continue
 		}
 		if stored := storeTo(closure.Fn.(*ssa.Function).FreeVars[i]); stored != nil {
@@ -212,6 +212,9 @@ func testsShared(fn, run *ssa.Function) bool {
 		return ok && load.Op == token.MUL && isShared(load.X) && setsSame(run, load.X)
 	}
 	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		if len(b.Instrs) == 0 {
+			return false
+		}
 		branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
 		if !ok {
 			return false
