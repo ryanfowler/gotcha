@@ -63,7 +63,7 @@ func (c *checker) checkNilUse(fn *ssa.Function, call ssa.CallInstruction) {
 		if first == nil {
 			continue
 		}
-		if wrapsArg(common, i) && (other == nil || isFailureBranch(other, blockStart(call.Block()), false)) {
+		if wrapsArg(common, i) {
 			c.reportNilUse(fn, call, first, other, "the text of the new error then contains %!w(<nil>), and not the cause")
 			return
 		}
@@ -88,12 +88,46 @@ func describes(arg, err ssa.Value) bool {
 
 // nilAt returns the check that shows that err is nil in block b. If err is nil only on the path
 // of one condition, other is the block that ends with this condition.
+//
+// The condition must show a failure that can occur with a nil error, such as a wrong status. Other
+// conditions are often only a second check for the same failure: strconv.Atoi and a number below
+// zero, or a result that is nil only together with an error.
 func nilAt(err ssa.Value, b *ssa.BasicBlock) (first *ssa.If, other *ssa.BasicBlock) {
 	if first := nilSince(err, b); first != nil {
+		if afterTokenCheck(b) {
+			return nil, nil
+		}
 		return first, nil
 	}
 	other, first = nilFrom(err, b)
+	if other == nil || !isFailureBranch(other, blockStart(b), false) {
+		return nil, nil
+	}
 	return first, other
+}
+
+// afterTokenCheck reports whether the condition directly before block b examines the field Valid of
+// a JSON web token. The JWT libraries always give an error for a token that is not valid, so the
+// code after this check never runs with a nil error.
+func afterTokenCheck(b *ssa.BasicBlock) bool {
+	b = blockStart(b)
+	if len(b.Preds) != 1 {
+		return false
+	}
+	f, ok := factAfter(b.Preds[0], b)
+	if !ok || f.y != nil {
+		return false
+	}
+	load, ok := f.x.(*ssa.UnOp)
+	if !ok {
+		return false
+	}
+	addr, ok := load.X.(*ssa.FieldAddr)
+	if !ok {
+		return false
+	}
+	field, ok := engine.FieldVar(addr)
+	return ok && field.Name() == "Valid" && field.Pkg() != nil && strings.Contains(field.Pkg().Path(), "jwt")
 }
 
 // otherError returns the error that is not nil according to the condition directly before

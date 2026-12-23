@@ -3,6 +3,9 @@ package leaks_test
 import (
 	"testing"
 
+	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -157,6 +160,27 @@ func GoodValue(url string) error {
 	return nil
 }
 
+type token struct{ Valid bool }
+
+func parse(s string) (*token, error) { return nil, errors.New(s) }
+
+// GoodToken uses a library that gives an error for each token that is not valid.
+func GoodToken(w http.ResponseWriter, s string) {
+	t, err := parse(s)
+	if err != nil || !t.Valid {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+	}
+}
+
+// GoodNil has a second check for the same failure.
+func GoodNil(s string) string {
+	t, err := parse(s)
+	if err != nil || t == nil {
+		return err.Error()
+	}
+	return ""
+}
+
 // GoodRange has a second condition that is not a clear failure.
 func GoodRange(s string) error {
 	n, err := fmt.Sscan(s)
@@ -221,4 +245,50 @@ func GoodLoop(paths []string) error {
 	return fmt.Errorf("remove: %w", err)
 }
 `)
+}
+
+// TestNilErrorUseToken checks a library that gives an error for each token that is not valid.
+func TestNilErrorUseToken(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"jwt/jwt.go": `package jwt
+
+type Token struct{ Valid bool }
+
+func Parse(s string) (*Token, error) { return nil, nil }
+`,
+		"p/p.go": `package p
+
+import (
+	"fmt"
+	"jwt"
+)
+
+func GoodToken(s string) error {
+	t, err := jwt.Parse(s)
+	if err != nil {
+		return err
+	}
+	if !t.Valid {
+		return fmt.Errorf("invalid token: %w", err)
+	}
+	return nil
+}
+
+func Bad(s string) error {
+	_, err := jwt.Parse(s)
+	if err != nil {
+		return err
+	}
+	if s == "" {
+		return fmt.Errorf("invalid token: %w", err) // want "the text of the new error then contains"
+	}
+	return nil
+}
+`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleNilUse: true}})
+	analysistest.Run(t, dir, diagOnly(a), "p")
 }

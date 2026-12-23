@@ -53,7 +53,7 @@ func (c *checker) checkNilErrors() {
 				continue
 			}
 			err, wrap := unwrapped(err)
-			if first := nilSince(err, b); first != nil {
+			if first := nilSince(err, b); first != nil && !afterTokenCheck(b) {
 				if pos, sign := failureSign(ret, err, wrap, first); sign != "" {
 					c.reportNilError(fn, ret, first, pos, sign)
 				}
@@ -258,7 +258,7 @@ func (f fact) isFailure() bool {
 		return assertion
 	}
 	test, ok := f.statusTest()
-	if !ok {
+	if !ok || fromCheckingClient(test.resp) {
 		return false
 	}
 	constantIsX := false
@@ -277,6 +277,18 @@ func (f fact) isFailure() bool {
 		return (status < limit) == f.holds
 	}
 	return test.divisor == "" && !holdsFor(200) && (holdsFor(100) || holdsFor(599))
+}
+
+// fromCheckingClient reports whether resp is the response in a type that embeds *http.Response,
+// such as github.Response. The client that gives such a type already returns an error for a status
+// that is not a success.
+func fromCheckingClient(resp ssa.Value) bool {
+	load, ok := resp.(*ssa.UnOp)
+	if !ok {
+		return false
+	}
+	addr, ok := load.X.(*ssa.FieldAddr)
+	return ok && isEmbedded(addr)
 }
 
 // errorLevel matches the names of functions that write an error to a log, and then return.

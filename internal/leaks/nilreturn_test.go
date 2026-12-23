@@ -103,6 +103,19 @@ func BadBoth(path string) error {
 	return nil
 }
 
+type apiResponse struct{ *http.Response }
+
+func callAPI(url string) (*apiResponse, error) { return nil, errors.New(url) }
+
+// GoodClient uses a client that returns an error for a wrong status.
+func GoodClient(url string) error {
+	resp, err := callAPI(url)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		return err
+	}
+	return nil
+}
+
 // GoodSameFlag tells the caller about the failure with its first result.
 func GoodSameFlag(url string) (bool, error) {
 	resp, err := http.Get(url)
