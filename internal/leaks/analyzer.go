@@ -24,6 +24,8 @@
 //   - reply-after-error: a handler sends an error, and then continues;
 //   - header-after-reply: a handler sets a header or the status after it sent the response;
 //   - unchecked-iteration-error: a loop over a result set can end early without a sign;
+//   - unchecked-commit-error: the code ignores the error of the commit of a transaction;
+//   - unflushed-writer: the code reads a buffer before its writer is complete;
 //   - wait-before-read: a function waits for a command before it has all the output;
 //   - spin-after-done: a loop sees the end of a context, and does not stop;
 //   - busy-wait: a loop waits for a different goroutine, and does not pause;
@@ -100,6 +102,8 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"reply-after-error: a handler sends an error, and then continues.\n" +
 			"header-after-reply: a handler sets a header or the status after it sent the response.\n" +
 			"unchecked-iteration-error: a loop over a result set can end early without a sign.\n" +
+			"unchecked-commit-error: the code ignores the error of the commit of a transaction.\n" +
+			"unflushed-writer: the code reads a buffer before its writer is complete.\n" +
 			"wait-before-read: a function waits for a command before it has all the output.\n" +
 			"spin-after-done: a loop sees the end of a context, and does not stop.\n" +
 			"busy-wait: a loop waits for a different goroutine, and does not pause.\n" +
@@ -140,6 +144,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleAfterCancel) {
 				c.checkAfterCancel()
+				c.checkCanceledGoroutines()
 			}
 			if cfg.enabled(report.RuleEndedContext) {
 				c.checkEndedContexts()
@@ -152,6 +157,12 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleIterationError) {
 				c.checkIterations()
+			}
+			if cfg.enabled(report.RuleCommitError) {
+				c.checkCommits()
+			}
+			if cfg.enabled(report.RuleUnflushedWriter) {
+				c.checkFlushes()
 			}
 			if cfg.enabled(report.RuleWaitBeforeRead) {
 				c.checkPipeReads()

@@ -65,6 +65,8 @@ const (
 	RuleHeaderAfterReply    = "header-after-reply"
 	RuleWaitBeforeRead      = "wait-before-read"
 	RuleIterationError      = "unchecked-iteration-error"
+	RuleCommitError         = "unchecked-commit-error"
+	RuleUnflushedWriter     = "unflushed-writer"
 	RuleSpinAfterDone       = "spin-after-done"
 	RuleBusyWait            = "busy-wait"
 	RuleOutsideTransaction  = "outside-transaction"
@@ -232,7 +234,7 @@ var Rules = []RuleInfo{
 		"If the call fails, it gives nil and an error. The code uses the value before it examines the error, or ignores the error, for example in defer resp.Body.Close(). A method or a field of nil then causes a panic. Move the use after the error check.", ByDefault},
 	{RuleAfterCancel, ModuleLeaks, SeverityError,
 		"Response, result set, or stream that the code uses after the end of its context",
-		"The body of a response, a result set, a transaction, or a stream works only while the context of its call is alive. The function cancels the context, often in a defer statement, and then uses the value or returns it. A read then fails with the error of the context. Read all the data before the function returns, or give the cancel function to the caller. The code can appear to work if the data is small.", OnRequest},
+		"The body of a response, a result set, a transaction, or a stream works only while the context of its call is alive. The function cancels the context, often in a defer statement, and then uses the value or returns it. A read then fails with the error of the context. Read all the data before the function returns, or give the cancel function to the caller. The code can appear to work if the data is small. The same occurs if the function starts a goroutine with the context, and then returns: call the cancel function in the goroutine.", OnRequest},
 	{RuleEndedContext, ModuleLeaks, SeverityError,
 		"Call that gets a context that already ended",
 		"The function knows that the context ended: it received from ctx.Done(), it called the cancel function, or it called Wait of the errgroup that owns the context. It then gives the same context to a call that needs it. The call fails at once with the error \"context canceled\". For example, Shutdown of an HTTP server then does not wait for the active requests. Make a new context for the call, for example with context.WithoutCancel and a timeout.", OnRequest},
@@ -245,6 +247,12 @@ var Rules = []RuleInfo{
 	{RuleIterationError, ModuleLeaks, SeverityWarning,
 		"Loop over a result set without a check of its error",
 		"The method Next of a result set gives false after the last row, and also if the connection fails, if the context ends, or if the data is not correct. The code does not call Err after the loop. It then uses a part of the rows as if it had all of them, and there is no sign of the failure. Such a failure can come from a timeout or a canceled request, so it is more frequent under load. A bufio.Scanner also stops at a line that is longer than its limit, 64 KB by default. Examine the result of Err after the loop.", ByDefault},
+	{RuleCommitError, ModuleLeaks, SeverityError,
+		"Commit of a transaction without a check of its error",
+		"The changes of a transaction become permanent only if Commit succeeds. Commit fails if the connection is lost, if the context of the transaction ended, or if the database finds a conflict with a different transaction. The code ignores the error. It then continues as if the database has the changes, but the changes are lost. Examine the error of Commit, and give it to the caller.", ByDefault},
+	{RuleUnflushedWriter, ModuleLeaks, SeverityError,
+		"Buffer that the code reads before its writer is complete",
+		"A writer that compresses data, makes an archive or a form, or collects small writes keeps the last part of the data until Close or Flush. The code reads the buffer before this call, so the data is not complete. A frequent cause is a deferred Close: it runs after the return statement reads the buffer. Call Close or Flush, examine its error, and then read the buffer.", OnRequest},
 	{RuleWaitBeforeRead, ModuleLeaks, SeverityError,
 		"Wait for a command before a goroutine has read all its output",
 		"The method Wait of an exec.Cmd closes the pipes of StdoutPipe and StderrPipe when the command ends. A goroutine that still reads such a pipe then gets an error, and the last part of the output is lost. This occurs only sometimes, and more often on a busy computer. First wait for the end of the goroutine, for example with a sync.WaitGroup, and then call Wait. You can also assign a writer to the fields Stdout and Stderr of the command: Wait then waits for all the output.", OnRequest},

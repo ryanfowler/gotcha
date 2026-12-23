@@ -13,8 +13,8 @@ code near zero.
   the 75 benchmark races outside the development set (21%).
 - `unlocked-access-outlier` and `protected-data` now run by default, but a default run
   reports only the findings that the whole program supports. `shutdown-without-wait`,
-  `use-before-error-check`, `reply-after-error`, `header-after-reply`, and
-  `unchecked-iteration-error` also run by default. The other opt-in rules stay opt-in.
+  `use-before-error-check`, `reply-after-error`, `header-after-reply`,
+  `unchecked-iteration-error`, and `unchecked-commit-error` also run by default. The other opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -668,7 +668,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Four more rules now also run by default:
+Five more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -695,6 +695,13 @@ Four more rules now also run by default:
   part of the keys as if it was the complete list. The rule also knows a `bufio.Scanner` that reads the
   output of a command, or the body of a response. It does not report other scanners, such
   as those of files, because the lines of many files, such as those in `/proc`, are always short.
+- `unchecked-commit-error`: the code ignores the error of the commit of a transaction. On 124
+  projects of the earlier first runs, it has 24 findings from 8 projects, and all ignore a real
+  error. One of them is harmless, because the transaction changed no data. Examples are the
+  handlers of done-hub and clickvisual, which report a success after a lost commit. A type is a
+  transaction only if it also has the method `Rollback` or `Discard`. A writer with
+  `Commit` and `Abort`, such as that of a cache (stargz-snapshotter), is not a transaction. The
+  local corpus has no finding.
 
 These rules of this work are opt-in:
 
@@ -718,7 +725,8 @@ These rules of this work are opt-in:
 - `use-after-cancel`: the code cancels a context, and then uses or returns a response, a
   result set, or a stream that needs it. On about 150 projects that contain such calls, on 200 unseen
   projects, on tailscale, and in the fifteenth first run, it has 11 findings, and all are real
-  defects.
+  defects. The rule now also reports a goroutine that gets a context that its function cancels
+  at once. No project has such a finding yet.
 - `ended-context`: a call gets a context that already ended. The rule ran on 132 projects that
   contain a similar pattern, and 108 of them gave a result. After corrections, it has 6
   findings, and all are real defects (2 in clickhouse-backup, and 1 each in go-hass-agent,
@@ -728,6 +736,11 @@ These rules of this work are opt-in:
   corpus and on projects of the earlier first runs that use such a pipe, it has 15 findings from 14
   projects, and all are real defects (for example cockroach, tailscale, and VictoriaMetrics).
   It needs more findings before it can become a default.
+- `unflushed-writer`: the code reads a buffer before the writer that fills it is complete, as in
+  `defer zw.Close()` and then `return buf.Bytes()`. On 45 projects of the earlier first runs that
+  contain a similar pattern, it has 4 findings that are real defects: the package index of apko, an
+  export of one-mcp, a form of aidea-server, and an archive of rack. 2 findings were in correct code
+  (agent and apko), and both patterns got a correction.
 - `spin-after-done`: a loop sees the end of its context, or the close of its channel, and does
   not stop. On the same 362 projects, on 9 local projects, and in the sixteenth first run, it
   has 8 findings that are real defects: 1 in azure-storage-azcopy, 2 in dataplaneapi (the loop
