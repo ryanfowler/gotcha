@@ -147,6 +147,7 @@ packages.
 | `use-after-cancel` (opt-in) | `leaks` | A response, a result set, a transaction, or a stream that the code uses, or returns to its caller, after it cancels the context of the call, as in `defer cancel()`. The body of the response is then not readable |
 | `ended-context` (opt-in) | `leaks` | A call that gets a context that already ended, such as `server.Shutdown(ctx)` after `<-ctx.Done()`, or a query with the context of an errgroup after `Wait`. The call fails at once |
 | `reply-after-error` (opt-in) | `leaks` | A handler that sends an error or a redirect, as with `http.Error`, and then continues and uses the response again, because a `return` statement is missing. It knows `net/http`, gin, and echo |
+| `spin-after-done` (opt-in) | `leaks` | A loop that receives from `ctx.Done()` in a `select` statement and does not stop, for example because `break` stops only the `select` statement. The loop then runs without a pause |
 | `defer-in-loop` | `leaks` | A `defer` statement inside an unbounded loop (`for {}`, `for range ch`, `for rows.Next()`, `for sc.Scan()`, or `for ctx.Err() == nil`) that accumulates deferred calls |
 
 An opt-in rule finds suspicious code, but the code can be correct. An opt-in

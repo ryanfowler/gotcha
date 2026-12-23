@@ -28,6 +28,7 @@ const LEAK_RULES = [
   "use-after-cancel",
   "ended-context",
   "reply-after-error",
+  "spin-after-done",
   "defer-in-loop",
 ];
 

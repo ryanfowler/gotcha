@@ -197,6 +197,7 @@ var ruleImpacts = map[string]ruleImpact{
 	RuleAfterCancel:     {ConsequenceWrong, "The rest of the data is not in memory yet when the function cancels the context.", "The data is not completely in memory."},
 	RuleEndedContext:    {ConsequenceWrong, "The function goes on after the end of the context.", "The call needs its context to do its work."},
 	RuleReplyAfterError: {ConsequenceWrong, "A request goes to the code that sends the error.", "The second response is not on purpose."},
+	RuleSpinAfterDone:   {ConsequenceLeak, "The context ends while the loop runs.", "No other case stops the loop at the end of the context."},
 	RuleDeferInLoop:     {ConsequenceLeak, "The loop runs many times before the function returns.", "The loop runs many times."},
 }
 
