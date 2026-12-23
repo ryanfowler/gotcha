@@ -120,6 +120,14 @@ func BadDeferredLiteral(ctx context.Context, p provider) error {
 type own struct{ srv *http.Server }
 
 // Shutdown makes its own context.
+type quiet interface{ Shutdown(context.Context) }
+
+// GoodQuiet calls a method that cannot tell its caller about the end of the context.
+func GoodQuiet(ctx context.Context, q quiet) {
+	<-ctx.Done()
+	q.Shutdown(ctx)
+}
+
 func (o *own) Shutdown(ctx context.Context) error {
 	c, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()

@@ -69,7 +69,9 @@ func (c *checker) checkShutdownContext(fn *ssa.Function, call ssa.CallInstructio
 }
 
 // shutdownContext returns the context that a call gives to a method Shutdown, or
-// nil. A method of this package can make its own context, so it does not count.
+// nil. A method of this package can make its own context, so it does not count. A method
+// without a result cannot tell its caller that the wait was not complete. It probably uses
+// the context for something else, such as the logger that the context holds.
 func shutdownContext(call *ssa.CallCommon) ssa.Value {
 	args := call.Args
 	if call.IsInvoke() {
@@ -83,7 +85,7 @@ func shutdownContext(call *ssa.CallCommon) ssa.Value {
 		}
 		args = args[1:]
 	}
-	if len(args) != 1 || types.TypeString(args[0].Type(), nil) != "context.Context" {
+	if len(args) != 1 || call.Signature().Results().Len() == 0 || types.TypeString(args[0].Type(), nil) != "context.Context" {
 		return nil
 	}
 	return args[0]
