@@ -5,6 +5,9 @@ package facts
 type Helper struct {
 	// Resource is the name of the kind of resource, or "" for an HTTP response.
 	Resource string
+	// Found is the index of the result that is false if the function gives nothing and
+	// no error, or 0.
+	Found int
 }
 
 func (*Helper) AFact() {}

@@ -280,9 +280,80 @@ func (a acquisition) analyzeLeak(fn *ssa.Function) leakOutcome {
 func (a acquisition) nothingAfter() func(from, to *ssa.BasicBlock) bool {
 	nothing := slices.Concat(a.nothing, nilCheckEdges(a.value, true))
 	if a.err != nil {
-		nothing = append(nothing, nilCheckEdges(a.err, false)...)
+		nothing = append(nothing, failedEdges(a.err)...)
 	}
 	return func(from, to *ssa.BasicBlock) bool { return slices.Contains(nothing, edge{from, to}) }
+}
+
+// failedEdges returns the edges after which err is not nil. An error that errors.Is or
+// errors.As finds in err also tells it:
+//
+//	var target *net.OpError
+//	if errors.As(err, &target) && target.Timeout() { ... }
+//	if target != nil { ... }
+func failedEdges(err ssa.Value) []edge {
+	edges := nilCheckEdges(err, false)
+	for _, v := range loadsOf(err) {
+		for _, ref := range *v.Referrers() {
+			call, ok := ref.(*ssa.Call)
+			if !ok || call.Call.StaticCallee() == nil || call.Call.Args[0] != v {
+				continue
+			}
+			switch callee := call.Call.StaticCallee(); callee.RelString(nil) {
+			case "errors.Is":
+				if !isNilConst(call.Call.Args[1]) {
+					edges = append(edges, boolEdges(call, true)...)
+				}
+			case "errors.As":
+				edges = append(edges, boolEdges(call, true)...)
+				if target, ok := call.Call.Args[1].(*ssa.MakeInterface); ok {
+					edges = append(edges, foundEdges(target)...)
+				}
+			}
+		}
+	}
+	return edges
+}
+
+// foundEdges returns the edges after which the variable behind target is not nil. Only
+// one call can set the variable.
+func foundEdges(target *ssa.MakeInterface) []edge {
+	variable, ok := target.X.(*ssa.Alloc)
+	if !ok {
+		return nil
+	}
+	var edges []edge
+	for _, ref := range *variable.Referrers() {
+		load, isLoad := ref.(*ssa.UnOp)
+		switch {
+		case ref == target:
+		case isLoad:
+			edges = append(edges, nilCheckEdges(load, false)...)
+		default:
+			return nil
+		}
+	}
+	return edges
+}
+
+// boolEdges returns the edges after which the bool v has the given value.
+func boolEdges(v ssa.Value, value bool) []edge {
+	var edges []edge
+	for _, ref := range *v.Referrers() {
+		switch x := ref.(type) {
+		case *ssa.UnOp:
+			if x.Op == token.NOT {
+				edges = append(edges, boolEdges(x, !value)...)
+			}
+		case *ssa.If:
+			side := 1
+			if value {
+				side = 0
+			}
+			edges = append(edges, edge{x.Block(), x.Block().Succs[side]})
+		}
+	}
+	return edges
 }
 
 // succeeded answers f where the call succeeded: the error is nil, and the value

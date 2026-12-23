@@ -31,6 +31,17 @@ func (d Dir) OpenKept(name string) (*os.File, error) {
 	last = f
 	return f, nil
 }
+
+func (d Dir) Find(name string) (*os.File, bool, error) {
+	f, err := os.Open(string(d) + name)
+	if os.IsNotExist(err) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return f, true, nil
+}
 `,
 		"api/api.go": `package api
 
@@ -133,7 +144,29 @@ func Status(url string) (int, error) {
 	return resp.StatusCode, nil
 }
 
+func FindNoClose(d disk.Dir) (bool, error) {
+	f, ok, err := d.Find("x") // want "the file from Find is not closed"
+	if err != nil {
+		return false, err
+	}
+	if !ok {
+		return false, nil
+	}
+	return f.Name() == "x", nil
+}
+
 // --- Negatives ---
+
+func Find(d disk.Dir) (io.ReadCloser, error) {
+	f, ok, err := d.Find("x")
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		return f, nil
+	}
+	return nil, io.EOF
+}
 
 func ReadClose(d disk.Dir) ([]byte, error) {
 	f, err := d.Open("x")

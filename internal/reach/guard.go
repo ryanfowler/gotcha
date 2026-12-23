@@ -4,7 +4,6 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -132,9 +131,6 @@ func removes(fn *ssa.Function, depth int) bool {
 	return false
 }
 
-// testName matches the name of a flag such as isUnderTest, and not latest.
-var testName = regexp.MustCompile(`(^t|[a-z0-9_]T|^T|_t)est(s|ing|Mode)?($|[^a-z])`)
-
 // onlyInTests reports whether instr runs only if a flag for tests is set.
 func onlyInTests(instr ssa.Instruction) bool {
 	found := false
@@ -150,7 +146,7 @@ func onlyInTests(instr ssa.Instruction) bool {
 				name = callee.Name()
 			}
 		}
-		found = found || holds && testName.MatchString(name[strings.LastIndex(name, ".")+1:])
+		found = found || holds && engine.NamesTest(name[strings.LastIndex(name, ".")+1:])
 	})
 	return found
 }

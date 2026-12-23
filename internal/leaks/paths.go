@@ -252,6 +252,9 @@ func (f fact) answer(phis phiFacts, tested []testedPhi) (holds, known bool) {
 		return x.IsNil() || isConstString(x, true), true
 	case *ssa.BinOp:
 		return false, isNotEmpty(x)
+	case *ssa.UnOp:
+		flag, ok := x.X.(*ssa.Global)
+		return false, f.y == nil && ok && x.Op == token.MUL && engine.NamesTest(flag.Name())
 	case *ssa.Phi:
 		if i := slices.IndexFunc(tested, func(t testedPhi) bool { return t.phi == x }); i >= 0 {
 			return phis.yes&(1<<i) != 0, (phis.yes|phis.no)&(1<<i) != 0

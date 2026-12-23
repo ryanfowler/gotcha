@@ -53,13 +53,15 @@ type helpers map[*ssa.Function]*helper
 type helper struct {
 	resource *resource // nil for an HTTP response
 	pos      token.Pos // where the function gets it, or token.NoPos for another package
+	found    int       // see facts.Helper
 }
 
 func (h *helper) fact() *facts.Helper {
-	if h.resource == nil {
-		return new(facts.Helper)
+	fact := &facts.Helper{Found: h.found}
+	if h.resource != nil {
+		fact.Resource = h.resource.name
 	}
-	return &facts.Helper{Resource: h.resource.name}
+	return fact
 }
 
 // helperOf returns what fn is a helper for, or nil. Each return of fn must give nil or
@@ -76,7 +78,7 @@ func (c *checker) helperOf(fn *ssa.Function) *helper {
 		h = c.findHelper(fn)
 	} else if fact := new(facts.Helper); c.pass.ImportObjectFact(obj.Origin(), fact) {
 		if r, ok := resourceNamed[fact.Resource]; ok {
-			h = &helper{resource: r}
+			h = &helper{resource: r, found: fact.Found}
 		}
 	}
 	c.helpers[fn] = h
@@ -130,7 +132,50 @@ func (c *checker) findHelper(fn *ssa.Function) *helper {
 	})) {
 		return nil // the close of the database closes the statement, or the caller cannot release the value
 	}
+	found.found = foundResult(fn)
 	return found
+}
+
+// foundResult returns the index of a bool result that is false at each return of nil
+// without an error, or 0:
+//
+//	func (c *cache) open(key string) (f *os.File, ok bool, err error)
+func foundResult(fn *ssa.Function) int {
+	results := fn.Signature.Results()
+	for i := 1; i < results.Len()-1; i++ {
+		if isBasic(results.At(i).Type(), types.IsBoolean) && !slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+			ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+			if !ok || b == fn.Recover {
+				return false
+			}
+			holds, known := boolConstVal(engine.ReturnedValue(ret, i))
+			return !known || holds == isNilConst(engine.ReturnedValue(ret, 0))
+		}) {
+			return i
+		}
+	}
+	return 0
+}
+
+// notFoundEdges returns the edges after which the helper that call calls gave nothing.
+func (c *checker) notFoundEdges(call *ssa.Call) []edge {
+	callee := call.Call.StaticCallee()
+	if callee == nil {
+		return nil
+	}
+	h := c.helperOf(callee)
+	if h == nil || h.found == 0 {
+		return nil
+	}
+	var edges []edge
+	for _, ref := range *call.Referrers() {
+		if ext, ok := ref.(*ssa.Extract); ok && ext.Index == h.found {
+			for _, v := range loadsOf(ext) {
+				edges = append(edges, boolEdges(v, false)...)
+			}
+		}
+	}
+	return edges
 }
 
 // returnedCalls returns the calls whose first result is the first result of fn. It

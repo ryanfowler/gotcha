@@ -266,6 +266,7 @@ func (c *checker) checkResource(fn *ssa.Function, call *ssa.Call, r *resource) {
 		return
 	}
 	c.inspectResource(fn, &a, r)
+	a.nothing = append(a.nothing, c.notFoundEdges(call)...)
 	a.endless = c.endlessEdges(fn)
 	if r == websocketConn {
 		a.status = http.StatusSwitchingProtocols
@@ -575,6 +576,19 @@ func (u *resourceUses) visitField(fa *ssa.FieldAddr, own bool) {
 	}
 }
 
+// packagePath returns the path of the package of fn, or "" for a wrapper that go/ssa makes.
+// The field Pkg is nil for a function of a package that the code does not import itself.
+func packagePath(fn *ssa.Function) string {
+	switch {
+	case fn == nil:
+	case fn.Pkg != nil:
+		return fn.Pkg.Pkg.Path()
+	case fn.Object() != nil && fn.Object().Pkg() != nil && !strings.Contains(fn.Synthetic, "wrapper") && !strings.HasPrefix(fn.Synthetic, "thunk"):
+		return fn.Object().Pkg().Path()
+	}
+	return ""
+}
+
 func (u *resourceUses) call(x *ssa.Call, v ssa.Value, own bool) {
 	if !own {
 		if b, ok := x.Call.Value.(*ssa.Builtin); ok && (b.Name() == "len" || b.Name() == "cap") {
@@ -582,6 +596,7 @@ func (u *resourceUses) call(x *ssa.Call, v ssa.Value, own bool) {
 		}
 	}
 	callee := x.Call.StaticCallee()
+	pkg := packagePath(callee)
 	switch {
 	case own && u.isRelease(&x.Call, v):
 		u.acquisition.addRelease(x, u.activePhi)
@@ -601,7 +616,7 @@ func (u *resourceUses) call(x *ssa.Call, v ssa.Value, own bool) {
 		case !isNonEscapingIfaceMethod(name):
 			u.acquisition.addUnknown(x, u.activePhi)
 		}
-	case callee == nil || callee.Pkg == nil:
+	case callee == nil || pkg == "":
 		u.acquisition.addUnknown(x, u.activePhi)
 	case callee.Signature.Recv() != nil && x.Call.Args[0] == v:
 		switch name := callee.Name(); {
@@ -617,7 +632,7 @@ func (u *resourceUses) call(x *ssa.Call, v ssa.Value, own bool) {
 		}
 	case u.resource == grpcConn && strings.HasPrefix(callee.Name(), "New") && strings.HasSuffix(callee.Name(), "Client"):
 		u.visit(x, false) // the generated client of a service
-	case slices.Contains(readers, callee.Pkg.Pkg.Path()):
+	case slices.Contains(readers, pkg):
 		// A Reset method stores the resource into an existing wrapper owned by
 		// the caller. Wrapper constructors (New*, LimitReader, TeeReader,
 		// NopCloser) keep the resource in their return value.
@@ -716,7 +731,11 @@ func (u *resourceUses) classifyHelperCall(callee *ssa.Function, call *ssa.Call, 
 func (u *resourceUses) cell(cell *ssa.Alloc, store *ssa.Store, own bool) {
 	for _, ref := range *cell.Referrers() {
 		switch x := ref.(type) {
-		case *ssa.DebugRef, *ssa.Store:
+		case *ssa.DebugRef:
+		case *ssa.Store:
+			if x.Val == cell { // the variable has a longer life than the function
+				u.acquisition.addUnknown(x, u.activePhi)
+			}
 		case *ssa.UnOp:
 			if own && u.activePhi == nil && u.alwaysStoredBefore(store, x) {
 				u.acquisition.nothing = append(u.acquisition.nothing, nilCheckEdges(x, true)...)
