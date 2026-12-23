@@ -133,7 +133,7 @@ func (c *checker) checkRequestUses() {
 
 func (c *checker) checkRequestUse(fn *ssa.Function, start *ssa.Go) {
 	end := endsAfter(start)
-	if end == nil {
+	if end == nil || givesWait(fn, start) {
 		return
 	}
 	u := requestUses{parts: make(map[ssa.Value]requestPart), seen: make(map[*ssa.Function]bool)}
@@ -167,6 +167,45 @@ func (c *checker) checkRequestUse(fn *ssa.Function, start *ssa.Go) {
 			{Pos: engine.PosOf(end), Label: "the handler can return without a wait for it"},
 			{Pos: engine.PosOf(u.use), Label: "the goroutine uses " + what, Kind: report.StepConflict},
 		})
+}
+
+// givesWait reports whether fn returns a closure that can wait for the goroutine of start: both
+// use the same channel or WaitGroup. The handler is then the caller of fn:
+//
+//	finish := keepAlive(w, r)
+//	finish(work())
+func givesWait(fn *ssa.Function, start *ssa.Go) bool {
+	used := slices.Clone(start.Call.Args)
+	if goroutine, ok := start.Call.Value.(*ssa.MakeClosure); ok {
+		used = append(used, goroutine.Bindings...)
+	}
+	shares := func(closure *ssa.MakeClosure) bool {
+		return slices.ContainsFunc(closure.Bindings, func(v ssa.Value) bool { return canSignal(v.Type()) && slices.Contains(used, v) })
+	}
+	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok {
+			return false
+		}
+		for i := range ret.Results {
+			closure, ok := engine.ReturnedValue(ret, i).(*ssa.MakeClosure)
+			if ok && shares(closure) && slices.ContainsFunc(closure.Fn.(*ssa.Function).Blocks, func(b *ssa.BasicBlock) bool {
+				return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool { return waitsHere(instr, 0) })
+			}) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// canSignal reports whether t is a channel or a WaitGroup, or a pointer to one of them.
+func canSignal(t types.Type) bool {
+	if ptr, ok := t.Underlying().(*types.Pointer); ok {
+		t = ptr.Elem()
+	}
+	_, channel := t.Underlying().(*types.Chan)
+	return channel || typeName(t) == "sync.WaitGroup"
 }
 
 // longName matches the names of functions that can run for the rest of the request.

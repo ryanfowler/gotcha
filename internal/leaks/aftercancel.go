@@ -264,7 +264,7 @@ func (c *checker) useAfterCancel(fn *ssa.Function, v bound, a acquisition, made 
 				continue
 			}
 			for _, read := range flow.reads {
-				if engine.Dominates(instr, read) && engine.Reaches(v.call, instr, never, nil) {
+				if engine.Dominates(instr, read) && engine.Reaches(v.call, instr, never, nil) && !expectsCancel(read) {
 					return instr, read
 				}
 			}
@@ -287,6 +287,54 @@ func (c *checker) useAfterCancel(fn *ssa.Function, v bound, a acquisition, made 
 	}
 	return nil, nil
 }
+
+// expectsCancel reports whether the code compares the error of read with the one of a
+// canceled context. The author then knows that read fails:
+//
+//	cancel()
+//	if _, err := stream.Recv(); status.Code(err) != codes.Canceled {
+func expectsCancel(read ssa.Instruction) bool {
+	isCanceled := func(v ssa.Value) bool {
+		switch x := v.(type) {
+		case *ssa.Const:
+			return typeName(x.Type()) == "google.golang.org/grpc/codes.Code" && x.Value != nil && x.Int64() == grpcCanceled
+		case *ssa.UnOp:
+			err, ok := x.X.(*ssa.Global)
+			return ok && err.RelString(nil) == "context.Canceled"
+		}
+		return false
+	}
+	return slices.ContainsFunc(read.Parent().Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			switch x := instr.(type) {
+			case *ssa.BinOp:
+				return isCanceled(x.Y) && isErrorOf(x.X, read) || isCanceled(x.X) && isErrorOf(x.Y, read)
+			case *ssa.Call:
+				callee := calleeOf(&x.Call)
+				return callee != nil && callee.FullName() == "errors.Is" && isCanceled(x.Call.Args[1]) && isErrorOf(x.Call.Args[0], read)
+			}
+			return false
+		})
+	})
+}
+
+// isErrorOf reports whether v is the error that the call read gives, or its gRPC code.
+func isErrorOf(v ssa.Value, read ssa.Instruction) bool {
+	if code, ok := v.(*ssa.Call); ok {
+		if callee := calleeOf(&code.Call); callee != nil && callee.FullName() == "google.golang.org/grpc/status.Code" {
+			v = code.Call.Args[0]
+		}
+	}
+	v = origin(v)
+	if result, ok := v.(*ssa.Extract); ok {
+		v = result.Tuple
+	}
+	call, ok := v.(*ssa.Call)
+	return ok && call == read
+}
+
+// grpcCanceled is the value of codes.Canceled in google.golang.org/grpc.
+const grpcCanceled = 1
 
 // boundFlow is what a function does with a bound value.
 type boundFlow struct {

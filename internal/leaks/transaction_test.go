@@ -19,6 +19,7 @@ func (db *DB) Begin() *DB                          { return nil }
 func (db *DB) Commit() *DB                         { return nil }
 func (db *DB) Rollback() *DB                       { return nil }
 func (db *DB) Where(q any, args ...any) *DB        { return nil }
+func (db *DB) Exec(q string, args ...any) *DB { return db }
 func (db *DB) Create(v any) *DB                    { return nil }
 func (db *DB) First(v any) *DB                     { return nil }
 func (db *DB) Transaction(f func(tx *DB) error) error { return nil }
@@ -264,6 +265,31 @@ func (s *store) GoodCopy(v any) error {
 }
 
 func (s *store) create(v any) error { return s.g.Create(v).Error }
+
+func (s *store) GoodAdvisoryLock(v any) error {
+	return s.g.Transaction(func(tx *gorm.DB) error {
+		tx.Exec("SELECT pg_advisory_xact_lock(?)", 1)
+		return s.create(v)
+	})
+}
+
+func (s *store) BadEarlierLock(v any) error {
+	tx := s.g.Begin()
+	tx.Exec("SELECT pg_advisory_xact_lock(?)", 1)
+	tx.Commit()
+	tx = s.g.Begin()
+	s.create(v) // want "while its transaction"
+	tx.Commit()
+	return nil
+}
+
+func (s *store) BadLateLock(v any) error {
+	return s.g.Transaction(func(tx *gorm.DB) error {
+		err := s.create(v) // want "while its transaction"
+		tx.Exec("SELECT pg_advisory_xact_lock(?)", 1)
+		return err
+	})
+}
 
 type nested struct{ *store }
 

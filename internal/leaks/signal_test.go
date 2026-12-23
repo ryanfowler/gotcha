@@ -476,6 +476,177 @@ func BadAddsOnEachPath(fast bool) {
 	wg.Wait()
 }
 
+func check(err error, what string) {
+	if err != nil {
+		log.Fatalf("%s: %v", what, err)
+	}
+}
+
+func logError(err error) {
+	if err != nil {
+		log.Print(err)
+	}
+}
+
+func GoodCheck() {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		var err error
+		for i := 0; i < 3; i++ {
+			if _, err = work(); err == nil {
+				wg.Done()
+				return
+			}
+		}
+		check(err, "work")
+	}()
+	wg.Wait()
+}
+
+func BadCheck() {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		var err error
+		for i := 0; i < 3; i++ {
+			if _, err = work(); err == nil {
+				wg.Done()
+				return
+			}
+		}
+		logError(err) // want "can return here without WaitGroup.Done"
+	}()
+	wg.Wait()
+}
+
+type service struct {
+	wg      sync.WaitGroup
+	running bool
+}
+
+func (s *service) loop() {
+	if s.running {
+		defer s.wg.Done()
+	}
+	if _, err := work(); err != nil {
+		return
+	}
+	work()
+}
+
+func (s *service) GoodFlag() {
+	s.running = true
+	s.wg.Add(1)
+	go s.loop()
+}
+
+func (s *service) BadLaterFlag(stop bool) {
+	s.running = true
+	if stop {
+		s.running = false
+	}
+	s.wg.Add(1)
+	go s.badLoop()
+}
+
+func (s *service) badLoop() {
+	if s.running {
+		defer s.wg.Done()
+	}
+	if _, err := work(); err != nil {
+		return // want "can return here without WaitGroup.Done"
+	}
+	work()
+}
+
+func BadOtherFlag(a, b *service) {
+	a.running = true
+	b.wg.Add(1)
+	go b.otherLoop()
+}
+
+func (s *service) otherLoop() {
+	if s.running {
+		defer s.wg.Done()
+	}
+	if _, err := work(); err != nil {
+		return // want "can return here without WaitGroup.Done"
+	}
+	work()
+}
+
+type nested struct {
+	wg    sync.WaitGroup
+	inner struct{ running bool }
+}
+
+func (n *nested) loop() {
+	if n.inner.running {
+		defer n.wg.Done()
+	}
+	if _, err := work(); err != nil {
+		return // want "can return here without WaitGroup.Done"
+	}
+	work()
+}
+
+func BadNestedFlag(a, b *nested) {
+	a.inner.running = true
+	b.wg.Add(1)
+	go b.loop()
+}
+
+func BadReassigned(a, b *service) {
+	s := a
+	s.running = true
+	s = b
+	s.wg.Add(1)
+	go func() {
+		if s.running {
+			defer s.wg.Done()
+		}
+		if _, err := work(); err != nil {
+			return // want "can return here without WaitGroup.Done"
+		}
+		work()
+	}()
+}
+
+func BadNilCheck() {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		_, err := work()
+		if err != nil {
+			wg.Done()
+			return
+		}
+		check(err, "work") // want "can return here without WaitGroup.Done"
+	}()
+	wg.Wait()
+}
+
+type worker struct {
+	wg      sync.WaitGroup
+	running bool
+}
+
+func (w *worker) loop() {
+	if w.running {
+		defer w.wg.Done()
+	}
+	if _, err := work(); err != nil {
+		return // want "can return here without WaitGroup.Done"
+	}
+	work()
+}
+
+func (w *worker) BadFlag() {
+	w.wg.Add(1)
+	go w.loop()
+}
+
 type persistOptions struct{ wg *sync.WaitGroup }
 
 func persist(opts ...func(*persistOptions)) {

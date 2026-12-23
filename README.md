@@ -112,7 +112,7 @@ packages.
 | `missing-unlock` | `locks` | A mutex acquired in a function and not released on a return path |
 | `cond-wait-unlocked` | `locks` | `sync.Cond.Wait` called without holding its associated mutex |
 | `lock-order-inversion` (opt-in) | `locks` | Two mutexes acquired in opposite orders |
-| `wait-with-lock` (opt-in) | `locks` | A wait for a goroutine while holding a mutex that the goroutine needs |
+| `wait-with-lock` | `locks` | A wait for a goroutine while holding a mutex that the goroutine needs |
 | `lost-map-entry` (opt-in) | `locks` | A new map entry that can replace the entry of another goroutine, because the function released the lock after it found no entry. The changes to the first entry are then lost |
 | `unlocked-access-outlier` (if supported) | `locks` | A field that is accessed without the mutex that most accesses hold, or after the function released the mutex that all writes hold |
 | `protected-data` (if supported) | `locks` | Data that is used after the release of its lock, with a different lock held, or with no lock; a shared object that is changed in place while other code reads it |
@@ -140,11 +140,11 @@ packages.
 | `goroutine-leak` | `leaks` | A goroutine that blocks forever on a local channel after its caller returns. It sends and no code receives, or it receives and no code sends or closes the channel |
 | `missing-signal` | `leaks` | A goroutine that can return without the send, the close, or the `WaitGroup.Done` that other code waits for |
 | `shutdown-without-wait` | `leaks` | A call of `Shutdown` that does not wait for the active requests or for other work: its context is already done, or the main function returns while a goroutine shuts down the `http.Server` |
-| `request-use-after-return` (opt-in) | `leaks` | A goroutine that uses the context, the body, or the response of a request after the handler of the request can return |
+| `request-use-after-return` | `leaks` | A goroutine that uses the context, the body, or the response of a request after the handler of the request can return |
 | `http-body-leak` | `leaks` | An `*http.Response.Body` that is not closed on a successful return path. Also the `Body` of an object that the code gets from S3. A helper function, also one of a different package, can send the request |
 | `resource-leak` | `leaks` | A file, root directory, zip reader, network/packet connection or listener, database connection, result set, statement, or transaction that is not closed on a return path. Also a connection, client, or cursor of common packages, such as gRPC, WebSocket, SSH, MongoDB, and MinIO, and a reader that an interface method, or a function of a different package, opens and returns with an error: `(io.ReadCloser, error)`. The function can also get each of these from a helper function, also one of a different package |
 | `use-before-error-check` | `leaks` | A use of a response, a connection, a result set, or a similar value before the error check, such as `defer resp.Body.Close()`, or with an error that the code ignores. Also a use, before the error check, of the result of a function that gives nil with each error. If the call fails, the value is nil, and the code panics |
-| `use-after-cancel` (opt-in) | `leaks` | A response, a result set, a transaction, or a stream that the code uses, or returns to its caller, after it cancels the context of the call, as in `defer cancel()`. The body of the response is then not readable |
+| `use-after-cancel` | `leaks` | A response, a result set, a transaction, or a stream that the code uses, or returns to its caller, after it cancels the context of the call, as in `defer cancel()`. The body of the response is then not readable |
 | `ended-context` (opt-in) | `leaks` | A call that gets a context that already ended, such as `server.Shutdown(ctx)` after `<-ctx.Done()`, or a query with the context of an errgroup after `Wait`. The call fails at once |
 | `reply-after-error` | `leaks` | A handler that sends an error or a redirect, as with `http.Error`, and then continues and uses the response again, because a `return` statement is missing. It knows `net/http`, gin, and echo |
 | `header-after-reply` | `leaks` | A handler that sets a header, a cookie, or the status code after it sent the response, as with `w.Header().Set` after `w.WriteHeader`. The client does not get the value. It knows `net/http`, gin, and echo |

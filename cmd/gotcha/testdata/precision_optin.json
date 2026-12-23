@@ -113,13 +113,6 @@
         "symbol": "(*Configurator).IncomingRPCConfig:Configurator.base",
         "code": "config := c.internalRPCTLSConfig(c.base.InternalRPC.VerifyIncoming)",
         "why": "IncomingRPCConfig reads c.base.InternalRPC.VerifyIncoming at config.go:825 without the lock. It runs on every incoming RPC TLS connection (rpc.go:231) and again from GetConfigForClient during handshakes. An agent reload calls Update, which writes c.base under lock at config.go:296."
-      },
-      {
-        "rule": "wait-with-lock",
-        "file": "agent/consul/wanfed/pool.go",
-        "symbol": "(*connPool).Close:connPool.mu",
-        "code": "p.reapWg.Wait()",
-        "why": "Close holds mu while it waits for the goroutine of reap. If the timer of reap fires first, reapOnce waits for mu (pool.go:154), so the goroutine does not end and Close does not return."
       }
     ]
   },
@@ -833,27 +826,6 @@
         "code": "time.Sleep(time.Duration(t.cur.timeAcc-now) * time.Nanosecond)",
         "wrong": true,
         "why": "Only Generate writes cur.timeAcc (trafficgen.go:149,164), and each benchmark setup calls Generate from a single goroutine (bench.go:138ff, wg.go:171 via wireguard-go's single TUN reader). Snap and GotPacket write other fields of cur, so the unlocked read at trafficgen.go:154 has no concurrent writer."
-      },
-      {
-        "rule": "use-after-cancel",
-        "file": "tstest/natlab/vmtest/vmtest.go",
-        "symbol": "(*Env).HTTPGet",
-        "code": "body, _ := io.ReadAll(res.Body)",
-        "why": "The function cancels the context directly after Do, and then reads the body. If the body is not in memory yet, the read fails, and the function ignores the error."
-      },
-      {
-        "rule": "use-after-cancel",
-        "file": "tstest/natlab/vmtest/vmtest.go",
-        "symbol": "(*Env).HTTPGetStatus",
-        "code": "b, _ := io.ReadAll(res.Body)",
-        "why": "The function cancels the context directly after Do, and then reads the body. If the body is not in memory yet, the read fails, and the function ignores the error."
-      },
-      {
-        "rule": "use-after-cancel",
-        "file": "tstest/natlab/vmtest/vmtest.go",
-        "symbol": "(*Env).LANPing",
-        "code": "body, _ := io.ReadAll(res.Body)",
-        "why": "The function cancels the context directly after Do, and then reads the body. If the body is not in memory yet, the read fails, and the function ignores the error."
       },
       {
         "rule": "transport-per-call",
