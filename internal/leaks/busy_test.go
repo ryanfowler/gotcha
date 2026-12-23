@@ -70,6 +70,22 @@ func (w *worker) BadLock() {
 	}
 }
 
+func (w *worker) BadLockSelect(done chan bool) {
+	for {
+		select { // want "the loop takes the lock again and again"
+		case <-done:
+			return
+		default:
+		}
+		w.mu.Lock()
+		ready := w.ready
+		w.mu.Unlock()
+		if ready {
+			return
+		}
+	}
+}
+
 func (w *worker) BadFlag() {
 	for !w.ready { // want "the loop does nothing in each iteration"
 	}

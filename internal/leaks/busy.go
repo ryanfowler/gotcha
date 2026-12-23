@@ -173,7 +173,7 @@ func (c *checker) reportBusyWait(fn *ssa.Function, wait idle) {
 	msg := "the loop does nothing in each iteration, and it does not pause; use a channel, a sync.Cond, or a sync.WaitGroup to wait"
 	label := "the loop reads the same state again and again"
 	switch {
-	case wait.choice != nil:
+	case wait.choice != nil && !wait.lock:
 		msg = "if no case is ready, the loop runs the default case again and again, and does not pause; remove the default case, so that the select statement waits"
 		label = "the default case returns at once"
 	case wait.lock:
