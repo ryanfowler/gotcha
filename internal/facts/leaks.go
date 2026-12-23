@@ -41,3 +41,12 @@ type NeedsContext struct{}
 func (*NeedsContext) AFact() {}
 
 func (*NeedsContext) String() string { return "needs its context" }
+
+// IgnoresContext is the fact that a function works in the same way if its context already ended: it
+// uses only the values of the context. For a method of an interface, the fact is about all its
+// implementations in the package of the interface.
+type IgnoresContext struct{}
+
+func (*IgnoresContext) AFact() {}
+
+func (*IgnoresContext) String() string { return "ignores the end of its context" }

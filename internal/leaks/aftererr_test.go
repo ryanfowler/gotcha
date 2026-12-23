@@ -157,6 +157,33 @@ func BadTwoErrors(db *sql.DB) error {
 	return rows.Close() // want "for only one error"
 }
 
+// GoodNoRows examines an error that Query never gives.
+func GoodNoRows(db *sql.DB) error {
+	rows, err := db.Query("SELECT 1")
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	return rows.Close()
+}
+
+func BadNoRows(db *sql.DB) error {
+	rows, err := db.Query("SELECT 1")
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	return rows.Close() // want "for only one error"
+}
+
+// GoodExist examines an error that Stat never gives.
+func GoodExist(name string) bool {
+	info, err := os.Stat(name)
+	if os.IsExist(err) {
+	} else if err != nil {
+		panic(err)
+	}
+	return info.IsDir()
+}
+
 // GoodWant has an error that is possibly nil.
 func GoodWant(name string, want error) (bool, error) {
 	info, err := os.Stat(name)

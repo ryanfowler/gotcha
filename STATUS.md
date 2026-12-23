@@ -867,7 +867,7 @@ Twenty-two more rules now also run by default:
   itself (suno2api-go), and a function such as `closeq(w)` that gets any value (resty).
 
 - `drained-reader`: code reads a stream again after its end, as in `json.NewDecoder(r.Body).Decode(&x)`
-  and then `io.ReadAll(r.Body)`. A code search gave about 49 real defects in 28 projects. In most of them, the
+  and then `io.ReadAll(r.Body)`. A code search gave about 85 real defects in 46 projects. In most of them, the
   code reads the body again after a failed decode, and its message or its result then has no body
   (for example mantium, customeros, and lnproxy-relay). In others, a log of the body removes the
   data that the handler needs, so each request fails (gopay). An OpenAPI handler of zadig examines an
@@ -940,6 +940,11 @@ These rules of this work are opt-in:
   because the called function works with an ended context (p2plab, a fork of buildkit). Before this, the
   rule also reported dagger and buildkit. It now uses the code of all functions of the module, and not
   only their names. The same analysis now also finds more calls for `shutdown-without-wait`.
+  A run on 108 more projects then gave real defects in clickhouse-backup (each multipart upload to
+  COS fails at its last step) and Soundcheck (the cleanup of the database never works). It also gave
+  findings in correct code: a function that only reads values from the context (p2plab), a signal to a
+  process (buildx and copies), and a method that reads the configuration (a copy of kratos). Each pattern got
+  a correction. The rule now also examines the implementations of an interface.
 - `shadowed-error`: a function returns an error variable that is always nil, and an inner variable
   with the same name keeps the failure. The corpus has no such finding. On the first unseen
   projects it has 2 findings that are real defects (cloudsword, admiral). 2 findings in oneshot
@@ -979,7 +984,25 @@ These rules of this work are opt-in:
   that show this mistake, and 4 were in correct code: a list with one element for each part of a
   failure (whento, virtus), and a converter that gets a value of the concrete type (crimson-ledger,
   supercargo-sdk-go). These patterns got a correction too. The reviewed projects have 1 real defect, in
-  the login of vault.
+  the login of vault. A later search gave 1 more (httpapi_exporter).
+- `removal-in-loop`: a loop removes the current element from the slice that it reads, and continues with
+  the next index. It then does not examine the next element, and a later removal can panic. On 79
+  projects of a code search, the rule has 10 real defects in 8 projects: 2 in ws117z5/bot, and 1 each in
+  aaWAF, hydraide, chengying, webcall, excelize (an old version, in 2 copies), `sortImports` of
+  golang.org/x/tools (in 2 copies), and moby of the local corpus: for a plugin with two
+  mounts below `/dev/`, the loop can keep a mount twice, or panic. The first version also reported a loop that looks for one fixed name (excelize,
+  tiup). This pattern got a correction.
+- `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
+  iteration, and the next iteration overwrites it. The corpus has 2 findings, and both are real defects:
+  `TailFile` of moby keeps the buffer of a `bufio.Scanner`, and a page of hugo that is in more than one
+  menu gets the name of the last menu in all of them. The first version also reported a pointer to a shared
+  parent (caddy) and a list that belongs to a different object in each iteration (tailscale). Both patterns got a
+  correction.
+
+`use-after-error` no longer reports a check for an error that the call never gives, such as
+`sql.ErrNoRows` from `Query` (ThinLineRadio), or `os.IsExist` for `os.Stat` (goSearch).
+`wait-before-receive` ignores a channel with room for 10 or more values if the number of values is not
+known (mirage-ecs, go2rust).
 
 ### Rules that the user names
 

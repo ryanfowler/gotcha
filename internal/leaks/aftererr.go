@@ -71,6 +71,9 @@ func (c *checker) checkUseAfterError(fn *ssa.Function, call *ssa.Call, what stri
 	success := slices.Concat(nilCheckEdges(a.err, true), nilCheckEdges(a.value, false))
 	steps := failedSteps(a.err)
 	for _, step := range steps {
+		if step.partial && step.match && neverGives[what] == step.target {
+			continue
+		}
 		// The error is not nil, and an earlier check for the same error had the same result.
 		blocked := func(from, to *ssa.BasicBlock) bool {
 			return slices.Contains(success, edge{from, to}) ||
@@ -103,6 +106,18 @@ func (c *checker) checkUseAfterError(fn *ssa.Function, call *ssa.Call, what stri
 			})
 		return
 	}
+}
+
+// neverGives has an error for a kind of result. The calls that give this result never fail with
+// this error, although code often examines it:
+//
+//	rows, err := db.Query(query)
+//	if err != nil && err != sql.ErrNoRows { // only Scan of a single row gives ErrNoRows
+//		return err
+//	}
+var neverGives = map[string]string{
+	"result set": "ErrNoRows",
+	fileInfo:     "ErrExist",
 }
 
 // failedSteps returns the steps after which err is, or can be, not nil.
