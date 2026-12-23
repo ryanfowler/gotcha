@@ -55,8 +55,11 @@ func (c *checker) checkOverwritten() {
 					if !ok || !runsAgain(instr, hdr, body) {
 						continue
 					}
-					for _, ref := range references(kept.value, body) {
-						if memory, ok := reusedBy(ref, instr, body); ok {
+					for i, ref := range references(kept.value, body) {
+						if _, ok := ref.(*ssa.Alloc); ok && i > 0 {
+							continue // a struct often has a pointer to an object that all of them share
+						}
+						if memory, ok := reusedBy(ref, body); ok {
 							c.reportOverwritten(fn, kept, memory)
 							break
 						}
@@ -103,10 +106,7 @@ func keeps(instr ssa.Instruction, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]
 func growsInLoop(call *ssa.Call, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]bool) bool {
 	list := call.Call.Args[0]
 	if load, ok := list.(*ssa.UnOp); ok && load.Op == token.MUL {
-		if base, ok := load.X.(*ssa.Alloc); ok && body[base.Block()] {
-			return false
-		}
-		if element, ok := load.X.(*ssa.IndexAddr); ok && body[element.Block()] {
+		if madeIn(load.X, body) {
 			return false // each iteration can have a different list
 		}
 		return slices.ContainsFunc(*call.Referrers(), func(ref ssa.Instruction) bool {
@@ -210,7 +210,7 @@ func references(v ssa.Value, body map[*ssa.BasicBlock]bool) []ssa.Value {
 }
 
 // reusedBy returns the memory that ref refers to, if each iteration of the loop overwrites it.
-func reusedBy(ref ssa.Value, kept ssa.Instruction, body map[*ssa.BasicBlock]bool) (reused, bool) {
+func reusedBy(ref ssa.Value, body map[*ssa.BasicBlock]bool) (reused, bool) {
 	switch x := ref.(type) {
 	case *ssa.Call:
 		callee := calleeOf(&x.Call)
@@ -246,9 +246,23 @@ func reusedBy(ref ssa.Value, kept ssa.Instruction, body map[*ssa.BasicBlock]bool
 	return reused{}, false
 }
 
-// madeIn reports whether each iteration makes a new object v.
+// madeIn reports whether v, or the object that has v as a field, can be different in each iteration.
 func madeIn(v ssa.Value, body map[*ssa.BasicBlock]bool) bool {
-	made, ok := origin(v).(ssa.Instruction)
+	for range engine.MaxSteps {
+		v = origin(v)
+		switch x := v.(type) {
+		case *ssa.FieldAddr:
+			v = x.X
+			continue
+		case *ssa.UnOp:
+			if x.Op == token.MUL {
+				v = x.X
+				continue
+			}
+		}
+		break
+	}
+	made, ok := v.(ssa.Instruction)
 	return ok && body[made.Block()]
 }
 

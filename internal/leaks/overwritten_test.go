@@ -218,6 +218,36 @@ func GoodParse(flags []bool) (out [][]byte) {
 	return out
 }
 
+type page struct {
+	last  string
+	links []link
+}
+
+type link struct {
+	name string
+	page *page
+}
+
+func GoodParent(names []string) *page {
+	p := &page{}
+	for _, name := range names {
+		p.last = name
+		p.links = append(p.links, link{name, p})
+	}
+	return p
+}
+
+type network struct{ users []*user }
+
+func GoodOwners(networks []*network) *user {
+	u := &user{}
+	for i, n := range networks {
+		n.users = append(n.users, u)
+		u.id = i
+	}
+	return u
+}
+
 func GoodTargets(rows *sql.Rows, n int) {
 	var u user
 	for rows.Next() {
