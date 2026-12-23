@@ -389,7 +389,7 @@ func (s *loops) Has() bool {
 }
 
 func (s *loops) run() {
-	defer close(s.done) // want "field loops.done is read without holding loops.mu"
+	defer close(s.done) // ok: Start assigns done before it starts each goroutine
 	println(*s.name) // want "field loops.name is read without holding loops.mu"
 }
 

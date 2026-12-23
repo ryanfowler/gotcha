@@ -113,6 +113,9 @@ func headerChangeOf(instr ssa.Instruction) (headerChange, bool) {
 		on := call.Call.Value
 		switch {
 		case callee.Name() == "WriteHeader" && isWriter(on.Type()):
+			if isStatusOK(call.Call.Args[0]) {
+				return change, false // the first write sent this status
+			}
 			change.what = "this status code"
 		case callee.Name() == "SetCookie" && isEchoContext(on.Type()):
 			change.what = "this cookie"
@@ -137,6 +140,12 @@ func headerChangeOf(instr ssa.Instruction) (headerChange, bool) {
 		change.to, change.what = origin(args[0]), "this status code"
 	}
 	return change, change.to != nil
+}
+
+// isStatusOK reports whether v is the constant http.StatusOK.
+func isStatusOK(v ssa.Value) bool {
+	k, ok := v.(*ssa.Const)
+	return ok && k.Value != nil && k.Int64() == 200
 }
 
 // headerOwner returns the response whose headers h holds: the http.ResponseWriter, or the

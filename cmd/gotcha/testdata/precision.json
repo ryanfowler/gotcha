@@ -155,6 +155,13 @@
         "symbol": "(*Configurator).IncomingRPCConfig:Configurator.base",
         "code": "config := c.internalRPCTLSConfig(c.base.InternalRPC.VerifyIncoming)",
         "why": "IncomingRPCConfig reads c.base.InternalRPC.VerifyIncoming at config.go:825 without the lock. It runs on every incoming RPC TLS connection (rpc.go:231) and again from GetConfigForClient during handshakes. An agent reload calls Update, which writes c.base under lock at config.go:296."
+      },
+      {
+        "rule": "header-after-reply",
+        "file": "agent/http.go",
+        "symbol": "(*HTTPHandlers).handler",
+        "code": "resp.Header().Set(contentTypeHeader, plainContentType)",
+        "why": "WriteHeader sends the header before the code sets the field, so the client does not get the content type."
       }
     ]
   },
@@ -1296,6 +1303,20 @@
         "symbol": "http-body-leak",
         "code": "resp, err := c.do(req, http.StatusOK)",
         "why": "If the decoder fails, the function returns and does not close the body. 2 functions have this line."
+      },
+      {
+        "rule": "header-after-reply",
+        "file": "app/vmselect/main.go",
+        "symbol": "handleStaticAndSimpleRequests",
+        "code": "w.Header().Set(\"Content-Type\", \"application/json\")",
+        "why": "WriteHeader sends the header before the code sets the field, so the client does not get the content type."
+      },
+      {
+        "rule": "header-after-reply",
+        "file": "app/vmselect/vmui.go",
+        "symbol": "writeSuccessResponse",
+        "code": "w.Header().Set(\"Content-Type\", \"application/json\")",
+        "why": "WriteHeader sends the header before the code sets the field, so the client does not get the content type."
       }
     ]
   },

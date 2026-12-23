@@ -160,6 +160,12 @@ func BadEcho(c echo.Context) error {
 	return nil
 }
 
+// GoodStatusOK sets the status that the client has.
+func GoodStatusOK(w http.ResponseWriter, text []byte) {
+	w.Write(text)
+	w.WriteHeader(http.StatusOK)
+}
+
 func GoodOrder(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain")
 	w.WriteHeader(http.StatusCreated)
