@@ -27,6 +27,9 @@ var (
 type exclusiveUse struct {
 	object ssa.Value
 	limit  *limit
+	// order is what the call contributes to the order of events. Only an
+	// argument other than the object can contribute.
+	order order
 }
 
 // exclusive returns the exclusive use of an object by a call. It knows:
@@ -38,20 +41,55 @@ type exclusiveUse struct {
 //   - An http.ResponseWriter.
 //
 // The libraries use locks for their own state. These locks do not order the
-// calls of the program. A type of this package that implements such an
-// interface can have a lock that does, and then the call is not an exclusive
-// use.
+// calls of the program. A different implementation of such an interface can
+// have a lock that does, and then the call is not an exclusive use.
 func (o *orders) exclusive(instr ssa.CallInstruction) (exclusiveUse, bool) {
-	use, ok := libraryUse(instr.Common())
+	common := instr.Common()
+	use, ok := libraryUse(common)
 	if !ok {
 		return exclusiveUse{}, false
 	}
-	for _, callee := range o.prog.Callees(instr) {
-		if o.funcs[callee] != (order{}) {
+	var callees []*ssa.Function
+	switch {
+	case common.IsInvoke():
+		callees = o.prog.Callees(instr)
+	case use.limit == responseWriter:
+		callees = o.writers // the function calls Write of an unknown implementation
+	}
+	for _, callee := range callees {
+		if o.synchronizes(callee) {
 			return exclusiveUse{}, false
 		}
 	}
 	return use, true
+}
+
+// synchronizes reports whether an implementation of a method orders the calls
+// of the program.
+func (o *orders) synchronizes(callee *ssa.Function) bool {
+	if ord, local := o.funcs[callee]; local {
+		return ord != order{}
+	}
+	if callee.Pkg == nil {
+		return false
+	}
+	switch callee.Pkg.Pkg.Path() {
+	case "net/http", "google.golang.org/grpc":
+		return false
+	}
+	fact, ok := o.foreignFact(callee)
+	return ok && channel(fact.Acquire)&byLock != 0
+}
+
+// implementsResponseWrite reports whether fn is the method Write of a type that
+// implements http.ResponseWriter.
+func implementsResponseWrite(fn *ssa.Function) bool {
+	recv := fn.Signature.Recv()
+	if recv == nil || fn.Name() != "Write" {
+		return false
+	}
+	methods := types.NewMethodSet(recv.Type())
+	return methods.Lookup(nil, "Header") != nil && methods.Lookup(nil, "WriteHeader") != nil
 }
 
 func libraryUse(common *ssa.CallCommon) (exclusiveUse, bool) {
@@ -67,6 +105,7 @@ func libraryUse(common *ssa.CallCommon) (exclusiveUse, bool) {
 		return exclusiveUse{}, false
 	}
 	var l *limit
+	var ord order
 	switch {
 	case m.Signature().Recv() == nil:
 		if !writesToFirst(m) {
@@ -77,6 +116,9 @@ func libraryUse(common *ssa.CallCommon) (exclusiveUse, bool) {
 		}
 		if isNamed(object.Type(), "net/http", "ResponseWriter") {
 			l = responseWriter
+		}
+		if strings.HasPrefix(m.Name(), "Copy") && canSynchronize(common.Args[1].Type(), nil) {
+			ord = unknownOrder // the source can wait for another goroutine
 		}
 	case isNamed(object.Type(), "net/http", "ResponseWriter"):
 		switch m.Name() {
@@ -98,7 +140,7 @@ func libraryUse(common *ssa.CallCommon) (exclusiveUse, bool) {
 			l = streamReceiver
 		}
 	}
-	return exclusiveUse{object, l}, l != nil
+	return exclusiveUse{object, l, ord}, l != nil
 }
 
 // writesToFirst reports whether a function of the standard library writes to

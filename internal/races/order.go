@@ -65,6 +65,9 @@ type orders struct {
 	// foreignFacts memoizes imported RaceSummary facts for foreign functions
 	// (nil value caches a negative lookup).
 	foreignFacts map[*types.Func]*facts.RaceSummary
+	// writers holds the methods Write of the types of the package that
+	// implement http.ResponseWriter.
+	writers []*ssa.Function
 	// defers caches the *ssa.Defer instructions in each function that has
 	// RunDefers, avoiding repeated full-function scans.
 	defers map[*ssa.Function][]*ssa.Defer
@@ -74,6 +77,9 @@ func newOrders(pass *analysis.Pass, prog *engine.Program) *orders {
 	o := &orders{pass: pass, prog: prog, funcs: make(map[*ssa.Function]order, len(prog.Funcs))}
 	for _, fn := range prog.Funcs {
 		o.funcs[fn] = order{}
+		if implementsResponseWrite(fn) {
+			o.writers = append(o.writers, fn)
+		}
 	}
 	// The order of a function depends on its callees. The sets only
 	// grow, so the iteration ends.
@@ -167,8 +173,8 @@ func (o *orders) call(instr ssa.CallInstruction) order {
 		}
 		return order{}
 	}
-	if _, ok := o.exclusive(instr); ok {
-		return order{}
+	if use, ok := o.exclusive(instr); ok {
+		return use.order
 	}
 	if common.IsInvoke() {
 		if isNamed(common.Value.Type(), "context", "Context") && common.Method.Name() == "Err" {

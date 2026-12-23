@@ -40,7 +40,7 @@ type Location struct {
 // method uses that field.
 //
 // A name can follow, as in ".~writer". Such a part overlaps the whole object
-// and itself.
+// and itself, but no other part.
 const SomeState = ".~"
 
 // Same reports whether l and o are the same location.

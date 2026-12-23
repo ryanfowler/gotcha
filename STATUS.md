@@ -772,7 +772,7 @@ Eleven more rules now also run by default:
   gets a value that is not ready. The first version also reported code that only registers metrics
   or starts a logger, and whose first caller handles the error. The rule no longer reports this. The
   present version ran again on 162 projects that had a finding of an opt-in rule in earlier runs. It
-  has 19 findings from 17 of these projects, 3 in kubernetes, and 2 in hugo. All 24 lose a real error.
+  has 19 findings from 17 of these projects. The corpus has 5 more: 3 in kubernetes and 2 in hugo. All 24 lose a real error.
   Examples are kubeadm, kpt, symfony-cli, and azure-storage-azcopy.
 - `missing-signal`: a goroutine can return without the send, the close, or the call of
   `Done` that other code waits for. On the same 162 projects, it has 23 findings from 12

@@ -262,6 +262,34 @@ func pump(stream WatchServer) error {
 	return stream.Send(&Reply{})
 }
 `,
+		"lockedresponse/lockedresponse.go": `package lockedresponse
+
+import (
+	"fmt"
+	"net/http"
+	"sync"
+)
+
+type writer struct {
+	mu sync.Mutex
+	http.ResponseWriter
+}
+
+func (l *writer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.ResponseWriter.Write(p)
+}
+
+func Use(base http.ResponseWriter) {
+	var w http.ResponseWriter = &writer{ResponseWriter: base}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); fmt.Fprint(w, "a") }()
+	go func() { defer wg.Done(); w.Write([]byte("b")) }()
+	wg.Wait()
+}
+`,
 		"responses/responses.go": `package responses
 
 import (
@@ -323,6 +351,18 @@ func Loop(w http.ResponseWriter, r *http.Request) {
 	wg.Wait()
 }
 
+// The source of the copy waits for the goroutine.
+func Pipe(w http.ResponseWriter, r *http.Request) {
+	pr, pw := io.Pipe()
+	n := 0
+	go func() {
+		n = 1
+		pw.Close()
+	}()
+	io.Copy(w, pr)
+	w.WriteHeader(n)
+}
+
 func Locked(w http.ResponseWriter, r *http.Request) {
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -344,5 +384,5 @@ func Locked(w http.ResponseWriter, r *http.Request) {
 	}
 	defer cleanup()
 	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
-	analysistest.Run(t, dir, diagOnly(a), "ws", "streams", "responses")
+	analysistest.Run(t, dir, diagOnly(a), "ws", "streams", "responses", "lockedresponse")
 }
