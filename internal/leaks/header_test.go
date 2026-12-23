@@ -71,6 +71,16 @@ func BadStatus(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusCreated) // want "the client does not get this status code: Encode"
 }
 
+func BadLateQuery(w http.ResponseWriter, load func() (string, error)) {
+	fmt.Fprint(w, "<html>")
+	name, err := load()
+	if err != nil {
+		w.WriteHeader(500) // want "this status code: Fprint"
+		return
+	}
+	fmt.Fprint(w, name)
+}
+
 func BadProxy(w http.ResponseWriter, resp *http.Response) {
 	w.WriteHeader(resp.StatusCode)
 	for k, values := range resp.Header {

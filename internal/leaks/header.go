@@ -31,8 +31,6 @@ type headerChange struct {
 	what string
 }
 
-const lateStatus = "this status code"
-
 // checkLateHeaders reports a handler that sets a header or the status code after it sent
 // the response.
 func (c *checker) checkLateHeaders() {
@@ -62,7 +60,7 @@ func (c *checker) checkLateHeaders() {
 		}
 		for _, r := range sent {
 			i := slices.IndexFunc(changes, func(h headerChange) bool {
-				return sameOrigin(h.to, r.to) && engine.Dominates(r.at, h.at) && !h.afterFailure(r.at) && !isTrailer(h.key)
+				return sameOrigin(h.to, r.to) && engine.Dominates(r.at, h.at) && !c.afterFailure(h, r.at) && !isTrailer(h.key)
 			})
 			if i >= 0 {
 				c.reportLateHeader(fn, r, changes[i])
@@ -110,7 +108,7 @@ func headerChangeOf(instr ssa.Instruction) (headerChange, bool) {
 		on := call.Call.Value
 		switch {
 		case callee.Name() == "WriteHeader" && isWriter(on.Type()):
-			change.what = lateStatus
+			change.what = "this status code"
 		case callee.Name() == "SetCookie" && isEchoContext(on.Type()):
 			change.what = "this cookie"
 		default:
@@ -131,7 +129,7 @@ func headerChangeOf(instr ssa.Instruction) (headerChange, bool) {
 	case "(*github.com/gin-gonic/gin.Context).SetCookie", "(*github.com/labstack/echo/v5.Context).SetCookie":
 		change.to, change.what = origin(args[0]), "this cookie"
 	case "(*github.com/gin-gonic/gin.Context).Status":
-		change.to, change.what = origin(args[0]), lateStatus
+		change.to, change.what = origin(args[0]), "this status code"
 	}
 	return change, change.to != nil
 }
@@ -160,16 +158,18 @@ func headerOwner(h ssa.Value) ssa.Value {
 	return nil
 }
 
-// afterFailure reports whether the change runs only if the call that sends the response
-// returned an error: it possibly sent nothing then. For a status code, a failure of a
-// different call counts too. The code cannot tell the client about it in a better way.
-func (h headerChange) afterFailure(call ssa.Instruction) bool {
-	for b := h.at.Block(); b != nil && b != call.Block(); b = b.Idom() {
+// afterFailure reports whether the change runs only if a call that sends the response, or a
+// part of it, returned an error. The call possibly sent nothing, or the code cannot tell the
+// client about the failure in a better way.
+func (c *checker) afterFailure(h headerChange, sent ssa.Instruction) bool {
+	for b := h.at.Block(); b != nil && b != sent.Block(); b = b.Idom() {
 		if len(b.Preds) != 1 {
 			continue
 		}
-		if failed := failedCall(b.Preds[0], b); failed == call || failed != nil && h.what == lateStatus {
-			return true
+		if failed, ok := failedCall(b.Preds[0], b).(*ssa.Call); ok {
+			if _, sends := c.replyOf(&failed.Call); sends {
+				return true
+			}
 		}
 	}
 	return false
