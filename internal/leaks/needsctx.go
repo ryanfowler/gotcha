@@ -14,40 +14,76 @@ import (
 	"github.com/ryanfowler/gotcha/internal/facts"
 )
 
-// ContextAnalyzer finds the functions that fail if their context already ended. It exports a fact
-// for each of them, so that the leaks module also knows the functions of other packages.
+// ContextAnalyzer finds the functions that fail if their context already ended, and those that ignore
+// this. It exports a fact for each of them, so that the leaks module also knows the functions of other
+// packages.
 var ContextAnalyzer = &analysis.Analyzer{
 	Name:       "gotchacontexts",
 	Doc:        "finds the functions that fail if their context already ended",
 	Requires:   []*analysis.Analyzer{engine.Analyzer},
-	FactTypes:  []analysis.Fact{new(facts.NeedsContext)},
+	FactTypes:  []analysis.Fact{new(facts.NeedsContext), new(facts.IgnoresContext)},
 	ResultType: reflect.TypeFor[contextNeeds](),
 	Run: func(pass *analysis.Pass) (any, error) {
 		prog := pass.ResultOf[engine.Analyzer].(*engine.Program)
-		n := contextNeeds{pass, prog.SSA.Pkg.Prog, map[*ssa.Function]bool{}}
-		// A function can need its context because of a function that comes later. Thus the search
-		// continues until it finds no new function.
-		for found := true; found; {
-			found = false
-			for _, fn := range prog.Funcs {
-				if n.known[fn] || !n.givesContext(fn) {
-					continue
-				}
-				n.known[fn], found = true, true
-				if obj, ok := fn.Object().(*types.Func); ok && obj.Origin() == obj {
-					pass.ExportObjectFact(obj, new(facts.NeedsContext))
-				}
-			}
-		}
+		n := contextNeeds{pass, prog.SSA.Pkg.Prog, map[*ssa.Function]bool{}, map[*ssa.Function]bool{}}
+		n.find(prog.Funcs, n.known, n.givesContext, func() analysis.Fact { return new(facts.NeedsContext) })
+		n.find(prog.Funcs, n.ignoring, n.usesOnlyValues, func() analysis.Fact { return new(facts.IgnoresContext) })
+		n.exportInterfaces()
 		return n, nil
 	},
 }
 
 // contextNeeds tells which functions fail if their context already ended.
 type contextNeeds struct {
-	pass  *analysis.Pass
-	prog  *ssa.Program
-	known map[*ssa.Function]bool // the functions of this package
+	pass            *analysis.Pass
+	prog            *ssa.Program
+	known, ignoring map[*ssa.Function]bool // the functions of this package that need, or ignore, the context
+}
+
+// find adds the functions for which test is true to set, and exports a fact for each. The result for
+// a function can depend on a function that comes later. Thus the search continues until it finds no
+// new function.
+func (n contextNeeds) find(funcs []*ssa.Function, set map[*ssa.Function]bool, test func(*ssa.Function) bool, fact func() analysis.Fact) {
+	for found := true; found; {
+		found = false
+		for _, fn := range funcs {
+			if set[fn] || !test(fn) {
+				continue
+			}
+			set[fn], found = true, true
+			if obj, ok := fn.Object().(*types.Func); ok && obj.Origin() == obj {
+				n.pass.ExportObjectFact(obj, fact())
+			}
+		}
+	}
+}
+
+// exportInterfaces exports the facts for the methods of the interfaces of this package. The types that
+// implement them are often not exported, so other packages cannot find them.
+func (n contextNeeds) exportInterfaces() {
+	scope := n.pass.Pkg.Scope()
+	for _, name := range scope.Names() {
+		kind, ok := scope.Lookup(name).(*types.TypeName)
+		if !ok || kind.IsAlias() || !types.IsInterface(kind.Type()) {
+			continue
+		}
+		iface := kind.Type().Underlying().(*types.Interface)
+		for i := range iface.NumExplicitMethods() {
+			method := iface.ExplicitMethod(i)
+			params := method.Signature().Params()
+			if params.Len() == 0 || !isContext(params.At(0).Type()) {
+				continue
+			}
+			methods := n.implementations(method)
+			switch {
+			case len(methods) == 0:
+			case slices.ContainsFunc(methods, n.needs):
+				n.pass.ExportObjectFact(method, new(facts.NeedsContext))
+			case !slices.ContainsFunc(methods, func(m *types.Func) bool { return !n.ignores(m) }):
+				n.pass.ExportObjectFact(method, new(facts.IgnoresContext))
+			}
+		}
+	}
 }
 
 // worksAnyway matches the names of functions that do their work with an ended context: they
@@ -78,6 +114,9 @@ func (n contextNeeds) call(call *ssa.CallCommon) bool {
 	} else if methods := n.implementations(callee); len(methods) > 0 {
 		return slices.ContainsFunc(methods, n.needs)
 	}
+	if n.ignores(callee) {
+		return false
+	}
 	if strings.HasPrefix(callee.Name(), "NewRequest") && callee.Pkg().Path() == "net/http" {
 		return true
 	}
@@ -92,11 +131,52 @@ func (n contextNeeds) call(call *ssa.CallCommon) bool {
 
 // needs reports whether the code of fn, a function of the module, needs its context.
 func (n contextNeeds) needs(fn *types.Func) bool {
+	return n.has(fn, n.known, new(facts.NeedsContext))
+}
+
+// ignores reports whether the code of fn shows that the end of its context has no effect.
+func (n contextNeeds) ignores(fn *types.Func) bool {
+	return n.has(fn, n.ignoring, new(facts.IgnoresContext))
+}
+
+func (n contextNeeds) has(fn *types.Func, set map[*ssa.Function]bool, fact analysis.Fact) bool {
 	fn = fn.Origin()
 	if fn.Pkg() == n.pass.Pkg {
-		return n.known[n.prog.FuncValue(fn)]
+		return set[n.prog.FuncValue(fn)]
 	}
-	return n.pass.ImportObjectFact(fn, new(facts.NeedsContext))
+	return fn.Pkg() != nil && n.pass.ImportObjectFact(fn, fact)
+}
+
+// usesOnlyValues reports whether fn uses its context only to read values, or gives it only to
+// functions that also do this.
+func (n contextNeeds) usesOnlyValues(fn *ssa.Function) bool {
+	found := false
+	for _, param := range fn.Params {
+		if !isContext(param.Type()) {
+			continue
+		}
+		found = true
+		for _, ref := range *param.Referrers() {
+			if _, ok := ref.(*ssa.DebugRef); ok {
+				continue
+			}
+			call, ok := ref.(ssa.CallInstruction)
+			if !ok {
+				return false
+			}
+			if common := call.Common(); common.IsInvoke() && common.Value == param && common.Method.Name() == "Value" {
+				continue
+			}
+			callee := call.Common().StaticCallee()
+			if callee == nil {
+				return false
+			}
+			if obj, ok := callee.Object().(*types.Func); !ok || !n.ignores(obj) {
+				return false
+			}
+		}
+	}
+	return found && len(fn.Blocks) > 0
 }
 
 // implementations returns the methods that a call of the interface method can run, from the types of

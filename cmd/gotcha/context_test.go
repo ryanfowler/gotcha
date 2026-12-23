@@ -24,6 +24,33 @@ func (s *Store) Set(ctx context.Context, name string) error {
 	return nil
 }
 
+// DB has an implementation that other packages do not see.
+type DB interface {
+	Update(ctx context.Context, name string) error
+	Insert(ctx context.Context, name string) error
+}
+
+type database struct {
+	db    *sql.DB
+	items map[string]int
+}
+
+func New(db *sql.DB) DB { return &database{db, map[string]int{}} }
+
+type key struct{}
+
+func (d *database) Update(ctx context.Context, name string) error {
+	if n, ok := ctx.Value(key{}).(int); ok {
+		d.items[name] = n
+	}
+	return nil
+}
+
+func (d *database) Insert(ctx context.Context, name string) error {
+	_, err := d.db.ExecContext(ctx, "INSERT", name)
+	return err
+}
+
 func (s *Store) Save(ctx context.Context, name string) error { return s.insert(ctx, name) }
 
 func (s *Store) insert(ctx context.Context, name string) error {
@@ -47,6 +74,16 @@ func bad(ctx context.Context, s *store.Store) error {
 func good(ctx context.Context, s *store.Store) error {
 	<-ctx.Done()
 	return s.Set(ctx, "a")
+}
+
+func badDB(ctx context.Context, db store.DB) error {
+	<-ctx.Done()
+	return db.Insert(ctx, "a")
+}
+
+func goodDB(ctx context.Context, db store.DB) error {
+	<-ctx.Done()
+	return db.Update(ctx, "a")
 }
 
 type saver interface {
@@ -79,5 +116,5 @@ func badUnknown(ctx context.Context, s deleter) error {
 }
 `,
 	})
-	checkSymbols(t, "ended-context", "bad", "badInterface", "badUnknown")
+	checkSymbols(t, "ended-context", "bad", "badDB", "badInterface", "badUnknown")
 }
