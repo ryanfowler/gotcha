@@ -110,6 +110,33 @@ func BadParameter() {
 	srv.Shutdown(context.Background())
 }
 
+type logger interface{ Fatalf(format string, args ...any) }
+
+func BadLogger(log logger) {
+	srv := &http.Server{}
+	go func() {
+		defer log.Fatalf("not here")
+		if err := srv.ListenAndServe(); err != nil {
+			log.Fatalf("serve: %v", err) // want "ListenAndServe returns http.ErrServerClosed"
+		}
+	}()
+	<-stop()
+	srv.Shutdown(context.Background())
+}
+
+// A deferred function can recover.
+func GoodRecover() {
+	srv := &http.Server{}
+	go func() {
+		defer func() { recover() }()
+		if err := srv.ListenAndServe(); err != nil {
+			panic(err)
+		}
+	}()
+	<-stop()
+	srv.Shutdown(context.Background())
+}
+
 func GoodClosed() {
 	srv := &http.Server{}
 	go func() {

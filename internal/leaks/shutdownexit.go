@@ -60,7 +60,8 @@ func endsProgram(serve *ssa.Call) ssa.Instruction {
 		if len(from.Succs) < 2 {
 			return false
 		}
-		// The edges of a condition that notAfterShutdown knows are not both open.
+		// Stop at each condition that notAfterShutdown does not know: it can test a flag that the
+		// shutdown sets.
 		return notAfter(from, to) || !slices.ContainsFunc(from.Succs, func(other *ssa.BasicBlock) bool { return notAfter(from, other) })
 	}
 	stop := func(instr ssa.Instruction) bool { return waitsHere(instr, 0) }
@@ -116,7 +117,7 @@ func hasDefer(fn *ssa.Function) bool {
 // logsFatal reports whether call writes a message of zerolog that ends the program, as in
 // log.Fatal().Err(err).Msg("server").
 func logsFatal(call *ssa.Call) bool {
-	if !slices.Contains([]string{"Msg", "Msgf", "Send"}, call.Call.StaticCallee().Name()) {
+	if last := call.Call.StaticCallee(); last == nil || !slices.Contains([]string{"Msg", "Msgf", "Send"}, last.Name()) {
 		return false
 	}
 	for range engine.MaxSteps {

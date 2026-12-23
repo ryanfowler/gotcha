@@ -31,6 +31,18 @@ func BadConfig(path string, v any) error {
 	return json.NewEncoder(f).Encode(v)
 }
 
+func GoodRead(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	old := make([]byte, 100)
+	n, _ := f.Read(old)
+	_, err = f.Write([]byte("x"))
+	return old[:n], err
+}
+
 func BadCopy(from, to string) error {
 	in, err := os.Open(from)
 	if err != nil {

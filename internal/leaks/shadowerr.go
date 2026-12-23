@@ -61,15 +61,26 @@ func (c *checker) checkShadowedErrors() {
 			}
 			outer := returned[ret.Pos()]
 			i := slices.IndexFunc(lost, func(l lostError) bool {
-				// If the function never assigns the outer variable, the author thinks that the
-				// inner statement does this.
-				return l.hides(outer) && l.reaches(ret) && (!l.optional || isNilConst(err))
+				// If the function declares the outer variable but never assigns it, the author
+				// thinks that the inner statement does this.
+				return l.hides(outer) && l.reaches(ret) && (!l.optional || isNilConst(err) && !isResult(fn, outer))
 			})
 			if i >= 0 {
 				c.reportShadowed(fn, ret, outer, lost[i])
 			}
 		}
 	}
+}
+
+// isResult reports whether v is a named result of fn.
+func isResult(fn *ssa.Function, v *types.Var) bool {
+	results := fn.Signature.Results()
+	for i := range results.Len() {
+		if results.At(i) == v {
+			return true
+		}
+	}
+	return false
 }
 
 // hides reports whether the variable of l has the name of outer, and is in a block inside the
@@ -250,9 +261,9 @@ func (c *checker) handles(stmt ast.Stmt, variable *types.Var) bool {
 	if !ok || test.Init != nil || test.Else != nil {
 		return c.uses(stmt, variable)
 	}
-	return slices.ContainsFunc(test.Body.List, func(stmt ast.Stmt) bool {
-		_, control := stmt.(*ast.BranchStmt)
-		return !control && c.uses(test, variable)
+	return c.uses(test, variable) && slices.ContainsFunc(test.Body.List, func(inner ast.Stmt) bool {
+		_, control := inner.(*ast.BranchStmt)
+		return !control
 	})
 }
 

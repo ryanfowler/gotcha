@@ -146,6 +146,16 @@ func GoodOptional(s string) (n int, err error) {
 	return n, err
 }
 
+func GoodOptionalResult(use bool, s string) (n int, err error) {
+	if use {
+		v, err := strconv.Atoi(s)
+		if err == nil {
+			n = v
+		}
+	}
+	return n, err
+}
+
 func GoodOuter(r io.Reader) error {
 	buf := make([]byte, 8)
 	var last error

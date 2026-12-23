@@ -123,7 +123,8 @@ func madeFrom(reader ssa.Value) ssa.Value {
 }
 
 // getsOtherReaders reports whether the package calls the function of p, and each call gives it a
-// reader that is not a stream, such as a file or data in memory.
+// reader that is not a stream, such as a file or data in memory. Other packages can call an
+// exported function with a stream, but the calls of the package show its purpose.
 func (c *checker) getsOtherReaders(p *ssa.Parameter) bool {
 	i := slices.Index(p.Parent().Params, p)
 	calls := 0
@@ -132,7 +133,7 @@ func (c *checker) getsOtherReaders(p *ssa.Parameter) bool {
 		if !ok || call.Common().Value != p.Parent() {
 			return false
 		}
-		if from := madeFrom(call.Common().Args[i]); streams[typeName(from.Type())] {
+		if i >= len(call.Common().Args) || streams[typeName(madeFrom(call.Common().Args[i]).Type())] {
 			return false
 		}
 		calls++
@@ -212,14 +213,18 @@ func (c *checker) isPacketConn(conn ssa.Value, fn *ssa.Function) bool {
 	if load, ok := conn.(*ssa.UnOp); ok {
 		if addr, ok := load.X.(*ssa.FieldAddr); ok {
 			field, ok := engine.FieldVar(addr)
-			return ok && slices.ContainsFunc(c.storesTo(field), dialsPackets)
+			return ok && slices.ContainsFunc(c.fieldStores()[field], dialsPackets)
 		}
 	}
 	return dialsPackets(conn)
 }
 
-// storesTo returns the values that the package assigns to a field.
-func (c *checker) storesTo(field *types.Var) (values []ssa.Value) {
+// fieldStores returns the values that the package assigns to each field.
+func (c *checker) fieldStores() map[*types.Var][]ssa.Value {
+	if c.stores != nil {
+		return c.stores
+	}
+	c.stores = make(map[*types.Var][]ssa.Value)
 	for _, fn := range c.prog.Funcs {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
@@ -228,15 +233,18 @@ func (c *checker) storesTo(field *types.Var) (values []ssa.Value) {
 					continue
 				}
 				if addr, ok := store.Addr.(*ssa.FieldAddr); ok {
-					if f, ok := engine.FieldVar(addr); ok && f == field {
-						values = append(values, madeFrom(store.Val))
+					if field, ok := engine.FieldVar(addr); ok {
+						c.stores[field] = append(c.stores[field], madeFrom(store.Val))
 					}
 				}
 			}
 		}
 	}
-	return values
+	return c.stores
 }
+
+// packetNetwork matches the names of the networks of net.Dial that send packets.
+var packetNetwork = regexp.MustCompile(`^(udp[46]?|ip[46]?(:\w+)?|unixgram|unixpacket)$`)
 
 // dialsPackets reports whether conn is the result of a call that has the name of a network with
 // packets as an argument, such as net.Dial("udp", address).
@@ -251,7 +259,7 @@ func dialsPackets(conn ssa.Value) bool {
 			return false
 		}
 		network := constant.StringVal(k.Value)
-		return strings.HasPrefix(network, "udp") || strings.HasPrefix(network, "ip") || network == "unixgram" || network == "unixpacket"
+		return packetNetwork.MatchString(network)
 	})
 }
 

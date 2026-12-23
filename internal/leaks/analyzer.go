@@ -226,6 +226,7 @@ type checker struct {
 	prog     *engine.Program
 	reported map[token.Pos]bool
 	helpers  helpers
+	stores   map[*types.Var][]ssa.Value // see fieldStores
 	// helpersFound is true if helpers has each function that the package calls.
 	helpersFound bool
 	closed       []types.Type // the elements of the channels that the package can close; see closes

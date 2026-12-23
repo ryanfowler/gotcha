@@ -22,7 +22,9 @@ func (c *checker) findCallers() callers {
 	var ops []*ssa.Value
 	funcs := c.prog.Funcs
 	if len(funcs) > 0 && funcs[0].Pkg != nil {
-		funcs = append(slices.Clone(funcs), funcs[0].Pkg.Func("init")) // sets the package variables
+		if init := funcs[0].Pkg.Func("init"); init != nil {
+			funcs = append(slices.Clone(funcs), init) // sets the package variables
+		}
 	}
 	for _, fn := range funcs {
 		for _, b := range fn.Blocks {

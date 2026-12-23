@@ -61,12 +61,12 @@ func GoodCloseTransport(url string) (*http.Response, error) {
 
 func GoodOpen(url string, conn chan net.Conn) (*http.Response, error) {
 	client := &http.Client{Transport: &http.Transport{
-		DialContext: func(context.Context, string, string) (net.Conn, error) {
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			select {
 			case c := <-conn:
 				return c, nil
 			default:
-				return nil, errors.New("only one")
+				return nil, errors.Join(ctx.Err(), errors.New("only one"))
 			}
 		},
 	}}
@@ -118,6 +118,31 @@ func fetch() string {
 	}
 	resp.Body.Close()
 	return resp.Status
+}
+`)
+}
+
+// TestTransportOneCall checks that a function that the program calls one time is correct.
+func TestTransportOneCall(t *testing.T) {
+	runRule(t, report.RuleTransportPerCall, `package main
+
+import "net/http"
+
+func main() {
+	run("http://localhost")
+	for {
+		poll("http://localhost")
+	}
+}
+
+func run(url string) {
+	client := &http.Client{Transport: &http.Transport{}}
+	client.Get(url)
+}
+
+func poll(url string) {
+	client := &http.Client{Transport: &http.Transport{}} // want "each call makes a new http.Transport"
+	client.Get(url)
 }
 `)
 }

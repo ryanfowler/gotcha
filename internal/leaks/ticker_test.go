@@ -86,6 +86,21 @@ func BadTimer(f func() error) error {
 	return nil
 }
 
+// The loop can end after an error, but Close usually runs before that.
+type sender struct{ t *time.Ticker }
+
+func (s *sender) run(send func() error) {
+	for range s.t.C { // want "Stop at p.go:92 stops the ticker"
+		if send() != nil {
+			return
+		}
+	}
+}
+
+func (s *sender) Start(send func() error) { go s.run(send) }
+
+func (s *sender) Close() { s.t.Stop() } 
+
 func GoodSelect(done chan bool) {
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
