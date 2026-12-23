@@ -17,8 +17,8 @@ code near zero.
   `unchecked-iteration-error`, `unchecked-commit-error`, `stale-error-check`,
   `nil-error-return`, `short-read`, `wait-before-read`, `lost-once-error`, `missing-signal`,
   `use-after-cancel`, `request-use-after-return`, `wait-with-lock`, `nil-error-use`, `use-after-error`,
-  `missing-truncate`, `outside-transaction`, `spin-after-done`, and `unflushed-writer` also run by
-  default. The other opt-in rules stay opt-in.
+  `missing-truncate`, `outside-transaction`, `spin-after-done`, `unflushed-writer`, and `drained-reader`
+  also run by default. The other opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -711,7 +711,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Twenty more rules now also run by default:
+Twenty-one more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -866,6 +866,15 @@ Twenty more rules now also run by default:
   reads the buffer (about 25 findings), code that writes the last boundary of a multipart message
   itself (suno2api-go), and a function such as `closeq(w)` that gets any value (resty).
 
+- `drained-reader`: code reads a stream again after its end, as in `json.NewDecoder(r.Body).Decode(&x)`
+  and then `io.ReadAll(r.Body)`. A code search gave 23 real defects in 19 projects. In most of them, the
+  code reads the body again after a failed decode, and its message or its result then has no body
+  (for example mantium, customeros, and lnproxy-relay). In others, a log of the body removes the
+  data that the handler needs, so each request fails (gopay). An OpenAPI handler of zadig examines an
+  empty body. 2 findings were in correct code, and both patterns got a correction: the first read failed, and
+  only then the code did not store the data again (octojoin), and code that does not use the result of
+  the second read (kafka-and-security-lab).
+
 `self-deadlock` now also reports a lock that the next iteration of a loop acquires while it is
 held: a deferred `Unlock` in the loop, or a `continue` before `Unlock`. A syntax scan of the
 sources of about 700 projects found two such defects: `ZoneTicker` of loxilb, and a test network
@@ -943,12 +952,6 @@ These rules of this work are opt-in:
   defects in 3 projects and one copy (maria-back-me-up, sturdy, wanix). The first version also
   reported a goroutine that starts the reader only after its last early return (go-algorand). This
   pattern got a correction.
-- `drained-reader`: code reads a stream again after its end, as in `json.NewDecoder(r.Body).Decode(&x)`
-  and then `io.ReadAll(r.Body)`. On about 90 projects of a code search it has 8 findings in 8
-  projects. 7 are real defects. In 6 of them, the code reads the body again after a failed decode, and
-  its message or its result then has no body (for example mantium and lnproxy-relay). 1 was in
-  correct code: the first read failed, and only then the code did not store the data again (octojoin).
-  This pattern got a correction.
 - `wait-before-receive`: `Wait` waits for goroutines that send to a channel without room for all their
   values, and the code receives only after `Wait`. The local corpus has no such defect, and no
   finding in correct code.

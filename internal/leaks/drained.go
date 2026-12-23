@@ -128,7 +128,7 @@ func streamReadOf(call *ssa.Call) (streamRead, bool) {
 		read.decoder, from = made, made.Call.Args[0]
 	}
 	switch callee.String() {
-	case "io.ReadAll", "io/ioutil.ReadAll":
+	case "io.ReadAll", "io/ioutil.ReadAll", "(*github.com/gin-gonic/gin.Context).GetRawData":
 		read.drops = !isRead(acquired(call).value)
 	case "io.Copy":
 		read.drops = isDiscard(call.Call.Args[0])
