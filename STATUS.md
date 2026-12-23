@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 262 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 269 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -18,7 +18,7 @@ code near zero.
   `nil-error-return`, `short-read`, `wait-before-read`, `lost-once-error`, `missing-signal`,
   `use-after-cancel`, `request-use-after-return`, `wait-with-lock`, `nil-error-use`, `use-after-error`,
   `missing-truncate`, `outside-transaction`, `spin-after-done`, `unflushed-writer`, `drained-reader`,
-  `lost-deferred-error`, `overwritten-element`, `ended-context`, and `deferred-nil-error` also run by default. The other
+  `lost-deferred-error`, `overwritten-element`, `ended-context`, `deferred-nil-error`, and `lost-field-write` also run by default. The other
   opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
@@ -32,7 +32,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 262 |
+| Default findings in the reviewed projects | 269 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -732,7 +732,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Twenty-five more rules now also run by default:
+Twenty-six more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -824,6 +824,15 @@ Twenty-five more rules now also run by default:
   trace of minio shows each failed FTP and SFTP request as a success, a compaction of badger does not see that
   it could not build a table, and vault does not give the error of a rollback to the code that waits. 3 of the projects are lessons that show this behavior on purpose. The projects
   are the result of a search for this pattern, so their number says nothing about how often it occurs.
+- `lost-field-write`: code writes a field of a copy, and no code reads the field after that. The copy is the
+  variable of a range loop, the result of a map lookup, or a receiver that is not a pointer. The rule has 26
+  findings in 18 projects: 7 in the reviewed projects, and 19 in unseen projects. 25 are real defects, and 1 is
+  not certain (sage-wiki). In casdoor (and a copy of it), YardPass, KubeFATE, and ChefConnect, a loop hides the
+  passwords or their hashes in copies only, so the server returns them. In SamoeKrNaz, 6 loops remove unsafe
+  HTML from copies only. The kubelet does not record that it relabeled a volume, minio does not
+  change the tag of a request, and `InternStrings` of VictoriaMetrics has no effect. The first version also
+  reported a write of the same value (coca) and a write of an empty slice (scoot). Both patterns got a
+  correction.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
   search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
@@ -1046,13 +1055,6 @@ These rules of this work are opt-in:
   (noitastats). Both patterns got a correction, and also a method that changes an event which the code writes later
   (traefik), and a list that is only unused code (vault). The compiler or `go vet` finds most of the
   other examples, such as a dropped result of `append` or `fmt.Errorf`.
-- `lost-field-write`: code writes a field of a copy, and no code reads the field after that. The copy is the
-  variable of a range loop, the result of a map lookup, or a receiver that is not a pointer. The first
-  run on the corpus gave 7 findings, and all are real defects: 3 in kubernetes, 2 in minio, and 1 each in
-  consul and VictoriaMetrics. The kubelet does not record that it relabeled a volume, minio does not
-  change the tag of a request, and `InternStrings` of VictoriaMetrics has no effect. On unseen projects, the
-  rule has 11 more real defects in 6 projects. In one of them (SamoeKrNaz), 6 loops remove unsafe HTML from
-  a copy only, so the server returns the unsafe text.
 
 `use-after-error` no longer reports a check for an error that the call never gives, such as
 `sql.ErrNoRows` from `Query` (ThinLineRadio), or `os.IsExist` for `os.Stat` (goSearch).
