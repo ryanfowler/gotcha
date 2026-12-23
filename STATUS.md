@@ -771,8 +771,9 @@ Nine more rules now also run by default:
 `self-deadlock` now also reports a lock that the next iteration of a loop acquires while it is
 held: a deferred `Unlock` in the loop, or a `continue` before `Unlock`. A syntax scan of the
 sources of about 700 projects found two such defects: `ZoneTicker` of loxilb, and a test network
-of go-capnp. The rule does not find the second one, because it has no name for a lock behind a
-value receiver.
+of go-capnp. The analysis of locks now also names a lock that a function reaches through a copy of
+a struct, such as a value receiver, and a pointer field that only constructors set does not
+count as changed. Without this, no rule could find the defect of go-capnp.
 
 These rules of this work are opt-in:
 
