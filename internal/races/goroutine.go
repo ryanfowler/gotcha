@@ -1148,7 +1148,7 @@ func (c *checker) racesWithStarter(s *summary, g spawn, x, y access) silence {
 	if sameOnce(g.once, y.once) && g.at != y.at {
 		return silentClaim // another call of Do runs the code of y, or g does not start
 	}
-	if y.runsWithout(g) || c.restarts(s, g, x, y) || c.onlyBefore(s, g, y) {
+	if y.runsWithout(g) || c.restarts(s, g, x, y) || c.onlyBefore(s, g, y) || c.runsOnce(g, y) {
 		return silentClaim
 	}
 	// Can an event after x be seen before y?
@@ -1214,33 +1214,124 @@ func (c *checker) onlyBefore(s *summary, g spawn, y access) bool {
 			return
 		}
 		pointer, ok := c.locator().Locate(field)
-		found = ok && !c.setsNil(field) && slices.ContainsFunc(s.accesses, func(w access) bool {
+		found = ok && oneObject(pointer) && !c.canReset(field) && slices.ContainsFunc(s.accesses, func(w access) bool {
 			return w.write && w.at == y.at && w.loc.Same(pointer)
 		})
 	})
 	return found
 }
 
-// setsNil reports whether the package can store nil in the field.
-func (c *checker) setsNil(field *ssa.FieldAddr) bool {
+// runsOnce reports whether a flag permits only one run of y and of the start of g:
+//
+//	for range ticker.C {
+//		if !started {
+//			started = true
+//			timer.Run() // changes the timer, and starts a goroutine that reads it
+//		}
+//	}
+//
+// No code can clear the flag, and each iteration of a loop reads the same flag.
+func (c *checker) runsOnce(g spawn, y access) bool {
+	if y.deferred != nil || y.at != g.at && !engine.Dominates(y.at, g.at) {
+		return false
+	}
+	found := false
+	engine.Conditions(y.at, func(branch *ssa.If, holds bool) {
+		cond := branch.Cond
+		if cmp, ok := cond.(*ssa.BinOp); ok && cmp.Op == token.EQL && isFalse(cmp.Y) { // started == false
+			cond, holds = cmp.X, !holds
+		}
+		load, ok := cond.(*ssa.UnOp)
+		if found || holds || !ok || !isLoad(load) {
+			return
+		}
+		flag, ok := c.locator().Locate(load.X)
+		if !ok || !oneObject(flag) || c.clears(load.X) {
+			return
+		}
+		instrs := y.at.Block().Instrs
+		for _, instr := range instrs[:slices.Index(instrs, y.at)] {
+			store, ok := instr.(*ssa.Store)
+			if !ok {
+				continue
+			}
+			set, ok := c.locator().Locate(store.Addr)
+			found = found || ok && set.Same(flag) && isTrueValue(store.Val)
+		}
+	})
+	return found
+}
+
+// oneObject reports whether l is the same variable in each iteration of a loop.
+func oneObject(l engine.Location) bool {
+	birth := l.Birth()
+	return !strings.Contains(l.Path, "[") && (birth == nil || !engine.Reaches(birth, birth, func(ssa.Instruction) bool { return false }, nil))
+}
+
+func isFalse(v ssa.Value) bool {
+	k, ok := v.(*ssa.Const)
+	return ok && k.Value != nil && k.Value.Kind() == constant.Bool && !constant.BoolVal(k.Value)
+}
+
+// clears reports whether other code can clear the flag at the address: a field, or a
+// variable of the package.
+func (c *checker) clears(flag ssa.Value) bool {
+	switch x := flag.(type) {
+	case *ssa.FieldAddr:
+		v, ok := engine.FieldVar(x)
+		return !ok || v.Exported() || c.canReset(x)
+	case *ssa.Global:
+		if x.Object() == nil || x.Object().Exported() {
+			return true
+		}
+		// init has the initial values of the variables of the package.
+		funcs := slices.Concat(c.prog.Funcs, []*ssa.Function{x.Pkg.Func("init")})
+		return slices.ContainsFunc(funcs, func(fn *ssa.Function) bool { return clearsGlobal(fn, x) })
+	}
+	return true
+}
+
+// clearsGlobal reports whether fn can store a value other than true in the variable, or
+// uses its address.
+func clearsGlobal(fn *ssa.Function, flag *ssa.Global) bool {
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			switch x := instr.(type) {
+			case *ssa.Store:
+				if x.Addr == flag && isTrueValue(x.Val) {
+					continue
+				}
+			case *ssa.UnOp:
+				continue // a load
+			}
+			if slices.ContainsFunc(instr.Operands(nil), func(op *ssa.Value) bool { return *op == flag }) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// canReset reports whether the package can store nil, or false, in the field.
+func (c *checker) canReset(field *ssa.FieldAddr) bool {
 	v, ok := engine.FieldVar(field)
 	if !ok {
 		return true
 	}
-	if sets, ok := c.nilFields[v]; ok {
+	if sets, ok := c.resetFields[v]; ok {
 		return sets
 	}
-	if c.nilFields == nil {
-		c.nilFields = make(map[*types.Var]bool)
+	if c.resetFields == nil {
+		c.resetFields = make(map[*types.Var]bool)
 	}
-	sets := c.findNilStore(v, field.X.Type().Underlying().(*types.Pointer).Elem())
-	c.nilFields[v] = sets
+	sets := c.findReset(v, field.X.Type().Underlying().(*types.Pointer).Elem())
+	c.resetFields[v] = sets
 	return sets
 }
 
-// findNilStore reports whether the package can store nil in the field v of the struct
-// type owner.
-func (c *checker) findNilStore(v *types.Var, owner types.Type) bool {
+// findReset reports whether the package can store nil, or false, in the field v of the
+// struct type owner.
+func (c *checker) findReset(v *types.Var, owner types.Type) bool {
 	for _, fn := range c.prog.Funcs {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
@@ -1258,7 +1349,7 @@ func (c *checker) findNilStore(v *types.Var, owner types.Type) bool {
 					switch x := ref.(type) {
 					case *ssa.DebugRef, *ssa.UnOp, *ssa.FieldAddr:
 					case *ssa.Store:
-						if x.Addr != fa || !engine.NeverNil(x.Val, x) {
+						if x.Addr != fa || !isTrueValue(x.Val) && !engine.NeverNil(x.Val, x) {
 							return true
 						}
 					default:
