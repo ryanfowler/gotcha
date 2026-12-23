@@ -476,6 +476,91 @@ func BadAddsOnEachPath(fast bool) {
 	wg.Wait()
 }
 
+func check(err error, what string) {
+	if err != nil {
+		log.Fatalf("%s: %v", what, err)
+	}
+}
+
+func logError(err error) {
+	if err != nil {
+		log.Print(err)
+	}
+}
+
+func GoodCheck() {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		var err error
+		for i := 0; i < 3; i++ {
+			if _, err = work(); err == nil {
+				wg.Done()
+				return
+			}
+		}
+		check(err, "work")
+	}()
+	wg.Wait()
+}
+
+func BadCheck() {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		var err error
+		for i := 0; i < 3; i++ {
+			if _, err = work(); err == nil {
+				wg.Done()
+				return
+			}
+		}
+		logError(err) // want "can return here without WaitGroup.Done"
+	}()
+	wg.Wait()
+}
+
+type service struct {
+	wg      sync.WaitGroup
+	running bool
+}
+
+func (s *service) loop() {
+	if s.running {
+		defer s.wg.Done()
+	}
+	if _, err := work(); err != nil {
+		return
+	}
+	work()
+}
+
+func (s *service) GoodFlag() {
+	s.running = true
+	s.wg.Add(1)
+	go s.loop()
+}
+
+type worker struct {
+	wg      sync.WaitGroup
+	running bool
+}
+
+func (w *worker) loop() {
+	if w.running {
+		defer w.wg.Done()
+	}
+	if _, err := work(); err != nil {
+		return // want "can return here without WaitGroup.Done"
+	}
+	work()
+}
+
+func (w *worker) BadFlag() {
+	w.wg.Add(1)
+	go w.loop()
+}
+
 type persistOptions struct{ wg *sync.WaitGroup }
 
 func persist(opts ...func(*persistOptions)) {

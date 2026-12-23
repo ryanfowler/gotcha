@@ -1213,6 +1213,27 @@
         "symbol": "(*Server).RunInstance",
         "code": "err := cmd.Wait()",
         "why": "Wait closes the pipe while the goroutine can still read the last output of the command."
+      },
+      {
+        "rule": "use-after-cancel",
+        "file": "tstest/natlab/vmtest/vmtest.go",
+        "symbol": "(*Env).HTTPGet",
+        "code": "body, _ := io.ReadAll(res.Body)",
+        "why": "The function cancels the context directly after Do, and then reads the body. If the body is not in memory yet, the read fails, and the function ignores the error."
+      },
+      {
+        "rule": "use-after-cancel",
+        "file": "tstest/natlab/vmtest/vmtest.go",
+        "symbol": "(*Env).HTTPGetStatus",
+        "code": "b, _ := io.ReadAll(res.Body)",
+        "why": "The function cancels the context directly after Do, and then reads the body. If the body is not in memory yet, the read fails, and the function ignores the error."
+      },
+      {
+        "rule": "use-after-cancel",
+        "file": "tstest/natlab/vmtest/vmtest.go",
+        "symbol": "(*Env).LANPing",
+        "code": "body, _ := io.ReadAll(res.Body)",
+        "why": "The function cancels the context directly after Do, and then reads the body. If the body is not in memory yet, the read fails, and the function ignores the error."
       }
     ]
   },

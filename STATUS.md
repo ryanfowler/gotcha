@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 198 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 201 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -15,8 +15,8 @@ code near zero.
   reports only the findings that the whole program supports. `shutdown-without-wait`,
   `use-before-error-check`, `reply-after-error`, `header-after-reply`,
   `unchecked-iteration-error`, `unchecked-commit-error`, `stale-error-check`,
-  `nil-error-return`, `short-read`, `wait-before-read`, `lost-once-error`, and `missing-signal`
-  also run by default. The other opt-in rules stay opt-in.
+  `nil-error-return`, `short-read`, `wait-before-read`, `lost-once-error`, `missing-signal`,
+  `use-after-cancel`, and `request-use-after-return` also run by default. The other opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -29,7 +29,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 198 |
+| Default findings in the reviewed projects | 201 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -709,7 +709,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Eleven more rules now also run by default:
+Thirteen more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -777,8 +777,20 @@ Eleven more rules now also run by default:
 - `missing-signal`: a goroutine can return without the send, the close, or the call of
   `Done` that other code waits for. On the same 162 projects, it has 23 findings from 12
   projects. 1 is in correct code (4%): a function of mongo-tools that stops the program if its
-  argument is an error. Examples of real defects are the terminal handler of k8m, which waits
+  argument is an error, and this pattern got a correction. A later code search also found a
+  goroutine that calls `Done` only if a flag is true, and the code that starts it always sets this
+  flag (NeuraTrade). The rule no longer reports this. Examples of real defects are the terminal handler of k8m, which waits
   forever after a failed write, and the monitor command of container-device-interface.
+- `use-after-cancel`: the code cancels a context, and then uses or returns a response, a
+  result set, or a stream that needs it, as in `defer cancel()` and then `return resp, err`. The
+  caller then cannot read the complete body. A code search gave 442 projects with similar code
+  that gotcha could analyze. The rule has 62 findings in 52 of them, 12 findings in 10 projects
+  of the earlier first runs, and 3 in the local corpus. All 77 are real defects.
+- `request-use-after-return`: a handler starts a goroutine and does not wait for it, and the
+  goroutine uses the context, the body, or the response of the request. The server ends the
+  request when the handler returns. On the same projects, the rule has 50 findings in 32
+  projects, and all are real defects. Some of these projects are forks of netbird and have the
+  same defect.
 
 `self-deadlock` now also reports a lock that the next iteration of a loop acquires while it is
 held: a deferred `Unlock` in the loop, or a `continue` before `Unlock`. A syntax scan of the
@@ -821,19 +833,6 @@ These rules of this work are opt-in:
   a new entry without a second lookup. The entry of another goroutine, with its changes, is
   then lost. On 18 mature projects it has 1 finding, a real defect in syncthing
   (`(*deviceDownloadState).Update`). It needs more findings before it can become a default.
-
-- `request-use-after-return`: a handler starts a goroutine and does not wait for it, and the
-  goroutine uses the context, the body, or the response of the request. The server ends the
-  request when the handler returns. On 123 projects of the earlier first runs and in
-  the fifteenth first run it has 6 findings, and all are real defects (Backhaul,
-  rreading-glasses, GinSkeleton, and 3 in omnom). It needs more findings before it can become a
-  default.
-
-- `use-after-cancel`: the code cancels a context, and then uses or returns a response, a
-  result set, or a stream that needs it. On about 150 projects that contain such calls, on 200 unseen
-  projects, on tailscale, and in the fifteenth first run, it has 11 findings, and all are real
-  defects. The rule now also reports a goroutine that gets a context that its function cancels
-  at once. No project has such a finding yet.
 - `ended-context`: a call gets a context that already ended. The rule ran on 132 projects that
   contain a similar pattern, and 108 of them gave a result. After corrections, it has 6
   findings, and all are real defects (2 in clickhouse-backup, and 1 each in go-hass-agent,
@@ -890,7 +889,6 @@ The rules without a line in the table have no finding there.
 | `write-through-shallow-copy` | 0 | 0 |
 | `append-to-package-slice` | 0 | 0 |
 | `lost-map-entry` | 1 | 1 |
-| `use-after-cancel` | 3 | 3 |
 | `wait-with-lock`, `ended-context`, `spin-after-done` | 3 | 3 |
 | `transport-per-call` | 9 | 5 |
 | `missing-truncate` | 1 | 0 |

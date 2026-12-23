@@ -310,9 +310,27 @@ func replacedBefore(call, begin *ssa.Call, db database) bool {
 	})
 }
 
+// holdsAdvisoryLock reports whether fn takes a lock that the database releases at the end of
+// the transaction, as in "SELECT pg_advisory_xact_lock(1)". The transaction can then have only
+// the purpose to hold this lock, and the writes outside of it are intended.
+func holdsAdvisoryLock(fn *ssa.Function) bool {
+	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			call, ok := instr.(*ssa.Call)
+			return ok && slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
+				k, ok := arg.(*ssa.Const)
+				return ok && k.Value != nil && k.Value.Kind() == constant.String && strings.Contains(constant.StringVal(k.Value), "advisory_xact_lock")
+			})
+		})
+	})
+}
+
 // reportOutside reports the first call in fn that is open, and that changes the database of
 // the transaction that starts at begin.
 func (c *checker) reportOutside(fn *ssa.Function, begin *ssa.Call, open func(*ssa.Call) bool) {
+	if holdsAdvisoryLock(fn) {
+		return
+	}
 	db := databaseOf(begin.Call.Args[0])
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
