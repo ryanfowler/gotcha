@@ -178,5 +178,16 @@ func GoodRestored(resp *http.Response, debug bool) ([]byte, error) {
 	}
 	return io.ReadAll(resp.Body)
 }
+
+// GoodNoRequest makes the request again only if it did not make one.
+func GoodNoRequest(url, text string) *http.Request {
+	body := strings.NewReader(text)
+	for range 3 {
+		if req, err := http.NewRequest("POST", url, body); err == nil {
+			return req
+		}
+	}
+	return nil
+}
 `)
 }

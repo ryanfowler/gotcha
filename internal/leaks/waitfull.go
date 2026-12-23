@@ -5,8 +5,8 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
-	"regexp"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -65,20 +65,42 @@ func (c *checker) checkWaitBeforeReceive(fn *ssa.Function, mc *ssa.MakeChan) {
 			if slices.ContainsFunc(f.receives, func(r ssa.Instruction) bool { return engine.MayPrecede(r, wait, mc) }) {
 				continue
 			}
-			sends := 0
-			var last *sender
-			for _, s := range f.senders {
-				if engine.MayPrecede(s.start, wait, mc) && s.delays(wait) && (last == nil || engine.MayPrecede(last.start, s.start, mc) || engine.MayPrecede(s.start, last.start, mc)) {
-					sends += s.values(mc, wait)
-					last = &s
+			var waited []*sender
+			for i := range f.senders {
+				if s := &f.senders[i]; engine.MayPrecede(s.start, wait, mc) && s.delays(wait) {
+					waited = append(waited, s)
 				}
 			}
+			sends, last := mostTogether(waited, func(s *sender) int { return s.values(mc, wait) }, func(a, b *sender) bool {
+				return engine.MayPrecede(a.start, b.start, mc) || engine.MayPrecede(b.start, a.start, mc)
+			})
 			if sends > room {
 				c.reportWaitBeforeReceive(fn, mc, last, wait, room)
 				return
 			}
 		}
 	}
+}
+
+// mostTogether returns the largest sum of the counts of items that can all run in one execution,
+// and the last of these items. It tries each item as the first one, thus the sum can be too small,
+// but not too large.
+func mostTogether[T any](items []T, count func(T) int, together func(a, b T) bool) (most int, last T) {
+	for i := range items {
+		n := 0
+		var chosen []T
+		for j := range items {
+			item := items[(i+j)%len(items)]
+			if !slices.ContainsFunc(chosen, func(other T) bool { return !together(other, item) }) {
+				chosen = append(chosen, item)
+				n = min(n+count(item), manySends)
+			}
+		}
+		if n > most {
+			most, last = n, chosen[len(chosen)-1]
+		}
+	}
+	return most, last
 }
 
 func (c *checker) reportWaitBeforeReceive(fn *ssa.Function, mc *ssa.MakeChan, s *sender, wait *ssa.Call, room int) {
@@ -249,8 +271,35 @@ func (s *sender) delays(wait *ssa.Call) bool {
 	return false
 }
 
-// sendsOnce matches the names of the calls that let only one goroutine continue.
-var sendsOnce = regexp.MustCompile(`^(CompareAndSwap|Swap|TryLock|LoadOrStore|LoadAndDelete|Add)`)
+// onlyOne reports whether only one goroutine goes past branch in the given direction:
+//
+//	if failed.CompareAndSwap(false, true) {
+//		errs <- err
+//	}
+func onlyOne(branch *ssa.If, holds bool) bool {
+	cond := branch.Cond
+	counts := false // the code compares a counter with a number
+	if compare, ok := cond.(*ssa.BinOp); ok && compare.Op == token.EQL {
+		if _, ok := compare.Y.(*ssa.Const); ok {
+			cond, counts = compare.X, true
+		}
+	}
+	call, ok := cond.(*ssa.Call)
+	if !ok {
+		return false
+	}
+	callee := calleeOf(&call.Call)
+	if callee == nil || callee.Pkg() == nil || callee.Pkg().Path() != "sync" && callee.Pkg().Path() != "sync/atomic" {
+		return false
+	}
+	switch name := callee.Name(); {
+	case strings.HasPrefix(name, "CompareAndSwap"), name == "TryLock", counts && strings.HasPrefix(name, "Add"):
+		return holds
+	case strings.HasPrefix(name, "Swap"):
+		return counts == holds
+	}
+	return false
+}
 
 // manySends is a number of sends that has no known limit.
 const manySends = 1 << 20
@@ -258,24 +307,16 @@ const manySends = 1 << 20
 // values returns the largest number of values that the goroutines of one start statement send
 // before wait.
 func (s *sender) values(mc *ssa.MakeChan, wait ssa.Instruction) int {
-	n := 0
 	for _, send := range s.sends {
 		once := false
-		engine.Conditions(send, func(branch *ssa.If, _ bool) {
-			call, ok := branch.Cond.(*ssa.Call)
-			once = once || ok && calleeOf(&call.Call) != nil && sendsOnce.MatchString(calleeOf(&call.Call).Name())
-		})
+		engine.Conditions(send, func(branch *ssa.If, holds bool) { once = once || onlyOne(branch, holds) })
 		if once {
 			return 1
 		}
-		count := iterations(send, nil)
-		if n > 0 && !slices.ContainsFunc(s.sends, func(other *ssa.Send) bool {
-			return other != send && (engine.Reaches(other, send, never, nil) || engine.Reaches(send, other, never, nil))
-		}) {
-			continue // only one of the two sends runs
-		}
-		n = min(n+count, manySends)
 	}
+	n, _ := mostTogether(s.sends, func(send *ssa.Send) int { return iterations(send, nil) }, func(a, b *ssa.Send) bool {
+		return engine.Reaches(a, b, never, nil) || engine.Reaches(b, a, never, nil)
+	})
 	between := func(instr ssa.Instruction) bool { return instr == mc || instr == wait }
 	if engine.Reaches(s.start, s.start, between, nil) {
 		n = min(n*iterations(s.start, mc), manySends)
@@ -291,32 +332,88 @@ func iterations(instr, birth ssa.Instruction) int {
 		if !slices.ContainsFunc(hdr.Preds, func(p *ssa.BasicBlock) bool { return hdr.Dominates(p) }) {
 			continue
 		}
-		body, _ := engine.NaturalLoop(hdr)
-		if body[instr.Block()] && (birth == nil || !body[birth.Block()]) {
-			n = min(n*limitOf(hdr, body), manySends)
+		body, backEdges := engine.NaturalLoop(hdr)
+		if !body[instr.Block()] || birth != nil && body[birth.Block()] {
+			continue
 		}
+		most := manySends
+		for b := range body {
+			if !slices.ContainsFunc(backEdges, func(end *ssa.BasicBlock) bool { return !b.Dominates(end) }) {
+				most = min(most, limitOf(b, instr, hdr, body))
+			}
+		}
+		n = min(n*most, manySends)
 	}
 	return n
 }
 
-// limitOf returns the number of iterations of a loop that counts to a constant, or manySends.
-func limitOf(hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]bool) int {
-	branch, ok := hdr.Instrs[len(hdr.Instrs)-1].(*ssa.If)
-	if !ok || body[hdr.Succs[1]] {
+// limitOf returns how many times a loop runs instr before the branch at the end of the block test
+// ends the loop. It returns manySends if the loop does not count from one constant to another, and 1
+// if it does this in steps that are not 1.
+func limitOf(test *ssa.BasicBlock, instr ssa.Instruction, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]bool) int {
+	branch, ok := test.Instrs[len(test.Instrs)-1].(*ssa.If)
+	if !ok || !body[test.Succs[0]] || body[test.Succs[1]] {
 		return manySends
 	}
 	compare, ok := branch.Cond.(*ssa.BinOp)
-	if !ok || compare.Op != token.LSS && compare.Op != token.LEQ {
+	if !ok {
 		return manySends
 	}
 	limit, ok := constantLen(compare.Y)
-	if !ok || limit < 0 || limit >= manySends {
+	if !ok {
 		return manySends
 	}
-	if compare.Op == token.LEQ {
-		limit++
+	first, step, ok := counter(compare.X, hdr, body)
+	if !ok {
+		return manySends
 	}
-	return int(limit)
+	n := int64(1)
+	switch {
+	case step == 1 && (compare.Op == token.LSS || compare.Op == token.NEQ):
+		n = limit - first
+	case step == 1 && compare.Op == token.LEQ:
+		n = limit - first + 1
+	case step == -1 && (compare.Op == token.GTR || compare.Op == token.NEQ):
+		n = first - limit
+	case step == -1 && compare.Op == token.GEQ:
+		n = first - limit + 1
+	}
+	n = max(n, 0)
+	if instr.Block().Dominates(test) {
+		n++ // instr runs before the first test
+	}
+	return int(min(n, manySends))
+}
+
+// counter returns the first value of the loop variable v, and the change after each iteration. The
+// loop can change the variable before it examines it, as in a loop with range. The change is 0 if
+// it is not known, and ok is false if the first value is not a constant.
+func counter(v ssa.Value, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]bool) (first, step int64, ok bool) {
+	phi, _ := v.(*ssa.Phi)
+	next, before := v.(*ssa.BinOp)
+	if before {
+		phi, _ = next.X.(*ssa.Phi)
+	}
+	if phi == nil || phi.Block() != hdr {
+		return 0, 0, false
+	}
+	for i, edge := range phi.Edges {
+		if !body[hdr.Preds[i]] {
+			if first, ok = constantLen(edge); !ok {
+				return 0, 0, false
+			}
+		} else if change, isChange := edge.(*ssa.BinOp); isChange && change.X == phi {
+			if by, isConst := constantLen(change.Y); isConst && change.Op == token.ADD {
+				step = by
+			} else if isConst && change.Op == token.SUB {
+				step = -by
+			}
+		}
+	}
+	if before {
+		first += step
+	}
+	return first, step, true
 }
 
 // constantLen returns the value of v if it is a constant, or the length of a slice literal.

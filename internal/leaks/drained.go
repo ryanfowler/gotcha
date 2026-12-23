@@ -75,10 +75,13 @@ func (c *checker) checkDrained() {
 }
 
 // fails reports whether the function goes from one block to the next because the read of all the
-// data failed. The stream then has no more useful data. After a failure of a decoder, code often
+// data failed, or because the code made no request. The stream then has no more useful data, or
+// still has all its data. After a failure of a decoder, code often
 // reads the stream again, for example to add the data to a log.
 func (r streamRead) fails(from, to *ssa.BasicBlock) bool {
-	if name := r.call.Call.StaticCallee().Name(); name != "ReadAll" && name != "ReadFrom" && name != "GetRawData" {
+	switch r.call.Call.StaticCallee().Name() {
+	case "ReadAll", "ReadFrom", "GetRawData", "NewRequest", "NewRequestWithContext":
+	default:
 		return false
 	}
 	err := acquired(r.call).err
@@ -145,7 +148,7 @@ func isDiscard(v ssa.Value) bool {
 		return false
 	}
 	global, ok := load.X.(*ssa.Global)
-	return ok && global.Name() == "Discard"
+	return ok && (global.String() == "io.Discard" || global.String() == "io/ioutil.Discard")
 }
 
 // streamOf returns the stream that the reader v reads.

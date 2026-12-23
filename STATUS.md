@@ -877,7 +877,7 @@ two functions that take the same read lock again.
 `nil-error-use` no longer reports a message that contains all the errors of the condition, if these
 errors come directly from calls (go-toolkit). `lazy-init-race` no longer reports a field that
 the setup code sets on each path (flynn-plugin-postgres), that all constructors in other packages
-set (fuse), or that the code sets before it registers the handler (Lola). On all packages of 24
+set (fuse), or that the code sets in the function that registers the handler (Lola). On all packages of 24
 projects from code searches and the earlier first runs, it now has 16 findings: 14 are real defects, and
 2 are in correct code (AntigravitySwissKnife, and codex2api, which also makes an empty object for one call). An earlier review counted three findings as real defects by
 mistake, although the constructor sets the field (Kocoro, Rebecca, iptvtunerr). The rule no longer reports

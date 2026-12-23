@@ -1631,9 +1631,16 @@ import (
 	"os"
 )
 
-type server struct{ log, maybe, removed, never *int }
+type server struct{ log, maybe, removed, never, found *int }
 
 func newServer() *server { return &server{} }
+
+func find() *int {
+	if len(os.Args) > 3 {
+		return nil
+	}
+	return new(int)
+}
 
 func main() {
 	if len(os.Args) > 5 {
@@ -1648,6 +1655,7 @@ func main() {
 		s.maybe = new(int)
 	}
 	s.removed = nil
+	s.found = find()
 	http.HandleFunc("/", s.handle)
 	http.ListenAndServe("localhost:0", nil)
 }
@@ -1657,15 +1665,17 @@ func (s *server) handle(http.ResponseWriter, *http.Request) {
 	s.useMaybe()
 	s.useRemoved()
 	s.useNever()
+	s.useFound()
 }
 
+func (s *server) useFound()   { if s.found == nil { s.found = new(int) } }
 func (s *server) useLog()     { if s.log == nil { s.log = new(int) } }
 func (s *server) useMaybe()   { if s.maybe == nil { s.maybe = new(int) } }
 func (s *server) useRemoved() { if s.removed == nil { s.removed = new(int) } }
 func (s *server) useNever()   { if s.never == nil { s.never = new(int) } }
 `,
 	})
-	checkSymbols(t, "lazy-init-race", "(*server).useMaybe", "(*server).useRemoved", "(*server).useNever")
+	checkSymbols(t, "lazy-init-race", "(*server).useFound", "(*server).useMaybe", "(*server).useRemoved", "(*server).useNever")
 }
 
 // TestLazyInitBeforeRegistration tests a field that the code sets before it registers the handler.

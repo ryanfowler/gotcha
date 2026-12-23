@@ -329,6 +329,10 @@ func givesValue(t *lockset.Touch) bool {
 		}
 	case *ssa.Parameter:
 		return false // possibly nil
+	case *ssa.Call:
+		if returnsNil(value.Call.StaticCallee()) {
+			return false
+		}
 	}
 	if _, fresh := t.Addr.X.(*ssa.Alloc); fresh {
 		return false // births knows the values of new objects
@@ -346,6 +350,18 @@ func givesValue(t *lockset.Touch) bool {
 		}
 	}
 	return true
+}
+
+// returnsNil reports whether fn has a return statement with only the value nil.
+func returnsNil(fn *ssa.Function) bool {
+	return fn != nil && slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok || len(ret.Results) != 1 {
+			return false
+		}
+		value, ok := engine.ReturnedValue(ret, 0).(*ssa.Const)
+		return ok && value.IsNil()
+	})
 }
 
 // reachable returns the blocks from start, and those that can run after them on a path without
@@ -600,11 +616,12 @@ func (p *Program) raceWithGoroutine(d packageDatum) (report.Finding, bool) {
 }
 
 // setUp reports whether the setup code gives d its value. A lazy write in a request is
-// then for a program that does not call the setup code.
+// then for a program that does not call the setup code. The setup code can register the handler
+// before it sets d: usually, the server starts only after both.
 func (p *Program) setUp(d packageDatum) bool {
 	return slices.ContainsFunc(d.Uses, func(u use) bool { return u.Lazy && (p.setup[u.Func] || p.registers(u.Func)) }) ||
 		slices.ContainsFunc(d.SetIn, func(fn string) bool {
-			return p.setup[fn] || p.registers(fn) || strings.HasSuffix(fn, ".main")
+			return p.setup[fn] || p.registers(fn) || strings.HasSuffix(fn, ".main") && !strings.HasSuffix(fn, ").main")
 		})
 }
 
@@ -613,7 +630,7 @@ func (p *Program) registers(fn string) bool {
 	if _, inRequest := p.requests[fn]; inRequest {
 		return false
 	}
-	return slices.ContainsFunc(p.entries, func(e entry) bool { return e.In == fn && !e.Loop })
+	return p.registrars[fn]
 }
 
 // resets reports whether a request can assign d at any time. A lazy write can
