@@ -236,7 +236,7 @@ func frameworkReply(method string, context ssa.Value, args []ssa.Value) (reply, 
 		"String", "HTML", "HTMLBlob", "Render", "XML", "YAML", "TOML", "ProtoBuf", "Data", "Blob", "Stream",
 		"AbortWithStatus", "AbortWithError", "NoContent", "Redirect":
 		if len(args) > 0 && types.Identical(args[0].Type(), types.Typ[types.Int]) {
-			// Redirect of gin sends the header later if the method of the request is POST.
+			// Redirect of gin sends the header later if the request is not a GET request.
 			later := method == "Redirect" && isGinContext(context.Type())
 			return reply{to: origin(context), status: args[0], refuses: method == "Redirect", complete: true, certain: !later}, true
 		}

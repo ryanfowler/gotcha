@@ -203,6 +203,13 @@ func GoodEmpty(w http.ResponseWriter, resp *http.Response) {
 	w.WriteHeader(204)
 }
 
+func Header() http.Header { return make(http.Header) }
+
+func GoodFunction(w http.ResponseWriter) {
+	w.WriteHeader(200)
+	Header().Set("X-Name", "a")
+}
+
 func GoodOther(a, b http.ResponseWriter) {
 	a.WriteHeader(200)
 	b.Header().Set("X-Name", "a")

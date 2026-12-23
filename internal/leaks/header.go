@@ -75,7 +75,8 @@ func (c *checker) checkLateHeaders() {
 // 1xx, and then changes the headers for the final response.
 func forwardsHints(fn *ssa.Function) bool {
 	params := fn.Signature.Params()
-	return params.Len() == 2 && types.TypeString(params.At(1).Type(), nil) == "net/textproto.MIMEHeader"
+	return params.Len() == 2 && types.Identical(params.At(0).Type(), types.Typ[types.Int]) &&
+		types.TypeString(params.At(1).Type(), nil) == "net/textproto.MIMEHeader"
 }
 
 func (c *checker) reportLateHeader(fn *ssa.Function, first sentReply, late headerChange) {
@@ -142,6 +143,9 @@ func headerOwner(h ssa.Value) ssa.Value {
 		return nil
 	}
 	writer := origin(receiverOf(&call.Call))
+	if writer == nil {
+		return nil // a function with the name Header
+	}
 	if load, ok := writer.(*ssa.UnOp); ok && load.Op == token.MUL { // c.Writer.Header() of gin
 		if field, ok := load.X.(*ssa.FieldAddr); ok && isGinContext(field.X.Type()) {
 			return origin(field.X)
