@@ -227,7 +227,7 @@ func (lc Locator) Locate(v ssa.Value) (Location, bool) {
 					}
 				}
 				l.Path += sliceIndexStep(x)
-				l.birth = x
+				l.birth = elementBirth(x, x)
 				return l, true
 			}
 			return Location{}, false
@@ -417,7 +417,7 @@ func (lc Locator) locateLoaded(load *ssa.UnOp) (Location, bool) {
 		if _, isSlice := idx.X.Type().Underlying().(*types.Slice); isSlice {
 			if l, ok := lc.Locate(idx.X); ok {
 				l.Path += sliceIndexStep(idx) + "*"
-				l.birth = load
+				l.birth = elementBirth(idx, load)
 				return l, true
 			}
 		}
@@ -425,6 +425,22 @@ func (lc Locator) locateLoaded(load *ssa.UnOp) (Location, bool) {
 		return Location{Root: load}, true
 	}
 	return lc.locateContent(load.X)
+}
+
+// elementBirth returns the instruction after which the code uses another element: the
+// start of the body of the loop that increases the index, and otherwise instr. The head of
+// the loop is not correct, because it also runs before the code after the loop.
+func elementBirth(idx *ssa.IndexAddr, instr ssa.Instruction) ssa.Instruction {
+	step, ok := idx.Index.(ssa.Instruction)
+	if !ok || sliceIndexStep(idx) == "[?]" {
+		return instr
+	}
+	for _, body := range step.Block().Succs {
+		if body != step.Block() && body.Dominates(idx.Block()) {
+			return body.Instrs[0]
+		}
+	}
+	return instr
 }
 
 // sliceIndexStep classifies a slice index instruction:

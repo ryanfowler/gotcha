@@ -65,7 +65,7 @@ func (c *checker) nilOnFailure(call *ssa.CallCommon) string {
 	return ""
 }
 
-// nilWorks holds the types whose methods give an error, or do nothing, for nil. A query of
+// nilWorks holds the types whose method Close gives an error, or does nothing, for nil. A query of
 // pgx gives a result set that holds the error.
 var nilWorks = map[string]bool{
 	"*os.File":                             true,
