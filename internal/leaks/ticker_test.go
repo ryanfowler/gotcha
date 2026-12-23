@@ -164,3 +164,26 @@ func GoodDrain() {
 }
 `)
 }
+
+// TestStoppedTickerInMain checks that a ticker that lives as long as the program is correct.
+func TestStoppedTickerInMain(t *testing.T) {
+	runRule(t, report.RuleGoroutineLeak, `package main
+
+import "time"
+
+func handle(key string, f func()) {}
+
+func main() {
+	run := func() {
+		t := time.NewTicker(time.Second)
+		handle("q", func() { t.Stop() })
+		go func() {
+			for range t.C {
+				println("tick")
+			}
+		}()
+	}
+	run()
+}
+`)
+}

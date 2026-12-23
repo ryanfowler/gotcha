@@ -67,7 +67,8 @@ func (c *checker) checkStoppedTickers() {
 		endless := leavesOnlyIfClosed(receive)
 		i := slices.IndexFunc(calls["Stop"], func(call ssa.CallInstruction) bool {
 			by := u.goroutine(call.Parent())
-			return stops(call) && by != waiter && !isMain(by) && (endless || !waitsAnywhere(call.Parent()))
+			// A ticker of the main function usually stops when the program ends.
+			return stops(call) && by != waiter && !isMain(engine.Frame(by)) && (endless || !waitsAnywhere(call.Parent()))
 		})
 		if i < 0 {
 			continue
