@@ -148,6 +148,7 @@ packages.
 | `ended-context` (opt-in) | `leaks` | A call that gets a context that already ended, such as `server.Shutdown(ctx)` after `<-ctx.Done()`, or a query with the context of an errgroup after `Wait`. The call fails at once |
 | `reply-after-error` | `leaks` | A handler that sends an error or a redirect, as with `http.Error`, and then continues and uses the response again, because a `return` statement is missing. It knows `net/http`, gin, and echo |
 | `spin-after-done` (opt-in) | `leaks` | A loop that receives from `ctx.Done()` in a `select` statement and does not stop, for example because `break` stops only the `select` statement. Also a loop that sees that a channel is closed, and continues to receive from it. The loop then runs without a pause |
+| `busy-wait` (opt-in) | `leaks` | A loop that waits for a different goroutine and does not pause, for example a `select` statement with an empty `default` case in a `for` loop. The loop uses a complete CPU |
 | `defer-in-loop` | `leaks` | A `defer` statement inside an unbounded loop (`for {}`, `for range ch`, `for rows.Next()`, `for sc.Scan()`, or `for ctx.Err() == nil`) that accumulates deferred calls |
 
 An opt-in rule finds suspicious code, but the code can be correct. An opt-in

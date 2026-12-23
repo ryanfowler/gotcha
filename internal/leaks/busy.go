@@ -1,0 +1,171 @@
+package leaks
+
+import (
+	"go/ast"
+	"go/token"
+	"go/types"
+	"slices"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// A loop that only looks if something occurred uses a complete CPU until it occurs:
+//
+//	for {
+//		select {
+//		case <-done:
+//			return
+//		default:
+//		}
+//	}
+//
+// An iteration that does nothing leads to the same iteration again, until a different
+// goroutine changes something. The loop thus waits, but it does not sleep.
+
+// checkBusyWaits reports the loops that wait for a different goroutine without a pause.
+func (c *checker) checkBusyWaits() {
+	for _, fn := range c.prog.Funcs {
+		if c.skip(fn.Pos()) {
+			continue
+		}
+		for _, b := range fn.Blocks {
+			if unreachableBlock(b) {
+				continue
+			}
+			if idle, ok := idleIteration(b); ok {
+				c.reportBusyWait(fn, idle)
+			}
+		}
+		c.checkEmptyLoops(fn)
+	}
+}
+
+// idle is an iteration of a loop that has no effect.
+type idle struct {
+	pos    token.Pos
+	choice *ssa.Select // the select statement with a default case, or nil
+	lock   bool        // the iteration takes a lock
+}
+
+// idleIteration returns the iteration of the loop with the header hdr in which no case of a
+// select statement is ready. It reports false if hdr has no loop, or if a part of this
+// iteration has an effect, can wait, or gives a variable of the loop a new value.
+func idleIteration(hdr *ssa.BasicBlock) (idle, bool) {
+	body, back := engine.NaturalLoop(hdr)
+	if len(back) == 0 {
+		return idle{}, false
+	}
+	var out idle
+	seen := map[*ssa.BasicBlock]bool{hdr: true}
+	for queue := []*ssa.BasicBlock{hdr}; len(queue) > 0; queue = queue[1:] {
+		b := queue[0]
+		for _, instr := range b.Instrs {
+			if !isInert(instr) {
+				return idle{}, false
+			}
+			if sel, ok := instr.(*ssa.Select); ok {
+				out.choice = sel
+			}
+			if call, ok := instr.(*ssa.Call); ok && isMutexCall(call) {
+				out.lock = true
+			}
+			if pos := instr.Pos(); pos.IsValid() && (!out.pos.IsValid() || pos < out.pos) {
+				out.pos = pos
+			}
+		}
+		for _, succ := range b.Succs {
+			if succ != hdr && body[succ] && !seen[succ] && engine.SelectedCase(b, succ) == nil {
+				seen[succ] = true
+				queue = append(queue, succ)
+			}
+		}
+	}
+	again := false
+	for i, pred := range hdr.Preds {
+		if !seen[pred] {
+			continue
+		}
+		again = true
+		for _, instr := range hdr.Instrs {
+			if phi, ok := instr.(*ssa.Phi); ok && phi.Edges[i] != phi {
+				return idle{}, false
+			}
+		}
+	}
+	if out.choice != nil {
+		out.pos = out.choice.Pos()
+	}
+	return out, again && out.pos.IsValid()
+}
+
+// isInert reports whether instr has no effect that a later iteration can see, and does not
+// wait. A mutex that the iteration also releases has no such effect.
+func isInert(instr ssa.Instruction) bool {
+	switch x := instr.(type) {
+	case *ssa.UnOp:
+		return x.Op != token.ARROW
+	case *ssa.Select:
+		return !x.Blocking
+	case *ssa.Call:
+		if b, ok := x.Call.Value.(*ssa.Builtin); ok {
+			return b.Name() == "len" || b.Name() == "cap"
+		}
+		callee := calleeOf(&x.Call)
+		return isMutexCall(x) || callee != nil && (callee.Name() == "Done" || callee.Name() == "Err") && isContextType(callee.Signature().Recv())
+	case *ssa.Phi, *ssa.BinOp, *ssa.If, *ssa.Jump, *ssa.Extract, *ssa.FieldAddr, *ssa.Field, *ssa.IndexAddr,
+		*ssa.Index, *ssa.Lookup, *ssa.Convert, *ssa.ChangeType, *ssa.ChangeInterface, *ssa.MakeInterface,
+		*ssa.TypeAssert, *ssa.Slice, *ssa.DebugRef:
+		return true
+	}
+	return false
+}
+
+func isContextType(recv *types.Var) bool {
+	return recv != nil && types.TypeString(recv.Type(), nil) == "context.Context"
+}
+
+func isMutexCall(call *ssa.Call) bool {
+	callee := calleeOf(&call.Call)
+	return callee != nil && callee.Pkg() != nil && callee.Pkg().Path() == "sync" &&
+		slices.Contains([]string{"Lock", "Unlock", "RLock", "RUnlock"}, callee.Name())
+}
+
+// checkEmptyLoops reports a loop without a condition and without a body. The instructions of
+// such a loop have no position.
+func (c *checker) checkEmptyLoops(fn *ssa.Function) {
+	syntax := fn.Syntax()
+	if syntax == nil || !slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		return !unreachableBlock(b) && len(b.Instrs) == 1 && len(b.Succs) == 1 && b.Succs[0] == b
+	}) {
+		return
+	}
+	ast.Inspect(syntax, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.FuncLit:
+			return n == syntax
+		case *ast.ForStmt:
+			if x.Cond == nil && x.Post == nil && len(x.Body.List) == 0 {
+				c.reportBusyWait(fn, idle{pos: x.For})
+			}
+		}
+		return true
+	})
+}
+
+func (c *checker) reportBusyWait(fn *ssa.Function, wait idle) {
+	msg := "the loop does nothing in each iteration, and it does not pause; use a channel, a sync.Cond, or a sync.WaitGroup to wait"
+	label := "the loop reads the same state again and again"
+	switch {
+	case wait.choice != nil:
+		msg = "if no case is ready, the loop runs the default case again and again, and does not pause; remove the default case, so that the select statement waits"
+		label = "the default case returns at once"
+	case wait.lock:
+		msg = "the loop takes the lock again and again until the state changes, and it does not pause; use a sync.Cond or a channel to wait"
+	}
+	c.emit(fn, report.RuleBusyWait, wait.pos, engine.Frame(fn).RelString(c.pass.Pkg),
+		"the loop waits without a pause", msg,
+		[]report.Evidence{{Pos: wait.pos, Label: label, Kind: report.StepConflict}})
+}

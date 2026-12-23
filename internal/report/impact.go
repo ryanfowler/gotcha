@@ -198,6 +198,7 @@ var ruleImpacts = map[string]ruleImpact{
 	RuleEndedContext:    {ConsequenceWrong, "The function goes on after the end of the context.", "The call needs its context to do its work."},
 	RuleReplyAfterError: {ConsequenceWrong, "A request goes to the code that sends the error.", "The second response is a mistake."},
 	RuleSpinAfterDone:   {ConsequenceLeak, "The context ends, or other code closes the channel, while the loop runs.", "No other case stops the loop at this time."},
+	RuleBusyWait:        {ConsequenceLeak, "No other goroutine changed the state yet.", "The code does not want to wait without a pause, as a spin lock does."},
 	RuleDeferInLoop:     {ConsequenceLeak, "The loop runs many times before the function returns.", "The loop runs many times."},
 }
 
