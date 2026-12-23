@@ -68,11 +68,8 @@ func databaseOf(v ssa.Value) database {
 		if x.Op != token.MUL {
 			break
 		}
-		switch addr := x.X.(type) {
-		case *ssa.Global:
-			return database{base: addr}
-		case *ssa.FieldAddr:
-			return fieldOf(addr)
+		if db := databaseAt(x.X); db.base != nil {
+			return db
 		}
 	case *ssa.FieldAddr:
 		return fieldOf(x)
@@ -87,6 +84,18 @@ func databaseOf(v ssa.Value) database {
 		}
 	}
 	return database{base: v}
+}
+
+// databaseAt returns the database in the package variable or the field at addr. The result has no
+// base if addr is a different address.
+func databaseAt(addr ssa.Value) database {
+	switch addr := addr.(type) {
+	case *ssa.Global:
+		return database{base: addr}
+	case *ssa.FieldAddr:
+		return fieldOf(addr)
+	}
+	return database{}
 }
 
 func fieldOf(addr *ssa.FieldAddr) database {
@@ -282,10 +291,29 @@ func isResultOf(v ssa.Value, call *ssa.Call) bool {
 	return false
 }
 
+// replaces reports whether fn gives the variable of the database db a new value after the call
+// begin. The new value is usually the transaction, and then the writes are a part of it:
+//
+//	original := DB
+//	DB = tx
+//	err := library.Save()
+//	DB = original
+func replaces(fn *ssa.Function, begin *ssa.Call, db database) bool {
+	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			store, ok := instr.(*ssa.Store)
+			return ok && databaseAt(store.Addr) == db && (fn != begin.Parent() || engine.MayPrecede(begin, store, nil))
+		})
+	})
+}
+
 // reportOutside reports the first call in fn that is open, and that changes the database of
 // the transaction that starts at begin.
 func (c *checker) reportOutside(fn *ssa.Function, begin *ssa.Call, open func(*ssa.Call) bool) {
 	db := databaseOf(begin.Call.Args[0])
+	if replaces(fn, begin, db) {
+		return
+	}
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			call, ok := instr.(*ssa.Call)
