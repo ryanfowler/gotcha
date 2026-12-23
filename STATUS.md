@@ -878,8 +878,10 @@ two functions that take the same read lock again.
 errors come directly from calls (go-toolkit). `lazy-init-race` no longer reports a field that
 the setup code sets on each path (flynn-plugin-postgres), that all constructors in other packages
 set (fuse), or that the code sets before it registers the handler (Lola). On all packages of 24
-projects from code searches and the earlier first runs, it now has about 19 findings. 1 is known to be in correct code, so the
-rule stays opt-in until it has more reviewed findings. `use-before-error-check` now also knows
+projects from code searches and the earlier first runs, it now has 16 findings: 14 are real defects, and
+2 are in correct code (AntigravitySwissKnife, and codex2api, which also makes an empty object for one call). An earlier review counted three findings as real defects by
+mistake, although the constructor sets the field (Kocoro, Rebecca, iptvtunerr). The rule no longer reports
+them. It stays opt-in. `use-before-error-check` now also knows
 the file information of `os.Stat`, but it does not report code that ignores the error: such code often
 knows that the file exists.
 
