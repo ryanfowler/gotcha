@@ -20,7 +20,11 @@ func (c *checker) findCallers() callers {
 	u := make(callers)
 	c.callers = u
 	var ops []*ssa.Value
-	for _, fn := range c.prog.Funcs {
+	funcs := c.prog.Funcs
+	if len(funcs) > 0 && funcs[0].Pkg != nil {
+		funcs = append(slices.Clone(funcs), funcs[0].Pkg.Func("init")) // sets the package variables
+	}
+	for _, fn := range funcs {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
 				ops = instr.Operands(ops[:0])
