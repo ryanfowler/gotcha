@@ -44,8 +44,8 @@ func (c *checker) checkAtomicFlags() {
 					continue
 				}
 				load, branch, holds := checkOf(store, flag, value)
-				if load == nil {
-					continue
+				if load == nil || repeats(load) {
+					continue // the loop of one goroutine often looks at the flag again and again
 				}
 				if work, what := onceWork(branch, holds, store.Block()); work != nil &&
 					!changesInOneStep(fn, flag) && !acquiresLock(fn, store) && !isGuarded(work) && !c.calledAlone(fn) {
@@ -245,6 +245,9 @@ func onceWork(branch *ssa.If, holds bool, set *ssa.BasicBlock) (work ssa.Instruc
 					return x, "the second close of the channel panics"
 				}
 			case *ssa.Go:
+				if !set.Dominates(b) {
+					continue // the code sets the flag after the start of the goroutine, often because of its result
+				}
 				return x, "two goroutines then do the same work"
 			}
 		}

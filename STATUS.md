@@ -672,6 +672,26 @@ With all the rules, `unlocked-access-outlier` has 8 more findings in correct cod
 llm-d-router, scenarigo, rdpgw, rush). A default run does not report them, because
 the whole program does not support them.
 
+An eighteenth first run used 200 other projects, with all the present default rules. The analysis gave a
+report for 185 of them. The default rules have 527 findings in 94 projects. The review covered all the
+findings of the rare rules and samples of the frequent ones: `unchecked-iteration-error` (139),
+`resource-leak` (119), `use-before-error-check` (37), and `http-body-leak` (34). It found 2 findings in
+correct code:
+
+- `overwritten-element`: a loop stores the same object again under the same key (go-crypto). The rule now
+  examines if the key can change. This pattern got a correction.
+- `goroutine-race`: a flag and a channel order two accesses (apm-agent-go).
+
+Of the opt-in rules, `atomic-check-then-set` had 3 findings, and all were in correct code: a loop that is
+the only user of the flag (yagpdb, 2 findings), and a flag that the code sets because of the result of
+the goroutine (prismx). Both patterns got a correction. `lost-field-write` had 7 findings: 4 are real
+defects, 1 is not certain (sage-wiki), and 2 had no effect (coca, scoot) and got a correction.
+
+One project (vitess-operator) needed more than 400 seconds and 12 GB. The race analysis examined each
+function of a parser for every combination of callbacks. It now examines a function for at most 128
+combinations, and the analysis of the project needs 44 seconds. No function of the corpus gets to this
+limit.
+
 `resource-leak` also knows the connections, clients, and cursors of common packages, such as
 gRPC, WebSocket, SSH, AMQP, etcd, and MongoDB. On 24 local projects and 84 projects of the
 earlier first runs, these resources gave 31 findings. The rule now knows the correct code of

@@ -160,6 +160,29 @@ func (s *server) GoodOther() {
 	}
 }
 
+// GoodLoop is the only goroutine that starts the work.
+func (s *server) GoodLoop(ticks chan int) {
+	for range ticks {
+		if s.closed.Load() {
+			continue
+		}
+		s.closed.Store(true)
+		go s.run()
+	}
+}
+
+// GoodResult sets the flag because of the result of the goroutine.
+func (s *server) GoodResult() {
+	if s.closed.Load() {
+		return
+	}
+	result := make(chan bool, 1)
+	go func() { result <- true }()
+	if <-result {
+		s.closed.Store(true)
+	}
+}
+
 // GoodSame stores the value that the check wants.
 func (s *server) GoodSame() {
 	if s.closed.Load() {
