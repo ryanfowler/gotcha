@@ -215,6 +215,9 @@ func cancels(instr ssa.Instruction, made *ssa.Call) bool {
 		ext, ok := v.(*ssa.Extract)
 		return ok && ext.Index == 1 && ext.Tuple == made
 	}
+	if call.Common().IsInvoke() {
+		return false // a method of the second result, such as a trace span
+	}
 	if isCancel(call.Common().Value) {
 		return true
 	}

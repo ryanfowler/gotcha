@@ -26,6 +26,7 @@ const LEAK_RULES = [
   "resource-leak",
   "use-before-error-check",
   "use-after-cancel",
+  "ended-context",
   "defer-in-loop",
 ];
 

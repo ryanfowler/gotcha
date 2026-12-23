@@ -60,6 +60,7 @@ const (
 	RuleResourceLeak        = "resource-leak"
 	RuleEarlyUse            = "use-before-error-check"
 	RuleAfterCancel         = "use-after-cancel"
+	RuleEndedContext        = "ended-context"
 	RuleDeferInLoop         = "defer-in-loop"
 )
 
@@ -225,6 +226,9 @@ var Rules = []RuleInfo{
 	{RuleAfterCancel, ModuleLeaks, SeverityError,
 		"Response, result set, or stream that the code uses after the end of its context",
 		"The body of a response, a result set, a transaction, or a stream works only while the context of its call is alive. The function cancels the context, often in a defer statement, and then uses the value or returns it. A read then fails with the error of the context. Read all the data before the function returns, or give the cancel function to the caller. The code can appear to work if the data is small.", OnRequest},
+	{RuleEndedContext, ModuleLeaks, SeverityError,
+		"Call that gets a context that already ended",
+		"The function knows that the context ended: it received from ctx.Done(), it called the cancel function, or it called Wait of the errgroup that owns the context. It then gives the same context to a call that needs it. The call fails at once with the error \"context canceled\". For example, Shutdown of an HTTP server then does not wait for the active requests. Make a new context for the call, for example with context.WithoutCancel and a timeout.", OnRequest},
 	{RuleDeferInLoop, ModuleLeaks, SeverityWarning,
 		"defer statement inside an unbounded loop leaks resources until function returns",
 		"Deferred calls run when the enclosing function returns, not at the end of each loop iteration. In an unbounded loop, each iteration accumulates another deferred call on the stack. Move the loop body into a helper function or release the resource explicitly.", ByDefault},

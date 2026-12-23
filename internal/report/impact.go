@@ -195,6 +195,7 @@ var ruleImpacts = map[string]ruleImpact{
 	RuleResourceLeak:  {ConsequenceLeak, "The function gets the resource, and takes the marked return. Each such call keeps one open. The garbage collector can close a file later, but it does not close a database resource.", ""},
 	RuleEarlyUse:      {ConsequenceCrash, "The call fails, for example because of an error in the network.", "The call gives nil if it fails."},
 	RuleAfterCancel:   {ConsequenceWrong, "The rest of the data is not in memory yet when the function cancels the context.", "The data is not completely in memory."},
+	RuleEndedContext:  {ConsequenceWrong, "The function goes on after the end of the context.", "The call needs its context to do its work."},
 	RuleDeferInLoop:   {ConsequenceLeak, "The loop runs many times before the function returns.", "The loop runs many times."},
 }
 
