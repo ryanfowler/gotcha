@@ -416,7 +416,17 @@ type resourceUses struct {
 	implicitRelease bool
 	depth           int
 	visitedFn       map[*ssa.Function]bool
+	// inMethod is true in a method of the resource and in the functions that it calls. A
+	// method can use the fields of its receiver, and this does not keep the receiver.
+	inMethod bool
 }
+
+// The number of nested calls that classifyHelperCall follows. The methods of a resource
+// often call other small methods, such as one that gets the connection.
+const (
+	maxHelperDepth = 2
+	maxMethodDepth = 4
+)
 
 type helperEffect int
 
@@ -591,6 +601,9 @@ func (u *resourceUses) visitField(fa *ssa.FieldAddr, own bool) {
 	u.seen[fa] = true
 	fv, ok := engine.FieldVar(fa)
 	embedded := ok && fv.Embedded()
+	if u.inMethod && !embedded {
+		return
+	}
 	for _, ref := range *fa.Referrers() {
 		switch x := ref.(type) {
 		case *ssa.DebugRef:
@@ -678,6 +691,14 @@ func (u *resourceUses) call(x *ssa.Call, v ssa.Value, own bool) {
 			// Conservatively treat raw FD/connection handoff (including File(),
 			// e.g. UnixListener socket lifecycle) as escaping.
 			u.acquisition.addUnknown(x, u.activePhi)
+		case own && callee.Pkg == u.fn.Pkg && len(callee.Blocks) > 0 && !u.visitedFn[callee]:
+			// A method of this package can keep its receiver, for example in a value
+			// that it returns, or release it. A method with an unknown body only uses it.
+			if u.depth < maxMethodDepth {
+				u.helperCall(callee, x, v)
+			} else {
+				u.acquisition.addUnknown(x, u.activePhi)
+			}
 		}
 	case u.resource == grpcConn && strings.HasPrefix(callee.Name(), "New") && strings.HasSuffix(callee.Name(), "Client"):
 		u.visit(x, false) // the generated client of a service
@@ -691,15 +712,29 @@ func (u *resourceUses) call(x *ssa.Call, v ssa.Value, own bool) {
 		case strings.HasPrefix(name, "New") || name == "LimitReader" || name == "TeeReader" || name == "NopCloser":
 			u.visit(x, false)
 		}
-	case own && callee.Pkg == u.fn.Pkg && len(callee.Blocks) > 0 && u.depth < 2 && !u.visitedFn[callee]:
-		switch u.classifyHelperCall(callee, x, v) {
-		case helperBorrow:
-			// The helper borrows v without releasing or retaining it.
-		case helperRelease:
-			u.acquisition.addRelease(x, u.activePhi)
-		default:
-			u.acquisition.addUnknown(x, u.activePhi)
-		}
+	case own && u.canInspect(callee):
+		u.helperCall(callee, x, v)
+	default:
+		u.acquisition.addUnknown(x, u.activePhi)
+	}
+}
+
+// canInspect reports whether classifyHelperCall can examine the body of callee.
+func (u *resourceUses) canInspect(callee *ssa.Function) bool {
+	limit := maxHelperDepth
+	if u.inMethod {
+		limit = maxMethodDepth
+	}
+	return callee != nil && callee.Pkg == u.fn.Pkg && len(callee.Blocks) > 0 && u.depth < limit && !u.visitedFn[callee]
+}
+
+// helperCall records what x, a call of the function callee of this package, does with v.
+func (u *resourceUses) helperCall(callee *ssa.Function, x *ssa.Call, v ssa.Value) {
+	switch u.classifyHelperCall(callee, x, v) {
+	case helperBorrow:
+		// The helper borrows v without releasing or retaining it.
+	case helperRelease:
+		u.acquisition.addRelease(x, u.activePhi)
 	default:
 		u.acquisition.addUnknown(x, u.activePhi)
 	}
@@ -731,7 +766,7 @@ func (u *resourceUses) endedBy(x *ssa.Call, name string) bool {
 	return false
 }
 
-// classifyHelperCall inspects a same-package helper function to determine
+// classifyHelperCall inspects a same-package helper function or method to determine
 // whether it borrows, unconditionally releases, or potentially retains v.
 func (u *resourceUses) classifyHelperCall(callee *ssa.Function, call *ssa.Call, v ssa.Value) helperEffect {
 	effect := helperBorrow
@@ -756,12 +791,16 @@ func (u *resourceUses) classifyHelperCall(callee *ssa.Function, call *ssa.Call, 
 			phiScopes:   make(map[*ssa.Phi]*phiScope),
 			depth:       u.depth + 1,
 			visitedFn:   subVisited,
+			inMethod:    u.inMethod || i == 0 && callee.Signature.Recv() != nil,
 		}
 		subUses.visit(param, true)
-		if len(subAcq.unknowns) > 0 || len(subAcq.transfers) > 0 {
+		releases := len(subAcq.releases) > 0 || subUses.implicitRelease
+		// A function that only returns v does not keep it if the caller ignores the result.
+		returned := len(subAcq.transfers) > 0 && (releases || len(*call.Referrers()) > 0)
+		if len(subAcq.unknowns) > 0 || returned {
 			return helperUnknown
 		}
-		if len(subAcq.releases) > 0 || subUses.implicitRelease {
+		if releases {
 			if subAcq.leakingReturnFromEntry(callee) {
 				// Released only on some paths: treat conservatively as unknown.
 				return helperUnknown
@@ -793,7 +832,11 @@ func (u *resourceUses) cell(cell *ssa.Alloc, store *ssa.Store, own bool) {
 		case *ssa.MakeClosure:
 			lit := x.Fn.(*ssa.Function)
 			d := soleDeferOfClosure(x)
-			if d == nil || !u.releasedIn(lit, lit.FreeVars[slices.Index(x.Bindings, ssa.Value(cell))]) {
+			captured := lit.FreeVars[slices.Index(x.Bindings, ssa.Value(cell))]
+			if d == nil || !u.releasedIn(lit, captured) {
+				if d != nil && own && u.inMethod && u.borrowedIn(lit, captured) {
+					continue
+				}
 				if u.acquisition.call != nil && engine.MayPrecede(x, u.acquisition.call, nil) {
 					u.acquisition.addUnknown(store, u.activePhi)
 				} else {
@@ -844,7 +887,7 @@ func (u *resourceUses) releasedIn(lit *ssa.Function, cell ssa.Value) bool {
 				}
 				if call, ok := x.(*ssa.Call); ok {
 					callee := call.Call.StaticCallee()
-					if callee != nil && callee.Pkg == u.fn.Pkg && len(callee.Blocks) > 0 && u.depth < 2 && !u.visitedFn[callee] {
+					if u.canInspect(callee) {
 						if u.classifyHelperCall(callee, call, load) == helperRelease && closureAlwaysReaches(lit, call.Block(), load) {
 							return true
 						}
@@ -872,6 +915,32 @@ func (u *resourceUses) releasedIn(lit *ssa.Function, cell ssa.Value) bool {
 		}
 	}
 	return false
+}
+
+// borrowedIn reports whether the function literal lit, which captures the resource as
+// cell, only uses it, as in defer func() { c.mu.Unlock() }().
+func (u *resourceUses) borrowedIn(lit *ssa.Function, cell ssa.Value) bool {
+	acq := acquisition{}
+	uses := resourceUses{
+		resource:    u.resource,
+		fn:          lit,
+		acquisition: &acq,
+		seen:        make(map[ssa.Value]bool),
+		phiScopes:   make(map[*ssa.Phi]*phiScope),
+		depth:       u.depth,
+		visitedFn:   u.visitedFn,
+		inMethod:    u.inMethod,
+	}
+	for _, ref := range *cell.Referrers() {
+		switch x := ref.(type) {
+		case *ssa.DebugRef:
+		case *ssa.UnOp:
+			uses.visit(x, true)
+		default:
+			return false
+		}
+	}
+	return len(acq.unknowns) == 0 && len(acq.transfers) == 0 && len(acq.releases) == 0 && !uses.implicitRelease
 }
 
 // closureAlwaysReaches reports whether every non-nil path through lit from its
