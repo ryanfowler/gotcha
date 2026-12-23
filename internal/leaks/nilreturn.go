@@ -1,0 +1,214 @@
+package leaks
+
+import (
+	"fmt"
+	"go/constant"
+	"go/token"
+	"go/types"
+	"regexp"
+	"slices"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// A function that finds a failure must not return the variable of an earlier error. That
+// error is nil, and the caller sees a success:
+//
+//	resp, err := http.Get(url)
+//	if err != nil {
+//		return nil, err
+//	}
+//	if resp.StatusCode != http.StatusOK {
+//		return nil, err // err is always nil here
+//	}
+//
+// Some functions return nil on purpose, for example if there is no data. The rule thus needs a
+// sign of a failure; see failureSign.
+
+// checkNilErrors reports the returns of an error that is always nil, after a failure.
+func (c *checker) checkNilErrors() {
+	for _, fn := range c.prog.Funcs {
+		results := fn.Signature.Results()
+		if c.skip(fn.Pos()) || results.Len() == 0 || !isError(results.At(results.Len()-1).Type()) {
+			continue
+		}
+		for _, b := range fn.Blocks {
+			if unreachableBlock(b) || len(b.Instrs) == 0 {
+				continue
+			}
+			ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+			if !ok || !returnsOnlyZeros(ret) || changesAfterReturn(ret) {
+				continue
+			}
+			err := engine.ReturnedValue(ret, len(ret.Results)-1)
+			if _, literal := err.(*ssa.Const); literal {
+				continue
+			}
+			if first := nilSince(err, b); first != nil {
+				if pos, sign := failureSign(b, err, first); sign != "" {
+					c.reportNilError(fn, ret, first, pos, sign)
+				}
+			}
+		}
+	}
+}
+
+// returnsOnlyZeros reports whether all the results before the error have their zero value.
+func returnsOnlyZeros(ret *ssa.Return) bool {
+	for i := range len(ret.Results) - 1 {
+		if !isZeroValue(engine.ReturnedValue(ret, i)) {
+			return false
+		}
+	}
+	return true
+}
+
+// isZeroValue reports whether v is a constant with the zero value of its type, or an empty
+// composite literal.
+func isZeroValue(v ssa.Value) bool {
+	switch x := v.(type) {
+	case *ssa.Const:
+		return x.Value == nil || slices.Contains([]string{`""`, "0", "false"}, x.Value.ExactString())
+	case *ssa.UnOp:
+		literal, ok := x.X.(*ssa.Alloc)
+		return ok && x.Op == token.MUL && !slices.ContainsFunc(*literal.Referrers(), func(ref ssa.Instruction) bool { return !onlyLoads(ref) })
+	}
+	return false
+}
+
+// changesAfterReturn reports whether a deferred closure can change the error of ret.
+func changesAfterReturn(ret *ssa.Return) bool {
+	load, ok := ret.Results[len(ret.Results)-1].(*ssa.UnOp)
+	if !ok {
+		return false
+	}
+	variable, ok := load.X.(*ssa.Alloc)
+	return ok && slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
+		closure, ok := ref.(*ssa.MakeClosure)
+		return ok && !onlyReads(closure, variable)
+	})
+}
+
+// failureSign looks for a sign that the code of block b runs because of a failure, and returns
+// its position and a text for it. first is the check that shows that the error is nil. It
+// returns "" if there is no sign, if the function returns directly because of first, or if b
+// never runs because it needs an error that is not nil; see checkStaleErrors.
+//
+// A result false can tell the caller about the failure. Only a different error is then a sign.
+func failureSign(b *ssa.BasicBlock, err ssa.Value, first *ssa.If) (token.Pos, string) {
+	results := b.Parent().Signature.Results()
+	hasFlag := false
+	for i := range results.Len() {
+		hasFlag = hasFlag || isBasic(results.At(i).Type(), types.IsBoolean)
+	}
+	var logged ssa.CallInstruction
+	for ; ; b = b.Preds[0] {
+		for _, instr := range b.Instrs {
+			if call, ok := instr.(*ssa.Call); ok && logged == nil && logsFailure(&call.Call) {
+				logged = call
+			}
+		}
+		if len(b.Preds) == 1 && len(b.Preds[0].Succs) == 1 {
+			continue
+		}
+		break
+	}
+	failure := token.NoPos
+	for _, from := range b.Preds {
+		branch, ok := from.Instrs[len(from.Instrs)-1].(*ssa.If)
+		if !ok || branch == first {
+			return token.NoPos, ""
+		}
+		f, _ := factAfter(from, b)
+		if f.isNilCheck() && sameError(f.x, err) {
+			return token.NoPos, ""
+		}
+		if f.isOtherError() || !hasFlag && f.isFailure() {
+			failure = branch.Cond.Pos()
+			if ok, isExtract := branch.Cond.(*ssa.Extract); isExtract { // the result ok of a type assertion
+				failure = ok.Tuple.Pos()
+			}
+		}
+	}
+	if failure.IsValid() {
+		return failure, "the function finds a failure here"
+	}
+	if hasFlag {
+		return token.NoPos, ""
+	}
+	if logged != nil && len(b.Preds) > 0 {
+		return logged.Pos(), "the function logs a failure here"
+	}
+	return token.NoPos, ""
+}
+
+// isOtherError reports whether f shows an error that is not nil.
+func (f fact) isOtherError() bool {
+	return f.isNilCheck() && !f.holds && isError(f.x.Type())
+}
+
+// isFailure reports whether f shows a type assertion that fails, or a status that is not a
+// success. One given status, such as 404, is no sign, because code often returns nil for it.
+func (f fact) isFailure() bool {
+	if extract, ok := f.x.(*ssa.Extract); ok && f.y == nil && !f.holds {
+		_, assertion := extract.Tuple.(*ssa.TypeAssert)
+		return assertion
+	}
+	test, ok := f.statusTest()
+	if !ok {
+		return false
+	}
+	constantIsX := false
+	number, ok := f.y.(*ssa.Const)
+	if !ok {
+		number, constantIsX = f.x.(*ssa.Const), true
+	}
+	limit, _ := constant.Int64Val(number.Value)
+	if f.op == token.EQL {
+		return !f.holds && (limit/100 == 2 || limit == 2 && test.divisor == "100:int")
+	}
+	holdsFor := func(status int64) bool {
+		if constantIsX {
+			return (limit < status) == f.holds
+		}
+		return (status < limit) == f.holds
+	}
+	return test.divisor == "" && !holdsFor(200) && (holdsFor(100) || holdsFor(599))
+}
+
+// errorLevel matches the names of functions that write an error to a log, and then return.
+var errorLevel = regexp.MustCompile(`^(Log|S)?(Error|Err|Critical)(f|ln|w|S|Context|Ctx|Depth)?$`)
+
+// logsFailure reports whether a call writes an error to a log. A log package can give an object
+// that does the write, as in log.Error().Msg("failed"). A call that makes an error, a string, or
+// a field of a log entry, such as fmt.Errorf or zap.Error, does not write.
+func logsFailure(call *ssa.CallCommon) bool {
+	callee := calleeOf(call)
+	if callee == nil || !errorLevel.MatchString(callee.Name()) {
+		return false
+	}
+	results := call.Signature().Results()
+	if results.Len() != 1 {
+		return results.Len() == 0
+	}
+	switch t := results.At(0).Type(); t.Underlying().(type) {
+	case *types.Pointer, *types.Interface:
+		return !isError(t)
+	}
+	return false
+}
+
+func (c *checker) reportNilError(fn *ssa.Function, ret *ssa.Return, first *ssa.If, failure token.Pos, sign string) {
+	c.emit(fn, report.RuleNilError, ret.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+		"the function returns a nil error after a failure",
+		fmt.Sprintf("the error of this return statement is always nil, because the code examined it at %s; the caller sees a success after the failure at %s; return an error that describes the failure",
+			c.at(first.Cond.Pos()), c.at(failure)),
+		[]report.Evidence{
+			{Pos: first.Cond.Pos(), Label: "the code continues only if this error is nil"},
+			{Pos: failure, Label: sign},
+			{Pos: ret.Pos(), Label: "the function returns the nil error", Kind: report.StepConflict},
+		})
+}

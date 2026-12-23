@@ -7,14 +7,15 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 182 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 185 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
 - `unlocked-access-outlier` and `protected-data` now run by default, but a default run
   reports only the findings that the whole program supports. `shutdown-without-wait`,
   `use-before-error-check`, `reply-after-error`, `header-after-reply`,
-  `unchecked-iteration-error`, and `unchecked-commit-error` also run by default. The other opt-in rules stay opt-in.
+  `unchecked-iteration-error`, `unchecked-commit-error`, `stale-error-check`, and
+  `nil-error-return` also run by default. The other opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -27,7 +28,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 182 |
+| Default findings in the reviewed projects | 185 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -628,6 +629,45 @@ These wrong findings stay:
 - `write-through-shallow-copy` does not know that the caller gives each function its own copy of
   a slice (prebid-server, 2 findings).
 
+A seventeenth first run used the next 200 projects. The analysis gave a report for 187 of
+them. This table counts the findings of the first version:
+
+| Rules | Findings | In correct code |
+| --- | --- | --- |
+| `request-race` | 7 | 0 |
+| `goroutine-race` | 11 | 1 |
+| `goroutine-leak` | 6 | 1 |
+| `unlocked-field-access`, `self-deadlock`, `missing-unlock` | 8 | 0 |
+| `http-body-leak` | 21 | 1 |
+| `resource-leak` | 49 | 0 |
+| `atomic-align-32` | 8 | 0 |
+| `defer-in-loop` | 3 | 0 |
+| `use-before-error-check` | 15 | 0 |
+| `reply-after-error` | 3 | 0 |
+| `shutdown-without-wait` | 3 | 2 |
+| `header-after-reply` | 1 | 0 |
+| `mixed-atomic-access` (opt-in) | 4 | 1 |
+| `lock-order-inversion`, `wait-with-lock`, `ended-context`, `lost-map-entry`, `missing-signal` (opt-in) | 7 | 0 |
+
+These correct patterns got a correction:
+
+- The function of a timer reads the field that gets the timer. The timer fires after a second or
+  more, and the assignment ends long before that (GoModel).
+- A function returns early only if a variable holds an error, and this path did not set the
+  error (taskq).
+- A function writes a field, and then calls the only functions that use the field with atomic
+  operations (simdjson-go).
+- A method `Shutdown` without a result cannot tell its caller that the wait was not complete. It
+  uses the context for something else, such as the logger (llm-d-router, 2 findings).
+- A transport in a test runs a function literal, which supplies the response (pinniped).
+- A method such as `SetCallback` stores a function before the start of an object, and a
+  condition on a started server protects a read (agentsh, nightshift, go-doudou: 8 findings of
+  `unlocked-access-outlier`, which reports them only if the user asks for the rule).
+
+With all the rules, `unlocked-access-outlier` has 8 more findings in correct code (GoModel,
+llm-d-router, scenarigo, rdpgw, rush). A default run does not report them, because
+the whole program does not support them.
+
 `resource-leak` also knows the connections, clients, and cursors of common packages, such as
 gRPC, WebSocket, SSH, AMQP, etcd, and MongoDB. On 24 local projects and 84 projects of the
 earlier first runs, these resources gave 31 findings. The rule now knows the correct code of
@@ -668,7 +708,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Five more rules now also run by default:
+Seven more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -702,6 +742,16 @@ Five more rules now also run by default:
   transaction only if it also has the method `Rollback` or `Discard`. A writer with
   `Commit` and `Abort`, such as that of a cache (stargz-snapshotter), is not a transaction. The
   local corpus has no finding.
+- `stale-error-check`: the code ignores the error of a call, and then examines an older error,
+  which is always nil. On 134 projects of the earlier first runs that contain a similar pattern, and on
+  the local corpus, it has 27 findings from 13 projects, and all are real defects. Examples are the
+  reload of the configuration of consul, and 5 reads of grafeas that ignore the error of
+  `json.Unmarshal`.
+- `nil-error-return`: a function finds a failure and returns an error that is always nil. On the
+  same projects, it has 51 findings from 26 projects, and all are real defects. 18 of them
+  have the same cause in updatecli. The generated code of old versions of go-bindata has this
+  defect too. Examples are the credentials file of a leaf node of nats-server and the DNS server
+  of consul.
 
 These rules of this work are opt-in:
 
@@ -736,6 +786,11 @@ These rules of this work are opt-in:
   corpus and on projects of the earlier first runs that use such a pipe, it has 15 findings from 14
   projects, and all are real defects (for example cockroach, tailscale, and VictoriaMetrics).
   It needs more findings before it can become a default.
+- `lost-once-error`: only the first caller gets the error of a `sync.Once`, and a later caller
+  gets a value that is not ready. On the same 134 projects and the local corpus, all findings of the
+  first version ignore a real error, but about half of them only register metrics or start a logger,
+  and their first caller handles the error. The rule no longer reports these. The others include
+  kubernetes (kubeadm), hugo, and azure-storage-azcopy. It needs more findings before it can become a default.
 - `unflushed-writer`: the code reads a buffer before the writer that fills it is complete, as in
   `defer zw.Close()` and then `return buf.Bytes()`. On 45 projects of the earlier first runs that
   contain a similar pattern, it has 4 findings that are real defects: the package index of apko, an

@@ -185,6 +185,20 @@
         "symbol": "(*HTTPHandlers).handler",
         "code": "resp.Header().Set(contentTypeHeader, plainContentType)",
         "why": "WriteHeader sends the header before the code sets the field, so the client does not get the content type."
+      },
+      {
+        "rule": "nil-error-return",
+        "file": "agent/dns.go",
+        "symbol": "(*DNSServer).lookupPreparedQuery",
+        "code": "return nil, err",
+        "why": "The cached value has an unexpected type. The function returns err, which is always nil here, so the caller gets a nil reply and a nil error."
+      },
+      {
+        "rule": "stale-error-check",
+        "file": "agent/agent.go",
+        "symbol": "(*Agent).reloadConfig",
+        "code": "if err != nil {",
+        "why": "The code ignores the error of Replace, and examines the older err, which is always nil here. A failed change of the watched files thus gives no error."
       }
     ]
   },
@@ -699,6 +713,13 @@
         "symbol": "(*Server).initOCSPResponseCache:c.timer",
         "code": "c.timer = time.AfterFunc(c.saveInterval, func() {",
         "why": "The function of the timer reads c.timer. No synchronization orders that read after the assignment of the result of AfterFunc. The delay of the timer is 1 second or more, so it rarely shows."
+      },
+      {
+        "rule": "nil-error-return",
+        "file": "server/leafnode.go",
+        "symbol": "(*client).sendLeafConnect",
+        "code": "return err",
+        "why": "The credentials file does not have the expected content. The function logs an error and returns err, which is always nil here, so the caller continues as if it sent the CONNECT message."
       }
     ]
   },

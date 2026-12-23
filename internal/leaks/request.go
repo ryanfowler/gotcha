@@ -406,3 +406,15 @@ func worksWith(callee *types.Func) bool {
 	}
 	return callee.Pkg() == nil || !strings.HasSuffix(callee.Pkg().Name(), "context") && !logPath.MatchString(callee.Pkg().Path())
 }
+
+// writesLog matches the names of functions that write to a log or a trace.
+var writesLog = regexp.MustCompile(`^(?i:debug|info|warn|warning|error|fatal|trace|print|log)(f|ln|w|[A-Z]\w*)?$|[lL]ogger|[sS]pan|^RecordError$`)
+
+// isLogCall reports whether a call writes to a log, or runs a built-in function.
+func isLogCall(call *ssa.Call) bool {
+	if _, builtin := call.Call.Value.(*ssa.Builtin); builtin {
+		return true
+	}
+	callee := calleeOf(&call.Call)
+	return callee != nil && writesLog.MatchString(callee.Name())
+}
