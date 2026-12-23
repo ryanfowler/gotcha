@@ -103,14 +103,7 @@ func sameError(first, second ssa.Value) bool {
 func callBefore(b *ssa.BasicBlock, first *ssa.If) *ssa.Call {
 	for first == nil || b != first.Block() {
 		for _, instr := range slices.Backward(b.Instrs) {
-			call, ok := instr.(*ssa.Call)
-			if !ok {
-				continue
-			}
-			if _, builtin := call.Call.Value.(*ssa.Builtin); builtin {
-				continue
-			}
-			if callee := calleeOf(&call.Call); callee == nil || !logName.MatchString(callee.Name()) {
+			if call, ok := instr.(*ssa.Call); ok && !isLogCall(call) {
 				return call
 			}
 		}

@@ -30,12 +30,24 @@ func Bad() (*os.File, error) {
 	return shared, err
 }
 
-func BadInit(path string) (err error) {
-	once.Do(func() { // want "the next caller of BadInit gets a nil error"
-		shared, err = os.Open(path)
+func BadWork(path string) error {
+	var err error
+	once.Do(func() { // want "the next caller of BadWork gets a nil error"
+		_, err = os.Stat("a")
 		if err != nil {
 			err = errors.Join(err)
 		}
+	})
+	if err != nil {
+		return err
+	}
+	return os.Remove(path)
+}
+
+// GoodPrepare gives no value to its callers. The first caller handles the error.
+func GoodPrepare(path string) (err error) {
+	once.Do(func() {
+		shared, err = os.Open(path)
 	})
 	return err
 }

@@ -21,6 +21,9 @@ import (
 //		once.Do(func() { shared, err = connect() })
 //		return shared, err // the second caller gets nil and nil
 //	}
+//
+// The rule does not report a function that only prepares something and returns the error. Its
+// first caller handles the error, and the later callers get no value that is not ready.
 
 // checkOnceErrors reports a function that gives the error of a sync.Once only to its first
 // caller.
@@ -56,7 +59,6 @@ func (c *checker) checkOnce(fn *ssa.Function, do *ssa.Call) {
 	if testsShared(fn, run) {
 		return
 	}
-	_, isGlobal := engine.ObjectRoot(do.Call.Args[0]).(*ssa.Global)
 	for i, captured := range first.Bindings {
 		variable, ok := captured.(*ssa.Alloc)
 		if !ok {
@@ -76,7 +78,7 @@ func (c *checker) checkOnce(fn *ssa.Function, do *ssa.Call) {
 		if ret == nil || otherWriter(variable, first) {
 			continue
 		}
-		if len(ret.Results) == 1 && isGlobal || returnsShared(ret, run) {
+		if returnsShared(ret, run) || isShared(do.Call.Args[0]) && worksAfter(fn, do, variable) {
 			c.reportOnce(fn, do, stored, ret)
 			return
 		}
@@ -124,6 +126,37 @@ func returnOf(fn *ssa.Function, do *ssa.Call, variable *ssa.Alloc) *ssa.Return {
 		}
 	}
 	return found
+}
+
+// worksAfter reports whether fn does work after the call do if the error in variable is nil.
+// The later callers then do this work also after a failure of the first one.
+func worksAfter(fn *ssa.Function, do *ssa.Call, variable *ssa.Alloc) bool {
+	for _, b := range fn.Blocks {
+		if b == do.Block() || !do.Block().Dominates(b) || !knownNil(b, do, variable) {
+			continue
+		}
+		for _, instr := range b.Instrs {
+			if call, ok := instr.(*ssa.Call); ok && !isLogCall(call) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// knownNil reports whether a check after the call do shows that the error in variable is nil in
+// block b.
+func knownNil(b *ssa.BasicBlock, do *ssa.Call, variable *ssa.Alloc) bool {
+	for from := b.Idom(); from != nil && do.Block().Dominates(from); b, from = from, from.Idom() {
+		f, ok := factAfter(from, b)
+		if !ok || len(b.Preds) != 1 || !f.isNilCheck() || !f.holds {
+			continue
+		}
+		if load, ok := f.x.(*ssa.UnOp); ok && load.X == variable {
+			return true
+		}
+	}
+	return false
 }
 
 // returnsShared reports whether ret also returns a variable that the closure run sets, and that
