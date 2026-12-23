@@ -346,7 +346,7 @@ func replacedBetween(ctx ssa.Value, end, instr ssa.Instruction) bool {
 	return slices.ContainsFunc(instr.Parent().Blocks, func(b *ssa.BasicBlock) bool {
 		return slices.ContainsFunc(b.Instrs, func(between ssa.Instruction) bool {
 			call, ok := between.(*ssa.Call)
-			return ok && between != instr && replaces(&call.Call) && engine.MayPrecede(end, between, nil) && engine.MayPrecede(between, instr, nil)
+			return ok && between != instr && replaces(&call.Call) && (between == end || engine.MayPrecede(end, between, nil)) && engine.MayPrecede(between, instr, nil)
 		})
 	})
 }

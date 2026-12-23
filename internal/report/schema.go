@@ -61,6 +61,8 @@ const (
 	RuleEarlyUse            = "use-before-error-check"
 	RuleAfterCancel         = "use-after-cancel"
 	RuleEndedContext        = "ended-context"
+	RuleReplyAfterError     = "reply-after-error"
+	RuleSpinAfterDone       = "spin-after-done"
 	RuleDeferInLoop         = "defer-in-loop"
 )
 
@@ -229,6 +231,12 @@ var Rules = []RuleInfo{
 	{RuleEndedContext, ModuleLeaks, SeverityError,
 		"Call that gets a context that already ended",
 		"The function knows that the context ended: it received from ctx.Done(), it called the cancel function, or it called Wait of the errgroup that owns the context. It then gives the same context to a call that needs it. The call fails at once with the error \"context canceled\". For example, Shutdown of an HTTP server then does not wait for the active requests. Make a new context for the call, for example with context.WithoutCancel and a timeout.", OnRequest},
+	{RuleReplyAfterError, ModuleLeaks, SeverityError,
+		"Handler that continues after it sends an error",
+		"http.Error and http.Redirect, and the methods of a gin or echo context, do not stop the handler. The handler sends an error or a redirect, and then continues, because a return statement is missing. It then uses the response again: the client gets the text of two responses with the status code of the first one. The handler also does its work for a request that it refused, for example for a user without permission. Add a return statement after the error.", OnRequest},
+	{RuleSpinAfterDone, ModuleLeaks, SeverityError,
+		"Loop that continues after the end of its context, or after the close of its channel",
+		"The channel of ctx.Done() stays ready after the context ended, and a closed channel is always ready. A loop that sees the end of the context, or that a channel is closed, and then does not stop, runs again and again without a pause. It uses a complete CPU, and its goroutine does not end. A frequent cause is a break statement, which stops only the select statement. Return from the function, or stop the loop with a label.", OnRequest},
 	{RuleDeferInLoop, ModuleLeaks, SeverityWarning,
 		"defer statement inside an unbounded loop leaks resources until function returns",
 		"Deferred calls run when the enclosing function returns, not at the end of each loop iteration. In an unbounded loop, each iteration accumulates another deferred call on the stack. Move the loop body into a helper function or release the resource explicitly.", ByDefault},

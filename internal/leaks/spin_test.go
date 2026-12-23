@@ -1,0 +1,344 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// TestSpinAfterDone checks a loop that sees the end of a context and continues.
+func TestSpinAfterDone(t *testing.T) {
+	runRule(t, report.RuleSpinAfterDone, `package p
+
+import (
+	"context"
+	"log"
+	"net/http"
+	"time"
+)
+
+func work(n int) {}
+
+func BadBreak(ctx context.Context, jobs chan int) {
+	for {
+		select {
+		case <-ctx.Done(): // want "the loop sees the end of the context, and then continues"
+			log.Print("stop")
+			break
+		case n := <-jobs:
+			work(n)
+		}
+	}
+}
+
+type server struct {
+	ctx  context.Context
+	jobs chan int
+}
+
+func (s *server) BadField() {
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-s.ctx.Done(): // want "the loop sees the end of the context"
+		case n, ok := <-s.jobs:
+			if !ok {
+				return
+			}
+			work(n)
+		case <-t.C:
+			work(0)
+		}
+	}
+}
+
+func BadRequest(w http.ResponseWriter, r *http.Request, jobs chan int) {
+	for {
+		select {
+		case <-r.Context().Done(): // want "the loop sees the end of the context"
+			continue
+		case n := <-jobs:
+			work(n)
+		}
+	}
+}
+
+func BadDefault(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done(): // want "the loop sees the end of the context"
+			break
+		default:
+			work(1)
+		}
+	}
+}
+
+func BadClosed(quit chan int, jobs chan int) {
+	for {
+		select {
+		case n, ok := <-jobs: // want "the loop sees the close of the channel, and then continues"
+			if !ok {
+				log.Print("closed")
+				continue
+			}
+			work(n)
+		case <-quit:
+			return
+		}
+	}
+}
+
+func BadClosedReceive(jobs chan int) {
+	for {
+		n, ok := <-jobs // want "the loop sees the close of the channel"
+		if ok {
+			work(n)
+		}
+	}
+}
+
+// Correct: the select statement does not use the channel again.
+func GoodClosedNil(quit chan int, jobs chan int) {
+	for {
+		select {
+		case n, ok := <-jobs:
+			if !ok {
+				jobs = nil
+				continue
+			}
+			work(n)
+		case <-quit:
+			return
+		}
+	}
+}
+
+type importer struct{ quit, in chan int }
+
+func (i *importer) stop() {
+	close(i.quit)
+	close(i.in)
+}
+
+// Correct: a different case stops the loop at the same time.
+func (i *importer) GoodTogether() {
+	for {
+		select {
+		case <-i.quit:
+			return
+		case n, ok := <-i.in:
+			if !ok {
+				continue
+			}
+			work(n)
+		}
+	}
+}
+
+type stream interface {
+	Context() context.Context
+	Recv() (int, error)
+}
+
+// Correct: connect makes a new stream.
+func GoodConnect(dial func() stream) {
+	var s stream
+	connect := func(n int) { s = dial() }
+	connect(1)
+	go func() {
+		for {
+			select {
+			case <-s.Context().Done():
+				connect(2)
+			default:
+				s.Recv()
+			}
+		}
+	}()
+}
+
+// Correct: the loop ends when the channels are closed.
+func GoodClosedCount(a, b chan int) {
+	for open := 2; open > 0; {
+		select {
+		case _, ok := <-a:
+			if !ok {
+				open--
+			}
+		case _, ok := <-b:
+			if !ok {
+				return
+			}
+		}
+	}
+}
+
+func GoodReturn(ctx context.Context, jobs chan int) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case n := <-jobs:
+			work(n)
+		}
+	}
+}
+
+func GoodLabel(ctx context.Context, jobs chan int) {
+loop:
+	for {
+		select {
+		case <-ctx.Done():
+			break loop
+		case n := <-jobs:
+			work(n)
+		}
+	}
+}
+
+// Correct: the condition stops the loop.
+func GoodCondition(ctx context.Context, jobs chan int) {
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+		case n := <-jobs:
+			work(n)
+		}
+	}
+}
+
+// Correct: the loop does not look at the channel again.
+func GoodNil(ctx context.Context, jobs chan int) {
+	done := ctx.Done()
+	for {
+		select {
+		case <-done:
+			done = nil
+		case n, ok := <-jobs:
+			if !ok {
+				return
+			}
+			work(n)
+		}
+	}
+}
+
+// Correct: each iteration has a new context.
+func GoodNew(jobs chan int) {
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		select {
+		case <-ctx.Done():
+			log.Print("timeout")
+		case n := <-jobs:
+			work(n)
+		}
+		cancel()
+	}
+}
+
+func (s *server) renew() { s.ctx = context.Background() }
+
+// Correct: the loop gets a new context.
+func (s *server) GoodRenew() {
+	for {
+		select {
+		case <-s.ctx.Done():
+			s.renew()
+		case n := <-s.jobs:
+			work(n)
+		}
+	}
+}
+
+type reader struct{ cancel context.CancelFunc }
+
+func (r *reader) close() { r.cancel() }
+
+// Correct: the end of the first context ends the second one, which stops the loop.
+func GoodSecond(ctx context.Context, jobs chan int) *reader {
+	inner, cancel := context.WithCancel(context.Background())
+	r := &reader{cancel}
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				r.close()
+			case <-inner.Done():
+				return
+			}
+		}
+	}()
+	return r
+}
+
+type holder interface {
+	Context() context.Context
+	Renew()
+}
+
+// Correct: the object gets a new context.
+func GoodHolder(h holder, jobs chan int) {
+	for {
+		select {
+		case <-h.Context().Done():
+			h.Renew()
+		case n := <-jobs:
+			work(n)
+		}
+	}
+}
+
+// Correct: the server stops, and then the other case stops the loop.
+func GoodShutdown(ctx context.Context, srv *http.Server, done chan int) {
+	for {
+		select {
+		case <-ctx.Done():
+			srv.Shutdown(context.Background())
+		case <-done:
+			return
+		}
+	}
+}
+
+// Correct: the call of stop can end the loop.
+func GoodStop(ctx context.Context, stop func(), done chan int) {
+	for {
+		select {
+		case <-ctx.Done():
+			stop()
+		case <-done:
+			return
+		}
+	}
+}
+
+// Correct: the loop waits, and does not run without a pause.
+func GoodPause(ctx context.Context, jobs chan int) {
+	for {
+		select {
+		case <-ctx.Done():
+			time.Sleep(time.Second)
+		case n := <-jobs:
+			work(n)
+		}
+	}
+}
+
+// Correct: the loop ends when the last job is complete.
+func GoodDrain(ctx context.Context, jobs chan int, n int) {
+	for {
+		select {
+		case <-ctx.Done():
+			if n == 0 {
+				return
+			}
+		case <-jobs:
+			n--
+		}
+	}
+}
+`)
+}

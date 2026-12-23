@@ -500,6 +500,13 @@
     "commit": "d1b193ef81573662daefb7d03f52f08eb9f25d11",
     "findings": [
       {
+        "rule": "spin-after-done",
+        "file": "documentation/examples/custom-sd/adapter/adapter.go",
+        "symbol": "(*Adapter).runCustomSD",
+        "code": "case <-ctx.Done():",
+        "why": "The case is empty, so the loop continues after the end of the context, and ctx.Done() is ready each time. The loop uses a complete CPU until the manager closes the channel of the updates."
+      },
+      {
         "rule": "unlocked-access-outlier",
         "file": "cmd/prometheus/main.go",
         "symbol": "(*readyStorage).StartTime:readyStorage.startTimeMargin",
@@ -671,6 +678,13 @@
     "url": "https://github.com/tailscale/tailscale",
     "commit": "5605bf8abe27150a024e00022fe21f28116b3f3e",
     "findings": [
+      {
+        "rule": "reply-after-error",
+        "file": "ipn/ipnlocal/c2n.go",
+        "symbol": "handleC2NSetNetfilterKind",
+        "code": "http.Error(w, \"netfilter kind only settable on linux\", http.StatusNotImplemented)",
+        "why": "A return statement is missing. On a system that is not Linux, the handler sends the status 501, and then changes the preferences and calls WriteHeader again."
+      },
       {
         "rule": "protected-data",
         "file": "cmd/tsidp/tsidp.go",
