@@ -82,6 +82,10 @@ const (
 	RuleUnclosedPipe        = "unclosed-pipe"
 	RuleDrainedReader       = "drained-reader"
 	RuleWaitBeforeReceive   = "wait-before-receive"
+	RuleCopyToEmpty         = "copy-to-empty"
+	RuleAppendAfterZeros    = "append-after-zeros"
+	RuleDecimalFileMode     = "decimal-file-mode"
+	RuleTimeLayout          = "time-layout"
 	RuleTrimCutset          = "trim-cutset"
 	RuleUnitlessDuration    = "unitless-duration"
 	RuleDeferredNilError    = "deferred-nil-error"
@@ -354,6 +358,18 @@ var Rules = []RuleInfo{
 	{RuleTrimCutset, ModuleLeaks, SeverityError,
 		"Set of characters that looks like a prefix or a suffix",
 		"strings.TrimLeft, strings.TrimRight, and the same functions of the package bytes remove all the characters of a set, and not a text. For example, strings.TrimRight(name, \".json\") changes person.json to per. Use strings.TrimPrefix or strings.TrimSuffix.", ByDefault},
+	{RuleTimeLayout, ModuleLeaks, SeverityError,
+		"Time layout with a wrong element",
+		"The elements of a layout are the parts of one fixed time: Mon Jan 2 15:04:05 2006. This layout has an element that means something else, or that means nothing. For example, 03 is the hour of a 12-hour clock, so 15:00 becomes 03:00 if the layout has no PM. Use the elements of the package time, or a constant such as time.DateTime.", OnRequest},
+	{RuleDecimalFileMode, ModuleLeaks, SeverityError,
+		"Decimal number as a file mode",
+		"The digits of a file mode are octal. Without a 0 at the start, 644 is a decimal number, and it is equal to the octal mode 1204. The file then has wrong permissions: for example, the owner cannot read it. Write 0644 or 0o644.", OnRequest},
+	{RuleAppendAfterZeros, ModuleLeaks, SeverityError,
+		"Loop that appends to a slice of empty elements",
+		"make([]T, n) gives a slice with n empty elements, and append adds the new elements after them. The result starts with n empty elements that no code sets. Use make([]T, 0, n), or set the elements by their index.", OnRequest},
+	{RuleCopyToEmpty, ModuleLeaks, SeverityError,
+		"Copy to a slice without elements",
+		"copy copies only as many elements as the shorter slice has. The target has the length 0, so the call copies nothing, although the slice can have a capacity. Use make([]T, len(source)), slices.Clone, or append.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},

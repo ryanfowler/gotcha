@@ -1,0 +1,180 @@
+package leaks
+
+import (
+	"go/constant"
+	"go/token"
+	"go/types"
+	"slices"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// This file finds mistakes with the length of a new slice.
+
+// newSlice returns the instruction that makes the slice v, and the length of the slice, if v is the result of
+// make. The compiler changes a make with constant sizes to a part of a new array.
+func newSlice(v ssa.Value) (made ssa.Instruction, length ssa.Value) {
+	switch x := v.(type) {
+	case *ssa.MakeSlice:
+		return x, x.Len
+	case *ssa.Slice:
+		if array, ok := x.X.(*ssa.Alloc); ok && array.Comment == "makeslice" && x.Low == nil {
+			return x, x.High
+		}
+	}
+	return nil, nil
+}
+
+// checkAppendAfterZeros reports the loops that append to a slice which already has empty elements:
+//
+//	names := make([]string, len(users))
+//	for _, u := range users {
+//		names = append(names, u.Name) // the first names are empty
+//	}
+func (c *checker) checkAppendAfterZeros() {
+	for _, fn := range c.prog.Funcs {
+		if c.skip(fn.Pos()) {
+			continue
+		}
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				v, ok := instr.(ssa.Value)
+				if !ok {
+					continue
+				}
+				made, length := newSlice(v)
+				if made == nil || canWantZeros(v.Type(), length) {
+					continue
+				}
+				if call := onlyAppends(v, made); call != nil {
+					c.reportAppendAfterZeros(fn, made, call)
+				}
+			}
+		}
+	}
+}
+
+// canWantZeros reports whether code often makes a slice of this type and length to keep the empty elements at
+// its start: a buffer with room for a header, or one first element.
+func canWantZeros(t types.Type, length ssa.Value) bool {
+	slice, ok := t.Underlying().(*types.Slice)
+	if !ok {
+		return true
+	}
+	if basic, ok := slice.Elem().Underlying().(*types.Basic); ok && basic.Kind() == types.Uint8 {
+		return true
+	}
+	n, ok := length.(*ssa.Const)
+	return ok && (n.Value == nil || constant.Compare(constant.ToInt(n.Value), token.LEQ, constant.MakeInt64(1)))
+}
+
+// onlyAppends returns a call in a loop that appends to list, if no code sets the elements that list has from
+// the start. It returns nil if there is no such call, or if other code gets the list before the call.
+func onlyAppends(list ssa.Value, made ssa.Instruction) *ssa.Call {
+	var appends []*ssa.Call
+	var others []ssa.Instruction // code that possibly sets elements
+	seen := map[ssa.Value]bool{}
+	var visit func(v ssa.Value) bool
+	visit = func(v ssa.Value) bool {
+		if seen[v] {
+			return true
+		}
+		seen[v] = true
+		for _, ref := range *v.Referrers() {
+			switch x := ref.(type) {
+			case *ssa.DebugRef, *ssa.Return, *ssa.Range:
+			case *ssa.Phi:
+				if !visit(x) {
+					return false
+				}
+			case *ssa.IndexAddr:
+				if !onlyReadsElement(x) {
+					return false
+				}
+			case *ssa.Call:
+				switch {
+				case isBuiltin(&x.Call, "append") && x.Call.Args[0] == v && x.Call.Args[1] != v:
+					appends = append(appends, x)
+					if !visit(x) {
+						return false
+					}
+				case isBuiltin(&x.Call, "len") || isBuiltin(&x.Call, "cap"):
+				default:
+					others = append(others, x)
+				}
+			case *ssa.Slice:
+				return false
+			default:
+				others = append(others, ref)
+			}
+		}
+		return true
+	}
+	if !visit(list) {
+		return nil
+	}
+	for _, call := range appends {
+		// The loop runs the call again and again, but not the code that makes the slice.
+		again := engine.Reaches(call, call, func(instr ssa.Instruction) bool { return instr == made }, nil)
+		if again && !slices.ContainsFunc(others, func(other ssa.Instruction) bool { return engine.Reaches(other, call, never, nil) }) {
+			return call
+		}
+	}
+	return nil
+}
+
+// onlyReadsElement reports whether code only reads the element at addr.
+func onlyReadsElement(addr *ssa.IndexAddr) bool {
+	return !slices.ContainsFunc(*addr.Referrers(), func(ref ssa.Instruction) bool {
+		load, ok := ref.(*ssa.UnOp)
+		_, debug := ref.(*ssa.DebugRef)
+		return !debug && (!ok || load.Op != token.MUL)
+	})
+}
+
+func (c *checker) reportAppendAfterZeros(fn *ssa.Function, made ssa.Instruction, call *ssa.Call) {
+	c.emit(fn, report.RuleAppendAfterZeros, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+		"a loop appends to a slice that already has empty elements",
+		"make at "+c.at(engine.PosOf(made))+" gives a slice with empty elements, and this code adds the new elements after them, so the slice starts with empty elements; use make with the length 0 and a capacity",
+		[]report.Evidence{
+			{Pos: engine.PosOf(made), Label: "the slice gets its empty elements here"},
+			{Pos: call.Pos(), Label: "the loop adds elements after them here", Kind: report.StepConflict},
+		})
+}
+
+// checkEmptyCopies reports the calls of copy whose target has no elements:
+//
+//	out := make([]int, 0, len(in))
+//	copy(out, in) // copies nothing
+func (c *checker) checkEmptyCopies() {
+	for _, fn := range c.prog.Funcs {
+		if c.skip(fn.Pos()) {
+			continue
+		}
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				call, ok := instr.(*ssa.Call)
+				if !ok || !isBuiltin(&call.Call, "copy") || !hasNoElements(call.Call.Args[0]) || hasNoElements(call.Call.Args[1]) {
+					continue
+				}
+				c.emit(fn, report.RuleCopyToEmpty, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+					"copy gets a target without elements",
+					"the target of copy has the length 0, so this call copies nothing; make the target with the length of the source, or use slices.Clone",
+					[]report.Evidence{{Pos: call.Pos(), Label: "the call copies nothing here", Kind: report.StepConflict}})
+			}
+		}
+	}
+}
+
+// hasNoElements reports whether list is always nil or has the length 0.
+func hasNoElements(list ssa.Value) bool {
+	if isNilConst(list) {
+		return true
+	}
+	_, length := newSlice(list)
+	n, ok := length.(*ssa.Const)
+	return ok && n.Value != nil && constant.Sign(n.Value) == 0
+}
