@@ -109,6 +109,16 @@ func GoodRequest(ctx context.Context, req *http.Request) *http.Request {
 	return req
 }
 
+func GoodUnused(s string) string {
+	name := s
+	s = strings.ToLower(s)
+	return name
+}
+
+func _() {
+	strings.TrimSpace("keep the import")
+}
+
 func GoodDelete(list []int, i int) {
 	_ = append(list[:i], list[i+1:]...)
 }

@@ -2,6 +2,7 @@ package leaks
 
 import (
 	"fmt"
+	"go/ast"
 	"go/types"
 	"regexp"
 	"slices"
@@ -19,8 +20,8 @@ import (
 // checkLostResults reports the calls of such functions, and of append.
 func (c *checker) checkLostResults() {
 	for _, fn := range c.prog.Funcs {
-		if c.skip(fn.Pos()) {
-			continue
+		if c.skip(fn.Pos()) || fn.Name() == "_" {
+			continue // code in a function _ only keeps the imports in use
 		}
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
@@ -35,13 +36,31 @@ func (c *checker) checkLostResults() {
 					continue
 				}
 				if callee := calleeOf(&call.Call); callee != nil && !isObserved(call, nil) {
-					if effect := effectOfResult(callee); effect != "" {
+					if effect := effectOfResult(callee); effect != "" && isStatement(call) {
 						c.reportLostResult(fn, call, callee.Name(), effect)
 					}
 				}
 			}
 		}
 	}
+}
+
+// isStatement reports whether the source has call as a statement. If not, the code assigns the result to a
+// variable that no code reads, and this is seldom a defect.
+func isStatement(call *ssa.Call) (found bool) {
+	syntax := call.Parent().Syntax()
+	if syntax == nil {
+		return false
+	}
+	ast.Inspect(syntax, func(n ast.Node) bool {
+		if statement, ok := n.(*ast.ExprStmt); ok {
+			if x, ok := ast.Unparen(statement.X).(*ast.CallExpr); ok && x.Lparen == call.Pos() {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
 }
 
 // isObserved reports whether code uses v for more than another append to the same variable.
