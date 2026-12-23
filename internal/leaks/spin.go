@@ -44,7 +44,7 @@ func (c *checker) checkSpins() {
 				continue
 			}
 			for _, succ := range b.Succs {
-				if e, ok := endSeen(b, succ); ok && !c.staysOpen(e.source) {
+				if e, ok := endSeen(b, succ); ok && !c.staysOpen(e.source) && (!e.closed || !c.ownsOpenChannel(e.source)) {
 					c.checkSpin(fn, succ, e)
 				}
 			}
@@ -58,6 +58,7 @@ type seenEnd struct {
 	source  ssa.Value       // the context, or the channel
 	pos     token.Pos
 	what    string
+	closed  bool // the loop examines if the channel is closed
 	// signal is true if the name of the channel shows its purpose, but the loop does not
 	// examine if the channel is closed.
 	signal bool
@@ -119,7 +120,7 @@ func endSeen(from, to *ssa.BasicBlock) (seenEnd, bool) {
 			return seenEnd{receive: sel, source: ctx, pos: st.Pos, what: "the end of the context"}, true
 		}
 		name := channelName(st.Chan)
-		return seenEnd{sel, contextValue(st.Chan), st.Pos, "the signal of " + name, true}, stopSignal.MatchString(name) && ignoresSignal(to, sel)
+		return seenEnd{receive: sel, source: contextValue(st.Chan), pos: st.Pos, what: "the signal of " + name, signal: true}, stopSignal.MatchString(name) && ignoresSignal(to, sel)
 	}
 	f, ok := factAfter(from, to)
 	if !ok || f.y != nil || f.holds {
@@ -129,7 +130,7 @@ func endSeen(from, to *ssa.BasicBlock) (seenEnd, bool) {
 	if !ok || received.Index != 1 {
 		return seenEnd{}, false
 	}
-	end := seenEnd{what: "the close of the channel"}
+	end := seenEnd{what: "the close of the channel", closed: true}
 	switch x := received.Tuple.(type) {
 	case *ssa.UnOp:
 		if x.Op != token.ARROW {
@@ -146,6 +147,38 @@ func endSeen(from, to *ssa.BasicBlock) (seenEnd, bool) {
 		}
 	}
 	return seenEnd{}, false
+}
+
+// ownsOpenChannel reports whether this package makes the channel ch, and closes no channel with
+// the same type of elements. A loop then examines if ch is closed only as a precaution.
+func (c *checker) ownsOpenChannel(ch ssa.Value) bool {
+	load, isLoad := ch.(*ssa.UnOp)
+	made := false
+	for _, fn := range c.prog.Funcs {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				switch x := instr.(type) {
+				case *ssa.MakeChan:
+					made = made || sameElements(x, ch) && (x == ch || slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool {
+						store, ok := ref.(*ssa.Store)
+						return ok && store.Val == x && isLoad && sameStorage(store.Addr, load.X)
+					}))
+				case ssa.CallInstruction:
+					if builtin, ok := x.Common().Value.(*ssa.Builtin); ok && builtin.Name() == "close" && sameElements(x.Common().Args[0], ch) {
+						return false
+					}
+				}
+			}
+		}
+	}
+	return made
+}
+
+// sameElements reports whether a and b are channels with the same type of elements.
+func sameElements(a, b ssa.Value) bool {
+	x, ok := a.Type().Underlying().(*types.Chan)
+	y, ok2 := b.Type().Underlying().(*types.Chan)
+	return ok && ok2 && types.Identical(x.Elem(), y.Elem())
 }
 
 // contextOfDone returns the context whose method Done gives ch, or nil.
@@ -295,16 +328,20 @@ func endsWith(ch, ctx ssa.Value) bool {
 func sameChannel(a, b ssa.Value) bool {
 	x, isLoad := a.(*ssa.UnOp)
 	y, isLoad2 := b.(*ssa.UnOp)
-	if isLoad && isLoad2 {
-		f, ok := x.X.(*ssa.FieldAddr)
-		g, ok2 := y.X.(*ssa.FieldAddr)
-		if ok && ok2 {
-			v, ok := engine.FieldVar(f)
-			w, ok2 := engine.FieldVar(g)
-			return ok && ok2 && v == w
-		}
+	return isLoad && isLoad2 && sameStorage(x.X, y.X) || sameOrigin(a, b)
+}
+
+// sameStorage reports whether the addresses a and b are those of one variable, or of one field
+// of a type. The objects can be different.
+func sameStorage(a, b ssa.Value) bool {
+	f, ok := a.(*ssa.FieldAddr)
+	g, ok2 := b.(*ssa.FieldAddr)
+	if !ok || !ok2 {
+		return a == b
 	}
-	return sameOrigin(a, b)
+	v, ok := engine.FieldVar(f)
+	w, ok2 := engine.FieldVar(g)
+	return ok && ok2 && v == w
 }
 
 // endsByName matches the names of functions that do not return, that wait, or that stop an

@@ -533,5 +533,47 @@ func GoodSignal(stopCh <-chan struct{}, jobs chan int) {
 		}
 	}
 }
+
+type hub struct {
+	Tasks chan func()
+	Lines chan []string
+}
+
+func newHub(start func(chan func())) *hub {
+	s := &hub{Tasks: make(chan func()), Lines: make(chan []string)}
+	start(s.Tasks)
+	return s
+}
+
+func (s *hub) stop() { close(s.Lines) }
+
+// Correct: the package makes the channel, and does not close it.
+func (s *hub) goodTasks(jobs chan int) {
+	for {
+		select {
+		case task, ok := <-s.Tasks:
+			if !ok {
+				continue
+			}
+			task()
+		case n := <-jobs:
+			work(n)
+		}
+	}
+}
+
+func (s *hub) badLines(jobs chan int) {
+	for {
+		select {
+		case line, ok := <-s.Lines: // want "the close of the channel"
+			if !ok {
+				continue
+			}
+			log.Println(line[0])
+		case n := <-jobs:
+			work(n)
+		}
+	}
+}
 `)
 }
