@@ -97,6 +97,13 @@ func GoodWatch(run func(context.Context), gone chan struct{}) {
 	run(ctx)
 }
 
+func (s *server) BadAgain(ctx context.Context) {
+	sub, cancel := context.WithCancel(ctx)
+	defer cancel()
+	s.http.Shutdown(sub) // want "the goroutine that starts at"
+	go s.BadAgain(sub)
+}
+
 // GoodAgain starts itself again with the context of its caller.
 func (s *server) GoodAgain(ctx context.Context) {
 	sub, cancel := context.WithCancel(ctx)

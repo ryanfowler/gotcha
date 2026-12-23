@@ -54,12 +54,15 @@ func (c *checker) checkCanceledGoroutines() {
 // call made gives, and cancel ends the context when fn returns.
 func (c *checker) checkCanceledGoroutine(fn *ssa.Function, start *ssa.Go, made *ssa.Call, cancel *ssa.Defer) {
 	callee := start.Call.StaticCallee()
-	if endsAfter(start) == nil || !returnsAtOnce(start) || callee == fn { // each run of fn makes its own context
+	if endsAfter(start) == nil || !returnsAtOnce(start) {
 		return
 	}
 	u := requestUses{parts: make(map[ssa.Value]requestPart), seen: make(map[*ssa.Function]bool)}
 	for _, ref := range *made.Referrers() {
 		if ctx, ok := ref.(*ssa.Extract); ok && ctx.Index == 0 {
+			if callee == fn && !slices.Contains(start.Call.Args, ssa.Value(ctx)) {
+				return // each run of fn makes its own context
+			}
 			u.parts[ctx] = requestCtx
 		}
 	}

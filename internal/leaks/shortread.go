@@ -143,7 +143,10 @@ func nameOf(v ssa.Value) string {
 	case *ssa.Parameter:
 		return v.Name()
 	case *ssa.Global:
-		return v.String()
+		if v.Pkg != nil && v.Pkg.Pkg.Name() == "rand" {
+			return "rand." + v.Name()
+		}
+		return v.Name()
 	case *ssa.UnOp:
 		if field, ok := v.X.(*ssa.FieldAddr); ok {
 			if f, ok := engine.FieldVar(field); ok {
@@ -198,15 +201,15 @@ func useOfRest(read *ssa.Call) token.Pos {
 			return token.NoPos
 		}
 	}
-	if atMostOne(args[len(args)-1]) || isBuffered(made) {
+	if atMostOne(args[len(args)-1]) || isBuffered(made, read) {
 		return token.NoPos
 	}
 	return usedAfter(made, made.(ssa.Instruction), read, map[ssa.Value]bool{})
 }
 
-// isBuffered reports whether a buffer has the length that the method Buffered of a bufio.Reader
-// gives. A read gives all of this data.
-func isBuffered(made ssa.Value) bool {
+// isBuffered reports whether a buffer has the length that the method Buffered of the
+// bufio.Reader of a read gives. The read gives all of this data.
+func isBuffered(made ssa.Value, read *ssa.Call) bool {
 	buffer, ok := made.(*ssa.MakeSlice)
 	if !ok {
 		return false
@@ -216,7 +219,8 @@ func isBuffered(made ssa.Value) bool {
 		return false
 	}
 	callee := calleeOf(&size.Call)
-	return callee != nil && callee.FullName() == "(*bufio.Reader).Buffered"
+	return callee != nil && callee.FullName() == "(*bufio.Reader).Buffered" &&
+		sameOrigin(origin(receiverOf(&size.Call)), origin(receiverOf(&read.Call)))
 }
 
 // atMostOne reports whether a slice has a constant length of 0 or 1.

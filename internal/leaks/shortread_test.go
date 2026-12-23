@@ -197,6 +197,12 @@ func GoodBuffered(r *bufio.Reader) []byte {
 	return buf
 }
 
+func BadBuffered(r *bufio.Reader, conn net.Conn) uint64 {
+	buf := make([]byte, r.Buffered())
+	conn.Read(buf) // want "can fill only a part of the buffer"
+	return binary.BigEndian.Uint64(buf)
+}
+
 func GoodBefore(conn net.Conn) {
 	buf := make([]byte, 8)
 	copy(buf, "request")
