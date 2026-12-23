@@ -227,5 +227,16 @@ func GoodCopyAll(r io.Reader) []byte {
 	}
 	return buf.Bytes()
 }
+
+func BadEarlyReturn(early bool, data []byte) *bytes.Buffer {
+	var buf bytes.Buffer
+	w := gzip.NewWriter(&buf)
+	w.Write(data)
+	if early {
+		return &buf // want "because the code does not call Close"
+	}
+	defer w.Close()
+	return &buf
+}
 `)
 }

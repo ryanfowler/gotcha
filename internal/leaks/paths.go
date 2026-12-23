@@ -473,13 +473,22 @@ func (f fact) statusTest() (statusTest, bool) {
 // name shows a sentinel of another package. A variable of this package must also get its
 // value in its declaration, because a variable without a value is nil.
 func sentinelError(v ssa.Value) *ssa.Global {
+	global := errorGlobal(v)
+	if global == nil || !strings.HasPrefix(strings.ToLower(global.Name()), "err") && global.Name() != "EOF" {
+		return nil
+	}
+	return global
+}
+
+// errorGlobal returns the package variable of type error that v is loaded from, or nil. It
+// ignores a variable of the same package that has no value in its declaration.
+func errorGlobal(v ssa.Value) *ssa.Global {
 	load, ok := v.(*ssa.UnOp)
 	if !ok || load.Op != token.MUL || !types.Identical(load.Type(), types.Universe.Lookup("error").Type()) {
 		return nil
 	}
 	global, _ := load.X.(*ssa.Global)
-	if global == nil || !strings.HasPrefix(strings.ToLower(global.Name()), "err") && global.Name() != "EOF" ||
-		global.Pkg == load.Parent().Pkg && !declaredWithValue(global) {
+	if global == nil || global.Pkg == load.Parent().Pkg && !declaredWithValue(global) {
 		return nil
 	}
 	return global

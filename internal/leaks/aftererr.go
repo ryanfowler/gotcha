@@ -119,19 +119,20 @@ func failedSteps(err ssa.Value) []failedStep {
 		for _, ref := range *v.Referrers() {
 			var test ssa.Value
 			var target string
+			same := true // whether test is true for the target
 			switch x := ref.(type) {
 			case *ssa.Call:
 				if callee := calleeOf(&x.Call); callee != nil && len(x.Call.Args) > 0 && x.Call.Args[0] == v && examinesOneError[callee.FullName()] {
 					test, target = x, targetOf(callee.FullName(), x.Call.Args[1:])
 				}
 			case *ssa.BinOp:
-				if x.Op == token.EQL && !isNilConst(x.X) && !isNilConst(x.Y) {
-					test, target = x, targetOf("errors.Is", []ssa.Value{x.X, x.Y})
+				if x.Op == token.EQL || x.Op == token.NEQ {
+					test, target, same = x, targetOf("==", []ssa.Value{x.X, x.Y}), x.Op == token.EQL
 				}
 			}
-			if test != nil {
+			if target != "" {
 				for _, match := range []bool{false, true} {
-					for _, e := range boolEdges(test, match) {
+					for _, e := range boolEdges(test, match == same) {
 						steps = append(steps, failedStep{e, true, match, target})
 					}
 				}
@@ -141,8 +142,10 @@ func failedSteps(err ssa.Value) []failedStep {
 	return steps
 }
 
-// targetOf returns a name for the error that a check looks for. args can also have the error that
-// the code examines.
+// targetOf returns a name for the error that a check looks for, or "" if it is not known. The
+// error can then also be nil, as in err == want. args can also have the error that the code
+// examines. Two packages usually have the same name for the same error, so the name is without the
+// package.
 func targetOf(check string, args []ssa.Value) string {
 	switch check {
 	case "os.IsNotExist":
@@ -151,13 +154,15 @@ func targetOf(check string, args []ssa.Value) string {
 		return "ErrExist"
 	case "os.IsPermission":
 		return "ErrPermission"
+	case "os.IsTimeout":
+		return "ErrDeadlineExceeded"
 	}
 	for _, arg := range args {
-		if global := sentinelError(arg); global != nil {
+		if global := errorGlobal(arg); global != nil {
 			return global.Name()
 		}
 	}
-	return check
+	return ""
 }
 
 // examinesOneError holds the functions that report whether an error is a given one.

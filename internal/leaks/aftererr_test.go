@@ -10,6 +10,7 @@ func TestUseAfterError(t *testing.T) {
 	runRule(t, report.RuleUseAfterError, `package p
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -24,7 +25,7 @@ func BadLog(url string) ([]byte, error) {
 	if err != nil {
 		log.Println(err)
 	}
-	defer resp.Body.Close() // want "the response from Get is nil if the call fails, and this code then panics; this code also runs if the check at p.go:15 finds an error"
+	defer resp.Body.Close() // want "the response from Get is nil if the call fails, and this code then panics; this code also runs if the check at p.go:16 finds an error"
 	return io.ReadAll(resp.Body)
 }
 
@@ -33,7 +34,7 @@ func BadExists(name string) bool {
 	if os.IsNotExist(err) {
 		return false
 	}
-	return !info.IsDir() // want "the file information from Stat is nil if the call fails, and this code then panics; the check at p.go:24 is for only one error"
+	return !info.IsDir() // want "the file information from Stat is nil if the call fails, and this code then panics; the check at p.go:25 is for only one error"
 }
 
 func BadExistsNew(name string) bool {
@@ -122,6 +123,48 @@ func GoodBoth(name string) (bool, error) {
 	}
 	if err != nil {
 		return false, err
+	}
+	return info.IsDir(), nil
+}
+
+func GoodNotEqual(name string) (bool, error) {
+	info, err := os.Stat(name)
+	if err != nil && err != os.ErrNotExist {
+		return false, err
+	}
+	if err == os.ErrNotExist {
+		return false, nil
+	}
+	return info.IsDir(), nil
+}
+
+func BadNotEqual(name string) (bool, error) {
+	info, err := os.Stat(name)
+	if err != os.ErrNotExist {
+		return false, err
+	}
+	return info.IsDir(), nil // want "for only one error"
+}
+
+func BadTwoErrors(db *sql.DB) error {
+	rows, err := db.Query("SELECT 1")
+	if err != nil && !errors.Is(err, context.Canceled) {
+		return err
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return nil
+	}
+	return rows.Close() // want "for only one error"
+}
+
+// GoodWant has an error that is possibly nil.
+func GoodWant(name string, want error) (bool, error) {
+	info, err := os.Stat(name)
+	if err != want {
+		return false, err
+	}
+	if want != nil {
+		return false, nil
 	}
 	return info.IsDir(), nil
 }
