@@ -72,7 +72,8 @@ func (c *checker) losesElements(call *ssa.Call) bool {
 	if sharesMemory(list) || isObserved(call, nil) || isAppended(list) {
 		return false
 	}
-	return (fromOutside(list) || isError(call.Type().Underlying().(*types.Slice).Elem())) && !c.isBlank(call)
+	t, ok := call.Type().Underlying().(*types.Slice)
+	return ok && (fromOutside(list) || isError(t.Elem())) && !c.isBlank(call)
 }
 
 // fromOutside reports whether a different variable also holds list: the list is a parameter, a field, or an
@@ -126,14 +127,19 @@ func (c *checker) isBlank(call *ssa.Call) (found bool) {
 //	event.Msg(text)
 func changesEvent(call *ssa.Call) bool {
 	var event ssa.Value = call
+	var next ssa.Instruction // the call that uses event
 	for range engine.MaxSteps {
 		method, ok := event.(*ssa.Call)
 		if !ok {
 			return true // for example a parameter
 		}
-		if event != call && len(*method.Referrers()) > 1 {
+		if event != call && slices.ContainsFunc(*method.Referrers(), func(ref ssa.Instruction) bool {
+			_, debug := ref.(*ssa.DebugRef)
+			return !debug && ref != next
+		}) {
 			return true
 		}
+		next = method
 		recv := method.Call.Signature().Recv()
 		if recv == nil || !strings.HasSuffix(types.TypeString(recv.Type(), nil), "zerolog.Event") {
 			return false
@@ -196,7 +202,7 @@ var newValues = []struct {
 	{regexp.MustCompile(`^sort\.Reverse$`), "it gives a new order and does not sort; call sort.Sort with the result"},
 	{regexp.MustCompile(`^errors\.(New|Join)$|^fmt\.Errorf$|^github\.com/pkg/errors\.(New|Errorf|Wrapf?|WithMessagef?|WithStack)$`), "it only makes an error, so the caller does not see the failure; return the error"},
 	{regexp.MustCompile(`^\(\*?log/slog\.Logger\)\.With(Group)?$|^log/slog\.With$|^\(\*go\.uber\.org/zap\.(Sugared)?Logger\)\.(With|Named|WithOptions)$`), "it gives a new logger and does not change the old one, so the log has no such fields; assign the result"},
-	{regexp.MustCompile(`^(\(\*)?github\.com/sirupsen/logrus(\.(Logger|Entry)\))?\.With(Field|Fields|Error|Context|Time)$`), "it only makes a log entry and does not write it; call a method such as Error or Info of the result"},
+	{regexp.MustCompile(`^(github\.com/sirupsen/logrus|\(\*github\.com/sirupsen/logrus\.(Logger|Entry)\))\.With(Field|Fields|Error|Context|Time)$`), "it only makes a log entry and does not write it; call a method such as Error or Info of the result"},
 	{regexp.MustCompile(`^\(\*github\.com/rs/zerolog\.Event\)\.|^\(\*?github\.com/rs/zerolog\.Logger\)\.(Trace|Debug|Info|Warn|Error|Err|Fatal|Panic|Log|WithLevel)$|^github\.com/rs/zerolog/log\.(Trace|Debug|Info|Warn|Error|Err|Fatal|Panic|Log|WithLevel)$`), "it only makes a log event and does not write it; call Msg or Send of the result"},
 	{regexp.MustCompile(`^\(github\.com/Masterminds/squirrel\.\w+Builder\)\.`), "it gives a new query and does not change the old one, so the query has no such part; assign the result"},
 	{regexp.MustCompile(`^\(github\.com/shopspring/decimal\.Decimal\)\.(Add|Sub|Mul|Div|DivRound|Mod|Neg|Abs|Round|RoundBank|RoundUp|RoundDown|Truncate|Floor|Ceil)$`), "it gives a new number and does not change the old one; assign the result"},

@@ -76,6 +76,42 @@ func BadCaptured(s span) (err error) {
 	return err
 }
 
+var errClosed = errors.New("closed")
+
+func BadConstant(s span, closed bool) (err error) {
+	defer s.End(err) // want "always nil"
+	if closed {
+		err = errClosed
+	}
+	return err
+}
+
+func BadLoop(names []string, s span) {
+	for range names {
+		func() {
+			var err error
+			defer s.End(err) // want "always nil"
+			err = work()
+			log.Println(err)
+		}()
+	}
+}
+
+func GoodOtherBranch(s span, ok bool) (err error) {
+	if ok {
+		defer s.End(err)
+		return nil
+	}
+	err = work()
+	return err
+}
+
+func GoodNotCalled(s span) (func(), error) {
+	var err error
+	defer s.End(err)
+	return func() { err = work() }, nil
+}
+
 func GoodLiteral(s span) (err error) {
 	defer func() { s.End(err) }()
 	err = work()

@@ -60,7 +60,7 @@ func (c *checker) checkDeferredArgument(fn *ssa.Function, deferred *ssa.Defer) {
 		if value == nil || !isNilAt(value, deferred) {
 			continue
 		}
-		if later := c.laterError(fn.Syntax(), statement, variable); later.IsValid() {
+		if later := c.laterError(deferred, statement, variable); later.IsValid() {
 			c.reportDeferredArgument(fn, deferred, id, later)
 			return
 		}
@@ -144,10 +144,14 @@ func isNilAt(v ssa.Value, instr ssa.Instruction) bool {
 }
 
 // laterError returns the position of the first code after a defer statement that gives variable a new
-// value, which is not nil. It returns token.NoPos if there is no such code.
-func (c *checker) laterError(function ast.Node, statement *ast.DeferStmt, variable *types.Var) token.Pos {
-	later := token.NoPos
+// value, which is not nil. It returns token.NoPos if there is no such code. It ignores the code of function
+// literals, because it is not certain that they run.
+func (c *checker) laterError(deferred *ssa.Defer, statement *ast.DeferStmt, variable *types.Var) token.Pos {
+	function, later := deferred.Parent().Syntax(), token.NoPos
 	ast.Inspect(function, func(n ast.Node) bool {
+		if _, ok := n.(*ast.FuncLit); ok && n != function {
+			return false
+		}
 		assign, ok := n.(*ast.AssignStmt)
 		if !ok || assign.Pos() < statement.End() || later.IsValid() {
 			return !later.IsValid()
@@ -157,13 +161,22 @@ func (c *checker) laterError(function ast.Node, statement *ast.DeferStmt, variab
 			if !ok || c.pass.TypesInfo.ObjectOf(id) != variable {
 				continue
 			}
-			if len(assign.Rhs) != len(assign.Lhs) || !c.pass.TypesInfo.Types[assign.Rhs[i]].IsNil() {
+			if (len(assign.Rhs) != len(assign.Lhs) || !c.pass.TypesInfo.Types[assign.Rhs[i]].IsNil()) && runsAfter(assign, deferred) {
 				later = assign.Pos()
 			}
 		}
 		return true
 	})
 	return later
+}
+
+// runsAfter reports whether code of the statement n can run after instr in the same call of the function.
+func runsAfter(n ast.Node, instr ssa.Instruction) bool {
+	return slices.ContainsFunc(instr.Parent().Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(other ssa.Instruction) bool {
+			return n.Pos() <= other.Pos() && other.Pos() < n.End() && engine.Reaches(instr, other, never, nil)
+		})
+	})
 }
 
 func (c *checker) reportDeferredArgument(fn *ssa.Function, deferred *ssa.Defer, id *ast.Ident, later token.Pos) {

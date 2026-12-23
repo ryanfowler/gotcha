@@ -341,7 +341,7 @@ var Rules = []RuleInfo{
 		"Write to a field of a copy",
 		"The variable of a range loop, the result of a map lookup, and a receiver that is not a pointer are copies of a struct. The code writes a field of the copy, and no code reads the copy after that. The element, the map, or the object of the caller keeps the old value, so the change is lost. Write to the element itself, as in items[i].done = true, store the copy again, or use a pointer.", OnRequest},
 	{RuleLostResult, ModuleLeaks, SeverityError,
-		"Result of a function that only makes a new value, without a use",
+		"Unused result of a function that only makes a new value",
 		"The function does not change its input. It gives a new value, and this code drops the value, so the call has no effect. Examples are req.WithContext(ctx), t.Add(d), an append whose result no code reads, and a zerolog event without Msg or Send. Use the result: assign it, return it, or call the function that completes the work.", OnRequest},
 	{RuleDeferredNilError, ModuleLeaks, SeverityError,
 		"Deferred call that gets the error too early, so the error is always nil",
