@@ -165,6 +165,7 @@ packages.
 | `spin-after-done` (opt-in) | `leaks` | A loop that receives from `ctx.Done()` in a `select` statement and does not stop, for example because `break` stops only the `select` statement. Also a loop that sees that a channel is closed, and continues to receive from it. The loop then runs without a pause |
 | `busy-wait` (opt-in) | `leaks` | A loop that waits for a different goroutine and does not pause, for example a `select` statement with an empty `default` case in a `for` loop. The loop uses a complete CPU |
 | `unclosed-pipe` (opt-in) | `leaks` | A goroutine that writes to a pipe of `io.Pipe` and can return without closing it. The reader then waits forever |
+| `drained-reader` (opt-in) | `leaks` | A second read of a stream that the code read before, such as a decode of `r.Body` after `io.ReadAll(r.Body)`, or a loop that sends the same `bytes.Reader` with each request. The second read gets no data. It knows `net/http` and gin |
 | `outside-transaction` | `leaks` | A write through the database while a transaction of the same database is open. The write stays after a rollback, and it can wait forever for a lock or a connection. The rule knows `database/sql`, sqlx, pgx, and gorm |
 | `defer-in-loop` | `leaks` | A `defer` statement inside an unbounded loop (`for {}`, `for range ch`, `for rows.Next()`, `for sc.Scan()`, or `for ctx.Err() == nil`) that accumulates deferred calls |
 

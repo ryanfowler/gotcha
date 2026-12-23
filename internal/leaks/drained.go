@@ -1,0 +1,291 @@
+package leaks
+
+import (
+	"fmt"
+	"go/token"
+	"slices"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// A stream gives its data only one time. A second read of the same stream gets nothing:
+//
+//	data, err := io.ReadAll(r.Body)
+//	...
+//	err = json.NewDecoder(r.Body).Decode(&request) // always io.EOF
+//
+// This also occurs in a loop that sends the same reader again:
+//
+//	body := bytes.NewReader(data)
+//	for range 3 {
+//		resp, err := http.Post(url, "application/json", body) // the second request is empty
+//	}
+
+// stream names a stream: the body of a request or a response, or a reader of data in memory.
+type stream struct {
+	of   ssa.Value // the request, its context, the response, or the reader
+	body bool      // the stream is the body of the value
+}
+
+// streamRead is a call that reads a stream, usually to its end.
+type streamRead struct {
+	call   *ssa.Call
+	stream stream
+	// drops is true if the code does not use the data. Such a read is correct at the end of a stream.
+	drops bool
+	// decoder is the decoder that reads the stream, or nil. It keeps the data that it does not use.
+	decoder ssa.Value
+}
+
+// checkDrained reports a read of a stream that the code read before.
+func (c *checker) checkDrained() {
+	for _, fn := range c.prog.Funcs {
+		if c.skip(fn.Pos()) {
+			continue
+		}
+		var reads []streamRead
+		for _, b := range fn.Blocks {
+			if unreachableBlock(b) {
+				continue
+			}
+			for _, instr := range b.Instrs {
+				if call, ok := instr.(*ssa.Call); ok {
+					if read, ok := streamReadOf(call); ok {
+						reads = append(reads, read)
+					}
+				}
+			}
+		}
+		for _, again := range reads {
+			if again.drops {
+				continue
+			}
+			i := slices.IndexFunc(reads, func(first streamRead) bool {
+				return first.stream == again.stream && (first.decoder == nil || first.decoder != again.decoder) &&
+					engine.Reaches(first.call, again.call, first.stream.isNewAt, nil)
+			})
+			if i >= 0 {
+				c.reportDrained(fn, reads[i], again)
+			}
+		}
+	}
+}
+
+// readsArgument holds the functions that read the stream in the argument with the given index. The
+// receiver of a method is argument 0. A function that makes or sends a request reads its body.
+var readsArgument = map[string]int{
+	"io.ReadAll":                                         0,
+	"io/ioutil.ReadAll":                                  0,
+	"io.Copy":                                            1,
+	"(*bytes.Buffer).ReadFrom":                           1,
+	"(*encoding/json.Decoder).Decode":                    0,
+	"(*encoding/xml.Decoder).Decode":                     0,
+	"net/http.NewRequest":                                2,
+	"net/http.NewRequestWithContext":                     3,
+	"net/http.Post":                                      2,
+	"(*net/http.Client).Post":                            3,
+	"(*github.com/gin-gonic/gin.Context).BindJSON":       0,
+	"(*github.com/gin-gonic/gin.Context).ShouldBindJSON": 0,
+	"(*github.com/gin-gonic/gin.Context).GetRawData":     0,
+}
+
+const ginContext = "github.com/gin-gonic/gin.Context"
+
+// streamReadOf returns the read of a stream by call.
+func streamReadOf(call *ssa.Call) (streamRead, bool) {
+	callee := call.Call.StaticCallee()
+	if callee == nil {
+		return streamRead{}, false
+	}
+	i, ok := readsArgument[callee.String()]
+	if !ok || i >= len(call.Call.Args) {
+		return streamRead{}, false
+	}
+	read := streamRead{call: call}
+	from := madeFrom(call.Call.Args[i])
+	if made, ok := from.(*ssa.Call); ok && callee.Name() == "Decode" {
+		maker := made.Call.StaticCallee()
+		if maker == nil || maker.Name() != "NewDecoder" || len(made.Call.Args) != 1 {
+			return streamRead{}, false
+		}
+		read.decoder, from = made, made.Call.Args[0]
+	}
+	switch callee.String() {
+	case "io.ReadAll", "io/ioutil.ReadAll":
+		read.drops = !isRead(acquired(call).value)
+	case "io.Copy":
+		read.drops = isDiscard(call.Call.Args[0])
+	}
+	if typeName(from.Type()) == ginContext {
+		read.stream = stream{from, true}
+		return read, true
+	}
+	read.stream, ok = streamOf(from)
+	return read, ok
+}
+
+// isDiscard reports whether v is io.Discard.
+func isDiscard(v ssa.Value) bool {
+	load, ok := v.(*ssa.UnOp)
+	if !ok {
+		return false
+	}
+	global, ok := load.X.(*ssa.Global)
+	return ok && global.Name() == "Discard"
+}
+
+// streamOf returns the stream that the reader v reads.
+func streamOf(v ssa.Value) (stream, bool) {
+	v = madeFrom(v)
+	switch x := v.(type) {
+	case *ssa.Call:
+		switch callee := x.Call.StaticCallee(); {
+		case callee == nil:
+		case callee.String() == "io.NopCloser", callee.String() == "io/ioutil.NopCloser", callee.String() == "bufio.NewReader":
+			return streamOf(x.Call.Args[0])
+		case callee.String() == "net/http.MaxBytesReader":
+			return streamOf(x.Call.Args[1])
+		case inMemory(x) && onlyStreamReads(x):
+			return stream{of: x}, true
+		}
+	case *ssa.Phi: // for example, nil or a reader
+		for _, e := range x.Edges {
+			if made, ok := madeFrom(e).(*ssa.Call); ok && inMemory(made) {
+				return stream{of: x}, onlyStreamReads(x)
+			}
+		}
+	case *ssa.UnOp:
+		if addr, ok := x.X.(*ssa.FieldAddr); ok && isBody(addr) {
+			return stream{bodyOwner(addr.X), true}, true
+		}
+	}
+	return stream{}, false
+}
+
+// inMemory reports whether call makes a reader of data in memory.
+func inMemory(call *ssa.Call) bool {
+	callee := call.Call.StaticCallee()
+	if callee == nil {
+		return false
+	}
+	switch callee.String() {
+	case "bytes.NewReader", "bytes.NewBuffer", "bytes.NewBufferString", "strings.NewReader":
+		return !isNilConst(call.Call.Args[0])
+	}
+	return false
+}
+
+// onlyStreamReads reports whether the function gives the reader only to calls that read it to its
+// end. Other code can fill it again, or go back to its start.
+func onlyStreamReads(reader ssa.Value) bool {
+	return !slices.ContainsFunc(*reader.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.DebugRef:
+			return false
+		case *ssa.MakeInterface:
+			return !onlyStreamReads(x)
+		case *ssa.ChangeInterface:
+			return !onlyStreamReads(x)
+		case *ssa.Call:
+			callee := x.Call.StaticCallee()
+			if callee == nil {
+				return true
+			}
+			if i, ok := readsArgument[callee.String()]; ok {
+				return x.Call.Args[i] != reader
+			}
+			switch callee.String() {
+			case "io.NopCloser", "io/ioutil.NopCloser", "bufio.NewReader", "encoding/json.NewDecoder", "encoding/xml.NewDecoder",
+				"(*bytes.Reader).Len", "(*bytes.Buffer).Len", "(*strings.Reader).Len":
+				return false
+			}
+		}
+		return true
+	})
+}
+
+// isBody reports whether addr is the field Body of a request or a response.
+func isBody(addr *ssa.FieldAddr) bool {
+	field, ok := engine.FieldVar(addr)
+	if !ok || field.Name() != "Body" {
+		return false
+	}
+	kind := typeName(addr.X.Type())
+	return kind == "net/http.Request" || kind == "net/http.Response"
+}
+
+// bodyOwner returns the value that names a request or a response. For the request of a gin.Context,
+// it is the context.
+func bodyOwner(v ssa.Value) ssa.Value {
+	v = origin(v)
+	if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
+		if addr, ok := load.X.(*ssa.FieldAddr); ok && typeName(addr.X.Type()) == ginContext {
+			return origin(addr.X)
+		}
+	}
+	return v
+}
+
+// isNewAt reports whether the stream can have new data after instr: instr makes its value, or
+// stores a new body, or is a call that can do this.
+func (s stream) isNewAt(instr ssa.Instruction) bool {
+	if made, ok := s.of.(ssa.Instruction); ok && made == instr {
+		return true
+	}
+	if !s.body {
+		return false
+	}
+	switch x := instr.(type) {
+	case *ssa.Store:
+		addr, ok := x.Addr.(*ssa.FieldAddr)
+		return ok && (isBody(addr) && bodyOwner(addr.X) == s.of || typeName(addr.X.Type()) == ginContext && origin(addr.X) == s.of)
+	case ssa.CallInstruction:
+		call := x.Common()
+		if callee := call.StaticCallee(); callee != nil && keepsBody(callee) {
+			return false
+		}
+		return call.IsInvoke() && bodyOwner(call.Value) == s.of ||
+			slices.ContainsFunc(call.Args, func(arg ssa.Value) bool { return bodyOwner(madeFrom(arg)) == s.of })
+	case *ssa.MakeClosure:
+		return slices.ContainsFunc(x.Bindings, func(bound ssa.Value) bool {
+			value, ok := engine.SoleValue(bound)
+			return ok && bodyOwner(value) == s.of
+		})
+	}
+	return false
+}
+
+// keepsBody reports whether fn is a function of net/http or gin that does not store a new body.
+func keepsBody(fn *ssa.Function) bool {
+	if fn.Pkg == nil || fn.Signature.Recv() == nil {
+		return false
+	}
+	switch typeName(fn.Signature.Recv().Type()) {
+	case "net/http.Request", "net/http.Response":
+		return true
+	case ginContext:
+		return fn.Name() != "Next"
+	}
+	return false
+}
+
+func (c *checker) reportDrained(fn *ssa.Function, first, again streamRead) {
+	what, fix := "the reader", "make a new reader for each use"
+	if first.stream.body {
+		what, fix = "the body", "keep the data of the first read, or store a new reader in Body"
+	}
+	when := "the code already read " + what + " at " + c.at(first.call.Pos())
+	if first.call == again.call {
+		when = "the previous iteration of the loop already read " + what
+	}
+	c.emit(fn, report.RuleDrainedReader, again.call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+		"the code reads a stream again after its end",
+		fmt.Sprintf("%s, so this call gets no data; %s", when, fix),
+		[]report.Evidence{
+			{Pos: first.call.Pos(), Label: "this call reads all the data"},
+			{Pos: again.call.Pos(), Label: "this call reads the same stream again", Kind: report.StepConflict},
+		})
+}

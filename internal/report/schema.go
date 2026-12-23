@@ -80,6 +80,7 @@ const (
 	RuleSpinAfterDone       = "spin-after-done"
 	RuleBusyWait            = "busy-wait"
 	RuleUnclosedPipe        = "unclosed-pipe"
+	RuleDrainedReader       = "drained-reader"
 	RuleOutsideTransaction  = "outside-transaction"
 	RuleDeferInLoop         = "defer-in-loop"
 )
@@ -306,6 +307,9 @@ var Rules = []RuleInfo{
 	{RuleUnclosedPipe, ModuleLeaks, SeverityError,
 		"Goroutine that can end without closing its pipe",
 		"A read from a pipe of io.Pipe waits until the writer writes data or closes the pipe. If the goroutine that writes returns without a close, for example after an error, the reader waits forever. Call CloseWithError with the error before each return, or defer Close.", OnRequest},
+	{RuleDrainedReader, ModuleLeaks, SeverityError,
+		"Second read of a stream that has no more data",
+		"The body of a request or a response, and a reader such as bytes.Reader, give their data only one time. The code reads the stream, and then reads it again. The second read gets no data: a decoder gives io.EOF, io.ReadAll gives an empty slice, and a request goes out with an empty body. A frequent cause is a log of the body before the code decodes it, or a loop that sends the same reader again after a failure. Keep the data of the first read and use it, make a new reader for each request, or store a new reader in the field Body.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},

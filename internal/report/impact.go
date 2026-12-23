@@ -214,6 +214,7 @@ var ruleImpacts = map[string]ruleImpact{
 	RuleWaitBeforeRead:     {ConsequenceWrong, "The command ends while the pipe still contains output.", "The program needs all the output of the command."},
 	RuleSpinAfterDone:      {ConsequenceLeak, "The context ends, or other code closes the channel, while the loop runs.", "No other case stops the loop at this time."},
 	RuleUnclosedPipe:       {ConsequenceLeak, "The goroutine takes the marked return.", "The reader reads until the end of the data."},
+	RuleDrainedReader:      {ConsequenceWrong, "The code reads the stream a second time.", "The first read can fail before the end of the data."},
 	RuleBusyWait:           {ConsequenceLeak, "No other goroutine changed the state yet.", "The code does not want to wait without a pause, as a spin lock does."},
 	RuleOutsideTransaction: {ConsequenceWrong, "The transaction rolls back after the write, or has a lock that the write needs.", "The write is a part of the work of the transaction."},
 	RuleDeferInLoop:        {ConsequenceLeak, "The loop runs many times before the function returns.", "The loop runs many times."},
