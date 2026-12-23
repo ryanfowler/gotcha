@@ -353,7 +353,7 @@ var Rules = []RuleInfo{
 		"The type time.Duration counts nanoseconds. A number without a unit, such as 30, is thus 30 nanoseconds: a timeout then always occurs immediately, and a pause has no effect. Multiply the number by a unit, as in 30 * time.Second.", OnRequest},
 	{RuleTrimCutset, ModuleLeaks, SeverityError,
 		"Set of characters that looks like a prefix or a suffix",
-		"strings.TrimLeft, strings.TrimRight, and strings.Trim remove all the characters of a set, and not a text. For example, strings.TrimRight(name, \".json\") changes person.json to per. Use strings.TrimPrefix or strings.TrimSuffix.", OnRequest},
+		"strings.TrimLeft, strings.TrimRight, and strings.Trim remove all the characters of a set, and not a text. For example, strings.TrimRight(name, \".json\") changes person.json to per. Use strings.TrimPrefix or strings.TrimSuffix.", ByDefault},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},

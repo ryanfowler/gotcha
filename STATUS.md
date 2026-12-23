@@ -18,7 +18,7 @@ code near zero.
   `nil-error-return`, `short-read`, `wait-before-read`, `lost-once-error`, `missing-signal`,
   `use-after-cancel`, `request-use-after-return`, `wait-with-lock`, `nil-error-use`, `use-after-error`,
   `missing-truncate`, `outside-transaction`, `spin-after-done`, `unflushed-writer`, `drained-reader`,
-  `lost-deferred-error`, `overwritten-element`, `ended-context`, `deferred-nil-error`, and `lost-field-write` also run by default. The other
+  `lost-deferred-error`, `overwritten-element`, `ended-context`, `deferred-nil-error`, `lost-field-write`, and `trim-cutset` also run by default. The other
   opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
@@ -732,7 +732,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Twenty-six more rules now also run by default:
+Twenty-seven more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -833,6 +833,10 @@ Twenty-six more rules now also run by default:
   change the tag of a request, and `InternStrings` of VictoriaMetrics has no effect. The first version also
   reported a write of the same value (coca) and a write of an empty slice (scoot). Both patterns got a
   correction.
+- `trim-cutset`: code gives a prefix or a suffix to `strings.TrimRight` or `strings.TrimLeft`, but these
+  functions remove a set of characters. The rule has 25 findings in 18 projects of a code search, and all give a
+  wrong result for some names: `strings.TrimRight(name, ".git")` changes `digit.git` to `d`. The reviewed
+  projects have no finding.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
   search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
