@@ -619,6 +619,13 @@
         "symbol": "TryFunc",
         "code": "err = fmt.Errorf(\"%v\", recoverError)",
         "why": "The function gives the error of a panic to the local variable err. After a panic it returns nil, so the caller never sees the failure."
+      },
+      {
+        "rule": "ended-context",
+        "file": "test/integration/apiserver/discovery/service.go",
+        "symbol": "(*fakeService).Run",
+        "code": "err = f.client.CoreV1().Services(\"default\").Delete(ctx, service.Name, metav1.DeleteOptions{})",
+        "why": "The function waits for the end of ctx, and then gives ctx to Delete. The call fails with context.Canceled, which the function ignores, so the service stays in the cluster."
       }
     ]
   },

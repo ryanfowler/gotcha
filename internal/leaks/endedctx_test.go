@@ -296,6 +296,19 @@ func runAtEnd(ctx context.Context) error {
 	return exec.CommandContext(ctx, "dump").Run() // want "calls CommandContext with a context that ended"
 }
 
+// Correct: probe looks if the context ended.
+func probe(ctx context.Context, st store) error {
+	if ctx.Err() == nil {
+		return st.Save(ctx, 1)
+	}
+	return nil
+}
+
+func probeAtEnd(ctx context.Context, st store) error {
+	<-ctx.Done()
+	return probe(ctx, st)
+}
+
 type subscription interface {
 	Next(ctx context.Context) (int, error)
 }
