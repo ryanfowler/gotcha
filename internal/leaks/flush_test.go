@@ -192,9 +192,9 @@ func copyAll(w io.Writer, r io.Reader) error {
 	return err
 }
 
-// GoodCopy keeps no data in the writer, because an empty bufio.Writer gives the reader to the
+// GoodCopyAll keeps no data in the writer, because an empty bufio.Writer gives the reader to the
 // buffer.
-func GoodCopy(r io.Reader) []byte {
+func GoodCopyAll(r io.Reader) []byte {
 	var buf bytes.Buffer
 	if err := copyAll(bufio.NewWriter(&buf), r); err != nil {
 		return nil
