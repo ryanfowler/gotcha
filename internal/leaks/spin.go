@@ -44,7 +44,7 @@ func (c *checker) checkSpins() {
 				continue
 			}
 			for _, succ := range b.Succs {
-				if e, ok := endSeen(b, succ); ok && !c.staysOpen(e.source) && (!e.closed || !c.ownsOpenChannel(e.source)) {
+				if e, ok := endSeen(b, succ); ok && !c.staysOpen(e.source) && !(e.closed && c.ownsOpenChannel(e.source)) && !(e.signal && c.isEvent(e)) {
 					c.checkSpin(fn, succ, e)
 				}
 			}
@@ -58,7 +58,8 @@ type seenEnd struct {
 	source  ssa.Value       // the context, or the channel
 	pos     token.Pos
 	what    string
-	closed  bool // the loop examines if the channel is closed
+	closed  bool   // the loop examines if the channel is closed
+	name    string // the name of the channel, if signal is true
 	// signal is true if the name of the channel shows its purpose, but the loop does not
 	// examine if the channel is closed.
 	signal bool
@@ -120,7 +121,7 @@ func endSeen(from, to *ssa.BasicBlock) (seenEnd, bool) {
 			return seenEnd{receive: sel, source: ctx, pos: st.Pos, what: "the end of the context"}, true
 		}
 		name := channelName(st.Chan)
-		return seenEnd{receive: sel, source: contextValue(st.Chan), pos: st.Pos, what: "the signal of " + name, signal: true}, stopSignal.MatchString(name) && ignoresSignal(to, sel)
+		return seenEnd{receive: sel, source: contextValue(st.Chan), pos: st.Pos, what: "the signal of " + name, name: name, signal: true}, stopSignal.MatchString(name) && ignoresSignal(to, sel)
 	}
 	f, ok := factAfter(from, to)
 	if !ok || f.y != nil || f.holds {
@@ -172,6 +173,52 @@ func (c *checker) ownsOpenChannel(ch ssa.Value) bool {
 		}
 	}
 	return made
+}
+
+// workDone matches the names of stopSignal that can also mean the end of some work.
+var workDone = regexp.MustCompile(`(?i)(done|closed?)_?(ch|c|chan|channel|signal|sig)?$`)
+
+// isEvent reports whether a goroutine sends to the channel of end when its work is complete, and no
+// code closes the channel. The loop can then correctly continue:
+//
+//	done := make(chan int)
+//	go func() { work(); done <- 1 }()
+//	for {
+//		select {
+//		case <-done:
+//			log.Print("the work is complete")
+func (c *checker) isEvent(end seenEnd) bool {
+	made, ok := end.source.(*ssa.MakeChan)
+	if !ok || !workDone.MatchString(end.name) {
+		return false
+	}
+	if c.ownsOpenChannel(made) {
+		return true
+	}
+	outer := made.Parent()
+	for outer.Parent() != nil {
+		outer = outer.Parent()
+	}
+	sends, closes := false, false
+	var visit func(fn *ssa.Function)
+	visit = func(fn *ssa.Function) {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				switch x := instr.(type) {
+				case *ssa.Send:
+					sends = sends || channelName(x.Chan) == end.name
+				case ssa.CallInstruction:
+					builtin, ok := x.Common().Value.(*ssa.Builtin)
+					closes = closes || ok && builtin.Name() == "close" && channelName(x.Common().Args[0]) == end.name
+				}
+			}
+		}
+		for _, inner := range fn.AnonFuncs {
+			visit(inner)
+		}
+	}
+	visit(outer)
+	return sends && !closes
 }
 
 // sameElements reports whether a and b are channels with the same type of elements.

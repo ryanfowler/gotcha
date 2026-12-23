@@ -854,7 +854,8 @@ Twenty more rules now also run by default:
   also had 8 findings in correct code, and each pattern got a correction: a call that makes
   a new stream (kubeskoop, 2), a different case that stops the loop a short time later (moby,
   VictoriaMetrics, aidea-server), and a channel that the package makes and never closes (Valhalla
-  and servicecomb-service-center, 3).
+  and servicecomb-service-center, 3). A local channel `done` to which a goroutine sends one value is an
+  event and not a signal to stop.
 - `unflushed-writer`: the code reads a buffer before the writer that fills it is complete, as in
   `defer zw.Close()` and then `return buf.Bytes()`. On 57 projects of a code search, it has 54 findings
   in 49 projects, and none is in correct code. 26 of them lose data of a gzip, zip, CSV, zlib, or

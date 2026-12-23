@@ -499,6 +499,39 @@ func BadCaptured(jobs chan int) func() {
 	return func() { close(quit) }
 }
 
+func BadClosedByWorker(jobs chan int) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		work(1)
+	}()
+	for {
+		select {
+		case <-done: // want "the signal of done"
+			log.Println("done")
+		case n := <-jobs:
+			work(n)
+		}
+	}
+}
+
+// Correct: the goroutine sends one event, and the loop has other work.
+func GoodEvent(jobs chan int) {
+	done := make(chan struct{})
+	go func() {
+		work(1)
+		done <- struct{}{}
+	}()
+	for {
+		select {
+		case <-done:
+			log.Println("done")
+		case n := <-jobs:
+			work(n)
+		}
+	}
+}
+
 // Correct: the loop counts the workers that are complete.
 func GoodCount(done chan bool, jobs chan int) {
 	running := 3
