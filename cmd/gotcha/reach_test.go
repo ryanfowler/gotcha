@@ -1557,12 +1557,20 @@ func (o *Outside) UseOther() { if o.Other == nil { o.Other = new(int) } }
 // Loaded has a value from the start, but the lazy write can store nil.
 type Loaded struct{ Env *int }
 
+type Source interface{ Env() *int }
+
 func load() (*int, error) { return nil, nil }
 
-func NewLoaded() (*Loaded, error) {
-	env, err := load()
-	if err != nil {
-		return nil, err
+func NewLoaded(source Source) (*Loaded, error) {
+	var env *int
+	var err error
+	if source == nil {
+		env, err = load()
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		env = source.Env()
 	}
 	return &Loaded{Env: env}, nil
 }
@@ -1578,7 +1586,7 @@ import (
 )
 
 func main() {
-	loaded, _ := store.NewLoaded()
+	loaded, _ := store.NewLoaded(nil)
 	s := &server{store.New(nil), &store.Open{}, store.NewReset(), store.NewPart(), store.NewWhole(), &store.Outside{Env: new(int)}, loaded}
 	s.r.Env = nil
 	http.HandleFunc("/", s.handle)
@@ -1658,6 +1666,52 @@ func (s *server) useNever()   { if s.never == nil { s.never = new(int) } }
 `,
 	})
 	checkSymbols(t, "lazy-init-race", "(*server).useMaybe", "(*server).useRemoved", "(*server).useNever")
+}
+
+// TestLazyInitBeforeRegistration tests a field that the code sets before it registers the handler.
+func TestLazyInitBeforeRegistration(t *testing.T) {
+	module(t, map[string]string{
+		"main.go": `package main
+
+import "net/http"
+
+type part interface{ setup(*http.ServeMux) }
+
+type first struct{ client *int }
+
+func (f *first) setup(mux *http.ServeMux) {
+	if f.client == nil {
+		f.client = new(int)
+	}
+	mux.HandleFunc("/first", f.handle)
+}
+
+func (f *first) handle(http.ResponseWriter, *http.Request) {
+	if f.client == nil {
+		f.client = new(int)
+	}
+}
+
+type second struct{ client *int }
+
+func (s *second) setup(mux *http.ServeMux) { mux.HandleFunc("/second", s.handle) }
+
+func (s *second) handle(http.ResponseWriter, *http.Request) {
+	if s.client == nil {
+		s.client = new(int)
+	}
+}
+
+func main() {
+	mux := http.NewServeMux()
+	for _, p := range []part{&first{}, &second{}} {
+		p.setup(mux)
+	}
+	http.ListenAndServe("localhost:0", mux)
+}
+`,
+	})
+	checkSymbols(t, "lazy-init-race", "(*second).handle")
 }
 
 // checkSymbols runs one rule and compares the functions of the findings with want.

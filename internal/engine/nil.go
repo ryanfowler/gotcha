@@ -26,7 +26,12 @@ func neverNil(v ssa.Value, at ssa.Instruction, depth int) bool {
 		if depth == maxNilDepth {
 			return false
 		}
-		return !slices.ContainsFunc(x.Edges, func(edge ssa.Value) bool { return !neverNil(edge, at, depth+1) })
+		for i := range x.Edges {
+			if !neverNilOnEdge(x, i, depth+1) {
+				return false
+			}
+		}
+		return true
 	case *ssa.UnOp:
 		if g, ok := x.X.(*ssa.Global); ok {
 			return x.Op == token.MUL && g.Pkg != nil && g.Pkg.Pkg.Path() == "os" // such as os.Stderr
@@ -67,18 +72,36 @@ func neverNil(v ssa.Value, at ssa.Instruction, depth int) bool {
 			return true
 		}
 		succeeded := false
-		Conditions(at, func(branch *ssa.If, holds bool) {
-			cmp, ok := branch.Cond.(*ssa.BinOp)
-			if !ok || !(cmp.Op == token.EQL && holds || cmp.Op == token.NEQ && !holds) {
-				return
-			}
-			err, ok := cmp.X.(*ssa.Extract)
-			null, isConst := cmp.Y.(*ssa.Const)
-			succeeded = succeeded || ok && isConst && null.IsNil() && err.Tuple == x.Tuple && err != x
-		})
+		Conditions(at, func(branch *ssa.If, holds bool) { succeeded = succeeded || showsSuccess(branch, holds, x) })
 		return succeeded
 	}
 	return false
+}
+
+// NeverNilOnEdge reports whether the value i of phi is not nil when the function takes the path that
+// gives phi this value.
+func NeverNilOnEdge(phi *ssa.Phi, i int) bool { return neverNilOnEdge(phi, i, 0) }
+
+func neverNilOnEdge(phi *ssa.Phi, i, depth int) bool {
+	from := phi.Block().Preds[i]
+	last := from.Instrs[len(from.Instrs)-1]
+	if branch, ok := last.(*ssa.If); ok && from.Succs[0] != from.Succs[1] {
+		if result, ok := phi.Edges[i].(*ssa.Extract); ok && showsSuccess(branch, from.Succs[0] == phi.Block(), result) {
+			return true
+		}
+	}
+	return neverNil(phi.Edges[i], last, depth)
+}
+
+// showsSuccess reports whether branch shows that the call that gave result did not return an error.
+func showsSuccess(branch *ssa.If, holds bool, result *ssa.Extract) bool {
+	cmp, ok := branch.Cond.(*ssa.BinOp)
+	if !ok || !(cmp.Op == token.EQL && holds || cmp.Op == token.NEQ && !holds) {
+		return false
+	}
+	err, ok := cmp.X.(*ssa.Extract)
+	null, isConst := cmp.Y.(*ssa.Const)
+	return ok && isConst && null.IsNil() && err.Tuple == result.Tuple && err != result
 }
 
 // ReadOnlyFreeVar reports whether a function literal only reads the variable fv.

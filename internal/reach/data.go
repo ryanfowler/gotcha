@@ -602,8 +602,18 @@ func (p *Program) raceWithGoroutine(d packageDatum) (report.Finding, bool) {
 // setUp reports whether the setup code gives d its value. A lazy write in a request is
 // then for a program that does not call the setup code.
 func (p *Program) setUp(d packageDatum) bool {
-	return slices.ContainsFunc(d.Uses, func(u use) bool { return u.Lazy && p.setup[u.Func] }) ||
-		slices.ContainsFunc(d.SetIn, func(fn string) bool { return p.setup[fn] || strings.HasSuffix(fn, ".main") })
+	return slices.ContainsFunc(d.Uses, func(u use) bool { return u.Lazy && (p.setup[u.Func] || p.registers(u.Func)) }) ||
+		slices.ContainsFunc(d.SetIn, func(fn string) bool {
+			return p.setup[fn] || p.registers(fn) || strings.HasSuffix(fn, ".main")
+		})
+}
+
+// registers reports whether fn gives a handler to a server, and does not run in a request itself.
+func (p *Program) registers(fn string) bool {
+	if _, inRequest := p.requests[fn]; inRequest {
+		return false
+	}
+	return slices.ContainsFunc(p.entries, func(e entry) bool { return e.In == fn && !e.Loop })
 }
 
 // resets reports whether a request can assign d at any time. A lazy write can

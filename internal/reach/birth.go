@@ -124,7 +124,7 @@ func (b *births) field(addr *ssa.FieldAddr) {
 		case *ssa.UnOp, *ssa.DebugRef:
 			continue
 		case *ssa.Store:
-			if x.Addr == addr && (engine.NeverNil(x.Val, x) || onlyIfUnset(x)) {
+			if x.Addr == addr && (hasValue(x.Val, x) || onlyIfUnset(x)) {
 				continue
 			}
 		}
@@ -133,6 +133,30 @@ func (b *births) field(addr *ssa.FieldAddr) {
 		}
 		return
 	}
+}
+
+// hasValue reports whether v is not nil when at runs. A result without an error, from a function
+// whose code is not known here, is normally not nil.
+func hasValue(v ssa.Value, at ssa.Instruction) bool {
+	if phi, ok := v.(*ssa.Phi); ok {
+		for i, edge := range phi.Edges {
+			if !engine.NeverNilOnEdge(phi, i) && !fromUnknown(edge) {
+				return false
+			}
+		}
+		return true
+	}
+	return fromUnknown(v) || engine.NeverNil(v, at)
+}
+
+// fromUnknown reports whether v is the only result of a function whose code is not known here.
+func fromUnknown(v ssa.Value) bool {
+	call, ok := v.(*ssa.Call)
+	if !ok {
+		return false
+	}
+	callee := call.Call.StaticCallee()
+	return callee == nil || len(callee.Blocks) == 0
 }
 
 // onlyIfUnset reports whether the store runs only if its field has no value. Such a store does
