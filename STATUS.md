@@ -1057,11 +1057,26 @@ files or data in memory from the package. A run on unseen projects found these 3
 These rules of this work are opt-in:
 
 - `decimal-file-mode`: code gives a decimal number as a file mode, as in `os.WriteFile(name, data, 644)`. On
-  candidates of a code search, the rule has 15 findings in 14 projects, and all are real defects. It needs more
-  findings before it can become a default.
+  candidates of a code search, the rule has 16 findings in 15 projects, and 2 more in the twentieth first run (TeamsACS). All are real
+  defects. It needs more findings before it can become a default.
+- `index-past-check`: a constant index is not less than the length that the code examined, as in `args[2]` after
+  `if len(args) < 2 { return }`, or an index can be equal to the length. On about 330 projects of a first run and of a
+  code search, it has 10 real defects in 7 projects: for example 3 in procfs, `args[2]` after a check for 2 arguments
+  (atomic-search), and an IGMP decoder that reads the ninth byte of a packet with 8 bytes (promptzero). The first
+  version also reported groups of a regular expression, lists that a loop shortens, and checks that exclude one
+  length at a time. These patterns got a correction. The reviewed projects have 1, in a test helper of pebble.
+- `wrapped-error-test`: `os.IsNotExist`, `==`, or a type assertion examines an error from a function that always
+  makes a new error. The test is then never true. The reviewed projects have 1 real defect: `cleanSubPath` of
+  kubernetes wants to ignore a directory that does not exist, but the cleanup fails.
+- `unchecked-search`: code cuts a text from outside of the program at the result of `strings.Index`, without a check
+  that the search found something. The reviewed projects have no such finding.
+- `duration-product`, `always-true-check`, and `inverted-guard`: code multiplies a complete duration by a unit, or a
+  condition uses the wrong one of `&&` and `||`. A code search gave 1 real defect of `always-true-check`: gonder
+  compares an error with two values, and `||` makes the condition always true. The reviewed projects have no
+  finding of these three rules.
 - `append-after-zeros`: a loop appends to a slice that `make` filled with empty elements. In the nineteenth first
   run, the rule has 4 findings in 3 projects (bitfinex-api-go, go-ycsb, and src-cli), and all are real defects.
-  A code search gave 2 more (datadog-api-client-go and myply).
+  A code search and the twentieth first run gave 3 more (datadog-api-client-go, myply, and KAI-Scheduler).
   The reviewed projects have 1: kubernetes compares each topology of a storage class with empty ones first.
 - `copy-to-empty`: code copies to a slice without elements. The only finding is in consul: `AllowedLogLevels`
   always returns nil, but no code calls it now.
