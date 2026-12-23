@@ -1586,6 +1586,50 @@ func (s *server) handle(http.ResponseWriter, *http.Request) {
 	checkSymbols(t, "lazy-init-race", "(*Store).UseLate", "(*Store).UseNever", "(*Open).UseEnv", "(*Reset).UseEnv", "(*Part).UseEnv")
 }
 
+// TestLazyInitAfterSetup tests a check for nil of a field that the setup code sets.
+func TestLazyInitAfterSetup(t *testing.T) {
+	module(t, map[string]string{
+		"main.go": `package main
+
+import (
+	"net/http"
+	"os"
+)
+
+type server struct{ log, maybe, removed, never *int }
+
+func newServer() *server { return &server{} }
+
+func main() {
+	if len(os.Args) > 5 {
+		return
+	}
+	s := newServer()
+	s.log = new(int)
+	if len(os.Args) > 1 {
+		s.maybe = new(int)
+	}
+	s.removed = nil
+	http.HandleFunc("/", s.handle)
+	http.ListenAndServe("localhost:0", nil)
+}
+
+func (s *server) handle(http.ResponseWriter, *http.Request) {
+	s.useLog()
+	s.useMaybe()
+	s.useRemoved()
+	s.useNever()
+}
+
+func (s *server) useLog()     { if s.log == nil { s.log = new(int) } }
+func (s *server) useMaybe()   { if s.maybe == nil { s.maybe = new(int) } }
+func (s *server) useRemoved() { if s.removed == nil { s.removed = new(int) } }
+func (s *server) useNever()   { if s.never == nil { s.never = new(int) } }
+`,
+	})
+	checkSymbols(t, "lazy-init-race", "(*server).useMaybe", "(*server).useRemoved", "(*server).useNever")
+}
+
 // checkSymbols runs one rule and compares the functions of the findings with want.
 func checkSymbols(t *testing.T, rule string, want ...string) {
 	t.Helper()

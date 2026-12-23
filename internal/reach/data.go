@@ -23,6 +23,9 @@ type datum struct {
 	// Consequence is what two accesses at the same time can do.
 	Consequence string `json:"q"`
 	Uses        []use  `json:"u"`
+	// SetIn holds the functions that give the field a value that is not nil, also if the
+	// object is still private there. They do this on each path that continues.
+	SetIn []string `json:"t,omitempty"`
 }
 
 // use is one read or write of a datum.
@@ -95,12 +98,13 @@ type data struct {
 	// completed holds the results of completedBy.
 	completed map[*ssa.Function]map[ssa.Value]string
 	births    *births
+	setIn     map[string][]string // see datum.SetIn
 }
 
 func newData(pkg *ssa.Package, files []*ast.File) *data {
 	d := &data{pkg: pkg, byName: make(map[string]*datum), generated: make(map[string]bool),
 		roomy: make(map[string]bool), extended: make(map[string]string), remade: make(map[string]bool),
-		completed: make(map[*ssa.Function]map[ssa.Value]string), births: newBirths(pkg)}
+		completed: make(map[*ssa.Function]map[ssa.Value]string), births: newBirths(pkg), setIn: make(map[string][]string)}
 	for _, f := range files {
 		if ast.IsGenerated(f) {
 			d.generated[pkg.Prog.Fset.Position(f.FileStart).Filename] = true
@@ -143,6 +147,7 @@ func (d *data) result() []datum {
 			}
 		}
 		if slices.ContainsFunc(d.byName[name].Uses, func(u use) bool { return u.Write && u.Free }) {
+			d.byName[name].SetIn = d.setIn[name]
 			out = append(out, *d.byName[name])
 		}
 	}
@@ -264,6 +269,10 @@ func (d *data) function(fi *lockset.FuncInfo) {
 	}
 	locks := guardsOf(fi)
 	for _, t := range fi.Touches {
+		if t.Field.PkgPath == d.pkg.Pkg.Path() && givesValue(t) {
+			name := d.pkg.Pkg.Name() + "." + t.Field.String()
+			d.setIn[name] = append(d.setIn[name], funcID(fi.Fn))
+		}
 		// Two workers can change different elements of one slice. A method
 		// call can be safe for concurrent use.
 		if t.Field.PkgPath != d.pkg.Pkg.Path() || t.Atomic || t.Once || t.Private || t.MaybePrivate || t.Element || t.Pointee ||
@@ -304,6 +313,53 @@ func (d *data) function(fi *lockset.FuncInfo) {
 			}
 		}
 	}
+}
+
+// givesValue reports whether t is a store of a value that is not nil, and the function has no
+// path that goes around the store and then does the same as the path with the store.
+func givesValue(t *lockset.Touch) bool {
+	store, ok := t.At().(*ssa.Store)
+	if !ok || t.Kind != facts.AccessWrite || ifNotSet(store) {
+		return false
+	}
+	switch value := store.Val.(type) {
+	case *ssa.Const:
+		if value.IsNil() {
+			return false
+		}
+	case *ssa.Parameter:
+		return false // possibly nil
+	}
+	if _, fresh := t.Addr.X.(*ssa.Alloc); fresh {
+		return false // births knows the values of new objects
+	}
+	after := reachable(store.Block().Succs)
+	for b := store.Block(); b.Idom() != nil; b = b.Idom() {
+		for _, other := range b.Idom().Succs {
+			if other != b && !other.Dominates(store.Block()) {
+				for around := range reachable([]*ssa.BasicBlock{other}) {
+					if after[around] {
+						return false
+					}
+				}
+			}
+		}
+	}
+	return true
+}
+
+// reachable returns the blocks from start, and those that can run after them.
+func reachable(start []*ssa.BasicBlock) map[*ssa.BasicBlock]bool {
+	seen := make(map[*ssa.BasicBlock]bool)
+	for work := slices.Clone(start); len(work) > 0; {
+		b := work[len(work)-1]
+		work = work[:len(work)-1]
+		if !seen[b] {
+			seen[b] = true
+			work = append(work, b.Succs...)
+		}
+	}
+	return seen
 }
 
 // noteRemade records a channel field that gets a new channel in an object that the
@@ -542,10 +598,11 @@ func (p *Program) raceWithGoroutine(d packageDatum) (report.Finding, bool) {
 	return report.Finding{}, false
 }
 
-// setUp reports whether the setup code gives d its value if it has none. A lazy
-// write in a request is then for a program that does not call the setup code.
+// setUp reports whether the setup code gives d its value. A lazy write in a request is
+// then for a program that does not call the setup code.
 func (p *Program) setUp(d packageDatum) bool {
-	return slices.ContainsFunc(d.Uses, func(u use) bool { return u.Lazy && p.setup[u.Func] })
+	return slices.ContainsFunc(d.Uses, func(u use) bool { return u.Lazy && p.setup[u.Func] }) ||
+		slices.ContainsFunc(d.SetIn, func(fn string) bool { return p.setup[fn] || strings.HasSuffix(fn, ".main") })
 }
 
 // resets reports whether a request can assign d at any time. A lazy write can
