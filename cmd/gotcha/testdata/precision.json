@@ -965,6 +965,13 @@
         "code": "for r.Next() {",
         "why": "The function repairs a damaged file. It expects the error at the end of the loop, as its comment tells.",
         "wrong": true
+      },
+      {
+        "rule": "spin-after-done",
+        "file": "documentation/examples/custom-sd/adapter/adapter.go",
+        "symbol": "(*Adapter).runCustomSD",
+        "code": "case <-ctx.Done():",
+        "why": "The case is empty, so the loop continues after the end of the context, and ctx.Done() is ready each time. The loop uses a complete CPU until the manager closes the channel of the updates."
       }
     ]
   },

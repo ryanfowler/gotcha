@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 238 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 239 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -17,8 +17,8 @@ code near zero.
   `unchecked-iteration-error`, `unchecked-commit-error`, `stale-error-check`,
   `nil-error-return`, `short-read`, `wait-before-read`, `lost-once-error`, `missing-signal`,
   `use-after-cancel`, `request-use-after-return`, `wait-with-lock`, `nil-error-use`, `use-after-error`,
-  `missing-truncate`, and `outside-transaction` also run by default. The other opt-in rules stay
-  opt-in.
+  `missing-truncate`, `outside-transaction`, and `spin-after-done` also run by default. The other
+  opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -31,7 +31,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 238 |
+| Default findings in the reviewed projects | 239 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -711,7 +711,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Eighteen more rules now also run by default:
+Nineteen more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -844,6 +844,17 @@ Eighteen more rules now also run by default:
   same mutex, as in a method `Stop` that calls `wg.Wait()` between `Lock` and `Unlock`. Code
   searches and the earlier first runs gave 26 different findings, and one more is in the local
   corpus: `(*connPool).Close` of consul. All are real deadlocks.
+- `spin-after-done`: a loop sees the end of its context, the close of its channel, or a signal on
+  a channel with a name such as `stopCh`, and does not stop. The usual cause is a `break` that
+  stops only the `select` statement. The loop then uses a complete CPU, or the goroutine never
+  ends. The local corpus, the earlier first runs, and a code search gave 27 findings in
+  19 projects, and all are real defects. Examples are azure-storage-azcopy, tinkerbell, dataplaneapi,
+  and cello. In dataplaneapi and dcrd, the loop can close a channel two times, and the second close
+  panics. The 2 loops of tinkerbell spin only if other code closes the watcher. The first versions
+  also had 8 findings in correct code, and each pattern got a correction: a call that makes
+  a new stream (kubeskoop, 2), a different case that stops the loop a short time later (moby,
+  VictoriaMetrics, aidea-server), and a channel that the package makes and never closes (Valhalla
+  and servicecomb-service-center, 3).
 
 `self-deadlock` now also reports a lock that the next iteration of a loop acquires while it is
 held: a deferred `Unlock` in the loop, or a `continue` before `Unlock`. A syntax scan of the
@@ -904,15 +915,6 @@ These rules of this work are opt-in:
   for the idle connections. The corpus has 9 findings. 5 are real defects, for example in the
   `upnp` package of syncthing. 4 are in code that sends only a few requests before the program ends.
   Thus the rule stays opt-in.
-- `spin-after-done`: a loop sees the end of its context, or the close of its channel, and does
-  not stop. On the same 362 projects, on 9 local projects, and in the sixteenth first run, it
-  has 8 findings that are real defects: 1 in azure-storage-azcopy, 2 in dataplaneapi (the loop
-  closes a channel two times, and the second close panics), 2 in tinkerbell, 2 in kf, and 1 in
-  an example of prometheus. The 2
-  loops of tinkerbell spin only if other code closes the watcher. The first version also had 5
-  findings in correct code, and each got a correction: a call that makes a new stream
-  (kubeskoop, 2), and a different case that stops the loop a short time later (moby,
-  VictoriaMetrics, aidea-server).
 - `busy-wait`: a loop waits for a different goroutine and does not pause, for example because
   the `default` case of a `select` statement is empty. On about 270 projects of the earlier first
   runs, it has 7 findings in 3 projects, and all are real defects: 5 in murex, and 1 each in lark
@@ -947,7 +949,7 @@ The rules without a line in the table have no finding there.
 | `write-through-shallow-copy` | 0 | 0 |
 | `append-to-package-slice` | 0 | 0 |
 | `lost-map-entry` | 1 | 1 |
-| `ended-context`, `spin-after-done` | 2 | 2 |
+| `ended-context` | 1 | 1 |
 | `transport-per-call` | 9 | 5 |
 
 The counts are of distinct ledger entries. Thus about 2 of 3 of these findings are
