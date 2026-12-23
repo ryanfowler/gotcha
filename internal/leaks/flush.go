@@ -23,7 +23,7 @@ import (
 
 // writerPackages holds the packages whose writers keep data until Close or Flush.
 var writerPackages = []string{
-	"archive/tar", "archive/zip", "bufio", "compress/bzip2", "compress/flate", "compress/gzip", "compress/lzw", "compress/zlib",
+	"archive/tar", "archive/zip", "bufio", "compress/flate", "compress/gzip", "compress/lzw", "compress/zlib",
 	"encoding/ascii85", "encoding/base32", "encoding/base64", "encoding/csv", "mime/multipart", "mime/quotedprintable", "text/tabwriter",
 	"github.com/andybalholm/brotli", "github.com/klauspost/compress/flate", "github.com/klauspost/compress/gzip",
 	"github.com/klauspost/compress/zlib", "github.com/klauspost/compress/zstd", "github.com/klauspost/pgzip",
@@ -97,20 +97,26 @@ func endsWriter(name string) bool {
 	return name == "Close" || name == "Flush" || name == "WriteAll" // of a csv.Writer
 }
 
-// follow finds the calls that use the writer. It returns false if other code can have the
-// writer, and can close it.
+// follow finds the calls that use the writer. It returns false if code that it does not
+// know can close the writer.
 func (w *bufferedWriter) follow() bool {
-	values := []ssa.Value{w.made}
-	if w.made.Call.Signature().Results().Len() > 1 {
-		values = values[:0]
-		for _, ref := range *w.made.Referrers() {
-			if x, ok := ref.(*ssa.Extract); ok && x.Index == 0 {
-				values = append(values, x)
-			}
+	if w.made.Call.Signature().Results().Len() == 1 {
+		return w.trace(w.made, 0)
+	}
+	for _, ref := range *w.made.Referrers() {
+		if x, ok := ref.(*ssa.Extract); ok && x.Index == 0 {
+			return w.trace(x, 0)
 		}
 	}
+	return false
+}
+
+// trace is follow for one value that holds the writer. depth is the number of functions
+// between the maker of the writer and the function of the value.
+func (w *bufferedWriter) trace(writer ssa.Value, depth int) bool {
+	values := []ssa.Value{writer}
 	seen := make(map[ssa.Value]bool)
-	unknown := false // a call gets the writer, and possibly closes it
+	unknown := false // a function that has no code here gets the writer
 	for len(values) > 0 {
 		v := values[len(values)-1]
 		values = values[:len(values)-1]
@@ -133,17 +139,11 @@ func (w *bufferedWriter) follow() bool {
 				}
 				values = append(values, cell)
 			case *ssa.MakeClosure:
-				ends := slices.ContainsFunc(x.Fn.(*ssa.Function).Blocks, func(b *ssa.BasicBlock) bool {
-					return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
-						call, ok := instr.(ssa.CallInstruction)
-						if !ok {
-							return false
-						}
-						name, _ := methodCall(call.Common())
-						return endsWriter(name)
-					})
-				})
+				lit := x.Fn.(*ssa.Function)
+				ends, ok := endsIn(lit.FreeVars[slices.Index(x.Bindings, v)], depth)
 				switch {
+				case !ok:
+					return false
 				case !ends:
 					w.writes = append(w.writes, x)
 				case onlyDeferred(x):
@@ -159,19 +159,46 @@ func (w *bufferedWriter) follow() bool {
 					w.deferred = x
 				case on == v && endsWriter(name):
 					w.ends = append(w.ends, x)
+				case on == v && name == "Reset": // the writer now fills a different buffer
+					return false
 				case on == v:
+					if !slices.Contains(notWrites, name) {
+						w.writes = append(w.writes, x)
+					}
+				case types.IsInterface(v.Type()) && isWriterOnly(v.Type()):
 					w.writes = append(w.writes, x)
 				default:
+					callee, i := x.Common().StaticCallee(), slices.Index(x.Common().Args, v)
+					if callee == nil || i < 0 || i >= len(callee.Params) || len(callee.Blocks) == 0 {
+						unknown = true
+					} else if ends, ok := endsIn(callee.Params[i], depth); ends || !ok {
+						return false
+					}
 					w.writes = append(w.writes, x)
-					unknown = unknown || !types.IsInterface(v.Type()) || !isWriterOnly(v.Type())
 				}
 			default:
 				return false
 			}
 		}
 	}
-	// If the function has the deferred call, it does not expect that other code closes the writer.
+	// If the function has the deferred call, it does not expect that other code ends the writer.
 	return !unknown || w.deferred != nil
+}
+
+// endsIn reports whether the function that gets the writer as a parameter or as a captured
+// variable ends it. ok is false if this is not known.
+func endsIn(writer ssa.Value, depth int) (ends, ok bool) {
+	if depth == 3 {
+		return false, false
+	}
+	var inner bufferedWriter
+	ok = inner.trace(writer, depth+1)
+	return len(inner.ends) > 0 || inner.deferred != nil, ok
+}
+
+// notWrites holds the methods of the writers that give no data to the writer.
+var notWrites = []string{
+	"Available", "AvailableBuffer", "Boundary", "Buffered", "Error", "FormDataContentType", "SetBoundary", "Size",
 }
 
 // isWriterOnly reports whether a value of the interface type t has no method that ends the

@@ -43,7 +43,7 @@ func (c *checker) checkCommits() {
 				if call, ok := commit.(*ssa.Call); ok && isUsed(call) {
 					continue
 				}
-				if tx := receiverOf(commit.Common()); !onlyReadsData(fn, tx) && !readsGormError(fn, tx) {
+				if tx := receiverOf(commit.Common()); !onlyReadsData(fn, tx) && !hasReadOnlyOption(fn) && !readsGormError(fn, commit, tx) {
 					c.reportCommit(fn, commit)
 				}
 			}
@@ -86,7 +86,7 @@ func onlyReadsData(fn *ssa.Function, tx ssa.Value) bool {
 		switch {
 		case on == nil || !sameOrigin(origin(on), origin(tx)):
 			changes = true // a different function gets the transaction
-		case commitMethods[name] != nil || slices.ContainsFunc([]string{"Rollback", "Discard"}, func(s string) bool { return strings.HasPrefix(name, s) }):
+		case commitMethods[name] != nil || slices.ContainsFunc([]string{"Rollback", "Discard", "Abort"}, func(s string) bool { return strings.HasPrefix(name, s) }):
 		case readsOnly(name, call):
 			reads = true
 		default:
@@ -132,16 +132,36 @@ func eachUse(fn *ssa.Function, v ssa.Value, visit func(*ssa.CallCommon)) {
 	walk(fn)
 }
 
-// readsGormError reports whether fn reads the field Error of a gorm transaction. The method
-// Commit also stores its error there.
-func readsGormError(fn *ssa.Function, tx ssa.Value) bool {
+// hasReadOnlyOption reports whether fn asks for a transaction that cannot change data, as with
+// &sql.TxOptions{ReadOnly: true}.
+func hasReadOnlyOption(fn *ssa.Function) bool {
+	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			store, ok := instr.(*ssa.Store)
+			if !ok {
+				return false
+			}
+			field, ok := store.Addr.(*ssa.FieldAddr)
+			if !ok {
+				return false
+			}
+			value, isConst := store.Val.(*ssa.Const)
+			v, ok := engine.FieldVar(field)
+			return ok && v.Name() == "ReadOnly" && isConst && value.Value != nil && value.Value.Kind() == constant.Bool && constant.BoolVal(value.Value)
+		})
+	})
+}
+
+// readsGormError reports whether fn reads the field Error of a gorm transaction after the
+// commit. The method Commit also stores its error there.
+func readsGormError(fn *ssa.Function, commit ssa.Instruction, tx ssa.Value) bool {
 	if typeName(tx.Type()) != gormDB {
 		return false
 	}
 	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
 		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
 			field, ok := instr.(*ssa.FieldAddr)
-			if !ok || !sameOrigin(origin(field.X), origin(tx)) {
+			if !ok || !engine.MayPrecede(commit, field, nil) || !sameOrigin(origin(field.X), origin(tx)) {
 				return false
 			}
 			v, ok := engine.FieldVar(field)

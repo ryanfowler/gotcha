@@ -50,6 +50,19 @@ func BadLoad(urls []string) {
 	}
 }
 
+func ping(ctx context.Context) {
+	req, _ := http.NewRequestWithContext(ctx, "GET", "/ping", nil) // want "then cancels the context"
+	http.DefaultClient.Do(req)
+}
+
+func BadAfter(n int) {
+	ctx, cancel := context.WithCancel(context.Background())
+	for range n {
+		go ping(ctx)
+	}
+	defer cancel()
+}
+
 func (s *server) GoodInside() {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	go func() {

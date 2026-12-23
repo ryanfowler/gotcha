@@ -99,6 +99,60 @@ func GoodBoundary() (string, []byte) {
 	return w.Boundary(), nil
 }
 
+// GoodNoWrite gives no data to the writer.
+func GoodNoWrite() (string, []byte) {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	defer w.Close()
+	return w.Boundary(), buf.Bytes()
+}
+
+func writeAll(w *gzip.Writer, data []byte) error {
+	if _, err := w.Write(data); err != nil {
+		return err
+	}
+	return finishAll(w)
+}
+
+func finishAll(w io.Closer) error { return w.Close() }
+
+func GoodHelperAndDefer(data []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	w := gzip.NewWriter(&buf)
+	defer w.Close()
+	if err := writeAll(w, data); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func writePart(w *gzip.Writer, data []byte) error {
+	_, err := w.Write(data)
+	return err
+}
+
+func BadHelper(data []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	w := gzip.NewWriter(&buf)
+	defer w.Close()
+	if err := writePart(w, data); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil // want "the deferred call of Close runs later"
+}
+
+// BadOther closes only the reader.
+func BadOther(r io.ReadCloser) []byte {
+	var buf bytes.Buffer
+	w := gzip.NewWriter(&buf)
+	defer func() {
+		r.Close()
+		w.Write(nil)
+	}()
+	io.Copy(w, r)
+	return buf.Bytes() // want "the code does not call Close"
+}
+
 // GoodPart reads the buffer to give it to the caller in parts.
 func GoodPart(data []byte, send func([]byte)) {
 	var buf bytes.Buffer

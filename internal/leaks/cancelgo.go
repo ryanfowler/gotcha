@@ -40,7 +40,9 @@ func (c *checker) checkCanceledGoroutines() {
 		}
 		for _, start := range starts {
 			for _, m := range made {
-				if i := slices.IndexFunc(defers, func(d *ssa.Defer) bool { return cancels(d, m) && engine.Dominates(d, start) }); i >= 0 {
+				if i := slices.IndexFunc(defers, func(d *ssa.Defer) bool {
+					return cancels(d, m) && (engine.Dominates(d, start) || engine.MayPrecede(start, d, nil))
+				}); i >= 0 {
 					c.checkCanceledGoroutine(fn, start, m, defers[i])
 				}
 			}
@@ -51,8 +53,7 @@ func (c *checker) checkCanceledGoroutines() {
 // checkCanceledGoroutine reports the goroutine of start if it needs the context that the
 // call made gives, and cancel ends the context when fn returns.
 func (c *checker) checkCanceledGoroutine(fn *ssa.Function, start *ssa.Go, made *ssa.Call, cancel *ssa.Defer) {
-	end := endsAfter(start)
-	if end == nil || !returnsAtOnce(start) {
+	if endsAfter(start) == nil || !returnsAtOnce(start) {
 		return
 	}
 	u := requestUses{parts: make(map[ssa.Value]requestPart), seen: make(map[*ssa.Function]bool)}
@@ -71,7 +72,7 @@ func (c *checker) checkCanceledGoroutine(fn *ssa.Function, start *ssa.Go, made *
 	}
 	c.emit(fn, report.RuleAfterCancel, engine.PosOf(u.use), engine.Frame(fn).RelString(c.pass.Pkg),
 		"the goroutine uses a context that the function cancels at once",
-		fmt.Sprintf("the goroutine that starts at %s needs this context, but the function returns directly after the go statement, and the deferred call at %s then cancels the context; call the cancel function in the goroutine",
+		fmt.Sprintf("the goroutine that starts at %s needs this context, but the function returns directly after the go statement, and the deferred call at %s then cancels the context; wait for the goroutine, or cancel the context after its end",
 			c.at(start.Pos()), c.at(cancel.Pos())),
 		[]report.Evidence{
 			{Pos: cancel.Pos(), Label: "this call cancels the context when the function returns"},
@@ -98,7 +99,8 @@ func returnsAtOnce(start *ssa.Go) bool {
 	})
 }
 
-// isQuick reports whether a function of the standard library, with this name, takes no time.
+// isQuick reports whether a function of the standard library, with this name, usually takes
+// almost no time.
 func isQuick(name string) bool {
 	return slices.Contains([]string{
 		"(*sync.Mutex).Lock", "(*sync.Mutex).Unlock", "(*sync.RWMutex).Unlock", "(*sync.RWMutex).RUnlock",

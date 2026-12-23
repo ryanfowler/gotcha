@@ -69,6 +69,7 @@ func BadHelper(db *sql.DB) {
 }
 
 type session interface {
+	Get(context.Context) error
 	Set(key, value string) error
 	CommitTransaction(context.Context) error
 	AbortTransaction(context.Context) error
@@ -87,6 +88,36 @@ func BadGorm(db *gorm.DB) error {
 	}
 	tx.Commit() // want "if Commit fails"
 	return nil
+}
+
+func BadGormEarly(db *gorm.DB) error {
+	tx := db.Begin()
+	tx.Create(1)
+	if tx.Error != nil {
+		tx.Rollback()
+		return tx.Error
+	}
+	tx.Commit() // want "if Commit fails"
+	return nil
+}
+
+func GoodSession(ctx context.Context, s session) error {
+	if err := s.Get(ctx); err != nil {
+		s.AbortTransaction(ctx)
+		return err
+	}
+	s.CommitTransaction(ctx)
+	return nil
+}
+
+func GoodReadOnly(ctx context.Context, db *sql.DB, query string) error {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Commit()
+	_, err = tx.Query(query)
+	return err
 }
 
 func Good(db *sql.DB) error {
