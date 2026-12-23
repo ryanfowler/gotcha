@@ -499,7 +499,7 @@ func declaredWithValue(global *ssa.Global) bool {
 // unchangedVariable returns the local variable, and the path of fields in it, that
 // v is loaded from. It returns false if the variable can get another value: the
 // function must store to it one time, before the load, and must not give its
-// address to other code.
+// address to other code. A closure that only reads the variable is correct.
 func unchangedVariable(v ssa.Value) (*ssa.Alloc, []int, bool) {
 	load, ok := v.(*ssa.UnOp)
 	if !ok || load.Op != token.MUL {
@@ -523,6 +523,8 @@ func unchangedVariable(v ssa.Value) (*ssa.Alloc, []int, bool) {
 	for _, ref := range *variable.Referrers() {
 		if s, ok := ref.(*ssa.Store); ok && s.Addr == variable && store == nil {
 			store = s
+		} else if closure, ok := ref.(*ssa.MakeClosure); ok && onlyReads(closure, variable) {
+			continue
 		} else if !onlyLoads(ref) {
 			return nil, nil, false
 		}

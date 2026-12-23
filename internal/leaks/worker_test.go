@@ -190,3 +190,46 @@ func SafeSelectTimeout(fail bool) error {
 }
 `)
 }
+
+// TestSendAlternatives checks a goroutine that starts if one of two conditions is true, and a
+// receive with the same conditions.
+func TestSendAlternatives(t *testing.T) {
+	runRule(t, report.RuleGoroutineLeak, `package p
+
+import "io"
+
+func copyTo(out, errOut io.Writer) error { return nil }
+
+func Good(out, errOut io.Writer, done chan bool) error {
+	received := make(chan error)
+	if out != nil || errOut != nil {
+		go func() { received <- copyTo(out, errOut) }()
+	}
+	select {
+	case err := <-received:
+		return err
+	case <-done:
+		if out != nil || errOut != nil {
+			return <-received
+		}
+	}
+	return nil
+}
+
+func Bad(out, errOut io.Writer, done chan bool) error {
+	received := make(chan error)
+	if out != nil || errOut != nil {
+		go func() { received <- copyTo(out, errOut) }() // want "blocks forever sending"
+	}
+	select {
+	case err := <-received:
+		return err
+	case <-done:
+		if out != nil {
+			return <-received
+		}
+	}
+	return nil
+}
+`)
+}

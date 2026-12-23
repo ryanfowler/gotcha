@@ -836,10 +836,12 @@ These rules of this work are opt-in:
   were in correct code, and the pattern got a correction.
 - `missing-truncate`: `os.OpenFile` opens a file with `O_CREATE` and without `O_TRUNC`, and the
   function writes it from the start. On the first unseen projects it has 10 findings in 6 projects
-  (indigo, apko, yo, mq-container, kubegems, onex). All examined findings are real defects.
+  (indigo, apko, yo, mq-container, kubegems, onex), and all are real defects. The corpus has 1 finding,
+  in correct code: the debug command of vault always makes a new directory.
 - `transport-per-call`: a function makes an `http.Transport` for its own requests, without a limit
-  for the idle connections. The corpus has real defects in syncthing (`upnp`) and tailscale, but
-  also findings in command line tools that end after a few requests. Thus the rule stays opt-in.
+  for the idle connections. The corpus has 9 findings. 5 are real defects, for example in the
+  `upnp` package of syncthing. 4 are in code that sends only a few requests before the program ends.
+  Thus the rule stays opt-in.
 - `spin-after-done`: a loop sees the end of its context, or the close of its channel, and does
   not stop. On the same 362 projects, on 9 local projects, and in the sixteenth first run, it
   has 8 findings that are real defects: 1 in azure-storage-azcopy, 2 in dataplaneapi (the loop
@@ -877,6 +879,8 @@ The rules without a line in the table have no finding there.
 | `lost-map-entry` | 1 | 1 |
 | `use-after-cancel`, `lost-once-error` | 6 | 6 |
 | `wait-with-lock`, `ended-context`, `spin-after-done` | 3 | 3 |
+| `transport-per-call` | 9 | 5 |
+| `missing-truncate` | 1 | 0 |
 
 The counts are of distinct ledger entries. Thus about 2 of 3 of these findings are
 in correct code. This is the reason that a default run needs support.

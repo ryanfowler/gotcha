@@ -1,6 +1,7 @@
 package leaks
 
 import (
+	"go/ast"
 	"go/constant"
 	"go/types"
 	"regexp"
@@ -26,7 +27,7 @@ import (
 // checkTruncates reports the files that a function writes again without os.O_TRUNC.
 func (c *checker) checkTruncates() {
 	for _, fn := range c.prog.Funcs {
-		if c.skip(fn.Pos()) || fn.Pkg != nil && testPackage.MatchString(fn.Pkg.Pkg.Path()) {
+		if c.skip(fn.Pos()) || fn.Pkg != nil && testPackage.MatchString(fn.Pkg.Pkg.Path()) || c.helpsTests(fn) {
 			continue
 		}
 		for _, b := range fn.Blocks {
@@ -53,6 +54,16 @@ func (c *checker) checkTruncates() {
 
 // testPackage matches the packages with helpers for tests. They usually write to a new folder.
 var testPackage = regexp.MustCompile(`(?i)(^|/|_)(internal/)?(test|mock|fake)[a-z]*(/|$)`)
+
+// helpsTests reports whether the file of fn imports the package testing.
+func (c *checker) helpsTests(fn *ssa.Function) bool {
+	for _, file := range c.pass.Files {
+		if file.FileStart <= fn.Pos() && fn.Pos() < file.FileEnd {
+			return slices.ContainsFunc(file.Imports, func(spec *ast.ImportSpec) bool { return spec.Path.Value == `"testing"` })
+		}
+	}
+	return false
+}
 
 // keepsContent reports whether call opens a file for a write, makes the file if it does not
 // exist, and keeps its content if it does.
