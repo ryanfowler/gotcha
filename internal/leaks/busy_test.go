@@ -311,5 +311,17 @@ end:
 	}
 	return state
 }
+
+// GoodRest takes the values that the channel has.
+func GoodRest(values chan int) (sum int) {
+	for len(values) > 0 {
+		select {
+		case v := <-values:
+			sum += v
+		default:
+		}
+	}
+	return sum
+}
 `)
 }

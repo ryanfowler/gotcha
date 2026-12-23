@@ -96,10 +96,39 @@ func idleIteration(hdr *ssa.BasicBlock) (idle, bool) {
 		}
 	}
 	if out.choice != nil {
+		if emptiesChannel(out.choice, body) {
+			return idle{}, false
+		}
 		out.pos = out.choice.Pos()
 	}
 	// The second iteration waits for a lock that the first one does not release.
 	return out, again && out.lock == unlocks && out.pos.IsValid()
+}
+
+// emptiesChannel reports whether the loop examines the length of a channel from which choice receives. The loop
+// then takes the values that the channel has, and does not wait for a new one:
+//
+//	for len(ch) > 0 {
+//		select {
+//		case v := <-ch:
+//			use(v)
+//		default: // a different goroutine took the value
+//		}
+//	}
+func emptiesChannel(choice *ssa.Select, body map[*ssa.BasicBlock]bool) bool {
+	return slices.ContainsFunc(choice.States, func(state *ssa.SelectState) bool {
+		if state.Dir != types.RecvOnly {
+			return false
+		}
+		for b := range body {
+			for _, instr := range b.Instrs {
+				if call, ok := instr.(*ssa.Call); ok && isBuiltin(&call.Call, "len") && sameChannel(call.Call.Args[0], state.Chan) {
+					return true
+				}
+			}
+		}
+		return false
+	})
 }
 
 // blocksIfIdle returns the blocks of the loop that one iteration can run if no case of a select

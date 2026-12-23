@@ -60,6 +60,9 @@
 //   - random-misses-last: a random index that never selects the last element;
 //   - swapped-error-target: a call of errors.Is with its arguments in the wrong order;
 //   - command-with-arguments: a name of a program that contains the arguments;
+//   - always-true-check: a condition that is always true or always false;
+//   - inverted-guard: a condition that uses a value only if it is nil or empty;
+//   - index-past-check: a constant index that is not less than the length which the code examined;
 //   - outside-transaction: code writes to a database, and does not use its open transaction;
 //   - defer-in-loop: a defer statement inside an unbounded loop (for {},
 //     for range chan, for rows.Next(), for sc.Scan(), or for ctx.Err() == nil)
@@ -169,6 +172,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"random-misses-last: a random index that never selects the last element.\n" +
 			"swapped-error-target: a call of errors.Is with its arguments in the wrong order.\n" +
 			"command-with-arguments: a name of a program that contains the arguments.\n" +
+			"always-true-check: a condition that is always true or always false.\n" +
+			"inverted-guard: a condition that uses a value only if it is nil or empty.\n" +
+			"index-past-check: a constant index that is not less than the length which the code examined.\n" +
 			"outside-transaction: code writes to a database, and does not use its open transaction.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
 		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer, NilErrorAnalyzer, ContextAnalyzer},
@@ -330,6 +336,15 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleCommandWithArguments) {
 				c.checkCommandNames()
+			}
+			if cfg.enabled(report.RuleAlwaysTrueCheck) {
+				c.checkContradictions()
+			}
+			if cfg.enabled(report.RuleInvertedGuard) {
+				c.checkInvertedGuards()
+			}
+			if cfg.enabled(report.RuleIndexPastCheck) {
+				c.checkIndexes()
 			}
 			if cfg.enabled(report.RuleOutsideTransaction) {
 				c.checkTransactions()

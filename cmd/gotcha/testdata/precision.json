@@ -1037,6 +1037,13 @@
         "symbol": "TailFile",
         "code": "buf = append(buf, s.Bytes())",
         "why": "s.Bytes() gives a part of the buffer of the scanner. When the scanner reads the next part of the file, it moves the data in this buffer, so the earlier lines of TailFile change."
+      },
+      {
+        "rule": "removal-in-loop",
+        "file": "daemon/pkg/plugin/v2/plugin_linux.go",
+        "symbol": "(*Plugin).InitSpec",
+        "code": "s.Mounts = append(s.Mounts[:i], s.Mounts[i+1:]...)",
+        "why": "If the user gives two mounts below /dev/ that are one after the other in s.Mounts, the loop does not examine the second one, and the container gets this mount twice. A later index can also be past the end, and slicing then panics."
       }
     ]
   },

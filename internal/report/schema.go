@@ -82,6 +82,9 @@ const (
 	RuleUnclosedPipe         = "unclosed-pipe"
 	RuleDrainedReader        = "drained-reader"
 	RuleWaitBeforeReceive    = "wait-before-receive"
+	RuleIndexPastCheck       = "index-past-check"
+	RuleInvertedGuard        = "inverted-guard"
+	RuleAlwaysTrueCheck      = "always-true-check"
 	RuleCommandWithArguments = "command-with-arguments"
 	RuleSwappedErrorTarget   = "swapped-error-target"
 	RuleRandomMissesLast     = "random-misses-last"
@@ -341,7 +344,7 @@ var Rules = []RuleInfo{
 		"An interface is nil only if it contains no type and no value. If the code converts a nil pointer of an error type, such as a *ValidationError, to the type error, the result has a type and is thus not equal to nil. The caller then sees a failure when there is none, and a call of a method of the error can panic. This occurs if a function with the result error returns the result of a function that gives a pointer, or a variable with a pointer type. Declare the result and the variable with the type error, or return nil itself if there is no failure.", OnRequest},
 	{RuleRemovalInLoop, ModuleLeaks, SeverityError,
 		"Loop that removes elements from the slice that it reads",
-		"A removal moves each later element one place to the front, but the loop continues with the next index. The loop thus never examines the element after the removed one. A range statement also computes the length only one time: after a removal, the last indexes are past the end, so the loop examines an element again, or the next removal panics. Use slices.DeleteFunc, make a new slice with the elements to keep, or go through the slice from its end.", OnRequest},
+		"A removal moves each later element one place to the front, but the loop continues with the next index. The loop thus never examines the element after the removed one. A range statement also computes the length only one time: after a removal, the last indexes are past the end, so the loop examines an element again, or the next removal panics. Use slices.DeleteFunc, make a new slice with the elements to keep, or go through the slice from its end.", ByDefault},
 	{RuleOverwrittenElement, ModuleLeaks, SeverityError,
 		"Kept element that the next iteration overwrites",
 		"The loop adds a pointer or a slice to a collection, or sends it on a channel, but each iteration uses the same memory: a variable that the code declares before the loop, a buffer that the loop fills again, or the buffer of a bufio.Scanner. The next iteration overwrites this memory, so all the kept elements show the last value, or a mix of values. Declare the variable inside the loop, or make a copy, for example with bytes.Clone.", ByDefault},
@@ -390,6 +393,15 @@ var Rules = []RuleInfo{
 	{RuleCommandWithArguments, ModuleLeaks, SeverityError,
 		"Name of a program that contains the arguments",
 		"exec.Command does not use a shell. Its first argument is the name of one program, and spaces are a part of the name. A text such as \"git status\" thus names a program that does not exist, and the command always fails. Give each argument separately.", OnRequest},
+	{RuleAlwaysTrueCheck, ModuleLeaks, SeverityError,
+		"Condition that is always true or always false",
+		"A variable cannot be equal to two different values at the same time. Thus err != a || err != b is always true, and err == a && err == b is always false. The operator is probably wrong. Use && for the first condition, and || for the second one.", OnRequest},
+	{RuleInvertedGuard, ModuleLeaks, SeverityError,
+		"Condition that uses a value only if it is nil or empty",
+		"Go evaluates the second part of a && b only if a is true, and the second part of a || b only if a is false. Thus user == nil && user.Name == \"\" reads the name only if the user is nil, and then panics. The operator is probably wrong, or the comparison.", OnRequest},
+	{RuleIndexPastCheck, ModuleLeaks, SeverityError,
+		"Index that is not less than the examined length",
+		"The index of the last element is one less than the length. After a check that a list has at least 2 elements, the largest correct index is 1. A larger index panics for the shortest list that passes the check.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},
