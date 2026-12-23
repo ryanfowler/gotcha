@@ -63,7 +63,7 @@ func (c *checker) checkNilUse(fn *ssa.Function, call ssa.CallInstruction) {
 		if first == nil {
 			continue
 		}
-		if wrapsArg(common, i) {
+		if wrapsArg(common, i) && (other == nil || isFailureBranch(other, blockStart(call.Block()), false)) {
 			c.reportNilUse(fn, call, first, other, "the text of the new error then contains %!w(<nil>), and not the cause")
 			return
 		}

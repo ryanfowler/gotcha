@@ -92,6 +92,15 @@ func GoodValue(url string) error {
 	return nil
 }
 
+// GoodRange has a second condition that is not a clear failure.
+func GoodRange(s string) error {
+	n, err := fmt.Sscan(s)
+	if err != nil || n < 0 {
+		return fmt.Errorf("scan: %w", err)
+	}
+	return nil
+}
+
 func GoodOrder(url string, n int) error {
 	resp, err := http.Get(url)
 	if err != nil {

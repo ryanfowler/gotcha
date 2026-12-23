@@ -220,22 +220,22 @@ func blockStart(b *ssa.BasicBlock) *ssa.BasicBlock {
 // returns nil if there is no such branch.
 func nilFrom(err ssa.Value, b *ssa.BasicBlock) (from *ssa.BasicBlock, first *ssa.If) {
 	b = blockStart(b)
-	failed := slices.ContainsFunc(b.Preds, func(pred *ssa.BasicBlock) bool {
+	failed := false
+	for _, pred := range b.Preds {
 		f, ok := factAfter(pred, b)
-		return ok && f.isNilCheck() && !f.holds && sameError(f.x, err)
-	})
+		if !ok {
+			continue
+		}
+		if f.isNilCheck() && !f.holds && sameError(f.x, err) {
+			failed = true
+		} else if check := nilSince(err, pred); check != nil && from == nil {
+			from, first = pred, check
+		}
+	}
 	if !failed {
 		return nil, nil
 	}
-	for _, pred := range b.Preds {
-		if _, ok := factAfter(pred, b); !ok {
-			continue
-		}
-		if first := nilSince(err, pred); first != nil {
-			return pred, first
-		}
-	}
-	return nil, nil
+	return from, first
 }
 
 // isFailureBranch reports whether the step from one block to the next shows a failure. hasFlag
