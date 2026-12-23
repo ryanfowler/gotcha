@@ -1,0 +1,174 @@
+package leaks
+
+import (
+	"fmt"
+	"go/token"
+	"regexp"
+	"slices"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// This file finds code that examines the error of a call, and then uses the nil result of the
+// call although the error can be there. The code logs the error and continues:
+//
+//	resp, err := http.Get(url)
+//	if err != nil {
+//		log.Println(err)
+//	}
+//	defer resp.Body.Close()
+//
+// Or it handles only one error:
+//
+//	info, err := os.Stat(name)
+//	if os.IsNotExist(err) {
+//		return false
+//	}
+//	return !info.IsDir() // panics if the program has no permission
+
+// checkUsesAfterError reports the uses of a nil result after an error.
+func (c *checker) checkUsesAfterError() {
+	for _, fn := range c.prog.Funcs {
+		for _, b := range fn.Blocks {
+			if unreachableBlock(b) {
+				continue
+			}
+			for _, instr := range b.Instrs {
+				call, ok := instr.(*ssa.Call)
+				if !ok {
+					continue
+				}
+				what := c.nilOnFailure(&call.Call)
+				if callee := calleeOf(&call.Call); callee != nil && (callee.FullName() == "os.Stat" || callee.FullName() == "os.Lstat") {
+					what = "file information"
+				}
+				if what != "" {
+					c.checkUseAfterError(fn, call, what)
+				}
+			}
+		}
+	}
+}
+
+// failedStep is a step of the code after which the error of a call is, or can be, not nil.
+type failedStep struct {
+	edge
+	// partial is true if the code examined the error only for one given error.
+	partial bool
+}
+
+func (c *checker) checkUseAfterError(fn *ssa.Function, call *ssa.Call, what string) {
+	a := acquired(call)
+	if a.value == nil || a.err == nil {
+		return
+	}
+	success := slices.Concat(nilCheckEdges(a.err, true), nilCheckEdges(a.value, false))
+	blocked := func(from, to *ssa.BasicBlock) bool { return slices.Contains(success, edge{from, to}) }
+	for _, step := range failedSteps(a.err) {
+		branch := step.edge[0].Instrs[len(step.edge[0].Instrs)-1]
+		if !engine.Reaches(call, branch, func(ssa.Instruction) bool { return false }, blocked) {
+			continue
+		}
+		pos, deferred := c.usesNil(step.edge[1], &a, what)
+		if !pos.IsValid() {
+			continue
+		}
+		consequence := "this code then panics"
+		if deferred {
+			consequence = "this call then panics when the function returns"
+		}
+		check := branch.(*ssa.If).Cond.Pos()
+		why, label := "the code continues after the error at "+c.at(check), "the code examines the error here, and continues"
+		if step.partial {
+			why, label = "the check at "+c.at(check)+" is only for one error", "the code examines only one error here"
+		}
+		c.emit(fn, report.RuleUseAfterError, pos, engine.Frame(fn).RelString(c.pass.Pkg),
+			"the "+what+" is used after an error",
+			fmt.Sprintf("the %s from %s is nil if the call fails, and %s; %s; return if the error is not nil", what, calleeOf(&call.Call).Name(), consequence, why),
+			[]report.Evidence{
+				{Pos: call.Pos(), Label: "the call gives the " + what + " and an error here"},
+				{Pos: check, Label: label},
+				{Pos: pos, Label: "the code uses the " + what + " here", Kind: report.StepConflict},
+			})
+		return
+	}
+}
+
+// failedSteps returns the steps after which err is, or can be, not nil.
+func failedSteps(err ssa.Value) []failedStep {
+	var steps []failedStep
+	for _, e := range nilCheckEdges(err, false) {
+		steps = append(steps, failedStep{e, false})
+	}
+	for _, v := range loadsOf(err) {
+		for _, ref := range *v.Referrers() {
+			var test ssa.Value
+			switch x := ref.(type) {
+			case *ssa.Call:
+				if callee := calleeOf(&x.Call); callee != nil && len(x.Call.Args) > 0 && x.Call.Args[0] == v && examinesOneError[callee.FullName()] {
+					test = x
+				}
+			case *ssa.BinOp:
+				if x.Op == token.EQL && !isNilConst(x.X) && !isNilConst(x.Y) {
+					test = x
+				}
+			}
+			if test != nil {
+				for _, e := range append(boolEdges(test, false), boolEdges(test, true)...) {
+					steps = append(steps, failedStep{e, true})
+				}
+			}
+		}
+	}
+	return steps
+}
+
+// examinesOneError holds the functions that report whether an error is a given one.
+var examinesOneError = map[string]bool{
+	"os.IsNotExist": true, "os.IsExist": true, "os.IsPermission": true, "os.IsTimeout": true, "errors.Is": true,
+}
+
+// stopsByName matches the names of functions that often do not return, although the code does not
+// show it, for example because a logger calls a function in a field.
+var stopsByName = regexp.MustCompile(`(?i)fatal|panic|exit|abort|die$|^must|^check|^handle|^assert|fail`)
+
+// usesNil returns the position of the code that panics because the result of a is nil, if the
+// code always continues from block b to it.
+func (c *checker) usesNil(b *ssa.BasicBlock, a *acquisition, what string) (pos token.Pos, deferred bool) {
+	if len(b.Instrs) == 0 || unreachableBlock(b) {
+		return token.NoPos, false
+	}
+	for _, instr := range slices.Concat(b.Instrs[:1], alwaysAfter(b.Instrs[0])) {
+		pos, deferred := panicsOnNil(instr, a.value)
+		if call, ok := instr.(ssa.CallInstruction); ok {
+			if pos.IsValid() && what == plainValue && !readsReceiver(call.Common()) {
+				continue
+			}
+			if !pos.IsValid() && mayStop(call.Common()) {
+				return token.NoPos, false
+			}
+		}
+		if pos.IsValid() {
+			return pos, deferred
+		}
+		if givesValue(instr, a.value) {
+			return token.NoPos, false // the function can examine it
+		}
+	}
+	return token.NoPos, false
+}
+
+// mayStop reports whether a call possibly does not return after an error.
+func mayStop(call *ssa.CallCommon) bool {
+	if call.IsInvoke() {
+		return stopsByName.MatchString(call.Method.Name())
+	}
+	if _, ok := call.Value.(*ssa.Builtin); ok {
+		return false
+	}
+	callee := call.StaticCallee()
+	return callee == nil || stopsByName.MatchString(callee.Name()) || len(stoppingErrors(callee)) > 0
+}

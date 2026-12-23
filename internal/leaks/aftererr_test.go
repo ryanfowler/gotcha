@@ -1,0 +1,149 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+func TestUseAfterError(t *testing.T) {
+	runRule(t, report.RuleUseAfterError, `package p
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+)
+
+func BadLog(url string) ([]byte, error) {
+	resp, err := http.Get(url)
+	if err != nil {
+		log.Println(err)
+	}
+	defer resp.Body.Close() // want "the response from Get is nil if the call fails, and this code then panics; the code continues after the error at p.go:15"
+	return io.ReadAll(resp.Body)
+}
+
+func BadExists(name string) bool {
+	info, err := os.Stat(name)
+	if os.IsNotExist(err) {
+		return false
+	}
+	return !info.IsDir() // want "the file information from Stat is nil if the call fails, and this code then panics; the check at p.go:24 is only for one error"
+}
+
+func BadExistsNew(name string) bool {
+	info, err := os.Stat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	return !info.IsDir() // want "only for one error"
+}
+
+func BadMissing(name string) (int64, error) {
+	info, err := os.Stat(name)
+	if err != nil && !os.IsNotExist(err) {
+		return 0, err
+	}
+	return info.Size(), nil // want "only for one error"
+}
+
+func BadRows(db *sql.DB) {
+	rows, err := db.Query("SELECT 1")
+	if err != nil {
+		fmt.Println("query:", err)
+	}
+	defer rows.Close() // want "the result set from Query is nil"
+	for rows.Next() {
+	}
+}
+
+func check(err error) {
+	if err != nil {
+		log.Fatal(err)
+	}
+}
+
+func GoodFatal(url string) {
+	resp, err := http.Get(url)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer resp.Body.Close()
+}
+
+func GoodCheck(url string) {
+	resp, err := http.Get(url)
+	check(err)
+	defer resp.Body.Close()
+}
+
+type logger struct{ exit func(int) }
+
+func (l *logger) Fatalf(format string, args ...any) { l.exit(1) }
+
+func GoodLogger(l *logger, url string) {
+	resp, err := http.Get(url)
+	if err != nil {
+		l.Fatalf("get: %v", err)
+	}
+	defer resp.Body.Close()
+}
+
+func GoodNil(url string) {
+	resp, err := http.Get(url)
+	if err != nil {
+		log.Println(err)
+	}
+	if resp != nil {
+		resp.Body.Close()
+	}
+}
+
+func GoodRetry(url string) error {
+	resp, err := http.Get(url)
+	if err != nil {
+		log.Println(err)
+		if resp, err = http.Get(url); err != nil {
+			return err
+		}
+	}
+	return resp.Body.Close()
+}
+
+func GoodBoth(name string) (bool, error) {
+	info, err := os.Stat(name)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return info.IsDir(), nil
+}
+
+func GoodSwitch(name string) bool {
+	info, err := os.Stat(name)
+	switch {
+	case os.IsNotExist(err):
+		return false
+	case err != nil:
+		panic(err)
+	}
+	return info.IsDir()
+}
+
+// GoodFile uses a file. The methods of a nil file give an error.
+func GoodFile(name string) {
+	f, err := os.Open(name)
+	if err != nil {
+		log.Println(err)
+	}
+	defer f.Close()
+}
+`)
+}

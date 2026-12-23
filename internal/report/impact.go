@@ -193,6 +193,7 @@ var ruleImpacts = map[string]ruleImpact{
 	RuleRequestUse:         {ConsequenceWrong, "The handler returns before the goroutine comes to the marked code.", "The goroutine runs longer than the handler, and nobody expects that its work stops with the request."},
 	RuleHTTPBodyLeak:       {ConsequenceLeak, "The request succeeds, and the function takes the marked return. Each such call keeps one connection.", "The response has a body."},
 	RuleResourceLeak:       {ConsequenceLeak, "The function gets the resource, and takes the marked return. Each such call keeps one open. The garbage collector can close a file later, but it does not close a database resource.", ""},
+	RuleUseAfterError:      {ConsequenceCrash, "The call fails, for example because of an error in the network or a missing permission.", "The call gives nil if it fails."},
 	RuleEarlyUse:           {ConsequenceCrash, "The call fails, for example because of an error in the network.", "The call gives nil if it fails."},
 	RuleAfterCancel:        {ConsequenceWrong, "The rest of the data is not in memory yet when the function cancels the context.", "The data is not completely in memory."},
 	RuleEndedContext:       {ConsequenceWrong, "The function goes on after the end of the context.", "The call needs its context to do its work."},
