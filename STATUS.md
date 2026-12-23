@@ -800,6 +800,14 @@ Two default rules find more defects:
   server returns `http.ErrServerClosed` when the shutdown starts, and not when it is complete. The
   corpus has no such defect.
 
+`goroutine-race` now knows three objects that only one goroutine at a time can write to: a
+connection of `gorilla/websocket`, a gRPC stream, and an `http.ResponseWriter`. The locks in these
+libraries do not order the calls of the program. The corpus has no such defect. About 110 unseen projects
+that use these objects with goroutines gave no finding. A code search then found about 290 projects with
+similar code. They have 6 findings in 6 projects, and all are real defects: a goroutine sends a ping
+with `WriteMessage` while the handler sends a message, and the library then panics
+(for example, riva-proxy-go). The two other objects have no finding in unseen projects yet.
+
 `short-read` no longer reports a UDP connection in a field, or a reader parameter that gets only
 files or data in memory from the package. A run on unseen projects found these 3 wrong patterns
 (disgo, gophertunnel, and time of meta).
