@@ -174,11 +174,22 @@ func closesAlways(arm *ssa.BasicBlock, loop ssa.Instruction) ssa.Instruction {
 		if !ok || call.Call.StaticCallee() == nil || len(call.Call.StaticCallee().Blocks) == 0 {
 			continue
 		}
-		for _, inner := range call.Call.StaticCallee().Blocks[0].Instrs {
-			if load, ok := closed(inner).(*ssa.UnOp); ok {
-				if field, ok := load.X.(*ssa.FieldAddr); ok && !setsField(loop.Parent(), field, 0) {
-					return instr
-				}
+		helper := call.Call.StaticCallee()
+		if slices.ContainsFunc(helper.Blocks, func(b *ssa.BasicBlock) bool { return slices.ContainsFunc(b.Instrs, pausesOrStops) }) {
+			continue // the function waits, and the loop can then stop
+		}
+		for _, inner := range helper.Blocks[0].Instrs {
+			load, ok := closed(inner).(*ssa.UnOp)
+			if !ok {
+				continue
+			}
+			field, ok := load.X.(*ssa.FieldAddr)
+			if !ok || setsField(loop.Parent(), field, 0) {
+				continue
+			}
+			i := slices.IndexFunc(helper.Params, func(p *ssa.Parameter) bool { return p == contextValue(field.X) })
+			if i >= 0 && sameInLoop(contextValue(call.Call.Args[i]), loop) {
+				return instr
 			}
 		}
 	}
@@ -207,8 +218,8 @@ func (c *checker) endTogether(a, b ssa.Value) bool {
 	})
 }
 
-// endsWith reports whether the channel ch comes from a call that gets the context ctx. The
-// function that sends on ch then stops at the end of ctx, and closes ch.
+// endsWith reports whether the channel ch comes from a call that gets the context ctx. By
+// convention, the function that sends on ch then stops at the end of ctx, and closes ch.
 func endsWith(ch, ctx ssa.Value) bool {
 	if result, ok := ch.(*ssa.Extract); ok {
 		ch = result.Tuple

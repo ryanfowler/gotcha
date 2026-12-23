@@ -131,7 +131,7 @@ func (p *protection) holdsMapProtection(a *dataAccess, c lockClass) bool {
 // of the object owner. It reports false only if owner is one parameter of fn, and each
 // such lock belongs to a different parameter:
 //
-//	func (g *Graph) Insert(other *Graph) {
+//	func (g *Graph) Merge(other *Graph) {
 //		g.mu.Lock() // does not protect other.edges
 func (p *protection) canGuard(fn *ssa.Function, point lockset.Point, owner ssa.Value, c lockClass) bool {
 	param, ok := owner.(*ssa.Parameter)
