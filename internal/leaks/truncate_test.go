@@ -16,8 +16,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand"
 	"os"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 )
@@ -125,6 +127,52 @@ func GoodDevice(data []byte) {
 
 func GoodTime(dir string, data []byte) {
 	f, _ := os.OpenFile(filepath.Join(dir, fmt.Sprintf("%d.log", time.Now().UnixNano())), os.O_CREATE|os.O_WRONLY, 0o600)
+	f.Write(data)
+}
+
+func uploadName(name string) string {
+	dir := "uploads/" + time.Now().Format("2006")
+	return dir + strconv.Itoa(rand.Intn(99999)) + name
+}
+
+func GoodUpload(name string, data []byte) {
+	f, _ := os.OpenFile(uploadName(name), os.O_CREATE|os.O_WRONLY, 0o600)
+	f.Write(data)
+}
+
+func genString(n int) string { return "" }
+
+func GoodGenerated(data []byte) {
+	f, _ := os.OpenFile("./files/"+genString(8)+".txt", os.O_CREATE|os.O_WRONLY, 0o600)
+	f.Write(data)
+}
+
+func GoodStored(path *string, data []byte) {
+	if *path == "" {
+		*path = "temp/" + fmt.Sprintf("%v", time.Now().UnixNano()) + ".go"
+	}
+	f, _ := os.OpenFile(*path, os.O_CREATE|os.O_WRONLY, 0o600)
+	f.Write(data)
+}
+
+func configName(dir string) string { return dir + "/config" }
+
+func BadHelper(dir string, data []byte) {
+	f, _ := os.OpenFile(configName(dir), os.O_CREATE|os.O_WRONLY, 0o600) // want "its end stays in the file"
+	f.Write(data)
+}
+
+type machine struct{ dir, home string }
+
+func (m *machine) start() error { return os.Mkdir(m.dir, 0o700) }
+
+func (m *machine) GoodNewFolder(data []byte) {
+	f, _ := os.OpenFile(filepath.Join(m.dir, "console.txt"), os.O_CREATE|os.O_WRONLY, 0o600)
+	f.Write(data)
+}
+
+func (m *machine) BadFolder(data []byte) {
+	f, _ := os.OpenFile(filepath.Join(m.home, "console.txt"), os.O_CREATE|os.O_WRONLY, 0o600) // want "its end stays in the file"
 	f.Write(data)
 }
 
