@@ -391,6 +391,9 @@ func limitOf(test *ssa.BasicBlock, instr ssa.Instruction, hdr *ssa.BasicBlock, b
 	if !ok || !body[test.Succs[0]] || body[test.Succs[1]] {
 		return manySends
 	}
+	if next, ok := branch.Cond.(*ssa.Extract); ok {
+		return entriesOf(next)
+	}
 	compare, ok := branch.Cond.(*ssa.BinOp)
 	if !ok {
 		return manySends
@@ -419,6 +422,33 @@ func limitOf(test *ssa.BasicBlock, instr ssa.Instruction, hdr *ssa.BasicBlock, b
 		n++ // instr runs before the first test
 	}
 	return int(min(n, manySends))
+}
+
+// entriesOf returns the number of entries of the map literal that a range statement reads, or
+// manySends.
+func entriesOf(next *ssa.Extract) int {
+	step, ok := next.Tuple.(*ssa.Next)
+	if !ok {
+		return manySends
+	}
+	made, ok := step.Iter.(*ssa.Range).X.(*ssa.MakeMap)
+	if !ok {
+		return manySends
+	}
+	n := 0
+	for _, ref := range *made.Referrers() {
+		switch x := ref.(type) {
+		case *ssa.MapUpdate:
+			if x.Block() != made.Block() {
+				return manySends
+			}
+			n++
+		case *ssa.Range, *ssa.DebugRef:
+		default:
+			return manySends
+		}
+	}
+	return n
 }
 
 // counter returns the first value of the loop variable v, and the change after each iteration. The

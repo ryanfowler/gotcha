@@ -555,5 +555,25 @@ func GoodRoles(role string) error {
 	wg.Wait()
 	return <-errs
 }
+
+func GoodMap() error {
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for name := range map[string]int{"a": 1, "b": 2} {
+		wg.Go(func() { errs <- work(name) })
+	}
+	wg.Wait()
+	return <-errs
+}
+
+func BadMap() error {
+	var wg sync.WaitGroup
+	errs := make(chan error, 1)
+	for name := range map[string]int{"a": 1, "b": 2} {
+		wg.Go(func() { errs <- work(name) })
+	}
+	wg.Wait() // want "room for only 1 value"
+	return <-errs
+}
 `)
 }
