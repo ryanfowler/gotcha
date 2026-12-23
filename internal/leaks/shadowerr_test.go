@@ -206,5 +206,25 @@ func GoodOther(names []string) (err error) {
 	err = os.Remove("a")
 	return err
 }
+
+type reader struct{}
+
+func (reader) ReadLine() (string, error) { return "", io.EOF }
+
+// GoodEnd leaves the loop at the end of the data.
+func GoodEnd(r reader) (int, error) {
+	n, err := update(0)
+	if err != nil {
+		return 0, err
+	}
+	for {
+		_, err := r.ReadLine()
+		if err != nil {
+			break
+		}
+		n++
+	}
+	return n, err
+}
 `)
 }

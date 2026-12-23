@@ -187,6 +187,17 @@ func GoodPart(data []byte, send func([]byte)) {
 	send(buf.Bytes())
 }
 
+// GoodBoundary writes the last boundary itself.
+func GoodBoundary(file []byte) []byte {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	if _, err := w.CreateFormField("file"); err != nil {
+		return nil
+	}
+	start := append([]byte(nil), buf.Bytes()...)
+	return append(append(start, file...), "\r\n--"+w.Boundary()+"--\r\n"...)
+}
+
 func copyAll(w io.Writer, r io.Reader) error {
 	_, err := io.Copy(w, r)
 	return err

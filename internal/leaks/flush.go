@@ -40,6 +40,9 @@ type bufferedWriter struct {
 	// deferred is a deferred call of Close or Flush, or nil.
 	deferred ssa.Instruction
 	writes   []ssa.Instruction
+	// boundary is true if the function takes the boundary of a multipart.Writer. It can then
+	// write the last boundary itself, for example to send a large file between two buffers.
+	boundary bool
 }
 
 // checkFlushes reports a function that reads a buffer before the writer that fills it gave
@@ -51,7 +54,7 @@ func (c *checker) checkFlushes() {
 		}
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
-				if w, ok := bufferedWriterOf(instr); ok && w.follow() {
+				if w, ok := bufferedWriterOf(instr); ok && w.follow() && (!w.boundary || w.deferred != nil) {
 					if read := w.earlyRead(); read != nil {
 						c.reportEarlyRead(fn, w, read)
 					}
@@ -164,6 +167,7 @@ func (w *bufferedWriter) trace(writer ssa.Value, depth int) bool {
 				case on == v && name == "Reset": // the writer now fills a different buffer
 					return false
 				case on == v:
+					w.boundary = w.boundary || name == "Boundary"
 					if !slices.Contains(notWrites, name) {
 						w.writes = append(w.writes, x)
 					}
