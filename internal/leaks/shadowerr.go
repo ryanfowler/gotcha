@@ -227,13 +227,13 @@ func (c *checker) uses(n ast.Node, variable *types.Var) bool {
 	return found
 }
 
-// leavesLoop reports whether a block has only a break statement, and possibly a delay before it.
+// leavesLoop reports whether a block has only a break statement.
 func leavesLoop(body *ast.BlockStmt) bool {
-	if len(body.List) == 0 {
+	if len(body.List) != 1 {
 		return false
 	}
-	leave, ok := body.List[len(body.List)-1].(*ast.BranchStmt)
-	return ok && leave.Tok == token.BREAK && leave.Label == nil && len(body.List) == 1
+	leave, ok := body.List[0].(*ast.BranchStmt)
+	return ok && leave.Tok == token.BREAK && leave.Label == nil
 }
 
 // handles reports whether stmt uses the variable for more than the choice of the next iteration,
