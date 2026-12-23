@@ -204,6 +204,7 @@ var ruleImpacts = map[string]ruleImpact{
 	RuleNilError:           {ConsequenceWrong, "The function finds the failure that this branch examines.", "The caller must know about the failure."},
 	RuleOnceError:          {ConsequenceWrong, "The first call fails, and other code calls the function again.", "The program calls the function again after a failure."},
 	RuleUnflushedWriter:    {ConsequenceWrong, "The function takes the path to the marked statement.", "The writer keeps a part of the data until Close or Flush."},
+	RuleShortRead:          {ConsequenceWrong, "The stream gives only a part of the data at one time.", "The stream can give its data in parts."},
 	RuleWaitBeforeRead:     {ConsequenceWrong, "The command ends while the pipe still contains output.", "The program needs all the output of the command."},
 	RuleSpinAfterDone:      {ConsequenceLeak, "The context ends, or other code closes the channel, while the loop runs.", "No other case stops the loop at this time."},
 	RuleBusyWait:           {ConsequenceLeak, "No other goroutine changed the state yet.", "The code does not want to wait without a pause, as a spin lock does."},

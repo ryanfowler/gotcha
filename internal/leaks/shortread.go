@@ -1,0 +1,284 @@
+package leaks
+
+import (
+	"go/constant"
+	"go/token"
+	"go/types"
+	"regexp"
+	"strings"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// A stream gives its data in parts. One call of Read can fill only the start of the buffer, and
+// only its first result tells how much:
+//
+//	header := make([]byte, 8)
+//	if _, err := conn.Read(header); err != nil {
+//		return err
+//	}
+//	size := binary.BigEndian.Uint64(header) // possibly the end of header is still zero
+
+// streams are the types whose method Read can give a part of the data at any time. Files, and
+// readers of data in memory, give all of it in practice.
+var streams = map[string]bool{
+	"net.Conn":                        true,
+	"net.TCPConn":                     true,
+	"crypto/tls.Conn":                 true,
+	"bufio.Reader":                    true,
+	"bufio.ReadWriter":                true,
+	"compress/gzip.Reader":            true,
+	"io.Reader":                       true,
+	"io.ReadCloser":                   true,
+	"io.ReadWriter":                   true,
+	"io.ReadWriteCloser":              true,
+	"golang.org/x/crypto/ssh.Channel": true,
+}
+
+// randomSource matches the names of the sources of random data, which fill the buffer.
+var randomSource = regexp.MustCompile(`(?i)rand|rng|entropy`)
+
+// checkShortReads reports a call of Read on a stream whose number of bytes the code ignores,
+// if the code then uses the buffer.
+func (c *checker) checkShortReads() {
+	for _, fn := range c.prog.Funcs {
+		if c.skip(fn.Pos()) {
+			continue
+		}
+		for _, b := range fn.Blocks {
+			if unreachableBlock(b) {
+				continue
+			}
+			for _, instr := range b.Instrs {
+				if read, ok := instr.(*ssa.Call); ok && ignoresCount(read) {
+					if use := useOfRest(read); use.IsValid() {
+						c.reportShortRead(fn, read, use)
+					}
+				}
+			}
+		}
+	}
+}
+
+// ignoresCount reports whether call reads from a stream, and the code does not use the number
+// of bytes.
+func ignoresCount(call *ssa.Call) bool {
+	name, on := methodCall(&call.Call)
+	if name != "Read" || on == nil || !isStream(on) {
+		return false
+	}
+	results := call.Call.Signature().Results()
+	return results.Len() == 2 && isError(results.At(1).Type()) && !isRead(acquired(call).value)
+}
+
+// isRead reports whether the code uses a value. The value can be nil.
+func isRead(v ssa.Value) bool {
+	if v == nil {
+		return false
+	}
+	for _, ref := range *v.Referrers() {
+		if _, debug := ref.(*ssa.DebugRef); !debug {
+			return true
+		}
+	}
+	return false
+}
+
+// isStream reports whether a reader can give a part of the data at any time.
+func isStream(reader ssa.Value) bool {
+	from := origin(reader)
+	for {
+		if change, ok := from.(*ssa.ChangeInterface); ok {
+			from = origin(change.X)
+			continue
+		}
+		if made, ok := from.(*ssa.MakeInterface); ok {
+			from = origin(made.X)
+			continue
+		}
+		break
+	}
+	return streams[typeName(from.Type())] && !randomSource.MatchString(nameOf(from)) && !isPacketConn(from)
+}
+
+// nameOf returns the name of the variable or the function that gives a value, or "".
+func nameOf(v ssa.Value) string {
+	switch v := v.(type) {
+	case *ssa.Parameter:
+		return v.Name()
+	case *ssa.Global:
+		return v.Name()
+	case *ssa.UnOp:
+		if field, ok := v.X.(*ssa.FieldAddr); ok {
+			if f, ok := engine.FieldVar(field); ok {
+				return f.Name()
+			}
+		}
+		return nameOf(v.X)
+	case *ssa.Extract:
+		return nameOf(v.Tuple)
+	case *ssa.Call:
+		if callee := calleeOf(&v.Call); callee != nil {
+			return callee.FullName()
+		}
+	}
+	return ""
+}
+
+// isPacketConn reports whether a connection gives one packet for each call of Read.
+func isPacketConn(conn ssa.Value) bool {
+	if ext, ok := conn.(*ssa.Extract); ok {
+		conn = ext.Tuple
+	}
+	call, ok := conn.(*ssa.Call)
+	if !ok {
+		return false
+	}
+	for _, arg := range call.Call.Args {
+		if k, ok := arg.(*ssa.Const); ok && k.Value != nil && k.Value.Kind() == constant.String {
+			network := constant.StringVal(k.Value)
+			if strings.HasPrefix(network, "udp") || strings.HasPrefix(network, "ip") || network == "unixgram" || network == "unixpacket" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// useOfRest returns the position where the code uses more than the first byte of the buffer of
+// a read, after the read. It returns token.NoPos if there is no such use, or if other code
+// made the buffer. Each successful read gives at least one byte.
+func useOfRest(read *ssa.Call) token.Pos {
+	args := read.Call.Args
+	buffer := origin(args[len(args)-1])
+	var made ssa.Value
+	for made == nil {
+		switch v := buffer.(type) {
+		case *ssa.Slice:
+			buffer = origin(v.X)
+		case *ssa.Alloc, *ssa.MakeSlice:
+			made = v
+		default:
+			return token.NoPos
+		}
+	}
+	if atMostOne(args[len(args)-1]) {
+		return token.NoPos
+	}
+	return usedAfter(made, made.(ssa.Instruction), read, map[ssa.Value]bool{})
+}
+
+// atMostOne reports whether a slice has a constant length of 0 or 1.
+func atMostOne(v ssa.Value) bool {
+	switch v := origin(v).(type) {
+	case *ssa.MakeSlice:
+		return isSmall(v.Len)
+	case *ssa.Slice:
+		if v.High != nil {
+			return v.Low == nil && isSmall(v.High)
+		}
+		if ptr, ok := v.X.Type().Underlying().(*types.Pointer); ok {
+			if array, ok := ptr.Elem().Underlying().(*types.Array); ok {
+				return array.Len() <= 1
+			}
+		}
+		return atMostOne(v.X)
+	}
+	return false
+}
+
+func isSmall(v ssa.Value) bool {
+	k, ok := v.(*ssa.Const)
+	return ok && k.Value != nil && k.Value.Kind() == constant.Int && k.Int64() <= 1
+}
+
+func isZero(v ssa.Value) bool {
+	k, ok := v.(*ssa.Const)
+	return ok && k.Value != nil && k.Value.Kind() == constant.Int && k.Int64() == 0
+}
+
+// usedAfter returns the position of a use of the data of a buffer after a read. made is
+// the instruction that makes the buffer.
+func usedAfter(buffer ssa.Value, made ssa.Instruction, read *ssa.Call, seen map[ssa.Value]bool) token.Pos {
+	if seen[buffer] {
+		return token.NoPos
+	}
+	seen[buffer] = true
+	for _, ref := range *buffer.Referrers() {
+		pos := token.NoPos
+		switch ref := ref.(type) {
+		case *ssa.DebugRef:
+		case *ssa.Slice:
+			if !atMostOne(ref) {
+				pos = usedAfter(ref, made, read, seen)
+			}
+		case *ssa.Phi, *ssa.ChangeType:
+			pos = usedAfter(ref.(ssa.Value), made, read, seen)
+		case *ssa.IndexAddr:
+			if !isZero(ref.Index) && isLoaded(ref) && engine.MayPrecede(read, ref, made) {
+				pos = ref.Pos()
+			}
+		case *ssa.Store:
+			if ref.Addr != buffer && engine.MayPrecede(read, ref, made) {
+				pos = ref.Pos()
+			} else if variable, ok := ref.Addr.(*ssa.Alloc); ok && ref.Val == buffer {
+				for _, load := range *variable.Referrers() {
+					if load, ok := load.(*ssa.UnOp); ok && !pos.IsValid() {
+						pos = usedAfter(load, made, read, seen)
+					}
+				}
+			}
+		case ssa.CallInstruction:
+			if ref != read && !isFill(ref.Common(), buffer) && engine.MayPrecede(read, ref, made) {
+				pos = ref.Pos()
+			}
+		default:
+			if engine.MayPrecede(read, ref, made) {
+				pos = ref.Pos()
+			}
+		}
+		if pos.IsValid() {
+			return pos
+		}
+	}
+	return token.NoPos
+}
+
+func isLoaded(addr *ssa.IndexAddr) bool {
+	for _, ref := range *addr.Referrers() {
+		if load, ok := ref.(*ssa.UnOp); ok && load.Op == token.MUL {
+			return true
+		}
+	}
+	return false
+}
+
+// isFill reports whether a call does not use the data of buffer: it only reads new data into
+// it, or gets its length.
+func isFill(call *ssa.CallCommon, buffer ssa.Value) bool {
+	if builtin, ok := call.Value.(*ssa.Builtin); ok {
+		switch builtin.Name() {
+		case "len", "cap", "clear":
+			return true
+		case "copy":
+			return call.Args[0] == buffer
+		}
+		return false
+	}
+	callee := calleeOf(call)
+	return callee != nil && (strings.HasPrefix(callee.Name(), "Read") || callee.Name() == "Put")
+}
+
+func (c *checker) reportShortRead(fn *ssa.Function, read *ssa.Call, use token.Pos) {
+	c.emit(fn, report.RuleShortRead, read.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+		"the code ignores the number of bytes that Read gives",
+		"one call of Read can fill only a part of the buffer, and the code uses the buffer at "+c.at(use)+
+			"; use io.ReadFull to fill the buffer, or use only the first n bytes",
+		[]report.Evidence{
+			{Pos: read.Pos(), Label: "the code ignores the number of bytes of this read", Kind: report.StepConflict},
+			{Pos: use, Label: "the code uses the buffer"},
+		})
+}

@@ -1,0 +1,129 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// TestShortRead checks the calls of Read whose number of bytes the code ignores.
+func TestShortRead(t *testing.T) {
+	runRule(t, report.RuleShortRead, `package p
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/binary"
+	"io"
+	"net"
+	"net/http"
+	"os"
+)
+
+func BadHeader(conn net.Conn) (uint64, error) {
+	header := make([]byte, 8)
+	if _, err := conn.Read(header); err != nil { // want "one call of Read can fill only a part of the buffer, and the code uses the buffer at p.go:18; use io.ReadFull"
+		return 0, err
+	}
+	return binary.BigEndian.Uint64(header), nil
+}
+
+func BadBothIgnored(conn net.Conn) string {
+	buf := make([]byte, 1024)
+	conn.Read(buf) // want "can fill only a part of the buffer"
+	return string(buf)
+}
+
+func BadBody(resp *http.Response) string {
+	var head [512]byte
+	resp.Body.Read(head[:]) // want "can fill only a part of the buffer"
+	return http.DetectContentType(head[:])
+}
+
+func BadIndex(r *bufio.Reader, size int) byte {
+	buf := make([]byte, size)
+	r.Read(buf) // want "can fill only a part of the buffer"
+	return buf[3]
+}
+
+func BadCaptured(r io.Reader) ([]byte, func()) {
+	buf := make([]byte, 16)
+	r.Read(buf) // want "can fill only a part of the buffer"
+	return buf, func() { clear(buf) }
+}
+
+func GoodFull(conn net.Conn) (uint64, error) {
+	header := make([]byte, 8)
+	if _, err := io.ReadFull(conn, header); err != nil {
+		return 0, err
+	}
+	return binary.BigEndian.Uint64(header), nil
+}
+
+func GoodCount(conn net.Conn) []byte {
+	buf := make([]byte, 1024)
+	n, _ := conn.Read(buf)
+	return buf[:n]
+}
+
+// GoodOneByte gets the byte or an error.
+func GoodOneByte(conn net.Conn) (byte, error) {
+	buf := make([]byte, 1)
+	_, err := conn.Read(buf)
+	return buf[0], err
+}
+
+func GoodFirst(conn net.Conn) (byte, error) {
+	var buf [64]byte
+	_, err := conn.Read(buf[:])
+	return buf[0], err
+}
+
+// GoodWait waits for the other side to close the connection.
+func GoodWait(conn net.Conn) {
+	buf := make([]byte, 64)
+	for {
+		if _, err := conn.Read(buf); err != nil {
+			return
+		}
+	}
+}
+
+// GoodPacket gets one packet for each call.
+func GoodPacket() ([]byte, error) {
+	conn, err := net.Dial("udp", "localhost:1")
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	buf := make([]byte, 48)
+	_, err = conn.Read(buf)
+	return buf, err
+}
+
+func GoodMemory(data []byte) []byte {
+	buf := make([]byte, 8)
+	bytes.NewReader(data).Read(buf)
+	return buf
+}
+
+func GoodFile(f *os.File) []byte {
+	buf := make([]byte, 8)
+	f.Read(buf)
+	return buf
+}
+
+func GoodRandom(rand io.Reader) []byte {
+	buf := make([]byte, 8)
+	rand.Read(buf)
+	return buf
+}
+
+func GoodBefore(conn net.Conn) {
+	buf := make([]byte, 8)
+	copy(buf, "request")
+	conn.Write(buf)
+	conn.Read(buf)
+}
+`)
+}

@@ -29,6 +29,7 @@
 //   - nil-error-return: a function finds a failure, and returns an error that is nil;
 //   - lost-once-error: only the first caller gets the error of a sync.Once;
 //   - unflushed-writer: the code reads a buffer before its writer is complete;
+//   - short-read: the code ignores how much of a buffer a read filled;
 //   - wait-before-read: a function waits for a command before it has all the output;
 //   - spin-after-done: a loop sees the end of a context, and does not stop;
 //   - busy-wait: a loop waits for a different goroutine, and does not pause;
@@ -110,6 +111,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"nil-error-return: a function finds a failure, and returns an error that is nil.\n" +
 			"lost-once-error: only the first caller gets the error of a sync.Once.\n" +
 			"unflushed-writer: the code reads a buffer before its writer is complete.\n" +
+			"short-read: the code ignores how much of a buffer a read filled.\n" +
 			"wait-before-read: a function waits for a command before it has all the output.\n" +
 			"spin-after-done: a loop sees the end of a context, and does not stop.\n" +
 			"busy-wait: a loop waits for a different goroutine, and does not pause.\n" +
@@ -178,6 +180,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleUnflushedWriter) {
 				c.checkFlushes()
+			}
+			if cfg.enabled(report.RuleShortRead) {
+				c.checkShortReads()
 			}
 			if cfg.enabled(report.RuleWaitBeforeRead) {
 				c.checkPipeReads()
