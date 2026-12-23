@@ -29,6 +29,8 @@ func Good(s, set string) {
 	_ = strings.TrimRight(s, ".0")
 	_ = strings.TrimLeft(s, "abcdefghijklmnopqrstuvwxyz")
 	_ = strings.TrimLeft(s, "v")
+	_ = strings.TrimRight(s, "._abcdefghijklmnopqrstuvwxyz")
+	_ = strings.TrimLeft(s, "abcdefghijklmnopqrstuvwxyz_-")
 	_ = strings.TrimLeft(s, "./")
 	_ = strings.TrimLeft(s, "-_")
 	_ = strings.TrimLeft(s, set)

@@ -2,7 +2,6 @@ package leaks
 
 import (
 	"fmt"
-	"go/ast"
 	"go/constant"
 	"go/token"
 	"go/types"
@@ -87,40 +86,38 @@ func (c *checker) checkDuration(fn *ssa.Function, v ssa.Value, pos token.Pos, us
 		if x.Value == nil {
 			return
 		}
-		if n, ok := constant.Int64Val(constant.ToInt(x.Value)); ok && n > 1 && n < 1000 && !namesNanosecond(fn) {
+		if n, ok := constant.Int64Val(constant.ToInt(x.Value)); ok && n > 1 && n < 1000 && !c.namesNanosecond() {
 			c.reportDuration(fn, pos, user, fmt.Sprintf("%d nanoseconds, because the number has no unit", n), "multiply it by a unit, such as time.Second")
 		}
 	case *ssa.Convert, *ssa.ChangeType:
 		number := *x.(ssa.Instruction).Operands(nil)[0]
-		if _, ok := types.Unalias(number.Type()).(*types.Basic); !ok {
-			return // a number with its own type, such as the duration of a configuration file, has its own unit
-		}
 		if name := sourceName(number); otherUnit.MatchString(name) {
 			c.reportDuration(fn, pos, user, name+" nanoseconds, although the name of the variable has a different unit", "multiply it by the unit, such as time.Second")
 		}
 	}
 }
 
-// namesNanosecond reports whether fn uses time.Nanosecond. The compiler replaces 10 * time.Nanosecond with 10.
-func namesNanosecond(fn *ssa.Function) (found bool) {
-	syntax := fn.Syntax()
-	if syntax == nil {
-		return false
-	}
-	ast.Inspect(syntax, func(n ast.Node) bool {
-		if name, ok := n.(*ast.Ident); ok && name.Name == "Nanosecond" {
-			found = true
+// namesNanosecond reports whether the package uses time.Nanosecond. The compiler replaces
+// 10 * time.Nanosecond with 10, so the rule cannot know if a constant has a unit.
+func (c *checker) namesNanosecond() bool {
+	for _, obj := range c.pass.TypesInfo.Uses {
+		if unit, ok := obj.(*types.Const); ok && unit.Name() == "Nanosecond" && unit.Pkg() != nil && unit.Pkg().Path() == "time" {
+			return true
 		}
-		return !found
-	})
-	return found
+	}
+	return false
 }
 
-// otherUnit matches the names of numbers that are not in nanoseconds.
-var otherUnit = regexp.MustCompile(`(?:[a-z](?:Seconds?|Secs?|Minutes?|Mins?|Hours?|Millis|MS|Ms|Milliseconds?)|_(?:seconds?|secs?|minutes?|mins?|hours?|millis|ms|milliseconds?))$|^(?:seconds?|secs?|minutes?|millis|ms|milliseconds?)$`)
+// otherUnit matches the names of numbers that are not in nanoseconds. A name such as DelayMin does not count,
+// because it is often a minimum.
+var otherUnit = regexp.MustCompile(`(?:^|[a-zA-Z0-9])(?:Seconds?|Secs?|Minutes?|Mins|Hours?|Millis|Milliseconds?)$|[a-z](?:MS|Ms)$|(?:^|_)(?:seconds?|secs?|minutes?|mins|hours?|millis|ms|milliseconds?)$`)
 
-// sourceName returns the name of the variable or field that v comes from, or an empty text.
+// sourceName returns the name of the variable or field that v comes from, or an empty text. A number with
+// its own type, such as the duration of a configuration file, has its own unit, so it gives an empty text.
 func sourceName(v ssa.Value) string {
+	if _, ok := types.Unalias(v.Type()).(*types.Named); ok {
+		return ""
+	}
 	switch x := v.(type) {
 	case *ssa.Convert:
 		return sourceName(x.X)

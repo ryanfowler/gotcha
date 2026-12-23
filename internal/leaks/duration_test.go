@@ -50,8 +50,29 @@ type duration int64
 
 type file struct{ RefreshSeconds duration }
 
-func GoodType(f file) { time.Sleep(time.Duration(f.RefreshSeconds)) }
+func GoodType(f file) {
+	time.Sleep(time.Duration(f.RefreshSeconds))
+	time.Sleep(time.Duration(int(f.RefreshSeconds)))
+}
 
-func GoodNanosecond() { time.Sleep(10 * time.Nanosecond) }
+func BadNames(cfg struct{ Seconds, TTLSec, DelayMin int }, hours int) {
+	time.Sleep(time.Duration(cfg.Seconds)) // want "Seconds nanoseconds"
+	time.Sleep(time.Duration(cfg.TTLSec))  // want "TTLSec nanoseconds"
+	time.Sleep(time.Duration(hours))       // want "hours nanoseconds"
+	time.Sleep(time.Duration(cfg.DelayMin))
+}
+
+
+`)
+}
+
+func TestNanosecond(t *testing.T) {
+	runRule(t, report.RuleUnitlessDuration, `package p
+
+import "time"
+
+const delay = 10 * time.Nanosecond
+
+func Good() { time.Sleep(delay) }
 `)
 }

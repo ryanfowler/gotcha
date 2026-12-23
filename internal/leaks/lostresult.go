@@ -97,27 +97,38 @@ func fromOutside(list ssa.Value) bool {
 	return false
 }
 
-// isBlank reports whether the source assigns the result of call, or a variable of the same type, to _. The
+// isBlank reports whether the source assigns the result of call to _, or the variable that gets the result. The
 // author then knows that no code reads it.
-func (c *checker) isBlank(call *ssa.Call) (found bool) {
+func (c *checker) isBlank(call *ssa.Call) bool {
 	syntax := call.Parent().Syntax()
 	if syntax == nil {
 		return false
 	}
+	var result types.Object          // the variable that gets the result
+	blank := map[types.Object]bool{} // the variables that the code assigns to _
 	ast.Inspect(syntax, func(n ast.Node) bool {
 		assign, ok := n.(*ast.AssignStmt)
-		if !ok || len(assign.Lhs) != 1 {
-			return !found
+		if !ok || len(assign.Lhs) != len(assign.Rhs) {
+			return true
 		}
-		if id, ok := assign.Lhs[0].(*ast.Ident); ok && id.Name == "_" {
-			value := assign.Rhs[0]
-			_, isVariable := value.(*ast.Ident)
-			found = value.Pos() <= call.Pos() && call.Pos() < value.End() ||
-				isVariable && types.Identical(c.pass.TypesInfo.TypeOf(value), call.Type())
+		for i, value := range assign.Rhs {
+			target, ok := assign.Lhs[i].(*ast.Ident)
+			if !ok {
+				continue
+			}
+			if value.Pos() <= call.Pos() && call.Pos() < value.End() {
+				if target.Name == "_" {
+					blank[nil] = true
+				} else {
+					result = c.pass.TypesInfo.ObjectOf(target)
+				}
+			} else if source, ok := value.(*ast.Ident); ok && target.Name == "_" {
+				blank[c.pass.TypesInfo.ObjectOf(source)] = true
+			}
 		}
-		return !found
+		return true
 	})
-	return found
+	return blank[result]
 }
 
 // changesEvent reports whether call is a method of a zerolog event that other code can still write to the log.

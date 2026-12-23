@@ -121,6 +121,11 @@ func (b *box) BadField(n int) {
 	list = append(list, n) // want "the elements are lost"
 }
 
+func BadOtherBlank(items, unused []string) {
+	_ = unused
+	items = append(items, "lost") // want "the elements are lost"
+}
+
 func GoodKnown(in []func() error) {
 	var errs []error
 	for _, f := range in {

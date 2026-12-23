@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/constant"
 	"regexp"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -38,7 +39,7 @@ func (c *checker) checkCutsets() {
 				if !ok || cutset.Value == nil || cutset.Value.Kind() != constant.String {
 					continue
 				}
-				if text := constant.StringVal(cutset.Value); trim.text.MatchString(text) {
+				if text := constant.StringVal(cutset.Value); trim.text.MatchString(text) && !strings.Contains(strings.ToLower(text), "abc") {
 					c.reportCutset(fn, call, callee.Name(), trim.fix, text)
 				}
 			}
@@ -47,7 +48,7 @@ func (c *checker) checkCutsets() {
 }
 
 // The texts have at least two letters, and a character that is common at the border of a prefix or a suffix.
-// A set of characters usually has only one kind of characters, such as spaces or digits.
+// A set of characters usually has only one kind of characters, such as spaces or digits, or the complete alphabet.
 var (
 	prefixText = regexp.MustCompile(`^[a-zA-Z][\w./:-]*[a-zA-Z][\w./:-]*[./:_-]$|^/[a-zA-Z]{2}[\w/-]*/?$`)
 	suffixText = regexp.MustCompile(`^[._-][a-zA-Z0-9]*[a-zA-Z][a-zA-Z0-9]*[a-zA-Z][\w.]*$`)
