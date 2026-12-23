@@ -3,6 +3,7 @@ package leaks
 import (
 	"go/ast"
 	"go/constant"
+	"go/token"
 	"go/types"
 	"regexp"
 	"slices"
@@ -116,7 +117,7 @@ func onlyWrites(file ssa.Value, write **ssa.CallCommon) bool {
 				if !slices.Contains([]string{"Write", "WriteString", "ReadFrom", "Close", "Chmod", "Chown", "Name", "Sync"}, name) {
 					return false
 				}
-				if strings.HasPrefix(name, "Write") || name == "ReadFrom" {
+				if (strings.HasPrefix(name, "Write") || name == "ReadFrom") && !isConstant(call.Args[1]) {
 					*write = call
 				}
 			case makesWriter.MatchString(callee.FullName()) && call.Args[0] == file:
@@ -129,6 +130,16 @@ func onlyWrites(file ssa.Value, write **ssa.CallCommon) bool {
 		}
 	}
 	return true
+}
+
+// isConstant reports whether v is a constant text. A file that gets only such a text usually has
+// the same content each time.
+func isConstant(v ssa.Value) bool {
+	if converted, ok := v.(*ssa.Convert); ok {
+		v = converted.X
+	}
+	_, ok := v.(*ssa.Const)
+	return ok
 }
 
 // makesWriter matches the functions that write to their first argument, or give a writer that
@@ -158,8 +169,13 @@ func eachLoad(variable ssa.Value, holds func(ssa.Value) bool) bool {
 // name, or an archive that the code extracts, usually to a new folder.
 var newFileSign = regexp.MustCompile(`(?i)(^os\.(l?stat|rename|mkdirtemp|tempdir|createtemp)$|\.\w*(exist|remove|delete|clean|temp|tmp|uuid|rand|truncate|unlink)\w*$|^\(\*archive/(tar\.reader|zip\.file)\)|\(testing\.)`)
 
-// clockSign matches the functions that make a name from the time.
-var clockSign = regexp.MustCompile(`^(time\.Now|\(time\.Time\)\.\w+)$`)
+// newNameSign matches the functions that make a name from the time, from random data, or from the
+// content of the file, and the functions that probably do.
+var newNameSign = regexp.MustCompile(`(?i)(^time\.Now$|^(math|crypto)/rand[./]|\(\*?(math|crypto)/rand|\.\w*(uniq|nonce|random|digest|checksum)\w*$|\.gen(erate)?_?(rand|str|string|name|id|key|file_?name)\w*$)`)
+
+// maxPathDepth is the number of calls between the function that makes the path and the one that
+// opens the file.
+const maxPathDepth = 3
 
 // isNewFile reports whether code before the instruction at shows that the file at path does not
 // exist. It also examines the callers of the function, if the path is a parameter.
@@ -179,31 +195,24 @@ func (c *checker) isNewFile(at ssa.Instruction, path ssa.Value, depth int) bool 
 			}
 		}
 	}
-	param, special := pathParts(path, 0)
+	param, special := c.pathParts(path, 0)
 	if special {
 		return true
 	}
-	if param == nil || depth == 2 {
+	if param == nil || depth == maxPathDepth {
 		return false
 	}
 	index := slices.Index(fn.Params, param)
-	for _, caller := range c.prog.Funcs {
-		for _, b := range caller.Blocks {
-			for _, instr := range b.Instrs {
-				call, ok := instr.(ssa.CallInstruction)
-				if ok && index >= 0 && call.Common().StaticCallee() == fn && caller != fn && c.isNewFile(instr, call.Common().Args[index], depth+1) {
-					return true
-				}
-			}
-		}
-	}
-	return false
+	return index >= 0 && slices.ContainsFunc(c.findCallers()[fn], func(use ssa.Instruction) bool {
+		call, ok := use.(ssa.CallInstruction)
+		return ok && call.Common().StaticCallee() == fn && use.Parent() != fn && c.isNewFile(use, call.Common().Args[index], depth+1)
+	})
 }
 
 // pathParts examines the values that make a path. It returns a parameter that is a part of the
 // path, or nil, and whether the path is a device or has a name that is probably new.
-func pathParts(path ssa.Value, depth int) (param *ssa.Parameter, special bool) {
-	if depth == 8 {
+func (c *checker) pathParts(path ssa.Value, depth int) (param *ssa.Parameter, special bool) {
+	if depth == 10 {
 		return nil, false
 	}
 	var parts []ssa.Value
@@ -217,7 +226,14 @@ func pathParts(path ssa.Value, depth int) (param *ssa.Parameter, special bool) {
 		text := constant.StringVal(x.Value)
 		return nil, strings.HasPrefix(text, "/dev/") || strings.HasPrefix(text, "/proc/") || strings.HasPrefix(text, "/sys/")
 	case *ssa.Call:
-		if callee := calleeOf(&x.Call); callee != nil && (newFileSign.MatchString(callee.FullName()) || clockSign.MatchString(callee.FullName())) {
+		callee := calleeOf(&x.Call)
+		switch {
+		case callee == nil:
+		case strings.HasPrefix(callee.FullName(), "(time.Time)."):
+			return nil, givesNewTime(&x.Call, callee.Name())
+		case newFileSign.MatchString(callee.FullName()) || newNameSign.MatchString(callee.FullName()):
+			return nil, true
+		case c.returnsNewName(x.Call.StaticCallee(), depth+1):
 			return nil, true
 		}
 		parts = x.Call.Args
@@ -230,8 +246,11 @@ func pathParts(path ssa.Value, depth int) (param *ssa.Parameter, special bool) {
 	case *ssa.MakeInterface:
 		parts = []ssa.Value{x.X}
 	case *ssa.UnOp:
-		parts = []ssa.Value{x.X}
+		parts = append(storedBefore(x), x.X)
 	case *ssa.FieldAddr:
+		if depth > 1 && c.isNewFolder(x) { // the field is only a part of the path
+			return nil, true
+		}
 		parts = []ssa.Value{x.X}
 	case *ssa.Phi:
 		parts = x.Edges
@@ -253,7 +272,7 @@ func pathParts(path ssa.Value, depth int) (param *ssa.Parameter, special bool) {
 		}
 	}
 	for _, part := range parts {
-		p, special := pathParts(part, depth+1)
+		p, special := c.pathParts(part, depth+1)
 		if special {
 			return nil, true
 		}
@@ -264,10 +283,122 @@ func pathParts(path ssa.Value, depth int) (param *ssa.Parameter, special bool) {
 	return param, false
 }
 
+// givesNewTime reports whether a method of time.Time gives a text or a number that is different at
+// each call. A date is the same for one day.
+func givesNewTime(call *ssa.CallCommon, method string) bool {
+	if method != "Format" {
+		return strings.HasPrefix(method, "Unix") || method == "String" || method == "Nanosecond"
+	}
+	layout, ok := call.Args[1].(*ssa.Const)
+	return !ok || strings.Contains(constant.StringVal(layout.Value), "05") // the seconds
+}
+
+// returnsNewName reports whether fn is a function of the package that returns a name which is
+// probably new.
+func (c *checker) returnsNewName(fn *ssa.Function, depth int) bool {
+	if fn == nil || fn.Signature.Results().Len() == 0 || !isString(fn.Signature.Results().At(0).Type()) {
+		return false
+	}
+	for _, b := range fn.Blocks {
+		if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok {
+			if _, special := c.pathParts(engine.ReturnedValue(ret, 0), depth); special {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isNewFolder reports whether the package makes the folder with the name in a field, and code gets
+// or returns an error if the folder exists.
+func (c *checker) isNewFolder(folder *ssa.FieldAddr) bool {
+	field, ok := engine.FieldVar(folder)
+	if !ok {
+		return false
+	}
+	if c.newFolders == nil {
+		c.newFolders = make(map[*types.Var]bool)
+		for _, fn := range c.prog.Funcs {
+			for _, b := range fn.Blocks {
+				for _, instr := range b.Instrs {
+					if call, ok := instr.(*ssa.Call); ok && failsIfExists(call) {
+						if load, ok := call.Call.Args[0].(*ssa.UnOp); ok {
+							if addr, ok := load.X.(*ssa.FieldAddr); ok {
+								if field, ok := engine.FieldVar(addr); ok {
+									c.newFolders[field] = true
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return c.newFolders[field]
+}
+
+// failsIfExists reports whether call makes a folder and the code does not accept one that exists,
+// or examines a folder and the code returns an error if it exists.
+func failsIfExists(call *ssa.Call) bool {
+	callee := call.Call.StaticCallee()
+	if callee == nil {
+		return false
+	}
+	switch callee.String() {
+	case "os.Mkdir":
+		return !mentionsExist(call.Parent())
+	case "os.Stat", "os.Lstat":
+		err := acquired(call).err
+		return err != nil && slices.ContainsFunc(nilCheckEdges(err, true), func(e edge) bool {
+			ret, ok := e[1].Instrs[len(e[1].Instrs)-1].(*ssa.Return)
+			if !ok || len(ret.Results) == 0 {
+				return false
+			}
+			last := engine.ReturnedValue(ret, len(ret.Results)-1)
+			return isError(last.Type()) && !isNilConst(last) && last != err
+		})
+	}
+	return false
+}
+
+// mentionsExist reports whether fn examines an error for a file or folder that exists.
+func mentionsExist(fn *ssa.Function) bool {
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			switch x := instr.(type) {
+			case *ssa.Call:
+				if callee := calleeOf(&x.Call); callee != nil && callee.FullName() == "os.IsExist" {
+					return true
+				}
+			case *ssa.UnOp:
+				if global, ok := x.X.(*ssa.Global); ok && global.Name() == "ErrExist" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// storedBefore returns the values that the function of load stores at the address of load.
+func storedBefore(load *ssa.UnOp) []ssa.Value {
+	refs := load.X.Referrers()
+	if load.Op != token.MUL || refs == nil {
+		return nil
+	}
+	var values []ssa.Value
+	for _, ref := range *refs {
+		if store, ok := ref.(*ssa.Store); ok && store.Addr == load.X && engine.MayPrecede(store, load, nil) {
+			values = append(values, store.Val)
+		}
+	}
+	return values
+}
+
 func (c *checker) reportTruncate(fn *ssa.Function, open *ssa.Call, write *ssa.CallCommon) {
 	c.emit(fn, report.RuleMissingTruncate, open.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
 		"the old end of a file can stay after the new content",
-		"OpenFile makes the file if it does not exist, but keeps its content if it does; if the old content is longer than the new one, its end stays in the file; add os.O_TRUNC, or use os.Create",
+		"OpenFile makes the file if it does not exist, but keeps its content if it does; if the old content is longer than the new one, its end stays in the file; add os.O_TRUNC, or use os.Create or os.WriteFile",
 		[]report.Evidence{
 			{Pos: open.Pos(), Label: "the flags do not include os.O_TRUNC", Kind: report.StepConflict},
 			{Pos: write.Pos(), Label: "the function writes the file from its start"},
