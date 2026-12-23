@@ -18,6 +18,8 @@
 //     not closed on a return path;
 //   - use-before-error-check: the code uses a response or a resource before it
 //     examines the error, and the value can be nil;
+//   - use-after-cancel: the code cancels a context, and then uses or returns a
+//     response, a result set, or a stream that needs the context;
 //   - defer-in-loop: a defer statement inside an unbounded loop (for {},
 //     for range chan, for rows.Next(), for sc.Scan(), or for ctx.Err() == nil)
 //     can execute repeatedly without returning.
@@ -84,6 +86,8 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"or database resource is not closed on a return path.\n" +
 			"use-before-error-check: the code uses a response or a resource before it\n" +
 			"examines the error, and the value can be nil.\n" +
+			"use-after-cancel: the code uses or returns a response, a result set, or a\n" +
+			"stream after it cancels the context.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
 		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer},
 		ResultType: reflect.TypeFor[*Result](),
@@ -116,6 +120,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleEarlyUse) {
 				c.checkEarlyUses()
+			}
+			if cfg.enabled(report.RuleAfterCancel) {
+				c.checkAfterCancel()
 			}
 			if cfg.enabled(report.RuleDeferInLoop) {
 				c.checkDeferInLoops()
