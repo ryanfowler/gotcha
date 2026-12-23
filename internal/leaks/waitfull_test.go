@@ -507,7 +507,7 @@ func BadNotFirst(items []string) error {
 	return <-errs
 }
 
-func GoodQuit(events <-chan string) error {
+func GoodQuit(events, others <-chan string) error {
 	var wg sync.WaitGroup
 	errs := make(chan error, 1)
 	quit := make(chan struct{})
@@ -519,6 +519,9 @@ func GoodQuit(events <-chan string) error {
 			case e := <-events:
 				close(quit)
 				errs <- work(e)
+			case o := <-others:
+				close(quit)
+				errs <- work(o)
 			case <-quit:
 				return
 			}

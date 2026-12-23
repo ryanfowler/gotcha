@@ -324,6 +324,9 @@ func (s *sender) values(mc *ssa.MakeChan, wait ssa.Instruction) int {
 		}
 	}
 	n, _ := mostTogether(s.sends, func(send *ssa.Send) int { return iterations(send, nil) }, func(a, b *ssa.Send) bool {
+		if closesInLoop(a) && closesInLoop(b) && !engine.Dominates(a, b) && !engine.Dominates(b, a) {
+			return false // the second one would come after a second close
+		}
 		return engine.Reaches(a, b, never, nil) || engine.Reaches(b, a, never, nil)
 	})
 	between := func(instr ssa.Instruction) bool { return instr == mc || instr == wait }
@@ -355,6 +358,16 @@ func iterations(instr, birth ssa.Instruction) int {
 		n = min(n*most, manySends)
 	}
 	return n
+}
+
+// closesInLoop reports whether closesBefore is true for a loop that contains instr.
+func closesInLoop(instr ssa.Instruction) bool {
+	for hdr := instr.Block(); hdr != nil; hdr = hdr.Idom() {
+		if body, backEdges := engine.NaturalLoop(hdr); len(backEdges) > 0 && body[instr.Block()] && closesBefore(instr, body) {
+			return true
+		}
+	}
+	return false
 }
 
 // closesBefore reports whether each iteration that runs instr closes the same channel before it.
