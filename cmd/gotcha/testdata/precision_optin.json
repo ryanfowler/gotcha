@@ -261,6 +261,20 @@
         "code": "httpTransport := new(http.Transport)",
         "wrong": true,
         "why": "The program reads the list of images only one time, at the start."
+      },
+      {
+        "rule": "lost-field-write",
+        "file": "pkg/apis/batch/fuzzer/fuzzer.go",
+        "symbol": "init",
+        "code": "rule.Name = &name",
+        "why": "The fuzzer sets the names of copies, so the rules of the policy get no names."
+      },
+      {
+        "rule": "lost-field-write",
+        "file": "pkg/apis/extensions/v1beta1/defaults.go",
+        "symbol": "SetDefaults_NetworkPolicy",
+        "code": "p.Protocol = &proto",
+        "why": "The default protocol goes to a copy of the port, so the port keeps no protocol."
       }
     ]
   },
@@ -1037,6 +1051,13 @@
         "code": "if _, ok := ar.alerts[alertID]; ok {",
         "wrong": true,
         "why": "Only the replay mode calls execRange (replayRule, rule.go:128). This mode does not start the groups that call exec, so the writes in exec do not run."
+      },
+      {
+        "rule": "lost-field-write",
+        "file": "lib/promutil/labels.go",
+        "symbol": "(*Labels).InternStrings",
+        "code": "label.Value = bytesutil.InternString(label.Value)",
+        "why": "InternStrings writes the strings to a copy of each label, so the labels keep their strings."
       }
     ]
   }
