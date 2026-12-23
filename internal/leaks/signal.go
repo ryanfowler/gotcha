@@ -163,7 +163,7 @@ func passesOn(field *ssa.FieldAddr) bool {
 func addsSometimes(start *ssa.Go, done ssa.CallInstruction) bool {
 	fn := start.Parent()
 	group := groupOf(done.Common().Args[0], start)
-	return addBefore(start, group, engine.MayPrecede) != nil &&
+	return addBefore(start, group) != nil &&
 		reachesFromEntry(fn, start, func(instr ssa.Instruction) bool { return addsTo(instr, group) }, nil)
 }
 
@@ -178,22 +178,28 @@ func addsSometimes(start *ssa.Go, done ssa.CallInstruction) bool {
 //		defer s.wg.Done()
 //	}
 //
+// The call of Add can be in a method such as s.begin().
+//
 // If a function starts itself, its call of Add is for its own call of Done.
 func addsItself(start *ssa.Go, done ssa.CallInstruction) bool {
-	dominates := func(a, b, _ ssa.Instruction) bool { return engine.Dominates(a, b) }
-	if addBefore(done, groupOf(done.Common().Args[0], nil), dominates) == nil {
+	group := groupOf(done.Common().Args[0], nil)
+	adds := slices.ContainsFunc(done.Parent().Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			return (addsTo(instr, group) || calleeAddsTo(instr, group)) && engine.Dominates(instr, done)
+		})
+	})
+	if !adds {
 		return false
 	}
 	return start.Parent() == done.Parent() ||
-		addBefore(start, groupOf(done.Common().Args[0], start), engine.MayPrecede) == nil
+		addBefore(start, groupOf(done.Common().Args[0], start)) == nil
 }
 
-// addBefore returns a call of Add for the group that is before instr in its function, as
-// before tells, or nil.
-func addBefore(instr ssa.Instruction, group any, before func(a, b, stop ssa.Instruction) bool) ssa.Instruction {
+// addBefore returns a call of Add for the group that can run before instr in its function, or nil.
+func addBefore(instr ssa.Instruction, group any) ssa.Instruction {
 	for _, b := range instr.Parent().Blocks {
 		for _, add := range b.Instrs {
-			if addsTo(add, group) && before(add, instr, nil) {
+			if addsTo(add, group) && engine.MayPrecede(add, instr, nil) {
 				return add
 			}
 		}
@@ -205,6 +211,21 @@ func addBefore(instr ssa.Instruction, group any, before func(a, b, stop ssa.Inst
 func addsTo(instr ssa.Instruction, group any) bool {
 	call, ok := instr.(*ssa.Call)
 	return ok && isWaitGroupCall(&call.Call, "Add") && groupOf(call.Call.Args[0], nil) == group
+}
+
+// calleeAddsTo reports whether instr calls a function that itself calls Add for the group, if the
+// group is a field.
+func calleeAddsTo(instr ssa.Instruction, group any) bool {
+	call, ok := instr.(*ssa.Call)
+	if !ok || call.Call.StaticCallee() == nil {
+		return false
+	}
+	if _, variable := group.(ssa.Value); variable {
+		return false
+	}
+	return slices.ContainsFunc(call.Call.StaticCallee().Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool { return addsTo(instr, group) })
+	})
 }
 
 // groupOf returns a key for the WaitGroup that addr points to: the field, or the

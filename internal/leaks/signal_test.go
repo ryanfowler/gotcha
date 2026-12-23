@@ -627,6 +627,35 @@ func BadNilCheck() {
 	wg.Wait()
 }
 
+type node struct {
+	mu     sync.Mutex
+	work   sync.WaitGroup
+	closed bool
+}
+
+func (n *node) begin() error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.closed {
+		return errors.New("closed")
+	}
+	n.work.Add(1)
+	return nil
+}
+
+// goodBegin calls Add for its own call of Done.
+func (n *node) goodBegin() {
+	if n.begin() != nil {
+		return
+	}
+	defer n.work.Done()
+	work()
+}
+
+func (n *node) Start() {
+	go n.goodBegin()
+}
+
 type worker struct {
 	wg      sync.WaitGroup
 	running bool
