@@ -705,6 +705,20 @@ ones. It found 5 findings in correct code, and all 4 patterns got a correction:
 
 1 more finding of `goroutine-race` is not certain: a window that the user closes early (cpak).
 
+A twentieth first run used 200 other projects. The analysis gave a report for 182 of them. The default rules
+have 201 findings in 57 projects. The review covered all findings of the rare rules, and samples of the frequent
+ones. It found 13 findings in correct code, in 2 projects, and both patterns got a correction:
+
+- `request-race`: 12 findings in one project (show-me-the-story). A function examines a flag and sets it under one
+  lock, and only the handler that gets the flag continues. The other 10 findings in this project are real defects:
+  these handlers only read the flag.
+- `spin-after-done`: a loop does something only for a received `struct{}` value, so the other goroutine sends its
+  signal and does not close the channel (zdns).
+
+Of the opt-in rules, `typed-nil-error` had 70 findings in correct code of one project (yarpc-go): the function
+`Newf` gives nil only for one code, and the callers give a different constant. `append-after-zeros` had 1 (caddyui):
+the empty elements belong to a different list. Both patterns got a correction.
+
 `resource-leak` also knows the connections, clients, and cursors of common packages, such as
 gRPC, WebSocket, SSH, AMQP, etcd, and MongoDB. On 24 local projects and 84 projects of the
 earlier first runs, these resources gave 31 findings. The rule now knows the correct code of
