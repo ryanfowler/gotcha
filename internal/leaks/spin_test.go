@@ -515,6 +515,22 @@ func BadClosedByWorker(jobs chan int) {
 	}
 }
 
+func BadSentByOuter(jobs chan int) {
+	done := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-done: // want "the signal of done"
+				break
+			case n := <-jobs:
+				work(n)
+			}
+		}
+	}()
+	work(1)
+	done <- struct{}{}
+}
+
 // Correct: the goroutine sends one event, and the loop has other work.
 func GoodEvent(jobs chan int) {
 	done := make(chan struct{})

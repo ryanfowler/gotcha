@@ -44,7 +44,7 @@ func (c *checker) checkSpins() {
 				continue
 			}
 			for _, succ := range b.Succs {
-				if e, ok := endSeen(b, succ); ok && !c.staysOpen(e.source) && !(e.closed && c.ownsOpenChannel(e.source)) && !(e.signal && c.isEvent(e)) {
+				if e, ok := endSeen(b, succ); ok && !c.staysOpen(e.source) && !(e.closed && c.ownsOpenChannel(e.source)) && !(e.signal && isEvent(e)) {
 					c.checkSpin(fn, succ, e)
 				}
 			}
@@ -178,8 +178,9 @@ func (c *checker) ownsOpenChannel(ch ssa.Value) bool {
 // workDone matches the names of stopSignal that can also mean the end of some work.
 var workDone = regexp.MustCompile(`(?i)(done|closed?)_?(ch|c|chan|channel|signal|sig)?$`)
 
-// isEvent reports whether a goroutine sends to the channel of end when its work is complete, and no
-// code closes the channel. The loop can then correctly continue:
+// isEvent reports whether the function with the loop makes the channel of end, and a function
+// literal in it sends to the channel, but does not close it. The loop then waits for the end of some
+// work, and can correctly continue:
 //
 //	done := make(chan int)
 //	go func() { work(); done <- 1 }()
@@ -187,17 +188,10 @@ var workDone = regexp.MustCompile(`(?i)(done|closed?)_?(ch|c|chan|channel|signal
 //		select {
 //		case <-done:
 //			log.Print("the work is complete")
-func (c *checker) isEvent(end seenEnd) bool {
+func isEvent(end seenEnd) bool {
 	made, ok := end.source.(*ssa.MakeChan)
-	if !ok || !workDone.MatchString(end.name) {
+	if !ok || !workDone.MatchString(end.name) || made.Parent() != end.receive.Parent() {
 		return false
-	}
-	if c.ownsOpenChannel(made) {
-		return true
-	}
-	outer := made.Parent()
-	for outer.Parent() != nil {
-		outer = outer.Parent()
 	}
 	sends, closes := false, false
 	var visit func(fn *ssa.Function)
@@ -217,7 +211,7 @@ func (c *checker) isEvent(end seenEnd) bool {
 			visit(inner)
 		}
 	}
-	visit(outer)
+	visit(made.Parent())
 	return sends && !closes
 }
 
