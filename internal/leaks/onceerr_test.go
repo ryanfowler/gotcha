@@ -146,6 +146,22 @@ func GoodFlag() (*os.File, error) {
 	return shared, err
 }
 
+func GoodFlagWork(path string) error {
+	var err error
+	ran := false
+	once.Do(func() {
+		_, err = os.Stat("a")
+		ran = true
+	})
+	if ran {
+		once = sync.Once{}
+	}
+	if err != nil {
+		return err
+	}
+	return os.Remove(path)
+}
+
 func GoodNew() (*cache, error) {
 	var err error
 	c := &cache{}

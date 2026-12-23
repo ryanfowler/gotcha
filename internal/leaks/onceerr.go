@@ -59,19 +59,16 @@ func (c *checker) checkOnce(fn *ssa.Function, do *ssa.Call) {
 	if testsShared(fn, run) {
 		return
 	}
+	if setsFlag(first) {
+		return // the function knows whether this call ran the closure
+	}
 	for i, captured := range first.Bindings {
 		variable, ok := captured.(*ssa.Alloc)
-		if !ok {
+		if !ok || !isError(variable.Type().(*types.Pointer).Elem()) {
 			continue
 		}
 		stored := storeTo(run.FreeVars[i])
 		if stored == nil {
-			continue
-		}
-		if !isError(variable.Type().(*types.Pointer).Elem()) {
-			if _, flag := stored.Val.(*ssa.Const); flag {
-				return // the function knows whether this call ran the closure
-			}
 			continue
 		}
 		ret := returnOf(fn, do, variable)
@@ -83,6 +80,22 @@ func (c *checker) checkOnce(fn *ssa.Function, do *ssa.Call) {
 			return
 		}
 	}
+}
+
+// setsFlag reports whether a closure stores a constant, such as true, in a local variable of the
+// function around it.
+func setsFlag(closure *ssa.MakeClosure) bool {
+	for i, captured := range closure.Bindings {
+		if _, ok := captured.(*ssa.Alloc); !ok {
+			continue
+		}
+		if stored := storeTo(closure.Fn.(*ssa.Function).FreeVars[i]); stored != nil {
+			if _, constant := stored.Val.(*ssa.Const); constant {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // storeTo returns a store to addr of a value that is not nil. It returns nil if there is none.
