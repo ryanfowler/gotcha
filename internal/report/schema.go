@@ -82,6 +82,10 @@ const (
 	RuleUnclosedPipe        = "unclosed-pipe"
 	RuleDrainedReader       = "drained-reader"
 	RuleWaitBeforeReceive   = "wait-before-receive"
+	RuleTrimCutset          = "trim-cutset"
+	RuleUnitlessDuration    = "unitless-duration"
+	RuleDeferredNilError    = "deferred-nil-error"
+	RuleLostResult          = "lost-result"
 	RuleLostFieldWrite      = "lost-field-write"
 	RuleAtomicCheck         = "atomic-check-then-set"
 	RuleOverwrittenElement  = "overwritten-element"
@@ -337,7 +341,19 @@ var Rules = []RuleInfo{
 		"The code loads an atomic flag, and then sets it with a separate store. Each step is atomic, but the two steps together are not: two goroutines can both load the old value before one of them stores the new one. Both then do the work that must run only one time. A second close of a channel panics, and a second goroutine does the same work again. Use CompareAndSwap, which does the check and the change in one step, or a sync.Once.", OnRequest},
 	{RuleLostFieldWrite, ModuleLeaks, SeverityError,
 		"Write to a field of a copy",
-		"The variable of a range loop, the result of a map lookup, and a receiver that is not a pointer are copies of a struct. The code writes a field of the copy, and no code reads the copy after that. The element, the map, or the object of the caller keeps the old value, so the change is lost. Write to the element itself, as in items[i].done = true, store the copy again, or use a pointer.", OnRequest},
+		"The variable of a range loop, the result of a map lookup, and a receiver that is not a pointer are copies of a struct. The code writes a field of the copy, and no code reads the copy after that. The element, the map, or the object of the caller keeps the old value, so the change is lost. Write to the element itself, as in items[i].done = true, store the copy again, or use a pointer.", ByDefault},
+	{RuleLostResult, ModuleLeaks, SeverityError,
+		"Unused result of a function that only makes a new value",
+		"The function does not change its input. It gives a new value, and this code drops the value, so the call has no effect. Examples are req.WithContext(ctx), t.Add(d), an append whose result no code reads, and a zerolog event without Msg or Send. Use the result: assign it, return it, or call the function that completes the work.", OnRequest},
+	{RuleDeferredNilError, ModuleLeaks, SeverityError,
+		"Deferred call that gets the error too early, so the error is always nil",
+		"A defer statement computes the arguments of the call immediately, and not when the function returns. This error is always nil at the defer statement, so the deferred call does not see an error that occurs later. It then, for example, commits a transaction or records a success after a failure. Put the call in a function literal, as in defer func() { finish(err) }(), or give the call a pointer to the error.", ByDefault},
+	{RuleUnitlessDuration, ModuleLeaks, SeverityError,
+		"Duration without a unit, so it is a number of nanoseconds",
+		"The type time.Duration counts nanoseconds. A number without a unit, such as 30, is thus 30 nanoseconds: a timeout then always occurs immediately, and a pause has no effect. Multiply the number by a unit, as in 30 * time.Second.", ByDefault},
+	{RuleTrimCutset, ModuleLeaks, SeverityError,
+		"Set of characters that looks like a prefix or a suffix",
+		"strings.TrimLeft, strings.TrimRight, and the same functions of the package bytes remove all the characters of a set, and not a text. For example, strings.TrimRight(name, \".json\") changes person.json to per. Use strings.TrimPrefix or strings.TrimSuffix.", ByDefault},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},

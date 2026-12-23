@@ -1,0 +1,152 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+func TestDeferredNilError(t *testing.T) {
+	runRule(t, report.RuleDeferredNilError, `package p
+
+import (
+	"database/sql"
+	"errors"
+	"log"
+)
+
+func finish(tx *sql.Tx, err error) {
+	if err != nil {
+		tx.Rollback()
+		return
+	}
+	tx.Commit()
+}
+
+type span struct{}
+
+func (span) End(err error) {}
+
+func work() error { return errors.New("x") }
+
+func BadCommit(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer finish(tx, err) // want "always nil, so the call does not see the error from p.go:29"
+	_, err = tx.Exec("insert")
+	return err
+}
+
+func BadResult(s span) (err error) {
+	defer s.End(err) // want "the value that err has now, which is always nil"
+	err = work()
+	return err
+}
+
+func BadLocal(s span) {
+	var err error
+	defer s.End(err) // want "always nil"
+	if err = work(); err != nil {
+		return
+	}
+}
+
+func BadLog(name string) (err error) {
+	defer log.Println("done", name, err) // want "always nil"
+	err = work()
+	return err
+}
+
+func BadLiteral() (err error) {
+	defer func(err error) { log.Println(err) }(err) // want "always nil"
+	err = work()
+	return err
+}
+
+func BadCaptured(s span) (err error) {
+	defer func() {
+		if err != nil {
+			log.Println(err)
+		}
+	}()
+	defer s.End(err) // want "always nil"
+	err = work()
+	return err
+}
+
+var errClosed = errors.New("closed")
+
+func BadConstant(s span, closed bool) (err error) {
+	defer s.End(err) // want "always nil"
+	if closed {
+		err = errClosed
+	}
+	return err
+}
+
+func BadLoop(names []string, s span) {
+	for range names {
+		func() {
+			var err error
+			defer s.End(err) // want "always nil"
+			err = work()
+			log.Println(err)
+		}()
+	}
+}
+
+func GoodOtherBranch(s span, ok bool) (err error) {
+	if ok {
+		defer s.End(err)
+		return nil
+	}
+	err = work()
+	return err
+}
+
+func GoodNotCalled(s span) (func(), error) {
+	var err error
+	defer s.End(err)
+	return func() { err = work() }, nil
+}
+
+func GoodLiteral(s span) (err error) {
+	defer func() { s.End(err) }()
+	err = work()
+	return err
+}
+
+func GoodFailed(s span) error {
+	err := work()
+	defer s.End(err)
+	err = work()
+	return err
+}
+
+func GoodBranch(s span) error {
+	err := work()
+	if err != nil {
+		defer s.End(err)
+	}
+	err = work()
+	return err
+}
+
+func GoodNil(s span) (err error) {
+	defer s.End(nil)
+	err = work()
+	return err
+}
+
+func GoodNoLater(s span) error {
+	err := work()
+	if err != nil {
+		return err
+	}
+	defer s.End(err)
+	return nil
+}
+`)
+}

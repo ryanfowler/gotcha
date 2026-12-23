@@ -1,0 +1,251 @@
+package leaks
+
+import (
+	"fmt"
+	"go/ast"
+	"go/token"
+	"go/types"
+	"regexp"
+	"slices"
+	"strings"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// This file finds calls that only make a new value, if no code uses the value:
+//
+//	req.WithContext(ctx) // req keeps its old context
+
+// checkLostResults reports the calls of such functions, and of append.
+func (c *checker) checkLostResults() {
+	for _, fn := range c.prog.Funcs {
+		if c.skip(fn.Pos()) || fn.Name() == "_" {
+			continue // code in a function _ only keeps the imports in use
+		}
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				call, ok := instr.(*ssa.Call)
+				if !ok || unreachableBlock(b) {
+					continue
+				}
+				if isBuiltin(&call.Call, "append") {
+					if c.losesElements(call) {
+						c.reportLostResult(fn, call, "append", "no code reads the slice with the new elements after this, so the elements are lost; return the slice, or store it where the caller can find it")
+					}
+					continue
+				}
+				if callee := calleeOf(&call.Call); callee != nil && !isObserved(call, nil) {
+					if effect := effectOfResult(callee); effect != "" && isStatement(call) && !changesEvent(call) {
+						c.reportLostResult(fn, call, callee.Name(), effect)
+					}
+				}
+			}
+		}
+	}
+}
+
+// isStatement reports whether the source has call as a statement. If not, the code assigns the result to a
+// variable that no code reads, and this is seldom a defect.
+func isStatement(call *ssa.Call) (found bool) {
+	syntax := call.Parent().Syntax()
+	if syntax == nil {
+		return false
+	}
+	ast.Inspect(syntax, func(n ast.Node) bool {
+		if statement, ok := n.(*ast.ExprStmt); ok {
+			if x, ok := ast.Unparen(statement.X).(*ast.CallExpr); ok && x.Lparen == call.Pos() {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// losesElements reports whether call appends to a list of other code, or adds an error to a list, and no code
+// reads the result. For other lists, this is often only code that the author no longer needs.
+func (c *checker) losesElements(call *ssa.Call) bool {
+	list := call.Call.Args[0]
+	if sharesMemory(list) || isObserved(call, nil) || isAppended(list) {
+		return false
+	}
+	t, ok := call.Type().Underlying().(*types.Slice)
+	return ok && (fromOutside(list) || isError(t.Elem())) && !c.isBlank(call)
+}
+
+// fromOutside reports whether a different variable also holds list: the list is a parameter, a field, or an
+// element of a map.
+func fromOutside(list ssa.Value) bool {
+	switch x := list.(type) {
+	case *ssa.Parameter, *ssa.Lookup:
+		return true
+	case *ssa.UnOp:
+		_, ok := x.X.(*ssa.FieldAddr)
+		return ok && x.Op == token.MUL
+	case *ssa.Extract:
+		_, ok := x.Tuple.(*ssa.Lookup)
+		return ok
+	case *ssa.Phi:
+		return slices.ContainsFunc(x.Edges, func(edge ssa.Value) bool {
+			_, again := edge.(*ssa.Phi)
+			return !again && fromOutside(edge)
+		})
+	}
+	return false
+}
+
+// isBlank reports whether the source assigns the result of call to _, or the variable that gets the result. The
+// author then knows that no code reads it.
+func (c *checker) isBlank(call *ssa.Call) bool {
+	syntax := call.Parent().Syntax()
+	if syntax == nil {
+		return false
+	}
+	var result types.Object          // the variable that gets the result
+	blank := map[types.Object]bool{} // the variables that the code assigns to _
+	ast.Inspect(syntax, func(n ast.Node) bool {
+		assign, ok := n.(*ast.AssignStmt)
+		if !ok || len(assign.Lhs) != len(assign.Rhs) {
+			return true
+		}
+		for i, value := range assign.Rhs {
+			target, ok := assign.Lhs[i].(*ast.Ident)
+			if !ok {
+				continue
+			}
+			if value.Pos() <= call.Pos() && call.Pos() < value.End() {
+				if target.Name == "_" {
+					blank[nil] = true
+				} else {
+					result = c.pass.TypesInfo.ObjectOf(target)
+				}
+			} else if source, ok := value.(*ast.Ident); ok && target.Name == "_" {
+				blank[c.pass.TypesInfo.ObjectOf(source)] = true
+			}
+		}
+		return true
+	})
+	return blank[result]
+}
+
+// changesEvent reports whether call is a method of a zerolog event that other code can still write to the log.
+// Such a method changes the event:
+//
+//	event.Str(key, value)
+//	event.Msg(text)
+func changesEvent(call *ssa.Call) bool {
+	var event ssa.Value = call
+	var next ssa.Instruction // the call that uses event
+	for range engine.MaxSteps {
+		method, ok := event.(*ssa.Call)
+		if !ok {
+			return true // for example a parameter
+		}
+		if event != call && slices.ContainsFunc(*method.Referrers(), func(ref ssa.Instruction) bool {
+			_, debug := ref.(*ssa.DebugRef)
+			return !debug && ref != next
+		}) {
+			return true
+		}
+		next = method
+		recv := method.Call.Signature().Recv()
+		if recv == nil || !strings.HasSuffix(types.TypeString(recv.Type(), nil), "zerolog.Event") {
+			return false
+		}
+		event = method.Call.Args[0]
+	}
+	return true
+}
+
+// isObserved reports whether code uses v for more than another append to the same variable.
+func isObserved(v ssa.Value, seen []ssa.Value) bool {
+	if slices.Contains(seen, v) {
+		return false
+	}
+	seen = append(seen, v)
+	return slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.DebugRef:
+			return false
+		case *ssa.Phi:
+			return isObserved(x, seen)
+		case *ssa.Call:
+			if isBuiltin(&x.Call, "append") && x.Call.Args[0] == v && x.Call.Args[1] != v {
+				return isObserved(x, seen)
+			}
+		}
+		return true
+	})
+}
+
+// isAppended reports whether list is itself the result of an append. The rule reports only the first one.
+func isAppended(list ssa.Value) bool {
+	call, ok := list.(*ssa.Call)
+	return ok && isBuiltin(&call.Call, "append")
+}
+
+// sharesMemory reports whether an append to list can overwrite elements that other code reads:
+//
+//	_ = append(list[:i], list[i+1:]...)
+func sharesMemory(list ssa.Value) bool {
+	switch x := list.(type) {
+	case *ssa.Slice:
+		return true
+	case *ssa.Phi:
+		return slices.ContainsFunc(x.Edges, func(edge ssa.Value) bool { _, ok := edge.(*ssa.Slice); return ok })
+	}
+	return false
+}
+
+// newValues are functions that do not change their input, and only give a new value. The pattern matches the
+// name of a function, or the name of a method and its receiver. effect tells what is lost.
+var newValues = []struct {
+	pattern *regexp.Regexp
+	effect  string
+}{
+	{regexp.MustCompile(`^\(\*net/http\.Request\)\.(WithContext|Clone)$`), "it gives a new request and does not change the old one, so the request keeps its context; assign the result"},
+	{regexp.MustCompile(`^context\.(WithValue|WithoutCancel)$|^google\.golang\.org/grpc/metadata\.(New|AppendTo)(Outgoing|Incoming)Context$`), "it gives a new context and does not change the old one, so the value is lost; assign the result"},
+	{regexp.MustCompile(`^\(time\.Time\)\.(Add|AddDate|Truncate|Round|UTC|Local|In)$`), "it gives a new time and does not change the old one; assign the result"},
+	{regexp.MustCompile(`^(strings|bytes)\.(Trim\w*|Replace|ReplaceAll|ToLower|ToUpper|ToTitle|Title|Repeat|Map)$`), "it gives a new text and does not change the old one; assign the result"},
+	{regexp.MustCompile(`^sort\.Reverse$`), "it gives a new order and does not sort; call sort.Sort with the result"},
+	{regexp.MustCompile(`^errors\.(New|Join)$|^fmt\.Errorf$|^github\.com/pkg/errors\.(New|Errorf|Wrapf?|WithMessagef?|WithStack)$`), "it only makes an error, so the caller does not see the failure; return the error"},
+	{regexp.MustCompile(`^\(\*?log/slog\.Logger\)\.With(Group)?$|^log/slog\.With$|^\(\*go\.uber\.org/zap\.(Sugared)?Logger\)\.(With|Named|WithOptions)$`), "it gives a new logger and does not change the old one, so the log has no such fields; assign the result"},
+	{regexp.MustCompile(`^(github\.com/sirupsen/logrus|\(\*github\.com/sirupsen/logrus\.(Logger|Entry)\))\.With(Field|Fields|Error|Context|Time)$`), "it only makes a log entry and does not write it; call a method such as Error or Info of the result"},
+	{regexp.MustCompile(`^\(\*github\.com/rs/zerolog\.Event\)\.|^\(\*?github\.com/rs/zerolog\.Logger\)\.(Trace|Debug|Info|Warn|Error|Err|Fatal|Panic|Log|WithLevel)$|^github\.com/rs/zerolog/log\.(Trace|Debug|Info|Warn|Error|Err|Fatal|Panic|Log|WithLevel)$`), "it only makes a log event and does not write it; call Msg or Send of the result"},
+	{regexp.MustCompile(`^\(github\.com/Masterminds/squirrel\.\w+Builder\)\.`), "it gives a new query and does not change the old one, so the query has no such part; assign the result"},
+	{regexp.MustCompile(`^\(github\.com/shopspring/decimal\.Decimal\)\.(Add|Sub|Mul|Div|DivRound|Mod|Neg|Abs|Round|RoundBank|RoundUp|RoundDown|Truncate|Floor|Ceil)$`), "it gives a new number and does not change the old one; assign the result"},
+}
+
+// effectOfResult returns the text about the lost value if fn only makes a new value. It returns an empty text
+// for all other functions.
+func effectOfResult(fn *types.Func) string {
+	if fn.Signature().Results().Len() != 1 {
+		return ""
+	}
+	name := fn.FullName()
+	for _, f := range newValues {
+		if !f.pattern.MatchString(name) {
+			continue
+		}
+		// A method of a builder or of an event can also do the work, such as Exec.
+		if recv := fn.Signature().Recv(); recv != nil && recv.Pkg() != nil && isBuilder(recv.Type()) && !types.Identical(recv.Type(), fn.Signature().Results().At(0).Type()) {
+			return ""
+		}
+		return f.effect
+	}
+	return ""
+}
+
+var builderType = regexp.MustCompile(`squirrel\.\w+Builder$|zerolog\.Event$`)
+
+func isBuilder(t types.Type) bool { return builderType.MatchString(types.TypeString(t, nil)) }
+
+func (c *checker) reportLostResult(fn *ssa.Function, call *ssa.Call, name, effect string) {
+	c.emit(fn, report.RuleLostResult, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+		"the code drops the result of "+name+", so the call has no effect",
+		fmt.Sprintf("no code uses the result of %s: %s", name, effect),
+		[]report.Evidence{{Pos: call.Pos(), Label: "the code drops the result here", Kind: report.StepConflict}})
+}
