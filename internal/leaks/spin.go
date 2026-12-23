@@ -44,7 +44,7 @@ func (c *checker) checkSpins() {
 				continue
 			}
 			for _, succ := range b.Succs {
-				if e, ok := endSeen(b, succ); ok && !c.staysOpen(e.source) && !(e.closed && c.ownsOpenChannel(e.source)) && !(e.signal && isEvent(e)) {
+				if e, ok := endSeen(b, succ); ok && !c.staysOpen(e.source) && !(e.closed && (expectsSend(e.source, succ) || c.ownsOpenChannel(e.source))) && !(e.signal && isEvent(e)) {
 					c.checkSpin(fn, succ, e)
 				}
 			}
@@ -148,6 +148,25 @@ func endSeen(from, to *ssa.BasicBlock) (seenEnd, bool) {
 		}
 	}
 	return seenEnd{}, false
+}
+
+// expectsSend reports whether the loop does something only for a value from ch, and the value has no content. The
+// other goroutine then sends its signal, and does not close the channel:
+//
+//	case _, ok := <-abort:
+//		if ok {
+//			aborted = true
+//		}
+//
+// closed is the block that runs if the channel is closed. It has more than one predecessor if the code has no
+// statement for this case.
+func expectsSend(ch ssa.Value, closed *ssa.BasicBlock) bool {
+	channel, ok := ch.Type().Underlying().(*types.Chan)
+	if !ok || len(closed.Preds) < 2 {
+		return false
+	}
+	content, ok := channel.Elem().Underlying().(*types.Struct)
+	return ok && content.NumFields() == 0
 }
 
 // ownsOpenChannel reports whether this package makes the channel ch, and closes no channel with
