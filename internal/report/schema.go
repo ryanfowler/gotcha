@@ -81,6 +81,7 @@ const (
 	RuleBusyWait            = "busy-wait"
 	RuleUnclosedPipe        = "unclosed-pipe"
 	RuleDrainedReader       = "drained-reader"
+	RuleWaitBeforeReceive   = "wait-before-receive"
 	RuleOutsideTransaction  = "outside-transaction"
 	RuleDeferInLoop         = "defer-in-loop"
 )
@@ -310,6 +311,9 @@ var Rules = []RuleInfo{
 	{RuleDrainedReader, ModuleLeaks, SeverityError,
 		"Second read of a stream that has no more data",
 		"The body of a request or a response, and a reader such as bytes.Reader, give their data only one time. The code reads the stream, and then reads it again. The second read gets no data: a decoder gives io.EOF, io.ReadAll gives an empty slice, and a request goes out with an empty body. A frequent cause is a log of the body before the code decodes it, or a loop that sends the same reader again after a failure. Keep the data of the first read and use it, make a new reader for each request, or store a new reader in the field Body.", OnRequest},
+	{RuleWaitBeforeReceive, ModuleLeaks, SeverityError,
+		"Wait for goroutines that wait at a full channel",
+		"A send to a channel waits if the channel is full. The code calls Wait for the goroutines that send, and it receives from the channel only after Wait. If the goroutines send more values than the channel has room for, one of them waits at its send forever, and Wait never returns. A frequent cause is a channel for errors with room for one value, and more than one goroutine that can fail. Make room for one value from each goroutine, or call Wait and close the channel in a different goroutine while the code receives.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},

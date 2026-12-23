@@ -166,6 +166,7 @@ packages.
 | `busy-wait` (opt-in) | `leaks` | A loop that waits for a different goroutine and does not pause, for example a `select` statement with an empty `default` case in a `for` loop. The loop uses a complete CPU |
 | `unclosed-pipe` (opt-in) | `leaks` | A goroutine that writes to a pipe of `io.Pipe` and can return without closing it. The reader then waits forever |
 | `drained-reader` (opt-in) | `leaks` | A second read of a stream that the code read before, such as a decode of `r.Body` after `io.ReadAll(r.Body)`, or a loop that sends the same `bytes.Reader` with each request. The second read gets no data. It knows `net/http` and gin |
+| `wait-before-receive` (opt-in) | `leaks` | A call of `Wait` for goroutines that send to a channel, if the code receives only after `Wait` and the channel does not have room for all the values, as in `errs := make(chan error, 1)` with one goroutine for each job. The second error then stops its goroutine, and `Wait` never returns |
 | `outside-transaction` | `leaks` | A write through the database while a transaction of the same database is open. The write stays after a rollback, and it can wait forever for a lock or a connection. The rule knows `database/sql`, sqlx, pgx, and gorm |
 | `defer-in-loop` | `leaks` | A `defer` statement inside an unbounded loop (`for {}`, `for range ch`, `for rows.Next()`, `for sc.Scan()`, or `for ctx.Err() == nil`) that accumulates deferred calls |
 
