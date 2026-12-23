@@ -117,7 +117,11 @@ func givesOpenConn(field *ssa.FieldAddr) bool {
 		return !slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
 			return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
 				call, ok := instr.(*ssa.Call)
-				return ok && (calleeOf(&call.Call) == nil || strings.Contains(calleeOf(&call.Call).Name(), "Dial"))
+				if !ok {
+					return false
+				}
+				callee := calleeOf(&call.Call)
+				return callee == nil || strings.Contains(callee.Name(), "Dial")
 			})
 		})
 	}

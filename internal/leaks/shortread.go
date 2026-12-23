@@ -244,7 +244,7 @@ func (c *checker) fieldStores() map[*types.Var][]ssa.Value {
 }
 
 // packetNetwork matches the names of the networks of net.Dial that send packets.
-var packetNetwork = regexp.MustCompile(`^(udp[46]?|ip[46]?(:\w+)?|unixgram|unixpacket)$`)
+var packetNetwork = regexp.MustCompile(`^(udp[46]?|ip[46]?(:[\w-]+)?|unixgram|unixpacket)$`)
 
 // dialsPackets reports whether conn is the result of a call that has the name of a network with
 // packets as an argument, such as net.Dial("udp", address).
