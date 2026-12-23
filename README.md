@@ -106,7 +106,7 @@ packages.
 | `unlocked-field-access` | `locks` | A field used without its mutex in a function that locks it (before acquiring or after releasing) |
 | `map-use-after-unlock` | `locks` | A map that is read under a lock, and then used after the release of the lock while other code changes it |
 | `write-under-rlock` | `locks` | A field that is written while only a read lock is held |
-| `self-deadlock` | `locks` | A mutex acquired while already held by the same goroutine, or a recursive `sync.Once.Do` call |
+| `self-deadlock` | `locks` | A mutex acquired while already held by the same goroutine, also in the next iteration of a loop, or a recursive `sync.Once.Do` call |
 | `mismatched-unlock` | `locks` | A mutex released with `Unlock` while held with `RLock`, or `RUnlock` while held with `Lock` |
 | `double-unlock` | `locks` | A mutex released after it was already unlocked |
 | `missing-unlock` | `locks` | A mutex acquired in a function and not released on a return path |
@@ -155,7 +155,7 @@ packages.
 | `lost-once-error` (opt-in) | `leaks` | A function that keeps the error of a `sync.Once` in a local variable, as in `once.Do(func() { shared, err = connect() })` and then `return shared, err`. If the first call fails, each later caller gets no value and no error. The rule reports a function that also returns a value that the closure sets, or that continues its work after the call |
 | `unflushed-writer` (opt-in) | `leaks` | A buffer that the code reads before the writer that fills it is complete, for example because `Close` is deferred: `defer zw.Close()` and then `return buf.Bytes()`. The end of the data is missing. It knows the writers of the standard library that compress data, make archives and forms, or collect small writes, and similar packages |
 | `short-read` | `leaks` | A `Read` from a stream, such as a network connection, whose number of bytes the code ignores before it uses the buffer, as in `conn.Read(header)`. One call can fill only a part of the buffer. Use `io.ReadFull` |
-| `wait-before-read` (opt-in) | `leaks` | A call of `Wait` or `Run` of an `exec.Cmd` while a goroutine can still read the output from `StdoutPipe` or `StderrPipe`. `Wait` closes the pipe, and the last part of the output is lost |
+| `wait-before-read` | `leaks` | A call of `Wait` or `Run` of an `exec.Cmd` while a goroutine can still read the output from `StdoutPipe` or `StderrPipe`. `Wait` closes the pipe, and the last part of the output is lost |
 | `spin-after-done` (opt-in) | `leaks` | A loop that receives from `ctx.Done()` in a `select` statement and does not stop, for example because `break` stops only the `select` statement. Also a loop that sees that a channel is closed, and continues to receive from it. The loop then runs without a pause |
 | `busy-wait` (opt-in) | `leaks` | A loop that waits for a different goroutine and does not pause, for example a `select` statement with an empty `default` case in a `for` loop. The loop uses a complete CPU |
 | `outside-transaction` (opt-in) | `leaks` | A write through the database while a transaction of the same database is open. The write stays after a rollback, and it can wait forever for a lock or a connection. The rule knows `database/sql`, sqlx, pgx, and gorm |

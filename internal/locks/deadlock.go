@@ -285,6 +285,7 @@ func (ds *deadlockState) checkSelfDeadlocks() {
 			})
 			noteReadLocks(f, heldMode, acq.Mode)
 		}
+		ds.checkRepeatedLocks(fi)
 	}
 
 	// Interprocedural self-deadlock: caller holds L and calls a single local
