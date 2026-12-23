@@ -202,5 +202,26 @@ func must(err error) {
 		log.Fatal(err)
 	}
 }
+
+func BadStat(name string) int64 {
+	info, _ := os.Stat(name)
+	return info.Size() // want "the file information from Stat is nil if the call fails"
+}
+
+func BadStatOrder(name string) (int64, error) {
+	info, err := os.Stat(name)
+	size := info.Size() // want "move it after the error check"
+	if err != nil {
+		return 0, err
+	}
+	return size, nil
+}
+
+// Correct: the function made the file.
+func GoodStatWritten(name string, data []byte) int64 {
+	os.WriteFile(name, data, 0o600)
+	info, _ := os.Stat(name)
+	return info.Size()
+}
 `)
 }

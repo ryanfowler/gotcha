@@ -41,11 +41,7 @@ func (c *checker) checkUsesAfterError() {
 				if !ok {
 					continue
 				}
-				what := c.nilOnFailure(&call.Call)
-				if callee := calleeOf(&call.Call); callee != nil && (callee.FullName() == "os.Stat" || callee.FullName() == "os.Lstat") {
-					what = "file information"
-				}
-				if what != "" {
+				if what := c.nilOnFailure(&call.Call); what != "" {
 					c.checkUseAfterError(fn, call, what)
 				}
 			}

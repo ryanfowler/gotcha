@@ -54,6 +54,9 @@ func (c *checker) nilOnFailure(call *ssa.CallCommon) string {
 		return "response"
 	}
 	fn := call.StaticCallee()
+	if fn != nil && (fn.String() == "os.Stat" || fn.String() == "os.Lstat") {
+		return fileInfo
+	}
 	if fn != nil {
 		r := acquirers[fn.RelString(nil)]
 		if r != nil && !nilWorks[types.TypeString(call.Signature().Results().At(0).Type(), nil)] {
@@ -75,6 +78,9 @@ func (c *checker) nilOnFailure(call *ssa.CallCommon) string {
 // plainValue is the name of the result of a function that opens nothing, but gives nil with
 // an error.
 const plainValue = "value"
+
+// fileInfo is the name of the result of os.Stat.
+const fileInfo = "file information"
 
 // nilWorks holds the types whose method Close gives an error, or does nothing, for nil. A query of
 // pgx gives a result set that holds the error.
@@ -102,6 +108,9 @@ func (c *checker) checkEarlyUse(fn *ssa.Function, call *ssa.Call, what string) {
 	ignored := a.err == nil || len(*a.err.Referrers()) == 0
 	if ignored && what == plainValue {
 		return // the call possibly cannot fail with these arguments
+	}
+	if ignored && what == fileInfo && usedPath(call) {
+		return // for example, the code made the file
 	}
 	var failures []edge
 	if !ignored {
@@ -142,6 +151,24 @@ func (c *checker) checkEarlyUse(fn *ssa.Function, call *ssa.Call, what string) {
 			fmt.Sprintf("the %s from %s is nil if the call fails, and %s; %s", what, source, consequence, fix), evidence)
 		return
 	}
+}
+
+// usedPath reports whether code before the call of os.Stat gives the same path to a function.
+func usedPath(stat *ssa.Call) bool {
+	path := origin(stat.Call.Args[0])
+	if _, constant := path.(*ssa.Const); constant {
+		return false
+	}
+	for _, b := range stat.Parent().Blocks {
+		for _, instr := range b.Instrs {
+			call, ok := instr.(ssa.CallInstruction)
+			if ok && engine.MayPrecede(call, stat, nil) &&
+				slices.ContainsFunc(call.Common().Args, func(arg ssa.Value) bool { return sameOrigin(origin(arg), path) }) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // givesValue reports whether instr gives v to a function that can examine it.
