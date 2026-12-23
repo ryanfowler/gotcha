@@ -66,6 +66,9 @@ func (r *runner) connWrites() map[*fieldStats]*connWrites {
 			if a == nil || a.touch.Once || a.touch.Private {
 				continue
 			}
+			if a.unlocked() && r.opens(fi.Fn, f, maxOpenDepth) {
+				continue
+			}
 			if found[f] == nil {
 				found[f] = &connWrites{limit: limit}
 			}
@@ -73,6 +76,24 @@ func (r *runner) connWrites() map[*fieldStats]*connWrites {
 		}
 	}
 	return found
+}
+
+// maxOpenDepth is the number of calls through which opens looks for the store of a connection.
+const maxOpenDepth = 3
+
+// opens reports whether fn stores a new connection in the field f, or runs only for
+// functions that do. Such code often does a handshake before other goroutines use the
+// connection.
+func (r *runner) opens(fn *ssa.Function, f *fieldStats, depth int) bool {
+	if slices.ContainsFunc(f.accesses, func(a *access) bool {
+		return a.touch.Fn == fn && a.touch.Kind == accessWrite && !a.touch.Pointee && !a.touch.Contents
+	}) {
+		return true
+	}
+	callers := r.callers[fn]
+	return depth > 0 && len(callers) > 0 && !slices.ContainsFunc(callers, func(site *lockset.CallSite) bool {
+		return site.Async || !r.opens(site.Caller, f, depth-1)
+	})
 }
 
 // connAccess returns the access of a call to the object in a field, with the
@@ -114,8 +135,10 @@ func (r *runner) reportConnWrite(s *structStats, f *fieldStats, conn *connWrites
 	guard := slices.MaxFunc(slices.SortedFunc(maps.Keys(locked), compareGuards), func(a, b guardID) int {
 		return len(locked[a]) - len(locked[b])
 	})
+	// One function often does all writes of a goroutine. Its lock is then for other data.
 	i := slices.IndexFunc(conn.writes, func(a *access) bool {
-		return a.unlocked() && guard.match(a.touch) != scopeDifferent
+		return a.unlocked() && guard.match(a.touch) != scopeDifferent &&
+			slices.ContainsFunc(locked[guard], func(l *access) bool { return l.touch.Fn != a.touch.Fn })
 	})
 	if i < 0 {
 		return

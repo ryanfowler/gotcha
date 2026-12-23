@@ -110,6 +110,49 @@ func (p *pump) Run() {
 	p.conn.WriteMessage(8, nil)
 }
 
+// writer has one function for the writes of its goroutine.
+type writer struct {
+	mu   sync.Mutex
+	conn *websocket.Conn
+	out  chan []byte
+	n    int
+}
+
+func (w *writer) Run() {
+	for data := range w.out {
+		w.mu.Lock()
+		w.n++
+		w.conn.WriteMessage(1, data)
+		w.mu.Unlock()
+	}
+	w.conn.WriteMessage(8, nil)
+}
+
+// session does a handshake before other goroutines use the connection.
+type session struct {
+	mu   sync.Mutex
+	conn *websocket.Conn
+}
+
+func (s *session) Connect() error {
+	conn, err := websocket.Dial()
+	if err != nil {
+		return err
+	}
+	s.conn = conn
+	return s.handshake()
+}
+
+func (s *session) handshake() error {
+	return s.conn.WriteMessage(1, []byte("hello"))
+}
+
+func (s *session) Send(v any) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.conn.WriteJSON(v)
+}
+
 // stream sends events.
 type stream struct {
 	mu sync.Mutex
