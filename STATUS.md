@@ -876,7 +876,10 @@ two functions that take the same read lock again.
 
 `nil-error-use` no longer reports a message that contains all the errors of the condition, if these
 errors come directly from calls (go-toolkit). `lazy-init-race` no longer reports a field that
-the setup code sets on each path (flynn-plugin-postgres). `use-before-error-check` now also knows
+the setup code sets on each path (flynn-plugin-postgres), that all constructors in other packages
+set (fuse), or that the code sets before it registers the handler (Lola). On all packages of 24
+projects from code searches and the earlier first runs, it now has about 19 findings. 1 is known to be in correct code, so the
+rule stays opt-in until it has more reviewed findings. `use-before-error-check` now also knows
 the file information of `os.Stat`, but it does not report code that ignores the error: such code often
 knows that the file exists.
 
