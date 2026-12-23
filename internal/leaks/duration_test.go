@@ -1,0 +1,51 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+func TestUnitlessDuration(t *testing.T) {
+	runRule(t, report.RuleUnitlessDuration, `package p
+
+import (
+	"context"
+	"net/http"
+	"time"
+)
+
+type config struct {
+	IntervalSeconds int
+	timeout_ms      int64
+	Interval        time.Duration
+	Count           int
+}
+
+const limit = 5
+
+func Bad(ctx context.Context, cfg config, seconds int) {
+	time.Sleep(10) // want "Sleep gets 10 nanoseconds, because the number has no unit; multiply it by a unit, such as time.Second"
+	_, cancel := context.WithTimeout(ctx, limit) // want "WithTimeout gets 5 nanoseconds"
+	defer cancel()
+	_ = &http.Client{Timeout: 30} // want "Timeout gets 30 nanoseconds"
+	time.Sleep(time.Duration(cfg.IntervalSeconds)) // want "Sleep gets IntervalSeconds nanoseconds, although the name of the variable has a different unit"
+	<-time.After(time.Duration(seconds)) // want "After gets seconds nanoseconds"
+	time.Sleep(time.Duration(cfg.timeout_ms)) // want "Sleep gets timeout_ms nanoseconds"
+}
+
+func Good(ctx context.Context, cfg config, seconds int) {
+	time.Sleep(10 * time.Millisecond)
+	time.Sleep(0)
+	time.Sleep(1)
+	time.Sleep(time.Duration(seconds) * time.Second)
+	time.Sleep(time.Duration(cfg.IntervalSeconds) * time.Second)
+	time.Sleep(cfg.Interval)
+	time.Sleep(time.Duration(cfg.Count))
+	_ = &http.Client{Timeout: 30 * time.Second}
+	_ = &http.Client{}
+}
+
+func GoodNanosecond() { time.Sleep(10 * time.Nanosecond) }
+`)
+}

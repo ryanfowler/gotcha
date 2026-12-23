@@ -224,6 +224,8 @@ var ruleImpacts = map[string]ruleImpact{
 	RuleLostFieldWrite:     {ConsequenceWrong, "The code runs.", "The code must change the original, and not only the copy."},
 	RuleLostResult:         {ConsequenceWrong, "The code runs.", "The code needs the effect of the call."},
 	RuleDeferredNilError:   {ConsequenceWrong, "The function fails after the defer statement.", "An error can occur after the defer statement."},
+	RuleUnitlessDuration:   {ConsequenceWrong, "The code runs.", "The code needs a longer time than a few nanoseconds."},
+	RuleTrimCutset:         {ConsequenceWrong, "The text has more characters of the set next to the prefix or suffix.", "The other part of the text can start or end with one of the characters."},
 	RuleBusyWait:           {ConsequenceLeak, "No other goroutine changed the state yet.", "The code does not want to wait without a pause, as a spin lock does."},
 	RuleOutsideTransaction: {ConsequenceWrong, "The transaction rolls back after the write, or has a lock that the write needs.", "The write is a part of the work of the transaction."},
 	RuleDeferInLoop:        {ConsequenceLeak, "The loop runs many times before the function returns.", "The loop runs many times."},
