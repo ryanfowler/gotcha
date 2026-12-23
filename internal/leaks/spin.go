@@ -24,7 +24,15 @@ import (
 //		}
 //	}
 
-// checkSpins reports the loops that continue after the end of a context.
+// The same is true for a closed channel, if the loop sees that it is closed:
+//
+//	case job, ok := <-jobs:
+//		if !ok {
+//			continue
+//		}
+
+// checkSpins reports the loops that continue after the end of a context, or after the close
+// of a channel.
 func (c *checker) checkSpins() {
 	for _, fn := range c.prog.Funcs {
 		if c.skip(fn.Pos()) {
@@ -35,17 +43,59 @@ func (c *checker) checkSpins() {
 				continue
 			}
 			for _, succ := range b.Succs {
-				st := engine.SelectedCase(b, succ)
-				if st == nil || st.Dir != types.RecvOnly {
-					continue
-				}
-				if ctx := contextOfDone(st.Chan); ctx != nil {
-					sel := b.Instrs[len(b.Instrs)-1].(*ssa.If).Cond.(*ssa.BinOp).X.(*ssa.Extract).Tuple.(*ssa.Select)
-					c.checkSpin(fn, sel, succ, ctx, st.Pos)
+				if e, ok := endSeen(b, succ); ok {
+					c.checkSpin(fn, succ, e)
 				}
 			}
 		}
 	}
+}
+
+// seenEnd is a point where a loop sees that a channel will always be ready.
+type seenEnd struct {
+	receive ssa.Instruction // the select statement, or the receive operation
+	source  ssa.Value       // the context, or the channel
+	pos     token.Pos
+	what    string
+}
+
+// endSeen returns the end that the function sees when it goes from one block to the next.
+func endSeen(from, to *ssa.BasicBlock) (seenEnd, bool) {
+	if st := engine.SelectedCase(from, to); st != nil && st.Dir == types.RecvOnly {
+		ctx := contextOfDone(st.Chan)
+		return seenEnd{selectOf(from), ctx, st.Pos, "the end of the context"}, ctx != nil
+	}
+	f, ok := factAfter(from, to)
+	if !ok || f.y != nil || f.holds {
+		return seenEnd{}, false
+	}
+	received, ok := f.x.(*ssa.Extract)
+	if !ok || received.Index != 1 {
+		return seenEnd{}, false
+	}
+	end := seenEnd{what: "the close of the channel"}
+	switch x := received.Tuple.(type) {
+	case *ssa.UnOp:
+		if x.Op != token.ARROW {
+			return seenEnd{}, false
+		}
+		end.receive, end.source, end.pos = x, contextValue(x.X), x.Pos()
+		return end, true
+	case *ssa.Select:
+		for b := from; b.Idom() != nil; b = b.Idom() {
+			if st := engine.SelectedCase(b.Idom(), b); st != nil && selectOf(b.Idom()) == ssa.Instruction(x) {
+				end.receive, end.source, end.pos = x, contextValue(st.Chan), st.Pos
+				return end, true
+			}
+		}
+	}
+	return seenEnd{}, false
+}
+
+// selectOf returns the select statement whose case the last instruction of b tests. See
+// engine.SelectedCase.
+func selectOf(b *ssa.BasicBlock) ssa.Instruction {
+	return b.Instrs[len(b.Instrs)-1].(*ssa.If).Cond.(*ssa.BinOp).X.(*ssa.Extract).Tuple.(*ssa.Select)
 }
 
 // contextOfDone returns the context whose method Done gives ch, or nil.
@@ -57,14 +107,15 @@ func contextOfDone(ch ssa.Value) ssa.Value {
 	return contextValue(call.Call.Value)
 }
 
-// checkSpin examines the paths from the block arm, which runs when sel sees the end of ctx.
-// It reports the loop if each path leads to sel again, and none of them waits.
-func (c *checker) checkSpin(fn *ssa.Function, sel *ssa.Select, arm *ssa.BasicBlock, ctx ssa.Value, pos token.Pos) {
+// checkSpin examines the paths from the block arm, which runs when the loop sees the end. It
+// reports the loop if each path leads to the same receive again, and none of them waits.
+func (c *checker) checkSpin(fn *ssa.Function, arm *ssa.BasicBlock, end seenEnd) {
+	loop := end.receive.Block()
 	seen := map[*ssa.BasicBlock]bool{arm: true}
 	again := false
 	for queue := []*ssa.BasicBlock{arm}; len(queue) > 0; queue = queue[1:] {
 		b := queue[0]
-		if b == sel.Block() {
+		if b == loop {
 			again = true
 			continue
 		}
@@ -78,15 +129,15 @@ func (c *checker) checkSpin(fn *ssa.Function, sel *ssa.Select, arm *ssa.BasicBlo
 			}
 		}
 	}
-	before := sel.Block().Instrs[:slices.Index(sel.Block().Instrs, ssa.Instruction(sel))]
-	if !again || slices.ContainsFunc(before, pausesOrStops) || !sameInLoop(ctx, sel) {
+	before := loop.Instrs[:slices.Index(loop.Instrs, end.receive)]
+	if !again || slices.ContainsFunc(before, endsSpin) || !sameInLoop(end.source, end.receive) {
 		return
 	}
-	c.emit(fn, report.RuleSpinAfterDone, pos, engine.Frame(fn).RelString(c.pass.Pkg),
-		"the loop does not stop at the end of the context",
-		"the loop receives the end of the context, and then continues; the channel is ready each time, so the loop runs without a pause; return, or stop the loop with a label",
+	c.emit(fn, report.RuleSpinAfterDone, end.pos, engine.Frame(fn).RelString(c.pass.Pkg),
+		"the loop does not stop after "+end.what,
+		"the loop sees "+end.what+", and then continues; the channel is ready each time, so the loop runs without a pause; return, or stop the loop with a label",
 		[]report.Evidence{
-			{Pos: pos, Label: "the loop sees the end of the context here, and all paths lead back to this select statement", Kind: report.StepConflict},
+			{Pos: end.pos, Label: "the loop sees " + end.what + " here, and all paths lead back to this receive", Kind: report.StepConflict},
 		})
 }
 
@@ -133,7 +184,7 @@ func stopsOther(instr ssa.Instruction, depth int) bool {
 }
 
 // sameInLoop reports whether each iteration of the loop that contains instr uses the same
-// context ctx.
+// context or channel ctx.
 func sameInLoop(ctx ssa.Value, instr ssa.Instruction) bool {
 	def, ok := ctx.(ssa.Instruction)
 	if !ok || def.Parent() != instr.Parent() {

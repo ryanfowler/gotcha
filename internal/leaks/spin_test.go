@@ -22,7 +22,7 @@ func work(n int) {}
 func BadBreak(ctx context.Context, jobs chan int) {
 	for {
 		select {
-		case <-ctx.Done(): // want "the loop receives the end of the context, and then continues"
+		case <-ctx.Done(): // want "the loop sees the end of the context, and then continues"
 			log.Print("stop")
 			break
 		case n := <-jobs:
@@ -41,7 +41,7 @@ func (s *server) BadField() {
 	defer t.Stop()
 	for {
 		select {
-		case <-s.ctx.Done(): // want "the loop receives the end of the context"
+		case <-s.ctx.Done(): // want "the loop sees the end of the context"
 		case n, ok := <-s.jobs:
 			if !ok {
 				return
@@ -56,7 +56,7 @@ func (s *server) BadField() {
 func BadRequest(w http.ResponseWriter, r *http.Request, jobs chan int) {
 	for {
 		select {
-		case <-r.Context().Done(): // want "the loop receives the end of the context"
+		case <-r.Context().Done(): // want "the loop sees the end of the context"
 			continue
 		case n := <-jobs:
 			work(n)
@@ -67,10 +67,66 @@ func BadRequest(w http.ResponseWriter, r *http.Request, jobs chan int) {
 func BadDefault(ctx context.Context) {
 	for {
 		select {
-		case <-ctx.Done(): // want "the loop receives the end of the context"
+		case <-ctx.Done(): // want "the loop sees the end of the context"
 			break
 		default:
 			work(1)
+		}
+	}
+}
+
+func BadClosed(quit chan int, jobs chan int) {
+	for {
+		select {
+		case n, ok := <-jobs: // want "the loop sees the close of the channel, and then continues"
+			if !ok {
+				log.Print("closed")
+				continue
+			}
+			work(n)
+		case <-quit:
+			return
+		}
+	}
+}
+
+func BadClosedReceive(jobs chan int) {
+	for {
+		n, ok := <-jobs // want "the loop sees the close of the channel"
+		if ok {
+			work(n)
+		}
+	}
+}
+
+// Correct: the select statement does not use the channel again.
+func GoodClosedNil(quit chan int, jobs chan int) {
+	for {
+		select {
+		case n, ok := <-jobs:
+			if !ok {
+				jobs = nil
+				continue
+			}
+			work(n)
+		case <-quit:
+			return
+		}
+	}
+}
+
+// Correct: the loop ends when the channels are closed.
+func GoodClosedCount(a, b chan int) {
+	for open := 2; open > 0; {
+		select {
+		case _, ok := <-a:
+			if !ok {
+				open--
+			}
+		case _, ok := <-b:
+			if !ok {
+				return
+			}
 		}
 	}
 }
