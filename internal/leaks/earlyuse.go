@@ -104,6 +104,9 @@ func (c *checker) checkEarlyUse(fn *ssa.Function, call *ssa.Call, what string) {
 			return
 		}
 		pos, deferred := panicsOnNil(instr, a.value)
+		if ignored && !pos.IsValid() && givesValue(instr, a.value) {
+			return // such as require.NotNil(t, resp)
+		}
 		if !pos.IsValid() || deferred && !ignored && !slices.ContainsFunc(failures, returnsAfter) {
 			continue
 		}
@@ -128,13 +131,30 @@ func (c *checker) checkEarlyUse(fn *ssa.Function, call *ssa.Call, what string) {
 	}
 }
 
-// alwaysAfter returns the instructions that always run after instr, up to the first branch.
+// givesValue reports whether instr gives v to a function that can examine it.
+func givesValue(instr ssa.Instruction, v ssa.Value) bool {
+	if boxed, ok := instr.(*ssa.MakeInterface); ok {
+		return holds(boxed.X, v)
+	}
+	call, ok := instr.(*ssa.Call)
+	return ok && slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool { return holds(arg, v) })
+}
+
+// alwaysAfter returns the instructions that always run after instr, up to the first branch
+// or the end of the program.
 func alwaysAfter(instr ssa.Instruction) []ssa.Instruction {
 	b := instr.Block()
 	after := b.Instrs[slices.Index(b.Instrs, instr)+1:]
 	for seen := []*ssa.BasicBlock{b}; len(b.Succs) == 1 && !slices.Contains(seen, b.Succs[0]); seen = append(seen, b) {
 		b = b.Succs[0]
 		after = slices.Concat(after, b.Instrs)
+	}
+	end := slices.IndexFunc(after, func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		return ok && isNoReturnCall(call)
+	})
+	if end >= 0 {
+		after = after[:end]
 	}
 	return after
 }

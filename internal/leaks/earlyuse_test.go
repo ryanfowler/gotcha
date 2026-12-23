@@ -105,6 +105,24 @@ func BadIgnoredRows(db *sql.DB) (n int) {
 	return n
 }
 
+func BadIgnoredLiteral(url string) {
+	resp, _ := http.Get(url)
+	defer func() { _ = resp.Body.Close() }() // want "the response from Get is nil if the call fails"
+}
+
+// Correct: a different function examines the response.
+func GoodRequired(url string) {
+	resp, _ := http.Get(url)
+	notNil(resp)
+	resp.Body.Close()
+}
+
+func notNil(v any) {
+	if v == nil || v == (*http.Response)(nil) {
+		panic("nil")
+	}
+}
+
 // Correct: the code examines the response.
 func GoodIgnored(url string) {
 	resp, _ := http.Get(url)
