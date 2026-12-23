@@ -82,6 +82,7 @@ const (
 	RuleUnclosedPipe        = "unclosed-pipe"
 	RuleDrainedReader       = "drained-reader"
 	RuleWaitBeforeReceive   = "wait-before-receive"
+	RuleOverwrittenElement  = "overwritten-element"
 	RuleRemovalInLoop       = "removal-in-loop"
 	RuleTypedNil            = "typed-nil-error"
 	RuleDeferredError       = "lost-deferred-error"
@@ -326,6 +327,9 @@ var Rules = []RuleInfo{
 	{RuleRemovalInLoop, ModuleLeaks, SeverityError,
 		"Loop that removes elements from the slice that it reads",
 		"A removal moves each later element one place to the front, but the loop continues with the next index. The loop thus never examines the element after the removed one. A range statement also computes the length only one time: after a removal, the last indexes are past the end, so the loop examines an element again, or the next removal panics. Use slices.DeleteFunc, make a new slice with the elements to keep, or go through the slice from its end.", OnRequest},
+	{RuleOverwrittenElement, ModuleLeaks, SeverityError,
+		"Kept element that the next iteration overwrites",
+		"The loop adds a pointer or a slice to a collection, or sends it on a channel, but each iteration uses the same memory: a variable that the code declares before the loop, a buffer that the loop fills again, or the buffer of a bufio.Scanner. The next iteration overwrites this memory, so all the kept elements show the last value, or a mix of values. Declare the variable inside the loop, or make a copy, for example with bytes.Clone.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},

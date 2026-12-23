@@ -51,7 +51,7 @@ func (c *checker) checkRemovals() {
 					continue
 				}
 				loop := loopOf(index)
-				if loop != nil && loop.body[b] && loop.replaces(call, list) && loop.continues(call) && !loop.looksForOne(call) {
+				if loop != nil && loop.body[b] && loop.replaces(call, list) && runsAgain(call, loop.header, loop.body) && !loop.looksForOne(call) {
 					c.reportRemoval(fn, call, loop)
 				}
 			}
@@ -146,11 +146,6 @@ func flowsTo(v, variable ssa.Value, seen []ssa.Value) bool {
 		phi, ok := ref.(*ssa.Phi)
 		return ok && flowsTo(phi, variable, append(seen, v))
 	})
-}
-
-// continues reports whether the loop can start its next iteration after instr.
-func (l *indexLoop) continues(instr ssa.Instruction) bool {
-	return engine.Reaches(instr, l.header.Instrs[0], never, func(_, to *ssa.BasicBlock) bool { return !l.body[to] })
 }
 
 // comparesValues matches the names of functions that compare two values.

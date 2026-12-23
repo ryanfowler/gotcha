@@ -219,6 +219,7 @@ var ruleImpacts = map[string]ruleImpact{
 	RuleDeferredError:      {ConsequenceWrong, "The function panics, or the deferred call fails.", "The function has no other way to tell the caller about the failure."},
 	RuleTypedNil:           {ConsequenceWrong, "The function that gives the pointer finds no failure.", "The caller compares the error with nil."},
 	RuleRemovalInLoop:      {ConsequenceWrong, "Two elements that are one after the other must go, or an element near the end.", "The loop can remove more than one element."},
+	RuleOverwrittenElement: {ConsequenceWrong, "The loop runs more than one time.", "The loop can add more than one element."},
 	RuleBusyWait:           {ConsequenceLeak, "No other goroutine changed the state yet.", "The code does not want to wait without a pause, as a spin lock does."},
 	RuleOutsideTransaction: {ConsequenceWrong, "The transaction rolls back after the write, or has a lock that the write needs.", "The write is a part of the work of the transaction."},
 	RuleDeferInLoop:        {ConsequenceLeak, "The loop runs many times before the function returns.", "The loop runs many times."},
