@@ -865,6 +865,12 @@ count as changed. Without this, no rule could find the defect of go-capnp. The n
 show a real defect in vault: `KnownServers` of the raft autopilot holds a read lock, and calls
 two functions that take the same read lock again.
 
+`nil-error-use` no longer reports a message that contains all the errors of the condition, if these
+errors come directly from calls (go-toolkit). `lazy-init-race` no longer reports a field that
+the setup code sets on each path (flynn-plugin-postgres). `use-before-error-check` now also knows
+the file information of `os.Stat`, but it does not report code that ignores the error: such code often
+knows that the file exists.
+
 Two default rules find more defects:
 
 - `goroutine-leak` reports a goroutine that waits for a ticker or a timer that other code stops.
@@ -930,6 +936,15 @@ These rules of this work are opt-in:
   defects in 3 projects and one copy (maria-back-me-up, sturdy, wanix). The first version also
   reported a goroutine that starts the reader only after its last early return (go-algorand). This
   pattern got a correction.
+- `drained-reader`: code reads a stream again after its end, as in `json.NewDecoder(r.Body).Decode(&x)`
+  and then `io.ReadAll(r.Body)`. On about 90 projects of a code search it has 8 findings in 8
+  projects. 7 are real defects. In 6 of them, the code reads the body again after a failed decode, and
+  its message or its result then has no body (for example mantium and lnproxy-relay). 1 was in
+  correct code: the first read failed, and only then the code did not store the data again (octojoin).
+  This pattern got a correction.
+- `wait-before-receive`: `Wait` waits for goroutines that send to a channel without room for all their
+  values, and the code receives only after `Wait`. The local corpus has no such defect, and no
+  finding in correct code.
 
 ### Rules that the user names
 
