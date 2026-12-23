@@ -259,5 +259,23 @@ func GoodNested(all [][]int, done chan bool) (sum int) {
 		}
 	}
 }
+
+// GoodLabels is as the code of a generated lexer. Its loops never run.
+func GoodLabels(state int) int {
+start:
+	switch state {
+	case 1:
+		state = 2
+		goto start
+	}
+end:
+	if false {
+		goto end
+	}
+	if false {
+		goto start
+	}
+	return state
+}
 `)
 }

@@ -140,12 +140,14 @@ func (w *bufferedWriter) trace(writer ssa.Value, depth int) bool {
 				values = append(values, cell)
 			case *ssa.MakeClosure:
 				lit := x.Fn.(*ssa.Function)
-				ends, ok := endsIn(lit.FreeVars[slices.Index(x.Bindings, v)], depth)
+				inner, ok := w.usedIn(lit.FreeVars[slices.Index(x.Bindings, v)], depth)
 				switch {
 				case !ok:
 					return false
-				case !ends:
-					w.writes = append(w.writes, x)
+				case !inner.isEnded():
+					if len(inner.writes) > 0 {
+						w.writes = append(w.writes, x)
+					}
 				case onlyDeferred(x):
 					w.deferred = x
 				default:
@@ -169,13 +171,20 @@ func (w *bufferedWriter) trace(writer ssa.Value, depth int) bool {
 					if w.copiesDirectly(x.Common()) {
 						continue
 					}
+					if callee, i := x.Common().StaticCallee(), slices.Index(x.Common().Args, v); callee != nil && i >= 0 && i < len(callee.Params) && len(callee.Blocks) > 0 {
+						if inner, ok := w.usedIn(callee.Params[i], depth); ok && len(inner.writes) == 0 {
+							continue // for example, a function that calls io.Copy
+						}
+					}
 					w.writes = append(w.writes, x)
 				default:
 					callee, i := x.Common().StaticCallee(), slices.Index(x.Common().Args, v)
 					if callee == nil || i < 0 || i >= len(callee.Params) || len(callee.Blocks) == 0 {
 						unknown = true
-					} else if ends, ok := endsIn(callee.Params[i], depth); ends || !ok {
+					} else if inner, ok := w.usedIn(callee.Params[i], depth); inner.isEnded() || !ok {
 						return false
+					} else if len(inner.writes) == 0 {
+						continue
 					}
 					w.writes = append(w.writes, x)
 				}
@@ -192,20 +201,19 @@ func (w *bufferedWriter) trace(writer ssa.Value, depth int) bool {
 // writer. An empty bufio.Writer gives the reader directly to a bytes.Buffer.
 func (w *bufferedWriter) copiesDirectly(call *ssa.CallCommon) bool {
 	callee := calleeOf(call)
-	return w.made != nil && callee != nil && callee.FullName() == "io.Copy" &&
+	return callee != nil && callee.FullName() == "io.Copy" &&
 		calleeOf(&w.made.Call).Pkg().Path() == "bufio" && pointee(w.buffer.Type()) == "bytes.Buffer"
 }
 
-// endsIn reports whether the function that gets the writer as a parameter or as a captured
-// variable ends it. ok is false if this is not known.
-func endsIn(writer ssa.Value, depth int) (ends, ok bool) {
-	if depth == 3 {
-		return false, false
-	}
-	var inner bufferedWriter
-	ok = inner.trace(writer, depth+1)
-	return len(inner.ends) > 0 || inner.deferred != nil, ok
+// usedIn follows the writer in a function that gets it as a parameter or as a captured variable.
+// ok is false if the use is not known.
+func (w *bufferedWriter) usedIn(writer ssa.Value, depth int) (inner bufferedWriter, ok bool) {
+	inner = bufferedWriter{made: w.made, buffer: w.buffer}
+	return inner, depth < 3 && inner.trace(writer, depth+1)
 }
+
+// isEnded reports whether a call of Close or Flush ends the writer.
+func (w bufferedWriter) isEnded() bool { return len(w.ends) > 0 || w.deferred != nil }
 
 // notWrites holds the methods of the writers that leave no data in the writer. A tar.Writer
 // writes a header directly to the buffer.

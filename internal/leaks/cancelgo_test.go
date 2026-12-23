@@ -96,5 +96,13 @@ func GoodWatch(run func(context.Context), gone chan struct{}) {
 	}()
 	run(ctx)
 }
+
+// GoodAgain starts itself again with the context of its caller.
+func (s *server) GoodAgain(ctx context.Context) {
+	sub, cancel := context.WithCancel(ctx)
+	defer cancel()
+	s.http.Shutdown(sub)
+	go s.GoodAgain(ctx)
+}
 `)
 }

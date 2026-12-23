@@ -53,7 +53,8 @@ func (c *checker) checkCanceledGoroutines() {
 // checkCanceledGoroutine reports the goroutine of start if it needs the context that the
 // call made gives, and cancel ends the context when fn returns.
 func (c *checker) checkCanceledGoroutine(fn *ssa.Function, start *ssa.Go, made *ssa.Call, cancel *ssa.Defer) {
-	if endsAfter(start) == nil || !returnsAtOnce(start) {
+	callee := start.Call.StaticCallee()
+	if endsAfter(start) == nil || !returnsAtOnce(start) || callee == fn { // each run of fn makes its own context
 		return
 	}
 	u := requestUses{parts: make(map[ssa.Value]requestPart), seen: make(map[*ssa.Function]bool)}
@@ -62,7 +63,7 @@ func (c *checker) checkCanceledGoroutine(fn *ssa.Function, start *ssa.Go, made *
 			u.parts[ctx] = requestCtx
 		}
 	}
-	if callee := start.Call.StaticCallee(); callee != nil && len(callee.Blocks) > 0 {
+	if callee != nil && len(callee.Blocks) > 0 {
 		u.call(&start.Call, 0)
 	} else {
 		u.examine(start, 0)
