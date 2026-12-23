@@ -761,7 +761,7 @@ Fifteen more rules now also run by default:
 - `nil-error-use`: the code describes a failure with an error that is nil. A call of `err.Error()`
   then panics, and a message contains `%!w(<nil>)` or `<nil>` in place of the cause. The rule has
   16 findings from 16 projects of a code search, and 19 in 9 of the reviewed projects. All are
-  true. In about a third of them, only the text of the message is wrong. Two calls in consul and the
+  true. In 15 of the 35, only the text of the message is wrong. Two calls in consul and the
   authentication of radius and michman can panic. In tailscale, bbolt, syncthing, and vault, the
   log gets the wrong variable, and the real cause is lost. The first version also reported
   `if err != nil || port < 0` with the verb `%w`. The rule no longer reports such a condition for
