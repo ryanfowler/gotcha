@@ -761,8 +761,8 @@ Fifteen more rules now also run by default:
   the same defect.
 - `nil-error-use`: the code describes a failure with an error that is nil. A call of `err.Error()`
   then panics, and a message contains `%!w(<nil>)` or `<nil>` in place of the cause. The rule has
-  20 findings from 19 projects of a code search, and 19 in 9 of the reviewed projects. All are
-  true, but the condition of one (userstyles.world) cannot occur in practice. In 17 of the 39, only
+  22 findings from 21 projects of a code search, and 19 in 9 of the reviewed projects. All are
+  true, but the condition of one (userstyles.world) cannot occur in practice. In 17 of the 41, only
   the text of the message is wrong. Two calls in consul and the
   authentication of radius and michman can panic. In tailscale, bbolt, syncthing, and vault, the
   log gets the wrong variable, and the real cause is lost. The first version also reported
