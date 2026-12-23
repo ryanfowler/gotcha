@@ -19,6 +19,7 @@ import "sync/atomic"
 type parser struct {
 	offset uint64
 	count  uint64
+	size   uint64
 }
 
 func (p *parser) Parse() {
@@ -35,6 +36,18 @@ func (p *parser) Count() {
 }
 
 func (p *parser) add() uint64 { return atomic.AddUint64(&p.count, 1) }
+
+type sizer interface{ grow() uint64 }
+
+func run(s sizer) { go s.grow() }
+
+func (p *parser) Size() {
+	p.size = 0 // want "field parser.size is written without sync/atomic"
+	p.grow()
+	run(p)
+}
+
+func (p *parser) grow() uint64 { return atomic.AddUint64(&p.size, 1) }
 `})
 	if err != nil {
 		t.Fatal(err)

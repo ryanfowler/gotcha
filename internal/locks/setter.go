@@ -21,6 +21,7 @@ func isSetter(fn *ssa.Function) bool {
 	if fn.Parent() != nil || fn.Signature.Recv() == nil || len(fn.Params) < 2 || len(fn.Blocks) != 1 {
 		return false
 	}
+	stores := false
 	for _, instr := range fn.Blocks[0].Instrs {
 		switch x := instr.(type) {
 		case *ssa.DebugRef, *ssa.FieldAddr, *ssa.Return, *ssa.MakeInterface, *ssa.ChangeInterface, *ssa.ChangeType, *ssa.Convert:
@@ -28,11 +29,12 @@ func isSetter(fn *ssa.Function) bool {
 			if engine.ObjectRoot(x.Addr) != ssa.Value(fn.Params[0]) || !slices.Contains(fn.Params[1:], parameterOf(x.Val)) {
 				return false
 			}
+			stores = true
 		default:
 			return false
 		}
 	}
-	return true
+	return stores
 }
 
 // parameterOf returns the parameter that v is a conversion of, or nil.

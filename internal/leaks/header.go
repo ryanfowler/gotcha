@@ -29,6 +29,9 @@ type headerChange struct {
 	// more than one header.
 	key  ssa.Value
 	what string
+	// ok reports that the change is the status code 200, which each reply without a status
+	// code also sends.
+	ok bool
 }
 
 // checkLateHeaders reports a handler that sets a header or the status code after it sent
@@ -64,7 +67,8 @@ func (c *checker) checkLateHeaders() {
 		}
 		for _, r := range sent {
 			i := slices.IndexFunc(changes, func(h headerChange) bool {
-				return sameOrigin(h.to, r.to) && engine.Dominates(r.at, h.at) && !c.afterFailure(h, r.at) && !isTrailer(h.key)
+				return sameOrigin(h.to, r.to) && engine.Dominates(r.at, h.at) && !c.afterFailure(h, r.at) && !isTrailer(h.key) &&
+					!(h.ok && !sendsOtherStatus(r.at.Common()))
 			})
 			if i >= 0 {
 				c.reportLateHeader(fn, r, changes[i])
@@ -113,10 +117,7 @@ func headerChangeOf(instr ssa.Instruction) (headerChange, bool) {
 		on := call.Call.Value
 		switch {
 		case callee.Name() == "WriteHeader" && isWriter(on.Type()):
-			if isStatusOK(call.Call.Args[0]) {
-				return change, false // the first write sent this status
-			}
-			change.what = "this status code"
+			change.what, change.ok = "this status code", isStatusOK(call.Call.Args[0])
 		case callee.Name() == "SetCookie" && isEchoContext(on.Type()):
 			change.what = "this cookie"
 		default:
@@ -145,7 +146,15 @@ func headerChangeOf(instr ssa.Instruction) (headerChange, bool) {
 // isStatusOK reports whether v is the constant http.StatusOK.
 func isStatusOK(v ssa.Value) bool {
 	k, ok := v.(*ssa.Const)
-	return ok && k.Value != nil && k.Int64() == 200
+	return ok && k.Value != nil && k.Value.Kind() == constant.Int && k.Int64() == 200
+}
+
+// sendsOtherStatus reports whether a call gets a constant status code that is not 200.
+func sendsOtherStatus(call *ssa.CallCommon) bool {
+	return slices.ContainsFunc(call.Args, func(arg ssa.Value) bool {
+		k, ok := arg.(*ssa.Const)
+		return ok && k.Value != nil && k.Value.Kind() == constant.Int && k.Int64() >= 100 && k.Int64() < 600 && k.Int64() != 200
+	})
 }
 
 // headerOwner returns the response whose headers h holds: the http.ResponseWriter, or the

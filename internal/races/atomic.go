@@ -1463,19 +1463,22 @@ func (c *checker) startsAtomics(p *lockset.Touch, atomics []*lockset.Touch) bool
 	if p.Kind != facts.AccessWrite || token.IsExported(p.Field.FieldName) {
 		return false
 	}
-	scans := make(map[*ssa.Function]bool)
+	scans, names := make(map[*ssa.Function]bool), make(map[string]bool)
 	for _, a := range atomics {
 		obj := a.Fn.Object()
 		if obj == nil || obj.Exported() || a.Fn == p.Fn {
 			return false
 		}
-		scans[a.Fn] = true
+		scans[a.Fn], names[a.Fn.Name()] = true, true
 	}
 	var operands []*ssa.Value
 	called := make(map[*ssa.Function]bool)
 	for _, fn := range c.prog.Funcs {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
+				if dynamic, ok := instr.(ssa.CallInstruction); ok && dynamic.Common().IsInvoke() && names[dynamic.Common().Method.Name()] {
+					return false // an interface can have the method
+				}
 				operands = instr.Operands(operands[:0])
 				if !slices.ContainsFunc(operands, func(v *ssa.Value) bool {
 					callee, ok := (*v).(*ssa.Function)

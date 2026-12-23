@@ -753,8 +753,12 @@ func setsNil(t *lockset.Touch) bool {
 	if !ok || !t.BaseOK || t.Base.ParamIdx != 0 || t.Base.FieldPath != "" || t.Base.IsGlobal() {
 		return false
 	}
-	switch store.Val.(type) {
-	case *ssa.MakeChan, *ssa.MakeMap, *ssa.MakeSlice, *ssa.Slice, *ssa.Alloc:
+	switch x := store.Val.(type) {
+	case *ssa.MakeChan, *ssa.MakeMap, *ssa.Alloc:
+	case *ssa.Slice: // make([]byte, 10)
+		if size, ok := x.High.(*ssa.Const); !ok || size.Int64() == 0 {
+			return false
+		}
 	default:
 		return false
 	}

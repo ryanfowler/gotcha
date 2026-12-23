@@ -166,6 +166,11 @@ func GoodStatusOK(w http.ResponseWriter, text []byte) {
 	w.WriteHeader(http.StatusOK)
 }
 
+func BadStatusOK(w http.ResponseWriter) {
+	http.Error(w, "not found", http.StatusNotFound)
+	w.WriteHeader(http.StatusOK) // want "the client does not get this status code"
+}
+
 func GoodOrder(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain")
 	w.WriteHeader(http.StatusCreated)

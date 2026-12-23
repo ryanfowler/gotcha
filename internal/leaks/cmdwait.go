@@ -117,7 +117,7 @@ func (c *checker) checkPipeRead(fn *ssa.Function, p outputPipe) bool {
 					continue
 				}
 				wait := p.waitAfter(fn, x)
-				if wait == nil && other != nil && other.start != x && !stopsAnyProcess(fn) && p.drainedBy(&x.Call, 0) {
+				if wait == nil && other != nil && other.start != x && !stopsAnyProcess(fn) && !p.waitsBetween(x, other.start) && p.drainedBy(&x.Call, 0) {
 					wait = other.call
 				}
 				if wait != nil {
@@ -133,6 +133,17 @@ func (c *checker) checkPipeRead(fn *ssa.Function, p outputPipe) bool {
 		}
 	}
 	return false
+}
+
+// waitsBetween reports whether the function can wait for a goroutine after it starts the
+// goroutine first, and before it starts the goroutine second.
+func (p *outputPipe) waitsBetween(first, second *ssa.Go) bool {
+	return slices.ContainsFunc(first.Parent().Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			_, deferred := instr.(*ssa.Defer)
+			return !deferred && waitsHere(instr, 0) && engine.MayPrecede(first, instr, p.made) && engine.MayPrecede(instr, second, p.made)
+		})
+	})
 }
 
 // goroutineWait is a call in a goroutine that waits for a command.
@@ -244,32 +255,21 @@ func (p *outputPipe) readsAll(call *ssa.Call) bool {
 	return false
 }
 
-// isOnlyExit reports whether b is in a loop, and the loop ends only in b.
+// isOnlyExit reports whether b is in a loop, and the innermost loop with b ends only in b.
 func isOnlyExit(b *ssa.BasicBlock) bool {
-	after, before := make(map[*ssa.BasicBlock]bool), make(map[*ssa.BasicBlock]bool)
-	var walk func(seen map[*ssa.BasicBlock]bool, next []*ssa.BasicBlock, step func(*ssa.BasicBlock) []*ssa.BasicBlock)
-	walk = func(seen map[*ssa.BasicBlock]bool, next []*ssa.BasicBlock, step func(*ssa.BasicBlock) []*ssa.BasicBlock) {
-		for _, n := range next {
-			if !seen[n] {
-				seen[n] = true
-				walk(seen, step(n), step)
-			}
-		}
-	}
-	walk(after, b.Succs, func(b *ssa.BasicBlock) []*ssa.BasicBlock { return b.Succs })
-	walk(before, b.Preds, func(b *ssa.BasicBlock) []*ssa.BasicBlock { return b.Preds })
-	if !after[b] {
-		return false
-	}
-	for inLoop := range after {
-		if inLoop == b || !before[inLoop] {
+	for header := b; header != nil; header = header.Idom() {
+		body, back := engine.NaturalLoop(header)
+		if len(back) == 0 || !body[b] {
 			continue
 		}
-		if slices.ContainsFunc(inLoop.Succs, func(succ *ssa.BasicBlock) bool { return !before[succ] && succ != b }) {
-			return false
+		for in := range body {
+			if in != b && slices.ContainsFunc(in.Succs, func(succ *ssa.BasicBlock) bool { return !body[succ] }) {
+				return false
+			}
 		}
+		return true
 	}
-	return true
+	return false
 }
 
 // usedBy reports whether a call gets the pipe, as an argument or in a closure.

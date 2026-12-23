@@ -96,5 +96,12 @@ func Good(rt http.RoundTripper, wrap func(http.RoundTripper) http.RoundTripper, 
 func Bad(rt http.RoundTripper, wrap func(http.RoundTripper) http.RoundTripper, req *http.Request) {
 	_, _ = wrap(rt).RoundTrip(req) // want "not closed"
 }
+
+func BadLiteral(rt http.RoundTripper, wrap func(http.RoundTripper) http.RoundTripper, req *http.Request) {
+	debug := wrap(roundTripper(func(r *http.Request) (*http.Response, error) {
+		return rt.RoundTrip(r)
+	}))
+	_, _ = debug.RoundTrip(req) // want "not closed"
+}
 `)
 }

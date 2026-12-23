@@ -169,6 +169,33 @@ func GoodTwoGoroutines(cmd *exec.Cmd, done chan error) {
 }
 
 // GoodFirstLine needs only the first line of the output.
+func GoodGroupBefore(cmd *exec.Cmd) {
+	var wg sync.WaitGroup
+	out, _ := cmd.StdoutPipe()
+	cmd.Start()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		io.ReadAll(out)
+	}()
+	wg.Wait()
+	go cmd.Wait()
+}
+
+func GoodFirstWords(cmd *exec.Cmd) {
+	out, _ := cmd.StdoutPipe()
+	cmd.Start()
+	go cmd.Wait()
+	s := bufio.NewScanner(out)
+	for range 2 {
+		for s.Scan() {
+			if s.Text() != "" {
+				break
+			}
+		}
+	}
+}
+
 func GoodFirstLine(cmd *exec.Cmd) string {
 	out, _ := cmd.StdoutPipe()
 	cmd.Start()
