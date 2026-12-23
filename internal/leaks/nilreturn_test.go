@@ -86,6 +86,31 @@ func BadType(url string) (string, error) {
 	return s, nil
 }
 
+func BadSameCondition(url string) (*http.Response, error) {
+	resp, err := http.Get(url)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		return nil, err // want "the error of this return statement is nil if only the condition at p.go:78 is true"
+	}
+	return resp, nil
+}
+
+func BadBoth(path string) error {
+	_, err := os.Stat(path)
+	_, err2 := os.Lstat(path)
+	if err != nil || err2 != nil {
+		return err // want "is nil if only the condition"
+	}
+	return nil
+}
+
+func GoodSameCondition(url string) (*http.Response, error) {
+	resp, err := http.Get(url)
+	if err != nil || resp.StatusCode == http.StatusNotFound {
+		return nil, err
+	}
+	return resp, nil
+}
+
 func GoodNew(url string) (*http.Response, error) {
 	resp, err := http.Get(url)
 	if err != nil {

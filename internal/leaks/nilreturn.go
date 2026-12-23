@@ -25,6 +25,9 @@ import (
 //		return nil, err // err is always nil here
 //	}
 //
+// The same is true if one condition examines both, as in
+// "if err != nil || resp.StatusCode != http.StatusOK".
+//
 // Functions such as errors.Wrap of github.com/pkg/errors also give nil for a nil error.
 //
 // Some functions return nil on purpose, for example if there is no data. The rule thus needs a
@@ -54,6 +57,8 @@ func (c *checker) checkNilErrors() {
 				if pos, sign := failureSign(ret, err, wrap, first); sign != "" {
 					c.reportNilError(fn, ret, first, pos, sign)
 				}
+			} else if from, first := nilFrom(err, b); from != nil && isFailureBranch(from, blockStart(b), returnsFlag(fn)) {
+				c.reportNilBranch(fn, ret, first, from)
 			}
 		}
 	}
@@ -139,11 +144,7 @@ func changesAfterReturn(ret *ssa.Return) bool {
 // A result false can tell the caller about the failure. Only a different error is then a sign.
 func failureSign(ret *ssa.Return, err ssa.Value, wrap *ssa.Call, first *ssa.If) (token.Pos, string) {
 	b := ret.Block()
-	results := b.Parent().Signature.Results()
-	hasFlag := false
-	for i := range results.Len() {
-		hasFlag = hasFlag || isBasic(results.At(i).Type(), types.IsBoolean)
-	}
+	hasFlag := returnsFlag(b.Parent())
 	var logged ssa.CallInstruction
 	for ; ; b = b.Preds[0] {
 		for _, instr := range b.Instrs {
@@ -167,10 +168,7 @@ func failureSign(ret *ssa.Return, err ssa.Value, wrap *ssa.Call, first *ssa.If) 
 			return token.NoPos, ""
 		}
 		if f.isOtherError() || !hasFlag && f.isFailure() {
-			failure = branch.Cond.Pos()
-			if ok, isExtract := branch.Cond.(*ssa.Extract); isExtract { // the result ok of a type assertion
-				failure = ok.Tuple.Pos()
-			}
+			failure = conditionPos(from)
 		}
 	}
 	if failure.IsValid() {
@@ -189,6 +187,62 @@ func failureSign(ret *ssa.Return, err ssa.Value, wrap *ssa.Call, first *ssa.If) 
 		return wrap.Pos(), "this text describes a failure, but the call gives nil for a nil error"
 	}
 	return token.NoPos, ""
+}
+
+// returnsFlag reports whether a result of fn is a bool.
+func returnsFlag(fn *ssa.Function) bool {
+	results := fn.Signature.Results()
+	for i := range results.Len() {
+		if isBasic(results.At(i).Type(), types.IsBoolean) {
+			return true
+		}
+	}
+	return false
+}
+
+// blockStart returns the first block of the statements that always run before b, with no
+// branch between them.
+func blockStart(b *ssa.BasicBlock) *ssa.BasicBlock {
+	for len(b.Preds) == 1 && len(b.Preds[0].Succs) == 1 {
+		b = b.Preds[0]
+	}
+	return b
+}
+
+// nilFrom looks for a branch that leads to b with a nil error, although a different branch
+// leads there with an error:
+//
+//	if err != nil || resp.StatusCode != http.StatusOK {
+//		return nil, err // nil for a wrong status
+//	}
+//
+// It returns the block that ends with this branch, and the check that shows that err is nil. It
+// returns nil if there is no such branch.
+func nilFrom(err ssa.Value, b *ssa.BasicBlock) (from *ssa.BasicBlock, first *ssa.If) {
+	b = blockStart(b)
+	failed := slices.ContainsFunc(b.Preds, func(pred *ssa.BasicBlock) bool {
+		f, ok := factAfter(pred, b)
+		return ok && f.isNilCheck() && !f.holds && sameError(f.x, err)
+	})
+	if !failed {
+		return nil, nil
+	}
+	for _, pred := range b.Preds {
+		if _, ok := factAfter(pred, b); !ok {
+			continue
+		}
+		if first := nilSince(err, pred); first != nil {
+			return pred, first
+		}
+	}
+	return nil, nil
+}
+
+// isFailureBranch reports whether the step from one block to the next shows a failure. hasFlag
+// tells that the function can report the failure with a bool.
+func isFailureBranch(from, to *ssa.BasicBlock, hasFlag bool) bool {
+	f, ok := factAfter(from, to)
+	return ok && (f.isOtherError() || !hasFlag && f.isFailure())
 }
 
 // isOtherError reports whether f shows an error that is not nil.
@@ -257,4 +311,28 @@ func (c *checker) reportNilError(fn *ssa.Function, ret *ssa.Return, first *ssa.I
 			{Pos: failure, Label: sign},
 			{Pos: ret.Pos(), Label: "the function returns the nil error", Kind: report.StepConflict},
 		})
+}
+
+// reportNilBranch reports a return statement whose error is nil if the code comes from the
+// condition at the end of block from.
+func (c *checker) reportNilBranch(fn *ssa.Function, ret *ssa.Return, first *ssa.If, from *ssa.BasicBlock) {
+	failure := conditionPos(from)
+	c.emit(fn, report.RuleNilError, ret.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+		"the function returns a nil error after a failure",
+		fmt.Sprintf("the error of this return statement is nil if only the condition at %s is true; the caller then sees a success after the failure; return an error that describes this failure",
+			c.at(failure)),
+		[]report.Evidence{
+			{Pos: first.Cond.Pos(), Label: "the code examines the next condition only if this error is nil"},
+			{Pos: failure, Label: "the function finds a failure here"},
+			{Pos: ret.Pos(), Label: "the function returns the nil error", Kind: report.StepConflict},
+		})
+}
+
+// conditionPos returns the position of the condition at the end of block b.
+func conditionPos(b *ssa.BasicBlock) token.Pos {
+	cond := b.Instrs[len(b.Instrs)-1].(*ssa.If).Cond
+	if ok, isExtract := cond.(*ssa.Extract); isExtract { // the result ok of a type assertion
+		return ok.Tuple.Pos()
+	}
+	return cond.Pos()
 }

@@ -1,0 +1,189 @@
+package leaks
+
+import (
+	"go/constant"
+	"regexp"
+	"slices"
+	"strings"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// An error that is nil has no text. The code must not use it to describe a failure:
+//
+//	resp, err := http.Get(url)
+//	if err != nil || resp.StatusCode != http.StatusOK {
+//		http.Error(w, err.Error(), http.StatusBadGateway) // panics for a wrong status
+//		return
+//	}
+//	if err := save(resp.Body); err2 != nil {
+//		log.Printf("save: %v", err) // writes <nil>, and the real error is lost
+//	}
+//
+// The rule reports a use only if the error is nil on each path, or on the path of one
+// condition of the if statement that directly contains the use.
+
+// checkNilUses reports the uses of a nil error in the description of a failure.
+func (c *checker) checkNilUses() {
+	for _, fn := range c.prog.Funcs {
+		if c.skip(fn.Pos()) {
+			continue
+		}
+		for _, b := range fn.Blocks {
+			if unreachableBlock(b) {
+				continue
+			}
+			for _, instr := range b.Instrs {
+				if call, ok := instr.(ssa.CallInstruction); ok {
+					c.checkNilUse(fn, call)
+				}
+			}
+		}
+	}
+}
+
+// checkNilUse reports call if it uses a nil error.
+func (c *checker) checkNilUse(fn *ssa.Function, call ssa.CallInstruction) {
+	common := call.Common()
+	if common.IsInvoke() && common.Method.Name() == "Error" && isError(common.Value.Type()) {
+		if first, other := nilAt(common.Value, call.Block()); first != nil {
+			c.reportNilUse(fn, call, first, other, "this call of Error panics")
+		}
+		return
+	}
+	args := argsOf(common)
+	for i, arg := range args {
+		if !isError(arg.Type()) {
+			continue
+		}
+		first, other := nilAt(arg, call.Block())
+		if first == nil {
+			continue
+		}
+		if wrapsArg(common, i) {
+			c.reportNilUse(fn, call, first, other, "the text of the new error then contains %!w(<nil>), and not the cause")
+			return
+		}
+		if lost := otherError(first, other, call.Block()); lost != nil && describesError(common) &&
+			!slices.ContainsFunc(args, func(arg ssa.Value) bool { return isError(arg.Type()) && sameError(arg, lost) }) {
+			c.reportNilUse(fn, call, first, other, "the message then contains no cause, and the error that is not nil is not in it")
+			return
+		}
+	}
+}
+
+// nilAt returns the check that shows that err is nil in block b. If err is nil only on the path
+// of one condition, other is the block that ends with this condition.
+func nilAt(err ssa.Value, b *ssa.BasicBlock) (first *ssa.If, other *ssa.BasicBlock) {
+	if first := nilSince(err, b); first != nil {
+		return first, nil
+	}
+	other, first = nilFrom(err, b)
+	return first, other
+}
+
+// otherError returns the error that is not nil according to the condition directly before
+// block b, or nil if this condition does not examine an error.
+func otherError(first *ssa.If, other, b *ssa.BasicBlock) ssa.Value {
+	b = blockStart(b)
+	if other == nil && len(b.Preds) == 1 {
+		other = b.Preds[0]
+	}
+	if other == nil || other == first.Block() {
+		return nil
+	}
+	if f, ok := factAfter(other, b); ok && f.isOtherError() {
+		return f.x
+	}
+	return nil
+}
+
+// argsOf returns the arguments of call. The elements of a variadic argument are arguments too.
+// An error in an argument of type any has the type error in the result.
+func argsOf(call *ssa.CallCommon) []ssa.Value {
+	args := slices.Clone(call.Args)
+	if call.Signature().Variadic() && len(args) > 0 {
+		last := args[len(args)-1]
+		args = args[:len(args)-1]
+		if slice, ok := last.(*ssa.Slice); ok {
+			args = append(args, elementsOf(slice)...)
+		}
+	}
+	for i, arg := range args {
+		if change, ok := arg.(*ssa.ChangeInterface); ok {
+			args[i] = change.X
+		}
+	}
+	return args
+}
+
+// elementsOf returns the elements of the array literal that slice refers to. The compiler
+// makes one store for each element, in the order of the elements.
+func elementsOf(slice *ssa.Slice) []ssa.Value {
+	array, ok := slice.X.(*ssa.Alloc)
+	if !ok {
+		return nil
+	}
+	var elements []ssa.Value
+	for _, ref := range *array.Referrers() {
+		element, ok := ref.(*ssa.IndexAddr)
+		if !ok {
+			continue
+		}
+		for _, ref := range *element.Referrers() {
+			if store, ok := ref.(*ssa.Store); ok {
+				elements = append(elements, store.Val)
+			}
+		}
+	}
+	return elements
+}
+
+// verb matches a verb of a format string, with its flags, width, and precision.
+var verb = regexp.MustCompile(`%[-+# 0]*[0-9]*(\.[0-9]*)?([a-zA-Z%])`)
+
+// wrapsArg reports whether call is fmt.Errorf and the verb of its argument i is %w.
+func wrapsArg(call *ssa.CallCommon, i int) bool {
+	callee := calleeOf(call)
+	if callee == nil || callee.FullName() != "fmt.Errorf" {
+		return false
+	}
+	k, ok := call.Args[0].(*ssa.Const)
+	if !ok || k.Value == nil || k.Value.Kind() != constant.String {
+		return false
+	}
+	format := strings.ReplaceAll(constant.StringVal(k.Value), "%%", "")
+	if strings.ContainsAny(format, "*[") { // a verb can use a different argument
+		return false
+	}
+	verbs := verb.FindAllStringSubmatch(format, -1)
+	return i > 0 && i <= len(verbs) && verbs[i-1][2] == "w"
+}
+
+// errorField matches the names of functions that add an error to a log entry.
+var errorField = regexp.MustCompile(`^(With|Named)?(Err|Error)$`)
+
+// describesError reports whether call writes its arguments to a log, or makes an error of them.
+func describesError(call *ssa.CallCommon) bool {
+	callee := calleeOf(call)
+	return callee != nil && (callee.FullName() == "fmt.Errorf" || writesLog.MatchString(callee.Name()) || errorField.MatchString(callee.Name()))
+}
+
+func (c *checker) reportNilUse(fn *ssa.Function, use ssa.CallInstruction, first *ssa.If, other *ssa.BasicBlock, effect string) {
+	pos := use.Pos()
+	when := "this error is always nil here, because the code already examined it at " + c.at(first.Cond.Pos())
+	evidence := []report.Evidence{{Pos: first.Cond.Pos(), Label: "the code continues only if this error is nil"}}
+	if other != nil {
+		condition := conditionPos(other)
+		when = "this error is nil if only the condition at " + c.at(condition) + " is true"
+		evidence[0].Label = "the code examines the next condition only if this error is nil"
+		evidence = append(evidence, report.Evidence{Pos: condition, Label: "this condition leads to the use"})
+	}
+	c.emit(fn, report.RuleNilUse, pos, engine.Frame(fn).RelString(c.pass.Pkg),
+		"the code uses a nil error to describe a failure",
+		when+"; "+effect,
+		append(evidence, report.Evidence{Pos: pos, Label: "the code uses the nil error", Kind: report.StepConflict}))
+}

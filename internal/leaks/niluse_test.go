@@ -1,0 +1,150 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// TestNilErrorUse checks the text of a failure that comes from a nil error.
+func TestNilErrorUse(t *testing.T) {
+	runRule(t, report.RuleNilUse, `package p
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+)
+
+func BadPanic(w http.ResponseWriter, url string) {
+	resp, err := http.Get(url)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		http.Error(w, err.Error(), http.StatusBadGateway) // want "this error is nil if only the condition at p.go:14 is true; this call of Error panics"
+		return
+	}
+	resp.Body.Close()
+}
+
+func BadAlways(url string) (string, error) {
+	resp, err := http.Get(url)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return err.Error(), nil // want "this error is always nil here, because the code already examined it at p.go:23; this call of Error panics"
+	}
+	return "", nil
+}
+
+func BadWrap(url string) error {
+	resp, err := http.Get(url)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("status %d: %w", resp.StatusCode, err) // want "the text of the new error then contains"
+	}
+	return nil
+}
+
+func BadLog(path string) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	if _, readErr := io.ReadAll(f); readErr != nil {
+		log.Printf("read %s: %v", path, err) // want "the message then contains no cause"
+	}
+}
+
+func BadBoth(path string) error {
+	f, err := os.Open(path)
+	_, err2 := os.Stat(path)
+	if err != nil || err2 != nil {
+		return fmt.Errorf("open: %v", err) // want "this error is nil if only the condition"
+	}
+	return f.Close()
+}
+
+func GoodBoth(path string) error {
+	f, err := os.Open(path)
+	_, err2 := os.Stat(path)
+	if err != nil || err2 != nil {
+		return fmt.Errorf("open: %v %v", err, err2)
+	}
+	return f.Close()
+}
+
+// GoodValue tells the reader that there is no error.
+func GoodValue(url string) error {
+	resp, err := http.Get(url)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("status %d, error %v", resp.StatusCode, err)
+	}
+	return nil
+}
+
+func GoodOrder(url string, n int) error {
+	resp, err := http.Get(url)
+	if err != nil {
+		return fmt.Errorf("get %d: %w", n, err)
+	}
+	if err = resp.Body.Close(); err != nil {
+		return errors.New(err.Error())
+	}
+	return nil
+}
+
+func GoodGuard(url string) string {
+	resp, err := http.Get(url)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		if err != nil {
+			return err.Error()
+		}
+		return "bad status"
+	}
+	return ""
+}
+
+func GoodNew(url string) error {
+	resp, err := http.Get(url)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		if err == nil {
+			err = errors.New("bad status")
+		}
+		return fmt.Errorf("get: %w", err)
+	}
+	return nil
+}
+
+// GoodDead has a check that is always false.
+func GoodDead(path string) string {
+	err := os.Remove(path)
+	if err != nil {
+		return ""
+	}
+	if err != nil {
+		return err.Error()
+	}
+	return path
+}
+
+func GoodLoop(paths []string) error {
+	var err error
+	for _, path := range paths {
+		if err = os.Remove(path); err == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("remove: %w", err)
+}
+`)
+}
