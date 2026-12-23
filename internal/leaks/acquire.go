@@ -128,13 +128,17 @@ func (a *acquisition) addUnknown(instr ssa.Instruction, scope *phiScope) {
 	a.unknowns = append(a.unknowns, ownedAction{instr: instr, scope: scope})
 }
 
-// requiresError reports whether a test stops at the call if a gave no error, as in
+// requiresError reports whether a test fails at the call if a gave no error, as in
 //
 //	require.Error(t, err)
 func (a *acquisition) requiresError(call *ssa.Call) bool {
 	callee := call.Call.StaticCallee()
-	if a.err == nil || callee == nil || callee.Object() == nil || callee.Object().Pkg() == nil ||
-		callee.Object().Pkg().Path() != "github.com/stretchr/testify/require" {
+	if a.err == nil || callee == nil || callee.Object() == nil || callee.Object().Pkg() == nil {
+		return false
+	}
+	switch callee.Object().Pkg().Path() {
+	case "github.com/stretchr/testify/require", "github.com/stretchr/testify/assert":
+	default:
 		return false
 	}
 	switch strings.TrimSuffix(callee.Name(), "f") {

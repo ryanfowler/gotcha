@@ -26,6 +26,10 @@ func NoError(t TestingT, err error, msg ...any)                     {}
 func ErrorContainsf(t TestingT, err error, s, msg string, args ...any) {}
 func (a *Assertions) ErrorIs(err, target error, msg ...any)         {}
 `,
+		"github.com/stretchr/testify/assert/assert.go": `package assert
+
+func ErrorContains(t any, err error, s string, msg ...any) bool { return err != nil }
+`,
 		"p/p.go": `package p
 
 import (
@@ -33,6 +37,7 @@ import (
 	"net/http"
 	"os"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -40,6 +45,11 @@ func Refused(t require.TestingT, url string) {
 	resp, err := http.Get(url)
 	require.Error(t, err)
 	println(resp)
+}
+
+func RefusedLater(t require.TestingT, url string) {
+	_, err := http.Get(url)
+	assert.ErrorContains(t, err, "refused")
 }
 
 func Missing(t require.TestingT, name string) {

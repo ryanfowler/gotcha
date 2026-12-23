@@ -583,6 +583,50 @@ These wrong findings stay:
 - `lost-map-entry` does not know that a second entry has the same value as the first one, as in
   a cache of clients (fs, terralist).
 
+A sixteenth first run used the next 200 projects. The analysis gave a report for 193 of them:
+
+| Rules | Findings | In correct code | Not certain |
+| --- | --- | --- | --- |
+| `request-race` | 5 | 0 | 0 |
+| `goroutine-race` | 8 | 3 | 0 |
+| `goroutine-leak` | 4 | 0 | 0 |
+| Other races and locks | 10 | 2 | 0 |
+| `http-body-leak` | 29 | 1 | 0 |
+| `resource-leak` | 61 | 3 | 0 |
+| `atomic-align-32` | 20 | 0 | 0 |
+| `defer-in-loop` | 1 | 0 | 0 |
+| `use-before-error-check` | 3 | 0 | 0 |
+| `reply-after-error` | 6 | 0 | 0 |
+| `shutdown-without-wait` | 3 | 0 | 0 |
+| `spin-after-done` (opt-in) | 6 | 3 | 1 |
+| `write-through-shallow-copy` (opt-in) | 3 | 2 | 0 |
+| `lost-map-entry`, `busy-wait` (opt-in) | 2 | 2 | 0 |
+| `ended-context`, `lock-order-inversion`, `pool-put-after-failed-request` (opt-in) | 3 | 0 | 0 |
+
+These correct patterns got a correction:
+
+- The code stops a timer directly after `time.AfterFunc`, and starts it later with `Reset`
+  (nextcloud-spreed-signaling, 2 findings).
+- The code gives a local variable a new object only if the variable is nil. It is not nil after
+  the start of the goroutines (prebid-server).
+- A field that only one event loop writes. The loop never returns, so only one goroutine runs
+  it for each object (fail2ban-ui).
+- The lock of a connection is only for the writers, and a goroutine closes the connection
+  without it (wings).
+- No code closes the channel of a ticker or of a timer, so a loop cannot see its close (ro, 3
+  findings). The same is true for a channel in a field that only the package can use (readline).
+- An empty loop after a read through a constant nil pointer does not run (hyperpb-go).
+- The method `CloseDeadline` closes an AMQP connection (wuzapi).
+- A test expects an error with package `assert` of testify (n42-gateway, 2 findings).
+
+These wrong findings stay:
+
+- `resource-leak` does not know that a different function closes the connection that owns a
+  channel of AMQP (wuzapi).
+- `lost-map-entry` does not know that only one goroutine adds entries to the map (gtun).
+- `write-through-shallow-copy` does not know that the caller gives each function its own copy of
+  a slice (prebid-server, 2 findings).
+
 `resource-leak` also knows the connections, clients, and cursors of common packages, such as
 gRPC, WebSocket, SSH, AMQP, etcd, and MongoDB. On 24 local projects and 84 projects of the
 earlier first runs, these resources gave 31 findings. The rule now knows the correct code of
@@ -619,22 +663,22 @@ does not have this rule.
 
 `shutdown-without-wait` now runs by default. The rule finds a call of `Shutdown` that does
 not wait for the active requests or for other work: the context of the call is already done,
-or the main function returns first. It has 20 reviewed findings from more than 12 projects: 18 in the
+or the main function returns first. It has 23 reviewed findings from more than 14 projects: 21 in the
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
-the 20 was in correct code (5%), and that pattern got a correction.
+the 23 was in correct code (4%), and that pattern got a correction.
 
 Two more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
-  with each error. It has 52 reviewed findings from 19 projects, and all are real defects: 25 in
-  the first runs before the promotion, 25 in the fifteenth first run, and 1 each in consul and
-  tailscale.
+  with each error. It has 55 reviewed findings from 21 projects, and all are real defects: 25 in
+  the first runs before the promotion, 25 in the fifteenth first run, 3 in the sixteenth one,
+  and 1 each in consul and tailscale.
 - `reply-after-error`: a handler sends an error, and then continues, because a return
   statement is missing. On 362 projects of the earlier first runs that contain a handler or a
   similar pattern, 302 gave a complete report. With the finding in tailscale and
-  4 findings in the fifteenth first run, the rule has 25 reviewed findings from 17 projects, and
-  all are real defects. Examples are a handler of
+  10 findings in the fifteenth and sixteenth first runs, the rule has 31 reviewed findings from
+  20 projects, and all are real defects. Examples are a handler of
   tailscale that changes the preferences after it sends the status 501, and a handler of
   dst-admin-go that completes the first setup after it refuses the request.
 
@@ -662,13 +706,14 @@ These rules of this work are opt-in:
   projects, on tailscale, and in the fifteenth first run, it has 11 findings, and all are real
   defects.
 - `ended-context`: a call gets a context that already ended. The rule ran on 132 projects that
-  contain a similar pattern, and 108 of them gave a result. After corrections, it has 5
+  contain a similar pattern, and 108 of them gave a result. After corrections, it has 6
   findings, and all are real defects (2 in clickhouse-backup, and 1 each in go-hass-agent,
-  venus, and kubernetes). The same analysis now also finds more calls for `shutdown-without-wait`.
+  venus, kubernetes, and Tangentry of the sixteenth first run). The same analysis now also finds more calls for `shutdown-without-wait`.
 - `spin-after-done`: a loop sees the end of its context, or the close of its channel, and does
-  not stop. On the same 362 projects, and on 9 local projects, it has 6 findings that are real
-  defects: 1 in azure-storage-azcopy, 2 in dataplaneapi (the loop closes a channel two times,
-  and the second close panics), 2 in tinkerbell, and 1 in an example of prometheus. The 2
+  not stop. On the same 362 projects, on 9 local projects, and in the sixteenth first run, it
+  has 8 findings that are real defects: 1 in azure-storage-azcopy, 2 in dataplaneapi (the loop
+  closes a channel two times, and the second close panics), 2 in tinkerbell, 2 in kf, and 1 in
+  an example of prometheus. The 2
   loops of tinkerbell spin only if other code closes the watcher. The first version also had 5
   findings in correct code, and each got a correction: a call that makes a new stream
   (kubeskoop, 2), and a different case that stops the loop a short time later (moby,
