@@ -369,7 +369,7 @@ func unsetVariables(instr ssa.Instruction) []ssa.Value {
 		}
 		zero, ok := cmp.Y.(*ssa.Const)
 		if ok && (zero.Value == nil || zero.Value.ExactString() == `""` || zero.Value.ExactString() == "0") &&
-			(cmp.Op == token.EQL && holds || cmp.Op == token.NEQ && !holds) {
+			((cmp.Op == token.EQL || cmp.Op == token.LEQ) && holds || (cmp.Op == token.NEQ || cmp.Op == token.GTR) && !holds) {
 			unset = append(unset, v.(*ssa.UnOp).X)
 		}
 	})

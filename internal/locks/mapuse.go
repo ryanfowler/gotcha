@@ -11,6 +11,7 @@ import (
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/lockset"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -123,34 +124,37 @@ func (p *protection) holdsMapProtection(a *dataAccess, c lockClass) bool {
 			return true
 		}
 	}
-	// Only lockClass c is held/maybe-held. Check whether any held LockKey of
-	// class c can alias a.from.recv.
-	recvParamIdx := -1
-	if param, ok := a.from.recv.(*ssa.Parameter); ok {
-		recvParamIdx = slices.Index(a.fi.Fn.Params, param)
-	}
-	if recvParamIdx < 0 {
+	return p.canGuard(a.fi.Fn, a.point, a.from.recv, c)
+}
+
+// canGuard reports whether a lock of the class c that fn holds at point can be the lock
+// of the object owner. It reports false only if owner is one parameter of fn, and each
+// such lock belongs to a different parameter:
+//
+//	func (g *Graph) Insert(other *Graph) {
+//		g.mu.Lock() // does not protect other.edges
+func (p *protection) canGuard(fn *ssa.Function, point lockset.Point, owner ssa.Value, c lockClass) bool {
+	param, ok := owner.(*ssa.Parameter)
+	if !ok || param.Parent() != fn {
 		return true
 	}
-	for k := range a.point.Locks {
-		kc, ok := p.class(a.fi.Fn, k)
+	index := slices.Index(fn.Params, param)
+	other := func(k engine.LockKey) bool {
+		kc, ok := p.class(fn, k)
 		if !ok || kc != c {
-			continue
+			return true // a lock of a different class
 		}
-		if k.Origin != engine.LockOriginParamField || k.ParamIdx == recvParamIdx ||
-			k.ParamIdx < 0 || k.ParamIdx >= len(a.fi.Fn.Params) ||
-			!types.Identical(a.fi.Fn.Params[k.ParamIdx].Type(), a.from.recv.Type()) {
+		return k.Origin == engine.LockOriginParamField && k.ParamIdx != index &&
+			k.ParamIdx >= 0 && k.ParamIdx < len(fn.Params) &&
+			types.Identical(fn.Params[k.ParamIdx].Type(), param.Type())
+	}
+	for k := range point.Locks {
+		if !other(k) {
 			return true
 		}
 	}
-	for k := range a.point.Maybe {
-		kc, ok := p.class(a.fi.Fn, k)
-		if !ok || kc != c {
-			continue
-		}
-		if k.Origin != engine.LockOriginParamField || k.ParamIdx == recvParamIdx ||
-			k.ParamIdx < 0 || k.ParamIdx >= len(a.fi.Fn.Params) ||
-			!types.Identical(a.fi.Fn.Params[k.ParamIdx].Type(), a.from.recv.Type()) {
+	for k := range point.Maybe {
+		if !other(k) {
 			return true
 		}
 	}

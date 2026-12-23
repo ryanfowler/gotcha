@@ -88,6 +88,117 @@ func (c *Client) Run(command string) error { return nil }
 
 func Dial(network, addr string, config *ClientConfig) (*Client, error) { return nil, nil }
 `,
+		"github.com/rabbitmq/amqp091-go/amqp.go": `package amqp091
+
+type Connection struct{}
+type Channel struct{}
+
+func Dial(url string) (*Connection, error)            { return nil, nil }
+func (c *Connection) Channel() (*Channel, error)      { return nil, nil }
+func (c *Connection) Close() error                    { return nil }
+func (c *Connection) Ping() error                     { return nil }
+func (c *Channel) Publish(name string) error          { return nil }
+func (c *Channel) Close() error                       { return nil }
+`,
+		"github.com/sirupsen/logrus/logrus.go": `package logrus
+
+type Entry struct{}
+
+func WithError(err error) *Entry          { return nil }
+func (e *Entry) Panic(args ...any)        {}
+func (e *Entry) Error(args ...any)        {}
+`,
+		"p/broker.go": `package p
+
+import (
+	amqp "github.com/rabbitmq/amqp091-go"
+	"github.com/sirupsen/logrus"
+)
+
+// The close of a connection also closes its channels.
+func GoodChannelOfConnection(url string) error {
+	conn, err := amqp.Dial(url)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	_, err = conn.Channel()
+	return err
+}
+
+func GoodChannelCloseWithArgument(url string) (err error) {
+	conn, err := amqp.Dial(url)
+	if err != nil {
+		return err
+	}
+	defer func(conn *amqp.Connection) {
+		if closeErr := conn.Close(); closeErr != nil {
+			err = closeErr
+		}
+	}(conn)
+	ch, err := conn.Channel()
+	if err != nil {
+		return err
+	}
+	return ch.Publish("a")
+}
+
+func GoodChannelCloseInClosure(url string) (err error) {
+	conn, err := amqp.Dial(url)
+	if err != nil {
+		return err
+	}
+	defer func() { err = conn.Close() }()
+	ch, err := conn.Channel()
+	if err != nil {
+		return err
+	}
+	return ch.Publish("a")
+}
+
+func BadChannelClosureUsesConnection(url string, conn *amqp.Connection) error {
+	defer func() { println(conn) }()
+	ch, err := conn.Channel() // want "the channel of the message broker from Channel is not closed"
+	if err != nil {
+		return err
+	}
+	return ch.Publish("a")
+}
+
+// The close of a different connection does not close the channel.
+func BadChannelOfOther(conn, other *amqp.Connection) error {
+	defer func(c *amqp.Connection) { c.Close() }(other)
+	ch, err := conn.Channel() // want "the channel of the message broker from Channel is not closed"
+	if err != nil {
+		return err
+	}
+	return ch.Publish("a")
+}
+
+func GoodPanic(url string) *amqp.Connection {
+	conn, err := amqp.Dial(url)
+	if err != nil {
+		return nil
+	}
+	if err := conn.Ping(); err != nil {
+		logrus.WithError(err).Panic("no channel")
+		return nil
+	}
+	return conn
+}
+
+func BadNoPanic(url string) *amqp.Connection {
+	conn, err := amqp.Dial(url) // want "the connection to the message broker from Dial is not closed"
+	if err != nil {
+		return nil
+	}
+	if err := conn.Ping(); err != nil {
+		logrus.WithError(err).Error("no answer")
+		return nil
+	}
+	return conn
+}
+`,
 		"p/p.go": `package p
 
 import (

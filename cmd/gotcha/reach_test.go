@@ -209,6 +209,7 @@ type State struct {
 	Limit *int
 	Wait  *int
 	Warm  *int
+	Level int
 }
 
 // SetHost runs before the first request.
@@ -221,7 +222,8 @@ func (s *State) Count()        { s.N++ }
 func (s *State) See(k string)  { s.Seen[k]++ }
 func (s *State) Lazy()         { if s.Cache == nil { s.Cache = new(int) } }
 func (s *State) SetUp()        { s.N = 1 }
-func (s *State) Prepare()      { if s.Limit == nil { s.Limit = new(int) } }
+func (s *State) Prepare()      { if s.Limit == nil { s.Limit = new(int) }; s.GetLevel() }
+func (s *State) GetLevel() int { if s.Level > 0 { return s.Level }; s.Level = 1; return 1 }
 
 // New prepares the state, so that no request does.
 func New() *State {

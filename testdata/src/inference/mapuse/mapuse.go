@@ -126,3 +126,33 @@ func (p *Pool) Frozen(k string) int {
 	p.mu.Unlock()
 	return m[k]
 }
+
+// Graph uses the map of a second graph with the lock of the first graph only.
+type Graph struct {
+	mu    sync.Mutex
+	edges map[string]int
+}
+
+func (g *Graph) Insert(from string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.edges[from]++
+}
+
+// Merge does not release the lock of other: it never holds that lock.
+func (g *Graph) Merge(other *Graph) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for from := range other.edges {
+		g.edges[from]++
+	}
+}
+
+func (g *Graph) MergeAfter(other *Graph) {
+	other.mu.Lock()
+	edges := other.edges
+	other.mu.Unlock()
+	for from := range edges { // want `map mapuse.Graph.edges is read after the release of mapuse.Graph.mu`
+		g.Insert(from)
+	}
+}
