@@ -859,6 +859,13 @@
     "commit": "5605bf8abe27150a024e00022fe21f28116b3f3e",
     "findings": [
       {
+        "rule": "reply-after-error",
+        "file": "ipn/ipnlocal/c2n.go",
+        "symbol": "handleC2NSetNetfilterKind",
+        "code": "http.Error(w, \"netfilter kind only settable on linux\", http.StatusNotImplemented)",
+        "why": "A return statement is missing. On a system that is not Linux, the handler sends the status 501, and then changes the preferences and calls WriteHeader again."
+      },
+      {
         "rule": "defer-in-loop",
         "file": "feature/taildrop/ext.go",
         "symbol": "defer-in-loop",
