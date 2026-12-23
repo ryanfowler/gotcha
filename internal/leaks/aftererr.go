@@ -56,8 +56,15 @@ func (c *checker) checkUsesAfterError() {
 // failedStep is a step of the code after which the error of a call is, or can be, not nil.
 type failedStep struct {
 	edge
-	// partial is true if the code examined the error only for one given error.
-	partial bool
+	// partial is true if the code examined the error only for one given error, target. match tells
+	// if the error is this one.
+	partial, match bool
+	target         string
+}
+
+// contradicts reports whether s and t have different results for the same error.
+func (s failedStep) contradicts(t failedStep) bool {
+	return s.partial && t.partial && s.target == t.target && s.match != t.match
 }
 
 func (c *checker) checkUseAfterError(fn *ssa.Function, call *ssa.Call, what string) {
@@ -66,13 +73,18 @@ func (c *checker) checkUseAfterError(fn *ssa.Function, call *ssa.Call, what stri
 		return
 	}
 	success := slices.Concat(nilCheckEdges(a.err, true), nilCheckEdges(a.value, false))
-	blocked := func(from, to *ssa.BasicBlock) bool { return slices.Contains(success, edge{from, to}) }
-	for _, step := range failedSteps(a.err) {
+	steps := failedSteps(a.err)
+	for _, step := range steps {
+		// The error is not nil, and an earlier check for the same error had the same result.
+		blocked := func(from, to *ssa.BasicBlock) bool {
+			return slices.Contains(success, edge{from, to}) ||
+				slices.ContainsFunc(steps, func(s failedStep) bool { return s.edge == edge{from, to} && s.contradicts(step) })
+		}
 		branch := step.edge[0].Instrs[len(step.edge[0].Instrs)-1]
 		if !engine.Reaches(call, branch, func(ssa.Instruction) bool { return false }, blocked) {
 			continue
 		}
-		pos, deferred := c.usesNil(step.edge[1], &a, what)
+		pos, deferred := c.usesNil(step, &a, what)
 		if !pos.IsValid() {
 			continue
 		}
@@ -101,29 +113,51 @@ func (c *checker) checkUseAfterError(fn *ssa.Function, call *ssa.Call, what stri
 func failedSteps(err ssa.Value) []failedStep {
 	var steps []failedStep
 	for _, e := range nilCheckEdges(err, false) {
-		steps = append(steps, failedStep{e, false})
+		steps = append(steps, failedStep{edge: e})
 	}
 	for _, v := range loadsOf(err) {
 		for _, ref := range *v.Referrers() {
 			var test ssa.Value
+			var target string
 			switch x := ref.(type) {
 			case *ssa.Call:
 				if callee := calleeOf(&x.Call); callee != nil && len(x.Call.Args) > 0 && x.Call.Args[0] == v && examinesOneError[callee.FullName()] {
-					test = x
+					test, target = x, targetOf(callee.FullName(), x.Call.Args[1:])
 				}
 			case *ssa.BinOp:
 				if x.Op == token.EQL && !isNilConst(x.X) && !isNilConst(x.Y) {
-					test = x
+					test, target = x, targetOf("errors.Is", []ssa.Value{x.X, x.Y})
 				}
 			}
 			if test != nil {
-				for _, e := range append(boolEdges(test, false), boolEdges(test, true)...) {
-					steps = append(steps, failedStep{e, true})
+				for _, match := range []bool{false, true} {
+					for _, e := range boolEdges(test, match) {
+						steps = append(steps, failedStep{e, true, match, target})
+					}
 				}
 			}
 		}
 	}
 	return steps
+}
+
+// targetOf returns a name for the error that a check looks for. args can also have the error that
+// the code examines.
+func targetOf(check string, args []ssa.Value) string {
+	switch check {
+	case "os.IsNotExist":
+		return "ErrNotExist"
+	case "os.IsExist":
+		return "ErrExist"
+	case "os.IsPermission":
+		return "ErrPermission"
+	}
+	for _, arg := range args {
+		if global := sentinelError(arg); global != nil {
+			return global.Name()
+		}
+	}
+	return check
 }
 
 // examinesOneError holds the functions that report whether an error is a given one.
@@ -136,8 +170,12 @@ var examinesOneError = map[string]bool{
 var stopsByName = regexp.MustCompile(`(?i)fatal|panic|exit|abort|die$|^must|^check|^handle|^assert|fail`)
 
 // usesNil returns the position of the code that panics because the result of a is nil, if the
-// code always continues from block b to it.
-func (c *checker) usesNil(b *ssa.BasicBlock, a *acquisition, what string) (pos token.Pos, deferred bool) {
+// code always continues from step to it.
+//
+// If a check examined only one error, other code can still examine the error, as in
+// require.NoError(t, err).
+func (c *checker) usesNil(step failedStep, a *acquisition, what string) (pos token.Pos, deferred bool) {
+	b := step.edge[1]
 	if len(b.Instrs) == 0 || unreachableBlock(b) {
 		return token.NoPos, false
 	}
@@ -147,7 +185,7 @@ func (c *checker) usesNil(b *ssa.BasicBlock, a *acquisition, what string) (pos t
 			if pos.IsValid() && what == plainValue && !readsReceiver(call.Common()) {
 				continue
 			}
-			if !pos.IsValid() && mayStop(call.Common()) {
+			if !pos.IsValid() && (mayStop(call.Common()) || step.partial && usesValue(instr, a.err)) {
 				return token.NoPos, false
 			}
 		}

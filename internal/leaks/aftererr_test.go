@@ -126,6 +126,41 @@ func GoodBoth(name string) (bool, error) {
 	return info.IsDir(), nil
 }
 
+// GoodAgain has two checks for the same error. The second one is false only without an error.
+func GoodAgain(name string) (bool, error) {
+	info, err := os.Stat(name)
+	if err != nil && !os.IsNotExist(err) {
+		return false, err
+	}
+	if errors.Is(err, os.ErrNotExist) || info.IsDir() {
+		return false, nil
+	}
+	return true, nil
+}
+
+func BadNested(name string) error {
+	info, err := os.Stat(name)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("%s: %w", info.Name(), err) // want "this code then panics"
+	}
+	return nil
+}
+
+type testingT interface{ expect(err error) }
+
+// GoodExpect has a function that stops the test for each other error.
+func GoodExpect(t testingT, name string) bool {
+	info, err := os.Stat(name)
+	if os.IsNotExist(err) {
+		return false
+	}
+	t.expect(err)
+	return info.IsDir()
+}
+
 func GoodSwitch(name string) bool {
 	info, err := os.Stat(name)
 	switch {
