@@ -838,13 +838,6 @@
         "symbol": "(*Env).LANPing",
         "code": "body, _ := io.ReadAll(res.Body)",
         "why": "The function cancels the context directly after Do, and then reads the body. If the body is not in memory yet, the read fails, and the function ignores the error."
-      },
-      {
-        "rule": "wait-before-read",
-        "file": "tstest/mts/mts.go",
-        "symbol": "(*Server).RunInstance",
-        "code": "err := cmd.Wait()",
-        "why": "Wait closes the pipe while the goroutine can still read the last output of the command."
       }
     ]
   },
@@ -1019,13 +1012,6 @@
         "code": "if _, ok := ar.alerts[alertID]; ok {",
         "wrong": true,
         "why": "Only the replay mode calls execRange (replayRule, rule.go:128). This mode does not start the groups that call exec, so the writes in exec do not run."
-      },
-      {
-        "rule": "wait-before-read",
-        "file": "apptest/app.go",
-        "symbol": "startApp",
-        "code": "err = cmd.Wait()",
-        "why": "Wait closes the pipe while the goroutine can still read the last output of the command."
       }
     ]
   }

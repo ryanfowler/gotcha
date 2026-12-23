@@ -124,6 +124,52 @@ func BadGormGlobal(v any) error {
 	return tx.Commit().Error
 }
 
+func saveShared(v any) error { return shared.Create(v).Error }
+
+// Correct: the transaction replaces the shared database.
+func GoodGormReplaced(v any) error {
+	tx := shared.Begin()
+	original := shared
+	shared = tx
+	err := saveShared(v)
+	shared = original
+	if err != nil {
+		tx.Rollback()
+		return err
+	}
+	return tx.Commit().Error
+}
+
+func BadGormOpened(open func() *gorm.DB, v any) error {
+	shared = open()
+	tx := shared.Begin()
+	if err := saveShared(v); err != nil { // want "while its transaction"
+		tx.Rollback()
+		return err
+	}
+	return tx.Commit().Error
+}
+
+func BadGormReplacedLater(v any) error {
+	tx := shared.Begin()
+	saveShared(v) // want "while its transaction"
+	err := tx.Commit().Error
+	shared = nil
+	return err
+}
+
+func BadGormReplacedInLoop(all []any) error {
+	for _, v := range all {
+		tx := shared.Begin()
+		saveShared(v) // want "while its transaction"
+		if err := tx.Commit().Error; err != nil {
+			return err
+		}
+		shared = nil
+	}
+	return nil
+}
+
 func conn() *gorm.DB { return shared }
 
 func BadGormFunc(v any) error {

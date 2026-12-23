@@ -267,10 +267,10 @@ func (f fact) answer(phis phiFacts, tested []testedPhi) (holds, known bool) {
 			case "errors.New", "fmt.Errorf":
 				return false, true
 			}
-			if alwaysNil(callee) {
-				return true, true
-			}
 		}
+	}
+	if f.y != nil && isAlwaysNil(f.x) {
+		return true, true
 	}
 	return false, false
 }
@@ -283,13 +283,30 @@ func isNotEmpty(v ssa.Value) bool {
 	return isConstString(v, false)
 }
 
-// alwaysNil reports whether each return of fn gives the constant nil. Generated code
-// has such functions, for example a validation with nothing to examine.
-func alwaysNil(fn *ssa.Function) bool {
+// isAlwaysNil reports whether v is the last result of a call of a function that always gives
+// nil for it. Generated code has such functions, for example a validation with nothing to
+// examine. A function also has such an error if it only satisfies an interface.
+func isAlwaysNil(v ssa.Value) bool {
+	call, _ := v.(*ssa.Call)
+	if result, ok := v.(*ssa.Extract); ok {
+		if result.Index != result.Tuple.Type().(*types.Tuple).Len()-1 {
+			return false
+		}
+		call, _ = result.Tuple.(*ssa.Call)
+	}
+	if call == nil {
+		return false
+	}
+	callee := call.Call.StaticCallee()
+	return callee != nil && lastIsNil(callee)
+}
+
+// lastIsNil reports whether each return of fn gives the constant nil as its last result.
+func lastIsNil(fn *ssa.Function) bool {
 	returns := false
 	for _, b := range fn.Blocks {
 		if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok {
-			if len(ret.Results) != 1 || !isNilConst(ret.Results[0]) {
+			if len(ret.Results) == 0 || !isNilConst(ret.Results[len(ret.Results)-1]) {
 				return false
 			}
 			returns = true

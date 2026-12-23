@@ -98,10 +98,11 @@ func setsFlag(closure *ssa.MakeClosure) bool {
 	return false
 }
 
-// storeTo returns a store to addr of a value that is not nil. It returns nil if there is none.
+// storeTo returns a store to addr of a value that can be other than nil. It returns nil if there
+// is none.
 func storeTo(addr ssa.Value) *ssa.Store {
 	for _, ref := range *addr.Referrers() {
-		if store, ok := ref.(*ssa.Store); ok && store.Addr == addr && !isNilConst(store.Val) {
+		if store, ok := ref.(*ssa.Store); ok && store.Addr == addr && !isNilConst(store.Val) && !isAlwaysNil(store.Val) {
 			return store
 		}
 	}

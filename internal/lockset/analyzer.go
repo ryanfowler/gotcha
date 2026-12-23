@@ -134,6 +134,9 @@ type FuncInfo struct {
 	// Returns lists reachable Return instructions where at least one locally
 	// acquired lock is still held (populated in modeFull only).
 	Returns []*LockReturn
+	// Repeats lists the ends of loop iterations at which at least one locally acquired
+	// lock is still held (populated in modeFull only).
+	Repeats []*LoopRepeat
 	// Entry is the context in which the function starts.
 	Entry Entry
 	// Opaque is true if the dataflow did not converge. The lock sets of
@@ -280,6 +283,16 @@ type LockReturn struct {
 
 // HeldState returns the function-relative held state at this return.
 func (r *LockReturn) HeldState() Held { return r.held }
+
+// LoopRepeat is the end of a loop iteration: the jump from block From back to block Header.
+type LoopRepeat struct {
+	From, Header *ssa.BasicBlock
+
+	held Held
+}
+
+// HeldState returns the function-relative held state at the end of the iteration.
+func (r *LoopRepeat) HeldState() Held { return r.held }
 
 // CallSite is one call, go, or defer statement.
 type CallSite struct {
@@ -649,6 +662,13 @@ func (fa *funcAnalysis) run() *FuncInfo {
 			continue // unreachable
 		}
 		out := fa.transfer(b, in[b.Index])
+		if fa.pkg.mode == modeFull && out.hasLocalHeld() {
+			for _, succ := range b.Succs {
+				if succ.Dominates(b) {
+					fa.info.Repeats = append(fa.info.Repeats, &LoopRepeat{From: b, Header: succ, held: out.Snapshot()})
+				}
+			}
+		}
 		if ret, isReturn := b.Instrs[len(b.Instrs)-1].(*ssa.Return); isReturn {
 			if fa.pkg.mode == modeFull && out.hasLocalHeld() {
 				fa.info.Returns = append(fa.info.Returns, &LockReturn{

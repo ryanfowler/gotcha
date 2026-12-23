@@ -178,6 +178,14 @@ func GoodFlagWork(path string) error {
 	return os.Remove(path)
 }
 
+func newFile() (*os.File, error) { return &os.File{}, nil }
+
+func GoodNeverFails() (*os.File, error) {
+	var err error
+	once.Do(func() { shared, err = newFile() })
+	return shared, err
+}
+
 func GoodNew() (*cache, error) {
 	var err error
 	c := &cache{}
