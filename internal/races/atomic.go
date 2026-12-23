@@ -41,6 +41,10 @@ func (c *checker) checkAtomics() {
 				c.traceAt(p.Pos, "mixed-atomic-access: %s silent (private or init-only)", key)
 				continue
 			}
+			if c.startsAtomics(p, atomics[key]) {
+				c.traceAt(p.Pos, "mixed-atomic-access: %s silent (only the same goroutine uses the field later)", key)
+				continue
+			}
 			reported := false
 			hasWrite := p.Kind == facts.AccessWrite
 			for _, a := range atomics[key] {
@@ -1447,6 +1451,47 @@ func (c *checker) mayBePrivate(t *lockset.Touch) bool {
 		return instr != shared && instr != t.Addr && c.orders.of(instr).acquire&bySignal != 0
 	}
 	return !engine.Reaches(start, t.Addr, stop, nil)
+}
+
+// startsAtomics reports whether the write p comes before all atomic accesses of its field,
+// in the same goroutine: only the function of p calls the functions with these accesses,
+// and it does so after p.
+//
+//	p.offset = 0
+//	p.scan() // the only function that uses p.offset
+func (c *checker) startsAtomics(p *lockset.Touch, atomics []*lockset.Touch) bool {
+	if p.Kind != facts.AccessWrite || token.IsExported(p.Field.FieldName) {
+		return false
+	}
+	scans := make(map[*ssa.Function]bool)
+	for _, a := range atomics {
+		obj := a.Fn.Object()
+		if obj == nil || obj.Exported() || a.Fn == p.Fn {
+			return false
+		}
+		scans[a.Fn] = true
+	}
+	var operands []*ssa.Value
+	called := make(map[*ssa.Function]bool)
+	for _, fn := range c.prog.Funcs {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				operands = instr.Operands(operands[:0])
+				if !slices.ContainsFunc(operands, func(v *ssa.Value) bool {
+					callee, ok := (*v).(*ssa.Function)
+					return ok && scans[callee]
+				}) {
+					continue
+				}
+				call, ok := instr.(*ssa.Call)
+				if !ok || fn != p.Fn || call.Call.StaticCallee() == nil || !scans[call.Call.StaticCallee()] || !engine.Dominates(p.Addr, call) {
+					return false
+				}
+				called[call.Call.StaticCallee()] = true
+			}
+		}
+	}
+	return len(called) == len(scans)
 }
 
 // blindAdd returns an atomic addition to the field of t that always runs
