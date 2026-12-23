@@ -117,6 +117,28 @@ func GoodPointer(name string) *fieldError { return check(name) }
 func GoodLogged(name string) { log(check(name)) }
 
 func log(error) {}
+
+func wrap(err error) *fieldError {
+	if err == nil {
+		return nil
+	}
+	return &fieldError{err.Error()}
+}
+
+func BadWrap() error {
+	return wrap(work()) // want "wrap can return nil"
+}
+
+func GoodWrap() error {
+	if err := work(); err != nil {
+		return wrap(err)
+	}
+	return nil
+}
+
+func GoodWrapNew() error { return wrap(errors.New("a")) }
+
+func work() error { return nil }
 `)
 }
 

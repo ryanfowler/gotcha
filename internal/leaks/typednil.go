@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"go/types"
 	"reflect"
+	"regexp"
 	"slices"
 
 	"golang.org/x/tools/go/analysis"
@@ -112,10 +113,41 @@ func (n nilErrors) source(v ssa.Value, at ssa.Instruction, seen []ssa.Value) ssa
 	return nil
 }
 
+// calls reports whether the result of call can be a nil pointer. A function that converts an error
+// normally gives nil only for a nil error:
+//
+//	func wrap(err error) *appError
+//
+//	if err != nil {
+//		return wrap(err) // not nil
+//	}
 func (n nilErrors) calls(call *ssa.Call) bool {
 	callee := call.Call.StaticCallee()
-	return callee != nil && n.gives(callee)
+	if callee == nil || !n.gives(callee) {
+		return false
+	}
+	return !slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
+		return isError(arg.Type()) && !isUnexamined(arg, call)
+	})
 }
+
+// isUnexamined reports whether err is the error of a call that can succeed, and no condition
+// examines it before at runs.
+func isUnexamined(err ssa.Value, at ssa.Instruction) bool {
+	result := err
+	if part, ok := err.(*ssa.Extract); ok {
+		result = part.Tuple
+	}
+	made, ok := result.(*ssa.Call)
+	if !ok || examines(at, err) {
+		return false
+	}
+	callee := calleeOf(&made.Call)
+	return callee != nil && !makesError.MatchString(callee.Name())
+}
+
+// makesError matches the names of functions that give an error each time.
+var makesError = regexp.MustCompile(`(?i)err|^(new|wrap|with|cause|join|failure)`)
 
 // examines reports whether at runs only for one result of a condition that uses v, a different
 // result of the same call, or a value that a call makes from v, such as its length.
