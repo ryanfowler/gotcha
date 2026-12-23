@@ -144,6 +144,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleAfterCancel) {
 				c.checkAfterCancel()
+				c.checkCanceledGoroutines()
 			}
 			if cfg.enabled(report.RuleEndedContext) {
 				c.checkEndedContexts()

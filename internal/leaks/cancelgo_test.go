@@ -1,0 +1,87 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// TestCanceledGoroutine checks a goroutine whose function cancels its context at once.
+func TestCanceledGoroutine(t *testing.T) {
+	runRule(t, report.RuleAfterCancel, `package p
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"os"
+	"sync"
+	"time"
+)
+
+type server struct {
+	http  *http.Server
+	queue chan int
+}
+
+func (s *server) stop(ctx context.Context) { s.http.Shutdown(ctx) } // want "the deferred call at p.go:22 then cancels the context"
+
+func (s *server) BadStop() error {
+	fmt.Println("stop")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	go func() {
+		s.stop(ctx)
+		os.Exit(0)
+	}()
+	return nil
+}
+
+func load(ctx context.Context, url string) {
+	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil) // want "the deferred call at p.go:37 then cancels the context"
+	http.DefaultClient.Do(req)
+}
+
+func BadLoad(urls []string) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	for _, url := range urls {
+		go load(ctx, url)
+	}
+}
+
+func (s *server) GoodInside() {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	go func() {
+		defer cancel()
+		s.http.Shutdown(ctx)
+	}()
+}
+
+func (s *server) GoodWait() {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		s.http.Shutdown(ctx)
+	}()
+	wg.Wait()
+}
+
+// GoodWatch stops the goroutine at its end.
+func GoodWatch(run func(context.Context), gone chan struct{}) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		select {
+		case <-gone:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	run(ctx)
+}
+`)
+}
