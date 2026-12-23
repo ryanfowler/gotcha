@@ -53,7 +53,7 @@ func (c *checker) checkNilErrors() {
 				continue
 			}
 			err, wrap := unwrapped(err)
-			if first := nilSince(err, b); first != nil && !afterTokenCheck(b) {
+			if first := nilSince(err, b); first != nil && !afterTokenCheck(err, b) {
 				if pos, sign := failureSign(ret, err, wrap, first); sign != "" {
 					c.reportNilError(fn, ret, first, pos, sign)
 				}
@@ -279,16 +279,21 @@ func (f fact) isFailure() bool {
 	return test.divisor == "" && !holdsFor(200) && (holdsFor(100) || holdsFor(599))
 }
 
-// fromCheckingClient reports whether resp is the response in a type that embeds *http.Response,
-// such as github.Response. The client that gives such a type already returns an error for a status
-// that is not a success.
+// fromCheckingClient reports whether resp is the response in a type of another package that embeds
+// *http.Response, such as github.Response. The client that gives such a type already returns an
+// error for a status that is not a success.
 func fromCheckingClient(resp ssa.Value) bool {
 	load, ok := resp.(*ssa.UnOp)
 	if !ok {
 		return false
 	}
 	addr, ok := load.X.(*ssa.FieldAddr)
-	return ok && isEmbedded(addr)
+	if !ok || !isEmbedded(addr) {
+		return false
+	}
+	field, _ := engine.FieldVar(addr)
+	pkg := addr.Parent().Pkg
+	return pkg == nil || field.Pkg() != pkg.Pkg
 }
 
 // errorLevel matches the names of functions that write an error to a log, and then return.

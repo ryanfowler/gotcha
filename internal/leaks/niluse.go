@@ -2,6 +2,7 @@ package leaks
 
 import (
 	"go/constant"
+	"go/token"
 	"regexp"
 	"slices"
 	"strings"
@@ -49,7 +50,7 @@ func (c *checker) checkNilUses() {
 func (c *checker) checkNilUse(fn *ssa.Function, call ssa.CallInstruction) {
 	common := call.Common()
 	if common.IsInvoke() && common.Method.Name() == "Error" && isError(common.Value.Type()) {
-		if first, other := nilAt(common.Value, call.Block()); first != nil {
+		if first, other := nilAt(common.Value, call.Block(), true); first != nil {
 			c.reportNilUse(fn, call, first, other, "this call of Error panics")
 		}
 		return
@@ -59,7 +60,7 @@ func (c *checker) checkNilUse(fn *ssa.Function, call ssa.CallInstruction) {
 		if !isError(arg.Type()) {
 			continue
 		}
-		first, other := nilAt(arg, call.Block())
+		first, other := nilAt(arg, call.Block(), false)
 		if first == nil {
 			continue
 		}
@@ -89,33 +90,63 @@ func describes(arg, err ssa.Value) bool {
 // nilAt returns the check that shows that err is nil in block b. If err is nil only on the path
 // of one condition, other is the block that ends with this condition.
 //
-// The condition must show a failure that can occur with a nil error, such as a wrong status. Other
-// conditions are often only a second check for the same failure: strconv.Atoi and a number below
-// zero, or a result that is nil only together with an error.
-func nilAt(err ssa.Value, b *ssa.BasicBlock) (first *ssa.If, other *ssa.BasicBlock) {
+// Such a condition must show a failure that can occur with a nil error, such as a wrong status.
+// Other conditions are often only a second check for the same failure: strconv.Atoi and a number
+// below zero, or a result that is nil only together with an error. If the use panics, one given
+// status and an empty result are sufficient too.
+func nilAt(err ssa.Value, b *ssa.BasicBlock, panics bool) (first *ssa.If, other *ssa.BasicBlock) {
 	if first := nilSince(err, b); first != nil {
-		if afterTokenCheck(b) {
+		if afterTokenCheck(err, b) {
 			return nil, nil
 		}
 		return first, nil
 	}
 	other, first = nilFrom(err, b)
-	if other == nil || !isFailureBranch(other, blockStart(b), false) {
+	if other == nil {
 		return nil, nil
 	}
-	return first, other
+	if isFailureBranch(other, blockStart(b), false) {
+		return first, other
+	}
+	if f, ok := factAfter(other, blockStart(b)); ok && panics && (f.isOneStatus() || f.isEmpty()) {
+		return first, other
+	}
+	return nil, nil
 }
 
-// afterTokenCheck reports whether the condition directly before block b examines the field Valid of
-// a JSON web token. The JWT libraries always give an error for a token that is not valid, so the
-// code after this check never runs with a nil error.
-func afterTokenCheck(b *ssa.BasicBlock) bool {
+// isOneStatus reports whether f shows that the status of a response is one given number, such as 404.
+func (f fact) isOneStatus() bool {
+	test, ok := f.statusTest()
+	return ok && f.op == token.EQL && f.holds && test.divisor == "" && !fromCheckingClient(test.resp)
+}
+
+// isEmpty reports whether f shows that a slice, a map, or a string has the length 0.
+func (f fact) isEmpty() bool {
+	call, ok := f.x.(*ssa.Call)
+	if !ok || !f.holds {
+		return false
+	}
+	builtin, ok := call.Call.Value.(*ssa.Builtin)
+	if !ok || builtin.Name() != "len" {
+		return false
+	}
+	number, ok := f.y.(*ssa.Const)
+	if !ok {
+		return false
+	}
+	return f.op == token.EQL && number.Int64() == 0 || f.op == token.LSS && number.Int64() == 1
+}
+
+// afterTokenCheck reports whether the condition directly before block b shows that a JSON web token
+// is not valid, and err can be the error of the call that gives the token. The JWT libraries always
+// give an error for such a token, so the code after this check never runs with a nil error.
+func afterTokenCheck(err ssa.Value, b *ssa.BasicBlock) bool {
 	b = blockStart(b)
 	if len(b.Preds) != 1 {
 		return false
 	}
 	f, ok := factAfter(b.Preds[0], b)
-	if !ok || f.y != nil {
+	if !ok || f.y != nil || f.holds {
 		return false
 	}
 	load, ok := f.x.(*ssa.UnOp)
@@ -127,7 +158,12 @@ func afterTokenCheck(b *ssa.BasicBlock) bool {
 		return false
 	}
 	field, ok := engine.FieldVar(addr)
-	return ok && field.Name() == "Valid" && field.Pkg() != nil && strings.Contains(field.Pkg().Path(), "jwt")
+	if !ok || field.Name() != "Valid" || field.Pkg() == nil || !strings.Contains(field.Pkg().Path(), "jwt") {
+		return false
+	}
+	parsed, ok := addr.X.(*ssa.Extract)
+	source, known := err.(*ssa.Extract)
+	return !ok || !known || parsed.Tuple == source.Tuple
 }
 
 // otherError returns the error that is not nil according to the condition directly before

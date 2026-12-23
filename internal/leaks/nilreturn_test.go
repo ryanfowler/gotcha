@@ -107,11 +107,11 @@ type apiResponse struct{ *http.Response }
 
 func callAPI(url string) (*apiResponse, error) { return nil, errors.New(url) }
 
-// GoodClient uses a client that returns an error for a wrong status.
-func GoodClient(url string) error {
+// BadClient uses a type of this package, which does not show that the client examines the status.
+func BadClient(url string) error {
 	resp, err := callAPI(url)
 	if err != nil || resp.StatusCode != http.StatusOK {
-		return err
+		return err // want "is nil if only the condition"
 	}
 	return nil
 }

@@ -164,7 +164,7 @@ type token struct{ Valid bool }
 
 func parse(s string) (*token, error) { return nil, errors.New(s) }
 
-// GoodToken uses a library that gives an error for each token that is not valid.
+// GoodToken has a second condition that is not a clear failure.
 func GoodToken(w http.ResponseWriter, s string) {
 	t, err := parse(s)
 	if err != nil || !t.Valid {
@@ -177,6 +177,41 @@ func GoodNil(s string) string {
 	t, err := parse(s)
 	if err != nil || t == nil {
 		return err.Error()
+	}
+	return ""
+}
+
+func BadNotFound(w http.ResponseWriter, url string) {
+	resp, err := http.Get(url)
+	if err != nil || resp.StatusCode == http.StatusNotFound {
+		http.Error(w, err.Error(), http.StatusNotFound) // want "this call of Error panics"
+		return
+	}
+	resp.Body.Close()
+}
+
+func BadEmpty(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil || len(data) == 0 {
+		return err.Error() // want "this call of Error panics"
+	}
+	return string(data)
+}
+
+// response is a type of this package. It does not show that the client examines the status.
+type response struct {
+	*http.Response
+}
+
+func get(url string) (*response, error) {
+	resp, err := http.Get(url)
+	return &response{resp}, err
+}
+
+func BadEmbedded(url string) string {
+	resp, err := get(url)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		return err.Error() // want "this call of Error panics"
 	}
 	return ""
 }
@@ -247,8 +282,9 @@ func GoodLoop(paths []string) error {
 `)
 }
 
-// TestNilErrorUseToken checks a library that gives an error for each token that is not valid.
-func TestNilErrorUseToken(t *testing.T) {
+// TestNilErrorUseLibrary checks libraries that give an error for each token that is not valid, and
+// for each wrong status.
+func TestNilErrorUseLibrary(t *testing.T) {
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"jwt/jwt.go": `package jwt
 
@@ -256,12 +292,31 @@ type Token struct{ Valid bool }
 
 func Parse(s string) (*Token, error) { return nil, nil }
 `,
+		"client/client.go": `package client
+
+import "net/http"
+
+type Response struct{ *http.Response }
+
+func Get(url string) (*Response, error) { return nil, nil }
+`,
 		"p/p.go": `package p
 
 import (
+	"client"
 	"fmt"
 	"jwt"
+	"net/http"
 )
+
+// GoodClient uses a client that returns an error for a wrong status.
+func GoodClient(url string) string {
+	resp, err := client.Get(url)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		return err.Error()
+	}
+	return ""
+}
 
 func GoodToken(s string) error {
 	t, err := jwt.Parse(s)
@@ -270,6 +325,32 @@ func GoodToken(s string) error {
 	}
 	if !t.Valid {
 		return fmt.Errorf("invalid token: %w", err)
+	}
+	return nil
+}
+
+func BadValid(s string) error {
+	t, err := jwt.Parse(s)
+	if err != nil {
+		return err
+	}
+	if t.Valid {
+		return fmt.Errorf("unexpected token: %w", err) // want "the text of the new error then contains"
+	}
+	return nil
+}
+
+func BadOtherCall(s string) error {
+	t, err := jwt.Parse(s)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Sscan(s)
+	if err != nil {
+		return err
+	}
+	if !t.Valid {
+		return fmt.Errorf("invalid token: %w", err) // want "the text of the new error then contains"
 	}
 	return nil
 }

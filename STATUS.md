@@ -768,8 +768,12 @@ Fifteen more rules now also run by default:
   log gets the wrong variable, and the real cause is lost. The first version also reported
   conditions that are only a second check for the same failure, such as
   `if err != nil || !token.Valid`. A JWT library always gives an error for a token that is not
-  valid. A code search gave 47 such findings, all in correct code. The rule now needs a condition
-  that can fail with a nil error: a wrong status, a different error, or a failed type assertion.
+  valid. A code search gave 47 such findings, all in correct code. The rule now ignores
+  the check of such a token. If one `if` examines the error and a second condition, the second
+  condition must be one that can be true with a nil error: a wrong status, a different error, or a
+  failed type assertion. For a call of `err.Error()`, an empty result is sufficient too. The rules
+  `nil-error-use` and `nil-error-return` ignore the status of a client that examines the status
+  itself, such as `github.Response`.
 - `short-read`: the code ignores the number of bytes that `Read` gives, and uses the complete
   buffer. A network connection, a decompressor, and a `bufio.Reader` can give only a part of the
   data. On 124 projects of the earlier first runs that contain such a call, the first version had 64 findings
