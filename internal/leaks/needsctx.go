@@ -97,7 +97,7 @@ var changesData = regexp.MustCompile(`(?i)^(save|insert|update|upsert|delete|rem
 
 // releases matches the names of functions that end the use of an object. With an ended
 // context, such a function often starts the end and does not wait for it, on purpose.
-var releases = regexp.MustCompile(`(?i)^(close|stop|signal|kill)`)
+var releases = regexp.MustCompile(`(?i)^(close|stop|signal|kill|disconnect)`)
 
 // call reports whether a call fails if its context already ended. The code of a function in the
 // same module tells this, also for an interface that it implements. For other interfaces and
