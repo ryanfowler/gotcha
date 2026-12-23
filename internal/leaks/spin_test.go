@@ -153,6 +153,27 @@ func (s *server) GoodRenew() {
 	}
 }
 
+type reader struct{ cancel context.CancelFunc }
+
+func (r *reader) close() { r.cancel() }
+
+// Correct: the end of the first context ends the second one, which stops the loop.
+func GoodSecond(ctx context.Context, jobs chan int) *reader {
+	inner, cancel := context.WithCancel(context.Background())
+	r := &reader{cancel}
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				r.close()
+			case <-inner.Done():
+				return
+			}
+		}
+	}()
+	return r
+}
+
 // Correct: the loop waits, and does not run without a pause.
 func GoodPause(ctx context.Context, jobs chan int) {
 	for {

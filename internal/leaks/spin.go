@@ -68,7 +68,7 @@ func (c *checker) checkSpin(fn *ssa.Function, sel *ssa.Select, arm *ssa.BasicBlo
 			again = true
 			continue
 		}
-		if len(b.Succs) == 0 || slices.ContainsFunc(b.Instrs, pausesOrStops) {
+		if len(b.Succs) == 0 || slices.ContainsFunc(b.Instrs, endsSpin) {
 			return
 		}
 		for _, succ := range b.Succs {
@@ -107,6 +107,29 @@ func pausesOrStops(instr ssa.Instruction) bool {
 		return callee != nil && pauses.MatchString(callee.Name()) || isNoReturnCall(x)
 	}
 	return false
+}
+
+// endsSpin reports whether the loop can wait or stop because of instr.
+func endsSpin(instr ssa.Instruction) bool { return pausesOrStops(instr) || stopsOther(instr, 0) }
+
+// stopsOther reports whether instr can end a different context, or can close a channel. A
+// different case of the select statement can then stop the loop.
+func stopsOther(instr ssa.Instruction, depth int) bool {
+	call, ok := instr.(*ssa.Call)
+	if !ok {
+		return false
+	}
+	if b, ok := call.Call.Value.(*ssa.Builtin); ok {
+		return b.Name() == "close"
+	}
+	switch types.TypeString(call.Call.Value.Type(), nil) {
+	case "context.CancelFunc", "context.CancelCauseFunc":
+		return true
+	}
+	fn := call.Call.StaticCallee()
+	return fn != nil && depth < maxNeedsDepth && slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool { return stopsOther(instr, depth+1) })
+	})
 }
 
 // sameInLoop reports whether each iteration of the loop that contains instr uses the same
