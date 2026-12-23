@@ -101,6 +101,72 @@ func (p *process) BadField() error {
 	return p.cmd.Wait() // want "Wait closes the pipe"
 }
 
+func BadWaiter(cmd *exec.Cmd) (string, error) {
+	out, _ := cmd.StdoutPipe()
+	cmd.Start()
+	done := make(chan error, 1)
+	go func() {
+		done <- cmd.Wait() // want "Wait closes the pipe of StdoutPipe when the command ends, but the function that reads it at p.go:.* possibly did not read all the output yet; read all the output before the call of Wait"
+	}()
+	text, _ := io.ReadAll(out)
+	return string(text), <-done
+}
+
+func BadWaiterLoop(cmd *exec.Cmd) {
+	out, _ := cmd.StdoutPipe()
+	cmd.Start()
+	go cmd.Wait() // want "Wait closes the pipe"
+	for s := bufio.NewScanner(out); s.Scan(); {
+		if s.Text() != "" {
+			fmt.Println(s.Text())
+		}
+	}
+}
+
+func BadTwoGoroutines(cmd *exec.Cmd, done chan error) {
+	out, _ := cmd.StdoutPipe()
+	cmd.Start()
+	go print(out)
+	go func() {
+		done <- cmd.Wait() // want "Wait closes the pipe"
+	}()
+}
+
+func GoodTwoGoroutines(cmd *exec.Cmd, done chan error) {
+	var wg sync.WaitGroup
+	out, _ := cmd.StdoutPipe()
+	cmd.Start()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		print(out)
+	}()
+	go func() {
+		wg.Wait()
+		done <- cmd.Wait()
+	}()
+}
+
+// GoodFirstLine needs only the first line of the output.
+func GoodFirstLine(cmd *exec.Cmd) string {
+	out, _ := cmd.StdoutPipe()
+	cmd.Start()
+	go cmd.Wait()
+	for s := bufio.NewScanner(out); s.Scan(); {
+		if s.Text() != "" {
+			return s.Text()
+		}
+	}
+	return ""
+}
+
+func GoodReadBefore(cmd *exec.Cmd) {
+	out, _ := cmd.StdoutPipe()
+	cmd.Start()
+	io.ReadAll(out)
+	go cmd.Wait()
+}
+
 func GoodGroup(cmd *exec.Cmd) error {
 	var wg sync.WaitGroup
 	out, _ := cmd.StdoutPipe()

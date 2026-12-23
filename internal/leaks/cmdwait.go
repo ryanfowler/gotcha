@@ -19,6 +19,8 @@ import (
 //	cmd.Start()
 //	go io.Copy(log, out)
 //	cmd.Wait()
+//
+// The same occurs if a goroutine calls Wait while the function reads the pipe.
 
 // outputPipe is a pipe that a command writes to.
 type outputPipe struct {
@@ -103,21 +105,140 @@ func (p *outputPipe) follow(v ssa.Value) {
 
 // checkPipeRead reports whether it found a wait that can come before the end of the reads.
 func (c *checker) checkPipeRead(fn *ssa.Function, p outputPipe) bool {
+	other := p.waitInGoroutine(fn)
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
-			start, ok := instr.(*ssa.Go)
-			if !ok || !engine.MayPrecede(p.made, start, nil) {
+			if !engine.MayPrecede(p.made, instr, nil) {
 				continue
 			}
-			if p.usedBy(&start.Call) {
-				if wait := p.waitAfter(fn, start); wait != nil {
-					c.reportPipeRead(fn, p, wait, start)
+			switch x := instr.(type) {
+			case *ssa.Go:
+				if !p.usedBy(&x.Call) {
+					continue
+				}
+				wait := p.waitAfter(fn, x)
+				if wait == nil && other != nil && other.start != x && !stopsAnyProcess(fn) {
+					wait = other.call
+				}
+				if wait != nil {
+					c.reportPipeRead(fn, p, wait, x)
+					return true
+				}
+			case *ssa.Call:
+				if other != nil && engine.MayPrecede(other.start, x, p.made) && p.readsAll(x) {
+					c.reportPipeRead(fn, p, other.call, x)
 					return true
 				}
 			}
 		}
 	}
 	return false
+}
+
+// goroutineWait is a call in a goroutine that waits for a command.
+type goroutineWait struct {
+	start *ssa.Go
+	call  ssa.CallInstruction
+}
+
+// waitInGoroutine returns a goroutine of fn that waits for the command, and that does not
+// wait for something else first. It returns nil if there is none.
+func (p *outputPipe) waitInGoroutine(fn *ssa.Function) *goroutineWait {
+	waits := func(call *ssa.CallCommon) bool {
+		return isCmdMethod(call, "Wait") && sameOrigin(origin(call.Args[0]), p.cmd)
+	}
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			start, ok := instr.(*ssa.Go)
+			if !ok || !engine.MayPrecede(p.made, start, nil) {
+				continue
+			}
+			if waits(&start.Call) {
+				return &goroutineWait{start, start}
+			}
+			lit, ok := start.Call.Value.(*ssa.MakeClosure)
+			if !ok {
+				continue
+			}
+			if call := firstWait(lit.Fn.(*ssa.Function), waits); call != nil {
+				return &goroutineWait{start, call}
+			}
+		}
+	}
+	return nil
+}
+
+// firstWait returns a call in fn that waits, as the function waits tells. It returns nil if
+// fn can wait for a different goroutine first, or read something.
+func firstWait(fn *ssa.Function, waits func(*ssa.CallCommon) bool) *ssa.Call {
+	var found *ssa.Call
+	var others []ssa.Instruction
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if _, ok := instr.(*ssa.Defer); ok {
+				continue
+			}
+			call, ok := instr.(*ssa.Call)
+			switch {
+			case ok && waits(&call.Call):
+				if found == nil {
+					found = call
+				}
+			case ok || waitsHere(instr, 0):
+				others = append(others, instr)
+			}
+		}
+	}
+	if found == nil || slices.ContainsFunc(others, func(instr ssa.Instruction) bool { return engine.MayPrecede(instr, found, nil) }) {
+		return nil
+	}
+	return found
+}
+
+// readsAll reports whether a call reads the pipe to its end, or is the condition of a loop
+// that does so.
+func (p *outputPipe) readsAll(call *ssa.Call) bool {
+	callee := calleeOf(&call.Call)
+	if callee == nil {
+		return false
+	}
+	switch callee.FullName() {
+	case "io.Copy":
+		return p.values[call.Call.Args[1]]
+	case "io.ReadAll", "io/ioutil.ReadAll":
+		return p.values[call.Call.Args[0]]
+	case "(*bufio.Scanner).Scan":
+		return p.values[call.Call.Args[0]] && isOnlyExit(call.Block())
+	}
+	return false
+}
+
+// isOnlyExit reports whether b is in a loop, and the loop ends only in b.
+func isOnlyExit(b *ssa.BasicBlock) bool {
+	after, before := make(map[*ssa.BasicBlock]bool), make(map[*ssa.BasicBlock]bool)
+	var walk func(seen map[*ssa.BasicBlock]bool, next []*ssa.BasicBlock, step func(*ssa.BasicBlock) []*ssa.BasicBlock)
+	walk = func(seen map[*ssa.BasicBlock]bool, next []*ssa.BasicBlock, step func(*ssa.BasicBlock) []*ssa.BasicBlock) {
+		for _, n := range next {
+			if !seen[n] {
+				seen[n] = true
+				walk(seen, step(n), step)
+			}
+		}
+	}
+	walk(after, b.Succs, func(b *ssa.BasicBlock) []*ssa.BasicBlock { return b.Succs })
+	walk(before, b.Preds, func(b *ssa.BasicBlock) []*ssa.BasicBlock { return b.Preds })
+	if !after[b] {
+		return false
+	}
+	for inLoop := range after {
+		if inLoop == b || !before[inLoop] {
+			continue
+		}
+		if slices.ContainsFunc(inLoop.Succs, func(succ *ssa.BasicBlock) bool { return !before[succ] && succ != b }) {
+			return false
+		}
+	}
+	return true
 }
 
 // usedBy reports whether a call gets the pipe, as an argument or in a closure.
@@ -131,7 +252,7 @@ func (p *outputPipe) usedBy(call *ssa.CallCommon) bool {
 
 // waitAfter returns a call that waits for the command after the start of a goroutine. It
 // returns nil if fn can wait for the goroutine first, or if it stops the command.
-func (p *outputPipe) waitAfter(fn *ssa.Function, start *ssa.Go) *ssa.Call {
+func (p *outputPipe) waitAfter(fn *ssa.Function, start *ssa.Go) ssa.CallInstruction {
 	var waits []*ssa.Call
 	var others []ssa.Instruction
 	for _, b := range fn.Blocks {
@@ -168,15 +289,30 @@ func stopsProcess(call *ssa.CallCommon) bool {
 	return callee != nil && (callee.FullName() == "(*os.Process).Kill" || callee.FullName() == "(*os.Process).Signal")
 }
 
-func (c *checker) reportPipeRead(fn *ssa.Function, p outputPipe, wait *ssa.Call, start *ssa.Go) {
-	pipe, name := calleeOf(&p.made.Call).Name(), calleeOf(&wait.Call).Name()
+func stopsAnyProcess(fn *ssa.Function) bool {
+	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			call, ok := instr.(ssa.CallInstruction)
+			return ok && stopsProcess(call.Common())
+		})
+	})
+}
+
+// reportPipeRead reports a wait for a command. reader is the go statement of the goroutine
+// that reads the output, or a call of fn that reads it.
+func (c *checker) reportPipeRead(fn *ssa.Function, p outputPipe, wait ssa.CallInstruction, reader ssa.Instruction) {
+	pipe, name := calleeOf(&p.made.Call).Name(), calleeOf(wait.Common()).Name()
+	who, first, label := "the goroutine that starts at "+c.at(reader.Pos()), "wait for the goroutine", "this goroutine reads the output"
+	if _, ok := reader.(*ssa.Call); ok {
+		who, first, label = "the function that reads it at "+c.at(reader.Pos()), "read all the output", "the function reads the output here"
+	}
 	c.emit(fn, report.RuleWaitBeforeRead, wait.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
 		"the function waits for a command before it has all the output",
-		fmt.Sprintf("%s closes the pipe of %s when the command ends, but the goroutine that starts at %s possibly did not read all the output yet; wait for the goroutine before the call of %s",
-			name, pipe, c.at(start.Pos()), name),
+		fmt.Sprintf("%s closes the pipe of %s when the command ends, but %s possibly did not read all the output yet; %s before the call of %s",
+			name, pipe, who, first, name),
 		[]report.Evidence{
 			{Pos: p.made.Pos(), Label: "the function gets the pipe here"},
-			{Pos: start.Pos(), Label: "this goroutine reads the output"},
+			{Pos: reader.Pos(), Label: label},
 			{Pos: wait.Pos(), Label: name + " closes the pipe", Kind: report.StepConflict},
 		})
 }
