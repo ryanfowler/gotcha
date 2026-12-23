@@ -765,8 +765,10 @@ Fifteen more rules now also run by default:
   true. In 18 of the 38, only the text of the message is wrong. Two calls in consul and the
   authentication of radius and michman can panic. In tailscale, bbolt, syncthing, and vault, the
   log gets the wrong variable, and the real cause is lost. The first version also reported
-  `if err != nil || port < 0` with the verb `%w`. The rule no longer reports such a condition for
-  `%w`, because it is often only a second check for the same failure (tailscale).
+  conditions that are only a second check for the same failure, such as
+  `if err != nil || !token.Valid`. A JWT library always gives an error for a token that is not
+  valid. A code search gave 26 such findings, all in correct code. The rule now needs a condition
+  that can fail with a nil error: a wrong status, a different error, or a failed type assertion.
 - `short-read`: the code ignores the number of bytes that `Read` gives, and uses the complete
   buffer. A network connection, a decompressor, and a `bufio.Reader` can give only a part of the
   data. On 124 projects of the earlier first runs that contain such a call, the first version had 64 findings
