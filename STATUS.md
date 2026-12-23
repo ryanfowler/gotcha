@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 203 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 224 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -16,8 +16,8 @@ code near zero.
   `use-before-error-check`, `reply-after-error`, `header-after-reply`,
   `unchecked-iteration-error`, `unchecked-commit-error`, `stale-error-check`,
   `nil-error-return`, `short-read`, `wait-before-read`, `lost-once-error`, `missing-signal`,
-  `use-after-cancel`, `request-use-after-return`, and `wait-with-lock` also run by default. The
-  other opt-in rules stay opt-in.
+  `use-after-cancel`, `request-use-after-return`, `wait-with-lock`, and `nil-error-use` also run
+  by default. The other opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -30,7 +30,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 203 |
+| Default findings in the reviewed projects | 224 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -710,7 +710,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Fourteen more rules now also run by default:
+Fifteen more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -754,7 +754,18 @@ Fourteen more rules now also run by default:
   have the same cause in updatecli. The generated code of old versions of go-bindata has this
   defect too. Examples are the credentials file of a leaf node of nats-server and the DNS server
   of consul. The rule also knows functions such as `errors.Wrap` of `github.com/pkg/errors`, which
-  give nil for a nil error.
+  give nil for a nil error. It now also reports one condition that examines both, as in
+  `if err != nil || resp.StatusCode != 200 { return nil, err }`. With this form, the rule has 52
+  more findings from 27 projects of a code search, and 2 in kubernetes. All are real defects. Some
+  of these projects are forks and have the same defect.
+- `nil-error-use`: the code describes a failure with an error that is nil. A call of `err.Error()`
+  then panics, and a message contains `%!w(<nil>)` or `<nil>` in place of the cause. The rule has
+  16 findings from 16 projects of a code search, and 19 in 9 of the reviewed projects. All are
+  true. In about a third of them, only the text of the message is wrong. Two calls in consul and the
+  authentication of radius and michman can panic. In tailscale, bbolt, syncthing, and vault, the
+  log gets the wrong variable, and the real cause is lost. The first version also reported
+  `if err != nil || port < 0` with the verb `%w`. The rule no longer reports such a condition for
+  `%w`, because it is often only a second check for the same failure (tailscale).
 - `short-read`: the code ignores the number of bytes that `Read` gives, and uses the complete
   buffer. A network connection, a decompressor, and a `bufio.Reader` can give only a part of the
   data. On 124 projects of the earlier first runs that contain such a call, the first version had 64 findings
@@ -781,7 +792,8 @@ Fourteen more rules now also run by default:
   argument is an error, and this pattern got a correction. A later code search also found a
   goroutine that calls `Done` only if a flag is true, and the code that starts it always sets this
   flag (NeuraTrade). The rule no longer reports this. Examples of real defects are the terminal
-  handler of k8m, which waits forever after a failed write, and the monitor command of container-device-interface.
+  handler of k8m, which waits forever after a failed write, and the monitor command of container-device-interface. A goroutine that calls `Add` in a method such as `begin()`, and then `Done`, is
+  also correct code (sailry-harness), and the rule knows it now.
 - `use-after-cancel`: the code cancels a context, and then uses or returns a response, a
   result set, or a stream that needs it, as in `defer cancel()` and then `return resp, err`. The
   caller then cannot read the complete body. A code search gave 442 projects with similar code
@@ -847,11 +859,13 @@ These rules of this work are opt-in:
   `defer zw.Close()` and then `return buf.Bytes()`. On 45 projects of the earlier first runs that
   contain a similar pattern, it has 4 findings that are real defects: the package index of apko, an
   export of one-mcp, a form of aidea-server, and an archive of rack. 2 findings were in correct code
-  (agent and apko), and both patterns got a correction.
+  (agent and apko), and both patterns got a correction. The rule no longer reports code that writes the last boundary of a multipart message itself
+  (suno2api-go).
 - `shadowed-error`: a function returns an error variable that is always nil, and an inner variable
   with the same name keeps the failure. The corpus has no such finding. On the first unseen
   projects it has 2 findings that are real defects (cloudsword, admiral). 2 findings in oneshot
-  were in correct code, and the pattern got a correction.
+  were in correct code, and the pattern got a correction. A loop that stops at the end of the data (WeatherInfos) was also correct code. The
+  rule no longer reports an error from a function that reads the next part of some data.
 - `missing-truncate`: `os.OpenFile` opens a file with `O_CREATE` and without `O_TRUNC`, and the
   function writes it from the start. On the first unseen projects it has 10 findings in 6 projects
   (indigo, apko, yo, mq-container, kubegems, onex), and all are real defects. The corpus has 1 finding,
@@ -872,7 +886,8 @@ These rules of this work are opt-in:
 - `busy-wait`: a loop waits for a different goroutine and does not pause, for example because
   the `default` case of a `select` statement is empty. On about 270 projects of the earlier first
   runs, it has 7 findings in 3 projects, and all are real defects: 5 in murex, and 1 each in lark
-  and vcfanno.
+  and vcfanno. A code search gave 1 more real defect (mediabrowser), and 1 finding in correct
+  code (colab-fleet): a loop that stops when no channel has a value. This pattern got a correction.
 - `outside-transaction`: code writes through the database while its transaction is open. On about
   100 projects of the earlier first runs that use transactions, it has 1 finding, a real defect
   in swiftwave.
