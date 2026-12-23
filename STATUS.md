@@ -13,8 +13,8 @@ code near zero.
   the 75 benchmark races outside the development set (21%).
 - `unlocked-access-outlier` and `protected-data` now run by default, but a default run
   reports only the findings that the whole program supports. `shutdown-without-wait`,
-  `use-before-error-check`, `reply-after-error`, `header-after-reply`, and
-  `unchecked-iteration-error` also run by default. The other opt-in rules stay opt-in.
+  `use-before-error-check`, `reply-after-error`, `header-after-reply`,
+  `unchecked-iteration-error`, and `unchecked-commit-error` also run by default. The other opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -668,7 +668,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Four more rules now also run by default:
+Five more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -695,6 +695,13 @@ Four more rules now also run by default:
   part of the keys as if it was the complete list. The rule also knows a `bufio.Scanner` that reads the
   output of a command, or the body of a response. It does not report other scanners, such
   as those of files, because the lines of many files, such as those in `/proc`, are always short.
+- `unchecked-commit-error`: the code ignores the error of the commit of a transaction. On 124
+  projects of the earlier first runs, it has 24 findings from 8 projects, and all ignore a real
+  error. One of them is harmless, because the transaction changed no data. Examples are the
+  handlers of done-hub and clickvisual, which report a success after a lost commit. A type is a
+  transaction only if it also has the method `Rollback` or `Discard`. A writer with
+  `Commit` and `Abort`, such as that of a cache (stargz-snapshotter), is not a transaction. The
+  local corpus has no finding.
 
 These rules of this work are opt-in:
 
