@@ -191,6 +191,12 @@ func (k *keygen) NewKey() []byte {
 	return key
 }
 
+func GoodBuffered(r *bufio.Reader) []byte {
+	buf := make([]byte, r.Buffered())
+	r.Read(buf)
+	return buf
+}
+
 func GoodBefore(conn net.Conn) {
 	buf := make([]byte, 8)
 	copy(buf, "request")

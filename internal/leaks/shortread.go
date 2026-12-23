@@ -198,10 +198,25 @@ func useOfRest(read *ssa.Call) token.Pos {
 			return token.NoPos
 		}
 	}
-	if atMostOne(args[len(args)-1]) {
+	if atMostOne(args[len(args)-1]) || isBuffered(made) {
 		return token.NoPos
 	}
 	return usedAfter(made, made.(ssa.Instruction), read, map[ssa.Value]bool{})
+}
+
+// isBuffered reports whether a buffer has the length that the method Buffered of a bufio.Reader
+// gives. A read gives all of this data.
+func isBuffered(made ssa.Value) bool {
+	buffer, ok := made.(*ssa.MakeSlice)
+	if !ok {
+		return false
+	}
+	size, ok := buffer.Len.(*ssa.Call)
+	if !ok {
+		return false
+	}
+	callee := calleeOf(&size.Call)
+	return callee != nil && callee.FullName() == "(*bufio.Reader).Buffered"
 }
 
 // atMostOne reports whether a slice has a constant length of 0 or 1.
