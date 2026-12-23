@@ -1604,6 +1604,9 @@ func main() {
 	if len(os.Args) > 5 {
 		return
 	}
+	if len(os.Args) > 4 {
+		os.Exit(2)
+	}
 	s := newServer()
 	s.log = new(int)
 	if len(os.Args) > 1 {

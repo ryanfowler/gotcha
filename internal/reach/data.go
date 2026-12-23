@@ -333,11 +333,11 @@ func givesValue(t *lockset.Touch) bool {
 	if _, fresh := t.Addr.X.(*ssa.Alloc); fresh {
 		return false // births knows the values of new objects
 	}
-	after := reachable(store.Block().Succs)
+	after := reachable(store.Block().Succs, nil)
 	for b := store.Block(); b.Idom() != nil; b = b.Idom() {
 		for _, other := range b.Idom().Succs {
 			if other != b && !other.Dominates(store.Block()) {
-				for around := range reachable([]*ssa.BasicBlock{other}) {
+				for around := range reachable([]*ssa.BasicBlock{other}, store.Block()) {
 					if after[around] {
 						return false
 					}
@@ -348,13 +348,14 @@ func givesValue(t *lockset.Touch) bool {
 	return true
 }
 
-// reachable returns the blocks from start, and those that can run after them.
-func reachable(start []*ssa.BasicBlock) map[*ssa.BasicBlock]bool {
+// reachable returns the blocks from start, and those that can run after them on a path without
+// the block except.
+func reachable(start []*ssa.BasicBlock, except *ssa.BasicBlock) map[*ssa.BasicBlock]bool {
 	seen := make(map[*ssa.BasicBlock]bool)
 	for work := slices.Clone(start); len(work) > 0; {
 		b := work[len(work)-1]
 		work = work[:len(work)-1]
-		if !seen[b] {
+		if !seen[b] && b != except {
 			seen[b] = true
 			work = append(work, b.Succs...)
 		}
