@@ -170,7 +170,8 @@ func (c *checker) replyOf(call *ssa.CallCommon) (reply, bool) {
 	if callee == nil || callee.Pkg() == nil {
 		return reply{}, false
 	}
-	if args := call.Args; callee.Name() == "ServeHTTP" && len(args) >= 2 && isWriter(args[len(args)-2].Type()) {
+	if args := call.Args; callee.Name() == "ServeHTTP" && len(args) >= 2 && isWriter(args[len(args)-2].Type()) &&
+		types.TypeString(args[len(args)-1].Type(), nil) == "*net/http.Request" {
 		return reply{to: origin(args[len(args)-2]), complete: true}, true
 	}
 	if call.IsInvoke() {

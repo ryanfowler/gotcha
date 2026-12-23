@@ -128,7 +128,7 @@ func (c *checker) checkSpin(fn *ssa.Function, arm *ssa.BasicBlock, end seenEnd) 
 		return
 	}
 	if sel, ok := end.receive.(*ssa.Select); ok && slices.ContainsFunc(sel.States, func(st *ssa.SelectState) bool {
-		return st.Pos != end.pos && c.endTogether(end.source, contextValue(st.Chan))
+		return st.Pos != end.pos && st.Dir == types.RecvOnly && c.endTogether(end.source, contextValue(st.Chan))
 	}) {
 		return
 	}

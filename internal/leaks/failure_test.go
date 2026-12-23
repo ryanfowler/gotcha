@@ -54,6 +54,45 @@ func LoadPart(path string) (*Config, error) {
 	return c, nil
 }
 
+// LoadOr gives a default value with an error.
+func LoadOr(path string) (c *Config, err error) {
+	defer func() {
+		if err != nil {
+			c = &Config{}
+		}
+	}()
+	if path == "" {
+		return nil, errors.New("empty")
+	}
+	return &Config{}, nil
+}
+
+// Parse can give a value and the error of a panic.
+func Parse(path string) (c *Config, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = errors.New("panic")
+		}
+	}()
+	if path == "" {
+		return nil, errors.New("empty")
+	}
+	c = &Config{}
+	c.data = append(c.data, path[7])
+	return c, nil
+}
+
+type Source interface{ Next() int }
+
+func Open(path string) (Source, error) { return nil, errors.New(path) }
+
+func Make[T any](path string) (*T, error) {
+	if path == "" {
+		return nil, errors.New("empty")
+	}
+	return new(T), nil
+}
+
 func New() (*Config, error) { return &Config{}, nil }
 `,
 		"p/p.go": `package p
@@ -78,6 +117,43 @@ func BadField(path string) error {
 func BadWrapper(path string) error {
 	c, err := load(path)
 	c.Name = path // want "the value from load is nil if the call fails"
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+func BadInterface(path string) error {
+	s, err := conf.Open(path)
+	log.Print(s.Next()) // want "the value from Open is nil if the call fails"
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+func BadGeneric(path string) error {
+	c, err := conf.Make[conf.Config](path)
+	c.Name = path // want "the value from Make is nil if the call fails"
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+// Correct: a deferred function gives a value with the error.
+func GoodDeferred(path string) error {
+	c, err := conf.LoadOr(path)
+	log.Print(c.Name)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+func GoodRecover(path string) error {
+	c, err := conf.Parse(path)
+	log.Print(c.Name)
 	if err != nil {
 		return err
 	}
