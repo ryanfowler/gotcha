@@ -527,8 +527,23 @@ func ` + name + `(jobs, stored []int) (sum int) {
 	}
 	const want = " // want \"results is written\""
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
-		"p/p.go": "package p\n\nfunc open() chan int { return nil }\n" +
+		"p/p.go": "package p\n\nfunc open() chan int { return nil }\n" + `
+// Each iteration has a new variable, which is nil again.
+func Remade(jobs []int, last *int) {
+	for _, n := range jobs {
+			var results chan int
+			if n > 0 {
+				results = make(chan int, 1)
+				go func() { results <- *last }()
+			}
+			if results == nil {
+				*last = n // want "last is written"
+			}
+	}
+}
+` +
 			src("Once", "results = make(chan int, len(jobs))", "", "") +
+			src("Reset", "results = make(chan int, len(jobs))", "if len(jobs) > 9 {\n\t\tresults = nil // want \"results is written\"\n\t}", "") +
 			src("Unknown", "results = open()", "", want),
 	})
 	if err != nil {
@@ -563,6 +578,14 @@ func Good(limit time.Duration, dial func()) *client {
 	c.timer = time.AfterFunc(c.limit, func() { c.connect() })
 	c.timer.Stop()
 	c.dial = dial
+	return c
+}
+
+func BadOther(limit time.Duration, dial func(), other *time.Timer) *client {
+	c := &client{limit: limit}
+	c.timer = time.AfterFunc(c.limit, func() { c.connect() }) // want "c.timer is written"
+	other.Stop()
+	c.dial = dial // want "c.dial is written"
 	return c
 }
 

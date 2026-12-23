@@ -104,8 +104,11 @@ func (r *runner) inEventLoop(f *fieldStats, a *access) bool {
 // canReturn reports whether fn has a return statement that it can reach without a panic.
 func canReturn(fn *ssa.Function) bool {
 	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		if len(b.Instrs) == 0 || b == fn.Recover {
+			return false
+		}
 		_, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		return ok && b != fn.Recover
+		return ok
 	})
 }
 

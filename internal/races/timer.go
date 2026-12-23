@@ -84,7 +84,7 @@ func isClockAfterFunc(sig *types.Signature) bool {
 //	d.timer = time.AfterFunc(d.limit, d.clean)
 //	d.timer.Stop()
 func (t *timer) isParked() bool {
-	if name, of := nextMethod(t.call); t.ctx == nil && name == "Stop" && types.Identical(of.Type(), t.call.Type()) {
+	if name, of := nextMethod(t.call); t.ctx == nil && name == "Stop" && holds(of, t.call) {
 		return true
 	}
 	d, ok := t.delay.(*ssa.Const)
@@ -159,6 +159,19 @@ func nextMethod(instr ssa.Instruction) (string, ssa.Value) {
 		return m.Name(), call.Call.Args[0]
 	}
 	return "", nil
+}
+
+// holds reports whether v is the result of call, or a load from the variable to which
+// the block of call stores the result.
+func holds(v ssa.Value, call *ssa.Call) bool {
+	if v == call {
+		return true
+	}
+	load, ok := v.(*ssa.UnOp)
+	return ok && isLoad(load) && slices.ContainsFunc(*call.Referrers(), func(ref ssa.Instruction) bool {
+		store, ok := ref.(*ssa.Store)
+		return ok && store.Val == call && store.Block() == load.Block() && sameCell(store.Addr, load.X)
+	})
 }
 
 // canBeDone reports whether a context can be done before the function that

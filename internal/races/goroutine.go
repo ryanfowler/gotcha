@@ -1247,7 +1247,7 @@ func onlyUnset(g spawn, y access) bool {
 			return
 		}
 		variable, ok := load.X.(*ssa.Alloc)
-		found = ok && slices.ContainsFunc(objectStores(variable), func(set *ssa.Store) bool {
+		found = ok && !remade(variable) && slices.ContainsFunc(objectStores(variable), func(set *ssa.Store) bool {
 			return engine.Dominates(set, g.at)
 		})
 	})
@@ -1345,7 +1345,12 @@ func (c *checker) runsOnce(g spawn, y access) bool {
 // oneObject reports whether l is the same variable in each iteration of a loop.
 func oneObject(l engine.Location) bool {
 	birth := l.Birth()
-	return !strings.Contains(l.Path, "[") && (birth == nil || !engine.Reaches(birth, birth, func(ssa.Instruction) bool { return false }, nil))
+	return !strings.Contains(l.Path, "[") && (birth == nil || !remade(birth))
+}
+
+// remade reports whether each iteration of a loop makes a new variable at birth.
+func remade(birth ssa.Instruction) bool {
+	return engine.Reaches(birth, birth, func(ssa.Instruction) bool { return false }, nil)
 }
 
 func isFalse(v ssa.Value) bool {

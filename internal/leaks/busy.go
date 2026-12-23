@@ -169,7 +169,7 @@ func (c *checker) checkEmptyLoops(fn *ssa.Function) {
 	})
 }
 
-// afterFault reports whether the code reads memory through a constant nil pointer before
+// afterFault reports whether the code uses memory through a constant nil pointer before
 // the block b. Code does this to stop the program, and a loop then tells the compiler
 // that the function does not return:
 //

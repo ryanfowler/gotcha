@@ -817,7 +817,8 @@ func (c *checker) endlessEdges(fn *ssa.Function) []edge {
 }
 
 // staysOpen reports whether no code closes the channel ch: it is the channel of a timer or
-// of a ticker, or it is in a field that only this package can use.
+// of a ticker, or it is in a field that only this package can use, and the package closes
+// no such channel. It returns false for a value that is not a channel.
 func (c *checker) staysOpen(ch ssa.Value) bool {
 	switch ch := ch.(type) {
 	case *ssa.Call:
