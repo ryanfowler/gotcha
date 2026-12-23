@@ -22,6 +22,7 @@
 //     response, a result set, or a stream that needs the context;
 //   - ended-context: a call gets a context that already ended;
 //   - reply-after-error: a handler sends an error, and then continues;
+//   - header-after-reply: a handler sets a header or the status after it sent the response;
 //   - spin-after-done: a loop sees the end of a context, and does not stop;
 //   - busy-wait: a loop waits for a different goroutine, and does not pause;
 //   - outside-transaction: code writes to a database, and does not use its open transaction;
@@ -95,6 +96,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"stream after it cancels the context.\n" +
 			"ended-context: a call gets a context that already ended.\n" +
 			"reply-after-error: a handler sends an error, and then continues.\n" +
+			"header-after-reply: a handler sets a header or the status after it sent the response.\n" +
 			"spin-after-done: a loop sees the end of a context, and does not stop.\n" +
 			"busy-wait: a loop waits for a different goroutine, and does not pause.\n" +
 			"outside-transaction: code writes to a database, and does not use its open transaction.\n" +
@@ -140,6 +142,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleReplyAfterError) {
 				c.checkRepliesAfterError()
+			}
+			if cfg.enabled(report.RuleHeaderAfterReply) {
+				c.checkLateHeaders()
 			}
 			if cfg.enabled(report.RuleSpinAfterDone) {
 				c.checkSpins()

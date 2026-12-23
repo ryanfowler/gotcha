@@ -197,6 +197,7 @@ var ruleImpacts = map[string]ruleImpact{
 	RuleAfterCancel:        {ConsequenceWrong, "The rest of the data is not in memory yet when the function cancels the context.", "The data is not completely in memory."},
 	RuleEndedContext:       {ConsequenceWrong, "The function goes on after the end of the context.", "The call needs its context to do its work."},
 	RuleReplyAfterError:    {ConsequenceWrong, "A request goes to the code that sends the error.", "The second response is a mistake."},
+	RuleHeaderAfterReply:   {ConsequenceWrong, "A request goes to this code.", "The writer of the response does not keep the header and the body in a buffer."},
 	RuleSpinAfterDone:      {ConsequenceLeak, "The context ends, or other code closes the channel, while the loop runs.", "No other case stops the loop at this time."},
 	RuleBusyWait:           {ConsequenceLeak, "No other goroutine changed the state yet.", "The code does not want to wait without a pause, as a spin lock does."},
 	RuleOutsideTransaction: {ConsequenceWrong, "The transaction rolls back after the write, or has a lock that the write needs.", "The write is a part of the work of the transaction."},

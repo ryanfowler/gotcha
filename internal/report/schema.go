@@ -62,6 +62,7 @@ const (
 	RuleAfterCancel         = "use-after-cancel"
 	RuleEndedContext        = "ended-context"
 	RuleReplyAfterError     = "reply-after-error"
+	RuleHeaderAfterReply    = "header-after-reply"
 	RuleSpinAfterDone       = "spin-after-done"
 	RuleBusyWait            = "busy-wait"
 	RuleOutsideTransaction  = "outside-transaction"
@@ -236,6 +237,9 @@ var Rules = []RuleInfo{
 	{RuleReplyAfterError, ModuleLeaks, SeverityError,
 		"Handler that continues after it sends an error",
 		"http.Error and http.Redirect, and the methods of a gin or echo context, do not stop the handler. The handler sends an error or a redirect, and then continues, because a return statement is missing. It then uses the response again: the client gets the text of two responses with the status code of the first one. The handler also does its work for a request that it refused, for example for a user without permission. Add a return statement after the error.", ByDefault},
+	{RuleHeaderAfterReply, ModuleLeaks, SeverityError,
+		"Header or status code that the handler sets after it sent the response",
+		"The first write to the body of a response, and the method WriteHeader, send the status code and the headers. A header, a cookie, or a status code that the handler sets later has no effect: the client does not get it, and there is no error. Set the headers first, then call WriteHeader, and then write the body.", OnRequest},
 	{RuleSpinAfterDone, ModuleLeaks, SeverityError,
 		"Loop that continues after the end of its context, or after the close of its channel",
 		"The channel of ctx.Done() stays ready after the context ended, and a closed channel is always ready. A loop that sees the end of the context, or that a channel is closed, and then does not stop, runs again and again without a pause. It uses a complete CPU, and its goroutine does not end. A frequent cause is a break statement, which stops only the select statement. If the loop also closes a channel each time, the second close panics. Return from the function, or stop the loop with a label.", OnRequest},

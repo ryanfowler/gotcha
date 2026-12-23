@@ -1,0 +1,200 @@
+package leaks
+
+import (
+	"fmt"
+	"go/constant"
+	"go/token"
+	"slices"
+	"strings"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// WriteHeader and the first write to the body send the headers of the response. A change
+// after that has no effect:
+//
+//	w.WriteHeader(http.StatusCreated)
+//	w.Header().Set("Content-Type", "application/json")
+
+// headerChange is an instruction that changes the headers or the status of a response.
+type headerChange struct {
+	at ssa.Instruction
+	// to is the http.ResponseWriter, or the context of gin or of echo.
+	to ssa.Value
+	// key is the name of the header. It is nil for a status code, a cookie, or a change of
+	// more than one header.
+	key  ssa.Value
+	what string
+}
+
+// checkLateHeaders reports a handler that sets a header or the status code after it sent
+// the response.
+func (c *checker) checkLateHeaders() {
+	for _, fn := range c.prog.Funcs {
+		if c.skip(fn.Pos()) {
+			continue
+		}
+		var sent []sentReply
+		var changes []headerChange
+		for _, b := range fn.Blocks {
+			if unreachableBlock(b) {
+				continue
+			}
+			for _, instr := range b.Instrs {
+				if change, ok := headerChangeOf(instr); ok {
+					changes = append(changes, change)
+				}
+				if call, ok := instr.(*ssa.Call); ok {
+					if r, ok := c.replyOf(&call.Call); ok && r.certain {
+						sent = append(sent, sentReply{r, call})
+					}
+				}
+			}
+		}
+		if len(sent) == 0 || len(changes) == 0 || usesTrailers(fn) {
+			continue
+		}
+		for _, r := range sent {
+			i := slices.IndexFunc(changes, func(h headerChange) bool {
+				return sameOrigin(h.to, r.to) && engine.Dominates(r.at, h.at) && !afterFailure(h.at, r.at) && !isTrailer(h.key)
+			})
+			if i >= 0 {
+				c.reportLateHeader(fn, r, changes[i])
+				break // the other findings of the function have the same cause
+			}
+		}
+	}
+}
+
+func (c *checker) reportLateHeader(fn *ssa.Function, first sentReply, late headerChange) {
+	name := calleeOf(first.at.Common()).Name()
+	c.emit(fn, report.RuleHeaderAfterReply, late.at.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+		"the handler sets "+late.what+" after it sent the response",
+		fmt.Sprintf("the client does not get %s: %s at %s sent the status code and the headers before; do this before the call of %s", late.what, name, c.at(first.at.Pos()), name),
+		[]report.Evidence{
+			{Pos: first.at.Pos(), Label: name + " sends the status code and the headers here"},
+			{Pos: late.at.Pos(), Label: "this has no effect", Kind: report.StepConflict},
+		})
+}
+
+// headerChangeOf returns the change of the response that an instruction makes.
+func headerChangeOf(instr ssa.Instruction) (headerChange, bool) {
+	change := headerChange{at: instr, what: "this header"}
+	if update, ok := instr.(*ssa.MapUpdate); ok { // w.Header()["Name"] = values
+		change.to, change.key = headerOwner(update.Map), update.Key
+		return change, change.to != nil
+	}
+	call, ok := instr.(*ssa.Call)
+	if !ok {
+		return change, false
+	}
+	callee, args := calleeOf(&call.Call), call.Call.Args
+	if callee == nil {
+		return change, false
+	}
+	if call.Call.IsInvoke() {
+		on := call.Call.Value
+		switch {
+		case callee.Name() == "WriteHeader" && isWriter(on.Type()):
+			change.what = "this status code"
+		case callee.Name() == "SetCookie" && isEchoContext(on.Type()):
+			change.what = "this cookie"
+		default:
+			return change, false
+		}
+		change.to = origin(on)
+		return change, true
+	}
+	switch callee.FullName() {
+	case "(net/http.Header).Set", "(net/http.Header).Add":
+		change.to, change.key = headerOwner(args[0]), args[1]
+	case "maps.Copy":
+		change.to, change.what = headerOwner(args[0]), "these headers"
+	case "net/http.SetCookie":
+		change.to, change.what = origin(args[0]), "this cookie"
+	case "(*github.com/gin-gonic/gin.Context).Header":
+		change.to, change.key = origin(args[0]), args[1]
+	case "(*github.com/gin-gonic/gin.Context).SetCookie", "(*github.com/labstack/echo/v5.Context).SetCookie":
+		change.to, change.what = origin(args[0]), "this cookie"
+	case "(*github.com/gin-gonic/gin.Context).Status":
+		change.to, change.what = origin(args[0]), "this status code"
+	}
+	return change, change.to != nil
+}
+
+// headerOwner returns the response whose headers h holds: the http.ResponseWriter, or the
+// context of gin or of echo. It returns nil if h is a different value.
+func headerOwner(h ssa.Value) ssa.Value {
+	call, ok := origin(h).(*ssa.Call)
+	if !ok || calleeOf(&call.Call) == nil || calleeOf(&call.Call).Name() != "Header" {
+		return nil
+	}
+	writer := origin(receiverOf(&call.Call))
+	if load, ok := writer.(*ssa.UnOp); ok && load.Op == token.MUL { // c.Writer.Header() of gin
+		if field, ok := load.X.(*ssa.FieldAddr); ok && isGinContext(field.X.Type()) {
+			return origin(field.X)
+		}
+	}
+	if made, ok := writer.(*ssa.Call); ok { // c.Response().Header() of echo
+		if context := receiverOf(&made.Call); context != nil && isEchoContext(context.Type()) {
+			return origin(context)
+		}
+	}
+	if isWriter(writer.Type()) {
+		return writer
+	}
+	return nil
+}
+
+// afterFailure reports whether instr runs only if the given call returned an error. The
+// call possibly sent nothing then.
+func afterFailure(instr ssa.Instruction, call ssa.Instruction) bool {
+	for b := instr.Block(); b != nil && b != call.Block(); b = b.Idom() {
+		if len(b.Preds) == 1 && failedCall(b.Preds[0], b) == call {
+			return true
+		}
+	}
+	return false
+}
+
+// usesTrailers reports whether fn sends trailers: headers that come after the body.
+func usesTrailers(fn *ssa.Function) bool {
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if field, ok := instr.(*ssa.FieldAddr); ok {
+				if v, ok := engine.FieldVar(field); ok && v.Name() == "Trailer" && v.Pkg() != nil && v.Pkg().Path() == "net/http" {
+					return true
+				}
+			}
+			if change, ok := headerChangeOf(instr); ok && change.key != nil {
+				if name, ok := stringConst(change.key); ok && strings.EqualFold(name, "Trailer") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// isTrailer reports whether the key of a header is one that net/http sends after the
+// body, or that the gRPC protocol uses there.
+func isTrailer(key ssa.Value) bool {
+	if sum, ok := key.(*ssa.BinOp); ok {
+		key = sum.X
+	}
+	name, ok := stringConst(key)
+	name = strings.ToLower(name)
+	return ok && (strings.HasPrefix(name, "trailer:") || strings.HasPrefix(name, "grpc-"))
+}
+
+// stringConst returns the value of a constant string.
+func stringConst(v ssa.Value) (string, bool) {
+	k, ok := v.(*ssa.Const)
+	if !ok || k.Value == nil || k.Value.Kind() != constant.String {
+		return "", false
+	}
+	return constant.StringVal(k.Value), true
+}

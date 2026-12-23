@@ -30,6 +30,9 @@ type reply struct {
 	refuses bool
 	// complete is true if the response needs no more data after the call.
 	complete bool
+	// certain is true if the call always sends the header. A call of ServeHTTP, for
+	// example, can leave the response to its caller.
+	certain bool
 }
 
 // checkRepliesAfterError reports a handler that sends an error, and then continues and
@@ -182,32 +185,34 @@ func (c *checker) replyOf(call *ssa.CallCommon) (reply, bool) {
 		case !isWriter(call.Value.Type()):
 			return reply{}, false
 		case callee.Name() == "WriteHeader" && !isInformational(call.Args[0]):
-			return reply{to: origin(call.Value), status: call.Args[0]}, true
+			return reply{to: origin(call.Value), status: call.Args[0], certain: true}, true
 		case callee.Name() == "Write":
-			return reply{to: origin(call.Value)}, true
+			return reply{to: origin(call.Value), certain: true}, true
 		}
 		return reply{}, false
 	}
 	args := call.Args
 	switch callee.FullName() {
 	case "net/http.Error":
-		return reply{to: origin(args[0]), status: args[2], refuses: true, complete: true}, true
+		return reply{to: origin(args[0]), status: args[2], refuses: true, complete: true, certain: true}, true
 	case "net/http.NotFound":
-		return reply{to: origin(args[0]), refuses: true, complete: true}, true
+		return reply{to: origin(args[0]), refuses: true, complete: true, certain: true}, true
 	case "net/http.Redirect":
-		return reply{to: origin(args[0]), status: args[3], refuses: true, complete: true}, true
+		return reply{to: origin(args[0]), status: args[3], refuses: true, complete: true, certain: true}, true
 	case "net/http.ServeFile", "net/http.ServeContent", "net/http.ServeFileFS":
-		return reply{to: origin(args[0]), complete: true}, true
-	case "fmt.Fprint", "fmt.Fprintf", "fmt.Fprintln", "io.WriteString", "io.Copy":
-		return bodyTo(args[0])
+		return reply{to: origin(args[0]), complete: true, certain: true}, true
+	case "fmt.Fprint", "fmt.Fprintf", "fmt.Fprintln", "io.WriteString":
+		return bodyTo(args[0], true)
+	case "io.Copy":
+		return bodyTo(args[0], false) // there can be no data
 	case "(*encoding/json.Encoder).Encode":
 		if made, ok := origin(args[0]).(*ssa.Call); ok && calleeOf(&made.Call) != nil && calleeOf(&made.Call).FullName() == "encoding/json.NewEncoder" {
-			return bodyTo(made.Call.Args[0])
+			return bodyTo(made.Call.Args[0], true)
 		}
 		return reply{}, false
 	case "(*html/template.Template).Execute", "(*html/template.Template).ExecuteTemplate",
 		"(*text/template.Template).Execute", "(*text/template.Template).ExecuteTemplate":
-		return bodyTo(args[1])
+		return bodyTo(args[1], false) // the template can be empty
 	}
 	if recv := callee.Signature().Recv(); recv != nil && (isGinContext(recv.Type()) || isEchoContext(recv.Type())) {
 		return frameworkReply(callee.Name(), args[0], args[1:])
@@ -215,12 +220,13 @@ func (c *checker) replyOf(call *ssa.CallCommon) (reply, bool) {
 	return c.helperReply(call)
 }
 
-// bodyTo returns the reply of a call that writes data to w.
-func bodyTo(w ssa.Value) (reply, bool) {
+// bodyTo returns the reply of a call that writes data to w. certain is false if it possibly
+// writes nothing.
+func bodyTo(w ssa.Value, certain bool) (reply, bool) {
 	if x, ok := w.(*ssa.ChangeInterface); ok {
 		w = x.X
 	}
-	return reply{to: origin(w)}, isWriter(w.Type())
+	return reply{to: origin(w), certain: certain}, isWriter(w.Type())
 }
 
 // frameworkReply returns the reply of a method of the context of gin or of echo.
@@ -230,7 +236,9 @@ func frameworkReply(method string, context ssa.Value, args []ssa.Value) (reply, 
 		"String", "HTML", "HTMLBlob", "Render", "XML", "YAML", "TOML", "ProtoBuf", "Data", "Blob", "Stream",
 		"AbortWithStatus", "AbortWithError", "NoContent", "Redirect":
 		if len(args) > 0 && types.Identical(args[0].Type(), types.Typ[types.Int]) {
-			return reply{to: origin(context), status: args[0], refuses: method == "Redirect", complete: true}, true
+			// Redirect of gin sends the header later if the method of the request is POST.
+			later := method == "Redirect" && isGinContext(context.Type())
+			return reply{to: origin(context), status: args[0], refuses: method == "Redirect", complete: true, certain: !later}, true
 		}
 	}
 	return reply{}, false
@@ -280,12 +288,13 @@ func (c *checker) findReply(fn *ssa.Function) reply {
 		return reply{}
 	}
 	first := sent[0]
+	certain := !slices.ContainsFunc(sent, func(r sentReply) bool { return !r.certain })
 	if !slices.ContainsFunc(sent, func(r sentReply) bool { return r.status != first.status || r.refuses != first.refuses }) {
-		return reply{to: fn.Params[i], status: first.status, refuses: first.refuses, complete: complete}
+		return reply{to: fn.Params[i], status: first.status, refuses: first.refuses, complete: complete, certain: certain}
 	}
 	// The paths can send different codes.
 	refuses := !slices.ContainsFunc(sent, func(r sentReply) bool { return !r.isRefusal() })
-	return reply{to: fn.Params[i], refuses: refuses, complete: complete}
+	return reply{to: fn.Params[i], refuses: refuses, complete: complete, certain: certain}
 }
 
 func isWriter(t types.Type) bool { return types.TypeString(t, nil) == "net/http.ResponseWriter" }
