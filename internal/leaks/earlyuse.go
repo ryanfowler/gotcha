@@ -21,20 +21,24 @@ import (
 //		return err
 //	}
 //
-// If the call fails, the response is nil, and the use panics.
+// If the call fails, the response is nil, and the use panics. The same is true if the code
+// ignores the error:
+//
+//	resp, _ := http.Get(url)
+//	defer resp.Body.Close()
 func (c *checker) checkEarlyUses() {
 	for _, fn := range c.prog.Funcs {
 		for _, b := range fn.Blocks {
 			if unreachableBlock(b) {
 				continue
 			}
-			for i, instr := range b.Instrs {
+			for _, instr := range b.Instrs {
 				call, ok := instr.(*ssa.Call)
 				if !ok {
 					continue
 				}
 				if what := c.nilOnFailure(&call.Call); what != "" {
-					c.checkEarlyUse(fn, call, b.Instrs[i+1:], what)
+					c.checkEarlyUse(fn, call, what)
 				}
 			}
 		}
@@ -82,41 +86,77 @@ var nilWorks = map[string]bool{
 	"github.com/jackc/pgx/v5.Rows":         true,
 }
 
-// checkEarlyUse examines the instructions after call in its block. The block ends at the
-// first test.
-func (c *checker) checkEarlyUse(fn *ssa.Function, call *ssa.Call, after []ssa.Instruction, what string) {
+// checkEarlyUse examines the instructions that always run after call, up to the first test.
+func (c *checker) checkEarlyUse(fn *ssa.Function, call *ssa.Call, what string) {
 	a := acquired(call)
-	if a.value == nil || a.err == nil {
+	if a.value == nil {
 		return
 	}
-	failures := nilCheckEdges(a.err, false)
-	if len(failures) == 0 {
-		return
+	ignored := a.err == nil || len(*a.err.Referrers()) == 0
+	var failures []edge
+	if !ignored {
+		if failures = nilCheckEdges(a.err, false); len(failures) == 0 {
+			return
+		}
 	}
-	for _, instr := range after {
-		if usesValue(instr, a.err) {
+	for _, instr := range alwaysAfter(call) {
+		if !ignored && usesValue(instr, a.err) {
 			return
 		}
 		pos, deferred := panicsOnNil(instr, a.value)
-		if !pos.IsValid() || deferred && !slices.ContainsFunc(failures, returnsAfter) {
+		if ignored && !pos.IsValid() && givesValue(instr, a.value) {
+			return // such as require.NotNil(t, resp)
+		}
+		if !pos.IsValid() || deferred && !ignored && !slices.ContainsFunc(failures, returnsAfter) {
 			continue
 		}
-		test := failures[0][0].Instrs[len(failures[0][0].Instrs)-1].(*ssa.If).Cond.Pos()
 		source := calleeOf(&call.Call).Name()
 		consequence := "this code then panics"
 		if deferred {
 			consequence = "this call then panics when the function returns"
 		}
-		c.emit(fn, report.RuleEarlyUse, pos, engine.Frame(fn).RelString(c.pass.Pkg),
-			"the "+what+" is used before the error check",
-			fmt.Sprintf("the %s from %s is nil if the call fails, and %s; move it after the error check at %s", what, source, consequence, c.at(test)),
-			[]report.Evidence{
-				{Pos: call.Pos(), Label: "the call gives the " + what + " and an error here"},
-				{Pos: pos, Label: "the code uses the " + what + " here", Kind: report.StepConflict},
-				{Pos: test, Label: "the code examines the error here"},
-			})
+		title, fix := "the "+what+" is used, but the error of the call is ignored", "examine the error of the call first"
+		evidence := []report.Evidence{
+			{Pos: call.Pos(), Label: "the call gives the " + what + " and an error here"},
+			{Pos: pos, Label: "the code uses the " + what + " here", Kind: report.StepConflict},
+		}
+		if !ignored {
+			test := failures[0][0].Instrs[len(failures[0][0].Instrs)-1].(*ssa.If).Cond.Pos()
+			title, fix = "the "+what+" is used before the error check", "move it after the error check at "+c.at(test)
+			evidence = append(evidence, report.Evidence{Pos: test, Label: "the code examines the error here"})
+		}
+		c.emit(fn, report.RuleEarlyUse, pos, engine.Frame(fn).RelString(c.pass.Pkg), title,
+			fmt.Sprintf("the %s from %s is nil if the call fails, and %s; %s", what, source, consequence, fix), evidence)
 		return
 	}
+}
+
+// givesValue reports whether instr gives v to a function that can examine it.
+func givesValue(instr ssa.Instruction, v ssa.Value) bool {
+	if boxed, ok := instr.(*ssa.MakeInterface); ok {
+		return holds(boxed.X, v)
+	}
+	call, ok := instr.(*ssa.Call)
+	return ok && slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool { return holds(arg, v) })
+}
+
+// alwaysAfter returns the instructions that always run after instr, up to the first branch
+// or the end of the program.
+func alwaysAfter(instr ssa.Instruction) []ssa.Instruction {
+	b := instr.Block()
+	after := b.Instrs[slices.Index(b.Instrs, instr)+1:]
+	for seen := []*ssa.BasicBlock{b}; len(b.Succs) == 1 && !slices.Contains(seen, b.Succs[0]); seen = append(seen, b) {
+		b = b.Succs[0]
+		after = slices.Concat(after, b.Instrs)
+	}
+	end := slices.IndexFunc(after, func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		return ok && isNoReturnCall(call)
+	})
+	if end >= 0 {
+		after = after[:end]
+	}
+	return after
 }
 
 // usesValue reports whether instr can examine v, or a variable that holds it.

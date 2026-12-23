@@ -92,6 +92,45 @@ func BadLoop(client *http.Client, reqs []*http.Request) {
 	}
 }
 
+func BadIgnored(url string) {
+	resp, _ := http.Get(url)
+	defer resp.Body.Close() // want "the response from Get is nil if the call fails, and this code then panics; examine the error of the call first"
+}
+
+func BadIgnoredRows(db *sql.DB) (n int) {
+	rows, _ := db.Query("SELECT 1")
+	for rows.Next() { // want "the result set from Query is nil if the call fails"
+		n++
+	}
+	return n
+}
+
+func BadIgnoredLiteral(url string) {
+	resp, _ := http.Get(url)
+	defer func() { _ = resp.Body.Close() }() // want "the response from Get is nil if the call fails"
+}
+
+// Correct: a different function examines the response.
+func GoodRequired(url string) {
+	resp, _ := http.Get(url)
+	notNil(resp)
+	resp.Body.Close()
+}
+
+func notNil(v any) {
+	if v == nil || v == (*http.Response)(nil) {
+		panic("nil")
+	}
+}
+
+// Correct: the code examines the response.
+func GoodIgnored(url string) {
+	resp, _ := http.Get(url)
+	if resp != nil {
+		resp.Body.Close()
+	}
+}
+
 // Correct: the check comes first.
 func GoodDefer(url string) error {
 	resp, err := http.Get(url)
