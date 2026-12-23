@@ -546,6 +546,43 @@ Each wrong finding got a correction, except that of `missing-signal`:
 - `missing-signal` does not know a function that stops the program if its argument is an
   error (mongo-tools).
 
+A fifteenth first run used 200 other projects. The analysis gave a report for 194 of them. It
+also tested `use-before-error-check` and `reply-after-error` before they became defaults:
+
+| Rules | Findings | In correct code | Not certain |
+| --- | --- | --- | --- |
+| `request-race` | 13 | 1 | 0 |
+| `goroutine-race` | 10 | 1 | 0 |
+| `goroutine-leak` | 6 | 0 | 0 |
+| Other races and locks | 15 | 3 | 1 |
+| `http-body-leak` | 30 | 0 | 0 |
+| `resource-leak` | 55 | 2 | 0 |
+| `atomic-align-32` | 23 | 0 | 0 |
+| `defer-in-loop` | 4 | 0 | 0 |
+| `use-before-error-check` | 25 | 0 | 0 |
+| `reply-after-error` | 4 | 0 | 0 |
+| `shutdown-without-wait` | 1 | 0 | 0 |
+| `request-use-after-return` (opt-in) | 4 | 0 | 0 |
+| `lost-map-entry` (opt-in) | 3 | 2 | 0 |
+| `use-after-cancel`, `missing-signal`, `lazy-init-race` (opt-in) | 3 | 0 | 0 |
+| `lock-order-inversion` (opt-in) | 1 | 0 | 1 |
+
+These correct patterns got a correction:
+
+- A method merges a second object into its object. It holds its own lock, and
+  `map-use-after-unlock` took this lock for that of the second object (cupdate, 3 findings).
+- A method calculates a value only if a number is not larger than zero, and the start of the
+  program already did this (resticprofile).
+- The close of an AMQP connection in a closure also closes its channels (wait4x).
+- The method `Panic` of an entry of logrus does not return (dendrite).
+
+These wrong findings stay:
+
+- `goroutine-race` does not know that a condition holds only in the first iteration of a loop,
+  before the start of the first goroutine (virter).
+- `lost-map-entry` does not know that a second entry has the same value as the first one, as in
+  a cache of clients (fs, terralist).
+
 `resource-leak` also knows the connections, clients, and cursors of common packages, such as
 gRPC, WebSocket, SSH, AMQP, etcd, and MongoDB. On 24 local projects and 84 projects of the
 earlier first runs, these resources gave 31 findings. The rule now knows the correct code of
@@ -590,12 +627,14 @@ Two more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
-  with each error. It has 25 reviewed findings from 12 projects of the first runs, and all are
-  real defects.
+  with each error. It has 52 reviewed findings from 19 projects, and all are real defects: 25 in
+  the first runs before the promotion, 25 in the fifteenth first run, and 1 each in consul and
+  tailscale.
 - `reply-after-error`: a handler sends an error, and then continues, because a return
   statement is missing. On 362 projects of the earlier first runs that contain a handler or a
-  similar pattern, 302 gave a complete report. With the finding in tailscale, the rule has 21
-  reviewed findings from 14 projects, and all are real defects. Examples are a handler of
+  similar pattern, 302 gave a complete report. With the finding in tailscale and
+  4 findings in the fifteenth first run, the rule has 25 reviewed findings from 17 projects, and
+  all are real defects. Examples are a handler of
   tailscale that changes the preferences after it sends the status 501, and a handler of
   dst-admin-go that completes the first setup after it refuses the request.
 
@@ -613,13 +652,15 @@ These rules of this work are opt-in:
 
 - `request-use-after-return`: a handler starts a goroutine and does not wait for it, and the
   goroutine uses the context, the body, or the response of the request. The server ends the
-  request when the handler returns. On 123 projects of the earlier first runs it has 2
-  findings, and both are real defects (Backhaul and rreading-glasses). It needs more
-  findings before it can become a default.
+  request when the handler returns. On 123 projects of the earlier first runs and in
+  the fifteenth first run it has 6 findings, and all are real defects (Backhaul,
+  rreading-glasses, GinSkeleton, and 3 in omnom). It needs more findings before it can become a
+  default.
 
 - `use-after-cancel`: the code cancels a context, and then uses or returns a response, a
   result set, or a stream that needs it. On about 150 projects that contain such calls, on 200 unseen
-  projects, and on tailscale, it has 10 findings, and all are real defects.
+  projects, on tailscale, and in the fifteenth first run, it has 11 findings, and all are real
+  defects.
 - `ended-context`: a call gets a context that already ended. The rule ran on 132 projects that
   contain a similar pattern, and 108 of them gave a result. After corrections, it has 5
   findings, and all are real defects (2 in clickhouse-backup, and 1 each in go-hass-agent,
