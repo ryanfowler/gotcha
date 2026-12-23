@@ -23,7 +23,7 @@ import (
 // commitMethods maps the name of a method that commits a transaction to the names of the
 // methods that cancel it. A type with both is a transaction.
 var commitMethods = map[string][]string{
-	"Commit":            {"Rollback", "Discard", "Abort"},
+	"Commit":            {"Rollback", "Discard"},
 	"CommitTransaction": {"AbortTransaction"},
 }
 
@@ -86,7 +86,7 @@ func onlyReadsData(fn *ssa.Function, tx ssa.Value) bool {
 		switch {
 		case on == nil || !sameOrigin(origin(on), origin(tx)):
 			changes = true // a different function gets the transaction
-		case commitMethods[name] != nil || slices.ContainsFunc([]string{"Rollback", "Discard", "Abort"}, func(s string) bool { return strings.HasPrefix(name, s) }):
+		case commitMethods[name] != nil || slices.ContainsFunc([]string{"Rollback", "Discard"}, func(s string) bool { return strings.HasPrefix(name, s) }):
 		case readsOnly(name, call):
 			reads = true
 		default:
