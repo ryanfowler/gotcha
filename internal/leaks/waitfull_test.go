@@ -506,5 +506,26 @@ func BadNotFirst(items []string) error {
 	_, _, _ = &seen, &count, &all
 	return <-errs
 }
+
+func GoodQuit(events <-chan string) error {
+	var wg sync.WaitGroup
+	errs := make(chan error, 1)
+	quit := make(chan struct{})
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case e := <-events:
+				close(quit)
+				errs <- work(e)
+			case <-quit:
+				return
+			}
+		}
+	}()
+	wg.Wait()
+	return <-errs
+}
 `)
 }

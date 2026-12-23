@@ -325,7 +325,8 @@ func (s *sender) values(mc *ssa.MakeChan, wait ssa.Instruction) int {
 }
 
 // iterations returns how many times the loops of a function run instr, or manySends if that is not known. A
-// loop that also contains birth does not count.
+// loop that also contains birth does not count, and a loop that closes a channel before instr runs
+// it only one time: a second close panics.
 func iterations(instr, birth ssa.Instruction) int {
 	n := 1
 	for hdr := instr.Block(); hdr != nil; hdr = hdr.Idom() {
@@ -333,7 +334,7 @@ func iterations(instr, birth ssa.Instruction) int {
 			continue
 		}
 		body, backEdges := engine.NaturalLoop(hdr)
-		if !body[instr.Block()] || birth != nil && body[birth.Block()] {
+		if !body[instr.Block()] || birth != nil && body[birth.Block()] || closesBefore(instr, body) {
 			continue
 		}
 		most := manySends
@@ -345,6 +346,20 @@ func iterations(instr, birth ssa.Instruction) int {
 		n = min(n*most, manySends)
 	}
 	return n
+}
+
+// closesBefore reports whether each iteration that runs instr closes a channel before it.
+func closesBefore(instr ssa.Instruction, body map[*ssa.BasicBlock]bool) bool {
+	for b := range body {
+		for _, x := range b.Instrs {
+			if call, ok := x.(*ssa.Call); ok && engine.Dominates(call, instr) {
+				if builtin, ok := call.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "close" {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // limitOf returns how many times a loop runs instr before the branch at the end of the block test
