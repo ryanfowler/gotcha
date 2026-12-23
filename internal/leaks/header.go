@@ -32,6 +32,9 @@ type headerChange struct {
 	// ok reports that the change is the status code 200, which each reply without a status
 	// code also sends.
 	ok bool
+	// restores reports that the change copies earlier headers of the response back. A proxy does this after
+	// a status code of the class 1xx.
+	restores bool
 }
 
 // checkLateHeaders reports a handler that sets a header or the status code after it sent
@@ -68,7 +71,7 @@ func (c *checker) checkLateHeaders() {
 		for _, r := range sent {
 			i := slices.IndexFunc(changes, func(h headerChange) bool {
 				return sameOrigin(h.to, r.to) && engine.Dominates(r.at, h.at) && !c.afterFailure(h, r.at) && !isTrailer(h.key) &&
-					!(h.ok && !sendsOtherStatus(r.at.Common()))
+					!(h.ok && !sendsOtherStatus(r.at.Common())) && !(h.restores && !sendsConstantStatus(r.at.Common()))
 			})
 			if i >= 0 {
 				c.reportLateHeader(fn, r, changes[i])
@@ -131,9 +134,7 @@ func headerChangeOf(instr ssa.Instruction) (headerChange, bool) {
 		change.to, change.key = headerOwner(args[0]), args[1]
 	case "maps.Copy":
 		change.to, change.what = headerOwner(args[0]), "these headers"
-		if change.to != nil && isCloneOf(args[1], change.to) {
-			return change, false // the code restores the headers after a status code of the class 1xx
-		}
+		change.restores = change.to != nil && isCloneOf(args[1], change.to)
 	case "net/http.SetCookie":
 		change.to, change.what = origin(args[0]), "this cookie"
 	case "(*github.com/gin-gonic/gin.Context).Header":
@@ -167,6 +168,14 @@ func sendsOtherStatus(call *ssa.CallCommon) bool {
 	return slices.ContainsFunc(call.Args, func(arg ssa.Value) bool {
 		k, ok := arg.(*ssa.Const)
 		return ok && k.Value != nil && k.Value.Kind() == constant.Int && k.Int64() >= 100 && k.Int64() < 600 && k.Int64() != 200
+	})
+}
+
+// sendsConstantStatus reports whether a call gets a constant status code of a final response.
+func sendsConstantStatus(call *ssa.CallCommon) bool {
+	return slices.ContainsFunc(call.Args, func(arg ssa.Value) bool {
+		k, ok := arg.(*ssa.Const)
+		return ok && k.Value != nil && k.Value.Kind() == constant.Int && k.Int64() >= 200
 	})
 }
 

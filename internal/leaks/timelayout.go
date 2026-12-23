@@ -30,7 +30,7 @@ var wrongLayouts = []struct {
 	{regexp.MustCompile(`15:02`), nil, "02 is the day, and not the minute; use 04 for the minute"},
 	{regexp.MustCompile(`15:05`), nil, "05 is the second, and not the minute; use 04 for the minute"},
 	{regexp.MustCompile(`15:04:0[1-46]`), nil, "the last number is not the second; use 05 for the second"},
-	{regexp.MustCompile(`[yY]{4}|%[YmdHMS]|HH:|DD|dd[-/.]MM`), nil, "the layout has elements of a different language; use the elements of the time 2006-01-02 15:04:05"},
+	{regexp.MustCompile(`[yY]{4}|%[YmdHMS]|HH:|\bDD\b|dd[-/.]MM`), nil, "the layout has elements of a different language; use the elements of the time 2006-01-02 15:04:05"},
 }
 
 // checkTimeLayouts reports the constant time layouts that have a wrong element.

@@ -111,6 +111,12 @@ func BadCopy(w http.ResponseWriter, resp *http.Response) {
 	maps.Copy(w.Header(), resp.Header) // want "these headers"
 }
 
+func BadRestored(w http.ResponseWriter) {
+	saved := w.Header().Clone()
+	w.WriteHeader(http.StatusCreated)
+	maps.Copy(w.Header(), saved) // want "these headers"
+}
+
 // GoodRestored removes the headers of a status code of the class 1xx from the final response.
 func GoodRestored(w http.ResponseWriter, code int, hints http.Header) {
 	header := w.Header()

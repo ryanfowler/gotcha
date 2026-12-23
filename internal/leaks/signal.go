@@ -129,17 +129,22 @@ func (c *checker) doneElsewhere(goFn *ssa.Function, done ssa.CallInstruction) bo
 		return false
 	}
 	return slices.ContainsFunc(c.prog.Funcs, func(fn *ssa.Function) bool {
-		return fn != goFn && fn.Parent() == nil && !c.runsAsGoroutine(fn) && slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		// The function of a goroutine usually defers the call.
+		return fn != goFn && fn.Parent() == nil && slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
 			return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
-				call, ok := instr.(ssa.CallInstruction)
-				return ok && isWaitGroupCall(call.Common(), "Done") && sameStorage(variableOf(call.Common().Args[0]), field)
+				call, ok := instr.(*ssa.Call)
+				return ok && isWaitGroupCall(&call.Call, "Done") && sameStorage(variableOf(call.Call.Args[0]), field)
 			})
-		})
+		}) && !c.runsAsGoroutine(fn, maxGoroutineCalls)
 	})
 }
 
-// runsAsGoroutine reports whether the package calls fn only in go statements and in function literals.
-func (c *checker) runsAsGoroutine(fn *ssa.Function) bool {
+// maxGoroutineCalls is the largest number of calls that runsAsGoroutine follows.
+const maxGoroutineCalls = 3
+
+// runsAsGoroutine reports whether the package calls fn only in go statements, in function literals, and in
+// functions that run only as a goroutine. depth is the number of calls to follow.
+func (c *checker) runsAsGoroutine(fn *ssa.Function, depth int) bool {
 	called := false
 	for _, caller := range c.prog.Funcs {
 		for _, b := range caller.Blocks {
@@ -148,7 +153,7 @@ func (c *checker) runsAsGoroutine(fn *ssa.Function) bool {
 				if !ok || call.Common().StaticCallee() != fn {
 					continue
 				}
-				if _, start := instr.(*ssa.Go); !start && caller.Parent() == nil {
+				if _, start := instr.(*ssa.Go); !start && caller.Parent() == nil && (depth == 0 || !c.runsAsGoroutine(caller, depth-1)) {
 					return false
 				}
 				called = true

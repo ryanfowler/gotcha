@@ -28,6 +28,7 @@ func Good(t time.Time, s string) {
 	_ = t.Format("3:04pm")
 	_ = t.Format(time.Kitchen)
 	_ = t.Format("Jan _2 15:04:05.000")
+	_ = t.Format("ADDED 2006-01-02")
 	_ = t.Format(s)
 }
 `)
@@ -281,6 +282,23 @@ func GoodNeighbor(names []string) {
 	names[i], names[i+1] = names[i+1], names[i]
 }
 
+// GoodSwap moves a different element to the end.
+func GoodSwap(names []string) {
+	i := rand.Intn(len(names) - 1)
+	names[i], names[len(names)-1] = names[len(names)-1], names[i]
+}
+
+// GoodOther gives the last element, and one of the others.
+func GoodOther(names []string) (string, string) {
+	return names[rand.Intn(len(names)-1)], names[len(names)-1]
+}
+
+// GoodCaptured ignores the empty text after the last newline.
+func GoodCaptured(text string) func() string {
+	lines := strings.Split(text, "\n")
+	return func() string { return lines[rand.Intn(len(lines)-1)] }
+}
+
 // GoodLines ignores the empty text after the last newline.
 func GoodLines(text string) string {
 	lines := strings.Split(text, "\n")
@@ -304,7 +322,9 @@ type failure struct{}
 
 func (failure) Error() string { return "" }
 
-func (failure) Is(err error) bool { return errors.Is(ErrGone, err) }
+func (failure) Is(err error) bool {
+	return errors.Is(ErrGone, err) || func() bool { return errors.Is(ErrGone, err) }()
+}
 
 func Bad(get func() (int, error)) int {
 	n, err := get()

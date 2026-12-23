@@ -750,5 +750,23 @@ func (p *pool) Remove() {
 	p.items = p.items[1:]
 	p.wg.Done()
 }
+
+type looper struct{ wg sync.WaitGroup }
+
+func (s *looper) BadWorker() {
+	s.wg.Add(1)
+	go func() {
+		if _, err := work(); err != nil {
+			return // want "can return here without WaitGroup.Done"
+		}
+		s.wg.Done()
+	}()
+}
+
+// Loop runs as a goroutine of a different package.
+func (s *looper) Loop() {
+	defer s.wg.Done()
+	work()
+}
 `)
 }

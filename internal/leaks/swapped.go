@@ -24,7 +24,7 @@ var comparesErrors = regexp.MustCompile(`^(errors|golang\.org/x/(xerrors|exp/err
 func (c *checker) checkSwappedErrors() {
 	for _, fn := range c.prog.Funcs {
 		// A method Is gets the target as its argument.
-		if c.skip(fn.Pos()) || fn.Name() == "Is" {
+		if c.skip(fn.Pos()) || outermost(fn).Name() == "Is" {
 			continue
 		}
 		for _, b := range fn.Blocks {

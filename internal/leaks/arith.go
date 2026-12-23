@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"go/types"
 	"regexp"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -113,7 +114,7 @@ func (c *checker) checkRandomIndexes() {
 					continue
 				}
 				list := oneLessThanLength(call.Call.Args[len(call.Call.Args)-1])
-				if list != nil && !endsWithEmpty(list) && onlySelects(call, list) {
+				if list != nil && !endsWithEmpty(list) && onlySelects(call, list) && !usesLast(fn, list) {
 					c.reportRandomIndex(fn, call)
 				}
 			}
@@ -150,6 +151,11 @@ func unconverted(v ssa.Value) ssa.Value {
 
 // endsWithEmpty reports whether the last element of list is often empty: the text after the last newline.
 func endsWithEmpty(list ssa.Value) bool {
+	if load, ok := list.(*ssa.UnOp); ok {
+		if value, ok := engine.SoleValue(load.X); ok {
+			list = value
+		}
+	}
 	call, ok := list.(*ssa.Call)
 	if !ok {
 		return false
@@ -158,7 +164,24 @@ func endsWithEmpty(list ssa.Value) bool {
 	return callee != nil && callee.Pkg() != nil && (callee.Pkg().Path() == "strings" || callee.Pkg().Path() == "bytes")
 }
 
-// onlySelects reports whether code uses the number only as an index of list.
+// usesLast reports whether fn has a separate use for the last element of list:
+//
+//	i := rand.Intn(len(list) - 1)
+//	return list[i], list[len(list)-1]
+func usesLast(fn *ssa.Function, list ssa.Value) bool {
+	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			element, ok := instr.(*ssa.IndexAddr)
+			if !ok {
+				return false
+			}
+			of := oneLessThanLength(element.Index)
+			return of != nil && sameList(of, list)
+		})
+	})
+}
+
+// onlySelects reports whether code uses the number only to read an element of list.
 func onlySelects(number ssa.Value, list ssa.Value) bool {
 	selects := false
 	for _, ref := range *number.Referrers() {
@@ -170,7 +193,7 @@ func onlySelects(number ssa.Value, list ssa.Value) bool {
 			}
 			selects = true
 		case *ssa.IndexAddr:
-			if x.Index != number || !sameList(x.X, list) {
+			if x.Index != number || !sameList(x.X, list) || !onlyReadsElement(x) {
 				return false
 			}
 			selects = true
