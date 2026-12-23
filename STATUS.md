@@ -867,7 +867,7 @@ Twenty-one more rules now also run by default:
   itself (suno2api-go), and a function such as `closeq(w)` that gets any value (resty).
 
 - `drained-reader`: code reads a stream again after its end, as in `json.NewDecoder(r.Body).Decode(&x)`
-  and then `io.ReadAll(r.Body)`. A code search gave 23 real defects in 19 projects. In most of them, the
+  and then `io.ReadAll(r.Body)`. A code search gave about 49 real defects in 28 projects. In most of them, the
   code reads the body again after a failed decode, and its message or its result then has no body
   (for example mantium, customeros, and lnproxy-relay). In others, a log of the body removes the
   data that the handler needs, so each request fails (gopay). An OpenAPI handler of zadig examines an
@@ -927,7 +927,11 @@ These rules of this work are opt-in:
 - `ended-context`: a call gets a context that already ended. The rule ran on 132 projects that
   contain a similar pattern, and 108 of them gave a result. After corrections, it has 6
   findings, and all are real defects (2 in clickhouse-backup, and 1 each in go-hass-agent,
-  venus, kubernetes, and Tangentry of the sixteenth first run). The same analysis now also finds more calls for `shutdown-without-wait`.
+  venus, kubernetes, and Tangentry of the sixteenth first run). A later code search gave 7 findings in
+  6 projects: 2 are real defects (mayu, KompalWeather). The others are in correct code or not certain,
+  because the called function works with an ended context (p2plab, a fork of buildkit). Before this, the
+  rule also reported dagger and buildkit. It now uses the code of all functions of the module, and not
+  only their names. The same analysis now also finds more calls for `shutdown-without-wait`.
 - `shadowed-error`: a function returns an error variable that is always nil, and an inner variable
   with the same name keeps the failure. The corpus has no such finding. On the first unseen
   projects it has 2 findings that are real defects (cloudsword, admiral). 2 findings in oneshot
@@ -953,8 +957,19 @@ These rules of this work are opt-in:
   reported a goroutine that starts the reader only after its last early return (go-algorand). This
   pattern got a correction.
 - `wait-before-receive`: `Wait` waits for goroutines that send to a channel without room for all their
-  values, and the code receives only after `Wait`. The local corpus has no such defect, and no
-  finding in correct code.
+  values, and the code receives only after `Wait`. On about 220 projects of a code search, the first
+  version had 20 findings, and 15 are real defects (for example kiali, gun, and machine). 5 were in correct code,
+  and each pattern got a correction: a loop that closes a channel before the send (bed), two goroutines
+  for different roles (agent-marketplace), a loop over a map literal (go-gin-project), a loop variable
+  that the goroutine captures (DengueSense), and a slice with a constant length (cortex).
+- `lost-deferred-error`: a deferred function assigns an error to a local variable, and not to a named
+  result, so the caller does not get it. The usual case is an error that the code makes after `recover`:
+  the function then returns nil after a panic. On 41 projects of a code search, it has 19 findings in 11
+  projects, and all are real defects. 4 of the projects are k0s and its copies. The functions of go-fun for AES
+  return an empty text and no error after a panic.
+- `typed-nil-error`: a function returns a nil pointer of a type such as `*ValidationError` as an
+  `error`. This error is not equal to nil. The first version also reported a function that converts an
+  error, and gives nil only for a nil error (dagger). This pattern got a correction.
 
 ### Rules that the user names
 
