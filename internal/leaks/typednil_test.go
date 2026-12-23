@@ -218,6 +218,23 @@ func rename(prefix string, err *fieldError) *fieldError {
 	return &fieldError{prefix + err.name}
 }
 
+func find(code string) (bool, *fieldError) {
+	if code == "" {
+		return false, nil
+	}
+	return true, &fieldError{code}
+}
+
+func newError(code string) *fieldError {
+	exists, err := find(code)
+	if !exists {
+		err = &fieldError{"unknown"}
+	}
+	return err
+}
+
+func GoodDefault(code string) error { return newError(code) }
+
 func GoodRename(name string) error {
 	if err := check(name); err != nil {
 		return rename("a", err)

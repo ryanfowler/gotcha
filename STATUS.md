@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 247 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 249 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -18,7 +18,7 @@ code near zero.
   `nil-error-return`, `short-read`, `wait-before-read`, `lost-once-error`, `missing-signal`,
   `use-after-cancel`, `request-use-after-return`, `wait-with-lock`, `nil-error-use`, `use-after-error`,
   `missing-truncate`, `outside-transaction`, `spin-after-done`, `unflushed-writer`, `drained-reader`,
-  and `lost-deferred-error` also run by default. The other opt-in rules stay opt-in.
+  `lost-deferred-error`, and `overwritten-element` also run by default. The other opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -31,7 +31,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 247 |
+| Default findings in the reviewed projects | 249 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -711,7 +711,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Twenty-two more rules now also run by default:
+Twenty-three more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -793,6 +793,15 @@ Twenty-two more rules now also run by default:
   All are real defects. The first version also reported files that are always new: a name from the
   time, from random data, or from the content (duffett, Sound, gylib), and a new folder in a field
   (vault, coreos-assembler). Both patterns got a correction. The reviewed projects have no finding.
+- `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
+  iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
+  search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
+  defects: 13 keep the buffer of a `bufio.Scanner`, which it fills again if the input is larger than the
+  buffer, 22 send a buffer on a channel and then read into it again, and 2 add such a buffer to a slice. In the corpus,
+  `TailFile` of moby keeps the buffer of a scanner, and a page of hugo that is in more than one menu gets
+  the name of the last menu in all of them. The first version also reported a pointer to a shared parent
+  (caddy) and a list that belongs to a different object in each iteration (tailscale). Both patterns got
+  a correction.
 - `outside-transaction`: code writes through the database while its transaction is open. A code
   search gave 81 findings in 27 projects, and all are real defects: the author opened a
   transaction, and then used the database variable and not the transaction. A smaller, earlier
@@ -992,12 +1001,6 @@ These rules of this work are opt-in:
   golang.org/x/tools (in 2 copies), and moby of the local corpus: for a plugin with two
   mounts below `/dev/`, the loop can keep a mount twice, or panic. The first version also reported a loop that looks for one fixed name (excelize,
   tiup). This pattern got a correction.
-- `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
-  iteration, and the next iteration overwrites it. The corpus has 2 findings, and both are real defects:
-  `TailFile` of moby keeps the buffer of a `bufio.Scanner`, and a page of hugo that is in more than one
-  menu gets the name of the last menu in all of them. The first version also reported a pointer to a shared
-  parent (caddy) and a list that belongs to a different object in each iteration (tailscale). Both patterns got a
-  correction.
 
 `use-after-error` no longer reports a check for an error that the call never gives, such as
 `sql.ErrNoRows` from `Query` (ThinLineRadio), or `os.IsExist` for `os.Stat` (goSearch).

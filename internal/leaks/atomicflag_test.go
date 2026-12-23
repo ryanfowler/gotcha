@@ -20,13 +20,14 @@ type server struct {
 	closed  atomic.Bool
 	state   int32
 	done    chan struct{}
+	started bool
 }
 
 func (s *server) run() {}
 
 func (s *server) BadClose() {
 	if !s.closed.Load() {
-		s.closed.Store(true) // want "the check at p.go:19 and this store are two steps, so two goroutines can both pass the check before one of them stores the new value, and the second close of the channel panics"
+		s.closed.Store(true) // want "the check at p.go:20 and this store are two steps, so two goroutines can both pass the check before one of them stores the new value, and the second close of the channel panics"
 		close(s.done)
 	}
 }
@@ -97,6 +98,20 @@ func (s *server) GoodOnce() {
 
 func (s *server) GoodState() {
 	if !s.closed.Load() {
+		s.closed.Store(true)
+	}
+}
+
+// GoodOther sets the flag for a different reason than the start of the goroutine.
+func (s *server) GoodOther() {
+	if s.closed.Load() {
+		return
+	}
+	if !s.started {
+		s.started = true
+		go s.run()
+	}
+	if _, ok := <-s.done; !ok {
 		s.closed.Store(true)
 	}
 }

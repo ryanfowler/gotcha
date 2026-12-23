@@ -118,6 +118,10 @@ func (n nilErrors) source(v ssa.Value, at ssa.Instruction, seen map[ssa.Value]bo
 		}
 		for i, edge := range x.Edges {
 			from := x.Block().Preds[i]
+			if branch, ok := from.Instrs[len(from.Instrs)-1].(*ssa.If); ok && from.Succs[0] != from.Succs[1] &&
+				examinedBy(branch, from.Succs[0] == x.Block(), edge) {
+				continue
+			}
 			if found := n.source(edge, from.Instrs[len(from.Instrs)-1], seen); found != nil {
 				return found
 			}
@@ -214,6 +218,15 @@ var makesError = regexp.MustCompile(`(?i)err|^(new|wrap|with|cause|join|failure)
 // also use a variable that the code sets together with v, such as a counter. A condition that shows
 // that v is nil does not count.
 func examines(at ssa.Instruction, v ssa.Value) bool {
+	found := false
+	engine.Conditions(at, func(branch *ssa.If, holds bool) {
+		found = found || examinedBy(branch, holds, v)
+	})
+	return found
+}
+
+// examinedBy reports whether the result holds of branch tells about v, as examines describes.
+func examinedBy(branch *ssa.If, holds bool, v ssa.Value) bool {
 	result, isResult := v.(*ssa.Extract)
 	related := func(x ssa.Value) bool {
 		if other, ok := x.(*ssa.Extract); ok && isResult && other.Tuple == result.Tuple {
@@ -223,21 +236,17 @@ func examines(at ssa.Instruction, v ssa.Value) bool {
 		counter, ok2 := x.(*ssa.Phi)
 		return x == v || ok && ok2 && phi.Block() == counter.Block()
 	}
-	found := false
-	engine.Conditions(at, func(branch *ssa.If, holds bool) {
-		operands := []ssa.Value{branch.Cond}
-		if compare, ok := branch.Cond.(*ssa.BinOp); ok {
-			if compare.X == v && isNilConst(compare.Y) && holds == (compare.Op == token.EQL) {
-				return // v is nil
-			}
-			operands = []ssa.Value{compare.X, compare.Y}
+	operands := []ssa.Value{branch.Cond}
+	if compare, ok := branch.Cond.(*ssa.BinOp); ok {
+		if compare.X == v && isNilConst(compare.Y) && holds == (compare.Op == token.EQL) {
+			return false // v is nil
 		}
-		for _, x := range operands {
-			call, ok := x.(*ssa.Call)
-			found = found || related(x) || ok && slices.ContainsFunc(call.Call.Args, related)
-		}
+		operands = []ssa.Value{compare.X, compare.Y}
+	}
+	return slices.ContainsFunc(operands, func(x ssa.Value) bool {
+		call, ok := x.(*ssa.Call)
+		return related(x) || ok && slices.ContainsFunc(call.Call.Args, related)
 	})
-	return found
 }
 
 // checkTypedNils reports the errors that are not equal to nil because they contain a nil pointer.

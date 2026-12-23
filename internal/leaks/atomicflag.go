@@ -47,7 +47,7 @@ func (c *checker) checkAtomicFlags() {
 				if load == nil {
 					continue
 				}
-				if work, what := onceWork(branch, holds); work != nil {
+				if work, what := onceWork(branch, holds, store.Block()); work != nil {
 					c.reportAtomicFlag(fn, load, store, work, what)
 				}
 			}
@@ -168,7 +168,9 @@ func checkOf(store ssa.Instruction, flag ssa.Value, value *ssa.Const) (load *ssa
 }
 
 // onceWork returns the work that runs only for the result holds of branch, and that must run only one time.
-func onceWork(branch *ssa.If, holds bool) (work ssa.Instruction, what string) {
+// The work is on the same path as the store of the flag in the block set. If not, a different condition
+// protects the work.
+func onceWork(branch *ssa.If, holds bool, set *ssa.BasicBlock) (work ssa.Instruction, what string) {
 	succ := branch.Block().Succs[1]
 	if holds {
 		succ = branch.Block().Succs[0]
@@ -177,7 +179,7 @@ func onceWork(branch *ssa.If, holds bool) (work ssa.Instruction, what string) {
 		return nil, ""
 	}
 	for _, b := range branch.Parent().Blocks {
-		if !succ.Dominates(b) {
+		if !succ.Dominates(b) || !b.Dominates(set) && !set.Dominates(b) {
 			continue
 		}
 		for _, instr := range b.Instrs {
