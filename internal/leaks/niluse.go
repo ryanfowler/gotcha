@@ -68,11 +68,22 @@ func (c *checker) checkNilUse(fn *ssa.Function, call ssa.CallInstruction) {
 			return
 		}
 		if lost := otherError(first, other, call.Block()); lost != nil && describesError(common) &&
-			!slices.ContainsFunc(args, func(arg ssa.Value) bool { return isError(arg.Type()) && sameError(arg, lost) }) {
+			!slices.ContainsFunc(args, func(arg ssa.Value) bool { return describes(arg, lost) }) {
 			c.reportNilUse(fn, call, first, other, "the message then contains no cause, and the error that is not nil is not in it")
 			return
 		}
 	}
+}
+
+// describes reports whether arg is the error err, or the result of a call that gets err, such as
+// err.Error().
+func describes(arg, err ssa.Value) bool {
+	if call, ok := arg.(*ssa.Call); ok {
+		return slices.ContainsFunc(append([]ssa.Value{call.Call.Value}, call.Call.Args...), func(v ssa.Value) bool {
+			return isError(v.Type()) && sameError(v, err)
+		})
+	}
+	return isError(arg.Type()) && sameError(arg, err)
 }
 
 // nilAt returns the check that shows that err is nil in block b. If err is nil only on the path
@@ -102,7 +113,7 @@ func otherError(first *ssa.If, other, b *ssa.BasicBlock) ssa.Value {
 }
 
 // argsOf returns the arguments of call. The elements of a variadic argument are arguments too.
-// An error in an argument of type any has the type error in the result.
+// The result has the value of an argument before its conversion to an interface such as any.
 func argsOf(call *ssa.CallCommon) []ssa.Value {
 	args := slices.Clone(call.Args)
 	if call.Signature().Variadic() && len(args) > 0 {
@@ -113,33 +124,48 @@ func argsOf(call *ssa.CallCommon) []ssa.Value {
 		}
 	}
 	for i, arg := range args {
-		if change, ok := arg.(*ssa.ChangeInterface); ok {
-			args[i] = change.X
+		switch x := arg.(type) {
+		case *ssa.ChangeInterface:
+			args[i] = x.X
+		case *ssa.MakeInterface:
+			args[i] = x.X
 		}
 	}
 	return args
 }
 
-// elementsOf returns the elements of the array literal that slice refers to. The compiler
-// makes one store for each element, in the order of the elements.
+// elementsOf returns the elements of the array that slice refers to. It returns nil if they are not
+// known, for example because the slice has only a part of the array.
 func elementsOf(slice *ssa.Slice) []ssa.Value {
 	array, ok := slice.X.(*ssa.Alloc)
-	if !ok {
+	if !ok || slice.Low != nil || slice.High != nil || slice.Max != nil {
 		return nil
 	}
-	var elements []ssa.Value
+	elements := make(map[int64]ssa.Value)
 	for _, ref := range *array.Referrers() {
 		element, ok := ref.(*ssa.IndexAddr)
 		if !ok {
 			continue
 		}
+		index, ok := element.Index.(*ssa.Const)
+		if !ok {
+			return nil
+		}
 		for _, ref := range *element.Referrers() {
-			if store, ok := ref.(*ssa.Store); ok {
-				elements = append(elements, store.Val)
+			store, ok := ref.(*ssa.Store)
+			if !ok || store.Addr != element || elements[index.Int64()] != nil {
+				return nil
 			}
+			elements[index.Int64()] = store.Val
 		}
 	}
-	return elements
+	list := make([]ssa.Value, len(elements))
+	for i := range list {
+		if list[i] = elements[int64(i)]; list[i] == nil {
+			return nil
+		}
+	}
+	return list
 }
 
 // verb matches a verb of a format string, with its flags, width, and precision.

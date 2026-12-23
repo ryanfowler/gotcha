@@ -103,6 +103,15 @@ func BadBoth(path string) error {
 	return nil
 }
 
+// GoodSameFlag tells the caller about the failure with its first result.
+func GoodSameFlag(url string) (bool, error) {
+	resp, err := http.Get(url)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		return false, err
+	}
+	return true, nil
+}
+
 func GoodSameCondition(url string) (*http.Response, error) {
 	resp, err := http.Get(url)
 	if err != nil || resp.StatusCode == http.StatusNotFound {

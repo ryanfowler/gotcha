@@ -207,6 +207,18 @@ func GoodOther(names []string) (err error) {
 	return err
 }
 
+func BadFiles(paths []string) (n int, _ error) {
+	var err error
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			break
+		}
+		n += len(data)
+	}
+	return n, err // want "err is always nil here"
+}
+
 type reader struct{}
 
 func (reader) ReadLine() (string, error) { return "", io.EOF }

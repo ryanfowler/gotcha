@@ -183,10 +183,13 @@ func (c *checker) lostErrors(fn ast.Node) (lost []lostError, returned map[token.
 // error such as io.EOF at the end.
 var readName = regexp.MustCompile(`^(Read|Recv|Receive|Next|Decode|Token|F?[sS]can)`)
 
+// readsAllName matches the names of functions that read a complete object. Their errors are failures.
+var readsAllName = regexp.MustCompile(`(File|All|Dir|Config|Request|Response)$`)
+
 // readsNext reports whether call reads the next part of some data.
 func readsNext(call *ast.CallExpr) bool {
 	fun, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
-	return ok && readName.MatchString(fun.Sel.Name)
+	return ok && readName.MatchString(fun.Sel.Name) && !readsAllName.MatchString(fun.Sel.Name)
 }
 
 func loopBody(loop ast.Node) *ast.BlockStmt {

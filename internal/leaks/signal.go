@@ -185,7 +185,7 @@ func addsItself(start *ssa.Go, done ssa.CallInstruction) bool {
 	group := groupOf(done.Common().Args[0], nil)
 	adds := slices.ContainsFunc(done.Parent().Blocks, func(b *ssa.BasicBlock) bool {
 		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
-			return (addsTo(instr, group) || calleeAddsTo(instr, group)) && engine.Dominates(instr, done)
+			return addsTo(instr, group) && engine.Dominates(instr, done)
 		})
 	})
 	if !adds {
@@ -207,25 +207,31 @@ func addBefore(instr ssa.Instruction, group any) ssa.Instruction {
 	return nil
 }
 
-// addsTo reports whether instr calls Add for the group.
+// addsTo reports whether instr calls Add for the group, or a function that calls Add for it. The
+// name of a variable is not known in the called function, so there the group must be a field.
 func addsTo(instr ssa.Instruction, group any) bool {
 	call, ok := instr.(*ssa.Call)
-	return ok && isWaitGroupCall(&call.Call, "Add") && groupOf(call.Call.Args[0], nil) == group
+	if !ok {
+		return false
+	}
+	if callsAdd(call, group) {
+		return true
+	}
+	callee := call.Call.StaticCallee()
+	if _, variable := group.(ssa.Value); variable || callee == nil {
+		return false
+	}
+	return slices.ContainsFunc(callee.Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			inner, ok := instr.(*ssa.Call)
+			return ok && callsAdd(inner, group)
+		})
+	})
 }
 
-// calleeAddsTo reports whether instr calls a function that itself calls Add for the group, if the
-// group is a field.
-func calleeAddsTo(instr ssa.Instruction, group any) bool {
-	call, ok := instr.(*ssa.Call)
-	if !ok || call.Call.StaticCallee() == nil {
-		return false
-	}
-	if _, variable := group.(ssa.Value); variable {
-		return false
-	}
-	return slices.ContainsFunc(call.Call.StaticCallee().Blocks, func(b *ssa.BasicBlock) bool {
-		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool { return addsTo(instr, group) })
-	})
+// callsAdd reports whether call is a call of Add for the group.
+func callsAdd(call *ssa.Call, group any) bool {
+	return isWaitGroupCall(&call.Call, "Add") && groupOf(call.Call.Args[0], nil) == group
 }
 
 // groupOf returns a key for the WaitGroup that addr points to: the field, or the

@@ -2,6 +2,7 @@ package leaks
 
 import (
 	"fmt"
+	"go/constant"
 	"go/types"
 	"slices"
 	"strings"
@@ -40,8 +41,8 @@ type bufferedWriter struct {
 	// deferred is a deferred call of Close or Flush, or nil.
 	deferred ssa.Instruction
 	writes   []ssa.Instruction
-	// boundary is true if the function takes the boundary of a multipart.Writer. It can then
-	// write the last boundary itself, for example to send a large file between two buffers.
+	// boundary is true if the function writes a boundary of a multipart.Writer itself, for example
+	// to send a large file between two buffers.
 	boundary bool
 }
 
@@ -167,7 +168,7 @@ func (w *bufferedWriter) trace(writer ssa.Value, depth int) bool {
 				case on == v && name == "Reset": // the writer now fills a different buffer
 					return false
 				case on == v:
-					w.boundary = w.boundary || name == "Boundary"
+					w.boundary = w.boundary || name == "Boundary" && makesBoundary(x)
 					if !slices.Contains(notWrites, name) {
 						w.writes = append(w.writes, x)
 					}
@@ -199,6 +200,19 @@ func (w *bufferedWriter) trace(writer ssa.Value, depth int) bool {
 	}
 	// If the function has the deferred call, it does not expect that other code ends the writer.
 	return !unknown || w.deferred != nil
+}
+
+// makesBoundary reports whether the code puts "--" before the boundary that call gives. This is the
+// form of a boundary in the data, but not in the header Content-Type.
+func makesBoundary(call ssa.CallInstruction) bool {
+	return call.Value() != nil && slices.ContainsFunc(*call.Value().Referrers(), func(ref ssa.Instruction) bool {
+		sum, ok := ref.(*ssa.BinOp)
+		if !ok {
+			return false
+		}
+		before, ok := sum.X.(*ssa.Const)
+		return ok && before.Value != nil && strings.HasSuffix(constant.StringVal(before.Value), "--")
+	})
 }
 
 // copiesDirectly reports whether a call copies data to the buffer, and keeps no data in the

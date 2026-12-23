@@ -80,6 +80,71 @@ func GoodBoth(path string) error {
 	return f.Close()
 }
 
+func GoodText(path string) error {
+	_, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	if _, err2 := os.Stat(path); err2 != nil {
+		return fmt.Errorf("stat: %s (open: %v)", err2.Error(), err)
+	}
+	return nil
+}
+
+func GoodArray(path string) error {
+	_, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	if path == "a" {
+		var a [2]any
+		a[1] = err
+		a[0] = errors.New("a")
+		return fmt.Errorf("%w: %v", a[:]...)
+	}
+	var b [2]any
+	b[0] = err
+	b[1] = errors.New("b")
+	return fmt.Errorf("%w", b[1:]...)
+}
+
+func BadSecond(path string) error {
+	_, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	if _, err2 := os.Stat(path); err2 != nil {
+		return fmt.Errorf("%w: %w", err2, err) // want "the text of the new error then contains"
+	}
+	return nil
+}
+
+type entry struct{}
+
+func (entry) WithError(err error) entry { return entry{} }
+func (entry) Info(args ...any)          {}
+
+func BadField(e entry, path string) {
+	_, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	if _, err2 := os.Stat(path); err2 != nil {
+		e.WithError(err).Info("stat") // want "the message then contains no cause"
+	}
+}
+
+// GoodCaptured can have an error from the closure.
+func GoodCaptured(path string) error {
+	_, err := os.Open(path)
+	run := func() { err = os.Remove(path) }
+	if err != nil {
+		return err
+	}
+	run()
+	return fmt.Errorf("remove: %w", err)
+}
+
 // GoodValue tells the reader that there is no error.
 func GoodValue(url string) error {
 	resp, err := http.Get(url)
