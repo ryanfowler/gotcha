@@ -1,0 +1,224 @@
+package leaks
+
+import (
+	"fmt"
+	"go/token"
+	"regexp"
+	"slices"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// A removal moves each later element of a slice one place to the front. A loop that continues with
+// the next index thus does not examine the element after the removed one:
+//
+//	for i, s := range sessions {
+//		if s.expired() {
+//			sessions = append(sessions[:i], sessions[i+1:]...)
+//		}
+//	}
+//
+// The range statement also computes the length only one time, so the next removal near the end
+// panics.
+
+// indexLoop is a loop that goes through a slice from its start.
+type indexLoop struct {
+	header *ssa.BasicBlock
+	body   map[*ssa.BasicBlock]bool
+	list   ssa.Value // the slice whose length ends the loop
+	// ranges is true if the loop computes the length one time, before its first iteration.
+	ranges bool
+}
+
+// checkRemovals reports the loops that remove the current element of their slice and then continue
+// with the next index.
+func (c *checker) checkRemovals() {
+	for _, fn := range c.prog.Funcs {
+		if c.skip(fn.Pos()) {
+			continue
+		}
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				call, ok := instr.(*ssa.Call)
+				if !ok || unreachableBlock(b) {
+					continue
+				}
+				list, index := removed(&call.Call)
+				if list == nil {
+					continue
+				}
+				loop := loopOf(index)
+				if loop != nil && loop.body[b] && loop.replaces(call, list) && loop.continues(call) && !loop.looksForOne(call) {
+					c.reportRemoval(fn, call, loop)
+				}
+			}
+		}
+	}
+}
+
+// removed returns the slice and the index if call gives the slice without the element at the index.
+func removed(call *ssa.CallCommon) (list, index ssa.Value) {
+	next := func(v, index ssa.Value) bool {
+		add, ok := v.(*ssa.BinOp)
+		if !ok || add.Op != token.ADD || add.X != index {
+			return false
+		}
+		n, ok := constantLen(add.Y)
+		return ok && n == 1
+	}
+	if isBuiltin(call, "append") && len(call.Args) == 2 {
+		before, ok := call.Args[0].(*ssa.Slice)
+		after, ok2 := call.Args[1].(*ssa.Slice)
+		if ok && ok2 && before.Low == nil && before.High != nil && after.High == nil && next(after.Low, before.High) &&
+			(before.X == after.X || pathOf(before.X) == pathOf(after.X)) {
+			return before.X, before.High
+		}
+	}
+	if callee := calleeOf(call); callee != nil && callee.FullName() == "slices.Delete" && next(call.Args[2], call.Args[1]) {
+		return call.Args[0], call.Args[1]
+	}
+	return nil, nil
+}
+
+// loopOf returns the loop in which index goes from the start of a slice to its end in steps of one,
+// or nil.
+func loopOf(index ssa.Value) *indexLoop {
+	phi, _ := index.(*ssa.Phi)
+	if next, ok := index.(*ssa.BinOp); ok {
+		phi, _ = next.X.(*ssa.Phi)
+	}
+	if phi == nil {
+		return nil
+	}
+	loop := &indexLoop{header: phi.Block()}
+	loop.body, _ = engine.NaturalLoop(loop.header)
+	if _, step, ok := counter(index, loop.header, loop.body); !ok || step != 1 || slices.Contains(phi.Edges, ssa.Value(phi)) {
+		return nil // some iterations do not change the index
+	}
+	branch, ok := loop.header.Instrs[len(loop.header.Instrs)-1].(*ssa.If)
+	if !ok {
+		return nil
+	}
+	compare, ok := branch.Cond.(*ssa.BinOp)
+	if !ok || compare.Op != token.LSS || compare.X != index {
+		return nil
+	}
+	length, ok := compare.Y.(*ssa.Call)
+	if !ok || !isBuiltin(&length.Call, "len") {
+		return nil
+	}
+	loop.list = length.Call.Args[0]
+	loop.ranges = !loop.body[length.Block()]
+	return loop
+}
+
+// replaces reports whether the code assigns the result of removal to the variable that holds both
+// list and the slice of the loop.
+func (l *indexLoop) replaces(removal *ssa.Call, list ssa.Value) bool {
+	for _, instr := range l.header.Instrs {
+		variable, ok := instr.(*ssa.Phi)
+		if !ok {
+			break
+		}
+		if (l.list == variable || slices.Contains(variable.Edges, l.list)) && flowsTo(variable, list, nil) && flowsTo(removal, variable, nil) {
+			return true
+		}
+	}
+	load, ok := list.(*ssa.UnOp)
+	if !ok || load.Op != token.MUL || pathOf(l.list) != pathOf(list) {
+		return false
+	}
+	return slices.ContainsFunc(*removal.Referrers(), func(ref ssa.Instruction) bool {
+		store, ok := ref.(*ssa.Store)
+		return ok && (store.Addr == load.X || pathOf(store.Addr) == pathOf(load.X))
+	})
+}
+
+// flowsTo reports whether variable can have the value v, directly or through other phis.
+func flowsTo(v, variable ssa.Value, seen []ssa.Value) bool {
+	if v == variable {
+		return true
+	}
+	return !slices.Contains(seen, v) && slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
+		phi, ok := ref.(*ssa.Phi)
+		return ok && flowsTo(phi, variable, append(seen, v))
+	})
+}
+
+// continues reports whether the loop can start its next iteration after instr.
+func (l *indexLoop) continues(instr ssa.Instruction) bool {
+	return engine.Reaches(instr, l.header.Instrs[0], never, func(_, to *ssa.BasicBlock) bool { return !l.body[to] })
+}
+
+// comparesValues matches the names of functions that compare two values.
+var comparesValues = regexp.MustCompile(`(?i)equal|same|match|compare`)
+
+// looksForOne reports whether the loop does the removal only for an element that is equal to a
+// value from outside of the loop, such as a name. Usually, only one element has this value, so the
+// loop removes only one. A constant is different: many elements can have the same state.
+func (l *indexLoop) looksForOne(removal *ssa.Call) bool {
+	found := false
+	engine.Conditions(removal, func(branch *ssa.If, holds bool) {
+		if !l.body[branch.Block()] || branch.Block() == l.header {
+			return
+		}
+		var compared []ssa.Value
+		switch cond := branch.Cond.(type) {
+		case *ssa.BinOp:
+			if cond.Op == token.EQL && holds || cond.Op == token.NEQ && !holds {
+				compared = []ssa.Value{cond.X, cond.Y}
+			}
+		case *ssa.Call:
+			if callee := calleeOf(&cond.Call); callee != nil && comparesValues.MatchString(callee.Name()) {
+				compared = cond.Call.Args
+				if cond.Call.IsInvoke() {
+					compared = append(compared[:len(compared):len(compared)], cond.Call.Value)
+				}
+			}
+		}
+		found = found || slices.ContainsFunc(compared, func(v ssa.Value) bool {
+			_, constant := v.(*ssa.Const)
+			return !constant && !l.varies(v, nil)
+		})
+	})
+	return found
+}
+
+// varies reports whether v can have a different value in each iteration.
+func (l *indexLoop) varies(v ssa.Value, seen []ssa.Value) bool {
+	if variable, ok := v.(*ssa.Alloc); ok {
+		return slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
+			store, ok := ref.(*ssa.Store)
+			return ok && store.Addr == variable && l.body[store.Block()]
+		})
+	}
+	instr, ok := v.(ssa.Instruction)
+	if !ok || !l.body[instr.Block()] || slices.Contains(seen, v) {
+		return false
+	}
+	switch v.(type) {
+	case *ssa.Phi, *ssa.Next:
+		return true
+	}
+	return slices.ContainsFunc(instr.Operands(nil), func(operand *ssa.Value) bool {
+		return *operand != nil && l.varies(*operand, append(seen, v))
+	})
+}
+
+func (c *checker) reportRemoval(fn *ssa.Function, removal *ssa.Call, loop *indexLoop) {
+	header := loop.header.Instrs[len(loop.header.Instrs)-1].(*ssa.If).Cond.Pos()
+	effect := "the loop continues with the next index, so it does not examine the element after the removed one"
+	if loop.ranges {
+		effect += "; the loop also uses the length from before the removal, so a later removal can panic"
+	}
+	evidence := []report.Evidence{{Pos: removal.Pos(), Label: "the code removes the current element, and the loop continues", Kind: report.StepConflict}}
+	if header.IsValid() {
+		evidence = slices.Insert(evidence, 0, report.Evidence{Pos: header, Label: "the loop goes through the slice here"})
+	}
+	c.emit(fn, report.RuleRemovalInLoop, removal.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+		"a loop removes elements from the slice that it reads",
+		fmt.Sprintf("this code removes an element from the slice that the loop reads, and %s; use slices.DeleteFunc, or make a new slice with the elements to keep", effect), evidence)
+}

@@ -80,7 +80,7 @@ func (c *checker) checkWaitBeforeReceive(fn *ssa.Function, mc *ssa.MakeChan) {
 				}
 				return engine.MayPrecede(a.start, b.start, mc) || engine.MayPrecede(b.start, a.start, mc)
 			})
-			if sends > room {
+			if sends > room && (sends < manySends || room < enoughRoom) {
 				c.reportWaitBeforeReceive(fn, mc, last, wait, room)
 				return
 			}
@@ -356,6 +356,10 @@ func onlyOne(branch *ssa.If, holds bool) bool {
 
 // manySends is a number of sends that has no known limit.
 const manySends = 1 << 20
+
+// enoughRoom is a number of places in a channel that the author chose for all the values, if their
+// number is not known.
+const enoughRoom = 10
 
 // values returns the largest number of values that the goroutines of one start statement send
 // before wait.

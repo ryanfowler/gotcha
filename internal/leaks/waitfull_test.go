@@ -615,6 +615,17 @@ func BadTwoLoops(a, b chan struct{}) error {
 	return <-errs
 }
 
+// GoodEnoughRoom has a channel with room for more values than the author expects.
+func GoodEnoughRoom(items []string) error {
+	var wg sync.WaitGroup
+	errs := make(chan error, 16)
+	for _, item := range items {
+		wg.Go(func() { errs <- work(item) })
+	}
+	wg.Wait()
+	return <-errs
+}
+
 func GoodMap() error {
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
