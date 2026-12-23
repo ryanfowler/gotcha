@@ -17,8 +17,8 @@ code near zero.
   `unchecked-iteration-error`, `unchecked-commit-error`, `stale-error-check`,
   `nil-error-return`, `short-read`, `wait-before-read`, `lost-once-error`, `missing-signal`,
   `use-after-cancel`, `request-use-after-return`, `wait-with-lock`, `nil-error-use`, `use-after-error`,
-  `missing-truncate`, `outside-transaction`, and `spin-after-done` also run by default. The other
-  opt-in rules stay opt-in.
+  `missing-truncate`, `outside-transaction`, `spin-after-done`, and `unflushed-writer` also run by
+  default. The other opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -711,7 +711,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Nineteen more rules now also run by default:
+Twenty more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -855,6 +855,15 @@ Nineteen more rules now also run by default:
   a new stream (kubeskoop, 2), a different case that stops the loop a short time later (moby,
   VictoriaMetrics, aidea-server), and a channel that the package makes and never closes (Valhalla
   and servicecomb-service-center, 3).
+- `unflushed-writer`: the code reads a buffer before the writer that fills it is complete, as in
+  `defer zw.Close()` and then `return buf.Bytes()`. On 57 projects of a code search, it has 54 findings
+  in 49 projects, and none is in correct code. 26 of them lose data of a gzip, zip, CSV, zlib, or
+  multipart writer. Examples are the diagnostics archive of pyroscope, ais-etl of NVIDIA, and 1120x of
+  moov-io. The other 28 give a tar archive without its end. Many programs accept such an archive, so the
+  effect is often small. The first versions also reported correct code, and each pattern got
+  a correction: `return &buf` after `defer zw.Close()`, where the deferred call runs before the caller
+  reads the buffer (about 25 findings), code that writes the last boundary of a multipart message
+  itself (suno2api-go), and a function such as `closeq(w)` that gets any value (resty).
 
 `self-deadlock` now also reports a lock that the next iteration of a loop acquires while it is
 held: a deferred `Unlock` in the loop, or a `continue` before `Unlock`. A syntax scan of the
@@ -904,14 +913,6 @@ These rules of this work are opt-in:
   contain a similar pattern, and 108 of them gave a result. After corrections, it has 6
   findings, and all are real defects (2 in clickhouse-backup, and 1 each in go-hass-agent,
   venus, kubernetes, and Tangentry of the sixteenth first run). The same analysis now also finds more calls for `shutdown-without-wait`.
-- `unflushed-writer`: the code reads a buffer before the writer that fills it is complete, as in
-  `defer zw.Close()` and then `return buf.Bytes()`. A code search and the earlier first runs gave
-  6 real defects in 4 projects (rack, jenkins-cli, opensecurity, go-nopain). The first version also
-  reported `return &buf` after `defer zw.Close()`. That code is correct: the deferred call runs
-  before the caller reads the buffer. An earlier review counted three such findings (apko, one-mcp,
-  aidea-server) as real defects by mistake, and the code search gave about 23 more. The rule now
-  ignores this pattern, and also code that writes the last boundary of a multipart message itself
-  (suno2api-go).
 - `shadowed-error`: a function returns an error variable that is always nil, and an inner variable
   with the same name keeps the failure. The corpus has no such finding. On the first unseen
   projects it has 2 findings that are real defects (cloudsword, admiral). 2 findings in oneshot
