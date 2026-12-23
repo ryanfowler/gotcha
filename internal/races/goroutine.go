@@ -1148,7 +1148,7 @@ func (c *checker) racesWithStarter(s *summary, g spawn, x, y access) silence {
 	if sameOnce(g.once, y.once) && g.at != y.at {
 		return silentClaim // another call of Do runs the code of y, or g does not start
 	}
-	if y.runsWithout(g) || c.restarts(s, g, x, y) || c.onlyBefore(s, g, y) || c.runsOnce(g, y) {
+	if y.runsWithout(g) || c.restarts(s, g, x, y) || c.onlyBefore(s, g, y) || onlyUnset(g, y) || c.runsOnce(g, y) {
 		return silentClaim
 	}
 	// Can an event after x be seen before y?
@@ -1221,6 +1221,86 @@ func (c *checker) onlyBefore(s *summary, g spawn, y access) bool {
 	return found
 }
 
+// onlyUnset reports whether y runs only while a local variable is nil, and the
+// function gives the variable an object before it starts the goroutine g:
+//
+//	var results chan int
+//	if len(jobs) > 0 {
+//		results = make(chan int)
+//		go func() { results <- work() }()
+//	}
+//	if results == nil {
+//		results = make(chan int) // does not run after the start of g
+//	}
+func onlyUnset(g spawn, y access) bool {
+	if y.deferred != nil {
+		return false
+	}
+	found := false
+	engine.Conditions(y.at, func(branch *ssa.If, holds bool) {
+		cmp, ok := branch.Cond.(*ssa.BinOp)
+		if found || !ok || !(cmp.Op == token.EQL && holds || cmp.Op == token.NEQ && !holds) {
+			return
+		}
+		load, ok := cmp.X.(*ssa.UnOp)
+		if null, isConst := cmp.Y.(*ssa.Const); !ok || !isLoad(load) || !isConst || !null.IsNil() {
+			return
+		}
+		variable, ok := load.X.(*ssa.Alloc)
+		found = ok && !remade(variable) && slices.ContainsFunc(objectStores(variable), func(set *ssa.Store) bool {
+			return engine.Dominates(set, g.at)
+		})
+	})
+	return found
+}
+
+// objectStores returns the stores to a local variable if each of them gives it a new
+// object, so that the variable is not nil again after the first one. It returns nil if
+// other code can change the variable.
+func objectStores(variable *ssa.Alloc) []*ssa.Store {
+	var sets []*ssa.Store
+	for _, ref := range *variable.Referrers() {
+		switch x := ref.(type) {
+		case *ssa.UnOp, *ssa.DebugRef:
+		case *ssa.Store:
+			if x.Addr != variable || !isNewObject(x.Val) {
+				return nil
+			}
+			sets = append(sets, x)
+		case *ssa.MakeClosure:
+			for i, bound := range x.Bindings {
+				if bound == variable && !onlyLoaded(x.Fn.(*ssa.Function).FreeVars[i]) {
+					return nil
+				}
+			}
+		default:
+			return nil
+		}
+	}
+	return sets
+}
+
+// isNewObject reports whether v is an object that the function makes: it is not nil.
+func isNewObject(v ssa.Value) bool {
+	switch v.(type) {
+	case *ssa.MakeChan, *ssa.MakeMap, *ssa.MakeSlice, *ssa.MakeClosure, *ssa.Alloc:
+		return true
+	}
+	return false
+}
+
+// onlyLoaded reports whether a closure only reads the variable that it captures.
+func onlyLoaded(variable *ssa.FreeVar) bool {
+	for _, ref := range *variable.Referrers() {
+		switch ref.(type) {
+		case *ssa.UnOp, *ssa.DebugRef:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // runsOnce reports whether a flag permits only one run of y and of the start of g:
 //
 //	for range ticker.C {
@@ -1265,7 +1345,12 @@ func (c *checker) runsOnce(g spawn, y access) bool {
 // oneObject reports whether l is the same variable in each iteration of a loop.
 func oneObject(l engine.Location) bool {
 	birth := l.Birth()
-	return !strings.Contains(l.Path, "[") && (birth == nil || !engine.Reaches(birth, birth, func(ssa.Instruction) bool { return false }, nil))
+	return !strings.Contains(l.Path, "[") && (birth == nil || !remade(birth))
+}
+
+// remade reports whether each iteration of a loop makes a new variable at birth.
+func remade(birth ssa.Instruction) bool {
+	return engine.Reaches(birth, birth, func(ssa.Instruction) bool { return false }, nil)
 }
 
 func isFalse(v ssa.Value) bool {

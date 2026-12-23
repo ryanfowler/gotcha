@@ -43,7 +43,7 @@ func (c *checker) checkSpins() {
 				continue
 			}
 			for _, succ := range b.Succs {
-				if e, ok := endSeen(b, succ); ok {
+				if e, ok := endSeen(b, succ); ok && !c.staysOpen(e.source) {
 					c.checkSpin(fn, succ, e)
 				}
 			}

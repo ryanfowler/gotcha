@@ -90,12 +90,15 @@ func Dial(network, addr string, config *ClientConfig) (*Client, error) { return 
 `,
 		"github.com/rabbitmq/amqp091-go/amqp.go": `package amqp091
 
+import "time"
+
 type Connection struct{}
 type Channel struct{}
 
 func Dial(url string) (*Connection, error)            { return nil, nil }
 func (c *Connection) Channel() (*Channel, error)      { return nil, nil }
 func (c *Connection) Close() error                    { return nil }
+func (c *Connection) CloseDeadline(t time.Time) error { return nil }
 func (c *Connection) Ping() error                     { return nil }
 func (c *Channel) Publish(name string) error          { return nil }
 func (c *Channel) Close() error                       { return nil }
@@ -111,6 +114,8 @@ func (e *Entry) Error(args ...any)        {}
 		"p/broker.go": `package p
 
 import (
+	"time"
+
 	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/sirupsen/logrus"
 )
@@ -124,6 +129,18 @@ func GoodChannelOfConnection(url string) error {
 	defer conn.Close()
 	_, err = conn.Channel()
 	return err
+}
+
+func GoodCloseDeadline(url string) (*amqp.Connection, error) {
+	conn, err := amqp.Dial(url)
+	if err != nil {
+		return nil, err
+	}
+	if err := conn.Ping(); err != nil {
+		conn.CloseDeadline(time.Now())
+		return nil, err
+	}
+	return conn, nil
 }
 
 func GoodChannelCloseWithArgument(url string) (err error) {

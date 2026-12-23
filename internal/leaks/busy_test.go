@@ -28,6 +28,12 @@ func BadDefault(done chan bool, jobs chan int) {
 	}
 }
 
+func GoodAfterFault() {
+	_ = *(*byte)(nil) // stops the program
+	for {
+	}
+}
+
 func BadDefaultContinue(ctx context.Context, jobs chan int) {
 	for ctx.Err() == nil {
 		select { // want "if no case is ready"

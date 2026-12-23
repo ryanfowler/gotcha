@@ -128,13 +128,20 @@ func (a *acquisition) addUnknown(instr ssa.Instruction, scope *phiScope) {
 	a.unknowns = append(a.unknowns, ownedAction{instr: instr, scope: scope})
 }
 
-// requiresError reports whether a test stops at the call if a gave no error, as in
+// requiresError reports whether a test fails at the call if a gave no error, as in
 //
 //	require.Error(t, err)
+//
+// The functions of package assert do not stop the test. But a leak in a test that failed is
+// of no interest.
 func (a *acquisition) requiresError(call *ssa.Call) bool {
 	callee := call.Call.StaticCallee()
-	if a.err == nil || callee == nil || callee.Object() == nil || callee.Object().Pkg() == nil ||
-		callee.Object().Pkg().Path() != "github.com/stretchr/testify/require" {
+	if a.err == nil || callee == nil || callee.Object() == nil || callee.Object().Pkg() == nil {
+		return false
+	}
+	switch callee.Object().Pkg().Path() {
+	case "github.com/stretchr/testify/require", "github.com/stretchr/testify/assert":
+	default:
 		return false
 	}
 	switch strings.TrimSuffix(callee.Name(), "f") {
@@ -801,36 +808,42 @@ func initialPhiMasks(call *ssa.Call, startPred, startBlock *ssa.BasicBlock, scop
 	return masks, false
 }
 
-// endlessEdges returns the edges that end a loop over a channel that no code closes: the
-// channel of a ticker, or a channel in a field that only this package can use. The
+// endlessEdges returns the edges that end a loop over a channel that no code closes. The
 // program does not take these edges.
 func (c *checker) endlessEdges(fn *ssa.Function) []edge {
 	var edges []edge
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			receive, ok := instr.(*ssa.UnOp)
-			if !ok || receive.Op != token.ARROW || !receive.CommaOk {
-				continue
-			}
-			switch ch := receive.X.(type) {
-			case *ssa.Call:
-				if callee := ch.Call.StaticCallee(); callee != nil && callee.RelString(nil) == "time.Tick" {
-					edges = append(edges, closedEdges(receive)...)
-				}
-			case *ssa.UnOp:
-				field, ok := ch.X.(*ssa.FieldAddr)
-				if !ok {
-					continue
-				}
-				variable, ok := engine.FieldVar(field)
-				if types.TypeString(field.X.Type(), nil) == "*time.Ticker" ||
-					ok && !variable.Exported() && variable.Pkg() == c.pass.Pkg && !c.closes(ch.Type()) {
-					edges = append(edges, closedEdges(receive)...)
-				}
+			if ok && receive.Op == token.ARROW && receive.CommaOk && c.staysOpen(receive.X) {
+				edges = append(edges, closedEdges(receive)...)
 			}
 		}
 	}
 	return edges
+}
+
+// staysOpen reports whether no code closes the channel ch: it is the channel of a timer or
+// of a ticker, or it is in a field that only this package can use, and the package closes
+// no such channel. It returns false for a value that is not a channel.
+func (c *checker) staysOpen(ch ssa.Value) bool {
+	switch ch := ch.(type) {
+	case *ssa.Call:
+		callee := ch.Call.StaticCallee()
+		return callee != nil && (callee.RelString(nil) == "time.Tick" || callee.RelString(nil) == "time.After")
+	case *ssa.UnOp:
+		field, ok := ch.X.(*ssa.FieldAddr)
+		if !ok {
+			return false
+		}
+		switch types.TypeString(field.X.Type(), nil) {
+		case "*time.Ticker", "*time.Timer":
+			return true
+		}
+		variable, ok := engine.FieldVar(field)
+		return ok && !variable.Exported() && variable.Pkg() == c.pass.Pkg && !c.closes(ch.Type())
+	}
+	return false
 }
 
 // closes reports whether the package closes a channel with the elements of t, or gives

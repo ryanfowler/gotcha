@@ -495,3 +495,120 @@ func After(in []int) {
 	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
 	analysistest.Run(t, dir, diagOnly(a), "p")
 }
+
+// TestSetVariableBeforeStart checks a store to a local variable that runs only if the
+// variable is nil. The variable is not nil after the start of the goroutines.
+func TestSetVariableBeforeStart(t *testing.T) {
+	src := func(name, set, reset, want string) string {
+		return `
+func ` + name + `(jobs, stored []int) (sum int) {
+	var results chan int
+	if len(jobs) > 0 {
+		` + set + `
+		for _, n := range jobs {
+			go func() { results <- n }()
+		}
+	}
+	` + reset + `
+	if len(stored) > 0 {
+		if results == nil {
+			results = make(chan int, len(stored))` + want + `
+		}
+		for _, n := range stored {
+			go func() { results <- n }()
+		}
+	}
+	for range len(jobs) + len(stored) {
+		sum += <-results
+	}
+	return sum
+}
+`
+	}
+	const want = " // want \"results is written\""
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": "package p\n\nfunc open() chan int { return nil }\n" + `
+// Each iteration has a new variable, which is nil again.
+func Remade(jobs []int, last *int) {
+	for _, n := range jobs {
+			var results chan int
+			if n > 0 {
+				results = make(chan int, 1)
+				go func() { results <- *last }()
+			}
+			if results == nil {
+				*last = n // want "last is written"
+			}
+	}
+}
+` +
+			src("Once", "results = make(chan int, len(jobs))", "", "") +
+			src("Reset", "results = make(chan int, len(jobs))", "if len(jobs) > 9 {\n\t\tresults = nil // want \"results is written\"\n\t}", "") +
+			src("Unknown", "results = open()", "", want),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
+	analysistest.Run(t, dir, diagOnly(a), "p")
+}
+
+// TestStoppedTimer checks a timer that the code stops directly after the call that
+// makes it. A later call of Reset starts it.
+func TestStoppedTimer(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"p/p.go": `package p
+
+import "time"
+
+type client struct {
+	limit time.Duration
+	timer *time.Timer
+
+	dial  func()
+}
+
+func (c *client) connect() {
+	c.dial()
+	c.timer.Reset(c.limit)
+}
+
+func Good(limit time.Duration, dial func()) *client {
+	c := &client{limit: limit}
+	c.timer = time.AfterFunc(c.limit, func() { c.connect() })
+	c.timer.Stop()
+	c.dial = dial
+	return c
+}
+
+func BadOther(limit time.Duration, dial func(), other *time.Timer) *client {
+	c := &client{limit: limit}
+	c.timer = time.AfterFunc(c.limit, func() { c.connect() }) // want "c.timer is written"
+	other.Stop()
+	c.dial = dial // want "c.dial is written"
+	return c
+}
+
+// BadSameField stops the timer in the same field of a different object.
+func BadSameField(limit time.Duration, dial func(), other *client) *client {
+	c := &client{limit: limit}
+	c.timer = time.AfterFunc(c.limit, func() { c.connect() }) // want "c.timer is written"
+	other.timer.Stop()
+	c.dial = dial // want "c.dial is written"
+	return c
+}
+
+func Bad(limit time.Duration, dial func()) *client {
+	c := &client{limit: limit}
+	c.timer = time.AfterFunc(c.limit, func() { c.connect() }) // want "c.timer is written"
+	c.dial = dial // want "c.dial is written"
+	return c
+}
+`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
+	analysistest.Run(t, dir, diagOnly(a), "p")
+}

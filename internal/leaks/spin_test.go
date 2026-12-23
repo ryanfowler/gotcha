@@ -99,6 +99,38 @@ func BadClosedReceive(jobs chan int) {
 	}
 }
 
+// Correct: no code closes the channel of a ticker or of a timer.
+func GoodTicker(ticker *time.Ticker, timer *time.Timer, jobs chan int) {
+	for {
+		select {
+		case _, ok := <-ticker.C:
+			if ok {
+				work(1)
+			}
+		case _, ok := <-timer.C:
+			if ok {
+				work(2)
+			}
+		}
+	}
+}
+
+type queue struct{ names, open chan string }
+
+func newQueue() *queue { return &queue{make(chan string), make(chan string)} }
+
+func (q *queue) add(name string) { q.names <- name }
+
+// Correct: only this package can use the channel, and it does not close it.
+func (q *queue) GoodRun() {
+	for {
+		name, ok := <-q.names
+		if ok {
+			work(len(name))
+		}
+	}
+}
+
 // Correct: the select statement does not use the channel again.
 func GoodClosedNil(quit chan int, jobs chan int) {
 	for {
