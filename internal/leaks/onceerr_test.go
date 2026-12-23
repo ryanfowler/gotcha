@@ -79,6 +79,41 @@ func (c *cache) GoodNil() (*os.File, error) {
 	return c.file, err
 }
 
+func (c *cache) GoodField() (*os.File, error) {
+	var err error
+	c.once.Do(func() {
+		c.file, err = os.Open("a")
+		c.err = err
+	})
+	if nil != c.err {
+		return nil, c.err
+	}
+	return c.file, err
+}
+
+func GoodInit(path string) error {
+	var err error
+	once.Do(func() {
+		shared, err = os.Open(path)
+	})
+	if shared == nil {
+		return errors.New("not ready")
+	}
+	return err
+}
+
+func GoodDeferred() (file *os.File, err error) {
+	defer func() {
+		if shared == nil {
+			err = errors.New("failed")
+		}
+	}()
+	once.Do(func() {
+		shared, err = os.Open("a")
+	})
+	return shared, err
+}
+
 // GoodClose does nothing the second time.
 func (c *cache) GoodClose() error {
 	var err error

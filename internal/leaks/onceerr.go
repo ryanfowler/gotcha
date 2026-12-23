@@ -41,7 +41,7 @@ func (c *checker) checkOnceErrors() {
 
 // endsWork matches the names of functions such as Close. By convention, the second call of such
 // a function does nothing and gives no error.
-var endsWork = regexp.MustCompile(`(?i)(close|stop|shutdown|release|teardown|cancel|clean|destroy|kill|free|unlock|finish|wait|abort|terminate|disconnect|flush|write)`)
+var endsWork = regexp.MustCompile(`(?i)(close|stop|shutdown|release|teardown|cancel|clean|destroy|kill|free|unlock|finish|wait|abort|terminate|disconnect|flush)`)
 
 func (c *checker) checkOnce(fn *ssa.Function, do *ssa.Call) {
 	callee := do.Call.StaticCallee()
@@ -53,13 +53,16 @@ func (c *checker) checkOnce(fn *ssa.Function, do *ssa.Call) {
 		return
 	}
 	run := first.Fn.(*ssa.Function)
+	if testsShared(fn, run) {
+		return
+	}
 	_, isGlobal := engine.ObjectRoot(do.Call.Args[0]).(*ssa.Global)
 	for i, captured := range first.Bindings {
 		variable, ok := captured.(*ssa.Alloc)
 		if !ok {
 			continue
 		}
-		stored := storeTo(run, run.FreeVars[i])
+		stored := storeTo(run.FreeVars[i])
 		if stored == nil {
 			continue
 		}
@@ -70,24 +73,33 @@ func (c *checker) checkOnce(fn *ssa.Function, do *ssa.Call) {
 			continue
 		}
 		ret := returnOf(fn, do, variable)
-		if ret == nil {
+		if ret == nil || otherWriter(variable, first) {
 			continue
 		}
-		if len(ret.Results) == 1 && isGlobal || c.returnsShared(ret, run) {
+		if len(ret.Results) == 1 && isGlobal || returnsShared(ret, run) {
 			c.reportOnce(fn, do, stored, ret)
 			return
 		}
 	}
 }
 
-// storeTo returns a store of fn to addr, or nil.
-func storeTo(fn *ssa.Function, addr ssa.Value) *ssa.Store {
+// storeTo returns a store to addr of a value that is not nil. It returns nil if there is none.
+func storeTo(addr ssa.Value) *ssa.Store {
 	for _, ref := range *addr.Referrers() {
-		if store, ok := ref.(*ssa.Store); ok && store.Addr == addr {
+		if store, ok := ref.(*ssa.Store); ok && store.Addr == addr && !isNilConst(store.Val) {
 			return store
 		}
 	}
 	return nil
+}
+
+// otherWriter reports whether a closure other than first can change the variable, such as a
+// deferred closure that sets the error.
+func otherWriter(variable *ssa.Alloc, first *ssa.MakeClosure) bool {
+	return slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
+		closure, ok := ref.(*ssa.MakeClosure)
+		return ok && closure != first && !onlyReads(closure, variable)
+	})
 }
 
 // returnOf returns the statement that returns the error in variable after the call do. It
@@ -115,14 +127,11 @@ func returnOf(fn *ssa.Function, do *ssa.Call, variable *ssa.Alloc) *ssa.Return {
 }
 
 // returnsShared reports whether ret also returns a variable that the closure run sets, and that
-// all callers share. The function must not compare the variable with nil.
-func (c *checker) returnsShared(ret *ssa.Return, run *ssa.Function) bool {
+// all callers share.
+func returnsShared(ret *ssa.Return, run *ssa.Function) bool {
 	for i := range len(ret.Results) - 1 {
 		load, ok := engine.ReturnedValue(ret, i).(*ssa.UnOp)
-		if !ok || load.Op != token.MUL || !isShared(load.X) {
-			continue
-		}
-		if setsSame(run, load.X) && !comparesNil(ret.Parent(), load.X) {
+		if ok && load.Op == token.MUL && isShared(load.X) && setsSame(run, load.X) {
 			return true
 		}
 	}
@@ -149,17 +158,20 @@ func setsSame(run *ssa.Function, addr ssa.Value) bool {
 	})
 }
 
-// comparesNil reports whether fn compares the variable at addr with nil.
-func comparesNil(fn *ssa.Function, addr ssa.Value) bool {
+// testsShared reports whether a condition of fn examines a shared variable that the closure run
+// sets. The function can then tell later callers about the failure.
+func testsShared(fn, run *ssa.Function) bool {
+	examines := func(v ssa.Value) bool {
+		load, ok := v.(*ssa.UnOp)
+		return ok && load.Op == token.MUL && isShared(load.X) && setsSame(run, load.X)
+	}
 	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
-		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
-			cmp, ok := instr.(*ssa.BinOp)
-			if !ok || !isNilConst(cmp.Y) {
-				return false
-			}
-			load, ok := cmp.X.(*ssa.UnOp)
-			return ok && load.Op == token.MUL && sameField(load.X, addr)
-		})
+		branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
+		if !ok {
+			return false
+		}
+		f, _ := factOf(branch.Cond, true)
+		return examines(f.x) || examines(f.y)
 	})
 }
 
