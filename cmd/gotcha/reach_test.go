@@ -1547,6 +1547,27 @@ func (p *Part) UseEnv() { if p.Env == nil { p.Env = new(int) } }
 type Whole struct{ Part Part }
 
 func NewWhole() *Whole { return &Whole{} }
+
+// Outside is a type of which only other packages make objects.
+type Outside struct{ Env, Other *int }
+
+func (o *Outside) UseEnv()   { if o.Env == nil { o.Env = new(int) } }
+func (o *Outside) UseOther() { if o.Other == nil { o.Other = new(int) } }
+
+// Loaded has a value from the start, but the lazy write can store nil.
+type Loaded struct{ Env *int }
+
+func load() (*int, error) { return nil, nil }
+
+func NewLoaded() (*Loaded, error) {
+	env, err := load()
+	if err != nil {
+		return nil, err
+	}
+	return &Loaded{Env: env}, nil
+}
+
+func (l *Loaded) UseEnv() { if l.Env == nil { l.Env, _ = load() } }
 `,
 		"main.go": `package main
 
@@ -1557,7 +1578,8 @@ import (
 )
 
 func main() {
-	s := &server{store.New(nil), &store.Open{}, store.NewReset(), store.NewPart(), store.NewWhole()}
+	loaded, _ := store.NewLoaded()
+	s := &server{store.New(nil), &store.Open{}, store.NewReset(), store.NewPart(), store.NewWhole(), &store.Outside{Env: new(int)}, loaded}
 	s.r.Env = nil
 	http.HandleFunc("/", s.handle)
 	http.ListenAndServe("localhost:0", nil)
@@ -1569,6 +1591,8 @@ type server struct {
 	r *store.Reset
 	p *store.Part
 	w *store.Whole
+	e *store.Outside
+	l *store.Loaded
 }
 
 func (s *server) handle(http.ResponseWriter, *http.Request) {
@@ -1580,10 +1604,13 @@ func (s *server) handle(http.ResponseWriter, *http.Request) {
 	s.r.UseEnv()
 	s.p.UseEnv()
 	s.w.Part.UseEnv()
+	s.e.UseEnv()
+	s.e.UseOther()
+	s.l.UseEnv()
 }
 `,
 	})
-	checkSymbols(t, "lazy-init-race", "(*Store).UseLate", "(*Store).UseNever", "(*Open).UseEnv", "(*Reset).UseEnv", "(*Part).UseEnv")
+	checkSymbols(t, "lazy-init-race", "(*Store).UseLate", "(*Store).UseNever", "(*Open).UseEnv", "(*Reset).UseEnv", "(*Part).UseEnv", "(*Outside).UseOther")
 }
 
 // TestLazyInitAfterSetup tests a check for nil of a field that the setup code sets.

@@ -52,8 +52,12 @@ type Summary struct {
 	// Package is the path of the package of Data.
 	Package string  `json:"package"`
 	Data    []datum `json:"data,omitempty"`
-	// Bare holds the types of other packages of which this package makes objects.
+	// Bare holds the types of other packages of which this package makes objects without
+	// values, and their fields that this package leaves or sets to nil.
 	Bare []string `json:"bare,omitempty"`
+	// Made holds the types of which this package makes objects with values in some fields: those
+	// of other packages, and those of the fields in Data.
+	Made []string `json:"made,omitempty"`
 }
 
 // entry is a function that a server runs for each request, or a goroutine that
@@ -190,7 +194,15 @@ func summarize(res *lockset.Result, files []*ast.File) *Summary {
 		return s.Summary
 	}
 	s.Data = s.data.result()
-	s.Bare = s.data.births.foreign()
+	births := s.data.births
+	s.Bare, s.Made = births.foreign(births.bare), births.foreign(births.made)
+	for _, d := range s.Data {
+		for _, u := range d.Uses {
+			if owner := ownerOf(u.Filled); births.made[owner] && !slices.Contains(s.Made, owner) {
+				s.Made = append(s.Made, owner)
+			}
+		}
+	}
 	s.Values = sorted(s.values)
 	return s.Summary
 }

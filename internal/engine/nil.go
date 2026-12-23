@@ -28,6 +28,9 @@ func neverNil(v ssa.Value, at ssa.Instruction, depth int) bool {
 		}
 		return !slices.ContainsFunc(x.Edges, func(edge ssa.Value) bool { return !neverNil(edge, at, depth+1) })
 	case *ssa.UnOp:
+		if g, ok := x.X.(*ssa.Global); ok {
+			return x.Op == token.MUL && g.Pkg != nil && g.Pkg.Pkg.Path() == "os" // such as os.Stderr
+		}
 		// A variable that a function literal reads.
 		variable, ok := x.X.(*ssa.Alloc)
 		if !ok || x.Op != token.MUL || depth == maxNilDepth {

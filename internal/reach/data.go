@@ -48,9 +48,9 @@ type use struct {
 	Again bool `json:"g,omitempty"`
 	// Lazy is true for a write that occurs only if a variable has no value yet.
 	Lazy bool `json:"z,omitempty"`
-	// Filled is a field that is nil when the use runs, but that has a value in each
-	// object that the package makes. The use does not run if no other package makes
-	// an object without this value; see births.
+	// Filled is a field that is nil when the use runs, but the package makes no object
+	// without a value in this field. The use does not run if this is true for all packages, and
+	// one of them makes objects; see births.
 	Filled string `json:"v,omitempty"`
 	File   string `json:"file"`
 	Line   int    `json:"l"`
@@ -142,7 +142,7 @@ func (d *data) result() []datum {
 		})
 		for i := range d.byName[name].Uses {
 			u := &d.byName[name].Uses[i]
-			if j := slices.IndexFunc(u.unset, d.births.fills); j >= 0 {
+			if j := slices.IndexFunc(u.unset, d.births.canFill); j >= 0 {
 				u.Filled = u.unset[j]
 			}
 		}
