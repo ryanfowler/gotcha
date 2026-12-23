@@ -111,6 +111,16 @@ func BadCopy(w http.ResponseWriter, resp *http.Response) {
 	maps.Copy(w.Header(), resp.Header) // want "these headers"
 }
 
+func prepare(w http.ResponseWriter) error { return nil }
+
+func BadEarlierFailure(w http.ResponseWriter) {
+	err := prepare(w)
+	w.WriteHeader(http.StatusOK)
+	if err != nil {
+		w.Header().Set("X-Error", "1") // want "the client does not get this header"
+	}
+}
+
 func BadCookie(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", http.StatusFound)
 	http.SetCookie(w, &http.Cookie{Name: "a"}) // want "this cookie"

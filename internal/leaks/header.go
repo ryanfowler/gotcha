@@ -35,7 +35,7 @@ type headerChange struct {
 // the response.
 func (c *checker) checkLateHeaders() {
 	// One function can announce the trailers, and a different one can set them.
-	if slices.ContainsFunc(c.prog.Funcs, usesTrailers) {
+	if slices.ContainsFunc(c.prog.Funcs, func(fn *ssa.Function) bool { return !c.skip(fn.Pos()) && usesTrailers(fn) }) {
 		return
 	}
 	for _, fn := range c.prog.Funcs {
@@ -143,7 +143,7 @@ func headerChangeOf(instr ssa.Instruction) (headerChange, bool) {
 // context of gin or of echo. It returns nil if h is a different value.
 func headerOwner(h ssa.Value) ssa.Value {
 	call, ok := origin(h).(*ssa.Call)
-	if !ok || calleeOf(&call.Call) == nil || calleeOf(&call.Call).Name() != "Header" {
+	if !ok || !isNamed(&call.Call, "Header") {
 		return nil
 	}
 	writer := origin(receiverOf(&call.Call))
@@ -155,7 +155,7 @@ func headerOwner(h ssa.Value) ssa.Value {
 			return origin(field.X)
 		}
 	}
-	if made, ok := writer.(*ssa.Call); ok { // c.Response().Header() of echo
+	if made, ok := writer.(*ssa.Call); ok && isNamed(&made.Call, "Response") { // c.Response().Header() of echo
 		if context := receiverOf(&made.Call); context != nil && isEchoContext(context.Type()) {
 			return origin(context)
 		}
@@ -166,6 +166,12 @@ func headerOwner(h ssa.Value) ssa.Value {
 	return nil
 }
 
+// isNamed reports whether a call runs a function or a method with this name.
+func isNamed(call *ssa.CallCommon, name string) bool {
+	callee := calleeOf(call)
+	return callee != nil && callee.Name() == name
+}
+
 // afterFailure reports whether the change runs only if a call that sends the response, or a
 // part of it, returned an error. The call possibly sent nothing, or the code cannot tell the
 // client about the failure in a better way.
@@ -174,7 +180,7 @@ func (c *checker) afterFailure(h headerChange, sent ssa.Instruction) bool {
 		if len(b.Preds) != 1 {
 			continue
 		}
-		if failed, ok := failedCall(b.Preds[0], b).(*ssa.Call); ok {
+		if failed, ok := failedCall(b.Preds[0], b).(*ssa.Call); ok && (failed == sent || engine.Dominates(sent, failed)) {
 			if slices.ContainsFunc(failed.Call.Args, func(arg ssa.Value) bool { return sameOrigin(origin(arg), h.to) }) {
 				return true
 			}

@@ -2,7 +2,9 @@ package leaks
 
 import (
 	"fmt"
+	"go/token"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -81,7 +83,9 @@ func (p *outputPipe) follow(v ssa.Value) {
 		case *ssa.ChangeInterface:
 			p.follow(x)
 		case *ssa.UnOp:
-			p.follow(x) // a load of the variable
+			if x.Op == token.MUL { // a load of the variable
+				p.follow(x)
+			}
 		case *ssa.Store:
 			if cell, ok := x.Addr.(*ssa.Alloc); ok && x.Val == v {
 				p.follow(cell)
@@ -90,7 +94,7 @@ func (p *outputPipe) follow(v ssa.Value) {
 			// bufio.NewReader, bufio.NewScanner, io.TeeReader, and similar functions
 			callee := calleeOf(&x.Call)
 			if callee != nil && callee.Signature().Recv() == nil && callee.Pkg() != nil && slices.Contains([]string{"bufio", "io"}, callee.Pkg().Path()) &&
-				(callee.Name() == "TeeReader" || callee.Name() == "LimitReader" || len(callee.Name()) > 3 && callee.Name()[:3] == "New") {
+				(callee.Name() == "TeeReader" || callee.Name() == "LimitReader" || strings.HasPrefix(callee.Name(), "New")) {
 				p.follow(x)
 			}
 		}
@@ -134,6 +138,9 @@ func (p *outputPipe) waitAfter(fn *ssa.Function, start *ssa.Go) *ssa.Call {
 		for _, instr := range b.Instrs {
 			if !engine.MayPrecede(start, instr, p.made) {
 				continue
+			}
+			if _, ok := instr.(*ssa.Defer); ok {
+				continue // it runs after a wait in the body
 			}
 			call, ok := instr.(*ssa.Call)
 			switch {

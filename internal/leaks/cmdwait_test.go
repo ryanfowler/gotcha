@@ -72,6 +72,19 @@ func BadLateGroup(cmd *exec.Cmd) {
 	wg.Wait()
 }
 
+func BadDeferredGroup(cmd *exec.Cmd) error {
+	var wg sync.WaitGroup
+	out, _ := cmd.StdoutPipe()
+	cmd.Start()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		print(out)
+	}()
+	defer wg.Wait()
+	return cmd.Wait() // want "Wait closes the pipe"
+}
+
 type process struct {
 	cmd *exec.Cmd
 }
