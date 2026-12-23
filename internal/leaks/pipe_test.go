@@ -137,6 +137,21 @@ func GoodHelper(name string) io.Reader {
 	return pr
 }
 
+// GoodReader starts the reader after the return.
+func GoodReader(name string) {
+	pr, pw := io.Pipe()
+	go func() {
+		f, err := os.Open(name)
+		if err != nil {
+			return
+		}
+		defer f.Close()
+		go io.Copy(os.Stdout, pr)
+		io.Copy(pw, f)
+		pw.Close()
+	}()
+}
+
 // GoodOther closes the pipe in the function that starts the goroutine.
 func GoodOther(name string, done chan bool) io.Reader {
 	pr, pw := io.Pipe()

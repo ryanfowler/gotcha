@@ -73,7 +73,7 @@ func (c *checker) checkPipe(fn *ssa.Function, pipe *ssa.Call) {
 		}
 		start = g
 	}
-	if start == nil {
+	if start == nil || !usedOutside(reader, start) {
 		return
 	}
 	body := start.Call.StaticCallee()
@@ -100,6 +100,23 @@ func (c *checker) checkPipe(fn *ssa.Function, pipe *ssa.Call) {
 			{Pos: start.Pos(), Label: "the goroutine that writes to the pipe starts here"},
 			{Pos: end, Label: "the goroutine can end here", Kind: report.StepConflict},
 		})
+}
+
+// usedOutside reports whether code other than the goroutine that start starts uses v. If only the
+// goroutine has the reader of its pipe, nothing reads before the goroutine passes it on.
+func usedOutside(v ssa.Value, start *ssa.Go) bool {
+	return slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
+		store, ok := ref.(*ssa.Store)
+		if !ok {
+			_, debug := ref.(*ssa.DebugRef)
+			return !debug && ref != start
+		}
+		cell, ok := store.Addr.(*ssa.Alloc)
+		return !ok || slices.ContainsFunc(*cell.Referrers(), func(ref ssa.Instruction) bool {
+			_, debug := ref.(*ssa.DebugRef)
+			return ref != store && !debug && goStatementOf(ref) != start
+		})
+	})
 }
 
 // goStatementOf returns the go statement that instr belongs to: the statement itself, or the
