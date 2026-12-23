@@ -82,6 +82,7 @@ const (
 	RuleUnclosedPipe        = "unclosed-pipe"
 	RuleDrainedReader       = "drained-reader"
 	RuleWaitBeforeReceive   = "wait-before-receive"
+	RuleAtomicCheck         = "atomic-check-then-set"
 	RuleOverwrittenElement  = "overwritten-element"
 	RuleRemovalInLoop       = "removal-in-loop"
 	RuleTypedNil            = "typed-nil-error"
@@ -330,6 +331,9 @@ var Rules = []RuleInfo{
 	{RuleOverwrittenElement, ModuleLeaks, SeverityError,
 		"Kept element that the next iteration overwrites",
 		"The loop adds a pointer or a slice to a collection, or sends it on a channel, but each iteration uses the same memory: a variable that the code declares before the loop, a buffer that the loop fills again, or the buffer of a bufio.Scanner. The next iteration overwrites this memory, so all the kept elements show the last value, or a mix of values. Declare the variable inside the loop, or make a copy, for example with bytes.Clone.", OnRequest},
+	{RuleAtomicCheck, ModuleLeaks, SeverityError,
+		"Check and change of an atomic flag in two steps",
+		"The code loads an atomic flag, and then sets it with a separate store. Each step is atomic, but the two steps together are not: two goroutines can both load the old value before one of them stores the new one. Both then do the work that must run only one time. A second close of a channel panics, and a second goroutine does the same work again. Use CompareAndSwap, which does the check and the change in one step, or a sync.Once.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},
