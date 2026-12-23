@@ -48,7 +48,7 @@ func (c *checker) checkNilErrors() {
 				continue
 			}
 			if first := nilSince(err, b); first != nil {
-				if pos, sign := failureSign(b, first); sign != "" {
+				if pos, sign := failureSign(b, err, first); sign != "" {
 					c.reportNilError(fn, ret, first, pos, sign)
 				}
 			}
@@ -94,8 +94,9 @@ func changesAfterReturn(ret *ssa.Return) bool {
 
 // failureSign looks for a sign that the code of block b runs because of a failure, and returns
 // its position and a text for it. first is the check that shows that the error is nil. It
-// returns "" if there is no sign, or if the function returns directly because of first.
-func failureSign(b *ssa.BasicBlock, first *ssa.If) (token.Pos, string) {
+// returns "" if there is no sign, if the function returns directly because of first, or if b
+// never runs because it needs an error that is not nil; see checkStaleErrors.
+func failureSign(b *ssa.BasicBlock, err ssa.Value, first *ssa.If) (token.Pos, string) {
 	var logged ssa.CallInstruction
 	for ; ; b = b.Preds[0] {
 		for _, instr := range b.Instrs {
@@ -114,6 +115,9 @@ func failureSign(b *ssa.BasicBlock, first *ssa.If) (token.Pos, string) {
 			return token.NoPos, ""
 		}
 		f, _ := factAfter(from, b)
+		if f.isNilCheck() && sameError(f.x, err) {
+			return token.NoPos, ""
+		}
 		if f.isFailure() {
 			return branch.Cond.Pos(), "the function finds a failure here"
 		}

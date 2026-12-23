@@ -146,6 +146,19 @@ func GoodDeferred(url string) (err error) {
 	return nil
 }
 
+// GoodStale has a check that is always false. The rule stale-error-check reports it.
+func GoodStale(path string) error {
+	err := os.Remove(path)
+	if err != nil {
+		return err
+	}
+	os.Remove(path + ".old")
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
 func GoodJoined(url string) error {
 	resp, err := http.Get(url)
 	if err != nil {
