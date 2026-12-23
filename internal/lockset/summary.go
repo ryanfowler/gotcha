@@ -1312,7 +1312,12 @@ func (a *pkgAnalysis) collectAffected(fn *ssa.Function, lock engine.LockKey, see
 	}
 }
 
+// inTestFile reports whether fn is test code: it is in a test file, or its name tells that
+// only tests call it, as SetClockForTest.
 func (a *pkgAnalysis) inTestFile(fn *ssa.Function) bool {
+	if name := engine.Frame(fn).Name(); strings.HasSuffix(name, "ForTest") || strings.HasSuffix(name, "ForTests") || strings.HasSuffix(name, "ForTesting") {
+		return true
+	}
 	f := a.pass.Fset.File(fn.Pos())
 	return f != nil && strings.HasSuffix(f.Name(), "_test.go")
 }

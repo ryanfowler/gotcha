@@ -28,6 +28,8 @@ const LEAK_RULES = [
   "use-after-cancel",
   "ended-context",
   "reply-after-error",
+  "header-after-reply",
+  "wait-before-read",
   "spin-after-done",
   "busy-wait",
   "outside-transaction",

@@ -41,7 +41,7 @@ type mover func(engine.Location) (engine.Location, bool)
 // that starts g.
 func (c *checker) useBeforeStore(s *summary, g spawn, y access) (access, bool) {
 	t := c.storedTimer(g, y)
-	if t == nil || t.startsAgain(y) || t.ctx != nil && !canBeDone(t.ctx) {
+	if t == nil || t.startsAgain(y) || t.isLong() || t.ctx != nil && !canBeDone(t.ctx) {
 		return access{}, false
 	}
 	call := g.at.(*ssa.Call)

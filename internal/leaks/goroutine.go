@@ -349,7 +349,9 @@ func reachesWithFewerReceives(
 	type state struct {
 		block *ssa.BasicBlock
 		recvs int
+		phis  phiFacts
 	}
+	tested := testedPhis(mc.Parent())
 	visited := make(map[state]bool)
 	queue := []state{{block: mc.Block(), recvs: 0}}
 	visited[queue[0]] = true
@@ -390,7 +392,13 @@ func reachesWithFewerReceives(
 		if dead {
 			continue
 		}
+		answer := func(f fact) (holds, known bool) { return f.answer(cur.phis, tested) }
 		for _, succ := range cur.block.Succs {
+			if f, ok := factAfter(cur.block, succ); ok {
+				if holds, known := answer(f); known && holds != f.holds {
+					continue // the path set a variable that excludes this branch
+				}
+			}
 			nextRecvs := recvs
 			if recvEdges[cfgEdge{from: cur.block, to: succ}] {
 				nextRecvs++
@@ -398,7 +406,7 @@ func reachesWithFewerReceives(
 					continue
 				}
 			}
-			next := state{block: succ, recvs: nextRecvs}
+			next := state{succ, nextRecvs, enter(cur.phis, tested, edge{cur.block, succ}, answer)}
 			if !visited[next] {
 				visited[next] = true
 				queue = append(queue, next)

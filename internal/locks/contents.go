@@ -623,6 +623,8 @@ func deref(t types.Type) types.Type {
 //	q.init() // if q.ch == nil { q.ch = make(chan int) }
 //	q.mu.Unlock()
 //	q.ch <- 1
+//
+// The setter can also take the lock itself.
 func (r *runner) setBefore(s *structStats, f *fieldStats, a *access, g guardID) bool {
 	if a.touch.Kind == accessWrite || !a.touch.BaseOK || f.v.Exported() && s.obj.Exported() ||
 		r.structHasWholeStore(s.obj.Type()) || r.addressTaken(f.v) {
@@ -642,16 +644,20 @@ func (r *runner) setBefore(s *structStats, f *fieldStats, a *access, g guardID) 
 	if setter == nil || setter.Parent() != nil {
 		return false
 	}
-	fi := r.funcInfo[a.touch.Fn]
-	if fi == nil {
+	fi, own := r.funcInfo[a.touch.Fn], r.funcInfo[setter]
+	if fi == nil || own == nil {
 		return false
 	}
+	takesLock := len(own.Entry.Locks) == 0 && len(own.Entry.Maybe) == 0
 	for _, site := range fi.Calls {
 		if site.Async || site.Instr.Common().StaticCallee() != setter || !engine.Dominates(site.Instr, a.touch.At()) {
 			continue
 		}
 		if _, deferred := site.Instr.(*ssa.Defer); deferred {
 			continue
+		}
+		if takesLock && sameReceiver(site, a) {
+			return true
 		}
 		held, _, _ := fi.Entry.Extend(site.Held)
 		for k := range held {
@@ -672,30 +678,60 @@ func (r *runner) setBefore(s *structStats, f *fieldStats, a *access, g guardID) 
 //	}
 //	go d.wait()
 func (r *runner) setBeforeStart(s *structStats, f *fieldStats, a *access, g guardID) bool {
-	if a.touch.Kind == accessWrite || f.v.Exported() && s.obj.Exported() || r.structHasWholeStore(s.obj.Type()) || r.addressTaken(f.v) {
+	store := r.soleStore(s, f, a, g)
+	if store == nil || !r.isSetOnce(store) {
 		return false
 	}
-	var check *ssa.BasicBlock
+	check := store.Block().Idom()
+	return r.startedOnlyBy(a, func(site ssa.Instruction) bool {
+		return site.Parent() == store.Parent() && check.Dominates(site.Block())
+	})
+}
+
+// setByStarter is like setBeforeStart, but the function that starts the goroutines always
+// assigns the field, as a method Start does. The code seldom calls it two times.
+func (r *runner) setByStarter(s *structStats, f *fieldStats, a *access, g guardID) bool {
+	store := r.soleStore(s, f, a, g)
+	return store != nil && r.startedOnlyBy(a, func(site ssa.Instruction) bool {
+		return site.Parent() == store.Parent() && engine.Dominates(store, site)
+	})
+}
+
+// isSetOnce reports whether a store to a field runs only if the field has its zero value.
+func (r *runner) isSetOnce(store *ssa.Store) bool {
+	field, ok := store.Addr.(*ssa.FieldAddr)
+	return ok && onlyIfZero(store, func(fa *ssa.FieldAddr) bool { return fa.X == field.X && fa.Field == field.Field })
+}
+
+// soleStore returns the one store that assigns field f after the construction, if a reads
+// the field and the store holds lock g. It returns nil otherwise.
+func (r *runner) soleStore(s *structStats, f *fieldStats, a *access, g guardID) *ssa.Store {
+	if a.touch.Kind == accessWrite || f.v.Exported() && s.obj.Exported() || r.structHasWholeStore(s.obj.Type()) || r.addressTaken(f.v) {
+		return nil
+	}
+	var sole *ssa.Store
 	for _, o := range f.accesses {
 		t := o.touch
 		if t.Kind != accessWrite || t.Contents || t.Private || t.InTest && !r.cfg.IncludeTests {
 			continue
 		}
 		store, ok := t.At().(*ssa.Store)
-		if _, holds := o.guards[g]; !ok || !holds || check != nil ||
-			!onlyIfZero(store, func(fa *ssa.FieldAddr) bool { return fa.X == t.Addr.X && fa.Field == t.Addr.Field }) {
-			return false
+		if _, holds := o.guards[g]; !ok || !holds || sole != nil {
+			return nil
 		}
-		check = store.Block().Idom()
+		sole = store
 	}
-	if check == nil {
-		return false
-	}
+	return sole
+}
+
+// startedOnlyBy reports whether only goroutines run access a, and isStart accepts each
+// instruction that starts one of them.
+func (r *runner) startedOnlyBy(a *access, isStart func(ssa.Instruction) bool) bool {
 	sched := r.schedule()
 	runs := sched.roots(a.touch.At(), anyRoot)
 	return len(runs) > 0 && !slices.ContainsFunc(runs, func(run root) bool {
 		return !run.started || slices.ContainsFunc(sched.starts[run.fn], func(site *lockset.CallSite) bool {
-			return site.Caller != check.Parent() || !check.Dominates(site.Instr.Block())
+			return !isStart(site.Instr)
 		})
 	})
 }
@@ -717,8 +753,12 @@ func setsNil(t *lockset.Touch) bool {
 	if !ok || !t.BaseOK || t.Base.ParamIdx != 0 || t.Base.FieldPath != "" || t.Base.IsGlobal() {
 		return false
 	}
-	switch store.Val.(type) {
+	switch x := store.Val.(type) {
 	case *ssa.MakeChan, *ssa.MakeMap, *ssa.Alloc:
+	case *ssa.Slice: // make([]byte, 10)
+		if size, ok := x.High.(*ssa.Const); !ok || size.Int64() == 0 {
+			return false
+		}
 	default:
 		return false
 	}

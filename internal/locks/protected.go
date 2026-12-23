@@ -1376,7 +1376,13 @@ func onlyIfZero(at ssa.Instruction, isField func(*ssa.FieldAddr) bool) (once boo
 		if !ok || !isZero(zero) {
 			return
 		}
-		if load, ok := cmp.X.(*ssa.UnOp); ok && load.Op == token.MUL {
+		x := cmp.X
+		if call, ok := x.(*ssa.Call); ok { // len(s.id) == 0
+			if b, ok := call.Call.Value.(*ssa.Builtin); ok && b.Name() == "len" {
+				x = call.Call.Args[0]
+			}
+		}
+		if load, ok := x.(*ssa.UnOp); ok && load.Op == token.MUL {
 			if fa, ok := load.X.(*ssa.FieldAddr); ok {
 				once = once || isField(fa)
 			}

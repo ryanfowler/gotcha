@@ -388,14 +388,6 @@
         "why": "AddStaticRoute (endpoint_info.go:316) is called only by drivers inside d.Join (remote, overlay, ipvlan), so the caller holds sb.joinLeaveMu. populateNetworkResourcesOS (sandbox_linux.go:376) runs from sbJoin or SetKey under the same joinLeaveMu."
       },
       {
-        "rule": "unlocked-access-outlier",
-        "file": "daemon/logger/loggerutils/queue.go",
-        "symbol": "(*MessageQueue).Enqueue:MessageQueue.closed",
-        "code": "case <-q.closed:",
-        "wrong": true,
-        "why": "init (queue.go:59) writes closed only while it is nil, and the field never changes after that. Enqueue calls init under mu (queue.go:77-78) before it reads closed at queue.go:100, so the unlock orders every write before the read."
-      },
-      {
         "rule": "protected-data",
         "file": "daemon/pkg/plugin/backend_linux.go",
         "symbol": "(*Manager).List:plugin.Store.plugins[*]",
@@ -525,26 +517,10 @@
       {
         "rule": "unlocked-access-outlier",
         "file": "scrape/manager.go",
-        "symbol": "(*Manager).ApplyConfig:Manager.scrapeFailureLoggers",
-        "code": "if l, ok := m.scrapeFailureLoggers[cfg.ScrapeFailureLogFile]; ok {",
-        "wrong": true,
-        "why": "ApplyConfig holds mtxScrape for its whole body (manager.go:370-371) and writes scrapeFailureLoggers at manager.go:407 before it starts the goroutines. The go statement orders that write before the read at manager.go:450, and other writers must wait for mtxScrape, which ApplyConfig keeps until after wg.Wait."
-      },
-      {
-        "rule": "unlocked-access-outlier",
-        "file": "scrape/manager.go",
         "symbol": "(*Manager).ApplyConfig:scrapePool.config",
         "code": "if !reflect.DeepEqual(sp.config, cfg) {",
         "wrong": true,
         "why": "Only sp.reload writes sp.config (scrape.go:344), and only the ApplyConfig goroutine for that pool calls reload, at manager.go:456, while mtxScrape is held. The read at manager.go:455 is in that same goroutine, and other goroutines only read config."
-      },
-      {
-        "rule": "unlocked-access-outlier",
-        "file": "storage/remote/queue_manager.go",
-        "symbol": "(*shards).runShard:shards.done",
-        "code": "close(s.done)",
-        "wrong": true,
-        "why": "start writes s.done under mtx (queue_manager.go:1884) before it starts the runShard goroutines, and the go statement orders it before the read at queue_manager.go:2128. The next start runs only after stop receives from the closed s.done (queue_manager.go:1916/1923), so close happens before that rewrite."
       },
       {
         "rule": "unlocked-access-outlier",
@@ -938,14 +914,6 @@
         "code": "return len(c.externalPlugins)",
         "wrong": true,
         "why": "Processes (plugin_catalog.go:306) has no production caller. Only tests in vault/external_plugin_test.go call it, so no concurrent production path reaches this unlocked read."
-      },
-      {
-        "rule": "unlocked-access-outlier",
-        "file": "vault/quotas/quotas_rate_limit.go",
-        "symbol": "(*RateLimitQuota).purgeBlockedClients:RateLimitQuota.closePurgeBlockedCh",
-        "code": "case <-rlq.closePurgeBlockedCh:",
-        "wrong": true,
-        "why": "initialize creates closePurgeBlockedCh under lock and before go purgeBlockedClients (quotas_rate_limit.go:231-232), so the go statement orders the write before the read at line 266. A new write needs purgeBlocked to be false, and the old goroutine sets it false under lock only after its last read of the channel."
       },
       {
         "rule": "unlocked-access-outlier",

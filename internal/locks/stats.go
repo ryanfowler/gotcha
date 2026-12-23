@@ -1930,7 +1930,7 @@ func (r *runner) reportAfterUnlock(s *structStats, f *fieldStats, a *access, wri
 		if len(fieldWrites) != writes {
 			continue
 		}
-		if r.isBeforeUseOutlier(a, g) || r.wgWaitDominates(a, g) {
+		if r.isBeforeUseOutlier(a, g) || r.wgWaitDominates(a, g) || r.setBefore(s, f, a, g) || r.setByStarter(s, f, a, g) {
 			continue
 		}
 		var relPos token.Pos
@@ -2158,7 +2158,9 @@ func (r *runner) reportUnlocked(s *structStats, f *fieldStats, a *access, applic
 	if locked != nil {
 		rule = report.RuleUnlockedFieldAccess
 	} else if r.isBeforeUseOutlier(a, ig.guard) || r.wgWaitDominates(a, ig.guard) || r.safePointeeOnlyRead(s, f, a) || r.isPoolPutReset(a) ||
-		r.loadsReference(s, f, a, ig.guard) || r.onlyReceives(s, f, a, ig.guard) || r.setBefore(s, f, a, ig.guard) || r.startsUse(s, f, a) {
+		r.loadsReference(s, f, a, ig.guard) || r.onlyReceives(s, f, a, ig.guard) || r.setBefore(s, f, a, ig.guard) || r.startsUse(s, f, a) ||
+		r.isConfigured(s, f, ig.guard) || a.touch.Kind == accessWrite && isSetter(a.touch.Fn) && returnsReceiver(a.touch.Fn) ||
+		r.setByStarter(s, f, a, ig.guard) {
 		return
 	}
 	if !r.cfg.wants(rule) {
@@ -2255,7 +2257,7 @@ func (r *runner) reportOutliers() {
 			continue
 		}
 		s := r.structs[hit.touch.Field.TypeName]
-		if s.skip != "" {
+		if s.skip != "" || r.isConfigured(s, hitField, guard) {
 			continue
 		}
 		callee := o.Callee.Name()
