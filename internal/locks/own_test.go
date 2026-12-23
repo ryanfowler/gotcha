@@ -1014,3 +1014,69 @@ func (h *` + typ + `) Len() int {
 	cfg.Rules = map[string]bool{report.RuleUnlockedFieldAccess: true}
 	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
+
+// TestCloseConnection checks a connection whose lock is only for the writers. Every
+// goroutine can close a connection.
+func TestCloseConnection(t *testing.T) {
+	src := func(name, use, want string) string {
+		return `
+type ` + name + ` struct {
+	mu   sync.Mutex
+	Conn *ws.Conn
+}
+
+func New` + name + `(conn *ws.Conn) *` + name + ` {
+	h := &` + name + `{Conn: conn}
+	go h.ping()
+	return h
+}
+
+func (h *` + name + `) ping() {
+	if err := h.Send(nil); err != nil {
+		` + use + ` ` + want + `
+	}
+}
+
+func (h *` + name + `) Send(data []byte) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.Conn.SetWriteDeadline(time.Now())
+	_, err := h.Conn.Write(data)
+	return err
+}
+
+func (h *` + name + `) End() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.Conn.SetWriteDeadline(time.Now())
+	h.Conn.Write(nil)
+}
+`
+	}
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"ws/ws.go": `package ws
+
+import "time"
+
+type Conn struct {
+	limit  time.Time
+	size   int
+	closed bool
+}
+
+func (c *Conn) SetWriteDeadline(t time.Time) error { c.limit = t; return nil }
+func (c *Conn) Write(data []byte) (int, error)     { c.size += len(data); return 0, nil }
+func (c *Conn) Close() error                       { return nil }
+`,
+		"p/p.go": "package p\n\nimport (\n\t\"sync\"\n\t\"time\"\n\t\"ws\"\n)\n" +
+			src("closes", "h.Conn.Close()", "") +
+			src("writes", "h.Conn.Write(nil)", "// want `writes.Conn is (read|written) without holding`"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
+	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+}

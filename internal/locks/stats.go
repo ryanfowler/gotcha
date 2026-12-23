@@ -1284,15 +1284,16 @@ func (r *runner) ownObject(f *fieldStats) bool {
 	return ok && named.Obj().Pkg() == r.pass.Pkg
 }
 
-// safePointeeOnlyRead reports whether a is an unlocked read of a non-exported
+// safePointeeOnlyRead reports whether a is an unlocked read of a
 // pointer field f that is never reassigned after construction (every post-init
 // write is a Pointee mutation of the referenced object and the owning struct
 // has no whole-struct overwrites), and a only uses the loaded pointer for a
 // nil comparison, to access a non-pointer sync-primitive or non-reassigned
-// channel field (such as <-c.entriesExpiryHeap.NotifyCh), or to read from a
-// connection.
+// channel field (such as <-c.entriesExpiryHeap.NotifyCh), to read from a
+// connection, or to close a connection. A different package can assign an
+// exported field, so only the close counts there.
 func (r *runner) safePointeeOnlyRead(s *structStats, f *fieldStats, a *access) bool {
-	if a.touch.Kind == accessWrite || f.v == nil || f.v.Exported() {
+	if a.touch.Kind == accessWrite || f.v == nil {
 		return false
 	}
 	if _, isPtr := f.v.Type().Underlying().(*types.Pointer); !isPtr {
@@ -1315,6 +1316,12 @@ func (r *runner) safePointeeOnlyRead(s *structStats, f *fieldStats, a *access) b
 			continue
 		}
 		used = true
+		if closesConnection(ref, load) {
+			continue
+		}
+		if f.v.Exported() {
+			return false
+		}
 		switch u := ref.(type) {
 		case *ssa.BinOp:
 			if !isNilComparison(u, load) {
@@ -1334,6 +1341,18 @@ func (r *runner) safePointeeOnlyRead(s *structStats, f *fieldStats, a *access) b
 		}
 	}
 	return used
+}
+
+// closesConnection reports whether instr calls the method Close of the connection conn. The
+// lock of a connection is often only for the writers, and all goroutines can close it.
+func closesConnection(instr ssa.Instruction, conn ssa.Value) bool {
+	call, ok := instr.(ssa.CallInstruction)
+	if !ok {
+		return false
+	}
+	callee := call.Common().StaticCallee()
+	return callee != nil && callee.Name() == "Close" && callee.Signature.Recv() != nil && call.Common().Args[0] == conn &&
+		callee.Pkg != nil && callee.Pkg != instr.Parent().Pkg && types.NewMethodSet(conn.Type()).Lookup(nil, "SetWriteDeadline") != nil
 }
 
 // onlyPointeeWrites reports whether f has at least one post-init Pointee write
