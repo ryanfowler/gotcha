@@ -196,9 +196,10 @@ func endsIn(writer ssa.Value, depth int) (ends, ok bool) {
 	return len(inner.ends) > 0 || inner.deferred != nil, ok
 }
 
-// notWrites holds the methods of the writers that give no data to the writer.
+// notWrites holds the methods of the writers that leave no data in the writer. A tar.Writer
+// writes a header directly to the buffer.
 var notWrites = []string{
-	"Available", "AvailableBuffer", "Boundary", "Buffered", "Error", "FormDataContentType", "SetBoundary", "Size",
+	"Available", "AvailableBuffer", "Boundary", "Buffered", "Error", "FormDataContentType", "SetBoundary", "Size", "WriteHeader",
 }
 
 // isWriterOnly reports whether a value of the interface type t has no method that ends the

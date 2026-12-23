@@ -107,6 +107,13 @@ func GoodNoWrite() (string, []byte) {
 	return w.Boundary(), buf.Bytes()
 }
 
+// GoodHeader needs only the header of an archive.
+func GoodHeader(h *tar.Header) []byte {
+	var buf bytes.Buffer
+	tar.NewWriter(&buf).WriteHeader(h)
+	return buf.Bytes()
+}
+
 func writeAll(w *gzip.Writer, data []byte) error {
 	if _, err := w.Write(data); err != nil {
 		return err
