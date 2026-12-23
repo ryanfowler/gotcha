@@ -673,6 +673,13 @@ These rules of this work are opt-in:
   findings in correct code, and each got a correction: a call that makes a new stream
   (kubeskoop, 2), and a different case that stops the loop a short time later (moby,
   VictoriaMetrics, aidea-server).
+- `busy-wait`: a loop waits for a different goroutine and does not pause, for example because
+  the `default` case of a `select` statement is empty. On about 270 projects of the earlier first
+  runs, it has 7 findings in 3 projects, and all are real defects: 5 in murex, and 1 each in lark
+  and vcfanno.
+- `outside-transaction`: code writes through the database while its transaction is open. On about
+  100 projects of the earlier first runs that use transactions, it has 1 finding, a real defect
+  in swiftwave.
 
 ### Rules that the user names
 
