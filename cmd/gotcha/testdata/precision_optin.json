@@ -246,6 +246,13 @@
         "symbol": "(*fakeService).Run",
         "code": "err = f.client.CoreV1().Services(\"default\").Delete(ctx, service.Name, metav1.DeleteOptions{})",
         "why": "The function waits for the end of ctx, and then gives ctx to Delete. The call fails with context.Canceled, which the function ignores, so the service stays in the cluster."
+      },
+      {
+        "rule": "lost-once-error",
+        "file": "cmd/kubeadm/app/util/staticpod/utils.go",
+        "symbol": "GetUsersAndGroups",
+        "code": "usersAndGroupsOnce.Do(func() {",
+        "why": "If AddUsersAndGroups fails, the next caller gets a nil *UsersAndGroups and a nil error."
       }
     ]
   },
