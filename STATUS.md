@@ -989,8 +989,8 @@ These rules of this work are opt-in:
   the next index. It then does not examine the next element, and a later removal can panic. On 79
   projects of a code search, the rule has 10 real defects in 8 projects: 2 in ws117z5/bot, and 1 each in
   aaWAF, hydraide, chengying, webcall, excelize (an old version, in 2 copies), `sortImports` of
-  golang.org/x/tools (in 2 copies), and moby of the local corpus: a plugin with two mounts below `/dev/`
-  can stop the daemon. The first version also reported a loop that looks for one fixed name (excelize,
+  golang.org/x/tools (in 2 copies), and moby of the local corpus: for a plugin with two
+  mounts below `/dev/`, the loop can keep a mount twice, or panic. The first version also reported a loop that looks for one fixed name (excelize,
   tiup). This pattern got a correction.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The corpus has 2 findings, and both are real defects:
