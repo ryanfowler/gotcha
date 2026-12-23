@@ -65,6 +65,7 @@ const (
 	RuleHeaderAfterReply    = "header-after-reply"
 	RuleWaitBeforeRead      = "wait-before-read"
 	RuleIterationError      = "unchecked-iteration-error"
+	RuleCommitError         = "unchecked-commit-error"
 	RuleSpinAfterDone       = "spin-after-done"
 	RuleBusyWait            = "busy-wait"
 	RuleOutsideTransaction  = "outside-transaction"
@@ -245,6 +246,9 @@ var Rules = []RuleInfo{
 	{RuleIterationError, ModuleLeaks, SeverityWarning,
 		"Loop over a result set without a check of its error",
 		"The method Next of a result set gives false after the last row, and also if the connection fails, if the context ends, or if the data is not correct. The code does not call Err after the loop. It then uses a part of the rows as if it had all of them, and there is no sign of the failure. Such a failure can come from a timeout or a canceled request, so it is more frequent under load. A bufio.Scanner also stops at a line that is longer than its limit, 64 KB by default. Examine the result of Err after the loop.", ByDefault},
+	{RuleCommitError, ModuleLeaks, SeverityError,
+		"Commit of a transaction without a check of its error",
+		"The changes of a transaction become permanent only if Commit succeeds. Commit fails if the connection is lost, if the context of the transaction ended, or if the database finds a conflict with a different transaction. The code ignores the error. It then continues as if the database has the changes, but the changes are lost. Examine the error of Commit, and give it to the caller.", OnRequest},
 	{RuleWaitBeforeRead, ModuleLeaks, SeverityError,
 		"Wait for a command before a goroutine has read all its output",
 		"The method Wait of an exec.Cmd closes the pipes of StdoutPipe and StderrPipe when the command ends. A goroutine that still reads such a pipe then gets an error, and the last part of the output is lost. This occurs only sometimes, and more often on a busy computer. First wait for the end of the goroutine, for example with a sync.WaitGroup, and then call Wait. You can also assign a writer to the fields Stdout and Stderr of the command: Wait then waits for all the output.", OnRequest},

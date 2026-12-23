@@ -30,6 +30,7 @@ const LEAK_RULES = [
   "reply-after-error",
   "header-after-reply",
   "unchecked-iteration-error",
+  "unchecked-commit-error",
   "wait-before-read",
   "spin-after-done",
   "busy-wait",
