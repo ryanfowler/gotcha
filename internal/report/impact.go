@@ -222,6 +222,7 @@ var ruleImpacts = map[string]ruleImpact{
 	RuleOverwrittenElement: {ConsequenceWrong, "The loop runs more than one time.", "The loop can add more than one element."},
 	RuleAtomicCheck:        {ConsequenceCrash, "Two goroutines call the function at the same time.", "Two goroutines can call the function at the same time, and they do not hold a lock."},
 	RuleLostFieldWrite:     {ConsequenceWrong, "The code runs.", "The code must change the original, and not only the copy."},
+	RuleLostResult:         {ConsequenceWrong, "The code runs.", "The code needs the effect of the call."},
 	RuleBusyWait:           {ConsequenceLeak, "No other goroutine changed the state yet.", "The code does not want to wait without a pause, as a spin lock does."},
 	RuleOutsideTransaction: {ConsequenceWrong, "The transaction rolls back after the write, or has a lock that the write needs.", "The write is a part of the work of the transaction."},
 	RuleDeferInLoop:        {ConsequenceLeak, "The loop runs many times before the function returns.", "The loop runs many times."},

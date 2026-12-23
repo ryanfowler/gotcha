@@ -1,0 +1,146 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/ryanfowler/gotcha/internal/leaks"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+func TestLostResult(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"github.com/rs/zerolog/zerolog.go": `package zerolog
+
+type Event struct{}
+
+func (e *Event) Err(error) *Event           { return e }
+func (e *Event) Str(key, val string) *Event { return e }
+func (e *Event) Msg(string)                 {}
+func (e *Event) Enabled() bool              { return true }
+
+type Logger struct{}
+
+func (l *Logger) Error() *Event { return &Event{} }
+`,
+		"github.com/Masterminds/squirrel/squirrel.go": `package squirrel
+
+type SelectBuilder struct{ n int }
+
+func (b SelectBuilder) Where(s string) SelectBuilder { return b }
+func (b SelectBuilder) Exec() error                  { return nil }
+`,
+		"p/p.go": `package p
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/Masterminds/squirrel"
+	"github.com/rs/zerolog"
+)
+
+func BadRequest(ctx context.Context, req *http.Request) {
+	req.WithContext(ctx) // want "no code uses the result of WithContext: it gives a new request and does not change the old one"
+	http.DefaultClient.Do(req)
+}
+
+func BadTime(t time.Time) time.Time {
+	t.Add(time.Hour) // want "no code uses the result of Add"
+	return t
+}
+
+func BadText(s string) string {
+	strings.TrimSpace(s) // want "no code uses the result of TrimSpace"
+	return s
+}
+
+func BadSort(list []int) {
+	sort.Reverse(sort.IntSlice(list)) // want "it gives a new order and does not sort"
+}
+
+func BadError(n int) error {
+	if n < 0 {
+		errors.New("negative") // want "it only makes an error"
+	}
+	return nil
+}
+
+func BadLogger(l *slog.Logger) {
+	l.With("a", 1) // want "it gives a new logger"
+	l.Info("x")
+}
+
+func BadEvent(l *zerolog.Logger, err error) {
+	l.Error().Err(err)            // want "no code uses the result of Err: it only makes a log event and does not write it"
+	l.Error().Str("a", "b").Msg("x")
+	l.Error().Enabled()
+}
+
+func BadQuery(b squirrel.SelectBuilder, name string) error {
+	if name != "" {
+		b.Where("name = ?") // want "it gives a new query and does not change the old one"
+	}
+	b.Exec()
+	return b.Exec()
+}
+
+func BadAppend(list []int, n int) {
+	list = append(list, n) // want "no code reads the slice with the new elements after this"
+}
+
+func BadCollect(in []func() error) {
+	var errs []error
+	for _, f := range in {
+		if err := f(); err != nil {
+			errs = append(errs, err) // want "no code reads the slice"
+		}
+	}
+}
+
+func GoodRequest(ctx context.Context, req *http.Request) *http.Request {
+	req = req.WithContext(ctx)
+	return req
+}
+
+func GoodDelete(list []int, i int) {
+	_ = append(list[:i], list[i+1:]...)
+}
+
+func GoodAppend(in []int) int {
+	var out []int
+	for _, x := range in {
+		out = append(out, x)
+	}
+	return len(out)
+}
+
+func GoodDouble(list []int) []int {
+	list = append(list, list...)
+	return list
+}
+
+func GoodCaptured() func() []int {
+	var out []int
+	add := func(n int) { out = append(out, n) }
+	add(1)
+	return func() []int { return out }
+}
+
+type box struct{ list []int }
+
+func (b *box) GoodField(n int) { b.list = append(b.list, n) }
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analysistest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleLostResult: true}}), "p")
+}
