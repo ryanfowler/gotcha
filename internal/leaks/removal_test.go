@@ -97,6 +97,24 @@ func BadGuard(items []item, mode, target string) []item {
 	return items
 }
 
+func GoodFixedName(items []item) []item {
+	for i, it := range items {
+		if it.name == "main" {
+			items = append(items[:i], items[i+1:]...)
+		}
+	}
+	return items
+}
+
+func BadEmptyName(items []item) []item {
+	for i, it := range items {
+		if it.name == "" {
+			items = append(items[:i], items[i+1:]...) // want "a later removal can panic"
+		}
+	}
+	return items
+}
+
 func GoodBreak(items []item) []item {
 	for i, it := range items {
 		if it.old() {

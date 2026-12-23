@@ -2,7 +2,9 @@ package leaks
 
 import (
 	"fmt"
+	"go/constant"
 	"go/token"
+	"go/types"
 	"regexp"
 	"slices"
 
@@ -158,7 +160,8 @@ var comparesValues = regexp.MustCompile(`(?i)equal|same|match|compare`)
 
 // looksForOne reports whether the loop does the removal only for an element that is equal to a
 // value from outside of the loop, such as a name. Usually, only one element has this value, so the
-// loop removes only one. A constant is different: many elements can have the same state.
+// loop removes only one. A constant is different, because many elements can have the same state,
+// except if it is a name.
 func (l *indexLoop) looksForOne(removal *ssa.Call) bool {
 	found := false
 	engine.Conditions(removal, func(branch *ssa.If, holds bool) {
@@ -181,11 +184,35 @@ func (l *indexLoop) looksForOne(removal *ssa.Call) bool {
 		}
 		varies := func(v ssa.Value) bool { return l.varies(v, map[ssa.Value]bool{}) }
 		found = found || slices.ContainsFunc(compared, varies) && slices.ContainsFunc(compared, func(v ssa.Value) bool {
-			_, constant := v.(*ssa.Const)
-			return !constant && !varies(v)
+			if want, ok := v.(*ssa.Const); ok {
+				return isText(want) && !slices.ContainsFunc(compared, isState)
+			}
+			return !varies(v)
 		})
 	})
 	return found
+}
+
+// isText reports whether v is a text that is not empty.
+func isText(v *ssa.Const) bool {
+	return v.Value != nil && v.Value.Kind() == constant.String && constant.StringVal(v.Value) != ""
+}
+
+// identifies matches the names of fields that have a different value in each element.
+var identifies = regexp.MustCompile(`(?i)(name|id|key|path|url|uri|title|address)$`)
+
+// isState reports whether v is a field that can have the same value in many elements.
+func isState(v ssa.Value) bool {
+	var field *types.Var
+	switch x := v.(type) {
+	case *ssa.UnOp:
+		if addr, ok := x.X.(*ssa.FieldAddr); ok {
+			field, _ = engine.FieldVar(addr)
+		}
+	case *ssa.Field:
+		field = x.X.Type().Underlying().(*types.Struct).Field(x.Field)
+	}
+	return field != nil && !identifies.MatchString(field.Name())
 }
 
 // varies reports whether v can have a different value in each iteration.
