@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 270 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 271 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -19,7 +19,7 @@ code near zero.
   `use-after-cancel`, `request-use-after-return`, `wait-with-lock`, `nil-error-use`, `use-after-error`,
   `missing-truncate`, `outside-transaction`, `spin-after-done`, `unflushed-writer`, `drained-reader`,
   `lost-deferred-error`, `overwritten-element`, `ended-context`, `deferred-nil-error`, `lost-field-write`, `trim-cutset`,
-  `unitless-duration`, `lost-result`, `time-layout`, `random-misses-last`, and `swapped-error-target` also run by default. The other
+  `unitless-duration`, `lost-result`, `time-layout`, `random-misses-last`, `swapped-error-target`, and `removal-in-loop` also run by default. The other
   opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
@@ -33,7 +33,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 270 |
+| Default findings in the reviewed projects | 271 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -745,7 +745,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Thirty-two more rules now also run by default:
+Thirty-three more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -878,6 +878,12 @@ Thirty-two more rules now also run by default:
   (`context.WithTimeout(ctx, 5)`). The reviewed projects have 1 finding: a test of kubernetes waits 5
   nanoseconds and not 5 seconds. The first version also reported a number with its own type (traefik). This
   pattern got a correction.
+- `removal-in-loop`: a loop removes the current element from the slice that it reads, and continues with
+  the next index. It then does not examine the next element, and a later removal can panic. The rule has 21
+  reviewed findings from about 15 projects of two code searches and the local corpus, and all are real defects. Examples
+  are `sortImports` of golang.org/x/tools, convox, rack, and moby: for a plugin with two mounts below `/dev/`, the
+  loop can keep a mount twice, or panic. The first version also reported a loop that looks for one fixed name
+  (excelize, tiup). This pattern got a correction.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
   search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
@@ -1071,7 +1077,9 @@ These rules of this work are opt-in:
   the `default` case of a `select` statement is empty. On about 270 projects of the earlier first
   runs, it has 7 findings in 3 projects, and all are real defects: 5 in murex, and 1 each in lark
   and vcfanno. A code search gave 1 more real defect (mediabrowser), and 1 finding in correct
-  code (colab-fleet): a loop that stops when no channel has a value. This pattern got a correction.
+  code (colab-fleet): a loop that stops when no channel has a value. Later searches gave 2 more real defects
+  (sana, artifactsmmo). Two more patterns got a correction: a loop that takes the values which the channel has
+  (go-docappender), and a loop that makes space in a channel before it sends again (nats-server).
 - `unlocked-conn-write`: other writes to a websocket connection, a gRPC stream, or a response hold
   a mutex, and one write does not. In a code search of 1673 files, it has 4 findings, and all are
   real defects in 2 projects and their copies (livekit, smart-home). The first version also
@@ -1098,13 +1106,6 @@ These rules of this work are opt-in:
   failure (whento, virtus), and a converter that gets a value of the concrete type (crimson-ledger,
   supercargo-sdk-go). These patterns got a correction too. The reviewed projects have 1 real defect, in
   the login of vault. A later search gave 1 more (httpapi_exporter).
-- `removal-in-loop`: a loop removes the current element from the slice that it reads, and continues with
-  the next index. It then does not examine the next element, and a later removal can panic. On 79
-  projects of a code search, the rule has 10 real defects in 8 projects: 2 in ws117z5/bot, and 1 each in
-  aaWAF, hydraide, chengying, webcall, excelize (an old version, in 2 copies), `sortImports` of
-  golang.org/x/tools (in 2 copies), and moby of the local corpus: for a plugin with two
-  mounts below `/dev/`, the loop can keep a mount twice, or panic. The first version also reported a loop that looks for one fixed name (excelize,
-  tiup). This pattern got a correction.
 - `atomic-check-then-set`: code loads an atomic flag, and then sets it with a separate store, around work
   that must run only one time. A code search gave 24 candidate files, and the rule has 13 findings in 11
   projects. In each of them, two goroutines can both pass the check, but it is often not certain that

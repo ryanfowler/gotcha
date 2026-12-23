@@ -82,6 +82,9 @@ const (
 	RuleUnclosedPipe         = "unclosed-pipe"
 	RuleDrainedReader        = "drained-reader"
 	RuleWaitBeforeReceive    = "wait-before-receive"
+	RuleWrappedErrorTest     = "wrapped-error-test"
+	RuleDurationProduct      = "duration-product"
+	RuleUncheckedSearch      = "unchecked-search"
 	RuleIndexPastCheck       = "index-past-check"
 	RuleInvertedGuard        = "inverted-guard"
 	RuleAlwaysTrueCheck      = "always-true-check"
@@ -402,6 +405,15 @@ var Rules = []RuleInfo{
 	{RuleIndexPastCheck, ModuleLeaks, SeverityError,
 		"Index that is not less than the examined length",
 		"The index of the last element is one less than the length. After a check that a list has at least 2 elements, the largest correct index is 1. A larger index panics for the shortest list that passes the check.", OnRequest},
+	{RuleUncheckedSearch, ModuleLeaks, SeverityError,
+		"Slice expression with the result of a search that can fail",
+		"Functions such as strings.Index give -1 if they find nothing. A slice expression with a limit of -1 panics. Thus an input without the separator stops the program.", OnRequest},
+	{RuleDurationProduct, ModuleLeaks, SeverityError,
+		"Duration that the code multiplies by a unit two times",
+		"A time.Duration already has a unit. The product of 10 seconds and time.Second is not 10 seconds, but more than 300 years. Most of these products do not fit in 64 bits, and their value is then wrong or negative.", OnRequest},
+	{RuleWrappedErrorTest, ModuleLeaks, SeverityError,
+		"Test that does not find a wrapped error",
+		"os.IsNotExist, the operator ==, and a type assertion examine only the outer error. If the called function always puts the error inside a new one, for example with fmt.Errorf, the test never succeeds. The code for this error then never runs.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},

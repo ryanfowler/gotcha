@@ -5,6 +5,8 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -18,21 +20,35 @@ import (
 //		return errUsage
 //	}
 //	open(args[1], args[2]) // panics for two arguments
+//
+// It also reports a variable index that can be equal to the length:
+//
+//	if i > len(names) {
+//		return ""
+//	}
+//	return names[i]
+//
+// It reports only the first such index of each list.
 func (c *checker) checkIndexes() {
 	for _, fn := range c.prog.Funcs {
 		if c.skip(fn.Pos()) {
 			continue
 		}
+		var reported []ssa.Value
 		for _, b := range fn.Blocks {
 			if unreachableBlock(b) {
 				continue
 			}
 			for _, instr := range b.Instrs {
+				if check := inclusiveCheck(instr); check != nil {
+					c.reportInclusive(fn, instr, check)
+				}
 				list, index := constantIndex(instr)
-				if list == nil {
+				if list == nil || losesElements(list) || slices.ContainsFunc(reported, func(v ssa.Value) bool { return sameList(v, list) }) {
 					continue
 				}
-				if check, least := c.leastLength(instr, list); check != nil && least <= index {
+				if check, least := leastLength(instr, list); check != nil && least <= index {
+					reported = append(reported, list)
 					c.reportIndex(fn, instr, check, least, index)
 				}
 			}
@@ -40,28 +56,32 @@ func (c *checker) checkIndexes() {
 	}
 }
 
-// constantIndex returns the slice or the string from which instr takes an element at a constant index.
-func constantIndex(instr ssa.Instruction) (list ssa.Value, index int64) {
-	var at ssa.Value
+// indexed returns the slice or the string from which instr takes an element, and the index.
+func indexed(instr ssa.Instruction) (list, index ssa.Value) {
 	switch x := instr.(type) {
 	case *ssa.IndexAddr:
-		list, at = x.X, x.Index
+		list, index = x.X, x.Index
 	case *ssa.Index:
-		list, at = x.X, x.Index
+		list, index = x.X, x.Index
 	case *ssa.Lookup:
-		list, at = x.X, x.Index
+		list, index = x.X, x.Index
 	default:
-		return nil, 0
+		return nil, nil
 	}
 	switch t := list.Type().Underlying().(type) {
 	case *types.Slice:
+		return list, index
 	case *types.Basic:
-		if t.Info()&types.IsString == 0 {
-			return nil, 0
+		if t.Info()&types.IsString != 0 {
+			return list, index
 		}
-	default:
-		return nil, 0
 	}
+	return nil, nil
+}
+
+// constantIndex is like indexed, but returns nil if the index is not a constant.
+func constantIndex(instr ssa.Instruction) (list ssa.Value, index int64) {
+	list, at := indexed(instr)
 	k, ok := at.(*ssa.Const)
 	if !ok || k.Value == nil || k.Value.Kind() != constant.Int {
 		return nil, 0
@@ -69,55 +89,136 @@ func constantIndex(instr ssa.Instruction) (list ssa.Value, index int64) {
 	return list, k.Int64()
 }
 
+// inclusiveCheck returns the condition that lets the index of instr be equal to the length of its list. It
+// returns nil if there is no such condition, or if a different condition also examines the index and the list.
+func inclusiveCheck(instr ssa.Instruction) *ssa.If {
+	list, index := indexed(instr)
+	if list == nil {
+		return nil
+	}
+	if _, isConst := index.(*ssa.Const); isConst {
+		return nil
+	}
+	var check *ssa.If
+	known := map[*ssa.If]bool{}
+	other := false
+	engine.Conditions(instr, func(branch *ssa.If, holds bool) {
+		known[branch] = true
+		x, ok := branch.Cond.(*ssa.BinOp)
+		if ok {
+			op, left, right := x.Op, x.X, x.Y
+			if isLengthOf(left, list) {
+				op, left, right = mirrored(op), right, left
+			}
+			if !holds {
+				op = negated(op)
+			}
+			if op == token.LEQ && left == index && isLengthOf(right, list) {
+				check = branch
+				return
+			}
+			if _, isConst := right.(*ssa.Const); isConst && left == index && op != token.EQL {
+				return // a lower limit
+			}
+		}
+		other = other || dependsOn(branch.Cond, index, 0) || dependsOn(branch.Cond, list, 0)
+	})
+	if check == nil || other || examinedElsewhere(instr, index, known) || examinedElsewhere(instr, list, known) {
+		return nil
+	}
+	return check
+}
+
+// losesElements reports whether a loop removes elements from list. The number of the elements that it removes
+// at a time can show the length, as in `for len(b) > 0 { use(b[0], b[1]); b = b[2:] }`.
+func losesElements(list ssa.Value) bool {
+	phi, ok := list.(*ssa.Phi)
+	return ok && slices.ContainsFunc(phi.Edges, func(v ssa.Value) bool {
+		part, ok := v.(*ssa.Slice)
+		return ok && part.X == list
+	})
+}
+
 // leastLength returns the smallest length that list can have at instr, and the condition that shows it. It
 // returns nil if no condition gives a length of at least 1, or if a condition examines the list in a way that
 // gotcha does not know.
-func (c *checker) leastLength(instr ssa.Instruction, list ssa.Value) (check *ssa.If, least int64) {
-	unknown := false
+func leastLength(instr ssa.Instruction, list ssa.Value) (check *ssa.If, least int64) {
+	known := map[*ssa.If]bool{}
+	excluded := map[int64]*ssa.If{}
+	exact, unknown := false, false
 	engine.Conditions(instr, func(branch *ssa.If, holds bool) {
-		n, ok, uses := lengthBound(branch.Cond, holds, list)
-		if ok && n > least {
+		known[branch] = true
+		op, n, ok := lengthCondition(branch.Cond, holds, list)
+		if !ok {
+			unknown = unknown || dependsOn(branch.Cond, list, 0)
+			return
+		}
+		switch op {
+		case token.NEQ:
+			excluded[n] = branch
+			return
+		case token.GTR:
+			n++
+		case token.LSS, token.LEQ: // an upper limit
+			return
+		}
+		exact = exact || op == token.EQL
+		if n > least {
 			check, least = branch, n
 		}
-		unknown = unknown || uses && !ok
 	})
-	if unknown {
+	for excluded[least] != nil {
+		check = excluded[least]
+		least++
+	}
+	if unknown || !exact && isSubmatch(list) || examinedElsewhere(instr, list, known) {
 		return nil, 0
 	}
 	return check, least
 }
 
-// lengthBound returns the smallest length of list if the condition has the given result. uses reports that the
-// condition depends on the list.
-func lengthBound(cond ssa.Value, holds bool, list ssa.Value) (n int64, ok, uses bool) {
+// examinedElsewhere reports whether a condition before instr depends on the list, but has no known result at
+// instr. Such a condition is part of a larger check, or of a switch statement whose cases continue at one place.
+func examinedElsewhere(instr ssa.Instruction, list ssa.Value, known map[*ssa.If]bool) bool {
+	for b := instr.Block().Idom(); b != nil; b = b.Idom() {
+		branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
+		if ok && !known[branch] && dependsOn(branch.Cond, list, 0) {
+			return true
+		}
+	}
+	return false
+}
+
+// isSubmatch reports whether list is the result of a regular expression, of the standard library or of a similar
+// package. Its length is always the same if there is a match, so a check that it is not empty is sufficient.
+func isSubmatch(list ssa.Value) bool {
+	call, ok := list.(*ssa.Call)
+	if !ok {
+		return false
+	}
+	callee := call.Call.StaticCallee()
+	return callee != nil && strings.Contains(callee.Name(), "Submatch")
+}
+
+// lengthCondition returns the comparison of the length of list with n that is true if cond has the given result.
+func lengthCondition(cond ssa.Value, holds bool, list ssa.Value) (op token.Token, n int64, ok bool) {
 	x, isBinary := cond.(*ssa.BinOp)
 	if !isBinary {
-		return 0, false, dependsOn(cond, list, 0)
+		return 0, 0, false
 	}
-	op, limit := x.Op, x.Y
-	length := x.X
+	op, limit, length := x.Op, x.Y, x.X
 	if _, isConst := length.(*ssa.Const); isConst {
 		length, limit = limit, length
 		op = mirrored(op)
 	}
 	k, isConst := limit.(*ssa.Const)
 	if !isConst || k.Value == nil || k.Value.Kind() != constant.Int || !isLengthOf(length, list) {
-		return 0, false, dependsOn(cond, list, 0)
+		return 0, 0, false
 	}
 	if !holds {
 		op = negated(op)
 	}
-	switch op {
-	case token.GEQ, token.EQL:
-		return k.Int64(), true, true
-	case token.GTR:
-		return k.Int64() + 1, true, true
-	case token.NEQ:
-		if k.Int64() == 0 {
-			return 1, true, true
-		}
-	}
-	return 0, true, true // an upper limit
+	return op, k.Int64(), true
 }
 
 func isLengthOf(v, list ssa.Value) bool {
@@ -192,5 +293,16 @@ func (c *checker) reportIndex(fn *ssa.Function, use ssa.Instruction, check *ssa.
 		[]report.Evidence{
 			{Pos: check.Cond.Pos(), Label: fmt.Sprintf("the code continues if the length is at least %d", least)},
 			{Pos: engine.PosOf(use), Label: fmt.Sprintf("the index %d needs a length of at least %d", index, index+1), Kind: report.StepConflict},
+		})
+}
+
+func (c *checker) reportInclusive(fn *ssa.Function, use ssa.Instruction, check *ssa.If) {
+	c.emit(fn, report.RuleIndexPastCheck, engine.PosOf(use), engine.Frame(fn).RelString(c.pass.Pkg),
+		"an index can be equal to the length",
+		fmt.Sprintf("the check at %s lets the index be equal to the length, but the last element is at the length minus one, so the code panics; compare with < and not with <=, or with >= and not with >",
+			c.at(check.Cond.Pos())),
+		[]report.Evidence{
+			{Pos: check.Cond.Pos(), Label: "the code continues if the index is equal to the length"},
+			{Pos: engine.PosOf(use), Label: "no element has this index", Kind: report.StepConflict},
 		})
 }

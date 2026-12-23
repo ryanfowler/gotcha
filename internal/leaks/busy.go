@@ -96,7 +96,7 @@ func idleIteration(hdr *ssa.BasicBlock) (idle, bool) {
 		}
 	}
 	if out.choice != nil {
-		if emptiesChannel(out.choice, body) {
+		if emptiesChannel(out.choice, body) || makesSpace(body) {
 			return idle{}, false
 		}
 		out.pos = out.choice.Pos()
@@ -128,6 +128,36 @@ func emptiesChannel(choice *ssa.Select, body map[*ssa.BasicBlock]bool) bool {
 			}
 		}
 		return false
+	})
+}
+
+// makesSpace reports whether the loop sends to a channel, and also takes values from the same channel. The next
+// iteration then usually succeeds, because the loop removed the old value or a different goroutine did:
+//
+//	for {
+//		select {
+//		case latest <- v:
+//			return
+//		default:
+//			select {
+//			case <-latest:
+//			default:
+//			}
+//		}
+//	}
+func makesSpace(body map[*ssa.BasicBlock]bool) bool {
+	var states []*ssa.SelectState
+	for b := range body {
+		for _, instr := range b.Instrs {
+			if sel, ok := instr.(*ssa.Select); ok {
+				states = append(states, sel.States...)
+			}
+		}
+	}
+	return slices.ContainsFunc(states, func(send *ssa.SelectState) bool {
+		return send.Dir == types.SendOnly && slices.ContainsFunc(states, func(receive *ssa.SelectState) bool {
+			return receive.Dir == types.RecvOnly && sameChannel(send.Chan, receive.Chan)
+		})
 	})
 }
 

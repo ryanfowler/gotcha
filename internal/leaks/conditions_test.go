@@ -117,13 +117,16 @@ func Good(u *user, args []string, err error, m map[string]int) {
 func TestIndexPastCheck(t *testing.T) {
 	runRule(t, report.RuleIndexPastCheck, `package p
 
-import "os"
+import (
+	"os"
+	"regexp"
+)
 
 func Bad(args []string) (string, string) {
 	if len(args) < 2 {
 		return "", ""
 	}
-	return args[1], args[2] // want "the check at p.go:6 shows only that the length is at least 2, so the index 2 can be out of range, and the code then panics; examine if the length is at least 3"
+	return args[1], args[2] // want "the check at p.go:9 shows only that the length is at least 2, so the index 2 can be out of range, and the code then panics; examine if the length is at least 3"
 }
 
 func BadGreater(text string) byte {
@@ -168,6 +171,82 @@ func GoodLater(args []string) string {
 		return args[1]
 	}
 	return args[0]
+}
+
+func BadOnce(args []string) string {
+	if len(args) == 0 {
+		return ""
+	}
+	if args[1] == "" { // want "at least 1, so the index 1 can be out of range"
+		return args[1] + args[2]
+	}
+	return ""
+}
+
+func BadExcluded(args []string) string {
+	if len(args) == 0 || len(args) == 1 {
+		return ""
+	}
+	return args[2] // want "at least 2, so the index 2 can be out of range"
+}
+
+func GoodExcluded(args []string) string {
+	if len(args) == 0 {
+		return ""
+	}
+	if len(args) == 1 {
+		return args[0]
+	}
+	return args[1]
+}
+
+var version = regexp.MustCompile("(a)(b)")
+
+func GoodMatch(s string) string {
+	m := version.FindStringSubmatch(s)
+	if len(m) == 0 {
+		return ""
+	}
+	return m[2]
+}
+
+func BadMatch(s string) string {
+	m := version.FindStringSubmatch(s)
+	if len(m) != 2 {
+		return ""
+	}
+	return m[2] // want "at least 2, so the index 2 can be out of range"
+}
+
+func GoodPairs(list []string, use func(a, b string)) {
+	for len(list) > 0 {
+		use(list[0], list[1])
+		list = list[2:]
+	}
+}
+
+func GoodSwitch(args []string) (find, limit string) {
+	if len(args) == 0 {
+		return
+	}
+	switch len(args) {
+	case 3:
+		limit = args[2]
+		fallthrough
+	case 2:
+		find = args[1]
+	}
+	return
+}
+
+func GoodWanted(args []string, want int, off bool) string {
+	if len(args) == 0 {
+		return ""
+	}
+	if len(args) != want && !(off && len(args) == want-1) {
+		return ""
+	}
+	return args[1]
 }
 `)
 }
