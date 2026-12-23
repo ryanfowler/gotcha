@@ -87,6 +87,26 @@ func (s *server) newField() error {
 	return s.out.Flush(s.ctx)
 }
 
+// waitMore gives the end of the context to a function that only waits a short time more.
+func (s *server) waitMore(ctx context.Context, done chan bool) error {
+	<-ctx.Done()
+	return await(ctx, done)
+}
+
+func await(ctx context.Context, done chan bool) error {
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+	}
+	select {
+	case <-done:
+		return nil
+	case <-time.After(time.Second):
+		return ctx.Err()
+	}
+}
+
 func (s *server) derived(ctx context.Context) error {
 	<-ctx.Done()
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
@@ -131,7 +151,7 @@ func (s *server) deferred(ctx context.Context) {
 
 func (s *server) deferredLiteral(ctx context.Context, start func() error) error {
 	defer func() {
-		if err := s.out.Flush(ctx); err != nil { // want "when it returns, the function calls Flush with a context that ended at p.go:104"
+		if err := s.out.Flush(ctx); err != nil { // want "when it returns, the function calls Flush with a context that ended at p.go:124"
 			slog.Error("shutdown", "err", err)
 		}
 	}()

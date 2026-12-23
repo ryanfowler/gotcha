@@ -44,7 +44,11 @@ type use struct {
 	// Again is true for a write in a loop.
 	Again bool `json:"g,omitempty"`
 	// Lazy is true for a write that occurs only if a variable has no value yet.
-	Lazy   bool   `json:"z,omitempty"`
+	Lazy bool `json:"z,omitempty"`
+	// Filled is a field that is nil when the use runs, but that has a value in each
+	// object that the package makes. The use does not run if no other package makes
+	// an object without this value; see births.
+	Filled string `json:"v,omitempty"`
 	File   string `json:"file"`
 	Line   int    `json:"l"`
 	Column int    `json:"c"`
@@ -52,6 +56,8 @@ type use struct {
 	// completes is the channel field that the function of a write closes; see
 	// completedBy.
 	completes string
+	// unset holds the variables that are nil when a lazy write runs.
+	unset []string
 }
 
 // rule returns the rule that reports the write u. A lazy write has its own rule,
@@ -88,12 +94,13 @@ type data struct {
 	remade map[string]bool
 	// completed holds the results of completedBy.
 	completed map[*ssa.Function]map[ssa.Value]string
+	births    *births
 }
 
 func newData(pkg *ssa.Package, files []*ast.File) *data {
 	d := &data{pkg: pkg, byName: make(map[string]*datum), generated: make(map[string]bool),
 		roomy: make(map[string]bool), extended: make(map[string]string), remade: make(map[string]bool),
-		completed: make(map[*ssa.Function]map[ssa.Value]string)}
+		completed: make(map[*ssa.Function]map[ssa.Value]string), births: newBirths(pkg)}
 	for _, f := range files {
 		if ast.IsGenerated(f) {
 			d.generated[pkg.Prog.Fset.Position(f.FileStart).Filename] = true
@@ -129,6 +136,12 @@ func (d *data) result() []datum {
 		d.byName[name].Uses = slices.DeleteFunc(d.byName[name].Uses, func(u use) bool {
 			return u.completes != "" && !d.remade[u.completes]
 		})
+		for i := range d.byName[name].Uses {
+			u := &d.byName[name].Uses[i]
+			if j := slices.IndexFunc(u.unset, d.births.fills); j >= 0 {
+				u.Filled = u.unset[j]
+			}
+		}
 		if slices.ContainsFunc(d.byName[name].Uses, func(u use) bool { return u.Write && u.Free }) {
 			out = append(out, *d.byName[name])
 		}
@@ -271,6 +284,11 @@ func (d *data) function(fi *lockset.FuncInfo) {
 		u.Guarded = locks.protect(t.At())
 		u.Map = u.Write && changesMap(t.At())
 		u.Lazy = u.Write && ifNotSet(t.At())
+		if u.Lazy {
+			for _, v := range unsetVariables(t.At()) {
+				u.unset = append(u.unset, variableName(v))
+			}
+		}
 		u.Again = u.Write && repeats(t.At())
 		d.add(d.pkg.Pkg.Name()+"."+t.Field.String(), report.RaceConsequence(t.Var.Type()), fi.Fn, t.Pos, u)
 	}

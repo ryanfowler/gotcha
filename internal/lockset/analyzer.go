@@ -16,6 +16,7 @@
 package lockset
 
 import (
+	"go/constant"
 	"go/token"
 	"go/types"
 	"reflect"
@@ -560,9 +561,10 @@ type funcAnalysis struct {
 	// Only that pass creates touches and call sites.
 	recording   bool
 	mutatesRecv bool
+	mutatesIf   uint64 // see facts.LockSummary
 	touches     map[touchKey]*Touch
-	loads      map[*ssa.UnOp]Held
-	deferSites map[ssa.Instruction]*CallSite
+	loads       map[*ssa.UnOp]Held
+	deferSites  map[ssa.Instruction]*CallSite
 	// wrapper maps the index of a function-typed parameter to the locks
 	// held at every direct call of that parameter. A nil set marks a
 	// parameter that cannot be a wrapper callback.
@@ -675,6 +677,7 @@ func (fa *funcAnalysis) runLockFreeSummaryOnly() *FuncInfo {
 		ReturnsFresh:       fresh,
 		MaybeFresh:         maybe,
 		MutatesRecv:        fa.detectMutatesRecv(),
+		MutatesIf:          fa.mutatesIf,
 		MutatesChanOrWhole: fa.detectMutatesChanOrWhole(),
 	}
 	return fa.info
@@ -744,10 +747,8 @@ func (fa *funcAnalysis) runLockFree() *FuncInfo {
 		}
 		for _, instr := range b.Instrs {
 			fa.observe(emptyLockState, instr)
-			if checkMut && hasRunDefers && !fa.mutatesRecv {
-				if d, ok := instr.(*ssa.Defer); ok && fa.callMutatesRecv(&d.Call) {
-					fa.mutatesRecv = true
-				}
+			if d, ok := instr.(*ssa.Defer); ok && checkMut && hasRunDefers && fa.seeksMutation() && fa.callMutatesRecv(&d.Call) {
+				fa.noteMutation(d)
 			}
 			if recordCalls {
 				if ci, ok := instr.(ssa.CallInstruction); ok {
@@ -768,6 +769,7 @@ func (fa *funcAnalysis) runLockFree() *FuncInfo {
 		ReturnsFresh:       fresh,
 		MaybeFresh:         maybe,
 		MutatesRecv:        mutatesRecv,
+		MutatesIf:          fa.mutatesIf,
 		MutatesChanOrWhole: fa.detectMutatesChanOrWhole(),
 	}
 	return fa.info
@@ -859,8 +861,8 @@ func (fa *funcAnalysis) transfer(b *ssa.BasicBlock, in *State) *State {
 		if fa.recording {
 			if fa.pkg.mode != modeSummaryOnly {
 				fa.observe(st, instr)
-			} else if !fa.mutatesRecv && canMutateRecv(fa.fn) && !st.mayHoldLocal() && fa.instrMutatesRecv(instr) {
-				fa.mutatesRecv = true
+			} else if fa.seeksMutation() && !st.mayHoldLocal() && fa.instrMutatesRecv(instr) {
+				fa.noteMutation(instr)
 			}
 		}
 		fa.step(&st, &cloned, instr)
@@ -978,8 +980,8 @@ func (fa *funcAnalysis) step(stp **State, cloned *bool, instr ssa.Instruction) {
 		if len((*stp).DeferStack) > 0 {
 			own().RunDefers(func(site *ssa.Defer, at *State, maybe bool) {
 				op, isLockOp := classifyLockOp(&site.Call)
-				if fa.recording && !isLockOp && !fa.mutatesRecv && canMutateRecv(fa.fn) && !at.mayHoldLocal() && fa.callMutatesRecv(&site.Call) {
-					fa.mutatesRecv = true
+				if fa.recording && !isLockOp && fa.seeksMutation() && !at.mayHoldLocal() && fa.callMutatesRecv(&site.Call) {
+					fa.noteMutation(site)
 				}
 				if fa.recording && fa.pkg.mode != modeSummaryOnly && !isLockOp {
 					fa.addCallSite(site, at.Snapshot())
@@ -1271,8 +1273,8 @@ func (fa *funcAnalysis) observe(st *State, instr ssa.Instruction) {
 	if fa.pkg.mode == modeFull {
 		fa.recordPoint(st, instr)
 	}
-	if !fa.mutatesRecv && canMutateRecv(fa.fn) && !st.mayHoldLocal() && fa.instrMutatesRecv(instr) {
-		fa.mutatesRecv = true
+	if fa.seeksMutation() && !st.mayHoldLocal() && fa.instrMutatesRecv(instr) {
+		fa.noteMutation(instr)
 	}
 	switch x := instr.(type) {
 	case *ssa.Store:
@@ -1757,14 +1759,67 @@ func (fa *funcAnalysis) detectMutatesRecv() bool {
 			continue
 		}
 		for _, instr := range b.Instrs {
-			if fa.instrMutatesRecv(instr) {
+			d, isDefer := instr.(*ssa.Defer)
+			if fa.instrMutatesRecv(instr) || hasRunDefers && isDefer && fa.callMutatesRecv(&d.Call) {
+				fa.noteMutation(instr)
+			}
+			if !fa.seeksMutation() {
 				return true
 			}
-			if hasRunDefers {
-				if d, ok := instr.(*ssa.Defer); ok && fa.callMutatesRecv(&d.Call) {
-					return true
+		}
+	}
+	return fa.mutatesRecv
+}
+
+// seeksMutation reports whether another write to the state of the receiver can change
+// the summary.
+func (fa *funcAnalysis) seeksMutation() bool {
+	return canMutateRecv(fa.fn) && (!fa.mutatesRecv || fa.mutatesIf != 0)
+}
+
+// noteMutation records that instr writes to the state of the receiver.
+func (fa *funcAnalysis) noteMutation(instr ssa.Instruction) {
+	needs := fa.trueParams(instr)
+	if fa.mutatesRecv {
+		needs &= fa.mutatesIf
+	}
+	fa.mutatesRecv, fa.mutatesIf = true, needs
+}
+
+// trueParams returns the boolean parameters of fa.fn that are true if instr writes, as
+// the bits of LockSummary.MutatesIf.
+func (fa *funcAnalysis) trueParams(instr ssa.Instruction) uint64 {
+	var params uint64
+	add := func(v ssa.Value) {
+		if i := slices.IndexFunc(fa.fn.Params, func(p *ssa.Parameter) bool { return p == v }); i >= 0 && i < 64 {
+			params |= 1 << i
+		}
+	}
+	engine.Conditions(instr, func(branch *ssa.If, holds bool) {
+		if holds {
+			add(branch.Cond)
+		}
+	})
+	if call, ok := instr.(ssa.CallInstruction); ok {
+		if callee := call.Common().StaticCallee(); callee != nil {
+			if sum := fa.pkg.summary(callee); sum != nil {
+				for i, arg := range call.Common().Args {
+					if i < 64 && sum.MutatesIf&(1<<i) != 0 {
+						add(arg)
+					}
 				}
 			}
+		}
+	}
+	return params
+}
+
+// passesFalse reports whether a call gives the constant false for one of the parameters
+// that a write of the callee needs, as in names.encode(name, false).
+func passesFalse(call *ssa.CallCommon, needs uint64) bool {
+	for i, arg := range call.Args {
+		if c, ok := arg.(*ssa.Const); ok && i < 64 && needs&(1<<i) != 0 && c.Value != nil && !constant.BoolVal(c.Value) {
+			return true
 		}
 	}
 	return false
@@ -2174,7 +2229,7 @@ func (fa *funcAnalysis) mutatingCallArg(call *ssa.CallCommon) (ssa.Value, bool) 
 	if obj, ok := callee.Object().(*types.Func); ok && obj.Pkg() != nil && obj.Pkg() != fa.pkg.pass.Pkg && isStdlibPkg(obj.Pkg().Path()) {
 		return nil, false
 	}
-	if sum := fa.pkg.summary(callee); sum != nil && !sum.Opaque && sum.MutatesRecv && !ReadsConnection(callee, fa.pkg.pass.Pkg) {
+	if sum := fa.pkg.summary(callee); sum != nil && !sum.Opaque && sum.MutatesRecv && !passesFalse(call, sum.MutatesIf) && !ReadsConnection(callee, fa.pkg.pass.Pkg) {
 		return call.Args[0], true
 	}
 	return nil, false

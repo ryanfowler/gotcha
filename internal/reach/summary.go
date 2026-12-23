@@ -52,6 +52,8 @@ type Summary struct {
 	// Package is the path of the package of Data.
 	Package string  `json:"package"`
 	Data    []datum `json:"data,omitempty"`
+	// Bare holds the types of other packages of which this package makes objects.
+	Bare []string `json:"bare,omitempty"`
 }
 
 // entry is a function that a server runs for each request, or a goroutine that
@@ -171,6 +173,7 @@ func summarize(res *lockset.Result, files []*ast.File) *Summary {
 		flags:    flagsOf(res),
 	}
 	skipPackage := testPackage(res.Package.Pkg.Path())
+	s.data.births.function(res.Package.Func("init"))
 	for _, fi := range res.Funcs {
 		file := filepath.Base(fi.Fn.Prog.Fset.Position(fi.Fn.Pos()).Filename)
 		if skipPackage || strings.HasSuffix(file, "_test.go") || strings.Contains(file, "testing") {
@@ -179,6 +182,7 @@ func summarize(res *lockset.Result, files []*ast.File) *Summary {
 		}
 		s.function(fi)
 		s.data.function(fi)
+		s.data.births.function(fi.Fn)
 	}
 	if skipPackage {
 		s.Data = nil
@@ -186,6 +190,7 @@ func summarize(res *lockset.Result, files []*ast.File) *Summary {
 		return s.Summary
 	}
 	s.Data = s.data.result()
+	s.Bare = s.data.births.foreign()
 	s.Values = sorted(s.values)
 	return s.Summary
 }

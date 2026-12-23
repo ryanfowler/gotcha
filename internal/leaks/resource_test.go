@@ -2376,3 +2376,101 @@ func Kept(name string, keep bool) (func(), error) {
 }
 `)
 }
+
+// TestResourceOfFailedOpen tests conditions that tell that there is no resource, and a
+// variable that keeps it.
+func TestResourceOfFailedOpen(t *testing.T) {
+	runRule(t, report.RuleResourceLeak, `package p
+
+import (
+	"errors"
+	"net"
+	"os"
+)
+
+func SafeFound(name string, retry bool) error {
+	f, err := os.Open(name)
+	var target *os.PathError
+	if err != nil && errors.As(err, &target) && target.Timeout() {
+		return err
+	}
+	if retry && target != nil && target.Op == "open" {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+func LeakOtherTarget(name string, other error) error {
+	f, err := os.Open(name) // want "the file from Open is not closed"
+	if err != nil {
+		return err
+	}
+	var target *os.PathError
+	if errors.As(other, &target) {
+		return other
+	}
+	return f.Close()
+}
+
+func LeakLoop(names []string) error {
+	var target *os.PathError
+	for _, name := range names {
+		f, err := os.Open(name) // want "the file from Open is not closed"
+		if errors.As(err, &target) && target.Timeout() {
+			continue
+		}
+		if err == nil && target != nil {
+			return nil
+		}
+		f.Close()
+	}
+	return nil
+}
+
+func SafeAs(name string) error {
+	f, err := os.Open(name)
+	var target *os.PathError
+	if errors.As(err, &target) || errors.Is(err, os.ErrClosed) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+var testOpenFail, dryRun bool
+
+func SafeTestFlag(name string) error {
+	f, err := os.Open(name)
+	if err != nil || testOpenFail {
+		return err
+	}
+	return f.Close()
+}
+
+func LeakFlag(name string) error {
+	f, err := os.Open(name) // want "the file from Open is not closed"
+	if err != nil || dryRun {
+		return err
+	}
+	return f.Close()
+}
+
+type server struct{ ln *net.Listener }
+
+func (s *server) set(ln net.Listener) { s.ln = &ln }
+
+func (s *server) SafeSet(addr string) error {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	s.set(ln)
+	return nil
+}
+`)
+}

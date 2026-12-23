@@ -900,7 +900,7 @@ func soleLocalStore(addr ssa.Value) (*ssa.Store, bool) {
 				if b != alloc {
 					continue
 				}
-				if i >= len(cl.FreeVars) || !readOnlyFreeVar(cl.FreeVars[i]) {
+				if i >= len(cl.FreeVars) || !engine.ReadOnlyFreeVar(cl.FreeVars[i]) {
 					return nil, false
 				}
 			}
@@ -909,24 +909,6 @@ func soleLocalStore(addr ssa.Value) (*ssa.Store, bool) {
 		}
 	}
 	return sole, sole != nil
-}
-
-func readOnlyFreeVar(fv *ssa.FreeVar) bool {
-	if fv.Referrers() == nil {
-		return true
-	}
-	for _, ref := range *fv.Referrers() {
-		switch r := ref.(type) {
-		case *ssa.DebugRef:
-		case *ssa.UnOp:
-			if !isLoad(r) {
-				return false
-			}
-		default:
-			return false
-		}
-	}
-	return true
 }
 
 func unreachableBlock(b *ssa.BasicBlock) bool {

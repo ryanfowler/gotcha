@@ -336,6 +336,7 @@ func (c *checker) checkHTTPRespCall(fn *ssa.Function, call *ssa.Call) {
 		got.nothing = append(got.nothing, nilCheckEdges(bv, true)...)
 		got.nothing = append(got.nothing, httpNoBodyCheckEdges(bv)...)
 	}
+	got.nothing = append(got.nothing, c.notFoundEdges(call)...)
 	got.endless = c.endlessEdges(fn)
 	ret, retPos := got.leakingReturn(fn)
 	if ret == nil {
@@ -804,30 +805,8 @@ func isSafeNonClosingBodyReader(common *ssa.CallCommon, body ssa.Value) bool {
 // Also follows v stored into a local Alloc (such as a named return `err`) to
 // loads dominated by that store with no intervening store to the alloc.
 func nilCheckEdges(v ssa.Value, wantNil bool) [][2]*ssa.BasicBlock {
-	vals := []ssa.Value{v}
-	if refs := v.Referrers(); refs != nil {
-		for _, r := range *refs {
-			st, ok := r.(*ssa.Store)
-			if !ok || st.Val != v {
-				continue
-			}
-			alloc, ok := st.Addr.(*ssa.Alloc)
-			if !ok || alloc.Referrers() == nil {
-				continue
-			}
-			for _, ar := range *alloc.Referrers() {
-				load, ok := ar.(*ssa.UnOp)
-				if !ok || load.Op != token.MUL || load.X != alloc || load.Parent() != st.Parent() {
-					continue
-				}
-				if engine.Dominates(st, load) && !hasOtherStoreBetween(alloc, st, load) {
-					vals = append(vals, load)
-				}
-			}
-		}
-	}
 	var edges [][2]*ssa.BasicBlock
-	for _, val := range vals {
+	for _, val := range loadsOf(v) {
 		refs := val.Referrers()
 		if refs == nil {
 			continue
@@ -864,6 +843,33 @@ func nilCheckEdges(v ssa.Value, wantNil bool) [][2]*ssa.BasicBlock {
 		}
 	}
 	return edges
+}
+
+// loadsOf returns v, and the loads of a variable that then still holds v.
+func loadsOf(v ssa.Value) []ssa.Value {
+	vals := []ssa.Value{v}
+	if refs := v.Referrers(); refs != nil {
+		for _, r := range *refs {
+			st, ok := r.(*ssa.Store)
+			if !ok || st.Val != v {
+				continue
+			}
+			alloc, ok := st.Addr.(*ssa.Alloc)
+			if !ok || alloc.Referrers() == nil {
+				continue
+			}
+			for _, ar := range *alloc.Referrers() {
+				load, ok := ar.(*ssa.UnOp)
+				if !ok || load.Op != token.MUL || load.X != alloc || load.Parent() != st.Parent() {
+					continue
+				}
+				if engine.Dominates(st, load) && !hasOtherStoreBetween(alloc, st, load) {
+					vals = append(vals, load)
+				}
+			}
+		}
+	}
+	return vals
 }
 
 func hasOtherStoreBetween(alloc *ssa.Alloc, st *ssa.Store, load *ssa.UnOp) bool {

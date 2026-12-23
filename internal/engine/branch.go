@@ -2,6 +2,7 @@ package engine
 
 import (
 	"go/token"
+	"regexp"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -124,3 +125,9 @@ func ReturnedValue(ret *ssa.Return, i int) ssa.Value {
 	}
 	return v
 }
+
+// testName matches the name of a flag such as isUnderTest, and not latest.
+var testName = regexp.MustCompile(`(^t|[a-z0-9_]T|^T|_t)est(s|ing|Mode)?($|[^a-z])`)
+
+// NamesTest reports whether name is that of a flag that only tests set.
+func NamesTest(name string) bool { return testName.MatchString(name) }
