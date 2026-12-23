@@ -1,19 +1,20 @@
 # Status and next tasks
 
-Date: 2026-12-22.
+Date: 2026-12-23.
 
 The current goal is to find more real data races, and to keep reports of correct
 code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 4 of 145 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 182 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
 - `unlocked-access-outlier` and `protected-data` now run by default, but a default run
   reports only the findings that the whole program supports. `shutdown-without-wait`,
-  `use-before-error-check`, and `reply-after-error` also run by default. The other opt-in rules stay opt-in.
+  `use-before-error-check`, `reply-after-error`, `header-after-reply`, and
+  `unchecked-iteration-error` also run by default. The other opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -26,8 +27,8 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 145 |
-| Of these, in correct code | 4 |
+| Default findings in the reviewed projects | 182 |
+| Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
 rules: `protected-data`, `mixed-atomic-access`, `unlocked-access-outlier`,
@@ -667,7 +668,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Two more rules now also run by default:
+Four more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -681,6 +682,19 @@ Two more rules now also run by default:
   20 projects, and all are real defects. Examples are a handler of
   tailscale that changes the preferences after it sends the status 501, and a handler of
   dst-admin-go that completes the first setup after it refuses the request.
+- `header-after-reply`: a handler sets a header, a cookie, or the status code after it sent
+  the response. On 152 projects of the earlier first runs that contain a similar pattern, on the
+  local corpus, and in the seventeenth first run, the present version has more than 30
+  findings from more than 20 projects, and all are real defects. Examples are a handler of
+  consul and two of VictoriaMetrics that set the content type after the call of `WriteHeader`.
+- `unchecked-iteration-error`: a loop such as `for rows.Next()` has no check of `rows.Err()` after
+  it, so a failure looks like the end of the data. In the earlier first runs, 1 of 4 such loops
+  has no check. On 37 of these projects, the rule has about 580 findings. All of a sample of about 40
+  findings from 12 projects are real defects. The local corpus has 14 findings, and 1 is in correct
+  code (prometheus). Examples are 4 storage backends of vault, whose method `List` can return a
+  part of the keys as if it was the complete list. The rule also knows a `bufio.Scanner` that reads the
+  output of a command, or the body of a response. It does not report other scanners, such
+  as those of files, because the lines of many files, such as those in `/proc`, are always short.
 
 These rules of this work are opt-in:
 
@@ -709,6 +723,11 @@ These rules of this work are opt-in:
   contain a similar pattern, and 108 of them gave a result. After corrections, it has 6
   findings, and all are real defects (2 in clickhouse-backup, and 1 each in go-hass-agent,
   venus, kubernetes, and Tangentry of the sixteenth first run). The same analysis now also finds more calls for `shutdown-without-wait`.
+- `wait-before-read`: the code calls `Wait` of an `exec.Cmd` before it has read all the output
+  from the pipe. `Wait` closes the pipe, and the last part of the output is lost. On the local
+  corpus and on projects of the earlier first runs that use such a pipe, it has 15 findings from 14
+  projects, and all are real defects (for example cockroach, tailscale, and VictoriaMetrics).
+  It needs more findings before it can become a default.
 - `spin-after-done`: a loop sees the end of its context, or the close of its channel, and does
   not stop. On the same 362 projects, on 9 local projects, and in the sixteenth first run, it
   has 8 findings that are real defects: 1 in azure-storage-azcopy, 2 in dataplaneapi (the loop
@@ -911,7 +930,7 @@ the `database/sql` driver contract.
 
 ### Default findings in correct code
 
-The default ledger marks 4 findings as wrong:
+The default ledger marks 5 findings as wrong:
 
 - nats-server, `goroutine-race` for `se.rtmr` in `server/accounts.go`. The branch that
   reads the field cannot run. A check on 2026-12-21 at the reviewed commit shows that
@@ -923,6 +942,8 @@ The default ledger marks 4 findings as wrong:
   open on purpose.
 - tailscale, `resource-leak` in `NewFileServer`. The error path cannot run, because
   `crypto/rand.Read` does not return an error in Go 1.24 and later.
+- prometheus, `unchecked-iteration-error` in `(*WL).Repair`. The function repairs a damaged
+  file, and expects the error at the end of the loop.
 
 ### The races that gotcha misses
 

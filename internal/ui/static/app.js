@@ -29,6 +29,7 @@ const LEAK_RULES = [
   "ended-context",
   "reply-after-error",
   "header-after-reply",
+  "unchecked-iteration-error",
   "wait-before-read",
   "spin-after-done",
   "busy-wait",

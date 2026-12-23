@@ -52,7 +52,30 @@
   },
   "cockroach": {
     "url": "https://github.com/cockroachdb/cockroach",
-    "skip": "Many packages have type errors: the checkout does not contain the generated code."
+    "skip": "Many packages have type errors: the checkout does not contain the generated code.",
+    "findings": [
+      {
+        "rule": "unchecked-iteration-error",
+        "file": "pkg/internal/workloadreplay/workloadreplay.go",
+        "symbol": "ChooseRandomQuery",
+        "code": "for rows.Next() {",
+        "why": "The code does not examine the error of the iterator after the loop. If the read fails, it uses a part of the values as if it had all of them."
+      },
+      {
+        "rule": "unchecked-iteration-error",
+        "file": "pkg/cmd/drtprod/helpers/utils.go",
+        "symbol": "ExecuteCmdWithPrefix",
+        "code": "for outScanner.Scan() {",
+        "why": "The scanner stops at a line of more than 64 KB. No code then reads the rest of the output, and the command waits forever."
+      },
+      {
+        "rule": "unchecked-iteration-error",
+        "file": "pkg/cmd/drtprod/helpers/utils.go",
+        "symbol": "ExecuteCmdWithPrefix",
+        "code": "for errScanner.Scan() {",
+        "why": "The scanner stops at a line of more than 64 KB. No code then reads the rest of the output, and the command waits forever."
+      }
+    ]
   },
   "consul": {
     "url": "https://github.com/hashicorp/consul",
@@ -720,6 +743,14 @@
         "symbol": "shutdown-without-wait",
         "code": "httpSrv.Shutdown(ctx)",
         "why": "This code runs only after ctx is done. Shutdown gets the same context, so it closes the listeners and returns immediately. The program then ends while queries are active."
+      },
+      {
+        "rule": "unchecked-iteration-error",
+        "file": "tsdb/wlog/wlog.go",
+        "symbol": "(*WL).Repair",
+        "code": "for r.Next() {",
+        "why": "The function repairs a damaged file. It expects the error at the end of the loop, as its comment tells.",
+        "wrong": true
       }
     ]
   },
@@ -754,7 +785,16 @@
     ]
   },
   "std": {
-    "commit": "go1.27.5"
+    "commit": "go1.27.5",
+    "findings": [
+      {
+        "rule": "unchecked-iteration-error",
+        "file": "go/internal/gccgoimporter/gccgoinstallation.go",
+        "symbol": "(*GccgoInstallation).InitFromDriver",
+        "code": "for scanner.Scan() {",
+        "why": "The function reads the output of gccgo -### with a bufio.Scanner (gccgoinstallation.go:44) and does not call Err. A line of more than 64 KB stops the loop. The function then continues with only a part of LibPaths, and it returns no error."
+      }
+    ]
   },
   "syncthing": {
     "url": "https://github.com/syncthing/syncthing",
@@ -865,6 +905,13 @@
         "symbol": "amqpChannel",
         "code": "ch, err := conn.Channel()",
         "why": "If ExchangeDeclare fails, the function returns and does not close the channel."
+      },
+      {
+        "rule": "unchecked-iteration-error",
+        "file": "internal/db/olddb/smallindex.go",
+        "symbol": "(*smallIndex).load",
+        "code": "for it.Next() {",
+        "why": "The code does not examine the error of the iterator after the loop. If the read fails, it uses a part of the values as if it had all of them."
       }
     ]
   },
@@ -1075,6 +1122,27 @@
         "symbol": "shutdown-without-wait",
         "code": "httpsrv.Shutdown(ctx)",
         "why": "The goroutine waits for the end of ctx and gives the same context to Shutdown, which then does not wait. The main function also returns when Serve returns, and it does not wait for this goroutine."
+      },
+      {
+        "rule": "unchecked-iteration-error",
+        "file": "drive/driveimpl/remote_impl.go",
+        "symbol": "(*userServer).run",
+        "code": "for stderrScanner.Scan() {",
+        "why": "The scanner stops at a line of more than 64 KB. No code then reads the rest of the output, and the command waits forever."
+      },
+      {
+        "rule": "unchecked-iteration-error",
+        "file": "tstest/mts/mts.go",
+        "symbol": "(*Server).RunInstance",
+        "code": "for bs.Scan() {",
+        "why": "The scanner stops at a line of more than 64 KB. No code then reads the rest of the output, and the command waits forever."
+      },
+      {
+        "rule": "unchecked-iteration-error",
+        "file": "tstest/natlab/vmtest/tailmac.go",
+        "symbol": "(*Env).startTailMacVM",
+        "code": "for scanner.Scan() {",
+        "why": "The scanner stops at a line of more than 64 KB. No code then reads the rest of the output, and the command waits forever."
       }
     ]
   },
@@ -1248,6 +1316,41 @@
         "symbol": "(*AliCloudOSSBackend).Get",
         "code": "object, err := bucket.GetObject(key)",
         "why": "The function reads the object and returns. No code closes it, so an error of io.Copy keeps the connection."
+      },
+      {
+        "rule": "unchecked-iteration-error",
+        "file": "physical/cockroachdb/cockroachdb.go",
+        "symbol": "(*CockroachDBBackend).List",
+        "code": "for rows.Next() {",
+        "why": "The code does not examine the error of the iterator after the loop. If the read fails, it uses a part of the values as if it had all of them."
+      },
+      {
+        "rule": "unchecked-iteration-error",
+        "file": "physical/mssql/mssql.go",
+        "symbol": "(*MSSQLBackend).List",
+        "code": "for rows.Next() {",
+        "why": "The code does not examine the error of the iterator after the loop. If the read fails, it uses a part of the values as if it had all of them."
+      },
+      {
+        "rule": "unchecked-iteration-error",
+        "file": "physical/mysql/mysql.go",
+        "symbol": "(*MySQLBackend).List",
+        "code": "for rows.Next() {",
+        "why": "The code does not examine the error of the iterator after the loop. If the read fails, it uses a part of the values as if it had all of them."
+      },
+      {
+        "rule": "unchecked-iteration-error",
+        "file": "physical/postgresql/postgresql.go",
+        "symbol": "(*PostgreSQLBackend).List",
+        "code": "for rows.Next() {",
+        "why": "The code does not examine the error of the iterator after the loop. If the read fails, it uses a part of the values as if it had all of them."
+      },
+      {
+        "rule": "unchecked-iteration-error",
+        "file": "plugins/database/mssql/mssql.go",
+        "symbol": "(*MSSQL).revokeUserDefault",
+        "code": "for sessionRows.Next() {",
+        "why": "The code does not examine the error of the iterator after the loop. If the read fails, it uses a part of the values as if it had all of them."
       }
     ]
   },
@@ -1317,6 +1420,13 @@
         "symbol": "writeSuccessResponse",
         "code": "w.Header().Set(\"Content-Type\", \"application/json\")",
         "why": "WriteHeader sends the header before the code sets the field, so the client does not get the content type."
+      },
+      {
+        "rule": "unchecked-iteration-error",
+        "file": "apptest/tests/remote_read_server.go",
+        "symbol": "(*RemoteReadServer).getStreamReadHandler",
+        "code": "for ss.Next() {",
+        "why": "The code does not examine the error of the iterator after the loop. If the read fails, it uses a part of the values as if it had all of them."
       }
     ]
   },
