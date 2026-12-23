@@ -122,9 +122,12 @@ func isZeroValue(v ssa.Value) bool {
 	return false
 }
 
-// changesAfterReturn reports whether a deferred closure can change the error of ret.
-func changesAfterReturn(ret *ssa.Return) bool {
-	load, ok := ret.Results[len(ret.Results)-1].(*ssa.UnOp)
+// changesAfterReturn reports whether a deferred closure can change the error of ret, which is the last result.
+func changesAfterReturn(ret *ssa.Return) bool { return resultChanges(ret, len(ret.Results)-1) }
+
+// resultChanges reports whether a deferred closure can change the result i of ret.
+func resultChanges(ret *ssa.Return, i int) bool {
+	load, ok := ret.Results[i].(*ssa.UnOp)
 	if !ok {
 		return false
 	}

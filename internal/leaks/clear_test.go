@@ -60,6 +60,40 @@ func GoodBreak(text string) (n int) {
 	return n
 }
 
+type buffer struct{ data []byte }
+
+func BadField(b *buffer, i int) byte {
+	if i > len(b.data) {
+		return 0
+	}
+	return b.data[i] // want "lets the index be equal to the length"
+}
+
+func GoodGrows(b *buffer, i int) byte {
+	if i > len(b.data) {
+		return 0
+	}
+	b.data = append(b.data, 0)
+	return b.data[i]
+}
+
+func (b *buffer) grow() { b.data = append(b.data, 0) }
+
+func GoodGrowsInCall(b *buffer, i int) byte {
+	if i > len(b.data) {
+		return 0
+	}
+	b.grow()
+	return b.data[i]
+}
+
+func GoodOther(a, b *buffer) byte {
+	if len(a.data) == 0 {
+		return 0
+	}
+	return b.data[1]
+}
+
 func GoodBefore(text string) (n int) {
 	for i := 1; i <= len(text); i++ {
 		if text[i-1] == ' ' {
@@ -119,6 +153,15 @@ func GoodContains(r *http.Request) string {
 	if !strings.Contains(token, ".") {
 		return token
 	}
+	return token[:strings.Index(token, ".")]
+}
+
+func GoodBeforeTrim(r *http.Request) string {
+	token := r.FormValue("token")
+	if !strings.Contains(token, ".") {
+		return token
+	}
+	token = strings.TrimSpace(token)
 	return token[:strings.Index(token, ".")]
 }
 
@@ -191,13 +234,13 @@ func direct(name string) error {
 
 func Bad(name string) []byte {
 	data, err := load(name)
-	if os.IsNotExist(err) { // want "os.IsNotExist never succeeds, because the called function puts each error inside a new one at p.go:13; use errors.Is"
+	if os.IsNotExist(err) { // want "os.IsNotExist never finds its error, because the called function makes a new error at p.go:13 for each failure; use errors.Is, and the verb %w"
 		return nil
 	}
-	if err == io.EOF { // want "the comparison with io.EOF never succeeds"
+	if err == io.EOF { // want "the comparison with io.EOF never finds its error"
 		return nil
 	}
-	if _, ok := err.(*os.PathError); ok { // want "the type assertion never succeeds.*errors.As"
+	if _, ok := err.(*os.PathError); ok { // want "the type assertion never finds its error.*errors.As"
 		return nil
 	}
 	return data

@@ -66,6 +66,8 @@ type comparison struct {
 	with  any    // the types.Object, the constant.Value, or nil
 	name  string // the source text of the fixed value
 	equal bool   // the comparison is true for this value
+	// inTree is true for errors.Is, which also examines the errors that the error contains.
+	inTree bool
 }
 
 // comparisonOf returns the comparison that e makes, if one side is fixed and the other is a plain variable.
@@ -77,13 +79,13 @@ func (c *checker) comparisonOf(e ast.Expr) (comparison, bool) {
 			inner.equal = !inner.equal
 			return inner, ok
 		}
-	case *ast.CallExpr:
+	case *ast.CallExpr: // errors.Is
 		callee, ok := c.objectOf(x.Fun).(*types.Func)
 		if !ok || len(x.Args) != 2 || !comparesErrors.MatchString(callee.FullName()) || !isPlain(x.Args[0]) {
 			return comparison{}, false
 		}
 		with, ok := c.fixedValue(x.Args[1])
-		return comparison{types.ExprString(x.Args[0]), with, types.ExprString(x.Args[1]), true}, ok
+		return comparison{types.ExprString(x.Args[0]), with, types.ExprString(x.Args[1]), true, true}, ok
 	case *ast.BinaryExpr:
 		if x.Op != token.EQL && x.Op != token.NEQ || !isPlain(x.X) {
 			return comparison{}, false
@@ -92,7 +94,7 @@ func (c *checker) comparisonOf(e ast.Expr) (comparison, bool) {
 			return comparison{}, false
 		}
 		with, ok := c.fixedValue(x.Y)
-		return comparison{types.ExprString(x.X), with, types.ExprString(x.Y), x.Op == token.EQL}, ok
+		return comparison{types.ExprString(x.X), with, types.ExprString(x.Y), x.Op == token.EQL, false}, ok
 	}
 	return comparison{}, false
 }
@@ -134,8 +136,8 @@ func (c *checker) checkContradiction(fn *ssa.Function, whole *ast.BinaryExpr, pa
 			continue
 		}
 		for _, first := range found {
-			if first.of != next.of || sameFixed(first.with, next.with) {
-				continue
+			if first.of != next.of || sameFixed(first.with, next.with) || first.inTree && next.inTree && next.equal {
+				continue // an error can contain two other errors
 			}
 			result, fix := "true", "&&"
 			if whole.Op == token.LAND {
@@ -234,7 +236,8 @@ func (c *checker) unguardedUse(e ast.Expr, of string, empty bool) (use ast.Node,
 			}
 		case *ast.IndexExpr:
 			if t := c.pass.TypesInfo.TypeOf(x.X); empty && use == nil && t != nil && types.ExprString(x.X) == of {
-				if _, isMap := t.Underlying().(*types.Map); !isMap {
+				switch t.Underlying().(type) {
+				case *types.Slice, *types.Basic: // a map gives a zero value
 					use = x
 				}
 			}

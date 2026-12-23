@@ -70,11 +70,39 @@ func searchOf(v ssa.Value) *ssa.Call {
 // examined reports whether a condition before cut depends on the result of the search or on the text.
 func examined(cut ssa.Instruction, search *ssa.Call) bool {
 	nothing := map[*ssa.If]bool{}
-	return examinedElsewhere(cut, search, nothing) || examinedElsewhere(cut, search.Call.Args[0], nothing)
+	if examinedElsewhere(cut, search, nothing) {
+		return true
+	}
+	text := search.Call.Args[0]
+	for text != nil {
+		if examinedElsewhere(cut, text, nothing) {
+			return true
+		}
+		text = textBefore(text)
+	}
+	return false
+}
+
+// textBefore returns the text from which text comes, if the code only converted it or changed or removed some of
+// its characters. It returns nil if there is no such text.
+func textBefore(text ssa.Value) ssa.Value {
+	switch x := text.(type) {
+	case *ssa.Convert:
+		return x.X
+	case *ssa.Call:
+		callee := calleeOf(&x.Call)
+		if callee == nil || callee.Pkg() == nil || callee.Signature().Recv() != nil || !changesCharacters.MatchString(callee.Name()) {
+			return nil
+		}
+		if path := callee.Pkg().Path(); path == "strings" || path == "bytes" {
+			return x.Call.Args[0]
+		}
+	}
+	return nil
 }
 
 // externalText matches the functions that give a text from outside of the program.
-var externalText = regexp.MustCompile(`^(\(net/(http\.Header|url\.Values|textproto\.MIMEHeader)\)\.Get|\(\*net/http\.Request\)\.(FormValue|PostFormValue|PathValue|UserAgent|Referer)|os\.Getenv|flag\.Arg|\(\*bufio\.(Scanner\)\.(Text|Bytes)|Reader\)\.(ReadString|ReadBytes))|io\.ReadAll|os\.ReadFile|\(\*os/exec\.Cmd\)\.(Combined)?Output|\(\*github\.com/gin-gonic/gin\.Context\)\.(Param|Query|PostForm|GetHeader)|\(github\.com/labstack/echo(/v\d+)?\.Context\)\.(Param|QueryParam|FormValue))$`)
+var externalText = regexp.MustCompile(`^(\(net/(http\.Header|url\.Values|textproto\.MIMEHeader)\)\.Get|\(\*net/http\.Request\)\.(FormValue|PostFormValue|PathValue|UserAgent|Referer)|os\.Getenv|flag\.Arg|\(\*bufio\.Scanner\)\.(Text|Bytes)|io\.ReadAll|os\.ReadFile|\(\*os/exec\.Cmd\)\.(Combined)?Output|\(\*github\.com/gin-gonic/gin\.Context\)\.(Param|Query|PostForm|GetHeader)|\(github\.com/labstack/echo(/v\d+)?\.Context\)\.(Param|QueryParam|FormValue))$`)
 
 // maxTextSteps is the number of steps that isExternal follows.
 const maxTextSteps = 6
@@ -84,20 +112,15 @@ func isExternal(text ssa.Value, depth int) bool {
 	if depth == maxTextSteps {
 		return false
 	}
+	if before := textBefore(text); before != nil {
+		return isExternal(before, depth+1)
+	}
 	switch x := text.(type) {
-	case *ssa.Convert:
-		return isExternal(x.X, depth+1)
 	case *ssa.Extract:
 		return isExternal(x.Tuple, depth+1)
 	case *ssa.Call:
 		callee := calleeOf(&x.Call)
-		if callee == nil || callee.Pkg() == nil {
-			return false
-		}
-		if path := callee.Pkg().Path(); (path == "strings" || path == "bytes") && changesCharacters.MatchString(callee.Name()) {
-			return isExternal(x.Call.Args[0], depth+1)
-		}
-		return externalText.MatchString(callee.FullName())
+		return callee != nil && externalText.MatchString(callee.FullName())
 	case *ssa.UnOp:
 		element, ok := x.X.(*ssa.IndexAddr)
 		if !ok || x.Op != token.MUL {

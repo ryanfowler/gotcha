@@ -29,6 +29,9 @@ func Bad(err error, k kind, s string) {
 	if err != nil || err != io.EOF { // want "always true"
 		return
 	}
+	if errors.Is(err, io.EOF) && errors.Is(err, io.ErrClosedPipe) { // correct for errors.Join
+		return
+	}
 	if !errors.Is(err, io.EOF) || !errors.Is(err, io.ErrClosedPipe) { // want "always true"
 		return
 	}

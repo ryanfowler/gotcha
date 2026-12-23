@@ -119,7 +119,7 @@ func alwaysWraps(err ssa.Value) token.Pos {
 			continue
 		}
 		made, ok := value.(*ssa.Call)
-		if !ok || changesAfterReturn(ret) {
+		if !ok || resultChanges(ret, result) {
 			return token.NoPos
 		}
 		maker := calleeOf(&made.Call)
@@ -139,9 +139,9 @@ func alwaysWraps(err ssa.Value) token.Pos {
 func (c *checker) reportWrapped(fn *ssa.Function, test ssa.Instruction, wrap token.Pos, how, remedy string) {
 	c.emit(fn, report.RuleWrappedErrorTest, engine.PosOf(test), engine.Frame(fn).RelString(c.pass.Pkg),
 		"the test does not find the error inside a different error",
-		fmt.Sprintf("%s never succeeds, because the called function puts each error inside a new one at %s; use %s", how, c.at(wrap), remedy),
+		fmt.Sprintf("%s never finds its error, because the called function makes a new error at %s for each failure; use %s, and the verb %%w if the text comes from fmt.Errorf", how, c.at(wrap), remedy),
 		[]report.Evidence{
-			{Pos: wrap, Label: "the function adds a text to the error here"},
+			{Pos: wrap, Label: "the function makes a new error here"},
 			{Pos: engine.PosOf(test), Label: "the test examines only the outer error", Kind: report.StepConflict},
 		})
 }

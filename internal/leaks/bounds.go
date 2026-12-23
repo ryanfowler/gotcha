@@ -117,13 +117,13 @@ func inclusiveCheck(instr ssa.Instruction) *ssa.If {
 				check = branch
 				return
 			}
-			if _, isConst := right.(*ssa.Const); isConst && left == index && op != token.EQL {
-				return // a lower limit
+			if _, isConst := right.(*ssa.Const); isConst && left == index && (op == token.GEQ || op == token.GTR || op == token.NEQ) {
+				return // a lower limit, or one other index
 			}
 		}
 		other = other || dependsOn(branch.Cond, index, 0) || dependsOn(branch.Cond, list, 0)
 	})
-	if check == nil || other || examinedElsewhere(instr, index, known) || examinedElsewhere(instr, list, known) {
+	if check == nil || other || listChanges(list, check, instr) || examinedElsewhere(instr, index, known) || examinedElsewhere(instr, list, known) {
 		return nil
 	}
 	return check
@@ -171,7 +171,7 @@ func leastLength(instr ssa.Instruction, list ssa.Value) (check *ssa.If, least in
 		check = excluded[least]
 		least++
 	}
-	if unknown || !exact && isSubmatch(list) || examinedElsewhere(instr, list, known) {
+	if check == nil || unknown || !exact && isSubmatch(list) || listChanges(list, check, instr) || examinedElsewhere(instr, list, known) {
 		return nil, 0
 	}
 	return check, least
@@ -221,9 +221,46 @@ func lengthCondition(cond ssa.Value, holds bool, list ssa.Value) (op token.Token
 	return op, k.Int64(), true
 }
 
+// sameObjectList reports whether a and b are one value, or read the same variable or the same field of one object.
+func sameObjectList(a, b ssa.Value) bool {
+	if a == b {
+		return true
+	}
+	switch x := a.(type) {
+	case *ssa.UnOp:
+		y, ok := b.(*ssa.UnOp)
+		return ok && x.Op == token.MUL && y.Op == token.MUL && sameObjectList(x.X, y.X)
+	case *ssa.FieldAddr:
+		y, ok := b.(*ssa.FieldAddr)
+		return ok && x.Field == y.Field && sameObjectList(x.X, y.X)
+	}
+	return false
+}
+
+// listChanges reports whether the variable or the field that has the list can get a new list. This is so if the
+// function stores to it, or calls a function between from and to that does.
+func listChanges(list ssa.Value, from, to ssa.Instruction) bool {
+	load, ok := list.(*ssa.UnOp)
+	if !ok {
+		return false
+	}
+	stores := 0
+	for _, b := range to.Parent().Blocks {
+		for _, instr := range b.Instrs {
+			if store, ok := instr.(*ssa.Store); ok && sameStorage(store.Addr, load.X) {
+				stores++
+			}
+		}
+	}
+	if _, variable := load.X.(*ssa.Alloc); variable {
+		return stores > 1 // the first store gives the variable its value
+	}
+	return stores > 0 || replacedBetween(list, from, to)
+}
+
 func isLengthOf(v, list ssa.Value) bool {
 	call, ok := v.(*ssa.Call)
-	return ok && isBuiltin(&call.Call, "len") && sameList(call.Call.Args[0], list)
+	return ok && isBuiltin(&call.Call, "len") && sameObjectList(call.Call.Args[0], list)
 }
 
 func mirrored(op token.Token) token.Token {
