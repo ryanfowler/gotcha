@@ -15,7 +15,6 @@ import (
 	"golang.org/x/tools/go/callgraph"
 	"golang.org/x/tools/go/callgraph/vta"
 	"golang.org/x/tools/go/ssa"
-	"golang.org/x/tools/go/types/typeutil"
 )
 
 // maxDynamicTargets is the largest number of callees that ResolveCallee
@@ -167,7 +166,6 @@ func (p *Program) scanDynamicTargets() {
 		var ifaceMethods map[string]bool
 		var funcSigs map[funcSigKey]bool
 		seenTypes := make(map[types.Type]bool)
-		var msets typeutil.MethodSetCache
 
 		recordFuncVal := func(v ssa.Value) {
 			if sig, ok := v.Type().Underlying().(*types.Signature); ok {
@@ -191,7 +189,7 @@ func (p *Program) scanDynamicTargets() {
 							p.hasTypeParamIface = true
 						} else if !seenTypes[t] {
 							seenTypes[t] = true
-							mset := msets.MethodSet(t)
+							mset := fn.Prog.MethodSets.MethodSet(t)
 							if mset.Len() > 0 && ifaceMethods == nil {
 								ifaceMethods = make(map[string]bool)
 							}
@@ -382,14 +380,13 @@ func buildLocalCallGraphLimit(ssaRes *buildssa.SSA, maxFuncs int) (cg *callgraph
 		}
 		// Include promoted-method wrappers so VTA connects calls through
 		// embedded structs and interfaces to their concrete implementations.
-		var msets typeutil.MethodSetCache
 		for _, member := range ssaRes.Pkg.Members {
 			t, ok := member.(*ssa.Type)
 			if !ok {
 				continue
 			}
 			for _, typ := range []types.Type{t.Type(), types.NewPointer(t.Type())} {
-				mset := msets.MethodSet(typ)
+				mset := ssaRes.Pkg.Prog.MethodSets.MethodSet(typ)
 				for i := range mset.Len() {
 					sel := mset.At(i)
 					if len(sel.Index()) == 1 && !sel.Indirect() {
