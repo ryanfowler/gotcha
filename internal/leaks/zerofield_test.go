@@ -28,9 +28,21 @@ func (db *DB) Save(value any) *DB                     { return db }
 func (db *DB) Updates(values any) *DB                 { return db }
 func (db *DB) Update(column string, value any) *DB    { return db }
 `,
+		"gorm.io/gorm/clause/clause.go": `package clause
+
+type Eq struct {
+	Column any
+	Value  any
+}
+
+func (eq Eq) Build(builder any) {}
+`,
 		"p/p.go": `package p
 
-import "gorm.io/gorm"
+import (
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
 
 type Status int
 
@@ -95,12 +107,28 @@ func Good(db *gorm.DB, user *User, id int, active bool, input User) {
 	}
 	db.Updates(&other)
 
+	db.Where(clause.Eq{Column: "deleted_at", Value: nil}).Find(&users)
+	withActive(db).Updates(User{Active: false})
+
+	var a, b User
+	a = b
+	b = a
+	db.Updates(&a)
+
+
+	loaded = &User{}
+	db.First(loaded, id)
+	loaded.Active = false
+	func() { db.Updates(loaded) }()
+
 	names := db.Select("name")
 	if active {
 		names = db.Select("active")
 	}
 	names.Updates(User{Active: false})
 }
+
+func withActive(db *gorm.DB) *gorm.DB { return db.Select("active") }
 `,
 	})
 	if err != nil {

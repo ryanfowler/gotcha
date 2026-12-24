@@ -47,7 +47,10 @@ func (c *checker) checkZeroFields() {
 		if len(args) != 1 || updates && selectsFields(call) {
 			return
 		}
-		fields := zeroFields(args[0], call)
+		if hasMethod(args[0].Type(), "Build") || hasMethod(args[0].Type(), "Value") {
+			return // a clause.Expression or a driver.Valuer; gorm does not examine its fields
+		}
+		fields := zeroFields(args[0], call, engine.MaxSteps)
 		if len(fields) == 0 {
 			return
 		}
@@ -74,13 +77,13 @@ type zeroField struct {
 }
 
 // zeroFields returns the fields with an explicit zero value in a struct that the code makes for call. v is the struct,
-// or a pointer to it.
-func zeroFields(v ssa.Value, call *ssa.Call) (fields []zeroField) {
+// or a pointer to it. steps limits the number of copies of the struct that the function follows.
+func zeroFields(v ssa.Value, call *ssa.Call, steps int) (fields []zeroField) {
 	if load, ok := v.(*ssa.UnOp); ok {
 		v = load.X
 	}
 	object, ok := engine.Origin(v).(*ssa.Alloc)
-	if !ok {
+	if !ok || object.Parent() != call.Parent() || steps == 0 {
 		return nil
 	}
 	var whole []*ssa.Store // of a different struct into this one
@@ -94,7 +97,10 @@ func zeroFields(v ssa.Value, call *ssa.Call) (fields []zeroField) {
 			}
 			whole = append(whole, ref)
 		case *ssa.FieldAddr:
-			field, _ := engine.FieldVar(ref)
+			field, ok := engine.FieldVar(ref)
+			if !ok {
+				return nil
+			}
 			hidden[field] = hidden[field] || ignoredByGorm(ref)
 			for _, use := range *ref.Referrers() {
 				if store, ok := use.(*ssa.Store); ok && store.Addr == ref {
@@ -118,7 +124,7 @@ func zeroFields(v ssa.Value, call *ssa.Call) (fields []zeroField) {
 		if _, isLoad := whole[0].Val.(*ssa.UnOp); !isLoad {
 			return nil
 		}
-		for _, field := range zeroFields(whole[0].Val, call) {
+		for _, field := range zeroFields(whole[0].Val, call, steps-1) {
 			if len(stores[field.field]) == 0 && !hidden[field.field] {
 				fields = append(fields, field)
 			}
@@ -131,7 +137,7 @@ func zeroFields(v ssa.Value, call *ssa.Call) (fields []zeroField) {
 		if value, ok := zeroText(stores[0].Val); ok {
 			fields = append(fields, zeroField{field, value, stores[0]})
 		} else if load, ok := stores[0].Val.(*ssa.UnOp); ok && field.Embedded() {
-			fields = append(fields, zeroFields(load, call)...)
+			fields = append(fields, zeroFields(load, call, steps-1)...)
 		}
 	}
 	slices.SortFunc(fields, func(a, b zeroField) int { return cmp.Compare(a.set.Pos(), b.set.Pos()) })
@@ -193,7 +199,8 @@ func selectsFields(call *ssa.Call) bool {
 		}
 		callee := calleeOf(&earlier.Call)
 		if callee == nil || !callsGorm.MatchString(callee.FullName()) {
-			return false
+			helper := earlier.Call.StaticCallee()
+			return helper != nil && anyInstr(helper, callsSelect)
 		}
 		if callee.Name() == "Select" || callee.Name() == "Scopes" {
 			return true
@@ -201,4 +208,13 @@ func selectsFields(call *ssa.Call) bool {
 		db = engine.Origin(earlier.Call.Args[0])
 	}
 	return true
+}
+
+func callsSelect(instr ssa.Instruction) bool {
+	call, ok := instr.(*ssa.Call)
+	if !ok {
+		return false
+	}
+	callee := calleeOf(&call.Call)
+	return callee != nil && callsGorm.MatchString(callee.FullName()) && callee.Name() == "Select"
 }

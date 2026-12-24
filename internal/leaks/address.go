@@ -109,7 +109,7 @@ func (c *checker) checkServerAddress(fn *ssa.Function, pos token.Pos, v ssa.Valu
 		c.reportAddress(fn, pos, address, "a server needs a host and a port, and it always refuses a URL; remove the scheme")
 	} else if text, ok := stringConst(engine.Origin(v)); ok && onlyDigits.MatchString(text) {
 		c.reportAddress(fn, pos, text, "the address has no colon before the port, so the server never starts; write "+strconv.Quote(":"+text))
-	} else if ok && text != "" && !strings.Contains(text, ":") {
+	} else if ok && text != "" && !strings.ContainsAny(text, ":/") { // fiber can also listen on a file
 		c.reportAddress(fn, pos, text, "the address has no port, so the server never starts; write a colon and a port after the host")
 	}
 }
