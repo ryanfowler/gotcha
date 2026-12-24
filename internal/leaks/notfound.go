@@ -4,6 +4,7 @@ import (
 	"go/constant"
 	"go/token"
 	"regexp"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -24,10 +25,15 @@ var neverNotFound = map[string]*regexp.Regexp{
 // neverRedisNil matches the commands whose reply for a missing key is an empty list, 0, or a number.
 var neverRedisNil = regexp.MustCompile(`redis(/v\d+)?\.\w+\)\.(HGetAll|HKeys|HVals|HLen|HExists|HMGet|MGet|SMembers|SIsMember|SCard|LRange|LLen|ZRange|ZRevRange|ZRangeByScore|ZCard|Keys|Exists|Del|TTL|PTTL|Incr|Expire)$`)
 
-// checkImpossibleNotFound reports the comparisons with a not-found error that are never true:
+// checkImpossibleNotFound reports the failures for a missing entry that never occur, because the call does not give a
+// not-found error:
 //
 //	rows, err := db.Query(query, id)
 //	if err == sql.ErrNoRows { // never; rows is empty
+//		return errUnknownUser
+//	}
+//
+// A comparison without a failure is useless, but it does no damage, as in if err != nil && err != sql.ErrNoRows.
 func (c *checker) checkImpossibleNotFound() {
 	for _, fn := range c.prog.Funcs {
 		if c.skip(fn.Pos()) {
@@ -35,18 +41,19 @@ func (c *checker) checkImpossibleNotFound() {
 		}
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
-				var err, target ssa.Value
+				var err, target, result ssa.Value
+				equal := true // the result for a not-found error
 				switch x := instr.(type) {
 				case *ssa.BinOp:
 					if x.Op != token.EQL && x.Op != token.NEQ {
 						continue
 					}
-					err, target = x.X, x.Y
+					err, target, result, equal = x.X, x.Y, x, x.Op == token.EQL
 				case *ssa.Call:
 					if callee := calleeOf(&x.Call); callee == nil || callee.FullName() != "errors.Is" {
 						continue
 					}
-					err, target = x.Call.Args[0], x.Call.Args[1]
+					err, target, result = x.Call.Args[0], x.Call.Args[1], x
 				default:
 					continue
 				}
@@ -58,12 +65,59 @@ func (c *checker) checkImpossibleNotFound() {
 				if never == nil {
 					continue
 				}
-				if made := errorMaker(err); made != nil && never.MatchString(calleeOf(&made.Call).FullName()) && !continuesLookup(made) {
+				if made := errorMaker(err); made != nil && never.MatchString(calleeOf(&made.Call).FullName()) && !continuesLookup(made) && failsFor(result, equal) {
 					c.reportImpossibleNotFound(fn, instr, made, name)
 				}
 			}
 		}
 	}
+}
+
+// missingText matches a text that tells the user about a missing entry.
+var missingText = regexp.MustCompile(`(?i)not? .*(found|exist)|n't exist|no (rows?|such|results?|records?)\b|unknown`)
+
+// failsFor reports whether the code that runs only if condition is equal to holds gives an error to the caller, or tells
+// the user that the entry is missing.
+func failsFor(condition ssa.Value, holds bool) bool {
+	return slices.ContainsFunc(*condition.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.UnOp:
+			return x.Op == token.NOT && failsFor(x, !holds)
+		case *ssa.If:
+			branch := x.Block().Succs[0]
+			if !holds {
+				branch = x.Block().Succs[1]
+			}
+			if len(branch.Preds) != 1 {
+				return false
+			}
+			return anyInstr(x.Parent(), func(instr ssa.Instruction) bool {
+				return branch.Dominates(instr.Block()) && tellsMissing(instr)
+			})
+		}
+		return false
+	})
+}
+
+// tellsMissing reports whether instr returns an error, or gives a call the status 404 or a text about a missing entry.
+func tellsMissing(instr ssa.Instruction) bool {
+	switch x := instr.(type) {
+	case *ssa.Return:
+		if len(x.Results) == 0 {
+			return false
+		}
+		last := x.Results[len(x.Results)-1]
+		return (isError(last.Type()) || isErrorPointer(last.Type())) && !isNilConst(last)
+	case ssa.CallInstruction:
+		return slices.ContainsFunc(argsOf(x.Common()), func(arg ssa.Value) bool {
+			k, ok := arg.(*ssa.Const)
+			if !ok || k.Value == nil {
+				return false
+			}
+			return k.Value.ExactString() == "404" || k.Value.Kind() == constant.String && missingText.MatchString(constant.StringVal(k.Value))
+		})
+	}
+	return false
 }
 
 // notFoundError returns the name of the not-found error that v is a copy of, and the calls that never give it. never is
@@ -132,7 +186,7 @@ func (c *checker) reportImpossibleNotFound(fn *ssa.Function, compare ssa.Instruc
 	name := calleeOf(&made.Call).Name()
 	c.emit(fn, report.RuleImpossibleNotFound, compare.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
 		name+" never gives "+target,
-		"the error comes from "+name+" at "+c.at(made.Pos())+", which gives no error if there is no entry, so this check for "+target+" always has the same result; examine the result of "+name+" instead",
+		"the error comes from "+name+" at "+c.at(made.Pos())+", which gives no error if there is no entry, so this check for "+target+" never finds a missing entry, and the failure never occurs; examine the result of "+name+" instead",
 		[]report.Evidence{
 			{Pos: made.Pos(), Label: "a missing entry is not an error for this call"},
 			{Pos: compare.Pos(), Label: "this comparison always has the same result", Kind: report.StepConflict},
