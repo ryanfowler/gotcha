@@ -232,6 +232,7 @@ packages.
 | `wildcard-credentials` (opt-in) | `leaks` | A CORS configuration that allows each origin and also credentials, such as `AllowAllOrigins: true` with `AllowCredentials: true`. A browser refuses the answer to a request with cookies |
 | `early-env-read` | `leaks` | A package variable that reads the environment, such as `var key = os.Getenv("JWT_SECRET")`, although `main` calls `godotenv.Load` or `viper.ReadInConfig` later. The variable is then empty, or has its default value |
 | `wrong-token-key` | `leaks` | A key for a JWT with a type that the signing method refuses, such as `jwt.NewWithClaims(jwt.SigningMethodES256, claims).SignedString([]byte(secret))`. The call always fails |
+| `ignored-zero-field` (opt-in) | `leaks` | An update or a condition of gorm with a struct that has a zero value, as in `db.Model(&u).Updates(User{Active: false})` or `db.Where(&Job{Done: false}).Find(&jobs)`. gorm ignores the fields that are `false`, `0`, empty, or `nil`, so the update does not change the field, and the query also finds the jobs that are done |
 | `outside-transaction` | `leaks` | A write through the database while a transaction of the same database is open. The write stays after a rollback, and it can wait forever for a lock or a connection. The rule knows `database/sql`, sqlx, pgx, and gorm |
 | `defer-in-loop` | `leaks` | A `defer` statement inside an unbounded loop (`for {}`, `for range ch`, `for rows.Next()`, `for sc.Scan()`, or `for ctx.Err() == nil`) that accumulates deferred calls |
 

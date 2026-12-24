@@ -83,6 +83,7 @@ const (
 	RuleUnclosedPipe           = "unclosed-pipe"
 	RuleDrainedReader          = "drained-reader"
 	RuleWaitBeforeReceive      = "wait-before-receive"
+	RuleZeroField              = "ignored-zero-field"
 	RuleTokenKey               = "wrong-token-key"
 	RuleEarlyEnv               = "early-env-read"
 	RuleWildcardCredentials    = "wildcard-credentials"
@@ -713,6 +714,10 @@ var Rules = []RuleInfo{
 		"The signing method of a token refuses this type of key",
 		"Each signing method of the package jwt signs with a key of only one type, but the parameter has the type any, so the compiler reports nothing. For example, ES256 needs a *ecdsa.PrivateKey, and HS256 needs a []byte and not a string. The call always gives an error.",
 		"Use a key of the type that the method needs, or select a different signing method. For a secret text, use an HS method and convert the text to []byte.", ByDefault},
+	{RuleZeroField, ModuleLeaks, SeverityError,
+		"gorm ignores this field, because it has a zero value",
+		"gorm uses only the fields of a struct that are not false, 0, empty, or nil, so the update does not change the field, or the condition does not limit the result.",
+		"Use a map or the name of the column, as in `Update(\"active\", false)` or `Where(\"active = ?\", false)`, or select the field with `Select`.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool.",
