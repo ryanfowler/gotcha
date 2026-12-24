@@ -82,6 +82,7 @@ const (
 	RuleUnclosedPipe         = "unclosed-pipe"
 	RuleDrainedReader        = "drained-reader"
 	RuleWaitBeforeReceive    = "wait-before-receive"
+	RuleSwappedArguments     = "swapped-arguments"
 	RuleRangeVariableChange  = "range-variable-change"
 	RuleFreshErrorCompare    = "fresh-error-compare"
 	RuleClosedResult         = "closed-result"
@@ -450,6 +451,9 @@ var Rules = []RuleInfo{
 	{RuleRangeVariableChange, ModuleLeaks, SeverityError,
 		"Change of a range variable without an effect",
 		"A range loop sets its variables again for each iteration. If the code changes such a variable, and does not read it again in the same iteration, the change has no effect. For example, i++ does not skip the next element, and a new value for the element does not change the slice. Use a for loop with a counter, or assign to the element of the slice.", OnRequest},
+	{RuleSwappedArguments, ModuleLeaks, SeverityError,
+		"Arguments in the wrong order",
+		"Functions such as strings.Split and strings.TrimPrefix expect the text first, and regexp.MatchString and time.Parse expect the pattern first. All these arguments are strings, so the compiler does not find a wrong order. The call then gives the constant back, never matches, or always fails. Exchange the two arguments.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},

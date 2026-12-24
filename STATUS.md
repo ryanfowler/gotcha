@@ -1130,11 +1130,15 @@ These rules of this work are opt-in:
   were in correct code. It now has 3, and all are real defects. In 25 other projects, the findings
   went from 67 to 20.
 - `closed-result`: a function returns a file, a connection, or a reader of it, and a deferred call closes this
-  object. The corpus has no finding.
+  object. The corpus and 200 unseen projects have no finding.
 - `fresh-error-compare`: a comparison with a new error, such as `err == errors.New("not found")`, is
-  always false. The corpus has no finding.
+  always false. The corpus and 200 unseen projects have no finding.
 - `range-variable-change`: a change of the variable of a `range` loop that no code reads. For example, `i++`
-  does not skip the next element. The corpus has no finding.
+  does not skip the next element. The corpus has no finding. On 200 unseen projects, the first version had 2
+  findings in caswaf, and both were in correct code: the called function changes the object behind the pointer. This
+  pattern got a correction.
+- `swapped-arguments`: a call such as `strings.Split(",", text)` with its two text arguments in the
+  wrong order. The corpus has no finding.
 - `busy-wait`: a loop waits for a different goroutine and does not pause, for example because
   the `default` case of a `select` statement is empty. On about 270 projects of the earlier first
   runs, it has 7 findings in 3 projects, and all are real defects: 5 in murex, and 1 each in lark

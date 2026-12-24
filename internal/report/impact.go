@@ -250,6 +250,7 @@ var ruleImpacts = map[string]ruleImpact{
 	RuleClosedResult:         {ConsequenceWrong, "The caller uses the result.", "Close does not only count the users of the object."},
 	RuleFreshErrorCompare:    {ConsequenceWrong, "The function returns the error that the code expects.", "The error has no Is method that compares the text."},
 	RuleRangeVariableChange:  {ConsequenceWrong, "The loop gets to the change.", "The code does not need the change."},
+	RuleSwappedArguments:     {ConsequenceWrong, "The code calls the function.", "The first argument is not the separator or the pattern on purpose."},
 	RuleBusyWait:             {ConsequenceLeak, "No other goroutine changed the state yet.", "The code does not want to wait without a pause, as a spin lock does."},
 	RuleOutsideTransaction:   {ConsequenceWrong, "The transaction rolls back after the write, or has a lock that the write needs.", "The write is a part of the work of the transaction."},
 	RuleDeferInLoop:          {ConsequenceLeak, "The loop runs many times before the function returns.", "The loop runs many times."},
