@@ -1211,8 +1211,9 @@ These rules of this work are opt-in:
 - `endless-marshal`: a method such as `MarshalJSON` gives its own receiver to the encoder again, until the stack
   overflows. The reviewed projects have no finding.
 - `lost-buffer`: a loop makes a new `bufio.Reader` for each read of one stream, and loses the data in the old buffer.
-  The first version also reported a loop that sends one line to a command and reads one answer (etcd). This pattern got
-  a correction.
+  The first version also reported a loop that sends one line to a command and reads one answer (etcd). On 90 unseen
+  projects it had 32 findings in 26 projects, and almost all were questions on a terminal, which gives one line for each
+  read. Both patterns got a correction, so the rule now has few findings.
 - `impossible-not-found`: code compares an error with `sql.ErrNoRows` or a similar value after a call that never gives
   this error, for example `db.Query` or `Find` of gorm. The branch for a missing record then never runs. The reviewed
   projects have no finding.

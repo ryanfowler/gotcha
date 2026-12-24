@@ -340,6 +340,15 @@ func BadInput() {
 	}
 }
 
+func GoodPrompt() string {
+	for {
+		fmt.Print("name: ")
+		if name, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil || name != "\n" {
+			return name
+		}
+	}
+}
+
 type client struct{ conn net.Conn }
 
 func (c *client) BadField() {
