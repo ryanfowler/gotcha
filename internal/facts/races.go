@@ -17,15 +17,15 @@ type RaceSummary struct {
 	Through uint16
 	// Ends is true if a call of the function ends the process.
 	Ends bool
+	// TruncatedAccesses and TruncatedSpawns report whether the local summary
+	// or exported fact omitted accesses or spawns due to size bounds.
+	TruncatedAccesses bool
+	TruncatedSpawns   bool
 	// PoolPutParam is the 1-indexed parameter (0 = none) that a no-result
 	// wrapper (single non-receiver parameter or receiver-only method)
 	// unconditionally passes to (*sync.Pool).Put on all non-nil paths without
 	// detaching its backing storage first.
 	PoolPutParam int
-	// TruncatedAccesses and TruncatedSpawns report whether the local summary
-	// or exported fact omitted accesses or spawns due to size bounds.
-	TruncatedAccesses bool
-	TruncatedSpawns   bool
 	// Accesses are parameter-rooted accesses made by the calling goroutine.
 	Accesses []RaceAccess
 	// Spawns are goroutines started by the function with parameter-rooted accesses.
@@ -44,26 +44,27 @@ func (s *RaceSummary) String() string {
 }
 
 // RaceAccess is one parameter- or result-rooted memory, channel, or test access.
+// A large program has many of them in memory. Thus the small fields are together.
 type RaceAccess struct {
-	AppendLen   int64 // number of elements appended to a slice argument
-	ParamIdx    int
-	IsResult    bool
-	Path        string
-	Use         uint8
-	Write       bool
-	Atomic      bool
-	Enter       uint16
-	Release     uint8
-	Maybe       bool
-	Split       bool
-	Locks       []RaceLock
-	UnknownLock bool
+	AppendLen int64 // number of elements appended to a slice argument
+	ParamIdx  int
+	Path      string
+	Locks     []RaceLock
 	// Once is the sync.Once that guards the access, or nil.
 	Once *RaceOnce
 	// Effect is the consequence of a race on the memory, or "". Open is true
 	// if the access depends on which function a dynamic call runs.
-	Effect string
-	Open   bool
+	Effect      string
+	Enter       uint16
+	Use         uint8
+	Release     uint8
+	Open        bool
+	IsResult    bool
+	Write       bool
+	Atomic      bool
+	Maybe       bool
+	Split       bool
+	UnknownLock bool
 }
 
 // RaceOnce is the sync.Once that guards an access or the start of a

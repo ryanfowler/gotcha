@@ -540,6 +540,7 @@ type pkgNode struct {
 	// Shared read-only outputs for downstream importers, cleared as soon as
 	// remTransConsume (or remConsume for exportData) hits 0.
 	tpkg       *types.Package
+	compact    bool // tpkg is a compact copy, without positions in the parsed files
 	exportData []byte
 	ownFacts   *pkgFacts
 
@@ -1125,6 +1126,24 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 		}
 	}
 
+	// The shared FileSet lives until the end of the run. Remove the files of
+	// this package after its analysis, unless other code needs their positions:
+	// a small package that importers share directly, or an error.
+	if shareTypes {
+		tokenFiles := make([]*token.File, nFiles)
+		for i, f := range files {
+			tokenFiles[i] = fset.File(f.FileStart)
+		}
+		defer func() {
+			if node.pkgErr != nil || needForRdeps && !node.compact {
+				return
+			}
+			for _, f := range tokenFiles {
+				fset.RemoveFile(f)
+			}
+		}()
+	}
+
 	// 2. Type-check against direct imports. When shareTypes is enabled
 	// (cache off), dependencies of at least compactTypesMinBytes do one
 	// compact gcexportdata round-trip and smaller ones share their checked
@@ -1232,6 +1251,7 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 					return false, fmt.Errorf("read compact export data for %s: %w", node.pkg.ID, err)
 				}
 				node.tpkg = compactPkg
+				node.compact = true
 			} else {
 				node.tpkg = tpkg
 			}

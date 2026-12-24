@@ -92,6 +92,7 @@ func (c *checker) exportFacts() {
 	if skipFactPkg(c.pass.Pkg.Path()) {
 		return
 	}
+	var accesses []facts.RaceAccess // memory that the functions share
 	for _, fn := range c.prog.Funcs {
 		if fn.Parent() != nil || len(fn.Blocks) == 0 || c.skip(fn.Pos()) {
 			continue
@@ -123,14 +124,20 @@ func (c *checker) exportFacts() {
 			rs.TruncatedSpawns = s.localTruncatedSpawns || s.factTruncatedSpawns
 			if len(s.accesses) > 0 || len(s.spawns) > 0 {
 				retObjs := c.returnedObjects(s)
+				accesses = accesses[:0]
 				for _, a := range c.certain(s) {
 					if ra, ok := encodeAccess(fn, retObjs, a, s.freeAt(a.at), s.afterAt(a.at)); ok {
-						if len(rs.Accesses) >= maxFactAccesses {
+						if len(accesses) >= maxFactAccesses {
 							rs.TruncatedAccesses = true
 							break
 						}
-						rs.Accesses = append(rs.Accesses, ra)
+						accesses = append(accesses, ra)
 					}
+				}
+				if len(accesses) > 0 {
+					// The fact stays in memory for a long time, so it gets
+					// no unused capacity.
+					rs.Accesses = slices.Clone(accesses)
 				}
 				c.markCertainSpawns(s)
 				for _, g := range s.spawns {
