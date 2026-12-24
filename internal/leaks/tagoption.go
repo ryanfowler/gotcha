@@ -58,7 +58,11 @@ func (c *checker) checkTagsOf(record *ast.StructType, owner string) {
 			continue
 		}
 		for _, key := range []string{"json", "bson", "yaml", "xml"} {
-			if problem := tagProblem(key, reflect.StructTag(text).Get(key)); problem != "" {
+			tag := reflect.StructTag(text).Get(key)
+			if typ, ok := field.Type.(*ast.Ident); ok && typ.Name == "string" && strings.HasSuffix(tag, " string") {
+				continue // the author gives the type of the field here, and the option would add quotation marks
+			}
+			if problem := tagProblem(key, tag); problem != "" {
 				if n++; n == 1 {
 					first, why = field.Tag.Pos(), problem
 				}

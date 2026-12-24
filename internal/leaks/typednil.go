@@ -208,6 +208,7 @@ func (n nilErrors) calls(call *ssa.Call) bool {
 		return false
 	}
 	return !slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
+		arg = beforeInterface(arg) // the parameter can have the type any
 		return (isError(arg.Type()) || isErrorPointer(arg.Type())) && !isUnexamined(arg, call)
 	})
 }

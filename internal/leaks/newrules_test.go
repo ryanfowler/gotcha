@@ -1328,6 +1328,10 @@ type BadComma struct {
 	Name string `+"`bson:\"name omitempty\"`"+` // want "has no comma before"
 }
 
+type BadString struct {
+	Size int `+"`json:\"size, string\"`"+` // want "is not .string."
+}
+
 func inner() any {
 	return struct {
 		Name string `+"`json:\"name,OmitEmpty\"`"+` // want "OmitEmpty"
@@ -1339,6 +1343,7 @@ type Good struct {
 	Name  string `+"`json:\"name,omitempty\" bson:\",omitempty\" yaml:\"name,flow\" xml:\"name,attr\"`"+`
 	Count int    `+"`json:\"count,string,omitempty\"`"+`
 	Other string `+"`json:\"-,\"`"+`
+	Kind  string `+"`json:\"kind, string\"`"+`
 	small string `+"`json:\"small, omitempty\"`"+`
 }
 
