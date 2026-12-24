@@ -531,6 +531,10 @@ type Finding struct {
 	// Claim is what the code of other packages can prove. It is nil after
 	// the analysis of the whole program, and the output does not show it.
 	Claim *Claim `json:"claim,omitempty"`
+	// Repeats is the full name of a function that the program must be able to run
+	// more than one time for the defect. The finding is dropped if the whole program
+	// runs the function at most one time. The output does not show it.
+	Repeats string `json:"repeats,omitempty"`
 }
 
 // Claim states that code uses an object while other code changes it.

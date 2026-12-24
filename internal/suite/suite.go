@@ -115,7 +115,7 @@ func New(cfg Config) (*Suite, error) {
 		}
 		s.DepAnalyzers = append(s.DepAnalyzers, locksetDep, lockset.NoWaitAnalyzer)
 	}
-	if modules[report.ModuleLocks] || modules[report.ModuleRaces] {
+	if modules[report.ModuleLocks] || modules[report.ModuleRaces] || s.rules[report.RuleTransportPerCall] {
 		s.Analyzers = append(s.Analyzers, reach.Analyzer)
 	}
 	if modules[report.ModuleUnsafe] {

@@ -70,6 +70,9 @@ func (r *runner) goroutineOf(a *access) *ssa.Function {
 		return nil
 	}
 	g := roots[0].fn
+	if g.Parent() != nil && objectFrame(a.touch.Fn, g) == g {
+		return nil // the access names the object of the function that declares g
+	}
 	if len(sched.starts[g]) != 1 || !sched.passesObject(g, a.touch.Fn, make(map[*ssa.Function]bool)) {
 		return nil
 	}
@@ -77,22 +80,77 @@ func (r *runner) goroutineOf(a *access) *ssa.Function {
 }
 
 // passesObject reports whether goroutine g calls fn directly, or through functions
-// that also pass their first parameter on as the first argument. seen holds the
-// functions that have their own check.
+// that also pass their first parameter on as the first argument. A function literal
+// uses the parameter of the function that declares it. The result is false if the
+// package also uses one of the functions as a value: a different goroutine can then
+// run it. seen holds the functions that have their own check.
 func (s *schedule) passesObject(g, fn *ssa.Function, seen map[*ssa.Function]bool) bool {
+	if fn.Parent() == nil && (s.taken[fn] || s.values[fn.Object()]) {
+		return false
+	}
 	if fn == g || seen[fn] {
 		return true
 	}
 	seen[fn] = true
+	if fn.Parent() != nil && !onlyCalled(fn) {
+		return false
+	}
 	for _, site := range s.callers[fn] {
 		// A deferred call can come after the signal for the end.
 		call, ok := site.Instr.(*ssa.Call)
-		if !ok || len(call.Call.Args) == 0 || len(call.Parent().Params) == 0 ||
-			variable(call.Call.Args[0]) != call.Parent().Params[0] || !s.passesObject(g, call.Parent(), seen) {
+		if !ok || fn.Parent() == nil && !passesFirst(call, g) || !s.passesObject(g, call.Parent(), seen) {
 			return false
 		}
 	}
 	return len(s.callers[fn]) > 0
+}
+
+// onlyCalled reports whether the function that declares the literal fn only calls it, and
+// does not give it to other code.
+func onlyCalled(fn *ssa.Function) bool {
+	found := false
+	for _, b := range fn.Parent().Blocks {
+		for _, instr := range b.Instrs {
+			literal, ok := instr.(*ssa.MakeClosure)
+			if !ok || literal.Fn != fn {
+				continue
+			}
+			found = true
+			for _, use := range *literal.Referrers() {
+				if _, ok := use.(*ssa.DebugRef); ok {
+					continue
+				}
+				call, ok := use.(*ssa.Call)
+				if !ok || call.Call.Value != literal || slices.Contains(call.Call.Args, ssa.Value(literal)) {
+					return false
+				}
+			}
+		}
+	}
+	return found
+}
+
+// objectFrame returns the function whose first parameter is the object of the goroutine g in
+// the code of fn: g, or the declared function that contains fn.
+func objectFrame(fn, g *ssa.Function) *ssa.Function {
+	for fn != g && fn.Parent() != nil {
+		fn = fn.Parent()
+	}
+	return fn
+}
+
+// passesFirst reports whether the first argument of call, in the goroutine g, is the first
+// parameter of the function that contains the call; see objectFrame.
+func passesFirst(call *ssa.Call, g *ssa.Function) bool {
+	params := objectFrame(call.Parent(), g).Params
+	if len(call.Call.Args) == 0 || len(params) == 0 {
+		return false
+	}
+	v := variable(call.Call.Args[0])
+	if value, ok := engine.SoleValue(v); ok {
+		v = value // a closure captures the parameter
+	}
+	return v == params[0]
 }
 
 // onlyStart returns the instruction from which the object of start has no such
@@ -111,6 +169,12 @@ func (r *runner) onlyStart(start *ssa.Go, ends []*types.Var) ssa.Instruction {
 			return nil
 		}
 		return alloc
+	}
+	if call, ok := object.(*ssa.Call); ok && r.isNew(call) { // a constructor
+		if runsAfter(start, start, call) {
+			return nil
+		}
+		return call
 	}
 	for b := start.Block(); b.Idom() != nil; b = b.Idom() {
 		branch, ok := b.Idom().Instrs[len(b.Idom().Instrs)-1].(*ssa.If)

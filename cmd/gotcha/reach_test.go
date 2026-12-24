@@ -1817,3 +1817,94 @@ func checkSymbols(t *testing.T, rule string, want ...string) {
 		t.Errorf("%s: got findings for %v, want %v\n%s", rule, got, want, errOut)
 	}
 }
+
+// TestTransportOneRun tests a function that makes a transport, in a different package than
+// main. The finding is correct only if the program can run the function again.
+func TestTransportOneRun(t *testing.T) {
+	const call = "client.Run()"
+	for _, tc := range []struct {
+		name  string
+		main  string // the body of run
+		more  string // code to add to main.go
+		found bool
+	}{
+		{name: "one call", main: call},
+		{name: "one call in a goroutine", main: "go " + call},
+		{name: "no call", main: "", found: true},
+		{name: "two calls", main: call + "; " + call, found: true},
+		{name: "a loop", main: "for { " + call + " }", found: true},
+		{name: "a function value", main: "keep(client.Run)", more: "func keep(f func()) { f(); f() }", found: true},
+		{name: "one call and a function value", main: call + "; keep(client.Run)", more: "func keep(f func()) { f() }", found: true},
+		{name: "a caller with two calls", main: "again(); again()", more: "func again() { " + call + " }", found: true},
+		{name: "a function literal", main: "f := func() { " + call + " }; keep(f)", more: "func keep(f func()) { f(); f() }", found: true},
+		{name: "a request handler", main: `http.HandleFunc("/", handle)`, more: "func handle(w http.ResponseWriter, r *http.Request) { " + call + " }", found: true},
+		{name: "an interface", main: "var r runner = job{}; r.do(); r.do()", more: "type runner interface{ do() }\n\ntype job struct{}\n\nfunc (job) do() { " + call + " }", found: true},
+		{name: "a method with the name main", main: "var w worker; for { w.main() }", more: "type worker struct{}\n\nfunc (worker) main() { " + call + " }", found: true},
+		{name: "a function main of another package", main: "for { other.Main() }", found: true},
+		{name: "an init function", main: "", more: "func init() { " + call + " }"},
+		{name: "a method with the name init", main: "var w worker; for { w.init() }", more: "type worker struct{}\n\nfunc (worker) init() { " + call + " }", found: true},
+		{name: "a package variable with the function", main: call + "; for { hook() }", more: "var hook = client.Run", found: true},
+		{name: "a table of functions", main: call + `; for { table["run"]() }`, more: `var table = map[string]func(){"run": client.Run}`, found: true},
+		{name: "a package variable of an interface", main: "job{}.do(); for { r.do() }", more: "type job struct{}\n\nfunc (job) do() { " + call + " }\n\nvar r interface{ do() } = job{}", found: true},
+		{name: "a call for a package variable", main: "client.Get()", more: "var _ = client.Get()", found: true},
+		{name: "a recursive caller", main: "", more: "func again() { " + call + "; again() }", found: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			get := ""
+			if strings.Contains(tc.main, "client.Get") {
+				get = "func Get() int {\n\tclient := &http.Client{Transport: &http.Transport{}}\n\tclient.Get(\"http://localhost\")\n\treturn 1\n}\n"
+			}
+			other := "package other\n\ntype Options struct{}\n"
+			if strings.Contains(tc.main, "other.Main") {
+				other = "package other\n\nimport \"example.com/demo/client\"\n\ntype Options struct{}\n\nfunc Main() { main() }\n\nfunc main() { client.Run() }\n"
+			}
+			module(t, map[string]string{
+				"client/client.go": `package client
+
+import "net/http"
+
+type Options struct{}
+
+func Run() { fetch() }
+
+` + get + `
+
+func fetch() {
+	client := &http.Client{Transport: &http.Transport{}}
+	client.Get("http://localhost")
+}
+`,
+				"other/other.go": other,
+				"main.go": `package main
+
+import (
+	"net/http"
+
+	"example.com/demo/client"
+	"example.com/demo/other"
+)
+
+var (
+	_ client.Options
+	_ other.Options
+	_ http.Handler
+)
+
+func main() { run() }
+
+func run() { ` + tc.main + ` }
+
+` + tc.more + "\n",
+			})
+			_, out, errOut := gotcha(t, "-format=json", "-enable="+report.RuleTransportPerCall, "./...")
+			var rep report.Report
+			if err := json.Unmarshal([]byte(out), &rep); err != nil {
+				t.Fatalf("%v\n%s%s", err, out, errOut)
+			}
+			found := slices.ContainsFunc(rep.Findings, func(f report.Finding) bool { return get == "" || strings.HasSuffix(f.Symbol, "Get") })
+			if found != tc.found {
+				t.Errorf("found = %v, want %v:\n%s", found, tc.found, out)
+			}
+		})
+	}
+}
