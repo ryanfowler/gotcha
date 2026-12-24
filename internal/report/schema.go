@@ -83,6 +83,7 @@ const (
 	RuleUnclosedPipe           = "unclosed-pipe"
 	RuleDrainedReader          = "drained-reader"
 	RuleWaitBeforeReceive      = "wait-before-receive"
+	RuleWildcardCredentials    = "wildcard-credentials"
 	RuleMiddlewareWithoutAbort = "middleware-without-abort"
 	RuleReplyAfterBind         = "reply-after-bind"
 	RuleTargetWithoutPointer   = "target-without-pointer"
@@ -698,6 +699,10 @@ var Rules = []RuleInfo{
 		"A middleware of gin that answers a request, but does not stop the next handlers",
 		"A return statement does not stop the handlers after a middleware of gin. The middleware sends an error, such as the status 401, but gin then calls the next handlers. They do their work for a request without permission, and add their data to the response.",
 		"Call c.AbortWithStatusJSON, or call c.Abort before the return statement.", ByDefault},
+	{RuleWildcardCredentials, ModuleLeaks, SeverityWarning,
+		"A CORS answer that allows each origin and also credentials",
+		"The answer has the headers Access-Control-Allow-Origin: * and Access-Control-Allow-Credentials: true. A browser refuses such an answer if the request has credentials, for example cookies. For other requests, the second header has no effect.",
+		"Send the origin of the request if it is in a list of permitted origins, or remove the header for the credentials.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool.",

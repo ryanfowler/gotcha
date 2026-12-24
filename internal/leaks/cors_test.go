@@ -1,0 +1,113 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
+	"github.com/ryanfowler/gotcha/internal/leaks"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// TestWildcardCredentials checks the CORS answers that a browser refuses for a request with cookies.
+func TestWildcardCredentials(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"github.com/gin-contrib/cors/cors.go": `package cors
+
+type Config struct {
+	AllowAllOrigins  bool
+	AllowOrigins     []string
+	AllowOriginFunc  func(origin string) bool
+	AllowCredentials bool
+}
+
+func New(Config) {}
+
+func DefaultConfig() Config { return Config{} }
+`,
+		"github.com/rs/cors/cors.go": `package cors
+
+type Options struct {
+	AllowedOrigins   []string
+	AllowOriginFunc  func(origin string) bool
+	AllowCredentials bool
+}
+
+func New(Options) {}
+`,
+		"p/p.go": `package p
+
+import (
+	"net/http"
+
+	gincors "github.com/gin-contrib/cors"
+	"github.com/rs/cors"
+)
+
+func BadHeaders(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Credentials", "true") // want "a browser refuses this answer to a request with cookies"
+}
+
+func BadConfig() {
+	gincors.New(gincors.Config{
+		AllowOrigins:     []string{"*"},
+		AllowCredentials: true, // want "permits credentials, but it also allows each origin"
+	})
+	config := gincors.DefaultConfig()
+	config.AllowAllOrigins = true
+	config.AllowCredentials = true // want "permits credentials, but it also allows each origin"
+	gincors.New(config)
+	cors.New(cors.Options{AllowedOrigins: []string{"https://a.example", "*"}, AllowCredentials: true}) // want "permits credentials"
+}
+
+func GoodHeaders(w http.ResponseWriter, r *http.Request) {
+	if origin := r.Header.Get("Origin"); origin != "" {
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+	} else {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+	}
+	w.Header().Set("Access-Control-Allow-Credentials", "true")
+}
+
+func GoodBranch(w http.ResponseWriter, public bool) {
+	if public {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+	} else {
+		w.Header().Set("Access-Control-Allow-Credentials", "true")
+	}
+}
+
+func GoodFalse(w http.ResponseWriter) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Credentials", "false")
+}
+
+func GoodConfig(origins []string, all bool) {
+	gincors.New(gincors.Config{AllowOrigins: origins, AllowCredentials: true})
+	gincors.New(gincors.Config{AllowAllOrigins: true})
+	gincors.New(gincors.Config{AllowAllOrigins: all, AllowCredentials: true})
+	cors.New(cors.Options{
+		AllowedOrigins:   []string{"*"},
+		AllowOriginFunc:  func(string) bool { return true },
+		AllowCredentials: true,
+	})
+	config := gincors.DefaultConfig()
+	config.AllowCredentials = true
+	if all {
+		config.AllowAllOrigins = true
+	} else {
+		config.AllowOrigins = origins
+	}
+	gincors.New(config)
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleWildcardCredentials: true}})
+	analyzertest.Run(t, dir, diagOnly(a), "p")
+}
