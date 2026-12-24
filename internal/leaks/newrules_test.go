@@ -1716,6 +1716,11 @@ type own struct{ name string }
 
 func (o own) MarshalJSON() ([]byte, error) { return json.Marshal(o.name) }
 
+// reader has a method of encoding/json/v2.
+type reader struct{ out *any }
+
+func (r *reader) UnmarshalJSONFrom(dec any) error { return nil }
+
 type outer struct{ item }
 
 func Bad(data []byte) {
@@ -1731,6 +1736,7 @@ func Good(data []byte, any any) {
 	json.Marshal(outer{})
 	json.Marshal(struct{}{})
 	json.Marshal(any)
+	json.Unmarshal(data, &reader{&any})
 }
 `)
 }

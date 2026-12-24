@@ -170,6 +170,22 @@ func GoodOther(name string) error {
 	return nil
 }
 
+func (e *fieldError) rename(name string) { e.name = name }
+
+func GoodMethod(name string) error {
+	err := check(name)
+	err.rename("a")
+	return err
+}
+
+func BadMethod(name string, long bool) error {
+	err := check(name)
+	if long {
+		err.rename("a")
+	}
+	return err // want "check can return nil"
+}
+
 func GoodPointer(name string) *fieldError { return check(name) }
 
 func GoodLogged(name string) { log(check(name)) }
