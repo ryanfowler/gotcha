@@ -278,6 +278,7 @@ var ruleImpacts = map[string]ruleImpact{
 	RuleTargetWithoutPointer:   {ConsequenceWrong, "The code calls the function.", "The type of the value has its own method Scan."},
 	RuleReplyAfterBind:         {ConsequenceWrong, "A client sends a request that the handler cannot read.", "The clients examine only the body of the reply."},
 	RuleMiddlewareWithoutAbort: {ConsequenceWrong, "The middleware refuses a request, for example a request without a token.", "The next handlers also examine the permission."},
+	RuleWildcardCredentials:    {ConsequenceWrong, "A web page sends a request with cookies to this server.", "No web page sends cookies to this server."},
 	RuleBusyWait:               {ConsequenceLeak, "No other goroutine changed the state yet.", "The code does not want to wait without a pause, as a spin lock does."},
 	RuleOutsideTransaction:     {ConsequenceWrong, "The transaction rolls back after the write, or has a lock that the write needs.", "The write is a part of the work of the transaction."},
 	RuleDeferInLoop:            {ConsequenceLeak, "The loop runs many times before the function returns.", "The loop runs many times."},

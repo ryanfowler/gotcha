@@ -184,6 +184,64 @@ func C(c *gin.Context) {
 		e(422, "no")
 	}
 }
+
+type config struct{ dir string }
+
+func (c *config) open() (*os.File, error)     { return os.Open(c.dir) }
+func (c *config) get() (*http.Response, error) { return http.Get(c.dir) }
+
+func (c *config) find(name string) (*config, error) {
+	if len(c.dir) == 0 {
+		return nil, nil
+	}
+	if _, err := os.Stat(name); err != nil {
+		return nil, err
+	}
+	return &config{name}, nil
+}
+
+// D uses a result after an error, and does not release the resources.
+func D(c *config) (string, error) {
+	open, get, find := c.open, c.get, c.find
+	f, err := open()
+	if err != nil {
+		log.Print(f.Name())
+	}
+	resp, err := get() // want "is not closed"
+	if err != nil {
+		log.Print(resp.Status)
+	}
+	next, err := find("a")
+	if err != nil {
+		log.Print(next.dir)
+	}
+	other, err := find("b")
+	if err != nil {
+		return "", err
+	}
+	last, _ := find("c")
+	return other.dir + last.dir, nil
+}
+
+// E calls function literals, which also have no name.
+func E() (string, error) {
+	open := func() (*os.File, error) { return os.Open("a") }
+	find := func(name string) (*config, error) {
+		if _, err := os.Stat(name); err != nil {
+			return nil, err
+		}
+		return &config{name}, nil
+	}
+	f, err := open()
+	if err != nil {
+		log.Print(f.Name())
+	}
+	c, err := find("b")
+	if err != nil {
+		log.Print(c.dir)
+	}
+	return c.dir, nil
+}
 `,
 	})
 	if err != nil {

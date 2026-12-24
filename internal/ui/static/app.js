@@ -48,6 +48,7 @@ const LEAK_RULES = [
   "unclosed-pipe",
   "drained-reader",
   "wait-before-receive",
+  "wildcard-credentials",
   "middleware-without-abort",
   "reply-after-bind",
   "target-without-pointer",
