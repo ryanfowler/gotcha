@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 297 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 296 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -22,7 +22,7 @@ code near zero.
   `unitless-duration`, `lost-result`, `time-layout`, `random-misses-last`, `swapped-error-target`, `removal-in-loop`,
   `index-past-check`, `append-after-zeros`, `closed-result`,
   `unchecked-walk-error`, `nil-result-use`, `fresh-error-compare`, `swapped-arguments`, `busy-wait`,
-  `decimal-file-mode`, `wait-before-receive`, `transport-per-call`, and `reused-buffer` also run by default. The other
+  `decimal-file-mode`, `wait-before-receive`, and `transport-per-call` also run by default. The other
   opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
@@ -36,7 +36,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 297 |
+| Default findings in the reviewed projects | 296 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -763,7 +763,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Forty-five more rules now also run by default:
+Forty-four more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -976,12 +976,6 @@ Forty-five more rules now also run by default:
   then gave 76 findings in 44 projects that the development did not use, such as lxd, eve, netmaker, and godns. The
   review examined at least one finding in each project. One was in correct code: cookieproxy reads only the
   cookies of the response, so the transport closes the connection. This pattern got a correction.
-- `reused-buffer`: code sends a slice of a read buffer to a channel, adds it to a list, or gives it to a goroutine, and
-  then reads again into the same buffer. The method `Bytes` of a `bufio.Scanner` gives such a slice too. The corpus has 1
-  real defect: `TailFile` of moby keeps each line, but the scanner uses the memory again. A search of
-  public code then gave 85 findings in 74 projects, all real, such as dubbo-go, conduit, mittnite, circonus-agent, and httpdump.
-  Almost all of them send `scanner.Bytes()` to a channel. The rule ignores a scanner whose split function copies
-  each token.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
   search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
@@ -992,6 +986,10 @@ Forty-five more rules now also run by default:
   the name of the last menu in all of them. The first version also reported a pointer to a shared parent
   (caddy) and a list that belongs to a different object in each iteration (tailscale). Both patterns got
   a correction.
+  Later, the check of the read buffers became more exact. It also finds a send in a `select` statement, a goroutine
+  that gets the slice, and a slice in a struct or after `bytes.TrimSpace`. A second search of public code then gave
+  85 findings in 74 projects, all real, such as dubbo-go, conduit, mittnite, circonus-agent, and httpdump. The rule
+  ignores a scanner whose split function copies each token.
 - `ended-context`: a call gets a context that already ended, so it fails at once. An example is the last
   `Save` after `<-ctx.Done()`, or a call that gets the context of an errgroup after `Wait`. The rule has
   27 findings in 23 projects of several code searches, and 1 in kubernetes. 26 of the 27 are real defects.
@@ -1237,7 +1235,7 @@ opt-in rules:
 | `copy-to-empty` | 4 in 1 project | 0 |
 | `lost-fraction` | 3 in 1 project | 0 |
 | `time-layout`, `nil-result-use` | 2 each | 0 |
-| `decimal-file-mode`, `duration-product`, `always-true-check`, `reused-buffer` | 1 each | 0 |
+| `decimal-file-mode`, `duration-product`, `always-true-check`, `reused-buffer` (now `overwritten-element`) | 1 each | 0 |
 
 For example, an oracle (oracle-price-feeder) never writes 34 of its errors to the log, `SafeSum` of goal-web always gives
 0, and `SetSession` of vncproxy always panics. `append-after-zeros` reported a slice with the length of a new, empty map

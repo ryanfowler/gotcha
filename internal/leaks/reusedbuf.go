@@ -12,7 +12,8 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// This file finds a slice of a read buffer that other code keeps, while the next read changes the buffer:
+// This file finds the elements that a read overwrites: a slice of a read buffer that other code keeps, while the next
+// read changes the buffer:
 //
 //	buf := make([]byte, 1024)
 //	for {
@@ -23,7 +24,7 @@ import (
 
 var (
 	// fillsArgument matches the functions that read data into a slice of bytes.
-	fillsArgument = regexp.MustCompile(`^(\(.*\)\.(Read|ReadAt|ReadFrom|ReadFromIP|ReadFromUDP|ReadFromUDPAddrPort|ReadFromUnix|ReadMsgUDP|ReadMsgUDPAddrPort)|io\.(ReadFull|ReadAtLeast))$`)
+	fillsArgument = regexp.MustCompile(`^(\(.*\)\.(Read|ReadAt|ReadFrom|ReadFromIP|ReadFromUDP|ReadFromUDPAddrPort|ReadFromUnix|ReadMsgUDP|ReadMsgUDPAddrPort)|io\.(ReadFull|ReadAtLeast)|(syscall|golang\.org/x/sys/unix)\.(Read|Recvfrom))$`)
 	// givesBuffer matches the methods that give a slice of the internal buffer of a reader.
 	givesBuffer = regexp.MustCompile(`^\(\*bufio\.(Scanner\)\.Bytes|Reader\)\.(ReadSlice|ReadLine|Peek))$`)
 	// changesBuffer matches the methods that change the internal buffer of a reader.
@@ -378,7 +379,7 @@ func nextRead(at, birth ssa.Instruction, next func(ssa.Instruction) bool) ssa.In
 }
 
 func (c *checker) reportReusedBuffer(fn *ssa.Function, read, again ssa.Instruction, k keeper) {
-	c.emit(fn, report.RuleReusedBuffer, engine.PosOf(k.at), engine.Frame(fn).RelString(c.pass.Pkg),
+	c.emit(fn, report.RuleOverwrittenElement, engine.PosOf(k.at), engine.Frame(fn).RelString(c.pass.Pkg),
 		"the next read changes the data that "+k.what+" gets",
 		k.what+" gets a slice that shares its memory with the read buffer, and the read at "+c.at(again.Pos())+
 			" changes this memory; copy the data first, for example with bytes.Clone",

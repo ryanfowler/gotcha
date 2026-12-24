@@ -251,7 +251,6 @@ var ruleImpacts = map[string]ruleImpact{
 	RuleFreshErrorCompare:    {ConsequenceWrong, "The function returns the error that the code expects.", "The error has no Is method that compares the text."},
 	RuleRangeVariableChange:  {ConsequenceWrong, "The loop gets to the change.", "The code does not need the change."},
 	RuleSwappedArguments:     {ConsequenceWrong, "The code calls the function.", "The first argument is not the separator or the pattern on purpose."},
-	RuleReusedBuffer:         {ConsequenceCorruption, "The next read runs before the other code finishes with the data.", "The other code uses the data after the next read."},
 	RuleChainedContext:       {ConsequenceWrong, "The first context ends, and the loop continues.", "The loop runs after the end of the first context."},
 	RuleUnhashedData:         {ConsequenceWrong, "Different data has the same hash, and the result shows the data.", "The program hashes a password or a message."},
 	RuleBusyWait:             {ConsequenceLeak, "No other goroutine changed the state yet.", "The code does not want to wait without a pause, as a spin lock does."},

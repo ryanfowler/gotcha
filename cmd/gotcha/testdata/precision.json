@@ -1107,13 +1107,6 @@
         "symbol": "main",
         "code": "switch os.Args[1] {",
         "why": "main examines only that os.Args has at least 1 element, which is always true. Without an argument, os.Args[1] panics, and the message for the user never appears."
-      },
-      {
-        "rule": "reused-buffer",
-        "file": "pkg/tailfile/tailfile.go",
-        "symbol": "TailFile",
-        "code": "buf = append(buf, s.Bytes())",
-        "why": "the scanner uses the memory of the lines again for data that does not fit in its buffer"
       }
     ]
   },

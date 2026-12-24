@@ -13,8 +13,8 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// This file finds loops that keep a reference to the same memory in each iteration, and then
-// overwrite the memory:
+// This file finds loops that keep a pointer to the same variable in each iteration, and then
+// overwrite the variable:
 //
 //	var u user
 //	for rows.Next() {
@@ -27,12 +27,6 @@ type keptValue struct {
 	value ssa.Value
 	at    ssa.Instruction
 	how   string // such as "adds it to a slice"
-}
-
-// reused is memory that each iteration of a loop uses again.
-type reused struct {
-	what  string          // such as "the variable u"
-	write ssa.Instruction // the code that overwrites the memory
 }
 
 // checkOverwritten reports the values that a loop keeps although the next iteration overwrites them.
@@ -59,8 +53,8 @@ func (c *checker) checkOverwritten() {
 						if _, ok := ref.(*ssa.Alloc); ok && i > 0 {
 							continue // a struct often has a pointer to an object that all of them share
 						}
-						if memory, ok := reusedBy(ref, body); ok {
-							c.reportOverwritten(fn, kept, memory)
+						if variable, write := reusedBy(ref, body); write != nil {
+							c.reportOverwritten(fn, kept, variable, write)
 							break
 						}
 					}
@@ -273,41 +267,14 @@ func references(v ssa.Value, body map[*ssa.BasicBlock]bool) []ssa.Value {
 	return out
 }
 
-// reusedBy returns the memory that ref refers to, if each iteration of the loop overwrites it.
-func reusedBy(ref ssa.Value, body map[*ssa.BasicBlock]bool) (reused, bool) {
-	switch x := ref.(type) {
-	case *ssa.Call:
-		callee := calleeOf(&x.Call)
-		if callee != nil && body[x.Block()] && callee.FullName() == "(*bufio.Scanner).Bytes" && !madeIn(x.Call.Args[0], body) {
-			return reused{"the buffer of the scanner", x}, true
-		}
-	case *ssa.Extract:
-		if call, ok := x.Tuple.(*ssa.Call); ok && x.Index == 0 && body[call.Block()] {
-			if callee := calleeOf(&call.Call); callee != nil && (callee.FullName() == "(*bufio.Reader).ReadSlice" || callee.FullName() == "(*bufio.Reader).ReadLine") && !madeIn(call.Call.Args[0], body) {
-				return reused{"the buffer of the reader", call}, true
-			}
-		}
-	case *ssa.Slice:
-		buffer := engine.Origin(x.X)
-		if whole, ok := buffer.(*ssa.Slice); ok && !body[whole.Block()] {
-			buffer = whole.X // make with a constant length gives a slice of an array
-		}
-		made, ok := buffer.(ssa.Instruction)
-		if _, isMake := buffer.(*ssa.MakeSlice); !ok || !isMake && !isArray(buffer) || body[made.Block()] {
-			break
-		}
-		if write := fillsIn(x.X, body); write != nil {
-			return reused{"the buffer that the loop fills again", write}, true
-		}
-	case *ssa.Alloc:
-		if body[x.Block()] || isArray(x) {
-			break
-		}
-		if write := writesIn(x, body); write != nil {
-			return reused{"the variable " + x.Comment, write}, true
-		}
+// reusedBy returns the variable that ref points to and the instruction that writes to it, if each iteration of the
+// loop overwrites the variable.
+func reusedBy(ref ssa.Value, body map[*ssa.BasicBlock]bool) (*ssa.Alloc, ssa.Instruction) {
+	variable, ok := ref.(*ssa.Alloc)
+	if !ok || body[variable.Block()] || isArray(variable) {
+		return nil, nil
 	}
-	return reused{}, false
+	return variable, writesIn(variable, body)
 }
 
 // madeIn reports whether v, or the object that has v as a field, can be different in each iteration.
@@ -431,13 +398,13 @@ func usesVariable(v ssa.Value, variable *ssa.Alloc, seen map[ssa.Value]bool) boo
 	})
 }
 
-func (c *checker) reportOverwritten(fn *ssa.Function, kept keptValue, memory reused) {
+func (c *checker) reportOverwritten(fn *ssa.Function, kept keptValue, variable *ssa.Alloc, write ssa.Instruction) {
 	pos := engine.PosOf(kept.at)
 	c.emit(fn, report.RuleOverwrittenElement, pos, engine.Frame(fn).RelString(c.pass.Pkg),
 		"the next iteration overwrites an element that the loop keeps",
-		fmt.Sprintf("this code keeps a reference to %s and %s, but the next iteration overwrites the same memory, so the earlier elements change; use new memory in each iteration, or keep a copy", memory.what, kept.how),
+		fmt.Sprintf("this code keeps a reference to the variable %s and %s, but the next iteration overwrites the same memory, so the earlier elements change; use new memory in each iteration, or keep a copy", variable.Comment, kept.how),
 		[]report.Evidence{
-			{Pos: engine.PosOf(memory.write), Label: "each iteration writes to " + memory.what + " here"},
+			{Pos: engine.PosOf(write), Label: "each iteration writes to the variable " + variable.Comment + " here"},
 			{Pos: pos, Label: "the loop keeps a reference to it here", Kind: report.StepConflict},
 		})
 }

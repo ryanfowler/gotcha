@@ -8,7 +8,7 @@ import (
 
 // TestReusedBuffer checks the slices of a read buffer that other code keeps.
 func TestReusedBuffer(t *testing.T) {
-	runRule(t, report.RuleReusedBuffer, `package p
+	runRule(t, report.RuleOverwrittenElement, `package p
 
 import (
 	"bufio"

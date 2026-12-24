@@ -50,7 +50,6 @@ const LEAK_RULES = [
   "wait-before-receive",
   "unhashed-data",
   "chained-context",
-  "reused-buffer",
   "swapped-arguments",
   "range-variable-change",
   "fresh-error-compare",

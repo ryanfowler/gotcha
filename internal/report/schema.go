@@ -84,7 +84,6 @@ const (
 	RuleWaitBeforeReceive    = "wait-before-receive"
 	RuleUnhashedData         = "unhashed-data"
 	RuleChainedContext       = "chained-context"
-	RuleReusedBuffer         = "reused-buffer"
 	RuleSwappedArguments     = "swapped-arguments"
 	RuleRangeVariableChange  = "range-variable-change"
 	RuleFreshErrorCompare    = "fresh-error-compare"
@@ -363,7 +362,7 @@ var Rules = []RuleInfo{
 		"A removal moves each later element one place to the front, but the loop continues with the next index. The loop thus never examines the element after the removed one. A range statement also computes the length only one time: after a removal, the last indexes are past the end, so the loop examines an element again, or the next removal panics. Use slices.DeleteFunc, make a new slice with the elements to keep, or go through the slice from its end.", ByDefault},
 	{RuleOverwrittenElement, ModuleLeaks, SeverityError,
 		"Kept element that the next iteration overwrites",
-		"The loop adds a pointer or a slice to a collection, or sends it on a channel, but each iteration uses the same memory: a variable that the code declares before the loop, a buffer that the loop fills again, or the buffer of a bufio.Scanner. The next iteration overwrites this memory, so all the kept elements show the last value, or a mix of values. Declare the variable inside the loop, or make a copy, for example with bytes.Clone.", ByDefault},
+		"The loop adds a pointer or a slice to a collection, sends it on a channel, or gives it to a goroutine, but each iteration uses the same memory: a variable that the code declares before the loop, a buffer that the loop fills again, or the buffer of a bufio.Scanner. The next iteration overwrites this memory, so all the kept elements show the last value, or a mix of values. Declare the variable inside the loop, or make a copy, for example with bytes.Clone.", ByDefault},
 	{RuleAtomicCheck, ModuleLeaks, SeverityError,
 		"Check and change of an atomic flag in two steps",
 		"The code loads an atomic flag, and then sets it with a separate store. Each step is atomic, but the two steps together are not: two goroutines can both load the old value before one of them stores the new one. Both then do the work that must run only one time. A second close of a channel panics, and a second goroutine does the same work again. Use CompareAndSwap, which does the check and the change in one step, or a sync.Once.", OnRequest},
@@ -457,9 +456,6 @@ var Rules = []RuleInfo{
 	{RuleSwappedArguments, ModuleLeaks, SeverityError,
 		"Arguments in the wrong order",
 		"Functions such as strings.Split and strings.TrimPrefix expect the text first, and regexp.MatchString and time.Parse expect the pattern first. All these arguments are strings, so the compiler does not find a wrong order. The call then gives the constant back, never matches, or always fails. Exchange the two arguments.", ByDefault},
-	{RuleReusedBuffer, ModuleLeaks, SeverityError,
-		"Next read changes a slice that other code keeps",
-		"The code sends a part of a read buffer to a channel, adds it to a list, or gives it to a goroutine, and then reads again into the same buffer. The slice shares its memory with the buffer, so the kept data changes. The method Bytes of a bufio.Scanner gives such a slice too. Copy the data first, for example with bytes.Clone, or make a new buffer for each read.", ByDefault},
 	{RuleChainedContext, ModuleLeaks, SeverityError,
 		"Context that comes from the context of the last iteration",
 		"Each iteration of the loop makes a context with a time limit or a cancel function, and assigns it to the variable that has the parent context. The next iteration thus gets a child of this context. When the first context ends, because of its time limit or its cancel function, all later contexts end too, and each later call fails at once. Use a different variable for the context of the iteration, for example with := in the loop.", OnRequest},
