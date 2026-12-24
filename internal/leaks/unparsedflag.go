@@ -53,7 +53,7 @@ func (c *checker) checkFlagReads(fn *ssa.Function) {
 	}
 	for _, read := range reads {
 		made := c.flagOf(read)
-		if fn.Synthetic != "" { // the initializer of the package variables
+		if fn.Synthetic == "package initializer" {
 			c.reportUnparsedFlag(fn, made, read, token.NoPos)
 			continue
 		}

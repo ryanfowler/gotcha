@@ -112,6 +112,14 @@ func main() {
 	fmt.Println(port, *host, *name, *level, debug)
 }
 
+func each(yield func(string) bool) { yield("a") }
+
+func inBody() {
+	for word := range each {
+		fmt.Println(word, *name)
+	}
+}
+
 func again() {
 	for {
 		host := flag.String("host", "", "")
