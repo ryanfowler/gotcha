@@ -203,6 +203,7 @@ packages.
 | `range-variable-change` (opt-in) | `leaks` | A change of the variable of a `range` loop that has no effect, such as `i++` to skip an element |
 | `swapped-arguments` | `leaks` | A call such as `strings.Split(",", text)` or `time.Parse(value, layout)` with its arguments in the wrong order |
 | `reused-buffer` (opt-in) | `leaks` | A slice of a read buffer that a channel, a list, or a goroutine gets, while the next read changes the same buffer, as in `n, _ := conn.Read(buf); ch <- buf[:n]`. The method `Bytes` of a `bufio.Scanner` gives such a slice too |
+| `chained-context` (opt-in) | `leaks` | A loop that assigns the context of an iteration to the variable of its parent, as in `ctx, cancel = context.WithTimeout(ctx, time.Second)`. After the first context ends, each later call fails at once |
 | `outside-transaction` | `leaks` | A write through the database while a transaction of the same database is open. The write stays after a rollback, and it can wait forever for a lock or a connection. The rule knows `database/sql`, sqlx, pgx, and gorm |
 | `defer-in-loop` | `leaks` | A `defer` statement inside an unbounded loop (`for {}`, `for range ch`, `for rows.Next()`, `for sc.Scan()`, or `for ctx.Err() == nil`) that accumulates deferred calls |
 

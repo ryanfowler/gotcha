@@ -274,8 +274,17 @@ func TestLostFraction(t *testing.T) {
 
 import (
 	"math"
+	"math/rand"
 	"time"
 )
+
+func BadRandom() time.Duration {
+	return time.Duration(rand.Float64()) * time.Second // want "its conversion to an integer is always 0"
+}
+
+func GoodRandom(n int) (int, time.Duration) {
+	return int(rand.Float64() * float64(n)), time.Duration(rand.Float64() * float64(time.Second))
+}
 
 func BadCeil(total, size int) int {
 	return int(math.Ceil(float64(total / size))) // want "the division of two integers has no fraction, so math.Ceil gets a number without a fraction, and has no effect"

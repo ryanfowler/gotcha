@@ -16,10 +16,12 @@ import (
 // This file finds two mistakes in arithmetic: a fraction that an integer division removes before the code uses
 // it, and a random index that is never the last one.
 
-// checkLostFractions reports the integer divisions whose fraction the code needs:
+// checkLostFractions reports the integer divisions whose fraction the code needs, and the random fractions that the
+// code changes to an integer:
 //
 //	pages := math.Ceil(float64(total / size)) // Ceil has no effect
 //	percent := done / total * 100             // 0 until done is equal to total
+//	wait := time.Duration(rand.Float64()) * time.Second // always 0
 func (c *checker) checkLostFractions() {
 	for _, fn := range c.prog.Funcs {
 		if c.skip(fn.Pos()) {
@@ -28,6 +30,10 @@ func (c *checker) checkLostFractions() {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
 				switch x := instr.(type) {
+				case *ssa.Convert:
+					if random := randomFractionOf(x); random != nil {
+						c.reportRandomFraction(fn, random, x)
+					}
 				case *ssa.Call:
 					callee := calleeOf(&x.Call)
 					if callee == nil || callee.FullName() != "math.Ceil" && callee.FullName() != "math.Round" {
@@ -53,6 +59,37 @@ func (c *checker) checkLostFractions() {
 	}
 }
 
+// randomFraction matches the functions of math/rand that give a number from 0 to 1, but never 1.
+var randomFraction = regexp.MustCompile(`^(\(\*)?math/rand(/v2)?\.(Rand\)\.)?Float(64|32)$`)
+
+// randomFractionOf returns the call that gives a random fraction, if convert changes only this fraction to an integer.
+func randomFractionOf(convert *ssa.Convert) *ssa.Call {
+	call, ok := unconverted(convert.X).(*ssa.Call)
+	if !ok || !isInteger(convert.Type()) || isInteger(convert.X.Type()) {
+		return nil
+	}
+	if callee := calleeOf(&call.Call); callee == nil || !randomFraction.MatchString(callee.FullName()) {
+		return nil
+	}
+	return call
+}
+
+func isInteger(t types.Type) bool {
+	basic, ok := t.Underlying().(*types.Basic)
+	return ok && basic.Info()&types.IsInteger != 0
+}
+
+func (c *checker) reportRandomFraction(fn *ssa.Function, random *ssa.Call, convert *ssa.Convert) {
+	name := calleeOf(&random.Call).Name()
+	c.emit(fn, report.RuleLostFraction, random.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+		"the conversion to an integer always gives 0",
+		"the result of "+name+" is less than 1, so its conversion to an integer is always 0; multiply before the conversion",
+		[]report.Evidence{
+			{Pos: random.Pos(), Label: name + " gives a fraction from 0 to 1"},
+			{Pos: convert.Pos(), Label: "the conversion removes the fraction", Kind: report.StepConflict},
+		})
+}
+
 func isConst(v ssa.Value) bool {
 	_, ok := v.(*ssa.Const)
 	return ok
@@ -72,7 +109,7 @@ func integerDivision(v ssa.Value) *ssa.BinOp {
 		case *ssa.ChangeType:
 			v = x.X
 		case *ssa.BinOp:
-			if basic, ok := x.Type().Underlying().(*types.Basic); ok && x.Op == token.QUO && basic.Info()&types.IsInteger != 0 {
+			if x.Op == token.QUO && isInteger(x.Type()) {
 				return x
 			}
 			return nil
