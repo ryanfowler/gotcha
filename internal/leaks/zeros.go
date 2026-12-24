@@ -49,7 +49,7 @@ func (c *checker) checkAppendAfterZeros() {
 				if made == nil || canWantZeros(v.Type(), length) {
 					continue
 				}
-				if call := onlyAppends(v, made); call != nil {
+				if call := onlyAppends(v, made); call != nil && !keepsStart(length, call) {
 					c.reportAppendAfterZeros(fn, made, call)
 				}
 			}
@@ -69,6 +69,36 @@ func canWantZeros(t types.Type, length ssa.Value) bool {
 	}
 	n, ok := length.(*ssa.Const)
 	return ok && (n.Value == nil || constant.Compare(constant.ToInt(n.Value), token.LEQ, constant.MakeInt64(1)))
+}
+
+// keepsStart reports whether the length of the new slice is that of a list which the loop with call does not read.
+// The empty elements then belong to that list, and the loop adds the elements for a different one:
+//
+//	names := admins
+//	owners := make([]int64, len(admins)) // 0 for an administrator
+//	for _, u := range users {
+//		names, owners = append(names, u.Name), append(owners, u.ID)
+//	}
+func keepsStart(length ssa.Value, call *ssa.Call) bool {
+	size, ok := length.(*ssa.Call)
+	if !ok || !isBuiltin(&size.Call, "len") {
+		return false
+	}
+	list := size.Call.Args[0]
+	return !slices.ContainsFunc(call.Parent().Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			if instr == size || !slices.ContainsFunc(instr.Operands(nil), func(v *ssa.Value) bool { return *v != nil && sameList(*v, list) }) {
+				return false
+			}
+			if other, ok := instr.(*ssa.Call); ok && isBuiltin(&other.Call, "append") {
+				return false // the code adds to the other list
+			}
+			_, debug := instr.(*ssa.DebugRef)
+			_, phi := instr.(*ssa.Phi)
+			// The code reads the list in the loop, or before it to get its length.
+			return !debug && !phi && engine.MayPrecede(size, instr, nil) && engine.MayPrecede(instr, call, nil)
+		})
+	})
 }
 
 // onlyAppends returns a call in a loop that appends to list, if no code sets the elements that list has from

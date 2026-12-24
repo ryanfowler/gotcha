@@ -29,7 +29,12 @@ func (*NilWithError) String() string { return "nil with an error" }
 
 // NilPointerError is the fact that the last result of a function is a pointer of an error type, and
 // that the function can give nil for it.
-type NilPointerError struct{}
+type NilPointerError struct {
+	// If OnlyFor is not empty, the function gives nil only if its parameter with the index Param is equal to this
+	// constant, such as the code of a success.
+	OnlyFor string
+	Param   int
+}
 
 func (*NilPointerError) AFact() {}
 

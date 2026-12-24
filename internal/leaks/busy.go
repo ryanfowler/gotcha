@@ -96,10 +96,69 @@ func idleIteration(hdr *ssa.BasicBlock) (idle, bool) {
 		}
 	}
 	if out.choice != nil {
+		if emptiesChannel(out.choice, body) || makesSpace(body) {
+			return idle{}, false
+		}
 		out.pos = out.choice.Pos()
 	}
 	// The second iteration waits for a lock that the first one does not release.
 	return out, again && out.lock == unlocks && out.pos.IsValid()
+}
+
+// emptiesChannel reports whether the loop examines the length of a channel from which choice receives. The loop
+// then takes the values that the channel has, and does not wait for a new one:
+//
+//	for len(ch) > 0 {
+//		select {
+//		case v := <-ch:
+//			use(v)
+//		default: // a different goroutine took the value
+//		}
+//	}
+func emptiesChannel(choice *ssa.Select, body map[*ssa.BasicBlock]bool) bool {
+	return slices.ContainsFunc(choice.States, func(state *ssa.SelectState) bool {
+		if state.Dir != types.RecvOnly {
+			return false
+		}
+		for b := range body {
+			for _, instr := range b.Instrs {
+				if call, ok := instr.(*ssa.Call); ok && isBuiltin(&call.Call, "len") && sameChannel(call.Call.Args[0], state.Chan) {
+					return true
+				}
+			}
+		}
+		return false
+	})
+}
+
+// makesSpace reports whether the loop sends to a channel, and also takes values from the same channel. The next
+// iteration then usually succeeds, because the loop removed the old value or a different goroutine did:
+//
+//	for {
+//		select {
+//		case latest <- v:
+//			return
+//		default:
+//			select {
+//			case <-latest:
+//			default:
+//			}
+//		}
+//	}
+func makesSpace(body map[*ssa.BasicBlock]bool) bool {
+	var states []*ssa.SelectState
+	for b := range body {
+		for _, instr := range b.Instrs {
+			if sel, ok := instr.(*ssa.Select); ok {
+				states = append(states, sel.States...)
+			}
+		}
+	}
+	return slices.ContainsFunc(states, func(send *ssa.SelectState) bool {
+		return send.Dir == types.SendOnly && slices.ContainsFunc(states, func(receive *ssa.SelectState) bool {
+			return receive.Dir == types.RecvOnly && sameChannel(send.Chan, receive.Chan)
+		})
+	})
 }
 
 // blocksIfIdle returns the blocks of the loop that one iteration can run if no case of a select

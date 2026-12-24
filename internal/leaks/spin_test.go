@@ -376,6 +376,37 @@ func (i *instance) restart() {
 	i.update = make(chan int)
 }
 
+// Correct: the other goroutine sends the signal, and the loop continues until the other channel is closed.
+func GoodAbort(jobs chan int, abort <-chan struct{}) (aborted bool) {
+	for {
+		select {
+		case n, ok := <-jobs:
+			if !ok {
+				return aborted
+			}
+			work(n)
+		case _, ok := <-abort:
+			if ok {
+				aborted = true
+			}
+		}
+	}
+}
+
+func BadAbort(jobs chan int, abort <-chan struct{}) {
+	for {
+		select {
+		case n := <-jobs:
+			work(n)
+		case _, ok := <-abort: // want "the loop sees the close of the channel"
+			if !ok {
+				continue
+			}
+			work(1)
+		}
+	}
+}
+
 // Correct: the loop makes a new channel.
 func (i *instance) GoodRestart(done chan int) {
 	for {

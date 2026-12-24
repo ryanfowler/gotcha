@@ -311,5 +311,44 @@ end:
 	}
 	return state
 }
+
+// GoodRest takes the values that the channel has.
+func GoodRest(values chan int) (sum int) {
+	for len(values) > 0 {
+		select {
+		case v := <-values:
+			sum += v
+		default:
+		}
+	}
+	return sum
+}
+
+type state struct{ latest chan int }
+
+// GoodLatest replaces the old value in the channel.
+func (s *state) GoodLatest(v int) {
+	for {
+		select {
+		case s.latest <- v:
+			return
+		default:
+			select {
+			case <-s.latest:
+			default:
+			}
+		}
+	}
+}
+
+func BadSend(out chan<- int, v int) {
+	for {
+		select { // want "if no case is ready, the loop runs the default case again and again"
+		case out <- v:
+			return
+		default:
+		}
+	}
+}
 `)
 }

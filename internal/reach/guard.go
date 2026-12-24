@@ -64,7 +64,7 @@ func repeats(instr ssa.Instruction) bool {
 // the same time: a guard can come before instr, or instr is for tests, or instr
 // does nothing after a sync.Once.
 func (g guards) protect(instr ssa.Instruction) bool {
-	if onlyInTests(instr) || claimed(instr) || setByOnce(instr) {
+	if onlyInTests(instr) || claimed(instr) || reserved(instr, 0) || setByOnce(instr) {
 		return true
 	}
 	for _, at := range g {
@@ -109,6 +109,122 @@ func claimed(instr ssa.Instruction) bool {
 		}
 	})
 	return found
+}
+
+// reserved reports whether instr runs only if a function of the package gave this run a flag that no other run
+// has:
+//
+//	func (s *server) tryStart() bool {
+//		s.mu.Lock()
+//		defer s.mu.Unlock()
+//		if s.running {
+//			return false
+//		}
+//		s.running = true
+//		return true
+//	}
+//
+//	if !s.tryStart() {
+//		return
+//	}
+func reserved(instr ssa.Instruction, depth int) bool {
+	found := false
+	engine.Conditions(instr, func(branch *ssa.If, holds bool) {
+		call, ok := branch.Cond.(*ssa.Call)
+		if found || !ok || !holds {
+			return
+		}
+		callee := call.Call.StaticCallee()
+		found = callee != nil && callee.Pkg == instr.Parent().Pkg && reserves(callee, depth)
+	})
+	return found
+}
+
+// maxReserveDepth is the number of functions that reserves follows.
+const maxReserveDepth = 2
+
+// reserves reports whether fn returns true only after it, or a function that it calls, set a flag to true under a
+// lock, and only if the flag was false.
+func reserves(fn *ssa.Function, depth int) bool {
+	sets := setsFreeFlag(fn)
+	gives := false
+	for _, b := range fn.Blocks {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok || b == fn.Recover {
+			continue
+		}
+		if len(ret.Results) != 1 {
+			return false
+		}
+		result, ok := engine.ReturnedValue(ret, 0).(*ssa.Const)
+		if !ok || result.Value == nil {
+			return false
+		}
+		if !isTrue(result) {
+			continue
+		}
+		gives = true
+		if !slices.ContainsFunc(sets, func(store *ssa.Store) bool { return engine.Dominates(store, ret) }) &&
+			(depth == maxReserveDepth || !reserved(ret, depth+1)) {
+			return false
+		}
+	}
+	return gives
+}
+
+// setsFreeFlag returns the instructions of fn that set a flag to true if it was false, and that hold one lock from
+// the check of the flag to this change.
+func setsFreeFlag(fn *ssa.Function) (sets []*ssa.Store) {
+	var locks, unlocks []ssa.Instruction
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			call, ok := instr.(*ssa.Call)
+			if !ok || call.Call.StaticCallee() == nil {
+				continue
+			}
+			switch call.Call.StaticCallee().String() {
+			case "(*sync.Mutex).Lock", "(*sync.RWMutex).Lock":
+				locks = append(locks, instr)
+			case "(*sync.Mutex).Unlock", "(*sync.RWMutex).Unlock":
+				unlocks = append(unlocks, instr)
+			}
+		}
+	}
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			store, ok := instr.(*ssa.Store)
+			if !ok || !isTrue(store.Val) {
+				continue
+			}
+			read := freeCheck(store)
+			if read != nil && slices.ContainsFunc(locks, func(lock ssa.Instruction) bool {
+				return engine.Dominates(lock, read) && !slices.ContainsFunc(unlocks, func(unlock ssa.Instruction) bool {
+					return engine.MayPrecede(lock, unlock, nil) && engine.MayPrecede(unlock, store, nil)
+				})
+			}) {
+				sets = append(sets, store)
+			}
+		}
+	}
+	return sets
+}
+
+// freeCheck returns the instruction that reads the variable of store, if store runs only if the variable was false.
+func freeCheck(store *ssa.Store) (read ssa.Instruction) {
+	field, ok := store.Addr.(*ssa.FieldAddr)
+	if !ok {
+		return nil
+	}
+	engine.Conditions(store, func(branch *ssa.If, holds bool) {
+		load, ok := branch.Cond.(*ssa.UnOp)
+		if !ok || holds || load.Op != token.MUL {
+			return
+		}
+		if from, ok := load.X.(*ssa.FieldAddr); ok && from.X == field.X && from.Field == field.Field {
+			read = load
+		}
+	})
+	return read
 }
 
 // removes reports whether fn, or a function of the package that it calls, deletes
