@@ -82,11 +82,6 @@ func isPreflight(at ssa.Instruction) (found bool) {
 	return found
 }
 
-// canFollow reports whether second can run after first in the same call of their function.
-func canFollow(first, second ssa.Instruction) bool {
-	return engine.Reaches(first, second, func(ssa.Instruction) bool { return false }, nil)
-}
-
 // ginMethod returns the name of the method of the context of gin that call uses, or "".
 func ginMethod(call *ssa.CallCommon) string {
 	callee := calleeOf(call)
