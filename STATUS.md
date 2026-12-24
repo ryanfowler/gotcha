@@ -1150,6 +1150,13 @@ go-apple-music). `stuck-flag` has 1 real defect, in a copy of go-ethereum: the w
 again after a failure. It had 2 findings in correct code (readline), because the function also works with the
 flag. `unreleased-slot` had 2 findings in correct code (go-ethereum): the code receives a value to get the lock, and sends
 it back. Both patterns got a correction.
+
+The twenty-second first run has about 400 new projects. The opt-in rules have about 20 findings, and almost all are
+real defects. `unchecked-walk-error` has 5 in 4 projects (zgok, fileserver, icp-tool, and xixi-kv), `unlocked-conn-write`
+has 3 in 2 projects (eosws-go and lighthouse), and `lost-fraction` has 2 (cloudig and wallet-SDK). These rules have 1
+each: `other-slice-sort` (track), `nil-map-write` (arishem, whose `StringSet` always panics), `wrapped-error-test`
+(minicontainer), `busy-wait` (RLscan), `decimal-file-mode` (kobowriter), `append-after-zeros` (manssh), and `failed-retry`
+(nvim-go, which runs one command two times). `nil-result-use` has no finding.
 - `busy-wait`: a loop waits for a different goroutine and does not pause, for example because
   the `default` case of a `select` statement is empty. On about 270 projects of the earlier first
   runs, it has 7 findings in 3 projects, and all are real defects: 5 in murex, and 1 each in lark
