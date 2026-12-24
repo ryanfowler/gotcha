@@ -183,7 +183,17 @@ func (f requestFlow) callExamines(call *ssa.Call, depth int) bool {
 	if f.builds.has(name) {
 		return f.examinesText(call, depth+1)
 	}
-	return name == "" || !f.uses(call, name)
+	return name == "" || !f.uses(call, name) && !onlyRecords(call)
+}
+
+// stopsProgram matches the names of functions that possibly examine a text, and panic if they refuse it.
+var stopsProgram = nameWords{contains: words("must check valid ensure assert require verify sanitize guard")}
+
+// onlyRecords reports whether call gives a text to a function that cannot refuse it, because it has no result. An example is
+// a function that writes to a log.
+func onlyRecords(call *ssa.Call) bool {
+	callee := calleeOf(&call.Call)
+	return callee != nil && callee.Signature().Results().Len() == 0 && !stopsProgram.matches(callee.Name())
 }
 
 // calleeName returns the full name of the function that call calls, or "" if it is not known.
