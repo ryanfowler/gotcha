@@ -70,7 +70,7 @@ type envUses struct {
 	pass  *analysis.Pass
 	known map[*ssa.Function]facts.EnvUse // also has the functions of other packages that the package uses
 	early facts.EarlyEnv
-	own   []earlyRead     // the reads of the initializers of the package variables
+	own   []earlyRead     // the reads of the package itself that come before each load in it
 	first facts.EnvSource // the sources that these initializers, or the imports, can give values to
 	deps  map[*types.Package]*facts.EarlyEnv
 }
@@ -200,6 +200,9 @@ func (e *envUses) examineInit(prog *engine.Program) {
 	for _, fn := range prog.Funcs {
 		if isInit(fn) {
 			for _, read := range e.readsIn(fn, changed) {
+				if !e.initLoads(prog) {
+					e.own = append(e.own, read)
+				}
 				e.early.Reads = append(e.early.Reads, read.EarlyRead)
 			}
 		}
@@ -277,15 +280,18 @@ func storedGlobal(v ssa.Value, seen map[ssa.Value]bool) *ssa.Global {
 	return nil
 }
 
+// initLoads reports whether a function init of the package loads the file. The order of these functions is then important.
+func (e *envUses) initLoads(prog *engine.Program) bool {
+	return slices.ContainsFunc(prog.Funcs, func(fn *ssa.Function) bool { return isInit(fn) && e.known[fn].Loads != 0 })
+}
+
 // changedGlobals returns the package variables of the module that the package can change after the program loaded the file.
 func (e *envUses) changedGlobals(prog *engine.Program) map[*ssa.Global]bool {
-	// The functions init run before main. They can give a variable a different value too early, but not if one of them
-	// loads the file.
-	early := !slices.ContainsFunc(prog.Funcs, func(fn *ssa.Function) bool { return isInit(fn) && e.known[fn].Loads != 0 })
+	early := !e.initLoads(prog)
 	changed := map[*ssa.Global]bool{}
 	for _, fn := range prog.Funcs {
-		if early && isInit(fn) && e.pass.Pkg.Name() != "main" {
-			continue
+		if early && isInit(fn) {
+			continue // it runs before main, so it can only give the variable a different value too early
 		}
 		anyInstr(fn, func(instr ssa.Instruction) bool {
 			var operands [10]*ssa.Value
@@ -307,30 +313,42 @@ func (e *envUses) inModule(pkg *types.Package) bool {
 }
 
 // onlyReads reports whether use, which has the address of a variable or of a part of it, only reads the variable. If the
-// variable has a pointer to a type of the module, any other code that gets the pointer can change the value.
+// variable has a pointer to a type of the module, any other code that gets the pointer can change the value. For a slice,
+// a map, or a type of a different module, such as a connection to a database, only a write in this code counts.
 func (e *envUses) onlyReads(use ssa.Instruction) bool {
-	readsAll := func(v ssa.Value) bool {
-		return !slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool { return !e.onlyReads(ref) })
-	}
 	switch x := use.(type) {
 	case *ssa.DebugRef, *ssa.BinOp:
 		return true
 	case *ssa.FieldAddr:
-		return readsAll(x)
+		return e.readsAll(x)
 	case *ssa.IndexAddr:
-		return readsAll(x)
+		return e.readsAll(x)
 	case *ssa.UnOp:
-		ptr, ok := x.Type().Underlying().(*types.Pointer)
-		if !ok {
+		switch t := x.Type().Underlying().(type) {
+		case *types.Pointer:
+			named, ok := types.Unalias(t.Elem()).(*types.Named)
+			if !ok || named.Obj().Pkg() == nil || e.inModule(named.Obj().Pkg()) {
+				return e.readsAll(x)
+			}
+		case *types.Slice, *types.Map:
+		default:
 			return true
 		}
-		named, ok := types.Unalias(ptr.Elem()).(*types.Named)
-		if ok && named.Obj().Pkg() != nil && !e.inModule(named.Obj().Pkg()) {
-			return true // such as a connection to a database, which does not read the environment again
-		}
-		return readsAll(x)
+		return !slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool {
+			switch part := ref.(type) {
+			case *ssa.FieldAddr, *ssa.IndexAddr:
+				return !e.onlyReads(ref)
+			case *ssa.MapUpdate:
+				return part.Map == x
+			}
+			return false
+		})
 	}
 	return false
+}
+
+func (e *envUses) readsAll(address ssa.Value) bool {
+	return !slices.ContainsFunc(*address.Referrers(), func(ref ssa.Instruction) bool { return !e.onlyReads(ref) })
 }
 
 // checkEarlyEnv reports the package variables that read the environment before the program loads its file.

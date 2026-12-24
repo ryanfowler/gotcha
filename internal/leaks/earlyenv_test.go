@@ -1,6 +1,8 @@
 package leaks_test
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
@@ -320,4 +322,62 @@ func g(x, y string) string {
 	return f(x, y)
 }
 `}, "loop")
+}
+
+// TestEarlyEnvMain has reads and changes in package main itself. It uses a module, so the package http is not a part of
+// the program.
+func TestEarlyEnvMain(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"github.com/joho/godotenv/godotenv.go": godotenvStub,
+		"github.com/joho/godotenv/go.mod":      "module github.com/joho/godotenv\n",
+		"app/main.go": `package main
+
+import (
+	"net/http"
+	"os"
+
+	"github.com/joho/godotenv"
+)
+
+var key = os.Getenv("KEY") // want "Go initializes key before"
+
+var late string
+
+var server = &http.Server{Addr: os.Getenv("ADDR")}
+
+var keys = []string{os.Getenv("KEY")}
+
+var fixed = []byte(os.Getenv("FIXED")) // want "Go initializes fixed before"
+
+func init() {
+	if key == "" {
+		key = "default"
+	}
+	late = os.Getenv("LATE") // want "Go initializes late before"
+}
+
+func reload() {
+	server.Addr = os.Getenv("ADDR")
+	keys[0] = os.Getenv("KEY")
+}
+
+func show(b []byte) { println(len(b), fixed[0]) }
+
+func main() {
+	godotenv.Load()
+	reload()
+	show(fixed)
+	println(key, late, server.Addr, keys[0])
+}
+`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	module := "module example.com\n\ngo 1.21\n\nrequire github.com/joho/godotenv v1.0.0\n\nreplace github.com/joho/godotenv => ./src/github.com/joho/godotenv\n"
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(module), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleEarlyEnv: true}})
+	analyzertest.Run(t, dir, diagOnly(a), "./src/app")
 }
