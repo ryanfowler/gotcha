@@ -427,7 +427,7 @@ var Rules = []RuleInfo{
 		"errors.Is(err, target) examines err and each error that err wraps. In the wrong order, it examines the fixed error, which wraps nothing. The call is then false for each error that wraps the fixed error. Give the error of the call as the first argument.", ByDefault},
 	{RuleCommandWithArguments, ModuleLeaks, SeverityError,
 		"Name of a program that contains the arguments",
-		"exec.Command does not use a shell. Its first argument is the name of one program, and spaces are a part of the name. A text such as \"git status\" thus names a program that does not exist, and the command always fails. Give each argument separately.", OnRequest},
+		"exec.Command does not use a shell. Its first argument is the name of one program, and spaces are a part of the name. A text such as \"git status\" thus names a program that does not exist, and the command always fails. Give each argument separately.", ByDefault},
 	{RuleAlwaysTrueCheck, ModuleLeaks, SeverityError,
 		"Condition that is always true or always false",
 		"A variable cannot be equal to two different values at the same time. Thus err != a || err != b is always true, and err == a && err == b is always false. The operator is probably wrong. Use && for the first condition, and || for the second one.", OnRequest},

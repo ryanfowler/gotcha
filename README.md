@@ -185,7 +185,7 @@ packages.
 | `lost-fraction` | `leaks` | An integer division whose fraction the code needs, as in `math.Ceil(float64(total / size))` or `done / total * 100`. The division removes the fraction, so `Ceil` has no effect, and the percentage is 0 until `done` is equal to `total`. Also `int(rand.Float64()) * n`, which is always 0 |
 | `random-misses-last` | `leaks` | A random index that is never the last one, as in `names[rand.Intn(len(names)-1)]`. The call also panics if the list has one element. Use `rand.Intn(len(names))` |
 | `swapped-error-target` | `leaks` | A call of `errors.Is` with its arguments in the wrong order, as in `errors.Is(sql.ErrNoRows, err)`. The result is false if `err` wraps `sql.ErrNoRows` |
-| `command-with-arguments` (opt-in) | `leaks` | A command whose name contains the arguments, as in `exec.Command("git status")`. There is no program with this name, so the command always fails. Use `exec.Command("git", "status")` |
+| `command-with-arguments` | `leaks` | A command whose name contains the arguments, as in `exec.Command("git status")`. There is no program with this name, so the command always fails. Use `exec.Command("git", "status")` |
 | `always-true-check` (opt-in) | `leaks` | A condition that is always true or false, as in `err != io.EOF \|\| err != io.ErrUnexpectedEOF`. The operator is probably wrong |
 | `inverted-guard` (opt-in) | `leaks` | A condition that uses a value only if it is nil or empty, and then panics, as in `user == nil && user.Name == ""` or `len(args) > 0 \|\| args[0] == "-h"` |
 | `index-past-check` | `leaks` | A constant index that is too large for the length that the code examined, as in `if len(args) < 2 { return }` and then `args[2]`. The code panics for the shortest list that passes the check |
