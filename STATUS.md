@@ -23,7 +23,7 @@ code near zero.
   `index-past-check`, `append-after-zeros`, `closed-result`,
   `unchecked-walk-error`, `nil-result-use`, `fresh-error-compare`, `swapped-arguments`, `busy-wait`,
   `decimal-file-mode`, `wait-before-receive`, `transport-per-call`, `lost-fraction`,
-  `unhashed-data`, `copy-to-empty`, and `failed-retry` also run by default. The other
+  `unhashed-data`, `copy-to-empty`, `failed-retry`, and `useless-recover` also run by default. The other
   opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
@@ -764,7 +764,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Forty-eight more rules now also run by default:
+Forty-nine more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -1002,6 +1002,10 @@ Forty-eight more rules now also run by default:
   the HCX provider for terraform. 87 are real defects. 3 were in correct code: a function that tries again only for GET
   and HEAD (zhihu-tui), an empty body (teams-cli), and a loop that examines the error of the connection (minijob).
   These patterns got a correction. The reviewed projects have no finding.
+- `useless-recover`: no deferred function calls `recover` directly, as in `defer recover()`, so the panic ends the
+  program. On unseen projects it has 61 findings in 30 projects, and none is in correct code. Examples are rpcx, gitpod,
+  and werft. The first version also reported `defer recover()` at the end of a deferred function, which stops the panic.
+  This pattern got a correction.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
   search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
@@ -1199,8 +1203,6 @@ These rules of this work are opt-in:
   projects it has 2 findings that are real defects (cloudsword, admiral). 2 findings in oneshot
   were in correct code, and the pattern got a correction. A loop that stops at the end of the data (WeatherInfos) was also correct code. The
   rule no longer reports an error from a function that reads the next part of some data.
-- `useless-recover`: no deferred function calls `recover` directly, as in `defer recover()`, so the panic ends the
-  program. The reviewed projects have no finding.
 - `unparsed-flag`: code reads a flag before `flag.Parse` and always gets the default value. The reviewed projects have
   2 real defects, both in moby: the declaration of one flag uses the value of a different flag. The first version also
   reported the body of a loop over a function (VictoriaMetrics). This pattern got a correction.
