@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 304 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 305 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -26,8 +26,8 @@ code near zero.
   `unhashed-data`, `copy-to-empty`, `failed-retry`, `useless-recover`,
   `unparsed-flag`, `endless-marshal`, `impossible-not-found`, `joined-url`,
   `useless-count`, `local-time-as-utc`, `shell-syntax`, `command-with-arguments`, `fatal-in-handler`,
-  `error-as-json`, `write-to-read-only-file`, and `ignored-tag-option` also run by default. The other
-  opt-in rules stay opt-in.
+  `error-as-json`, `write-to-read-only-file`, `ignored-tag-option`, `sql-count`, and `no-content-body`
+  also run by default. The other opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -40,7 +40,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 304 |
+| Default findings in the reviewed projects | 305 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -767,7 +767,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Sixty-one more rules now also run by default:
+Sixty-three more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -1058,6 +1058,14 @@ Sixty-one more rules now also run by default:
   Two of the projects are minio and smallstep/certificates. In one more project (EAuctionBackend), the author writes the
   type of a text field after the name, as in `json:"user_id, string"`. The rule now ignores such a tag. The reviewed
   projects have no finding.
+- `sql-count`: a constant SQL statement gets a wrong number of arguments, values, or `Scan` variables. On unseen projects
+  it has 20 findings in 13 projects, and all are real defects. Two wrong patterns got a correction: a `RETURNING` part
+  inside a `WITH` query (nakama), and the name of a prepared statement of pgx (seer). The reviewed projects have 1
+  finding, a real defect in vault: the placeholder is between quotes, as in `N'$1'`, so the check for an existing login
+  never finds one.
+- `no-content-body`: a response with the status 204 or 304 has a body, which the client never gets. On unseen projects it
+  has 40 findings in 17 projects, and all are real defects. In consul, the first version reported a handler that writes
+  only `{}`. The client loses nothing there, so the rule ignores such a body.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
   search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
@@ -1258,11 +1266,6 @@ These rules of this work are opt-in:
   The first version also reported a loop that sends one line to a command and reads one answer (etcd). On 90 unseen
   projects it had 32 findings in 26 projects, and almost all were questions on a terminal, which gives one line for each
   read. Both patterns got a correction, so the rule now has few findings.
-- `sql-count`: a constant SQL statement gets a wrong number of arguments, values, or `Scan` variables. On unseen projects
-  it has 16 findings in 9 projects, and all are real defects. Two wrong patterns got a correction: a `RETURNING` part
-  inside a `WITH` query (nakama), and the name of a prepared statement of pgx (seer). The rule needs more findings
-  before it can become a default. The reviewed projects have 1 finding, a real defect in vault: the placeholder is between quotes, as in `N'$1'`, so the check for an
-  existing login never finds one.
 - `wrong-letter-case`: a text from `strings.ToLower` is compared with a text that has upper-case letters, or the code
   looks for a header with a key that is not canonical. The reviewed projects have 1 finding, a real defect in minio: the
   lookup of `x-amz-write-offset-bytes` never finds the header, so the request does not get the right error.
@@ -1274,9 +1277,6 @@ These rules of this work are opt-in:
 - `recursive-glob`: a pattern for `filepath.Glob` has `**`, which Go treats as `*`. The reviewed projects have no finding.
 - `empty-json`: the code writes or reads JSON with a struct that has no exported field.
 - `target-without-pointer`: a call such as `rows.Scan(id)` gets a value and not a pointer, so it always fails.
-- `no-content-body`: a response with the status 204 or 304 has a body, which the client never gets. In consul, the first
-  version reported a handler that writes only `{}`. The client loses nothing there, so the rule ignores such a body.
-  On unseen projects it has 12 findings in 7 projects, and all are real defects, so it needs more findings.
 - `mixed-time-units`: a sum or a comparison of two times has different units, such as seconds and nanoseconds.
 - `wrong-address`: `http.Get` gets a URL without a scheme, or `net.Dial` gets a URL with one. In tailscale, the
   first version reported an `http.Server` whose field `Addr` has a URL, but the server gets its listener from a different
