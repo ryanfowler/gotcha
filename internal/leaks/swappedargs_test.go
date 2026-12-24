@@ -61,9 +61,16 @@ type User struct {
 	PasswordHash string
 }
 
-func Bad(user User, password, hashedPassword string) {
+type (
+	Secret string
+	Hash   string
+)
+
+func Bad(user User, login *User, password, hashedPassword string, plainText Secret, hash Hash) {
 	bcrypt.CompareHashAndPassword([]byte(password), []byte(hashedPassword))    // want "expects first the hash and then the password"
 	bcrypt.CompareHashAndPassword([]byte(password), []byte(user.PasswordHash)) // want "expects first the hash and then the password"
+	bcrypt.CompareHashAndPassword([]byte(login.Password), []byte(user.PasswordHash)) // want "expects first the hash and then the password"
+	bcrypt.CompareHashAndPassword([]byte(plainText), []byte(hash)) // want "expects first the hash and then the password"
 }
 
 func Good(user User, login *User, password, hashedPassword, decryptedPassword, unhashedPassword, hash string) {
@@ -73,6 +80,7 @@ func Good(user User, login *User, password, hashedPassword, decryptedPassword, u
 	bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(decryptedPassword))
 	bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(unhashedPassword))
 	bcrypt.CompareHashAndPassword([]byte(hash), []byte(password))
+	bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(hash)) // a digest of the password that the user gave
 }
 `,
 	})

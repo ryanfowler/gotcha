@@ -88,12 +88,45 @@ func isSwapped(name string, first, second ssa.Value) bool {
 	case "path.Match", "path/filepath.Match":
 		return !firstConst && secondConst && globText.MatchString(b)
 	case "golang.org/x/crypto/bcrypt.CompareHashAndPassword":
-		hash, password := variableName(first), variableName(second)
-		return passwordName.MatchString(hash) && !hashName.MatchString(hash) && hashName.MatchString(password) &&
-			!noHashName.MatchString(password)
+		return isPasswordThenHash(beforeConversion(first), beforeConversion(second))
 	case "time.Parse":
 		return !firstConst && secondConst && layoutText.MatchString(b)
 	}
 	// A long constant can be a text that the code splits.
 	return firstConst && !secondConst && a != "" && len(a) <= 3 && strings.Trim(a, " ,;:/|.-_=&\n\t\\") == ""
+}
+
+// isPasswordThenHash reports whether the names show that first is a password and that second is its hash. A field
+// such as user.Password often has the hash, and the other argument can be a digest of the password that the user gave.
+// Thus, if first is a field, second must be a field too.
+func isPasswordThenHash(first, second ssa.Value) bool {
+	if isField(first) && !isField(second) {
+		return false
+	}
+	a, b := variableName(first), variableName(second)
+	return passwordName.MatchString(a) && !hashName.MatchString(a) && hashName.MatchString(b) && !noHashName.MatchString(b)
+}
+
+// beforeConversion returns the value before conversions such as []byte(text).
+func beforeConversion(v ssa.Value) ssa.Value {
+	for {
+		switch x := v.(type) {
+		case *ssa.Convert:
+			v = x.X
+		case *ssa.ChangeType:
+			v = x.X
+		default:
+			return v
+		}
+	}
+}
+
+// isField reports whether v is the value of a field.
+func isField(v ssa.Value) bool {
+	if load, ok := v.(*ssa.UnOp); ok {
+		_, ok = load.X.(*ssa.FieldAddr)
+		return ok
+	}
+	_, ok := v.(*ssa.Field)
+	return ok
 }

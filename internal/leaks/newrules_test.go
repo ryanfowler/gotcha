@@ -1332,6 +1332,10 @@ type BadString struct {
 	Size int `+"`json:\"size, string\"`"+` // want "is not .string."
 }
 
+type BadAfterString struct {
+	Kind string `+"`json:\"kind, omitempty, string\"`"+` // want "the option . omitempty. in the tag"
+}
+
 func inner() any {
 	return struct {
 		Name string `+"`json:\"name,OmitEmpty\"`"+` // want "OmitEmpty"
@@ -1344,6 +1348,7 @@ type Good struct {
 	Count int    `+"`json:\"count,string,omitempty\"`"+`
 	Other string `+"`json:\"-,\"`"+`
 	Kind  string `+"`json:\"kind, string\"`"+`
+	Next  string `+"`json:\"next, string,omitempty\"`"+`
 	small string `+"`json:\"small, omitempty\"`"+`
 }
 
