@@ -37,6 +37,10 @@ func (c *checker) checkLostResults() {
 					}
 					continue
 				}
+				if change := lostQuery(call); change != nil {
+					c.reportLostResult(fn, change, "Query", "Query makes a new map from the text of the URL, and only this map changes; assign the result of its method Encode to the field RawQuery of the URL")
+					continue
+				}
 				if callee := calleeOf(&call.Call); callee != nil && !isObserved(call, nil) {
 					if effect := effectOfResult(callee); effect != "" && isStatement(call) && !changesEvent(call) {
 						c.reportLostResult(fn, call, callee.Name(), effect)
@@ -46,6 +50,32 @@ func (c *checker) checkLostResults() {
 		}
 	}
 }
+
+// lostQuery returns the first change of the map that the call of URL.Query gives, if the code only changes this map:
+//
+//	u.Query().Set("page", "2") // u does not change
+func lostQuery(call *ssa.Call) (change *ssa.Call) {
+	if callee := calleeOf(&call.Call); callee == nil || callee.FullName() != "(*net/url.URL).Query" {
+		return nil
+	}
+	for _, use := range usesOfObject(call) {
+		method, ok := use.(*ssa.Call)
+		if !ok {
+			return nil
+		}
+		callee := calleeOf(&method.Call)
+		if callee == nil || !changesQuery.MatchString(callee.FullName()) {
+			return nil
+		}
+		if change == nil || method.Pos() < change.Pos() {
+			change = method
+		}
+	}
+	return change
+}
+
+// changesQuery matches the methods that change a map of query values, and give no result.
+var changesQuery = regexp.MustCompile(`^\(net/url\.Values\)\.(Set|Add|Del)$`)
 
 // isStatement reports whether the source has call as a statement. If not, the code assigns the result to a
 // variable that no code reads, and this is seldom a defect.

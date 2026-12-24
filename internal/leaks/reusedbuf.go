@@ -1,0 +1,311 @@
+package leaks
+
+import (
+	"go/token"
+	"go/types"
+	"regexp"
+	"slices"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// This file finds a slice of a read buffer that other code keeps, while the next read changes the buffer:
+//
+//	buf := make([]byte, 1024)
+//	for {
+//		n, err := conn.Read(buf)
+//		...
+//		ch <- buf[:n] // the next Read changes this data
+//	}
+
+var (
+	// fillsArgument matches the functions that read data into a slice of bytes.
+	fillsArgument = regexp.MustCompile(`^(\(.*\)\.(Read|ReadFrom|ReadFromIP|ReadFromUDP|ReadFromUDPAddrPort|ReadFromUnix|ReadMsgUDP|ReadMsgUDPAddrPort)|io\.(ReadFull|ReadAtLeast))$`)
+	// givesBuffer matches the methods that give a slice of the internal buffer of a reader.
+	givesBuffer = regexp.MustCompile(`^\(\*bufio\.(Scanner\)\.Bytes|Reader\)\.(ReadSlice|ReadLine|Peek))$`)
+	// changesBuffer matches the methods that change the internal buffer of a reader.
+	changesBuffer = regexp.MustCompile(`^\(\*bufio\.(Scanner\)\.Scan|Reader\)\.(Read|ReadByte|ReadBytes|ReadLine|ReadRune|ReadSlice|ReadString))$`)
+	// givesPart matches the functions that give a part of their first argument.
+	givesPart = regexp.MustCompile(`^bytes\.(Trim\w*|CutPrefix|CutSuffix)$`)
+)
+
+// checkReusedBuffers reports a slice of a buffer that a channel, a list, a map, or a goroutine gets, if a path leads
+// from there to the next read into the same buffer.
+func (c *checker) checkReusedBuffers() {
+	for _, fn := range c.prog.Funcs {
+		if c.skip(fn.Pos()) {
+			continue
+		}
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				if read, ok := instr.(*ssa.Call); ok && !unreachableBlock(b) {
+					c.checkReusedBuffer(fn, read)
+				}
+			}
+		}
+	}
+}
+
+func (c *checker) checkReusedBuffer(fn *ssa.Function, read *ssa.Call) {
+	callee := calleeOf(&read.Call)
+	if callee == nil {
+		return
+	}
+	var parts []ssa.Value // the values that share the memory of the buffer
+	var birth ssa.Instruction
+	next := func(instr ssa.Instruction) bool { return instr == read }
+	switch name := callee.FullName(); {
+	case givesBuffer.MatchString(name) && len(read.Call.Args) > 0:
+		reader := origin(read.Call.Args[0])
+		birth, _ = reader.(ssa.Instruction)
+		parts = []ssa.Value{read}
+		if callee.Signature().Results().Len() > 1 {
+			parts = resultsOf(read, 0)
+		}
+		next = func(instr ssa.Instruction) bool {
+			call, ok := instr.(*ssa.Call)
+			if !ok || len(call.Call.Args) == 0 {
+				return false
+			}
+			method := calleeOf(&call.Call)
+			return method != nil && changesBuffer.MatchString(method.FullName()) && origin(call.Call.Args[0]) == reader
+		}
+	case fillsArgument.MatchString(name):
+		buffer := bufferOf(&read.Call)
+		if buffer == nil {
+			return
+		}
+		birth = buffer.(ssa.Instruction)
+		parts = partsOf(buffer)
+	default:
+		return
+	}
+	for _, part := range parts {
+		for _, k := range c.keepersOf(part, 0) {
+			if k.at.Parent() != fn || !engine.Reaches(read, k.at, func(instr ssa.Instruction) bool { return instr == birth }, nil) {
+				continue
+			}
+			if again := nextRead(k.at, birth, next); again != nil {
+				c.reportReusedBuffer(fn, read, again, k)
+				return
+			}
+		}
+	}
+}
+
+// bufferOf returns the memory that the read fills from its start: a slice or an array that the function makes. It
+// returns nil for other memory, and for a part of the memory after an offset.
+func bufferOf(read *ssa.CallCommon) ssa.Value {
+	args := read.Args
+	if !read.IsInvoke() && read.Signature().Recv() != nil {
+		args = args[1:]
+	}
+	i := slices.IndexFunc(args, func(arg ssa.Value) bool { return isBytes(arg.Type()) })
+	if i < 0 {
+		return nil
+	}
+	v := origin(args[i])
+	for range engine.MaxSteps {
+		switch x := v.(type) {
+		case *ssa.Slice:
+			if x.Low != nil && !isZero(x.Low) {
+				return nil
+			}
+			v = origin(x.X)
+			continue
+		case *ssa.MakeSlice, *ssa.Alloc:
+			return v
+		}
+		break
+	}
+	return nil
+}
+
+func isBytes(t types.Type) bool {
+	s, ok := t.Underlying().(*types.Slice)
+	if !ok {
+		return false
+	}
+	elem, ok := s.Elem().Underlying().(*types.Basic)
+	return ok && elem.Kind() == types.Byte
+}
+
+func isZero(v ssa.Value) bool {
+	n, ok := v.(*ssa.Const)
+	return ok && n.Value != nil && n.Int64() == 0
+}
+
+// partsOf returns the slices of the buffer. Each of them, and also the buffer itself if it is a slice, shares its memory.
+func partsOf(buffer ssa.Value) (parts []ssa.Value) {
+	if isBytes(buffer.Type()) {
+		parts = append(parts, buffer)
+	}
+	for _, use := range usesOfObject(buffer) {
+		if part, ok := use.(*ssa.Slice); ok {
+			parts = append(parts, part)
+		}
+	}
+	return parts
+}
+
+// resultsOf returns the result i of a call with more than one result.
+func resultsOf(call *ssa.Call, i int) (results []ssa.Value) {
+	for _, ref := range *call.Referrers() {
+		if result, ok := ref.(*ssa.Extract); ok && result.Index == i {
+			results = append(results, result)
+		}
+	}
+	return results
+}
+
+// keeper is an instruction that gives a slice to code that can use it after the next read.
+type keeper struct {
+	at   ssa.Instruction
+	what string // the owner of the slice
+}
+
+// keepersOf returns the instructions that give the slice v, or an object that contains it, to other code.
+func (c *checker) keepersOf(v ssa.Value, depth int) (keepers []keeper) {
+	if depth > 6 {
+		return nil
+	}
+	for _, use := range usesOfObject(v) {
+		switch x := use.(type) {
+		case *ssa.Send:
+			if x.X == v {
+				keepers = append(keepers, keeper{x, "the receiver of " + channelName(x.Chan)})
+			}
+		case *ssa.Select:
+			for _, state := range x.States {
+				if state.Send == v {
+					keepers = append(keepers, keeper{x, "the receiver of " + channelName(state.Chan)})
+				}
+			}
+		case *ssa.MapUpdate:
+			if x.Value == v {
+				keepers = append(keepers, keeper{x, "the map"})
+			}
+		case *ssa.Go:
+			if slices.Contains(x.Call.Args, v) {
+				keepers = append(keepers, keeper{x, "the new goroutine"})
+			}
+		case *ssa.Slice, *ssa.ChangeType:
+			keepers = append(keepers, c.keepersOf(x.(ssa.Value), depth+1)...)
+		case *ssa.Call:
+			if callee := calleeOf(&x.Call); callee != nil && givesPart.MatchString(callee.FullName()) && x.Call.Args[0] == v {
+				if callee.Signature().Results().Len() == 1 {
+					keepers = append(keepers, c.keepersOf(x, depth+1)...)
+				} else {
+					for _, part := range resultsOf(x, 0) {
+						keepers = append(keepers, c.keepersOf(part, depth+1)...)
+					}
+				}
+			} else if isBuiltin(&x.Call, "append") && len(x.Call.Args) == 2 && x.Call.Args[1] == v && !isBytes(v.Type()) && accumulates(x) {
+				keepers = append(keepers, keeper{x, "the list"}) // v is the list of the new elements
+			}
+		case *ssa.Store:
+			if x.Val == v {
+				keepers = append(keepers, c.keepersOfStore(x, depth)...)
+			}
+		}
+	}
+	return keepers
+}
+
+// keepersOfStore returns the instructions that give the local object to other code in which store puts a slice: a
+// struct, or the new elements of an append.
+func (c *checker) keepersOfStore(store *ssa.Store, depth int) (keepers []keeper) {
+	var object ssa.Value
+	switch addr := store.Addr.(type) {
+	case *ssa.FieldAddr:
+		object = addr.X
+	case *ssa.IndexAddr:
+		object = addr.X
+	}
+	made, ok := object.(*ssa.Alloc)
+	if !ok {
+		return nil
+	}
+	keepers = c.keepersOf(made, depth+1)
+	for _, use := range usesOfObject(made) {
+		if load, ok := use.(*ssa.UnOp); ok && load.Op == token.MUL {
+			keepers = append(keepers, c.keepersOf(load, depth+1)...)
+		}
+	}
+	return slices.DeleteFunc(keepers, func(k keeper) bool { return !engine.MayPrecede(store, k.at, made) })
+}
+
+// accumulates reports whether the list that the append gives is also the list to which a later append adds its
+// elements.
+func accumulates(call *ssa.Call) bool {
+	list := call.Call.Args[0]
+	seen := map[ssa.Value]bool{}
+	var leads func(v ssa.Value) bool
+	leads = func(v ssa.Value) bool {
+		if v == list {
+			return true
+		}
+		if seen[v] || v.Referrers() == nil {
+			return false
+		}
+		seen[v] = true
+		return slices.ContainsFunc(*v.Referrers(), func(use ssa.Instruction) bool {
+			switch x := use.(type) {
+			case *ssa.Phi:
+				return leads(x)
+			case *ssa.Store:
+				load, ok := list.(*ssa.UnOp)
+				if !ok || x.Val != v || x.Addr != load.X && !sameVariable(x.Addr, load.X) {
+					return false
+				}
+				made, _ := x.Addr.(ssa.Instruction)
+				if _, ok := made.(*ssa.Alloc); !ok {
+					return true
+				}
+				return engine.Reaches(x, load, func(instr ssa.Instruction) bool { return instr == made }, nil)
+			}
+			return false
+		})
+	}
+	return leads(call)
+}
+
+// nextRead returns the read that can run after the instruction at, or nil. A receive operation or a call of Wait between
+// them can wait until the other code does not use the data any more.
+func nextRead(at, birth ssa.Instruction, next func(ssa.Instruction) bool) ssa.Instruction {
+	waits := func(instr ssa.Instruction) bool {
+		switch x := instr.(type) {
+		case *ssa.UnOp:
+			return x.Op == token.ARROW
+		case *ssa.Select:
+			return slices.ContainsFunc(x.States, func(s *ssa.SelectState) bool { return s.Dir == types.RecvOnly })
+		case *ssa.Call:
+			callee := calleeOf(&x.Call)
+			return callee != nil && callee.Name() == "Wait"
+		}
+		return false
+	}
+	for _, b := range at.Parent().Blocks {
+		for _, instr := range b.Instrs {
+			if next(instr) && engine.Reaches(at, instr, func(x ssa.Instruction) bool { return x == birth || waits(x) }, nil) {
+				return instr
+			}
+		}
+	}
+	return nil
+}
+
+func (c *checker) reportReusedBuffer(fn *ssa.Function, read, again ssa.Instruction, k keeper) {
+	c.emit(fn, report.RuleReusedBuffer, engine.PosOf(k.at), engine.Frame(fn).RelString(c.pass.Pkg),
+		"the next read changes the data that "+k.what+" gets",
+		k.what+" gets a slice that shares its memory with the read buffer, and the read at "+c.at(again.Pos())+
+			" changes this memory; copy the data first, for example with bytes.Clone",
+		[]report.Evidence{
+			{Pos: read.Pos(), Label: "the buffer gets the data here"},
+			{Pos: engine.PosOf(k.at), Label: k.what + " keeps a slice of the buffer", Kind: report.StepConflict},
+			{Pos: again.Pos(), Label: "the next read changes the same memory"},
+		})
+}

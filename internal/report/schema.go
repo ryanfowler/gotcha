@@ -82,6 +82,7 @@ const (
 	RuleUnclosedPipe         = "unclosed-pipe"
 	RuleDrainedReader        = "drained-reader"
 	RuleWaitBeforeReceive    = "wait-before-receive"
+	RuleReusedBuffer         = "reused-buffer"
 	RuleSwappedArguments     = "swapped-arguments"
 	RuleRangeVariableChange  = "range-variable-change"
 	RuleFreshErrorCompare    = "fresh-error-compare"
@@ -454,6 +455,9 @@ var Rules = []RuleInfo{
 	{RuleSwappedArguments, ModuleLeaks, SeverityError,
 		"Arguments in the wrong order",
 		"Functions such as strings.Split and strings.TrimPrefix expect the text first, and regexp.MatchString and time.Parse expect the pattern first. All these arguments are strings, so the compiler does not find a wrong order. The call then gives the constant back, never matches, or always fails. Exchange the two arguments.", OnRequest},
+	{RuleReusedBuffer, ModuleLeaks, SeverityError,
+		"Next read changes a slice that other code keeps",
+		"The code sends a part of a read buffer to a channel, adds it to a list, or gives it to a goroutine, and then reads again into the same buffer. The slice shares its memory with the buffer, so the kept data changes. The method Bytes of a bufio.Scanner gives such a slice too. Copy the data first, for example with bytes.Clone, or make a new buffer for each read.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},
