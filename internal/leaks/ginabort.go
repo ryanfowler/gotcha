@@ -34,10 +34,11 @@ func (c *checker) checkMiddlewareAborts() {
 		}
 		var stops, nexts []ssa.Instruction
 		anyInstr(fn, func(instr ssa.Instruction) bool {
-			if call, ok := instr.(ssa.CallInstruction); ok {
+			// Gin does not wait for a goroutine.
+			if call, ok := instr.(ssa.CallInstruction); ok && !isGo(instr) {
 				if ginMethod(call.Common()) == "Next" {
 					nexts = append(nexts, instr)
-				} else if canAbort(call.Common(), 0) {
+				} else if !isRecovery(instr) && canAbort(call.Common(), map[*ssa.Function]bool{}) {
 					stops = append(stops, instr)
 				}
 			}
@@ -57,7 +58,11 @@ func (c *checker) checkMiddlewareAborts() {
 					continue
 				}
 				stopped := func(stop ssa.Instruction) bool {
-					return stop == instr || canFollow(call, stop) || canFollow(stop, call) && !readsContext(stop.(ssa.CallInstruction).Common())
+					common := stop.(ssa.CallInstruction).Common()
+					if slices.Contains(bindMethods, ginMethod(common)) {
+						return stop == ssa.Instruction(failedBind(call, r.to)) // a call that does not fail does not abort
+					}
+					return stop == instr || canFollow(call, stop) || canFollow(stop, call) && !readsContext(common)
 				}
 				if slices.ContainsFunc(stops, stopped) || slices.ContainsFunc(nexts, func(next ssa.Instruction) bool {
 					return canFollow(next, call) || !r.isRefusal() && canFollow(call, next)
@@ -92,22 +97,41 @@ func ginMethod(call *ssa.CallCommon) string {
 }
 
 // canAbort reports whether call possibly stops the next handlers. A function whose code is not known can do this if it
-// gets the context.
-func canAbort(call *ssa.CallCommon, depth int) bool {
+// gets the context. seen has the functions that the search examined before.
+func canAbort(call *ssa.CallCommon, seen map[*ssa.Function]bool) bool {
 	if name := ginMethod(call); name != "" {
 		return strings.HasPrefix(name, "Abort") || slices.Contains(bindMethods, name)
 	}
-	_, isClosure := call.Value.(*ssa.MakeClosure)
-	if !isClosure && !slices.ContainsFunc(call.Args, func(arg ssa.Value) bool { return isGinContext(beforeInterface(arg).Type()) }) {
+	fn := call.StaticCallee()
+	closure, isClosure := engine.Origin(call.Value).(*ssa.MakeClosure)
+	if isClosure { // this can also be a method value, such as c.Abort
+		fn = closure.Fn.(*ssa.Function)
+	} else if !slices.ContainsFunc(call.Args, func(arg ssa.Value) bool { return isGinContext(beforeInterface(arg).Type()) }) {
 		return false
 	}
-	fn := call.StaticCallee()
-	if fn == nil || len(fn.Blocks) == 0 || depth > 4 {
+	if fn == nil || len(fn.Blocks) == 0 {
 		return true
 	}
+	if seen[fn] {
+		return false
+	}
+	seen[fn] = true
 	return anyInstr(fn, func(instr ssa.Instruction) bool {
 		inner, ok := instr.(ssa.CallInstruction)
-		return ok && canAbort(inner.Common(), depth+1) && !readsContext(inner.Common())
+		return ok && !isGo(instr) && canAbort(inner.Common(), seen) && !readsContext(inner.Common())
+	})
+}
+
+// isRecovery reports whether instr defers a function that calls recover. Its work after a panic does not stop the next
+// handlers of a request without a panic.
+func isRecovery(instr ssa.Instruction) bool {
+	deferred, ok := instr.(*ssa.Defer)
+	if !ok || deferred.Call.StaticCallee() == nil {
+		return false
+	}
+	return anyInstr(deferred.Call.StaticCallee(), func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		return ok && isBuiltin(&call.Call, "recover")
 	})
 }
 

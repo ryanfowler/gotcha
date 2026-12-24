@@ -113,6 +113,73 @@ func GoodExternal(c *gin.Context) {
 	c.Next()
 }
 
+func BadRecovery(c *gin.Context) {
+	defer func() {
+		if r := recover(); r != nil {
+			c.AbortWithStatusJSON(500, "no")
+		}
+	}()
+	if c.GetHeader("Token") == "" {
+		c.JSON(401, "no") // want "JSON sends the answer"
+		return
+	}
+	c.Next()
+}
+
+func BadGoroutine(c *gin.Context) {
+	if c.GetHeader("Token") == "" {
+		c.JSON(401, "no") // want "JSON sends the answer"
+		go respond.Fail(c)
+		return
+	}
+	c.Next()
+}
+
+func BadAfterBind(c *gin.Context) {
+	var body struct{ Token string }
+	if err := c.BindJSON(&body); err == nil {
+		if body.Token == "" {
+			c.JSON(401, "no") // want "JSON sends the answer"
+			return
+		}
+	}
+	c.Next()
+}
+
+func first(c *gin.Context, n int) {
+	if n > 0 {
+		second(c, n)
+		second(c, n-1)
+	}
+}
+
+func second(c *gin.Context, n int) { first(c, n-1); first(c, n-2) }
+
+func BadRecursive(c *gin.Context) {
+	if c.GetHeader("Token") == "" {
+		c.JSON(401, "no") // want "JSON sends the answer"
+		first(c, 9)
+		return
+	}
+	c.Next()
+}
+
+func GoodMethodValue(c *gin.Context) {
+	abort := c.Abort
+	fail := func() { c.Abort() }
+	switch c.GetHeader("Token") {
+	case "":
+		c.JSON(401, "no")
+		abort()
+		return
+	case "a":
+		c.JSON(401, "no")
+		fail()
+		return
+	}
+	c.Next()
+}
+
 func stop(c *gin.Context) {
 	c.JSON(401, "no")
 	c.Abort()
