@@ -374,8 +374,12 @@ func (p *pretty) scopeAt(file string, line int) scope {
 		}
 		// A brace in the first column ends the declaration above, and so
 		// does the brace at the end of a function of one line.
-		if at < line && (strings.HasPrefix(text, "}") || strings.HasPrefix(text, "func ") && strings.HasSuffix(text, "}")) {
-			return none
+		if at < line {
+			code, _, _ := strings.Cut(text, " //")
+			oneLine := strings.HasPrefix(code, "func ") && strings.HasSuffix(strings.TrimSpace(code), "}")
+			if oneLine || strings.HasPrefix(code, "}") {
+				return none
+			}
 		}
 		if m := funcDecl.FindStringSubmatch(text); m != nil {
 			name := m[2]
@@ -555,9 +559,12 @@ func (l *excerptLine) fit(limit int) {
 // means with the position at in a line. The position of a call is its
 // parenthesis, and the position of an index expression is its bracket: the
 // expression then starts before the position. Otherwise it is one token.
+//
+// A position after the end of the line gives the column after the last
+// character.
 func expression(text []rune, at int) (start, end int) {
 	if at >= len(text) {
-		return at, at + 1
+		return len(text), len(text) + 1
 	}
 	switch text[at] {
 	case '(':
@@ -568,8 +575,9 @@ func expression(text []rune, at int) (start, end int) {
 	case '[':
 		if start := operandStart(text, at); start < at {
 			depth := 0
-			for i := at; i < len(text); i++ {
-				switch text[i] {
+			code := withoutLiterals(text)
+			for i := at; i < len(code); i++ {
+				switch code[i] {
 				case '[':
 					depth++
 				case ']':
@@ -597,6 +605,7 @@ func expression(text []rune, at int) (start, end int) {
 // operandStart returns the start of the operand that ends before end, such as
 // s.items[i].flush in "s.items[i].flush()". It returns end if there is none.
 func operandStart(text []rune, end int) int {
+	text = withoutLiterals(text)
 	start := end
 	for start > 0 {
 		r := text[start-1]
@@ -625,6 +634,33 @@ func operandStart(text []rune, end int) int {
 		start = i
 	}
 	return start
+}
+
+// withoutLiterals returns a copy of a line with a space for each character of
+// its string and rune literals. A bracket in a literal has no partner.
+func withoutLiterals(text []rune) []rune {
+	code := slices.Clone(text)
+	for i := 0; i < len(text); i++ {
+		quote := text[i]
+		if quote != '"' && quote != '\'' && quote != '`' {
+			continue
+		}
+		end := i + 1
+		for end < len(text) && text[end] != quote {
+			if text[end] == '\\' && quote != '`' {
+				end++
+			}
+			end++
+		}
+		if end >= len(text) {
+			break // not a complete literal: the line can be part of a raw string
+		}
+		for ; i < end; i++ {
+			code[i] = ' '
+		}
+		code[end] = ' '
+	}
+	return code
 }
 
 func leadingSpaces(text []rune) int {

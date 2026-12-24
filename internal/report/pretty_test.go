@@ -254,6 +254,8 @@ func TestExpression(t *testing.T) {
 		{"a := b", ":=", ":="},
 		{`f("hé", 1)`, `"`, `"hé"`},
 		{"return", "return", "return"},
+		{`v = m["]"] + 1`, "[", `m["]"]`},
+		{`f(")", '\'').g(x)`, "(x", `f(")", '\'').g`},
 		{")(", "(", ")("[1:]},
 	} {
 		at := len([]rune(test.text[:strings.Index(test.text, test.at)]))
@@ -262,8 +264,54 @@ func TestExpression(t *testing.T) {
 			t.Errorf("expression(%q, %d) = %q, want %q", test.text, at, got, test.want)
 		}
 	}
-	if start, end := expression([]rune("x"), 4); start != 4 || end != 5 {
+	if start, end := expression([]rune("x"), 4); start != 1 || end != 2 {
 		t.Errorf("a position after the line gives %d, %d", start, end)
+	}
+}
+
+// The heading does not name a function that ends before the line.
+func TestPrettyScope(t *testing.T) {
+	for _, src := range []string{
+		"package p\r\n\r\nfunc set() { x = 1 }\r\n\r\nvar x = 0\r\n",
+		"package p\n\nfunc set() { x = 1 } // {\n\nvar x = 0\n",
+		"package p\nfunc set() {\n}\n\nvar x = 0\n",
+	} {
+		root := t.TempDir()
+		file := filepath.Join(root, "a.go")
+		if err := os.WriteFile(file, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		f := Finding{Rule: RuleGoroutineRace, Severity: SeverityError, Message: "m", File: file, Line: 5, Column: 5}
+		if err := NewReport([]Finding{f}, nil, root).WritePretty(&buf, PrettyOptions{Dir: root}); err != nil {
+			t.Fatal(err)
+		}
+		if want := "  a.go:5:5\n\n   5 │ var x = 0\n     │     ^\n"; !strings.Contains(buf.String(), want) {
+			t.Errorf("%q: the output does not contain:\n%s\noutput:\n%s", src, want, buf.String())
+		}
+	}
+}
+
+// A position that is not in the file, or not in its line, does not hide the
+// line or the position.
+func TestPrettyWrongPosition(t *testing.T) {
+	for src, want := range map[string]string{
+		"": "a.go:1:160\n\n   1 │\n     │ ^\n",
+		strings.Repeat("a", 60) + strings.Repeat(" ", 100) + "\n": "aaa\n     │",
+	} {
+		root := t.TempDir()
+		file := filepath.Join(root, "a.go")
+		if err := os.WriteFile(file, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		f := Finding{Rule: RuleGoroutineRace, Severity: SeverityError, Message: "m", File: file, Line: 1, Column: 160}
+		if err := NewReport([]Finding{f}, nil, root).WritePretty(&buf, PrettyOptions{Dir: root, Width: 50}); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("%q: the output does not contain:\n%s\noutput:\n%s", src, want, buf.String())
+		}
 	}
 }
 
