@@ -83,6 +83,7 @@ const (
 	RuleUnclosedPipe           = "unclosed-pipe"
 	RuleDrainedReader          = "drained-reader"
 	RuleWaitBeforeReceive      = "wait-before-receive"
+	RuleCountAfterOffset       = "count-after-offset"
 	RuleRequestInPath          = "request-in-path"
 	RuleRequestInSQL           = "request-in-sql"
 	RuleZeroField              = "ignored-zero-field"
@@ -728,6 +729,10 @@ var Rules = []RuleInfo{
 		"a client can leave this folder, because the path contains a text of the request",
 		"The code adds a text of the request to the path of a folder. With a text such as ../../etc/passwd, a client can read, write, or remove a file in a different folder. filepath.Join does not prevent this.",
 		"Open the file through `os.Root`, or examine the text with `filepath.IsLocal` first. If the text is only the name of a file, use `filepath.Base`.", ByDefault},
+	{RuleCountAfterOffset, ModuleLeaks, SeverityError,
+		"the count is wrong on each page after the first page",
+		"The count runs with the OFFSET of the page. The database gives one row for a count, and the offset skips this row. The total is then 0 in gorm v2, and stays unchanged with an error in version 1.",
+		"Call `Count` before `Offset` and `Limit`, or remove them first with `Offset(-1).Limit(-1)`.", ByDefault},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool.",

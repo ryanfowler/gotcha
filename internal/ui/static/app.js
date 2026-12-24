@@ -48,6 +48,7 @@ const LEAK_RULES = [
   "unclosed-pipe",
   "drained-reader",
   "wait-before-receive",
+  "count-after-offset",
   "request-in-path",
   "request-in-sql",
   "ignored-zero-field",
