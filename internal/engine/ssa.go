@@ -95,9 +95,7 @@ func runSSA(pass *analysis.Pass) (any, error) {
 		return nr.imported[fn]
 	})
 
-	for _, p := range pass.Pkg.Imports() {
-		prog.CreatePackage(p, nil, nil, true)
-	}
+	createImports(prog, pass)
 
 	ssapkg := prog.CreatePackage(pass.Pkg, pass.Files, pass.TypesInfo, false)
 	ssapkg.Build()
