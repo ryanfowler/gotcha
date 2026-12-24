@@ -63,6 +63,42 @@ func BadSkip(args []string) (output string) {
 	return output
 }
 
+func BadContinue(args []string) (output string, files []string) {
+	for i, arg := range args {
+		if arg == "-o" {
+			output = args[i+1]
+			i++ // want "no code reads this new value of i"
+			continue
+		}
+		files = append(files, args[i])
+	}
+	return output, files
+}
+
+func GoodLater(args []string) (files []string) {
+	for i, arg := range args {
+		if arg == "-" {
+			i++
+		}
+		files = append(files, args[i])
+	}
+	return files
+}
+
+func GoodInnerContinue(args []string) (n int) {
+	for i := range args {
+		for i < len(args) {
+			if args[i] == "" {
+				i++
+				continue
+			}
+			n++
+			break
+		}
+	}
+	return n
+}
+
 func BadElement(names []string) {
 	for _, name := range names {
 		name = strings.TrimSpace(name) // want "no code reads this new value of name"
