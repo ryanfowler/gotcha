@@ -227,6 +227,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 )
 
 func BadConn(conn net.Conn) {
@@ -299,6 +300,24 @@ func GoodAll(f *os.File) {
 		}
 		f.Seek(0, io.SeekStart)
 	}
+}
+
+func GoodCommand(cmd *exec.Cmd, words []string) error {
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	for _, word := range words {
+		io.WriteString(stdin, word)
+		if _, err := bufio.NewReader(stdout).ReadString('\n'); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func GoodRequests(conn net.Conn) {

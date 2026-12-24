@@ -100,8 +100,8 @@ func isSameIn(v ssa.Value, made *ssa.Call) bool {
 	return true
 }
 
-// usedInLoop reports whether the loop also uses the stream for something else. For example, a client sends the next
-// request only after it read the response, so the buffer has no more data.
+// usedInLoop reports whether the loop also uses the stream for something else, or writes to a command. For example, a
+// client sends the next request only after it read the response, so the buffer has no more data.
 func usedInLoop(source ssa.Value, made *ssa.Call) bool {
 	fn := made.Parent()
 	same := func(v ssa.Value) bool {
@@ -114,7 +114,24 @@ func usedInLoop(source ssa.Value, made *ssa.Call) bool {
 			if !ok || call == ssa.CallInstruction(made) || !engine.Reaches(made, instr, never, nil) || !engine.Reaches(instr, made, never, nil) {
 				return false
 			}
-			return call.Common().IsInvoke() && same(call.Common().Value) || slices.ContainsFunc(call.Common().Args, same)
+			if slices.ContainsFunc(call.Common().Args, isCommandInput) {
+				return true
+			}
+			return call.Common().IsInvoke() && (same(call.Common().Value) || isCommandInput(call.Common().Value)) || slices.ContainsFunc(call.Common().Args, same)
 		})
 	})
+}
+
+// isCommandInput reports whether v is the standard input of a command.
+func isCommandInput(v ssa.Value) bool {
+	result, ok := madeFrom(v).(*ssa.Extract)
+	if !ok {
+		return false
+	}
+	call, ok := result.Tuple.(*ssa.Call)
+	if !ok {
+		return false
+	}
+	callee := calleeOf(&call.Call)
+	return callee != nil && callee.FullName() == "(*os/exec.Cmd).StdinPipe"
 }
