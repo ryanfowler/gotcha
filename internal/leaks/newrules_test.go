@@ -576,6 +576,13 @@ func Good(name string) {
 	exec.Command("ssh", name, "ls", "~/", "|", "wc").Run()
 	exec.Command("expr", "1", ">", "2").Run()
 }
+
+func GoodExpanded(home string) {
+	if *config == "~/.app.json" {
+		*config = home + "/.app.json"
+	}
+	os.ReadFile(*config)
+}
 `)
 }
 

@@ -101,7 +101,7 @@ func (c *checker) textStart(v ssa.Value) string {
 			return c.textStart(x.X)
 		}
 	case *ssa.UnOp:
-		if made := c.flagOf(x); made != nil && len(made.Call.Args) > 1 {
+		if made := c.flagOf(x); made != nil && len(made.Call.Args) > 1 && !c.setsFlag(x.Parent(), made) {
 			text, _ := stringConst(made.Call.Args[1])
 			return text
 		}
@@ -123,6 +123,16 @@ func (c *checker) textStart(v ssa.Value) string {
 		}
 	}
 	return ""
+}
+
+// setsFlag reports whether fn gives the flag a different value, for example a path with the home directory.
+func (c *checker) setsFlag(fn *ssa.Function, flag *ssa.Call) bool {
+	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			store, ok := instr.(*ssa.Store)
+			return ok && c.flagBehind(store.Addr) == flag
+		})
+	})
 }
 
 func (c *checker) reportShellSyntax(fn *ssa.Function, call *ssa.Call, text, why string) {

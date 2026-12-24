@@ -90,7 +90,12 @@ func (c *checker) flagOf(read *ssa.UnOp) *ssa.Call {
 	if read.Op != token.MUL {
 		return nil
 	}
-	pointer := engine.Origin(read.X)
+	return c.flagBehind(read.X)
+}
+
+// flagBehind returns the call that defines the flag to whose value pointer refers, or nil.
+func (c *checker) flagBehind(pointer ssa.Value) *ssa.Call {
+	pointer = engine.Origin(pointer)
 	if load, ok := pointer.(*ssa.UnOp); ok && load.Op == token.MUL {
 		if variable, ok := load.X.(*ssa.Global); ok {
 			pointer = c.initialValue(variable)
