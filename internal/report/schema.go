@@ -479,7 +479,7 @@ var Rules = []RuleInfo{
 		"The functions of the package flag give a pointer, and flag.Parse stores the values from the command line behind it. Here the code reads the value before flag.Parse, for example because it dereferences the result directly, as in *flag.Int(...). It always gets the default value, and the option on the command line has no effect. Keep the pointer, and read the value after flag.Parse.", ByDefault},
 	{RuleEndlessMarshal, ModuleLeaks, SeverityError,
 		"A method that calls itself without end",
-		"An encoder calls the method of a type, such as MarshalJSON, if the type has one. Here this method gives its own receiver, or a structure that embeds the receiver, back to the encoder. The encoder then calls the same method again, and the program ends with a stack overflow, which recover cannot stop. Convert the receiver to a type without methods, as in type plain T; json.Marshal(plain(t)).", OnRequest},
+		"An encoder calls the method of a type, such as MarshalJSON, if the type has one. Here this method gives its own receiver, or a structure that embeds the receiver, back to the encoder. The encoder then calls the same method again, and the program ends with a stack overflow, which recover cannot stop. Convert the receiver to a type without methods, as in type plain T; json.Marshal(plain(t)).", ByDefault},
 	{RuleLostBuffer, ModuleLeaks, SeverityError,
 		"A buffered reader that loses data",
 		"A bufio.Reader or bufio.Scanner reads as much data as it can get, and keeps the part that the code does not use yet. Here a loop makes a new one for each read of the same stream. The data in the buffer of the old one is then lost, so the program misses lines if they arrive together. Make the reader one time, before the loop.", OnRequest},
