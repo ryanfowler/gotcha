@@ -1075,8 +1075,9 @@ These rules of this work are opt-in:
 - `nil-result-use`: a function gives nil and no error if it finds nothing, and the caller examines only the error. The
   caller then panics. The rule knows the functions of other packages too. The local corpus has 19 findings, and about 16 are
   real defects. For example, `RecoveryConfig` of vault finds an old configuration, but keeps it in an inner variable, and
-  then uses the outer one, which is nil. The operator of tailscale panics while a ProxyClass is not ready. 3 findings are
-  in correct code: vault calls `PhysicalSealConfigs` only if there is a configuration. The first version also reported
+  then uses the outer one, which is nil. The operator of tailscale panics while a ProxyClass is not ready. 3 findings were
+  in correct code: vault calls `PhysicalSealConfigs` only if there is a configuration. The rule now ignores a function that
+  gives two results of the same type. The first version also reported
   results that depend only on the arguments, and test helpers. These patterns got a correction. The 200 projects of the
   twentieth first run and some candidates of a code search have 6 findings. 2 are real defects, in go-bigip and in
   go-fsimpl, which reads a missing key of consul. 4 were in correct code (tyk, outrig, and go-fsimpl). A function with two

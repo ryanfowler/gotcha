@@ -56,6 +56,23 @@ func (s *store) search(name string) (*user, error) {
 	return nil, nil
 }
 
+// pair gives two objects that describe the state of the store.
+func (s *store) pair(id string) (*user, *user, error) {
+	u, err := s.find(id)
+	if err != nil || u == nil {
+		return nil, nil, err
+	}
+	return u, s.users[0], nil
+}
+
+func (s *store) GoodPair() (string, error) {
+	first, _, err := s.pair("a")
+	if err != nil {
+		return "", err
+	}
+	return first.Name, nil
+}
+
 func (s *store) pass(id string) (*user, error) { return s.find(id) }
 
 func convert(name string) (*user, error) {

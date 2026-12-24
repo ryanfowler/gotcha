@@ -90,7 +90,8 @@ func (n nilResults) gives(fn *ssa.Function) (pos token.Pos, ok bool) {
 }
 
 // givesNilOrError reports whether a function has a first result that panics if it is nil, a last result for the
-// error, and no other result that can tell that there is no value.
+// error, and no other result that can tell that there is no value. A function with two results of the same type usually
+// describes a state, and its callers often know from this state that there is a value.
 func givesNilOrError(sig *types.Signature) bool {
 	results := sig.Results()
 	if results.Len() < 2 || !isError(results.At(results.Len()-1).Type()) || isError(results.At(0).Type()) {
@@ -102,7 +103,7 @@ func givesNilOrError(sig *types.Signature) bool {
 		return false
 	}
 	for i := 1; i < results.Len()-1; i++ {
-		if t := results.At(i).Type(); isBasic(t, types.IsBoolean) || isError(t) {
+		if t := results.At(i).Type(); isBasic(t, types.IsBoolean) || isError(t) || types.Identical(t, results.At(0).Type()) {
 			return false
 		}
 	}
