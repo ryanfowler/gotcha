@@ -37,6 +37,17 @@ func BadTemplate(r *http.Request) template.HTML {
 	return template.HTML(r.FormValue("text")) // want "template.HTML turns off the escape of the text"
 }
 
+func BadExecute(w http.ResponseWriter, r *http.Request, t *template.Template) {
+	t.Execute(w, template.HTML(r.FormValue("comment")))                                  // want "template.HTML turns off the escape of the text"
+	t.Execute(w, map[string]any{"text": template.HTML(r.URL.Query().Get("description"))}) // want "template.HTML turns off the escape of the text"
+}
+
+type post struct{ content template.HTML }
+
+func GoodAuthor(r *http.Request, p *post) {
+	p.content = template.HTML(r.FormValue("content")) // the author of the page writes HTML
+}
+
 func Good(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, "Hello %s", r.FormValue("name1")) // plain text
 	w.Write([]byte(r.FormValue("hub.challenge")))

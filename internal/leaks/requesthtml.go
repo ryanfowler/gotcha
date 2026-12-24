@@ -35,7 +35,8 @@ var htmlFlow = requestFlow{
 //	fmt.Fprintf(w, "<h1>Hello %s</h1>", r.FormValue("name"))
 //	template.HTML(c.Query("text"))
 //
-// The rule is silent if the code possibly examines the text, and if the response is possibly not an HTML page.
+// The rule is silent if the code possibly examines the text, and if the response is possibly not an HTML page. It is also
+// silent if the code stores a template.HTML, because the author of a page can write HTML on purpose.
 func (c *checker) checkRequestHTML() {
 	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
 		if page, isHTML := pageOf(fn, call, name); page != nil {
@@ -47,7 +48,7 @@ func (c *checker) checkRequestHTML() {
 			continue
 		}
 		anyInstr(fn, func(instr ssa.Instruction) bool {
-			if trusted, ok := instr.(*ssa.ChangeType); ok && trusted.Type().String() == "html/template.HTML" {
+			if trusted, ok := instr.(*ssa.ChangeType); ok && trusted.Type().String() == "html/template.HTML" && goesToTemplate(trusted) {
 				if source := htmlFlow.source(trusted.X, 0); source != nil && !htmlFlow.examines(source) {
 					c.reportRequestHTML(fn, trusted, source, "template.HTML turns off the escape of the text")
 				}
@@ -55,6 +56,25 @@ func (c *checker) checkRequestHTML() {
 			return false
 		})
 	}
+}
+
+// executesTemplate matches the methods that write a page from a template.
+var executesTemplate = newFuncSet(map[string]string{"(*html/template.Template)": "Execute ExecuteTemplate"})
+
+// goesToTemplate reports whether v is the data of a template, or a part of a map that is probably this data, or the result of
+// a function.
+func goesToTemplate(v ssa.Value) bool {
+	return slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.MakeInterface:
+			return goesToTemplate(x)
+		case *ssa.Call:
+			return executesTemplate.hasFunc(calleeOf(&x.Call))
+		case *ssa.MapUpdate, *ssa.Return:
+			return true
+		}
+		return false
+	})
 }
 
 // pageOf returns the values that call writes one after the other to a client, or nil. isHTML is true if the header of the response
