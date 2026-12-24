@@ -83,6 +83,7 @@ const (
 	RuleUnclosedPipe         = "unclosed-pipe"
 	RuleDrainedReader        = "drained-reader"
 	RuleWaitBeforeReceive    = "wait-before-receive"
+	RuleReplyAfterBind       = "reply-after-bind"
 	RuleTargetWithoutPointer = "target-without-pointer"
 	RuleEmptyJSON            = "empty-json"
 	RuleFatalInHandler       = "fatal-in-handler"
@@ -688,6 +689,10 @@ var Rules = []RuleInfo{
 		"A result variable without its address",
 		"A function such as rows.Scan writes its results through pointers. If it gets a value, it cannot change the variable, and it always returns an error.",
 		"Give the address of the variable, as in rows.Scan(&name).", OnRequest},
+	{RuleReplyAfterBind, ModuleLeaks, SeverityError,
+		"A reply with a different status after c.BindJSON of gin, which already sent the status 400",
+		"If BindJSON, or a different Bind method of gin that does not start with Should, fails, it sends the status 400 and the headers. A later c.JSON(422, ...) can only add its body. The client gets the status 400, and the content type of the body is text/plain.",
+		"Use the method that starts with ShouldBind, which sends nothing.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool.",

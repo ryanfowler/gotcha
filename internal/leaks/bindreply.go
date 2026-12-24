@@ -1,0 +1,88 @@
+package leaks
+
+import (
+	"fmt"
+	"go/token"
+	"slices"
+	"strings"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// statusOfBind is the status code that the Bind methods of gin send if they fail.
+const statusOfBind = 400
+
+// bindMethods are the methods of the context of gin that read the request, and send a reply if they fail. ShouldBind and
+// the similar methods do not send a reply.
+var bindMethods = []string{"Bind", "BindJSON", "BindXML", "BindQuery", "BindYAML", "BindTOML", "BindPlain", "BindHeader", "BindUri", "MustBindWith"}
+
+// checkRepliesAfterBind reports a reply with a status code that the client does not get, because a Bind method of gin
+// already sent the status 400:
+//
+//	if err := c.BindJSON(&user); err != nil {
+//		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": err.Error()})
+//		return
+//	}
+func (c *checker) checkRepliesAfterBind() {
+	for _, fn := range c.prog.Funcs {
+		if c.skip(fn.Pos()) {
+			continue
+		}
+		reported := map[*ssa.Call]bool{}
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				call, ok := instr.(*ssa.Call)
+				if !ok || unreachableBlock(b) {
+					continue
+				}
+				r, ok := c.replyOf(&call.Call)
+				if !ok || !isGinContext(r.to.Type()) {
+					continue
+				}
+				status, ok := intConstVal(r.status)
+				if !ok || status == statusOfBind {
+					continue
+				}
+				if bind := failedBind(call, r.to); bind != nil && !reported[bind] {
+					reported[bind] = true
+					c.reportReplyAfterBind(fn, bind, call, status)
+				}
+			}
+		}
+	}
+}
+
+// failedBind returns the call of a Bind method on context that failed each time at runs, or nil.
+func failedBind(at ssa.Instruction, context ssa.Value) (bind *ssa.Call) {
+	engine.Conditions(at, func(branch *ssa.If, holds bool) {
+		compare, ok := branch.Cond.(*ssa.BinOp)
+		if !ok || !isNilConst(compare.Y) || holds != (compare.Op == token.NEQ) {
+			return
+		}
+		call, ok := engine.Origin(compare.X).(*ssa.Call)
+		if !ok {
+			return
+		}
+		callee := calleeOf(&call.Call)
+		if callee != nil && callee.Signature().Recv() != nil && isGinContext(callee.Signature().Recv().Type()) &&
+			slices.Contains(bindMethods, callee.Name()) && sameOrigin(call.Call.Args[0], context) {
+			bind = call
+		}
+	})
+	return bind
+}
+
+func (c *checker) reportReplyAfterBind(fn *ssa.Function, bind, reply *ssa.Call, status int64) {
+	name := calleeOf(&bind.Call).Name()
+	should := "Should" + strings.TrimPrefix(name, "Must")
+	c.emit(fn, report.RuleReplyAfterBind, reply.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+		fmt.Sprintf("the client gets the status %d and not %d", statusOfBind, status),
+		fmt.Sprintf("%s already sent the status %d when it failed, so the client does not get the status %d; use %s, which sends nothing", name, statusOfBind, status, should),
+		[]report.Evidence{
+			{Pos: bind.Pos(), Label: "this call sends the status 400 if it fails"},
+			{Pos: reply.Pos(), Label: "the status of this reply has no effect", Kind: report.StepConflict},
+		})
+}
