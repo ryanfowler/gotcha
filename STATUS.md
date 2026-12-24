@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 296 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 297 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -36,7 +36,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 296 |
+| Default findings in the reviewed projects | 297 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -971,7 +971,7 @@ Forty-four more rules now also run by default:
   requests before the program ends. The rule now needs a loop or a request handler that leads to the
   function. The loop or the handler can be in a different package. The rule also ignores a request with `Close: true` (tyk), a response whose body the code closes
   but does not read, and a loop with a small constant number of iterations. The corpus had 9 findings, and 4 of them
-  were in correct code. It now has 3, and all are real defects. In 25 other projects, the findings
+  were in correct code. It now has 4, and all are real defects. In 25 other projects, the findings
   went from 67 to 20. A search of public code
   then gave 76 findings in 44 projects that the development did not use, such as lxd, eve, netmaker, and godns. The
   review examined at least one finding in each project. One was in correct code: cookieproxy reads only the

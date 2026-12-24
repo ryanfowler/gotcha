@@ -1804,6 +1804,13 @@
         "symbol": "(*ServiceTCPHealthChecker).executeHealthCheck",
         "code": "if _, err = conn.Read(buf); err != nil {",
         "why": "If the answer of the server arrives in two parts, buf has only the first part, and the health check fails."
+      },
+      {
+        "rule": "transport-per-call",
+        "file": "cmd/healthcheck/healthcheck.go",
+        "symbol": "Do",
+        "code": "Transport: &http.Transport{",
+        "why": "The watchdog loop in cmd/traefik calls Do for each tick, and each call makes a new transport. Each connection stays until the server closes it."
       }
     ]
   },
