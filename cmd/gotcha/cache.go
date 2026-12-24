@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"iter"
 	"maps"
 	"math"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/tools/go/analysis"
@@ -25,7 +27,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/suite"
 )
 
-const cacheSchemaVersion = "gotcha-cache-v11"
+const cacheSchemaVersion = "gotcha-cache-v12"
 
 const factsFileMagic = "GTFA"
 
@@ -77,11 +79,7 @@ type diskCache struct {
 	factConfigHash string
 	loadStart      time.Time
 	fileHashes     map[string]string
-	pkgHashes      map[*packages.Package]string
-	pkgFailed      map[*packages.Package]bool
-	factHashes     map[*packages.Package]string
-	factFailed     map[*packages.Package]bool
-	inProgress     map[*packages.Package]bool
+	factHashes     map[*packages.Package]string // "" for a package without a key
 }
 
 // openDiskCache initializes the per-package disk cache for this run, or
@@ -137,12 +135,7 @@ func openDiskCache(o *options, s *suite.Suite, loadStart time.Time) *diskCache {
 		configHash:     computeConfigHash(bh, goEnv, o, s),
 		factConfigHash: computeFactConfigHash(bh, goEnv, o, s),
 		loadStart:      loadStart,
-		fileHashes:     make(map[string]string),
-		pkgHashes:      make(map[*packages.Package]string),
-		pkgFailed:      make(map[*packages.Package]bool),
 		factHashes:     make(map[*packages.Package]string),
-		factFailed:     make(map[*packages.Package]bool),
-		inProgress:     make(map[*packages.Package]bool),
 	}
 }
 
@@ -207,59 +200,107 @@ func computeConfigHash(binHash string, goEnv []byte, o *options, s *suite.Suite)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func (c *diskCache) hashFile(path string) (string, bool) {
-	if h, ok := c.fileHashes[path]; ok {
-		return h, true
+// lookUp computes the cache keys of the nodes, and reads the results of the
+// roots that an earlier run analyzed.
+func (c *diskCache) lookUp(nodes []*pkgNode, workers int) {
+	c.hashFiles(nodes, workers)
+	for _, n := range nodes {
+		n.factCacheKey = c.factKey(n.pkg)
+		if n.isRoot && n.factCacheKey != "" {
+			n.rootCacheKey = c.rootKey(n.factCacheKey)
+		}
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return "", false
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", false
-	}
-	sum := hex.EncodeToString(h.Sum(nil))
-	c.fileHashes[path] = sum
-	return sum, true
+	eachParallel(len(nodes), workers, func(i int) {
+		if n := nodes[i]; n.rootCacheKey != "" {
+			n.cached = c.get(n.rootCacheKey)
+		}
+	})
 }
 
-// pkgKey computes the transitive content-addressed cache key for pkg.
-// It returns ("", false) if pkg or any dependency has errors or
-// unreadable files.
-func (c *diskCache) pkgKey(pkg *packages.Package) (string, bool) {
-	return c.computePkgKey(pkg, c.configHash, c.pkgHashes, c.pkgFailed)
+// hashFiles computes the hashes of all source files of the nodes. A file that
+// is not readable has no hash.
+func (c *diskCache) hashFiles(nodes []*pkgNode, workers int) {
+	c.fileHashes = make(map[string]string)
+	var paths []string
+	for _, n := range nodes {
+		for path := range sourceFiles(n.pkg) {
+			if _, ok := c.fileHashes[path]; !ok {
+				c.fileHashes[path] = ""
+				paths = append(paths, path)
+			}
+		}
+	}
+	sums := make([]string, len(paths))
+	eachParallel(len(paths), workers, func(i int) { sums[i], _, _ = hashFile(paths[i]) })
+	for i, path := range paths {
+		c.fileHashes[path] = sums[i]
+	}
 }
 
-// factKey computes the transitive content-addressed cache key for pkg's
-// exported analysis facts. Unlike pkgKey, it does not depend on root-only
-// tuning parameters such as min-accesses or dominance-ratio.
-func (c *diskCache) factKey(pkg *packages.Package) (string, bool) {
-	return c.computePkgKey(pkg, c.factConfigHash, c.factHashes, c.factFailed)
+// eachParallel calls f for each index below n, in at most workers goroutines.
+func eachParallel(n, workers int, f func(i int)) {
+	workers = min(workers, n)
+	if workers <= 1 {
+		for i := range n {
+			f(i)
+		}
+		return
+	}
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for i := int(next.Add(1)) - 1; i < n; i = int(next.Add(1)) - 1 {
+				f(i)
+			}
+		})
+	}
+	wg.Wait()
 }
 
-func (c *diskCache) computePkgKey(pkg *packages.Package, cfgHash string, hashes map[*packages.Package]string, failed map[*packages.Package]bool) (string, bool) {
-	if pkg == nil || pkg.IllTyped || len(pkg.Errors) > 0 {
-		return "", false
+// sourceFiles gives each Go file of pkg one time.
+func sourceFiles(pkg *packages.Package) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for _, f := range pkg.GoFiles {
+			if !yield(f) {
+				return
+			}
+		}
+		for _, f := range pkg.CompiledGoFiles {
+			if !slices.Contains(pkg.GoFiles, f) && !yield(f) {
+				return
+			}
+		}
 	}
-	if h, ok := hashes[pkg]; ok {
-		return h, true
+}
+
+// rootKey returns the key for the results of a root package. Unlike the key of
+// its facts, it depends on the settings that change only the findings.
+func (c *diskCache) rootKey(factKey string) string {
+	sum := sha256.Sum256([]byte(c.configHash + factKey))
+	return hex.EncodeToString(sum[:])
+}
+
+// factKey returns the key for the facts of pkg. It depends on the source files of
+// pkg and of all its dependencies. It is "" if one of these packages has errors,
+// or files that are not readable.
+func (c *diskCache) factKey(pkg *packages.Package) string {
+	if key, ok := c.factHashes[pkg]; ok {
+		return key
 	}
-	if failed[pkg] || c.inProgress[pkg] {
-		return "", false
+	c.factHashes[pkg] = "" // for a cycle, and for each error below
+	if pkg.IllTyped || len(pkg.Errors) > 0 {
+		return ""
 	}
-	c.inProgress[pkg] = true
-	defer delete(c.inProgress, pkg)
 
 	h := sha256.New()
 	writeStr := func(v string) {
 		var lenBuf [8]byte
 		binary.LittleEndian.PutUint64(lenBuf[:], uint64(len(v)))
 		h.Write(lenBuf[:])
-		h.Write([]byte(v))
+		io.WriteString(h, v)
 	}
-	writeStr(cfgHash)
+	writeStr(c.factConfigHash)
 	writeStr(pkg.ID)
 	writeStr(pkg.PkgPath)
 	if pkg.Module != nil {
@@ -269,41 +310,33 @@ func (c *diskCache) computePkgKey(pkg *packages.Package, cfgHash string, hashes 
 	} else {
 		writeStr("")
 	}
-
-	fileSet := make(map[string]bool, len(pkg.GoFiles)+len(pkg.CompiledGoFiles))
-	for _, f := range pkg.GoFiles {
-		fileSet[f] = true
-	}
-	for _, f := range pkg.CompiledGoFiles {
-		fileSet[f] = true
-	}
-	for _, f := range slices.Sorted(maps.Keys(fileSet)) {
-		sum, ok := c.hashFile(f)
-		if !ok {
-			failed[pkg] = true
-			return "", false
+	for _, f := range slices.Sorted(sourceFiles(pkg)) {
+		sum := c.fileHashes[f]
+		if sum == "" {
+			return ""
 		}
 		writeStr(f)
 		writeStr(sum)
 	}
-
 	for _, impPath := range slices.Sorted(maps.Keys(pkg.Imports)) {
 		imp := pkg.Imports[impPath]
 		if imp != nil && imp.PkgPath == "unsafe" {
 			continue
 		}
-		depKey, ok := c.computePkgKey(imp, cfgHash, hashes, failed)
-		if !ok {
-			failed[pkg] = true
-			return "", false
+		if imp == nil {
+			return ""
+		}
+		depKey := c.factKey(imp)
+		if depKey == "" {
+			return ""
 		}
 		writeStr(impPath)
 		writeStr(depKey)
 	}
 
 	key := hex.EncodeToString(h.Sum(nil))
-	hashes[pkg] = key
-	return key, true
+	c.factHashes[pkg] = key
+	return key
 }
 
 // verifyUnchanged checks that the source files of pkg still have the
@@ -311,44 +344,61 @@ func (c *diskCache) computePkgKey(pkg *packages.Package, cfgHash string, hashes 
 // modified after packages.Load started. Safe for concurrent calls from
 // workers (reads c.fileHashes without mutating it).
 func (c *diskCache) verifyUnchanged(pkg *packages.Package) bool {
-	seen := make(map[string]bool, len(pkg.GoFiles)+len(pkg.CompiledGoFiles))
-	for _, files := range [][]string{pkg.GoFiles, pkg.CompiledGoFiles} {
-		for _, path := range files {
-			if seen[path] {
-				continue
-			}
-			seen[path] = true
-			want, ok := c.fileHashes[path]
-			if !ok {
-				return false
-			}
-			got, modTime, ok := hashFileDirect(path)
-			if !ok || got != want {
-				return false
-			}
-			if !c.loadStart.IsZero() && modTime.After(c.loadStart) {
-				return false
-			}
+	for path := range sourceFiles(pkg) {
+		want := c.fileHashes[path]
+		got, modTime, err := hashFile(path)
+		if err != nil || got != want || !c.loadStart.IsZero() && modTime.After(c.loadStart) {
+			return false
 		}
 	}
 	return true
 }
 
-func hashFileDirect(path string) (string, time.Time, bool) {
+func hashFile(path string) (sum string, modTime time.Time, err error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", time.Time{}, false
+		return "", time.Time{}, err
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return "", time.Time{}, false
+		return "", time.Time{}, err
 	}
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
-		return "", time.Time{}, false
+		return "", time.Time{}, err
 	}
-	return hex.EncodeToString(h.Sum(nil)), info.ModTime(), true
+	return hex.EncodeToString(h.Sum(nil)), info.ModTime(), nil
+}
+
+// facts returns the facts of a package from an earlier run.
+func (c *diskCache) facts(n *pkgNode) (*pkgFacts, bool) {
+	if n.factCacheKey == "" {
+		return nil, false
+	}
+	data, ok := c.getFacts(n.factCacheKey)
+	if !ok {
+		return nil, false
+	}
+	facts, err := decodeGobFacts(n.pkg.PkgPath, data)
+	return facts, err == nil
+}
+
+// store writes the facts and the results of a package that the run analyzed. It
+// does nothing if the cache is off, or if the source changed during the run.
+func (c *diskCache) store(n *pkgNode) error {
+	if c == nil || n.factCacheKey == "" || n.changed {
+		return nil
+	}
+	data, err := n.ownFacts.encodeGob(n.pkg.PkgPath)
+	if err != nil {
+		return err
+	}
+	c.putFacts(n.factCacheKey, data)
+	if n.isRoot {
+		c.put(n.rootCacheKey, pkgCacheEntry{Findings: n.findings, Matrices: n.matrices, Reach: n.reach})
+	}
+	return nil
 }
 
 func (c *diskCache) factsPath(key string) string {
@@ -388,16 +438,17 @@ func (c *diskCache) entryPath(key string) string {
 	return filepath.Join(c.dir, key[:2], key+".json")
 }
 
-func (c *diskCache) get(key string) (*pkgCacheEntry, bool) {
+// get returns the results of a root package, or nil.
+func (c *diskCache) get(key string) *pkgCacheEntry {
 	data, err := os.ReadFile(c.entryPath(key))
 	if err != nil {
-		return nil, false
+		return nil
 	}
-	var entry pkgCacheEntry
-	if err := json.Unmarshal(data, &entry); err != nil {
-		return nil, false
+	entry := new(pkgCacheEntry)
+	if err := json.Unmarshal(data, entry); err != nil {
+		return nil
 	}
-	return &entry, true
+	return entry
 }
 
 func (c *diskCache) put(key string, entry pkgCacheEntry) {

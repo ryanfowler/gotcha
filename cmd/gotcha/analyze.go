@@ -107,7 +107,7 @@ func (o *options) suite() (*suite.Suite, error) {
 	})
 }
 
-// loadAndAnalyze loads package metadata and export files for patterns,
+// loadAndAnalyze loads package metadata for patterns,
 // then streams analysis bottom-up across the dependency DAG with bounded
 // concurrency, evicting AST, type info, SSA, and VTA state after each
 // package completes. When caching is enabled, per-package facts and root
@@ -126,11 +126,6 @@ func loadAndAnalyze(o *options, s *suite.Suite, patterns []string) (rep *report.
 	cache := openDiskCache(o, s, loadStart)
 	mode := packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles |
 		packages.NeedImports | packages.NeedDeps | packages.NeedModule | packages.NeedTypesSizes
-	if cache != nil {
-		// Export files allow cached dependencies to provide type info
-		// to importers without reparsing or re-typechecking them.
-		mode |= packages.NeedExportFile
-	}
 	o.status.set("loading packages")
 	all, err := packages.Load(&packages.Config{Mode: mode, Tests: o.includeTests}, patterns...)
 	if err != nil {
