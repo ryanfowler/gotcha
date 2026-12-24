@@ -27,14 +27,12 @@ var getsTokenKey = newFuncSet(map[string]string{
 	"github.com/labstack/echo/v*/middleware github.com/labstack/echo-jwt/v*": "JWT",
 })
 
-// keyFields has the field with the key of the tokens for each type of a configuration, without the major version of the package.
-var keyFields = map[string]string{
-	"github.com/labstack/echo/middleware.JWTConfig": "SigningKey",
-	"github.com/labstack/echo-jwt.Config":           "SigningKey",
-	"github.com/appleboy/gin-jwt.GinJWTMiddleware":  "Key",
-	"github.com/gofiber/contrib/jwt.SigningKey":     "Key",
-	"github.com/gofiber/jwt.Config":                 "SigningKey",
-}
+// keyFields has the fields for the key of the tokens in the configurations of middleware. The owner of a field is its type.
+var keyFields = newFuncSet(map[string]string{
+	"github.com/labstack/echo/v*/middleware.JWTConfig github.com/labstack/echo-jwt/v*.Config github.com/gofiber/jwt/v*.Config":    "SigningKey",
+	"github.com/appleboy/gin-jwt/v*.GinJWTMiddleware":                                                                             "Key",
+	"github.com/gofiber/jwt/v*.SigningKey github.com/gofiber/contrib/jwt.SigningKey github.com/gofiber/contrib/v*/jwt.SigningKey": "Key",
+})
 
 // writesBytes matches the functions that write to a slice that they get.
 var writesBytes = newFuncSet(map[string]string{
@@ -132,8 +130,7 @@ func isTokenKeyField(addr ssa.Value) bool {
 		return false
 	}
 	named, ok := types.Unalias(pointer.Elem()).(*types.Named)
-	return ok && named.Obj().Pkg() != nil &&
-		keyFields[withoutVersion(named.Obj().Pkg().Path())+"."+named.Obj().Name()] == field.Name()
+	return ok && keyFields.has(typeName(named)+"."+field.Name())
 }
 
 // isForTests reports whether the code of fn at pos probably helps tests, as in the files fake.go and testutil.go.

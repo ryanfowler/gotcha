@@ -42,10 +42,14 @@ func BadExecute(w http.ResponseWriter, r *http.Request, t *template.Template) {
 	t.Execute(w, map[string]any{"text": template.HTML(r.URL.Query().Get("description"))}) // want "template.HTML turns off the escape of the text"
 }
 
-type post struct{ content template.HTML }
+type post struct {
+	content  template.HTML
+	sections map[string]template.HTML
+}
 
 func GoodAuthor(r *http.Request, p *post) {
 	p.content = template.HTML(r.FormValue("content")) // the author of the page writes HTML
+	p.sections["intro"] = template.HTML(r.FormValue("intro"))
 }
 
 func Good(w http.ResponseWriter, r *http.Request) {

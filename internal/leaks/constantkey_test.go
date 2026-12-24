@@ -33,6 +33,23 @@ type Config struct{ SigningKey any }
 func JWT(key any) any             { return nil }
 func WithConfig(config Config) any { return nil }
 `,
+		"github.com/labstack/echo/v4/middleware/jwt.go": `package middleware
+
+type JWTConfig struct{ SigningKey any }
+
+func JWTWithConfig(config JWTConfig) any { return nil }
+`,
+		"github.com/gofiber/contrib/jwt/jwt.go": `package jwtware
+
+type SigningKey struct {
+	JWTAlg string
+	Key    any
+}
+
+type Config struct{ SigningKey SigningKey }
+
+func New(config Config) any { return nil }
+`,
 		"p/p.go": `package p
 
 import (
@@ -42,7 +59,9 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/gorilla/sessions"
+	jwtware "github.com/gofiber/contrib/jwt"
 	echojwt "github.com/labstack/echo-jwt/v4"
+	"github.com/labstack/echo/v4/middleware"
 )
 
 const text = "second-secret"
@@ -87,6 +106,8 @@ func BadParse(text string) {
 func BadMiddleware() {
 	echojwt.JWT([]byte("echo-secret"))                                      // want "the key of the token is a constant"
 	echojwt.WithConfig(echojwt.Config{SigningKey: []byte("config-secret")}) // want "the key of the token is a constant"
+	middleware.JWTWithConfig(middleware.JWTConfig{SigningKey: []byte("old-secret")})               // want "the key of the token is a constant"
+	jwtware.New(jwtware.Config{SigningKey: jwtware.SigningKey{Key: []byte("fiber-secret")}}) // want "the key of the token is a constant"
 	echojwt.WithConfig(echojwt.Config{SigningKey: []byte(os.Getenv("KEY"))})
 }
 

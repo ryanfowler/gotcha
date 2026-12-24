@@ -186,14 +186,17 @@ func (f requestFlow) callExamines(call *ssa.Call, depth int) bool {
 	return name == "" || !f.uses(call, name) && !onlyRecords(call)
 }
 
-// stopsProgram matches the names of functions that possibly examine a text, and panic if they refuse it.
-var stopsProgram = nameWords{contains: words("must check valid ensure assert require verify sanitize guard")}
+var (
+	// namesLog matches the usual names of functions that write a text to a log.
+	namesLog = nameWords{contains: words("log audit"), starts: words("info debug warn error trace print record")}
+	// namesLogin matches the names that namesLog matches only by accident.
+	namesLogin = nameWords{contains: words("login logon logout logic dialog catalog")}
+)
 
-// onlyRecords reports whether call gives a text to a function that cannot refuse it, because it has no result. An example is
-// a function that writes to a log.
+// onlyRecords reports whether call gives a text to a function that writes it to a log, and thus does not refuse it.
 func onlyRecords(call *ssa.Call) bool {
 	callee := calleeOf(&call.Call)
-	return callee != nil && callee.Signature().Results().Len() == 0 && !stopsProgram.matches(callee.Name())
+	return callee != nil && callee.Signature().Results().Len() == 0 && namesLog.matches(callee.Name()) && !namesLogin.matches(callee.Name())
 }
 
 // calleeName returns the full name of the function that call calls, or "" if it is not known.

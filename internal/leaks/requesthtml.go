@@ -61,7 +61,7 @@ func (c *checker) checkRequestHTML() {
 // executesTemplate matches the methods that write a page from a template.
 var executesTemplate = newFuncSet(map[string]string{"(*html/template.Template)": "Execute ExecuteTemplate"})
 
-// goesToTemplate reports whether v is the data of a template, or a part of a map that is probably this data, or the result of
+// goesToTemplate reports whether v is the data of a template, or a part of a new map, which is probably this data, or the result of
 // a function.
 func goesToTemplate(v ssa.Value) bool {
 	return slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
@@ -70,7 +70,10 @@ func goesToTemplate(v ssa.Value) bool {
 			return goesToTemplate(x)
 		case *ssa.Call:
 			return executesTemplate.hasFunc(calleeOf(&x.Call))
-		case *ssa.MapUpdate, *ssa.Return:
+		case *ssa.MapUpdate:
+			_, local := engine.Origin(x.Map).(*ssa.MakeMap)
+			return local
+		case *ssa.Return:
 			return true
 		}
 		return false

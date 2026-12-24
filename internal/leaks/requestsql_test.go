@@ -70,7 +70,7 @@ func Bad(db *gorm.DB, c *gin.Context) {
 	db.Raw("SELECT * FROM users WHERE name = '" + c.Query("q") + "'") // want "the statement contains the text that Query gives"
 }
 
-func record(text string)  { log.Println(text) }
+func writeLog(text string)  { log.Println(text) }
 func mustBeID(id string) {
 	if _, err := strconv.Atoi(id); err != nil {
 		panic(err)
@@ -80,12 +80,24 @@ func mustBeID(id string) {
 func BadRecorded(db *gorm.DB, c *gin.Context, user User) {
 	id := c.Param("recorded")
 	db.Delete(&user, id) // want "Delete uses the text that Param gives as SQL"
-	record(fmt.Sprintf("deleted %s", id))
+	writeLog(fmt.Sprintf("deleted %s", id))
 }
 
 func GoodMust(db *gorm.DB, c *gin.Context, user User) {
 	id := c.Param("must")
 	mustBeID(id)
+	db.Delete(&user, id)
+}
+
+func rejectBadID(id string) {
+	if id == ".." {
+		panic("wrong ID")
+	}
+}
+
+func GoodReject(db *gorm.DB, c *gin.Context, user User) {
+	id := c.Param("reject")
+	rejectBadID(id)
 	db.Delete(&user, id)
 }
 
