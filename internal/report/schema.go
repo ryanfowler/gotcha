@@ -82,6 +82,7 @@ const (
 	RuleUnclosedPipe         = "unclosed-pipe"
 	RuleDrainedReader        = "drained-reader"
 	RuleWaitBeforeReceive    = "wait-before-receive"
+	RuleUnhashedData         = "unhashed-data"
 	RuleChainedContext       = "chained-context"
 	RuleReusedBuffer         = "reused-buffer"
 	RuleSwappedArguments     = "swapped-arguments"
@@ -462,6 +463,9 @@ var Rules = []RuleInfo{
 	{RuleChainedContext, ModuleLeaks, SeverityError,
 		"Context that comes from the context of the last iteration",
 		"Each iteration of the loop makes a context with a time limit or a cancel function, and assigns it to the variable that has the parent context. The next iteration thus gets a child of this context. When the first context ends, because of its time limit or its cancel function, all later contexts end too, and each later call fails at once. Use a different variable for the context of the iteration, for example with := in the loop.", OnRequest},
+	{RuleUnhashedData, ModuleLeaks, SeverityError,
+		"Data that the hash does not contain",
+		"The method Sum of a hash does not hash its argument. It appends the hash of the data that Write got to the argument. Here no code calls Write, so the result is the argument itself, and then the hash of no data. The hash part is thus the same for all inputs, and the data is readable in the result. A check that compares only this part accepts each input. Call Write with the data and then Sum(nil), or use a function such as sha256.Sum256.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},

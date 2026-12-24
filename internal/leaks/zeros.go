@@ -222,6 +222,11 @@ func hasNoElements(list ssa.Value) bool {
 	if isNilConst(list) {
 		return true
 	}
+	if literal, ok := list.(*ssa.Slice); ok && literal.High == nil {
+		if array, ok := literal.X.(*ssa.Alloc); ok {
+			return array.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Array).Len() == 0
+		}
+	}
 	_, length := newSlice(list)
 	n, ok := length.(*ssa.Const)
 	return ok && n.Value != nil && constant.Sign(n.Value) == 0

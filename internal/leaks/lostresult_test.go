@@ -64,6 +64,11 @@ func BadQueryVariable(req *http.Request, key string) (*http.Response, error) {
 	return http.DefaultClient.Do(req)
 }
 
+func BadLimit(w http.ResponseWriter, req *http.Request) {
+	http.MaxBytesReader(w, req.Body, 1024) // want "so the body has no limit"
+	req.URL.JoinPath("items") // want "it gives a new URL and does not change the old one"
+}
+
 func GoodURLQuery(req *http.Request, key string) {
 	q := req.URL.Query()
 	q.Add("key", key)

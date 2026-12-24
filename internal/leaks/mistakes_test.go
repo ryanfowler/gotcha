@@ -214,6 +214,12 @@ func BadConstant(in []int) []int {
 	return out
 }
 
+func BadLiteral(in []int) []int {
+	out := []int{}
+	copy(out, in) // want "the target of copy has the length 0"
+	return out
+}
+
 func Good(in []int) []int {
 	out := make([]int, len(in))
 	copy(out, in)
