@@ -61,7 +61,7 @@ func (c *checker) opensExisting(call *ast.CallExpr) bool {
 }
 
 func isFileMode(t types.Type) bool {
-	return t != nil && types.TypeString(types.Unalias(t), nil) == "io/fs.FileMode"
+	return t != nil && engine.TypeIs(types.Unalias(t), "io/fs.FileMode")
 }
 
 func (c *checker) reportFileMode(fn *ssa.Function, mode *ast.BasicLit) {

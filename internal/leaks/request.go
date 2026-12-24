@@ -69,7 +69,7 @@ func handlerPart(p *ssa.Parameter) requestPart {
 func isRPC(fn *ssa.Function) bool {
 	params, results := fn.Signature.Params(), fn.Signature.Results()
 	if fn.Signature.Recv() == nil || params.Len() != 2 || results.Len() != 2 ||
-		!isMessage(params.At(1).Type()) || !isMessage(results.At(0).Type()) || types.TypeString(results.At(1).Type(), nil) != "error" {
+		!isMessage(params.At(1).Type()) || !isMessage(results.At(0).Type()) || !engine.TypeIs(results.At(1).Type(), "error") {
 		return false
 	}
 	t := fn.Signature.Recv().Type()
@@ -440,7 +440,7 @@ var logPath = regexp.MustCompile(`log|otel|opentelemetry|trac|metric|sentry`)
 // done. A logger, for example, only takes values from the context.
 func worksWith(callee *types.Func) bool {
 	results := callee.Signature().Results()
-	if logName.MatchString(callee.Name()) || results.Len() > 0 && types.TypeString(results.At(0).Type(), nil) == "context.Context" {
+	if logName.MatchString(callee.Name()) || results.Len() > 0 && engine.TypeIs(results.At(0).Type(), "context.Context") {
 		return false
 	}
 	return callee.Pkg() == nil || !strings.HasSuffix(callee.Pkg().Name(), "context") && !logPath.MatchString(callee.Pkg().Path())

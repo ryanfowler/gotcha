@@ -3,7 +3,6 @@ package leaks
 import (
 	"fmt"
 	"go/token"
-	"go/types"
 	"regexp"
 	"slices"
 
@@ -100,7 +99,7 @@ func shutdownContext(call *ssa.CallCommon) ssa.Value {
 		}
 		args = args[1:]
 	}
-	if len(args) != 1 || call.Signature().Results().Len() == 0 || types.TypeString(args[0].Type(), nil) != "context.Context" {
+	if len(args) != 1 || call.Signature().Results().Len() == 0 || !engine.TypeIs(args[0].Type(), "context.Context") {
 		return nil
 	}
 	return args[0]

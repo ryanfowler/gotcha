@@ -116,7 +116,7 @@ func isClientStream(t types.Type) bool {
 	return true
 }
 
-func isContext(t types.Type) bool { return types.TypeString(t, nil) == "context.Context" }
+func isContext(t types.Type) bool { return engine.TypeIs(t, "context.Context") }
 
 // contextArg returns the first argument of a call that is a context, or nil.
 func contextArg(call *ssa.CallCommon) ssa.Value {

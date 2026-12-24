@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
 // This file finds the functions that a timer or the end of a context
@@ -76,7 +78,7 @@ func isClockAfterFunc(sig *types.Signature) bool {
 	}
 	fn, ok := sig.Params().At(1).Type().Underlying().(*types.Signature)
 	return ok && fn.Params().Len() == 0 && fn.Results().Len() == 0 &&
-		types.TypeString(sig.Params().At(0).Type(), nil) == "time.Duration"
+		engine.TypeIs(sig.Params().At(0).Type(), "time.Duration")
 }
 
 // isParked reports whether the timer does not fire after the call that makes
