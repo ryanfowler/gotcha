@@ -112,7 +112,7 @@ func (o *options) suite() (*suite.Suite, error) {
 // a large part of its time to collect garbage.
 func goListEnv() []string {
 	env := os.Environ()
-	if os.Getenv("GOGC") == "" {
+	if _, set := os.LookupEnv("GOGC"); !set {
 		env = append(env, "GOGC=400")
 	}
 	return env

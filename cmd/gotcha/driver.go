@@ -524,7 +524,7 @@ type pkgNode struct {
 	pkg             *packages.Package
 	isRoot          bool
 	deps            []*pkgNode
-	rdeps           []*pkgNode // the packages of this run that import this one
+	rdeps           []*pkgNode // the packages with work in this run that import this one
 	transDeps       []*pkgNode // transitive dependencies; cleared once node finishes
 	height          int        // longest path to a sink/root; used for critical-path scheduling
 	sourceBytes     int64      // total bytes of CompiledGoFiles; used for memory-weighted scheduling
