@@ -212,8 +212,9 @@ func (s sqlStatement) columns() (n int, ok bool) {
 		return n, ok && !star
 	}
 	if at := returning.FindAllStringIndex(text, -1); len(at) == 1 {
-		n, star, _ := countItems(text[at[0][1]:], func(string) bool { return false })
-		return n, !star
+		// A closing parenthesis ends a WITH part, whose columns are not those of the result.
+		n, star, inner := countItems(text[at[0][1]:], func(rest string) bool { return rest[0] == ')' })
+		return n, !star && !inner
 	}
 	return 0, false
 }

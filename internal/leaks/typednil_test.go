@@ -38,6 +38,53 @@ func checkAll(name string) (int, *fieldError) {
 
 func always(name string) *fieldError { return &fieldError{name} }
 
+// GoodFailure gives a list without elements only for a failure of a different type.
+func GoodFailure(err error) error {
+	if err != nil {
+		var errs list
+		if parts, ok := err.(list); ok {
+			for _, part := range parts {
+				errs = append(errs, part)
+			}
+		}
+		return errs
+	}
+	return nil
+}
+
+type result struct{ failed bool }
+
+func (r *result) HasErrors() bool { return r.failed }
+
+func (r *result) Errors() *fieldError {
+	if !r.failed {
+		return nil
+	}
+	return &fieldError{}
+}
+
+func GoodHasErrors(r *result) error {
+	if r.HasErrors() {
+		return r.Errors()
+	}
+	return nil
+}
+
+func BadErrors(r *result) error {
+	return r.Errors() // want "Errors can return nil"
+}
+
+func BadAfterCheck(err error, names []string) error {
+	if err != nil {
+		return err
+	}
+	var errs list
+	for _, name := range names {
+		errs = append(errs, errors.New(name))
+	}
+	return errs // want "the variable can be nil"
+}
+
 func BadReturn(name string) error {
 	return check(name) // want "check can return nil, and an error that contains a nil .fieldError is not equal to nil, so the caller sees a failure"
 }

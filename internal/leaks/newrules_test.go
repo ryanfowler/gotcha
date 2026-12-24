@@ -506,6 +506,7 @@ func (c *Client) HGetAll(string) *Cmd { return &Cmd{} }
 import (
 	"database/sql"
 	"errors"
+	"log"
 	"net/http"
 
 	"github.com/go-redis/redis/v8"
@@ -577,6 +578,39 @@ func GoodEmpty(db *sql.DB) ([]string, error) {
 		return nil, err
 	}
 	return nil, rows.Close()
+}
+
+// GoodDeferred keeps its results in variables, because it has a deferred call.
+func GoodDeferred(db *sql.DB) (names []string, err error) {
+	rows, failure := db.Query("SELECT 1")
+	if errors.Is(failure, sql.ErrNoRows) {
+		return names, nil
+	}
+	if failure != nil {
+		return nil, failure
+	}
+	defer rows.Close()
+	return nil, rows.Err()
+}
+
+func BadDeferred(db *sql.DB) (names []string, err error) {
+	rows, failure := db.Query("SELECT 1")
+	if errors.Is(failure, sql.ErrNoRows) { // want "the error comes from Query"
+		return nil, errMissing
+	}
+	defer rows.Close()
+	return nil, rows.Err()
+}
+
+var errMissing = errors.New("missing")
+
+func GoodLog(db *sql.DB) ([]string, error) {
+	_, err := db.Query("SELECT 1")
+	if err == sql.ErrNoRows {
+		log.Printf("sql: no rows")
+		return nil, nil
+	}
+	return nil, err
 }
 
 func Good(db *sql.DB, name *string) bool {
@@ -673,6 +707,7 @@ func Good(db *sql.DB, name string, age int, args []any) {
 	db.Query("SELECT a ? 1 : 0 FROM t")
 	db.Exec("INSERT INTO docs (body, title) VALUES ($body$a, b$body$, 't')")
 	db.QueryRow("INSERT INTO users (name) VALUES ($1) RETURNING name,\n age\nINTO $2, $3", name, age, name).Scan(&name, &age)
+	db.QueryRow("WITH q AS (INSERT INTO users (name) VALUES ($1) RETURNING id, name, age) SELECT id FROM q", name).Scan(&age)
 	db.Exec("UPDATE users SET age = age - ? WHERE name LIKE ? LIMIT ?", age, name, age)
 	db.Query("SELECT 1 FROM users WHERE tags ? 'admin' AND age = $1::int", age)
 	db.Query("SELECT 1 FROM users WHERE tags ? 'admin'")
@@ -775,21 +810,280 @@ func TestUselessCount(t *testing.T) {
 	runRule(t, report.RuleUselessCount, `package p
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 )
 
 func Bad(line string, re *regexp.Regexp) {
+	fmt.Println(strings.SplitN(line, "=", 1)[0]) // want "the result never has more than one element"
 	_ = strings.SplitN(line, "=", 1)       // want "the result never has more than one element"
 	_ = strings.Replace(line, "a", "b", 0) // want "the call replaces nothing"
 	_ = re.FindAllString(line, 0)          // want "the call finds nothing"
 }
 
 func Good(line string, n int, re *regexp.Regexp) {
+	fmt.Println(strings.SplitN(line, "=", 1)) // a lesson
 	_ = strings.SplitN(line, "=", 2)
 	_ = strings.SplitN(line, "=", n)
 	_ = strings.Replace(line, "a", "b", 1)
 	_ = re.FindAllString(line, -1)
+}
+`)
+}
+
+func TestLocalTimeAsUTC(t *testing.T) {
+	runRule(t, report.RuleLocalTimeAsUTC, `package p
+
+import "time"
+
+func Bad(seconds int64) []string {
+	end := time.Now().Add(time.Hour).Truncate(time.Second)
+	return []string{
+		time.Now().Format("2006-01-02T15:04:05Z"),            // want "Now at p.go:8 gives a local time, and Format does not change it"
+		end.Format("20060102T150405Z"),                       // want "Now at p.go:6 gives a local time"
+		time.Unix(seconds, 0).Format("2006-01-02T15:04:05.000Z"), // want "Unix at"
+		time.Now().Format("2006-01-02T15:04:05") + "Z",       // want "the Z after the time says that it is in UTC"
+		time.Now().UTC().Local().Format("2006-01-02T15:04Z"), // want "Local at"
+	}
+}
+
+func BadParse() (time.Duration, int64) {
+	today, _ := time.Parse("2006-01-02", time.Now().Format("2006-01-02")) // want "but Parse gives a time in UTC if the text has no time zone"
+	text := time.Now().Format("2006-01-02 15:04")
+	minute, _ := time.Parse("2006-01-02 15:04", text) // want "use ParseInLocation with time.Local"
+	return time.Until(today.AddDate(0, 0, 1)), minute.Unix()
+}
+
+func BadCompare() bool {
+	day, err := time.Parse("2006-01-02", time.Now().Format("2006-01-02")) // want "gives a time in UTC"
+	return err == nil && time.Now().After(day.Add(8 * time.Hour))
+}
+
+func GoodParse(other time.Time) (bool, string, int64) {
+	today, _ := time.Parse("2006-01-02", time.Now().Format("2006-01-02"))
+	utc, _ := time.Parse("2006-01-02", time.Now().UTC().Format("2006-01-02"))
+	zoned, _ := time.Parse(time.RFC3339, time.Now().Format(time.RFC3339))
+	local, _ := time.ParseInLocation("2006-01-02", time.Now().Format("2006-01-02"), time.Local)
+	return today.Before(other), today.AddDate(0, 0, 1).Format("2006-01-02"), utc.Unix() + zoned.Unix() + local.Unix()
+}
+
+func Good(at time.Time, zone *time.Location) []string {
+	return []string{
+		time.Now().UTC().Format("2006-01-02T15:04:05Z"),
+		time.Now().UTC().Add(time.Hour).Format("2006-01-02T15:04:05Z"),
+		time.Now().In(zone).Format("2006-01-02T15:04:05Z"),
+		time.Now().Format("2006-01-02T15:04:05Z07:00"),
+		time.Now().Format("2006-01-02T15:04:05Z0700"),
+		time.Now().Format("Zone 2006"),
+		time.Now().Format("15:04:05Zone"),
+		time.Now().Format("15:04:05") + " Zone",
+		at.Format("2006-01-02T15:04:05Z"),
+	}
+}
+`)
+	runRule(t, report.RuleLocalTimeAsUTC, `package p
+
+import "time"
+
+func init() { time.Local = time.UTC }
+
+func Good() string { return time.Now().Format("2006-01-02T15:04:05Z") }
+`)
+}
+
+func TestRefusedCommand(t *testing.T) {
+	runRule(t, report.RuleRefusedCommand, `package p
+
+import (
+	"bytes"
+	"io"
+	"os"
+	"os/exec"
+	"time"
+)
+
+func BadLoop(host string) {
+	cmd := exec.Command("ping", host)
+	for cmd.Run() != nil { // want "an exec.Cmd runs only once, and Run at p.go:13 already ran it"
+		time.Sleep(time.Second)
+	}
+}
+
+func BadAgain(name string) ([]byte, error) {
+	cmd := exec.Command(name)
+	if err := cmd.Run(); err != nil {
+		return nil, err
+	}
+	return cmd.Output() // want "so Output always fails with \"exec: already started\""
+}
+
+func BadOutput(name string) ([]byte, error) {
+	cmd := exec.Command(name)
+	cmd.Stdout = os.Stdout
+	return cmd.Output() // want "Output sets Stdout itself, but the code already set it"
+}
+
+func BadCombined(name string) ([]byte, error) {
+	var stderr bytes.Buffer
+	cmd := exec.Command(name)
+	cmd.Stderr = &stderr
+	return cmd.CombinedOutput() // want "CombinedOutput sets Stderr itself"
+}
+
+func BadPipe(name string) ([]byte, error) {
+	cmd := exec.Command(name)
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	defer pipe.Close()
+	return cmd.CombinedOutput() // want "StdoutPipe at .* already set Stdout of the command"
+}
+
+func retry(f func() error) error {
+	for f() != nil {
+		time.Sleep(time.Second)
+	}
+	return nil
+}
+
+func BadRetry(name string) error {
+	cmd := exec.Command(name)
+	return retry(func() error {
+		return cmd.Run() // want "make the command in the function"
+	})
+}
+
+func GoodRetry(name string) error {
+	return retry(func() error {
+		return exec.Command(name).Run()
+	})
+}
+
+func Good(name string, show bool) ([]byte, error) {
+	var stderr bytes.Buffer
+	for range 3 {
+		cmd := exec.Command(name)
+		if cmd.Run() == nil {
+			break
+		}
+	}
+	cmd := exec.Command(name)
+	cmd.Stderr = &stderr
+	cmd.Stdout = nil
+	if show {
+		cmd.Stdout = os.Stdout
+		return nil, cmd.Run()
+	}
+	return cmd.Output()
+}
+
+func GoodNew(name string) error {
+	cmd := exec.Command(name)
+	for cmd.Run() != nil {
+		cmd = exec.Command(name)
+	}
+	return nil
+}
+
+func GoodPipes(name string) error {
+	cmd := exec.Command(name)
+	if _, err := cmd.StdoutPipe(); err != nil {
+		return err
+	}
+	if _, err := cmd.StderrPipe(); err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	return cmd.Wait()
+}
+
+func GoodReset(name string, show bool) ([]byte, error) {
+	cmd := exec.Command(name)
+	cmd.Stdout = os.Stdout
+	if !show {
+		cmd.Stdout = nil
+		return cmd.Output()
+	}
+	return nil, cmd.Run()
+}
+
+func GoodParameter(name string, out io.Writer) ([]byte, error) {
+	cmd := exec.Command(name)
+	cmd.Stdout = out // can be nil
+	return cmd.Output()
+}
+
+func GoodSameCondition(name string, show bool) ([]byte, error) {
+	cmd := exec.Command(name)
+	if show {
+		cmd.Stdout = os.Stdout
+	}
+	if show {
+		return nil, cmd.Run()
+	}
+	return cmd.Output()
+}
+`)
+}
+
+func TestWriteToReadOnlyFile(t *testing.T) {
+	runRule(t, report.RuleWriteToReadOnlyFile, `package p
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+)
+
+func BadAppend(name, line string) error {
+	f, err := os.OpenFile(name, os.O_CREATE|os.O_APPEND, 0o644) // want "but each write fails, because the flags do not have os.O_WRONLY"
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.WriteString(line)
+	return err
+}
+
+func BadPrint(name string) {
+	f, _ := os.Open(name) // want "os.Open opens the file only for reading"
+	defer func() { f.Close() }()
+	fmt.Fprintln(f, "a")
+}
+
+func BadEncode(name string, v any) error {
+	f, err := os.OpenFile(name, os.O_CREATE, 0o644) // want "the code writes to the file at p.go:32"
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(f).Encode(v)
+}
+
+func BadTruncate(name string) error {
+	f, err := os.Open(name) // want "each write fails"
+	if err != nil {
+		return err
+	}
+	return f.Truncate(0)
+}
+
+func Good(name string, flags int) {
+	f, _ := os.OpenFile(name, os.O_CREATE|os.O_WRONLY, 0o644)
+	f.WriteString("a")
+	g, _ := os.OpenFile(name, flags, 0o644)
+	g.WriteString("a")
+	h, _ := os.Open(name)
+	io.Copy(f, h)
+	bufio.NewReader(h)
+	fmt.Println(h)
+	k, _ := os.OpenFile(name, os.O_CREATE|os.O_EXCL, 0o644)
+	k.Close()
 }
 `)
 }

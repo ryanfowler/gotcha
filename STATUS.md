@@ -24,7 +24,8 @@ code near zero.
   `unchecked-walk-error`, `nil-result-use`, `fresh-error-compare`, `swapped-arguments`, `busy-wait`,
   `decimal-file-mode`, `wait-before-receive`, `transport-per-call`, `lost-fraction`,
   `unhashed-data`, `copy-to-empty`, `failed-retry`, `useless-recover`,
-  `unparsed-flag`, and `endless-marshal` also run by default. The other
+  `unparsed-flag`, `endless-marshal`, `impossible-not-found`, `joined-url`,
+  and `useless-count` also run by default. The other
   opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
@@ -765,7 +766,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Fifty-one more rules now also run by default:
+Fifty-four more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -1014,6 +1015,18 @@ Fifty-one more rules now also run by default:
 - `endless-marshal`: a method such as `MarshalJSON` gives its own receiver to the encoder again, until the stack
   overflows. On unseen projects it has 96 findings in 26 projects, and none is in correct code. 7 of the projects are
   copies of one program. Examples are mender-server, phishingclub, and openweathermap.
+- `impossible-not-found`: code compares an error with `sql.ErrNoRows` or a similar value after a call that never gives
+  this error, for example `db.Query` or `Find` of gorm. The failure for a missing record then never occurs. The first
+  version also reported branches that do no damage: `return nil, nil` in a function with a deferred call, and a branch
+  that only writes a log. Both patterns got a correction. On unseen projects the rule then has 33 findings in 16
+  projects. 32 are real defects, and 1 is doubtful, because the branch returns the same error (dcrdata).
+- `joined-url`: `path.Join` or `filepath.Join` gets a URL and removes one of the two slashes after its scheme. On unseen
+  projects it has 37 findings in 26 projects, and none is in correct code. Examples are parca, drone-docker, eve-libs,
+  and volt.
+- `useless-count`: `strings.SplitN` has a limit of 1, or `strings.Replace` has a limit of 0, so the call has no effect. On
+  unseen projects it has 49 findings in 46 projects. Some of the projects are copies of others. 1 is in correct code,
+  which uses the limit on purpose. Examples are mautrix, dendrite, k0s, and pulumi-lsp. Four lessons print the list to
+  show the effect of the limit, and the rule no longer reports this.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
   search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
@@ -1217,17 +1230,17 @@ These rules of this work are opt-in:
   The first version also reported a loop that sends one line to a command and reads one answer (etcd). On 90 unseen
   projects it had 32 findings in 26 projects, and almost all were questions on a terminal, which gives one line for each
   read. Both patterns got a correction, so the rule now has few findings.
-- `impossible-not-found`: code compares an error with `sql.ErrNoRows` or a similar value after a call that never gives
-  this error, for example `db.Query` or `Find` of gorm. The branch for a missing record then never runs. The reviewed
-  projects have no finding.
 - `sql-count`: a constant SQL statement gets a wrong number of arguments, values, or `Scan` variables. The reviewed
   projects have 1 finding, a real defect in vault: the placeholder is between quotes, as in `N'$1'`, so the check for an
   existing login never finds one.
 - `shell-syntax`: a call without a shell gets `~/x`, `$HOME/x`, or an operator such as `|`. The reviewed projects have
   no finding.
-- `joined-url`: `path.Join` gets a URL and removes one of its slashes. The reviewed projects have no finding.
-- `useless-count`: `strings.SplitN` with a limit of 1, or `strings.Replace` with a limit of 0. The reviewed projects have
-  no finding.
+- `local-time-as-utc`: a text says that a local time is in UTC, or `time.Parse` reads a local time as UTC. The reviewed
+  projects have 1 finding, in a file name of a performance test (kubernetes).
+- `refused-command`: an `exec.Cmd` runs a second time, or `Output` runs after the code set `Stdout`. The reviewed
+  projects have no finding.
+- `write-to-read-only-file`: the code writes to a file that it opened only for reading. The reviewed projects have no
+  finding.
 - `chained-context`: a loop makes the context of each iteration from the context of the previous one:
   `ctx, cancel = context.WithTimeout(ctx, d)`. The first deadline then applies to all iterations, and the first
   `cancel` stops all of them. The rule also finds a function
@@ -1310,6 +1323,10 @@ list always has two elements.
   failure (whento, virtus), and a converter that gets a value of the concrete type (crimson-ledger,
   supercargo-sdk-go). These patterns got a correction too. The reviewed projects have 1 real defect, in
   the login of vault. A later search gave 1 more (httpapi_exporter).
+  A second run on 78 projects gave 7 wrong reports of three patterns: a list that the code makes only after a
+  different failure (simple-mpesa and 2 related projects, nomad-driver-virt), a loop over the names of the failed
+  nodes (talos), and a method that the code calls only after a test such as `HasErrs` (volt). Each pattern got a
+  correction.
 - `atomic-check-then-set`: code loads an atomic flag, and then sets it with a separate store, around work
   that must run only one time. A code search gave 24 candidate files, and the rule has 13 findings in 11
   projects. In each of them, two goroutines can both pass the check, but it is often not certain that

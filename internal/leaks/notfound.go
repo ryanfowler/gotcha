@@ -76,6 +76,9 @@ func (c *checker) checkImpossibleNotFound() {
 // missingText matches a text that tells the user about a missing entry.
 var missingText = regexp.MustCompile(`(?i)not? .*(found|exist)|n't exist|no (rows?|such|results?|records?)\b|unknown`)
 
+// logType matches the full name of a function of a log package, or of a method of a logger.
+var logType = regexp.MustCompile(`(?i)(^|\W)(\w*logger|logrus|logging|zap|(c|g|hc|k|s|zero)?log)\b`)
+
 // failsFor reports whether the code that runs only if condition is equal to holds gives an error to the caller, or tells
 // the user that the entry is missing.
 func failsFor(condition ssa.Value, holds bool) bool {
@@ -99,20 +102,29 @@ func failsFor(condition ssa.Value, holds bool) bool {
 	})
 }
 
-// tellsMissing reports whether instr returns an error, or gives a call the status 404 or a text about a missing entry.
+// tellsMissing reports whether instr returns an error, or gives a call the status 404 or a text about a missing entry. A log
+// is not such a call.
 func tellsMissing(instr ssa.Instruction) bool {
 	switch x := instr.(type) {
 	case *ssa.Return:
 		if len(x.Results) == 0 {
 			return false
 		}
-		last := x.Results[len(x.Results)-1]
+		last := engine.ReturnedValue(x, len(x.Results)-1)
+		if load, ok := last.(*ssa.UnOp); ok && load.Op == token.MUL {
+			if _, ok := load.X.(*ssa.Alloc); ok { // the variable of a result, with a value that is not known
+				return false
+			}
+		}
 		if call, ok := last.(*ssa.Call); ok { // the reply of a web framework is not a failure
 			callee := calleeOf(&call.Call)
 			return callee != nil && isError(last.Type()) && makesError.MatchString(callee.Name())
 		}
 		return (isError(last.Type()) || isErrorPointer(last.Type())) && !isNilConst(last)
 	case ssa.CallInstruction:
+		if callee := calleeOf(x.Common()); callee != nil && writesLog.MatchString(callee.Name()) && logType.MatchString(callee.FullName()) {
+			return false // only the log does not have the text
+		}
 		return slices.ContainsFunc(argsOf(x.Common()), func(arg ssa.Value) bool {
 			k, ok := arg.(*ssa.Const)
 			if !ok || k.Value == nil {
