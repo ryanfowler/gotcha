@@ -27,12 +27,13 @@ const weighted = "golang.org/x/sync/semaphore.Weighted"
 
 // slot is a place where a function gets a slot of a semaphore.
 type slot struct {
-	semaphore any             // see semaphoreOf
-	at        ssa.Instruction // the send, the select statement, or the call of Acquire
-	block     *ssa.BasicBlock // where the code with the slot starts
-	start     int             // the index in block
-	failed    []edge          // the edges after which there is no slot
-	kind      string          // what releases the slot
+	semaphore any                    // see semaphoreOf
+	at        ssa.Instruction        // the send, the select statement, or the call of Acquire
+	block     *ssa.BasicBlock        // where the code with the slot starts
+	start     int                    // the index in block
+	failed    []edge                 // the edges after which there is no slot
+	kind      string                 // what releases the slot
+	seen      map[*ssa.Function]bool // see releasedIn
 }
 
 // checkSlots reports a function that releases its slot of a semaphore on some paths, but not on each path to a return.
@@ -47,6 +48,7 @@ func (c *checker) checkSlots() {
 			}
 			for i, instr := range b.Instrs {
 				if s, ok := c.slotAt(b, i, instr); ok {
+					s.seen = map[*ssa.Function]bool{}
 					c.checkSlot(fn, s)
 				}
 			}
@@ -59,19 +61,19 @@ func (c *checker) slotAt(b *ssa.BasicBlock, i int, instr ssa.Instruction) (slot,
 	switch x := instr.(type) {
 	case *ssa.Send:
 		if isConst(x.X) && c.isSemaphore(x.Chan) {
-			return slot{semaphoreOf(x.Chan), x, b, i + 1, nil, "a receive from the channel"}, true
+			return slot{semaphore: semaphoreOf(x.Chan), at: x, block: b, start: i + 1, kind: "a receive from the channel"}, true
 		}
 	case *ssa.If:
 		sel, state := engine.Selected(b, b.Succs[0])
 		if state != nil && state.Dir == types.SendOnly && isConst(state.Send) && c.isSemaphore(state.Chan) {
-			return slot{semaphoreOf(state.Chan), sel, b.Succs[0], 0, nil, "a receive from the channel"}, true
+			return slot{semaphore: semaphoreOf(state.Chan), at: sel, block: b.Succs[0], start: 0, kind: "a receive from the channel"}, true
 		}
 	case *ssa.Call:
 		name, on := methodCall(&x.Call)
 		if on == nil || typeName(on.Type()) != weighted {
 			return slot{}, false
 		}
-		s := slot{semaphoreOf(on), x, b, i + 1, nil, "a call of Release"}
+		s := slot{semaphore: semaphoreOf(on), at: x, block: b, start: i + 1, kind: "a call of Release"}
 		switch name {
 		case "Acquire":
 			s.failed = nilCheckEdges(x, false)
@@ -177,7 +179,7 @@ func (s slot) releasedBy(instr ssa.Instruction) (direct, ok bool) {
 	case *ssa.Select:
 		return false, slices.ContainsFunc(x.States, func(state *ssa.SelectState) bool { return state.Dir == types.RecvOnly && same(state.Chan) })
 	case *ssa.MakeClosure:
-		return false, s.releasedIn(x.Fn.(*ssa.Function), 0) && !onlyDeferred(x)
+		return false, s.releasedIn(x.Fn.(*ssa.Function)) && !onlyDeferred(x)
 	case *ssa.Return:
 		return false, slices.ContainsFunc(x.Results, same)
 	case *ssa.Store:
@@ -194,30 +196,30 @@ func (s slot) releasedBy(instr ssa.Instruction) (direct, ok bool) {
 			return false, true
 		}
 		if closure, ok := common.Value.(*ssa.MakeClosure); ok {
-			return true, s.releasedIn(closure.Fn.(*ssa.Function), 0)
+			return true, s.releasedIn(closure.Fn.(*ssa.Function))
 		}
 		callee := common.StaticCallee()
-		return true, callee != nil && s.releasedIn(callee, 0)
+		return true, callee != nil && s.releasedIn(callee)
 	}
 	return false, false
 }
 
 // releasedIn reports whether fn, or a function that it calls or makes, releases the slot.
-func (s slot) releasedIn(fn *ssa.Function, depth int) bool {
-	return depth < 3 && slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+func (s slot) releasedIn(fn *ssa.Function) bool {
+	result, ok := s.seen[fn]
+	if ok {
+		return result
+	}
+	s.seen[fn] = false // for a function that calls itself
+	result = slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
 		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
-			switch x := instr.(type) {
-			case *ssa.MakeClosure:
-				return s.releasedIn(x.Fn.(*ssa.Function), depth+1)
-			case ssa.CallInstruction:
-				if name, on := methodCall(x.Common()); on != nil && typeName(on.Type()) == weighted {
-					return name == "Release" && semaphoreOf(on) == s.semaphore
-				}
-				callee := x.Common().StaticCallee()
-				return callee != nil && s.releasedIn(callee, depth+1)
+			if closure, ok := instr.(*ssa.MakeClosure); ok {
+				return s.releasedIn(closure.Fn.(*ssa.Function))
 			}
 			_, ok := s.releasedBy(instr)
 			return ok
 		})
 	})
+	s.seen[fn] = result
+	return result
 }

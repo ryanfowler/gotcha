@@ -45,7 +45,7 @@ func (c *checker) checkWalkErrors() {
 				if !ok || top+1 >= len(call.Call.Args) || c.existsAlready(call, call.Call.Args[top]) {
 					continue
 				}
-				if visit := literalOf(call.Call.Args[top+1]); visit != nil && len(visit.Params) >= 3 {
+				if visit := literalOf(call.Call.Args[top+1]); visit != nil && len(visit.Params) >= 3 && len(visit.Blocks) > 0 {
 					if use := useBeforeCheck(visit); use.IsValid() {
 						c.reportWalkError(visit, call, callee.Name(), use)
 					}
@@ -120,7 +120,7 @@ func fullNameOf(call *ssa.CallCommon) string {
 func (c *checker) reportWalkError(visit *ssa.Function, walk *ssa.Call, name string, use token.Pos) {
 	c.emit(visit, report.RuleUncheckedWalkError, use, engine.Frame(visit).RelString(c.pass.Pkg),
 		"the function for "+name+" does not examine its error first",
-		name+" gives an error and no file information if it cannot examine a file, for example if the directory does not exist, and this code then panics; return the error before you use the file information",
+		name+" gives an error and no file information if it cannot examine the file, for example if the top directory does not exist, and this code then panics; return the error before you use the file information",
 		[]report.Evidence{
 			{Pos: walk.Pos(), Label: name + " calls the function here"},
 			{Pos: use, Label: "the code uses the file information here", Kind: report.StepConflict},

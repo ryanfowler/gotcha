@@ -390,22 +390,23 @@ func dependsOnOther(use ssa.Instruction, call *ssa.Call, v ssa.Value) bool {
 			cond = not.X
 		}
 		_, depends = cond.(*ssa.Phi)
-		depends = depends || usesOther(cond, call, v, 0)
+		depends = depends || usesOther(cond, call, v, map[ssa.Value]bool{})
 		return !depends
 	})
 	return depends
 }
 
 // usesOther reports whether cond is calculated from a result of call that is not v or the error.
-func usesOther(cond ssa.Value, call *ssa.Call, v ssa.Value, depth int) bool {
-	if cond == v || depth > 6 {
+func usesOther(cond ssa.Value, call *ssa.Call, v ssa.Value, seen map[ssa.Value]bool) bool {
+	if cond == v || seen[cond] || len(seen) > 50 {
 		return false
 	}
+	seen[cond] = true
 	if result, ok := cond.(*ssa.Extract); ok && result.Tuple == call {
 		return !isError(result.Type())
 	}
 	instr, ok := cond.(ssa.Instruction)
-	return ok && slices.ContainsFunc(instr.Operands(nil), func(op *ssa.Value) bool { return *op != nil && usesOther(*op, call, v, depth+1) })
+	return ok && slices.ContainsFunc(instr.Operands(nil), func(op *ssa.Value) bool { return *op != nil && usesOther(*op, call, v, seen) })
 }
 
 // examinesValue reports whether instr gives v to a function that can tell if v is correct, such as a function that

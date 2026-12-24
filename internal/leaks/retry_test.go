@@ -157,6 +157,19 @@ func retry(n int, f func() error) (err error) {
 
 func once(f func() error) error { return f() }
 
+func retryOnce(f func() error) error { return f() }
+
+func GoodOnce(c *http.Client, data string) error {
+	req, err := http.NewRequest("POST", "http://x", strings.NewReader(data))
+	if err != nil {
+		return err
+	}
+	return retryOnce(func() error {
+		_, err := c.Do(req)
+		return err
+	})
+}
+
 func BadLiteral(c *http.Client, data string) error {
 	req, err := http.NewRequest("POST", "http://x", strings.NewReader(data))
 	if err != nil {
@@ -199,12 +212,16 @@ import (
 
 func Bad(dir string) error {
 	return filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-		if info.IsDir() { // want "Walk gives an error and no file information if it cannot examine a file"
+		if info.IsDir() { // want "Walk gives an error and no file information if it cannot examine the file"
 			return nil
 		}
 		return err
 	})
 }
+
+func external(path string, d fs.DirEntry, err error) error // in assembly
+
+func GoodExternal(dir string) error { return filepath.WalkDir(dir, external) }
 
 func visit(path string, d fs.DirEntry, _ error) error {
 	if filepath.Ext(path) != ".go" {
@@ -286,6 +303,18 @@ var (
 	registry map[string]item
 	known    = map[string]item{}
 )
+
+type list[T any] struct{ items map[string]T }
+
+func newList[T any]() *list[T] { return &list[T]{items: map[string]T{}} }
+
+func (l *list[T]) add(k string, v T) { l.items[k] = v }
+
+var filled map[string]int
+
+func init() { filled = map[string]int{} }
+
+func fill() { filled["a"] = 1 }
 
 func newCache() *cache { return &cache{names: map[string]bool{}} }
 

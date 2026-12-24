@@ -2,6 +2,7 @@ package leaks
 
 import (
 	"go/token"
+	"go/types"
 	"regexp"
 	"slices"
 
@@ -99,7 +100,7 @@ func oneTimeUseOf(call *ssa.Call) (oneTimeUse, bool) {
 	if !ok {
 		return oneTimeUse{}, false
 	}
-	if body, ok := streamOf(made.Call.Args[i]); !ok || body.body || getsBody(call.Parent(), first, 0) || getsBody(made.Parent(), first, 0) {
+	if body, ok := streamOf(made.Call.Args[i]); !ok || body.body || getsBody(call.Parent(), first, map[ssa.Value]bool{}) || getsBody(made.Parent(), first, map[ssa.Value]bool{}) {
 		return oneTimeUse{}, false
 	}
 	return oneTimeUse{call, made, true}, true
@@ -115,7 +116,11 @@ func isReplaced(made *ssa.Call) bool {
 
 // getsBody reports whether fn, or a function that it gives the request to, uses the fields Body or GetBody of the
 // request. Such code can set a new body for the next try.
-func getsBody(fn *ssa.Function, request ssa.Value, depth int) bool {
+func getsBody(fn *ssa.Function, request ssa.Value, seen map[ssa.Value]bool) bool {
+	if seen[request] {
+		return false
+	}
+	seen[request] = true
 	isRequest := func(v ssa.Value) bool { return origin(v) == request }
 	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
 		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
@@ -129,7 +134,7 @@ func getsBody(fn *ssa.Function, request ssa.Value, depth int) bool {
 				if i < 0 || callee == nil || i >= len(callee.Params) || len(callee.Blocks) == 0 {
 					return false
 				}
-				return depth < 3 && getsBody(callee, callee.Params[i], depth+1)
+				return getsBody(callee, callee.Params[i], seen)
 			}
 			return false
 		})
@@ -161,7 +166,7 @@ func (c *checker) retryOf(fn *ssa.Function) ssa.CallInstruction {
 				continue
 			}
 			callee := calleeOf(&call.Call)
-			if callee == nil || !retries.MatchString(callee.FullName()) {
+			if callee == nil || !retries.MatchString(callee.FullName()) || callsOnce(call.Call.StaticCallee()) {
 				continue
 			}
 			if slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
@@ -175,11 +180,42 @@ func (c *checker) retryOf(fn *ssa.Function) ssa.CallInstruction {
 	return nil
 }
 
+// singleTry matches the names of functions that do not try again.
+var singleTry = regexp.MustCompile(`(?i)once|no_?retry|without_?retry`)
+
+// callsOnce reports whether fn, which gets a function as a parameter, calls it only one time. If the code of fn is not
+// known, the name tells it.
+func callsOnce(fn *ssa.Function) bool {
+	if fn == nil || singleTry.MatchString(fn.Name()) {
+		return fn != nil
+	}
+	if len(fn.Blocks) == 0 {
+		return false
+	}
+	return !slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			call, ok := instr.(*ssa.Call)
+			if !ok {
+				return false
+			}
+			if _, ok := origin(call.Call.Value).(*ssa.Parameter); ok && !call.Call.IsInvoke() {
+				return repeats(call)
+			}
+			// fn can give its parameter to a different function that tries again.
+			return slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
+				_, ok := origin(arg).(*ssa.Parameter)
+				_, isFunc := arg.Type().Underlying().(*types.Signature)
+				return ok && isFunc
+			})
+		})
+	})
+}
+
 func (c *checker) reportFailedRetry(fn *ssa.Function, first, again oneTimeUse, retry token.Pos) {
-	title, msg := "the code starts a command again", "an exec.Cmd can start only one time, so each later try fails with \"exec: already started\"; make a new command for each try"
+	title, msg := "the code starts a command again", "an exec.Cmd can start only one time, so each later try fails with \"exec: already started\" after the command ran; make a new command for each try"
 	if first.request {
 		title = "the code sends a request again without its body"
-		msg = "the first try reads the body of the request to its end, so each later try sends no body and fails; make a new request for each try, or set Body again with GetBody"
+		msg = "if the first try sends the request, it reads the body to its end, so each later try sends no body and fails; make a new request for each try, or set Body again with GetBody"
 	}
 	evidence := []report.Evidence{{Pos: first.made.Pos(), Label: "the code makes the object only one time, here"}}
 	switch {

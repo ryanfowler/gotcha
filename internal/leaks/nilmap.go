@@ -54,7 +54,7 @@ func neverMade(m ssa.Value, made map[*types.Var]bool) (name string, declared tok
 	switch addr := load.X.(type) {
 	case *ssa.FieldAddr:
 		field, ok := engine.FieldVar(addr)
-		if ok && !field.Exported() && !made[field.Origin()] && field.Pkg() == addr.Parent().Pkg.Pkg {
+		if ok && !field.Exported() && !made[field.Origin()] && addr.Parent().Pkg != nil && field.Pkg() == addr.Parent().Pkg.Pkg {
 			return field.Name(), field.Pos()
 		}
 	case *ssa.Global:

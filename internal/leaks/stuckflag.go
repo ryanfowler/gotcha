@@ -34,6 +34,7 @@ type busyFlag struct {
 
 // checkStuckFlags reports a function that clears its flag after a success, but not after a failure.
 func (c *checker) checkStuckFlags() {
+	clears := c.flagClears()
 	for _, fn := range c.prog.Funcs {
 		if c.skip(fn.Pos()) {
 			continue
@@ -43,7 +44,8 @@ func (c *checker) checkStuckFlags() {
 				continue
 			}
 			for i, instr := range b.Instrs {
-				if flag, ok := busyFlagAt(b, i, instr); ok && !c.clearsElsewhere(fn, flag.variable) {
+				// If a different function also clears the flag, it usually shows a state, such as an open connection.
+				if flag, ok := busyFlagAt(b, i, instr); ok && len(clears[flag.variable]) == 1 && clears[flag.variable][engine.Frame(fn)] {
 					c.checkStuckFlag(fn, flag)
 				}
 			}
@@ -97,7 +99,8 @@ func flagVariable(addr ssa.Value) *types.Var {
 	return nil
 }
 
-// flagWrite returns the variable that instr sets, and its new value, if it is a bool or an atomic number. The value is
+// flagWrite returns the variable that instr sets, and its new value, if it is a bool or an atomic number. It ignores Add, because a counter is
+// not a flag. The value is
 // nil if it is not known.
 func flagWrite(instr ssa.Instruction) (*types.Var, ssa.Value) {
 	switch x := instr.(type) {
@@ -106,7 +109,7 @@ func flagWrite(instr ssa.Instruction) (*types.Var, ssa.Value) {
 			return flagVariable(x.Addr), x.Val
 		}
 	case ssa.CallInstruction:
-		for _, op := range []string{"Store", "Swap", "CompareAndSwap", "Add"} {
+		for _, op := range []string{"Store", "Swap", "CompareAndSwap"} {
 			if addr := atomicOperand(x.Common(), op); addr != nil {
 				return flagVariable(addr), x.Common().Args[len(x.Common().Args)-1]
 			}
@@ -134,48 +137,65 @@ func flagRead(v ssa.Value) *types.Var {
 	return nil
 }
 
+// flagClearer finds the code that can clear a flag.
+type flagClearer struct {
+	flag *types.Var
+	seen map[*ssa.Function]bool // whether a function clears the flag
+}
+
 // clears reports whether instr can clear the flag, or calls or makes a function that can.
-func clears(instr ssa.Instruction, flag *types.Var, depth int) bool {
-	if written, value := flagWrite(instr); written == flag {
+func (c flagClearer) clears(instr ssa.Instruction) bool {
+	if written, value := flagWrite(instr); written == c.flag {
 		return !isSet(value)
 	}
-	var called *ssa.Function
 	switch x := instr.(type) {
 	case *ssa.MakeClosure:
-		called = x.Fn.(*ssa.Function)
+		return c.clearsIn(x.Fn.(*ssa.Function))
 	case ssa.CallInstruction:
-		called = x.Common().StaticCallee()
 		for _, arg := range x.Common().Args {
-			if addr, ok := arg.(*ssa.FieldAddr); ok && flagVariable(addr) == flag {
+			if addr, ok := arg.(*ssa.FieldAddr); ok && flagVariable(addr) == c.flag {
 				return atomicOperand(x.Common(), "Load") == nil
 			}
 		}
+		return c.clearsIn(x.Common().StaticCallee())
 	}
-	return called != nil && depth < 3 && slices.ContainsFunc(called.Blocks, func(b *ssa.BasicBlock) bool {
-		return slices.ContainsFunc(b.Instrs, func(inner ssa.Instruction) bool { return clears(inner, flag, depth+1) })
-	})
+	return false
 }
 
-// clearsElsewhere reports whether a function that fn does not contain clears the flag. The flag then usually shows a
-// state, such as an open connection.
-func (c *checker) clearsElsewhere(fn *ssa.Function, flag *types.Var) bool {
-	return slices.ContainsFunc(c.prog.Funcs, func(other *ssa.Function) bool {
-		for f := other; f != nil; f = f.Parent() {
-			if f == fn {
-				return false
+func (c flagClearer) clearsIn(fn *ssa.Function) bool {
+	if fn == nil {
+		return false
+	}
+	result, ok := c.seen[fn]
+	if !ok {
+		c.seen[fn] = false // for a function that calls itself
+		result = slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool { return slices.ContainsFunc(b.Instrs, c.clears) })
+		c.seen[fn] = result
+	}
+	return result
+}
+
+// flagClears returns the functions that clear each flag. A function literal counts for the function around it.
+func (c *checker) flagClears() map[*types.Var]map[*ssa.Function]bool {
+	out := map[*types.Var]map[*ssa.Function]bool{}
+	for _, fn := range c.prog.Funcs {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				if flag, value := flagWrite(instr); flag != nil && !isSet(value) {
+					if out[flag] == nil {
+						out[flag] = map[*ssa.Function]bool{}
+					}
+					out[flag][engine.Frame(fn)] = true
+				}
 			}
 		}
-		return slices.ContainsFunc(other.Blocks, func(b *ssa.BasicBlock) bool {
-			return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
-				written, value := flagWrite(instr)
-				return written == flag && !isSet(value)
-			})
-		})
-	})
+	}
+	return out
 }
 
 func (c *checker) checkStuckFlag(fn *ssa.Function, flag busyFlag) {
 	a := acquisition{}
+	clearer := flagClearer{flag.variable, map[*ssa.Function]bool{}}
 	var example ssa.Instruction // code that clears the flag after a success
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
@@ -185,7 +205,7 @@ func (c *checker) checkStuckFlag(fn *ssa.Function, flag busyFlag) {
 				}
 				continue
 			}
-			if instr == flag.set || !clears(instr, flag.variable, 0) {
+			if instr == flag.set || !clearer.clears(instr) {
 				continue
 			}
 			a.addRelease(instr, nil)

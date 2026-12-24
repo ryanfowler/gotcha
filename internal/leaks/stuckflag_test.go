@@ -21,6 +21,7 @@ type syncer struct {
 	syncing   bool
 	busy      atomic.Bool
 	running   int32
+	count     int32
 	connected bool
 	ok        bool
 	started   bool
@@ -101,6 +102,18 @@ func (s *syncer) GoodElsewhere() error {
 		return err
 	}
 	s.started = false
+	return nil
+}
+
+func (s *syncer) GoodCounter() error {
+	if atomic.LoadInt32(&s.count) == 1 {
+		return errors.New("busy")
+	}
+	atomic.AddInt32(&s.count, 1)
+	if err := fetch(); err != nil {
+		return err
+	}
+	atomic.AddInt32(&s.count, -1)
 	return nil
 }
 
