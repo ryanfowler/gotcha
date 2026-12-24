@@ -53,7 +53,7 @@ func (o *orders) exclusive(instr ssa.CallInstruction) (exclusiveUse, bool) {
 // synchronizes reports whether an implementation of a method orders the calls
 // of the program.
 func (o *orders) synchronizes(callee *ssa.Function) bool {
-	if ord, local := o.funcs[callee]; local {
+	if ord, local := o.local(callee); local {
 		return ord != order{}
 	}
 	if callee.Pkg == nil {
