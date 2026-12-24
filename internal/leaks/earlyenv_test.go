@@ -1,0 +1,196 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
+	"github.com/ryanfowler/gotcha/internal/leaks"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+const godotenvStub = `package godotenv
+
+func Load(files ...string) error { return nil }
+`
+
+// earlyEnv runs the rule on a program with the given files.
+func earlyEnv(t *testing.T, files map[string]string, pkgs ...string) {
+	t.Helper()
+	files["github.com/joho/godotenv/godotenv.go"] = godotenvStub
+	files["github.com/joho/godotenv/autoload/autoload.go"] = "package autoload\n\nimport \"github.com/joho/godotenv\"\n\nfunc init() { godotenv.Load() }\n"
+	files["github.com/spf13/viper/viper.go"] = `package viper
+
+func ReadInConfig() error              { return nil }
+func AutomaticEnv()                    {}
+func GetString(key string) string      { return "" }
+`
+	dir, cleanup, err := analysistest.WriteFiles(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleEarlyEnv: true}})
+	analyzertest.Run(t, dir, diagOnly(a), pkgs...)
+}
+
+// TestEarlyEnv checks the variables of a different package.
+func TestEarlyEnv(t *testing.T) {
+	earlyEnv(t, map[string]string{
+		"env/env.go": `package env
+
+import "os"
+
+func Or(name, other string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return other
+}
+`,
+		"auth/auth.go": `package auth
+
+import (
+	"env"
+	"os"
+	"strings"
+)
+
+var Key = []byte(os.Getenv("JWT_SECRET"))
+
+var issuer = env.Or("ISSUER", "me")
+
+var home = os.Getenv("HOME")
+
+var changed = os.Getenv("CHANGED")
+
+func Setup() { changed = strings.ToUpper(os.Getenv("CHANGED")) }
+
+func Sign() string { return issuer + string(Key) + home + changed + os.Getenv("LATE") }
+`,
+		"config/config.go": `package config
+
+import (
+	"sync"
+
+	"github.com/joho/godotenv"
+)
+
+var once sync.Once
+
+func load() { godotenv.Load() }
+
+func Read() { once.Do(load) }
+`,
+		"app/main.go": `package main
+
+import (
+	"auth"
+	"config"
+)
+
+func main() {
+	config.Read() // want "this code loads the file after Go initialized auth.Key, which reads JWT_SECRET at auth.go:9 .and 1 more."
+	auth.Sign()
+}
+`,
+	}, "app")
+}
+
+// TestEarlyEnvOwn checks the variables of the package that loads the file.
+func TestEarlyEnvOwn(t *testing.T) {
+	earlyEnv(t, map[string]string{
+		"db/db.go": `package db
+
+import (
+	"os"
+
+	"github.com/joho/godotenv"
+)
+
+var dsn = os.Getenv("DSN") // want "Go initializes dsn before the code at db.go:11 loads the file"
+
+func init() { godotenv.Load() }
+
+func DSN() string { return dsn }
+`,
+		"app/main.go": `package main
+
+import "github.com/spf13/viper"
+
+var port = viper.GetString("port") // want "Go initializes port before the code at main.go:8 loads the file"
+
+func main() {
+	if err := viper.ReadInConfig(); err != nil {
+		panic(err)
+	}
+	println(port)
+}
+`,
+	}, "db", "app")
+}
+
+// TestEarlyEnvPrepared has programs that can load the file before the variables.
+func TestEarlyEnvPrepared(t *testing.T) {
+	auth := `package auth
+
+import "os"
+
+var Key = []byte(os.Getenv("JWT_SECRET"))
+`
+	main := `package main
+
+import (
+	"auth"
+	_ "config"
+
+	"github.com/joho/godotenv"
+)
+
+func main() {
+	godotenv.Load()
+	println(auth.Key)
+}
+`
+	for name, config := range map[string]string{
+		"init":     "package config\n\nimport \"github.com/joho/godotenv\"\n\nfunc init() { godotenv.Load() }\n",
+		"variable": "package config\n\nimport \"github.com/joho/godotenv\"\n\nvar err = godotenv.Load()\n",
+		"autoload": "package config\n\nimport _ \"github.com/joho/godotenv/autoload\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			earlyEnv(t, map[string]string{"auth/auth.go": auth, "config/config.go": config, "app/main.go": main}, "auth", "config", "app")
+		})
+	}
+	t.Run("same package", func(t *testing.T) {
+		earlyEnv(t, map[string]string{"config/config.go": `package config
+
+import (
+	"os"
+
+	"github.com/joho/godotenv"
+	"github.com/spf13/viper"
+)
+
+var loaded = godotenv.Load()
+
+var Key = os.Getenv("KEY")
+
+func load(name string) string {
+	godotenv.Load()
+	return os.Getenv(name)
+}
+
+var Port = load("PORT")
+
+var ready = func() bool { viper.AutomaticEnv(); return true }()
+
+var Name = viper.GetString("name")
+
+func init() {
+	godotenv.Load()
+	viper.ReadInConfig()
+}
+`}, "config")
+	})
+}

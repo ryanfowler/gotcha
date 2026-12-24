@@ -279,6 +279,7 @@ var ruleImpacts = map[string]ruleImpact{
 	RuleReplyAfterBind:         {ConsequenceWrong, "A client sends a request that the handler cannot read.", "The clients examine only the body of the reply."},
 	RuleMiddlewareWithoutAbort: {ConsequenceWrong, "The middleware refuses a request, for example a request without a token.", "The next handlers also examine the permission."},
 	RuleWildcardCredentials:    {ConsequenceWrong, "A web page sends a request with cookies to this server.", "No web page sends cookies to this server."},
+	RuleEarlyEnv:               {ConsequenceWrong, "The program works with an empty value or a default value, although the file has the correct one. An empty key lets anyone make a valid token.", "The value can also be in the environment of the process, for example in a container."},
 	RuleBusyWait:               {ConsequenceLeak, "No other goroutine changed the state yet.", "The code does not want to wait without a pause, as a spin lock does."},
 	RuleOutsideTransaction:     {ConsequenceWrong, "The transaction rolls back after the write, or has a lock that the write needs.", "The write is a part of the work of the transaction."},
 	RuleDeferInLoop:            {ConsequenceLeak, "The loop runs many times before the function returns.", "The loop runs many times."},
