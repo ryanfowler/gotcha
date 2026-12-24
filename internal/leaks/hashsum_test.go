@@ -40,6 +40,14 @@ func BadCrypto(data []byte) []byte {
 	return crypto.SHA256.New().Sum(data) // want "Sum does not hash its argument"
 }
 
+func BadNilCheck(data []byte) []byte {
+	h := sha256.New()
+	if h == nil {
+		return nil
+	}
+	return h.Sum(data) // want "Sum does not hash its argument"
+}
+
 func BadFNV(data []byte) []byte {
 	h := fnv.New64a()
 	return h.Sum(data) // want "Sum does not hash its argument"

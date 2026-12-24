@@ -60,9 +60,12 @@ func newHash(v ssa.Value) ssa.Value {
 }
 
 // getsData reports whether the code can write data to the hash: it calls a different method than those that only
-// read the hash, or gives the hash to other code.
+// read the hash, or gives the hash to other code. A comparison with nil does not change the hash.
 func getsData(hash ssa.Value) bool {
 	return slices.ContainsFunc(usesOfObject(hash), func(use ssa.Instruction) bool {
+		if _, ok := use.(*ssa.BinOp); ok {
+			return false
+		}
 		call, ok := use.(ssa.CallInstruction)
 		return !ok || !isHashMethod(call.Common(), "Sum", "Reset", "Size", "BlockSize")
 	})

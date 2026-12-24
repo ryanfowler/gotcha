@@ -199,6 +199,48 @@ func GoodSplit(r io.Reader, ch chan []byte) {
 	}
 }
 
+func splitMake(data []byte, atEOF bool) (int, []byte, error) {
+	i := bytes.IndexByte(data, 0)
+	if i < 0 {
+		return 0, nil, nil
+	}
+	token := make([]byte, i+1)
+	n := copy(token, data[:i])
+	return i + 1, token[:n], nil
+}
+
+func GoodSplitMake(r io.Reader, ch chan []byte) {
+	s := bufio.NewScanner(r)
+	s.Split(splitMake)
+	for s.Scan() {
+		ch <- s.Bytes()
+	}
+}
+
+// All tokens use the same array.
+func BadSplitArray(r io.Reader, ch chan []byte) {
+	var token [16]byte
+	s := bufio.NewScanner(r)
+	s.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		n := copy(token[:], data)
+		return n, token[:n], nil
+	})
+	for s.Scan() {
+		ch <- s.Bytes() // want "the receiver of ch gets a slice"
+	}
+}
+
+func BadSplitTwo(r io.Reader, ch chan []byte, part bool) {
+	s := bufio.NewScanner(r)
+	s.Split(splitCopy)
+	if part {
+		s.Split(splitPart)
+	}
+	for s.Scan() {
+		ch <- s.Bytes() // want "the receiver of ch gets a slice"
+	}
+}
+
 func splitPart(data []byte, atEOF bool) (int, []byte, error) {
 	i := bytes.IndexByte(data, 0)
 	if i < 0 {

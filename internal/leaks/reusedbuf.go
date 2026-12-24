@@ -102,7 +102,7 @@ func (c *checker) checkReusedBuffer(fn *ssa.Function, read *ssa.Call) {
 }
 
 // givesCopies reports whether the split function of the scanner puts each token in new memory.
-func givesCopies(scanner ssa.Value) bool {
+func givesCopies(scanner ssa.Value) (copies bool) {
 	for _, use := range usesOfObject(scanner) {
 		call, ok := use.(*ssa.Call)
 		if !ok || len(call.Call.Args) != 2 {
@@ -116,27 +116,28 @@ func givesCopies(scanner ssa.Value) bool {
 			return false
 		}
 		for _, b := range split.Blocks {
-			if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok && !isNewSlice(ret.Results[1]) {
+			if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok && !isNewSlice(ret.Results[1], split) {
 				return false
 			}
 		}
-		return true
+		copies = true
 	}
-	return false
+	return copies
 }
 
-// isNewSlice reports whether v is nil or a slice in new memory: a converted string, or the result of a function of the
-// package bytes or slices that copies its argument.
-func isNewSlice(v ssa.Value) bool {
+// isNewSlice reports whether v is nil or a slice in memory that each call of fn makes. This includes a converted string,
+// and the result of a function of the package bytes or slices that copies its argument.
+func isNewSlice(v ssa.Value, fn *ssa.Function) bool {
 	switch x := engine.Origin(v).(type) {
-	case *ssa.Const, *ssa.Convert, *ssa.MakeSlice:
+	case *ssa.Const:
 		return true
+	case *ssa.Convert, *ssa.MakeSlice, *ssa.Alloc:
+		return x.(ssa.Instruction).Parent() == fn
 	case *ssa.Slice:
-		_, isArray := engine.Origin(x.X).(*ssa.Alloc)
-		return isArray
+		return isNewSlice(x.X, fn)
 	case *ssa.Call:
 		if isBuiltin(&x.Call, "append") {
-			return isNewSlice(x.Call.Args[0])
+			return isNewSlice(x.Call.Args[0], fn)
 		}
 		callee := calleeOf(&x.Call)
 		return callee != nil && givesCopy.MatchString(callee.FullName())

@@ -58,8 +58,6 @@ func (c *checker) checkWalkErrors() {
 // literalOf returns the function that v is, or nil if it is not known.
 func literalOf(v ssa.Value) *ssa.Function {
 	switch x := engine.Origin(v).(type) {
-	case *ssa.ChangeType:
-		return literalOf(x.X)
 	case *ssa.MakeClosure:
 		return x.Fn.(*ssa.Function)
 	case *ssa.Function:

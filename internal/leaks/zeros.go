@@ -219,6 +219,7 @@ func (c *checker) checkEmptyCopies() {
 
 // hasNoElements reports whether list is always nil or has the length 0.
 func hasNoElements(list ssa.Value) bool {
+	list = engine.Origin(list)
 	if isNilConst(list) {
 		return true
 	}
