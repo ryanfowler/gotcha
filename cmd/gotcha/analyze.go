@@ -107,6 +107,17 @@ func (o *options) suite() (*suite.Suite, error) {
 	})
 }
 
+// goListEnv returns the environment of the command go list. This command runs
+// for a short time, but it makes many objects. With the default setting, it uses
+// a large part of its time to collect garbage.
+func goListEnv() []string {
+	env := os.Environ()
+	if _, set := os.LookupEnv("GOGC"); !set {
+		env = append(env, "GOGC=400")
+	}
+	return env
+}
+
 // loadAndAnalyze loads package metadata for patterns,
 // then streams analysis bottom-up across the dependency DAG with bounded
 // concurrency, evicting AST, type info, SSA, and VTA state after each
@@ -127,7 +138,7 @@ func loadAndAnalyze(o *options, s *suite.Suite, patterns []string) (rep *report.
 	mode := packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles |
 		packages.NeedImports | packages.NeedDeps | packages.NeedModule | packages.NeedTypesSizes
 	o.status.set("loading packages")
-	all, err := packages.Load(&packages.Config{Mode: mode, Tests: o.includeTests}, patterns...)
+	all, err := packages.Load(&packages.Config{Mode: mode, Env: goListEnv(), Tests: o.includeTests}, patterns...)
 	if err != nil {
 		return nil, nil, err
 	}
