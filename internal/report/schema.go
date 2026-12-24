@@ -83,6 +83,7 @@ const (
 	RuleUnclosedPipe           = "unclosed-pipe"
 	RuleDrainedReader          = "drained-reader"
 	RuleWaitBeforeReceive      = "wait-before-receive"
+	RuleRequestInSQL           = "request-in-sql"
 	RuleZeroField              = "ignored-zero-field"
 	RuleTokenKey               = "wrong-token-key"
 	RuleEarlyEnv               = "early-env-read"
@@ -718,6 +719,10 @@ var Rules = []RuleInfo{
 		"gorm ignores this field, because it has a zero value",
 		"gorm uses only the fields of a struct that are not false, 0, empty, or nil, so the update does not change the field, or the condition does not limit the result.",
 		"Use a map or the name of the column, as in `Update(\"active\", false)` or `Where(\"active = ?\", false)`, or select the field with `Select`.", ByDefault},
+	{RuleRequestInSQL, ModuleLeaks, SeverityError,
+		"a client can change this SQL statement, because it contains a text of the request",
+		"The database reads the text as a part of the statement. gorm also uses the first condition of First, Find, Take, and Delete as SQL, if it is a text and not a number. A client can then read, change, or delete each row.",
+		"Give the text to the database as a parameter, as in `db.First(&user, \"id = ?\", id)`, or convert it to a number first.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool.",
