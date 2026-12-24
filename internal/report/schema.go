@@ -387,7 +387,7 @@ var Rules = []RuleInfo{
 		"The digits of a file mode are octal. Without a 0 at the start, 644 is a decimal number, and it is equal to the octal mode 1204. The file then has wrong permissions: for example, the owner cannot read it. Write 0644 or 0o644.", OnRequest},
 	{RuleAppendAfterZeros, ModuleLeaks, SeverityError,
 		"Loop that appends to a slice of empty elements",
-		"make([]T, n) gives a slice with n empty elements, and append adds the new elements after them. The result starts with n empty elements that no code sets. Use make([]T, 0, n), or set the elements by their index.", OnRequest},
+		"make([]T, n) gives a slice with n empty elements, and append adds the new elements after them. The result starts with n empty elements that no code sets. Use make([]T, 0, n), or set the elements by their index.", ByDefault},
 	{RuleCopyToEmpty, ModuleLeaks, SeverityError,
 		"Copy to a slice without elements",
 		"copy copies only as many elements as the shorter slice has. The target has the length 0, so the call copies nothing, although the slice can have a capacity. Use make([]T, len(source)), slices.Clone, or append.", OnRequest},

@@ -668,6 +668,13 @@
         "symbol": "init",
         "code": "timeoutChannel := time.NewTimer(additionalWaitPerDeleteSeconds).C",
         "why": "The constant has no unit, so the test waits 5 nanoseconds and not 5 seconds."
+      },
+      {
+        "rule": "append-after-zeros",
+        "file": "pkg/apis/storage/validation/validation.go",
+        "symbol": "validateAllowedTopologies",
+        "code": "rawTopologies = append(rawTopologies, exprMap)",
+        "why": "validateAllowedTopologies makes a list with an empty element for each term, and then appends to it. Each term is compared with these empty maps first. A term without expressions gives an empty map, so the first such term is reported as a duplicate."
       }
     ]
   },

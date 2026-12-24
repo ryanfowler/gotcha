@@ -248,13 +248,6 @@
         "why": "The loop polls the URL each 10 seconds, and each poll makes a new transport. Each connection stays until the server closes it."
       },
       {
-        "rule": "append-after-zeros",
-        "file": "pkg/apis/storage/validation/validation.go",
-        "symbol": "validateAllowedTopologies",
-        "code": "rawTopologies = append(rawTopologies, exprMap)",
-        "why": "validateAllowedTopologies makes a list with an empty element for each term, and then appends to it. Each term is compared with these empty maps first. A term without expressions gives an empty map, so the first such term is reported as a duplicate."
-      },
-      {
         "rule": "wrapped-error-test",
         "file": "pkg/volume/util/subpath/subpath_linux.go",
         "symbol": "cleanSubPath",

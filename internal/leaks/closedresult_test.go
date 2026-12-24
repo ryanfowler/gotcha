@@ -131,6 +131,34 @@ func temp() (*os.File, error) {
 	return f, nil
 }
 
+func GoodCreate(name string) (*os.File, error) { // the caller can need only the name
+	f, err := os.Create(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	_, err = f.WriteString("a")
+	return f, err
+}
+
+func openLog(name string) (*os.File, error) {
+	f, err := os.OpenFile(name, os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close() // want "the caller can only get errors from it"
+	return f, nil
+}
+
+func log(name, text string) error {
+	f, err := openLog(name)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(text)
+	return err
+}
+
 func GoodName() (string, error) {
 	f, err := temp()
 	if err != nil {

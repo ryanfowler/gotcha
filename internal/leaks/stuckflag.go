@@ -70,13 +70,40 @@ func busyFlagAt(b *ssa.BasicBlock, i int, instr ssa.Instruction) (busyFlag, bool
 	}
 	guarded := false
 	engine.Conditions(instr, func(branch *ssa.If, holds bool) {
-		cond := branch.Cond
+		cond, other := branch.Cond, branch.Block().Succs[0]
+		if holds {
+			other = branch.Block().Succs[1]
+		}
 		if not, ok := cond.(*ssa.UnOp); ok && not.Op == token.NOT {
 			cond, holds = not.X, !holds
 		}
-		guarded = guarded || !holds && flagRead(cond) == flag
+		guarded = guarded || !holds && flagRead(cond) == flag && refuses(other, b)
 	})
 	return busyFlag{flag, instr, b, i + 1}, guarded
+}
+
+// refuses reports whether the code at busy, which runs if the flag is already set, leaves the function without the code
+// after start. Otherwise, the function also works with the flag, and the flag is a part of its state.
+func refuses(busy, start *ssa.BasicBlock) bool {
+	reached := func(from *ssa.BasicBlock) map[*ssa.BasicBlock]bool {
+		seen := map[*ssa.BasicBlock]bool{from: true}
+		for work := []*ssa.BasicBlock{from}; len(work) > 0; work = work[1:] {
+			for _, succ := range work[0].Succs {
+				if !seen[succ] {
+					seen[succ] = true
+					work = append(work, succ)
+				}
+			}
+		}
+		return seen
+	}
+	after := reached(start)
+	for b := range reached(busy) {
+		if after[b] && len(b.Succs) > 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // isSet reports whether v is the constant true or 1.

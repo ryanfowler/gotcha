@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 271 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 272 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -20,7 +20,7 @@ code near zero.
   `missing-truncate`, `outside-transaction`, `spin-after-done`, `unflushed-writer`, `drained-reader`,
   `lost-deferred-error`, `overwritten-element`, `ended-context`, `deferred-nil-error`, `lost-field-write`, `trim-cutset`,
   `unitless-duration`, `lost-result`, `time-layout`, `random-misses-last`, `swapped-error-target`, `removal-in-loop`,
-  and `index-past-check` also run by default. The other
+  `index-past-check`, and `append-after-zeros` also run by default. The other
   opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
@@ -34,7 +34,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 271 |
+| Default findings in the reviewed projects | 272 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -761,7 +761,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Thirty-four more rules now also run by default:
+Thirty-five more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -907,6 +907,10 @@ Thirty-four more rules now also run by default:
   powerpipe. The reviewed projects have 2, in a test helper of pebble and in a test program of moby. The first version also reported groups of a
   regular expression, lists that a loop shortens, and checks that exclude one length at a time. These patterns got a
   correction.
+- `append-after-zeros`: a loop appends to a slice that `make` filled with empty elements. The rule has 21 reviewed
+  findings, and all are real defects. They are in the first runs and in a code search, for example in bitfinex-api-go,
+  go-ycsb, src-cli, datadog-api-client-go, KAI-Scheduler, pbf, and teledock. The reviewed projects have 1: kubernetes
+  compares each topology of a storage class with empty ones first.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
   search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
@@ -1098,10 +1102,6 @@ These rules of this work are opt-in:
   condition uses the wrong one of `&&` and `||`. A code search gave 1 real defect of `always-true-check`: gonder
   compares an error with two values, and `||` makes the condition always true. The reviewed projects have no
   finding of these three rules.
-- `append-after-zeros`: a loop appends to a slice that `make` filled with empty elements. In the nineteenth first
-  run, the rule has 4 findings in 3 projects (bitfinex-api-go, go-ycsb, and src-cli), and all are real defects.
-  A code search and the twentieth first run gave 3 more (datadog-api-client-go, myply, and KAI-Scheduler).
-  The reviewed projects have 1: kubernetes compares each topology of a storage class with empty ones first.
 - `copy-to-empty`: code copies to a slice without elements. The only finding is in consul: `AllowedLogLevels`
   always returns nil, but no code calls it now.
 - `other-slice-sort`: the function argument of `sort.Slice` compares the elements of a different slice. The rule has
@@ -1130,7 +1130,10 @@ These rules of this work are opt-in:
   were in correct code. It now has 3, and all are real defects. In 25 other projects, the findings
   went from 67 to 20.
 - `closed-result`: a function returns a file, a connection, or a reader of it, and a deferred call closes this
-  object. The corpus and 200 unseen projects have no finding.
+  object. The corpus and 200 unseen projects have no finding. A code search has about 100 projects with a similar
+  text. The rule has 11 findings there, and all are real defects: rows of a database, connections, and files that are always
+  closed. The first version also reported 14 functions that make a file and return it. Some callers need only the name of
+  this file, so the rule now needs a caller that uses the content.
 - `fresh-error-compare`: a comparison with a new error, such as `err == errors.New("not found")`, gives
   the same result for each error. The corpus and 200 unseen projects have no finding.
 - `range-variable-change`: a change of the variable of a `range` loop that no code reads. For example, `i++`
@@ -1139,6 +1142,13 @@ These rules of this work are opt-in:
   pattern got a correction.
 - `swapped-arguments`: a call such as `strings.Split(",", text)` with its two text arguments in the
   wrong order. The corpus has no finding.
+
+The twenty-first first run has about 250 new projects. `range-variable-change` has 3 findings in fizz, and all are real
+defects: `escapeIdentifier` never adds the quotes. `nil-result-use` has 8 real defects in 2 projects (tabi and
+go-apple-music). `stuck-flag` has 1 real defect, in a copy of go-ethereum: the writer of the log cannot start
+again after a failure. It had 2 findings in correct code (readline), because the function also works with the
+flag. `unreleased-slot` had 2 findings in correct code (go-ethereum): the code receives a value to get the lock, and sends
+it back. Both patterns got a correction.
 - `busy-wait`: a loop waits for a different goroutine and does not pause, for example because
   the `default` case of a `select` statement is empty. On about 270 projects of the earlier first
   runs, it has 7 findings in 3 projects, and all are real defects: 5 in murex, and 1 each in lark

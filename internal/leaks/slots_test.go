@@ -157,6 +157,24 @@ func (l *loader) GoodSignal(k string) error {
 	return nil
 }
 
+type wallet struct{ comms chan struct{} }
+
+func (w *wallet) GoodOpen(k string) error {
+	w.comms = make(chan struct{}, 1)
+	w.comms <- struct{}{} // the lock is free
+	if k == "" {
+		return errors.New("no key")
+	}
+	<-w.comms
+	return nil
+}
+
+func (w *wallet) use() {
+	<-w.comms
+	load("a")
+	w.comms <- struct{}{}
+}
+
 func GoodWait(keys []string) {
 	limit := make(chan struct{}, 4)
 	for _, k := range keys {

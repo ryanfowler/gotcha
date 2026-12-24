@@ -114,7 +114,7 @@ func (c *checker) checkClosedResult(fn *ssa.Function, d *ssa.Defer, object ssa.V
 		}
 		for i := range ret.Results {
 			result := engine.ReturnedValue(ret, i)
-			if !readsFrom(result, object) || c.callersOnlyName(fn, i) {
+			if !readsFrom(result, object) || !c.needsOpen(fn, i, createsFile(object)) {
 				continue
 			}
 			c.emit(fn, report.RuleClosedResult, d.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
@@ -170,14 +170,30 @@ func readsFrom(result, object ssa.Value) bool {
 	return false
 }
 
-// callersOnlyName reports whether the package calls fn, and no caller uses the result with the index i for more than
-// data that stays correct after Close, for example the name of a file.
-func (c *checker) callersOnlyName(fn *ssa.Function, i int) bool {
+// createsFile reports whether the object is a file that a function makes or opens to write. The function usually writes
+// the complete file, and the caller can need only its name.
+func createsFile(object ssa.Value) bool {
+	result, ok := object.(*ssa.Extract)
+	if !ok {
+		return false
+	}
+	call, ok := result.Tuple.(*ssa.Call)
+	if !ok {
+		return false
+	}
+	callee := calleeOf(&call.Call)
+	return callee != nil && slices.Contains([]string{"os.Create", "os.CreateTemp", "io/ioutil.TempFile", "os.OpenFile"}, callee.FullName())
+}
+
+// needsOpen reports whether the callers of fn need the result with the index i to be open. If the package does not show
+// this, the result is false for a created file, and also if the callers in the package use only data that stays correct
+// after Close, for example the name of a file.
+func (c *checker) needsOpen(fn *ssa.Function, i int, created bool) bool {
 	uses := c.findCallers()[fn]
 	for _, use := range uses {
 		call, ok := use.(*ssa.Call)
 		if !ok || call.Call.Value != fn {
-			return false
+			return !created
 		}
 		results := []ssa.Value{call}
 		if fn.Signature.Results().Len() > 1 {
@@ -190,15 +206,16 @@ func (c *checker) callersOnlyName(fn *ssa.Function, i int) bool {
 		}
 		for _, result := range results {
 			for _, use := range usesOfObject(result) {
-				if !staysCorrect(use) {
-					return false
+				if _, returns := use.(*ssa.Return); !staysCorrect(use) && !(created && returns) {
+					return true
 				}
 			}
 		}
 	}
-	return len(uses) > 0
+	return len(uses) == 0 && !created
 }
 
+// staysCorrect reports whether use needs only data that stays correct after Close.
 func staysCorrect(use ssa.Instruction) bool {
 	if test, ok := use.(*ssa.BinOp); ok {
 		return test.Op == token.EQL || test.Op == token.NEQ

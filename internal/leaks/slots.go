@@ -158,6 +158,9 @@ func (c *checker) checkSlot(fn *ssa.Function, s slot) {
 	if leak == nil {
 		return
 	}
+	if c.startsFull(s) {
+		return
+	}
 	where := ""
 	evidence := []report.Evidence{
 		{Pos: s.at.Pos(), Label: "the function gets the slot here", Kind: report.StepConflict},
@@ -171,6 +174,32 @@ func (c *checker) checkSlot(fn *ssa.Function, s slot) {
 		"the function does not release its slot of the semaphore on each path",
 		"the function returns"+where+" without "+s.kind+", so the semaphore has one slot less after each such return, and at last each caller waits forever; release the slot in a defer statement",
 		evidence)
+}
+
+// startsFull reports whether the package uses the channel in the opposite direction: a function receives a value to get
+// the slot, and sends it back to release the slot. A send then does not get a slot:
+//
+//	w.lock = make(chan struct{}, 1)
+//	w.lock <- struct{}{} // the lock is free
+func (c *checker) startsFull(s slot) bool {
+	for _, fn := range c.prog.Funcs {
+		var receives []ssa.Instruction
+		for _, b := range fn.DomPreorder() {
+			for _, instr := range b.Instrs {
+				switch x := instr.(type) {
+				case *ssa.UnOp:
+					if x.Op == token.ARROW && semaphoreOf(x.X) == s.semaphore {
+						receives = append(receives, x)
+					}
+				case *ssa.Send:
+					if semaphoreOf(x.Chan) == s.semaphore && slices.ContainsFunc(receives, func(r ssa.Instruction) bool { return engine.Dominates(r, x) }) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 // releasedBy reports whether instr releases the slot, or gives the semaphore to code that can release it. direct is
