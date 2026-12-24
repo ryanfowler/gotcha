@@ -1,13 +1,13 @@
 package leaks
 
 import (
+	"go/token"
 	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
-	"github.com/ryanfowler/gotcha/internal/reach"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -22,7 +22,7 @@ import (
 var transportLimits = []string{"IdleConnTimeout", "DisableKeepAlives"}
 
 // checkTransports reports the functions that make a transport, and use it only for the requests
-// of a client that does not leave the function.
+// of a client that does not leave the function, if the program calls them many times.
 func (c *checker) checkTransports() {
 	for _, fn := range c.prog.Funcs {
 		for _, b := range fn.Blocks {
@@ -32,11 +32,11 @@ func (c *checker) checkTransports() {
 					continue
 				}
 				request := requestOf(made)
-				if request == nil {
+				if request == nil || closesUnread(request) || closesAfter(request) {
 					continue
 				}
-				if once, outer := c.runsOnce(made); !once {
-					c.reportTransport(fn, made, request, outer)
+				if often := c.repetition(made, request); often != nil {
+					c.reportTransport(fn, made, request, often)
 				}
 			}
 		}
@@ -136,6 +136,9 @@ func givesOpenConn(field *ssa.FieldAddr) bool {
 // usesOfObject returns the instructions that use the value v, also through a local variable that
 // has only this value.
 func usesOfObject(v ssa.Value) (uses []ssa.Instruction) {
+	if v.Referrers() == nil {
+		return nil // a constant, for example nil
+	}
 	for _, ref := range *v.Referrers() {
 		switch x := ref.(type) {
 		case *ssa.DebugRef:
@@ -165,42 +168,104 @@ func usesOfObject(v ssa.Value) (uses []ssa.Instruction) {
 	return uses
 }
 
-// runsOnce reports whether the program runs instr at most one time: only the main function or an
-// init function leads to it, and not in a loop. If the answer depends on the callers in other
-// packages, outer is the function that they can call: one run of outer runs instr at most one
-// time.
-func (c *checker) runsOnce(instr ssa.Instruction) (once bool, outer *ssa.Function) {
+// repetition returns the instruction or the function that shows that the program makes the transport and sends the
+// request many times: a loop that contains them or a call that leads to them, or a handler of requests. A loop with a
+// small constant number of iterations does not count. The result is nil if the package does not show this.
+func (c *checker) repetition(made, request ssa.Instruction) poser {
 	u := c.findCallers()
-	for range engine.MaxSteps {
-		if repeats(instr) {
-			return false, nil
+	seen := make(map[*ssa.Function]bool)
+	work := []ssa.Instruction{made}
+	for len(work) > 0 && len(seen) < engine.MaxSteps {
+		instr := work[0]
+		work = work[1:]
+		if iterations(instr, nil) == manySends && (instr != made || engine.Reaches(request, made, never, nil)) {
+			return instr
 		}
 		fn := instr.Parent()
-		if isMain(fn) || fn.Synthetic != "" || strings.HasPrefix(fn.Name(), "init#") {
-			return true, nil
+		if isHandler(fn) {
+			return fn
 		}
-		call := u.soleUse(fn)
-		if call == nil {
-			if fn.Parent() == nil && len(u[fn]) == 0 {
-				return false, fn
+		if seen[fn] {
+			continue
+		}
+		seen[fn] = true
+		for _, use := range u[fn] {
+			if call, ok := use.(ssa.CallInstruction); ok && call.Common().Value == fn {
+				work = append(work, use)
+			} else if _, ok := use.(*ssa.MakeClosure); ok {
+				work = append(work, use)
 			}
-			return false, nil
 		}
-		instr = call
 	}
-	return false, nil
+	return nil
 }
 
-func (c *checker) reportTransport(fn *ssa.Function, made *ssa.Alloc, request *ssa.Call, outer *ssa.Function) {
-	finding := c.emit(fn, report.RuleTransportPerCall, made.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+// closesAfter reports whether the code sets the field Close of the request, so the transport closes the connection after
+// the response.
+func closesAfter(request *ssa.Call) bool {
+	if len(request.Call.Args) < 2 || typeName(request.Call.Args[1].Type()) != "net/http.Request" {
+		return false
+	}
+	return slices.ContainsFunc(usesOfObject(origin(request.Call.Args[1])), func(use ssa.Instruction) bool {
+		field, ok := use.(*ssa.FieldAddr)
+		if !ok {
+			return false
+		}
+		v, ok := engine.FieldVar(field)
+		return ok && v.Name() == "Close"
+	})
+}
+
+// closesUnread reports whether the function of request closes the body of the response, but does
+// not read it. The transport then closes the connection, because the next response on it cannot
+// start before the end of this body.
+func closesUnread(request *ssa.Call) bool {
+	closed := false
+	for _, ref := range *request.Referrers() {
+		result, ok := ref.(*ssa.Extract)
+		if !ok || result.Index != 0 {
+			continue
+		}
+		for _, use := range usesOfObject(result) {
+			field, ok := use.(*ssa.FieldAddr)
+			if !ok {
+				if _, ok := use.(*ssa.BinOp); ok {
+					continue
+				}
+				return false // other code can read the body
+			}
+			if v, ok := engine.FieldVar(field); !ok || v.Name() != "Body" {
+				continue
+			}
+			for _, load := range *field.Referrers() {
+				body, ok := load.(*ssa.UnOp)
+				if !ok {
+					return false
+				}
+				for _, use := range usesOfObject(body) {
+					if call, ok := use.(ssa.CallInstruction); ok && call.Common().IsInvoke() && call.Common().Method.Name() == "Close" {
+						closed = true
+					} else if _, ok := use.(*ssa.BinOp); !ok {
+						return false
+					}
+				}
+			}
+		}
+	}
+	return closed
+}
+
+// poser is a part of the program with a position in the source.
+type poser interface{ Pos() token.Pos }
+
+func (c *checker) reportTransport(fn *ssa.Function, made *ssa.Alloc, request *ssa.Call, often poser) {
+	c.emit(fn, report.RuleTransportPerCall, made.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
 		"each call of the function can leave an open connection",
 		"each call makes a new http.Transport, and its idle connection stays open after the request at "+c.at(request.Pos())+
 			" with two goroutines; make the client one time and use it again, or set IdleConnTimeout, or defer CloseIdleConnections",
 		[]report.Evidence{
 			{Pos: made.Pos(), Label: "a new transport has no limit for its idle connections", Kind: report.StepConflict},
 			{Pos: request.Pos(), Label: "the connection of this request stays open for the next request"},
+			{Pos: often.Pos(), Label: "the program does this again for each iteration or request"},
 		})
-	if finding != nil && outer != nil {
-		finding.Repeats = reach.FuncID(outer)
-	}
 }

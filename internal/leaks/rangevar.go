@@ -1,0 +1,138 @@
+package leaks
+
+import (
+	"go/ast"
+	"go/token"
+	"go/types"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// checkRangeChanges reports a change of a variable of a range loop that no code reads. Each iteration sets the
+// variable again, so the change has no effect on the next iteration or on the slice:
+//
+//	for i := range args {
+//		if args[i] == "-o" {
+//			output = args[i+1]
+//			i++ // does not skip the next argument
+//		}
+//	}
+func (c *checker) checkRangeChanges() {
+	for _, fn := range c.prog.Funcs {
+		syntax := fn.Syntax()
+		if c.skip(fn.Pos()) || syntax == nil {
+			continue
+		}
+		ast.Inspect(syntax, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.FuncLit:
+				return x == syntax // the literal is a different function
+			case *ast.RangeStmt:
+				if x.Tok != token.DEFINE {
+					break
+				}
+				for _, e := range []ast.Expr{x.Key, x.Value} {
+					if name, ok := e.(*ast.Ident); ok {
+						if v := c.pass.TypesInfo.Defs[name]; v != nil {
+							c.checkRangeChange(fn, x, v)
+						}
+					}
+				}
+			}
+			return true
+		})
+	}
+}
+
+// checkRangeChange reports the last change of the variable v of the loop, if no code can read the new value.
+func (c *checker) checkRangeChange(fn *ssa.Function, loop *ast.RangeStmt, v types.Object) {
+	var change ast.Stmt
+	var last token.Pos // the last use of v
+	var inner []ast.Node
+	captured := false
+	ast.Inspect(loop.Body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.ForStmt, *ast.RangeStmt:
+			inner = append(inner, x)
+		case *ast.FuncLit:
+			captured = captured || c.mentions(x, v)
+		case *ast.LabeledStmt:
+			captured = true // a goto statement can go back to a read
+		case *ast.UnaryExpr:
+			captured = captured || x.Op == token.AND && c.mentions(x.X, v)
+		case *ast.BlockStmt:
+			for i, stmt := range x.List {
+				if c.changes(stmt, v) && !(i+1 < len(x.List) && endsLoop(x.List[i+1])) {
+					change = stmt
+				}
+			}
+		case *ast.CaseClause:
+			for i, stmt := range x.Body {
+				if c.changes(stmt, v) && !(i+1 < len(x.Body) && endsLoop(x.Body[i+1])) {
+					change = stmt
+				}
+			}
+		case *ast.Ident:
+			if c.pass.TypesInfo.Uses[x] == v {
+				last = max(last, x.Pos())
+			}
+		}
+		return true
+	})
+	if change == nil || captured || last > change.End() {
+		return
+	}
+	for _, other := range inner {
+		if other.Pos() < change.Pos() && change.End() <= other.End() {
+			return // the next iteration of the inner loop can read the new value
+		}
+	}
+	c.emit(fn, report.RuleRangeVariableChange, change.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+		"the change of "+v.Name()+" has no effect",
+		"no code reads this new value of "+v.Name()+", because the loop at "+c.at(loop.Pos())+
+			" sets "+v.Name()+" again for each iteration; use a for loop with a counter, or change the element of the slice",
+		[]report.Evidence{
+			{Pos: loop.Pos(), Label: "each iteration sets the variable again"},
+			{Pos: change.Pos(), Label: "no code reads this value", Kind: report.StepConflict},
+		})
+}
+
+// changes reports whether the statement does nothing but give a new value to v.
+func (c *checker) changes(stmt ast.Stmt, v types.Object) bool {
+	var target ast.Expr
+	switch x := stmt.(type) {
+	case *ast.IncDecStmt:
+		target = x.X
+	case *ast.AssignStmt:
+		if len(x.Lhs) == 1 && x.Tok != token.DEFINE {
+			target = x.Lhs[0]
+		}
+	}
+	name, ok := target.(*ast.Ident)
+	return ok && c.pass.TypesInfo.Uses[name] == v
+}
+
+// mentions reports whether n contains a use of v.
+func (c *checker) mentions(n ast.Node, v types.Object) bool {
+	found := false
+	ast.Inspect(n, func(n ast.Node) bool {
+		name, ok := n.(*ast.Ident)
+		found = found || ok && c.pass.TypesInfo.Uses[name] == v
+		return !found
+	})
+	return found
+}
+
+// endsLoop reports whether stmt ends the loop or the function, so a value for the next iteration has no purpose.
+func endsLoop(stmt ast.Stmt) bool {
+	switch x := stmt.(type) {
+	case *ast.ReturnStmt:
+		return true
+	case *ast.BranchStmt:
+		return x.Tok == token.BREAK
+	}
+	return false
+}

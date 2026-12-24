@@ -1,0 +1,130 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// TestFreshErrorCompare checks the comparisons with a new error.
+func TestFreshErrorCompare(t *testing.T) {
+	runRule(t, report.RuleFreshErrorCompare, `package p
+
+import (
+	"errors"
+	"fmt"
+)
+
+var errGone = errors.New("gone")
+
+func load(err error) error { return err }
+
+func Bad(err error) bool {
+	return err == errors.New("not found") // want "New makes a new error"
+}
+
+func BadIs(err error, name string) bool {
+	return errors.Is(err, fmt.Errorf("no file %s", name)) // want "Errorf makes a new error"
+}
+
+func Good(err error) bool { return err == errGone || errors.Is(err, errGone) }
+
+func GoodSame() bool {
+	want := errors.New("a")
+	return load(want) == want
+}
+
+func GoodText(err error) bool { return err.Error() == errors.New("a").Error() }
+`)
+}
+
+// TestRangeVariableChange checks the changes of a range variable that no code reads.
+func TestRangeVariableChange(t *testing.T) {
+	runRule(t, report.RuleRangeVariableChange, `package p
+
+import "strings"
+
+func BadSkip(args []string) (output string) {
+	for i := range args {
+		if args[i] == "-o" {
+			output = args[i+1]
+			i++ // want "no code reads this new value of i"
+		}
+	}
+	return output
+}
+
+func BadElement(names []string) {
+	for _, name := range names {
+		name = strings.TrimSpace(name) // want "no code reads this new value of name"
+	}
+}
+
+func BadCase(args []string) (n int) {
+	for i, arg := range args {
+		switch arg {
+		case "-a":
+			n++
+			i += 2 // want "no code reads this new value of i"
+		}
+	}
+	return n
+}
+
+func GoodRead(names []string) (out []string) {
+	for i, name := range names {
+		name = strings.TrimSpace(name)
+		i++
+		out = append(out, name[i:])
+	}
+	return out
+}
+
+func GoodInner(names []string) (n int) {
+	for i := range names {
+		for i < 10 {
+			n++
+			i++
+		}
+	}
+	return n
+}
+
+func GoodBreak(names []string) {
+	for i := range names {
+		if names[i] == "" {
+			i++
+			break
+		}
+	}
+}
+
+func GoodCounter(args []string) (n int) {
+	for i := 0; i < len(args); i++ {
+		if args[i] == "-o" {
+			i++
+		}
+	}
+	return n
+}
+
+func GoodOuter(args []string) int {
+	var i int
+	for i = range args {
+		if args[i] == "" {
+			i++
+			break
+		}
+	}
+	return i
+}
+
+func GoodClosure(args []string) (fs []func() int) {
+	for i := range args {
+		fs = append(fs, func() int { return i })
+		i++
+	}
+	return fs
+}
+`)
+}

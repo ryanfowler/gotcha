@@ -1,0 +1,205 @@
+package leaks
+
+import (
+	"go/token"
+	"slices"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// checkClosedResults reports a function that returns an object, or a reader of it, that a deferred call of the same
+// function closes. The caller always gets a closed object:
+//
+//	func open(name string) (io.Reader, error) {
+//		f, err := os.Open(name)
+//		if err != nil {
+//			return nil, err
+//		}
+//		defer f.Close()
+//		return bufio.NewReader(f), nil
+//	}
+func (c *checker) checkClosedResults() {
+	for _, fn := range c.prog.Funcs {
+		if c.skip(fn.Pos()) {
+			continue
+		}
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				if d, ok := instr.(*ssa.Defer); ok && !unreachableBlock(b) {
+					if object := closedAtEnd(d); object != nil {
+						c.checkClosedResult(fn, d, object)
+					}
+				}
+			}
+		}
+	}
+}
+
+// closedTypes are the types whose objects give only errors after Close.
+var closedTypes = []string{
+	"os.File", "net.Conn", "net.TCPConn", "net.UDPConn", "net.UnixConn", "net.Listener", "net.PacketConn", "crypto/tls.Conn",
+	"io.ReadCloser", "io.WriteCloser", "io.ReadWriteCloser", "archive/zip.ReadCloser",
+	"database/sql.DB", "database/sql.Conn", "database/sql.Rows", "database/sql.Stmt",
+	"google.golang.org/grpc.ClientConn", "golang.org/x/crypto/ssh.Client", "golang.org/x/crypto/ssh.Session",
+	"github.com/gorilla/websocket.Conn",
+}
+
+// closedAtEnd returns the object that the deferred call always closes, or nil.
+func closedAtEnd(d *ssa.Defer) ssa.Value {
+	if object := closedBy(&d.Call); object != nil {
+		return object
+	}
+	lit, ok := d.Call.Value.(*ssa.MakeClosure)
+	if !ok {
+		return nil
+	}
+	for _, b := range lit.Fn.(*ssa.Function).Blocks {
+		for _, instr := range b.Instrs {
+			call, ok := instr.(*ssa.Call)
+			if !ok {
+				continue
+			}
+			object := closedBy(&call.Call)
+			if object == nil {
+				continue
+			}
+			always := true
+			engine.Conditions(call, func(branch *ssa.If, _ bool) {
+				test, ok := branch.Cond.(*ssa.BinOp)
+				always = always && ok && sameOrigin(valueOf(test.X), object) && isNilConst(test.Y)
+			})
+			if always {
+				return object
+			}
+		}
+	}
+	return nil
+}
+
+// closedBy returns the object that call closes, or nil.
+func closedBy(call *ssa.CallCommon) ssa.Value {
+	var object ssa.Value
+	switch callee := call.StaticCallee(); {
+	case call.IsInvoke() && call.Method.Name() == "Close":
+		object = call.Value
+	case callee != nil && callee.Name() == "Close" && callee.Signature.Recv() != nil && len(call.Args) == 1:
+		object = call.Args[0]
+	default:
+		return nil
+	}
+	if !slices.Contains(closedTypes, typeName(object.Type())) {
+		return nil
+	}
+	return valueOf(object)
+}
+
+// valueOf returns the value that v copies.
+func valueOf(v ssa.Value) ssa.Value { return origin(lastValue(v)) }
+
+func (c *checker) checkClosedResult(fn *ssa.Function, d *ssa.Defer, object ssa.Value) {
+	for _, b := range fn.Blocks {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok || b == fn.Recover || !engine.Dominates(d, ret) {
+			continue
+		}
+		for i := range ret.Results {
+			result := engine.ReturnedValue(ret, i)
+			if !readsFrom(result, object) || c.callersOnlyName(fn, i) {
+				continue
+			}
+			c.emit(fn, report.RuleClosedResult, d.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+				"the function returns an object that it closes",
+				"this deferred call closes the object that the function returns at "+c.at(ret.Pos())+
+					", so the caller can only get errors from it; let the caller close the object",
+				[]report.Evidence{
+					{Pos: d.Pos(), Label: "this call runs when the function returns", Kind: report.StepConflict},
+					{Pos: ret.Pos(), Label: "the caller gets the closed object"},
+				})
+			return
+		}
+	}
+}
+
+// readerFuncs are the functions whose result reads from the object that they get, or writes to it, when the caller
+// uses the result.
+var readerFuncs = []string{
+	"bufio.NewReader", "bufio.NewReaderSize", "bufio.NewScanner", "bufio.NewWriter", "bufio.NewWriterSize",
+	"encoding/json.NewDecoder", "encoding/json.NewEncoder", "encoding/csv.NewReader", "encoding/csv.NewWriter",
+	"encoding/xml.NewDecoder", "encoding/gob.NewDecoder", "compress/gzip.NewReader", "io.LimitReader", "io.TeeReader",
+	"io.NopCloser", "io.NewSectionReader", "archive/tar.NewReader", "io.MultiReader",
+}
+
+// readsFrom reports whether the result is the object, or reads from it when the caller uses it.
+func readsFrom(result, object ssa.Value) bool {
+	for range engine.MaxSteps {
+		result = valueOf(result)
+		if sameOrigin(result, object) {
+			return true
+		}
+		switch x := result.(type) {
+		case *ssa.MakeInterface:
+			result = x.X
+		case *ssa.ChangeInterface:
+			result = x.X
+		case *ssa.Extract:
+			call, ok := x.Tuple.(*ssa.Call)
+			if !ok || x.Index != 0 {
+				return false
+			}
+			result = call
+		case *ssa.Call:
+			callee := calleeOf(&x.Call)
+			if callee == nil || !slices.Contains(readerFuncs, callee.FullName()) || len(x.Call.Args) == 0 {
+				return false
+			}
+			result = x.Call.Args[0]
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// callersOnlyName reports whether the package calls fn, and no caller uses the result with the index i for more than
+// data that stays correct after Close, for example the name of a file.
+func (c *checker) callersOnlyName(fn *ssa.Function, i int) bool {
+	uses := c.findCallers()[fn]
+	for _, use := range uses {
+		call, ok := use.(*ssa.Call)
+		if !ok || call.Call.Value != fn {
+			return false
+		}
+		results := []ssa.Value{call}
+		if fn.Signature.Results().Len() > 1 {
+			results = nil
+			for _, ref := range *call.Referrers() {
+				if x, ok := ref.(*ssa.Extract); ok && x.Index == i {
+					results = append(results, x)
+				}
+			}
+		}
+		for _, result := range results {
+			for _, use := range usesOfObject(result) {
+				if !staysCorrect(use) {
+					return false
+				}
+			}
+		}
+	}
+	return len(uses) > 0
+}
+
+func staysCorrect(use ssa.Instruction) bool {
+	if test, ok := use.(*ssa.BinOp); ok {
+		return test.Op == token.EQL || test.Op == token.NEQ
+	}
+	call, ok := use.(ssa.CallInstruction)
+	if !ok {
+		return false
+	}
+	callee := calleeOf(call.Common())
+	return callee != nil && slices.Contains([]string{"Name", "Close", "LocalAddr", "RemoteAddr", "Addr"}, callee.Name())
+}

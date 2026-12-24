@@ -72,6 +72,9 @@
 //   - nil-map-write: write to a map that no code makes;
 //   - unreleased-slot: return without a release of the slot of a semaphore;
 //   - stuck-flag: return after a failure that keeps a busy flag set;
+//   - closed-result: function that returns an object, for example a file, that its own deferred call closes;
+//   - fresh-error-compare: comparison of an error with a new error, which is always false;
+//   - range-variable-change: change of the variable of a range loop that no code reads;
 //   - outside-transaction: code writes to a database, and does not use its open transaction;
 //   - defer-in-loop: a defer statement inside an unbounded loop (for {},
 //     for range chan, for rows.Next(), for sc.Scan(), or for ctx.Err() == nil)
@@ -193,6 +196,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"nil-map-write: write to a map that no code makes.\n" +
 			"unreleased-slot: return without a release of the slot of a semaphore.\n" +
 			"stuck-flag: return after a failure that keeps a busy flag set.\n" +
+			"closed-result: function that returns an object, for example a file, that its own deferred call closes.\n" +
+			"fresh-error-compare: comparison of an error with a new error, which is always false.\n" +
+			"range-variable-change: change of the variable of a range loop that no code reads.\n" +
 			"outside-transaction: code writes to a database, and does not use its open transaction.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
 		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer, NilErrorAnalyzer, NilResultAnalyzer, ContextAnalyzer},
@@ -391,6 +397,15 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleStuckFlag) {
 				c.checkStuckFlags()
+			}
+			if cfg.enabled(report.RuleClosedResult) {
+				c.checkClosedResults()
+			}
+			if cfg.enabled(report.RuleFreshErrorCompare) {
+				c.checkFreshErrors()
+			}
+			if cfg.enabled(report.RuleRangeVariableChange) {
+				c.checkRangeChanges()
 			}
 			if cfg.enabled(report.RuleOutsideTransaction) {
 				c.checkTransactions()
