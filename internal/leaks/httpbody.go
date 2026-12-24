@@ -69,11 +69,7 @@ func (c *checker) getsObject(call *ssa.CallCommon) bool {
 
 // isObjectOutput reports whether t points to the output of the operation GetObject of S3.
 func isObjectOutput(t types.Type) bool {
-	switch pointee(t) {
-	case "github.com/aws/aws-sdk-go/service/s3.GetObjectOutput", "github.com/aws/aws-sdk-go-v2/service/s3.GetObjectOutput":
-		return true
-	}
-	return false
+	return pointsTo(t, "github.com/aws/aws-sdk-go/service/s3.GetObjectOutput", "github.com/aws/aws-sdk-go-v2/service/s3.GetObjectOutput")
 }
 
 // pointee returns the name of the type that t points to, or "".
@@ -83,6 +79,16 @@ func pointee(t types.Type) string {
 		return ""
 	}
 	return types.TypeString(types.Unalias(ptr.Elem()), nil)
+}
+
+// pointsTo reports whether pointee gives one of names for t. It does not build that text.
+func pointsTo(t types.Type, names ...string) bool {
+	ptr, ok := t.Underlying().(*types.Pointer)
+	if !ok {
+		return false
+	}
+	elem := types.Unalias(ptr.Elem())
+	return slices.ContainsFunc(names, func(name string) bool { return engine.TypeIs(elem, name) })
 }
 
 func isHTTPResponseCall(common *ssa.CallCommon) bool {
@@ -332,7 +338,7 @@ func wrapsLiteral(v ssa.Value) bool {
 			return slices.ContainsFunc(x.Fn.(*ssa.Function).Blocks, func(b *ssa.BasicBlock) bool {
 				return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
 					store, ok := instr.(*ssa.Store)
-					if !ok || pointee(store.Val.Type()) != "net/http.Response" {
+					if !ok || !pointsTo(store.Val.Type(), "net/http.Response") {
 						return false
 					}
 					_, captured := store.Addr.(*ssa.FreeVar)
@@ -778,7 +784,7 @@ func isHTTPResponseBodyField(fa *ssa.FieldAddr) bool {
 	if !ok {
 		return false
 	}
-	if !isObjectOutput(ptr) && pointee(ptr) != "net/http.Response" {
+	if !isObjectOutput(ptr) && !pointsTo(ptr, "net/http.Response") {
 		return false
 	}
 	st, ok := ptr.Elem().Underlying().(*types.Struct)

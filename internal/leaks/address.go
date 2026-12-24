@@ -48,7 +48,7 @@ func (c *checker) checkAddresses() {
 		if !call.Call.IsInvoke() && call.Call.Signature().Recv() != nil {
 			args = args[1:]
 		}
-		if len(args) > 0 && typeName(args[0].Type()) == "context.Context" {
+		if len(args) > 0 && typeIs(args[0].Type(), "context.Context") {
 			args = args[1:]
 		}
 		if len(args) == 0 {

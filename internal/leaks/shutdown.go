@@ -251,7 +251,7 @@ func notAfterShutdown(call *ssa.Call) func(from, to *ssa.BasicBlock) bool {
 			}
 		case *ssa.Call:
 			callee := x.Call.StaticCallee()
-			if callee == nil || callee.RelString(nil) != "errors.Is" || !isError(x.Call.Args[0]) || !isServerClosed(x.Call.Args[1]) {
+			if !engine.SSAFuncIs(callee, "errors.Is") || !isError(x.Call.Args[0]) || !isServerClosed(x.Call.Args[1]) {
 				return false
 			}
 		default:
@@ -277,7 +277,7 @@ var serveMethods = []string{"Serve", "ServeTLS", "ListenAndServe", "ListenAndSer
 func isServerMethod(call *ssa.CallCommon, names ...string) bool {
 	callee := call.StaticCallee()
 	return callee != nil && slices.ContainsFunc(names, func(name string) bool {
-		return callee.Name() == name && callee.RelString(nil) == "(*net/http.Server)."+name
+		return callee.Name() == name && engine.SSAFuncIs(callee, "(*net/http.Server)."+name)
 	})
 }
 
@@ -374,7 +374,7 @@ func isCancelFunc(v ssa.Value) bool {
 	}
 	call, ok := result.Tuple.(*ssa.Call)
 	return ok && (isContextFunc(call, "WithCancel", "WithCancelCause", "WithTimeout", "WithTimeoutCause", "WithDeadline", "WithDeadlineCause") ||
-		call.Call.StaticCallee() != nil && call.Call.StaticCallee().RelString(nil) == "os/signal.NotifyContext")
+		engine.SSAFuncIs(call.Call.StaticCallee(), "os/signal.NotifyContext"))
 }
 
 func isContextFunc(call *ssa.Call, names ...string) bool {

@@ -40,7 +40,7 @@ func (c *checker) checkDurations() {
 					if !ok {
 						continue
 					}
-					if field, ok := engine.FieldVar(addr); ok && timeouts[pointee(addr.X.Type())+"."+field.Name()] {
+					if field, ok := engine.FieldVar(addr); ok && engine.TypeIs(field.Type(), "time.Duration") && timeouts[pointee(addr.X.Type())+"."+field.Name()] {
 						c.checkDuration(fn, x.Val, engine.PosOf(x), field.Name())
 					}
 				}
@@ -64,7 +64,7 @@ var waits = map[string]int{
 	"net.DialTimeout":          2,
 }
 
-// timeouts holds the fields of the standard library that have a timeout.
+// timeouts holds the fields of the standard library that have a timeout. Each has the type time.Duration.
 var timeouts = map[string]bool{
 	"net/http.Client.Timeout":                  true,
 	"net/http.Server.ReadTimeout":              true,

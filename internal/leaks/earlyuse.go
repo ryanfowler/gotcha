@@ -54,15 +54,15 @@ func (c *checker) nilOnFailure(call *ssa.CallCommon) string {
 		return ""
 	}
 	if c.getsObject(call) ||
-		callee.Pkg() != nil && callee.Pkg().Path() == "net/http" && results.Len() == 2 && pointee(results.At(0).Type()) == "net/http.Response" {
+		callee.Pkg() != nil && callee.Pkg().Path() == "net/http" && results.Len() == 2 && pointsTo(results.At(0).Type(), "net/http.Response") {
 		return "response"
 	}
 	fn := call.StaticCallee()
-	if fn != nil && (fn.String() == "os.Stat" || fn.String() == "os.Lstat") {
+	if engine.SSAFuncIs(fn, "os.Stat", "os.Lstat") {
 		return fileInfo
 	}
 	if fn != nil {
-		r := acquirers[fn.RelString(nil)]
+		r, _ := acquirers.Of(fn)
 		if r != nil && !nilWorks[types.TypeString(call.Signature().Results().At(0).Type(), nil)] {
 			return r.name
 		}

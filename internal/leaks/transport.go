@@ -29,7 +29,7 @@ func (c *checker) checkTransports() {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
 				made, ok := instr.(*ssa.Alloc)
-				if !ok || c.skip(made.Pos()) || typeName(made.Type()) != "net/http.Transport" {
+				if !ok || c.skip(made.Pos()) || !typeIs(made.Type(), "net/http.Transport") {
 					continue
 				}
 				request := requestOf(made)
@@ -60,7 +60,7 @@ func requestOf(transport *ssa.Alloc) *ssa.Call {
 					return nil
 				}
 				addr, ok := store.Addr.(*ssa.FieldAddr)
-				if !ok || typeName(addr.X.Type()) != "net/http.Client" {
+				if !ok || !typeIs(addr.X.Type(), "net/http.Client") {
 					return nil
 				}
 				holder, ok := engine.Origin(addr.X).(*ssa.Alloc)
@@ -87,7 +87,7 @@ func requestOf(transport *ssa.Alloc) *ssa.Call {
 		case *ssa.Call:
 			callee := calleeOf(&x.Call)
 			if callee == nil || !slices.Contains([]string{"Do", "Get", "Head", "Post", "PostForm"}, callee.Name()) ||
-				callee.Signature().Recv() == nil || typeName(callee.Signature().Recv().Type()) != "net/http.Client" {
+				callee.Signature().Recv() == nil || !typeIs(callee.Signature().Recv().Type(), "net/http.Client") {
 				return nil
 			}
 			if request == nil {
@@ -115,7 +115,7 @@ func givesOpenConn(field *ssa.FieldAddr) bool {
 		case *ssa.Function:
 			fn = x
 		}
-		if fn == nil || fn.Signature.Results().Len() != 2 || typeName(fn.Signature.Results().At(0).Type()) != "net.Conn" || len(fn.Blocks) == 0 {
+		if fn == nil || fn.Signature.Results().Len() != 2 || !typeIs(fn.Signature.Results().At(0).Type(), "net.Conn") || len(fn.Blocks) == 0 {
 			continue
 		}
 		return !slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
@@ -202,7 +202,7 @@ func (c *checker) repetition(made, request ssa.Instruction) poser {
 // closesAfter reports whether the code sets the field Close of the request, so the transport closes the connection after
 // the response.
 func closesAfter(request *ssa.Call) bool {
-	if len(request.Call.Args) < 2 || typeName(request.Call.Args[1].Type()) != "net/http.Request" {
+	if len(request.Call.Args) < 2 || !typeIs(request.Call.Args[1].Type(), "net/http.Request") {
 		return false
 	}
 	return slices.ContainsFunc(usesOfObject(engine.Origin(request.Call.Args[1])), func(use ssa.Instruction) bool {

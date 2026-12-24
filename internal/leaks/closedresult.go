@@ -97,7 +97,7 @@ func closedBy(call *ssa.CallCommon) ssa.Value {
 	default:
 		return nil
 	}
-	if !slices.Contains(closedTypes, typeName(object.Type())) {
+	if !typeIs(object.Type(), closedTypes...) {
 		return nil
 	}
 	return valueOf(object)

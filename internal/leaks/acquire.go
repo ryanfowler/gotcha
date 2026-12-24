@@ -830,7 +830,7 @@ func (c *checker) staysOpen(ch ssa.Value) bool {
 	switch ch := ch.(type) {
 	case *ssa.Call:
 		callee := ch.Call.StaticCallee()
-		return callee != nil && (callee.RelString(nil) == "time.Tick" || callee.RelString(nil) == "time.After")
+		return engine.SSAFuncIs(callee, "time.Tick", "time.After")
 	case *ssa.UnOp:
 		field, ok := ch.X.(*ssa.FieldAddr)
 		if !ok {

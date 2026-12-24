@@ -125,7 +125,10 @@ func newData(pkg *ssa.Package, files []*ast.File) *data {
 
 // noteCapacity records a variable that gets a slice with spare capacity.
 func (d *data) noteCapacity(store *ssa.Store) {
-	if name := variableName(store.Addr); name != "" && engine.GivesSpareCapacity(store) {
+	if !engine.GivesSpareCapacity(store) {
+		return
+	}
+	if name := variableName(store.Addr); name != "" {
 		d.roomy[name] = true
 	}
 }
@@ -210,6 +213,30 @@ func (d *data) extend(fi *lockset.FuncInfo, call *ssa.Call, locks guards) {
 // variableName names the field or the package variable that holds v, or returns
 // "".
 func variableName(v ssa.Value) string {
+	owner, last := variableParts(v)
+	switch owner := owner.(type) {
+	case *ssa.Global:
+		return owner.RelString(nil)
+	case types.Type:
+		return types.TypeString(owner, nil) + "." + last
+	}
+	return ""
+}
+
+// isNamed reports whether variableName gives name for v. It builds the name of v only if the
+// last part is the same.
+func isNamed(v ssa.Value, name string) bool {
+	owner, last := variableParts(v)
+	if owner == nil {
+		return name == ""
+	}
+	return strings.HasSuffix(name, last) && variableName(v) == name
+}
+
+// variableParts returns the two parts of the name of the variable that holds v: its owner, and
+// the last part of the name. The owner is the package variable itself, or the type that has the
+// field. It is nil if v has no name.
+func variableParts(v ssa.Value) (owner any, last string) {
 	if s, ok := v.(*ssa.Slice); ok {
 		v = s.X
 	}
@@ -218,17 +245,17 @@ func variableName(v ssa.Value) string {
 	}
 	switch x := v.(type) {
 	case *ssa.Global:
-		return x.RelString(nil)
+		return x, x.Name()
 	case *ssa.FieldAddr:
 		if name, ok := fieldName(deref(x.X.Type()), x.Field); ok {
-			return types.TypeString(deref(x.X.Type()), nil) + "." + name
+			return deref(x.X.Type()), name
 		}
 	case *ssa.Field:
 		if name, ok := fieldName(x.X.Type(), x.Field); ok {
-			return types.TypeString(x.X.Type(), nil) + "." + name
+			return x.X.Type(), name
 		}
 	}
-	return ""
+	return nil, ""
 }
 
 // assignsBack reports whether the code stores the slice v in object.

@@ -61,7 +61,7 @@ var (
 // acquirers maps a function to the resource that it returns. The end of a
 // transaction also closes its result sets and statements, so the methods of
 // sql.Tx are not here.
-var acquirers = map[string]*resource{
+var acquirers = engine.NewFuncTable(map[string]*resource{
 	"os.Open":             file,
 	"os.Create":           file,
 	"os.OpenFile":         file,
@@ -175,7 +175,7 @@ var acquirers = map[string]*resource{
 
 	"(*cloud.google.com/go/storage.ObjectHandle).NewReader":      objectReader,
 	"(*cloud.google.com/go/storage.ObjectHandle).NewRangeReader": objectReader,
-}
+})
 
 // resourceFrom returns the resource that a call gives to its caller, or nil. A function
 // outside the standard library with the results (io.ReadCloser, error) opens something,
@@ -190,7 +190,7 @@ func (c *checker) resourceFrom(call *ssa.CallCommon) *resource {
 		return nil
 	}
 	if fn := call.StaticCallee(); fn != nil {
-		if r := acquirers[fn.RelString(nil)]; r != nil {
+		if r, ok := acquirers.Of(fn); ok {
 			return r
 		}
 		if h := c.helperOf(fn); h != nil {

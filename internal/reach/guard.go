@@ -182,10 +182,10 @@ func setsFreeFlag(fn *ssa.Function) (sets []*ssa.Store) {
 			if !ok || call.Call.StaticCallee() == nil {
 				continue
 			}
-			switch call.Call.StaticCallee().String() {
-			case "(*sync.Mutex).Lock", "(*sync.RWMutex).Lock":
+			switch callee := call.Call.StaticCallee(); {
+			case engine.SSAFuncIs(callee, "(*sync.Mutex).Lock", "(*sync.RWMutex).Lock"):
 				locks = append(locks, instr)
-			case "(*sync.Mutex).Unlock", "(*sync.RWMutex).Unlock":
+			case engine.SSAFuncIs(callee, "(*sync.Mutex).Unlock", "(*sync.RWMutex).Unlock"):
 				unlocks = append(unlocks, instr)
 			}
 		}
@@ -525,7 +525,7 @@ func setByOnce(instr ssa.Instruction) bool {
 // or nil.
 func onceInit(call *ssa.Call) *ssa.Function {
 	callee := call.Call.StaticCallee()
-	if callee == nil || callee.RelString(nil) != "(*sync.Once).Do" {
+	if !engine.SSAFuncIs(callee, "(*sync.Once).Do") {
 		return nil
 	}
 	switch f := call.Call.Args[1].(type) {
@@ -578,18 +578,18 @@ func sets(fn *ssa.Function, name string, depth int) bool {
 		for _, instr := range b.Instrs {
 			switch x := instr.(type) {
 			case *ssa.Store:
-				if variableName(x.Addr) == name {
+				if isNamed(x.Addr, name) {
 					return true
 				}
 			case *ssa.MapUpdate:
-				if variableName(x.Map) == name {
+				if isNamed(x.Map, name) {
 					return true
 				}
 			case ssa.CallInstruction:
 				// The call can change the variable through its address.
 				if slices.ContainsFunc(x.Common().Args, func(arg ssa.Value) bool {
 					_, load := arg.(*ssa.UnOp)
-					return !load && variableName(arg) == name
+					return !load && isNamed(arg, name)
 				}) {
 					return true
 				}

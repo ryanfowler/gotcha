@@ -93,7 +93,7 @@ var makesText = regexp.MustCompile(`(?i)format|string|text|human|pretty|render|p
 // cutDuration returns the conversion of a setting that is a floating-point number to a time.Duration, if product
 // multiplies the result by a second or a longer unit. The conversion removes the fraction.
 func cutDuration(product *ssa.BinOp) *ssa.Convert {
-	if product.Op != token.MUL || typeName(product.Type()) != "time.Duration" {
+	if product.Op != token.MUL || !typeIs(product.Type(), "time.Duration") {
 		return nil
 	}
 	count, unit := product.X, product.Y

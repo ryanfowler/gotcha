@@ -302,12 +302,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo) {
 func started(site ssa.CallInstruction) *ssa.Function {
 	common := site.Common()
 	callee := common.StaticCallee()
-	if callee == nil {
-		return nil
-	}
-	switch callee.RelString(nil) {
-	case "time.AfterFunc", "(*sync.WaitGroup).Go", "(*golang.org/x/sync/errgroup.Group).Go", "(*golang.org/x/sync/errgroup.Group).TryGo":
-	default:
+	if !engine.SSAFuncIs(callee, "time.AfterFunc", "(*sync.WaitGroup).Go", "(*golang.org/x/sync/errgroup.Group).Go", "(*golang.org/x/sync/errgroup.Group).TryGo") {
 		return nil
 	}
 	switch f := common.Args[len(common.Args)-1].(type) {
@@ -443,8 +438,7 @@ func waitsInLoop(fn *ssa.Function) bool {
 			case *ssa.UnOp:
 				wait = x.Op == token.ARROW
 			case *ssa.Call:
-				callee := x.Call.StaticCallee()
-				wait = callee != nil && callee.RelString(nil) == "time.Sleep"
+				wait = engine.SSAFuncIs(x.Call.StaticCallee(), "time.Sleep")
 			}
 			if wait && repeats(instr) {
 				return true
@@ -655,7 +649,8 @@ func (s *summarizer) hide(fi *lockset.FuncInfo) {
 	var ops []*ssa.Value
 	for _, b := range fi.Fn.Blocks {
 		for _, instr := range b.Instrs {
-			for _, op := range instr.Operands(ops[:0]) {
+			ops = instr.Operands(ops[:0])
+			for _, op := range ops {
 				s.noteValue(*op)
 			}
 		}

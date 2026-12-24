@@ -118,7 +118,7 @@ func stopsScanner(made *ssa.Call) string {
 		return "Scan also gives false for a line of more than 64 KB, and the command then waits forever because no code reads the rest of its output"
 	case *ssa.UnOp:
 		field, ok := x.X.(*ssa.FieldAddr)
-		if !ok || x.Op != token.MUL || pointee(field.X.Type()) != "net/http.Response" {
+		if !ok || x.Op != token.MUL || !pointsTo(field.X.Type(), "net/http.Response") {
 			return ""
 		}
 		if v, ok := engine.FieldVar(field); ok && v.Name() == "Body" {

@@ -69,7 +69,7 @@ func (c *checker) boundBy(call *ssa.Call) (bound, bool) {
 	if c.getsObject(&call.Call) {
 		return bound{call, contextArgs(&call.Call), "object", "a read of its body fails"}, true
 	}
-	if pointee(results.At(0).Type()) == "net/http.Response" {
+	if pointsTo(results.At(0).Type(), "net/http.Response") {
 		sends := callee.Name() == "Do" || callee.Name() == "RoundTrip"
 		if !sends && !c.givesResponse(call) {
 			return bound{}, false
@@ -90,7 +90,7 @@ func (c *checker) boundBy(call *ssa.Call) (bound, bool) {
 		return bound{call, ctxs, "stream", "the next message fails"}, true
 	}
 	if fn := call.Call.StaticCallee(); fn != nil {
-		switch r := acquirers[fn.RelString(nil)]; r {
+		switch r, _ := acquirers.Of(fn); r {
 		case rows, pgxRows:
 			return bound{call, ctxs, r.name, "a call of Next can return false before the last row"}, true
 		case transaction:
@@ -297,7 +297,7 @@ func expectsCancel(read ssa.Instruction) bool {
 	isCanceled := func(v ssa.Value) bool {
 		switch x := v.(type) {
 		case *ssa.Const:
-			return typeName(x.Type()) == "google.golang.org/grpc/codes.Code" && x.Value != nil && x.Int64() == grpcCanceled
+			return typeIs(x.Type(), "google.golang.org/grpc/codes.Code") && x.Value != nil && x.Int64() == grpcCanceled
 		case *ssa.UnOp:
 			err, ok := x.X.(*ssa.Global)
 			return ok && err.RelString(nil) == "context.Canceled"
@@ -446,7 +446,7 @@ var needsNoContext = map[string]bool{
 
 // onlyLooksAt reports whether fn uses the response in its parameter i without its body.
 func (c *checker) onlyLooksAt(fn *ssa.Function, i, depth int) bool {
-	if len(fn.Blocks) == 0 || i >= len(fn.Params) || depth > 2 || pointee(fn.Params[i].Type()) != "net/http.Response" {
+	if len(fn.Blocks) == 0 || i >= len(fn.Params) || depth > 2 || !pointsTo(fn.Params[i].Type(), "net/http.Response") {
 		return false
 	}
 	return !slices.ContainsFunc(*fn.Params[i].Referrers(), func(ref ssa.Instruction) bool {
@@ -468,7 +468,7 @@ func (c *checker) onlyLooksAt(fn *ssa.Function, i, depth int) bool {
 // callersRead reports whether a caller of fn can need the context of v. A caller that gets
 // only the status of a response does not. The callers of an exported function are not known.
 func (c *checker) callersRead(fn *ssa.Function, v bound) bool {
-	if v.name != "response" || token.IsExported(fn.Name()) || fn.Signature.Results().Len() == 0 || pointee(fn.Signature.Results().At(0).Type()) != "net/http.Response" {
+	if v.name != "response" || token.IsExported(fn.Name()) || fn.Signature.Results().Len() == 0 || !pointsTo(fn.Signature.Results().At(0).Type(), "net/http.Response") {
 		return true
 	}
 	called := false

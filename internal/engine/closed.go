@@ -52,17 +52,20 @@ func (p *Program) indexOrigins() {
 			funcs = append(funcs[:len(funcs):len(funcs)], init)
 		}
 	}
+	var operands []*ssa.Value // memory that the instructions share
 	for _, fn := range funcs {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
-				o.add(instr)
+				operands = instr.Operands(operands[:0])
+				o.add(instr, operands)
 			}
 		}
 	}
 	p.origins = o
 }
 
-func (o *origins) add(instr ssa.Instruction) {
+// add records the uses of functions and variables in instr, which has the given operands.
+func (o *origins) add(instr ssa.Instruction, operands []*ssa.Value) {
 	var direct *ssa.Function
 	if call, ok := instr.(ssa.CallInstruction); ok {
 		if direct = call.Common().StaticCallee(); direct != nil {
@@ -74,7 +77,7 @@ func (o *origins) add(instr ssa.Instruction) {
 	}
 	store, _ := instr.(*ssa.Store)
 	load, _ := instr.(*ssa.UnOp)
-	for _, op := range instr.Operands(nil) {
+	for _, op := range operands {
 		switch x := (*op).(type) {
 		case *ssa.Function:
 			fn := x

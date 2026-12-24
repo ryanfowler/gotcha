@@ -144,7 +144,7 @@ func extends(v ssa.Value, fv *ssa.FreeVar) bool {
 		v = boxed.X
 	}
 	call, ok := v.(*ssa.Call)
-	if !ok || call.Call.StaticCallee() == nil || call.Call.StaticCallee().String() != "github.com/hashicorp/go-multierror.Append" {
+	if !ok || !engine.SSAFuncIs(call.Call.StaticCallee(), "github.com/hashicorp/go-multierror.Append") {
 		return false
 	}
 	load, ok := call.Call.Args[0].(*ssa.UnOp)

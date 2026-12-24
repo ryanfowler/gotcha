@@ -58,7 +58,7 @@ func isCommit(call *ssa.CallCommon) bool {
 	if cancels == nil {
 		return false
 	}
-	if typeName(tx.Type()) == gormDB {
+	if typeIs(tx.Type(), gormDB) {
 		return true // the result has the field Error
 	}
 	results := call.Signature().Results()
@@ -155,7 +155,7 @@ func hasReadOnlyOption(fn *ssa.Function) bool {
 // readsGormError reports whether fn reads the field Error of a gorm transaction after the
 // commit. The method Commit also stores its error there.
 func readsGormError(fn *ssa.Function, commit ssa.Instruction, tx ssa.Value) bool {
-	if typeName(tx.Type()) != gormDB {
+	if !typeIs(tx.Type(), gormDB) {
 		return false
 	}
 	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {

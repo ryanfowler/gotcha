@@ -281,7 +281,7 @@ func fromArguments(v ssa.Value, depth int) bool {
 // checkNilResults reports the uses of a result that can be nil although there is no error.
 func (c *checker) checkNilResults() {
 	for _, fn := range c.prog.Funcs {
-		if c.skip(fn.Pos()) || helpsTest(fn) {
+		if c.skip(fn.Pos()) {
 			continue
 		}
 		for _, b := range fn.Blocks {
@@ -290,7 +290,7 @@ func (c *checker) checkNilResults() {
 			}
 			for _, instr := range b.Instrs {
 				if call, ok := instr.(*ssa.Call); ok && call.Call.StaticCallee() != nil {
-					if pos, ok := c.nilResults.gives(call.Call.StaticCallee()); ok {
+					if pos, ok := c.nilResults.gives(call.Call.StaticCallee()); ok && !helpsTest(fn) {
 						c.checkNilResult(fn, call, pos)
 					}
 				}

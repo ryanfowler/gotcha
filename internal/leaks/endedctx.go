@@ -419,7 +419,7 @@ func cancelsNew(cancel, made *ssa.Call) bool {
 // endsGroup reports whether call is the Wait of the group that the call made gives.
 func endsGroup(call, made *ssa.Call) bool {
 	callee := call.Call.StaticCallee()
-	if callee == nil || callee.RelString(nil) != "(*golang.org/x/sync/errgroup.Group).Wait" {
+	if !engine.SSAFuncIs(callee, "(*golang.org/x/sync/errgroup.Group).Wait") {
 		return false
 	}
 	ext, ok := contextValue(call.Call.Args[0]).(*ssa.Extract)
