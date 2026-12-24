@@ -12,6 +12,7 @@ func TestFailedRetry(t *testing.T) {
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"os/exec"
@@ -197,6 +198,119 @@ func GoodLiteral(c *http.Client, data string) error {
 		return resp.Body.Close()
 	})
 }
+
+func BadBuffer(c *http.Client, data any) (err error) {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(data); err != nil {
+		return err
+	}
+	req, err := http.NewRequest("POST", "http://x", &buf)
+	if err != nil {
+		return err
+	}
+	for range 3 {
+		if _, err = c.Do(req); err == nil { // want "each later try sends no body"
+			return nil
+		}
+	}
+	return err
+}
+
+func GoodEmptyBuffer(c *http.Client) (err error) {
+	req, err := http.NewRequest("GET", "http://x", &bytes.Buffer{})
+	if err != nil {
+		return err
+	}
+	for range 3 {
+		if _, err = c.Do(req); err == nil {
+			return nil
+		}
+	}
+	return err
+}
+
+func GoodRefill(c *http.Client, items []string) {
+	var buf bytes.Buffer
+	for _, item := range items {
+		buf.Reset()
+		buf.WriteString(item)
+		req, err := http.NewRequest("POST", "http://x", &buf)
+		if err != nil {
+			return
+		}
+		c.Do(req)
+	}
+}
+
+func send(c *http.Client, req *http.Request) (resp *http.Response, err error) {
+	req = req.WithContext(context.Background())
+	for range 3 {
+		if resp, err = c.Do(req); err == nil { // want "each later try sends no body"
+			return resp, nil
+		}
+	}
+	return nil, err
+}
+
+func Post(c *http.Client, data []byte) (*http.Response, error) {
+	req, err := http.NewRequest("POST", "http://x", bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	return send(c, req)
+}
+
+func fetch(c *http.Client, req *http.Request) (resp *http.Response, err error) {
+	for range 3 {
+		if resp, err = c.Do(req); err == nil {
+			return resp, nil
+		}
+	}
+	return nil, err
+}
+
+func Get(c *http.Client) (*http.Response, error) {
+	req, err := http.NewRequest("GET", "http://x", nil)
+	if err != nil {
+		return nil, err
+	}
+	return fetch(c, req)
+}
+
+func request(c *http.Client, method string, body io.Reader) (err error) {
+	req, err := http.NewRequest(method, "http://x", body)
+	if err != nil {
+		return err
+	}
+	for range 3 {
+		if _, err = c.Do(req); err == nil { // want "each later try sends no body"
+			return nil
+		}
+	}
+	return err
+}
+
+func Put(c *http.Client, data string) error { return request(c, "PUT", strings.NewReader(data)) }
+
+func Delete(c *http.Client) error { return request(c, "DELETE", nil) }
+
+func rewound(c *http.Client, body io.Reader) (err error) {
+	req, err := http.NewRequest("POST", "http://x", body)
+	if err != nil {
+		return err
+	}
+	for range 3 {
+		if _, err = c.Do(req); err == nil {
+			return nil
+		}
+		if s, ok := body.(io.Seeker); ok {
+			s.Seek(0, io.SeekStart)
+		}
+	}
+	return err
+}
+
+func Patch(c *http.Client, data string) error { return rewound(c, strings.NewReader(data)) }
 `)
 }
 

@@ -25,8 +25,9 @@ import (
 
 // oneTimeUse is a call that uses up an object.
 type oneTimeUse struct {
-	call *ssa.Call
-	made *ssa.Call // the call that makes the object
+	call   *ssa.Call
+	object ssa.Value
+	made   *ssa.Call // the call that makes the object, maybe in a caller of the function
 	// request is true for an HTTP request, and false for a command.
 	request bool
 }
@@ -44,20 +45,20 @@ func (c *checker) checkFailedRetries() {
 			}
 			for _, instr := range b.Instrs {
 				if call, ok := instr.(*ssa.Call); ok {
-					if use, ok := oneTimeUseOf(call); ok {
+					if use, ok := c.oneTimeUseOf(call); ok {
 						uses = append(uses, use)
 					}
 				}
 			}
 		}
 		for _, again := range uses {
-			if again.made.Parent() != fn {
+			if again.object.Parent() != fn {
 				if retry := c.retryOf(fn); retry != nil {
 					c.reportFailedRetry(fn, again, again, retry.Pos())
 				}
 				continue
 			}
-			i := slices.IndexFunc(uses, func(first oneTimeUse) bool { return first.made == again.made && first.leadsTo(again) })
+			i := slices.IndexFunc(uses, func(first oneTimeUse) bool { return first.object == again.object && first.leadsTo(again) })
 			if i >= 0 {
 				c.reportFailedRetry(fn, uses[i], again, token.NoPos)
 			}
@@ -68,7 +69,7 @@ func (c *checker) checkFailedRetries() {
 // startsCommand holds the methods of exec.Cmd that start the command.
 var startsCommand = []string{"Run", "Start", "Output", "CombinedOutput"}
 
-func oneTimeUseOf(call *ssa.Call) (oneTimeUse, bool) {
+func (c *checker) oneTimeUseOf(call *ssa.Call) (oneTimeUse, bool) {
 	name, on := methodCall(&call.Call)
 	if on == nil {
 		return oneTimeUse{}, false
@@ -79,7 +80,7 @@ func oneTimeUseOf(call *ssa.Call) (oneTimeUse, bool) {
 			return oneTimeUse{}, false
 		}
 		maker := made.Call.StaticCallee().String()
-		return oneTimeUse{call: call, made: made}, maker == "os/exec.Command" || maker == "os/exec.CommandContext"
+		return oneTimeUse{call: call, object: made, made: made}, maker == "os/exec.Command" || maker == "os/exec.CommandContext"
 	}
 	sent := call.Call.Args
 	if !call.Call.IsInvoke() {
@@ -88,22 +89,135 @@ func oneTimeUseOf(call *ssa.Call) (oneTimeUse, bool) {
 	if name != "Do" || len(sent) != 1 || typeName(sent[0].Type()) != "net/http.Request" || call.Call.Signature().Results().Len() != 2 {
 		return oneTimeUse{}, false
 	}
-	first, ok := engine.Origin(sent[0]).(*ssa.Extract)
-	if !ok || first.Index != 0 {
+	request := sentRequest(sent[0])
+	made := c.requestWithBody(request, call)
+	if made == nil || getsBody(call.Parent(), request, map[ssa.Value]bool{}) || getsBody(request.Parent(), request, map[ssa.Value]bool{}) {
 		return oneTimeUse{}, false
 	}
-	made, ok := first.Tuple.(*ssa.Call)
-	if !ok || made.Call.StaticCallee() == nil {
-		return oneTimeUse{}, false
+	return oneTimeUse{call, request, made, true}, true
+}
+
+// sentRequest follows a request to the one from which it has its body.
+func sentRequest(v ssa.Value) ssa.Value {
+	for {
+		v = engine.Origin(v)
+		call, ok := v.(*ssa.Call)
+		if !ok || call.Call.StaticCallee() == nil {
+			return v
+		}
+		if name := call.Call.StaticCallee().String(); name != "(*net/http.Request).WithContext" && name != "(*net/http.Request).Clone" {
+			return v
+		}
+		v = call.Call.Args[0]
 	}
-	i, ok := map[string]int{"net/http.NewRequest": 2, "net/http.NewRequestWithContext": 3}[made.Call.StaticCallee().String()]
-	if !ok {
-		return oneTimeUse{}, false
+}
+
+// requestWithBody returns the call that makes the request, if the request has a body that send reads to its end. If the
+// request is a parameter, a caller in the package makes it. Otherwise, the result is nil.
+func (c *checker) requestWithBody(request ssa.Value, send *ssa.Call) *ssa.Call {
+	switch x := request.(type) {
+	case *ssa.Extract:
+		made, ok := x.Tuple.(*ssa.Call)
+		if !ok || made.Call.StaticCallee() == nil {
+			return nil
+		}
+		i, ok := map[string]int{"net/http.NewRequest": 2, "net/http.NewRequestWithContext": 3}[made.Call.StaticCallee().String()]
+		if ok && c.hasData(made.Call.Args[i], made, send) {
+			return made
+		}
+	case *ssa.Parameter:
+		for _, given := range c.argumentsOf(x) {
+			if made, ok := sentRequest(given).(*ssa.Extract); ok {
+				if call := c.requestWithBody(made, nil); call != nil {
+					return call
+				}
+			}
+		}
 	}
-	if body, ok := streamOf(made.Call.Args[i]); !ok || body.body || getsBody(call.Parent(), first, map[ssa.Value]bool{}) || getsBody(made.Parent(), first, map[ssa.Value]bool{}) {
-		return oneTimeUse{}, false
+	return nil
+}
+
+// argumentsOf returns the values that the calls in the package give to p.
+func (c *checker) argumentsOf(p *ssa.Parameter) (args []ssa.Value) {
+	i := slices.Index(p.Parent().Params, p)
+	for _, use := range c.findCallers()[p.Parent()] {
+		if call, ok := use.(ssa.CallInstruction); ok && call.Common().Value == p.Parent() && i < len(call.Common().Args) {
+			args = append(args, call.Common().Args[i])
+		}
 	}
-	return oneTimeUse{call, made, true}, true
+	return args
+}
+
+// hasData reports whether the body of the request from made reads data in memory. If the function sends the request with
+// send, it is false if the code also uses the reader between two calls of send, because such code can fill the reader
+// again, or go back to its start.
+func (c *checker) hasData(body ssa.Value, made, send *ssa.Call) bool {
+	body = madeFrom(body)
+	if call, ok := body.(*ssa.Call); ok && call.Call.StaticCallee() != nil {
+		if name := call.Call.StaticCallee().String(); name == "io.NopCloser" || name == "io/ioutil.NopCloser" {
+			return c.hasData(call.Call.Args[0], made, send)
+		}
+	}
+	readers := []ssa.Value{body}
+	if phi, ok := body.(*ssa.Phi); ok { // for example, nil or a reader
+		readers = readers[:0]
+		for _, e := range phi.Edges {
+			readers = append(readers, madeFrom(e))
+		}
+	}
+	full := false
+	for _, reader := range readers {
+		if send != nil && usedAgain(reader, made, send) {
+			return false
+		}
+		switch x := reader.(type) {
+		case *ssa.Call:
+			full = full || inMemory(x)
+		case *ssa.Alloc: // var buf bytes.Buffer
+			full = full || typeName(x.Type()) == "bytes.Buffer" && isFilled(x)
+		case *ssa.Parameter:
+			full = full || slices.ContainsFunc(c.argumentsOf(x), func(given ssa.Value) bool {
+				call, ok := madeFrom(given).(*ssa.Call)
+				return ok && inMemory(call)
+			})
+		}
+	}
+	return full
+}
+
+// usedAgain reports whether the code can use the reader between two calls of send that send the request from made, or in
+// a function literal.
+func usedAgain(reader ssa.Value, made, send *ssa.Call) bool {
+	isMade := func(instr ssa.Instruction) bool { return instr == made }
+	seen := map[ssa.Value]bool{}
+	var used func(reader ssa.Value) bool
+	used = func(reader ssa.Value) bool {
+		if seen[reader] || reader.Referrers() == nil { // for example, nil
+			return false
+		}
+		seen[reader] = true
+		return slices.ContainsFunc(*reader.Referrers(), func(ref ssa.Instruction) bool {
+			switch x := ref.(type) {
+			case *ssa.MakeClosure:
+				return true
+			case *ssa.MakeInterface, *ssa.ChangeInterface, *ssa.Phi:
+				return used(x.(ssa.Value))
+			}
+			return ref != made && ref.Parent() == send.Parent() && engine.Reaches(send, ref, isMade, nil) && engine.Reaches(ref, send, isMade, nil)
+		})
+	}
+	return used(reader)
+}
+
+// isFilled reports whether the code uses the buffer for more than its request, for example to write to it.
+func isFilled(buffer *ssa.Alloc) bool {
+	uses := 0
+	for _, ref := range *buffer.Referrers() {
+		if _, ok := ref.(*ssa.DebugRef); !ok {
+			uses++
+		}
+	}
+	return uses > 1
 }
 
 // isReplaced reports whether code assigns a new value to the object that made gives a pointer to.
@@ -121,7 +235,7 @@ func getsBody(fn *ssa.Function, request ssa.Value, seen map[ssa.Value]bool) bool
 		return false
 	}
 	seen[request] = true
-	isRequest := func(v ssa.Value) bool { return engine.Origin(v) == request }
+	isRequest := func(v ssa.Value) bool { return sentRequest(v) == request }
 	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
 		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
 			switch x := instr.(type) {
