@@ -86,7 +86,7 @@ type checker struct {
 	reported map[reportKey]bool
 	findings []report.Finding
 
-	// misaligned holds the calls that atomic-align-32 found, by field.
+	// misaligned holds the calls that atomic-align-32 found, by struct.
 	misaligned map[string][]atomicUse
 }
 

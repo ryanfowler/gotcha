@@ -521,13 +521,6 @@
         "code": "r.dbMetrics = r.d.Metrics()",
         "why": "The write comes before the function starts the goroutines that use the field.",
         "wrong": true
-      },
-      {
-        "rule": "index-past-check",
-        "file": "internal/datatest/datatest.go",
-        "symbol": "DefineBatch",
-        "code": "if parts[1] == `<nil>` {",
-        "why": "DefineBatch reads the second field of a line, but it examined only that the line is not empty; a line with one word panics in this helper of the tests"
       }
     ]
   },

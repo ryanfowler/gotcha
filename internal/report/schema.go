@@ -82,6 +82,12 @@ const (
 	RuleUnclosedPipe         = "unclosed-pipe"
 	RuleDrainedReader        = "drained-reader"
 	RuleWaitBeforeReceive    = "wait-before-receive"
+	RuleStuckFlag            = "stuck-flag"
+	RuleUnreleasedSlot       = "unreleased-slot"
+	RuleNilMapWrite          = "nil-map-write"
+	RuleUncheckedWalkError   = "unchecked-walk-error"
+	RuleFailedRetry          = "failed-retry"
+	RuleNilResultUse         = "nil-result-use"
 	RuleWrappedErrorTest     = "wrapped-error-test"
 	RuleDurationProduct      = "duration-product"
 	RuleUncheckedSearch      = "unchecked-search"
@@ -404,7 +410,7 @@ var Rules = []RuleInfo{
 		"Go evaluates the second part of a && b only if a is true, and the second part of a || b only if a is false. Thus user == nil && user.Name == \"\" reads the name only if the user is nil, and then panics. The operator is probably wrong, or the comparison.", OnRequest},
 	{RuleIndexPastCheck, ModuleLeaks, SeverityError,
 		"Index that is not less than the examined length",
-		"The index of the last element is one less than the length. After a check that a list has at least 2 elements, the largest correct index is 1. A larger index panics for the shortest list that passes the check.", OnRequest},
+		"The index of the last element is one less than the length. After a check that a list has at least 2 elements, the largest correct index is 1. A larger index panics for the shortest list that passes the check.", ByDefault},
 	{RuleUncheckedSearch, ModuleLeaks, SeverityError,
 		"Slice expression with the result of a search that can fail",
 		"Functions such as strings.Index give -1 if they find nothing. A slice expression with a limit of -1 panics. Thus an input without the separator stops the program.", OnRequest},
@@ -414,6 +420,24 @@ var Rules = []RuleInfo{
 	{RuleWrappedErrorTest, ModuleLeaks, SeverityError,
 		"Test that does not find a wrapped error",
 		"os.IsNotExist, the operator ==, and a type assertion examine only the outer error. If the called function always puts the error inside a new one, for example with fmt.Errorf, the test never succeeds. The code for this error then never runs.", OnRequest},
+	{RuleNilResultUse, ModuleLeaks, SeverityError,
+		"Result that the code uses although it can be nil without an error",
+		"The function gives nil and no error if it finds nothing. The code examines only the error, and then uses the nil result, so it panics. Examine if the result is nil. If each caller needs the value, let the function give an error instead.", OnRequest},
+	{RuleFailedRetry, ModuleLeaks, SeverityError,
+		"Retry that always fails",
+		"An exec.Cmd can start only one time, and an HTTP request can send its body only one time. A loop that uses the same object again after a failure thus never succeeds: the command gives \"exec: already started\", and the request goes out without its body. Make a new command or a new request for each try.", OnRequest},
+	{RuleUncheckedWalkError, ModuleLeaks, SeverityError,
+		"Use of the file information of filepath.Walk before a check of the error",
+		"If filepath.Walk cannot examine a file, it calls the function with an error and with nil for the file information. This occurs if the top directory does not exist, and also if a different program removes a file during the walk. A function that ignores the error then panics. Return the error before you use the file information.", OnRequest},
+	{RuleNilMapWrite, ModuleLeaks, SeverityError,
+		"Write to a map that no code makes",
+		"A write to a nil map panics. No code in the package assigns this field or variable, so the map is always nil. Make the map in the constructor, or before the first write.", OnRequest},
+	{RuleUnreleasedSlot, ModuleLeaks, SeverityError,
+		"Slot of a semaphore that a return path does not release",
+		"A channel with a buffer, or a semaphore.Weighted, limits the number of operations at the same time. A return path that keeps the slot decreases this limit each time it runs. After some failures there are no more slots, and each caller waits forever. Release the slot in a defer statement directly after the code gets it.", OnRequest},
+	{RuleStuckFlag, ModuleLeaks, SeverityError,
+		"Busy flag that stays set after a failure",
+		"The function sets a flag so that the operation runs only one time at once, and clears the flag at the end. A return after a failure does not clear it. All later calls then find that the operation still runs, and do nothing until the program starts again. Clear the flag in a defer statement directly after the code sets it.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},

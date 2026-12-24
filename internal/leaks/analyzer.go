@@ -66,6 +66,12 @@
 //   - unchecked-search: a slice expression with the result of a search that can find nothing;
 //   - duration-product: a duration with a unit that the code multiplies by a unit;
 //   - wrapped-error-test: a test of an error that does not find the error inside a different error;
+//   - nil-result-use: use of a result that is nil although there is no error;
+//   - failed-retry: second use of a command or a request that works only one time;
+//   - unchecked-walk-error: function for filepath.Walk that uses the file information before it examines the error;
+//   - nil-map-write: write to a map that no code makes;
+//   - unreleased-slot: return without a release of the slot of a semaphore;
+//   - stuck-flag: return after a failure that keeps a busy flag set;
 //   - outside-transaction: code writes to a database, and does not use its open transaction;
 //   - defer-in-loop: a defer statement inside an unbounded loop (for {},
 //     for range chan, for rows.Next(), for sc.Scan(), or for ctx.Err() == nil)
@@ -181,15 +187,22 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"unchecked-search: a slice expression with the result of a search that can find nothing.\n" +
 			"duration-product: a duration with a unit that the code multiplies by a unit.\n" +
 			"wrapped-error-test: a test of an error that does not find the error inside a different error.\n" +
+			"nil-result-use: use of a result that is nil although there is no error.\n" +
+			"failed-retry: second use of a command or a request that works only one time.\n" +
+			"unchecked-walk-error: function for filepath.Walk that uses the file information before it examines the error.\n" +
+			"nil-map-write: write to a map that no code makes.\n" +
+			"unreleased-slot: return without a release of the slot of a semaphore.\n" +
+			"stuck-flag: return after a failure that keeps a busy flag set.\n" +
 			"outside-transaction: code writes to a database, and does not use its open transaction.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
-		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer, NilErrorAnalyzer, ContextAnalyzer},
+		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer, NilErrorAnalyzer, NilResultAnalyzer, ContextAnalyzer},
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {
 			c := newChecker(pass, cfg)
 			c.helpers, c.helpersFound = pass.ResultOf[HelperAnalyzer].(helpers), true
 			c.failures = pass.ResultOf[FailureAnalyzer].(failures)
 			c.nilErrors = pass.ResultOf[NilErrorAnalyzer].(nilErrors)
+			c.nilResults = pass.ResultOf[NilResultAnalyzer].(nilResults)
 			c.needsContext = pass.ResultOf[ContextAnalyzer].(contextNeeds)
 			if cfg.MarkFile != nil {
 				for _, file := range pass.Files {
@@ -361,6 +374,24 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			if cfg.enabled(report.RuleWrappedErrorTest) {
 				c.checkWrappedErrors()
 			}
+			if cfg.enabled(report.RuleNilResultUse) {
+				c.checkNilResults()
+			}
+			if cfg.enabled(report.RuleFailedRetry) {
+				c.checkFailedRetries()
+			}
+			if cfg.enabled(report.RuleUncheckedWalkError) {
+				c.checkWalkErrors()
+			}
+			if cfg.enabled(report.RuleNilMapWrite) {
+				c.checkNilMapWrites()
+			}
+			if cfg.enabled(report.RuleUnreleasedSlot) {
+				c.checkSlots()
+			}
+			if cfg.enabled(report.RuleStuckFlag) {
+				c.checkStuckFlags()
+			}
 			if cfg.enabled(report.RuleOutsideTransaction) {
 				c.checkTransactions()
 			}
@@ -386,6 +417,7 @@ type checker struct {
 	newFolders   map[*types.Var]bool // see isNewFolder
 	failures     failures
 	nilErrors    nilErrors
+	nilResults   nilResults
 	needsContext contextNeeds
 	replies      map[*ssa.Function]reply // see helperReply
 	findings     []report.Finding
