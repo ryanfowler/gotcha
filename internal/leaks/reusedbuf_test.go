@@ -13,6 +13,7 @@ func TestReusedBuffer(t *testing.T) {
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"io"
 	"net"
 	"sync"
@@ -44,7 +45,7 @@ func BadRead(conn net.Conn, ch chan []byte) error {
 		if err != nil {
 			return err
 		}
-		ch <- buf[:n] // want "the read at p.go:33 changes this memory"
+		ch <- buf[:n] // want "the read at p.go:34 changes this memory"
 	}
 }
 
@@ -111,6 +112,66 @@ func BadMap(r io.Reader) map[string][]byte {
 		m[s.Text()] = s.Bytes() // want "the map gets a slice"
 	}
 	return m
+}
+
+func BadClosure(ctx context.Context, conn net.Conn) {
+	buf := make([]byte, 1024)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+		n, err := conn.Read(buf)
+		if err != nil {
+			return
+		}
+		data := buf[:n]
+		go func() { handle(data) }() // want "the new goroutine gets a slice"
+	}
+}
+
+func BadUnnamed(r io.Reader, size int, chs []chan []byte) {
+	buf := make([]byte, size)
+	for i := range chs {
+		if _, err := io.ReadFull(r, buf); err != nil {
+			return
+		}
+		chs[i] <- buf // want "the receiver gets a slice"
+	}
+}
+
+func BadSlice(r *bufio.Reader, ch chan []byte) error {
+	for {
+		line, err := r.ReadSlice('\n')
+		if err != nil {
+			return err
+		}
+		if rest, ok := bytes.CutPrefix(line, []byte("#")); ok {
+			ch <- rest // want "the receiver of ch gets a slice"
+		}
+	}
+}
+
+func GoodReset(r io.Reader, s *store) {
+	lines := bufio.NewScanner(r)
+	for lines.Scan() {
+		s.lines = append(s.lines, lines.Bytes())
+		handle(s.lines[0])
+		s.lines = nil
+	}
+}
+
+type keys struct{}
+
+func (keys) Read(key []byte) ([]byte, error) { return nil, nil }
+
+func GoodKey(k keys, size int, ch chan []byte) {
+	key := make([]byte, size)
+	for {
+		ch <- key
+		k.Read(key)
+	}
 }
 
 func GoodClone(r io.Reader) (lines [][]byte) {

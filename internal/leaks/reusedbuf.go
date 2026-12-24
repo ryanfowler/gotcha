@@ -23,11 +23,11 @@ import (
 
 var (
 	// fillsArgument matches the functions that read data into a slice of bytes.
-	fillsArgument = regexp.MustCompile(`^(\(.*\)\.(Read|ReadFrom|ReadFromIP|ReadFromUDP|ReadFromUDPAddrPort|ReadFromUnix|ReadMsgUDP|ReadMsgUDPAddrPort)|io\.(ReadFull|ReadAtLeast))$`)
+	fillsArgument = regexp.MustCompile(`^(\(.*\)\.(Read|ReadAt|ReadFrom|ReadFromIP|ReadFromUDP|ReadFromUDPAddrPort|ReadFromUnix|ReadMsgUDP|ReadMsgUDPAddrPort)|io\.(ReadFull|ReadAtLeast))$`)
 	// givesBuffer matches the methods that give a slice of the internal buffer of a reader.
 	givesBuffer = regexp.MustCompile(`^\(\*bufio\.(Scanner\)\.Bytes|Reader\)\.(ReadSlice|ReadLine|Peek))$`)
 	// changesBuffer matches the methods that change the internal buffer of a reader.
-	changesBuffer = regexp.MustCompile(`^\(\*bufio\.(Scanner\)\.Scan|Reader\)\.(Read|ReadByte|ReadBytes|ReadLine|ReadRune|ReadSlice|ReadString))$`)
+	changesBuffer = regexp.MustCompile(`^\(\*bufio\.(Scanner\)\.Scan|Reader\)\.(Read|ReadByte|ReadBytes|ReadLine|ReadRune|ReadSlice|ReadString|Peek|Discard|WriteTo))$`)
 	// givesPart matches the functions that give a part of their first argument.
 	givesPart = regexp.MustCompile(`^bytes\.(Trim\w*|CutPrefix|CutSuffix)$`)
 )
@@ -73,7 +73,7 @@ func (c *checker) checkReusedBuffer(fn *ssa.Function, read *ssa.Call) {
 			method := calleeOf(&call.Call)
 			return method != nil && changesBuffer.MatchString(method.FullName()) && engine.Origin(call.Call.Args[0]) == reader
 		}
-	case fillsArgument.MatchString(name):
+	case fillsArgument.MatchString(name) && givesCount(callee):
 		buffer := bufferOf(&read.Call)
 		if buffer == nil {
 			return
@@ -94,6 +94,13 @@ func (c *checker) checkReusedBuffer(fn *ssa.Function, read *ssa.Call) {
 			}
 		}
 	}
+}
+
+// givesCount reports whether the first result is a number, as for each function that fills a slice. A different method
+// Read can use its argument as a key.
+func givesCount(fn *types.Func) bool {
+	results := fn.Signature().Results()
+	return results.Len() > 1 && types.Identical(results.At(0).Type(), types.Typ[types.Int])
 }
 
 // bufferOf returns the memory that the read fills from its start: a slice or an array that the function makes. It
@@ -172,30 +179,37 @@ func (c *checker) keepersOf(v ssa.Value, depth int) (keepers []keeper) {
 	if depth > 6 {
 		return nil
 	}
+	is := func(other ssa.Value) bool { return engine.Origin(other) == engine.Origin(v) }
 	for _, use := range usesOfObject(v) {
 		switch x := use.(type) {
+		case *ssa.MakeClosure:
+			for _, ref := range *x.Referrers() {
+				if start, ok := ref.(*ssa.Go); ok && start.Call.Value == x {
+					keepers = append(keepers, keeper{start, "the new goroutine"})
+				}
+			}
 		case *ssa.Send:
-			if x.X == v {
-				keepers = append(keepers, keeper{x, "the receiver of " + channelName(x.Chan)})
+			if is(x.X) {
+				keepers = append(keepers, keeper{x, readerOfChannel(x.Chan)})
 			}
 		case *ssa.Select:
 			for _, state := range x.States {
-				if state.Send == v {
-					keepers = append(keepers, keeper{x, "the receiver of " + channelName(state.Chan)})
+				if state.Send != nil && is(state.Send) {
+					keepers = append(keepers, keeper{x, readerOfChannel(state.Chan)})
 				}
 			}
 		case *ssa.MapUpdate:
-			if x.Value == v {
+			if is(x.Value) {
 				keepers = append(keepers, keeper{x, "the map"})
 			}
 		case *ssa.Go:
-			if slices.Contains(x.Call.Args, v) {
+			if slices.ContainsFunc(x.Call.Args, is) {
 				keepers = append(keepers, keeper{x, "the new goroutine"})
 			}
 		case *ssa.Slice, *ssa.ChangeType:
 			keepers = append(keepers, c.keepersOf(x.(ssa.Value), depth+1)...)
 		case *ssa.Call:
-			if callee := calleeOf(&x.Call); callee != nil && givesPart.MatchString(callee.FullName()) && x.Call.Args[0] == v {
+			if callee := calleeOf(&x.Call); callee != nil && givesPart.MatchString(callee.FullName()) && is(x.Call.Args[0]) {
 				if callee.Signature().Results().Len() == 1 {
 					keepers = append(keepers, c.keepersOf(x, depth+1)...)
 				} else {
@@ -203,16 +217,24 @@ func (c *checker) keepersOf(v ssa.Value, depth int) (keepers []keeper) {
 						keepers = append(keepers, c.keepersOf(part, depth+1)...)
 					}
 				}
-			} else if isBuiltin(&x.Call, "append") && len(x.Call.Args) == 2 && x.Call.Args[1] == v && !isBytes(v.Type()) && accumulates(x) {
+			} else if isBuiltin(&x.Call, "append") && len(x.Call.Args) == 2 && is(x.Call.Args[1]) && !isBytes(v.Type()) && accumulates(x) {
 				keepers = append(keepers, keeper{x, "the list"}) // v is the list of the new elements
 			}
 		case *ssa.Store:
-			if x.Val == v {
+			if is(x.Val) {
 				keepers = append(keepers, c.keepersOfStore(x, depth)...)
 			}
 		}
 	}
 	return keepers
+}
+
+// readerOfChannel names the code that receives from ch.
+func readerOfChannel(ch ssa.Value) string {
+	if name := channelName(ch); name != "" {
+		return "the receiver of " + name
+	}
+	return "the receiver"
 }
 
 // keepersOfStore returns the instructions that give the local object to other code in which store puts a slice: a
@@ -239,7 +261,7 @@ func (c *checker) keepersOfStore(store *ssa.Store, depth int) (keepers []keeper)
 }
 
 // accumulates reports whether the list that the append gives is also the list to which a later append adds its
-// elements.
+// elements. The code between them can give the variable a new list.
 func accumulates(call *ssa.Call) bool {
 	list := call.Call.Args[0]
 	seen := map[ssa.Value]bool{}
@@ -261,11 +283,10 @@ func accumulates(call *ssa.Call) bool {
 				if !ok || x.Val != v || x.Addr != load.X && !sameVariable(x.Addr, load.X) {
 					return false
 				}
-				made, _ := x.Addr.(ssa.Instruction)
-				if _, ok := made.(*ssa.Alloc); !ok {
-					return true
-				}
-				return engine.Reaches(x, load, func(instr ssa.Instruction) bool { return instr == made }, nil)
+				return engine.Reaches(x, load, func(instr ssa.Instruction) bool {
+					other, ok := instr.(*ssa.Store)
+					return ok && (other.Addr == x.Addr || sameVariable(other.Addr, x.Addr)) || instr == creationOf(x.Addr)
+				}, nil)
 			}
 			return false
 		})
@@ -273,15 +294,24 @@ func accumulates(call *ssa.Call) bool {
 	return leads(call)
 }
 
+// creationOf returns the instruction that makes the local variable with the given address, or nil.
+func creationOf(addr ssa.Value) ssa.Instruction {
+	if made, ok := addr.(*ssa.Alloc); ok {
+		return made
+	}
+	return nil
+}
+
 // nextRead returns the read that can run after the instruction at, or nil. A receive operation or a call of Wait between
-// them can wait until the other code does not use the data any more.
+// them can wait until the other code does not use the data any more. A select statement with a default case, and a
+// receive from a context, do not wait for this.
 func nextRead(at, birth ssa.Instruction, next func(ssa.Instruction) bool) ssa.Instruction {
 	waits := func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.UnOp:
-			return x.Op == token.ARROW
+			return x.Op == token.ARROW && contextOfDone(x.X) == nil
 		case *ssa.Select:
-			return slices.ContainsFunc(x.States, func(s *ssa.SelectState) bool { return s.Dir == types.RecvOnly })
+			return x.Blocking && slices.ContainsFunc(x.States, func(s *ssa.SelectState) bool { return s.Dir == types.RecvOnly && contextOfDone(s.Chan) == nil })
 		case *ssa.Call:
 			callee := calleeOf(&x.Call)
 			return callee != nil && callee.Name() == "Wait"

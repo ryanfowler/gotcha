@@ -76,6 +76,10 @@ func GoodQueryRead(req *http.Request) url.Values {
 	return q
 }
 
+func BadQueryMap(u *url.URL) {
+	u.Query()["page"] = []string{"2"} // want "only this map changes"
+}
+
 func BadTime(t time.Time) time.Time {
 	t.Add(time.Hour) // want "no code uses the result of Add"
 	return t

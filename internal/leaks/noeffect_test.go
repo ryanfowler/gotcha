@@ -41,6 +41,10 @@ func GoodSame() bool {
 	return load(want) == want
 }
 
+func BadValue(err error) map[string]any {
+	return map[string]any{"gone": err == errors.New("not found")} // want "New makes a new error"
+}
+
 func GoodPrint(err error) { fmt.Println(err == errors.New("a")) }
 
 func GoodText(err error) bool { return err.Error() == errors.New("a").Error() }

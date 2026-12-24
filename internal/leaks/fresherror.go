@@ -69,12 +69,39 @@ func comparedWithNew(instr ssa.Instruction) *ssa.Call {
 // decides reports whether the code uses the result v, and not only to print it.
 func decides(v ssa.Value) bool {
 	return v.Referrers() != nil && slices.ContainsFunc(*v.Referrers(), func(use ssa.Instruction) bool {
-		switch use.(type) {
-		case *ssa.MakeInterface, *ssa.DebugRef:
-			return false
+		if text, ok := use.(*ssa.MakeInterface); ok {
+			return !isPrinted(text)
 		}
-		return true
+		_, debug := use.(*ssa.DebugRef)
+		return !debug
 	})
+}
+
+// isPrinted reports whether v is an argument for the variable parameters of a function of the package fmt.
+func isPrinted(v ssa.Value) bool {
+	for _, use := range *v.Referrers() {
+		store, ok := use.(*ssa.Store)
+		if !ok {
+			continue
+		}
+		element, ok := store.Addr.(*ssa.IndexAddr)
+		if !ok {
+			continue
+		}
+		for _, use := range usesOfObject(element.X) {
+			list, ok := use.(*ssa.Slice)
+			if !ok {
+				continue
+			}
+			for _, use := range *list.Referrers() {
+				if call, ok := use.(*ssa.Call); ok {
+					callee := calleeOf(&call.Call)
+					return callee != nil && callee.Pkg() != nil && callee.Pkg().Path() == "fmt"
+				}
+			}
+		}
+	}
+	return false
 }
 
 // hasIsMethod reports whether the error has a known type with a method Is. This method can compare the text.
