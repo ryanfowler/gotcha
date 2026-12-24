@@ -1,0 +1,133 @@
+package leaks
+
+import (
+	"go/constant"
+	"regexp"
+	"strings"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+var (
+	countsRows = regexp.MustCompile(`^\(\*(gorm\.io|github\.com/jinzhu)/gorm\.DB\)\.Count$`)
+	// copiesQuery matches the methods that give a copy of the query, so that later conditions do not change the original.
+	copiesQuery = regexp.MustCompile(`^\(\*gorm\.io/gorm\.DB\)\.(Session|WithContext|Debug|Begin)$`)
+)
+
+const gormV2 = "(*gorm.io/gorm.DB)."
+
+// checkCounts reports the counts of gorm that run with the offset of a page:
+//
+//	db.Offset(offset).Limit(10).Find(&users).Count(&total)
+//
+//	q := db.Model(&User{}).Where("active = ?", true)
+//	q.Offset(offset).Limit(10).Find(&users) // changes q in gorm v2
+//	q.Count(&total)
+//
+// The database gives one row for a count, and the offset skips it.
+func (c *checker) checkCounts() {
+	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
+		if !countsRows.MatchString(name) {
+			return
+		}
+		offset := offsetBefore(call.Call.Args[0], call, strings.HasPrefix(name, gormV2), make(map[ssa.Value]bool))
+		if offset == nil || anyInstr(fn, func(instr ssa.Instruction) bool {
+			return removesOffset(instr) && canFollow(offset, instr) && canFollow(instr, call)
+		}) {
+			return
+		}
+		c.emit(fn, report.RuleCountAfterOffset, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+			"the count is wrong on each page after the first page",
+			"the count keeps the offset from "+c.at(offset.Pos())+", which skips the only row of the result, so the total is wrong on each page after the first page; call Count before Offset",
+			[]report.Evidence{
+				{Pos: offset.Pos(), Label: "the query gets the offset here"},
+				{Pos: call.Pos(), Label: "the count runs with this offset", Kind: report.StepConflict},
+			})
+	})
+}
+
+// offsetBefore returns the call that gives an offset to the query db before the call count, or nil if there is none.
+// If shared is true, a different use of the same query can also give the offset.
+func offsetBefore(db ssa.Value, count *ssa.Call, shared bool, seen map[ssa.Value]bool) *ssa.Call {
+	db = engine.Origin(db)
+	if seen[db] {
+		return nil
+	}
+	seen[db] = true
+	if phi, ok := db.(*ssa.Phi); ok {
+		if offset := offsetFrom(phi, count, shared, 0); offset != nil {
+			return offset
+		}
+		for _, edge := range phi.Edges {
+			if offset := offsetBefore(edge, count, shared, seen); offset != nil {
+				return offset
+			}
+		}
+		return nil
+	}
+	call, ok := db.(*ssa.Call)
+	if !ok || !callsGorm.MatchString(calleeName(call)) {
+		return nil
+	}
+	name := calleeName(call)
+	switch name[strings.LastIndex(name, ".")+1:] {
+	case "Offset":
+		if skipsRows(call) {
+			return call
+		}
+		return nil
+	case "Group", "Raw": // the count then has a different meaning
+		return nil
+	}
+	if copiesQuery.MatchString(name) {
+		shared = false
+	}
+	if offset := offsetFrom(call, count, shared, 0); offset != nil {
+		return offset
+	}
+	return offsetBefore(call.Call.Args[0], count, shared, seen)
+}
+
+// offsetFrom returns a call before count that gives an offset to the query db in a different statement:
+//
+//	q.Order("id").Offset(offset).Find(&users)
+func offsetFrom(db ssa.Value, count *ssa.Call, shared bool, depth int) *ssa.Call {
+	if !shared || depth == engine.MaxSteps {
+		return nil
+	}
+	made, _ := db.(ssa.Instruction)
+	for _, ref := range *db.Referrers() {
+		call, ok := ref.(*ssa.Call)
+		if !ok || !callsGorm.MatchString(calleeName(call)) || copiesQuery.MatchString(calleeName(call)) || call.Call.Args[0] != db {
+			continue
+		}
+		if !engine.Reaches(call, count, func(instr ssa.Instruction) bool { return instr == made }, nil) {
+			continue
+		}
+		if strings.HasSuffix(calleeName(call), ".Offset") {
+			if skipsRows(call) {
+				return call
+			}
+			continue
+		}
+		if offset := offsetFrom(call, count, shared, depth+1); offset != nil {
+			return offset
+		}
+	}
+	return nil
+}
+
+// skipsRows reports whether a call of Offset can skip a row: its argument is not a constant that is 0 or less.
+func skipsRows(call *ssa.Call) bool {
+	rows, ok := argsOf(&call.Call)[1].(*ssa.Const)
+	return !ok || rows.Value != nil && rows.Value.Kind() == constant.Int && constant.Sign(rows.Value) > 0
+}
+
+// removesOffset reports whether instr is a call such as db.Offset(-1).
+func removesOffset(instr ssa.Instruction) bool {
+	call, ok := instr.(*ssa.Call)
+	return ok && callsGorm.MatchString(calleeName(call)) && strings.HasSuffix(calleeName(call), ".Offset") && !skipsRows(call)
+}

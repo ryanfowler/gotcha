@@ -284,6 +284,7 @@ var ruleImpacts = map[string]ruleImpact{
 	RuleZeroField:              {ConsequenceWrong, "The row has a different value in this field.", "The code needs this field, and does not only show the default value."},
 	RuleRequestInSQL:           {ConsequenceWrong, "A client sends a text that contains SQL.", "No other code examines the text of the request first."},
 	RuleRequestInPath:          {ConsequenceWrong, "A client sends a text that contains `../`.", "No other code examines the text of the request first."},
+	RuleCountAfterOffset:       {ConsequenceWrong, "The offset is not 0, as on the second page.", "The offset is always 0."},
 	RuleBusyWait:               {ConsequenceLeak, "No other goroutine changed the state yet.", "The code does not want to wait without a pause, as a spin lock does."},
 	RuleOutsideTransaction:     {ConsequenceWrong, "The transaction rolls back after the write, or has a lock that the write needs.", "The write is a part of the work of the transaction."},
 	RuleDeferInLoop:            {ConsequenceLeak, "The loop runs many times before the function returns.", "The loop runs many times."},

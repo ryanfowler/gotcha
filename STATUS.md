@@ -1325,6 +1325,9 @@ These rules of this work are opt-in:
 - `wildcard-credentials`: a CORS configuration allows each origin and also credentials. In gin projects of a code
   search it has 56 findings in 55 projects, and all are correct. The rule stays opt-in, because most of these projects
   send a token in the `Authorization` header. For them, the credentials header has no effect, and no request fails.
+- `count-after-offset`: a count of gorm keeps the offset of a page. A test with SQLite shows that the total is 0 from the
+  second page on in gorm v1.31.2, and that the count gives an error in version 1.9.16. In v2 this is also true for two
+  statements that use one query variable. The rule is silent after `Offset(-1)`, and for a query from `Session`.
 - `refused-command`: an `exec.Cmd` runs a second time, or `Output` runs after the code set `Stdout`. The reviewed
   projects have no finding. On 84 projects of a code search it has 1 finding, a real defect (dce-go).
 - `untrimmed-line`: the code compares a line from `ReadString('\n')` with a text without a newline, or converts it to a

@@ -109,6 +109,7 @@
 //   - ignored-zero-field: an update or a condition of gorm with a struct that has a zero value in a field, which gorm ignores;
 //   - request-in-sql: a text of a request inside an SQL statement, so that a client can change the statement;
 //   - request-in-path: a text of a request inside the path of a file, so that a client can leave the folder;
+//   - count-after-offset: a count of gorm that keeps the offset of the page, so that the total is wrong;
 //   - outside-transaction: code writes to a database, and does not use its open transaction;
 //   - defer-in-loop: a defer statement inside an unbounded loop (for {},
 //     for range chan, for rows.Next(), for sc.Scan(), or for ctx.Err() == nil)
@@ -267,6 +268,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"ignored-zero-field: an update or a condition of gorm with a struct that has a zero value in a field, which gorm ignores.\n" +
 			"request-in-sql: a text of a request inside an SQL statement, so that a client can change the statement.\n" +
 			"request-in-path: a text of a request inside the path of a file, so that a client can leave the folder.\n" +
+			"count-after-offset: a count of gorm that keeps the offset of the page, so that the total is wrong.\n" +
 			"outside-transaction: code writes to a database, and does not use its open transaction.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
 		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer, NilErrorAnalyzer, NilResultAnalyzer, ContextAnalyzer, EnvAnalyzer},
@@ -578,6 +580,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleRequestInPath) {
 				c.checkRequestPaths()
+			}
+			if cfg.enabled(report.RuleCountAfterOffset) {
+				c.checkCounts()
 			}
 			if cfg.enabled(report.RuleOutsideTransaction) {
 				c.checkTransactions()

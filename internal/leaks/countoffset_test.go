@@ -1,0 +1,123 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
+	"github.com/ryanfowler/gotcha/internal/leaks"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+func TestCountAfterOffset(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"gorm.io/gorm/gorm.go": `package gorm
+
+type DB struct{ Error error }
+
+type Session struct{}
+
+func (db *DB) Model(value any) *DB                 { return db }
+func (db *DB) Where(query any, args ...any) *DB    { return db }
+func (db *DB) Order(value any) *DB                 { return db }
+func (db *DB) Offset(offset int) *DB               { return db }
+func (db *DB) Limit(limit int) *DB                 { return db }
+func (db *DB) Find(dest any, conds ...any) *DB     { return db }
+func (db *DB) Count(count *int64) *DB              { return db }
+func (db *DB) Session(config *Session) *DB         { return db }
+`,
+		"github.com/jinzhu/gorm/gorm.go": `package gorm
+
+type DB struct{ Error error }
+
+func (db *DB) Model(value any) *DB               { return db }
+func (db *DB) Offset(offset any) *DB             { return db }
+func (db *DB) Find(dest any, conds ...any) *DB   { return db }
+func (db *DB) Count(count any) *DB               { return db }
+`,
+		"p/p.go": `package p
+
+import (
+	old "github.com/jinzhu/gorm"
+	"gorm.io/gorm"
+)
+
+type User struct{ ID int }
+
+func Bad(db *gorm.DB, offset int, name string) (users []User, total int64, err error) {
+	db.Limit(10).Offset(offset).Find(&users).Count(&total) // want "the count keeps the offset from p.go:11"
+
+	q := db.Model(&User{})
+	if name != "" {
+		q = q.Where("name = ?", name)
+	}
+	if err := q.Order("id").Offset(offset).Limit(10).Find(&users).Error; err != nil {
+		return nil, 0, err
+	}
+	err = q.Count(&total).Error // want "the count keeps the offset from p.go:17"
+
+	page := db.Model(&User{})
+	if offset > 0 {
+		page = page.Offset(offset)
+	}
+	page.Find(&users)
+	page.Count(&total) // want "the count keeps the offset from p.go:24"
+	return users, total, err
+}
+
+func BadOld(db *old.DB, offset int) (users []User, total int64) {
+	db.Offset(offset).Find(&users).Count(&total) // want "the count keeps the offset from p.go:32"
+	return users, total
+}
+
+func Good(db *gorm.DB, offset int) (users []User, total int64) {
+	q := db.Model(&User{}).Where("a = 1")
+	q.Count(&total)
+	q.Offset(offset).Find(&users)
+
+	db.Offset(offset).Find(&users)
+	db.Model(&User{}).Count(&total)
+
+	db.Offset(offset).Find(&users).Offset(-1).Count(&total)
+	db.Offset(0).Limit(10).Find(&users).Count(&total)
+
+	shared := db.Model(&User{}).Session(&gorm.Session{})
+	shared.Offset(offset).Find(&users)
+	shared.Count(&total)
+
+	reset := db.Model(&User{})
+	reset.Offset(offset).Find(&users)
+	reset.Offset(-1).Limit(-1)
+	reset.Count(&total)
+
+	either := db.Model(&User{})
+	if offset > 0 {
+		either.Offset(offset).Find(&users)
+	} else {
+		either.Count(&total)
+	}
+
+	for range 3 {
+		each := db.Model(&User{})
+		each.Count(&total)
+		each.Offset(offset).Find(&users)
+	}
+	return users, total
+}
+
+func GoodOld(db *old.DB, offset int) (users []User, total int64) {
+	q := db.Model(&User{}) // each method of version 1 gives a copy
+	q.Offset(offset).Find(&users)
+	q.Count(&total)
+	return users, total
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleCountAfterOffset: true}})
+	analyzertest.Run(t, dir, diagOnly(a), "p")
+}
