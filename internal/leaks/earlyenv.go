@@ -115,7 +115,8 @@ var EnvAnalyzer = &analysis.Analyzer{
 		}
 		e.examineInit(prog)
 		if e.early.Prepares != 0 || len(e.early.Reads) > 0 || len(e.early.Changes) > 0 {
-			pass.ExportPackageFact(&e.early)
+			early := e.early // a pointer into e would keep the code of the package in memory
+			pass.ExportPackageFact(&early)
 		}
 		return e, nil
 	},
