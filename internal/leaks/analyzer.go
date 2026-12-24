@@ -267,7 +267,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			c.failures = pass.ResultOf[FailureAnalyzer].(failures)
 			c.nilErrors = pass.ResultOf[NilErrorAnalyzer].(nilErrors)
 			c.nilResults = pass.ResultOf[NilResultAnalyzer].(nilResults)
-			c.needsContext = pass.ResultOf[ContextAnalyzer].(contextNeeds)
+			c.needsContext = pass.ResultOf[ContextAnalyzer].(*contextNeeds)
 			if cfg.MarkFile != nil {
 				for _, file := range pass.Files {
 					cfg.MarkFile(pass.Fset.Position(file.Pos()).Filename)
@@ -579,7 +579,7 @@ type checker struct {
 	failures      failures
 	nilErrors     nilErrors
 	nilResults    nilResults
-	needsContext  contextNeeds
+	needsContext  *contextNeeds
 	replies       map[*ssa.Function]reply   // see helperReply
 	initialValues map[*ssa.Global]ssa.Value // see initialValue
 	changedFlags  map[*ssa.Call]bool        // see changesFlag
