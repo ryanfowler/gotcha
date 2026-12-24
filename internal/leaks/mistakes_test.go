@@ -329,6 +329,15 @@ func GoodClock(t time.Time) (float64, int) {
 	return math.Round(float64(t.UnixMilli() / 1000)), int(math.Round(float64(t.Nanosecond() / 1000)))
 }
 
+func GoodRemainder(total int64, size int, count func(*int64)) float64 {
+	count(&total)
+	pages := math.Ceil(float64(int(total) / size))
+	if int(total)%size > 0 {
+		pages++
+	}
+	return pages
+}
+
 // GoodStep rounds a number to a multiple of 100.
 func GoodStep(n int, d time.Duration) (int, float64) {
 	return n / 100 * 100, math.Floor(float64(d / time.Second))

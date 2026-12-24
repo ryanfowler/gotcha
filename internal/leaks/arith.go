@@ -114,7 +114,8 @@ func isHundred(v ssa.Value) bool {
 	return ok && n.Value != nil && constant.Compare(n.Value, token.EQL, constant.MakeInt64(100))
 }
 
-// integerDivision returns the division of two integers that v is a conversion of, or nil.
+// integerDivision returns the division of two integers that v is a conversion of, or nil. If the code also uses the
+// remainder of the division, it does not lose the fraction.
 func integerDivision(v ssa.Value) *ssa.BinOp {
 	for {
 		switch x := v.(type) {
@@ -123,7 +124,7 @@ func integerDivision(v ssa.Value) *ssa.BinOp {
 		case *ssa.ChangeType:
 			v = x.X
 		case *ssa.BinOp:
-			if x.Op == token.QUO && isInteger(x.Type()) {
+			if x.Op == token.QUO && isInteger(x.Type()) && !usesRemainder(x) {
 				return x
 			}
 			return nil
@@ -131,6 +132,30 @@ func integerDivision(v ssa.Value) *ssa.BinOp {
 			return nil
 		}
 	}
+}
+
+// usesRemainder reports whether the function of div also computes the remainder for the same two numbers.
+func usesRemainder(div *ssa.BinOp) bool {
+	return slices.ContainsFunc(div.Parent().Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			rem, ok := instr.(*ssa.BinOp)
+			return ok && rem.Op == token.REM && sameNumber(rem.X, div.X) && sameNumber(rem.Y, div.Y)
+		})
+	})
+}
+
+// sameNumber reports whether a and b are the same constant, or come from the same value or variable.
+func sameNumber(a, b ssa.Value) bool {
+	a, b = unconverted(a), unconverted(b)
+	if a == b {
+		return true
+	}
+	if x, ok := a.(*ssa.Const); ok {
+		y, ok := b.(*ssa.Const)
+		return ok && x.Value != nil && y.Value != nil && constant.Compare(x.Value, token.EQL, y.Value)
+	}
+	path := pathOf(a)
+	return path != "" && path == pathOf(b)
 }
 
 func (c *checker) reportLostFraction(fn *ssa.Function, div *ssa.BinOp, use token.Pos, effect string) {
