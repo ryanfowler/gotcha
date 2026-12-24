@@ -324,6 +324,14 @@ func BadSetting(f *os.File, rows [][]string) {
 	}
 }
 
+// GoodForever fills the buffer again and again, so each line leaves it.
+func GoodForever(line string) {
+	w := bufio.NewWriter(os.Stdout)
+	for {
+		w.WriteString(line)
+	}
+}
+
 func BadLayers(f *os.File, data []byte) {
 	w := bufio.NewWriter(f) // want "no code calls Flush"
 	zw := gzip.NewWriter(w)

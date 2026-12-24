@@ -1115,8 +1115,9 @@ Fifty-one more rules now also run by default:
   itself (suno2api-go), and a function such as `closeq(w)` that gets any value (resty).
 
   The rule now also finds a writer for a file, a connection, or a different writer that no code flushes or closes. The
-  reviewed projects have no finding of this pattern. A scan of more unseen projects found one more wrong pattern:
-  `xml.NewEncoder` uses a `bufio.Writer` directly and flushes it (miniflux). This pattern got a correction.
+  reviewed projects have no finding of this pattern. A scan of more unseen projects found two more wrong patterns:
+  `xml.NewEncoder` uses a `bufio.Writer` directly and flushes it (miniflux), and a loop without an end fills the buffer
+  again and again (no of luisnquin). Both patterns got a correction.
 - `drained-reader`: code reads a stream again after its end, as in `json.NewDecoder(r.Body).Decode(&x)`
   and then `io.ReadAll(r.Body)`. A code search gave about 85 real defects in 46 projects. In most of them, the
   code reads the body again after a failed decode, and its message or its result then has no body

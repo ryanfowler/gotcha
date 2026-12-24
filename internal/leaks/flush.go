@@ -64,7 +64,7 @@ func (c *checker) checkFlushes() {
 					continue
 				}
 				if w.buffer == nil {
-					if !w.isEnded() && len(w.writes) > 0 {
+					if !w.isEnded() && w.writesLast() {
 						c.reportNeverEnded(fn, w)
 					}
 				} else if !w.boundary || w.deferred != nil {
@@ -356,6 +356,17 @@ func (w *bufferedWriter) reads(instr ssa.Instruction, buffer ssa.Value) bool {
 		return on != nil && isBuffer(on) && (name == "Bytes" || name == "String" || name == "WriteTo")
 	}
 	return false
+}
+
+// writesLast reports whether the function can return after a write. If the writes are in a loop without an end, each part
+// of the data leaves the writer when more data comes.
+func (w *bufferedWriter) writesLast() bool {
+	return slices.ContainsFunc(w.writes, func(write ssa.Instruction) bool {
+		return anyInstr(write.Parent(), func(instr ssa.Instruction) bool {
+			_, returns := instr.(*ssa.Return)
+			return returns && instr.Block() != write.Parent().Recover && engine.Reaches(write, instr, never, nil)
+		})
+	})
 }
 
 func (c *checker) reportNeverEnded(fn *ssa.Function, w *bufferedWriter) {
