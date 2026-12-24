@@ -1598,6 +1598,7 @@ func Bad(ctx context.Context, port string) {
 	net.Dial("tcp", "http://localhost:8080")                      // want "always refuses a URL"
 	net.DialTimeout("tcp", "localhost", time.Second)              // want "the address has no port"
 	http.ListenAndServe("8080", nil)                              // want "the address has no colon before the port"
+	http.ListenAndServe("localhost", nil)                         // want "the address has no port, so the server never starts"
 	server := &http.Server{Addr: "http://localhost:80"}
 	server.ListenAndServe() // want "a server needs a host and a port"
 }
@@ -1610,6 +1611,8 @@ func Good(ctx context.Context, port, host string) {
 	net.Dial("unix", "/run/app.sock")
 	net.Listen("tcp", ":"+port)
 	http.ListenAndServe(":8080", nil)
+	http.ListenAndServe("", nil) // the port is 80
+	http.ListenAndServe(host, nil)
 	server := &http.Server{Addr: "localhost:80"}
 	server.ListenAndServe()
 	other := &http.Server{Addr: "http://localhost"} // only a name for the logs
