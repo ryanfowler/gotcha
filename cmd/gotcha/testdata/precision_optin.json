@@ -902,13 +902,6 @@
         "symbol": "(*LoginMFABackend).sanitizeMFACredsWithLoginEnforcementMethodIDs",
         "code": "return sanitizedMfaCreds, multiError",
         "why": "If the credentials have no entry for the enforcement, multiError is a nil *multierror.Error, and the result of the type error is not nil. The caller then sees a failure when there is none."
-      },
-      {
-        "rule": "sql-count",
-        "file": "plugins/database/mssql/mssql.go",
-        "symbol": "(*MSSQL).updateUserPass",
-        "code": "err = db.QueryRowContext(ctx, \"SELECT 1 FROM master.sys.server_principals where name = N'$1'\", username).Scan(&exists)",
-        "why": "The placeholder $1 is between quotes, so the query looks for a login with the name $1. It never finds one, and the code ignores sql.ErrNoRows, so the check for the login has no effect."
       }
     ]
   },

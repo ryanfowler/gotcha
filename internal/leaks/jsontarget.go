@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"go/types"
 	"regexp"
-	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -89,8 +88,7 @@ func recordIn(t types.Type) types.Type {
 
 // readsItself reports whether the type has its own method that reads JSON.
 func readsItself(t types.Type) bool {
-	methods := types.NewMethodSet(t)
-	return methods.Lookup(nil, "UnmarshalJSON") != nil || methods.Lookup(nil, "UnmarshalText") != nil
+	return hasMethod(t, "UnmarshalJSON", "UnmarshalJSONFrom", "UnmarshalText")
 }
 
 // checkTargets reports the values that a call must change, but gets without their address:
@@ -137,10 +135,7 @@ func needsAddress(t types.Type) bool {
 	switch t.Underlying().(type) {
 	case *types.Basic, *types.Struct, *types.Slice:
 		// Such a method can write through a pointer that the value has.
-		methods := types.NewMethodSet(t)
-		return !slices.ContainsFunc([]string{"Scan", "ScanRow", "UnmarshalYAML", "UnmarshalJSON", "UnmarshalText"}, func(name string) bool {
-			return methods.Lookup(nil, name) != nil
-		})
+		return !readsItself(t) && !hasMethod(t, "Scan", "ScanRow", "UnmarshalYAML")
 	}
 	return false
 }

@@ -234,6 +234,11 @@ func hasJSONText(record *types.Struct) bool {
 
 // writesItself reports whether the type has its own method for its JSON form.
 func writesItself(t types.Type) bool {
+	return hasMethod(t, "MarshalJSON", "MarshalJSONTo", "MarshalText")
+}
+
+// hasMethod reports whether t has one of the exported methods.
+func hasMethod(t types.Type, names ...string) bool {
 	methods := types.NewMethodSet(t)
-	return methods.Lookup(nil, "MarshalJSON") != nil || methods.Lookup(nil, "MarshalText") != nil
+	return slices.ContainsFunc(names, func(name string) bool { return methods.Lookup(nil, name) != nil })
 }
