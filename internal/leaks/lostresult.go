@@ -55,7 +55,7 @@ func (c *checker) checkLostResults() {
 //
 //	u.Query().Set("page", "2") // u does not change
 func lostQuery(call *ssa.Call) (change ssa.Instruction) {
-	if callee := calleeOf(&call.Call); callee == nil || callee.FullName() != "(*net/url.URL).Query" {
+	if callee := calleeOf(&call.Call); !engine.FuncIs(callee, "(*net/url.URL).Query") {
 		return nil
 	}
 	for _, use := range usesOfObject(call) {

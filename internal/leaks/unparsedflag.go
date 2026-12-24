@@ -46,7 +46,7 @@ func (c *checker) checkFlagReads(fn *ssa.Function) {
 					reads = append(reads, x)
 				}
 			case *ssa.Call:
-				if callee := calleeOf(&x.Call); callee != nil && parsesFlags.MatchString(callee.FullName()) {
+				if callee := calleeOf(&x.Call); callee != nil && parsesFlags.MatchString(c.fullName(callee)) {
 					parses = append(parses, x)
 				}
 			}

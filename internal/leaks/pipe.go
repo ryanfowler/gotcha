@@ -38,7 +38,7 @@ func (c *checker) checkPipes() {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
 				if call, ok := instr.(*ssa.Call); ok {
-					if callee := calleeOf(&call.Call); callee != nil && callee.FullName() == "io.Pipe" {
+					if callee := calleeOf(&call.Call); engine.FuncIs(callee, "io.Pipe") {
 						c.checkPipe(fn, call)
 					}
 				}

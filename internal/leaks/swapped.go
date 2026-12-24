@@ -22,27 +22,15 @@ var comparesErrors = regexp.MustCompile(`^(errors|golang\.org/x/(xerrors|exp/err
 //
 //	if errors.Is(sql.ErrNoRows, err) { // false if err wraps sql.ErrNoRows
 func (c *checker) checkSwappedErrors() {
-	for _, fn := range c.prog.Funcs {
+	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
 		// A method Is gets the target as its argument.
-		if c.skip(fn.Pos()) || outermost(fn).Name() == "Is" {
-			continue
+		if !comparesErrors.MatchString(name) || outermost(fn).Name() == "Is" {
+			return
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				call, ok := instr.(*ssa.Call)
-				if !ok {
-					continue
-				}
-				callee := calleeOf(&call.Call)
-				if callee == nil || !comparesErrors.MatchString(callee.FullName()) {
-					continue
-				}
-				if fixed := errorGlobal(call.Call.Args[0]); fixed != nil && isErrorOfCall(call.Call.Args[1]) {
-					c.reportSwappedError(fn, call, fixed.Name())
-				}
-			}
+		if fixed := errorGlobal(call.Call.Args[0]); fixed != nil && isErrorOfCall(call.Call.Args[1]) {
+			c.reportSwappedError(fn, call, fixed.Name())
 		}
-	}
+	})
 }
 
 // isErrorOfCall reports whether v is the error that a call gives, or a variable with the name of such an error.

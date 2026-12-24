@@ -79,7 +79,7 @@ func removed(call *ssa.CallCommon) (list, index ssa.Value) {
 			return before.X, before.High
 		}
 	}
-	if callee := calleeOf(call); callee != nil && callee.FullName() == "slices.Delete" && next(call.Args[2], call.Args[1]) {
+	if callee := calleeOf(call); engine.FuncIs(callee, "slices.Delete") && next(call.Args[2], call.Args[1]) {
 		return call.Args[0], call.Args[1]
 	}
 	return nil, nil

@@ -17,34 +17,19 @@ import (
 //
 //	strings.TrimRight("person.json", ".json") // "per"
 func (c *checker) checkCutsets() {
-	for _, fn := range c.prog.Funcs {
-		if c.skip(fn.Pos()) {
-			continue
+	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
+		trim, ok := trims[name]
+		if !ok {
+			return
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				call, ok := instr.(*ssa.Call)
-				if !ok {
-					continue
-				}
-				callee := calleeOf(&call.Call)
-				if callee == nil {
-					continue
-				}
-				trim, ok := trims[callee.FullName()]
-				if !ok {
-					continue
-				}
-				cutset, ok := call.Call.Args[1].(*ssa.Const)
-				if !ok || cutset.Value == nil || cutset.Value.Kind() != constant.String {
-					continue
-				}
-				if text := constant.StringVal(cutset.Value); trim.text.MatchString(text) && !strings.Contains(strings.ToLower(text), "abc") {
-					c.reportCutset(fn, call, callee.Name(), trim.fix, text)
-				}
-			}
+		cutset, ok := call.Call.Args[1].(*ssa.Const)
+		if !ok || cutset.Value == nil || cutset.Value.Kind() != constant.String {
+			return
 		}
-	}
+		if text := constant.StringVal(cutset.Value); trim.text.MatchString(text) && !strings.Contains(strings.ToLower(text), "abc") {
+			c.reportCutset(fn, call, calleeOf(&call.Call).Name(), trim.fix, text)
+		}
+	})
 }
 
 // The texts have at least two letters, and a character that is common at the border of a prefix or a suffix.

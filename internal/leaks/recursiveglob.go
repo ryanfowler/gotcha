@@ -46,7 +46,7 @@ func hasDoubleStar(pattern ssa.Value) bool {
 		}
 		return hasDoubleStarInside(x.X)
 	case *ssa.Call:
-		if callee := calleeOf(&x.Call); callee != nil && (callee.FullName() == "path/filepath.Join" || callee.FullName() == "path.Join") {
+		if callee := calleeOf(&x.Call); engine.FuncIs(callee, "path/filepath.Join", "path.Join") {
 			return slices.ContainsFunc(argsOf(&x.Call), hasDoubleStar)
 		}
 	}

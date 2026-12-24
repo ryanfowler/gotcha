@@ -332,7 +332,7 @@ func replacedBetween(ctx ssa.Value, end, instr ssa.Instruction) bool {
 		replaces = func(call *ssa.CallCommon) bool { return setsField(call.StaticCallee(), field, 0) }
 	case *ssa.Call:
 		callee := calleeOf(&x.Call)
-		if callee == nil || callee.Name() != "Context" || callee.FullName() == "(*net/http.Request).Context" {
+		if callee == nil || callee.Name() != "Context" || engine.FuncIs(callee, "(*net/http.Request).Context") {
 			return false
 		}
 		replaces = func(call *ssa.CallCommon) bool {

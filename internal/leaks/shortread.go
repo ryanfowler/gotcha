@@ -298,7 +298,7 @@ func isBuffered(made ssa.Value, read *ssa.Call) bool {
 		return false
 	}
 	callee := calleeOf(&size.Call)
-	return callee != nil && callee.FullName() == "(*bufio.Reader).Buffered" &&
+	return engine.FuncIs(callee, "(*bufio.Reader).Buffered") &&
 		sameOrigin(engine.Origin(receiverOf(&size.Call)), engine.Origin(receiverOf(&read.Call)))
 }
 

@@ -129,19 +129,19 @@ func headerChangeOf(instr ssa.Instruction) (headerChange, bool) {
 		change.to = engine.Origin(on)
 		return change, true
 	}
-	switch callee.FullName() {
-	case "(net/http.Header).Set", "(net/http.Header).Add":
+	switch {
+	case engine.FuncIs(callee, "(net/http.Header).Set", "(net/http.Header).Add"):
 		change.to, change.key = headerOwner(args[0]), args[1]
-	case "maps.Copy":
+	case engine.FuncIs(callee, "maps.Copy"):
 		change.to, change.what = headerOwner(args[0]), "these headers"
 		change.restores = change.to != nil && isCloneOf(args[1], change.to)
-	case "net/http.SetCookie":
+	case engine.FuncIs(callee, "net/http.SetCookie"):
 		change.to, change.what = engine.Origin(args[0]), "this cookie"
-	case "(*github.com/gin-gonic/gin.Context).Header":
+	case engine.FuncIs(callee, "(*github.com/gin-gonic/gin.Context).Header"):
 		change.to, change.key = engine.Origin(args[0]), args[1]
-	case "(*github.com/gin-gonic/gin.Context).SetCookie", "(*github.com/labstack/echo/v5.Context).SetCookie":
+	case engine.FuncIs(callee, "(*github.com/gin-gonic/gin.Context).SetCookie", "(*github.com/labstack/echo/v5.Context).SetCookie"):
 		change.to, change.what = engine.Origin(args[0]), "this cookie"
-	case "(*github.com/gin-gonic/gin.Context).Status":
+	case engine.FuncIs(callee, "(*github.com/gin-gonic/gin.Context).Status"):
 		change.to, change.what = engine.Origin(args[0]), "this status code"
 	}
 	return change, change.to != nil

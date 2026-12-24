@@ -317,7 +317,7 @@ func (p *outputPipe) waitAfter(fn *ssa.Function, start *ssa.Go) ssa.CallInstruct
 // possibly does not need the rest of the output.
 func stopsProcess(call *ssa.CallCommon) bool {
 	callee := calleeOf(call)
-	return callee != nil && (callee.FullName() == "(*os.Process).Kill" || callee.FullName() == "(*os.Process).Signal")
+	return engine.FuncIs(callee, "(*os.Process).Kill", "(*os.Process).Signal")
 }
 
 func stopsAnyProcess(fn *ssa.Function) bool {

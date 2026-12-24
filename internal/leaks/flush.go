@@ -260,7 +260,7 @@ func makesBoundary(call ssa.CallInstruction) bool {
 // writer. An empty bufio.Writer gives the reader directly to a bytes.Buffer.
 func (w *bufferedWriter) copiesDirectly(call *ssa.CallCommon) bool {
 	callee := calleeOf(call)
-	return callee != nil && callee.FullName() == "io.Copy" &&
+	return engine.FuncIs(callee, "io.Copy") &&
 		calleeOf(&w.made.Call).Pkg().Path() == "bufio" && (w.buffer == nil || pointee(w.buffer.Type()) == "bytes.Buffer")
 }
 

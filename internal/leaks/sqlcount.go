@@ -26,7 +26,7 @@ var (
 //	db.QueryRow("SELECT name, age FROM users").Scan(&name)       // no variable for the second column
 func (c *checker) checkSQLCounts() {
 	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		if statement, ok := statementOf(call); ok {
+		if statement, ok := statementOf(call, name); ok {
 			c.checkStatementCounts(fn, call, statement)
 		} else if scansColumns.MatchString(name) {
 			c.checkColumnCount(fn, call)
@@ -34,9 +34,9 @@ func (c *checker) checkSQLCounts() {
 	})
 }
 
-// statementOf returns the constant statement that call runs.
-func statementOf(call *ssa.Call) (sqlStatement, bool) {
-	if callee := calleeOf(&call.Call); callee == nil || !runsSQL.MatchString(callee.FullName()) {
+// statementOf returns the constant statement that call runs. name is the full name of its callee.
+func statementOf(call *ssa.Call, name string) (sqlStatement, bool) {
+	if !runsSQL.MatchString(name) {
 		return "", false
 	}
 	text, ok := stringConst(call.Call.Args[len(call.Call.Args)-2])
@@ -82,7 +82,7 @@ func (c *checker) checkColumnCount(fn *ssa.Function, scan *ssa.Call) {
 	if !ok || calleeOf(&query.Call) == nil {
 		return
 	}
-	statement, ok := statementOf(query)
+	statement, ok := statementOf(query, c.fullName(calleeOf(&query.Call)))
 	if !ok {
 		return
 	}

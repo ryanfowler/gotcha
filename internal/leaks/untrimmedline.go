@@ -158,7 +158,7 @@ func testsEOF(ref ssa.Instruction) (test ssa.Value, isEOF bool) {
 			return x, x.Op == token.EQL
 		}
 	case *ssa.Call:
-		if f := calleeOf(&x.Call); f != nil && f.FullName() == "errors.Is" && isEOFValue(x.Call.Args[1]) {
+		if f := calleeOf(&x.Call); engine.FuncIs(f, "errors.Is") && isEOFValue(x.Call.Args[1]) {
 			return x, true
 		}
 	}

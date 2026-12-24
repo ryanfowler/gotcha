@@ -2,6 +2,7 @@ package engine
 
 import (
 	"go/types"
+	"slices"
 	"strings"
 )
 
@@ -26,8 +27,34 @@ func TypeIs(t types.Type, name string) bool {
 	return false
 }
 
+// FuncIs reports whether one of names is the full name of fn, such as "errors.Is",
+// "(time.Time).Format", or "(*net/http.Client).Do". The result is the same as that of a
+// comparison with fn.FullName(), but FuncIs does not build the text. The receiver in a name
+// must be a type that TypeIs knows. No name is that of a nil function.
+func FuncIs(fn *types.Func, names ...string) bool {
+	if fn == nil {
+		return false
+	}
+	recv := fn.Signature().Recv()
+	return slices.ContainsFunc(names, func(name string) bool {
+		if recv == nil {
+			return hasName(fn, name)
+		}
+		owner, ok := strings.CutSuffix(name, fn.Name())
+		if !ok {
+			return false
+		}
+		owner, ok = strings.CutPrefix(owner, "(")
+		if !ok {
+			return false
+		}
+		owner, ok = strings.CutSuffix(owner, ").")
+		return ok && TypeIs(recv.Type(), owner)
+	})
+}
+
 // hasName reports whether name is the name of obj after the path of its package.
-func hasName(obj *types.TypeName, name string) bool {
+func hasName(obj types.Object, name string) bool {
 	if obj.Pkg() == nil || obj.Pkg().Path() == "" {
 		return name == obj.Name()
 	}

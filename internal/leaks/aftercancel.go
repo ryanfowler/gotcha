@@ -311,7 +311,7 @@ func expectsCancel(read ssa.Instruction) bool {
 				return isCanceled(x.Y) && isErrorOf(x.X, read) || isCanceled(x.X) && isErrorOf(x.Y, read)
 			case *ssa.Call:
 				callee := calleeOf(&x.Call)
-				return callee != nil && callee.FullName() == "errors.Is" && isCanceled(x.Call.Args[1]) && isErrorOf(x.Call.Args[0], read)
+				return engine.FuncIs(callee, "errors.Is") && isCanceled(x.Call.Args[1]) && isErrorOf(x.Call.Args[0], read)
 			}
 			return false
 		})
@@ -321,7 +321,7 @@ func expectsCancel(read ssa.Instruction) bool {
 // isErrorOf reports whether v is the error that the call read gives, or its gRPC code.
 func isErrorOf(v ssa.Value, read ssa.Instruction) bool {
 	if code, ok := v.(*ssa.Call); ok {
-		if callee := calleeOf(&code.Call); callee != nil && callee.FullName() == "google.golang.org/grpc/status.Code" {
+		if callee := calleeOf(&code.Call); engine.FuncIs(callee, "google.golang.org/grpc/status.Code") {
 			v = code.Call.Args[0]
 		}
 	}

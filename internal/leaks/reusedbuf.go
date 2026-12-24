@@ -61,7 +61,7 @@ func (c *checker) checkReusedBuffer(fn *ssa.Function, read *ssa.Call) {
 	var parts []ssa.Value // the values that share the memory of the buffer
 	var birth ssa.Instruction
 	next := func(instr ssa.Instruction) bool { return instr == read }
-	switch name := callee.FullName(); {
+	switch name := c.fullName(callee); {
 	case givesBuffer.MatchString(name) && len(read.Call.Args) > 0:
 		reader := engine.Origin(read.Call.Args[0])
 		if givesCopies(reader) {
@@ -110,7 +110,7 @@ func givesCopies(scanner ssa.Value) (copies bool) {
 		if !ok || len(call.Call.Args) != 2 {
 			continue
 		}
-		if callee := calleeOf(&call.Call); callee == nil || callee.FullName() != "(*bufio.Scanner).Split" {
+		if callee := calleeOf(&call.Call); !engine.FuncIs(callee, "(*bufio.Scanner).Split") {
 			continue
 		}
 		split := literalOf(call.Call.Args[1])

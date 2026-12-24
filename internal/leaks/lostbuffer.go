@@ -156,5 +156,5 @@ func isCommandInput(v ssa.Value) bool {
 		return false
 	}
 	callee := calleeOf(&call.Call)
-	return callee != nil && callee.FullName() == "(*os/exec.Cmd).StdinPipe"
+	return engine.FuncIs(callee, "(*os/exec.Cmd).StdinPipe")
 }

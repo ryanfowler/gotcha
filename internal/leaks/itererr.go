@@ -102,7 +102,7 @@ func methodCall(call *ssa.CallCommon) (name string, on ssa.Value) {
 // the end of its data. It returns "" if the scanner does not read the output of a command or
 // the body of a response.
 func stopsScanner(made *ssa.Call) string {
-	if callee := calleeOf(&made.Call); callee == nil || callee.FullName() != "bufio.NewScanner" {
+	if callee := calleeOf(&made.Call); !engine.FuncIs(callee, "bufio.NewScanner") {
 		return ""
 	}
 	reader := engine.Origin(made.Call.Args[0])

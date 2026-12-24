@@ -32,7 +32,7 @@ func (c *checker) checkDurations() {
 					if callee == nil {
 						continue
 					}
-					if i, ok := waits[callee.FullName()]; ok {
+					if i, ok := waits[c.fullName(callee)]; ok {
 						c.checkDuration(fn, x.Common().Args[i], x.Pos(), callee.Name())
 					}
 				case *ssa.Store:

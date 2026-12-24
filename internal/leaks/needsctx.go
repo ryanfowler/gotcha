@@ -305,7 +305,7 @@ func (n *contextNeeds) givesContext(fn *ssa.Function) bool {
 // runsCommand reports whether call makes a command that does not start if its context already ended.
 func runsCommand(call *ssa.CallCommon) bool {
 	callee := calleeOf(call)
-	return callee != nil && callee.FullName() == "os/exec.CommandContext"
+	return engine.FuncIs(callee, "os/exec.CommandContext")
 }
 
 // runsOnlyBeforeEnd reports whether instr runs only if the function sees that ctx did not end.

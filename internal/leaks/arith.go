@@ -38,7 +38,7 @@ func (c *checker) checkLostFractions() {
 					}
 				case *ssa.Call:
 					callee := calleeOf(&x.Call)
-					if callee == nil || callee.FullName() != "math.Ceil" && callee.FullName() != "math.Round" {
+					if !engine.FuncIs(callee, "math.Ceil", "math.Round") {
 						continue
 					}
 					if div := integerDivision(x.Call.Args[0]); div != nil && (callee.Name() == "Ceil" || !isConst(div.Y) || !isClock(div.X)) {
@@ -126,7 +126,7 @@ func usesFraction(convert *ssa.Convert) bool {
 					!isInteger(x.Type())
 			case *ssa.Call:
 				callee := calleeOf(&x.Call)
-				return callee != nil && callee.FullName() == "math.Modf" && sameNumber(x.Call.Args[0], convert.X)
+				return engine.FuncIs(callee, "math.Modf") && sameNumber(x.Call.Args[0], convert.X)
 			}
 			return false
 		})
@@ -273,27 +273,15 @@ var randomBelow = regexp.MustCompile(`^(\(\*)?math/rand(/v2)?\.(Rand\)\.)?(Intn|
 //
 //	return names[rand.Intn(len(names)-1)]
 func (c *checker) checkRandomIndexes() {
-	for _, fn := range c.prog.Funcs {
-		if c.skip(fn.Pos()) {
-			continue
+	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
+		if !randomBelow.MatchString(name) {
+			return
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				call, ok := instr.(*ssa.Call)
-				if !ok {
-					continue
-				}
-				callee := calleeOf(&call.Call)
-				if callee == nil || !randomBelow.MatchString(callee.FullName()) {
-					continue
-				}
-				list := oneLessThanLength(call.Call.Args[len(call.Call.Args)-1])
-				if list != nil && !endsWithEmpty(list) && onlySelects(call, list) && !usesLast(fn, list) {
-					c.reportRandomIndex(fn, call)
-				}
-			}
+		list := oneLessThanLength(call.Call.Args[len(call.Call.Args)-1])
+		if list != nil && !endsWithEmpty(list) && onlySelects(call, list) && !usesLast(fn, list) {
+			c.reportRandomIndex(fn, call)
 		}
-	}
+	})
 }
 
 // oneLessThanLength returns the list if v is len(list)-1.

@@ -22,7 +22,7 @@ func (c *checker) checkFreshErrors() {
 		}
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
-				if made := comparedWithNew(instr); made != nil && !unreachableBlock(b) {
+				if made := c.comparedWithNew(instr); made != nil && !unreachableBlock(b) {
 					c.emit(fn, report.RuleFreshErrorCompare, instr.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
 						"no error is equal to a new error",
 						"this comparison gives the same result for each error, because "+calleeOf(&made.Call).Name()+
@@ -39,7 +39,7 @@ func (c *checker) checkFreshErrors() {
 
 // comparedWithNew returns the call that makes a new error, if instr compares an error with it, and no other code gets
 // this new error. Otherwise, it returns nil.
-func comparedWithNew(instr ssa.Instruction) *ssa.Call {
+func (c *checker) comparedWithNew(instr ssa.Instruction) *ssa.Call {
 	if result, ok := instr.(ssa.Value); !ok || !decides(result) {
 		return nil
 	}
@@ -50,7 +50,7 @@ func comparedWithNew(instr ssa.Instruction) *ssa.Call {
 			sides = []ssa.Value{x.X, x.Y}
 		}
 	case *ssa.Call:
-		if callee := calleeOf(&x.Call); callee != nil && comparesErrors.MatchString(callee.FullName()) && len(x.Call.Args) == 2 && !hasIsMethod(x.Call.Args[0]) {
+		if callee := calleeOf(&x.Call); callee != nil && comparesErrors.MatchString(c.fullName(callee)) && len(x.Call.Args) == 2 && !hasIsMethod(x.Call.Args[0]) {
 			sides = x.Call.Args[1:]
 		}
 	}
@@ -59,7 +59,7 @@ func comparedWithNew(instr ssa.Instruction) *ssa.Call {
 		if !ok || len(*made.Referrers()) != 1 {
 			continue
 		}
-		if callee := calleeOf(&made.Call); callee != nil && (callee.FullName() == "errors.New" || callee.FullName() == "fmt.Errorf") {
+		if callee := calleeOf(&made.Call); engine.FuncIs(callee, "errors.New", "fmt.Errorf") {
 			return made
 		}
 	}

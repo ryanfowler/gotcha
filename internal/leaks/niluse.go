@@ -247,7 +247,7 @@ var verb = regexp.MustCompile(`%[-+# 0]*[0-9]*(\.[0-9]*)?([a-zA-Z%])`)
 // wrapsArg reports whether call is fmt.Errorf and the verb of its argument i is %w.
 func wrapsArg(call *ssa.CallCommon, i int) bool {
 	callee := calleeOf(call)
-	if callee == nil || callee.FullName() != "fmt.Errorf" {
+	if !engine.FuncIs(callee, "fmt.Errorf") {
 		return false
 	}
 	k, ok := call.Args[0].(*ssa.Const)
@@ -268,7 +268,7 @@ var errorField = regexp.MustCompile(`^(With|Named)?(Err|Error)$`)
 // describesError reports whether call writes its arguments to a log, or makes an error of them.
 func describesError(call *ssa.CallCommon) bool {
 	callee := calleeOf(call)
-	return callee != nil && (callee.FullName() == "fmt.Errorf" || writesLog.MatchString(callee.Name()) || errorField.MatchString(callee.Name()))
+	return callee != nil && (engine.FuncIs(callee, "fmt.Errorf") || writesLog.MatchString(callee.Name()) || errorField.MatchString(callee.Name()))
 }
 
 func (c *checker) reportNilUse(fn *ssa.Function, use ssa.CallInstruction, first *ssa.If, other *ssa.BasicBlock, effect string) {
