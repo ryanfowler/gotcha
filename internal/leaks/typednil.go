@@ -369,7 +369,7 @@ func examinedBy(branch *ssa.If, holds bool, v ssa.Value) bool {
 		}
 		phi, ok := v.(*ssa.Phi)
 		counter, ok2 := x.(*ssa.Phi)
-		return x == v || ok && ok2 && phi.Block() == counter.Block()
+		return x == v || ok && (ok2 && phi.Block() == counter.Block() || changesTogether(phi, x))
 	}
 	operands := []ssa.Value{branch.Cond}
 	if compare, ok := branch.Cond.(*ssa.BinOp); ok {
@@ -382,6 +382,40 @@ func examinedBy(branch *ssa.If, holds bool, v ssa.Value) bool {
 		call, ok := x.(*ssa.Call)
 		return related(x) || ok && slices.ContainsFunc(call.Call.Args, related)
 	})
+}
+
+// changesTogether reports whether x is the value of a field that the code also sets after v, such as a list that the same
+// loop makes:
+//
+//	for _, name := range names {
+//		if part, err := parse(name); err != nil {
+//			first = err
+//		} else {
+//			out.parts = append(out.parts, part)
+//		}
+//	}
+//	if len(out.parts) == 0 {
+//		return first
+//	}
+func changesTogether(v *ssa.Phi, x ssa.Value) bool {
+	load, ok := x.(*ssa.UnOp)
+	if !ok {
+		return false
+	}
+	field, ok := load.X.(*ssa.FieldAddr)
+	if !ok {
+		return false
+	}
+	for _, ref := range *field.X.Referrers() {
+		if other, ok := ref.(*ssa.FieldAddr); ok && other.Field == field.Field && v.Block().Dominates(other.Block()) &&
+			slices.ContainsFunc(*other.Referrers(), func(use ssa.Instruction) bool {
+				store, ok := use.(*ssa.Store)
+				return ok && store.Addr == other
+			}) {
+			return true
+		}
+	}
+	return false
 }
 
 // checkTypedNils reports the errors that are not equal to nil because they contain a nil pointer.

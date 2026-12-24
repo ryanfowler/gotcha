@@ -229,6 +229,38 @@ func GoodCount(names []string) error {
 	return err
 }
 
+type output struct{ parts, others []string }
+
+func GoodFieldCount(names []string) (*output, error) {
+	out := &output{}
+	var first *fieldError
+	for _, name := range names {
+		if name == "" {
+			first = &fieldError{name}
+			continue
+		}
+		out.parts = append(out.parts, name)
+	}
+	if len(out.parts) == 0 {
+		return nil, first
+	}
+	return out, nil
+}
+
+func BadFieldCount(names []string) (*output, error) {
+	out := &output{others: names}
+	var first *fieldError
+	for _, name := range names {
+		if name == "" {
+			first = &fieldError{name}
+		}
+	}
+	if len(out.others) == 0 {
+		return nil, first // want "the variable can be nil"
+	}
+	return out, nil
+}
+
 func BadInverted(name string) error {
 	err := check(name)
 	if err == nil {
