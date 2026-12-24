@@ -873,7 +873,9 @@ Forty-three more rules now also run by default:
   code never writes: `WithError` of logrus without a level, or an event of zerolog without `Msg`. Later runs
   gave 7 more real defects in 2 projects: infra does not write the errors of a commit to its log, and focalboard
   drops conditions and a limit of its database queries, because a query of squirrel does not change. The rule also finds
-  a change of the map that `URL.Query` gives, which has no effect on the URL (a test helper of vault). The first
+  a change of the map that `URL.Query` gives, which has no effect on the URL (a test helper of vault). A search of
+  public code for this pattern gave 120 findings in 71 projects, all real (telegraf, golang/build, yig).
+  The first
   version also reported code that only keeps imports in use, and a parameter that no code reads
   (noitastats). Both patterns got a correction, and also a method that changes an event which the code writes later
   (traefik), and a list that is only unused code (vault). The compiler or `go vet` finds most of the
