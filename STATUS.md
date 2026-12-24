@@ -1070,10 +1070,11 @@ Sixty-seven more rules now also run by default:
   has 40 findings in 17 projects, and all are real defects. In consul, the first version reported a handler that writes
   only `{}`. The client loses nothing there, so the rule ignores such a body.
 - `early-env-read`: a package variable reads the environment in its initializer, but the program loads the file with the
-  values later, in `main` or in a function `init`. The variable then keeps an empty value or a default value. On 57
-  candidate projects of a repository search, the rule has 33 findings in 31 projects, and all are real defects. In
-  almost all of them, the variable is the key that signs the tokens of the users, so anyone can make a valid token. Two
-  of the findings are in a second program of the same project, such as a seeder, which possibly does not use the key.
+  values later, in `main` or in a function `init`. The variable then keeps an empty value or a default value. On 170
+  candidate projects of a repository search, the rule has 64 findings in 60 projects, and all are real defects. In
+  almost all of them, the variable is the key that signs the tokens of the users, so anyone can make a valid token.
+  Three of the findings are in a second program of the same project, such as a seeder, which possibly does not use the
+  variable.
   The first version also reported `os.Getenv("")`. The rule is silent if a package can load the file during the
   initialization, because the order is then uncertain. It is also silent if a function can give the variable a new value.
 - `middleware-without-abort`: a middleware of gin answers a request, for example with the status 401, and returns without
