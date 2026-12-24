@@ -126,7 +126,7 @@ func headerChangeOf(instr ssa.Instruction) (headerChange, bool) {
 		default:
 			return change, false
 		}
-		change.to = origin(on)
+		change.to = engine.Origin(on)
 		return change, true
 	}
 	switch callee.FullName() {
@@ -136,20 +136,20 @@ func headerChangeOf(instr ssa.Instruction) (headerChange, bool) {
 		change.to, change.what = headerOwner(args[0]), "these headers"
 		change.restores = change.to != nil && isCloneOf(args[1], change.to)
 	case "net/http.SetCookie":
-		change.to, change.what = origin(args[0]), "this cookie"
+		change.to, change.what = engine.Origin(args[0]), "this cookie"
 	case "(*github.com/gin-gonic/gin.Context).Header":
-		change.to, change.key = origin(args[0]), args[1]
+		change.to, change.key = engine.Origin(args[0]), args[1]
 	case "(*github.com/gin-gonic/gin.Context).SetCookie", "(*github.com/labstack/echo/v5.Context).SetCookie":
-		change.to, change.what = origin(args[0]), "this cookie"
+		change.to, change.what = engine.Origin(args[0]), "this cookie"
 	case "(*github.com/gin-gonic/gin.Context).Status":
-		change.to, change.what = origin(args[0]), "this status code"
+		change.to, change.what = engine.Origin(args[0]), "this status code"
 	}
 	return change, change.to != nil
 }
 
 // isCloneOf reports whether h is a copy of the headers of the response to.
 func isCloneOf(h, to ssa.Value) bool {
-	call, ok := origin(h).(*ssa.Call)
+	call, ok := engine.Origin(h).(*ssa.Call)
 	if !ok || !isNamed(&call.Call, "Clone") || len(call.Call.Args) == 0 {
 		return false
 	}
@@ -182,22 +182,22 @@ func sendsConstantStatus(call *ssa.CallCommon) bool {
 // headerOwner returns the response whose headers h holds: the http.ResponseWriter, or the
 // context of gin or of echo. It returns nil if h is a different value.
 func headerOwner(h ssa.Value) ssa.Value {
-	call, ok := origin(h).(*ssa.Call)
+	call, ok := engine.Origin(h).(*ssa.Call)
 	if !ok || !isNamed(&call.Call, "Header") {
 		return nil
 	}
-	writer := origin(receiverOf(&call.Call))
+	writer := engine.Origin(receiverOf(&call.Call))
 	if writer == nil {
 		return nil // a function with the name Header
 	}
 	if load, ok := writer.(*ssa.UnOp); ok && load.Op == token.MUL { // c.Writer.Header() of gin
 		if field, ok := load.X.(*ssa.FieldAddr); ok && isGinContext(field.X.Type()) {
-			return origin(field.X)
+			return engine.Origin(field.X)
 		}
 	}
 	if made, ok := writer.(*ssa.Call); ok && isNamed(&made.Call, "Response") { // c.Response().Header() of echo
 		if context := receiverOf(&made.Call); context != nil && isEchoContext(context.Type()) {
-			return origin(context)
+			return engine.Origin(context)
 		}
 	}
 	if isWriter(writer.Type()) {
@@ -221,7 +221,7 @@ func (c *checker) afterFailure(h headerChange, sent ssa.Instruction) bool {
 			continue
 		}
 		if failed, ok := failedCall(b.Preds[0], b).(*ssa.Call); ok && (failed == sent || engine.Dominates(sent, failed)) {
-			if slices.ContainsFunc(failed.Call.Args, func(arg ssa.Value) bool { return sameOrigin(origin(arg), h.to) }) {
+			if slices.ContainsFunc(failed.Call.Args, func(arg ssa.Value) bool { return sameOrigin(engine.Origin(arg), h.to) }) {
 				return true
 			}
 			if r, ok := c.replyOf(&failed.Call); ok && sameOrigin(r.to, h.to) {

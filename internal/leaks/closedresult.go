@@ -104,7 +104,7 @@ func closedBy(call *ssa.CallCommon) ssa.Value {
 }
 
 // valueOf returns the value that v copies.
-func valueOf(v ssa.Value) ssa.Value { return origin(lastValue(v)) }
+func valueOf(v ssa.Value) ssa.Value { return engine.Origin(lastValue(v)) }
 
 func (c *checker) checkClosedResult(fn *ssa.Function, d *ssa.Defer, object ssa.Value) {
 	for _, b := range fn.Blocks {
@@ -234,7 +234,7 @@ func staysCorrect(use ssa.Instruction, v ssa.Value, calls int) bool {
 		return false
 	}
 	for i, arg := range call.Common().Args {
-		if origin(arg) == origin(v) && slices.ContainsFunc(usesOfObject(fn.Params[i]), func(use ssa.Instruction) bool {
+		if engine.Origin(arg) == engine.Origin(v) && slices.ContainsFunc(usesOfObject(fn.Params[i]), func(use ssa.Instruction) bool {
 			return !staysCorrect(use, fn.Params[i], calls-1)
 		}) {
 			return false

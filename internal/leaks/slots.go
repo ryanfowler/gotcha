@@ -89,7 +89,7 @@ func (c *checker) slotAt(b *ssa.BasicBlock, i int, instr ssa.Instruction) (slot,
 // semaphoreOf returns what names the semaphore v: the field or the package variable that holds it, or the value
 // itself. It ignores the object of the field, so that the release in a method of the object also counts.
 func semaphoreOf(v ssa.Value) any {
-	from := origin(v)
+	from := engine.Origin(v)
 	addr := from
 	if load, ok := from.(*ssa.UnOp); ok && load.Op == token.MUL {
 		addr = load.X

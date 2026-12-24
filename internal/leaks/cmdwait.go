@@ -54,7 +54,7 @@ func outputPipes(fn *ssa.Function) []outputPipe {
 			if !ok || !isCmdMethod(&call.Call, "StdoutPipe", "StderrPipe") {
 				continue
 			}
-			p := outputPipe{call, origin(call.Call.Args[0]), make(map[ssa.Value]bool)}
+			p := outputPipe{call, engine.Origin(call.Call.Args[0]), make(map[ssa.Value]bool)}
 			for _, ref := range *call.Referrers() {
 				if result, ok := ref.(*ssa.Extract); ok && result.Index == 0 {
 					p.follow(result)
@@ -156,7 +156,7 @@ type goroutineWait struct {
 // wait for something else first. It returns nil if there is none.
 func (p *outputPipe) waitInGoroutine(fn *ssa.Function) *goroutineWait {
 	waits := func(call *ssa.CallCommon) bool {
-		return isCmdMethod(call, "Wait") && sameOrigin(origin(call.Args[0]), p.cmd)
+		return isCmdMethod(call, "Wait") && sameOrigin(engine.Origin(call.Args[0]), p.cmd)
 	}
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
@@ -297,7 +297,7 @@ func (p *outputPipe) waitAfter(fn *ssa.Function, start *ssa.Go) ssa.CallInstruct
 			call, ok := instr.(*ssa.Call)
 			switch {
 			case ok && isCmdMethod(&call.Call, "Wait", "Run"):
-				if sameOrigin(origin(call.Call.Args[0]), p.cmd) {
+				if sameOrigin(engine.Origin(call.Call.Args[0]), p.cmd) {
 					waits = append(waits, call)
 				}
 			case ok && stopsProcess(&call.Call) || waitsHere(instr, 0):

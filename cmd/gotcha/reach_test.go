@@ -1837,6 +1837,11 @@ func TestTransportRepeats(t *testing.T) {
 		{name: "one call and a function value", main: call + "; keep(client.Run)", more: "func keep(f func()) { f() }"},
 		{name: "a caller with two calls", main: "again(); again()", more: "func again() { " + call + " }"},
 		{name: "a function literal", main: "f := func() { " + call + " }; keep(f)", more: "func keep(f func()) { f(); f() }"},
+		{name: "a loop with two iterations", main: `for _, path := range []string{"/a", "/b"} { println(path); ` + call + " }"},
+		{name: "a loop with two iterations in the package", main: "client.Twice()"},
+		{name: "a loop around a function with two iterations", main: "for { client.Twice() }", found: true},
+		{name: "a loop around a loop with two iterations", main: "for { twice() }", more: "func twice() { for range 2 { " + call + " } }", found: true},
+		{name: "a handler and a helper", main: `http.HandleFunc("/", handle)`, more: "func handle(w http.ResponseWriter, r *http.Request) { help() }\n\nfunc help() { go " + call + " }", found: true},
 		{name: "a caller in a loop", main: "for { again() }", more: "func again() { " + call + " }", found: true},
 		{name: "a goroutine in a loop", main: "for { go " + call + " }", found: true},
 		{name: "a request handler", main: `http.HandleFunc("/", handle)`, more: "func handle(w http.ResponseWriter, r *http.Request) { " + call + " }", found: true},
@@ -1870,6 +1875,12 @@ type Options struct{}
 func Run() { fetch() }
 
 ` + get + `
+
+func Twice() {
+	for range 2 {
+		fetch()
+	}
+}
 
 func fetch() {
 	client := &http.Client{Transport: &http.Transport{}}

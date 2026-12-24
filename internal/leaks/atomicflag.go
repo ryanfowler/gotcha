@@ -257,7 +257,7 @@ func onceWork(branch *ssa.If, holds bool, set *ssa.BasicBlock) (work ssa.Instruc
 
 // isLocalChannel reports whether the function makes the channel ch, so that each call has its own.
 func isLocalChannel(ch ssa.Value) bool {
-	_, ok := origin(ch).(*ssa.MakeChan)
+	_, ok := engine.Origin(ch).(*ssa.MakeChan)
 	return ok
 }
 

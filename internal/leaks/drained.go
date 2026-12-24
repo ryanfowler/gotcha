@@ -234,10 +234,10 @@ func isBody(addr *ssa.FieldAddr) bool {
 // bodyOwner returns the value that names a request or a response. For the request of a gin.Context,
 // it is the context.
 func bodyOwner(v ssa.Value) ssa.Value {
-	v = origin(v)
+	v = engine.Origin(v)
 	if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
 		if addr, ok := load.X.(*ssa.FieldAddr); ok && typeName(addr.X.Type()) == ginContext {
-			return origin(addr.X)
+			return engine.Origin(addr.X)
 		}
 	}
 	return v
@@ -255,7 +255,7 @@ func (s stream) isNewAt(instr ssa.Instruction) bool {
 	switch x := instr.(type) {
 	case *ssa.Store:
 		addr, ok := x.Addr.(*ssa.FieldAddr)
-		return ok && (isBody(addr) && bodyOwner(addr.X) == s.of || typeName(addr.X.Type()) == ginContext && origin(addr.X) == s.of)
+		return ok && (isBody(addr) && bodyOwner(addr.X) == s.of || typeName(addr.X.Type()) == ginContext && engine.Origin(addr.X) == s.of)
 	case ssa.CallInstruction:
 		call := x.Common()
 		if callee := call.StaticCallee(); callee != nil && keepsBody(callee) {

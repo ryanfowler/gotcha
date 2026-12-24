@@ -223,7 +223,7 @@ func callsArgument(ret *ssa.Return) bool {
 		if !ok || call.Call.IsInvoke() {
 			return false
 		}
-		_, param := origin(call.Call.Value).(*ssa.Parameter)
+		_, param := engine.Origin(call.Call.Value).(*ssa.Parameter)
 		return param
 	})
 }

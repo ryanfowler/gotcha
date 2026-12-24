@@ -116,6 +116,8 @@ type call struct {
 	Guarded bool `json:"b,omitempty"`
 	// Again is true for a call in a loop.
 	Again bool `json:"g,omitempty"`
+	// Many is true for a call in a loop that does not have a small constant number of iterations.
+	Many bool `json:"y,omitempty"`
 	// New holds the indices of the arguments that are new objects, which no
 	// other goroutine can see yet. A go or defer statement has none.
 	New []int `json:"n,omitempty"`
@@ -238,7 +240,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo) {
 		s.Loops = append(s.Loops, id)
 	}
 	for _, site := range fi.Calls {
-		c := call{Caller: id, Async: site.Async, Again: repeats(site.Instr), Locked: passes || site.Held.MayHold()}
+		c := call{Caller: id, Async: site.Async, Again: repeats(site.Instr), Many: engine.RunsMany(site.Instr), Locked: passes || site.Held.MayHold()}
 		if site.Async {
 			c.Joined, c.Guarded = joins(site.Instr), reserved(site.Instr, 0)
 			c.Single = s.flags.single(fi, site.Instr, site.Instr.Common().StaticCallee())

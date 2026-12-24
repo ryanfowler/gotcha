@@ -119,12 +119,12 @@ func (c *checker) checkShutdownGoroutine(fn *ssa.Function, start *ssa.Go, ends *
 			if !ok || !isServerMethod(&shutdown.Call, "Shutdown") {
 				continue
 			}
-			server := origin(shutdown.Call.Args[0])
+			server := engine.Origin(shutdown.Call.Args[0])
 			for _, b := range fn.Blocks {
 				for _, instr := range b.Instrs {
 					serve, ok := instr.(*ssa.Call)
 					if !ok || !isServerMethod(&serve.Call, serveMethods...) ||
-						!sameOrigin(origin(serve.Call.Args[0]), server) || !engine.MayPrecede(start, serve, nil) {
+						!sameOrigin(engine.Origin(serve.Call.Args[0]), server) || !engine.MayPrecede(start, serve, nil) {
 						continue
 					}
 					end := ends.after(serve)
@@ -316,7 +316,7 @@ func canWait(call *ssa.CallCommon, depth int) bool {
 	}
 	callee := call.StaticCallee()
 	if callee == nil {
-		return !isCancelFunc(origin(call.Value))
+		return !isCancelFunc(engine.Origin(call.Value))
 	}
 	if len(callee.Blocks) == 0 {
 		return waitName.MatchString(callee.Name()) && !closesFile(callee) && !stopsTicker(callee)
@@ -383,32 +383,6 @@ func isContextFunc(call *ssa.Call, names ...string) bool {
 	return callee != nil && callee.Pkg != nil && callee.Pkg.Pkg.Path() == "context" && slices.Contains(names, callee.Name())
 }
 
-// origin follows the copies of a value to variables that are assigned once, also
-// from a closure to the function that makes it.
-func origin(v ssa.Value) ssa.Value {
-	for range engine.MaxSteps {
-		switch x := v.(type) {
-		case *ssa.ChangeType:
-			v = x.X
-			continue
-		case *ssa.FreeVar:
-			if bound, ok := engine.CapturedValue(x); ok {
-				v = bound
-				continue
-			}
-		case *ssa.UnOp:
-			if x.Op == token.MUL {
-				if value, ok := engine.SoleValue(x.X); ok {
-					v = value
-					continue
-				}
-			}
-		}
-		break
-	}
-	return v
-}
-
 // sameOrigin reports whether two results of origin are the same value: one value, or
 // two reads of a package variable or of a field that their functions do not change.
 func sameOrigin(a, b ssa.Value) bool {
@@ -429,7 +403,7 @@ func sameVariable(a, b ssa.Value) bool {
 	}
 	f, ok := a.(*ssa.FieldAddr)
 	g, ok2 := b.(*ssa.FieldAddr)
-	return ok && ok2 && f.Field == g.Field && sameOrigin(origin(f.X), origin(g.X))
+	return ok && ok2 && f.Field == g.Field && sameOrigin(engine.Origin(f.X), engine.Origin(g.X))
 }
 
 // changes reports whether fn assigns the variable with the given address.

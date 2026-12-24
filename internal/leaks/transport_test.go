@@ -88,22 +88,24 @@ func GoodCloseField(req *http.Request) (*http.Response, error) {
 	return client.Do(req)
 }
 
-func GoodFew() {
+// The package shows only two runs, so the whole program decides.
+func UnknownFew() {
 	for _, path := range []string{"/a", "/b"} {
 		few("http://localhost" + path)
 	}
 }
 
 func few(url string) (*http.Response, error) {
-	client := &http.Client{Transport: &http.Transport{}}
+	client := &http.Client{Transport: &http.Transport{}} // want "each call makes a new http.Transport"
 	return client.Get(url)
 }
 
-func GoodOptions(req *http.Request, options []string) (*http.Response, error) {
+// The loop makes many transports, but the function sends only one request.
+func UnknownOptions(req *http.Request, options []string) (*http.Response, error) {
 	client := &http.Client{}
 	for _, option := range options {
 		if option == "proxy" {
-			client.Transport = &http.Transport{}
+			client.Transport = &http.Transport{} // want "each call makes a new http.Transport"
 		}
 	}
 	return client.Do(req)

@@ -126,7 +126,7 @@ func contextChain(ctx ssa.Value) []ssa.Value {
 // in g, ctx := errgroup.WithContext(ctx), to the last value before the use.
 func contextValue(v ssa.Value) ssa.Value {
 	for range maxContextDepth {
-		v = origin(v)
+		v = engine.Origin(v)
 		load, ok := v.(*ssa.UnOp)
 		if !ok || load.Op != token.MUL {
 			break
@@ -315,8 +315,8 @@ func sameContext(a, b ssa.Value) bool {
 	x, ok := a.(*ssa.Call)
 	y, also := b.(*ssa.Call)
 	return ok && also && calleeOf(&x.Call) != nil && calleeOf(&x.Call).Name() == "Context" && calleeOf(&x.Call) == calleeOf(&y.Call) &&
-		sameOrigin(origin(x.Call.Value), origin(y.Call.Value)) &&
-		slices.EqualFunc(x.Call.Args, y.Call.Args, func(a, b ssa.Value) bool { return sameOrigin(origin(a), origin(b)) })
+		sameOrigin(engine.Origin(x.Call.Value), engine.Origin(y.Call.Value)) &&
+		slices.EqualFunc(x.Call.Args, y.Call.Args, func(a, b ssa.Value) bool { return sameOrigin(engine.Origin(a), engine.Origin(b)) })
 }
 
 // replacedBetween reports whether a call between end and instr can replace the object or the
@@ -362,7 +362,7 @@ func sameReceiver(a, b *ssa.CallCommon) bool {
 		return call.Args[0]
 	}
 	x, y := receiver(a), receiver(b)
-	return x != nil && y != nil && sameOrigin(origin(x), origin(y))
+	return x != nil && y != nil && sameOrigin(engine.Origin(x), engine.Origin(y))
 }
 
 // maxCallDepth is the number of calls that a search in the code of other functions follows.

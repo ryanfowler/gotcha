@@ -36,9 +36,7 @@ func (c *checker) checkTransports() {
 				if request == nil || closesUnread(request) || closesAfter(request) {
 					continue
 				}
-				if often, few := c.repetition(made, request); !few {
-					c.reportTransport(fn, made, request, often)
-				}
+				c.reportTransport(fn, made, request, c.repetition(made, request))
 			}
 		}
 	}
@@ -65,7 +63,7 @@ func requestOf(transport *ssa.Alloc) *ssa.Call {
 				if !ok || typeName(addr.X.Type()) != "net/http.Client" {
 					return nil
 				}
-				holder, ok := origin(addr.X).(*ssa.Alloc)
+				holder, ok := engine.Origin(addr.X).(*ssa.Alloc)
 				if !ok || client != nil && client != holder {
 					return nil
 				}
@@ -111,7 +109,7 @@ func givesOpenConn(field *ssa.FieldAddr) bool {
 			continue
 		}
 		var fn *ssa.Function
-		switch x := origin(store.Val).(type) {
+		switch x := engine.Origin(store.Val).(type) {
 		case *ssa.MakeClosure:
 			fn = x.Fn.(*ssa.Function)
 		case *ssa.Function:
@@ -171,23 +169,20 @@ func usesOfObject(v ssa.Value) (uses []ssa.Instruction) {
 
 // repetition returns the instruction or the function that shows that the program makes the transport and sends the
 // request many times: a loop that contains them or a call that leads to them, or a handler of requests. The result is
-// nil if the package does not show this. In this case, few reports whether the package has a loop with a small constant
-// number of iterations.
-func (c *checker) repetition(made, request ssa.Instruction) (often poser, few bool) {
+// nil if the package does not show this.
+func (c *checker) repetition(made, request ssa.Instruction) poser {
 	u := c.findCallers()
 	seen := make(map[*ssa.Function]bool)
 	work := []ssa.Instruction{made}
 	for len(work) > 0 && len(seen) < engine.MaxSteps {
 		instr := work[0]
 		work = work[1:]
-		if n := iterations(instr, nil); n == manySends && (instr != made || engine.Reaches(request, made, never, nil)) {
-			return instr, false
-		} else if n > 1 {
-			few = true
+		if engine.RunsMany(instr) && (instr != made || engine.Reaches(request, made, never, nil)) {
+			return instr
 		}
 		fn := instr.Parent()
 		if isHandler(fn) {
-			return fn, false
+			return fn
 		}
 		if seen[fn] {
 			continue
@@ -201,7 +196,7 @@ func (c *checker) repetition(made, request ssa.Instruction) (often poser, few bo
 			}
 		}
 	}
-	return nil, few
+	return nil
 }
 
 // closesAfter reports whether the code sets the field Close of the request, so the transport closes the connection after
@@ -210,7 +205,7 @@ func closesAfter(request *ssa.Call) bool {
 	if len(request.Call.Args) < 2 || typeName(request.Call.Args[1].Type()) != "net/http.Request" {
 		return false
 	}
-	return slices.ContainsFunc(usesOfObject(origin(request.Call.Args[1])), func(use ssa.Instruction) bool {
+	return slices.ContainsFunc(usesOfObject(engine.Origin(request.Call.Args[1])), func(use ssa.Instruction) bool {
 		field, ok := use.(*ssa.FieldAddr)
 		if !ok {
 			return false
