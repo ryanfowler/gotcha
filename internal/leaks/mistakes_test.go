@@ -214,6 +214,12 @@ func BadConstant(in []int) []int {
 	return out
 }
 
+func BadLiteral(in []int) []int {
+	out := []int{}
+	copy(out, in) // want "the target of copy has the length 0"
+	return out
+}
+
 func Good(in []int) []int {
 	out := make([]int, len(in))
 	copy(out, in)
@@ -313,6 +319,35 @@ func BadIntegers(done, total int) int {
 
 func Good(done, total int) (int, float64, float64) {
 	return done * 100 / total, float64(done) / float64(total) * 100, math.Ceil(float64(done) / float64(total))
+}
+
+func BadDuration(d time.Duration) int {
+	return int(math.Round(float64(d.Milliseconds() / 1000))) // want "math.Round gets a number without a fraction"
+}
+
+func GoodClock(t time.Time) (float64, int) {
+	return math.Round(float64(t.UnixMilli() / 1000)), int(math.Round(float64(t.Nanosecond() / 1000)))
+}
+
+type queue struct{ n int }
+
+func (q queue) Size() int { return q.n }
+
+func BadOtherRemainder(a, b queue, page int) (int, int) {
+	return int(math.Ceil(float64(a.Size() / page))), b.Size() % page // want "math.Ceil gets a number without a fraction"
+}
+
+func GoodPacks(items, packSize int) (cents int) {
+	return items / packSize * 100
+}
+
+func GoodRemainder(total int64, size int, count func(*int64)) float64 {
+	count(&total)
+	pages := math.Ceil(float64(int(total) / size))
+	if int(total)%size > 0 {
+		pages++
+	}
+	return pages
 }
 
 // GoodStep rounds a number to a multiple of 100.

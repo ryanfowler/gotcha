@@ -12,7 +12,8 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// This file finds a slice of a read buffer that other code keeps, while the next read changes the buffer:
+// This file finds the elements that a read overwrites: a slice of a read buffer that other code keeps, while the next
+// read changes the buffer:
 //
 //	buf := make([]byte, 1024)
 //	for {
@@ -22,14 +23,17 @@ import (
 //	}
 
 var (
-	// fillsArgument matches the functions that read data into a slice of bytes.
-	fillsArgument = regexp.MustCompile(`^(\(.*\)\.(Read|ReadAt|ReadFrom|ReadFromIP|ReadFromUDP|ReadFromUDPAddrPort|ReadFromUnix|ReadMsgUDP|ReadMsgUDPAddrPort)|io\.(ReadFull|ReadAtLeast))$`)
+	// fillsArgument matches the functions that read data into a slice of bytes. This includes each method with such a
+	// name, for example Recv of a stream.
+	fillsArgument = regexp.MustCompile(`^(\(.*\)\.(?i:read|recv|receive)\w*|io\.(ReadFull|ReadAtLeast)|(syscall|golang\.org/x/sys/unix)\.(Read|Recvfrom))$`)
 	// givesBuffer matches the methods that give a slice of the internal buffer of a reader.
 	givesBuffer = regexp.MustCompile(`^\(\*bufio\.(Scanner\)\.Bytes|Reader\)\.(ReadSlice|ReadLine|Peek))$`)
 	// changesBuffer matches the methods that change the internal buffer of a reader.
 	changesBuffer = regexp.MustCompile(`^\(\*bufio\.(Scanner\)\.Scan|Reader\)\.(Read|ReadByte|ReadBytes|ReadLine|ReadRune|ReadSlice|ReadString|Peek|Discard|WriteTo))$`)
 	// givesPart matches the functions that give a part of their first argument.
 	givesPart = regexp.MustCompile(`^bytes\.(Trim\w*|CutPrefix|CutSuffix)$`)
+	// givesCopy matches the functions that give new memory.
+	givesCopy = regexp.MustCompile(`^(bytes|slices)\.(Clone|Concat|Join|Repeat|ReplaceAll|ToLower|ToUpper)$`)
 )
 
 // checkReusedBuffers reports a slice of a buffer that a channel, a list, a map, or a goroutine gets, if a path leads
@@ -60,6 +64,9 @@ func (c *checker) checkReusedBuffer(fn *ssa.Function, read *ssa.Call) {
 	switch name := callee.FullName(); {
 	case givesBuffer.MatchString(name) && len(read.Call.Args) > 0:
 		reader := engine.Origin(read.Call.Args[0])
+		if givesCopies(reader) {
+			return
+		}
 		birth, _ = reader.(ssa.Instruction)
 		parts = []ssa.Value{read}
 		if callee.Signature().Results().Len() > 1 {
@@ -94,6 +101,50 @@ func (c *checker) checkReusedBuffer(fn *ssa.Function, read *ssa.Call) {
 			}
 		}
 	}
+}
+
+// givesCopies reports whether the split function of the scanner puts each token in new memory.
+func givesCopies(scanner ssa.Value) (copies bool) {
+	for _, use := range usesOfObject(scanner) {
+		call, ok := use.(*ssa.Call)
+		if !ok || len(call.Call.Args) != 2 {
+			continue
+		}
+		if callee := calleeOf(&call.Call); callee == nil || callee.FullName() != "(*bufio.Scanner).Split" {
+			continue
+		}
+		split := literalOf(call.Call.Args[1])
+		if split == nil || len(split.Blocks) == 0 {
+			return false
+		}
+		for _, b := range split.Blocks {
+			if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok && !isNewSlice(ret.Results[1], split) {
+				return false
+			}
+		}
+		copies = true
+	}
+	return copies
+}
+
+// isNewSlice reports whether v is nil or a slice in memory that each call of fn makes. This includes a converted string,
+// and the result of a function of the package bytes or slices that copies its argument.
+func isNewSlice(v ssa.Value, fn *ssa.Function) bool {
+	switch x := engine.Origin(v).(type) {
+	case *ssa.Const:
+		return true
+	case *ssa.Convert, *ssa.MakeSlice, *ssa.Alloc:
+		return x.(ssa.Instruction).Parent() == fn
+	case *ssa.Slice:
+		return isNewSlice(x.X, fn)
+	case *ssa.Call:
+		if isBuiltin(&x.Call, "append") {
+			return isNewSlice(x.Call.Args[0], fn)
+		}
+		callee := calleeOf(&x.Call)
+		return callee != nil && givesCopy.MatchString(callee.FullName())
+	}
+	return false
 }
 
 // givesCount reports whether the first result is a number, as for each function that fills a slice. A different method
@@ -329,7 +380,7 @@ func nextRead(at, birth ssa.Instruction, next func(ssa.Instruction) bool) ssa.In
 }
 
 func (c *checker) reportReusedBuffer(fn *ssa.Function, read, again ssa.Instruction, k keeper) {
-	c.emit(fn, report.RuleReusedBuffer, engine.PosOf(k.at), engine.Frame(fn).RelString(c.pass.Pkg),
+	c.emit(fn, report.RuleOverwrittenElement, engine.PosOf(k.at), engine.Frame(fn).RelString(c.pass.Pkg),
 		"the next read changes the data that "+k.what+" gets",
 		k.what+" gets a slice that shares its memory with the read buffer, and the read at "+c.at(again.Pos())+
 			" changes this memory; copy the data first, for example with bytes.Clone",

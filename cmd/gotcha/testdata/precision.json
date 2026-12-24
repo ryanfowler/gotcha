@@ -1003,6 +1003,13 @@
         "symbol": "getUserWithProvider",
         "code": "return res.NormDN, nil",
         "why": "the function gives nil and no error for a name that LDAP does not find"
+      },
+      {
+        "rule": "lost-fraction",
+        "file": "cmd/erasure.go",
+        "symbol": "getDisksInfo",
+        "code": "di.Utilization = float64(info.Used / info.Total * 100)",
+        "why": "The division gives 0 for each disk that is not full, so the utilization is 0 or 100."
       }
     ]
   },

@@ -8,7 +8,7 @@ import (
 
 // TestReusedBuffer checks the slices of a read buffer that other code keeps.
 func TestReusedBuffer(t *testing.T) {
-	runRule(t, report.RuleReusedBuffer, `package p
+	runRule(t, report.RuleOverwrittenElement, `package p
 
 import (
 	"bufio"
@@ -153,6 +153,19 @@ func BadSlice(r *bufio.Reader, ch chan []byte) error {
 	}
 }
 
+type stream interface{ Recv([]byte) (int, error) }
+
+func BadMethod(s stream) (chunks [][]byte) {
+	buf := make([]byte, 1024)
+	for {
+		n, err := s.Recv(buf)
+		if err != nil {
+			return chunks
+		}
+		chunks = append(chunks, buf[:n]) // want "the list gets a slice"
+	}
+}
+
 func GoodReset(r io.Reader, s *store) {
 	lines := bufio.NewScanner(r)
 	for lines.Scan() {
@@ -180,6 +193,81 @@ func GoodClone(r io.Reader) (lines [][]byte) {
 		lines = append(lines, bytes.Clone(s.Bytes()))
 	}
 	return lines
+}
+
+func splitCopy(data []byte, atEOF bool) (int, []byte, error) {
+	i := bytes.IndexByte(data, 0)
+	if i < 0 {
+		return 0, nil, nil
+	}
+	return i + 1, append([]byte(nil), data[:i]...), nil
+}
+
+// The split function copies each token.
+func GoodSplit(r io.Reader, ch chan []byte) {
+	s := bufio.NewScanner(r)
+	s.Split(splitCopy)
+	for s.Scan() {
+		ch <- s.Bytes()
+	}
+}
+
+func splitMake(data []byte, atEOF bool) (int, []byte, error) {
+	i := bytes.IndexByte(data, 0)
+	if i < 0 {
+		return 0, nil, nil
+	}
+	token := make([]byte, i+1)
+	n := copy(token, data[:i])
+	return i + 1, token[:n], nil
+}
+
+func GoodSplitMake(r io.Reader, ch chan []byte) {
+	s := bufio.NewScanner(r)
+	s.Split(splitMake)
+	for s.Scan() {
+		ch <- s.Bytes()
+	}
+}
+
+// All tokens use the same array.
+func BadSplitArray(r io.Reader, ch chan []byte) {
+	var token [16]byte
+	s := bufio.NewScanner(r)
+	s.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		n := copy(token[:], data)
+		return n, token[:n], nil
+	})
+	for s.Scan() {
+		ch <- s.Bytes() // want "the receiver of ch gets a slice"
+	}
+}
+
+func BadSplitTwo(r io.Reader, ch chan []byte, part bool) {
+	s := bufio.NewScanner(r)
+	s.Split(splitCopy)
+	if part {
+		s.Split(splitPart)
+	}
+	for s.Scan() {
+		ch <- s.Bytes() // want "the receiver of ch gets a slice"
+	}
+}
+
+func splitPart(data []byte, atEOF bool) (int, []byte, error) {
+	i := bytes.IndexByte(data, 0)
+	if i < 0 {
+		return 0, nil, nil
+	}
+	return i + 1, data[:i], nil
+}
+
+func BadSplit(r io.Reader, ch chan []byte) {
+	s := bufio.NewScanner(r)
+	s.Split(splitPart)
+	for s.Scan() {
+		ch <- s.Bytes() // want "the receiver of ch gets a slice"
+	}
 }
 
 func GoodSpread(r io.Reader) (all []byte) {

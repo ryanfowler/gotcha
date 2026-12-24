@@ -71,7 +71,7 @@ func BadBuffer(r io.Reader) (chunks [][]byte) {
 		if err != nil {
 			return chunks
 		}
-		chunks = append(chunks, buf[:n]) // want "keeps a reference to the buffer"
+		chunks = append(chunks, buf[:n]) // want "the list gets a slice that shares its memory"
 	}
 }
 
@@ -82,7 +82,7 @@ func BadChannel(r io.Reader, out chan<- []byte) {
 		if err != nil {
 			return
 		}
-		out <- buf[:n] // want "sends it on a channel"
+		out <- buf[:n] // want "the receiver of out gets a slice"
 	}
 }
 
@@ -93,14 +93,14 @@ func BadStruct(r io.Reader, out chan<- chunk) {
 		if err != nil {
 			return
 		}
-		out <- chunk{buf[:n], n} // want "sends it on a channel"
+		out <- chunk{buf[:n], n} // want "the receiver of out gets a slice"
 	}
 }
 
 func BadScanner(r io.Reader) (lines [][]byte) {
 	s := bufio.NewScanner(r)
 	for s.Scan() {
-		lines = append(lines, s.Bytes()) // want "the buffer of the scanner"
+		lines = append(lines, s.Bytes()) // want "the list gets a slice"
 	}
 	return lines
 }

@@ -39,7 +39,7 @@ func (c *checker) checkLostFractions() {
 					if callee == nil || callee.FullName() != "math.Ceil" && callee.FullName() != "math.Round" {
 						continue
 					}
-					if div := integerDivision(x.Call.Args[0]); div != nil {
+					if div := integerDivision(x.Call.Args[0]); div != nil && (callee.Name() == "Ceil" || !isConst(div.Y) || !isClock(div.X)) {
 						c.reportLostFraction(fn, div, x.Pos(), "math."+callee.Name()+" gets a number without a fraction, and has no effect")
 					}
 				case *ssa.BinOp:
@@ -50,7 +50,7 @@ func (c *checker) checkLostFractions() {
 					if isHundred(part) {
 						part = x.Y
 					}
-					if div := integerDivision(part); div != nil && !isConst(div.Y) {
+					if div := integerDivision(part); div != nil && !isConst(div.Y) && !groupSize.MatchString(pathOf(div.Y)) {
 						c.reportLostFraction(fn, div, x.Pos(), "the percentage is a multiple of 100")
 					}
 				}
@@ -58,6 +58,10 @@ func (c *checker) checkLostFractions() {
 		}
 	}
 }
+
+// groupSize matches the names of numbers that divide things into groups. The code can multiply the number of the groups
+// by 100, as in packs := items / packSize; cents := packs * 100.
+var groupSize = regexp.MustCompile(`(?i)(size|step|unit|batch|pack)$`)
 
 // randomFraction matches the functions of math/rand that give a number from 0 to 1, but never 1.
 var randomFraction = regexp.MustCompile(`^(\(\*)?math/rand(/v2)?\.(Rand\)\.)?Float(64|32)$`)
@@ -90,6 +94,20 @@ func (c *checker) reportRandomFraction(fn *ssa.Function, random *ssa.Call, conve
 		})
 }
 
+// clockPart matches the methods that give a part of a time. A larger unit of such a part has no fraction by definition:
+// 999 ms after the start of a second is still in this second.
+var clockPart = regexp.MustCompile(`^(Unix\w*|Nanosecond)$`)
+
+// isClock reports whether v is a part of a time.
+func isClock(v ssa.Value) bool {
+	call, ok := unconverted(v).(*ssa.Call)
+	if !ok {
+		return false
+	}
+	callee := calleeOf(&call.Call)
+	return callee != nil && clockPart.MatchString(callee.Name())
+}
+
 func isConst(v ssa.Value) bool {
 	_, ok := v.(*ssa.Const)
 	return ok
@@ -100,7 +118,8 @@ func isHundred(v ssa.Value) bool {
 	return ok && n.Value != nil && constant.Compare(n.Value, token.EQL, constant.MakeInt64(100))
 }
 
-// integerDivision returns the division of two integers that v is a conversion of, or nil.
+// integerDivision returns the division of two integers that v is a conversion of, or nil. If the code also uses the
+// remainder of the division, it does not lose the fraction.
 func integerDivision(v ssa.Value) *ssa.BinOp {
 	for {
 		switch x := v.(type) {
@@ -109,7 +128,7 @@ func integerDivision(v ssa.Value) *ssa.BinOp {
 		case *ssa.ChangeType:
 			v = x.X
 		case *ssa.BinOp:
-			if x.Op == token.QUO && isInteger(x.Type()) {
+			if x.Op == token.QUO && isInteger(x.Type()) && !usesRemainder(x) {
 				return x
 			}
 			return nil
@@ -117,6 +136,32 @@ func integerDivision(v ssa.Value) *ssa.BinOp {
 			return nil
 		}
 	}
+}
+
+// usesRemainder reports whether the function of div also computes the remainder for the same two numbers.
+func usesRemainder(div *ssa.BinOp) bool {
+	return slices.ContainsFunc(div.Parent().Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			rem, ok := instr.(*ssa.BinOp)
+			return ok && rem.Op == token.REM && sameNumber(rem.X, div.X) && sameNumber(rem.Y, div.Y)
+		})
+	})
+}
+
+// sameNumber reports whether a and b are the same constant, or come from the same value or variable.
+func sameNumber(a, b ssa.Value) bool {
+	a, b = unconverted(a), unconverted(b)
+	if a == b {
+		return true
+	}
+	if x, ok := a.(*ssa.Const); ok {
+		y, ok := b.(*ssa.Const)
+		return ok && x.Value != nil && y.Value != nil && constant.Compare(x.Value, token.EQL, y.Value)
+	}
+	if _, ok := a.(*ssa.Call); ok {
+		return false // two calls can give different numbers
+	}
+	return pathOf(a) == pathOf(b)
 }
 
 func (c *checker) reportLostFraction(fn *ssa.Function, div *ssa.BinOp, use token.Pos, effect string) {

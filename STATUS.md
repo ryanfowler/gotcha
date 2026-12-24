@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 297 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 298 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -22,7 +22,7 @@ code near zero.
   `unitless-duration`, `lost-result`, `time-layout`, `random-misses-last`, `swapped-error-target`, `removal-in-loop`,
   `index-past-check`, `append-after-zeros`, `closed-result`,
   `unchecked-walk-error`, `nil-result-use`, `fresh-error-compare`, `swapped-arguments`, `busy-wait`,
-  `decimal-file-mode`, `wait-before-receive`, and `transport-per-call` also run by default. The other
+  `decimal-file-mode`, `wait-before-receive`, `transport-per-call`, and `lost-fraction` also run by default. The other
   opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
@@ -36,7 +36,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 297 |
+| Default findings in the reviewed projects | 298 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -763,7 +763,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Forty-four more rules now also run by default:
+Forty-five more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -976,6 +976,13 @@ Forty-four more rules now also run by default:
   then gave 76 findings in 44 projects that the development did not use, such as lxd, eve, netmaker, and godns. The
   review examined at least one finding in each project. One was in correct code: cookieproxy reads only the
   cookies of the response, so the transport closes the connection. This pattern got a correction.
+- `lost-fraction`: code divides two integers, and then needs the fraction, or it changes a random fraction to an
+  integer. In the reviewed projects it has 1 real defect: minio gives 0 as the utilization of a disk that is not
+  full. A search of public code for `int(rand.Float64())` gave 43 findings in 32 projects, all real, such as faktory
+  and the SDK of the Oracle cloud, of which about 10 projects have a copy. A search for `math.Ceil(float64(a / b))`
+  gave 84 findings in 68 projects. Most of them lose the last page of a list. 5 were in correct code: code
+  that rounds a part of a time, such as `t.Nanosecond() / 1000`, and code that also uses the remainder. Both patterns
+  got a correction.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
   search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
@@ -986,6 +993,10 @@ Forty-four more rules now also run by default:
   the name of the last menu in all of them. The first version also reported a pointer to a shared parent
   (caddy) and a list that belongs to a different object in each iteration (tailscale). Both patterns got
   a correction.
+  Later, the check of the read buffers became more exact. It also finds a send in a `select` statement, a goroutine
+  that gets the slice, and a slice in a struct or after `bytes.TrimSpace`. A second search of public code then gave
+  85 findings in 74 projects, all real, such as dubbo-go, conduit, mittnite, circonus-agent, and httpdump. The rule
+  ignores a scanner whose split function copies each token.
 - `ended-context`: a call gets a context that already ended, so it fails at once. An example is the last
   `Save` after `<-ctx.Done()`, or a call that gets the context of an errgroup after `Wait`. The rule has
   27 findings in 23 projects of several code searches, and 1 in kubernetes. 26 of the 27 are real defects.
@@ -1159,9 +1170,6 @@ These rules of this work are opt-in:
   12 findings in 11 projects. 9 are real defects, for example in metallb, goa, and matrixcube, and in go-nfsd,
   which sorts numbers to lock them in one order. 3 sort by random bytes to mix a text. This pattern got a
   correction.
-- `lost-fraction`: code divides two integers, and then needs the fraction. It has 2 real defects: minio
-  gives 0 as the utilization of a disk that is not full, and p3o loses the last page.
-  The rule also finds `int(rand.Float64()) * n`: a fraction below 1 becomes 0, so the result is never random.
 - `command-with-arguments`: code gives a complete command as the name of a program. It has 1 real defect
   (meteor). The first version also reported a program whose name has a space (music-caster). This pattern got a
   correction.
@@ -1174,12 +1182,13 @@ These rules of this work are opt-in:
   projects it has 2 findings that are real defects (cloudsword, admiral). 2 findings in oneshot
   were in correct code, and the pattern got a correction. A loop that stops at the end of the data (WeatherInfos) was also correct code. The
   rule no longer reports an error from a function that reads the next part of some data.
+- `unhashed-data`: code gives the data to `Sum`, and no code writes data to the hash: `sha256.New().Sum(data)`. The
+  result is the data and then the hash of nothing. The reviewed projects have no finding.
 - `chained-context`: a loop makes the context of each iteration from the context of the previous one:
   `ctx, cancel = context.WithTimeout(ctx, d)`. The first deadline then applies to all iterations, and the first
-  `cancel` stops all of them. The reviewed projects have no finding, so the rule needs more evidence.
-- `reused-buffer`: code sends a slice of a read buffer to a channel, adds it to a list, or gives it to a goroutine, and
-  then reads again into the same buffer. The method `Bytes` of a `bufio.Scanner` gives such a slice too. The corpus has 1
-  real defect: `TailFile` of moby keeps each line, but the scanner uses the memory again.
+  `cancel` stops all of them. The rule also finds a function
+  literal that does this, if a loop or a retry helper runs it again. The reviewed projects have no finding, so the
+  rule needs more evidence.
 - `range-variable-change`: a change of the variable of a `range` loop that no code reads. For example, `i++`
   does not skip the next element. The corpus has no finding. On 200 unseen projects, the first version had 2
   findings in caswaf, and both were in correct code: the called function changes the object behind the pointer. This
@@ -1232,7 +1241,7 @@ opt-in rules:
 | `copy-to-empty` | 4 in 1 project | 0 |
 | `lost-fraction` | 3 in 1 project | 0 |
 | `time-layout`, `nil-result-use` | 2 each | 0 |
-| `decimal-file-mode`, `duration-product`, `always-true-check`, `reused-buffer` | 1 each | 0 |
+| `decimal-file-mode`, `duration-product`, `always-true-check`, `reused-buffer` (now `overwritten-element`) | 1 each | 0 |
 
 For example, an oracle (oracle-price-feeder) never writes 34 of its errors to the log, `SafeSum` of goal-web always gives
 0, and `SetSession` of vncproxy always panics. `append-after-zeros` reported a slice with the length of a new, empty map

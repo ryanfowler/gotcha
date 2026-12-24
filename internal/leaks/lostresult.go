@@ -245,6 +245,8 @@ var newValues = []struct {
 	effect  string
 }{
 	{regexp.MustCompile(`^\(\*net/http\.Request\)\.(WithContext|Clone)$`), "it gives a new request and does not change the old one, so the request keeps its context; assign the result"},
+	{regexp.MustCompile(`^net/http\.MaxBytesReader$`), "it gives a new reader and does not change the old one, so the body has no limit; assign the result to the Body of the request"},
+	{regexp.MustCompile(`^\(\*net/url\.URL\)\.(JoinPath|ResolveReference)$`), "it gives a new URL and does not change the old one; assign the result"},
 	{regexp.MustCompile(`^context\.(WithValue|WithoutCancel)$|^google\.golang\.org/grpc/metadata\.(New|AppendTo)(Outgoing|Incoming)Context$`), "it gives a new context and does not change the old one, so the value is lost; assign the result"},
 	{regexp.MustCompile(`^\(time\.Time\)\.(Add|AddDate|Truncate|Round|UTC|Local|In)$`), "it gives a new time and does not change the old one; assign the result"},
 	{regexp.MustCompile(`^(strings|bytes)\.(Trim\w*|Replace|ReplaceAll|ToLower|ToUpper|ToTitle|Title|Repeat|Map)$`), "it gives a new text and does not change the old one; assign the result"},

@@ -82,8 +82,8 @@ const (
 	RuleUnclosedPipe         = "unclosed-pipe"
 	RuleDrainedReader        = "drained-reader"
 	RuleWaitBeforeReceive    = "wait-before-receive"
+	RuleUnhashedData         = "unhashed-data"
 	RuleChainedContext       = "chained-context"
-	RuleReusedBuffer         = "reused-buffer"
 	RuleSwappedArguments     = "swapped-arguments"
 	RuleRangeVariableChange  = "range-variable-change"
 	RuleFreshErrorCompare    = "fresh-error-compare"
@@ -362,7 +362,7 @@ var Rules = []RuleInfo{
 		"A removal moves each later element one place to the front, but the loop continues with the next index. The loop thus never examines the element after the removed one. A range statement also computes the length only one time: after a removal, the last indexes are past the end, so the loop examines an element again, or the next removal panics. Use slices.DeleteFunc, make a new slice with the elements to keep, or go through the slice from its end.", ByDefault},
 	{RuleOverwrittenElement, ModuleLeaks, SeverityError,
 		"Kept element that the next iteration overwrites",
-		"The loop adds a pointer or a slice to a collection, or sends it on a channel, but each iteration uses the same memory: a variable that the code declares before the loop, a buffer that the loop fills again, or the buffer of a bufio.Scanner. The next iteration overwrites this memory, so all the kept elements show the last value, or a mix of values. Declare the variable inside the loop, or make a copy, for example with bytes.Clone.", ByDefault},
+		"The loop adds a pointer or a slice to a collection, sends it on a channel, or gives it to a goroutine, but each iteration uses the same memory: a variable that the code declares before the loop, a buffer that the loop fills again, or the buffer of a bufio.Scanner. The next iteration overwrites this memory, so all the kept elements show the last value, or a mix of values. Declare the variable inside the loop, or make a copy, for example with bytes.Clone.", ByDefault},
 	{RuleAtomicCheck, ModuleLeaks, SeverityError,
 		"Check and change of an atomic flag in two steps",
 		"The code loads an atomic flag, and then sets it with a separate store. Each step is atomic, but the two steps together are not: two goroutines can both load the old value before one of them stores the new one. Both then do the work that must run only one time. A second close of a channel panics, and a second goroutine does the same work again. Use CompareAndSwap, which does the check and the change in one step, or a sync.Once.", OnRequest},
@@ -398,7 +398,7 @@ var Rules = []RuleInfo{
 		"The function argument of sort.Slice gets the present indexes of two elements of the slice that the call sorts. The elements of a different slice do not move, so the function compares wrong elements, and the result has a wrong order. Compare the elements of the slice that the call sorts, or use slices.SortFunc.", OnRequest},
 	{RuleLostFraction, ModuleLeaks, SeverityError,
 		"Integer division that removes a necessary fraction",
-		"The division of two integers has an integer result. A conversion to float64 after the division does not bring back the fraction. Thus math.Ceil and math.Round have no effect, and a percentage is 0 or a multiple of 100. Convert the numbers before the division, or multiply before you divide.", OnRequest},
+		"The division of two integers has an integer result. A conversion to float64 after the division does not bring back the fraction. Thus math.Ceil and math.Round have no effect, and a percentage is 0 or a multiple of 100. Convert the numbers before the division, or multiply before you divide.", ByDefault},
 	{RuleRandomMissesLast, ModuleLeaks, SeverityError,
 		"Random index that never selects the last element",
 		"Functions such as rand.Intn(n) give a number from 0 to n-1. With the argument len(list)-1, the number is never the index of the last element. If the list has one element, the argument is 0, and the function panics. Use rand.Intn(len(list)).", ByDefault},
@@ -456,12 +456,12 @@ var Rules = []RuleInfo{
 	{RuleSwappedArguments, ModuleLeaks, SeverityError,
 		"Arguments in the wrong order",
 		"Functions such as strings.Split and strings.TrimPrefix expect the text first, and regexp.MatchString and time.Parse expect the pattern first. All these arguments are strings, so the compiler does not find a wrong order. The call then gives the constant back, never matches, or always fails. Exchange the two arguments.", ByDefault},
-	{RuleReusedBuffer, ModuleLeaks, SeverityError,
-		"Next read changes a slice that other code keeps",
-		"The code sends a part of a read buffer to a channel, adds it to a list, or gives it to a goroutine, and then reads again into the same buffer. The slice shares its memory with the buffer, so the kept data changes. The method Bytes of a bufio.Scanner gives such a slice too. Copy the data first, for example with bytes.Clone, or make a new buffer for each read.", OnRequest},
 	{RuleChainedContext, ModuleLeaks, SeverityError,
 		"Context that comes from the context of the last iteration",
 		"Each iteration of the loop makes a context with a time limit or a cancel function, and assigns it to the variable that has the parent context. The next iteration thus gets a child of this context. When the first context ends, because of its time limit or its cancel function, all later contexts end too, and each later call fails at once. Use a different variable for the context of the iteration, for example with := in the loop.", OnRequest},
+	{RuleUnhashedData, ModuleLeaks, SeverityError,
+		"Data that the hash does not contain",
+		"The method Sum of a hash does not hash its argument. It appends the hash of the data that Write got to the argument. Here no code calls Write, so the result is the argument itself, and then the hash of no data. The hash part is thus the same for all inputs, and the data is readable in the result. A check that compares only this part accepts each input. Call Write with the data and then Sum(nil), or use a function such as sha256.Sum256.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},
