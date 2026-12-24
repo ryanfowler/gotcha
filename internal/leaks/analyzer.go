@@ -82,6 +82,7 @@
 //   - unparsed-flag: read of a command-line flag before the program parses the flags;
 //   - endless-marshal: method such as MarshalJSON that encodes its own receiver again;
 //   - lost-buffer: new buffered reader for each read of one stream;
+//   - impossible-not-found: check for a not-found error after a call that never gives this error;
 //   - outside-transaction: code writes to a database, and does not use its open transaction;
 //   - defer-in-loop: a defer statement inside an unbounded loop (for {},
 //     for range chan, for rows.Next(), for sc.Scan(), or for ctx.Err() == nil)
@@ -213,6 +214,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"unparsed-flag: read of a command-line flag before the program parses the flags.\n" +
 			"endless-marshal: method such as MarshalJSON that encodes its own receiver again.\n" +
 			"lost-buffer: new buffered reader for each read of one stream.\n" +
+			"impossible-not-found: check for a not-found error after a call that never gives this error.\n" +
 			"outside-transaction: code writes to a database, and does not use its open transaction.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
 		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer, NilErrorAnalyzer, NilResultAnalyzer, ContextAnalyzer},
@@ -442,6 +444,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleLostBuffer) {
 				c.checkLostBuffers()
+			}
+			if cfg.enabled(report.RuleImpossibleNotFound) {
+				c.checkImpossibleNotFound()
 			}
 			if cfg.enabled(report.RuleOutsideTransaction) {
 				c.checkTransactions()

@@ -3,6 +3,9 @@ package leaks_test
 import (
 	"testing"
 
+	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -388,4 +391,102 @@ func GoodRequests(conn net.Conn) {
 	}
 }
 `)
+}
+
+func TestImpossibleNotFound(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"gorm.io/gorm/gorm.go": `package gorm
+
+import "errors"
+
+var ErrRecordNotFound = errors.New("record not found")
+
+type DB struct{ Error error }
+
+func (db *DB) Where(any, ...any) *DB { return db }
+func (db *DB) Find(any) *DB          { return db }
+func (db *DB) First(any) *DB         { return db }
+`,
+		"github.com/go-redis/redis/v8/redis.go": `package redis
+
+type RedisError string
+
+func (e RedisError) Error() string { return string(e) }
+
+const Nil = RedisError("redis: nil")
+
+type Cmd struct{ err error }
+
+func (c *Cmd) Err() error              { return c.err }
+func (c *Cmd) Result() (string, error) { return "", c.err }
+
+type Client struct{}
+
+func (c *Client) Get(string) *Cmd     { return &Cmd{} }
+func (c *Client) HGetAll(string) *Cmd { return &Cmd{} }
+`,
+		"p/p.go": `package p
+
+import (
+	"database/sql"
+	"errors"
+
+	"github.com/go-redis/redis/v8"
+	"gorm.io/gorm"
+)
+
+func Bad(db *sql.DB) (bool, error) {
+	rows, err := db.Query("SELECT 1")
+	if err == sql.ErrNoRows { // want "which gives an empty result and no error if there is no entry"
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	return rows.Next(), rows.Err()
+}
+
+func BadIs(db *sql.DB) bool {
+	_, err := db.Exec("DELETE FROM users")
+	return errors.Is(err, sql.ErrNoRows) // want "this check for sql.ErrNoRows is never true"
+}
+
+func BadGorm(db *gorm.DB, users *[]string) bool {
+	err := db.Where("id = ?", 1).Find(users).Error
+	return errors.Is(err, gorm.ErrRecordNotFound) // want "the error comes from Find"
+}
+
+func BadRedis(c *redis.Client) bool {
+	_, err := c.HGetAll("a").Result()
+	return err == redis.Nil // want "the error comes from HGetAll"
+}
+
+func Good(db *sql.DB, name *string) bool {
+	return db.QueryRow("SELECT 1").Scan(name) == sql.ErrNoRows
+}
+
+func GoodGorm(db *gorm.DB, user *string) bool {
+	return errors.Is(db.First(user).Error, gorm.ErrRecordNotFound)
+}
+
+func GoodRedis(c *redis.Client) bool { return c.Get("a").Err() == redis.Nil }
+
+func GoodBoth(db *sql.DB, one bool, name *string) bool {
+	var err error
+	if one {
+		err = db.QueryRow("SELECT 1").Scan(name)
+	} else {
+		_, err = db.Exec("DELETE FROM users")
+	}
+	return err == sql.ErrNoRows
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleImpossibleNotFound: true}})
+	analysistest.Run(t, dir, diagOnly(a), "p")
 }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/constant"
 	"go/types"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -21,6 +22,8 @@ import (
 //	defer w.Close()
 //	w.Write(data)
 //	return buf.Bytes() // without the end of the data
+//
+// A writer for a different target, such as a file, also loses the last part if no code ends it.
 
 // writerPackages holds the packages whose writers keep data until Close or Flush.
 var writerPackages = []string{
@@ -31,10 +34,11 @@ var writerPackages = []string{
 	"github.com/pierrec/lz4", "github.com/ulikunitz/xz",
 }
 
-// bufferedWriter is a writer that fills a buffer in memory.
+// bufferedWriter is a writer that keeps a part of the data.
 type bufferedWriter struct {
 	made *ssa.Call
-	// buffer is the bytes.Buffer or the strings.Builder.
+	// buffer is the bytes.Buffer or the strings.Builder that gets the data. It is nil if the data goes to a different
+	// target.
 	buffer ssa.Value
 	// ends holds the calls of Close and Flush, except those that are deferred.
 	ends []ssa.Instruction
@@ -55,7 +59,15 @@ func (c *checker) checkFlushes() {
 		}
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
-				if w, ok := bufferedWriterOf(instr); ok && w.follow() && (!w.boundary || w.deferred != nil) {
+				w, ok := bufferedWriterOf(instr)
+				if !ok || !w.follow() {
+					continue
+				}
+				if w.buffer == nil {
+					if !w.isEnded() && len(w.writes) > 0 {
+						c.reportNeverEnded(fn, w)
+					}
+				} else if !w.boundary || w.deferred != nil {
 					if read := w.earlyRead(); read != nil {
 						c.reportEarlyRead(fn, w, read)
 					}
@@ -65,7 +77,7 @@ func (c *checker) checkFlushes() {
 	}
 }
 
-// bufferedWriterOf returns the writer that instr makes, if it writes to a buffer.
+// bufferedWriterOf returns the writer that instr makes.
 func bufferedWriterOf(instr ssa.Instruction) (*bufferedWriter, bool) {
 	call, ok := instr.(*ssa.Call)
 	if !ok {
@@ -80,7 +92,14 @@ func bufferedWriterOf(instr ssa.Instruction) (*bufferedWriter, bool) {
 			return &bufferedWriter{made: call, buffer: boxed.X}, true
 		}
 	}
-	return nil, false
+	// A multipart.Writer keeps no data. A stream of images never has an end, so the code does not close its writer.
+	if callee.Pkg().Name() == "multipart" || !strings.Contains(callee.Name(), "Writer") || !types.IsInterface(call.Call.Args[0].Type()) {
+		return nil, false
+	}
+	if target := madeFrom(call.Call.Args[0]); isNilConst(target) || isDiscard(target) {
+		return nil, false
+	}
+	return &bufferedWriter{made: call}, true
 }
 
 // versionless returns a package path without its major version.
@@ -176,6 +195,9 @@ func (w *bufferedWriter) trace(writer ssa.Value, depth int) bool {
 					if w.copiesDirectly(x.Common()) {
 						continue
 					}
+					if w.buffer == nil && !w.canOnlyWrite(x.Common()) {
+						return false
+					}
 					if callee, i := x.Common().StaticCallee(), slices.Index(x.Common().Args, v); callee != nil && i >= 0 && i < len(callee.Params) && len(callee.Blocks) > 0 {
 						if inner, ok := w.usedIn(callee.Params[i], depth); ok && len(inner.writes) == 0 {
 							continue // for example, a function that calls io.Copy
@@ -220,7 +242,20 @@ func makesBoundary(call ssa.CallInstruction) bool {
 func (w *bufferedWriter) copiesDirectly(call *ssa.CallCommon) bool {
 	callee := calleeOf(call)
 	return callee != nil && callee.FullName() == "io.Copy" &&
-		calleeOf(&w.made.Call).Pkg().Path() == "bufio" && pointee(w.buffer.Type()) == "bytes.Buffer"
+		calleeOf(&w.made.Call).Pkg().Path() == "bufio" && (w.buffer == nil || pointee(w.buffer.Type()) == "bytes.Buffer")
+}
+
+// neverFlushes matches the functions that write to an io.Writer, and never flush it.
+var neverFlushes = regexp.MustCompile(`^(fmt\.Fprint(f|ln)?|io\.(WriteString|Copy|CopyN|CopyBuffer)|encoding/binary\.Write|encoding/json\.NewEncoder|\(\*(text|html)/template\.Template\)\.Execute(Template)?)$`)
+
+// canOnlyWrite reports whether a function that gets a bufio.Writer as an interface cannot flush it. For example,
+// jpeg.Encode and csv.NewWriter use the bufio.Writer itself, and flush it.
+func (w *bufferedWriter) canOnlyWrite(call *ssa.CallCommon) bool {
+	if calleeOf(&w.made.Call).Pkg().Path() != "bufio" {
+		return true
+	}
+	callee := calleeOf(call)
+	return callee != nil && neverFlushes.MatchString(callee.FullName())
 }
 
 // usedIn follows the writer in a function that gets it as a parameter or as a captured variable.
@@ -304,13 +339,29 @@ func (w *bufferedWriter) reads(instr ssa.Instruction, buffer ssa.Value) bool {
 	return false
 }
 
+func (c *checker) reportNeverEnded(fn *ssa.Function, w *bufferedWriter) {
+	writer := calleeOf(&w.made.Call)
+	c.emit(fn, report.RuleUnflushedWriter, w.made.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+		"no code ends a writer that keeps a part of the data",
+		fmt.Sprintf("the writer of %s.%s keeps the last part of the data, and no code calls %s, so this part is lost", writer.Pkg().Name(), writer.Name(), endOf(writer)),
+		[]report.Evidence{
+			{Pos: w.made.Pos(), Label: "the code makes the writer here", Kind: report.StepConflict},
+			{Pos: engine.PosOf(w.writes[0]), Label: "the writer can keep this data"},
+		})
+}
+
+// endOf returns the name of the method that ends a writer from maker.
+func endOf(maker *types.Func) string {
+	switch maker.Pkg().Name() {
+	case "bufio", "csv", "tabwriter":
+		return "Flush"
+	}
+	return "Close"
+}
+
 func (c *checker) reportEarlyRead(fn *ssa.Function, w *bufferedWriter, read ssa.Instruction) {
 	writer := calleeOf(&w.made.Call)
-	end := "Close"
-	switch writer.Pkg().Name() {
-	case "bufio", "csv", "tabwriter":
-		end = "Flush"
-	}
+	end := endOf(writer)
 	when := fmt.Sprintf("the code does not call %s", end)
 	evidence := []report.Evidence{{Pos: w.made.Pos(), Label: "this writer fills the buffer"}}
 	if w.endsAfter(read) {
