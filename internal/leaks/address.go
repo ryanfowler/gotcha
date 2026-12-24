@@ -2,7 +2,7 @@ package leaks
 
 import (
 	"go/token"
-	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -36,12 +36,35 @@ var (
 	// startsServer matches the methods that use the field Addr of their receiver.
 	startsServer = newFuncSet(map[string]string{"(*net/http.Server)": "ListenAndServe ListenAndServeTLS"})
 
-	hostWithPort = regexp.MustCompile(`^(localhost|\d+\.\d+\.\d+\.\d+):`)
-	// hostWithoutScheme matches a URL that starts with the name of a host.
-	hostWithoutScheme = regexp.MustCompile(`^(localhost|\d+\.\d+\.\d+\.\d+|([a-z0-9-]+\.)+(com|org|net|io|dev|app))([:/]|$)`)
-	webScheme         = regexp.MustCompile(`^(https?|wss?|tcp|udp)://`)
-	onlyDigits        = regexp.MustCompile(`^\d+$`)
+	// webSchemes has the schemes that are common in a wrong address.
+	webSchemes = words("http https ws wss tcp udp")
+	// publicDomains has the last parts of common names of hosts.
+	publicDomains = words("com org net io dev app")
 )
+
+// startsWithHost reports whether url starts with the name of a host, and not with a scheme.
+func startsWithHost(url string) bool {
+	host := url
+	if i := strings.IndexAny(url, ":/"); i >= 0 {
+		host = url[:i]
+	}
+	i := strings.LastIndexByte(host, '.')
+	return isLocalHost(host) || i > 0 && slices.Contains(publicDomains, host[i+1:]) &&
+		!slices.ContainsFunc(strings.Split(host[:i], "."), func(part string) bool { return !madeOf(part, lowerLetters+digits+"-") })
+}
+
+// startsWithLocalPort reports whether url starts with a host such as localhost or 10.0.0.1, and then a colon.
+func startsWithLocalPort(url string) bool {
+	host, _, ok := strings.Cut(url, ":")
+	return ok && isLocalHost(host)
+}
+
+// isLocalHost reports whether host is localhost or an IP address.
+func isLocalHost(host string) bool {
+	parts := strings.Split(host, ".")
+	return host == "localhost" || len(parts) == 4 &&
+		!slices.ContainsFunc(parts, func(part string) bool { return !madeOf(part, digits) })
+}
 
 // checkAddresses reports the addresses that a call always refuses:
 //
@@ -68,12 +91,12 @@ func (c *checker) checkAddresses() {
 		}
 		switch {
 		case getsURL.has(name):
-			wrong := hostWithoutScheme
+			wrong := startsWithHost
 			if strings.Contains(name, "NewRequest") { // the code can complete the URL of a request later
 				args = args[1:]
-				wrong = hostWithPort
+				wrong = startsWithLocalPort
 			}
-			if url := c.textStart(args[0]); wrong.MatchString(url) {
+			if url := c.textStart(args[0]); wrong(url) {
 				c.reportAddress(fn, call.Pos(), url, "the URL has no scheme, so the request always fails; write http:// or https:// before the host")
 			}
 		case connects.has(name) && len(args) > 1:
@@ -81,7 +104,7 @@ func (c *checker) checkAddresses() {
 			if !strings.HasPrefix(network, "tcp") && !strings.HasPrefix(network, "udp") {
 				return
 			}
-			if address := c.textStart(args[1]); webScheme.MatchString(address) {
+			if address := c.textStart(args[1]); hasScheme(address, webSchemes) {
 				c.reportAddress(fn, call.Pos(), address, "the call needs a host and a port, and it always refuses a URL; remove the scheme")
 			} else if text, ok := stringConst(engine.Origin(args[1])); ok && text != "" && !strings.Contains(text, ":") {
 				c.reportAddress(fn, call.Pos(), text, "the address has no port, so the call always fails")
@@ -117,9 +140,9 @@ func addressesOf(server ssa.Value) (values []ssa.Value) {
 
 // checkServerAddress examines the address on which a server listens.
 func (c *checker) checkServerAddress(fn *ssa.Function, pos token.Pos, v ssa.Value) {
-	if address := c.textStart(v); webScheme.MatchString(address) {
+	if address := c.textStart(v); hasScheme(address, webSchemes) {
 		c.reportAddress(fn, pos, address, "a server needs a host and a port, and it always refuses a URL; remove the scheme")
-	} else if text, ok := stringConst(engine.Origin(v)); ok && onlyDigits.MatchString(text) {
+	} else if text, ok := stringConst(engine.Origin(v)); ok && madeOf(text, digits) {
 		c.reportAddress(fn, pos, text, "the address has no colon before the port, so the server never starts; write "+strconv.Quote(":"+text))
 	} else if ok && text != "" && !strings.ContainsAny(text, ":/") { // fiber can also listen on a file
 		c.reportAddress(fn, pos, text, "the address has no port, so the server never starts; write a colon and a port after the host")

@@ -3,7 +3,6 @@ package leaks
 import (
 	"go/constant"
 	"go/types"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -13,8 +12,14 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// urlStart matches the start of a URL whose host is necessary. The URL file:/path is correct.
-var urlStart = regexp.MustCompile(`^(https?|wss?|ftp|s3|gs|tcp|redis|postgres|mongodb|nats|amqp|grpc)://`)
+// hostSchemes has the schemes of a URL whose host is necessary. The URL file:/path is correct.
+var hostSchemes = words("http https ws wss ftp s3 gs tcp redis postgres mongodb nats amqp grpc")
+
+// hasScheme reports whether text is a URL with one of the schemes.
+func hasScheme(text string, schemes []string) bool {
+	scheme, _, ok := strings.Cut(text, "://")
+	return ok && slices.Contains(schemes, scheme)
+}
 
 // checkJoinedURLs reports a URL that path.Join or filepath.Join changes:
 //
@@ -37,13 +42,13 @@ func (c *checker) checkJoinedURLs() {
 
 // isURL reports whether v is the text of a URL with a scheme.
 func (c *checker) isURL(v ssa.Value) bool {
-	if urlStart.MatchString(c.textStart(v)) {
+	if hasScheme(c.textStart(v), hostSchemes) {
 		return true
 	}
 	if load, ok := engine.Origin(v).(*ssa.UnOp); ok {
 		if variable, ok := load.X.(*ssa.Global); ok {
 			if value := c.initialValue(variable); value != nil {
-				return urlStart.MatchString(c.textStart(value))
+				return hasScheme(c.textStart(value), hostSchemes)
 			}
 		}
 	}

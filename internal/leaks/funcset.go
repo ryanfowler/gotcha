@@ -95,6 +95,6 @@ func withoutVersion(path string) string {
 
 // isMajorVersion reports whether element is the part of a package path for a major version, such as "/v4".
 func isMajorVersion(element string) bool {
-	digits, ok := strings.CutPrefix(element, "/v")
-	return ok && digits != "" && strings.Trim(digits, "0123456789") == ""
+	number, ok := strings.CutPrefix(element, "/v")
+	return ok && madeOf(number, digits)
 }

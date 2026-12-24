@@ -3,7 +3,6 @@ package leaks
 import (
 	"fmt"
 	"go/constant"
-	"regexp"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -26,28 +25,52 @@ func (c *checker) checkCutsets() {
 		if !ok || cutset.Value == nil || cutset.Value.Kind() != constant.String {
 			return
 		}
-		if text := constant.StringVal(cutset.Value); trim.text.MatchString(text) && !strings.Contains(strings.ToLower(text), "abc") {
+		if text := constant.StringVal(cutset.Value); trim.wrong(text) && !strings.Contains(strings.ToLower(text), "abc") {
 			c.reportCutset(fn, call, calleeOf(&call.Call).Name(), trim.fix, text)
 		}
 	})
 }
 
-// The texts have at least two letters, and a character that is common at the border of a prefix or a suffix.
-// A set of characters usually has only one kind of characters, such as spaces or digits, or the complete alphabet.
-var (
-	prefixText = regexp.MustCompile(`^([a-zA-Z][\w./:-]*[a-zA-Z][\w./:-]*[./:_-]|/[a-zA-Z]{2}[\w/-]*/?)$`)
-	suffixText = regexp.MustCompile(`^[._-][a-zA-Z0-9]*[a-zA-Z][a-zA-Z0-9]*[a-zA-Z][\w.]*$`)
-)
+// A text that looks like a prefix or a suffix has at least two letters, and a character that is common at the border of
+// a prefix or a suffix. A set of characters usually has only one kind of characters, such as spaces or digits, or the
+// complete alphabet.
+
+// looksLikePrefix accepts a text such as "http://" or "/api".
+func looksLikePrefix(text string) bool {
+	if path, ok := strings.CutPrefix(text, "/"); ok {
+		return len(path) >= 2 && madeOf(path[:2], letters) && madeOf(path, wordBytes+"/-")
+	}
+	return madeOf(text, wordBytes+"./:-") && strings.Contains(letters, text[:1]) &&
+		strings.Contains("./:_-", text[len(text)-1:]) && countLetters(text) >= 2
+}
+
+// looksLikeSuffix accepts a text such as ".json" or "_test.go".
+func looksLikeSuffix(text string) bool {
+	if !madeOf(text, wordBytes+".-") || !strings.Contains("._-", text[:1]) {
+		return false
+	}
+	rest := strings.TrimLeft(text[1:], letters+digits)
+	return countLetters(text[:len(text)-len(rest)]) >= 2 && !strings.Contains(rest, "-")
+}
+
+func countLetters(text string) (n int) {
+	for i := range len(text) {
+		if isLower(text[i]) || isUpper(text[i]) {
+			n++
+		}
+	}
+	return n
+}
 
 // trims holds the functions that remove a set of characters.
 var trims = map[string]struct {
-	text *regexp.Regexp // the sets that look like a prefix or a suffix
-	fix  string         // the function that removes a prefix or a suffix
+	wrong func(text string) bool // accepts the sets that look like a prefix or a suffix
+	fix   string                 // the function that removes a prefix or a suffix
 }{
-	"strings.TrimLeft":  {prefixText, "TrimPrefix"},
-	"strings.TrimRight": {suffixText, "TrimSuffix"},
-	"bytes.TrimLeft":    {prefixText, "TrimPrefix"},
-	"bytes.TrimRight":   {suffixText, "TrimSuffix"},
+	"strings.TrimLeft":  {looksLikePrefix, "TrimPrefix"},
+	"strings.TrimRight": {looksLikeSuffix, "TrimSuffix"},
+	"bytes.TrimLeft":    {looksLikePrefix, "TrimPrefix"},
+	"bytes.TrimRight":   {looksLikeSuffix, "TrimSuffix"},
 }
 
 func (c *checker) reportCutset(fn *ssa.Function, call *ssa.Call, name, fix, text string) {

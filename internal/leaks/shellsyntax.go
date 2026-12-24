@@ -2,7 +2,6 @@ package leaks
 
 import (
 	"go/token"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,14 +21,34 @@ var (
 		"path/filepath": "Walk WalkDir Glob",
 	})
 	// homePath matches a path that only a shell can expand.
-	homePath = regexp.MustCompile(`^(~|\$HOME|\$\{HOME\})/`)
-	// shellOperator matches an argument that has a meaning only for a shell.
-	shellOperator = regexp.MustCompile(`^(&&|\|\||\||2>&1|&>|[12]?>>?|[12&]?>>? ?/dev/null)$`)
-	// readsSyntax matches the programs that interpret such an argument, or run a shell with it.
-	readsSyntax = regexp.MustCompile(`(^|/)(\w*sh|adb|awk|cmd|cmd\.exe|docker|dpkg|echo|env|e?grep|expr|find|kubectl|lxc|nsenter|parallel|podman|powershell(\.exe)?|printf|rg|script|sed|ssh|su|sudo|test|tmux|tr|wsl(\.exe)?|xargs|\[)$`)
-	// commandWord matches the name of a program.
-	commandWord = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
+	homePath = nameWords{matchCase: true, starts: words("~/ $HOME/ ${HOME}/")}
+	// shellOperators has the arguments that have a meaning only for a shell.
+	shellOperators = words("&& || | 2>&1 &> > >> 1> 1>> 2> 2>>")
+	// syntaxReaders has programs that interpret such an argument, or run a shell with it.
+	syntaxReaders = words("adb awk cmd cmd.exe docker dpkg echo env grep egrep expr find kubectl lxc nsenter parallel podman " +
+		"powershell powershell.exe printf rg script sed su sudo test tmux tr wsl wsl.exe xargs [")
 )
+
+// isShellOperator reports whether text has a meaning only for a shell, such as | or 2>/dev/null.
+func isShellOperator(text string) bool {
+	operator, silent := strings.CutSuffix(text, "/dev/null")
+	if !silent {
+		return slices.Contains(shellOperators, text)
+	}
+	operator = strings.TrimSuffix(operator, " ")
+	return strings.HasSuffix(operator, ">") && (operator == "&>>" || slices.Contains(shellOperators, operator))
+}
+
+// readsSyntax reports whether program interprets the arguments of a shell, or is a shell. program can be a path.
+func readsSyntax(program string) bool {
+	name := program[strings.LastIndexByte(program, '/')+1:]
+	return slices.Contains(syntaxReaders, name) || strings.HasSuffix(name, "sh") && madeOf(name, wordBytes)
+}
+
+// isCommandWord reports whether text is probably the name of a program.
+func isCommandWord(text string) bool {
+	return madeOf(text, lowerLetters+digits+"_-") && isLower(text[0])
+}
 
 // checkShellSyntax reports a text that only a shell understands, in a call that does not use a shell:
 //
@@ -39,7 +58,7 @@ func (c *checker) checkShellSyntax() {
 	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
 		switch {
 		case opensPath.has(name):
-			if path := c.textStart(call.Call.Args[0]); homePath.MatchString(path) {
+			if path := c.textStart(call.Call.Args[0]); homePath.matches(path) {
 				c.reportShellSyntax(fn, call, path, "the package os does not replace it with the home directory, so the call uses a directory with this name below the current one; use os.UserHomeDir")
 			}
 		case name == "os/exec.Command" || name == "os/exec.CommandContext":
@@ -59,23 +78,23 @@ func (c *checker) shellArgument(args []ssa.Value) string {
 		return ""
 	}
 	program, ok := stringConst(args[0])
-	if !ok || readsSyntax.MatchString(program) {
+	if !ok || readsSyntax(program) {
 		return ""
 	}
-	if homePath.MatchString(program) {
+	if homePath.matches(program) {
 		return program
 	}
 	args = args[1:]
 	runsShell := slices.ContainsFunc(args, func(arg ssa.Value) bool {
 		text, _ := stringConst(arg)
-		return text == "-c" || readsSyntax.MatchString(text)
+		return text == "-c" || readsSyntax(text)
 	})
 	for i, arg := range args {
 		text := c.textStart(arg)
-		if homePath.MatchString(text) && !runsShell {
+		if homePath.matches(text) && !runsShell {
 			return text
 		}
-		if !shellOperator.MatchString(text) || i == 0 && text != "|" && text != "&&" {
+		if !isShellOperator(text) || i == 0 && text != "|" && text != "&&" {
 			continue
 		}
 		// An option such as -F or --delimiter can have the argument "|".
@@ -86,7 +105,7 @@ func (c *checker) shellArgument(args []ssa.Value) string {
 			if !runsShell {
 				return text
 			}
-		} else if i+1 < len(args) && commandWord.MatchString(c.textStart(args[i+1])) {
+		} else if i+1 < len(args) && isCommandWord(c.textStart(args[i+1])) {
 			return text
 		}
 	}

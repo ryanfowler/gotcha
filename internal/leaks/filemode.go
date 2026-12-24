@@ -7,7 +7,6 @@ import (
 	"go/token"
 	"go/types"
 	"os"
-	"regexp"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -15,8 +14,10 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// decimalMode matches the usual file modes without the 0 at the start.
-var decimalMode = regexp.MustCompile(`^[1-7][0-7][0-7]$`)
+// lacksZero reports whether number is a usual file mode without the 0 at the start.
+func lacksZero(number string) bool {
+	return len(number) == 3 && number[0] != '0' && madeOf(number, "01234567")
+}
 
 // correctModes holds decimal numbers that are equal to a usual file mode, such as 420 for 0644.
 var correctModes = map[string]bool{"256": true, "416": true, "420": true, "436": true, "511": true}
@@ -37,7 +38,7 @@ func (c *checker) checkFileModes() {
 			case *ast.CallExpr:
 				return !c.opensExisting(x)
 			case *ast.BasicLit:
-				if x.Kind == token.INT && decimalMode.MatchString(x.Value) && !correctModes[x.Value] && isFileMode(c.pass.TypesInfo.TypeOf(x)) {
+				if x.Kind == token.INT && lacksZero(x.Value) && !correctModes[x.Value] && isFileMode(c.pass.TypesInfo.TypeOf(x)) {
 					c.reportFileMode(fn, x)
 				}
 			}

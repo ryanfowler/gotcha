@@ -6,7 +6,6 @@ import (
 	"go/types"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -36,7 +35,12 @@ import (
 
 var (
 	// systemName matches the names that the system or the shell sets, and not a file of the program.
-	systemName = regexp.MustCompile(`^(HOME|PATH|USER|USERNAME|LOGNAME|PWD|SHELL|TERM|TMPDIR|TEMP|TMP|LANG|LC_\w+|HOSTNAME|APPDATA|LOCALAPPDATA|USERPROFILE|GOPATH|GOROOT|GOOS|GOARCH|CI|EDITOR|DISPLAY|NO_COLOR|XDG_\w+|KUBERNETES_\w+|AWS_LAMBDA_\w+)$`)
+	systemName = nameWords{
+		matchCase: true,
+		is: words("HOME PATH USER USERNAME LOGNAME PWD SHELL TERM TMPDIR TEMP TMP LANG HOSTNAME APPDATA LOCALAPPDATA USERPROFILE " +
+			"GOPATH GOROOT GOOS GOARCH CI EDITOR DISPLAY NO_COLOR"),
+		starts: words("LC_ XDG_ KUBERNETES_ AWS_LAMBDA_"),
+	}
 )
 
 // envFuncs holds the functions that use the environment directly.
@@ -230,7 +234,7 @@ func (e *envUses) readsIn(fn *ssa.Function, changed map[*ssa.Global]bool) []earl
 		}
 		key, ok := stringConst(call.Call.Args[use.Param])
 		pos := e.pass.Fset.Position(call.Pos())
-		if !ok || key == "" || systemName.MatchString(key) || strings.HasSuffix(pos.Filename, "_test.go") {
+		if !ok || key == "" || systemName.matches(key) || strings.HasSuffix(pos.Filename, "_test.go") {
 			return
 		}
 		if global := storedGlobal(call, map[ssa.Value]bool{}); global != nil && !changed[global] {
