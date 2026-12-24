@@ -3,7 +3,6 @@ package leaks
 import (
 	"go/constant"
 	"go/token"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -241,9 +240,6 @@ func elementsOf(slice *ssa.Slice) []ssa.Value {
 	return list
 }
 
-// verb matches a verb of a format string, with its flags, width, and precision.
-var verb = regexp.MustCompile(`%[-+# 0]*[0-9]*(\.[0-9]*)?([a-zA-Z%])`)
-
 // wrapsArg reports whether call is fmt.Errorf and the verb of its argument i is %w.
 func wrapsArg(call *ssa.CallCommon, i int) bool {
 	callee := calleeOf(call)
@@ -254,12 +250,12 @@ func wrapsArg(call *ssa.CallCommon, i int) bool {
 	if !ok || k.Value == nil || k.Value.Kind() != constant.String {
 		return false
 	}
-	format := strings.ReplaceAll(constant.StringVal(k.Value), "%%", "")
+	format := constant.StringVal(k.Value)
 	if strings.ContainsAny(format, "*[") { // a verb can use a different argument
 		return false
 	}
-	verbs := verb.FindAllStringSubmatch(format, -1)
-	return i > 0 && i <= len(verbs) && verbs[i-1][2] == "w"
+	verbs := formatVerbs(format)
+	return i > 0 && i <= len(verbs) && verbs[i-1].letter == 'w'
 }
 
 // errorField matches the names of functions that add an error to a log entry.

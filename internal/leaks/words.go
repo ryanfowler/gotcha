@@ -53,13 +53,21 @@ func cutPrefixFold(s, prefix string) (rest string, ok bool) {
 	return s[len(prefix):], true
 }
 
+const (
+	digits       = "0123456789"
+	lowerLetters = "abcdefghijklmnopqrstuvwxyz"
+	letters      = lowerLetters + "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	wordBytes    = letters + digits + "_"
+)
+
+// madeOf reports whether text has at least one character, and only characters of the given ones.
+func madeOf(text, characters string) bool {
+	return text != "" && strings.Trim(text, characters) == ""
+}
+
 // firstWord returns the letters, digits, and underscores at the start of text.
 func firstWord(text string) string {
-	end := 0
-	for end < len(text) && isWordByte(text[end]) {
-		end++
-	}
-	return text[:end]
+	return text[:len(text)-len(strings.TrimLeft(text, wordBytes))]
 }
 
 // isUpper, isLower, isDigit and isWordByte report the kind of an ASCII character.

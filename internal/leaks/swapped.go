@@ -63,7 +63,7 @@ func (c *checker) reportSwappedError(fn *ssa.Function, call *ssa.Call, fixed str
 // isCommandName reports whether text is the name of a program that has no directory. The name of a program for a
 // desktop can contain a space, but it starts with a capital letter.
 func isCommandName(text string) bool {
-	return text != "" && strings.Trim(text, "abcdefghijklmnopqrstuvwxyz0123456789_.+-") == ""
+	return madeOf(text, lowerLetters+digits+"_.+-")
 }
 
 // checkCommandNames reports the names of programs that contain the arguments:

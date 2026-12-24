@@ -3,7 +3,8 @@ package leaks
 import (
 	"fmt"
 	"go/constant"
-	"regexp"
+	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -21,16 +22,45 @@ var layoutUsers = map[string]int{
 
 // wrongLayouts holds the wrong elements of a layout.
 var wrongLayouts = []struct {
-	wrong  *regexp.Regexp
-	except *regexp.Regexp // the layout is correct if it matches this
-	what   string
+	in   func(layout string) bool
+	what string
 }{
-	{regexp.MustCompile(`(?:^|\D)(?:03|3)[:.]04`), regexp.MustCompile(`PM|pm`), "03 is the hour of a 12-hour clock, but the layout has no PM, so 15:00 looks like 03:00; use 15 for the hour"},
-	{regexp.MustCompile(`15[:.]?01`), nil, "01 is the month, and not the minute; use 04 for the minute"},
-	{regexp.MustCompile(`15:02`), nil, "02 is the day, and not the minute; use 04 for the minute"},
-	{regexp.MustCompile(`15:05`), nil, "05 is the second, and not the minute; use 04 for the minute"},
-	{regexp.MustCompile(`15:04:0[1-46]`), nil, "the last number is not the second; use 05 for the second"},
-	{regexp.MustCompile(`[yY]{4}|%[YmdHMS]|HH:|\bDD\b|dd[-/.]MM`), nil, "the layout has elements of a different language; use the elements of the time 2006-01-02 15:04:05"},
+	{lacksPM, "03 is the hour of a 12-hour clock, but the layout has no PM, so 15:00 looks like 03:00; use 15 for the hour"},
+	{hasOneOf("1501 15:01 15.01"), "01 is the month, and not the minute; use 04 for the minute"},
+	{hasOneOf("15:02"), "02 is the day, and not the minute; use 04 for the minute"},
+	{hasOneOf("15:05"), "05 is the second, and not the minute; use 04 for the minute"},
+	{hasOneOf("15:04:01 15:04:02 15:04:03 15:04:04 15:04:06"), "the last number is not the second; use 05 for the second"},
+	{hasOtherSyntax, "the layout has elements of a different language; use the elements of the time 2006-01-02 15:04:05"},
+}
+
+func hasOneOf(elements string) func(layout string) bool {
+	return nameWords{matchCase: true, contains: words(elements)}.matches
+}
+
+// lacksPM reports whether layout has the hour of a 12-hour clock, but does not show the half of the day.
+func lacksPM(layout string) bool {
+	if strings.Contains(layout, "PM") || strings.Contains(layout, "pm") {
+		return false
+	}
+	for _, minute := range []string{":04", ".04"} {
+		for before, rest, ok := strings.Cut(layout, minute); ok; before, rest, ok = strings.Cut(rest, minute) {
+			hour := before[len(strings.TrimRight(before, digits)):]
+			if hour == "3" || hour == "03" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// otherSyntax matches elements such as %Y and HH, which the package time does not know.
+var otherSyntax = nameWords{matchCase: true, contains: words("%Y %m %d %H %M %S HH: dd-MM dd/MM dd.MM")}
+
+// hasOtherSyntax reports whether layout has elements of a different language, such as yyyy-MM-dd.
+func hasOtherSyntax(layout string) bool {
+	notInWord := func(r rune) bool { return !strings.ContainsRune(wordBytes, r) }
+	return otherSyntax.matches(layout) || strings.Contains(strings.ToLower(layout), "yyyy") ||
+		slices.Contains(strings.FieldsFunc(layout, notInWord), "DD")
 }
 
 // checkTimeLayouts reports the constant time layouts that have a wrong element.
@@ -46,7 +76,7 @@ func (c *checker) checkTimeLayouts() {
 		}
 		text := constant.StringVal(layout.Value)
 		for _, l := range wrongLayouts {
-			if l.wrong.MatchString(text) && (l.except == nil || !l.except.MatchString(text)) {
+			if l.in(text) {
 				c.reportTimeLayout(fn, call, text, l.what)
 				return
 			}

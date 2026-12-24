@@ -3,7 +3,6 @@ package leaks
 import (
 	"go/token"
 	"iter"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -14,12 +13,8 @@ import (
 )
 
 var (
-	// clockEnd matches the last element of a time of day at the end of a layout.
-	clockEnd = regexp.MustCompile(`(04|05([.,](0+|9+))?)$`)
 	// zoneElement matches a layout that has a time zone.
-	zoneElement = regexp.MustCompile(`MST|Z07|[-+]07`)
-	// zoneAfter matches the text after a Z that is a part of an element such as Z07:00, or of a word.
-	zoneAfter = regexp.MustCompile(`^(07|[A-Za-z])`)
+	zoneElement = nameWords{matchCase: true, contains: words("MST Z07 -07 +07")}
 	// givesLocal matches the functions that give a local time.
 	givesLocal = newFuncSet(map[string]string{
 		"time":        "Now Unix UnixMilli UnixMicro",
@@ -47,7 +42,7 @@ func (c *checker) checkLocalTimeAsUTC() {
 		case "time.Parse":
 			layout, ok := stringConst(call.Call.Args[0])
 			text, isCall := engine.Origin(call.Call.Args[1]).(*ssa.Call)
-			if !ok || !isCall || zoneElement.MatchString(layout) || !engine.FuncIs(calleeOf(&text.Call), "(time.Time).Format") {
+			if !ok || !isCall || zoneElement.matches(layout) || !engine.FuncIs(calleeOf(&text.Call), "(time.Time).Format") {
 				return
 			}
 			if made := localTimeMaker(text.Call.Args[0]); made != nil && usesInstant(call) {
@@ -139,13 +134,22 @@ func sameZone(parse *ssa.Call) iter.Seq[ssa.Value] {
 	}
 }
 
+// endsWithClock reports whether the last element of layout is a minute or a second, such as 05 or 05.000.
+func endsWithClock(layout string) bool {
+	if i := strings.LastIndexAny(layout, ".,"); i >= 0 && (madeOf(layout[i+1:], "0") || madeOf(layout[i+1:], "9")) {
+		return strings.HasSuffix(layout[:i], "05")
+	}
+	return strings.HasSuffix(layout, "04") || strings.HasSuffix(layout, "05")
+}
+
 // saysUTC reports whether the text that format makes has the letter Z directly after the time of day. The Z is in the
 // layout, or the code adds it to the text.
 func saysUTC(format *ssa.Call, layout string) bool {
 	if clock, after, ok := strings.Cut(layout, "Z"); ok {
-		return clockEnd.MatchString(clock) && !zoneAfter.MatchString(after)
+		// The Z can be a part of an element such as Z07:00, or of a word.
+		return endsWithClock(clock) && !strings.HasPrefix(after, "07") && (after == "" || !strings.Contains(letters, after[:1]))
 	}
-	return clockEnd.MatchString(layout) && slices.ContainsFunc(*format.Referrers(), func(ref ssa.Instruction) bool {
+	return endsWithClock(layout) && slices.ContainsFunc(*format.Referrers(), func(ref ssa.Instruction) bool {
 		sum, ok := ref.(*ssa.BinOp)
 		if !ok || sum.Op != token.ADD || sum.X != format {
 			return false

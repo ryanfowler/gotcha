@@ -1,6 +1,7 @@
 package leaks
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -38,6 +39,19 @@ func TestNames(t *testing.T) {
 		{"isStopSignal", isStopSignal, "stop done doneCh quit_chan CLOSED stopC workerQuitCh", "stopc stopc2 doner workerDone events WorkCh"},
 		{"hasOtherUnit", hasOtherUnit, "Seconds delaySeconds delayMs delay_ms secs", "delay_Seconds delaysecs DelayMin MS forms"},
 		{"isLogger", isLogger, "log.Print (*go.uber.org/zap.Logger).Info x/klog/v2.Info (a.myLogger).Do", "catalog.Open a/blog.Post"},
+		{"sendsPackets", sendsPackets, "udp udp6 ip ip4:icmp ip:1 unixgram", "tcp ip: ip4:10.0.0.1 udp:1 unix"},
+		{"lacksZero", lacksZero, "644 755", "0644 1644 64 688 044"},
+		{"looksLikePrefix", looksLikePrefix, "http:// app_ /api /api/v1/", "/ /a a- ab 1ab- ab,-"},
+		{"looksLikeSuffix", looksLikeSuffix, ".json _test.go -v2beta .tar.gz", ". .1 .a -ab-c json .j-son"},
+		{"startsWithHost", startsWithHost, "localhost localhost:80 10.0.0.1/x api.example.com example.io:443", "http://a.com example 10.0.0 .com a_b.com a.com.x"},
+		{"startsWithLocalPort", startsWithLocalPort, "localhost:80 10.0.0.1:80", "localhost example.com:80 10.0.0:80"},
+		{"isShellOperator", isShellOperator, "| && 2>&1 >> 2>/dev/null &>>/dev/null", "/dev/null &>> |/dev/null a>b & 3>"},
+		{"readsSyntax", readsSyntax, "sh /bin/bash ssh grep powershell.exe [ /usr/bin/env", "ls a-sh git grep/x"},
+		{"isCommandWord", isCommandWord, "grep apt-get", "-v 7z Grep a.b"},
+		{"repeatsSet", repeatsSet, "[a-z]+ a[0-9]* []a]b[c]+", "[]+ [info] a]+ [a]b+"},
+		{"lacksPM", lacksPM, "03:04 3.04 2006-01-02T03:04:05", "03:04PM 15:04 13:04 103:04"},
+		{"hasOtherSyntax", hasOtherSyntax, "yyyy-01 %Y HH:mm DD/01 dd.MM", "2006-01-02 ADD 15:04"},
+		{"endsWithClock", endsWithClock, "15:04 15:04:05 05.000 05,9", "2006 05.09 05. 04.0 15"},
 		{"workDone", workDone.matches, "done allDone_ch closedSignal", "stop doneAll"},
 	} {
 		for name := range strings.FieldsSeq(test.yes) {
@@ -61,5 +75,24 @@ func TestSaysMissing(t *testing.T) {
 		if got := saysMissing(text); got != want {
 			t.Errorf("saysMissing(%q) = %v, want %v", text, got, want)
 		}
+	}
+}
+
+func TestIsReadStatement(t *testing.T) {
+	for text, want := range map[string]bool{
+		"SELECT 1": true, " select\n1": true, "with a as (select 1) select * from a": true, "WITH a AS (SELECT 1), b AS (SELECT 2)\nSELECT 1": true,
+		"INSERT INTO a": false, "selected": false, "WITH a AS (SELECT 1) INSERT INTO b": false, "WITH a AS (x); (y) SELECT 1": false, "": false,
+	} {
+		if got := isReadStatement(text); got != want {
+			t.Errorf("isReadStatement(%q) = %v, want %v", text, got, want)
+		}
+	}
+}
+
+func TestFormatVerbs(t *testing.T) {
+	got := formatVerbs("%s/%-5.2f%% %w %")
+	want := []formatVerb{{0, 's'}, {3, 'f'}, {12, 'w'}}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
 	}
 }

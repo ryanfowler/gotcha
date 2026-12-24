@@ -9,7 +9,6 @@ import (
 	"io"
 	"maps"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -357,9 +356,36 @@ type scope struct {
 	line     int    // the line of the declaration, or 0
 }
 
-// funcDecl matches the first line of a function declaration in source
-// that gofmt formatted. The groups are the receiver type and the name.
-var funcDecl = regexp.MustCompile(`^func (?:\(\s*(?:\w+\s+)?\*?(\w+)[^)]*\)\s*)?(\w+)`)
+// declaredFunc returns the name of the function that a line declares, as
+// "Sum" or "Store.Peek", or "". gofmt formatted the line.
+func declaredFunc(line string) string {
+	rest, ok := strings.CutPrefix(line, "func ")
+	if !ok {
+		return ""
+	}
+	params, isMethod := strings.CutPrefix(rest, "(")
+	if !isMethod {
+		return firstIdent(rest)
+	}
+	receiver, rest, _ := strings.Cut(params, ")")
+	// The receiver can have no name, as in (*Store) or (Pair[K, V]).
+	if name, typ, ok := strings.Cut(receiver, " "); ok && firstIdent(name) == name {
+		receiver = typ
+	}
+	owner, name := firstIdent(strings.TrimLeft(receiver, "* ")), firstIdent(strings.TrimPrefix(rest, " "))
+	if owner == "" || name == "" {
+		return ""
+	}
+	return owner + "." + name
+}
+
+// firstIdent returns the identifier at the start of text, or "".
+func firstIdent(text string) string {
+	if end := strings.IndexFunc(text, func(r rune) bool { return !isIdent(r) }); end >= 0 {
+		return text[:end]
+	}
+	return text
+}
 
 // scopeAt returns the scope of a line. Without the source, it is the file.
 func (p *pretty) scopeAt(file string, line int) scope {
@@ -381,11 +407,7 @@ func (p *pretty) scopeAt(file string, line int) scope {
 				return none
 			}
 		}
-		if m := funcDecl.FindStringSubmatch(text); m != nil {
-			name := m[2]
-			if m[1] != "" {
-				name = m[1] + "." + name
-			}
+		if name := declaredFunc(text); name != "" {
 			return scope{file: file, function: name, line: at}
 		}
 	}
@@ -884,8 +906,19 @@ func isIdent(r rune) bool {
 	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
-// ansiStyle matches the sequences that tty.Painter.Paint adds.
-var ansiStyle = regexp.MustCompile("\x1b\\[[0-9;]*m")
+// widthOf returns the number of characters of text, without the
+// sequences that tty.Painter.Paint adds.
+func widthOf(text string) int {
+	width := 0
+	for {
+		before, after, painted := strings.Cut(text, "\x1b[")
+		width += utf8.RuneCountInString(before)
+		if !painted {
+			return width
+		}
+		_, text, _ = strings.Cut(after, "m")
+	}
+}
 
 // summary writes the last lines: the counts of the report and of the
 // run, a table of the rules, and what the user can do next.
@@ -937,7 +970,7 @@ func (p *pretty) summary(r *Report) {
 	}
 	column := 0
 	for i, part := range parts {
-		width := utf8.RuneCountInString(ansiStyle.ReplaceAllString(part, ""))
+		width := widthOf(part)
 		switch {
 		case i == 0:
 		case column+3+width <= p.width:

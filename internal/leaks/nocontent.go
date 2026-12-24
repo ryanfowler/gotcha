@@ -3,8 +3,8 @@ package leaks
 import (
 	"fmt"
 	"go/token"
-	"regexp"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -21,8 +21,6 @@ var (
 	// sendsFiberBody matches the methods that get a body, after the method Status got the status code.
 	sendsFiberBody = newFuncSet(map[string]string{"(*github.com/gofiber/fiber/v*.Ctx) (github.com/gofiber/fiber/v*.Ctx)": "JSON SendString Send XML"})
 	setsFiberCode  = newFuncSet(map[string]string{"(*github.com/gofiber/fiber/v*.Ctx) (github.com/gofiber/fiber/v*.Ctx)": "Status"})
-	// emptyText matches a text that tells the client nothing.
-	emptyText = regexp.MustCompile(`^\s*(\{\s*\}|\[\s*\]|null|"")?\s*$`)
 	// writesReply matches the functions that write to their first argument.
 	writesReply = newFuncSet(map[string]string{
 		"fmt":                       "Fprint Fprintf Fprintln",
@@ -102,6 +100,15 @@ func writesNothing(write *ssa.Call) bool {
 	return false
 }
 
+// isEmptyText reports whether text tells the client nothing.
+func isEmptyText(text string) bool {
+	switch strings.Join(strings.Fields(text), "") { // without spaces
+	case "", "{}", "[]", "null", `""`:
+		return true
+	}
+	return false
+}
+
 // isEmptyBody reports whether v is, or possibly is, nil or empty, or a text such as {}.
 func isEmptyBody(v ssa.Value) bool {
 	v = madeFrom(v)
@@ -114,7 +121,7 @@ func isEmptyBody(v ssa.Value) bool {
 	switch x := v.(type) {
 	case *ssa.Const:
 		text, ok := stringConst(x)
-		return x.Value == nil || ok && emptyText.MatchString(text)
+		return x.Value == nil || ok && isEmptyText(text)
 	case *ssa.MakeMap:
 		for _, use := range usesOfObject(x) {
 			if _, ok := use.(*ssa.MapUpdate); ok {

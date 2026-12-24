@@ -611,3 +611,15 @@ func TestPrettyInlineWrapViaAndNonASCII(t *testing.T) {
 		}
 	}
 }
+
+func TestDeclaredFunc(t *testing.T) {
+	for line, want := range map[string]string{
+		"func Sum(a int) int {": "Sum", "func Map[K, V any](m map[K]V) {": "Map", "func (s *Store) Peek() {": "Store.Peek",
+		"func (Store) Peek() {": "Store.Peek", "func (*Pair[K, V]) Swap() {": "Pair.Swap", "func (p Pair[K, V]) Swap() {": "Pair.Swap",
+		"var f = func() {": "", "func (": "", "": "",
+	} {
+		if got := declaredFunc(line); got != want {
+			t.Errorf("declaredFunc(%q) = %q, want %q", line, got, want)
+		}
+	}
+}

@@ -4,7 +4,6 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -267,8 +266,16 @@ func (c *checker) fieldStores() map[*types.Var][]ssa.Value {
 	return c.stores
 }
 
-// packetNetwork matches the names of the networks of net.Dial that send packets.
-var packetNetwork = regexp.MustCompile(`^(udp[46]?|ip[46]?(:[\w-]+)?|unixgram|unixpacket)$`)
+// sendsPackets reports whether network, for net.Dial, sends packets. The name of a network such as ip4:icmp contains
+// a protocol.
+func sendsPackets(network string) bool {
+	switch network {
+	case "udp", "udp4", "udp6", "ip", "ip4", "ip6", "unixgram", "unixpacket":
+		return true
+	}
+	version, protocol, _ := strings.Cut(network, ":")
+	return (version == "ip" || version == "ip4" || version == "ip6") && madeOf(protocol, wordBytes+"-")
+}
 
 // dialsPackets reports whether conn is the result of a call that has the name of a network with
 // packets as an argument, such as net.Dial("udp", address).
@@ -282,8 +289,7 @@ func dialsPackets(conn ssa.Value) bool {
 		if !ok || k.Value == nil || k.Value.Kind() != constant.String {
 			return false
 		}
-		network := constant.StringVal(k.Value)
-		return packetNetwork.MatchString(network)
+		return sendsPackets(constant.StringVal(k.Value))
 	})
 }
 

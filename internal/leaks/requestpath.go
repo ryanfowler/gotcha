@@ -2,7 +2,6 @@ package leaks
 
 import (
 	"go/token"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -28,7 +27,6 @@ var (
 		"errors":                              "New",
 	})
 	joinsPath = newFuncSet(map[string]string{"path path/filepath": "Join"})
-	verbs     = regexp.MustCompile(`%[^a-zA-Z%]*[a-zA-Z%]`)
 )
 
 // pathFlow follows a text of a request into the path of a file. It does not know the parameters of a route, because
@@ -127,16 +125,12 @@ func textInFolder(v ssa.Value, depth int) *ssa.Call {
 			if len(args) > 1 && dependsOnRequest(args[1], depth+1) {
 				return textInFolder(args[1], depth+1)
 			}
-			verb := 0
-			for _, at := range verbs.FindAllStringIndex(format, -1) {
-				if format[at[1]-1] == '%' {
-					continue
-				}
-				if verb++; verb >= len(args) {
+			for i, verb := range formatVerbs(format) {
+				if i+1 >= len(args) {
 					break
 				}
-				if at[0] > 1 && format[at[0]-1] == '/' {
-					if source := textAtStart(args[verb], depth+1); source != nil {
+				if verb.start > 1 && format[verb.start-1] == '/' {
+					if source := textAtStart(args[i+1], depth+1); source != nil {
 						return source
 					}
 				}
@@ -144,6 +138,28 @@ func textInFolder(v ssa.Value, depth int) *ssa.Call {
 		}
 	}
 	return nil
+}
+
+// A formatVerb is a verb of a format string, such as %-5d.
+type formatVerb struct {
+	start  int // the index of the character %
+	letter byte
+}
+
+// formatVerbs returns the verbs of format, without %%.
+func formatVerbs(format string) (verbs []formatVerb) {
+	for i := 0; i < len(format); i++ {
+		if format[i] != '%' {
+			continue
+		}
+		start := i
+		for i++; i < len(format) && format[i] != '%' && !strings.Contains(letters, format[i:i+1]); i++ {
+		}
+		if i < len(format) && format[i] != '%' {
+			verbs = append(verbs, formatVerb{start, format[i]})
+		}
+	}
+	return verbs
 }
 
 // dependsOnRequest reports whether a text of a request can have an effect on v, as in filepath.Dir(r.FormValue("path")).

@@ -4,7 +4,6 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -136,8 +135,25 @@ func typeIs(t types.Type, names ...string) bool {
 	return slices.ContainsFunc(names, func(name string) bool { return engine.TypeIs(t, name) })
 }
 
-// noWrite matches the statements that do not change data.
-var noWrite = regexp.MustCompile(`(?i)^\s*(select|pragma|set|analyze|vacuum|show|lock|notify|explain|with\b[^;]*\)\s*select)\b`)
+// noWrite matches the first words of the SQL statements that do not change data.
+var noWrite = nameWords{is: words("select pragma set analyze vacuum show lock notify explain")}
+
+// isReadStatement reports whether an SQL statement does not change data.
+func isReadStatement(statement string) bool {
+	first := firstWord(strings.TrimSpace(statement))
+	if !strings.EqualFold(first, "with") {
+		return noWrite.matches(first)
+	}
+	// The statement comes after the parts in parentheses: WITH a AS (...), b AS (...) SELECT ...
+	statement, _, _ = strings.Cut(statement, ";")
+	_, rest, ok := strings.Cut(statement, ")")
+	for ; ok; _, rest, ok = strings.Cut(rest, ")") {
+		if strings.EqualFold(firstWord(strings.TrimSpace(rest)), "select") {
+			return true
+		}
+	}
+	return false
+}
 
 // directWrite returns the database that call changes.
 func directWrite(call *ssa.Call) (database, bool) {
@@ -146,7 +162,7 @@ func directWrite(call *ssa.Call) (database, bool) {
 		return database{}, false
 	}
 	for _, arg := range call.Call.Args[1:] {
-		if k, ok := arg.(*ssa.Const); ok && k.Value != nil && k.Value.Kind() == constant.String && noWrite.MatchString(constant.StringVal(k.Value)) {
+		if k, ok := arg.(*ssa.Const); ok && k.Value != nil && k.Value.Kind() == constant.String && isReadStatement(constant.StringVal(k.Value)) {
 			return database{}, false
 		}
 	}

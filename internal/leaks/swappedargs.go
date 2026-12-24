@@ -1,7 +1,6 @@
 package leaks
 
 import (
-	"regexp"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -57,13 +56,24 @@ func (c *checker) checkSwappedArguments() {
 	})
 }
 
-// layoutText matches a layout of the package time, and patternText matches a regular expression or a file pattern that
-// is not also a plain text.
+// These match a layout of the package time, and a regular expression or a file pattern that is not also a plain text.
 var (
-	layoutText  = regexp.MustCompile(`2006|15:04`)
-	patternText = regexp.MustCompile(`^\^|\.\*|\[[^\]]+\][+*]|\\[dws]`)
-	globText    = regexp.MustCompile(`^\*|\*$|\*\.`)
+	layoutText  = nameWords{matchCase: true, contains: words("2006 15:04")}
+	patternText = nameWords{matchCase: true, starts: words("^"), contains: words(`.* \d \w \s`)}
+	globText    = nameWords{matchCase: true, starts: words("*"), contains: words("*."), ends: words("*")}
 )
+
+// repeatsSet reports whether text has a set of characters that a regular expression repeats, such as [a-z]+.
+func repeatsSet(text string) bool {
+	parts := strings.Split(text, "]")
+	for i, part := range parts[:len(parts)-1] {
+		_, set, ok := strings.Cut(part, "[")
+		if next := parts[i+1]; ok && set != "" && (strings.HasPrefix(next, "+") || strings.HasPrefix(next, "*")) {
+			return true
+		}
+	}
+	return false
+}
 
 // hashName matches the names of variables with the hash of a password, and passwordName matches the names of variables
 // with a password. A name such as passwordHash matches both.
@@ -80,9 +90,9 @@ func isSwapped(name string, first, second ssa.Value) bool {
 	b, secondConst := stringConst(second)
 	switch name {
 	case "regexp.MatchString":
-		return !firstConst && secondConst && patternText.MatchString(b)
+		return !firstConst && secondConst && (patternText.matches(b) || repeatsSet(b))
 	case "path.Match", "path/filepath.Match":
-		return !firstConst && secondConst && globText.MatchString(b)
+		return !firstConst && secondConst && globText.matches(b)
 	case "golang.org/x/crypto/bcrypt.CompareHashAndPassword":
 		return isPasswordThenHash(beforeConversion(first), beforeConversion(second))
 	case "strconv.ParseInt", "strconv.ParseUint":
@@ -90,7 +100,7 @@ func isSwapped(name string, first, second ssa.Value) bool {
 		bits, _ := intConstVal(second)
 		return bits == 10 && (base == 32 || base == 64) // the base 16 is possible for a number with 10 bits
 	case "time.Parse":
-		return !firstConst && secondConst && layoutText.MatchString(b)
+		return !firstConst && secondConst && layoutText.matches(b)
 	}
 	// A long constant can be a text that the code splits.
 	return firstConst && !secondConst && a != "" && len(a) <= 3 && strings.Trim(a, " ,;:/|.-_=&\n\t\\") == ""
