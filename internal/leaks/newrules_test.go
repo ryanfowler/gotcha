@@ -1126,12 +1126,22 @@ func Bad(role, method string, letter rune) bool {
 		unicode.ToLower(letter) == 'Y' // want "the text 'Y' never matches; use 'y'"
 }
 
-func BadHeader(r *http.Request) (string, bool) {
+func BadHeader(w http.ResponseWriter, r *http.Request) {
 	_, ok := r.Header["ETag"] // want "the keys of http.Header have the canonical form, so the text \"ETag\" never matches; use \"Etag\""
-	return r.Header["x-request-id"][0], ok // want "use \"X-Request-Id\""
+	println(r.Header["x-request-id"][0], ok) // want "use \"X-Request-Id\""
 }
 
-func Good(role string, r *http.Request, w http.ResponseWriter) bool {
+func BadResponse(r *http.Response) string {
+	return r.Header["x-request-id"][0] // want "use \"X-Request-Id\""
+}
+
+// GoodRequest can get a request that the program sends, with keys of a different form.
+func GoodRequest(r *http.Request) (string, bool) {
+	_, ok := r.Header["ETag"]
+	return r.Header["x-request-id"][0], ok
+}
+
+func Good(w http.ResponseWriter, r *http.Request, role string) bool {
 	lower := strings.ToLower(role)
 	if lower == "admin" || lower == "Admin" || strings.ToLower(role) == "a-1 é" {
 		return true
@@ -1164,13 +1174,24 @@ type MD map[string][]string
 
 func FromIncomingContext(context.Context) (MD, bool) { return nil, false }
 `,
+		"github.com/gin-gonic/gin/gin.go": `package gin
+
+import "net/http"
+
+type Context struct{ Request *http.Request }
+`,
 		"p/p.go": `package p
 
 import (
 	"context"
 
+	"github.com/gin-gonic/gin"
 	"google.golang.org/grpc/metadata"
 )
+
+func BadGin(c *gin.Context) []string {
+	return c.Request.Header["trace-id"] // want "use \"Trace-Id\""
+}
 
 func Bad(ctx context.Context) []string {
 	md, _ := metadata.FromIncomingContext(ctx)
@@ -1721,6 +1742,8 @@ type reader struct{ out *any }
 
 func (r *reader) UnmarshalJSONFrom(dec any) error { return nil }
 
+func (r *reader) MarshalJSONTo(enc any) error { return nil }
+
 type outer struct{ item }
 
 func Bad(data []byte) {
@@ -1737,6 +1760,7 @@ func Good(data []byte, any any) {
 	json.Marshal(struct{}{})
 	json.Marshal(any)
 	json.Unmarshal(data, &reader{&any})
+	json.Marshal(&reader{&any})
 }
 `)
 }

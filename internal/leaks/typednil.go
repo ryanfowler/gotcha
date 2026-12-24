@@ -191,7 +191,7 @@ func (n nilErrors) source(v ssa.Value, at ssa.Instruction, seen map[ssa.Value]bo
 func hasMethodCall(v ssa.Value, at ssa.Instruction) bool {
 	return slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
 		call, ok := ref.(*ssa.Call)
-		return ok && call.Call.Signature().Recv() != nil && call.Call.Args[0] == v && engine.Dominates(call, at)
+		return ok && !call.Call.IsInvoke() && call.Call.Signature().Recv() != nil && call.Call.Args[0] == v && engine.Dominates(call, at)
 	})
 }
 
@@ -369,7 +369,7 @@ func examinedBy(branch *ssa.If, holds bool, v ssa.Value) bool {
 		}
 		phi, ok := v.(*ssa.Phi)
 		counter, ok2 := x.(*ssa.Phi)
-		return x == v || ok && ok2 && phi.Block() == counter.Block()
+		return x == v || ok && (ok2 && phi.Block() == counter.Block() || changesTogether(phi, x))
 	}
 	operands := []ssa.Value{branch.Cond}
 	if compare, ok := branch.Cond.(*ssa.BinOp); ok {
@@ -382,6 +382,46 @@ func examinedBy(branch *ssa.If, holds bool, v ssa.Value) bool {
 		call, ok := x.(*ssa.Call)
 		return related(x) || ok && slices.ContainsFunc(call.Call.Args, related)
 	})
+}
+
+// changesTogether reports whether x is the value of a field that the code also sets after v, such as a list that the same
+// loop makes:
+//
+//	for _, name := range names {
+//		if part, err := parse(name); err != nil {
+//			first = err
+//		} else {
+//			out.parts = append(out.parts, part)
+//		}
+//	}
+//	if len(out.parts) == 0 {
+//		return first
+//	}
+func changesTogether(v *ssa.Phi, x ssa.Value) bool {
+	load, ok := x.(*ssa.UnOp)
+	if !ok || load.Op != token.MUL {
+		return false
+	}
+	field, ok := load.X.(*ssa.FieldAddr)
+	if !ok {
+		return false
+	}
+	fields := field.X.Referrers()
+	if fields == nil || !slices.ContainsFunc(v.Block().Preds, v.Block().Dominates) {
+		return false // a global variable, or v does not change in a loop
+	}
+	return slices.ContainsFunc(*fields, func(ref ssa.Instruction) bool {
+		other, ok := ref.(*ssa.FieldAddr)
+		return ok && other.Field == field.Field && slices.ContainsFunc(*other.Referrers(), func(use ssa.Instruction) bool {
+			store, ok := use.(*ssa.Store)
+			return ok && store.Addr == other && v.Block().Dominates(store.Block()) && canFollow(store, v.Block().Instrs[0])
+		})
+	})
+}
+
+// canFollow reports whether second can run after first in the same call of their function.
+func canFollow(first, second ssa.Instruction) bool {
+	return engine.Reaches(first, second, func(ssa.Instruction) bool { return false }, nil)
 }
 
 // checkTypedNils reports the errors that are not equal to nil because they contain a nil pointer.

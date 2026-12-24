@@ -1031,6 +1031,13 @@
         "symbol": "getDisksInfo",
         "code": "di.Utilization = float64(info.Used / info.Total * 100)",
         "why": "The division gives 0 for each disk that is not full, so the utilization is 0 or 100."
+      },
+      {
+        "rule": "wrong-letter-case",
+        "file": "cmd/handler-utils.go",
+        "symbol": "errorResponseHandler",
+        "code": "if _, ok := r.Header[xhttp.AmzWriteOffsetBytes]; ok {",
+        "why": "AmzWriteOffsetBytes is x-amz-write-offset-bytes, but the server gives the keys of the header the canonical form. The lookup never finds the header, so the request does not get the error for a call that minio does not support."
       }
     ]
   },

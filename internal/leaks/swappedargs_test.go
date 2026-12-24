@@ -16,19 +16,31 @@ func TestSwappedArguments(t *testing.T) {
 import (
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
 
 func Bad(text string) {
 	strings.Split(",", text)                 // want "expects first the text and then the separator"
+	strings.SplitN(",", text, 2)             // want "expects first the text and then the separator"
 	strings.TrimPrefix("/", text)            // want "expects first the text and then the prefix"
 	regexp.MatchString(text, "^[a-z]+$")     // want "expects first the pattern and then the text"
 	time.Parse(text, "2006-01-02")           // want "expects first the layout and then the text"
 	filepath.Match(text, "*.go")             // want "expects first the pattern and then the name"
 }
 
+func BadNumber(text string) {
+	strconv.ParseInt(text, 64, 10)  // want "expects first the base and then the number of bits"
+	strconv.ParseUint(text, 32, 10) // want "expects first the base and then the number of bits"
+}
+
 func Good(text, sep string) {
+	strconv.ParseInt(text, 10, 64)
+	strconv.ParseInt(text, 16, 32)
+	strconv.ParseInt(text, 16, 10)
+	strconv.ParseInt(text, 0, 64)
+	strings.SplitN(text, ",", 2)
 	strings.Split(text, ",")
 	strings.Split("a b c", sep)
 	strings.TrimPrefix(text, "/")

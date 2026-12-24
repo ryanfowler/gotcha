@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 305 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 306 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -26,8 +26,8 @@ code near zero.
   `unhashed-data`, `copy-to-empty`, `failed-retry`, `useless-recover`,
   `unparsed-flag`, `endless-marshal`, `impossible-not-found`, `joined-url`,
   `useless-count`, `local-time-as-utc`, `shell-syntax`, `command-with-arguments`, `fatal-in-handler`,
-  `error-as-json`, `write-to-read-only-file`, `ignored-tag-option`, `sql-count`, and `no-content-body`
-  also run by default. The other opt-in rules stay opt-in.
+  `error-as-json`, `write-to-read-only-file`, `ignored-tag-option`, `sql-count`, `no-content-body`,
+  `wrong-letter-case`, and `reply-after-bind` also run by default. The other opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -40,7 +40,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 305 |
+| Default findings in the reviewed projects | 306 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -767,7 +767,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Sixty-three more rules now also run by default:
+Sixty-five more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -950,6 +950,7 @@ Sixty-three more rules now also run by default:
   than 20 projects, not including copies. For example, apm-server searches in an index with the name `,`, and gogrok
   loses a header. 1 linter (go-critic) and its copies have examples of this defect on purpose. The rule also reports
   `bcrypt.CompareHashAndPassword(password, hash)` if the names of the variables show the wrong order (Inventory-Management).
+  It also reports `strconv.ParseInt(text, 64, 10)`, which always fails.
 - `decimal-file-mode`: code gives a decimal number as a file mode, as in `os.WriteFile(name, data, 644)`. On
   candidates of a code search, the rule has 16 findings in 15 projects, and 2 more in the twentieth first run (TeamsACS). All are real
   defects. Later first runs gave 2 more (kobowriter and anki-helper).
@@ -1067,6 +1068,17 @@ Sixty-three more rules now also run by default:
 - `no-content-body`: a response with the status 204 or 304 has a body, which the client never gets. On unseen projects it
   has 40 findings in 17 projects, and all are real defects. In consul, the first version reported a handler that writes
   only `{}`. The client loses nothing there, so the rule ignores such a body.
+- `reply-after-bind`: a handler of gin calls `c.JSON(422, ...)` after `c.BindJSON` failed. BindJSON already sent the
+  status 400 and the headers, so the client gets the status 400 with the content type `text/plain`. On 61 projects of a
+  repository search, the rule has 53 findings in 27 projects, and all are real defects. For example, exchange-diary must
+  answer Google Cloud Tasks with a status 2xx, but sends 400, so the task runs again. The rule ignores a reply with the
+  status 400, and a reply whose status it does not know.
+- `wrong-letter-case`: a text from `strings.ToLower` is compared with a text that has upper-case letters, or the code
+  looks for a header with a key that is not canonical. The reviewed projects have 1 finding, a real defect in minio: the
+  lookup of `x-amz-write-offset-bytes` never finds the header, so the request does not get the right error. Unseen
+  projects have 24 real defects in 5 projects, and 16 of them are in one list of protocol names. 1 finding was in correct
+  code (rclone): a different package writes the header of an outgoing request with the same key. The rule now examines
+  only the requests of a handler, and responses.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
   search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
@@ -1267,9 +1279,6 @@ These rules of this work are opt-in:
   The first version also reported a loop that sends one line to a command and reads one answer (etcd). On 90 unseen
   projects it had 32 findings in 26 projects, and almost all were questions on a terminal, which gives one line for each
   read. Both patterns got a correction, so the rule now has few findings.
-- `wrong-letter-case`: a text from `strings.ToLower` is compared with a text that has upper-case letters, or the code
-  looks for a header with a key that is not canonical. The reviewed projects have 1 finding, a real defect in minio: the
-  lookup of `x-amz-write-offset-bytes` never finds the header, so the request does not get the right error.
 - `refused-command`: an `exec.Cmd` runs a second time, or `Output` runs after the code set `Stdout`. The reviewed
   projects have no finding. On 84 projects of a code search it has 1 finding, a real defect (dce-go).
 - `untrimmed-line`: the code compares a line from `ReadString('\n')` with a text without a newline, or converts it to a

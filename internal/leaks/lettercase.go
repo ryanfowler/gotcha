@@ -139,13 +139,27 @@ func caseMatches(fn *ssa.Function) (matches []caseMatch) {
 	return matches
 }
 
-// isReceived reports whether keys is the field Header or Trailer of a request or a response, or the metadata of a context.
-// For a different map, code of another package can write keys of a different form.
+// isReceived reports whether keys is the field Header or Trailer of a request that a handler gets, or of a response, or
+// the metadata of a context. For a different map, or for a request that the program sends, code of another package can
+// write keys of a different form.
 func isReceived(keys ssa.Value) bool {
 	switch x := engine.Origin(keys).(type) {
 	case *ssa.UnOp:
 		addr, ok := x.X.(*ssa.FieldAddr)
-		return ok && strings.HasPrefix(pointee(addr.X.Type()), "net/http.")
+		if !ok {
+			return false
+		}
+		if pointee(addr.X.Type()) != "net/http.Request" {
+			return strings.HasPrefix(pointee(addr.X.Type()), "net/http.")
+		}
+		switch request := engine.Origin(addr.X).(type) {
+		case *ssa.Parameter:
+			return isHandler(request.Parent())
+		case *ssa.UnOp: // the field Request of the context of gin
+			field, ok := request.X.(*ssa.FieldAddr)
+			return ok && isGinContext(field.X.Type())
+		}
+		return false
 	case *ssa.Extract:
 		call, ok := x.Tuple.(*ssa.Call)
 		return ok && calleeOf(&call.Call) != nil && strings.HasPrefix(calleeOf(&call.Call).FullName(), "google.golang.org/grpc/metadata.From")

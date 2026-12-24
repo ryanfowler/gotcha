@@ -276,6 +276,7 @@ var ruleImpacts = map[string]ruleImpact{
 	RuleFatalInHandler:       {ConsequenceCrash, "The call before log.Fatal fails during a request.", "The program serves only one request, such as a login callback of a command."},
 	RuleEmptyJSON:            {ConsequenceWrong, "The code encodes or decodes a value of this type.", "The code needs only the check of the syntax."},
 	RuleTargetWithoutPointer: {ConsequenceWrong, "The code calls the function.", "The type of the value has its own method Scan."},
+	RuleReplyAfterBind:       {ConsequenceWrong, "A client sends a request that the handler cannot read.", "The clients examine only the body of the reply."},
 	RuleBusyWait:             {ConsequenceLeak, "No other goroutine changed the state yet.", "The code does not want to wait without a pause, as a spin lock does."},
 	RuleOutsideTransaction:   {ConsequenceWrong, "The transaction rolls back after the write, or has a lock that the write needs.", "The write is a part of the work of the transaction."},
 	RuleDeferInLoop:          {ConsequenceLeak, "The loop runs many times before the function returns.", "The loop runs many times."},
