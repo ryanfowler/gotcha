@@ -182,6 +182,39 @@ func GoodClone(r io.Reader) (lines [][]byte) {
 	return lines
 }
 
+func splitCopy(data []byte, atEOF bool) (int, []byte, error) {
+	i := bytes.IndexByte(data, 0)
+	if i < 0 {
+		return 0, nil, nil
+	}
+	return i + 1, append([]byte(nil), data[:i]...), nil
+}
+
+// The split function copies each token.
+func GoodSplit(r io.Reader, ch chan []byte) {
+	s := bufio.NewScanner(r)
+	s.Split(splitCopy)
+	for s.Scan() {
+		ch <- s.Bytes()
+	}
+}
+
+func splitPart(data []byte, atEOF bool) (int, []byte, error) {
+	i := bytes.IndexByte(data, 0)
+	if i < 0 {
+		return 0, nil, nil
+	}
+	return i + 1, data[:i], nil
+}
+
+func BadSplit(r io.Reader, ch chan []byte) {
+	s := bufio.NewScanner(r)
+	s.Split(splitPart)
+	for s.Scan() {
+		ch <- s.Bytes() // want "the receiver of ch gets a slice"
+	}
+}
+
 func GoodSpread(r io.Reader) (all []byte) {
 	s := bufio.NewScanner(r)
 	for s.Scan() {

@@ -30,6 +30,8 @@ var (
 	changesBuffer = regexp.MustCompile(`^\(\*bufio\.(Scanner\)\.Scan|Reader\)\.(Read|ReadByte|ReadBytes|ReadLine|ReadRune|ReadSlice|ReadString|Peek|Discard|WriteTo))$`)
 	// givesPart matches the functions that give a part of their first argument.
 	givesPart = regexp.MustCompile(`^bytes\.(Trim\w*|CutPrefix|CutSuffix)$`)
+	// givesCopy matches the functions that give new memory.
+	givesCopy = regexp.MustCompile(`^(bytes|slices)\.(Clone|Concat|Join|Repeat|ReplaceAll|ToLower|ToUpper)$`)
 )
 
 // checkReusedBuffers reports a slice of a buffer that a channel, a list, a map, or a goroutine gets, if a path leads
@@ -60,6 +62,9 @@ func (c *checker) checkReusedBuffer(fn *ssa.Function, read *ssa.Call) {
 	switch name := callee.FullName(); {
 	case givesBuffer.MatchString(name) && len(read.Call.Args) > 0:
 		reader := engine.Origin(read.Call.Args[0])
+		if givesCopies(reader) {
+			return
+		}
 		birth, _ = reader.(ssa.Instruction)
 		parts = []ssa.Value{read}
 		if callee.Signature().Results().Len() > 1 {
@@ -94,6 +99,49 @@ func (c *checker) checkReusedBuffer(fn *ssa.Function, read *ssa.Call) {
 			}
 		}
 	}
+}
+
+// givesCopies reports whether the split function of the scanner puts each token in new memory.
+func givesCopies(scanner ssa.Value) bool {
+	for _, use := range usesOfObject(scanner) {
+		call, ok := use.(*ssa.Call)
+		if !ok || len(call.Call.Args) != 2 {
+			continue
+		}
+		if callee := calleeOf(&call.Call); callee == nil || callee.FullName() != "(*bufio.Scanner).Split" {
+			continue
+		}
+		split := literalOf(call.Call.Args[1])
+		if split == nil || len(split.Blocks) == 0 {
+			return false
+		}
+		for _, b := range split.Blocks {
+			if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok && !isNewSlice(ret.Results[1]) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// isNewSlice reports whether v is nil or a slice in new memory: a converted string, or the result of a function of the
+// package bytes or slices that copies its argument.
+func isNewSlice(v ssa.Value) bool {
+	switch x := engine.Origin(v).(type) {
+	case *ssa.Const, *ssa.Convert, *ssa.MakeSlice:
+		return true
+	case *ssa.Slice:
+		_, isArray := engine.Origin(x.X).(*ssa.Alloc)
+		return isArray
+	case *ssa.Call:
+		if isBuiltin(&x.Call, "append") {
+			return isNewSlice(x.Call.Args[0])
+		}
+		callee := calleeOf(&x.Call)
+		return callee != nil && givesCopy.MatchString(callee.FullName())
+	}
+	return false
 }
 
 // givesCount reports whether the first result is a number, as for each function that fills a slice. A different method
