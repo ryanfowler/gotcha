@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 298 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 301 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -22,7 +22,8 @@ code near zero.
   `unitless-duration`, `lost-result`, `time-layout`, `random-misses-last`, `swapped-error-target`, `removal-in-loop`,
   `index-past-check`, `append-after-zeros`, `closed-result`,
   `unchecked-walk-error`, `nil-result-use`, `fresh-error-compare`, `swapped-arguments`, `busy-wait`,
-  `decimal-file-mode`, `wait-before-receive`, `transport-per-call`, and `lost-fraction` also run by default. The other
+  `decimal-file-mode`, `wait-before-receive`, `transport-per-call`, `lost-fraction`,
+  `unhashed-data`, and `copy-to-empty` also run by default. The other
   opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
@@ -36,7 +37,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 298 |
+| Default findings in the reviewed projects | 301 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -763,7 +764,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Forty-five more rules now also run by default:
+Forty-seven more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -983,6 +984,15 @@ Forty-five more rules now also run by default:
   gave 84 findings in 68 projects. Most of them lose the last page of a list. 5 were in correct code: code
   that rounds a part of a time, such as `t.Nanosecond() / 1000`, and code that also uses the remainder. Both patterns
   got a correction.
+- `unhashed-data`: code gives the data to `Sum`, and no code writes data to the hash: `sha256.New().Sum(data)`. The
+  result is the data and then the hash of nothing. In a code search of 435 files, the rule has 105 findings in 58
+  projects, and all are real defects. For example, faroe keeps a secret as plain text, and the function
+  `sha256DiffSuppress` of the Google provider for terraform never finds two equal values. The reviewed projects have
+  1 real defect: the ID of a synthetic policy of consul contains the complete text of its rules.
+- `copy-to-empty`: code copies to a slice without elements, so it copies nothing. The rule has 22 real defects in 18
+  projects, for example in gluon, go-sensor, flogo, and consul: `AllowedLogLevels` always returns nil. 5 more findings
+  are in examples and tests that show this mistake. The first version also reported 2 loops that append all elements
+  after the copy, so the copy is only not necessary. This pattern got a correction.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
   search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
@@ -1164,8 +1174,6 @@ These rules of this work are opt-in:
   condition uses the wrong one of `&&` and `||`. A code search gave 1 real defect of `always-true-check`: gonder
   compares an error with two values, and `||` makes the condition always true. The reviewed projects have no
   finding of these three rules.
-- `copy-to-empty`: code copies to a slice without elements. The only finding is in consul: `AllowedLogLevels`
-  always returns nil, but no code calls it now.
 - `other-slice-sort`: the function argument of `sort.Slice` compares the elements of a different slice. The rule has
   12 findings in 11 projects. 9 are real defects, for example in metallb, goa, and matrixcube, and in go-nfsd,
   which sorts numbers to lock them in one order. 3 sort by random bytes to mix a text. This pattern got a
@@ -1182,13 +1190,21 @@ These rules of this work are opt-in:
   projects it has 2 findings that are real defects (cloudsword, admiral). 2 findings in oneshot
   were in correct code, and the pattern got a correction. A loop that stops at the end of the data (WeatherInfos) was also correct code. The
   rule no longer reports an error from a function that reads the next part of some data.
-- `unhashed-data`: code gives the data to `Sum`, and no code writes data to the hash: `sha256.New().Sum(data)`. The
-  result is the data and then the hash of nothing. The reviewed projects have no finding.
+- `useless-recover`: no deferred function calls `recover` directly, as in `defer recover()`, so the panic ends the
+  program. The reviewed projects have no finding.
+- `unparsed-flag`: code reads a flag before `flag.Parse` and always gets the default value. The reviewed projects have
+  2 real defects, both in moby: the declaration of one flag uses the value of a different flag. The first version also
+  reported the body of a loop over a function (VictoriaMetrics). This pattern got a correction.
+- `endless-marshal`: a method such as `MarshalJSON` gives its own receiver to the encoder again, until the stack
+  overflows. The reviewed projects have no finding.
+- `lost-buffer`: a loop makes a new `bufio.Reader` for each read of one stream, and loses the data in the old buffer.
+  The first version also reported a loop that sends one line to a command and reads one answer (etcd). This pattern got
+  a correction.
 - `chained-context`: a loop makes the context of each iteration from the context of the previous one:
   `ctx, cancel = context.WithTimeout(ctx, d)`. The first deadline then applies to all iterations, and the first
   `cancel` stops all of them. The rule also finds a function
-  literal that does this, if a loop or a retry helper runs it again. The reviewed projects have no finding, so the
-  rule needs more evidence.
+  literal that does this, if a loop or a retry helper runs it again. Two code searches gave only 2 findings in 1
+  project (go_proxy2), so the rule needs more evidence.
 - `range-variable-change`: a change of the variable of a `range` loop that no code reads. For example, `i++`
   does not skip the next element. The corpus has no finding. On 200 unseen projects, the first version had 2
   findings in caswaf, and both were in correct code: the called function changes the object behind the pointer. This

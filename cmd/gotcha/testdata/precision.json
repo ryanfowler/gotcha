@@ -285,6 +285,20 @@
         "symbol": "(*VaultProvider).setDefaultIntermediateIssuer",
         "code": "prevKeyId, ok := resp.Data[\"key_id\"].(string)",
         "why": "Read gives nil if Vault has no data for the previous issuer"
+      },
+      {
+        "rule": "copy-to-empty",
+        "file": "logging/log_levels.go",
+        "symbol": "AllowedLogLevels",
+        "code": "copy(c, allowedLogLevels)",
+        "why": "AllowedLogLevels copies the levels to a nil slice, so it returns nil. No code of the repository calls it now."
+      },
+      {
+        "rule": "unhashed-data",
+        "file": "agent/structs/acl_templated_policy.go",
+        "symbol": "(*ACLTemplatedPolicy).SyntheticPolicy",
+        "code": "hashID := fmt.Sprintf(\"%x\", hasher.Sum([]byte(rules)))",
+        "why": "No code writes the rules to the hash. The ID and the name of the synthetic policy are thus the complete text of the rules in hexadecimal form, and then the hash of no data."
       }
     ]
   },
@@ -1149,6 +1163,13 @@
         "symbol": "(*client).sendLeafConnect",
         "code": "return err",
         "why": "The credentials file does not have the expected content. The function logs an error and returns err, which is always nil here, so the caller continues as if it sent the CONNECT message."
+      },
+      {
+        "rule": "lost-fraction",
+        "file": "server/ocsp_responsecache.go",
+        "symbol": "(*Server).initOCSPResponseCache",
+        "code": "c.saveInterval = time.Duration(cc.SaveInterval) * time.Second",
+        "why": "SaveInterval has the type float64, and the server gets it from a duration with Seconds. For the setting 1500ms, the conversion removes the fraction, and the server saves the cache each second."
       }
     ]
   },

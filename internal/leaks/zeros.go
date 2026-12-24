@@ -1,6 +1,7 @@
 package leaks
 
 import (
+	"go/ast"
 	"go/constant"
 	"go/token"
 	"go/types"
@@ -205,7 +206,7 @@ func (c *checker) checkEmptyCopies() {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
 				call, ok := instr.(*ssa.Call)
-				if !ok || !isBuiltin(&call.Call, "copy") || !hasNoElements(call.Call.Args[0]) || hasNoElements(call.Call.Args[1]) {
+				if !ok || !isBuiltin(&call.Call, "copy") || !hasNoElements(call.Call.Args[0]) || hasNoElements(call.Call.Args[1]) || addsElements(call) {
 					continue
 				}
 				c.emit(fn, report.RuleCopyToEmpty, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
@@ -215,6 +216,49 @@ func (c *checker) checkEmptyCopies() {
 			}
 		}
 	}
+}
+
+// addsElements reports whether a loop after the call of copy appends for each element of the source to the
+// target. The copy is then not necessary:
+//
+//	copy(names, lines)
+//	for _, line := range lines {
+//		names = append(names, line)
+//	}
+func addsElements(call *ssa.Call) bool {
+	syntax := call.Parent().Syntax()
+	if syntax == nil {
+		return false
+	}
+	var target, source string
+	found := false
+	ast.Inspect(syntax, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.CallExpr:
+			if x.Lparen == call.Pos() && len(x.Args) == 2 {
+				target, source = types.ExprString(x.Args[0]), types.ExprString(x.Args[1])
+			}
+		case *ast.RangeStmt:
+			if source != "" && types.ExprString(x.X) == source && appendsTo(x.Body, target) {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// appendsTo reports whether body appends to the variable with this name.
+func appendsTo(body *ast.BlockStmt, name string) bool {
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if ok && len(call.Args) > 1 && types.ExprString(call.Fun) == "append" && types.ExprString(call.Args[0]) == name {
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 // hasNoElements reports whether list is always nil or has the length 0.

@@ -6,6 +6,7 @@ import (
 	"go/types"
 	"regexp"
 	"slices"
+	"time"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -22,6 +23,7 @@ import (
 //	pages := math.Ceil(float64(total / size)) // Ceil has no effect
 //	percent := done / total * 100             // 0 until done is equal to total
 //	wait := time.Duration(rand.Float64()) * time.Second // always 0
+//	limit := time.Duration(timeout) * time.Second // 0 for the timeout 0.5 of the type float64
 func (c *checker) checkLostFractions() {
 	for _, fn := range c.prog.Funcs {
 		if c.skip(fn.Pos()) {
@@ -43,6 +45,10 @@ func (c *checker) checkLostFractions() {
 						c.reportLostFraction(fn, div, x.Pos(), "math."+callee.Name()+" gets a number without a fraction, and has no effect")
 					}
 				case *ssa.BinOp:
+					if cut := cutDuration(x); cut != nil {
+						c.reportCutDuration(fn, cut, x)
+						continue
+					}
 					if x.Op != token.MUL || !isHundred(x.Y) && !isHundred(x.X) {
 						continue
 					}
@@ -76,6 +82,89 @@ func randomFractionOf(convert *ssa.Convert) *ssa.Call {
 		return nil
 	}
 	return call
+}
+
+// timeSetting matches the names of settings that a user can set to a fraction of a second or a minute.
+var timeSetting = regexp.MustCompile(`(?i)(timeout|interval|delay|wait|sleep|pause|backoff|period|duration|seconds|secs?)$`)
+
+// cutDuration returns the conversion of a setting that is a floating-point number to a time.Duration, if product
+// multiplies the result by a second or a longer unit. The conversion removes the fraction.
+func cutDuration(product *ssa.BinOp) *ssa.Convert {
+	if product.Op != token.MUL || typeName(product.Type()) != "time.Duration" {
+		return nil
+	}
+	count, unit := product.X, product.Y
+	if isConst(count) {
+		count, unit = unit, count
+	}
+	convert, ok := count.(*ssa.Convert)
+	n, ok2 := unit.(*ssa.Const)
+	if !ok || !ok2 || n.Value == nil || constant.Compare(n.Value, token.LSS, constant.MakeInt64(int64(time.Second))) {
+		return nil
+	}
+	basic, ok := convert.X.Type().Underlying().(*types.Basic)
+	if !ok || basic.Info()&types.IsFloat == 0 || !timeSetting.MatchString(settingName(convert.X)) {
+		return nil
+	}
+	if usesFraction(convert) {
+		return nil
+	}
+	return convert
+}
+
+// usesFraction reports whether the function also calculates with the number that convert changes, for example to add the
+// fraction later.
+func usesFraction(convert *ssa.Convert) bool {
+	return slices.ContainsFunc(convert.Parent().Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			switch x := instr.(type) {
+			case *ssa.BinOp:
+				return (x.Op == token.SUB || x.Op == token.MUL) && (sameNumber(x.X, convert.X) || sameNumber(x.Y, convert.X)) &&
+					!isInteger(x.Type())
+			case *ssa.Call:
+				callee := calleeOf(&x.Call)
+				return callee != nil && callee.FullName() == "math.Modf" && sameNumber(x.Call.Args[0], convert.X)
+			}
+			return false
+		})
+	})
+}
+
+// settingName returns the name of the parameter, the field, or the package variable that v is a copy of. Otherwise, it
+// returns "".
+func settingName(v ssa.Value) string {
+	switch x := engine.Origin(v).(type) {
+	case *ssa.Parameter:
+		return x.Name()
+	case *ssa.Field:
+		return x.X.Type().Underlying().(*types.Struct).Field(x.Field).Name()
+	case *ssa.UnOp:
+		if x.Op != token.MUL {
+			return ""
+		}
+		switch from := x.X.(type) {
+		case *ssa.FieldAddr:
+			if field, ok := engine.FieldVar(from); ok {
+				return field.Name()
+			}
+		case *ssa.Global:
+			return from.Name()
+		default:
+			return settingName(from) // a pointer, for example a parameter
+		}
+	}
+	return ""
+}
+
+func (c *checker) reportCutDuration(fn *ssa.Function, cut *ssa.Convert, product *ssa.BinOp) {
+	name := settingName(cut.X)
+	c.emit(fn, report.RuleLostFraction, cut.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+		"the conversion to a duration removes the fraction",
+		name+" is a floating-point number, and its conversion to time.Duration removes the fraction, so 0.5 becomes 0; convert the number to float64, and multiply it by the unit before the conversion to time.Duration",
+		[]report.Evidence{
+			{Pos: cut.Pos(), Label: "the conversion removes the fraction", Kind: report.StepConflict},
+			{Pos: product.Pos(), Label: "the code uses the unit only here"},
+		})
 }
 
 func isInteger(t types.Type) bool {

@@ -78,6 +78,10 @@
 //   - swapped-arguments: call of a function such as strings.Split with its two arguments in the wrong order;
 //   - chained-context: loop that makes each context from the context of the iteration before;
 //   - unhashed-data: call of Sum with the data, although no code writes the data to the hash;
+//   - useless-recover: call of recover that no deferred function makes directly;
+//   - unparsed-flag: read of a command-line flag before the program parses the flags;
+//   - endless-marshal: method such as MarshalJSON that encodes its own receiver again;
+//   - lost-buffer: new buffered reader for each read of one stream;
 //   - outside-transaction: code writes to a database, and does not use its open transaction;
 //   - defer-in-loop: a defer statement inside an unbounded loop (for {},
 //     for range chan, for rows.Next(), for sc.Scan(), or for ctx.Err() == nil)
@@ -205,6 +209,10 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"swapped-arguments: call of a function such as strings.Split with its two arguments in the wrong order.\n" +
 			"chained-context: loop that makes each context from the context of the iteration before.\n" +
 			"unhashed-data: call of Sum with the data, although no code writes the data to the hash.\n" +
+			"useless-recover: call of recover that no deferred function makes directly.\n" +
+			"unparsed-flag: read of a command-line flag before the program parses the flags.\n" +
+			"endless-marshal: method such as MarshalJSON that encodes its own receiver again.\n" +
+			"lost-buffer: new buffered reader for each read of one stream.\n" +
 			"outside-transaction: code writes to a database, and does not use its open transaction.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
 		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer, NilErrorAnalyzer, NilResultAnalyzer, ContextAnalyzer},
@@ -422,6 +430,18 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleUnhashedData) {
 				c.checkUnhashedData()
+			}
+			if cfg.enabled(report.RuleUselessRecover) {
+				c.checkUselessRecovers()
+			}
+			if cfg.enabled(report.RuleUnparsedFlag) {
+				c.checkUnparsedFlags()
+			}
+			if cfg.enabled(report.RuleEndlessMarshal) {
+				c.checkEndlessMarshals()
+			}
+			if cfg.enabled(report.RuleLostBuffer) {
+				c.checkLostBuffers()
 			}
 			if cfg.enabled(report.RuleOutsideTransaction) {
 				c.checkTransactions()

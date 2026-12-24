@@ -225,6 +225,25 @@ func Good(in []int) []int {
 	copy(out, in)
 	return out
 }
+
+func GoodAppendsAll(lines []string) []string {
+	var names []string
+	copy(names, lines)
+	for _, line := range lines {
+		if line != "" {
+			names = append(names, line)
+		}
+	}
+	return names
+}
+
+func BadOtherTarget(lines []string) (names, other []string) {
+	copy(names, lines) // want "copies nothing"
+	for _, line := range lines {
+		other = append(other, line)
+	}
+	return names, other
+}
 `)
 }
 
@@ -286,6 +305,33 @@ import (
 
 func BadRandom() time.Duration {
 	return time.Duration(rand.Float64()) * time.Second // want "its conversion to an integer is always 0"
+}
+
+type config struct {
+	Timeout   float64
+	ExpiresIn float64
+}
+
+func BadSetting(c *config) time.Duration {
+	return time.Duration(c.Timeout) * time.Second // want "Timeout is a floating-point number"
+}
+
+func BadParameter(interval float32) time.Duration {
+	return time.Minute * time.Duration(interval) // want "interval is a floating-point number"
+}
+
+func GoodSplit(seconds float64) time.Duration {
+	rest := time.Duration((seconds - math.Floor(seconds)) * float64(time.Second))
+	return time.Duration(seconds)*time.Second + rest
+}
+
+func GoodSetting(c *config, delay int, wait float64) []time.Duration {
+	return []time.Duration{
+		time.Duration(c.Timeout * float64(time.Second)),
+		time.Duration(c.ExpiresIn) * time.Second,
+		time.Duration(delay) * time.Second,
+		time.Duration(wait) * time.Millisecond,
+	}
 }
 
 func BadRandomSource(r *rand.Rand, n int) int {
