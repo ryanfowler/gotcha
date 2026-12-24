@@ -41,15 +41,39 @@ var streams = map[string]bool{
 
 // randomSource matches the names of the sources of random data and of keys, which fill the
 // buffer.
-var randomSource = regexp.MustCompile(`(?i)rand|rng|entropy|kdf|shake|xof|blake|sha3`)
+var randomSource = nameWords{contains: words("rand rng entropy kdf shake xof blake sha3")}
 
-// makesKey matches the names of the functions that make a key or a similar value. An io.Reader
-// that they use is a source of random data.
-var makesKey = regexp.MustCompile(`^(?i:new|gen|generate|make|create|random)\w*(Key|Nonce|Salt|IV|Secret|Token|ID|Bytes)([A-Z]\w*)?$`)
+// makesKey reports whether name is that of a function that makes a key or a similar value, such as
+// newSessionKey. An io.Reader that it uses is a source of random data.
+func makesKey(name string) bool {
+	for _, verb := range []string{"new", "gen", "make", "create", "random"} {
+		made, ok := cutPrefixFold(name, verb)
+		if ok && slices.ContainsFunc(keyWords, func(word string) bool { return hasWord(made, word) }) {
+			return true
+		}
+	}
+	return false
+}
+
+var keyWords = words("Key Nonce Salt IV Secret Token ID Bytes")
+
+// hasWord reports whether name contains word, and the word ends there: the next character is a capital letter.
+func hasWord(name, word string) bool {
+	for {
+		_, rest, ok := strings.Cut(name, word)
+		if !ok {
+			return false
+		}
+		if rest == "" || isUpper(rest[0]) {
+			return true
+		}
+		name = rest
+	}
+}
 
 // randomPackage matches the names of the packages that make random data. An io.Reader that
 // they use is a source of random data.
-var randomPackage = regexp.MustCompile(`^(c?rand|random|drbg|entropy)$`)
+var randomPackage = nameWords{matchCase: true, is: words("rand crand random drbg entropy")}
 
 // checkShortReads reports a call of Read on a stream whose number of bytes the code ignores,
 // if the code then uses the buffer.
@@ -99,7 +123,7 @@ func isRead(v ssa.Value) bool {
 func (c *checker) isStream(reader ssa.Value, read *ssa.Call) bool {
 	from := madeFrom(reader)
 	kind := typeName(from.Type())
-	if !streams[kind] || kind == "io.Reader" && readsRandom(read.Parent()) || randomSource.MatchString(nameOf(from)) ||
+	if !streams[kind] || kind == "io.Reader" && readsRandom(read.Parent()) || randomSource.matches(nameOf(from)) ||
 		c.isPacketConn(from, read.Parent()) || isFirstRead(from, read) {
 		return false
 	}
@@ -144,7 +168,7 @@ func (c *checker) getsOtherReaders(p *ssa.Parameter) bool {
 // readsRandom reports whether an io.Reader in fn is a source of random data, because of the
 // name of fn or of its package.
 func readsRandom(fn *ssa.Function) bool {
-	return makesKey.MatchString(fn.Name()) || fn.Pkg != nil && randomPackage.MatchString(fn.Pkg.Pkg.Name())
+	return makesKey(fn.Name()) || fn.Pkg != nil && randomPackage.matches(fn.Pkg.Pkg.Name())
 }
 
 // isFirstRead reports whether a bufio.Reader reads from a file or from memory, and the code
@@ -199,15 +223,15 @@ func nameOf(v ssa.Value) string {
 }
 
 // packetName matches the names of the variables and types for connections that send packets.
-var packetName = regexp.MustCompile(`(?i)udp|dtls|datagram|icmp`)
+var packetName = nameWords{contains: words("udp dtls datagram icmp")}
 
 // isPacketConn reports whether a connection gives one packet for each call of Read. fn is the
 // function that reads.
 func (c *checker) isPacketConn(conn ssa.Value, fn *ssa.Function) bool {
-	if packetName.MatchString(nameOf(conn)) {
+	if packetName.matches(nameOf(conn)) {
 		return true
 	}
-	if recv := engine.Frame(fn).Signature.Recv(); recv != nil && packetName.MatchString(typeName(recv.Type())) {
+	if recv := engine.Frame(fn).Signature.Recv(); recv != nil && packetName.matches(typeName(recv.Type())) {
 		return true
 	}
 	if load, ok := conn.(*ssa.UnOp); ok {

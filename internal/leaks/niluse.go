@@ -263,12 +263,12 @@ func wrapsArg(call *ssa.CallCommon, i int) bool {
 }
 
 // errorField matches the names of functions that add an error to a log entry.
-var errorField = regexp.MustCompile(`^(With|Named)?(Err|Error)$`)
+var errorField = nameWords{matchCase: true, is: words("Err Error WithErr WithError NamedErr NamedError")}
 
 // describesError reports whether call writes its arguments to a log, or makes an error of them.
 func describesError(call *ssa.CallCommon) bool {
 	callee := calleeOf(call)
-	return callee != nil && (engine.FuncIs(callee, "fmt.Errorf") || writesLog.MatchString(callee.Name()) || errorField.MatchString(callee.Name()))
+	return callee != nil && (engine.FuncIs(callee, "fmt.Errorf") || writesLog(callee.Name()) || errorField.matches(callee.Name()))
 }
 
 func (c *checker) reportNilUse(fn *ssa.Function, use ssa.CallInstruction, first *ssa.If, other *ssa.BasicBlock, effect string) {

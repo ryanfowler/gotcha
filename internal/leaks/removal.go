@@ -5,7 +5,6 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
-	"regexp"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -156,7 +155,7 @@ func flowsTo(v, variable ssa.Value) bool {
 }
 
 // comparesValues matches the names of functions that compare two values.
-var comparesValues = regexp.MustCompile(`(?i)equal|same|match|compare`)
+var comparesValues = nameWords{contains: words("equal same match compare")}
 
 // looksForOne reports whether the loop does the removal only for an element that is equal to a
 // value from outside of the loop, such as a name. Usually, only one element has this value, so the
@@ -175,7 +174,7 @@ func (l *indexLoop) looksForOne(removal *ssa.Call) bool {
 				compared = []ssa.Value{cond.X, cond.Y}
 			}
 		case *ssa.Call:
-			if callee := calleeOf(&cond.Call); holds && callee != nil && comparesValues.MatchString(callee.Name()) {
+			if callee := calleeOf(&cond.Call); holds && callee != nil && comparesValues.matches(callee.Name()) {
 				compared = cond.Call.Args
 				if cond.Call.IsInvoke() {
 					compared = append(compared[:len(compared):len(compared)], cond.Call.Value)
@@ -199,7 +198,7 @@ func isText(v *ssa.Const) bool {
 }
 
 // identifies matches the names of fields that have a different value in each element.
-var identifies = regexp.MustCompile(`(?i)(name|id|key|path|url|uri|title|address)$`)
+var identifies = nameWords{ends: words("name id key path url uri title address")}
 
 // isState reports whether v is a field that can have the same value in many elements.
 func isState(v ssa.Value) bool {
@@ -212,7 +211,7 @@ func isState(v ssa.Value) bool {
 	case *ssa.Field:
 		field = x.X.Type().Underlying().(*types.Struct).Field(x.Field)
 	}
-	return field != nil && !identifies.MatchString(field.Name())
+	return field != nil && !identifies.matches(field.Name())
 }
 
 // varies reports whether v can have a different value in each iteration.

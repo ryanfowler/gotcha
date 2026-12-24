@@ -3,8 +3,8 @@ package leaks
 import (
 	"fmt"
 	"go/types"
-	"regexp"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -24,7 +24,6 @@ var (
 		"github.com/dgrijalva/jwt-go/v* github.com/golang-jwt/jwt/v* (*github.com/dgrijalva/jwt-go/v*.Parser) " +
 			"(*github.com/golang-jwt/jwt/v*.Parser)": "Parse ParseWithClaims",
 	})
-	methodFamily = regexp.MustCompile(`\.SigningMethod(HMAC|RSA|RSAPSS|ECDSA|Ed25519)$`)
 )
 
 // signingKeys has the type of the key for each family of methods.
@@ -59,14 +58,15 @@ func (c *checker) checkSigningKey(fn *ssa.Function, call *ssa.Call) {
 	if !ok {
 		return
 	}
-	family := methodFamily.FindStringSubmatch(typeName(method.X.Type()))
-	if family == nil {
+	_, family, _ := strings.Cut(typeName(method.X.Type()), ".SigningMethod")
+	needs, known := signingKeys[family]
+	if !known {
 		return
 	}
-	if _, ok := types.Unalias(key.X.Type()).(*types.TypeParam); ok || changesMethod(made) || family[1] == "Ed25519" && hasMethod(key.X.Type(), "Sign") {
+	if _, ok := types.Unalias(key.X.Type()).(*types.TypeParam); ok || changesMethod(made) || family == "Ed25519" && hasMethod(key.X.Type(), "Sign") {
 		return
 	}
-	needs, has := signingKeys[family[1]], types.TypeString(types.Unalias(key.X.Type()), nil)
+	has := types.TypeString(types.Unalias(key.X.Type()), nil)
 	if types.Identical(key.X.Type(), types.NewSlice(types.Typ[types.Byte])) {
 		has = "[]byte" // []uint8 is a different name for the same type
 	}

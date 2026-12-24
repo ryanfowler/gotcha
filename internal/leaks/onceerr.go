@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
-	"regexp"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -44,11 +43,11 @@ func (c *checker) checkOnceErrors() {
 
 // endsWork matches the names of functions such as Close. By convention, the second call of such
 // a function does nothing and gives no error.
-var endsWork = regexp.MustCompile(`(?i)(close|stop|shutdown|release|teardown|cancel|clean|destroy|kill|free|unlock|finish|wait|abort|terminate|disconnect|flush)`)
+var endsWork = nameWords{contains: words("close stop shutdown release teardown cancel clean destroy kill free unlock finish wait abort terminate disconnect flush")}
 
 func (c *checker) checkOnce(fn *ssa.Function, do *ssa.Call) {
 	callee := do.Call.StaticCallee()
-	if !engine.SSAFuncIs(callee, "(*sync.Once).Do") || endsWork.MatchString(fn.Name()) {
+	if !engine.SSAFuncIs(callee, "(*sync.Once).Do") || endsWork.matches(fn.Name()) {
 		return
 	}
 	first, ok := do.Call.Args[1].(*ssa.MakeClosure)

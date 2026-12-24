@@ -5,7 +5,8 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
-	"regexp"
+	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -91,7 +92,7 @@ func (c *checker) checkDuration(fn *ssa.Function, v ssa.Value, pos token.Pos, us
 		}
 	case *ssa.Convert, *ssa.ChangeType:
 		number := *x.(ssa.Instruction).Operands(nil)[0]
-		if name := sourceName(number); otherUnit.MatchString(name) {
+		if name := sourceName(number); hasOtherUnit(name) {
 			c.reportDuration(fn, pos, user, name+" nanoseconds, although the name of the variable has a different unit", "multiply it by the unit, such as time.Second")
 		}
 	}
@@ -108,9 +109,28 @@ func (c *checker) namesNanosecond() bool {
 	return false
 }
 
-// otherUnit matches the names of numbers that are not in nanoseconds. A name such as DelayMin does not count,
-// because it is often a minimum.
-var otherUnit = regexp.MustCompile(`(?:^|[a-zA-Z0-9])(?:Seconds?|Secs?|Minutes?|Mins|Hours?|Millis|Milliseconds?)$|[a-z](?:MS|Ms)$|(?:^|_)(?:seconds?|secs?|minutes?|mins|hours?|millis|ms|milliseconds?)$`)
+// These are the units of numbers that are not in nanoseconds, at the end of a name.
+var (
+	capitalUnits = words("Second Seconds Sec Secs Minute Minutes Mins Hour Hours Millis Millisecond Milliseconds")
+	lowerUnits   = words("second seconds sec secs minute minutes mins hour hours millis ms millisecond milliseconds")
+)
+
+// hasOtherUnit reports whether name is that of a number that is not in nanoseconds, such as delaySeconds, delayMs or
+// delay_ms. A name such as DelayMin does not count, because it is often a minimum.
+func hasOtherUnit(name string) bool {
+	for _, unit := range []string{"MS", "Ms"} {
+		if before, ok := strings.CutSuffix(name, unit); ok && before != "" && isLower(before[len(before)-1]) {
+			return true
+		}
+	}
+	for _, unit := range capitalUnits {
+		if before, ok := strings.CutSuffix(name, unit); ok && !strings.HasSuffix(before, "_") {
+			return true
+		}
+	}
+	last := name[strings.LastIndexByte(name, '_')+1:]
+	return slices.Contains(lowerUnits, last)
+}
 
 // sourceName returns the name of the variable or field that v comes from, or an empty text. A number with
 // its own type, such as the duration of a configuration file, has its own unit, so it gives an empty text.

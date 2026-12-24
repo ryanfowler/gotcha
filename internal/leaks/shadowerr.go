@@ -5,7 +5,6 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
-	"regexp"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -181,15 +180,15 @@ func (c *checker) lostErrors(fn ast.Node) (lost []lostError, returned map[token.
 
 // readName matches the names of functions that read the next part of some data. They give an
 // error such as io.EOF at the end.
-var readName = regexp.MustCompile(`^(Read|Recv|Receive|Next|Decode|Token|F?[sS]can)`)
+var readName = nameWords{matchCase: true, starts: words("Read Recv Receive Next Decode Token Scan scan FScan Fscan")}
 
 // readsAllName matches the names of functions that read a complete object. Their errors are failures.
-var readsAllName = regexp.MustCompile(`(File|All|Dir|Config|Request|Response)$`)
+var readsAllName = nameWords{matchCase: true, ends: words("File All Dir Config Request Response")}
 
 // readsNext reports whether call reads the next part of some data.
 func readsNext(call *ast.CallExpr) bool {
 	fun, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
-	return ok && readName.MatchString(fun.Sel.Name) && !readsAllName.MatchString(fun.Sel.Name)
+	return ok && readName.matches(fun.Sel.Name) && !readsAllName.matches(fun.Sel.Name)
 }
 
 func loopBody(loop ast.Node) *ast.BlockStmt {

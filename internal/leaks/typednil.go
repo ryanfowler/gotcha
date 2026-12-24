@@ -6,7 +6,6 @@ import (
 	"go/token"
 	"go/types"
 	"reflect"
-	"regexp"
 	"slices"
 
 	"golang.org/x/tools/go/analysis"
@@ -337,7 +336,7 @@ func isUnexamined(err ssa.Value, at ssa.Instruction) bool {
 		return false
 	}
 	callee := calleeOf(&made.Call)
-	return callee != nil && !makesError.MatchString(callee.Name())
+	return callee != nil && !makesError.matches(callee.Name())
 }
 
 func isBuiltin(call *ssa.CallCommon, name string) bool {
@@ -346,7 +345,7 @@ func isBuiltin(call *ssa.CallCommon, name string) bool {
 }
 
 // makesError matches the names of functions that give an error each time.
-var makesError = regexp.MustCompile(`(?i)err|^(new|wrap|with|cause|join|failure)`)
+var makesError = nameWords{starts: words("new wrap with cause join failure"), contains: words("err")}
 
 // examines reports whether at runs only for one result of a condition that uses v, a different
 // result of the same call, or a value that a call makes from v, such as its length. The condition can

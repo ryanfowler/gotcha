@@ -2,8 +2,8 @@ package engine
 
 import (
 	"go/token"
-	"regexp"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 )
@@ -132,11 +132,30 @@ func ReturnedValue(ret *ssa.Return, i int) ssa.Value {
 	return v
 }
 
-// testName matches the name of a flag such as isUnderTest, and not latest.
-var testName = regexp.MustCompile(`(^t|[a-z0-9_]T|^T|_t)est(s|ing|Mode)?($|[^a-z])`)
+// NamesTest reports whether name is that of a flag that only tests set, such as isUnderTest or testing, and
+// not latest.
+func NamesTest(name string) bool {
+	for i := 1; i < len(name); i++ {
+		rest, ok := strings.CutPrefix(name[i:], "est")
+		if !ok || !startsWord(name, i-1) {
+			continue
+		}
+		for _, end := range []string{"", "s", "ing", "Mode"} {
+			if after, ok := strings.CutPrefix(rest, end); ok && (after == "" || after[0] < 'a' || after[0] > 'z') {
+				return true
+			}
+		}
+	}
+	return false
+}
 
-// NamesTest reports whether name is that of a flag that only tests set.
-func NamesTest(name string) bool { return testName.MatchString(name) }
+// startsWord reports whether the character t or T with the index i is the start of a word in name.
+func startsWord(name string, i int) bool {
+	if name[i] == 't' {
+		return i == 0 || name[i-1] == '_'
+	}
+	return name[i] == 'T' && (i == 0 || name[i-1] < 'A' || name[i-1] > 'Z')
+}
 
 // Origin follows the copies of a value to variables that are assigned once, also
 // from a closure to the function that makes it.

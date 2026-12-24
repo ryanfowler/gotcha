@@ -1,7 +1,6 @@
 package leaks
 
 import (
-	"regexp"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -15,7 +14,7 @@ var (
 	// printsQuestion matches the functions that can print a text without the end of the line.
 	printsQuestion = newFuncSet(map[string]string{"fmt": "Print Printf Fprint Fprintf"})
 	// readsPart matches the methods that read only a part of the data.
-	readsPart = regexp.MustCompile(`^(ReadString|ReadBytes|ReadSlice|ReadLine|ReadRune|ReadByte|Scan)$`)
+	readsPart = nameWords{matchCase: true, is: words("ReadString ReadBytes ReadSlice ReadLine ReadRune ReadByte Scan")}
 )
 
 // checkLostBuffers reports the loops that make a new buffered reader for each read of one stream:
@@ -74,7 +73,7 @@ func onlyReadsPart(made *ssa.Call) *ssa.Call {
 		switch {
 		case on != made:
 			return nil
-		case readsPart.MatchString(name):
+		case readsPart.matches(name):
 			if read != nil || engine.Reaches(call, call, isMade, nil) {
 				return nil // the code can read all the data
 			}

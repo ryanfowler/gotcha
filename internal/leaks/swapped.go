@@ -2,7 +2,6 @@ package leaks
 
 import (
 	"go/constant"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -42,10 +41,17 @@ func isErrorOfCall(v ssa.Value) bool {
 	case *ssa.Call, *ssa.Extract:
 		return true
 	}
-	return errorGlobal(v) == nil && errorName.MatchString(variableName(v))
+	return errorGlobal(v) == nil && isErrorName(variableName(v))
 }
 
-var errorName = regexp.MustCompile(`^(e|er|err|error|.*Err|err[A-Z0-9_].*|.*_err)$`)
+// errorName matches the usual names of a variable with an error.
+var errorName = nameWords{matchCase: true, is: words("e er err error"), ends: words("Err _err")}
+
+// isErrorName reports whether name is that of a variable with an error, such as err, err2 or readErr.
+func isErrorName(name string) bool {
+	rest, ok := strings.CutPrefix(name, "err")
+	return errorName.matches(name) || ok && rest != "" && isWordByte(rest[0]) && !isLower(rest[0])
+}
 
 func (c *checker) reportSwappedError(fn *ssa.Function, call *ssa.Call, fixed string) {
 	c.emit(fn, report.RuleSwappedErrorTarget, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
@@ -54,9 +60,11 @@ func (c *checker) reportSwappedError(fn *ssa.Function, call *ssa.Call, fixed str
 		[]report.Evidence{{Pos: call.Pos(), Label: "the call has the arguments in the wrong order here", Kind: report.StepConflict}})
 }
 
-// commandName matches the name of a program that has no directory. The name of a program for a desktop can
-// contain a space, but it starts with a capital letter.
-var commandName = regexp.MustCompile(`^[a-z0-9_.+-]+$`)
+// isCommandName reports whether text is the name of a program that has no directory. The name of a program for a
+// desktop can contain a space, but it starts with a capital letter.
+func isCommandName(text string) bool {
+	return text != "" && strings.Trim(text, "abcdefghijklmnopqrstuvwxyz0123456789_.+-") == ""
+}
 
 // checkCommandNames reports the names of programs that contain the arguments:
 //
@@ -100,7 +108,7 @@ func (c *checker) checkCommandNames() {
 // space.
 func hasArguments(name string) bool {
 	program, rest, ok := strings.Cut(name, " ")
-	return ok && (commandName.MatchString(program) || strings.HasPrefix(rest, "-") || strings.Contains(rest, " -"))
+	return ok && (isCommandName(program) || strings.HasPrefix(rest, "-") || strings.Contains(rest, " -"))
 }
 
 func (c *checker) reportCommandName(fn *ssa.Function, call *ssa.Call, name string) {

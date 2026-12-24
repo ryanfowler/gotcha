@@ -3,7 +3,6 @@ package leaks
 import (
 	"go/types"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -103,19 +102,24 @@ func (n *contextNeeds) exportInterfaces() {
 
 // worksAnyway matches the names of functions that do their work with an ended context: they
 // make a log entry, an error, or an object.
-var worksAnyway = regexp.MustCompile(`(?i:log|err|cause|wrap|event|metric|record|trace|rollback)|^(?i:new|with|from|to|as|is|get|must|parse|debug|info|warn|print)|^In[A-Z]`)
+var worksAnyway = nameWords{starts: words("new with from to as is get must parse debug info warn print"), contains: words("log err cause wrap event metric record trace rollback")}
+
+// takesInput reports whether name starts with the word In, as in InContext, and not as in Insert.
+func takesInput(name string) bool {
+	return len(name) > 2 && strings.HasPrefix(name, "In") && isUpper(name[2])
+}
 
 // changesData matches the names of methods that store or send data. An interface of the module without
 // a known implementation has often only values in memory, such as a configuration.
-var changesData = regexp.MustCompile(`(?i)^(save|insert|update|upsert|delete|remove|create|put|store|write|exec|commit|publish|send|upload|clean|mark|flush)`)
+var changesData = nameWords{starts: words("save insert update upsert delete remove create put store write exec commit publish send upload clean mark flush")}
 
 // releases matches the names of functions that end the use of an object. With an ended
 // context, such a function often starts the end and does not wait for it, on purpose.
-var releases = regexp.MustCompile(`(?i)^(close|stop|graceful|signal|kill|disconnect)`)
+var releases = nameWords{starts: words("close stop graceful signal kill disconnect")}
 
 // receives matches the names of functions that wait for the next value. After the end of the context, code
 // calls them until they fail, to be sure that nothing comes after that.
-var receives = regexp.MustCompile(`(?i)^(next|recv|receive)`)
+var receives = nameWords{starts: words("next recv receive")}
 
 // call reports whether a call fails if its context already ended. The code of a function in the
 // same module tells this, also for an interface that it implements. For other interfaces and
@@ -127,7 +131,7 @@ func (n *contextNeeds) call(call *ssa.CallCommon) bool {
 		return false
 	}
 	callee := calleeOf(call)
-	if callee == nil || callee.Pkg() == nil || releases.MatchString(callee.Name()) || receives.MatchString(callee.Name()) {
+	if callee == nil || callee.Pkg() == nil || releases.matches(callee.Name()) || receives.matches(callee.Name()) {
 		return false
 	}
 	if call.StaticCallee() != nil {
@@ -137,7 +141,7 @@ func (n *contextNeeds) call(call *ssa.CallCommon) bool {
 	} else if methods := n.implementations(callee); len(methods) > 0 {
 		return n.needs(callee) || slices.ContainsFunc(methods, n.needs)
 	} else if n.inModule(callee.Pkg()) {
-		return n.needs(callee) || !n.ignores(callee) && changesData.MatchString(callee.Name())
+		return n.needs(callee) || !n.ignores(callee) && changesData.matches(callee.Name())
 	}
 	if n.ignores(callee) {
 		return false
@@ -151,7 +155,7 @@ func (n *contextNeeds) call(call *ssa.CallCommon) bool {
 			return false
 		}
 	}
-	return !worksAnyway.MatchString(callee.Name()) && !strings.Contains(callee.Pkg().Path(), "log")
+	return !worksAnyway.matches(callee.Name()) && !takesInput(callee.Name()) && !strings.Contains(callee.Pkg().Path(), "log")
 }
 
 // needs reports whether the code of fn, a function of the module, needs its context.
@@ -206,7 +210,7 @@ func (n *contextNeeds) usesOnlyValues(fn *ssa.Function) bool {
 
 // standIn matches the names of types that replace the real implementation, which is in a different
 // package.
-var standIn = regexp.MustCompile(`(?i)noop|nop|mock|fake|stub|mem|test|dummy|null|empty|discard|unimplemented`)
+var standIn = nameWords{contains: words("noop nop mock fake stub mem test dummy null empty discard unimplemented")}
 
 // implementations returns the methods that a call of the interface method can run, from the types of
 // this package and of the packages of the module that it imports. It ignores stand-ins.
@@ -224,7 +228,7 @@ func (n *contextNeeds) implementations(method *types.Func) []*types.Func {
 		// Few types have the method, so the slow tests come after the search for it.
 		obj, _, _ := types.LookupFieldOrMethod(kind.typ, true, method.Pkg(), method.Name())
 		fn, ok := obj.(*types.Func)
-		if ok && !types.IsInterface(fn.Signature().Recv().Type()) && types.Implements(kind.pointer, iface) && !standIn.MatchString(kind.name) {
+		if ok && !types.IsInterface(fn.Signature().Recv().Type()) && types.Implements(kind.pointer, iface) && !standIn.matches(kind.name) {
 			out = append(out, fn)
 		}
 	}

@@ -3,8 +3,8 @@ package leaks
 import (
 	"go/token"
 	"go/types"
-	"regexp"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -65,8 +65,30 @@ type seenEnd struct {
 	signal bool
 }
 
-// stopSignal matches the names of the channels that tell a goroutine to stop.
-var stopSignal = regexp.MustCompile(`^(?i:stop|quit|exit|shutdown|terminate|term|kill|done|closed?|closing)((Ch|C|Chan|Channel|Signal|Sig)?|(?i:_?(ch|chan|channel|signal|sig)))$|[a-z](Stop|Quit|Exit|Shutdown|Done|Close)(Ch|C|Chan|Channel)$`)
+// isStopSignal reports whether name is that of a channel that tells a goroutine to stop, such as stop, done_ch or
+// workerQuitCh.
+func isStopSignal(name string) bool {
+	for _, word := range []string{"stop", "quit", "exit", "shutdown", "terminate", "term", "kill", "done", "close", "closed", "closing"} {
+		if kind, ok := cutPrefixFold(name, word); ok && (kind == "" || kind == "C" || channelKind.matches(strings.TrimPrefix(kind, "_"))) {
+			return true
+		}
+	}
+	for _, kind := range []string{"Ch", "C", "Chan", "Channel"} {
+		start, ok := strings.CutSuffix(name, kind)
+		if !ok {
+			continue
+		}
+		for _, word := range []string{"Stop", "Quit", "Exit", "Shutdown", "Done", "Close"} {
+			if before, ok := strings.CutSuffix(start, word); ok && before != "" && isLower(before[len(before)-1]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// channelKind matches the words that can end the name of a channel.
+var channelKind = nameWords{is: words("ch chan channel signal sig")}
 
 // channelName returns the name of the variable or the field that has the channel, or "".
 func channelName(ch ssa.Value) string {
@@ -121,7 +143,7 @@ func endSeen(from, to *ssa.BasicBlock) (seenEnd, bool) {
 			return seenEnd{receive: sel, source: ctx, pos: st.Pos, what: "the end of the context"}, true
 		}
 		name := channelName(st.Chan)
-		return seenEnd{receive: sel, source: contextValue(st.Chan), pos: st.Pos, what: "the signal of " + name, name: name, signal: true}, stopSignal.MatchString(name) && ignoresSignal(to, sel)
+		return seenEnd{receive: sel, source: contextValue(st.Chan), pos: st.Pos, what: "the signal of " + name, name: name, signal: true}, isStopSignal(name) && ignoresSignal(to, sel)
 	}
 	f, ok := factAfter(from, to)
 	if !ok || f.y != nil || f.holds {
@@ -194,8 +216,15 @@ func (c *checker) ownsOpenChannel(ch ssa.Value) bool {
 	return made
 }
 
-// workDone matches the names of stopSignal that can also mean the end of some work.
-var workDone = regexp.MustCompile(`(?i)(done|closed?)_?(ch|c|chan|channel|signal|sig)?$`)
+// workDone matches the names of isStopSignal that can also mean the end of some work.
+var workDone = nameWords{ends: func() (ends []string) {
+	for _, kind := range []string{"", "ch", "c", "chan", "channel", "signal", "sig"} {
+		for _, word := range []string{"done", "close", "closed"} {
+			ends = append(ends, word+kind, word+"_"+kind)
+		}
+	}
+	return ends
+}()}
 
 // isEvent reports whether the function with the loop makes the channel of end, and a function
 // literal in it sends to the channel, but does not close it. The loop then waits for the end of some
@@ -209,7 +238,7 @@ var workDone = regexp.MustCompile(`(?i)(done|closed?)_?(ch|c|chan|channel|signal
 //			log.Print("the work is complete")
 func isEvent(end seenEnd) bool {
 	made, ok := end.source.(*ssa.MakeChan)
-	if !ok || !workDone.MatchString(end.name) || made.Parent() != end.receive.Parent() {
+	if !ok || !workDone.matches(end.name) || made.Parent() != end.receive.Parent() {
 		return false
 	}
 	sends, closes := false, false
@@ -406,7 +435,7 @@ func sameStorage(a, b ssa.Value) bool {
 
 // endsByName matches the names of functions that do not return, that wait, or that stop an
 // object. When the object stops, a different case can stop the loop.
-var endsByName = regexp.MustCompile(`(?i)(fatal|exit|panic|sleep|wait|delay|backoff|pause|close|stop|shutdown|kill|cancel)|^(read|accept|scan|next|recv|receive)`)
+var endsByName = nameWords{starts: words("read accept scan next recv receive"), contains: words("fatal exit panic sleep wait delay backoff pause close stop shutdown kill cancel")}
 
 // pausesOrStops reports whether instr can wait, or can stop the goroutine.
 func pausesOrStops(instr ssa.Instruction) bool {
@@ -419,7 +448,7 @@ func pausesOrStops(instr ssa.Instruction) bool {
 		return true
 	case *ssa.Call:
 		callee := calleeOf(&x.Call)
-		return callee != nil && endsByName.MatchString(callee.Name()) || isNoReturnCall(x)
+		return callee != nil && endsByName.matches(callee.Name()) || isNoReturnCall(x)
 	}
 	return false
 }

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
-	"regexp"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -231,7 +230,7 @@ func waitsIn(body map[*ssa.BasicBlock]bool) bool {
 					return true
 				}
 			case *ssa.Call:
-				if callee := calleeOf(&x.Call); callee != nil && pauses.MatchString(callee.Name()) {
+				if callee := calleeOf(&x.Call); callee != nil && pauses.matches(callee.Name()) {
 					return true
 				}
 			}
@@ -240,7 +239,7 @@ func waitsIn(body map[*ssa.BasicBlock]bool) bool {
 	return false
 }
 
-var pauses = regexp.MustCompile(`(?i)wait|lock|acquire`)
+var pauses = nameWords{contains: words("wait lock acquire")}
 
 // references returns v and the values that a struct literal v contains.
 func references(v ssa.Value, body map[*ssa.BasicBlock]bool) []ssa.Value {
@@ -307,14 +306,14 @@ func isArray(v ssa.Value) bool {
 }
 
 // fills matches the names of functions that write their result to an argument.
-var fills = regexp.MustCompile(`(?i)^(scan|decode|unmarshal|read|recv|receive|bind|structscan)`)
+var fills = nameWords{starts: words("scan decode unmarshal read recv receive bind structscan")}
 
 // fillsIn returns a call in the loop that writes to v, or nil.
 func fillsIn(v ssa.Value, body map[*ssa.BasicBlock]bool) ssa.Instruction {
 	for _, ref := range *v.Referrers() {
 		switch x := ref.(type) {
 		case *ssa.Call:
-			if callee := calleeOf(&x.Call); body[x.Block()] && callee != nil && fills.MatchString(callee.Name()) && slices.Contains(x.Call.Args, v) {
+			if callee := calleeOf(&x.Call); body[x.Block()] && callee != nil && fills.matches(callee.Name()) && slices.Contains(x.Call.Args, v) {
 				return x
 			}
 		case *ssa.MakeInterface:
