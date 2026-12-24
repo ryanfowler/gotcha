@@ -1,0 +1,101 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
+	"github.com/ryanfowler/gotcha/internal/leaks"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+func TestRequestInHTML(t *testing.T) {
+	runRule(t, report.RuleRequestInHTML, `package p
+
+import (
+	"fmt"
+	"html"
+	"html/template"
+	"io"
+	"net/http"
+)
+
+func Bad(w http.ResponseWriter, r *http.Request) {
+	fmt.Fprintf(w, "<h1>Hello %s</h1>", r.FormValue("name")) // want "the page contains the text that FormValue gives"
+	io.WriteString(w, "<p>"+r.FormValue("text")+"</p>")      // want "the page contains the text that FormValue gives"
+	q := r.URL.Query().Get("q")
+	w.Write([]byte("<!DOCTYPE html><body>" + q)) // want "the page contains the text that Get gives"
+}
+
+func BadHeader(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	fmt.Fprintf(w, "Hello <b>%s</b>", r.FormValue("name")) // want "the page contains the text that FormValue gives"
+}
+
+func BadTemplate(r *http.Request) template.HTML {
+	return template.HTML(r.FormValue("text")) // want "template.HTML turns off the escape of the text"
+}
+
+func Good(w http.ResponseWriter, r *http.Request) {
+	fmt.Fprintf(w, "Hello %s", r.FormValue("name1")) // plain text
+	w.Write([]byte(r.FormValue("hub.challenge")))
+	fmt.Fprintf(w, "<h1>Hello %s</h1>", html.EscapeString(r.FormValue("name2")))
+	fmt.Fprintf(w, "<h1>Hello %q</h1>", template.HTMLEscapeString(r.FormValue("name3")))
+	fmt.Printf("<h1>Hello %s</h1>", r.FormValue("name4"))
+	kind := r.FormValue("kind")
+	if kind != "a" && kind != "b" {
+		return
+	}
+	fmt.Fprintf(w, "<h1>%s</h1>", kind)
+}
+
+func GoodHeader(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/plain")
+	fmt.Fprintf(w, "<h1>Hello %s</h1>", r.FormValue("name"))
+}
+
+func GoodTemplate() template.HTML { return template.HTML("<b>text</b>") }
+`)
+}
+
+func TestRequestInHTMLOfFrameworks(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"github.com/gin-gonic/gin/gin.go": `package gin
+
+type Context struct{}
+
+func (c *Context) Query(key string) string                       { return "" }
+func (c *Context) Data(code int, contentType string, data []byte) {}
+`,
+		"github.com/labstack/echo/v4/echo.go": `package echo
+
+type Context interface {
+	QueryParam(name string) string
+	HTML(code int, html string) error
+}
+`,
+		"p/p.go": `package p
+
+import (
+	"github.com/gin-gonic/gin"
+	"github.com/labstack/echo/v4"
+)
+
+func Gin(c *gin.Context) {
+	c.Data(200, "Text/HTML; charset=utf-8", []byte("<b>"+c.Query("name")+"</b>")) // want "the page contains the text that Query gives"
+	c.Data(200, "text/plain", []byte("<b>"+c.Query("other")+"</b>"))
+}
+
+func Echo(c echo.Context) error {
+	return c.HTML(200, "<b>"+c.QueryParam("name")+"</b>") // want "the page contains the text that QueryParam gives"
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleRequestInHTML: true}})
+	analyzertest.Run(t, dir, diagOnly(a), "p")
+}

@@ -130,3 +130,26 @@ func TestPermitsAnyText(t *testing.T) {
 		}
 	}
 }
+
+func TestStartsPage(t *testing.T) {
+	for text, want := range map[string]bool{
+		"<h1>a": true, "\n <!DOCTYPE HTML>": true, "<A href=x>": true, "<!-- a": true,
+		"": false, "<": false, "<abbr>": false, "<b": false, "a <b>": false, "< b>": false,
+	} {
+		if got := startsPage(text); got != want {
+			t.Errorf("startsPage(%q) = %v, want %v", text, got, want)
+		}
+	}
+}
+
+func TestPasswordPlaceholder(t *testing.T) {
+	for text, want := range map[string]int{
+		"SELECT 1 FROM u WHERE name = ? AND password=?": 1, "SELECT 1 FROM u WHERE u.passwd = $3": 2, "user_pass = ? AND a = ?": 0,
+		"password = MD5(?)": -1, "password_id = ?": -1, "password <> ?": -1, "password =": -1, "a = '?' AND password = ?": 0,
+	} {
+		statement, _ := parseStatement(text)
+		if got := passwordPlaceholder(statement); got != want {
+			t.Errorf("passwordPlaceholder(%q) = %v, want %v", text, got, want)
+		}
+	}
+}

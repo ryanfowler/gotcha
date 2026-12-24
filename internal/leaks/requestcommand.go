@@ -1,7 +1,6 @@
 package leaks
 
 import (
-	"go/token"
 	"slices"
 	"strings"
 
@@ -18,12 +17,6 @@ var (
 	windowsOptions = words("/c /k -c -command")
 	// runsNext has the words of a script that run the program after them.
 	runsNext = words("exec sudo nohup setsid eval time env then do else")
-)
-
-const (
-	// clientText stands for a text of a request in a script, and otherText for a different text that is not known.
-	clientText = "\x00"
-	otherText  = "\x01"
 )
 
 // commandFlow follows a text of a request into a command for a shell.
@@ -49,7 +42,7 @@ func (c *checker) checkRequestCommands() {
 		var script strings.Builder
 		var sources []ssa.Value
 		for _, part := range scriptOf(argsOf(&call.Call)) {
-			script.WriteString(scriptText(part, &sources, 0) + " ")
+			script.WriteString(commandFlow.render(part, &sources, 0) + " ")
 		}
 		if len(sources) == 0 || selectsProgram(script.String()) {
 			return
@@ -123,7 +116,7 @@ func isWindowsOption(option string) bool {
 }
 
 // selectsProgram reports whether the client selects a program that script runs, as in "cd /tmp && " + r.FormValue("cmd").
-// script is the result of scriptText.
+// script is the result of render.
 func selectsProgram(script string) bool {
 	for i := range len(script) {
 		if script[i] != clientText[0] {
@@ -148,51 +141,4 @@ func selectsProgram(script string) bool {
 		}
 	}
 	return false
-}
-
-// scriptText returns the text of v, with clientText for each text of a request. It adds these texts to
-// sources.
-func scriptText(v ssa.Value, sources *[]ssa.Value, depth int) string {
-	if depth == engine.MaxSteps {
-		return otherText
-	}
-	v = engine.Origin(v)
-	if text, ok := stringConst(v); ok {
-		return text
-	}
-	if source := commandFlow.given(v); source != nil {
-		*sources = append(*sources, source)
-		return clientText
-	}
-	switch x := v.(type) {
-	case *ssa.BinOp:
-		if x.Op == token.ADD {
-			return scriptText(x.X, sources, depth+1) + scriptText(x.Y, sources, depth+1)
-		}
-	case *ssa.Call:
-		if !commandFlow.builds.has(calleeName(x)) {
-			return otherText
-		}
-		args := argsOf(&x.Call)
-		if calleeName(x) != "fmt.Sprintf" {
-			return scriptText(args[0], sources, depth+1)
-		}
-		format, ok := stringConst(args[0])
-		if !ok || strings.ContainsAny(format, "[*") {
-			return otherText
-		}
-		var text strings.Builder
-		end := 0
-		for i, verb := range formatVerbs(format) {
-			text.WriteString(strings.ReplaceAll(format[end:verb.start], "%%", "%"))
-			if i+1 < len(args) {
-				text.WriteString(scriptText(args[i+1], sources, depth+1))
-			} else {
-				text.WriteString(otherText)
-			}
-			end = verb.end
-		}
-		return text.String() + strings.ReplaceAll(format[end:], "%%", "%")
-	}
-	return otherText
 }

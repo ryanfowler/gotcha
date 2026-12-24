@@ -115,6 +115,8 @@
 //   - constant-token-key: a key for tokens or session cookies that is a constant in the source code;
 //   - timing-mac-compare: a comparison of a message authentication code that ends at the first different byte;
 //   - archive-path-escape: a file of an archive that the code extracts to a different folder;
+//   - request-in-html: a text of a request inside an HTML page;
+//   - plain-password: a query that compares the stored password with the password of a request;
 //   - outside-transaction: code writes to a database, and does not use its open transaction;
 //   - defer-in-loop: a defer statement inside an unbounded loop (for {},
 //     for range chan, for rows.Next(), for sc.Scan(), or for ctx.Err() == nil)
@@ -279,6 +281,8 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"constant-token-key: a key for tokens or session cookies that is a constant in the source code.\n" +
 			"timing-mac-compare: a comparison of a message authentication code that ends at the first different byte.\n" +
 			"archive-path-escape: a file of an archive that the code extracts to a different folder.\n" +
+			"request-in-html: a text of a request inside an HTML page.\n" +
+			"plain-password: a query that compares the stored password with the password of a request.\n" +
 			"outside-transaction: code writes to a database, and does not use its open transaction.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
 		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer, NilErrorAnalyzer, NilResultAnalyzer, ContextAnalyzer, EnvAnalyzer},
@@ -608,6 +612,12 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleArchivePath) {
 				c.checkArchivePaths()
+			}
+			if cfg.enabled(report.RuleRequestInHTML) {
+				c.checkRequestHTML()
+			}
+			if cfg.enabled(report.RulePlainPassword) {
+				c.checkPlainPasswords()
 			}
 			if cfg.enabled(report.RuleOutsideTransaction) {
 				c.checkTransactions()

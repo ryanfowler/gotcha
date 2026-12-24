@@ -1348,6 +1348,10 @@ These rules of this work are opt-in:
   `hmac.Equal`. The rule is silent if the code calculated both values.
 - `archive-path-escape`: the code extracts a file of a zip or tar archive to a path with the name from the archive. The
   rule is silent if the code possibly examines the name or the path.
+- `request-in-html`: a text of a request becomes a part of an HTML page. The rule is silent if the code possibly examines
+  the text, and if the response is possibly not an HTML page.
+- `plain-password`: a query compares the stored password with the password of a request, so the database has the
+  passwords without a hash. The rule is silent if the statement or the code calculates a hash.
 - `refused-command`: an `exec.Cmd` runs a second time, or `Output` runs after the code set `Stdout`. The reviewed
   projects have no finding. On 84 projects of a code search it has 1 finding, a real defect (dce-go).
 - `untrimmed-line`: the code compares a line from `ReadString('\n')` with a text without a newline, or converts it to a

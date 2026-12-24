@@ -120,6 +120,8 @@ const LEAK_RULES = [
 ];
 
 const SECURITY_RULES = [
+  "plain-password",
+  "request-in-html",
   "archive-path-escape",
   "timing-mac-compare",
   "constant-token-key",

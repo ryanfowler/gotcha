@@ -291,6 +291,8 @@ var ruleImpacts = map[string]ruleImpact{
 	RuleConstantTokenKey:       {ConsequenceVulnerability, "A person who knows the source code makes a token.", "The program uses this key in production."},
 	RuleTimingCompare:          {ConsequenceVulnerability, "An attacker sends many requests and measures the time.", "The other value comes from a client."},
 	RuleArchivePath:            {ConsequenceVulnerability, "The program extracts an archive with a name such as `../../file`.", "The archive can come from a different person."},
+	RuleRequestInHTML:          {ConsequenceVulnerability, "A person opens a link that contains a script.", "No other code examines the text of the request first."},
+	RulePlainPassword:          {ConsequenceVulnerability, "A person reads the database or a backup.", "The client does not send a hash of the password."},
 	RuleBusyWait:               {ConsequenceLeak, "No other goroutine changed the state yet.", "The code does not want to wait without a pause, as a spin lock does."},
 	RuleOutsideTransaction:     {ConsequenceWrong, "The transaction rolls back after the write, or has a lock that the write needs.", "The write is a part of the work of the transaction."},
 	RuleDeferInLoop:            {ConsequenceLeak, "The loop runs many times before the function returns.", "The loop runs many times."},

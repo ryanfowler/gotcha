@@ -1,0 +1,157 @@
+package leaks
+
+import (
+	"slices"
+	"strings"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+var (
+	// pageTags has the tags at the start of a text that net/http detects as HTML.
+	pageTags   = words("!doctype html head script iframe h1 div font table a style title b body br p !--")
+	setsHeader = newFuncSet(map[string]string{
+		"(net/http.Header)":                   "Set Add",
+		"(*github.com/gin-gonic/gin.Context)": "Header",
+	})
+	sendsHTML = newFuncSet(map[string]string{"(github.com/labstack/echo/v*.Context)": "HTML"})
+	sendsPage = newFuncSet(map[string]string{"(*github.com/gin-gonic/gin.Context)": "Data"})
+)
+
+// htmlFlow follows a text of a request into an HTML page.
+var htmlFlow = requestFlow{
+	gives:  givesRequestText,
+	builds: commandFlow.builds,
+	uses: func(_ *ssa.Call, name string) bool {
+		return name == "io.WriteString" || name == "(net/http.ResponseWriter).Write" || name == "errors.New" || sendsHTML.has(name) || sendsPage.has(name) || setsHeader.has(name)
+	},
+}
+
+// checkRequestHTML reports the HTML pages that contain a text of a request:
+//
+//	fmt.Fprintf(w, "<h1>Hello %s</h1>", r.FormValue("name"))
+//	template.HTML(c.Query("text"))
+//
+// The rule is silent if the code possibly examines the text, and if the response is possibly not an HTML page.
+func (c *checker) checkRequestHTML() {
+	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
+		if page, isHTML := pageOf(fn, call, name); page != nil {
+			c.checkPage(fn, call, page, isHTML)
+		}
+	})
+	for _, fn := range c.prog.Funcs {
+		if c.skip(fn.Pos()) {
+			continue
+		}
+		anyInstr(fn, func(instr ssa.Instruction) bool {
+			if trusted, ok := instr.(*ssa.ChangeType); ok && trusted.Type().String() == "html/template.HTML" {
+				if source := htmlFlow.source(trusted.X, 0); source != nil && !htmlFlow.examines(source) {
+					c.reportRequestHTML(fn, trusted, source, "template.HTML turns off the escape of the text")
+				}
+			}
+			return false
+		})
+	}
+}
+
+// pageOf returns the values that call writes one after the other to a client, or nil. isHTML is true if the header of the response
+// tells that it is an HTML page.
+func pageOf(fn *ssa.Function, call *ssa.Call, name string) (page []ssa.Value, isHTML bool) {
+	args := argsOf(&call.Call)
+	switch {
+	case sendsHTML.has(name):
+		return args[1:2], true
+	case sendsPage.has(name):
+		kind, _ := stringConst(args[2])
+		if startsWithFold(kind, "text/html") {
+			return args[3:4], true
+		}
+		return nil, false
+	case name == "(net/http.ResponseWriter).Write":
+		page = args[:1]
+	case (name == "io.WriteString" || name == "fmt.Fprint" || name == "fmt.Fprintln" || name == "fmt.Fprintf") && args[0].Type().String() == "net/http.ResponseWriter":
+		page = args[1:]
+	default:
+		return nil, false
+	}
+	known := true
+	anyInstr(fn, func(instr ssa.Instruction) bool {
+		header, ok := instr.(*ssa.Call)
+		if !ok || !setsHeader.hasFunc(calleeOf(&header.Call)) {
+			return false
+		}
+		args := argsOf(&header.Call)
+		if key, ok := stringConst(args[1]); ok && !strings.EqualFold(key, "Content-Type") {
+			return false
+		}
+		kind, _ := stringConst(args[2])
+		if startsWithFold(kind, "text/html") {
+			isHTML = true
+		} else {
+			known = false
+		}
+		return false
+	})
+	if !known {
+		return nil, false
+	}
+	return page, isHTML
+}
+
+func (c *checker) checkPage(fn *ssa.Function, call *ssa.Call, page []ssa.Value, isHTML bool) {
+	var sources []ssa.Value
+	var text string
+	if calleeName(call) == "fmt.Fprintf" {
+		text = htmlFlow.format(page, &sources, 0)
+	} else {
+		var parts strings.Builder
+		for _, part := range page {
+			if bytes, ok := engine.Origin(part).(*ssa.Convert); ok {
+				part = bytes.X
+			}
+			parts.WriteString(htmlFlow.render(part, &sources, 0))
+		}
+		text = parts.String()
+	}
+	if !startsPage(text) && (!isHTML || !hasTag(text)) {
+		return
+	}
+	for _, source := range sources {
+		if !htmlFlow.examines(source) {
+			c.reportRequestHTML(fn, call, source, "the page contains "+requestTextName(source))
+			return
+		}
+	}
+}
+
+// startsPage reports whether a browser reads text as HTML without a header Content-Type, because net/http detects it.
+func startsPage(text string) bool {
+	text, ok := strings.CutPrefix(strings.TrimLeft(text, " \t\r\n"), "<")
+	return ok && slices.ContainsFunc(pageTags, func(tag string) bool {
+		rest, ok := cutPrefixFold(text, tag)
+		return ok && rest != "" && (rest[0] == ' ' || rest[0] == '>')
+	})
+}
+
+// hasTag reports whether text contains the start of a tag of HTML.
+func hasTag(text string) bool {
+	for i := range len(text) - 1 {
+		if text[i] == '<' && (isLower(text[i+1]) || isUpper(text[i+1]) || text[i+1] == '!') {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *checker) reportRequestHTML(fn *ssa.Function, at ssa.Value, source ssa.Value, why string) {
+	c.emit(fn, report.RuleRequestInHTML, at.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+		"a client can add a script to this page",
+		why+", so a link can contain a script that runs in the browser of a different person; use html/template, or html.EscapeString",
+		[]report.Evidence{
+			{Pos: source.Pos(), Label: "the text of the request comes from here"},
+			{Pos: at.Pos(), Label: "the text becomes a part of the page here", Kind: report.StepConflict},
+		})
+}
