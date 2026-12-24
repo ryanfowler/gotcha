@@ -64,7 +64,7 @@ func (c *checker) checkAddresses() {
 			if url := c.textStart(args[0]); wrong.MatchString(url) {
 				c.reportAddress(fn, call.Pos(), url, "the URL has no scheme, so the request always fails; write http:// or https:// before the host")
 			}
-		case connects.MatchString(name):
+		case connects.MatchString(name) && len(args) > 1:
 			network, _ := stringConst(args[0])
 			if !strings.HasPrefix(network, "tcp") && !strings.HasPrefix(network, "udp") {
 				return
