@@ -78,6 +78,16 @@ func TestSaysMissing(t *testing.T) {
 	}
 }
 
+func TestIsEmptyText(t *testing.T) {
+	for text, want := range map[string]bool{
+		"": true, " \n": true, "{ }": true, "[]\n": true, "null": true, `""`: true, `" "`: false, "{": false, "[}": false, "{}}": false, "0": false,
+	} {
+		if got := isEmptyText(text); got != want {
+			t.Errorf("isEmptyText(%q) = %v, want %v", text, got, want)
+		}
+	}
+}
+
 func TestIsReadStatement(t *testing.T) {
 	for text, want := range map[string]bool{
 		"SELECT 1": true, " select\n1": true, "with a as (select 1) select * from a": true, "WITH a AS (SELECT 1), b AS (SELECT 2)\nSELECT 1": true,

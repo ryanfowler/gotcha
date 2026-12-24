@@ -100,13 +100,15 @@ func writesNothing(write *ssa.Call) bool {
 	return false
 }
 
-// isEmptyText reports whether text tells the client nothing.
+// isEmptyText reports whether text tells the client nothing, such as {}.
 func isEmptyText(text string) bool {
-	switch strings.Join(strings.Fields(text), "") { // without spaces
-	case "", "{}", "[]", "null", `""`:
-		return true
+	text = strings.TrimSpace(text)
+	for _, brackets := range []string{"{}", "[]"} {
+		if inner, ok := strings.CutPrefix(text, brackets[:1]); ok {
+			return strings.TrimSpace(inner) == brackets[1:]
+		}
 	}
-	return false
+	return text == "" || text == "null" || text == `""`
 }
 
 // isEmptyBody reports whether v is, or possibly is, nil or empty, or a text such as {}.
