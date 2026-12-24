@@ -104,6 +104,7 @@
 //   - reply-after-bind: a reply with a different status after c.BindJSON of gin, which already sent the status 400;
 //   - middleware-without-abort: a middleware of gin that answers a request without c.Abort, so the next handlers still run;
 //   - wildcard-credentials: an answer that allows each origin and also credentials, which browsers refuse;
+//   - early-env-read: a package variable reads the environment before the program loads its file;
 //   - outside-transaction: code writes to a database, and does not use its open transaction;
 //   - defer-in-loop: a defer statement inside an unbounded loop (for {},
 //     for range chan, for rows.Next(), for sc.Scan(), or for ctx.Err() == nil)
@@ -257,9 +258,10 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"reply-after-bind: a reply with a different status after c.BindJSON of gin, which already sent the status 400.\n" +
 			"middleware-without-abort: a middleware of gin that answers a request without c.Abort, so the next handlers still run.\n" +
 			"wildcard-credentials: an answer that allows each origin and also credentials, which browsers refuse.\n" +
+			"early-env-read: a package variable reads the environment before the program loads its file.\n" +
 			"outside-transaction: code writes to a database, and does not use its open transaction.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
-		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer, NilErrorAnalyzer, NilResultAnalyzer, ContextAnalyzer},
+		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer, NilErrorAnalyzer, NilResultAnalyzer, ContextAnalyzer, EnvAnalyzer},
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {
 			c := newChecker(pass, cfg)
@@ -268,6 +270,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			c.nilErrors = pass.ResultOf[NilErrorAnalyzer].(nilErrors)
 			c.nilResults = pass.ResultOf[NilResultAnalyzer].(nilResults)
 			c.needsContext = pass.ResultOf[ContextAnalyzer].(*contextNeeds)
+			c.env = pass.ResultOf[EnvAnalyzer].(*envUses)
 			if cfg.MarkFile != nil {
 				for _, file := range pass.Files {
 					cfg.MarkFile(pass.Fset.Position(file.Pos()).Filename)
@@ -553,6 +556,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			if cfg.enabled(report.RuleWildcardCredentials) {
 				c.checkWildcardCredentials()
 			}
+			if cfg.enabled(report.RuleEarlyEnv) {
+				c.checkEarlyEnv()
+			}
 			if cfg.enabled(report.RuleOutsideTransaction) {
 				c.checkTransactions()
 			}
@@ -580,6 +586,7 @@ type checker struct {
 	nilErrors     nilErrors
 	nilResults    nilResults
 	needsContext  *contextNeeds
+	env           *envUses
 	replies       map[*ssa.Function]reply   // see helperReply
 	initialValues map[*ssa.Global]ssa.Value // see initialValue
 	changedFlags  map[*ssa.Call]bool        // see changesFlag

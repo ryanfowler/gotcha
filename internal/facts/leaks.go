@@ -63,3 +63,43 @@ type IgnoresContext struct{}
 func (*IgnoresContext) AFact() {}
 
 func (*IgnoresContext) String() string { return "ignores the end of its context" }
+
+// EnvSource is a set of sources of the environment of a program.
+type EnvSource uint8
+
+const (
+	EnvProcess EnvSource = 1 << iota // the variables of os.Getenv
+	EnvViper                         // the package viper
+)
+
+// EnvUse is the fact that a function does something with the environment.
+type EnvUse struct {
+	Loads    EnvSource // the function, or one that it uses, reads a file into these sources
+	Prepares EnvSource // the function, or one that it uses, can give values to these sources
+	Reads    EnvSource // the function gives a value of these sources to its caller
+	Param    int       // the index of the parameter that has the name of this value
+}
+
+func (*EnvUse) AFact() {}
+
+func (*EnvUse) String() string { return "uses the environment" }
+
+// EarlyEnv is the fact that a package uses the environment while the program initializes its packages.
+type EarlyEnv struct {
+	Prepares EnvSource
+	Reads    []EarlyRead
+	Changes  []string // the variables of other packages that the package can change later, such as example.com/auth.Key
+}
+
+func (*EarlyEnv) AFact() {}
+
+func (*EarlyEnv) String() string { return "uses the environment early" }
+
+// EarlyRead is a package variable that gets its value from the environment.
+type EarlyRead struct {
+	Source  EnvSource
+	Key     string // the name in the environment
+	Package string
+	Var     string
+	At      string // the file and the line
+}

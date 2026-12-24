@@ -230,6 +230,7 @@ packages.
 | `reply-after-bind` | `leaks` | A handler of gin that calls `c.JSON(422, ...)` after `c.BindJSON` failed. BindJSON already sent the status 400, so the client does not get 422 |
 | `middleware-without-abort` | `leaks` | A middleware of gin that refuses a request with `c.JSON(401, ...)` and returns without `c.Abort()`. The next handlers still run, so the request gets past the check |
 | `wildcard-credentials` (opt-in) | `leaks` | A CORS configuration that allows each origin and also credentials, such as `AllowAllOrigins: true` with `AllowCredentials: true`. A browser refuses the answer to a request with cookies |
+| `early-env-read` | `leaks` | A package variable that reads the environment, such as `var key = os.Getenv("JWT_SECRET")`, although `main` calls `godotenv.Load` or `viper.ReadInConfig` later. The variable is then empty, or has its default value |
 | `outside-transaction` | `leaks` | A write through the database while a transaction of the same database is open. The write stays after a rollback, and it can wait forever for a lock or a connection. The rule knows `database/sql`, sqlx, pgx, and gorm |
 | `defer-in-loop` | `leaks` | A `defer` statement inside an unbounded loop (`for {}`, `for range ch`, `for rows.Next()`, `for sc.Scan()`, or `for ctx.Err() == nil`) that accumulates deferred calls |
 

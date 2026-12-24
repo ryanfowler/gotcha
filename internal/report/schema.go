@@ -83,6 +83,7 @@ const (
 	RuleUnclosedPipe           = "unclosed-pipe"
 	RuleDrainedReader          = "drained-reader"
 	RuleWaitBeforeReceive      = "wait-before-receive"
+	RuleEarlyEnv               = "early-env-read"
 	RuleWildcardCredentials    = "wildcard-credentials"
 	RuleMiddlewareWithoutAbort = "middleware-without-abort"
 	RuleReplyAfterBind         = "reply-after-bind"
@@ -703,6 +704,10 @@ var Rules = []RuleInfo{
 		"A CORS answer that allows each origin and also credentials",
 		"The answer has the headers Access-Control-Allow-Origin: * and Access-Control-Allow-Credentials: true. A browser refuses such an answer if the request has credentials, for example cookies. For other requests, the second header has no effect.",
 		"Send the origin of the request if it is in a list of permitted origins, or remove the header for the credentials.", OnRequest},
+	{RuleEarlyEnv, ModuleLeaks, SeverityError,
+		"a package variable reads the environment before the program loads its file",
+		"Go initializes the package variables before it runs main, but main or init loads the file with the values, such as .env. The variable keeps the empty value or the default value, so a key for tokens can be empty.",
+		"Read the value after the load, for example in a function that main calls. For a .env file, the package that reads the value can import github.com/joho/godotenv/autoload instead.", ByDefault},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool.",
