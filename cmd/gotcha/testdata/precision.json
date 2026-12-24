@@ -684,13 +684,6 @@
       },
       {
         "rule": "atomic-align-32",
-        "file": "internal/logger/target/kafka/kafka.go",
-        "symbol": "(*Target).Stats",
-        "code": "FailedMessages: atomic.LoadInt64(&h.failedMessages),",
-        "why": "On 32-bit platforms, the offset of Target.failedMessages is 12, which is not a multiple of 8. The operation panics there."
-      },
-      {
-        "rule": "atomic-align-32",
         "file": "internal/s3select/message.go",
         "symbol": "(*messageWriter).start",
         "code": "bytesReturned := atomic.LoadInt64(&writer.bytesReturned)",
@@ -1044,6 +1037,13 @@
         "symbol": "(*Plugin).InitSpec",
         "code": "s.Mounts = append(s.Mounts[:i], s.Mounts[i+1:]...)",
         "why": "If the user gives two mounts below /dev/ that are one after the other in s.Mounts, the loop does not examine the second one, and the container gets this mount twice. A later index can also be past the end, and slicing then panics."
+      },
+      {
+        "rule": "index-past-check",
+        "file": "daemon/libnetwork/cmd/networkdb-test/testMain.go",
+        "symbol": "main",
+        "code": "switch os.Args[1] {",
+        "why": "main examines only that os.Args has at least 1 element, which is always true. Without an argument, os.Args[1] panics, and the message for the user never appears."
       }
     ]
   },
@@ -1065,13 +1065,6 @@
         "symbol": "(*jetStream).encodeMetaSnapshot",
         "code": "atomic.StoreInt64(&cc.lastMetaSnapTime, start.UnixNano())",
         "why": "On 32-bit platforms, the offset of jetStreamCluster.lastMetaSnapTime is 108, which is not a multiple of 8. The operation panics there."
-      },
-      {
-        "rule": "atomic-align-32",
-        "file": "server/jetstream_cluster.go",
-        "symbol": "(*jetStream).encodeMetaSnapshot",
-        "code": "atomic.StoreInt64(&cc.lastMetaSnapDuration, int64(took))",
-        "why": "On 32-bit platforms, the offset of jetStreamCluster.lastMetaSnapDuration is 116, which is not a multiple of 8. The operation panics there."
       },
       {
         "rule": "goroutine-race",

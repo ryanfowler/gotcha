@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 272 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 271 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -34,7 +34,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 272 |
+| Default findings in the reviewed projects | 271 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -901,10 +901,10 @@ Thirty-four more rules now also run by default:
   loop can keep a mount twice, or panic. The first version also reported a loop that looks for one fixed name
   (excelize, tiup). This pattern got a correction.
 - `index-past-check`: a constant index is not less than the length that the code examined, as in `args[2]` after
-  `if len(args) < 2 { return }`, or an index can be equal to the length. The rule has 49 reviewed findings from 23
+  `if len(args) < 2 { return }`, or an index can be equal to the length. The rule has 50 reviewed findings from 24
   projects of the first runs, a code search, and the local corpus, and all are real defects. Most of them are the check
   `if i > len(list) { return }` before `list[i]`, for example in gosnowflake, qri-io/jsonschema, dedis/onet, and
-  powerpipe. The reviewed projects have 1, in a test helper of pebble. The first version also reported groups of a
+  powerpipe. The reviewed projects have 2, in a test helper of pebble and in a test program of moby. The first version also reported groups of a
   regular expression, lists that a loop shortens, and checks that exclude one length at a time. These patterns got a
   correction.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
