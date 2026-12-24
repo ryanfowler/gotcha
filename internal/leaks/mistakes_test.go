@@ -225,6 +225,25 @@ func Good(in []int) []int {
 	copy(out, in)
 	return out
 }
+
+func GoodAppendsAll(lines []string) []string {
+	var names []string
+	copy(names, lines)
+	for _, line := range lines {
+		if line != "" {
+			names = append(names, line)
+		}
+	}
+	return names
+}
+
+func BadOtherTarget(lines []string) (names, other []string) {
+	copy(names, lines) // want "copies nothing"
+	for _, line := range lines {
+		other = append(other, line)
+	}
+	return names, other
+}
 `)
 }
 
