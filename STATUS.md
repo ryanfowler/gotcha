@@ -1218,7 +1218,7 @@ opt-in rules:
 | `nil-map-write` | 5 in 3 projects | 0 |
 | `append-after-zeros` | 4 | 1 |
 | `index-past-check` | 3 | 1 |
-| `busy-wait` | 5 in 3 projects | 2 |
+| `busy-wait` | 4 in 3 projects | 2 |
 | `copy-to-empty` | 4 in 1 project | 0 |
 | `lost-fraction` | 3 in 1 project | 0 |
 | `time-layout`, `nil-result-use` | 2 each | 0 |
