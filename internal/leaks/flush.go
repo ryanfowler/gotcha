@@ -199,7 +199,7 @@ func (w *bufferedWriter) trace(writer ssa.Value, depth int) bool {
 					if w.copiesDirectly(x.Common()) {
 						continue
 					}
-					if w.buffer == nil && !w.canOnlyWrite(x.Common()) {
+					if !w.canOnlyWrite(x.Common()) {
 						return false
 					}
 					if callee, i := x.Common().StaticCallee(), slices.Index(x.Common().Args, v); callee != nil && i >= 0 && i < len(callee.Params) && len(callee.Blocks) > 0 {
@@ -268,7 +268,7 @@ func (w *bufferedWriter) copiesDirectly(call *ssa.CallCommon) bool {
 var neverFlushes = regexp.MustCompile(`^(fmt\.Fprint(f|ln)?|io\.(WriteString|Copy|CopyN|CopyBuffer)|encoding/binary\.Write|encoding/json\.NewEncoder|compress/(flate|gzip|zlib)\.NewWriter(Level)?|archive/tar\.NewWriter|\(\*(text|html)/template\.Template\)\.Execute(Template)?)$`)
 
 // canOnlyWrite reports whether a function that gets a bufio.Writer as an interface cannot flush it. For example,
-// jpeg.Encode and csv.NewWriter use the bufio.Writer itself, and flush it.
+// jpeg.Encode, csv.NewWriter, and xml.NewEncoder use the bufio.Writer itself, and flush it.
 func (w *bufferedWriter) canOnlyWrite(call *ssa.CallCommon) bool {
 	if calleeOf(&w.made.Call).Pkg().Path() != "bufio" {
 		return true
