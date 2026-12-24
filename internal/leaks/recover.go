@@ -26,8 +26,8 @@ func (c *checker) checkUselessRecovers() {
 				if !ok || !isBuiltin(call.Common(), "recover") {
 					continue
 				}
-				if _, ok := call.(*ssa.Defer); ok {
-					c.reportUselessRecover(fn, call.Pos(), token.NoPos, "the defer statement runs recover itself, and not a function that calls it, so recover does not stop the panic; use a function literal that calls recover")
+				if _, ok := call.(*ssa.Call); !ok {
+					c.reportUselessRecover(fn, call.Pos(), token.NoPos, "the statement runs recover itself, and not a function that calls it, so recover does not stop the panic; use a function literal that calls recover")
 				} else if use := c.notDeferred(fn); use != nil {
 					c.reportUselessRecover(fn, call.Pos(), use.Pos(), "the code calls this function without defer at "+c.at(use.Pos())+", and recover works only directly in a deferred function, so it always gives nil here; defer this function itself")
 				}

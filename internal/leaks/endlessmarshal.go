@@ -75,11 +75,11 @@ func encodesAgain(v ssa.Value, fn *ssa.Function) bool {
 	if method == nil || method.Obj() != fn.Object() {
 		return false
 	}
-	return hasReceiver(v, fn.Params[0])
+	return hasReceiver(v, fn.Params[0], map[ssa.Value]bool{})
 }
 
 // hasReceiver reports whether v is the receiver, an unchanged copy of it, or a new structure with an embedded receiver.
-func hasReceiver(v ssa.Value, receiver *ssa.Parameter) bool {
+func hasReceiver(v ssa.Value, receiver *ssa.Parameter, seen map[ssa.Value]bool) bool {
 	v = engine.Origin(v)
 	if v == receiver {
 		return true
@@ -91,27 +91,49 @@ func hasReceiver(v ssa.Value, receiver *ssa.Parameter) bool {
 		}
 	}
 	variable, ok := v.(*ssa.Alloc)
-	if !ok {
+	if !ok || seen[variable] {
 		return false
 	}
+	seen[variable] = true
 	copied, embedded, changed := false, false, false
 	for _, ref := range *variable.Referrers() {
 		switch x := ref.(type) {
 		case *ssa.Store:
-			if x.Addr != variable || !hasReceiver(x.Val, receiver) {
+			if x.Addr != variable || !hasReceiver(x.Val, receiver, seen) {
 				return false
 			}
 			copied = true
+		case ssa.CallInstruction:
+			changed = true // for example, a method with a pointer receiver
 		case *ssa.FieldAddr:
 			field, ok := engine.FieldVar(x)
 			for _, ref := range *x.Referrers() {
+				if load, isLoad := ref.(*ssa.UnOp); isLoad && changesElement(load) {
+					changed = true
+				}
 				if store, isStore := ref.(*ssa.Store); isStore && store.Addr == x {
 					changed = true
-					embedded = embedded || ok && field.Embedded() && hasReceiver(store.Val, receiver)
+					embedded = embedded || ok && field.Embedded() && hasReceiver(store.Val, receiver, seen)
 				}
 			}
 		}
 	}
 	// If the code changes a field of the copy, the next call of the method can be different.
 	return copied && !changed || !copied && embedded
+}
+
+// changesElement reports whether the function stores to an element of the slice or the map list.
+func changesElement(list ssa.Value) bool {
+	return slices.ContainsFunc(*list.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.MapUpdate:
+			return x.Map == list
+		case *ssa.IndexAddr:
+			return slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool {
+				store, ok := ref.(*ssa.Store)
+				return ok && store.Addr == x
+			})
+		}
+		return false
+	})
 }

@@ -3,6 +3,7 @@ package leaks
 import (
 	"go/token"
 	"regexp"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -53,6 +54,9 @@ func (c *checker) checkFlagReads(fn *ssa.Function) {
 	}
 	for _, read := range reads {
 		made := c.flagOf(read)
+		if c.isSavedDefault(read, made) {
+			continue
+		}
 		if fn.Synthetic == "package initializer" {
 			c.reportUnparsedFlag(fn, made, read, token.NoPos)
 			continue
@@ -64,6 +68,21 @@ func (c *checker) checkFlagReads(fn *ssa.Function) {
 			}
 		}
 	}
+}
+
+// isSavedDefault reports whether the code compares the value with a later value of the same flag, to know whether the
+// user set the flag.
+func (c *checker) isSavedDefault(read *ssa.UnOp, made *ssa.Call) bool {
+	return slices.ContainsFunc(*read.Referrers(), func(ref ssa.Instruction) bool {
+		compare, ok := ref.(*ssa.BinOp)
+		if !ok {
+			return false
+		}
+		return slices.ContainsFunc([]ssa.Value{compare.X, compare.Y}, func(v ssa.Value) bool {
+			other, ok := v.(*ssa.UnOp)
+			return ok && other != read && c.flagOf(other) == made
+		})
+	})
 }
 
 // flagOf returns the call that defines the flag whose value read loads, or nil.

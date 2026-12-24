@@ -214,9 +214,15 @@ func usedAgain(reader ssa.Value, made, send *ssa.Call) bool {
 func isFilled(buffer *ssa.Alloc) bool {
 	uses := 0
 	for _, ref := range *buffer.Referrers() {
-		if _, ok := ref.(*ssa.DebugRef); !ok {
-			uses++
+		if _, ok := ref.(*ssa.DebugRef); ok {
+			continue
 		}
+		if call, ok := ref.(*ssa.Call); ok {
+			if name, _ := methodCall(&call.Call); name == "Len" || name == "Cap" || name == "String" || name == "Bytes" {
+				continue
+			}
+		}
+		uses++
 	}
 	return uses > 1
 }

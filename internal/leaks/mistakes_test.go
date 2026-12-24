@@ -320,6 +320,11 @@ func BadParameter(interval float32) time.Duration {
 	return time.Minute * time.Duration(interval) // want "interval is a floating-point number"
 }
 
+func GoodSplit(seconds float64) time.Duration {
+	rest := time.Duration((seconds - math.Floor(seconds)) * float64(time.Second))
+	return time.Duration(seconds)*time.Second + rest
+}
+
 func GoodSetting(c *config, delay int, wait float64) []time.Duration {
 	return []time.Duration{
 		time.Duration(c.Timeout * float64(time.Second)),

@@ -93,6 +93,9 @@ func isSameIn(v ssa.Value, made *ssa.Call) bool {
 	case *ssa.FieldAddr:
 		return isSameIn(x.X, made)
 	case *ssa.UnOp:
+		if field, ok := x.X.(*ssa.FieldAddr); ok && usedInLoop(engine.Origin(field.X), made) {
+			return false // the called function can replace the stream
+		}
 		return !changes(made.Parent(), x.X) && isSameIn(x.X, made)
 	case ssa.Instruction:
 		return x.Parent() != made.Parent() || engine.Reaches(made, made, func(instr ssa.Instruction) bool { return instr == x }, nil)

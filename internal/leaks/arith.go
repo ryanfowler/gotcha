@@ -106,7 +106,28 @@ func cutDuration(product *ssa.BinOp) *ssa.Convert {
 	if !ok || basic.Info()&types.IsFloat == 0 || !timeSetting.MatchString(settingName(convert.X)) {
 		return nil
 	}
+	if usesFraction(convert) {
+		return nil
+	}
 	return convert
+}
+
+// usesFraction reports whether the function also calculates with the number that convert changes, for example to add the
+// fraction later.
+func usesFraction(convert *ssa.Convert) bool {
+	return slices.ContainsFunc(convert.Parent().Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			switch x := instr.(type) {
+			case *ssa.BinOp:
+				return (x.Op == token.SUB || x.Op == token.MUL) && (sameNumber(x.X, convert.X) || sameNumber(x.Y, convert.X)) &&
+					!isInteger(x.Type())
+			case *ssa.Call:
+				callee := calleeOf(&x.Call)
+				return callee != nil && callee.FullName() == "math.Modf" && sameNumber(x.Call.Args[0], convert.X)
+			}
+			return false
+		})
+	})
 }
 
 // settingName returns the name of the parameter, the field, or the package variable that v is a copy of. Otherwise, it
@@ -118,6 +139,9 @@ func settingName(v ssa.Value) string {
 	case *ssa.Field:
 		return x.X.Type().Underlying().(*types.Struct).Field(x.Field).Name()
 	case *ssa.UnOp:
+		if x.Op != token.MUL {
+			return ""
+		}
 		switch from := x.X.(type) {
 		case *ssa.FieldAddr:
 			if field, ok := engine.FieldVar(from); ok {
@@ -126,7 +150,7 @@ func settingName(v ssa.Value) string {
 		case *ssa.Global:
 			return from.Name()
 		default:
-			return settingName(from) // the pointer from flag.Float64
+			return settingName(from) // a pointer, for example a parameter
 		}
 	}
 	return ""
@@ -136,7 +160,7 @@ func (c *checker) reportCutDuration(fn *ssa.Function, cut *ssa.Convert, product 
 	name := settingName(cut.X)
 	c.emit(fn, report.RuleLostFraction, cut.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
 		"the conversion to a duration removes the fraction",
-		name+" is a floating-point number, and its conversion to time.Duration removes the fraction, so 0.5 becomes 0; multiply before the conversion, as in time.Duration("+name+" * float64(time.Second))",
+		name+" is a floating-point number, and its conversion to time.Duration removes the fraction, so 0.5 becomes 0; convert the number to float64, and multiply it by the unit before the conversion to time.Duration",
 		[]report.Evidence{
 			{Pos: cut.Pos(), Label: "the conversion removes the fraction", Kind: report.StepConflict},
 			{Pos: product.Pos(), Label: "the code uses the unit only here"},

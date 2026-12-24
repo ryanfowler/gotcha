@@ -229,6 +229,21 @@ func GoodEmptyBuffer(c *http.Client) (err error) {
 	return err
 }
 
+func GoodLength(c *http.Client) (err error) {
+	var buf bytes.Buffer
+	req, err := http.NewRequest("POST", "http://x", &buf)
+	if err != nil {
+		return err
+	}
+	req.ContentLength = int64(buf.Len())
+	for range 3 {
+		if _, err = c.Do(req); err == nil {
+			return nil
+		}
+	}
+	return err
+}
+
 func GoodRefill(c *http.Client, items []string) {
 	var buf bytes.Buffer
 	for _, item := range items {

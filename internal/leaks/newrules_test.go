@@ -12,7 +12,7 @@ func TestUselessRecover(t *testing.T) {
 import "log"
 
 func BadDirect() {
-	defer recover() // want "the defer statement runs recover itself"
+	defer recover() // want "the statement runs recover itself"
 	panic("x")
 }
 
@@ -112,6 +112,13 @@ func main() {
 	fmt.Println(port, *host, *name, *level, debug)
 }
 
+func custom() bool {
+	size := flag.Int("size", 1, "")
+	normal := *size
+	flag.Parse()
+	return *size != normal
+}
+
 func each(yield func(string) bool) { yield("a") }
 
 func inBody() {
@@ -194,6 +201,39 @@ func (c changed) MarshalJSON() ([]byte, error) {
 	return json.Marshal(c)
 }
 
+type self struct{ *self }
+
+func (s self) MarshalJSON() ([]byte, error) {
+	var x self
+	x.self = &x
+	return json.Marshal(x)
+}
+
+type prepared struct {
+	Ready bool
+	Items []int
+}
+
+func (p *prepared) prepare() { p.Ready = true }
+
+func (p prepared) MarshalJSON() ([]byte, error) {
+	if p.Ready {
+		return json.Marshal(p.Items)
+	}
+	p.prepare()
+	return json.Marshal(p)
+}
+
+type list struct{ Items []int }
+
+func (l list) MarshalJSON() ([]byte, error) {
+	if l.Items[0] == 1 {
+		return json.Marshal(l.Items)
+	}
+	l.Items[0] = 1
+	return json.Marshal(l)
+}
+
 type input struct{ A int }
 
 func (i *input) UnmarshalJSON(data []byte) error { return json.Unmarshal(data, i) } // want "UnmarshalJSON for this value"
@@ -264,6 +304,17 @@ func (c *client) BadField() {
 	for {
 		r := bufio.NewReader(c.conn) // want "this data is lost"
 		if _, err := r.ReadBytes('\n'); err != nil {
+			return
+		}
+	}
+}
+
+func (c *client) reconnect() { c.conn, _ = net.Dial("tcp", "x") }
+
+func (c *client) GoodReconnect() {
+	for {
+		c.reconnect()
+		if _, err := bufio.NewReader(c.conn).ReadString('\n'); err != nil {
 			return
 		}
 	}
