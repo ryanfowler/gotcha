@@ -177,8 +177,8 @@ func TestBuildLocalCallGraphLimit(t *testing.T) {
 	}
 
 	// Verify the cap also triggers when promoted-method wrappers push the
-	// total count over the limit. Only the wrappers of methods that the
-	// package calls through an interface count.
+	// total count over the limit. Only the wrappers that the package can
+	// call count: o.A() calls the method of inner and not a wrapper.
 	for _, tt := range []struct {
 		use   string
 		limit bool
