@@ -107,6 +107,10 @@ func tellsMissing(instr ssa.Instruction) bool {
 			return false
 		}
 		last := x.Results[len(x.Results)-1]
+		if call, ok := last.(*ssa.Call); ok { // the reply of a web framework is not a failure
+			callee := calleeOf(&call.Call)
+			return callee != nil && isError(last.Type()) && makesError.MatchString(callee.Name())
+		}
 		return (isError(last.Type()) || isErrorPointer(last.Type())) && !isNilConst(last)
 	case ssa.CallInstruction:
 		return slices.ContainsFunc(argsOf(x.Common()), func(arg ssa.Value) bool {

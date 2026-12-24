@@ -559,6 +559,15 @@ func GoodUseless(db *sql.DB) error {
 	return rows.Close()
 }
 
+func reply(status int) error { return nil }
+
+func GoodEmptyReply(db *sql.DB) error {
+	if _, err := db.Query("SELECT 1"); err == sql.ErrNoRows {
+		return reply(200)
+	}
+	return nil
+}
+
 func GoodEmpty(db *sql.DB) ([]string, error) {
 	rows, err := db.Query("SELECT 1")
 	if err != nil {
