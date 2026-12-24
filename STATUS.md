@@ -27,7 +27,8 @@ code near zero.
   `unparsed-flag`, `endless-marshal`, `impossible-not-found`, `joined-url`,
   `useless-count`, `local-time-as-utc`, `shell-syntax`, `command-with-arguments`, `fatal-in-handler`,
   `error-as-json`, `write-to-read-only-file`, `ignored-tag-option`, `sql-count`, `no-content-body`,
-  `wrong-letter-case`, and `reply-after-bind` also run by default. The other opt-in rules stay opt-in.
+  `wrong-letter-case`, `reply-after-bind`, and `middleware-without-abort` also run by default. The other
+  opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -767,7 +768,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Sixty-five more rules now also run by default:
+Sixty-six more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -1068,6 +1069,11 @@ Sixty-five more rules now also run by default:
 - `no-content-body`: a response with the status 204 or 304 has a body, which the client never gets. On unseen projects it
   has 40 findings in 17 projects, and all are real defects. In consul, the first version reported a handler that writes
   only `{}`. The client loses nothing there, so the rule ignores such a body.
+- `middleware-without-abort`: a middleware of gin answers a request, for example with the status 401, and returns without
+  `c.Abort()`. A return statement does not stop gin, so the next handlers still run. On 107 projects of a repository
+  search, the rule has 71 findings in 34 projects, and all are real defects. In many of them, a request without a valid
+  token gets to the protected handlers (livechat-api, blog-api, and url_shortener). The rule is silent for an answer after
+  `c.Next()`, and for an answer to a request with the method OPTIONS.
 - `reply-after-bind`: a handler of gin calls `c.JSON(422, ...)` after `c.BindJSON` failed. BindJSON already sent the
   status 400 and the headers, so the client gets the status 400 with the content type `text/plain`. On 61 projects of a
   repository search, the rule has 53 findings in 27 projects, and all are real defects. For example, exchange-diary must

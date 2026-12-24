@@ -228,6 +228,7 @@ packages.
 | `empty-json` (opt-in) | `leaks` | JSON of a struct whose fields all start with a small letter, as in `json.Marshal(struct{ name string }{"a"})`. The result is always `{}`, and a decoder sets no field. Export the fields |
 | `target-without-pointer` (opt-in) | `leaks` | A variable without `&` in a call that writes to it, as in `rows.Scan(id, &name)`, `c.ShouldBindJSON(user)`, or `db.First(user, id)`. The call always fails. Use `&user` |
 | `reply-after-bind` | `leaks` | A handler of gin that calls `c.JSON(422, ...)` after `c.BindJSON` failed. BindJSON already sent the status 400, so the client does not get 422 |
+| `middleware-without-abort` | `leaks` | A middleware of gin that refuses a request with `c.JSON(401, ...)` and returns without `c.Abort()`. The next handlers still run, so the request gets past the check |
 | `outside-transaction` | `leaks` | A write through the database while a transaction of the same database is open. The write stays after a rollback, and it can wait forever for a lock or a connection. The rule knows `database/sql`, sqlx, pgx, and gorm |
 | `defer-in-loop` | `leaks` | A `defer` statement inside an unbounded loop (`for {}`, `for range ch`, `for rows.Next()`, `for sc.Scan()`, or `for ctx.Err() == nil`) that accumulates deferred calls |
 

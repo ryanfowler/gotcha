@@ -218,12 +218,13 @@ func isReader(t types.Type) bool {
 }
 
 // calleeOf returns the function or the interface method that the code calls by name,
-// or nil.
+// or nil. A call of a method value, such as rows.Close in a variable, gives nil: it has no
+// argument for the receiver.
 func calleeOf(call *ssa.CallCommon) *types.Func {
 	if call.IsInvoke() {
 		return call.Method
 	}
-	if fn := call.StaticCallee(); fn != nil {
+	if fn := call.StaticCallee(); fn != nil && !strings.HasPrefix(fn.Synthetic, "bound method") {
 		obj, _ := fn.Object().(*types.Func)
 		return obj
 	}
