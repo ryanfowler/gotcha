@@ -30,7 +30,8 @@ func (c *checker) checkFatalHandlers() {
 			continue
 		}
 		// path has the calls that lead from the handler to a function.
-		seen := make(map[*ssa.Call]bool)
+		// A function can get a different error from each caller, so seen has each call together with the one before it.
+		seen := make(map[[2]*ssa.Call]bool)
 		var visit func(fn *ssa.Function, path []*ssa.Call)
 		visit = func(fn *ssa.Function, path []*ssa.Call) {
 			anyInstr(fn, func(instr ssa.Instruction) bool {
@@ -42,8 +43,14 @@ func (c *checker) checkFatalHandlers() {
 					if !needsImpossibleError(call, path) {
 						c.reportFatalHandler(handler, fn, path, call)
 					}
-				} else if next := call.Call.StaticCallee(); next != nil && next.Pkg == handler.Pkg && !seen[call] && len(path) < maxHandlerCalls {
-					seen[call] = true
+					return false
+				}
+				step := [2]*ssa.Call{nil, call}
+				if len(path) > 0 {
+					step[0] = path[len(path)-1]
+				}
+				if next := call.Call.StaticCallee(); next != nil && next.Pkg == handler.Pkg && !seen[step] && len(path) < maxHandlerCalls {
+					seen[step] = true
 					visit(next, append(slices.Clip(path), call))
 				}
 				return false
@@ -56,32 +63,58 @@ func (c *checker) checkFatalHandlers() {
 // failsInTheory matches the functions whose error is always nil in practice. The code can then never reach log.Fatal.
 var failsInTheory = regexp.MustCompile(`^encoding/json\.Marshal(Indent)?$|^os\.Hostname$|^crypto/rand\.Read$`)
 
-// needsImpossibleError reports whether the code runs fatal only for an error from a function of failsInTheory. path has the
-// calls that lead to the function of fatal, which can get the error as an argument.
-func needsImpossibleError(fatal *ssa.Call, path []*ssa.Call) (impossible bool) {
-	engine.Conditions(fatal, func(branch *ssa.If, holds bool) {
+// needsImpossibleError reports whether the code runs fatal only for an error from a function of failsInTheory. path has
+// the calls that lead to the function of fatal. The nearest check of an error decides. It can be in a caller.
+func needsImpossibleError(fatal *ssa.Call, path []*ssa.Call) bool {
+	for at := fatal; ; at, path = path[len(path)-1], path[:len(path)-1] {
+		if err := failureBefore(at); err != nil {
+			made := sourceOf(err, path)
+			return made != nil && calleeOf(&made.Call) != nil && failsInTheory.MatchString(calleeOf(&made.Call).FullName())
+		}
+		if len(path) == 0 {
+			return false
+		}
+	}
+}
+
+// failureBefore returns the error that is not nil whenever call runs, because the nearest check of an error examines it.
+func failureBefore(call *ssa.Call) (err ssa.Value) {
+	engine.VisitConditions(call, func(branch *ssa.If, holds bool) bool {
 		compare, ok := branch.Cond.(*ssa.BinOp)
-		if !ok || !isNilConst(compare.Y) || !isError(compare.X.Type()) || (compare.Op == token.NEQ) != holds {
-			return
+		if !ok || compare.Op != token.NEQ && compare.Op != token.EQL || (compare.Op == token.NEQ) != holds {
+			return true
 		}
-		err := engine.Origin(compare.X)
-		for i := len(path) - 1; i >= 0; i-- {
-			param, ok := err.(*ssa.Parameter)
-			if !ok {
-				break
-			}
-			at := slices.Index(param.Parent().Params, param)
-			if at < 0 || at >= len(path[i].Call.Args) {
-				break
-			}
-			err = engine.Origin(path[i].Call.Args[at])
+		value, other := compare.X, compare.Y
+		if isNilConst(value) {
+			value, other = other, value
 		}
-		if result, ok := err.(*ssa.Extract); ok {
-			made, _ := result.Tuple.(*ssa.Call)
-			impossible = impossible || made != nil && calleeOf(&made.Call) != nil && failsInTheory.MatchString(calleeOf(&made.Call).FullName())
+		if isNilConst(other) && isError(value.Type()) {
+			err = value
 		}
+		return err == nil
 	})
-	return impossible
+	return err
+}
+
+// sourceOf returns the call that gives err. If err is a parameter, the last call of path has the argument for it.
+func sourceOf(err ssa.Value, path []*ssa.Call) *ssa.Call {
+	err = engine.Origin(err)
+	for i := len(path) - 1; i >= 0; i-- {
+		param, ok := err.(*ssa.Parameter)
+		if !ok {
+			break
+		}
+		at := slices.Index(param.Parent().Params, param)
+		if at < 0 || at >= len(path[i].Call.Args) {
+			return nil
+		}
+		err = engine.Origin(path[i].Call.Args[at])
+	}
+	if result, ok := err.(*ssa.Extract); ok {
+		err = result.Tuple
+	}
+	made, _ := err.(*ssa.Call)
+	return made
 }
 
 func (c *checker) reportFatalHandler(handler, fn *ssa.Function, path []*ssa.Call, fatal *ssa.Call) {

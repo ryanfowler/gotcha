@@ -1390,6 +1390,14 @@ func Bad(c *gin.Context, w io.Writer) {
 	json.Marshal(errors.New("a")) // want "writes an error value"
 }
 
+func GoodReplaced() {
+	if _, err := os.ReadFile("a"); err != nil {
+		reply := map[string]any{"error": err}
+		reply["error"] = err.Error()
+		json.Marshal(reply)
+	}
+}
+
 func Good(c *gin.Context, w io.Writer) {
 	_, err := os.ReadFile("a")
 	c.JSON(200, gin.H{"error": err}) // the error can be nil
@@ -1635,6 +1643,36 @@ func checked(w http.ResponseWriter, r *http.Request) {
 	check(query(name))
 }
 
+func end(err error) { log.Fatal(err) }
+
+func goodCaller(w http.ResponseWriter, r *http.Request) {
+	if _, err := os.Hostname(); nil != err {
+		end(err)
+	}
+}
+
+func nested(w http.ResponseWriter, r *http.Request) {
+	if _, err := os.Hostname(); err != nil {
+		if err := query("a"); err != nil {
+			log.Fatal(err) // want "the request handler nested"
+		}
+	}
+}
+
+func inner(err error) {
+	if err != nil {
+		log.Fatal(err) // want "the request handler twoPaths"
+	}
+}
+
+func middle(err error) { inner(err) }
+
+func twoPaths(w http.ResponseWriter, r *http.Request) {
+	_, err := os.Hostname()
+	middle(err)
+	middle(query("a"))
+}
+
 func goodName(w http.ResponseWriter, r *http.Request) {
 	name, err := os.Hostname()
 	checkName(err)
@@ -1671,7 +1709,7 @@ func (o own) MarshalJSON() ([]byte, error) { return json.Marshal(o.name) }
 type outer struct{ item }
 
 func Bad(data []byte) {
-	json.Marshal(user{"a"})    // want "no field of user is exported, so the JSON is always {}"
+	json.Marshal(user{"a"})    // want "no field of user is exported, so the JSON of each value is {}"
 	json.Marshal([]*user{})    // want "no field of user is exported"
 	var u user
 	json.Unmarshal(data, &u)   // want "no field of user is exported, so the call sets no field"
@@ -1696,6 +1734,10 @@ type list []string
 
 func (l list) Scan(src any) error { return nil }
 
+type row struct{ name *string }
+
+func (r row) ScanRow(rows any) error { return nil }
+
 func Bad(rows *sql.Rows, row *sql.Row) {
 	var id int
 	var name string
@@ -1707,6 +1749,78 @@ func Good(rows *sql.Rows, values []any, value any, l list) {
 	var id *int
 	rows.Scan(id, &l, l, value)
 	rows.Scan(values...)
+	rows.Scan(row{})
 }
 `)
+}
+
+func TestTargetsOfPackages(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"gorm.io/gorm/gorm.go": `package gorm
+
+type DB struct{}
+
+func (db *DB) First(dest any, conds ...any) *DB { return db }
+`,
+		"gopkg.in/yaml.v3/yaml.go": `package yaml
+
+func Unmarshal(in []byte, out any) error { return nil }
+`,
+		"github.com/spf13/viper/viper.go": `package viper
+
+type Viper struct{}
+
+func Unmarshal(raw any) error             { return nil }
+func (v *Viper) Unmarshal(raw any) error { return nil }
+`,
+		"github.com/gin-gonic/gin/gin.go": `package gin
+
+type Context struct{}
+
+func (c *Context) ShouldBindJSON(v any) error { return nil }
+func (c *Context) JSON(code int, v any)       {}
+`,
+		"p/p.go": `package p
+
+import (
+	"github.com/gin-gonic/gin"
+	"github.com/spf13/viper"
+	"gopkg.in/yaml.v3"
+	"gorm.io/gorm"
+)
+
+type user struct{ Name string }
+
+type part struct{ name *string }
+
+func (p part) UnmarshalYAML(unmarshal func(any) error) error { return unmarshal(p.name) }
+
+func Bad(db *gorm.DB, v *viper.Viper, c *gin.Context, data []byte) {
+	var u user
+	db.First(u, 1)          // want "First needs a pointer, but it gets a value of the type user"
+	yaml.Unmarshal(data, u) // want "Unmarshal needs a pointer"
+	viper.Unmarshal(u)      // want "Unmarshal needs a pointer"
+	v.Unmarshal(u)          // want "Unmarshal needs a pointer"
+	c.ShouldBindJSON(u)     // want "ShouldBindJSON needs a pointer"
+	c.JSON(200, part{})     // want "the JSON of each value is"
+}
+
+func Good(db *gorm.DB, v *viper.Viper, c *gin.Context, data []byte) {
+	var u user
+	db.First(&u, 1)
+	yaml.Unmarshal(data, &u)
+	yaml.Unmarshal(data, part{})
+	viper.Unmarshal(&u)
+	v.Unmarshal(&u)
+	c.ShouldBindJSON(&u)
+	c.JSON(200, u)
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleTargetWithoutPointer: true, report.RuleEmptyJSON: true}})
+	analysistest.Run(t, dir, diagOnly(a), "p")
 }

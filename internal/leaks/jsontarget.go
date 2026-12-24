@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/types"
 	"regexp"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -35,7 +36,7 @@ func (c *checker) checkEmptyJSON() {
 		switch {
 		case writesJSON.MatchString(name):
 			value = writtenJSON(call, name)
-			effect = "the JSON is always {}"
+			effect = "the JSON of each value is {}"
 		case readsJSON.MatchString(name):
 			value = call.Call.Args[len(call.Call.Args)-1]
 			effect = "the call sets no field"
@@ -53,7 +54,7 @@ func (c *checker) checkEmptyJSON() {
 		c.emit(fn, report.RuleEmptyJSON, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
 			"the JSON of a struct has none of its fields",
 			fmt.Sprintf("no field of %s is exported, so %s; start the names of the fields with a capital letter", types.TypeString(record, types.RelativeTo(c.pass.Pkg)), effect),
-			[]report.Evidence{{Pos: call.Pos(), Label: "the package json ignores all fields here", Kind: report.StepConflict}})
+			[]report.Evidence{{Pos: call.Pos(), Label: "this call ignores all fields", Kind: report.StepConflict}})
 	})
 }
 
@@ -107,7 +108,7 @@ func (c *checker) checkTargets() {
 			targets = list
 		case setsTarget.MatchString(name):
 			i := 0
-			if call.Call.Signature().Recv() != nil {
+			if !call.Call.IsInvoke() && call.Call.Signature().Recv() != nil {
 				i = 1
 			}
 			if strings.Contains(name, "/yaml") { // the first argument is the data
@@ -135,7 +136,11 @@ func (c *checker) checkTargets() {
 func needsAddress(t types.Type) bool {
 	switch t.Underlying().(type) {
 	case *types.Basic, *types.Struct, *types.Slice:
-		return types.NewMethodSet(t).Lookup(nil, "Scan") == nil
+		// Such a method can write through a pointer that the value has.
+		methods := types.NewMethodSet(t)
+		return !slices.ContainsFunc([]string{"Scan", "ScanRow", "UnmarshalYAML", "UnmarshalJSON", "UnmarshalText"}, func(name string) bool {
+			return methods.Lookup(nil, name) != nil
+		})
 	}
 	return false
 }
