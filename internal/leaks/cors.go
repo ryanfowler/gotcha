@@ -167,7 +167,7 @@ func responseOf(headers ssa.Value) ssa.Value {
 // corsField returns the setting of a store in a field of a configuration.
 func corsField(store *ssa.Store) corsSetting {
 	addr, ok := store.Addr.(*ssa.FieldAddr)
-	if !ok || !slices.Contains(corsConfigs, pointee(addr.X.Type())) {
+	if !ok || !pointsTo(addr.X.Type(), corsConfigs...) {
 		return corsSetting{}
 	}
 	field, ok := engine.FieldVar(addr)

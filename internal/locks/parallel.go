@@ -104,7 +104,8 @@ func (s *schedule) noteValues(fn *ssa.Function) {
 					s.invokes[call.Common().Method.Name()] = true
 				}
 			}
-			for _, op := range instr.Operands(ops[:0]) {
+			ops = instr.Operands(ops[:0])
+			for _, op := range ops {
 				if f, ok := (*op).(*ssa.Function); ok && *op != callee {
 					s.take(f)
 				}

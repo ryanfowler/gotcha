@@ -74,7 +74,7 @@ func (c *checker) oneTimeUseOf(call *ssa.Call) (oneTimeUse, bool) {
 	if on == nil {
 		return oneTimeUse{}, false
 	}
-	if typeName(on.Type()) == "os/exec.Cmd" {
+	if typeIs(on.Type(), "os/exec.Cmd") {
 		made, ok := engine.Origin(on).(*ssa.Call)
 		if !ok || made.Call.StaticCallee() == nil || !slices.Contains(startsCommand, name) || isReplaced(made) {
 			return oneTimeUse{}, false
@@ -86,7 +86,7 @@ func (c *checker) oneTimeUseOf(call *ssa.Call) (oneTimeUse, bool) {
 	if !call.Call.IsInvoke() {
 		sent = sent[1:]
 	}
-	if name != "Do" || len(sent) != 1 || typeName(sent[0].Type()) != "net/http.Request" || call.Call.Signature().Results().Len() != 2 {
+	if name != "Do" || len(sent) != 1 || !typeIs(sent[0].Type(), "net/http.Request") || call.Call.Signature().Results().Len() != 2 {
 		return oneTimeUse{}, false
 	}
 	request := sentRequest(sent[0])
@@ -122,7 +122,7 @@ func examinesMethod(request ssa.Value) bool {
 // examinesConnection reports whether fn examines the error of a system call, such as syscall.ECONNREFUSED. If there was no
 // connection, the first try did not read the body.
 func examinesConnection(fn *ssa.Function) bool {
-	isErrno := func(v ssa.Value) bool { return v != nil && typeName(v.Type()) == "syscall.Errno" }
+	isErrno := func(v ssa.Value) bool { return v != nil && typeIs(v.Type(), "syscall.Errno") }
 	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
 		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
 			return slices.ContainsFunc(instr.Operands(nil), func(v *ssa.Value) bool { return isErrno(*v) })
@@ -208,7 +208,7 @@ func (c *checker) hasData(body ssa.Value, made, send *ssa.Call) bool {
 		case *ssa.Call:
 			full = full || inMemory(x)
 		case *ssa.Alloc: // var buf bytes.Buffer
-			full = full || typeName(x.Type()) == "bytes.Buffer" && isFilled(x)
+			full = full || typeIs(x.Type(), "bytes.Buffer") && isFilled(x)
 		case *ssa.Parameter:
 			full = full || slices.ContainsFunc(c.argumentsOf(x), func(given ssa.Value) bool {
 				call, ok := madeFrom(given).(*ssa.Call)

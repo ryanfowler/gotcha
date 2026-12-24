@@ -112,8 +112,10 @@ func databaseType(fn *ssa.Function) string {
 	if recv == nil {
 		return ""
 	}
-	if name := typeName(recv.Type()); databaseTypes[name].begin != nil {
-		return name
+	for name := range databaseTypes {
+		if typeIs(recv.Type(), name) {
+			return name
+		}
 	}
 	return ""
 }
@@ -123,6 +125,15 @@ func typeName(t types.Type) string {
 		t = ptr.Elem()
 	}
 	return types.TypeString(types.Unalias(t), nil)
+}
+
+// typeIs reports whether one of names is the typeName of t. It does not build that text.
+func typeIs(t types.Type, names ...string) bool {
+	if ptr, ok := types.Unalias(t).(*types.Pointer); ok {
+		t = ptr.Elem()
+	}
+	t = types.Unalias(t)
+	return slices.ContainsFunc(names, func(name string) bool { return engine.TypeIs(t, name) })
 }
 
 // noWrite matches the statements that do not change data.
@@ -198,11 +209,7 @@ func (db database) in(call *ssa.Call, callee *ssa.Function) ([]database, bool) {
 }
 
 func isTransaction(t types.Type) bool {
-	switch typeName(t) {
-	case "database/sql.Tx", "github.com/jmoiron/sqlx.Tx", "github.com/jackc/pgx/v5.Tx", "github.com/jackc/pgx/v4.Tx", gormDB:
-		return true
-	}
-	return false
+	return typeIs(t, "database/sql.Tx", "github.com/jmoiron/sqlx.Tx", "github.com/jackc/pgx/v5.Tx", "github.com/jackc/pgx/v4.Tx", gormDB)
 }
 
 // checkTransactions reports the writes to a database while the function has an open

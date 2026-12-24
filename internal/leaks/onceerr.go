@@ -48,7 +48,7 @@ var endsWork = regexp.MustCompile(`(?i)(close|stop|shutdown|release|teardown|can
 
 func (c *checker) checkOnce(fn *ssa.Function, do *ssa.Call) {
 	callee := do.Call.StaticCallee()
-	if callee == nil || callee.String() != "(*sync.Once).Do" {
+	if !engine.SSAFuncIs(callee, "(*sync.Once).Do") {
 		return
 	}
 	first, ok := do.Call.Args[1].(*ssa.MakeClosure)

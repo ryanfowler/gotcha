@@ -70,7 +70,7 @@ func (c *checker) slotAt(b *ssa.BasicBlock, i int, instr ssa.Instruction) (slot,
 		}
 	case *ssa.Call:
 		name, on := methodCall(&x.Call)
-		if on == nil || typeName(on.Type()) != weighted {
+		if on == nil || !typeIs(on.Type(), weighted) {
 			return slot{}, false
 		}
 		s := slot{semaphore: semaphoreOf(on), at: x, block: b, start: i + 1, kind: "a call of Release"}
@@ -219,7 +219,7 @@ func (s slot) releasedBy(instr ssa.Instruction) (direct, ok bool) {
 		return false, same(x.Val)
 	case ssa.CallInstruction:
 		common := x.Common()
-		if name, on := methodCall(common); on != nil && typeName(on.Type()) == weighted {
+		if name, on := methodCall(common); on != nil && typeIs(on.Type(), weighted) {
 			return true, name == "Release" && same(on)
 		}
 		if _, builtin := common.Value.(*ssa.Builtin); builtin {

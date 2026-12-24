@@ -149,7 +149,7 @@ func isReceived(keys ssa.Value) bool {
 		if !ok {
 			return false
 		}
-		if pointee(addr.X.Type()) != "net/http.Request" {
+		if !pointsTo(addr.X.Type(), "net/http.Request") {
 			return strings.HasPrefix(pointee(addr.X.Type()), "net/http.")
 		}
 		switch request := engine.Origin(addr.X).(type) {

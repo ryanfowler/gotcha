@@ -261,7 +261,7 @@ func makesBoundary(call ssa.CallInstruction) bool {
 func (w *bufferedWriter) copiesDirectly(call *ssa.CallCommon) bool {
 	callee := calleeOf(call)
 	return engine.FuncIs(callee, "io.Copy") &&
-		calleeOf(&w.made.Call).Pkg().Path() == "bufio" && (w.buffer == nil || pointee(w.buffer.Type()) == "bytes.Buffer")
+		calleeOf(&w.made.Call).Pkg().Path() == "bufio" && (w.buffer == nil || pointsTo(w.buffer.Type(), "bytes.Buffer"))
 }
 
 // neverFlushes matches the functions that write to an io.Writer, and never flush it.

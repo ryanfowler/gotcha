@@ -70,7 +70,7 @@ func (c *checker) helpsTests(fn *ssa.Function) bool {
 // exist, and keeps its content if it does.
 func keepsContent(call *ssa.CallCommon) bool {
 	callee := call.StaticCallee()
-	if callee == nil || callee.String() != "os.OpenFile" {
+	if !engine.SSAFuncIs(callee, "os.OpenFile") {
 		return false
 	}
 	flags, ok := intConstVal(call.Args[1])

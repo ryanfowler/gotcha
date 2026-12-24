@@ -89,7 +89,7 @@ func (c *checker) helperOf(fn *ssa.Function) *helper {
 // response.
 var resourceNamed = func() map[string]*resource {
 	named := map[string]*resource{"": nil, openReader.name: openReader}
-	for _, r := range acquirers {
+	for r := range acquirers.Values() {
 		named[r.name] = r
 	}
 	return named

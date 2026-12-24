@@ -70,7 +70,7 @@ func runsEncoder(call *ssa.Call, fn *ssa.Function, encoder *regexp.Regexp) bool 
 			arg = load.X
 		}
 		element, ok := arg.(*ssa.Alloc)
-		return ok && typeName(element.Type()) == "encoding/xml.StartElement" && changesName(element)
+		return ok && typeIs(element.Type(), "encoding/xml.StartElement") && changesName(element)
 	})
 }
 

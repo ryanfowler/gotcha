@@ -91,7 +91,7 @@ func (r streamRead) fails(from, to *ssa.BasicBlock) bool {
 
 // readsArgument holds the functions that read the stream in the argument with the given index. The
 // receiver of a method is argument 0. A function that makes or sends a request reads its body.
-var readsArgument = map[string]int{
+var readsArgument = engine.NewFuncTable(map[string]int{
 	"io.ReadAll":                                         0,
 	"io/ioutil.ReadAll":                                  0,
 	"io.Copy":                                            1,
@@ -105,7 +105,7 @@ var readsArgument = map[string]int{
 	"(*github.com/gin-gonic/gin.Context).BindJSON":       0,
 	"(*github.com/gin-gonic/gin.Context).ShouldBindJSON": 0,
 	"(*github.com/gin-gonic/gin.Context).GetRawData":     0,
-}
+})
 
 const ginContext = "github.com/gin-gonic/gin.Context"
 
@@ -115,7 +115,7 @@ func streamReadOf(call *ssa.Call) (streamRead, bool) {
 	if callee == nil {
 		return streamRead{}, false
 	}
-	i, ok := readsArgument[callee.String()]
+	i, ok := readsArgument.Of(callee)
 	if !ok || i >= len(call.Call.Args) {
 		return streamRead{}, false
 	}
@@ -134,7 +134,7 @@ func streamReadOf(call *ssa.Call) (streamRead, bool) {
 	case "io.Copy":
 		read.drops = isDiscard(call.Call.Args[0])
 	}
-	if typeName(from.Type()) == ginContext {
+	if typeIs(from.Type(), ginContext) {
 		read.stream = stream{from, true}
 		return read, true
 	}
@@ -210,7 +210,7 @@ func onlyStreamReads(reader ssa.Value) bool {
 			if callee == nil {
 				return true
 			}
-			if i, ok := readsArgument[callee.String()]; ok {
+			if i, ok := readsArgument.Of(callee); ok {
 				return x.Call.Args[i] != reader
 			}
 			switch callee.String() {
@@ -238,7 +238,7 @@ func isBody(addr *ssa.FieldAddr) bool {
 func bodyOwner(v ssa.Value) ssa.Value {
 	v = engine.Origin(v)
 	if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
-		if addr, ok := load.X.(*ssa.FieldAddr); ok && typeName(addr.X.Type()) == ginContext {
+		if addr, ok := load.X.(*ssa.FieldAddr); ok && typeIs(addr.X.Type(), ginContext) {
 			return engine.Origin(addr.X)
 		}
 	}
@@ -257,7 +257,7 @@ func (s stream) isNewAt(instr ssa.Instruction) bool {
 	switch x := instr.(type) {
 	case *ssa.Store:
 		addr, ok := x.Addr.(*ssa.FieldAddr)
-		return ok && (isBody(addr) && bodyOwner(addr.X) == s.of || typeName(addr.X.Type()) == ginContext && engine.Origin(addr.X) == s.of)
+		return ok && (isBody(addr) && bodyOwner(addr.X) == s.of || typeIs(addr.X.Type(), ginContext) && engine.Origin(addr.X) == s.of)
 	case ssa.CallInstruction:
 		call := x.Common()
 		if callee := call.StaticCallee(); callee != nil && keepsBody(callee) {

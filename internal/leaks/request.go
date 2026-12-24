@@ -36,25 +36,26 @@ const (
 )
 
 // pooledContexts holds the types that a web framework takes from a pool for each request.
-var pooledContexts = map[string]bool{
-	"*github.com/gin-gonic/gin.Context":                  true,
-	"github.com/labstack/echo/v4.Context":                true,
-	"github.com/labstack/echo.Context":                   true,
-	"*github.com/gofiber/fiber/v2.Ctx":                   true,
-	"*github.com/valyala/fasthttp.RequestCtx":            true,
-	"*github.com/cloudwego/hertz/pkg/app.RequestContext": true,
+var pooledContexts = []string{
+	"*github.com/gin-gonic/gin.Context",
+	"github.com/labstack/echo/v4.Context",
+	"github.com/labstack/echo.Context",
+	"*github.com/gofiber/fiber/v2.Ctx",
+	"*github.com/valyala/fasthttp.RequestCtx",
+	"*github.com/cloudwego/hertz/pkg/app.RequestContext",
 }
 
 // handlerPart returns the part of a request that a parameter of the handler fn holds.
 func handlerPart(p *ssa.Parameter) requestPart {
-	switch t := types.TypeString(p.Type(), nil); {
-	case t == "*net/http.Request":
+	is := func(name string) bool { return engine.TypeIs(p.Type(), name) }
+	switch {
+	case is("*net/http.Request"):
 		return wholeRequest
-	case t == "net/http.ResponseWriter":
+	case is("net/http.ResponseWriter"):
 		return responseOut
-	case pooledContexts[t]:
+	case slices.ContainsFunc(pooledContexts, is):
 		return pooledContext
-	case t == "context.Context" && isRPC(p.Parent()):
+	case is("context.Context") && isRPC(p.Parent()):
 		return requestCtx
 	}
 	return noPart
@@ -205,7 +206,7 @@ func canSignal(t types.Type) bool {
 		t = ptr.Elem()
 	}
 	_, channel := t.Underlying().(*types.Chan)
-	return channel || typeName(t) == "sync.WaitGroup"
+	return channel || typeIs(t, "sync.WaitGroup")
 }
 
 // longName matches the names of functions that can run for the rest of the request.

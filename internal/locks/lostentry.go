@@ -120,10 +120,10 @@ func mapUseOf(instr ssa.Instruction) (mapUse, bool) {
 			return use, false
 		}
 		use.sync = true
-		switch callee.String() {
-		case "(*sync.Map).Load":
+		switch {
+		case engine.SSAFuncIs(callee, "(*sync.Map).Load"):
 			m, use.key, use.value = x.Call.Args[0], x.Call.Args[1], x
-		case "(*sync.Map).Store":
+		case engine.SSAFuncIs(callee, "(*sync.Map).Store"):
 			m, use.key, use.value, use.store = x.Call.Args[0], x.Call.Args[1], x.Call.Args[2], true
 		default:
 			return use, false
@@ -205,7 +205,7 @@ func isRandomName(v ssa.Value, depth int) bool {
 		if callee == nil || callee.Object() == nil {
 			return false
 		}
-		if makesRandomName[callee.RelString(nil)] {
+		if engine.SSAFuncIs(callee, makesRandomName...) {
 			return true
 		}
 		if callee.Pkg == x.Parent().Pkg {
@@ -232,27 +232,27 @@ func isNumber(t types.Type) bool {
 }
 
 // makesRandomName holds functions that give a new random name.
-var makesRandomName = map[string]bool{
-	"crypto/rand.Text":                          true,
-	"github.com/google/uuid.New":                true,
-	"github.com/google/uuid.NewString":          true,
-	"github.com/google/uuid.NewRandom":          true,
-	"github.com/google/uuid.NewUUID":            true,
-	"github.com/google/uuid.NewV6":              true,
-	"github.com/google/uuid.NewV7":              true,
-	"github.com/gofrs/uuid.NewV1":               true,
-	"github.com/gofrs/uuid.NewV4":               true,
-	"github.com/gofrs/uuid.NewV6":               true,
-	"github.com/gofrs/uuid.NewV7":               true,
-	"github.com/satori/go.uuid.NewV1":           true,
-	"github.com/satori/go.uuid.NewV4":           true,
-	"github.com/rs/xid.New":                     true,
-	"github.com/segmentio/ksuid.New":            true,
-	"github.com/segmentio/ksuid.NewRandom":      true,
-	"github.com/oklog/ulid/v2.Make":             true,
-	"github.com/matoous/go-nanoid/v2.New":       true,
-	"github.com/matoous/go-nanoid/v2.Must":      true,
-	"github.com/hashicorp/go-uuid.GenerateUUID": true,
+var makesRandomName = []string{
+	"crypto/rand.Text",
+	"github.com/google/uuid.New",
+	"github.com/google/uuid.NewString",
+	"github.com/google/uuid.NewRandom",
+	"github.com/google/uuid.NewUUID",
+	"github.com/google/uuid.NewV6",
+	"github.com/google/uuid.NewV7",
+	"github.com/gofrs/uuid.NewV1",
+	"github.com/gofrs/uuid.NewV4",
+	"github.com/gofrs/uuid.NewV6",
+	"github.com/gofrs/uuid.NewV7",
+	"github.com/satori/go.uuid.NewV1",
+	"github.com/satori/go.uuid.NewV4",
+	"github.com/rs/xid.New",
+	"github.com/segmentio/ksuid.New",
+	"github.com/segmentio/ksuid.NewRandom",
+	"github.com/oklog/ulid/v2.Make",
+	"github.com/matoous/go-nanoid/v2.New",
+	"github.com/matoous/go-nanoid/v2.Must",
+	"github.com/hashicorp/go-uuid.GenerateUUID",
 }
 
 // returnsRandomName reports whether each return of fn gives a random name, or an error.

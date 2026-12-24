@@ -47,7 +47,7 @@ func (c *checker) checkShellSyntax() {
 
 // shellArgument returns the argument of a command that only a shell understands, or "".
 func (c *checker) shellArgument(args []ssa.Value) string {
-	if len(args) > 0 && typeName(args[0].Type()) == "context.Context" {
+	if len(args) > 0 && typeIs(args[0].Type(), "context.Context") {
 		args = args[1:]
 	}
 	if len(args) == 0 {

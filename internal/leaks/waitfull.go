@@ -296,7 +296,7 @@ func startOf(lit *ssa.MakeClosure) ssa.CallInstruction {
 func isGroupCall(call *ssa.CallCommon, method string) bool {
 	callee := call.StaticCallee()
 	return callee != nil && callee.Name() == method && len(call.Args) > 0 &&
-		(isWaitGroup(call.Args[0].Type()) || pointee(call.Args[0].Type()) == "golang.org/x/sync/errgroup.Group")
+		(isWaitGroup(call.Args[0].Type()) || pointsTo(call.Args[0].Type(), "golang.org/x/sync/errgroup.Group"))
 }
 
 // delays reports whether wait waits for the sends of the goroutine: the goroutine tells the
