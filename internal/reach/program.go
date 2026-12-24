@@ -55,10 +55,6 @@ type Program struct {
 	loops map[string]bool
 	// schedule tells which runs execute a function; see support.go.
 	schedule *schedule
-	// atInit holds the functions that the values of the package variables can run.
-	atInit map[string]bool
-	// mains holds the functions main of the commands.
-	mains map[string]bool
 	// callers holds the calls of each function; see repeat.go.
 	callers map[string][]call
 }
@@ -124,8 +120,6 @@ func Join(summaries []*Summary) *Program {
 		shared:     make(map[string]map[binding]origin),
 		values:     make(map[string]bool),
 		loops:      make(map[string]bool),
-		mains:      make(map[string]bool),
-		atInit:     make(map[string]bool),
 	}
 	bare, made := make(map[string]bool), make(map[string]bool)
 	for _, s := range summaries {
@@ -145,12 +139,6 @@ func Join(summaries []*Summary) *Program {
 			p.loops[fn] = true
 		}
 		p.pkgs[s.Package] = true
-		for _, fn := range s.Early {
-			p.atInit[fn] = true
-		}
-		if s.Main != "" {
-			p.mains[s.Main] = true
-		}
 		for to, from := range s.Widened {
 			p.widened[to] = append(p.widened[to], from...)
 		}
@@ -459,7 +447,7 @@ func join(a, b string) string {
 // Settle decides the claims of the findings. It drops a finding that needs a
 // proof or support for its claim and has none, a finding about an object that
 // the program shows to be private, and a finding about repeated runs of a function
-// that the program runs one time. A finding with a proven claim no longer
+// if the program does not show them. A finding with a proven claim no longer
 // depends on the assumption that its accesses are concurrent.
 func (p *Program) Settle(findings []report.Finding) []report.Finding {
 	type place struct {
@@ -470,7 +458,7 @@ func (p *Program) Settle(findings []report.Finding) []report.Finding {
 	places, symbols := make(map[place]bool), make(map[string]bool)
 	findings = slices.DeleteFunc(slices.Clone(findings), func(f report.Finding) bool {
 		return f.Claim != nil && f.Claim.Private != nil && p.private(f.Claim.Private.Func, f.Claim.Private.Object.Param) ||
-			f.Repeats != "" && p.runsOnce(f.Repeats)
+			f.Repeats != "" && !p.runsAgain(f.Repeats)
 	})
 	for _, f := range findings {
 		if f.Claim == nil || f.Claim.Needs == report.NeedsNothing {

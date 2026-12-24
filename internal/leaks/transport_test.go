@@ -52,9 +52,9 @@ func all(urls []string, reqs []*http.Request) {
 	}
 }
 
-// GoodOnce can be a function that the program calls one time.
-func GoodOnce(url string) (*http.Response, error) {
-	client := &http.Client{Transport: &http.Transport{}}
+// The whole program decides whether Unknown runs many times; see TestTransportRepeats.
+func Unknown(url string) (*http.Response, error) {
+	client := &http.Client{Transport: &http.Transport{}} // want "each call makes a new http.Transport"
 	return client.Get(url)
 }
 
@@ -193,31 +193,6 @@ func fetch() string {
 	}
 	resp.Body.Close()
 	return resp.Status
-}
-`)
-}
-
-// TestTransportOneCall checks that a function that the program calls one time is correct.
-func TestTransportOneCall(t *testing.T) {
-	runRule(t, report.RuleTransportPerCall, `package main
-
-import "net/http"
-
-func main() {
-	run("http://localhost")
-	for {
-		poll("http://localhost")
-	}
-}
-
-func run(url string) {
-	client := &http.Client{Transport: &http.Transport{}}
-	client.Get(url)
-}
-
-func poll(url string) {
-	client := &http.Client{Transport: &http.Transport{}} // want "each call makes a new http.Transport"
-	client.Get(url)
 }
 `)
 }

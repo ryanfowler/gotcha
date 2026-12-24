@@ -1818,9 +1818,9 @@ func checkSymbols(t *testing.T, rule string, want ...string) {
 	}
 }
 
-// TestTransportOneRun tests a function that makes a transport, in a different package than
-// main. The finding is correct only if the program can run the function again.
-func TestTransportOneRun(t *testing.T) {
+// TestTransportRepeats tests a function that makes a transport, in a different package than
+// main. gotcha reports it only if the program shows that it runs the function many times.
+func TestTransportRepeats(t *testing.T) {
 	const call = "client.Run()"
 	for _, tc := range []struct {
 		name  string
@@ -1830,24 +1830,26 @@ func TestTransportOneRun(t *testing.T) {
 	}{
 		{name: "one call", main: call},
 		{name: "one call in a goroutine", main: "go " + call},
-		{name: "no call", main: "", found: true},
-		{name: "two calls", main: call + "; " + call, found: true},
+		{name: "no call", main: ""},
+		{name: "two calls", main: call + "; " + call},
 		{name: "a loop", main: "for { " + call + " }", found: true},
-		{name: "a function value", main: "keep(client.Run)", more: "func keep(f func()) { f(); f() }", found: true},
-		{name: "one call and a function value", main: call + "; keep(client.Run)", more: "func keep(f func()) { f() }", found: true},
-		{name: "a caller with two calls", main: "again(); again()", more: "func again() { " + call + " }", found: true},
-		{name: "a function literal", main: "f := func() { " + call + " }; keep(f)", more: "func keep(f func()) { f(); f() }", found: true},
+		{name: "a function value", main: "keep(client.Run)", more: "func keep(f func()) { f(); f() }"},
+		{name: "one call and a function value", main: call + "; keep(client.Run)", more: "func keep(f func()) { f() }"},
+		{name: "a caller with two calls", main: "again(); again()", more: "func again() { " + call + " }"},
+		{name: "a function literal", main: "f := func() { " + call + " }; keep(f)", more: "func keep(f func()) { f(); f() }"},
+		{name: "a caller in a loop", main: "for { again() }", more: "func again() { " + call + " }", found: true},
+		{name: "a goroutine in a loop", main: "for { go " + call + " }", found: true},
 		{name: "a request handler", main: `http.HandleFunc("/", handle)`, more: "func handle(w http.ResponseWriter, r *http.Request) { " + call + " }", found: true},
-		{name: "an interface", main: "var r runner = job{}; r.do(); r.do()", more: "type runner interface{ do() }\n\ntype job struct{}\n\nfunc (job) do() { " + call + " }", found: true},
+		{name: "an interface", main: "var r runner = job{}; r.do(); r.do()", more: "type runner interface{ do() }\n\ntype job struct{}\n\nfunc (job) do() { " + call + " }"},
 		{name: "a method with the name main", main: "var w worker; for { w.main() }", more: "type worker struct{}\n\nfunc (worker) main() { " + call + " }", found: true},
 		{name: "a function main of another package", main: "for { other.Main() }", found: true},
 		{name: "an init function", main: "", more: "func init() { " + call + " }"},
 		{name: "a method with the name init", main: "var w worker; for { w.init() }", more: "type worker struct{}\n\nfunc (worker) init() { " + call + " }", found: true},
-		{name: "a package variable with the function", main: call + "; for { hook() }", more: "var hook = client.Run", found: true},
-		{name: "a table of functions", main: call + `; for { table["run"]() }`, more: `var table = map[string]func(){"run": client.Run}`, found: true},
-		{name: "a package variable of an interface", main: "job{}.do(); for { r.do() }", more: "type job struct{}\n\nfunc (job) do() { " + call + " }\n\nvar r interface{ do() } = job{}", found: true},
-		{name: "a call for a package variable", main: "client.Get()", more: "var _ = client.Get()", found: true},
-		{name: "a recursive caller", main: "", more: "func again() { " + call + "; again() }", found: true},
+		{name: "a package variable with the function", main: call + "; for { hook() }", more: "var hook = client.Run"},
+		{name: "a table of functions", main: call + `; for { table["run"]() }`, more: `var table = map[string]func(){"run": client.Run}`},
+		{name: "a package variable of an interface", main: "job{}.do(); for { r.do() }", more: "type job struct{}\n\nfunc (job) do() { " + call + " }\n\nvar r interface{ do() } = job{}"},
+		{name: "a call for a package variable", main: "client.Get()", more: "var _ = client.Get()"},
+		{name: "a recursive caller", main: "", more: "func again() { " + call + "; again() }"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			get := ""

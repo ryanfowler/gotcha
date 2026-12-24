@@ -8,6 +8,7 @@ import (
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/reach"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -35,7 +36,7 @@ func (c *checker) checkTransports() {
 				if request == nil || closesUnread(request) || closesAfter(request) {
 					continue
 				}
-				if often := c.repetition(made, request); often != nil {
+				if often, few := c.repetition(made, request); !few {
 					c.reportTransport(fn, made, request, often)
 				}
 			}
@@ -169,21 +170,24 @@ func usesOfObject(v ssa.Value) (uses []ssa.Instruction) {
 }
 
 // repetition returns the instruction or the function that shows that the program makes the transport and sends the
-// request many times: a loop that contains them or a call that leads to them, or a handler of requests. A loop with a
-// small constant number of iterations does not count. The result is nil if the package does not show this.
-func (c *checker) repetition(made, request ssa.Instruction) poser {
+// request many times: a loop that contains them or a call that leads to them, or a handler of requests. The result is
+// nil if the package does not show this. In this case, few reports whether the package has a loop with a small constant
+// number of iterations.
+func (c *checker) repetition(made, request ssa.Instruction) (often poser, few bool) {
 	u := c.findCallers()
 	seen := make(map[*ssa.Function]bool)
 	work := []ssa.Instruction{made}
 	for len(work) > 0 && len(seen) < engine.MaxSteps {
 		instr := work[0]
 		work = work[1:]
-		if iterations(instr, nil) == manySends && (instr != made || engine.Reaches(request, made, never, nil)) {
-			return instr
+		if n := iterations(instr, nil); n == manySends && (instr != made || engine.Reaches(request, made, never, nil)) {
+			return instr, false
+		} else if n > 1 {
+			few = true
 		}
 		fn := instr.Parent()
 		if isHandler(fn) {
-			return fn
+			return fn, false
 		}
 		if seen[fn] {
 			continue
@@ -197,7 +201,7 @@ func (c *checker) repetition(made, request ssa.Instruction) poser {
 			}
 		}
 	}
-	return nil
+	return nil, few
 }
 
 // closesAfter reports whether the code sets the field Close of the request, so the transport closes the connection after
@@ -258,14 +262,21 @@ func closesUnread(request *ssa.Call) bool {
 // poser is a part of the program with a position in the source.
 type poser interface{ Pos() token.Pos }
 
+// reportTransport reports the transport made. If often is nil, the whole program must show that it runs fn many times.
 func (c *checker) reportTransport(fn *ssa.Function, made *ssa.Alloc, request *ssa.Call, often poser) {
-	c.emit(fn, report.RuleTransportPerCall, made.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+	evidence := []report.Evidence{
+		{Pos: made.Pos(), Label: "a new transport has no limit for its idle connections", Kind: report.StepConflict},
+		{Pos: request.Pos(), Label: "the connection of this request stays open for the next request"},
+	}
+	if often != nil {
+		evidence = append(evidence, report.Evidence{Pos: often.Pos(), Label: "the program does this again for each iteration or request"})
+	}
+	finding := c.emit(fn, report.RuleTransportPerCall, made.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
 		"each call of the function can leave an open connection",
 		"each call makes a new http.Transport, and its idle connection stays open after the request at "+c.at(request.Pos())+
 			" with two goroutines; make the client one time and use it again, or set IdleConnTimeout, or defer CloseIdleConnections",
-		[]report.Evidence{
-			{Pos: made.Pos(), Label: "a new transport has no limit for its idle connections", Kind: report.StepConflict},
-			{Pos: request.Pos(), Label: "the connection of this request stays open for the next request"},
-			{Pos: often.Pos(), Label: "the program does this again for each iteration or request"},
-		})
+		evidence)
+	if finding != nil && often == nil {
+		finding.Repeats = reach.FuncID(fn)
+	}
 }

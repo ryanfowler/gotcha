@@ -1134,7 +1134,7 @@ These rules of this work are opt-in:
 - `transport-per-call`: a function makes an `http.Transport` for its own requests, without a limit
   for the idle connections. The first version reported each such function. Many of them send only a few
   requests before the program ends. The rule now needs a loop or a request handler that leads to the
-  function. It also ignores a request with `Close: true` (tyk), a response whose body the code closes
+  function. The loop or the handler can be in a different package. The rule also ignores a request with `Close: true` (tyk), a response whose body the code closes
   but does not read, and a loop with a small constant number of iterations. The corpus had 9 findings, and 4 of them
   were in correct code. It now has 3, and all are real defects. In 25 other projects, the findings
   went from 67 to 20.
