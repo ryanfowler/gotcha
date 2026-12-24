@@ -152,13 +152,14 @@ func isReceived(keys ssa.Value) bool {
 		if pointee(addr.X.Type()) != "net/http.Request" {
 			return strings.HasPrefix(pointee(addr.X.Type()), "net/http.")
 		}
-		request, isParam := engine.Origin(addr.X).(*ssa.Parameter)
-		load, isLoad := engine.Origin(addr.X).(*ssa.UnOp)
-		if isLoad { // the field Request of the context of a framework
-			field, ok := load.X.(*ssa.FieldAddr)
+		switch request := engine.Origin(addr.X).(type) {
+		case *ssa.Parameter:
+			return isHandler(request.Parent())
+		case *ssa.UnOp: // the field Request of the context of gin
+			field, ok := request.X.(*ssa.FieldAddr)
 			return ok && isGinContext(field.X.Type())
 		}
-		return isParam && isHandler(request.Parent())
+		return false
 	case *ssa.Extract:
 		call, ok := x.Tuple.(*ssa.Call)
 		return ok && calleeOf(&call.Call) != nil && strings.HasPrefix(calleeOf(&call.Call).FullName(), "google.golang.org/grpc/metadata.From")

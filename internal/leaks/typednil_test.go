@@ -261,6 +261,57 @@ func BadFieldCount(names []string) (*output, error) {
 	return out, nil
 }
 
+func BadFieldAfterLoop(names []string) (*output, error) {
+	out := &output{}
+	var first *fieldError
+	for _, name := range names {
+		if name == "" {
+			first = &fieldError{name}
+		}
+	}
+	out.parts = names
+	if len(out.parts) == 0 {
+		return nil, first // want "the variable can be nil"
+	}
+	return out, nil
+}
+
+func BadFieldAfterIf(long bool, names []string) (*output, error) {
+	out := &output{}
+	var first *fieldError
+	if long {
+		first = &fieldError{"a"}
+	}
+	out.parts = names
+	if len(out.parts) == 0 {
+		return nil, first // want "the variable can be nil"
+	}
+	return out, nil
+}
+
+var global output
+
+func BadGlobalField(names []string) (*output, error) {
+	var first *fieldError
+	for _, name := range names {
+		if name == "" {
+			first = &fieldError{name}
+		}
+	}
+	if len(global.parts) == 0 {
+		return nil, first // want "the variable can be nil"
+	}
+	return &global, nil
+}
+
+type sink interface{ Record(*fieldError) }
+
+func BadRecorded(s sink, name string) error {
+	err := check(name)
+	s.Record(err)
+	return err // want "check can return nil"
+}
+
 func BadInverted(name string) error {
 	err := check(name)
 	if err == nil {

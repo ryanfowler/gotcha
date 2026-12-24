@@ -2,7 +2,6 @@ package leaks
 
 import (
 	"regexp"
-	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -101,7 +100,7 @@ func isSwapped(name string, first, second ssa.Value) bool {
 	case "strconv.ParseInt", "strconv.ParseUint":
 		base, _ := intConstVal(first)
 		bits, _ := intConstVal(second)
-		return bits == 10 && slices.Contains([]int64{8, 16, 32, 64}, base)
+		return bits == 10 && (base == 32 || base == 64) // the base 16 is possible for a number with 10 bits
 	case "time.Parse":
 		return !firstConst && secondConst && layoutText.MatchString(b)
 	}

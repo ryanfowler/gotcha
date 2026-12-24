@@ -55,20 +55,24 @@ func (c *checker) checkRepliesAfterBind() {
 	}
 }
 
-// failedBind returns the call of a Bind method on context that failed each time at runs, or nil.
+// failedBind returns the last call of a Bind method on context that failed each time at runs, or nil.
 func failedBind(at ssa.Instruction, context ssa.Value) (bind *ssa.Call) {
 	engine.Conditions(at, func(branch *ssa.If, holds bool) {
 		compare, ok := branch.Cond.(*ssa.BinOp)
-		if !ok || !isNilConst(compare.Y) || holds != (compare.Op == token.NEQ) {
+		if !ok || bind != nil || holds != (compare.Op == token.NEQ) {
 			return
 		}
-		call, ok := engine.Origin(compare.X).(*ssa.Call)
-		if !ok {
+		err, other := compare.X, compare.Y
+		if isNilConst(err) {
+			err, other = other, err
+		}
+		call, ok := engine.Origin(err).(*ssa.Call)
+		if !ok || !isNilConst(other) {
 			return
 		}
 		callee := calleeOf(&call.Call)
 		if callee != nil && callee.Signature().Recv() != nil && isGinContext(callee.Signature().Recv().Type()) &&
-			slices.Contains(bindMethods, callee.Name()) && sameOrigin(call.Call.Args[0], context) {
+			slices.Contains(bindMethods, callee.Name()) && sameOrigin(engine.Origin(call.Call.Args[0]), context) {
 			bind = call
 		}
 	})

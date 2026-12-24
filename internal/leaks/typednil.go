@@ -191,7 +191,7 @@ func (n nilErrors) source(v ssa.Value, at ssa.Instruction, seen map[ssa.Value]bo
 func hasMethodCall(v ssa.Value, at ssa.Instruction) bool {
 	return slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
 		call, ok := ref.(*ssa.Call)
-		return ok && call.Call.Signature().Recv() != nil && call.Call.Args[0] == v && engine.Dominates(call, at)
+		return ok && !call.Call.IsInvoke() && call.Call.Signature().Recv() != nil && call.Call.Args[0] == v && engine.Dominates(call, at)
 	})
 }
 
@@ -399,23 +399,29 @@ func examinedBy(branch *ssa.If, holds bool, v ssa.Value) bool {
 //	}
 func changesTogether(v *ssa.Phi, x ssa.Value) bool {
 	load, ok := x.(*ssa.UnOp)
-	if !ok {
+	if !ok || load.Op != token.MUL {
 		return false
 	}
 	field, ok := load.X.(*ssa.FieldAddr)
 	if !ok {
 		return false
 	}
-	for _, ref := range *field.X.Referrers() {
-		if other, ok := ref.(*ssa.FieldAddr); ok && other.Field == field.Field && v.Block().Dominates(other.Block()) &&
-			slices.ContainsFunc(*other.Referrers(), func(use ssa.Instruction) bool {
-				store, ok := use.(*ssa.Store)
-				return ok && store.Addr == other
-			}) {
-			return true
-		}
+	fields := field.X.Referrers()
+	if fields == nil || !slices.ContainsFunc(v.Block().Preds, v.Block().Dominates) {
+		return false // a global variable, or v does not change in a loop
 	}
-	return false
+	return slices.ContainsFunc(*fields, func(ref ssa.Instruction) bool {
+		other, ok := ref.(*ssa.FieldAddr)
+		return ok && other.Field == field.Field && slices.ContainsFunc(*other.Referrers(), func(use ssa.Instruction) bool {
+			store, ok := use.(*ssa.Store)
+			return ok && store.Addr == other && v.Block().Dominates(store.Block()) && canFollow(store, v.Block().Instrs[0])
+		})
+	})
+}
+
+// canFollow reports whether second can run after first in the same call of their function.
+func canFollow(first, second ssa.Instruction) bool {
+	return engine.Reaches(first, second, func(ssa.Instruction) bool { return false }, nil)
 }
 
 // checkTypedNils reports the errors that are not equal to nil because they contain a nil pointer.

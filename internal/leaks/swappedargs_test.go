@@ -38,6 +38,7 @@ func BadNumber(text string) {
 func Good(text, sep string) {
 	strconv.ParseInt(text, 10, 64)
 	strconv.ParseInt(text, 16, 32)
+	strconv.ParseInt(text, 16, 10)
 	strconv.ParseInt(text, 0, 64)
 	strings.SplitN(text, ",", 2)
 	strings.Split(text, ",")

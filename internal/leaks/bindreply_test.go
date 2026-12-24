@@ -55,6 +55,13 @@ func BadHelper(c *gin.Context) {
 	success(c, u)
 }
 
+func BadNilFirst(c *gin.Context) {
+	var u user
+	if nil != c.BindJSON(&u) {
+		c.JSON(422, "no") // want "does not get the status 422"
+	}
+}
+
 func BadElse(c *gin.Context) {
 	var u user
 	if c.BindJSON(&u) == nil {

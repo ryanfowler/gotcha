@@ -1174,13 +1174,24 @@ type MD map[string][]string
 
 func FromIncomingContext(context.Context) (MD, bool) { return nil, false }
 `,
+		"github.com/gin-gonic/gin/gin.go": `package gin
+
+import "net/http"
+
+type Context struct{ Request *http.Request }
+`,
 		"p/p.go": `package p
 
 import (
 	"context"
 
+	"github.com/gin-gonic/gin"
 	"google.golang.org/grpc/metadata"
 )
+
+func BadGin(c *gin.Context) []string {
+	return c.Request.Header["trace-id"] // want "use \"Trace-Id\""
+}
 
 func Bad(ctx context.Context) []string {
 	md, _ := metadata.FromIncomingContext(ctx)
@@ -1731,6 +1742,8 @@ type reader struct{ out *any }
 
 func (r *reader) UnmarshalJSONFrom(dec any) error { return nil }
 
+func (r *reader) MarshalJSONTo(enc any) error { return nil }
+
 type outer struct{ item }
 
 func Bad(data []byte) {
@@ -1747,6 +1760,7 @@ func Good(data []byte, any any) {
 	json.Marshal(struct{}{})
 	json.Marshal(any)
 	json.Unmarshal(data, &reader{&any})
+	json.Marshal(&reader{&any})
 }
 `)
 }
