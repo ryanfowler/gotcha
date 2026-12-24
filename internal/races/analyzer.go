@@ -230,6 +230,7 @@ type checker struct {
 
 	flows     map[*ssa.Function]*flow
 	summaries map[summaryKey]*summary
+	buffers   [][]access            // see takeBuffer
 	contexts  map[*ssa.Function]int // the number of contexts of each function in summaries
 	// refinedContexts is the same for refinedSummaries.
 	refinedContexts map[*ssa.Function]int

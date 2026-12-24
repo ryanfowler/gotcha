@@ -276,6 +276,7 @@ func (c *checker) summary(fn *ssa.Function, ctx context) *summary {
 		return nil
 	}
 	s := &summary{fn: fn, ctx: ctx, flow: c.flow(fn)}
+	s.accesses = c.takeBuffer()
 	held := c.heldIn(fn)
 	for _, b := range fn.Blocks {
 		for i, instr := range b.Instrs {
@@ -344,11 +345,38 @@ func (c *checker) summary(fn *ssa.Function, ctx context) *summary {
 			slices.SortStableFunc(s.accesses, cmpAccess)
 		}
 	}
+	s.accesses = c.returnBuffer(s.accesses)
 	c.summaries[key] = s
 	if !c.refined && len(ctx) > 0 && len(s.spawns) > 0 {
 		c.special = append(c.special, s)
 	}
 	return s
+}
+
+// takeBuffer returns an empty slice in which to build the accesses of one summary. The
+// number of accesses is not known at the start, and an access is large, so a slice that
+// grows from nothing would copy much memory. Pass the slice to returnBuffer at the end.
+func (c *checker) takeBuffer() []access {
+	if len(c.buffers) == 0 {
+		return nil
+	}
+	last := len(c.buffers) - 1
+	buf := c.buffers[last]
+	c.buffers = c.buffers[:last]
+	return buf
+}
+
+// returnBuffer returns a copy of buf with the correct size, and keeps the memory of buf
+// for a later call of takeBuffer.
+func (c *checker) returnBuffer(buf []access) []access {
+	if cap(buf) == 0 {
+		return nil
+	}
+	c.buffers = append(c.buffers, buf[:0])
+	if len(buf) == 0 {
+		return nil // slices.Clone would keep a pointer to the buffer
+	}
+	return slices.Clone(buf)
 }
 
 func (s *summary) spawnsTruncated() bool {

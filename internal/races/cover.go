@@ -81,25 +81,24 @@ func (c *checker) cover(s *summary) {
 	s.coverDone = true
 	c.markCertainAccesses(s)
 
-	// Group the conditional accesses. An access that is already certain
-	// needs no group.
-	known := make(map[coverKey]bool)
 	uncertain := 0
 	for i := range s.accesses {
 		if s.accesses[i].uncertain {
 			uncertain++
-		} else {
-			known[keyOf(&s.accesses[i])] = true
 		}
 	}
 	if uncertain == 0 && len(s.resultUses) == 0 {
 		s.certain = s.accesses
 		return
 	}
+	// Group the conditional accesses. An access that is already certain
+	// needs no group.
+	known := make(map[coverKey]bool)
 	s.certain = make([]access, 0, len(s.accesses)-uncertain)
-	for _, a := range s.accesses {
-		if !a.uncertain {
-			s.certain = append(s.certain, a)
+	for i := range s.accesses {
+		if a := &s.accesses[i]; !a.uncertain {
+			known[keyOf(a)] = true
+			s.certain = append(s.certain, *a)
 		}
 	}
 	if c.meter != nil {
