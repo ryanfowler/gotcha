@@ -5,6 +5,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -86,5 +87,5 @@ func (s *S) GoodOther() {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	analysistest.Run(t, dir, locks.NewAnalyzer(locks.Config{Rules: map[string]bool{report.RuleSelfDeadlock: true}}), "p")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(locks.Config{Rules: map[string]bool{report.RuleSelfDeadlock: true}}), "p")
 }

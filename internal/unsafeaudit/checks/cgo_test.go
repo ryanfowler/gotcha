@@ -6,8 +6,7 @@ import (
 	"os/exec"
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/unsafeaudit/checks"
 )
 
@@ -18,5 +17,5 @@ func TestCgoReal(t *testing.T) {
 			t.Skip("no C compiler")
 		}
 	}
-	analysistest.Run(t, testdata(t), checks.Analyzer, "unsafechecks/cgoreal")
+	analyzertest.Run(t, testdata(t), checks.Analyzer, "unsafechecks/cgoreal")
 }

@@ -5,6 +5,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -75,5 +76,5 @@ var _ = newCache
 	}
 	defer cleanup()
 	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RulePoolUseAfterPut: true}})
-	analysistest.Run(t, dir, diagOnly(a), "shared", "mixed", "owned")
+	analyzertest.Run(t, dir, diagOnly(a), "shared", "mixed", "owned")
 }

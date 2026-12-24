@@ -5,6 +5,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -53,5 +54,5 @@ func (p *parser) grow() uint64 { return atomic.AddUint64(&p.size, 1) }
 		t.Fatal(err)
 	}
 	defer cleanup()
-	analysistest.Run(t, dir, races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleMixedAtomic: true}}), "p")
+	analyzertest.Run(t, dir, races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleMixedAtomic: true}}), "p")
 }

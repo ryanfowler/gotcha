@@ -5,6 +5,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -256,5 +257,5 @@ func GoodValue(c *gin.Context) {
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleRequestUse: true}})
-	analysistest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, diagOnly(a), "p")
 }

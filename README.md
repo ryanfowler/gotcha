@@ -604,6 +604,9 @@ go build ./cmd/gotcha
 go test ./...
 ```
 
+The tests of `cmd/gotcha` run one at a time. To run them at the same time, use
+`cmd/gotcha/testdata/parallel.sh`.
+
 The tests include a check of gotcha on its own source code.
 
 ### Measure the precision

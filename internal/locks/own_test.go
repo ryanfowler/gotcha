@@ -5,6 +5,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -956,7 +957,7 @@ func (s *closes) run() {
 	defer cleanup()
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true, report.RuleProtectedData: true}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
 
 // TestEventLoop checks a field that only one loop writes. The loop never returns, so only
@@ -1012,7 +1013,7 @@ func (h *` + typ + `) Len() int {
 	defer cleanup()
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleUnlockedFieldAccess: true}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
 
 // TestCloseConnection checks a connection whose lock is only for the writers. Every
@@ -1078,7 +1079,7 @@ func (c *Conn) Close() error                       { return nil }
 	defer cleanup()
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
 
 // TestLoopOfObject checks a loop that alone writes a field of its object, and that ends. A
@@ -1271,7 +1272,7 @@ func (x *` + typ + `) stopLocked() { x.stopped = true }
 	defer cleanup()
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true, report.RuleUnlockedFieldAccess: true}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
 
 // TestOutlierOtherLock checks a helper that most callers call with two locks. A call with
@@ -1342,5 +1343,5 @@ func (x *` + typ + `) ` + name + `() {
 	defer cleanup()
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }

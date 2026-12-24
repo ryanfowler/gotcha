@@ -10,6 +10,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -42,13 +43,13 @@ func testdata(t *testing.T) string {
 
 // TestPositives checks the races that must be reported.
 func TestPositives(t *testing.T) {
-	analysistest.Run(t, testdata(t), diagOnly(races.Analyzer), "races/positives")
+	analyzertest.Run(t, testdata(t), diagOnly(races.Analyzer), "races/positives")
 }
 
 // TestTraps checks code that looks like a race and is not: no
 // diagnostics.
 func TestTraps(t *testing.T) {
-	analysistest.Run(t, testdata(t), diagOnly(races.Analyzer), "races/traps", "races/idle")
+	analyzertest.Run(t, testdata(t), diagOnly(races.Analyzer), "races/traps", "races/idle")
 }
 
 // TestDerivedEffects checks the effects of the standard library that
@@ -56,22 +57,22 @@ func TestTraps(t *testing.T) {
 func TestDerivedEffects(t *testing.T) {
 	races.SetModelsOff(true)
 	defer races.SetModelsOff(false)
-	analysistest.Run(t, testdata(t), diagOnly(races.Analyzer), "races/derived", "races/traps")
+	analyzertest.Run(t, testdata(t), diagOnly(races.Analyzer), "races/derived", "races/traps")
 }
 
 func TestMixedAtomic(t *testing.T) {
-	analysistest.Run(t, testdata(t), diagOnly(races.Analyzer), "races/atomics")
+	analyzertest.Run(t, testdata(t), diagOnly(races.Analyzer), "races/atomics")
 }
 
 func TestCrossPkg(t *testing.T) {
-	analysistest.Run(t, testdata(t), diagOnly(races.Analyzer), "races/crosspkg/caller")
+	analyzertest.Run(t, testdata(t), diagOnly(races.Analyzer), "races/crosspkg/caller")
 }
 
 // TestIncludeTests checks that test files are skipped by default.
 func TestIncludeTests(t *testing.T) {
-	analysistest.Run(t, testdata(t), diagOnly(races.NewAnalyzer(races.Config{IncludeTests: true})), "races/tests")
+	analyzertest.Run(t, testdata(t), diagOnly(races.NewAnalyzer(races.Config{IncludeTests: true})), "races/tests")
 
-	for _, r := range analysistest.Run(discard{t}, testdata(t), diagOnly(races.Analyzer), "races/tests") {
+	for _, r := range analyzertest.Run(discard{t}, testdata(t), diagOnly(races.Analyzer), "races/tests") {
 		if n := len(r.Diagnostics); n != 0 {
 			t.Errorf("%s: %d diagnostics without IncludeTests, want 0", r.Pass.Pkg.Path(), n)
 		}
@@ -82,14 +83,14 @@ func TestIncludeTests(t *testing.T) {
 // enabling only mixed-atomic-access still works on races/atomics.
 func TestRuleFilter(t *testing.T) {
 	noAtomics := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
-	for _, r := range analysistest.Run(discard{t}, testdata(t), diagOnly(noAtomics), "races/atomics") {
+	for _, r := range analyzertest.Run(discard{t}, testdata(t), diagOnly(noAtomics), "races/atomics") {
 		if n := len(r.Diagnostics); n != 0 {
 			t.Errorf("%s: %d diagnostics with mixed-atomic-access disabled, want 0", r.Pass.Pkg.Path(), n)
 		}
 	}
 
 	onlyAtomics := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleMixedAtomic: true}})
-	analysistest.Run(t, testdata(t), diagOnly(onlyAtomics), "races/atomics")
+	analyzertest.Run(t, testdata(t), diagOnly(onlyAtomics), "races/atomics")
 
 	// A reassigned mutex pointer field must still be detected by findReassigned
 	// when only mixed-atomic-access is enabled.
@@ -125,7 +126,7 @@ func (s *S) Set() {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	analysistest.Run(t, dir, diagOnly(onlyAtomics), "p")
+	analyzertest.Run(t, dir, diagOnly(onlyAtomics), "p")
 }
 
 func TestErrgroupHearing(t *testing.T) {
@@ -258,7 +259,7 @@ func ErrgroupWithoutContextRace(ctx context.Context, fail error) int {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	analysistest.Run(t, dir, diagOnly(races.Analyzer), "p")
+	analyzertest.Run(t, dir, diagOnly(races.Analyzer), "p")
 }
 
 func TestSemaphoreHearing(t *testing.T) {
@@ -323,7 +324,7 @@ func SemaphoreAcquireCancelSyncNoRace() int {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	analysistest.Run(t, dir, diagOnly(races.Analyzer), "p")
+	analyzertest.Run(t, dir, diagOnly(races.Analyzer), "p")
 }
 
 // TestCallbackResolutionCycles checks that self-referential slice literals and
@@ -362,7 +363,7 @@ func CyclicStructField() {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	analysistest.Run(t, dir, diagOnly(races.Analyzer), "p")
+	analyzertest.Run(t, dir, diagOnly(races.Analyzer), "p")
 }
 
 // TestFactsOnlyParity verifies that FactsOnly mode exports identical
@@ -419,7 +420,7 @@ func (s *S) Set() {
 	defer cleanup()
 
 	extractFacts := func(cfg races.Config) (map[string][]byte, map[string][]byte) {
-		res := analysistest.Run(discard{t}, dir, races.NewAnalyzer(cfg), "p")
+		res := analyzertest.Run(discard{t}, dir, races.NewAnalyzer(cfg), "p")
 		if len(res) != 1 {
 			t.Fatalf("expected 1 result, got %d", len(res))
 		}
@@ -529,7 +530,7 @@ func TestCrossPkgUnconditionalDieInWGGo(t *testing.T) {
 	}
 	defer cleanup()
 	a := races.NewAnalyzer(races.Config{IncludeTests: true})
-	analysistest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, diagOnly(a), "p")
 
 	// With test-fatal-in-goroutine disabled, a conditional call to an
 	// unconditional fatal helper must not falsely trigger test-use-after-end.
@@ -564,7 +565,7 @@ func TestConditionalFatalHelperNoUseAfterEnd(t *testing.T) {
 		IncludeTests: true,
 		Rules:        map[string]bool{report.RuleTestEnd: true},
 	})
-	analysistest.Run(t, dir2, diagOnly(onlyEnd), "q")
+	analyzertest.Run(t, dir2, diagOnly(onlyEnd), "q")
 }
 
 func TestDoubleClose(t *testing.T) {
@@ -847,7 +848,7 @@ func LoopPhiChanSafe(n int) {
 	onlyDC := races.NewAnalyzer(races.Config{
 		Rules: map[string]bool{report.RuleDoubleClose: true},
 	})
-	analysistest.Run(t, dir, diagOnly(onlyDC), "p")
+	analyzertest.Run(t, dir, diagOnly(onlyDC), "p")
 }
 
 func TestWGAddAfterGo(t *testing.T) {
@@ -1097,7 +1098,7 @@ func StarterNegativeAddSafe() {
 			report.RuleWGAddAfterGo:     true,
 		},
 	})
-	analysistest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, diagOnly(a), "p")
 
 	// Verify each WaitGroup rule works independently when enabled alone.
 	t.Run("only_wg_add_after_go", func(t *testing.T) {
@@ -1128,7 +1129,7 @@ func Both() {
 		onlyAfter := races.NewAnalyzer(races.Config{
 			Rules: map[string]bool{report.RuleWGAddAfterGo: true},
 		})
-		analysistest.Run(t, d, diagOnly(onlyAfter), "p")
+		analyzertest.Run(t, d, diagOnly(onlyAfter), "p")
 	})
 
 	t.Run("only_wg_add_in_goroutine", func(t *testing.T) {
@@ -1159,7 +1160,7 @@ func Both() {
 		onlyIn := races.NewAnalyzer(races.Config{
 			Rules: map[string]bool{report.RuleWGAddInGoroutine: true},
 		})
-		analysistest.Run(t, d, diagOnly(onlyIn), "p")
+		analyzertest.Run(t, d, diagOnly(onlyIn), "p")
 	})
 }
 
@@ -1432,7 +1433,7 @@ func NilChanSendAfterCloseSafe() {
 			report.RuleSendAfterClose: true,
 		},
 	})
-	analysistest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, diagOnly(a), "p")
 }
 
 func TestFieldWaitGroupRaces(t *testing.T) {
@@ -1787,7 +1788,7 @@ func (s *ConstraintSrv) Start() {
 			report.RuleWGAddAfterGo:     true,
 		},
 	})
-	analysistest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, diagOnly(a), "p")
 }
 
 func TestTestFatalExpanded(t *testing.T) {
@@ -1905,7 +1906,7 @@ func TestDirectGoLogNotFatalSafe(t *testing.T) {
 			report.RuleTestEnd:   true,
 		},
 	})
-	analysistest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, diagOnly(a), "p")
 }
 
 func TestCSVXMLTabwriterRaces(t *testing.T) {
@@ -2127,7 +2128,7 @@ func SHA3ConcurrentSumSafe() {
 	a := races.NewAnalyzer(races.Config{
 		Rules: map[string]bool{report.RuleGoroutineRace: true},
 	})
-	analysistest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, diagOnly(a), "p")
 }
 
 func TestPoolUseAfterPut(t *testing.T) {
@@ -2588,7 +2589,7 @@ func SafeConditionalDeferClosure(fail bool) (*item, bool) {
 	a := races.NewAnalyzer(races.Config{
 		Rules: map[string]bool{report.RulePoolUseAfterPut: true},
 	})
-	analysistest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, diagOnly(a), "p")
 }
 
 func TestPoolWrappersAndCrossPackage(t *testing.T) {
@@ -2790,7 +2791,7 @@ func UseAfterGenericPut() int {
 	a := races.NewAnalyzer(races.Config{
 		Rules: map[string]bool{report.RulePoolUseAfterPut: true},
 	})
-	analysistest.Run(t, dir, diagOnly(a), "poolpkg", "caller")
+	analyzertest.Run(t, dir, diagOnly(a), "poolpkg", "caller")
 }
 
 func TestHTTPHandlerRaces(t *testing.T) {
@@ -3144,15 +3145,15 @@ func TestSingleRequestServer(t *testing.T) {
 			report.RuleCloseRace:     true,
 		},
 	})
-	analysistest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, diagOnly(a), "p")
 }
 
 func TestLaunchGuards(t *testing.T) {
-	analysistest.Run(t, testdata(t), diagOnly(races.Analyzer), "races/launch")
+	analyzertest.Run(t, testdata(t), diagOnly(races.Analyzer), "races/launch")
 }
 
 func TestAppendRace(t *testing.T) {
-	analysistest.Run(t, testdata(t), diagOnly(races.Analyzer), "races/appendrace")
+	analyzertest.Run(t, testdata(t), diagOnly(races.Analyzer), "races/appendrace")
 }
 
 func TestGoroutineLifetimesAndOrdering(t *testing.T) {
@@ -3632,7 +3633,7 @@ func CloseOnlyCommaOkSafe(bad bool) int {
 			report.RuleMixedAtomic:   true,
 		},
 	})
-	analysistest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, diagOnly(a), "p")
 }
 
 func TestSelectiveRefinement(t *testing.T) {
@@ -3709,7 +3710,7 @@ func RacePastSpawnLimit() int {
 	a := races.NewAnalyzer(races.Config{
 		Rules: map[string]bool{report.RuleGoroutineRace: true},
 	})
-	analysistest.Run(t, dir, diagOnly(a), "dep", "p")
+	analyzertest.Run(t, dir, diagOnly(a), "dep", "p")
 }
 
 func TestFactsOnlyParityTruncatedStarter(t *testing.T) {
@@ -3749,7 +3750,7 @@ func Start(b *Big, cancel func()) {
 			Rules:     map[string]bool{report.RuleGoroutineRace: true},
 			FactsOnly: factsOnly,
 		})
-		res := analysistest.Run(discard{t}, dir, a, "p")
+		res := analyzertest.Run(discard{t}, dir, a, "p")
 		out := make(map[string]*facts.RaceSummary)
 		for _, r := range res {
 			for _, f := range r.Pass.AllObjectFacts() {
@@ -4088,7 +4089,7 @@ func SafeSeparateDeferClosureDetach() []byte {
 	a := races.NewAnalyzer(races.Config{
 		Rules: map[string]bool{report.RulePoolUseAfterPut: true},
 	})
-	analysistest.Run(t, dir, a, "poolalias")
+	analyzertest.Run(t, dir, a, "poolalias")
 }
 
 func TestChannelCloseClosuresAndHelpers(t *testing.T) {
@@ -4327,7 +4328,7 @@ func SafeSendAfterRecoverHelper() {
 			report.RuleSendAfterClose: true,
 		},
 	})
-	analysistest.Run(t, dir, a, "closehelper")
+	analyzertest.Run(t, dir, a, "closehelper")
 }
 
 func TestMixedAtomicInitStructWrite(t *testing.T) {
@@ -4568,7 +4569,7 @@ func UseShardHelperGo() {
 	a := races.NewAnalyzer(races.Config{
 		Rules: map[string]bool{report.RuleMixedAtomic: true},
 	})
-	analysistest.Run(t, dir, diagOnly(a), "atomicinit")
+	analyzertest.Run(t, dir, diagOnly(a), "atomicinit")
 }
 
 func TestDeferredSendAfterClose(t *testing.T) {
@@ -4735,7 +4736,7 @@ func SafeDeferSendAfterReassign(h *holder) {
 	a := races.NewAnalyzer(races.Config{
 		Rules: map[string]bool{report.RuleSendAfterClose: true},
 	})
-	analysistest.Run(t, dir, diagOnly(a), "defersend")
+	analyzertest.Run(t, dir, diagOnly(a), "defersend")
 }
 
 func TestMixedAtomicLoopWaitAndExternalCallback(t *testing.T) {
@@ -4921,5 +4922,5 @@ func (e *ExportedLock) Read() int64 {
 	a := races.NewAnalyzer(races.Config{
 		Rules: map[string]bool{report.RuleMixedAtomic: true},
 	})
-	analysistest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, diagOnly(a), "p")
 }

@@ -125,7 +125,7 @@ func TestSupport(t *testing.T) {
 // support.
 func outliers(t *testing.T, args ...string) []string {
 	t.Helper()
-	_, out, errOut := gotcha(t, append(append([]string{"-format=json", "-cache=false"}, args...), "./...")...)
+	_, out, errOut := gotcha(t, append(append([]string{"-format=json"}, args...), "./...")...)
 	var rep report.Report
 	if err := json.Unmarshal([]byte(out), &rep); err != nil {
 		t.Fatalf("%v\n%s%s", err, out, errOut)

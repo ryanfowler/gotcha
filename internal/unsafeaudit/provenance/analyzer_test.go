@@ -13,6 +13,7 @@ import (
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/unsafeaudit/provenance"
 )
@@ -28,7 +29,7 @@ func testdata(t *testing.T) string {
 
 // TestFacts checks the exported unsafe summaries of provenance.Analyzer.
 func TestFacts(t *testing.T) {
-	analysistest.Run(t, testdata(t), provenance.Analyzer, "provenance/dep")
+	analyzertest.Run(t, testdata(t), provenance.Analyzer, "provenance/dep")
 }
 
 // dump reports what Result gives to other analyzers: the provenance of
@@ -80,7 +81,7 @@ var dump = &analysis.Analyzer{
 
 // TestResult checks the API that the other checks of the unsafe module use.
 func TestResult(t *testing.T) {
-	analysistest.Run(t, testdata(t), dump, "provenance/api")
+	analyzertest.Run(t, testdata(t), dump, "provenance/api")
 }
 
 // TestRealPackages runs the analyzer over standard-library packages
@@ -126,5 +127,5 @@ func F(s string) []byte { // want F:"returns-readonly"
 		t.Fatal(err)
 	}
 	defer cleanup()
-	analysistest.Run(t, dir, provenance.FactsOnlyAnalyzer, "p")
+	analyzertest.Run(t, dir, provenance.FactsOnlyAnalyzer, "p")
 }

@@ -5,6 +5,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -615,5 +616,5 @@ func (c *store) Half() *entry {
 	defer cleanup()
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleLostMapEntry: true}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }

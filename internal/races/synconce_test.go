@@ -5,6 +5,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/races"
 )
 
@@ -67,5 +68,5 @@ func BadSometimes(ready bool) {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	analysistest.Run(t, dir, diagOnly(races.NewAnalyzer(races.Config{})), "requester", "caller")
+	analyzertest.Run(t, dir, diagOnly(races.NewAnalyzer(races.Config{})), "requester", "caller")
 }

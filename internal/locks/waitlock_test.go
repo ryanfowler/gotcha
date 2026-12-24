@@ -5,6 +5,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -265,5 +266,5 @@ func (s *S) GoodGroup() {
 	defer cleanup()
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleWaitWithLock: true}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "group", "branch", "done", "local")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "group", "branch", "done", "local")
 }

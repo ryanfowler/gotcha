@@ -5,6 +5,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -230,5 +231,5 @@ func FailsEarly(client *http.Client, url string) error {
 	}
 	defer cleanup()
 	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RulePoolAfterFailure: true}})
-	analysistest.Run(t, dir, a, "poolhttp")
+	analyzertest.Run(t, dir, a, "poolhttp")
 }

@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -24,12 +25,12 @@ func testdata(t *testing.T) string {
 
 // TestPositives checks the accesses that must be reported.
 func TestPositives(t *testing.T) {
-	analysistest.Run(t, testdata(t), locks.Analyzer, "inference/positives")
+	analyzertest.Run(t, testdata(t), locks.Analyzer, "inference/positives")
 }
 
 // TestProven checks the difference between a proven defect and an outlier.
 func TestProven(t *testing.T) {
-	res := analysistest.Run(t, testdata(t), locks.Analyzer, "inference/proven")
+	res := analyzertest.Run(t, testdata(t), locks.Analyzer, "inference/proven")
 	for _, r := range res {
 		for _, f := range r.Result.(*locks.Result).Findings {
 			want := report.RuleUnlockedOutlier
@@ -47,17 +48,17 @@ func TestProven(t *testing.T) {
 func TestUsedBefore(t *testing.T) {
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleUnlockedFieldAccess: true}
-	analysistest.Run(t, testdata(t), locks.NewAnalyzer(cfg), "inference/before")
+	analyzertest.Run(t, testdata(t), locks.NewAnalyzer(cfg), "inference/before")
 }
 
 // TestUnknownCallers tests functions whose callers the analysis does not know.
 func TestUnknownCallers(t *testing.T) {
-	analysistest.Run(t, testdata(t), locks.Analyzer, "inference/unknown")
+	analyzertest.Run(t, testdata(t), locks.Analyzer, "inference/unknown")
 }
 
 // TestTraps checks code that looks unsafe and is not: no diagnostics.
 func TestTraps(t *testing.T) {
-	analysistest.Run(t, testdata(t), locks.Analyzer, "inference/traps")
+	analyzertest.Run(t, testdata(t), locks.Analyzer, "inference/traps")
 }
 
 // TestProtectedData tests the uses of data without its lock that no
@@ -65,7 +66,7 @@ func TestTraps(t *testing.T) {
 func TestProtectedData(t *testing.T) {
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleProtectedData: true, report.RuleMapAfterUnlock: true}
-	analysistest.Run(t, testdata(t), locks.NewAnalyzer(cfg), "inference/protected", "inference/callers", "inference/outer", "inference/elements")
+	analyzertest.Run(t, testdata(t), locks.NewAnalyzer(cfg), "inference/protected", "inference/callers", "inference/outer", "inference/elements")
 }
 
 // TestOuterLockReason checks that a trace names the lock of the callers.
@@ -75,7 +76,7 @@ func TestOuterLockReason(t *testing.T) {
 	const want = "all runs of the access and of the writes hold outer.client.mu"
 	found := false
 	cfg.TraceGuard = func(_ token.Position, msg string) { found = found || strings.Contains(msg, want) }
-	analysistest.Run(discard{t}, testdata(t), locks.NewAnalyzer(cfg), "inference/outer")
+	analyzertest.Run(discard{t}, testdata(t), locks.NewAnalyzer(cfg), "inference/outer")
 	if !found {
 		t.Errorf("no trace contains %q", want)
 	}
@@ -86,14 +87,14 @@ func TestOuterLockReason(t *testing.T) {
 func TestContents(t *testing.T) {
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
-	analysistest.Run(t, testdata(t), locks.NewAnalyzer(cfg), "inference/contents")
+	analyzertest.Run(t, testdata(t), locks.NewAnalyzer(cfg), "inference/contents")
 }
 
 // TestMapUse tests the uses of a map after the release of its lock.
 func TestMapUse(t *testing.T) {
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleMapAfterUnlock: true}
-	analysistest.Run(t, testdata(t), locks.NewAnalyzer(cfg), "inference/mapuse")
+	analyzertest.Run(t, testdata(t), locks.NewAnalyzer(cfg), "inference/mapuse")
 }
 
 // TestIncludeTests checks that test files are skipped by default and
@@ -101,9 +102,9 @@ func TestMapUse(t *testing.T) {
 func TestIncludeTests(t *testing.T) {
 	cfg := locks.DefaultConfig()
 	cfg.IncludeTests = true
-	analysistest.Run(t, testdata(t), locks.NewAnalyzer(cfg), "inference/tests")
+	analyzertest.Run(t, testdata(t), locks.NewAnalyzer(cfg), "inference/tests")
 
-	res := analysistest.Run(discard{t}, testdata(t), locks.Analyzer, "inference/tests")
+	res := analyzertest.Run(discard{t}, testdata(t), locks.Analyzer, "inference/tests")
 	for _, r := range res {
 		if n := len(r.Diagnostics); n != 0 {
 			t.Errorf("%s: %d diagnostics without -include-tests, want 0", r.Pass.Pkg.Path(), n)
@@ -117,7 +118,7 @@ func TestRuleFilter(t *testing.T) {
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleUnlockedFieldAccess: true}
 	var provenCount int
-	for _, r := range analysistest.Run(discard{t}, testdata(t), locks.NewAnalyzer(cfg), "inference/proven") {
+	for _, r := range analyzertest.Run(discard{t}, testdata(t), locks.NewAnalyzer(cfg), "inference/proven") {
 		for _, f := range r.Result.(*locks.Result).Findings {
 			if f.Rule != report.RuleUnlockedFieldAccess {
 				t.Errorf("line %d: unexpected rule %s", f.Line, f.Rule)
@@ -136,7 +137,7 @@ func TestRuleFilter(t *testing.T) {
 
 	// Enabling only unlocked-access-outlier must not emit the proven defects.
 	allProven := make(map[int]bool)
-	for _, r := range analysistest.Run(discard{t}, testdata(t), locks.Analyzer, "inference/proven") {
+	for _, r := range analyzertest.Run(discard{t}, testdata(t), locks.Analyzer, "inference/proven") {
 		for _, f := range r.Result.(*locks.Result).Findings {
 			if f.Rule == report.RuleUnlockedFieldAccess {
 				allProven[f.Line] = true
@@ -145,7 +146,7 @@ func TestRuleFilter(t *testing.T) {
 	}
 	outlierCfg := locks.DefaultConfig()
 	outlierCfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
-	for _, r := range analysistest.Run(discard{t}, testdata(t), locks.NewAnalyzer(outlierCfg), "inference/proven") {
+	for _, r := range analyzertest.Run(discard{t}, testdata(t), locks.NewAnalyzer(outlierCfg), "inference/proven") {
 		for _, f := range r.Result.(*locks.Result).Findings {
 			if f.Rule != report.RuleUnlockedOutlier {
 				t.Errorf("line %d: unexpected rule %s", f.Line, f.Rule)
@@ -165,7 +166,7 @@ func (discard) Errorf(string, ...any) {}
 
 // TestMatrix checks the lock-access matrix of one struct.
 func TestMatrix(t *testing.T) {
-	res := analysistest.Run(t, testdata(t), locks.Analyzer, "inference/positives")
+	res := analyzertest.Run(t, testdata(t), locks.Analyzer, "inference/positives")
 	found := false
 	for _, r := range res {
 		for _, m := range r.Result.(*locks.Result).Matrices {
@@ -202,12 +203,12 @@ func TestMatrix(t *testing.T) {
 // the analysis must respect. Each directory holds one program, and none
 // of them has a diagnostic.
 func TestPrecision(t *testing.T) {
-	analysistest.Run(t, testdata(t), locks.Analyzer, "inference/precision/...")
+	analyzertest.Run(t, testdata(t), locks.Analyzer, "inference/precision/...")
 }
 
 // TestThresholds checks the inference thresholds at their limits.
 func TestThresholds(t *testing.T) {
-	analysistest.Run(t, testdata(t), locks.Analyzer, "inference/thresholds/...")
+	analyzertest.Run(t, testdata(t), locks.Analyzer, "inference/thresholds/...")
 
 	for name, change := range map[string]func(*locks.Config){
 		"min-accesses 5":      func(c *locks.Config) { c.MinAccesses = 5 },
@@ -215,7 +216,7 @@ func TestThresholds(t *testing.T) {
 	} {
 		cfg := locks.DefaultConfig()
 		change(&cfg)
-		res := analysistest.Run(discard{t}, testdata(t), locks.NewAnalyzer(cfg), "inference/thresholds/limit")
+		res := analyzertest.Run(discard{t}, testdata(t), locks.NewAnalyzer(cfg), "inference/thresholds/limit")
 		for _, r := range res {
 			if n := len(r.Diagnostics); n != 0 {
 				t.Errorf("%s: %d diagnostics, want 0", name, n)
@@ -230,7 +231,7 @@ func TestFlags(t *testing.T) {
 	if err := a.Flags.Set("min-accesses", "5"); err != nil {
 		t.Fatal(err)
 	}
-	res := analysistest.Run(discard{t}, testdata(t), a, "inference/thresholds/limit")
+	res := analyzertest.Run(discard{t}, testdata(t), a, "inference/thresholds/limit")
 	for _, r := range res {
 		if n := len(r.Diagnostics); n != 0 {
 			t.Errorf("-min-accesses=5: %d diagnostics, want 0", n)
@@ -639,7 +640,7 @@ func (s *Store) ReadAfterDepAtomicSpin(flag *atomic.Bool) int {
 	cfg := locks.DefaultConfig()
 	cfg.DominanceRatio = 0.6
 	cfg.Rules = map[string]bool{report.RuleUnlockedFieldAccess: true}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
 
 func TestWriteUnderRLockContainers(t *testing.T) {
@@ -1066,7 +1067,7 @@ func (m *Manager) BadCount(name string) {
 		report.RuleWriteUnderRLock:     true,
 		report.RuleUnlockedFieldAccess: true,
 	}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
 
 func TestUnlockedBeforeLock(t *testing.T) {
@@ -1253,7 +1254,7 @@ func (w *Worker) SafeClosureStart(x int) int {
 	cfg.Rules = map[string]bool{
 		report.RuleUnlockedFieldAccess: true,
 	}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
 
 func TestOutlierSelfFieldLockAndInit(t *testing.T) {
@@ -1552,7 +1553,7 @@ func (s *Service) Neg() {
 		report.RuleUnlockedFieldAccess: true,
 		report.RuleUnlockedOutlier:     true,
 	}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
 
 func TestOutlierPointerMutexAlloc(t *testing.T) {
@@ -1809,7 +1810,7 @@ func (s *PtrMutexSvc) Fifth() int {
 		report.RuleUnlockedFieldAccess: true,
 		report.RuleUnlockedOutlier:     true,
 	}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
 
 func TestOutlierAfterWaitGroupWait(t *testing.T) {
@@ -1999,7 +2000,7 @@ func BadConditionalWait(c *StreamCtx, wait bool) error {
 		report.RuleUnlockedFieldAccess: true,
 		report.RuleUnlockedOutlier:     true,
 	}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
 
 func TestOutlierCalleeRelease(t *testing.T) {
@@ -2161,7 +2162,7 @@ func (s *Sub) SafeAfterPolling() int {
 		report.RuleUnlockedFieldAccess: true,
 		report.RuleUnlockedOutlier:     true,
 	}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
 
 func TestMutatingMethodSummary(t *testing.T) {
@@ -2907,7 +2908,7 @@ func BadNonPutResetCaller(w *PooledWriter) {
 		report.RuleUnlockedFieldAccess: true,
 		report.RuleUnlockedOutlier:     true,
 	}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
 
 // TestOutlierOwnWrites checks that an unlocked read by the one run that does
@@ -3296,7 +3297,7 @@ func (x *Iface) Get3() int { x.mu.Lock(); defer x.mu.Unlock(); return x.n + 2 }
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
 	got := make(map[string]bool) // the comment at the line: needs proof
-	for _, r := range analysistest.Run(discard{t}, dir, locks.NewAnalyzer(cfg), "p") {
+	for _, r := range analyzertest.Run(discard{t}, dir, locks.NewAnalyzer(cfg), "p") {
 		for _, f := range r.Result.(*locks.Result).Findings {
 			line := strings.Split(readFile(t, f.File), "\n")[f.Line-1]
 			_, comment, _ := strings.Cut(line, "// ")
@@ -3401,5 +3402,5 @@ func (f *Fake) Peek() int {
 	defer cleanup()
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
