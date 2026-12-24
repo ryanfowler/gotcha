@@ -381,6 +381,46 @@ func (s *store) GoodFlag(id string) string {
 	return u.Name
 }
 
+type request struct {
+	id    string
+	found bool
+}
+
+func (s *store) load(r *request) (*user, error) {
+	u, err := s.search(r.id)
+	if err != nil {
+		return nil, err
+	}
+	if u == nil {
+		return nil, nil
+	}
+	r.found = true
+	return u, nil
+}
+
+func (s *store) GoodArgumentFlag(id string) string {
+	r := &request{id: id}
+	u, err := s.load(r)
+	if err != nil {
+		return ""
+	}
+	if r.found {
+		return u.Name
+	}
+	return ""
+}
+
+func (s *store) BadReceiverFlag(id string) string {
+	u, err := s.load(&request{id: id})
+	if err != nil {
+		return ""
+	}
+	if s.off {
+		return u.Name // want "load can give nil and no error"
+	}
+	return ""
+}
+
 func (s *store) GoodKnownError(id string) string {
 	u, err := s.find(id)
 	if errors.Is(err, sql.ErrConnDone) {

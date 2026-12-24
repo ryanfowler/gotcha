@@ -933,7 +933,8 @@ Forty-three more rules now also run by default:
   twentieth first run and some candidates of a code search have 6 findings. 2 are real defects, in go-bigip and in
   go-fsimpl, which reads a missing key of consul. 4 were in correct code (tyk, outrig, and go-fsimpl). A function with two
   errors, and a check of a copied configuration, got a correction. The later first runs
-  have about 12 more real defects. 1 finding in correct code stays (go-fsimpl).
+  have about 12 more real defects. 1 finding in correct code stays (go-fsimpl). In crypto/tls, the called function
+  sets a field of its argument if it gives a value, and the caller examines this field. This pattern got a correction.
 - `fresh-error-compare`: a comparison with a new error, such as `err == errors.New("not found")`, gives
   the same result for each error. The corpus has no finding. On 100 candidate projects of a code search, the rule has 109
   findings in 52 projects. 107 are real defects: for example, a server gives the status 500 and not 404. 2 are in an

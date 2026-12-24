@@ -420,7 +420,8 @@ func isNewError(v ssa.Value) bool {
 }
 
 // dependsOnOther reports whether use runs only if a flag of the function is set, or only for a given value of a
-// different result of call. Both can show that v is not nil:
+// different result of call. Both can show that v is not nil. The same is true for a field of an argument, because call
+// can set it:
 //
 //	config, changed, err := load(name)
 //	...
@@ -444,7 +445,8 @@ func dependsOnOther(use ssa.Instruction, call *ssa.Call, v ssa.Value) bool {
 	return depends
 }
 
-// usesOther reports whether cond is calculated from a result of call that is not v or the error.
+// usesOther reports whether cond is calculated from a result of call that is not v or the error, or from a field of an
+// argument.
 func usesOther(cond ssa.Value, call *ssa.Call, v ssa.Value, seen map[ssa.Value]bool) bool {
 	if cond == v || seen[cond] || len(seen) > 50 {
 		return false
@@ -452,6 +454,15 @@ func usesOther(cond ssa.Value, call *ssa.Call, v ssa.Value, seen map[ssa.Value]b
 	seen[cond] = true
 	if result, ok := cond.(*ssa.Extract); ok && result.Tuple == call {
 		return !isError(result.Type())
+	}
+	if field, ok := cond.(*ssa.FieldAddr); ok {
+		args := call.Call.Args
+		if call.Call.Signature().Recv() != nil {
+			args = args[1:]
+		}
+		if slices.ContainsFunc(args, func(arg ssa.Value) bool { return engine.Origin(arg) == engine.Origin(field.X) }) {
+			return true
+		}
 	}
 	instr, ok := cond.(ssa.Instruction)
 	return ok && slices.ContainsFunc(instr.Operands(nil), func(op *ssa.Value) bool { return *op != nil && usesOther(*op, call, v, seen) })
