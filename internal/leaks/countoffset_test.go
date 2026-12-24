@@ -16,10 +16,11 @@ func TestCountAfterOffset(t *testing.T) {
 
 type DB struct{ Error error }
 
-type Session struct{}
+type Session struct{ NewDB bool }
 
 func (db *DB) Model(value any) *DB                 { return db }
 func (db *DB) Where(query any, args ...any) *DB    { return db }
+func (db *DB) Group(name string) *DB               { return db }
 func (db *DB) Order(value any) *DB                 { return db }
 func (db *DB) Offset(offset int) *DB               { return db }
 func (db *DB) Limit(limit int) *DB                 { return db }
@@ -98,11 +99,31 @@ func Good(db *gorm.DB, offset int) (users []User, total int64) {
 		either.Count(&total)
 	}
 
+	if offset > 0 {
+		either.Offset(offset).Find(&users)
+	}
+	if offset == 0 {
+		either.Count(&total)
+	}
+	db.Offset(offset).Session(&gorm.Session{NewDB: true}).Model(&User{}).Count(&total)
+
+	for i := range 2 {
+		if i == 0 {
+			either.Count(&total)
+		} else {
+			either.Offset(offset).Find(&users)
+		}
+	}
 	for range 3 {
 		each := db.Model(&User{})
 		each.Count(&total)
 		each.Offset(offset).Find(&users)
 	}
+	return users, total
+}
+
+func GoodGroup(db *gorm.DB, offset int) (users []User, total int64) {
+	db.Model(&User{}).Group("name").Offset(offset).Find(&users).Count(&total)
 	return users, total
 }
 

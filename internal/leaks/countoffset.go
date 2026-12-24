@@ -35,7 +35,7 @@ func (c *checker) checkCounts() {
 		}
 		offset := offsetBefore(call.Call.Args[0], call, strings.HasPrefix(name, gormV2), make(map[ssa.Value]bool))
 		if offset == nil || anyInstr(fn, func(instr ssa.Instruction) bool {
-			return removesOffset(instr) && canFollow(offset, instr) && canFollow(instr, call)
+			return groupsRows(instr) && canFollow(instr, call) || removesOffset(instr) && canFollow(offset, instr) && canFollow(instr, call)
 		}) {
 			return
 		}
@@ -79,7 +79,7 @@ func offsetBefore(db ssa.Value, count *ssa.Call, shared bool, seen map[ssa.Value
 			return call
 		}
 		return nil
-	case "Group", "Raw": // the count then has a different meaning
+	case "Raw", "Session": // Raw replaces the query, and Session can start a new one
 		return nil
 	}
 	if copiesQuery.MatchString(name) {
@@ -98,14 +98,13 @@ func offsetFrom(db ssa.Value, count *ssa.Call, shared bool, depth int) *ssa.Call
 	if !shared || depth == engine.MaxSteps {
 		return nil
 	}
-	made, _ := db.(ssa.Instruction)
 	for _, ref := range *db.Referrers() {
 		call, ok := ref.(*ssa.Call)
 		if !ok || !callsGorm.MatchString(calleeName(call)) || copiesQuery.MatchString(calleeName(call)) || call.Call.Args[0] != db {
 			continue
 		}
-		if !engine.Reaches(call, count, func(instr ssa.Instruction) bool { return instr == made }, nil) {
-			continue
+		if !engine.Dominates(call, count) {
+			continue // a different condition can select the statement
 		}
 		if strings.HasSuffix(calleeName(call), ".Offset") {
 			if skipsRows(call) {
@@ -124,6 +123,12 @@ func offsetFrom(db ssa.Value, count *ssa.Call, shared bool, depth int) *ssa.Call
 func skipsRows(call *ssa.Call) bool {
 	rows, ok := argsOf(&call.Call)[1].(*ssa.Const)
 	return !ok || rows.Value != nil && rows.Value.Kind() == constant.Int && constant.Sign(rows.Value) > 0
+}
+
+// groupsRows reports whether instr adds a group to a query. A count then gives the number of groups.
+func groupsRows(instr ssa.Instruction) bool {
+	call, ok := instr.(*ssa.Call)
+	return ok && callsGorm.MatchString(calleeName(call)) && strings.HasSuffix(calleeName(call), ".Group")
 }
 
 // removesOffset reports whether instr is a call such as db.Offset(-1).
