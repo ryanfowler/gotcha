@@ -96,13 +96,7 @@ func capturedParent(made *ssa.Call) *ssa.FreeVar {
 // checkCapturedContext reports made, if the enclosing function runs the function literal fn again with the context that
 // the last run assigned to variable. A loop that starts goroutines is a data race, which a different rule reports.
 func (c *checker) checkCapturedContext(fn *ssa.Function, made *ssa.Call, variable *ssa.FreeVar, limited bool) {
-	again := ssa.Instruction(nil)
-	if retry := c.retryOf(fn); retry != nil {
-		again = retry
-	} else if call := callAgain(fn, variable); call != nil {
-		again = call
-	}
-	if again == nil {
+	if c.retryOf(fn) == nil && !callsAgain(fn, variable) {
 		return
 	}
 	var canceled ssa.Instruction
@@ -122,12 +116,12 @@ func (c *checker) checkCapturedContext(fn *ssa.Function, made *ssa.Call, variabl
 	}
 }
 
-// callAgain returns the call of the function literal fn, if a loop runs it again and does not give the variable a new
-// value between the runs. Otherwise, it returns nil.
-func callAgain(fn *ssa.Function, variable *ssa.FreeVar) *ssa.Call {
+// callsAgain reports whether a loop calls the function literal fn again, and does not give the variable a new value
+// between the calls.
+func callsAgain(fn *ssa.Function, variable *ssa.FreeVar) bool {
 	outer, ok := engine.CapturedValue(variable)
 	if !ok {
-		return nil
+		return false
 	}
 	replaced := func(instr ssa.Instruction) bool {
 		store, ok := instr.(*ssa.Store)
@@ -141,11 +135,11 @@ func callAgain(fn *ssa.Function, variable *ssa.FreeVar) *ssa.Call {
 			}
 			call, ok := soleCallOrDeferOfClosure(literal).(*ssa.Call)
 			if ok && engine.Reaches(call, call, replaced, nil) {
-				return call
+				return true
 			}
 		}
 	}
-	return nil
+	return false
 }
 
 // cancelInLoop returns the call of the cancel function after which made can run again, or nil.

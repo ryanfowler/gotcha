@@ -66,6 +66,29 @@ func BadLiteral(ctx context.Context, jobs []string) {
 	}
 }
 
+func BadLiteralCancel(ctx context.Context, jobs []string) {
+	for _, job := range jobs {
+		func() {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithCancel(ctx) // want "also ends the contexts of all later iterations"
+			defer cancel()
+			run(ctx, job)
+		}()
+	}
+}
+
+// The rule goroutine-race reports these writes.
+func OtherGoroutines(ctx context.Context, jobs []string) {
+	for _, job := range jobs {
+		go func() {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, time.Second)
+			defer cancel()
+			run(ctx, job)
+		}()
+	}
+}
+
 func retry(n int, try func() error) (err error) {
 	for range n {
 		if err = try(); err == nil {

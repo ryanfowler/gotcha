@@ -23,8 +23,9 @@ import (
 //	}
 
 var (
-	// fillsArgument matches the functions that read data into a slice of bytes.
-	fillsArgument = regexp.MustCompile(`^(\(.*\)\.(Read|ReadAt|ReadFrom|ReadFromIP|ReadFromUDP|ReadFromUDPAddrPort|ReadFromUnix|ReadMsgUDP|ReadMsgUDPAddrPort)|io\.(ReadFull|ReadAtLeast)|(syscall|golang\.org/x/sys/unix)\.(Read|Recvfrom))$`)
+	// fillsArgument matches the functions that read data into a slice of bytes. This includes each method with such a
+	// name, for example Recv of a stream.
+	fillsArgument = regexp.MustCompile(`^(\(.*\)\.(?i:read|recv|receive)\w*|io\.(ReadFull|ReadAtLeast)|(syscall|golang\.org/x/sys/unix)\.(Read|Recvfrom))$`)
 	// givesBuffer matches the methods that give a slice of the internal buffer of a reader.
 	givesBuffer = regexp.MustCompile(`^\(\*bufio\.(Scanner\)\.Bytes|Reader\)\.(ReadSlice|ReadLine|Peek))$`)
 	// changesBuffer matches the methods that change the internal buffer of a reader.

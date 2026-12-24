@@ -153,6 +153,19 @@ func BadSlice(r *bufio.Reader, ch chan []byte) error {
 	}
 }
 
+type stream interface{ Recv([]byte) (int, error) }
+
+func BadMethod(s stream) (chunks [][]byte) {
+	buf := make([]byte, 1024)
+	for {
+		n, err := s.Recv(buf)
+		if err != nil {
+			return chunks
+		}
+		chunks = append(chunks, buf[:n]) // want "the list gets a slice"
+	}
+}
+
 func GoodReset(r io.Reader, s *store) {
 	lines := bufio.NewScanner(r)
 	for lines.Scan() {
