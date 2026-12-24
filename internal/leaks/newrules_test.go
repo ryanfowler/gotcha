@@ -496,3 +496,141 @@ func GoodBoth(db *sql.DB, one bool, name *string) bool {
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleImpossibleNotFound: true}})
 	analysistest.Run(t, dir, diagOnly(a), "p")
 }
+
+func TestSQLCount(t *testing.T) {
+	runRule(t, report.RuleSQLCount, `package p
+
+import (
+	"context"
+	"database/sql"
+)
+
+func Bad(ctx context.Context, db *sql.DB, name string, age int, ids []int) error {
+	db.Exec("INSERT INTO users (name, age) VALUES (?, ?)", name)                                  // want "the statement needs 2 arguments, but the call gives 1 argument"
+	db.ExecContext(ctx, "UPDATE users SET name = $1, age = $2 WHERE name = $1", name, age, name) // want "the statement needs 2 arguments, but the call gives 3 arguments"
+	db.Exec("INSERT INTO users (name, age, city) VALUES (?, ?)", name, age)                       // want "the statement names 3 columns, but it gives 2 values"
+	db.Query("SELECT name FROM users WHERE id = ?")                                               // want "the statement needs 1 argument, but the call gives 0 arguments"
+	db.Exec("DELETE FROM users", name)                                                            // want "the statement needs 0 arguments"
+	if err := db.QueryRow("SELECT name, COALESCE(age, 0) FROM users").Scan(&name); err != nil {   // want "gives 2 columns, but Scan gets 1 variable"
+		return err
+	}
+	rows, err := db.Query("INSERT INTO users (name) VALUES (?) RETURNING id, name", name)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := rows.Scan(&age); err != nil { // want "gives 2 columns"
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+func Good(db *sql.DB, name string, age int, args []any) {
+	db.Exec("INSERT INTO users (name, age) VALUES (?, ?)", args...)
+	db.Exec("INSERT INTO users (name, age) VALUES (?, ?), (?, ?)", name, age, name, age)
+	db.Exec("INSERT INTO `+"`users`"+` (\"name\", at, f) VALUES (?, now(), max(1, 2)) -- why?", name)
+	db.Exec("UPDATE users SET name = '?' WHERE age = :age", sql.Named("age", age))
+	db.Exec("UPDATE users SET name = @p1", name)
+	db.Query("SELECT 1 FROM users WHERE tags ? 'admin' AND age = $1::int", age)
+	db.Query("SELECT 1 FROM users WHERE tags ? 'admin'")
+	db.Exec("DELETE FROM a WHERE id = ?; DELETE FROM b WHERE id = ?", age, age)
+	db.QueryRow("SELECT * FROM users").Scan(&name, &age)
+	db.QueryRow("SELECT u.*, 1 FROM users u").Scan(&name, &age, &age)
+	db.QueryRow("SELECT count(*), age * 2 FROM users").Scan(&name, &age)
+	db.QueryRow("SELECT ARRAY[a, b], (SELECT x FROM y), a IS DISTINCT FROM b, extract(day FROM z) FROM users").Scan(&name, &name, &name, &age)
+	db.QueryRow("SELECT ARRAY[a, b], (SELECT x FROM y), extract(day FROM z) FROM users").Scan(&name, &name, &age)
+}
+`)
+}
+
+func TestShellSyntax(t *testing.T) {
+	runRule(t, report.RuleShellSyntax, `package p
+
+import (
+	"flag"
+	"os"
+	"os/exec"
+	"path/filepath"
+)
+
+var config = flag.String("config", "~/.app.json", "the settings")
+
+func Bad(name string) {
+	os.Open("~/.config/app.json")                          // want "only a shell understands \"~/.config/app.json\"; the package os does not replace it"
+	os.MkdirAll(filepath.Join("~", ".cache", name), 0o755) // want "only a shell understands"
+	os.ReadFile("$HOME/" + name)                           // want "only a shell understands"
+	os.ReadFile(*config)                                   // want "only a shell understands \"~/.app.json\""
+	exec.Command("ps", "aux", "|", "grep", name).Run()     // want "only a shell understands \"|\"; exec.Command does not use a shell"
+	exec.Command("make", "all", "2>&1").Run()              // want "only a shell understands \"2>&1\""
+	exec.Command("ls", "~/"+name).Run()                    // want "only a shell understands \"~/\""
+}
+
+func Good(name string) {
+	os.Open(os.ExpandEnv("$HOME/.config"))
+	os.Open("~backup")
+	os.Remove("a~/b")
+	exec.Command("sh", "-c", "ps aux | grep x", "|").Run()
+	exec.Command("cut", "-d", "|", "first").Run()
+	exec.Command("ssh", name, "ls", "~/", "|", "wc").Run()
+	exec.Command("expr", "1", ">", "2").Run()
+}
+`)
+}
+
+func TestJoinedURL(t *testing.T) {
+	runRule(t, report.RuleJoinedURL, `package p
+
+import (
+	"path"
+	"path/filepath"
+	"strings"
+)
+
+const base = "https://example.com"
+
+var other = "http://example.com/api"
+
+func Bad(host, name string) []string {
+	return []string{
+		path.Join(base, name),               // want "so the URL has no host"
+		filepath.Join("http://"+host, name), // want "so the URL has no host"
+		path.Join(other, "users", name),     // want "so the URL has no host"
+	}
+}
+
+func Good(name string) []string {
+	return []string{
+		base + path.Join("/", name),
+		strings.Replace(path.Join(base, name), ":/", "://", 1),
+		path.Join("example.com", name),
+		path.Join("file:///tmp", name),
+		path.Join(base),
+	}
+}
+`)
+}
+
+func TestUselessCount(t *testing.T) {
+	runRule(t, report.RuleUselessCount, `package p
+
+import (
+	"regexp"
+	"strings"
+)
+
+func Bad(line string, re *regexp.Regexp) {
+	_ = strings.SplitN(line, "=", 1)       // want "the result never has more than one element"
+	_ = strings.Replace(line, "a", "b", 0) // want "the call replaces nothing"
+	_ = re.FindAllString(line, 0)          // want "the call finds nothing"
+}
+
+func Good(line string, n int, re *regexp.Regexp) {
+	_ = strings.SplitN(line, "=", 2)
+	_ = strings.SplitN(line, "=", n)
+	_ = strings.Replace(line, "a", "b", 1)
+	_ = re.FindAllString(line, -1)
+}
+`)
+}

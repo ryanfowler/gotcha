@@ -1,0 +1,105 @@
+package leaks
+
+import (
+	"go/constant"
+	"regexp"
+	"slices"
+	"strings"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// urlStart matches the start of a URL whose host is necessary. The URL file:/path is correct.
+var urlStart = regexp.MustCompile(`^(https?|wss?|ftp|s3|gs|tcp|redis|postgres|mongodb|nats|amqp|grpc)://`)
+
+// checkJoinedURLs reports a URL that path.Join or filepath.Join changes:
+//
+//	path.Join("https://example.com", name) // https:/example.com/name
+func (c *checker) checkJoinedURLs() {
+	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
+		if name != "path.Join" && name != "path/filepath.Join" {
+			return
+		}
+		args := argsOf(&call.Call)
+		if len(args) < 2 || !c.isURL(args[0]) || repairsURL(call) {
+			return
+		}
+		c.emit(fn, report.RuleJoinedURL, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+			name[strings.LastIndex(name, "/")+1:]+" gets a URL",
+			"the call replaces the two slashes after the scheme with one, as in https:/example.com, so the URL has no host; use url.JoinPath",
+			[]report.Evidence{{Pos: call.Pos(), Label: "the URL loses a slash here", Kind: report.StepConflict}})
+	})
+}
+
+// isURL reports whether v is the text of a URL with a scheme.
+func (c *checker) isURL(v ssa.Value) bool {
+	if urlStart.MatchString(c.textStart(v)) {
+		return true
+	}
+	if load, ok := engine.Origin(v).(*ssa.UnOp); ok {
+		if variable, ok := load.X.(*ssa.Global); ok {
+			if value := c.initialValue(variable); value != nil {
+				return urlStart.MatchString(c.textStart(value))
+			}
+		}
+	}
+	return false
+}
+
+// repairsURL reports whether the code replaces a part of the joined text, for example ":/" with "://".
+func repairsURL(joined *ssa.Call) bool {
+	return slices.ContainsFunc(*joined.Referrers(), func(ref ssa.Instruction) bool {
+		call, ok := ref.(*ssa.Call)
+		return ok && calleeOf(&call.Call) != nil && strings.HasPrefix(calleeOf(&call.Call).FullName(), "strings.")
+	})
+}
+
+// uselessCounts has, for the functions with a limit, the largest limit for which the call has no effect.
+var uselessCounts = []struct {
+	calls  *regexp.Regexp
+	limit  int64
+	effect string
+}{
+	{regexp.MustCompile(`^(strings|bytes)\.SplitN$`), 1, "the result never has more than one element, because the last argument is the largest number of elements, and not of separators"},
+	{regexp.MustCompile(`^(strings|bytes)\.Replace$`), 0, "the call replaces nothing, because the last argument is the largest number of replacements; use -1 for all"},
+	{regexp.MustCompile(`^\(\*regexp\.Regexp\)\.FindAll\w*$`), 0, "the call finds nothing, because the last argument is the largest number of matches; use -1 for all"},
+}
+
+// checkUselessCounts reports the calls whose limit makes them useless:
+//
+//	parts := strings.SplitN(line, "=", 1) // always one element
+func (c *checker) checkUselessCounts() {
+	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
+		for _, useless := range uselessCounts {
+			if !useless.calls.MatchString(name) {
+				continue
+			}
+			limit, ok := call.Call.Args[len(call.Call.Args)-1].(*ssa.Const)
+			if !ok || limit.Value == nil || limit.Value.Kind() != constant.Int || limit.Int64() < 0 || limit.Int64() > useless.limit {
+				return
+			}
+			c.emit(fn, report.RuleUselessCount, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+				calleeOf(&call.Call).Name()+" with a limit of "+limit.Value.String()+" has no effect", useless.effect,
+				[]report.Evidence{{Pos: call.Pos(), Label: "the limit is too small here", Kind: report.StepConflict}})
+		}
+	})
+}
+
+// eachNamedCall calls visit for each call of a function or method that the code calls by name.
+func (c *checker) eachNamedCall(visit func(fn *ssa.Function, call *ssa.Call, name string)) {
+	for _, fn := range c.prog.Funcs {
+		if c.skip(fn.Pos()) {
+			continue
+		}
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				if call, ok := instr.(*ssa.Call); ok && calleeOf(&call.Call) != nil {
+					visit(fn, call, calleeOf(&call.Call).FullName())
+				}
+			}
+		}
+	}
+}
