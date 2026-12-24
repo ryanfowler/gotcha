@@ -1,7 +1,9 @@
 package leaks
 
 import (
+	"go/token"
 	"regexp"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -27,38 +29,65 @@ func (c *checker) checkFatalHandlers() {
 		if c.skip(handler.Pos()) || !isHandler(handler) {
 			continue
 		}
-		seen := make(map[*ssa.Function]bool)
-		var visit func(fn *ssa.Function, from *ssa.Call, depth int)
-		visit = func(fn *ssa.Function, from *ssa.Call, depth int) {
-			if seen[fn] || depth > maxHandlerCalls {
-				return
-			}
-			seen[fn] = true
+		// path has the calls that lead from the handler to a function.
+		seen := make(map[*ssa.Call]bool)
+		var visit func(fn *ssa.Function, path []*ssa.Call)
+		visit = func(fn *ssa.Function, path []*ssa.Call) {
 			anyInstr(fn, func(instr ssa.Instruction) bool {
 				call, ok := instr.(*ssa.Call)
 				if !ok {
 					return false
 				}
 				if callee := calleeOf(&call.Call); callee != nil && endsProcess.MatchString(callee.FullName()) || logsFatal(call) {
-					c.reportFatalHandler(handler, fn, from, call)
-				} else if next := call.Call.StaticCallee(); next != nil && next.Pkg == handler.Pkg {
-					first := from
-					if first == nil {
-						first = call
+					if !needsImpossibleError(call, path) {
+						c.reportFatalHandler(handler, fn, path, call)
 					}
-					visit(next, first, depth+1)
+				} else if next := call.Call.StaticCallee(); next != nil && next.Pkg == handler.Pkg && !seen[call] && len(path) < maxHandlerCalls {
+					seen[call] = true
+					visit(next, append(slices.Clip(path), call))
 				}
 				return false
 			})
 		}
-		visit(handler, nil, 0)
+		visit(handler, nil)
 	}
 }
 
-func (c *checker) reportFatalHandler(handler, fn *ssa.Function, from, fatal *ssa.Call) {
+// failsInTheory matches the functions whose error is always nil in practice. The code can then never reach log.Fatal.
+var failsInTheory = regexp.MustCompile(`^encoding/json\.Marshal(Indent)?$|^os\.Hostname$|^crypto/rand\.Read$`)
+
+// needsImpossibleError reports whether the code runs fatal only for an error from a function of failsInTheory. path has the
+// calls that lead to the function of fatal, which can get the error as an argument.
+func needsImpossibleError(fatal *ssa.Call, path []*ssa.Call) (impossible bool) {
+	engine.Conditions(fatal, func(branch *ssa.If, holds bool) {
+		compare, ok := branch.Cond.(*ssa.BinOp)
+		if !ok || !isNilConst(compare.Y) || !isError(compare.X.Type()) || (compare.Op == token.NEQ) != holds {
+			return
+		}
+		err := engine.Origin(compare.X)
+		for i := len(path) - 1; i >= 0; i-- {
+			param, ok := err.(*ssa.Parameter)
+			if !ok {
+				break
+			}
+			at := slices.Index(param.Parent().Params, param)
+			if at < 0 || at >= len(path[i].Call.Args) {
+				break
+			}
+			err = engine.Origin(path[i].Call.Args[at])
+		}
+		if result, ok := err.(*ssa.Extract); ok {
+			made, _ := result.Tuple.(*ssa.Call)
+			impossible = impossible || made != nil && calleeOf(&made.Call) != nil && failsInTheory.MatchString(calleeOf(&made.Call).FullName())
+		}
+	})
+	return impossible
+}
+
+func (c *checker) reportFatalHandler(handler, fn *ssa.Function, path []*ssa.Call, fatal *ssa.Call) {
 	evidence := []report.Evidence{{Pos: handler.Pos(), Label: "this function handles a request"}}
-	if from != nil {
-		evidence = append(evidence, report.Evidence{Pos: from.Pos(), Label: "the handler calls " + fn.Name() + " here"})
+	for _, call := range path {
+		evidence = append(evidence, report.Evidence{Pos: call.Pos(), Label: "this calls " + call.Call.StaticCallee().Name()})
 	}
 	evidence = append(evidence, report.Evidence{Pos: fatal.Pos(), Label: "this call ends the process", Kind: report.StepConflict})
 	c.emit(fn, report.RuleFatalInHandler, fatal.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),

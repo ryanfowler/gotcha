@@ -1582,6 +1582,7 @@ func TestFatalInHandler(t *testing.T) {
 	runRule(t, report.RuleFatalInHandler, `package p
 
 import (
+	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -1590,14 +1591,14 @@ import (
 
 func handle(w http.ResponseWriter, r *http.Request) {
 	if _, err := os.ReadFile(r.FormValue("name")); err != nil {
-		log.Fatal(err) // want "the request handler handle at p.go:10 leads to this call, which ends the process"
+		log.Fatal(err) // want "the request handler handle at p.go:11 leads to this call, which ends the process"
 	}
 	load(r.FormValue("id"))
 }
 
 func load(id string) {
 	if err := query(id); err != nil {
-		log.Fatalf("query: %v", err) // want "the request handler handle at p.go:10 leads to this call"
+		log.Fatalf("query: %v", err) // want "the request handler handle at p.go:11 leads to this call"
 	}
 }
 
@@ -1614,6 +1615,34 @@ func good(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failure", 500)
 		log.Print(err)
 	}
+}
+
+func check(err error) {
+	if err != nil {
+		log.Fatal(err) // want "the request handler checked at"
+	}
+}
+
+func checkName(err error) {
+	if err != nil {
+		log.Fatal(err)
+	}
+}
+
+func checked(w http.ResponseWriter, r *http.Request) {
+	name, err := os.Hostname()
+	check(err)
+	check(query(name))
+}
+
+func goodName(w http.ResponseWriter, r *http.Request) {
+	name, err := os.Hostname()
+	checkName(err)
+	data, err := json.Marshal(name)
+	if err != nil {
+		log.Fatal(err)
+	}
+	w.Write(data)
 }
 
 func main() {
