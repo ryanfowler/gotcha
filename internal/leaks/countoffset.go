@@ -3,6 +3,7 @@ package leaks
 import (
 	"go/constant"
 	"regexp"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -30,7 +31,7 @@ const gormV2 = "(*gorm.io/gorm.DB)."
 // The database gives one row for a count, and the offset skips it.
 func (c *checker) checkCounts() {
 	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		if !countsRows.MatchString(name) {
+		if !countsRows.MatchString(name) || !readsTotal(call) {
 			return
 		}
 		offset := offsetBefore(call.Call.Args[0], call, strings.HasPrefix(name, gormV2), make(map[ssa.Value]bool))
@@ -46,6 +47,46 @@ func (c *checker) checkCounts() {
 				{Pos: offset.Pos(), Label: "the query gets the offset here"},
 				{Pos: call.Pos(), Label: "the count runs with this offset", Kind: report.StepConflict},
 			})
+	})
+}
+
+// readsTotal reports whether the function can read the total of count, before a later count replaces it.
+func readsTotal(count *ssa.Call) bool {
+	total, ok := argsOf(&count.Call)[1].(*ssa.Alloc)
+	if !ok {
+		return true
+	}
+	var reads, counts []ssa.Instruction
+	var collect func(v ssa.Value)
+	collect = func(v ssa.Value) {
+		for _, ref := range *v.Referrers() {
+			switch ref := ref.(type) {
+			case *ssa.DebugRef:
+			case *ssa.MakeInterface: // version 1 has a parameter of type any
+				collect(ref)
+			case *ssa.Store:
+				if ref.Addr != v {
+					reads = append(reads, ref)
+				}
+			case *ssa.Call:
+				if countsRows.MatchString(calleeName(ref)) {
+					counts = append(counts, ref)
+				} else {
+					reads = append(reads, ref)
+				}
+			default:
+				reads = append(reads, ref)
+			}
+		}
+	}
+	collect(total)
+	return slices.ContainsFunc(reads, func(read ssa.Instruction) bool {
+		if _, load := read.(*ssa.UnOp); !load {
+			return true // the address goes to other code, which can read the total later
+		}
+		return canFollow(count, read) && !slices.ContainsFunc(counts, func(later ssa.Instruction) bool {
+			return later != ssa.Instruction(count) && engine.Dominates(count, later) && engine.Dominates(later, read)
+		})
 	})
 }
 

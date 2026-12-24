@@ -46,17 +46,17 @@ import (
 
 type User struct{ ID int }
 
-func Bad(db *gorm.DB, offset int, name string) (users []User, total int64, err error) {
-	db.Limit(10).Offset(offset).Find(&users).Count(&total) // want "the count keeps the offset from p.go:11"
+func Bad(db *gorm.DB, offset int, name string) (users []User, first, second, total int64, err error) {
+	db.Limit(10).Offset(offset).Find(&users).Count(&first) // want "the count keeps the offset from p.go:11"
 
 	q := db.Model(&User{})
 	if name != "" {
 		q = q.Where("name = ?", name)
 	}
 	if err := q.Order("id").Offset(offset).Limit(10).Find(&users).Error; err != nil {
-		return nil, 0, err
+		return nil, 0, 0, 0, err
 	}
-	err = q.Count(&total).Error // want "the count keeps the offset from p.go:17"
+	err = q.Count(&second).Error // want "the count keeps the offset from p.go:17"
 
 	page := db.Model(&User{})
 	if offset > 0 {
@@ -64,7 +64,7 @@ func Bad(db *gorm.DB, offset int, name string) (users []User, total int64, err e
 	}
 	page.Find(&users)
 	page.Count(&total) // want "the count keeps the offset from p.go:24"
-	return users, total, err
+	return users, first, second, total, err
 }
 
 func BadOld(db *old.DB, offset int) (users []User, total int64) {
@@ -125,6 +125,35 @@ func Good(db *gorm.DB, offset int) (users []User, total int64) {
 func GoodGroup(db *gorm.DB, offset int) (users []User, total int64) {
 	db.Model(&User{}).Group("name").Offset(offset).Find(&users).Count(&total)
 	return users, total
+}
+
+func GoodUnread(db *gorm.DB, offset int) (users []User, total int64) {
+	db.Model(&User{}).Offset(offset).Find(&users).Count(&total)
+	db.Model(&User{}).Count(&total) // replaces the wrong total
+
+	var unread int64
+	db.Model(&User{}).Offset(offset).Find(&users).Count(&unread)
+	return users, total
+}
+
+func GoodOldUnread(db *old.DB, offset int) (users []User, total int64) {
+	db.Model(&User{}).Offset(offset).Find(&users).Count(&total)
+	db.Model(&User{}).Count(&total)
+	return users, total
+}
+
+func BadReadBetween(db *gorm.DB, offset int) (users []User, first, total int64) {
+	db.Model(&User{}).Offset(offset).Find(&users).Count(&total) // want "the count keeps the offset"
+	first = total
+	db.Model(&User{}).Count(&total)
+	return users, first, total
+}
+
+func BadShown(db *gorm.DB, offset int, show func(*int64)) (users []User) {
+	var total int64
+	show(&total)
+	db.Model(&User{}).Offset(offset).Find(&users).Count(&total) // want "the count keeps the offset"
+	return users
 }
 
 func GoodOld(db *old.DB, offset int) (users []User, total int64) {
