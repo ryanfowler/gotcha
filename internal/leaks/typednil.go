@@ -436,7 +436,7 @@ func (c *checker) checkTypedNils() {
 				if !ok || !isError(boxed.Type()) || !isErrorPointer(boxed.X.Type()) || unreachableBlock(b) {
 					continue
 				}
-				use := comparedWithNil(fn, boxed, nil)
+				use := comparedWithNil(fn, boxed, map[ssa.Value]bool{})
 				if use == nil || followsFailure(boxed) {
 					continue
 				}
@@ -465,11 +465,12 @@ func followsFailure(at ssa.Instruction) bool {
 }
 
 // comparedWithNil returns the instruction that returns err from fn, or compares it with nil. It
-// returns nil if there is none.
-func comparedWithNil(fn *ssa.Function, err ssa.Value, seen []ssa.Value) ssa.Instruction {
-	if slices.Contains(seen, err) {
+// returns nil if there is none. seen holds the values that the search already visited.
+func comparedWithNil(fn *ssa.Function, err ssa.Value, seen map[ssa.Value]bool) ssa.Instruction {
+	if seen[err] {
 		return nil
 	}
+	seen[err] = true
 	for _, ref := range *err.Referrers() {
 		switch x := ref.(type) {
 		case *ssa.Return:
@@ -479,7 +480,7 @@ func comparedWithNil(fn *ssa.Function, err ssa.Value, seen []ssa.Value) ssa.Inst
 				return x
 			}
 		case *ssa.Phi:
-			if use := comparedWithNil(fn, x, append(seen, err)); use != nil {
+			if use := comparedWithNil(fn, x, seen); use != nil {
 				return use
 			}
 		case *ssa.Store:
