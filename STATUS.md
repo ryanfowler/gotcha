@@ -979,7 +979,7 @@ Forty-five more rules now also run by default:
 - `reused-buffer`: code sends a slice of a read buffer to a channel, adds it to a list, or gives it to a goroutine, and
   then reads again into the same buffer. The method `Bytes` of a `bufio.Scanner` gives such a slice too. The corpus has 1
   real defect: `TailFile` of moby keeps each line, but the scanner uses the memory again. A search of
-  public code then gave 40 findings in 35 projects, all real, such as conduit, mittnite, circonus-agent, and httpdump.
+  public code then gave 61 findings in 55 projects, all real, such as conduit, mittnite, circonus-agent, and httpdump.
   Almost all of them send `scanner.Bytes()` to a channel. The rule ignores a scanner whose split function copies
   each token.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
@@ -1180,6 +1180,8 @@ These rules of this work are opt-in:
   projects it has 2 findings that are real defects (cloudsword, admiral). 2 findings in oneshot
   were in correct code, and the pattern got a correction. A loop that stops at the end of the data (WeatherInfos) was also correct code. The
   rule no longer reports an error from a function that reads the next part of some data.
+- `unhashed-data`: code gives the data to `Sum`, and no code writes data to the hash: `sha256.New().Sum(data)`. The
+  result is the data and then the hash of nothing. The reviewed projects have no finding.
 - `chained-context`: a loop makes the context of each iteration from the context of the previous one:
   `ctx, cancel = context.WithTimeout(ctx, d)`. The first deadline then applies to all iterations, and the first
   `cancel` stops all of them. The reviewed projects have no finding, so the rule needs more evidence.
