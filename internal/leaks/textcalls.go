@@ -2,6 +2,7 @@ package leaks
 
 import (
 	"go/constant"
+	"go/types"
 	"regexp"
 	"slices"
 	"strings"
@@ -78,13 +79,26 @@ func (c *checker) checkUselessCounts() {
 				continue
 			}
 			limit, ok := call.Call.Args[len(call.Call.Args)-1].(*ssa.Const)
-			if !ok || limit.Value == nil || limit.Value.Kind() != constant.Int || limit.Int64() < 0 || limit.Int64() > useless.limit {
+			if !ok || limit.Value == nil || limit.Value.Kind() != constant.Int || limit.Int64() < 0 || limit.Int64() > useless.limit || isOnlyPrinted(call) {
 				return
 			}
 			c.emit(fn, report.RuleUselessCount, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
 				calleeOf(&call.Call).Name()+" with a limit of "+limit.Value.String()+" is useless", useless.effect,
 				[]report.Evidence{{Pos: call.Pos(), Label: "the limit is too small here", Kind: report.StepConflict}})
 		}
+	})
+}
+
+// isOnlyPrinted reports whether the code only gives the complete list from call to a function such as fmt.Println. A
+// lesson does this to show the effect of the limit.
+func isOnlyPrinted(call *ssa.Call) bool {
+	if _, ok := call.Type().Underlying().(*types.Slice); !ok {
+		return false
+	}
+	refs := *call.Referrers()
+	return len(refs) > 0 && !slices.ContainsFunc(refs, func(ref ssa.Instruction) bool {
+		_, ok := ref.(*ssa.MakeInterface)
+		return !ok
 	})
 }
 

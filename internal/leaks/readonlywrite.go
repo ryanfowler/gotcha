@@ -1,0 +1,85 @@
+package leaks
+
+import (
+	"go/constant"
+	"os"
+	"regexp"
+	"slices"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+var (
+	// writesFile matches the methods of os.File that need a file which is open for writing.
+	writesFile = regexp.MustCompile(`^(Write|WriteString|WriteAt|ReadFrom|Truncate)$`)
+	// writesToFirst matches the functions that write to their first argument, or make a writer for it.
+	writesToFirst = regexp.MustCompile(`^fmt\.Fprint(f|ln)?$|^io\.(Copy|CopyN|CopyBuffer|WriteString)$|^log\.(SetOutput|New)$|^(bufio|compress/\w+|archive/\w+|encoding/csv|text/tabwriter)\.NewWriter(Size|Level)?$|^encoding/(json|xml|gob)\.NewEncoder$`)
+)
+
+// checkReadOnlyWrites reports the writes to a file that is open only for reading:
+//
+//	f, err := os.OpenFile(name, os.O_CREATE|os.O_APPEND, 0o644) // without os.O_WRONLY
+//	f.WriteString(line) // always fails
+func (c *checker) checkReadOnlyWrites() {
+	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
+		if name != "os.Open" && !(name == "os.OpenFile" && isReadOnly(call.Call.Args[1])) {
+			return
+		}
+		for _, ref := range *call.Referrers() {
+			file, ok := ref.(*ssa.Extract)
+			if !ok || file.Index != 0 {
+				continue
+			}
+			if write := writeTo(file); write != nil {
+				advice := "os.Open opens the file only for reading; use os.OpenFile with os.O_WRONLY"
+				if name == "os.OpenFile" {
+					advice = "the flags do not have os.O_WRONLY or os.O_RDWR, so the file is open only for reading; add os.O_WRONLY"
+				}
+				c.emit(fn, report.RuleWriteToReadOnlyFile, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+					"the file is not open for writing",
+					"the code writes to the file at "+c.at(write.Pos())+", but each write fails, because "+advice,
+					[]report.Evidence{
+						{Pos: call.Pos(), Label: "this call opens the file only for reading"},
+						{Pos: write.Pos(), Label: "the code writes to the file", Kind: report.StepConflict},
+					})
+			}
+		}
+	})
+}
+
+// isReadOnly reports whether the constant flags of os.OpenFile permit only reads.
+func isReadOnly(flags ssa.Value) bool {
+	k, ok := flags.(*ssa.Const)
+	if !ok || k.Value == nil {
+		return false
+	}
+	value, ok := constant.Int64Val(k.Value)
+	return ok && int(value)&(os.O_WRONLY|os.O_RDWR) == 0 // the same values on all systems
+}
+
+// writeTo returns the first call that writes to file, or nil.
+func writeTo(file ssa.Value) ssa.Instruction {
+	uses := usesOfObject(file)
+	for _, use := range uses {
+		if boxed, ok := use.(*ssa.MakeInterface); ok {
+			uses = append(uses, usesOfObject(boxed)...)
+		}
+	}
+	i := slices.IndexFunc(uses, func(use ssa.Instruction) bool {
+		call, ok := use.(ssa.CallInstruction)
+		if !ok || calleeOf(call.Common()) == nil {
+			return false
+		}
+		if name, on := methodCall(call.Common()); on != nil {
+			return writesFile.MatchString(name) && engine.Origin(on) == file
+		}
+		return writesToFirst.MatchString(calleeOf(call.Common()).FullName()) && madeFrom(call.Common().Args[0]) == file
+	})
+	if i < 0 {
+		return nil
+	}
+	return uses[i]
+}

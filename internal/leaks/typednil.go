@@ -204,9 +204,37 @@ func (n nilErrors) calls(call *ssa.Call) bool {
 			return false
 		}
 	}
+	if examinesReceiver(call) {
+		return false
+	}
 	return !slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
 		return (isError(arg.Type()) || isErrorPointer(arg.Type())) && !isUnexamined(arg, call)
 	})
+}
+
+// examinesReceiver reports whether call runs only for one result of a different method of the same object, which can show
+// that there is an error:
+//
+//	if result.HasErrors() {
+//		return result.Errors()
+//	}
+func examinesReceiver(call *ssa.Call) bool {
+	_, on := methodCall(&call.Call)
+	if on == nil {
+		return false
+	}
+	found := false
+	engine.Conditions(call, func(branch *ssa.If, holds bool) {
+		cond := branch.Cond
+		if not, ok := cond.(*ssa.UnOp); ok && not.Op == token.NOT {
+			cond = not.X
+		}
+		if test, ok := cond.(*ssa.Call); ok {
+			_, object := methodCall(&test.Call)
+			found = found || object == on
+		}
+	})
+	return found
 }
 
 // addsEachPart reports whether each iteration of a loop gives v a value that is not nil, and the loop has at least one
@@ -355,7 +383,7 @@ func (c *checker) checkTypedNils() {
 					continue
 				}
 				use := comparedWithNil(fn, boxed, nil)
-				if use == nil {
+				if use == nil || followsFailure(boxed) {
 					continue
 				}
 				if from := c.nilErrors.source(boxed.X, boxed, map[ssa.Value]bool{}); from != nil {
@@ -364,6 +392,22 @@ func (c *checker) checkTypedNils() {
 			}
 		}
 	}
+}
+
+// followsFailure reports whether at runs only if a different error is not nil. The caller must then see a failure:
+//
+//	if err != nil {
+//		var list ValidationErrors
+//		...
+//		return list
+//	}
+func followsFailure(at ssa.Instruction) bool {
+	found := false
+	engine.Conditions(at, func(branch *ssa.If, holds bool) {
+		compare, ok := branch.Cond.(*ssa.BinOp)
+		found = found || ok && isError(compare.X.Type()) && isNilConst(compare.Y) && holds == (compare.Op == token.NEQ)
+	})
+	return found
 }
 
 // comparedWithNil returns the instruction that returns err from fn, or compares it with nil. It
