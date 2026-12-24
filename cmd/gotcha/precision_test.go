@@ -23,7 +23,7 @@ const precisionLedger = "testdata/precision.json"
 const optInPrecisionLedger = "testdata/precision_optin.json"
 
 // optInRules are the opt-in race and lock rules tracked separately from defaults.
-const optInRules = "protected-data,mixed-atomic-access,unlocked-access-outlier,lock-order-inversion,lazy-init-race,pool-put-after-failed-request,write-through-shallow-copy,append-to-package-slice,lost-map-entry,unlocked-conn-write,shadowed-error,unclosed-pipe,unhashed-data,chained-context,range-variable-change,stuck-flag,unreleased-slot,nil-map-write,failed-retry,wrapped-error-test,duration-product,unchecked-search,inverted-guard,always-true-check,command-with-arguments,other-slice-sort,copy-to-empty,atomic-check-then-set,typed-nil-error"
+const optInRules = "protected-data,mixed-atomic-access,unlocked-access-outlier,lock-order-inversion,lazy-init-race,pool-put-after-failed-request,write-through-shallow-copy,append-to-package-slice,lost-map-entry,unlocked-conn-write,shadowed-error,unclosed-pipe,lost-buffer,endless-marshal,unparsed-flag,useless-recover,unhashed-data,chained-context,range-variable-change,stuck-flag,unreleased-slot,nil-map-write,failed-retry,wrapped-error-test,duration-product,unchecked-search,inverted-guard,always-true-check,command-with-arguments,other-slice-sort,copy-to-empty,atomic-check-then-set,typed-nil-error"
 
 // ledger maps the name of a module to its reviewed findings.
 type ledger map[string]*ledgerModule

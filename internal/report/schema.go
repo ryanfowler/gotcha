@@ -82,6 +82,10 @@ const (
 	RuleUnclosedPipe         = "unclosed-pipe"
 	RuleDrainedReader        = "drained-reader"
 	RuleWaitBeforeReceive    = "wait-before-receive"
+	RuleLostBuffer           = "lost-buffer"
+	RuleEndlessMarshal       = "endless-marshal"
+	RuleUnparsedFlag         = "unparsed-flag"
+	RuleUselessRecover       = "useless-recover"
 	RuleUnhashedData         = "unhashed-data"
 	RuleChainedContext       = "chained-context"
 	RuleSwappedArguments     = "swapped-arguments"
@@ -462,6 +466,18 @@ var Rules = []RuleInfo{
 	{RuleUnhashedData, ModuleLeaks, SeverityError,
 		"Data that the hash does not contain",
 		"The method Sum of a hash does not hash its argument. It appends the hash of the data that Write got to the argument. Here no code calls Write, so the result is the argument itself, and then the hash of no data. The hash part is thus the same for all inputs, and the data is readable in the result. A check that compares only this part accepts each input. Call Write with the data and then Sum(nil), or use a function such as sha256.Sum256.", OnRequest},
+	{RuleUselessRecover, ModuleLeaks, SeverityError,
+		"A recover that never stops a panic",
+		"The function recover stops a panic only if a deferred function calls it directly. It gives nil if the defer statement runs recover itself, as in defer recover(), if a deferred function calls a helper that calls recover, or if the code does not defer the function at all. The panic then continues and ends the program. Defer the function that calls recover, as in defer handlePanic().", OnRequest},
+	{RuleUnparsedFlag, ModuleLeaks, SeverityError,
+		"A flag that always has its default value",
+		"The functions of the package flag give a pointer, and flag.Parse stores the values from the command line behind it. Here the code reads the value before flag.Parse, for example because it dereferences the result directly, as in *flag.Int(...). It always gets the default value, and the option on the command line has no effect. Keep the pointer, and read the value after flag.Parse.", OnRequest},
+	{RuleEndlessMarshal, ModuleLeaks, SeverityError,
+		"A method that calls itself without end",
+		"An encoder calls the method of a type, such as MarshalJSON, if the type has one. Here this method gives its own receiver, or a structure that embeds the receiver, back to the encoder. The encoder then calls the same method again, and the program ends with a stack overflow, which recover cannot stop. Convert the receiver to a type without methods, as in type plain T; json.Marshal(plain(t)).", OnRequest},
+	{RuleLostBuffer, ModuleLeaks, SeverityError,
+		"A buffered reader that loses data",
+		"A bufio.Reader or bufio.Scanner reads as much data as it can get, and keeps the part that the code does not use yet. Here a loop makes a new one for each read of the same stream. The data in the buffer of the old one is then lost, so the program misses lines if they arrive together. Make the reader one time, before the loop.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},
