@@ -82,6 +82,10 @@ const (
 	RuleUnclosedPipe         = "unclosed-pipe"
 	RuleDrainedReader        = "drained-reader"
 	RuleWaitBeforeReceive    = "wait-before-receive"
+	RuleIgnoredTagOption     = "ignored-tag-option"
+	RuleErrorAsJSON          = "error-as-json"
+	RuleRecursiveGlob        = "recursive-glob"
+	RuleUntrimmedLine        = "untrimmed-line"
 	RuleWrongLetterCase      = "wrong-letter-case"
 	RuleWriteToReadOnlyFile  = "write-to-read-only-file"
 	RuleRefusedCommand       = "refused-command"
@@ -514,6 +518,18 @@ var Rules = []RuleInfo{
 	{RuleWrongLetterCase, ModuleLeaks, SeverityError,
 		"A text that never matches because of its letter case",
 		"The result of strings.ToLower has no upper-case letters, so it is never equal to a text such as Admin, and never contains it. In the same way, the keys of http.Header have the canonical form X-Request-Id, and the keys of the metadata of gRPC have lower-case letters. A lookup with a different letter case finds nothing. Change the letter case of the constant, or use the method Get.", OnRequest},
+	{RuleUntrimmedLine, ModuleLeaks, SeverityError,
+		"A line that the code uses with its newline",
+		"The text from ReadString has the delimiter at its end. Thus a line from ReadString('\\n') is not equal to a text without a newline, strconv.Atoi always refuses it, and os.Open does not find the file. Remove the newline with strings.TrimSpace first, or use a bufio.Scanner, whose lines have no newline.", OnRequest},
+	{RuleRecursiveGlob, ModuleLeaks, SeverityError,
+		"A pattern with ** that does not search all folders",
+		"The patterns of filepath.Glob, filepath.Match, path.Match, and fs.Glob have no element for all levels of folders. Two stars have the same meaning as one star, so the pattern matches only one level: src/**/*.go finds src/a/b.go, but not src/b.go or src/a/b/c.go. Use filepath.WalkDir, or a package that supports two stars.", OnRequest},
+	{RuleErrorAsJSON, ModuleLeaks, SeverityError,
+		"An error value in JSON loses its message",
+		"The encoding/json package writes only the exported fields of a value. The errors of errors.New and fmt.Errorf have no exported fields, so their JSON is {}. The client then sees that a failure occurred, but not which one. Write err.Error() instead.", OnRequest},
+	{RuleIgnoredTagOption, ModuleLeaks, SeverityError,
+		"A struct tag with an option that has no effect",
+		"The encoder compares each option of a struct tag exactly. A space before the option, or a letter that is wrong, makes a different option, which the encoder ignores. Without the comma, the option becomes a part of the name. Write the tag without spaces, as in json:\"name,omitempty\".", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},

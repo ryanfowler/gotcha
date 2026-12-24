@@ -695,6 +695,7 @@ func Bad(ctx context.Context, db *sql.DB, name string, age int, ids []int) error
 }
 
 func Good(db *sql.DB, name string, age int, args []any) {
+	db.Exec("insertUser", name, age) // the name of a prepared statement
 	db.Exec("INSERT INTO users (name, age) VALUES (?, ?)", args...)
 	db.Exec("INSERT INTO users (name, age) VALUES (?, ?), (?, ?)", name, age, name, age)
 	db.Exec("INSERT INTO `+"`users`"+` (\"name\", at, f) VALUES (?, now(), max(1, 2)) -- why?", name)
@@ -1188,4 +1189,232 @@ func Good(ctx context.Context) []string {
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleWrongLetterCase: true}})
 	analysistest.Run(t, dir, diagOnly(a), "p")
+}
+
+func TestUntrimmedLine(t *testing.T) {
+	runRule(t, report.RuleUntrimmedLine, `package p
+
+import (
+	"bufio"
+	"errors"
+	"io"
+	"os"
+	"strconv"
+	"strings"
+)
+
+func Bad(r *bufio.Reader) (int, error) {
+	line, err := r.ReadString('\n')
+	if err != nil {
+		return 0, err
+	}
+	if line == "exit" { // want "the text that ReadString gives at p.go:13 has \"..\" at its end, so it is never equal to \"exit\"; use strings.TrimSpace first"
+		return 0, nil
+	}
+	switch strings.ToLower(line) {
+	case "yes": // want "it is never equal to \"yes\""
+		return 1, nil
+	}
+	os.ReadFile(line)        // want "it is not the path of the file"
+	return strconv.Atoi(line) // want "Atoi always refuses it"
+}
+
+func BadLoop(r *bufio.Reader) {
+	for {
+		text, _ := r.ReadString(';')
+		if text == "quit" { // want "has \";\" at its end"
+			return
+		}
+	}
+}
+
+func BadStop(r *bufio.Reader) bool {
+	for {
+		line, err := r.ReadString('\n')
+		if err == io.EOF {
+			return false
+		}
+		if line == "quit" { // want "never equal"
+			return true
+		}
+	}
+}
+
+func GoodLastLine(r *bufio.Reader) (int, error) {
+	line, err := r.ReadString('\n')
+	if err != nil && err != io.EOF {
+		return 0, err
+	}
+	return strconv.Atoi(line)
+}
+
+func GoodLastWord(r *bufio.Reader) bool {
+	for {
+		line, err := r.ReadString('\n')
+		if errors.Is(err, io.EOF) {
+			return line == "quit"
+		}
+	}
+}
+
+func Good(r *bufio.Reader) (int, error) {
+	line, err := r.ReadString('\n')
+	if err != nil || line == "" || line == "\n" || line == "exit\n" {
+		return 0, err
+	}
+	if line == "quit" || line == "quit\r\n" {
+		return 0, nil
+	}
+	line = strings.TrimSpace(line)
+	if line == "stop" {
+		return 0, nil
+	}
+	return strconv.Atoi(line)
+}
+`)
+}
+
+func TestRecursiveGlob(t *testing.T) {
+	runRule(t, report.RuleRecursiveGlob, `package p
+
+import (
+	"io/fs"
+	"path/filepath"
+)
+
+func Bad(dir string, files fs.FS) {
+	filepath.Glob("src/**/*.go")                     // want "Glob gives .. the same meaning as ., so the pattern finds only the files in folders of one level"
+	filepath.Glob(dir + "/**/*.go")                  // want "Glob gives"
+	filepath.Glob(filepath.Join(dir, "**", "*.go"))  // want "Glob gives"
+	fs.Glob(files, "**/*.tmpl")                      // want "Glob gives"
+}
+
+func Good(dir string) {
+	filepath.Glob("src/*/*.go")
+	filepath.Glob(filepath.Join(dir, "*.go"))
+	filepath.Glob("a**b")
+}
+`)
+}
+
+func TestIgnoredTagOption(t *testing.T) {
+	runRule(t, report.RuleIgnoredTagOption, `package p
+
+type Bad struct {
+	ID   int
+	Name string `+"`json:\"name, omitempty\"`"+` // want "the option . omitempty. in the tag json:.name, omitempty. is not .omitempty., so it has no effect; 2 fields"
+	Age  int    `+"`json:\"age,omitemtpy\"`"+`
+}
+
+type BadName struct {
+	Name string `+"`json:\"omitempty\"`"+` // want "has no comma, so .omitempty. is the name of the field"
+}
+
+type BadComma struct {
+	Name string `+"`bson:\"name omitempty\"`"+` // want "has no comma before"
+}
+
+func inner() any {
+	return struct {
+		Name string `+"`json:\"name,OmitEmpty\"`"+` // want "OmitEmpty"
+	}{}
+}
+
+type Good struct {
+	Embedded `+"`json:\",inline\"`"+`
+	Name  string `+"`json:\"name,omitempty\" bson:\",omitempty\" yaml:\"name,flow\" xml:\"name,attr\"`"+`
+	Count int    `+"`json:\"count,string,omitempty\"`"+`
+	Other string `+"`json:\"-,\"`"+`
+	small string `+"`json:\"small, omitempty\"`"+`
+}
+
+type Embedded struct{}
+`)
+}
+
+func TestErrorAsJSON(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"github.com/gin-gonic/gin/gin.go": `package gin
+
+type H map[string]any
+
+type Context struct{}
+
+func (c *Context) JSON(code int, v any) {}
+
+func (c *Context) ShouldBindJSON(v any) error { return nil }
+`,
+		"p/p.go": `package p
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+
+	"github.com/gin-gonic/gin"
+)
+
+type Reply struct {
+	Err   error
+	Inner error ` + "`json:\"-\"`" + `
+	Text  string
+}
+
+func Bad(c *gin.Context, w io.Writer) {
+	if err := c.ShouldBindJSON(nil); err != nil {
+		c.JSON(400, gin.H{"error": err}) // want "the code writes an error value as JSON"
+		return
+	}
+	_, err := os.ReadFile("a")
+	if err != nil {
+		c.JSON(400, err)                                                 // want "writes an error value"
+		c.JSON(500, Reply{Err: err})                                     // want "writes an error value"
+		json.NewEncoder(w).Encode(&Reply{Err: err})                      // want "writes an error value"
+		json.NewEncoder(w).Encode(map[string]interface{}{"message": err}) // want "writes an error value"
+	}
+	json.Marshal(errors.New("a")) // want "writes an error value"
+}
+
+func Good(c *gin.Context, w io.Writer) {
+	_, err := os.ReadFile("a")
+	c.JSON(200, gin.H{"error": err}) // the error can be nil
+	if err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
+		c.JSON(400, Reply{Inner: err, Text: err.Error()})
+		return
+	}
+	c.JSON(200, gin.H{"error": err})
+}
+`,
+		"q/q.go": `package q
+
+import (
+	"encoding/json"
+	"os"
+)
+
+type Failure struct{ Text string }
+
+func (f *Failure) Error() string                { return f.Text }
+func (f *Failure) MarshalJSON() ([]byte, error) { return json.Marshal(f.Text) }
+
+func load() error { return &Failure{"a"} }
+
+func Good() {
+	if err := load(); err != nil {
+		json.Marshal(err)
+	}
+	if err := os.Remove("a"); err != nil {
+		json.Marshal(err) // want "writes an error value"
+	}
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleErrorAsJSON: true}})
+	analysistest.Run(t, dir, diagOnly(a), "p", "q")
 }
