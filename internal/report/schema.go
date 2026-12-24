@@ -707,7 +707,7 @@ var Rules = []RuleInfo{
 	{RuleEarlyEnv, ModuleLeaks, SeverityError,
 		"a package variable reads the environment before the program loads its file",
 		"Go initializes the package variables before it runs main, but main or init loads the file with the values, such as .env. The variable keeps the empty value, so a key for tokens can be empty.",
-		"Read the value after the load, for example in a function that main calls, or import github.com/joho/godotenv/autoload in the package that reads the value.", OnRequest},
+		"Read the value after the load, for example in a function that main calls, or import github.com/joho/godotenv/autoload in the package that reads the value.", ByDefault},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool.",
