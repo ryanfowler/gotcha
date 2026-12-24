@@ -29,7 +29,12 @@ type SigningMethodECDSA struct{}
 
 func (*SigningMethodECDSA) Alg() string { return "" }
 
+type SigningMethodEd25519 struct{}
+
+func (*SigningMethodEd25519) Alg() string { return "" }
+
 var (
+	SigningMethodEdDSA = &SigningMethodEd25519{}
 	SigningMethodHS256 = &SigningMethodHMAC{}
 	SigningMethodRS256 = &SigningMethodRSA{}
 	SigningMethodES256 = &SigningMethodECDSA{}
@@ -53,6 +58,7 @@ func ParseWithClaims(text string, claims Claims, key Keyfunc) (*Token, error) { 
 
 import (
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/rsa"
 	"errors"
 
@@ -68,6 +74,26 @@ func Bad(text string, named secret, key *rsa.PrivateKey, pub *rsa.PublicKey) {
 	token.SignedString(named)                                             // want "has the type p.secret"
 	jwt.NewWithClaims(jwt.SigningMethodRS256, nil).SignedString(*key)     // want "has the type crypto/rsa.PrivateKey"
 	jwt.NewWithClaims(jwt.SigningMethodRS256, nil).SignedString(pub)      // want "has the type .crypto/rsa.PublicKey"
+}
+
+func BadEdwards(text string, pub ed25519.PublicKey) {
+	jwt.NewWithClaims(jwt.SigningMethodEdDSA, nil).SignedString([]byte(text)) // want "has the type ..byte"
+	jwt.NewWithClaims(jwt.SigningMethodEdDSA, nil).SignedString(pub)          // want "has the type crypto/ed25519.PublicKey"
+}
+
+func GoodEdwards(key ed25519.PrivateKey) {
+	jwt.NewWithClaims(jwt.SigningMethodEdDSA, nil).SignedString(key)
+	jwt.NewWithClaims(jwt.SigningMethodEdDSA, nil).SignedString(&key)
+}
+
+func GoodGeneric[K ~[]byte](key K) {
+	jwt.NewWithClaims(jwt.SigningMethodHS256, nil).SignedString(key)
+}
+
+func GoodMethod(text string) {
+	token := jwt.NewWithClaims(jwt.SigningMethodRS256, nil)
+	token.Method = jwt.SigningMethodHS256
+	token.SignedString([]byte(text))
 }
 
 func Good(text string, key *rsa.PrivateKey, curve *ecdsa.PrivateKey, any any, method jwt.SigningMethod) {

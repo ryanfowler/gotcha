@@ -711,7 +711,7 @@ var Rules = []RuleInfo{
 		"Read the value after the load, for example in a function that main calls. For a .env file, the package that reads the value can import github.com/joho/godotenv/autoload instead.", ByDefault},
 	{RuleTokenKey, ModuleLeaks, SeverityError,
 		"The signing method of a token refuses this type of key",
-		"Each signing method of the package jwt accepts a key of only one type, but the parameter has the type any, so the compiler reports nothing. For example, ES256 needs a *ecdsa.PrivateKey, and HS256 needs a []byte and not a string. The call always gives an error.",
+		"Each signing method of the package jwt signs with a key of only one type, but the parameter has the type any, so the compiler reports nothing. For example, ES256 needs a *ecdsa.PrivateKey, and HS256 needs a []byte and not a string. The call always gives an error.",
 		"Use a key of the type that the method needs, or select a different signing method. For a secret text, use an HS method and convert the text to []byte.", ByDefault},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",

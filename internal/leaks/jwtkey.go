@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/types"
 	"regexp"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -11,7 +12,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// Each signing method of the package jwt accepts a key of only one type. The compiler cannot examine it, because the
+// Each signing method of the package jwt signs with a key of only one type. The compiler cannot examine it, because the
 // parameter has the type any:
 //
 //	jwt.NewWithClaims(jwt.SigningMethodES256, claims).SignedString([]byte(secret)) // always fails
@@ -20,7 +21,7 @@ var (
 	makesToken   = regexp.MustCompile(`^github\.com/(dgrijalva/jwt-go|golang-jwt/jwt)(/v\d+)?\.New(WithClaims)?$`)
 	signsToken   = regexp.MustCompile(`^\(\*github\.com/(dgrijalva/jwt-go|golang-jwt/jwt)(/v\d+)?\.Token\)\.SignedString$`)
 	parsesToken  = regexp.MustCompile(`^(\(\*)?github\.com/(dgrijalva/jwt-go|golang-jwt/jwt)(/v\d+)?\.(Parser\)\.)?Parse(WithClaims)?$`)
-	methodFamily = regexp.MustCompile(`\.SigningMethod(HMAC|RSA|RSAPSS|ECDSA)$`)
+	methodFamily = regexp.MustCompile(`\.SigningMethod(HMAC|RSA|RSAPSS|ECDSA|Ed25519)$`)
 )
 
 // signingKeys has the type of the key for each family of methods.
@@ -29,6 +30,8 @@ var signingKeys = map[string]string{
 	"RSA":    "*crypto/rsa.PrivateKey",
 	"RSAPSS": "*crypto/rsa.PrivateKey",
 	"ECDSA":  "*crypto/ecdsa.PrivateKey",
+	// Ed25519 accepts each crypto.Signer, so this type is only for the message.
+	"Ed25519": "crypto/ed25519.PrivateKey",
 }
 
 // checkTokenKeys reports the keys that the package jwt always refuses.
@@ -57,6 +60,9 @@ func (c *checker) checkSigningKey(fn *ssa.Function, call *ssa.Call) {
 	if family == nil {
 		return
 	}
+	if _, ok := types.Unalias(key.X.Type()).(*types.TypeParam); ok || changesMethod(made) || family[1] == "Ed25519" && hasMethod(key.X.Type(), "Sign") {
+		return
+	}
 	needs, has := signingKeys[family[1]], types.TypeString(types.Unalias(key.X.Type()), nil)
 	if types.Identical(key.X.Type(), types.NewSlice(types.Typ[types.Byte])) {
 		has = "[]byte" // []uint8 is a different name for the same type
@@ -70,6 +76,21 @@ func (c *checker) checkSigningKey(fn *ssa.Function, call *ssa.Call) {
 			{Pos: made.Pos(), Label: "the code selects the signing method here"},
 			{Pos: call.Pos(), Label: "the code gives a key of the type " + has + " here", Kind: report.StepConflict},
 		})
+}
+
+// changesMethod reports whether the code gives the field Method of token a new value.
+func changesMethod(token *ssa.Call) bool {
+	return slices.ContainsFunc(*token.Referrers(), func(ref ssa.Instruction) bool {
+		addr, ok := ref.(*ssa.FieldAddr)
+		if !ok {
+			return false
+		}
+		field, ok := engine.FieldVar(addr)
+		return ok && field.Name() == "Method" && slices.ContainsFunc(*addr.Referrers(), func(use ssa.Instruction) bool {
+			store, ok := use.(*ssa.Store)
+			return ok && store.Addr == addr
+		})
+	})
 }
 
 const tokenKeyTitle = "the signing method of a token refuses this type of key"
