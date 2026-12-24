@@ -1285,6 +1285,9 @@ These rules of this work are opt-in:
   The first version also reported a loop that sends one line to a command and reads one answer (etcd). On 90 unseen
   projects it had 32 findings in 26 projects, and almost all were questions on a terminal, which gives one line for each
   read. Both patterns got a correction, so the rule now has few findings.
+- `wildcard-credentials`: a CORS configuration allows each origin and also credentials. In gin projects of a code
+  search it has 56 findings in 55 projects, and all are correct. The rule stays opt-in, because most of these projects
+  send a token in the `Authorization` header. For them, the credentials header has no effect, and no request fails.
 - `refused-command`: an `exec.Cmd` runs a second time, or `Output` runs after the code set `Stdout`. The reviewed
   projects have no finding. On 84 projects of a code search it has 1 finding, a real defect (dce-go).
 - `untrimmed-line`: the code compares a line from `ReadString('\n')` with a text without a newline, or converts it to a
