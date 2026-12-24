@@ -35,38 +35,23 @@ var wrongLayouts = []struct {
 
 // checkTimeLayouts reports the constant time layouts that have a wrong element.
 func (c *checker) checkTimeLayouts() {
-	for _, fn := range c.prog.Funcs {
-		if c.skip(fn.Pos()) {
-			continue
+	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
+		i, ok := layoutUsers[name]
+		if !ok {
+			return
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				call, ok := instr.(*ssa.Call)
-				if !ok {
-					continue
-				}
-				callee := calleeOf(&call.Call)
-				if callee == nil {
-					continue
-				}
-				i, ok := layoutUsers[callee.FullName()]
-				if !ok {
-					continue
-				}
-				layout, ok := call.Call.Args[i].(*ssa.Const)
-				if !ok || layout.Value == nil {
-					continue
-				}
-				text := constant.StringVal(layout.Value)
-				for _, l := range wrongLayouts {
-					if l.wrong.MatchString(text) && (l.except == nil || !l.except.MatchString(text)) {
-						c.reportTimeLayout(fn, call, text, l.what)
-						break
-					}
-				}
+		layout, ok := call.Call.Args[i].(*ssa.Const)
+		if !ok || layout.Value == nil {
+			return
+		}
+		text := constant.StringVal(layout.Value)
+		for _, l := range wrongLayouts {
+			if l.wrong.MatchString(text) && (l.except == nil || !l.except.MatchString(text)) {
+				c.reportTimeLayout(fn, call, text, l.what)
+				return
 			}
 		}
-	}
+	})
 }
 
 func (c *checker) reportTimeLayout(fn *ssa.Function, call *ssa.Call, layout, what string) {

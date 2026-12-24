@@ -5,6 +5,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"slices"
 	"testing"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
@@ -110,6 +111,68 @@ func f[T any](param T, local Generic[T]) {
 	}
 	if n := testing.AllocsPerRun(10, func() { engine.TypeIs(pointer, "*time.Time") }); n > 0 {
 		t.Errorf("TypeIs allocates %v times", n)
+	}
+}
+
+// TestFuncIs compares FuncIs with the method FullName, which defines its result.
+func TestFuncIs(t *testing.T) {
+	const src = `package p
+
+type (
+	T              struct{}
+	Alias          = T
+	Generic[P any] struct{}
+	Doer           interface{ Do() }
+)
+
+func (T) Value()          {}
+func (*T) Pointer()       {}
+func (*Alias) Aliased()   {}
+func (*Generic[P]) Many() {}
+func Do()                 {}
+func Map[P any](P)        {}
+
+var _ interface{ Literal() }
+`
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "p.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := &types.Info{Defs: make(map[*ast.Ident]types.Object)}
+	if _, err := new(types.Config).Check("example.com/a.b/p", fset, []*ast.File{file}, info); err != nil {
+		t.Fatal(err)
+	}
+	failure := types.Universe.Lookup("error").Type().Underlying().(*types.Interface).Method(0)
+	funcs := []*types.Func{failure}
+	for _, obj := range info.Defs {
+		if fn, ok := obj.(*types.Func); ok {
+			funcs = append(funcs, fn)
+		}
+	}
+	names := []string{"", "Do", "p.Do", ".Do", "().Do", "(T).Value", "T.Value", "(example.com/a.b/p.T)Value",
+		"(example.com/a.b/p.T).Pointer", "(*example.com/a.b/p.T).Value", "(*example.com/a.b/p.T).", "example.com/a.b/p.T.Value"}
+	for _, fn := range funcs {
+		// FuncIs does not know a receiver with type parameters, or without a name.
+		if fn.Name() != "Many" && fn.Name() != "Literal" {
+			names = append(names, fn.FullName())
+		}
+	}
+	for _, fn := range funcs {
+		for _, name := range names {
+			if got, want := engine.FuncIs(fn, name), fn.FullName() == name; got != want {
+				t.Errorf("FuncIs(%s, %q) = %v, want %v", fn.FullName(), name, got, want)
+			}
+		}
+		if !slices.Contains(names, fn.FullName()) {
+			continue
+		}
+		if !engine.FuncIs(fn, "errors.Is", fn.FullName()) {
+			t.Errorf("FuncIs does not find %s after a different name", fn.FullName())
+		}
+	}
+	if engine.FuncIs(nil, names...) {
+		t.Error("FuncIs finds a name for a nil function")
 	}
 }
 

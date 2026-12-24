@@ -50,7 +50,7 @@ func (c *checker) checkLetterCases() {
 		if c.skip(fn.Pos()) {
 			continue
 		}
-		matches := caseMatches(fn)
+		matches := c.caseMatches(fn)
 		for _, m := range matches {
 			want := m.rule.convert(m.text)
 			// Code that also looks for the correct form has the right result.
@@ -99,7 +99,7 @@ func (m caseMatch) quote(text string) string {
 }
 
 // caseMatches returns the matches of fn.
-func caseMatches(fn *ssa.Function) (matches []caseMatch) {
+func (c *checker) caseMatches(fn *ssa.Function) (matches []caseMatch) {
 	add := func(at ssa.Instruction, in, text ssa.Value) {
 		k, ok := text.(*ssa.Const)
 		if !ok || k.Value == nil {
@@ -130,7 +130,7 @@ func caseMatches(fn *ssa.Function) (matches []caseMatch) {
 					}
 				}
 			case *ssa.Call:
-				if callee := calleeOf(&x.Call); callee != nil && looksFor.MatchString(callee.FullName()) {
+				if callee := calleeOf(&x.Call); callee != nil && looksFor.MatchString(c.fullName(callee)) {
 					add(x, x.Call.Args[0], x.Call.Args[1])
 				}
 			}

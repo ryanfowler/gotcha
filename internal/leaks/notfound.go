@@ -50,7 +50,7 @@ func (c *checker) checkImpossibleNotFound() {
 					}
 					err, target, result, equal = x.X, x.Y, x, x.Op == token.EQL
 				case *ssa.Call:
-					if callee := calleeOf(&x.Call); callee == nil || callee.FullName() != "errors.Is" {
+					if callee := calleeOf(&x.Call); !engine.FuncIs(callee, "errors.Is") {
 						continue
 					}
 					err, target, result = x.Call.Args[0], x.Call.Args[1], x

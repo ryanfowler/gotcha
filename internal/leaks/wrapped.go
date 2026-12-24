@@ -126,8 +126,8 @@ func alwaysWraps(err ssa.Value) token.Pos {
 		switch {
 		case maker == nil:
 			return token.NoPos
-		case maker.FullName() == "errors.New":
-		case maker.FullName() == "fmt.Errorf" || wrapsError.MatchString(maker.FullName()):
+		case engine.FuncIs(maker, "errors.New"):
+		case engine.FuncIs(maker, "fmt.Errorf") || wrapsError.MatchString(maker.FullName()):
 			wrap = made.Pos()
 		default:
 			return token.NoPos

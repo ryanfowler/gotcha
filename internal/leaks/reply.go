@@ -192,26 +192,26 @@ func (c *checker) replyOf(call *ssa.CallCommon) (reply, bool) {
 		return reply{}, false
 	}
 	args := call.Args
-	switch callee.FullName() {
-	case "net/http.Error":
+	switch {
+	case engine.FuncIs(callee, "net/http.Error"):
 		return reply{to: engine.Origin(args[0]), status: args[2], refuses: true, complete: true, certain: true}, true
-	case "net/http.NotFound":
+	case engine.FuncIs(callee, "net/http.NotFound"):
 		return reply{to: engine.Origin(args[0]), refuses: true, complete: true, certain: true}, true
-	case "net/http.Redirect":
+	case engine.FuncIs(callee, "net/http.Redirect"):
 		return reply{to: engine.Origin(args[0]), status: args[3], refuses: true, complete: true, certain: true}, true
-	case "net/http.ServeFile", "net/http.ServeContent", "net/http.ServeFileFS":
+	case engine.FuncIs(callee, "net/http.ServeFile", "net/http.ServeContent", "net/http.ServeFileFS"):
 		return reply{to: engine.Origin(args[0]), complete: true, certain: true}, true
-	case "fmt.Fprint", "fmt.Fprintf", "fmt.Fprintln", "io.WriteString":
+	case engine.FuncIs(callee, "fmt.Fprint", "fmt.Fprintf", "fmt.Fprintln", "io.WriteString"):
 		return bodyTo(args[0], true)
-	case "io.Copy":
+	case engine.FuncIs(callee, "io.Copy"):
 		return bodyTo(args[0], false) // there can be no data
-	case "(*encoding/json.Encoder).Encode":
-		if made, ok := engine.Origin(args[0]).(*ssa.Call); ok && calleeOf(&made.Call) != nil && calleeOf(&made.Call).FullName() == "encoding/json.NewEncoder" {
+	case engine.FuncIs(callee, "(*encoding/json.Encoder).Encode"):
+		if made, ok := engine.Origin(args[0]).(*ssa.Call); ok && engine.FuncIs(calleeOf(&made.Call), "encoding/json.NewEncoder") {
 			return bodyTo(made.Call.Args[0], true)
 		}
 		return reply{}, false
-	case "(*html/template.Template).Execute", "(*html/template.Template).ExecuteTemplate",
-		"(*text/template.Template).Execute", "(*text/template.Template).ExecuteTemplate":
+	case engine.FuncIs(callee, "(*html/template.Template).Execute", "(*html/template.Template).ExecuteTemplate",
+		"(*text/template.Template).Execute", "(*text/template.Template).ExecuteTemplate"):
 		return bodyTo(args[1], false) // the template can be empty
 	}
 	if recv := callee.Signature().Recv(); recv != nil && (isGinContext(recv.Type()) || isEchoContext(recv.Type())) {

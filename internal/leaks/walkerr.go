@@ -27,32 +27,17 @@ var walks = map[string]int{
 
 // checkWalkErrors reports the functions for filepath.Walk that use the file information before a check of the error.
 func (c *checker) checkWalkErrors() {
-	for _, fn := range c.prog.Funcs {
-		if c.skip(fn.Pos()) || helpsTest(fn) {
-			continue
+	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
+		top, ok := walks[name]
+		if !ok || top+1 >= len(call.Call.Args) || unreachableBlock(call.Block()) || helpsTest(fn) || c.existsAlready(call, call.Call.Args[top]) {
+			return
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				call, ok := instr.(*ssa.Call)
-				if !ok || unreachableBlock(b) {
-					continue
-				}
-				callee := calleeOf(&call.Call)
-				if callee == nil {
-					continue
-				}
-				top, ok := walks[callee.FullName()]
-				if !ok || top+1 >= len(call.Call.Args) || c.existsAlready(call, call.Call.Args[top]) {
-					continue
-				}
-				if visit := literalOf(call.Call.Args[top+1]); visit != nil && len(visit.Params) >= 3 && len(visit.Blocks) > 0 {
-					if use := useBeforeCheck(visit); use.IsValid() {
-						c.reportWalkError(visit, call, callee.Name(), use)
-					}
-				}
+		if visit := literalOf(call.Call.Args[top+1]); visit != nil && len(visit.Params) >= 3 && len(visit.Blocks) > 0 {
+			if use := useBeforeCheck(visit); use.IsValid() {
+				c.reportWalkError(visit, call, calleeOf(&call.Call).Name(), use)
 			}
 		}
-	}
+	})
 }
 
 // literalOf returns the function that v is, or nil if it is not known.

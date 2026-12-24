@@ -102,18 +102,42 @@ func isOnlyPrinted(call *ssa.Call) bool {
 	})
 }
 
+// A namedCall is a call of a function or method that the code calls by name.
+type namedCall struct {
+	in   *ssa.Function
+	call *ssa.Call
+	name string // the full name of the callee
+}
+
 // eachNamedCall calls visit for each call of a function or method that the code calls by name.
 func (c *checker) eachNamedCall(visit func(fn *ssa.Function, call *ssa.Call, name string)) {
-	for _, fn := range c.prog.Funcs {
-		if c.skip(fn.Pos()) {
-			continue
-		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				if call, ok := instr.(*ssa.Call); ok && calleeOf(&call.Call) != nil {
-					visit(fn, call, calleeOf(&call.Call).FullName())
+	if c.namedCalls == nil {
+		c.namedCalls = []namedCall{} // not nil, also without calls
+		for _, fn := range c.prog.Funcs {
+			if c.skip(fn.Pos()) {
+				continue
+			}
+			for _, b := range fn.Blocks {
+				for _, instr := range b.Instrs {
+					if call, ok := instr.(*ssa.Call); ok && calleeOf(&call.Call) != nil {
+						c.namedCalls = append(c.namedCalls, namedCall{fn, call, c.fullName(calleeOf(&call.Call))})
+					}
 				}
 			}
 		}
 	}
+	for _, x := range c.namedCalls {
+		visit(x.in, x.call, x.name)
+	}
+}
+
+// fullName is like fn.FullName, but builds the text only once for each function. To compare the name with
+// constant names, use engine.FuncIs, which does not need the text.
+func (c *checker) fullName(fn *types.Func) string {
+	name, ok := c.fullNames[fn]
+	if !ok {
+		name = fn.FullName()
+		c.fullNames[fn] = name
+	}
+	return name
 }

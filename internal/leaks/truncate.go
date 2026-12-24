@@ -367,7 +367,7 @@ func mentionsExist(fn *ssa.Function) bool {
 		for _, instr := range b.Instrs {
 			switch x := instr.(type) {
 			case *ssa.Call:
-				if callee := calleeOf(&x.Call); callee != nil && callee.FullName() == "os.IsExist" {
+				if callee := calleeOf(&x.Call); engine.FuncIs(callee, "os.IsExist") {
 					return true
 				}
 			case *ssa.UnOp:

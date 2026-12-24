@@ -44,7 +44,7 @@ func (c *checker) checkLocalTimeAsUTC() {
 		case "time.Parse":
 			layout, ok := stringConst(call.Call.Args[0])
 			text, isCall := engine.Origin(call.Call.Args[1]).(*ssa.Call)
-			if !ok || !isCall || zoneElement.MatchString(layout) || calleeOf(&text.Call) == nil || calleeOf(&text.Call).FullName() != "(time.Time).Format" {
+			if !ok || !isCall || zoneElement.MatchString(layout) || !engine.FuncIs(calleeOf(&text.Call), "(time.Time).Format") {
 				return
 			}
 			if made := localTimeMaker(text.Call.Args[0]); made != nil && usesInstant(call) {
@@ -180,7 +180,7 @@ func (c *checker) setsLocalZone() bool {
 				variable, ok := x.Addr.(*ssa.Global)
 				return ok && variable.String() == "time.Local"
 			case *ssa.Call:
-				if callee := calleeOf(&x.Call); callee != nil && callee.FullName() == "os.Setenv" {
+				if callee := calleeOf(&x.Call); engine.FuncIs(callee, "os.Setenv") {
 					key, _ := stringConst(x.Call.Args[0])
 					return key == "TZ"
 				}

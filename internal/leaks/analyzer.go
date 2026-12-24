@@ -595,16 +595,19 @@ type checker struct {
 	replies       map[*ssa.Function]reply   // see helperReply
 	initialValues map[*ssa.Global]ssa.Value // see initialValue
 	changedFlags  map[*ssa.Call]bool        // see changesFlag
+	fullNames     map[*types.Func]string    // see fullName
+	namedCalls    []namedCall               // see eachNamedCall
 	findings      []report.Finding
 }
 
 func newChecker(pass *analysis.Pass, cfg Config) *checker {
 	return &checker{
-		pass:     pass,
-		cfg:      cfg,
-		prog:     pass.ResultOf[engine.Analyzer].(*engine.Program),
-		reported: make(map[token.Pos]bool),
-		helpers:  make(helpers),
+		pass:      pass,
+		cfg:       cfg,
+		prog:      pass.ResultOf[engine.Analyzer].(*engine.Program),
+		reported:  make(map[token.Pos]bool),
+		helpers:   make(helpers),
+		fullNames: make(map[*types.Func]string),
 	}
 }
 

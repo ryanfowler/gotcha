@@ -37,36 +37,24 @@ var argumentPairs = map[string][2]string{
 //
 //	parts := strings.Split(",", list) // must be strings.Split(list, ",")
 func (c *checker) checkSwappedArguments() {
-	for _, fn := range c.prog.Funcs {
-		if c.skip(fn.Pos()) {
-			continue
+	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
+		names, ok := argumentPairs[name]
+		if !ok || len(call.Call.Args) < 2 || unreachableBlock(call.Block()) {
+			return
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				call, ok := instr.(*ssa.Call)
-				if !ok || unreachableBlock(b) {
-					continue
-				}
-				callee := calleeOf(&call.Call)
-				if callee == nil || len(call.Call.Args) < 2 {
-					continue
-				}
-				names, ok := argumentPairs[callee.FullName()]
-				pair := call.Call.Args[len(call.Call.Args)-2:]
-				if callee.FullName() == "strings.SplitN" {
-					pair = call.Call.Args
-				}
-				if !ok || !isSwapped(callee.FullName(), pair[0], pair[1]) {
-					continue
-				}
-				c.emit(fn, report.RuleSwappedArguments, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
-					"the arguments of "+callee.Name()+" have the wrong order",
-					callee.FullName()+" expects first the "+names[0]+" and then the "+names[1]+
-						", but this call gives them in the opposite order; exchange the two arguments",
-					[]report.Evidence{{Pos: call.Pos(), Label: "this call gives first the " + names[1] + " and then the " + names[0], Kind: report.StepConflict}})
-			}
+		pair := call.Call.Args[len(call.Call.Args)-2:]
+		if name == "strings.SplitN" {
+			pair = call.Call.Args
 		}
-	}
+		if !isSwapped(name, pair[0], pair[1]) {
+			return
+		}
+		c.emit(fn, report.RuleSwappedArguments, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+			"the arguments of "+calleeOf(&call.Call).Name()+" have the wrong order",
+			name+" expects first the "+names[0]+" and then the "+names[1]+
+				", but this call gives them in the opposite order; exchange the two arguments",
+			[]report.Evidence{{Pos: call.Pos(), Label: "this call gives first the " + names[1] + " and then the " + names[0], Kind: report.StepConflict}})
+	})
 }
 
 // layoutText matches a layout of the package time, and patternText matches a regular expression or a file pattern that
