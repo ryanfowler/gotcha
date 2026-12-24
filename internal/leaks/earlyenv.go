@@ -29,25 +29,46 @@ import (
 //
 //	func main() {
 //		godotenv.Load()
+//	}
 //
 // Any code that possibly loads the values during the initialization makes the order uncertain, so the rule is then
-// silent.
+// silent. But a function init runs after the variables of its own package.
 
 var (
-	// loadsEnv and loadsViper match the functions that read a file.
-	loadsEnv   = regexp.MustCompile(`^github\.com/(joho/godotenv\.(Load|Overload)|subosito/gotenv\.(Load|OverLoad|MustLoad|MustOverLoad|Apply|OverApply))$`)
-	loadsViper = regexp.MustCompile(`^github\.com/spf13/viper\.(ReadInConfig|MergeInConfig|ReadConfig|MergeConfig)$`)
-	// preparesViper matches the other functions that give values to viper.
-	preparesViper = regexp.MustCompile(`^github\.com/spf13/viper\.(AutomaticEnv|BindEnv|BindPFlags?|BindFlagValues?|Set|SetDefault|AddRemoteProvider|ReadRemoteConfig|MergeConfigMap)$`)
-	readsViper    = regexp.MustCompile(`^github\.com/spf13/viper\.Get\w*$`)
 	// systemName matches the names that the system or the shell sets, and not a file of the program.
 	systemName = regexp.MustCompile(`^(HOME|PATH|USER|USERNAME|LOGNAME|PWD|SHELL|TERM|TMPDIR|TEMP|TMP|LANG|LC_\w+|HOSTNAME|APPDATA|LOCALAPPDATA|USERPROFILE|GOPATH|GOROOT|GOOS|GOARCH|CI|EDITOR|DISPLAY|NO_COLOR|XDG_\w+|KUBERNETES_\w+|AWS_LAMBDA_\w+)$`)
 )
 
+// envFuncs holds the functions that use the environment directly.
+var envFuncs = func() map[string]facts.EnvUse {
+	funcs := map[string]facts.EnvUse{
+		"os.Getenv":      {Reads: facts.EnvProcess},
+		"os.LookupEnv":   {Reads: facts.EnvProcess},
+		"syscall.Getenv": {Reads: facts.EnvProcess},
+		"os.Setenv":      {Prepares: facts.EnvProcess},
+	}
+	add := func(pkg string, use facts.EnvUse, names ...string) {
+		for _, name := range names {
+			funcs[pkg+"."+name] = use
+		}
+	}
+	const viper = "github.com/spf13/viper"
+	add("github.com/joho/godotenv", facts.EnvUse{Loads: facts.EnvProcess, Prepares: facts.EnvProcess}, "Load", "Overload")
+	add("github.com/subosito/gotenv", facts.EnvUse{Loads: facts.EnvProcess, Prepares: facts.EnvProcess},
+		"Load", "OverLoad", "MustLoad", "MustOverLoad", "Apply", "OverApply")
+	add(viper, facts.EnvUse{Loads: facts.EnvViper, Prepares: facts.EnvViper}, "ReadInConfig", "MergeInConfig", "ReadConfig", "MergeConfig")
+	add(viper, facts.EnvUse{Prepares: facts.EnvViper}, "AutomaticEnv", "BindEnv", "BindPFlag", "BindPFlags", "BindFlagValue", "BindFlagValues",
+		"Set", "SetDefault", "AddRemoteProvider", "ReadRemoteConfig", "MergeConfigMap")
+	add(viper, facts.EnvUse{Reads: facts.EnvViper}, "Get", "GetString", "GetBool", "GetInt", "GetInt32", "GetInt64", "GetUint", "GetUint16",
+		"GetUint32", "GetUint64", "GetFloat64", "GetTime", "GetDuration", "GetIntSlice", "GetStringSlice", "GetStringMap", "GetStringMapString",
+		"GetStringMapStringSlice", "GetSizeInBytes")
+	return funcs
+}()
+
 // envUses holds what the functions of a package do with the environment.
 type envUses struct {
 	pass  *analysis.Pass
-	known map[*ssa.Function]*facts.EnvUse
+	known map[*ssa.Function]facts.EnvUse // also has the functions of other packages that the package uses
 	early facts.EarlyEnv
 	own   []earlyRead     // the reads of the initializers of the package variables
 	first facts.EnvSource // the sources that these initializers, or the imports, can give values to
@@ -70,28 +91,30 @@ var EnvAnalyzer = &analysis.Analyzer{
 	ResultType: reflect.TypeFor[*envUses](),
 	Run: func(pass *analysis.Pass) (any, error) {
 		prog := pass.ResultOf[engine.Analyzer].(*engine.Program)
-		e := &envUses{pass: pass, known: map[*ssa.Function]*facts.EnvUse{}, deps: map[*types.Package]*facts.EarlyEnv{}}
+		e := &envUses{pass: pass, known: map[*ssa.Function]facts.EnvUse{}, deps: map[*types.Package]*facts.EarlyEnv{}}
 		for _, fact := range pass.AllPackageFacts() {
 			if early, ok := fact.Fact.(*facts.EarlyEnv); ok {
 				e.deps[fact.Package] = early
 			}
 		}
-		// A function can use one that comes later, so the search continues until it finds nothing new.
+		// A function can use one that comes later, so the search continues until it finds nothing new. It only adds to the
+		// results, so it ends.
 		for found := true; found; {
 			found = false
 			for _, fn := range prog.Funcs {
-				if use := e.examine(fn); use != (facts.EnvUse{}) && (e.known[fn] == nil || *e.known[fn] != use) {
-					e.known[fn], found = &use, true
+				if use := e.examine(fn, e.known[fn]); use != e.known[fn] {
+					e.known[fn], found = use, true
 				}
 			}
 		}
-		for fn, use := range e.known {
-			if obj, ok := fn.Object().(*types.Func); ok && obj.Origin() == obj {
-				pass.ExportObjectFact(obj, use)
+		for _, fn := range prog.Funcs {
+			if obj, ok := fn.Object().(*types.Func); ok && obj.Origin() == obj && e.known[fn] != (facts.EnvUse{}) {
+				use := e.known[fn]
+				pass.ExportObjectFact(obj, &use)
 			}
 		}
 		e.examineInit(prog)
-		if e.early.Prepares != 0 || len(e.early.Reads) > 0 {
+		if e.early.Prepares != 0 || len(e.early.Reads) > 0 || len(e.early.Changes) > 0 {
 			pass.ExportPackageFact(&e.early)
 		}
 		return e, nil
@@ -100,43 +123,27 @@ var EnvAnalyzer = &analysis.Analyzer{
 
 // useOf returns what fn does with the environment.
 func (e *envUses) useOf(fn *ssa.Function) facts.EnvUse {
-	if use := e.known[fn]; use != nil {
-		return *use
+	use, ok := e.known[fn]
+	if ok {
+		return use
 	}
-	obj, ok := fn.Object().(*types.Func)
-	if !ok || obj.Pkg() == nil {
-		return facts.EnvUse{}
-	}
-	switch name := obj.FullName(); {
-	case name == "os.Getenv", name == "os.LookupEnv", name == "syscall.Getenv":
-		return facts.EnvUse{Reads: facts.EnvProcess}
-	case loadsEnv.MatchString(name):
-		return facts.EnvUse{Loads: facts.EnvProcess, Prepares: facts.EnvProcess}
-	case name == "os.Setenv":
-		return facts.EnvUse{Prepares: facts.EnvProcess}
-	case loadsViper.MatchString(name):
-		return facts.EnvUse{Loads: facts.EnvViper, Prepares: facts.EnvViper}
-	case preparesViper.MatchString(name):
-		return facts.EnvUse{Prepares: facts.EnvViper}
-	case readsViper.MatchString(name):
-		return facts.EnvUse{Reads: facts.EnvViper}
-	}
-	var use facts.EnvUse
-	if obj.Pkg() != e.pass.Pkg {
-		e.pass.ImportObjectFact(obj.Origin(), &use)
+	if obj, ok := fn.Object().(*types.Func); ok && obj.Pkg() != nil && obj.Pkg() != e.pass.Pkg {
+		if use, ok = envFuncs[obj.FullName()]; !ok {
+			e.pass.ImportObjectFact(obj.Origin(), &use)
+		}
+		e.known[fn] = use
 	}
 	return use
 }
 
-// examine finds what the body of fn does. A function that fn only names, such as an argument of Do of a sync.Once, can
-// also run.
-func (e *envUses) examine(fn *ssa.Function) facts.EnvUse {
-	var use facts.EnvUse
+// examine adds to use what the body of fn does. A function that fn only names, such as an argument of Do of a sync.Once,
+// can also run. If fn gives more than one value to its caller, only the first one counts.
+func (e *envUses) examine(fn *ssa.Function, use facts.EnvUse) facts.EnvUse {
 	eachUsed(fn, func(at ssa.Instruction, used *ssa.Function) {
 		other := e.useOf(used)
 		use.Loads |= other.Loads
 		use.Prepares |= other.Prepares
-		if call, ok := at.(*ssa.Call); ok && other.Reads != 0 && call.Call.StaticCallee() == used && other.Param < len(call.Call.Args) {
+		if call, ok := at.(*ssa.Call); ok && use.Reads == 0 && other.Reads != 0 && call.Call.StaticCallee() == used && other.Param < len(call.Call.Args) {
 			if param, ok := call.Call.Args[other.Param].(*ssa.Parameter); ok {
 				use.Reads, use.Param = other.Reads, slices.Index(fn.Params, param)
 			}
@@ -179,7 +186,13 @@ func (e *envUses) examineInit(prog *engine.Program) {
 			e.first |= facts.EnvProcess
 		}
 	}
-	changed := changedGlobals(prog)
+	changed := e.changedGlobals(prog)
+	for global := range changed {
+		if global.Pkg != prog.SSA.Pkg {
+			e.early.Changes = append(e.early.Changes, global.Pkg.Pkg.Path()+"."+global.Name())
+		}
+	}
+	slices.Sort(e.early.Changes)
 	for _, read := range e.readsIn(initial, changed) {
 		e.own = append(e.own, read)
 		e.early.Reads = append(e.early.Reads, read.EarlyRead)
@@ -264,17 +277,20 @@ func storedGlobal(v ssa.Value, seen map[ssa.Value]bool) *ssa.Global {
 	return nil
 }
 
-// changedGlobals returns the package variables that a function can change after the initialization.
-func changedGlobals(prog *engine.Program) map[*ssa.Global]bool {
+// changedGlobals returns the package variables of the module that the package can change after the program loaded the file.
+func (e *envUses) changedGlobals(prog *engine.Program) map[*ssa.Global]bool {
+	// The functions init run before main. They can give a variable a different value too early, but not if one of them
+	// loads the file.
+	early := !slices.ContainsFunc(prog.Funcs, func(fn *ssa.Function) bool { return isInit(fn) && e.known[fn].Loads != 0 })
 	changed := map[*ssa.Global]bool{}
 	for _, fn := range prog.Funcs {
-		if isInit(fn) {
+		if early && isInit(fn) && e.pass.Pkg.Name() != "main" {
 			continue
 		}
 		anyInstr(fn, func(instr ssa.Instruction) bool {
 			var operands [10]*ssa.Value
 			for _, operand := range instr.Operands(operands[:0]) {
-				if global, ok := (*operand).(*ssa.Global); ok && !onlyReadsVar(instr) {
+				if global, ok := (*operand).(*ssa.Global); ok && !changed[global] && global.Pkg != nil && e.inModule(global.Pkg.Pkg) && !e.onlyReads(instr) {
 					changed[global] = true
 				}
 			}
@@ -284,13 +300,35 @@ func changedGlobals(prog *engine.Program) map[*ssa.Global]bool {
 	return changed
 }
 
-// onlyReadsVar reports whether use, which has the address of a variable, only reads the variable or a part of it.
-func onlyReadsVar(use ssa.Instruction) bool {
+// inModule reports whether pkg belongs to the module of the package, or can belong to it because the module is unknown.
+func (e *envUses) inModule(pkg *types.Package) bool {
+	return e.pass.Module == nil || e.pass.Module.Path == "" || pkg == e.pass.Pkg ||
+		pkg.Path() == e.pass.Module.Path || strings.HasPrefix(pkg.Path(), e.pass.Module.Path+"/")
+}
+
+// onlyReads reports whether use, which has the address of a variable or of a part of it, only reads the variable. If the
+// variable has a pointer to a type of the module, any other code that gets the pointer can change the value.
+func (e *envUses) onlyReads(use ssa.Instruction) bool {
+	readsAll := func(v ssa.Value) bool {
+		return !slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool { return !e.onlyReads(ref) })
+	}
 	switch x := use.(type) {
-	case *ssa.UnOp, *ssa.DebugRef:
+	case *ssa.DebugRef, *ssa.BinOp:
 		return true
-	case *ssa.FieldAddr, *ssa.IndexAddr:
-		return !slices.ContainsFunc(*x.(ssa.Value).Referrers(), func(ref ssa.Instruction) bool { return !onlyReadsVar(ref) })
+	case *ssa.FieldAddr:
+		return readsAll(x)
+	case *ssa.IndexAddr:
+		return readsAll(x)
+	case *ssa.UnOp:
+		ptr, ok := x.Type().Underlying().(*types.Pointer)
+		if !ok {
+			return true
+		}
+		named, ok := types.Unalias(ptr.Elem()).(*types.Named)
+		if ok && named.Obj().Pkg() != nil && !e.inModule(named.Obj().Pkg()) {
+			return true // such as a connection to a database, which does not read the environment again
+		}
+		return readsAll(x)
 	}
 	return false
 }
@@ -299,13 +337,15 @@ func onlyReadsVar(use ssa.Instruction) bool {
 func (c *checker) checkEarlyEnv() {
 	prepared := c.env.first // the sources that can have values before the variables of this package
 	var reads []facts.EarlyRead
-	unknown := c.pass.Module == nil || c.pass.Module.Path == "" // the packages have no known module
+	changes := slices.Clone(c.env.early.Changes)
 	for pkg, early := range c.env.deps {
 		prepared |= early.Prepares
-		if unknown || c.isOwnPackage(pkg) {
+		if c.env.inModule(pkg) {
 			reads = append(reads, early.Reads...)
+			changes = append(changes, early.Changes...)
 		}
 	}
+	reads = slices.DeleteFunc(reads, func(read facts.EarlyRead) bool { return slices.Contains(changes, read.Package+"."+read.Var) })
 	slices.SortStableFunc(reads, func(a, b facts.EarlyRead) int { return cmp.Compare(a.Package, b.Package) })
 	for _, fn := range c.prog.Funcs {
 		main := c.pass.Pkg.Name() == "main" && fn.Name() == "main" && fn.Parent() == nil

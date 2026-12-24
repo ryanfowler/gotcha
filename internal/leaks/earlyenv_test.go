@@ -197,3 +197,127 @@ func init() {
 `}, "config")
 	})
 }
+
+// TestEarlyEnvChanged has variables that get the value again after the load.
+func TestEarlyEnvChanged(t *testing.T) {
+	earlyEnv(t, map[string]string{
+		"settings/settings.go": `package settings
+
+import "os"
+
+type Settings struct{ Secret string }
+
+var Secret = os.Getenv("SECRET")
+
+var Pointer = &Settings{Secret: os.Getenv("SECRET")}
+
+var Value = Settings{Secret: os.Getenv("SECRET")}
+
+var Shared = &Settings{Secret: os.Getenv("SECRET")}
+
+func Setup() { Pointer.Secret = os.Getenv("SECRET") }
+
+func (s *Settings) Reload() { s.Secret = os.Getenv("SECRET") }
+
+func Get() *Settings { return Shared }
+`,
+		"boot/boot.go": `package boot
+
+import (
+	"os"
+
+	"github.com/joho/godotenv"
+	"settings"
+)
+
+func Run() {
+	godotenv.Load()
+	settings.Secret = os.Getenv("SECRET")
+	settings.Setup()
+	settings.Value.Reload()
+	settings.Get().Reload()
+}
+`,
+		"own/own.go": `package own
+
+import (
+	"os"
+
+	"github.com/joho/godotenv"
+)
+
+var key = os.Getenv("KEY")
+
+func init() {
+	godotenv.Load()
+	key = os.Getenv("KEY")
+}
+
+func Key() string { return key }
+`,
+		"app/main.go": `package main
+
+import (
+	"boot"
+	"settings"
+)
+
+func main() {
+	boot.Run()
+	println(settings.Secret, settings.Pointer.Secret, settings.Value.Secret)
+}
+`,
+	}, "own", "app")
+}
+
+// TestEarlyEnvDefault has a function init that only sets a default value, before the load.
+func TestEarlyEnvDefault(t *testing.T) {
+	earlyEnv(t, map[string]string{
+		"auth/auth.go": `package auth
+
+import "os"
+
+type Keys struct{ Secret string }
+
+var keys = &Keys{Secret: os.Getenv("SECRET")}
+
+func init() {
+	if keys.Secret == "" {
+		keys.Secret = "default"
+	}
+}
+
+func Secret() string { return keys.Secret }
+`,
+		"app/main.go": `package main
+
+import (
+	"auth"
+
+	"github.com/joho/godotenv"
+)
+
+func main() {
+	godotenv.Load() // want "Go initialized auth.keys, which reads SECRET"
+	println(auth.Secret())
+}
+`,
+	}, "app")
+}
+
+// TestEarlyEnvRecursion checks that the search ends for functions that exchange their parameters.
+func TestEarlyEnvRecursion(t *testing.T) {
+	earlyEnv(t, map[string]string{"loop/loop.go": `package loop
+
+import "os"
+
+func f(a, b string) string { return g(b, a) }
+
+func g(x, y string) string {
+	if v := os.Getenv(x); v != "" {
+		return v
+	}
+	return f(x, y)
+}
+`}, "loop")
+}

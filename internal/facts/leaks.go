@@ -88,6 +88,7 @@ func (*EnvUse) String() string { return "uses the environment" }
 type EarlyEnv struct {
 	Prepares EnvSource
 	Reads    []EarlyRead
+	Changes  []string // the variables of other packages that the package can change later, such as example.com/auth.Key
 }
 
 func (*EarlyEnv) AFact() {}
