@@ -32,6 +32,7 @@ func Bad(w http.ResponseWriter, r *http.Request, dir string) {
 		return
 	}
 	os.ReadFile(path)                                                        // want "the path contains the text that Get gives"
+	os.Remove(path)
 	os.Remove(dir + "/" + r.FormValue("old"))                                // want "the path contains the text that FormValue gives"
 	http.ServeFile(w, r, fmt.Sprintf("%s/%s.pdf", dir, r.FormValue("file"))) // want "the path contains the text that FormValue gives"
 	full := filepath.Join(dir, fmt.Sprintf("report_%s.csv", r.FormValue("report")))

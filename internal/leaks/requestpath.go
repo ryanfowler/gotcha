@@ -42,6 +42,7 @@ var pathFlow = requestFlow{
 // The rule is silent if the code possibly examines the text or the path. It is also silent for a path without a folder,
 // because a file manager can open each file on purpose.
 func (c *checker) checkRequestPaths() {
+	reported := make(map[*ssa.Call]bool) // the code often uses one path many times
 	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
 		if !opensRequestPath.MatchString(name) {
 			return
@@ -51,9 +52,10 @@ func (c *checker) checkRequestPaths() {
 				continue
 			}
 			source := textInFolder(arg, 0)
-			if source == nil || pathFlow.examines(source) {
+			if source == nil || reported[source] || pathFlow.examines(source) {
 				return
 			}
+			reported[source] = true
 			c.emit(fn, report.RuleRequestInPath, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
 				"a client can leave the folder of this path",
 				"the path contains the text that "+calleeOf(&source.Call).Name()+" gives, so a client can use ../ to leave the folder; use os.Root, or examine the text with filepath.IsLocal",
