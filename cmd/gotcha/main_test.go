@@ -1881,7 +1881,7 @@ func Use() (*c.T, time.Duration) {
 	})
 	cacheDir := t.TempDir()
 
-	// Cold cache with -enable=unsafe-align (no dep analyzers, exercises ExportFile + time.Duration).
+	// Cold cache with -enable=unsafe-align (no dep analyzers, so the dependencies give only their types).
 	if status, out, errOut := gotcha(t, "-enable=unsafe-align", "-cache-dir="+cacheDir, "./..."); status != exitClean {
 		t.Fatalf("cold unsafe-align cache: status=%d out=%q err=%q", status, out, errOut)
 	}

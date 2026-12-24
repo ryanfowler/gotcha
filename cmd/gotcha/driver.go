@@ -20,7 +20,6 @@ import (
 	"sync/atomic"
 
 	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/gcexportdata"
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/types/objectpath"
 
@@ -530,24 +529,41 @@ type pkgNode struct {
 	height          int        // longest path to a sink/root; used for critical-path scheduling
 	sourceBytes     int64      // total bytes of CompiledGoFiles; used for memory-weighted scheduling
 	remDeps         atomic.Int32
-	remConsume      atomic.Int32
 	remTransConsume atomic.Int32
 
 	// Precomputed cache keys (empty if caching disabled or uncacheable).
 	rootCacheKey string
 	factCacheKey string
 
+	// needed is true if the run analyzes a package that depends on this one,
+	// so this package must supply its types and facts.
+	needed bool
+	// cached is the result of an earlier run for this root, or nil.
+	cached *pkgCacheEntry
+	// changed is true if the source files of the package, or of a dependency,
+	// are not those of the cache keys. The run must not store results then.
+	changed bool
+
 	// Shared read-only outputs for downstream importers, cleared as soon as
-	// remTransConsume (or remConsume for exportData) hits 0.
-	tpkg       *types.Package
-	exportData []byte
-	ownFacts   *pkgFacts
+	// remTransConsume hits 0.
+	tpkg     *types.Package
+	ownFacts *pkgFacts
 
 	// Root-only outputs.
 	findings []report.Finding
 	matrices []report.LockMatrixReport
 	reach    *reach.Summary
 	pkgErr   error // compile/typecheck error for this package
+}
+
+// needDeps marks all dependencies of n as needed.
+func (n *pkgNode) needDeps() {
+	for _, dn := range n.deps {
+		if !dn.needed {
+			dn.needed = true
+			dn.needDeps()
+		}
+	}
 }
 
 // analyzerPlan holds the deduplicated analyzer DAGs for root vs dependency
@@ -827,18 +843,12 @@ func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCach
 		}, nil
 	}
 
-	// Precompute cache keys single-threaded before launching workers so
-	// diskCache's in-memory hash maps need no locking.
 	if cache != nil {
-		for _, n := range allNodes {
-			if fk, ok := cache.factKey(n.pkg); ok {
-				n.factCacheKey = fk
-			}
-			if n.isRoot {
-				if rk, ok := cache.pkgKey(n.pkg); ok {
-					n.rootCacheKey = rk
-				}
-			}
+		cache.lookUp(allNodes, workers)
+	}
+	for _, n := range allNodes {
+		if n.isRoot && n.cached == nil {
+			n.needDeps()
 		}
 	}
 
@@ -862,16 +872,9 @@ func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCach
 		markTrans(n, n, i+1)
 	}
 
-	// Share compact copies of the *types.Package instances and a single
-	// FileSet only when the disk cache is disabled (so
-	// every package belongs to one consistent type universe and ExportFile
-	// reads in cache mode never mix with shared packages or accumulate files
-	// in a shared FileSet).
-	shareTypes := cache == nil
-	var sharedFset *token.FileSet
-	if shareTypes {
-		sharedFset = token.NewFileSet()
-	}
+	// All packages share this FileSet, because importers share the types of a
+	// package.
+	fset := token.NewFileSet()
 
 	// Compute critical-path height (longest distance to any sink/root) so
 	// workers schedule bottleneck dependencies and large packages first.
@@ -905,7 +908,6 @@ func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCach
 	ready := newReadyQueue(len(allNodes), workers)
 	for _, n := range allNodes {
 		n.remDeps.Store(int32(len(n.deps)))
-		n.remConsume.Store(int32(len(n.rdeps)))
 		if len(n.deps) == 0 {
 			ready.push(n)
 		}
@@ -948,20 +950,13 @@ func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCach
 					ready.release(w)
 					return
 				}
-				cached, err := processNode(s, plan, sharedFset, node, cache, workers)
+				cached, err := processNode(s, plan, fset, node, cache, workers)
 				if err != nil {
 					setErr(err)
 					ready.release(w)
 					return
 				}
 				st.incDone(cached)
-				// Release direct dependencies' fallback exportData once
-				// all direct consumers have finished.
-				for _, dep := range node.deps {
-					if dep.remConsume.Add(-1) == 0 {
-						dep.exportData = nil
-					}
-				}
 				// Release transitive dependencies' shared tpkg and ownFacts
 				// once all of their transitive consumers have finished.
 				for _, dep := range node.transDeps {
@@ -1011,11 +1006,13 @@ func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCach
 	return res, nil
 }
 
-func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, node *pkgNode, cache *diskCache, workers int) (bool, error) {
-	shareTypes := sharedFset != nil
-	transDeps := node.transDeps
-	needForRdeps := len(node.rdeps) > 0
-	needExportFallback := needForRdeps && node.pkg.ExportFile == ""
+func processNode(s *suite.Suite, plan *analyzerPlan, fset *token.FileSet, node *pkgNode, cache *diskCache, workers int) (bool, error) {
+	if node.cached != nil {
+		node.findings, node.matrices, node.reach = node.cached.Findings, node.cached.Matrices, node.cached.Reach
+	}
+	if !node.needed && (node.cached != nil || !node.isRoot) {
+		return true, nil
+	}
 
 	// Check if any direct dependency failed to type-check.
 	for _, dep := range node.deps {
@@ -1025,170 +1022,87 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 		}
 	}
 
-	// Fast path: check disk cache before parsing or type-checking.
-	if cache != nil && !needExportFallback {
-		if node.isRoot {
-			if node.rootCacheKey != "" {
-				if entry, ok := cache.get(node.rootCacheKey); ok {
-					if !needForRdeps {
-						node.findings = entry.Findings
-						node.matrices = entry.Matrices
-						node.reach = entry.Reach
-						return true, nil
-					}
-					if node.factCacheKey != "" {
-						if fb, fok := cache.getFacts(node.factCacheKey); fok {
-							if pf, err := decodeGobFacts(node.pkg.PkgPath, fb); err == nil {
-								node.findings = entry.Findings
-								node.matrices = entry.Matrices
-								node.reach = entry.Reach
-								node.ownFacts = pf
-								return true, nil
-							}
-						}
-					}
-				}
-			}
-		} else if node.factCacheKey != "" {
-			if fb, ok := cache.getFacts(node.factCacheKey); ok {
-				if pf, err := decodeGobFacts(node.pkg.PkgPath, fb); err == nil {
-					node.ownFacts = pf
-					return true, nil
-				}
-			}
-		}
-	}
-
 	// Empty package (no Go files to analyze).
 	if len(node.pkg.CompiledGoFiles) == 0 {
 		return false, nil
 	}
 
-	// If this is a non-root package and no analyzers export facts,
-	// we only need to type-check if reverse deps need its type info.
 	analyzers := plan.rootAnalyzers
 	if !node.isRoot {
 		analyzers = plan.depAnalyzers
-		if len(analyzers) == 0 && !needExportFallback {
-			return false, nil
+	}
+	// If the facts are known from an earlier run, the packages above need only
+	// the types.
+	typesOnly := false
+	if cache != nil && (node.cached != nil || !node.isRoot) {
+		if node.ownFacts, typesOnly = cache.facts(node); typesOnly {
+			analyzers = nil
 		}
 	}
 
 	// 1. Parse source files. Non-root dependency packages never emit
 	// diagnostics or check //gotcha:ignore comments, so they skip comment
 	// parsing.
-	fset := sharedFset
-	if fset == nil {
-		fset = token.NewFileSet()
-	}
 	parseMode := parser.SkipObjectResolution
-	if node.isRoot {
+	if node.isRoot && !typesOnly {
 		parseMode |= parser.ParseComments
 	}
 	nFiles := len(node.pkg.CompiledGoFiles)
 	files := make([]*ast.File, nFiles)
-	if workers > 1 && nFiles >= 8 {
-		parseWorkers := min(workers, nFiles/2)
-		var nextIdx atomic.Int64
-		errs := make([]error, nFiles)
-		var pwg sync.WaitGroup
-		pwg.Add(parseWorkers)
-		for range parseWorkers {
-			go func() {
-				defer pwg.Done()
-				for {
-					i := int(nextIdx.Add(1) - 1)
-					if i >= nFiles {
-						return
-					}
-					f, err := parser.ParseFile(fset, node.pkg.CompiledGoFiles[i], nil, parseMode)
-					files[i] = f
-					errs[i] = err
-				}
-			}()
-		}
-		pwg.Wait()
-		for _, err := range errs {
-			if err != nil {
-				node.pkgErr = err
-				return false, nil
-			}
-		}
-	} else {
-		for i, filename := range node.pkg.CompiledGoFiles {
-			f, err := parser.ParseFile(fset, filename, nil, parseMode)
-			if err != nil {
-				node.pkgErr = err
-				return false, nil
-			}
-			files[i] = f
+	errs := make([]error, nFiles)
+	parseWorkers := 1 // for a small package, the packages in parallel are sufficient
+	if nFiles >= 8 {
+		parseWorkers = min(workers, nFiles/2)
+	}
+	eachParallel(nFiles, parseWorkers, func(i int) {
+		files[i], errs[i] = parser.ParseFile(fset, node.pkg.CompiledGoFiles[i], nil, parseMode)
+	})
+	for _, err := range errs {
+		if err != nil {
+			node.pkgErr = err
+			return false, nil
 		}
 	}
 
 	// The shared FileSet lives until the end of the run. Remove the files of
 	// this package after its analysis, unless other code needs their positions:
 	// the declarations that importers share, or an error.
-	if shareTypes {
-		tokenFiles := make([]*token.File, nFiles)
-		for i, f := range files {
-			tokenFiles[i] = fset.File(f.FileStart)
+	tokenFiles := make([]*token.File, nFiles)
+	for i, f := range files {
+		tokenFiles[i] = fset.File(f.FileStart)
+	}
+	defer func() {
+		if node.pkgErr != nil || node.needed {
+			return
 		}
-		defer func() {
-			if node.pkgErr != nil || needForRdeps {
-				return
-			}
-			for _, f := range tokenFiles {
-				fset.RemoveFile(f)
-			}
-		}()
+		for _, f := range tokenFiles {
+			fset.RemoveFile(f)
+		}
+	}()
+
+	if cache != nil {
+		node.changed = !cache.verifyUnchanged(node.pkg) || slices.ContainsFunc(node.deps, func(dn *pkgNode) bool { return dn.changed })
 	}
 
-	// 2. Type-check against direct imports. When shareTypes is enabled
-	// (cache off), all importers share one compact copy of each dependency.
-	// In cache mode, dependencies are loaded from ExportFile (or fallback
-	// exportData) into a local FileSet.
+	// 2. Type-check against direct imports. All importers share one compact
+	// copy of each dependency.
 	depByPkg := make(map[*packages.Package]*pkgNode, len(node.deps))
 	for _, dn := range node.deps {
 		depByPkg[dn.pkg] = dn
 	}
 
-	imports := make(map[string]*types.Package)
 	importer := importerFunc(func(importPath string) (*types.Package, error) {
 		if importPath == "unsafe" {
 			return types.Unsafe, nil
 		}
 		depPkg := node.pkg.Imports[importPath]
-		canonicalPath := importPath
-		if depPkg != nil {
-			canonicalPath = depPkg.PkgPath
-			if shareTypes {
-				if dn := depByPkg[depPkg]; dn != nil && dn.tpkg != nil {
-					return dn.tpkg, nil
-				}
-			}
-		}
-		if tp, ok := imports[canonicalPath]; ok && tp.Complete() {
-			return tp, nil
-		}
 		if depPkg == nil {
 			return nil, fmt.Errorf("cannot resolve import %q in %s", importPath, node.pkg.ID)
 		}
-		if depPkg.ExportFile != "" {
-			f, err := os.Open(depPkg.ExportFile)
-			if err != nil {
-				return nil, fmt.Errorf("open export file for %s: %w", canonicalPath, err)
-			}
-			defer f.Close()
-			r, err := gcexportdata.NewReader(f)
-			if err != nil {
-				return nil, fmt.Errorf("read export header for %s: %w", canonicalPath, err)
-			}
-			return gcexportdata.Read(r, fset, imports, canonicalPath)
+		if dn := depByPkg[depPkg]; dn != nil && dn.tpkg != nil {
+			return dn.tpkg, nil
 		}
-		if dn := depByPkg[depPkg]; dn != nil && len(dn.exportData) > 0 {
-			return gcexportdata.Read(bytes.NewReader(dn.exportData), fset, imports, canonicalPath)
-		}
-		return nil, fmt.Errorf("no export data for %s (imported by %s)", canonicalPath, node.pkg.ID)
+		return nil, fmt.Errorf("no types for %s (imported by %s)", depPkg.PkgPath, node.pkg.ID)
 	})
 
 	sizes := node.pkg.TypesSizes
@@ -1205,9 +1119,10 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 	}
 
 	tc := &types.Config{
-		Importer:  importer,
-		Sizes:     sizes,
-		GoVersion: goVersion,
+		Importer:         importer,
+		Sizes:            sizes,
+		GoVersion:        goVersion,
+		IgnoreFuncBodies: typesOnly,
 	}
 	var info *types.Info
 	if len(analyzers) > 0 {
@@ -1223,47 +1138,21 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 		return false, nil
 	}
 
-	if needForRdeps {
-		if shareTypes {
-			// The copy drops the scopes of the function bodies and the
-			// unexported declarations, so the memory of tpkg can go away.
-			node.tpkg = compactPackage(tpkg)
-		} else if needExportFallback {
-			var buf bytes.Buffer
-			if err := gcexportdata.Write(&buf, fset, tpkg); err != nil {
-				return false, fmt.Errorf("write export data for %s: %w", node.pkg.ID, err)
-			}
-			node.exportData = buf.Bytes()
-		}
+	if node.needed {
+		// The copy drops the scopes of the function bodies and the
+		// unexported declarations, so the memory of tpkg can go away.
+		node.tpkg = compactPackage(tpkg)
 	}
 
 	if len(analyzers) == 0 {
-		return false, nil
+		return typesOnly, nil
 	}
 
-	// 3. Attach own-facts for every imported package (both shared in-memory
-	// *types.Package instances from transDeps and any packages loaded via
-	// gcexportdata.Read into imports).
-	importedFacts := make(map[*types.Package]*pkgFacts, len(transDeps)+len(imports))
-	if shareTypes {
-		for _, dn := range transDeps {
-			if dn.tpkg != nil && dn.ownFacts != nil {
-				importedFacts[dn.tpkg] = dn.ownFacts
-			}
-		}
-	}
-	if len(imports) > 0 {
-		transDepByPath := make(map[string]*pkgNode, len(transDeps))
-		for _, dn := range transDeps {
-			transDepByPath[dn.pkg.PkgPath] = dn
-		}
-		for pkgPath, factPkg := range imports {
-			if _, ok := importedFacts[factPkg]; ok {
-				continue
-			}
-			if dn := transDepByPath[pkgPath]; dn != nil && dn.ownFacts != nil {
-				importedFacts[factPkg] = dn.ownFacts
-			}
+	// 3. Attach the facts of all dependencies.
+	importedFacts := make(map[*types.Package]*pkgFacts, len(node.transDeps))
+	for _, dn := range node.transDeps {
+		if dn.tpkg != nil && dn.ownFacts != nil {
+			importedFacts[dn.tpkg] = dn.ownFacts
 		}
 	}
 	fsetFacts := newFactSet(tpkg, importedFacts)
@@ -1274,10 +1163,7 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 	if !node.isRoot && len(analyzers) == 1 && analyzers[0] == provenance.FactsOnlyAnalyzer {
 		pkgFacts := fsetFacts.allPackageFacts(plan.factFilters[provenance.FactsOnlyAnalyzer])
 		if !provenance.MayExportFacts(tpkg, info, pkgFacts) {
-			if cache != nil && node.factCacheKey != "" && cache.verifyUnchanged(node.pkg) {
-				cache.putFacts(node.factCacheKey, nil)
-			}
-			return false, nil
+			return false, cache.store(node)
 		}
 	}
 
@@ -1496,40 +1382,10 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 
 	// 6. Export this package's own facts for downstream importers and/or
 	// the disk cache.
-	needCacheFacts := cache != nil && node.factCacheKey != ""
-	if needForRdeps || needCacheFacts {
-		pf := fsetFacts.exportOwn()
-		if needForRdeps {
-			node.ownFacts = pf
-		}
-		if needCacheFacts {
-			// Verify source files did not change during analysis.
-			if cache.verifyUnchanged(node.pkg) {
-				encoded, err := pf.encodeGob(node.pkg.PkgPath)
-				if err != nil {
-					return false, err
-				}
-				cache.putFacts(node.factCacheKey, encoded)
-				if node.isRoot && node.rootCacheKey != "" {
-					cache.put(node.rootCacheKey, pkgCacheEntry{
-						Findings: node.findings,
-						Matrices: node.matrices,
-						Reach:    node.reach,
-					})
-				}
-			}
-		}
-	} else if cache != nil && node.isRoot && node.rootCacheKey != "" {
-		if cache.verifyUnchanged(node.pkg) {
-			cache.put(node.rootCacheKey, pkgCacheEntry{
-				Findings: node.findings,
-				Matrices: node.matrices,
-				Reach:    node.reach,
-			})
-		}
+	if node.needed || cache != nil {
+		node.ownFacts = fsetFacts.exportOwn()
 	}
-
-	return false, nil
+	return false, cache.store(node)
 }
 
 // newTypesInfo returns the maps for the results of the type checker, without
