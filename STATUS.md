@@ -21,7 +21,8 @@ code near zero.
   `lost-deferred-error`, `overwritten-element`, `ended-context`, `deferred-nil-error`, `lost-field-write`, `trim-cutset`,
   `unitless-duration`, `lost-result`, `time-layout`, `random-misses-last`, `swapped-error-target`, `removal-in-loop`,
   `index-past-check`, `append-after-zeros`, `closed-result`,
-  `unchecked-walk-error`, `nil-result-use`, `fresh-error-compare`, and `swapped-arguments` also run by default. The other
+  `unchecked-walk-error`, `nil-result-use`, `fresh-error-compare`, `swapped-arguments`, `busy-wait`,
+  `decimal-file-mode`, and `wait-before-receive` also run by default. The other
   opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
@@ -610,7 +611,7 @@ A sixteenth first run used the next 200 projects. The analysis gave a report for
 | `shutdown-without-wait` | 3 | 0 | 0 |
 | `spin-after-done` (opt-in) | 6 | 3 | 1 |
 | `write-through-shallow-copy` (opt-in) | 3 | 2 | 0 |
-| `lost-map-entry`, `busy-wait` (opt-in) | 2 | 2 | 0 |
+| `lost-map-entry` (opt-in), `busy-wait` | 2 | 2 | 0 |
 | `ended-context`, `lock-order-inversion`, `pool-put-after-failed-request` (opt-in) | 3 | 0 | 0 |
 
 These correct patterns got a correction:
@@ -762,7 +763,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Forty more rules now also run by default:
+Forty-three more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -941,6 +942,27 @@ Forty more rules now also run by default:
   wrong order. The corpus has no finding. On 63 candidate projects of a code search, the rule has 22 real defects in more
   than 20 projects, not including copies. For example, apm-server searches in an index with the name `,`, and gogrok
   loses a header. 1 linter (go-critic) and its copies have examples of this defect on purpose.
+- `decimal-file-mode`: code gives a decimal number as a file mode, as in `os.WriteFile(name, data, 644)`. On
+  candidates of a code search, the rule has 16 findings in 15 projects, and 2 more in the twentieth first run (TeamsACS). All are real
+  defects. Later first runs gave 2 more (kobowriter and anki-helper).
+- `busy-wait`: a loop waits for a different goroutine and does not pause, for example because
+  the `default` case of a `select` statement is empty. On about 270 projects of the earlier first
+  runs, it has 7 findings in 3 projects, and all are real defects: 5 in murex, and 1 each in lark
+  and vcfanno. A code search gave 1 more real defect (mediabrowser), and 1 finding in correct
+  code (colab-fleet): a loop that stops when no channel has a value. Later searches gave 2 more real defects
+  (sana, artifactsmmo). Two more patterns got a correction: a loop that takes the values which the channel has
+  (go-docappender), and a loop that makes space in a channel before it sends again (nats-server). The
+  twenty-fifth first run gave 4 real defects in 3 projects (elide, neptune, and a course of ruang-guru). It also had 2
+  functions with only `for {}`: an exercise, and a CPU load on purpose (grenade). This pattern got a correction.
+- `wait-before-receive`: `Wait` waits for goroutines that send to a channel without room for all their
+  values, and the code receives only after `Wait`. On about 220 projects of a code search, the first
+  version had 20 findings, and 15 are real defects (for example kiali, gun, and machine). 5 were in correct code,
+  and each pattern got a correction: a loop that closes a channel before the send (bed), two goroutines
+  that depend on the same value, `role` (agent-marketplace), a loop over a map literal (go-gin-project), a loop variable
+  that the goroutine captures (DengueSense), and a slice with a constant length (cortex). A second run found
+  4 more: 2 can wait forever, and 2 (mirage-ecs and a copy) need more than 10 failures at the same time,
+  which is not probable. The rule now ignores such a channel. A later code search gave 4 real defects in 2 projects
+  (billion-rows and wasm-web-ide-server).
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
   search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
@@ -1099,9 +1121,6 @@ files or data in memory from the package. A run on unseen projects found these 3
 
 These rules of this work are opt-in:
 
-- `decimal-file-mode`: code gives a decimal number as a file mode, as in `os.WriteFile(name, data, 644)`. On
-  candidates of a code search, the rule has 16 findings in 15 projects, and 2 more in the twentieth first run (TeamsACS). All are real
-  defects. It needs more findings before it can become a default.
 - `failed-retry`: a loop uses an `exec.Cmd` again, or sends an HTTP request with a body again. Each later try
   fails. The first candidates of a code search have 3 real defects in 1 project (EHole_magic).
 - `nil-map-write`: code writes to a map that no code makes. The rule has 2 real defects (MemTable and an example
@@ -1187,13 +1206,6 @@ The twenty-third and the twenty-fourth first run have about 900 new projects. Th
 The finding of `nil-result-use` in correct code is in athena: the return statement that gives nil never runs. The findings
 of `range-variable-change` are in etcdtool, which counts each iteration again, and in nomad-firehose, which only
 releases memory. These patterns got a correction.
-- `busy-wait`: a loop waits for a different goroutine and does not pause, for example because
-  the `default` case of a `select` statement is empty. On about 270 projects of the earlier first
-  runs, it has 7 findings in 3 projects, and all are real defects: 5 in murex, and 1 each in lark
-  and vcfanno. A code search gave 1 more real defect (mediabrowser), and 1 finding in correct
-  code (colab-fleet): a loop that stops when no channel has a value. Later searches gave 2 more real defects
-  (sana, artifactsmmo). Two more patterns got a correction: a loop that takes the values which the channel has
-  (go-docappender), and a loop that makes space in a channel before it sends again (nats-server).
 - `unlocked-conn-write`: other writes to a websocket connection, a gRPC stream, or a response hold
   a mutex, and one write does not. In a code search of 1673 files, it has 4 findings, and all are
   real defects in 2 projects and their copies (livekit, smart-home). The first version also
@@ -1204,14 +1216,6 @@ releases memory. These patterns got a correction.
   defects in 3 projects and one copy (maria-back-me-up, sturdy, wanix). The first version also
   reported a goroutine that starts the reader only after its last early return (go-algorand). This
   pattern got a correction.
-- `wait-before-receive`: `Wait` waits for goroutines that send to a channel without room for all their
-  values, and the code receives only after `Wait`. On about 220 projects of a code search, the first
-  version had 20 findings, and 15 are real defects (for example kiali, gun, and machine). 5 were in correct code,
-  and each pattern got a correction: a loop that closes a channel before the send (bed), two goroutines
-  that depend on the same value, `role` (agent-marketplace), a loop over a map literal (go-gin-project), a loop variable
-  that the goroutine captures (DengueSense), and a slice with a constant length (cortex). A second run found
-  4 more: 2 can wait forever, and 2 (mirage-ecs and a copy) need more than 10 failures at the same time,
-  which is not probable.
 - `typed-nil-error`: a function returns a nil pointer of a type such as `*ValidationError` as an
   `error`. This error is not equal to nil. The first version also reported a function that converts an
   error, and gives nil only for a nil error (dagger). On 29 projects of a code search, the rule had 15

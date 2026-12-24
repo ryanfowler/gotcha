@@ -108,6 +108,15 @@ func BadForever() {
 	}
 }
 
+func GoodLoad(n int) {
+	for range n {
+		go func() {
+			for {
+			}
+		}()
+	}
+}
+
 func BadForeverOnce(x bool) {
 	if x {
 		for { // want "the loop does nothing in each iteration"
