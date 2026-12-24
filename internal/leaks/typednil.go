@@ -2,6 +2,7 @@ package leaks
 
 import (
 	"fmt"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"reflect"
@@ -263,11 +264,21 @@ func hasIteration(loop *ssa.If) bool {
 		if !ok {
 			return
 		}
-		length, ok := compare.X.(*ssa.Call)
-		zero, ok2 := compare.Y.(*ssa.Const)
-		if ok && ok2 && isBuiltin(&length.Call, "len") && zero.Value != nil && zero.Value.ExactString() == "0" {
-			found = found || holds == (compare.Op == token.NEQ || compare.Op == token.GTR)
+		length, limit := compare.X, compare.Y
+		if _, ok := length.(*ssa.Const); ok {
+			length, limit = limit, length
 		}
+		call, ok := length.(*ssa.Call)
+		k, ok2 := limit.(*ssa.Const)
+		if !ok || !ok2 || !isBuiltin(&call.Call, "len") || k.Value == nil {
+			return
+		}
+		x, y := constant.MakeInt64(0), k.Value
+		if length == compare.Y {
+			x, y = y, x
+		}
+		// The condition shows that there is an element, if it has the opposite result for a length of 0.
+		found = found || constant.Compare(x, compare.Op, y) != holds
 	})
 	return found
 }

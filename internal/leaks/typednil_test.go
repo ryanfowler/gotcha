@@ -321,6 +321,28 @@ func GoodList(all map[string]error) error {
 	return list
 }
 
+func GoodLength(all []error) error {
+	var list *errs.List
+	if 1 <= len(all) {
+		for _, err := range all {
+			list = errs.Append(list, err)
+		}
+		return list
+	}
+	return nil
+}
+
+func BadLength(all []error) error {
+	if len(all) > 10 {
+		return nil
+	}
+	var list *errs.List
+	for _, err := range all {
+		list = errs.Append(list, err)
+	}
+	return list // want "the variable can be nil"
+}
+
 func GoodParts(first *errs.List) error {
 	var list *errs.List
 	for _, err := range first.Errors {

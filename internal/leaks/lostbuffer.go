@@ -140,7 +140,7 @@ func isPrompt(source ssa.Value, made *ssa.Call) bool {
 	return slices.ContainsFunc(made.Parent().Blocks, func(b *ssa.BasicBlock) bool {
 		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
 			call, ok := instr.(*ssa.Call)
-			return ok && calleeOf(&call.Call) != nil && printsQuestion.MatchString(calleeOf(&call.Call).FullName()) && engine.Reaches(call, made, never, nil)
+			return ok && calleeOf(&call.Call) != nil && printsQuestion.MatchString(calleeOf(&call.Call).FullName()) && engine.Reaches(call, made, never, nil) && engine.Reaches(made, call, never, nil)
 		})
 	})
 }

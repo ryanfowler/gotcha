@@ -226,6 +226,33 @@ func (g goodEmbedded) MarshalJSON() ([]byte, error) {
 	}{plain(g), 1})
 }
 
+type flagged struct{ Done bool }
+
+func (f *flagged) MarshalJSON() ([]byte, error) {
+	if f.Done {
+		return []byte("1"), nil
+	}
+	f.Done = true
+	return json.Marshal(f)
+}
+
+type renamed struct{ A int }
+
+func (r *renamed) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
+	if start.Name.Local == "old" {
+		start.Name.Local = "new"
+		return e.EncodeElement(r, start)
+	}
+	return nil
+}
+
+type attributed struct{ A int }
+
+func (a *attributed) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
+	start.Attr = append(start.Attr, xml.Attr{})
+	return e.EncodeElement(a, start) // want "MarshalXML for this value"
+}
+
 type tree struct {
 	Next *tree
 	Leaf bool
