@@ -767,7 +767,7 @@ var Rules = []RuleInfo{
 		"Write the page with the package `html/template`, or use `html.EscapeString` for the text.", OnRequest},
 	{RulePlainPassword, ModuleSecurity, SeverityError,
 		"the database contains the passwords without a hash",
-		"The query finds the row only if the stored password is equal to the text from the request. The database thus contains the password itself. Each person who can read the database, or a copy of it, then knows the passwords of all users.",
+		"The code accepts a password only if the stored password is equal to the text from the request. The database thus contains the password itself. Each person who can read the database, or a copy of it, then knows the passwords of all users.",
 		"Store a hash from `bcrypt.GenerateFromPassword`. Find the user by name, and then use `bcrypt.CompareHashAndPassword`.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",

@@ -32,6 +32,32 @@ func Bad(db *sql.DB, r *http.Request) {
 	body.Password = "" // after the query
 }
 
+type User struct {
+	ID       int    `+"`db:\"id\"`"+`
+	Password string `+"`db:\"password\"`"+`
+}
+
+type Config struct{ Password string }
+
+func find(name string) *User { return nil }
+
+func BadCompare(r *http.Request) bool {
+	var body Login
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return false
+	}
+	return find(body.Name).Password == body.Password // want "the code compares the stored password with the field Password of the request"
+}
+
+func GoodCompare(r *http.Request, config *Config) bool {
+	var body Login
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return false
+	}
+	user := find(body.Name)
+	return user.Password == "" || config.Password == body.Password || user.Password == hash(body.Password)
+}
+
 func hash(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:])

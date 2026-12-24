@@ -1,6 +1,9 @@
 package leaks
 
 import (
+	"go/token"
+	"go/types"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,8 +20,9 @@ var passwordColumns = words("PASSWORD PASSWD PASS USER_PASSWORD USER_PASSWD USER
 // checkPlainPasswords reports the queries that compare the stored password with the password of a request:
 //
 //	db.Where("name = ? AND password = ?", body.Name, body.Password).First(&user)
+//	if user.Password != body.Password {
 //
-// The query finds the row only if the database contains the password itself.
+// The query finds the row, and the values are equal, only if the database contains the password itself.
 func (c *checker) checkPlainPasswords() {
 	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
 		statement := sqlOf(call, name)
@@ -33,18 +37,80 @@ func (c *checker) checkPlainPasswords() {
 		if password == nil {
 			return
 		}
-		source := sqlFlow.given(engine.Origin(password))
-		if source == nil || changesPassword(source) {
-			return
-		}
-		c.emit(fn, report.RulePlainPassword, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
-			"the database contains the passwords without a hash",
-			"the query compares the stored password with "+requestTextName(source)+", so the database contains the password itself; store a hash from bcrypt.GenerateFromPassword",
-			[]report.Evidence{
-				{Pos: source.Pos(), Label: "the password comes from the request here"},
-				{Pos: call.Pos(), Label: "the query compares it with the stored password", Kind: report.StepConflict},
-			})
+		c.reportPlainPassword(fn, call.Pos(), password, "the query compares")
 	})
+	for _, fn := range c.prog.Funcs {
+		if c.skip(fn.Pos()) {
+			continue
+		}
+		anyInstr(fn, func(instr ssa.Instruction) bool {
+			comparison, ok := instr.(*ssa.BinOp)
+			if !ok || comparison.Op != token.EQL && comparison.Op != token.NEQ {
+				return false
+			}
+			if isStoredPassword(comparison.X) {
+				c.reportPlainPassword(fn, comparison.Pos(), comparison.Y, "the code compares")
+			} else if isStoredPassword(comparison.Y) {
+				c.reportPlainPassword(fn, comparison.Pos(), comparison.X, "the code compares")
+			}
+			return false
+		})
+	}
+}
+
+// reportPlainPassword reports the comparison at pos of the stored password with password, if this is a text of a request.
+func (c *checker) reportPlainPassword(fn *ssa.Function, pos token.Pos, password ssa.Value, compares string) {
+	source := sqlFlow.given(engine.Origin(password))
+	if source == nil || changesPassword(source) {
+		return
+	}
+	c.emit(fn, report.RulePlainPassword, pos, engine.Frame(fn).RelString(c.pass.Pkg),
+		"the database contains the passwords without a hash",
+		compares+" the stored password with "+requestTextName(source)+", so the database contains the password itself; store a hash from bcrypt.GenerateFromPassword",
+		[]report.Evidence{
+			{Pos: source.Pos(), Label: "the password comes from the request here"},
+			{Pos: pos, Label: "the comparison with the stored password is here", Kind: report.StepConflict},
+		})
+}
+
+// isStoredPassword reports whether v reads the password in a struct for a row of a database.
+func isStoredPassword(v ssa.Value) bool {
+	load, ok := engine.Origin(v).(*ssa.UnOp)
+	if !ok || load.Op != token.MUL {
+		return false
+	}
+	addr, ok := load.X.(*ssa.FieldAddr)
+	if !ok {
+		return false
+	}
+	field, ok := engine.FieldVar(addr)
+	if !ok || !slices.Contains(passwordColumns, strings.ToUpper(field.Name())) {
+		return false
+	}
+	if _, fromRequest := requestFieldOf(load); fromRequest {
+		return false
+	}
+	pointer, ok := addr.X.Type().Underlying().(*types.Pointer)
+	if !ok {
+		return false
+	}
+	row, ok := pointer.Elem().Underlying().(*types.Struct)
+	return ok && isRow(row)
+}
+
+// isRow reports whether a struct has a tag for a database, or has the fields of gorm.Model.
+func isRow(object *types.Struct) bool {
+	for i := range object.NumFields() {
+		if field := object.Field(i); field.Embedded() && strings.HasSuffix(field.Type().String(), "/gorm.Model") {
+			return true
+		}
+		for _, key := range []string{"gorm", "db", "bson", "xorm", "bun"} {
+			if _, ok := reflect.StructTag(object.Tag(i)).Lookup(key); ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // readsRowsOf reports whether the method with this name uses the text as a condition to find rows.
