@@ -56,10 +56,10 @@ func (c *checker) checkMiddlewareAborts() {
 				if !ok || !r.complete || r.to != engine.Origin(fn.Params[i]) || isPreflight(call) {
 					continue
 				}
-				near := func(other ssa.Instruction) bool {
-					return other == instr || canFollow(call, other) || canFollow(other, call)
+				stopped := func(stop ssa.Instruction) bool {
+					return stop == instr || canFollow(call, stop) || canFollow(stop, call) && !readsContext(stop.(ssa.CallInstruction).Common())
 				}
-				if slices.ContainsFunc(stops, near) || slices.ContainsFunc(nexts, func(next ssa.Instruction) bool {
+				if slices.ContainsFunc(stops, stopped) || slices.ContainsFunc(nexts, func(next ssa.Instruction) bool {
 					return canFollow(next, call) || !r.isRefusal() && canFollow(call, next)
 				}) {
 					continue
@@ -107,8 +107,21 @@ func canAbort(call *ssa.CallCommon, depth int) bool {
 	}
 	return anyInstr(fn, func(instr ssa.Instruction) bool {
 		inner, ok := instr.(ssa.CallInstruction)
-		return ok && canAbort(inner.Common(), depth+1)
+		return ok && canAbort(inner.Common(), depth+1) && !readsContext(inner.Common())
 	})
+}
+
+// readsContext reports whether call probably reads data of the context, and does not stop the next handlers: it gives a
+// value, and the code of the function is not known.
+//
+//	session := sessions.Default(c)
+func readsContext(call *ssa.CallCommon) bool {
+	callee := calleeOf(call)
+	if callee == nil || ginMethod(call) != "" || call.Signature().Results().Len() == 0 {
+		return false
+	}
+	fn := call.StaticCallee()
+	return (fn == nil || len(fn.Blocks) == 0) && !strings.Contains(strings.ToLower(callee.Name()), "abort")
 }
 
 func (c *checker) reportMiddleware(fn *ssa.Function, reply *ssa.Call) {

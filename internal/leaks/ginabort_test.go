@@ -33,6 +33,10 @@ func (c *Context) GetHeader(key string) string           { return "" }
 import "github.com/gin-gonic/gin"
 
 func Fail(c *gin.Context) { c.AbortWithStatusJSON(401, "no") }
+
+func User(c *gin.Context) string { return c.GetHeader("User") }
+
+func Abort(c *gin.Context) error { c.Abort(); return nil }
 `,
 		"p/p.go": `package p
 
@@ -86,6 +90,23 @@ func BadHelper(c *gin.Context) {
 func BadCached(c *gin.Context) {
 	if c.GetHeader("Cached") != "" {
 		c.JSON(200, "cached") // want "JSON sends the answer"
+		return
+	}
+	c.Next()
+}
+
+func BadExternal(c *gin.Context) {
+	if respond.User(c) == "" {
+		c.JSON(403, "no") // want "JSON sends the answer"
+		return
+	}
+	c.Next()
+}
+
+func GoodExternal(c *gin.Context) {
+	if c.GetHeader("Token") == "" {
+		respond.Abort(c)
+		c.JSON(403, "no")
 		return
 	}
 	c.Next()
