@@ -136,6 +136,10 @@ func (c *checker) checkSlot(fn *ssa.Function, s slot) {
 	var example ssa.Instruction // a release after s
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
+			if ret, isReturn := instr.(*ssa.Return); isReturn && len(ret.Results) > 0 && !returnsFailure(ret) {
+				a.addRelease(ret, nil) // the function can get the slot for its caller
+				continue
+			}
 			direct, ok := s.releasedBy(instr)
 			if !ok {
 				continue

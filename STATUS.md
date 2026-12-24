@@ -1073,17 +1073,22 @@ These rules of this work are opt-in:
   real defects. For example, `RecoveryConfig` of vault finds an old configuration, but keeps it in an inner variable, and
   then uses the outer one, which is nil. The operator of tailscale panics while a ProxyClass is not ready. 3 findings are
   in correct code: vault calls `PhysicalSealConfigs` only if there is a configuration. The first version also reported
-  results that depend only on the arguments, and test helpers. These patterns got a correction.
+  results that depend only on the arguments, and test helpers. These patterns got a correction. The 200 projects of the
+  twentieth first run and some candidates of a code search have 7 findings. 3 are real defects, for example in go-bigip and in
+  go-fsimpl, which reads a missing key of consul. 4 were in correct code (tyk, outrig, and go-fsimpl). A function with two
+  errors, and a check of a copied configuration, got a correction.
 - `failed-retry`: a loop uses an `exec.Cmd` again, or sends an HTTP request with a body again. Each later try
-  fails. The first projects of a code search have 3 real defects in 1 project (EHole_magic).
+  fails. The first candidates of a code search have 3 real defects in 1 project (EHole_magic).
 - `unchecked-walk-error`: a function for `filepath.Walk` uses the file information before it examines the error. It
-  panics if the directory does not exist. The rule has 2 real defects (badger and go-dockerclient).
+  panics if the directory does not exist. The rule has 3 real defects (badger, go-dockerclient, and qt.go).
 - `nil-map-write`: code writes to a map that no code makes. The rule has 2 real defects (MemTable and an example
   project). The first version also reported a map that only tests set (badger). This pattern got a correction.
-- `unreleased-slot`: a return path keeps the slot of a semaphore, so at last each caller waits forever. The local
-  corpus has 1 finding: `Commit` of pebble keeps the slot after an error, and a comment tells this. The first version also reported a
-  semaphore that ends with its function (minio, nats-server). This pattern got a correction.
-- `stuck-flag`: a function clears its busy flag after a success, but not after a failure.
+- `unreleased-slot`: a return path keeps the slot of a semaphore after a failure, so at last each caller waits forever.
+  The local corpus has 1 finding: `Commit` of pebble keeps the slot after an error, and a comment tells this. The first
+  versions also reported a semaphore that ends with its function (minio, nats-server), and a method that gets the slot
+  for its caller (easyp, go-guerrilla). These patterns got a correction.
+- `stuck-flag`: a function clears its busy flag after a success, but not after a failure. The reviewed projects have
+  no such finding.
 - `wrapped-error-test`: `os.IsNotExist`, `==`, or a type assertion examines an error from a function that always
   makes a new error. The test is then never true. The reviewed projects have 1 real defect: `cleanSubPath` of
   kubernetes wants to ignore a directory that does not exist, but the cleanup fails.

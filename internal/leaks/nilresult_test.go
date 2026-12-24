@@ -116,6 +116,21 @@ func (s *store) GoodConfigured() string {
 	return u.Name
 }
 
+func (s *store) twoErrors(id string) (u *user, fatal, temporary error) {
+	if err := s.db.Ping(); err != nil {
+		return nil, err, nil
+	}
+	return s.users[0], nil, nil
+}
+
+func (s *store) GoodTwoErrors(id string) string {
+	u, fatal, temporary := s.twoErrors(id)
+	if fatal != nil || temporary != nil {
+		return ""
+	}
+	return u.Name
+}
+
 func stub() (*user, error) { return nil, nil }
 
 func (s *store) known(id string) (*user, bool, error) {

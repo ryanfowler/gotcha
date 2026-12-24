@@ -102,7 +102,7 @@ func givesNilOrError(sig *types.Signature) bool {
 		return false
 	}
 	for i := 1; i < results.Len()-1; i++ {
-		if isBasic(results.At(i).Type(), types.IsBoolean) {
+		if t := results.At(i).Type(); isBasic(t, types.IsBoolean) || isError(t) {
 			return false
 		}
 	}

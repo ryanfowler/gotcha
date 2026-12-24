@@ -130,6 +130,19 @@ func (l *loader) acquire(ctx context.Context) error {
 	}
 }
 
+func (l *loader) GoodLock(ctx context.Context) error {
+	select {
+	case l.slots <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			l.release()
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (l *loader) GoodFunc(k string) func() {
 	l.slots <- struct{}{}
 	return func() { <-l.slots }
