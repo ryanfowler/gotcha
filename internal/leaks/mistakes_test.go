@@ -307,6 +307,28 @@ func BadRandom() time.Duration {
 	return time.Duration(rand.Float64()) * time.Second // want "its conversion to an integer is always 0"
 }
 
+type config struct {
+	Timeout   float64
+	ExpiresIn float64
+}
+
+func BadSetting(c *config) time.Duration {
+	return time.Duration(c.Timeout) * time.Second // want "Timeout is a floating-point number"
+}
+
+func BadParameter(interval float32) time.Duration {
+	return time.Minute * time.Duration(interval) // want "interval is a floating-point number"
+}
+
+func GoodSetting(c *config, delay int, wait float64) []time.Duration {
+	return []time.Duration{
+		time.Duration(c.Timeout * float64(time.Second)),
+		time.Duration(c.ExpiresIn) * time.Second,
+		time.Duration(delay) * time.Second,
+		time.Duration(wait) * time.Millisecond,
+	}
+}
+
 func BadRandomSource(r *rand.Rand, n int) int {
 	return int(r.Float32()) * n // want "its conversion to an integer is always 0"
 }
