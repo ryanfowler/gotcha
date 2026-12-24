@@ -226,7 +226,10 @@ func variableName(v ssa.Value) string {
 // isNamed reports whether variableName gives name for v. It builds the name of v only if the
 // last part is the same.
 func isNamed(v ssa.Value, name string) bool {
-	_, last := variableParts(v)
+	owner, last := variableParts(v)
+	if owner == nil {
+		return name == ""
+	}
 	return strings.HasSuffix(name, last) && variableName(v) == name
 }
 

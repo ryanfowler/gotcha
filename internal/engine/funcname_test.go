@@ -43,6 +43,8 @@ func use(d Doer) {
 	wrapper(d)
 	method()
 	Doer(Outer{}).Do()
+	text := error.Error // has no package
+	text(nil)
 }
 `
 	fset := token.NewFileSet()
@@ -62,7 +64,7 @@ func use(d Doer) {
 			names[fn.String()] = len(names) + 1
 		}
 	}
-	for _, want := range []string{"example.com/a.b/p.Do", "(*example.com/a.b/p.T).Do", "(*example.com/a.b/p.T).Do$1$1", "(*example.com/a.b/p.T).Do$bound", "(*example.com/a.b/p.T).Do$thunk", "(example.com/a.b/p.Outer).Do"} {
+	for _, want := range []string{"example.com/a.b/p.Do", "(*example.com/a.b/p.T).Do", "(*example.com/a.b/p.T).Do$1$1", "(*example.com/a.b/p.T).Do$bound", "(*example.com/a.b/p.T).Do$thunk", "(example.com/a.b/p.Outer).Do", "(error).Error$thunk"} {
 		if names[want] == 0 {
 			t.Fatalf("the test does not have the name %s: %v", want, names)
 		}
@@ -70,8 +72,12 @@ func use(d Doer) {
 	table := engine.NewFuncTable(names)
 	for fn := range funcs {
 		for name := range names {
-			if got, want := engine.SSAFuncIs(fn, name), fn.String() == name; got != want {
+			want := fn.String() == name
+			if got := engine.SSAFuncIs(fn, name); got != want {
 				t.Errorf("SSAFuncIs(%v, %q) = %v, want %v", fn, name, got, want)
+			}
+			if got := engine.SSAFuncIs(fn, "p.Do", name); got != want {
+				t.Errorf("SSAFuncIs(%v, \"p.Do\", %q) = %v, want %v", fn, name, got, want)
 			}
 		}
 		want, wantOK := names[fn.String()]
