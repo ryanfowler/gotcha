@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 301 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 303 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -23,7 +23,8 @@ code near zero.
   `index-past-check`, `append-after-zeros`, `closed-result`,
   `unchecked-walk-error`, `nil-result-use`, `fresh-error-compare`, `swapped-arguments`, `busy-wait`,
   `decimal-file-mode`, `wait-before-receive`, `transport-per-call`, `lost-fraction`,
-  `unhashed-data`, `copy-to-empty`, `failed-retry`, and `useless-recover` also run by default. The other
+  `unhashed-data`, `copy-to-empty`, `failed-retry`, `useless-recover`, and
+  `unparsed-flag` also run by default. The other
   opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
@@ -37,7 +38,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 301 |
+| Default findings in the reviewed projects | 303 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -764,7 +765,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Forty-nine more rules now also run by default:
+Fifty more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -1006,6 +1007,10 @@ Forty-nine more rules now also run by default:
   program. On unseen projects it has 61 findings in 30 projects, and none is in correct code. Examples are rpcx, gitpod,
   and werft. The first version also reported `defer recover()` at the end of a deferred function, which stops the panic.
   This pattern got a correction.
+- `unparsed-flag`: code reads a flag before `flag.Parse`, as in `addr := *flag.String("addr", ":80", "")`, and always
+  gets the default value. On unseen projects it has 104 findings in 41 projects, and none is in correct code. Examples
+  are kyma, flashbots, and av of ausocean. moby has 2 findings, both real. The first version also reported the body of a
+  loop over a function (VictoriaMetrics). This pattern got a correction.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
   search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
@@ -1203,9 +1208,6 @@ These rules of this work are opt-in:
   projects it has 2 findings that are real defects (cloudsword, admiral). 2 findings in oneshot
   were in correct code, and the pattern got a correction. A loop that stops at the end of the data (WeatherInfos) was also correct code. The
   rule no longer reports an error from a function that reads the next part of some data.
-- `unparsed-flag`: code reads a flag before `flag.Parse` and always gets the default value. The reviewed projects have
-  2 real defects, both in moby: the declaration of one flag uses the value of a different flag. The first version also
-  reported the body of a loop over a function (VictoriaMetrics). This pattern got a correction.
 - `endless-marshal`: a method such as `MarshalJSON` gives its own receiver to the encoder again, until the stack
   overflows. The reviewed projects have no finding.
 - `lost-buffer`: a loop makes a new `bufio.Reader` for each read of one stream, and loses the data in the old buffer.

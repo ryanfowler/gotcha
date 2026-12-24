@@ -1128,6 +1128,20 @@
         "symbol": "main",
         "code": "switch os.Args[1] {",
         "why": "main examines only that os.Args has at least 1 element, which is always true. Without an argument, os.Args[1] panics, and the message for the user never appears."
+      },
+      {
+        "rule": "unparsed-flag",
+        "file": "pkg/plugins/pluginrpc-gen/main.go",
+        "symbol": "init",
+        "code": "rpcName    = flag.String(\"name\", *typeName, \"RPC name, set if different from type\")",
+        "why": "The default of the flag name is the value of the flag type at the start of the program, which is always empty."
+      },
+      {
+        "rule": "unparsed-flag",
+        "file": "pkg/plugins/pluginrpc-gen/main.go",
+        "symbol": "init",
+        "code": "outputFile = flag.String(\"o\", *inputFile+\"_proxy.go\", \"output file path\")",
+        "why": "The default of the flag o uses the value of the flag i at the start of the program, so it is always _proxy.go."
       }
     ]
   },
