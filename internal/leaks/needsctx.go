@@ -48,7 +48,7 @@ type contextNeeds struct {
 	types           []concreteType                // the result of concreteTypes; nil before the first call
 }
 
-// concreteType is a named type that is not an interface.
+// concreteType is a named type that is not an interface, and that can have methods.
 type concreteType struct {
 	name    string
 	typ     types.Type
@@ -221,12 +221,10 @@ func (n *contextNeeds) implementations(method *types.Func) []*types.Func {
 	}
 	var out []*types.Func
 	for _, kind := range n.concreteTypes() {
-		// Few types implement the interface, so the slow match of the name comes last.
-		if !types.Implements(kind.pointer, iface) || standIn.MatchString(kind.name) {
-			continue
-		}
+		// Few types have the method, so the slow tests come after the search for it.
 		obj, _, _ := types.LookupFieldOrMethod(kind.typ, true, method.Pkg(), method.Name())
-		if fn, ok := obj.(*types.Func); ok && !types.IsInterface(fn.Signature().Recv().Type()) {
+		fn, ok := obj.(*types.Func)
+		if ok && !types.IsInterface(fn.Signature().Recv().Type()) && types.Implements(kind.pointer, iface) && !standIn.MatchString(kind.name) {
 			out = append(out, fn)
 		}
 	}
@@ -235,8 +233,8 @@ func (n *contextNeeds) implementations(method *types.Func) []*types.Func {
 }
 
 // concreteTypes returns the types of this package and of the packages of the module that it imports,
-// without the interfaces. A package can ask for the implementations of many methods, so the
-// types are collected only once.
+// without the interfaces and the types that cannot have a method. A package can ask for the
+// implementations of many methods, so the types are collected only once.
 func (n *contextNeeds) concreteTypes() []concreteType {
 	if n.types != nil {
 		return n.types
@@ -248,12 +246,29 @@ func (n *contextNeeds) concreteTypes() []concreteType {
 		}
 		scope := pkg.Scope()
 		for _, name := range scope.Names() {
-			if kind, ok := scope.Lookup(name).(*types.TypeName); ok && !types.IsInterface(kind.Type()) {
+			if kind, ok := scope.Lookup(name).(*types.TypeName); ok && !types.IsInterface(kind.Type()) && canHaveMethods(kind.Type()) {
 				n.types = append(n.types, concreteType{name, kind.Type(), types.NewPointer(kind.Type())})
 			}
 		}
 	}
 	return n.types
+}
+
+// canHaveMethods reports whether t declares a method, or can get one from an embedded field.
+func canHaveMethods(t types.Type) bool {
+	if named, ok := types.Unalias(t).(*types.Named); ok && named.NumMethods() > 0 {
+		return true
+	}
+	object, ok := t.Underlying().(*types.Struct)
+	if !ok {
+		return false
+	}
+	for i := range object.NumFields() {
+		if object.Field(i).Embedded() {
+			return true
+		}
+	}
+	return false
 }
 
 // inModule reports whether pkg is in the module of the package that the pass analyzes.

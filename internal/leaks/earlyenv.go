@@ -155,10 +155,11 @@ func (e *envUses) examine(fn *ssa.Function, use facts.EnvUse) facts.EnvUse {
 
 // eachUsed calls visit for each function that an instruction of fn calls or names.
 func eachUsed(fn *ssa.Function, visit func(ssa.Instruction, *ssa.Function)) {
+	var operands []*ssa.Value // memory that the instructions share
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
-			var operands [10]*ssa.Value
-			for _, operand := range instr.Operands(operands[:0]) {
+			operands = instr.Operands(operands[:0])
+			for _, operand := range operands {
 				if used, ok := (*operand).(*ssa.Function); ok {
 					visit(instr, used)
 				}
@@ -290,13 +291,14 @@ func (e *envUses) initLoads(prog *engine.Program) bool {
 func (e *envUses) changedGlobals(prog *engine.Program) map[*ssa.Global]bool {
 	early := !e.initLoads(prog)
 	changed := map[*ssa.Global]bool{}
+	var operands []*ssa.Value // memory that the instructions share
 	for _, fn := range prog.Funcs {
 		if early && isInit(fn) {
 			continue // it runs before main, so it can only give the variable a different value too early
 		}
 		anyInstr(fn, func(instr ssa.Instruction) bool {
-			var operands [10]*ssa.Value
-			for _, operand := range instr.Operands(operands[:0]) {
+			operands = instr.Operands(operands[:0])
+			for _, operand := range operands {
 				if global, ok := (*operand).(*ssa.Global); ok && !changed[global] && global.Pkg != nil && e.inModule(global.Pkg.Pkg) && !e.onlyReads(instr) {
 					changed[global] = true
 				}
