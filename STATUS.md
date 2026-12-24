@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 273 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 275 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -35,7 +35,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 273 |
+| Default findings in the reviewed projects | 275 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -918,9 +918,9 @@ Thirty-seven more rules now also run by default:
   reported functions that make a file and return it, although the callers need only its name. The rule now needs
   a caller that uses the content of such a file. The reviewed projects and about 500 unseen projects have no finding.
 - `unchecked-walk-error`: a function for `filepath.Walk` uses the file information before it examines the error. It
-  panics if the directory does not exist, or if a different program removes a file during the walk. The rule has 20
-  reviewed findings in 16 projects, and all are real defects, for example in badger, go-dockerclient, licensei, php-parser,
-  and Suno-API. Most of them are from the first runs. The reviewed projects have 1, in badger.
+  panics if the directory does not exist, or if a different program removes a file during the walk. The rule has 22
+  reviewed findings in 17 projects, and all are real defects, for example in hugo, go-dockerclient, licensei, php-parser,
+  and Suno-API. Most of them are from the first runs. The reviewed projects have 3, in badger and hugo.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
   search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real

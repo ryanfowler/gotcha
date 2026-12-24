@@ -387,6 +387,20 @@
         "symbol": "PageMenusFromPage",
         "code": "pm[mname] = &me",
         "why": "All the menus of the page get a pointer to the same entry, so each entry has the name of the last menu."
+      },
+      {
+        "rule": "unchecked-walk-error",
+        "file": "helpers/path.go",
+        "symbol": "IsEmpty",
+        "code": "if info.IsDir() {",
+        "why": "IsEmpty has a result for an error, but it panics if the path does not exist, because the function for afero.Walk uses info before it examines the error."
+      },
+      {
+        "rule": "unchecked-walk-error",
+        "file": "scripts/fork_go_templates/main.go",
+        "symbol": "cleanFork",
+        "code": "if info.IsDir() || len(path) <= 10 {",
+        "why": "The script that copies the Go templates panics if the directory of the fork does not exist, although must has a message for the error."
       }
     ]
   },
