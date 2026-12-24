@@ -82,6 +82,7 @@ const (
 	RuleUnclosedPipe         = "unclosed-pipe"
 	RuleDrainedReader        = "drained-reader"
 	RuleWaitBeforeReceive    = "wait-before-receive"
+	RuleReusedBuffer         = "reused-buffer"
 	RuleSwappedArguments     = "swapped-arguments"
 	RuleRangeVariableChange  = "range-variable-change"
 	RuleFreshErrorCompare    = "fresh-error-compare"
@@ -339,7 +340,7 @@ var Rules = []RuleInfo{
 		"The channel of ctx.Done() stays ready after the context ended, and a closed channel is always ready. A loop that sees the end of the context, or that a channel is closed, and then does not stop, runs again and again without a pause. It uses a complete CPU, and its goroutine does not end. This also applies to a channel with a name such as stopCh. A frequent cause is a break statement, which stops only the select statement. If the loop also closes a channel each time, the second close panics. Return from the function, or stop the loop with a label.", ByDefault},
 	{RuleBusyWait, ModuleLeaks, SeverityError,
 		"Loop that waits without a pause",
-		"The loop looks if a channel is ready, or if a variable changed, and does nothing if not. It then looks again at once. Such a loop uses a complete CPU until a different goroutine changes the state. A frequent cause is an empty default case in a select statement. Remove the default case, or wait with a channel, a sync.Cond, or a sync.WaitGroup.", OnRequest},
+		"The loop looks if a channel is ready, or if a variable changed, and does nothing if not. It then looks again at once. Such a loop uses a complete CPU until a different goroutine changes the state. A frequent cause is an empty default case in a select statement. Remove the default case, or wait with a channel, a sync.Cond, or a sync.WaitGroup.", ByDefault},
 	{RuleUnclosedPipe, ModuleLeaks, SeverityError,
 		"Goroutine that can end without closing its pipe",
 		"A read from a pipe of io.Pipe waits until the writer writes data or closes the pipe. If the goroutine that writes returns without a close, for example after an error, the reader waits forever. Call CloseWithError with the error before each return, or defer Close.", OnRequest},
@@ -348,7 +349,7 @@ var Rules = []RuleInfo{
 		"The body of a request or a response, and a reader such as bytes.Reader, give their data only one time. The code reads the stream, and then reads it again. The second read gets no data: a decoder gives io.EOF, io.ReadAll gives an empty slice, and a request goes out with an empty body. A frequent cause is a log of the body before the code decodes it, or a loop that sends the same reader again after a failure. Keep the data of the first read and use it, make a new reader for each request, or store a new reader in the field Body.", ByDefault},
 	{RuleWaitBeforeReceive, ModuleLeaks, SeverityError,
 		"Wait for goroutines that wait at a full channel",
-		"A send to a channel waits if the channel is full. The code calls Wait for the goroutines that send, and it receives from the channel only after Wait. If the goroutines send more values than the channel has room for, one of them waits at its send forever, and Wait never returns. A frequent cause is a channel for errors with room for one value, and more than one goroutine that can fail. Make room for one value from each goroutine, or call Wait and close the channel in a different goroutine while the code receives.", OnRequest},
+		"A send to a channel waits if the channel is full. The code calls Wait for the goroutines that send, and it receives from the channel only after Wait. If the goroutines send more values than the channel has room for, one of them waits at its send forever, and Wait never returns. A frequent cause is a channel for errors with room for one value, and more than one goroutine that can fail. Make room for one value from each goroutine, or call Wait and close the channel in a different goroutine while the code receives.", ByDefault},
 	{RuleDeferredError, ModuleLeaks, SeverityError,
 		"Error that a deferred function assigns after the results are set",
 		"A return statement sets the results of the function before the deferred calls run, and after a panic a result without a name keeps its zero value. A deferred function can change only a named result. The code assigns an error to a local variable in a deferred function, for example after recover, or after a failed Close. No code reads this value: the caller gets a nil error and sees a success after a failure. Give the result a name and assign that name.", ByDefault},
@@ -384,7 +385,7 @@ var Rules = []RuleInfo{
 		"The elements of a layout are the parts of one fixed time: Mon Jan 2 15:04:05 2006. This layout has an element that means something else, or that means nothing. For example, 03 is the hour of a 12-hour clock, so 15:00 becomes 03:00 if the layout has no PM. Use the elements of the package time, or a constant such as time.DateTime.", ByDefault},
 	{RuleDecimalFileMode, ModuleLeaks, SeverityError,
 		"Decimal number as a file mode",
-		"The digits of a file mode are octal. Without a 0 at the start, 644 is a decimal number, and it is equal to the octal mode 1204. The file then has wrong permissions: for example, the owner cannot read it. Write 0644 or 0o644.", OnRequest},
+		"The digits of a file mode are octal. Without a 0 at the start, 644 is a decimal number, and it is equal to the octal mode 1204. The file then has wrong permissions: for example, the owner cannot read it. Write 0644 or 0o644.", ByDefault},
 	{RuleAppendAfterZeros, ModuleLeaks, SeverityError,
 		"Loop that appends to a slice of empty elements",
 		"make([]T, n) gives a slice with n empty elements, and append adds the new elements after them. The result starts with n empty elements that no code sets. Use make([]T, 0, n), or set the elements by their index.", ByDefault},
@@ -426,7 +427,7 @@ var Rules = []RuleInfo{
 		"os.IsNotExist, the operator ==, and a type assertion examine only the outer error. If the called function always puts the error inside a new one, for example with fmt.Errorf, the test never succeeds. The code for this error then never runs.", OnRequest},
 	{RuleNilResultUse, ModuleLeaks, SeverityError,
 		"Result that the code uses although it can be nil without an error",
-		"The function gives nil and no error if it finds nothing. The code examines only the error, and then uses the nil result, so it panics. Examine if the result is nil. If each caller needs the value, let the function give an error instead.", OnRequest},
+		"The function gives nil and no error if it finds nothing. The code examines only the error, and then uses the nil result, so it panics. Examine if the result is nil. If each caller needs the value, let the function give an error instead.", ByDefault},
 	{RuleFailedRetry, ModuleLeaks, SeverityError,
 		"Retry that always fails",
 		"An exec.Cmd can start only one time, and an HTTP request can send its body only one time. A loop that uses the same object again after a failure thus never succeeds: the command gives \"exec: already started\", and the request goes out without its body. Make a new command or a new request for each try.", OnRequest},
@@ -447,13 +448,16 @@ var Rules = []RuleInfo{
 		"A deferred call runs before the caller gets the result. If it closes the file, the connection, or the body that the function returns, or from which the returned reader reads, the caller gets a closed object, and each operation on it fails. Remove the deferred call, close the object only if the function returns an error, and let the caller close it.", ByDefault},
 	{RuleFreshErrorCompare, ModuleLeaks, SeverityError,
 		"Comparison with a new error",
-		"Each call of errors.New or fmt.Errorf makes an error that is different from all other errors, also from an error with the same text. A comparison with such a new error thus gives the same result for each error, and the code never handles the case. Declare the error as a package variable, return this variable, and compare with it.", OnRequest},
+		"Each call of errors.New or fmt.Errorf makes an error that is different from all other errors, also from an error with the same text. A comparison with such a new error thus gives the same result for each error, and the code never handles the case. Declare the error as a package variable, return this variable, and compare with it.", ByDefault},
 	{RuleRangeVariableChange, ModuleLeaks, SeverityError,
 		"Change of a range variable without an effect",
 		"A range loop sets its variables again for each iteration. If the code changes such a variable, and does not read it again in the same iteration, the change has no effect. For example, i++ does not skip the next element, and a new value for the element does not change the slice. Use a for loop with a counter, or assign to the element of the slice.", OnRequest},
 	{RuleSwappedArguments, ModuleLeaks, SeverityError,
 		"Arguments in the wrong order",
-		"Functions such as strings.Split and strings.TrimPrefix expect the text first, and regexp.MatchString and time.Parse expect the pattern first. All these arguments are strings, so the compiler does not find a wrong order. The call then gives the constant back, never matches, or always fails. Exchange the two arguments.", OnRequest},
+		"Functions such as strings.Split and strings.TrimPrefix expect the text first, and regexp.MatchString and time.Parse expect the pattern first. All these arguments are strings, so the compiler does not find a wrong order. The call then gives the constant back, never matches, or always fails. Exchange the two arguments.", ByDefault},
+	{RuleReusedBuffer, ModuleLeaks, SeverityError,
+		"Next read changes a slice that other code keeps",
+		"The code sends a part of a read buffer to a channel, adds it to a list, or gives it to a goroutine, and then reads again into the same buffer. The slice shares its memory with the buffer, so the kept data changes. The method Bytes of a bufio.Scanner gives such a slice too. Copy the data first, for example with bytes.Clone, or make a new buffer for each read.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},

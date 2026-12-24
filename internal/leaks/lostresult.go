@@ -37,6 +37,10 @@ func (c *checker) checkLostResults() {
 					}
 					continue
 				}
+				if change := lostQuery(call); change != nil {
+					c.reportLostQuery(fn, change)
+					continue
+				}
 				if callee := calleeOf(&call.Call); callee != nil && !isObserved(call, nil) {
 					if effect := effectOfResult(callee); effect != "" && isStatement(call) && !changesEvent(call) {
 						c.reportLostResult(fn, call, callee.Name(), effect)
@@ -46,6 +50,40 @@ func (c *checker) checkLostResults() {
 		}
 	}
 }
+
+// lostQuery returns the first change of the map that the call of URL.Query gives, if the code only changes this map:
+//
+//	u.Query().Set("page", "2") // u does not change
+func lostQuery(call *ssa.Call) (change ssa.Instruction) {
+	if callee := calleeOf(&call.Call); callee == nil || callee.FullName() != "(*net/url.URL).Query" {
+		return nil
+	}
+	for _, use := range usesOfObject(call) {
+		switch x := use.(type) {
+		case *ssa.MapUpdate:
+		case *ssa.Call:
+			if callee := calleeOf(&x.Call); callee == nil || !changesQuery.MatchString(callee.FullName()) {
+				return nil
+			}
+		default:
+			return nil
+		}
+		if change == nil || use.Pos() < change.Pos() {
+			change = use
+		}
+	}
+	return change
+}
+
+func (c *checker) reportLostQuery(fn *ssa.Function, change ssa.Instruction) {
+	c.emit(fn, report.RuleLostResult, change.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+		"the URL does not get this change of its query",
+		"Query makes a new map from the text of the URL, and only this map changes; assign the result of its method Encode to the field RawQuery of the URL",
+		[]report.Evidence{{Pos: change.Pos(), Label: "only the copy changes here", Kind: report.StepConflict}})
+}
+
+// changesQuery matches the methods that change a map of query values, and give no result.
+var changesQuery = regexp.MustCompile(`^\(net/url\.Values\)\.(Set|Add|Del)$`)
 
 // isStatement reports whether the source has call as a statement. If not, the code assigns the result to a
 // variable that no code reads, and this is seldom a defect.

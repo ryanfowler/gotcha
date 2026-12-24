@@ -48,12 +48,26 @@ func (c *checker) checkRangeChanges() {
 	}
 }
 
-// checkRangeChange reports the last change of the variable v of the loop, if no code can read the new value.
+// checkRangeChange reports the changes of the variable v of the loop, if no code can read the new value: the iteration
+// has no later use of v, or it ends directly after the change.
 func (c *checker) checkRangeChange(fn *ssa.Function, loop *ast.RangeStmt, v types.Object) {
-	var change ast.Stmt
+	var changes []ast.Stmt
 	var last token.Pos // the last use of v
-	var inner []ast.Node
+	continues := make(map[ast.Stmt]bool)
+	var inner []ast.Node // the loops in the body
 	captured := false
+	addChanges := func(list []ast.Stmt) {
+		for i, stmt := range list {
+			if !c.changes(stmt, v) || i+1 < len(list) && endsLoop(list[i+1]) {
+				continue
+			}
+			changes = append(changes, stmt)
+			if i+1 < len(list) {
+				next, ok := list[i+1].(*ast.BranchStmt)
+				continues[stmt] = ok && next.Tok == token.CONTINUE && next.Label == nil
+			}
+		}
+	}
 	ast.Inspect(loop.Body, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.ForStmt, *ast.RangeStmt:
@@ -65,17 +79,11 @@ func (c *checker) checkRangeChange(fn *ssa.Function, loop *ast.RangeStmt, v type
 		case *ast.UnaryExpr:
 			captured = captured || x.Op == token.AND && c.mentions(x.X, v)
 		case *ast.BlockStmt:
-			for i, stmt := range x.List {
-				if c.changes(stmt, v) && !(i+1 < len(x.List) && endsLoop(x.List[i+1])) {
-					change = stmt
-				}
-			}
+			addChanges(x.List)
 		case *ast.CaseClause:
-			for i, stmt := range x.Body {
-				if c.changes(stmt, v) && !(i+1 < len(x.Body) && endsLoop(x.Body[i+1])) {
-					change = stmt
-				}
-			}
+			addChanges(x.Body)
+		case *ast.CommClause:
+			addChanges(x.Body)
 		case *ast.Ident:
 			if c.pass.TypesInfo.Uses[x] == v {
 				last = max(last, x.Pos())
@@ -83,25 +91,25 @@ func (c *checker) checkRangeChange(fn *ssa.Function, loop *ast.RangeStmt, v type
 		}
 		return true
 	})
-	if change == nil || captured || last > change.End() {
-		return
-	}
-	if _, counts := change.(*ast.IncDecStmt); counts && slices.Contains(loop.Body.List, change) {
-		return // each iteration counts, and the loop also does this
-	}
-	for _, other := range inner {
-		if other.Pos() < change.Pos() && change.End() <= other.End() {
-			return // the next iteration of the inner loop can read the new value
+	for _, change := range changes {
+		if captured || last > change.End() && !continues[change] {
+			continue
 		}
+		if _, counts := change.(*ast.IncDecStmt); counts && slices.Contains(loop.Body.List, change) {
+			continue // each iteration counts, and the loop also does this
+		}
+		if slices.ContainsFunc(inner, func(other ast.Node) bool { return other.Pos() < change.Pos() && change.End() <= other.End() }) {
+			continue // the next iteration of the inner loop can read the new value
+		}
+		c.emit(fn, report.RuleRangeVariableChange, change.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+			"the change of "+v.Name()+" has no effect",
+			"no code reads this new value of "+v.Name()+", because the loop at "+c.at(loop.Pos())+
+				" sets "+v.Name()+" again for each iteration; use a for loop with a counter, or change the element of the slice",
+			[]report.Evidence{
+				{Pos: loop.Pos(), Label: "each iteration sets the variable again"},
+				{Pos: change.Pos(), Label: "no code reads this value", Kind: report.StepConflict},
+			})
 	}
-	c.emit(fn, report.RuleRangeVariableChange, change.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
-		"the change of "+v.Name()+" has no effect",
-		"no code reads this new value of "+v.Name()+", because the loop at "+c.at(loop.Pos())+
-			" sets "+v.Name()+" again for each iteration; use a for loop with a counter, or change the element of the slice",
-		[]report.Evidence{
-			{Pos: loop.Pos(), Label: "each iteration sets the variable again"},
-			{Pos: change.Pos(), Label: "no code reads this value", Kind: report.StepConflict},
-		})
 }
 
 // changes reports whether the statement does nothing but give a new value to v.

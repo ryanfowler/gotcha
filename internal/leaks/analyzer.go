@@ -76,6 +76,7 @@
 //   - fresh-error-compare: comparison of an error with a new error, which gives the same result for each error;
 //   - range-variable-change: change of the variable of a range loop that no code reads;
 //   - swapped-arguments: call of a function such as strings.Split with its two arguments in the wrong order;
+//   - reused-buffer: slice of a read buffer that other code keeps while the next read changes it;
 //   - outside-transaction: code writes to a database, and does not use its open transaction;
 //   - defer-in-loop: a defer statement inside an unbounded loop (for {},
 //     for range chan, for rows.Next(), for sc.Scan(), or for ctx.Err() == nil)
@@ -201,6 +202,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"fresh-error-compare: comparison of an error with a new error, which gives the same result for each error.\n" +
 			"range-variable-change: change of the variable of a range loop that no code reads.\n" +
 			"swapped-arguments: call of a function such as strings.Split with its two arguments in the wrong order.\n" +
+			"reused-buffer: slice of a read buffer that other code keeps while the next read changes it.\n" +
 			"outside-transaction: code writes to a database, and does not use its open transaction.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
 		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer, NilErrorAnalyzer, NilResultAnalyzer, ContextAnalyzer},
@@ -411,6 +413,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleSwappedArguments) {
 				c.checkSwappedArguments()
+			}
+			if cfg.enabled(report.RuleReusedBuffer) {
+				c.checkReusedBuffers()
 			}
 			if cfg.enabled(report.RuleOutsideTransaction) {
 				c.checkTransactions()

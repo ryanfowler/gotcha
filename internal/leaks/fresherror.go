@@ -3,6 +3,7 @@ package leaks
 import (
 	"go/token"
 	"go/types"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -39,6 +40,9 @@ func (c *checker) checkFreshErrors() {
 // comparedWithNew returns the call that makes a new error, if instr compares an error with it, and no other code gets
 // this new error. Otherwise, it returns nil.
 func comparedWithNew(instr ssa.Instruction) *ssa.Call {
+	if result, ok := instr.(ssa.Value); !ok || !decides(result) {
+		return nil
+	}
 	var sides []ssa.Value
 	switch x := instr.(type) {
 	case *ssa.BinOp:
@@ -60,6 +64,44 @@ func comparedWithNew(instr ssa.Instruction) *ssa.Call {
 		}
 	}
 	return nil
+}
+
+// decides reports whether the code uses the result v, and not only to print it.
+func decides(v ssa.Value) bool {
+	return v.Referrers() != nil && slices.ContainsFunc(*v.Referrers(), func(use ssa.Instruction) bool {
+		if text, ok := use.(*ssa.MakeInterface); ok {
+			return !isPrinted(text)
+		}
+		_, debug := use.(*ssa.DebugRef)
+		return !debug
+	})
+}
+
+// isPrinted reports whether v is an argument for the variable parameters of a function of the package fmt.
+func isPrinted(v ssa.Value) bool {
+	for _, use := range *v.Referrers() {
+		store, ok := use.(*ssa.Store)
+		if !ok {
+			continue
+		}
+		element, ok := store.Addr.(*ssa.IndexAddr)
+		if !ok {
+			continue
+		}
+		for _, use := range usesOfObject(element.X) {
+			list, ok := use.(*ssa.Slice)
+			if !ok {
+				continue
+			}
+			for _, use := range *list.Referrers() {
+				if call, ok := use.(*ssa.Call); ok {
+					callee := calleeOf(&call.Call)
+					return callee != nil && callee.Pkg() != nil && callee.Pkg().Path() == "fmt"
+				}
+			}
+		}
+	}
+	return false
 }
 
 // hasIsMethod reports whether the error has a known type with a method Is. This method can compare the text.

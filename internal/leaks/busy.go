@@ -264,7 +264,8 @@ func isMutexCall(call *ssa.Call) bool {
 }
 
 // checkEmptyLoops reports a loop without a condition and without a body. The instructions of
-// such a loop have no position.
+// such a loop have no position. A function that has only this loop does not wait for other code: it
+// uses the CPU on purpose, or the author did not complete it.
 func (c *checker) checkEmptyLoops(fn *ssa.Function) {
 	loops := 0
 	for _, b := range fn.Blocks {
@@ -274,6 +275,9 @@ func (c *checker) checkEmptyLoops(fn *ssa.Function) {
 	}
 	syntax := fn.Syntax()
 	if syntax == nil || loops == 0 {
+		return
+	}
+	if len(fn.Blocks) == 2 && len(fn.Blocks[0].Instrs) == 1 {
 		return
 	}
 	ast.Inspect(syntax, func(n ast.Node) bool {

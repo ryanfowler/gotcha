@@ -38,6 +38,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -49,6 +50,34 @@ import (
 func BadRequest(ctx context.Context, req *http.Request) {
 	req.WithContext(ctx) // want "no code uses the result of WithContext: it gives a new request and does not change the old one"
 	http.DefaultClient.Do(req)
+}
+
+func BadURLQuery(u *url.URL) string {
+	u.Query().Set("page", "2") // want "only this map changes"
+	return u.String()
+}
+
+func BadQueryVariable(req *http.Request, key string) (*http.Response, error) {
+	q := req.URL.Query()
+	q.Add("key", key) // want "assign the result of its method Encode to the field RawQuery"
+	q.Set("page", "2")
+	return http.DefaultClient.Do(req)
+}
+
+func GoodURLQuery(req *http.Request, key string) {
+	q := req.URL.Query()
+	q.Add("key", key)
+	req.URL.RawQuery = q.Encode()
+}
+
+func GoodQueryRead(req *http.Request) url.Values {
+	q := req.URL.Query()
+	q.Del("token")
+	return q
+}
+
+func BadQueryMap(u *url.URL) {
+	u.Query()["page"] = []string{"2"} // want "only this map changes"
 }
 
 func BadTime(t time.Time) time.Time {
