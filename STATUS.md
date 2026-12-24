@@ -20,7 +20,7 @@ code near zero.
   `missing-truncate`, `outside-transaction`, `spin-after-done`, `unflushed-writer`, `drained-reader`,
   `lost-deferred-error`, `overwritten-element`, `ended-context`, `deferred-nil-error`, `lost-field-write`, `trim-cutset`,
   `unitless-duration`, `lost-result`, `time-layout`, `random-misses-last`, `swapped-error-target`, `removal-in-loop`,
-  `index-past-check`, and `append-after-zeros` also run by default. The other
+  `index-past-check`, `append-after-zeros`, and `closed-result` also run by default. The other
   opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
@@ -761,7 +761,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Thirty-five more rules now also run by default:
+Thirty-six more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -911,6 +911,11 @@ Thirty-five more rules now also run by default:
   findings, and all are real defects. They are in the first runs and in a code search, for example in bitfinex-api-go,
   go-ycsb, src-cli, datadog-api-client-go, KAI-Scheduler, pbf, and teledock. The reviewed projects have 1: kubernetes
   compares each topology of a storage class with empty ones first.
+- `closed-result`: a function returns a file, a connection, the rows of a database, or a reader of one of them, and a
+  deferred call closes this object. A code search has about 100 projects with a similar text. The rule has 21 findings in 20
+  of them, and all are real defects. 7 of them come from one template of the OpenAPI generator. The first version also
+  reported functions that make a file and return it, although the callers need only its name. The rule now needs
+  a caller that uses the content of such a file. The reviewed projects and about 500 unseen projects have no finding.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
   search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
@@ -1130,11 +1135,6 @@ These rules of this work are opt-in:
   but does not read, and a loop with a small constant number of iterations. The corpus had 9 findings, and 4 of them
   were in correct code. It now has 3, and all are real defects. In 25 other projects, the findings
   went from 67 to 20.
-- `closed-result`: a function returns a file, a connection, or a reader of it, and a deferred call closes this
-  object. The corpus and 200 unseen projects have no finding. A code search has about 100 projects with a similar
-  text. The rule has 11 findings there, and all are real defects: rows of a database, connections, and files that are always
-  closed. The first version also reported 14 functions that make a file and return it. Some callers need only the name of
-  this file, so the rule now needs a caller that uses the content.
 - `fresh-error-compare`: a comparison with a new error, such as `err == errors.New("not found")`, gives
   the same result for each error. The corpus and 200 unseen projects have no finding.
 - `range-variable-change`: a change of the variable of a `range` loop that no code reads. For example, `i++`
