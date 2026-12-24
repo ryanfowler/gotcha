@@ -20,6 +20,9 @@
       <button type="button" role="tab" id="tab-leaks" aria-controls="view-leaks" aria-selected="false">
         Leaks <span class="badge" id="count-leaks">0</span>
       </button>
+      <button type="button" role="tab" id="tab-security" aria-controls="view-security" aria-selected="false">
+        Security <span class="badge" id="count-security">0</span>
+      </button>
       <button type="button" role="tab" id="tab-unsafe" aria-controls="view-unsafe" aria-selected="false">
         Unsafe provenance <span class="badge" id="count-unsafe">0</span>
       </button>
@@ -52,6 +55,14 @@
         <ul class="list" id="leaks-list"></ul>
       </aside>
       <div class="panel" id="leaks-panel"></div>
+    </section>
+
+    <section class="view" id="view-security" role="tabpanel" aria-labelledby="tab-security" hidden>
+      <aside class="sidebar">
+        <div class="filters" id="security-filters" role="group" aria-label="Rules"></div>
+        <ul class="list" id="security-list"></ul>
+      </aside>
+      <div class="panel" id="security-panel"></div>
     </section>
 
     <section class="view" id="view-unsafe" role="tabpanel" aria-labelledby="tab-unsafe" hidden>

@@ -28,6 +28,7 @@ func TestSelection(t *testing.T) {
 		{"module off", nil, []string{"locks"}, all[1:]},
 		{"races", []string{"races"}, nil, all[2:3]},
 		{"leaks", []string{"leaks"}, nil, all[3:]},
+		{"security", []string{"security"}, nil, all[3:]},
 		{"one rule", []string{"legacy-header"}, nil, all[1:2]},
 		{"rule off", nil, []string{"legacy-header"}, all},
 		{"all rules of a module off", nil, []string{"unlocked-field-access", "write-under-rlock", "self-deadlock", "mismatched-unlock", "double-unlock", "missing-unlock", "cond-wait-unlocked", "map-use-after-unlock", "wait-with-lock"}, all[1:]},
@@ -86,7 +87,7 @@ func TestSelection(t *testing.T) {
 		"unknown name":  config([]string{"lock"}, nil),
 		"unknown rule":  config(nil, []string{"legacy-headers"}),
 		"all off":       config(nil, []string{AllRules}),
-		"nothing left":  config(nil, []string{"locks", "unsafe", "races", "leaks"}),
+		"nothing left":  config(nil, []string{"locks", "unsafe", "races", "leaks", "security"}),
 		"enable is off": config([]string{"legacy-header"}, []string{"unsafe"}),
 		"bad tuning":    bad,
 	} {

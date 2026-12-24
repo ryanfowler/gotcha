@@ -19,6 +19,7 @@ const LOCK_RULES = [
   "map-use-after-unlock",
 ];
 const LEAK_RULES = [
+  "wildcard-credentials",
   "goroutine-leak",
   "missing-signal",
   "shutdown-without-wait",
@@ -48,14 +49,10 @@ const LEAK_RULES = [
   "unclosed-pipe",
   "drained-reader",
   "wait-before-receive",
-  "request-in-command",
   "count-after-offset",
-  "request-in-path",
-  "request-in-sql",
   "ignored-zero-field",
   "wrong-token-key",
   "early-env-read",
-  "wildcard-credentials",
   "middleware-without-abort",
   "reply-after-bind",
   "target-without-pointer",
@@ -120,6 +117,12 @@ const LEAK_RULES = [
   "lost-deferred-error",
   "outside-transaction",
   "defer-in-loop",
+];
+
+const SECURITY_RULES = [
+  "request-in-command",
+  "request-in-path",
+  "request-in-sql",
 ];
 
 const UNSAFE_RULES = [
@@ -572,11 +575,12 @@ const findingViews = [
   findingView("unsafe", UNSAFE_RULES),
   findingView("races", RACE_RULES),
   findingView("leaks", LEAK_RULES),
+  findingView("security", SECURITY_RULES),
 ];
 
 // ---- Tabs and start.
 
-const TABS = ["locks", "races", "leaks", "unsafe"];
+const TABS = ["locks", "races", "leaks", "security", "unsafe"];
 
 function selectTab(name) {
   for (const tab of TABS) {

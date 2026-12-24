@@ -159,10 +159,11 @@ const (
 
 // Module names, as used by the -enable and -disable flags.
 const (
-	ModuleLocks  = "locks"
-	ModuleUnsafe = "unsafe"
-	ModuleRaces  = "races"
-	ModuleLeaks  = "leaks"
+	ModuleLocks    = "locks"
+	ModuleUnsafe   = "unsafe"
+	ModuleRaces    = "races"
+	ModuleLeaks    = "leaks"
+	ModuleSecurity = "security"
 )
 
 // Selection tells when a run reports the findings of a rule.
@@ -722,11 +723,11 @@ var Rules = []RuleInfo{
 		"gorm ignores this field, because it has a zero value",
 		"gorm uses only the fields of a struct that are not false, 0, empty, or nil, so the update does not change the field, or the condition does not limit the result.",
 		"Use a map or the name of the column, as in `Update(\"active\", false)` or `Where(\"active = ?\", false)`, or select the field with `Select`.", ByDefault},
-	{RuleRequestInSQL, ModuleLeaks, SeverityError,
+	{RuleRequestInSQL, ModuleSecurity, SeverityError,
 		"a client can change this SQL statement, because it contains a text of the request",
 		"The database reads the text as a part of the statement. gorm also uses the first condition of First, Find, Take, and Delete as SQL, if it is a text and not a number. A client can then read, change, or delete each row.",
 		"Give the text to the database as a parameter, as in `db.First(&user, \"id = ?\", id)`, or convert it to a number first.", ByDefault},
-	{RuleRequestInPath, ModuleLeaks, SeverityError,
+	{RuleRequestInPath, ModuleSecurity, SeverityError,
 		"a client can leave this folder, because the path contains a text of the request",
 		"The code adds a text of the request to the path of a folder. With a text such as ../../etc/passwd, a client can read, write, or remove a file in a different folder. filepath.Join does not prevent this.",
 		"Open the file through `os.Root`, or examine the text with `filepath.IsLocal` first. If the text is only the name of a file, use `filepath.Base`.", ByDefault},
@@ -734,7 +735,7 @@ var Rules = []RuleInfo{
 		"the count is wrong on each page after the first page",
 		"The count runs with the OFFSET of the page. The database gives one row for a count, and the offset skips this row. The total is then 0 in gorm v2, and stays unchanged with an error in version 1.",
 		"Call `Count` before `Offset` and `Limit`, or remove them first with `Offset(-1).Limit(-1)`.", ByDefault},
-	{RuleRequestInCommand, ModuleLeaks, SeverityError,
+	{RuleRequestInCommand, ModuleSecurity, SeverityError,
 		"a client can add a command to this shell command",
 		"The command for the shell contains a text of a request. A client can send a text such as `; rm -rf ~` or `$(id)`, and the shell then runs a different command. Quotes around the text do not prevent this, because the text can contain a quote.",
 		"Start the program without a shell, and give the text as an argument, as in `exec.Command(\"ping\", \"-c\", \"1\", \"--\", host)`.", ByDefault},

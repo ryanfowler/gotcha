@@ -33,7 +33,7 @@ type Config struct {
 	// packages.Config{Tests: true}). It overrides Locks.IncludeTests.
 	IncludeTests bool
 	// Enable and Disable hold names of modules ("locks", "unsafe",
-	// "races", "leaks") and of rules. An empty Enable list selects all modules.
+	// "races", "leaks", "security") and of rules. An empty Enable list selects all modules.
 	// Disable takes rules away from that selection. A module selects each
 	// of its rules as report.RuleInfo.Selection tells. The name of a rule
 	// selects all its findings. The name AllRules does so for every rule.
@@ -72,7 +72,7 @@ func New(cfg Config) (*Suite, error) {
 		return nil, fmt.Errorf("enable: %w", err)
 	}
 	if len(enabled) == 0 {
-		enabled, _ = expand([]string{report.ModuleLocks, report.ModuleUnsafe, report.ModuleRaces, report.ModuleLeaks}, false)
+		enabled, _ = expand([]string{report.ModuleLocks, report.ModuleUnsafe, report.ModuleRaces, report.ModuleLeaks, report.ModuleSecurity}, false)
 	}
 	disabled, err := expand(cfg.Disable, true)
 	if err != nil {
@@ -115,7 +115,7 @@ func New(cfg Config) (*Suite, error) {
 		}
 		s.DepAnalyzers = append(s.DepAnalyzers, locksetDep, lockset.NoWaitAnalyzer)
 	}
-	if modules[report.ModuleLocks] || modules[report.ModuleRaces] || s.rules[report.RuleTransportPerCall] {
+	if modules[report.ModuleLocks] || modules[report.ModuleRaces] || modules[report.ModuleSecurity] || s.rules[report.RuleTransportPerCall] {
 		s.Analyzers = append(s.Analyzers, reach.Analyzer)
 	}
 	if modules[report.ModuleUnsafe] {
@@ -140,7 +140,7 @@ func New(cfg Config) (*Suite, error) {
 		depRacesCfg.FactsOnly = true
 		s.DepAnalyzers = append(s.DepAnalyzers, races.NewAnalyzer(depRacesCfg))
 	}
-	if modules[report.ModuleLeaks] {
+	if modules[report.ModuleLeaks] || modules[report.ModuleSecurity] { // one analyzer computes the rules of both
 		leaksCfg := leaks.Config{
 			IncludeTests: cfg.IncludeTests,
 			Rules:        s.rules,
