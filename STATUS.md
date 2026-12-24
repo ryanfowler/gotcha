@@ -948,7 +948,8 @@ Sixty-three more rules now also run by default:
 - `swapped-arguments`: a call such as `strings.Split(",", text)` with its two text arguments in the
   wrong order. The corpus has no finding. On 63 candidate projects of a code search, the rule has 22 real defects in more
   than 20 projects, not including copies. For example, apm-server searches in an index with the name `,`, and gogrok
-  loses a header. 1 linter (go-critic) and its copies have examples of this defect on purpose.
+  loses a header. 1 linter (go-critic) and its copies have examples of this defect on purpose. The rule also reports
+  `bcrypt.CompareHashAndPassword(password, hash)` if the names of the variables show the wrong order (Inventory-Management).
 - `decimal-file-mode`: code gives a decimal number as a file mode, as in `os.WriteFile(name, data, 644)`. On
   candidates of a code search, the rule has 16 findings in 15 projects, and 2 more in the twentieth first run (TeamsACS). All are real
   defects. Later first runs gave 2 more (kobowriter and anki-helper).

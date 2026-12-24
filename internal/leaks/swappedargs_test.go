@@ -3,6 +3,9 @@ package leaks_test
 import (
 	"testing"
 
+	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -40,4 +43,43 @@ func Good(text, sep string) {
 	strings.Split(text, sep)
 }
 `)
+}
+
+// TestSwappedPasswordHash checks the order of a hash and a password, which only the names of the variables show.
+func TestSwappedPasswordHash(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"golang.org/x/crypto/bcrypt/bcrypt.go": `package bcrypt
+
+func CompareHashAndPassword(hashedPassword, password []byte) error { return nil }
+`,
+		"p/p.go": `package p
+
+import "golang.org/x/crypto/bcrypt"
+
+type User struct {
+	Password     string
+	PasswordHash string
+}
+
+func Bad(user User, password, hashedPassword string) {
+	bcrypt.CompareHashAndPassword([]byte(password), []byte(hashedPassword))    // want "expects first the hash and then the password"
+	bcrypt.CompareHashAndPassword([]byte(password), []byte(user.PasswordHash)) // want "expects first the hash and then the password"
+}
+
+func Good(user User, login *User, password, hashedPassword, decryptedPassword, unhashedPassword, hash string) {
+	bcrypt.CompareHashAndPassword([]byte(hashedPassword), []byte(password))
+	bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(login.Password))
+	bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(login.Password))
+	bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(decryptedPassword))
+	bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(unhashedPassword))
+	bcrypt.CompareHashAndPassword([]byte(hash), []byte(password))
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleSwappedArguments: true}})
+	analysistest.Run(t, dir, diagOnly(a), "p")
 }

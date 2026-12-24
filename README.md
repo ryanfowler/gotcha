@@ -201,7 +201,7 @@ packages.
 | `closed-result` | `leaks` | A function that returns a file, a connection, or a reader of it, and closes it with a deferred call |
 | `fresh-error-compare` | `leaks` | A comparison such as `err == errors.New("not found")`, which gives the same result for each error |
 | `range-variable-change` (opt-in) | `leaks` | A change of the variable of a `range` loop that has no effect, such as `i++` to skip an element |
-| `swapped-arguments` | `leaks` | A call such as `strings.Split(",", text)` or `time.Parse(value, layout)` with its arguments in the wrong order |
+| `swapped-arguments` | `leaks` | A call such as `strings.Split(",", text)`, `time.Parse(value, layout)`, or `bcrypt.CompareHashAndPassword(password, hash)` with its arguments in the wrong order |
 | `chained-context` (opt-in) | `leaks` | A loop that assigns the context of an iteration to the variable of its parent, as in `ctx, cancel = context.WithTimeout(ctx, time.Second)`. After the first context ends, each later call fails at once |
 | `unhashed-data` | `leaks` | A call such as `sha256.New().Sum(data)`, although no code writes the data to the hash. `Sum` appends the hash of nothing to `data`, so the hash is the same for each input, and the result contains the data as plain text |
 | `useless-recover` | `leaks` | A call of `recover` that no deferred function makes directly, as in `defer recover()` or `defer func() { handlePanic() }()` where `handlePanic` calls `recover`. It always gives nil, and the panic ends the program. Use `defer handlePanic()` |
