@@ -1102,6 +1102,8 @@ Forty-eight more rules now also run by default:
   reads the buffer (about 25 findings), code that writes the last boundary of a multipart message
   itself (suno2api-go), and a function such as `closeq(w)` that gets any value (resty).
 
+  The rule now also finds a writer for a file, a connection, or a different writer that no code flushes or closes. The
+  reviewed projects have no finding of this pattern.
 - `drained-reader`: code reads a stream again after its end, as in `json.NewDecoder(r.Body).Decode(&x)`
   and then `io.ReadAll(r.Body)`. A code search gave about 85 real defects in 46 projects. In most of them, the
   code reads the body again after a failed decode, and its message or its result then has no body
@@ -1207,6 +1209,9 @@ These rules of this work are opt-in:
 - `lost-buffer`: a loop makes a new `bufio.Reader` for each read of one stream, and loses the data in the old buffer.
   The first version also reported a loop that sends one line to a command and reads one answer (etcd). This pattern got
   a correction.
+- `impossible-not-found`: code compares an error with `sql.ErrNoRows` or a similar value after a call that never gives
+  this error, for example `db.Query` or `Find` of gorm. The branch for a missing record then never runs. The reviewed
+  projects have no finding.
 - `chained-context`: a loop makes the context of each iteration from the context of the previous one:
   `ctx, cancel = context.WithTimeout(ctx, d)`. The first deadline then applies to all iterations, and the first
   `cancel` stops all of them. The rule also finds a function
