@@ -535,7 +535,7 @@ var Rules = []RuleInfo{
 		"The encoding/json package writes only the exported fields of a value. The errors of errors.New and fmt.Errorf have no exported fields, so their JSON is {}. The client then sees that a failure occurred, but not which one. Write err.Error() instead.", ByDefault},
 	{RuleIgnoredTagOption, ModuleLeaks, SeverityError,
 		"A struct tag with an option that has no effect",
-		"The encoder compares each option of a struct tag exactly. A space before the option, or a letter that is wrong, makes a different option, which the encoder ignores. Without the comma, the option becomes a part of the name. Write the tag without spaces, as in json:\"name,omitempty\".", OnRequest},
+		"The encoder compares each option of a struct tag exactly. A space before the option, or a letter that is wrong, makes a different option, which the encoder ignores. Without the comma, the option becomes a part of the name. Write the tag without spaces, as in json:\"name,omitempty\".", ByDefault},
 	{RuleNoContentBody, ModuleLeaks, SeverityError,
 		"A body with a status that permits no body",
 		"A response with the status 204 (No Content) or 304 (Not Modified) has no body. The package net/http refuses to write it, and frameworks such as gin remove it without an error. Use the status 200, or remove the body.", OnRequest},

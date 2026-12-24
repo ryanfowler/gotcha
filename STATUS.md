@@ -26,7 +26,8 @@ code near zero.
   `unhashed-data`, `copy-to-empty`, `failed-retry`, `useless-recover`,
   `unparsed-flag`, `endless-marshal`, `impossible-not-found`, `joined-url`,
   `useless-count`, `local-time-as-utc`, `shell-syntax`, `command-with-arguments`, `fatal-in-handler`,
-  `error-as-json`, and `write-to-read-only-file` also run by default. The other opt-in rules stay opt-in.
+  `error-as-json`, `write-to-read-only-file`, and `ignored-tag-option` also run by default. The other
+  opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -766,7 +767,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Sixty more rules now also run by default:
+Sixty-one more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -1052,6 +1053,11 @@ Sixty more rules now also run by default:
 - `write-to-read-only-file`: the code writes to a file that it opened only for reading, as in
   `os.OpenFile(name, os.O_CREATE|os.O_APPEND, 0o644)`. On unseen projects it has 28 findings in 9 projects, and 14 of
   them are in one project. The reviewed findings are real defects: each write fails. The reviewed projects have no finding.
+- `ignored-tag-option`: a struct tag has an option that the encoder does not know, such as `" omitempty"` with a space, or
+  the tag has no comma before the option. On unseen projects it has 29 findings in 17 projects, and all are real defects.
+  Two of the projects are minio and smallstep/certificates. In one more project (EAuctionBackend), the author writes the
+  type of a text field after the name, as in `json:"user_id, string"`. The rule now ignores such a tag. The reviewed
+  projects have no finding.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
   search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
@@ -1268,8 +1274,6 @@ These rules of this work are opt-in:
 - `recursive-glob`: a pattern for `filepath.Glob` has `**`, which Go treats as `*`. The reviewed projects have no finding.
 - `empty-json`: the code writes or reads JSON with a struct that has no exported field.
 - `target-without-pointer`: a call such as `rows.Scan(id)` gets a value and not a pointer, so it always fails.
-- `ignored-tag-option`: a struct tag has an option that the encoder does not know, such as `" omitempty"` with a space.
-  On unseen projects it has 7 findings in 6 projects, and all are real defects (minio, smallstep/certificates).
 - `no-content-body`: a response with the status 204 or 304 has a body, which the client never gets. In consul, the first
   version reported a handler that writes only `{}`. The client loses nothing there, so the rule ignores such a body.
   On unseen projects it has 12 findings in 7 projects, and all are real defects, so it needs more findings.
