@@ -115,18 +115,31 @@ func (c *checker) changes(stmt ast.Stmt, v types.Object) bool {
 	return ok && c.pass.TypesInfo.Uses[name] == v
 }
 
-// callsWithReference reports whether e calls a function that gets the reference v. The function can change the object of
-// v, so the statement can have an effect although no code reads its result:
+// callsWithReference reports whether e calls a function that gets the reference v, or a struct with a reference. The function can change
+// the object of v, so the statement can have an effect although no code reads its result:
 //
 //	cert = mask(cert) // sets cert.Secret
 func (c *checker) callsWithReference(e ast.Expr, v types.Object) bool {
-	switch v.Type().Underlying().(type) {
-	case *types.Pointer, *types.Map, *types.Slice, *types.Interface:
-	default:
+	call, ok := ast.Unparen(e).(*ast.CallExpr)
+	return ok && holdsReference(v.Type()) && c.mentions(call, v)
+}
+
+// holdsReference reports whether a copy of a value of the type t can change data that the original value also has.
+func holdsReference(t types.Type) bool {
+	switch x := t.Underlying().(type) {
+	case *types.Basic:
+		return false
+	case *types.Array:
+		return holdsReference(x.Elem())
+	case *types.Struct: // a struct can contain itself only through a reference
+		for i := range x.NumFields() {
+			if holdsReference(x.Field(i).Type()) {
+				return true
+			}
+		}
 		return false
 	}
-	call, ok := ast.Unparen(e).(*ast.CallExpr)
-	return ok && c.mentions(call, v)
+	return true
 }
 
 // mentions reports whether n contains a use of v.

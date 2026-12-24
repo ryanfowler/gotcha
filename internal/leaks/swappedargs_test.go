@@ -32,6 +32,8 @@ func Good(text, sep string) {
 	strings.TrimPrefix("interactive", text)
 	regexp.MatchString("^[a-z]+$", text)
 	regexp.MatchString(text, "example")
+	regexp.MatchString(text, "price: $")
+	regexp.MatchString(text, "[info] started")
 	time.Parse("2006-01-02", text)
 	time.Parse(text, "yesterday")
 	filepath.Match("*.go", text)

@@ -82,6 +82,32 @@ func GoodOnError(name string) (f *os.File, err error) {
 	return f, err
 }
 
+func GoodTwoErrors(name string, err1, err2 error) (*os.File, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err1 != nil || err2 != nil {
+			f.Close()
+		}
+	}()
+	return f, nil
+}
+
+func GoodNil(name string) (*os.File, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if f == nil {
+			f.Close()
+		}
+	}()
+	return f, nil
+}
+
 func GoodOther(name string) (*os.File, error) {
 	f, err := os.Open(name)
 	if err != nil {

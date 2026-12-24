@@ -56,22 +56,29 @@ func closedAtEnd(d *ssa.Defer) ssa.Value {
 	if !ok {
 		return nil
 	}
-	for _, b := range lit.Fn.(*ssa.Function).Blocks {
-		for _, instr := range b.Instrs {
-			call, ok := instr.(*ssa.Call)
-			if !ok {
-				continue
+	blocks := lit.Fn.(*ssa.Function).Blocks
+	if len(blocks) == 0 {
+		return nil
+	}
+	for _, instr := range blocks[0].Instrs {
+		if call, ok := instr.(*ssa.Call); ok {
+			if object := closedBy(&call.Call); object != nil {
+				return object
 			}
-			object := closedBy(&call.Call)
-			if object == nil {
-				continue
-			}
-			always := true
-			engine.Conditions(call, func(branch *ssa.If, _ bool) {
-				test, ok := branch.Cond.(*ssa.BinOp)
-				always = always && ok && sameOrigin(valueOf(test.X), object) && isNilConst(test.Y)
-			})
-			if always {
+		}
+	}
+	// if f != nil { f.Close() }
+	branch, ok := blocks[0].Instrs[len(blocks[0].Instrs)-1].(*ssa.If)
+	if !ok {
+		return nil
+	}
+	test, ok := branch.Cond.(*ssa.BinOp)
+	if !ok || test.Op != token.NEQ || !isNilConst(test.Y) || len(blocks[0].Succs[0].Preds) != 1 {
+		return nil
+	}
+	for _, instr := range blocks[0].Succs[0].Instrs {
+		if call, ok := instr.(*ssa.Call); ok {
+			if object := closedBy(&call.Call); object != nil && sameOrigin(valueOf(test.X), object) {
 				return object
 			}
 		}

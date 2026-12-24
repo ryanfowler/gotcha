@@ -29,6 +29,13 @@ func BadIs(err error, name string) bool {
 
 func Good(err error) bool { return err == errGone || errors.Is(err, errGone) }
 
+type textError string
+
+func (e textError) Error() string        { return string(e) }
+func (e textError) Is(target error) bool { return e.Error() == target.Error() }
+
+func GoodIsMethod(err textError) bool { return errors.Is(err, errors.New("a")) }
+
 func GoodSame() bool {
 	want := errors.New("a")
 	return load(want) == want
@@ -70,6 +77,19 @@ func mask(c *cert) *cert {
 func GoodPointer(certs []*cert) {
 	for _, c := range certs {
 		c = mask(c)
+	}
+}
+
+type row struct{ tags []string }
+
+func reset(r row) row {
+	clear(r.tags)
+	return r
+}
+
+func GoodStruct(rows []row) {
+	for _, r := range rows {
+		r = reset(r)
 	}
 }
 

@@ -1,7 +1,6 @@
 package leaks
 
 import (
-	"go/constant"
 	"regexp"
 	"strings"
 
@@ -63,15 +62,15 @@ func (c *checker) checkSwappedArguments() {
 // is not also a plain text.
 var (
 	layoutText  = regexp.MustCompile(`2006|15:04`)
-	patternText = regexp.MustCompile(`^\^|\$$|\.\*|\[[^\]]+\]|\\[dws]`)
+	patternText = regexp.MustCompile(`^\^|\.\*|\[[^\]]+\][+*]|\\[dws]`)
 	globText    = regexp.MustCompile(`^\*|\*$|\*\.`)
 )
 
 // isSwapped reports whether the constant argument is on the wrong side: the text is constant, and the separator or the
 // pattern is not.
 func isSwapped(name string, first, second ssa.Value) bool {
-	a, firstConst := textConst(first)
-	b, secondConst := textConst(second)
+	a, firstConst := stringConst(first)
+	b, secondConst := stringConst(second)
 	switch name {
 	case "regexp.MatchString":
 		return !firstConst && secondConst && patternText.MatchString(b)
@@ -82,13 +81,4 @@ func isSwapped(name string, first, second ssa.Value) bool {
 	}
 	// A long constant can be a text that the code splits.
 	return firstConst && !secondConst && a != "" && len(a) <= 3 && strings.Trim(a, " ,;:/|.-_=&\n\t\\") == ""
-}
-
-// textConst returns the text of a string constant.
-func textConst(v ssa.Value) (string, bool) {
-	x, ok := v.(*ssa.Const)
-	if !ok || x.Value == nil || x.Value.Kind() != constant.String {
-		return "", false
-	}
-	return constant.StringVal(x.Value), true
 }

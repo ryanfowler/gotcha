@@ -52,6 +52,21 @@ func (s *S) GoodAgain() {
 	defer s.mu.Lock()
 }
 
+func (s *S) GoodDeferredUnlock() {
+	s.mu.Lock()
+	defer s.mu.Lock()
+	defer func() { s.mu.Unlock() }() // runs first
+	s.n++
+}
+
+func (s *S) release() { s.mu.Unlock() }
+
+func (s *S) GoodHelper() {
+	s.mu.Lock()
+	defer s.mu.Lock()
+	s.release()
+}
+
 func (s *S) GoodOther() {
 	s.mu.Lock()
 	defer s.other.Lock()

@@ -2,6 +2,7 @@ package leaks
 
 import (
 	"go/token"
+	"go/types"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -45,7 +46,7 @@ func comparedWithNew(instr ssa.Instruction) *ssa.Call {
 			sides = []ssa.Value{x.X, x.Y}
 		}
 	case *ssa.Call:
-		if callee := calleeOf(&x.Call); callee != nil && comparesErrors.MatchString(callee.FullName()) && len(x.Call.Args) == 2 {
+		if callee := calleeOf(&x.Call); callee != nil && comparesErrors.MatchString(callee.FullName()) && len(x.Call.Args) == 2 && !hasIsMethod(x.Call.Args[0]) {
 			sides = x.Call.Args[1:]
 		}
 	}
@@ -59,4 +60,15 @@ func comparedWithNew(instr ssa.Instruction) *ssa.Call {
 		}
 	}
 	return nil
+}
+
+// hasIsMethod reports whether the error has a known type with a method Is. This method can compare the text.
+func hasIsMethod(err ssa.Value) bool {
+	made, ok := err.(*ssa.MakeInterface)
+	if !ok {
+		return false
+	}
+	method, _, _ := types.LookupFieldOrMethod(made.X.Type(), true, nil, "Is")
+	_, ok = method.(*types.Func)
+	return ok
 }

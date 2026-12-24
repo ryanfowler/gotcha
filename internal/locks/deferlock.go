@@ -20,7 +20,7 @@ import (
 // A deferred Lock after an Unlock is correct: the function then gives up the lock only for some time.
 func (ds *deadlockState) checkDeferredLocks(fi *lockset.FuncInfo) {
 	for _, acq := range fi.Acquires {
-		if acq.InTest && !ds.r.cfg.IncludeTests || releasedAfter(fi, acq) {
+		if acq.InTest && !ds.r.cfg.IncludeTests || !ds.heldAtReturn(fi, acq) {
 			continue
 		}
 		for _, instr := range acq.Instr.Block().Instrs {
@@ -50,10 +50,34 @@ func locksSame(d *ssa.Defer, acq *lockset.LockAcquire) bool {
 	return ok && key == acq.Key
 }
 
-// releasedAfter reports whether the function can release the lock after acq took it.
-func releasedAfter(fi *lockset.FuncInfo, acq *lockset.LockAcquire) bool {
-	after := func(rel *lockset.LockRelease) bool {
-		return rel.Key == acq.Key && engine.MayPrecede(acq.Instr, rel.Instr, nil)
+// heldAtReturn reports whether the function returns with the lock that acq took, and no code can release this lock
+// before the return: not the function, not its closures, and not the functions that it calls.
+func (ds *deadlockState) heldAtReturn(fi *lockset.FuncInfo, acq *lockset.LockAcquire) bool {
+	if funcHasInvokeLockOp(fi.Fn) || ds.nestedClosureTouchesLock(fi.Fn, make(map[*ssa.Function]bool)) ||
+		slices.ContainsFunc(fi.Releases, func(rel *lockset.LockRelease) bool { return rel.Key == acq.Key }) {
+		return false
 	}
-	return slices.ContainsFunc(fi.Releases, after) || slices.ContainsFunc(fi.InterfaceReleases, after)
+	for _, call := range fi.Calls {
+		for _, callee := range call.Callees {
+			if ds.releasesForCaller(callee) {
+				return false
+			}
+		}
+	}
+	held := false
+	for _, ret := range fi.Returns {
+		if ds.hasInterveningPossibleUnlock(fi, acq, ret.Ret) {
+			return false
+		}
+		held = held || ret.HeldState().StrictLocal(acq.Key)
+	}
+	return held
+}
+
+// releasesForCaller reports whether fn releases a lock that it does not acquire.
+func (ds *deadlockState) releasesForCaller(fn *ssa.Function) bool {
+	fi := ds.byFunc[fn]
+	return fi != nil && slices.ContainsFunc(fi.Releases, func(rel *lockset.LockRelease) bool {
+		return !slices.ContainsFunc(fi.Acquires, func(acq *lockset.LockAcquire) bool { return acq.Key == rel.Key })
+	})
 }
