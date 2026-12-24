@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 272 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 273 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -20,7 +20,8 @@ code near zero.
   `missing-truncate`, `outside-transaction`, `spin-after-done`, `unflushed-writer`, `drained-reader`,
   `lost-deferred-error`, `overwritten-element`, `ended-context`, `deferred-nil-error`, `lost-field-write`, `trim-cutset`,
   `unitless-duration`, `lost-result`, `time-layout`, `random-misses-last`, `swapped-error-target`, `removal-in-loop`,
-  `index-past-check`, `append-after-zeros`, and `closed-result` also run by default. The other
+  `index-past-check`, `append-after-zeros`, `closed-result`, and
+  `unchecked-walk-error` also run by default. The other
   opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
@@ -34,7 +35,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 272 |
+| Default findings in the reviewed projects | 273 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -761,7 +762,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Thirty-six more rules now also run by default:
+Thirty-seven more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -916,6 +917,10 @@ Thirty-six more rules now also run by default:
   of them, and all are real defects. 7 of them come from one template of the OpenAPI generator. The first version also
   reported functions that make a file and return it, although the callers need only its name. The rule now needs
   a caller that uses the content of such a file. The reviewed projects and about 500 unseen projects have no finding.
+- `unchecked-walk-error`: a function for `filepath.Walk` uses the file information before it examines the error. It
+  panics if the directory does not exist, or if a different program removes a file during the walk. The rule has 20
+  reviewed findings in 16 projects, and all are real defects, for example in badger, go-dockerclient, licensei, php-parser,
+  and Suno-API. Most of them are from the first runs. The reviewed projects have 1, in badger.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
   search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
@@ -1089,8 +1094,6 @@ These rules of this work are opt-in:
   errors, and a check of a copied configuration, got a correction.
 - `failed-retry`: a loop uses an `exec.Cmd` again, or sends an HTTP request with a body again. Each later try
   fails. The first candidates of a code search have 3 real defects in 1 project (EHole_magic).
-- `unchecked-walk-error`: a function for `filepath.Walk` uses the file information before it examines the error. It
-  panics if the directory does not exist. The rule has 3 real defects (badger, go-dockerclient, and qt.go).
 - `nil-map-write`: code writes to a map that no code makes. The rule has 2 real defects (MemTable and an example
   project). The first version also reported a map that only tests set (badger). This pattern got a correction.
 - `unreleased-slot`: a return path keeps the slot of a semaphore after a failure, so at last each caller waits forever.
@@ -1157,6 +1160,24 @@ has 3 in 2 projects (eosws-go and lighthouse), and `lost-fraction` has 2 (cloudi
 each: `other-slice-sort` (track), `nil-map-write` (arishem, whose `StringSet` always panics), `wrapped-error-test`
 (minicontainer), `busy-wait` (RLscan), `decimal-file-mode` (kobowriter), `append-after-zeros` (manssh), and `failed-retry`
 (nvim-go, which runs one command two times). `nil-result-use` has no finding.
+
+The twenty-third and the twenty-fourth first run have about 900 new projects. Their results for the opt-in rules are:
+
+| Rule | Real defects | In correct code |
+| --- | --- | --- |
+| `unchecked-walk-error` | 10 | 0 |
+| `busy-wait` | 6 | 0 |
+| `nil-result-use` | 4 | 1 |
+| `failed-retry` | 3 | 0 |
+| `other-slice-sort` | 2 | 0 |
+| `shadowed-error` | 2 | 0 |
+| `typed-nil-error` | 2 | 0 |
+| `fresh-error-compare`, `wrapped-error-test`, `copy-to-empty`, `nil-map-write`, `append-after-zeros` | 1 each | 0 |
+| `range-variable-change` | 0 | 2 |
+
+The finding of `nil-result-use` in correct code is in athena: the return statement that gives nil never runs. The findings
+of `range-variable-change` are in etcdtool, which counts each iteration again, and in nomad-firehose, which only
+releases memory. These patterns got a correction.
 - `busy-wait`: a loop waits for a different goroutine and does not pause, for example because
   the `default` case of a `select` statement is empty. On about 270 projects of the earlier first
   runs, it has 7 findings in 3 projects, and all are real defects: 5 in murex, and 1 each in lark

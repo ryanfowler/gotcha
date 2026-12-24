@@ -93,6 +93,13 @@ func GoodStruct(rows []row) {
 	}
 }
 
+func GoodNil(certs []*cert) {
+	for _, c := range certs {
+		mask(c)
+		c = nil
+	}
+}
+
 func BadCase(args []string) (n int) {
 	for i, arg := range args {
 		switch arg {

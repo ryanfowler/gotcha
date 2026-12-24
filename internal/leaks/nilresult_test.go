@@ -73,6 +73,32 @@ func (s *store) GoodPair() (string, error) {
 	return first.Name, nil
 }
 
+func exists(name string) (bool, error) {
+	if _, err := os.Stat(name); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func fromFile(name string) (*user, error) {
+	ok, err := exists(name)
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		return &user{Name: name}, nil
+	}
+	return nil, nil // never runs
+}
+
+func GoodNever() (string, error) {
+	u, err := fromFile("a")
+	if err != nil {
+		return "", err
+	}
+	return u.Name, nil
+}
+
 func (s *store) pass(id string) (*user, error) { return s.find(id) }
 
 func convert(name string) (*user, error) {

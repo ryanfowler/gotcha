@@ -23,6 +23,13 @@
         "symbol": "(*levelsController).subcompact",
         "code": "defer inflightBuilders.Done(err)",
         "why": "Throttle.Done always gets nil, so the compaction does not see that it could not build a table."
+      },
+      {
+        "rule": "unchecked-walk-error",
+        "file": "badger/cmd/write_bench.go",
+        "symbol": "reportStats",
+        "code": "fileSize := humanize.IBytes(uint64(info.Size()))",
+        "why": "The benchmark walks the directory of the database to get its size, and ignores the error. If badger removes a file during the walk, the file information is nil, and the function panics."
       }
     ]
   },

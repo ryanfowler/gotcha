@@ -432,7 +432,7 @@ var Rules = []RuleInfo{
 		"An exec.Cmd can start only one time, and an HTTP request can send its body only one time. A loop that uses the same object again after a failure thus never succeeds: the command gives \"exec: already started\", and the request goes out without its body. Make a new command or a new request for each try.", OnRequest},
 	{RuleUncheckedWalkError, ModuleLeaks, SeverityError,
 		"Use of the file information of filepath.Walk before a check of the error",
-		"If filepath.Walk cannot examine a file, it calls the function with an error and with nil for the file information. This occurs if the top directory does not exist, and also if a different program removes a file during the walk. A function that ignores the error then panics. Return the error before you use the file information.", OnRequest},
+		"If filepath.Walk cannot examine a file, it calls the function with an error and with nil for the file information. This occurs if the top directory does not exist, and also if a different program removes a file during the walk. A function that ignores the error then panics. Return the error before you use the file information.", ByDefault},
 	{RuleNilMapWrite, ModuleLeaks, SeverityError,
 		"Write to a map that no code makes",
 		"A write to a nil map panics. No code in the package assigns this field or variable, so the map is always nil. Make the map in the constructor, or before the first write.", OnRequest},

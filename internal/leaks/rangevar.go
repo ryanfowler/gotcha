@@ -111,7 +111,8 @@ func (c *checker) changes(stmt ast.Stmt, v types.Object) bool {
 	case *ast.IncDecStmt:
 		target = x.X
 	case *ast.AssignStmt:
-		if len(x.Lhs) == 1 && x.Tok != token.DEFINE && !c.callsWithReference(x.Rhs[0], v) {
+		// The value nil lets the garbage collector remove the object.
+		if len(x.Lhs) == 1 && x.Tok != token.DEFINE && !c.callsWithReference(x.Rhs[0], v) && !c.pass.TypesInfo.Types[x.Rhs[0]].IsNil() {
 			target = x.Lhs[0]
 		}
 	}

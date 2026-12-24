@@ -2,6 +2,7 @@ package leaks
 
 import (
 	"fmt"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"reflect"
@@ -126,7 +127,7 @@ func (n nilResults) nilReturn(fn *ssa.Function) token.Pos {
 		}
 		value, err := engine.ReturnedValue(ret, 0), engine.ReturnedValue(ret, len(ret.Results)-1)
 		if isNilConst(value) && isNilConst(err) {
-			if !found.IsValid() && !knownToCaller(ret) && !callsArgument(ret) {
+			if !found.IsValid() && !knownToCaller(ret) && !callsArgument(ret) && !neverRuns(ret) {
 				found = ret.Pos()
 			}
 			continue
@@ -166,6 +167,52 @@ func knownToCaller(ret *ssa.Return) bool {
 		branch, ok := pred.Instrs[len(pred.Instrs)-1].(*ssa.If)
 		return !ok || !fromArguments(branch.Cond, 0)
 	})
+}
+
+// neverRuns reports whether ret needs the value false from a function that gives only true if it gives no error:
+//
+//	ok, err := isFile(name)
+//	if err != nil {
+//		return nil, err
+//	}
+//	if ok {
+//		return newFile(name), nil
+//	}
+//	return nil, nil
+func neverRuns(ret *ssa.Return) bool {
+	never := false
+	engine.Conditions(ret, func(branch *ssa.If, holds bool) {
+		result, ok := branch.Cond.(*ssa.Extract)
+		if !ok || holds || never {
+			return
+		}
+		call, ok := result.Tuple.(*ssa.Call)
+		if !ok || call.Call.StaticCallee() == nil {
+			return
+		}
+		never = trueWithoutError(call.Call.StaticCallee(), result.Index)
+	})
+	return never
+}
+
+// trueWithoutError reports whether each return statement of fn gives an error, or the constant true as the result with
+// the index i.
+func trueWithoutError(fn *ssa.Function, i int) bool {
+	last := fn.Signature.Results().Len() - 1
+	if last == i || !isError(fn.Signature.Results().At(last).Type()) || len(fn.Blocks) == 0 {
+		return false
+	}
+	for _, b := range fn.Blocks {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok || unreachableBlock(b) {
+			continue
+		}
+		value, ok := engine.ReturnedValue(ret, i).(*ssa.Const)
+		if !ok || value.Value == nil || !constant.BoolVal(value.Value) && !returnsFailure(ret) {
+			return false
+		}
+	}
+	return true
 }
 
 // callsArgument reports whether the code calls a function that the caller gives directly before ret, such as a
