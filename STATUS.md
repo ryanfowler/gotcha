@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 298 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 299 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -22,7 +22,8 @@ code near zero.
   `unitless-duration`, `lost-result`, `time-layout`, `random-misses-last`, `swapped-error-target`, `removal-in-loop`,
   `index-past-check`, `append-after-zeros`, `closed-result`,
   `unchecked-walk-error`, `nil-result-use`, `fresh-error-compare`, `swapped-arguments`, `busy-wait`,
-  `decimal-file-mode`, `wait-before-receive`, `transport-per-call`, and `lost-fraction` also run by default. The other
+  `decimal-file-mode`, `wait-before-receive`, `transport-per-call`, `lost-fraction`,
+  and `unhashed-data` also run by default. The other
   opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
@@ -36,7 +37,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 298 |
+| Default findings in the reviewed projects | 299 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -763,7 +764,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Forty-five more rules now also run by default:
+Forty-six more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -983,6 +984,11 @@ Forty-five more rules now also run by default:
   gave 84 findings in 68 projects. Most of them lose the last page of a list. 5 were in correct code: code
   that rounds a part of a time, such as `t.Nanosecond() / 1000`, and code that also uses the remainder. Both patterns
   got a correction.
+- `unhashed-data`: code gives the data to `Sum`, and no code writes data to the hash: `sha256.New().Sum(data)`. The
+  result is the data and then the hash of nothing. In a code search of 435 files, the rule has 105 findings in 58
+  projects, and all are real defects. For example, faroe keeps a secret as plain text, and the function
+  `sha256DiffSuppress` of the Google provider for terraform never finds two equal values. The reviewed projects have
+  no finding.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
   search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
@@ -1182,8 +1188,6 @@ These rules of this work are opt-in:
   projects it has 2 findings that are real defects (cloudsword, admiral). 2 findings in oneshot
   were in correct code, and the pattern got a correction. A loop that stops at the end of the data (WeatherInfos) was also correct code. The
   rule no longer reports an error from a function that reads the next part of some data.
-- `unhashed-data`: code gives the data to `Sum`, and no code writes data to the hash: `sha256.New().Sum(data)`. The
-  result is the data and then the hash of nothing. The reviewed projects have no finding.
 - `chained-context`: a loop makes the context of each iteration from the context of the previous one:
   `ctx, cancel = context.WithTimeout(ctx, d)`. The first deadline then applies to all iterations, and the first
   `cancel` stops all of them. The rule also finds a function

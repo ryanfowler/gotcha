@@ -415,6 +415,20 @@
         "code": "ls := make([]string, 0, len(lf.registry))",
         "wrong": true,
         "why": "list reads the length of the registry before it takes lf.m. Only register changes the registry, and only the init functions of the driver packages call RegisterLogDriver. Thus no write can run at the same time."
+      },
+      {
+        "rule": "unparsed-flag",
+        "file": "pkg/plugins/pluginrpc-gen/main.go",
+        "symbol": "init",
+        "code": "rpcName    = flag.String(\"name\", *typeName, \"RPC name, set if different from type\")",
+        "why": "The default of the flag name is the value of the flag type at the start of the program, which is always empty."
+      },
+      {
+        "rule": "unparsed-flag",
+        "file": "pkg/plugins/pluginrpc-gen/main.go",
+        "symbol": "init",
+        "code": "outputFile = flag.String(\"o\", *inputFile+\"_proxy.go\", \"output file path\")",
+        "why": "The default of the flag o uses the value of the flag i at the start of the program, so it is always _proxy.go."
       }
     ]
   },
