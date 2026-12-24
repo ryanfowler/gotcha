@@ -21,7 +21,13 @@ type Program struct {
 	entries []entry
 	calls   map[string][]call
 	ifaces  map[string][]string
-	boxed   map[string]map[string]method
+	// boxed holds the methods of each type that the program converts to an
+	// interface, in the order of the type names.
+	boxed []map[string]method
+	// having holds the elements of boxed that have a method.
+	having map[string][]map[string]method
+	// behind keeps the results of behindInterface.
+	behind  map[string][]map[string]method
 	widened map[string][]string
 	pkgs    map[string]bool   // the paths of the packages
 	sole    map[string]method // the results of implementation
@@ -108,7 +114,8 @@ func Join(summaries []*Summary) *Program {
 	p := &Program{
 		calls:      make(map[string][]call),
 		ifaces:     make(map[string][]string),
-		boxed:      make(map[string]map[string]method),
+		having:     make(map[string][]map[string]method),
+		behind:     make(map[string][]map[string]method),
 		widened:    make(map[string][]string),
 		pkgs:       make(map[string]bool),
 		sole:       make(map[string]method),
@@ -122,6 +129,7 @@ func Join(summaries []*Summary) *Program {
 		loops:      make(map[string]bool),
 	}
 	bare, made := make(map[string]bool), make(map[string]bool)
+	boxed := make(map[string]map[string]method)
 	for _, s := range summaries {
 		for _, t := range s.Bare {
 			bare[t] = true
@@ -153,7 +161,13 @@ func Join(summaries []*Summary) *Program {
 			p.ifaces[name] = methods
 		}
 		for name, methods := range s.Boxed {
-			p.boxed[name] = methods
+			boxed[name] = methods
+		}
+	}
+	for _, t := range sorted(boxed) {
+		p.boxed = append(p.boxed, boxed[t])
+		for name := range boxed[t] {
+			p.having[name] = append(p.having[name], boxed[t])
 		}
 	}
 	for _, s := range summaries {
@@ -189,11 +203,7 @@ func (p *Program) implementation(iface, name string) method {
 		p.sole[key] = found
 		return found
 	}
-	for _, t := range sorted(p.boxed) {
-		methods := p.boxed[t]
-		if slices.ContainsFunc(p.ifaces[iface], func(m string) bool { _, ok := methods[m]; return !ok }) {
-			continue
-		}
+	for _, methods := range p.behindInterface(iface) {
 		m := methods[name]
 		if found.Func != "" && found.Func != m.Func {
 			found = method{}
@@ -205,6 +215,29 @@ func (p *Program) implementation(iface, name string) method {
 	}
 	p.sole[key] = found
 	return found
+}
+
+// behindInterface returns the methods of each boxed type that implements an
+// interface, in the order of the type names.
+func (p *Program) behindInterface(iface string) []map[string]method {
+	if known, ok := p.behind[iface]; ok {
+		return known
+	}
+	// Search only the types that have the rarest method of the interface.
+	candidates := p.boxed
+	for _, m := range p.ifaces[iface] {
+		if with := p.having[m]; len(with) < len(candidates) {
+			candidates = with
+		}
+	}
+	var out []map[string]method
+	for _, methods := range candidates {
+		if !slices.ContainsFunc(p.ifaces[iface], func(m string) bool { _, ok := methods[m]; return !ok }) {
+			out = append(out, methods)
+		}
+	}
+	p.behind[iface] = out
+	return out
 }
 
 // open reports whether code outside of the program can supply the value behind
