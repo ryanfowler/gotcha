@@ -163,14 +163,13 @@ func (p *Program) implementations(iface, name string) []method {
 		return nil
 	}
 	var out []method
-	for _, t := range sorted(p.boxed) {
-		methods := p.boxed[t]
-		if !slices.ContainsFunc(p.ifaces[iface], func(m string) bool { _, ok := methods[m]; return !ok }) && !slices.Contains(out, methods[name]) {
+	for _, methods := range p.behindInterface(iface) {
+		if !slices.Contains(out, methods[name]) {
 			out = append(out, methods[name])
 		}
-	}
-	if len(out) > maxImplementations {
-		return nil
+		if len(out) > maxImplementations {
+			return nil
+		}
 	}
 	return out
 }
