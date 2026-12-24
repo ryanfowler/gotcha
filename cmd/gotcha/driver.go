@@ -1195,15 +1195,7 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 	}
 	var info *types.Info
 	if len(analyzers) > 0 {
-		info = &types.Info{
-			Types:        make(map[ast.Expr]types.TypeAndValue),
-			Defs:         make(map[*ast.Ident]types.Object),
-			Uses:         make(map[*ast.Ident]types.Object),
-			Implicits:    make(map[ast.Node]types.Object),
-			Instances:    make(map[*ast.Ident]types.Instance),
-			Selections:   make(map[*ast.SelectorExpr]*types.Selection),
-			FileVersions: make(map[*ast.File]string),
-		}
+		info = newTypesInfo(fset, files)
 		if node.isRoot {
 			info.Scopes = make(map[ast.Node]*types.Scope)
 		}
@@ -1545,6 +1537,30 @@ func processNode(s *suite.Suite, plan *analyzerPlan, sharedFset *token.FileSet, 
 	}
 
 	return false, nil
+}
+
+// newTypesInfo returns the maps for the results of the type checker, without
+// Scopes. The maps of a large package have millions of entries, and are
+// expensive to grow. So they start with a size that fits the number of lines.
+//
+// In the packages of caddy, prometheus, and kubernetes, a line has on average 2
+// entries in Types, 1.4 in Uses, 0.3 in Defs, and 0.2 in Selections. The sizes are a
+// little smaller, because an unused part of a map is also expensive. The number of
+// bytes is a worse measure: a file can contain a very long literal.
+func newTypesInfo(fset *token.FileSet, files []*ast.File) *types.Info {
+	lines := 0
+	for _, f := range files {
+		lines += fset.File(f.FileStart).LineCount()
+	}
+	return &types.Info{
+		Types:        make(map[ast.Expr]types.TypeAndValue, lines*7/4),
+		Defs:         make(map[*ast.Ident]types.Object, lines/4),
+		Uses:         make(map[*ast.Ident]types.Object, lines*5/4),
+		Implicits:    make(map[ast.Node]types.Object),
+		Instances:    make(map[*ast.Ident]types.Instance),
+		Selections:   make(map[*ast.SelectorExpr]*types.Selection, lines/6),
+		FileVersions: make(map[*ast.File]string),
+	}
 }
 
 type importerFunc func(path string) (*types.Package, error)
