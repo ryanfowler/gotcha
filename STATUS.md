@@ -1190,11 +1190,21 @@ These rules of this work are opt-in:
   projects it has 2 findings that are real defects (cloudsword, admiral). 2 findings in oneshot
   were in correct code, and the pattern got a correction. A loop that stops at the end of the data (WeatherInfos) was also correct code. The
   rule no longer reports an error from a function that reads the next part of some data.
+- `useless-recover`: no deferred function calls `recover` directly, as in `defer recover()`, so the panic ends the
+  program. The reviewed projects have no finding.
+- `unparsed-flag`: code reads a flag before `flag.Parse` and always gets the default value. The reviewed projects have
+  2 real defects, both in moby: the declaration of one flag uses the value of a different flag. The first version also
+  reported the body of a loop over a function (VictoriaMetrics). This pattern got a correction.
+- `endless-marshal`: a method such as `MarshalJSON` gives its own receiver to the encoder again, until the stack
+  overflows. The reviewed projects have no finding.
+- `lost-buffer`: a loop makes a new `bufio.Reader` for each read of one stream, and loses the data in the old buffer.
+  The first version also reported a loop that sends one line to a command and reads one answer (etcd). This pattern got
+  a correction.
 - `chained-context`: a loop makes the context of each iteration from the context of the previous one:
   `ctx, cancel = context.WithTimeout(ctx, d)`. The first deadline then applies to all iterations, and the first
   `cancel` stops all of them. The rule also finds a function
-  literal that does this, if a loop or a retry helper runs it again. The reviewed projects have no finding, so the
-  rule needs more evidence.
+  literal that does this, if a loop or a retry helper runs it again. Two code searches gave only 2 findings in 1
+  project (go_proxy2), so the rule needs more evidence.
 - `range-variable-change`: a change of the variable of a `range` loop that no code reads. For example, `i++`
   does not skip the next element. The corpus has no finding. On 200 unseen projects, the first version had 2
   findings in caswaf, and both were in correct code: the called function changes the object behind the pointer. This
