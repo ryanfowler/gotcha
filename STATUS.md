@@ -25,8 +25,8 @@ code near zero.
   `decimal-file-mode`, `wait-before-receive`, `transport-per-call`, `lost-fraction`,
   `unhashed-data`, `copy-to-empty`, `failed-retry`, `useless-recover`,
   `unparsed-flag`, `endless-marshal`, `impossible-not-found`, `joined-url`,
-  `useless-count`, `local-time-as-utc`, and `shell-syntax` also run by default. The other
-  opt-in rules stay opt-in.
+  `useless-count`, `local-time-as-utc`, `shell-syntax`, and `command-with-arguments` also run by default.
+  The other opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -766,7 +766,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Fifty-six more rules now also run by default:
+Fifty-seven more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -1036,6 +1036,10 @@ Fifty-six more rules now also run by default:
 - `shell-syntax`: a call without a shell gets `~/x`, `$HOME/x`, or an operator such as `|`. On unseen projects it has 72
   findings in 45 projects, and none is in correct code. 32 are paths such as `~/.ssh/id_rsa`, and 40 are mostly operators.
   Examples are goskills, gnetcli, and stereoscope.
+- `command-with-arguments`: the name of a program contains its arguments, as in `exec.Command("sudo make install")`, so
+  the command never starts. In 53 projects of a code search, the rule has 22 findings in 12 projects, and all are real
+  defects. An older run found one more defect (meteor). The first version also reported a program whose name has a space
+  (music-caster). This pattern got a correction. The reviewed projects have no finding.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
   search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
@@ -1223,9 +1227,6 @@ These rules of this work are opt-in:
   12 findings in 11 projects. 9 are real defects, for example in metallb, goa, and matrixcube, and in go-nfsd,
   which sorts numbers to lock them in one order. 3 sort by random bytes to mix a text. This pattern got a
   correction.
-- `command-with-arguments`: code gives a complete command as the name of a program. It has 1 real defect
-  (meteor). The first version also reported a program whose name has a space (music-caster). This pattern got a
-  correction.
 - `lost-map-entry`: a function finds no entry for a key, releases the lock, and then stores
   a new entry without a second lookup. The entry of another goroutine, with its changes, is
   then lost. On 18 mature projects it has 1 finding, a real defect in syncthing
@@ -1239,8 +1240,10 @@ These rules of this work are opt-in:
   The first version also reported a loop that sends one line to a command and reads one answer (etcd). On 90 unseen
   projects it had 32 findings in 26 projects, and almost all were questions on a terminal, which gives one line for each
   read. Both patterns got a correction, so the rule now has few findings.
-- `sql-count`: a constant SQL statement gets a wrong number of arguments, values, or `Scan` variables. The reviewed
-  projects have 1 finding, a real defect in vault: the placeholder is between quotes, as in `N'$1'`, so the check for an
+- `sql-count`: a constant SQL statement gets a wrong number of arguments, values, or `Scan` variables. On unseen projects
+  it has 16 findings in 9 projects, and all are real defects. Two wrong patterns got a correction: a `RETURNING` part
+  inside a `WITH` query (nakama), and the name of a prepared statement of pgx (seer). The rule needs more findings
+  before it can become a default. The reviewed projects have 1 finding, a real defect in vault: the placeholder is between quotes, as in `N'$1'`, so the check for an
   existing login never finds one.
 - `wrong-letter-case`: a text from `strings.ToLower` is compared with a text that has upper-case letters, or the code
   looks for a header with a key that is not canonical. The reviewed projects have 1 finding, a real defect in minio: the
@@ -1249,6 +1252,19 @@ These rules of this work are opt-in:
   projects have no finding. On 84 projects of a code search it has 1 finding, a real defect (dce-go).
 - `write-to-read-only-file`: the code writes to a file that it opened only for reading. The reviewed projects have no
   finding.
+- `untrimmed-line`: the code compares a line from `ReadString('\n')` with a text without a newline, or converts it to a
+  number. The rule is silent if a test for `io.EOF` can lead to the use, because the last line can have no newline. The
+  reviewed projects have no finding.
+- `recursive-glob`: a pattern for `filepath.Glob` has `**`, which Go treats as `*`. The reviewed projects have no finding.
+- `error-as-json`: a handler or an encoder writes an error value as JSON, which gives `{}`. The rule is silent if the
+  module, or a package that it imports, has an error type with a JSON form.
+- `ignored-tag-option`: a struct tag has an option that the encoder does not know, such as `" omitempty"` with a space.
+- `no-content-body`: a response with the status 204 or 304 has a body, which the client never gets. In consul, the first
+  version reported a handler that writes only `{}`. The client loses nothing there, so the rule ignores such a body.
+- `mixed-time-units`: a sum or a comparison of two times has different units, such as seconds and nanoseconds.
+- `wrong-address`: `http.Get` gets a URL without a scheme, or `net.Dial` gets a URL with one. In tailscale, the
+  first version reported an `http.Server` whose field `Addr` has a URL, but the server gets its listener from a different
+  function. The rule now examines this field only if the code calls `ListenAndServe` on the server.
 - `chained-context`: a loop makes the context of each iteration from the context of the previous one:
   `ctx, cancel = context.WithTimeout(ctx, d)`. The first deadline then applies to all iterations, and the first
   `cancel` stops all of them. The rule also finds a function

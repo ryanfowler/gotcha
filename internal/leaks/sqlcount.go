@@ -153,7 +153,8 @@ var (
 )
 
 // parseStatement returns the statement of a text. ok is false if the text has more than one statement, or a part that is
-// not known, such as the body of a function, a template, or a comment of MySQL.
+// not known, such as the body of a function, a template, or a comment of MySQL. A text of one word is the name of a
+// prepared statement of pgx.
 func parseStatement(text string) (statement sqlStatement, ok bool) {
 	if bodyQuote.MatchString(text) || strings.Contains(text, "%s") {
 		return "", false
@@ -168,7 +169,7 @@ func parseStatement(text string) (statement sqlStatement, ok bool) {
 		return "x"
 	})
 	text = strings.TrimRight(text, "; \t\r\n")
-	return sqlStatement(text), !strings.ContainsAny(text, ";'\"`#{")
+	return sqlStatement(text), !strings.ContainsAny(text, ";'\"`#{") && len(strings.Fields(text)) > 1
 }
 
 // placeholders returns the number of arguments that the statement needs.

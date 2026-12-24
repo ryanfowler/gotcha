@@ -695,6 +695,7 @@ func Bad(ctx context.Context, db *sql.DB, name string, age int, ids []int) error
 }
 
 func Good(db *sql.DB, name string, age int, args []any) {
+	db.Exec("insertUser", name, age) // the name of a prepared statement
 	db.Exec("INSERT INTO users (name, age) VALUES (?, ?)", args...)
 	db.Exec("INSERT INTO users (name, age) VALUES (?, ?), (?, ?)", name, age, name, age)
 	db.Exec("INSERT INTO `+"`users`"+` (\"name\", at, f) VALUES (?, now(), max(1, 2)) -- why?", name)
@@ -1188,4 +1189,391 @@ func Good(ctx context.Context) []string {
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleWrongLetterCase: true}})
 	analysistest.Run(t, dir, diagOnly(a), "p")
+}
+
+func TestUntrimmedLine(t *testing.T) {
+	runRule(t, report.RuleUntrimmedLine, `package p
+
+import (
+	"bufio"
+	"errors"
+	"io"
+	"os"
+	"strconv"
+	"strings"
+)
+
+func Bad(r *bufio.Reader) (int, error) {
+	line, err := r.ReadString('\n')
+	if err != nil {
+		return 0, err
+	}
+	if line == "exit" { // want "the text that ReadString gives at p.go:13 has \"..\" at its end, so it is never equal to \"exit\"; use strings.TrimSpace first"
+		return 0, nil
+	}
+	switch strings.ToLower(line) {
+	case "yes": // want "it is never equal to \"yes\""
+		return 1, nil
+	}
+	os.ReadFile(line)        // want "it is not the path of the file"
+	return strconv.Atoi(line) // want "Atoi always refuses it"
+}
+
+func BadLoop(r *bufio.Reader) {
+	for {
+		text, _ := r.ReadString(';')
+		if text == "quit" { // want "has \";\" at its end"
+			return
+		}
+	}
+}
+
+func BadStop(r *bufio.Reader) bool {
+	for {
+		line, err := r.ReadString('\n')
+		if err == io.EOF {
+			return false
+		}
+		if line == "quit" { // want "never equal"
+			return true
+		}
+	}
+}
+
+func GoodLastLine(r *bufio.Reader) (int, error) {
+	line, err := r.ReadString('\n')
+	if err != nil && err != io.EOF {
+		return 0, err
+	}
+	return strconv.Atoi(line)
+}
+
+func GoodAfterFailure(r *bufio.Reader) error {
+	line, err := r.ReadString('\n')
+	if err != nil {
+		if line == "exit" {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+func GoodLastWord(r *bufio.Reader) bool {
+	for {
+		line, err := r.ReadString('\n')
+		if errors.Is(err, io.EOF) {
+			return line == "quit"
+		}
+	}
+}
+
+func Good(r *bufio.Reader) (int, error) {
+	line, err := r.ReadString('\n')
+	if err != nil || line == "" || line == "\n" || line == "exit\n" {
+		return 0, err
+	}
+	if line == "quit" || line == "quit\r\n" {
+		return 0, nil
+	}
+	line = strings.TrimSpace(line)
+	if line == "stop" {
+		return 0, nil
+	}
+	return strconv.Atoi(line)
+}
+`)
+}
+
+func TestRecursiveGlob(t *testing.T) {
+	runRule(t, report.RuleRecursiveGlob, `package p
+
+import (
+	"io/fs"
+	"path/filepath"
+)
+
+func Bad(dir string, files fs.FS) {
+	filepath.Glob("src/**/*.go")                     // want "Glob gives .. the same meaning as ., so the pattern matches only the files in folders of one level"
+	filepath.Glob(dir + "/**/*.go")                  // want "Glob gives"
+	filepath.Glob(filepath.Join(dir, "**", "*.go"))  // want "Glob gives"
+	filepath.Glob(dir + "/**/" + dir) // want "Glob gives"
+	fs.Glob(files, "**/*.tmpl")                      // want "Glob gives"
+}
+
+func Good(dir string) {
+	filepath.Glob("src/*/*.go")
+	filepath.Glob(filepath.Join(dir, "*.go"))
+	filepath.Glob("a**b")
+	filepath.Glob(dir + "**" + dir)
+	filepath.Glob(dir + "/**" + dir)
+}
+`)
+}
+
+func TestIgnoredTagOption(t *testing.T) {
+	runRule(t, report.RuleIgnoredTagOption, `package p
+
+type Bad struct {
+	ID   int
+	Name string `+"`json:\"name, omitempty\"`"+` // want "the option . omitempty. in the tag json:.name, omitempty. is not .omitempty., so it has no effect; 2 fields"
+	Age  int    `+"`json:\"age,omitemtpy\"`"+`
+}
+
+type BadName struct {
+	Name string `+"`json:\"omitempty\"`"+` // want "has no comma, so .omitempty. is the name of the field"
+}
+
+type BadComma struct {
+	Name string `+"`bson:\"name omitempty\"`"+` // want "has no comma before"
+}
+
+func inner() any {
+	return struct {
+		Name string `+"`json:\"name,OmitEmpty\"`"+` // want "OmitEmpty"
+	}{}
+}
+
+type Good struct {
+	Embedded `+"`json:\",inline\"`"+`
+	Name  string `+"`json:\"name,omitempty\" bson:\",omitempty\" yaml:\"name,flow\" xml:\"name,attr\"`"+`
+	Count int    `+"`json:\"count,string,omitempty\"`"+`
+	Other string `+"`json:\"-,\"`"+`
+	small string `+"`json:\"small, omitempty\"`"+`
+}
+
+type Embedded struct{}
+`)
+}
+
+func TestErrorAsJSON(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"github.com/gin-gonic/gin/gin.go": `package gin
+
+type H map[string]any
+
+type Context struct{}
+
+func (c *Context) JSON(code int, v any) {}
+
+func (c *Context) ShouldBindJSON(v any) error { return nil }
+`,
+		"p/p.go": `package p
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+
+	"github.com/gin-gonic/gin"
+)
+
+type Reply struct {
+	Err   error
+	Inner error ` + "`json:\"-\"`" + `
+	Text  string
+}
+
+func Bad(c *gin.Context, w io.Writer) {
+	if err := c.ShouldBindJSON(nil); err != nil {
+		c.JSON(400, gin.H{"error": err}) // want "the code writes an error value as JSON"
+		return
+	}
+	_, err := os.ReadFile("a")
+	if err != nil {
+		c.JSON(400, err)                                                 // want "writes an error value"
+		c.JSON(500, Reply{Err: err})                                     // want "writes an error value"
+		json.NewEncoder(w).Encode(&Reply{Err: err})                      // want "writes an error value"
+		json.NewEncoder(w).Encode(map[string]interface{}{"message": err}) // want "writes an error value"
+	}
+	json.Marshal(errors.New("a")) // want "writes an error value"
+}
+
+func Good(c *gin.Context, w io.Writer) {
+	_, err := os.ReadFile("a")
+	c.JSON(200, gin.H{"error": err}) // the error can be nil
+	if err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
+		c.JSON(400, Reply{Inner: err, Text: err.Error()})
+		return
+	}
+	c.JSON(200, gin.H{"error": err})
+}
+`,
+		"q/q.go": `package q
+
+import (
+	"encoding/json"
+	"os"
+)
+
+type Failure struct {
+	Code int
+	Text string
+}
+
+func (f *Failure) Error() string { return f.Text }
+
+func load() error { return &Failure{1, "a"} }
+
+func Good() {
+	if err := load(); err != nil {
+		json.Marshal(err)
+	}
+	if err := os.Remove("a"); err != nil {
+		json.Marshal(err) // want "writes an error value"
+	}
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleErrorAsJSON: true}})
+	analysistest.Run(t, dir, diagOnly(a), "p", "q")
+}
+
+func TestMixedTimeUnits(t *testing.T) {
+	runRule(t, report.RuleMixedTimeUnits, `package p
+
+import "time"
+
+func Bad(start, now time.Time, ttl time.Duration) {
+	_ = now.Unix() + int64(24*time.Hour)      // want "the first number is in seconds, but the second number is in nanoseconds"
+	_ = int64(24*time.Hour) + now.Unix()      // want "the first number is in nanoseconds, but the second number is in seconds"
+	_ = now.UnixNano() - start.Unix()         // want "the first number is in nanoseconds, but the second number is in seconds"
+	_ = now.Unix()+ttl.Milliseconds() > 0     // want "seconds, but the second number is in milliseconds"
+	_ = time.Unix(now.UnixMilli(), 0)         // want "time.Unix needs a number of seconds here, but gets a number of milliseconds"
+	_ = time.Unix(0, now.UnixNano()/1000000)  // want "needs a number of nanoseconds here, but gets a number of milliseconds"
+	if ms := now.UnixNano() / 1e6; ms > start.Unix() { // want "milliseconds, but the second number is in seconds"
+		return
+	}
+}
+
+func Good(start, now time.Time, ttl time.Duration, n int64) {
+	_ = now.Unix() + int64(ttl.Seconds()) + 3600
+	_ = now.Unix() + int64(ttl/time.Second)
+	_ = now.UnixNano() + int64(ttl) + int64(time.Hour)
+	_ = now.UnixNano()/int64(time.Millisecond) - start.UnixMilli()
+	_ = now.Unix()*1000 - start.UnixMilli()
+	_ = time.Unix(0, start.UnixMilli()*int64(time.Millisecond))
+	_ = time.Unix(start.UnixMilli()/1000, 0)
+	_ = now.Unix()/60 - n
+	_ = now.UnixNano() - n
+}
+`)
+}
+
+func TestNoContentBody(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"github.com/gin-gonic/gin/gin.go": `package gin
+
+type H map[string]any
+
+type Context struct{}
+
+func (c *Context) JSON(code int, v any)                          {}
+func (c *Context) String(code int, format string, values ...any) {}
+`,
+		"github.com/gofiber/fiber/v2/fiber.go": `package fiber
+
+type Ctx struct{}
+
+func (c *Ctx) Status(code int) *Ctx                { return c }
+func (c *Ctx) JSON(v any, contentType ...string) error { return nil }
+`,
+		"p/p.go": `package p
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+	"github.com/gofiber/fiber/v2"
+)
+
+func Bad(c *gin.Context, f *fiber.Ctx, w http.ResponseWriter) {
+	c.JSON(http.StatusNoContent, gin.H{"message": "deleted"}) // want "the status 204 permits no body"
+	c.String(304, "same")                                     // want "the status 304 permits no body"
+	f.Status(204).JSON(gin.H{"message": "deleted"})           // want "the status 204"
+	w.WriteHeader(http.StatusNoContent)
+	json.NewEncoder(w).Encode(1) // want "the status 204"
+}
+
+func BadWrite(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusNoContent)
+	w.Write([]byte("deleted")) // want "the status 204"
+}
+
+func Good(c *gin.Context, f *fiber.Ctx, w http.ResponseWriter, found bool) {
+	c.JSON(http.StatusNoContent, nil)
+	c.JSON(http.StatusNoContent, gin.H{})
+	c.JSON(http.StatusNoContent, struct{}{})
+	c.String(http.StatusNoContent, "")
+	c.JSON(200, gin.H{"message": "deleted"})
+	f.Status(204).JSON(nil)
+	if !found {
+		w.WriteHeader(http.StatusNoContent)
+		w.Write(nil)
+		w.Write([]byte("{}\n"))
+		return
+	}
+	w.Write([]byte("text"))
+}
+
+func GoodNothing(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusNoContent)
+	encoder := json.NewEncoder(w)
+	encoder.SetIndent("", " ")
+	fmt.Fprint(w, "")
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleNoContentBody: true}})
+	analysistest.Run(t, dir, diagOnly(a), "p")
+}
+
+func TestWrongAddress(t *testing.T) {
+	runRule(t, report.RuleWrongAddress, `package p
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"time"
+)
+
+func Bad(ctx context.Context, port string) {
+	http.Get("localhost:8080/status")                             // want "the URL has no scheme"
+	http.Get(fmt.Sprintf("example.com/%s", port))                 // want "the URL has no scheme"
+	http.NewRequestWithContext(ctx, "GET", "localhost:"+port, nil) // want "the URL has no scheme"
+	net.Dial("tcp", "http://localhost:8080")                      // want "always refuses a URL"
+	net.DialTimeout("tcp", "localhost", time.Second)              // want "the address has no port"
+	http.ListenAndServe("8080", nil)                              // want "the address has no colon before the port"
+	server := &http.Server{Addr: "http://localhost:80"}
+	server.ListenAndServe() // want "a server needs a host and a port"
+}
+
+func Good(ctx context.Context, port, host string) {
+	http.Get("http://localhost:8080/status")
+	http.Get(fmt.Sprintf("%s:8080", host))
+	http.NewRequestWithContext(ctx, "GET", "/status", nil)
+	net.Dial("tcp", "localhost:8080")
+	net.Dial("unix", "/run/app.sock")
+	net.Listen("tcp", ":"+port)
+	http.ListenAndServe(":8080", nil)
+	server := &http.Server{Addr: "localhost:80"}
+	server.ListenAndServe()
+	other := &http.Server{Addr: "http://localhost"} // only a name for the logs
+	other.Serve(nil)
+}
+`)
 }
