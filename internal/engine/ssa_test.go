@@ -177,21 +177,29 @@ func TestBuildLocalCallGraphLimit(t *testing.T) {
 	}
 
 	// Verify the cap also triggers when promoted-method wrappers push the
-	// total count over the limit.
-	wrapRes := buildSSA(t, `package p
+	// total count over the limit. Only the wrappers that the package can
+	// call count: o.A() calls the method of inner and not a wrapper.
+	for _, tt := range []struct {
+		use   string
+		limit bool
+	}{
+		{"func use(i interface{ A(); B(); C() }) { i.A(); i.B(); i.C() }", true},
+		{"func use(o outer) { o.A(); o.B(); o.C() }", false},
+	} {
+		wrapRes := buildSSA(t, `package p
 type inner struct{}
 func (inner) A() {}
 func (inner) B() {}
 func (inner) C() {}
 type outer struct{ inner }
-func use() { var o outer; o.A(); o.B(); o.C() }
-`)
-	srcCount := len(AllFunctions(wrapRes))
-	if wrapRes.Pkg.Func("init") != nil {
-		srcCount++
-	}
-	if cg := buildLocalCallGraphLimit(wrapRes, srcCount); cg != nil {
-		t.Fatalf("expected nil callgraph when promoted wrappers exceed limit (%d)", srcCount)
+`+tt.use)
+		srcCount := len(AllFunctions(wrapRes))
+		if wrapRes.Pkg.Func("init") != nil {
+			srcCount++
+		}
+		if cg := buildLocalCallGraphLimit(wrapRes, srcCount); (cg == nil) != tt.limit {
+			t.Errorf("%s: over the limit = %t, want %t", tt.use, cg == nil, tt.limit)
+		}
 	}
 }
 

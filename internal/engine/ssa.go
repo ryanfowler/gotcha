@@ -380,6 +380,7 @@ func buildLocalCallGraphLimit(ssaRes *buildssa.SSA, maxFuncs int) (cg *callgraph
 		}
 		// Include promoted-method wrappers so VTA connects calls through
 		// embedded structs and interfaces to their concrete implementations.
+		called := wrapperCalls(funcs)
 		for _, member := range ssaRes.Pkg.Members {
 			t, ok := member.(*ssa.Type)
 			if !ok {
@@ -389,11 +390,11 @@ func buildLocalCallGraphLimit(ssaRes *buildssa.SSA, maxFuncs int) (cg *callgraph
 				mset := ssaRes.Pkg.Prog.MethodSets.MethodSet(typ)
 				for i := range mset.Len() {
 					sel := mset.At(i)
-					if len(sel.Index()) == 1 && !sel.Indirect() {
+					if len(sel.Index()) == 1 && !sel.Indirect() || !called[sel.Obj().Name()] {
 						continue
 					}
 					fn := ssaRes.Pkg.Prog.MethodValue(sel)
-					if fn != nil && len(fn.Blocks) > 0 && strings.HasPrefix(fn.Synthetic, "wrapper for ") {
+					if fn != nil && len(fn.Blocks) > 0 && isMethodWrapper(fn) {
 						funcs[fn] = true
 						if maxFuncs > 0 && len(funcs) > maxFuncs {
 							return nil
@@ -409,6 +410,38 @@ func buildLocalCallGraphLimit(ssaRes *buildssa.SSA, maxFuncs int) (cg *callgraph
 		}
 	}()
 	return vta.CallGraph(funcs, nil)
+}
+
+// wrapperCalls returns the names of the methods for which funcs can call a
+// promoted-method wrapper: those that they call through an interface, and
+// those of the wrappers that they call directly. A type often has many other
+// promoted methods. Their wrappers have no caller, and a wrapper calls only a
+// method with its own name.
+func wrapperCalls(funcs map[*ssa.Function]bool) map[string]bool {
+	names := make(map[string]bool)
+	for fn := range funcs {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				call, ok := instr.(ssa.CallInstruction)
+				if !ok {
+					continue
+				}
+				common := call.Common()
+				if common.IsInvoke() {
+					names[common.Method.Name()] = true
+				} else if callee := common.StaticCallee(); callee != nil && isMethodWrapper(callee) {
+					names[callee.Name()] = true
+				}
+			}
+		}
+	}
+	return names
+}
+
+// isMethodWrapper reports whether fn is a function that the compiler makes to
+// call a promoted method, or to call a method of T with a *T.
+func isMethodWrapper(fn *ssa.Function) bool {
+	return strings.HasPrefix(fn.Synthetic, "wrapper for ")
 }
 
 // ResolveCallee returns the functions that call may invoke, in a
