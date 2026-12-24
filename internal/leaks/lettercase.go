@@ -5,7 +5,6 @@ import (
 	"go/constant"
 	"go/token"
 	"net/textproto"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -35,9 +34,12 @@ var (
 	}
 
 	// keepsCase matches the functions whose result has the letter case of the first argument.
-	keepsCase = regexp.MustCompile(`^strings\.Trim\w*$`)
+	keepsCase = newFuncSet(map[string]string{"strings": "Trim*"})
 	// looksFor matches the functions that look for the second argument in the first one.
-	looksFor = regexp.MustCompile(`^strings\.(Contains|Count|Cut|CutPrefix|CutSuffix|HasPrefix|HasSuffix|Index|LastIndex|Replace|ReplaceAll|Split|SplitN|TrimPrefix|TrimSuffix)$`)
+	looksFor = newFuncSet(map[string]string{
+		"strings": "Contains Count Cut CutPrefix CutSuffix HasPrefix HasSuffix Index LastIndex Replace ReplaceAll Split " +
+			"SplitN TrimPrefix TrimSuffix",
+	})
 )
 
 // checkLetterCases reports the constant texts that never match because of their letter case:
@@ -130,7 +132,7 @@ func (c *checker) caseMatches(fn *ssa.Function) (matches []caseMatch) {
 					}
 				}
 			case *ssa.Call:
-				if callee := calleeOf(&x.Call); callee != nil && looksFor.MatchString(c.fullName(callee)) {
+				if callee := calleeOf(&x.Call); looksFor.hasFunc(callee) {
 					add(x, x.Call.Args[0], x.Call.Args[1])
 				}
 			}
@@ -179,7 +181,7 @@ func caseOf(v ssa.Value) (from ssa.Value, rule caseRule, ok bool) {
 			return call, lowerCase, true
 		case name == "strings.ToUpper" || name == "unicode.ToUpper":
 			return call, upperCase, true
-		case !keepsCase.MatchString(name):
+		case !keepsCase.has(name):
 			return nil, caseRule{}, false
 		}
 		v = call.Call.Args[0]

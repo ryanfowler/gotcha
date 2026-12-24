@@ -15,9 +15,20 @@ import (
 
 var (
 	// runsSQL matches the functions that get a statement, and then one argument for each placeholder of the statement.
-	runsSQL = regexp.MustCompile(`^\(\*?(database/sql|github\.com/jmoiron/sqlx|github\.com/jackc/pgx/v\d+(/pgxpool)?)\.(DB|Tx|Conn|Pool)\)\.(Exec|Query|QueryRow|Queryx|QueryRowx)(Context)?$`)
+	runsSQL = newFuncSet(map[string]string{
+		"(*database/sql.DB) (*database/sql.Tx) (*database/sql.Conn) (*github.com/jmoiron/sqlx.DB) " +
+			"(*github.com/jmoiron/sqlx.Tx) (*github.com/jmoiron/sqlx.Conn) (*github.com/jackc/pgx/v4.Conn) " +
+			"(github.com/jackc/pgx/v4.Tx) (*github.com/jackc/pgx/v4/pgxpool.Pool) " +
+			"(*github.com/jackc/pgx/v4/pgxpool.Conn) (*github.com/jackc/pgx/v4/pgxpool.Tx) " +
+			"(*github.com/jackc/pgx/v5.Conn) (github.com/jackc/pgx/v5.Tx) (*github.com/jackc/pgx/v5/pgxpool.Pool) " +
+			"(*github.com/jackc/pgx/v5/pgxpool.Conn) (*github.com/jackc/pgx/v5/pgxpool.Tx)": "Exec ExecContext Query QueryContext QueryRow QueryRowContext Queryx QueryxContext QueryRowx " +
+			"QueryRowxContext",
+	})
 	// scansColumns matches the methods that get one argument for each column of the result.
-	scansColumns = regexp.MustCompile(`^\(\*?(database/sql|github\.com/jackc/pgx/v\d+)\.Rows?\)\.Scan$`)
+	scansColumns = newFuncSet(map[string]string{
+		"(*database/sql.Row) (*database/sql.Rows) (github.com/jackc/pgx/v4.Row) (github.com/jackc/pgx/v4.Rows) " +
+			"(github.com/jackc/pgx/v5.Row) (github.com/jackc/pgx/v5.Rows)": "Scan",
+	})
 )
 
 // checkSQLCounts reports the SQL statements for which a number of values is wrong, so that the call always fails:
@@ -28,7 +39,7 @@ func (c *checker) checkSQLCounts() {
 	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
 		if statement, ok := statementOf(call, name); ok {
 			c.checkStatementCounts(fn, call, statement)
-		} else if scansColumns.MatchString(name) {
+		} else if scansColumns.has(name) {
 			c.checkColumnCount(fn, call)
 		}
 	})
@@ -36,7 +47,7 @@ func (c *checker) checkSQLCounts() {
 
 // statementOf returns the constant statement that call runs. name is the full name of its callee.
 func statementOf(call *ssa.Call, name string) (sqlStatement, bool) {
-	if !runsSQL.MatchString(name) {
+	if !runsSQL.has(name) {
 		return "", false
 	}
 	text, ok := stringConst(call.Call.Args[len(call.Call.Args)-2])

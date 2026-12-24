@@ -3,7 +3,6 @@ package leaks
 import (
 	"go/token"
 	"go/types"
-	"regexp"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -15,20 +14,23 @@ var (
 	// givesRequestText matches the functions that give a text of a request, which the client selects.
 	// The routes of gorilla/mux and chi can have a pattern for the text, such as {id:[0-9]+}, so the rule does not know
 	// these packages.
-	givesRequestText = regexp.MustCompile(`^(\(net/url\.Values\)\.Get|\(\*net/http\.Request\)\.(FormValue|PostFormValue|PathValue)` +
-		`|\(\*github\.com/gin-gonic/gin\.Context\)\.(Param|Query|PostForm|DefaultQuery|DefaultPostForm|GetQuery|GetPostForm)` +
-		`|\(github\.com/labstack/echo(/v\d+)?\.Context\)\.(Param|QueryParam|FormValue)` +
-		`|\(\*github\.com/gofiber/fiber(/v2)?\.Ctx\)\.(Params|Query|FormValue)|\(github\.com/gofiber/fiber/v3\.Ctx\)\.(Params|Query|FormValue)` +
-		`|\(github\.com/julienschmidt/httprouter\.Params\)\.ByName)$`)
+	givesRequestText = newFuncSet(map[string]string{
+		"(net/url.Values)":                      "Get",
+		"(*net/http.Request)":                   "FormValue PostFormValue PathValue",
+		"(*github.com/gin-gonic/gin.Context)":   "Param Query PostForm DefaultQuery DefaultPostForm GetQuery GetPostForm",
+		"(github.com/labstack/echo/v*.Context)": "Param QueryParam FormValue",
+		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx) (github.com/gofiber/fiber/v3.Ctx)": "Params Query FormValue",
+		"(github.com/julienschmidt/httprouter.Params)":                                                         "ByName",
+	})
 )
 
 // A requestFlow describes how a text of a request can become a part of a different text, such as an SQL statement or
 // the path of a file.
 type requestFlow struct {
 	// gives matches the functions that give a text of a request.
-	gives *regexp.Regexp
+	gives funcSet
 	// builds matches the functions whose result contains their arguments.
-	builds *regexp.Regexp
+	builds funcSet
 	// uses reports whether a call only uses the text, and does not examine it.
 	uses func(call *ssa.Call, name string) bool
 }
@@ -45,7 +47,7 @@ func (f requestFlow) source(v ssa.Value, depth int) *ssa.Call {
 	switch x := v.(type) {
 	case *ssa.Extract: // the text and whether the request has it
 		call, ok := x.Tuple.(*ssa.Call)
-		if ok && calleeOf(&call.Call) != nil && f.gives.MatchString(calleeOf(&call.Call).FullName()) {
+		if ok && f.gives.hasFunc(calleeOf(&call.Call)) {
 			return call
 		}
 	case *ssa.BinOp:
@@ -61,10 +63,10 @@ func (f requestFlow) source(v ssa.Value, depth int) *ssa.Call {
 		if callee == nil {
 			return nil
 		}
-		if f.gives.MatchString(callee.FullName()) {
+		if f.gives.hasFunc(callee) {
 			return x
 		}
-		if f.builds.MatchString(callee.FullName()) {
+		if f.builds.hasFunc(callee) {
 			args := argsOf(&x.Call)
 			if callee.Pkg().Path() == "strings" {
 				args = args[:1] // the other arguments are not a part of the result
@@ -115,7 +117,7 @@ func (f requestFlow) examinesText(text ssa.Value, depth int) bool {
 			// A function that gets the text as an interface normally only formats or writes it.
 			return slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool {
 				if call := variadicCall(ref); call != nil {
-					return f.builds.MatchString(calleeName(call)) && f.examinesText(call, depth+1)
+					return f.builds.hasFunc(calleeOf(&call.Call)) && f.examinesText(call, depth+1)
 				}
 				return canRefuse(ref)
 			})
@@ -142,7 +144,7 @@ func (f requestFlow) callExamines(call *ssa.Call, depth int) bool {
 		return false // len
 	}
 	name := calleeName(call)
-	if f.builds.MatchString(name) {
+	if f.builds.has(name) {
 		return f.examinesText(call, depth+1)
 	}
 	return name == "" || !f.uses(call, name)

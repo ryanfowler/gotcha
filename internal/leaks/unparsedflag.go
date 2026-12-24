@@ -2,7 +2,6 @@ package leaks
 
 import (
 	"go/token"
-	"regexp"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -13,9 +12,12 @@ import (
 
 var (
 	// makesFlag matches the functions that define a flag and give a pointer to its value.
-	makesFlag = regexp.MustCompile(`^(flag|github\.com/spf13/pflag)\.(Bool|Duration|Float32|Float64|Int|Int32|Int64|String|StringArray|StringSlice|Uint|Uint32|Uint64)P?$`)
+	makesFlag = newFuncSet(map[string]string{
+		"flag github.com/spf13/pflag": "Bool BoolP Duration DurationP Float32 Float32P Float64 Float64P Int IntP Int32 Int32P Int64 Int64P String " +
+			"StringP StringArray StringArrayP StringSlice StringSliceP Uint UintP Uint32 Uint32P Uint64 Uint64P",
+	})
 	// parsesFlags matches the functions that store the values from the command line.
-	parsesFlags = regexp.MustCompile(`^(flag|github\.com/spf13/pflag)\.Parse$`)
+	parsesFlags = newFuncSet(map[string]string{"flag github.com/spf13/pflag": "Parse"})
 )
 
 // checkUnparsedFlags reports the reads of a flag that always give the default value:
@@ -46,7 +48,7 @@ func (c *checker) checkFlagReads(fn *ssa.Function) {
 					reads = append(reads, x)
 				}
 			case *ssa.Call:
-				if callee := calleeOf(&x.Call); callee != nil && parsesFlags.MatchString(c.fullName(callee)) {
+				if callee := calleeOf(&x.Call); parsesFlags.hasFunc(callee) {
 					parses = append(parses, x)
 				}
 			}
@@ -125,7 +127,7 @@ func (c *checker) flagBehind(pointer ssa.Value) *ssa.Call {
 	if !ok {
 		return nil
 	}
-	if callee := calleeOf(&made.Call); callee == nil || !makesFlag.MatchString(callee.FullName()) {
+	if callee := calleeOf(&made.Call); !makesFlag.hasFunc(callee) {
 		return nil
 	}
 	return made

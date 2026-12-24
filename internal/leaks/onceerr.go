@@ -29,7 +29,7 @@ import (
 // caller.
 func (c *checker) checkOnceErrors() {
 	for _, fn := range c.prog.Funcs {
-		if c.skip(fn.Pos()) || endsWork.MatchString(fn.Name()) {
+		if c.skip(fn.Pos()) {
 			continue
 		}
 		for _, b := range fn.Blocks {
@@ -48,7 +48,7 @@ var endsWork = regexp.MustCompile(`(?i)(close|stop|shutdown|release|teardown|can
 
 func (c *checker) checkOnce(fn *ssa.Function, do *ssa.Call) {
 	callee := do.Call.StaticCallee()
-	if !engine.SSAFuncIs(callee, "(*sync.Once).Do") {
+	if !engine.SSAFuncIs(callee, "(*sync.Once).Do") || endsWork.MatchString(fn.Name()) {
 		return
 	}
 	first, ok := do.Call.Args[1].(*ssa.MakeClosure)

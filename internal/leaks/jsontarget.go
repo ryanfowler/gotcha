@@ -3,7 +3,6 @@ package leaks
 import (
 	"fmt"
 	"go/types"
-	"regexp"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -14,15 +13,23 @@ import (
 
 var (
 	// readsJSON matches the functions that set the fields of their last argument from JSON.
-	readsJSON = regexp.MustCompile(`^encoding/json\.Unmarshal$|^\(\*encoding/json\.Decoder\)\.Decode$` +
-		`|^\(\*github\.com/gin-gonic/gin\.Context\)\.(ShouldBindJSON|BindJSON|ShouldBind|Bind)$` +
-		`|^\(github\.com/labstack/echo(/v\d+)?\.Context\)\.Bind$` +
-		`|^\(\*github\.com/gofiber/fiber(/v\d+)?\.Ctx\)\.BodyParser$`)
+	readsJSON = newFuncSet(map[string]string{
+		"encoding/json":                         "Unmarshal",
+		"(*encoding/json.Decoder)":              "Decode",
+		"(*github.com/gin-gonic/gin.Context)":   "ShouldBindJSON BindJSON ShouldBind Bind",
+		"(github.com/labstack/echo/v*.Context)": "Bind",
+		"(*github.com/gofiber/fiber/v*.Ctx)":    "BodyParser",
+	})
 	// setsTargets matches the functions that write to each of their arguments, and setsTarget those that write to one argument.
-	scansTargets = regexp.MustCompile(`^\(\*database/sql\.Rows?\)\.Scan$|^\(github\.com/jackc/pgx/v\d+\.Rows?\)\.Scan$`)
-	setsTarget   = regexp.MustCompile(`^\(\*gorm\.io/gorm\.DB\)\.(First|Last|Take|Find|Scan)$` +
-		`|^(gopkg\.in|go\.yaml\.in)/yaml(\.v[23]|/v[234])\.Unmarshal$` +
-		`|^\(?\*?github\.com/spf13/viper(\.Viper\))?\.Unmarshal(Exact)?$`)
+	scansTargets = newFuncSet(map[string]string{
+		"(*database/sql.Row) (*database/sql.Rows) (github.com/jackc/pgx/v4.Row) (github.com/jackc/pgx/v4.Rows) " +
+			"(github.com/jackc/pgx/v5.Row) (github.com/jackc/pgx/v5.Rows)": "Scan",
+	})
+	setsTarget = newFuncSet(map[string]string{
+		"(*gorm.io/gorm.DB)": "First Last Take Find Scan",
+		"gopkg.in/yaml.v2 gopkg.in/yaml.v3 go.yaml.in/yaml/v2 go.yaml.in/yaml/v3 go.yaml.in/yaml/v4": "Unmarshal",
+		"github.com/spf13/viper (*github.com/spf13/viper.Viper)":                                     "Unmarshal UnmarshalExact",
+	})
 )
 
 // checkEmptyJSON reports the structs without exported fields that the code writes or reads as JSON:
@@ -33,10 +40,10 @@ func (c *checker) checkEmptyJSON() {
 		effect := ""
 		var value ssa.Value
 		switch {
-		case writesJSON.MatchString(name):
+		case writesJSON.has(name):
 			value = writtenJSON(call, name)
 			effect = "the JSON of each value is {}"
-		case readsJSON.MatchString(name):
+		case readsJSON.has(name):
 			value = call.Call.Args[len(call.Call.Args)-1]
 			effect = "the call sets no field"
 		default:
@@ -98,13 +105,13 @@ func (c *checker) checkTargets() {
 	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
 		var targets []ssa.Value
 		switch {
-		case scansTargets.MatchString(name):
+		case scansTargets.has(name):
 			list, ok := variadicArgs(&call.Call)
 			if !ok {
 				return
 			}
 			targets = list
-		case setsTarget.MatchString(name):
+		case setsTarget.has(name):
 			i := 0
 			if !call.Call.IsInvoke() && call.Call.Signature().Recv() != nil {
 				i = 1
@@ -113,7 +120,7 @@ func (c *checker) checkTargets() {
 				i = 1
 			}
 			targets = call.Call.Args[i : i+1]
-		case readsJSON.MatchString(name) && name != "encoding/json.Unmarshal" && name != "(*encoding/json.Decoder).Decode": // go vet examines these two
+		case readsJSON.has(name) && name != "encoding/json.Unmarshal" && name != "(*encoding/json.Decoder).Decode": // go vet examines these two
 			targets = call.Call.Args[len(call.Call.Args)-1:]
 		}
 		for _, target := range targets {

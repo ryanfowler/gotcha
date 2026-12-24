@@ -2,8 +2,9 @@ package leaks
 
 import (
 	"go/constant"
-	"regexp"
+	"go/types"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -11,9 +12,16 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// makesHash matches the functions that make a hash without data. A function of the program can give a hash that has
-// some data already.
-var makesHash = regexp.MustCompile(`^\(?((crypto|hash)[/.]|golang\.org/x/crypto/)`)
+// makesHash reports whether fn makes a hash without data. A function of the program can give a hash that has some data
+// already.
+func makesHash(fn *types.Func) bool {
+	if fn == nil || fn.Pkg() == nil {
+		return false
+	}
+	path := fn.Pkg().Path()
+	return path == "crypto" || path == "hash" || strings.HasPrefix(path, "crypto/") || strings.HasPrefix(path, "hash/") ||
+		strings.HasPrefix(path, "golang.org/x/crypto/")
+}
 
 // checkUnhashedData reports the calls of Sum that get data, if the hash has no data:
 //
@@ -53,7 +61,7 @@ func newHash(v ssa.Value) ssa.Value {
 	if !ok {
 		return nil
 	}
-	if callee := calleeOf(&call.Call); callee == nil || !makesHash.MatchString(callee.FullName()) {
+	if callee := calleeOf(&call.Call); !makesHash(callee) {
 		return nil
 	}
 	return v

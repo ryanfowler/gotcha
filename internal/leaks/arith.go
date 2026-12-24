@@ -70,7 +70,7 @@ func (c *checker) checkLostFractions() {
 var groupSize = regexp.MustCompile(`(?i)(size|step|unit|batch|pack)$`)
 
 // randomFraction matches the functions of math/rand that give a number from 0 to 1, but never 1.
-var randomFraction = regexp.MustCompile(`^(\(\*)?math/rand(/v2)?\.(Rand\)\.)?Float(64|32)$`)
+var randomFraction = newFuncSet(map[string]string{"math/rand (*math/rand.Rand) math/rand/v2 (*math/rand/v2.Rand)": "Float32 Float64"})
 
 // randomFractionOf returns the call that gives a random fraction, if convert changes only this fraction to an integer.
 func randomFractionOf(convert *ssa.Convert) *ssa.Call {
@@ -78,7 +78,7 @@ func randomFractionOf(convert *ssa.Convert) *ssa.Call {
 	if !ok || !isInteger(convert.Type()) || isInteger(convert.X.Type()) {
 		return nil
 	}
-	if callee := calleeOf(&call.Call); callee == nil || !randomFraction.MatchString(callee.FullName()) {
+	if callee := calleeOf(&call.Call); !randomFraction.hasFunc(callee) {
 		return nil
 	}
 	return call
@@ -267,14 +267,14 @@ func (c *checker) reportLostFraction(fn *ssa.Function, div *ssa.BinOp, use token
 }
 
 // randomBelow matches the functions of math/rand that give a number from 0 to n-1.
-var randomBelow = regexp.MustCompile(`^(\(\*)?math/rand(/v2)?\.(Rand\)\.)?(Intn|Int31n|Int63n|IntN|Int32N|Int64N|N)$`)
+var randomBelow = newFuncSet(map[string]string{"math/rand (*math/rand.Rand) math/rand/v2 (*math/rand/v2.Rand)": "Intn Int31n Int63n IntN Int32N Int64N N"})
 
 // checkRandomIndexes reports the random indexes that never select the last element:
 //
 //	return names[rand.Intn(len(names)-1)]
 func (c *checker) checkRandomIndexes() {
 	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		if !randomBelow.MatchString(name) {
+		if !randomBelow.has(name) {
 			return
 		}
 		list := oneLessThanLength(call.Call.Args[len(call.Call.Args)-1])

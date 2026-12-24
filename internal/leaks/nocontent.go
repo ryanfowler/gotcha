@@ -14,17 +14,22 @@ import (
 
 var (
 	// sendsBody matches the methods that get a status code and then a body.
-	sendsBody = regexp.MustCompile(`^\(\*github\.com/gin-gonic/gin\.Context\)\.(JSON|IndentedJSON|PureJSON|SecureJSON|AsciiJSON|AbortWithStatusJSON|String|XML|YAML)$` +
-		`|^\(github\.com/labstack/echo(/v\d+)?\.Context\)\.(JSON|JSONPretty|String|HTML|XML)$`)
+	sendsBody = newFuncSet(map[string]string{
+		"(*github.com/gin-gonic/gin.Context)":   "JSON IndentedJSON PureJSON SecureJSON AsciiJSON AbortWithStatusJSON String XML YAML",
+		"(github.com/labstack/echo/v*.Context)": "JSON JSONPretty String HTML XML",
+	})
 	// sendsFiberBody matches the methods that get a body, after the method Status got the status code.
-	sendsFiberBody = regexp.MustCompile(`^\(\*?github\.com/gofiber/fiber(/v\d+)?\.Ctx\)\.(JSON|SendString|Send|XML)$`)
-	setsFiberCode  = regexp.MustCompile(`^\(\*?github\.com/gofiber/fiber(/v\d+)?\.Ctx\)\.Status$`)
+	sendsFiberBody = newFuncSet(map[string]string{"(*github.com/gofiber/fiber/v*.Ctx) (github.com/gofiber/fiber/v*.Ctx)": "JSON SendString Send XML"})
+	setsFiberCode  = newFuncSet(map[string]string{"(*github.com/gofiber/fiber/v*.Ctx) (github.com/gofiber/fiber/v*.Ctx)": "Status"})
 	// emptyText matches a text that tells the client nothing.
 	emptyText = regexp.MustCompile(`^\s*(\{\s*\}|\[\s*\]|null|"")?\s*$`)
 	// writesReply matches the functions that write to their first argument.
-	writesReply = regexp.MustCompile(`^(fmt\.Fprint(f|ln)?|io\.(WriteString|Copy)|encoding/json\.NewEncoder|\(net/http\.ResponseWriter\)\.Write)$`)
-	// encodesJSON matches the method that writes with the result of json.NewEncoder.
-	encodesJSON = regexp.MustCompile(`^\(\*encoding/json\.Encoder\)\.Encode$`)
+	writesReply = newFuncSet(map[string]string{
+		"fmt":                       "Fprint Fprintf Fprintln",
+		"io":                        "WriteString Copy",
+		"encoding/json":             "NewEncoder",
+		"(net/http.ResponseWriter)": "Write",
+	})
 )
 
 // checkNoContentBodies reports a body that the client never gets, because the status code permits no body:
@@ -37,13 +42,13 @@ func (c *checker) checkNoContentBodies() {
 			args, on = args[1:], args[0]
 		}
 		switch {
-		case sendsBody.MatchString(name):
+		case sendsBody.has(name):
 			if code := codeWithoutBody(args[0]); code != 0 && !isEmptyBody(args[1]) {
 				c.reportNoContentBody(fn, call, call.Pos(), code)
 			}
-		case sendsFiberBody.MatchString(name):
+		case sendsFiberBody.has(name):
 			status, ok := on.(*ssa.Call)
-			if !ok || calleeOf(&status.Call) == nil || !setsFiberCode.MatchString(calleeOf(&status.Call).FullName()) {
+			if !ok || !setsFiberCode.hasFunc(calleeOf(&status.Call)) {
 				return
 			}
 			codes := status.Call.Args
@@ -63,7 +68,7 @@ func (c *checker) checkNoContentBodies() {
 			}
 			for _, use := range uses {
 				write, ok := use.(*ssa.Call)
-				if ok && calleeOf(&write.Call) != nil && writesReply.MatchString(calleeOf(&write.Call).FullName()) &&
+				if ok && writesReply.hasFunc(calleeOf(&write.Call)) &&
 					engine.Dominates(call, write) && !writesNothing(write) {
 					c.reportNoContentBody(fn, write, call.Pos(), code)
 				}
@@ -88,7 +93,7 @@ func writesNothing(write *ssa.Call) bool {
 	case "encoding/json.NewEncoder":
 		return !slices.ContainsFunc(usesOfObject(write), func(use ssa.Instruction) bool {
 			call, ok := use.(*ssa.Call)
-			return ok && calleeOf(&call.Call) != nil && encodesJSON.MatchString(calleeOf(&call.Call).FullName()) && !isEmptyBody(call.Call.Args[1])
+			return ok && engine.FuncIs(calleeOf(&call.Call), "(*encoding/json.Encoder).Encode") && !isEmptyBody(call.Call.Args[1])
 		})
 	case "io.WriteString", "fmt.Fprint", "fmt.Fprintf":
 		args := argsOf(&write.Call)

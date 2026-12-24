@@ -102,7 +102,17 @@ func textBefore(text ssa.Value) ssa.Value {
 }
 
 // externalText matches the functions that give a text from outside of the program.
-var externalText = regexp.MustCompile(`^(\(net/(http\.Header|url\.Values|textproto\.MIMEHeader)\)\.Get|\(\*net/http\.Request\)\.(FormValue|PostFormValue|PathValue|UserAgent|Referer)|os\.Getenv|flag\.Arg|\(\*bufio\.Scanner\)\.(Text|Bytes)|io\.ReadAll|os\.ReadFile|\(\*os/exec\.Cmd\)\.(Combined)?Output|\(\*github\.com/gin-gonic/gin\.Context\)\.(Param|Query|PostForm|GetHeader)|\(github\.com/labstack/echo(/v\d+)?\.Context\)\.(Param|QueryParam|FormValue))$`)
+var externalText = newFuncSet(map[string]string{
+	"(net/http.Header) (net/url.Values) (net/textproto.MIMEHeader)": "Get",
+	"(*net/http.Request)":                   "FormValue PostFormValue PathValue UserAgent Referer",
+	"os":                                    "Getenv ReadFile",
+	"flag":                                  "Arg",
+	"(*bufio.Scanner)":                      "Text Bytes",
+	"io":                                    "ReadAll",
+	"(*os/exec.Cmd)":                        "Output CombinedOutput",
+	"(*github.com/gin-gonic/gin.Context)":   "Param Query PostForm GetHeader",
+	"(github.com/labstack/echo/v*.Context)": "Param QueryParam FormValue",
+})
 
 // maxTextSteps is the number of steps that isExternal follows.
 const maxTextSteps = 6
@@ -120,7 +130,7 @@ func isExternal(text ssa.Value, depth int) bool {
 		return isExternal(x.Tuple, depth+1)
 	case *ssa.Call:
 		callee := calleeOf(&x.Call)
-		return callee != nil && externalText.MatchString(callee.FullName())
+		return externalText.hasFunc(callee)
 	case *ssa.UnOp:
 		element, ok := x.X.(*ssa.IndexAddr)
 		if !ok || x.Op != token.MUL {

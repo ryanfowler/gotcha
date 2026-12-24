@@ -2,8 +2,8 @@ package leaks
 
 import (
 	"go/types"
-	"regexp"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -11,15 +11,35 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
+// An encoder describes the functions that call one method of a value, such as MarshalJSON.
+type encoder struct {
+	owners []string // packages and receivers; a package can also be in a different folder
+	names  []string
+}
+
 // encodes has the functions that call the method with the given name, if the value has this method.
-var encodes = map[string]*regexp.Regexp{
-	"MarshalJSON":   regexp.MustCompile(`(^|/)(encoding/json|go-json|sonic)\.Marshal(Indent)?$`),
-	"UnmarshalJSON": regexp.MustCompile(`(^|/)(encoding/json|go-json|sonic)\.Unmarshal$`),
-	"MarshalBSON":   regexp.MustCompile(`(^|/)bson\.Marshal$`),
-	"UnmarshalBSON": regexp.MustCompile(`(^|/)bson\.Unmarshal$`),
-	"MarshalXML":    regexp.MustCompile(`^\(\*encoding/xml\.Encoder\)\.Encode(Element)?$`),
-	"UnmarshalXML":  regexp.MustCompile(`^\(\*encoding/xml\.Decoder\)\.Decode(Element)?$`),
-	"UnmarshalYAML": regexp.MustCompile(`^\(\*(gopkg\.in|go\.yaml\.in)/yaml(\.v3|/v3|/v4)\.Node\)\.Decode$`),
+var encodes = map[string]encoder{
+	"MarshalJSON":   {jsonPackages, []string{"Marshal", "MarshalIndent"}},
+	"UnmarshalJSON": {jsonPackages, []string{"Unmarshal"}},
+	"MarshalBSON":   {[]string{"bson"}, []string{"Marshal"}},
+	"UnmarshalBSON": {[]string{"bson"}, []string{"Unmarshal"}},
+	"MarshalXML":    {[]string{"(*encoding/xml.Encoder)"}, []string{"Encode", "EncodeElement"}},
+	"UnmarshalXML":  {[]string{"(*encoding/xml.Decoder)"}, []string{"Decode", "DecodeElement"}},
+	"UnmarshalYAML": {[]string{"(*gopkg.in/yaml.v3.Node)", "(*go.yaml.in/yaml/v3.Node)", "(*go.yaml.in/yaml/v4.Node)"}, []string{"Decode"}},
+}
+
+var jsonPackages = []string{"encoding/json", "go-json", "sonic"}
+
+// has reports whether fn is one of the functions.
+func (e encoder) has(fn *types.Func) bool {
+	if fn == nil || !slices.Contains(e.names, fn.Name()) {
+		return false
+	}
+	owner, _ := splitName(fn.FullName())
+	return slices.ContainsFunc(e.owners, func(o string) bool {
+		folder, ok := strings.CutSuffix(owner, o)
+		return ok && (folder == "" || strings.HasSuffix(folder, "/"))
+	})
 }
 
 // checkEndlessMarshals reports the methods such as MarshalJSON that give their receiver to the encoder, which then calls
@@ -28,8 +48,8 @@ var encodes = map[string]*regexp.Regexp{
 //	func (t *T) MarshalJSON() ([]byte, error) { return json.Marshal(t) }
 func (c *checker) checkEndlessMarshals() {
 	for _, fn := range c.prog.Funcs {
-		encoder := encodes[fn.Name()]
-		if c.skip(fn.Pos()) || encoder == nil || fn.Signature.Recv() == nil {
+		encoder, ok := encodes[fn.Name()]
+		if c.skip(fn.Pos()) || !ok || fn.Signature.Recv() == nil {
 			continue
 		}
 		for _, b := range fn.Blocks {
@@ -54,12 +74,12 @@ func (c *checker) checkEndlessMarshals() {
 
 // runsEncoder reports whether call gives a value to the encoder. A decoder must get the data of the method. If it gets
 // other data, for example a part of the data, the method can come to an end.
-func runsEncoder(call *ssa.Call, fn *ssa.Function, encoder *regexp.Regexp) bool {
+func runsEncoder(call *ssa.Call, fn *ssa.Function, encoder encoder) bool {
 	if given, ok := engine.Origin(call.Call.Value).(*ssa.Parameter); ok && fn.Name() == "UnmarshalYAML" {
 		return slices.Contains(fn.Params, given) // func(unmarshal func(any) error) error
 	}
 	callee := calleeOf(&call.Call)
-	if callee == nil || !encoder.MatchString(callee.FullName()) {
+	if !encoder.has(callee) {
 		return false
 	}
 	if fn.Name() == "UnmarshalJSON" || fn.Name() == "UnmarshalBSON" || fn.Name() == "UnmarshalYAML" {

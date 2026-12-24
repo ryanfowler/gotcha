@@ -6,7 +6,6 @@ import (
 	"go/constant"
 	"go/types"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -25,16 +24,16 @@ import (
 // This is not true for a field that Select names, or that the other arguments of Where name.
 
 var (
-	updatesWithStruct = regexp.MustCompile(`^\(\*(gorm\.io|github\.com/jinzhu)/gorm\.DB\)\.(Updates?|UpdateColumns?)$`)
-	findsWithStruct   = regexp.MustCompile(`^\(\*(gorm\.io|github\.com/jinzhu)/gorm\.DB\)\.(Where|Or|Not|First|Last|Take|Find)$`)
-	callsGorm         = regexp.MustCompile(`^\(\*(gorm\.io|github\.com/jinzhu)/gorm\.DB\)\.`)
+	updatesWithStruct = newFuncSet(map[string]string{"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)": "Update Updates UpdateColumn UpdateColumns"})
+	findsWithStruct   = newFuncSet(map[string]string{"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)": "Where Or Not First Last Take Find"})
+	callsGorm         = newFuncSet(map[string]string{"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)": "*"})
 )
 
 // checkZeroFields reports the fields with a zero value that gorm ignores.
 func (c *checker) checkZeroFields() {
 	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		updates := updatesWithStruct.MatchString(name)
-		if !updates && !findsWithStruct.MatchString(name) {
+		updates := updatesWithStruct.has(name)
+		if !updates && !findsWithStruct.has(name) {
 			return
 		}
 		args := argsOf(&call.Call)[1:]
@@ -198,7 +197,7 @@ func selectsFields(call *ssa.Call) bool {
 			return joined
 		}
 		callee := calleeOf(&earlier.Call)
-		if callee == nil || !callsGorm.MatchString(callee.FullName()) {
+		if !callsGorm.hasFunc(callee) {
 			helper := earlier.Call.StaticCallee()
 			return helper != nil && anyInstr(helper, callsSelect)
 		}
@@ -216,5 +215,5 @@ func callsSelect(instr ssa.Instruction) bool {
 		return false
 	}
 	callee := calleeOf(&call.Call)
-	return callee != nil && callsGorm.MatchString(callee.FullName()) && callee.Name() == "Select"
+	return callsGorm.hasFunc(callee) && callee.Name() == "Select"
 }

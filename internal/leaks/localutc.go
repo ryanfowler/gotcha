@@ -21,9 +21,12 @@ var (
 	// zoneAfter matches the text after a Z that is a part of an element such as Z07:00, or of a word.
 	zoneAfter = regexp.MustCompile(`^(07|[A-Za-z])`)
 	// givesLocal matches the functions that give a local time.
-	givesLocal = regexp.MustCompile(`^time\.(Now|Unix|UnixMilli|UnixMicro)$|^\(time\.Time\)\.Local$`)
+	givesLocal = newFuncSet(map[string]string{
+		"time":        "Now Unix UnixMilli UnixMicro",
+		"(time.Time)": "Local",
+	})
 	// keepsZone matches the methods whose result has the time zone of the receiver.
-	keepsZone = regexp.MustCompile(`^\(time\.Time\)\.(Add|AddDate|Truncate|Round)$`)
+	keepsZone = newFuncSet(map[string]string{"(time.Time)": "Add AddDate Truncate Round"})
 )
 
 // checkLocalTimeAsUTC reports the code that uses the clock of the local time zone as if it were UTC:
@@ -128,7 +131,7 @@ func sameZone(parse *ssa.Call) iter.Seq[ssa.Value] {
 				return
 			}
 			for _, ref := range *times[i].Referrers() {
-				if call, ok := ref.(*ssa.Call); ok && calleeOf(&call.Call) != nil && keepsZone.MatchString(calleeOf(&call.Call).FullName()) {
+				if call, ok := ref.(*ssa.Call); ok && keepsZone.hasFunc(calleeOf(&call.Call)) {
 					times = append(times, call)
 				}
 			}
@@ -160,10 +163,10 @@ func localTimeMaker(t ssa.Value) *ssa.Call {
 			return nil
 		}
 		name := calleeOf(&call.Call).FullName()
-		if givesLocal.MatchString(name) {
+		if givesLocal.has(name) {
 			return call
 		}
-		if !keepsZone.MatchString(name) {
+		if !keepsZone.has(name) {
 			return nil
 		}
 		t = call.Call.Args[0]

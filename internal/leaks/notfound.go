@@ -3,8 +3,10 @@ package leaks
 import (
 	"go/constant"
 	"go/token"
+	"go/types"
 	"regexp"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -14,16 +16,36 @@ import (
 
 // neverNotFound has the calls that never give a not-found error. The key is the variable of the error. An empty result
 // is not an error for these calls.
-var neverNotFound = map[string]*regexp.Regexp{
-	"database/sql.ErrNoRows": regexp.MustCompile(`^\(\*(database/sql|github\.com/jmoiron/sqlx)\.\w+\)\.(Query|Queryx|Exec|Select|NamedQuery|NamedExec|Prepare)(Context)?$` +
-		`|^\(\*database/sql\.Rows\)\.(Scan|Err|Close)$|^github\.com/jmoiron/sqlx\.(Select|NamedQuery|NamedExec)(Context)?$`),
-	"gorm.io/gorm.ErrRecordNotFound":                      regexp.MustCompile(`^\(\*gorm\.io/gorm\.DB\)\.(Find|Create|Save|Updates?|Delete|Count|Pluck|Exec|Scan)$`),
-	"go.mongodb.org/mongo-driver/mongo.ErrNoDocuments":    regexp.MustCompile(`^\(\*go\.mongodb\.org/mongo-driver/mongo\.(Collection\)\.(Find|Aggregate|(Update|Delete|Insert|Replace)\w+|CountDocuments|Distinct)|Cursor\)\.(All|Decode|Err))$`),
-	"go.mongodb.org/mongo-driver/v2/mongo.ErrNoDocuments": regexp.MustCompile(`^\(\*go\.mongodb\.org/mongo-driver/v2/mongo\.(Collection\)\.(Find|Aggregate|(Update|Delete|Insert|Replace)\w+|CountDocuments)|Cursor\)\.(All|Decode|Err))$`),
+var neverNotFound = map[string]funcSet{
+	"database/sql.ErrNoRows": newFuncSet(map[string]string{
+		"(*database/sql.DB) (*database/sql.Tx) (*database/sql.Conn) (*database/sql.Stmt) (*github.com/jmoiron/sqlx.DB) " +
+			"(*github.com/jmoiron/sqlx.Tx) (*github.com/jmoiron/sqlx.Conn) (*github.com/jmoiron/sqlx.Stmt) (*github.com/jmoiron/sqlx.NamedStmt)": "Query QueryContext " +
+			"Queryx QueryxContext Exec ExecContext Select SelectContext NamedQuery NamedQueryContext NamedExec NamedExecContext Prepare PrepareContext",
+		"(*database/sql.Rows)":    "Scan Err Close",
+		"github.com/jmoiron/sqlx": "Select SelectContext NamedQuery NamedQueryContext NamedExec NamedExecContext",
+	}),
+	"gorm.io/gorm.ErrRecordNotFound": newFuncSet(map[string]string{
+		"(*gorm.io/gorm.DB)": "Find Create Save Update Updates Delete Count Pluck Exec Scan",
+	}),
+	"go.mongodb.org/mongo-driver/mongo.ErrNoDocuments":    neverNoDocuments,
+	"go.mongodb.org/mongo-driver/v2/mongo.ErrNoDocuments": neverNoDocuments,
 }
 
-// neverRedisNil matches the commands whose reply for a missing key is an empty list, 0, or a number.
-var neverRedisNil = regexp.MustCompile(`redis(/v\d+)?\.\w+\)\.(HGetAll|HKeys|HVals|HLen|HExists|HMGet|MGet|SMembers|SIsMember|SCard|LRange|LLen|ZRange|ZRevRange|ZRangeByScore|ZCard|Keys|Exists|Del|TTL|PTTL|Incr|Expire)$`)
+var neverNoDocuments = newFuncSet(map[string]string{
+	"(*go.mongodb.org/mongo-driver/v*/mongo.Collection)": "Find Aggregate Update* Delete* Insert* Replace* CountDocuments Distinct",
+	"(*go.mongodb.org/mongo-driver/v*/mongo.Cursor)":     "All Decode Err",
+})
+
+// neverRedisNil reports whether fn is a command whose reply for a missing key is an empty list, 0, or a number. A redis
+// package has many types with these methods.
+func neverRedisNil(fn *types.Func) bool {
+	switch fn.Name() {
+	case "HGetAll", "HKeys", "HVals", "HLen", "HExists", "HMGet", "MGet", "SMembers", "SIsMember", "SCard", "LRange", "LLen",
+		"ZRange", "ZRevRange", "ZRangeByScore", "ZCard", "Keys", "Exists", "Del", "TTL", "PTTL", "Incr", "Expire":
+		return fn.Signature().Recv() != nil && fn.Pkg() != nil && strings.HasSuffix(withoutVersion(fn.Pkg().Path()), "redis")
+	}
+	return false
+}
 
 // checkImpossibleNotFound reports the failures for a missing entry that never occur, because the call does not give a
 // not-found error:
@@ -65,7 +87,7 @@ func (c *checker) checkImpossibleNotFound() {
 				if never == nil {
 					continue
 				}
-				if made := errorMaker(err); made != nil && never.MatchString(calleeOf(&made.Call).FullName()) && !continuesLookup(made) && failsFor(result, equal) {
+				if made := errorMaker(err); made != nil && never(calleeOf(&made.Call)) && !continuesLookup(made) && failsFor(result, equal) {
 					c.reportImpossibleNotFound(fn, instr, made, name)
 				}
 			}
@@ -138,7 +160,7 @@ func tellsMissing(instr ssa.Instruction) bool {
 
 // notFoundError returns the name of the not-found error that v is a copy of, and the calls that never give it. never is
 // nil for a different value.
-func notFoundError(v ssa.Value) (name string, never *regexp.Regexp) {
+func notFoundError(v ssa.Value) (name string, never func(*types.Func) bool) {
 	switch x := madeFrom(v).(type) {
 	case *ssa.Const: // redis.Nil
 		if x.Value != nil && x.Value.Kind() == constant.String && constant.StringVal(x.Value) == "redis: nil" {
@@ -146,7 +168,9 @@ func notFoundError(v ssa.Value) (name string, never *regexp.Regexp) {
 		}
 	case *ssa.UnOp:
 		if variable, ok := x.X.(*ssa.Global); ok {
-			return variable.Pkg.Pkg.Name() + "." + variable.Name(), neverNotFound[variable.String()]
+			if calls, ok := neverNotFound[variable.String()]; ok {
+				return variable.Pkg.Pkg.Name() + "." + variable.Name(), calls.hasFunc
+			}
 		}
 	}
 	return "", nil

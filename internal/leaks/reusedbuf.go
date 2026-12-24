@@ -3,8 +3,8 @@ package leaks
 import (
 	"go/token"
 	"go/types"
-	"regexp"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -23,17 +23,20 @@ import (
 //	}
 
 var (
-	// fillsArgument matches the functions that read data into a slice of bytes. This includes each method with such a
-	// name, for example Recv of a stream.
-	fillsArgument = regexp.MustCompile(`^(\(.*\)\.(?i:read|recv|receive)\w*|io\.(ReadFull|ReadAtLeast)|(syscall|golang\.org/x/sys/unix)\.(Read|Recvfrom))$`)
 	// givesBuffer matches the methods that give a slice of the internal buffer of a reader.
-	givesBuffer = regexp.MustCompile(`^\(\*bufio\.(Scanner\)\.Bytes|Reader\)\.(ReadSlice|ReadLine|Peek))$`)
+	givesBuffer = newFuncSet(map[string]string{
+		"(*bufio.Scanner)": "Bytes",
+		"(*bufio.Reader)":  "ReadSlice ReadLine Peek",
+	})
 	// changesBuffer matches the methods that change the internal buffer of a reader.
-	changesBuffer = regexp.MustCompile(`^\(\*bufio\.(Scanner\)\.Scan|Reader\)\.(Read|ReadByte|ReadBytes|ReadLine|ReadRune|ReadSlice|ReadString|Peek|Discard|WriteTo))$`)
+	changesBuffer = newFuncSet(map[string]string{
+		"(*bufio.Scanner)": "Scan",
+		"(*bufio.Reader)":  "Read ReadByte ReadBytes ReadLine ReadRune ReadSlice ReadString Peek Discard WriteTo",
+	})
 	// givesPart matches the functions that give a part of their first argument.
-	givesPart = regexp.MustCompile(`^bytes\.(Trim\w*|CutPrefix|CutSuffix)$`)
+	givesPart = newFuncSet(map[string]string{"bytes": "Trim* CutPrefix CutSuffix"})
 	// givesCopy matches the functions that give new memory.
-	givesCopy = regexp.MustCompile(`^(bytes|slices)\.(Clone|Concat|Join|Repeat|ReplaceAll|ToLower|ToUpper)$`)
+	givesCopy = newFuncSet(map[string]string{"bytes slices": "Clone Concat Join Repeat ReplaceAll ToLower ToUpper"})
 )
 
 // checkReusedBuffers reports a slice of a buffer that a channel, a list, a map, or a goroutine gets, if a path leads
@@ -62,7 +65,7 @@ func (c *checker) checkReusedBuffer(fn *ssa.Function, read *ssa.Call) {
 	var birth ssa.Instruction
 	next := func(instr ssa.Instruction) bool { return instr == read }
 	switch name := c.fullName(callee); {
-	case givesBuffer.MatchString(name) && len(read.Call.Args) > 0:
+	case givesBuffer.has(name) && len(read.Call.Args) > 0:
 		reader := engine.Origin(read.Call.Args[0])
 		if givesCopies(reader) {
 			return
@@ -78,9 +81,9 @@ func (c *checker) checkReusedBuffer(fn *ssa.Function, read *ssa.Call) {
 				return false
 			}
 			method := calleeOf(&call.Call)
-			return method != nil && changesBuffer.MatchString(method.FullName()) && engine.Origin(call.Call.Args[0]) == reader
+			return changesBuffer.hasFunc(method) && engine.Origin(call.Call.Args[0]) == reader
 		}
-	case fillsArgument.MatchString(name) && givesCount(callee):
+	case givesCount(callee) && fillsArgument(name):
 		buffer := bufferOf(&read.Call)
 		if buffer == nil {
 			return
@@ -142,9 +145,22 @@ func isNewSlice(v ssa.Value, fn *ssa.Function) bool {
 			return isNewSlice(x.Call.Args[0], fn)
 		}
 		callee := calleeOf(&x.Call)
-		return callee != nil && givesCopy.MatchString(callee.FullName())
+		return givesCopy.hasFunc(callee)
 	}
 	return false
+}
+
+// fillsArgument reports whether the function with the given full name reads data into a slice of bytes. This includes each
+// method with such a name, for example Recv of a stream.
+func fillsArgument(fullName string) bool {
+	switch owner, name := splitName(fullName); owner {
+	case "io":
+		return name == "ReadFull" || name == "ReadAtLeast"
+	case "syscall", "golang.org/x/sys/unix":
+		return name == "Read" || name == "Recvfrom"
+	default:
+		return strings.HasPrefix(owner, "(") && startsWithFold(name, "read", "recv", "receive")
+	}
 }
 
 // givesCount reports whether the first result is a number, as for each function that fills a slice. A different method
@@ -260,7 +276,7 @@ func (c *checker) keepersOf(v ssa.Value, depth int) (keepers []keeper) {
 		case *ssa.Slice, *ssa.ChangeType:
 			keepers = append(keepers, c.keepersOf(x.(ssa.Value), depth+1)...)
 		case *ssa.Call:
-			if callee := calleeOf(&x.Call); callee != nil && givesPart.MatchString(callee.FullName()) && is(x.Call.Args[0]) {
+			if callee := calleeOf(&x.Call); givesPart.hasFunc(callee) && is(x.Call.Args[0]) {
 				if callee.Signature().Results().Len() == 1 {
 					keepers = append(keepers, c.keepersOf(x, depth+1)...)
 				} else {

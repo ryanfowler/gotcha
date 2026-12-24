@@ -60,13 +60,13 @@ func repairsURL(joined *ssa.Call) bool {
 
 // uselessCounts has, for the functions with a limit, the largest limit for which the call has no effect.
 var uselessCounts = []struct {
-	calls  *regexp.Regexp
+	calls  funcSet
 	limit  int64
 	effect string
 }{
-	{regexp.MustCompile(`^(strings|bytes)\.Split(After)?N$`), 1, "the result never has more than one element, because the last argument is the largest number of elements, and not of separators"},
-	{regexp.MustCompile(`^(strings|bytes)\.Replace$`), 0, "the call replaces nothing, because the last argument is the largest number of replacements; use -1 for all"},
-	{regexp.MustCompile(`^\(\*regexp\.Regexp\)\.FindAll\w*$`), 0, "the call finds nothing, because the last argument is the largest number of matches; use -1 for all"},
+	{newFuncSet(map[string]string{"strings bytes": "SplitN SplitAfterN"}), 1, "the result never has more than one element, because the last argument is the largest number of elements, and not of separators"},
+	{newFuncSet(map[string]string{"strings bytes": "Replace"}), 0, "the call replaces nothing, because the last argument is the largest number of replacements; use -1 for all"},
+	{newFuncSet(map[string]string{"(*regexp.Regexp)": "FindAll*"}), 0, "the call finds nothing, because the last argument is the largest number of matches; use -1 for all"},
 }
 
 // checkUselessCounts reports the calls whose limit makes them useless:
@@ -75,7 +75,7 @@ var uselessCounts = []struct {
 func (c *checker) checkUselessCounts() {
 	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
 		for _, useless := range uselessCounts {
-			if !useless.calls.MatchString(name) {
+			if !useless.calls.has(name) {
 				continue
 			}
 			limit, ok := call.Call.Args[len(call.Call.Args)-1].(*ssa.Const)
@@ -110,6 +110,7 @@ type namedCall struct {
 }
 
 // eachNamedCall calls visit for each call of a function or method that the code calls by name.
+// To compare the name with many names, use a funcSet.
 func (c *checker) eachNamedCall(visit func(fn *ssa.Function, call *ssa.Call, name string)) {
 	if c.namedCalls == nil {
 		c.namedCalls = []namedCall{} // not nil, also without calls

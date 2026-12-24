@@ -14,24 +14,40 @@ import (
 
 var (
 	// opensRequestPath matches the functions that use the file of a path. The path is their first text argument.
-	opensRequestPath = regexp.MustCompile(`^((os|io/ioutil)\.(Open|OpenFile|ReadFile|WriteFile|Create|Remove|RemoveAll|ReadDir|Mkdir|MkdirAll)` +
-		`|net/http\.ServeFile|\(\*github\.com/gin-gonic/gin\.Context\)\.(File|FileAttachment)|\(\*github\.com/gofiber/fiber/v2\.Ctx\)\.(SendFile|Download))$`)
+	opensRequestPath = newFuncSet(map[string]string{
+		"os io/ioutil":                        "Open OpenFile ReadFile WriteFile Create Remove RemoveAll ReadDir Mkdir MkdirAll",
+		"net/http":                            "ServeFile",
+		"(*github.com/gin-gonic/gin.Context)": "File FileAttachment",
+		"(*github.com/gofiber/fiber/v2.Ctx)":  "SendFile Download",
+	})
 	// keepsPath matches the functions that get a path or a name, but cannot refuse it.
-	keepsPath = regexp.MustCompile(`^(os\.(Stat|Lstat|Rename)|\(net/http\.Header\)\.(Set|Add)|\(\*github\.com/gin-gonic/gin\.Context\)\.Header|errors\.New)$`)
-	joinsPath = regexp.MustCompile(`^path(/filepath)?\.Join$`)
+	keepsPath = newFuncSet(map[string]string{
+		"os":                                  "Stat Lstat Rename",
+		"(net/http.Header)":                   "Set Add",
+		"(*github.com/gin-gonic/gin.Context)": "Header",
+		"errors":                              "New",
+	})
+	joinsPath = newFuncSet(map[string]string{"path path/filepath": "Join"})
 	verbs     = regexp.MustCompile(`%[^a-zA-Z%]*[a-zA-Z%]`)
 )
 
 // pathFlow follows a text of a request into the path of a file. It does not know the parameters of a route, because
 // they normally cannot contain a slash.
 var pathFlow = requestFlow{
-	gives: regexp.MustCompile(`^(\(net/url\.Values\)\.Get|\(\*net/http\.Request\)\.(FormValue|PostFormValue)` +
-		`|\(\*github\.com/gin-gonic/gin\.Context\)\.(Query|PostForm|DefaultQuery|DefaultPostForm|GetQuery|GetPostForm)` +
-		`|\(github\.com/labstack/echo(/v\d+)?\.Context\)\.(QueryParam|FormValue)` +
-		`|\(\*github\.com/gofiber/fiber(/v2)?\.Ctx\)\.(Query|FormValue)|\(github\.com/gofiber/fiber/v3\.Ctx\)\.(Query|FormValue))$`),
-	builds: regexp.MustCompile(`^(strings\.(TrimSpace|ToLower|ToUpper)|fmt\.Sprintf|path(/filepath)?\.Join)$`),
+	gives: newFuncSet(map[string]string{
+		"(net/url.Values)":                      "Get",
+		"(*net/http.Request)":                   "FormValue PostFormValue",
+		"(*github.com/gin-gonic/gin.Context)":   "Query PostForm DefaultQuery DefaultPostForm GetQuery GetPostForm",
+		"(github.com/labstack/echo/v*.Context)": "QueryParam FormValue",
+		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx) (github.com/gofiber/fiber/v3.Ctx)": "Query FormValue",
+	}),
+	builds: newFuncSet(map[string]string{
+		"strings":            "TrimSpace ToLower ToUpper",
+		"fmt":                "Sprintf",
+		"path path/filepath": "Join",
+	}),
 	uses: func(_ *ssa.Call, name string) bool {
-		return opensRequestPath.MatchString(name) || keepsPath.MatchString(name)
+		return opensRequestPath.has(name) || keepsPath.has(name)
 	},
 }
 
@@ -45,7 +61,7 @@ var pathFlow = requestFlow{
 func (c *checker) checkRequestPaths() {
 	reported := make(map[*ssa.Call]bool) // the code often uses one path many times
 	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		if !opensRequestPath.MatchString(name) {
+		if !opensRequestPath.has(name) {
 			return
 		}
 		for _, arg := range call.Call.Args {
@@ -88,7 +104,7 @@ func textInFolder(v ssa.Value, depth int) *ssa.Call {
 	case *ssa.Call:
 		args := argsOf(&x.Call)
 		switch name := calleeName(x); {
-		case joinsPath.MatchString(name) && len(args) > 0:
+		case joinsPath.has(name) && len(args) > 0:
 			if source := textInFolder(args[0], depth+1); source != nil {
 				return source
 			}
@@ -141,7 +157,7 @@ func dependsOnRequest(v ssa.Value, depth int) bool {
 	case *ssa.Extract:
 		return dependsOnRequest(x.Tuple, depth+1)
 	case *ssa.Call:
-		return pathFlow.gives.MatchString(calleeName(x)) ||
+		return pathFlow.gives.has(calleeName(x)) ||
 			slices.ContainsFunc(argsOf(&x.Call), func(arg ssa.Value) bool { return dependsOnRequest(arg, depth+1) })
 	}
 	return false
@@ -156,7 +172,7 @@ func isRoot(v ssa.Value) bool {
 // cleansStart reports whether v is a path that filepath.Join made from the root, so that it has no ../ at its start.
 func cleansStart(v ssa.Value) bool {
 	call, ok := engine.Origin(v).(*ssa.Call)
-	if !ok || !joinsPath.MatchString(calleeName(call)) {
+	if !ok || !joinsPath.hasFunc(calleeOf(&call.Call)) {
 		return false
 	}
 	args := argsOf(&call.Call)

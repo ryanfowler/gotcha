@@ -2,7 +2,6 @@ package leaks
 
 import (
 	"fmt"
-	"regexp"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -12,18 +11,28 @@ import (
 
 var (
 	// getsSQL matches the methods that have a parameter with an SQL statement.
-	getsSQL = regexp.MustCompile(`^\(\*?(database/sql\.(DB|Tx|Conn)|github\.com/jmoiron/sqlx\.(DB|Tx|Conn)|github\.com/jackc/pgx/v\d(/pgxpool)?\.(Conn|Pool|Tx))\)\.`)
+	getsSQL = newFuncSet(map[string]string{
+		"(*database/sql.DB) (*database/sql.Tx) (*database/sql.Conn) (*github.com/jmoiron/sqlx.DB) " +
+			"(*github.com/jmoiron/sqlx.Tx) (*github.com/jmoiron/sqlx.Conn) (*github.com/jackc/pgx/v4.Conn) " +
+			"(github.com/jackc/pgx/v4.Tx) (*github.com/jackc/pgx/v4/pgxpool.Pool) " +
+			"(*github.com/jackc/pgx/v4/pgxpool.Conn) (*github.com/jackc/pgx/v4/pgxpool.Tx) " +
+			"(*github.com/jackc/pgx/v5.Conn) (github.com/jackc/pgx/v5.Tx) (*github.com/jackc/pgx/v5/pgxpool.Pool) " +
+			"(*github.com/jackc/pgx/v5/pgxpool.Conn) (*github.com/jackc/pgx/v5/pgxpool.Tx)": "*",
+	})
 	// addsSQL matches the methods of gorm whose first argument is SQL.
-	addsSQL = regexp.MustCompile(`^\(\*(gorm\.io|github\.com/jinzhu)/gorm\.DB\)\.(Where|Or|Not|Raw|Exec|Order|Having|Joins)$`)
+	addsSQL = newFuncSet(map[string]string{"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)": "Where Or Not Raw Exec Order Having Joins"})
 	// addsCondition matches the methods of gorm whose second argument is SQL.
-	addsCondition = regexp.MustCompile(`^\(\*(gorm\.io|github\.com/jinzhu)/gorm\.DB\)\.(First|Last|Take|Find|Delete)$`)
+	addsCondition = newFuncSet(map[string]string{"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)": "First Last Take Find Delete"})
 )
 
 // sqlFlow follows a text of a request into an SQL statement.
 var sqlFlow = requestFlow{
-	gives:  givesRequestText,
-	builds: regexp.MustCompile(`^(strings\.(TrimSpace|TrimPrefix|TrimSuffix|ToLower|ToUpper)|fmt\.Sprintf)$`),
-	uses:   func(call *ssa.Call, name string) bool { return sqlOf(call, name) != nil },
+	gives: givesRequestText,
+	builds: newFuncSet(map[string]string{
+		"strings": "TrimSpace TrimPrefix TrimSuffix ToLower ToUpper",
+		"fmt":     "Sprintf",
+	}),
+	uses: func(call *ssa.Call, name string) bool { return sqlOf(call, name) != nil },
 }
 
 // checkRequestSQL reports the SQL statements that contain a text of a request:
@@ -44,7 +53,7 @@ func (c *checker) checkRequestSQL() {
 		}
 		why := "the statement contains the text that " + calleeOf(&source.Call).Name() + " gives"
 		whole, ok := engine.Origin(statement).(*ssa.Call)
-		if ok && calleeOf(&whole.Call).FullName() != "fmt.Sprintf" && addsCondition.MatchString(name) {
+		if ok && calleeOf(&whole.Call).FullName() != "fmt.Sprintf" && addsCondition.has(name) {
 			why = fmt.Sprintf("%s uses a text that is not a number as SQL, and the text comes from %s", calleeOf(&call.Call).Name(), calleeOf(&source.Call).Name())
 		}
 		c.emit(fn, report.RuleRequestInSQL, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
@@ -60,11 +69,11 @@ func (c *checker) checkRequestSQL() {
 func sqlOf(call *ssa.Call, name string) ssa.Value {
 	args := argsOf(&call.Call)
 	switch {
-	case addsSQL.MatchString(name) && len(args) > 1:
+	case addsSQL.has(name) && len(args) > 1:
 		return args[1]
-	case addsCondition.MatchString(name) && len(args) > 2:
+	case addsCondition.has(name) && len(args) > 2:
 		return args[2]
-	case getsSQL.MatchString(name):
+	case getsSQL.has(name):
 		params := call.Call.Signature().Params()
 		first := len(call.Call.Args) - params.Len() // 1 if the receiver is an argument
 		for i := range params.Len() {
