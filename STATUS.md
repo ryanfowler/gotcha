@@ -1318,6 +1318,9 @@ These rules of this work are opt-in:
 - `wildcard-credentials`: a CORS configuration allows each origin and also credentials. In gin projects of a code
   search it has 56 findings in 55 projects, and all are correct. The rule stays opt-in, because most of these projects
   send a token in the `Authorization` header. For them, the credentials header has no effect, and no request fails.
+- `request-in-path`: a text of a request becomes a part of the path of a file after a folder, as in
+  `os.Open(filepath.Join(dir, r.FormValue("name")))`. The rule is silent if the code possibly examines the text or the
+  path. It is also silent for a path without a folder, because a file manager can open each file on purpose.
 - `refused-command`: an `exec.Cmd` runs a second time, or `Output` runs after the code set `Stdout`. The reviewed
   projects have no finding. On 84 projects of a code search it has 1 finding, a real defect (dce-go).
 - `untrimmed-line`: the code compares a line from `ReadString('\n')` with a text without a newline, or converts it to a

@@ -1,0 +1,81 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+func TestRequestInPath(t *testing.T) {
+	runRule(t, report.RuleRequestInPath, `package p
+
+import (
+	"fmt"
+	"io/ioutil"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+)
+
+func Bad(w http.ResponseWriter, r *http.Request, dir string) {
+	os.Open(filepath.Join(dir, r.FormValue("name"))) // want "the path contains the text that FormValue gives"
+	id := r.URL.Query().Get("id")
+	if id == "" {
+		return
+	}
+	path := "reports/" + id + ".json"
+	log.Println("open", path)
+	if _, err := os.Stat(path); err != nil {
+		return
+	}
+	os.ReadFile(path)                                                        // want "the path contains the text that Get gives"
+	os.Remove(dir + "/" + r.FormValue("old"))                                // want "the path contains the text that FormValue gives"
+	http.ServeFile(w, r, fmt.Sprintf("%s/%s.pdf", dir, r.FormValue("file"))) // want "the path contains the text that FormValue gives"
+	full := filepath.Join(dir, fmt.Sprintf("report_%s.csv", r.FormValue("report")))
+	ioutil.WriteFile(full, nil, 0o600) // want "the path contains the text that FormValue gives"
+	os.MkdirAll(filepath.Join(dir, "/"+r.FormValue("folder")), 0o700) // want "the path contains the text that FormValue gives"
+}
+
+var word = regexp.MustCompile("^[a-z]+$")
+
+func safe(dir, name string) string { return name }
+
+func Good(w http.ResponseWriter, r *http.Request, dir string) {
+	os.Open(r.FormValue("path")) // a file manager
+	os.Open("/" + r.FormValue("root"))
+	os.Open(filepath.Join(dir, filepath.Base(r.FormValue("base"))))
+	os.Open(filepath.Join(dir, filepath.Join("/", r.FormValue("cleaned"))))
+	os.Open(filepath.Join(dir, filepath.Clean("/"+r.FormValue("clean"))))
+	name := r.FormValue("name")
+	if strings.Contains(name, "..") {
+		return
+	}
+	os.Open(filepath.Join(dir, name))
+	id := r.FormValue("id")
+	if !word.MatchString(id) {
+		return
+	}
+	os.Open(dir + "/" + id)
+	path := filepath.Join(dir, r.FormValue("checked"))
+	if !strings.HasPrefix(path, dir) {
+		return
+	}
+	os.Open(path)
+	other := fmt.Sprintf("%s/%s", dir, r.FormValue("other"))
+	if relative, err := filepath.Rel(dir, other); err != nil || strings.HasPrefix(relative, "..") {
+		return
+	}
+	os.Open(other)
+	kind := r.FormValue("kind")
+	switch kind {
+	case "a", "b":
+		os.Open(filepath.Join(dir, kind))
+	}
+	os.Open(safe(dir, r.FormValue("safe")))
+	os.Open(fmt.Sprintf("%s/%s", r.FormValue("first"), dir))
+}
+`)
+}
