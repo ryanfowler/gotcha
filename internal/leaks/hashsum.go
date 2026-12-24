@@ -13,10 +13,15 @@ import (
 )
 
 // makesHash reports whether fn makes a hash without data. A function of the program can give a hash that has some data
-// already.
+// already, and so can a method of an object, which has a pointer as its receiver.
 func makesHash(fn *types.Func) bool {
 	if fn == nil || fn.Pkg() == nil {
 		return false
+	}
+	if recv := fn.Signature().Recv(); recv != nil {
+		if _, ok := types.Unalias(recv.Type()).(*types.Pointer); ok {
+			return false
+		}
 	}
 	path := fn.Pkg().Path()
 	return path == "crypto" || path == "hash" || strings.HasPrefix(path, "crypto/") || strings.HasPrefix(path, "hash/") ||

@@ -245,8 +245,8 @@ func sharesMemory(list ssa.Value) bool {
 	return false
 }
 
-// newValues are functions that do not change their input, and only give a new value. The pattern matches the
-// name of a function, or the name of a method and its receiver. effect tells what is lost.
+// newValues are functions that do not change their input, and only give a new value. effect tells what is
+// lost.
 var newValues = []struct {
 	calls  funcSet
 	effect string
