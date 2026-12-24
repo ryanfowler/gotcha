@@ -82,6 +82,9 @@ const (
 	RuleUnclosedPipe         = "unclosed-pipe"
 	RuleDrainedReader        = "drained-reader"
 	RuleWaitBeforeReceive    = "wait-before-receive"
+	RuleWrongAddress         = "wrong-address"
+	RuleMixedTimeUnits       = "mixed-time-units"
+	RuleNoContentBody        = "no-content-body"
 	RuleIgnoredTagOption     = "ignored-tag-option"
 	RuleErrorAsJSON          = "error-as-json"
 	RuleRecursiveGlob        = "recursive-glob"
@@ -530,6 +533,15 @@ var Rules = []RuleInfo{
 	{RuleIgnoredTagOption, ModuleLeaks, SeverityError,
 		"A struct tag with an option that has no effect",
 		"The encoder compares each option of a struct tag exactly. A space before the option, or a letter that is wrong, makes a different option, which the encoder ignores. Without the comma, the option becomes a part of the name. Write the tag without spaces, as in json:\"name,omitempty\".", OnRequest},
+	{RuleNoContentBody, ModuleLeaks, SeverityError,
+		"A body with a status that permits no body",
+		"A response with the status 204 (No Content) or 304 (Not Modified) has no body. The package net/http refuses to write it, and frameworks such as gin remove it without an error. Use the status 200, or remove the body.", OnRequest},
+	{RuleMixedTimeUnits, ModuleLeaks, SeverityError,
+		"Two times with different units",
+		"The methods Unix, UnixMilli, UnixMicro, and UnixNano give numbers with different units, and a time.Duration is a number of nanoseconds. A sum or a comparison of two numbers with different units is wrong. Convert both numbers to one unit, or use the type time.Time and its methods.", OnRequest},
+	{RuleWrongAddress, ModuleLeaks, SeverityError,
+		"An address in a form that the call always refuses",
+		"Each function needs one form of address. The function http.Get needs a URL with a scheme, such as http://localhost:8080. The functions net.Dial, net.Listen, and http.ListenAndServe need a host and a port without a scheme, such as localhost:8080 or :8080. The call always fails for a different form.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},

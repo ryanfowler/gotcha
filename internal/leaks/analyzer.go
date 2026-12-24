@@ -95,6 +95,9 @@
 //   - recursive-glob: a pattern of filepath.Glob has **, which does not search all folders;
 //   - error-as-json: the code writes an error value as JSON, which gives {} without the message;
 //   - ignored-tag-option: a struct tag has an option that the encoder does not know, such as json:"name, omitempty" with a space;
+//   - no-content-body: a handler gives a body with the status 204 or 304, and the client never gets it;
+//   - mixed-time-units: the code adds or compares two times that have different units, such as seconds and nanoseconds;
+//   - wrong-address: an address has a form that the call always refuses, such as a URL for net.Dial;
 //   - outside-transaction: code writes to a database, and does not use its open transaction;
 //   - defer-in-loop: a defer statement inside an unbounded loop (for {},
 //     for range chan, for rows.Next(), for sc.Scan(), or for ctx.Err() == nil)
@@ -239,6 +242,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"recursive-glob: a pattern of filepath.Glob has **, which does not search all folders.\n" +
 			"error-as-json: the code writes an error value as JSON, which gives {} without the message.\n" +
 			"ignored-tag-option: a struct tag has an option that the encoder does not know, such as json:\"name, omitempty\" with a space.\n" +
+			"no-content-body: a handler gives a body with the status 204 or 304, and the client never gets it.\n" +
+			"mixed-time-units: the code adds or compares two times that have different units, such as seconds and nanoseconds.\n" +
+			"wrong-address: an address has a form that the call always refuses, such as a URL for net.Dial.\n" +
 			"outside-transaction: code writes to a database, and does not use its open transaction.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
 		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer, NilErrorAnalyzer, NilResultAnalyzer, ContextAnalyzer},
@@ -507,6 +513,15 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleIgnoredTagOption) {
 				c.checkTagOptions()
+			}
+			if cfg.enabled(report.RuleNoContentBody) {
+				c.checkNoContentBodies()
+			}
+			if cfg.enabled(report.RuleMixedTimeUnits) {
+				c.checkTimeUnits()
+			}
+			if cfg.enabled(report.RuleWrongAddress) {
+				c.checkAddresses()
 			}
 			if cfg.enabled(report.RuleOutsideTransaction) {
 				c.checkTransactions()
