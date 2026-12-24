@@ -3,6 +3,7 @@ package leaks
 import (
 	"go/token"
 	"regexp"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -81,7 +82,7 @@ func textInFolder(v ssa.Value, depth int) *ssa.Call {
 		if source := textInFolder(x.X, depth+1); source != nil {
 			return source
 		}
-		if endsFolder(x.X) {
+		if endsFolder(x.X) && !dependsOnRequest(x.X, depth+1) {
 			return textAtStart(x.Y, depth+1)
 		}
 	case *ssa.Call:
@@ -94,6 +95,9 @@ func textInFolder(v ssa.Value, depth int) *ssa.Call {
 			for len(args) > 1 && isRoot(args[0]) {
 				args = args[1:] // filepath.Join("/", name) removes each ../ at the start of the name
 			}
+			if dependsOnRequest(args[0], depth+1) {
+				return nil // the client selects the folder
+			}
 			for _, arg := range args[1:] {
 				if source := pathFlow.source(arg, depth+1); source != nil && !cleansStart(arg) {
 					return source
@@ -103,6 +107,9 @@ func textInFolder(v ssa.Value, depth int) *ssa.Call {
 			format, _ := stringConst(args[0])
 			if strings.ContainsAny(format, "[*") || strings.HasPrefix(format, "%s/") && len(args) > 1 && isRoot(args[1]) {
 				return nil // a different order of the arguments, or a path without a folder
+			}
+			if len(args) > 1 && dependsOnRequest(args[1], depth+1) {
+				return textInFolder(args[1], depth+1)
 			}
 			verb := 0
 			for _, at := range verbs.FindAllStringIndex(format, -1) {
@@ -121,6 +128,23 @@ func textInFolder(v ssa.Value, depth int) *ssa.Call {
 		}
 	}
 	return nil
+}
+
+// dependsOnRequest reports whether a text of a request can have an effect on v, as in filepath.Dir(r.FormValue("path")).
+func dependsOnRequest(v ssa.Value, depth int) bool {
+	if depth == maxTextSteps {
+		return false
+	}
+	switch x := engine.Origin(v).(type) {
+	case *ssa.BinOp:
+		return dependsOnRequest(x.X, depth+1) || dependsOnRequest(x.Y, depth+1)
+	case *ssa.Extract:
+		return dependsOnRequest(x.Tuple, depth+1)
+	case *ssa.Call:
+		return pathFlow.gives.MatchString(calleeName(x)) ||
+			slices.ContainsFunc(argsOf(&x.Call), func(arg ssa.Value) bool { return dependsOnRequest(arg, depth+1) })
+	}
+	return false
 }
 
 // isRoot reports whether v is a constant path that does not name a folder.

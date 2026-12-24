@@ -48,6 +48,9 @@ func safe(dir, name string) string { return name }
 func Good(w http.ResponseWriter, r *http.Request, dir string) {
 	os.Open(r.FormValue("path")) // a file manager
 	os.Open("/" + r.FormValue("root"))
+	os.Open(filepath.Join(filepath.Dir(r.FormValue("project")), r.FormValue("script"))) // the client selects the folder
+	os.Open(filepath.Dir(r.FormValue("project")) + "/" + r.FormValue("script"))
+	os.Open(fmt.Sprintf("%s/%s", filepath.Dir(r.FormValue("project")), r.FormValue("script")))
 	os.Open(fmt.Sprintf("%s/%s", "", r.FormValue("empty")))
 	os.Open(fmt.Sprintf("%[2]s/%[1]s", dir, r.FormValue("order")))
 	os.Open(fmt.Sprintf("%*s/%s", 10, r.FormValue("width"), "file.txt"))
