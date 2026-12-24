@@ -18,6 +18,8 @@ var (
 	// sendsFiberBody matches the methods that get a body, after the method Status got the status code.
 	sendsFiberBody = regexp.MustCompile(`^\(\*?github\.com/gofiber/fiber(/v\d+)?\.Ctx\)\.(JSON|SendString|Send|XML)$`)
 	setsFiberCode  = regexp.MustCompile(`^\(\*?github\.com/gofiber/fiber(/v\d+)?\.Ctx\)\.Status$`)
+	// emptyText matches a text that tells the client nothing.
+	emptyText = regexp.MustCompile(`^\s*(\{\s*\}|\[\s*\]|null|"")?\s*$`)
 	// writesReply matches the functions that write to their first argument.
 	writesReply = regexp.MustCompile(`^(fmt\.Fprint(f|ln)?|io\.(WriteString|Copy)|encoding/json\.NewEncoder|\(net/http\.ResponseWriter\)\.Write)$`)
 )
@@ -80,7 +82,7 @@ func writesNothing(write *ssa.Call) bool {
 	return name == "(net/http.ResponseWriter).Write" && isEmptyBody(write.Call.Args[0]) || name == "io.WriteString" && isEmptyBody(write.Call.Args[1])
 }
 
-// isEmptyBody reports whether v is, or possibly is, nil or empty.
+// isEmptyBody reports whether v is, or possibly is, nil or empty, or a text such as {}.
 func isEmptyBody(v ssa.Value) bool {
 	v = madeFrom(v)
 	if x, ok := v.(*ssa.Convert); ok {
@@ -92,7 +94,7 @@ func isEmptyBody(v ssa.Value) bool {
 	switch x := v.(type) {
 	case *ssa.Const:
 		text, ok := stringConst(x)
-		return x.Value == nil || ok && text == ""
+		return x.Value == nil || ok && emptyText.MatchString(text)
 	case *ssa.MakeMap:
 		for _, use := range usesOfObject(x) {
 			if _, ok := use.(*ssa.MapUpdate); ok {

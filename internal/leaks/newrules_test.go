@@ -1500,6 +1500,7 @@ func Good(c *gin.Context, f *fiber.Ctx, w http.ResponseWriter, found bool) {
 	if !found {
 		w.WriteHeader(http.StatusNoContent)
 		w.Write(nil)
+		w.Write([]byte("{}\n"))
 		return
 	}
 	w.Write([]byte("text"))

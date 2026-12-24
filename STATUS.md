@@ -1249,6 +1249,17 @@ These rules of this work are opt-in:
   projects have no finding. On 84 projects of a code search it has 1 finding, a real defect (dce-go).
 - `write-to-read-only-file`: the code writes to a file that it opened only for reading. The reviewed projects have no
   finding.
+- `untrimmed-line`: the code compares a line from `ReadString('\n')` with a text without a newline, or converts it to a
+  number. The rule is silent if a test for `io.EOF` can lead to the use, because the last line can have no newline. The
+  reviewed projects have no finding.
+- `recursive-glob`: a pattern for `filepath.Glob` has `**`, which Go treats as `*`. The reviewed projects have no finding.
+- `error-as-json`: a handler or an encoder writes an error value as JSON, which gives `{}`. The rule is silent if the
+  module, or a package that it imports, has an error type with a JSON form.
+- `ignored-tag-option`: a struct tag has an option that the encoder does not know, such as `" omitempty"` with a space.
+- `no-content-body`: a response with the status 204 or 304 has a body, which the client never gets. In consul, the first
+  version reported a handler that writes only `{}`. The client loses nothing there, so the rule ignores such a body.
+- `mixed-time-units`: a sum or a comparison of two times has different units, such as seconds and nanoseconds.
+- `wrong-address`: `http.Get` gets a URL without a scheme, or `net.Dial` gets a URL with one.
 - `chained-context`: a loop makes the context of each iteration from the context of the previous one:
   `ctx, cancel = context.WithTimeout(ctx, d)`. The first deadline then applies to all iterations, and the first
   `cancel` stops all of them. The rule also finds a function
