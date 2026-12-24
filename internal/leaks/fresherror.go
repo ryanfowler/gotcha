@@ -3,6 +3,7 @@ package leaks
 import (
 	"go/token"
 	"go/types"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -39,6 +40,9 @@ func (c *checker) checkFreshErrors() {
 // comparedWithNew returns the call that makes a new error, if instr compares an error with it, and no other code gets
 // this new error. Otherwise, it returns nil.
 func comparedWithNew(instr ssa.Instruction) *ssa.Call {
+	if result, ok := instr.(ssa.Value); !ok || !decides(result) {
+		return nil
+	}
 	var sides []ssa.Value
 	switch x := instr.(type) {
 	case *ssa.BinOp:
@@ -60,6 +64,17 @@ func comparedWithNew(instr ssa.Instruction) *ssa.Call {
 		}
 	}
 	return nil
+}
+
+// decides reports whether the code uses the result v, and not only to print it.
+func decides(v ssa.Value) bool {
+	return v.Referrers() != nil && slices.ContainsFunc(*v.Referrers(), func(use ssa.Instruction) bool {
+		switch use.(type) {
+		case *ssa.MakeInterface, *ssa.DebugRef:
+			return false
+		}
+		return true
+	})
 }
 
 // hasIsMethod reports whether the error has a known type with a method Is. This method can compare the text.

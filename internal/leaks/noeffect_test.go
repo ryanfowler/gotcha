@@ -41,6 +41,8 @@ func GoodSame() bool {
 	return load(want) == want
 }
 
+func GoodPrint(err error) { fmt.Println(err == errors.New("a")) }
+
 func GoodText(err error) bool { return err.Error() == errors.New("a").Error() }
 `)
 }

@@ -271,6 +271,20 @@
         "symbol": "(*ServiceSplitterConfigEntry).Normalize",
         "code": "split.Namespace = e.NamespaceOrDefault()",
         "why": "The default namespace goes to a copy of the split, so the split keeps an empty namespace."
+      },
+      {
+        "rule": "nil-result-use",
+        "file": "agent/connect/ca/provider_vault.go",
+        "symbol": "(*VaultProvider).setDefaultIntermediateIssuer",
+        "code": "issuersConf := resp.Data",
+        "why": "Read gives nil if Vault has no data at the path"
+      },
+      {
+        "rule": "nil-result-use",
+        "file": "agent/connect/ca/provider_vault.go",
+        "symbol": "(*VaultProvider).setDefaultIntermediateIssuer",
+        "code": "prevKeyId, ok := resp.Data[\"key_id\"].(string)",
+        "why": "Read gives nil if Vault has no data for the previous issuer"
       }
     ]
   },
@@ -968,6 +982,20 @@
         "symbol": "(*ReqInfo).SetTags",
         "code": "tag.Val = val",
         "why": "The code sets a field of a copy, so the original does not change."
+      },
+      {
+        "rule": "nil-result-use",
+        "file": "cmd/admin-handlers-idp-ldap.go",
+        "symbol": "(adminAPIHandlers).ListAccessKeysLDAPBulk",
+        "code": "dn = foundResult.NormDN",
+        "why": "the function gives nil and no error for a name that LDAP does not find"
+      },
+      {
+        "rule": "nil-result-use",
+        "file": "cmd/user-provider-utils.go",
+        "symbol": "getUserWithProvider",
+        "code": "return res.NormDN, nil",
+        "why": "the function gives nil and no error for a name that LDAP does not find"
       }
     ]
   },
@@ -1672,6 +1700,34 @@
         "symbol": "runTests",
         "code": "defer r.Close()",
         "why": "the code only logs the error of the call and then closes the nil pipe"
+      },
+      {
+        "rule": "nil-result-use",
+        "file": "cmd/k8s-operator/svc.go",
+        "symbol": "(*ServiceReconciler).maybeProvision",
+        "code": "headlessSvcName := hsvc.Name + \".\" + hsvc.Namespace + \".svc.\" + clusterDomain",
+        "why": "Provision gives nil and no error while the ProxyClass is not ready"
+      },
+      {
+        "rule": "nil-result-use",
+        "file": "net/routecheck/routecheck.go",
+        "symbol": "(*Client).Refresh",
+        "code": "if saved != nil && !saved.Done.Before(r.Done) {",
+        "why": "Probe gives nil and no error if the node has no IP address"
+      },
+      {
+        "rule": "nil-result-use",
+        "file": "tstest/natlab/nat.go",
+        "symbol": "(*SNAT44).allocateMappedPort",
+        "code": "addr := netip.AddrPortFrom(ip, uint16(pc.LocalAddr().(*net.UDPAddr).Port))",
+        "why": "ListenPacket gives nil and no error if no port is free"
+      },
+      {
+        "rule": "nil-result-use",
+        "file": "util/linuxfw/nftables_runner.go",
+        "symbol": "(*nftablesRunner).AddStatefulRule",
+        "code": "Position: rule.Handle,",
+        "why": "findRule gives nil and no error if the rule is absent"
       }
     ]
   },
@@ -1985,6 +2041,69 @@
         "symbol": "(*RollbackManager).attemptRollback",
         "code": "defer m.finishRollback(rs, err, fullPath, true)",
         "why": "finishRollback always gets nil, so the code that waits for the rollback does not see its error."
+      },
+      {
+        "rule": "nil-result-use",
+        "file": "builtin/logical/database/path_roles.go",
+        "symbol": "(*databaseBackend).pathStaticRoleRecover",
+        "code": "if role.StaticAccount.Password != \"\" {",
+        "why": "StaticRole gives nil and no error if the snapshot does not have the role"
+      },
+      {
+        "rule": "nil-result-use",
+        "file": "builtin/logical/database/rotation.go",
+        "symbol": "(*databaseBackend).populateQueue",
+        "code": "if role.StaticAccount.NextVaultRotation.IsZero() {",
+        "why": "StaticRole gives nil and no error if a different request deletes the role"
+      },
+      {
+        "rule": "nil-result-use",
+        "file": "builtin/logical/pkiext/pkiext_binary/pki_mount.go",
+        "symbol": "(*VaultPkiMount).GetCACertPEM",
+        "code": "return resp.Data[\"certificate\"].(string), nil",
+        "why": "Read gives nil if the path has no data"
+      },
+      {
+        "rule": "nil-result-use",
+        "file": "command/server/pki_list_intermediate.go",
+        "symbol": "(*PKIListIntermediateCommand).Run",
+        "code": "for path, rawValueMap := range mountListRaw.Data {",
+        "why": "Read gives nil if the path has no data"
+      },
+      {
+        "rule": "nil-result-use",
+        "file": "command/server/plugin_reload_status.go",
+        "symbol": "(*PluginReloadStatusCommand).Run",
+        "code": "for i, s := range r.Results {",
+        "why": "ReloadPluginStatus gives nil and no error if the server has no data for the ID"
+      },
+      {
+        "rule": "nil-result-use",
+        "file": "physical/raft/fsm.go",
+        "symbol": "(*FSMChunkStorage).chunksForOpNum",
+        "code": "if err := jsonutil.DecodeJSON(entry.Value, &ci); err != nil {",
+        "why": "Get gives nil and no error if the chunk is absent"
+      },
+      {
+        "rule": "nil-result-use",
+        "file": "vault/identity_store_util.go",
+        "symbol": "(*IdentityStore).loadEntities",
+        "code": "items := make([]*identity.Entity, len(bucket.Items))",
+        "why": "GetBucket gives nil and no error if the bucket is absent"
+      },
+      {
+        "rule": "nil-result-use",
+        "file": "vault/request_handling.go",
+        "symbol": "(*Core).buildMfaEnforcementResponse",
+        "code": "if mConfig.Type == mfaMethodTypeDuo {",
+        "why": "the function gives nil and no error if a different request deletes the method"
+      },
+      {
+        "rule": "nil-result-use",
+        "file": "vault/seal_autoseal.go",
+        "symbol": "(*autoSeal).RecoveryConfig",
+        "code": "if !d.RecoverySealConfigType().IsSameAs(conf.Type) {",
+        "why": "an inner variable hides the old configuration, and the outer one stays nil"
       }
     ]
   },

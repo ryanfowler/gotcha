@@ -192,14 +192,14 @@ packages.
 | `unchecked-search` (opt-in) | `leaks` | A slice expression with the unexamined result of `strings.Index` or a similar function in a text from outside of the program, such as a header, as in `s[:strings.Index(s, ":")]`. The search gives -1 if it finds nothing, and the code then panics |
 | `duration-product` (opt-in) | `leaks` | A duration that already has a unit, and that the code multiplies by a unit, as in `time.Since(start) * time.Second`. The result is much too large |
 | `wrapped-error-test` (opt-in) | `leaks` | A test with `os.IsNotExist`, `==`, or a type assertion for an error from a function that always puts its errors inside a new one with `fmt.Errorf` or `errors.Wrap`. The test never succeeds; use `errors.Is` or `errors.As` |
-| `nil-result-use` (opt-in) | `leaks` | A use of a result that can be nil although there is no error |
+| `nil-result-use` | `leaks` | A use of a result that can be nil although there is no error |
 | `failed-retry` (opt-in) | `leaks` | A retry that uses a command or a request again, although it works only one time |
 | `unchecked-walk-error` | `leaks` | A function for `filepath.Walk` that uses the file information before it examines the error |
 | `nil-map-write` (opt-in) | `leaks` | A write to a map that no code makes |
 | `unreleased-slot` (opt-in) | `leaks` | A return path that keeps the slot of a semaphore |
 | `stuck-flag` (opt-in) | `leaks` | A return after a failure that does not clear the flag of an operation |
 | `closed-result` | `leaks` | A function that returns a file, a connection, or a reader of it, and closes it with a deferred call |
-| `fresh-error-compare` (opt-in) | `leaks` | A comparison such as `err == errors.New("not found")`, which gives the same result for each error |
+| `fresh-error-compare` | `leaks` | A comparison such as `err == errors.New("not found")`, which gives the same result for each error |
 | `range-variable-change` (opt-in) | `leaks` | A change of the variable of a `range` loop that has no effect, such as `i++` to skip an element |
 | `swapped-arguments` (opt-in) | `leaks` | A call such as `strings.Split(",", text)` or `time.Parse(value, layout)` with its arguments in the wrong order |
 | `outside-transaction` | `leaks` | A write through the database while a transaction of the same database is open. The write stays after a rollback, and it can wait forever for a lock or a connection. The rule knows `database/sql`, sqlx, pgx, and gorm |

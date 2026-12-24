@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 275 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 292 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -20,8 +20,8 @@ code near zero.
   `missing-truncate`, `outside-transaction`, `spin-after-done`, `unflushed-writer`, `drained-reader`,
   `lost-deferred-error`, `overwritten-element`, `ended-context`, `deferred-nil-error`, `lost-field-write`, `trim-cutset`,
   `unitless-duration`, `lost-result`, `time-layout`, `random-misses-last`, `swapped-error-target`, `removal-in-loop`,
-  `index-past-check`, `append-after-zeros`, `closed-result`, and
-  `unchecked-walk-error` also run by default. The other
+  `index-past-check`, `append-after-zeros`, `closed-result`,
+  `unchecked-walk-error`, `nil-result-use`, and `fresh-error-compare` also run by default. The other
   opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
@@ -35,7 +35,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 275 |
+| Default findings in the reviewed projects | 292 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -762,7 +762,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Thirty-seven more rules now also run by default:
+Thirty-nine more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -921,6 +921,21 @@ Thirty-seven more rules now also run by default:
   panics if the directory does not exist, or if a different program removes a file during the walk. The rule has 22
   reviewed findings in 17 projects, and all are real defects, for example in hugo, go-dockerclient, licensei, php-parser,
   and Suno-API. Most of them are from the first runs. The reviewed projects have 3, in badger and hugo.
+- `nil-result-use`: a function gives nil and no error if it finds nothing, and the caller examines only the error. The
+  caller then panics. The rule knows the functions of other packages too. The local corpus has 17 findings, and all are
+  real defects. For example, `RecoveryConfig` of vault finds an old configuration, but keeps it in an inner variable, and
+  then uses the outer one, which is nil. The operator of tailscale panics while a ProxyClass is not ready. More findings were
+  in correct code: for example, vault calls `PhysicalSealConfigs` only if there is a configuration. The rule now ignores a function that
+  gives two results of the same type. The first version also reported
+  results that depend only on the arguments, and test helpers. These patterns got a correction. The 200 projects of the
+  twentieth first run and some candidates of a code search have 6 findings. 2 are real defects, in go-bigip and in
+  go-fsimpl, which reads a missing key of consul. 4 were in correct code (tyk, outrig, and go-fsimpl). A function with two
+  errors, and a check of a copied configuration, got a correction. The later first runs
+  have about 12 more real defects. 1 finding in correct code stays (go-fsimpl).
+- `fresh-error-compare`: a comparison with a new error, such as `err == errors.New("not found")`, gives
+  the same result for each error. The corpus has no finding. On 100 candidate projects of a code search, the rule has 109
+  findings in 52 projects. 107 are real defects: for example, a server gives the status 500 and not 404. 2 are in an
+  experiment that prints the result of the comparison (go_noodling), and this pattern got a correction.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
   search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
@@ -1082,16 +1097,6 @@ These rules of this work are opt-in:
 - `decimal-file-mode`: code gives a decimal number as a file mode, as in `os.WriteFile(name, data, 644)`. On
   candidates of a code search, the rule has 16 findings in 15 projects, and 2 more in the twentieth first run (TeamsACS). All are real
   defects. It needs more findings before it can become a default.
-- `nil-result-use`: a function gives nil and no error if it finds nothing, and the caller examines only the error. The
-  caller then panics. The rule knows the functions of other packages too. The local corpus has 19 findings, and about 16 are
-  real defects. For example, `RecoveryConfig` of vault finds an old configuration, but keeps it in an inner variable, and
-  then uses the outer one, which is nil. The operator of tailscale panics while a ProxyClass is not ready. 3 findings were
-  in correct code: vault calls `PhysicalSealConfigs` only if there is a configuration. The rule now ignores a function that
-  gives two results of the same type. The first version also reported
-  results that depend only on the arguments, and test helpers. These patterns got a correction. The 200 projects of the
-  twentieth first run and some candidates of a code search have 6 findings. 2 are real defects, in go-bigip and in
-  go-fsimpl, which reads a missing key of consul. 4 were in correct code (tyk, outrig, and go-fsimpl). A function with two
-  errors, and a check of a copied configuration, got a correction.
 - `failed-retry`: a loop uses an `exec.Cmd` again, or sends an HTTP request with a body again. Each later try
   fails. The first candidates of a code search have 3 real defects in 1 project (EHole_magic).
 - `nil-map-write`: code writes to a map that no code makes. The rule has 2 real defects (MemTable and an example
@@ -1138,8 +1143,6 @@ These rules of this work are opt-in:
   but does not read, and a loop with a small constant number of iterations. The corpus had 9 findings, and 4 of them
   were in correct code. It now has 3, and all are real defects. In 25 other projects, the findings
   went from 67 to 20.
-- `fresh-error-compare`: a comparison with a new error, such as `err == errors.New("not found")`, gives
-  the same result for each error. The corpus and 200 unseen projects have no finding.
 - `range-variable-change`: a change of the variable of a `range` loop that no code reads. For example, `i++`
   does not skip the next element. The corpus has no finding. On 200 unseen projects, the first version had 2
   findings in caswaf, and both were in correct code: the called function changes the object behind the pointer. This
