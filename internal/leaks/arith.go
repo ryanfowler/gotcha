@@ -87,6 +87,9 @@ func randomFractionOf(convert *ssa.Convert) *ssa.Call {
 // timeSetting matches the names of settings that a user can set to a fraction of a second or a minute.
 var timeSetting = regexp.MustCompile(`(?i)(timeout|interval|delay|wait|sleep|pause|backoff|period|duration|seconds|secs?)$`)
 
+// makesText matches the names of functions that show a duration to a person, often without the fraction.
+var makesText = regexp.MustCompile(`(?i)format|string|text|human|pretty|render|print`)
+
 // cutDuration returns the conversion of a setting that is a floating-point number to a time.Duration, if product
 // multiplies the result by a second or a longer unit. The conversion removes the fraction.
 func cutDuration(product *ssa.BinOp) *ssa.Convert {
@@ -106,7 +109,7 @@ func cutDuration(product *ssa.BinOp) *ssa.Convert {
 	if !ok || basic.Info()&types.IsFloat == 0 || !timeSetting.MatchString(settingName(convert.X)) {
 		return nil
 	}
-	if usesFraction(convert) {
+	if usesFraction(convert) || makesText.MatchString(product.Parent().Name()) {
 		return nil
 	}
 	return convert

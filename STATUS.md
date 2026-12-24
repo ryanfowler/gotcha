@@ -984,6 +984,10 @@ Forty-eight more rules now also run by default:
   gave 84 findings in 68 projects. Most of them lose the last page of a list. 5 were in correct code: code
   that rounds a part of a time, such as `t.Nanosecond() / 1000`, and code that also uses the remainder. Both patterns
   got a correction.
+  The rule also finds `time.Duration(timeout) * time.Second` for a floating-point `timeout`: a timeout of half a
+  second becomes 0, which often means that there is no limit. On the first 47 projects of a code search, this pattern
+  has 46 findings in 18 projects. 1 was in correct code: a function that shows whole seconds (docker-agent). This
+  pattern got a correction. nats-server has 1 real defect of this kind.
 - `unhashed-data`: code gives the data to `Sum`, and no code writes data to the hash: `sha256.New().Sum(data)`. The
   result is the data and then the hash of nothing. In a code search of 435 files, the rule has 105 findings in 58
   projects, and all are real defects. For example, faroe keeps a secret as plain text, and the function
