@@ -1,8 +1,10 @@
 package leaks
 
 import (
-	"regexp"
+	"go/token"
+	"path/filepath"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -11,16 +13,29 @@ import (
 )
 
 // makesSessions matches the functions that make a store for session cookies. The keys are their variadic arguments.
-var makesSessions = regexp.MustCompile(`^github\.com/(gorilla/sessions\.New(Cookie|Filesystem)Store|gin-contrib/sessions/(cookie|redis|memstore|postgres|gorm)\.New(RediStore|Store)?|gin-contrib/sessions\.New\w*Store)$`)
+var makesSessions = newFuncSet(map[string]string{
+	"github.com/gorilla/sessions":            "NewCookieStore NewFilesystemStore",
+	"github.com/gin-contrib/sessions":        "NewCookieStore NewRedisStore NewMemcacheStore NewMongoStore",
+	"github.com/gin-contrib/sessions/cookie": "NewStore",
+	"github.com/gin-contrib/sessions/redis":  "NewStore",
+	"github.com/gin-contrib/sessions/memstore github.com/gin-contrib/sessions/postgres github.com/gin-contrib/sessions/gorm": "NewStore",
+})
 
 // writesBytes matches the functions that write to a slice that they get.
-var writesBytes = regexp.MustCompile(`^(crypto/rand\.Read|io\.Read(Full|AtLeast)|\(.*\)\.Read|encoding/hex\.Decode|\(\*encoding/base64\.Encoding\)\.Decode)$`)
+var writesBytes = newFuncSet(map[string]string{
+	"crypto/rand":                 "Read",
+	"io":                          "ReadFull ReadAtLeast",
+	"encoding/hex":                "Decode",
+	"(*encoding/base64.Encoding)": "Decode",
+})
 
 // checkConstantKeys reports a key that is a constant, and that signs a token or a session cookie:
 //
 //	var key = []byte("my-secret")
 //	token.SignedString(key)
 //	sessions.NewCookieStore([]byte("my-secret"))
+//
+// The rule is silent in code for tests.
 func (c *checker) checkConstantKeys() {
 	reported := make(map[ssa.Value]bool) // the code can use one key many times
 	examine := func(fn *ssa.Function, call *ssa.Call, name string) {
@@ -28,9 +43,9 @@ func (c *checker) checkConstantKeys() {
 		var keys []ssa.Value
 		args := argsOf(&call.Call)
 		switch {
-		case signsToken.MatchString(name) && len(args) > 1:
+		case signsToken.has(name) && len(args) > 1:
 			keys = args[1:2]
-		case makesSessions.MatchString(name) && len(call.Call.Args) > 0:
+		case makesSessions.has(name) && len(call.Call.Args) > 0:
 			what = "session cookie"
 			keys = args[len(call.Call.Args)-1:]
 		}
@@ -39,7 +54,7 @@ func (c *checker) checkConstantKeys() {
 			if constant == nil {
 				continue
 			}
-			if reported[constant] {
+			if reported[constant] || c.isForTests(fn, call.Pos()) {
 				return
 			}
 			reported[constant] = true
@@ -63,6 +78,12 @@ func (c *checker) checkConstantKeys() {
 		})
 	}
 	c.eachNamedCall(examine)
+}
+
+// isForTests reports whether the code of fn at pos probably helps tests, as in the files fake.go and testutil.go.
+func (c *checker) isForTests(fn *ssa.Function, pos token.Pos) bool {
+	file := strings.TrimSuffix(filepath.Base(c.pass.Fset.Position(pos).Filename), ".go")
+	return isTestPackage(file) || isTestPackage(c.pass.Pkg.Path()) || c.helpsTests(fn)
 }
 
 // constantBytes returns the conversion of a constant text that gives v its value, or nil if v can have a different
@@ -133,7 +154,7 @@ func changesElements(v ssa.Value) bool {
 			return true
 		case *ssa.Call:
 			builtin, ok := x.Call.Value.(*ssa.Builtin)
-			return ok && builtin.Name() == "copy" && x.Call.Args[0] == v || writesBytes.MatchString(calleeName(x))
+			return ok && builtin.Name() == "copy" && x.Call.Args[0] == v || writesBytes.hasFunc(calleeOf(&x.Call)) || calleeOf(&x.Call) != nil && calleeOf(&x.Call).Name() == "Read"
 		}
 		return false
 	})

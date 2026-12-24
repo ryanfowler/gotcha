@@ -1,8 +1,6 @@
 package leaks
 
 import (
-	"regexp"
-
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
@@ -10,16 +8,18 @@ import (
 )
 
 // sendsRedirect matches the functions that send a redirect. The address is their only text argument.
-var sendsRedirect = regexp.MustCompile(`^(net/http\.Redirect|\(\*github\.com/gin-gonic/gin\.Context\)\.Redirect` +
-	`|\(github\.com/labstack/echo(/v\d+)?\.Context\)\.Redirect|\(\*github\.com/gofiber/fiber(/v2)?\.Ctx\)\.Redirect)$`)
+var sendsRedirect = newFuncSet(map[string]string{
+	"net/http": "Redirect",
+	"(*github.com/gin-gonic/gin.Context) (github.com/labstack/echo/v*.Context) (*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx)": "Redirect",
+})
 
 // redirectFlow follows a text of a request into the address of a redirect. It does not know the parameters of a route,
 // because they normally cannot contain a slash.
 var redirectFlow = requestFlow{
 	gives:  pathFlow.gives,
-	builds: regexp.MustCompile(`^strings\.TrimSpace$`),
+	builds: newFuncSet(map[string]string{"strings": "TrimSpace"}),
 	uses: func(_ *ssa.Call, name string) bool {
-		return sendsRedirect.MatchString(name) || name == "errors.New"
+		return sendsRedirect.has(name) || name == "errors.New"
 	},
 }
 
@@ -30,7 +30,7 @@ var redirectFlow = requestFlow{
 // The rule is silent if the code possibly examines the text.
 func (c *checker) checkRequestRedirects() {
 	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		if !sendsRedirect.MatchString(name) {
+		if !sendsRedirect.has(name) {
 			return
 		}
 		for _, arg := range call.Call.Args {

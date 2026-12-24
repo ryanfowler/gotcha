@@ -82,6 +82,20 @@ func GoodHash(r io.Reader, want string) bool {
 	return hex.EncodeToString(h.Sum(nil)) == want
 }
 
+type host struct{ salt, hash []byte }
+
+func GoodSalt(h host, name []byte) bool {
+	mac := hmac.New(sha256.New, h.salt) // the salt is not secret
+	mac.Write(name)
+	return bytes.Equal(mac.Sum(nil), h.hash)
+}
+
+func BadOnce(got string, key, body []byte) bool {
+	x, _ := sign(key, body)
+	y, _ := sign(key, body[1:])
+	return got == x || got == y // want "the operator == stops at the first different byte"
+}
+
 func GoodBoth(key, a, b []byte) bool {
 	x, _ := sign(key, a)
 	y, _ := sign(key, b)

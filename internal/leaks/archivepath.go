@@ -2,7 +2,6 @@ package leaks
 
 import (
 	"go/token"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -13,17 +12,21 @@ import (
 )
 
 // writesPath matches the functions that write a file at the path in their first argument.
-var writesPath = regexp.MustCompile(`^(os|io/ioutil)\.(Create|OpenFile|WriteFile|Mkdir|MkdirAll)$`)
+var writesPath = newFuncSet(map[string]string{"os io/ioutil": "Create OpenFile WriteFile Mkdir MkdirAll"})
 
 // neverRefuses matches more functions that get a path, but do not refuse a path outside of a folder.
-var neverRefuses = regexp.MustCompile(`^(path(/filepath)?\.Dir|os\.(Symlink|Link|Chmod|Chtimes|Chown|Lchown)|strings\.HasSuffix)$`)
+var neverRefuses = newFuncSet(map[string]string{
+	"path path/filepath": "Dir",
+	"os":                 "Symlink Link Chmod Chtimes Chown Lchown",
+	"strings":            "HasSuffix",
+})
 
 // archiveFlow follows the name of a file in an archive into the path of a file.
 var archiveFlow = requestFlow{
-	gives:  regexp.MustCompile(`^$`), // the name is a field, and not the result of a call
+	// The name is a field, and not the result of a call, so gives is empty.
 	builds: pathFlow.builds,
 	uses: func(_ *ssa.Call, name string) bool {
-		return pathFlow.uses(nil, name) || neverRefuses.MatchString(name)
+		return pathFlow.uses(nil, name) || neverRefuses.has(name)
 	},
 }
 
@@ -33,7 +36,7 @@ var archiveFlow = requestFlow{
 func (c *checker) checkArchivePaths() {
 	reported := make(map[ssa.Value]bool) // one finding for each archive
 	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		if !writesPath.MatchString(name) {
+		if !writesPath.has(name) {
 			return
 		}
 		entry := entryInPath(call.Call.Args[0], 0)
@@ -67,11 +70,11 @@ func entryInPath(v ssa.Value, depth int) *ssa.UnOp {
 		}
 	case *ssa.Call:
 		name := calleeName(x)
-		if !archiveFlow.builds.MatchString(name) && name != "path/filepath.Dir" && name != "path.Dir" {
+		if !archiveFlow.builds.has(name) && name != "path/filepath.Dir" && name != "path.Dir" {
 			return nil
 		}
 		args := argsOf(&x.Call)
-		if joinsPath.MatchString(name) {
+		if joinsPath.has(name) {
 			for len(args) > 1 && isRoot(args[0]) {
 				args = args[1:] // filepath.Join("/", name) removes each ../ at the start of the name
 			}

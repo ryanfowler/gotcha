@@ -2,8 +2,8 @@ package leaks
 
 import (
 	"go/token"
-	"regexp"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -12,25 +12,36 @@ import (
 )
 
 // encodesBytes matches the functions that give their last argument in a different form.
-var encodesBytes = regexp.MustCompile(`^(encoding/hex\.EncodeToString|\(\*encoding/base64\.Encoding\)\.EncodeToString|strings\.To(Lower|Upper)|fmt\.Sprintf)$`)
+var encodesBytes = newFuncSet(map[string]string{
+	"encoding/hex (*encoding/base64.Encoding)": "EncodeToString",
+	"strings": "ToLower ToUpper",
+	"fmt":     "Sprintf",
+})
 
 // checkMACComparisons reports the comparisons of a message authentication code (MAC) that do not use a constant time:
 //
 //	hex.EncodeToString(mac.Sum(nil)) == r.Header.Get("X-Signature")
 func (c *checker) checkMACComparisons() {
+	reported := make(map[string]bool) // one condition can compare a signature with many others
 	for _, fn := range c.prog.Funcs {
 		if c.skip(fn.Pos()) {
 			continue
+		}
+		check := func(pos token.Pos, how string, a, b ssa.Value) {
+			if mac := comparedMAC(a, b); mac != nil && !reported[c.at(pos)] {
+				reported[c.at(pos)] = true
+				c.reportMACComparison(fn, pos, how, mac)
+			}
 		}
 		anyInstr(fn, func(instr ssa.Instruction) bool {
 			switch x := instr.(type) {
 			case *ssa.BinOp:
 				if x.Op == token.EQL || x.Op == token.NEQ {
-					c.checkMACComparison(fn, x.Pos(), "the operator "+x.Op.String(), x.X, x.Y)
+					check(x.Pos(), "the operator "+x.Op.String(), x.X, x.Y)
 				}
 			case *ssa.Call:
 				if name := calleeName(x); name == "bytes.Equal" || name == "strings.EqualFold" {
-					c.checkMACComparison(fn, x.Pos(), name, x.Call.Args[0], x.Call.Args[1])
+					check(x.Pos(), name, x.Call.Args[0], x.Call.Args[1])
 				}
 			}
 			return false
@@ -38,17 +49,23 @@ func (c *checker) checkMACComparisons() {
 	}
 }
 
-func (c *checker) checkMACComparison(fn *ssa.Function, pos token.Pos, how string, a, b ssa.Value) {
+// comparedMAC returns the call that calculates one of the values a and b, if this value is a MAC, and the other value can
+// come from an attacker.
+func comparedMAC(a, b ssa.Value) *ssa.Call {
 	if isFixed(a) || isFixed(b) {
-		return // for example a test for an empty text
+		return nil // for example a test for an empty text
 	}
-	mac, other := macIn(a, 0), macIn(b, 0)
-	if mac == nil {
-		mac, other = other, nil
+	first, second := macIn(a, 0), macIn(b, 0)
+	switch {
+	case first == nil:
+		return second
+	case second == nil:
+		return first
 	}
-	if mac == nil || other != nil {
-		return // the code calculated both values
-	}
+	return nil // the code calculated both values
+}
+
+func (c *checker) reportMACComparison(fn *ssa.Function, pos token.Pos, how string, mac *ssa.Call) {
 	c.emit(fn, report.RuleTimingCompare, pos, engine.Frame(fn).RelString(c.pass.Pkg),
 		"the time of this comparison tells an attacker a part of the correct signature",
 		how+" stops at the first different byte, so the time tells an attacker how many bytes of the signature are correct; use hmac.Equal",
@@ -100,12 +117,12 @@ func macIn(v ssa.Value, depth int) *ssa.Call {
 		name := calleeName(x)
 		if name == "(hash.Hash).Sum" {
 			hash, ok := engine.Origin(x.Call.Value).(*ssa.Call)
-			if ok && calleeName(hash) == "crypto/hmac.New" {
+			if ok && calleeName(hash) == "crypto/hmac.New" && !isSalt(hash.Call.Args[1]) {
 				return x
 			}
 			return nil
 		}
-		if encodesBytes.MatchString(name) {
+		if encodesBytes.has(name) {
 			args := argsOf(&x.Call)
 			if name == "fmt.Sprintf" {
 				format, _ := stringConst(args[0])
@@ -118,6 +135,23 @@ func macIn(v ssa.Value, depth int) *ssa.Call {
 		return macFrom(x, 0, depth)
 	}
 	return nil
+}
+
+// isSalt reports whether v has the name of a salt. An HMAC with a salt that is not secret is only a hash, as for the host
+// names in a file known_hosts.
+func isSalt(v ssa.Value) bool {
+	name := ""
+	switch x := engine.Origin(v).(type) {
+	case *ssa.Parameter:
+		name = x.Name()
+	case *ssa.UnOp:
+		if addr, ok := x.X.(*ssa.FieldAddr); ok {
+			if field, ok := engine.FieldVar(addr); ok {
+				name = field.Name()
+			}
+		}
+	}
+	return strings.EqualFold(name, "salt")
 }
 
 // macFrom returns the call that calculates a MAC in the function that call calls, if its result with this index is

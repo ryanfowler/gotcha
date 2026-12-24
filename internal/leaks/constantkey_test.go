@@ -78,6 +78,12 @@ func Good(t *jwt.Token, own []byte) {
 	sessions.NewCookieStore()
 }
 `,
+		"p/fake.go": `package p
+
+import "github.com/golang-jwt/jwt/v5"
+
+func Fake(t *jwt.Token) { t.SignedString([]byte("a key for tests")) }
+`,
 	})
 	if err != nil {
 		t.Fatal(err)
