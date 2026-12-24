@@ -20,6 +20,7 @@ type Session struct{ NewDB bool }
 
 func (db *DB) Model(value any) *DB                 { return db }
 func (db *DB) Where(query any, args ...any) *DB    { return db }
+func (db *DB) Raw(sql string, args ...any) *DB     { return db }
 func (db *DB) Group(name string) *DB               { return db }
 func (db *DB) Order(value any) *DB                 { return db }
 func (db *DB) Offset(offset int) *DB               { return db }
@@ -140,6 +141,55 @@ func GoodOldUnread(db *old.DB, offset int) (users []User, total int64) {
 	db.Model(&User{}).Offset(offset).Find(&users).Count(&total)
 	db.Model(&User{}).Count(&total)
 	return users, total
+}
+
+func GoodReplaced(db *gorm.DB, offset int) (users []User, total int64) {
+	db.Model(&User{}).Offset(offset).Find(&users).Count(&total)
+	total = 0
+	return users, total
+}
+
+func GoodClosure(db *gorm.DB, offset int) (users []User) {
+	q := db.Model(&User{})
+	run := func() (total int64) {
+		q.Offset(-1).Limit(-1)
+		q.Count(&total)
+		return total
+	}
+	q.Offset(offset).Find(&users)
+	run()
+	return users
+}
+
+func GoodChoice(db *gorm.DB, offset int) (users []User, total int64) {
+	q := db.Model(&User{})
+	if offset > 0 {
+		q = q.Offset(offset)
+	}
+	q.Find(&users)
+	if offset == 0 {
+		q.Count(&total)
+	}
+	return users, total
+}
+
+func GoodRaw(db *gorm.DB, offset int) (users []User, total int64) {
+	q := db.Model(&User{})
+	q.Raw("SELECT 1").Offset(offset).Find(&users)
+	q.Count(&total)
+	return users, total
+}
+
+func BadChoice(db *gorm.DB, offset int, paged bool) (users []User, total int64, err error) {
+	q := db.Model(&User{})
+	if paged {
+		q = q.Offset(offset)
+	}
+	if err := q.Find(&users).Error; err != nil {
+		return nil, 0, err
+	}
+	err = q.Count(&total).Error // want "the count keeps the offset"
+	return users, total, err
 }
 
 func BadReadBetween(db *gorm.DB, offset int) (users []User, first, total int64) {

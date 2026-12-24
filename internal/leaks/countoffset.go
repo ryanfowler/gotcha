@@ -50,13 +50,13 @@ func (c *checker) checkCounts() {
 	})
 }
 
-// readsTotal reports whether the function can read the total of count, before a later count replaces it.
+// readsTotal reports whether the function can read the total of count, before a later statement replaces it.
 func readsTotal(count *ssa.Call) bool {
 	total, ok := argsOf(&count.Call)[1].(*ssa.Alloc)
 	if !ok {
 		return true
 	}
-	var reads, counts []ssa.Instruction
+	var reads, writes []ssa.Instruction
 	var collect func(v ssa.Value)
 	collect = func(v ssa.Value) {
 		for _, ref := range *v.Referrers() {
@@ -65,12 +65,14 @@ func readsTotal(count *ssa.Call) bool {
 			case *ssa.MakeInterface: // version 1 has a parameter of type any
 				collect(ref)
 			case *ssa.Store:
-				if ref.Addr != v {
+				if ref.Addr == v {
+					writes = append(writes, ref)
+				} else {
 					reads = append(reads, ref)
 				}
 			case *ssa.Call:
 				if countsRows.MatchString(calleeName(ref)) {
-					counts = append(counts, ref)
+					writes = append(writes, ref)
 				} else {
 					reads = append(reads, ref)
 				}
@@ -84,7 +86,7 @@ func readsTotal(count *ssa.Call) bool {
 		if _, load := read.(*ssa.UnOp); !load {
 			return true // the address goes to other code, which can read the total later
 		}
-		return canFollow(count, read) && !slices.ContainsFunc(counts, func(later ssa.Instruction) bool {
+		return canFollow(count, read) && !slices.ContainsFunc(writes, func(later ssa.Instruction) bool {
 			return later != ssa.Instruction(count) && engine.Dominates(count, later) && engine.Dominates(later, read)
 		})
 	})
@@ -94,8 +96,8 @@ func readsTotal(count *ssa.Call) bool {
 // If shared is true, a different use of the same query can also give the offset.
 func offsetBefore(db ssa.Value, count *ssa.Call, shared bool, seen map[ssa.Value]bool) *ssa.Call {
 	db = engine.Origin(db)
-	if seen[db] {
-		return nil
+	if instr, ok := db.(ssa.Instruction); seen[db] || ok && instr.Parent() != count.Parent() {
+		return nil // the order of the statements in different functions is not known
 	}
 	seen[db] = true
 	if phi, ok := db.(*ssa.Phi); ok {
@@ -103,7 +105,7 @@ func offsetBefore(db ssa.Value, count *ssa.Call, shared bool, seen map[ssa.Value
 			return offset
 		}
 		for _, edge := range phi.Edges {
-			if offset := offsetBefore(edge, count, shared, seen); offset != nil {
+			if offset := offsetBefore(edge, count, shared, seen); offset != nil && !sameChoice(offset, count) {
 				return offset
 			}
 		}
@@ -141,10 +143,10 @@ func offsetFrom(db ssa.Value, count *ssa.Call, shared bool, depth int) *ssa.Call
 	}
 	for _, ref := range *db.Referrers() {
 		call, ok := ref.(*ssa.Call)
-		if !ok || !callsGorm.MatchString(calleeName(call)) || copiesQuery.MatchString(calleeName(call)) || call.Call.Args[0] != db {
+		if !ok || !callsGorm.MatchString(calleeName(call)) || copiesQuery.MatchString(calleeName(call)) || strings.HasSuffix(calleeName(call), ".Raw") || call.Call.Args[0] != db {
 			continue
 		}
-		if !engine.Dominates(call, count) {
+		if call.Parent() != count.Parent() || !engine.Dominates(call, count) {
 			continue // a different condition can select the statement
 		}
 		if strings.HasSuffix(calleeName(call), ".Offset") {
@@ -158,6 +160,41 @@ func offsetFrom(db ssa.Value, count *ssa.Call, shared bool, depth int) *ssa.Call
 		}
 	}
 	return nil
+}
+
+// sameChoice reports whether conditions about the same value select the calls a and b. The two calls then possibly
+// never run together:
+//
+//	if offset > 0 { q = q.Offset(offset) }
+//	if offset == 0 { q.Count(&total) }
+func sameChoice(a, b *ssa.Call) bool {
+	tested := testedValues(a, b)
+	for v := range testedValues(b, a) {
+		if tested[v] {
+			return true
+		}
+	}
+	return false
+}
+
+// testedValues returns the values that the conditions for call compare. It ignores a condition that also selects other.
+func testedValues(call, other *ssa.Call) map[ssa.Value]bool {
+	values := make(map[ssa.Value]bool)
+	for block := call.Block(); block.Idom() != nil && !block.Dominates(other.Block()); block = block.Idom() {
+		cond, ok := block.Idom().Instrs[len(block.Idom().Instrs)-1].(*ssa.If)
+		if !ok || len(block.Preds) != 1 {
+			continue
+		}
+		values[cond.Cond] = true
+		if compare, ok := cond.Cond.(*ssa.BinOp); ok {
+			for _, v := range []ssa.Value{compare.X, compare.Y} {
+				if !isConst(v) {
+					values[v] = true
+				}
+			}
+		}
+	}
+	return values
 }
 
 // skipsRows reports whether a call of Offset can skip a row: its argument is not a constant that is 0 or less.

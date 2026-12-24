@@ -770,12 +770,13 @@ the 23 was in correct code (4%), and that pattern got a correction.
 Seventy-three more rules now also run by default:
 
 - `count-after-offset`: a count of gorm keeps the offset of a page, as in
-  `db.Offset(offset).Limit(10).Find(&users).Count(&total)`. A test with SQLite shows that the total is 0 from the
-  second page on in gorm v1.31.2, and that the count gives an error in version 1.9.16. In v2 this is also true for two
-  statements that use one query variable. The rule is silent after `Offset(-1)`, for a query from `Session`, for a
-  query with a group, and if nothing reads the total before a later count replaces it. On the candidate projects of a
-  code search, it has 202 findings in 34 projects. A review of 135 findings from all 34 projects found a wrong total
-  in each one. The other 67 findings are in generated code of one project (goshop), and the code has the same pattern.
+  `db.Offset(offset).Limit(10).Find(&users).Count(&total)`. A test with SQLite shows two results from the second page
+  on. The total is 0 in gorm v2 (`gorm.io/gorm`), and the count gives an error in gorm v1 (`github.com/jinzhu/gorm`).
+  In v2, two statements that use one query variable can also have this defect. The rule is silent after `Offset(-1)`,
+  for a query from `Session`, for a query with a group, and if nothing reads the total before a later statement
+  replaces it. On the candidate projects of a code search, it has 202 findings in 34 projects. A review of 135
+  findings from all 34 projects found a wrong total in each one. The other 67 findings are in generated code of one
+  project (goshop), and the code has the same pattern.
 - `request-in-path`: a text of a request becomes a part of the path of a file after a folder, as in
   `os.Open(filepath.Join(dir, r.FormValue("name")))`. The rule is silent if the code possibly examines the text or the
   path. It is also silent for a path without a folder, because a file manager can open each file on purpose. The first
