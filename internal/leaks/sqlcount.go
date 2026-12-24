@@ -3,7 +3,7 @@ package leaks
 import (
 	"fmt"
 	"go/types"
-	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -48,11 +48,11 @@ func (c *checker) checkSQLCounts() {
 // statementOf returns the constant statement that call runs. name is the full name of its callee.
 func statementOf(call *ssa.Call, name string) (sqlStatement, bool) {
 	if !runsSQL.has(name) {
-		return "", false
+		return nil, false
 	}
 	text, ok := stringConst(call.Call.Args[len(call.Call.Args)-2])
 	if !ok {
-		return "", false
+		return nil, false
 	}
 	return parseStatement(text)
 }
@@ -144,123 +144,210 @@ func scansRow(args []ssa.Value) bool {
 	return len(args) == 1 && types.NewMethodSet(madeFrom(args[0]).Type()).Lookup(nil, "ScanRow") != nil
 }
 
-// sqlStatement is one SQL statement without its comments. It has "~" for a text literal, and "x" for a name in quotes.
-type sqlStatement string
+// sqlStatement has the tokens of one SQL statement without its comments: words in capital letters, "~" for a text
+// literal, "x" for a name in quotes, "$1" for a numbered placeholder, namedPlaceholder, and single characters.
+type sqlStatement []string
 
-var (
-	sqlLiteral = regexp.MustCompile("(?s)--[^\n]*|/\\*.*?\\*/|'(?:[^'\\\\]|''|\\\\.)*'|\"[^\"]*\"|`[^`]*`|\\[[A-Za-z_ ]+\\]")
-	numbered   = regexp.MustCompile(`\$(\d+)`)
-	named      = regexp.MustCompile(`(^|[^:\w])[:@]\w|\$[A-Za-z_]|\?\d`)
-	// mark matches a question mark that is a placeholder. After a value, it is an operator, as in tags ? 'name' of
-	// PostgreSQL.
-	mark          = regexp.MustCompile(`(?i)([(,=<>+*/|%!-]|\b(and|between|by|case|else|from|glob|ilike|in|interval|is|like|limit|match|not|offset|or|regexp|returning|select|set|then|to|top|values?|when|where))\s*\?`)
-	insertStart   = regexp.MustCompile(`(?i)^\s*(?:INSERT|REPLACE)(?:\s+(?:OR\s+\w+|IGNORE))?\s+INTO\s+[\w.]+\s*\(([^()]*)\)\s*VALUES?\s*\(`)
-	selectStart   = regexp.MustCompile(`(?i)^\s*SELECT\s+(?:DISTINCT\s+|ALL\s+)?`)
-	returning     = regexp.MustCompile(`(?i)\sRETURNING\s+`)
-	bodyQuote     = regexp.MustCompile(`\$\w*\$`)
-	distinctFrom  = regexp.MustCompile(`(?i)\bDISTINCT\s+FROM\b`)
-	intoVariables = regexp.MustCompile(`(?is)\sRETURNING\s.*\sINTO\s`)
-	wordFrom      = regexp.MustCompile(`(?i)^\sFROM\b`)
-)
+const namedPlaceholder = ":name"
 
 // parseStatement returns the statement of a text. ok is false if the text has more than one statement, or a part that is
 // not known, such as the body of a function, a template, or a comment of MySQL. A text of one word is the name of a
 // prepared statement of pgx.
 func parseStatement(text string) (statement sqlStatement, ok bool) {
-	if bodyQuote.MatchString(text) || strings.Contains(text, "%s") {
-		return "", false
+	if strings.Contains(text, "%s") || len(strings.Fields(text)) < 2 {
+		return nil, false
 	}
-	text = sqlLiteral.ReplaceAllStringFunc(text, func(part string) string {
-		if strings.HasPrefix(part, "--") || strings.HasPrefix(part, "/*") {
-			return " "
+	for i := 0; i < len(text); {
+		afterName := i > 0 && (text[i-1] == ':' || isWordByte(text[i-1]))
+		token, size := nextSQLToken(text[i:], afterName)
+		if size == 0 {
+			return nil, false
 		}
-		if part[0] == '\'' {
-			return "~"
+		if token != "" {
+			statement = append(statement, token)
 		}
-		return "x"
-	})
-	text = strings.TrimRight(text, "; \t\r\n")
-	return sqlStatement(text), !strings.ContainsAny(text, ";'\"`#{") && len(strings.Fields(text)) > 1
+		i += size
+	}
+	for len(statement) > 0 && statement[len(statement)-1] == ";" {
+		statement = statement[:len(statement)-1]
+	}
+	return statement, len(statement) > 1 && !slices.Contains(statement, ";")
 }
+
+// nextSQLToken returns the first token of text and its length in text. The token is empty for a space or a comment, and
+// the length is 0 for a part that is not known. afterName is true if a name or a colon is directly before text.
+func nextSQLToken(text string, afterName bool) (token string, size int) {
+	word := firstWord(text[1:]) // directly after the first character
+	switch ch := text[0]; {
+	case isWordByte(ch):
+		return strings.ToUpper(text[:1+len(word)]), 1 + len(word)
+	case ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n':
+		return "", 1
+	case strings.HasPrefix(text, "--"):
+		line, _, _ := strings.Cut(text, "\n")
+		return "", len(line)
+	case strings.HasPrefix(text, "/*"):
+		return "", sizeUpTo(text, 2, "*/")
+	case ch == '\'':
+		return "~", sizeOfLiteral(text)
+	case ch == '"' || ch == '`':
+		return "x", sizeUpTo(text, 1, text[:1])
+	case ch == '[': // [order id] is a name, but [1, 2] is a list
+		if size := sizeUpTo(text, 1, "]"); size > 2 && madeOf(text[1:size-1], letters+"_ ") {
+			return "x", size
+		}
+	case ch == '#' || ch == '{':
+		return "", 0
+	case ch == '$' && strings.HasPrefix(text[1+len(word):], "$"): // $body$ ... $body$
+		return "", 0
+	case ch == '$' && word != "" && isDigit(word[0]):
+		number := word[:len(word)-len(strings.TrimLeft(word, digits))]
+		return "$" + number, 1 + len(number)
+	case ch == '$' && word != "", ch == '?' && word != "" && isDigit(word[0]), (ch == ':' || ch == '@') && word != "" && !afterName:
+		return namedPlaceholder, 1 + len(word)
+	}
+	return text[:1], 1
+}
+
+// sizeUpTo returns the length of the start of text up to and with end, which comes after the first characters. It
+// returns 0 if text does not contain end there.
+func sizeUpTo(text string, first int, end string) int {
+	i := strings.Index(text[first:], end)
+	if i < 0 {
+		return 0
+	}
+	return first + i + len(end)
+}
+
+// sizeOfLiteral returns the length of the text literal at the start of text, or 0 if it has no end. Two quotes, or a
+// quote after a backslash, are a part of the literal.
+func sizeOfLiteral(text string) int {
+	for i := 1; i < len(text); i++ {
+		switch {
+		case text[i] == '\\':
+			i++
+		case text[i] != '\'':
+		case strings.HasPrefix(text[i+1:], "'"):
+			i++
+		default:
+			return i + 1
+		}
+	}
+	return 0
+}
+
+// beforeMark has the tokens after which a question mark is a placeholder. After a value, it is an operator, as in
+// tags ? 'name' of PostgreSQL.
+var beforeMark = words("( , = < > + * / | % ! - AND BETWEEN BY CASE ELSE FROM GLOB ILIKE IN INTERVAL IS LIKE LIMIT MATCH NOT " +
+	"OFFSET OR REGEXP RETURNING SELECT SET THEN TO TOP VALUE VALUES WHEN WHERE")
 
 // placeholders returns the number of arguments that the statement needs.
 func (s sqlStatement) placeholders() (n int, ok bool) {
-	text := string(s)
-	if named.MatchString(text) {
-		return 0, false
-	}
-	for _, m := range numbered.FindAllStringSubmatch(text, -1) {
-		i, err := strconv.Atoi(m[1])
-		if err != nil {
+	marks := 0
+	ok = true
+	for i, token := range s {
+		switch {
+		case token == namedPlaceholder:
 			return 0, false
+		case token == "?":
+			if i == 0 || !slices.Contains(beforeMark, s[i-1]) {
+				ok = false
+			}
+			marks++
+		case token[0] == '$' && len(token) > 1:
+			number, err := strconv.Atoi(token[1:])
+			if err != nil {
+				return 0, false
+			}
+			n = max(n, number)
 		}
-		n = max(n, i)
 	}
-	marks := strings.Count(text, "?")
 	if n > 0 {
 		return n, marks == 0
 	}
-	return marks, len(mark.FindAllString(text, -1)) == marks
+	return marks, ok
 }
 
 // insertCounts returns the number of columns that an INSERT statement names, and the number of values in its first row.
 func (s sqlStatement) insertCounts() (columns, values int, ok bool) {
-	m := insertStart.FindStringSubmatchIndex(string(s))
-	if m == nil {
+	// INSERT OR IGNORE INTO name.name (a, b) VALUES (1, 2)
+	into := slices.Index(s, "INTO")
+	if !s.startsWith("INSERT") && !s.startsWith("REPLACE") || into < 1 || into > 3 {
 		return 0, 0, false
 	}
-	values, _, ok = countItems(string(s[m[1]:]), func(rest string) bool { return rest[0] == ')' })
-	return strings.Count(string(s[m[2]:m[3]]), ",") + 1, values, ok
+	open := slices.Index(s, "(")
+	if open < into+2 || slices.ContainsFunc(s[into+1:open], func(token string) bool { return token != "." && !isWord(token) }) {
+		return 0, 0, false
+	}
+	columns, _, end := s[open+1:].countItems(")")
+	if end < 0 {
+		return 0, 0, false
+	}
+	rest := s[open+1+end+1:]
+	if !rest.startsWith("VALUES", "(") && !rest.startsWith("VALUE", "(") {
+		return 0, 0, false
+	}
+	values, _, end = rest[2:].countItems(")")
+	return columns, values, end >= 0
 }
 
 // columns returns the number of columns of the result.
 func (s sqlStatement) columns() (n int, ok bool) {
-	text := string(s)
-	if distinctFrom.MatchString(text) || intoVariables.MatchString(text) {
+	for i := range s {
+		if s[i:].startsWith("DISTINCT", "FROM") {
+			return 0, false
+		}
+	}
+	if s.startsWith("SELECT") {
+		items := s[1:]
+		if items.startsWith("DISTINCT") || items.startsWith("ALL") {
+			items = items[1:]
+		}
+		n, star, end := items.countItems("FROM")
+		return n, end >= 0 && !star
+	}
+	at := slices.Index(s, "RETURNING")
+	if at < 0 {
 		return 0, false
 	}
-	if start := selectStart.FindString(text); start != "" {
-		n, star, ok := countItems(text[len(start):], wordFrom.MatchString)
-		return n, ok && !star
+	items := s[at+1:]
+	if slices.Contains(items, "RETURNING") || slices.Contains(items, "INTO") {
+		return 0, false
 	}
-	if at := returning.FindAllStringIndex(text, -1); len(at) == 1 {
-		// A closing parenthesis ends a WITH part, whose columns are not those of the result.
-		n, star, inner := countItems(text[at[0][1]:], func(rest string) bool { return rest[0] == ')' })
-		return n, !star && !inner
-	}
-	return 0, false
+	// A closing parenthesis ends a WITH part, whose columns are not those of the result.
+	n, star, end := items.countItems(")")
+	return n, end < 0 && !star
 }
 
-// countItems counts the items of a list, up to the position at which ends is true. star is true if an item stands for more
-// than one column, as in users.*. ok is false if the list has no end.
-func countItems(text string, ends func(rest string) bool) (n int, star, ok bool) {
+// startsWith reports whether tokens are the first tokens of s.
+func (s sqlStatement) startsWith(tokens ...string) bool {
+	return len(s) >= len(tokens) && slices.Equal(s[:len(tokens)], tokens)
+}
+
+// isWord reports whether token is a name, a keyword, or a number.
+func isWord(token string) bool { return isWordByte(token[0]) }
+
+// countItems counts the items of a list, up to the first token last that is not in parentheses. end is the index of this
+// token, or -1. star is true if an item stands for more than one column, as in users.*.
+func (s sqlStatement) countItems(last string) (n int, star bool, end int) {
 	n = 1
 	depth := 0
-	item := true // the text before i is the start of an item, or a name with a point
-	for i := range len(text) {
-		if depth == 0 && ends(text[i:]) {
-			return n, star, true
+	for i, token := range s {
+		if depth == 0 && token == last {
+			return n, star, i
 		}
-		switch ch := text[i]; ch {
-		case '(', '[':
+		switch token {
+		case "(", "[":
 			depth++
-			item = false
-		case ')', ']':
+		case ")", "]":
 			depth--
-			item = false
-		case ',':
+		case ",":
 			if depth == 0 {
 				n++
-				item = true
 			}
-		case '*':
-			star = star || depth == 0 && item
-		case ' ', '\t', '\n', '\r':
-		case '.':
-			item = true
-		default:
-			item = false
+		case "*":
+			star = star || depth == 0 && (i == 0 || s[i-1] == "," || s[i-1] == ".")
 		}
 	}
-	return n, star, false
+	return n, star, -1
 }
