@@ -16,6 +16,8 @@ func TestConstantTokenKey(t *testing.T) {
 
 type Token struct{}
 
+func Parse(text string, key func(*Token) (any, error)) (*Token, error) { return nil, nil }
+
 func (t *Token) SignedString(key any) (string, error) { return "", nil }
 `,
 		"github.com/gorilla/sessions/sessions.go": `package sessions
@@ -23,6 +25,13 @@ func (t *Token) SignedString(key any) (string, error) { return "", nil }
 type CookieStore struct{}
 
 func NewCookieStore(keyPairs ...[]byte) *CookieStore { return nil }
+`,
+		"github.com/labstack/echo-jwt/v4/jwt.go": `package echojwt
+
+type Config struct{ SigningKey any }
+
+func JWT(key any) any             { return nil }
+func WithConfig(config Config) any { return nil }
 `,
 		"p/p.go": `package p
 
@@ -33,13 +42,14 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/gorilla/sessions"
+	echojwt "github.com/labstack/echo-jwt/v4"
 )
 
-const text = "my-secret"
+const text = "second-secret"
 
 var (
 	key      = []byte("my-secret")
-	secret   = "my-secret"
+	secret   = "third-secret"
 	Shared   = []byte("a different package can change it")
 	changed  = []byte("default")
 	random   = []byte("0123456789abcdef")
@@ -63,6 +73,21 @@ func Bad(t *jwt.Token) {
 	t.SignedString(key)            // the same key
 	t.SignedString([]byte(text))   // want "the key of the token is a constant"
 	t.SignedString([]byte(secret)) // want "the key of the token is a constant"
+}
+
+func BadParse(text string) {
+	jwt.Parse(text, func(*jwt.Token) (any, error) { return key, nil }) // the same key
+	jwt.Parse(text, func(*jwt.Token) (any, error) {
+		return []byte("parse-secret"), nil // want "the key of the token is a constant"
+	})
+	jwt.Parse(text, func(*jwt.Token) (any, error) { return []byte(os.Getenv("KEY")), nil })
+	jwt.Parse(text, nil)
+}
+
+func BadMiddleware() {
+	echojwt.JWT([]byte("echo-secret"))                                      // want "the key of the token is a constant"
+	echojwt.WithConfig(echojwt.Config{SigningKey: []byte("config-secret")}) // want "the key of the token is a constant"
+	echojwt.WithConfig(echojwt.Config{SigningKey: []byte(os.Getenv("KEY"))})
 }
 
 func Good(t *jwt.Token, own []byte) {

@@ -1342,7 +1342,7 @@ These rules of this work are opt-in:
   send a token in the `Authorization` header. For them, the credentials header has no effect, and no request fails.
 - `request-in-redirect`: the address of a redirect is a text of the request, as in
   `http.Redirect(w, r, r.FormValue("next"), 302)`. The rule is silent if the code possibly examines the text.
-- `constant-token-key`: the key that signs a token or a session cookie is a constant in the source code. The rule is
+- `constant-token-key`: the key that signs or examines a token or a session cookie is a constant in the source code. The rule is
   silent if other code can change the variable of the key.
 - `timing-mac-compare`: the code compares a message authentication code with `==` or `bytes.Equal`, and not with
   `hmac.Equal`. The rule is silent if the code calculated both values.

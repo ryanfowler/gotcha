@@ -749,7 +749,7 @@ var Rules = []RuleInfo{
 		"Parse the address with `url.Parse`, and refuse it if it has a scheme or a host. As an alternative, permit only known addresses.", OnRequest},
 	{RuleConstantTokenKey, ModuleSecurity, SeverityError,
 		"each person who can read the source code can make a valid token",
-		"The code signs a token or a session cookie with a key that is a constant. Each person who sees the source code or the program file knows this key, and can make a token for each user, also for an administrator.",
+		"The code signs or examines a token or a session cookie with a key that is a constant. Each person who sees the source code or the program file knows this key, and can make a token for each user, also for an administrator.",
 		"Read the key from the environment or from a store for secrets, and stop the program if the key is empty. Change the key, because the history of the repository still contains it.", ByDefault},
 	{RuleTimingCompare, ModuleSecurity, SeverityError,
 		"the time of this comparison tells an attacker a part of the correct signature",
