@@ -499,7 +499,7 @@ to a file.
 | Format | Use |
 | --- | --- |
 | `auto` | The default. It is `pretty` if the output goes to a terminal, and `text` if it goes to a pipe or a file. |
-| `pretty` | For a person. It shows the source lines of each evidence step, the help text of each rule, and a summary. This format can change between versions. |
+| `pretty` | For a person. It shows the source lines of each evidence step, how to correct the code, and a summary. This format can change between versions. |
 | `text` | For editors and scripts. It has one line for each finding, in the form of a compiler message, and one indented line for each evidence step. |
 | `json` | The findings and a summary as JSON. |
 | `sarif` | SARIF 2.1.0, for code hosts. |
@@ -507,48 +507,54 @@ to a file.
 The `pretty` format looks like this:
 
 ```text
-error[goroutine-race]: data race on total
-    ╭─ sum.go:11:9 · in Sum
-  5 │     total := 0
-  6 │     go func() {
-    │     ~~ 1. goroutine starts
-  7 │         for _, v := range values {
-  8 │             total += v
-    │             ^^^^^ 2. total written in the goroutine
-  9 │         }
- 10 │     }()
- 11 │     return total
-    │            ^^^^^ 3. total read after the goroutine starts
- 12 │ }
-    ├─ impact: wrong result in library code (proven)
-    ├─ trigger: The goroutine runs sum.go:8 at the same time as, or after, its
-    │           starter runs sum.go:11.
-    ├─ help: Two goroutines can use this variable at the same time, and one of
-    │        them writes it. Hold one mutex for both accesses, send the value on
-    │        a channel, or wait for the goroutine before the next access.
-    ╰─ ignore: //gotcha:ignore goroutine-race <reason>
+error: data race on total [goroutine-race]
+  sum.go:11:9 in Sum
+  proven · wrong result in library code
+
+   6 │ go func() {
+     │ ~~ 1 goroutine starts
+   7 │     for _, v := range values {
+   8 │         total += v
+     │         ^^^^^ 2 total written in the goroutine
+     ⋮
+  11 │ return total
+     │        ^^^^^ 3 total read after the goroutine starts
+
+  why  The goroutine runs sum.go:8 at the same time as, or after, its starter
+       runs sum.go:11.
+  fix  Hold one mutex for both accesses, send the value on a channel, or wait
+       for the goroutine before the next access.
 
 ────────────────────────────────────────────────────────────────────────────────
-✖ 1 finding (1 error) in 1 file · 1 package · 0.4s
+✖ 1 finding (1 error) in 1 file · 1 proven · 1 package · 0.4s
 
   tip: "gotcha explain <rule>" describes a rule and how to ignore a finding
 ```
 
-Each finding shows the code around its evidence steps:
+Each finding starts with the defect and its rule, the position, and the
+[impact](#impact-of-a-finding). Then it shows the source lines of its evidence
+steps:
 
-- The numbers give the order of the events. The lines of one piece of code are
-  in the order of the file, with surrounding context lines dimmed.
-- Defect operations are underlined with `^` in the severity color; context steps
-  use `~` in blue.
-- On a terminal with colors, file headers are clickable OSC 8 links and marked
-  source lines have lightweight Go syntax highlighting.
+- The numbers give the order of the events. The lines of one function are in the
+  order of the file.
+- The sign `⋮` replaces lines that have no step. If a step is a statement such
+  as `return`, the output also shows the condition of its block.
+- The sign `^` in the color of the severity marks a part of the defect. The sign
+  `~` in blue marks a step that gives context.
+- If the steps are in more than one function, each function has a heading.
 - A line that starts with `↳ through` names the calls that lead to a step.
-- A finding with an automatic fix shows a line-numbered preview of the change
-  that `-fix` makes.
-- The notes `impact`, `trigger`, and `assumes` show the
-  [impact](#impact-of-a-finding) of the finding.
-- The first finding of each rule shows the help text of the rule and the
-  comment that ignores a finding.
+- If three or more steps in sequence have the same label, the output shows one
+  of them, and the lines of the other ones.
+
+The notes below the code tell what to do:
+
+| Note | Meaning |
+| --- | --- |
+| `why` | The trigger. If more findings of the rule have the same trigger, only the first one shows it. |
+| `if` | The assumptions of a `likely` finding |
+| `fix` | How to correct the code. For an automatic fix, it shows the change that `-fix` makes. |
+
+On a terminal with colors, the file names are links.
 
 The output fits the width of the terminal. If the findings are of more than one
 rule, the summary has a severity and count table with proportional bars.

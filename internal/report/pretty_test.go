@@ -72,41 +72,39 @@ func TestPretty(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := buf.String()
-	help, _ := LookupRule(RuleGoroutineRace)
+	atomic, _ := LookupRule(RuleMixedAtomic)
 	for _, want := range []string{
-		// The title replaces the message. The code is in the order of
-		// the events: the function of the goroutine comes after its
-		// start. Lines near each other come with the lines between
-		// them, and runs include one line of surrounding context.
-		// Context marks use "~" while conflicts use "^". A chain of
-		// calls is one line below the step that it leads to.
-		"error[goroutine-race]: data race on s.n\n" +
-			"    ╭─ store/store.go:12:11 · in Store.Peek · 1 of 2\n" +
-			"  9 │ func (s *Store) Peek() int {\n" +
-			" 10 │     go run(s.fill)\n" +
-			"    │     ~~ 1. goroutine starts\n" +
-			" 11 │     wait()\n" +
-			" 12 │     return s.n\n" +
-			"    │              ^ 3. read after the goroutine starts\n" +
-			" 13 │ }\n" +
-			"    ┆ …\n" +
-			"    │\n" +
-			"  7 │ func (s *Store) set() { s.n = 1 }\n" +
-			"    │                           ^ 2. written in the goroutine\n" +
-			"    │                           ↳ through f (line 15) → s.set (line 4)\n" +
-			"    ├─ help: " + tty.Wrap(help.Help, prettyDefWidth-13)[0] + "\n" +
-			"    │        ",
-		"    ├─ fix: Hold the mutex; run \"gotcha -fix\" to apply it\n" +
-			"    │       12 - return s.n\n" +
-			"    │       12 + return s.get()\n" +
-			"    ╰─ ignore: //gotcha:ignore goroutine-race <reason>\n",
-		// Without a title, the message is the headline.
-		"warning[mixed-atomic-access]: plain access\n" +
-			"    ╭─ store/store.go:3:1 · in Store.fill · 2 of 2\n" +
-			"  3 │ func (s *Store) fill() {\n" +
-			"    │ ^^^^\n" +
-			"  4 │     s.set()\n" +
-			"    ├─ help: ",
+		// The title replaces the message. The scope of the finding comes
+		// first, because the first event is there. Its lines are in the
+		// order of the file, and only a gap of more than one line has a
+		// sign. A chain of calls is below the step that it leads to.
+		"error: data race on s.n [goroutine-race]\n" +
+			"  store/store.go:12:11 in Store.Peek\n" +
+			"\n" +
+			"  10 │ go run(s.fill)\n" +
+			"     │ ~~ 1 goroutine starts\n" +
+			"  11 │ wait()\n" +
+			"  12 │ return s.n\n" +
+			"     │          ^ 3 read after the goroutine starts\n" +
+			"\n" +
+			"  store/store.go in Store.set\n" +
+			"   7 │ func (s *Store) set() { s.n = 1 }\n" +
+			"     │                           ^ 2 written in the goroutine\n" +
+			"     │                           ↳ through f (line 15) → s.set (line 4)\n" +
+			"\n" +
+			"  fix  Hold the mutex; run \"gotcha -fix\" to apply it\n" +
+			"       12 - return s.n\n" +
+			"       12 + return s.get()\n" +
+			"\n",
+		// Without a title, the message is the headline. Without an
+		// automatic fix, the rule tells how to correct the code.
+		"warning: plain access [mixed-atomic-access]\n" +
+			"  store/store.go:3:1 in Store.fill\n" +
+			"\n" +
+			"   3 │ func (s *Store) fill() {\n" +
+			"     │ ^^^^\n" +
+			"\n" +
+			"  fix  " + tty.Wrap(atomic.Fix, prettyDefWidth-7)[0] + "\n",
 		strings.Repeat("─", prettyDefWidth) + "\n" +
 			"✖ 2 findings (1 error, 1 warning) in 1 file · 3 packages · 1.2s\n" +
 			"\n" +
@@ -132,13 +130,14 @@ func TestPretty(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"\x1b[1;31merror\x1b[0m",
-		"\x1b[34m╭─\x1b[0m",                              // frame is non-bold blue
-		"\x1b[35mreturn\x1b[0m s.\x1b[1mn\x1b[0m\n",      // keyword highlighted, marked token bold
-		"\x1b[1;34m~~ 1. goroutine starts\x1b[0m",        // context is blue with ~
-		"\x1b[1;31m^ 2. written in the goroutine\x1b[0m", // both accesses of the race are red with ^
-		"\x1b[1;31m^ 3. read after the goroutine starts\x1b[0m",
-		"\x1b[2m    wait()\x1b[0m", // a line without a step is dim
+		"\x1b[1;31merror:\x1b[0m",
+		" \x1b[2m[goroutine-race]\x1b[0m\n",
+		"\x1b[1;34mgo\x1b[0m run(s.fill)\n",             // an expression has the color of its mark
+		"return s.\x1b[1;31mn\x1b[0m\n",                 // and the other code has no color
+		"\x1b[1;34m~~ 1 goroutine starts\x1b[0m",        // context is blue with ~
+		"\x1b[1;31m^ 2 written in the goroutine\x1b[0m", // both accesses of the race are red with ^
+		"\x1b[1;31m^ 3 read after the goroutine starts\x1b[0m",
+		"\x1b[2mwait()\x1b[0m", // a line without a step is dim
 		"\x1b[2m12 \x1b[0m\x1b[1;32m+ return s.get()\x1b[0m",
 	} {
 		if !strings.Contains(buf.String(), want) {
@@ -147,8 +146,8 @@ func TestPretty(t *testing.T) {
 	}
 }
 
-// The second finding of a rule has no help text, and a far line is
-// after a gap.
+// The second finding with the same trigger does not repeat it, but it has
+// its assumptions and its fix.
 func TestPrettyRepeat(t *testing.T) {
 	root := t.TempDir()
 	file := filepath.Join(root, "a.go")
@@ -158,22 +157,134 @@ func TestPrettyRepeat(t *testing.T) {
 	finding := Finding{
 		Rule: RuleGoroutineRace, Severity: SeverityError, Message: "m", File: file, Line: 9, Column: 5,
 		Evidence: []EvidenceStep{{File: file, Line: 3, Column: 5, Label: "first"}, {File: file, Line: 9, Column: 5, Label: "second"}},
+		Impact: Impact{Confidence: ConfidenceLikely, Consequence: ConsequenceWrong, Exposure: ExposureLibrary,
+			Trigger: "It runs.", Assumptions: []string{"It can."}},
 	}
+	other := finding
+	other.Trigger = "It stops."
 	var buf bytes.Buffer
-	if err := NewReport([]Finding{finding, finding}, nil, root).WritePretty(&buf, PrettyOptions{Dir: root}); err != nil {
+	if err := NewReport([]Finding{finding, finding, other}, nil, root).WritePretty(&buf, PrettyOptions{Dir: root}); err != nil {
 		t.Fatal(err)
 	}
-	want := "error[goroutine-race]: m\n" +
-		"    ╭─ a.go:9:5 · 2 of 2\n" +
-		"  3 │ var x int\n" +
-		"    │     ~ 1. first\n" +
-		"    ┆ …\n" +
-		"    │\n" +
-		"  9 │ var y int\n" +
-		"    │     ^ 2. second\n" +
-		"    ╰─\n"
-	if !strings.Contains(buf.String(), want) {
-		t.Errorf("the output does not contain:\n%s\noutput:\n%s", want, buf.String())
+	head := "error: m [goroutine-race]\n" +
+		"  a.go:9:5\n" +
+		"  likely · wrong result in library code\n" +
+		"\n" +
+		"   3 │ var x int\n" +
+		"     │     ~ 1 first\n" +
+		"     ⋮\n" +
+		"   9 │ var y int\n" +
+		"     │     ^ 2 second\n" +
+		"\n"
+	tail := "  if   It can.\n  fix  Hold one mutex"
+	got := buf.String()
+	for _, want := range []string{head + "  why  It runs.\n" + tail, head + tail, head + "  why  It stops.\n" + tail, " · 0 proven\n"} {
+		if strings.Count(got, want) != 1 {
+			t.Errorf("the output does not contain one time:\n%s\noutput:\n%s", want, got)
+		}
+	}
+}
+
+// A sequence of three or more steps with one label becomes one step. The step
+// at the position of the finding stays.
+func TestPrettyCollapse(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "a.go")
+	if err := os.WriteFile(file, []byte("package a\n\nvar a int\nvar b int\nvar c int\nvar d int\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	step := func(line int, label string) EvidenceStep {
+		return EvidenceStep{File: file, Line: line, Column: 5, Label: label, Kind: StepConflict}
+	}
+	for _, test := range []struct {
+		steps []EvidenceStep
+		want  string
+	}{
+		{[]EvidenceStep{step(3, "used"), step(4, "used"), step(5, "used"), step(6, "end")},
+			"   4 │ var b int\n     │     ^ 1 used\n     │     + 2 more: line 3, line 5\n   5 │ var c int\n   6 │ var d int\n     │     ^ 2 end\n"},
+		{[]EvidenceStep{step(3, "locked"), step(4, "locked")},
+			"   3 │ var a int\n     │     ^ 1 locked\n   4 │ var b int\n     │     ^ 2 locked\n"},
+	} {
+		var buf bytes.Buffer
+		f := Finding{Rule: RuleGoroutineRace, Severity: SeverityError, Message: "m", File: file, Line: 4, Column: 5, Evidence: test.steps}
+		if err := NewReport([]Finding{f}, nil, root).WritePretty(&buf, PrettyOptions{Dir: root}); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(buf.String(), test.want) {
+			t.Errorf("the output does not contain:\n%s\noutput:\n%s", test.want, buf.String())
+		}
+	}
+}
+
+// A return statement shows the condition of its block.
+func TestPrettyOpener(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "a.go")
+	src := "package a\n\nfunc f() error {\n\tif bad() {\n\t\tlog()\n\t\tlog()\n\n\t\treturn err\n\t}\n\treturn nil\n}\n"
+	if err := os.WriteFile(file, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for line, want := range map[int]string{
+		8:  "   4 │ if bad() {\n     ⋮\n   8 │     return err\n     │     ^^^^^^\n",
+		10: "in f\n\n  10 │ return nil\n     │ ^^^^^^\n",
+	} {
+		column := 3
+		if line == 10 {
+			column = 2
+		}
+		var buf bytes.Buffer
+		f := Finding{Rule: RuleGoroutineRace, Severity: SeverityError, Message: "m", File: file, Line: line, Column: column}
+		if err := NewReport([]Finding{f}, nil, root).WritePretty(&buf, PrettyOptions{Dir: root}); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("the output does not contain:\n%s\noutput:\n%s", want, buf.String())
+		}
+	}
+}
+
+func TestExpression(t *testing.T) {
+	for _, test := range []struct{ text, at, want string }{
+		{"x, err := os.Open(name)", "(", "os.Open"},
+		{"a.b(c)[0].d(e)", "(e", "a.b(c)[0].d"},
+		{"l.idx[p][q[0]] = v", "[q", "l.idx[p][q[0]]"},
+		{"x := (a + b)", "(", "("},
+		{"m := []int{1}", "[", "["},
+		{"s.count++", "count", "count"},
+		{"a := b", ":=", ":="},
+		{`f("hé", 1)`, `"`, `"hé"`},
+		{"return", "return", "return"},
+		{")(", "(", ")("[1:]},
+	} {
+		at := len([]rune(test.text[:strings.Index(test.text, test.at)]))
+		start, end := expression([]rune(test.text), at)
+		if got := string([]rune(test.text)[start:end]); got != test.want {
+			t.Errorf("expression(%q, %d) = %q, want %q", test.text, at, got, test.want)
+		}
+	}
+	if start, end := expression([]rune("x"), 4); start != 4 || end != 5 {
+		t.Errorf("a position after the line gives %d, %d", start, end)
+	}
+}
+
+// A mark far to the right stays visible on a narrow terminal.
+func TestPrettyFarMark(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "a.go")
+	src := "package a\n\nvar x = " + strings.Repeat("a + ", 30) + "target + " + strings.Repeat("b + ", 30) + "c\n"
+	if err := os.WriteFile(file, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	f := Finding{Rule: RuleGoroutineRace, Severity: SeverityError, Message: "m", File: file, Line: 3, Column: 9 + 30*4}
+	if err := NewReport([]Finding{f}, nil, root).WritePretty(&buf, PrettyOptions{Dir: root, Width: 50}); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(buf.String(), "\n")
+	code, under := []rune(lines[3]), []rune(lines[4])
+	at := strings.Index(string(under[7:]), "^^^^^^") + 7
+	if len(code) > 50 || len(under) > 50 || len(under) < at+6 || string(code[at:at+6]) != "target" || !strings.Contains(string(code), "│ …") {
+		t.Errorf("the mark is not visible:\n%s", buf.String())
 	}
 }
 
@@ -219,10 +330,10 @@ func TestPrettyNoSource(t *testing.T) {
 		if err := rep.WritePretty(&buf, opts); err != nil {
 			t.Fatal(err)
 		}
-		want := "    │ line 10:2: 1. goroutine starts\n" +
-			"    │ line 7:27: 2. written in the goroutine\n" +
-			"    │ ↳ through the call at line 15 → the call at line 4\n" +
-			"    │ line 12:11: 3. read after the goroutine starts\n"
+		want := "  line 10:2: 1 goroutine starts\n" +
+			"  line 7:27: 2 written in the goroutine\n" +
+			"  ↳ through the call at line 15 → the call at line 4\n" +
+			"  line 12:11: 3 read after the goroutine starts\n"
 		if got := buf.String(); !strings.Contains(got, want) || strings.Contains(got, "return s.n") {
 			t.Errorf("%s: the output does not contain:\n%s\noutput:\n%s", name, want, got)
 		}
@@ -273,7 +384,7 @@ func TestPrettyAnnotationWrapping(t *testing.T) {
 	}
 }
 
-func TestPrettyHyperlinksAndLockTip(t *testing.T) {
+func TestPrettyHyperlinks(t *testing.T) {
 	root := t.TempDir()
 	file := filepath.Join(root, "s.go")
 	if err := os.WriteFile(file, []byte("package p\n\nvar x = \"hi\" // note\n"), 0o644); err != nil {
@@ -290,9 +401,6 @@ func TestPrettyHyperlinksAndLockTip(t *testing.T) {
 	got := buf.String()
 	for _, want := range []string{
 		"\x1b]8;;" + tty.FileURL(file) + "\x1b\\s.go:3:5\x1b]8;;\x1b\\",
-		"\x1b[32m\"hi\"\x1b[0m", // string literal highlighted
-		"\x1b[2m// note\x1b[0m", // comment dimmed
-		`run "gotcha -serve"`,   // lock matrix tip
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("output missing %q:\n%q", want, got)
@@ -322,16 +430,16 @@ func TestPrettyMultilineDiffIndentation(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := buf.String()
-	want := "    │       4 - x()\n    │       4 + if ok {\n    │       5 +     x()\n    │       6 + }\n"
+	want := "       4 - x()\n       4 + if ok {\n       5 +     x()\n       6 + }\n"
 	if !strings.Contains(got, want) {
 		t.Errorf("diff did not preserve indentation or line numbers:\nwant:\n%s\ngot:\n%s", want, got)
 	}
 }
 
-func TestPrettyDeepIndentAndAdjacentDecls(t *testing.T) {
+func TestPrettyDeepIndentAndTwoScopes(t *testing.T) {
 	root := t.TempDir()
-	// Deeply indented line on a narrow terminal must drop surrounding context
-	// rather than pushing the marked token past the terminal edge.
+	// The marked token of a line with a deep indentation must stay visible on
+	// a narrow terminal.
 	deepFile := filepath.Join(root, "deep.go")
 	deepSrc := "package p\n\nfunc f() {\n" + strings.Repeat("\t", 9) + "x(1)\n}\n"
 	if err := os.WriteFile(deepFile, []byte(deepSrc), 0o644); err != nil {
@@ -350,12 +458,11 @@ func TestPrettyDeepIndentAndAdjacentDecls(t *testing.T) {
 			t.Errorf("deep indent line exceeds 40 columns (%d): %q", n, line)
 		}
 	}
-	if !strings.Contains(buf.String(), "  4 │ x(1)\n") {
+	if !strings.Contains(buf.String(), "   4 │ x(1)\n") {
 		t.Errorf("expected deeply indented line to be dedented:\n%s", buf.String())
 	}
 
-	// Adjacent declarations (}\nfunc b()) must keep the gap separator even
-	// when surrounding context adds the closing brace to the first run.
+	// Each function has its own part, also if the lines are near.
 	adjFile := filepath.Join(root, "adj.go")
 	adjSrc := "package p\n\nfunc a() {\n\tx = 1\n}\nfunc b() {\n\ty = 2\n}\n"
 	if err := os.WriteFile(adjFile, []byte(adjSrc), 0o644); err != nil {
@@ -373,8 +480,8 @@ func TestPrettyDeepIndentAndAdjacentDecls(t *testing.T) {
 	if err := rep.WritePretty(&buf, PrettyOptions{Dir: root}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(buf.String(), "  5 │ }\n    │\n  6 │ func b() {\n") {
-		t.Errorf("missing gap between adjacent declarations:\n%s", buf.String())
+	if !strings.Contains(buf.String(), "^ 1 first\n\n  adj.go in b\n   7 │ y = 2\n") {
+		t.Errorf("no heading for the second function:\n%s", buf.String())
 	}
 }
 
@@ -405,13 +512,13 @@ func TestPrettyMultiEditDiffAndTruncation(t *testing.T) {
 	got := buf.String()
 	// Second edit starts at old line 6, which shifted by +2 to new line 8.
 	for _, want := range []string{
-		"    │        4 - a()\n",
-		"    │        4 + a1()\n",
-		"    │        5 + a2()\n",
-		"    │        6 + a3()\n",
-		"    │        6 - c()\n",
-		"    │        8 + c1()\n",
-		"    │       10 + c3()\n",
+		"       4 - a()\n",
+		"       4 + a1()\n",
+		"       5 + a2()\n",
+		"       6 + a3()\n",
+		"       6 - c()\n",
+		"       8 + c1()\n",
+		"      10 + c3()\n",
 		"… and 1 more line\n",
 	} {
 		if !strings.Contains(got, want) {
@@ -448,8 +555,7 @@ func TestPrettyInlineWrapViaAndNonASCII(t *testing.T) {
 	got := buf.String()
 	for _, want := range []string{
 		"\x1b]8;;" + tty.FileURL(fileB) + "\x1b\\b.go\x1b]8;;\x1b\\", // secondary file link
-		"\x1b[1mcafé\x1b[0m",       // non-ASCII identifier bolded
-		"\x1b[32m\"héllo\"\x1b[0m", // non-ASCII string highlighted
+		"\x1b[1;31mcafé\x1b[0m", // the complete non-ASCII identifier has the color
 		"↳ through",
 	} {
 		if !strings.Contains(got, want) {

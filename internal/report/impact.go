@@ -120,9 +120,9 @@ func Worse(a, b string) string {
 	return b
 }
 
-// text describes the impact in one phrase, such as
-// "crash in a request handler (proven)".
-func (i Impact) text() string {
+// effect describes the consequence and the exposure in one phrase, such as
+// "crash in a request handler".
+func (i Impact) effect() string {
 	where := map[string]string{
 		ExposureRequest:    " in a request handler",
 		ExposureBackground: " in a background goroutine",
@@ -131,7 +131,7 @@ func (i Impact) text() string {
 		ExposureTest:       " in test code",
 		ExposureLibrary:    " in library code",
 	}[i.Exposure]
-	return strings.ReplaceAll(i.Consequence, "-", " ") + where + " (" + i.Confidence + ")"
+	return strings.ReplaceAll(i.Consequence, "-", " ") + where
 }
 
 // ruleImpact is the impact that all the findings of a rule have, unless the

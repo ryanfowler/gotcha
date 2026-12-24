@@ -17,8 +17,7 @@ import (
 // Style is an ANSI text attribute.
 type Style string
 
-// Styles. Emphasis colors are bold so they stand out on any terminal theme;
-// structural and syntax styles are plain so they stay visually secondary.
+// Styles. The colors are bold so they stand out on any terminal theme.
 const (
 	Bold      Style = "1"
 	Dim       Style = "2"
@@ -28,10 +27,6 @@ const (
 	Yellow    Style = "1;33"
 	Blue      Style = "1;34"
 	Cyan      Style = "1;36"
-
-	Frame   Style = "34" // non-bold blue for box frames and line numbers
-	Keyword Style = "35" // non-bold magenta for Go keywords
-	Literal Style = "32" // non-bold green for Go string/rune literals
 )
 
 // Painter adds styles to text. A false Painter returns the text as it

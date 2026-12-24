@@ -462,7 +462,7 @@ func explain(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "%s %s\n", paint.Paint(tty.Bold, rule.ID), paint.Paint(tty.Dim, "· "+rule.Module+" module · ")+severity(rule.Severity))
 	paragraph(rule.Summary + ".")
 	fmt.Fprintf(stdout, "\n%s\n", paint.Paint(tty.Bold, "What to do:"))
-	paragraph(rule.Help)
+	paragraph(rule.Help())
 	impact := report.RuleImpact(rule.ID)
 	fmt.Fprintf(stdout, "\n%s\n", paint.Paint(tty.Bold, "Impact:"))
 	paragraph("Consequence: " + impact.Consequence + ". A finding can have a different one.")

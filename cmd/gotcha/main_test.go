@@ -123,15 +123,14 @@ func TestCheckPretty(t *testing.T) {
 		t.Fatalf("status = %d, want %d; stderr: %s", status, exitFindings, errOut)
 	}
 	for _, want := range []string{
-		"error[uintptr-safepoint]: uintptr is converted back to unsafe.Pointer after a GC\n",
-		"    ╭─ demo.go:29:30 · in Bad · 2 of 2\n",
-		"warning[unlocked-field-access]: Store.n is read after Store.mu was released\n",
-		" 28 │     pause()\n",
-		"    │          ~ 2. GC safepoint: call to demo.pause\n",
-		"4. read without Store.mu\n",
-		"─ help: The garbage collector does not treat a uintptr as a reference.",
-		"✖ 2 findings (1 error, 1 warning) in 1 file · 1 package · ",
-		`tip: run "gotcha -serve" to inspect the lock matrices in a browser`,
+		"error: uintptr is converted back to unsafe.Pointer after a GC",
+		"  demo.go:29:30 in Bad\n  proven · corruption in library code\n",
+		"warning: Store.n is read after Store.mu was released [unlocked-field-access]\n",
+		"  28 │ pause()\n",
+		"     │ ~~~~~ 2 GC safepoint: call to demo.pause\n",
+		"4 read without Store.mu\n",
+		"  fix  Convert to uintptr and back to unsafe.Pointer in one expression",
+		"✖ 2 findings (1 error, 1 warning) in 1 file · 1 proven · 1 package",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the output does not contain %q:\n%s", want, out)
@@ -140,7 +139,7 @@ func TestCheckPretty(t *testing.T) {
 	if strings.Contains(out, "\x1b[") || errOut != "" {
 		t.Errorf("colors or a status line without a terminal: stdout %q, stderr %q", out, errOut)
 	}
-	if _, out, _ := gotcha(t, "-format=pretty", "-color=always", "./..."); !strings.Contains(out, "\x1b[1;31merror\x1b[0m") {
+	if _, out, _ := gotcha(t, "-format=pretty", "-color=always", "./..."); !strings.Contains(out, "\x1b[1;31merror:\x1b[0m") {
 		t.Errorf("-color=always gives no colors:\n%q", out)
 	}
 
@@ -336,7 +335,7 @@ func TestConfidence(t *testing.T) {
 	}
 
 	_, out, _ = gotcha(t, "-format=pretty", "-confidence=proven", ".")
-	for _, text := range []string{"─ impact: corruption in library code (proven)\n", "─ trigger: The garbage collector runs", "not shown: 1 finding without proof"} {
+	for _, text := range []string{"  proven · corruption in library code\n", "  why  The garbage collector runs", "not shown: 1 finding without proof"} {
 		if !strings.Contains(out, text) {
 			t.Errorf("the output does not contain %q:\n%s", text, out)
 		}
