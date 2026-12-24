@@ -25,8 +25,8 @@ code near zero.
   `unparsed-flag`, `endless-marshal`, `impossible-not-found`, `joined-url`, `useless-count`, `local-time-as-utc`,
   `shell-syntax`, `command-with-arguments`, `fatal-in-handler`, `error-as-json`, `write-to-read-only-file`,
   `ignored-tag-option`, `sql-count`, `no-content-body`, `wrong-letter-case`, `reply-after-bind`,
-  `middleware-without-abort`, `early-env-read`, `wrong-token-key`, `wrong-address`, `ignored-zero-field`, and
-  `request-in-sql` also run by default. The other opt-in rules stay opt-in.
+  `middleware-without-abort`, `early-env-read`, `wrong-token-key`, `wrong-address`, `ignored-zero-field`,
+  `request-in-sql`, and `request-in-path` also run by default. The other opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -766,8 +766,15 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Seventy-one more rules now also run by default:
+Seventy-two more rules now also run by default:
 
+- `request-in-path`: a text of a request becomes a part of the path of a file after a folder, as in
+  `os.Open(filepath.Join(dir, r.FormValue("name")))`. The rule is silent if the code possibly examines the text or the
+  path. It is also silent for a path without a folder, because a file manager can open each file on purpose. The first
+  version reported a server whose client also selects the folder (LimulusGraph), so the rule is now silent for this
+  pattern. On the candidate projects of a code search, the corrected rule has 29 findings in 22 projects, and in each
+  one a client can leave the folder. 3 of these projects contain the defect on purpose, as an example for security
+  tools.
 - `request-in-sql`: a text of a request becomes a part of an SQL statement, as in `db.First(&user, c.Param("id"))`. A
   test with gorm v1.31.2 shows that the text `1 OR 1=1` gives `WHERE 1 OR 1=1`, and that a UUID gives incorrect SQL.
   The rule is silent if the code gives the text to a different function first, or compares it with a different text.
