@@ -58,26 +58,25 @@ const (
 )
 
 // WritePretty writes the findings for a person who reads them on a
-// terminal. Each finding shows the code around its evidence steps in a
-// frame, and a preview of its fix. The first finding of each rule shows
-// the help text of the rule. A summary ends the output; it is also there if there are
-// no findings.
+// terminal. Each finding shows its impact, the source lines of its evidence
+// steps, and how to correct the code. A summary ends the output; it is also
+// there if there are no findings.
 //
 // The format can change between versions. A program must read the
 // output of WriteText, WriteJSON, or WriteSARIF.
 func (r *Report) WritePretty(w io.Writer, o PrettyOptions) error {
 	p := &pretty{
-		opts:    o,
-		paint:   tty.Painter(o.Color),
-		width:   prettyDefWidth,
-		sources: make(sourceColumns),
-		helped:  make(map[string]bool),
+		opts:      o,
+		paint:     tty.Painter(o.Color),
+		width:     prettyDefWidth,
+		sources:   make(sourceColumns),
+		explained: make(map[string]bool),
 	}
 	if o.Width > 0 {
 		p.width = min(max(o.Width, prettyMinWidth), prettyMaxWidth)
 	}
-	for i, f := range r.Findings {
-		p.finding(f, i+1, len(r.Findings))
+	for _, f := range r.Findings {
+		p.finding(f)
 		p.buf.WriteByte('\n')
 	}
 	p.summary(r)
@@ -87,12 +86,12 @@ func (r *Report) WritePretty(w io.Writer, o PrettyOptions) error {
 
 // pretty is the state of one WritePretty call.
 type pretty struct {
-	opts    PrettyOptions
-	paint   tty.Painter
-	width   int // paragraphs wrap at this column
-	buf     bytes.Buffer
-	sources sourceColumns
-	helped  map[string]bool // rules whose help text is already shown
+	opts      PrettyOptions
+	paint     tty.Painter
+	width     int // paragraphs wrap at this column
+	buf       bytes.Buffer
+	sources   sourceColumns
+	explained map[string]bool // the triggers that are already shown, with their rules
 }
 
 // severityStyle returns the color of a severity.
@@ -103,201 +102,101 @@ func severityStyle(severity string) tty.Style {
 	return tty.Yellow
 }
 
-// mark is one evidence step that the output shows at a source position.
-type mark struct {
-	step     EvidenceStep
-	number   int    // number of the step in the chain; 0 for no number
-	conflict bool   // the step is part of the defect, not context
-	via      string // the calls that lead to the step; "" for none
-}
-
-// note is a named paragraph below the source lines of a finding.
-type note struct {
-	style tty.Style
-	name  string
-	text  string
-	dim   bool     // the paragraph is of low importance
-	lines []string // lines below the paragraph, shown as they are
-}
-
-// finding writes one finding: the title, and a frame with the position,
-// the source lines of the evidence steps, and the notes. index is the
-// number of the finding, from 1, of total.
-func (p *pretty) finding(f Finding, index, total int) {
-	// The first line also has the rule; the next lines use that space.
-	title := cmp.Or(f.Title, f.Message)
-	label := fmt.Sprintf("%s[%s]: ", f.Severity, f.Rule)
-	indent := strings.Repeat(" ", len(f.Severity)+2)
-	lines := tty.Wrap(strings.Repeat("x", len(label)-len(indent)-1)+" "+title, p.width-len(indent))
-	for i, line := range lines {
-		if i == 0 {
-			line = strings.TrimPrefix(line[len(label)-len(indent)-1:], " ")
-			p.buf.WriteString(p.paint.Paint(severityStyle(f.Severity), f.Severity) + p.paint.Paint(tty.Dim, "["+f.Rule+"]") +
-				p.paint.Paint(tty.Bold, ": "+line) + "\n")
-		} else {
-			p.buf.WriteString(indent + p.paint.Paint(tty.Bold, line) + "\n")
-		}
-	}
-
-	marks := p.marks(f)
-	excerpts := p.excerpts(f, marks)
-	digits := 2
-	for _, e := range excerpts {
-		for _, line := range e.lines {
-			digits = max(digits, len(fmt.Sprint(line.number)))
-		}
-	}
-	// The frame is one column right of the line numbers.
-	margin := strings.Repeat(" ", digits+2)
-	frame := func(s string) string { return margin + p.paint.Paint(tty.Frame, s) }
-	lineWidth := max(p.opts.Width, p.width)
-
-	position := fmt.Sprintf("%s:%d:%d", RelPath(f.File, p.opts.Dir), f.Line, f.Column)
-	header := []string{position}
-	if fn := p.enclosingFunc(f.File, f.Line); fn != "" {
-		header = append(header, "in "+fn)
-	}
-	if total > 1 {
-		header = append(header, fmt.Sprintf("%d of %d", index, total))
-	}
-	// On a narrow terminal, the last parts of the header go first.
-	for len(header) > 1 && len(margin)+3+utf8.RuneCountInString(strings.Join(header, " · ")) > lineWidth {
-		header = header[:len(header)-1]
-	}
-	shownPos := position
-	if p.opts.Hyperlinks {
-		shownPos = tty.Painter(true).Link(tty.FileURL(f.File), position)
-	}
-	fmt.Fprintf(&p.buf, "%s %s%s\n", frame("╭─"), shownPos, p.paint.Paint(tty.Dim, strings.TrimPrefix(strings.Join(header, " · "), position)))
-
-	prefixWidth := len(margin) + 2
-	writeVia := func(indent int, via string) {
-		if via == "" {
-			return
-		}
-		const lead = "↳ through "
-		leadWidth := utf8.RuneCountInString(lead)
-		avail := lineWidth - prefixWidth - indent
-		if avail >= leadWidth+utf8.RuneCountInString(via) {
-			fmt.Fprintf(&p.buf, "%s %s%s\n", frame("│"), strings.Repeat(" ", indent), p.paint.Paint(tty.Dim, lead+via))
-			return
-		}
-		if avail < leadWidth+12 {
-			indent = 0
-			avail = max(lineWidth-prefixWidth, 20)
-		}
-		pad := strings.Repeat(" ", indent)
-		contPad := strings.Repeat(" ", indent+leadWidth)
-		for i, wline := range tty.Wrap(via, max(avail-leadWidth, 12)) {
-			if i == 0 {
-				fmt.Fprintf(&p.buf, "%s %s%s\n", frame("│"), pad, p.paint.Paint(tty.Dim, lead+wline))
-			} else {
-				fmt.Fprintf(&p.buf, "%s %s%s\n", frame("│"), contPad, p.paint.Paint(tty.Dim, wline))
-			}
-		}
-	}
-	markRow := func(m mark, indent, span int) {
-		style := tty.Blue
-		ch := "~"
-		if m.conflict {
-			style = severityStyle(f.Severity)
-			ch = "^"
-		}
-		carets := strings.Repeat(ch, span)
-		label := m.text()
-		pad := strings.Repeat(" ", indent)
-		if label == "" {
-			fmt.Fprintf(&p.buf, "%s %s%s\n", frame("│"), pad, p.paint.Paint(style, carets))
-			writeVia(indent, m.via)
-			return
-		}
-		avail := lineWidth - prefixWidth - indent - span - 1
-		if utf8.RuneCountInString(label) <= avail {
-			fmt.Fprintf(&p.buf, "%s %s%s\n", frame("│"), pad, p.paint.Paint(style, carets+" "+label))
-			writeVia(indent, m.via)
-			return
-		}
-		if avail >= 20 {
-			contPad := strings.Repeat(" ", indent+span+1)
-			for i, wline := range tty.Wrap(label, avail) {
-				if i == 0 {
-					fmt.Fprintf(&p.buf, "%s %s%s\n", frame("│"), pad, p.paint.Paint(style, carets+" "+wline))
-				} else {
-					fmt.Fprintf(&p.buf, "%s %s%s\n", frame("│"), contPad, p.paint.Paint(style, wline))
-				}
-			}
-			writeVia(indent, m.via)
-			return
-		}
-		// Caret is too far right to fit the label inline; put the label below it.
-		fmt.Fprintf(&p.buf, "%s %s%s\n", frame("│"), pad, p.paint.Paint(style, carets))
-		wrapWidth := max(lineWidth-prefixWidth, 20)
-		wrapped := tty.Wrap(label, wrapWidth)
-		longest := 0
-		for _, wline := range wrapped {
-			longest = max(longest, utf8.RuneCountInString(wline))
-		}
-		subIndent := max(min(indent, lineWidth-prefixWidth-longest), 0)
-		subPad := strings.Repeat(" ", subIndent)
-		for _, wline := range wrapped {
-			fmt.Fprintf(&p.buf, "%s %s%s\n", frame("│"), subPad, p.paint.Paint(style, wline))
-		}
-		writeVia(subIndent, m.via)
-	}
-	looseRow := func(m mark, text string) {
-		style := tty.Blue
-		if m.conflict {
-			style = severityStyle(f.Severity)
-		}
-		for _, wline := range tty.Wrap(text, max(lineWidth-prefixWidth, 20)) {
-			fmt.Fprintf(&p.buf, "%s %s\n", frame("│"), p.paint.Paint(style, wline))
-		}
-		writeVia(0, m.via)
-	}
-	for _, e := range excerpts {
-		if e.file != f.File {
-			rel := RelPath(e.file, p.opts.Dir)
-			if p.opts.Hyperlinks {
-				rel = tty.Painter(true).Link(tty.FileURL(e.file), rel)
-			}
-			fmt.Fprintf(&p.buf, "%s %s\n", frame("├─"), rel)
-		}
-		// Without the source lines, the position must be in the text.
-		for _, m := range e.loose {
-			looseRow(m, strings.TrimSpace(fmt.Sprintf("line %d:%d: %s", m.step.Line, m.step.Column, m.text())))
-		}
-		for i, line := range e.lines {
-			if i > 0 {
-				if line.number != e.lines[i-1].number+1 {
-					p.buf.WriteString(frame("┆") + " " + p.paint.Paint(tty.Dim, "…") + "\n")
-					p.buf.WriteString(frame("│") + "\n")
-				} else if line.gap {
-					p.buf.WriteString(frame("│") + "\n")
-				}
-			}
-			number := p.paint.Paint(tty.Frame, fmt.Sprintf("%*d", digits, line.number))
-			p.buf.WriteString(strings.TrimRight(fmt.Sprintf(" %s %s %s", number, p.paint.Paint(tty.Frame, "│"), p.sourceText(line)), " ") + "\n")
-			for j, m := range line.marks {
-				markRow(m, line.carets[j], line.spans[j])
-			}
-		}
-	}
-
-	// The help of a rule is the same for each of its findings: the
-	// first one shows it.
-	var notes []note
+// finding writes one finding: the title, the position, the impact, the
+// source lines of the evidence steps, and the notes.
+func (p *pretty) finding(f Finding) {
+	p.headline(f)
+	at := p.scopeAt(f.File, f.Line)
+	p.heading(fmt.Sprintf("%s:%d:%d", RelPath(f.File, p.opts.Dir), f.Line, f.Column), at)
 	if f.Confidence != "" {
-		notes = append(notes, note{style: tty.Cyan, name: "impact", text: f.Impact.text()},
-			note{style: tty.Cyan, name: "trigger", text: f.Trigger})
-		if len(f.Assumptions) > 0 {
-			notes = append(notes, note{style: tty.Cyan, name: "assumes", text: strings.Join(f.Assumptions, " ")})
+		style := tty.Dim
+		if f.Confidence == ConfidenceLikely {
+			style = tty.Yellow
 		}
+		p.buf.WriteString("  " + p.paint.Paint(style, f.Confidence) + p.paint.Paint(tty.Dim, " · "+f.effect()) + "\n")
 	}
-	info, known := LookupRule(f.Rule)
-	first := known && !p.helped[f.Rule]
-	if first {
-		p.helped[f.Rule] = true
-		notes = append(notes, note{style: tty.Cyan, name: "help", text: info.Help})
+
+	p.buf.WriteByte('\n')
+	marks := p.marks(f)
+	digits := 2
+	for _, m := range marks {
+		digits = max(digits, len(fmt.Sprint(m.step.Line)))
+	}
+	for i, e := range p.excerpts(marks, digits) {
+		if i > 0 {
+			p.buf.WriteByte('\n')
+		}
+		// The reader is already at the scope of the finding.
+		if i > 0 || e.scope != at {
+			p.heading(RelPath(e.scope.file, p.opts.Dir), e.scope)
+		}
+		p.excerpt(e, digits, severityStyle(f.Severity))
+	}
+	p.notes(f)
+}
+
+// headline writes the severity, the title, and the rule of a finding.
+func (p *pretty) headline(f Finding) {
+	label := f.Severity + ":"
+	rule := "[" + f.Rule + "]"
+	for i, line := range tty.Wrap(cmp.Or(f.Title, f.Message)+" "+rule, p.width-len(label)-1) {
+		if i == 0 {
+			p.buf.WriteString(p.paint.Paint(severityStyle(f.Severity), label))
+		} else {
+			p.buf.WriteString(strings.Repeat(" ", len(label)))
+		}
+		title, last := strings.CutSuffix(line, rule)
+		if title = strings.TrimSpace(title); title != "" {
+			p.buf.WriteString(" " + p.paint.Paint(tty.Bold, title))
+		}
+		if last {
+			p.buf.WriteString(" " + p.paint.Paint(tty.Dim, rule))
+		}
+		p.buf.WriteByte('\n')
+	}
+}
+
+// heading writes a position in the file of a scope, and the function of
+// the scope.
+func (p *pretty) heading(position string, s scope) {
+	shown := position
+	if p.opts.Hyperlinks {
+		shown = tty.Painter(true).Link(tty.FileURL(s.file), position)
+	}
+	p.buf.WriteString("  " + shown)
+	if s.function != "" {
+		in := "in " + s.function
+		sep := " "
+		if 3+utf8.RuneCountInString(position)+utf8.RuneCountInString(in) > p.lineWidth() {
+			sep = "\n  "
+		}
+		p.buf.WriteString(sep + p.paint.Paint(tty.Dim, in))
+	}
+	p.buf.WriteByte('\n')
+}
+
+// lineWidth is the number of columns for code. Code can use the complete
+// terminal, but paragraphs cannot.
+func (p *pretty) lineWidth() int {
+	return max(p.opts.Width, p.width)
+}
+
+// notes writes what a finding means and how to correct the code.
+func (p *pretty) notes(f Finding) {
+	type note struct {
+		style tty.Style
+		name  string
+		text  string
+		lines []string // lines below the text, shown as they are
+	}
+	var notes []note
+	// Many findings of a rule have the same trigger. The first one shows it.
+	if key := f.Rule + "\n" + f.Trigger; f.Trigger != "" && !p.explained[key] {
+		p.explained[key] = true
+		notes = append(notes, note{style: tty.Bold, name: "why", text: f.Trigger})
+	}
+	if len(f.Assumptions) > 0 {
+		notes = append(notes, note{style: tty.Yellow, name: "if", text: strings.Join(f.Assumptions, " ")})
 	}
 	if len(f.Fixes) > 0 {
 		fix := note{style: tty.Green, name: "fix", text: f.Fixes[0].Message + `; run "gotcha -fix" to apply it`}
@@ -305,380 +204,569 @@ func (p *pretty) finding(f Finding, index, total int) {
 			fix.lines = p.diff(f.Fixes[0])
 		}
 		notes = append(notes, fix)
+	} else if info, ok := LookupRule(f.Rule); ok {
+		notes = append(notes, note{style: tty.Green, name: "fix", text: info.Fix})
 	}
-	if first {
-		notes = append(notes, note{style: tty.Dim, name: "ignore", dim: true,
-			text: fmt.Sprintf("//gotcha:ignore %s <reason>", f.Rule)})
+	if len(notes) > 0 {
+		p.buf.WriteByte('\n')
 	}
-	if len(notes) == 0 {
-		p.buf.WriteString(frame("╰─") + "\n")
-	}
-	for i, n := range notes {
-		// The frame continues at the left of each note but the last.
-		corner, side := frame("├─"), frame("│")
-		if i == len(notes)-1 {
-			corner, side = frame("╰─"), margin+" "
-		}
-		indent := strings.Repeat(" ", len(n.name)+3)
-		for j, text := range tty.Wrap(n.text, p.width-len(margin)-2-len(indent)) {
-			if n.dim {
-				text = p.paint.Paint(tty.Dim, text)
-			}
-			if j == 0 {
-				fmt.Fprintf(&p.buf, "%s %s: %s\n", corner, p.paint.Paint(n.style, n.name), text)
-			} else {
-				fmt.Fprintf(&p.buf, "%s %s%s\n", side, indent, text)
-			}
+	const indent = "       " // the texts start in one column
+	for _, n := range notes {
+		lead := "  " + p.paint.Paint(n.style, n.name) + strings.Repeat(" ", len(indent)-2-len(n.name))
+		for _, line := range tty.Wrap(n.text, p.width-len(indent)) {
+			p.buf.WriteString(lead + line + "\n")
+			lead = indent
 		}
 		for _, line := range n.lines {
-			fmt.Fprintf(&p.buf, "%s %s%s\n", side, indent, line)
+			p.buf.WriteString(indent + line + "\n")
 		}
 	}
+}
+
+// mark is one evidence step that the output shows at a source position.
+type mark struct {
+	step     EvidenceStep
+	number   int      // number of the step in the chain; 0 for no number
+	conflict bool     // the step is part of the defect, not context
+	details  []string // more about the step, shown below its label
 }
 
 // text returns the label of a mark with its number.
 func (m mark) text() string {
 	if m.number > 0 {
-		return fmt.Sprintf("%d. %s", m.number, m.step.Label)
+		return fmt.Sprintf("%d %s", m.number, m.step.Label)
 	}
 	return m.step.Label
 }
 
+// style returns the color of a mark in a finding with the given color.
+func (m mark) style(severity tty.Style) tty.Style {
+	if m.conflict {
+		return severity
+	}
+	return tty.Blue
+}
+
 // marks returns the evidence steps of a finding that the output shows
-// at a source position. A chain of call steps has no marks: it becomes
-// the "via" text of the step that the calls lead to. A finding whose
-// evidence does not include its own position gets a last mark there, so
-// that the user always sees that position.
+// at a source position. A chain of call steps has no marks: it becomes a
+// detail of the step that the calls lead to. A finding whose evidence does
+// not include its own position gets a last mark there, so that the user
+// always sees that position.
 func (p *pretty) marks(f Finding) []mark {
-	atFinding := func(e EvidenceStep) bool { return e.File == f.File && e.Line == f.Line && e.Column == f.Column }
+	atFinding := func(m mark) bool {
+		return m.step.File == f.File && m.step.Line == f.Line && m.step.Column == f.Column
+	}
 	var marks []mark
 	var calls []string
+	add := func(m mark) {
+		if len(calls) > 0 {
+			m.details = []string{"↳ through " + strings.Join(calls, " → ")}
+			calls = nil
+		}
+		marks = append(marks, m)
+	}
 	for _, step := range f.Evidence {
 		if step.Kind == StepCall {
 			calls = append(calls, p.callee(f, step))
 			continue
 		}
-		marks = append(marks, mark{
-			step:     step,
-			conflict: step.Kind == StepConflict || atFinding(step),
-			via:      strings.Join(calls, " → "),
-		})
-		calls = nil
+		m := mark{step: step}
+		m.conflict = step.Kind == StepConflict || atFinding(m)
+		add(m)
 	}
-	numbered := len(marks) > 1
-	for i := range marks {
-		if numbered {
+	marks = p.collapse(f, marks, atFinding)
+	if len(marks) > 1 {
+		for i := range marks {
 			marks[i].number = i + 1
 		}
 	}
-	if !slices.ContainsFunc(marks, func(m mark) bool { return atFinding(m.step) }) {
+	if !slices.ContainsFunc(marks, atFinding) {
 		label := ""
 		if len(marks) > 0 {
 			label = "reported here"
 		}
-		marks = append(marks, mark{
-			step:     EvidenceStep{File: f.File, Line: f.Line, Column: f.Column, Label: label},
-			conflict: true,
-			via:      strings.Join(calls, " → "),
-		})
+		add(mark{step: EvidenceStep{File: f.File, Line: f.Line, Column: f.Column, Label: label}, conflict: true})
 	}
 	return marks
 }
 
-// callee describes a call step for the "via" text of a mark, as
-// "flush (line 21)". The position of a call step is the parenthesis
-// after the function; the name comes from the source line. Without the
-// source, the text is the position only.
-func (p *pretty) callee(f Finding, step EvidenceStep) string {
-	where := fmt.Sprintf("line %d", step.Line)
-	if step.File != f.File {
-		where = fmt.Sprintf("%s:%d", RelPath(step.File, p.opts.Dir), step.Line)
-	}
-	raw, ok := p.sources.line(step.File, step.Line)
-	if !ok || p.opts.NoSource {
-		return "the call at " + where
-	}
-	end := min(max(step.Column-1, 0), len(raw))
-	start := end
-	for start > 0 && (isIdent(rune(raw[start-1])) || raw[start-1] == '.') {
-		start--
-	}
-	if start == end {
-		return "the call at " + where
-	}
-	return fmt.Sprintf("%s (%s)", raw[start:end], where)
-}
-
-// excerpt is a part of one file that a finding shows.
-type excerpt struct {
-	file  string
-	lines []excerptLine // in the order of the file
-	loose []mark        // the marks, if the source lines are not available
-}
-
-// excerptLine is one source line of an excerpt and the marks on it.
-type excerptLine struct {
-	number  int
-	text    []rune // the line with spaces for tabs, without the shared indentation
-	marks   []mark // in the order of the evidence chain
-	carets  []int  // for each mark, the index in text of its token
-	spans   []int  // for each mark, the number of characters of its token
-	context bool   // true for a surrounding context line added outside the marked run
-	gap     bool   // true for the first line of a new run after a previous run
-}
-
-// excerpts returns the source lines that a finding shows: one excerpt
-// for each file, the file of the finding first. An excerpt has the
-// lines with marks, and the lines between two of them if they are few.
-// The reader then sees the code as it is written, and the numbers of
-// the marks give the order of the events.
-//
-// The lines lose the indentation that they all share. A line that is
-// longer than the terminal is cut.
-func (p *pretty) excerpts(f Finding, marks []mark) []excerpt {
-	// The most lines without a mark that an excerpt shows between two
-	// lines with marks. A larger distance becomes a gap.
-	const bridge = 3
-
-	files := []string{f.File}
-	byFile := make(map[string][]mark)
-	for _, m := range marks {
-		if !slices.Contains(files, m.step.File) {
-			files = append(files, m.step.File)
+// collapse replaces each long sequence of marks with the same label by one of
+// them, which names the lines of the other ones. It keeps the mark at the
+// position of the finding. Two marks with the same label stay: they can be
+// the two halves of a defect, such as two calls of Lock.
+func (p *pretty) collapse(f Finding, marks []mark, atFinding func(mark) bool) []mark {
+	const least = 3
+	var out []mark
+	for start := 0; start < len(marks); {
+		end := start + 1
+		for end < len(marks) && marks[end].step.Label == marks[start].step.Label &&
+			marks[end].conflict == marks[start].conflict {
+			end++
 		}
-		byFile[m.step.File] = append(byFile[m.step.File], m)
-	}
-	var out []excerpt
-	for _, file := range files {
-		e := excerpt{file: file}
-		_, available := p.sources.line(file, 1)
-		if p.opts.NoSource || !available {
-			e.loose = byFile[file]
-			out = append(out, e)
+		same := marks[start:end]
+		start = end
+		if len(same) < least || slices.ContainsFunc(same, func(m mark) bool { return len(m.details) > 0 }) {
+			out = append(out, same...)
 			continue
 		}
-		byLine := make(map[int][]mark)
-		for _, m := range byFile[file] {
-			if _, ok := p.sources.line(file, m.step.Line); ok {
-				byLine[m.step.Line] = append(byLine[m.step.Line], m)
-			} else {
-				e.loose = append(e.loose, m)
+		kept := max(slices.IndexFunc(same, atFinding), 0)
+		var others []string
+		for i, m := range same {
+			if i != kept {
+				others = append(others, p.where(f, m.step))
 			}
 		}
-		// A run is a sequence of lines without a gap. The lines of a
-		// run are in the order of the file. The runs are in the order
-		// of their first events: code in another function comes where
-		// the chain of events enters it.
-		var runs [][]excerptLine
-		numbers := slices.Sorted(maps.Keys(byLine))
-		for i, number := range numbers {
-			if i == 0 || number-numbers[i-1]-1 > bridge || p.declarationEnds(file, numbers[i-1]+1, number) {
-				runs = append(runs, nil)
-			} else {
-				for between := numbers[i-1] + 1; between < number; between++ {
-					runs[len(runs)-1] = append(runs[len(runs)-1], excerptLine{number: between})
-				}
-			}
-			runs[len(runs)-1] = append(runs[len(runs)-1], excerptLine{number: number, marks: byLine[number]})
-		}
-		// Add one non-blank line of surrounding context before and after each
-		// run, staying inside the same top-level declaration and avoiding
-		// duplicate lines across runs.
-		used := make(map[int]bool)
-		for _, run := range runs {
-			for _, l := range run {
-				used[l.number] = true
-			}
-		}
-		isTopDecl := func(text string) bool {
-			for _, prefix := range []string{"func ", "type ", "var ", "const "} {
-				if strings.HasPrefix(text, prefix) {
-					return true
-				}
-			}
-			return false
-		}
-		for i, run := range runs {
-			firstText, _ := p.sources.line(file, run[0].number)
-			if prev := run[0].number - 1; prev >= 1 && !used[prev] && !isTopDecl(firstText) {
-				if text, ok := p.sources.line(file, prev); ok && strings.TrimSpace(text) != "" && !strings.HasPrefix(text, "}") {
-					run = append([]excerptLine{{number: prev, context: true}}, run...)
-					used[prev] = true
-				}
-			}
-			lastNum := run[len(run)-1].number
-			lastText, _ := p.sources.line(file, lastNum)
-			if !strings.HasPrefix(lastText, "}") {
-				if next := lastNum + 1; !used[next] {
-					if text, ok := p.sources.line(file, next); ok && strings.TrimSpace(text) != "" && !isTopDecl(text) && !(len(lastText) > 0 && lastText[0] != ' ' && lastText[0] != '\t' && strings.HasPrefix(text, "//")) {
-						run = append(run, excerptLine{number: next, context: true})
-						used[next] = true
-					}
-				}
-			}
-			runs[i] = run
-		}
-		firstEvent := func(run []excerptLine) int {
-			first := len(marks)
-			for _, line := range run {
-				for _, m := range line.marks {
-					first = min(first, slices.Index(marks, m))
-				}
-			}
-			return first
-		}
-		slices.SortStableFunc(runs, func(a, b []excerptLine) int { return cmp.Compare(firstEvent(a), firstEvent(b)) })
-		for i := 1; i < len(runs); i++ {
-			runs[i][0].gap = true
-		}
-		e.lines = slices.Concat(runs...)
-		out = append(out, e)
-	}
-
-	// Read the lines and find the maximum line-number width.
-	digits := 2
-	for i := range out {
-		for j := range out[i].lines {
-			line := &out[i].lines[j]
-			raw, _ := p.sources.line(out[i].file, line.number)
-			line.text = []rune(strings.TrimRight(expandTabs(raw), " \r"))
-			for _, m := range line.marks {
-				column := min(max(m.step.Column-1, 0), len(raw))
-				line.carets = append(line.carets, utf8.RuneCountInString(expandTabs(raw[:column])))
-			}
-			digits = max(digits, len(fmt.Sprint(line.number)))
-		}
-	}
-	// A source line starts after the margin, the frame, and one space.
-	limit := prettyCut
-	if p.opts.Width > 0 {
-		limit = max(p.opts.Width, prettyMinWidth)
-	}
-	limit -= digits + 4
-
-	leadingSpaces := func(runes []rune) int {
-		n := 0
-		for n < len(runes) && runes[n] == ' ' {
-			n++
-		}
-		return n
-	}
-
-	// For each run, drop any surrounding context line whose smaller
-	// indentation would push a marked token past limit, then strip the
-	// shared indentation of the remaining lines in the run.
-	for i := range out {
-		var kept []excerptLine
-		for start := 0; start < len(out[i].lines); {
-			end := start + 1
-			for end < len(out[i].lines) && !out[i].lines[end].gap {
-				end++
-			}
-			run := out[i].lines[start:end]
-			start = end
-
-			coreShared := -1
-			maxMarkEnd := 0
-			for j := range run {
-				line := &run[j]
-				if !line.context && len(line.text) > 0 {
-					b := leadingSpaces(line.text)
-					if coreShared < 0 || b < coreShared {
-						coreShared = b
-					}
-				}
-				for k := range line.marks {
-					c := line.carets[k]
-					span := 0
-					for c+span < len(line.text) && isIdent(line.text[c+span]) {
-						span++
-					}
-					span = max(span, 1)
-					maxMarkEnd = max(maxMarkEnd, c+span)
-				}
-			}
-			if coreShared < 0 {
-				coreShared = 0
-			}
-			// Drop leading or trailing context lines that would push a marked
-			// token past limit.
-			hadGap := run[0].gap
-			if len(run) > 1 && run[0].context && maxMarkEnd-min(coreShared, leadingSpaces(run[0].text)) > limit {
-				run = run[1:]
-				run[0].gap = hadGap
-			}
-			if len(run) > 1 && run[len(run)-1].context && maxMarkEnd-min(coreShared, leadingSpaces(run[len(run)-1].text)) > limit {
-				run = run[:len(run)-1]
-			}
-			runShared := -1
-			for j := range run {
-				if len(run[j].text) == 0 {
-					continue
-				}
-				b := leadingSpaces(run[j].text)
-				if runShared < 0 || b < runShared {
-					runShared = b
-				}
-			}
-			if runShared < 0 {
-				runShared = 0
-			}
-			for j := range run {
-				line := &run[j]
-				line.text = line.text[min(runShared, len(line.text)):]
-				last := 0 // end of the last token with a mark
-				for k := range line.marks {
-					caret := max(line.carets[k]-runShared, 0)
-					// The token is the identifier at the caret, or one character.
-					span := 0
-					for caret+span < len(line.text) && isIdent(line.text[caret+span]) {
-						span++
-					}
-					span = max(span, 1)
-					line.carets[k] = caret
-					line.spans = append(line.spans, span)
-					last = max(last, caret+span)
-				}
-				// Cut a long line, but not in or before a token with a mark.
-				if len(line.text) > limit && last < limit {
-					line.text = append(line.text[:limit-1:limit-1], '…')
-				}
-			}
-			kept = append(kept, run...)
-		}
-		out[i].lines = kept
+		m := same[kept]
+		m.details = []string{fmt.Sprintf("+ %d more: %s", len(others), strings.Join(others, ", "))}
+		out = append(out, m)
 	}
 	return out
 }
 
-// declarationEnds reports whether a declaration at the top level of a
-// file ends or starts in the lines from first to last-1. Two functions
-// are not one piece of code, also if they are near each other.
-func (p *pretty) declarationEnds(file string, first, last int) bool {
-	for number := first; number < last; number++ {
-		if text, _ := p.sources.line(file, number); strings.HasPrefix(text, "}") || strings.HasPrefix(text, "func ") {
-			return true
-		}
+// where names the line of a step. It omits the file of the finding.
+func (p *pretty) where(f Finding, step EvidenceStep) string {
+	if step.File != f.File {
+		return fmt.Sprintf("%s:%d", RelPath(step.File, p.opts.Dir), step.Line)
 	}
-	return false
+	return fmt.Sprintf("line %d", step.Line)
 }
 
-// sourceText returns the text of a source line for output. The tokens
-// with a mark are bold, and Go keywords, strings, and comments get subtle
-// syntax coloring when colors are enabled. A line without a mark is dim:
-// it is context around or between the marked lines.
-func (p *pretty) sourceText(line excerptLine) string {
+// callee describes a call step for the details of a mark, as
+// "flush (line 21)". The position of a call step is the parenthesis
+// after the function; the name comes from the source line. Without the
+// source, the text is the position only.
+func (p *pretty) callee(f Finding, step EvidenceStep) string {
+	where := p.where(f, step)
+	raw, ok := p.sources.line(step.File, step.Line)
+	if !ok || p.opts.NoSource {
+		return "the call at " + where
+	}
+	text := []rune(raw[:min(max(step.Column-1, 0), len(raw))])
+	start := operandStart(text, len(text))
+	if start == len(text) {
+		return "the call at " + where
+	}
+	return fmt.Sprintf("%s (%s)", string(text[start:]), where)
+}
+
+// scope is a function declaration, or the code of a file that is not in a
+// function.
+type scope struct {
+	file     string
+	function string // the name, as "Sum" or "Store.Peek", or ""
+	line     int    // the line of the declaration, or 0
+}
+
+// funcDecl matches the first line of a function declaration in source
+// that gofmt formatted. The groups are the receiver type and the name.
+var funcDecl = regexp.MustCompile(`^func (?:\(\s*(?:\w+\s+)?\*?(\w+)[^)]*\)\s*)?(\w+)`)
+
+// scopeAt returns the scope of a line. Without the source, it is the file.
+func (p *pretty) scopeAt(file string, line int) scope {
+	none := scope{file: file}
+	if p.opts.NoSource {
+		return none
+	}
+	for at := line; at >= 1; at-- {
+		text, ok := p.sources.line(file, at)
+		if !ok {
+			return none
+		}
+		// A brace in the first column ends the declaration above, and so
+		// does the brace at the end of a function of one line.
+		if at < line {
+			code, _, _ := strings.Cut(text, " //")
+			oneLine := strings.HasPrefix(code, "func ") && strings.HasSuffix(strings.TrimSpace(code), "}")
+			if oneLine || strings.HasPrefix(code, "}") {
+				return none
+			}
+		}
+		if m := funcDecl.FindStringSubmatch(text); m != nil {
+			name := m[2]
+			if m[1] != "" {
+				name = m[1] + "." + name
+			}
+			return scope{file: file, function: name, line: at}
+		}
+	}
+	return none
+}
+
+// excerpt is the part of one scope that a finding shows.
+type excerpt struct {
+	scope scope
+	lines []excerptLine // in the order of the file
+	loose []mark        // the marks whose source line is not available
+}
+
+// excerptLine is one source line of an excerpt and the marks on it.
+type excerptLine struct {
+	number int
+	text   []rune // the line with spaces for tabs, without the shared indentation
+	marks  []placedMark
+}
+
+// placedMark is a mark and its expression in the text of a line.
+type placedMark struct {
+	mark
+	start, end int
+}
+
+// excerpts returns the source lines that a finding shows, with digits
+// columns for the line numbers. Each scope has one excerpt, and the excerpts
+// are in the order of their first events. The lines of an excerpt are in the
+// order of the file: the reader sees the code as it is written, and the
+// numbers of the marks give the order of the events.
+//
+// An excerpt has only the lines with marks, and the few lines that these
+// need: see opener.
+func (p *pretty) excerpts(marks []mark, digits int) []excerpt {
+	var out []excerpt
+	for _, m := range marks {
+		s := p.scopeAt(m.step.File, m.step.Line)
+		i := slices.IndexFunc(out, func(e excerpt) bool { return e.scope == s })
+		if i < 0 {
+			i = len(out)
+			out = append(out, excerpt{scope: s})
+		}
+		e := &out[i]
+		raw, ok := p.sources.line(m.step.File, m.step.Line)
+		if !ok || p.opts.NoSource {
+			e.loose = append(e.loose, m)
+			continue
+		}
+		line := e.line(p, m.step.Line)
+		start, end := expression(line.text, utf8.RuneCountInString(expandTabs(raw[:min(max(m.step.Column-1, 0), len(raw))])))
+		line.marks = append(line.marks, placedMark{mark: m, start: start, end: end})
+		if number := p.opener(m.step.File, m.step.Line); number > 0 {
+			e.line(p, number)
+		}
+	}
+
+	limit := prettyCut
+	if p.opts.Width > 0 {
+		limit = p.lineWidth()
+	}
+	limit -= prefixWidth(digits)
+	for i := range out {
+		e := &out[i]
+		// The sign for a gap is not shorter than a gap of one line.
+		for _, line := range slices.Clone(e.lines) {
+			if e.has(line.number+2) && !e.has(line.number+1) {
+				e.line(p, line.number+1)
+			}
+		}
+		slices.SortFunc(e.lines, func(a, b excerptLine) int { return cmp.Compare(a.number, b.number) })
+		shared := -1
+		for _, line := range e.lines {
+			if n := leadingSpaces(line.text); len(line.text) > 0 && (shared < 0 || n < shared) {
+				shared = n
+			}
+		}
+		for j := range e.lines {
+			e.lines[j].dropLeft(max(shared, 0))
+			e.lines[j].fit(limit)
+		}
+	}
+	return out
+}
+
+func (e *excerpt) has(number int) bool {
+	return slices.ContainsFunc(e.lines, func(l excerptLine) bool { return l.number == number })
+}
+
+// line returns the line of an excerpt with the given number. It adds the line
+// if necessary. The pointer is valid until the next call.
+func (e *excerpt) line(p *pretty, number int) *excerptLine {
+	i := slices.IndexFunc(e.lines, func(l excerptLine) bool { return l.number == number })
+	if i < 0 {
+		i = len(e.lines)
+		raw, _ := p.sources.line(e.scope.file, number)
+		e.lines = append(e.lines, excerptLine{number: number, text: []rune(strings.TrimRight(expandTabs(raw), " \r"))})
+	}
+	return &e.lines[i]
+}
+
+// opener returns the number of the line that starts the block of a line, or 0.
+// Only a line that tells nothing alone has an opener: a statement such as
+// return, whose condition is the important part, or a closing brace. The
+// declaration of a function is not an opener, because the heading names it.
+func (p *pretty) opener(file string, number int) int {
+	text, _ := p.sources.line(file, number)
+	trimmed := strings.TrimSpace(text)
+	closes := trimmed != "" && strings.Trim(trimmed, "})];,") == ""
+	word, _, _ := strings.Cut(trimmed, " ")
+	if !closes && !slices.Contains([]string{"return", "break", "continue", "goto"}, word) {
+		return 0
+	}
+	indentation := func(s string) int { return leadingSpaces([]rune(expandTabs(s))) }
+	indent := indentation(text)
+	for at := number - 1; at >= 1; at-- {
+		above, _ := p.sources.line(file, at)
+		n := indentation(above)
+		if strings.TrimSpace(above) == "" || n > indent || n == indent && !closes {
+			continue
+		}
+		if n == 0 {
+			return 0
+		}
+		return at
+	}
+	return 0
+}
+
+// dropLeft removes the first n characters of a line.
+func (l *excerptLine) dropLeft(n int) {
+	l.text = l.text[min(n, len(l.text)):]
+	for i := range l.marks {
+		m := &l.marks[i]
+		m.start = max(m.start-n, 0)
+		m.end = max(m.end-n, m.start+1)
+	}
+}
+
+// fit cuts a line to at most limit characters. If a mark is too far to the
+// right, the line loses its start also.
+func (l *excerptLine) fit(limit int) {
+	if len(l.text) <= limit {
+		return
+	}
+	first, last := len(l.text), 0
+	for _, m := range l.marks {
+		first, last = min(first, m.start), max(last, m.end)
+	}
+	// Keep one column for the sign at the end.
+	if over := last + 1 - limit; over > 0 && len(l.marks) > 0 {
+		if n := leadingSpaces(l.text); over <= n {
+			l.dropLeft(n)
+		} else if over = min(over+1, first); over > 1 {
+			l.dropLeft(over - 1)
+			l.text = slices.Clone(l.text)
+			l.text[0] = '…'
+		}
+	}
+	if len(l.text) > limit {
+		l.text = append(l.text[:limit-1:limit-1], '…')
+	}
+	for i := range l.marks {
+		m := &l.marks[i]
+		m.start = min(m.start, limit-1)
+		m.end = min(m.end, limit)
+	}
+}
+
+// expression returns the start and the end of the expression that a finding
+// means with the position at in a line. The position of a call is its
+// parenthesis, and the position of an index expression is its bracket: the
+// expression then starts before the position. Otherwise it is one token.
+//
+// A position after the end of the line gives the column after the last
+// character.
+func expression(text []rune, at int) (start, end int) {
+	if at >= len(text) {
+		return len(text), len(text) + 1
+	}
+	switch text[at] {
+	case '(':
+		if start := operandStart(text, at); start < at {
+			return start, at
+		}
+		return at, at + 1
+	case '[':
+		if start := operandStart(text, at); start < at {
+			depth := 0
+			code := withoutLiterals(text)
+			for i := at; i < len(code); i++ {
+				switch code[i] {
+				case '[':
+					depth++
+				case ']':
+					depth--
+				}
+				if depth == 0 {
+					return start, i + 1
+				}
+			}
+			return start, at + 1
+		}
+		return at, at + 1
+	}
+	src := []byte(string(text[at:]))
+	fset := token.NewFileSet()
+	var s scanner.Scanner
+	s.Init(fset.AddFile("", 1, len(src)), src, nil, scanner.ScanComments)
+	_, tok, lit := s.Scan()
+	if !tok.IsOperator() || tok == token.SEMICOLON {
+		return at, min(at+max(utf8.RuneCountInString(lit), 1), len(text))
+	}
+	return at, at + len(tok.String())
+}
+
+// operandStart returns the start of the operand that ends before end, such as
+// s.items[i].flush in "s.items[i].flush()". It returns end if there is none.
+func operandStart(text []rune, end int) int {
+	text = withoutLiterals(text)
+	start := end
+	for start > 0 {
+		r := text[start-1]
+		if isIdent(r) || r == '.' {
+			start--
+			continue
+		}
+		if r != ')' && r != ']' {
+			break
+		}
+		depth, i := 0, start-1
+		for ; i >= 0; i-- {
+			switch text[i] {
+			case ')', ']':
+				depth++
+			case '(', '[':
+				depth--
+			}
+			if depth == 0 {
+				break
+			}
+		}
+		if i < 0 {
+			break
+		}
+		start = i
+	}
+	return start
+}
+
+// withoutLiterals returns a copy of a line with a space for each character of
+// its string and rune literals. A bracket in a literal has no partner.
+func withoutLiterals(text []rune) []rune {
+	code := slices.Clone(text)
+	for i := 0; i < len(text); i++ {
+		quote := text[i]
+		if quote != '"' && quote != '\'' && quote != '`' {
+			continue
+		}
+		end := i + 1
+		for end < len(text) && text[end] != quote {
+			if text[end] == '\\' && quote != '`' {
+				end++
+			}
+			end++
+		}
+		if end >= len(text) {
+			break // not a complete literal: the line can be part of a raw string
+		}
+		for ; i < end; i++ {
+			code[i] = ' '
+		}
+		code[end] = ' '
+	}
+	return code
+}
+
+func leadingSpaces(text []rune) int {
+	n := 0
+	for n < len(text) && text[n] == ' ' {
+		n++
+	}
+	return n
+}
+
+// prefixWidth is the number of columns before the code, with digits columns
+// for the line number.
+func prefixWidth(digits int) int {
+	return digits + 5
+}
+
+// excerpt writes the lines of an excerpt and the labels of its marks.
+func (p *pretty) excerpt(e excerpt, digits int, severity tty.Style) {
+	// Without the source line, the position must be in the text.
+	for _, m := range e.loose {
+		text := strings.TrimSpace(fmt.Sprintf("line %d:%d: %s", m.step.Line, m.step.Column, m.text()))
+		for i, text := range append([]string{text}, m.details...) {
+			style := m.style(severity)
+			if i > 0 {
+				style = tty.Dim
+			}
+			for _, line := range tty.Wrap(text, p.lineWidth()-2) {
+				p.buf.WriteString("  " + p.paint.Paint(style, line) + "\n")
+			}
+		}
+	}
+	margin := strings.Repeat(" ", digits+3)
+	for i, line := range e.lines {
+		if i > 0 && line.number != e.lines[i-1].number+1 {
+			p.buf.WriteString(margin + p.paint.Paint(tty.Dim, "⋮") + "\n")
+		}
+		p.buf.WriteString("  " + p.paint.Paint(tty.Dim, fmt.Sprintf("%*d │", digits, line.number)))
+		if len(line.text) > 0 {
+			p.buf.WriteString(" " + p.sourceText(line, severity))
+		}
+		p.buf.WriteByte('\n')
+		for _, m := range line.marks {
+			p.label(m, margin+p.paint.Paint(tty.Dim, "│")+" ", p.lineWidth()-prefixWidth(digits), severity)
+		}
+	}
+}
+
+// label writes the underline of a mark, its label, and its details. Each row
+// starts with gutter, and has room for the given number of columns after it.
+func (p *pretty) label(m placedMark, gutter string, room int, severity tty.Style) {
+	row := func(indent int, style tty.Style, text string) {
+		p.buf.WriteString(gutter + strings.Repeat(" ", indent) + p.paint.Paint(style, text) + "\n")
+	}
+	// block writes text below the underline. It starts more to the left if the
+	// space at the right is small.
+	block := func(style tty.Style, text string) {
+		const least = 30
+		avail := room - m.start
+		if avail < least {
+			avail = room
+		}
+		lines := tty.Wrap(text, avail)
+		longest := 0
+		for _, line := range lines {
+			longest = max(longest, utf8.RuneCountInString(line))
+		}
+		for _, line := range lines {
+			row(max(min(m.start, room-longest), 0), style, line)
+		}
+	}
+	sign := "~"
+	if m.conflict {
+		sign = "^"
+	}
+	underline := strings.Repeat(sign, m.end-m.start)
+	text := m.text()
+	style := m.style(severity)
+	if m.end+1+utf8.RuneCountInString(text) <= room {
+		row(m.start, style, strings.TrimSpace(underline+" "+text))
+	} else {
+		row(m.start, style, underline)
+		if text != "" {
+			block(style, text)
+		}
+	}
+	for _, detail := range m.details {
+		block(tty.Dim, detail)
+	}
+}
+
+// sourceText returns the text of a source line for output. The expressions
+// with a mark have the color of the mark. A line without a mark is dim.
+func (p *pretty) sourceText(line excerptLine, severity tty.Style) string {
 	if len(line.marks) == 0 {
 		return p.paint.Paint(tty.Dim, string(line.text))
 	}
-	if !p.opts.Color {
-		return string(line.text)
-	}
 	styles := make([]tty.Style, len(line.text))
-	highlightGoLine(line.text, styles)
-	for k := range line.marks {
-		for i := line.carets[k]; i < min(line.carets[k]+line.spans[k], len(styles)); i++ {
-			styles[i] = tty.Bold
+	// Two marks can be on one expression. The defect is the important one.
+	for _, conflict := range []bool{false, true} {
+		for _, m := range line.marks {
+			if m.conflict != conflict {
+				continue
+			}
+			for i := m.start; i < min(m.end, len(styles)); i++ {
+				styles[i] = m.style(severity)
+			}
 		}
 	}
 	var b strings.Builder
@@ -689,97 +777,12 @@ func (p *pretty) sourceText(line excerptLine) string {
 		}
 		text := string(line.text[start:end])
 		if styles[start] != "" {
-			b.WriteString(p.paint.Paint(styles[start], text))
-		} else {
-			b.WriteString(text)
+			text = p.paint.Paint(styles[start], text)
 		}
+		b.WriteString(text)
 		start = end
 	}
 	return b.String()
-}
-
-// highlightGoLine fills styles with lightweight Go syntax styles (comments,
-// keywords, and string/rune literals) for a single line of source text.
-// Because each line is scanned in isolation, lines inside multi-line raw
-// strings or block comments are highlighted on a best-effort basis.
-func highlightGoLine(runes []rune, styles []tty.Style) {
-	src := []byte(string(runes))
-	if len(src) == 0 {
-		return
-	}
-	// Map byte offsets to rune indices for UTF-8 safety.
-	byteToRune := make([]int, len(src)+1)
-	ri := 0
-	for bi := 0; bi < len(src); {
-		_, size := utf8.DecodeRune(src[bi:])
-		for j := range size {
-			byteToRune[bi+j] = ri
-		}
-		bi += size
-		ri++
-	}
-	byteToRune[len(src)] = ri
-
-	fset := token.NewFileSet()
-	tf := fset.AddFile("", 1, len(src))
-	var s scanner.Scanner
-	s.Init(tf, src, nil, scanner.ScanComments)
-	for {
-		pos, tok, lit := s.Scan()
-		if tok == token.EOF {
-			break
-		}
-		var st tty.Style
-		switch {
-		case tok == token.COMMENT:
-			st = tty.Dim
-		case tok.IsKeyword():
-			st = tty.Keyword
-		case tok == token.STRING || tok == token.CHAR:
-			st = tty.Literal
-		default:
-			continue
-		}
-		startOff := tf.Offset(pos)
-		endOff := min(startOff+len(lit), len(src))
-		if startOff < 0 || startOff >= endOff {
-			continue
-		}
-		rStart, rEnd := byteToRune[startOff], byteToRune[endOff]
-		for i := rStart; i < min(rEnd, len(styles)); i++ {
-			styles[i] = st
-		}
-	}
-}
-
-// funcDecl matches the first line of a function declaration in source
-// that gofmt formatted. The groups are the receiver type and the name.
-var funcDecl = regexp.MustCompile(`^func (?:\(\s*(?:\w+\s+)?\*?(\w+)[^)]*\)\s*)?(\w+)`)
-
-// enclosingFunc returns the name of the function declaration that a
-// line is in, as "Sum" or "Store.Peek". It returns "" if it finds none.
-func (p *pretty) enclosingFunc(file string, line int) string {
-	if p.opts.NoSource {
-		return ""
-	}
-	for at := line; at >= 1; at-- {
-		text, ok := p.sources.line(file, at)
-		if !ok {
-			return ""
-		}
-		if m := funcDecl.FindStringSubmatch(text); m != nil {
-			if m[1] != "" {
-				return m[1] + "." + m[2]
-			}
-			return m[2]
-		}
-		// A brace in the first column ends the declaration above: the
-		// line is not in a function declaration.
-		if at < line && strings.HasPrefix(text, "}") {
-			return ""
-		}
-	}
-	return ""
 }
 
 // diff returns the changes of a fix as lines that start with a line number
@@ -881,12 +884,14 @@ func isIdent(r rune) bool {
 	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
+// ansiStyle matches the sequences that tty.Painter.Paint adds.
+var ansiStyle = regexp.MustCompile("\x1b\\[[0-9;]*m")
+
 // summary writes the last lines: the counts of the report and of the
 // run, a table of the rules, and what the user can do next.
 func (p *pretty) summary(r *Report) {
 	var parts []string
-	fixable := 0
-	hasLockMatrix := false
+	fixable, rated, proven := 0, 0, 0
 	if n := r.Summary.Total; n == 0 {
 		parts = append(parts, p.paint.Paint(tty.Green, "✔ no findings"))
 	} else {
@@ -903,8 +908,11 @@ func (p *pretty) summary(r *Report) {
 			if len(f.Fixes) > 0 {
 				fixable++
 			}
-			if f.Struct != "" {
-				hasLockMatrix = true
+			if f.Confidence != "" {
+				rated++
+			}
+			if f.Confidence == ConfidenceProven {
+				proven++
 			}
 		}
 		style := tty.Yellow
@@ -913,6 +921,9 @@ func (p *pretty) summary(r *Report) {
 		}
 		parts = append(parts, fmt.Sprintf("%s (%s) in %s", p.paint.Paint(style, "✖ "+plural(n, "finding")),
 			strings.Join(severities, ", "), plural(len(files), "file")))
+		if rated > 0 {
+			parts = append(parts, fmt.Sprintf("%d proven", proven))
+		}
 	}
 	if p.opts.Packages > 0 {
 		parts = append(parts, plural(p.opts.Packages, "package"))
@@ -924,7 +935,22 @@ func (p *pretty) summary(r *Report) {
 			parts = append(parts, d.Round(time.Second).String())
 		}
 	}
-	p.buf.WriteString(strings.Join(parts, p.paint.Paint(tty.Dim, " · ")) + "\n")
+	column := 0
+	for i, part := range parts {
+		width := utf8.RuneCountInString(ansiStyle.ReplaceAllString(part, ""))
+		switch {
+		case i == 0:
+		case column+3+width <= p.width:
+			p.buf.WriteString(p.paint.Paint(tty.Dim, " · "))
+			column += 3
+		default:
+			p.buf.WriteString("\n  ")
+			column = 2
+		}
+		p.buf.WriteString(part)
+		column += width
+	}
+	p.buf.WriteByte('\n')
 
 	if len(r.Summary.ByRule) > 1 {
 		p.ruleTable(r.Summary.ByRule)
@@ -964,9 +990,6 @@ func (p *pretty) summary(r *Report) {
 			verb = "has"
 		}
 		hint(tty.Green, "tip", fmt.Sprintf(`%s %s an automatic fix; run "gotcha -fix"`, plural(fixable, "finding"), verb))
-	}
-	if hasLockMatrix {
-		hint(tty.Green, "tip", `run "gotcha -serve" to inspect the lock matrices in a browser`)
 	}
 	if r.Summary.Total > 0 {
 		hint(tty.Green, "tip", `"gotcha explain <rule>" describes a rule and how to ignore a finding`)

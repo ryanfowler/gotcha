@@ -216,8 +216,8 @@ func (r *Report) WriteSARIF(w io.Writer, version, base string) error {
 			ID:               rule.ID,
 			Name:             rule.ID,
 			ShortDescription: sarifMessage{rule.Summary},
-			FullDescription:  sarifMessage{rule.Summary + ". " + rule.Help},
-			Help:             sarifMessage{rule.Help},
+			FullDescription:  sarifMessage{rule.Summary + ". " + rule.Help()},
+			Help:             sarifMessage{rule.Help()},
 			DefaultConfig:    sarifConfig{Level: rule.Severity},
 			Properties:       map[string]string{"module": rule.Module},
 		})

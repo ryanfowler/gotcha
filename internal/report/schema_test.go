@@ -3,6 +3,7 @@ package report
 import (
 	"go/token"
 	"go/types"
+	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/analysis"
@@ -63,6 +64,10 @@ func TestRules(t *testing.T) {
 		}
 		if r.Module != ModuleLocks && r.Module != ModuleUnsafe && r.Module != ModuleRaces && r.Module != ModuleLeaks {
 			t.Errorf("rule %s has module %q", r.ID, r.Module)
+		}
+		// The pretty output shows the fix below each finding.
+		if n := len(r.Fix); n == 0 || n > 220 || !strings.HasSuffix(r.Fix, ".") {
+			t.Errorf("rule %s has a fix that is not one short text: %q", r.ID, r.Fix)
 		}
 		if got, ok := LookupRule(r.ID); !ok || got != r {
 			t.Errorf("LookupRule(%s) = %+v, %v", r.ID, got, ok)
