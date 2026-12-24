@@ -26,7 +26,8 @@ code near zero.
   `shell-syntax`, `command-with-arguments`, `fatal-in-handler`, `error-as-json`, `write-to-read-only-file`,
   `ignored-tag-option`, `sql-count`, `no-content-body`, `wrong-letter-case`, `reply-after-bind`,
   `middleware-without-abort`, `early-env-read`, `wrong-token-key`, `wrong-address`, `ignored-zero-field`,
-  `request-in-sql`, and `request-in-path` also run by default. The other opt-in rules stay opt-in.
+  `request-in-sql`, `request-in-path`, and `count-after-offset` also run by default. The other opt-in rules stay
+  opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -766,8 +767,15 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Seventy-two more rules now also run by default:
+Seventy-three more rules now also run by default:
 
+- `count-after-offset`: a count of gorm keeps the offset of a page, as in
+  `db.Offset(offset).Limit(10).Find(&users).Count(&total)`. A test with SQLite shows that the total is 0 from the
+  second page on in gorm v1.31.2, and that the count gives an error in version 1.9.16. In v2 this is also true for two
+  statements that use one query variable. The rule is silent after `Offset(-1)`, for a query from `Session`, for a
+  query with a group, and if nothing reads the total before a later count replaces it. On the candidate projects of a
+  code search, it has 202 findings in 34 projects. A review of 135 findings from all 34 projects found a wrong total
+  in each one. The other 67 findings are in generated code of one project (goshop), and the code has the same pattern.
 - `request-in-path`: a text of a request becomes a part of the path of a file after a folder, as in
   `os.Open(filepath.Join(dir, r.FormValue("name")))`. The rule is silent if the code possibly examines the text or the
   path. It is also silent for a path without a folder, because a file manager can open each file on purpose. The first
@@ -1325,9 +1333,6 @@ These rules of this work are opt-in:
 - `wildcard-credentials`: a CORS configuration allows each origin and also credentials. In gin projects of a code
   search it has 56 findings in 55 projects, and all are correct. The rule stays opt-in, because most of these projects
   send a token in the `Authorization` header. For them, the credentials header has no effect, and no request fails.
-- `count-after-offset`: a count of gorm keeps the offset of a page. A test with SQLite shows that the total is 0 from the
-  second page on in gorm v1.31.2, and that the count gives an error in version 1.9.16. In v2 this is also true for two
-  statements that use one query variable. The rule is silent after `Offset(-1)`, and for a query from `Session`.
 - `refused-command`: an `exec.Cmd` runs a second time, or `Output` runs after the code set `Stdout`. The reviewed
   projects have no finding. On 84 projects of a code search it has 1 finding, a real defect (dce-go).
 - `untrimmed-line`: the code compares a line from `ReadString('\n')` with a text without a newline, or converts it to a
