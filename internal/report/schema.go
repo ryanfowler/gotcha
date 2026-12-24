@@ -681,7 +681,7 @@ var Rules = []RuleInfo{
 	{RuleWrongAddress, ModuleLeaks, SeverityError,
 		"An address in a form that the call always refuses",
 		"Each function needs one form of address. The function http.Get needs a URL with a scheme, such as http://localhost:8080. The functions net.Dial, net.Listen, and http.ListenAndServe need a host and a port without a scheme, such as localhost:8080 or :8080. The call always fails for a different form.",
-		"Give http.Get a URL with a scheme, and give net.Dial, net.Listen, and http.ListenAndServe a host and a port without a scheme.", OnRequest},
+		"Give http.Get a URL with a scheme, and give net.Dial, net.Listen, and http.ListenAndServe a host and a port without a scheme.", ByDefault},
 	{RuleFatalInHandler, ModuleLeaks, SeverityError,
 		"A request that can stop the complete server",
 		"A function such as log.Fatal ends the process. In a request handler, a failure of one request then stops the server for all clients, and the deferred calls do not run.",

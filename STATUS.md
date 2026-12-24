@@ -11,24 +11,22 @@ code near zero.
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
-- `unlocked-access-outlier` and `protected-data` now run by default, but a default run
-  reports only the findings that the whole program supports. `shutdown-without-wait`,
-  `use-before-error-check`, `reply-after-error`, `header-after-reply`,
-  `unchecked-iteration-error`, `unchecked-commit-error`, `stale-error-check`,
-  `nil-error-return`, `short-read`, `wait-before-read`, `lost-once-error`, `missing-signal`,
-  `use-after-cancel`, `request-use-after-return`, `wait-with-lock`, `nil-error-use`, `use-after-error`,
-  `missing-truncate`, `outside-transaction`, `spin-after-done`, `unflushed-writer`, `drained-reader`,
-  `lost-deferred-error`, `overwritten-element`, `ended-context`, `deferred-nil-error`, `lost-field-write`, `trim-cutset`,
+- `unlocked-access-outlier` and `protected-data` now run by default, but a default run reports only the findings that
+  the whole program supports. `shutdown-without-wait`, `use-before-error-check`, `reply-after-error`,
+  `header-after-reply`, `unchecked-iteration-error`, `unchecked-commit-error`, `stale-error-check`,
+  `nil-error-return`, `short-read`, `wait-before-read`, `lost-once-error`, `missing-signal`, `use-after-cancel`,
+  `request-use-after-return`, `wait-with-lock`, `nil-error-use`, `use-after-error`, `missing-truncate`,
+  `outside-transaction`, `spin-after-done`, `unflushed-writer`, `drained-reader`, `lost-deferred-error`,
+  `overwritten-element`, `ended-context`, `deferred-nil-error`, `lost-field-write`, `trim-cutset`,
   `unitless-duration`, `lost-result`, `time-layout`, `random-misses-last`, `swapped-error-target`, `removal-in-loop`,
-  `index-past-check`, `append-after-zeros`, `closed-result`,
-  `unchecked-walk-error`, `nil-result-use`, `fresh-error-compare`, `swapped-arguments`, `busy-wait`,
-  `decimal-file-mode`, `wait-before-receive`, `transport-per-call`, `lost-fraction`,
-  `unhashed-data`, `copy-to-empty`, `failed-retry`, `useless-recover`,
-  `unparsed-flag`, `endless-marshal`, `impossible-not-found`, `joined-url`,
-  `useless-count`, `local-time-as-utc`, `shell-syntax`, `command-with-arguments`, `fatal-in-handler`,
-  `error-as-json`, `write-to-read-only-file`, `ignored-tag-option`, `sql-count`, `no-content-body`,
-  `wrong-letter-case`, `reply-after-bind`, `middleware-without-abort`, `early-env-read`, and `wrong-token-key` also run
-  by default. The other opt-in rules stay opt-in.
+  `index-past-check`, `append-after-zeros`, `closed-result`, `unchecked-walk-error`, `nil-result-use`,
+  `fresh-error-compare`, `swapped-arguments`, `busy-wait`, `decimal-file-mode`, `wait-before-receive`,
+  `transport-per-call`, `lost-fraction`, `unhashed-data`, `copy-to-empty`, `failed-retry`, `useless-recover`,
+  `unparsed-flag`, `endless-marshal`, `impossible-not-found`, `joined-url`, `useless-count`, `local-time-as-utc`,
+  `shell-syntax`, `command-with-arguments`, `fatal-in-handler`, `error-as-json`, `write-to-read-only-file`,
+  `ignored-tag-option`, `sql-count`, `no-content-body`, `wrong-letter-case`, `reply-after-bind`,
+  `middleware-without-abort`, `early-env-read`, `wrong-token-key`, and `wrong-address` also run by default. The other
+  opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -768,8 +766,14 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Sixty-eight more rules now also run by default:
+Sixty-nine more rules now also run by default:
 
+- `wrong-address`: a call gets an address that it always refuses, such as `http.Get("localhost:8080")` without a
+  scheme, `net.Dial("udp", "8.8.8.8")` without a port, or `http.ListenAndServe("8080", nil)` without a colon. In
+  tailscale, the first version reported an `http.Server` whose field `Addr` has a URL, but the server gets its
+  listener from a different function. The rule now examines this field only if the code calls `ListenAndServe` on the
+  server. On the candidate projects of a code search, the rule has 23 findings in 22 projects, and all are real
+  defects.
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
   with each error. It has 55 reviewed findings from 21 projects, and all are real defects: 25 in
@@ -1313,9 +1317,6 @@ These rules of this work are opt-in:
 - `empty-json`: the code writes or reads JSON with a struct that has no exported field.
 - `target-without-pointer`: a call such as `rows.Scan(id)` gets a value and not a pointer, so it always fails.
 - `mixed-time-units`: a sum or a comparison of two times has different units, such as seconds and nanoseconds.
-- `wrong-address`: `http.Get` gets a URL without a scheme, or `net.Dial` gets a URL with one. In tailscale, the
-  first version reported an `http.Server` whose field `Addr` has a URL, but the server gets its listener from a different
-  function. The rule now examines this field only if the code calls `ListenAndServe` on the server.
 - `chained-context`: a loop makes the context of each iteration from the context of the previous one:
   `ctx, cancel = context.WithTimeout(ctx, d)`. The first deadline then applies to all iterations, and the first
   `cancel` stops all of them. The rule also finds a function
