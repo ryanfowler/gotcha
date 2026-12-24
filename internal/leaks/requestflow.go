@@ -65,7 +65,11 @@ func (f requestFlow) source(v ssa.Value, depth int) *ssa.Call {
 			return x
 		}
 		if f.builds.MatchString(callee.FullName()) {
-			for _, arg := range argsOf(&x.Call) {
+			args := argsOf(&x.Call)
+			if callee.Pkg().Path() == "strings" {
+				args = args[:1] // the other arguments are not a part of the result
+			}
+			for _, arg := range args {
 				if source := f.source(arg, depth+1); source != nil {
 					return source
 				}

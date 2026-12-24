@@ -36,6 +36,7 @@ func Bad(w http.ResponseWriter, r *http.Request, dir string) {
 	http.ServeFile(w, r, fmt.Sprintf("%s/%s.pdf", dir, r.FormValue("file"))) // want "the path contains the text that FormValue gives"
 	full := filepath.Join(dir, fmt.Sprintf("report_%s.csv", r.FormValue("report")))
 	ioutil.WriteFile(full, nil, 0o600) // want "the path contains the text that FormValue gives"
+	os.Open(filepath.Join("/", dir, r.FormValue("third"))) // want "the path contains the text that FormValue gives"
 	os.MkdirAll(filepath.Join(dir, "/"+r.FormValue("folder")), 0o700) // want "the path contains the text that FormValue gives"
 }
 
@@ -46,6 +47,9 @@ func safe(dir, name string) string { return name }
 func Good(w http.ResponseWriter, r *http.Request, dir string) {
 	os.Open(r.FormValue("path")) // a file manager
 	os.Open("/" + r.FormValue("root"))
+	os.Open(fmt.Sprintf("%s/%s", "", r.FormValue("empty")))
+	os.Open(fmt.Sprintf("%[2]s/%[1]s", dir, r.FormValue("order")))
+	os.Open(fmt.Sprintf("%*s/%s", 10, r.FormValue("width"), "file.txt"))
 	os.Open(filepath.Join(dir, filepath.Base(r.FormValue("base"))))
 	os.Open(filepath.Join(dir, filepath.Join("/", r.FormValue("cleaned"))))
 	os.Open(filepath.Join(dir, filepath.Clean("/"+r.FormValue("clean"))))

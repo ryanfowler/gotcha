@@ -89,8 +89,8 @@ func textInFolder(v ssa.Value, depth int) *ssa.Call {
 			if source := textInFolder(args[0], depth+1); source != nil {
 				return source
 			}
-			if first, ok := stringConst(args[0]); ok && (first == "" || first == "/") {
-				return nil // filepath.Join("/", name) removes each ../ at the start of the name
+			for len(args) > 1 && isRoot(args[0]) {
+				args = args[1:] // filepath.Join("/", name) removes each ../ at the start of the name
 			}
 			for _, arg := range args[1:] {
 				if source := pathFlow.source(arg, depth+1); source != nil && !cleansStart(arg) {
@@ -99,6 +99,9 @@ func textInFolder(v ssa.Value, depth int) *ssa.Call {
 			}
 		case name == "fmt.Sprintf":
 			format, _ := stringConst(args[0])
+			if strings.ContainsAny(format, "[*") || strings.HasPrefix(format, "%s/") && len(args) > 1 && isRoot(args[1]) {
+				return nil // a different order of the arguments, or a path without a folder
+			}
 			verb := 0
 			for _, at := range verbs.FindAllStringIndex(format, -1) {
 				if format[at[1]-1] == '%' {
@@ -116,6 +119,12 @@ func textInFolder(v ssa.Value, depth int) *ssa.Call {
 		}
 	}
 	return nil
+}
+
+// isRoot reports whether v is a constant path that does not name a folder.
+func isRoot(v ssa.Value) bool {
+	text, ok := stringConst(engine.Origin(v))
+	return ok && (text == "" || text == "/")
 }
 
 // cleansStart reports whether v is a path that filepath.Join made from the root, so that it has no ../ at its start.

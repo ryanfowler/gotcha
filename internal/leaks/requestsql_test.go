@@ -136,6 +136,7 @@ func Good(ctx context.Context, sqlDB *sql.DB, db *gorm.DB, c *gin.Context, r *ht
 	}
 	db.Order(key)
 	db.Order("name " + map[string]string{"up": "ASC"}[c.Query("way")])
+	sqlDB.Query(strings.TrimPrefix("SELECT 1 FROM users", c.Query("prefix")))
 	db.Order(strings.ReplaceAll(c.Query("replaced"), ";", ""))
 }
 `,
