@@ -12,6 +12,8 @@ import (
 
 var (
 	makesBuffer = regexp.MustCompile(`^bufio\.New(Reader|ReaderSize|Scanner)$`)
+	// printsQuestion matches the functions that can print a text without the end of the line.
+	printsQuestion = regexp.MustCompile(`^fmt\.F?[Pp]rintf?$`)
 	// readsPart matches the methods that read only a part of the data.
 	readsPart = regexp.MustCompile(`^(ReadString|ReadBytes|ReadSlice|ReadLine|ReadRune|ReadByte|Scan)$`)
 )
@@ -37,7 +39,7 @@ func (c *checker) checkLostBuffers() {
 					continue
 				}
 				source := madeFrom(made.Call.Args[0])
-				if !isSameIn(source, made) || usedInLoop(source, made) {
+				if !isSameIn(source, made) || usedInLoop(source, made) || isPrompt(source, made) {
 					continue
 				}
 				if read := onlyReadsPart(made); read != nil {
@@ -121,6 +123,24 @@ func usedInLoop(source ssa.Value, made *ssa.Call) bool {
 				return true
 			}
 			return call.Common().IsInvoke() && (same(call.Common().Value) || isCommandInput(call.Common().Value)) || slices.ContainsFunc(call.Common().Args, same)
+		})
+	})
+}
+
+// isPrompt reports whether the loop asks a question on the terminal before it reads the standard input. A terminal gives
+// one line for each read, so the buffer has no more data.
+func isPrompt(source ssa.Value, made *ssa.Call) bool {
+	load, ok := source.(*ssa.UnOp)
+	if !ok {
+		return false
+	}
+	if input, ok := load.X.(*ssa.Global); !ok || input.String() != "os.Stdin" {
+		return false
+	}
+	return slices.ContainsFunc(made.Parent().Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			call, ok := instr.(*ssa.Call)
+			return ok && calleeOf(&call.Call) != nil && printsQuestion.MatchString(calleeOf(&call.Call).FullName()) && engine.Reaches(call, made, never, nil) && engine.Reaches(made, call, never, nil)
 		})
 	})
 }

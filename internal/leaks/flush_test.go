@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/csv"
+	"encoding/xml"
 	"fmt"
 	"image"
 	"image/jpeg"
@@ -260,6 +261,17 @@ func GoodPart(data []byte, send func([]byte)) {
 	send(buf.Bytes())
 }
 
+// GoodEncoder has an encoder that uses the bufio.Writer itself, and flushes it.
+func GoodEncoder(v any) string {
+	var buf bytes.Buffer
+	w := bufio.NewWriter(&buf)
+	w.WriteString(xml.Header)
+	if err := xml.NewEncoder(w).Encode(v); err != nil {
+		return ""
+	}
+	return buf.String()
+}
+
 func BadBoundary() ([]byte, string) {
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
@@ -309,6 +321,14 @@ func BadSetting(f *os.File, rows [][]string) {
 	w.Comma = ';'
 	for _, row := range rows {
 		w.Write(row)
+	}
+}
+
+// GoodForever fills the buffer again and again, so each line leaves it.
+func GoodForever(line string) {
+	w := bufio.NewWriter(os.Stdout)
+	for {
+		w.WriteString(line)
 	}
 }
 

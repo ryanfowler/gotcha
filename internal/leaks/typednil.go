@@ -2,6 +2,7 @@ package leaks
 
 import (
 	"fmt"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"reflect"
@@ -156,7 +157,7 @@ func (n nilErrors) source(v ssa.Value, at ssa.Instruction, seen map[ssa.Value]bo
 		return n.source(x.X, at, seen)
 	case *ssa.Phi:
 		seen[v] = true
-		if addsEachPart(x) {
+		if n.addsEachPart(x) {
 			return nil
 		}
 		for i, edge := range x.Edges {
@@ -208,24 +209,16 @@ func (n nilErrors) calls(call *ssa.Call) bool {
 	})
 }
 
-// addsEachPart reports whether v is a list to which each iteration of a loop over an error adds an
-// element. Such an error has at least one part, so the list is not nil after the loop:
+// addsEachPart reports whether each iteration of a loop gives v a value that is not nil, and the loop has at least one
+// iteration, so v is not nil after the loop:
 //
 //	for _, part := range err.(validator.ValidationErrors) {
 //		list = append(list, convert(part))
 //	}
-func addsEachPart(v *ssa.Phi) bool {
+func (n nilErrors) addsEachPart(v *ssa.Phi) bool {
 	header := v.Block()
 	branch, ok := header.Instrs[len(header.Instrs)-1].(*ssa.If)
-	if !ok {
-		return false
-	}
-	compare, ok := branch.Cond.(*ssa.BinOp)
-	if !ok || compare.Op != token.LSS {
-		return false
-	}
-	length, ok := compare.Y.(*ssa.Call)
-	if !ok || !isBuiltin(&length.Call, "len") || !isErrorPointer(length.Call.Args[0].Type()) {
+	if !ok || !hasIteration(branch) {
 		return false
 	}
 	loop := false
@@ -235,11 +228,59 @@ func addsEachPart(v *ssa.Phi) bool {
 		}
 		loop = true
 		call, ok := edge.(*ssa.Call)
-		if !ok || !isBuiltin(&call.Call, "append") || call.Call.Args[0] != v || isNilConst(call.Call.Args[1]) {
+		if !ok {
+			return false
+		}
+		if isBuiltin(&call.Call, "append") {
+			if call.Call.Args[0] != v || isNilConst(call.Call.Args[1]) {
+				return false
+			}
+		} else if n.calls(call) {
 			return false
 		}
 	}
 	return loop
+}
+
+// hasIteration reports whether the loop of the branch has at least one iteration. It has one for the parts of an error, or
+// if the code runs the loop only for a list or a map with elements.
+func hasIteration(loop *ssa.If) bool {
+	if compare, ok := loop.Cond.(*ssa.BinOp); ok && compare.Op == token.LSS {
+		if length, ok := compare.Y.(*ssa.Call); ok && isBuiltin(&length.Call, "len") {
+			list := length.Call.Args[0]
+			if isErrorPointer(list.Type()) {
+				return true
+			}
+			if load, ok := list.(*ssa.UnOp); ok {
+				if field, ok := load.X.(*ssa.FieldAddr); ok && isErrorPointer(field.X.Type()) {
+					return true
+				}
+			}
+		}
+	}
+	found := false
+	engine.Conditions(loop, func(branch *ssa.If, holds bool) {
+		compare, ok := branch.Cond.(*ssa.BinOp)
+		if !ok {
+			return
+		}
+		length, limit := compare.X, compare.Y
+		if _, ok := length.(*ssa.Const); ok {
+			length, limit = limit, length
+		}
+		call, ok := length.(*ssa.Call)
+		k, ok2 := limit.(*ssa.Const)
+		if !ok || !ok2 || !isBuiltin(&call.Call, "len") || k.Value == nil {
+			return
+		}
+		x, y := constant.MakeInt64(0), k.Value
+		if length == compare.Y {
+			x, y = y, x
+		}
+		// The condition shows that there is an element, if it has the opposite result for a length of 0.
+		found = found || constant.Compare(x, compare.Op, y) != holds
+	})
+	return found
 }
 
 // isUnexamined reports whether err is the error of a call that can succeed, and no condition

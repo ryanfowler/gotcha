@@ -64,7 +64,7 @@ func (c *checker) checkFlushes() {
 					continue
 				}
 				if w.buffer == nil {
-					if !w.isEnded() && len(w.writes) > 0 {
+					if !w.isEnded() && w.writesLast() {
 						c.reportNeverEnded(fn, w)
 					}
 				} else if !w.boundary || w.deferred != nil {
@@ -199,7 +199,7 @@ func (w *bufferedWriter) trace(writer ssa.Value, depth int) bool {
 					if w.copiesDirectly(x.Common()) {
 						continue
 					}
-					if w.buffer == nil && !w.canOnlyWrite(x.Common()) {
+					if !w.canOnlyWrite(x.Common()) {
 						return false
 					}
 					if callee, i := x.Common().StaticCallee(), slices.Index(x.Common().Args, v); callee != nil && i >= 0 && i < len(callee.Params) && len(callee.Blocks) > 0 {
@@ -268,7 +268,7 @@ func (w *bufferedWriter) copiesDirectly(call *ssa.CallCommon) bool {
 var neverFlushes = regexp.MustCompile(`^(fmt\.Fprint(f|ln)?|io\.(WriteString|Copy|CopyN|CopyBuffer)|encoding/binary\.Write|encoding/json\.NewEncoder|compress/(flate|gzip|zlib)\.NewWriter(Level)?|archive/tar\.NewWriter|\(\*(text|html)/template\.Template\)\.Execute(Template)?)$`)
 
 // canOnlyWrite reports whether a function that gets a bufio.Writer as an interface cannot flush it. For example,
-// jpeg.Encode and csv.NewWriter use the bufio.Writer itself, and flush it.
+// jpeg.Encode, csv.NewWriter, and xml.NewEncoder use the bufio.Writer itself, and flush it.
 func (w *bufferedWriter) canOnlyWrite(call *ssa.CallCommon) bool {
 	if calleeOf(&w.made.Call).Pkg().Path() != "bufio" {
 		return true
@@ -356,6 +356,17 @@ func (w *bufferedWriter) reads(instr ssa.Instruction, buffer ssa.Value) bool {
 		return on != nil && isBuffer(on) && (name == "Bytes" || name == "String" || name == "WriteTo")
 	}
 	return false
+}
+
+// writesLast reports whether the function can return after a write. If the writes are in a loop without an end, each part
+// of the data leaves the writer when more data comes.
+func (w *bufferedWriter) writesLast() bool {
+	return slices.ContainsFunc(w.writes, func(write ssa.Instruction) bool {
+		return anyInstr(write.Parent(), func(instr ssa.Instruction) bool {
+			_, returns := instr.(*ssa.Return)
+			return returns && instr.Block() != write.Parent().Recover && engine.Reaches(write, instr, never, nil)
+		})
+	})
 }
 
 func (c *checker) reportNeverEnded(fn *ssa.Function, w *bufferedWriter) {

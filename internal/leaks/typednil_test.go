@@ -272,6 +272,18 @@ func Check(code int) *Error {
 }
 
 func New(code int) *Error { return &Error{code} }
+
+type List struct{ Errors []error }
+
+func (l *List) Error() string { return "" }
+
+func Append(l *List, errs ...error) *List {
+	if l == nil {
+		l = new(List)
+	}
+	l.Errors = append(l.Errors, errs...)
+	return l
+}
 `,
 		"p/p.go": `package p
 
@@ -285,6 +297,59 @@ func Good(code int) error { return errs.New(code) }
 
 // GoodCode gives a code for which the function never gives nil.
 func GoodCode() error { return errs.Check(404) }
+
+func BadList(all []error) error {
+	var list *errs.List
+	for _, err := range all {
+		list = errs.Append(list, err)
+	}
+	return list // want "the variable can be nil"
+}
+
+func GoodList(all map[string]error) error {
+	if len(all) == 0 {
+		return nil
+	}
+	var names []string
+	for name := range all {
+		names = append(names, name)
+	}
+	var list *errs.List
+	for _, name := range names {
+		list = errs.Append(list, all[name])
+	}
+	return list
+}
+
+func GoodLength(all []error) error {
+	var list *errs.List
+	if 1 <= len(all) {
+		for _, err := range all {
+			list = errs.Append(list, err)
+		}
+		return list
+	}
+	return nil
+}
+
+func BadLength(all []error) error {
+	if len(all) > 10 {
+		return nil
+	}
+	var list *errs.List
+	for _, err := range all {
+		list = errs.Append(list, err)
+	}
+	return list // want "the variable can be nil"
+}
+
+func GoodParts(first *errs.List) error {
+	var list *errs.List
+	for _, err := range first.Errors {
+		list = errs.Append(list, err)
+	}
+	return list
+}
 
 func BadCode() error {
 	return errs.Check(200) // want "Check can return nil"

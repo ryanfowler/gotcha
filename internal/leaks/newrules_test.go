@@ -226,6 +226,33 @@ func (g goodEmbedded) MarshalJSON() ([]byte, error) {
 	}{plain(g), 1})
 }
 
+type flagged struct{ Done bool }
+
+func (f *flagged) MarshalJSON() ([]byte, error) {
+	if f.Done {
+		return []byte("1"), nil
+	}
+	f.Done = true
+	return json.Marshal(f)
+}
+
+type renamed struct{ A int }
+
+func (r *renamed) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
+	if start.Name.Local == "old" {
+		start.Name.Local = "new"
+		return e.EncodeElement(r, start)
+	}
+	return nil
+}
+
+type attributed struct{ A int }
+
+func (a *attributed) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
+	start.Attr = append(start.Attr, xml.Attr{})
+	return e.EncodeElement(a, start) // want "MarshalXML for this value"
+}
+
 type tree struct {
 	Next *tree
 	Leaf bool
@@ -336,6 +363,15 @@ func BadInput() {
 		in.Scan()
 		if in.Text() == "quit" {
 			return
+		}
+	}
+}
+
+func GoodPrompt() string {
+	for {
+		fmt.Print("name: ")
+		if name, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil || name != "\n" {
+			return name
 		}
 	}
 }
@@ -470,6 +506,7 @@ func (c *Client) HGetAll(string) *Cmd { return &Cmd{} }
 import (
 	"database/sql"
 	"errors"
+	"net/http"
 
 	"github.com/go-redis/redis/v8"
 	"gorm.io/gorm"
@@ -478,7 +515,7 @@ import (
 func Bad(db *sql.DB) (bool, error) {
 	rows, err := db.Query("SELECT 1")
 	if err == sql.ErrNoRows { // want "which gives no error if there is no entry"
-		return false, nil
+		return false, errors.New("unknown user")
 	}
 	if err != nil {
 		return false, err
@@ -487,35 +524,89 @@ func Bad(db *sql.DB) (bool, error) {
 	return rows.Next(), rows.Err()
 }
 
-func BadIs(db *sql.DB) bool {
+func BadIs(db *sql.DB) error {
 	_, err := db.Exec("DELETE FROM users")
-	return errors.Is(err, sql.ErrNoRows) // want "this check for sql.ErrNoRows always has the same result"
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) { // want "this check for sql.ErrNoRows never finds a missing entry"
+			return err
+		}
+		return errors.New("no such user")
+	}
+	return nil
 }
 
-func BadGorm(db *gorm.DB, users *[]string) bool {
+func BadReply(w http.ResponseWriter, db *gorm.DB, users *[]string) {
 	err := db.Where("id = ?", 1).Find(users).Error
-	return errors.Is(err, gorm.ErrRecordNotFound) // want "the error comes from Find"
+	if errors.Is(err, gorm.ErrRecordNotFound) { // want "the error comes from Find"
+		http.Error(w, "missing", 404)
+	}
 }
 
-func BadRedis(c *redis.Client) bool {
+func BadRedis(c *redis.Client) error {
 	_, err := c.HGetAll("a").Result()
-	return err == redis.Nil // want "the error comes from HGetAll"
+	if err == redis.Nil { // want "the error comes from HGetAll"
+		return err
+	}
+	return nil
+}
+
+// GoodUseless has a useless comparison, but the result is right.
+func GoodUseless(db *sql.DB) error {
+	rows, err := db.Query("SELECT 1")
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	return rows.Close()
+}
+
+func reply(status int) error { return nil }
+
+func GoodEmptyReply(db *sql.DB) error {
+	if _, err := db.Query("SELECT 1"); err == sql.ErrNoRows {
+		return reply(200)
+	}
+	return nil
+}
+
+func GoodEmpty(db *sql.DB) ([]string, error) {
+	rows, err := db.Query("SELECT 1")
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return nil, rows.Close()
 }
 
 func Good(db *sql.DB, name *string) bool {
-	return db.QueryRow("SELECT 1").Scan(name) == sql.ErrNoRows
+	if db.QueryRow("SELECT 1").Scan(name) == sql.ErrNoRows {
+		println("not found")
+	}
+	return true
 }
 
 func GoodGorm(db *gorm.DB, user *string) bool {
-	return errors.Is(db.First(user).Error, gorm.ErrRecordNotFound)
+	if errors.Is(db.First(user).Error, gorm.ErrRecordNotFound) {
+		println("not found")
+	}
+	return true
 }
 
 func GoodChain(db *gorm.DB, user *string) bool {
 	err := db.First(user).Where("a = 1").Updates(user).Error // Updates keeps the error of First
-	return errors.Is(err, gorm.ErrRecordNotFound)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		println("not found")
+	}
+	return true
 }
 
-func GoodRedis(c *redis.Client) bool { return c.Get("a").Err() == redis.Nil }
+func GoodRedis(c *redis.Client) bool {
+	if c.Get("a").Err() == redis.Nil {
+		println("not found")
+	}
+	return true
+}
 
 func GoodBoth(db *sql.DB, one bool, name *string) bool {
 	var err error
@@ -524,7 +615,10 @@ func GoodBoth(db *sql.DB, one bool, name *string) bool {
 	} else {
 		_, err = db.Exec("DELETE FROM users")
 	}
-	return err == sql.ErrNoRows
+	if err == sql.ErrNoRows {
+		println("not found")
+	}
+	return true
 }
 `,
 	})

@@ -23,8 +23,8 @@ code near zero.
   `index-past-check`, `append-after-zeros`, `closed-result`,
   `unchecked-walk-error`, `nil-result-use`, `fresh-error-compare`, `swapped-arguments`, `busy-wait`,
   `decimal-file-mode`, `wait-before-receive`, `transport-per-call`, `lost-fraction`,
-  `unhashed-data`, `copy-to-empty`, `failed-retry`, `useless-recover`, and
-  `unparsed-flag` also run by default. The other
+  `unhashed-data`, `copy-to-empty`, `failed-retry`, `useless-recover`,
+  `unparsed-flag`, and `endless-marshal` also run by default. The other
   opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
@@ -765,7 +765,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Fifty more rules now also run by default:
+Fifty-one more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -1011,6 +1011,9 @@ Fifty more rules now also run by default:
   gets the default value. On unseen projects it has 104 findings in 41 projects, and none is in correct code. Examples
   are kyma, flashbots, and av of ausocean. moby has 2 findings, both real. The first version also reported the body of a
   loop over a function (VictoriaMetrics). This pattern got a correction.
+- `endless-marshal`: a method such as `MarshalJSON` gives its own receiver to the encoder again, until the stack
+  overflows. On unseen projects it has 96 findings in 26 projects, and none is in correct code. 7 of the projects are
+  copies of one program. Examples are mender-server, phishingclub, and openweathermap.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
   search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
@@ -1112,7 +1115,9 @@ Fifty more rules now also run by default:
   itself (suno2api-go), and a function such as `closeq(w)` that gets any value (resty).
 
   The rule now also finds a writer for a file, a connection, or a different writer that no code flushes or closes. The
-  reviewed projects have no finding of this pattern.
+  reviewed projects have no finding of this pattern. A scan of more unseen projects found two more wrong patterns:
+  `xml.NewEncoder` uses a `bufio.Writer` directly and flushes it (miniflux), and a loop without an end fills the buffer
+  again and again (no of luisnquin). Both patterns got a correction.
 - `drained-reader`: code reads a stream again after its end, as in `json.NewDecoder(r.Body).Decode(&x)`
   and then `io.ReadAll(r.Body)`. A code search gave about 85 real defects in 46 projects. In most of them, the
   code reads the body again after a failed decode, and its message or its result then has no body
@@ -1208,11 +1213,10 @@ These rules of this work are opt-in:
   projects it has 2 findings that are real defects (cloudsword, admiral). 2 findings in oneshot
   were in correct code, and the pattern got a correction. A loop that stops at the end of the data (WeatherInfos) was also correct code. The
   rule no longer reports an error from a function that reads the next part of some data.
-- `endless-marshal`: a method such as `MarshalJSON` gives its own receiver to the encoder again, until the stack
-  overflows. The reviewed projects have no finding.
 - `lost-buffer`: a loop makes a new `bufio.Reader` for each read of one stream, and loses the data in the old buffer.
-  The first version also reported a loop that sends one line to a command and reads one answer (etcd). This pattern got
-  a correction.
+  The first version also reported a loop that sends one line to a command and reads one answer (etcd). On 90 unseen
+  projects it had 32 findings in 26 projects, and almost all were questions on a terminal, which gives one line for each
+  read. Both patterns got a correction, so the rule now has few findings.
 - `impossible-not-found`: code compares an error with `sql.ErrNoRows` or a similar value after a call that never gives
   this error, for example `db.Query` or `Find` of gorm. The branch for a missing record then never runs. The reviewed
   projects have no finding.

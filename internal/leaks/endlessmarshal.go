@@ -42,7 +42,7 @@ func (c *checker) checkEndlessMarshals() {
 					if value, ok := arg.(*ssa.MakeInterface); ok && encodesAgain(value.X, fn) {
 						c.emit(fn, report.RuleEndlessMarshal, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
 							fn.Name()+" calls itself without end",
-							"the encoder calls "+fn.Name()+" for this value, and this method gives it the same value again, until the stack overflows; convert the receiver to a type without methods, as in type plain T",
+							"the package calls "+fn.Name()+" for this value, and this method gives it the same value again, until the stack overflows; convert the receiver to a type without methods, as in type plain T",
 							[]report.Evidence{{Pos: call.Pos(), Label: "this calls " + fn.Name() + " again", Kind: report.StepConflict}})
 						break
 					}
@@ -65,7 +65,13 @@ func runsEncoder(call *ssa.Call, fn *ssa.Function, encoder *regexp.Regexp) bool 
 	if fn.Name() == "UnmarshalJSON" || fn.Name() == "UnmarshalBSON" || fn.Name() == "UnmarshalYAML" {
 		return len(fn.Params) > 1 && engine.Origin(call.Call.Args[0]) == fn.Params[1]
 	}
-	return true
+	return !slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
+		if load, ok := arg.(*ssa.UnOp); ok {
+			arg = load.X
+		}
+		element, ok := arg.(*ssa.Alloc)
+		return ok && typeName(element.Type()) == "encoding/xml.StartElement" && changesName(element)
+	})
 }
 
 // encodesAgain reports whether the encoder calls the method fn again for v: the type of v has this method, and v is the
@@ -81,21 +87,19 @@ func encodesAgain(v ssa.Value, fn *ssa.Function) bool {
 // hasReceiver reports whether v is the receiver, an unchanged copy of it, or a new structure with an embedded receiver.
 func hasReceiver(v ssa.Value, receiver *ssa.Parameter, seen map[ssa.Value]bool) bool {
 	v = engine.Origin(v)
-	if v == receiver {
-		return true
-	}
-	if load, ok := v.(*ssa.UnOp); ok {
+	if load, ok := v.(*ssa.UnOp); ok && v != receiver {
 		v = engine.Origin(load.X)
-		if v == receiver {
-			return true
-		}
+	}
+	if v == receiver {
+		_, isPointer := receiver.Type().Underlying().(*types.Pointer)
+		return !isPointer || !isChanged(receiver)
 	}
 	variable, ok := v.(*ssa.Alloc)
 	if !ok || seen[variable] {
 		return false
 	}
 	seen[variable] = true
-	copied, embedded, changed := false, false, false
+	copied, embedded := false, false
 	for _, ref := range *variable.Referrers() {
 		switch x := ref.(type) {
 		case *ssa.Store:
@@ -103,23 +107,50 @@ func hasReceiver(v ssa.Value, receiver *ssa.Parameter, seen map[ssa.Value]bool) 
 				return false
 			}
 			copied = true
-		case ssa.CallInstruction:
-			changed = true // for example, a method with a pointer receiver
 		case *ssa.FieldAddr:
 			field, ok := engine.FieldVar(x)
-			for _, ref := range *x.Referrers() {
-				if load, isLoad := ref.(*ssa.UnOp); isLoad && changesElement(load) {
-					changed = true
-				}
-				if store, isStore := ref.(*ssa.Store); isStore && store.Addr == x {
-					changed = true
-					embedded = embedded || ok && field.Embedded() && hasReceiver(store.Val, receiver, seen)
-				}
-			}
+			embedded = embedded || ok && field.Embedded() && slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool {
+				store, ok := ref.(*ssa.Store)
+				return ok && store.Addr == x && hasReceiver(store.Val, receiver, seen)
+			})
 		}
 	}
-	// If the code changes a field of the copy, the next call of the method can be different.
-	return copied && !changed || !copied && embedded
+	return copied && !isChanged(variable) || !copied && embedded
+}
+
+// isChanged reports whether the function can change a field of the structure behind pointer. The next call of the method
+// can then be different, for example because a flag is set.
+func isChanged(pointer ssa.Value) bool {
+	return slices.ContainsFunc(*pointer.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case ssa.CallInstruction:
+			return true // for example, a method with a pointer receiver
+		case *ssa.FieldAddr:
+			return isChanged(x) || slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool {
+				if load, ok := ref.(*ssa.UnOp); ok {
+					return changesElement(load)
+				}
+				store, ok := ref.(*ssa.Store)
+				return ok && store.Addr == x
+			})
+		}
+		return false
+	})
+}
+
+// changesName reports whether the method gives a different name to the XML element. The next call can then be different.
+func changesName(element *ssa.Alloc) bool {
+	return slices.ContainsFunc(*element.Referrers(), func(ref ssa.Instruction) bool {
+		addr, ok := ref.(*ssa.FieldAddr)
+		if !ok {
+			return false
+		}
+		field, ok := engine.FieldVar(addr)
+		return ok && field.Name() == "Name" && (isChanged(addr) || slices.ContainsFunc(*addr.Referrers(), func(ref ssa.Instruction) bool {
+			store, ok := ref.(*ssa.Store)
+			return ok && store.Addr == addr
+		}))
+	})
 }
 
 // changesElement reports whether the function stores to an element of the slice or the map list.
