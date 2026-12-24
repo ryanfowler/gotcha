@@ -1123,9 +1123,18 @@ These rules of this work are opt-in:
   were in correct code, and the pattern got a correction. A loop that stops at the end of the data (WeatherInfos) was also correct code. The
   rule no longer reports an error from a function that reads the next part of some data.
 - `transport-per-call`: a function makes an `http.Transport` for its own requests, without a limit
-  for the idle connections. The corpus has 9 findings. 5 are real defects, for example in the
-  `upnp` package of syncthing. 4 are in code that sends only a few requests before the program ends.
-  Thus the rule stays opt-in.
+  for the idle connections. The first version reported each such function. Many of them send only a few
+  requests before the program ends. The rule now needs a loop or a request handler that leads to the
+  function. It also ignores a request with `Close: true` (tyk), a response whose body the code closes
+  but does not read, and a loop with a small constant number of iterations. The corpus had 9 findings, and 4 of them
+  were in correct code. It now has 3, and all are real defects. In 25 other projects, the findings
+  went from 67 to 20.
+- `closed-result`: a function returns a file, a connection, or a reader of it, and a deferred call closes this
+  object. The corpus has no finding.
+- `fresh-error-compare`: a comparison with a new error, such as `err == errors.New("not found")`, is
+  always false. The corpus has no finding.
+- `range-variable-change`: a change of the variable of a `range` loop that no code reads. For example, `i++`
+  does not skip the next element. The corpus has no finding.
 - `busy-wait`: a loop waits for a different goroutine and does not pause, for example because
   the `default` case of a `select` statement is empty. On about 270 projects of the earlier first
   runs, it has 7 findings in 3 projects, and all are real defects: 5 in murex, and 1 each in lark
@@ -1189,7 +1198,7 @@ The rules without a line in the table have no finding there.
 | `write-through-shallow-copy` | 0 | 0 |
 | `append-to-package-slice` | 0 | 0 |
 | `lost-map-entry` | 1 | 1 |
-| `transport-per-call` | 9 | 5 |
+| `transport-per-call` | 3 | 3 |
 
 The counts are of distinct ledger entries. Thus about 2 of 3 of these findings are
 in correct code. This is the reason that a default run needs support.

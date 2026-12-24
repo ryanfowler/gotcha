@@ -248,21 +248,6 @@
         "why": "The loop polls the URL each 10 seconds, and each poll makes a new transport. Each connection stays until the server closes it."
       },
       {
-        "rule": "transport-per-call",
-        "file": "test/utils/localupcluster/localupcluster.go",
-        "symbol": "(*Cluster).checkEndpoint",
-        "code": "client := &http.Client{Transport: &http.Transport{TLSClientConfig: tlsConfig}}",
-        "why": "Eventually calls the function each second until the endpoint is healthy. Each call that gets a response leaves a connection."
-      },
-      {
-        "rule": "transport-per-call",
-        "file": "test/utils/image/manifest.go",
-        "symbol": "readFromURL",
-        "code": "httpTransport := new(http.Transport)",
-        "wrong": true,
-        "why": "The program reads the list of images only one time, at the start."
-      },
-      {
         "rule": "append-after-zeros",
         "file": "pkg/apis/storage/validation/validation.go",
         "symbol": "validateAllowedTopologies",
@@ -677,21 +662,6 @@
         "symbol": "(*deviceDownloadState).Update:t.folders",
         "code": "t.folders[folder] = f",
         "why": "Update looks for the folder under RLock (line 119-121) and stores a new object under Lock (line 127-129) without a second lookup. A device can have more than one connection, and each has its own goroutine. Two first updates of one folder each store an object, and f.Update changes the object that is no longer in the map."
-      },
-      {
-        "rule": "transport-per-call",
-        "file": "cmd/syncthing/main.go",
-        "symbol": "makeRestCall",
-        "code": "tr := &http.Transport{",
-        "wrong": true,
-        "why": "The command line tool sends one request, and then it ends."
-      },
-      {
-        "rule": "transport-per-call",
-        "file": "lib/upnp/upnp.go",
-        "symbol": "soapRequestWithIP",
-        "code": "transport := &http.Transport{",
-        "why": "The service sends SOAP requests to the router again and again. Each request leaves a connection with two goroutines until the router closes it."
       }
     ]
   },
@@ -840,22 +810,6 @@
         "symbol": "qnapAuthnFinish",
         "code": "tr := &http.Transport{",
         "why": "The web client does this for each request that it must authenticate. Each one leaves a connection to the QNAP server."
-      },
-      {
-        "rule": "transport-per-call",
-        "file": "cmd/fbstatus/fbstatus.go",
-        "symbol": "startBreakglass",
-        "code": "Transport: &http.Transport{",
-        "wrong": true,
-        "why": "The program calls the function one time after the start."
-      },
-      {
-        "rule": "transport-per-call",
-        "file": "cmd/k8s-operator/e2e/setup.go",
-        "symbol": "pebbleGet",
-        "code": "Transport: &http.Transport{",
-        "wrong": true,
-        "why": "The setup of the end-to-end test calls the function only a few times."
       },
       {
         "rule": "transport-per-call",
