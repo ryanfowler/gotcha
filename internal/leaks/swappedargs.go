@@ -2,6 +2,7 @@ package leaks
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -10,10 +11,10 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// textPairs are the functions with two text arguments that code can exchange, with the names of the first and the
+// argumentPairs are the functions with two arguments that code can exchange, with the names of the first and the
 // second argument. Usually the kind of a constant argument shows the order. The names of the variables show the order
 // for a hash and a password.
-var textPairs = map[string][2]string{
+var argumentPairs = map[string][2]string{
 	"strings.Split":       {"text", "separator"},
 	"strings.SplitN":      {"text", "separator"},
 	"strings.SplitAfter":  {"text", "separator"},
@@ -27,9 +28,13 @@ var textPairs = map[string][2]string{
 	"path.Match":          {"pattern", "name"},
 
 	"golang.org/x/crypto/bcrypt.CompareHashAndPassword": {"hash", "password"},
+
+	// These two are the arguments after the text.
+	"strconv.ParseInt":  {"base", "number of bits"},
+	"strconv.ParseUint": {"base", "number of bits"},
 }
 
-// checkSwappedArguments reports a call whose two text arguments have the wrong order:
+// checkSwappedArguments reports a call whose two arguments have the wrong order:
 //
 //	parts := strings.Split(",", list) // must be strings.Split(list, ",")
 func (c *checker) checkSwappedArguments() {
@@ -47,15 +52,19 @@ func (c *checker) checkSwappedArguments() {
 				if callee == nil || len(call.Call.Args) < 2 {
 					continue
 				}
-				names, ok := textPairs[callee.FullName()]
-				if !ok || !isSwapped(callee.FullName(), call.Call.Args[0], call.Call.Args[1]) {
+				names, ok := argumentPairs[callee.FullName()]
+				pair := call.Call.Args[len(call.Call.Args)-2:]
+				if callee.FullName() == "strings.SplitN" {
+					pair = call.Call.Args
+				}
+				if !ok || !isSwapped(callee.FullName(), pair[0], pair[1]) {
 					continue
 				}
 				c.emit(fn, report.RuleSwappedArguments, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
 					"the arguments of "+callee.Name()+" have the wrong order",
 					callee.FullName()+" expects first the "+names[0]+" and then the "+names[1]+
 						", but this call gives them in the opposite order; exchange the two arguments",
-					[]report.Evidence{{Pos: call.Pos(), Label: "the first argument is the " + names[1] + ", and the second one is the " + names[0], Kind: report.StepConflict}})
+					[]report.Evidence{{Pos: call.Pos(), Label: "this call gives first the " + names[1] + " and then the " + names[0], Kind: report.StepConflict}})
 			}
 		}
 	}
@@ -89,6 +98,10 @@ func isSwapped(name string, first, second ssa.Value) bool {
 		return !firstConst && secondConst && globText.MatchString(b)
 	case "golang.org/x/crypto/bcrypt.CompareHashAndPassword":
 		return isPasswordThenHash(beforeConversion(first), beforeConversion(second))
+	case "strconv.ParseInt", "strconv.ParseUint":
+		base, _ := intConstVal(first)
+		bits, _ := intConstVal(second)
+		return bits == 10 && slices.Contains([]int64{8, 16, 32, 64}, base)
 	case "time.Parse":
 		return !firstConst && secondConst && layoutText.MatchString(b)
 	}
