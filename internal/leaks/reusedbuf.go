@@ -59,7 +59,7 @@ func (c *checker) checkReusedBuffer(fn *ssa.Function, read *ssa.Call) {
 	next := func(instr ssa.Instruction) bool { return instr == read }
 	switch name := callee.FullName(); {
 	case givesBuffer.MatchString(name) && len(read.Call.Args) > 0:
-		reader := origin(read.Call.Args[0])
+		reader := engine.Origin(read.Call.Args[0])
 		birth, _ = reader.(ssa.Instruction)
 		parts = []ssa.Value{read}
 		if callee.Signature().Results().Len() > 1 {
@@ -71,7 +71,7 @@ func (c *checker) checkReusedBuffer(fn *ssa.Function, read *ssa.Call) {
 				return false
 			}
 			method := calleeOf(&call.Call)
-			return method != nil && changesBuffer.MatchString(method.FullName()) && origin(call.Call.Args[0]) == reader
+			return method != nil && changesBuffer.MatchString(method.FullName()) && engine.Origin(call.Call.Args[0]) == reader
 		}
 	case fillsArgument.MatchString(name):
 		buffer := bufferOf(&read.Call)
@@ -107,14 +107,14 @@ func bufferOf(read *ssa.CallCommon) ssa.Value {
 	if i < 0 {
 		return nil
 	}
-	v := origin(args[i])
+	v := engine.Origin(args[i])
 	for range engine.MaxSteps {
 		switch x := v.(type) {
 		case *ssa.Slice:
 			if x.Low != nil && !isZero(x.Low) {
 				return nil
 			}
-			v = origin(x.X)
+			v = engine.Origin(x.X)
 			continue
 		case *ssa.MakeSlice, *ssa.Alloc:
 			return v

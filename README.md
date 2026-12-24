@@ -201,7 +201,7 @@ packages.
 | `closed-result` | `leaks` | A function that returns a file, a connection, or a reader of it, and closes it with a deferred call |
 | `fresh-error-compare` | `leaks` | A comparison such as `err == errors.New("not found")`, which gives the same result for each error |
 | `range-variable-change` (opt-in) | `leaks` | A change of the variable of a `range` loop that has no effect, such as `i++` to skip an element |
-| `swapped-arguments` (opt-in) | `leaks` | A call such as `strings.Split(",", text)` or `time.Parse(value, layout)` with its arguments in the wrong order |
+| `swapped-arguments` | `leaks` | A call such as `strings.Split(",", text)` or `time.Parse(value, layout)` with its arguments in the wrong order |
 | `reused-buffer` (opt-in) | `leaks` | A slice of a read buffer that a channel, a list, or a goroutine gets, while the next read changes the same buffer, as in `n, _ := conn.Read(buf); ch <- buf[:n]`. The method `Bytes` of a `bufio.Scanner` gives such a slice too |
 | `outside-transaction` | `leaks` | A write through the database while a transaction of the same database is open. The write stays after a rollback, and it can wait forever for a lock or a connection. The rule knows `database/sql`, sqlx, pgx, and gorm |
 | `defer-in-loop` | `leaks` | A `defer` statement inside an unbounded loop (`for {}`, `for range ch`, `for rows.Next()`, `for sc.Scan()`, or `for ctx.Err() == nil`) that accumulates deferred calls |

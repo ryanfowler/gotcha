@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 292 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 293 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -21,7 +21,7 @@ code near zero.
   `lost-deferred-error`, `overwritten-element`, `ended-context`, `deferred-nil-error`, `lost-field-write`, `trim-cutset`,
   `unitless-duration`, `lost-result`, `time-layout`, `random-misses-last`, `swapped-error-target`, `removal-in-loop`,
   `index-past-check`, `append-after-zeros`, `closed-result`,
-  `unchecked-walk-error`, `nil-result-use`, and `fresh-error-compare` also run by default. The other
+  `unchecked-walk-error`, `nil-result-use`, `fresh-error-compare`, and `swapped-arguments` also run by default. The other
   opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
@@ -35,7 +35,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 292 |
+| Default findings in the reviewed projects | 293 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -762,7 +762,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Thirty-nine more rules now also run by default:
+Forty more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -871,7 +871,8 @@ Thirty-nine more rules now also run by default:
   projects with a similar pattern, and the rule has 18 real defects in 6 of them. All are logs that the
   code never writes: `WithError` of logrus without a level, or an event of zerolog without `Msg`. Later runs
   gave 7 more real defects in 2 projects: infra does not write the errors of a commit to its log, and focalboard
-  drops conditions and a limit of its database queries, because a query of squirrel does not change. The first
+  drops conditions and a limit of its database queries, because a query of squirrel does not change. The rule also finds
+  a change of the map that `URL.Query` gives, which has no effect on the URL (a test helper of vault). The first
   version also reported code that only keeps imports in use, and a parameter that no code reads
   (noitastats). Both patterns got a correction, and also a method that changes an event which the code writes later
   (traefik), and a list that is only unused code (vault). The compiler or `go vet` finds most of the
@@ -936,6 +937,10 @@ Thirty-nine more rules now also run by default:
   the same result for each error. The corpus has no finding. On 100 candidate projects of a code search, the rule has 109
   findings in 52 projects. 107 are real defects: for example, a server gives the status 500 and not 404. 2 are in an
   experiment that prints the result of the comparison (go_noodling), and this pattern got a correction.
+- `swapped-arguments`: a call such as `strings.Split(",", text)` with its two text arguments in the
+  wrong order. The corpus has no finding. On 63 candidate projects of a code search, the rule has 22 real defects in more
+  than 20 projects, not including copies. For example, apm-server searches in an index with the name `,`, and gogrok
+  loses a header. 1 linter (go-critic) and its copies have examples of this defect on purpose.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
   search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
@@ -1143,12 +1148,13 @@ These rules of this work are opt-in:
   but does not read, and a loop with a small constant number of iterations. The corpus had 9 findings, and 4 of them
   were in correct code. It now has 3, and all are real defects. In 25 other projects, the findings
   went from 67 to 20.
+- `reused-buffer`: code sends a slice of a read buffer to a channel, adds it to a list, or gives it to a goroutine, and
+  then reads again into the same buffer. The method `Bytes` of a `bufio.Scanner` gives such a slice too. The corpus has 1
+  real defect: `TailFile` of moby keeps each line, but the scanner uses the memory again.
 - `range-variable-change`: a change of the variable of a `range` loop that no code reads. For example, `i++`
   does not skip the next element. The corpus has no finding. On 200 unseen projects, the first version had 2
   findings in caswaf, and both were in correct code: the called function changes the object behind the pointer. This
   pattern got a correction.
-- `swapped-arguments`: a call such as `strings.Split(",", text)` with its two text arguments in the
-  wrong order. The corpus has no finding.
 
 The twenty-first first run has about 250 new projects. `range-variable-change` has 3 findings in fizz, and all are real
 defects: `escapeIdentifier` never adds the quotes. `nil-result-use` has 8 real defects in 2 projects (tabi and

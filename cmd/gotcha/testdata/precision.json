@@ -2104,6 +2104,13 @@
         "symbol": "(*autoSeal).RecoveryConfig",
         "code": "if !d.RecoverySealConfigType().IsSameAs(conf.Type) {",
         "why": "an inner variable hides the old configuration, and the outer one stays nil"
+      },
+      {
+        "rule": "lost-result",
+        "file": "helper/testhelpers/mssql/mssqlhelper.go",
+        "symbol": "connectMSSQL",
+        "code": "u.Query().Add(\"Connection Timeout\", \"30\")",
+        "why": "the URL does not get the timeout, because Query gives a copy"
       }
     ]
   },

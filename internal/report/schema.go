@@ -454,7 +454,7 @@ var Rules = []RuleInfo{
 		"A range loop sets its variables again for each iteration. If the code changes such a variable, and does not read it again in the same iteration, the change has no effect. For example, i++ does not skip the next element, and a new value for the element does not change the slice. Use a for loop with a counter, or assign to the element of the slice.", OnRequest},
 	{RuleSwappedArguments, ModuleLeaks, SeverityError,
 		"Arguments in the wrong order",
-		"Functions such as strings.Split and strings.TrimPrefix expect the text first, and regexp.MatchString and time.Parse expect the pattern first. All these arguments are strings, so the compiler does not find a wrong order. The call then gives the constant back, never matches, or always fails. Exchange the two arguments.", OnRequest},
+		"Functions such as strings.Split and strings.TrimPrefix expect the text first, and regexp.MatchString and time.Parse expect the pattern first. All these arguments are strings, so the compiler does not find a wrong order. The call then gives the constant back, never matches, or always fails. Exchange the two arguments.", ByDefault},
 	{RuleReusedBuffer, ModuleLeaks, SeverityError,
 		"Next read changes a slice that other code keeps",
 		"The code sends a part of a read buffer to a channel, adds it to a list, or gives it to a goroutine, and then reads again into the same buffer. The slice shares its memory with the buffer, so the kept data changes. The method Bytes of a bufio.Scanner gives such a slice too. Copy the data first, for example with bytes.Clone, or make a new buffer for each read.", OnRequest},
