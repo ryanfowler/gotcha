@@ -1,0 +1,141 @@
+package leaks
+
+import (
+	"fmt"
+	"go/types"
+	"regexp"
+	"strings"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+var (
+	// readsJSON matches the functions that set the fields of their last argument from JSON.
+	readsJSON = regexp.MustCompile(`^encoding/json\.Unmarshal$|^\(\*encoding/json\.Decoder\)\.Decode$` +
+		`|^\(\*github\.com/gin-gonic/gin\.Context\)\.(ShouldBindJSON|BindJSON|ShouldBind|Bind)$` +
+		`|^\(github\.com/labstack/echo(/v\d+)?\.Context\)\.Bind$` +
+		`|^\(\*github\.com/gofiber/fiber(/v\d+)?\.Ctx\)\.BodyParser$`)
+	// setsTargets matches the functions that write to each of their arguments, and setsTarget those that write to one argument.
+	scansTargets = regexp.MustCompile(`^\(\*database/sql\.Rows?\)\.Scan$|^\(github\.com/jackc/pgx/v\d+\.Rows?\)\.Scan$`)
+	setsTarget   = regexp.MustCompile(`^\(\*gorm\.io/gorm\.DB\)\.(First|Last|Take|Find|Scan)$` +
+		`|^(gopkg\.in|go\.yaml\.in)/yaml(\.v[23]|/v[234])\.Unmarshal$` +
+		`|^\(?\*?github\.com/spf13/viper(\.Viper\))?\.Unmarshal(Exact)?$`)
+)
+
+// checkEmptyJSON reports the structs without exported fields that the code writes or reads as JSON:
+//
+//	json.Marshal(user{name: "a"}) // {}
+func (c *checker) checkEmptyJSON() {
+	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
+		effect := ""
+		var value ssa.Value
+		switch {
+		case writesJSON.MatchString(name):
+			value = writtenJSON(call, name)
+			effect = "the JSON is always {}"
+		case readsJSON.MatchString(name):
+			value = call.Call.Args[len(call.Call.Args)-1]
+			effect = "the call sets no field"
+		default:
+			return
+		}
+		made, ok := value.(*ssa.MakeInterface)
+		if !ok {
+			return
+		}
+		record := recordIn(made.X.Type())
+		if record == nil {
+			return
+		}
+		c.emit(fn, report.RuleEmptyJSON, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+			"the JSON of a struct has none of its fields",
+			fmt.Sprintf("no field of %s is exported, so %s; start the names of the fields with a capital letter", types.TypeString(record, types.RelativeTo(c.pass.Pkg)), effect),
+			[]report.Evidence{{Pos: call.Pos(), Label: "the package json ignores all fields here", Kind: report.StepConflict}})
+	})
+}
+
+// recordIn returns the struct type that t is, or that t points to or is a list of, if the struct has fields but no field
+// that JSON can use. If there is no such type, it returns nil.
+func recordIn(t types.Type) types.Type {
+	for range engine.MaxSteps {
+		if writesItself(t) || readsItself(t) || readsItself(types.NewPointer(t)) || writesItself(types.NewPointer(t)) {
+			return nil
+		}
+		switch x := t.Underlying().(type) {
+		case *types.Pointer:
+			t = x.Elem()
+		case *types.Slice:
+			t = x.Elem()
+		case *types.Struct:
+			for i := range x.NumFields() {
+				if x.Field(i).Exported() || x.Field(i).Embedded() {
+					return nil
+				}
+			}
+			if x.NumFields() == 0 {
+				return nil
+			}
+			return t
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
+// readsItself reports whether the type has its own method that reads JSON.
+func readsItself(t types.Type) bool {
+	methods := types.NewMethodSet(t)
+	return methods.Lookup(nil, "UnmarshalJSON") != nil || methods.Lookup(nil, "UnmarshalText") != nil
+}
+
+// checkTargets reports the values that a call must change, but gets without their address:
+//
+//	rows.Scan(id, &name)
+func (c *checker) checkTargets() {
+	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
+		var targets []ssa.Value
+		switch {
+		case scansTargets.MatchString(name):
+			list, ok := variadicArgs(&call.Call)
+			if !ok {
+				return
+			}
+			targets = list
+		case setsTarget.MatchString(name):
+			i := 0
+			if call.Call.Signature().Recv() != nil {
+				i = 1
+			}
+			if strings.Contains(name, "/yaml") { // the first argument is the data
+				i = 1
+			}
+			targets = call.Call.Args[i : i+1]
+		case readsJSON.MatchString(name) && name != "encoding/json.Unmarshal" && name != "(*encoding/json.Decoder).Decode": // go vet examines these two
+			targets = call.Call.Args[len(call.Call.Args)-1:]
+		}
+		for _, target := range targets {
+			made, ok := target.(*ssa.MakeInterface)
+			if !ok || !needsAddress(made.X.Type()) {
+				continue
+			}
+			c.emit(fn, report.RuleTargetWithoutPointer, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+				"a call gets a variable without its address",
+				fmt.Sprintf("%s needs a pointer, but it gets a value of the type %s, so it always fails; write & before the variable",
+					calleeOf(&call.Call).Name(), types.TypeString(made.X.Type(), types.RelativeTo(c.pass.Pkg))),
+				[]report.Evidence{{Pos: call.Pos(), Label: "this call cannot change the variable", Kind: report.StepConflict}})
+		}
+	})
+}
+
+// needsAddress reports whether a function cannot write its result to a value of the type t.
+func needsAddress(t types.Type) bool {
+	switch t.Underlying().(type) {
+	case *types.Basic, *types.Struct, *types.Slice:
+		return types.NewMethodSet(t).Lookup(nil, "Scan") == nil
+	}
+	return false
+}

@@ -98,6 +98,9 @@
 //   - no-content-body: a handler gives a body with the status 204 or 304, and the client never gets it;
 //   - mixed-time-units: the code adds or compares two times that have different units, such as seconds and nanoseconds;
 //   - wrong-address: an address has a form that the call always refuses, such as a URL for net.Dial;
+//   - fatal-in-handler: a request handler calls a function such as log.Fatal, which stops the server for all clients;
+//   - empty-json: the code writes or reads JSON with a struct that has no exported field;
+//   - target-without-pointer: a call such as rows.Scan gets a value and not a pointer, so it always fails;
 //   - outside-transaction: code writes to a database, and does not use its open transaction;
 //   - defer-in-loop: a defer statement inside an unbounded loop (for {},
 //     for range chan, for rows.Next(), for sc.Scan(), or for ctx.Err() == nil)
@@ -245,6 +248,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"no-content-body: a handler gives a body with the status 204 or 304, and the client never gets it.\n" +
 			"mixed-time-units: the code adds or compares two times that have different units, such as seconds and nanoseconds.\n" +
 			"wrong-address: an address has a form that the call always refuses, such as a URL for net.Dial.\n" +
+			"fatal-in-handler: a request handler calls a function such as log.Fatal, which stops the server for all clients.\n" +
+			"empty-json: the code writes or reads JSON with a struct that has no exported field.\n" +
+			"target-without-pointer: a call such as rows.Scan gets a value and not a pointer, so it always fails.\n" +
 			"outside-transaction: code writes to a database, and does not use its open transaction.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
 		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer, NilErrorAnalyzer, NilResultAnalyzer, ContextAnalyzer},
@@ -522,6 +528,15 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleWrongAddress) {
 				c.checkAddresses()
+			}
+			if cfg.enabled(report.RuleFatalInHandler) {
+				c.checkFatalHandlers()
+			}
+			if cfg.enabled(report.RuleEmptyJSON) {
+				c.checkEmptyJSON()
+			}
+			if cfg.enabled(report.RuleTargetWithoutPointer) {
+				c.checkTargets()
 			}
 			if cfg.enabled(report.RuleOutsideTransaction) {
 				c.checkTransactions()

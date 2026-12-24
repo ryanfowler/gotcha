@@ -16,7 +16,7 @@ import (
 )
 
 var (
-	// writesJSON matches the functions that write their argument as JSON. jsonValue gives the argument.
+	// writesJSON matches the functions that write their argument as JSON. writtenJSON gives the argument.
 	writesJSON = regexp.MustCompile(`^encoding/json\.Marshal(Indent)?$|^\(\*encoding/json\.Encoder\)\.Encode$` +
 		`|^\(\*github\.com/gin-gonic/gin\.Context\)\.(JSON|IndentedJSON|PureJSON|SecureJSON|AsciiJSON|JSONP|AbortWithStatusJSON)$` +
 		`|^\(github\.com/labstack/echo(/v\d+)?\.Context\)\.(JSON|JSONPretty)$` +
@@ -36,14 +36,7 @@ func (c *checker) checkErrorsAsJSON() {
 		if !writesJSON.MatchString(name) {
 			return
 		}
-		args := call.Call.Args
-		if !call.Call.IsInvoke() && call.Call.Signature().Recv() != nil {
-			args = args[1:]
-		}
-		if hasStatus.MatchString(name) {
-			args = args[1:]
-		}
-		for _, err := range errorsInJSON(args[0]) {
+		for _, err := range errorsInJSON(writtenJSON(call, name)) {
 			if !c.losesMessage(call, err) {
 				continue
 			}
@@ -54,6 +47,18 @@ func (c *checker) checkErrorsAsJSON() {
 			return
 		}
 	})
+}
+
+// writtenJSON returns the value that call writes as JSON. The function has the given name, which writesJSON matches.
+func writtenJSON(call *ssa.Call, name string) ssa.Value {
+	args := call.Call.Args
+	if !call.Call.IsInvoke() && call.Call.Signature().Recv() != nil {
+		args = args[1:]
+	}
+	if hasStatus.MatchString(name) {
+		args = args[1:]
+	}
+	return args[0]
 }
 
 // errorsInJSON returns the values of type error that are v, or an element of the map or the struct that v is.

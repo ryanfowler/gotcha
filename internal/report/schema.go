@@ -82,6 +82,9 @@ const (
 	RuleUnclosedPipe         = "unclosed-pipe"
 	RuleDrainedReader        = "drained-reader"
 	RuleWaitBeforeReceive    = "wait-before-receive"
+	RuleTargetWithoutPointer = "target-without-pointer"
+	RuleEmptyJSON            = "empty-json"
+	RuleFatalInHandler       = "fatal-in-handler"
 	RuleWrongAddress         = "wrong-address"
 	RuleMixedTimeUnits       = "mixed-time-units"
 	RuleNoContentBody        = "no-content-body"
@@ -542,6 +545,15 @@ var Rules = []RuleInfo{
 	{RuleWrongAddress, ModuleLeaks, SeverityError,
 		"An address in a form that the call always refuses",
 		"Each function needs one form of address. The function http.Get needs a URL with a scheme, such as http://localhost:8080. The functions net.Dial, net.Listen, and http.ListenAndServe need a host and a port without a scheme, such as localhost:8080 or :8080. The call always fails for a different form.", OnRequest},
+	{RuleFatalInHandler, ModuleLeaks, SeverityError,
+		"A request that can stop the complete server",
+		"A function such as log.Fatal ends the process. In a request handler, a failure of one request then stops the server for all clients, and the deferred calls do not run. Send an error to the client and return instead.", OnRequest},
+	{RuleEmptyJSON, ModuleLeaks, SeverityError,
+		"JSON of a struct without exported fields",
+		"The encoding/json package uses only the exported fields of a struct. If all fields start with a small letter, the result is always {}, and a decoder sets no field. Write the names of the fields with a capital letter, and give the JSON names in struct tags.", OnRequest},
+	{RuleTargetWithoutPointer, ModuleLeaks, SeverityError,
+		"A result variable without its address",
+		"A function such as rows.Scan writes its results through pointers. If it gets a value, it cannot change the variable, and it always returns an error. Give the address of the variable, as in rows.Scan(&name).", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},

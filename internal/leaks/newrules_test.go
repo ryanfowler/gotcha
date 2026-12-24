@@ -1577,3 +1577,107 @@ func Good(ctx context.Context, port, host string) {
 }
 `)
 }
+
+func TestFatalInHandler(t *testing.T) {
+	runRule(t, report.RuleFatalInHandler, `package p
+
+import (
+	"errors"
+	"log"
+	"net/http"
+	"os"
+)
+
+func handle(w http.ResponseWriter, r *http.Request) {
+	if _, err := os.ReadFile(r.FormValue("name")); err != nil {
+		log.Fatal(err) // want "the request handler handle at p.go:10 leads to this call, which ends the process"
+	}
+	load(r.FormValue("id"))
+}
+
+func load(id string) {
+	if err := query(id); err != nil {
+		log.Fatalf("query: %v", err) // want "the request handler handle at p.go:10 leads to this call"
+	}
+}
+
+func query(string) error { return errors.New("a") }
+
+func literal() {
+	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		log.Fatalln("a") // want "leads to this call"
+	})
+}
+
+func good(w http.ResponseWriter, r *http.Request) {
+	if err := query("a"); err != nil {
+		http.Error(w, "failure", 500)
+		log.Print(err)
+	}
+}
+
+func main() {
+	http.HandleFunc("/a", handle)
+	log.Fatal(http.ListenAndServe(":80", nil))
+}
+`)
+}
+
+func TestEmptyJSON(t *testing.T) {
+	runRule(t, report.RuleEmptyJSON, `package p
+
+import "encoding/json"
+
+type user struct{ name string }
+
+type item struct {
+	name string
+	ID   int
+}
+
+type own struct{ name string }
+
+func (o own) MarshalJSON() ([]byte, error) { return json.Marshal(o.name) }
+
+type outer struct{ item }
+
+func Bad(data []byte) {
+	json.Marshal(user{"a"})    // want "no field of user is exported, so the JSON is always {}"
+	json.Marshal([]*user{})    // want "no field of user is exported"
+	var u user
+	json.Unmarshal(data, &u)   // want "no field of user is exported, so the call sets no field"
+}
+
+func Good(data []byte, any any) {
+	json.Marshal(item{})
+	json.Marshal(own{})
+	json.Marshal(outer{})
+	json.Marshal(struct{}{})
+	json.Marshal(any)
+}
+`)
+}
+
+func TestTargetWithoutPointer(t *testing.T) {
+	runRule(t, report.RuleTargetWithoutPointer, `package p
+
+import "database/sql"
+
+type list []string
+
+func (l list) Scan(src any) error { return nil }
+
+func Bad(rows *sql.Rows, row *sql.Row) {
+	var id int
+	var name string
+	rows.Scan(id, &name) // want "Scan needs a pointer, but it gets a value of the type int, so it always fails"
+	row.Scan(name)       // want "gets a value of the type string"
+}
+
+func Good(rows *sql.Rows, values []any, value any, l list) {
+	var id *int
+	rows.Scan(id, &l, l, value)
+	rows.Scan(values...)
+}
+`)
+}
