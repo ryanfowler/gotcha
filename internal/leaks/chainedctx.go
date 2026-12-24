@@ -45,6 +45,10 @@ func (c *checker) checkChainedContexts() {
 				if !limited && !makesCancel.MatchString(callee.FullName()) {
 					continue
 				}
+				if variable := capturedParent(made); variable != nil {
+					c.checkCapturedContext(fn, made, variable, limited)
+					continue
+				}
 				canceled := cancelInLoop(made)
 				if canceled == nil && !limited {
 					continue
@@ -55,6 +59,93 @@ func (c *checker) checkChainedContexts() {
 			}
 		}
 	}
+}
+
+// capturedParent returns the variable of the enclosing function that has the parent of the context from made, if the
+// function literal assigns the new context to the same variable:
+//
+//	retry(func() error {
+//		ctx, cancel = context.WithTimeout(ctx, time.Second)
+//		defer cancel()
+//		return run(ctx)
+//	})
+func capturedParent(made *ssa.Call) *ssa.FreeVar {
+	parent, ok := made.Call.Args[0].(*ssa.UnOp)
+	if !ok {
+		return nil
+	}
+	variable, ok := parent.X.(*ssa.FreeVar)
+	if !ok {
+		return nil
+	}
+	assigned := false
+	for _, ref := range *variable.Referrers() {
+		if store, ok := ref.(*ssa.Store); ok {
+			if result, ok := store.Val.(*ssa.Extract); !ok || result.Tuple != made {
+				return nil // the code can also reset the variable
+			}
+			assigned = true
+		}
+	}
+	if !assigned {
+		return nil
+	}
+	return variable
+}
+
+// checkCapturedContext reports made, if the enclosing function runs the function literal fn again with the context that
+// the last run assigned to variable. A loop that starts goroutines is a data race, which a different rule reports.
+func (c *checker) checkCapturedContext(fn *ssa.Function, made *ssa.Call, variable *ssa.FreeVar, limited bool) {
+	again := ssa.Instruction(nil)
+	if retry := c.retryOf(fn); retry != nil {
+		again = retry
+	} else if call := callAgain(fn, variable); call != nil {
+		again = call
+	}
+	if again == nil {
+		return
+	}
+	var canceled ssa.Instruction
+	followResult(made, 1, func(v ssa.Value, use ssa.Instruction) {
+		if call, ok := use.(ssa.CallInstruction); ok && call.Common().Value == v {
+			canceled = call
+		}
+	})
+	if canceled == nil && !limited {
+		return
+	}
+	for _, ref := range *variable.Referrers() {
+		if load, ok := ref.(*ssa.UnOp); ok && engine.Reaches(made, load, never, nil) {
+			c.reportChainedContext(fn, made, load, canceled)
+			return
+		}
+	}
+}
+
+// callAgain returns the call of the function literal fn, if a loop runs it again and does not give the variable a new
+// value between the runs. Otherwise, it returns nil.
+func callAgain(fn *ssa.Function, variable *ssa.FreeVar) *ssa.Call {
+	outer, ok := engine.CapturedValue(variable)
+	if !ok {
+		return nil
+	}
+	replaced := func(instr ssa.Instruction) bool {
+		store, ok := instr.(*ssa.Store)
+		return ok && store.Addr == outer || instr == creationOf(outer)
+	}
+	for _, b := range fn.Parent().Blocks {
+		for _, instr := range b.Instrs {
+			literal, ok := instr.(*ssa.MakeClosure)
+			if !ok || literal.Fn != fn {
+				continue
+			}
+			call, ok := soleCallOrDeferOfClosure(literal).(*ssa.Call)
+			if ok && engine.Reaches(call, call, replaced, nil) {
+				return call
+			}
+		}
+	}
+	return nil
 }
 
 // cancelInLoop returns the call of the cancel function after which made can run again, or nil.
@@ -134,7 +225,7 @@ func (c *checker) reportChainedContext(fn *ssa.Function, made *ssa.Call, use, ca
 	why := "the time limit of the first iteration also ends the contexts of all later iterations"
 	evidence := []report.Evidence{
 		{Pos: made.Pos(), Label: "the parent is the context of the iteration before", Kind: report.StepConflict},
-		{Pos: use.Pos(), Label: "this call fails if a context of an earlier iteration ended"},
+		{Pos: engine.PosOf(use), Label: "this call fails if a context of an earlier iteration ended"},
 	}
 	if canceled != nil {
 		why = "the cancel function at " + c.at(canceled.Pos()) + " also ends the contexts of all later iterations"

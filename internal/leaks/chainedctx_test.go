@@ -55,6 +55,69 @@ func BadCaptured(ctx context.Context, jobs []string) {
 	}
 }
 
+func BadLiteral(ctx context.Context, jobs []string) {
+	for _, job := range jobs {
+		func() {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, time.Second) // want "also ends the contexts of all later iterations"
+			defer cancel()
+			run(ctx, job)
+		}()
+	}
+}
+
+func retry(n int, try func() error) (err error) {
+	for range n {
+		if err = try(); err == nil {
+			break
+		}
+	}
+	return err
+}
+
+func BadRetry(ctx context.Context, job string) error {
+	return retry(3, func() error {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Second) // want "also ends the contexts of all later iterations"
+		defer cancel()
+		run(ctx, job)
+		return ctx.Err()
+	})
+}
+
+func GoodLiteralOnce(ctx context.Context, job string) {
+	func() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		run(ctx, job)
+	}()
+}
+
+func GoodLiteralNew(parent context.Context, jobs []string) {
+	for _, job := range jobs {
+		ctx := parent
+		func() {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, time.Second)
+			defer cancel()
+			run(ctx, job)
+		}()
+	}
+}
+
+func GoodLiteralReset(ctx, parent context.Context, jobs []string) {
+	for _, job := range jobs {
+		func() {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, time.Second)
+			defer cancel()
+			run(ctx, job)
+		}()
+		ctx = parent
+	}
+}
+
 func BadMethod(ctx context.Context, ch <-chan int) error {
 	var cancel context.CancelFunc
 	for {
