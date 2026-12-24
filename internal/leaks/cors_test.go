@@ -36,18 +36,40 @@ type Options struct {
 
 func New(Options) {}
 `,
+		"github.com/gin-gonic/gin/gin.go": `package gin
+
+import "net/http"
+
+type Context struct {
+	Request *http.Request
+	Writer  http.ResponseWriter
+}
+
+func (c *Context) Header(name, value string) { c.Writer.Header().Set(name, value) }
+`,
 		"p/p.go": `package p
 
 import (
 	"net/http"
 
 	gincors "github.com/gin-contrib/cors"
+	"github.com/gin-gonic/gin"
 	"github.com/rs/cors"
 )
 
 func BadHeaders(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Access-Control-Allow-Credentials", "true") // want "a browser refuses this answer to a request with cookies"
+}
+
+func BadGin(c *gin.Context) {
+	c.Header("Access-Control-Allow-Origin", "*")
+	c.Writer.Header().Set("Access-Control-Allow-Credentials", "true") // want "a browser refuses this answer"
+}
+
+func GoodGin(c *gin.Context) {
+	c.Request.Header.Set("Access-Control-Allow-Origin", "*")
+	c.Header("Access-Control-Allow-Credentials", "true")
 }
 
 func BadConfig() {
@@ -81,6 +103,13 @@ type recorder struct{ w http.ResponseWriter }
 func (r recorder) BadField() {
 	r.w.Header().Set("Access-Control-Allow-Origin", "*")
 	r.w.Header().Set("Access-Control-Allow-Credentials", "true") // want "a browser refuses this answer"
+}
+
+type pair struct{ a, b http.ResponseWriter }
+
+func (p *pair) GoodFields() {
+	p.a.Header().Set("Access-Control-Allow-Origin", "*")
+	p.b.Header().Set("Access-Control-Allow-Credentials", "true")
 }
 
 type store interface{ Set(name, value string) }

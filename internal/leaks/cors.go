@@ -42,7 +42,11 @@ const (
 // different setting for the same target.
 func (c *checker) checkWildcardCredentials() {
 	// The initializer of the package sets the configurations in package variables.
-	for _, fn := range slices.Concat(c.prog.Funcs, []*ssa.Function{c.prog.SSA.Pkg.Func("init")}) {
+	funcs := c.prog.Funcs
+	if init := c.prog.SSA.Pkg.Func("init"); init != nil {
+		funcs = append(slices.Clone(funcs), init)
+	}
+	for _, fn := range funcs {
 		var settings []corsSetting
 		for _, b := range fn.Blocks {
 			if unreachableBlock(b) {
@@ -128,17 +132,22 @@ func corsHeader(call *ssa.Call) corsSetting {
 }
 
 // responseOf returns the object that gives headers, such as w for w.Header(), or c for c.Writer.Header(). It returns nil
-// for the headers of a request.
+// for the headers of a request. A field of a type of the program, such as p.w for p.w.Header(), is a response of its own.
 func responseOf(headers ssa.Value) ssa.Value {
 	for {
 		headers = engine.Origin(headers)
 		if strings.Contains(typeName(headers.Type()), ".Request") {
 			return nil
 		}
-		switch x := headers.(type) {
-		case *ssa.UnOp:
-			headers = x.X
+		from := headers
+		if load, ok := from.(*ssa.UnOp); ok {
+			from = load.X
+		}
+		switch x := from.(type) {
 		case *ssa.FieldAddr:
+			if field, ok := engine.FieldVar(x); !ok || field.Pkg() == nil || !writesHeaders.MatchString(field.Pkg().Path()) {
+				return headers
+			}
 			headers = x.X
 		case *ssa.Call:
 			switch {
