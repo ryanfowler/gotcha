@@ -99,17 +99,18 @@ func (c *checker) oneTimeUseOf(call *ssa.Call) (oneTimeUse, bool) {
 
 // sentRequest follows a request to the one from which it has its body.
 func sentRequest(v ssa.Value) ssa.Value {
-	for {
+	for range engine.MaxSteps {
 		v = engine.Origin(v)
 		call, ok := v.(*ssa.Call)
 		if !ok || call.Call.StaticCallee() == nil {
-			return v
+			break
 		}
 		if name := call.Call.StaticCallee().String(); name != "(*net/http.Request).WithContext" && name != "(*net/http.Request).Clone" {
-			return v
+			break
 		}
 		v = call.Call.Args[0]
 	}
+	return v
 }
 
 // requestWithBody returns the call that makes the request, if the request has a body that send reads to its end. If the
