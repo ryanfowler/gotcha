@@ -27,7 +27,7 @@ var (
 //	if line == "exit" { // the line is "exit\n"
 //
 // The last line of the input can have no newline. ReadString then also gives io.EOF. Thus the
-// rule is silent if the code tests for io.EOF and then uses that line.
+// rule is silent if the code tests for io.EOF and then uses that line, or uses it only after a failure.
 func (c *checker) checkUntrimmedLines() {
 	c.eachNamedCall(func(fn *ssa.Function, read *ssa.Call, name string) {
 		if name != "(*bufio.Reader).ReadString" {
@@ -63,7 +63,7 @@ func (c *checker) checkUntrimmedLines() {
 						what = "it is not the path of the file"
 					}
 				}
-				if what != "" && !usedAfterEOF(read, use) {
+				if what != "" && !usedAfterFailure(read, use) {
 					c.reportUntrimmedLine(fn, read, use, end, what)
 				}
 			}
@@ -111,9 +111,17 @@ func comparedText(use ssa.Instruction, line ssa.Value) (string, bool) {
 	return constant.StringVal(k.Value), true
 }
 
-// usedAfterEOF reports whether use can get the text that read gives together with io.EOF, after a
-// test for that error.
-func usedAfterEOF(read *ssa.Call, use ssa.Instruction) bool {
+// usedAfterFailure reports whether use can get the text that read gives together with io.EOF, after a
+// test for that error, or whether use runs only if read failed.
+func usedAfterFailure(read *ssa.Call, use ssa.Instruction) bool {
+	failed := false
+	engine.Conditions(use, func(branch *ssa.If, holds bool) {
+		compare, ok := branch.Cond.(*ssa.BinOp)
+		failed = failed || ok && isNilConst(compare.Y) && isErrorOf(compare.X, read) && (compare.Op == token.NEQ && holds || compare.Op == token.EQL && !holds)
+	})
+	if failed {
+		return true
+	}
 	again := func(instr ssa.Instruction) bool { return instr == read }
 	for _, err := range resultsOf(read, 1) {
 		for _, ref := range usesOfObject(err) {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/token"
 	"regexp"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -22,6 +23,8 @@ var (
 	emptyText = regexp.MustCompile(`^\s*(\{\s*\}|\[\s*\]|null|"")?\s*$`)
 	// writesReply matches the functions that write to their first argument.
 	writesReply = regexp.MustCompile(`^(fmt\.Fprint(f|ln)?|io\.(WriteString|Copy)|encoding/json\.NewEncoder|\(net/http\.ResponseWriter\)\.Write)$`)
+	// encodesJSON matches the method that writes with the result of json.NewEncoder.
+	encodesJSON = regexp.MustCompile(`^\(\*encoding/json\.Encoder\)\.Encode$`)
 )
 
 // checkNoContentBodies reports a body that the client never gets, because the status code permits no body:
@@ -77,9 +80,21 @@ func codeWithoutBody(v ssa.Value) int64 {
 	return 0
 }
 
+// writesNothing reports whether a call of a function in writesReply writes no body.
 func writesNothing(write *ssa.Call) bool {
-	name := calleeOf(&write.Call).FullName()
-	return name == "(net/http.ResponseWriter).Write" && isEmptyBody(write.Call.Args[0]) || name == "io.WriteString" && isEmptyBody(write.Call.Args[1])
+	switch calleeOf(&write.Call).FullName() {
+	case "(net/http.ResponseWriter).Write":
+		return isEmptyBody(write.Call.Args[0])
+	case "encoding/json.NewEncoder":
+		return !slices.ContainsFunc(usesOfObject(write), func(use ssa.Instruction) bool {
+			call, ok := use.(*ssa.Call)
+			return ok && calleeOf(&call.Call) != nil && encodesJSON.MatchString(calleeOf(&call.Call).FullName()) && !isEmptyBody(call.Call.Args[1])
+		})
+	case "io.WriteString", "fmt.Fprint", "fmt.Fprintf":
+		args := argsOf(&write.Call)
+		return !slices.ContainsFunc(args[1:], func(arg ssa.Value) bool { return !isEmptyBody(arg) })
+	}
+	return false
 }
 
 // isEmptyBody reports whether v is, or possibly is, nil or empty, or a text such as {}.

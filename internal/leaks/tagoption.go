@@ -35,6 +35,8 @@ func (c *checker) checkTagOptions() {
 			switch x := n.(type) {
 			case *ast.TypeSpec:
 				owner = x.Name.Name
+			case *ast.FuncDecl:
+				owner = x.Name.Name
 			case *ast.StructType:
 				c.checkTagsOf(x, owner)
 			}

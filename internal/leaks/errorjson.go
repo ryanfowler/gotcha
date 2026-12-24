@@ -6,6 +6,7 @@ import (
 	"path"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -21,7 +22,9 @@ var (
 		`|^\(github\.com/labstack/echo(/v\d+)?\.Context\)\.(JSON|JSONPretty)$` +
 		`|^\(\*?github\.com/gofiber/fiber(/v\d+)?\.Ctx\)\.JSON$`)
 	// hasStatus matches those functions of writesJSON that have a status code before the value.
-	hasStatus       = regexp.MustCompile(`/(gin|echo)(/v\d+)?\.Context\)`)
+	hasStatus = regexp.MustCompile(`/(gin|echo)(/v\d+)?\.Context\)`)
+	// bindsRequest matches the methods whose errors come from the encoding packages and the validator of gin.
+	bindsRequest    = regexp.MustCompile(`^\(\*github\.com/gin-gonic/gin\.Context\)\.(Should|Must)?Bind\w*$`)
 	makesPlainError = regexp.MustCompile(`^(errors\.New|fmt\.Errorf|github\.com/pkg/errors\.(New|Errorf|Wrap|Wrapf|WithStack|WithMessage))$`)
 )
 
@@ -46,7 +49,7 @@ func (c *checker) checkErrorsAsJSON() {
 			}
 			c.emit(fn, report.RuleErrorAsJSON, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
 				"the JSON does not have the message of the error",
-				"the code writes an error value as JSON; an error has no exported fields, so the result is {} and the message is lost; use err.Error()",
+				"the code writes an error value as JSON; the result is {}, or has only a part of the error, so the message is lost; use err.Error()",
 				[]report.Evidence{{Pos: call.Pos(), Label: "this call writes the error as JSON", Kind: report.StepConflict}})
 			return
 		}
@@ -123,10 +126,14 @@ func (c *checker) losesMessage(call *ssa.Call, err ssa.Value) bool {
 	if !isFailure {
 		return false
 	}
-	if callee != nil && callee.Pkg() != nil && !c.isOwnPackage(callee.Pkg()) {
-		return !hasJSONError(callee.Pkg()) && !anyImport(callee.Pkg(), hasJSONError)
+	if callee != nil && bindsRequest.MatchString(callee.FullName()) {
+		return true
 	}
-	return !c.ownJSONErrors()
+	from := c.pass.Pkg
+	if callee != nil && callee.Pkg() != nil && !c.isOwnPackage(callee.Pkg()) {
+		from = callee.Pkg()
+	}
+	return !c.givesJSONError(from)
 }
 
 // isOwnPackage reports whether pkg belongs to the module that gotcha examines.
@@ -138,9 +145,11 @@ func (c *checker) isOwnPackage(pkg *types.Package) bool {
 	return pkg == c.pass.Pkg || pkg.Path() == root || strings.HasPrefix(pkg.Path(), root+"/")
 }
 
-// ownJSONErrors reports whether the functions of the module can give an error that has a JSON form. Such an error has a
-// type of the module, or of a package that the module imports.
-func (c *checker) ownJSONErrors() bool {
+// givesJSONError reports whether the functions of pkg can give an error that has a JSON form. Such an error has a type of
+// pkg, or of a package that pkg uses. For a package of the module, only the direct imports of the module count, because
+// one of the indirect imports almost always has such a type.
+func (c *checker) givesJSONError(from *types.Package) bool {
+	own := c.isOwnPackage(from)
 	seen := make(map[*types.Package]bool)
 	var visit func(pkg *types.Package) bool
 	visit = func(pkg *types.Package) bool {
@@ -148,25 +157,18 @@ func (c *checker) ownJSONErrors() bool {
 			return false
 		}
 		seen[pkg] = true
-		return hasJSONError(pkg) || c.isOwnPackage(pkg) && anyImport(pkg, visit)
+		return c.hasJSONError(pkg) || (!own || c.isOwnPackage(pkg)) && slices.ContainsFunc(pkg.Imports(), visit)
 	}
-	return visit(c.pass.Pkg)
+	return visit(from)
 }
 
-func anyImport(pkg *types.Package, ok func(*types.Package) bool) bool {
-	for _, imported := range pkg.Imports() {
-		if ok(imported) {
-			return true
-		}
-	}
-	return false
-}
-
-// hasJSONError reports whether pkg declares an error type that has a JSON form with a message.
-func hasJSONError(pkg *types.Package) bool {
+// hasJSONError reports whether pkg declares an error type whose JSON form can tell the reason of the failure.
+func (c *checker) hasJSONError(pkg *types.Package) bool {
 	if path.Base(pkg.Path()) == "gin" { // gin.Error is only for the list of errors in a Context
 		return false
 	}
+	// A type of the standard library gives no reason: os.PathError gives {"Op":"open","Path":"a","Err":{}}.
+	isStandard := !c.isOwnPackage(pkg) && !strings.Contains(strings.Split(pkg.Path(), "/")[0], ".")
 	for _, name := range pkg.Scope().Names() {
 		declared, ok := pkg.Scope().Lookup(name).(*types.TypeName)
 		if !ok || declared.IsAlias() || types.IsInterface(declared.Type()) {
@@ -179,12 +181,24 @@ func hasJSONError(pkg *types.Package) bool {
 		if writesItself(pointer) {
 			return true
 		}
-		if record, ok := declared.Type().Underlying().(*types.Struct); ok {
-			for i := range record.NumFields() {
-				if key := reflect.StructTag(record.Tag(i)).Get("json"); key != "" && key != "-" {
-					return true
-				}
-			}
+		if record, ok := declared.Type().Underlying().(*types.Struct); ok && !isStandard && hasJSONText(record) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasJSONText reports whether the JSON form of the struct has a text, or a field that the author selected for JSON.
+func hasJSONText(record *types.Struct) bool {
+	for i := range record.NumFields() {
+		field := record.Field(i)
+		key := reflect.StructTag(record.Tag(i)).Get("json")
+		if !field.Exported() || key == "-" {
+			continue
+		}
+		basic, _ := field.Type().Underlying().(*types.Basic)
+		if key != "" || basic != nil && basic.Info()&types.IsString != 0 {
+			return true
 		}
 	}
 	return false

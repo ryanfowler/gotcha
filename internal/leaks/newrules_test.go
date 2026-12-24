@@ -1248,6 +1248,17 @@ func GoodLastLine(r *bufio.Reader) (int, error) {
 	return strconv.Atoi(line)
 }
 
+func GoodAfterFailure(r *bufio.Reader) error {
+	line, err := r.ReadString('\n')
+	if err != nil {
+		if line == "exit" {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
 func GoodLastWord(r *bufio.Reader) bool {
 	for {
 		line, err := r.ReadString('\n')
@@ -1283,9 +1294,10 @@ import (
 )
 
 func Bad(dir string, files fs.FS) {
-	filepath.Glob("src/**/*.go")                     // want "Glob gives .. the same meaning as ., so the pattern finds only the files in folders of one level"
+	filepath.Glob("src/**/*.go")                     // want "Glob gives .. the same meaning as ., so the pattern matches only the files in folders of one level"
 	filepath.Glob(dir + "/**/*.go")                  // want "Glob gives"
 	filepath.Glob(filepath.Join(dir, "**", "*.go"))  // want "Glob gives"
+	filepath.Glob(dir + "/**/" + dir) // want "Glob gives"
 	fs.Glob(files, "**/*.tmpl")                      // want "Glob gives"
 }
 
@@ -1293,6 +1305,8 @@ func Good(dir string) {
 	filepath.Glob("src/*/*.go")
 	filepath.Glob(filepath.Join(dir, "*.go"))
 	filepath.Glob("a**b")
+	filepath.Glob(dir + "**" + dir)
+	filepath.Glob(dir + "/**" + dir)
 }
 `)
 }
@@ -1394,12 +1408,14 @@ import (
 	"os"
 )
 
-type Failure struct{ Text string }
+type Failure struct {
+	Code int
+	Text string
+}
 
-func (f *Failure) Error() string                { return f.Text }
-func (f *Failure) MarshalJSON() ([]byte, error) { return json.Marshal(f.Text) }
+func (f *Failure) Error() string { return f.Text }
 
-func load() error { return &Failure{"a"} }
+func load() error { return &Failure{1, "a"} }
 
 func Good() {
 	if err := load(); err != nil {
@@ -1426,6 +1442,7 @@ import "time"
 
 func Bad(start, now time.Time, ttl time.Duration) {
 	_ = now.Unix() + int64(24*time.Hour)      // want "the first number is in seconds, but the second number is in nanoseconds"
+	_ = int64(24*time.Hour) + now.Unix()      // want "the first number is in nanoseconds, but the second number is in seconds"
 	_ = now.UnixNano() - start.Unix()         // want "the first number is in nanoseconds, but the second number is in seconds"
 	_ = now.Unix()+ttl.Milliseconds() > 0     // want "seconds, but the second number is in milliseconds"
 	_ = time.Unix(now.UnixMilli(), 0)         // want "time.Unix needs a number of seconds here, but gets a number of milliseconds"
@@ -1471,6 +1488,7 @@ func (c *Ctx) JSON(v any, contentType ...string) error { return nil }
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -1505,6 +1523,13 @@ func Good(c *gin.Context, f *fiber.Ctx, w http.ResponseWriter, found bool) {
 	}
 	w.Write([]byte("text"))
 }
+
+func GoodNothing(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusNoContent)
+	encoder := json.NewEncoder(w)
+	encoder.SetIndent("", " ")
+	fmt.Fprint(w, "")
+}
 `,
 	})
 	if err != nil {
@@ -1533,8 +1558,8 @@ func Bad(ctx context.Context, port string) {
 	net.Dial("tcp", "http://localhost:8080")                      // want "always refuses a URL"
 	net.DialTimeout("tcp", "localhost", time.Second)              // want "the address has no port"
 	http.ListenAndServe("8080", nil)                              // want "the address has no colon before the port"
-	server := &http.Server{Addr: "http://localhost:80"}           // want "a server needs a host and a port"
-	server.ListenAndServe()
+	server := &http.Server{Addr: "http://localhost:80"}
+	server.ListenAndServe() // want "a server needs a host and a port"
 }
 
 func Good(ctx context.Context, port, host string) {
@@ -1547,6 +1572,8 @@ func Good(ctx context.Context, port, host string) {
 	http.ListenAndServe(":8080", nil)
 	server := &http.Server{Addr: "localhost:80"}
 	server.ListenAndServe()
+	other := &http.Server{Addr: "http://localhost"} // only a name for the logs
+	other.Serve(nil)
 }
 `)
 }

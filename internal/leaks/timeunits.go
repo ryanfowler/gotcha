@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"go/constant"
 	"go/token"
-	"go/types"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -67,6 +66,8 @@ func (c *checker) checkTimeUnits() {
 				b, okB := unitOf(x.Y, 0)
 				if !okB && okA {
 					b, okB = unitOfConstant(x, x.Y, a)
+				} else if !okA && okB {
+					a, okA = unitOfConstant(x, x.X, b)
 				}
 				if okA && okB && a != b {
 					c.reportTimeUnits(fn, x.Pos(), fmt.Sprintf("the first number is in %s, but the second number is in %s", a, b))
@@ -155,7 +156,7 @@ func powerOfTen(v ssa.Value) (n int, ok bool) {
 // int64(time.Hour) has no unit in the program, but it is too large for a number of seconds: 10^10 seconds are 300 years.
 func unitOfConstant(sum *ssa.BinOp, v ssa.Value, other timeUnit) (timeUnit, bool) {
 	k, ok := v.(*ssa.Const)
-	if !ok || k.Value == nil || k.Value.Kind() != constant.Int || !types.Identical(k.Type(), sum.X.Type()) {
+	if !ok || k.Value == nil || k.Value.Kind() != constant.Int {
 		return 0, false
 	}
 	number := k.Int64()

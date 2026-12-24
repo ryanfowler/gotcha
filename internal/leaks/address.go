@@ -21,6 +21,8 @@ var (
 	connectsGRPC = regexp.MustCompile(`^google\.golang\.org/grpc\.(Dial|DialContext|NewClient)$`)
 	// serves matches the functions that get an address on which they listen.
 	serves = regexp.MustCompile(`^(net/http\.ListenAndServe(TLS)?|\(\*github\.com/gin-gonic/gin\.Engine\)\.Run(TLS)?|\(\*github\.com/labstack/echo(/v\d+)?\.Echo\)\.Start(TLS)?)$`)
+	// startsServer matches the methods that use the field Addr of their receiver.
+	startsServer = regexp.MustCompile(`^\(\*net/http\.Server\)\.ListenAndServe(TLS)?$`)
 
 	hostWithPort = regexp.MustCompile(`^(localhost|\d+\.\d+\.\d+\.\d+):`)
 	// hostWithoutScheme matches a URL that starts with the name of a host.
@@ -36,6 +38,12 @@ var (
 //	http.ListenAndServe("8080", nil)           // no colon
 func (c *checker) checkAddresses() {
 	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
+		if startsServer.MatchString(name) {
+			for _, address := range addressesOf(call.Call.Args[0]) {
+				c.checkServerAddress(fn, call.Pos(), address)
+			}
+			return
+		}
 		args := argsOf(&call.Call)
 		if !call.Call.IsInvoke() && call.Call.Signature().Recv() != nil {
 			args = args[1:]
@@ -74,22 +82,29 @@ func (c *checker) checkAddresses() {
 			c.checkServerAddress(fn, call.Pos(), args[0])
 		}
 	})
-	for _, fn := range c.prog.Funcs {
-		anyInstr(fn, func(instr ssa.Instruction) bool {
-			store, ok := instr.(*ssa.Store)
-			if !ok {
-				return false
-			}
-			field, ok := store.Addr.(*ssa.FieldAddr)
-			if !ok || pointee(field.X.Type()) != "net/http.Server" {
-				return false
-			}
-			if v, ok := engine.FieldVar(field); ok && v.Name() == "Addr" {
-				c.checkServerAddress(fn, store.Pos(), store.Val)
-			}
-			return false
-		})
+}
+
+// addressesOf returns the values that the code gives to the field Addr of a new server.
+func addressesOf(server ssa.Value) (values []ssa.Value) {
+	made, ok := engine.Origin(server).(*ssa.Alloc)
+	if !ok {
+		return nil
 	}
+	for _, ref := range *made.Referrers() {
+		field, ok := ref.(*ssa.FieldAddr)
+		if !ok {
+			continue
+		}
+		if v, ok := engine.FieldVar(field); !ok || v.Name() != "Addr" {
+			continue
+		}
+		for _, ref := range *field.Referrers() {
+			if store, ok := ref.(*ssa.Store); ok && store.Addr == field {
+				values = append(values, store.Val)
+			}
+		}
+	}
+	return values
 }
 
 // checkServerAddress examines the address on which a server listens.
