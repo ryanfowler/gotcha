@@ -1186,7 +1186,9 @@ These rules of this work are opt-in:
   result is the data and then the hash of nothing. The reviewed projects have no finding.
 - `chained-context`: a loop makes the context of each iteration from the context of the previous one:
   `ctx, cancel = context.WithTimeout(ctx, d)`. The first deadline then applies to all iterations, and the first
-  `cancel` stops all of them. The reviewed projects have no finding, so the rule needs more evidence.
+  `cancel` stops all of them. The rule also finds a function
+  literal that does this, if a loop or a retry helper runs it again. The reviewed projects have no finding, so the
+  rule needs more evidence.
 - `range-variable-change`: a change of the variable of a `range` loop that no code reads. For example, `i++`
   does not skip the next element. The corpus has no finding. On 200 unseen projects, the first version had 2
   findings in caswaf, and both were in correct code: the called function changes the object behind the pointer. This
