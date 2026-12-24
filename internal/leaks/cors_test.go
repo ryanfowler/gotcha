@@ -62,6 +62,64 @@ func BadConfig() {
 	cors.New(cors.Options{AllowedOrigins: []string{"https://a.example", "*"}, AllowCredentials: true}) // want "permits credentials"
 }
 
+var config = gincors.Config{
+	AllowAllOrigins:  true,
+	AllowCredentials: true, // want "permits credentials, but it also allows each origin"
+}
+
+func BadBranch(w http.ResponseWriter, public bool) {
+	if public {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Credentials", "true") // want "a browser refuses this answer"
+	} else {
+		w.Header().Set("Access-Control-Allow-Credentials", "true")
+	}
+}
+
+type recorder struct{ w http.ResponseWriter }
+
+func (r recorder) BadField() {
+	r.w.Header().Set("Access-Control-Allow-Origin", "*")
+	r.w.Header().Set("Access-Control-Allow-Credentials", "true") // want "a browser refuses this answer"
+}
+
+type store interface{ Set(name, value string) }
+
+func GoodTargets(w, other http.ResponseWriter, r *http.Request, s store) {
+	other.Header().Set("Access-Control-Allow-Origin", "*")
+	r.Header.Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Credentials", "true")
+	r.Header.Set("Access-Control-Allow-Credentials", "true")
+	s.Set("Access-Control-Allow-Origin", "*")
+	s.Set("Access-Control-Allow-Credentials", "true")
+}
+
+func GoodChanged(w http.ResponseWriter) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Credentials", "true")
+	w.Header().Set("Access-Control-Allow-Credentials", "false")
+}
+
+func GoodLoop(all []http.ResponseWriter, public []bool) {
+	for i, w := range all {
+		if public[i] {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+		} else {
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
+		}
+	}
+}
+
+func GoodConfigBranch(dev bool) {
+	config := gincors.DefaultConfig()
+	if dev {
+		config.AllowAllOrigins = true
+	} else {
+		config.AllowCredentials = true
+	}
+	gincors.New(config)
+}
+
 func GoodHeaders(w http.ResponseWriter, r *http.Request) {
 	if origin := r.Header.Get("Origin"); origin != "" {
 		w.Header().Set("Access-Control-Allow-Origin", origin)

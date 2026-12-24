@@ -19,89 +19,163 @@ import (
 // The packages below send these two headers for a configuration with a wildcard and AllowCredentials.
 var corsConfigs = []string{"github.com/gin-contrib/cors.Config", "github.com/rs/cors.Options", "github.com/go-chi/cors.Options"}
 
-// setsHeader matches the names of the methods that write a header.
-var setsHeader = regexp.MustCompile(`^(Set|Add|Header|SetHeader)$`)
+// writesHeaders matches the packages with a method that writes a header.
+var writesHeaders = regexp.MustCompile(`^(net/http|github\.com/(gin-gonic/gin|gofiber/fiber(/v\d+)?|valyala/fasthttp))$`)
 
-// checkWildcardCredentials reports such an answer, and such a configuration.
+// A corsSetting is one instruction that sets a header of an answer, or a field of a configuration.
+type corsSetting struct {
+	at     ssa.Instruction
+	target ssa.Value // the response, or the configuration
+	kind   corsKind
+}
+
+type corsKind int
+
+const (
+	corsNone        corsKind = iota
+	corsWildcard             // allows each origin
+	corsCredentials          // permits credentials
+	corsOther                // selects the origins in a different way, or can remove the permission for credentials
+)
+
+// checkWildcardCredentials reports such an answer, and such a configuration. The rule is silent if the function has a
+// different setting for the same target.
 func (c *checker) checkWildcardCredentials() {
-	for _, fn := range c.prog.Funcs {
-		if c.skip(fn.Pos()) {
-			continue
-		}
-		var wildcard, credentials ssa.Instruction
-		exact := false // the code also sends the origin of the request
+	// The initializer of the package sets the configurations in package variables.
+	for _, fn := range slices.Concat(c.prog.Funcs, []*ssa.Function{c.prog.SSA.Pkg.Func("init")}) {
+		var settings []corsSetting
 		for _, b := range fn.Blocks {
+			if unreachableBlock(b) {
+				continue
+			}
 			for _, instr := range b.Instrs {
-				switch x := instr.(type) {
-				case *ssa.Alloc:
-					c.checkCORSConfig(fn, x)
-				case *ssa.Call:
-					name, value := headerSetBy(&x.Call)
-					text, _ := stringConst(value)
-					switch {
-					case name == "access-control-allow-origin" && text == "*":
-						wildcard = x
-					case name == "access-control-allow-origin":
-						exact = true
-					case name == "access-control-allow-credentials" && text == "true":
-						credentials = x
-					}
+				if s := corsSettingOf(instr); s.kind != corsNone && !c.skip(instr.Pos()) {
+					settings = append(settings, s)
 				}
 			}
 		}
-		if wildcard != nil && credentials != nil && !exact && (canFollow(wildcard, credentials) || canFollow(credentials, wildcard)) {
-			c.reportWildcard(fn, wildcard, credentials)
-		}
-	}
-}
-
-// headerSetBy returns the name of the header that call writes, in lower-case letters, and its value. The name is empty if
-// call does not write a header.
-func headerSetBy(call *ssa.CallCommon) (name string, value ssa.Value) {
-	callee := calleeOf(call)
-	if callee == nil || !setsHeader.MatchString(callee.Name()) || len(call.Args) < 2 {
-		return "", nil
-	}
-	args := call.Args[len(call.Args)-2:]
-	name, _ = stringConst(args[0])
-	return strings.ToLower(name), args[1]
-}
-
-// checkCORSConfig reports a configuration of a CORS package that has a wildcard and permits credentials. If the code
-// changes the origins, or gives a function that selects them, the rule is silent.
-func (c *checker) checkCORSConfig(fn *ssa.Function, config *ssa.Alloc) {
-	if !slices.Contains(corsConfigs, pointee(config.Type())) {
-		return
-	}
-	var wildcard, credentials ssa.Instruction
-	for _, ref := range *config.Referrers() {
-		addr, ok := ref.(*ssa.FieldAddr)
-		if !ok {
-			continue
-		}
-		field, ok := engine.FieldVar(addr)
-		if !ok {
-			continue
-		}
-		for _, use := range *addr.Referrers() {
-			store, ok := use.(*ssa.Store)
-			if !ok || store.Addr != addr {
+		for _, s := range settings {
+			if s.kind != corsCredentials {
 				continue
 			}
-			on, _ := boolConstVal(store.Val)
-			switch name := field.Name(); {
-			case name == "AllowCredentials" && on && credentials == nil:
-				credentials = store
-			case (name == "AllowAllOrigins" && on || (name == "AllowOrigins" || name == "AllowedOrigins") && hasWildcard(store.Val)) && wildcard == nil:
-				wildcard = store
-			case name == "AllowCredentials" || strings.Contains(name, "Origin") && !isNilConst(store.Val):
-				return
+			if wildcard := wildcardWith(s, settings); wildcard != nil {
+				c.reportWildcard(fn, wildcard, s.at)
 			}
 		}
 	}
-	if wildcard != nil && credentials != nil {
-		c.reportWildcard(fn, wildcard, credentials)
+}
+
+// wildcardWith returns the setting that allows each origin in all the executions with the setting credentials, or the
+// opposite. It returns nil if there is no such setting, or if a different setting can change the result.
+func wildcardWith(credentials corsSetting, settings []corsSetting) ssa.Instruction {
+	var wildcard ssa.Instruction
+	for _, s := range settings {
+		switch {
+		case !sameOrigin(s.target, credentials.target):
+		case s.kind == corsOther:
+			return nil
+		case s.kind == corsWildcard && (engine.Dominates(s.at, credentials.at) || engine.Dominates(credentials.at, s.at)):
+			wildcard = s.at
+		}
 	}
+	return wildcard
+}
+
+func corsSettingOf(instr ssa.Instruction) corsSetting {
+	switch x := instr.(type) {
+	case *ssa.Call:
+		return corsHeader(x)
+	case *ssa.Store:
+		return corsField(x)
+	}
+	return corsSetting{}
+}
+
+// corsHeader returns the setting of a call that writes one of the two headers to a response.
+func corsHeader(call *ssa.Call) corsSetting {
+	callee := calleeOf(&call.Call)
+	if callee == nil || callee.Pkg() == nil || !slices.Contains([]string{"Set", "Add", "Header"}, callee.Name()) ||
+		!writesHeaders.MatchString(callee.Pkg().Path()) {
+		return corsSetting{}
+	}
+	args := call.Call.Args
+	if call.Call.IsInvoke() {
+		args = append([]ssa.Value{call.Call.Value}, args...)
+	}
+	if len(args) < 3 { // an object, a name, and a value
+		return corsSetting{}
+	}
+	response := responseOf(args[0])
+	if response == nil {
+		return corsSetting{}
+	}
+	name, _ := stringConst(args[1])
+	value, _ := stringConst(args[2])
+	kind := corsNone
+	switch strings.ToLower(name) {
+	case "access-control-allow-origin":
+		kind = corsOther
+		if value == "*" {
+			kind = corsWildcard
+		}
+	case "access-control-allow-credentials":
+		kind = corsOther
+		if value == "true" {
+			kind = corsCredentials
+		}
+	}
+	return corsSetting{call, response, kind}
+}
+
+// responseOf returns the object that gives headers, such as w for w.Header(), or c for c.Writer.Header(). It returns nil
+// for the headers of a request.
+func responseOf(headers ssa.Value) ssa.Value {
+	for {
+		headers = engine.Origin(headers)
+		if strings.Contains(typeName(headers.Type()), ".Request") {
+			return nil
+		}
+		switch x := headers.(type) {
+		case *ssa.UnOp:
+			headers = x.X
+		case *ssa.FieldAddr:
+			headers = x.X
+		case *ssa.Call:
+			switch {
+			case x.Call.IsInvoke():
+				headers = x.Call.Value
+			case len(x.Call.Args) == 1:
+				headers = x.Call.Args[0]
+			default:
+				return x
+			}
+		default:
+			return headers
+		}
+	}
+}
+
+// corsField returns the setting of a store in a field of a configuration.
+func corsField(store *ssa.Store) corsSetting {
+	addr, ok := store.Addr.(*ssa.FieldAddr)
+	if !ok || !slices.Contains(corsConfigs, pointee(addr.X.Type())) {
+		return corsSetting{}
+	}
+	field, ok := engine.FieldVar(addr)
+	if !ok {
+		return corsSetting{}
+	}
+	on, _ := boolConstVal(store.Val)
+	kind := corsNone
+	switch name := field.Name(); {
+	case name == "AllowCredentials" && on:
+		kind = corsCredentials
+	case name == "AllowAllOrigins" && on, hasWildcard(store.Val) && (name == "AllowOrigins" || name == "AllowedOrigins"):
+		kind = corsWildcard
+	case name == "AllowCredentials", strings.Contains(name, "Origin") && !isNilConst(store.Val):
+		kind = corsOther
+	}
+	return corsSetting{store, engine.Origin(addr.X), kind}
 }
 
 // hasWildcard reports whether list has the element "*".
