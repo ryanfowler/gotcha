@@ -26,8 +26,8 @@ code near zero.
   `shell-syntax`, `command-with-arguments`, `fatal-in-handler`, `error-as-json`, `write-to-read-only-file`,
   `ignored-tag-option`, `sql-count`, `no-content-body`, `wrong-letter-case`, `reply-after-bind`,
   `middleware-without-abort`, `early-env-read`, `wrong-token-key`, `wrong-address`, `ignored-zero-field`,
-  `request-in-sql`, `request-in-path`, and `count-after-offset` also run by default. The other opt-in rules stay
-  opt-in.
+  `request-in-sql`, `request-in-path`, `count-after-offset`, and `request-in-command` also run by default. The other
+  opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -767,8 +767,14 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Seventy-three more rules now also run by default:
+Seventy-four more rules now also run by default:
 
+- `request-in-command`: a text of a request becomes a part of a command for a shell, as in `exec.Command("sh", "-c",
+  "ping -c 1 "+host)`. The rule is silent if the code possibly examines the text, and if the client selects the
+  program on purpose, as in a web shell. On the candidate projects of a code search, it has 24 findings in 12
+  projects, and in each one a client can add a command. 5 of these projects contain the defect on purpose, as an
+  example. The three rules about a text of a request (SQL, path, and command) also know the fields of a struct that a
+  request fills. In the same scan this gave 8 new findings for paths and 6 for SQL, and all are correct.
 - `count-after-offset`: a count of gorm keeps the offset of a page, as in
   `db.Offset(offset).Limit(10).Find(&users).Count(&total)`. A test with SQLite shows two results from the second page
   on. The total is 0 in gorm v2 (`gorm.io/gorm`), and the count gives an error in gorm v1 (`github.com/jinzhu/gorm`).

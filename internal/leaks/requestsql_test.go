@@ -52,13 +52,13 @@ type User struct{ ID int }
 
 func Bad(db *gorm.DB, c *gin.Context) {
 	var user User
-	db.First(&user, c.Param("id")) // want "First uses a text that is not a number as SQL, and the text comes from Param"
+	db.First(&user, c.Param("id")) // want "First uses the text that Param gives as SQL if it is not a number"
 	id := strings.TrimSpace(c.Param("user"))
 	if id == "" || len(id) > 40 {
 		return
 	}
 	log.Println("delete", id)
-	if err := db.Delete(&user, id).Error; err != nil { // want "Delete uses a text that is not a number as SQL"
+	if err := db.Delete(&user, id).Error; err != nil { // want "Delete uses the text that Param gives as SQL"
 		c.JSON(500, err.Error())
 	}
 	db.First(&user, "id = "+id)                                     // want "the statement contains the text that Param gives"

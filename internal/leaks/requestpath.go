@@ -57,7 +57,7 @@ var pathFlow = requestFlow{
 // The rule is silent if the code possibly examines the text or the path. It is also silent for a path without a folder,
 // because a file manager can open each file on purpose.
 func (c *checker) checkRequestPaths() {
-	reported := make(map[*ssa.Call]bool) // the code often uses one path many times
+	reported := make(map[ssa.Value]bool) // the code often uses one path many times
 	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
 		if !opensRequestPath.has(name) {
 			return
@@ -73,7 +73,7 @@ func (c *checker) checkRequestPaths() {
 			reported[source] = true
 			c.emit(fn, report.RuleRequestInPath, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
 				"a client can leave the folder of this path",
-				"the path contains the text that "+calleeOf(&source.Call).Name()+" gives, so a client can use ../ to leave the folder; use os.Root, or examine the text with filepath.IsLocal",
+				"the path contains "+requestTextName(source)+", so a client can use ../ to leave the folder; use os.Root, or examine the text with filepath.IsLocal",
 				[]report.Evidence{
 					{Pos: source.Pos(), Label: "the text of the request comes from here"},
 					{Pos: call.Pos(), Label: "the code uses the path here", Kind: report.StepConflict},
@@ -83,8 +83,8 @@ func (c *checker) checkRequestPaths() {
 	})
 }
 
-// textInFolder returns the call that gives a text of a request, if the path v has a folder and then this text.
-func textInFolder(v ssa.Value, depth int) *ssa.Call {
+// textInFolder returns the value that is a text of a request, if the path v has a folder and then this text.
+func textInFolder(v ssa.Value, depth int) ssa.Value {
 	if depth == maxTextSteps {
 		return nil
 	}
@@ -142,8 +142,8 @@ func textInFolder(v ssa.Value, depth int) *ssa.Call {
 
 // A formatVerb is a verb of a format string, such as %-5d.
 type formatVerb struct {
-	start  int // the index of the character %
-	letter byte
+	start, end int // the indexes of the character % and of the character after the verb
+	letter     byte
 }
 
 // formatVerbs returns the verbs of format, without %%.
@@ -156,7 +156,7 @@ func formatVerbs(format string) (verbs []formatVerb) {
 		for i++; i < len(format) && format[i] != '%' && !strings.Contains(letters, format[i:i+1]); i++ {
 		}
 		if i < len(format) && format[i] != '%' {
-			verbs = append(verbs, formatVerb{start, format[i]})
+			verbs = append(verbs, formatVerb{start, i + 1, format[i]})
 		}
 	}
 	return verbs
@@ -168,6 +168,9 @@ func dependsOnRequest(v ssa.Value, depth int) bool {
 		return false
 	}
 	switch x := engine.Origin(v).(type) {
+	case *ssa.UnOp:
+		_, ok := requestFieldOf(x)
+		return ok
 	case *ssa.BinOp:
 		return dependsOnRequest(x.X, depth+1) || dependsOnRequest(x.Y, depth+1)
 	case *ssa.Extract:
@@ -213,8 +216,8 @@ func endsFolder(v ssa.Value) bool {
 	return strings.HasSuffix(text, "/")
 }
 
-// textAtStart returns the call that gives the text of a request, if v starts with this text.
-func textAtStart(v ssa.Value, depth int) *ssa.Call {
+// textAtStart returns the value that is the text of a request, if v starts with this text.
+func textAtStart(v ssa.Value, depth int) ssa.Value {
 	if sum, ok := engine.Origin(v).(*ssa.BinOp); ok && depth < maxTextSteps {
 		return textAtStart(sum.X, depth+1)
 	}
