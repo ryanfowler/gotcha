@@ -3,6 +3,7 @@ package races
 import (
 	"go/types"
 	"slices"
+	"strings"
 	"time"
 
 	"golang.org/x/tools/go/ssa"
@@ -54,12 +55,13 @@ func (c *checker) afterFunc(call *ssa.Call) *timer {
 }
 
 // calledFunc returns the function or the interface method that a call
-// names, or nil.
+// names, or nil. A call of a method value, such as t.Stop in a variable, gives
+// nil: it has no argument for the receiver.
 func calledFunc(call *ssa.CallCommon) *types.Func {
 	if call.IsInvoke() {
 		return call.Method
 	}
-	if callee := call.StaticCallee(); callee != nil {
+	if callee := call.StaticCallee(); callee != nil && !strings.HasPrefix(callee.Synthetic, "bound method") {
 		m, _ := callee.Object().(*types.Func)
 		return m
 	}

@@ -185,6 +185,10 @@ var acquirers = map[string]*resource{
 // memory, and a file in a zip archive has only data of the archive. Other packages have a
 // copy of archive/zip.
 func (c *checker) resourceFrom(call *ssa.CallCommon) *resource {
+	callee := calleeOf(call)
+	if callee == nil {
+		return nil
+	}
 	if fn := call.StaticCallee(); fn != nil {
 		if r := acquirers[fn.RelString(nil)]; r != nil {
 			return r
@@ -193,8 +197,7 @@ func (c *checker) resourceFrom(call *ssa.CallCommon) *resource {
 			return h.resource
 		}
 	}
-	callee := calleeOf(call)
-	if callee == nil || callee.Pkg() == nil || slices.ContainsFunc(call.Args, func(arg ssa.Value) bool { return isReader(arg.Type()) }) {
+	if callee.Pkg() == nil || slices.ContainsFunc(call.Args, func(arg ssa.Value) bool { return isReader(arg.Type()) }) {
 		return nil
 	}
 	if callee.Pkg().Name() == "zip" {
