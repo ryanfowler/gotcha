@@ -717,7 +717,7 @@ var Rules = []RuleInfo{
 	{RuleZeroField, ModuleLeaks, SeverityError,
 		"gorm ignores this field, because it has a zero value",
 		"gorm uses only the fields of a struct that are not false, 0, empty, or nil, so the update does not change the field, or the condition does not limit the result.",
-		"Use a map or the name of the column, as in `Update(\"active\", false)` or `Where(\"active = ?\", false)`, or select the field with `Select`.", OnRequest},
+		"Use a map or the name of the column, as in `Update(\"active\", false)` or `Where(\"active = ?\", false)`, or select the field with `Select`.", ByDefault},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool.",

@@ -25,8 +25,8 @@ code near zero.
   `unparsed-flag`, `endless-marshal`, `impossible-not-found`, `joined-url`, `useless-count`, `local-time-as-utc`,
   `shell-syntax`, `command-with-arguments`, `fatal-in-handler`, `error-as-json`, `write-to-read-only-file`,
   `ignored-tag-option`, `sql-count`, `no-content-body`, `wrong-letter-case`, `reply-after-bind`,
-  `middleware-without-abort`, `early-env-read`, `wrong-token-key`, and `wrong-address` also run by default. The other
-  opt-in rules stay opt-in.
+  `middleware-without-abort`, `early-env-read`, `wrong-token-key`, `wrong-address`, and `ignored-zero-field` also run
+  by default. The other opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -766,8 +766,15 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Sixty-nine more rules now also run by default:
+Seventy more rules now also run by default:
 
+- `ignored-zero-field`: an update or a condition of gorm gets a struct with an explicit zero value, such as
+  `db.Model(&user).Updates(User{Active: false})`. gorm ignores this field. A test with gorm v1.31.2 shows that the
+  update then sends no SQL, and that a query has no condition. The rule is silent if `Select` names the fields, if a
+  different function gets the struct first, and if the value is not a constant. On the candidate projects of a code
+  search, without projects whose name shows that they are tutorials, the rule has 46 findings in 27 projects. 2 of
+  them (4%) are in code that shows this behavior of gorm on purpose. In the others, a condition or an update is lost.
+  For example, a login service accepts expired sessions, and a public search also finds private lists.
 - `wrong-address`: a call gets an address that it always refuses, such as `http.Get("localhost:8080")` without a
   scheme, `net.Dial("udp", "8.8.8.8")` without a port, or `http.ListenAndServe("8080", nil)` without a colon. In
   tailscale, the first version reported an `http.Server` whose field `Addr` has a URL, but the server gets its
@@ -1304,10 +1311,6 @@ These rules of this work are opt-in:
 - `wildcard-credentials`: a CORS configuration allows each origin and also credentials. In gin projects of a code
   search it has 56 findings in 55 projects, and all are correct. The rule stays opt-in, because most of these projects
   send a token in the `Authorization` header. For them, the credentials header has no effect, and no request fails.
-- `ignored-zero-field`: an update or a condition of gorm gets a struct with an explicit zero value, such as
-  `db.Model(&user).Updates(User{Active: false})`. gorm ignores this field. A test with gorm v1.31.2 shows that the update
-  then sends no SQL, and that a query has no condition. The rule is silent if `Select` names the fields, if a different
-  function gets the struct first, and if the value is not a constant.
 - `refused-command`: an `exec.Cmd` runs a second time, or `Output` runs after the code set `Stdout`. The reviewed
   projects have no finding. On 84 projects of a code search it has 1 finding, a real defect (dce-go).
 - `untrimmed-line`: the code compares a line from `ReadString('\n')` with a text without a newline, or converts it to a
