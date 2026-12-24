@@ -60,6 +60,19 @@ func BadElement(names []string) {
 	}
 }
 
+type cert struct{ secret string }
+
+func mask(c *cert) *cert {
+	c.secret = "***"
+	return c
+}
+
+func GoodPointer(certs []*cert) {
+	for _, c := range certs {
+		c = mask(c)
+	}
+}
+
 func BadCase(args []string) (n int) {
 	for i, arg := range args {
 		switch arg {

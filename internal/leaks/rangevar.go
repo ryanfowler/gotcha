@@ -107,12 +107,26 @@ func (c *checker) changes(stmt ast.Stmt, v types.Object) bool {
 	case *ast.IncDecStmt:
 		target = x.X
 	case *ast.AssignStmt:
-		if len(x.Lhs) == 1 && x.Tok != token.DEFINE {
+		if len(x.Lhs) == 1 && x.Tok != token.DEFINE && !c.callsWithReference(x.Rhs[0], v) {
 			target = x.Lhs[0]
 		}
 	}
 	name, ok := target.(*ast.Ident)
 	return ok && c.pass.TypesInfo.Uses[name] == v
+}
+
+// callsWithReference reports whether e calls a function that gets the reference v. The function can change the object of
+// v, so the statement can have an effect although no code reads its result:
+//
+//	cert = mask(cert) // sets cert.Secret
+func (c *checker) callsWithReference(e ast.Expr, v types.Object) bool {
+	switch v.Type().Underlying().(type) {
+	case *types.Pointer, *types.Map, *types.Slice, *types.Interface:
+	default:
+		return false
+	}
+	call, ok := ast.Unparen(e).(*ast.CallExpr)
+	return ok && c.mentions(call, v)
 }
 
 // mentions reports whether n contains a use of v.
