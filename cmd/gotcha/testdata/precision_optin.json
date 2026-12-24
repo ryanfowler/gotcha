@@ -408,20 +408,6 @@
         "code": "ls := make([]string, 0, len(lf.registry))",
         "wrong": true,
         "why": "list reads the length of the registry before it takes lf.m. Only register changes the registry, and only the init functions of the driver packages call RegisterLogDriver. Thus no write can run at the same time."
-      },
-      {
-        "rule": "unparsed-flag",
-        "file": "pkg/plugins/pluginrpc-gen/main.go",
-        "symbol": "init",
-        "code": "rpcName    = flag.String(\"name\", *typeName, \"RPC name, set if different from type\")",
-        "why": "The default of the flag name is the value of the flag type at the start of the program, which is always empty."
-      },
-      {
-        "rule": "unparsed-flag",
-        "file": "pkg/plugins/pluginrpc-gen/main.go",
-        "symbol": "init",
-        "code": "outputFile = flag.String(\"o\", *inputFile+\"_proxy.go\", \"output file path\")",
-        "why": "The default of the flag o uses the value of the flag i at the start of the program, so it is always _proxy.go."
       }
     ]
   },
@@ -916,6 +902,13 @@
         "symbol": "(*LoginMFABackend).sanitizeMFACredsWithLoginEnforcementMethodIDs",
         "code": "return sanitizedMfaCreds, multiError",
         "why": "If the credentials have no entry for the enforcement, multiError is a nil *multierror.Error, and the result of the type error is not nil. The caller then sees a failure when there is none."
+      },
+      {
+        "rule": "sql-count",
+        "file": "plugins/database/mssql/mssql.go",
+        "symbol": "(*MSSQL).updateUserPass",
+        "code": "err = db.QueryRowContext(ctx, \"SELECT 1 FROM master.sys.server_principals where name = N'$1'\", username).Scan(&exists)",
+        "why": "The placeholder $1 is between quotes, so the query looks for a login with the name $1. It never finds one, and the code ignores sql.ErrNoRows, so the check for the login has no effect."
       }
     ]
   },

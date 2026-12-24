@@ -83,6 +83,10 @@
 //   - endless-marshal: method such as MarshalJSON that encodes its own receiver again;
 //   - lost-buffer: new buffered reader for each read of one stream;
 //   - impossible-not-found: check for a not-found error after a call that never gives this error;
+//   - sql-count: SQL statement with a wrong number of values;
+//   - shell-syntax: path or command argument that only a shell understands;
+//   - joined-url: URL that path.Join or filepath.Join changes;
+//   - useless-count: limit for which a call such as strings.SplitN does nothing;
 //   - outside-transaction: code writes to a database, and does not use its open transaction;
 //   - defer-in-loop: a defer statement inside an unbounded loop (for {},
 //     for range chan, for rows.Next(), for sc.Scan(), or for ctx.Err() == nil)
@@ -215,6 +219,10 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"endless-marshal: method such as MarshalJSON that encodes its own receiver again.\n" +
 			"lost-buffer: new buffered reader for each read of one stream.\n" +
 			"impossible-not-found: check for a not-found error after a call that never gives this error.\n" +
+			"sql-count: SQL statement with a wrong number of values.\n" +
+			"shell-syntax: path or command argument that only a shell understands.\n" +
+			"joined-url: URL that path.Join or filepath.Join changes.\n" +
+			"useless-count: limit for which a call such as strings.SplitN does nothing.\n" +
 			"outside-transaction: code writes to a database, and does not use its open transaction.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
 		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer, NilErrorAnalyzer, NilResultAnalyzer, ContextAnalyzer},
@@ -448,6 +456,18 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			if cfg.enabled(report.RuleImpossibleNotFound) {
 				c.checkImpossibleNotFound()
 			}
+			if cfg.enabled(report.RuleSQLCount) {
+				c.checkSQLCounts()
+			}
+			if cfg.enabled(report.RuleShellSyntax) {
+				c.checkShellSyntax()
+			}
+			if cfg.enabled(report.RuleJoinedURL) {
+				c.checkJoinedURLs()
+			}
+			if cfg.enabled(report.RuleUselessCount) {
+				c.checkUselessCounts()
+			}
 			if cfg.enabled(report.RuleOutsideTransaction) {
 				c.checkTransactions()
 			}
@@ -467,16 +487,18 @@ type checker struct {
 	helpers  helpers
 	stores   map[*types.Var][]ssa.Value // see fieldStores
 	// helpersFound is true if helpers has each function that the package calls.
-	helpersFound bool
-	closed       []types.Type        // the elements of the channels that the package can close; see closes
-	callers      callers             // see findCallers
-	newFolders   map[*types.Var]bool // see isNewFolder
-	failures     failures
-	nilErrors    nilErrors
-	nilResults   nilResults
-	needsContext contextNeeds
-	replies      map[*ssa.Function]reply // see helperReply
-	findings     []report.Finding
+	helpersFound  bool
+	closed        []types.Type        // the elements of the channels that the package can close; see closes
+	callers       callers             // see findCallers
+	newFolders    map[*types.Var]bool // see isNewFolder
+	failures      failures
+	nilErrors     nilErrors
+	nilResults    nilResults
+	needsContext  contextNeeds
+	replies       map[*ssa.Function]reply   // see helperReply
+	initialValues map[*ssa.Global]ssa.Value // see initialValue
+	changedFlags  map[*ssa.Call]bool        // see changesFlag
+	findings      []report.Finding
 }
 
 func newChecker(pass *analysis.Pass, cfg Config) *checker {

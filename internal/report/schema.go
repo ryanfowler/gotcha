@@ -82,6 +82,10 @@ const (
 	RuleUnclosedPipe         = "unclosed-pipe"
 	RuleDrainedReader        = "drained-reader"
 	RuleWaitBeforeReceive    = "wait-before-receive"
+	RuleUselessCount         = "useless-count"
+	RuleJoinedURL            = "joined-url"
+	RuleShellSyntax          = "shell-syntax"
+	RuleSQLCount             = "sql-count"
 	RuleImpossibleNotFound   = "impossible-not-found"
 	RuleLostBuffer           = "lost-buffer"
 	RuleEndlessMarshal       = "endless-marshal"
@@ -469,10 +473,10 @@ var Rules = []RuleInfo{
 		"The method Sum of a hash does not hash its argument. It appends the hash of the data that Write got to the argument. Here no code calls Write, so the result is the argument itself, and then the hash of no data. The hash part is thus the same for all inputs, and the data is readable in the result. A check that compares only this part accepts each input. Call Write with the data and then Sum(nil), or use a function such as sha256.Sum256.", ByDefault},
 	{RuleUselessRecover, ModuleLeaks, SeverityError,
 		"A recover that never stops a panic",
-		"The function recover stops a panic only if a deferred function calls it directly. It gives nil if the defer statement runs recover itself, as in defer recover(), if a deferred function calls a helper that calls recover, or if the code does not defer the function at all. The panic then continues and ends the program. Defer the function that calls recover, as in defer handlePanic().", OnRequest},
+		"The function recover stops a panic only if a deferred function calls it directly. It gives nil if the defer statement runs recover itself, as in defer recover() in a function that is not deferred, if a deferred function calls a helper that calls recover, or if the code does not defer the function at all. The panic then continues and ends the program. Defer the function that calls recover, as in defer handlePanic().", ByDefault},
 	{RuleUnparsedFlag, ModuleLeaks, SeverityError,
 		"A flag that always has its default value",
-		"The functions of the package flag give a pointer, and flag.Parse stores the values from the command line behind it. Here the code reads the value before flag.Parse, for example because it dereferences the result directly, as in *flag.Int(...). It always gets the default value, and the option on the command line has no effect. Keep the pointer, and read the value after flag.Parse.", OnRequest},
+		"The functions of the package flag give a pointer, and flag.Parse stores the values from the command line behind it. Here the code reads the value before flag.Parse, for example because it dereferences the result directly, as in *flag.Int(...). It always gets the default value, and the option on the command line has no effect. Keep the pointer, and read the value after flag.Parse.", ByDefault},
 	{RuleEndlessMarshal, ModuleLeaks, SeverityError,
 		"A method that calls itself without end",
 		"An encoder calls the method of a type, such as MarshalJSON, if the type has one. Here this method gives its own receiver, or a structure that embeds the receiver, back to the encoder. The encoder then calls the same method again, and the program ends with a stack overflow, which recover cannot stop. Convert the receiver to a type without methods, as in type plain T; json.Marshal(plain(t)).", OnRequest},
@@ -482,6 +486,18 @@ var Rules = []RuleInfo{
 	{RuleImpossibleNotFound, ModuleLeaks, SeverityError,
 		"A check for a missing entry that never finds one",
 		"Some functions report a missing entry with a special error, such as sql.ErrNoRows, and others give an empty result instead. Here the code compares the error of a function of the second kind, such as Query, with the special error. The comparison always has the same result, so the code for a missing entry never runs, and the program continues as if the entry exists. Examine the result instead, for example whether rows.Next gives false, or use a function such as QueryRow.", OnRequest},
+	{RuleSQLCount, ModuleLeaks, SeverityError,
+		"An SQL statement with a wrong number of values",
+		"An SQL statement needs one argument for each placeholder, one value for each column that an INSERT statement names, and Scan needs one variable for each column of the result. Here the numbers are different, so the call gives an error or a wrong result. The compiler cannot find this, because the statement is only a text. Make the numbers equal.", OnRequest},
+	{RuleShellSyntax, ModuleLeaks, SeverityError,
+		"A text for a shell, in a call without a shell",
+		"A shell replaces ~ and $HOME with the home directory, and connects programs with operators such as | and >. The packages os and os/exec do not use a shell. They use the text without a change, so the code looks for a directory with the name ~, or gives the operator to the program as an argument. Use os.UserHomeDir for the home directory. For a pipe, connect the commands with StdoutPipe, or run the text with sh -c if no part of it comes from a user.", OnRequest},
+	{RuleJoinedURL, ModuleLeaks, SeverityError,
+		"A URL that loses a slash",
+		"The functions path.Join and filepath.Join make a path simple: they replace two slashes with one. The text https://example.com then becomes https:/example.com, which is a URL without a host, so a request with it fails. Use url.JoinPath, or join only the path of the URL.", OnRequest},
+	{RuleUselessCount, ModuleLeaks, SeverityError,
+		"A limit that makes a call useless",
+		"The last argument of strings.SplitN is the largest number of elements in the result, and the last argument of strings.Replace is the largest number of replacements. With the limit of this call, SplitN never divides the text, Replace changes nothing, or FindAll of a regular expression finds nothing. Use SplitN with 2 for one separator, and -1 to replace all.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},

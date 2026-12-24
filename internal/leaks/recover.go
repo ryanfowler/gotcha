@@ -2,6 +2,7 @@ package leaks
 
 import (
 	"go/token"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -27,6 +28,9 @@ func (c *checker) checkUselessRecovers() {
 					continue
 				}
 				if _, ok := call.(*ssa.Call); !ok {
+					if _, ok := call.(*ssa.Defer); ok && (c.isDeferred(fn) || onlyRuns(fn, call)) {
+						continue // the end of a deferred function runs recover
+					}
 					c.reportUselessRecover(fn, call.Pos(), token.NoPos, "the statement runs recover itself, and not a function that calls it, so recover does not stop the panic; use a function literal that calls recover")
 				} else if use := c.notDeferred(fn); use != nil {
 					c.reportUselessRecover(fn, call.Pos(), use.Pos(), "the code calls this function without defer at "+c.at(use.Pos())+", and recover works only directly in a deferred function, so it always gives nil here; defer this function itself")
@@ -34,6 +38,30 @@ func (c *checker) checkUselessRecovers() {
 			}
 		}
 	}
+}
+
+// onlyRuns reports whether fn does nothing else than call. Such a function, as in func Quiet() { defer recover() }, is
+// useful only in a defer statement, maybe of a different package.
+func onlyRuns(fn *ssa.Function, call ssa.CallInstruction) bool {
+	return !anyInstr(fn, func(instr ssa.Instruction) bool {
+		switch instr.(type) {
+		case *ssa.RunDefers, *ssa.Return, *ssa.DebugRef:
+			return false
+		}
+		return instr != call
+	})
+}
+
+// isDeferred reports whether a defer statement of the package calls fn.
+func (c *checker) isDeferred(fn *ssa.Function) bool {
+	uses := c.findCallers()[fn]
+	if fn.Parent() != nil {
+		uses = []ssa.Instruction{soleCall(fn)}
+	}
+	return slices.ContainsFunc(uses, func(use ssa.Instruction) bool {
+		_, ok := use.(*ssa.Defer)
+		return ok
+	})
 }
 
 // notDeferred returns a call of fn, if the package shows each use of fn, and none of them is a defer statement.
