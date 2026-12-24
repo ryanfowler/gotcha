@@ -112,8 +112,8 @@ func examinesMethod(request ssa.Value) bool {
 		return ok && field.Name() == "Method" && slices.ContainsFunc(*addr.Referrers(), func(ref ssa.Instruction) bool {
 			load, ok := ref.(*ssa.UnOp)
 			return ok && slices.ContainsFunc(*load.Referrers(), func(ref ssa.Instruction) bool {
-				_, compares := ref.(*ssa.BinOp)
-				return compares
+				compare, ok := ref.(*ssa.BinOp)
+				return ok && (compare.Op == token.EQL || compare.Op == token.NEQ)
 			})
 		})
 	})

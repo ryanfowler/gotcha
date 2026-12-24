@@ -58,7 +58,7 @@ func (c *checker) checkImpossibleNotFound() {
 				if never == nil {
 					continue
 				}
-				if made := errorMaker(err); made != nil && never.MatchString(calleeOf(&made.Call).FullName()) {
+				if made := errorMaker(err); made != nil && never.MatchString(calleeOf(&made.Call).FullName()) && !continuesLookup(made) {
 					c.reportImpossibleNotFound(fn, instr, made, name)
 				}
 			}
@@ -90,8 +90,10 @@ func errorMaker(err ssa.Value) *ssa.Call {
 	case *ssa.Extract:
 		err = x.Tuple
 	case *ssa.UnOp:
-		if field, ok := x.X.(*ssa.FieldAddr); ok {
-			err = engine.Origin(field.X)
+		if addr, ok := x.X.(*ssa.FieldAddr); ok {
+			if field, ok := engine.FieldVar(addr); ok && field.Name() == "Error" {
+				err = engine.Origin(addr.X)
+			}
 		}
 	}
 	made, ok := err.(*ssa.Call)
@@ -106,13 +108,33 @@ func errorMaker(err ssa.Value) *ssa.Call {
 	return made
 }
 
+// continuesLookup reports whether call belongs to a chain of gorm in which an earlier call can give the not-found error,
+// as in db.First(&user).Updates(values). The later calls keep this error.
+func continuesLookup(call *ssa.Call) bool {
+	for range engine.MaxSteps {
+		_, on := methodCall(&call.Call)
+		if on == nil {
+			return false
+		}
+		before, ok := engine.Origin(on).(*ssa.Call)
+		if !ok {
+			return false
+		}
+		if name, _ := methodCall(&before.Call); name == "First" || name == "Take" || name == "Last" {
+			return true
+		}
+		call = before
+	}
+	return false
+}
+
 func (c *checker) reportImpossibleNotFound(fn *ssa.Function, compare ssa.Instruction, made *ssa.Call, target string) {
 	name := calleeOf(&made.Call).Name()
 	c.emit(fn, report.RuleImpossibleNotFound, compare.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
 		name+" never gives "+target,
-		"the error comes from "+name+" at "+c.at(made.Pos())+", which gives an empty result and no error if there is no entry, so this check for "+target+" is never true; examine the result instead",
+		"the error comes from "+name+" at "+c.at(made.Pos())+", which gives no error if there is no entry, so this check for "+target+" always has the same result; examine the result of "+name+" instead",
 		[]report.Evidence{
-			{Pos: made.Pos(), Label: "an empty result is not an error for this call"},
-			{Pos: compare.Pos(), Label: "this comparison is never true", Kind: report.StepConflict},
+			{Pos: made.Pos(), Label: "a missing entry is not an error for this call"},
+			{Pos: compare.Pos(), Label: "this comparison always has the same result", Kind: report.StepConflict},
 		})
 }

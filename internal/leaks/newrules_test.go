@@ -406,6 +406,7 @@ type DB struct{ Error error }
 func (db *DB) Where(any, ...any) *DB { return db }
 func (db *DB) Find(any) *DB          { return db }
 func (db *DB) First(any) *DB         { return db }
+func (db *DB) Updates(any) *DB       { return db }
 `,
 		"github.com/go-redis/redis/v8/redis.go": `package redis
 
@@ -437,7 +438,7 @@ import (
 
 func Bad(db *sql.DB) (bool, error) {
 	rows, err := db.Query("SELECT 1")
-	if err == sql.ErrNoRows { // want "which gives an empty result and no error if there is no entry"
+	if err == sql.ErrNoRows { // want "which gives no error if there is no entry"
 		return false, nil
 	}
 	if err != nil {
@@ -449,7 +450,7 @@ func Bad(db *sql.DB) (bool, error) {
 
 func BadIs(db *sql.DB) bool {
 	_, err := db.Exec("DELETE FROM users")
-	return errors.Is(err, sql.ErrNoRows) // want "this check for sql.ErrNoRows is never true"
+	return errors.Is(err, sql.ErrNoRows) // want "this check for sql.ErrNoRows always has the same result"
 }
 
 func BadGorm(db *gorm.DB, users *[]string) bool {
@@ -468,6 +469,11 @@ func Good(db *sql.DB, name *string) bool {
 
 func GoodGorm(db *gorm.DB, user *string) bool {
 	return errors.Is(db.First(user).Error, gorm.ErrRecordNotFound)
+}
+
+func GoodChain(db *gorm.DB, user *string) bool {
+	err := db.First(user).Where("a = 1").Updates(user).Error // Updates keeps the error of First
+	return errors.Is(err, gorm.ErrRecordNotFound)
 }
 
 func GoodRedis(c *redis.Client) bool { return c.Get("a").Err() == redis.Nil }

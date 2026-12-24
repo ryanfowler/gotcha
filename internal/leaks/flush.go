@@ -150,6 +150,10 @@ func (w *bufferedWriter) trace(writer ssa.Value, depth int) bool {
 		for _, ref := range *v.Referrers() {
 			switch x := ref.(type) {
 			case *ssa.DebugRef, *ssa.BinOp:
+			case *ssa.FieldAddr:
+				if !onlySets(x) {
+					return false
+				}
 			case *ssa.MakeInterface, *ssa.ChangeInterface, *ssa.UnOp:
 				values = append(values, x.(ssa.Value))
 			case *ssa.Store:
@@ -224,6 +228,21 @@ func (w *bufferedWriter) trace(writer ssa.Value, depth int) bool {
 	return !unknown || w.deferred != nil
 }
 
+// onlySets reports whether the code only sets the field, as in w.Comma = ';'.
+func onlySets(field *ssa.FieldAddr) bool {
+	return !slices.ContainsFunc(*field.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.DebugRef:
+			return false
+		case *ssa.Store:
+			return x.Addr != field
+		case *ssa.FieldAddr: // of an embedded struct, as in gzip.Writer
+			return !onlySets(x)
+		}
+		return true
+	})
+}
+
 // makesBoundary reports whether the code puts "--" before the boundary that call gives. This is the
 // form of a boundary in the data, but not in the header Content-Type.
 func makesBoundary(call ssa.CallInstruction) bool {
@@ -246,7 +265,7 @@ func (w *bufferedWriter) copiesDirectly(call *ssa.CallCommon) bool {
 }
 
 // neverFlushes matches the functions that write to an io.Writer, and never flush it.
-var neverFlushes = regexp.MustCompile(`^(fmt\.Fprint(f|ln)?|io\.(WriteString|Copy|CopyN|CopyBuffer)|encoding/binary\.Write|encoding/json\.NewEncoder|\(\*(text|html)/template\.Template\)\.Execute(Template)?)$`)
+var neverFlushes = regexp.MustCompile(`^(fmt\.Fprint(f|ln)?|io\.(WriteString|Copy|CopyN|CopyBuffer)|encoding/binary\.Write|encoding/json\.NewEncoder|compress/(flate|gzip|zlib)\.NewWriter(Level)?|archive/tar\.NewWriter|\(\*(text|html)/template\.Template\)\.Execute(Template)?)$`)
 
 // canOnlyWrite reports whether a function that gets a bufio.Writer as an interface cannot flush it. For example,
 // jpeg.Encode and csv.NewWriter use the bufio.Writer itself, and flush it.

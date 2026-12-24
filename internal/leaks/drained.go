@@ -188,7 +188,7 @@ func inMemory(call *ssa.Call) bool {
 	}
 	switch callee.String() {
 	case "bytes.NewReader", "bytes.NewBuffer", "bytes.NewBufferString", "strings.NewReader":
-		data, ok := call.Call.Args[0].(*ssa.Const)
+		data, ok := unconverted(call.Call.Args[0]).(*ssa.Const)
 		return !ok || !data.IsNil() && data.Value != nil && constant.StringVal(data.Value) != ""
 	}
 	return false

@@ -304,6 +304,22 @@ func BadEarlyReturn(early bool, data []byte) *bytes.Buffer {
 	return &buf
 }
 
+func BadSetting(f *os.File, rows [][]string) {
+	w := csv.NewWriter(f) // want "no code calls Flush"
+	w.Comma = ';'
+	for _, row := range rows {
+		w.Write(row)
+	}
+}
+
+func BadLayers(f *os.File, data []byte) {
+	w := bufio.NewWriter(f) // want "no code calls Flush"
+	zw := gzip.NewWriter(w)
+	zw.Name = "data"
+	zw.Write(data)
+	zw.Close()
+}
+
 func closeQuietly(v any) {
 	if c, ok := v.(io.Closer); ok {
 		c.Close()
