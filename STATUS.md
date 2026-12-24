@@ -26,8 +26,8 @@ code near zero.
   `shell-syntax`, `command-with-arguments`, `fatal-in-handler`, `error-as-json`, `write-to-read-only-file`,
   `ignored-tag-option`, `sql-count`, `no-content-body`, `wrong-letter-case`, `reply-after-bind`,
   `middleware-without-abort`, `early-env-read`, `wrong-token-key`, `wrong-address`, `ignored-zero-field`,
-  `request-in-sql`, `request-in-path`, `count-after-offset`, and `request-in-command` also run by default. The other
-  opt-in rules stay opt-in.
+  `request-in-sql`, `request-in-path`, `count-after-offset`, `request-in-command`, `constant-token-key`, and
+  `archive-path-escape` also run by default. The other opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -767,8 +767,16 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Seventy-four more rules now also run by default:
+Seventy-six more rules now also run by default:
 
+- `archive-path-escape`: the code extracts a file of a zip or tar archive to a path with the name from the archive.
+  The rule is silent if the code possibly examines the name or the path. On the candidate projects of a code search,
+  it has 106 findings in 92 projects. A review of one finding for each project found no examination of the name in any
+  of them. Two projects tell in a comment that their archive comes from a trusted source.
+- `constant-token-key`: the key that signs or examines a token or a session cookie is a constant in the source code.
+  The rule is silent if other code can change the variable of the key, and in code for tests. On the candidate
+  projects of code searches, it has 109 findings in 91 projects, and in each one the source code contains the key.
+  Some of these projects are examples. Two earlier findings were in code for tests, and the rule got a correction.
 - `request-in-command`: a text of a request becomes a part of a command for a shell, as in `exec.Command("sh", "-c",
   "ping -c 1 "+host)`. The rule is silent if the code possibly examines the text, and if the client selects the
   program on purpose, as in a web shell. On the candidate projects of a code search, it has 24 findings in 12
@@ -1342,16 +1350,15 @@ These rules of this work are opt-in:
   send a token in the `Authorization` header. For them, the credentials header has no effect, and no request fails.
 - `request-in-redirect`: the address of a redirect is a text of the request, as in
   `http.Redirect(w, r, r.FormValue("next"), 302)`. The rule is silent if the code possibly examines the text.
-- `constant-token-key`: the key that signs or examines a token or a session cookie is a constant in the source code. The rule is
-  silent if other code can change the variable of the key.
 - `timing-mac-compare`: the code compares a message authentication code with `==` or `bytes.Equal`, and not with
-  `hmac.Equal`. The rule is silent if the code calculated both values.
-- `archive-path-escape`: the code extracts a file of a zip or tar archive to a path with the name from the archive. The
-  rule is silent if the code possibly examines the name or the path.
+  `hmac.Equal`. The rule is silent if the code calculated both values. It is also silent if the key has the name of a
+  salt. On the candidate projects of a code search, it has 37 findings in 23 projects. The rule stays opt-in, because
+  about 5 of 33 reviewed statements are in code that an attacker cannot time, for example in a tool that searches a
+  key offline.
 - `request-in-html`: a text of a request becomes a part of an HTML page. The rule is silent if the code possibly examines
   the text, and if the response is possibly not an HTML page.
-- `plain-password`: a query or a condition compares the stored password with the password of a request, so the database has the
-  passwords without a hash. The rule is silent if the statement or the code calculates a hash.
+- `plain-password`: a query or a condition compares the stored password with the password of a request, so the
+  database has the passwords without a hash. The rule is silent if the statement or the code calculates a hash.
 - `refused-command`: an `exec.Cmd` runs a second time, or `Output` runs after the code set `Stdout`. The reviewed
   projects have no finding. On 84 projects of a code search it has 1 finding, a real defect (dce-go).
 - `untrimmed-line`: the code compares a line from `ReadString('\n')` with a text without a newline, or converts it to a

@@ -10,7 +10,8 @@ gotcha is a static analyzer for Go. It finds five types of defects:
   bodies, and `defer` statements in unbounded loops. This group also has the
   other defects of the logic, such as an ignored error.
 - **Security**: a text of a request that becomes a part of an SQL statement, of
-  a path, or of a shell command.
+  a path, or of a shell command, a secret key in the source code, and an
+  archive that can write outside of its folder.
 
 gotcha needs no annotations in your code. If it is not certain, it usually stays
 silent. Thus, a clean result does not prove that the code has no defects.
