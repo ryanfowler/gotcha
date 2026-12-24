@@ -3,6 +3,7 @@ package leaks
 import (
 	"go/token"
 	"go/types"
+	"maps"
 	"path"
 	"reflect"
 	"regexp"
@@ -16,7 +17,7 @@ import (
 )
 
 var (
-	// writesJSON matches the functions that write their argument as JSON. jsonValue gives the argument.
+	// writesJSON matches the functions that write their argument as JSON. writtenJSON gives the argument.
 	writesJSON = regexp.MustCompile(`^encoding/json\.Marshal(Indent)?$|^\(\*encoding/json\.Encoder\)\.Encode$` +
 		`|^\(\*github\.com/gin-gonic/gin\.Context\)\.(JSON|IndentedJSON|PureJSON|SecureJSON|AsciiJSON|JSONP|AbortWithStatusJSON)$` +
 		`|^\(github\.com/labstack/echo(/v\d+)?\.Context\)\.(JSON|JSONPretty)$` +
@@ -36,14 +37,7 @@ func (c *checker) checkErrorsAsJSON() {
 		if !writesJSON.MatchString(name) {
 			return
 		}
-		args := call.Call.Args
-		if !call.Call.IsInvoke() && call.Call.Signature().Recv() != nil {
-			args = args[1:]
-		}
-		if hasStatus.MatchString(name) {
-			args = args[1:]
-		}
-		for _, err := range errorsInJSON(args[0]) {
+		for _, err := range errorsInJSON(writtenJSON(call, name)) {
 			if !c.losesMessage(call, err) {
 				continue
 			}
@@ -56,13 +50,32 @@ func (c *checker) checkErrorsAsJSON() {
 	})
 }
 
+// writtenJSON returns the value that call writes as JSON. The function has the given name, which writesJSON matches.
+func writtenJSON(call *ssa.Call, name string) ssa.Value {
+	args := call.Call.Args
+	if !call.Call.IsInvoke() && call.Call.Signature().Recv() != nil {
+		args = args[1:]
+	}
+	if hasStatus.MatchString(name) {
+		args = args[1:]
+	}
+	return args[0]
+}
+
 // errorsInJSON returns the values of type error that are v, or an element of the map or the struct that v is.
 func errorsInJSON(v ssa.Value) (errs []ssa.Value) {
 	v = madeFrom(v)
-	add := func(part ssa.Value) {
-		if part = beforeInterface(part); isError(part.Type()) {
-			errs = append(errs, part)
+	// add gets the values that the code writes to one place. If one of them is not an error, it can replace the error, for
+	// example with err.Error().
+	add := func(parts ...ssa.Value) {
+		var found []ssa.Value
+		for _, part := range parts {
+			if part = beforeInterface(part); !isError(part.Type()) {
+				return
+			}
+			found = append(found, part)
 		}
+		errs = append(errs, found...)
 	}
 	add(v)
 	if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
@@ -70,29 +83,44 @@ func errorsInJSON(v ssa.Value) (errs []ssa.Value) {
 	}
 	switch v := v.(type) {
 	case *ssa.MakeMap:
+		values := make(map[string][]ssa.Value) // by key
 		for _, use := range usesOfObject(v) {
-			if update, ok := use.(*ssa.MapUpdate); ok && update.Map != update.Value {
-				add(update.Value)
+			if update, ok := use.(*ssa.MapUpdate); ok {
+				key, _ := stringConst(madeFrom(update.Key))
+				values[key] = append(values[key], update.Value)
 			}
+		}
+		for _, key := range slices.Sorted(maps.Keys(values)) {
+			add(values[key]...)
 		}
 	case *ssa.Alloc:
 		record, ok := v.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Struct)
 		if !ok || writesItself(v.Type()) {
 			return errs
 		}
+		values := make([][]ssa.Value, record.NumFields())
 		for _, ref := range *v.Referrers() {
 			field, ok := ref.(*ssa.FieldAddr)
 			if !ok || !record.Field(field.Field).Exported() || reflect.StructTag(record.Tag(field.Field)).Get("json") == "-" {
 				continue
 			}
-			for _, ref := range *field.Referrers() {
-				if store, ok := ref.(*ssa.Store); ok && store.Addr == field {
-					add(store.Val)
-				}
-			}
+			values[field.Field] = append(values[field.Field], storedIn(field)...)
+		}
+		for _, stored := range values {
+			add(stored...)
 		}
 	}
 	return errs
+}
+
+// storedIn returns the values that the code writes directly to field.
+func storedIn(field *ssa.FieldAddr) (values []ssa.Value) {
+	for _, ref := range *field.Referrers() {
+		if store, ok := ref.(*ssa.Store); ok && store.Addr == field {
+			values = append(values, store.Val)
+		}
+	}
+	return values
 }
 
 // beforeInterface returns the value that v had before its conversion to a different interface type.

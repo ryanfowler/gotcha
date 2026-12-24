@@ -82,6 +82,9 @@ const (
 	RuleUnclosedPipe         = "unclosed-pipe"
 	RuleDrainedReader        = "drained-reader"
 	RuleWaitBeforeReceive    = "wait-before-receive"
+	RuleTargetWithoutPointer = "target-without-pointer"
+	RuleEmptyJSON            = "empty-json"
+	RuleFatalInHandler       = "fatal-in-handler"
 	RuleWrongAddress         = "wrong-address"
 	RuleMixedTimeUnits       = "mixed-time-units"
 	RuleNoContentBody        = "no-content-body"
@@ -517,7 +520,7 @@ var Rules = []RuleInfo{
 		"An exec.Cmd can run only once: a second call of Run, Start, Output, or CombinedOutput gives the error \"exec: already started\", also after a failure. Output sets Stdout itself, and CombinedOutput also sets Stderr, so they give an error if the code already set it. Make a new command for each run, and use Run if the code sets these fields.", OnRequest},
 	{RuleWriteToReadOnlyFile, ModuleLeaks, SeverityError,
 		"A write to a file that is open only for reading",
-		"The function os.Open opens a file only for reading. The function os.OpenFile does the same if its flags do not have os.O_WRONLY or os.O_RDWR: os.O_APPEND and os.O_CREATE do not permit a write. Each write then fails, for example with the error \"bad file descriptor\". Add os.O_WRONLY to the flags.", OnRequest},
+		"The function os.Open opens a file only for reading. The function os.OpenFile does the same if its flags do not have os.O_WRONLY or os.O_RDWR: os.O_APPEND and os.O_CREATE do not permit a write. Each write then fails, for example with the error \"bad file descriptor\". Add os.O_WRONLY to the flags.", ByDefault},
 	{RuleWrongLetterCase, ModuleLeaks, SeverityError,
 		"A text that never matches because of its letter case",
 		"The result of strings.ToLower has no upper-case letters, so it is never equal to a text such as Admin, and never contains it. In the same way, the keys of http.Header have the canonical form X-Request-Id, and the keys of the metadata of gRPC have lower-case letters. A lookup with a different letter case finds nothing. Change the letter case of the constant, or use the method Get.", OnRequest},
@@ -529,7 +532,7 @@ var Rules = []RuleInfo{
 		"The patterns of filepath.Glob, filepath.Match, path.Match, and fs.Glob have no element for all levels of folders. Two stars have the same meaning as one star, so the pattern matches only one level: src/**/*.go finds src/a/b.go, but not src/b.go or src/a/b/c.go. Use filepath.WalkDir, or a package that supports two stars.", OnRequest},
 	{RuleErrorAsJSON, ModuleLeaks, SeverityError,
 		"An error value in JSON loses its message",
-		"The encoding/json package writes only the exported fields of a value. The errors of errors.New and fmt.Errorf have no exported fields, so their JSON is {}. The client then sees that a failure occurred, but not which one. Write err.Error() instead.", OnRequest},
+		"The encoding/json package writes only the exported fields of a value. The errors of errors.New and fmt.Errorf have no exported fields, so their JSON is {}. The client then sees that a failure occurred, but not which one. Write err.Error() instead.", ByDefault},
 	{RuleIgnoredTagOption, ModuleLeaks, SeverityError,
 		"A struct tag with an option that has no effect",
 		"The encoder compares each option of a struct tag exactly. A space before the option, or a letter that is wrong, makes a different option, which the encoder ignores. Without the comma, the option becomes a part of the name. Write the tag without spaces, as in json:\"name,omitempty\".", OnRequest},
@@ -542,6 +545,15 @@ var Rules = []RuleInfo{
 	{RuleWrongAddress, ModuleLeaks, SeverityError,
 		"An address in a form that the call always refuses",
 		"Each function needs one form of address. The function http.Get needs a URL with a scheme, such as http://localhost:8080. The functions net.Dial, net.Listen, and http.ListenAndServe need a host and a port without a scheme, such as localhost:8080 or :8080. The call always fails for a different form.", OnRequest},
+	{RuleFatalInHandler, ModuleLeaks, SeverityError,
+		"A request that can stop the complete server",
+		"A function such as log.Fatal ends the process. In a request handler, a failure of one request then stops the server for all clients, and the deferred calls do not run. Send an error to the client and return instead.", ByDefault},
+	{RuleEmptyJSON, ModuleLeaks, SeverityError,
+		"JSON of a struct without exported fields",
+		"The encoding/json package uses only the exported fields of a struct. If all fields start with a small letter, the result is always {}, and a decoder sets no field. Write the names of the fields with a capital letter, and give the JSON names in struct tags.", OnRequest},
+	{RuleTargetWithoutPointer, ModuleLeaks, SeverityError,
+		"A result variable without its address",
+		"A function such as rows.Scan writes its results through pointers. If it gets a value, it cannot change the variable, and it always returns an error. Give the address of the variable, as in rows.Scan(&name).", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},

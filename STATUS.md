@@ -25,8 +25,8 @@ code near zero.
   `decimal-file-mode`, `wait-before-receive`, `transport-per-call`, `lost-fraction`,
   `unhashed-data`, `copy-to-empty`, `failed-retry`, `useless-recover`,
   `unparsed-flag`, `endless-marshal`, `impossible-not-found`, `joined-url`,
-  `useless-count`, `local-time-as-utc`, `shell-syntax`, and `command-with-arguments` also run by default.
-  The other opt-in rules stay opt-in.
+  `useless-count`, `local-time-as-utc`, `shell-syntax`, `command-with-arguments`, `fatal-in-handler`,
+  `error-as-json`, and `write-to-read-only-file` also run by default. The other opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -766,7 +766,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Fifty-seven more rules now also run by default:
+Sixty more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -1040,6 +1040,18 @@ Fifty-seven more rules now also run by default:
   the command never starts. In 53 projects of a code search, the rule has 22 findings in 12 projects, and all are real
   defects. An older run found one more defect (meteor). The first version also reported a program whose name has a space
   (music-caster). This pattern got a correction. The reviewed projects have no finding.
+- `fatal-in-handler`: a request handler, or a function that it calls, ends the process with a function such as `log.Fatal`.
+  In small projects of a repository search, the rule has 84 findings in 30 projects. The reviewed findings are real
+  defects: a request with a wrong number, a failed query, or a client that closes its connection stops the server for all
+  clients. In kubernetes, the first version reported `log.Fatal` after an error of `os.Hostname`, which almost never
+  fails. It also had 8 findings after an error of `json.Marshal`. The rule now ignores both functions.
+- `error-as-json`: a handler or an encoder writes an error value as JSON, which gives `{}`. In the same projects, the rule
+  has 192 findings in 14 projects, and 165 of them are in one project. The reviewed findings are real defects: the client
+  sees `{"error":{}}` and not the reason. The rule is silent if the module, or a package that it imports, has an error
+  type with a JSON form. The reviewed projects have no finding.
+- `write-to-read-only-file`: the code writes to a file that it opened only for reading, as in
+  `os.OpenFile(name, os.O_CREATE|os.O_APPEND, 0o644)`. On unseen projects it has 28 findings in 9 projects, and 14 of
+  them are in one project. The reviewed findings are real defects: each write fails. The reviewed projects have no finding.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
   search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
@@ -1250,17 +1262,17 @@ These rules of this work are opt-in:
   lookup of `x-amz-write-offset-bytes` never finds the header, so the request does not get the right error.
 - `refused-command`: an `exec.Cmd` runs a second time, or `Output` runs after the code set `Stdout`. The reviewed
   projects have no finding. On 84 projects of a code search it has 1 finding, a real defect (dce-go).
-- `write-to-read-only-file`: the code writes to a file that it opened only for reading. The reviewed projects have no
-  finding.
 - `untrimmed-line`: the code compares a line from `ReadString('\n')` with a text without a newline, or converts it to a
   number. The rule is silent if a test for `io.EOF` can lead to the use, because the last line can have no newline. The
   reviewed projects have no finding.
 - `recursive-glob`: a pattern for `filepath.Glob` has `**`, which Go treats as `*`. The reviewed projects have no finding.
-- `error-as-json`: a handler or an encoder writes an error value as JSON, which gives `{}`. The rule is silent if the
-  module, or a package that it imports, has an error type with a JSON form.
+- `empty-json`: the code writes or reads JSON with a struct that has no exported field.
+- `target-without-pointer`: a call such as `rows.Scan(id)` gets a value and not a pointer, so it always fails.
 - `ignored-tag-option`: a struct tag has an option that the encoder does not know, such as `" omitempty"` with a space.
+  On unseen projects it has 7 findings in 6 projects, and all are real defects (minio, smallstep/certificates).
 - `no-content-body`: a response with the status 204 or 304 has a body, which the client never gets. In consul, the first
   version reported a handler that writes only `{}`. The client loses nothing there, so the rule ignores such a body.
+  On unseen projects it has 12 findings in 7 projects, and all are real defects, so it needs more findings.
 - `mixed-time-units`: a sum or a comparison of two times has different units, such as seconds and nanoseconds.
 - `wrong-address`: `http.Get` gets a URL without a scheme, or `net.Dial` gets a URL with one. In tailscale, the
   first version reported an `http.Server` whose field `Addr` has a URL, but the server gets its listener from a different

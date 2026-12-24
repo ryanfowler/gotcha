@@ -98,11 +98,7 @@ func addressesOf(server ssa.Value) (values []ssa.Value) {
 		if v, ok := engine.FieldVar(field); !ok || v.Name() != "Addr" {
 			continue
 		}
-		for _, ref := range *field.Referrers() {
-			if store, ok := ref.(*ssa.Store); ok && store.Addr == field {
-				values = append(values, store.Val)
-			}
-		}
+		values = append(values, storedIn(field)...)
 	}
 	return values
 }
