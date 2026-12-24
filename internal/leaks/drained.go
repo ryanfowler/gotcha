@@ -2,6 +2,7 @@ package leaks
 
 import (
 	"fmt"
+	"go/constant"
 	"go/token"
 	"slices"
 
@@ -179,7 +180,7 @@ func streamOf(v ssa.Value) (stream, bool) {
 	return stream{}, false
 }
 
-// inMemory reports whether call makes a reader of data in memory.
+// inMemory reports whether call makes a reader of data in memory, and the data is not always empty.
 func inMemory(call *ssa.Call) bool {
 	callee := call.Call.StaticCallee()
 	if callee == nil {
@@ -187,7 +188,8 @@ func inMemory(call *ssa.Call) bool {
 	}
 	switch callee.String() {
 	case "bytes.NewReader", "bytes.NewBuffer", "bytes.NewBufferString", "strings.NewReader":
-		return !isNilConst(call.Call.Args[0])
+		data, ok := call.Call.Args[0].(*ssa.Const)
+		return !ok || !data.IsNil() && data.Value != nil && constant.StringVal(data.Value) != ""
 	}
 	return false
 }

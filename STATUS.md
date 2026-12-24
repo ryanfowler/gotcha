@@ -23,7 +23,7 @@ code near zero.
   `index-past-check`, `append-after-zeros`, `closed-result`,
   `unchecked-walk-error`, `nil-result-use`, `fresh-error-compare`, `swapped-arguments`, `busy-wait`,
   `decimal-file-mode`, `wait-before-receive`, `transport-per-call`, `lost-fraction`,
-  `unhashed-data`, and `copy-to-empty` also run by default. The other
+  `unhashed-data`, `copy-to-empty`, and `failed-retry` also run by default. The other
   opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
@@ -764,7 +764,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Forty-seven more rules now also run by default:
+Forty-eight more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -993,6 +993,11 @@ Forty-seven more rules now also run by default:
   projects, for example in gluon, go-sensor, flogo, and consul: `AllowedLogLevels` always returns nil. 5 more findings
   are in examples and tests that show this mistake. The first version also reported 2 loops that append all elements
   after the copy, so the copy is only not necessary. This pattern got a correction.
+- `failed-retry`: a loop uses an `exec.Cmd` again, or sends an HTTP request with a body again. Each later try fails.
+  In several code searches, the rule has 90 findings in 70 projects, such as litmus, firecrawl-go, blueking-dbm, and
+  the HCX provider for terraform. 87 are real defects. 3 were in correct code: a function that tries again only for GET
+  and HEAD (zhihu-tui), an empty body (teams-cli), and a loop that examines the error of the connection (minijob).
+  These patterns got a correction. The reviewed projects have no finding.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
   search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
@@ -1155,8 +1160,6 @@ files or data in memory from the package. A run on unseen projects found these 3
 
 These rules of this work are opt-in:
 
-- `failed-retry`: a loop uses an `exec.Cmd` again, or sends an HTTP request with a body again. Each later try
-  fails. The first candidates of a code search have 3 real defects in 1 project (EHole_magic).
 - `nil-map-write`: code writes to a map that no code makes. The rule has 2 real defects (MemTable and an example
   project). The first version also reported a map that only tests set (badger). This pattern got a correction.
 - `unreleased-slot`: a return path keeps the slot of a semaphore after a failure, so at last each caller waits forever.

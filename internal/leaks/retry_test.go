@@ -13,10 +13,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -273,6 +275,47 @@ func Post(c *http.Client, data []byte) (*http.Response, error) {
 		return nil, err
 	}
 	return send(c, req)
+}
+
+func sendRead(c *http.Client, req *http.Request) (resp *http.Response, err error) {
+	if req.Method != http.MethodGet {
+		return c.Do(req)
+	}
+	for range 3 {
+		if resp, err = c.Do(req); err == nil {
+			return resp, nil
+		}
+	}
+	return nil, err
+}
+
+func GoodMethod(c *http.Client, data []byte) (*http.Response, error) {
+	req, err := http.NewRequest("POST", "http://x", bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	return sendRead(c, req)
+}
+
+func GoodRefused(c *http.Client, data []byte) (resp *http.Response, err error) {
+	req, err := http.NewRequest("POST", "http://x", bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	for range 3 {
+		if resp, err = c.Do(req); !errors.Is(err, syscall.ECONNREFUSED) {
+			break
+		}
+	}
+	return resp, err
+}
+
+func GoodEmpty(c *http.Client) (*http.Response, error) {
+	req, err := http.NewRequest("POST", "http://x", strings.NewReader(""))
+	if err != nil {
+		return nil, err
+	}
+	return fetch(c, req)
 }
 
 func fetch(c *http.Client, req *http.Request) (resp *http.Response, err error) {

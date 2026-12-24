@@ -193,7 +193,7 @@ packages.
 | `duration-product` (opt-in) | `leaks` | A duration that already has a unit, and that the code multiplies by a unit, as in `time.Since(start) * time.Second`. The result is much too large |
 | `wrapped-error-test` (opt-in) | `leaks` | A test with `os.IsNotExist`, `==`, or a type assertion for an error from a function that always puts its errors inside a new one with `fmt.Errorf` or `errors.Wrap`. The test never succeeds; use `errors.Is` or `errors.As` |
 | `nil-result-use` | `leaks` | A use of a result that can be nil although there is no error |
-| `failed-retry` (opt-in) | `leaks` | A retry that uses a command or a request again, although it works only one time |
+| `failed-retry` | `leaks` | A retry that uses a command or a request again, although it works only one time |
 | `unchecked-walk-error` | `leaks` | A function for `filepath.Walk` that uses the file information before it examines the error |
 | `nil-map-write` (opt-in) | `leaks` | A write to a map that no code makes |
 | `unreleased-slot` (opt-in) | `leaks` | A return path that keeps the slot of a semaphore |
