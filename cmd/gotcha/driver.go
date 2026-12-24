@@ -524,7 +524,7 @@ type pkgNode struct {
 	pkg             *packages.Package
 	isRoot          bool
 	deps            []*pkgNode
-	rdeps           []*pkgNode
+	rdeps           []*pkgNode // the packages of this run that import this one
 	transDeps       []*pkgNode // transitive dependencies; cleared once node finishes
 	height          int        // longest path to a sink/root; used for critical-path scheduling
 	sourceBytes     int64      // total bytes of CompiledGoFiles; used for memory-weighted scheduling
@@ -822,7 +822,6 @@ func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCach
 			dn := getNode(imp)
 			if dn != nil {
 				n.deps = append(n.deps, dn)
-				dn.rdeps = append(dn.rdeps, n)
 			}
 		}
 		return n
@@ -851,11 +850,25 @@ func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCach
 			n.needDeps()
 		}
 	}
+	// work has the packages that the run must read. All others have a stored
+	// result, or no analyzed package depends on them.
+	var work []*pkgNode
+	for _, n := range allNodes {
+		if n.cached != nil {
+			n.findings, n.matrices, n.reach = n.cached.Findings, n.cached.Matrices, n.cached.Reach
+		}
+		if n.needed || n.isRoot && n.cached == nil {
+			work = append(work, n)
+			for _, dn := range n.deps {
+				dn.rdeps = append(dn.rdeps, n)
+			}
+		}
+	}
 
 	// Compute transitive dependencies once per node and count transitive
 	// consumers so tpkg and ownFacts can be released as soon as the last
 	// package that transitively depends on a node finishes.
-	transSeen := make(map[*pkgNode]int, len(allNodes))
+	transSeen := make(map[*pkgNode]int, len(work))
 	var markTrans func(root, cur *pkgNode, gen int)
 	markTrans = func(root, cur *pkgNode, gen int) {
 		for _, dn := range cur.deps {
@@ -868,7 +881,7 @@ func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCach
 			markTrans(root, dn, gen)
 		}
 	}
-	for i, n := range allNodes {
+	for i, n := range work {
 		markTrans(n, n, i+1)
 	}
 
@@ -879,7 +892,7 @@ func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCach
 	// Compute critical-path height (longest distance to any sink/root) so
 	// workers schedule bottleneck dependencies and large packages first.
 	var computeHeight func(n *pkgNode) int
-	heightMemo := make(map[*pkgNode]int, len(allNodes))
+	heightMemo := make(map[*pkgNode]int, len(work))
 	computeHeight = func(n *pkgNode) int {
 		if h, ok := heightMemo[n]; ok {
 			return h
@@ -894,7 +907,7 @@ func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCach
 		n.height = h
 		return h
 	}
-	for _, n := range allNodes {
+	for _, n := range work {
 		computeHeight(n)
 		var totalBytes int64
 		for _, f := range n.pkg.CompiledGoFiles {
@@ -905,8 +918,8 @@ func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCach
 		n.sourceBytes = totalBytes
 	}
 
-	ready := newReadyQueue(len(allNodes), workers)
-	for _, n := range allNodes {
+	ready := newReadyQueue(len(work), workers)
+	for _, n := range work {
 		n.remDeps.Store(int32(len(n.deps)))
 		if len(n.deps) == 0 {
 			ready.push(n)
@@ -921,8 +934,11 @@ func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCach
 		errOnce   sync.Once
 		firstErr  error
 	)
-	remaining.Store(int64(len(allNodes)))
+	remaining.Store(int64(len(work)))
 	st.setProgress(len(allNodes), len(allNodes) > len(roots))
+	for range len(allNodes) - len(work) {
+		st.incDone(true)
+	}
 
 	setErr := func(err error) {
 		errOnce.Do(func() {
@@ -932,7 +948,7 @@ func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCach
 		})
 	}
 
-	numWorkers := min(workers, len(allNodes))
+	numWorkers := min(workers, len(work))
 	var wg sync.WaitGroup
 	for range numWorkers {
 		wg.Add(1)
@@ -1007,13 +1023,6 @@ func analyzeStreaming(s *suite.Suite, roots []*packages.Package, cache *diskCach
 }
 
 func processNode(s *suite.Suite, plan *analyzerPlan, fset *token.FileSet, node *pkgNode, cache *diskCache, workers int) (bool, error) {
-	if node.cached != nil {
-		node.findings, node.matrices, node.reach = node.cached.Findings, node.cached.Matrices, node.cached.Reach
-	}
-	if !node.needed && (node.cached != nil || !node.isRoot) {
-		return true, nil
-	}
-
 	// Check if any direct dependency failed to type-check.
 	for _, dep := range node.deps {
 		if dep.pkgErr != nil {
