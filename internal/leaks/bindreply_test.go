@@ -5,6 +5,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -105,5 +106,5 @@ func GoodUnknown(c *gin.Context, code int) {
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleReplyAfterBind: true}})
-	analysistest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, diagOnly(a), "p")
 }
