@@ -27,8 +27,8 @@ code near zero.
   `unparsed-flag`, `endless-marshal`, `impossible-not-found`, `joined-url`,
   `useless-count`, `local-time-as-utc`, `shell-syntax`, `command-with-arguments`, `fatal-in-handler`,
   `error-as-json`, `write-to-read-only-file`, `ignored-tag-option`, `sql-count`, `no-content-body`,
-  `wrong-letter-case`, `reply-after-bind`, `middleware-without-abort`, and `early-env-read` also run by default. The
-  other opt-in rules stay opt-in.
+  `wrong-letter-case`, `reply-after-bind`, `middleware-without-abort`, `early-env-read`, and `wrong-token-key` also run
+  by default. The other opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -768,7 +768,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Sixty-seven more rules now also run by default:
+Sixty-eight more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -1069,6 +1069,10 @@ Sixty-seven more rules now also run by default:
 - `no-content-body`: a response with the status 204 or 304 has a body, which the client never gets. On unseen projects it
   has 40 findings in 17 projects, and all are real defects. In consul, the first version reported a handler that writes
   only `{}`. The client loses nothing there, so the rule ignores such a body.
+- `wrong-token-key`: a program signs a JWT with a key of a type that the signing method always refuses, such as a
+  `[]byte` for ES256 or a string for HS256. The parameter of `SignedString` has the type `any`, so the compiler reports
+  nothing. On 96 candidate projects of a repository search and a code search, the rule has 44 findings in 30 projects,
+  and all are real defects: the libraries always give an error for these types.
 - `early-env-read`: a package variable reads the environment in its initializer, but the program loads the file with the
   values later, in `main` or in a function `init`. The variable then keeps an empty value or a default value. On 170
   candidate projects of a repository search, the rule has 64 findings in 60 projects, and all are real defects. In
