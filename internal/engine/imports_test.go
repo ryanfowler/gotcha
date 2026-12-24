@@ -7,6 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"slices"
 	"testing"
 
 	"golang.org/x/tools/go/analysis"
@@ -27,11 +28,15 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
+	. "sync"
 	"sync/atomic"
 	"text/template"
 	_ "time"
 )
+
+type builder = strings.Builder
 
 type inner struct{ *bytes.Buffer }
 
@@ -66,6 +71,15 @@ func use(w io.Writer, o *outer, requests map[string][]*http.Request) (err error)
 	if f, ok := w.(*os.File); ok {
 		_, err = f.Write(nil)
 	}
+	switch x := sink.(type) {
+	case *os.PathError:
+		sink = x
+	case *builder, *WaitGroup:
+		sink = x
+	}
+	sink = new(builder)
+	sink = OnceValue(os.Getpid) // a generic function from a dot import
+	sink = slices.Clone(o.TLSConfig.Certificates)
 	return parsed.Execute(w, nil)
 }
 `
@@ -113,7 +127,7 @@ func use(w io.Writer, o *outer, requests map[string][]*http.Request) (err error)
 		direct[p] = true
 	}
 	methods := 0
-	for _, b := range pkg.Func("use").Blocks {
+	for _, b := range slices.Concat(pkg.Func("init").Blocks, pkg.Func("use").Blocks) {
 		for _, instr := range b.Instrs {
 			value, ok := instr.(*ssa.MakeInterface)
 			if !ok {
