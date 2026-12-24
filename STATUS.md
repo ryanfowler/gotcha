@@ -979,7 +979,7 @@ Forty-five more rules now also run by default:
 - `reused-buffer`: code sends a slice of a read buffer to a channel, adds it to a list, or gives it to a goroutine, and
   then reads again into the same buffer. The method `Bytes` of a `bufio.Scanner` gives such a slice too. The corpus has 1
   real defect: `TailFile` of moby keeps each line, but the scanner uses the memory again. A search of
-  public code then gave 61 findings in 55 projects, all real, such as conduit, mittnite, circonus-agent, and httpdump.
+  public code then gave 85 findings in 74 projects, all real, such as dubbo-go, conduit, mittnite, circonus-agent, and httpdump.
   Almost all of them send `scanner.Bytes()` to a channel. The rule ignores a scanner whose split function copies
   each token.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
