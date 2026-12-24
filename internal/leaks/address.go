@@ -20,7 +20,7 @@ var (
 	// connectsGRPC matches the functions of gRPC that get an address.
 	connectsGRPC = regexp.MustCompile(`^google\.golang\.org/grpc\.(Dial|DialContext|NewClient)$`)
 	// serves matches the functions that get an address on which they listen.
-	serves = regexp.MustCompile(`^(net/http\.ListenAndServe(TLS)?|\(\*github\.com/gin-gonic/gin\.Engine\)\.Run(TLS)?|\(\*github\.com/labstack/echo(/v\d+)?\.Echo\)\.Start(TLS)?)$`)
+	serves = regexp.MustCompile(`^(net/http\.ListenAndServe(TLS)?|\(\*github\.com/gin-gonic/gin\.Engine\)\.Run(TLS)?|\(\*github\.com/labstack/echo(/v\d+)?\.Echo\)\.Start(TLS)?|\(\*github\.com/gofiber/fiber/v2\.App\)\.Listen(TLS)?|(\(\*)?github\.com/valyala/fasthttp\.(Server\)\.)?ListenAndServe(TLS)?)$`)
 	// startsServer matches the methods that use the field Addr of their receiver.
 	startsServer = regexp.MustCompile(`^\(\*net/http\.Server\)\.ListenAndServe(TLS)?$`)
 
@@ -109,6 +109,8 @@ func (c *checker) checkServerAddress(fn *ssa.Function, pos token.Pos, v ssa.Valu
 		c.reportAddress(fn, pos, address, "a server needs a host and a port, and it always refuses a URL; remove the scheme")
 	} else if text, ok := stringConst(engine.Origin(v)); ok && onlyDigits.MatchString(text) {
 		c.reportAddress(fn, pos, text, "the address has no colon before the port, so the server never starts; write "+strconv.Quote(":"+text))
+	} else if ok && text != "" && !strings.ContainsAny(text, ":/") { // fiber can also listen on a file
+		c.reportAddress(fn, pos, text, "the address has no port, so the server never starts; write a colon and a port after the host")
 	}
 }
 

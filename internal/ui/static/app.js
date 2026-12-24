@@ -48,6 +48,7 @@ const LEAK_RULES = [
   "unclosed-pipe",
   "drained-reader",
   "wait-before-receive",
+  "ignored-zero-field",
   "wrong-token-key",
   "early-env-read",
   "wildcard-credentials",

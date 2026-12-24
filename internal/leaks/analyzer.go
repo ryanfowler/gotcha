@@ -106,6 +106,7 @@
 //   - wildcard-credentials: an answer that allows each origin and also credentials, which browsers refuse;
 //   - early-env-read: a package variable reads the environment before the program loads its file;
 //   - wrong-token-key: a key for a JWT with a type that the signing method always refuses;
+//   - ignored-zero-field: an update or a condition of gorm with a struct that has a zero value in a field, which gorm ignores;
 //   - outside-transaction: code writes to a database, and does not use its open transaction;
 //   - defer-in-loop: a defer statement inside an unbounded loop (for {},
 //     for range chan, for rows.Next(), for sc.Scan(), or for ctx.Err() == nil)
@@ -261,6 +262,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"wildcard-credentials: an answer that allows each origin and also credentials, which browsers refuse.\n" +
 			"early-env-read: a package variable reads the environment before the program loads its file.\n" +
 			"wrong-token-key: a key for a JWT with a type that the signing method always refuses.\n" +
+			"ignored-zero-field: an update or a condition of gorm with a struct that has a zero value in a field, which gorm ignores.\n" +
 			"outside-transaction: code writes to a database, and does not use its open transaction.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
 		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer, NilErrorAnalyzer, NilResultAnalyzer, ContextAnalyzer, EnvAnalyzer},
@@ -563,6 +565,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleTokenKey) {
 				c.checkTokenKeys()
+			}
+			if cfg.enabled(report.RuleZeroField) {
+				c.checkZeroFields()
 			}
 			if cfg.enabled(report.RuleOutsideTransaction) {
 				c.checkTransactions()
