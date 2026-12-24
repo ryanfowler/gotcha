@@ -83,6 +83,7 @@ const (
 	RuleUnclosedPipe           = "unclosed-pipe"
 	RuleDrainedReader          = "drained-reader"
 	RuleWaitBeforeReceive      = "wait-before-receive"
+	RuleTokenKey               = "wrong-token-key"
 	RuleEarlyEnv               = "early-env-read"
 	RuleWildcardCredentials    = "wildcard-credentials"
 	RuleMiddlewareWithoutAbort = "middleware-without-abort"
@@ -708,6 +709,10 @@ var Rules = []RuleInfo{
 		"a package variable reads the environment before the program loads its file",
 		"Go initializes the package variables before it runs main, but main or init loads the file with the values, such as .env. The variable keeps the empty value or the default value, so a key for tokens can be empty.",
 		"Read the value after the load, for example in a function that main calls. For a .env file, the package that reads the value can import github.com/joho/godotenv/autoload instead.", ByDefault},
+	{RuleTokenKey, ModuleLeaks, SeverityError,
+		"The signing method of a token refuses this type of key",
+		"Each signing method of the package jwt accepts a key of only one type, but the parameter has the type any, so the compiler reports nothing. For example, ES256 needs a *ecdsa.PrivateKey, and HS256 needs a []byte and not a string. The call always gives an error.",
+		"Use a key of the type that the method needs, or select a different signing method. For a secret text, use an HS method and convert the text to []byte.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool.",
