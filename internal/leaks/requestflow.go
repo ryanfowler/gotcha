@@ -22,6 +22,11 @@ var (
 		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx) (github.com/gofiber/fiber/v3.Ctx)": "Params Query FormValue",
 		"(github.com/julienschmidt/httprouter.Params)":                                                         "ByName",
 	})
+	// findsRows matches the methods that can search a text in a database, which refuses a text that it does not contain.
+	findsRows = newFuncSet(map[string]string{
+		"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)":                                                         "Where First Take Last Find",
+		sqlRunners + " (*database/sql.Stmt) (*github.com/jmoiron/sqlx.Stmt) (*github.com/jmoiron/sqlx.NamedStmt)": "Query* Get GetContext Select SelectContext",
+	})
 )
 
 // A requestFlow describes how a text of a request can become a part of a different text, such as an SQL statement or
@@ -35,8 +40,9 @@ type requestFlow struct {
 	uses func(call *ssa.Call, name string) bool
 }
 
-// source returns the call that gives the text of a request, if v contains this text without a change that makes it safe.
-func (f requestFlow) source(v ssa.Value, depth int) *ssa.Call {
+// source returns the value that is the text of a request, if v contains this text without a change that makes it safe.
+// The value is a call, or a field that requestFieldOf knows.
+func (f requestFlow) source(v ssa.Value, depth int) ssa.Value {
 	if depth == maxTextSteps {
 		return nil
 	}
@@ -44,12 +50,10 @@ func (f requestFlow) source(v ssa.Value, depth int) *ssa.Call {
 	if !isString(v.Type()) {
 		return nil
 	}
+	if given := f.given(v); given != nil {
+		return given
+	}
 	switch x := v.(type) {
-	case *ssa.Extract: // the text and whether the request has it
-		call, ok := x.Tuple.(*ssa.Call)
-		if ok && f.gives.hasFunc(calleeOf(&call.Call)) {
-			return call
-		}
 	case *ssa.BinOp:
 		if x.Op != token.ADD {
 			return nil
@@ -62,9 +66,6 @@ func (f requestFlow) source(v ssa.Value, depth int) *ssa.Call {
 		callee := calleeOf(&x.Call)
 		if callee == nil {
 			return nil
-		}
-		if f.gives.hasFunc(callee) {
-			return x
 		}
 		if f.builds.hasFunc(callee) {
 			args := argsOf(&x.Call)
@@ -81,14 +82,41 @@ func (f requestFlow) source(v ssa.Value, depth int) *ssa.Call {
 	return nil
 }
 
+// given returns the value that is the text of a request, if v is this text without other parts.
+func (f requestFlow) given(v ssa.Value) ssa.Value {
+	if pair, ok := v.(*ssa.Extract); ok { // the text and whether the request has it
+		v = pair.Tuple
+	}
+	if call, ok := v.(*ssa.Call); ok && f.gives.hasFunc(calleeOf(&call.Call)) {
+		return call
+	}
+	if _, ok := requestFieldOf(v); ok {
+		return v
+	}
+	return nil
+}
+
 // examines reports whether the code possibly examines the text of source, or of a different call that gives the same
 // text, as in strconv.Atoi(c.Param("id")).
-func (f requestFlow) examines(source *ssa.Call) bool {
-	name, key := calleeOf(&source.Call).FullName(), constantKey(source)
+func (f requestFlow) examines(source ssa.Value) bool {
+	if field, ok := requestFieldOf(source); ok {
+		return f.examinesField(field)
+	}
+	given := source.(*ssa.Call)
+	name, key := calleeName(given), constantKey(given)
 	return anyInstr(source.Parent(), func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
 		return ok && calleeOf(&call.Call) != nil && calleeOf(&call.Call).FullName() == name && constantKey(call) == key && f.examinesText(call, 0)
 	})
+}
+
+// requestTextName returns the words for source in a message.
+func requestTextName(source ssa.Value) string {
+	if load, ok := source.(*ssa.UnOp); ok {
+		field, _ := engine.FieldVar(load.X.(*ssa.FieldAddr))
+		return "the field " + field.Name() + " of the request"
+	}
+	return "the text that " + calleeOf(&source.(*ssa.Call).Call).Name() + " gives"
 }
 
 // constantKey returns the first constant text in the arguments of call.
@@ -114,9 +142,12 @@ func (f requestFlow) examinesText(text ssa.Value, depth int) bool {
 		case *ssa.Extract:
 			return x.Index == 0 && f.examinesText(x, depth+1)
 		case *ssa.MakeInterface:
-			// A function that gets the text as an interface normally only formats or writes it.
+			// A function that gets the text as an interface normally only formats or writes it. A database can search it.
 			return slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool {
 				if call := variadicCall(ref); call != nil {
+					if name := calleeName(call); findsRows.has(name) && !f.uses(call, name) {
+						return true
+					}
 					return f.builds.hasFunc(calleeOf(&call.Call)) && f.examinesText(call, depth+1)
 				}
 				return canRefuse(ref)

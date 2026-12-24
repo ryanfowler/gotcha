@@ -9,16 +9,17 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
+// sqlRunners has the types that run an SQL statement, as in newFuncSet.
+const sqlRunners = "(*database/sql.DB) (*database/sql.Tx) (*database/sql.Conn) (*github.com/jmoiron/sqlx.DB) " +
+	"(*github.com/jmoiron/sqlx.Tx) (*github.com/jmoiron/sqlx.Conn) (*github.com/jackc/pgx/v4.Conn) " +
+	"(github.com/jackc/pgx/v4.Tx) (*github.com/jackc/pgx/v4/pgxpool.Pool) " +
+	"(*github.com/jackc/pgx/v4/pgxpool.Conn) (*github.com/jackc/pgx/v4/pgxpool.Tx) " +
+	"(*github.com/jackc/pgx/v5.Conn) (github.com/jackc/pgx/v5.Tx) (*github.com/jackc/pgx/v5/pgxpool.Pool) " +
+	"(*github.com/jackc/pgx/v5/pgxpool.Conn) (*github.com/jackc/pgx/v5/pgxpool.Tx)"
+
 var (
 	// getsSQL matches the methods that have a parameter with an SQL statement.
-	getsSQL = newFuncSet(map[string]string{
-		"(*database/sql.DB) (*database/sql.Tx) (*database/sql.Conn) (*github.com/jmoiron/sqlx.DB) " +
-			"(*github.com/jmoiron/sqlx.Tx) (*github.com/jmoiron/sqlx.Conn) (*github.com/jackc/pgx/v4.Conn) " +
-			"(github.com/jackc/pgx/v4.Tx) (*github.com/jackc/pgx/v4/pgxpool.Pool) " +
-			"(*github.com/jackc/pgx/v4/pgxpool.Conn) (*github.com/jackc/pgx/v4/pgxpool.Tx) " +
-			"(*github.com/jackc/pgx/v5.Conn) (github.com/jackc/pgx/v5.Tx) (*github.com/jackc/pgx/v5/pgxpool.Pool) " +
-			"(*github.com/jackc/pgx/v5/pgxpool.Conn) (*github.com/jackc/pgx/v5/pgxpool.Tx)": "*",
-	})
+	getsSQL = newFuncSet(map[string]string{sqlRunners: "*"})
 	// addsSQL matches the methods of gorm whose first argument is SQL.
 	addsSQL = newFuncSet(map[string]string{"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)": "Where Or Not Raw Exec Order Having Joins"})
 	// addsCondition matches the methods of gorm whose second argument is SQL.
@@ -51,10 +52,9 @@ func (c *checker) checkRequestSQL() {
 		if source == nil || sqlFlow.examines(source) {
 			return
 		}
-		why := "the statement contains the text that " + calleeOf(&source.Call).Name() + " gives"
-		whole, ok := engine.Origin(statement).(*ssa.Call)
-		if ok && calleeOf(&whole.Call).FullName() != "fmt.Sprintf" && addsCondition.has(name) {
-			why = fmt.Sprintf("%s uses a text that is not a number as SQL, and the text comes from %s", calleeOf(&call.Call).Name(), calleeOf(&source.Call).Name())
+		why := "the statement contains " + requestTextName(source)
+		if addsCondition.has(name) && !joinsText(engine.Origin(statement)) {
+			why = fmt.Sprintf("%s uses %s as SQL if it is not a number", calleeOf(&call.Call).Name(), requestTextName(source))
 		}
 		c.emit(fn, report.RuleRequestInSQL, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
 			"a client can change this SQL statement", why+", so a client can change the statement; give the text as a parameter, as in \"id = ?\", id",
@@ -63,6 +63,13 @@ func (c *checker) checkRequestSQL() {
 				{Pos: call.Pos(), Label: "the text becomes a part of the statement here", Kind: report.StepConflict},
 			})
 	})
+}
+
+// joinsText reports whether v is a text that the code makes from more than one part.
+func joinsText(v ssa.Value) bool {
+	call, ok := v.(*ssa.Call)
+	_, sum := v.(*ssa.BinOp)
+	return sum || ok && calleeName(call) == "fmt.Sprintf"
 }
 
 // sqlOf returns the argument of call that contains SQL, or nil if there is none.

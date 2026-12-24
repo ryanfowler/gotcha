@@ -101,8 +101,32 @@ func TestIsReadStatement(t *testing.T) {
 
 func TestFormatVerbs(t *testing.T) {
 	got := formatVerbs("%s/%-5.2f%% %w %")
-	want := []formatVerb{{0, 's'}, {3, 'f'}, {12, 'w'}}
+	want := []formatVerb{{0, 2, 's'}, {3, 9, 'f'}, {12, 14, 'w'}}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestSelectsProgram(t *testing.T) {
+	for script, want := range map[string]bool{
+		"\x00": true, "  '\x00'": true, "cd /tmp && \x00": true, "cd /tmp;\x00": true, "a\n\x00": true, "echo $(\x00)": true,
+		"sudo \x00": true, "/usr/bin/env \x00": true, "timeout 5s \x00": true, "bash -c \"\x00\"": true, "sh -lc '\x00'": true,
+		"ping \x00": false, "sudo\x00": false, "cat '\x00'": false, "tar -c \x00": false, "a && ping -c 1 \x00": false, "echo": false,
+		"echo \x00 && sudo \x00": true,
+	} {
+		if got := selectsProgram(script); got != want {
+			t.Errorf("selectsProgram(%q) = %v, want %v", script, got, want)
+		}
+	}
+}
+
+func TestPermitsAnyText(t *testing.T) {
+	for option, want := range map[string]bool{
+		"": true, "required": true, "required_with=Name": true, "omitempty": true, "min=1": true, "lte=20": true,
+		"uuid": false, "oneof=a b": false, "minimum=3": false, "max": false,
+	} {
+		if got := permitsAnyText(option); got != want {
+			t.Errorf("permitsAnyText(%q) = %v, want %v", option, got, want)
+		}
 	}
 }

@@ -83,6 +83,7 @@ const (
 	RuleUnclosedPipe           = "unclosed-pipe"
 	RuleDrainedReader          = "drained-reader"
 	RuleWaitBeforeReceive      = "wait-before-receive"
+	RuleRequestInCommand       = "request-in-command"
 	RuleCountAfterOffset       = "count-after-offset"
 	RuleRequestInPath          = "request-in-path"
 	RuleRequestInSQL           = "request-in-sql"
@@ -733,6 +734,10 @@ var Rules = []RuleInfo{
 		"the count is wrong on each page after the first page",
 		"The count runs with the OFFSET of the page. The database gives one row for a count, and the offset skips this row. The total is then 0 in gorm v2, and stays unchanged with an error in version 1.",
 		"Call `Count` before `Offset` and `Limit`, or remove them first with `Offset(-1).Limit(-1)`.", ByDefault},
+	{RuleRequestInCommand, ModuleLeaks, SeverityError,
+		"a client can add a command to this shell command",
+		"The command for the shell contains a text of a request. A client can send a text such as `; rm -rf ~` or `$(id)`, and the shell then runs a different command. Quotes around the text do not prevent this, because the text can contain a quote.",
+		"Start the program without a shell, and give the text as an argument, as in `exec.Command(\"ping\", \"-c\", \"1\", \"--\", host)`.", ByDefault},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool.",
