@@ -1340,6 +1340,14 @@ These rules of this work are opt-in:
 - `wildcard-credentials`: a CORS configuration allows each origin and also credentials. In gin projects of a code
   search it has 56 findings in 55 projects, and all are correct. The rule stays opt-in, because most of these projects
   send a token in the `Authorization` header. For them, the credentials header has no effect, and no request fails.
+- `request-in-redirect`: the address of a redirect is a text of the request, as in
+  `http.Redirect(w, r, r.FormValue("next"), 302)`. The rule is silent if the code possibly examines the text.
+- `constant-token-key`: the key that signs a token or a session cookie is a constant in the source code. The rule is
+  silent if other code can change the variable of the key.
+- `timing-mac-compare`: the code compares a message authentication code with `==` or `bytes.Equal`, and not with
+  `hmac.Equal`. The rule is silent if the code calculated both values.
+- `archive-path-escape`: the code extracts a file of a zip or tar archive to a path with the name from the archive. The
+  rule is silent if the code possibly examines the name or the path.
 - `refused-command`: an `exec.Cmd` runs a second time, or `Output` runs after the code set `Stdout`. The reviewed
   projects have no finding. On 84 projects of a code search it has 1 finding, a real defect (dce-go).
 - `untrimmed-line`: the code compares a line from `ReadString('\n')` with a text without a newline, or converts it to a

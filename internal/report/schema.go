@@ -83,6 +83,10 @@ const (
 	RuleUnclosedPipe           = "unclosed-pipe"
 	RuleDrainedReader          = "drained-reader"
 	RuleWaitBeforeReceive      = "wait-before-receive"
+	RuleArchivePath            = "archive-path-escape"
+	RuleTimingCompare          = "timing-mac-compare"
+	RuleConstantTokenKey       = "constant-token-key"
+	RuleRequestInRedirect      = "request-in-redirect"
 	RuleRequestInCommand       = "request-in-command"
 	RuleCountAfterOffset       = "count-after-offset"
 	RuleRequestInPath          = "request-in-path"
@@ -739,6 +743,22 @@ var Rules = []RuleInfo{
 		"a client can add a command to this shell command",
 		"The command for the shell contains a text of a request. A client can send a text such as `; rm -rf ~` or `$(id)`, and the shell then runs a different command. Quotes around the text do not prevent this, because the text can contain a quote.",
 		"Start the program without a shell, and give the text as an argument, as in `exec.Command(\"ping\", \"-c\", \"1\", \"--\", host)`.", ByDefault},
+	{RuleRequestInRedirect, ModuleSecurity, SeverityError,
+		"a client can select each website as the target of this redirect",
+		"The code sends the browser to an address from the request. A person who sees a link to this server trusts it, but the link can go to a different website, for example a copy of the login page. An address that starts with // also goes to a different website.",
+		"Parse the address with `url.Parse`, and refuse it if it has a scheme or a host. As an alternative, permit only known addresses.", OnRequest},
+	{RuleConstantTokenKey, ModuleSecurity, SeverityError,
+		"each person who can read the source code can make a valid token",
+		"The code signs a token or a session cookie with a key that is a constant. Each person who sees the source code or the program file knows this key, and can make a token for each user, also for an administrator.",
+		"Read the key from the environment or from a store for secrets, and stop the program if the key is empty. Change the key, because the history of the repository still contains it.", OnRequest},
+	{RuleTimingCompare, ModuleSecurity, SeverityError,
+		"the time of this comparison tells an attacker a part of the correct signature",
+		"The operator == and bytes.Equal stop at the first different byte. The time of the comparison thus depends on the number of correct bytes. An attacker who can send many requests can use this time to find a valid signature.",
+		"Decode the signature from the request, and compare the bytes with `hmac.Equal`. Its time does not depend on the bytes of two signatures with the same length.", OnRequest},
+	{RuleArchivePath, ModuleSecurity, SeverityError,
+		"an archive can write a file outside of the target folder",
+		"The name of a file in a zip or tar archive can contain ../ elements. filepath.Join does not refuse them, so an archive from a different person can replace each file that the program can write, for example a program or a key.",
+		"Extract the files through `os.Root`, or refuse a name for which `filepath.IsLocal` gives false.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool.",

@@ -111,6 +111,10 @@
 //   - request-in-path: a text of a request inside the path of a file, so that a client can leave the folder;
 //   - count-after-offset: a count of gorm that keeps the offset of the page, so that the total is wrong;
 //   - request-in-command: a text of a request inside a command for a shell;
+//   - request-in-redirect: a redirect to an address that a text of the request selects;
+//   - constant-token-key: a key for tokens or session cookies that is a constant in the source code;
+//   - timing-mac-compare: a comparison of a message authentication code that ends at the first different byte;
+//   - archive-path-escape: a file of an archive that the code extracts to a different folder;
 //   - outside-transaction: code writes to a database, and does not use its open transaction;
 //   - defer-in-loop: a defer statement inside an unbounded loop (for {},
 //     for range chan, for rows.Next(), for sc.Scan(), or for ctx.Err() == nil)
@@ -271,6 +275,10 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"request-in-path: a text of a request inside the path of a file, so that a client can leave the folder.\n" +
 			"count-after-offset: a count of gorm that keeps the offset of the page, so that the total is wrong.\n" +
 			"request-in-command: a text of a request inside a command for a shell.\n" +
+			"request-in-redirect: a redirect to an address that a text of the request selects.\n" +
+			"constant-token-key: a key for tokens or session cookies that is a constant in the source code.\n" +
+			"timing-mac-compare: a comparison of a message authentication code that ends at the first different byte.\n" +
+			"archive-path-escape: a file of an archive that the code extracts to a different folder.\n" +
 			"outside-transaction: code writes to a database, and does not use its open transaction.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
 		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer, NilErrorAnalyzer, NilResultAnalyzer, ContextAnalyzer, EnvAnalyzer},
@@ -588,6 +596,18 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleRequestInCommand) {
 				c.checkRequestCommands()
+			}
+			if cfg.enabled(report.RuleRequestInRedirect) {
+				c.checkRequestRedirects()
+			}
+			if cfg.enabled(report.RuleConstantTokenKey) {
+				c.checkConstantKeys()
+			}
+			if cfg.enabled(report.RuleTimingCompare) {
+				c.checkMACComparisons()
+			}
+			if cfg.enabled(report.RuleArchivePath) {
+				c.checkArchivePaths()
 			}
 			if cfg.enabled(report.RuleOutsideTransaction) {
 				c.checkTransactions()
