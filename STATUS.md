@@ -1074,7 +1074,7 @@ These rules of this work are opt-in:
   then uses the outer one, which is nil. The operator of tailscale panics while a ProxyClass is not ready. 3 findings are
   in correct code: vault calls `PhysicalSealConfigs` only if there is a configuration. The first version also reported
   results that depend only on the arguments, and test helpers. These patterns got a correction. The 200 projects of the
-  twentieth first run and some candidates of a code search have 7 findings. 3 are real defects, for example in go-bigip and in
+  twentieth first run and some candidates of a code search have 6 findings. 2 are real defects, in go-bigip and in
   go-fsimpl, which reads a missing key of consul. 4 were in correct code (tyk, outrig, and go-fsimpl). A function with two
   errors, and a check of a copied configuration, got a correction.
 - `failed-retry`: a loop uses an `exec.Cmd` again, or sends an HTTP request with a body again. Each later try
