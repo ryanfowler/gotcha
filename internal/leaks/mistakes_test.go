@@ -329,6 +329,18 @@ func GoodClock(t time.Time) (float64, int) {
 	return math.Round(float64(t.UnixMilli() / 1000)), int(math.Round(float64(t.Nanosecond() / 1000)))
 }
 
+type queue struct{ n int }
+
+func (q queue) Size() int { return q.n }
+
+func BadOtherRemainder(a, b queue, page int) (int, int) {
+	return int(math.Ceil(float64(a.Size() / page))), b.Size() % page // want "math.Ceil gets a number without a fraction"
+}
+
+func GoodPacks(items, packSize int) (cents int) {
+	return items / packSize * 100
+}
+
 func GoodRemainder(total int64, size int, count func(*int64)) float64 {
 	count(&total)
 	pages := math.Ceil(float64(int(total) / size))

@@ -39,7 +39,7 @@ func (c *checker) checkLostFractions() {
 					if callee == nil || callee.FullName() != "math.Ceil" && callee.FullName() != "math.Round" {
 						continue
 					}
-					if div := integerDivision(x.Call.Args[0]); div != nil && (callee.Name() == "Ceil" || !isClock(div.X)) {
+					if div := integerDivision(x.Call.Args[0]); div != nil && (callee.Name() == "Ceil" || !isConst(div.Y) || !isClock(div.X)) {
 						c.reportLostFraction(fn, div, x.Pos(), "math."+callee.Name()+" gets a number without a fraction, and has no effect")
 					}
 				case *ssa.BinOp:
@@ -50,7 +50,7 @@ func (c *checker) checkLostFractions() {
 					if isHundred(part) {
 						part = x.Y
 					}
-					if div := integerDivision(part); div != nil && !isConst(div.Y) {
+					if div := integerDivision(part); div != nil && !isConst(div.Y) && !groupSize.MatchString(pathOf(div.Y)) {
 						c.reportLostFraction(fn, div, x.Pos(), "the percentage is a multiple of 100")
 					}
 				}
@@ -58,6 +58,10 @@ func (c *checker) checkLostFractions() {
 		}
 	}
 }
+
+// groupSize matches the names of numbers that divide things into groups. The code can multiply the number of the groups
+// by 100, as in packs := items / packSize; cents := packs * 100.
+var groupSize = regexp.MustCompile(`(?i)(size|step|unit|batch|pack)$`)
 
 // randomFraction matches the functions of math/rand that give a number from 0 to 1, but never 1.
 var randomFraction = regexp.MustCompile(`^(\(\*)?math/rand(/v2)?\.(Rand\)\.)?Float(64|32)$`)
@@ -154,8 +158,10 @@ func sameNumber(a, b ssa.Value) bool {
 		y, ok := b.(*ssa.Const)
 		return ok && x.Value != nil && y.Value != nil && constant.Compare(x.Value, token.EQL, y.Value)
 	}
-	path := pathOf(a)
-	return path != "" && path == pathOf(b)
+	if _, ok := a.(*ssa.Call); ok {
+		return false // two calls can give different numbers
+	}
+	return pathOf(a) == pathOf(b)
 }
 
 func (c *checker) reportLostFraction(fn *ssa.Function, div *ssa.BinOp, use token.Pos, effect string) {
