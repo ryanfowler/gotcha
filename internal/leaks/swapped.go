@@ -15,7 +15,10 @@ import (
 // This file finds calls whose arguments are in the wrong place.
 
 // comparesErrors matches the functions that look for an error in the chain of a different error.
-var comparesErrors = regexp.MustCompile(`^(errors|golang\.org/x/(xerrors|exp/errors)|github\.com/(pkg|cockroachdb|pingcap|go-errors|go-faster)/errors)\.Is$`)
+var comparesErrors = newFuncSet(map[string]string{
+	"errors golang.org/x/xerrors golang.org/x/exp/errors github.com/pkg/errors github.com/cockroachdb/errors " +
+		"github.com/pingcap/errors github.com/go-errors/errors github.com/go-faster/errors": "Is",
+})
 
 // checkSwappedErrors reports the calls of errors.Is that look for the error of a call in the chain of a fixed
 // error:
@@ -24,7 +27,7 @@ var comparesErrors = regexp.MustCompile(`^(errors|golang\.org/x/(xerrors|exp/err
 func (c *checker) checkSwappedErrors() {
 	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
 		// A method Is gets the target as its argument.
-		if !comparesErrors.MatchString(name) || outermost(fn).Name() == "Is" {
+		if !comparesErrors.has(name) || outermost(fn).Name() == "Is" {
 			return
 		}
 		if fixed := errorGlobal(call.Call.Args[0]); fixed != nil && isErrorOfCall(call.Call.Args[1]) {

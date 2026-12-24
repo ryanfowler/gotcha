@@ -2,7 +2,6 @@ package leaks
 
 import (
 	"go/constant"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -13,9 +12,9 @@ import (
 )
 
 var (
-	countsRows = regexp.MustCompile(`^\(\*(gorm\.io|github\.com/jinzhu)/gorm\.DB\)\.Count$`)
+	countsRows = newFuncSet(map[string]string{"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)": "Count"})
 	// copiesQuery matches the methods that give a copy of the query, so that later conditions do not change the original.
-	copiesQuery = regexp.MustCompile(`^\(\*gorm\.io/gorm\.DB\)\.(Session|WithContext|Debug|Begin)$`)
+	copiesQuery = newFuncSet(map[string]string{"(*gorm.io/gorm.DB)": "Session WithContext Debug Begin"})
 )
 
 const gormV2 = "(*gorm.io/gorm.DB)."
@@ -31,7 +30,7 @@ const gormV2 = "(*gorm.io/gorm.DB)."
 // The database gives one row for a count, and the offset skips it.
 func (c *checker) checkCounts() {
 	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		if !countsRows.MatchString(name) || !readsTotal(call) {
+		if !countsRows.has(name) || !readsTotal(call) {
 			return
 		}
 		offset := offsetBefore(call.Call.Args[0], call, strings.HasPrefix(name, gormV2), make(map[ssa.Value]bool))
@@ -71,7 +70,7 @@ func readsTotal(count *ssa.Call) bool {
 					reads = append(reads, ref)
 				}
 			case *ssa.Call:
-				if countsRows.MatchString(calleeName(ref)) {
+				if countsRows.hasFunc(calleeOf(&ref.Call)) {
 					writes = append(writes, ref)
 				} else {
 					reads = append(reads, ref)
@@ -112,7 +111,7 @@ func offsetBefore(db ssa.Value, count *ssa.Call, shared bool, seen map[ssa.Value
 		return nil
 	}
 	call, ok := db.(*ssa.Call)
-	if !ok || !callsGorm.MatchString(calleeName(call)) {
+	if !ok || !callsGorm.hasFunc(calleeOf(&call.Call)) {
 		return nil
 	}
 	name := calleeName(call)
@@ -125,7 +124,7 @@ func offsetBefore(db ssa.Value, count *ssa.Call, shared bool, seen map[ssa.Value
 	case "Raw", "Session": // Raw replaces the query, and Session can start a new one
 		return nil
 	}
-	if copiesQuery.MatchString(name) {
+	if copiesQuery.has(name) {
 		shared = false
 	}
 	if offset := offsetFrom(call, count, shared, 0); offset != nil {
@@ -143,7 +142,7 @@ func offsetFrom(db ssa.Value, count *ssa.Call, shared bool, depth int) *ssa.Call
 	}
 	for _, ref := range *db.Referrers() {
 		call, ok := ref.(*ssa.Call)
-		if !ok || !callsGorm.MatchString(calleeName(call)) || copiesQuery.MatchString(calleeName(call)) || strings.HasSuffix(calleeName(call), ".Raw") || call.Call.Args[0] != db {
+		if !ok || !callsGorm.hasFunc(calleeOf(&call.Call)) || copiesQuery.hasFunc(calleeOf(&call.Call)) || strings.HasSuffix(calleeName(call), ".Raw") || call.Call.Args[0] != db {
 			continue
 		}
 		if call.Parent() != count.Parent() || !engine.Dominates(call, count) {
@@ -206,11 +205,11 @@ func skipsRows(call *ssa.Call) bool {
 // groupsRows reports whether instr adds a group to a query. A count then gives the number of groups.
 func groupsRows(instr ssa.Instruction) bool {
 	call, ok := instr.(*ssa.Call)
-	return ok && callsGorm.MatchString(calleeName(call)) && strings.HasSuffix(calleeName(call), ".Group")
+	return ok && callsGorm.hasFunc(calleeOf(&call.Call)) && strings.HasSuffix(calleeName(call), ".Group")
 }
 
 // removesOffset reports whether instr is a call such as db.Offset(-1).
 func removesOffset(instr ssa.Instruction) bool {
 	call, ok := instr.(*ssa.Call)
-	return ok && callsGorm.MatchString(calleeName(call)) && strings.HasSuffix(calleeName(call), ".Offset") && !skipsRows(call)
+	return ok && callsGorm.hasFunc(calleeOf(&call.Call)) && strings.HasSuffix(calleeName(call), ".Offset") && !skipsRows(call)
 }

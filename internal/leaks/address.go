@@ -14,15 +14,27 @@ import (
 
 var (
 	// getsURL matches the functions that send a request to the URL in an argument.
-	getsURL = regexp.MustCompile(`^(net/http\.(Get|Head|Post|PostForm|NewRequest|NewRequestWithContext)|\(\*net/http\.Client\)\.(Get|Head|Post|PostForm))$`)
+	getsURL = newFuncSet(map[string]string{
+		"net/http":           "Get Head Post PostForm NewRequest NewRequestWithContext",
+		"(*net/http.Client)": "Get Head Post PostForm",
+	})
 	// connects matches the functions that get a network and then an address.
-	connects = regexp.MustCompile(`^(net\.(Dial|DialTimeout|Listen)|crypto/tls\.(Dial|Listen)|\(\*net\.(Dialer|ListenConfig)\)\.(Dial|DialContext|Listen))$`)
+	connects = newFuncSet(map[string]string{
+		"net":                               "Dial DialTimeout Listen",
+		"crypto/tls":                        "Dial Listen",
+		"(*net.Dialer) (*net.ListenConfig)": "Dial DialContext Listen",
+	})
 	// connectsGRPC matches the functions of gRPC that get an address.
-	connectsGRPC = regexp.MustCompile(`^google\.golang\.org/grpc\.(Dial|DialContext|NewClient)$`)
+	connectsGRPC = newFuncSet(map[string]string{"google.golang.org/grpc": "Dial DialContext NewClient"})
 	// serves matches the functions that get an address on which they listen.
-	serves = regexp.MustCompile(`^(net/http\.ListenAndServe(TLS)?|\(\*github\.com/gin-gonic/gin\.Engine\)\.Run(TLS)?|\(\*github\.com/labstack/echo(/v\d+)?\.Echo\)\.Start(TLS)?|\(\*github\.com/gofiber/fiber/v2\.App\)\.Listen(TLS)?|(\(\*)?github\.com/valyala/fasthttp\.(Server\)\.)?ListenAndServe(TLS)?)$`)
+	serves = newFuncSet(map[string]string{
+		"net/http github.com/valyala/fasthttp (*github.com/valyala/fasthttp.Server)": "ListenAndServe ListenAndServeTLS",
+		"(*github.com/gin-gonic/gin.Engine)":                                         "Run RunTLS",
+		"(*github.com/labstack/echo/v*.Echo)":                                        "Start StartTLS",
+		"(*github.com/gofiber/fiber/v2.App)":                                         "Listen ListenTLS",
+	})
 	// startsServer matches the methods that use the field Addr of their receiver.
-	startsServer = regexp.MustCompile(`^\(\*net/http\.Server\)\.ListenAndServe(TLS)?$`)
+	startsServer = newFuncSet(map[string]string{"(*net/http.Server)": "ListenAndServe ListenAndServeTLS"})
 
 	hostWithPort = regexp.MustCompile(`^(localhost|\d+\.\d+\.\d+\.\d+):`)
 	// hostWithoutScheme matches a URL that starts with the name of a host.
@@ -38,7 +50,7 @@ var (
 //	http.ListenAndServe("8080", nil)           // no colon
 func (c *checker) checkAddresses() {
 	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		if startsServer.MatchString(name) {
+		if startsServer.has(name) {
 			for _, address := range addressesOf(call.Call.Args[0]) {
 				c.checkServerAddress(fn, call.Pos(), address)
 			}
@@ -55,7 +67,7 @@ func (c *checker) checkAddresses() {
 			return
 		}
 		switch {
-		case getsURL.MatchString(name):
+		case getsURL.has(name):
 			wrong := hostWithoutScheme
 			if strings.Contains(name, "NewRequest") { // the code can complete the URL of a request later
 				args = args[1:]
@@ -64,7 +76,7 @@ func (c *checker) checkAddresses() {
 			if url := c.textStart(args[0]); wrong.MatchString(url) {
 				c.reportAddress(fn, call.Pos(), url, "the URL has no scheme, so the request always fails; write http:// or https:// before the host")
 			}
-		case connects.MatchString(name) && len(args) > 1:
+		case connects.has(name) && len(args) > 1:
 			network, _ := stringConst(args[0])
 			if !strings.HasPrefix(network, "tcp") && !strings.HasPrefix(network, "udp") {
 				return
@@ -74,11 +86,11 @@ func (c *checker) checkAddresses() {
 			} else if text, ok := stringConst(engine.Origin(args[1])); ok && text != "" && !strings.Contains(text, ":") {
 				c.reportAddress(fn, call.Pos(), text, "the address has no port, so the call always fails")
 			}
-		case connectsGRPC.MatchString(name):
+		case connectsGRPC.has(name):
 			if address := c.textStart(args[0]); strings.HasPrefix(address, "http://") || strings.HasPrefix(address, "https://") {
 				c.reportAddress(fn, call.Pos(), address, "gRPC needs a host and a port, and no connection with this URL succeeds; remove the scheme")
 			}
-		case serves.MatchString(name):
+		case serves.has(name):
 			c.checkServerAddress(fn, call.Pos(), args[0])
 		}
 	})

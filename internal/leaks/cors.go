@@ -1,7 +1,6 @@
 package leaks
 
 import (
-	"regexp"
 	"slices"
 	"strings"
 
@@ -19,8 +18,14 @@ import (
 // The packages below send these two headers for a configuration with a wildcard and AllowCredentials.
 var corsConfigs = []string{"github.com/gin-contrib/cors.Config", "github.com/rs/cors.Options", "github.com/go-chi/cors.Options"}
 
-// writesHeaders matches the packages with a method that writes a header.
-var writesHeaders = regexp.MustCompile(`^(net/http|github\.com/(gin-gonic/gin|gofiber/fiber(/v\d+)?|valyala/fasthttp))$`)
+// writesHeaders reports whether the package with the given path has a method that writes a header.
+func writesHeaders(path string) bool {
+	switch withoutVersion(path) {
+	case "net/http", "github.com/gin-gonic/gin", "github.com/gofiber/fiber", "github.com/valyala/fasthttp":
+		return true
+	}
+	return false
+}
 
 // A corsSetting is one instruction that sets a header of an answer, or a field of a configuration.
 type corsSetting struct {
@@ -99,7 +104,7 @@ func corsSettingOf(instr ssa.Instruction) corsSetting {
 func corsHeader(call *ssa.Call) corsSetting {
 	callee := calleeOf(&call.Call)
 	if callee == nil || callee.Pkg() == nil || !slices.Contains([]string{"Set", "Add", "Header"}, callee.Name()) ||
-		!writesHeaders.MatchString(callee.Pkg().Path()) {
+		!writesHeaders(callee.Pkg().Path()) {
 		return corsSetting{}
 	}
 	args := call.Call.Args
@@ -145,7 +150,7 @@ func responseOf(headers ssa.Value) ssa.Value {
 		}
 		switch x := from.(type) {
 		case *ssa.FieldAddr:
-			if field, ok := engine.FieldVar(x); !ok || field.Pkg() == nil || !writesHeaders.MatchString(field.Pkg().Path()) {
+			if field, ok := engine.FieldVar(x); !ok || field.Pkg() == nil || !writesHeaders(field.Pkg().Path()) {
 				return headers
 			}
 			headers = x.X

@@ -35,7 +35,7 @@ func (c *checker) checkCutsets() {
 // The texts have at least two letters, and a character that is common at the border of a prefix or a suffix.
 // A set of characters usually has only one kind of characters, such as spaces or digits, or the complete alphabet.
 var (
-	prefixText = regexp.MustCompile(`^[a-zA-Z][\w./:-]*[a-zA-Z][\w./:-]*[./:_-]$|^/[a-zA-Z]{2}[\w/-]*/?$`)
+	prefixText = regexp.MustCompile(`^([a-zA-Z][\w./:-]*[a-zA-Z][\w./:-]*[./:_-]|/[a-zA-Z]{2}[\w/-]*/?)$`)
 	suffixText = regexp.MustCompile(`^[._-][a-zA-Z0-9]*[a-zA-Z][a-zA-Z0-9]*[a-zA-Z][\w.]*$`)
 )
 

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"go/constant"
 	"go/token"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -16,9 +15,12 @@ import (
 
 var (
 	// keepsEnd matches the functions whose result has the same end as the first argument.
-	keepsEnd = regexp.MustCompile(`^strings\.(ToLower|ToUpper|TrimLeft|TrimPrefix)$`)
+	keepsEnd = newFuncSet(map[string]string{"strings": "ToLower ToUpper TrimLeft TrimPrefix"})
 	// needsNumber matches the functions that refuse a text with a newline.
-	needsNumber = regexp.MustCompile(`^strconv\.(Atoi|Parse(Int|Uint|Float|Bool))$|^time\.ParseDuration$`)
+	needsNumber = newFuncSet(map[string]string{
+		"strconv": "Atoi ParseInt ParseUint ParseFloat ParseBool",
+		"time":    "ParseDuration",
+	})
 )
 
 // checkUntrimmedLines reports the uses of a line with its newline that are never correct:
@@ -57,9 +59,9 @@ func (c *checker) checkUntrimmedLines() {
 					what = fmt.Sprintf("it is never equal to %q", text)
 				} else if call, ok := use.(*ssa.Call); ok && calleeOf(&call.Call) != nil {
 					switch name := calleeOf(&call.Call).FullName(); {
-					case needsNumber.MatchString(name):
+					case needsNumber.has(name):
 						what = calleeOf(&call.Call).Name() + " always refuses it"
-					case opensPath.MatchString(name) && engine.Origin(call.Call.Args[0]) == line:
+					case opensPath.has(name) && engine.Origin(call.Call.Args[0]) == line:
 						what = "it is not the path of the file"
 					}
 				}
@@ -86,7 +88,7 @@ func linesFrom(read *ssa.Call) (lines []ssa.Value) {
 	lines = append(lines, resultsOf(read, 0)...)
 	for i := 0; i < len(lines) && i < engine.MaxSteps; i++ {
 		for _, use := range usesOfObject(lines[i]) {
-			if x, ok := use.(*ssa.Call); ok && calleeOf(&x.Call) != nil && keepsEnd.MatchString(calleeOf(&x.Call).FullName()) && engine.Origin(x.Call.Args[0]) == lines[i] {
+			if x, ok := use.(*ssa.Call); ok && keepsEnd.hasFunc(calleeOf(&x.Call)) && engine.Origin(x.Call.Args[0]) == lines[i] {
 				lines = append(lines, x)
 			}
 		}

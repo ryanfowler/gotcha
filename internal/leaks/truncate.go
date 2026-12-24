@@ -27,8 +27,11 @@ import (
 
 // checkTruncates reports the files that a function writes again without os.O_TRUNC.
 func (c *checker) checkTruncates() {
+	if testPackage.MatchString(c.pass.Pkg.Path()) {
+		return
+	}
 	for _, fn := range c.prog.Funcs {
-		if c.skip(fn.Pos()) || fn.Pkg != nil && testPackage.MatchString(fn.Pkg.Pkg.Path()) || c.helpsTests(fn) {
+		if c.skip(fn.Pos()) || c.helpsTests(fn) {
 			continue
 		}
 		for _, b := range fn.Blocks {
@@ -120,7 +123,7 @@ func onlyWrites(file ssa.Value, write **ssa.CallCommon) bool {
 				if (strings.HasPrefix(name, "Write") || name == "ReadFrom") && !isConstant(call.Args[1]) {
 					*write = call
 				}
-			case makesWriter.MatchString(callee.FullName()) && call.Args[0] == file:
+			case makesWriter.hasFunc(callee) && call.Args[0] == file:
 				*write = call
 			default:
 				return false
@@ -144,7 +147,14 @@ func isConstant(v ssa.Value) bool {
 
 // makesWriter matches the functions that write to their first argument, or give a writer that
 // does.
-var makesWriter = regexp.MustCompile(`^(io\.Copy(N|Buffer)?|io\.WriteString|fmt\.Fprint(f|ln)?|(bufio|compress/\w+|encoding/\w+)\.New(Writer|Encoder)(Size|Level)?)$`)
+var makesWriter = newFuncSet(map[string]string{
+	"io":    "Copy CopyN CopyBuffer WriteString",
+	"fmt":   "Fprint Fprintf Fprintln",
+	"bufio": "NewWriter NewWriterSize",
+	"compress/flate compress/gzip compress/zlib": "NewWriter NewWriterLevel",
+	"compress/lzw encoding/csv":                  "NewWriter",
+	"encoding/ascii85 encoding/base32 encoding/base64 encoding/gob encoding/hex encoding/json encoding/xml": "NewEncoder",
+})
 
 // eachLoad reports whether holds is true for each load of a variable, in its function and in the
 // closures that capture it.

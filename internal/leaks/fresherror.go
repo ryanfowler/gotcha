@@ -50,7 +50,7 @@ func (c *checker) comparedWithNew(instr ssa.Instruction) *ssa.Call {
 			sides = []ssa.Value{x.X, x.Y}
 		}
 	case *ssa.Call:
-		if callee := calleeOf(&x.Call); callee != nil && comparesErrors.MatchString(c.fullName(callee)) && len(x.Call.Args) == 2 && !hasIsMethod(x.Call.Args[0]) {
+		if callee := calleeOf(&x.Call); comparesErrors.hasFunc(callee) && len(x.Call.Args) == 2 && !hasIsMethod(x.Call.Args[0]) {
 			sides = x.Call.Args[1:]
 		}
 	}

@@ -16,7 +16,15 @@ var (
 	// writesFile matches the methods of os.File that need a file which is open for writing.
 	writesFile = regexp.MustCompile(`^(Write|WriteString|WriteAt|ReadFrom|Truncate)$`)
 	// writesToFirst matches the functions that write to their first argument, or make a writer for it.
-	writesToFirst = regexp.MustCompile(`^fmt\.Fprint(f|ln)?$|^io\.(Copy|CopyN|CopyBuffer|WriteString)$|^log\.(SetOutput|New)$|^(bufio|compress/\w+|archive/\w+|encoding/csv|text/tabwriter)\.NewWriter(Size|Level)?$|^encoding/(json|xml|gob)\.NewEncoder$`)
+	writesToFirst = newFuncSet(map[string]string{
+		"fmt":   "Fprint Fprintf Fprintln",
+		"io":    "Copy CopyN CopyBuffer WriteString",
+		"log":   "SetOutput New",
+		"bufio": "NewWriter NewWriterSize",
+		"compress/flate compress/gzip compress/zlib":                       "NewWriter NewWriterLevel",
+		"compress/lzw archive/tar archive/zip encoding/csv text/tabwriter": "NewWriter",
+		"encoding/json encoding/xml encoding/gob":                          "NewEncoder",
+	})
 )
 
 // checkReadOnlyWrites reports the writes to a file that is open only for reading:
@@ -76,7 +84,7 @@ func writeTo(file ssa.Value) ssa.Instruction {
 		if name, on := methodCall(call.Common()); on != nil {
 			return writesFile.MatchString(name) && engine.Origin(on) == file
 		}
-		return writesToFirst.MatchString(calleeOf(call.Common()).FullName()) && madeFrom(call.Common().Args[0]) == file
+		return writesToFirst.hasFunc(calleeOf(call.Common())) && madeFrom(call.Common().Args[0]) == file
 	})
 	if i < 0 {
 		return nil

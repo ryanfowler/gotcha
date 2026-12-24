@@ -5,7 +5,6 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -62,7 +61,7 @@ func lostQuery(call *ssa.Call) (change ssa.Instruction) {
 		switch x := use.(type) {
 		case *ssa.MapUpdate:
 		case *ssa.Call:
-			if callee := calleeOf(&x.Call); callee == nil || !changesQuery.MatchString(callee.FullName()) {
+			if callee := calleeOf(&x.Call); !changesQuery.hasFunc(callee) {
 				return nil
 			}
 		default:
@@ -83,7 +82,7 @@ func (c *checker) reportLostQuery(fn *ssa.Function, change ssa.Instruction) {
 }
 
 // changesQuery matches the methods that change a map of query values, and give no result.
-var changesQuery = regexp.MustCompile(`^\(net/url\.Values\)\.(Set|Add|Del)$`)
+var changesQuery = newFuncSet(map[string]string{"(net/url.Values)": "Set Add Del"})
 
 // isStatement reports whether the source has call as a statement. If not, the code assigns the result to a
 // variable that no code reads, and this is seldom a defect.
@@ -246,25 +245,47 @@ func sharesMemory(list ssa.Value) bool {
 	return false
 }
 
-// newValues are functions that do not change their input, and only give a new value. The pattern matches the
-// name of a function, or the name of a method and its receiver. effect tells what is lost.
+// newValues are functions that do not change their input, and only give a new value. effect tells what is
+// lost.
 var newValues = []struct {
-	pattern *regexp.Regexp
-	effect  string
+	calls  funcSet
+	effect string
 }{
-	{regexp.MustCompile(`^\(\*net/http\.Request\)\.(WithContext|Clone)$`), "it gives a new request and does not change the old one, so the request keeps its context; assign the result"},
-	{regexp.MustCompile(`^net/http\.MaxBytesReader$`), "it gives a new reader and does not change the old one, so the body has no limit; assign the result to the Body of the request"},
-	{regexp.MustCompile(`^\(\*net/url\.URL\)\.(JoinPath|ResolveReference)$`), "it gives a new URL and does not change the old one; assign the result"},
-	{regexp.MustCompile(`^context\.(WithValue|WithoutCancel)$|^google\.golang\.org/grpc/metadata\.(New|AppendTo)(Outgoing|Incoming)Context$`), "it gives a new context and does not change the old one, so the value is lost; assign the result"},
-	{regexp.MustCompile(`^\(time\.Time\)\.(Add|AddDate|Truncate|Round|UTC|Local|In)$`), "it gives a new time and does not change the old one; assign the result"},
-	{regexp.MustCompile(`^(strings|bytes)\.(Trim\w*|Replace|ReplaceAll|ToLower|ToUpper|ToTitle|Title|Repeat|Map)$`), "it gives a new text and does not change the old one; assign the result"},
-	{regexp.MustCompile(`^sort\.Reverse$`), "it gives a new order and does not sort; call sort.Sort with the result"},
-	{regexp.MustCompile(`^errors\.(New|Join)$|^fmt\.Errorf$|^github\.com/pkg/errors\.(New|Errorf|Wrapf?|WithMessagef?|WithStack)$`), "it only makes an error, so the caller does not see the failure; return the error"},
-	{regexp.MustCompile(`^\(\*?log/slog\.Logger\)\.With(Group)?$|^log/slog\.With$|^\(\*go\.uber\.org/zap\.(Sugared)?Logger\)\.(With|Named|WithOptions)$`), "it gives a new logger and does not change the old one, so the log has no such fields; assign the result"},
-	{regexp.MustCompile(`^(github\.com/sirupsen/logrus|\(\*github\.com/sirupsen/logrus\.(Logger|Entry)\))\.With(Field|Fields|Error|Context|Time)$`), "it only makes a log entry and does not write it; call a method such as Error or Info of the result"},
-	{regexp.MustCompile(`^\(\*github\.com/rs/zerolog\.Event\)\.|^\(\*?github\.com/rs/zerolog\.Logger\)\.(Trace|Debug|Info|Warn|Error|Err|Fatal|Panic|Log|WithLevel)$|^github\.com/rs/zerolog/log\.(Trace|Debug|Info|Warn|Error|Err|Fatal|Panic|Log|WithLevel)$`), "it only makes a log event and does not write it; call Msg or Send of the result"},
-	{regexp.MustCompile(`^\(github\.com/Masterminds/squirrel\.\w+Builder\)\.`), "it gives a new query and does not change the old one, so the query has no such part; assign the result"},
-	{regexp.MustCompile(`^\(github\.com/shopspring/decimal\.Decimal\)\.(Add|Sub|Mul|Div|DivRound|Mod|Neg|Abs|Round|RoundBank|RoundUp|RoundDown|Truncate|Floor|Ceil)$`), "it gives a new number and does not change the old one; assign the result"},
+	{newFuncSet(map[string]string{"(*net/http.Request)": "WithContext Clone"}), "it gives a new request and does not change the old one, so the request keeps its context; assign the result"},
+	{newFuncSet(map[string]string{"net/http": "MaxBytesReader"}), "it gives a new reader and does not change the old one, so the body has no limit; assign the result to the Body of the request"},
+	{newFuncSet(map[string]string{"(*net/url.URL)": "JoinPath ResolveReference"}), "it gives a new URL and does not change the old one; assign the result"},
+	{newFuncSet(map[string]string{
+		"context":                         "WithValue WithoutCancel",
+		"google.golang.org/grpc/metadata": "NewOutgoingContext NewIncomingContext AppendToOutgoingContext",
+	}), "it gives a new context and does not change the old one, so the value is lost; assign the result"},
+	{newFuncSet(map[string]string{"(time.Time)": "Add AddDate Truncate Round UTC Local In"}), "it gives a new time and does not change the old one; assign the result"},
+	{newFuncSet(map[string]string{"strings bytes": "Trim* Replace ReplaceAll ToLower ToUpper ToTitle Title Repeat Map"}), "it gives a new text and does not change the old one; assign the result"},
+	{newFuncSet(map[string]string{"sort": "Reverse"}), "it gives a new order and does not sort; call sort.Sort with the result"},
+	{newFuncSet(map[string]string{
+		"errors":                "New Join",
+		"fmt":                   "Errorf",
+		"github.com/pkg/errors": "New Errorf Wrap Wrapf WithMessage WithMessagef WithStack",
+	}), "it only makes an error, so the caller does not see the failure; return the error"},
+	{newFuncSet(map[string]string{
+		"log/slog":           "With",
+		"(*log/slog.Logger)": "With WithGroup",
+		"(*go.uber.org/zap.Logger) (*go.uber.org/zap.SugaredLogger)": "With Named WithOptions",
+	}), "it gives a new logger and does not change the old one, so the log has no such fields; assign the result"},
+	{newFuncSet(map[string]string{
+		"github.com/sirupsen/logrus (*github.com/sirupsen/logrus.Logger) (*github.com/sirupsen/logrus.Entry)": "WithField WithFields WithError WithContext WithTime",
+	}), "it only makes a log entry and does not write it; call a method such as Error or Info of the result"},
+	{newFuncSet(map[string]string{
+		"(*github.com/rs/zerolog.Event)": "*",
+		"(*github.com/rs/zerolog.Logger) (github.com/rs/zerolog.Logger) github.com/rs/zerolog/log": "Trace Debug Info Warn Error Err Fatal Panic Log WithLevel",
+	}), "it only makes a log event and does not write it; call Msg or Send of the result"},
+	{newFuncSet(map[string]string{
+		"(github.com/Masterminds/squirrel.CaseBuilder) (github.com/Masterminds/squirrel.DeleteBuilder) " +
+			"(github.com/Masterminds/squirrel.InsertBuilder) (github.com/Masterminds/squirrel.SelectBuilder) " +
+			"(github.com/Masterminds/squirrel.UpdateBuilder)": "*",
+	}), "it gives a new query and does not change the old one, so the query has no such part; assign the result"},
+	{newFuncSet(map[string]string{
+		"(github.com/shopspring/decimal.Decimal)": "Add Sub Mul Div DivRound Mod Neg Abs Round RoundBank RoundUp RoundDown Truncate Floor Ceil",
+	}), "it gives a new number and does not change the old one; assign the result"},
 }
 
 // effectOfResult returns the text about the lost value if fn only makes a new value. It returns an empty text
@@ -275,7 +296,7 @@ func effectOfResult(fn *types.Func) string {
 	}
 	name := fn.FullName()
 	for _, f := range newValues {
-		if !f.pattern.MatchString(name) {
+		if !f.calls.has(name) {
 			continue
 		}
 		// A method of a builder or of an event can also do the work, such as Exec.
@@ -287,9 +308,11 @@ func effectOfResult(fn *types.Func) string {
 	return ""
 }
 
-var builderType = regexp.MustCompile(`squirrel\.\w+Builder$|zerolog\.Event$`)
-
-func isBuilder(t types.Type) bool { return builderType.MatchString(types.TypeString(t, nil)) }
+// isBuilder reports whether t is a builder of squirrel or an event of zerolog.
+func isBuilder(t types.Type) bool {
+	path, name := splitName(typeName(t))
+	return strings.HasSuffix(path, "squirrel") && strings.HasSuffix(name, "Builder") || strings.HasSuffix(path, "zerolog") && name == "Event"
+}
 
 func (c *checker) reportLostResult(fn *ssa.Function, call *ssa.Call, name, effect string) {
 	c.emit(fn, report.RuleLostResult, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),

@@ -81,7 +81,7 @@ func (c *checker) comparisonOf(e ast.Expr) (comparison, bool) {
 		}
 	case *ast.CallExpr: // errors.Is
 		callee, ok := c.objectOf(x.Fun).(*types.Func)
-		if !ok || len(x.Args) != 2 || !comparesErrors.MatchString(callee.FullName()) || !isPlain(x.Args[0]) {
+		if !ok || len(x.Args) != 2 || !comparesErrors.hasFunc(callee) || !isPlain(x.Args[0]) {
 			return comparison{}, false
 		}
 		with, ok := c.fixedValue(x.Args[1])

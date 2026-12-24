@@ -1,7 +1,6 @@
 package leaks
 
 import (
-	"regexp"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -20,8 +19,8 @@ import (
 
 // makesTimeLimit and makesCancel match the functions that make a context which can end before its parent.
 var (
-	makesTimeLimit = regexp.MustCompile(`^context\.With(Timeout|Deadline)(Cause)?$`)
-	makesCancel    = regexp.MustCompile(`^context\.WithCancel(Cause)?$`)
+	makesTimeLimit = newFuncSet(map[string]string{"context": "WithTimeout WithTimeoutCause WithDeadline WithDeadlineCause"})
+	makesCancel    = newFuncSet(map[string]string{"context": "WithCancel WithCancelCause"})
 )
 
 // checkChainedContexts reports the calls that make such a context, if the loop also uses the context. If only code
@@ -41,8 +40,8 @@ func (c *checker) checkChainedContexts() {
 				if callee == nil {
 					continue
 				}
-				limited := makesTimeLimit.MatchString(callee.FullName())
-				if !limited && !makesCancel.MatchString(callee.FullName()) {
+				limited := makesTimeLimit.hasFunc(callee)
+				if !limited && !makesCancel.hasFunc(callee) {
 					continue
 				}
 				if variable := capturedParent(made); variable != nil {

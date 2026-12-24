@@ -15,7 +15,12 @@ import (
 
 var (
 	// opensPath matches the functions whose first argument is the path of a file.
-	opensPath = regexp.MustCompile(`^(os\.(Chdir|Chmod|Create|Lstat|Mkdir|MkdirAll|Open|OpenFile|ReadDir|ReadFile|Remove|RemoveAll|Rename|Stat|WriteFile)|io/ioutil\.(ReadDir|ReadFile|WriteFile)|path/filepath\.(Walk|WalkDir|Glob))$`)
+	opensPath = newFuncSet(map[string]string{
+		"os": "Chdir Chmod Create Lstat Mkdir MkdirAll Open OpenFile ReadDir ReadFile Remove RemoveAll Rename Stat " +
+			"WriteFile",
+		"io/ioutil":     "ReadDir ReadFile WriteFile",
+		"path/filepath": "Walk WalkDir Glob",
+	})
 	// homePath matches a path that only a shell can expand.
 	homePath = regexp.MustCompile(`^(~|\$HOME|\$\{HOME\})/`)
 	// shellOperator matches an argument that has a meaning only for a shell.
@@ -33,7 +38,7 @@ var (
 func (c *checker) checkShellSyntax() {
 	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
 		switch {
-		case opensPath.MatchString(name):
+		case opensPath.has(name):
 			if path := c.textStart(call.Call.Args[0]); homePath.MatchString(path) {
 				c.reportShellSyntax(fn, call, path, "the package os does not replace it with the home directory, so the call uses a directory with this name below the current one; use os.UserHomeDir")
 			}

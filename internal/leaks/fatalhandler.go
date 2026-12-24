@@ -2,7 +2,6 @@ package leaks
 
 import (
 	"go/token"
-	"regexp"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -12,7 +11,12 @@ import (
 )
 
 // endsProcess matches the functions that write a message and end the process.
-var endsProcess = regexp.MustCompile(`^(log|\(\*log\.Logger\)|github\.com/golang/glog|k8s\.io/klog(/v2)?|\(?\*?github\.com/sirupsen/logrus(\.(Logger|Entry|FieldLogger|StdLogger|Ext1FieldLogger)\))?|\(\*go\.uber\.org/zap\.(Sugared)?Logger\))\.Fatal(f|ln|w)?$`)
+var endsProcess = newFuncSet(map[string]string{
+	"log (*log.Logger) github.com/golang/glog k8s.io/klog/v* github.com/sirupsen/logrus " +
+		"(*github.com/sirupsen/logrus.Logger) (*github.com/sirupsen/logrus.Entry) " +
+		"(github.com/sirupsen/logrus.FieldLogger) (github.com/sirupsen/logrus.StdLogger) " +
+		"(github.com/sirupsen/logrus.Ext1FieldLogger) (*go.uber.org/zap.Logger) (*go.uber.org/zap.SugaredLogger)": "Fatal Fatalf Fatalln Fatalw",
+})
 
 // maxHandlerCalls is the number of calls from a handler to the function that ends the process.
 const maxHandlerCalls = 3
@@ -39,7 +43,7 @@ func (c *checker) checkFatalHandlers() {
 				if !ok {
 					return false
 				}
-				if callee := calleeOf(&call.Call); callee != nil && endsProcess.MatchString(callee.FullName()) || logsFatal(call) {
+				if callee := calleeOf(&call.Call); endsProcess.hasFunc(callee) || logsFatal(call) {
 					if !needsImpossibleError(call, path) {
 						c.reportFatalHandler(handler, fn, path, call)
 					}
@@ -61,7 +65,11 @@ func (c *checker) checkFatalHandlers() {
 }
 
 // failsInTheory matches the functions whose error is always nil in practice. The code can then never reach log.Fatal.
-var failsInTheory = regexp.MustCompile(`^encoding/json\.Marshal(Indent)?$|^os\.Hostname$|^crypto/rand\.Read$`)
+var failsInTheory = newFuncSet(map[string]string{
+	"encoding/json": "Marshal MarshalIndent",
+	"os":            "Hostname",
+	"crypto/rand":   "Read",
+})
 
 // needsImpossibleError reports whether the code runs fatal only for an error from a function of failsInTheory. path has
 // the calls that lead to the function of fatal. The nearest check of an error decides. It can be in a caller.
@@ -69,7 +77,7 @@ func needsImpossibleError(fatal *ssa.Call, path []*ssa.Call) bool {
 	for at := fatal; ; at, path = path[len(path)-1], path[:len(path)-1] {
 		if err := failureBefore(at); err != nil {
 			made := sourceOf(err, path)
-			return made != nil && calleeOf(&made.Call) != nil && failsInTheory.MatchString(calleeOf(&made.Call).FullName())
+			return made != nil && failsInTheory.hasFunc(calleeOf(&made.Call))
 		}
 		if len(path) == 0 {
 			return false

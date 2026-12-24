@@ -6,7 +6,6 @@ import (
 	"maps"
 	"path"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -18,15 +17,22 @@ import (
 
 var (
 	// writesJSON matches the functions that write their argument as JSON. writtenJSON gives the argument.
-	writesJSON = regexp.MustCompile(`^encoding/json\.Marshal(Indent)?$|^\(\*encoding/json\.Encoder\)\.Encode$` +
-		`|^\(\*github\.com/gin-gonic/gin\.Context\)\.(JSON|IndentedJSON|PureJSON|SecureJSON|AsciiJSON|JSONP|AbortWithStatusJSON)$` +
-		`|^\(github\.com/labstack/echo(/v\d+)?\.Context\)\.(JSON|JSONPretty)$` +
-		`|^\(\*?github\.com/gofiber/fiber(/v\d+)?\.Ctx\)\.JSON$`)
+	writesJSON = newFuncSet(map[string]string{
+		"encoding/json":                         "Marshal MarshalIndent",
+		"(*encoding/json.Encoder)":              "Encode",
+		"(*github.com/gin-gonic/gin.Context)":   "JSON IndentedJSON PureJSON SecureJSON AsciiJSON JSONP AbortWithStatusJSON",
+		"(github.com/labstack/echo/v*.Context)": "JSON JSONPretty",
+		"(*github.com/gofiber/fiber/v*.Ctx) (github.com/gofiber/fiber/v*.Ctx)": "JSON",
+	})
 	// hasStatus matches those functions of writesJSON that have a status code before the value.
-	hasStatus = regexp.MustCompile(`/(gin|echo)(/v\d+)?\.Context\)`)
+	hasStatus = newFuncSet(map[string]string{"(*github.com/gin-gonic/gin.Context) (github.com/labstack/echo/v*.Context)": "*"})
 	// bindsRequest matches the methods whose errors come from the encoding packages and the validator of gin.
-	bindsRequest    = regexp.MustCompile(`^\(\*github\.com/gin-gonic/gin\.Context\)\.(Should|Must)?Bind\w*$`)
-	makesPlainError = regexp.MustCompile(`^(errors\.New|fmt\.Errorf|github\.com/pkg/errors\.(New|Errorf|Wrap|Wrapf|WithStack|WithMessage))$`)
+	bindsRequest    = newFuncSet(map[string]string{"(*github.com/gin-gonic/gin.Context)": "Bind* ShouldBind* MustBind*"})
+	makesPlainError = newFuncSet(map[string]string{
+		"errors":                "New",
+		"fmt":                   "Errorf",
+		"github.com/pkg/errors": "New Errorf Wrap Wrapf WithStack WithMessage",
+	})
 )
 
 // checkErrorsAsJSON reports the errors that the code writes as JSON without their message:
@@ -34,7 +40,7 @@ var (
 //	c.JSON(500, gin.H{"error": err}) // {"error":{}}
 func (c *checker) checkErrorsAsJSON() {
 	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		if !writesJSON.MatchString(name) {
+		if !writesJSON.has(name) {
 			return
 		}
 		for _, err := range errorsInJSON(writtenJSON(call, name)) {
@@ -56,7 +62,7 @@ func writtenJSON(call *ssa.Call, name string) ssa.Value {
 	if !call.Call.IsInvoke() && call.Call.Signature().Recv() != nil {
 		args = args[1:]
 	}
-	if hasStatus.MatchString(name) {
+	if hasStatus.has(name) {
 		args = args[1:]
 	}
 	return args[0]
@@ -141,7 +147,7 @@ func (c *checker) losesMessage(call *ssa.Call, err ssa.Value) bool {
 	if made != nil {
 		callee = calleeOf(&made.Call)
 	}
-	if callee != nil && makesPlainError.MatchString(callee.FullName()) {
+	if makesPlainError.hasFunc(callee) {
 		return true
 	}
 	isFailure := false
@@ -154,7 +160,7 @@ func (c *checker) losesMessage(call *ssa.Call, err ssa.Value) bool {
 	if !isFailure {
 		return false
 	}
-	if callee != nil && bindsRequest.MatchString(callee.FullName()) {
+	if bindsRequest.hasFunc(callee) {
 		return true
 	}
 	from := c.pass.Pkg

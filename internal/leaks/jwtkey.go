@@ -18,9 +18,12 @@ import (
 //	jwt.NewWithClaims(jwt.SigningMethodES256, claims).SignedString([]byte(secret)) // always fails
 
 var (
-	makesToken   = regexp.MustCompile(`^github\.com/(dgrijalva/jwt-go|golang-jwt/jwt)(/v\d+)?\.New(WithClaims)?$`)
-	signsToken   = regexp.MustCompile(`^\(\*github\.com/(dgrijalva/jwt-go|golang-jwt/jwt)(/v\d+)?\.Token\)\.SignedString$`)
-	parsesToken  = regexp.MustCompile(`^(\(\*)?github\.com/(dgrijalva/jwt-go|golang-jwt/jwt)(/v\d+)?\.(Parser\)\.)?Parse(WithClaims)?$`)
+	makesToken  = newFuncSet(map[string]string{"github.com/dgrijalva/jwt-go/v* github.com/golang-jwt/jwt/v*": "New NewWithClaims"})
+	signsToken  = newFuncSet(map[string]string{"(*github.com/dgrijalva/jwt-go/v*.Token) (*github.com/golang-jwt/jwt/v*.Token)": "SignedString"})
+	parsesToken = newFuncSet(map[string]string{
+		"github.com/dgrijalva/jwt-go/v* github.com/golang-jwt/jwt/v* (*github.com/dgrijalva/jwt-go/v*.Parser) " +
+			"(*github.com/golang-jwt/jwt/v*.Parser)": "Parse ParseWithClaims",
+	})
 	methodFamily = regexp.MustCompile(`\.SigningMethod(HMAC|RSA|RSAPSS|ECDSA|Ed25519)$`)
 )
 
@@ -38,9 +41,9 @@ var signingKeys = map[string]string{
 func (c *checker) checkTokenKeys() {
 	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
 		switch {
-		case signsToken.MatchString(name):
+		case signsToken.has(name):
 			c.checkSigningKey(fn, call)
-		case parsesToken.MatchString(name):
+		case parsesToken.has(name):
 			c.checkKeyFunction(call)
 		}
 	})
@@ -49,7 +52,7 @@ func (c *checker) checkTokenKeys() {
 func (c *checker) checkSigningKey(fn *ssa.Function, call *ssa.Call) {
 	key, ok := call.Call.Args[1].(*ssa.MakeInterface)
 	made, isCall := engine.Origin(call.Call.Args[0]).(*ssa.Call)
-	if !ok || !isCall || calleeOf(&made.Call) == nil || !makesToken.MatchString(calleeOf(&made.Call).FullName()) {
+	if !ok || !isCall || !makesToken.hasFunc(calleeOf(&made.Call)) {
 		return
 	}
 	method, ok := made.Call.Args[0].(*ssa.MakeInterface)

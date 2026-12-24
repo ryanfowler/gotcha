@@ -66,7 +66,10 @@ func (c *checker) checkNilErrors() {
 
 // wrapsError matches the functions that add a text or a stack to an error, and give nil for a
 // nil error. A package that is not in this list can give an error also for nil.
-var wrapsError = regexp.MustCompile(`^(github\.com/(pkg|cockroachdb|pingcap|juju|friendsofgo)|emperror\.dev|cosmossdk\.io)/errors\.(Wrap|Wrapf|WithMessage|WithMessagef|WithStack|Annotate|Annotatef|Trace)$`)
+var wrapsError = newFuncSet(map[string]string{
+	"github.com/pkg/errors github.com/cockroachdb/errors github.com/pingcap/errors github.com/juju/errors " +
+		"github.com/friendsofgo/errors emperror.dev/errors cosmossdk.io/errors": "Wrap Wrapf WithMessage WithMessagef WithStack Annotate Annotatef Trace",
+})
 
 // unwrapped returns the error to which calls of functions such as errors.Wrap add a text, and
 // the last of these calls. It returns err and nil if err does not come from such a call.
@@ -77,7 +80,7 @@ func unwrapped(err ssa.Value) (from ssa.Value, wrap *ssa.Call) {
 			return err, wrap
 		}
 		callee := calleeOf(&call.Call)
-		if callee == nil || !wrapsError.MatchString(callee.FullName()) {
+		if !wrapsError.hasFunc(callee) {
 			return err, wrap
 		}
 		if wrap == nil {

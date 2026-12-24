@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"go/constant"
 	"go/types"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -265,7 +264,15 @@ func (w *bufferedWriter) copiesDirectly(call *ssa.CallCommon) bool {
 }
 
 // neverFlushes matches the functions that write to an io.Writer, and never flush it.
-var neverFlushes = regexp.MustCompile(`^(fmt\.Fprint(f|ln)?|io\.(WriteString|Copy|CopyN|CopyBuffer)|encoding/binary\.Write|encoding/json\.NewEncoder|compress/(flate|gzip|zlib)\.NewWriter(Level)?|archive/tar\.NewWriter|\(\*(text|html)/template\.Template\)\.Execute(Template)?)$`)
+var neverFlushes = newFuncSet(map[string]string{
+	"fmt":             "Fprint Fprintf Fprintln",
+	"io":              "WriteString Copy CopyN CopyBuffer",
+	"encoding/binary": "Write",
+	"encoding/json":   "NewEncoder",
+	"compress/flate compress/gzip compress/zlib": "NewWriter NewWriterLevel",
+	"archive/tar": "NewWriter",
+	"(*text/template.Template) (*html/template.Template)": "Execute ExecuteTemplate",
+})
 
 // canOnlyWrite reports whether a function that gets a bufio.Writer as an interface cannot flush it. For example,
 // jpeg.Encode, csv.NewWriter, and xml.NewEncoder use the bufio.Writer itself, and flush it.
@@ -274,7 +281,7 @@ func (w *bufferedWriter) canOnlyWrite(call *ssa.CallCommon) bool {
 		return true
 	}
 	callee := calleeOf(call)
-	return callee != nil && neverFlushes.MatchString(callee.FullName())
+	return neverFlushes.hasFunc(callee)
 }
 
 // usedIn follows the writer in a function that gets it as a parameter or as a captured variable.
