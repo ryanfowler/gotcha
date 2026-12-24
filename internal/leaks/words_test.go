@@ -29,7 +29,7 @@ func TestNames(t *testing.T) {
 		accepts  func(string) bool
 		yes, not string
 	}{
-		{"isTestPackage", isTestPackage, "test a/internal/testutil a/http_mock/b fakes", "a/latest a/test2 a/contest a/b"},
+		{"isTestPackage", isTestPackage, "test a/internal/testutil a/http_mock/b fakes a/test_helper mock_auth", "a/latest a/latest_test2 a/testimonial_list a/test2 a/contest a/b"},
 		{"isErrorName", isErrorName, "e err err2 errRead err_x readErr read_err", "errand x Error"},
 		{"isCommandName", isCommandName, "git g++ python3.12", "/bin/git Git"},
 		{"takesInput", takesInput, "InContext", "Insert In Into"},
