@@ -62,7 +62,7 @@ func TestRules(t *testing.T) {
 		if r.Severity != SeverityError && r.Severity != SeverityWarning {
 			t.Errorf("rule %s has severity %q", r.ID, r.Severity)
 		}
-		if r.Module != ModuleLocks && r.Module != ModuleUnsafe && r.Module != ModuleRaces && r.Module != ModuleLeaks {
+		if r.Module != ModuleLocks && r.Module != ModuleUnsafe && r.Module != ModuleRaces && r.Module != ModuleLeaks && r.Module != ModuleSecurity {
 			t.Errorf("rule %s has module %q", r.ID, r.Module)
 		}
 		// The pretty output shows the fix below each finding.

@@ -1,14 +1,16 @@
 # gotcha
 
-gotcha is a static analyzer for Go. It finds four types of concurrency and
-memory defects:
+gotcha is a static analyzer for Go. It finds five types of defects:
 
 - **Locks**: struct fields that are used without the mutex that guards them.
 - **Races**: data races between goroutines, and unsafe channel closes.
 - **Unsafe**: `unsafe` and cgo code that breaks the rules of the garbage
   collector, of memory layout, or of cgo.
 - **Leaks**: goroutine leaks on unbuffered channels, unclosed HTTP response
-  bodies, and `defer` statements in unbounded loops.
+  bodies, and `defer` statements in unbounded loops. This group also has the
+  other defects of the logic, such as an ignored error.
+- **Security**: a text of a request that becomes a part of an SQL statement, of
+  a path, or of a shell command.
 
 gotcha needs no annotations in your code. If it is not certain, it usually stays
 silent. Thus, a clean result does not prove that the code has no defects.
@@ -233,10 +235,10 @@ packages.
 | `early-env-read` | `leaks` | A package variable that reads the environment, such as `var key = os.Getenv("JWT_SECRET")`, although `main` calls `godotenv.Load` or `viper.ReadInConfig` later. The variable is then empty, or has its default value |
 | `wrong-token-key` | `leaks` | A key for a JWT with a type that the signing method refuses, such as `jwt.NewWithClaims(jwt.SigningMethodES256, claims).SignedString([]byte(secret))`. The call always fails |
 | `ignored-zero-field` | `leaks` | An update or a condition of gorm with a struct that has a zero value, as in `db.Model(&u).Updates(User{Active: false})` or `db.Where(&Job{Done: false}).Find(&jobs)`. gorm ignores the fields that are `false`, `0`, empty, or `nil`, so the update does not change the field, and the query also finds the jobs that are done |
-| `request-in-sql` | `leaks` | A text of a request that becomes a part of an SQL statement, as in `db.First(&user, c.Param("id"))` or `db.Query("SELECT * FROM users WHERE name = '" + r.FormValue("name") + "'")`. gorm uses a condition that is not a number as SQL, so the path `/users/1 OR 1=1` finds each user. The rule also knows the fields of a struct that a request fills, as in `c.ShouldBindJSON(&body)`. Use `db.First(&user, "id = ?", id)` |
-| `request-in-path` | `leaks` | A text of a request that becomes a part of the path of a file, as in `os.Open(filepath.Join(dir, r.FormValue("name")))`. With the text `../../etc/passwd`, a client leaves the folder. The rule also knows the fields of a struct that a request fills. Use `os.Root`, or examine the text with `filepath.IsLocal` |
+| `request-in-sql` | `security` | A text of a request that becomes a part of an SQL statement, as in `db.First(&user, c.Param("id"))` or `db.Query("SELECT * FROM users WHERE name = '" + r.FormValue("name") + "'")`. gorm uses a condition that is not a number as SQL, so the path `/users/1 OR 1=1` finds each user. The rule also knows the fields of a struct that a request fills, as in `c.ShouldBindJSON(&body)`. Use `db.First(&user, "id = ?", id)` |
+| `request-in-path` | `security` | A text of a request that becomes a part of the path of a file, as in `os.Open(filepath.Join(dir, r.FormValue("name")))`. With the text `../../etc/passwd`, a client leaves the folder. The rule also knows the fields of a struct that a request fills. Use `os.Root`, or examine the text with `filepath.IsLocal` |
 | `count-after-offset` | `leaks` | A count of gorm that keeps the offset of the page, as in `db.Offset(offset).Limit(10).Find(&users).Count(&total)`, or `q.Offset(offset).Find(&users)` and then `q.Count(&total)`. The total is correct on the first page. On each other page, it is 0 in gorm v2, and the count gives an error in gorm v1. Call `Count` first |
-| `request-in-command` | `leaks` | A text of a request inside a command for a shell, as in `exec.Command("sh", "-c", "ping -c 1 "+r.FormValue("host"))`. With the text `; rm -rf ~`, a client can run a different command. The rule is silent if the code possibly examines the text, and if the client selects the program on purpose, as in a web shell. Start the program without a shell, and give the text as an argument |
+| `request-in-command` | `security` | A text of a request inside a command for a shell, as in `exec.Command("sh", "-c", "ping -c 1 "+r.FormValue("host"))`. With the text `; rm -rf ~`, a client can run a different command. The rule is silent if the code possibly examines the text, and if the client selects the program on purpose, as in a web shell. Start the program without a shell, and give the text as an argument |
 | `outside-transaction` | `leaks` | A write through the database while a transaction of the same database is open. The write stays after a rollback, and it can wait forever for a lock or a connection. The rule knows `database/sql`, sqlx, pgx, and gorm |
 | `defer-in-loop` | `leaks` | A `defer` statement inside an unbounded loop (`for {}`, `for range ch`, `for rows.Next()`, `for sc.Scan()`, or `for ctx.Err() == nil`) that accumulates deferred calls |
 
@@ -281,6 +283,7 @@ not change a baseline that you write with `-write-baseline`.
 | `crash` | A panic or a fatal error can stop the program. |
 | `deadlock` | Goroutines can wait forever. |
 | `corruption` | Memory can have an invalid value, or a mix of two values. |
+| `vulnerability` | A client can read, change, or do something without permission. |
 | `wrong-result` | Code can use an old value, lose an update, or skip a step. |
 | `leak` | The program keeps memory, connections, or goroutines. |
 
@@ -291,7 +294,7 @@ not change a baseline that you write with `-write-baseline`.
 the defect.
 
 For a first selection, start with the `proven` findings in a `request-handler`
-that have the consequence `crash`, `deadlock`, or `corruption`.
+that have the consequence `crash`, `deadlock`, `corruption`, or `vulnerability`.
 
 ### Whole-program analysis
 
@@ -361,15 +364,21 @@ The flags `-enable` and `-disable` accept a comma-separated list of modules and
 rules. If you set `-enable`, only the rules in that list run. The name `all`
 selects every rule, with the opt-in rules.
 
+The rules about vulnerabilities, such as `request-in-sql`, are in the module
+`security`. The module `leaks` does not select them.
+
 ```sh
 # Run only the races module.
 gotcha -enable=races ./...
+
+# Run only the rules about vulnerabilities.
+gotcha -enable=security ./...
 
 # Run all the modules, but not one of the rules.
 gotcha -disable=atomic-align-32 ./...
 
 # Run all the modules and one opt-in rule.
-gotcha -enable=locks,races,unsafe,leaks,mixed-atomic-access ./...
+gotcha -enable=locks,races,unsafe,leaks,security,mixed-atomic-access ./...
 
 # Run every rule, with the opt-in rules.
 gotcha -enable=all ./...

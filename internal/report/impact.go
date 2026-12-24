@@ -25,15 +25,16 @@ const (
 
 // Consequences of a defect, the most severe first.
 const (
-	ConsequenceCrash      = "crash"        // a panic or a fatal error can stop the program
-	ConsequenceDeadlock   = "deadlock"     // goroutines can wait forever
-	ConsequenceCorruption = "corruption"   // memory can have an invalid or mixed value
-	ConsequenceWrong      = "wrong-result" // code can use an old value, lose an update, or skip a step
-	ConsequenceLeak       = "leak"         // the program keeps memory, connections, or goroutines
+	ConsequenceCrash         = "crash"         // a panic or a fatal error can stop the program
+	ConsequenceDeadlock      = "deadlock"      // goroutines can wait forever
+	ConsequenceCorruption    = "corruption"    // memory can have an invalid or mixed value
+	ConsequenceVulnerability = "vulnerability" // a client can read, change, or do something without permission
+	ConsequenceWrong         = "wrong-result"  // code can use an old value, lose an update, or skip a step
+	ConsequenceLeak          = "leak"          // the program keeps memory, connections, or goroutines
 )
 
 // Consequences lists the consequences, the most severe first.
-var Consequences = []string{ConsequenceCrash, ConsequenceDeadlock, ConsequenceCorruption, ConsequenceWrong, ConsequenceLeak}
+var Consequences = []string{ConsequenceCrash, ConsequenceDeadlock, ConsequenceCorruption, ConsequenceVulnerability, ConsequenceWrong, ConsequenceLeak}
 
 // Exposures tell which code of the package leads to a defect.
 const (
@@ -282,10 +283,10 @@ var ruleImpacts = map[string]ruleImpact{
 	RuleTokenKey:               {ConsequenceWrong, "The code signs or examines a token. The call always fails.", "The program runs this code."},
 	RuleEarlyEnv:               {ConsequenceWrong, "The value is only in the file, and not in the environment of the process.", "The value is not in the environment of the process, as it can be in a container."},
 	RuleZeroField:              {ConsequenceWrong, "The row has a different value in this field.", "The code needs this field, and does not only show the default value."},
-	RuleRequestInSQL:           {ConsequenceWrong, "A client sends a text that contains SQL.", "No other code examines the text of the request first."},
-	RuleRequestInPath:          {ConsequenceWrong, "A client sends a text that contains `../`.", "No other code examines the text of the request first."},
+	RuleRequestInSQL:           {ConsequenceVulnerability, "A client sends a text that contains SQL.", "No other code examines the text of the request first."},
+	RuleRequestInPath:          {ConsequenceVulnerability, "A client sends a text that contains `../`.", "No other code examines the text of the request first."},
 	RuleCountAfterOffset:       {ConsequenceWrong, "The offset is not 0, as on the second page.", "The offset can be more than 0."},
-	RuleRequestInCommand:       {ConsequenceWrong, "A client sends a text with a character such as `;` or `$`.", "No other code examines the text of the request first."},
+	RuleRequestInCommand:       {ConsequenceVulnerability, "A client sends a text with a character such as `;` or `$`.", "No other code examines the text of the request first."},
 	RuleBusyWait:               {ConsequenceLeak, "No other goroutine changed the state yet.", "The code does not want to wait without a pause, as a spin lock does."},
 	RuleOutsideTransaction:     {ConsequenceWrong, "The transaction rolls back after the write, or has a lock that the write needs.", "The write is a part of the work of the transaction."},
 	RuleDeferInLoop:            {ConsequenceLeak, "The loop runs many times before the function returns.", "The loop runs many times."},
