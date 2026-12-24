@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"go/constant"
 	"go/token"
-	"go/types"
 	"time"
 
 	"golang.org/x/tools/go/ssa"
@@ -42,7 +41,7 @@ func (c *checker) checkDurationProducts() {
 // which has the same value as the usual factor 1000.
 func timesUnit(instr ssa.Instruction) (number ssa.Value, unit time.Duration) {
 	x, ok := instr.(*ssa.BinOp)
-	if !ok || x.Op != token.MUL || types.TypeString(x.Type(), nil) != "time.Duration" {
+	if !ok || x.Op != token.MUL || !engine.TypeIs(x.Type(), "time.Duration") {
 		return nil, 0
 	}
 	for _, pair := range [][2]ssa.Value{{x.X, x.Y}, {x.Y, x.X}} {

@@ -215,7 +215,7 @@ func isHeadMethod(v ssa.Value) bool {
 
 // isRequest reports whether t is *http.Request.
 func isRequest(t types.Type) bool {
-	return types.TypeString(t, nil) == "*net/http.Request"
+	return engine.TypeIs(t, "*net/http.Request")
 }
 
 // answersItself reports whether the code of the package supplies the

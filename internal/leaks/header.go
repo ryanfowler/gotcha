@@ -87,7 +87,7 @@ func (c *checker) checkLateHeaders() {
 func forwardsHints(fn *ssa.Function) bool {
 	params := fn.Signature.Params()
 	return params.Len() == 2 && types.Identical(params.At(0).Type(), types.Typ[types.Int]) &&
-		types.TypeString(params.At(1).Type(), nil) == "net/textproto.MIMEHeader"
+		engine.TypeIs(params.At(1).Type(), "net/textproto.MIMEHeader")
 }
 
 func (c *checker) reportLateHeader(fn *ssa.Function, first sentReply, late headerChange) {

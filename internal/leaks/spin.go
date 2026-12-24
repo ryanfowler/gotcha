@@ -244,7 +244,7 @@ func sameElements(a, b ssa.Value) bool {
 // contextOfDone returns the context whose method Done gives ch, or nil.
 func contextOfDone(ch ssa.Value) ssa.Value {
 	call, ok := contextValue(ch).(*ssa.Call)
-	if !ok || !call.Call.IsInvoke() || call.Call.Method.Name() != "Done" || types.TypeString(call.Call.Value.Type(), nil) != "context.Context" {
+	if !ok || !call.Call.IsInvoke() || call.Call.Method.Name() != "Done" || !engine.TypeIs(call.Call.Value.Type(), "context.Context") {
 		return nil
 	}
 	return contextValue(call.Call.Value)

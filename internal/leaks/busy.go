@@ -254,7 +254,7 @@ func isInert(instr ssa.Instruction) bool {
 }
 
 func isContextType(recv *types.Var) bool {
-	return recv != nil && types.TypeString(recv.Type(), nil) == "context.Context"
+	return recv != nil && engine.TypeIs(recv.Type(), "context.Context")
 }
 
 func isMutexCall(call *ssa.Call) bool {

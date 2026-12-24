@@ -271,7 +271,7 @@ func acquired(call *ssa.Call) acquisition {
 func cancelsAtReturn(fn *ssa.Function) bool {
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
-			if d, ok := instr.(*ssa.Defer); ok && types.TypeString(types.Unalias(d.Call.Value.Type()), nil) == "context.CancelFunc" {
+			if d, ok := instr.(*ssa.Defer); ok && engine.TypeIs(types.Unalias(d.Call.Value.Type()), "context.CancelFunc") {
 				return true
 			}
 		}

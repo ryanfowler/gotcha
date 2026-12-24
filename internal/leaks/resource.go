@@ -206,7 +206,7 @@ func (c *checker) resourceFrom(call *ssa.CallCommon) *resource {
 	domain, _, _ := strings.Cut(callee.Pkg().Path(), "/")
 	results := call.Signature().Results()
 	if !strings.Contains(domain, ".") || callee.Pkg() == c.pass.Pkg && !call.IsInvoke() ||
-		results.Len() != 2 || types.TypeString(results.At(0).Type(), nil) != "io.ReadCloser" ||
+		results.Len() != 2 || !engine.TypeIs(results.At(0).Type(), "io.ReadCloser") ||
 		!types.Identical(results.At(1).Type(), types.Universe.Lookup("error").Type()) {
 		return nil
 	}

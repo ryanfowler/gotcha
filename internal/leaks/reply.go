@@ -174,7 +174,7 @@ func (c *checker) replyOf(call *ssa.CallCommon) (reply, bool) {
 		return reply{}, false
 	}
 	if args := call.Args; callee.Name() == "ServeHTTP" && len(args) >= 2 && isWriter(args[len(args)-2].Type()) &&
-		types.TypeString(args[len(args)-1].Type(), nil) == "*net/http.Request" {
+		engine.TypeIs(args[len(args)-1].Type(), "*net/http.Request") {
 		return reply{to: engine.Origin(args[len(args)-2]), complete: true}, true
 	}
 	if call.IsInvoke() {
@@ -297,18 +297,15 @@ func (c *checker) findReply(fn *ssa.Function) reply {
 	return reply{to: fn.Params[i], refuses: refuses, complete: complete, certain: certain}
 }
 
-func isWriter(t types.Type) bool { return types.TypeString(t, nil) == "net/http.ResponseWriter" }
+func isWriter(t types.Type) bool { return engine.TypeIs(t, "net/http.ResponseWriter") }
 
 func isGinContext(t types.Type) bool {
-	return types.TypeString(t, nil) == "*github.com/gin-gonic/gin.Context"
+	return engine.TypeIs(t, "*github.com/gin-gonic/gin.Context")
 }
 
 func isEchoContext(t types.Type) bool {
-	switch types.TypeString(t, nil) {
-	case "github.com/labstack/echo/v4.Context", "github.com/labstack/echo.Context", "*github.com/labstack/echo/v5.Context":
-		return true
-	}
-	return false
+	return engine.TypeIs(t, "github.com/labstack/echo/v4.Context") || engine.TypeIs(t, "github.com/labstack/echo.Context") ||
+		engine.TypeIs(t, "*github.com/labstack/echo/v5.Context")
 }
 
 // isInformational reports whether a status code is of the class 1xx. The final code comes

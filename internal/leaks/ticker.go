@@ -152,7 +152,7 @@ func isMain(fn *ssa.Function) bool {
 // isTime reports whether t is a channel of time.Time values.
 func isTime(t types.Type) bool {
 	ch, ok := t.Underlying().(*types.Chan)
-	return ok && types.TypeString(ch.Elem(), nil) == "time.Time"
+	return ok && engine.TypeIs(ch.Elem(), "time.Time")
 }
 
 func isTicker(t types.Type) bool {
@@ -160,4 +160,4 @@ func isTicker(t types.Type) bool {
 }
 
 // isPointerTo reports whether t is a pointer to the type with the given name.
-func isPointerTo(t types.Type, name string) bool { return types.TypeString(t, nil) == "*"+name }
+func isPointerTo(t types.Type, name string) bool { return engine.TypeIs(t, "*"+name) }

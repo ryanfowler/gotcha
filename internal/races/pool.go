@@ -139,7 +139,7 @@ func (c *checker) poolsShareOneObject() bool {
 
 // isPool reports whether addr is the address of a sync.Pool.
 func isPool(addr ssa.Value) bool {
-	return types.TypeString(addr.Type(), nil) == "*sync.Pool"
+	return engine.TypeIs(addr.Type(), "*sync.Pool")
 }
 
 // isPoolNew reports whether addr is the address of the field New of a sync.Pool.

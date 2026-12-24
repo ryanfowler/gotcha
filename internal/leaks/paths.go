@@ -456,7 +456,7 @@ func (f fact) statusTest() (statusTest, bool) {
 		return statusTest{}, false
 	}
 	field, ok := load.X.(*ssa.FieldAddr)
-	if !ok || types.TypeString(field.X.Type(), nil) != "*net/http.Response" {
+	if !ok || !engine.TypeIs(field.X.Type(), "*net/http.Response") {
 		return statusTest{}, false
 	}
 	variable, ok := engine.FieldVar(field)
