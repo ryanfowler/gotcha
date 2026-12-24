@@ -28,6 +28,7 @@ type Context struct{}
 
 func (c *Context) Param(key string) string { return "" }
 func (c *Context) Query(key string) string { return "" }
+func (c *Context) GetQuery(key string) (string, bool) { return "", false }
 func (c *Context) JSON(code int, obj any)  {}
 `,
 		"p/p.go": `package p
@@ -63,6 +64,9 @@ func Bad(db *gorm.DB, c *gin.Context) {
 	db.First(&user, "id = "+id)                                     // want "the statement contains the text that Param gives"
 	db.Where(fmt.Sprintf("name LIKE '%%%s%%'", c.Query("name")))    // want "the statement contains the text that Query gives"
 	db.Order("id " + c.Query("direction"))                          // want "the statement contains the text that Query gives"
+	if text, ok := c.GetQuery("text"); ok {
+		db.Order(text) // want "the statement contains the text that GetQuery gives"
+	}
 	db.Raw("SELECT * FROM users WHERE name = '" + c.Query("q") + "'") // want "the statement contains the text that Query gives"
 }
 
@@ -74,6 +78,8 @@ func BadStandard(ctx context.Context, db *sql.DB, r *http.Request) {
 }
 
 var word = regexp.MustCompile("^[a-z]+$")
+
+func validate(v any, tag string) error { return errors.New(tag) }
 
 func check(id string) error { return errors.New(id) }
 
@@ -108,6 +114,21 @@ func Good(ctx context.Context, sqlDB *sql.DB, db *gorm.DB, c *gin.Context, r *ht
 		return
 	}
 	db.First(&user, other)
+	uuid := c.Param("uuid")
+	if err := validate(uuid, "uuid"); err != nil {
+		return
+	}
+	db.First(&user, uuid)
+	digits := c.Param("digits")
+	if strings.Trim(digits, "0123456789") != "" {
+		return
+	}
+	db.First(&user, digits)
+	joined := c.Param("joined")
+	if !word.MatchString("a" + joined) {
+		return
+	}
+	db.First(&user, joined)
 	allowed := map[string]bool{"a": true}
 	key := c.Query("key")
 	if !allowed[key] {

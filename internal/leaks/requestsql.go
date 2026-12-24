@@ -3,7 +3,9 @@ package leaks
 import (
 	"fmt"
 	"go/token"
+	"go/types"
 	"regexp"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -16,16 +18,16 @@ var (
 	// The routes of gorilla/mux and chi can have a pattern for the text, such as {id:[0-9]+}, so the rule does not know
 	// these packages.
 	givesRequestText = regexp.MustCompile(`^(\(net/url\.Values\)\.Get|\(\*net/http\.Request\)\.(FormValue|PostFormValue|PathValue)` +
-		`|\(\*github\.com/gin-gonic/gin\.Context\)\.(Param|Query|PostForm|DefaultQuery|DefaultPostForm)` +
+		`|\(\*github\.com/gin-gonic/gin\.Context\)\.(Param|Query|PostForm|DefaultQuery|DefaultPostForm|GetQuery|GetPostForm)` +
 		`|\(github\.com/labstack/echo(/v\d+)?\.Context\)\.(Param|QueryParam|FormValue)` +
 		`|\(\*github\.com/gofiber/fiber(/v2)?\.Ctx\)\.(Params|Query|FormValue)|\(github\.com/gofiber/fiber/v3\.Ctx\)\.(Params|Query|FormValue)` +
 		`|\(github\.com/julienschmidt/httprouter\.Params\)\.ByName)$`)
 	// changesOnlySpaces matches the functions that do not remove SQL from a text.
-	changesOnlySpaces = regexp.MustCompile(`^strings\.(TrimSpace|Trim|TrimLeft|TrimRight|TrimPrefix|TrimSuffix|ToLower|ToUpper)$`)
+	changesOnlySpaces = regexp.MustCompile(`^strings\.(TrimSpace|TrimPrefix|TrimSuffix|ToLower|ToUpper)$`)
 	// getsSQL matches the methods that have a parameter with an SQL statement.
 	getsSQL = regexp.MustCompile(`^\(\*?(database/sql\.(DB|Tx|Conn)|github\.com/jmoiron/sqlx\.(DB|Tx|Conn)|github\.com/jackc/pgx/v\d(/pgxpool)?\.(Conn|Pool|Tx))\)\.`)
 	// addsSQL matches the methods of gorm whose first argument is SQL.
-	addsSQL = regexp.MustCompile(`^\(\*(gorm\.io|github\.com/jinzhu)/gorm\.DB\)\.(Where|Or|Not|Raw|Exec|Order|Having)$`)
+	addsSQL = regexp.MustCompile(`^\(\*(gorm\.io|github\.com/jinzhu)/gorm\.DB\)\.(Where|Or|Not|Raw|Exec|Order|Having|Joins)$`)
 	// addsCondition matches the methods of gorm whose second argument is SQL.
 	addsCondition = regexp.MustCompile(`^\(\*(gorm\.io|github\.com/jinzhu)/gorm\.DB\)\.(First|Last|Take|Find|Delete)$`)
 )
@@ -91,6 +93,11 @@ func requestText(v ssa.Value, depth int) *ssa.Call {
 		return nil
 	}
 	switch x := v.(type) {
+	case *ssa.Extract: // the text and whether the request has it
+		call, ok := x.Tuple.(*ssa.Call)
+		if ok && calleeOf(&call.Call) != nil && givesRequestText.MatchString(calleeOf(&call.Call).FullName()) {
+			return call
+		}
 	case *ssa.BinOp:
 		if x.Op != token.ADD {
 			return nil
@@ -141,16 +148,27 @@ func constantKey(call *ssa.Call) string {
 }
 
 // examinesText reports whether the code can refuse some texts: it compares the text with a different text that is not
-// empty, or gives it to a function. A function that only formats or writes the text gets it as an interface.
+// empty, or gives it to a function. A function that gets the text as an interface normally only formats or writes it.
 func examinesText(text ssa.Value, depth int) bool {
 	if depth == maxTextSteps {
 		return true
 	}
 	for _, ref := range *text.Referrers() {
 		switch x := ref.(type) {
-		case *ssa.DebugRef, *ssa.MakeInterface:
+		case *ssa.DebugRef:
+		case *ssa.Extract:
+			if x.Index == 0 && examinesText(x, depth+1) {
+				return true
+			}
+		case *ssa.MakeInterface:
+			if slices.ContainsFunc(*x.Referrers(), canRefuse) {
+				return true
+			}
 		case *ssa.BinOp:
 			if x.Op == token.ADD {
+				if examinesText(x, depth+1) {
+					return true
+				}
 				continue
 			}
 			first, _ := stringConst(x.X)
@@ -176,6 +194,22 @@ func examinesText(text ssa.Value, depth int) bool {
 				return true
 			}
 		default:
+			return true
+		}
+	}
+	return false
+}
+
+// canRefuse reports whether instr is a call that can examine an argument and refuse it, such as
+// validate.Var(id, "uuid").
+func canRefuse(instr ssa.Instruction) bool {
+	call, ok := instr.(*ssa.Call)
+	if !ok {
+		return false
+	}
+	results := call.Call.Signature().Results()
+	for i := range results.Len() {
+		if basic, ok := results.At(i).Type().Underlying().(*types.Basic); isError(results.At(i).Type()) || ok && basic.Kind() == types.Bool {
 			return true
 		}
 	}
