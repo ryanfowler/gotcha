@@ -79,6 +79,9 @@ func useBeforeCheck(visit *ssa.Function) token.Pos {
 		}
 		return examinesValue(instr, failure) || examinesValue(instr, info)
 	}
+	if examined(entry) {
+		return token.NoPos
+	}
 	for _, b := range visit.Blocks {
 		for _, instr := range b.Instrs {
 			call, ok := instr.(ssa.CallInstruction)

@@ -93,6 +93,12 @@ func keepsStart(length ssa.Value, call *ssa.Call) bool {
 			if other, ok := instr.(*ssa.Call); ok && (isBuiltin(&other.Call, "append") || isBuiltin(&other.Call, "copy")) {
 				return false // the code adds to the other list, or copies it
 			}
+			if other, ok := instr.(*ssa.Call); ok && isBuiltin(&other.Call, "len") && !slices.ContainsFunc(*other.Referrers(), func(use ssa.Instruction) bool {
+				_, makes := use.(*ssa.MakeSlice)
+				return !makes
+			}) {
+				return false // a different slice also has this length
+			}
 			_, debug := instr.(*ssa.DebugRef)
 			_, phi := instr.(*ssa.Phi)
 			// The code reads the list in the loop, or before it to get its length.
