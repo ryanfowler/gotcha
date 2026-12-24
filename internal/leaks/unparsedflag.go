@@ -71,18 +71,38 @@ func (c *checker) checkFlagReads(fn *ssa.Function) {
 }
 
 // isSavedDefault reports whether the code compares the value with a later value of the same flag, to know whether the
-// user set the flag.
+// user set the flag. The code can keep the value in a package variable.
 func (c *checker) isSavedDefault(read *ssa.UnOp, made *ssa.Call) bool {
 	return slices.ContainsFunc(*read.Referrers(), func(ref ssa.Instruction) bool {
-		compare, ok := ref.(*ssa.BinOp)
-		if !ok {
-			return false
+		switch x := ref.(type) {
+		case *ssa.BinOp:
+			return c.comparesFlag(x, made, read)
+		case *ssa.Store:
+			variable, ok := x.Addr.(*ssa.Global)
+			return ok && slices.ContainsFunc(c.prog.Funcs, func(fn *ssa.Function) bool {
+				return anyInstr(fn, func(instr ssa.Instruction) bool {
+					saved, ok := instr.(*ssa.UnOp)
+					return ok && saved.X == variable && slices.ContainsFunc(*saved.Referrers(), func(ref ssa.Instruction) bool {
+						compare, ok := ref.(*ssa.BinOp)
+						return ok && c.comparesFlag(compare, made, saved)
+					})
+				})
+			})
 		}
-		return slices.ContainsFunc([]ssa.Value{compare.X, compare.Y}, func(v ssa.Value) bool {
-			other, ok := v.(*ssa.UnOp)
-			return ok && other != read && c.flagOf(other) == made
-		})
+		return false
 	})
+}
+
+// comparesFlag reports whether compare has a value of the flag that is not saved.
+func (c *checker) comparesFlag(compare *ssa.BinOp, made *ssa.Call, saved *ssa.UnOp) bool {
+	return slices.ContainsFunc([]ssa.Value{compare.X, compare.Y}, func(v ssa.Value) bool {
+		load, ok := v.(*ssa.UnOp)
+		return ok && load != saved && c.flagOf(load) == made
+	})
+}
+
+func anyInstr(fn *ssa.Function, match func(ssa.Instruction) bool) bool {
+	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool { return slices.ContainsFunc(b.Instrs, match) })
 }
 
 // flagOf returns the call that defines the flag whose value read loads, or nil.
@@ -111,19 +131,31 @@ func (c *checker) flagBehind(pointer ssa.Value) *ssa.Call {
 	return made
 }
 
-// initialValue returns the value that the declaration of a package variable gives it, or nil.
+// initialValue returns the value that the declaration of a package variable gives it. It returns nil if a different
+// statement of the package can replace this value.
 func (c *checker) initialValue(variable *ssa.Global) ssa.Value {
-	if variable.Pkg == nil || variable.Pkg.Func("init") == nil {
-		return nil
-	}
-	for _, b := range variable.Pkg.Func("init").Blocks {
-		for _, instr := range b.Instrs {
-			if store, ok := instr.(*ssa.Store); ok && store.Addr == variable {
-				return store.Val
+	if c.initialValues == nil {
+		c.initialValues = make(map[*ssa.Global]ssa.Value)
+		visit := func(instr ssa.Instruction) bool {
+			if store, ok := instr.(*ssa.Store); ok {
+				if global, ok := store.Addr.(*ssa.Global); ok {
+					value := store.Val
+					if _, again := c.initialValues[global]; again || store.Parent().Synthetic != "package initializer" {
+						value = nil
+					}
+					c.initialValues[global] = value
+				}
 			}
+			return false
+		}
+		if variable.Pkg != nil && variable.Pkg.Func("init") != nil {
+			anyInstr(variable.Pkg.Func("init"), visit)
+		}
+		for _, fn := range c.prog.Funcs {
+			anyInstr(fn, visit)
 		}
 	}
-	return nil
+	return c.initialValues[variable]
 }
 
 func (c *checker) reportUnparsedFlag(fn *ssa.Function, made *ssa.Call, read *ssa.UnOp, parse token.Pos) {

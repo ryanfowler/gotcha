@@ -14,9 +14,9 @@ func TestUselessRecover(t *testing.T) {
 
 import "log"
 
-func BadDirect() {
+func BadDirect(work func()) {
 	defer recover() // want "the statement runs recover itself"
-	panic("x")
+	work()
 }
 
 func handle() {
@@ -51,6 +51,21 @@ func Good(work func()) {
 }
 
 func quiet() { defer recover() }
+
+// Quiet is for the defer statements of other packages.
+func Quiet() { defer recover() }
+
+func BadSend(done chan int) {
+	defer recover() // want "the statement runs recover itself"
+	done <- 1
+}
+
+func BadGo(work func()) {
+	defer func() {
+		go recover() // want "the statement runs recover itself"
+	}()
+	work()
+}
 
 // GoodEnd runs recover at the end of a deferred function, which stops the panic.
 func GoodEnd(work func()) {
@@ -122,6 +137,21 @@ func main() {
 	fmt.Println(*level) // want "always gives the default value"
 	flag.Parse()
 	fmt.Println(port, *host, *name, *level, debug)
+}
+
+var color = flag.String("color", "red", "")
+
+var defaultColor = *color
+
+func isDefaultColor() bool { return *color == defaultColor }
+
+var file = flag.String("file", "", "")
+
+func replaced() {
+	text := "a"
+	file = &text
+	fmt.Println(*file)
+	flag.Parse()
 }
 
 func custom() bool {
@@ -548,7 +578,7 @@ func Good(db *sql.DB, name string, age int, args []any) {
 	db.Query("SELECT id FROM users # why?\nWHERE name = ?", name)
 	db.Query("SELECT a ? 1 : 0 FROM t")
 	db.Exec("INSERT INTO docs (body, title) VALUES ($body$a, b$body$, 't')")
-	db.QueryRow("INSERT INTO users (name) VALUES ($1) RETURNING name, age INTO $2, $3", name, age, name).Scan(&name, &age)
+	db.QueryRow("INSERT INTO users (name) VALUES ($1) RETURNING name,\n age\nINTO $2, $3", name, age, name).Scan(&name, &age)
 	db.Exec("UPDATE users SET age = age - ? WHERE name LIKE ? LIMIT ?", age, name, age)
 	db.Query("SELECT 1 FROM users WHERE tags ? 'admin' AND age = $1::int", age)
 	db.Query("SELECT 1 FROM users WHERE tags ? 'admin'")

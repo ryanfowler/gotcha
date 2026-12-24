@@ -148,7 +148,7 @@ var (
 	returning     = regexp.MustCompile(`(?i)\sRETURNING\s+`)
 	bodyQuote     = regexp.MustCompile(`\$\w*\$`)
 	distinctFrom  = regexp.MustCompile(`(?i)\bDISTINCT\s+FROM\b`)
-	intoVariables = regexp.MustCompile(`(?i)\sRETURNING\s.*\sINTO\s`)
+	intoVariables = regexp.MustCompile(`(?is)\sRETURNING\s.*\sINTO\s`)
 	wordFrom      = regexp.MustCompile(`(?i)^\sFROM\b`)
 )
 

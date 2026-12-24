@@ -28,7 +28,7 @@ func (c *checker) checkUselessRecovers() {
 					continue
 				}
 				if _, ok := call.(*ssa.Call); !ok {
-					if c.isDeferred(fn) {
+					if _, ok := call.(*ssa.Defer); ok && (c.isDeferred(fn) || onlyRuns(fn, call)) {
 						continue // the end of a deferred function runs recover
 					}
 					c.reportUselessRecover(fn, call.Pos(), token.NoPos, "the statement runs recover itself, and not a function that calls it, so recover does not stop the panic; use a function literal that calls recover")
@@ -38,6 +38,18 @@ func (c *checker) checkUselessRecovers() {
 			}
 		}
 	}
+}
+
+// onlyRuns reports whether fn does nothing else than call. Such a function, as in func Quiet() { defer recover() }, is
+// useful only in a defer statement, maybe of a different package.
+func onlyRuns(fn *ssa.Function, call ssa.CallInstruction) bool {
+	return !anyInstr(fn, func(instr ssa.Instruction) bool {
+		switch instr.(type) {
+		case *ssa.RunDefers, *ssa.Return, *ssa.DebugRef:
+			return false
+		}
+		return instr != call
+	})
 }
 
 // isDeferred reports whether a defer statement of the package calls fn.

@@ -121,7 +121,7 @@ func (c *checker) textStart(v ssa.Value) string {
 					return ""
 				}
 				v, end = args[0], "/"
-			case "path/filepath.Clean", "path/filepath.Dir", "path/filepath.FromSlash", "strings.TrimSpace", "fmt.Sprintf":
+			case "path/filepath.Clean", "path/filepath.FromSlash", "strings.TrimSpace", "fmt.Sprintf":
 				v = x.Call.Args[0]
 			default:
 				return ""
@@ -135,18 +135,23 @@ func (c *checker) textStart(v ssa.Value) string {
 
 // changesFlag reports whether the package can give the flag a different value, for example a path with the home directory.
 func (c *checker) changesFlag(flag *ssa.Call) bool {
-	changes := func(instr ssa.Instruction) bool {
-		switch x := instr.(type) {
-		case *ssa.Store:
-			return c.flagBehind(x.Addr) == flag
-		case ssa.CallInstruction:
-			return slices.ContainsFunc(x.Common().Args, func(arg ssa.Value) bool { return c.flagBehind(arg) == flag })
+	if c.changedFlags == nil {
+		c.changedFlags = make(map[*ssa.Call]bool)
+		for _, fn := range c.prog.Funcs {
+			anyInstr(fn, func(instr ssa.Instruction) bool {
+				switch x := instr.(type) {
+				case *ssa.Store:
+					c.changedFlags[c.flagBehind(x.Addr)] = true
+				case ssa.CallInstruction:
+					for _, arg := range x.Common().Args {
+						c.changedFlags[c.flagBehind(arg)] = true
+					}
+				}
+				return false
+			})
 		}
-		return false
 	}
-	return slices.ContainsFunc(c.prog.Funcs, func(fn *ssa.Function) bool {
-		return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool { return slices.ContainsFunc(b.Instrs, changes) })
-	})
+	return c.changedFlags[flag]
 }
 
 func (c *checker) reportShellSyntax(fn *ssa.Function, call *ssa.Call, text, why string) {
