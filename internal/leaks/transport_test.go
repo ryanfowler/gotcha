@@ -47,6 +47,7 @@ func all(urls []string, reqs []*http.Request) {
 		GoodCloseTransport(url)
 		GoodOpen(url, nil)
 		GoodUnread(url)
+		GoodCookies(url)
 		GoodArgument(url)
 		new(api).GoodField(url)
 	}
@@ -79,6 +80,17 @@ func GoodUnread(url string) (int, error) {
 	}
 	defer resp.Body.Close()
 	return resp.StatusCode, nil
+}
+
+// The cookies are in the header.
+func GoodCookies(url string) ([]*http.Cookie, error) {
+	client := &http.Client{Transport: &http.Transport{}}
+	resp, err := client.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	return resp.Cookies(), nil
 }
 
 // The transport closes the connection after each response.

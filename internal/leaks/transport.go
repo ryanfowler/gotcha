@@ -228,7 +228,7 @@ func closesUnread(request *ssa.Call) bool {
 		for _, use := range usesOfObject(result) {
 			field, ok := use.(*ssa.FieldAddr)
 			if !ok {
-				if _, ok := use.(*ssa.BinOp); ok {
+				if _, ok := use.(*ssa.BinOp); ok || readsHeader(use) {
 					continue
 				}
 				return false // other code can read the body
@@ -252,6 +252,19 @@ func closesUnread(request *ssa.Call) bool {
 		}
 	}
 	return closed
+}
+
+// readsHeader reports whether the use of a response is a call of a method that reads only its header.
+func readsHeader(use ssa.Instruction) bool {
+	call, ok := use.(*ssa.Call)
+	if !ok || call.Call.StaticCallee() == nil {
+		return false
+	}
+	switch call.Call.StaticCallee().String() {
+	case "(*net/http.Response).Cookies", "(*net/http.Response).Location", "(*net/http.Response).ProtoAtLeast":
+		return true
+	}
+	return false
 }
 
 // poser is a part of the program with a position in the source.
