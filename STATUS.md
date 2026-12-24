@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 299 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 300 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -23,7 +23,7 @@ code near zero.
   `index-past-check`, `append-after-zeros`, `closed-result`,
   `unchecked-walk-error`, `nil-result-use`, `fresh-error-compare`, `swapped-arguments`, `busy-wait`,
   `decimal-file-mode`, `wait-before-receive`, `transport-per-call`, `lost-fraction`,
-  and `unhashed-data` also run by default. The other
+  `unhashed-data`, and `copy-to-empty` also run by default. The other
   opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
@@ -37,7 +37,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 299 |
+| Default findings in the reviewed projects | 300 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -764,7 +764,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Forty-six more rules now also run by default:
+Forty-seven more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -989,6 +989,10 @@ Forty-six more rules now also run by default:
   projects, and all are real defects. For example, faroe keeps a secret as plain text, and the function
   `sha256DiffSuppress` of the Google provider for terraform never finds two equal values. The reviewed projects have
   no finding.
+- `copy-to-empty`: code copies to a slice without elements, so it copies nothing. The rule has 22 real defects in 18
+  projects, for example in gluon, go-sensor, flogo, and consul: `AllowedLogLevels` always returns nil. 5 more findings
+  are in examples and tests that show this mistake. The first version also reported 2 loops that append all elements
+  after the copy, so the copy is only not necessary. This pattern got a correction.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
   search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
@@ -1170,8 +1174,6 @@ These rules of this work are opt-in:
   condition uses the wrong one of `&&` and `||`. A code search gave 1 real defect of `always-true-check`: gonder
   compares an error with two values, and `||` makes the condition always true. The reviewed projects have no
   finding of these three rules.
-- `copy-to-empty`: code copies to a slice without elements. The only finding is in consul: `AllowedLogLevels`
-  always returns nil, but no code calls it now.
 - `other-slice-sort`: the function argument of `sort.Slice` compares the elements of a different slice. The rule has
   12 findings in 11 projects. 9 are real defects, for example in metallb, goa, and matrixcube, and in go-nfsd,
   which sorts numbers to lock them in one order. 3 sort by random bytes to mix a text. This pattern got a

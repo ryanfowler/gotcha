@@ -113,13 +113,6 @@
         "symbol": "(*Configurator).IncomingRPCConfig:Configurator.base",
         "code": "config := c.internalRPCTLSConfig(c.base.InternalRPC.VerifyIncoming)",
         "why": "IncomingRPCConfig reads c.base.InternalRPC.VerifyIncoming at config.go:825 without the lock. It runs on every incoming RPC TLS connection (rpc.go:231) and again from GetConfigForClient during handshakes. An agent reload calls Update, which writes c.base under lock at config.go:296."
-      },
-      {
-        "rule": "copy-to-empty",
-        "file": "logging/log_levels.go",
-        "symbol": "AllowedLogLevels",
-        "code": "copy(c, allowedLogLevels)",
-        "why": "AllowedLogLevels copies the levels to a nil slice, so it returns nil. No code of the repository calls it now."
       }
     ]
   },

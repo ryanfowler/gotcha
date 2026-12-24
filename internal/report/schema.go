@@ -396,7 +396,7 @@ var Rules = []RuleInfo{
 		"make([]T, n) gives a slice with n empty elements, and append adds the new elements after them. The result starts with n empty elements that no code sets. Use make([]T, 0, n), or set the elements by their index.", ByDefault},
 	{RuleCopyToEmpty, ModuleLeaks, SeverityError,
 		"Copy to a slice without elements",
-		"copy copies only as many elements as the shorter slice has. The target has the length 0, so the call copies nothing, although the slice can have a capacity. Use make([]T, len(source)), slices.Clone, or append.", OnRequest},
+		"copy copies only as many elements as the shorter slice has. The target has the length 0, so the call copies nothing, although the slice can have a capacity. Use make([]T, len(source)), slices.Clone, or append.", ByDefault},
 	{RuleOtherSliceSort, ModuleLeaks, SeverityError,
 		"Sort that compares the elements of a different slice",
 		"The function argument of sort.Slice gets the present indexes of two elements of the slice that the call sorts. The elements of a different slice do not move, so the function compares wrong elements, and the result has a wrong order. Compare the elements of the slice that the call sorts, or use slices.SortFunc.", OnRequest},
