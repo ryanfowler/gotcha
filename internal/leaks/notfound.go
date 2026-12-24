@@ -97,31 +97,27 @@ func (c *checker) checkImpossibleNotFound() {
 
 // saysMissing reports whether text tells the user about a missing entry, such as "no such user" or "not found".
 func saysMissing(text string) bool {
-	text = strings.ToLower(text)
-	if strings.Contains(text, "n't exist") || strings.Contains(text, "unknown") {
-		return true
-	}
-	return saysAfter(text, "not ", nil) || saysAfter(text, "no ", words("row rows such result results record records"))
-}
-
-// saysAfter reports whether text has the words found or exist after start, or one of the words next directly
-// after start.
-func saysAfter(text, start string, next []string) bool {
-	_, rest, ok := strings.Cut(text, start)
-	if ok && (strings.Contains(rest, "found") || strings.Contains(rest, "exist")) {
-		return true
-	}
-	for ; ok; _, rest, ok = strings.Cut(rest, start) {
-		end := 0
-		for end < len(rest) && isWordByte(rest[end]) {
-			end++
-		}
-		if slices.Contains(next, rest[:end]) {
+	for line := range strings.SplitSeq(strings.ToLower(text), "\n") {
+		if strings.Contains(line, "n't exist") || strings.Contains(line, "unknown") {
 			return true
+		}
+		for _, no := range []string{"not ", "no "} {
+			_, rest, ok := strings.Cut(line, no)
+			if ok && (strings.Contains(rest, "found") || strings.Contains(rest, "exist")) {
+				return true
+			}
+		}
+		for _, rest, ok := strings.Cut(line, "no "); ok; _, rest, ok = strings.Cut(rest, "no ") {
+			if slices.Contains(entryWords, firstWord(rest)) {
+				return true
+			}
 		}
 	}
 	return false
 }
+
+// entryWords has the words that name an entry after the word no.
+var entryWords = words("row rows such result results record records")
 
 // logType matches a word in the full name of a function of a log package, or of a method of a logger.
 var logType = nameWords{is: words("logrus logging zap log clog glog hclog klog slog zerolog"), ends: words("logger")}

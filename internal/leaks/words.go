@@ -53,6 +53,15 @@ func cutPrefixFold(s, prefix string) (rest string, ok bool) {
 	return s[len(prefix):], true
 }
 
+// firstWord returns the letters, digits, and underscores at the start of text.
+func firstWord(text string) string {
+	end := 0
+	for end < len(text) && isWordByte(text[end]) {
+		end++
+	}
+	return text[:end]
+}
+
 // isUpper, isLower, isDigit and isWordByte report the kind of an ASCII character.
 func isUpper(c byte) bool    { return 'A' <= c && c <= 'Z' }
 func isLower(c byte) bool    { return 'a' <= c && c <= 'z' }

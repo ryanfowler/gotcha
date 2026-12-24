@@ -35,7 +35,7 @@ func TestNames(t *testing.T) {
 		{"makesKey", makesKey, "newSessionKey GenerateIV createTokenPair", "newKeyboard readKey new"},
 		{"isErrorLevel", isErrorLevel, "Error Errorf LogErrorContext SErr Critical", "Errors NewError LogS Log"},
 		{"writesLog", writesLog, "Info infof WarnContext RecordError NewLogger", "Informs Login Printer"},
-		{"isStopSignal", isStopSignal, "stop done doneCh quit_chan CLOSED stopC workerQuitCh", "stopc2 doner workerDone events WorkCh"},
+		{"isStopSignal", isStopSignal, "stop done doneCh quit_chan CLOSED stopC workerQuitCh", "stopc stopc2 doner workerDone events WorkCh"},
 		{"hasOtherUnit", hasOtherUnit, "Seconds delaySeconds delayMs delay_ms secs", "delay_Seconds delaysecs DelayMin MS forms"},
 		{"isLogger", isLogger, "log.Print (*go.uber.org/zap.Logger).Info x/klog/v2.Info (a.myLogger).Do", "catalog.Open a/blog.Post"},
 		{"workDone", workDone.matches, "done allDone_ch closedSignal", "stop doneAll"},
@@ -56,7 +56,7 @@ func TestNames(t *testing.T) {
 func TestSaysMissing(t *testing.T) {
 	for text, want := range map[string]bool{
 		"user not found": true, "does not yet exist": true, "it doesn't exist": true, "No such user": true, "no more no rows": true,
-		"unknown id": true, "no recordings": false, "found": false, "not valid": false, "no": false,
+		"unknown id": true, "no recordings": false, "not valid\nan existing key": false, "found": false, "not valid": false, "no": false,
 	} {
 		if got := saysMissing(text); got != want {
 			t.Errorf("saysMissing(%q) = %v, want %v", text, got, want)
