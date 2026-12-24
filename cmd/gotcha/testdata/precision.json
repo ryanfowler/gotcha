@@ -710,6 +710,13 @@
         "symbol": "validateAllowedTopologies",
         "code": "rawTopologies = append(rawTopologies, exprMap)",
         "why": "validateAllowedTopologies makes a list with an empty element for each term, and then appends to it. Each term is compared with these empty maps first. A term without expressions gives an empty map, so the first such term is reported as a duplicate."
+      },
+      {
+        "rule": "transport-per-call",
+        "file": "test/images/agnhost/mtlsclient/client.go",
+        "symbol": "pollOnce",
+        "code": "Transport: &http.Transport{",
+        "why": "The loop polls the URL each 10 seconds, and each poll makes a new transport. Each connection stays until the server closes it."
       }
     ]
   },
@@ -1728,6 +1735,20 @@
         "symbol": "(*nftablesRunner).AddStatefulRule",
         "code": "Position: rule.Handle,",
         "why": "findRule gives nil and no error if the rule is absent"
+      },
+      {
+        "rule": "transport-per-call",
+        "file": "client/web/qnap.go",
+        "symbol": "qnapAuthnFinish",
+        "code": "tr := &http.Transport{",
+        "why": "The web client does this for each request that it must authenticate. Each one leaves a connection to the QNAP server."
+      },
+      {
+        "rule": "transport-per-call",
+        "file": "cmd/tta/tta.go",
+        "symbol": "main",
+        "code": "Transport: &http.Transport{",
+        "why": "The handler makes a new transport for each request. Each one leaves a connection until the other server closes it."
       }
     ]
   },
@@ -1783,6 +1804,13 @@
         "symbol": "(*ServiceTCPHealthChecker).executeHealthCheck",
         "code": "if _, err = conn.Read(buf); err != nil {",
         "why": "If the answer of the server arrives in two parts, buf has only the first part, and the health check fails."
+      },
+      {
+        "rule": "transport-per-call",
+        "file": "cmd/healthcheck/healthcheck.go",
+        "symbol": "Do",
+        "code": "Transport: &http.Transport{",
+        "why": "The watchdog loop in cmd/traefik calls Do for each tick, and each call makes a new transport. Each connection stays until the server closes it."
       }
     ]
   },

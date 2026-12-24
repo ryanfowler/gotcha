@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 293 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 297 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -22,7 +22,7 @@ code near zero.
   `unitless-duration`, `lost-result`, `time-layout`, `random-misses-last`, `swapped-error-target`, `removal-in-loop`,
   `index-past-check`, `append-after-zeros`, `closed-result`,
   `unchecked-walk-error`, `nil-result-use`, `fresh-error-compare`, `swapped-arguments`, `busy-wait`,
-  `decimal-file-mode`, and `wait-before-receive` also run by default. The other
+  `decimal-file-mode`, `wait-before-receive`, and `transport-per-call` also run by default. The other
   opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
@@ -36,7 +36,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 293 |
+| Default findings in the reviewed projects | 297 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -763,7 +763,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Forty-three more rules now also run by default:
+Forty-four more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -874,8 +874,8 @@ Forty-three more rules now also run by default:
   gave 7 more real defects in 2 projects: infra does not write the errors of a commit to its log, and focalboard
   drops conditions and a limit of its database queries, because a query of squirrel does not change. The rule also finds
   a change of the map that `URL.Query` gives, which has no effect on the URL (a test helper of vault). A search of
-  public code for this pattern gave 120 findings in 71 projects, all real (telegraf, golang/build, yig).
-  The first
+  public code for this pattern gave 139 findings in 85 projects, all real (telegraf, golang/build, yig). Some projects contain copies of the same
+  code. The first
   version also reported code that only keeps imports in use, and a parameter that no code reads
   (noitastats). Both patterns got a correction, and also a method that changes an event which the code writes later
   (traefik), and a list that is only unused code (vault). The compiler or `go vet` finds most of the
@@ -966,6 +966,16 @@ Forty-three more rules now also run by default:
   4 more: 2 can wait forever, and 2 (mirage-ecs and a copy) need more than 10 failures at the same time,
   which is not probable. The rule now ignores such a channel. A later code search gave 4 real defects in 2 projects
   (billion-rows and wasm-web-ide-server).
+- `transport-per-call`: a function makes an `http.Transport` for its own requests, without a limit
+  for the idle connections. The first version reported each such function. Many of them send only a few
+  requests before the program ends. The rule now needs a loop or a request handler that leads to the
+  function. The loop or the handler can be in a different package. The rule also ignores a request with `Close: true` (tyk), a response whose body the code closes
+  but does not read, and a loop with a small constant number of iterations. The corpus had 9 findings, and 4 of them
+  were in correct code. It now has 4, and all are real defects. In 25 other projects, the findings
+  went from 67 to 20. A search of public code
+  then gave 76 findings in 44 projects that the development did not use, such as lxd, eve, netmaker, and godns. The
+  review examined at least one finding in each project. One was in correct code: cookieproxy reads only the
+  cookies of the response, so the transport closes the connection. This pattern got a correction.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
   search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
@@ -1151,6 +1161,7 @@ These rules of this work are opt-in:
   correction.
 - `lost-fraction`: code divides two integers, and then needs the fraction. It has 2 real defects: minio
   gives 0 as the utilization of a disk that is not full, and p3o loses the last page.
+  The rule also finds `int(rand.Float64()) * n`: a fraction below 1 becomes 0, so the result is never random.
 - `command-with-arguments`: code gives a complete command as the name of a program. It has 1 real defect
   (meteor). The first version also reported a program whose name has a space (music-caster). This pattern got a
   correction.
@@ -1163,13 +1174,9 @@ These rules of this work are opt-in:
   projects it has 2 findings that are real defects (cloudsword, admiral). 2 findings in oneshot
   were in correct code, and the pattern got a correction. A loop that stops at the end of the data (WeatherInfos) was also correct code. The
   rule no longer reports an error from a function that reads the next part of some data.
-- `transport-per-call`: a function makes an `http.Transport` for its own requests, without a limit
-  for the idle connections. The first version reported each such function. Many of them send only a few
-  requests before the program ends. The rule now needs a loop or a request handler that leads to the
-  function. The loop or the handler can be in a different package. The rule also ignores a request with `Close: true` (tyk), a response whose body the code closes
-  but does not read, and a loop with a small constant number of iterations. The corpus had 9 findings, and 4 of them
-  were in correct code. It now has 3, and all are real defects. In 25 other projects, the findings
-  went from 67 to 20.
+- `chained-context`: a loop makes the context of each iteration from the context of the previous one:
+  `ctx, cancel = context.WithTimeout(ctx, d)`. The first deadline then applies to all iterations, and the first
+  `cancel` stops all of them. The reviewed projects have no finding, so the rule needs more evidence.
 - `reused-buffer`: code sends a slice of a read buffer to a channel, adds it to a list, or gives it to a goroutine, and
   then reads again into the same buffer. The method `Bytes` of a `bufio.Scanner` gives such a slice too. The corpus has 1
   real defect: `TailFile` of moby keeps each line, but the scanner uses the memory again.
@@ -1280,7 +1287,6 @@ The rules without a line in the table have no finding there.
 | `write-through-shallow-copy` | 0 | 0 |
 | `append-to-package-slice` | 0 | 0 |
 | `lost-map-entry` | 1 | 1 |
-| `transport-per-call` | 3 | 3 |
 
 The counts are of distinct ledger entries. Thus about 2 of 3 of these findings are
 in correct code. This is the reason that a default run needs support.

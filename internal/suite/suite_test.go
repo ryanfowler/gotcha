@@ -46,7 +46,7 @@ func TestSelection(t *testing.T) {
 				got = append(got, a.Name)
 			}
 		}
-		if want := slices.Contains(got, "gotchalocks") || slices.Contains(got, "gotcharaces"); whole != want {
+		if want := !slices.Equal(got, []string{"gotchaunsafe"}); whole != want {
 			t.Errorf("%s: the analysis of the whole program runs: %t, want %t", tc.name, whole, want)
 		}
 		if !slices.Equal(got, tc.want) {

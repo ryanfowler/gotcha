@@ -82,6 +82,7 @@ const (
 	RuleUnclosedPipe         = "unclosed-pipe"
 	RuleDrainedReader        = "drained-reader"
 	RuleWaitBeforeReceive    = "wait-before-receive"
+	RuleChainedContext       = "chained-context"
 	RuleReusedBuffer         = "reused-buffer"
 	RuleSwappedArguments     = "swapped-arguments"
 	RuleRangeVariableChange  = "range-variable-change"
@@ -328,7 +329,7 @@ var Rules = []RuleInfo{
 		"os.OpenFile with O_CREATE and without O_TRUNC keeps the content of a file that exists. If the new content is shorter, the end of the old content stays after it. The result is, for example, a configuration that is not valid JSON, or a wrong process ID. The defect does not show in a test that starts with no file. Add os.O_TRUNC, or use os.Create or os.WriteFile. Use O_EXCL if the file must be new.", ByDefault},
 	{RuleTransportPerCall, ModuleLeaks, SeverityWarning,
 		"New http.Transport for each call of a function",
-		"An http.Transport keeps the connection of a request open for the next request. The zero value of IdleConnTimeout gives no limit for this time. If a function makes a transport for its own requests, no later request can use the connection. The connection, its file descriptor, and two goroutines stay until the server closes the connection. Also, each call makes a new connection and a new TLS handshake. Make one client and use it for all requests. If this is not possible, set IdleConnTimeout or DisableKeepAlives, or call CloseIdleConnections.", OnRequest},
+		"An http.Transport keeps the connection of a request open for the next request. The zero value of IdleConnTimeout gives no limit for this time. If a function makes a transport for its own requests, no later request can use the connection. The connection, its file descriptor, and two goroutines stay until the server closes the connection. Also, each call makes a new connection and a new TLS handshake. Make one client and use it for all requests. If this is not possible, set IdleConnTimeout or DisableKeepAlives, or call CloseIdleConnections.", ByDefault},
 	{RuleShortRead, ModuleLeaks, SeverityError,
 		"Read whose number of bytes the code ignores",
 		"A stream, such as a network connection or the body of a response, gives its data in parts. One call of Read can fill only the start of the buffer, and only its first result tells how many bytes are new. The code ignores this number and uses the buffer, so the rest contains zeros or old data. The code usually works in a test, and fails with a slow network or with large data. Use io.ReadFull to fill the buffer, or use only the first n bytes.", ByDefault},
@@ -458,6 +459,9 @@ var Rules = []RuleInfo{
 	{RuleReusedBuffer, ModuleLeaks, SeverityError,
 		"Next read changes a slice that other code keeps",
 		"The code sends a part of a read buffer to a channel, adds it to a list, or gives it to a goroutine, and then reads again into the same buffer. The slice shares its memory with the buffer, so the kept data changes. The method Bytes of a bufio.Scanner gives such a slice too. Copy the data first, for example with bytes.Clone, or make a new buffer for each read.", OnRequest},
+	{RuleChainedContext, ModuleLeaks, SeverityError,
+		"Context that comes from the context of the last iteration",
+		"Each iteration of the loop makes a context with a time limit or a cancel function, and assigns it to the variable that has the parent context. The next iteration thus gets a child of this context. When the first context ends, because of its time limit or its cancel function, all later contexts end too, and each later call fails at once. Use a different variable for the context of the iteration, for example with := in the loop.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},

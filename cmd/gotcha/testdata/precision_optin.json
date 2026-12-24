@@ -241,13 +241,6 @@
         "why": "The collectStats goroutine (started at resource_collector.go:150) appends to r.buffers at resource_collector.go:203 without the lock. logDensityTimeSeries (benchmark_util.go:85) calls GetResourceTimeSeries while that goroutine still runs (density_test.go:356-408; Stop is only deferred), so the map read at resource_collector.go:481 races with the map write."
       },
       {
-        "rule": "transport-per-call",
-        "file": "test/images/agnhost/mtlsclient/client.go",
-        "symbol": "pollOnce",
-        "code": "Transport: &http.Transport{",
-        "why": "The loop polls the URL each 10 seconds, and each poll makes a new transport. Each connection stays until the server closes it."
-      },
-      {
         "rule": "wrapped-error-test",
         "file": "pkg/volume/util/subpath/subpath_linux.go",
         "symbol": "cleanSubPath",
@@ -803,20 +796,6 @@
         "code": "time.Sleep(time.Duration(t.cur.timeAcc-now) * time.Nanosecond)",
         "wrong": true,
         "why": "Only Generate writes cur.timeAcc (trafficgen.go:149,164), and each benchmark setup calls Generate from a single goroutine (bench.go:138ff, wg.go:171 via wireguard-go's single TUN reader). Snap and GotPacket write other fields of cur, so the unlocked read at trafficgen.go:154 has no concurrent writer."
-      },
-      {
-        "rule": "transport-per-call",
-        "file": "client/web/qnap.go",
-        "symbol": "qnapAuthnFinish",
-        "code": "tr := &http.Transport{",
-        "why": "The web client does this for each request that it must authenticate. Each one leaves a connection to the QNAP server."
-      },
-      {
-        "rule": "transport-per-call",
-        "file": "cmd/tta/tta.go",
-        "symbol": "main",
-        "code": "Transport: &http.Transport{",
-        "why": "The handler makes a new transport for each request. Each one leaves a connection until the other server closes it."
       }
     ]
   },

@@ -48,6 +48,7 @@ const LEAK_RULES = [
   "unclosed-pipe",
   "drained-reader",
   "wait-before-receive",
+  "chained-context",
   "reused-buffer",
   "swapped-arguments",
   "range-variable-change",
