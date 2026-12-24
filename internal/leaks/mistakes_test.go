@@ -321,6 +321,14 @@ func Good(done, total int) (int, float64, float64) {
 	return done * 100 / total, float64(done) / float64(total) * 100, math.Ceil(float64(done) / float64(total))
 }
 
+func BadDuration(d time.Duration) int {
+	return int(math.Round(float64(d.Milliseconds() / 1000))) // want "math.Round gets a number without a fraction"
+}
+
+func GoodClock(t time.Time) (float64, int) {
+	return math.Round(float64(t.UnixMilli() / 1000)), int(math.Round(float64(t.Nanosecond() / 1000)))
+}
+
 // GoodStep rounds a number to a multiple of 100.
 func GoodStep(n int, d time.Duration) (int, float64) {
 	return n / 100 * 100, math.Floor(float64(d / time.Second))

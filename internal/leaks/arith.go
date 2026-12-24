@@ -39,7 +39,7 @@ func (c *checker) checkLostFractions() {
 					if callee == nil || callee.FullName() != "math.Ceil" && callee.FullName() != "math.Round" {
 						continue
 					}
-					if div := integerDivision(x.Call.Args[0]); div != nil {
+					if div := integerDivision(x.Call.Args[0]); div != nil && (callee.Name() == "Ceil" || !isClock(div.X)) {
 						c.reportLostFraction(fn, div, x.Pos(), "math."+callee.Name()+" gets a number without a fraction, and has no effect")
 					}
 				case *ssa.BinOp:
@@ -88,6 +88,20 @@ func (c *checker) reportRandomFraction(fn *ssa.Function, random *ssa.Call, conve
 			{Pos: random.Pos(), Label: name + " gives a fraction from 0 to 1"},
 			{Pos: convert.Pos(), Label: "the conversion removes the fraction", Kind: report.StepConflict},
 		})
+}
+
+// clockPart matches the methods that give a part of a time. A larger unit of such a part has no fraction by definition:
+// 999 ms after the start of a second is still in this second.
+var clockPart = regexp.MustCompile(`^(Unix\w*|Nanosecond)$`)
+
+// isClock reports whether v is a part of a time.
+func isClock(v ssa.Value) bool {
+	call, ok := unconverted(v).(*ssa.Call)
+	if !ok {
+		return false
+	}
+	callee := calleeOf(&call.Call)
+	return callee != nil && clockPart.MatchString(callee.Name())
 }
 
 func isConst(v ssa.Value) bool {
