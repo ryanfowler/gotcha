@@ -520,7 +520,7 @@ var Rules = []RuleInfo{
 		"An exec.Cmd can run only once: a second call of Run, Start, Output, or CombinedOutput gives the error \"exec: already started\", also after a failure. Output sets Stdout itself, and CombinedOutput also sets Stderr, so they give an error if the code already set it. Make a new command for each run, and use Run if the code sets these fields.", OnRequest},
 	{RuleWriteToReadOnlyFile, ModuleLeaks, SeverityError,
 		"A write to a file that is open only for reading",
-		"The function os.Open opens a file only for reading. The function os.OpenFile does the same if its flags do not have os.O_WRONLY or os.O_RDWR: os.O_APPEND and os.O_CREATE do not permit a write. Each write then fails, for example with the error \"bad file descriptor\". Add os.O_WRONLY to the flags.", OnRequest},
+		"The function os.Open opens a file only for reading. The function os.OpenFile does the same if its flags do not have os.O_WRONLY or os.O_RDWR: os.O_APPEND and os.O_CREATE do not permit a write. Each write then fails, for example with the error \"bad file descriptor\". Add os.O_WRONLY to the flags.", ByDefault},
 	{RuleWrongLetterCase, ModuleLeaks, SeverityError,
 		"A text that never matches because of its letter case",
 		"The result of strings.ToLower has no upper-case letters, so it is never equal to a text such as Admin, and never contains it. In the same way, the keys of http.Header have the canonical form X-Request-Id, and the keys of the metadata of gRPC have lower-case letters. A lookup with a different letter case finds nothing. Change the letter case of the constant, or use the method Get.", OnRequest},
