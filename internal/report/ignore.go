@@ -52,13 +52,15 @@ func (s *IgnoreSet) AddFiles(fset *token.FileSet, files []*ast.File) {
 		if f == nil || len(f.Comments) == 0 {
 			continue
 		}
-		codeLines := collectCodeLines(fset, f)
+		var codeLines map[int]bool // set at the first directive: most files have none
 		for _, cg := range f.Comments {
-			endLine := fset.Position(cg.End()).Line
 			for _, c := range cg.List {
 				d, ok := parseIgnoreComment(fset, c)
 				if !ok {
 					continue
+				}
+				if codeLines == nil {
+					codeLines = collectCodeLines(fset, f)
 				}
 				clean := filepath.Clean(d.File)
 				if codeLines[d.Line] {
@@ -66,7 +68,7 @@ func (s *IgnoreSet) AddFiles(fset *token.FileSet, files []*ast.File) {
 					s.add(clean, d.Line, d)
 				} else {
 					// Standalone comment: applies to the line right after the comment group.
-					s.add(clean, endLine+1, d)
+					s.add(clean, fset.Position(cg.End()).Line+1, d)
 				}
 			}
 		}
