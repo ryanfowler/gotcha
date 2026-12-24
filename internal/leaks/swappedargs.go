@@ -68,9 +68,9 @@ var (
 // hashName matches the names of variables with the hash of a password, and passwordName matches the names of variables
 // with a password. A name such as passwordHash matches both.
 var (
-	hashName     = regexp.MustCompile(`(?i)hash|encrypt|digest`)
-	passwordName = regexp.MustCompile(`(?i)pass|pwd|plain`)
-	noHashName   = regexp.MustCompile(`(?i)un_?hash|not_?hash|to_?hash|plain`)
+	hashName     = nameWords{contains: words("hash encrypt digest")}
+	passwordName = nameWords{contains: words("pass pwd plain")}
+	noHashName   = nameWords{contains: words("unhash un_hash nothash not_hash tohash to_hash plain")}
 )
 
 // isSwapped reports whether the arguments are on the wrong side: the text is constant, and the separator or the pattern
@@ -104,7 +104,7 @@ func isPasswordThenHash(first, second ssa.Value) bool {
 		return false
 	}
 	a, b := variableName(first), variableName(second)
-	return passwordName.MatchString(a) && !hashName.MatchString(a) && hashName.MatchString(b) && !noHashName.MatchString(b)
+	return passwordName.matches(a) && !hashName.matches(a) && hashName.matches(b) && !noHashName.matches(b)
 }
 
 // beforeConversion returns the value before conversions such as []byte(text).

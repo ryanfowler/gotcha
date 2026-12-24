@@ -3,7 +3,6 @@ package leaks
 import (
 	"fmt"
 	"go/types"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -76,7 +75,7 @@ func endsProgram(serve *ssa.Call) ssa.Instruction {
 }
 
 // exitName matches the names of functions that end the program.
-var exitName = regexp.MustCompile(`(?i)fatal|exit|panic|die|abort`)
+var exitName = nameWords{contains: words("fatal exit panic die abort")}
 
 // exits reports whether the instruction with the index i in b ends the program.
 func exits(b *ssa.BasicBlock, i int) bool {
@@ -95,7 +94,7 @@ func exits(b *ssa.BasicBlock, i int) bool {
 	if call.Call.IsInvoke() {
 		return strings.HasPrefix(obj.Name(), "Fatal") && call.Call.Signature().Results().Len() == 0
 	}
-	if last != nil && !last.Pos().IsValid() && exitName.MatchString(obj.Name()) {
+	if last != nil && !last.Pos().IsValid() && exitName.matches(obj.Name()) {
 		// The SSA form has a panic without a position after a call that does not return.
 		return !slices.ContainsFunc(b.Instrs[i+1:], func(instr ssa.Instruction) bool {
 			_, ok := instr.(ssa.CallInstruction)

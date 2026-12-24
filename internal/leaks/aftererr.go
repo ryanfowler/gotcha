@@ -3,7 +3,6 @@ package leaks
 import (
 	"fmt"
 	"go/token"
-	"regexp"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -183,7 +182,7 @@ var examinesOneError = map[string]bool{
 
 // stopsByName matches the names of functions that often do not return, although the code does not
 // show it, for example because a logger calls a function in a field.
-var stopsByName = regexp.MustCompile(`(?i)fatal|panic|exit|abort|die$|^must|^check|^handle|^assert|fail`)
+var stopsByName = nameWords{starts: words("must check handle assert"), contains: words("fatal panic exit abort fail"), ends: words("die")}
 
 // usesNil returns the position of the code that panics because the result of a is nil, if the
 // code always continues from step to it.
@@ -218,11 +217,11 @@ func (c *checker) usesNil(step failedStep, a *acquisition, what string) (pos tok
 // mayStop reports whether a call possibly does not return after an error.
 func mayStop(call *ssa.CallCommon) bool {
 	if call.IsInvoke() {
-		return stopsByName.MatchString(call.Method.Name())
+		return stopsByName.matches(call.Method.Name())
 	}
 	if _, ok := call.Value.(*ssa.Builtin); ok {
 		return false
 	}
 	callee := call.StaticCallee()
-	return callee == nil || stopsByName.MatchString(callee.Name()) || len(stoppingErrors(callee)) > 0
+	return callee == nil || stopsByName.matches(callee.Name()) || len(stoppingErrors(callee)) > 0
 }

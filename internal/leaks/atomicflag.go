@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"go/constant"
 	"go/token"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -156,7 +155,7 @@ func acquiresLock(fn *ssa.Function, at ssa.Instruction) bool {
 			return false
 		}
 		callee := calleeOf(&call.Call)
-		return callee != nil && unlocks.MatchString(callee.Name())
+		return callee != nil && unlocks.matches(callee.Name())
 	}
 	return anyCall(fn, func(instr ssa.CallInstruction) bool {
 		call, ok := instr.(*ssa.Call)
@@ -164,14 +163,14 @@ func acquiresLock(fn *ssa.Function, at ssa.Instruction) bool {
 			return false
 		}
 		callee := calleeOf(&call.Call)
-		return callee != nil && locks.MatchString(callee.Name()) && engine.Reaches(call, at, releases, nil)
+		return callee != nil && locks.matches(callee.Name()) && engine.Reaches(call, at, releases, nil)
 	})
 }
 
 // locks and unlocks match the names of functions that acquire and release a lock.
 var (
-	locks   = regexp.MustCompile(`(?i)^(try)?(r?lock|acquire)`)
-	unlocks = regexp.MustCompile(`(?i)^(r?unlock|release)`)
+	locks   = nameWords{starts: words("lock rlock trylock tryrlock acquire tryacquire")}
+	unlocks = nameWords{starts: words("unlock runlock release")}
 )
 
 // anyCall reports whether test is true for a call of fn, which can be a defer or go statement.

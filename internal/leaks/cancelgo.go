@@ -98,7 +98,7 @@ func returnsAtOnce(start *ssa.Go) bool {
 				return false
 			}
 			callee := calleeOf(&call.Call)
-			return callee == nil || !logName.MatchString(callee.Name()) && !isQuick(callee.FullName())
+			return callee == nil || !logName.matches(callee.Name()) && !isQuick(callee.FullName())
 		})
 	})
 }

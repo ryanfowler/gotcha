@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -210,7 +209,7 @@ func canSignal(t types.Type) bool {
 }
 
 // longName matches the names of functions that can run for the rest of the request.
-var longName = regexp.MustCompile(`^(Read|Recv|Receive|Next|Scan|Accept|Serve|Copy|Do$|Listen|Stream|Proxy)`)
+var longName = nameWords{matchCase: true, is: words("Do"), starts: words("Read Recv Receive Next Scan Accept Serve Copy Listen Stream Proxy")}
 
 // endsAfter returns a return statement that the function can reach soon after start. It
 // returns nil if the function can wait after start on any path, or can call code that takes
@@ -232,7 +231,7 @@ func endsAfter(start *ssa.Go) ssa.Instruction {
 				return false
 			}
 		}
-		return longName.MatchString(name) || waitsHere(instr, 0)
+		return longName.matches(name) || waitsHere(instr, 0)
 	}
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
@@ -432,23 +431,35 @@ func (u *requestUses) examine(instr ssa.Instruction, depth int) {
 }
 
 // logName matches the names of functions that use a context only for its values.
-var logName = regexp.MustCompile(`(?i)(^(debug|info|warn|error|fatal|trace|print|log|with|from|ctx|record|observe|start$|add$|inject|extract|new(incoming|outgoing))|logger|span|metadata|requestid|traceid)`)
+var logName = nameWords{is: words("start add"), starts: words("debug info warn error fatal trace print log with from ctx record observe inject extract newincoming newoutgoing"), contains: words("logger span metadata requestid traceid")}
 
 // logPath matches the import paths of packages for logs, traces, and metrics.
-var logPath = regexp.MustCompile(`log|otel|opentelemetry|trac|metric|sentry`)
+var logPath = nameWords{matchCase: true, contains: words("log otel opentelemetry trac metric sentry")}
 
 // worksWith reports whether a function that gets a context can stop when the context is
 // done. A logger, for example, only takes values from the context.
 func worksWith(callee *types.Func) bool {
 	results := callee.Signature().Results()
-	if logName.MatchString(callee.Name()) || results.Len() > 0 && engine.TypeIs(results.At(0).Type(), "context.Context") {
+	if logName.matches(callee.Name()) || results.Len() > 0 && engine.TypeIs(results.At(0).Type(), "context.Context") {
 		return false
 	}
-	return callee.Pkg() == nil || !strings.HasSuffix(callee.Pkg().Name(), "context") && !logPath.MatchString(callee.Pkg().Path())
+	return callee.Pkg() == nil || !strings.HasSuffix(callee.Pkg().Name(), "context") && !logPath.matches(callee.Pkg().Path())
 }
 
-// writesLog matches the names of functions that write to a log or a trace.
-var writesLog = regexp.MustCompile(`^(?i:debug|info|warn|warning|error|fatal|trace|print|log)(f|ln|w|[A-Z]\w*)?$|[lL]ogger|[sS]pan|^RecordError$`)
+// ofLogger matches the names of functions that work with a logger or a trace.
+var ofLogger = nameWords{matchCase: true, is: words("RecordError"), contains: words("logger Logger span Span")}
+
+// logVerbs has the starts of the names of functions that write to a log.
+var logVerbs = words("debug info warn warning error fatal trace print log")
+
+// writesLog reports whether name is that of a function that writes to a log or a trace, such as Infof or
+// LogRequest, and not informs.
+func writesLog(name string) bool {
+	return ofLogger.matches(name) || slices.ContainsFunc(logVerbs, func(verb string) bool {
+		form, ok := cutPrefixFold(name, verb)
+		return ok && (form == "" || form == "f" || form == "ln" || form == "w" || isUpper(form[0]))
+	})
+}
 
 // isLogCall reports whether a call writes to a log, or runs a built-in function.
 func isLogCall(call *ssa.Call) bool {
@@ -456,5 +467,5 @@ func isLogCall(call *ssa.Call) bool {
 		return true
 	}
 	callee := calleeOf(&call.Call)
-	return callee != nil && writesLog.MatchString(callee.Name())
+	return callee != nil && writesLog(callee.Name())
 }

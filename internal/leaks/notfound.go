@@ -4,9 +4,9 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
-	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -95,11 +95,42 @@ func (c *checker) checkImpossibleNotFound() {
 	}
 }
 
-// missingText matches a text that tells the user about a missing entry.
-var missingText = regexp.MustCompile(`(?i)not? .*(found|exist)|n't exist|no (rows?|such|results?|records?)\b|unknown`)
+// saysMissing reports whether text tells the user about a missing entry, such as "no such user" or "not found".
+func saysMissing(text string) bool {
+	text = strings.ToLower(text)
+	if strings.Contains(text, "n't exist") || strings.Contains(text, "unknown") {
+		return true
+	}
+	return saysAfter(text, "not ", nil) || saysAfter(text, "no ", words("row rows such result results record records"))
+}
 
-// logType matches the full name of a function of a log package, or of a method of a logger.
-var logType = regexp.MustCompile(`(?i)(^|\W)(\w*logger|logrus|logging|zap|(c|g|hc|k|s|zero)?log)\b`)
+// saysAfter reports whether text has the words found or exist after start, or one of the words next directly
+// after start.
+func saysAfter(text, start string, next []string) bool {
+	_, rest, ok := strings.Cut(text, start)
+	if ok && (strings.Contains(rest, "found") || strings.Contains(rest, "exist")) {
+		return true
+	}
+	for ; ok; _, rest, ok = strings.Cut(rest, start) {
+		end := 0
+		for end < len(rest) && isWordByte(rest[end]) {
+			end++
+		}
+		if slices.Contains(next, rest[:end]) {
+			return true
+		}
+	}
+	return false
+}
+
+// logType matches a word in the full name of a function of a log package, or of a method of a logger.
+var logType = nameWords{is: words("logrus logging zap log clog glog hclog klog slog zerolog"), ends: words("logger")}
+
+// isLogger reports whether fullName is that of a function of a log package, or of a method of a logger.
+func isLogger(fullName string) bool {
+	notInWord := func(r rune) bool { return r > unicode.MaxASCII || !isWordByte(byte(r)) }
+	return slices.ContainsFunc(strings.FieldsFunc(fullName, notInWord), logType.matches)
+}
 
 // failsFor reports whether the code that runs only if condition is equal to holds gives an error to the caller, or tells
 // the user that the entry is missing.
@@ -140,11 +171,11 @@ func tellsMissing(instr ssa.Instruction) bool {
 		}
 		if call, ok := last.(*ssa.Call); ok { // the reply of a web framework is not a failure
 			callee := calleeOf(&call.Call)
-			return callee != nil && isError(last.Type()) && makesError.MatchString(callee.Name())
+			return callee != nil && isError(last.Type()) && makesError.matches(callee.Name())
 		}
 		return (isError(last.Type()) || isErrorPointer(last.Type())) && !isNilConst(last)
 	case ssa.CallInstruction:
-		if callee := calleeOf(x.Common()); callee != nil && writesLog.MatchString(callee.Name()) && logType.MatchString(callee.FullName()) {
+		if callee := calleeOf(x.Common()); callee != nil && writesLog(callee.Name()) && isLogger(callee.FullName()) {
 			return false // only the log does not have the text
 		}
 		return slices.ContainsFunc(argsOf(x.Common()), func(arg ssa.Value) bool {
@@ -152,7 +183,7 @@ func tellsMissing(instr ssa.Instruction) bool {
 			if !ok || k.Value == nil {
 				return false
 			}
-			return k.Value.ExactString() == "404" || k.Value.Kind() == constant.String && missingText.MatchString(constant.StringVal(k.Value))
+			return k.Value.ExactString() == "404" || k.Value.Kind() == constant.String && saysMissing(constant.StringVal(k.Value))
 		})
 	}
 	return false

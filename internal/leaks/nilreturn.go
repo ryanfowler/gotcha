@@ -5,8 +5,8 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
-	"regexp"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -305,15 +305,30 @@ func fromCheckingClient(resp ssa.Value) bool {
 	return pkg == nil || field.Pkg() != pkg.Pkg
 }
 
-// errorLevel matches the names of functions that write an error to a log, and then return.
-var errorLevel = regexp.MustCompile(`^(Log|S)?(Error|Err|Critical)(f|ln|w|S|Context|Ctx|Depth)?$`)
+// isErrorLevel reports whether name is that of a function that writes an error to a log, and then returns, such as
+// Errorf or LogErrorContext.
+func isErrorLevel(name string) bool {
+	name, ok := strings.CutPrefix(name, "Log")
+	if !ok {
+		name = strings.TrimPrefix(name, "S")
+	}
+	for _, level := range []string{"Error", "Err", "Critical"} {
+		if form, ok := strings.CutPrefix(name, level); ok && slices.Contains(logForms, form) {
+			return true
+		}
+	}
+	return false
+}
+
+// logForms has the ends of the names of functions that write the same level to a log in different forms.
+var logForms = []string{"", "f", "ln", "w", "S", "Context", "Ctx", "Depth"}
 
 // logsFailure reports whether a call writes an error to a log. A log package can give an object
 // that does the write, as in log.Error().Msg("failed"). A call that makes an error, a string, or
 // a field of a log entry, such as fmt.Errorf or zap.Error, does not write.
 func logsFailure(call *ssa.CallCommon) bool {
 	callee := calleeOf(call)
-	if callee == nil || !errorLevel.MatchString(callee.Name()) {
+	if callee == nil || !isErrorLevel(callee.Name()) {
 		return false
 	}
 	results := call.Signature().Results()

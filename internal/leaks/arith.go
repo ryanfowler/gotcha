@@ -4,7 +4,6 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
-	"regexp"
 	"slices"
 	"time"
 
@@ -56,7 +55,7 @@ func (c *checker) checkLostFractions() {
 					if isHundred(part) {
 						part = x.Y
 					}
-					if div := integerDivision(part); div != nil && !isConst(div.Y) && !groupSize.MatchString(pathOf(div.Y)) {
+					if div := integerDivision(part); div != nil && !isConst(div.Y) && !groupSize.matches(pathOf(div.Y)) {
 						c.reportLostFraction(fn, div, x.Pos(), "the percentage is a multiple of 100")
 					}
 				}
@@ -67,7 +66,7 @@ func (c *checker) checkLostFractions() {
 
 // groupSize matches the names of numbers that divide things into groups. The code can multiply the number of the groups
 // by 100, as in packs := items / packSize; cents := packs * 100.
-var groupSize = regexp.MustCompile(`(?i)(size|step|unit|batch|pack)$`)
+var groupSize = nameWords{ends: words("size step unit batch pack")}
 
 // randomFraction matches the functions of math/rand that give a number from 0 to 1, but never 1.
 var randomFraction = newFuncSet(map[string]string{"math/rand (*math/rand.Rand) math/rand/v2 (*math/rand/v2.Rand)": "Float32 Float64"})
@@ -85,10 +84,10 @@ func randomFractionOf(convert *ssa.Convert) *ssa.Call {
 }
 
 // timeSetting matches the names of settings that a user can set to a fraction of a second or a minute.
-var timeSetting = regexp.MustCompile(`(?i)(timeout|interval|delay|wait|sleep|pause|backoff|period|duration|seconds|secs?)$`)
+var timeSetting = nameWords{ends: words("timeout interval delay wait sleep pause backoff period duration seconds sec secs")}
 
 // makesText matches the names of functions that show a duration to a person, often without the fraction.
-var makesText = regexp.MustCompile(`(?i)format|string|text|human|pretty|render|print`)
+var makesText = nameWords{contains: words("format string text human pretty render print")}
 
 // cutDuration returns the conversion of a setting that is a floating-point number to a time.Duration, if product
 // multiplies the result by a second or a longer unit. The conversion removes the fraction.
@@ -106,10 +105,10 @@ func cutDuration(product *ssa.BinOp) *ssa.Convert {
 		return nil
 	}
 	basic, ok := convert.X.Type().Underlying().(*types.Basic)
-	if !ok || basic.Info()&types.IsFloat == 0 || !timeSetting.MatchString(settingName(convert.X)) {
+	if !ok || basic.Info()&types.IsFloat == 0 || !timeSetting.matches(settingName(convert.X)) {
 		return nil
 	}
-	if usesFraction(convert) || makesText.MatchString(product.Parent().Name()) {
+	if usesFraction(convert) || makesText.matches(product.Parent().Name()) {
 		return nil
 	}
 	return convert
@@ -188,7 +187,7 @@ func (c *checker) reportRandomFraction(fn *ssa.Function, random *ssa.Call, conve
 
 // clockPart matches the methods that give a part of a time. A larger unit of such a part has no fraction by definition:
 // 999 ms after the start of a second is still in this second.
-var clockPart = regexp.MustCompile(`^(Unix\w*|Nanosecond)$`)
+var clockPart = nameWords{matchCase: true, is: words("Nanosecond"), starts: words("Unix")}
 
 // isClock reports whether v is a part of a time.
 func isClock(v ssa.Value) bool {
@@ -197,7 +196,7 @@ func isClock(v ssa.Value) bool {
 		return false
 	}
 	callee := calleeOf(&call.Call)
-	return callee != nil && clockPart.MatchString(callee.Name())
+	return callee != nil && clockPart.matches(callee.Name())
 }
 
 func isConst(v ssa.Value) bool {

@@ -3,7 +3,6 @@ package leaks
 import (
 	"go/constant"
 	"os"
-	"regexp"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -14,7 +13,7 @@ import (
 
 var (
 	// writesFile matches the methods of os.File that need a file which is open for writing.
-	writesFile = regexp.MustCompile(`^(Write|WriteString|WriteAt|ReadFrom|Truncate)$`)
+	writesFile = nameWords{matchCase: true, is: words("Write WriteString WriteAt ReadFrom Truncate")}
 	// writesToFirst matches the functions that write to their first argument, or make a writer for it.
 	writesToFirst = newFuncSet(map[string]string{
 		"fmt":   "Fprint Fprintf Fprintln",
@@ -82,7 +81,7 @@ func writeTo(file ssa.Value) ssa.Instruction {
 			return false
 		}
 		if name, on := methodCall(call.Common()); on != nil {
-			return writesFile.MatchString(name) && engine.Origin(on) == file
+			return writesFile.matches(name) && engine.Origin(on) == file
 		}
 		return writesToFirst.hasFunc(calleeOf(call.Common())) && madeFrom(call.Common().Args[0]) == file
 	})

@@ -3,7 +3,6 @@ package leaks
 import (
 	"fmt"
 	"go/token"
-	"regexp"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -282,7 +281,7 @@ func isServerMethod(call *ssa.CallCommon, names ...string) bool {
 }
 
 // waitName matches the names of functions that can wait for other goroutines.
-var waitName = regexp.MustCompile(`^(Wait|Join|Shutdown|Stop|Close|Sleep|Lock|Run|Graceful|Drain)`)
+var waitName = nameWords{matchCase: true, starts: words("Wait Join Shutdown Stop Close Sleep Lock Run Graceful Drain")}
 
 // maxWaitCalls is the largest number of calls that canWait follows.
 const maxWaitCalls = 4
@@ -311,14 +310,14 @@ func canWait(call *ssa.CallCommon, depth int) bool {
 		return false
 	}
 	if call.IsInvoke() {
-		return waitName.MatchString(call.Method.Name())
+		return waitName.matches(call.Method.Name())
 	}
 	callee := call.StaticCallee()
 	if callee == nil {
 		return !isCancelFunc(engine.Origin(call.Value))
 	}
 	if len(callee.Blocks) == 0 {
-		return waitName.MatchString(callee.Name()) && !closesFile(callee) && !stopsTicker(callee)
+		return waitName.matches(callee.Name()) && !closesFile(callee) && !stopsTicker(callee)
 	}
 	if depth == maxWaitCalls {
 		return true

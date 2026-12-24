@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
-	"regexp"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -91,7 +90,7 @@ func textBefore(text ssa.Value) ssa.Value {
 		return x.X
 	case *ssa.Call:
 		callee := calleeOf(&x.Call)
-		if callee == nil || callee.Pkg() == nil || callee.Signature().Recv() != nil || !changesCharacters.MatchString(callee.Name()) {
+		if callee == nil || callee.Pkg() == nil || callee.Signature().Recv() != nil || !changesCharacters.matches(callee.Name()) {
 			return nil
 		}
 		if path := callee.Pkg().Path(); path == "strings" || path == "bytes" {
@@ -147,7 +146,7 @@ func isExternal(text ssa.Value, depth int) bool {
 }
 
 // changesCharacters matches the functions of the packages strings and bytes that change or remove characters.
-var changesCharacters = regexp.MustCompile(`^(Trim\w*|ToLower|ToUpper|Replace(All)?)$`)
+var changesCharacters = nameWords{matchCase: true, is: words("ToLower ToUpper Replace ReplaceAll"), starts: words("Trim")}
 
 func isConstantIndex(v ssa.Value, n int64) bool {
 	k, ok := v.(*ssa.Const)

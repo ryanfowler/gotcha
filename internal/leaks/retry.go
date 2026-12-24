@@ -3,7 +3,6 @@ package leaks
 import (
 	"go/token"
 	"go/types"
-	"regexp"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -306,7 +305,7 @@ func (u oneTimeUse) leadsTo(again oneTimeUse) bool {
 }
 
 // retries matches the names of functions and packages that call a function again if it fails.
-var retries = regexp.MustCompile(`(?i)retry|retries|backoff|untilsuccess`)
+var retries = nameWords{contains: words("retry retries backoff untilsuccess")}
 
 // retryOf returns the call that calls the function literal fn again after a failure, or nil.
 func (c *checker) retryOf(fn *ssa.Function) ssa.CallInstruction {
@@ -320,7 +319,7 @@ func (c *checker) retryOf(fn *ssa.Function) ssa.CallInstruction {
 				continue
 			}
 			callee := calleeOf(&call.Call)
-			if callee == nil || !retries.MatchString(callee.FullName()) || callsOnce(call.Call.StaticCallee()) {
+			if callee == nil || !retries.matches(callee.FullName()) || callsOnce(call.Call.StaticCallee()) {
 				continue
 			}
 			if slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
@@ -335,12 +334,12 @@ func (c *checker) retryOf(fn *ssa.Function) ssa.CallInstruction {
 }
 
 // singleTry matches the names of functions that do not try again.
-var singleTry = regexp.MustCompile(`(?i)once|no_?retry|without_?retry`)
+var singleTry = nameWords{contains: words("once noretry no_retry withoutretry without_retry")}
 
 // callsOnce reports whether fn, which gets a function as a parameter, calls it only one time. If the code of fn is not
 // known, the name tells it.
 func callsOnce(fn *ssa.Function) bool {
-	if fn == nil || singleTry.MatchString(fn.Name()) {
+	if fn == nil || singleTry.matches(fn.Name()) {
 		return fn != nil
 	}
 	if len(fn.Blocks) == 0 {

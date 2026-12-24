@@ -5,7 +5,6 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -27,7 +26,7 @@ import (
 
 // checkTruncates reports the files that a function writes again without os.O_TRUNC.
 func (c *checker) checkTruncates() {
-	if testPackage.MatchString(c.pass.Pkg.Path()) {
+	if isTestPackage(c.pass.Pkg.Path()) {
 		return
 	}
 	for _, fn := range c.prog.Funcs {
@@ -56,8 +55,17 @@ func (c *checker) checkTruncates() {
 	}
 }
 
-// testPackage matches the packages with helpers for tests. They usually write to a new folder.
-var testPackage = regexp.MustCompile(`(?i)(^|/|_)(internal/)?(test|mock|fake)[a-z]*(/|$)`)
+// isTestPackage reports whether path is that of a package with helpers for tests, such as internal/testutil or
+// http_mock. They usually write to a new folder.
+func isTestPackage(path string) bool {
+	for element := range strings.SplitSeq(path, "/") {
+		word := element[strings.LastIndexByte(element, '_')+1:]
+		if startsWithFold(word, "test", "mock", "fake") && !strings.ContainsAny(word, "0123456789.-") {
+			return true
+		}
+	}
+	return false
+}
 
 // helpsTests reports whether the file of fn imports the package testing.
 func (c *checker) helpsTests(fn *ssa.Function) bool {
@@ -174,14 +182,46 @@ func eachLoad(variable ssa.Value, holds func(ssa.Value) bool) bool {
 	})
 }
 
-// newFileSign matches the names of the functions that show that a file does not exist, or that
-// its content does not matter: a check of the file, a removal, a temporary folder, a random
-// name, or an archive that the code extracts, usually to a new folder.
-var newFileSign = regexp.MustCompile(`(?i)(^os\.(l?stat|rename|mkdirtemp|tempdir|createtemp)$|\.\w*(exist|remove|delete|clean|temp|tmp|uuid|rand|truncate|unlink)\w*$|^\(\*archive/(tar\.reader|zip\.file)\)|\(testing\.)`)
+// newFile has functions that show that a file does not exist, or that its content does not matter: a check of the
+// file, or an archive that the code extracts, usually to a new folder.
+var newFile = newFuncSet(map[string]string{
+	"os": "Stat Lstat Rename",
+	"(*archive/tar.Reader) (*archive/zip.File)": "*",
+	"(testing.TB)": "*",
+})
 
-// newNameSign matches the functions that make a name from the time, from random data, or from the
-// content of the file, and the functions that probably do.
-var newNameSign = regexp.MustCompile(`(?i)(^time\.Now$|^(math|crypto)/rand[./]|\(\*?(math|crypto)/rand|\.\w*(uniq|nonce|random|digest|checksum)\w*$|\.gen(erate)?_?(rand|str|string|name|id|key|file_?name)\w*$)`)
+// newFileName matches the names of other such functions: a check, a removal, a temporary folder, or a random name.
+var newFileName = nameWords{contains: words("exist remove delete clean temp tmp uuid rand truncate unlink")}
+
+// provesNewFile reports whether a call of callee shows that a file is new, or that its content does not matter.
+func provesNewFile(callee *types.Func) bool {
+	return newFileName.matches(callee.Name()) || newFile.hasFunc(callee)
+}
+
+// uniqueName matches the names of functions that probably make a new name, from random data or from the content of
+// the file.
+var uniqueName = nameWords{contains: words("uniq nonce random digest checksum")}
+
+// makesNewName reports whether callee makes a name from the time, from random data, or from the content of the file,
+// or probably does.
+func makesNewName(callee *types.Func) bool {
+	if pkg := callee.Pkg(); pkg != nil {
+		switch pkg.Path() {
+		case "math/rand", "math/rand/v2", "crypto/rand":
+			return true
+		case "time":
+			return callee.Name() == "Now"
+		}
+	}
+	if uniqueName.matches(callee.Name()) {
+		return true
+	}
+	made, ok := cutPrefixFold(callee.Name(), "generate")
+	if !ok {
+		made, ok = cutPrefixFold(callee.Name(), "gen")
+	}
+	return ok && startsWithFold(strings.TrimPrefix(made, "_"), "rand", "str", "name", "id", "key", "filename", "file_name")
+}
 
 // maxPathDepth is the number of calls between the function that makes the path and the one that
 // opens the file.
@@ -194,7 +234,7 @@ func (c *checker) isNewFile(at ssa.Instruction, path ssa.Value, depth int) bool 
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			if call, ok := instr.(ssa.CallInstruction); ok && engine.MayPrecede(instr, at, nil) {
-				if callee := calleeOf(call.Common()); callee != nil && newFileSign.MatchString(callee.FullName()) {
+				if callee := calleeOf(call.Common()); callee != nil && provesNewFile(callee) {
 					return true
 				}
 			}
@@ -241,7 +281,7 @@ func (c *checker) pathParts(path ssa.Value, depth int) (param *ssa.Parameter, sp
 		case callee == nil:
 		case strings.HasPrefix(callee.FullName(), "(time.Time)."):
 			return nil, givesNewTime(&x.Call, callee.Name())
-		case newFileSign.MatchString(callee.FullName()) || newNameSign.MatchString(callee.FullName()):
+		case provesNewFile(callee) || makesNewName(callee):
 			return nil, true
 		case c.returnsNewName(x.Call.StaticCallee(), depth+1):
 			return nil, true

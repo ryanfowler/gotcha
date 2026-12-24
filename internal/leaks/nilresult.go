@@ -6,7 +6,6 @@ import (
 	"go/token"
 	"go/types"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -74,7 +73,7 @@ type nilResults struct {
 
 // sendsData matches the names of functions that send data to a server. The server then usually gives an answer, and
 // the client library gives nil only for an unusual server.
-var sendsData = regexp.MustCompile(`^(Write|Create|Update|Put|Post|Patch|Save|Add|Delete|Set|Send)`)
+var sendsData = nameWords{matchCase: true, starts: words("Write Create Update Put Post Patch Save Add Delete Set Send")}
 
 // gives reports whether fn can give nil without an error. pos is the return statement, or token.NoPos if fn is
 // in a different package.
@@ -87,7 +86,7 @@ func (n nilResults) gives(fn *ssa.Function) (pos token.Pos, ok bool) {
 		pos = n.known[fn]
 		return pos, pos.IsValid()
 	}
-	return token.NoPos, obj.Pkg() != nil && !sendsData.MatchString(obj.Name()) && givesNilOrError(fn.Signature) && n.pass.ImportObjectFact(obj.Origin(), new(facts.NilWithoutError))
+	return token.NoPos, obj.Pkg() != nil && !sendsData.matches(obj.Name()) && givesNilOrError(fn.Signature) && n.pass.ImportObjectFact(obj.Origin(), new(facts.NilWithoutError))
 }
 
 // givesNilOrError reports whether a function has a first result that panics if it is nil, a last result for the
@@ -229,7 +228,7 @@ func callsArgument(ret *ssa.Return) bool {
 }
 
 // describesArgument matches the names of methods that tell a property of their receiver.
-var describesArgument = regexp.MustCompile(`^(Is|is|Has|has|Get|get|Len|Empty|Enabled|Should|should|Can|can)`)
+var describesArgument = nameWords{matchCase: true, starts: words("Is is Has has Get get Len Empty Enabled Should should Can can")}
 
 // fromArguments reports whether v depends only on arguments, constants, and package variables.
 func fromArguments(v ssa.Value, depth int) bool {
@@ -268,7 +267,7 @@ func fromArguments(v ssa.Value, depth int) bool {
 	case *ssa.Call:
 		if !isBuiltin(&x.Call, "len") {
 			callee := calleeOf(&x.Call)
-			if callee == nil || !describesArgument.MatchString(callee.Name()) && (callee.Pkg() == nil || callee.Pkg().Path() != "strings") {
+			if callee == nil || !describesArgument.matches(callee.Name()) && (callee.Pkg() == nil || callee.Pkg().Path() != "strings") {
 				return false
 			}
 		}
