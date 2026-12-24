@@ -288,7 +288,7 @@ func reusedBy(ref ssa.Value, body map[*ssa.BasicBlock]bool) (reused, bool) {
 			}
 		}
 	case *ssa.Slice:
-		buffer := origin(x.X)
+		buffer := engine.Origin(x.X)
 		if whole, ok := buffer.(*ssa.Slice); ok && !body[whole.Block()] {
 			buffer = whole.X // make with a constant length gives a slice of an array
 		}
@@ -313,7 +313,7 @@ func reusedBy(ref ssa.Value, body map[*ssa.BasicBlock]bool) (reused, bool) {
 // madeIn reports whether v, or the object that has v as a field, can be different in each iteration.
 func madeIn(v ssa.Value, body map[*ssa.BasicBlock]bool) bool {
 	for range engine.MaxSteps {
-		v = origin(v)
+		v = engine.Origin(v)
 		switch x := v.(type) {
 		case *ssa.FieldAddr:
 			v = x.X

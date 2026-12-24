@@ -57,7 +57,7 @@ func (c *checker) checkWalkErrors() {
 
 // literalOf returns the function that v is, or nil if it is not known.
 func literalOf(v ssa.Value) *ssa.Function {
-	switch x := origin(v).(type) {
+	switch x := engine.Origin(v).(type) {
 	case *ssa.MakeClosure:
 		return x.Fn.(*ssa.Function)
 	case *ssa.Function:
@@ -73,7 +73,15 @@ func useBeforeCheck(visit *ssa.Function) token.Pos {
 	entry := visit.Blocks[0].Instrs[0]
 	known := slices.Concat(nilCheckEdges(info, false), nilCheckEdges(failure, true))
 	blocked := func(from, to *ssa.BasicBlock) bool { return slices.Contains(known, edge{from, to}) }
-	examined := func(instr ssa.Instruction) bool { return examinesValue(instr, failure) || examinesValue(instr, info) }
+	examined := func(instr ssa.Instruction) bool {
+		if kind, ok := instr.(*ssa.TypeAssert); ok && holds(kind.X, failure) {
+			return true
+		}
+		return examinesValue(instr, failure) || examinesValue(instr, info)
+	}
+	if examined(entry) {
+		return token.NoPos
+	}
 	for _, b := range visit.Blocks {
 		for _, instr := range b.Instrs {
 			call, ok := instr.(ssa.CallInstruction)
@@ -91,7 +99,7 @@ func useBeforeCheck(visit *ssa.Function) token.Pos {
 // existsAlready reports whether the top directory of a walk is there: it is the current directory or a new one, or
 // the code examines it before the walk.
 func (c *checker) existsAlready(walk *ssa.Call, dir ssa.Value) bool {
-	from := origin(dir)
+	from := engine.Origin(dir)
 	switch x := from.(type) {
 	case *ssa.Const:
 		return true
@@ -103,7 +111,7 @@ func (c *checker) existsAlready(walk *ssa.Call, dir ssa.Value) bool {
 	return slices.ContainsFunc(walk.Parent().Blocks, func(b *ssa.BasicBlock) bool {
 		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
 			call, ok := instr.(*ssa.Call)
-			return ok && call != walk && slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool { return sameOrigin(origin(arg), from) }) &&
+			return ok && call != walk && slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool { return sameOrigin(engine.Origin(arg), from) }) &&
 				givesVerdict(&call.Call) && engine.MayPrecede(call, walk, nil)
 		})
 	})

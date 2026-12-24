@@ -49,12 +49,6 @@ type Summary struct {
 	Serving []string `json:"serving,omitempty"`
 	// Loops holds the functions that wait for events in a loop.
 	Loops []string `json:"loops,omitempty"`
-	// Early holds the functions that the values of the package variables can run: the
-	// functions that this code calls or uses as values, and the methods of the types
-	// that it converts to an interface.
-	Early []string `json:"early,omitempty"`
-	// Main is the function main of a command, or "" for another package.
-	Main string `json:"main,omitempty"`
 	// Package is the path of the package of Data.
 	Package string  `json:"package"`
 	Data    []datum `json:"data,omitempty"`
@@ -122,6 +116,8 @@ type call struct {
 	Guarded bool `json:"b,omitempty"`
 	// Again is true for a call in a loop.
 	Again bool `json:"g,omitempty"`
+	// Many is true for a call in a loop that does not have a small constant number of iterations.
+	Many bool `json:"y,omitempty"`
 	// New holds the indices of the arguments that are new objects, which no
 	// other goroutine can see yet. A go or defer statement has none.
 	New []int `json:"n,omitempty"`
@@ -182,10 +178,6 @@ func summarize(res *lockset.Result, files []*ast.File) *Summary {
 		wrappers: newWrappers(res),
 		flags:    flagsOf(res),
 	}
-	if main := res.Package.Func("main"); main != nil && res.Package.Pkg.Name() == "main" {
-		s.Main = funcID(main)
-	}
-	s.Early = s.early(res.Package.Func("init"))
 	skipPackage := testPackage(res.Package.Pkg.Path())
 	s.data.births.function(res.Package.Func("init"))
 	for _, fi := range res.Funcs {
@@ -248,7 +240,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo) {
 		s.Loops = append(s.Loops, id)
 	}
 	for _, site := range fi.Calls {
-		c := call{Caller: id, Async: site.Async, Again: repeats(site.Instr), Locked: passes || site.Held.MayHold()}
+		c := call{Caller: id, Async: site.Async, Again: repeats(site.Instr), Many: engine.RunsMany(site.Instr), Locked: passes || site.Held.MayHold()}
 		if site.Async {
 			c.Joined, c.Guarded = joins(site.Instr), reserved(site.Instr, 0)
 			c.Single = s.flags.single(fi, site.Instr, site.Instr.Common().StaticCallee())
@@ -586,35 +578,6 @@ func (s *summarizer) noteValue(v ssa.Value) {
 	case *ssa.MakeClosure:
 		s.values[s.declared(x.Fn.(*ssa.Function))] = true
 	}
-}
-
-// early returns the functions for Summary.Early. init is the function that SSA makes to
-// set the package variables.
-func (s *summarizer) early(init *ssa.Function) []string {
-	if init == nil {
-		return nil
-	}
-	found := make(map[string]bool)
-	var ops []*ssa.Value
-	for _, b := range init.Blocks {
-		for _, instr := range b.Instrs {
-			if box, ok := instr.(*ssa.MakeInterface); ok {
-				methods := s.pkg.Prog.MethodSets.MethodSet(box.X.Type())
-				for i := range methods.Len() {
-					if m, ok := methods.At(i).Obj().(*types.Func); ok {
-						found[s.methodID(m)] = true
-					}
-				}
-			}
-			ops = instr.Operands(ops[:0])
-			for _, op := range ops {
-				if fn, ok := (*op).(*ssa.Function); ok {
-					found[s.declared(fn)] = true
-				}
-			}
-		}
-	}
-	return sorted(found)
 }
 
 // declared returns the name of the function that fn stands for: the method of

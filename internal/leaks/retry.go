@@ -74,7 +74,7 @@ func oneTimeUseOf(call *ssa.Call) (oneTimeUse, bool) {
 		return oneTimeUse{}, false
 	}
 	if typeName(on.Type()) == "os/exec.Cmd" {
-		made, ok := origin(on).(*ssa.Call)
+		made, ok := engine.Origin(on).(*ssa.Call)
 		if !ok || made.Call.StaticCallee() == nil || !slices.Contains(startsCommand, name) || isReplaced(made) {
 			return oneTimeUse{}, false
 		}
@@ -88,7 +88,7 @@ func oneTimeUseOf(call *ssa.Call) (oneTimeUse, bool) {
 	if name != "Do" || len(sent) != 1 || typeName(sent[0].Type()) != "net/http.Request" || call.Call.Signature().Results().Len() != 2 {
 		return oneTimeUse{}, false
 	}
-	first, ok := origin(sent[0]).(*ssa.Extract)
+	first, ok := engine.Origin(sent[0]).(*ssa.Extract)
 	if !ok || first.Index != 0 {
 		return oneTimeUse{}, false
 	}
@@ -121,7 +121,7 @@ func getsBody(fn *ssa.Function, request ssa.Value, seen map[ssa.Value]bool) bool
 		return false
 	}
 	seen[request] = true
-	isRequest := func(v ssa.Value) bool { return origin(v) == request }
+	isRequest := func(v ssa.Value) bool { return engine.Origin(v) == request }
 	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
 		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
 			switch x := instr.(type) {
@@ -198,12 +198,12 @@ func callsOnce(fn *ssa.Function) bool {
 			if !ok {
 				return false
 			}
-			if _, ok := origin(call.Call.Value).(*ssa.Parameter); ok && !call.Call.IsInvoke() {
+			if _, ok := engine.Origin(call.Call.Value).(*ssa.Parameter); ok && !call.Call.IsInvoke() {
 				return repeats(call)
 			}
 			// fn can give its parameter to a different function that tries again.
 			return slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
-				_, ok := origin(arg).(*ssa.Parameter)
+				_, ok := engine.Origin(arg).(*ssa.Parameter)
 				_, isFunc := arg.Type().Underlying().(*types.Signature)
 				return ok && isFunc
 			})

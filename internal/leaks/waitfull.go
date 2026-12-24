@@ -2,7 +2,6 @@ package leaks
 
 import (
 	"fmt"
-	"go/constant"
 	"go/token"
 	"go/types"
 	"slices"
@@ -80,7 +79,7 @@ func (c *checker) checkWaitBeforeReceive(fn *ssa.Function, mc *ssa.MakeChan) {
 				}
 				return engine.MayPrecede(a.start, b.start, mc) || engine.MayPrecede(b.start, a.start, mc)
 			})
-			if sends > room && (sends < manySends || room < enoughRoom) {
+			if sends > room && (sends < engine.Unlimited || room < enoughRoom) {
 				c.reportWaitBeforeReceive(fn, mc, last, wait, room)
 				return
 			}
@@ -115,7 +114,7 @@ func dependOnOneValue(a, b, wait ssa.Instruction) bool {
 
 // pathOf returns a text that is the same for two reads of one variable or field, such as s.done.
 func pathOf(v ssa.Value) string {
-	switch x := origin(v).(type) {
+	switch x := engine.Origin(v).(type) {
 	case *ssa.UnOp:
 		if x.Op == token.MUL {
 			return pathOf(x.X)
@@ -131,7 +130,7 @@ func pathOf(v ssa.Value) string {
 	case *ssa.Global:
 		return x.String()
 	}
-	v = origin(v)
+	v = engine.Origin(v)
 	return fmt.Sprint(v.Parent(), ".", v.Name())
 }
 
@@ -146,7 +145,7 @@ func mostTogether[T any](items []T, count func(T) int, together func(a, b T) boo
 			item := items[(i+j)%len(items)]
 			if !slices.ContainsFunc(chosen, func(other T) bool { return !together(other, item) }) {
 				chosen = append(chosen, item)
-				n = min(n+count(item), manySends)
+				n = min(n+count(item), engine.Unlimited)
 			}
 		}
 		if n > most {
@@ -305,7 +304,7 @@ func isGroupCall(call *ssa.CallCommon, method string) bool {
 func (s *sender) delays(wait *ssa.Call) bool {
 	group := wait.Call.Args[0]
 	if call, ok := s.start.(*ssa.Call); ok {
-		return sameOrigin(origin(call.Call.Args[0]), origin(group))
+		return sameOrigin(engine.Origin(call.Call.Args[0]), engine.Origin(group))
 	}
 	start := s.start.(*ssa.Go)
 	for _, b := range s.fn.Blocks {
@@ -354,9 +353,6 @@ func onlyOne(branch *ssa.If, holds bool) bool {
 	return false
 }
 
-// manySends is a number of sends that has no known limit.
-const manySends = 1 << 20
-
 // enoughRoom is a number of places in a channel that the author chose for all the values, if their
 // number is not known.
 const enoughRoom = 10
@@ -379,33 +375,18 @@ func (s *sender) values(mc *ssa.MakeChan, wait ssa.Instruction) int {
 	})
 	between := func(instr ssa.Instruction) bool { return instr == mc || instr == wait }
 	if engine.Reaches(s.start, s.start, between, nil) {
-		n = min(n*iterations(s.start, mc), manySends)
+		n = min(n*iterations(s.start, mc), engine.Unlimited)
 	}
 	return n
 }
 
-// iterations returns how many times the loops of a function run instr, or manySends if that is not known. A
+// iterations returns how many times the loops of a function run instr, or engine.Unlimited if that is not known. A
 // loop that also contains birth does not count, and a loop that closes a channel before instr runs
 // it only one time: a second close panics.
 func iterations(instr, birth ssa.Instruction) int {
-	n := 1
-	for hdr := instr.Block(); hdr != nil; hdr = hdr.Idom() {
-		if !slices.ContainsFunc(hdr.Preds, func(p *ssa.BasicBlock) bool { return hdr.Dominates(p) }) {
-			continue
-		}
-		body, backEdges := engine.NaturalLoop(hdr)
-		if !body[instr.Block()] || birth != nil && body[birth.Block()] || closesBefore(instr, body) != "" {
-			continue
-		}
-		most := manySends
-		for b := range body {
-			if !slices.ContainsFunc(backEdges, func(end *ssa.BasicBlock) bool { return !b.Dominates(end) }) {
-				most = min(most, limitOf(b, instr, hdr, body))
-			}
-		}
-		n = min(n*most, manySends)
-	}
-	return n
+	return engine.Iterations(instr, func(body map[*ssa.BasicBlock]bool) bool {
+		return birth != nil && body[birth.Block()] || closesBefore(instr, body) != ""
+	})
 }
 
 // closesFirst returns the path of the channel that the goroutine closes before each send, or "".
@@ -467,170 +448,4 @@ func changesIn(ch ssa.Value, body map[*ssa.BasicBlock]bool) bool {
 	}
 	made, ok := ch.(ssa.Instruction)
 	return ok && body[made.Block()]
-}
-
-// limitOf returns how many times a loop runs instr before the branch at the end of the block test
-// ends the loop. It returns manySends if the loop does not count from one constant to another, and 1
-// if it does this in steps that are not 1.
-func limitOf(test *ssa.BasicBlock, instr ssa.Instruction, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]bool) int {
-	branch, ok := test.Instrs[len(test.Instrs)-1].(*ssa.If)
-	if !ok || !body[test.Succs[0]] || body[test.Succs[1]] {
-		return manySends
-	}
-	if next, ok := branch.Cond.(*ssa.Extract); ok {
-		return entriesOf(next)
-	}
-	compare, ok := branch.Cond.(*ssa.BinOp)
-	if !ok {
-		return manySends
-	}
-	limit, ok := constantLen(compare.Y)
-	if !ok {
-		return manySends
-	}
-	first, step, ok := counter(compare.X, hdr, body)
-	if !ok {
-		return manySends
-	}
-	n := int64(1)
-	switch {
-	case step == 1 && (compare.Op == token.LSS || compare.Op == token.NEQ):
-		n = limit - first
-	case step == 1 && compare.Op == token.LEQ:
-		n = limit - first + 1
-	case step == -1 && (compare.Op == token.GTR || compare.Op == token.NEQ):
-		n = first - limit
-	case step == -1 && compare.Op == token.GEQ:
-		n = first - limit + 1
-	}
-	n = max(n, 0)
-	if instr.Block().Dominates(test) {
-		n++ // instr runs before the first test
-	}
-	return int(min(n, manySends))
-}
-
-// entriesOf returns the number of entries of the map literal that a range statement reads, or
-// manySends.
-func entriesOf(next *ssa.Extract) int {
-	step, ok := next.Tuple.(*ssa.Next)
-	if !ok {
-		return manySends
-	}
-	made, ok := step.Iter.(*ssa.Range).X.(*ssa.MakeMap)
-	if !ok {
-		return manySends
-	}
-	n := 0
-	for _, ref := range *made.Referrers() {
-		switch x := ref.(type) {
-		case *ssa.MapUpdate:
-			if x.Block() != made.Block() {
-				return manySends
-			}
-			n++
-		case *ssa.Range, *ssa.DebugRef:
-		default:
-			return manySends
-		}
-	}
-	return n
-}
-
-// counter returns the first value of the loop variable v, and the change after each iteration. The
-// loop can change the variable before it examines it, as in a loop with range. The change is 0 if
-// it is not known, and ok is false if the first value is not a constant.
-func counter(v ssa.Value, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]bool) (first, step int64, ok bool) {
-	if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
-		return capturedCounter(load.X, hdr, body)
-	}
-	phi, _ := v.(*ssa.Phi)
-	next, before := v.(*ssa.BinOp)
-	if before {
-		phi, _ = next.X.(*ssa.Phi)
-	}
-	if phi == nil || phi.Block() != hdr {
-		return 0, 0, false
-	}
-	for i, edge := range phi.Edges {
-		if !body[hdr.Preds[i]] {
-			if first, ok = constantLen(edge); !ok {
-				return 0, 0, false
-			}
-		} else if change, isChange := edge.(*ssa.BinOp); isChange && change.X == phi {
-			step = stepOf(change)
-		}
-	}
-	if before {
-		first += step
-	}
-	return first, step, true
-}
-
-// stepOf returns the constant that change adds to a variable, or 0.
-func stepOf(change *ssa.BinOp) int64 {
-	by, ok := constantLen(change.Y)
-	switch {
-	case ok && change.Op == token.ADD:
-		return by
-	case ok && change.Op == token.SUB:
-		return -by
-	}
-	return 0
-}
-
-// capturedCounter is like counter, for a loop variable that a function literal captures. Each
-// iteration then has its own variable, and the last statement of the iteration copies it.
-func capturedCounter(v ssa.Value, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]bool) (first, step int64, ok bool) {
-	phi, isPhi := v.(*ssa.Phi)
-	if !isPhi || phi.Block() != hdr {
-		return 0, 0, false
-	}
-	for i, edge := range phi.Edges {
-		variable, isAlloc := edge.(*ssa.Alloc)
-		if !isAlloc {
-			return 0, 0, false
-		}
-		var last ssa.Value
-		for _, instr := range variable.Block().Instrs {
-			if store, isStore := instr.(*ssa.Store); isStore && store.Addr == variable {
-				last = store.Val
-			}
-		}
-		if !body[hdr.Preds[i]] {
-			if first, ok = constantLen(last); !ok {
-				return 0, 0, false
-			}
-		} else if change, isChange := last.(*ssa.BinOp); isChange {
-			if load, isLoad := change.X.(*ssa.UnOp); isLoad && load.X == variable {
-				step = stepOf(change)
-			}
-		}
-	}
-	return first, step, true
-}
-
-// constantLen returns the value of v if it is a constant, or the length of a slice literal or of a
-// slice that make gives.
-func constantLen(v ssa.Value) (int64, bool) {
-	switch x := v.(type) {
-	case *ssa.Const:
-		if x.Value != nil && x.Value.Kind() == constant.Int {
-			return constant.Int64Val(x.Value)
-		}
-	case *ssa.Call:
-		if builtin, ok := x.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "len" {
-			if part, ok := origin(x.Call.Args[0]).(*ssa.Slice); ok && part.Low == nil {
-				if part.High != nil {
-					return constantLen(part.High)
-				}
-				if array, ok := types.Unalias(part.X.Type()).Underlying().(*types.Pointer); ok {
-					if array, ok := array.Elem().Underlying().(*types.Array); ok {
-						return array.Len(), true
-					}
-				}
-			}
-		}
-	}
-	return 0, false
 }

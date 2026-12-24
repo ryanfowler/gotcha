@@ -82,6 +82,10 @@ const (
 	RuleUnclosedPipe         = "unclosed-pipe"
 	RuleDrainedReader        = "drained-reader"
 	RuleWaitBeforeReceive    = "wait-before-receive"
+	RuleSwappedArguments     = "swapped-arguments"
+	RuleRangeVariableChange  = "range-variable-change"
+	RuleFreshErrorCompare    = "fresh-error-compare"
+	RuleClosedResult         = "closed-result"
 	RuleStuckFlag            = "stuck-flag"
 	RuleUnreleasedSlot       = "unreleased-slot"
 	RuleNilMapWrite          = "nil-map-write"
@@ -383,7 +387,7 @@ var Rules = []RuleInfo{
 		"The digits of a file mode are octal. Without a 0 at the start, 644 is a decimal number, and it is equal to the octal mode 1204. The file then has wrong permissions: for example, the owner cannot read it. Write 0644 or 0o644.", OnRequest},
 	{RuleAppendAfterZeros, ModuleLeaks, SeverityError,
 		"Loop that appends to a slice of empty elements",
-		"make([]T, n) gives a slice with n empty elements, and append adds the new elements after them. The result starts with n empty elements that no code sets. Use make([]T, 0, n), or set the elements by their index.", OnRequest},
+		"make([]T, n) gives a slice with n empty elements, and append adds the new elements after them. The result starts with n empty elements that no code sets. Use make([]T, 0, n), or set the elements by their index.", ByDefault},
 	{RuleCopyToEmpty, ModuleLeaks, SeverityError,
 		"Copy to a slice without elements",
 		"copy copies only as many elements as the shorter slice has. The target has the length 0, so the call copies nothing, although the slice can have a capacity. Use make([]T, len(source)), slices.Clone, or append.", OnRequest},
@@ -428,7 +432,7 @@ var Rules = []RuleInfo{
 		"An exec.Cmd can start only one time, and an HTTP request can send its body only one time. A loop that uses the same object again after a failure thus never succeeds: the command gives \"exec: already started\", and the request goes out without its body. Make a new command or a new request for each try.", OnRequest},
 	{RuleUncheckedWalkError, ModuleLeaks, SeverityError,
 		"Use of the file information of filepath.Walk before a check of the error",
-		"If filepath.Walk cannot examine a file, it calls the function with an error and with nil for the file information. This occurs if the top directory does not exist, and also if a different program removes a file during the walk. A function that ignores the error then panics. Return the error before you use the file information.", OnRequest},
+		"If filepath.Walk cannot examine a file, it calls the function with an error and with nil for the file information. This occurs if the top directory does not exist, and also if a different program removes a file during the walk. A function that ignores the error then panics. Return the error before you use the file information.", ByDefault},
 	{RuleNilMapWrite, ModuleLeaks, SeverityError,
 		"Write to a map that no code makes",
 		"A write to a nil map panics. No code in the package assigns this field or variable, so the map is always nil. Make the map in the constructor, or before the first write.", OnRequest},
@@ -438,6 +442,18 @@ var Rules = []RuleInfo{
 	{RuleStuckFlag, ModuleLeaks, SeverityError,
 		"Busy flag that stays set after a failure",
 		"The function sets a flag so that the operation runs only one time at once, and clears the flag at the end. A return after a failure does not clear it. All later calls then find that the operation still runs, and do nothing until the program starts again. Clear the flag in a defer statement directly after the code sets it.", OnRequest},
+	{RuleClosedResult, ModuleLeaks, SeverityError,
+		"Return of an object that a deferred call closes",
+		"A deferred call runs before the caller gets the result. If it closes the file, the connection, or the body that the function returns, or from which the returned reader reads, the caller gets a closed object, and each operation on it fails. Remove the deferred call, close the object only if the function returns an error, and let the caller close it.", ByDefault},
+	{RuleFreshErrorCompare, ModuleLeaks, SeverityError,
+		"Comparison with a new error",
+		"Each call of errors.New or fmt.Errorf makes an error that is different from all other errors, also from an error with the same text. A comparison with such a new error thus gives the same result for each error, and the code never handles the case. Declare the error as a package variable, return this variable, and compare with it.", OnRequest},
+	{RuleRangeVariableChange, ModuleLeaks, SeverityError,
+		"Change of a range variable without an effect",
+		"A range loop sets its variables again for each iteration. If the code changes such a variable, and does not read it again in the same iteration, the change has no effect. For example, i++ does not skip the next element, and a new value for the element does not change the slice. Use a for loop with a counter, or assign to the element of the slice.", OnRequest},
+	{RuleSwappedArguments, ModuleLeaks, SeverityError,
+		"Arguments in the wrong order",
+		"Functions such as strings.Split and strings.TrimPrefix expect the text first, and regexp.MatchString and time.Parse expect the pattern first. All these arguments are strings, so the compiler does not find a wrong order. The call then gives the constant back, never matches, or always fails. Exchange the two arguments.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},
@@ -531,9 +547,9 @@ type Finding struct {
 	// Claim is what the code of other packages can prove. It is nil after
 	// the analysis of the whole program, and the output does not show it.
 	Claim *Claim `json:"claim,omitempty"`
-	// Repeats is the full name of a function that the program must be able to run
-	// more than one time for the defect. The finding is dropped if the whole program
-	// runs the function at most one time. The output does not show it.
+	// Repeats is the full name of a function that the program must run many times for
+	// the defect. The finding is dropped if the whole program does not show this. The
+	// output does not show it.
 	Repeats string `json:"repeats,omitempty"`
 }
 

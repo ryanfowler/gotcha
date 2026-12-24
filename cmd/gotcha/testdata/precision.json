@@ -23,6 +23,13 @@
         "symbol": "(*levelsController).subcompact",
         "code": "defer inflightBuilders.Done(err)",
         "why": "Throttle.Done always gets nil, so the compaction does not see that it could not build a table."
+      },
+      {
+        "rule": "unchecked-walk-error",
+        "file": "badger/cmd/write_bench.go",
+        "symbol": "reportStats",
+        "code": "fileSize := humanize.IBytes(uint64(info.Size()))",
+        "why": "The benchmark walks the directory of the database to get its size, and ignores the error. If badger removes a file during the walk, the file information is nil, and the function panics."
       }
     ]
   },
@@ -380,6 +387,20 @@
         "symbol": "PageMenusFromPage",
         "code": "pm[mname] = &me",
         "why": "All the menus of the page get a pointer to the same entry, so each entry has the name of the last menu."
+      },
+      {
+        "rule": "unchecked-walk-error",
+        "file": "helpers/path.go",
+        "symbol": "IsEmpty",
+        "code": "if info.IsDir() {",
+        "why": "IsEmpty has a result for an error, but it panics if the path does not exist, because the function for afero.Walk uses info before it examines the error."
+      },
+      {
+        "rule": "unchecked-walk-error",
+        "file": "scripts/fork_go_templates/main.go",
+        "symbol": "cleanFork",
+        "code": "if info.IsDir() || len(path) <= 10 {",
+        "why": "The script that copies the Go templates panics if the directory of the fork does not exist, although must has a message for the error."
       }
     ]
   },
@@ -668,6 +689,13 @@
         "symbol": "init",
         "code": "timeoutChannel := time.NewTimer(additionalWaitPerDeleteSeconds).C",
         "why": "The constant has no unit, so the test waits 5 nanoseconds and not 5 seconds."
+      },
+      {
+        "rule": "append-after-zeros",
+        "file": "pkg/apis/storage/validation/validation.go",
+        "symbol": "validateAllowedTopologies",
+        "code": "rawTopologies = append(rawTopologies, exprMap)",
+        "why": "validateAllowedTopologies makes a list with an empty element for each term, and then appends to it. Each term is compared with these empty maps first. A term without expressions gives an empty map, so the first such term is reported as a duplicate."
       }
     ]
   },

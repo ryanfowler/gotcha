@@ -137,3 +137,29 @@ var testName = regexp.MustCompile(`(^t|[a-z0-9_]T|^T|_t)est(s|ing|Mode)?($|[^a-z
 
 // NamesTest reports whether name is that of a flag that only tests set.
 func NamesTest(name string) bool { return testName.MatchString(name) }
+
+// Origin follows the copies of a value to variables that are assigned once, also
+// from a closure to the function that makes it.
+func Origin(v ssa.Value) ssa.Value {
+	for range MaxSteps {
+		switch x := v.(type) {
+		case *ssa.ChangeType:
+			v = x.X
+			continue
+		case *ssa.FreeVar:
+			if bound, ok := CapturedValue(x); ok {
+				v = bound
+				continue
+			}
+		case *ssa.UnOp:
+			if x.Op == token.MUL {
+				if value, ok := SoleValue(x.X); ok {
+					v = value
+					continue
+				}
+			}
+		}
+		break
+	}
+	return v
+}

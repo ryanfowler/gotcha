@@ -263,7 +263,7 @@ func isWriterOnly(t types.Type) bool {
 // earlyRead returns an instruction that reads the buffer after a write, and before each call
 // that gives it the last part of the data. It returns nil if there is none.
 func (w *bufferedWriter) earlyRead() ssa.Instruction {
-	of := origin(w.buffer)
+	of := engine.Origin(w.buffer)
 	for _, b := range w.made.Parent().Blocks {
 		for _, instr := range b.Instrs {
 			if !w.reads(instr, of) || !engine.Dominates(w.made, instr) {
@@ -285,7 +285,7 @@ func (w *bufferedWriter) reads(instr ssa.Instruction, buffer ssa.Value) bool {
 		if boxed, ok := v.(*ssa.MakeInterface); ok {
 			v = boxed.X
 		}
-		return sameOrigin(origin(v), buffer)
+		return sameOrigin(engine.Origin(v), buffer)
 	}
 	switch x := instr.(type) {
 	case *ssa.Return:

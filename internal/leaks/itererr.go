@@ -105,9 +105,9 @@ func stopsScanner(made *ssa.Call) string {
 	if callee := calleeOf(&made.Call); callee == nil || callee.FullName() != "bufio.NewScanner" {
 		return ""
 	}
-	reader := origin(made.Call.Args[0])
+	reader := engine.Origin(made.Call.Args[0])
 	if change, ok := reader.(*ssa.ChangeInterface); ok {
-		reader = origin(change.X)
+		reader = engine.Origin(change.X)
 	}
 	switch x := reader.(type) {
 	case *ssa.Extract:
@@ -156,7 +156,7 @@ func errorMethod(t types.Type) string {
 // if v comes from a parameter, a field, or more than one call.
 func iteratorFrom(v ssa.Value) *ssa.Call {
 	for range engine.MaxSteps {
-		switch x := origin(v).(type) {
+		switch x := engine.Origin(v).(type) {
 		case *ssa.Call:
 			return x
 		case *ssa.Extract:

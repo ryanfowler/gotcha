@@ -156,7 +156,7 @@ func failedCall(from, to *ssa.BasicBlock) ssa.Instruction {
 	if !ok || !f.isNilCheck() || f.holds || !isError(f.x.Type()) {
 		return nil
 	}
-	x := origin(f.x)
+	x := engine.Origin(f.x)
 	if result, ok := x.(*ssa.Extract); ok {
 		x = result.Tuple
 	}
@@ -175,7 +175,7 @@ func (c *checker) replyOf(call *ssa.CallCommon) (reply, bool) {
 	}
 	if args := call.Args; callee.Name() == "ServeHTTP" && len(args) >= 2 && isWriter(args[len(args)-2].Type()) &&
 		types.TypeString(args[len(args)-1].Type(), nil) == "*net/http.Request" {
-		return reply{to: origin(args[len(args)-2]), complete: true}, true
+		return reply{to: engine.Origin(args[len(args)-2]), complete: true}, true
 	}
 	if call.IsInvoke() {
 		if isEchoContext(call.Value.Type()) {
@@ -185,28 +185,28 @@ func (c *checker) replyOf(call *ssa.CallCommon) (reply, bool) {
 		case !isWriter(call.Value.Type()):
 			return reply{}, false
 		case callee.Name() == "WriteHeader" && !isInformational(call.Args[0]):
-			return reply{to: origin(call.Value), status: call.Args[0], certain: true}, true
+			return reply{to: engine.Origin(call.Value), status: call.Args[0], certain: true}, true
 		case callee.Name() == "Write":
-			return reply{to: origin(call.Value), certain: true}, true
+			return reply{to: engine.Origin(call.Value), certain: true}, true
 		}
 		return reply{}, false
 	}
 	args := call.Args
 	switch callee.FullName() {
 	case "net/http.Error":
-		return reply{to: origin(args[0]), status: args[2], refuses: true, complete: true, certain: true}, true
+		return reply{to: engine.Origin(args[0]), status: args[2], refuses: true, complete: true, certain: true}, true
 	case "net/http.NotFound":
-		return reply{to: origin(args[0]), refuses: true, complete: true, certain: true}, true
+		return reply{to: engine.Origin(args[0]), refuses: true, complete: true, certain: true}, true
 	case "net/http.Redirect":
-		return reply{to: origin(args[0]), status: args[3], refuses: true, complete: true, certain: true}, true
+		return reply{to: engine.Origin(args[0]), status: args[3], refuses: true, complete: true, certain: true}, true
 	case "net/http.ServeFile", "net/http.ServeContent", "net/http.ServeFileFS":
-		return reply{to: origin(args[0]), complete: true, certain: true}, true
+		return reply{to: engine.Origin(args[0]), complete: true, certain: true}, true
 	case "fmt.Fprint", "fmt.Fprintf", "fmt.Fprintln", "io.WriteString":
 		return bodyTo(args[0], true)
 	case "io.Copy":
 		return bodyTo(args[0], false) // there can be no data
 	case "(*encoding/json.Encoder).Encode":
-		if made, ok := origin(args[0]).(*ssa.Call); ok && calleeOf(&made.Call) != nil && calleeOf(&made.Call).FullName() == "encoding/json.NewEncoder" {
+		if made, ok := engine.Origin(args[0]).(*ssa.Call); ok && calleeOf(&made.Call) != nil && calleeOf(&made.Call).FullName() == "encoding/json.NewEncoder" {
 			return bodyTo(made.Call.Args[0], true)
 		}
 		return reply{}, false
@@ -226,7 +226,7 @@ func bodyTo(w ssa.Value, certain bool) (reply, bool) {
 	if x, ok := w.(*ssa.ChangeInterface); ok {
 		w = x.X
 	}
-	return reply{to: origin(w), certain: certain}, isWriter(w.Type())
+	return reply{to: engine.Origin(w), certain: certain}, isWriter(w.Type())
 }
 
 // frameworkReply returns the reply of a method of the context of gin or of echo.
@@ -238,7 +238,7 @@ func frameworkReply(method string, context ssa.Value, args []ssa.Value) (reply, 
 		if len(args) > 0 && types.Identical(args[0].Type(), types.Typ[types.Int]) {
 			// Redirect of gin sends the header later if the request is not a GET request.
 			later := method == "Redirect" && isGinContext(context.Type())
-			return reply{to: origin(context), status: args[0], refuses: method == "Redirect", complete: true, certain: !later}, true
+			return reply{to: engine.Origin(context), status: args[0], refuses: method == "Redirect", complete: true, certain: !later}, true
 		}
 	}
 	return reply{}, false
@@ -262,7 +262,7 @@ func (c *checker) helperReply(call *ssa.CallCommon) (reply, bool) {
 	if r.to == nil {
 		return reply{}, false
 	}
-	r.to = origin(call.Args[slices.Index(fn.Params, r.to.(*ssa.Parameter))])
+	r.to = engine.Origin(call.Args[slices.Index(fn.Params, r.to.(*ssa.Parameter))])
 	if param, ok := r.status.(*ssa.Parameter); ok && param.Parent() == fn {
 		r.status = call.Args[slices.Index(fn.Params, param)]
 	}

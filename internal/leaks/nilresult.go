@@ -2,6 +2,7 @@ package leaks
 
 import (
 	"fmt"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"reflect"
@@ -90,7 +91,8 @@ func (n nilResults) gives(fn *ssa.Function) (pos token.Pos, ok bool) {
 }
 
 // givesNilOrError reports whether a function has a first result that panics if it is nil, a last result for the
-// error, and no other result that can tell that there is no value.
+// error, and no other result that can tell that there is no value. A function with two results of the same type usually
+// describes a state, and its callers often know from this state that there is a value.
 func givesNilOrError(sig *types.Signature) bool {
 	results := sig.Results()
 	if results.Len() < 2 || !isError(results.At(results.Len()-1).Type()) || isError(results.At(0).Type()) {
@@ -102,7 +104,7 @@ func givesNilOrError(sig *types.Signature) bool {
 		return false
 	}
 	for i := 1; i < results.Len()-1; i++ {
-		if t := results.At(i).Type(); isBasic(t, types.IsBoolean) || isError(t) {
+		if t := results.At(i).Type(); isBasic(t, types.IsBoolean) || isError(t) || types.Identical(t, results.At(0).Type()) {
 			return false
 		}
 	}
@@ -125,7 +127,7 @@ func (n nilResults) nilReturn(fn *ssa.Function) token.Pos {
 		}
 		value, err := engine.ReturnedValue(ret, 0), engine.ReturnedValue(ret, len(ret.Results)-1)
 		if isNilConst(value) && isNilConst(err) {
-			if !found.IsValid() && !knownToCaller(ret) && !callsArgument(ret) {
+			if !found.IsValid() && !knownToCaller(ret) && !callsArgument(ret) && !neverRuns(ret) {
 				found = ret.Pos()
 			}
 			continue
@@ -167,6 +169,52 @@ func knownToCaller(ret *ssa.Return) bool {
 	})
 }
 
+// neverRuns reports whether ret needs the value false from a function that gives only true if it gives no error:
+//
+//	ok, err := isFile(name)
+//	if err != nil {
+//		return nil, err
+//	}
+//	if ok {
+//		return newFile(name), nil
+//	}
+//	return nil, nil
+func neverRuns(ret *ssa.Return) bool {
+	never := false
+	engine.Conditions(ret, func(branch *ssa.If, holds bool) {
+		result, ok := branch.Cond.(*ssa.Extract)
+		if !ok || holds || never {
+			return
+		}
+		call, ok := result.Tuple.(*ssa.Call)
+		if !ok || call.Call.StaticCallee() == nil {
+			return
+		}
+		never = trueWithoutError(call.Call.StaticCallee(), result.Index)
+	})
+	return never
+}
+
+// trueWithoutError reports whether each return statement of fn gives an error, or the constant true as the result with
+// the index i.
+func trueWithoutError(fn *ssa.Function, i int) bool {
+	last := fn.Signature.Results().Len() - 1
+	if last == i || !isError(fn.Signature.Results().At(last).Type()) || len(fn.Blocks) == 0 {
+		return false
+	}
+	for _, b := range fn.Blocks {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok || unreachableBlock(b) {
+			continue
+		}
+		value, ok := engine.ReturnedValue(ret, i).(*ssa.Const)
+		if !ok || value.Value == nil || !constant.BoolVal(value.Value) && !returnsFailure(ret) {
+			return false
+		}
+	}
+	return true
+}
+
 // callsArgument reports whether the code calls a function that the caller gives directly before ret, such as a
 // function that shows the help text and ends the program.
 func callsArgument(ret *ssa.Return) bool {
@@ -175,7 +223,7 @@ func callsArgument(ret *ssa.Return) bool {
 		if !ok || call.Call.IsInvoke() {
 			return false
 		}
-		_, param := origin(call.Call.Value).(*ssa.Parameter)
+		_, param := engine.Origin(call.Call.Value).(*ssa.Parameter)
 		return param
 	})
 }

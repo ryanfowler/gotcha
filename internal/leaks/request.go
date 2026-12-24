@@ -267,7 +267,7 @@ type requestUses struct {
 
 // of returns the part of a request that v holds.
 func (u *requestUses) of(v ssa.Value) requestPart {
-	v = origin(v)
+	v = engine.Origin(v)
 	part, known := u.parts[v]
 	if !known {
 		u.parts[v] = noPart // a variable can get a value that is made from the variable

@@ -325,7 +325,7 @@ func isErrorOf(v ssa.Value, read ssa.Instruction) bool {
 			v = code.Call.Args[0]
 		}
 	}
-	v = origin(v)
+	v = engine.Origin(v)
 	if result, ok := v.(*ssa.Extract); ok {
 		v = result.Tuple
 	}

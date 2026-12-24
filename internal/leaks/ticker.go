@@ -93,7 +93,7 @@ func (c *checker) checkStoppedTickers() {
 // tickerOf returns the ticker or the timer whose channel is ch, or nil.
 func (u callers) tickerOf(ch ssa.Value) ssa.Value {
 	for range engine.MaxSteps {
-		ch = origin(ch)
+		ch = engine.Origin(ch)
 		switch x := ch.(type) {
 		case *ssa.Parameter:
 			arg := u.argument(x)

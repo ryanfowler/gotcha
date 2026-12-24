@@ -68,7 +68,7 @@ func removed(call *ssa.CallCommon) (list, index ssa.Value) {
 		if !ok || add.Op != token.ADD || add.X != index {
 			return false
 		}
-		n, ok := constantLen(add.Y)
+		n, ok := engine.ConstantLen(add.Y)
 		return ok && n == 1
 	}
 	if isBuiltin(call, "append") && len(call.Args) == 2 {
@@ -97,7 +97,7 @@ func loopOf(index ssa.Value) *indexLoop {
 	}
 	loop := &indexLoop{header: phi.Block()}
 	loop.body, _ = engine.NaturalLoop(loop.header)
-	if _, step, ok := counter(index, loop.header, loop.body); !ok || step != 1 || slices.Contains(phi.Edges, ssa.Value(phi)) {
+	if _, step, ok := engine.Counter(index, loop.header, loop.body); !ok || step != 1 || slices.Contains(phi.Edges, ssa.Value(phi)) {
 		return nil // some iterations do not change the index
 	}
 	branch, ok := loop.header.Instrs[len(loop.header.Instrs)-1].(*ssa.If)

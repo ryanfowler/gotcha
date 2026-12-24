@@ -103,6 +103,17 @@ func GoodPrefix(admins []string, users []user) ([]string, []int) {
 	return names, owners
 }
 
+func GoodPrefixCopy(admins []string, users []user) ([]string, []int) {
+	owners := make([]int, len(admins)) // 0 for an administrator
+	names := make([]string, len(admins))
+	copy(names, admins)
+	for i, u := range users {
+		names = append(names, u.name)
+		owners = append(owners, i+1)
+	}
+	return names, owners
+}
+
 func GoodCapacity(users []user) []string {
 	names := make([]string, 0, len(users))
 	for _, u := range users {

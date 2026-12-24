@@ -84,7 +84,7 @@ func onlyReadsData(fn *ssa.Function, tx ssa.Value) bool {
 	eachUse(fn, tx, func(call *ssa.CallCommon) {
 		name, on := methodCall(call)
 		switch {
-		case on == nil || !sameOrigin(origin(on), origin(tx)):
+		case on == nil || !sameOrigin(engine.Origin(on), engine.Origin(tx)):
 			changes = true // a different function gets the transaction
 		case commitMethods[name] != nil || slices.ContainsFunc([]string{"Rollback", "Discard", "Abort"}, func(s string) bool { return strings.HasPrefix(name, s) }):
 		case readsOnly(name, call):
@@ -113,14 +113,14 @@ func eachUse(fn *ssa.Function, v ssa.Value, visit func(*ssa.CallCommon)) {
 	for fn.Parent() != nil {
 		fn = fn.Parent()
 	}
-	of := origin(v)
+	of := engine.Origin(v)
 	var walk func(*ssa.Function)
 	walk = func(fn *ssa.Function) {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
 				call, ok := instr.(ssa.CallInstruction)
-				if ok && (call.Common().IsInvoke() && sameOrigin(origin(call.Common().Value), of) ||
-					slices.ContainsFunc(call.Common().Args, func(arg ssa.Value) bool { return sameOrigin(origin(arg), of) })) {
+				if ok && (call.Common().IsInvoke() && sameOrigin(engine.Origin(call.Common().Value), of) ||
+					slices.ContainsFunc(call.Common().Args, func(arg ssa.Value) bool { return sameOrigin(engine.Origin(arg), of) })) {
 					visit(call.Common())
 				}
 			}
@@ -161,7 +161,7 @@ func readsGormError(fn *ssa.Function, commit ssa.Instruction, tx ssa.Value) bool
 	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
 		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
 			field, ok := instr.(*ssa.FieldAddr)
-			if !ok || !engine.MayPrecede(commit, field, nil) || !sameOrigin(origin(field.X), origin(tx)) {
+			if !ok || !engine.MayPrecede(commit, field, nil) || !sameOrigin(engine.Origin(field.X), engine.Origin(tx)) {
 				return false
 			}
 			v, ok := engine.FieldVar(field)

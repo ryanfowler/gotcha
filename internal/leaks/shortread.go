@@ -109,13 +109,13 @@ func (c *checker) isStream(reader ssa.Value, read *ssa.Call) bool {
 
 // madeFrom follows a reader to the value from which the code makes the interface value.
 func madeFrom(reader ssa.Value) ssa.Value {
-	from := origin(reader)
+	from := engine.Origin(reader)
 	for {
 		switch x := from.(type) {
 		case *ssa.ChangeInterface:
-			from = origin(x.X)
+			from = engine.Origin(x.X)
 		case *ssa.MakeInterface:
-			from = origin(x.X)
+			from = engine.Origin(x.X)
 		default:
 			return from
 		}
@@ -158,7 +158,7 @@ func isFirstRead(reader ssa.Value, read *ssa.Call) bool {
 	if callee == nil || !strings.HasPrefix(callee.FullName(), "bufio.NewReader") {
 		return false
 	}
-	from, ok := origin(made.Call.Args[0]).(*ssa.MakeInterface)
+	from, ok := engine.Origin(made.Call.Args[0]).(*ssa.MakeInterface)
 	if !ok || streams[typeName(from.X.Type())] {
 		return false
 	}
@@ -268,12 +268,12 @@ func dialsPackets(conn ssa.Value) bool {
 // made the buffer. Each successful read gives at least one byte.
 func useOfRest(read *ssa.Call) token.Pos {
 	args := read.Call.Args
-	buffer := origin(args[len(args)-1])
+	buffer := engine.Origin(args[len(args)-1])
 	var made ssa.Value
 	for made == nil {
 		switch v := buffer.(type) {
 		case *ssa.Slice:
-			buffer = origin(v.X)
+			buffer = engine.Origin(v.X)
 		case *ssa.Alloc, *ssa.MakeSlice:
 			made = v
 		default:
@@ -299,12 +299,12 @@ func isBuffered(made ssa.Value, read *ssa.Call) bool {
 	}
 	callee := calleeOf(&size.Call)
 	return callee != nil && callee.FullName() == "(*bufio.Reader).Buffered" &&
-		sameOrigin(origin(receiverOf(&size.Call)), origin(receiverOf(&read.Call)))
+		sameOrigin(engine.Origin(receiverOf(&size.Call)), engine.Origin(receiverOf(&read.Call)))
 }
 
 // atMostOne reports whether a slice has a constant length of 0 or 1.
 func atMostOne(v ssa.Value) bool {
-	switch v := origin(v).(type) {
+	switch v := engine.Origin(v).(type) {
 	case *ssa.MakeSlice:
 		size, ok := intConst(v.Len)
 		return ok && size <= 1

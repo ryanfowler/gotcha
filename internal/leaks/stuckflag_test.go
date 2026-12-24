@@ -105,6 +105,23 @@ func (s *syncer) GoodElsewhere() error {
 	return nil
 }
 
+type reader struct{ inFlight bool }
+
+// GoodState can continue with the flag.
+func (r *reader) GoodState(kick, out chan int) (int, error) {
+	if !r.inFlight {
+		kick <- 1
+		r.inFlight = true
+	}
+	select {
+	case v := <-out:
+		r.inFlight = false
+		return v, nil
+	case <-kick:
+		return 0, errors.New("late")
+	}
+}
+
 func (s *syncer) GoodCounter() error {
 	if atomic.LoadInt32(&s.count) == 1 {
 		return errors.New("busy")

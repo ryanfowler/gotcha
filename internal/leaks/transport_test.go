@@ -14,6 +14,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"time"
@@ -27,10 +28,86 @@ func Bad(url string) (*http.Response, error) {
 }
 
 func BadVariable(req *http.Request) (*http.Response, error) {
-	tr := &http.Transport{} // want "stays open after the request at p.go:24"
+	tr := &http.Transport{} // want "stays open after the request at p.go:25"
 	tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 	client := http.Client{Timeout: time.Second}
 	client.Transport = tr
+	return client.Do(req)
+}
+
+func all(urls []string, reqs []*http.Request) {
+	for i, url := range urls {
+		Bad(url)
+		BadVariable(reqs[i])
+		BadDial(url)
+		GoodCloseField(reqs[i])
+		GoodTimeout(url)
+		GoodDisabled(url)
+		GoodClose(url)
+		GoodCloseTransport(url)
+		GoodOpen(url, nil)
+		GoodUnread(url)
+		GoodArgument(url)
+		new(api).GoodField(url)
+	}
+}
+
+// The whole program decides whether Unknown runs many times; see TestTransportRepeats.
+func Unknown(url string) (*http.Response, error) {
+	client := &http.Client{Transport: &http.Transport{}} // want "each call makes a new http.Transport"
+	return client.Get(url)
+}
+
+func handle(w http.ResponseWriter, r *http.Request) { proxy(w, "http://localhost") }
+
+func proxy(w http.ResponseWriter, url string) {
+	client := &http.Client{Transport: &http.Transport{}} // want "each call makes a new http.Transport"
+	resp, err := client.Get(url)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	io.Copy(w, resp.Body)
+}
+
+// The transport closes a connection if the code does not read the body.
+func GoodUnread(url string) (int, error) {
+	client := &http.Client{Transport: &http.Transport{}}
+	resp, err := client.Get(url)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode, nil
+}
+
+// The transport closes the connection after each response.
+func GoodCloseField(req *http.Request) (*http.Response, error) {
+	req.Close = true
+	client := &http.Client{Transport: &http.Transport{}}
+	return client.Do(req)
+}
+
+// The package shows only two runs, so the whole program decides.
+func UnknownFew() {
+	for _, path := range []string{"/a", "/b"} {
+		few("http://localhost" + path)
+	}
+}
+
+func few(url string) (*http.Response, error) {
+	client := &http.Client{Transport: &http.Transport{}} // want "each call makes a new http.Transport"
+	return client.Get(url)
+}
+
+// The loop makes many transports, but the function sends only one request.
+func UnknownOptions(req *http.Request, options []string) (*http.Response, error) {
+	client := &http.Client{}
+	for _, option := range options {
+		if option == "proxy" {
+			client.Transport = &http.Transport{} // want "each call makes a new http.Transport"
+		}
+	}
 	return client.Do(req)
 }
 
@@ -118,31 +195,6 @@ func fetch() string {
 	}
 	resp.Body.Close()
 	return resp.Status
-}
-`)
-}
-
-// TestTransportOneCall checks that a function that the program calls one time is correct.
-func TestTransportOneCall(t *testing.T) {
-	runRule(t, report.RuleTransportPerCall, `package main
-
-import "net/http"
-
-func main() {
-	run("http://localhost")
-	for {
-		poll("http://localhost")
-	}
-}
-
-func run(url string) {
-	client := &http.Client{Transport: &http.Transport{}}
-	client.Get(url)
-}
-
-func poll(url string) {
-	client := &http.Client{Transport: &http.Transport{}} // want "each call makes a new http.Transport"
-	client.Get(url)
 }
 `)
 }

@@ -56,6 +56,49 @@ func (s *store) search(name string) (*user, error) {
 	return nil, nil
 }
 
+// pair gives two objects that describe the state of the store.
+func (s *store) pair(id string) (*user, *user, error) {
+	u, err := s.find(id)
+	if err != nil || u == nil {
+		return nil, nil, err
+	}
+	return u, s.users[0], nil
+}
+
+func (s *store) GoodPair() (string, error) {
+	first, _, err := s.pair("a")
+	if err != nil {
+		return "", err
+	}
+	return first.Name, nil
+}
+
+func exists(name string) (bool, error) {
+	if _, err := os.Stat(name); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func fromFile(name string) (*user, error) {
+	ok, err := exists(name)
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		return &user{Name: name}, nil
+	}
+	return nil, nil // never runs
+}
+
+func GoodNever() (string, error) {
+	u, err := fromFile("a")
+	if err != nil {
+		return "", err
+	}
+	return u.Name, nil
+}
+
 func (s *store) pass(id string) (*user, error) { return s.find(id) }
 
 func convert(name string) (*user, error) {

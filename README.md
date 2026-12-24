@@ -179,7 +179,7 @@ packages.
 | `trim-cutset` | `leaks` | A set of characters that looks like a prefix or a suffix, as in `strings.TrimRight(name, ".json")` or `strings.TrimLeft(url, "https://")`. The function removes each of these characters, so `person.json` becomes `per`. Use `strings.TrimSuffix` or `strings.TrimPrefix` |
 | `time-layout` | `leaks` | A layout with a wrong element in `Format` or `time.Parse`, such as `2006-01-02 03:04:05` (a 12-hour clock without `PM`, so 15:00 becomes 03:00), `15:01:05` (the month and not the minutes), or `yyyy-MM-dd` |
 | `decimal-file-mode` (opt-in) | `leaks` | A decimal number as a file mode, as in `os.WriteFile(name, data, 644)` or `os.MkdirAll(dir, 755)`. The mode is 01204 or 01363. Use `0644` or `0755` |
-| `append-after-zeros` (opt-in) | `leaks` | A loop that appends to a slice which already has empty elements, as in `names := make([]string, len(users)); for _, u := range users { names = append(names, u.Name) }`. The result starts with empty elements. Use `make([]string, 0, len(users))` |
+| `append-after-zeros` | `leaks` | A loop that appends to a slice which already has empty elements, as in `names := make([]string, len(users)); for _, u := range users { names = append(names, u.Name) }`. The result starts with empty elements. Use `make([]string, 0, len(users))` |
 | `copy-to-empty` (opt-in) | `leaks` | A call of `copy` to a slice without elements, as in `out := make([]T, 0, len(in)); copy(out, in)`. It copies nothing. Use `make([]T, len(in))` or `slices.Clone` |
 | `other-slice-sort` (opt-in) | `leaks` | A call of `sort.Slice` whose function compares the elements of a different slice, as in `sort.Slice(sorted, func(i, j int) bool { return users[i].Age < users[j].Age })`. The elements of `users` do not move, so the order of `sorted` is wrong |
 | `lost-fraction` (opt-in) | `leaks` | An integer division whose fraction the code needs, as in `math.Ceil(float64(total / size))` or `done / total * 100`. The division removes the fraction, so `Ceil` has no effect, and the percentage is 0 until `done` is equal to `total` |
@@ -194,10 +194,14 @@ packages.
 | `wrapped-error-test` (opt-in) | `leaks` | A test with `os.IsNotExist`, `==`, or a type assertion for an error from a function that always puts its errors inside a new one with `fmt.Errorf` or `errors.Wrap`. The test never succeeds; use `errors.Is` or `errors.As` |
 | `nil-result-use` (opt-in) | `leaks` | A use of a result that can be nil although there is no error |
 | `failed-retry` (opt-in) | `leaks` | A retry that uses a command or a request again, although it works only one time |
-| `unchecked-walk-error` (opt-in) | `leaks` | A function for `filepath.Walk` that uses the file information before it examines the error |
+| `unchecked-walk-error` | `leaks` | A function for `filepath.Walk` that uses the file information before it examines the error |
 | `nil-map-write` (opt-in) | `leaks` | A write to a map that no code makes |
 | `unreleased-slot` (opt-in) | `leaks` | A return path that keeps the slot of a semaphore |
 | `stuck-flag` (opt-in) | `leaks` | A return after a failure that does not clear the flag of an operation |
+| `closed-result` | `leaks` | A function that returns a file, a connection, or a reader of it, and closes it with a deferred call |
+| `fresh-error-compare` (opt-in) | `leaks` | A comparison such as `err == errors.New("not found")`, which gives the same result for each error |
+| `range-variable-change` (opt-in) | `leaks` | A change of the variable of a `range` loop that has no effect, such as `i++` to skip an element |
+| `swapped-arguments` (opt-in) | `leaks` | A call such as `strings.Split(",", text)` or `time.Parse(value, layout)` with its arguments in the wrong order |
 | `outside-transaction` | `leaks` | A write through the database while a transaction of the same database is open. The write stays after a rollback, and it can wait forever for a lock or a connection. The rule knows `database/sql`, sqlx, pgx, and gorm |
 | `defer-in-loop` | `leaks` | A `defer` statement inside an unbounded loop (`for {}`, `for range ch`, `for rows.Next()`, `for sc.Scan()`, or `for ctx.Err() == nil`) that accumulates deferred calls |
 

@@ -46,7 +46,7 @@ func (c *checker) findCallers() callers {
 // out of the functions of the package. The result is nil if the object is not known.
 func (u callers) object(v ssa.Value) any {
 	for range engine.MaxSteps {
-		v = origin(v)
+		v = engine.Origin(v)
 		if load, ok := v.(*ssa.UnOp); ok {
 			v = load.X
 		}
@@ -114,7 +114,7 @@ func onlyResult(v ssa.Value, i int) ssa.Value {
 		if !ok {
 			continue
 		}
-		result := origin(engine.ReturnedValue(ret, i))
+		result := engine.Origin(engine.ReturnedValue(ret, i))
 		if isNilConst(result) {
 			continue
 		}

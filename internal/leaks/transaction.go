@@ -62,7 +62,7 @@ type database struct {
 // databaseOf returns the database v. The method of an embedded database is one of the outer
 // database. A gorm call such as db.Where(x) gives the same database.
 func databaseOf(v ssa.Value) database {
-	v = origin(v)
+	v = engine.Origin(v)
 	switch x := v.(type) {
 	case *ssa.UnOp:
 		if x.Op != token.MUL {
