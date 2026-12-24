@@ -2188,6 +2188,13 @@
         "symbol": "connectMSSQL",
         "code": "u.Query().Add(\"Connection Timeout\", \"30\")",
         "why": "the URL does not get the timeout, because Query gives a copy"
+      },
+      {
+        "rule": "sql-count",
+        "file": "plugins/database/mssql/mssql.go",
+        "symbol": "(*MSSQL).updateUserPass",
+        "code": "err = db.QueryRowContext(ctx, \"SELECT 1 FROM master.sys.server_principals where name = N'$1'\", username).Scan(&exists)",
+        "why": "The placeholder $1 is between quotes, so the query looks for a login with the name $1. It never finds one, and the code ignores sql.ErrNoRows, so the check for the login has no effect."
       }
     ]
   },

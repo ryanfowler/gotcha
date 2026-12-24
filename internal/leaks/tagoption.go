@@ -58,7 +58,8 @@ func (c *checker) checkTagsOf(record *ast.StructType, owner string) {
 			continue
 		}
 		for _, key := range []string{"json", "bson", "yaml", "xml"} {
-			if problem := tagProblem(key, reflect.StructTag(text).Get(key)); problem != "" {
+			typ, _ := field.Type.(*ast.Ident)
+			if problem := tagProblem(key, reflect.StructTag(text).Get(key), typ != nil && typ.Name == "string"); problem != "" {
 				if n++; n == 1 {
 					first, why = field.Tag.Pos(), problem
 				}
@@ -76,8 +77,9 @@ func (c *checker) checkTagsOf(record *ast.StructType, owner string) {
 		[]report.Evidence{{Pos: first, Label: "the encoder does not know this option", Kind: report.StepConflict}})
 }
 
-// tagProblem describes the option that has no effect in the tag for key, or returns "".
-func tagProblem(key, tag string) string {
+// tagProblem describes the option that has no effect in the tag for key, or returns "". isText reports whether the
+// field is a string.
+func tagProblem(key, tag string, isText bool) string {
 	name, options, _ := strings.Cut(tag, ",")
 	if name == "omitempty" && options == "" {
 		return fmt.Sprintf(`the tag %s:%q has no comma, so "omitempty" is the name of the field and not an option; write %s:",omitempty"`, key, tag, key)
@@ -88,6 +90,9 @@ func tagProblem(key, tag string) string {
 	for _, option := range strings.Split(options, ",") {
 		if slices.Contains(tagOptions[key], option) {
 			continue
+		}
+		if isText && option == " string" {
+			continue // the author gives the type of the field here, and the option would add quotation marks
 		}
 		for _, known := range tagOptions[key] {
 			if strings.EqualFold(strings.TrimSpace(option), known) || known == "omitempty" && isNear(option, known) {

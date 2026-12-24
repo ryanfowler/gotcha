@@ -171,15 +171,28 @@ func (n nilErrors) source(v ssa.Value, at ssa.Instruction, seen map[ssa.Value]bo
 			}
 		}
 	case *ssa.Extract:
-		if call, ok := x.Tuple.(*ssa.Call); ok && x.Index == call.Call.Signature().Results().Len()-1 && n.calls(call) {
+		if call, ok := x.Tuple.(*ssa.Call); ok && x.Index == call.Call.Signature().Results().Len()-1 && n.calls(call) && !hasMethodCall(x, at) {
 			return call
 		}
 	case *ssa.Call:
-		if n.calls(x) {
+		if n.calls(x) && !hasMethodCall(x, at) {
 			return x
 		}
 	}
 	return nil
+}
+
+// hasMethodCall reports whether the code always calls a method of v before at. Thus the author knows that the function
+// gives an error here:
+//
+//	err := decode(status)
+//	err.SetCode(500)
+//	return err
+func hasMethodCall(v ssa.Value, at ssa.Instruction) bool {
+	return slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
+		call, ok := ref.(*ssa.Call)
+		return ok && call.Call.Signature().Recv() != nil && call.Call.Args[0] == v && engine.Dominates(call, at)
+	})
 }
 
 // calls reports whether the result of call can be a nil pointer. A function that converts an error
@@ -208,6 +221,7 @@ func (n nilErrors) calls(call *ssa.Call) bool {
 		return false
 	}
 	return !slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
+		arg = beforeInterface(arg) // the parameter can have the type any
 		return (isError(arg.Type()) || isErrorPointer(arg.Type())) && !isUnexamined(arg, call)
 	})
 }

@@ -38,6 +38,17 @@ func checkAll(name string) (int, *fieldError) {
 
 func always(name string) *fieldError { return &fieldError{name} }
 
+func wrapAny(value any) *fieldError {
+	if value == nil {
+		return nil
+	}
+	return &fieldError{"a"}
+}
+
+func textError(text string) *fieldError { return wrapAny(errors.New(text)) }
+
+func goodTextError() error { return textError("a") }
+
 // GoodFailure gives a list without elements only for a failure of a different type.
 func GoodFailure(err error) error {
 	if err != nil {
@@ -157,6 +168,22 @@ func GoodOther(name string) error {
 		return err
 	}
 	return nil
+}
+
+func (e *fieldError) rename(name string) { e.name = name }
+
+func GoodMethod(name string) error {
+	err := check(name)
+	err.rename("a")
+	return err
+}
+
+func BadMethod(name string, long bool) error {
+	err := check(name)
+	if long {
+		err.rename("a")
+	}
+	return err // want "check can return nil"
 }
 
 func GoodPointer(name string) *fieldError { return check(name) }

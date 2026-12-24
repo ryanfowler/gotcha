@@ -1328,6 +1328,14 @@ type BadComma struct {
 	Name string `+"`bson:\"name omitempty\"`"+` // want "has no comma before"
 }
 
+type BadString struct {
+	Size int `+"`json:\"size, string\"`"+` // want "is not .string."
+}
+
+type BadAfterString struct {
+	Kind string `+"`json:\"kind, omitempty, string\"`"+` // want "the option . omitempty. in the tag"
+}
+
 func inner() any {
 	return struct {
 		Name string `+"`json:\"name,OmitEmpty\"`"+` // want "OmitEmpty"
@@ -1339,6 +1347,8 @@ type Good struct {
 	Name  string `+"`json:\"name,omitempty\" bson:\",omitempty\" yaml:\"name,flow\" xml:\"name,attr\"`"+`
 	Count int    `+"`json:\"count,string,omitempty\"`"+`
 	Other string `+"`json:\"-,\"`"+`
+	Kind  string `+"`json:\"kind, string\"`"+`
+	Next  string `+"`json:\"next, string,omitempty\"`"+`
 	small string `+"`json:\"small, omitempty\"`"+`
 }
 
@@ -1706,6 +1716,11 @@ type own struct{ name string }
 
 func (o own) MarshalJSON() ([]byte, error) { return json.Marshal(o.name) }
 
+// reader has a method of encoding/json/v2.
+type reader struct{ out *any }
+
+func (r *reader) UnmarshalJSONFrom(dec any) error { return nil }
+
 type outer struct{ item }
 
 func Bad(data []byte) {
@@ -1721,6 +1736,7 @@ func Good(data []byte, any any) {
 	json.Marshal(outer{})
 	json.Marshal(struct{}{})
 	json.Marshal(any)
+	json.Unmarshal(data, &reader{&any})
 }
 `)
 }

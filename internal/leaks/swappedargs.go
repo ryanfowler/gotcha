@@ -10,9 +10,10 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// constantSecond are the functions whose second argument is usually a constant, with the names of the first and the
-// second argument.
-var constantSecond = map[string][2]string{
+// textPairs are the functions with two text arguments that code can exchange, with the names of the first and the
+// second argument. Usually the kind of a constant argument shows the order. The names of the variables show the order
+// for a hash and a password.
+var textPairs = map[string][2]string{
 	"strings.Split":       {"text", "separator"},
 	"strings.SplitN":      {"text", "separator"},
 	"strings.SplitAfter":  {"text", "separator"},
@@ -24,6 +25,8 @@ var constantSecond = map[string][2]string{
 	"time.Parse":          {"layout", "text"},
 	"path/filepath.Match": {"pattern", "name"},
 	"path.Match":          {"pattern", "name"},
+
+	"golang.org/x/crypto/bcrypt.CompareHashAndPassword": {"hash", "password"},
 }
 
 // checkSwappedArguments reports a call whose two text arguments have the wrong order:
@@ -44,7 +47,7 @@ func (c *checker) checkSwappedArguments() {
 				if callee == nil || len(call.Call.Args) < 2 {
 					continue
 				}
-				names, ok := constantSecond[callee.FullName()]
+				names, ok := textPairs[callee.FullName()]
 				if !ok || !isSwapped(callee.FullName(), call.Call.Args[0], call.Call.Args[1]) {
 					continue
 				}
@@ -66,8 +69,16 @@ var (
 	globText    = regexp.MustCompile(`^\*|\*$|\*\.`)
 )
 
-// isSwapped reports whether the constant argument is on the wrong side: the text is constant, and the separator or the
-// pattern is not.
+// hashName matches the names of variables with the hash of a password, and passwordName matches the names of variables
+// with a password. A name such as passwordHash matches both.
+var (
+	hashName     = regexp.MustCompile(`(?i)hash|encrypt|digest`)
+	passwordName = regexp.MustCompile(`(?i)pass|pwd|plain`)
+	noHashName   = regexp.MustCompile(`(?i)un_?hash|not_?hash|to_?hash|plain`)
+)
+
+// isSwapped reports whether the arguments are on the wrong side: the text is constant, and the separator or the pattern
+// is not, or the variable for the hash has the name of a password, and the other one has the name of a hash.
 func isSwapped(name string, first, second ssa.Value) bool {
 	a, firstConst := stringConst(first)
 	b, secondConst := stringConst(second)
@@ -76,9 +87,46 @@ func isSwapped(name string, first, second ssa.Value) bool {
 		return !firstConst && secondConst && patternText.MatchString(b)
 	case "path.Match", "path/filepath.Match":
 		return !firstConst && secondConst && globText.MatchString(b)
+	case "golang.org/x/crypto/bcrypt.CompareHashAndPassword":
+		return isPasswordThenHash(beforeConversion(first), beforeConversion(second))
 	case "time.Parse":
 		return !firstConst && secondConst && layoutText.MatchString(b)
 	}
 	// A long constant can be a text that the code splits.
 	return firstConst && !secondConst && a != "" && len(a) <= 3 && strings.Trim(a, " ,;:/|.-_=&\n\t\\") == ""
+}
+
+// isPasswordThenHash reports whether the names show that first is a password and that second is its hash. A field
+// such as user.Password often has the hash, and the other argument can be a digest of the password that the user gave.
+// Thus, if first is a field, second must be a field too.
+func isPasswordThenHash(first, second ssa.Value) bool {
+	if isField(first) && !isField(second) {
+		return false
+	}
+	a, b := variableName(first), variableName(second)
+	return passwordName.MatchString(a) && !hashName.MatchString(a) && hashName.MatchString(b) && !noHashName.MatchString(b)
+}
+
+// beforeConversion returns the value before conversions such as []byte(text).
+func beforeConversion(v ssa.Value) ssa.Value {
+	for {
+		switch x := v.(type) {
+		case *ssa.Convert:
+			v = x.X
+		case *ssa.ChangeType:
+			v = x.X
+		default:
+			return v
+		}
+	}
+}
+
+// isField reports whether v is the value of a field.
+func isField(v ssa.Value) bool {
+	if load, ok := v.(*ssa.UnOp); ok {
+		_, ok = load.X.(*ssa.FieldAddr)
+		return ok
+	}
+	_, ok := v.(*ssa.Field)
+	return ok
 }
