@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -84,6 +85,9 @@ func (c *checker) checkRangeChange(fn *ssa.Function, loop *ast.RangeStmt, v type
 	})
 	if change == nil || captured || last > change.End() {
 		return
+	}
+	if _, counts := change.(*ast.IncDecStmt); counts && slices.Contains(loop.Body.List, change) {
+		return // each iteration counts, and the loop also does this
 	}
 	for _, other := range inner {
 		if other.Pos() < change.Pos() && change.End() <= other.End() {

@@ -123,6 +123,17 @@ func GoodInner(names []string) (n int) {
 	return n
 }
 
+func GoodCount(names []string) (out string) {
+	for i, name := range names {
+		if i > 0 {
+			out += ","
+		}
+		out += name
+		i++
+	}
+	return out
+}
+
 func GoodBreak(names []string) {
 	for i := range names {
 		if names[i] == "" {
