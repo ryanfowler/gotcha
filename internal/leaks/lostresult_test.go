@@ -1,6 +1,7 @@
 package leaks_test
 
 import (
+	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
@@ -231,6 +232,19 @@ type box struct{ list []int }
 
 func (b *box) GoodField(n int) { b.list = append(b.list, n) }
 `,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleLostResult: true}}), "p")
+}
+
+// TestLostResultManyBranches checks that the time of the analysis does not double with each branch.
+func TestLostResultManyBranches(t *testing.T) {
+	branches := strings.Repeat("\tif next() {\n\t\tlist = append(list, 1)\n\t}\n", 60)
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": "package p\n\nfunc Good(next func() bool) {\n\tvar list []int\n" + branches + "}\n",
 	})
 	if err != nil {
 		t.Fatal(err)

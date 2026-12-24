@@ -41,7 +41,7 @@ func (c *checker) checkLostResults() {
 					c.reportLostQuery(fn, change)
 					continue
 				}
-				if callee := calleeOf(&call.Call); callee != nil && !isObserved(call, nil) {
+				if callee := calleeOf(&call.Call); callee != nil && !isObserved(call) {
 					if effect := effectOfResult(callee); effect != "" && isStatement(call) && !changesEvent(call) {
 						c.reportLostResult(fn, call, callee.Name(), effect)
 					}
@@ -107,7 +107,7 @@ func isStatement(call *ssa.Call) (found bool) {
 // reads the result. For other lists, this is often only code that the author no longer needs.
 func (c *checker) losesElements(call *ssa.Call) bool {
 	list := call.Call.Args[0]
-	if sharesMemory(list) || isObserved(call, nil) || isAppended(list) {
+	if sharesMemory(list) || isAppended(list) || isObserved(call) {
 		return false
 	}
 	t, ok := call.Type().Underlying().(*types.Slice)
@@ -199,24 +199,32 @@ func changesEvent(call *ssa.Call) bool {
 }
 
 // isObserved reports whether code uses v for more than another append to the same variable.
-func isObserved(v ssa.Value, seen []ssa.Value) bool {
-	if slices.Contains(seen, v) {
-		return false
-	}
-	seen = append(seen, v)
-	return slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
-		switch x := ref.(type) {
-		case *ssa.DebugRef:
-			return false
-		case *ssa.Phi:
-			return isObserved(x, seen)
-		case *ssa.Call:
-			if isBuiltin(&x.Call, "append") && x.Call.Args[0] == v && x.Call.Args[1] != v {
-				return isObserved(x, seen)
+func isObserved(v ssa.Value) bool {
+	values := []ssa.Value{v} // v, the phis that merge it, and the results of the appends to its variable
+	seen := map[ssa.Value]bool{v: true}
+	for i := 0; i < len(values); i++ {
+		for _, ref := range *values[i].Referrers() {
+			var next ssa.Value
+			switch x := ref.(type) {
+			case *ssa.DebugRef:
+				continue
+			case *ssa.Phi:
+				next = x
+			case *ssa.Call:
+				if !isBuiltin(&x.Call, "append") || x.Call.Args[0] != values[i] || x.Call.Args[1] == values[i] {
+					return true
+				}
+				next = x
+			default:
+				return true
+			}
+			if !seen[next] {
+				seen[next] = true
+				values = append(values, next)
 			}
 		}
-		return true
-	})
+	}
+	return false
 }
 
 // isAppended reports whether list is itself the result of an append. The rule reports only the first one.
