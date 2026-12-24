@@ -55,6 +55,20 @@ func BadCaptured(ctx context.Context, jobs []string) {
 	}
 }
 
+func BadMethod(ctx context.Context, ch <-chan int) error {
+	var cancel context.CancelFunc
+	for {
+		ctx, cancel = context.WithTimeout(ctx, time.Second) // want "also ends the contexts of all later iterations"
+		select {
+		case <-ch:
+			cancel()
+		case <-ctx.Done():
+			cancel()
+			return ctx.Err()
+		}
+	}
+}
+
 func GoodNew(ctx context.Context, jobs []string) {
 	for _, job := range jobs {
 		ctx, cancel := context.WithTimeout(ctx, time.Second)

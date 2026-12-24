@@ -282,6 +282,14 @@ func BadRandom() time.Duration {
 	return time.Duration(rand.Float64()) * time.Second // want "its conversion to an integer is always 0"
 }
 
+func BadRandomSource(r *rand.Rand, n int) int {
+	return int(r.Float32()) * n // want "its conversion to an integer is always 0"
+}
+
+func GoodRandomRound() int {
+	return int(math.Round(rand.Float64()))
+}
+
 func GoodRandom(n int) (int, time.Duration) {
 	return int(rand.Float64() * float64(n)), time.Duration(rand.Float64() * float64(time.Second))
 }

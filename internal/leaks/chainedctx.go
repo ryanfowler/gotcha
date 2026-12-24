@@ -38,11 +38,15 @@ func (c *checker) checkChainedContexts() {
 					continue
 				}
 				callee := calleeOf(&made.Call)
-				if callee == nil || !makesTimeLimit.MatchString(callee.FullName()) && !makesCancel.MatchString(callee.FullName()) {
+				if callee == nil {
+					continue
+				}
+				limited := makesTimeLimit.MatchString(callee.FullName())
+				if !limited && !makesCancel.MatchString(callee.FullName()) {
 					continue
 				}
 				canceled := cancelInLoop(made)
-				if canceled == nil && !makesTimeLimit.MatchString(callee.FullName()) {
+				if canceled == nil && !limited {
 					continue
 				}
 				if use := chainedUse(made); use != nil {
@@ -63,14 +67,14 @@ func cancelInLoop(made *ssa.Call) (canceled ssa.Instruction) {
 	return canceled
 }
 
-// chainedUse returns a call in the loop that gets the context from made, if this context is also the parent for the
+// chainedUse returns a call in the loop that uses the context from made, if this context is also the parent for the
 // next run of made. Otherwise, it returns nil.
 func chainedUse(made *ssa.Call) (use ssa.Instruction) {
 	chained := false
 	followResult(made, 0, func(v ssa.Value, instr ssa.Instruction) {
 		call, ok := instr.(ssa.CallInstruction)
 		switch {
-		case !ok || !slices.Contains(call.Common().Args, v):
+		case !ok || call.Common().Value != v && !slices.Contains(call.Common().Args, v):
 		case instr == made:
 			chained = true
 		case use == nil && engine.Reaches(call, made, never, nil):

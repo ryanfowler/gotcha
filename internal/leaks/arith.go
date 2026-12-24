@@ -13,8 +13,8 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// This file finds two mistakes in arithmetic: a fraction that an integer division removes before the code uses
-// it, and a random index that is never the last one.
+// This file finds two mistakes in arithmetic: a fraction that an integer division or a conversion removes before the
+// code uses it, and a random index that is never the last one.
 
 // checkLostFractions reports the integer divisions whose fraction the code needs, and the random fractions that the
 // code changes to an integer:
