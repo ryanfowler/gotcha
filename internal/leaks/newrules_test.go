@@ -860,6 +860,21 @@ func BadCompare() bool {
 	return err == nil && time.Now().After(day.Add(8 * time.Hour))
 }
 
+func BadClock() bool {
+	today, _ := time.Parse("2006-01-02", time.Now().Format("2006-01-02")) // want "gives a time in UTC"
+	if time.Now().Unix()-today.Unix() > 3600 {
+		return true
+	}
+	other, _ := time.Parse("2006-01-02", time.Now().Format("2006-01-02")) // want "gives a time in UTC"
+	return time.Since(other) > 24*time.Hour
+}
+
+func GoodDays(last string) int64 {
+	today, _ := time.Parse("2006-01-02", time.Now().Format("2006-01-02"))
+	then, _ := time.Parse("2006-01-02", last)
+	return (today.Unix() - then.Unix()) / 86400
+}
+
 func GoodParse(other time.Time) (bool, string, int64) {
 	today, _ := time.Parse("2006-01-02", time.Now().Format("2006-01-02"))
 	utc, _ := time.Parse("2006-01-02", time.Now().UTC().Format("2006-01-02"))
@@ -1086,4 +1101,91 @@ func Good(name string, flags int) {
 	k.Close()
 }
 `)
+}
+
+func TestWrongLetterCase(t *testing.T) {
+	runRule(t, report.RuleWrongLetterCase, `package p
+
+import (
+	"net/http"
+	"strings"
+	"unicode"
+)
+
+func Bad(role, method string, letter rune) bool {
+	if strings.ToLower(role) == "Admin" { // want "ToLower gives a text without upper-case letters, so the text \"Admin\" never matches; use \"admin\""
+		return true
+	}
+	switch strings.ToUpper(strings.TrimSpace(method)) {
+	case "get": // want "use \"GET\""
+		return true
+	}
+	lower := strings.TrimSpace(strings.ToLower(role))
+	return strings.HasPrefix(lower, "Bearer ") || // want "use \"bearer \""
+		unicode.ToLower(letter) == 'Y' // want "the text 'Y' never matches; use 'y'"
+}
+
+func BadHeader(r *http.Request) (string, bool) {
+	_, ok := r.Header["ETag"] // want "the keys of http.Header have the canonical form, so the text \"ETag\" never matches; use \"Etag\""
+	return r.Header["x-request-id"][0], ok // want "use \"X-Request-Id\""
+}
+
+func Good(role string, r *http.Request, w http.ResponseWriter) bool {
+	lower := strings.ToLower(role)
+	if lower == "admin" || lower == "Admin" || strings.ToLower(role) == "a-1 é" {
+		return true
+	}
+	w.Header()["x-raw"] = []string{"a"}
+	h := http.Header{}
+	h["x-own"] = []string{"b"}
+	if len(h["x-other"]) > 0 { // code of a different package can write this key
+		return true
+	}
+	if len(h["x-own"]) > 0 || len(r.Header["Accept"]) > 0 || r.Header.Get("x-a") == "Admin" {
+		return true
+	}
+	if _, ok := r.Header["x-both"]; ok {
+		return true
+	}
+	_, ok := r.Header["X-Both"]
+	return ok || strings.EqualFold(strings.ToLower(role), "Admin")
+}
+`)
+}
+
+func TestWrongLetterCaseOfMetadata(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"google.golang.org/grpc/metadata/metadata.go": `package metadata
+
+import "context"
+
+type MD map[string][]string
+
+func FromIncomingContext(context.Context) (MD, bool) { return nil, false }
+`,
+		"p/p.go": `package p
+
+import (
+	"context"
+
+	"google.golang.org/grpc/metadata"
+)
+
+func Bad(ctx context.Context) []string {
+	md, _ := metadata.FromIncomingContext(ctx)
+	return md["Authorization"] // want "the keys of the metadata of gRPC have only lower-case letters, so the text \"Authorization\" never matches; use \"authorization\""
+}
+
+func Good(ctx context.Context) []string {
+	md, _ := metadata.FromIncomingContext(ctx)
+	return md["authorization"]
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleWrongLetterCase: true}})
+	analysistest.Run(t, dir, diagOnly(a), "p")
 }

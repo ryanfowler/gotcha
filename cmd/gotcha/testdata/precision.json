@@ -731,6 +731,13 @@
         "symbol": "pollOnce",
         "code": "Transport: &http.Transport{",
         "why": "The loop polls the URL each 10 seconds, and each poll makes a new transport. Each connection stays until the server closes it."
+      },
+      {
+        "rule": "local-time-as-utc",
+        "file": "test/integration/scheduler_perf/util.go",
+        "symbol": "dataItems2JSONFile",
+        "code": "destFile := fmt.Sprintf(\"%v_%v.json\", namePrefix, time.Now().Format(dateFormat))",
+        "why": "The layout dateFormat has a literal Z, but time.Now gives a local time. The name of the result file then says a wrong time in UTC on a computer in a different time zone."
       }
     ]
   },

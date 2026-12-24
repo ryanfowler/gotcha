@@ -77,8 +77,12 @@ func usesInstant(parse *ssa.Call) bool {
 				continue
 			}
 			switch calleeOf(&call.Call).FullName() {
-			case "time.Since", "time.Until", "(time.Time).Unix", "(time.Time).UnixNano", "(time.Time).UnixMilli", "(time.Time).UnixMicro":
+			case "time.Since", "time.Until":
 				return true
+			case "(time.Time).Unix", "(time.Time).UnixNano", "(time.Time).UnixMilli", "(time.Time).UnixMicro":
+				if !isComparedWithDate(call) {
+					return true
+				}
 			case "(time.Time).Sub", "(time.Time).Before", "(time.Time).After", "(time.Time).Compare":
 				if slices.ContainsFunc(call.Call.Args, isClock) {
 					return true
@@ -87,6 +91,27 @@ func usesInstant(parse *ssa.Call) bool {
 		}
 	}
 	return false
+}
+
+// isComparedWithDate reports whether the code compares the number seconds with a number that does not come from the
+// clock, or subtracts them. The result is correct if both numbers come from dates in UTC.
+func isComparedWithDate(seconds *ssa.Call) bool {
+	return slices.ContainsFunc(*seconds.Referrers(), func(ref ssa.Instruction) bool {
+		x, ok := ref.(*ssa.BinOp)
+		if !ok || !slices.Contains([]token.Token{token.SUB, token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ}, x.Op) {
+			return false
+		}
+		other := x.X
+		if other == seconds {
+			other = x.Y
+		}
+		number, ok := engine.Origin(other).(*ssa.Call)
+		if !ok {
+			return true
+		}
+		_, t := methodCall(&number.Call)
+		return t == nil || localTimeMaker(t) == nil
+	})
 }
 
 // sameZone gives the time of parse, and the times that the code makes from it without a change of the time zone.

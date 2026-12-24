@@ -90,6 +90,7 @@
 //   - local-time-as-utc: the code writes or reads a local time as a time in UTC;
 //   - refused-command: an exec.Cmd runs a second time, or Output runs with Stdout already set, and always fails;
 //   - write-to-read-only-file: the code writes to a file that it opened only for reading;
+//   - wrong-letter-case: a comparison or a lookup of a header never matches because of its letter case;
 //   - outside-transaction: code writes to a database, and does not use its open transaction;
 //   - defer-in-loop: a defer statement inside an unbounded loop (for {},
 //     for range chan, for rows.Next(), for sc.Scan(), or for ctx.Err() == nil)
@@ -229,6 +230,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"local-time-as-utc: the code writes or reads a local time as a time in UTC.\n" +
 			"refused-command: an exec.Cmd runs a second time, or Output runs with Stdout already set, and always fails.\n" +
 			"write-to-read-only-file: the code writes to a file that it opened only for reading.\n" +
+			"wrong-letter-case: a comparison or a lookup of a header never matches because of its letter case.\n" +
 			"outside-transaction: code writes to a database, and does not use its open transaction.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
 		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer, NilErrorAnalyzer, NilResultAnalyzer, ContextAnalyzer},
@@ -482,6 +484,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleWriteToReadOnlyFile) {
 				c.checkReadOnlyWrites()
+			}
+			if cfg.enabled(report.RuleWrongLetterCase) {
+				c.checkLetterCases()
 			}
 			if cfg.enabled(report.RuleOutsideTransaction) {
 				c.checkTransactions()
