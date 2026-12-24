@@ -61,13 +61,15 @@ var Key = []byte(os.Getenv("JWT_SECRET"))
 
 var issuer = env.Or("ISSUER", "me")
 
+var unnamed = os.Getenv("")
+
 var home = os.Getenv("HOME")
 
 var changed = os.Getenv("CHANGED")
 
 func Setup() { changed = strings.ToUpper(os.Getenv("CHANGED")) }
 
-func Sign() string { return issuer + string(Key) + home + changed + os.Getenv("LATE") }
+func Sign() string { return issuer + string(Key) + unnamed + home + changed + os.Getenv("LATE") }
 `,
 		"config/config.go": `package config
 
@@ -92,6 +94,7 @@ import (
 
 func main() {
 	config.Read() // want "this code loads the file after Go initialized auth.Key, which reads JWT_SECRET at auth.go:9 .and 1 more."
+	config.Read()
 	auth.Sign()
 }
 `,

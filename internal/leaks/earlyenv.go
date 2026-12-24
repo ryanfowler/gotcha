@@ -212,7 +212,7 @@ func (e *envUses) readsIn(fn *ssa.Function, changed map[*ssa.Global]bool) []earl
 		}
 		key, ok := stringConst(call.Call.Args[use.Param])
 		pos := e.pass.Fset.Position(call.Pos())
-		if !ok || systemName.MatchString(key) || strings.HasSuffix(pos.Filename, "_test.go") {
+		if !ok || key == "" || systemName.MatchString(key) || strings.HasSuffix(pos.Filename, "_test.go") {
 			return
 		}
 		if global := storedGlobal(call, map[ssa.Value]bool{}); global != nil && !changed[global] {
@@ -322,9 +322,17 @@ func (c *checker) checkEarlyEnv() {
 			if c.pass.Pkg.Name() != "main" {
 				return // a different package can load the file before
 			}
-			late := slices.DeleteFunc(slices.Clone(reads), func(read facts.EarlyRead) bool { return read.Source&loads == 0 || read.Source&prepared != 0 })
+			var late, others []facts.EarlyRead
+			for _, read := range reads {
+				if read.Source&loads != 0 && read.Source&prepared == 0 {
+					late = append(late, read)
+				} else {
+					others = append(others, read)
+				}
+			}
 			if len(late) > 0 {
 				c.reportEarlyReads(fn, at, late)
+				reads = others // one finding for each variable, although the program can load the file again
 			}
 		})
 	}
