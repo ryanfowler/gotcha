@@ -67,6 +67,14 @@ func (s *S) GoodHelper() {
 	s.release()
 }
 
+func (s *S) releaseSoon() { s.release() }
+
+func (s *S) GoodTwoHelpers() {
+	s.mu.Lock()
+	defer s.mu.Lock()
+	s.releaseSoon()
+}
+
 func (s *S) GoodOther() {
 	s.mu.Lock()
 	defer s.other.Lock()

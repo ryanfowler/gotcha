@@ -255,6 +255,16 @@ func Good(dir string) error {
 	})
 }
 
+func GoodKind(dir string) error {
+	return filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if _, ok := err.(*fs.PathError); ok {
+			return nil
+		}
+		fmt.Println(info.Name())
+		return nil
+	})
+}
+
 func GoodBoth(dir string) error {
 	return filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
 		if err == nil && !info.IsDir() || info != nil && info.Size() > 0 {

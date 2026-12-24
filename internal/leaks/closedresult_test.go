@@ -159,6 +159,25 @@ func log(name, text string) error {
 	return err
 }
 
+func nameOf(f *os.File) string { return f.Name() }
+
+func forName(name string) (*os.File, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return f, nil
+}
+
+func GoodNameHelper(name string) (string, error) {
+	f, err := forName(name)
+	if err != nil {
+		return "", err
+	}
+	return nameOf(f), nil
+}
+
 func GoodName() (string, error) {
 	f, err := temp()
 	if err != nil {

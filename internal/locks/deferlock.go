@@ -57,12 +57,8 @@ func (ds *deadlockState) heldAtReturn(fi *lockset.FuncInfo, acq *lockset.LockAcq
 		slices.ContainsFunc(fi.Releases, func(rel *lockset.LockRelease) bool { return rel.Key == acq.Key }) {
 		return false
 	}
-	for _, call := range fi.Calls {
-		for _, callee := range call.Callees {
-			if ds.releasesForCaller(callee) {
-				return false
-			}
-		}
+	if ds.callsRelease(fi, make(map[*ssa.Function]bool)) {
+		return false
 	}
 	held := false
 	for _, ret := range fi.Returns {
@@ -74,10 +70,23 @@ func (ds *deadlockState) heldAtReturn(fi *lockset.FuncInfo, acq *lockset.LockAcq
 	return held
 }
 
-// releasesForCaller reports whether fn releases a lock that it does not acquire.
-func (ds *deadlockState) releasesForCaller(fn *ssa.Function) bool {
-	fi := ds.byFunc[fn]
-	return fi != nil && slices.ContainsFunc(fi.Releases, func(rel *lockset.LockRelease) bool {
-		return !slices.ContainsFunc(fi.Acquires, func(acq *lockset.LockAcquire) bool { return acq.Key == rel.Key })
-	})
+// callsRelease reports whether a function that fi calls, directly or through other functions, releases a lock that it
+// does not acquire.
+func (ds *deadlockState) callsRelease(fi *lockset.FuncInfo, seen map[*ssa.Function]bool) bool {
+	for _, call := range fi.Calls {
+		for _, fn := range call.Callees {
+			callee := ds.byFunc[fn]
+			if callee == nil || seen[fn] {
+				continue
+			}
+			seen[fn] = true
+			releases := slices.ContainsFunc(callee.Releases, func(rel *lockset.LockRelease) bool {
+				return !slices.ContainsFunc(callee.Acquires, func(acq *lockset.LockAcquire) bool { return acq.Key == rel.Key })
+			})
+			if releases || ds.callsRelease(callee, seen) {
+				return true
+			}
+		}
+	}
+	return false
 }

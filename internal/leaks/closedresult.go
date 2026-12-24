@@ -206,7 +206,7 @@ func (c *checker) needsOpen(fn *ssa.Function, i int, created bool) bool {
 		}
 		for _, result := range results {
 			for _, use := range usesOfObject(result) {
-				if _, returns := use.(*ssa.Return); !staysCorrect(use) && !(created && returns) {
+				if _, returns := use.(*ssa.Return); !staysCorrect(use, result, 3) && !(created && returns) {
 					return true
 				}
 			}
@@ -215,8 +215,9 @@ func (c *checker) needsOpen(fn *ssa.Function, i int, created bool) bool {
 	return len(uses) == 0 && !created
 }
 
-// staysCorrect reports whether use needs only data that stays correct after Close.
-func staysCorrect(use ssa.Instruction) bool {
+// staysCorrect reports whether use needs only data of the object v that stays correct after Close. It follows v into the
+// functions of the package, with the given number of calls.
+func staysCorrect(use ssa.Instruction, v ssa.Value, calls int) bool {
 	if test, ok := use.(*ssa.BinOp); ok {
 		return test.Op == token.EQL || test.Op == token.NEQ
 	}
@@ -225,5 +226,19 @@ func staysCorrect(use ssa.Instruction) bool {
 		return false
 	}
 	callee := calleeOf(call.Common())
-	return callee != nil && slices.Contains([]string{"Name", "Close", "LocalAddr", "RemoteAddr", "Addr"}, callee.Name())
+	if callee != nil && slices.Contains([]string{"Name", "Close", "LocalAddr", "RemoteAddr", "Addr"}, callee.Name()) {
+		return true
+	}
+	fn := call.Common().StaticCallee()
+	if fn == nil || len(fn.Blocks) == 0 || calls == 0 || fn.Pkg != use.Parent().Pkg {
+		return false
+	}
+	for i, arg := range call.Common().Args {
+		if origin(arg) == origin(v) && slices.ContainsFunc(usesOfObject(fn.Params[i]), func(use ssa.Instruction) bool {
+			return !staysCorrect(use, fn.Params[i], calls-1)
+		}) {
+			return false
+		}
+	}
+	return true
 }

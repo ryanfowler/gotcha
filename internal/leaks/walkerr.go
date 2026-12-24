@@ -73,7 +73,12 @@ func useBeforeCheck(visit *ssa.Function) token.Pos {
 	entry := visit.Blocks[0].Instrs[0]
 	known := slices.Concat(nilCheckEdges(info, false), nilCheckEdges(failure, true))
 	blocked := func(from, to *ssa.BasicBlock) bool { return slices.Contains(known, edge{from, to}) }
-	examined := func(instr ssa.Instruction) bool { return examinesValue(instr, failure) || examinesValue(instr, info) }
+	examined := func(instr ssa.Instruction) bool {
+		if kind, ok := instr.(*ssa.TypeAssert); ok && holds(kind.X, failure) {
+			return true
+		}
+		return examinesValue(instr, failure) || examinesValue(instr, info)
+	}
 	for _, b := range visit.Blocks {
 		for _, instr := range b.Instrs {
 			call, ok := instr.(ssa.CallInstruction)

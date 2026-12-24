@@ -90,8 +90,8 @@ func keepsStart(length ssa.Value, call *ssa.Call) bool {
 			if instr == size || !slices.ContainsFunc(instr.Operands(nil), func(v *ssa.Value) bool { return *v != nil && sameList(*v, list) }) {
 				return false
 			}
-			if other, ok := instr.(*ssa.Call); ok && isBuiltin(&other.Call, "append") {
-				return false // the code adds to the other list
+			if other, ok := instr.(*ssa.Call); ok && (isBuiltin(&other.Call, "append") || isBuiltin(&other.Call, "copy")) {
+				return false // the code adds to the other list, or copies it
 			}
 			_, debug := instr.(*ssa.DebugRef)
 			_, phi := instr.(*ssa.Phi)

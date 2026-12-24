@@ -447,7 +447,7 @@ var Rules = []RuleInfo{
 		"A deferred call runs before the caller gets the result. If it closes the file, the connection, or the body that the function returns, or from which the returned reader reads, the caller gets a closed object, and each operation on it fails. Remove the deferred call, close the object only if the function returns an error, and let the caller close it.", ByDefault},
 	{RuleFreshErrorCompare, ModuleLeaks, SeverityError,
 		"Comparison with a new error",
-		"Each call of errors.New or fmt.Errorf makes an error that is different from all other errors, also from an error with the same text. A comparison of an error with such a new error is thus always false, and the code never handles the case. Declare the error as a package variable, return this variable, and compare with it.", OnRequest},
+		"Each call of errors.New or fmt.Errorf makes an error that is different from all other errors, also from an error with the same text. A comparison with such a new error thus gives the same result for each error, and the code never handles the case. Declare the error as a package variable, return this variable, and compare with it.", OnRequest},
 	{RuleRangeVariableChange, ModuleLeaks, SeverityError,
 		"Change of a range variable without an effect",
 		"A range loop sets its variables again for each iteration. If the code changes such a variable, and does not read it again in the same iteration, the change has no effect. For example, i++ does not skip the next element, and a new value for the element does not change the slice. Use a for loop with a counter, or assign to the element of the slice.", OnRequest},
