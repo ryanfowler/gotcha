@@ -63,7 +63,7 @@ var uselessCounts = []struct {
 	limit  int64
 	effect string
 }{
-	{regexp.MustCompile(`^(strings|bytes)\.SplitN$`), 1, "the result never has more than one element, because the last argument is the largest number of elements, and not of separators"},
+	{regexp.MustCompile(`^(strings|bytes)\.Split(After)?N$`), 1, "the result never has more than one element, because the last argument is the largest number of elements, and not of separators"},
 	{regexp.MustCompile(`^(strings|bytes)\.Replace$`), 0, "the call replaces nothing, because the last argument is the largest number of replacements; use -1 for all"},
 	{regexp.MustCompile(`^\(\*regexp\.Regexp\)\.FindAll\w*$`), 0, "the call finds nothing, because the last argument is the largest number of matches; use -1 for all"},
 }
@@ -82,7 +82,7 @@ func (c *checker) checkUselessCounts() {
 				return
 			}
 			c.emit(fn, report.RuleUselessCount, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
-				calleeOf(&call.Call).Name()+" with a limit of "+limit.Value.String()+" has no effect", useless.effect,
+				calleeOf(&call.Call).Name()+" with a limit of "+limit.Value.String()+" is useless", useless.effect,
 				[]report.Evidence{{Pos: call.Pos(), Label: "the limit is too small here", Kind: report.StepConflict}})
 		}
 	})

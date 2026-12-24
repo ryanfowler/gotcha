@@ -73,8 +73,8 @@ func (c *checker) shellArgument(args []ssa.Value) string {
 		if !shellOperator.MatchString(text) || i == 0 && text != "|" && text != "&&" {
 			continue
 		}
-		// An option such as -F can have the argument "|".
-		if before := c.textStart(args[max(i-1, 0)]); i > 0 && len(before) == 2 && before[0] == '-' {
+		// An option such as -F or --delimiter can have the argument "|".
+		if before := c.textStart(args[max(i-1, 0)]); i > 0 && (strings.HasPrefix(before, "--") || len(before) == 2 && before[0] == '-') {
 			continue
 		}
 		if strings.Contains(text, ">") {
@@ -91,47 +91,61 @@ func (c *checker) shellArgument(args []ssa.Value) string {
 // textStart returns the constant start of a text, also of a path that filepath.Join makes, and of the default value of a
 // flag. It returns "" if the start is not constant.
 func (c *checker) textStart(v ssa.Value) string {
-	v = engine.Origin(v)
-	if text, ok := stringConst(v); ok {
-		return text
-	}
-	switch x := v.(type) {
-	case *ssa.BinOp:
-		if x.Op == token.ADD {
-			return c.textStart(x.X)
+	end := "" // of the first element of a path
+	for range engine.MaxSteps {
+		v = engine.Origin(v)
+		if text, ok := stringConst(v); ok {
+			return text + end
 		}
-	case *ssa.UnOp:
-		if made := c.flagOf(x); made != nil && len(made.Call.Args) > 1 && !c.setsFlag(x.Parent(), made) {
-			text, _ := stringConst(made.Call.Args[1])
-			return text
-		}
-	case *ssa.Call:
-		callee := calleeOf(&x.Call)
-		if callee == nil {
-			return ""
-		}
-		switch callee.FullName() {
-		case "path.Join", "path/filepath.Join":
-			if args := argsOf(&x.Call); len(args) > 1 {
-				return c.textStart(args[0]) + "/"
+		switch x := v.(type) {
+		case *ssa.BinOp:
+			if x.Op != token.ADD {
+				return ""
 			}
-		case "path/filepath.Clean", "path/filepath.Dir", "path/filepath.FromSlash", "strings.TrimSpace":
-			return c.textStart(x.Call.Args[0])
-		case "fmt.Sprintf":
-			text, _ := stringConst(x.Call.Args[0])
-			return text
+			v = x.X
+		case *ssa.UnOp:
+			made := c.flagOf(x)
+			if made == nil || len(made.Call.Args) < 2 || c.changesFlag(made) {
+				return ""
+			}
+			v = made.Call.Args[1]
+		case *ssa.Call:
+			callee := calleeOf(&x.Call)
+			if callee == nil {
+				return ""
+			}
+			switch callee.FullName() {
+			case "path.Join", "path/filepath.Join":
+				args := argsOf(&x.Call)
+				if len(args) < 2 {
+					return ""
+				}
+				v, end = args[0], "/"
+			case "path/filepath.Clean", "path/filepath.Dir", "path/filepath.FromSlash", "strings.TrimSpace", "fmt.Sprintf":
+				v = x.Call.Args[0]
+			default:
+				return ""
+			}
+		default:
+			return ""
 		}
 	}
 	return ""
 }
 
-// setsFlag reports whether fn gives the flag a different value, for example a path with the home directory.
-func (c *checker) setsFlag(fn *ssa.Function, flag *ssa.Call) bool {
-	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
-		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
-			store, ok := instr.(*ssa.Store)
-			return ok && c.flagBehind(store.Addr) == flag
-		})
+// changesFlag reports whether the package can give the flag a different value, for example a path with the home directory.
+func (c *checker) changesFlag(flag *ssa.Call) bool {
+	changes := func(instr ssa.Instruction) bool {
+		switch x := instr.(type) {
+		case *ssa.Store:
+			return c.flagBehind(x.Addr) == flag
+		case ssa.CallInstruction:
+			return slices.ContainsFunc(x.Common().Args, func(arg ssa.Value) bool { return c.flagBehind(arg) == flag })
+		}
+		return false
+	}
+	return slices.ContainsFunc(c.prog.Funcs, func(fn *ssa.Function) bool {
+		return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool { return slices.ContainsFunc(b.Instrs, changes) })
 	})
 }
 

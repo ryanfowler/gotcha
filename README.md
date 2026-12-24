@@ -212,7 +212,7 @@ packages.
 | `sql-count` (opt-in) | `leaks` | A constant SQL statement whose number of values is wrong: a call with more or fewer arguments than placeholders, an `INSERT` with more or fewer values than columns, or a `Scan` with more or fewer variables than the `SELECT` has columns. The call always fails |
 | `shell-syntax` (opt-in) | `leaks` | A path such as `~/.config` or `$HOME/data` in a call such as `os.Open`, or an argument such as `\|` or `2>&1` for `exec.Command`. Only a shell understands these texts, and no shell reads them here |
 | `joined-url` (opt-in) | `leaks` | A URL as the first argument of `path.Join` or `filepath.Join`, as in `path.Join("https://example.com", name)`. The result is `https:/example.com/name`, which has no host. Use `url.JoinPath` |
-| `useless-count` (opt-in) | `leaks` | A limit for which the call does nothing, as in `strings.SplitN(line, "=", 1)`, which always gives one element, or `strings.Replace(text, "a", "b", 0)`, which replaces nothing |
+| `useless-count` (opt-in) | `leaks` | A limit for which the call does nothing, as in `strings.SplitN(line, "=", 1)`, which always gives one element, or `strings.Replace(text, "a", "b", 0)`, which replaces nothing. Also `FindAll` of a regular expression with 0 |
 | `outside-transaction` | `leaks` | A write through the database while a transaction of the same database is open. The write stays after a rollback, and it can wait forever for a lock or a connection. The rule knows `database/sql`, sqlx, pgx, and gorm |
 | `defer-in-loop` | `leaks` | A `defer` statement inside an unbounded loop (`for {}`, `for range ch`, `for rows.Next()`, `for sc.Scan()`, or `for ctx.Err() == nil`) that accumulates deferred calls |
 

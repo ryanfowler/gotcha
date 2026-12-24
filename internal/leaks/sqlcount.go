@@ -133,21 +133,25 @@ func scansRow(args []ssa.Value) bool {
 type sqlStatement string
 
 var (
-	sqlLiteral   = regexp.MustCompile("(?s)--[^\n]*|/\\*.*?\\*/|'(?:[^'\\\\]|''|\\\\.)*'|\"[^\"]*\"|`[^`]*`|\\[[A-Za-z_ ]+\\]")
-	numbered     = regexp.MustCompile(`\$(\d+)`)
-	named        = regexp.MustCompile(`(^|[^:\w])[:@][A-Za-z_]|\$[A-Za-z_]|\?\d|@p\d`)
-	jsonOperator = regexp.MustCompile(`\?[?|&]|\?\s*~`) // for example: tags ? 'name'
-	insertStart  = regexp.MustCompile(`(?i)^\s*(?:INSERT|REPLACE)(?:\s+(?:OR\s+\w+|IGNORE))?\s+INTO\s+[\w.]+\s*\(([^()]*)\)\s*VALUES?\s*\(`)
-	selectStart  = regexp.MustCompile(`(?i)^\s*SELECT\s+(?:DISTINCT\s+|ALL\s+)?`)
-	returning    = regexp.MustCompile(`(?i)\sRETURNING\s+`)
-	distinctFrom = regexp.MustCompile(`(?i)\bDISTINCT\s+FROM\b`)
-	wordFrom     = regexp.MustCompile(`(?i)^\sFROM\b`)
+	sqlLiteral = regexp.MustCompile("(?s)--[^\n]*|/\\*.*?\\*/|'(?:[^'\\\\]|''|\\\\.)*'|\"[^\"]*\"|`[^`]*`|\\[[A-Za-z_ ]+\\]")
+	numbered   = regexp.MustCompile(`\$(\d+)`)
+	named      = regexp.MustCompile(`(^|[^:\w])[:@]\w|\$[A-Za-z_]|\?\d`)
+	// mark matches a question mark that is a placeholder. After a value, it is an operator, as in tags ? 'name' of
+	// PostgreSQL.
+	mark          = regexp.MustCompile(`(?i)([(,=<>+*/|%!-]|\b(and|between|by|case|else|from|glob|ilike|in|interval|is|like|limit|match|not|offset|or|regexp|returning|select|set|then|to|top|values?|when|where))\s*\?`)
+	insertStart   = regexp.MustCompile(`(?i)^\s*(?:INSERT|REPLACE)(?:\s+(?:OR\s+\w+|IGNORE))?\s+INTO\s+[\w.]+\s*\(([^()]*)\)\s*VALUES?\s*\(`)
+	selectStart   = regexp.MustCompile(`(?i)^\s*SELECT\s+(?:DISTINCT\s+|ALL\s+)?`)
+	returning     = regexp.MustCompile(`(?i)\sRETURNING\s+`)
+	bodyQuote     = regexp.MustCompile(`\$\w*\$`)
+	distinctFrom  = regexp.MustCompile(`(?i)\bDISTINCT\s+FROM\b`)
+	intoVariables = regexp.MustCompile(`(?i)\sRETURNING\s.*\sINTO\s`)
+	wordFrom      = regexp.MustCompile(`(?i)^\sFROM\b`)
 )
 
 // parseStatement returns the statement of a text. ok is false if the text has more than one statement, or a part that is
-// not known, such as the body of a function.
+// not known, such as the body of a function, a template, or a comment of MySQL.
 func parseStatement(text string) (statement sqlStatement, ok bool) {
-	if strings.Contains(text, "$$") || strings.Contains(text, "{{") || strings.Contains(text, "%s") {
+	if bodyQuote.MatchString(text) || strings.Contains(text, "%s") {
 		return "", false
 	}
 	text = sqlLiteral.ReplaceAllStringFunc(text, func(part string) string {
@@ -160,13 +164,13 @@ func parseStatement(text string) (statement sqlStatement, ok bool) {
 		return "x"
 	})
 	text = strings.TrimRight(text, "; \t\r\n")
-	return sqlStatement(text), !strings.ContainsAny(text, ";'\"`")
+	return sqlStatement(text), !strings.ContainsAny(text, ";'\"`#{")
 }
 
 // placeholders returns the number of arguments that the statement needs.
 func (s sqlStatement) placeholders() (n int, ok bool) {
 	text := string(s)
-	if named.MatchString(text) || jsonOperator.MatchString(text) {
+	if named.MatchString(text) {
 		return 0, false
 	}
 	for _, m := range numbered.FindAllStringSubmatch(text, -1) {
@@ -180,7 +184,7 @@ func (s sqlStatement) placeholders() (n int, ok bool) {
 	if n > 0 {
 		return n, marks == 0
 	}
-	return marks, true
+	return marks, len(mark.FindAllString(text, -1)) == marks
 }
 
 // insertCounts returns the number of columns that an INSERT statement names, and the number of values in its first row.
@@ -196,7 +200,7 @@ func (s sqlStatement) insertCounts() (columns, values int, ok bool) {
 // columns returns the number of columns of the result.
 func (s sqlStatement) columns() (n int, ok bool) {
 	text := string(s)
-	if distinctFrom.MatchString(text) {
+	if distinctFrom.MatchString(text) || intoVariables.MatchString(text) {
 		return 0, false
 	}
 	if start := selectStart.FindString(text); start != "" {

@@ -533,6 +533,14 @@ func Good(db *sql.DB, name string, age int, args []any) {
 	db.Exec("INSERT INTO `+"`users`"+` (\"name\", at, f) VALUES (?, now(), max(1, 2)) -- why?", name)
 	db.Exec("UPDATE users SET name = '?' WHERE age = :age", sql.Named("age", age))
 	db.Exec("UPDATE users SET name = @p1", name)
+	db.Exec("INSERT INTO users (name, age) VALUES (:1, :2)", name, age)
+	db.Query("SELECT 1 FROM users WHERE tags ? col")
+	db.Query("SELECT 1 FROM shapes WHERE a ?# b")
+	db.Query("SELECT id FROM users # why?\nWHERE name = ?", name)
+	db.Query("SELECT a ? 1 : 0 FROM t")
+	db.Exec("INSERT INTO docs (body, title) VALUES ($body$a, b$body$, 't')")
+	db.QueryRow("INSERT INTO users (name) VALUES ($1) RETURNING name, age INTO $2, $3", name, age, name).Scan(&name, &age)
+	db.Exec("UPDATE users SET age = age - ? WHERE name LIKE ? LIMIT ?", age, name, age)
 	db.Query("SELECT 1 FROM users WHERE tags ? 'admin' AND age = $1::int", age)
 	db.Query("SELECT 1 FROM users WHERE tags ? 'admin'")
 	db.Exec("DELETE FROM a WHERE id = ?; DELETE FROM b WHERE id = ?", age, age)
@@ -575,13 +583,24 @@ func Good(name string) {
 	exec.Command("cut", "-d", "|", "first").Run()
 	exec.Command("ssh", name, "ls", "~/", "|", "wc").Run()
 	exec.Command("expr", "1", ">", "2").Run()
+	exec.Command("paste", "--delimiters", "|", "first").Run()
 }
 
-func GoodExpanded(home string) {
-	if *config == "~/.app.json" {
-		*config = home + "/.app.json"
+var other = flag.String("other", "~/.other.json", "the settings")
+
+func expand(home string) {
+	if *other == "~/.other.json" {
+		*other = home + "/.other.json"
 	}
-	os.ReadFile(*config)
+}
+
+func GoodExpanded() { os.ReadFile(*other) }
+
+// GoodLoop makes a text from itself.
+func GoodLoop(name string) {
+	var path string
+	func() { path = path + name }()
+	os.ReadFile(path)
 }
 `)
 }
