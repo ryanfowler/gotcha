@@ -22,10 +22,16 @@ var ContextAnalyzer = &analysis.Analyzer{
 	Doc:        "finds the functions that fail if their context already ended",
 	Requires:   []*analysis.Analyzer{engine.Analyzer},
 	FactTypes:  []analysis.Fact{new(facts.NeedsContext), new(facts.IgnoresContext)},
-	ResultType: reflect.TypeFor[contextNeeds](),
+	ResultType: reflect.TypeFor[*contextNeeds](),
 	Run: func(pass *analysis.Pass) (any, error) {
 		prog := pass.ResultOf[engine.Analyzer].(*engine.Program)
-		n := contextNeeds{pass, prog.SSA.Pkg.Prog, map[*ssa.Function]bool{}, map[*ssa.Function]bool{}, map[*types.Func][]*types.Func{}}
+		n := &contextNeeds{
+			pass:     pass,
+			prog:     prog.SSA.Pkg.Prog,
+			known:    map[*ssa.Function]bool{},
+			ignoring: map[*ssa.Function]bool{},
+			methods:  map[*types.Func][]*types.Func{},
+		}
 		n.find(prog.Funcs, n.known, n.givesContext, func() analysis.Fact { return new(facts.NeedsContext) })
 		n.find(prog.Funcs, n.ignoring, n.usesOnlyValues, func() analysis.Fact { return new(facts.IgnoresContext) })
 		n.exportInterfaces()
@@ -39,12 +45,20 @@ type contextNeeds struct {
 	prog            *ssa.Program
 	known, ignoring map[*ssa.Function]bool        // the functions of this package that need, or ignore, the context
 	methods         map[*types.Func][]*types.Func // the results of implementations
+	types           []concreteType                // the result of concreteTypes; nil before the first call
+}
+
+// concreteType is a named type that is not an interface.
+type concreteType struct {
+	name    string
+	typ     types.Type
+	pointer *types.Pointer // the pointer to typ, whose method set has all the methods
 }
 
 // find adds the functions for which test is true to set, and exports a fact for each. The result for
 // a function can depend on a function that comes later. Thus the search continues until it finds no
 // new function.
-func (n contextNeeds) find(funcs []*ssa.Function, set map[*ssa.Function]bool, test func(*ssa.Function) bool, fact func() analysis.Fact) {
+func (n *contextNeeds) find(funcs []*ssa.Function, set map[*ssa.Function]bool, test func(*ssa.Function) bool, fact func() analysis.Fact) {
 	for found := true; found; {
 		found = false
 		for _, fn := range funcs {
@@ -61,7 +75,7 @@ func (n contextNeeds) find(funcs []*ssa.Function, set map[*ssa.Function]bool, te
 
 // exportInterfaces exports the facts for the methods of the interfaces of this package. The types that
 // implement them are often not exported, so other packages cannot find them.
-func (n contextNeeds) exportInterfaces() {
+func (n *contextNeeds) exportInterfaces() {
 	scope := n.pass.Pkg.Scope()
 	for _, name := range scope.Names() {
 		kind, ok := scope.Lookup(name).(*types.TypeName)
@@ -107,7 +121,7 @@ var receives = regexp.MustCompile(`(?i)^(next|recv|receive)`)
 // same module tells this, also for an interface that it implements. For other interfaces and
 // modules, the names tell this: such code often gives the context to other goroutines or keeps it
 // in objects.
-func (n contextNeeds) call(call *ssa.CallCommon) bool {
+func (n *contextNeeds) call(call *ssa.CallCommon) bool {
 	results := call.Signature().Results()
 	if contextArg(call) == nil || results.Len() == 0 || !isError(results.At(results.Len()-1).Type()) {
 		return false
@@ -141,16 +155,16 @@ func (n contextNeeds) call(call *ssa.CallCommon) bool {
 }
 
 // needs reports whether the code of fn, a function of the module, needs its context.
-func (n contextNeeds) needs(fn *types.Func) bool {
+func (n *contextNeeds) needs(fn *types.Func) bool {
 	return n.has(fn, n.known, new(facts.NeedsContext))
 }
 
 // ignores reports whether the code of fn shows that the end of its context has no effect.
-func (n contextNeeds) ignores(fn *types.Func) bool {
+func (n *contextNeeds) ignores(fn *types.Func) bool {
 	return n.has(fn, n.ignoring, new(facts.IgnoresContext))
 }
 
-func (n contextNeeds) has(fn *types.Func, set map[*ssa.Function]bool, fact analysis.Fact) bool {
+func (n *contextNeeds) has(fn *types.Func, set map[*ssa.Function]bool, fact analysis.Fact) bool {
 	fn = fn.Origin()
 	if fn.Pkg() == n.pass.Pkg {
 		return set[n.prog.FuncValue(fn)]
@@ -160,7 +174,7 @@ func (n contextNeeds) has(fn *types.Func, set map[*ssa.Function]bool, fact analy
 
 // usesOnlyValues reports whether fn uses its context only to read values, or gives it only to
 // functions that also do this.
-func (n contextNeeds) usesOnlyValues(fn *ssa.Function) bool {
+func (n *contextNeeds) usesOnlyValues(fn *ssa.Function) bool {
 	found := false
 	for _, param := range fn.Params {
 		if !isContext(param.Type()) {
@@ -196,7 +210,7 @@ var standIn = regexp.MustCompile(`(?i)noop|nop|mock|fake|stub|mem|test|dummy|nul
 
 // implementations returns the methods that a call of the interface method can run, from the types of
 // this package and of the packages of the module that it imports. It ignores stand-ins.
-func (n contextNeeds) implementations(method *types.Func) []*types.Func {
+func (n *contextNeeds) implementations(method *types.Func) []*types.Func {
 	if known, ok := n.methods[method]; ok {
 		return known
 	}
@@ -206,27 +220,44 @@ func (n contextNeeds) implementations(method *types.Func) []*types.Func {
 		return nil
 	}
 	var out []*types.Func
-	for _, pkg := range append([]*types.Package{n.pass.Pkg}, n.pass.Pkg.Imports()...) {
-		if !n.inModule(pkg) {
+	for _, kind := range n.concreteTypes() {
+		// Few types implement the interface, so the slow match of the name comes last.
+		if !types.Implements(kind.pointer, iface) || standIn.MatchString(kind.name) {
 			continue
 		}
-		for _, name := range pkg.Scope().Names() {
-			kind, ok := pkg.Scope().Lookup(name).(*types.TypeName)
-			if !ok || types.IsInterface(kind.Type()) || standIn.MatchString(name) || !types.Implements(types.NewPointer(kind.Type()), iface) {
-				continue
-			}
-			obj, _, _ := types.LookupFieldOrMethod(kind.Type(), true, method.Pkg(), method.Name())
-			if fn, ok := obj.(*types.Func); ok && !types.IsInterface(fn.Signature().Recv().Type()) {
-				out = append(out, fn)
-			}
+		obj, _, _ := types.LookupFieldOrMethod(kind.typ, true, method.Pkg(), method.Name())
+		if fn, ok := obj.(*types.Func); ok && !types.IsInterface(fn.Signature().Recv().Type()) {
+			out = append(out, fn)
 		}
 	}
 	n.methods[method] = out
 	return out
 }
 
+// concreteTypes returns the types of this package and of the packages of the module that it imports,
+// without the interfaces. A package can ask for the implementations of many methods, so the
+// types are collected only once.
+func (n *contextNeeds) concreteTypes() []concreteType {
+	if n.types != nil {
+		return n.types
+	}
+	n.types = []concreteType{}
+	for _, pkg := range append([]*types.Package{n.pass.Pkg}, n.pass.Pkg.Imports()...) {
+		if !n.inModule(pkg) {
+			continue
+		}
+		scope := pkg.Scope()
+		for _, name := range scope.Names() {
+			if kind, ok := scope.Lookup(name).(*types.TypeName); ok && !types.IsInterface(kind.Type()) {
+				n.types = append(n.types, concreteType{name, kind.Type(), types.NewPointer(kind.Type())})
+			}
+		}
+	}
+	return n.types
+}
+
 // inModule reports whether pkg is in the module of the package that the pass analyzes.
-func (n contextNeeds) inModule(pkg *types.Package) bool {
+func (n *contextNeeds) inModule(pkg *types.Package) bool {
 	module := n.pass.Module
 	return pkg == n.pass.Pkg || module != nil && module.Path != "" && (pkg.Path() == module.Path || strings.HasPrefix(pkg.Path(), module.Path+"/"))
 }
@@ -234,7 +265,7 @@ func (n contextNeeds) inModule(pkg *types.Package) bool {
 // givesContext reports whether fn gives its context to a call that needs it. A function that only
 // waits for the end of the context is not sufficient: the caller can use it to wait for a
 // goroutine for a short time after the end.
-func (n contextNeeds) givesContext(fn *ssa.Function) bool {
+func (n *contextNeeds) givesContext(fn *ssa.Function) bool {
 	isParameter := func(v ssa.Value) bool {
 		param, ok := v.(*ssa.Parameter)
 		return ok && param.Parent() == fn
