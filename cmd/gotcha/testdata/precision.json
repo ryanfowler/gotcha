@@ -292,6 +292,13 @@
         "symbol": "AllowedLogLevels",
         "code": "copy(c, allowedLogLevels)",
         "why": "AllowedLogLevels copies the levels to a nil slice, so it returns nil. No code of the repository calls it now."
+      },
+      {
+        "rule": "unhashed-data",
+        "file": "agent/structs/acl_templated_policy.go",
+        "symbol": "(*ACLTemplatedPolicy).SyntheticPolicy",
+        "code": "hashID := fmt.Sprintf(\"%x\", hasher.Sum([]byte(rules)))",
+        "why": "No code writes the rules to the hash. The ID and the name of the synthetic policy are thus the complete text of the rules in hexadecimal form, and then the hash of no data."
       }
     ]
   },

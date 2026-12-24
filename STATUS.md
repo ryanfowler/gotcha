@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 300 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 301 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -37,7 +37,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 300 |
+| Default findings in the reviewed projects | 301 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -988,7 +988,7 @@ Forty-seven more rules now also run by default:
   result is the data and then the hash of nothing. In a code search of 435 files, the rule has 105 findings in 58
   projects, and all are real defects. For example, faroe keeps a secret as plain text, and the function
   `sha256DiffSuppress` of the Google provider for terraform never finds two equal values. The reviewed projects have
-  no finding.
+  1 real defect: the ID of a synthetic policy of consul contains the complete text of its rules.
 - `copy-to-empty`: code copies to a slice without elements, so it copies nothing. The rule has 22 real defects in 18
   projects, for example in gluon, go-sensor, flogo, and consul: `AllowedLogLevels` always returns nil. 5 more findings
   are in examples and tests that show this mistake. The first version also reported 2 loops that append all elements
