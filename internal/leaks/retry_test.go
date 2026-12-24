@@ -1,0 +1,313 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+func TestFailedRetry(t *testing.T) {
+	runRule(t, report.RuleFailedRetry, `package p
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net/http"
+	"os/exec"
+	"strings"
+	"time"
+)
+
+func BadCommand(ctx context.Context) (err error) {
+	cmd := exec.CommandContext(ctx, "ls")
+	for range 3 {
+		if err = cmd.Run(); err == nil { // want "an exec.Cmd can start only one time"
+			return nil
+		}
+		time.Sleep(time.Second)
+	}
+	return err
+}
+
+func BadSecond() ([]byte, error) {
+	cmd := exec.Command("ls")
+	if err := cmd.Run(); err != nil {
+		return nil, err
+	}
+	return cmd.Output() // want "each later try fails"
+}
+
+func GoodCommand(ctx context.Context) (err error) {
+	for range 3 {
+		cmd := exec.CommandContext(ctx, "ls")
+		if err = cmd.Run(); err == nil {
+			return nil
+		}
+	}
+	return err
+}
+
+func GoodStart() (err error) {
+	cmd := exec.Command("ls")
+	for range 3 {
+		if err = cmd.Start(); err != nil {
+			time.Sleep(time.Second) // the file was busy
+			continue
+		}
+		return cmd.Wait()
+	}
+	return err
+}
+
+func GoodBranches(quiet bool) error {
+	cmd := exec.Command("ls")
+	if quiet {
+		return cmd.Run()
+	}
+	_, err := cmd.CombinedOutput()
+	return err
+}
+
+func BadRequest(c *http.Client, data []byte) (resp *http.Response, err error) {
+	req, err := http.NewRequest("POST", "http://x", bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("A", "b")
+	for range 3 {
+		resp, err = c.Do(req) // want "each later try sends no body and fails"
+		if err == nil && resp.StatusCode < 500 {
+			return resp, nil
+		}
+	}
+	return nil, err
+}
+
+func GoodGet(c *http.Client) (resp *http.Response, err error) {
+	req, err := http.NewRequest("GET", "http://x", nil)
+	if err != nil {
+		return nil, err
+	}
+	for range 3 {
+		if resp, err = c.Do(req); err == nil {
+			return resp, nil
+		}
+	}
+	return nil, err
+}
+
+func GoodNewBody(c *http.Client, data []byte) (resp *http.Response, err error) {
+	req, err := http.NewRequest("POST", "http://x", bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	for range 3 {
+		req.Body = io.NopCloser(bytes.NewReader(data))
+		if resp, err = c.Do(req); err == nil {
+			return resp, nil
+		}
+	}
+	return nil, err
+}
+
+func rewind(req *http.Request) {
+	if req.GetBody != nil {
+		req.Body, _ = req.GetBody()
+	}
+}
+
+func GoodRewind(c *http.Client, data []byte) (resp *http.Response, err error) {
+	req, err := http.NewRequest("POST", "http://x", bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	for range 3 {
+		if resp, err = c.Do(req); err == nil {
+			return resp, nil
+		}
+		rewind(req)
+	}
+	return nil, err
+}
+
+func GoodSeek(c *http.Client, data string) (resp *http.Response, err error) {
+	body := strings.NewReader(data)
+	req, err := http.NewRequest("POST", "http://x", body)
+	if err != nil {
+		return nil, err
+	}
+	for range 3 {
+		if resp, err = c.Do(req); err == nil {
+			return resp, nil
+		}
+		body.Seek(0, io.SeekStart)
+	}
+	return nil, err
+}
+
+func retry(n int, f func() error) (err error) {
+	for range n {
+		if err = f(); err == nil {
+			return nil
+		}
+	}
+	return err
+}
+
+func once(f func() error) error { return f() }
+
+func BadLiteral(c *http.Client, data string) error {
+	req, err := http.NewRequest("POST", "http://x", strings.NewReader(data))
+	if err != nil {
+		return err
+	}
+	return retry(3, func() error {
+		resp, err := c.Do(req) // want "each later try sends no body"
+		if err != nil {
+			return err
+		}
+		return resp.Body.Close()
+	})
+}
+
+func GoodLiteral(c *http.Client, data string) error {
+	req, err := http.NewRequest("POST", "http://x", strings.NewReader(data))
+	if err != nil {
+		return err
+	}
+	return once(func() error {
+		resp, err := c.Do(req)
+		if err != nil {
+			return err
+		}
+		return resp.Body.Close()
+	})
+}
+`)
+}
+
+func TestUncheckedWalkError(t *testing.T) {
+	runRule(t, report.RuleUncheckedWalkError, `package p
+
+import (
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+)
+
+func Bad(dir string) error {
+	return filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if info.IsDir() { // want "Walk gives an error and no file information if it cannot examine a file"
+			return nil
+		}
+		return err
+	})
+}
+
+func visit(path string, d fs.DirEntry, _ error) error {
+	if filepath.Ext(path) != ".go" {
+		return nil
+	}
+	fmt.Println(d.Name()) // want "WalkDir gives an error"
+	return nil
+}
+
+func BadNamed(dir string) error { return filepath.WalkDir(dir, visit) }
+
+func BadLate(dir string) (names []string) {
+	filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if !info.IsDir() && err == nil { // want "return the error before"
+			names = append(names, path)
+		}
+		return nil
+	})
+	return names
+}
+
+func Good(dir string) error {
+	return filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
+			return nil
+		}
+		return nil
+	})
+}
+
+func GoodBoth(dir string) error {
+	return filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if err == nil && !info.IsDir() || info != nil && info.Size() > 0 {
+			fmt.Println(path)
+		}
+		return nil
+	})
+}
+
+func GoodExamined(dir string) error {
+	if _, err := os.Stat(dir); err != nil {
+		return err
+	}
+	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		fmt.Println(d.Name())
+		return nil
+	})
+}
+
+func GoodHere() error {
+	return filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
+		fmt.Println(d.Name())
+		return nil
+	})
+}
+`)
+}
+
+func TestNilMapWrite(t *testing.T) {
+	runRule(t, report.RuleNilMapWrite, `package p
+
+import "encoding/json"
+
+type item struct{ ID string }
+
+type cache struct {
+	items map[string]item // never made
+	names map[string]bool
+	lazy  map[string]int
+	data  map[string]int
+	Open  map[string]int
+	hook  map[string]int // only for tests
+}
+
+var (
+	registry map[string]item
+	known    = map[string]item{}
+)
+
+func newCache() *cache { return &cache{names: map[string]bool{}} }
+
+func (c *cache) add(i item) {
+	c.items[i.ID] = i // want "no code makes the map items, so it is nil and this write panics"
+	c.names[i.ID] = true
+	if c.lazy == nil {
+		c.lazy = make(map[string]int)
+	}
+	c.lazy[i.ID]++
+	c.data[i.ID]++
+	c.Open[i.ID]++
+	if c.hook != nil {
+		c.hook[i.ID]++
+	}
+}
+
+func (c *cache) load(b []byte) error { return json.Unmarshal(b, &c.data) }
+
+func register(i item) {
+	registry[i.ID] = i // want "no code makes the map registry"
+	known[i.ID] = i
+}
+`)
+}

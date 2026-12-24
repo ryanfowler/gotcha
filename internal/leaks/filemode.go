@@ -3,8 +3,10 @@ package leaks
 import (
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
+	"os"
 	"regexp"
 
 	"golang.org/x/tools/go/ssa"
@@ -32,6 +34,8 @@ func (c *checker) checkFileModes() {
 			switch x := n.(type) {
 			case *ast.FuncLit:
 				return x == syntax // the literal is a different function
+			case *ast.CallExpr:
+				return !c.opensExisting(x)
 			case *ast.BasicLit:
 				if x.Kind == token.INT && decimalMode.MatchString(x.Value) && !correctModes[x.Value] && isFileMode(c.pass.TypesInfo.TypeOf(x)) {
 					c.reportFileMode(fn, x)
@@ -40,6 +44,20 @@ func (c *checker) checkFileModes() {
 			return true
 		})
 	}
+}
+
+// opensExisting reports whether call opens a file and never makes one, so the file mode has no effect.
+func (c *checker) opensExisting(call *ast.CallExpr) bool {
+	callee, ok := c.objectOf(call.Fun).(*types.Func)
+	if !ok || callee.FullName() != "os.OpenFile" {
+		return false
+	}
+	flags := c.pass.TypesInfo.Types[call.Args[1]].Value
+	if flags == nil {
+		return false
+	}
+	value, _ := constant.Int64Val(flags)
+	return value&int64(os.O_CREATE) == 0
 }
 
 func isFileMode(t types.Type) bool {

@@ -188,10 +188,16 @@ packages.
 | `command-with-arguments` (opt-in) | `leaks` | A command whose name contains the arguments, as in `exec.Command("git status")`. There is no program with this name, so the command always fails. Use `exec.Command("git", "status")` |
 | `always-true-check` (opt-in) | `leaks` | A condition that is always true or false, as in `err != io.EOF \|\| err != io.ErrUnexpectedEOF`. The operator is probably wrong |
 | `inverted-guard` (opt-in) | `leaks` | A condition that uses a value only if it is nil or empty, and then panics, as in `user == nil && user.Name == ""` or `len(args) > 0 \|\| args[0] == "-h"` |
-| `index-past-check` (opt-in) | `leaks` | A constant index that is too large for the length that the code examined, as in `if len(args) < 2 { return }` and then `args[2]`. The code panics for the shortest list that passes the check |
+| `index-past-check` | `leaks` | A constant index that is too large for the length that the code examined, as in `if len(args) < 2 { return }` and then `args[2]`. The code panics for the shortest list that passes the check |
 | `unchecked-search` (opt-in) | `leaks` | A slice expression with the unexamined result of `strings.Index` or a similar function in a text from outside of the program, such as a header, as in `s[:strings.Index(s, ":")]`. The search gives -1 if it finds nothing, and the code then panics |
 | `duration-product` (opt-in) | `leaks` | A duration that already has a unit, and that the code multiplies by a unit, as in `time.Since(start) * time.Second`. The result is much too large |
 | `wrapped-error-test` (opt-in) | `leaks` | A test with `os.IsNotExist`, `==`, or a type assertion for an error from a function that always puts its errors inside a new one with `fmt.Errorf` or `errors.Wrap`. The test never succeeds; use `errors.Is` or `errors.As` |
+| `nil-result-use` (opt-in) | `leaks` | A use of a result that can be nil although there is no error |
+| `failed-retry` (opt-in) | `leaks` | A retry that uses a command or a request again, although it works only one time |
+| `unchecked-walk-error` (opt-in) | `leaks` | A function for `filepath.Walk` that uses the file information before it examines the error |
+| `nil-map-write` (opt-in) | `leaks` | A write to a map that no code makes |
+| `unreleased-slot` (opt-in) | `leaks` | A return path that keeps the slot of a semaphore |
+| `stuck-flag` (opt-in) | `leaks` | A return after a failure that does not clear the flag of an operation |
 | `outside-transaction` | `leaks` | A write through the database while a transaction of the same database is open. The write stays after a rollback, and it can wait forever for a lock or a connection. The rule knows `database/sql`, sqlx, pgx, and gorm |
 | `defer-in-loop` | `leaks` | A `defer` statement inside an unbounded loop (`for {}`, `for range ch`, `for rows.Next()`, `for sc.Scan()`, or `for ctx.Err() == nil`) that accumulates deferred calls |
 

@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 271 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 272 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -19,7 +19,8 @@ code near zero.
   `use-after-cancel`, `request-use-after-return`, `wait-with-lock`, `nil-error-use`, `use-after-error`,
   `missing-truncate`, `outside-transaction`, `spin-after-done`, `unflushed-writer`, `drained-reader`,
   `lost-deferred-error`, `overwritten-element`, `ended-context`, `deferred-nil-error`, `lost-field-write`, `trim-cutset`,
-  `unitless-duration`, `lost-result`, `time-layout`, `random-misses-last`, `swapped-error-target`, and `removal-in-loop` also run by default. The other
+  `unitless-duration`, `lost-result`, `time-layout`, `random-misses-last`, `swapped-error-target`, `removal-in-loop`,
+  and `index-past-check` also run by default. The other
   opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
@@ -33,7 +34,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 271 |
+| Default findings in the reviewed projects | 272 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -144,7 +145,8 @@ Each cause got a correction:
   starter called `Add` (crush, esbuild, fscan).
 
 `atomic-align-32` gave 99 findings, and 67 of them were in gh-ost for 14 fields. The rule
-now gives one finding for each field.
+now gives one finding for each struct, because the layout of the struct is the defect. The
+finding names the other fields.
 
 A third first run, with the version after those corrections, used 120 other projects. The
 analysis gave a report for 116 of them:
@@ -759,7 +761,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Thirty-three more rules now also run by default:
+Thirty-four more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -898,6 +900,13 @@ Thirty-three more rules now also run by default:
   are `sortImports` of golang.org/x/tools, convox, rack, and moby: for a plugin with two mounts below `/dev/`, the
   loop can keep a mount twice, or panic. The first version also reported a loop that looks for one fixed name
   (excelize, tiup). This pattern got a correction.
+- `index-past-check`: a constant index is not less than the length that the code examined, as in `args[2]` after
+  `if len(args) < 2 { return }`, or an index can be equal to the length. The rule has 49 reviewed findings from 23
+  projects of the first runs, a code search, and the local corpus, and all are real defects. Most of them are the check
+  `if i > len(list) { return }` before `list[i]`, for example in gosnowflake, qri-io/jsonschema, dedis/onet, and
+  powerpipe. The reviewed projects have 1, in a test helper of pebble. The first version also reported groups of a
+  regular expression, lists that a loop shortens, and checks that exclude one length at a time. These patterns got a
+  correction.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
   search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
@@ -1059,12 +1068,22 @@ These rules of this work are opt-in:
 - `decimal-file-mode`: code gives a decimal number as a file mode, as in `os.WriteFile(name, data, 644)`. On
   candidates of a code search, the rule has 16 findings in 15 projects, and 2 more in the twentieth first run (TeamsACS). All are real
   defects. It needs more findings before it can become a default.
-- `index-past-check`: a constant index is not less than the length that the code examined, as in `args[2]` after
-  `if len(args) < 2 { return }`, or an index can be equal to the length. On about 330 projects of a first run and of a
-  code search, it has 10 real defects in 7 projects: for example 3 in procfs, `args[2]` after a check for 2 arguments
-  (atomic-search), and an IGMP decoder that reads the ninth byte of a packet with 8 bytes (promptzero). The first
-  version also reported groups of a regular expression, lists that a loop shortens, and checks that exclude one
-  length at a time. These patterns got a correction. The reviewed projects have 1, in a test helper of pebble.
+- `nil-result-use`: a function gives nil and no error if it finds nothing, and the caller examines only the error. The
+  caller then panics. The rule knows the functions of other packages too. The local corpus has 19 findings, and about 16 are
+  real defects. For example, `RecoveryConfig` of vault finds an old configuration, but keeps it in an inner variable, and
+  then uses the outer one, which is nil. The operator of tailscale panics while a ProxyClass is not ready. 3 findings are
+  in correct code: vault calls `PhysicalSealConfigs` only if there is a configuration. The first version also reported
+  results that depend only on the arguments, and test helpers. These patterns got a correction.
+- `failed-retry`: a loop uses an `exec.Cmd` again, or sends an HTTP request with a body again. Each later try
+  fails. The first projects of a code search have 3 real defects in 1 project (EHole_magic).
+- `unchecked-walk-error`: a function for `filepath.Walk` uses the file information before it examines the error. It
+  panics if the directory does not exist. The rule has 2 real defects (badger and go-dockerclient).
+- `nil-map-write`: code writes to a map that no code makes. The rule has 2 real defects (MemTable and an example
+  project). The first version also reported a map that only tests set (badger). This pattern got a correction.
+- `unreleased-slot`: a return path keeps the slot of a semaphore, so at last each caller waits forever. The local
+  corpus has 1 finding: `Commit` of pebble keeps the slot after an error, and a comment tells this. The first version also reported a
+  semaphore that ends with its function (minio, nats-server). This pattern got a correction.
+- `stuck-flag`: a function clears its busy flag after a success, but not after a failure.
 - `wrapped-error-test`: `os.IsNotExist`, `==`, or a type assertion examines an error from a function that always
   makes a new error. The test is then never true. The reviewed projects have 1 real defect: `cleanSubPath` of
   kubernetes wants to ignore a directory that does not exist, but the cleanup fails.

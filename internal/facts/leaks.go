@@ -27,6 +27,14 @@ func (*NilWithError) AFact() {}
 
 func (*NilWithError) String() string { return "nil with an error" }
 
+// NilWithoutError is the fact that a function can give nil as its first result and no error, for a reason that
+// its arguments do not show.
+type NilWithoutError struct{}
+
+func (*NilWithoutError) AFact() {}
+
+func (*NilWithoutError) String() string { return "can give nil without an error" }
+
 // NilPointerError is the fact that the last result of a function is a pointer of an error type, and
 // that the function can give nil for it.
 type NilPointerError struct {

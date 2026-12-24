@@ -127,11 +127,11 @@ func (w *WithArrays) IncElem(i int) {
 
 // The array cnt starts at offset 36.
 func (w *WithArrays) IncCount() {
-	atomic.AddInt64(&w.cnt[0], 1) // want `atomic.AddInt64 on field WithArrays.cnt\[0\], which is at offset 36`
+	atomic.AddInt64(&w.cnt[0], 1) // want `atomic.AddInt64 on field WithArrays.cnt\[0\], which is at offset 36 .*; the same is true for WithArrays.cnt\[i\]; put these fields first`
 }
 
 func (w *WithArrays) IncCountAt(i int) {
-	atomic.AddInt64(&w.cnt[i], 1) // want `atomic.AddInt64 on field WithArrays.cnt\[i\], which is at offset 36`
+	atomic.AddInt64(&w.cnt[i], 1)
 }
 
 // An element of a slice of 12-byte structs can start at any multiple
@@ -185,3 +185,23 @@ type outer struct {
 func (t *tail) Inc() { atomic.AddUint64(&t.n, 1) }
 
 func (o *outer) Inc() { o.tail.Inc() }
+
+// ---- One finding for a struct: its layout is the defect.
+
+type Stats struct {
+	ready bool
+	a     int64
+	b     uint64
+	c     int64
+	d     int64
+	e     int64
+}
+
+func (s *Stats) Update() {
+	atomic.AddInt64(&s.a, 1) // want `field Stats.a, .* \(1 more 64-bit atomic calls use the field\); the same is true for Stats.b, Stats.c, Stats.d, and 1 more; put these fields first`
+	atomic.AddUint64(&s.b, 1)
+	atomic.AddInt64(&s.c, 1)
+	atomic.AddInt64(&s.d, 1)
+	atomic.AddInt64(&s.e, 1)
+	atomic.LoadInt64(&s.a)
+}

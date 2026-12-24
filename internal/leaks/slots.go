@@ -1,0 +1,223 @@
+package leaks
+
+import (
+	"go/token"
+	"go/types"
+	"slices"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// A semaphore limits the number of operations at the same time. If a function gets a slot and returns early without
+// a release of the slot, the limit decreases by one each time, and at last each caller waits forever:
+//
+//	s.slots <- struct{}{}
+//	data, err := load(key)
+//	if err != nil {
+//		return nil, err // keeps the slot
+//	}
+//	<-s.slots
+//
+// A semaphore is a channel with a buffer, or a semaphore.Weighted.
+
+const weighted = "golang.org/x/sync/semaphore.Weighted"
+
+// slot is a place where a function gets a slot of a semaphore.
+type slot struct {
+	semaphore any             // see semaphoreOf
+	at        ssa.Instruction // the send, the select statement, or the call of Acquire
+	block     *ssa.BasicBlock // where the code with the slot starts
+	start     int             // the index in block
+	failed    []edge          // the edges after which there is no slot
+	kind      string          // what releases the slot
+}
+
+// checkSlots reports a function that releases its slot of a semaphore on some paths, but not on each path to a return.
+func (c *checker) checkSlots() {
+	for _, fn := range c.prog.Funcs {
+		if c.skip(fn.Pos()) {
+			continue
+		}
+		for _, b := range fn.Blocks {
+			if unreachableBlock(b) {
+				continue
+			}
+			for i, instr := range b.Instrs {
+				if s, ok := c.slotAt(b, i, instr); ok {
+					c.checkSlot(fn, s)
+				}
+			}
+		}
+	}
+}
+
+// slotAt returns the slot that the code gets at instr.
+func (c *checker) slotAt(b *ssa.BasicBlock, i int, instr ssa.Instruction) (slot, bool) {
+	switch x := instr.(type) {
+	case *ssa.Send:
+		if isConst(x.X) && c.isSemaphore(x.Chan) {
+			return slot{semaphoreOf(x.Chan), x, b, i + 1, nil, "a receive from the channel"}, true
+		}
+	case *ssa.If:
+		sel, state := engine.Selected(b, b.Succs[0])
+		if state != nil && state.Dir == types.SendOnly && isConst(state.Send) && c.isSemaphore(state.Chan) {
+			return slot{semaphoreOf(state.Chan), sel, b.Succs[0], 0, nil, "a receive from the channel"}, true
+		}
+	case *ssa.Call:
+		name, on := methodCall(&x.Call)
+		if on == nil || typeName(on.Type()) != weighted {
+			return slot{}, false
+		}
+		s := slot{semaphoreOf(on), x, b, i + 1, nil, "a call of Release"}
+		switch name {
+		case "Acquire":
+			s.failed = nilCheckEdges(x, false)
+			return s, len(s.failed) > 0
+		case "TryAcquire":
+			s.failed = boolEdges(x, false)
+			return s, len(s.failed) > 0
+		}
+	}
+	return slot{}, false
+}
+
+// semaphoreOf returns what names the semaphore v: the field or the package variable that holds it, or the value
+// itself. It ignores the object of the field, so that the release in a method of the object also counts.
+func semaphoreOf(v ssa.Value) any {
+	from := origin(v)
+	addr := from
+	if load, ok := from.(*ssa.UnOp); ok && load.Op == token.MUL {
+		addr = load.X
+	}
+	switch x := addr.(type) {
+	case *ssa.FieldAddr:
+		if field, ok := engine.FieldVar(x); ok {
+			return field.Origin()
+		}
+	case *ssa.Global:
+		return x
+	}
+	return from
+}
+
+// isSemaphore reports whether ch is a channel with a buffer that the package makes.
+func (c *checker) isSemaphore(ch ssa.Value) bool {
+	of := semaphoreOf(ch)
+	if made, ok := of.(*ssa.MakeChan); ok {
+		return hasBuffer(made)
+	}
+	field, ok := of.(*types.Var)
+	if !ok {
+		return false
+	}
+	values := c.fieldStores()[field]
+	return len(values) > 0 && !slices.ContainsFunc(values, func(v ssa.Value) bool {
+		made, ok := v.(*ssa.MakeChan)
+		return !ok || !hasBuffer(made)
+	})
+}
+
+// hasBuffer reports whether ch has a buffer. A size that is not constant is usually a limit.
+func hasBuffer(ch *ssa.MakeChan) bool {
+	size, ok := ch.Size.(*ssa.Const)
+	return !ok || size.Int64() > 0
+}
+
+func (c *checker) checkSlot(fn *ssa.Function, s slot) {
+	if made, ok := s.semaphore.(ssa.Value); ok && made.Parent() == fn {
+		return // the semaphore is of no use after the return
+	}
+	a := acquisition{}
+	var example ssa.Instruction // a release after s
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			direct, ok := s.releasedBy(instr)
+			if !ok {
+				continue
+			}
+			a.addRelease(instr, nil)
+			if direct && example == nil && engine.Reaches(s.at, instr, never, nil) {
+				example = instr
+			}
+		}
+	}
+	if example == nil {
+		return // other code releases the slot
+	}
+	blocked := func(from, to *ssa.BasicBlock) bool { return slices.Contains(s.failed, edge{from, to}) }
+	leak, _, _ := a.searchLeak(s.block, s.start, nil, nil, blocked)
+	if leak == nil {
+		return
+	}
+	where := ""
+	evidence := []report.Evidence{
+		{Pos: s.at.Pos(), Label: "the function gets the slot here", Kind: report.StepConflict},
+		{Pos: example.Pos(), Label: "a different path releases the slot here"},
+	}
+	if leak.pos.IsValid() {
+		where = " at " + c.at(leak.pos)
+		evidence = append(evidence, report.Evidence{Pos: leak.pos, Label: "the function can return here with the slot", Kind: report.StepConflict})
+	}
+	c.emit(fn, report.RuleUnreleasedSlot, s.at.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+		"the function does not release its slot of the semaphore on each path",
+		"the function returns"+where+" without "+s.kind+", so the semaphore has one slot less after each such return, and at last each caller waits forever; release the slot in a defer statement",
+		evidence)
+}
+
+// releasedBy reports whether instr releases the slot, or gives the semaphore to code that can release it. direct is
+// true if instr releases the slot itself.
+func (s slot) releasedBy(instr ssa.Instruction) (direct, ok bool) {
+	same := func(v ssa.Value) bool { return v != nil && semaphoreOf(v) == s.semaphore }
+	switch x := instr.(type) {
+	case *ssa.UnOp:
+		return true, x.Op == token.ARROW && same(x.X)
+	case *ssa.Select:
+		return false, slices.ContainsFunc(x.States, func(state *ssa.SelectState) bool { return state.Dir == types.RecvOnly && same(state.Chan) })
+	case *ssa.MakeClosure:
+		return false, s.releasedIn(x.Fn.(*ssa.Function), 0) && !onlyDeferred(x)
+	case *ssa.Return:
+		return false, slices.ContainsFunc(x.Results, same)
+	case *ssa.Store:
+		return false, same(x.Val)
+	case ssa.CallInstruction:
+		common := x.Common()
+		if name, on := methodCall(common); on != nil && typeName(on.Type()) == weighted {
+			return true, name == "Release" && same(on)
+		}
+		if _, builtin := common.Value.(*ssa.Builtin); builtin {
+			return false, false
+		}
+		if slices.ContainsFunc(common.Args, same) {
+			return false, true
+		}
+		if closure, ok := common.Value.(*ssa.MakeClosure); ok {
+			return true, s.releasedIn(closure.Fn.(*ssa.Function), 0)
+		}
+		callee := common.StaticCallee()
+		return true, callee != nil && s.releasedIn(callee, 0)
+	}
+	return false, false
+}
+
+// releasedIn reports whether fn, or a function that it calls or makes, releases the slot.
+func (s slot) releasedIn(fn *ssa.Function, depth int) bool {
+	return depth < 3 && slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			switch x := instr.(type) {
+			case *ssa.MakeClosure:
+				return s.releasedIn(x.Fn.(*ssa.Function), depth+1)
+			case ssa.CallInstruction:
+				if name, on := methodCall(x.Common()); on != nil && typeName(on.Type()) == weighted {
+					return name == "Release" && semaphoreOf(on) == s.semaphore
+				}
+				callee := x.Common().StaticCallee()
+				return callee != nil && s.releasedIn(callee, depth+1)
+			}
+			_, ok := s.releasedBy(instr)
+			return ok
+		})
+	})
+}

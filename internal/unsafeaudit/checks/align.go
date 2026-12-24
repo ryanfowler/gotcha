@@ -431,8 +431,8 @@ var sizes32 = types.SizesFor("gc", "386")
 // outermost struct that the code shows. If another struct contains that
 // struct, its start can be at any multiple of 4, and the check is silent.
 //
-// The place of the field is the defect, so all the calls for one field give one
-// finding: see emitMisaligned.
+// The layout of the struct is the defect, so all the calls for the fields of one
+// struct give one finding: see emitMisaligned.
 func (c *checker) checkAtomicAlign(fn *ssa.Function, instr ssa.Instruction) {
 	call, ok := instr.(ssa.CallInstruction)
 	if !ok {
@@ -455,7 +455,7 @@ func (c *checker) checkAtomicAlign(fn *ssa.Function, instr ssa.Instruction) {
 		return
 	}
 	// Two struct types without a name can look the same.
-	key := fmt.Sprint(types.TypeString(outer, nil), " ", path, " ", firstField(outer))
+	key := fmt.Sprint(types.TypeString(outer, nil), " ", firstField(outer))
 	c.misaligned[key] = append(c.misaligned[key], atomicUse{fn, instr.Pos(), obj.Name(), path, offset})
 }
 
@@ -480,27 +480,48 @@ type atomicUse struct {
 // maxOtherUses is the largest number of other calls that a finding shows.
 const maxOtherUses = 3
 
-// emitMisaligned reports each field that checkAtomicAlign found, at the first of
-// its calls.
+// emitMisaligned reports each struct that checkAtomicAlign found, at the first of
+// its calls. The finding names the other fields with the same defect.
 func (c *checker) emitMisaligned() {
-	fields := slices.Collect(maps.Values(c.misaligned))
-	for _, uses := range fields {
+	structs := slices.Collect(maps.Values(c.misaligned))
+	for _, uses := range structs {
 		slices.SortFunc(uses, func(a, b atomicUse) int { return cmp.Compare(a.pos, b.pos) })
 	}
-	slices.SortFunc(fields, func(a, b []atomicUse) int { return cmp.Compare(a[0].pos, b[0].pos) })
-	for _, uses := range fields {
-		first, others := uses[0], uses[1:]
+	slices.SortFunc(structs, func(a, b []atomicUse) int { return cmp.Compare(a[0].pos, b[0].pos) })
+	for _, uses := range structs {
+		first := uses[0]
+		calls := make(map[string]int) // for each field
+		var otherFields []string
+		var firstOfField, repeated []report.Evidence
+		for _, u := range uses {
+			calls[u.path]++
+			evidence := report.Evidence{Pos: u.pos, Label: "atomic." + u.op + " also uses the field"}
+			switch {
+			case u.path == first.path && calls[u.path] > 1:
+				repeated = append(repeated, evidence)
+			case u.path != first.path && calls[u.path] == 1:
+				evidence.Label = fmt.Sprintf("atomic.%s uses the field %s, at offset %d", u.op, u.path, u.offset)
+				firstOfField = append(firstOfField, evidence)
+				otherFields = append(otherFields, u.path)
+			}
+		}
 		more := ""
-		if len(others) > 0 {
-			more = fmt.Sprintf(" (%d more 64-bit atomic calls use the field)", len(others))
+		if n := calls[first.path] - 1; n > 0 {
+			more = fmt.Sprintf(" (%d more 64-bit atomic calls use the field)", n)
 		}
-		var evidence []report.Evidence
-		for _, u := range others[:min(len(others), maxOtherUses)] {
-			evidence = append(evidence, report.Evidence{Pos: u.pos, Label: "atomic." + u.op + " also uses the field"})
+		advice := "make it the first field or use atomic.Int64 or atomic.Uint64"
+		if n := len(otherFields); n > 0 {
+			names := strings.Join(otherFields[:min(n, maxOtherUses)], ", ")
+			if n > maxOtherUses {
+				names = fmt.Sprintf("%s, and %d more", names, n-maxOtherUses)
+			}
+			more += "; the same is true for " + names
+			advice = "put these fields first or use atomic.Int64 or atomic.Uint64"
 		}
+		evidence := append(firstOfField, repeated...)
 		c.emit(first.fn, report.RuleAtomicAlign32, first.pos, fmt.Sprintf(
-			"atomic.%s on field %s, which is at offset %d on 32-bit platforms: the address is not 64-bit aligned and the call panics there%s; make it the first field or use atomic.Int64 or atomic.Uint64",
-			first.op, first.path, first.offset, more), evidence...)
+			"atomic.%s on field %s, which is at offset %d on 32-bit platforms: the address is not 64-bit aligned and the call panics there%s; %s",
+			first.op, first.path, first.offset, more, advice), evidence[:min(len(evidence), maxOtherUses)]...)
 	}
 }
 

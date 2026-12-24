@@ -70,7 +70,8 @@ func valueAfter(v ssa.Value, from, to *ssa.BasicBlock) constant.Value {
 			return constant.UnaryOp(token.NOT, operand, 0)
 		}
 	case *ssa.BinOp:
-		if !isBasic(x.X.Type(), types.IsInteger) {
+		isText := isBasic(x.X.Type(), types.IsString) && (x.Op == token.EQL || x.Op == token.NEQ)
+		if !isText && !isBasic(x.X.Type(), types.IsInteger) {
 			return nil
 		}
 		a, b := valueAfter(x.X, from, to), valueAfter(x.Y, from, to)

@@ -1112,6 +1112,13 @@
         "symbol": "(*DB).delayUserWrites:main.DB.L0",
         "code": "if len(db.L0) > l0SlowdownThreshold || compactionDebt > compactionDebtSlowdownThreshold {",
         "why": "The drainMemtable goroutine calls delayUserWrites (main.go:241), which reads len(db.L0) at main.go:255 under db.mu only. The drainCompaction goroutine writes db.L0 at main.go:167, and fillCompaction at main.go:210, under compactionMu only. No common lock orders these accesses."
+      },
+      {
+        "rule": "index-past-check",
+        "file": "internal/datatest/datatest.go",
+        "symbol": "DefineBatch",
+        "code": "if parts[1] == `<nil>` {",
+        "why": "DefineBatch reads the second field of a line, but it examined only that the line is not empty; a line with one word panics in this helper of the tests"
       }
     ]
   },

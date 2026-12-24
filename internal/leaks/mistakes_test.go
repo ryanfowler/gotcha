@@ -43,6 +43,7 @@ import (
 )
 
 func Bad(data []byte) {
+	os.OpenFile("a", os.O_CREATE|os.O_RDWR, 666) // want "the file mode 666 is a decimal number"
 	os.WriteFile("a", data, 644)     // want "the file mode 644 is a decimal number, and it is equal to the octal mode 01204; write 0644"
 	os.MkdirAll("b", 755)            // want "write 0755"
 	os.Chmod("c", os.FileMode(600))  // want "write 0600"
@@ -51,6 +52,7 @@ func Bad(data []byte) {
 
 func Good(data []byte) {
 	os.WriteFile("a", data, 0644)
+	os.OpenFile("a", os.O_RDONLY, 644) // the mode has no effect
 	os.WriteFile("a", data, 0o600)
 	os.WriteFile("a", data, 420)
 	os.Chmod("c", fs.ModePerm)
