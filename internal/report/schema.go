@@ -82,6 +82,7 @@ const (
 	RuleUnclosedPipe         = "unclosed-pipe"
 	RuleDrainedReader        = "drained-reader"
 	RuleWaitBeforeReceive    = "wait-before-receive"
+	RuleImpossibleNotFound   = "impossible-not-found"
 	RuleLostBuffer           = "lost-buffer"
 	RuleEndlessMarshal       = "endless-marshal"
 	RuleUnparsedFlag         = "unparsed-flag"
@@ -435,7 +436,7 @@ var Rules = []RuleInfo{
 		"The function gives nil and no error if it finds nothing. The code examines only the error, and then uses the nil result, so it panics. Examine if the result is nil. If each caller needs the value, let the function give an error instead.", ByDefault},
 	{RuleFailedRetry, ModuleLeaks, SeverityError,
 		"Retry that always fails",
-		"An exec.Cmd can start only one time, and an HTTP request can send its body only one time. A loop that uses the same object again after a failure thus never succeeds: the command gives \"exec: already started\", and the request goes out without its body. Make a new command or a new request for each try.", OnRequest},
+		"An exec.Cmd can start only one time, and an HTTP request can send its body only one time. A loop that uses the same object again after a failure thus never succeeds: the command gives \"exec: already started\", and the request goes out without its body. Make a new command or a new request for each try.", ByDefault},
 	{RuleUncheckedWalkError, ModuleLeaks, SeverityError,
 		"Use of the file information of filepath.Walk before a check of the error",
 		"If filepath.Walk cannot examine a file, it calls the function with an error and with nil for the file information. This occurs if the top directory does not exist, and also if a different program removes a file during the walk. A function that ignores the error then panics. Return the error before you use the file information.", ByDefault},
@@ -478,6 +479,9 @@ var Rules = []RuleInfo{
 	{RuleLostBuffer, ModuleLeaks, SeverityError,
 		"A buffered reader that loses data",
 		"A bufio.Reader or bufio.Scanner reads as much data as it can get, and keeps the part that the code does not use yet. Here a loop makes a new one for each read of the same stream. The data in the buffer of the old one is then lost, so the program misses lines if they arrive together. Make the reader one time, before the loop.", OnRequest},
+	{RuleImpossibleNotFound, ModuleLeaks, SeverityError,
+		"A check for a missing entry that never finds one",
+		"Some functions report a missing entry with a special error, such as sql.ErrNoRows, and others give an empty result instead. Here the code compares the error of a function of the second kind, such as Query, with the special error. The comparison always has the same result, so the code for a missing entry never runs, and the program continues as if the entry exists. Examine the result instead, for example whether rows.Next gives false, or use a function such as QueryRow.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},

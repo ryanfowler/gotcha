@@ -48,6 +48,7 @@ const LEAK_RULES = [
   "unclosed-pipe",
   "drained-reader",
   "wait-before-receive",
+  "impossible-not-found",
   "lost-buffer",
   "endless-marshal",
   "unparsed-flag",

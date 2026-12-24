@@ -257,6 +257,7 @@ var ruleImpacts = map[string]ruleImpact{
 	RuleUnparsedFlag:         {ConsequenceWrong, "The program ignores an option.", "A user sets the flag on the command line."},
 	RuleEndlessMarshal:       {ConsequenceCrash, "The stack overflows and ends the program.", "Code encodes or decodes a value of this type."},
 	RuleLostBuffer:           {ConsequenceWrong, "The program loses lines or messages.", "Two lines arrive together, for example from a pipe or a fast client."},
+	RuleImpossibleNotFound:   {ConsequenceWrong, "The program does not notice that the entry is missing.", "The database has no matching entry."},
 	RuleBusyWait:             {ConsequenceLeak, "No other goroutine changed the state yet.", "The code does not want to wait without a pause, as a spin lock does."},
 	RuleOutsideTransaction:   {ConsequenceWrong, "The transaction rolls back after the write, or has a lock that the write needs.", "The write is a part of the work of the transaction."},
 	RuleDeferInLoop:          {ConsequenceLeak, "The loop runs many times before the function returns.", "The loop runs many times."},

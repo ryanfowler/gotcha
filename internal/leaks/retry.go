@@ -91,10 +91,43 @@ func (c *checker) oneTimeUseOf(call *ssa.Call) (oneTimeUse, bool) {
 	}
 	request := sentRequest(sent[0])
 	made := c.requestWithBody(request, call)
-	if made == nil || getsBody(call.Parent(), request, map[ssa.Value]bool{}) || getsBody(request.Parent(), request, map[ssa.Value]bool{}) {
+	if made == nil || examinesMethod(request) || examinesConnection(call.Parent()) || getsBody(call.Parent(), request, map[ssa.Value]bool{}) || getsBody(request.Parent(), request, map[ssa.Value]bool{}) {
 		return oneTimeUse{}, false
 	}
 	return oneTimeUse{call, request, made, true}, true
+}
+
+// examinesMethod reports whether the function that gets the request as a parameter compares its method, for example to
+// send only requests without a body again.
+func examinesMethod(request ssa.Value) bool {
+	if _, ok := request.(*ssa.Parameter); !ok {
+		return false
+	}
+	return slices.ContainsFunc(*request.Referrers(), func(ref ssa.Instruction) bool {
+		addr, ok := ref.(*ssa.FieldAddr)
+		if !ok {
+			return false
+		}
+		field, ok := engine.FieldVar(addr)
+		return ok && field.Name() == "Method" && slices.ContainsFunc(*addr.Referrers(), func(ref ssa.Instruction) bool {
+			load, ok := ref.(*ssa.UnOp)
+			return ok && slices.ContainsFunc(*load.Referrers(), func(ref ssa.Instruction) bool {
+				compare, ok := ref.(*ssa.BinOp)
+				return ok && (compare.Op == token.EQL || compare.Op == token.NEQ)
+			})
+		})
+	})
+}
+
+// examinesConnection reports whether fn examines the error of a system call, such as syscall.ECONNREFUSED. If there was no
+// connection, the first try did not read the body.
+func examinesConnection(fn *ssa.Function) bool {
+	isErrno := func(v ssa.Value) bool { return v != nil && typeName(v.Type()) == "syscall.Errno" }
+	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+			return slices.ContainsFunc(instr.Operands(nil), func(v *ssa.Value) bool { return isErrno(*v) })
+		})
+	})
 }
 
 // sentRequest follows a request to the one from which it has its body.

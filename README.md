@@ -193,7 +193,7 @@ packages.
 | `duration-product` (opt-in) | `leaks` | A duration that already has a unit, and that the code multiplies by a unit, as in `time.Since(start) * time.Second`. The result is much too large |
 | `wrapped-error-test` (opt-in) | `leaks` | A test with `os.IsNotExist`, `==`, or a type assertion for an error from a function that always puts its errors inside a new one with `fmt.Errorf` or `errors.Wrap`. The test never succeeds; use `errors.Is` or `errors.As` |
 | `nil-result-use` | `leaks` | A use of a result that can be nil although there is no error |
-| `failed-retry` (opt-in) | `leaks` | A retry that uses a command or a request again, although it works only one time |
+| `failed-retry` | `leaks` | A retry that uses a command or a request again, although it works only one time |
 | `unchecked-walk-error` | `leaks` | A function for `filepath.Walk` that uses the file information before it examines the error |
 | `nil-map-write` (opt-in) | `leaks` | A write to a map that no code makes |
 | `unreleased-slot` (opt-in) | `leaks` | A return path that keeps the slot of a semaphore |
@@ -208,6 +208,7 @@ packages.
 | `unparsed-flag` (opt-in) | `leaks` | A read of a command-line flag before `flag.Parse`, as in `port := *flag.Int("port", 8080, "")`. The code always gets the default value. Keep the pointer, and read it after `flag.Parse` |
 | `endless-marshal` (opt-in) | `leaks` | A method such as `MarshalJSON` or `UnmarshalYAML` that gives its own receiver to the encoder, as in `return json.Marshal(t)`. The encoder calls the method again without end, until the stack overflows. Convert the receiver to a type without methods first |
 | `lost-buffer` (opt-in) | `leaks` | A loop that makes a new `bufio.Reader` or `bufio.Scanner` for each read of one stream, as in `for { line, err := bufio.NewReader(conn).ReadString('\n') }`. The data in the old buffer is lost if two lines arrive together. Make the reader before the loop |
+| `impossible-not-found` (opt-in) | `leaks` | A comparison with `sql.ErrNoRows`, `gorm.ErrRecordNotFound`, `mongo.ErrNoDocuments`, or `redis.Nil` after a call that never gives this error, as in `rows, err := db.Query(q); if err == sql.ErrNoRows`. `Query` gives no error if there is no row, so the code for a missing entry never runs. Examine the result, or use `QueryRow` |
 | `outside-transaction` | `leaks` | A write through the database while a transaction of the same database is open. The write stays after a rollback, and it can wait forever for a lock or a connection. The rule knows `database/sql`, sqlx, pgx, and gorm |
 | `defer-in-loop` | `leaks` | A `defer` statement inside an unbounded loop (`for {}`, `for range ch`, `for rows.Next()`, `for sc.Scan()`, or `for ctx.Err() == nil`) that accumulates deferred calls |
 

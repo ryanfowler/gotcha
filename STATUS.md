@@ -23,7 +23,7 @@ code near zero.
   `index-past-check`, `append-after-zeros`, `closed-result`,
   `unchecked-walk-error`, `nil-result-use`, `fresh-error-compare`, `swapped-arguments`, `busy-wait`,
   `decimal-file-mode`, `wait-before-receive`, `transport-per-call`, `lost-fraction`,
-  `unhashed-data`, and `copy-to-empty` also run by default. The other
+  `unhashed-data`, `copy-to-empty`, and `failed-retry` also run by default. The other
   opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
@@ -764,7 +764,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Forty-seven more rules now also run by default:
+Forty-eight more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -984,6 +984,10 @@ Forty-seven more rules now also run by default:
   gave 84 findings in 68 projects. Most of them lose the last page of a list. 5 were in correct code: code
   that rounds a part of a time, such as `t.Nanosecond() / 1000`, and code that also uses the remainder. Both patterns
   got a correction.
+  The rule also finds `time.Duration(timeout) * time.Second` for a floating-point `timeout`: a timeout of half a
+  second becomes 0, which often means that there is no limit. On the first 47 projects of a code search, this pattern
+  has 46 findings in 18 projects. 1 was in correct code: a function that shows whole seconds (docker-agent). This
+  pattern got a correction. nats-server has 1 real defect of this kind.
 - `unhashed-data`: code gives the data to `Sum`, and no code writes data to the hash: `sha256.New().Sum(data)`. The
   result is the data and then the hash of nothing. In a code search of 435 files, the rule has 105 findings in 58
   projects, and all are real defects. For example, faroe keeps a secret as plain text, and the function
@@ -993,6 +997,11 @@ Forty-seven more rules now also run by default:
   projects, for example in gluon, go-sensor, flogo, and consul: `AllowedLogLevels` always returns nil. 5 more findings
   are in examples and tests that show this mistake. The first version also reported 2 loops that append all elements
   after the copy, so the copy is only not necessary. This pattern got a correction.
+- `failed-retry`: a loop uses an `exec.Cmd` again, or sends an HTTP request with a body again. Each later try fails.
+  In several code searches, the rule has 90 findings in 70 projects, such as litmus, firecrawl-go, blueking-dbm, and
+  the HCX provider for terraform. 87 are real defects. 3 were in correct code: a function that tries again only for GET
+  and HEAD (zhihu-tui), an empty body (teams-cli), and a loop that examines the error of the connection (minijob).
+  These patterns got a correction. The reviewed projects have no finding.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
   search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
@@ -1093,6 +1102,8 @@ Forty-seven more rules now also run by default:
   reads the buffer (about 25 findings), code that writes the last boundary of a multipart message
   itself (suno2api-go), and a function such as `closeq(w)` that gets any value (resty).
 
+  The rule now also finds a writer for a file, a connection, or a different writer that no code flushes or closes. The
+  reviewed projects have no finding of this pattern.
 - `drained-reader`: code reads a stream again after its end, as in `json.NewDecoder(r.Body).Decode(&x)`
   and then `io.ReadAll(r.Body)`. A code search gave about 85 real defects in 46 projects. In most of them, the
   code reads the body again after a failed decode, and its message or its result then has no body
@@ -1155,8 +1166,6 @@ files or data in memory from the package. A run on unseen projects found these 3
 
 These rules of this work are opt-in:
 
-- `failed-retry`: a loop uses an `exec.Cmd` again, or sends an HTTP request with a body again. Each later try
-  fails. The first candidates of a code search have 3 real defects in 1 project (EHole_magic).
 - `nil-map-write`: code writes to a map that no code makes. The rule has 2 real defects (MemTable and an example
   project). The first version also reported a map that only tests set (badger). This pattern got a correction.
 - `unreleased-slot`: a return path keeps the slot of a semaphore after a failure, so at last each caller waits forever.
@@ -1200,6 +1209,9 @@ These rules of this work are opt-in:
 - `lost-buffer`: a loop makes a new `bufio.Reader` for each read of one stream, and loses the data in the old buffer.
   The first version also reported a loop that sends one line to a command and reads one answer (etcd). This pattern got
   a correction.
+- `impossible-not-found`: code compares an error with `sql.ErrNoRows` or a similar value after a call that never gives
+  this error, for example `db.Query` or `Find` of gorm. The branch for a missing record then never runs. The reviewed
+  projects have no finding.
 - `chained-context`: a loop makes the context of each iteration from the context of the previous one:
   `ctx, cancel = context.WithTimeout(ctx, d)`. The first deadline then applies to all iterations, and the first
   `cancel` stops all of them. The rule also finds a function

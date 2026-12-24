@@ -12,13 +12,17 @@ func TestUnflushedWriter(t *testing.T) {
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bufio"
 	"bytes"
 	"compress/gzip"
 	"encoding/csv"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"io"
 	"mime/multipart"
+	"os"
 	"strings"
 )
 
@@ -75,6 +79,67 @@ func Good(data []byte) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+func BadFile(f *os.File, rows [][]string) {
+	w := csv.NewWriter(f) // want "the writer of csv.NewWriter keeps the last part of the data, and no code calls Flush"
+	for _, row := range rows {
+		w.Write(row)
+	}
+}
+
+func BadPrint(lines []string) {
+	w := bufio.NewWriter(os.Stdout) // want "no code calls Flush"
+	for _, line := range lines {
+		fmt.Fprintln(w, line)
+	}
+}
+
+func BadArchive(out io.Writer, name string) error {
+	w := zip.NewWriter(out) // want "no code calls Close"
+	_, err := w.Create(name)
+	return err
+}
+
+func GoodFile(f *os.File, rows [][]string) error {
+	w := csv.NewWriter(f)
+	return w.WriteAll(rows)
+}
+
+func GoodCSV(f *os.File, rows [][]string) error {
+	b := bufio.NewWriter(f) // csv.NewWriter uses and flushes this writer
+	return csv.NewWriter(b).WriteAll(rows)
+}
+
+func GoodImage(f *os.File, i image.Image) error { return jpeg.Encode(bufio.NewWriter(f), i, nil) }
+
+func GoodDirect(f *os.File, r io.Reader) { io.Copy(bufio.NewWriter(f), r) }
+
+func GoodMaker(f *os.File) *bufio.Writer {
+	w := bufio.NewWriter(f)
+	w.WriteString("header")
+	return w
+}
+
+type log struct{ w *bufio.Writer }
+
+func GoodField(f *os.File) *log {
+	w := bufio.NewWriter(f)
+	w.WriteString("header")
+	return &log{w}
+}
+
+func GoodStream(out io.Writer, images chan []byte) {
+	w := multipart.NewWriter(out)
+	for image := range images {
+		part, _ := w.CreatePart(nil)
+		part.Write(image)
+	}
+}
+
+func GoodDiscard() {
+	w := bufio.NewWriter(io.Discard)
+	w.WriteString("x")
 }
 
 func finish(w *bufio.Writer) { w.Flush() }
@@ -237,6 +302,22 @@ func BadEarlyReturn(early bool, data []byte) *bytes.Buffer {
 	}
 	defer w.Close()
 	return &buf
+}
+
+func BadSetting(f *os.File, rows [][]string) {
+	w := csv.NewWriter(f) // want "no code calls Flush"
+	w.Comma = ';'
+	for _, row := range rows {
+		w.Write(row)
+	}
+}
+
+func BadLayers(f *os.File, data []byte) {
+	w := bufio.NewWriter(f) // want "no code calls Flush"
+	zw := gzip.NewWriter(w)
+	zw.Name = "data"
+	zw.Write(data)
+	zw.Close()
 }
 
 func closeQuietly(v any) {
