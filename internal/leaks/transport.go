@@ -7,6 +7,7 @@ import (
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/reach"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -30,8 +31,12 @@ func (c *checker) checkTransports() {
 				if !ok || c.skip(made.Pos()) || typeName(made.Type()) != "net/http.Transport" {
 					continue
 				}
-				if request := requestOf(made); request != nil && !c.runsOnce(made) {
-					c.reportTransport(fn, made, request)
+				request := requestOf(made)
+				if request == nil {
+					continue
+				}
+				if once, outer := c.runsOnce(made); !once {
+					c.reportTransport(fn, made, request, outer)
 				}
 			}
 		}
@@ -161,28 +166,33 @@ func usesOfObject(v ssa.Value) (uses []ssa.Instruction) {
 }
 
 // runsOnce reports whether the program runs instr at most one time: only the main function or an
-// init function leads to it, and not in a loop.
-func (c *checker) runsOnce(instr ssa.Instruction) bool {
+// init function leads to it, and not in a loop. If the answer depends on the callers in other
+// packages, outer is the function that they can call: one run of outer runs instr at most one
+// time.
+func (c *checker) runsOnce(instr ssa.Instruction) (once bool, outer *ssa.Function) {
 	u := c.findCallers()
 	for range engine.MaxSteps {
 		if repeats(instr) {
-			return false
+			return false, nil
 		}
 		fn := instr.Parent()
-		if isMain(fn) || fn.Synthetic != "" || fn.Name() == "init" {
-			return true
+		if isMain(fn) || fn.Synthetic != "" || strings.HasPrefix(fn.Name(), "init#") {
+			return true, nil
 		}
 		call := u.soleUse(fn)
 		if call == nil {
-			return false
+			if fn.Parent() == nil && len(u[fn]) == 0 {
+				return false, fn
+			}
+			return false, nil
 		}
 		instr = call
 	}
-	return false
+	return false, nil
 }
 
-func (c *checker) reportTransport(fn *ssa.Function, made *ssa.Alloc, request *ssa.Call) {
-	c.emit(fn, report.RuleTransportPerCall, made.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
+func (c *checker) reportTransport(fn *ssa.Function, made *ssa.Alloc, request *ssa.Call, outer *ssa.Function) {
+	finding := c.emit(fn, report.RuleTransportPerCall, made.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
 		"each call of the function can leave an open connection",
 		"each call makes a new http.Transport, and its idle connection stays open after the request at "+c.at(request.Pos())+
 			" with two goroutines; make the client one time and use it again, or set IdleConnTimeout, or defer CloseIdleConnections",
@@ -190,4 +200,7 @@ func (c *checker) reportTransport(fn *ssa.Function, made *ssa.Alloc, request *ss
 			{Pos: made.Pos(), Label: "a new transport has no limit for its idle connections", Kind: report.StepConflict},
 			{Pos: request.Pos(), Label: "the connection of this request stays open for the next request"},
 		})
+	if finding != nil && outer != nil {
+		finding.Repeats = reach.FuncID(outer)
+	}
 }

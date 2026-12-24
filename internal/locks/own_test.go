@@ -1080,3 +1080,267 @@ func (c *Conn) Close() error                       { return nil }
 	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
 	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
+
+// TestLoopOfObject checks a loop that alone writes a field of its object, and that ends. A
+// constructor makes the object, and several functions call the function that starts the loop.
+func TestLoopOfObject(t *testing.T) {
+	src := func(typ, start, more, want string) string {
+		return `
+type ` + typ + ` struct {
+	mu      sync.Mutex
+	stopped bool
+	peer    *` + typ + `
+	events  chan int
+}
+
+func make_` + typ + `() *` + typ + ` {
+	x := &` + typ + `{events: make(chan int)}
+	return x
+}
+
+func start_` + typ + `(old *` + typ + `) *` + typ + ` {
+	` + start + `
+	go x.run()
+	return x
+}
+
+func One_` + typ + `() { start_` + typ + `(nil) }
+func Two_` + typ + `() { start_` + typ + `(nil) }
+
+func (x *` + typ + `) run() {
+	for n := range x.events {
+		x.handle(n)
+		if n == 0 {
+			return
+		}
+	}
+}
+
+func (x *` + typ + `) handle(n int) {
+	fail := func() { x.stop() }
+	if n == 1 {
+		fail()
+	}
+	if n == 2 {
+		x.mu.Lock()
+		x.stopLocked()
+		x.mu.Unlock()
+	}
+	if x.stopped { ` + want + `
+		println()
+	}
+}
+
+func (x *` + typ + `) stop() {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.stopLocked()
+}
+
+func (x *` + typ + `) stopLocked() { x.stopped = true }
+` + more
+	}
+	const want = "// want `stopped is read after the function released`"
+	// A different goroutine also runs the function that writes the field.
+	escapes := func(typ, use string) string {
+		return `
+type ` + typ + ` struct {
+	mu      sync.Mutex
+	stopped bool
+	events  chan int
+}
+
+func Start_` + typ + `() {
+	x := &` + typ + `{events: make(chan int)}
+	go x.run()
+}
+
+func (x *` + typ + `) run() {
+	for n := range x.events {
+		x.handle(n)
+	}
+}
+
+func (x *` + typ + `) handle(n int) {
+	fail := func() { x.stop() }
+	if n == 1 {
+		fail()
+	}
+	` + use + `
+	x.mu.Lock()
+	println(n)
+	x.mu.Unlock()
+	if x.stopped { ` + want + `
+		println()
+	}
+}
+
+func (x *` + typ + `) stop() {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.stopped = true
+}
+`
+	}
+	// The goroutine is a function literal that gets its object as a parameter.
+	const params = `
+type params struct {
+	mu      sync.Mutex
+	stopped bool
+}
+
+func StartParams(n int) {
+	for i := 0; i < n; i++ {
+		x := &params{}
+		go func(y *params) {
+			for j := 0; j < 10; j++ {
+				y.step()
+				y.peek()
+			}
+		}(x)
+	}
+}
+
+func (x *params) step() {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.stopped {
+		x.stopped = false
+	}
+}
+
+func (x *params) peek() {
+	if x.stopped {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		println(x.stopped)
+	}
+}
+`
+	// The function literal gets a different object than that of the goroutine.
+	literal := func(typ, stop string) string {
+		return `
+type ` + typ + ` struct {
+	mu      sync.Mutex
+	stopped bool
+	peer    *` + typ + `
+	events  chan int
+}
+
+func Start_` + typ + `(peer *` + typ + `) {
+	x := &` + typ + `{events: make(chan int), peer: peer}
+	go x.run()
+}
+
+func (x *` + typ + `) run() {
+	for n := range x.events {
+		x.handle(n)
+	}
+}
+
+func (x *` + typ + `) handle(n int) {
+	stop := func(x *` + typ + `) {
+		` + stop + `
+	}
+	stop(x.peer)
+	x.mu.Lock()
+	println(n)
+	x.mu.Unlock()
+	if x.stopped { ` + want + `
+		println()
+	}
+}
+
+func (x *` + typ + `) stopLocked() { x.stopped = true }
+`
+	}
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"p/p.go": "package p\n\nimport (\n\t\"sync\"\n\t\"time\"\n)\n" +
+		src("own", "x := make_own()", "", "") +
+		src("again", "x := old", "", want) +
+		src("outside", "x := make_outside()", "func (x *outside) Close() { x.stop() }\n", want) +
+		src("peers", "x := make_peers()", "func (x *peers) stopPeer() { x.peer.stop() }\n\nfunc (x *peers) Close() { x.stopPeer() }\n", want) +
+		literal("calls", "x.mu.Lock()\n\t\tx.stopLocked()\n\t\tx.mu.Unlock()") +
+		escapes("timer", "time.AfterFunc(time.Second, fail)") +
+		escapes("value", "time.AfterFunc(time.Second, x.stop)") +
+		escapes("sends", "calls_sends <- fail") +
+		"\nvar calls_sends = make(chan func())\n" + params,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true, report.RuleUnlockedFieldAccess: true}
+	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+}
+
+// TestOutlierOtherLock checks a helper that most callers call with two locks. A call with
+// only one of them is correct if this lock protects the data.
+func TestOutlierOtherLock(t *testing.T) {
+	// Two calls hold only one of the two locks, and not the same one.
+	split := func() string {
+		out := `
+type split struct {
+	a, b  sync.Mutex
+	count int
+}
+
+func (x *split) bump() { x.count++ }
+
+func (x *split) OnlyA() {
+	x.a.Lock()
+	x.bump() // want "call to bump without holding split.b"
+	x.a.Unlock()
+}
+
+func (x *split) OnlyB() {
+	x.b.Lock()
+	x.bump() // want "call to bump without holding split.a"
+	x.b.Unlock()
+}
+`
+		for _, name := range []string{"A", "B", "C", "D", "E", "F", "G", "H"} {
+			out += "\nfunc (x *split) Both" + name + "() {\n\tx.a.Lock()\n\tx.b.Lock()\n\tx.bump()\n\tx.b.Unlock()\n\tx.a.Unlock()\n}\n"
+		}
+		return out
+	}
+	src := func(typ, set string) string {
+		out := `
+type ` + typ + ` struct {
+	mu, reload sync.Mutex
+	count      int
+}
+
+func (x *` + typ + `) showLocked() { println(x.count) }
+
+func (x *` + typ + `) Set(n int) {
+	x.mu.Lock()
+	x.count = n
+	` + set + `
+}
+`
+		for _, name := range []string{"A", "B", "C", "D", "E"} {
+			out += `
+func (x *` + typ + `) ` + name + `() {
+	x.reload.Lock()
+	defer x.reload.Unlock()
+	x.mu.Lock()
+	x.showLocked()
+	x.mu.Unlock()
+}
+`
+		}
+		return out
+	}
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"p/p.go": "package p\n\nimport \"sync\"\n" +
+		src("guarded", "x.showLocked()\n\tx.mu.Unlock()") +
+		src("bare", "x.mu.Unlock()\n\tx.showLocked() // want `call to showLocked without holding bare`") + split(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
+	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+}

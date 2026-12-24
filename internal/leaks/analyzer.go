@@ -420,15 +420,16 @@ func (c *checker) traceAt(pos token.Pos, format string, args ...any) {
 	c.cfg.Trace(c.pass.Fset.Position(pos), fmt.Sprintf(format, args...))
 }
 
-func (c *checker) emit(fn *ssa.Function, rule string, pos token.Pos, symbol, title, msg string, evidence []report.Evidence) {
+func (c *checker) emit(fn *ssa.Function, rule string, pos token.Pos, symbol, title, msg string, evidence []report.Evidence) *report.Finding {
 	if !c.cfg.enabled(rule) || !pos.IsValid() || c.skip(pos) || c.reported[pos] {
-		return
+		return nil
 	}
 	c.reported[pos] = true
 	f := report.Emit(c.pass, rule, pos, symbol, msg, evidence)
 	f.Title = title
 	f.Struct = engine.Frame(fn).RelString(c.pass.Pkg)
 	c.findings = append(c.findings, f)
+	return &c.findings[len(c.findings)-1]
 }
 
 func unreachableBlock(b *ssa.BasicBlock) bool {

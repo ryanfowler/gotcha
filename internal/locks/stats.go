@@ -1955,6 +1955,10 @@ func (r *runner) reportAfterUnlock(s *structStats, f *fieldStats, a *access, wri
 		if a.touch.Kind == accessWrite {
 			verb = "written"
 		}
+		if r.readsInWriter(f, a) {
+			r.reported[a.touch.Pos] = true // protected-data also skips it
+			return false
+		}
 		claim, ok := r.outlierClaim(f, a, fieldWrites)
 		if !ok {
 			return false
@@ -2251,7 +2255,7 @@ func (r *runner) reportOutliers() {
 			}
 			f := r.fieldOf[a]
 			g, ok := guardOf(a.touch, at.Lock)
-			if ok && r.guards(f, a.touch, g) {
+			if ok && r.guards(f, a.touch, g) && !r.otherLockGuards(f, a) {
 				hit, hitField, guard = a, f, g
 				break
 			}
@@ -2272,6 +2276,38 @@ func (r *runner) reportOutliers() {
 		title := fmt.Sprintf("%s is called without %s, which %d of %d call sites hold", callee, r.guardName(s, hitField, guard), o.Holders, o.Total)
 		r.emit(s, report.RuleUnlockedOutlier, o.Site.Instr.Pos(), symbol, title, msg, evidence, nil)
 	}
+}
+
+// otherLockGuards reports whether a different lock than that of an outlier call
+// protects field f, also at this call: each access holds it, and each
+// write holds it exclusively. Access a is the one that the call makes. A lock
+// that some call of a helper of f does not hold protects nothing: the accesses
+// of the helper only seem to hold it.
+//
+//	s.mu.Lock()
+//	s.count = n
+//	s.showLocked() // the other callers also hold s.reloadMu
+//	s.mu.Unlock()
+func (r *runner) otherLockGuards(f *fieldStats, a *access) bool {
+	for g := range a.guards {
+		missing := slices.ContainsFunc(r.locks.Outliers, func(x lockset.Outlier) bool {
+			return slices.ContainsFunc(x.Affected, func(at lockset.AffectedTouch) bool {
+				b := r.byTouch[at.Touch]
+				if b == nil || r.fieldOf[b] != f {
+					return false
+				}
+				id, ok := guardOf(b.touch, at.Lock)
+				return !ok || id == g
+			})
+		})
+		if !missing && !slices.ContainsFunc(f.accesses, func(x *access) bool {
+			h, holds := x.guards[g]
+			return x.counted() && (!holds || x.maybe[g] || x.touch.Kind == accessWrite && h.mode != facts.LockExclusive)
+		}) {
+			return true
+		}
+	}
+	return false
 }
 
 // guards reports whether lock g guards field f for the purpose of an
