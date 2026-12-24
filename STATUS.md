@@ -1212,6 +1212,14 @@ These rules of this work are opt-in:
 - `impossible-not-found`: code compares an error with `sql.ErrNoRows` or a similar value after a call that never gives
   this error, for example `db.Query` or `Find` of gorm. The branch for a missing record then never runs. The reviewed
   projects have no finding.
+- `sql-count`: a constant SQL statement gets a wrong number of arguments, values, or `Scan` variables. The reviewed
+  projects have 1 finding, a real defect in vault: the placeholder is between quotes, as in `N'$1'`, so the check for an
+  existing login never finds one.
+- `shell-syntax`: a call without a shell gets `~/x`, `$HOME/x`, or an operator such as `|`. The reviewed projects have
+  no finding.
+- `joined-url`: `path.Join` gets a URL and removes one of its slashes. The reviewed projects have no finding.
+- `useless-count`: `strings.SplitN` with a limit of 1, or `strings.Replace` with a limit of 0. The reviewed projects have
+  no finding.
 - `chained-context`: a loop makes the context of each iteration from the context of the previous one:
   `ctx, cancel = context.WithTimeout(ctx, d)`. The first deadline then applies to all iterations, and the first
   `cancel` stops all of them. The rule also finds a function
