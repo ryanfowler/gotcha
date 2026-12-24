@@ -71,10 +71,18 @@ type orders struct {
 	// defers caches the *ssa.Defer instructions in each function that has
 	// RunDefers, avoiding repeated full-function scans.
 	defers map[*ssa.Function][]*ssa.Defer
+	// calls caches the order of the calls for which it cannot change
+	// anymore.
+	calls map[ssa.CallInstruction]order
+	// usedFuncs is set when an answer uses funcs. While funcs grows, such
+	// an answer can change.
+	usedFuncs bool
+	// final reports whether funcs is complete.
+	final bool
 }
 
 func newOrders(pass *analysis.Pass, prog *engine.Program) *orders {
-	o := &orders{pass: pass, prog: prog, funcs: make(map[*ssa.Function]order, len(prog.Funcs))}
+	o := &orders{pass: pass, prog: prog, funcs: make(map[*ssa.Function]order, len(prog.Funcs)), calls: make(map[ssa.CallInstruction]order)}
 	for _, fn := range prog.Funcs {
 		o.funcs[fn] = order{}
 		if implementsResponseWrite(fn) {
@@ -82,23 +90,54 @@ func newOrders(pass *analysis.Pass, prog *engine.Program) *orders {
 		}
 	}
 	// The order of a function depends on its callees. The sets only
-	// grow, so the iteration ends.
-	for changed := true; changed; {
-		changed = false
-		for _, fn := range prog.Funcs {
-			sum := o.funcs[fn]
-			for _, b := range fn.Blocks {
-				for _, instr := range b.Instrs {
-					sum = sum.or(o.of(instr))
+	// grow, so the iteration ends. After the first pass, only the
+	// instructions that use the order of a function of the package can
+	// contribute more.
+	open := make([][]ssa.Instruction, len(prog.Funcs))
+	changed := false
+	for i, fn := range prog.Funcs {
+		var sum order
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				o.usedFuncs = false
+				sum = sum.or(o.of(instr))
+				if o.usedFuncs {
+					open[i] = append(open[i], instr)
 				}
 			}
-			if sum != o.funcs[fn] {
+		}
+		o.funcs[fn] = sum
+		changed = changed || sum != order{}
+	}
+	for changed {
+		changed = false
+		for i, fn := range prog.Funcs {
+			if len(open[i]) == 0 {
+				continue
+			}
+			before := o.funcs[fn]
+			sum := before
+			for _, instr := range open[i] {
+				sum = sum.or(o.of(instr))
+			}
+			if sum != before {
 				o.funcs[fn] = sum
 				changed = true
 			}
 		}
 	}
+	o.final = true
 	return o
+}
+
+// local returns the order of a function of the package. It returns false for
+// a function of another package.
+func (o *orders) local(fn *ssa.Function) (order, bool) {
+	ord, ok := o.funcs[fn]
+	if ok {
+		o.usedFuncs = true
+	}
+	return ord, ok
 }
 
 // of returns the order of one instruction.
@@ -173,9 +212,22 @@ func (o *orders) call(instr ssa.CallInstruction) order {
 		}
 		return order{}
 	}
+	if ord, ok := o.calls[instr]; ok {
+		return ord
+	}
+	ord := o.resolve(instr)
+	if o.final || !o.usedFuncs {
+		o.calls[instr] = ord
+	}
+	return ord
+}
+
+// resolve computes the order for call. The call is not to a builtin function.
+func (o *orders) resolve(instr ssa.CallInstruction) order {
 	if use, ok := o.exclusive(instr); ok {
 		return use.order
 	}
+	common := instr.Common()
 	if common.IsInvoke() {
 		if isNamed(common.Value.Type(), "context", "Context") && common.Method.Name() == "Err" {
 			return order{acquire: byCancel}
@@ -197,7 +249,7 @@ func (o *orders) call(instr ssa.CallInstruction) order {
 			return ord
 		}
 		if callee := o.prog.SoleCallee(instr); callee != nil {
-			if ord, local := o.funcs[callee]; local {
+			if ord, local := o.local(callee); local {
 				return ord
 			}
 			return o.foreign(callee, common)
@@ -232,7 +284,7 @@ func (o *orders) combineCallees(callees []*ssa.Function, common *ssa.CallCommon)
 	}
 	var sum order
 	for _, callee := range callees {
-		if ord, local := o.funcs[callee]; local {
+		if ord, local := o.local(callee); local {
 			sum = sum.or(ord)
 		} else {
 			sum = sum.or(o.foreign(callee, common))
@@ -309,7 +361,7 @@ func (o *orders) foreign(fn *ssa.Function, call *ssa.CallCommon) order {
 				continue
 			}
 			if body := functionValue(arg); body != nil {
-				if ord, local := o.funcs[body]; local {
+				if ord, local := o.local(body); local {
 					sum = sum.or(ord)
 					continue
 				}
@@ -325,7 +377,7 @@ func (o *orders) foreign(fn *ssa.Function, call *ssa.CallCommon) order {
 	var sum order
 	for i, arg := range call.Args {
 		if body := functionValue(arg); body != nil {
-			if ord, local := o.funcs[body]; pure && local {
+			if ord, local := o.local(body); pure && local {
 				sum = sum.or(ord)
 				continue
 			}
