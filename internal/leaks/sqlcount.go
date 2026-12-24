@@ -60,8 +60,12 @@ func (c *checker) checkStatementCounts(fn *ssa.Function, call *ssa.Call, stateme
 	if !ok || len(args) == want || hasNamedValue(args) {
 		return
 	}
+	effect := "it always fails"
+	if len(args) > want {
+		effect = "it fails, or ignores a value; a placeholder between quotes is only text"
+	}
 	c.reportSQLCount(fn, call, "an SQL statement gets a wrong number of arguments",
-		fmt.Sprintf("the statement needs %s, but the call gives %s, so it always fails", counted(want, "argument"), counted(len(args), "argument")))
+		fmt.Sprintf("the statement needs %s, but the call gives %s, so %s", counted(want, "argument"), counted(len(args), "argument"), effect))
 }
 
 func (c *checker) checkColumnCount(fn *ssa.Function, scan *ssa.Call) {
@@ -90,7 +94,7 @@ func (c *checker) checkColumnCount(fn *ssa.Function, scan *ssa.Call) {
 
 func (c *checker) reportSQLCount(fn *ssa.Function, call *ssa.Call, title, why string) {
 	c.emit(fn, report.RuleSQLCount, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg), title, why,
-		[]report.Evidence{{Pos: call.Pos(), Label: "this call always fails", Kind: report.StepConflict}})
+		[]report.Evidence{{Pos: call.Pos(), Label: "the numbers are different in this call", Kind: report.StepConflict}})
 }
 
 func counted(n int, noun string) string {

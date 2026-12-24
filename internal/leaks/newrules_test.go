@@ -50,6 +50,15 @@ func Good(work func()) {
 	work()
 }
 
+func quiet() { defer recover() }
+
+// GoodEnd runs recover at the end of a deferred function, which stops the panic.
+func GoodEnd(work func()) {
+	defer func() { defer recover() }()
+	defer quiet()
+	work()
+}
+
 func GoodLiteral(work func()) {
 	defer func() {
 		if r := recover(); r != nil {

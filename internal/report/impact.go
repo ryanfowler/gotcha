@@ -258,7 +258,7 @@ var ruleImpacts = map[string]ruleImpact{
 	RuleEndlessMarshal:       {ConsequenceCrash, "The stack overflows and ends the program.", "Code encodes or decodes a value of this type."},
 	RuleLostBuffer:           {ConsequenceWrong, "The program loses lines or messages.", "Two lines arrive together, for example from a pipe or a fast client."},
 	RuleImpossibleNotFound:   {ConsequenceWrong, "The program does not notice that the entry is missing.", "The database has no matching entry."},
-	RuleSQLCount:             {ConsequenceWrong, "The call always gives an error.", "The code runs this statement."},
+	RuleSQLCount:             {ConsequenceWrong, "The call gives an error or a wrong result.", "The code runs this statement."},
 	RuleShellSyntax:          {ConsequenceWrong, "The code uses the wrong path, or the command fails.", "No shell reads the text."},
 	RuleJoinedURL:            {ConsequenceWrong, "The URL has no host.", "The code uses the URL."},
 	RuleUselessCount:         {ConsequenceWrong, "The call does not divide or change the text.", "The text has the separator or the old text."},
