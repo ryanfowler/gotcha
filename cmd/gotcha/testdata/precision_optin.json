@@ -972,5 +972,18 @@
         "why": "Only the replay mode calls execRange (replayRule, rule.go:128). This mode does not start the groups that call exec, so the writes in exec do not run."
       }
     ]
+  },
+  "minio": {
+    "url": "https://github.com/minio/minio",
+    "commit": "7aac2a2c5b7c882e68c1ce017d8256be2feea27f",
+    "findings": [
+      {
+        "rule": "wrong-letter-case",
+        "file": "cmd/handler-utils.go",
+        "symbol": "errorResponseHandler",
+        "code": "if _, ok := r.Header[xhttp.AmzWriteOffsetBytes]; ok {",
+        "why": "AmzWriteOffsetBytes is x-amz-write-offset-bytes, but the server gives the keys of the header the canonical form. The lookup never finds the header, so the request does not get the error for a call that minio does not support."
+      }
+    ]
   }
 }

@@ -265,6 +265,7 @@ var ruleImpacts = map[string]ruleImpact{
 	RuleLocalTimeAsUTC:       {ConsequenceWrong, "The time zone of the computer is not UTC.", "The code or a different program uses the time as a time in UTC."},
 	RuleRefusedCommand:       {ConsequenceWrong, "The code runs this call.", "The command must run."},
 	RuleWriteToReadOnlyFile:  {ConsequenceWrong, "The code writes to the file.", "The file must get the data."},
+	RuleWrongLetterCase:      {ConsequenceWrong, "The code compares the text, or looks for the key.", "The text or the key can occur."},
 	RuleBusyWait:             {ConsequenceLeak, "No other goroutine changed the state yet.", "The code does not want to wait without a pause, as a spin lock does."},
 	RuleOutsideTransaction:   {ConsequenceWrong, "The transaction rolls back after the write, or has a lock that the write needs.", "The write is a part of the work of the transaction."},
 	RuleDeferInLoop:          {ConsequenceLeak, "The loop runs many times before the function returns.", "The loop runs many times."},

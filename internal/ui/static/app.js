@@ -48,6 +48,7 @@ const LEAK_RULES = [
   "unclosed-pipe",
   "drained-reader",
   "wait-before-receive",
+  "wrong-letter-case",
   "write-to-read-only-file",
   "refused-command",
   "local-time-as-utc",

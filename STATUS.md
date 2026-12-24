@@ -7,7 +7,7 @@ code near zero.
 
 ## Summary
 
-- gotcha is precise. In the reviewed projects, 5 of 303 default findings are in
+- gotcha is precise. In the reviewed projects, 5 of 304 default findings are in
   correct code.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
@@ -25,7 +25,7 @@ code near zero.
   `decimal-file-mode`, `wait-before-receive`, `transport-per-call`, `lost-fraction`,
   `unhashed-data`, `copy-to-empty`, `failed-retry`, `useless-recover`,
   `unparsed-flag`, `endless-marshal`, `impossible-not-found`, `joined-url`,
-  and `useless-count` also run by default. The other
+  `useless-count`, `local-time-as-utc`, and `shell-syntax` also run by default. The other
   opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
@@ -39,7 +39,7 @@ code near zero.
 | Benchmark races found, other races | 16 of 75 |
 | Independent races found, default rules | 2 of 57 |
 | Independent races found, benchmark rules | 12 of 57 |
-| Default findings in the reviewed projects | 303 |
+| Default findings in the reviewed projects | 304 |
 | Of these, in correct code | 5 |
 
 The two tests use different rules. The benchmark (`TestRaceBench`) also names these
@@ -766,7 +766,7 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Fifty-four more rules now also run by default:
+Fifty-six more rules now also run by default:
 
 - `use-before-error-check`: the code uses a response, a connection, or a similar value before
   it examines the error, or ignores the error. The rule also knows a function that gives nil
@@ -1027,6 +1027,15 @@ Fifty-four more rules now also run by default:
   unseen projects it has 49 findings in 46 projects. Some of the projects are copies of others. 1 is in correct code,
   which uses the limit on purpose. Examples are mautrix, dendrite, k0s, and pulumi-lsp. Four lessons print the list to
   show the effect of the limit, and the rule no longer reports this.
+- `local-time-as-utc`: a text says that a local time is in UTC, as in `time.Now().Format("2006-01-02T15:04:05Z")`, or
+  `time.Parse` reads a local time as UTC. A code search found 599 candidate files in 485 projects. On 85 of these
+  projects the rule has 125 findings in 47 projects. 5 are harmless: the text is only a part of a name or a label, or
+  the code corrects the time zone itself. Examples are vcluster, cloudpods, and OpenSCA-cli. The first version also
+  reported the difference of two dates (QQBot_go), and this pattern got a correction. The reviewed projects have 1
+  finding, in a file name of a performance test (kubernetes).
+- `shell-syntax`: a call without a shell gets `~/x`, `$HOME/x`, or an operator such as `|`. On unseen projects it has 72
+  findings in 45 projects, and none is in correct code. 32 are paths such as `~/.ssh/id_rsa`, and 40 are mostly operators.
+  Examples are goskills, gnetcli, and stereoscope.
 - `overwritten-element`: a loop keeps a pointer to one variable, or a part of one buffer, for each
   iteration, and the next iteration overwrites it. The rule has 38 findings in 32 projects of a code
   search, and 2 in the reviewed projects. Some of the 32 projects are copies of others. All are real
@@ -1233,12 +1242,11 @@ These rules of this work are opt-in:
 - `sql-count`: a constant SQL statement gets a wrong number of arguments, values, or `Scan` variables. The reviewed
   projects have 1 finding, a real defect in vault: the placeholder is between quotes, as in `N'$1'`, so the check for an
   existing login never finds one.
-- `shell-syntax`: a call without a shell gets `~/x`, `$HOME/x`, or an operator such as `|`. The reviewed projects have
-  no finding.
-- `local-time-as-utc`: a text says that a local time is in UTC, or `time.Parse` reads a local time as UTC. The reviewed
-  projects have 1 finding, in a file name of a performance test (kubernetes).
+- `wrong-letter-case`: a text from `strings.ToLower` is compared with a text that has upper-case letters, or the code
+  looks for a header with a key that is not canonical. The reviewed projects have 1 finding, a real defect in minio: the
+  lookup of `x-amz-write-offset-bytes` never finds the header, so the request does not get the right error.
 - `refused-command`: an `exec.Cmd` runs a second time, or `Output` runs after the code set `Stdout`. The reviewed
-  projects have no finding.
+  projects have no finding. On 84 projects of a code search it has 1 finding, a real defect (dce-go).
 - `write-to-read-only-file`: the code writes to a file that it opened only for reading. The reviewed projects have no
   finding.
 - `chained-context`: a loop makes the context of each iteration from the context of the previous one:

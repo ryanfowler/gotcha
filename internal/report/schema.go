@@ -82,6 +82,7 @@ const (
 	RuleUnclosedPipe         = "unclosed-pipe"
 	RuleDrainedReader        = "drained-reader"
 	RuleWaitBeforeReceive    = "wait-before-receive"
+	RuleWrongLetterCase      = "wrong-letter-case"
 	RuleWriteToReadOnlyFile  = "write-to-read-only-file"
 	RuleRefusedCommand       = "refused-command"
 	RuleLocalTimeAsUTC       = "local-time-as-utc"
@@ -494,7 +495,7 @@ var Rules = []RuleInfo{
 		"An SQL statement needs one argument for each placeholder, one value for each column that an INSERT statement names, and Scan needs one variable for each column of the result. Here the numbers are different, so the call gives an error or a wrong result. The compiler cannot find this, because the statement is only a text. Make the numbers equal.", OnRequest},
 	{RuleShellSyntax, ModuleLeaks, SeverityError,
 		"A text for a shell, in a call without a shell",
-		"A shell replaces ~ and $HOME with the home directory, and connects programs with operators such as | and >. The packages os and os/exec do not use a shell. They use the text without a change, so the code looks for a directory with the name ~, or gives the operator to the program as an argument. Use os.UserHomeDir for the home directory. For a pipe, connect the commands with StdoutPipe, or run the text with sh -c if no part of it comes from a user.", OnRequest},
+		"A shell replaces ~ and $HOME with the home directory, and connects programs with operators such as | and >. The packages os and os/exec do not use a shell. They use the text without a change, so the code looks for a directory with the name ~, or gives the operator to the program as an argument. Use os.UserHomeDir for the home directory. For a pipe, connect the commands with StdoutPipe, or run the text with sh -c if no part of it comes from a user.", ByDefault},
 	{RuleJoinedURL, ModuleLeaks, SeverityError,
 		"A URL that loses a slash",
 		"The functions path.Join and filepath.Join make a path simple: they replace two slashes with one. The text https://example.com then becomes https:/example.com, which is a URL without a host, so a request with it fails. Use url.JoinPath, or join only the path of the URL.", ByDefault},
@@ -503,13 +504,16 @@ var Rules = []RuleInfo{
 		"The last argument of strings.SplitN is the largest number of elements in the result, and the last argument of strings.Replace is the largest number of replacements. With the limit of this call, SplitN never divides the text, Replace changes nothing, or FindAll of a regular expression finds nothing. Use SplitN with 2 for one separator, and -1 to replace all.", ByDefault},
 	{RuleLocalTimeAsUTC, ModuleLeaks, SeverityError,
 		"A local time used as a time in UTC",
-		"The letter Z at the end of a time says that the time is in UTC. In a layout, a Z without 07:00 is only a letter, and Format does not change the time. The functions time.Now and time.Unix give a local time, so the text is wrong by the offset of the time zone of the computer. Call UTC before Format, or use a layout with Z07:00, such as time.RFC3339. The function time.Parse also reads a text without a time zone as UTC; use time.ParseInLocation for a local time.", OnRequest},
+		"The letter Z at the end of a time says that the time is in UTC. In a layout, a Z without 07:00 is only a letter, and Format does not change the time. The functions time.Now and time.Unix give a local time, so the text is wrong by the offset of the time zone of the computer. Call UTC before Format, or use a layout with Z07:00, such as time.RFC3339. The function time.Parse also reads a text without a time zone as UTC; use time.ParseInLocation for a local time.", ByDefault},
 	{RuleRefusedCommand, ModuleLeaks, SeverityError,
 		"A command that os/exec always refuses",
 		"An exec.Cmd can run only once: a second call of Run, Start, Output, or CombinedOutput gives the error \"exec: already started\", also after a failure. Output sets Stdout itself, and CombinedOutput also sets Stderr, so they give an error if the code already set it. Make a new command for each run, and use Run if the code sets these fields.", OnRequest},
 	{RuleWriteToReadOnlyFile, ModuleLeaks, SeverityError,
 		"A write to a file that is open only for reading",
 		"The function os.Open opens a file only for reading. The function os.OpenFile does the same if its flags do not have os.O_WRONLY or os.O_RDWR: os.O_APPEND and os.O_CREATE do not permit a write. Each write then fails, for example with the error \"bad file descriptor\". Add os.O_WRONLY to the flags.", OnRequest},
+	{RuleWrongLetterCase, ModuleLeaks, SeverityError,
+		"A text that never matches because of its letter case",
+		"The result of strings.ToLower has no upper-case letters, so it is never equal to a text such as Admin, and never contains it. In the same way, the keys of http.Header have the canonical form X-Request-Id, and the keys of the metadata of gRPC have lower-case letters. A lookup with a different letter case finds nothing. Change the letter case of the constant, or use the method Get.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool. Do the write with the transaction.", ByDefault},
