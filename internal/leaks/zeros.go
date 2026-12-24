@@ -46,7 +46,7 @@ func (c *checker) checkAppendAfterZeros() {
 					continue
 				}
 				made, length := newSlice(v)
-				if made == nil || canWantZeros(v.Type(), length) {
+				if made == nil || canWantZeros(v.Type(), length) || isEmptyMap(length) {
 					continue
 				}
 				if call := onlyAppends(v, made); call != nil && !keepsStart(length, call) {
@@ -69,6 +69,18 @@ func canWantZeros(t types.Type, length ssa.Value) bool {
 	}
 	n, ok := length.(*ssa.Const)
 	return ok && (n.Value == nil || constant.Compare(constant.ToInt(n.Value), token.LEQ, constant.MakeInt64(1)))
+}
+
+// isEmptyMap reports whether length is the length of a new map before the code adds the first entry, which is 0.
+func isEmptyMap(length ssa.Value) bool {
+	size, ok := length.(*ssa.Call)
+	if !ok || !isBuiltin(&size.Call, "len") {
+		return false
+	}
+	m, ok := size.Call.Args[0].(*ssa.MakeMap)
+	return ok && !slices.ContainsFunc(*m.Referrers(), func(use ssa.Instruction) bool {
+		return use != size && engine.MayPrecede(use, size, m)
+	})
 }
 
 // keepsStart reports whether the length of the new slice is that of a list which the loop with call does not read.

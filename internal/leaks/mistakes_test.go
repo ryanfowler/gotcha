@@ -103,6 +103,30 @@ func GoodPrefix(admins []string, users []user) ([]string, []int) {
 	return names, owners
 }
 
+func GoodEmptyMap(names []string) []string {
+	seen := make(map[string]bool, len(names))
+	unique := make([]string, len(seen))
+	for _, name := range names {
+		if !seen[name] {
+			unique = append(unique, name)
+			seen[name] = true
+		}
+	}
+	return unique
+}
+
+func BadFullMap(names []string) []string {
+	seen := make(map[string]bool)
+	for _, name := range names {
+		seen[name] = true
+	}
+	unique := make([]string, len(seen))
+	for name := range seen {
+		unique = append(unique, name) // want "gives a slice with empty elements"
+	}
+	return unique
+}
+
 func GoodPrefixCopy(admins []string, users []user) ([]string, []int) {
 	owners := make([]int, len(admins)) // 0 for an administrator
 	names := make([]string, len(admins))

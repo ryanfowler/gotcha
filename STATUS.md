@@ -1206,6 +1206,29 @@ The twenty-third and the twenty-fourth first run have about 900 new projects. Th
 The finding of `nil-result-use` in correct code is in athena: the return statement that gives nil never runs. The findings
 of `range-variable-change` are in etcdtool, which counts each iteration again, and in nomad-firehose, which only
 releases memory. These patterns got a correction.
+
+The twenty-fifth and the twenty-sixth first run have 640 new projects. They examine the new default rules and the
+opt-in rules:
+
+| Rule | Real defects | In correct code |
+| --- | --- | --- |
+| `lost-result` | 46 in 10 projects | 0 |
+| `unchecked-walk-error` | 7 in 6 projects | 0 |
+| `self-deadlock` | 5 in 2 projects | 0 |
+| `nil-map-write` | 5 in 3 projects | 0 |
+| `append-after-zeros` | 4 | 1 |
+| `index-past-check` | 3 | 1 |
+| `busy-wait` | 5 in 3 projects | 2 |
+| `copy-to-empty` | 4 in 1 project | 0 |
+| `lost-fraction` | 3 in 1 project | 0 |
+| `time-layout`, `nil-result-use` | 2 each | 0 |
+| `decimal-file-mode`, `duration-product`, `always-true-check`, `reused-buffer` | 1 each | 0 |
+
+For example, an oracle (oracle-price-feeder) never writes 34 of its errors to the log, `SafeSum` of goal-web always gives
+0, and `SetSession` of vncproxy always panics. `append-after-zeros` reported a slice with the length of a new, empty map
+(tfvars-annotations), and this pattern got a correction. `index-past-check` reported generated parser code (aql), whose
+list always has two elements.
+
 - `unlocked-conn-write`: other writes to a websocket connection, a gRPC stream, or a response hold
   a mutex, and one write does not. In a code search of 1673 files, it has 4 findings, and all are
   real defects in 2 projects and their copies (livekit, smart-home). The first version also
