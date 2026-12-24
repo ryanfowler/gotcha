@@ -6,6 +6,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -91,7 +92,7 @@ func SafeCancelWithJoin() {
 	defer cleanup()
 
 	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
-	analysistest.Run(t, dir, diagOnly(a), "worker")
+	analyzertest.Run(t, dir, diagOnly(a), "worker")
 }
 
 // TestWaitBeforeInnerStart checks a goroutine that waits, and then starts another
@@ -206,7 +207,7 @@ func Starter() {
 	}
 	defer cleanup()
 	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
-	analysistest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, diagOnly(a), "p")
 }
 
 func TestRestartAndExclusiveDefer(t *testing.T) {
@@ -352,7 +353,7 @@ func Bad(ok bool) int {
 	defer cleanup()
 
 	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true, report.RuleCloseRace: true}})
-	analysistest.Run(t, dir, diagOnly(a), "restart", "nogate", "exclusive")
+	analyzertest.Run(t, dir, diagOnly(a), "restart", "nogate", "exclusive")
 }
 
 // TestSetBeforeStart checks a function that sets a pointer before it starts a
@@ -410,7 +411,7 @@ func Serve` + typ + `(in []int) { (&` + typ + `{}).serve(in) }
 	}
 	defer cleanup()
 	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
-	analysistest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, diagOnly(a), "p")
 }
 
 // TestRunsOnce checks a flag that permits only one start of a goroutine.
@@ -493,7 +494,7 @@ func After(in []int) {
 	}
 	defer cleanup()
 	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
-	analysistest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, diagOnly(a), "p")
 }
 
 // TestSetVariableBeforeStart checks a store to a local variable that runs only if the
@@ -551,7 +552,7 @@ func Remade(jobs []int, last *int) {
 	}
 	defer cleanup()
 	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
-	analysistest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, diagOnly(a), "p")
 }
 
 // TestStoppedTimer checks a timer that the code stops directly after the call that
@@ -623,5 +624,5 @@ func Bad(limit time.Duration, dial func()) *client {
 	}
 	defer cleanup()
 	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
-	analysistest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, diagOnly(a), "p")
 }

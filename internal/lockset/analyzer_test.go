@@ -7,8 +7,8 @@ import (
 	"testing"
 
 	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/lockset"
 )
 
@@ -68,18 +68,18 @@ func testdata(t *testing.T) string {
 }
 
 func TestLockSets(t *testing.T) {
-	analysistest.Run(t, testdata(t), dump, "lockset/basic")
+	analyzertest.Run(t, testdata(t), dump, "lockset/basic")
 }
 
 // TestCrossPackage checks that lock effects and wrapper locks of another
 // package arrive through LockSummary facts.
 func TestCrossPackage(t *testing.T) {
-	analysistest.Run(t, testdata(t), dump, "lockset/cross")
+	analyzertest.Run(t, testdata(t), dump, "lockset/cross")
 }
 
 // TestFacts checks the exported facts themselves.
 func TestFacts(t *testing.T) {
-	analysistest.Run(t, testdata(t), lockset.Analyzer, "lockset/dep")
+	analyzertest.Run(t, testdata(t), lockset.Analyzer, "lockset/dep")
 }
 
 func Example_dumpFormat() {
@@ -90,5 +90,5 @@ func Example_dumpFormat() {
 // TestPatterns checks the idioms that need possibly-held locks, per-lock
 // effects, and explicit unknown contexts.
 func TestPatterns(t *testing.T) {
-	analysistest.Run(t, testdata(t), dump, "lockset/patterns")
+	analyzertest.Run(t, testdata(t), dump, "lockset/patterns")
 }

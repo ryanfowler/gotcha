@@ -5,6 +5,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -145,7 +146,7 @@ func (d *Bad) once() bool {
 	defer cleanup()
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleWriteUnderRLock: true, report.RuleUnlockedFieldAccess: true}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "pointer", "start")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "pointer", "start")
 }
 
 // TestMethodChangesCopy has methods with a value receiver that change their copy
@@ -232,7 +233,7 @@ func (v *Bad) ViewOne() string {
 	defer cleanup()
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleWriteUnderRLock: true}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "view")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "view")
 }
 
 // TestConnection has a lock for the writes to a connection. Its reads need none.
@@ -277,7 +278,7 @@ func (p *Peer) End()           { p.conn.WriteMessage(nil) } // want "is written 
 	defer cleanup()
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "peer")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "peer")
 }
 
 // TestOtherObject has a struct that uses the lock of an object that it points to. The
@@ -463,7 +464,7 @@ func (c *cache) Check() bool {
 	defer cleanup()
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleWriteUnderRLock: true, report.RuleUnlockedFieldAccess: true}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "list", "upgrade")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "list", "upgrade")
 }
 
 // TestOnlyReceives checks a connection with a lock for the goroutines that send.
@@ -581,7 +582,7 @@ var _, _, _ = start, startBoth, startSender
 	defer cleanup()
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
 
 // TestEmbeddedState has methods of an embedded struct that read only fields that do not
@@ -683,5 +684,5 @@ var _ = start
 	defer cleanup()
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }

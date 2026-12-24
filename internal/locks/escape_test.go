@@ -5,6 +5,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -246,12 +247,12 @@ func (o *Owner) SafeReadChildUnderOwnerLock(sa *Child) int {
 
 	cfgMap := locks.DefaultConfig()
 	cfgMap.Rules = map[string]bool{report.RuleMapAfterUnlock: true}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfgMap), "store", "caller")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfgMap), "store", "caller")
 
 	cfgBoth := locks.DefaultConfig()
 	cfgBoth.Rules = map[string]bool{
 		report.RuleMapAfterUnlock: true,
 		report.RuleProtectedData:  true,
 	}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfgBoth), "local")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfgBoth), "local")
 }

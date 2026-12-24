@@ -5,6 +5,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -733,7 +734,7 @@ func (p *FlipOrder) FlipSafe() {
 		report.RuleSelfDeadlock: true,
 		report.RuleLockOrder:    true,
 	}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
 
 func TestUnlocks(t *testing.T) {
@@ -1253,7 +1254,7 @@ func (s *S) UnreachableMismatched() {
 		report.RuleMismatchedUnlock: true,
 		report.RuleDoubleUnlock:     true,
 	}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
 
 func TestMissingUnlock(t *testing.T) {
@@ -1766,7 +1767,7 @@ func (p *NilCheckedPtrMu) LeakAfterNilCheck() bool {
 	cfg.Rules = map[string]bool{
 		report.RuleMissingUnlock: true,
 	}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
 
 func TestCondWaitUnlocked(t *testing.T) {
@@ -2083,7 +2084,7 @@ func (r *R) WaitReassignedCondLSafe() {
 	cfg.Rules = map[string]bool{
 		report.RuleCondWaitUnlocked: true,
 	}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p", "p2", "p3")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p", "p2", "p3")
 }
 
 func TestSyncOnceSelfDeadlock(t *testing.T) {
@@ -2191,5 +2192,5 @@ func DifferentInstanceSafe(a, b *S) {
 	cfg.Rules = map[string]bool{
 		report.RuleSelfDeadlock: true,
 	}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }

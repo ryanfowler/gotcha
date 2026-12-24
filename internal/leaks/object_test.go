@@ -5,6 +5,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -171,7 +172,7 @@ func StatFirst(ctx context.Context, c *minio.Client) (int64, io.ReadCloser, erro
 		t.Fatal(err)
 	}
 	defer cleanup()
-	analysistest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{
+	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{
 		report.RuleResourceLeak: true,
 		report.RuleHTTPBodyLeak: true,
 	}}), "p")

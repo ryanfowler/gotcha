@@ -7,6 +7,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/races"
 )
 
@@ -28,7 +29,7 @@ func TestManyContexts(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	analysistest.Run(discardErrors{t}, dir, races.NewAnalyzer(races.Config{}), "p")
+	analyzertest.Run(discardErrors{t}, dir, races.NewAnalyzer(races.Config{}), "p")
 }
 
 // discardErrors ignores the differences between the findings and the comments of the source.

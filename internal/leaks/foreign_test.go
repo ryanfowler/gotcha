@@ -5,6 +5,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -457,7 +458,7 @@ func GoodConn(db *pgxpool.Pool) (any, error) {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	analysistest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleResourceLeak: true}}), "p")
+	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleResourceLeak: true}}), "p")
 }
 
 // TestOpenReaders checks the calls that return an io.ReadCloser and an error.
@@ -577,7 +578,7 @@ func GoodKept(s store.Store, key string) (*request, error) {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	analysistest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleResourceLeak: true}}), "example.com/p")
+	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleResourceLeak: true}}), "example.com/p")
 }
 
 // TestSentinelError checks that an error that is equal to a sentinel error is not nil.

@@ -5,6 +5,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -661,7 +662,7 @@ func GoodBoth(db *sql.DB, one bool, name *string) bool {
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleImpossibleNotFound: true}})
-	analysistest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, diagOnly(a), "p")
 }
 
 func TestSQLCount(t *testing.T) {
@@ -1209,7 +1210,7 @@ func Good(ctx context.Context) []string {
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleWrongLetterCase: true}})
-	analysistest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, diagOnly(a), "p")
 }
 
 func TestUntrimmedLine(t *testing.T) {
@@ -1471,7 +1472,7 @@ func Good() {
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleErrorAsJSON: true}})
-	analysistest.Run(t, dir, diagOnly(a), "p", "q")
+	analyzertest.Run(t, dir, diagOnly(a), "p", "q")
 }
 
 func TestMixedTimeUnits(t *testing.T) {
@@ -1576,7 +1577,7 @@ func GoodNothing(w http.ResponseWriter) {
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleNoContentBody: true}})
-	analysistest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, diagOnly(a), "p")
 }
 
 func TestWrongAddress(t *testing.T) {
@@ -1862,5 +1863,5 @@ func Good(db *gorm.DB, v *viper.Viper, c *gin.Context, data []byte) {
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleTargetWithoutPointer: true, report.RuleEmptyJSON: true}})
-	analysistest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, diagOnly(a), "p")
 }

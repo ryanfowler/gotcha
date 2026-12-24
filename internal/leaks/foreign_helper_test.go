@@ -5,6 +5,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -208,7 +209,7 @@ func Pass(url string) (*http.Response, error) { return api.Get(url) }
 		t.Fatal(err)
 	}
 	defer cleanup()
-	analysistest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{
+	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{
 		report.RuleResourceLeak: true,
 		report.RuleHTTPBodyLeak: true,
 	}}), "p")

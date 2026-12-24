@@ -6,6 +6,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/unsafeaudit/checks"
 )
@@ -20,37 +21,37 @@ func testdata(t *testing.T) string {
 }
 
 func TestAlign(t *testing.T) {
-	analysistest.Run(t, testdata(t), checks.Analyzer, "unsafechecks/align")
+	analyzertest.Run(t, testdata(t), checks.Analyzer, "unsafechecks/align")
 }
 
 func TestAtomicAlign(t *testing.T) {
-	analysistest.Run(t, testdata(t), checks.Analyzer, "unsafechecks/atomicalign")
+	analyzertest.Run(t, testdata(t), checks.Analyzer, "unsafechecks/atomicalign")
 }
 
 func TestReadOnly(t *testing.T) {
-	analysistest.Run(t, testdata(t), checks.Analyzer, "unsafechecks/readonly")
+	analyzertest.Run(t, testdata(t), checks.Analyzer, "unsafechecks/readonly")
 }
 
 func TestLegacyHeader(t *testing.T) {
-	analysistest.Run(t, testdata(t), checks.Analyzer, "unsafechecks/legacy")
+	analyzertest.Run(t, testdata(t), checks.Analyzer, "unsafechecks/legacy")
 }
 
 // TestCgoStub checks the cgo rule on a package that mimics the stubs
 // that cgo generates. It needs no C compiler.
 func TestCgoStub(t *testing.T) {
-	analysistest.Run(t, testdata(t), checks.Analyzer, "unsafechecks/cgostub")
+	analyzertest.Run(t, testdata(t), checks.Analyzer, "unsafechecks/cgostub")
 }
 
 func TestSafepointPositives(t *testing.T) {
-	analysistest.Run(t, testdata(t), checks.Analyzer, "provenance/positives")
+	analyzertest.Run(t, testdata(t), checks.Analyzer, "provenance/positives")
 }
 
 func TestSafepointTraps(t *testing.T) {
-	analysistest.Run(t, testdata(t), checks.Analyzer, "provenance/traps")
+	analyzertest.Run(t, testdata(t), checks.Analyzer, "provenance/traps")
 }
 
 func TestSafepointCrossPkg(t *testing.T) {
-	analysistest.Run(t, testdata(t), checks.Analyzer, "provenance/cross")
+	analyzertest.Run(t, testdata(t), checks.Analyzer, "provenance/cross")
 }
 
 // TestIncludeTests checks that _test.go files are skipped unless IncludeTests is set.
@@ -84,8 +85,8 @@ func badHeader(b []byte) []byte {
 	}
 	defer cleanup()
 
-	analysistest.Run(t, dir, checks.NewAnalyzer(checks.Config{IncludeTests: true}), "p")
-	for _, r := range analysistest.Run(discard{t}, dir, checks.Analyzer, "p") {
+	analyzertest.Run(t, dir, checks.NewAnalyzer(checks.Config{IncludeTests: true}), "p")
+	for _, r := range analyzertest.Run(discard{t}, dir, checks.Analyzer, "p") {
 		if n := len(r.Diagnostics); n != 0 {
 			t.Errorf("%s: %d diagnostics without IncludeTests, want 0", r.Pass.Pkg.Path(), n)
 		}
@@ -101,7 +102,7 @@ func TestRuleFilter(t *testing.T) {
 	rules[report.RuleUintptrSafepoint] = true
 	rules[report.RuleLegacyHeader] = true
 	for _, pkg := range []string{"unsafechecks/legacy", "provenance/positives"} {
-		for _, r := range analysistest.Run(discard{t}, testdata(t), onlyAlign, pkg) {
+		for _, r := range analyzertest.Run(discard{t}, testdata(t), onlyAlign, pkg) {
 			if n := len(r.Diagnostics); n != 0 {
 				t.Errorf("%s: %d diagnostics with only unsafe-align enabled, want 0", r.Pass.Pkg.Path(), n)
 			}

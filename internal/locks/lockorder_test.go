@@ -6,6 +6,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -289,7 +290,7 @@ func (f *Fake) record(name string) {
 
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleLockOrder: true}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfg),
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg),
 		"same_inst",
 		"distinct_inst",
 		"seq_main",
@@ -406,7 +407,7 @@ func (t *Store) Flush() {
 	defer cleanup()
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleLockOrder: true}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), names...)
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), names...)
 }
 
 // TestLockOrderRecursion checks two functions that call each other. Only one of
@@ -445,5 +446,5 @@ func (s *S) F() {
 	defer cleanup()
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleLockOrder: true}
-	analysistest.Run(t, dir, locks.NewAnalyzer(cfg), "recursion")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "recursion")
 }

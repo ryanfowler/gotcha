@@ -134,10 +134,10 @@ func TestReach(t *testing.T) {
 				files["store/store.go"] = strings.Replace(files["store/store.go"], "Peek() int { return s.n }", "Peek() int "+tc.peek, 1)
 			}
 			module(t, files)
-			// The second run gets the summaries from the cache.
-			dir := t.TempDir()
+			// The second run gets the summaries from the cache. The first run
+			// cannot, because the module is in a new directory.
 			for range 2 {
-				_, out, errOut := gotcha(t, "-format=json", "-cache-dir="+dir, "./...")
+				_, out, errOut := gotcha(t, "-format=json", "./...")
 				var rep report.Report
 				if err := json.Unmarshal([]byte(out), &rep); err != nil {
 					t.Fatalf("%v\n%s%s", err, out, errOut)

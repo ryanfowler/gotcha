@@ -5,6 +5,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -382,5 +383,5 @@ func (s *server) maybeCanceled(st store, early bool) error {
 	defer cleanup()
 	cfg := leaks.Config{}
 	cfg.Rules = map[string]bool{report.RuleEndedContext: true}
-	analysistest.Run(t, dir, leaks.NewAnalyzer(cfg), "p")
+	analyzertest.Run(t, dir, leaks.NewAnalyzer(cfg), "p")
 }

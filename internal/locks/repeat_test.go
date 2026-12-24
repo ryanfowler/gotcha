@@ -5,6 +5,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -224,7 +225,7 @@ func (s *handoff) GoodHandoff(ks []int) {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	analysistest.Run(t, dir, locks.NewAnalyzer(locks.Config{Rules: map[string]bool{report.RuleSelfDeadlock: true}}), "p")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(locks.Config{Rules: map[string]bool{report.RuleSelfDeadlock: true}}), "p")
 }
 
 // TestValueReceiver checks the locks that a function reaches through a copy of a struct, and
@@ -314,5 +315,5 @@ func (l *list) GoodReassigned() {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	analysistest.Run(t, dir, locks.NewAnalyzer(locks.Config{Rules: map[string]bool{report.RuleSelfDeadlock: true}}), "p")
+	analyzertest.Run(t, dir, locks.NewAnalyzer(locks.Config{Rules: map[string]bool{report.RuleSelfDeadlock: true}}), "p")
 }
