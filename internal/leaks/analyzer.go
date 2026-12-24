@@ -102,6 +102,7 @@
 //   - empty-json: the code writes or reads JSON with a struct that has no exported field;
 //   - target-without-pointer: a call such as rows.Scan gets a value and not a pointer, so it always fails;
 //   - reply-after-bind: a reply with a different status after c.BindJSON of gin, which already sent the status 400;
+//   - middleware-without-abort: a middleware of gin that answers a request without c.Abort, so the next handlers still run;
 //   - outside-transaction: code writes to a database, and does not use its open transaction;
 //   - defer-in-loop: a defer statement inside an unbounded loop (for {},
 //     for range chan, for rows.Next(), for sc.Scan(), or for ctx.Err() == nil)
@@ -253,6 +254,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"empty-json: the code writes or reads JSON with a struct that has no exported field.\n" +
 			"target-without-pointer: a call such as rows.Scan gets a value and not a pointer, so it always fails.\n" +
 			"reply-after-bind: a reply with a different status after c.BindJSON of gin, which already sent the status 400.\n" +
+			"middleware-without-abort: a middleware of gin that answers a request without c.Abort, so the next handlers still run.\n" +
 			"outside-transaction: code writes to a database, and does not use its open transaction.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
 		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer, NilErrorAnalyzer, NilResultAnalyzer, ContextAnalyzer},
@@ -542,6 +544,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleReplyAfterBind) {
 				c.checkRepliesAfterBind()
+			}
+			if cfg.enabled(report.RuleMiddlewareWithoutAbort) {
+				c.checkMiddlewareAborts()
 			}
 			if cfg.enabled(report.RuleOutsideTransaction) {
 				c.checkTransactions()
