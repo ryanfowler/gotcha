@@ -398,7 +398,7 @@ var Rules = []RuleInfo{
 		"The function argument of sort.Slice gets the present indexes of two elements of the slice that the call sorts. The elements of a different slice do not move, so the function compares wrong elements, and the result has a wrong order. Compare the elements of the slice that the call sorts, or use slices.SortFunc.", OnRequest},
 	{RuleLostFraction, ModuleLeaks, SeverityError,
 		"Integer division that removes a necessary fraction",
-		"The division of two integers has an integer result. A conversion to float64 after the division does not bring back the fraction. Thus math.Ceil and math.Round have no effect, and a percentage is 0 or a multiple of 100. Convert the numbers before the division, or multiply before you divide.", OnRequest},
+		"The division of two integers has an integer result. A conversion to float64 after the division does not bring back the fraction. Thus math.Ceil and math.Round have no effect, and a percentage is 0 or a multiple of 100. Convert the numbers before the division, or multiply before you divide.", ByDefault},
 	{RuleRandomMissesLast, ModuleLeaks, SeverityError,
 		"Random index that never selects the last element",
 		"Functions such as rand.Intn(n) give a number from 0 to n-1. With the argument len(list)-1, the number is never the index of the last element. If the list has one element, the argument is 0, and the function panics. Use rand.Intn(len(list)).", ByDefault},
