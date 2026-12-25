@@ -17,6 +17,7 @@ const maxObjects = 64
 type Program struct {
 	// complete is false if packages of the program have no summary; see JoinPartial.
 	complete bool
+	settings map[claim.Setting]bool // the settings that a package of the program makes
 
 	entries []entry
 	calls   map[string][]call
@@ -125,6 +126,7 @@ func JoinPartial(summaries []*Summary) *Program { return newProgram(summaries, f
 func newProgram(summaries []*Summary, complete bool) *Program {
 	p := &Program{
 		complete:   complete,
+		settings:   make(map[claim.Setting]bool),
 		calls:      make(map[string][]call),
 		ifaces:     make(map[string][]string),
 		having:     make(map[string][]map[string]method),
@@ -161,6 +163,9 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 			p.loops[fn] = true
 		}
 		p.pkgs[s.Package] = true
+		for _, setting := range s.Settings {
+			p.settings[setting] = true
+		}
 		for to, from := range s.Widened {
 			p.widened[to] = append(p.widened[to], from...)
 		}
@@ -494,7 +499,8 @@ func (p *Program) findShared() {
 // give the evidence that it needs gets report.ConfidenceUnsupported: it can be a defect,
 // but nothing shows this.
 //
-// Settle drops a finding about an object that the program shows to be private. It also
+// Settle drops a finding about an object that the program shows to be private, and a
+// finding that is wrong with a setting of the program. It also
 // drops a finding that needs evidence if another finding is about the same place or the
 // same function: one unlocked function often gives a finding for each field and for each
 // rule, and one correction often removes all of them. A proven finding has priority over a
@@ -510,7 +516,7 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 	placeOf := func(f claim.Finding) place { return place{f.File, f.Line, f.Column} }
 	symbolOf := func(f claim.Finding) string { return f.Package + " " + f.Symbol }
 	findings = slices.DeleteFunc(slices.Clone(findings), func(f claim.Finding) bool {
-		return f.Claim != nil && f.Claim.Private != nil && p.private(f.Claim.Private.Func, f.Claim.Private.Object.Param)
+		return p.settings[f.Unless] || f.Claim != nil && f.Claim.Private != nil && p.private(f.Claim.Private.Func, f.Claim.Private.Object.Param)
 	})
 	repeats := func(f claim.Finding) bool { return f.Repeats == "" || p.runsAgain(f.Repeats) }
 	overlaps := make([]overlap, len(findings))

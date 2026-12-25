@@ -57,6 +57,9 @@ func summarize(prog *engine.Program, res *lockset.Result, sizes types.Sizes) *Su
 		s.function(fi, locks)
 		s.data.function(fi, locks)
 		s.data.births.function(fi.Fn)
+		if len(s.Settings) == 0 && copiesFiberTexts(fi.Fn) {
+			s.Settings = append(s.Settings, claim.FiberCopies)
+		}
 	}
 	if skipPackage {
 		s.Data = nil

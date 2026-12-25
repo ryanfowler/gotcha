@@ -80,6 +80,7 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleReusedRequestText      = "reused-request-text"
 	RuleRequestStopsServer     = "request-stops-server"
 	RuleLostQueryError         = "lost-query-error"
 	RuleUnverifiedPayment      = "unverified-payment-event"
@@ -2389,6 +2390,18 @@ var Rules = []RuleInfo{
 		Consequence: ConsequenceVulnerability,
 		Trigger:     "A client sends a request without the expected header, parameter, or field.",
 		Assumes:     "No other code recovers from the panic.",
+	},
+	{
+		ID:          RuleReusedRequestText,
+		Module:      ModuleLeaks,
+		Severity:    SeverityError,
+		Summary:     "Text of a request of fiber is kept after the handler returns",
+		Finds:       "A handler of the framework fiber that keeps a text of the request, as in `users[c.Params(\"id\")] = user` for a map that all requests use, or that uses it in a goroutine that can run after the handler returns. fiber uses the memory of the text again for the next request, so the text changes. The rule is silent for a copy, such as `strings.Clone(text)`, and if the program sets `Immutable` in the configuration of fiber",
+		Cause:       "fiber returns texts such as `c.Params(\"id\")` without a copy, and uses their memory again for the next request. After the handler returns, the text thus changes to a part of a different request. A map then has wrong keys, and a goroutine works with the data of a different client.",
+		Fix:         "Copy the text with `strings.Clone(c.Params(\"id\"))` or `utils.CopyString` before you keep it or start the goroutine. Or set `Immutable: true` in `fiber.Config`.",
+		Consequence: ConsequenceCorruption,
+		Trigger:     "The server gets another request after the handler returns.",
+		Assumes:     "The configuration of fiber does not set `Immutable`.",
 	},
 	{
 		ID:          RuleOutsideTransaction,

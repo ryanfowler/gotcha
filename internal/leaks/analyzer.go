@@ -250,6 +250,7 @@ var checks = []struct {
 	{report.RuleUnverifiedPayment, security.CheckPaymentEvents},
 	{report.RuleLostQueryError, resource.CheckLostQueryErrors},
 	{report.RuleRequestStopsServer, security.CheckRequestPanics},
+	{report.RuleReusedRequestText, httpserver.CheckReusedTexts},
 	{report.RuleOutsideTransaction, resource.CheckTransactions},
 	{report.RuleDeferInLoop, resource.CheckDeferInLoops},
 }
