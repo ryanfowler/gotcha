@@ -254,6 +254,10 @@ func (c *Checker) passesOn(fn *ssa.Function, call *ssa.Call, r *Resource) bool {
 // Acquired returns the acquisition that call makes, with its value and its error.
 func Acquired(call *ssa.Call) Acquisition {
 	a := Acquisition{Call: call}
+	if _, several := call.Type().(*types.Tuple); !several {
+		a.Value = call
+		return a
+	}
 	for _, ref := range *call.Referrers() {
 		ext, ok := ref.(*ssa.Extract)
 		switch {

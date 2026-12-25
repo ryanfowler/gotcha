@@ -781,7 +781,7 @@ var Rules = []RuleInfo{
 		Module:      ModuleLeaks,
 		Severity:    SeverityWarning,
 		Summary:     "File, root, zip reader, network connection/listener, or database resource that is not closed on a return path",
-		Finds:       "A file, root directory, zip reader, network/packet connection or listener, database connection, result set, statement, or transaction that is not closed on a return path. Also a connection, client, or cursor of common packages, such as gRPC, WebSocket, SSH, MongoDB, and MinIO, and a reader that an interface method, or a function of a different package, opens and returns with an error: `(io.ReadCloser, error)`. The function can also get each of these from a helper function, also one of a different package",
+		Finds:       "A file, root directory, zip reader, network/packet connection or listener, database connection, result set, statement, or transaction, also one of gorm, that is not closed on a return path. Also a connection, client, or cursor of common packages, such as gRPC, WebSocket, SSH, MongoDB, and MinIO, and a reader that an interface method, or a function of a different package, opens and returns with an error: `(io.ReadCloser, error)`. The function can also get each of these from a helper function, also one of a different package",
 		Cause:       "A database connection, result set, statement, or transaction that is open keeps a connection of the database pool, and an open file, root, zip reader, or network connection/listener keeps a descriptor.",
 		Fix:         "Release it on each path, also on the paths that return an error, for example with a defer statement after the error check.",
 		Consequence: ConsequenceLeak,

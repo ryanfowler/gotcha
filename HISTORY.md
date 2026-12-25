@@ -670,6 +670,11 @@ gave 2 more findings, and both are real: a connection in VictoriaMetrics and a r
 tailscale. They also know the objects of S3 and MinIO. On 36 projects of the earlier first
 runs that use these stores, this gave 2 findings, and both are real (go-getter, rack).
 
+`resource-leak` also knows the transactions of gorm. The usual defect is `return err` after a failed query, without
+`tx.Rollback()`. The rule also knows now that a deferred function with `if r := recover(); r != nil { tx.Rollback() }`
+does not end the transaction at a normal return. On 85 projects of code searches, the transactions of gorm gave 22 findings
+in 12 projects, and none is in correct code. In one project, each login of an existing user keeps a transaction open.
+
 A rule for a semaphore slot or a `WaitGroup` count that one path does not give back had 1
 finding on about 180 local and unseen projects, and it was in correct code. Thus gotcha
 does not have this rule.
