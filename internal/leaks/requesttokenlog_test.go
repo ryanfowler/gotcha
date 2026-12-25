@@ -16,7 +16,9 @@ func TestRequestTokenInLog(t *testing.T) {
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"github.com/gin-gonic/gin/gin.go": `package gin
 
-type Context struct{}
+import "net/http"
+
+type Context struct{ Request *http.Request }
 
 func (c *Context) GetHeader(name string) string { return "" }
 `,
@@ -92,6 +94,17 @@ func Lengths(r *http.Request) {
 
 func isProduction() bool { return false }
 
+func GoodHidden(w http.ResponseWriter, r *http.Request) {
+	r.Header.Del("Authorization")
+	log.Println(r.Header)
+}
+
+func GoodSend(request *http.Request) {
+	log.Println(request.Header)
+	other := &http.Request{Header: http.Header{"Accept": {"application/json"}}}
+	log.Println(other.Header)
+}
+
 func GoodClient(response *http.Response) {
 	request, _ := http.NewRequest("GET", "https://example.com", nil)
 	log.Println(request.Header, response.Header)
@@ -104,6 +117,7 @@ func Gin(c *gin.Context) {
 		fmt.Println(token) // want "the message contains the header (A|a)uthorization"
 	}
 	fmt.Println(c.GetHeader("Accept"))
+	fmt.Println(c.Request.Header) // want "the message contains all the headers of a request"
 }
 `,
 		"open/open.go": `package open

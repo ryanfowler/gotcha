@@ -680,12 +680,17 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Ninety-six more rules now also run by default:
+Ninety-seven more rules now also run by default:
 
+- `kept-condition`: two queries of gorm v2 add conditions to one shared query, so the second query also has the condition
+  of the first one. Scans of 34 projects of code searches gave 25 findings in 19 projects, all correct. Most of them are
+  statistics: a function counts the rows with one status and then the rows with a different status, and the second count
+  is always 0. The rule is silent if the two conditions are equal, and for a loop that reads pages with `id > ?`.
 - `request-token-in-log`: a server writes the header `Authorization` of a request to its log. A scan of 36 projects of a
   code search gave 21 findings in 16 projects, all correct. Most of them are a `fmt.Println(tokenString)` in the function
   that checks the token. The rule is silent after an error or a check that failed, because the token is then possibly not
-  valid.
+  valid. The rule also finds a message with all the headers, if the package reads a login from a request. A scan of 54
+  other projects gave 12 findings in 10 projects, all correct.
 - `constant-login-password`: a login compares the user name and the password with constants in the source code. Scans of
   280 projects of code searches for this rule and for `readable-login-cookie` gave 67 findings in 59 projects. We found
   no correct code, but approximately half of the projects in the first scan are lessons or demos. The rule needs the two

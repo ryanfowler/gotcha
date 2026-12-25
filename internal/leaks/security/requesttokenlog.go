@@ -2,6 +2,7 @@ package security
 
 import (
 	"go/token"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -14,6 +15,7 @@ import (
 var (
 	// namesLoginHeader matches the names of headers with which a client logs in.
 	namesLoginHeader = inspect.NameWords{Is: inspect.Words("Authorization X-Api-Key X-Auth-Token X-Access-Token X-Session-Token")}
+	changesHeader    = engine.NewFuncSet(map[string]string{"(net/http.Header)": "Set Del"})
 	// keepsToken matches the functions that remove only a part such as "Bearer " from a text, or put the text in a message.
 	keepsToken = engine.NewFuncSet(map[string]string{
 		"fmt":     "Sprint Sprintf Sprintln",
@@ -47,11 +49,11 @@ func CheckRequestTokenLogs(c *inspect.Checker) {
 			return
 		}
 		for _, arg := range writtenValues(call, name) {
-			read, what := authorizationIn(arg, 0), "a login header"
+			read, what, label := authorizationIn(arg, 0), "", "the code reads the login here"
 			if read != nil {
 				what = "the header " + constantKey(read)
-			} else if isAllHeaders(arg) {
-				read, what = login, "all the headers"
+			} else if isAllHeaders(arg, call) {
+				read, what, label = login, "all the headers", "the package reads a login from a request here"
 			}
 			if read == nil || isRefused(call) {
 				continue
@@ -60,7 +62,7 @@ func CheckRequestTokenLogs(c *inspect.Checker) {
 				"the log contains the login token of a person",
 				"the message contains "+what+" of a request, so each person who can read the log can use the account until the end of the token; omit it from the message",
 				[]report.Evidence{
-					{Pos: read.Pos(), Label: "the code reads the login here"},
+					{Pos: read.Pos(), Label: label},
 					{Pos: call.Pos(), Label: "the code writes the login to the log here", Kind: report.StepConflict},
 				})
 			return
@@ -83,15 +85,43 @@ func isLoginHeader(read *ssa.Call) bool {
 		!isOfNewRequest(inspect.ArgsOf(&read.Call)[0])
 }
 
-// isAllHeaders reports whether v is the field Header of a request that this server gets.
-func isAllHeaders(v ssa.Value) bool {
-	v = engine.Origin(v)
-	load, ok := v.(*ssa.UnOp)
-	if !ok || !inspect.TypeIs(v.Type(), "net/http.Header") {
+// isAllHeaders reports whether call, in a handler of this server, gets the field Header of the request in v. The result is
+// false if the code changes a login header before.
+func isAllHeaders(v ssa.Value, call *ssa.Call) bool {
+	load, ok := engine.Origin(v).(*ssa.UnOp)
+	if !ok || !inspect.TypeIs(load.Type(), "net/http.Header") {
 		return false
 	}
 	addr, ok := load.X.(*ssa.FieldAddr)
-	return ok && inspect.PointsTo(addr.X.Type(), "net/http.Request") && !isOfNewRequest(v) && load.Parent().Name() != "RoundTrip"
+	if !ok || !inspect.PointsTo(addr.X.Type(), "net/http.Request") || !isOfHandler(addr.X) {
+		return false
+	}
+	return !inspect.AnyInstr(call.Parent(), func(instr ssa.Instruction) bool {
+		change, ok := instr.(*ssa.Call)
+		if !ok || !changesHeader.HasFunc(inspect.CalleeOf(&change.Call)) {
+			return false
+		}
+		key := constantKey(change)
+		return (key == "" || namesLoginHeader.Matches(key)) && inspect.CanFollow(change, call)
+	})
+}
+
+// isOfHandler reports whether request is the request that a handler gets: a parameter next to an http.ResponseWriter, or
+// the request in the context of a web framework. Other functions with a request can be parts of a client.
+func isOfHandler(request ssa.Value) bool {
+	switch x := engine.Origin(request).(type) {
+	case *ssa.Parameter:
+		return slices.ContainsFunc(x.Parent().Params, func(param *ssa.Parameter) bool {
+			return inspect.TypeIs(param.Type(), "net/http.ResponseWriter")
+		})
+	case *ssa.UnOp:
+		field, ok := x.X.(*ssa.FieldAddr)
+		return ok && inspect.TypeIs(field.X.Type(), "github.com/gin-gonic/gin.Context")
+	case *ssa.Call:
+		callee := inspect.CalleeOf(&x.Call)
+		return callee != nil && callee.Name() == "Request" && callee.Pkg() != nil && engine.WithoutVersion(callee.Pkg().Path()) == "github.com/labstack/echo"
+	}
+	return false
 }
 
 // authorizationIn returns the call that reads a login header of a request, if v contains the text of the header.

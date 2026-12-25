@@ -17,7 +17,7 @@ var (
 	addsCondition = engine.NewFuncSet(map[string]string{"(*gorm.io/gorm.DB)": "Where Not Or"})
 	keepsQuery    = engine.NewFuncSet(map[string]string{"(*gorm.io/gorm.DB)": "Model Table Where Not Or Joins InnerJoins Preload Select Omit Order Group Having Distinct Unscoped Clauses Limit Offset Scopes"})
 	// runsQuery matches the methods that send a query to the database.
-	runsQuery = engine.NewFuncSet(map[string]string{"(*gorm.io/gorm.DB)": "Find First Take Last Count Scan Pluck Row Rows Delete Update Updates"})
+	runsQuery = engine.NewFuncSet(map[string]string{"(*gorm.io/gorm.DB)": "Find First Take Last Count Scan Pluck Row Rows Delete Update Updates UpdateColumn UpdateColumns FindInBatches FirstOrInit FirstOrCreate"})
 )
 
 // CheckKeptConditions reports the queries of gorm v2 that keep the condition of a different query:
@@ -77,7 +77,7 @@ func isQuery(v ssa.Value, seen map[ssa.Value]bool) bool {
 func conditionBefore(query ssa.Value, next *ssa.Call) *ssa.Call {
 	for _, ref := range *query.Referrers() {
 		first, ok := ref.(*ssa.Call)
-		if !ok || !addsCondition.HasFunc(inspect.CalleeOf(&first.Call)) || first.Call.Args[0] != query {
+		if !ok || !addsCondition.HasFunc(inspect.CalleeOf(&first.Call)) || first.Call.Args[0] != query || first.Parent() != next.Parent() {
 			continue
 		}
 		run := runOf(first, 0)
@@ -129,12 +129,15 @@ func selectsOther(call *ssa.Call) bool {
 		slices.ContainsFunc(args[1:], func(arg ssa.Value) bool { return !inspect.IsConst(arg) })
 }
 
-// sameArguments reports whether two conditions are equal. The second one then changes nothing.
+// sameArguments reports whether two conditions are equal. The second one then changes nothing. Two reads of the same field
+// are equal, as in Where("user = ?", req.User).
 func sameArguments(a, b *ssa.Call) bool {
 	return slices.EqualFunc(inspect.ArgsOf(&a.Call)[1:], inspect.ArgsOf(&b.Call)[1:], func(x, y ssa.Value) bool {
 		x, y = engine.Origin(x), engine.Origin(y)
 		first, ok := x.(*ssa.Const)
 		second, ok2 := y.(*ssa.Const)
-		return x == y || ok && ok2 && first.Value != nil && second.Value != nil && first.Value.ExactString() == second.Value.ExactString()
+		load, reads := x.(*ssa.UnOp)
+		again, reads2 := y.(*ssa.UnOp)
+		return x == y || reads && reads2 && inspect.SameStorage(load.X, again.X) || ok && ok2 && first.Value != nil && second.Value != nil && first.Value.ExactString() == second.Value.ExactString()
 	})
 }

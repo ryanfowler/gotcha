@@ -31,7 +31,7 @@ func (db *DB) Session(config *Session) *DB      { return db }
 
 import "gorm.io/gorm"
 
-type Order struct{ ID int }
+type Order struct{ ID, User int }
 
 func Bad(db *gorm.DB, user int) (open, paid int64) {
 	q := db.Model(&Order{})
@@ -65,6 +65,11 @@ func Good(db *gorm.DB, user int, states []string) (open, paid, all int64, orders
 	page := db.Model(&Order{})
 	page.Where("user = ?", user).Count(&all)
 	page.Where("user = ?", user).Limit(10).Find(&orders)
+
+	var search Order
+	mine := db.Model(&Order{})
+	mine.Where("user = ?", search.User).Count(&all)
+	mine.Where("user = ?", search.User).Limit(10).Find(&orders)
 
 	list := db.Model(&Order{})
 	list.Where("user = ?", user)
