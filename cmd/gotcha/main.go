@@ -259,8 +259,11 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		if applied > 0 {
 			con.infof("applied %s in %s", plural(applied, "fix"), plural(files, "file"))
-			// The positions of the other findings can be wrong now.
+			// The positions and fix offsets of the other findings can be wrong now.
 			pretty.NoSource = true
+			for i := range findings {
+				findings[i].Fixes = nil
+			}
 		}
 	}
 	rep := report.NewReport(findings, all.LockMatrices, all.Root)
@@ -298,12 +301,6 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		// The matrices are large and belong to the UI data.
 		write = report.NewReport(findings, nil, all.Root).WriteJSON
 	case "sarif":
-		if pretty.NoSource {
-			// The offsets of the other fixes can be wrong also.
-			for i := range rep.Findings {
-				rep.Findings[i].Fixes = nil
-			}
-		}
 		write = func(w io.Writer) error { return rep.WriteSARIF(w, version(), repositoryRoot(all.Root)) }
 	}
 	if *out == "" {

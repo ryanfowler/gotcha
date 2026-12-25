@@ -1424,6 +1424,51 @@ func GetGlobal() int64  { return globalHits }
 	if status, out, errOut := gotcha(t, "-enable=mixed-atomic-access", "-changed-files=stats.go", "."); status != exitClean || out != "" {
 		t.Errorf("after -fix, stats.go should be clean: status=%d out=%q err=%q", status, out, errOut)
 	}
+
+	// After -fix modifies a file, remaining findings in JSON and UI data must
+	// not keep fixes with stale byte offsets.
+	overlapDir := module(t, map[string]string{
+		"overlap.go": `package overlap
+
+import "sync/atomic"
+
+type C struct{ n, k int64 }
+
+func (c *C) Add() {
+	atomic.AddInt64(&c.n, 1)
+	atomic.AddInt64(&c.k, 1)
+}
+
+func (c *C) Set()       { c.n = c.k }
+func (c *C) Get() int64 { return c.n }
+`,
+	})
+	uiPath := filepath.Join(overlapDir, "ui.json")
+	status, out, errOut = gotcha(t, "-enable=mixed-atomic-access", "-fix", "-format=json", "-export-ui-data="+uiPath, ".")
+	if status != exitFindings {
+		t.Fatalf("overlap -fix status = %d, want %d; out=%q stderr=%q", status, exitFindings, out, errOut)
+	}
+	if !strings.Contains(errOut, "applied 2 fixes in 1 file") {
+		t.Errorf("unexpected overlap fix summary: %q", errOut)
+	}
+	uiBytes, err := os.ReadFile(uiPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{"json": []byte(out), "ui": uiBytes} {
+		var rep report.Report
+		if err := json.Unmarshal(data, &rep); err != nil {
+			t.Fatalf("unmarshal %s: %v", name, err)
+		}
+		if len(rep.Findings) == 0 {
+			t.Fatalf("%s: expected remaining finding", name)
+		}
+		for _, f := range rep.Findings {
+			if len(f.Fixes) > 0 {
+				t.Errorf("%s: remaining finding %q kept %d stale fixes", name, f.Rule, len(f.Fixes))
+			}
+		}
+	}
 }
 
 func TestDiskCache(t *testing.T) {
