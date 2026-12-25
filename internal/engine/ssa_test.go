@@ -108,16 +108,8 @@ func TestResolveCallee(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.fn, func(t *testing.T) {
-			fn := srcFunc(t, res, tt.fn)
-			var call *ssa.Call
-			for _, b := range fn.Blocks {
-				for _, instr := range b.Instrs {
-					if c, ok := instr.(*ssa.Call); ok {
-						call = c
-					}
-				}
-			}
-			if call == nil {
+			call, ok := findInstr(srcFunc(t, res, tt.fn), func(*ssa.Call) bool { return true })
+			if !ok {
 				t.Fatal("no call found")
 			}
 			var got []string
@@ -192,15 +184,11 @@ type outer struct{ inner }
 func TestCanResolveDynamicAndSoleCallee(t *testing.T) {
 	firstCall := func(t *testing.T, fn *ssa.Function) ssa.CallInstruction {
 		t.Helper()
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				if c, ok := instr.(ssa.CallInstruction); ok {
-					return c
-				}
-			}
+		call, ok := findInstr(fn, func(ssa.CallInstruction) bool { return true })
+		if !ok {
+			t.Fatalf("no call instruction in %s", fn.Name())
 		}
-		t.Fatalf("no call instruction in %s", fn.Name())
-		return nil
+		return call
 	}
 
 	// Package with no MakeInterface and no first-class function values, plus

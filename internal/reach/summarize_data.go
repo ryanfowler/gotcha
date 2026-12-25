@@ -19,6 +19,7 @@ import (
 type data struct {
 	prog    *engine.Program
 	pkg     *ssa.Package
+	sizes   types.Sizes
 	byName  map[string]*datum
 	setters *setters
 	// roomy holds the slices that get a value with spare capacity.
@@ -34,9 +35,9 @@ type data struct {
 	setIn     map[string][]string // see datum.SetIn
 }
 
-func newData(prog *engine.Program, setters *setters) *data {
+func newData(prog *engine.Program, sizes types.Sizes, setters *setters) *data {
 	pkg := prog.SSA.Pkg
-	d := &data{prog: prog, pkg: pkg, byName: make(map[string]*datum), setters: setters,
+	d := &data{prog: prog, pkg: pkg, sizes: sizes, byName: make(map[string]*datum), setters: setters,
 		roomy: make(map[string]bool), extended: make(map[string]string), remade: make(map[string]bool),
 		completed: make(map[*ssa.Function]map[ssa.Value]string), births: newBirths(pkg), setIn: make(map[string][]string)}
 	// The function that sets the package variables is not in the source.
@@ -54,7 +55,7 @@ func newData(prog *engine.Program, setters *setters) *data {
 
 // noteCapacity records a variable that gets a slice with spare capacity.
 func (d *data) noteCapacity(store *ssa.Store) {
-	if !engine.GivesSpareCapacity(store) {
+	if !engine.GivesSpareCapacity(store, d.sizes) {
 		return
 	}
 	if name := variableName(store.Addr); name != "" {

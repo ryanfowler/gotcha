@@ -9,20 +9,10 @@ import (
 )
 
 // GivesSpareCapacity reports whether the code shows that the slice of a store can
-// have a capacity that is larger than its length. A later append to the variable
+// have a capacity that is larger than its length, for a target with the given
+// sizes, such as the field TypesSizes of a pass. A later append to the variable
 // then writes to the array of the slice, and not to a new array.
-//
-// It uses the sizes of amd64. Use GivesSpareCapacityWithSizes if the sizes of the
-// target are known.
-func GivesSpareCapacity(store *ssa.Store) bool {
-	return GivesSpareCapacityWithSizes(store, amd64Sizes)
-}
-
-var amd64Sizes = types.SizesFor("gc", "amd64")
-
-// GivesSpareCapacityWithSizes is like GivesSpareCapacity, for a target with the
-// given sizes, such as the field TypesSizes of a pass.
-func GivesSpareCapacityWithSizes(store *ssa.Store, sizes types.Sizes) bool {
+func GivesSpareCapacity(store *ssa.Store, sizes types.Sizes) bool {
 	if _, ok := store.Val.Type().Underlying().(*types.Slice); !ok {
 		return false
 	}

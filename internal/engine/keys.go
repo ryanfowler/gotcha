@@ -298,17 +298,12 @@ func cellValue(cell ssa.Value) (ssa.Value, bool) {
 // struct parameter, such as a value receiver, into a variable. The lookup succeeds only if the
 // function and its closures do no more than read the variable.
 func structParam(cell ssa.Value) (*ssa.Parameter, bool) {
-	if ptr, ok := cell.Type().Underlying().(*types.Pointer); !ok || !isStruct(ptr.Elem()) {
+	if _, ok := structOf(cell.Type()); !ok {
 		return nil, false
 	}
-	for range MaxSteps {
-		captured, ok := cell.(*ssa.FreeVar)
-		if !ok {
-			break
-		}
-		if cell, ok = freeVarBinding(captured); !ok {
-			return nil, false
-		}
+	cell, ok := Variable(cell)
+	if !ok {
+		return nil, false
 	}
 	variable, ok := cell.(*ssa.Alloc)
 	if !ok {
@@ -327,11 +322,6 @@ func structParam(cell ssa.Value) (*ssa.Parameter, bool) {
 		param = p
 	}
 	return param, param != nil && onlyRead(variable, true)
-}
-
-func isStruct(t types.Type) bool {
-	_, ok := t.Underlying().(*types.Struct)
-	return ok
 }
 
 // onlyRead reports whether the code does no more than read the variable at addr. If stored is

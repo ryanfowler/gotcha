@@ -24,14 +24,9 @@ type signal struct {
 
 // signalAt returns the signal in the variable that addr points to.
 func signalAt(addr ssa.Value, fn *ssa.Function) (signal, bool) {
-	for {
-		free, ok := addr.(*ssa.FreeVar)
-		if !ok {
-			break
-		}
-		if addr, ok = engine.CapturedValue(free); !ok {
-			return signal{}, false
-		}
+	addr, ok := engine.Variable(addr)
+	if !ok {
+		return signal{}, false
 	}
 	if alloc, ok := addr.(*ssa.Alloc); ok {
 		return signal{local: alloc}, true

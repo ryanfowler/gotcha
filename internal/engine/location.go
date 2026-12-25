@@ -57,24 +57,6 @@ func (l Location) Overlaps(o Location) bool {
 	if l.Path == o.Path {
 		return !strings.Contains(l.Path, "[?]")
 	}
-	if !strings.Contains(l.Path, "[*]") && !strings.Contains(l.Path, "[?]") && !strings.Contains(l.Path, "[0..]") &&
-		!strings.Contains(o.Path, "[*]") && !strings.Contains(o.Path, "[?]") && !strings.Contains(o.Path, "[0..]") {
-		long, short := l.Path, o.Path
-		if len(long) < len(short) {
-			long, short = short, long
-		}
-		rest, ok := strings.CutPrefix(long, short)
-		if !ok {
-			return false
-		}
-		if rest == "" {
-			return true
-		}
-		if rest[0] != '.' && (rest[0] != '[' || strings.HasPrefix(rest, "[]")) {
-			return false
-		}
-		return !strings.Contains(rest, "*") && !strings.Contains(rest, "[]")
-	}
 	return pathsOverlap(l.Path, o.Path)
 }
 
@@ -89,8 +71,7 @@ func pathsOverlap(a, b string) bool {
 			}
 			continue
 		}
-		if (pa == "[*]" && (pb == "[?]" || pb == "[0..]" || isConstIndexStep(pb))) ||
-			((pa == "[?]" || pa == "[0..]" || isConstIndexStep(pa)) && pb == "[*]") {
+		if pa == "[*]" && isElementStep(pb) || pb == "[*]" && isElementStep(pa) {
 			continue
 		}
 		return false
@@ -109,13 +90,8 @@ func pathsOverlap(a, b string) bool {
 	return true
 }
 
-func isConstIndexStep(s string) bool {
-	if len(s) < 3 || s[0] != '[' || s[len(s)-1] != ']' {
-		return false
-	}
-	inner := s[1 : len(s)-1]
-	return inner != "" && inner != "*" && inner != "?" && inner != "0.."
-}
+// isElementStep reports whether s is a container element step (not "[]").
+func isElementStep(s string) bool { return s[0] == '[' && s != "[]" }
 
 // nextPathStep splits off the leading step of a non-empty Location.Path.
 func nextPathStep(p string) (step, rest string) {
@@ -650,15 +626,9 @@ func (lc Locator) locateContent(cell ssa.Value) (Location, bool) {
 	case *ssa.FreeVar:
 		// A variable of an enclosing function. It must not change
 		// there or in any closure.
-		alloc := ssa.Value(x)
-		for {
-			fv, ok := alloc.(*ssa.FreeVar)
-			if !ok {
-				break
-			}
-			if alloc, ok = freeVarBinding(fv); !ok {
-				return Location{}, false
-			}
+		alloc, ok := Variable(x)
+		if !ok {
+			return Location{}, false
 		}
 		if _, ok := soleStore(alloc); !ok {
 			return Location{}, false
@@ -791,6 +761,20 @@ func variableName(a *ssa.Alloc) string {
 // captured variable when it creates the closure.
 func CapturedValue(fv *ssa.FreeVar) (ssa.Value, bool) { return freeVarBinding(fv) }
 
+// Variable walks from a captured FreeVar out through enclosing closures to the
+// outer variable. It returns (v, true) if v is not a *ssa.FreeVar.
+func Variable(v ssa.Value) (ssa.Value, bool) {
+	for {
+		fv, ok := v.(*ssa.FreeVar)
+		if !ok {
+			return v, true
+		}
+		if v, ok = freeVarBinding(fv); !ok {
+			return nil, false
+		}
+	}
+}
+
 // IsSelfStore reports whether a store writes the value that the variable
 // already holds. SSA form has such a store for "return x" if x is a named
 // result. The compiler does not write in this case.
@@ -803,14 +787,9 @@ func IsSelfStore(s *ssa.Store) bool {
 // the address of the variable, in the function that declares it or in a
 // closure that captures it.
 func SoleValue(cell ssa.Value) (ssa.Value, bool) {
-	for {
-		fv, ok := cell.(*ssa.FreeVar)
-		if !ok {
-			break
-		}
-		if cell, ok = freeVarBinding(fv); !ok {
-			return nil, false
-		}
+	cell, ok := Variable(cell)
+	if !ok {
+		return nil, false
 	}
 	alloc, ok := cell.(*ssa.Alloc)
 	if !ok {

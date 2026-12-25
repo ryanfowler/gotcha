@@ -817,20 +817,10 @@ func negatedCondExpr(a, b ssa.Value) bool {
 func chanOrigin(v ssa.Value) ssa.Value {
 	v = engine.Origin(v)
 	if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
-		addr := load.X
-		for range engine.MaxSteps {
-			fv, ok := addr.(*ssa.FreeVar)
-			if !ok {
-				break
+		if addr, ok := engine.Variable(load.X); ok {
+			if _, ok := addr.(*ssa.Alloc); ok {
+				return addr
 			}
-			bound, ok := engine.CapturedValue(fv)
-			if !ok {
-				break
-			}
-			addr = bound
-		}
-		if _, ok := addr.(*ssa.Alloc); ok {
-			return addr
 		}
 	}
 	return v

@@ -1,18 +1,6 @@
-package engine_test
+package engine
 
-import (
-	"go/ast"
-	"go/importer"
-	"go/parser"
-	"go/token"
-	"go/types"
-	"testing"
-
-	"golang.org/x/tools/go/ssa"
-	"golang.org/x/tools/go/ssa/ssautil"
-
-	"github.com/ryanfowler/gotcha/internal/engine"
-)
+import "testing"
 
 func TestResultAliasesParamBacking(t *testing.T) {
 	const src = `package p
@@ -50,36 +38,7 @@ func (b *buf) MutateMap() []byte           { b.conns["k"] = nil; return b.data }
 func (b *buf) SpawnAndReturn() []byte      { go func(x *buf) { x.data = nil }(b); return b.data }
 func (b *buf) Len() int                    { return b.n }
 `
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "p.go", src, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conf := types.Config{Importer: importer.Default()}
-	pkg := types.NewPackage("p", "p")
-	ssaPkg, _, err := ssautil.BuildPackage(&conf, fset, pkg, []*ast.File{file}, ssa.InstantiateGenerics)
-	if err != nil {
-		t.Fatal(err)
-	}
-	funcs := make(map[string]*ssa.Function)
-	for _, m := range ssaPkg.Members {
-		if fn, ok := m.(*ssa.Function); ok {
-			funcs[fn.Name()] = fn
-		}
-		if tp, ok := m.(*ssa.Type); ok {
-			for _, ms := range []*types.MethodSet{
-				ssaPkg.Prog.MethodSets.MethodSet(tp.Type()),
-				ssaPkg.Prog.MethodSets.MethodSet(types.NewPointer(tp.Type())),
-			} {
-				for i := range ms.Len() {
-					fn := ssaPkg.Prog.MethodValue(ms.At(i))
-					if fn != nil {
-						funcs[fn.Name()] = fn
-					}
-				}
-			}
-		}
-	}
+	res := buildSSA(t, src)
 
 	cases := []struct {
 		name    string
@@ -107,11 +66,7 @@ func (b *buf) Len() int                    { return b.n }
 		{"Len", 0, -1, false},
 	}
 	for _, tc := range cases {
-		fn := funcs[tc.name]
-		if fn == nil {
-			t.Fatalf("missing SSA function %s", tc.name)
-		}
-		gotIdx, gotOK := engine.ResultAliasesParamBacking(fn, tc.resIdx)
+		gotIdx, gotOK := ResultAliasesParamBacking(srcFunc(t, res, tc.name), tc.resIdx)
 		if gotOK != tc.wantOK || (tc.wantOK && gotIdx != tc.wantIdx) {
 			t.Errorf("%s[%d]: got (%d, %v), want (%d, %v)", tc.name, tc.resIdx, gotIdx, gotOK, tc.wantIdx, tc.wantOK)
 		}

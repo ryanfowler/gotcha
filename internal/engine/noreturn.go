@@ -86,33 +86,32 @@ func runNoReturn(pass *analysis.Pass) (any, error) {
 		}
 	}
 
-	b := &noReturnBuilder{
-		pass:      pass,
-		funcDecls: funcDecls,
-	}
-	for _, fn := range decls {
-		b.buildDecl(fn, funcDecls[fn])
-	}
 	// Pre-populate imported no-return facts for every foreign function
 	// referenced in this package (including inside function literals and
 	// package-level initializers) so engine.Analyzer's SetNoReturn callback
 	// is purely read-only and works under go/analysis's per-analyzer fact
 	// scoping (analysistest/checker).
+	imported := make(map[*types.Func]bool)
 	for _, obj := range pass.TypesInfo.Uses {
 		fn, ok := obj.(*types.Func)
 		if !ok || fn.Pkg() == nil || fn.Pkg() == pass.Pkg {
 			continue
 		}
 		fn = fn.Origin()
-		if _, seen := b.imported[fn]; seen {
+		if _, seen := imported[fn]; seen {
 			continue
 		}
 		var nr NoReturn
-		isNR := pass.ImportObjectFact(fn, &nr)
-		if b.imported == nil {
-			b.imported = make(map[*types.Func]bool)
-		}
-		b.imported[fn] = isNR
+		imported[fn] = pass.ImportObjectFact(fn, &nr)
+	}
+
+	b := &noReturnBuilder{
+		pass:      pass,
+		funcDecls: funcDecls,
+		imported:  imported,
+	}
+	for _, fn := range decls {
+		b.buildDecl(fn, funcDecls[fn])
 	}
 	return &noReturnResult{local: b.noReturn, imported: b.imported}, nil
 }
@@ -237,17 +236,7 @@ func (b *noReturnBuilder) callMayReturn(call *ast.CallExpr) bool {
 		b.buildDecl(fn, di)
 		return !b.noReturn[fn]
 	}
-	fn = fn.Origin()
-	if v, ok := b.imported[fn]; ok {
-		return !v
-	}
-	var nr NoReturn
-	isNR := b.pass.ImportObjectFact(fn, &nr)
-	if b.imported == nil {
-		b.imported = make(map[*types.Func]bool)
-	}
-	b.imported[fn] = isNR
-	return !isNR
+	return !b.imported[fn.Origin()]
 }
 
 var panicBuiltin = types.Universe.Lookup("panic").(*types.Builtin)

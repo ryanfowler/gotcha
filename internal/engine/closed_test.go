@@ -212,18 +212,9 @@ func direct() {
 	sharedFn := mc1.Fn.(*ssa.Function)
 	mc2.Fn = sharedFn
 
-	o := origins{
-		calls:          make(map[*ssa.Function][]*ssa.CallCommon),
-		asValue:        make(map[*ssa.Function]bool),
-		fields:         make(map[FieldKey][]ssa.Value),
-		exposedFields:  make(map[FieldKey]bool),
-		globals:        make(map[*ssa.Global][]ssa.Value),
-		exposedGlobals: make(map[*ssa.Global]bool),
-	}
-	var ops []*ssa.Value
-	o.add(mc1, mc1.Operands(ops[:0]))
-	o.add(mc2, mc2.Operands(ops[:0]))
-	if !o.asValue[sharedFn] {
+	p := testProgram(res)
+	p.indexOrigins()
+	if !p.origins.asValue[sharedFn] {
 		t.Errorf("origins.asValue[%s] = false, want true (clobbered by second MakeClosure)", sharedFn)
 	}
 }
@@ -249,18 +240,10 @@ func f() {
 	}
 	call.Call.Args = append(call.Call.Args, mc)
 
-	o := origins{
-		calls:          make(map[*ssa.Function][]*ssa.CallCommon),
-		asValue:        make(map[*ssa.Function]bool),
-		fields:         make(map[FieldKey][]ssa.Value),
-		exposedFields:  make(map[FieldKey]bool),
-		globals:        make(map[*ssa.Global][]ssa.Value),
-		exposedGlobals: make(map[*ssa.Global]bool),
-	}
-	var ops []*ssa.Value
-	o.add(mc, mc.Operands(ops[:0]))
+	p := testProgram(res)
+	p.indexOrigins()
 	closureFn := mc.Fn.(*ssa.Function)
-	if !o.asValue[closureFn] {
+	if !p.origins.asValue[closureFn] {
 		t.Errorf("origins.asValue[%s] = false, want true when closure is passed as its own argument", closureFn)
 	}
 }

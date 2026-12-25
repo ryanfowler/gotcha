@@ -3,7 +3,6 @@ package engine
 import (
 	"go/ast"
 	"go/importer"
-	"go/parser"
 	"go/token"
 	"go/types"
 	"testing"
@@ -110,46 +109,21 @@ func deferAfterPanic() {
 }
 `
 	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "p.go", src, parser.SkipObjectResolution)
-	if err != nil {
-		t.Fatal(err)
-	}
-	files := []*ast.File{file}
-	info := &types.Info{
-		Types:        make(map[ast.Expr]types.TypeAndValue),
-		Defs:         make(map[*ast.Ident]types.Object),
-		Uses:         make(map[*ast.Ident]types.Object),
-		Implicits:    make(map[ast.Node]types.Object),
-		Instances:    make(map[*ast.Ident]types.Instance),
-		Scopes:       make(map[ast.Node]*types.Scope),
-		Selections:   make(map[*ast.SelectorExpr]*types.Selection),
-		FileVersions: make(map[*ast.File]string),
-	}
-	conf := &types.Config{Importer: importer.ForCompiler(fset, "source", nil)}
-	pkg, err := conf.Check("example.com/p", fset, files, info)
-	if err != nil {
-		t.Fatal(err)
-	}
+	base := typeCheck(t, fset, "example.com/p", src, importer.ForCompiler(fset, "source", nil))
 
 	// Run ctrlflow.Analyzer as reference.
 	cfResults := make(map[*analysis.Analyzer]any)
 	cfExported := make(map[*types.Func]bool)
 	for _, a := range []*analysis.Analyzer{inspect.Analyzer, ctrlflow.Analyzer} {
-		pass := &analysis.Pass{
-			Analyzer:         a,
-			Fset:             fset,
-			Files:            files,
-			Pkg:              pkg,
-			TypesInfo:        info,
-			ResultOf:         cfResults,
-			ImportObjectFact: func(types.Object, analysis.Fact) bool { return false },
-			ExportObjectFact: func(obj types.Object, _ analysis.Fact) {
-				if fn, ok := obj.(*types.Func); ok {
-					cfExported[fn] = true
-				}
-			},
+		pass := base
+		pass.Analyzer = a
+		pass.ResultOf = cfResults
+		pass.ExportObjectFact = func(obj types.Object, _ analysis.Fact) {
+			if fn, ok := obj.(*types.Func); ok {
+				cfExported[fn] = true
+			}
 		}
-		res, err := a.Run(pass)
+		res, err := a.Run(&pass)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -159,35 +133,28 @@ func deferAfterPanic() {
 
 	// Run NoReturnAnalyzer.
 	nrExported := make(map[*types.Func]bool)
-	nrPass := &analysis.Pass{
-		Analyzer:         NoReturnAnalyzer,
-		Fset:             fset,
-		Files:            files,
-		Pkg:              pkg,
-		TypesInfo:        info,
-		ResultOf:         map[*analysis.Analyzer]any{},
-		ImportObjectFact: func(types.Object, analysis.Fact) bool { return false },
-		ExportObjectFact: func(obj types.Object, f analysis.Fact) {
-			if _, ok := f.(*NoReturn); !ok {
-				t.Errorf("unexpected fact type %T", f)
-			}
-			if fn, ok := obj.(*types.Func); ok {
-				nrExported[fn] = true
-			}
-		},
+	nrPass := base
+	nrPass.Analyzer = NoReturnAnalyzer
+	nrPass.ExportObjectFact = func(obj types.Object, f analysis.Fact) {
+		if _, ok := f.(*NoReturn); !ok {
+			t.Errorf("unexpected fact type %T", f)
+		}
+		if fn, ok := obj.(*types.Func); ok {
+			nrExported[fn] = true
+		}
 	}
-	nrResAny, err := NoReturnAnalyzer.Run(nrPass)
+	nrResAny, err := NoReturnAnalyzer.Run(&nrPass)
 	if err != nil {
 		t.Fatal(err)
 	}
 	nrRes := nrResAny.(*noReturnResult)
 
-	for _, decl := range file.Decls {
+	for _, decl := range base.Files[0].Decls {
 		fd, ok := decl.(*ast.FuncDecl)
 		if !ok {
 			continue
 		}
-		fn := info.Defs[fd.Name].(*types.Func)
+		fn := base.TypesInfo.Defs[fd.Name].(*types.Func)
 		want := cfgs.NoReturn(fn)
 		got := nrRes.local[fn]
 		if got != want {
@@ -201,52 +168,33 @@ func deferAfterPanic() {
 
 func TestNoReturnCrossPackageAndIntrinsics(t *testing.T) {
 	fset := token.NewFileSet()
-	depFile, err := parser.ParseFile(fset, "dep.go", `package dep
+	depPass := typeCheck(t, fset, "example.com/dep", `package dep
 func Fail() { panic("fail") }
 type Box[T any] struct{}
 func (Box[T]) Abort() { panic("abort") }
-`, parser.SkipObjectResolution)
-	if err != nil {
-		t.Fatal(err)
-	}
-	depInfo := &types.Info{
-		Types:        make(map[ast.Expr]types.TypeAndValue),
-		Defs:         make(map[*ast.Ident]types.Object),
-		Uses:         make(map[*ast.Ident]types.Object),
-		Implicits:    make(map[ast.Node]types.Object),
-		Instances:    make(map[*ast.Ident]types.Instance),
-		Scopes:       make(map[ast.Node]*types.Scope),
-		Selections:   make(map[*ast.SelectorExpr]*types.Selection),
-		FileVersions: make(map[*ast.File]string),
-	}
-	depPkg, err := (&types.Config{Importer: importer.Default()}).Check("example.com/dep", fset, []*ast.File{depFile}, depInfo)
-	if err != nil {
-		t.Fatal(err)
-	}
+`, importer.Default())
 
 	// Run NoReturnAnalyzer on dep and record exported facts.
 	depFacts := make(map[types.Object]bool)
-	_, err = NoReturnAnalyzer.Run(&analysis.Pass{
-		Analyzer:         NoReturnAnalyzer,
-		Fset:             fset,
-		Files:            []*ast.File{depFile},
-		Pkg:              depPkg,
-		TypesInfo:        depInfo,
-		ResultOf:         map[*analysis.Analyzer]any{},
-		ImportObjectFact: func(types.Object, analysis.Fact) bool { return false },
-		ExportObjectFact: func(obj types.Object, f analysis.Fact) {
-			if _, ok := f.(*NoReturn); ok {
-				depFacts[obj] = true
-			}
-		},
-	})
-	if err != nil {
+	depPass.Analyzer = NoReturnAnalyzer
+	depPass.ExportObjectFact = func(obj types.Object, f analysis.Fact) {
+		if _, ok := f.(*NoReturn); ok {
+			depFacts[obj] = true
+		}
+	}
+	if _, err := NoReturnAnalyzer.Run(&depPass); err != nil {
 		t.Fatal(err)
 	}
 
 	// Now type-check a consumer package that imports dep, including a closure
 	// and a generic method call.
-	useFile, err := parser.ParseFile(fset, "use.go", `package use
+	useImporter := funcImporter(func(path string) (*types.Package, error) {
+		if path == "example.com/dep" {
+			return depPass.Pkg, nil
+		}
+		return importer.Default().Import(path)
+	})
+	useBase := typeCheck(t, fset, "example.com/use", `package use
 import "example.com/dep"
 var fn = func(b bool) int {
 	if b {
@@ -258,61 +206,27 @@ func CallGeneric(b dep.Box[int]) int {
 	b.Abort()
 	return 2
 }
-`, parser.SkipObjectResolution)
-	if err != nil {
-		t.Fatal(err)
-	}
-	useInfo := &types.Info{
-		Types:        make(map[ast.Expr]types.TypeAndValue),
-		Defs:         make(map[*ast.Ident]types.Object),
-		Uses:         make(map[*ast.Ident]types.Object),
-		Implicits:    make(map[ast.Node]types.Object),
-		Instances:    make(map[*ast.Ident]types.Instance),
-		Scopes:       make(map[ast.Node]*types.Scope),
-		Selections:   make(map[*ast.SelectorExpr]*types.Selection),
-		FileVersions: make(map[*ast.File]string),
-	}
-	useImporter := funcImporter(func(path string) (*types.Package, error) {
-		if path == "example.com/dep" {
-			return depPkg, nil
-		}
-		return importer.Default().Import(path)
-	})
-	usePkg, err := (&types.Config{Importer: useImporter}).Check("example.com/use", fset, []*ast.File{useFile}, useInfo)
-	if err != nil {
-		t.Fatal(err)
-	}
+`, useImporter)
 
 	// Enforce go/analysis per-analyzer fact scoping: only NoReturnAnalyzer can
 	// import *NoReturn facts; Analyzer (gotchassa) cannot!
-	nrRes, err := NoReturnAnalyzer.Run(&analysis.Pass{
-		Analyzer:  NoReturnAnalyzer,
-		Fset:      fset,
-		Files:     []*ast.File{useFile},
-		Pkg:       usePkg,
-		TypesInfo: useInfo,
-		ResultOf:  map[*analysis.Analyzer]any{},
-		ImportObjectFact: func(obj types.Object, f analysis.Fact) bool {
-			return depFacts[obj]
-		},
-		ExportObjectFact: func(types.Object, analysis.Fact) {},
-	})
+	nrPass := useBase
+	nrPass.Analyzer = NoReturnAnalyzer
+	nrPass.ImportObjectFact = func(obj types.Object, f analysis.Fact) bool {
+		return depFacts[obj]
+	}
+	nrRes, err := NoReturnAnalyzer.Run(&nrPass)
 	if err != nil {
 		t.Fatal(err)
 	}
-	progAny, err := Analyzer.Run(&analysis.Pass{
-		Analyzer:  Analyzer,
-		Fset:      fset,
-		Files:     []*ast.File{useFile},
-		Pkg:       usePkg,
-		TypesInfo: useInfo,
-		ResultOf:  map[*analysis.Analyzer]any{NoReturnAnalyzer: nrRes},
-		ImportObjectFact: func(types.Object, analysis.Fact) bool {
-			t.Error("gotchassa must not call ImportObjectFact directly")
-			return false
-		},
-		ExportObjectFact: func(types.Object, analysis.Fact) {},
-	})
+	ssaPass := useBase
+	ssaPass.Analyzer = Analyzer
+	ssaPass.ResultOf = map[*analysis.Analyzer]any{NoReturnAnalyzer: nrRes}
+	ssaPass.ImportObjectFact = func(types.Object, analysis.Fact) bool {
+		t.Error("gotchassa must not call ImportObjectFact directly")
+		return false
+	}
+	progAny, err := Analyzer.Run(&ssaPass)
 	if err != nil {
 		t.Fatal(err)
 	}
