@@ -1,6 +1,8 @@
 package leaks
 
 import (
+	"strings"
+
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
@@ -29,8 +31,8 @@ func (c *checker) checkConstantIVs() {
 		if part, ok := engine.Origin(iv).(*ssa.Slice); ok {
 			iv = part.X // []byte(text)[:aes.BlockSize]
 		}
-		constant, _ := c.constantBytes(iv)
-		if constant == nil || c.isForTests(fn, call.Pos()) {
+		constant, text := c.constantBytes(iv)
+		if constant == nil || strings.Trim(text, "\x00") == "" || c.isForTests(fn, call.Pos()) {
 			return
 		}
 		evidence := []report.Evidence{{Pos: call.Pos(), Label: "the code encrypts with this value here", Kind: report.StepConflict}}

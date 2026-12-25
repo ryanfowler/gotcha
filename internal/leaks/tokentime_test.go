@@ -61,6 +61,7 @@ func Good(ttl time.Duration, end int64) []any {
 		jwt.MapClaims{"exp": time.Now().UnixMilli() / 1000},
 		jwt.MapClaims{"exp": time.Now().Add(ttl).UnixNano() / int64(time.Second)},
 		jwt.MapClaims{"exp": end},
+		jwt.MapClaims{"exp": int64(10_000_000_000)},
 		jwt.StandardClaims{ExpiresAt: time.Now().Add(ttl).Unix()},
 		map[string]any{"exp": time.Now().UnixMilli()},
 		jwt.MapClaims{"api_key": "id", "exp": time.Now().Add(ttl).UnixMilli()}, // for a different service

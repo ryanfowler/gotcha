@@ -1391,7 +1391,9 @@ These rules of this work are opt-in:
   them were in correct code, where a function gets the full request and examines the origin, and the rule got a
   correction. The rule stays opt-in, because many servers know their users by a header such as `Authorization`, and
   not by a cookie.
-- `constant-iv`: an encryption uses the same initialization vector or nonce for each message.
+- `constant-iv`: an encryption uses the same initialization vector or nonce for each message. The first scan gave 13
+  findings in 13 projects. In approximately 5 of them, a different system needs this constant, such as the server of a
+  car manufacturer, so the author cannot change it. The rule cannot see this difference.
 - `refused-command`: an `exec.Cmd` runs a second time, or `Output` runs after the code set `Stdout`. The reviewed
   projects have no finding. On 84 projects of a code search it has 1 finding, a real defect (dce-go).
 - `untrimmed-line`: the code compares a line from `ReadString('\n')` with a text without a newline, or converts it to a

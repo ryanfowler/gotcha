@@ -42,9 +42,12 @@ func (c *checker) checkTokenTimes() {
 	}
 	var found []wrongEnd
 	for _, fn := range c.prog.Funcs {
+		if c.isForTests(fn, fn.Pos()) {
+			continue
+		}
 		readsEnd := anyInstr(fn, func(instr ssa.Instruction) bool {
 			at, end, reads := tokenEnd(instr)
-			if why := wrongTime(end); why != "" && !c.skip(at) && !c.isForTests(fn, at) {
+			if why := wrongTime(end); why != "" && !c.skip(at) {
 				found = append(found, wrongEnd{fn, at, why})
 			}
 			return reads
@@ -113,8 +116,8 @@ func hasAPIKey(claims ssa.Value) bool {
 
 // wrongTime tells why end is not a number of seconds since 1970. It returns "" if end can be correct.
 func wrongTime(end ssa.Value) string {
-	if end == nil {
-		return ""
+	if _, isConst := end.(*ssa.Const); end == nil || isConst {
+		return "" // a constant has no known unit
 	}
 	for _, name := range []string{"time.Time", "time.Duration"} {
 		if engine.TypeIs(end.Type(), name) {

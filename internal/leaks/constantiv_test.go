@@ -35,6 +35,23 @@ func Good(block cipher.Block, gcm cipher.AEAD, data, given []byte) {
 	cipher.NewCBCEncrypter(block, given)
 	cipher.NewCBCEncrypter(block, make([]byte, 16))
 	cipher.NewCBCDecrypter(block, []byte(text))
+	cipher.NewCBCEncrypter(block, []byte("\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"))
+}
+
+// The code changes the constant bytes.
+func Changed(block cipher.Block, gcm cipher.AEAD, data []byte) {
+	a := []byte(text)
+	rand.Read(a)
+	cipher.NewCBCEncrypter(block, a)
+	b := []byte(text)
+	copy(b[4:], data)
+	cipher.NewCBCEncrypter(block, b)
+	d := []byte(text)
+	d[0] = data[0]
+	cipher.NewCTR(block, d)
+	e := []byte(text)
+	rand.Read(e)
+	gcm.Seal(nil, e[:12], data, nil)
 }
 `)
 }
