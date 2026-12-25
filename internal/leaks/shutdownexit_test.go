@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 )
 
@@ -26,7 +27,7 @@ func stop() <-chan os.Signal { return nil }
 func BadGoroutine() {
 	srv := &http.Server{}
 	go func() {
-		log.Fatal(srv.ListenAndServe()) // want "ListenAndServe returns http.ErrServerClosed when Shutdown at p.go:21 starts"
+		log.Fatal(srv.ListenAndServe()) // want "ListenAndServe returns http.ErrServerClosed when Shutdown at p.go:22 starts"
 	}()
 	<-stop()
 	srv.Shutdown(context.Background())
@@ -234,6 +235,60 @@ func GoodClose() {
 	go func() { log.Fatal(srv.ListenAndServe()) }()
 	time.Sleep(time.Second)
 	srv.Close()
+}
+
+func BadDeferFatal() {
+	var wg sync.WaitGroup
+	srv := &http.Server{}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		log.Fatal(srv.ListenAndServe()) // want "ListenAndServe returns http.ErrServerClosed"
+	}()
+	<-stop()
+	srv.Shutdown(context.Background())
+	wg.Wait()
+}
+
+func BadDeferExit() {
+	var wg sync.WaitGroup
+	srv := &http.Server{}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if err := srv.ListenAndServe(); err != nil {
+			os.Exit(1) // want "ListenAndServe returns http.ErrServerClosed"
+		}
+	}()
+	<-stop()
+	srv.Shutdown(context.Background())
+	wg.Wait()
+}
+
+func GoodDeferRecoverLogPanic() {
+	srv := &http.Server{}
+	go func() {
+		defer func() { recover() }()
+		log.Panic(srv.ListenAndServe())
+	}()
+	<-stop()
+	srv.Shutdown(context.Background())
+}
+
+func quit(err error) {
+	if err != nil {
+		log.Printf("serve: %v", err)
+	}
+	os.Exit(1)
+}
+
+func BadQuitHelper() {
+	srv := &http.Server{}
+	go func() {
+		quit(srv.ListenAndServe()) // want "ListenAndServe returns http.ErrServerClosed"
+	}()
+	<-stop()
+	srv.Shutdown(context.Background())
 }
 `)
 }

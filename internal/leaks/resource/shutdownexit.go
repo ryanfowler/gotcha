@@ -83,7 +83,15 @@ func exits(b *ssa.BasicBlock, i int) bool {
 	last, _ := b.Instrs[len(b.Instrs)-1].(*ssa.Panic)
 	call, ok := b.Instrs[i].(*ssa.Call)
 	if !ok {
-		return last != nil && b.Instrs[i] == last && last.Pos().IsValid() && !hasDefer(b.Parent())
+		if last == nil || b.Instrs[i] != last || !last.Pos().IsValid() || hasDefer(b.Parent()) {
+			return false
+		}
+		// go/ssa puts a panic with the call's position after a call that does not return;
+		// the call branch handles those.
+		return !slices.ContainsFunc(b.Instrs[:len(b.Instrs)-1], func(instr ssa.Instruction) bool {
+			c, ok := instr.(*ssa.Call)
+			return ok && c.Pos() == last.Pos()
+		})
 	}
 	obj := call.Call.Method
 	if callee := call.Call.StaticCallee(); callee != nil {
@@ -95,12 +103,11 @@ func exits(b *ssa.BasicBlock, i int) bool {
 	if call.Call.IsInvoke() {
 		return strings.HasPrefix(obj.Name(), "Fatal") && call.Call.Signature().Results().Len() == 0
 	}
-	if last != nil && !last.Pos().IsValid() && exitName.Matches(obj.Name()) {
-		// The SSA form has a panic without a position after a call that does not return.
-		return !slices.ContainsFunc(b.Instrs[i+1:], func(instr ssa.Instruction) bool {
-			_, ok := instr.(ssa.CallInstruction)
-			return ok
-		})
+	if last != nil && last.Pos() == call.Pos() {
+		if hasDefer(b.Parent()) {
+			return exitName.Matches(obj.Name()) && !strings.Contains(strings.ToLower(obj.Name()), "panic")
+		}
+		return exitName.Matches(obj.Name()) || !inspect.WaitsHere(call, 0)
 	}
 	return inspect.LogsFatal(call)
 }
