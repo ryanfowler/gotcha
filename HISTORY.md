@@ -680,8 +680,12 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Eighty-three more rules now also run by default:
+Eighty-four more rules now also run by default:
 
+- `target-without-pointer`: a call such as `rows.Scan(id)` or `db.First(user, id)` gets a value and not a pointer, so
+  it always fails. In all scans of unseen projects, the rule had 17 findings in 14 projects. A code search for this
+  mistake gave 34 more findings in 27 projects. All of them are real. The rule now also knows the MongoDB driver,
+  `sqlx`, the old GORM, and version 5 of Echo.
 - `password-in-reply`: a handler reads a user from the database, and sends the full struct as JSON with the password
   or its hash. Scans of 150 projects of code searches gave 76 findings in 33 projects, and all of them send the
   password. But 3 findings, in 1 project, were in the panel of a proxy server, which must show the password. The rule
@@ -1337,7 +1341,6 @@ These rules of this work are opt-in:
   reviewed projects have no finding.
 - `recursive-glob`: a pattern for `filepath.Glob` has `**`, which Go treats as `*`. The reviewed projects have no finding.
 - `empty-json`: the code writes or reads JSON with a struct that has no exported field.
-- `target-without-pointer`: a call such as `rows.Scan(id)` gets a value and not a pointer, so it always fails.
 - `chained-context`: a loop makes the context of each iteration from the context of the previous one:
   `ctx, cancel = context.WithTimeout(ctx, d)`. The first deadline then applies to all iterations, and the first
   `cancel` stops all of them. The rule also finds a function
