@@ -1352,15 +1352,20 @@ These rules of this work are opt-in:
 - `wildcard-credentials`: a CORS configuration allows each origin and also credentials. In gin projects of a code
   search it has 56 findings in 55 projects, and all are correct. The rule stays opt-in, because most of these projects
   send a token in the `Authorization` header. For them, the credentials header has no effect, and no request fails.
-- `request-in-redirect`: the address of a redirect is a text of the request, as in
-  `http.Redirect(w, r, r.FormValue("next"), 302)`. The rule is silent if the code possibly examines the text.
+- `request-in-redirect`: the address of a redirect is a text of the request, as in `http.Redirect(w, r,
+  r.FormValue("next"), 302)`. The rule is silent if the code possibly examines the text. On the candidate projects of
+  code searches, it has 15 findings in 14 projects. This is not sufficient for a default rule, and 3 of the projects
+  are copies of one program.
 - `timing-mac-compare`: the code compares a message authentication code with `==` or `bytes.Equal`, and not with
   `hmac.Equal`. The rule is silent if the code calculated both values. It is also silent if the key has the name of a
   salt. On the candidate projects of a code search, it has 37 findings in 23 projects. The rule stays opt-in, because
   about 5 of 33 reviewed statements are in code that an attacker cannot time, for example in a tool that searches a
   key offline.
-- `request-in-html`: a text of a request becomes a part of an HTML page. The rule is silent if the code possibly examines
-  the text, and if the response is possibly not an HTML page.
+- `request-in-html`: a text of a request becomes a part of an HTML page. The rule is silent if the code possibly
+  examines the text, and if the response is possibly not an HTML page. It is also silent if the code stores the HTML,
+  because the author of a page can write HTML on purpose. On the candidate projects of a code search, it has 20
+  findings in 17 projects, and all are correct. The rule stays opt-in, because 7 of them are copies of one exercise
+  from a book, and others are deliberate examples.
 - `refused-command`: an `exec.Cmd` runs a second time, or `Output` runs after the code set `Stdout`. The reviewed
   projects have no finding. On 84 projects of a code search it has 1 finding, a real defect (dce-go).
 - `untrimmed-line`: the code compares a line from `ReadString('\n')` with a text without a newline, or converts it to a
