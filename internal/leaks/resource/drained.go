@@ -65,7 +65,8 @@ func CheckDrained(c *inspect.Checker) {
 				continue
 			}
 			i := slices.IndexFunc(reads, func(first streamRead) bool {
-				return first.stream == again.stream && (first.decoder == nil || first.decoder != again.decoder) &&
+				return first.stream == again.stream &&
+					(first.decoder == nil || first.decoder != again.decoder || first.recreatedDecoder(again)) &&
 					engine.Reaches(first.call, again.call, first.stream.isNewAt, first.fails)
 			})
 			if i >= 0 {
@@ -73,6 +74,13 @@ func CheckDrained(c *inspect.Checker) {
 			}
 		}
 	}
+}
+
+// recreatedDecoder reports whether first and again use the same decoder-creating call inside a loop,
+// so each iteration constructs a fresh decoder over the same stream and drops buffered bytes.
+func (r streamRead) recreatedDecoder(again streamRead) bool {
+	dec, ok := r.decoder.(ssa.Instruction)
+	return ok && r.call == again.call && engine.Reaches(r.call, dec, r.stream.isNewAt, r.fails)
 }
 
 // fails reports whether the function goes from one block to the next because the read of all the
