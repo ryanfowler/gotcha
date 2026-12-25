@@ -654,27 +654,46 @@ func straight() {
 	}
 }
 
-func TestCallEscapesReceiverArg(t *testing.T) {
+func TestCallEscapesInCallee(t *testing.T) {
 	res := buildSSA(t, `package p
 type T struct{ n int }
 func (t *T) M() {}
 type I interface{ M() }
+func publish(t *T) {}
 func invoked() {
 	t := &T{}
 	I(t).M()
 }
+func plain() {
+	t := &T{}
+	publish(t)
+}
 `)
-	fn := srcFunc(t, res, "invoked")
-	alloc := objAlloc(t, fn, "T")
-	got := CallEscapes(alloc, func(_ *ssa.Call, arg int) bool { return arg == ReceiverArg })
-	if len(got) != 1 {
-		t.Fatalf("CallEscapes = %v, want 1 escape", got)
-	}
-	if _, ok := got[0].(*ssa.Call); !ok {
-		t.Errorf("escape is %T, want *ssa.Call", got[0])
-	}
-	if len(CallEscapes(alloc, nil)) > 0 {
-		t.Error("a call is an escape without argEscapes")
+	for _, tt := range []struct {
+		fn        string
+		matchArg  int
+		ignoreArg int
+	}{
+		{"invoked", ReceiverArg, 0},
+		{"plain", 0, ReceiverArg},
+	} {
+		t.Run(tt.fn, func(t *testing.T) {
+			fn := srcFunc(t, res, tt.fn)
+			alloc := objAlloc(t, fn, "T")
+			got := CallEscapes(alloc, func(_ *ssa.Call, arg int) bool { return arg == tt.matchArg })
+			if len(got) != 1 {
+				t.Fatalf("CallEscapes(arg==%d) = %v, want 1 escape", tt.matchArg, got)
+			}
+			if _, ok := got[0].(*ssa.Call); !ok {
+				t.Errorf("escape is %T, want *ssa.Call", got[0])
+			}
+			if got := CallEscapes(alloc, func(_ *ssa.Call, arg int) bool { return arg == tt.ignoreArg }); len(got) > 0 {
+				t.Errorf("CallEscapes(arg==%d) = %v, want empty", tt.ignoreArg, got)
+			}
+			if len(CallEscapes(alloc, nil)) > 0 {
+				t.Error("a call is an escape without argEscapes")
+			}
+		})
 	}
 }
 
