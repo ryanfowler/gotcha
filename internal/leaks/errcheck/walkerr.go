@@ -35,7 +35,7 @@ func CheckWalkErrors(c *inspect.Checker) {
 		}
 		if visit := inspect.LiteralOf(call.Call.Args[top+1]); visit != nil && len(visit.Params) >= 3 && len(visit.Blocks) > 0 {
 			if use := useBeforeCheck(visit); use.IsValid() {
-				reportWalkError(c, visit, call, inspect.CalleeOf(&call.Call).Name(), use)
+				reportWalkError(c, visit, call, engine.CalleeOf(&call.Call).Name(), use)
 			}
 		}
 	})

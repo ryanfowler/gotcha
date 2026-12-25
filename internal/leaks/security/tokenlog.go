@@ -84,7 +84,7 @@ func isGivenAway(text ssa.Value) bool {
 			call = direct
 		}
 		if call != nil {
-			callee := inspect.CalleeOf(&call.Call)
+			callee := engine.CalleeOf(&call.Call)
 			switch {
 			case formatsText.HasFunc(callee):
 				return isGivenAway(call)

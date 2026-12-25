@@ -78,7 +78,7 @@ func checkMissingStatus(c *inspect.Checker, fn *ssa.Function, x *ssa.BinOp) {
 	if reply == nil || looksForEntry(c, engine.Frame(fn), made) {
 		return
 	}
-	name := inspect.CalleeOf(&made.Call).Name()
+	name := engine.CalleeOf(&made.Call).Name()
 	c.Emit(fn, report.RuleImpossibleNotFound, x.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		name+" gives no error for a missing entry",
 		"the program sends the status 404 if "+name+" at "+c.At(made.Pos())+" fails, but "+name+" gives no error if there is no entry, so a client with a wrong ID does not get this status; examine the number of entries in RowsAffected or in the result of "+name,
@@ -91,7 +91,7 @@ func checkMissingStatus(c *inspect.Checker, fn *ssa.Function, x *ssa.BinOp) {
 
 // ignoresMissing reports whether call finds, changes, or removes one entry, and gives no error if the entry is missing.
 func ignoresMissing(call *ssa.Call) bool {
-	callee, args := inspect.CalleeOf(&call.Call), inspect.ArgsOf(&call.Call)
+	callee, args := engine.CalleeOf(&call.Call), inspect.ArgsOf(&call.Call)
 	switch {
 	case changesEntry.HasFunc(callee):
 		return true
@@ -139,7 +139,7 @@ func missingReply(condition ssa.Value, holds bool) (reply *ssa.Call) {
 			}) {
 				return false
 			}
-			if callee := inspect.CalleeOf(&call.Call); callee != nil && (namesMeasure.Matches(callee.Name()) || inspect.WritesLog(callee.Name()) && isLogger(callee.FullName())) {
+			if callee := engine.CalleeOf(&call.Call); callee != nil && (namesMeasure.Matches(callee.Name()) || inspect.WritesLog(callee.Name()) && isLogger(callee.FullName())) {
 				return false
 			}
 			engine.VisitConditions(call, func(nearest *ssa.If, then bool) bool {
@@ -165,7 +165,7 @@ func looksForEntry(c *inspect.Checker, fn *ssa.Function, made *ssa.Call) bool {
 		case *ssa.BinOp:
 			return examinesEntry(x, made)
 		case *ssa.Call:
-			callee := inspect.CalleeOf(&x.Call)
+			callee := engine.CalleeOf(&x.Call)
 			if callee == nil || x == made {
 				return false
 			}

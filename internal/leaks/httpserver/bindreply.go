@@ -66,7 +66,7 @@ func failedBind(at ssa.Instruction, context ssa.Value) (bind *ssa.Call) {
 		if !ok {
 			return
 		}
-		callee := inspect.CalleeOf(&call.Call)
+		callee := engine.CalleeOf(&call.Call)
 		if callee != nil && callee.Signature().Recv() != nil && inspect.IsGinContext(callee.Signature().Recv().Type()) &&
 			slices.Contains(bindMethods, callee.Name()) && inspect.SameOrigin(engine.Origin(call.Call.Args[0]), context) {
 			bind = call
@@ -76,7 +76,7 @@ func failedBind(at ssa.Instruction, context ssa.Value) (bind *ssa.Call) {
 }
 
 func reportReplyAfterBind(c *inspect.Checker, fn *ssa.Function, bind, reply *ssa.Call, status int64) {
-	name := inspect.CalleeOf(&bind.Call).Name()
+	name := engine.CalleeOf(&bind.Call).Name()
 	should := "Should" + strings.TrimPrefix(name, "Must")
 	c.Emit(fn, report.RuleReplyAfterBind, reply.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		fmt.Sprintf("the client gets the status %d and not %d", statusOfBind, status),

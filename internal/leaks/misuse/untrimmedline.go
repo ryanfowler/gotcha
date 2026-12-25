@@ -57,10 +57,10 @@ func CheckUntrimmedLines(c *inspect.Checker) {
 						continue
 					}
 					what = fmt.Sprintf("it is never equal to %q", text)
-				} else if call, ok := use.(*ssa.Call); ok && inspect.CalleeOf(&call.Call) != nil {
-					switch name := inspect.CalleeOf(&call.Call).FullName(); {
+				} else if call, ok := use.(*ssa.Call); ok && engine.CalleeOf(&call.Call) != nil {
+					switch name := engine.CalleeOf(&call.Call).FullName(); {
 					case needsNumber.Has(name):
-						what = inspect.CalleeOf(&call.Call).Name() + " always refuses it"
+						what = engine.CalleeOf(&call.Call).Name() + " always refuses it"
 					case opensPath.Has(name) && engine.Origin(call.Call.Args[0]) == line:
 						what = "it is not the path of the file"
 					}
@@ -88,7 +88,7 @@ func linesFrom(read *ssa.Call) (lines []ssa.Value) {
 	lines = append(lines, inspect.ResultsOf(read, 0)...)
 	for i := 0; i < len(lines) && i < engine.MaxSteps; i++ {
 		for _, use := range inspect.UsesOfObject(lines[i]) {
-			if x, ok := use.(*ssa.Call); ok && keepsEnd.HasFunc(inspect.CalleeOf(&x.Call)) && engine.Origin(x.Call.Args[0]) == lines[i] {
+			if x, ok := use.(*ssa.Call); ok && keepsEnd.HasFunc(engine.CalleeOf(&x.Call)) && engine.Origin(x.Call.Args[0]) == lines[i] {
 				lines = append(lines, x)
 			}
 		}
@@ -156,7 +156,7 @@ func testsEOF(ref ssa.Instruction) (test ssa.Value, isEOF bool) {
 			return x, x.Op == token.EQL
 		}
 	case *ssa.Call:
-		if f := inspect.CalleeOf(&x.Call); engine.FuncIs(f, "errors.Is") && isEOFValue(x.Call.Args[1]) {
+		if f := engine.CalleeOf(&x.Call); engine.FuncIs(f, "errors.Is") && isEOFValue(x.Call.Args[1]) {
 			return x, true
 		}
 	}

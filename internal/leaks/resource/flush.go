@@ -76,7 +76,7 @@ func bufferedWriterOf(instr ssa.Instruction) (*bufferedWriter, bool) {
 	if !ok {
 		return nil, false
 	}
-	callee := inspect.CalleeOf(&call.Call)
+	callee := engine.CalleeOf(&call.Call)
 	if callee == nil || callee.Pkg() == nil || !slices.Contains(writerPackages, engine.WithoutVersion(callee.Pkg().Path())) || !strings.HasPrefix(callee.Name(), "New") ||
 		(!strings.Contains(callee.Name(), "Writer") && !strings.Contains(callee.Name(), "Encoder")) {
 		return nil, false
@@ -240,9 +240,9 @@ func makesBoundary(call ssa.CallInstruction) bool {
 // copiesDirectly reports whether a call copies data to the buffer, and keeps no data in the
 // writer. An empty bufio.Writer gives the reader directly to a bytes.Buffer.
 func (w *bufferedWriter) copiesDirectly(call *ssa.CallCommon) bool {
-	callee := inspect.CalleeOf(call)
+	callee := engine.CalleeOf(call)
 	return engine.FuncIs(callee, "io.Copy") &&
-		inspect.CalleeOf(&w.made.Call).Pkg().Path() == "bufio" && (w.buffer == nil || engine.PointsTo(w.buffer.Type(), "bytes.Buffer"))
+		engine.CalleeOf(&w.made.Call).Pkg().Path() == "bufio" && (w.buffer == nil || engine.PointsTo(w.buffer.Type(), "bytes.Buffer"))
 }
 
 // neverFlushes matches the functions that write to an io.Writer, and never flush it.
@@ -259,10 +259,10 @@ var neverFlushes = engine.NewFuncSet(map[string]string{
 // canOnlyWrite reports whether a function that gets a bufio.Writer as an interface cannot flush it. For example,
 // jpeg.Encode, csv.NewWriter, and xml.NewEncoder use the bufio.Writer itself, and flush it.
 func (w *bufferedWriter) canOnlyWrite(call *ssa.CallCommon) bool {
-	if inspect.CalleeOf(&w.made.Call).Pkg().Path() != "bufio" {
+	if engine.CalleeOf(&w.made.Call).Pkg().Path() != "bufio" {
 		return true
 	}
-	callee := inspect.CalleeOf(call)
+	callee := engine.CalleeOf(call)
 	return neverFlushes.HasFunc(callee)
 }
 
@@ -363,7 +363,7 @@ func (w *bufferedWriter) writesLast() bool {
 }
 
 func reportNeverEnded(c *inspect.Checker, fn *ssa.Function, w *bufferedWriter) {
-	writer := inspect.CalleeOf(&w.made.Call)
+	writer := engine.CalleeOf(&w.made.Call)
 	c.Emit(fn, report.RuleUnflushedWriter, w.made.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"no code ends a writer that keeps a part of the data",
 		fmt.Sprintf("the writer of %s.%s keeps the last part of the data, and no code calls %s, so this part is lost", writer.Pkg().Name(), writer.Name(), endOf(writer)),
@@ -383,7 +383,7 @@ func endOf(maker *types.Func) string {
 }
 
 func reportEarlyRead(c *inspect.Checker, fn *ssa.Function, w *bufferedWriter, read ssa.Instruction) {
-	writer := inspect.CalleeOf(&w.made.Call)
+	writer := engine.CalleeOf(&w.made.Call)
 	end := endOf(writer)
 	when := fmt.Sprintf("the code does not call %s", end)
 	evidence := []report.Evidence{{Pos: w.made.Pos(), Label: "this writer fills the buffer"}}

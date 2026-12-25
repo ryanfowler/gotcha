@@ -73,7 +73,7 @@ func CheckPasswordReplies(c *inspect.Checker) {
 			}
 			reads := "the code reads the field from the database here"
 			if at != "" {
-				reads = inspect.CalleeOf(&read.Call).Name() + " reads the field from the database at " + at
+				reads = engine.CalleeOf(&read.Call).Name() + " reads the field from the database at " + at
 			}
 			c.Emit(fn, report.RulePasswordInReply, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 				"the reply contains the password or its hash",
@@ -264,7 +264,7 @@ func readOfPassword(variable *ssa.Alloc, password *types.Var) *ssa.Call {
 					continue
 				}
 				for _, ref := range *wrapped.Referrers() {
-					if call := inspect.VariadicCall(ref); call != nil && readsColumns.HasFunc(inspect.CalleeOf(&call.Call)) {
+					if call := inspect.VariadicCall(ref); call != nil && readsColumns.HasFunc(engine.CalleeOf(&call.Call)) {
 						return call
 					}
 				}
@@ -276,11 +276,11 @@ func readOfPassword(variable *ssa.Alloc, password *types.Var) *ssa.Call {
 
 // fillsPassword reports whether call fills a struct with a row that has the password.
 func fillsPassword(call *ssa.Call, password *types.Var) bool {
-	callee := inspect.CalleeOf(&call.Call)
+	callee := engine.CalleeOf(&call.Call)
 	if readsRows.HasFunc(callee) {
 		return !engine.AnyInstr(call.Parent(), func(instr ssa.Instruction) bool {
 			other, ok := instr.(*ssa.Call)
-			return ok && selectsColumns.HasFunc(inspect.CalleeOf(&other.Call))
+			return ok && selectsColumns.HasFunc(engine.CalleeOf(&other.Call))
 		})
 	}
 	if !readsQuery.HasFunc(callee) {
@@ -320,7 +320,7 @@ func (p *passwordResults) givesToWriter(v ssa.Value, password *types.Var) bool {
 				if !ok {
 					return false
 				}
-				callee := inspect.CalleeOf(call.Common())
+				callee := engine.CalleeOf(call.Common())
 				return !readsRows.HasFunc(callee) && !readsQuery.HasFunc(callee) && p.replies.givesToModule(call, x)
 			})
 		case *ssa.UnOp: // the function can change the elements of a slice, or the person to which a pointer points

@@ -316,7 +316,7 @@ func changesElements(v ssa.Value) bool {
 			return changesElements(x)
 		case *ssa.Call:
 			builtin, ok := x.Call.Value.(*ssa.Builtin)
-			return ok && builtin.Name() == "copy" && x.Call.Args[0] == v || writesBytes.HasFunc(inspect.CalleeOf(&x.Call)) || inspect.CalleeOf(&x.Call) != nil && inspect.CalleeOf(&x.Call).Name() == "Read"
+			return ok && builtin.Name() == "copy" && x.Call.Args[0] == v || writesBytes.HasFunc(engine.CalleeOf(&x.Call)) || engine.CalleeOf(&x.Call) != nil && engine.CalleeOf(&x.Call).Name() == "Read"
 		}
 		return false
 	})

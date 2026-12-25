@@ -106,7 +106,7 @@ func isProvedBefore(reply *ssa.Call) bool {
 		if !ok {
 			return false
 		}
-		callee := inspect.CalleeOf(&call.Call)
+		callee := engine.CalleeOf(&call.Call)
 		return callee != nil && examinesProof.Matches(callee.Name()) && engine.Dominates(call, reply)
 	})
 }
@@ -131,7 +131,7 @@ func namesIn(instr ssa.Instruction) (names []string) {
 			names = append(names, owner.Field(x.Field).Name())
 		}
 	case *ssa.Call:
-		if callee := inspect.CalleeOf(&x.Call); callee != nil {
+		if callee := engine.CalleeOf(&x.Call); callee != nil {
 			names = append(names, callee.Name())
 		}
 	}
@@ -204,7 +204,7 @@ func newCode(v ssa.Value, depth int) *ssa.Call {
 			return first(inspect.StoredIn(field)...)
 		}
 	case *ssa.Call:
-		callee := inspect.CalleeOf(&x.Call)
+		callee := engine.CalleeOf(&x.Call)
 		switch {
 		case callee == nil || callee.Pkg() == nil || changesCode.Matches(callee.Name()):
 			return nil

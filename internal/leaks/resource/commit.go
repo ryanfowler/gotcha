@@ -161,7 +161,7 @@ func readsGormError(fn *ssa.Function, commit ssa.Instruction, tx ssa.Value) bool
 }
 
 func reportCommit(c *inspect.Checker, fn *ssa.Function, commit ssa.CallInstruction) {
-	name := inspect.CalleeOf(commit.Common()).Name()
+	name := engine.CalleeOf(commit.Common()).Name()
 	c.Emit(fn, report.RuleCommitError, commit.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the code ignores the error of the commit",
 		"if "+name+" fails, the database does not keep the changes, and no code knows it; examine the error of "+name,

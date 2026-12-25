@@ -98,7 +98,7 @@ func CheckEmptyCodes(c *inspect.Checker) {
 					compare(x.X, x.Y, x.Pos())
 				}
 			case *ssa.Call:
-				if comparesBytes.HasFunc(inspect.CalleeOf(&x.Call)) {
+				if comparesBytes.HasFunc(engine.CalleeOf(&x.Call)) {
 					compare(inspect.Unconverted(x.Call.Args[0]), inspect.Unconverted(x.Call.Args[1]), x.Pos())
 				}
 				eachEqualInSQL(x, func(v ssa.Value, column string) {
@@ -148,7 +148,7 @@ func clearedCodes(c *inspect.Checker) map[string]token.Pos {
 					add(column, x.Pos())
 				}
 			case *ssa.Call:
-				callee, args := inspect.CalleeOf(&x.Call), argsAfterReceiver(x)
+				callee, args := engine.CalleeOf(&x.Call), argsAfterReceiver(x)
 				if setsColumn.HasFunc(callee) && len(args) == 2 && isEmptyText(args[1]) {
 					column, _ := inspect.StringConst(inspect.MadeFrom(args[0]))
 					add(column, x.Pos())
@@ -176,7 +176,7 @@ func savesData(fn *ssa.Function) bool {
 }
 
 func isSaving(call *ssa.Call) bool {
-	callee := inspect.CalleeOf(&call.Call)
+	callee := engine.CalleeOf(&call.Call)
 	return callee != nil && savesRow.Matches(callee.Name())
 }
 
@@ -222,7 +222,7 @@ func storedCode(v ssa.Value) string {
 		boxed, ok := ref.(*ssa.MakeInterface)
 		return ok && slices.ContainsFunc(*boxed.Referrers(), func(use ssa.Instruction) bool {
 			call := inspect.VariadicCall(use)
-			return call != nil && scansRow.HasFunc(inspect.CalleeOf(&call.Call))
+			return call != nil && scansRow.HasFunc(engine.CalleeOf(&call.Call))
 		})
 	}) {
 		return ""
@@ -235,7 +235,7 @@ func withoutChange(v ssa.Value) ssa.Value {
 	for range engine.MaxSteps {
 		v = engine.Origin(inspect.MadeFrom(v))
 		call, ok := v.(*ssa.Call)
-		if !ok || !keepsEmpty.HasFunc(inspect.CalleeOf(&call.Call)) {
+		if !ok || !keepsEmpty.HasFunc(engine.CalleeOf(&call.Call)) {
 			break
 		}
 		v = call.Call.Args[0]
@@ -254,7 +254,7 @@ type sentText struct {
 func sentTextOf(v ssa.Value) (sentText, bool) {
 	switch x := withoutChange(v).(type) {
 	case *ssa.Call:
-		return sentText{from: x}, givesEmptyText.HasFunc(inspect.CalleeOf(&x.Call))
+		return sentText{from: x}, givesEmptyText.HasFunc(engine.CalleeOf(&x.Call))
 	case *ssa.UnOp:
 		addr, ok := x.X.(*ssa.FieldAddr)
 		if !ok || !inspect.IsString(x.Type()) || !permitsEmpty(addr) {
@@ -301,7 +301,7 @@ func entersAccount(fn *ssa.Function) bool {
 	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.Call:
-			callee := inspect.CalleeOf(&x.Call)
+			callee := engine.CalleeOf(&x.Call)
 			if callee == nil {
 				return false
 			}
@@ -335,7 +335,7 @@ func examinesCode(fn *ssa.Function, sent sentText) bool {
 			field := loadedField(x)
 			return field != nil && (namesLimit.Matches(plainName(field.Name())) || strings.HasSuffix(field.Type().String(), "time.Time"))
 		case *ssa.Call:
-			callee := inspect.CalleeOf(&x.Call)
+			callee := engine.CalleeOf(&x.Call)
 			if x == sent.from || inspect.FillsFromRequest(x) || keepsEmpty.HasFunc(callee) || onlyRecords(x) {
 				return false
 			}
@@ -366,7 +366,7 @@ func examinesCode(fn *ssa.Function, sent sentText) bool {
 
 // statementOf returns the words of the constant SQL statement or condition that call gets, and its arguments.
 func statementOf(call *ssa.Call) (words []string, args []ssa.Value) {
-	callee := inspect.CalleeOf(&call.Call)
+	callee := engine.CalleeOf(&call.Call)
 	if !getsSQL.HasFunc(callee) && !changesSQL.HasFunc(callee) && !findsRows.HasFunc(callee) {
 		return nil, nil
 	}

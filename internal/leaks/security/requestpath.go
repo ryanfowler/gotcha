@@ -68,7 +68,7 @@ func CheckRequestPaths(c *inspect.Checker) {
 		reported[text.source] = true
 		why, label := "the path contains "+requestTextName(text.source), "the code uses the path here"
 		if text.inside {
-			callee := inspect.CalleeOf(&call.Call).Name()
+			callee := engine.CalleeOf(&call.Call).Name()
 			why = fmt.Sprintf("%s puts %s into the path at %s", callee, requestTextName(text.source), text.at)
 			label = callee + " puts the text into a path"
 		}
@@ -103,7 +103,7 @@ var pathSink = textSink{
 	},
 	inArgument: func(flow requestFlow, call *ssa.Call, param int) []ssa.Value {
 		path := argumentOf(call, param)
-		for i := range inspect.CalleeOf(&call.Call).Signature().Params().Len() {
+		for i := range engine.CalleeOf(&call.Call).Signature().Params().Len() {
 			if i != param && flow.dependsOnRequest(argumentOf(call, i), 0) {
 				return nil // the client possibly selects the folder
 			}
@@ -202,7 +202,7 @@ func isRoot(v ssa.Value) bool {
 // cleansStart reports whether v is a path that filepath.Join made from the root, so that it has no ../ at its start.
 func cleansStart(v ssa.Value) bool {
 	call, ok := engine.Origin(v).(*ssa.Call)
-	if !ok || !joinsPath.HasFunc(inspect.CalleeOf(&call.Call)) {
+	if !ok || !joinsPath.HasFunc(engine.CalleeOf(&call.Call)) {
 		return false
 	}
 	args := inspect.ArgsOf(&call.Call)

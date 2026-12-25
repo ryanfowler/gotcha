@@ -48,7 +48,7 @@ var (
 func CheckPlainCookies(c *inspect.Checker) {
 	proof := false
 	c.EachNamedCall(func(_ *ssa.Function, call *ssa.Call, name string) {
-		callee := inspect.CalleeOf(&call.Call)
+		callee := engine.CalleeOf(&call.Call)
 		proof = proof || callee != nil && namesProof.Matches(callee.Name()) ||
 			readsCookie.Has(name) && namesProof.Matches(constantKey(call)) && !namesOpenCookie.Matches(constantKey(call))
 	})
@@ -80,7 +80,7 @@ func CheckPlainCookies(c *inspect.Checker) {
 					emit(fn, comparedRole(x.X, x.Y), x.Pos(), "gives rights to a person with")
 				}
 			case *ssa.Call:
-				callee := inspect.CalleeOf(&x.Call)
+				callee := engine.CalleeOf(&x.Call)
 				if foldsCase.HasFunc(callee) {
 					emit(fn, comparedRole(x.Call.Args[0], x.Call.Args[1]), x.Pos(), "gives rights to a person with")
 				}
@@ -132,7 +132,7 @@ func cookieIn(v ssa.Value, names []string, depth int) *ssa.Call {
 		if !ok {
 			return nil
 		}
-		if keepsMeaning.HasFunc(inspect.CalleeOf(&call.Call)) {
+		if keepsMeaning.HasFunc(engine.CalleeOf(&call.Call)) {
 			v = call.Call.Args[0]
 			continue
 		}
@@ -171,7 +171,7 @@ func makesCookie(fn *ssa.Function, name string) bool {
 		if !ok {
 			return false
 		}
-		callee := inspect.CalleeOf(&call.Call)
+		callee := engine.CalleeOf(&call.Call)
 		if callee == nil || callee.Name() != "SetCookie" && !sendsFiberCookie.HasFunc(callee) {
 			return false
 		}

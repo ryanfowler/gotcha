@@ -25,7 +25,7 @@ func CheckDurations(c *inspect.Checker) {
 	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
 		switch x := instr.(type) {
 		case ssa.CallInstruction:
-			callee := inspect.CalleeOf(x.Common())
+			callee := engine.CalleeOf(x.Common())
 			if callee == nil {
 				return
 			}

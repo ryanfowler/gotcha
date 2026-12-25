@@ -59,7 +59,7 @@ func CheckAtomicFlags(c *inspect.Checker) {
 // atomicOperand returns the address of the variable if call is the operation op of sync/atomic, such as
 // Store, as a function or as a method.
 func atomicOperand(call *ssa.CallCommon, op string) ssa.Value {
-	callee := inspect.CalleeOf(call)
+	callee := engine.CalleeOf(call)
 	if callee == nil || callee.Pkg() == nil || callee.Pkg().Path() != "sync/atomic" || len(call.Args) == 0 {
 		return nil
 	}
@@ -155,7 +155,7 @@ func acquiresLock(fn *ssa.Function, at ssa.Instruction) bool {
 		if !ok {
 			return false
 		}
-		callee := inspect.CalleeOf(&call.Call)
+		callee := engine.CalleeOf(&call.Call)
 		return callee != nil && unlocks.Matches(callee.Name())
 	}
 	return anyCall(fn, func(instr ssa.CallInstruction) bool {
@@ -163,7 +163,7 @@ func acquiresLock(fn *ssa.Function, at ssa.Instruction) bool {
 		if !ok {
 			return false
 		}
-		callee := inspect.CalleeOf(&call.Call)
+		callee := engine.CalleeOf(&call.Call)
 		return callee != nil && locks.Matches(callee.Name()) && engine.Reaches(call, at, releases, nil)
 	})
 }

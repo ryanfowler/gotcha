@@ -312,7 +312,7 @@ func onlyOne(branch *ssa.If, holds bool) bool {
 	if !ok {
 		return false
 	}
-	callee := inspect.CalleeOf(&call.Call)
+	callee := engine.CalleeOf(&call.Call)
 	if callee == nil || callee.Pkg() == nil || callee.Pkg().Path() != "sync" && callee.Pkg().Path() != "sync/atomic" {
 		return false
 	}

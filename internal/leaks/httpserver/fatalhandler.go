@@ -43,7 +43,7 @@ func CheckFatalHandlers(c *inspect.Checker) {
 				if !ok {
 					return false
 				}
-				if callee := inspect.CalleeOf(&call.Call); endsProcess.HasFunc(callee) || inspect.LogsFatal(call) {
+				if callee := engine.CalleeOf(&call.Call); endsProcess.HasFunc(callee) || inspect.LogsFatal(call) {
 					if !needsImpossibleError(call, path) {
 						reportFatalHandler(c, handler, fn, path, call)
 					}
@@ -77,7 +77,7 @@ func needsImpossibleError(fatal *ssa.Call, path []*ssa.Call) bool {
 	for at := fatal; ; at, path = path[len(path)-1], path[:len(path)-1] {
 		if err := failureBefore(at); err != nil {
 			made := sourceOf(err, path)
-			return made != nil && failsInTheory.HasFunc(inspect.CalleeOf(&made.Call))
+			return made != nil && failsInTheory.HasFunc(engine.CalleeOf(&made.Call))
 		}
 		if len(path) == 0 {
 			return false

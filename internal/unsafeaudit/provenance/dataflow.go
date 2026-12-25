@@ -663,7 +663,8 @@ func (a *pkgAnalysis) load(u *ssa.UnOp) *value {
 		// A variable of an enclosing function that the closure
 		// captures. cgo wraps every call with pointer arguments in
 		// such a closure.
-		if cell := capturedCell(addr); cell != nil {
+		captured, _ := engine.Variable(addr)
+		if cell, ok := captured.(*ssa.Alloc); ok {
 			return a.loadLocal(cell, t)
 		}
 	case *ssa.Convert:
@@ -732,25 +733,6 @@ func onlyLoaded(fv *ssa.FreeVar) bool {
 		}
 	}
 	return true
-}
-
-// capturedCell returns the local variable of an enclosing function that
-// the free variable fv refers to, or nil.
-func capturedCell(fv *ssa.FreeVar) *ssa.Alloc {
-	for {
-		binding, ok := engine.CapturedValue(fv)
-		if !ok {
-			return nil
-		}
-		switch cell := binding.(type) {
-		case *ssa.Alloc:
-			return cell
-		case *ssa.FreeVar:
-			fv = cell // captured again by a nested closure
-		default:
-			return nil
-		}
-	}
 }
 
 // viewsString reports whether the unsafe.Pointer p points to something

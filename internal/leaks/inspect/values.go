@@ -157,12 +157,12 @@ func ReplacedBetween(ctx ssa.Value, end, instr ssa.Instruction) bool {
 		}
 		replaces = func(call *ssa.CallCommon) bool { return SetsField(call.StaticCallee(), field, 0) }
 	case *ssa.Call:
-		callee := CalleeOf(&x.Call)
+		callee := engine.CalleeOf(&x.Call)
 		if callee == nil || callee.Name() != "Context" || engine.FuncIs(callee, "(*net/http.Request).Context") {
 			return false
 		}
 		replaces = func(call *ssa.CallCommon) bool {
-			other := CalleeOf(call)
+			other := engine.CalleeOf(call)
 			return other != nil && other != callee && sameReceiver(call, &x.Call)
 		}
 	default:
@@ -442,7 +442,7 @@ func NameOf(v ssa.Value) string {
 	case *ssa.Extract:
 		return NameOf(v.Tuple)
 	case *ssa.Call:
-		if callee := CalleeOf(&v.Call); callee != nil {
+		if callee := engine.CalleeOf(&v.Call); callee != nil {
 			return callee.FullName()
 		}
 	}
@@ -572,7 +572,7 @@ func PathOf(v ssa.Value) string {
 			return PathOf(x.X) + "." + field.Name()
 		}
 	case *ssa.Call:
-		if callee := CalleeOf(&x.Call); callee != nil {
+		if callee := engine.CalleeOf(&x.Call); callee != nil {
 			return callee.FullName()
 		}
 	case *ssa.Global:

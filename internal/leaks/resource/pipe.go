@@ -32,7 +32,7 @@ import (
 func CheckPipes(c *inspect.Checker) {
 	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
 		if call, ok := instr.(*ssa.Call); ok {
-			if callee := inspect.CalleeOf(&call.Call); engine.FuncIs(callee, "io.Pipe") {
+			if callee := engine.CalleeOf(&call.Call); engine.FuncIs(callee, "io.Pipe") {
 				checkPipe(c, fn, call)
 			}
 		}
@@ -234,7 +234,7 @@ func closedReaderEdges(fn *ssa.Function) []inspect.Edge {
 // failsWithReader reports whether a call fails only if a write to its destination fails. An encoder can
 // also fail because of a value that it cannot encode, but the types of most values prevent this.
 func failsWithReader(call *ssa.CallCommon) bool {
-	callee := inspect.CalleeOf(call)
+	callee := engine.CalleeOf(call)
 	if callee == nil || len(call.Args) > 0 && !call.IsInvoke() && isOtherWriter(call.Args[0]) {
 		return false
 	}

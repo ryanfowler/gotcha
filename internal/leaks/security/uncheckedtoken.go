@@ -46,7 +46,7 @@ func CheckUncheckedTokens(c *inspect.Checker) {
 		if !inspect.ParsesToken.Has(name) || !mustCheckToken(fn, call) || c.HelpsTestsAt(call.Pos()) || !givesKey(call) || usesResult(call) || checksElsewhere(fn, call) {
 			return
 		}
-		parser := inspect.CalleeOf(&call.Call).Name()
+		parser := engine.CalleeOf(&call.Call).Name()
 		c.Emit(fn, report.RuleUncheckedToken, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 			"the code accepts a token with a wrong signature",
 			"the code ignores the error of "+parser+", which gives the claims also if the signature is wrong, so a client can make a token for any user; reject the token if the error is not nil",
@@ -81,7 +81,7 @@ func refusesAfter(parse *ssa.Call) bool {
 	})
 	return len(nexts) > 0 && engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		if call, ok := instr.(*ssa.Call); ok {
-			return stopsNext.HasFunc(inspect.CalleeOf(&call.Call)) && inspect.CanFollow(parse, call)
+			return stopsNext.HasFunc(engine.CalleeOf(&call.Call)) && inspect.CanFollow(parse, call)
 		}
 		ret, ok := instr.(*ssa.Return)
 		return ok && inspect.CanFollow(parse, ret) &&
@@ -91,7 +91,7 @@ func refusesAfter(parse *ssa.Call) bool {
 
 // isNext reports whether call runs the handler after a middleware.
 func isNext(call *ssa.Call) bool {
-	if callee := inspect.CalleeOf(&call.Call); callee != nil {
+	if callee := engine.CalleeOf(&call.Call); callee != nil {
 		return callsNext.HasFunc(callee)
 	}
 	t := call.Call.Value.Type()
@@ -170,7 +170,7 @@ func checksElsewhere(fn *ssa.Function, call *ssa.Call) bool {
 		if !ok || other == call {
 			return false
 		}
-		callee := inspect.CalleeOf(&other.Call)
+		callee := engine.CalleeOf(&other.Call)
 		if inspect.ParsesToken.HasFunc(callee) {
 			return usesResult(other)
 		}

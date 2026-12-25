@@ -143,7 +143,7 @@ func loadedField(v ssa.Value) *types.Var {
 //
 //	db.Exec("UPDATE accounts SET balance = balance - $1 WHERE id = $2", amount, id)
 func eachReducedInSQL(call *ssa.Call, visit func(amount ssa.Value, column string)) {
-	callee := inspect.CalleeOf(&call.Call)
+	callee := engine.CalleeOf(&call.Call)
 	if !getsSQL.HasFunc(callee) && !changesSQL.HasFunc(callee) {
 		return
 	}
@@ -342,7 +342,7 @@ func refusesNumber(fn *ssa.Function, sent *types.Var, input *ssa.Alloc, fill *ss
 		case *ssa.UnOp:
 			return loadedField(x) == sent && refusesValue(x, make(map[ssa.Value]bool))
 		case *ssa.Call:
-			if x == fill || inspect.FillsFromRequest(x) || examinesTags.HasFunc(inspect.CalleeOf(&x.Call)) {
+			if x == fill || inspect.FillsFromRequest(x) || examinesTags.HasFunc(engine.CalleeOf(&x.Call)) {
 				return false
 			}
 			return slices.ContainsFunc(inspect.ArgsOf(&x.Call), func(arg ssa.Value) bool {

@@ -3,7 +3,6 @@ package races
 import (
 	"go/token"
 	"go/types"
-	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -76,58 +75,14 @@ func resolveLocalServeMux(v ssa.Value) (ssa.Value, bool) {
 		return v, true
 	}
 	if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
-		var alloc *ssa.Alloc
-		switch x := load.X.(type) {
-		case *ssa.Alloc:
-			alloc = x
-		case *ssa.FreeVar:
-			alloc = resolveFreeVarAlloc(x)
-		}
-		if alloc != nil {
+		cell, _ := engine.Variable(load.X)
+		if alloc, ok := cell.(*ssa.Alloc); ok {
 			if sole, ok := engine.SoleValue(alloc); ok && isDirectLocalServeMux(sole) {
 				return alloc, true
 			}
 		}
 	}
 	return nil, false
-}
-
-// resolveFreeVarAlloc traces a captured *ssa.FreeVar back through enclosing
-// *ssa.MakeClosure bindings to a single outer *ssa.Alloc cell, or returns nil.
-func resolveFreeVarAlloc(fv *ssa.FreeVar) *ssa.Alloc {
-	for fv != nil {
-		clFn := fv.Parent()
-		if clFn == nil || clFn.Parent() == nil {
-			return nil
-		}
-		fvIdx := slices.Index(clFn.FreeVars, fv)
-		if fvIdx < 0 {
-			return nil
-		}
-		outer := clFn.Parent()
-		var binding ssa.Value
-		for _, b := range outer.Blocks {
-			for _, instr := range b.Instrs {
-				mc, ok := instr.(*ssa.MakeClosure)
-				if !ok || mc.Fn != clFn || fvIdx >= len(mc.Bindings) {
-					continue
-				}
-				if binding != nil && binding != mc.Bindings[fvIdx] {
-					return nil
-				}
-				binding = mc.Bindings[fvIdx]
-			}
-		}
-		switch b := binding.(type) {
-		case *ssa.Alloc:
-			return b
-		case *ssa.FreeVar:
-			fv = b
-		default:
-			return nil
-		}
-	}
-	return nil
 }
 
 func isDirectLocalServeMux(v ssa.Value) bool {

@@ -81,7 +81,7 @@ func readsLogin(call *ssa.Call, name string) bool {
 
 // isLoginHeader reports whether read gives a header with which a client logs in to this server.
 func isLoginHeader(read *ssa.Call) bool {
-	return readsHeader.HasFunc(inspect.CalleeOf(&read.Call)) && namesLoginHeader.Matches(constantKey(read)) && !isOfResponse(read) &&
+	return readsHeader.HasFunc(engine.CalleeOf(&read.Call)) && namesLoginHeader.Matches(constantKey(read)) && !isOfResponse(read) &&
 		!isOfNewRequest(inspect.ArgsOf(&read.Call)[0])
 }
 
@@ -98,7 +98,7 @@ func isAllHeaders(v ssa.Value, call *ssa.Call) bool {
 	}
 	return !engine.AnyInstr(call.Parent(), func(instr ssa.Instruction) bool {
 		change, ok := instr.(*ssa.Call)
-		if !ok || !changesHeader.HasFunc(inspect.CalleeOf(&change.Call)) {
+		if !ok || !changesHeader.HasFunc(engine.CalleeOf(&change.Call)) {
 			return false
 		}
 		key := constantKey(change)
@@ -118,7 +118,7 @@ func isOfHandler(request ssa.Value) bool {
 		field, ok := x.X.(*ssa.FieldAddr)
 		return ok && inspect.TypeIs(field.X.Type(), "github.com/gin-gonic/gin.Context")
 	case *ssa.Call:
-		callee := inspect.CalleeOf(&x.Call)
+		callee := engine.CalleeOf(&x.Call)
 		return callee != nil && callee.Name() == "Request" && callee.Pkg() != nil && engine.WithoutVersion(callee.Pkg().Path()) == "github.com/labstack/echo"
 	}
 	return false
@@ -149,12 +149,12 @@ func authorizationIn(v ssa.Value, depth int) *ssa.Call {
 			return nil
 		}
 		split, ok := engine.Origin(part.X).(*ssa.Call)
-		if index, known := inspect.IntConst(part.Index); !ok || !known || index == 0 || !splitsText.HasFunc(inspect.CalleeOf(&split.Call)) {
+		if index, known := inspect.IntConst(part.Index); !ok || !known || index == 0 || !splitsText.HasFunc(engine.CalleeOf(&split.Call)) {
 			return nil // the first part is the word Bearer
 		}
 		return authorizationIn(split.Call.Args[0], depth+1)
 	case *ssa.Call:
-		callee := inspect.CalleeOf(&x.Call)
+		callee := engine.CalleeOf(&x.Call)
 		if readsHeader.HasFunc(callee) {
 			if isLoginHeader(x) {
 				return x

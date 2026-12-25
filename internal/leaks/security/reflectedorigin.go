@@ -62,7 +62,7 @@ func checksOrigin(instr ssa.Instruction) bool {
 	if !ok || !inspect.CanRefuse(call) {
 		return false
 	}
-	return originWords.Matches(call.Call.Value.Name()) || inspect.CalleeOf(&call.Call) != nil && originWords.Matches(inspect.CalleeOf(&call.Call).Name())
+	return originWords.Matches(call.Call.Value.Name()) || engine.CalleeOf(&call.Call) != nil && originWords.Matches(engine.CalleeOf(&call.Call).Name())
 }
 
 var originWords = inspect.NameWords{Contains: inspect.Words("origin cors")}

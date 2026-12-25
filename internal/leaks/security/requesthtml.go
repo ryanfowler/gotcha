@@ -70,7 +70,7 @@ func goesToTemplate(v ssa.Value) bool {
 		case *ssa.MakeInterface:
 			return goesToTemplate(x)
 		case *ssa.Call:
-			return executesTemplate.HasFunc(inspect.CalleeOf(&x.Call))
+			return executesTemplate.HasFunc(engine.CalleeOf(&x.Call))
 		case *ssa.MapUpdate:
 			_, local := engine.Origin(x.Map).(*ssa.MakeMap)
 			return local
@@ -108,7 +108,7 @@ func pageOf(fn *ssa.Function, call *ssa.Call, name string) (page []ssa.Value, is
 	var otherHeaders []*ssa.Call
 	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		header, ok := instr.(*ssa.Call)
-		if !ok || !setsHeader.HasFunc(inspect.CalleeOf(&header.Call)) {
+		if !ok || !setsHeader.HasFunc(engine.CalleeOf(&header.Call)) {
 			return false
 		}
 		args := inspect.ArgsOf(&header.Call)

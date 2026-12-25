@@ -203,7 +203,7 @@ func makerOf(err ssa.Value) *types.Func {
 	if made == nil {
 		return nil
 	}
-	return inspect.CalleeOf(&made.Call)
+	return engine.CalleeOf(&made.Call)
 }
 
 // isCheckedFailure reports whether call runs only after a check that err is not nil.

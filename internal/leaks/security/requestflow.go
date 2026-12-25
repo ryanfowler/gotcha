@@ -85,7 +85,7 @@ func (f requestFlow) sourceSeen(v ssa.Value, depth int, seen map[*ssa.Phi]bool) 
 			}
 		}
 	case *ssa.Call:
-		callee := inspect.CalleeOf(&x.Call)
+		callee := engine.CalleeOf(&x.Call)
 		if callee == nil {
 			return nil
 		}
@@ -121,7 +121,7 @@ func (f requestFlow) given(v ssa.Value) ssa.Value {
 	if pair, ok := v.(*ssa.Extract); ok { // the text and whether the request has it
 		v = pair.Tuple
 	}
-	if call, ok := v.(*ssa.Call); ok && f.gives.HasFunc(inspect.CalleeOf(&call.Call)) {
+	if call, ok := v.(*ssa.Call); ok && f.gives.HasFunc(engine.CalleeOf(&call.Call)) {
 		return call
 	}
 	if _, ok := requestFieldOf(v); ok {
@@ -143,7 +143,7 @@ func (f requestFlow) examines(source ssa.Value) bool {
 	name, key := inspect.CalleeName(given), constantKey(given)
 	return engine.AnyInstr(source.Parent(), func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
-		return ok && inspect.CalleeOf(&call.Call) != nil && inspect.CalleeOf(&call.Call).FullName() == name && constantKey(call) == key && f.examinesText(call, 0)
+		return ok && engine.CalleeOf(&call.Call) != nil && engine.CalleeOf(&call.Call).FullName() == name && constantKey(call) == key && f.examinesText(call, 0)
 	})
 }
 
@@ -153,7 +153,7 @@ func requestTextName(source ssa.Value) string {
 		field, _ := engine.FieldVar(load.X.(*ssa.FieldAddr))
 		return "the field " + field.Name() + " of the request"
 	}
-	return "the text that " + inspect.CalleeOf(&source.(*ssa.Call).Call).Name() + " gives"
+	return "the text that " + engine.CalleeOf(&source.(*ssa.Call).Call).Name() + " gives"
 }
 
 // constantKey returns the first constant text in the arguments of call.
@@ -191,7 +191,7 @@ func (f requestFlow) examinesText(text ssa.Value, depth int) bool {
 					if name := inspect.CalleeName(call); findsRows.Has(name) && !f.uses(call, name, text) {
 						return true
 					}
-					return f.builds.HasFunc(inspect.CalleeOf(&call.Call)) && f.examinesText(call, depth+1)
+					return f.builds.HasFunc(engine.CalleeOf(&call.Call)) && f.examinesText(call, depth+1)
 				}
 				return inspect.CanRefuse(ref)
 			})
@@ -236,7 +236,7 @@ var (
 
 // onlyRecords reports whether call gives a text to a function that writes it to a log, and thus does not refuse it.
 func onlyRecords(call *ssa.Call) bool {
-	callee := inspect.CalleeOf(&call.Call)
+	callee := engine.CalleeOf(&call.Call)
 	return callee != nil && callee.Signature().Results().Len() == 0 && namesLog.Matches(callee.Name()) && !namesLogin.Matches(callee.Name())
 }
 
@@ -275,7 +275,7 @@ func (f requestFlow) renderPart(v ssa.Value, sources *[]ssa.Value, steps *int) s
 			return f.renderPart(x.X, sources, steps) + f.renderPart(x.Y, sources, steps)
 		}
 	case *ssa.Call:
-		if !f.builds.HasFunc(inspect.CalleeOf(&x.Call)) {
+		if !f.builds.HasFunc(engine.CalleeOf(&x.Call)) {
 			return otherText
 		}
 		args := inspect.ArgsOf(&x.Call)

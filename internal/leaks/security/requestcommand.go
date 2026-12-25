@@ -41,7 +41,7 @@ func CheckRequestCommands(c *inspect.Checker) {
 	eachPlaced(c, &commandSink, func(fn *ssa.Function, call *ssa.Call, text placedText) {
 		why, label := "the command for the shell contains "+requestTextName(text.source), "the shell interprets the text here"
 		if text.inside {
-			callee := inspect.CalleeOf(&call.Call).Name()
+			callee := engine.CalleeOf(&call.Call).Name()
 			why = fmt.Sprintf("%s puts %s into the command for a shell at %s", callee, requestTextName(text.source), text.at)
 			label = callee + " gives the text to a shell"
 		}
@@ -111,7 +111,7 @@ func (t *textUses) scripts(flow requestFlow, call *ssa.Call, name string) (scrip
 	}
 	if makesCommand.Has(name) {
 		add(scriptOf(inspect.ArgsOf(&call.Call))...)
-	} else if fact := t.of(inspect.CalleeOf(&call.Call)); fact != nil {
+	} else if fact := t.of(engine.CalleeOf(&call.Call)); fact != nil {
 		for _, use := range fact.Uses {
 			if arg := argumentOf(call, use.Param); arg != nil && use.Place == facts.AsCommand {
 				add(arg)

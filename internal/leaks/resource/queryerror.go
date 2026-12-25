@@ -46,7 +46,7 @@ func CheckLostQueryErrors(c *inspect.Checker) {
 		}
 		var queries []*ssa.Call // the queries whose result the code ignores
 		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
-			if call, ok := instr.(*ssa.Call); ok && runsQuery.HasFunc(inspect.CalleeOf(&call.Call)) && isIgnored(call) {
+			if call, ok := instr.(*ssa.Call); ok && runsQuery.HasFunc(engine.CalleeOf(&call.Call)) && isIgnored(call) {
 				queries = append(queries, call)
 			}
 			return false
@@ -75,7 +75,7 @@ func CheckLostQueryErrors(c *inspect.Checker) {
 				return false
 			}
 			reported[query] = true
-			name := inspect.CalleeOf(&query.Call).Name()
+			name := engine.CalleeOf(&query.Call).Name()
 			always := "nil"
 			if field.Name() == "RowsAffected" {
 				always = "0"
@@ -96,7 +96,7 @@ func CheckLostQueryErrors(c *inspect.Checker) {
 func changedBefore(read ssa.Instruction, db database) bool {
 	return engine.AnyInstr(read.Parent(), func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
-		return ok && changesError.HasFunc(inspect.CalleeOf(&call.Call)) && inspect.CanFollow(call, read) && databaseOf(call.Call.Args[0]) == db
+		return ok && changesError.HasFunc(engine.CalleeOf(&call.Call)) && inspect.CanFollow(call, read) && databaseOf(call.Call.Args[0]) == db
 	})
 }
 
@@ -112,7 +112,7 @@ func isIgnored(call *ssa.Call) bool {
 func startOfChain(call *ssa.Call) ssa.Value {
 	for range engine.MaxSteps {
 		before, ok := engine.Origin(call.Call.Args[0]).(*ssa.Call)
-		if !ok || !isGormMethod(before) || startsSession.HasFunc(inspect.CalleeOf(&before.Call)) {
+		if !ok || !isGormMethod(before) || startsSession.HasFunc(engine.CalleeOf(&before.Call)) {
 			break
 		}
 		call = before
@@ -150,7 +150,7 @@ func isShared(c *inspect.Checker, v ssa.Value) bool {
 // givesSession reports whether a query does not change the result of call. gorm changes a session with the option
 // Initialized.
 func givesSession(call *ssa.Call) bool {
-	if !startsSession.HasFunc(inspect.CalleeOf(&call.Call)) {
+	if !startsSession.HasFunc(engine.CalleeOf(&call.Call)) {
 		return false
 	}
 	return !slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {

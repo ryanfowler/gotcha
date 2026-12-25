@@ -86,7 +86,7 @@ func iterationOf(instr ssa.Instruction) (it iteration, ok bool) {
 // the end of its data. It returns "" if the scanner does not read the output of a command or
 // the body of a response.
 func stopsScanner(made *ssa.Call) string {
-	if callee := inspect.CalleeOf(&made.Call); !engine.FuncIs(callee, "bufio.NewScanner") {
+	if callee := engine.CalleeOf(&made.Call); !engine.FuncIs(callee, "bufio.NewScanner") {
 		return ""
 	}
 	reader := engine.Origin(made.Call.Args[0])

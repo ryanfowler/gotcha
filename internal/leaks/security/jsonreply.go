@@ -133,7 +133,7 @@ func (j *jsonReplies) givesToModule(call ssa.CallInstruction, v ssa.Value) bool 
 			return false
 		}
 	}
-	callee := inspect.CalleeOf(call.Common())
+	callee := engine.CalleeOf(call.Common())
 	if sendsJSON.HasFunc(callee) || makesJSON.HasFunc(callee) {
 		return false
 	}
@@ -150,7 +150,7 @@ func (j *jsonReplies) sentParts(call *ssa.Call) (parts []ssa.Value) {
 
 // sentBy returns the values that call sends to a client as JSON.
 func (j *jsonReplies) sentBy(call *ssa.Call) []ssa.Value {
-	callee := inspect.CalleeOf(&call.Call)
+	callee := engine.CalleeOf(&call.Call)
 	switch {
 	case callee == nil:
 		return nil
@@ -166,7 +166,7 @@ func (j *jsonReplies) sentBy(call *ssa.Call) []ssa.Value {
 			return nil
 		}
 		made, ok := data.Tuple.(*ssa.Call)
-		if !ok || !makesJSON.HasFunc(inspect.CalleeOf(&made.Call)) {
+		if !ok || !makesJSON.HasFunc(engine.CalleeOf(&made.Call)) {
 			return nil
 		}
 		return made.Call.Args[:1]

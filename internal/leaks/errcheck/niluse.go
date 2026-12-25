@@ -163,7 +163,7 @@ func otherError(first *ssa.If, other, b *ssa.BasicBlock) ssa.Value {
 
 // wrapsArg reports whether call is fmt.Errorf and the verb of its argument i is %w.
 func wrapsArg(call *ssa.CallCommon, i int) bool {
-	callee := inspect.CalleeOf(call)
+	callee := engine.CalleeOf(call)
 	if !engine.FuncIs(callee, "fmt.Errorf") {
 		return false
 	}
@@ -184,7 +184,7 @@ var errorField = inspect.NameWords{MatchCase: true, Is: inspect.Words("Err Error
 
 // describesError reports whether call writes its arguments to a log, or makes an error of them.
 func describesError(call *ssa.CallCommon) bool {
-	callee := inspect.CalleeOf(call)
+	callee := engine.CalleeOf(call)
 	return callee != nil && (engine.FuncIs(callee, "fmt.Errorf") || inspect.WritesLog(callee.Name()) || errorField.Matches(callee.Name()))
 }
 

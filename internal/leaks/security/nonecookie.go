@@ -108,7 +108,7 @@ func (k *insecureCookie) examine(v *ssa.Alloc) bool {
 				}
 			}
 		case *ssa.Call:
-			callee := inspect.CalleeOf(&x.Call)
+			callee := engine.CalleeOf(&x.Call)
 			if callee == nil || !sendsCookie(callee) {
 				return false
 			}
@@ -162,7 +162,7 @@ func setsOptions(options *ssa.UnOp) bool {
 		if !ok {
 			return false
 		}
-		callee := inspect.CalleeOf(&call.Call)
+		callee := engine.CalleeOf(&call.Call)
 		if callee == nil || callee.Name() != "Options" || callee.Pkg() == nil || !strings.HasPrefix(callee.Pkg().Path(), "github.com/gin-contrib/sessions") {
 			return false
 		}
@@ -193,7 +193,7 @@ func givesToProgram(v ssa.Value, path string) bool {
 
 // belongsTo reports whether call calls a function of the package with the given path.
 func belongsTo(call ssa.CallInstruction, path string) bool {
-	callee := inspect.CalleeOf(call.Common())
+	callee := engine.CalleeOf(call.Common())
 	return callee != nil && callee.Pkg() != nil && callee.Pkg().Path() == path
 }
 
@@ -217,7 +217,7 @@ func setsSecure(fn *ssa.Function) bool {
 // discardedGinCookie returns the call that selects SameSite=None for the cookie that call sets.
 func discardedGinCookie(c *inspect.Checker, call *ssa.Call) ssa.Instruction {
 	const secure = 6
-	callee := inspect.CalleeOf(&call.Call)
+	callee := engine.CalleeOf(&call.Call)
 	if callee == nil || c.FullName(callee) != ginSetCookie || len(call.Call.Args) <= secure {
 		return nil
 	}
@@ -231,7 +231,7 @@ func discardedGinCookie(c *inspect.Checker, call *ssa.Call) ssa.Instruction {
 		if !ok {
 			return false
 		}
-		callee := inspect.CalleeOf(&mode.Call)
+		callee := engine.CalleeOf(&mode.Call)
 		if callee != nil && c.FullName(callee) == ginSetSameSite && len(mode.Call.Args) == 2 && mode.Call.Args[0] == context && inspect.CanFollow(mode, call) {
 			modes = append(modes, mode)
 		}

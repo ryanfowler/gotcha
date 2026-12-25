@@ -53,7 +53,7 @@ func Cancels(instr ssa.Instruction, made *ssa.Call) bool {
 // IsErrorOf reports whether v is the error that the call read gives, or its gRPC code.
 func IsErrorOf(v ssa.Value, read ssa.Instruction) bool {
 	if code, ok := v.(*ssa.Call); ok {
-		if callee := CalleeOf(&code.Call); engine.FuncIs(callee, "google.golang.org/grpc/status.Code") {
+		if callee := engine.CalleeOf(&code.Call); engine.FuncIs(callee, "google.golang.org/grpc/status.Code") {
 			v = code.Call.Args[0]
 		}
 	}
@@ -232,7 +232,7 @@ func (c *Checker) RetryOf(fn *ssa.Function) ssa.CallInstruction {
 			if !ok {
 				continue
 			}
-			callee := CalleeOf(&call.Call)
+			callee := engine.CalleeOf(&call.Call)
 			if callee == nil || !retries.Matches(callee.FullName()) || callsOnce(call.Call.StaticCallee()) {
 				continue
 			}

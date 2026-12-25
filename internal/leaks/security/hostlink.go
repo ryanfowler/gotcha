@@ -105,7 +105,7 @@ func isHost(v ssa.Value) bool {
 		field, ok := engine.FieldVar(addr)
 		return ok && field.Name() == "Host"
 	case *ssa.Call:
-		callee := inspect.CalleeOf(&x.Call)
+		callee := engine.CalleeOf(&x.Call)
 		return givesHost.HasFunc(callee) || readsHeader.HasFunc(callee) && slices.Contains(hostHeaders, strings.ToLower(constantKey(x))) && !isOfResponse(x)
 	}
 	return false
@@ -212,7 +212,7 @@ func sendsMail(fn *ssa.Function) bool {
 		if !ok {
 			return false
 		}
-		callee := inspect.CalleeOf(call.Common())
+		callee := engine.CalleeOf(call.Common())
 		return callee != nil && namesMail.Matches(callee.Name()) && !namesReply.Matches(callee.Name()) &&
 			(callee.Pkg() == nil || !strings.HasPrefix(callee.Pkg().Path(), "github.com/gofiber/fiber"))
 	})
@@ -245,7 +245,7 @@ func refusesHost(host ssa.Value, seen map[ssa.Value]bool) bool {
 		case *ssa.Extract:
 			return x.Index == 0 && refusesHost(x, seen)
 		case *ssa.Call:
-			callee := inspect.CalleeOf(&x.Call)
+			callee := engine.CalleeOf(&x.Call)
 			if callee == nil || callee.Pkg() == nil {
 				return true
 			}

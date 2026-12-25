@@ -86,7 +86,7 @@ func requestOf(transport *ssa.Alloc) *ssa.Call {
 				return nil
 			}
 		case *ssa.Call:
-			callee := inspect.CalleeOf(&x.Call)
+			callee := engine.CalleeOf(&x.Call)
 			if callee == nil || !slices.Contains([]string{"Do", "Get", "Head", "Post", "PostForm"}, callee.Name()) ||
 				callee.Signature().Recv() == nil || !inspect.TypeIs(callee.Signature().Recv().Type(), "net/http.Client") {
 				return nil
@@ -119,7 +119,7 @@ func givesOpenConn(field *ssa.FieldAddr) bool {
 				if !ok {
 					return false
 				}
-				callee := inspect.CalleeOf(&call.Call)
+				callee := engine.CalleeOf(&call.Call)
 				return callee == nil || strings.Contains(callee.Name(), "Dial")
 			})
 		})

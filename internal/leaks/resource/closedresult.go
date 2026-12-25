@@ -152,7 +152,7 @@ func readsFrom(result, object ssa.Value) bool {
 			}
 			result = call
 		case *ssa.Call:
-			callee := inspect.CalleeOf(&x.Call)
+			callee := engine.CalleeOf(&x.Call)
 			if callee == nil || !slices.Contains(readerFuncs, callee.FullName()) || len(x.Call.Args) == 0 {
 				return false
 			}
@@ -175,7 +175,7 @@ func createsFile(object ssa.Value) bool {
 	if !ok {
 		return false
 	}
-	callee := inspect.CalleeOf(&call.Call)
+	callee := engine.CalleeOf(&call.Call)
 	return callee != nil && slices.Contains([]string{"os.Create", "os.CreateTemp", "io/ioutil.TempFile", "os.OpenFile"}, callee.FullName())
 }
 
@@ -219,7 +219,7 @@ func staysCorrect(use ssa.Instruction, v ssa.Value, calls int) bool {
 	if !ok {
 		return false
 	}
-	callee := inspect.CalleeOf(call.Common())
+	callee := engine.CalleeOf(call.Common())
 	if callee != nil && slices.Contains([]string{"Name", "Close", "LocalAddr", "RemoteAddr", "Addr"}, callee.Name()) {
 		return true
 	}

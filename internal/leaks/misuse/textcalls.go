@@ -60,7 +60,7 @@ func isURL(c *inspect.Checker, v ssa.Value) bool {
 func repairsURL(joined *ssa.Call) bool {
 	return slices.ContainsFunc(*joined.Referrers(), func(ref ssa.Instruction) bool {
 		call, ok := ref.(*ssa.Call)
-		return ok && inspect.CalleeOf(&call.Call) != nil && strings.HasPrefix(inspect.CalleeOf(&call.Call).FullName(), "strings.")
+		return ok && engine.CalleeOf(&call.Call) != nil && strings.HasPrefix(engine.CalleeOf(&call.Call).FullName(), "strings.")
 	})
 }
 
@@ -89,7 +89,7 @@ func CheckUselessCounts(c *inspect.Checker) {
 				return
 			}
 			c.Emit(fn, report.RuleUselessCount, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
-				inspect.CalleeOf(&call.Call).Name()+" with a limit of "+limit.Value.String()+" is useless", useless.effect,
+				engine.CalleeOf(&call.Call).Name()+" with a limit of "+limit.Value.String()+" is useless", useless.effect,
 				[]report.Evidence{{Pos: call.Pos(), Label: "the limit is too small here", Kind: report.StepConflict}})
 		}
 	})

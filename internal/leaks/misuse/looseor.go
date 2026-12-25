@@ -68,7 +68,7 @@ func firstAlternative(db ssa.Value, other string, seen map[ssa.Value]bool) *ssa.
 			}
 		}
 	case *ssa.Call:
-		if addsAnd.HasFunc(inspect.CalleeOf(&x.Call)) && areAlternatives(conditionText(x), other) {
+		if addsAnd.HasFunc(engine.CalleeOf(&x.Call)) && areAlternatives(conditionText(x), other) {
 			return x
 		}
 	}
@@ -117,7 +117,7 @@ func limitBefore(db ssa.Value, seen map[ssa.Value]bool) *ssa.Call {
 			}
 		}
 	case *ssa.Call:
-		callee := inspect.CalleeOf(&x.Call)
+		callee := engine.CalleeOf(&x.Call)
 		if !callsGorm.HasFunc(callee) || addsOr.HasFunc(callee) || callee.Name() == "Session" {
 			return nil // Session can start a new query
 		}
@@ -141,7 +141,7 @@ func limitAfter(db ssa.Value, seen map[ssa.Value]bool) *ssa.Call {
 		case *ssa.Phi:
 			limit = limitAfter(x, seen)
 		case *ssa.Call:
-			callee := inspect.CalleeOf(&x.Call)
+			callee := engine.CalleeOf(&x.Call)
 			if !callsGorm.HasFunc(callee) || callee.Name() == "Session" || x.Call.Args[0] != db {
 				continue
 			}
@@ -160,7 +160,7 @@ func limitAfter(db ssa.Value, seen map[ssa.Value]bool) *ssa.Call {
 // isLimit reports whether call adds a condition with a known text that is not a search for a text. The conditions 1 = 1 and
 // true permit each row.
 func isLimit(call *ssa.Call) bool {
-	if !addsAnd.HasFunc(inspect.CalleeOf(&call.Call)) {
+	if !addsAnd.HasFunc(engine.CalleeOf(&call.Call)) {
 		return false
 	}
 	text := conditionText(call)

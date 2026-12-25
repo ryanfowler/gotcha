@@ -25,7 +25,7 @@ func CheckRecursiveGlobs(c *inspect.Checker) {
 		}
 		c.Emit(fn, report.RuleRecursiveGlob, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 			"two stars do not search all folders",
-			inspect.CalleeOf(&call.Call).Name()+" gives ** the same meaning as *, so the pattern matches only the files in folders of one level; use filepath.WalkDir and examine each path",
+			engine.CalleeOf(&call.Call).Name()+" gives ** the same meaning as *, so the pattern matches only the files in folders of one level; use filepath.WalkDir and examine each path",
 			[]report.Evidence{{Pos: call.Pos(), Label: "the pattern has ** as the name of a folder", Kind: report.StepConflict}})
 	})
 }
@@ -53,7 +53,7 @@ func hasDoubleStar(part patternPart, seen map[patternPart]bool) bool {
 		return hasDoubleStar(patternPart{x.X, part.first, false}, seen) || hasDoubleStar(patternPart{x.Y, false, part.last}, seen)
 	case *ssa.Call:
 		if part.first && part.last {
-			if callee := inspect.CalleeOf(&x.Call); engine.FuncIs(callee, "path/filepath.Join", "path.Join") {
+			if callee := engine.CalleeOf(&x.Call); engine.FuncIs(callee, "path/filepath.Join", "path.Join") {
 				return slices.ContainsFunc(inspect.ArgsOf(&x.Call), func(arg ssa.Value) bool {
 					return hasDoubleStar(patternPart{arg, true, true}, seen)
 				})

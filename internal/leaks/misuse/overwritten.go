@@ -204,7 +204,7 @@ func waitsIn(body map[*ssa.BasicBlock]bool) bool {
 					return true
 				}
 			case *ssa.Call:
-				if callee := inspect.CalleeOf(&x.Call); callee != nil && pauses.Matches(callee.Name()) {
+				if callee := engine.CalleeOf(&x.Call); callee != nil && pauses.Matches(callee.Name()) {
 					return true
 				}
 			}
@@ -272,7 +272,7 @@ func fillsIn(v ssa.Value, body map[*ssa.BasicBlock]bool) ssa.Instruction {
 	for _, ref := range *v.Referrers() {
 		switch x := ref.(type) {
 		case *ssa.Call:
-			if callee := inspect.CalleeOf(&x.Call); body[x.Block()] && callee != nil && fills.Matches(callee.Name()) {
+			if callee := engine.CalleeOf(&x.Call); body[x.Block()] && callee != nil && fills.Matches(callee.Name()) {
 				sig := x.Call.Signature()
 				args := x.Call.Args
 				if x.Call.IsInvoke() {

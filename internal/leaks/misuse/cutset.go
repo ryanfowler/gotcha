@@ -25,7 +25,7 @@ func CheckCutsets(c *inspect.Checker) {
 			return
 		}
 		if text, ok := inspect.StringConst(call.Call.Args[1]); ok && trim.wrong(text) && !strings.Contains(strings.ToLower(text), "abc") {
-			reportCutset(c, fn, call, inspect.CalleeOf(&call.Call).Name(), trim.fix, text)
+			reportCutset(c, fn, call, engine.CalleeOf(&call.Call).Name(), trim.fix, text)
 		}
 	})
 }

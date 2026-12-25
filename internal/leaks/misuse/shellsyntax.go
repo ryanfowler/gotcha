@@ -135,7 +135,7 @@ func textStart(c *inspect.Checker, v ssa.Value) string {
 			}
 			v = made.Call.Args[1]
 		case *ssa.Call:
-			callee := inspect.CalleeOf(&x.Call)
+			callee := engine.CalleeOf(&x.Call)
 			if callee == nil {
 				return ""
 			}

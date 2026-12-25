@@ -178,7 +178,7 @@ func (p *programEnds) after(call *ssa.Call) ssa.Instruction {
 			case *ssa.Defer:
 				waitsAtReturn = waitsAtReturn || inspect.CanWait(&x.Call, 0)
 			case *ssa.Call:
-				if exitCalls.HasFunc(inspect.CalleeOf(&x.Call)) {
+				if exitCalls.HasFunc(engine.CalleeOf(&x.Call)) {
 					exits = append(exits, x) // the program does not run deferred calls
 				}
 			case *ssa.Return:

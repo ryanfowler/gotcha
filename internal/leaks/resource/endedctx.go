@@ -131,7 +131,7 @@ func madeBy(ctx ssa.Value) *ssa.Call {
 	if !ok {
 		return nil
 	}
-	callee := inspect.CalleeOf(&made.Call)
+	callee := engine.CalleeOf(&made.Call)
 	if callee == nil || callee.Pkg() == nil || callee.Name() == "WithoutCancel" {
 		return nil
 	}
@@ -252,7 +252,7 @@ func sameContext(a, b ssa.Value) bool {
 	// Each call of a method such as (*http.Request).Context gives the same context.
 	x, ok := a.(*ssa.Call)
 	y, also := b.(*ssa.Call)
-	return ok && also && inspect.CalleeOf(&x.Call) != nil && inspect.CalleeOf(&x.Call).Name() == "Context" && inspect.CalleeOf(&x.Call) == inspect.CalleeOf(&y.Call) &&
+	return ok && also && engine.CalleeOf(&x.Call) != nil && engine.CalleeOf(&x.Call).Name() == "Context" && engine.CalleeOf(&x.Call) == engine.CalleeOf(&y.Call) &&
 		inspect.SameOrigin(engine.Origin(x.Call.Value), engine.Origin(y.Call.Value)) &&
 		slices.EqualFunc(x.Call.Args, y.Call.Args, func(a, b ssa.Value) bool { return inspect.SameOrigin(engine.Origin(a), engine.Origin(b)) })
 }
@@ -296,7 +296,7 @@ func endsGroup(call, made *ssa.Call) bool {
 }
 
 func reportEndedContext(c *inspect.Checker, fn *ssa.Function, call ssa.CallInstruction, end ending) {
-	name := inspect.CalleeOf(call.Common()).Name()
+	name := engine.CalleeOf(call.Common()).Name()
 	when := ""
 	if _, ok := call.(*ssa.Defer); ok || end.at.Parent() != fn {
 		when = "when it returns, "

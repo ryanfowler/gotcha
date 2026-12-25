@@ -33,7 +33,7 @@ func CheckCanceledGoroutines(c *inspect.Checker) {
 				case *ssa.Defer:
 					defers = append(defers, x)
 				case *ssa.Call:
-					if callee := inspect.CalleeOf(&x.Call); callee != nil && callee.Pkg() != nil && callee.Pkg().Path() == "context" && x.Call.Signature().Results().Len() == 2 {
+					if callee := engine.CalleeOf(&x.Call); callee != nil && callee.Pkg() != nil && callee.Pkg().Path() == "context" && x.Call.Signature().Results().Len() == 2 {
 						made = append(made, x)
 					}
 				}
@@ -97,7 +97,7 @@ func returnsAtOnce(start *ssa.Go) bool {
 		if _, builtin := call.Call.Value.(*ssa.Builtin); builtin {
 			return false
 		}
-		callee := inspect.CalleeOf(&call.Call)
+		callee := engine.CalleeOf(&call.Call)
 		return callee == nil || !logName.Matches(callee.Name()) && !isQuick(callee.FullName())
 	})
 }

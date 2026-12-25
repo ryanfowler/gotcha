@@ -60,7 +60,7 @@ func newHash(v ssa.Value) ssa.Value {
 	if !ok {
 		return nil
 	}
-	if callee := inspect.CalleeOf(&call.Call); !makesHash(callee) {
+	if callee := engine.CalleeOf(&call.Call); !makesHash(callee) {
 		return nil
 	}
 	return v

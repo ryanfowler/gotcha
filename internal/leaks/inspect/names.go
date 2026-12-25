@@ -12,14 +12,14 @@ import (
 
 // IsCmdMethod reports whether a call runs one of the named methods of an exec.Cmd.
 func IsCmdMethod(call *ssa.CallCommon, names ...string) bool {
-	callee := CalleeOf(call)
+	callee := engine.CalleeOf(call)
 	return callee != nil && slices.Contains(names, callee.Name()) && callee.FullName() == "(*os/exec.Cmd)."+callee.Name()
 }
 
 // MethodCall returns the name of the method that a call runs, and its receiver. It returns
 // "" if the call runs something else.
 func MethodCall(call *ssa.CallCommon) (name string, on ssa.Value) {
-	callee := CalleeOf(call)
+	callee := engine.CalleeOf(call)
 	if callee == nil || callee.Signature().Recv() == nil {
 		return "", nil
 	}
@@ -34,7 +34,7 @@ func IsEmbedded(field *ssa.FieldAddr) bool {
 
 // CalleeName returns the full name of the function that call calls, or "" if it is not known.
 func CalleeName(call *ssa.Call) string {
-	if callee := CalleeOf(&call.Call); callee != nil {
+	if callee := engine.CalleeOf(&call.Call); callee != nil {
 		return callee.FullName()
 	}
 	return ""
@@ -67,8 +67,8 @@ func (c *Checker) EachNamedCall(visit func(fn *ssa.Function, call *ssa.Call, nam
 	if c.namedCalls == nil {
 		c.namedCalls = []namedCall{} // not nil, also without calls
 		c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
-			if call, ok := instr.(*ssa.Call); ok && CalleeOf(&call.Call) != nil {
-				c.namedCalls = append(c.namedCalls, namedCall{fn, call, c.FullName(CalleeOf(&call.Call))})
+			if call, ok := instr.(*ssa.Call); ok && engine.CalleeOf(&call.Call) != nil {
+				c.namedCalls = append(c.namedCalls, namedCall{fn, call, c.FullName(engine.CalleeOf(&call.Call))})
 			}
 		})
 	}

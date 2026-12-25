@@ -147,7 +147,7 @@ func changeBefore(row ssa.Value, only *types.Var, save *ssa.Call) *amountChange 
 func examinesOld(fn *ssa.Function, change *amountChange) bool {
 	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
-		return ok && hasConditions.HasFunc(inspect.CalleeOf(&call.Call)) && slices.ContainsFunc(inspect.ArgsOf(&call.Call), func(arg ssa.Value) bool {
+		return ok && hasConditions.HasFunc(engine.CalleeOf(&call.Call)) && slices.ContainsFunc(inspect.ArgsOf(&call.Call), func(arg ssa.Value) bool {
 			row, field := fieldIn(arg)
 			return field == change.field && row == change.row
 		})
@@ -158,7 +158,7 @@ func examinesOld(fn *ssa.Function, change *amountChange) bool {
 func readBefore(fn *ssa.Function, change *amountChange) (read *ssa.Call) {
 	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
-		if ok && readsRow.HasFunc(inspect.CalleeOf(&call.Call)) && engine.Origin(inspect.ArgsOf(&call.Call)[1]) == change.row && engine.Dominates(call, change.at) {
+		if ok && readsRow.HasFunc(engine.CalleeOf(&call.Call)) && engine.Origin(inspect.ArgsOf(&call.Call)[1]) == change.row && engine.Dominates(call, change.at) {
 			read = call
 		}
 		return read != nil
@@ -175,7 +175,7 @@ func inTransaction(read *ssa.Call) bool {
 		case *ssa.Parameter, *ssa.FreeVar:
 			return true
 		case *ssa.Call:
-			if beginsTransaction.HasFunc(inspect.CalleeOf(&x.Call)) {
+			if beginsTransaction.HasFunc(engine.CalleeOf(&x.Call)) {
 				return true
 			}
 			args := inspect.ArgsOf(&x.Call)
@@ -223,7 +223,7 @@ func hasVersion(row ssa.Value) bool {
 func usesLock(fn *ssa.Function) bool {
 	return slices.ContainsFunc(fn.AnonFuncs, usesLock) || engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		if call, ok := instr.(ssa.CallInstruction); ok {
-			if callee := inspect.CalleeOf(call.Common()); callee != nil && namesLock.Matches(callee.Name()) && !noLock.Matches(callee.Name()) {
+			if callee := engine.CalleeOf(call.Common()); callee != nil && namesLock.Matches(callee.Name()) && !noLock.Matches(callee.Name()) {
 				return true
 			}
 		}

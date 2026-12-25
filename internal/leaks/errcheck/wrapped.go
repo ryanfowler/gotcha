@@ -53,7 +53,7 @@ func CheckWrappedErrors(c *inspect.Checker) {
 func directTest(instr ssa.Instruction) (err ssa.Value, how, remedy string) {
 	switch x := instr.(type) {
 	case *ssa.Call:
-		callee := inspect.CalleeOf(&x.Call)
+		callee := engine.CalleeOf(&x.Call)
 		if callee == nil {
 			return nil, "", ""
 		}
@@ -123,7 +123,7 @@ func alwaysWraps(err ssa.Value) token.Pos {
 		if !ok || resultChanges(ret, result) {
 			return token.NoPos
 		}
-		maker := inspect.CalleeOf(&made.Call)
+		maker := engine.CalleeOf(&made.Call)
 		switch {
 		case maker == nil:
 			return token.NoPos

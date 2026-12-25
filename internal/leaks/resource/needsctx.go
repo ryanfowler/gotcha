@@ -131,7 +131,7 @@ func (n *contextNeeds) call(call *ssa.CallCommon) bool {
 	if contextArg(call) == nil || results.Len() == 0 || !inspect.IsError(results.At(results.Len()-1).Type()) {
 		return false
 	}
-	callee := inspect.CalleeOf(call)
+	callee := engine.CalleeOf(call)
 	if callee == nil || callee.Pkg() == nil || releases.Matches(callee.Name()) || receives.Matches(callee.Name()) {
 		return false
 	}
@@ -303,7 +303,7 @@ func (n *contextNeeds) givesContext(fn *ssa.Function) bool {
 
 // runsCommand reports whether call makes a command that does not start if its context already ended.
 func runsCommand(call *ssa.CallCommon) bool {
-	callee := inspect.CalleeOf(call)
+	callee := engine.CalleeOf(call)
 	return engine.FuncIs(callee, "os/exec.CommandContext")
 }
 

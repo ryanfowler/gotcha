@@ -163,7 +163,7 @@ func isFirstRead(reader ssa.Value, read *ssa.Call) bool {
 	if !ok || len(made.Call.Args) == 0 {
 		return false
 	}
-	callee := inspect.CalleeOf(&made.Call)
+	callee := engine.CalleeOf(&made.Call)
 	if callee == nil || !strings.HasPrefix(callee.FullName(), "bufio.NewReader") {
 		return false
 	}
@@ -289,7 +289,7 @@ func isBuffered(made ssa.Value, read *ssa.Call) bool {
 	if !ok {
 		return false
 	}
-	callee := inspect.CalleeOf(&size.Call)
+	callee := engine.CalleeOf(&size.Call)
 	return engine.FuncIs(callee, "(*bufio.Reader).Buffered") &&
 		inspect.SameOrigin(engine.Origin(inspect.ReceiverOf(&size.Call)), engine.Origin(inspect.ReceiverOf(&read.Call)))
 }
@@ -390,7 +390,7 @@ func isFill(call *ssa.CallCommon, buffer ssa.Value) bool {
 		}
 		return false
 	}
-	callee := inspect.CalleeOf(call)
+	callee := engine.CalleeOf(call)
 	return callee != nil && (strings.HasPrefix(callee.Name(), "Read") || callee.Name() == "Put")
 }
 

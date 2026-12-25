@@ -79,7 +79,7 @@ func unwrapped(err ssa.Value) (from ssa.Value, wrap *ssa.Call) {
 		if !ok {
 			return err, wrap
 		}
-		callee := inspect.CalleeOf(&call.Call)
+		callee := engine.CalleeOf(&call.Call)
 		if !wrapsError.HasFunc(callee) {
 			return err, wrap
 		}
@@ -276,7 +276,7 @@ var logForms = []string{"", "f", "ln", "w", "S", "Context", "Ctx", "Depth"}
 // that does the write, as in log.Error().Msg("failed"). A call that makes an error, a string, or
 // a field of a log entry, such as fmt.Errorf or zap.Error, does not write.
 func logsFailure(call *ssa.CallCommon) bool {
-	callee := inspect.CalleeOf(call)
+	callee := engine.CalleeOf(call)
 	if callee == nil || !isErrorLevel(callee.Name()) {
 		return false
 	}

@@ -52,7 +52,7 @@ var searches = engine.NewFuncSet(map[string]string{"bytes strings": "Index* Last
 
 // searchOf returns the call that gives v, if it is a search in a text.
 func searchOf(v ssa.Value) *ssa.Call {
-	if call, ok := v.(*ssa.Call); ok && searches.HasFunc(inspect.CalleeOf(&call.Call)) {
+	if call, ok := v.(*ssa.Call); ok && searches.HasFunc(engine.CalleeOf(&call.Call)) {
 		return call
 	}
 	return nil
@@ -81,7 +81,7 @@ func textBefore(text ssa.Value) ssa.Value {
 	case *ssa.Convert:
 		return x.X
 	case *ssa.Call:
-		if changesCharacters.HasFunc(inspect.CalleeOf(&x.Call)) {
+		if changesCharacters.HasFunc(engine.CalleeOf(&x.Call)) {
 			return x.Call.Args[0]
 		}
 	}
@@ -113,7 +113,7 @@ func isExternal(text ssa.Value, depth int) bool {
 	case *ssa.Extract:
 		return isExternal(x.Tuple, depth+1)
 	case *ssa.Call:
-		callee := inspect.CalleeOf(&x.Call)
+		callee := engine.CalleeOf(&x.Call)
 		return externalText.HasFunc(callee)
 	case *ssa.UnOp:
 		element, ok := x.X.(*ssa.IndexAddr)
@@ -134,7 +134,7 @@ func isExternal(text ssa.Value, depth int) bool {
 var changesCharacters = engine.NewFuncSet(map[string]string{"bytes strings": "ToLower ToUpper Replace ReplaceAll Trim*"})
 
 func reportSeparator(c *inspect.Checker, fn *ssa.Function, cut *ssa.Slice, search *ssa.Call) {
-	name := inspect.CalleeOf(&search.Call).Name()
+	name := engine.CalleeOf(&search.Call).Name()
 	c.Emit(fn, report.RuleUncheckedSearch, cut.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the code cuts a text at the result of a search that can fail",
 		fmt.Sprintf("%s gives -1 if it finds nothing, and the slice expression then panics; examine the result first, or use %s", name, saferCut(search.Call.Args[0])),

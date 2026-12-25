@@ -71,7 +71,7 @@ func CheckImpossibleNotFound(c *inspect.Checker) {
 			}
 			err, target, result, equal = x.X, x.Y, x, x.Op == token.EQL
 		case *ssa.Call:
-			if callee := inspect.CalleeOf(&x.Call); !engine.FuncIs(callee, "errors.Is") {
+			if callee := engine.CalleeOf(&x.Call); !engine.FuncIs(callee, "errors.Is") {
 				return
 			}
 			err, target, result = x.Call.Args[0], x.Call.Args[1], x
@@ -86,7 +86,7 @@ func CheckImpossibleNotFound(c *inspect.Checker) {
 		if never == nil {
 			return
 		}
-		if made := errorMaker(err); made != nil && never(inspect.CalleeOf(&made.Call)) && !continuesLookup(made) && failsFor(result, equal) {
+		if made := errorMaker(err); made != nil && never(engine.CalleeOf(&made.Call)) && !continuesLookup(made) && failsFor(result, equal) {
 			reportImpossibleNotFound(c, fn, instr, made, name)
 		}
 	})
@@ -163,12 +163,12 @@ func tellsMissing(instr ssa.Instruction) bool {
 			}
 		}
 		if call, ok := last.(*ssa.Call); ok { // the reply of a web framework is not a failure
-			callee := inspect.CalleeOf(&call.Call)
+			callee := engine.CalleeOf(&call.Call)
 			return callee != nil && inspect.IsError(last.Type()) && makesError.Matches(callee.Name())
 		}
 		return (inspect.IsError(last.Type()) || isErrorPointer(last.Type())) && !engine.IsNilConst(last)
 	case ssa.CallInstruction:
-		if callee := inspect.CalleeOf(x.Common()); callee != nil && inspect.WritesLog(callee.Name()) && isLogger(callee.FullName()) {
+		if callee := engine.CalleeOf(x.Common()); callee != nil && inspect.WritesLog(callee.Name()) && isLogger(callee.FullName()) {
 			return false // only the log does not have the text
 		}
 		return slices.ContainsFunc(inspect.ArgsOf(x.Common()), func(arg ssa.Value) bool {
@@ -215,11 +215,11 @@ func errorMaker(err ssa.Value) *ssa.Call {
 		}
 	}
 	made, ok := err.(*ssa.Call)
-	if !ok || inspect.CalleeOf(&made.Call) == nil {
+	if !ok || engine.CalleeOf(&made.Call) == nil {
 		return nil
 	}
 	if name, on := inspect.MethodCall(&made.Call); name == "Err" || name == "Result" {
-		if command, ok := engine.Origin(on).(*ssa.Call); ok && inspect.CalleeOf(&command.Call) != nil {
+		if command, ok := engine.Origin(on).(*ssa.Call); ok && engine.CalleeOf(&command.Call) != nil {
 			return command
 		}
 	}
@@ -247,7 +247,7 @@ func continuesLookup(call *ssa.Call) bool {
 }
 
 func reportImpossibleNotFound(c *inspect.Checker, fn *ssa.Function, compare ssa.Instruction, made *ssa.Call, target string) {
-	name := inspect.CalleeOf(&made.Call).Name()
+	name := engine.CalleeOf(&made.Call).Name()
 	c.Emit(fn, report.RuleImpossibleNotFound, compare.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		name+" never gives "+target,
 		"the error comes from "+name+" at "+c.At(made.Pos())+", which gives no error if there is no entry, so this check for "+target+" never finds a missing entry, and the failure never occurs; examine the result of "+name+" instead",

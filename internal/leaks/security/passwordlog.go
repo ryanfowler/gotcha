@@ -71,7 +71,7 @@ func writtenValues(call *ssa.Call, name string) []ssa.Value {
 		if i > 0 && i <= len(verbs) && (verbs[i-1].Letter == 'T' || verbs[i-1].Letter == 'p') {
 			continue
 		}
-		if field, ok := engine.Origin(arg).(*ssa.Call); ok && makesField.HasFunc(inspect.CalleeOf(&field.Call)) {
+		if field, ok := engine.Origin(arg).(*ssa.Call); ok && makesField.HasFunc(engine.CalleeOf(&field.Call)) {
 			arg = inspect.ArgsOf(&field.Call)[1]
 		}
 		values = append(values, arg)

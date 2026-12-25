@@ -48,7 +48,7 @@ func checkFlagReads(c *inspect.Checker, fn *ssa.Function) {
 					reads = append(reads, x)
 				}
 			case *ssa.Call:
-				if callee := inspect.CalleeOf(&x.Call); parsesFlags.HasFunc(callee) {
+				if callee := engine.CalleeOf(&x.Call); parsesFlags.HasFunc(callee) {
 					parses = append(parses, x)
 				}
 			}
@@ -126,7 +126,7 @@ func flagBehind(c *inspect.Checker, pointer ssa.Value) *ssa.Call {
 	if !ok {
 		return nil
 	}
-	if callee := inspect.CalleeOf(&made.Call); !makesFlag.HasFunc(callee) {
+	if callee := engine.CalleeOf(&made.Call); !makesFlag.HasFunc(callee) {
 		return nil
 	}
 	return made

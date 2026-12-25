@@ -116,7 +116,7 @@ func randomResult(fn *ssa.Function, depth int) (random *ssa.Call) {
 						visit(x.Val)
 					}
 				case *ssa.Call: // strings.Builder.WriteByte, or rand.Read
-					if callee := inspect.CalleeOf(&x.Call); callee != nil && writesToArgument.Matches(callee.Name()) {
+					if callee := engine.CalleeOf(&x.Call); callee != nil && writesToArgument.Matches(callee.Name()) {
 						visit(x)
 					}
 				}

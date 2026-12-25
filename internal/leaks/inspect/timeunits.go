@@ -50,7 +50,7 @@ func UnitOf(v ssa.Value, depth int) (unit TimeUnit, ok bool) {
 	}
 	switch x := engine.Origin(v).(type) {
 	case *ssa.Call:
-		if callee := CalleeOf(&x.Call); callee != nil {
+		if callee := engine.CalleeOf(&x.Call); callee != nil {
 			unit, ok = unitOfMethod[callee.FullName()]
 		}
 		return unit, ok

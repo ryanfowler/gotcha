@@ -50,7 +50,7 @@ func CheckSwappedArguments(c *inspect.Checker) {
 			return
 		}
 		c.Emit(fn, report.RuleSwappedArguments, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
-			"the arguments of "+inspect.CalleeOf(&call.Call).Name()+" have the wrong order",
+			"the arguments of "+engine.CalleeOf(&call.Call).Name()+" have the wrong order",
 			name+" expects first the "+names[0]+" and then the "+names[1]+
 				", but this call gives them in the opposite order; exchange the two arguments",
 			[]report.Evidence{{Pos: call.Pos(), Label: "this call gives first the " + names[1] + " and then the " + names[0], Kind: report.StepConflict}})

@@ -224,7 +224,7 @@ func checkTransaction(c *inspect.Checker, fn *ssa.Function, begin *ssa.Call) {
 			if !ok {
 				continue
 			}
-			callee := inspect.CalleeOf(&call.Call)
+			callee := engine.CalleeOf(&call.Call)
 			if callee == nil || callee.Name() != "Commit" && callee.Name() != "Rollback" || !isResultOf(inspect.ReceiverOf(&call.Call), begin) {
 				continue
 			}

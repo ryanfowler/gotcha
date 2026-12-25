@@ -124,7 +124,7 @@ func isHeader(v ssa.Value) bool {
 		case *ssa.Extract:
 			v = x.Tuple
 		case *ssa.Call:
-			callee := inspect.CalleeOf(&x.Call)
+			callee := engine.CalleeOf(&x.Call)
 			if changesText.HasFunc(callee) {
 				v = x.Call.Args[0]
 				continue

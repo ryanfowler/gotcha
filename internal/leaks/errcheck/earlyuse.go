@@ -55,7 +55,7 @@ func eachNilOnFailure(c *inspect.Checker, check func(c *inspect.Checker, fn *ssa
 // it when it fails, and nil has no methods that work. It returns "" for other calls. A
 // helper function can give something else with its error.
 func nilOnFailure(c *inspect.Checker, call *ssa.CallCommon) string {
-	callee, results := inspect.CalleeOf(call), call.Signature().Results()
+	callee, results := engine.CalleeOf(call), call.Signature().Results()
 	if callee == nil {
 		return ""
 	}
@@ -141,7 +141,7 @@ func checkEarlyUse(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, what st
 		if !pos.IsValid() || deferred && !ignored && !slices.ContainsFunc(failures, returnsAfter) {
 			continue
 		}
-		source := inspect.CalleeOf(&call.Call).Name()
+		source := engine.CalleeOf(&call.Call).Name()
 		consequence := "this code then panics"
 		if deferred {
 			consequence = "this call then panics when the function returns"

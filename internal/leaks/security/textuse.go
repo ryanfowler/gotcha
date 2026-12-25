@@ -70,7 +70,7 @@ type placedText struct {
 // placed returns the texts of a request, or of the parameter of flow, that call puts at the place of sink. The code
 // possibly examines them.
 func (t *textUses) placed(sink *textSink, flow requestFlow, call *ssa.Call) (texts []placedText) {
-	callee := inspect.CalleeOf(&call.Call)
+	callee := engine.CalleeOf(&call.Call)
 	if callee == nil || callee.Pkg() == nil || !takesText(callee.Signature()) && !takesAny(callee.Signature()) {
 		return nil
 	}
@@ -104,7 +104,7 @@ func (t *textUses) placed(sink *textSink, flow requestFlow, call *ssa.Call) (tex
 // argumentOf returns the argument of call for the parameter of the callee with the given index, which does not count the
 // receiver.
 func argumentOf(call *ssa.Call, param int) ssa.Value {
-	callee := inspect.CalleeOf(&call.Call)
+	callee := engine.CalleeOf(&call.Call)
 	if callee == nil {
 		return nil
 	}
@@ -274,7 +274,7 @@ func (t *textUses) of(fn *types.Func) *facts.TextUses {
 // keeps reports whether the callee puts arg at the place of a sink. It is false if the callee also gets arg as a
 // parameter without a fact, because it can examine this parameter.
 func (t *textUses) keeps(call *ssa.Call, arg ssa.Value) bool {
-	callee := inspect.CalleeOf(&call.Call)
+	callee := engine.CalleeOf(&call.Call)
 	fact := t.of(callee)
 	if fact == nil {
 		return false
