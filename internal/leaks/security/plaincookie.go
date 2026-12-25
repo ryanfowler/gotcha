@@ -79,7 +79,7 @@ func CheckPlainCookies(c *inspect.Checker) {
 					return false
 				}
 				for _, arg := range inspect.ArgsOf(&x.Call) {
-					emit(fn, cookieIn(arg, personCookies), x.Pos(), "identifies a person with")
+					emit(fn, cookieIn(arg, personCookies, 0), x.Pos(), "identifies a person with")
 				}
 			}
 			return false
@@ -91,14 +91,16 @@ func CheckPlainCookies(c *inspect.Checker) {
 func comparedRole(x *ssa.BinOp) *ssa.Call {
 	for _, sides := range [][2]ssa.Value{{x.X, x.Y}, {x.Y, x.X}} {
 		if text, ok := inspect.StringConst(sides[1]); ok && text != "" {
-			return cookieIn(sides[0], roleCookies)
+			return cookieIn(sides[0], roleCookies, 0)
 		}
 	}
 	return nil
 }
 
 // cookieIn returns the call that reads a cookie with one of the names, if v is the value of this cookie, or the number in it.
-func cookieIn(v ssa.Value, names []string) *ssa.Call {
+// v can also be the result of a function of the same package, such as currentUserID(r). depth is the number of such functions
+// around v.
+func cookieIn(v ssa.Value, names []string, depth int) *ssa.Call {
 	for range engine.MaxSteps {
 		v = engine.Origin(inspect.Unconverted(inspect.MadeFrom(v)))
 		if load, ok := v.(*ssa.UnOp); ok {
@@ -111,8 +113,9 @@ func cookieIn(v ssa.Value, names []string) *ssa.Call {
 			}
 			v = engine.Origin(addr.X)
 		}
-		if pair, ok := v.(*ssa.Extract); ok && pair.Index == 0 {
-			v = pair.Tuple
+		result := 0
+		if pair, ok := v.(*ssa.Extract); ok {
+			v, result = pair.Tuple, pair.Index
 		}
 		call, ok := v.(*ssa.Call)
 		if !ok {
@@ -123,10 +126,41 @@ func cookieIn(v ssa.Value, names []string) *ssa.Call {
 			continue
 		}
 		name := strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(constantKey(call)))
-		if readsCookie.Has(inspect.CalleeName(call)) && slices.Contains(names, name) {
-			return call
+		if readsCookie.Has(inspect.CalleeName(call)) {
+			if result == 0 && slices.Contains(names, name) && !makesCookie(call.Parent()) {
+				return call
+			}
+			return nil
 		}
-		return nil
+		return returnedCookie(call, result, names, depth+1)
 	}
 	return nil
+}
+
+// returnedCookie is cookieIn for a result of the function that call uses, if it is a function of the same package.
+func returnedCookie(call *ssa.Call, result int, names []string, depth int) (read *ssa.Call) {
+	callee := call.Call.StaticCallee()
+	if callee == nil || callee.Pkg != call.Parent().Pkg || depth > 2 {
+		return nil
+	}
+	inspect.AnyInstr(callee, func(instr ssa.Instruction) bool {
+		if ret, ok := instr.(*ssa.Return); ok && result < len(ret.Results) {
+			read = cookieIn(engine.ReturnedValue(ret, result), names, depth)
+		}
+		return read != nil
+	})
+	return read
+}
+
+// makesCookie reports whether fn sends a cookie to the client. A function that reads a cookie and also makes it normally
+// gives a random name to a visitor without an account.
+func makesCookie(fn *ssa.Function) bool {
+	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		if !ok {
+			return false
+		}
+		callee := inspect.CalleeOf(&call.Call)
+		return callee != nil && (sendsCookie(callee) || sendsFiberCookie.HasFunc(callee) || callee.Name() == "SetCookie")
+	})
 }

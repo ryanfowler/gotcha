@@ -77,6 +77,31 @@ func Admin(w http.ResponseWriter, r *http.Request) {
 	db.Exec("DELETE FROM posts")
 }
 
+func currentUserID(r *http.Request) (int, error) {
+	cookie, err := r.Cookie("user_id")
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(cookie.Value)
+}
+
+func UseHelper(w http.ResponseWriter, r *http.Request) {
+	id, err := currentUserID(r)
+	if err != nil {
+		return
+	}
+	db.Exec("DELETE FROM posts WHERE user_id = ?", id) // want "the server identifies a person with the cookie user_id"
+}
+
+func GoodVisitor(w http.ResponseWriter, r *http.Request) {
+	cookie, err := r.Cookie("user_id")
+	if err != nil {
+		cookie = &http.Cookie{Name: "user_id", Value: "random"}
+		http.SetCookie(w, cookie)
+	}
+	db.QueryRow("SELECT name FROM visits WHERE id = ?", cookie.Value)
+}
+
 func GoodName(w http.ResponseWriter, r *http.Request) {
 	cookie, _ := r.Cookie("username")
 	fmt.Fprintln(w, "Hello", cookie.Value)
