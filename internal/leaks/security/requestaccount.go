@@ -42,7 +42,7 @@ var (
 	// ownAccount has the parts of the names of functions with which a person changes the own account, in small letters.
 	ownAccount = inspect.Words("profile myaccount myself updatemehandler currentuser ownaccount")
 	// changesUser has the parts of the names of functions that change an account, in small letters.
-	changesUser = inspect.Words("updateuser edituser updateaccount editaccount userupdate")
+	changesUser = inspect.Words("updateuser edituser updateaccount editaccount userupdate settings")
 	// personKeys has the parts of the keys below which a middleware keeps the person who sends the request.
 	personKeys = inspect.Words("user uid claims email")
 	// rightsWords has the parts of texts and names that show that the code knows the rights of a person.
