@@ -99,8 +99,12 @@ func identifiesProgram(fn *ssa.Function) bool {
 // keysWithoutEnd returns the names of the claims in the token that made makes, without "_" and in small letters. The result
 // is nil if the token has an end, or if the code does not show each claim.
 func keysWithoutEnd(made *ssa.Call) []string {
+	args := made.Call.Args
+	if made.Call.Signature().Variadic() && !inspect.IsConst(args[len(args)-1]) {
+		return nil // an option can change the claims
+	}
 	if made.Call.StaticCallee().Name() == "NewWithClaims" {
-		return keysOfClaims(made.Call.Args[1], made)
+		return keysOfClaims(args[1], made)
 	}
 	var keys []string
 	for _, addr := range *made.Referrers() {

@@ -38,7 +38,7 @@ func (RegisteredClaims) Valid() error { return nil }
 
 func (*RegisteredClaims) VerifyExpiresAt(now int64, required bool) bool { return false }
 
-func NewWithClaims(method SigningMethod, claims Claims) *Token { return &Token{Claims: claims} }
+func NewWithClaims(method SigningMethod, claims Claims, options ...TokenOption) *Token { return &Token{Claims: claims} }
 
 type TokenOption func(*Token)
 
@@ -472,6 +472,20 @@ func GoodOtherMap(id int, more map[string]any) (string, error) {
 		claims[name] = value
 	}
 	return token.SignedString(key)
+}
+
+func withEnd(end int64) jwt.TokenOption {
+	return func(token *jwt.Token) { token.Claims.(jwt.MapClaims)["exp"] = end }
+}
+
+func GoodOption(id int, end int64) (string, error) {
+	token := jwt.New(jwt.SigningMethodHS256, withEnd(end))
+	token.Claims.(jwt.MapClaims)["user_id"] = id
+	return token.SignedString(key)
+}
+
+func GoodOptionWithClaims(id int, end int64) (string, error) {
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"user_id": id}, withEnd(end)).SignedString(key)
 }
 
 func startLogin(userID, uri string) (string, error) {
