@@ -60,6 +60,24 @@ func Later(w http.ResponseWriter, id string, only bool) {
 	http.SetCookie(w, other)
 }
 
+func Copy(w http.ResponseWriter, id string) {
+	cookie := http.Cookie{Name: "session_copy", Value: id}
+	http.SetCookie(w, &cookie) // want "the cookie session_copy does not have HttpOnly"
+	safe := http.Cookie{Name: "session_safe", Value: id, HttpOnly: true}
+	http.SetCookie(w, &safe)
+}
+
+func GoodOther(w http.ResponseWriter, id string) {
+	http.SetCookie(w, &http.Cookie{Name: "oauth_state", Value: id})
+	http.SetCookie(w, &http.Cookie{Name: "session_theme", Value: id})
+	http.SetCookie(w, &http.Cookie{Name: "session_old", Value: id, MaxAge: -1})
+	cookie := &http.Cookie{Name: "session_flag", Value: id}
+	set(&cookie.HttpOnly)
+	http.SetCookie(w, cookie)
+}
+
+func set(flag *bool) { *flag = true }
+
 func protect(cookie *http.Cookie) { cookie.HttpOnly = true }
 
 func Read(r *http.Request) {
@@ -67,6 +85,12 @@ func Read(r *http.Request) {
 	r.Cookie("jwt")
 	r.Cookie("session_a")
 	r.Cookie("session_b")
+	r.Cookie("session_copy")
+	r.Cookie("session_safe")
+	r.Cookie("oauth_state")
+	r.Cookie("session_theme")
+	r.Cookie("session_old")
+	r.Cookie("session_flag")
 }
 `,
 	})
