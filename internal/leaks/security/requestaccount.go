@@ -72,7 +72,7 @@ func checkOwnAccount(c *inspect.Checker, fn *ssa.Function, save *ssa.Call) {
 	}
 	field := rightsField(account, isMap)
 	runsHooks := inspect.CalleeOf(&save.Call).Name() != "UpdateColumns"
-	if field == "" || runsHooks && hasHook(types.NewPointer(account), "BeforeUpdate", "BeforeSave") {
+	if field == "" || runsHooks && inspect.HasMethod(types.NewPointer(account), "BeforeUpdate", "BeforeSave") {
 		return
 	}
 	c.Emit(fn, report.RuleRequestSetsRole, save.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
@@ -214,7 +214,7 @@ func handlesKeys(values *ssa.Alloc, save *ssa.Call) bool {
 			case *ssa.MakeInterface:
 				return slices.ContainsFunc(*x.Referrers(), func(use ssa.Instruction) bool {
 					printed := inspect.VariadicCall(use)
-					return use != save && (printed == nil || canRefuse(printed))
+					return use != save && (printed == nil || inspect.CanRefuse(printed))
 				})
 			case *ssa.Call:
 				builtin, ok := x.Call.Value.(*ssa.Builtin)

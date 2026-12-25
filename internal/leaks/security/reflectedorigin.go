@@ -59,7 +59,7 @@ func CheckReflectedOrigins(c *inspect.Checker) {
 // s.checkOrigin(r).
 func checksOrigin(instr ssa.Instruction) bool {
 	call, ok := instr.(*ssa.Call)
-	if !ok || !canRefuse(call) {
+	if !ok || !inspect.CanRefuse(call) {
 		return false
 	}
 	return originWords.Matches(call.Call.Value.Name()) || inspect.CalleeOf(&call.Call) != nil && originWords.Matches(inspect.CalleeOf(&call.Call).Name())

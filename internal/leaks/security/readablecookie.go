@@ -111,7 +111,7 @@ func (k *sentCookie) examine(made *ssa.Alloc, call *ssa.Call) bool {
 				return false
 			}
 		case *ssa.Store:
-			literal := copiedLiteral(x)
+			literal := inspect.CopiedLiteral(x)
 			if x.Addr != made || literal == nil || !k.examine(literal, nil) {
 				return false
 			}

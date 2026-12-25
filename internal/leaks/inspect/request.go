@@ -141,3 +141,84 @@ func IsLogCall(call *ssa.Call) bool {
 	callee := CalleeOf(&call.Call)
 	return callee != nil && WritesLog(callee.Name())
 }
+
+var (
+	// fillsFromRequest matches the methods that fill a struct from a request.
+	fillsFromRequest = engine.NewFuncSet(map[string]string{
+		"(*github.com/gin-gonic/gin.Context)": "Bind BindJSON BindQuery BindWith ShouldBind ShouldBindJSON ShouldBindQuery " +
+			"ShouldBindWith ShouldBindBodyWith ShouldBindBodyWithJSON",
+		"(github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)": "Bind",
+		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx)":           "BodyParser QueryParser",
+		"(*github.com/gofiber/fiber/v3.Bind)":                                          "Body JSON Form Query All",
+	})
+	readsAll = engine.NewFuncSet(map[string]string{"io io/ioutil": "ReadAll"})
+)
+
+// FillsFromRequest reports whether call fills a struct from a request.
+func FillsFromRequest(call *ssa.Call) bool {
+	name := CalleeName(call)
+	switch name {
+	case "(*encoding/json.Decoder).Decode":
+		decoder, ok := engine.Origin(call.Call.Args[0]).(*ssa.Call)
+		return ok && CalleeName(decoder) == "encoding/json.NewDecoder" && isRequestBody(ArgsOf(&decoder.Call)[0])
+	case "encoding/json.Unmarshal":
+		data, ok := engine.Origin(call.Call.Args[0]).(*ssa.Extract)
+		if !ok {
+			return false
+		}
+		read, ok := data.Tuple.(*ssa.Call)
+		return ok && readsAll.HasFunc(CalleeOf(&read.Call)) && isRequestBody(ArgsOf(&read.Call)[0])
+	}
+	return fillsFromRequest.Has(name)
+}
+
+// isRequestBody reports whether v is the field Body of an http.Request, optionally wrapped in
+// http.MaxBytesReader, io.LimitReader, or io.NopCloser.
+func isRequestBody(v ssa.Value) bool {
+	for range engine.MaxSteps {
+		v = MadeFrom(v)
+		call, ok := v.(*ssa.Call)
+		if !ok {
+			break
+		}
+		switch CalleeName(call) {
+		case "net/http.MaxBytesReader":
+			if len(call.Call.Args) > 1 {
+				v = call.Call.Args[1]
+				continue
+			}
+		case "io.LimitReader", "io.NopCloser", "io/ioutil.NopCloser":
+			if len(call.Call.Args) > 0 {
+				v = call.Call.Args[0]
+				continue
+			}
+		}
+		break
+	}
+	load, ok := v.(*ssa.UnOp)
+	if !ok {
+		return false
+	}
+	addr, ok := load.X.(*ssa.FieldAddr)
+	if !ok || !strings.HasSuffix(addr.X.Type().String(), "net/http.Request") {
+		return false
+	}
+	field, ok := engine.FieldVar(addr)
+	return ok && field.Name() == "Body"
+}
+
+// CanRefuse reports whether instr is a call that can examine an argument and refuse it, such as
+// validate.Var(id, "uuid").
+func CanRefuse(instr ssa.Instruction) bool {
+	call, ok := instr.(*ssa.Call)
+	if !ok {
+		return false
+	}
+	results := call.Call.Signature().Results()
+	for i := range results.Len() {
+		if basic, ok := results.At(i).Type().Underlying().(*types.Basic); IsError(results.At(i).Type()) || ok && basic.Kind() == types.Bool {
+			return true
+		}
+	}
+	return false
+}

@@ -47,7 +47,7 @@ func CheckRequestRoles(c *inspect.Checker) {
 			return
 		}
 		user, ok := boxedVariable(add.Call.Args[len(add.Call.Args)-1])
-		if !ok || hasHook(user.Type(), "BeforeCreate", "BeforeSave") {
+		if !ok || inspect.HasMethod(user.Type(), "BeforeCreate", "BeforeSave") {
 			return
 		}
 		fill := filledBefore(user, add)
@@ -101,7 +101,7 @@ func filledBefore(variable *ssa.Alloc, at ssa.Instruction) *ssa.Call {
 			continue
 		}
 		for _, use := range *boxed.Referrers() {
-			if fill, ok := use.(*ssa.Call); ok && fillsStruct(fill) && engine.Dominates(fill, at) {
+			if fill, ok := use.(*ssa.Call); ok && inspect.FillsFromRequest(fill) && engine.Dominates(fill, at) {
 				return fill
 			}
 		}
@@ -133,16 +133,6 @@ func changedByOther(c *inspect.Checker, variable *ssa.Alloc, fill, add *ssa.Call
 			return slices.ContainsFunc(*x.Referrers(), sets)
 		}
 		return sets(ref)
-	})
-}
-
-// hasHook reports whether the type of a row has one of the methods hooks, which gorm calls before it saves the row. This
-// method can set the rights.
-func hasHook(t types.Type, hooks ...string) bool {
-	return slices.ContainsFunc(hooks, func(name string) bool {
-		method, _, _ := types.LookupFieldOrMethod(t, true, nil, name)
-		_, ok := method.(*types.Func)
-		return ok
 	})
 }
 

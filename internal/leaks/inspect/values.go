@@ -237,6 +237,20 @@ func BeforeInterface(v ssa.Value) ssa.Value {
 	return v
 }
 
+// CopiedLiteral returns the literal that store copies to a variable, as in user := User{Name: name}. It returns nil for a
+// different value.
+func CopiedLiteral(store *ssa.Store) *ssa.Alloc {
+	load, ok := store.Val.(*ssa.UnOp)
+	if !ok {
+		return nil
+	}
+	literal, _ := load.X.(*ssa.Alloc)
+	if literal == nil || literal.Comment != "complit" {
+		return nil
+	}
+	return literal
+}
+
 // HasMethod reports whether t has one of the exported methods.
 func HasMethod(t types.Type, names ...string) bool {
 	methods := types.NewMethodSet(t)

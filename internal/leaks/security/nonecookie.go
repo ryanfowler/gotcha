@@ -98,7 +98,7 @@ func (k *insecureCookie) examine(v *ssa.Alloc) bool {
 				k.sent = true
 				continue
 			}
-			literal := copiedLiteral(x)
+			literal := inspect.CopiedLiteral(x)
 			if literal == nil {
 				return false
 			}
@@ -147,20 +147,6 @@ func (k *insecureCookie) examineField(addr *ssa.FieldAddr) bool {
 		}
 	}
 	return true
-}
-
-// copiedLiteral returns the literal that store copies to a variable, as in cookie := http.Cookie{...}. It returns nil for a
-// different value.
-func copiedLiteral(store *ssa.Store) *ssa.Alloc {
-	load, ok := store.Val.(*ssa.UnOp)
-	if !ok {
-		return nil
-	}
-	literal, _ := load.X.(*ssa.Alloc)
-	if literal == nil || literal.Comment != "complit" {
-		return nil
-	}
-	return literal
 }
 
 // sendsCookie reports whether fn adds a cookie to an answer, and does not change the cookie. This is http.SetCookie, or a

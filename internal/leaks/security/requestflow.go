@@ -2,7 +2,6 @@ package security
 
 import (
 	"go/token"
-	"go/types"
 	"slices"
 	"strings"
 
@@ -194,7 +193,7 @@ func (f requestFlow) examinesText(text ssa.Value, depth int) bool {
 					}
 					return f.builds.HasFunc(inspect.CalleeOf(&call.Call)) && f.examinesText(call, depth+1)
 				}
-				return canRefuse(ref)
+				return inspect.CanRefuse(ref)
 			})
 		case *ssa.BinOp:
 			if x.Op == token.ADD {
@@ -239,22 +238,6 @@ var (
 func onlyRecords(call *ssa.Call) bool {
 	callee := inspect.CalleeOf(&call.Call)
 	return callee != nil && callee.Signature().Results().Len() == 0 && namesLog.Matches(callee.Name()) && !namesLogin.Matches(callee.Name())
-}
-
-// canRefuse reports whether instr is a call that can examine an argument and refuse it, such as
-// validate.Var(id, "uuid").
-func canRefuse(instr ssa.Instruction) bool {
-	call, ok := instr.(*ssa.Call)
-	if !ok {
-		return false
-	}
-	results := call.Call.Signature().Results()
-	for i := range results.Len() {
-		if basic, ok := results.At(i).Type().Underlying().(*types.Basic); inspect.IsError(results.At(i).Type()) || ok && basic.Kind() == types.Bool {
-			return true
-		}
-	}
-	return false
 }
 
 const (
