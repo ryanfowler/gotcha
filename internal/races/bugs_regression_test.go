@@ -645,3 +645,46 @@ func RaceWhenPinnedFieldUnchanged(x *worker) {
 		Rules: map[string]bool{report.RuleGoroutineRace: true},
 	})), "pinnedmut")
 }
+
+// TestRelayHearingDeterministic checks that a relay goroutine between two
+// channels does not produce nondeterministic false goroutine-race reports.
+func TestRelayHearingDeterministic(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"relay/relay.go": `package relay
+
+func Relay2(cond bool) int {
+	n := 0
+	a := make(chan int, 2)
+	b := make(chan int, 1)
+	go func() {
+		n = 1
+		a <- 1
+		a <- 1
+	}()
+	go func() {
+		<-a
+		b <- 1
+	}()
+	if cond {
+		<-b
+	} else {
+		<-a
+	}
+	return n
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := diagOnly(races.NewAnalyzer(races.Config{
+		Rules: map[string]bool{report.RuleGoroutineRace: true},
+	}))
+	for range 50 {
+		analyzertest.Run(t, dir, a, "relay")
+		if t.Failed() {
+			return
+		}
+	}
+}

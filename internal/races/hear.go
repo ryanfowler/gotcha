@@ -47,6 +47,26 @@ type hearing struct {
 	// cycle of goroutines.
 	deafTo      map[ssa.Value]bool
 	deafFieldTo map[engine.FieldKey]bool
+	// deafJournal records completed deaf=true answers so they can be
+	// rolled back if an outer in-progress object turns out not to be deaf.
+	deafJournal []deafEntry
+}
+
+type deafEntry struct {
+	object  ssa.Value
+	field   engine.FieldKey
+	isField bool
+}
+
+func (h *hearing) rollbackDeaf(mark int) {
+	for _, e := range h.deafJournal[mark:] {
+		if e.isField {
+			delete(h.deafFieldTo, e.field)
+		} else {
+			delete(h.deafTo, e.object)
+		}
+	}
+	h.deafJournal = h.deafJournal[:mark]
 }
 
 func (c *checker) hearing(s *summary, g spawn) *hearing {
@@ -477,10 +497,17 @@ func (h *hearing) deafObject(object ssa.Value) bool {
 	if deaf, ok := h.deafTo[object]; ok {
 		return deaf
 	}
+	mark := len(h.deafJournal)
 	h.deafTo[object] = true
 	deaf := h.allDeaf(object)
-	h.deafTo[object] = deaf
-	return deaf
+	if !deaf {
+		h.rollbackDeaf(mark)
+		h.deafTo[object] = false
+		return false
+	}
+	h.deafTo[object] = true
+	h.deafJournal = append(h.deafJournal, deafEntry{object: object})
+	return true
 }
 
 // allDeaf reports whether no goroutine that signals on the object can be,
@@ -1069,10 +1096,17 @@ func (h *hearing) deafFieldChan(key engine.FieldKey, ok bool) bool {
 	if deaf, seen := h.deafFieldTo[key]; seen {
 		return deaf
 	}
+	mark := len(h.deafJournal)
 	h.deafFieldTo[key] = true
 	deaf := h.allFieldSendersDeaf(key)
-	h.deafFieldTo[key] = deaf
-	return deaf
+	if !deaf {
+		h.rollbackDeaf(mark)
+		h.deafFieldTo[key] = false
+		return false
+	}
+	h.deafFieldTo[key] = true
+	h.deafJournal = append(h.deafJournal, deafEntry{field: key, isField: true})
+	return true
 }
 
 func (h *hearing) allFieldSendersDeaf(key engine.FieldKey) bool {
