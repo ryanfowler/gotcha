@@ -26,6 +26,9 @@
       <button type="button" role="tab" id="tab-unsafe" aria-controls="view-unsafe" aria-selected="false">
         Unsafe provenance <span class="badge" id="count-unsafe">0</span>
       </button>
+      <button type="button" role="tab" id="tab-other" aria-controls="view-other" aria-selected="false" title="Findings of rules that this version of gotcha does not know" hidden>
+        Other <span class="badge" id="count-other">0</span>
+      </button>
     </nav>
     <p class="root" id="root"></p>
   </header>
@@ -43,6 +46,8 @@
 
     <section class="view" id="view-races" role="tabpanel" aria-labelledby="tab-races" hidden>
       <aside class="sidebar">
+        <input type="search" id="races-search" placeholder="Search symbol, file, or message" aria-label="Search findings">
+        <div class="facets" id="races-facets" role="group" aria-label="Impact"></div>
         <div class="filters" id="races-filters" role="group" aria-label="Rules"></div>
         <ul class="list" id="races-list"></ul>
       </aside>
@@ -51,6 +56,8 @@
 
     <section class="view" id="view-leaks" role="tabpanel" aria-labelledby="tab-leaks" hidden>
       <aside class="sidebar">
+        <input type="search" id="leaks-search" placeholder="Search symbol, file, or message" aria-label="Search findings">
+        <div class="facets" id="leaks-facets" role="group" aria-label="Impact"></div>
         <div class="filters" id="leaks-filters" role="group" aria-label="Rules"></div>
         <ul class="list" id="leaks-list"></ul>
       </aside>
@@ -59,6 +66,8 @@
 
     <section class="view" id="view-security" role="tabpanel" aria-labelledby="tab-security" hidden>
       <aside class="sidebar">
+        <input type="search" id="security-search" placeholder="Search symbol, file, or message" aria-label="Search findings">
+        <div class="facets" id="security-facets" role="group" aria-label="Impact"></div>
         <div class="filters" id="security-filters" role="group" aria-label="Rules"></div>
         <ul class="list" id="security-list"></ul>
       </aside>
@@ -67,10 +76,22 @@
 
     <section class="view" id="view-unsafe" role="tabpanel" aria-labelledby="tab-unsafe" hidden>
       <aside class="sidebar">
+        <input type="search" id="unsafe-search" placeholder="Search symbol, file, or message" aria-label="Search findings">
+        <div class="facets" id="unsafe-facets" role="group" aria-label="Impact"></div>
         <div class="filters" id="unsafe-filters" role="group" aria-label="Rules"></div>
         <ul class="list" id="unsafe-list"></ul>
       </aside>
       <div class="panel" id="unsafe-panel"></div>
+    </section>
+
+    <section class="view" id="view-other" role="tabpanel" aria-labelledby="tab-other" hidden>
+      <aside class="sidebar">
+        <input type="search" id="other-search" placeholder="Search symbol, file, or message" aria-label="Search findings">
+        <div class="facets" id="other-facets" role="group" aria-label="Impact"></div>
+        <div class="filters" id="other-filters" role="group" aria-label="Rules"></div>
+        <ul class="list" id="other-list"></ul>
+      </aside>
+      <div class="panel" id="other-panel"></div>
     </section>
   </main>
 

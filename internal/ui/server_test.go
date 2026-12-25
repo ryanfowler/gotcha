@@ -447,21 +447,29 @@ func TestLoadReport(t *testing.T) {
 func TestRules(t *testing.T) {
 	ts := serve(t, report.NewReport(nil, nil, ""))
 	status, _, body := get(t, ts.URL+"/api/rules")
-	var rules map[string][]string
+	var rules map[string][]Rule
 	if err := json.Unmarshal([]byte(body), &rules); err != nil || status != http.StatusOK {
 		t.Fatalf("status %d, error %v:\n%s", status, err, body)
+	}
+	for _, name := range []string{`"id":`, `"summary":`, `"cause":`, `"fix":`} {
+		if !strings.Contains(body, name) {
+			t.Errorf("the rules have no property %s", name)
+		}
 	}
 	_, _, index := get(t, ts.URL+"/")
 	if len(rules) != len(report.Modules) {
 		t.Errorf("the page gets %d modules, want %d", len(rules), len(report.Modules))
 	}
 	for _, module := range report.Modules {
-		var want []string
+		var want []Rule
 		for _, rule := range report.RulesOf(module) {
-			want = append(want, rule.ID)
+			want = append(want, Rule{ID: rule.ID, Summary: rule.Summary, Cause: rule.Cause, Fix: rule.Fix})
+			if rule.Summary == "" || rule.Fix == "" {
+				t.Errorf("rule %s has no summary or no fix", rule.ID)
+			}
 		}
 		if !slices.Equal(rules[module], want) {
-			t.Errorf("module %s has the rules %q, want %q", module, rules[module], want)
+			t.Errorf("module %s has the rules %+v, want %+v", module, rules[module], want)
 		}
 		for _, id := range []string{"tab-", "view-", "count-"} {
 			if !strings.Contains(index, `id="`+id+module+`"`) {

@@ -33,9 +33,10 @@ const DefaultPort = 8080
 // Server serves one report. The report is fixed when the server is
 // made: the server reads no state after that except the source files.
 type Server struct {
-	payload []byte   // the report as JSON
-	source  *os.Root // the module root; nil if the report has none
-	root    string
+	payload  []byte           // the report as JSON
+	findings []report.Finding // in the order of the payload
+	source   *os.Root         // the module root; nil if the report has none
+	root     string
 }
 
 // NewServer returns a server for a report. The source endpoint gives
@@ -46,7 +47,7 @@ func NewServer(rep *report.Report) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{payload: payload, root: rep.Root}
+	s := &Server{payload: payload, findings: rep.Findings, root: rep.Root}
 	if rep.Root != "" {
 		// os.Root refuses every path that leaves the directory, also
 		// through a symbolic link.
@@ -114,8 +115,9 @@ func addressInUse(err error) bool {
 //
 //	GET /             the application
 //	GET /api/report   the report as JSON
-//	GET /api/rules    the identifiers of the rules, by module
+//	GET /api/rules    the rules by module; see Rule
 //	GET /api/source   lines of a source file; see handleSource
+//	GET /api/fix      the changes of a suggested fix; see handleFix
 func (s *Server) Handler() http.Handler {
 	assets, err := fs.Sub(static, "static")
 	if err != nil {
@@ -129,15 +131,25 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /api/rules", handleRules)
 	mux.HandleFunc("GET /api/source", s.handleSource)
+	mux.HandleFunc("GET /api/fix", s.handleFix)
 	return guard(mux)
 }
 
-// handleRules serves GET /api/rules. The page groups the findings by module, and a
-// finding has only the identifier of its rule.
+// Rule is the description of a rule in the response of the rules endpoint.
+type Rule struct {
+	ID      string `json:"id"`
+	Summary string `json:"summary"`
+	Cause   string `json:"cause,omitempty"` // empty if the summary is sufficient
+	Fix     string `json:"fix"`
+}
+
+// handleRules serves GET /api/rules: an object with the list of the rules of
+// each module, in the order of the catalog. The page groups the findings by
+// module, and a finding has only the identifier of its rule.
 func handleRules(w http.ResponseWriter, r *http.Request) {
-	rules := make(map[string][]string)
+	rules := make(map[string][]Rule)
 	for _, rule := range report.Rules {
-		rules[rule.Module] = append(rules[rule.Module], rule.ID)
+		rules[rule.Module] = append(rules[rule.Module], Rule{ID: rule.ID, Summary: rule.Summary, Cause: rule.Cause, Fix: rule.Fix})
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	json.NewEncoder(w).Encode(rules)
@@ -206,53 +218,70 @@ func (s *Server) handleSource(w http.ResponseWriter, r *http.Request) {
 		context = min(context, maxContext)
 	}
 	snippet, err := s.snippet(q.Get("file"), line, context)
-	switch {
-	case errors.Is(err, errForbidden):
-		http.Error(w, "the file is not a Go file inside the analyzed module", http.StatusForbidden)
-	case err != nil:
-		// The reason can hold a path of the machine: do not send it.
-		http.Error(w, "the file is not available", http.StatusNotFound)
-	default:
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		json.NewEncoder(w).Encode(snippet)
+	if err != nil {
+		writeSourceError(w, err)
+		return
 	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	json.NewEncoder(w).Encode(snippet)
+}
+
+// writeSourceError answers a request whose source file the server cannot give.
+func writeSourceError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errForbidden) {
+		http.Error(w, "the file is not a Go file inside the analyzed module", http.StatusForbidden)
+		return
+	}
+	// The reason can hold a path of the machine: do not send it.
+	http.Error(w, "the file is not available", http.StatusNotFound)
 }
 
 var errForbidden = errors.New("file outside the module root")
 
-// snippet reads the lines line-context to line+context of a file.
-func (s *Server) snippet(file string, line, context int) (*Snippet, error) {
+// open opens a Go file inside the module root. It returns also the path relative
+// to the root, with slashes. All access to source files goes through it. The
+// error is errForbidden, or tells that the file does not exist.
+func (s *Server) open(file string) (*os.File, string, error) {
 	if s.source == nil || file == "" || strings.ContainsRune(file, 0) {
-		return nil, errForbidden
+		return nil, "", errForbidden
 	}
 	rel := filepath.FromSlash(file)
 	if filepath.IsAbs(rel) {
 		var err error
 		if rel, err = filepath.Rel(s.root, rel); err != nil {
-			return nil, errForbidden
+			return nil, "", errForbidden
 		}
 	}
 	// IsLocal rejects "..", absolute paths, and reserved names. os.Root
 	// then rejects a symbolic link that leaves the root.
 	if rel = filepath.Clean(rel); !filepath.IsLocal(rel) || filepath.Ext(rel) != ".go" {
-		return nil, errForbidden
+		return nil, "", errForbidden
 	}
 	// Only a regular file: a symbolic link can have a Go name and
 	// point to another kind of file, and a named pipe never ends.
 	info, err := s.source.Lstat(rel)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return nil, err
+		return nil, "", err
 	case err != nil || !info.Mode().IsRegular():
-		return nil, errForbidden
+		return nil, "", errForbidden
 	}
 	f, err := s.source.Open(rel)
 	if err != nil {
-		return nil, errForbidden
+		return nil, "", errForbidden
+	}
+	return f, filepath.ToSlash(rel), nil
+}
+
+// snippet reads the lines line-context to line+context of a file.
+func (s *Server) snippet(file string, line, context int) (*Snippet, error) {
+	f, rel, err := s.open(file)
+	if err != nil {
+		return nil, err
 	}
 	defer f.Close()
 
-	out := &Snippet{File: filepath.ToSlash(rel), Line: line, Start: max(line-context, 1), Lines: []string{}}
+	out := &Snippet{File: rel, Line: line, Start: max(line-context, 1), Lines: []string{}}
 	reader := bufio.NewReaderSize(f, maxLineBytes)
 	for n := 1; n <= line+context; n++ {
 		text, err := readLine(reader)
