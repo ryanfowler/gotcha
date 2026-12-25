@@ -96,7 +96,7 @@ type User struct {
 	Password   string
 	OTP        string
 	ResetToken string
-	CodeExpiry time.Time
+	CodeEnd    time.Time
 }
 
 func newJWT(id int) string { return "" }
@@ -202,7 +202,7 @@ func GoodTime(c *gin.Context) {
 	c.ShouldBindJSON(&req)
 	var user User
 	db.Where("email = ?", req.Email).First(&user)
-	if user.OTP != req.OTP || time.Now().After(user.CodeExpiry) {
+	if user.OTP != req.OTP || time.Now().After(user.CodeEnd) {
 		return
 	}
 	c.JSON(200, newJWT(user.ID))

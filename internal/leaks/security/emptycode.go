@@ -333,7 +333,7 @@ func examinesCode(fn *ssa.Function, sent sentText) bool {
 			return inspect.IsConst(x.Y) && isText(x.X) || inspect.IsConst(x.X) && isText(x.Y)
 		case *ssa.UnOp:
 			field := loadedField(x)
-			return field != nil && namesLimit.Matches(plainName(field.Name()))
+			return field != nil && (namesLimit.Matches(plainName(field.Name())) || strings.HasSuffix(field.Type().String(), "time.Time"))
 		case *ssa.Call:
 			callee := inspect.CalleeOf(&x.Call)
 			if x == sent.from || fillsStruct(x) || keepsEmpty.HasFunc(callee) || onlyRecords(x) {
