@@ -18,10 +18,13 @@ func TestLooseOr(t *testing.T) {
 
 type DB struct{ Error error }
 
+type Session struct{ NewDB bool }
+
 func (db *DB) Model(value any) *DB              { return db }
 func (db *DB) Where(query any, args ...any) *DB { return db }
 func (db *DB) Or(query any, args ...any) *DB    { return db }
 func (db *DB) Order(value any) *DB              { return db }
+func (db *DB) Session(config *Session) *DB      { return db }
 func (db *DB) Find(dest any, conds ...any) *DB  { return db }
 `,
 		"p/p.go": `package p
@@ -81,6 +84,9 @@ func Good(db *gorm.DB, owner int, text string) (users []User) {
 	db.Where("owner = ?", owner).Where(db.Where("name LIKE ?", text).Or("mail LIKE ?", text)).Find(&users)
 	db.Where("owner = ? AND name LIKE ?", owner, text).Or("owner = ? AND mail LIKE ?", owner, text).Find(&users)
 	db.Where("owner = ?", owner).Or("public = ?", true).Find(&users)
+	db.Where("1 = 1").Where("name LIKE ?", text).Or("mail LIKE ?", text).Find(&users)
+	db.Where("name LIKE ?", text).Or("mail LIKE ?", text).Where("true").Find(&users)
+	db.Where("name LIKE ?", text).Or("mail LIKE ?", text).Session(&gorm.Session{NewDB: true}).Where("owner = ?", owner).Find(&users)
 	db.Where("owner = ?", owner).Where("active = ?", true).Or("admin = ?", true).Find(&users)
 	return users
 }

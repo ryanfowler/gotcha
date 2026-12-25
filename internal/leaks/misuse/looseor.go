@@ -2,6 +2,7 @@ package misuse
 
 import (
 	"strings"
+	"unicode"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -117,8 +118,8 @@ func limitBefore(db ssa.Value, seen map[ssa.Value]bool) *ssa.Call {
 		}
 	case *ssa.Call:
 		callee := inspect.CalleeOf(&x.Call)
-		if !callsGorm.HasFunc(callee) || addsOr.HasFunc(callee) {
-			return nil
+		if !callsGorm.HasFunc(callee) || addsOr.HasFunc(callee) || callee.Name() == "Session" {
+			return nil // Session can start a new query
 		}
 		if isLimit(x) {
 			return x
@@ -140,7 +141,8 @@ func limitAfter(db ssa.Value, seen map[ssa.Value]bool) *ssa.Call {
 		case *ssa.Phi:
 			limit = limitAfter(x, seen)
 		case *ssa.Call:
-			if !callsGorm.HasFunc(inspect.CalleeOf(&x.Call)) || x.Call.Args[0] != db {
+			callee := inspect.CalleeOf(&x.Call)
+			if !callsGorm.HasFunc(callee) || callee.Name() == "Session" || x.Call.Args[0] != db {
 				continue
 			}
 			if isLimit(x) {
@@ -155,11 +157,12 @@ func limitAfter(db ssa.Value, seen map[ssa.Value]bool) *ssa.Call {
 	return nil
 }
 
-// isLimit reports whether call adds a condition with a known text that is not a search for a text.
+// isLimit reports whether call adds a condition with a known text that is not a search for a text. The conditions 1 = 1 and
+// true permit each row.
 func isLimit(call *ssa.Call) bool {
 	if !addsAnd.HasFunc(inspect.CalleeOf(&call.Call)) {
 		return false
 	}
 	text := conditionText(call)
-	return text != "" && !searchesText(text)
+	return strings.ContainsFunc(text, unicode.IsLetter) && text != "TRUE" && !searchesText(text)
 }
