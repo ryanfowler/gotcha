@@ -249,6 +249,7 @@ var checks = []struct {
 	{report.RulePlainCookie, security.CheckPlainCookies},
 	{report.RuleEmptyCode, security.CheckEmptyCodes},
 	{report.RuleIgnoredRequest, errcheck.CheckIgnoredRequestErrors},
+	{report.RuleUnverifiedPayment, security.CheckPaymentEvents},
 	{report.RuleOutsideTransaction, resource.CheckTransactions},
 	{report.RuleDeferInLoop, resource.CheckDeferInLoops},
 }
