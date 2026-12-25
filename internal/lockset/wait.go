@@ -84,10 +84,7 @@ func (w *WaitResult) instrWaits(instr ssa.Instruction) bool {
 				return wait
 			}
 		}
-		if orig := callee.Origin(); orig != nil {
-			callee = orig
-		}
-		return w.foreignCallWaits(common, callee)
+		return w.foreignCallWaits(common, engine.Declared(callee))
 	}
 	return false
 }
@@ -98,9 +95,7 @@ func (w *WaitResult) resolveLocal(fn *ssa.Function) *ssa.Function {
 	if fn == nil || w.pkg == nil {
 		return nil
 	}
-	if orig := fn.Origin(); orig != nil {
-		fn = orig
-	}
+	fn = engine.Declared(fn)
 	if fn.Package() == w.pkg && len(fn.Blocks) > 0 {
 		return fn
 	}
@@ -161,9 +156,7 @@ func runNoWait(pass *analysis.Pass) (any, error) {
 					if callee == nil || callee.Package() == res.pkg {
 						continue
 					}
-					if orig := callee.Origin(); orig != nil {
-						callee = orig
-					}
+					callee = engine.Declared(callee)
 					if obj, ok := callee.Object().(*types.Func); ok && obj != nil {
 						loadForeign(obj.Pkg())
 					}

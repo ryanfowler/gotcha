@@ -15,11 +15,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/facts"
 )
 
-func runPassOnSource(t *testing.T, pkgPath, src string, analyzer *analysis.Analyzer) (
-	res any,
-	objFacts map[*types.Func]facts.LockSummary,
-	pkgNoWait *facts.NoWait,
-) {
+func loadSource(t *testing.T, pkgPath, src string) func(*analysis.Analyzer) *analysis.Pass {
 	t.Helper()
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "p.go", src, 0)
@@ -42,14 +38,12 @@ func runPassOnSource(t *testing.T, pkgPath, src string, analyzer *analysis.Analy
 	}
 
 	results := make(map[*analysis.Analyzer]any)
-	objFacts = make(map[*types.Func]facts.LockSummary)
-
-	runOne := func(a *analysis.Analyzer) any {
+	newPass := func(a *analysis.Analyzer) *analysis.Pass {
 		in := make(map[*analysis.Analyzer]any, len(a.Requires))
 		for _, req := range a.Requires {
 			in[req] = results[req]
 		}
-		pass := &analysis.Pass{
+		return &analysis.Pass{
 			Analyzer:          a,
 			Fset:              fset,
 			Files:             []*ast.File{file},
@@ -60,31 +54,47 @@ func runPassOnSource(t *testing.T, pkgPath, src string, analyzer *analysis.Analy
 			Report:            func(analysis.Diagnostic) {},
 			ImportObjectFact:  func(types.Object, analysis.Fact) bool { return false },
 			ImportPackageFact: func(*types.Package, analysis.Fact) bool { return false },
-			ExportObjectFact: func(obj types.Object, fact analysis.Fact) {
-				if fn, ok := obj.(*types.Func); ok {
-					if ls, ok := fact.(*facts.LockSummary); ok {
-						objFacts[fn] = *ls
-					}
-				}
-			},
-			ExportPackageFact: func(fact analysis.Fact) {
-				if nw, ok := fact.(*facts.NoWait); ok {
-					cp := *nw
-					pkgNoWait = &cp
-				}
-			},
+			ExportObjectFact:  func(types.Object, analysis.Fact) {},
+			ExportPackageFact: func(analysis.Fact) {},
 		}
-		out, err := a.Run(pass)
+	}
+	for _, a := range []*analysis.Analyzer{engine.NoReturnAnalyzer, engine.Analyzer} {
+		out, err := a.Run(newPass(a))
 		if err != nil {
 			t.Fatalf("%s: %v", a.Name, err)
 		}
 		results[a] = out
-		return out
 	}
+	return newPass
+}
 
-	runOne(engine.NoReturnAnalyzer)
-	runOne(engine.Analyzer)
-	return runOne(analyzer), objFacts, pkgNoWait
+func runPassOnSource(t *testing.T, pkgPath, src string, analyzer *analysis.Analyzer) (
+	res any,
+	objFacts map[*types.Func]facts.LockSummary,
+	pkgNoWait *facts.NoWait,
+) {
+	t.Helper()
+	newPass := loadSource(t, pkgPath, src)
+	objFacts = make(map[*types.Func]facts.LockSummary)
+	pass := newPass(analyzer)
+	pass.ExportObjectFact = func(obj types.Object, fact analysis.Fact) {
+		if fn, ok := obj.(*types.Func); ok {
+			if ls, ok := fact.(*facts.LockSummary); ok {
+				objFacts[fn] = *ls
+			}
+		}
+	}
+	pass.ExportPackageFact = func(fact analysis.Fact) {
+		if nw, ok := fact.(*facts.NoWait); ok {
+			cp := *nw
+			pkgNoWait = &cp
+		}
+	}
+	out, err := analyzer.Run(pass)
+	if err != nil {
+		t.Fatalf("%s: %v", analyzer.Name, err)
+	}
+	return out, objFacts, pkgNoWait
 }
 
 func lookupExportedSummary(objFacts map[*types.Func]facts.LockSummary, name string) (facts.LockSummary, bool) {
@@ -375,19 +385,7 @@ func (s *S) Caller(cond bool) {
 	s.helper(cond)
 }
 `
-	raw, _, _ := runPassOnSource(t, "example.com/p", src, Analyzer)
-	res := raw.(*Result)
-
-	var helperFI *FuncInfo
-	for _, fi := range res.Funcs {
-		if fi.Fn.Name() == "helper" {
-			helperFI = fi
-			break
-		}
-	}
-	if helperFI == nil {
-		t.Fatal("helper FuncInfo not found")
-	}
+	helperFI := infoOf(t, resultOf(t, "example.com/p", src), "helper")
 	if len(helperFI.Touches) != 1 {
 		t.Fatalf("expected 1 touch in helper, got %d", len(helperFI.Touches))
 	}
@@ -441,29 +439,17 @@ func (w *Wrapper) CallUnderExclusive() {
 	w.withRW(w.methodCallback)
 }
 `
-	raw, _, _ := runPassOnSource(t, "example.com/p", src, Analyzer)
-	res := raw.(*Result)
-
-	byName := make(map[string]*FuncInfo)
-	for _, fi := range res.Funcs {
-		byName[fi.Fn.Name()] = fi
-	}
+	res := resultOf(t, "example.com/p", src)
 
 	// Case 1: unlinkedCallback cannot name w.mu -> Entry.Unknown must be true.
-	unlinked := byName["unlinkedCallback"]
-	if unlinked == nil {
-		t.Fatal("unlinkedCallback not found")
-	}
+	unlinked := infoOf(t, res, "unlinkedCallback")
 	if !unlinked.Entry.Unknown {
 		t.Errorf("unlinkedCallback Entry.Unknown = false, want true (entry=%+v)", unlinked.Entry)
 	}
 
 	// Case 2: methodCallback called via RLock wrapper while caller holds LockExclusive
 	// must keep LockExclusive on w.rw (not downgraded to LockShared).
-	cb := byName["methodCallback"]
-	if cb == nil {
-		t.Fatal("methodCallback not found")
-	}
+	cb := infoOf(t, res, "methodCallback")
 	if got := cb.Entry.Locks.String(); got != "p0.rw:X" {
 		t.Errorf("methodCallback Entry.Locks = %q, want %q", got, "p0.rw:X")
 	}

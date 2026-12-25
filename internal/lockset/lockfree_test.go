@@ -1,17 +1,9 @@
 package lockset
 
 import (
-	"go/ast"
-	"go/importer"
-	"go/parser"
-	"go/token"
-	"go/types"
 	"testing"
 
-	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
-
-	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
 func TestLockFreeMatchesFullPath(t *testing.T) {
@@ -50,89 +42,14 @@ func alwaysPanic(it *item) {
 	panic("boom")
 }
 `
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "p.go", src, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	info := &types.Info{
-		Types:      make(map[ast.Expr]types.TypeAndValue),
-		Defs:       make(map[*ast.Ident]types.Object),
-		Uses:       make(map[*ast.Ident]types.Object),
-		Implicits:  make(map[ast.Node]types.Object),
-		Instances:  make(map[*ast.Ident]types.Instance),
-		Scopes:     make(map[ast.Node]*types.Scope),
-		Selections: make(map[*ast.SelectorExpr]*types.Selection),
-	}
-	cfg := &types.Config{Importer: importer.Default()}
-	pkg, err := cfg.Check("p", fset, []*ast.File{file}, info)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	results := make(map[*analysis.Analyzer]any)
-	for _, a := range []*analysis.Analyzer{engine.NoReturnAnalyzer, engine.Analyzer} {
-		in := make(map[*analysis.Analyzer]any)
-		for _, req := range a.Requires {
-			in[req] = results[req]
-		}
-		pass := &analysis.Pass{
-			Analyzer:         a,
-			Fset:             fset,
-			Files:            []*ast.File{file},
-			Pkg:              pkg,
-			TypesInfo:        info,
-			TypesSizes:       types.SizesFor("gc", "amd64"),
-			ResultOf:         in,
-			Report:           func(analysis.Diagnostic) {},
-			ImportObjectFact: func(types.Object, analysis.Fact) bool { return false },
-			ExportObjectFact: func(types.Object, analysis.Fact) {},
-		}
-		res, err := a.Run(pass)
-		if err != nil {
-			t.Fatalf("%s: %v", a.Name, err)
-		}
-		results[a] = res
-	}
-
+	newPass := loadSource(t, "p", src)
 	runMode := func(forceFull bool) *Result {
-		pass := &analysis.Pass{
-			Analyzer:         Analyzer,
-			Fset:             fset,
-			Files:            []*ast.File{file},
-			Pkg:              pkg,
-			TypesInfo:        info,
-			TypesSizes:       types.SizesFor("gc", "amd64"),
-			ResultOf:         map[*analysis.Analyzer]any{engine.Analyzer: results[engine.Analyzer]},
-			Report:           func(analysis.Diagnostic) {},
-			ImportObjectFact: func(types.Object, analysis.Fact) bool { return false },
-			ExportObjectFact: func(types.Object, analysis.Fact) {},
+		a := newPkgAnalysis(newPass(Analyzer), modeFull)
+		if a.hasLocks {
+			t.Fatalf("expected detectLocks() == false for lock-free fixture")
 		}
-		a := &pkgAnalysis{
-			pass:    pass,
-			prog:    results[engine.Analyzer].(*engine.Program),
-			infos:   make(map[*ssa.Function]*FuncInfo),
-			dynamic: make(map[TypeKey]bool),
-		}
-		if forceFull {
-			a.hasLocks = true
-		} else {
-			a.hasLocks = a.detectLocks()
-			if a.hasLocks {
-				t.Fatalf("expected detectLocks() == false for lock-free fixture")
-			}
-		}
-		for _, fn := range a.prog.Funcs {
-			a.info(fn)
-		}
-		res := &Result{Package: a.prog.SSA.Pkg, DynamicLockTypes: a.dynamic}
-		for _, fn := range a.prog.Funcs {
-			if fi := a.infos[fn]; fi != nil {
-				res.Funcs = append(res.Funcs, fi)
-			}
-		}
-		res.Outliers = a.resolveEntries(res.Funcs, true)
-		return res
+		a.hasLocks = forceFull
+		return a.run()
 	}
 
 	fast := runMode(false)
@@ -208,65 +125,9 @@ func Use() int {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			fset := token.NewFileSet()
-			file, err := parser.ParseFile(fset, "p.go", tc.src, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			info := &types.Info{
-				Types:      make(map[ast.Expr]types.TypeAndValue),
-				Defs:       make(map[*ast.Ident]types.Object),
-				Uses:       make(map[*ast.Ident]types.Object),
-				Implicits:  make(map[ast.Node]types.Object),
-				Selections: make(map[*ast.SelectorExpr]*types.Selection),
-				Scopes:     make(map[ast.Node]*types.Scope),
-				Instances:  make(map[*ast.Ident]types.Instance),
-			}
-			conf := types.Config{Importer: importer.Default()}
-			pkg, err := conf.Check("example.com/p", fset, []*ast.File{file}, info)
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			results := make(map[*analysis.Analyzer]any)
-			for _, a := range []*analysis.Analyzer{engine.NoReturnAnalyzer, engine.Analyzer} {
-				in := make(map[*analysis.Analyzer]any)
-				for _, req := range a.Requires {
-					in[req] = results[req]
-				}
-				pass := &analysis.Pass{
-					Analyzer:         a,
-					Fset:             fset,
-					Files:            []*ast.File{file},
-					Pkg:              pkg,
-					TypesInfo:        info,
-					TypesSizes:       types.SizesFor("gc", "amd64"),
-					ResultOf:         in,
-					Report:           func(analysis.Diagnostic) {},
-					ImportObjectFact: func(types.Object, analysis.Fact) bool { return false },
-					ExportObjectFact: func(types.Object, analysis.Fact) {},
-				}
-				res, err := a.Run(pass)
-				if err != nil {
-					t.Fatalf("%s: %v", a.Name, err)
-				}
-				results[a] = res
-			}
-
+			newPass := loadSource(t, "example.com/p", tc.src)
 			runFacts := func(forceFull bool) *Result {
-				pass := &analysis.Pass{
-					Analyzer:         AccessAnalyzer,
-					Fset:             fset,
-					Files:            []*ast.File{file},
-					Pkg:              pkg,
-					TypesInfo:        info,
-					TypesSizes:       types.SizesFor("gc", "amd64"),
-					ResultOf:         map[*analysis.Analyzer]any{engine.Analyzer: results[engine.Analyzer]},
-					Report:           func(analysis.Diagnostic) {},
-					ImportObjectFact: func(types.Object, analysis.Fact) bool { return false },
-					ExportObjectFact: func(types.Object, analysis.Fact) {},
-				}
-				a := newPkgAnalysis(pass, modeAccesses)
+				a := newPkgAnalysis(newPass(AccessAnalyzer), modeAccesses)
 				a.hasLocks = a.hasLocks || forceFull
 				return a.run()
 			}

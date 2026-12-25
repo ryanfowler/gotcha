@@ -443,16 +443,7 @@ func Join(a, b *State) *State {
 	out := &State{
 		weak:    a.weak || b.weak,
 		unknown: max(a.unknown, b.unknown),
-	}
-	if n := len(a.locks) + len(b.locks); n > 0 {
-		for k := range a.locks {
-			out.set(k, a.status(k).join(b.status(k)))
-		}
-		for k := range b.locks {
-			if _, done := a.locks[k]; !done {
-				out.set(k, a.status(k).join(b.status(k)))
-			}
-		}
+		locks:   Held{locks: a.locks, weak: a.weak}.join(Held{locks: b.locks, weak: b.weak}).locks,
 	}
 	if len(a.DeferStack) > 0 || len(b.DeferStack) > 0 {
 		inB := make(map[*ssa.Defer]DeferOp, len(b.DeferStack))
@@ -648,29 +639,13 @@ func (h Held) StrictLocal(k engine.LockKey) bool {
 // hasLocalHeld reports whether at least one lock is currently held locally
 // (acquired on every path from a free entry) and local tracking is not weak.
 func (s *State) hasLocalHeld() bool {
-	if s.weak || len(s.locks) == 0 {
-		return false
-	}
-	for _, st := range s.locks {
-		if st.bits&facts.MustIfFree != 0 {
-			return true
-		}
-	}
-	return false
+	return !s.weak && anyLock(s.locks, facts.MustIfFree)
 }
 
 // mayHoldLocal reports whether this function may hold any lock acquired
 // locally (including unnamed locks).
 func (s *State) mayHoldLocal() bool {
-	if s.unknown > 0 {
-		return true
-	}
-	for _, st := range s.locks {
-		if st.bits&facts.MayIfFree != 0 {
-			return true
-		}
-	}
-	return false
+	return s.unknown > 0 || anyLock(s.locks, facts.MayIfFree)
 }
 
 // LocalMode returns the mode in which the function itself acquired k on every
