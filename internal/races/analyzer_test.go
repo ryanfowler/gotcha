@@ -435,32 +435,24 @@ func (b *Box) Locked() {
 `,
 	})
 
-	extractFacts := func(cfg races.Config) (map[string][]byte, map[string][]byte) {
+	extractFacts := func(cfg races.Config) (map[string]analysis.Fact, map[string]analysis.Fact) {
 		res := analyzertest.Run(discard{t}, dir, races.NewAnalyzer(cfg), "p")
 		if len(res) != 1 {
 			t.Fatalf("expected 1 result, got %d", len(res))
 		}
-		objFacts := make(map[string][]byte)
+		objFacts := make(map[string]analysis.Fact)
 		for _, of := range res[0].Pass.AllObjectFacts() {
 			if of.Object.Pkg() != res[0].Pass.Pkg {
 				continue
 			}
-			b, err := facts.Encode(of.Fact)
-			if err != nil {
-				t.Fatal(err)
-			}
-			objFacts[of.Object.Name()+"/"+reflect.TypeOf(of.Fact).String()] = b
+			objFacts[of.Object.Name()+"/"+reflect.TypeOf(of.Fact).String()] = of.Fact
 		}
-		pkgFacts := make(map[string][]byte)
+		pkgFacts := make(map[string]analysis.Fact)
 		for _, pf := range res[0].Pass.AllPackageFacts() {
 			if pf.Package != res[0].Pass.Pkg {
 				continue
 			}
-			b, err := facts.Encode(pf.Fact)
-			if err != nil {
-				t.Fatal(err)
-			}
-			pkgFacts[reflect.TypeOf(pf.Fact).String()] = b
+			pkgFacts[reflect.TypeOf(pf.Fact).String()] = pf.Fact
 		}
 		return objFacts, pkgFacts
 	}

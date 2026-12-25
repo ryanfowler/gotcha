@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -1571,7 +1572,7 @@ func Spawn(f func()) {
 
 func TestDiskCacheEdgeCases(t *testing.T) {
 	// 1. File-list pattern (command-line-arguments) reports findings on cold and warm runs.
-	dir := module(t, map[string]string{
+	module(t, map[string]string{
 		"a.go": `package demo
 
 func Race() int {
@@ -1615,28 +1616,14 @@ func Loop() {
 	}
 
 	// 3. Changing GOARCH via GOENV invalidates cache.
-	archDir := module(t, map[string]string{
-		"arch.go": `package demo
-
-import "sync/atomic"
-
-type S struct {
-	pad int32
-	v   int64
-}
-
-func (s *S) Inc() { atomic.AddInt64(&s.v, 1) }
-`,
-	})
-	_ = archDir
 	archCache := filepath.Join(t.TempDir(), "arch-cache")
 	envFile := filepath.Join(t.TempDir(), "go.env")
 	if err := os.WriteFile(envFile, []byte("GOARCH=amd64\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("GOENV", envFile)
-	// Warm cache with amd64 (atomic-align-32 still runs on amd64; verify GOARCH=386 vs amd64 with unsafe-align).
-	alignDir := module(t, map[string]string{
+	// unsafe-align is silent on amd64 and reports on 386.
+	module(t, map[string]string{
 		"align.go": `package demo
 
 import "unsafe"
@@ -1647,7 +1634,6 @@ func Cast() int64 {
 }
 `,
 	})
-	_ = alignDir
 	if status, out, errOut := gotcha(t, "-enable=unsafe-align", "-cache-dir="+archCache, "."); status != exitClean || out != "" {
 		t.Fatalf("amd64 unsafe-align should be clean: status=%d out=%q err=%q", status, out, errOut)
 	}
@@ -1685,7 +1671,6 @@ func (c *C) Get() int64 { return c.n }
 	if !strings.Contains(string(gotFix), "atomic.LoadInt64(&c.n)") {
 		t.Errorf("fix.go not updated from warm cache:\n%s", gotFix)
 	}
-	_ = dir
 }
 
 func TestDiskCacheFactRuleInvalidation(t *testing.T) {
@@ -2247,14 +2232,18 @@ func TestStatusFormatLine(t *testing.T) {
 }
 
 func TestFlagGroupsCoverAllFlags(t *testing.T) {
-	// Ensure no flag falls into the "Other:" section.
 	status, out, errOut := gotcha(t, "-h")
 	if status != exitClean || errOut != "" {
 		t.Fatalf("-h: status=%d stderr=%q", status, errOut)
 	}
-	if strings.Contains(out, "\nOther:\n") {
-		t.Errorf("-h has uncategorized flags under Other:\n%s", out)
-	}
+	var opts options
+	fs := flag.NewFlagSet("gotcha", flag.ContinueOnError)
+	opts.register(fs)
+	fs.VisitAll(func(f *flag.Flag) {
+		if !strings.Contains(out, "  -"+f.Name) {
+			t.Errorf("-h does not show -%s: it is in no group", f.Name)
+		}
+	})
 }
 
 func TestExplainRace(t *testing.T) {

@@ -4,8 +4,6 @@ import (
 	"go/token"
 
 	"golang.org/x/tools/go/ssa"
-
-	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
 // This file handles a dynamic call that can run one of several functions:
@@ -66,15 +64,7 @@ func (c *checker) importEachCallee(s *summary, call *ssa.Call, held map[ssa.Inst
 			a.held = a.held.translated(move).union(held[call])
 			// A value of the callee that the caller cannot name divides
 			// the work in a way that the caller does not know.
-			var splitOn []engine.Location
-			for _, l := range a.splitOn {
-				if l, ok := move(l); ok {
-					splitOn = append(splitOn, l)
-				} else {
-					a.split = true
-				}
-			}
-			a.splitOn = splitOn
+			translateSplitOn(&a, move)
 			c.noteSplit(&a, call)
 			k := keyOf(&a)
 			if seen[k] {

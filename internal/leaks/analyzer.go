@@ -74,15 +74,12 @@ type Result struct {
 	Findings []claim.Finding
 }
 
-// Analyzer is the leaks module with the default configuration.
-var Analyzer = NewAnalyzer(Config{})
-
 // NewAnalyzer returns a leaks analyzer with the given configuration.
 func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	cfg.Rules = maps.Clone(cfg.Rules)
 	return &analysis.Analyzer{
 		Name:       "gotchaleaks",
-		Doc:        report.AnalyzerDoc("reports leaks of goroutines and resources, mistakes in the use of common packages, and vulnerabilities", report.ModuleLeaks, report.ModuleSecurity),
+		Doc:        "reports leaks of goroutines and resources, mistakes in the use of common packages, and vulnerabilities",
 		Requires:   append([]*analysis.Analyzer{engine.Syntax, engine.Analyzer}, FactAnalyzers(cfg)...),
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {

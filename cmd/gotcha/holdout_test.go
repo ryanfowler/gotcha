@@ -209,14 +209,16 @@ func TestHoldoutRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 	commit()
-	for _, rev := range []string{"HEAD^", "HEAD"} {
-		findings, err := findingsAt(t, repo, rev, []string{"demo.go"}, "", false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		hit := len(raceCandidates(findings, map[string]map[int]bool{"demo.go": {2: true}})) > 0
-		if hit != (rev == "HEAD^") {
-			t.Fatalf("%s: unexpected findings %v", rev, findings)
+	for _, rules := range []string{defaultBenchRules, benchRules} {
+		for _, rev := range []string{"HEAD^", "HEAD"} {
+			findings, err := findingsAt(t, repo, rev, []string{"demo.go"}, rules, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hit := len(raceCandidates(findings, map[string]map[int]bool{"demo.go": {2: true}})) > 0
+			if hit != (rev == "HEAD^") {
+				t.Fatalf("rules=%q %s: unexpected findings %v", rules, rev, findings)
+			}
 		}
 	}
 }

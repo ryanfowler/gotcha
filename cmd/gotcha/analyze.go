@@ -117,7 +117,7 @@ func (o *options) suite() (*suite.Suite, error) {
 var errInterrupted = errors.New("the analysis stopped")
 
 // analyze analyzes the packages that the patterns name, and shows the progress on
-// the console; see driver.RunContext. If ctx ends or the user interrupts the
+// the console; see driver.Run. If ctx ends or the user interrupts the
 // analysis, err is errInterrupted.
 func (o *options) analyze(ctx context.Context, s *suite.Suite, patterns []string, con *console) (rep *report.Report, broken, err error) {
 	for _, pattern := range patterns {
@@ -129,7 +129,7 @@ func (o *options) analyze(ctx context.Context, s *suite.Suite, patterns []string
 	defer status.stop()
 	ctx, stop := untilInterrupt(ctx)
 	defer stop()
-	rep, broken, err = driver.RunContext(ctx, s, patterns, driver.Options{
+	rep, broken, err = driver.Run(ctx, s, patterns, driver.Options{
 		Jobs: o.jobs, Tags: o.tags, CacheDir: o.cachePath(), Progress: status, Unsupported: o.unsupported,
 	})
 	// The driver does not look at ctx in its last steps. An interrupt there must

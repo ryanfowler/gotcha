@@ -149,7 +149,7 @@ func selfArgClosure() {
 `
 
 func TestKnowsCallees(t *testing.T) {
-	p := NewProgram(buildSSA(t, closedSrc))
+	p := testProgram(buildSSA(t, closedSrc))
 	want := map[string]bool{
 		"static": true, "closure": true, "iface": true, "helper": true,
 		"unexported": true, "useGlobal": true, "result": true,

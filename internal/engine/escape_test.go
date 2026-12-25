@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"fmt"
 	"go/types"
 	"strings"
 	"testing"
@@ -280,55 +279,47 @@ func storeAlloc(t *testing.T, fn *ssa.Function) *ssa.Alloc {
 func TestEscapes(t *testing.T) {
 	res := buildSSA(t, escapeSrc)
 	tests := []struct {
-		fn       string
-		escapes  bool
-		returned bool // checked only for fresh allocations
+		fn      string
+		escapes bool
 	}{
-		{"newStore", false, true},
-		{"localOnly", false, false},
-		{"syncClosure", false, false},
-		{"goMethod", true, false},
-		{"goArg", true, false},
-		{"goClosure", true, false},
-		{"chanSend", true, false},
-		{"storeGlobal", true, false},
-		{"storeParamField", true, false},
-		{"storeParamSlice", true, false},
-		{"storeParamMap", true, false},
-		{"viaHolder", true, false},
-		{"fieldAddrEscape", true, false},
-		{"appendParam", true, false},
-		{"appendGlobal", true, false},
-		{"selectSend", true, false},
-		{"holderLoad", true, false},
-		{"sliceLiteralRange", true, false},
-		{"mapLiteralGlobal", true, false},
-		{"madeSliceGlobal", true, false},
-		{"storeUnresolvedParam", true, false},
-		{"storeViaParamMap", true, false},
-		{"nestedClosureGo", true, false},
-		{"closureStoresGlobal", true, false},
-		{"typeAssertGo", true, false},
-		{"copyToGlobal", true, false},
-		{"copyToParam", true, false},
-		{"copyToLocalOnly", false, false},
-		{"copyToLocalThenGlobal", true, false},
-		{"localHolderOnly", false, false},
-		{"localSliceOnly", false, false},
+		{"newStore", false},
+		{"localOnly", false},
+		{"syncClosure", false},
+		{"goMethod", true},
+		{"goArg", true},
+		{"goClosure", true},
+		{"chanSend", true},
+		{"storeGlobal", true},
+		{"storeParamField", true},
+		{"storeParamSlice", true},
+		{"storeParamMap", true},
+		{"viaHolder", true},
+		{"fieldAddrEscape", true},
+		{"appendParam", true},
+		{"appendGlobal", true},
+		{"selectSend", true},
+		{"holderLoad", true},
+		{"sliceLiteralRange", true},
+		{"mapLiteralGlobal", true},
+		{"madeSliceGlobal", true},
+		{"storeUnresolvedParam", true},
+		{"storeViaParamMap", true},
+		{"nestedClosureGo", true},
+		{"closureStoresGlobal", true},
+		{"typeAssertGo", true},
+		{"copyToGlobal", true},
+		{"copyToParam", true},
+		{"copyToLocalOnly", false},
+		{"copyToLocalThenGlobal", true},
+		{"localHolderOnly", false},
+		{"localSliceOnly", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.fn, func(t *testing.T) {
 			fn := srcFunc(t, res, tt.fn)
 			alloc := storeAlloc(t, fn)
-			if got := EscapesToConcurrency(alloc, fn); got != tt.escapes {
-				t.Errorf("EscapesToConcurrency = %v, want %v", got, tt.escapes)
-			}
-			returned, fresh := FindFreshAllocations(fn)[alloc]
-			if fresh == tt.escapes {
-				t.Errorf("fresh = %v, want %v", fresh, !tt.escapes)
-			}
-			if fresh && returned != tt.returned {
-				t.Errorf("returned = %v, want %v", returned, tt.returned)
+			if got := len(CallEscapes(alloc, nil)) > 0; got != tt.escapes {
+				t.Errorf("CallEscapes != empty = %v, want %v", got, tt.escapes)
 			}
 		})
 	}
@@ -343,8 +334,8 @@ func TestEscapesCopyFreshSliceDoesNotEscape(t *testing.T) {
 			if !ok {
 				t.Fatalf("no MakeSlice found in %s", name)
 			}
-			if EscapesToConcurrency(ms, fn) {
-				t.Errorf("%s: EscapesToConcurrency(MakeSlice) = true, want false", name)
+			if len(CallEscapes(ms, nil)) > 0 {
+				t.Errorf("%s: CallEscapes(MakeSlice, nil) non-empty, want empty", name)
 			}
 		})
 	}
@@ -354,8 +345,8 @@ func TestEscapesCopyFreshSliceDoesNotEscape(t *testing.T) {
 		if !ok {
 			t.Fatal("no Alloc found in copyFreshArraySlice")
 		}
-		if EscapesToConcurrency(alloc, fn) {
-			t.Error("copyFreshArraySlice: EscapesToConcurrency(Alloc) = true, want false")
+		if len(CallEscapes(alloc, nil)) > 0 {
+			t.Error("copyFreshArraySlice: CallEscapes(Alloc, nil) non-empty, want empty")
 		}
 	})
 }
@@ -367,8 +358,8 @@ func TestOuterObjectStaysFresh(t *testing.T) {
 	for _, name := range []string{"selfReference", "childEscapes"} {
 		fn := srcFunc(t, res, name)
 		alloc := objAlloc(t, fn, "Outer")
-		if returned, fresh := FindFreshAllocations(fn)[alloc]; !fresh || !returned {
-			t.Errorf("%s: fresh = %v, returned = %v; want true, true", name, fresh, returned)
+		if got := CallEscapes(alloc, nil); len(got) > 0 {
+			t.Errorf("%s: CallEscapes = %v, want empty", name, got)
 		}
 	}
 }
@@ -378,7 +369,7 @@ func TestOuterObjectStaysFresh(t *testing.T) {
 func TestClosureEscapeIsReportedInParent(t *testing.T) {
 	res := buildSSA(t, escapeSrc)
 	fn := srcFunc(t, res, "nestedClosureGo")
-	escapes := ConcurrencyEscapes(storeAlloc(t, fn), fn)
+	escapes := CallEscapes(storeAlloc(t, fn), nil)
 	if len(escapes) == 0 {
 		t.Fatal("no escape found")
 	}
@@ -392,7 +383,7 @@ func TestClosureEscapeIsReportedInParent(t *testing.T) {
 func TestConcurrencyEscapesPosition(t *testing.T) {
 	res := buildSSA(t, escapeSrc)
 	fn := srcFunc(t, res, "goMethod")
-	escapes := ConcurrencyEscapes(storeAlloc(t, fn), fn)
+	escapes := CallEscapes(storeAlloc(t, fn), nil)
 	if len(escapes) != 1 {
 		t.Fatalf("got %d escape points, want 1", len(escapes))
 	}
@@ -663,70 +654,44 @@ func straight() {
 	}
 }
 
-func TestCallSiteEscapes(t *testing.T) {
+func TestCallEscapesInCallee(t *testing.T) {
 	res := buildSSA(t, `package p
 type T struct{ n int }
 func (t *T) M() {}
 type I interface{ M() }
-var sink *T
-func publish(t *T) { sink = t }
-func deferred(c bool) {
-	t := &T{}
-	if c {
-		return
-	}
-	defer publish(t)
-	t.n = 1
-}
-func deferredForever() {
-	t := &T{}
-	defer publish(t)
-	for {
-	}
-}
-func deferredInClosure() {
-	t := &T{}
-	func() { defer publish(t) }()
-}
+func publish(t *T) {}
 func invoked() {
 	t := &T{}
 	I(t).M()
 }
-func deferredInvoke() {
+func plain() {
 	t := &T{}
-	defer I(t).M()
+	publish(t)
 }
 `)
 	for _, tt := range []struct {
-		fn    string
-		site  string // the escape that CallSiteEscapes reports
-		calls int    // the number of escapes that CallEscapes reports
-		arg   int
+		fn        string
+		matchArg  int
+		ignoreArg int
 	}{
-		{"deferred", "*ssa.RunDefers", 0, 0},
-		{"deferredForever", "*ssa.Defer", 0, 0},
-		{"deferredInClosure", "*ssa.MakeClosure", 0, 0},
-		{"invoked", "*ssa.Call", 1, ReceiverArg},
-		{"deferredInvoke", "*ssa.RunDefers", 0, ReceiverArg},
+		{"invoked", ReceiverArg, 0},
+		{"plain", 0, ReceiverArg},
 	} {
 		t.Run(tt.fn, func(t *testing.T) {
 			fn := srcFunc(t, res, tt.fn)
 			alloc := objAlloc(t, fn, "T")
-			sites := CallSiteEscapes(alloc, func(_ ssa.CallInstruction, arg int) bool { return arg == tt.arg })
-			if len(sites) != 1 || fmt.Sprintf("%T", sites[0]) != tt.site {
-				t.Fatalf("CallSiteEscapes = %v, want one %s", sites, tt.site)
+			got := CallEscapes(alloc, func(_ *ssa.Call, arg int) bool { return arg == tt.matchArg })
+			if len(got) != 1 {
+				t.Fatalf("CallEscapes(arg==%d) = %v, want 1 escape", tt.matchArg, got)
 			}
-			if got := CallEscapes(alloc, func(_ *ssa.Call, arg int) bool { return arg == tt.arg }); len(got) != tt.calls {
-				t.Errorf("CallEscapes = %v, want %d escapes", got, tt.calls)
+			if _, ok := got[0].(*ssa.Call); !ok {
+				t.Errorf("escape is %T, want *ssa.Call", got[0])
 			}
-			if EscapesToConcurrency(alloc, fn) {
+			if got := CallEscapes(alloc, func(_ *ssa.Call, arg int) bool { return arg == tt.ignoreArg }); len(got) > 0 {
+				t.Errorf("CallEscapes(arg==%d) = %v, want empty", tt.ignoreArg, got)
+			}
+			if len(CallEscapes(alloc, nil)) > 0 {
 				t.Error("a call is an escape without argEscapes")
-			}
-			if tt.fn == "deferred" {
-				write, ok := findInstr(fn, func(s *ssa.Store) bool { _, ok := s.Addr.(*ssa.FieldAddr); return ok })
-				if !ok || MayPrecede(sites[0], write, alloc) {
-					t.Error("the deferred call can run before the write that follows the defer statement")
-				}
 			}
 		})
 	}

@@ -28,7 +28,7 @@ type fileLine struct {
 	line int
 }
 
-// ParseIgnores extracts //gotcha:ignore directives from the given parsed files.
+// AddFiles extracts //gotcha:ignore directives from files into s.
 //
 // Syntax:
 //
@@ -37,13 +37,6 @@ type fileLine struct {
 //
 // A trailing comment on a line with code applies to that line. A standalone
 // comment line applies to the line immediately following its comment group.
-func ParseIgnores(fset *token.FileSet, files []*ast.File) *IgnoreSet {
-	set := &IgnoreSet{byLine: make(map[fileLine][]*IgnoreDirective)}
-	set.AddFiles(fset, files)
-	return set
-}
-
-// AddFiles parses //gotcha:ignore directives from additional files into set.
 func (s *IgnoreSet) AddFiles(fset *token.FileSet, files []*ast.File) {
 	if s.byLine == nil {
 		s.byLine = make(map[fileLine][]*IgnoreDirective)

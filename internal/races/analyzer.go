@@ -106,7 +106,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	}
 	return &analysis.Analyzer{
 		Name:       "gotcharaces",
-		Doc:        report.AnalyzerDoc("reports data races that need no mutex to be seen", report.ModuleRaces),
+		Doc:        "reports data races that need no mutex to be seen",
 		Requires:   requires,
 		FactTypes:  []analysis.Fact{new(facts.RaceSummary), new(facts.AtomicFields)},
 		ResultType: reflect.TypeFor[*Result](),

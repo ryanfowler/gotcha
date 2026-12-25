@@ -51,8 +51,8 @@ type benchRace struct {
 	// At lists more lines of the race, as "file:line" from before the
 	// commit, for a commit that does not change each side of the race.
 	At []string `json:"at,omitempty"`
-	// Sites optionally records both conflicting access lines before and
-	// after the fix for paired-revision verification.
+	// Sites records conflicting access lines before and after the fix for
+	// holdout paired-revision verification (TestRaceHoldout).
 	Sites []benchAccessSite `json:"sites,omitempty"`
 	// Found is the rule that finds the race, or "" if no rule does.
 	Found string `json:"found,omitempty"`
@@ -120,7 +120,7 @@ func TestRaceBench(t *testing.T) {
 			logEvalEnv(t, currentEvalEnv(mode.rules, "both"))
 			start := time.Now()
 			found, total := make(map[string]int), make(map[string]int) // by class
-			var skipped, failed, unreviewedNearby, pairedComplete, pairedFailed, pairedCleared, pairedPersisted, pairedAppeared int
+			var skipped, failed, unreviewedNearby int
 			for _, race := range list {
 				t.Run(race.Repo+"/"+race.Commit[:10], func(t *testing.T) {
 					repo := filepath.Join(corpus, race.Repo)
@@ -139,12 +139,6 @@ func TestRaceBench(t *testing.T) {
 							lines[file] = make(map[int]bool)
 						}
 						lines[file][n] = true
-					}
-					for _, site := range race.Sites {
-						if lines[site.File] == nil {
-							lines[site.File] = make(map[int]bool)
-						}
-						lines[site.File][site.Before] = true
 					}
 					fix := raceFix{hash: race.Commit, files: slices.Sorted(maps.Keys(lines))}
 					findings, err := findingsBefore(t, repo, fix, mode.rules)
@@ -169,40 +163,6 @@ func TestRaceBench(t *testing.T) {
 					if len(rules) > 0 {
 						found[race.Class]++
 					}
-					// If paired access sites are recorded, verify both before and after
-					// using identical site-matching and rule filtering.
-					if len(race.Sites) > 0 {
-						beforeSiteLines := make(map[string]map[int]bool)
-						afterSiteLines := make(map[string]map[int]bool)
-						var afterFiles []string
-						for _, site := range race.Sites {
-							if beforeSiteLines[site.File] == nil {
-								beforeSiteLines[site.File] = make(map[int]bool)
-							}
-							beforeSiteLines[site.File][site.Before] = true
-							if afterSiteLines[site.File] == nil {
-								afterSiteLines[site.File] = make(map[int]bool)
-								afterFiles = append(afterFiles, site.File)
-							}
-							afterSiteLines[site.File][site.After] = true
-						}
-						afterFindings, err := findingsAt(t, repo, race.Commit, afterFiles, mode.rules, true)
-						if err != nil {
-							pairedFailed++
-							t.Logf("after-fix analysis failed: %v", err)
-						} else {
-							pairedComplete++
-							beforeRules := raceCandidatesExcluding(findings, beforeSiteLines, race.Other)
-							afterRules := raceCandidatesExcluding(afterFindings, afterSiteLines, race.Other)
-							cleared, persisted, appeared := classifyPairedRules(beforeRules, afterRules)
-							pairedCleared += len(cleared)
-							pairedPersisted += len(persisted)
-							pairedAppeared += len(appeared)
-							if len(cleared) > 0 || len(persisted) > 0 || len(appeared) > 0 {
-								t.Logf("paired: cleared=%v persisted=%v appeared=%v", cleared, persisted, appeared)
-							}
-						}
-					}
 					if mode.check {
 						switch {
 						case race.Found != "" && !slices.Contains(rules, race.Found):
@@ -221,85 +181,9 @@ func TestRaceBench(t *testing.T) {
 				foundAll += found[class]
 				all += total[class]
 			}
-			t.Logf("%-8s found %d of %d (skipped=%d failed=%d unreviewed_nearby=%d paired_complete=%d paired_failed=%d paired_cleared=%d paired_persisted=%d paired_appeared=%d elapsed=%s proc_peak_rss=%dMiB)",
-				"all", foundAll, all, skipped, failed, unreviewedNearby, pairedComplete, pairedFailed, pairedCleared, pairedPersisted, pairedAppeared, time.Since(start).Round(time.Millisecond), peakRSSMiB())
+			t.Logf("%-8s found %d of %d (skipped=%d failed=%d unreviewed_nearby=%d elapsed=%s proc_peak_rss=%dMiB)",
+				"all", foundAll, all, skipped, failed, unreviewedNearby, time.Since(start).Round(time.Millisecond), peakRSSMiB())
 		})
-	}
-}
-
-// classifyPairedRules splits before/after matched rules into cleared,
-// persisted, and appeared-after-fix sets.
-func classifyPairedRules(before, after []string) (cleared, persisted, appeared []string) {
-	for _, r := range before {
-		if slices.Contains(after, r) {
-			persisted = append(persisted, r)
-		} else {
-			cleared = append(cleared, r)
-		}
-	}
-	for _, r := range after {
-		if !slices.Contains(before, r) {
-			appeared = append(appeared, r)
-		}
-	}
-	slices.Sort(cleared)
-	slices.Sort(persisted)
-	slices.Sort(appeared)
-	return cleared, persisted, appeared
-}
-
-func TestClassifyPairedRules(t *testing.T) {
-	cleared, persisted, appeared := classifyPairedRules(
-		[]string{report.RuleProtectedData, report.RuleGoroutineRace},
-		[]string{report.RuleGoroutineRace, report.RuleUnlockedOutlier},
-	)
-	if !slices.Equal(cleared, []string{report.RuleProtectedData}) {
-		t.Fatalf("cleared = %v", cleared)
-	}
-	if !slices.Equal(persisted, []string{report.RuleGoroutineRace}) {
-		t.Fatalf("persisted = %v", persisted)
-	}
-	if !slices.Equal(appeared, []string{report.RuleUnlockedOutlier}) {
-		t.Fatalf("appeared = %v", appeared)
-	}
-}
-
-// TestRaceBenchPairedAndDefault exercises paired before/after site matching
-// and rule filtering across default and extended modes on a synthetic git repo.
-func TestRaceBenchPairedAndDefault(t *testing.T) {
-	beforeSrc := "package demo\n\nfunc Race() int {\n\tvar n int\n\tgo func() { n++ }()\n\treturn n\n}\n"
-	afterSrc := "package demo\n\nfunc Race() int {\n\tvar n int\n\tn++\n\treturn n\n}\n"
-	repo := module(t, map[string]string{"demo.go": beforeSrc})
-	git(t, repo, "init", "-q")
-	commit := func(msg string) {
-		git(t, repo, "add", "go.mod", "demo.go")
-		git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--no-gpg-sign", "-qm", msg)
-	}
-	commit("before")
-	if err := os.WriteFile(filepath.Join(repo, "demo.go"), []byte(afterSrc), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	commit("after")
-
-	site := benchAccessSite{File: "demo.go", Before: 5, After: 5}
-	beforeLines := map[string]map[int]bool{site.File: {site.Before: true}}
-	afterLines := map[string]map[int]bool{site.File: {site.After: true}}
-
-	for _, rules := range []string{defaultBenchRules, benchRules} {
-		beforeFindings, err := findingsAt(t, repo, "HEAD^", []string{site.File}, rules, false)
-		if err != nil {
-			t.Fatalf("rules=%q before: %v", rules, err)
-		}
-		afterFindings, err := findingsAt(t, repo, "HEAD", []string{site.File}, rules, false)
-		if err != nil {
-			t.Fatalf("rules=%q after: %v", rules, err)
-		}
-		beforeRules := raceCandidatesExcluding(beforeFindings, beforeLines, "")
-		afterRules := raceCandidatesExcluding(afterFindings, afterLines, "")
-		cleared, persisted, appeared := classifyPairedRules(beforeRules, afterRules)
-		if !slices.Equal(cleared, []string{report.RuleGoroutineRace}) || len(persisted) != 0 || len(appeared) != 0 {
-			t.Fatalf("rules=%q: cleared=%v persisted=%v appeared=%v", rules, cleared, persisted, appeared)
-		}
 	}
 }
 

@@ -510,10 +510,6 @@ func (h Held) status(k engine.LockKey) status {
 	return defaultStatus(h.weak)
 }
 
-func (h Held) equal(o Held) bool {
-	return h.weak == o.weak && h.unknown == o.unknown && maps.Equal(h.locks, o.locks)
-}
-
 // join merges two snapshots of the same program point.
 func (h Held) join(o Held) Held {
 	out := Held{

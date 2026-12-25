@@ -138,9 +138,6 @@ func Other() {}
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !decoded.hasNames {
-		t.Error("the decoded facts have no names")
-	}
 	if !reflect.DeepEqual(decoded, exported) {
 		t.Errorf("decoded = %+v, want %+v", decoded, exported)
 	}
@@ -150,7 +147,7 @@ func Other() {}
 	if !importer.importObjectFact(method, got) || got.Resource != "Method" {
 		t.Errorf("the fact of the method is %v", got)
 	}
-	if len(importer.resolvedObj) != 1 || len(importer.resolvedAll) != 0 {
+	if len(importer.resolvedObj) != 1 {
 		t.Errorf("the import of one fact found the objects of %d facts", len(importer.resolvedObj))
 	}
 	if !importer.importPackageFact(pkg, new(facts.NoWait)) {

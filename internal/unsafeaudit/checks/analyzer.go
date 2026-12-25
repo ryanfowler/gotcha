@@ -53,7 +53,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	}
 	return &analysis.Analyzer{
 		Name:       "gotchaunsafe",
-		Doc:        report.AnalyzerDoc("reports misuse of unsafe.Pointer, sync/atomic alignment, string memory, and cgo pointers", report.ModuleUnsafe),
+		Doc:        "reports misuse of unsafe.Pointer, sync/atomic alignment, string memory, and cgo pointers",
 		Requires:   reqs,
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {

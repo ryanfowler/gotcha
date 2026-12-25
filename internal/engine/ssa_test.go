@@ -5,8 +5,13 @@ import (
 	"slices"
 	"testing"
 
+	"golang.org/x/tools/go/analysis/passes/buildssa"
 	"golang.org/x/tools/go/ssa"
 )
+
+func testProgram(res *buildssa.SSA) *Program {
+	return &Program{SSA: res, Funcs: res.SrcFuncs}
+}
 
 const callSrc = `package p
 
@@ -87,8 +92,7 @@ func boundMethod() {
 
 func TestResolveCallee(t *testing.T) {
 	res := buildSSA(t, callSrc)
-	prog := NewProgram(res)
-	cg := BuildLocalCallGraph(res)
+	prog := testProgram(res)
 	tests := []struct {
 		fn   string
 		want []string
@@ -116,37 +120,18 @@ func TestResolveCallee(t *testing.T) {
 			if call == nil {
 				t.Fatal("no call found")
 			}
-			for name, targets := range map[string][]*ssa.Function{
-				"ResolveCallee":   ResolveCallee(cg, call),
-				"Program.Callees": prog.Callees(call),
-			} {
-				var got []string
-				for _, target := range targets {
-					if target.Synthetic != "" {
-						t.Errorf("%s returned synthetic function %s", name, target)
-					}
-					got = append(got, target.Name())
+			var got []string
+			for _, target := range prog.Callees(call) {
+				if target.Synthetic != "" {
+					t.Errorf("Program.Callees returned synthetic function %s", target)
 				}
-				// No sorting here: the order itself must be deterministic.
-				if !slices.Equal(got, tt.want) {
-					t.Errorf("%s = %v, want %v", name, got, tt.want)
-				}
+				got = append(got, target.Name())
+			}
+			// No sorting here: the order itself must be deterministic.
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("Program.Callees = %v, want %v", got, tt.want)
 			}
 		})
-	}
-}
-
-func TestAllFunctionsIncludesNestedClosures(t *testing.T) {
-	res := buildSSA(t, `package p
-func outer() { func() { func() {}() }() }
-`)
-	var names []string
-	for _, fn := range AllFunctions(res) {
-		names = append(names, fn.Name())
-	}
-	want := []string{"outer", "outer$1", "outer$1$1"}
-	if !slices.Equal(names, want) {
-		t.Errorf("AllFunctions = %v, want %v", names, want)
 	}
 }
 
@@ -156,7 +141,7 @@ func TestResolveCalleeOrderIsStable(t *testing.T) {
 	call, _ := findInstr(fn, func(c *ssa.Call) bool { return c.Call.IsInvoke() })
 	var first []*ssa.Function
 	for i := range 20 {
-		got := ResolveCallee(BuildLocalCallGraph(res), call)
+		got := testProgram(res).Callees(call)
 		if i == 0 {
 			first = got
 		} else if !slices.Equal(got, first) {
@@ -170,10 +155,10 @@ func TestResolveCalleeOrderIsStable(t *testing.T) {
 
 func TestBuildLocalCallGraphLimit(t *testing.T) {
 	res := buildSSA(t, callSrc)
-	if cg := buildLocalCallGraph(res.Pkg, AllFunctions(res), 1); cg != nil {
+	if cg := buildLocalCallGraph(res.Pkg, res.SrcFuncs, 1); cg != nil {
 		t.Fatalf("expected nil callgraph when source function count exceeds limit, got %v", cg)
 	}
-	if cg := buildLocalCallGraph(res.Pkg, AllFunctions(res), maxVTAFuncs); cg == nil {
+	if cg := buildLocalCallGraph(res.Pkg, res.SrcFuncs, maxVTAFuncs); cg == nil {
 		t.Fatalf("expected non-nil callgraph within limit")
 	}
 
@@ -194,11 +179,11 @@ func (inner) B() {}
 func (inner) C() {}
 type outer struct{ inner }
 `+tt.use)
-		srcCount := len(AllFunctions(wrapRes))
+		srcCount := len(wrapRes.SrcFuncs)
 		if wrapRes.Pkg.Func("init") != nil {
 			srcCount++
 		}
-		if cg := buildLocalCallGraph(wrapRes.Pkg, AllFunctions(wrapRes), srcCount); (cg == nil) != tt.limit {
+		if cg := buildLocalCallGraph(wrapRes.Pkg, wrapRes.SrcFuncs, srcCount); (cg == nil) != tt.limit {
 			t.Errorf("%s: over the limit = %t, want %t", tt.use, cg == nil, tt.limit)
 		}
 	}
@@ -229,7 +214,7 @@ func callBuiltin(s []int) []int { return append(s, 1) }
 func helper() {}
 func callStatic() { helper() }
 `)
-	prog := NewProgram(res)
+	prog := testProgram(res)
 
 	for _, name := range []string{"callIface", "callFn", "callBuiltin"} {
 		fn := srcFunc(t, res, name)
@@ -263,7 +248,7 @@ func useAppend(s []int) []int { return append(s, 1) }
 func takesTwo(a []int, b int) []int { return a }
 var fnVal = takesTwo
 `)
-	progBuiltin := NewProgram(resBuiltin)
+	progBuiltin := testProgram(resBuiltin)
 	builtinCall := firstCall(t, srcFunc(t, resBuiltin, "useAppend"))
 	if progBuiltin.CanResolveDynamic(builtinCall) {
 		t.Fatalf("useAppend: expected CanResolveDynamic=false for builtin even with matching func value")
@@ -291,7 +276,7 @@ func entry() {
 	_ = callClosure(func(n int) int { return n + x })
 }
 `)
-	prog2 := NewProgram(res2)
+	prog2 := testProgram(res2)
 	dynCall := firstCall(t, srcFunc(t, res2, "run"))
 	if !prog2.CanResolveDynamic(dynCall) {
 		t.Fatalf("run: expected CanResolveDynamic=true")

@@ -65,7 +65,7 @@ func TestLockSummaryRoundTrip(t *testing.T) {
 	}
 }
 
-func TestEmptySummariesRoundTrip(t *testing.T) {
+func TestEmptySummaries(t *testing.T) {
 	lock := &LockSummary{Acquires: []LockTransition{}, FieldTouches: []FieldTouch{}}
 	lock.Normalize()
 	if !lock.IsZero() {
@@ -77,33 +77,11 @@ func TestEmptySummariesRoundTrip(t *testing.T) {
 	if (&LockSummary{MutatesChanOrWhole: true}).IsZero() {
 		t.Error("LockSummary with MutatesChanOrWhole is reported zero")
 	}
-	data, err := Encode(lock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gotLock := new(LockSummary)
-	if err := Decode(data, gotLock); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(lock, gotLock) {
-		t.Errorf("empty LockSummary changed: %+v", gotLock)
-	}
 
 	unsafeSum := &UnsafeSummary{MutatesByteSliceParam: []int{}}
 	unsafeSum.Normalize()
 	if !unsafeSum.IsZero() {
 		t.Error("empty UnsafeSummary is not zero")
-	}
-	data, err = Encode(unsafeSum)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gotUnsafe := new(UnsafeSummary)
-	if err := Decode(data, gotUnsafe); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(unsafeSum, gotUnsafe) {
-		t.Errorf("empty UnsafeSummary changed: %+v", gotUnsafe)
 	}
 }
 

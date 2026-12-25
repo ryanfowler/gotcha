@@ -299,19 +299,6 @@ func RulesWith(selection Selection) []string {
 	return out
 }
 
-// AnalyzerDoc returns the documentation of an analyzer: a summary, and a line for
-// each rule of its modules.
-func AnalyzerDoc(summary string, modules ...string) string {
-	var b strings.Builder
-	b.WriteString(summary + "\n")
-	for _, module := range modules {
-		for _, r := range RulesOf(module) {
-			b.WriteString("\n" + r.ID + ": " + r.Summary)
-		}
-	}
-	return b.String()
-}
-
 // Texts that several rules share.
 const (
 	triggerTwoGoroutines = "Two goroutines run the marked code at the same time."
