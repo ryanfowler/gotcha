@@ -680,8 +680,15 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Eighty-eight more rules now also run by default:
+Ninety more rules now also run by default:
 
+- `password-in-log`: a handler prints the password of a request, or a full struct with this password. A scan of 85
+  projects of a code search gave 67 findings in 43 projects, and all print a password. Approximately 9 of these projects
+  are copies of one chat program, and 2 show security mistakes on purpose. The rule is silent if the code changes the
+  password before, and if the type selects its own text for a log.
+- `token-in-log`: a function signs a JSON web token, gives it to its caller or to the client, and also prints it. A scan
+  of 75 projects of a code search gave 44 findings in 40 projects. 1 of them is a small demonstration. The rule is silent
+  for a command that only prints the token, and after an error, because the token is then empty.
 - `timing-mac-compare`: the code compares a message authentication code with `==` or `bytes.Equal`, and not with
   `hmac.Equal`. The first scan gave 37 findings in 23 projects, but about 5 of 33 reviewed statements were in code whose
   time an attacker cannot measure, for example in a tool that searches a key offline. The rule now needs a function
