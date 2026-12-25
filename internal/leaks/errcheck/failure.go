@@ -3,7 +3,6 @@ package errcheck
 import (
 	"go/types"
 	"reflect"
-	"slices"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
@@ -62,7 +61,7 @@ func (f failures) givesNil(pass *analysis.Pass, fn *ssa.Function) bool {
 		if !ok || b == fn.Recover {
 			continue
 		}
-		if capturesResult(ret.Results[0]) || capturesResult(ret.Results[len(ret.Results)-1]) {
+		if resultChanges(ret, 0) || changesAfterReturn(ret) {
 			return false
 		}
 		value, err := engine.ReturnedValue(ret, 0), engine.ReturnedValue(ret, len(ret.Results)-1)
@@ -76,20 +75,6 @@ func (f failures) givesNil(pass *analysis.Pass, fn *ssa.Function) bool {
 	}
 	f[fn] = fails
 	return fails
-}
-
-// capturesResult reports whether a function literal uses the variable of a named result. In a
-// defer statement, the literal can change the result after the return statement.
-func capturesResult(result ssa.Value) bool {
-	load, ok := result.(*ssa.UnOp)
-	if !ok {
-		return false
-	}
-	variable, ok := load.X.(*ssa.Alloc)
-	return ok && slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
-		literal, ok := ref.(*ssa.MakeClosure)
-		return ok && !engine.ReadOnlyFreeVar(literal.Fn.(*ssa.Function).FreeVars[slices.Index(literal.Bindings, ssa.Value(variable))])
-	})
 }
 
 // givesBoth reports whether value and err are the results of one call that gives nil with

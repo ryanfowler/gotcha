@@ -83,12 +83,10 @@ func existsAlready(c *inspect.Checker, walk *ssa.Call, dir ssa.Value) bool {
 			return true
 		}
 	}
-	return slices.ContainsFunc(walk.Parent().Blocks, func(b *ssa.BasicBlock) bool {
-		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
-			call, ok := instr.(*ssa.Call)
-			return ok && call != walk && slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool { return inspect.SameOrigin(engine.Origin(arg), from) }) &&
-				givesVerdict(&call.Call) && engine.MayPrecede(call, walk, nil)
-		})
+	return engine.AnyInstr(walk.Parent(), func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		return ok && call != walk && slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool { return inspect.SameOrigin(engine.Origin(arg), from) }) &&
+			givesVerdict(&call.Call) && engine.MayPrecede(call, walk, nil)
 	})
 }
 

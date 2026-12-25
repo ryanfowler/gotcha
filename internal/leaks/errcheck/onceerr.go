@@ -209,18 +209,16 @@ func setsSameSeen(run *ssa.Function, addr ssa.Value, depth int, seen map[*ssa.Fu
 		return false
 	}
 	seen[run] = depth
-	return slices.ContainsFunc(run.Blocks, func(b *ssa.BasicBlock) bool {
-		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
-			switch x := instr.(type) {
-			case *ssa.Store:
-				return sameField(x.Addr, addr) && (depth == 0 || isShared(x.Addr))
-			case *ssa.Call:
-				callee := x.Call.StaticCallee()
-				return callee != nil && callee.Pkg == run.Pkg && len(callee.Blocks) > 0 &&
-					setsSameSeen(callee, addr, depth+1, seen)
-			}
-			return false
-		})
+	return engine.AnyInstr(run, func(instr ssa.Instruction) bool {
+		switch x := instr.(type) {
+		case *ssa.Store:
+			return sameField(x.Addr, addr) && (depth == 0 || isShared(x.Addr))
+		case *ssa.Call:
+			callee := x.Call.StaticCallee()
+			return callee != nil && callee.Pkg == run.Pkg && len(callee.Blocks) > 0 &&
+				setsSameSeen(callee, addr, depth+1, seen)
+		}
+		return false
 	})
 }
 

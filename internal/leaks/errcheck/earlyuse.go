@@ -28,6 +28,11 @@ import (
 //	resp, _ := http.Get(url)
 //	defer resp.Body.Close()
 func CheckEarlyUses(c *inspect.Checker) {
+	eachNilOnFailure(c, checkEarlyUse)
+}
+
+// eachNilOnFailure calls check for each reachable call that gives nil on failure.
+func eachNilOnFailure(c *inspect.Checker, check func(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, what string)) {
 	for _, fn := range c.Prog.Funcs {
 		for _, b := range fn.Blocks {
 			if inspect.UnreachableBlock(b) {
@@ -39,7 +44,7 @@ func CheckEarlyUses(c *inspect.Checker) {
 					continue
 				}
 				if what := nilOnFailure(c, &call.Call); what != "" {
-					checkEarlyUse(c, fn, call, what)
+					check(c, fn, call, what)
 				}
 			}
 		}
