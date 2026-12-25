@@ -57,10 +57,10 @@ var PanicAnalyzer = &analysis.Analyzer{
 		if usesFiber {
 			for _, fn := range pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs {
 				if recovers(fn) {
-					own.Recovers = own.Recovers || isFiberHandler(engine.Frame(fn))
-					continue
+					own.Recovers = own.Recovers || hasFiberContext(fn)
+				} else {
+					own.Sites = append(own.Sites, panicSites(pass, fn)...)
 				}
-				own.Sites = append(own.Sites, panicSites(pass, fn)...)
 			}
 		}
 		if len(own.Sites) > 0 || own.Recovers || own.ChecksLogin {
@@ -91,9 +91,9 @@ var PanicAnalyzer = &analysis.Analyzer{
 // fiber does not recover from a panic of a handler.
 func CheckRequestPanics(c *inspect.Checker) {
 	panics := c.Pass.ResultOf[PanicAnalyzer].(*facts.RequestPanics)
-	sites := panics.Sites
+	sites := slices.Clone(panics.Sites)
 	if panics.ChecksLogin {
-		sites = slices.DeleteFunc(slices.Clone(sites), func(site facts.PanicSite) bool { return site.Login })
+		sites = slices.DeleteFunc(sites, func(site facts.PanicSite) bool { return site.Login })
 	}
 	if panics.Recovers || len(sites) == 0 {
 		return
@@ -104,15 +104,16 @@ func CheckRequestPanics(c *inspect.Checker) {
 			starts = append(starts, call)
 		}
 	})
-	sites = slices.Clone(sites)
-	slices.SortFunc(sites, func(a, b facts.PanicSite) int { return cmp.Compare(a.At, b.At) })
+	slices.SortFunc(sites, func(a, b facts.PanicSite) int {
+		return cmp.Or(cmp.Compare(a.At, b.At), cmp.Compare(a.Cause, b.Cause))
+	})
 	const shown = 3
 	others := make([]string, 0, shown)
 	for _, site := range sites[1:min(len(sites), shown)] {
 		others = append(others, site.At)
 	}
-	if len(sites) > shown {
-		others = append(others, fmt.Sprintf("%d more places", len(sites)-shown))
+	if more := len(sites) - shown; more > 0 {
+		others = append(others, fmt.Sprintf("and %d more", more))
 	}
 	also := ""
 	if len(others) > 0 {
@@ -126,22 +127,32 @@ func CheckRequestPanics(c *inspect.Checker) {
 	}
 }
 
-// isFiberHandler reports whether fn gets the context of a request.
-func isFiberHandler(fn *ssa.Function) bool {
-	return slices.ContainsFunc(fn.Params, func(param *ssa.Parameter) bool { return isFiberContext(param.Type()) }) ||
-		slices.ContainsFunc(fn.AnonFuncs, isFiberHandler)
+// hasFiberContext reports whether fn gets the context of a request.
+func hasFiberContext(fn *ssa.Function) bool {
+	return slices.ContainsFunc(fn.Params, func(param *ssa.Parameter) bool { return isFiberContext(param.Type()) })
 }
 
 func isFiberContext(t types.Type) bool {
 	return inspect.TypeIs(t, "github.com/gofiber/fiber.Ctx", "github.com/gofiber/fiber/v2.Ctx", "github.com/gofiber/fiber/v3.Ctx")
 }
 
-// recovers reports whether fn, or a function literal in it, calls recover.
+// namesRecover matches the names of functions that recover from a panic.
+var namesRecover = inspect.NameWords{Contains: inspect.Words("recover panic")}
+
+// recovers reports whether fn, or a function that it defers, calls recover.
 func recovers(fn *ssa.Function) bool {
-	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	callsRecover := func(instr ssa.Instruction) bool {
 		call, ok := instr.(ssa.CallInstruction)
 		return ok && inspect.IsBuiltin(call.Common(), "recover")
-	}) || slices.ContainsFunc(fn.AnonFuncs, recovers)
+	}
+	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		deferred, ok := instr.(*ssa.Defer)
+		if !ok {
+			return callsRecover(instr)
+		}
+		callee := deferred.Call.StaticCallee()
+		return callee != nil && (namesRecover.Matches(callee.Name()) || inspect.AnyInstr(callee, callsRecover))
+	})
 }
 
 // panicSites returns the places in fn at which a request can cause a panic.
@@ -154,15 +165,15 @@ func panicSites(pass *analysis.Pass, fn *ssa.Function) (sites []facts.PanicSite)
 		case *ssa.IndexAddr:
 			split, ok := engine.Origin(x.X).(*ssa.Call)
 			index, isConst := inspect.IntConst(x.Index)
-			if !ok || !isConst || index < 1 || !splitsParts.HasFunc(inspect.CalleeOf(&split.Call)) || measuresParts(fn) {
+			if !ok || !isConst || index < 1 || !splitsParts.HasFunc(inspect.CalleeOf(&split.Call)) {
 				return false
 			}
 			text := fiberText(split.Call.Args[0])
-			if text == nil || isGuarded(pass, fn, text) {
+			if text == nil || measuresParts(fn, split) || isGuarded(pass, fn, text) {
 				return false
 			}
 			login := isLogin(text)
-			if login && (isLastHandler(fn) || isGuardedBefore(pass, fn, text)) {
+			if login && isLastHandler(fn) {
 				return false // a middleware normally examined the header before
 			}
 			add(x.Pos(), "the "+partOfRequest(text)+" has too few parts", login)
@@ -173,7 +184,7 @@ func panicSites(pass *analysis.Pass, fn *ssa.Function) (sites []facts.PanicSite)
 				}
 			}
 		case *ssa.TypeAssert:
-			if x.CommaOk || !isFiberHandler(engine.Frame(fn)) {
+			if x.CommaOk || !hasFiberContext(fn) {
 				return false
 			}
 			entry, ok := engine.Origin(x.X).(*ssa.Lookup)
@@ -212,7 +223,7 @@ func fiberText(v ssa.Value) *ssa.Call {
 // partOfRequest returns the words for the text that the call read gives.
 func partOfRequest(read *ssa.Call) string {
 	kind := map[string]string{"Get": "header", "Cookies": "cookie", "Params": "path parameter"}[inspect.CalleeOf(&read.Call).Name()]
-	return cmp.Or(kind, "parameter") + " " + constantKey(read)
+	return strings.TrimSpace(cmp.Or(kind, "parameter") + " " + constantKey(read))
 }
 
 // isLogin reports whether read gives the header Authorization or a cookie.
@@ -230,34 +241,37 @@ func isLastHandler(fn *ssa.Function) bool {
 		})
 }
 
-// isGuardedBefore reports whether another middleware in the function that has fn possibly refuses some texts such as text.
-func isGuardedBefore(pass *analysis.Pass, fn *ssa.Function, text *ssa.Call) bool {
-	return fn.Parent() != nil && slices.ContainsFunc(fn.Parent().AnonFuncs, func(other *ssa.Function) bool {
-		return other.Pos() < fn.Pos() && !isLastHandler(other) && isGuarded(pass, other, text)
-	})
-}
-
-// measuresParts reports whether fn examines the number of parts of a text.
-func measuresParts(fn *ssa.Function) bool {
+// measuresParts reports whether fn examines the number of parts that split, or the same call at a different place, gives.
+func measuresParts(fn *ssa.Function, split *ssa.Call) bool {
 	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
 		if !ok || !inspect.IsBuiltin(&call.Call, "len") {
 			return false
 		}
-		split, ok := engine.Origin(call.Call.Args[0]).(*ssa.Call)
-		return ok && splitsParts.HasFunc(inspect.CalleeOf(&split.Call))
+		other, ok := engine.Origin(call.Call.Args[0]).(*ssa.Call)
+		return ok && splitsParts.HasFunc(inspect.CalleeOf(&other.Call)) && isSameText(fiberText(other.Call.Args[0]), fiberText(split.Call.Args[0]))
 	})
 }
 
-// isGuarded reports whether fn possibly refuses some texts that a call such as text gives. A comparison with "" does not
+// isSameText reports whether both calls give the same text of a request.
+func isSameText(a, b *ssa.Call) bool {
+	return a != nil && b != nil && (a == b || inspect.CalleeName(a) == inspect.CalleeName(b) && constantKey(a) != "" && constantKey(a) == constantKey(b))
+}
+
+// isGuarded reports whether fn, or an earlier middleware in the function that has fn, possibly refuses some texts such as
+// text.
+func isGuarded(pass *analysis.Pass, fn *ssa.Function, text *ssa.Call) bool {
+	return examinesFiberText(pass, fn, text) || fn.Parent() != nil && slices.ContainsFunc(fn.Parent().AnonFuncs, func(other *ssa.Function) bool {
+		return other.Pos() < fn.Pos() && !isLastHandler(other) && examinesFiberText(pass, other, text)
+	})
+}
+
+// examinesFiberText reports whether fn possibly refuses some texts that a call such as text gives. A comparison with "" does not
 // refuse a text without a space. A function of the program that gets the context and the name of the parameter, such as
 // validateUUID(c, "id"), possibly examines the text.
-func isGuarded(pass *analysis.Pass, fn *ssa.Function, text *ssa.Call) bool {
-	name, key := inspect.CalleeName(text), constantKey(text)
-	same := func(v ssa.Value) bool {
-		other := fiberText(v)
-		return other != nil && inspect.CalleeName(other) == name && constantKey(other) == key
-	}
+func examinesFiberText(pass *analysis.Pass, fn *ssa.Function, text *ssa.Call) bool {
+	key := constantKey(text)
+	same := func(v ssa.Value) bool { return isSameText(fiberText(v), text) }
 	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.Call:
@@ -266,17 +280,23 @@ func isGuarded(pass *analysis.Pass, fn *ssa.Function, text *ssa.Call) bool {
 				return inspect.IsBuiltin(&x.Call, "len") && same(x.Call.Args[0])
 			}
 			args := inspect.ArgsOf(&x.Call)
-			if callee.Pkg() != nil && inspect.InModule(pass, callee.Pkg()) && !givesFiberText.HasFunc(callee) &&
+			if receiver := inspect.ReceiverOf(&x.Call); receiver != nil && isFiberContext(receiver.Type()) && callee.Type().(*types.Signature).Recv() != nil {
+				return false // for example a reply with the text
+			}
+			if callee.Pkg() != nil && inspect.InModule(pass, callee.Pkg()) && x.Call.Signature().Results().Len() > 0 && key != "" &&
 				slices.ContainsFunc(args, func(arg ssa.Value) bool { return isFiberContext(inspect.Unconverted(arg).Type()) }) &&
 				slices.ContainsFunc(args, func(arg ssa.Value) bool { name, ok := inspect.StringConst(arg); return ok && name == key }) {
 				return true
 			}
-			if splitsParts.HasFunc(callee) || givesFiberText.HasFunc(callee) || !slices.ContainsFunc(args, same) {
+			if splitsParts.HasFunc(callee) || !slices.ContainsFunc(args, same) {
 				return false
 			}
 			result, ok := x.Type().Underlying().(*types.Basic)
 			return inspect.CanRefuse(x) || ok && result.Info()&types.IsInteger != 0 // strings.Index
 		case *ssa.BinOp:
+			if x.Op == token.ADD {
+				return false
+			}
 			for _, sides := range [][2]ssa.Value{{x.X, x.Y}, {x.Y, x.X}} {
 				if constant, ok := inspect.StringConst(sides[1]); same(sides[0]) && !(ok && constant == "") {
 					return true
@@ -288,7 +308,7 @@ func isGuarded(pass *analysis.Pass, fn *ssa.Function, text *ssa.Call) bool {
 }
 
 // examinesEntryOf reports whether the code possibly examines the entry of the map data with this key. It also reports this
-// for a loop over keys, and if a function that can refuse the data gets the map.
+// for a loop over keys, and if a function that can refuse the data gets the map or the entry.
 func examinesEntryOf(pass *analysis.Pass, data *ssa.Alloc, key string) bool {
 	isEntry := func(v ssa.Value) bool {
 		entry, ok := engine.Origin(v).(*ssa.Lookup)
@@ -311,12 +331,18 @@ func examinesEntryOf(pass *analysis.Pass, data *ssa.Alloc, key string) bool {
 			return x.CommaOk && isEntry(x)
 		case *ssa.TypeAssert:
 			return x.CommaOk && isEntry(x.X)
+		case *ssa.MapUpdate:
+			text, _ := inspect.StringConst(x.Key)
+			return text == key && rootOf(x.Map) == ssa.Value(data)
 		case *ssa.BinOp:
 			return isEntry(x.X) || isEntry(x.Y)
 		case *ssa.Call:
-			callee := inspect.CalleeOf(&x.Call)
-			return callee != nil && callee.Pkg() != nil && inspect.InModule(pass, callee.Pkg()) && inspect.CanRefuse(x) && !inspect.FillsFromRequest(x) &&
-				slices.ContainsFunc(inspect.ArgsOf(&x.Call), isMap)
+			if inspect.FillsFromRequest(x) || !inspect.CanRefuse(x) {
+				return false
+			}
+			args, callee := inspect.ArgsOf(&x.Call), inspect.CalleeOf(&x.Call)
+			return slices.ContainsFunc(args, isEntry) ||
+				callee != nil && callee.Pkg() != nil && inspect.InModule(pass, callee.Pkg()) && slices.ContainsFunc(args, isMap)
 		}
 		return false
 	})

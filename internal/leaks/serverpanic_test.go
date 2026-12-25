@@ -85,8 +85,24 @@ func token(c *fiber.Ctx) string { return strings.Split(c.Get("Authorization"), "
 func Auth(c *fiber.Ctx) error { return c.SendString(token(c)) }`,
 		"uuid": `
 func Auth(c *fiber.Ctx) error {
-	id := uuid.MustParse(c.Params("id"))
-	_ = id
+	_ = c.Params("id") + "-"
+	_ = uuid.MustParse(c.Params("id"))
+	return c.SendString(c.Params("id"))
+}`,
+		"other length": `
+func Auth(c *fiber.Ctx) error {
+	if len(strings.Split(c.Query("tags"), ",")) > 5 {
+		return c.SendStatus(400)
+	}
+	_ = strings.Split(c.Get("X-Token"), " ")[1]
+	return c.Next()
+}`,
+		"goroutine recovers": `
+func Auth(c *fiber.Ctx) error {
+	go func() {
+		defer func() { recover() }()
+	}()
+	_ = uuid.MustParse(c.Params("id"))
 	return nil
 }`,
 		"body": `
@@ -213,6 +229,40 @@ func Auth(c *fiber.Ctx) error {
 		return c.SendStatus(400)
 	}
 	return c.SendString(body["name"].(string) + body["mail"].(string))
+}`,
+		"default": `
+func Auth(c *fiber.Ctx) error {
+	var body map[string]any
+	if err := c.BodyParser(&body); err != nil {
+		return err
+	}
+	body["name"] = "unknown"
+	return c.SendString(body["name"].(string))
+}`,
+		"checked type": `
+func isText(v any) bool { return false }
+
+func Auth(c *fiber.Ctx) error {
+	var body map[string]any
+	if err := c.BodyParser(&body); err != nil {
+		return err
+	}
+	if !isText(body["name"]) {
+		return c.SendStatus(400)
+	}
+	return c.SendString(body["name"].(string))
+}`,
+		"deferred": `
+func handlePanic() { recover() }
+
+func Auth(c *fiber.Ctx) error {
+	_ = uuid.MustParse(c.Params("id"))
+	return nil
+}
+
+func Recover(c *fiber.Ctx) error {
+	defer handlePanic()
+	return c.Next()
 }`,
 		"recovers": `
 func Auth(c *fiber.Ctx) error {
