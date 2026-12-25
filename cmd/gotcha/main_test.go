@@ -996,10 +996,10 @@ func badInTest(p *int) *int {
 func TestConfigDiscoveryStopsAtGitRoot(t *testing.T) {
 	// Place an invalid config outside the git repo.
 	dir := module(t, map[string]string{
-		".gotcha.json":  `{"unknown_field": 1}`,
+		".gotcha.json":   `{"unknown_field": 1}`,
 		"repo/.git/HEAD": "",
-		"repo/go.mod":   "module example.com/r\n\ngo 1.24\n",
-		"repo/ok.go":    "package r\n\nfunc OK() int { return 1 }\n",
+		"repo/go.mod":    "module example.com/r\n\ngo 1.24\n",
+		"repo/ok.go":     "package r\n\nfunc OK() int { return 1 }\n",
 	})
 	t.Chdir(filepath.Join(dir, "repo"))
 	if status, out, errOut := gotcha(t, "."); status != exitClean || out != "" {
