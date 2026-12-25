@@ -80,6 +80,7 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleTokenInLog             = "token-in-log"
 	RulePasswordInLog          = "password-in-log"
 	RuleTokenWithoutEnd        = "token-without-end"
 	RuleServedEnvFile          = "served-env-file"
@@ -2152,6 +2153,18 @@ var Rules = []RuleInfo{
 		Fix:         "Remove the password from the log message. If you print a full struct, print its other fields, or give the type a method String that omits the password.",
 		Consequence: ConsequenceVulnerability,
 		Trigger:     "A person logs in or registers, and a different person reads the log.",
+		Assumes:     "The output of the server goes to a file or to a system that collects logs.",
+	},
+	{
+		ID:          RuleTokenInLog,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Summary:     "A server that writes the login token of a person to its log",
+		Finds:       "A function that signs a JSON web token, gives it to its caller or to the client, and also prints it, as in `text, err := token.SignedString(key); fmt.Println(text); return text, err`. Each person who can read the log can then use the account. The rule is silent for a function that only prints the token, such as a command that makes a token. Omit the token from the message",
+		Cause:       "The value is a signed JSON web token that the function also gives to its caller or to the client. A person who has the token can use the account without the password. Other persons and systems can often read a log, and many copies of it exist.",
+		Fix:         "Remove the token from the log message. If you must find a request in the log, print the identifier of the person or of the token.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "A person logs in, and a different person reads the log before the end of the token.",
 		Assumes:     "The output of the server goes to a file or to a system that collects logs.",
 	},
 	{

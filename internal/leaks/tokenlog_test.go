@@ -1,0 +1,66 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
+	"github.com/ryanfowler/gotcha/internal/leaks"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+func TestTokenInLog(t *testing.T) {
+	t.Parallel()
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"github.com/golang-jwt/jwt/v5/jwt.go": fakeJWT,
+		"p/p.go": `package p
+
+import (
+	"fmt"
+	"log"
+	"net/http"
+
+	"github.com/golang-jwt/jwt/v5"
+)
+
+func Generate(token *jwt.Token, key []byte) (string, error) {
+	text, err := token.SignedString(key)
+	fmt.Println(text) // want "the message contains the signed token"
+	return text, err
+}
+
+func Login(w http.ResponseWriter, token *jwt.Token, key []byte) {
+	text, err := token.SignedString(key)
+	if err != nil {
+		log.Println(text, err)
+		return
+	}
+	log.Printf("token: %s", text) // want "the message contains the signed token"
+	log.Print("token: " + text)   // want "the message contains the signed token"
+	http.SetCookie(w, &http.Cookie{Name: "token", Value: text})
+}
+
+func GoodCommand(token *jwt.Token, key []byte) {
+	text, err := token.SignedString(key)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(text)
+	fmt.Println("https://example.com/?token=" + text)
+}
+
+func GoodLength(token *jwt.Token, key []byte) (string, error) {
+	text, err := token.SignedString(key)
+	log.Println(len(text), err)
+	log.Printf("%T", text)
+	return text, err
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleTokenInLog: true}}), "p")
+}
