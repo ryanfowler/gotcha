@@ -196,6 +196,46 @@ func GoodValues(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func HandleMessage(c *fiber.Ctx) error {
+	var event Event
+	c.BodyParser(&event)
+	return process(&event)
+}
+
+func process(event *Event) error {
+	if event.Type == "charge.success" { // want "a client can send the message charge.success"
+		return markPaid(event.Data.OrderID)
+	}
+	return nil
+}
+
+func SafeMessage(c *fiber.Ctx) error {
+	if !accepted(c) {
+		return nil
+	}
+	var event Event
+	c.BodyParser(&event)
+	return processSafe(&event)
+}
+
+func processSafe(event *Event) error {
+	if event.Type == "charge.success" {
+		return markPaid(event.Data.OrderID)
+	}
+	return nil
+}
+
+type webhookHandler struct{}
+
+func (*webhookHandler) Receive(c *fiber.Ctx) error {
+	var body struct{ ID, Status string }
+	c.BodyParser(&body)
+	if body.Status == "PAID" { // want "a client can send the message PAID"
+		return markPaid(body.ID)
+	}
+	return nil
+}
+
 func ChangeStatus(c *fiber.Ctx) error {
 	var body struct{ ID, Status string }
 	c.BodyParser(&body)

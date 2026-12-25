@@ -18,7 +18,7 @@ var (
 	paidEvents = inspect.Words("checkout.session.completed checkout.session.async_payment_succeeded payment_intent.succeeded " +
 		"invoice.paid invoice.payment_succeeded customer.subscription.created charge.succeeded charge.success payment.captured " +
 		"order.paid payment_link.paid subscription.charged")
-	// paidWords has texts that have this meaning only in a function that namesNotice matches, or in a field such as
+	// paidWords has texts that have this meaning only in a function that gets a message, or in a field such as
 	// transaction_status.
 	paidWords = inspect.Words("PAID SETTLED settlement")
 	// namesNotice matches the names of functions that get a message from a different server.
@@ -80,8 +80,8 @@ func CheckPaymentEvents(c *inspect.Checker) {
 			if event == "" || !startsWork(c, compare) {
 				return false
 			}
-			fill := messageCall(rootOf(value), compare)
-			if fill == nil || reported[fill] || examinesSender(c, engine.Frame(fn), make(map[*ssa.Function]bool), 0) {
+			fill := messageCall(c, rootOf(value), compare, 0)
+			if fill == nil || reported[fill] || examinesSender(c, engine.Frame(fill.Parent()), make(map[*ssa.Function]bool), 0) {
 				return false
 			}
 			reported[fill] = true
@@ -102,10 +102,23 @@ func CheckPaymentEvents(c *inspect.Checker) {
 func paidEvent(fn *ssa.Function, status, v ssa.Value) string {
 	text, _ := inspect.StringConst(v)
 	if slices.Contains(paidEvents, text) ||
-		slices.Contains(paidWords, text) && (namesNotice.Matches(engine.Frame(fn).Name()) || isTransactionStatus(status)) {
+		slices.Contains(paidWords, text) && (getsNotice(engine.Frame(fn)) || isTransactionStatus(status)) {
 		return text
 	}
 	return ""
+}
+
+// getsNotice reports whether the name of fn, or of the type with the method fn, tells that it gets a message from a
+// different server.
+func getsNotice(fn *ssa.Function) bool {
+	if namesNotice.Matches(fn.Name()) {
+		return true
+	}
+	if fn.Signature.Recv() == nil {
+		return false
+	}
+	name := inspect.TypeName(fn.Signature.Recv().Type())
+	return namesNotice.Matches(name[strings.LastIndex(name, ".")+1:])
 }
 
 // isTransactionStatus reports whether v has the value of a field or an element such as transaction_status.
@@ -124,6 +137,8 @@ func isTransactionStatus(v ssa.Value) bool {
 		case *ssa.Lookup:
 			key, _ := inspect.StringConst(x.Index)
 			return strings.EqualFold(strings.ReplaceAll(key, "_", ""), "TransactionStatus")
+		case *ssa.Parameter:
+			return strings.EqualFold(x.Name(), "transactionStatus")
 		default:
 			return false
 		}
@@ -190,12 +205,13 @@ func changesData(c *inspect.Checker, call *ssa.CallCommon) bool {
 	return !namesFramework.Matches(path) && (strings.Contains(first, ".") || path == "database/sql" || inspect.InModule(c.Pass, callee.Pkg()))
 }
 
-// rootOf returns the variable that has v in a field or in an element, as in event.Data["status"].(string), or nil.
-func rootOf(v ssa.Value) *ssa.Alloc {
+// rootOf returns the variable or the parameter that has v in a field or in an element, as in event.Data["status"].(string),
+// or nil.
+func rootOf(v ssa.Value) ssa.Value {
 	for range engine.MaxSteps {
 		v = engine.Origin(inspect.Unconverted(inspect.MadeFrom(v)))
 		switch x := v.(type) {
-		case *ssa.Alloc:
+		case *ssa.Alloc, *ssa.Parameter:
 			return x
 		case *ssa.ChangeType:
 			v = x.X
@@ -226,19 +242,42 @@ func rootOf(v ssa.Value) *ssa.Alloc {
 	return nil
 }
 
-// messageCall returns the call that fills data from a request before the instruction at, or nil.
-func messageCall(data *ssa.Alloc, at ssa.Instruction) (fill *ssa.Call) {
-	if data == nil {
+// messageCall returns the call that fills data from a request before the instruction at, or nil. If data is a parameter, a
+// function of the same package fills it. depth is the number of calls between that function and at.
+func messageCall(c *inspect.Checker, data ssa.Value, at ssa.Instruction, depth int) (fill *ssa.Call) {
+	if param, ok := data.(*ssa.Parameter); ok && depth < 3 {
+		return callerMessage(c, param, depth)
+	}
+	variable, ok := data.(*ssa.Alloc)
+	if !ok {
 		return nil
 	}
-	inspect.AnyInstr(data.Parent(), func(instr ssa.Instruction) bool {
+	inspect.AnyInstr(variable.Parent(), func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
 		if ok && inspect.FillsFromRequest(call) && (call.Parent() != at.Parent() || inspect.CanFollow(call, at)) &&
-			slices.ContainsFunc(inspect.ArgsOf(&call.Call), func(arg ssa.Value) bool { return inspect.MadeFrom(arg) == ssa.Value(data) }) {
+			slices.ContainsFunc(inspect.ArgsOf(&call.Call), func(arg ssa.Value) bool { return inspect.MadeFrom(arg) == data }) {
 			fill = call
 		}
 		return fill != nil
 	})
+	return fill
+}
+
+// callerMessage is messageCall for the arguments that the functions of the package give to param.
+func callerMessage(c *inspect.Checker, param *ssa.Parameter, depth int) (fill *ssa.Call) {
+	index := slices.Index(param.Parent().Params, param)
+	for _, fn := range c.Prog.Funcs {
+		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+			call, ok := instr.(ssa.CallInstruction)
+			if ok && call.Common().StaticCallee() == param.Parent() && index < len(call.Common().Args) {
+				fill = messageCall(c, rootOf(call.Common().Args[index]), call, depth+1)
+			}
+			return fill != nil
+		})
+		if fill != nil {
+			break
+		}
+	}
 	return fill
 }
 
