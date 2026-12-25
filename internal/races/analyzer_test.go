@@ -412,6 +412,39 @@ func (s *S) Set() {
 	s.mu.Unlock()
 	s.Z = 1
 }
+
+type Box struct {
+	mu  sync.Mutex
+	cur *Item
+}
+
+type Item struct {
+	Taken int64
+	Phi   int64
+	Under int64
+}
+
+// Take owns the item that it takes out of the box, so the write is no evidence.
+func (b *Box) Take() {
+	b.mu.Lock()
+	it := b.cur
+	b.cur = nil
+	b.mu.Unlock()
+	it.Taken = 1
+}
+
+func MaybeNew(ok bool, it *Item) {
+	if ok {
+		it = &Item{}
+	}
+	it.Phi = 1
+}
+
+func (b *Box) Locked() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.cur.Under = 1
+}
 `,
 	})
 	if err != nil {

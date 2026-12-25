@@ -30,11 +30,13 @@ import (
 	"github.com/ryanfowler/gotcha/internal/facts"
 )
 
+// runMode selects how much of the analysis a run needs. All modes export the same
+// facts.
 type runMode uint8
 
 const (
 	modeFull runMode = iota
-	modeFactsWithTouches
+	modeAccesses
 	modeSummaryOnly
 )
 
@@ -45,37 +47,47 @@ var Analyzer = &analysis.Analyzer{
 	Requires:   []*analysis.Analyzer{engine.Analyzer},
 	FactTypes:  []analysis.Fact{new(facts.LockSummary)},
 	ResultType: reflect.TypeFor[*Result](),
-	Run:        func(pass *analysis.Pass) (any, error) { return run(pass, modeFull) },
+	Run: func(pass *analysis.Pass) (any, error) {
+		return newPkgAnalysis(pass, modeFull).run(), nil
+	},
 }
 
-// FactsOnlyAnalyzer exports per-function LockSummary facts and computes the
-// minimal Touch metadata (Addr, Pos, Field, Var, Kind, Atomic, Once, Private)
-// required by races fact export on dependency packages, while skipping
-// lock-acquire records, per-touch lock sets/staleness/bases, and outliers.
-// Callers must not rely on Touch.Locks, Touch.Maybe, Touch.Ambiguous,
-// Touch.MaybePrivate, Touch.Base, FuncInfo.Acquires, FuncInfo.Calls,
-// FuncInfo.Entry, or Result.Outliers.
-var FactsOnlyAnalyzer = &analysis.Analyzer{
+// AccessAnalyzer exports the same facts as Analyzer. Its result has only the
+// accesses from which package races makes the facts of a dependency.
+var AccessAnalyzer = &analysis.Analyzer{
 	Name:       "gotchalockset",
-	Doc:        "exports per-function lock summaries and minimal touch info for dependency packages",
+	Doc:        "exports per-function lock summaries and finds the field accesses for the facts of dependency packages",
 	Requires:   []*analysis.Analyzer{engine.Analyzer},
 	FactTypes:  []analysis.Fact{new(facts.LockSummary)},
-	ResultType: reflect.TypeFor[*Result](),
-	Run:        func(pass *analysis.Pass) (any, error) { return run(pass, modeFactsWithTouches) },
+	ResultType: reflect.TypeFor[*Accesses](),
+	Run: func(pass *analysis.Pass) (any, error) {
+		res := newPkgAnalysis(pass, modeAccesses).run()
+		out := new(Accesses)
+		for _, fi := range res.Funcs {
+			out.Funcs = append(out.Funcs, &fi.FuncAccesses)
+		}
+		return out, nil
+	},
 }
 
-// SummaryOnlyAnalyzer exports only per-function LockSummary facts (without
-// RequiredLocks) for dependency packages when the races module is disabled,
-// skipping all touch, acquire, call-site, outlier, and phase-2 work.
-// Callers must not rely on FuncInfo.Touches, FuncInfo.Acquires, FuncInfo.Calls,
-// FuncInfo.Entry, or Result.Outliers.
-var SummaryOnlyAnalyzer = &analysis.Analyzer{
-	Name:       "gotchalockset",
-	Doc:        "exports per-function lock summaries for dependency packages",
-	Requires:   []*analysis.Analyzer{engine.Analyzer},
-	FactTypes:  []analysis.Fact{new(facts.LockSummary)},
-	ResultType: reflect.TypeFor[*Result](),
-	Run:        func(pass *analysis.Pass) (any, error) { return run(pass, modeSummaryOnly) },
+// SummaryAnalyzer exports the same facts as Analyzer, and has no result.
+var SummaryAnalyzer = &analysis.Analyzer{
+	Name:      "gotchalockset",
+	Doc:       "exports per-function lock summaries for dependency packages",
+	Requires:  []*analysis.Analyzer{engine.Analyzer},
+	FactTypes: []analysis.Fact{new(facts.LockSummary)},
+	Run: func(pass *analysis.Pass) (any, error) {
+		newPkgAnalysis(pass, modeSummaryOnly).run()
+		return nil, nil
+	},
+}
+
+// Accesses is the result of AccessAnalyzer.
+type Accesses struct {
+	// Funcs lists every analyzed function in source order. Their touches are only
+	// those of fields that the package declares: all writes, and the reads and
+	// atomic operations that a fact can describe.
+	Funcs []*FuncAccesses
 }
 
 // Result is the lock-set view of one package.
@@ -112,14 +124,24 @@ type TypeKey struct {
 	TypeName string
 }
 
-// FuncInfo is the lock-set result for one function.
-type FuncInfo struct {
+// FuncAccesses has the field accesses of one function, and the locks at each one.
+type FuncAccesses struct {
 	Fn *ssa.Function
 	// Summary is the exported form of the result. It is never nil.
 	Summary *facts.LockSummary
 	// Touches lists the struct-field accesses of the function body.
-	// Accesses inside nested closures belong to the closure's FuncInfo.
+	// Accesses inside nested closures belong to the closure's FuncAccesses.
 	Touches []*Touch
+	// Entry is the context in which the function starts.
+	Entry Entry
+	// Opaque is true if the dataflow did not converge. The lock sets of
+	// an opaque function are not reliable and its touches are ambiguous.
+	Opaque bool
+}
+
+// FuncInfo is the complete lock-set result for one function.
+type FuncInfo struct {
+	FuncAccesses
 	// Calls lists the calls of the function body, except lock operations and
 	// builtin calls.
 	Calls []*CallSite
@@ -131,16 +153,11 @@ type FuncInfo struct {
 	// as sync.Locker holds, except for deferred releases.
 	InterfaceReleases []*LockRelease
 	// Returns lists reachable Return instructions where at least one locally
-	// acquired lock is still held (populated in modeFull only).
+	// acquired lock is still held.
 	Returns []*LockReturn
 	// Repeats lists the ends of loop iterations at which at least one locally acquired
-	// lock is still held (populated in modeFull only).
+	// lock is still held.
 	Repeats []*LoopRepeat
-	// Entry is the context in which the function starts.
-	Entry Entry
-	// Opaque is true if the dataflow did not converge. The lock sets of
-	// an opaque function are not reliable and its touches are ambiguous.
-	Opaque bool
 
 	sites map[ssa.Instruction]*CallSite
 	// points holds the lock state before each memory access.
@@ -326,7 +343,7 @@ type AffectedTouch struct {
 	Lock  engine.LockKey // the required lock, in the frame of Touch
 }
 
-func run(pass *analysis.Pass, mode runMode) (any, error) {
+func newPkgAnalysis(pass *analysis.Pass, mode runMode) *pkgAnalysis {
 	a := &pkgAnalysis{
 		pass:    pass,
 		prog:    pass.ResultOf[engine.Analyzer].(*engine.Program),
@@ -335,34 +352,34 @@ func run(pass *analysis.Pass, mode runMode) (any, error) {
 		dynamic: make(map[TypeKey]bool),
 	}
 	a.hasLocks = a.detectLocks()
+	return a
+}
+
+// run analyzes the package and exports its facts. The result has only the parts
+// that the mode needs.
+func (a *pkgAnalysis) run() *Result {
 	for _, fn := range a.prog.Funcs {
 		a.info(fn)
 	}
 	res := &Result{Package: a.prog.SSA.Pkg, DynamicLockTypes: a.dynamic, ForeignSummaries: a.foreignSummary}
+	hasTouches := false
 	for _, fn := range a.prog.Funcs {
 		if fi := a.infos[fn]; fi != nil {
 			res.Funcs = append(res.Funcs, fi)
+			hasTouches = hasTouches || len(fi.Touches) > 0
 		}
 	}
-	if mode != modeSummaryOnly {
-		if mode == modeFactsWithTouches && !a.hasLocks {
-			hasTouches := false
-			for _, fi := range res.Funcs {
-				if len(fi.Touches) > 0 {
-					hasTouches = true
-					break
-				}
-			}
-			if hasTouches {
-				a.collectLockFreeCallSites(res.Funcs)
-				a.resolveEntries(res.Funcs, false)
-			}
-		} else {
-			res.Outliers = a.resolveEntries(res.Funcs, mode == modeFull)
-		}
+	switch {
+	case a.mode == modeFull:
+		res.Outliers = a.resolveEntries(res.Funcs, true)
+	case a.mode == modeAccesses && a.hasLocks:
+		a.resolveEntries(res.Funcs, false)
+	case a.mode == modeAccesses && hasTouches:
+		a.collectLockFreeCallSites(res.Funcs)
+		a.resolveEntries(res.Funcs, false)
 	}
 	a.exportFacts(res.Funcs)
-	return res, nil
+	return res
 }
 
 // pkgAnalysis holds the state of one analyzer pass.
@@ -401,7 +418,7 @@ func hasLockEffect(s *facts.LockSummary) bool {
 		return false
 	}
 	return len(s.Acquires) > 0 || len(s.Releases) > 0 || len(s.Uncertain) > 0 ||
-		len(s.RequiredLocks) > 0 || len(s.ReturnedAliases) > 0 || s.UnknownAcquired || s.UnknownReleased ||
+		len(s.ReturnedAliases) > 0 || s.UnknownAcquired || s.UnknownReleased ||
 		s.IsLockWrapper || s.Opaque
 }
 
@@ -597,16 +614,16 @@ func newFuncAnalysis(pkg *pkgAnalysis, fn *ssa.Function) *funcAnalysis {
 	if pkg.mode == modeSummaryOnly && !pkg.hasLocks {
 		results := fn.Signature.Results()
 		if results.Len() == 0 {
-			return &funcAnalysis{pkg: pkg, fn: fn, info: &FuncInfo{Fn: fn, pkg: pkg}}
+			return &funcAnalysis{pkg: pkg, fn: fn, info: &FuncInfo{FuncAccesses: FuncAccesses{Fn: fn}, pkg: pkg}}
 		}
 		if _, isPtr := results.At(0).Type().Underlying().(*types.Pointer); !isPtr {
-			return &funcAnalysis{pkg: pkg, fn: fn, info: &FuncInfo{Fn: fn, pkg: pkg}}
+			return &funcAnalysis{pkg: pkg, fn: fn, info: &FuncInfo{FuncAccesses: FuncAccesses{Fn: fn}, pkg: pkg}}
 		}
 	}
 	fa := &funcAnalysis{
 		pkg:  pkg,
 		fn:   fn,
-		info: &FuncInfo{Fn: fn, pkg: pkg},
+		info: &FuncInfo{FuncAccesses: FuncAccesses{Fn: fn}, pkg: pkg},
 	}
 	if pkg.privateParam == nil {
 		// Phase 2 decides which parameters are private; until then the
@@ -635,7 +652,7 @@ func newFuncAnalysis(pkg *pkgAnalysis, fn *ssa.Function) *funcAnalysis {
 		IsFreshCall:    pkg.isFreshCall,
 		IsPrivateParam: pkg.privateParam,
 	}
-	if pkg.mode == modeFull {
+	if pkg.mode != modeSummaryOnly {
 		fa.info.maybeFresh = &engine.Freshness{
 			IsFreshCall:    pkg.isMaybeFreshCall,
 			IsPrivateParam: pkg.privateParam,
@@ -739,7 +756,7 @@ func hasReachableRunDefers(blocks []*ssa.BasicBlock, reachable []bool) bool {
 // generics, method values, and interface calls), and ReturnsFresh/MaybeFresh
 // summaries identically to the full path.
 //
-// In modeFactsWithTouches, call site collection is deferred to collectLockFreeCallSites
+// In modeAccesses, call site collection is deferred to collectLockFreeCallSites
 // so packages with no recorded touches skip both VTA call-graph construction
 // and phase-2 entry resolution.
 func (fa *funcAnalysis) runLockFree() *FuncInfo {
@@ -752,7 +769,7 @@ func (fa *funcAnalysis) runLockFree() *FuncInfo {
 		reachable = make([]bool, len(blocks))
 	}
 	markReachable(blocks, reachable)
-	recordCalls := fa.pkg.mode != modeFactsWithTouches
+	recordCalls := fa.pkg.mode != modeAccesses
 	checkMut := canMutateRecv(fa.fn)
 	hasRunDefers := false
 	if recordCalls || checkMut {
@@ -794,7 +811,7 @@ func (fa *funcAnalysis) runLockFree() *FuncInfo {
 }
 
 // collectLockFreeCallSites populates FuncInfo.Calls for a lock-free package in
-// modeFactsWithTouches when at least one function recorded a field touch and phase 2
+// modeAccesses when at least one function recorded a field touch and phase 2
 // must resolve entry contexts for Private/Init propagation.
 func (a *pkgAnalysis) collectLockFreeCallSites(infos []*FuncInfo) {
 	var reachBuf [32]bool
@@ -986,8 +1003,15 @@ func (fa *funcAnalysis) step(stp **State, cloned *bool, instr ssa.Instruction) {
 		}
 
 	case *ssa.Go:
-		if _, ok := classifyLockOp(&x.Call); !ok && fa.recording && fa.pkg.mode != modeSummaryOnly {
+		if _, ok := classifyLockOp(&x.Call); ok || !fa.recording {
+			return
+		}
+		if fa.pkg.mode != modeSummaryOnly {
 			fa.addCallSite(x, (*stp).Snapshot())
+		} else if callee := x.Call.StaticCallee(); callee != nil {
+			// The summaries of recursive functions depend on the order of the
+			// analysis. The other modes use this summary in observeCall.
+			fa.pkg.summary(callee)
 		}
 
 	case *ssa.Defer:
@@ -1313,7 +1337,7 @@ func (fa *funcAnalysis) observe(st *State, instr ssa.Instruction) {
 			return
 		}
 		if f := fieldOfAddr(x.X); f != nil {
-			if fa.pkg.mode == modeFull && fa.pkg.hasLocks {
+			if fa.pkg.hasLocks {
 				if fa.loads == nil {
 					fa.loads = make(map[*ssa.UnOp]Held)
 				}
@@ -2374,26 +2398,15 @@ func (fa *funcAnalysis) touchPointee(f *ssa.FieldAddr, kind facts.AccessKind, at
 	if !pos.IsValid() {
 		return
 	}
-	full := fa.pkg.mode == modeFull
 	key := touchKey{x: f.X, field: f.Field, pos: pos}
 	if t := fa.touches[key]; t != nil {
 		t.Atomic = t.Atomic && atomic
 		if kind == facts.AccessWrite && t.Kind == facts.AccessRead {
-			var held Held
-			var detached bool
-			if full {
-				held = st.Snapshot()
-				if len(fa.loads) > 0 {
-					var seen map[*ssa.Phi]bool
-					detached = fa.stale(f.X, held, &seen) || (via != nil && fa.stale(via, held, &seen))
-				}
-			}
-			t.Kind, t.held, t.at, t.detached = kind, held, use, detached
-			if full {
-				t.Element = isElementStore(use)
-				t.Pointee = pointee
-				t.Contents = via != nil
-			}
+			t.Kind, t.held, t.at = kind, st.Snapshot(), use
+			t.detached = fa.detached(f, via, t.held)
+			t.Element = isElementStore(use)
+			t.Pointee = pointee
+			t.Contents = via != nil
 		}
 		return
 	}
@@ -2405,24 +2418,13 @@ func (fa *funcAnalysis) touchPointee(f *ssa.FieldAddr, kind facts.AccessKind, at
 	if fv == nil {
 		return
 	}
-	if !full {
-		// In FactsOnly mode, only local-package fields are inspected by races
-		// (findReassigned checks writes; exportAtomicFields checks exported
-		// word/atomic fields).
+	if fa.pkg.mode == modeAccesses {
+		// The facts of package races need only these; see Accesses.
 		if field.PkgPath != fa.pkg.pass.Pkg.Path() {
 			return
 		}
 		if kind == facts.AccessRead && !atomic && (!fv.Exported() || !mayBeAtomicType(fv.Type())) {
 			return
-		}
-	}
-	var held Held
-	var detached bool
-	if full {
-		held = st.Snapshot()
-		if len(fa.loads) > 0 {
-			var seen map[*ssa.Phi]bool
-			detached = fa.stale(f.X, held, &seen) || (via != nil && fa.stale(via, held, &seen))
 		}
 	}
 	t := &Touch{
@@ -2433,21 +2435,29 @@ func (fa *funcAnalysis) touchPointee(f *ssa.FieldAddr, kind facts.AccessKind, at
 		Var:      fv,
 		Kind:     kind,
 		Atomic:   atomic,
-		held:     held,
+		Element:  kind == facts.AccessWrite && isElementStore(use),
+		Pointee:  kind == facts.AccessWrite && pointee,
+		Contents: kind == facts.AccessWrite && via != nil,
+		held:     st.Snapshot(),
 		at:       use,
-		detached: detached,
 	}
-	if full {
-		t.Element = kind == facts.AccessWrite && isElementStore(use)
-		t.Pointee = kind == facts.AccessWrite && pointee
-		t.Contents = kind == facts.AccessWrite && via != nil
-		t.Base, t.BaseOK = engine.ResolveLockKey(f.X, fa.fn)
-	}
+	t.detached = fa.detached(f, via, t.held)
+	t.Base, t.BaseOK = engine.ResolveLockKey(f.X, fa.fn)
 	if fa.touches == nil {
 		fa.touches = make(map[touchKey]*Touch)
 	}
 	fa.touches[key] = t
 	fa.info.Touches = append(fa.info.Touches, t)
+}
+
+// detached reports whether an access to the field f, through the loaded value via
+// if it is not nil, uses a value from a different lock state; see Touch.detached.
+func (fa *funcAnalysis) detached(f *ssa.FieldAddr, via *ssa.UnOp, held Held) bool {
+	if len(fa.loads) == 0 {
+		return false
+	}
+	var seen map[*ssa.Phi]bool
+	return fa.stale(f.X, held, &seen) || via != nil && fa.stale(via, held, &seen)
 }
 
 // mayBeAtomicType reports whether t is a word type or sync/atomic type that

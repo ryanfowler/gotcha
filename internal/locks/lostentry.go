@@ -377,7 +377,7 @@ func storesIfMissing(result ssa.Value, at ssa.Instruction) bool {
 		if not, ok := cond.(*ssa.UnOp); ok && not.Op == token.NOT {
 			cond, holds = not.X, !holds
 		}
-		if cmp, ok := cond.(*ssa.BinOp); ok && isNilConst(cmp.Y) && (cmp.Op == token.EQL && holds || cmp.Op == token.NEQ && !holds) {
+		if cmp, ok := cond.(*ssa.BinOp); ok && engine.IsNilConst(cmp.Y) && (cmp.Op == token.EQL && holds || cmp.Op == token.NEQ && !holds) {
 			decides = decides || partOf(cmp.X, result)
 		} else if found, ok := cond.(*ssa.Extract); ok && !holds && found.Index == 1 {
 			decides = decides || partOf(found, result)

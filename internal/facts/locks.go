@@ -132,11 +132,10 @@ type ReturnAlias struct {
 // Acquires, Releases, and Uncertain. A lock that appears in none of them
 // is left as it was.
 type LockSummary struct {
-	Acquires      []LockTransition // locks held on return in every case
-	Releases      []LockTransition // locks not held on return in any case
-	Uncertain     []LockEffect     // locks whose state on return depends on the path
-	RequiredLocks []LockTransition // locks required on entry (inferred for unexported helpers)
-	FieldTouches  []FieldTouch
+	Acquires     []LockTransition // locks held on return in every case
+	Releases     []LockTransition // locks not held on return in any case
+	Uncertain    []LockEffect     // locks whose state on return depends on the path
+	FieldTouches []FieldTouch
 
 	// UnknownAcquired is true if the function may return while it holds
 	// a lock that the summary cannot name, such as locks[key].
@@ -234,7 +233,6 @@ func (s *LockSummary) String() string {
 		}
 		parts = append(parts, fmt.Sprintf("uncertain[%s]", strings.Join(items, " ")))
 	}
-	add("requires", s.RequiredLocks)
 	if s.UnknownAcquired {
 		parts = append(parts, "acquires-unknown")
 	}

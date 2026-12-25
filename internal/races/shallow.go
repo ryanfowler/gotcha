@@ -189,7 +189,7 @@ func isReference(t types.Type) bool {
 // field of the copy.
 func (cp *shallowCopy) replacesReference() bool {
 	for _, s := range cp.stores {
-		if isReference(s.Val.Type()) && !isNilConst(s.Val) {
+		if isReference(s.Val.Type()) && !engine.IsNilConst(s.Val) {
 			return true
 		}
 	}

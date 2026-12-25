@@ -118,7 +118,7 @@ func counted(n int, noun string) string {
 // variadicArgs returns the arguments for the variadic parameter of call. ok is false if their number is not known.
 func variadicArgs(call *ssa.CallCommon) (args []ssa.Value, ok bool) {
 	last := call.Args[len(call.Args)-1]
-	if isNilConst(last) {
+	if engine.IsNilConst(last) {
 		return nil, true
 	}
 	slice, ok := last.(*ssa.Slice)

@@ -112,7 +112,7 @@ func (n nilErrors) returnsNil(fn *ssa.Function) *facts.NilPointerError {
 			continue
 		}
 		next := facts.NilPointerError{}
-		if isNilConst(value) {
+		if engine.IsNilConst(value) {
 			next = onlyFor(ret)
 		}
 		if out != nil && *out != next {
@@ -285,7 +285,7 @@ func (n nilErrors) addsEachPart(v *ssa.Phi) bool {
 			return false
 		}
 		if isBuiltin(&call.Call, "append") {
-			if call.Call.Args[0] != v || isNilConst(call.Call.Args[1]) {
+			if call.Call.Args[0] != v || engine.IsNilConst(call.Call.Args[1]) {
 				return false
 			}
 		} else if n.calls(call) {
@@ -384,7 +384,7 @@ func examinedBy(branch *ssa.If, holds bool, v ssa.Value) bool {
 	}
 	operands := []ssa.Value{branch.Cond}
 	if compare, ok := branch.Cond.(*ssa.BinOp); ok {
-		if (compare.X == v && isNilConst(compare.Y) || compare.Y == v && isNilConst(compare.X)) && holds == (compare.Op == token.EQL) {
+		if (compare.X == v && engine.IsNilConst(compare.Y) || compare.Y == v && engine.IsNilConst(compare.X)) && holds == (compare.Op == token.EQL) {
 			return false // v is nil
 		}
 		operands = []ssa.Value{compare.X, compare.Y}
@@ -470,7 +470,7 @@ func followsFailure(at ssa.Instruction) bool {
 	found := false
 	engine.Conditions(at, func(branch *ssa.If, holds bool) {
 		compare, ok := branch.Cond.(*ssa.BinOp)
-		found = found || ok && isError(compare.X.Type()) && isNilConst(compare.Y) && holds == (compare.Op == token.NEQ)
+		found = found || ok && isError(compare.X.Type()) && engine.IsNilConst(compare.Y) && holds == (compare.Op == token.NEQ)
 	})
 	return found
 }
@@ -487,7 +487,7 @@ func comparedWithNil(fn *ssa.Function, err ssa.Value, seen map[ssa.Value]bool) s
 		case *ssa.Return:
 			return x
 		case *ssa.BinOp:
-			if (x.Op == token.EQL || x.Op == token.NEQ) && (isNilConst(x.X) || isNilConst(x.Y)) {
+			if (x.Op == token.EQL || x.Op == token.NEQ) && (engine.IsNilConst(x.X) || engine.IsNilConst(x.Y)) {
 				return x
 			}
 		case *ssa.Phi:

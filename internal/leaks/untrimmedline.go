@@ -119,7 +119,7 @@ func usedAfterFailure(read *ssa.Call, use ssa.Instruction) bool {
 	failed := false
 	engine.Conditions(use, func(branch *ssa.If, holds bool) {
 		compare, ok := branch.Cond.(*ssa.BinOp)
-		failed = failed || ok && isNilConst(compare.Y) && isErrorOf(compare.X, read) && (compare.Op == token.NEQ && holds || compare.Op == token.EQL && !holds)
+		failed = failed || ok && engine.IsNilConst(compare.Y) && isErrorOf(compare.X, read) && (compare.Op == token.NEQ && holds || compare.Op == token.EQL && !holds)
 	})
 	if failed {
 		return true

@@ -56,7 +56,7 @@ func staleCheck(b *ssa.BasicBlock) (failed *ssa.BasicBlock, first *ssa.If) {
 		if !ok || !f.isNilCheck() || f.holds || !isError(f.x.Type()) || len(succ.Preds) != 1 {
 			continue
 		}
-		if isNilConst(f.x) {
+		if engine.IsNilConst(f.x) {
 			return succ, nil
 		}
 		if first := nilSince(f.x, b); first != nil {

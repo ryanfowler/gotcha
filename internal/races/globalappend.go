@@ -111,7 +111,7 @@ const maxAppendDepth = 2
 func appendedSlices(call *ssa.Call, depth int) (out []ssa.Value) {
 	common := &call.Call
 	if isAppend(call) {
-		if len(common.Args) == 2 && !isNilConst(common.Args[1]) {
+		if len(common.Args) == 2 && !engine.IsNilConst(common.Args[1]) {
 			out = append(out, common.Args[0])
 		}
 		return out
@@ -216,7 +216,7 @@ func assigns(instr ssa.Instruction, global *ssa.Global, depth int) bool {
 // canHoldLock reports whether the function or its callers can hold a lock at the
 // memory access instr.
 func (c *checker) canHoldLock(instr ssa.Instruction) bool {
-	fi := c.locks[instr.Parent()]
+	fi := c.infos[instr.Parent()]
 	if fi == nil {
 		return true
 	}

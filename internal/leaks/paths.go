@@ -45,7 +45,7 @@ func factOf(cond ssa.Value, holds bool) (fact, bool) {
 		cond, holds = not.X, !holds
 	}
 	if cmp, ok := cond.(*ssa.BinOp); ok && !isFloat(cmp.X.Type()) && !isFloat(cmp.Y.Type()) {
-		if (isNilConst(cmp.X) || isConstString(cmp.X, true)) && (cmp.Op == token.EQL || cmp.Op == token.NEQ) {
+		if (engine.IsNilConst(cmp.X) || isConstString(cmp.X, true)) && (cmp.Op == token.EQL || cmp.Op == token.NEQ) {
 			return fact{token.EQL, cmp.Y, cmp.X, holds == (cmp.Op == token.EQL)}, true
 		}
 		switch cmp.Op {
@@ -90,24 +90,19 @@ func (f fact) sameQuestion(g fact) bool {
 
 // isNilCheck reports whether f is about the comparison "x == nil".
 func (f fact) isNilCheck() bool {
-	return f.op == token.EQL && isNilConst(f.y)
+	return f.op == token.EQL && engine.IsNilConst(f.y)
 }
 
 // isZeroCheck reports whether f is about the comparison of x with nil or with the
 // empty string.
 func (f fact) isZeroCheck() bool {
-	return f.op == token.EQL && (isNilConst(f.y) || isConstString(f.y, true))
+	return f.op == token.EQL && (engine.IsNilConst(f.y) || isConstString(f.y, true))
 }
 
 // isConstString reports whether v is a constant string that is empty, or that is not.
 func isConstString(v ssa.Value, empty bool) bool {
 	k, ok := v.(*ssa.Const)
 	return ok && k.Value != nil && k.Value.Kind() == constant.String && (constant.StringVal(k.Value) == "") == empty
-}
-
-func isNilConst(v ssa.Value) bool {
-	k, ok := v.(*ssa.Const)
-	return ok && k.IsNil()
 }
 
 // truthOf returns the fact that is true if v is true, nil, or the empty string. It
@@ -306,7 +301,7 @@ func lastIsNil(fn *ssa.Function) bool {
 	returns := false
 	for _, b := range fn.Blocks {
 		if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok {
-			if len(ret.Results) == 0 || !isNilConst(ret.Results[len(ret.Results)-1]) {
+			if len(ret.Results) == 0 || !engine.IsNilConst(ret.Results[len(ret.Results)-1]) {
 				return false
 			}
 			returns = true
@@ -500,7 +495,7 @@ func declaredWithValue(global *ssa.Global) bool {
 	return slices.ContainsFunc(global.Pkg.Func("init").Blocks, func(b *ssa.BasicBlock) bool {
 		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
 			store, ok := instr.(*ssa.Store)
-			return ok && store.Addr == global && !isNilConst(store.Val)
+			return ok && store.Addr == global && !engine.IsNilConst(store.Val)
 		})
 	})
 }

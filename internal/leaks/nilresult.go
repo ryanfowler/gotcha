@@ -125,7 +125,7 @@ func (n nilResults) nilReturn(fn *ssa.Function) token.Pos {
 			continue
 		}
 		value, err := engine.ReturnedValue(ret, 0), engine.ReturnedValue(ret, len(ret.Results)-1)
-		if isNilConst(value) && isNilConst(err) {
+		if engine.IsNilConst(value) && engine.IsNilConst(err) {
 			if !found.IsValid() && !knownToCaller(ret) && !callsArgument(ret) && !neverRuns(ret) {
 				found = ret.Pos()
 			}
@@ -402,7 +402,7 @@ func decidedNilCheck(from, to *ssa.BasicBlock) *ssa.BasicBlock {
 		return nil
 	}
 	value := phi.Edges[slices.Index(to.Preds, from)]
-	isNil := isNilConst(value)
+	isNil := engine.IsNilConst(value)
 	if !isNil && !isDefinitelyNonNil(value) && errorGlobal(value) == nil && !isNewError(value) {
 		return nil
 	}

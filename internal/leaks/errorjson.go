@@ -154,7 +154,7 @@ func (c *checker) losesMessage(call *ssa.Call, err ssa.Value) bool {
 	engine.Conditions(call, func(branch *ssa.If, holds bool) {
 		compare, ok := branch.Cond.(*ssa.BinOp)
 		if ok && (compare.Op == token.NEQ) == holds && (compare.Op == token.NEQ || compare.Op == token.EQL) {
-			isFailure = isFailure || sameError(engine.Origin(compare.X), engine.Origin(err)) && isNilConst(compare.Y) || sameError(engine.Origin(compare.Y), engine.Origin(err)) && isNilConst(compare.X)
+			isFailure = isFailure || sameError(engine.Origin(compare.X), engine.Origin(err)) && engine.IsNilConst(compare.Y) || sameError(engine.Origin(compare.Y), engine.Origin(err)) && engine.IsNilConst(compare.X)
 		}
 	})
 	if !isFailure {

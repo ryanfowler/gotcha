@@ -173,7 +173,7 @@ func returnsCaptured(v ssa.Value) bool {
 func (c *checker) checkPoolDirectUses(fn *ssa.Function, directPuts []poolPutSite, wrappers map[*ssa.Function]int) {
 	retSlots := collectReturnSlots(fn)
 	for _, p := range directPuts {
-		if unreachableBlock(p.instr.Block()) {
+		if engine.Excluded(p.instr.Block()) {
 			continue
 		}
 		aliases := collectPoolAliases(fn, p.val)
@@ -182,7 +182,7 @@ func (c *checker) checkPoolDirectUses(fn *ssa.Function, directPuts []poolPutSite
 			if reportedForPut {
 				break
 			}
-			if b == fn.Recover || (b != fn.Blocks[0] && len(b.Preds) == 0) || unreachableBlock(b) {
+			if b == fn.Recover || (b != fn.Blocks[0] && len(b.Preds) == 0) || engine.Excluded(b) {
 				continue
 			}
 			for _, instr := range b.Instrs {
@@ -244,7 +244,7 @@ func (c *checker) checkPoolDirectUses(fn *ssa.Function, directPuts []poolPutSite
 // the final Return.
 func (c *checker) checkPoolDeferReturns(fn *ssa.Function, deferPuts []poolPutSite) {
 	for _, d := range deferPuts {
-		if unreachableBlock(d.instr.Block()) {
+		if engine.Excluded(d.instr.Block()) {
 			continue
 		}
 		retAliases := collectPoolAliases(fn, d.val)
@@ -269,7 +269,7 @@ func (c *checker) checkPoolDeferReturns(fn *ssa.Function, deferPuts []poolPutSit
 				evidence)
 		}
 		for _, b := range fn.Blocks {
-			if b == fn.Recover || (b != fn.Blocks[0] && len(b.Preds) == 0) || unreachableBlock(b) {
+			if b == fn.Recover || (b != fn.Blocks[0] && len(b.Preds) == 0) || engine.Excluded(b) {
 				continue
 			}
 			for _, instr := range b.Instrs {
@@ -297,7 +297,7 @@ func (c *checker) checkPoolDeferReturns(fn *ssa.Function, deferPuts []poolPutSit
 					}
 					for _, r := range *alloc.Referrers() {
 						st, ok := r.(*ssa.Store)
-						if !ok || st.Addr != alloc || unreachableBlock(st.Block()) {
+						if !ok || st.Addr != alloc || engine.Excluded(st.Block()) {
 							continue
 						}
 						if !engine.Dominates(d.instr, st) || c.precededByNoReturn(st) {
@@ -372,7 +372,7 @@ func storeReachesReturn(st *ssa.Store, alloc *ssa.Alloc, ret *ssa.Return) bool {
 func (c *checker) checkPoolDoublePuts(fn *ssa.Function, directPuts, deferPuts []poolPutSite) {
 	var runDefers []*ssa.RunDefers
 	for _, b := range fn.Blocks {
-		if b == fn.Recover || (b != fn.Blocks[0] && len(b.Preds) == 0) || unreachableBlock(b) {
+		if b == fn.Recover || (b != fn.Blocks[0] && len(b.Preds) == 0) || engine.Excluded(b) {
 			continue
 		}
 		for _, instr := range b.Instrs {
@@ -383,11 +383,11 @@ func (c *checker) checkPoolDoublePuts(fn *ssa.Function, directPuts, deferPuts []
 	}
 	reportedDefer := make(map[ssa.Instruction]bool)
 	for i, d2 := range deferPuts {
-		if unreachableBlock(d2.instr.Block()) {
+		if engine.Excluded(d2.instr.Block()) {
 			continue
 		}
 		for j, d1 := range deferPuts {
-			if j == i || d1.val != d2.val || unreachableBlock(d1.instr.Block()) {
+			if j == i || d1.val != d2.val || engine.Excluded(d1.instr.Block()) {
 				continue
 			}
 			if !engine.Dominates(d1.instr, d2.instr) || c.precededByNoReturn(d2.instr) {
@@ -411,11 +411,11 @@ func (c *checker) checkPoolDoublePuts(fn *ssa.Function, directPuts, deferPuts []
 		}
 	}
 	for _, p := range directPuts {
-		if unreachableBlock(p.instr.Block()) {
+		if engine.Excluded(p.instr.Block()) {
 			continue
 		}
 		for _, d := range deferPuts {
-			if reportedDefer[d.instr] || p.val != d.val || unreachableBlock(d.instr.Block()) {
+			if reportedDefer[d.instr] || p.val != d.val || engine.Excluded(d.instr.Block()) {
 				continue
 			}
 			var exitPos token.Pos
@@ -502,7 +502,7 @@ func (c *checker) findPoolPutWrappers() map[*ssa.Function]int {
 			param := cand.fn.Params[cand.paramIdx]
 			var putCalls []*ssa.Call
 			for _, b := range cand.fn.Blocks {
-				if b == cand.fn.Recover || (b != cand.fn.Blocks[0] && len(b.Preds) == 0) || unreachableBlock(b) {
+				if b == cand.fn.Recover || (b != cand.fn.Blocks[0] && len(b.Preds) == 0) || engine.Excluded(b) {
 					continue
 				}
 				for _, instr := range b.Instrs {
@@ -526,7 +526,7 @@ func (c *checker) findPoolPutWrappers() map[*ssa.Function]int {
 				uncond := true
 				hasDominatedReturn := false
 				for _, b := range cand.fn.Blocks {
-					if b == cand.fn.Recover || (b != cand.fn.Blocks[0] && len(b.Preds) == 0) || unreachableBlock(b) {
+					if b == cand.fn.Recover || (b != cand.fn.Blocks[0] && len(b.Preds) == 0) || engine.Excluded(b) {
 						continue
 					}
 					for _, instr := range b.Instrs {
@@ -567,8 +567,8 @@ func dominatedByNilParam(ret *ssa.Return, param *ssa.Parameter) bool {
 			return
 		}
 		if (cmp.Op == token.EQL && holds) || (cmp.Op == token.NEQ && !holds) {
-			if isNilConst(cmp.X) && unwrapMakeInterface(cmp.Y) == param ||
-				isNilConst(cmp.Y) && unwrapMakeInterface(cmp.X) == param {
+			if engine.IsNilConst(cmp.X) && unwrapMakeInterface(cmp.Y) == param ||
+				engine.IsNilConst(cmp.Y) && unwrapMakeInterface(cmp.X) == param {
 				isNil = true
 			}
 		}
@@ -705,7 +705,7 @@ func (c *checker) deferClosurePoolPutRoots(fn *ssa.Function, d *ssa.Defer, wrapp
 	var rets []*ssa.Return
 	var puts []*ssa.Call
 	for _, b := range clFn.Blocks {
-		if b == clFn.Recover || (b != clFn.Blocks[0] && len(b.Preds) == 0) || unreachableBlock(b) {
+		if b == clFn.Recover || (b != clFn.Blocks[0] && len(b.Preds) == 0) || engine.Excluded(b) {
 			continue
 		}
 		for _, instr := range b.Instrs {
@@ -941,7 +941,7 @@ func reusesBacking(v ssa.Value, isArg func(ssa.Value) bool, seen map[ssa.Value]b
 func collectReturnSlots(fn *ssa.Function) map[*ssa.Alloc][]*ssa.Return {
 	var slots map[*ssa.Alloc][]*ssa.Return
 	for _, b := range fn.Blocks {
-		if b == fn.Recover || (b != fn.Blocks[0] && len(b.Preds) == 0) || unreachableBlock(b) {
+		if b == fn.Recover || (b != fn.Blocks[0] && len(b.Preds) == 0) || engine.Excluded(b) {
 			continue
 		}
 		for _, instr := range b.Instrs {
@@ -1226,7 +1226,7 @@ func (c *checker) checkPoolAsyncConsumers(fn *ssa.Function, directPuts, deferPut
 
 	reported := make(map[token.Pos]bool)
 	for _, p := range allPuts {
-		if p.fieldDetached || unreachableBlock(p.instr.Block()) {
+		if p.fieldDetached || engine.Excluded(p.instr.Block()) {
 			continue
 		}
 		aliases := collectPoolAliases(fn, p.val)
@@ -1315,7 +1315,7 @@ func (c *checker) checkPoolAsyncConsumers(fn *ssa.Function, directPuts, deferPut
 
 		var handoffs []asyncHandoff
 		for _, b := range fn.Blocks {
-			if b == fn.Recover || unreachableBlock(b) {
+			if b == fn.Recover || engine.Excluded(b) {
 				continue
 			}
 			for _, instr := range b.Instrs {
@@ -1363,7 +1363,7 @@ func (c *checker) checkPoolAsyncConsumers(fn *ssa.Function, directPuts, deferPut
 				rootInstr, _ := p.val.(ssa.Instruction)
 				deferBefore := engine.Dominates(p.instr, h.instr) || engine.MayPrecede(p.instr, h.instr, rootInstr)
 				for _, b := range fn.Blocks {
-					if b == fn.Recover || unreachableBlock(b) || len(b.Instrs) == 0 {
+					if b == fn.Recover || engine.Excluded(b) || len(b.Instrs) == 0 {
 						continue
 					}
 					ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)

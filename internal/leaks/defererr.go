@@ -124,7 +124,7 @@ func lostStore(variable *ssa.Alloc, fv *ssa.FreeVar, again bool) *ssa.Store {
 		return nil
 	}
 	i := slices.IndexFunc(stores, func(store *ssa.Store) bool {
-		if isNilConst(store.Val) || extends(store.Val, fv) && returns(variable) || store.Block() == store.Parent().Blocks[0] && len(loads) == 0 {
+		if engine.IsNilConst(store.Val) || extends(store.Val, fv) && returns(variable) || store.Block() == store.Parent().Blocks[0] && len(loads) == 0 {
 			return false
 		}
 		return !slices.ContainsFunc(loads, func(load ssa.Instruction) bool { return engine.Reaches(store, load, never, nil) })

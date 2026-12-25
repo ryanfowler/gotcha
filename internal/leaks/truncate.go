@@ -420,7 +420,7 @@ func failsIfExists(call *ssa.Call) bool {
 				return false
 			}
 			last := engine.ReturnedValue(ret, len(ret.Results)-1)
-			return isError(last.Type()) && !isNilConst(last) && last != err
+			return isError(last.Type()) && !engine.IsNilConst(last) && last != err
 		})
 	}
 	return false

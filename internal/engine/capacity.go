@@ -28,7 +28,7 @@ func GivesSpareCapacity(store *ssa.Store) bool {
 			if !ok || b.Name() != "append" {
 				return false
 			}
-			if len(x.Call.Args) < 2 || isNilConst(x.Call.Args[1]) {
+			if len(x.Call.Args) < 2 || IsNilConst(x.Call.Args[1]) {
 				return spare(x.Call.Args[0]) // append without elements
 			}
 			return !fitsExactly(x, store.Addr)
@@ -101,11 +101,6 @@ func sameVariable(a, b ssa.Value) bool {
 		return a == b
 	}
 	return x.Field == y.Field && sameLoad(x.X, y.X)
-}
-
-func isNilConst(v ssa.Value) bool {
-	c, ok := v.(*ssa.Const)
-	return ok && c.IsNil()
 }
 
 func sameConst(x, y ssa.Value) bool {

@@ -101,7 +101,7 @@ func (r *runner) opens(fn *ssa.Function, f *fieldStats, depth int) bool {
 func storesNil(addr *ssa.FieldAddr) bool {
 	return !slices.ContainsFunc(*addr.Referrers(), func(ref ssa.Instruction) bool {
 		store, ok := ref.(*ssa.Store)
-		return ok && !isNilConst(store.Val)
+		return ok && !engine.IsNilConst(store.Val)
 	})
 }
 

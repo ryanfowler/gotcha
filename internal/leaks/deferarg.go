@@ -124,7 +124,7 @@ func unboxed(v ssa.Value) ssa.Value {
 // isNilAt reports whether the error v is always nil at instr: the code did not assign it yet, or examined
 // it before.
 func isNilAt(v ssa.Value, instr ssa.Instruction) bool {
-	if isNilConst(v) || nilSince(v, instr.Block()) != nil {
+	if engine.IsNilConst(v) || nilSince(v, instr.Block()) != nil {
 		return true
 	}
 	load, ok := v.(*ssa.UnOp)

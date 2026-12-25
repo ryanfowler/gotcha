@@ -149,7 +149,7 @@ func foundResult(fn *ssa.Function) int {
 				return false
 			}
 			holds, known := boolConstVal(engine.ReturnedValue(ret, i))
-			return !known || holds == isNilConst(engine.ReturnedValue(ret, 0))
+			return !known || holds == engine.IsNilConst(engine.ReturnedValue(ret, 0))
 		}) {
 			return i
 		}

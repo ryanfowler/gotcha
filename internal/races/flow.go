@@ -492,7 +492,7 @@ func abandonsWait(ret *ssa.Return) bool {
 			inSelect = true
 		}
 		if !errNonNil {
-			if cond, ok := g.cond.(*ssa.BinOp); ok && cond.X == err && isNilConst(cond.Y) &&
+			if cond, ok := g.cond.(*ssa.BinOp); ok && cond.X == err && engine.IsNilConst(cond.Y) &&
 				(cond.Op == token.NEQ && g.holds || cond.Op == token.EQL && !g.holds) {
 				errNonNil = true
 			}
@@ -517,11 +517,6 @@ func returned(ret *ssa.Return, i int) ssa.Value {
 		}
 	}
 	return load
-}
-
-func isNilConst(v ssa.Value) bool {
-	k, ok := v.(*ssa.Const)
-	return ok && k.Value == nil
 }
 
 // makesError reports whether a call always returns an error: errors.New,

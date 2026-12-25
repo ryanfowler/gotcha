@@ -198,7 +198,7 @@ func corsField(store *ssa.Store) corsSetting {
 		kind = corsCredentials
 	case name == "AllowAllOrigins" && on, hasWildcard(store.Val) && (name == "AllowOrigins" || name == "AllowedOrigins"):
 		kind = corsWildcard
-	case name == "AllowCredentials", strings.Contains(name, "Origin") && !isNilConst(store.Val):
+	case name == "AllowCredentials", strings.Contains(name, "Origin") && !engine.IsNilConst(store.Val):
 		kind = corsOther
 	}
 	return corsSetting{store, engine.Origin(addr.X), kind}

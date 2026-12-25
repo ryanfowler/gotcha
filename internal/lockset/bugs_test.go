@@ -105,7 +105,7 @@ func findExportedSummary(t *testing.T, objFacts map[*types.Func]facts.LockSummar
 	return facts.LockSummary{}
 }
 
-// Bug 1: FactsOnlyAnalyzer and SummaryOnlyAnalyzer must export ReturnedAliases
+// Bug 1: AccessAnalyzer and SummaryAnalyzer must export ReturnedAliases
 // with GuardLock and Mutated: true for protected-field getters, matching Analyzer.
 func TestReturnAliasExportedInDependencyModes(t *testing.T) {
 	const src = `package store
@@ -143,8 +143,8 @@ func (s *Store) Get() map[string]int {
 		analyzer *analysis.Analyzer
 	}{
 		{"Full", Analyzer},
-		{"FactsOnly", FactsOnlyAnalyzer},
-		{"SummaryOnly", SummaryOnlyAnalyzer},
+		{"FactsOnly", AccessAnalyzer},
+		{"SummaryOnly", SummaryAnalyzer},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, objFacts, _ := runPassOnSource(t, "example.com/store", src, tc.analyzer)
@@ -159,7 +159,7 @@ func (s *Store) Get() map[string]int {
 	}
 }
 
-// Bug 1 (extra): FactsOnlyAnalyzer also propagates entry locks to unexported
+// Bug 1 (extra): AccessAnalyzer also propagates entry locks to unexported
 // mutation helpers and must not misattribute entry locks as local getter guards.
 func TestReturnAliasHelperInFactsOnly(t *testing.T) {
 	const src = `package store
@@ -202,7 +202,7 @@ func (s *Store) Get() map[string]int {
 		analyzer *analysis.Analyzer
 	}{
 		{"Full", Analyzer},
-		{"FactsOnly", FactsOnlyAnalyzer},
+		{"FactsOnly", AccessAnalyzer},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, objFacts, _ := runPassOnSource(t, "example.com/store", src, tc.analyzer)
@@ -260,8 +260,8 @@ func (s *Store) Caller() map[string]int {
 		analyzer *analysis.Analyzer
 	}{
 		{"Full", Analyzer},
-		{"FactsOnly", FactsOnlyAnalyzer},
-		{"SummaryOnly", SummaryOnlyAnalyzer},
+		{"FactsOnly", AccessAnalyzer},
+		{"SummaryOnly", SummaryAnalyzer},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, objFacts, _ := runPassOnSource(t, "example.com/store", src, tc.analyzer)
@@ -504,7 +504,7 @@ func (s *Store) Drain() map[string]int {
 	return out
 }
 `
-	_, objFacts, _ := runPassOnSource(t, "example.com/store/v2", src, FactsOnlyAnalyzer)
+	_, objFacts, _ := runPassOnSource(t, "example.com/store/v2", src, AccessAnalyzer)
 
 	getSum := findExportedSummary(t, objFacts, "Get")
 	if len(getSum.ReturnedAliases) != 1 {

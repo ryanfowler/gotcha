@@ -264,7 +264,7 @@ func appendsTo(body *ast.BlockStmt, name string) bool {
 // hasNoElements reports whether list is always nil or has the length 0.
 func hasNoElements(list ssa.Value) bool {
 	list = engine.Origin(list)
-	if isNilConst(list) {
+	if engine.IsNilConst(list) {
 		return true
 	}
 	if literal, ok := list.(*ssa.Slice); ok && literal.High == nil {

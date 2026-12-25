@@ -63,11 +63,11 @@ func failedBind(at ssa.Instruction, context ssa.Value) (bind *ssa.Call) {
 			return
 		}
 		err, other := compare.X, compare.Y
-		if isNilConst(err) {
+		if engine.IsNilConst(err) {
 			err, other = other, err
 		}
 		call, ok := engine.Origin(err).(*ssa.Call)
-		if !ok || !isNilConst(other) {
+		if !ok || !engine.IsNilConst(other) {
 			return
 		}
 		callee := calleeOf(&call.Call)

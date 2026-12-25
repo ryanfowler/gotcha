@@ -78,8 +78,7 @@ func exportable(pass *analysis.Pass, fn *types.Func) bool {
 //
 // If one lock appears with two modes, the list keeps the mode that is safe
 // for the reader. A list of held locks keeps the weaker mode: the reader
-// may rely only on what holds in every case. RequiredLocks keeps the
-// stronger mode: a caller must satisfy every requirement.
+// may rely only on what holds in every case.
 func (s *LockSummary) Normalize() {
 	s.Acquires = normalizeTransitions(s.Acquires, weakest)
 	s.Releases = normalizeTransitions(s.Releases, weakest)
@@ -90,7 +89,6 @@ func (s *LockSummary) Normalize() {
 	if len(s.Uncertain) == 0 {
 		s.Uncertain = nil
 	}
-	s.RequiredLocks = normalizeTransitions(s.RequiredLocks, strongest)
 	s.WrapperLocks = normalizeTransitions(s.WrapperLocks, weakest)
 	if !s.IsLockWrapper {
 		s.WrapperParam, s.WrapperLocks = 0, nil
@@ -137,7 +135,7 @@ func compareReturnAliases(a, b ReturnAlias) int {
 // IsZero reports whether the summary carries no information.
 func (s *LockSummary) IsZero() bool {
 	return len(s.Acquires) == 0 && len(s.Releases) == 0 && len(s.Uncertain) == 0 &&
-		len(s.RequiredLocks) == 0 && len(s.FieldTouches) == 0 &&
+		len(s.FieldTouches) == 0 &&
 		len(s.ReturnedAliases) == 0 &&
 		!s.UnknownAcquired && !s.UnknownReleased &&
 		!s.IsLockWrapper && !s.ReturnsFresh && !s.MaybeFresh && !s.MutatesRecv && !s.MutatesChanOrWhole && !s.Opaque

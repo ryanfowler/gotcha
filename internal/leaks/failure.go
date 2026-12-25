@@ -65,10 +65,10 @@ func (f failures) givesNil(pass *analysis.Pass, fn *ssa.Function) bool {
 			return false
 		}
 		value, err := engine.ReturnedValue(ret, 0), engine.ReturnedValue(ret, len(ret.Results)-1)
-		if isNilConst(err) {
+		if engine.IsNilConst(err) {
 			continue
 		}
-		if !isNilConst(value) && !f.givesBoth(pass, value, err) {
+		if !engine.IsNilConst(value) && !f.givesBoth(pass, value, err) {
 			return false
 		}
 		fails = true

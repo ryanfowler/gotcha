@@ -308,7 +308,7 @@ func failedEdges(err ssa.Value) []edge {
 			}
 			switch callee := call.Call.StaticCallee(); callee.RelString(nil) {
 			case "errors.Is":
-				if !isNilConst(call.Call.Args[1]) {
+				if !engine.IsNilConst(call.Call.Args[1]) {
 					edges = append(edges, boolEdges(call, true)...)
 				}
 			case "errors.As":

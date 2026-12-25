@@ -255,7 +255,7 @@ func Use() int {
 
 			runFacts := func(forceFull bool) *Result {
 				pass := &analysis.Pass{
-					Analyzer:         FactsOnlyAnalyzer,
+					Analyzer:         AccessAnalyzer,
 					Fset:             fset,
 					Files:            []*ast.File{file},
 					Pkg:              pkg,
@@ -266,32 +266,9 @@ func Use() int {
 					ImportObjectFact: func(types.Object, analysis.Fact) bool { return false },
 					ExportObjectFact: func(types.Object, analysis.Fact) {},
 				}
-				if !forceFull {
-					res, err := run(pass, modeFactsWithTouches)
-					if err != nil {
-						t.Fatal(err)
-					}
-					return res.(*Result)
-				}
-				a := &pkgAnalysis{
-					pass:     pass,
-					prog:     results[engine.Analyzer].(*engine.Program),
-					mode:     modeFactsWithTouches,
-					hasLocks: true,
-					infos:    make(map[*ssa.Function]*FuncInfo),
-					dynamic:  make(map[TypeKey]bool),
-				}
-				for _, fn := range a.prog.Funcs {
-					a.info(fn)
-				}
-				res := &Result{Package: a.prog.SSA.Pkg, DynamicLockTypes: a.dynamic}
-				for _, fn := range a.prog.Funcs {
-					if fi := a.infos[fn]; fi != nil {
-						res.Funcs = append(res.Funcs, fi)
-					}
-				}
-				a.resolveEntries(res.Funcs, false)
-				return res
+				a := newPkgAnalysis(pass, modeAccesses)
+				a.hasLocks = a.hasLocks || forceFull
+				return a.run()
 			}
 
 			fast := runFacts(false)

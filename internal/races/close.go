@@ -2,7 +2,6 @@ package races
 
 import (
 	"fmt"
-	"go/constant"
 	"go/token"
 	"go/types"
 	"strings"
@@ -102,7 +101,7 @@ func (c *checker) checkChannelClose() {
 		var runDefers []*ssa.RunDefers
 		if len(deferCloses) > 0 || len(deferSends) > 0 {
 			for _, b := range fn.Blocks {
-				if b == fn.Recover || (b != fn.Blocks[0] && len(b.Preds) == 0) || unreachableBlock(b) {
+				if b == fn.Recover || (b != fn.Blocks[0] && len(b.Preds) == 0) || engine.Excluded(b) {
 					continue
 				}
 				for _, instr := range b.Instrs {
@@ -116,11 +115,11 @@ func (c *checker) checkChannelClose() {
 		// send-after-close: direct close(ch) dominating a send on the same channel.
 		if checkSAC && len(directCloses) > 0 && len(sends) > 0 {
 			for _, s := range sends {
-				if unreachableBlock(s.instr.Block()) {
+				if engine.Excluded(s.instr.Block()) {
 					continue
 				}
 				for _, c1 := range directCloses {
-					if unreachableBlock(c1.instr.Block()) || !engine.Dominates(c1.instr, s.instr) {
+					if engine.Excluded(c1.instr.Block()) || !engine.Dominates(c1.instr, s.instr) {
 						continue
 					}
 					loc, ok := c.sameCloseChannel(c1.ch, s.ch)
@@ -146,12 +145,12 @@ func (c *checker) checkChannelClose() {
 		if checkSAC && len(deferSends) > 0 {
 			noStop := func(ssa.Instruction) bool { return false }
 			for _, ds := range deferSends {
-				if unreachableBlock(ds.instr.Block()) || deferStoppedByLaterExit(ds.instr, deferSkips, runDefers) {
+				if engine.Excluded(ds.instr.Block()) || deferStoppedByLaterExit(ds.instr, deferSkips, runDefers) {
 					continue
 				}
 				reported := false
 				for _, c1 := range directCloses {
-					if unreachableBlock(c1.instr.Block()) || c1.maySkipOnPanic {
+					if engine.Excluded(c1.instr.Block()) || c1.maySkipOnPanic {
 						continue
 					}
 					loc, ok := c.sameCloseChannel(c1.ch, ds.ch)
@@ -201,7 +200,7 @@ func (c *checker) checkChannelClose() {
 				// LIFO defer order: ds registered before dc => dc (close) runs first,
 				// then ds (send) runs on the closed channel.
 				for _, dc := range deferCloses {
-					if dc.instr == ds.instr || unreachableBlock(dc.instr.Block()) || !engine.Dominates(ds.instr, dc.instr) {
+					if dc.instr == ds.instr || engine.Excluded(dc.instr.Block()) || !engine.Dominates(ds.instr, dc.instr) {
 						continue
 					}
 					loc, ok := c.sameCloseChannel(dc.ch, ds.ch)
@@ -239,11 +238,11 @@ func (c *checker) checkChannelClose() {
 
 		// Case 1: direct close followed by a second direct close dominated by it.
 		for _, c2 := range directCloses {
-			if unreachableBlock(c2.instr.Block()) {
+			if engine.Excluded(c2.instr.Block()) {
 				continue
 			}
 			for _, c1 := range directCloses {
-				if c1.instr == c2.instr || unreachableBlock(c1.instr.Block()) {
+				if c1.instr == c2.instr || engine.Excluded(c1.instr.Block()) {
 					continue
 				}
 				if !engine.Dominates(c1.instr, c2.instr) {
@@ -273,11 +272,11 @@ func (c *checker) checkChannelClose() {
 		// or d1 dominating d2 where d2 can reach a defer-running exit.
 		reportedDefer := make(map[int]bool)
 		for i, d2 := range deferCloses {
-			if unreachableBlock(d2.instr.Block()) || deferStoppedByLaterExit(d2.instr, deferSkips, runDefers) {
+			if engine.Excluded(d2.instr.Block()) || deferStoppedByLaterExit(d2.instr, deferSkips, runDefers) {
 				continue
 			}
 			for j, d1 := range deferCloses {
-				if j == i || unreachableBlock(d1.instr.Block()) || deferStoppedByLaterExit(d1.instr, deferSkips, runDefers) || !engine.Dominates(d1.instr, d2.instr) {
+				if j == i || engine.Excluded(d1.instr.Block()) || deferStoppedByLaterExit(d1.instr, deferSkips, runDefers) || !engine.Dominates(d1.instr, d2.instr) {
 					continue
 				}
 				loc, ok := c.sameCloseChannel(d1.ch, d2.ch)
@@ -305,11 +304,11 @@ func (c *checker) checkChannelClose() {
 		// runs deferred calls (normal return, panic, t.Fatal/Skip, or runtime.Goexit).
 		// Anchor once at the direct close (the line to remove or ignore).
 		for _, c1 := range directCloses {
-			if unreachableBlock(c1.instr.Block()) {
+			if engine.Excluded(c1.instr.Block()) {
 				continue
 			}
 			for di, d := range deferCloses {
-				if reportedDefer[di] || unreachableBlock(d.instr.Block()) || deferStoppedByLaterExit(d.instr, deferSkips, runDefers) {
+				if reportedDefer[di] || engine.Excluded(d.instr.Block()) || deferStoppedByLaterExit(d.instr, deferSkips, runDefers) {
 					continue
 				}
 				loc, ok := c.sameCloseChannel(c1.ch, d.ch)
@@ -437,7 +436,7 @@ func (c *checker) unconditionalChansInCallee(callee *ssa.Function, bindings, arg
 	var panicExits []ssa.Instruction
 	var allExits []ssa.Instruction
 	for _, b := range callee.Blocks {
-		if b == callee.Recover || (b != callee.Blocks[0] && len(b.Preds) == 0) || unreachableBlock(b) {
+		if b == callee.Recover || (b != callee.Blocks[0] && len(b.Preds) == 0) || engine.Excluded(b) {
 			continue
 		}
 		for _, instr := range b.Instrs {
@@ -563,7 +562,7 @@ func (c *checker) deferSkipsLaterDefers(d *ssa.Defer) bool {
 		return false
 	}
 	for _, b := range clFn.Blocks {
-		if unreachableBlock(b) {
+		if engine.Excluded(b) {
 			continue
 		}
 		for _, instr := range b.Instrs {
@@ -584,7 +583,7 @@ func deferStoppedByLaterExit(target ssa.Instruction, deferSkips []*ssa.Defer, ru
 	}
 	noStop := func(ssa.Instruction) bool { return false }
 	for _, skip := range deferSkips {
-		if skip == target || unreachableBlock(skip.Block()) || !engine.Dominates(target, skip) {
+		if skip == target || engine.Excluded(skip.Block()) || !engine.Dominates(target, skip) {
 			continue
 		}
 		blocksAll := true
@@ -741,7 +740,7 @@ func canReachDeferRun(src ssa.Instruction) (token.Pos, bool) {
 	seen := make([]bool, len(fn.Blocks))
 	work := make([]*ssa.BasicBlock, 0, len(srcBlock.Succs))
 	for _, succ := range srcBlock.Succs {
-		if !seen[succ.Index] && !unreachableBlock(succ) {
+		if !seen[succ.Index] && !engine.Excluded(succ) {
 			seen[succ.Index] = true
 			work = append(work, succ)
 		}
@@ -757,7 +756,7 @@ func canReachDeferRun(src ssa.Instruction) (token.Pos, bool) {
 			continue
 		}
 		for _, succ := range b.Succs {
-			if !seen[succ.Index] && !unreachableBlock(succ) {
+			if !seen[succ.Index] && !engine.Excluded(succ) {
 				seen[succ.Index] = true
 				work = append(work, succ)
 			}
@@ -909,26 +908,6 @@ func soleLocalStore(addr ssa.Value) (*ssa.Store, bool) {
 		}
 	}
 	return sole, sole != nil
-}
-
-func unreachableBlock(b *ssa.BasicBlock) bool {
-	for ; b != nil; b = b.Idom() {
-		if len(b.Preds) != 1 {
-			continue
-		}
-		pred := b.Preds[0]
-		if len(pred.Instrs) == 0 {
-			continue
-		}
-		branch, ok := pred.Instrs[len(pred.Instrs)-1].(*ssa.If)
-		if !ok || pred.Succs[0] == pred.Succs[1] {
-			continue
-		}
-		if cond, ok := branch.Cond.(*ssa.Const); ok && cond.Value != nil && constant.BoolVal(cond.Value) != (pred.Succs[0] == b) {
-			return true
-		}
-	}
-	return false
 }
 
 func blockReturnPos(b *ssa.BasicBlock) token.Pos {

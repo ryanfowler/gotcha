@@ -93,10 +93,10 @@ func failureBefore(call *ssa.Call) (err ssa.Value) {
 			return true
 		}
 		value, other := compare.X, compare.Y
-		if isNilConst(value) {
+		if engine.IsNilConst(value) {
 			value, other = other, value
 		}
-		if isNilConst(other) && isError(value.Type()) {
+		if engine.IsNilConst(other) && isError(value.Type()) {
 			err = value
 		}
 		return err == nil
