@@ -2,6 +2,7 @@ package misuse
 
 import (
 	"fmt"
+	"go/ast"
 	"go/constant"
 	"go/token"
 	"net/textproto"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
@@ -60,12 +62,46 @@ func CheckLetterCases(c *inspect.Checker) {
 			if want == m.text || m.in == nil && written[m.text] || slices.ContainsFunc(matches, func(other caseMatch) bool { return other.in == m.in && other.text == want }) {
 				continue
 			}
-			c.Emit(fn, report.RuleWrongLetterCase, m.at.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+			c.EmitWithFixes(fn, report.RuleWrongLetterCase, m.at.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 				"a text never matches because of its letter case",
 				fmt.Sprintf("%s, so the text %s never matches; use %s", m.rule.why, m.quote(m.text), m.quote(want)),
-				[]report.Evidence{{Pos: m.at.Pos(), Label: "the letter case is wrong here", Kind: report.StepConflict}})
+				[]report.Evidence{{Pos: m.at.Pos(), Label: "the letter case is wrong here", Kind: report.StepConflict}}, caseFix(c, m, want, matches))
 		}
 	}
+}
+
+// caseFix writes want in the place of the text of m. The text must be a usual literal in the expression of m, because
+// other code can use a constant with a name.
+func caseFix(c *inspect.Checker, m caseMatch, want string, matches []caseMatch) []analysis.SuggestedFix {
+	path := c.SyntaxAt(m.at.Pos())
+	if len(path) == 0 {
+		return nil
+	}
+	var places []ast.Expr
+	switch x := path[0].(type) {
+	case *ast.BinaryExpr:
+		places = []ast.Expr{x.X, x.Y}
+	case *ast.IndexExpr:
+		places = []ast.Expr{x.Index}
+	case *ast.CallExpr:
+		if len(x.Args) >= 2 {
+			places = []ast.Expr{x.Args[1]}
+		}
+	case *ast.BasicLit: // a case of a switch statement
+		// Two cases must not become equal, because the code then does not compile.
+		if slices.ContainsFunc(matches, func(other caseMatch) bool {
+			return other.at != m.at && other.in == m.in && other.rule.convert(other.text) == want
+		}) {
+			return nil
+		}
+		places = []ast.Expr{x}
+	}
+	for _, place := range places {
+		if literal, ok := ast.Unparen(place).(*ast.BasicLit); ok && literal.Value == m.quote(m.text) {
+			return c.Fix("Use "+m.quote(want), inspect.Replace(literal, m.quote(want)))
+		}
+	}
+	return nil
 }
 
 // writtenKeys returns the constant keys that the program writes directly to a map such as http.Header. These keys keep the

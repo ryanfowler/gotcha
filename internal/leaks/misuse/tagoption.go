@@ -4,10 +4,13 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"go/types"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+
+	"golang.org/x/tools/go/analysis"
 
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -50,6 +53,8 @@ func checkTagsOf(c *inspect.Checker, record *ast.StructType, owner string) {
 	var first token.Pos
 	why := ""
 	n := 0
+	var edits []analysis.TextEdit
+	fixable := true // false if a tag is not clear
 	for _, field := range record.Fields.List {
 		if field.Tag == nil || len(field.Names) > 0 && !slices.ContainsFunc(field.Names, (*ast.Ident).IsExported) {
 			continue
@@ -59,10 +64,13 @@ func checkTagsOf(c *inspect.Checker, record *ast.StructType, owner string) {
 			continue
 		}
 		for _, key := range []string{"json", "bson", "yaml", "xml"} {
-			typ, _ := field.Type.(*ast.Ident)
-			if problem := tagProblem(key, reflect.StructTag(text).Get(key), typ != nil && typ.Name == "string"); problem != "" {
+			if problem := tagProblem(key, reflect.StructTag(text).Get(key), isNamedString(field.Type)); problem != "" {
 				if n++; n == 1 {
 					first, why = field.Tag.Pos(), problem
+				}
+				fixed, ok := withoutSpaces(field, text, isNumber(c.Pass.TypesInfo.TypeOf(field.Type)))
+				if fixable = fixable && ok; fixable {
+					edits = append(edits, inspect.Replace(field.Tag, fixed))
 				}
 				break
 			}
@@ -74,8 +82,65 @@ func checkTagsOf(c *inspect.Checker, record *ast.StructType, owner string) {
 	if n > 1 {
 		why += fmt.Sprintf("; %s of this struct have such a tag", counted(n, "field"))
 	}
+	// The finding is about all the tags, so the fix must correct all of them.
+	var fixes []analysis.SuggestedFix
+	if fixable {
+		fixes = c.Fix("Remove the space before the option", edits...)
+	}
 	c.EmitIn(owner, report.RuleIgnoredTagOption, first, owner, "a struct tag has an option without an effect", why,
-		[]report.Evidence{{Pos: first, Label: "the encoder does not know this option", Kind: report.StepConflict}})
+		[]report.Evidence{{Pos: first, Label: "the encoder does not know this option", Kind: report.StepConflict}}, fixes)
+}
+
+func isNamedString(e ast.Expr) bool {
+	name, ok := e.(*ast.Ident)
+	return ok && name.Name == "string"
+}
+
+// isNumber reports whether t is a number, or a pointer to one.
+func isNumber(t types.Type) bool {
+	if pointer, ok := t.Underlying().(*types.Pointer); ok {
+		t = pointer.Elem()
+	}
+	basic, ok := t.Underlying().(*types.Basic)
+	return ok && basic.Info()&(types.IsInteger|types.IsFloat) != 0
+}
+
+// harmlessOptions has the options that are correct for each type of a field. An encoder can refuse a type with a
+// different option, such as inline, and package encoding/xml refuses some sets of options. The option string of json is
+// also here if the field is a number.
+var harmlessOptions = map[string][]string{
+	"json": {"omitempty", "omitzero"},
+	"bson": {"omitempty", "minsize", "truncate"},
+	"yaml": {"omitempty", "flow"},
+}
+
+// withoutSpaces returns the literal for the tag of field, without the spaces around the options. text is the value of the
+// tag. The result is false if this does not correct all the options of the tag.
+func withoutSpaces(field *ast.Field, text string, number bool) (string, bool) {
+	if field.Tag.Value != "`"+text+"`" || strings.Contains(text, "\n") {
+		return "", false
+	}
+	for _, key := range []string{"json", "bson", "yaml", "xml"} {
+		tag := reflect.StructTag(text).Get(key)
+		if tagProblem(key, tag, isNamedString(field.Type)) == "" {
+			continue
+		}
+		options := strings.Split(tag, ",")
+		for i, option := range options[1:] {
+			known := strings.TrimSpace(option)
+			if slices.Contains(harmlessOptions[key], known) || key == "json" && known == "string" && number {
+				options[i+1] = known
+			}
+		}
+		fixed := strings.Join(options, ",")
+		// The text can occur two times, for example in the tag of a key that ends with this key.
+		from := key + ":" + strconv.Quote(tag)
+		if tagProblem(key, fixed, isNamedString(field.Type)) != "" || strings.Count(text, from) != 1 {
+			return "", false
+		}
+		text = strings.Replace(text, from, key+":"+strconv.Quote(fixed), 1)
+	}
+	return "`" + text + "`", true
 }
 
 // tagProblem describes the option that has no effect in the tag for key, or returns "". isText reports whether the

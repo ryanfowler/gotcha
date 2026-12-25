@@ -6,8 +6,10 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"go/version"
 	"os"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
@@ -69,8 +71,50 @@ func isFileMode(t types.Type) bool {
 func reportFileMode(c *inspect.Checker, fn *ssa.Function, mode *ast.BasicLit) {
 	var value int
 	fmt.Sscanf(mode.Value, "%d", &value)
-	c.Emit(fn, report.RuleDecimalFileMode, mode.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+	c.EmitWithFixes(fn, report.RuleDecimalFileMode, mode.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the file mode is a decimal number",
 		fmt.Sprintf("the file mode %s is a decimal number, and it is equal to the octal mode 0%o; write 0%s", mode.Value, value, mode.Value),
-		[]report.Evidence{{Pos: mode.Pos(), Label: "the code uses a decimal number here", Kind: report.StepConflict}})
+		[]report.Evidence{{Pos: mode.Pos(), Label: "the code uses a decimal number here", Kind: report.StepConflict}}, octalFix(c, mode))
+}
+
+// octalFix changes the number to the octal mode with the same digits.
+func octalFix(c *inspect.Checker, mode *ast.BasicLit) []analysis.SuggestedFix {
+	if !isUsualMode(mode.Value) || !isWholeMode(c, mode) {
+		return nil
+	}
+	prefix := "0o"
+	if v := c.LanguageVersion(mode.Pos()); v != "" && version.Compare(v, "go1.13") < 0 {
+		prefix = "0" // the older versions do not have the prefix 0o
+	}
+	return c.Fix("Write the file mode as an octal number", inspect.Replace(mode, prefix+mode.Value))
+}
+
+// isUsualMode reports whether three octal digits are a mode that code usually has: the owner can read, and nobody has a
+// permission that the class before does not have. This does not accept a decimal number that is a correct mode, such as
+// 432 for 0660 or 504 for 0770.
+func isUsualMode(digits string) bool {
+	owner, group, other := digits[0]-'0', digits[1]-'0', digits[2]-'0'
+	return owner >= 4 && group&^owner == 0 && other&^group == 0
+}
+
+// isWholeMode reports whether the code uses the number as a complete mode or as a set of permission bits, and does not
+// calculate with it.
+func isWholeMode(c *inspect.Checker, mode *ast.BasicLit) bool {
+	for _, n := range c.SyntaxAt(mode.Pos())[1:] {
+		switch x := n.(type) {
+		case *ast.ParenExpr:
+			continue
+		case *ast.CallExpr, *ast.ReturnStmt, *ast.ValueSpec, *ast.KeyValueExpr:
+			return true
+		case *ast.AssignStmt:
+			return x.Tok == token.ASSIGN || x.Tok == token.DEFINE
+		case *ast.BinaryExpr:
+			switch x.Op {
+			case token.OR, token.AND, token.AND_NOT, token.EQL, token.NEQ:
+				return true
+			}
+		}
+		return false
+	}
+	return false
 }

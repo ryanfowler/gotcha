@@ -1,8 +1,11 @@
 package errcheck
 
 import (
+	"go/ast"
+	"go/types"
 	"strings"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
@@ -45,8 +48,33 @@ func isErrorName(name string) bool {
 }
 
 func reportSwappedError(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, fixed string) {
-	c.Emit(fn, report.RuleSwappedErrorTarget, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+	c.EmitWithFixes(fn, report.RuleSwappedErrorTarget, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the arguments of errors.Is are in the wrong order",
 		"the call looks for the error in the chain of "+fixed+", so it is false if the error wraps "+fixed+"; the error must be the first argument, and "+fixed+" the second",
-		[]report.Evidence{{Pos: call.Pos(), Label: "the call has the arguments in the wrong order here", Kind: report.StepConflict}})
+		[]report.Evidence{{Pos: call.Pos(), Label: "the call has the arguments in the wrong order here", Kind: report.StepConflict}}, swapFix(c, call))
+}
+
+// swapFix exchanges the two arguments of call if they are only variables or fields, so that their order has no effect.
+func swapFix(c *inspect.Checker, call *ssa.Call) []analysis.SuggestedFix {
+	syntax := c.CallSyntax(call)
+	if syntax == nil || len(syntax.Args) != 2 || !isVariable(syntax.Args[0]) || !isVariable(syntax.Args[1]) {
+		return nil
+	}
+	return c.Fix("Exchange the arguments", analysis.TextEdit{
+		Pos:     syntax.Lparen,
+		End:     syntax.Rparen + 1,
+		NewText: []byte("(" + types.ExprString(syntax.Args[1]) + ", " + types.ExprString(syntax.Args[0]) + ")"),
+	})
+}
+
+// isVariable reports whether e is a name, or names with dots between them.
+func isVariable(e ast.Expr) bool {
+	for {
+		selector, ok := e.(*ast.SelectorExpr)
+		if !ok {
+			_, ok := e.(*ast.Ident)
+			return ok
+		}
+		e = selector.X
+	}
 }
