@@ -751,7 +751,7 @@ func (c *checker) valueWritesField(v ssa.Value, field string, seen map[ssa.Value
 				return true
 			}
 			if !c.isLocal(callee) {
-				if callee.Pkg != nil && purePackages[callee.Pkg.Pkg.Path()] {
+				if callee.Pkg != nil && isPurePackage(callee.Pkg.Pkg.Path()) {
 					continue
 				}
 				return true
@@ -870,7 +870,7 @@ func (c *checker) interveningCallMayMutateField(ic *ssa.Call, arg ssa.Value, fie
 			}
 			return false
 		}
-		if purePackages[path] {
+		if isPurePackage(path) {
 			if passesArg {
 				return true
 			}

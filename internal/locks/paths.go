@@ -14,7 +14,6 @@ import (
 	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/lockset"
-	"github.com/ryanfowler/gotcha/internal/reach"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -383,7 +382,7 @@ func (p *protection) reportWay(a, w *dataAccess, c lockClass, without way, with 
 	about := p.claim(a)
 	if about != nil {
 		// Other calls of the helper can hold the lock. The claim is about this one.
-		about.Use = claim.Access{Place: claim.PlaceAt(at.Parent(), without.object), Ordered: reach.WaitsBefore(at)}
+		about.Use = claim.Access{Place: claim.PlaceAt(at.Parent(), without.object), Ordered: p.prog.WaitsBefore(at)}
 	}
 	about, ok := p.settles(report.RuleProtectedData, about)
 	if !ok {

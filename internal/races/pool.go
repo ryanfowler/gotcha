@@ -588,7 +588,7 @@ func isDirectSyncPoolPut(common *ssa.CallCommon) bool {
 	if !ok || m.Pkg() == nil || m.Pkg().Path() != "sync" || m.Name() != "Put" {
 		return false
 	}
-	return recvName(m) == "Pool"
+	return engine.RecvName(m) == "Pool"
 }
 
 func (c *checker) poolPutArg(common *ssa.CallCommon, wrappers map[*ssa.Function]int) (ssa.Value, bool) {
@@ -1602,7 +1602,7 @@ func isBytesBufferAliasMethod(common *ssa.CallCommon, recv ssa.Value) bool {
 		return false
 	}
 	m, ok := callee.Object().(*types.Func)
-	if !ok || m.Pkg() == nil || m.Pkg().Path() != "bytes" || recvName(m) != "Buffer" {
+	if !ok || m.Pkg() == nil || m.Pkg().Path() != "bytes" || engine.RecvName(m) != "Buffer" {
 		return false
 	}
 	return m.Name() == "Bytes" || m.Name() == "AvailableBuffer"

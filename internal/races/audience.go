@@ -276,13 +276,14 @@ func isSyncFunc(m *types.Func) bool {
 	if m.Pkg() == nil {
 		return false
 	}
+	if _, ok := engine.MutexOpOf(m); ok {
+		return true
+	}
 	switch name := m.Name(); {
 	case m.Pkg().Path() == "sync/atomic":
 		return true
 	case isWaitGroupMethod(m):
 		return name == "Add" || name == "Done" || name == "Wait" || name == "Go"
-	case m.Pkg().Path() == "sync" && (recvName(m) == "Mutex" || recvName(m) == "RWMutex"):
-		return name == "Lock" || name == "Unlock" || name == "RLock" || name == "RUnlock" || name == "TryLock" || name == "TryRLock"
 	case isGroupMethod(m):
 		return name == "Go" || name == "TryGo" || name == "Wait" || name == "SetLimit"
 	case isSemaphoreMethod(m):
@@ -534,7 +535,7 @@ func (conf *confined) usedBy(instr ssa.Instruction) (objects []ssa.Value, ok boo
 	objects = conf.uses[instr]
 	if sel, isSelect := instr.(*ssa.Select); isSelect {
 		for _, st := range sel.States {
-			if conf.alias[st.Chan] == nil && !isTimer(st.Chan) && !isContextDone(st.Chan) {
+			if conf.alias[st.Chan] == nil && !engine.IsTimerChannel(st.Chan) && !isContextDone(st.Chan) {
 				return objects, false
 			}
 		}

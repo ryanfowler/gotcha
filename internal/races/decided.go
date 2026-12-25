@@ -382,7 +382,7 @@ func (r *guardReader) call(call *ssa.Call) {
 			return
 		}
 		switch path := callee.Pkg.Pkg.Path(); {
-		case purePackages[path]:
+		case isPurePackage(path):
 		case path == "sync/atomic" || r.c.readsPlainly(call, callee, r.body.ctx):
 			// The summary has the memory that the call reads.
 			n := len(r.locs)
@@ -432,7 +432,7 @@ func (c *checker) readsPlainly(call *ssa.Call, fn *ssa.Function, ctx context) bo
 			if callee == nil || callee.Pkg == nil {
 				return false
 			}
-			if path := callee.Pkg.Pkg.Path(); path != "sync" && path != "sync/atomic" && !purePackages[path] {
+			if path := callee.Pkg.Pkg.Path(); path != "sync" && path != "sync/atomic" && !isPurePackage(path) {
 				return false
 			}
 		}

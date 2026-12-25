@@ -1156,71 +1156,28 @@ func IsLockOp(call *ssa.CallCommon) bool {
 }
 
 func classifyLockOp(call *ssa.CallCommon) (lockOp, bool) {
-	var method *types.Func
 	var recv ssa.Value
+	var op engine.LockOp
+	ok := false
 	if call.IsInvoke() {
 		// A method of an interface with the right name and shape, such
 		// as sync.Locker or a local "locker" interface.
-		method, recv = call.Method, call.Value
+		recv = call.Value
+		op, ok = engine.LockOpOf(call.Method)
 	} else if callee := call.StaticCallee(); callee != nil && len(call.Args) > 0 {
-		method, _ = callee.Object().(*types.Func)
-		recv = call.Args[0]
-		if method == nil || !isSyncMutexMethod(method) {
-			return lockOp{}, false
+		if method, isFunc := callee.Object().(*types.Func); isFunc {
+			recv = call.Args[0]
+			op, ok = engine.MutexOpOf(method)
 		}
 	}
-	if method == nil {
+	if !ok {
 		return lockOp{}, false
 	}
-	sig := method.Signature()
-	if sig.Params().Len() != 0 {
-		return lockOp{}, false
+	mode := facts.LockExclusive
+	if op.Shared {
+		mode = facts.LockShared
 	}
-	returnsBool := sig.Results().Len() == 1 && types.Identical(sig.Results().At(0).Type(), types.Typ[types.Bool])
-
-	op := lockOp{recv: recv}
-	switch method.Name() {
-	case "Lock":
-		op.acquire, op.mode = true, facts.LockExclusive
-	case "TryLock":
-		op.acquire, op.mode, op.try = true, facts.LockExclusive, true
-	case "RLock":
-		op.acquire, op.mode = true, facts.LockShared
-	case "TryRLock":
-		op.acquire, op.mode, op.try = true, facts.LockShared, true
-	case "Unlock":
-		op.mode = facts.LockExclusive
-	case "RUnlock":
-		op.mode = facts.LockShared
-	default:
-		return lockOp{}, false
-	}
-	if op.try != returnsBool || (!op.try && sig.Results().Len() != 0) {
-		return lockOp{}, false
-	}
-	return op, true
-}
-
-// isSyncMutexMethod reports whether m is a method of sync.Mutex or
-// sync.RWMutex.
-func isSyncMutexMethod(m *types.Func) bool {
-	recv := m.Signature().Recv()
-	if recv == nil || m.Pkg() == nil || m.Pkg().Path() != "sync" {
-		return false
-	}
-	name := recvTypeName(recv.Type())
-	return name == "Mutex" || name == "RWMutex"
-}
-
-// recvTypeName returns the name of the named type behind a receiver type.
-func recvTypeName(t types.Type) string {
-	if ptr, ok := t.Underlying().(*types.Pointer); ok {
-		t = ptr.Elem()
-	}
-	if named, ok := types.Unalias(t).(*types.Named); ok {
-		return named.Obj().Name()
-	}
-	return ""
+	return lockOp{recv: recv, acquire: op.Acquire, mode: mode, try: op.Try}, true
 }
 
 // lockEffect returns the effect of a lock operation. A lock that has no
@@ -1483,320 +1440,13 @@ func isMutatingBuiltin(call *ssa.CallCommon) bool {
 }
 
 // mutatingStdlibArg returns the argument (receiver, map, or slice) that a
-// known standard library function mutates in place.
+// known standard library function certainly mutates in place. A write to spare
+// elements does not count: slices.Insert, for example, can make a new slice.
+// A write to a delegate does not count either: it can have its own lock.
 func mutatingStdlibArg(call *ssa.CallCommon) (ssa.Value, bool) {
-	if len(call.Args) == 0 {
-		return nil, false
-	}
-	if call.IsInvoke() {
-		if named, ok := types.Unalias(call.Value.Type()).(*types.Named); ok &&
-			named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "encoding/binary" && named.Obj().Name() == "ByteOrder" {
-			switch call.Method.Name() {
-			case "PutUint16", "PutUint32", "PutUint64":
-				return call.Args[0], true
-			}
-		}
-		return nil, false
-	}
-	callee := call.StaticCallee()
-	if callee == nil || callee.Object() == nil || callee.Object().Pkg() == nil {
-		return nil, false
-	}
-	if strings.HasPrefix(callee.Synthetic, "bound method") {
-		return nil, false
-	}
-	obj, ok := callee.Object().(*types.Func)
-	if !ok {
-		return nil, false
-	}
-	pkg := obj.Pkg().Path()
-	name := obj.Name()
-	recv := ""
-	if obj.Signature().Recv() != nil {
-		recv = recvTypeName(obj.Signature().Recv().Type())
-	}
-	switch pkg {
-	case "maps":
-		switch name {
-		case "Copy", "DeleteFunc", "Insert":
-			return call.Args[0], true
-		}
-	case "slices":
-		switch name {
-		case "Sort", "SortFunc", "SortStableFunc", "Reverse",
-			"Delete", "DeleteFunc", "Compact", "CompactFunc":
-			return call.Args[0], true
-		}
-	case "sort":
-		switch name {
-		case "Ints", "Float64s", "Strings":
-			return call.Args[0], true
-		case "Slice", "SliceStable":
-			v := call.Args[0]
-			if mi, ok := v.(*ssa.MakeInterface); ok {
-				v = mi.X
-			}
-			return v, true
-		}
-	case "bytes":
-		switch recv {
-		case "Buffer":
-			switch name {
-			case "Write", "WriteByte", "WriteRune", "WriteString",
-				"Read", "ReadByte", "ReadBytes", "ReadFrom", "ReadRune", "ReadString",
-				"Reset", "Truncate", "Grow", "Next", "UnreadByte", "UnreadRune", "WriteTo":
-				return call.Args[0], true
-			}
-		case "Reader":
-			switch name {
-			case "Read", "ReadByte", "ReadRune", "Reset", "Seek", "UnreadByte", "UnreadRune", "WriteTo":
-				return call.Args[0], true
-			}
-		}
-	case "strings":
-		switch recv {
-		case "Builder":
-			switch name {
-			case "Write", "WriteByte", "WriteRune", "WriteString", "Reset", "Grow":
-				return call.Args[0], true
-			}
-		case "Reader":
-			switch name {
-			case "Read", "ReadByte", "ReadRune", "Reset", "Seek", "UnreadByte", "UnreadRune", "WriteTo":
-				return call.Args[0], true
-			}
-		}
-	case "bufio":
-		switch recv {
-		case "Reader":
-			switch name {
-			case "Read", "ReadByte", "ReadBytes", "ReadLine", "ReadRune", "ReadSlice", "ReadString",
-				"Discard", "Peek", "Reset", "UnreadByte", "UnreadRune", "WriteTo":
-				return call.Args[0], true
-			}
-		case "Writer":
-			switch name {
-			case "Write", "WriteByte", "WriteRune", "WriteString", "Flush", "Reset", "ReadFrom":
-				return call.Args[0], true
-			}
-		case "Scanner":
-			switch name {
-			case "Scan", "Buffer", "Split":
-				return call.Args[0], true
-			}
-		}
-	case "math/rand":
-		if recv == "Rand" {
-			switch name {
-			case "Read", "Seed":
-				return call.Args[0], true
-			}
-		}
-	case "math/big":
-		switch recv {
-		case "Int", "Float", "Rat":
-			switch name {
-			case "Set", "SetInt64", "SetUint64", "SetString", "SetBytes", "SetBits", "SetFloat64", "SetFrac", "SetFrac64", "SetInt", "SetRat", "SetMode", "SetPrec",
-				"Add", "Sub", "Mul", "Div", "Quo", "Rem", "Mod", "QuoRem", "DivMod", "Exp", "Abs", "Neg", "Not",
-				"And", "AndNot", "Or", "Xor", "Lsh", "Rsh", "Sqrt", "GCD", "Inv", "ModInverse", "ModSqrt", "Binomial", "MulRange", "Rand", "SetBit",
-				"UnmarshalText", "UnmarshalJSON", "GobDecode", "Scan":
-				return call.Args[0], true
-			}
-		}
-	case "container/list":
-		if recv == "List" {
-			switch name {
-			case "Init", "MoveAfter", "MoveBefore", "MoveToBack", "MoveToFront",
-				"PushBack", "PushBackList", "PushFront", "PushFrontList",
-				"Remove", "InsertAfter", "InsertBefore":
-				return call.Args[0], true
-			}
-		}
-	case "container/heap":
-		switch name {
-		case "Init", "Push", "Pop", "Fix", "Remove":
-			if mi, ok := call.Args[0].(*ssa.MakeInterface); ok {
-				t := mi.X.Type().Underlying()
-				if ptr, isPtr := t.(*types.Pointer); isPtr {
-					t = ptr.Elem().Underlying()
-				}
-				if _, isSl := t.(*types.Slice); isSl {
-					return mi.X, true
-				}
-			}
-		}
-	case "container/ring":
-		if recv == "Ring" {
-			switch name {
-			case "Link", "Unlink":
-				return call.Args[0], true
-			}
-		}
-	case "net/http":
-		if recv == "Header" {
-			switch name {
-			case "Set", "Add", "Del":
-				return call.Args[0], true
-			}
-		}
-	case "net/url":
-		if recv == "Values" {
-			switch name {
-			case "Set", "Add", "Del":
-				return call.Args[0], true
-			}
-		}
-	case "encoding/binary":
-		if obj.Signature().Recv() != nil {
-			if len(call.Args) >= 2 {
-				switch name {
-				case "PutUint16", "PutUint32", "PutUint64":
-					return call.Args[1], true
-				}
-			}
-		} else {
-			switch name {
-			case "PutVarint", "PutUvarint":
-				return call.Args[0], true
-			}
-		}
-	case "encoding/hex":
-		switch name {
-		case "Encode", "Decode":
-			return call.Args[0], true
-		}
-	case "encoding/base64", "encoding/base32":
-		if recv == "Encoding" && len(call.Args) >= 2 {
-			switch name {
-			case "Encode", "Decode":
-				return call.Args[1], true
-			}
-		}
-	case "encoding/json":
-		switch recv {
-		case "Encoder":
-			switch name {
-			case "SetEscapeHTML", "SetIndent":
-				return call.Args[0], true
-			}
-		case "Decoder":
-			switch name {
-			case "Decode", "DisallowUnknownFields", "UseNumber", "More", "Token":
-				return call.Args[0], true
-			}
-		}
-	case "encoding/csv":
-		switch recv {
-		case "Reader":
-			switch name {
-			case "Read", "ReadAll":
-				return call.Args[0], true
-			}
-		case "Writer":
-			switch name {
-			case "Write", "WriteAll", "Flush":
-				return call.Args[0], true
-			}
-		}
-	case "encoding/xml":
-		switch recv {
-		case "Decoder":
-			switch name {
-			case "Decode", "DecodeElement", "Token", "RawToken", "Skip":
-				return call.Args[0], true
-			}
-		case "Encoder":
-			switch name {
-			case "Encode", "EncodeElement", "EncodeToken", "Flush", "Close", "Indent":
-				return call.Args[0], true
-			}
-		}
-	case "text/tabwriter":
-		if recv == "Writer" {
-			switch name {
-			case "Init", "Write", "Flush":
-				return call.Args[0], true
-			}
-		}
-	case "text/scanner":
-		if recv == "Scanner" {
-			switch name {
-			case "Init", "Scan", "Next":
-				return call.Args[0], true
-			}
-		}
-	case "mime/multipart":
-		switch recv {
-		case "Reader":
-			switch name {
-			case "NextPart", "NextRawPart", "ReadForm":
-				return call.Args[0], true
-			}
-		case "Writer":
-			switch name {
-			case "CreatePart", "CreateFormFile", "CreateFormField", "WriteField", "SetBoundary", "Close":
-				return call.Args[0], true
-			}
-		}
-	case "archive/tar":
-		switch recv {
-		case "Reader":
-			switch name {
-			case "Next", "Read":
-				return call.Args[0], true
-			}
-		case "Writer":
-			switch name {
-			case "WriteHeader", "Write", "Flush", "Close", "AddFS":
-				return call.Args[0], true
-			}
-		}
-	case "archive/zip":
-		if recv == "Writer" {
-			switch name {
-			case "Create", "CreateHeader", "CreateRaw", "Copy", "SetOffset", "SetComment", "Flush", "Close", "AddFS", "RegisterCompressor":
-				return call.Args[0], true
-			}
-		}
-	case "compress/gzip":
-		switch recv {
-		case "Writer":
-			switch name {
-			case "Write", "Flush", "Close", "Reset":
-				return call.Args[0], true
-			}
-		case "Reader":
-			switch name {
-			case "Read", "Reset":
-				return call.Args[0], true
-			}
-		}
-	case "compress/zlib", "compress/flate":
-		if recv == "Writer" {
-			switch name {
-			case "Write", "Flush", "Close", "Reset":
-				return call.Args[0], true
-			}
-		}
-	case "hash/maphash":
-		if recv == "Hash" {
-			switch name {
-			case "Write", "WriteByte", "WriteString", "Reset", "SetSeed":
-				return call.Args[0], true
-			}
-		}
-	case "crypto/sha3":
-		switch recv {
-		case "SHA3":
-			switch name {
-			case "Write", "Reset", "UnmarshalBinary":
-				return call.Args[0], true
-			}
-		case "SHAKE":
-			switch name {
-			case "Write", "Read", "Reset", "UnmarshalBinary":
-				return call.Args[0], true
-			}
+	for use := range engine.StdlibUses(call) {
+		if use.Write && use.Memory != engine.SpareElements && use.Memory != engine.Delegate {
+			return use.Value, true
 		}
 	}
 	return nil, false
@@ -2704,21 +2354,12 @@ func isPoolGet(fn *ssa.Function) bool {
 	if !ok || obj.Pkg() == nil || obj.Pkg().Path() != "sync" || obj.Name() != "Get" {
 		return false
 	}
-	recv := obj.Signature().Recv()
-	return recv != nil && recvTypeName(recv.Type()) == "Pool"
+	return engine.RecvName(obj) == "Pool"
 }
 
-// isSyncLockOp reports whether fn is a lock method of sync.Mutex or
-// sync.RWMutex. These calls start no goroutine.
+// isSyncLockOp reports whether fn is a method of sync.Mutex or sync.RWMutex.
+// These calls start no goroutine.
 func isSyncLockOp(fn *ssa.Function) bool {
 	obj, ok := fn.Object().(*types.Func)
-	if !ok || obj.Pkg() == nil || obj.Pkg().Path() != "sync" {
-		return false
-	}
-	recv := obj.Signature().Recv()
-	if recv == nil {
-		return false
-	}
-	name := recvTypeName(recv.Type())
-	return name == "Mutex" || name == "RWMutex"
+	return ok && engine.IsMutexMethod(obj)
 }

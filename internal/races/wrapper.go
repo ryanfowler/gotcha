@@ -94,7 +94,7 @@ func stateless(instr ssa.Instruction) bool {
 			return false
 		}
 		callee := x.Call.StaticCallee()
-		if callee == nil || callee.Pkg == nil || !purePackages[callee.Pkg.Pkg.Path()] {
+		if callee == nil || callee.Pkg == nil || !isPurePackage(callee.Pkg.Pkg.Path()) {
 			return false
 		}
 		for _, arg := range x.Call.Args {
@@ -177,7 +177,7 @@ func isFlatType(t types.Type, depth int) bool {
 	// A pure function can call a method of the value, as fmt calls
 	// String. The method must be pure too.
 	if named, ok := types.Unalias(t).(*types.Named); ok && named.NumMethods() > 0 {
-		if pkg := named.Obj().Pkg(); pkg == nil || !purePackages[pkg.Path()] {
+		if pkg := named.Obj().Pkg(); pkg == nil || !isPurePackage(pkg.Path()) {
 			return false
 		}
 	}

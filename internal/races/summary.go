@@ -1635,7 +1635,7 @@ func (c *checker) maySpawnInFunc(instr ssa.Instruction) bool {
 			return c.starterFns[callee]
 		}
 		if callee := x.Call.StaticCallee(); callee != nil && callee.Object() != nil && callee.Object().Pkg() != nil {
-			if purePackages[callee.Object().Pkg().Path()] {
+			if isPurePackage(callee.Object().Pkg().Path()) {
 				return false
 			}
 		}
@@ -1798,7 +1798,8 @@ var modelsOff bool
 //     change of a reader by Read, which the source skips at the end of the
 //     data.
 //
-// Do not add a model for an effect that the source shows on each path.
+// Package engine has the models; see engine.StdlibUses. Do not add a model for an
+// effect that the source shows on each path.
 func (c *checker) stdlibUses(instr ssa.CallInstruction, ctx context) []access {
 	common := instr.Common()
 	if modelsOff {
@@ -1812,602 +1813,79 @@ func (c *checker) stdlibUses(instr ssa.CallInstruction, ctx context) []access {
 		l.Path += engine.SomeState + use.limit.Part
 		return []access{{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: true, limit: use.limit}}
 	}
-	if len(common.Args) == 0 {
-		return nil
-	}
-	if common.IsInvoke() {
-		if isNamed(common.Value.Type(), "encoding/binary", "ByteOrder") && len(common.Args) >= 1 {
-			lc := c.locatorFor(ctx)
-			switch common.Method.Name() {
-			case "PutUint16", "PutUint32", "PutUint64":
-				if isSlice(common.Args[0]) {
-					if l, ok := lc.Locate(common.Args[0]); ok {
-						l.Path += "[0..]"
-						return []access{{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: true}}
-					}
-				}
-			case "Uint16", "Uint32", "Uint64":
-				if isSlice(common.Args[0]) {
-					if l, ok := lc.Locate(common.Args[0]); ok {
-						l.Path += "[0..]"
-						return []access{{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: false}}
-					}
-				}
-			}
-		}
-		return nil
-	}
-	callee := common.StaticCallee()
-	if callee == nil || callee.Object() == nil || callee.Object().Pkg() == nil {
-		return nil
-	}
-	if strings.HasPrefix(callee.Synthetic, "bound method") {
-		return nil
-	}
-	pkg := callee.Object().Pkg().Path()
-	switch pkg {
-	case "maps", "slices", "bytes", "strings", "sort", "math/big",
-		"container/list", "container/heap", "container/ring",
-		"bufio", "math/rand", "math/rand/v2",
-		"net/http", "net/url",
-		"encoding/binary", "encoding/hex", "encoding/base64", "encoding/base32", "encoding/json",
-		"encoding/csv", "encoding/xml", "text/tabwriter", "text/scanner",
-		"archive/tar", "archive/zip", "mime/multipart",
-		"compress/gzip", "compress/zlib", "compress/flate",
-		"hash/maphash", "crypto/sha3":
-	default:
-		return nil
-	}
-	name := callee.Object().Name()
-	lc := c.locatorFor(ctx)
 	var out []access
-	addMap := func(i int, write bool) {
-		if i < len(common.Args) && isMap(common.Args[i]) {
-			if l, ok := lc.Contents(common.Args[i]); ok {
-				out = append(out, access{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: write})
-			}
-		}
-	}
-	addSlice := func(i int, write bool) {
-		if i < len(common.Args) && isSlice(common.Args[i]) {
-			if l, ok := lc.Locate(common.Args[i]); ok {
-				l.Path += "[*]"
-				out = append(out, access{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: write})
-			}
-		}
-	}
-	addSlicePrefix := func(i int, write bool) {
-		if i < len(common.Args) && isSlice(common.Args[i]) {
-			if l, ok := lc.Locate(common.Args[i]); ok {
-				l.Path += "[0..]"
-				out = append(out, access{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: write})
-			}
-		}
-	}
-	// A model tells that a method uses its receiver, but not which
-	// field. The facts of the package name the fields that other methods
-	// use. Thus the model must not claim a field with a name.
-	opaque := false
-	if recv := callee.Signature.Recv(); recv != nil && onlyAccessFacts(pkg) {
-		t := recv.Type()
-		if ptr, ok := t.Underlying().(*types.Pointer); ok {
-			t = ptr.Elem()
-		}
-		_, opaque = t.Underlying().(*types.Struct)
-	}
-	addRecv := func(write bool) {
-		if l, ok := lc.Locate(common.Args[0]); ok {
-			if opaque {
+	for use := range engine.StdlibUses(common) {
+		if l, ok := locateUse(c.locatorFor(ctx), use); ok {
+			if (use.Memory == engine.Object || use.Memory == engine.Delegate) && hidesFields(common.StaticCallee()) {
 				l.Path += engine.SomeState
 			}
-			out = append(out, access{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: write})
-		}
-	}
-	switch pkg {
-	case "maps":
-		switch name {
-		case "Clone", "Keys", "Values":
-			addMap(0, false)
-		case "Copy":
-			addMap(0, true)
-			addMap(1, false)
-		case "Equal", "EqualFunc":
-			addMap(0, false)
-			addMap(1, false)
-		case "DeleteFunc", "Insert":
-			addMap(0, true)
-		}
-	case "slices":
-		switch name {
-		case "Sort", "SortFunc", "SortStableFunc", "Reverse", "Replace",
-			"Delete", "DeleteFunc", "Compact", "CompactFunc", "Insert":
-			addSlice(0, true)
-		case "Clone", "Contains", "ContainsFunc", "Index", "IndexFunc",
-			"IsSorted", "IsSortedFunc", "Min", "MinFunc", "Max", "MaxFunc",
-			"BinarySearch", "BinarySearchFunc", "All", "Values", "Backward", "Chunk":
-			addSlice(0, false)
-		case "Equal", "EqualFunc", "Compare", "CompareFunc":
-			addSlice(0, false)
-			addSlice(1, false)
-		}
-	case "bytes":
-		if m, ok := callee.Object().(*types.Func); ok && m.Signature().Recv() != nil {
-			switch recvName(m) {
-			case "Buffer":
-				switch name {
-				case "Write", "WriteByte", "WriteRune", "WriteString",
-					"Read", "ReadByte", "ReadBytes", "ReadFrom", "ReadRune", "ReadString",
-					"Reset", "Truncate", "Grow", "Next", "UnreadByte", "UnreadRune", "WriteTo":
-					addRecv(true)
-				case "Bytes", "String", "Len", "Cap", "Available", "AvailableBuffer":
-					addRecv(false)
-				}
-			case "Reader":
-				switch name {
-				case "Read", "ReadByte", "ReadRune", "Reset", "Seek", "UnreadByte", "UnreadRune", "WriteTo":
-					addRecv(true)
-				case "Len":
-					addRecv(false)
-				}
-			}
-		} else {
-			switch name {
-			case "Clone", "ContainsAny", "ContainsFunc", "ContainsRune",
-				"Fields", "FieldsFunc", "IndexAny", "IndexByte", "IndexFunc", "IndexRune",
-				"LastIndexAny", "LastIndexByte", "LastIndexFunc", "Repeat", "Runes",
-				"Title", "ToLower", "ToTitle", "ToUpper", "ToValidUTF8",
-				"Trim", "TrimFunc", "TrimLeft", "TrimLeftFunc", "TrimRight", "TrimRightFunc", "TrimSpace":
-				addSlice(0, false)
-			case "Map", "ToLowerSpecial", "ToTitleSpecial", "ToUpperSpecial":
-				addSlice(1, false)
-			case "Compare", "Contains", "Count", "Cut", "CutPrefix", "CutSuffix",
-				"Equal", "EqualFold", "HasPrefix", "HasSuffix", "Index", "LastIndex",
-				"Split", "SplitAfter", "SplitAfterN", "SplitN", "TrimPrefix", "TrimSuffix":
-				addSlice(0, false)
-				addSlice(1, false)
-			case "Replace", "ReplaceAll":
-				addSlice(0, false)
-				addSlice(1, false)
-				addSlice(2, false)
-			}
-		}
-	case "strings":
-		if m, ok := callee.Object().(*types.Func); ok {
-			switch recvName(m) {
-			case "Builder":
-				switch name {
-				case "Write", "WriteByte", "WriteRune", "WriteString", "Reset", "Grow":
-					addRecv(true)
-				case "String", "Len", "Cap":
-					addRecv(false)
-				}
-			case "Reader":
-				switch name {
-				case "Read", "ReadByte", "ReadRune", "Reset", "Seek", "UnreadByte", "UnreadRune", "WriteTo":
-					addRecv(true)
-				case "Len":
-					addRecv(false)
-				}
-			}
-		}
-	case "sort":
-		addAnySlice := func(i int, write bool) {
-			if i >= len(common.Args) {
-				return
-			}
-			v := common.Args[i]
-			if mi, ok := v.(*ssa.MakeInterface); ok {
-				v = mi.X
-			}
-			if isSlice(v) {
-				if l, ok := lc.Locate(v); ok {
-					l.Path += "[*]"
-					out = append(out, access{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: write})
-				}
-			}
-		}
-		switch name {
-		case "Ints", "Float64s", "Strings":
-			addSlice(0, true)
-		case "Slice", "SliceStable":
-			addAnySlice(0, true)
-		case "IntsAreSorted", "Float64sAreSorted", "StringsAreSorted":
-			addSlice(0, false)
-		case "SliceIsSorted":
-			addAnySlice(0, false)
-		}
-	case "math/big":
-		if m, ok := callee.Object().(*types.Func); ok {
-			switch recvName(m) {
-			case "Int", "Float", "Rat":
-				addBigArg := func(i int, write bool) {
-					if i >= len(common.Args) {
-						return
-					}
-					arg := common.Args[i]
-					ptr, ok := arg.Type().Underlying().(*types.Pointer)
-					if !ok {
-						return
-					}
-					if !isNamed(ptr.Elem(), "math/big", "Int") && !isNamed(ptr.Elem(), "math/big", "Float") && !isNamed(ptr.Elem(), "math/big", "Rat") {
-						return
-					}
-					if l, ok := lc.Locate(arg); ok {
-						l.Path += engine.SomeState
-						out = append(out, access{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: write})
-					}
-				}
-				switch name {
-				case "Set", "SetInt64", "SetUint64", "SetString", "SetBytes", "SetBits", "SetFloat64", "SetFrac", "SetFrac64", "SetInt", "SetRat", "SetMode", "SetPrec",
-					"Add", "Sub", "Mul", "Div", "Quo", "Rem", "Mod", "QuoRem", "DivMod", "Exp", "Abs", "Neg", "Not",
-					"And", "AndNot", "Or", "Xor", "Lsh", "Rsh", "Sqrt", "GCD", "Inv", "ModInverse", "ModSqrt", "Binomial", "MulRange", "Rand", "SetBit",
-					"UnmarshalText", "UnmarshalJSON", "GobDecode", "Scan":
-					addRecv(true)
-					for i := 1; i < len(common.Args); i++ {
-						writeArg := (name == "QuoRem" && i == 3) || (name == "DivMod" && i == 3) || (name == "GCD" && (i == 1 || i == 2))
-						addBigArg(i, writeArg)
-					}
-				case "Cmp", "CmpAbs", "Sign", "BitLen", "Bits", "Bit", "Bytes", "Int64", "Uint64", "Float64", "Float32",
-					"IsInt", "IsInt64", "IsUint64", "IsInf", "Num", "Denom", "String", "Text", "Format",
-					"MarshalText", "MarshalJSON", "GobEncode", "ProbablyPrime", "Prec", "MinPrec", "Mode", "Acc":
-					addRecv(false)
-					for i := 1; i < len(common.Args); i++ {
-						addBigArg(i, false)
-					}
-				case "FillBytes":
-					addRecv(false)
-					addSlice(1, true)
-				}
-			}
-		}
-	case "container/list":
-		if m, ok := callee.Object().(*types.Func); ok && recvName(m) == "List" {
-			switch name {
-			case "Init", "PushBack", "PushBackList", "PushFront", "PushFrontList",
-				"Remove", "InsertAfter", "InsertBefore":
-				addRecv(true)
-			case "Front", "Back", "Len":
-				addRecv(false)
-			}
-		}
-	case "container/heap":
-		switch name {
-		case "Init", "Fix", "Push", "Pop", "Remove":
-			if v, ok := sliceBackedHeapArg(common.Args[0]); ok {
-				if l, ok := lc.Locate(v); ok {
-					elemLoc := l
-					if _, isPtr := v.Type().Underlying().(*types.Pointer); isPtr {
-						elemLoc.Path += "*[*]"
-					} else {
-						elemLoc.Path += "[*]"
-					}
-					if name == "Push" || name == "Pop" || name == "Remove" {
-						out = append(out, access{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: true})
-					}
-					out = append(out, access{at: instr, pos: instr.Pos(), loc: elemLoc, use: useMemory, write: true})
-				}
-			}
-		}
-	case "container/ring":
-		if m, ok := callee.Object().(*types.Func); ok && recvName(m) == "Ring" {
-			addRingLink := func(write bool) {
-				if l, ok := lc.Locate(common.Args[0]); ok {
-					l.Path += ".next"
-					out = append(out, access{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: write})
-				}
-			}
-			switch name {
-			case "Link", "Unlink":
-				addRingLink(true)
-			case "Next", "Prev", "Move", "Len":
-				addRingLink(false)
-			}
-		}
-	case "net/http":
-		if m, ok := callee.Object().(*types.Func); ok && recvName(m) == "Header" {
-			switch name {
-			case "Set", "Add", "Del":
-				addMap(0, true)
-			case "Get", "Values", "Clone", "Write", "WriteSubset":
-				addMap(0, false)
-			}
-		}
-	case "net/url":
-		if m, ok := callee.Object().(*types.Func); ok && recvName(m) == "Values" {
-			switch name {
-			case "Set", "Add", "Del":
-				addMap(0, true)
-			case "Get", "Has", "Encode":
-				addMap(0, false)
-			}
-		}
-	case "encoding/binary":
-		if m, ok := callee.Object().(*types.Func); ok && m.Signature().Recv() != nil {
-			switch name {
-			case "PutUint16", "PutUint32", "PutUint64":
-				addSlicePrefix(1, true)
-			case "Uint16", "Uint32", "Uint64":
-				addSlicePrefix(1, false)
-			}
-		} else {
-			switch name {
-			case "PutVarint", "PutUvarint":
-				addSlicePrefix(0, true)
-			case "Varint", "Uvarint":
-				addSlicePrefix(0, false)
-			}
-		}
-	case "encoding/hex":
-		switch name {
-		case "Encode", "Decode":
-			addSlicePrefix(0, true)
-			addSlicePrefix(1, false)
-		case "EncodeToString":
-			addSlice(0, false)
-		}
-	case "encoding/base64", "encoding/base32":
-		if m, ok := callee.Object().(*types.Func); ok && recvName(m) == "Encoding" {
-			switch name {
-			case "Encode", "Decode":
-				addSlicePrefix(1, true)
-				addSlicePrefix(2, false)
-			case "EncodeToString":
-				addSlice(1, false)
-			}
-		}
-	case "encoding/json":
-		if m, ok := callee.Object().(*types.Func); ok {
-			switch recvName(m) {
-			case "Encoder":
-				switch name {
-				case "SetEscapeHTML", "SetIndent":
-					addRecv(true)
-				case "Encode":
-					addRecv(false)
-				}
-			case "Decoder":
-				switch name {
-				case "Decode", "DisallowUnknownFields", "UseNumber", "More", "Token":
-					addRecv(true)
-				}
-			}
-		}
-	case "compress/gzip":
-		if m, ok := callee.Object().(*types.Func); ok {
-			switch recvName(m) {
-			case "Writer":
-				switch name {
-				case "Write", "Flush", "Close", "Reset":
-					addRecv(true)
-				}
-			case "Reader":
-				switch name {
-				case "Read", "Reset":
-					addRecv(true)
-				}
-			}
-		}
-	case "compress/zlib", "compress/flate":
-		if m, ok := callee.Object().(*types.Func); ok && recvName(m) == "Writer" {
-			switch name {
-			case "Write", "Flush", "Close", "Reset":
-				addRecv(true)
-			}
-		}
-	case "hash/maphash":
-		if m, ok := callee.Object().(*types.Func); ok && recvName(m) == "Hash" {
-			switch name {
-			case "Write", "WriteByte", "WriteString", "Reset", "SetSeed":
-				addRecv(true)
-			case "Sum", "Sum64", "Seed":
-				// Pure once seeded; modeled as read to avoid false positives on seeded hashes.
-				addRecv(false)
-			}
-		}
-	case "crypto/sha3":
-		if m, ok := callee.Object().(*types.Func); ok {
-			switch recvName(m) {
-			case "SHA3":
-				switch name {
-				case "Write", "UnmarshalBinary":
-					addRecv(true)
-					addSlice(1, false)
-				case "Reset":
-					addRecv(true)
-				case "Sum", "Size", "BlockSize", "MarshalBinary", "AppendBinary", "Clone":
-					// Pure once initialized via New*; modeled as read to avoid false positives on concurrent Sum/Clone.
-					addRecv(false)
-				}
-			case "SHAKE":
-				switch name {
-				case "Write", "UnmarshalBinary":
-					addRecv(true)
-					addSlice(1, false)
-				case "Read":
-					addRecv(true)
-					addSlice(1, true)
-				case "Reset":
-					addRecv(true)
-				case "BlockSize", "MarshalBinary", "AppendBinary":
-					addRecv(false)
-				}
-			}
-		}
-	case "bufio":
-		if m, ok := callee.Object().(*types.Func); ok {
-			switch recvName(m) {
-			case "Reader":
-				switch name {
-				case "Read", "ReadByte", "ReadBytes", "ReadLine", "ReadRune", "ReadSlice", "ReadString",
-					"Discard", "Peek", "Reset", "UnreadByte", "UnreadRune", "WriteTo":
-					addRecv(true)
-				case "Buffered", "Size":
-					addRecv(false)
-				}
-			case "Writer":
-				switch name {
-				case "Write", "WriteByte", "WriteRune", "WriteString", "Flush", "Reset", "ReadFrom":
-					addRecv(true)
-				case "Available", "AvailableBuffer", "Buffered", "Size":
-					addRecv(false)
-				}
-			case "Scanner":
-				switch name {
-				case "Scan", "Buffer", "Split":
-					addRecv(true)
-				case "Bytes", "Text", "Err":
-					addRecv(false)
-				}
-			}
-		}
-	case "text/scanner":
-		if m, ok := callee.Object().(*types.Func); ok && recvName(m) == "Scanner" {
-			switch name {
-			case "Init", "Scan", "Next":
-				addRecv(true)
-			case "Peek", "TokenText", "Pos":
-				// Peek/TokenText may lazily initialize on first call after Init,
-				// but subsequent calls are read-only; model as reads to avoid FPs.
-				addRecv(false)
-			}
-		}
-	case "mime/multipart":
-		if m, ok := callee.Object().(*types.Func); ok {
-			switch recvName(m) {
-			case "Reader":
-				switch name {
-				case "NextPart", "NextRawPart", "ReadForm":
-					addRecv(true)
-				}
-			case "Writer":
-				switch name {
-				case "CreatePart", "CreateFormFile", "CreateFormField", "WriteField", "Close":
-					if l, ok := lc.Locate(common.Args[0]); ok {
-						l.Path += ".lastpart"
-						out = append(out, access{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: true})
-					}
-				case "SetBoundary":
-					if l, ok := lc.Locate(common.Args[0]); ok {
-						l.Path += ".boundary"
-						out = append(out, access{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: true})
-					}
-				}
-			}
-		}
-	case "archive/tar":
-		if m, ok := callee.Object().(*types.Func); ok {
-			switch recvName(m) {
-			case "Reader":
-				switch name {
-				case "Next":
-					addRecv(true)
-				case "Read":
-					addRecv(true)
-					addSlicePrefix(1, true)
-				}
-			case "Writer":
-				switch name {
-				case "WriteHeader", "Flush", "Close", "AddFS":
-					addRecv(true)
-				case "Write":
-					addRecv(true)
-					addSlicePrefix(1, false)
-				}
-			}
-		}
-	case "archive/zip":
-		if m, ok := callee.Object().(*types.Func); ok && recvName(m) == "Writer" {
-			switch name {
-			case "Create", "CreateHeader", "CreateRaw", "Copy", "SetOffset", "SetComment", "Flush", "Close", "AddFS", "RegisterCompressor":
-				addRecv(true)
-			}
-		}
-	case "encoding/csv":
-		if m, ok := callee.Object().(*types.Func); ok {
-			switch recvName(m) {
-			case "Reader":
-				switch name {
-				case "Read", "ReadAll":
-					addRecv(true)
-				case "FieldPos", "InputOffset":
-					addRecv(false)
-				}
-			case "Writer":
-				switch name {
-				case "Write":
-					addRecv(true)
-					addSlice(1, false)
-				case "WriteAll":
-					addRecv(true)
-					addSlice(1, false)
-				case "Flush":
-					addRecv(true)
-				case "Error":
-					addRecv(false)
-				}
-			}
-		}
-	case "encoding/xml":
-		if m, ok := callee.Object().(*types.Func); ok {
-			switch recvName(m) {
-			case "Decoder":
-				switch name {
-				case "Decode", "DecodeElement", "Token", "RawToken", "Skip":
-					addRecv(true)
-				case "InputOffset", "InputPos":
-					addRecv(false)
-				}
-			case "Encoder":
-				switch name {
-				case "Encode", "EncodeElement", "EncodeToken", "Flush", "Close", "Indent":
-					addRecv(true)
-				}
-			}
-		}
-	case "text/tabwriter":
-		if m, ok := callee.Object().(*types.Func); ok && recvName(m) == "Writer" {
-			switch name {
-			case "Write":
-				addRecv(true)
-				addSlicePrefix(1, false)
-			case "Init", "Flush":
-				addRecv(true)
-			}
-		}
-	case "math/rand", "math/rand/v2":
-		if m, ok := callee.Object().(*types.Func); ok && recvName(m) == "Rand" {
-			switch name {
-			case "Int", "Intn", "IntN", "Int31", "Int31n", "Int32", "Int32N", "Int63", "Int63n", "Int64", "Int64N",
-				"Uint", "UintN", "Uint32", "Uint32N", "Uint64", "Uint64N",
-				"Float32", "Float64", "ExpFloat64", "NormFloat64", "Perm", "Read", "Seed", "Shuffle":
-				addRecv(true)
-			}
+			out = append(out, access{at: instr, pos: instr.Pos(), loc: l, use: useMemory, write: use.Write})
 		}
 	}
 	return out
 }
 
-func isSlice(v ssa.Value) bool {
-	_, ok := v.Type().Underlying().(*types.Slice)
+// hidesFields reports whether a model of callee must not claim that it uses the
+// complete receiver. A model tells that a method uses its receiver, but not
+// which field. The facts of the package name the fields that other methods use.
+func hidesFields(callee *ssa.Function) bool {
+	if callee == nil || callee.Signature.Recv() == nil || !onlyAccessFacts(callee.Object().Pkg().Path()) {
+		return false
+	}
+	_, ok := pointee(callee.Signature.Recv().Type()).Underlying().(*types.Struct)
 	return ok
 }
 
-// sliceBackedHeapArg unwraps a heap.Interface MakeInterface argument if the
-// concrete type is a slice or pointer to slice (which cannot hold an internal
-// mutex).
-func sliceBackedHeapArg(v ssa.Value) (ssa.Value, bool) {
-	mi, ok := v.(*ssa.MakeInterface)
-	if !ok {
-		return nil, false
+// locateUse returns the location of the memory of a use. ok is false if the
+// code does not name it, or if the analysis does not follow such memory.
+func locateUse(lc engine.Locator, use engine.StdlibUse) (l engine.Location, ok bool) {
+	t := use.Value.Type()
+	path := ""
+	switch use.Memory {
+	case engine.Object, engine.Delegate:
+		if use.Field != "" {
+			path = "." + use.Field
+		}
+	case engine.MapEntries:
+		if !isMap(use.Value) {
+			return l, false
+		}
+		return lc.Contents(use.Value)
+	case engine.Elements, engine.SpareElements:
+		path = "[*]"
+		if _, ok := t.Underlying().(*types.Pointer); ok {
+			path, t = "*[*]", pointee(t)
+		}
+		if _, ok := t.Underlying().(*types.Slice); !ok {
+			return l, false
+		}
+	case engine.FirstElements:
+		if !isSlice(use.Value) {
+			return l, false
+		}
+		path = "[0..]"
+	default:
+		// engine.ElementOrder: the location of a list has one name for all its
+		// memory, but a change of the order does not conflict with Len, for
+		// example. The source of the list tells which fields change.
+		return l, false
 	}
-	t := mi.X.Type().Underlying()
-	if ptr, isPtr := t.(*types.Pointer); isPtr {
-		t = ptr.Elem().Underlying()
+	l, ok = lc.Locate(use.Value)
+	l.Path += path
+	return l, ok
+}
+
+// pointee returns the type that t points to, or t if it is not a pointer.
+func pointee(t types.Type) types.Type {
+	if ptr, ok := t.Underlying().(*types.Pointer); ok {
+		return ptr.Elem()
 	}
-	if _, isSl := t.(*types.Slice); !isSl {
-		return nil, false
-	}
-	return mi.X, true
+	return t
+}
+
+func isSlice(v ssa.Value) bool {
+	_, ok := v.Type().Underlying().(*types.Slice)
+	return ok
 }
 
 // access returns the access that an instruction makes to a variable, a
@@ -2519,7 +1997,7 @@ func syncMapRangeFunc(call ssa.CallInstruction) (ssa.Value, bool) {
 		return nil, false
 	}
 	m, ok := callee.Object().(*types.Func)
-	if !ok || m.Pkg() == nil || m.Pkg().Path() != "sync" || recvName(m) != "Map" || m.Name() != "Range" {
+	if !ok || m.Pkg() == nil || m.Pkg().Path() != "sync" || engine.RecvName(m) != "Map" || m.Name() != "Range" {
 		return nil, false
 	}
 	return common.Args[1], true
@@ -2531,7 +2009,7 @@ func onceFunc(call ssa.CallInstruction) (once, fn ssa.Value, ok bool) {
 	common := call.Common()
 	if callee := common.StaticCallee(); callee != nil && len(common.Args) == 2 {
 		if m, ok := callee.Object().(*types.Func); ok && m.Pkg() != nil &&
-			m.Pkg().Path() == "sync" && recvName(m) == "Once" && m.Name() == "Do" {
+			m.Pkg().Path() == "sync" && engine.RecvName(m) == "Once" && m.Name() == "Do" {
 			return common.Args[0], common.Args[1], true
 		}
 	}
@@ -2632,11 +2110,11 @@ func groupFunc(call *ssa.Call) (ssa.Value, bool) {
 		return nil, false
 	}
 	switch {
-	case len(call.Call.Args) == 2 && m.Name() == "Go" && m.Pkg().Path() == "sync" && recvName(m) == "WaitGroup":
+	case len(call.Call.Args) == 2 && m.Name() == "Go" && m.Pkg().Path() == "sync" && engine.RecvName(m) == "WaitGroup":
 		return call.Call.Args[1], true
 	case len(call.Call.Args) == 2 && (m.Name() == "Go" || m.Name() == "TryGo") && isGroupMethod(m) && !hasLimitOne(call.Parent()):
 		return call.Call.Args[1], true
-	case len(call.Call.Args) == 3 && m.Name() == "DoChan" && m.Pkg().Path() == "golang.org/x/sync/singleflight" && recvName(m) == "Group":
+	case len(call.Call.Args) == 3 && m.Name() == "DoChan" && m.Pkg().Path() == "golang.org/x/sync/singleflight" && engine.RecvName(m) == "Group":
 		return call.Call.Args[2], true
 	}
 	return nil, false
@@ -2672,7 +2150,7 @@ func (c *checker) httpHandlerFunc(call *ssa.Call) (ssa.Value, ssa.Value, bool) {
 	if !ok || m.Pkg() == nil || m.Pkg().Path() != "net/http" {
 		return nil, nil, false
 	}
-	recv := recvName(m)
+	recv := engine.RecvName(m)
 	switch {
 	case recv == "" && m.Name() == "HandleFunc" && len(call.Call.Args) == 2:
 		return call.Call.Args[1], nil, true
@@ -2896,7 +2374,7 @@ func localMuxRunsConcurrently(root ssa.Value) bool {
 				if !ok || sm.Pkg() == nil || sm.Pkg().Path() != "net/http" {
 					return false
 				}
-				recv := recvName(sm)
+				recv := engine.RecvName(sm)
 				if recv == "ServeMux" && len(common.Args) > 0 && common.Args[0] == val {
 					if _, isCall := x.(*ssa.Call); isCall {
 						switch sm.Name() {

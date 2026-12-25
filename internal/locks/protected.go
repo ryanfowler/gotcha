@@ -16,7 +16,6 @@ import (
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/lockset"
-	"github.com/ryanfowler/gotcha/internal/reach"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -1448,7 +1447,7 @@ func (p *protection) ordersData(a *dataAccess) bool {
 			}
 		}
 	}
-	return reach.WaitsBefore(a.instr)
+	return p.prog.WaitsBefore(a.instr)
 }
 
 func (a *dataAccess) verb() string {

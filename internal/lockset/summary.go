@@ -993,7 +993,7 @@ func onceKind(fn *ssa.Function) int {
 	}
 	switch obj.Name() {
 	case "Do":
-		if recv := obj.Signature().Recv(); recv != nil && recvTypeName(recv.Type()) == "Once" {
+		if engine.RecvName(obj) == "Once" {
 			return onceRuns
 		}
 	case "OnceFunc", "OnceValue", "OnceValues":
