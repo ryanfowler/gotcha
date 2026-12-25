@@ -122,12 +122,6 @@ func writeFlags(w io.Writer, fs *flag.FlagSet, paint tty.Painter) {
 	}
 	const indent = "      "
 
-	byName := make(map[string]*flag.Flag)
-	var order []string
-	fs.VisitAll(func(f *flag.Flag) {
-		byName[f.Name] = f
-		order = append(order, f.Name)
-	})
 	writeOne := func(f *flag.Flag) {
 		kind, usage := flag.UnquoteUsage(f)
 		fmt.Fprintf(w, "  %s", paint.Paint(tty.Cyan, "-"+f.Name))
@@ -144,13 +138,11 @@ func writeFlags(w io.Writer, fs *flag.FlagSet, paint tty.Painter) {
 		}
 	}
 
-	shown := make(map[string]bool)
 	for _, g := range flagGroups {
 		var present []*flag.Flag
 		for _, name := range g.names {
-			if f, ok := byName[name]; ok {
+			if f := fs.Lookup(name); f != nil {
 				present = append(present, f)
-				shown[name] = true
 			}
 		}
 		if len(present) == 0 {
@@ -158,18 +150,6 @@ func writeFlags(w io.Writer, fs *flag.FlagSet, paint tty.Painter) {
 		}
 		fmt.Fprintf(w, "\n%s\n", paint.Paint(tty.Bold, g.title+":"))
 		for _, f := range present {
-			writeOne(f)
-		}
-	}
-	var other []*flag.Flag
-	for _, name := range order {
-		if !shown[name] {
-			other = append(other, byName[name])
-		}
-	}
-	if len(other) > 0 {
-		fmt.Fprintf(w, "\n%s\n", paint.Paint(tty.Bold, "Other:"))
-		for _, f := range other {
 			writeOne(f)
 		}
 	}
