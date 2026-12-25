@@ -57,24 +57,6 @@ func (l Location) Overlaps(o Location) bool {
 	if l.Path == o.Path {
 		return !strings.Contains(l.Path, "[?]")
 	}
-	if !strings.Contains(l.Path, "[*]") && !strings.Contains(l.Path, "[?]") && !strings.Contains(l.Path, "[0..]") &&
-		!strings.Contains(o.Path, "[*]") && !strings.Contains(o.Path, "[?]") && !strings.Contains(o.Path, "[0..]") {
-		long, short := l.Path, o.Path
-		if len(long) < len(short) {
-			long, short = short, long
-		}
-		rest, ok := strings.CutPrefix(long, short)
-		if !ok {
-			return false
-		}
-		if rest == "" {
-			return true
-		}
-		if rest[0] != '.' && (rest[0] != '[' || strings.HasPrefix(rest, "[]")) {
-			return false
-		}
-		return !strings.Contains(rest, "*") && !strings.Contains(rest, "[]")
-	}
 	return pathsOverlap(l.Path, o.Path)
 }
 
@@ -89,8 +71,7 @@ func pathsOverlap(a, b string) bool {
 			}
 			continue
 		}
-		if (pa == "[*]" && (pb == "[?]" || pb == "[0..]" || isConstIndexStep(pb))) ||
-			((pa == "[?]" || pa == "[0..]" || isConstIndexStep(pa)) && pb == "[*]") {
+		if pa == "[*]" && isElementStep(pb) || pb == "[*]" && isElementStep(pa) {
 			continue
 		}
 		return false
@@ -109,13 +90,8 @@ func pathsOverlap(a, b string) bool {
 	return true
 }
 
-func isConstIndexStep(s string) bool {
-	if len(s) < 3 || s[0] != '[' || s[len(s)-1] != ']' {
-		return false
-	}
-	inner := s[1 : len(s)-1]
-	return inner != "" && inner != "*" && inner != "?" && inner != "0.."
-}
+// isElementStep reports whether s is a container element step (not "[]").
+func isElementStep(s string) bool { return s[0] == '[' && s != "[]" }
 
 // nextPathStep splits off the leading step of a non-empty Location.Path.
 func nextPathStep(p string) (step, rest string) {
