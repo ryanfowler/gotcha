@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"text/scanner"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/tools/go/analysis/analysistest"
 )
@@ -51,12 +53,16 @@ func check(t analysistest.Testing, dir string, u *unit, act *action) {
 				if !ok {
 					continue
 				}
+				if r, _ := utf8.DecodeRuneInString(text); text != "" && (unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_') {
+					continue
+				}
 				pos := fset.Position(c.Pos())
 				delta, expects, err := parseWant(text)
 				if err != nil {
 					t.Errorf("%s:%d: in 'want' comment: %v", short(pos.Filename), pos.Line, err)
 				} else if len(expects) > 0 {
-					want[line{pos.Filename, pos.Line + delta}] = expects
+					key := line{pos.Filename, pos.Line + delta}
+					want[key] = append(want[key], expects...)
 				}
 			}
 		}

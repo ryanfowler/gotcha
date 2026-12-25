@@ -278,8 +278,10 @@ type sourceColumns map[string][]string
 func (c sourceColumns) line(file string, line int) (string, bool) {
 	lines, ok := c[file]
 	if !ok {
-		data, _ := os.ReadFile(file)
-		lines = strings.Split(string(data), "\n")
+		data, err := os.ReadFile(file)
+		if err == nil {
+			lines = strings.Split(string(data), "\n")
+		}
 		c[file] = lines
 	}
 	if line < 1 || line > len(lines) {

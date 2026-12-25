@@ -89,13 +89,14 @@ func New(cfg Config) (*Suite, error) {
 			modules[rule.Module] = true
 		}
 	}
-	if len(s.rules) == 0 {
-		return nil, errors.New("the enable and disable lists leave no rule to run")
-	}
 	for _, rule := range report.Rules {
-		if rule.Selection == report.IfSupported && modules[rule.Module] && !s.rules[rule.ID] && !slices.Contains(disabled, rule.ID) && selectsModule(cfg.Enable, rule.Module) {
+		if rule.Selection == report.IfSupported && !s.rules[rule.ID] && !slices.Contains(disabled, rule.ID) && selectsModule(cfg.Enable, rule.Module) {
 			s.ifSupported[rule.ID] = true
+			modules[rule.Module] = true
 		}
+	}
+	if len(s.rules) == 0 && len(s.ifSupported) == 0 {
+		return nil, errors.New("the enable and disable lists leave no rule to run")
 	}
 	if cfg.RaceTrace != nil && !cfg.ExplainAll && !s.rules[report.RuleGoroutineRace] {
 		return nil, errors.New("-explain-race requires the goroutine-race rule")

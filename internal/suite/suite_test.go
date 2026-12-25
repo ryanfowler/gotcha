@@ -31,7 +31,7 @@ func TestSelection(t *testing.T) {
 		{"security", []string{"security"}, nil, all[3:]},
 		{"one rule", []string{"legacy-header"}, nil, all[1:2]},
 		{"rule off", nil, []string{"legacy-header"}, all},
-		{"all rules of a module off", nil, []string{"unlocked-field-access", "write-under-rlock", "self-deadlock", "mismatched-unlock", "double-unlock", "missing-unlock", "cond-wait-unlocked", "map-use-after-unlock", "wait-with-lock"}, all[1:]},
+		{"all rules of a module off", nil, []string{"unlocked-field-access", "unlocked-access-outlier", "protected-data", "write-under-rlock", "self-deadlock", "mismatched-unlock", "double-unlock", "missing-unlock", "cond-wait-unlocked", "map-use-after-unlock", "wait-with-lock"}, all[1:]},
 	} {
 		s, err := New(config(tc.enable, tc.disable))
 		if err != nil {
@@ -131,5 +131,83 @@ func TestSelection(t *testing.T) {
 		if hasProv != tc.wantProv {
 			t.Errorf("%s: requires gotchaprovenance = %t, want %t", tc.rule, hasProv, tc.wantProv)
 		}
+	}
+}
+
+func TestDisableByDefaultKeepsIfSupported(t *testing.T) {
+	var locksByDefault []string
+	var locksIfSupported []string
+	for _, rule := range report.Rules {
+		if rule.Module != report.ModuleLocks {
+			continue
+		}
+		switch rule.Selection {
+		case report.ByDefault:
+			locksByDefault = append(locksByDefault, rule.ID)
+		case report.IfSupported:
+			locksIfSupported = append(locksIfSupported, rule.ID)
+		}
+	}
+	if len(locksByDefault) == 0 || len(locksIfSupported) == 0 {
+		t.Fatalf("unexpected locks rules: %d ByDefault, %d IfSupported", len(locksByDefault), len(locksIfSupported))
+	}
+
+	for _, tc := range []struct {
+		name          string
+		enable        []string
+		wantAnalyzers []string
+	}{
+		{
+			name:          "enable locks only",
+			enable:        []string{report.ModuleLocks},
+			wantAnalyzers: []string{"gotchalocks"},
+		},
+		{
+			name:          "default enable",
+			enable:        nil,
+			wantAnalyzers: []string{"gotchalocks", "gotchaunsafe", "gotcharaces", "gotchaleaks"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := New(config(tc.enable, locksByDefault))
+			if err != nil {
+				t.Fatalf("New failed: %v", err)
+			}
+			var got []string
+			hasReach := false
+			for _, a := range s.Analyzers {
+				if a == reach.Analyzer {
+					hasReach = true
+				} else {
+					got = append(got, a.Name)
+				}
+			}
+			if !hasReach {
+				t.Errorf("reach.Analyzer missing from suite")
+			}
+			if !slices.Equal(got, tc.wantAnalyzers) {
+				t.Errorf("analyzers = %v, want %v", got, tc.wantAnalyzers)
+			}
+			for _, id := range locksIfSupported {
+				if !s.ifSupported[id] {
+					t.Errorf("expected %q in s.ifSupported", id)
+				}
+			}
+			for _, id := range locksByDefault {
+				if s.rules[id] || s.ifSupported[id] {
+					t.Errorf("disabled rule %q still active", id)
+				}
+			}
+			if err := analysis.Validate(s.Analyzers); err != nil {
+				t.Errorf("invalid analyzers: %v", err)
+			}
+		})
+	}
+
+	// Disabling both ByDefault and IfSupported rules of locks with -enable=locks
+	// leaves no rule to run.
+	allLocks := append(slices.Clone(locksByDefault), locksIfSupported...)
+	if _, err := New(config([]string{report.ModuleLocks}, allLocks)); err == nil {
+		t.Error("expected error when all ByDefault and IfSupported rules of locks are disabled")
 	}
 }

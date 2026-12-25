@@ -623,3 +623,39 @@ func TestDeclaredFunc(t *testing.T) {
 		}
 	}
 }
+
+func TestMissingFileLineOne(t *testing.T) {
+	root := t.TempDir()
+	missing := filepath.Join(root, "gone.go")
+
+	cols := make(sourceColumns)
+	for i := range 2 {
+		if text, ok := cols.line(missing, 1); ok || text != "" {
+			t.Fatalf("call %d: sourceColumns.line(missing, 1) = (%q, %t), want (\"\", false)", i+1, text, ok)
+		}
+	}
+	// An unreadable path (a directory) also reports unavailable on line 1.
+	if text, ok := cols.line(root, 1); ok || text != "" {
+		t.Fatalf("sourceColumns.line(dir, 1) = (%q, %t), want (\"\", false)", text, ok)
+	}
+
+	rep := NewReport([]Finding{{
+		Rule: RuleGoroutineRace, Severity: SeverityError, Message: "race on line 1",
+		File: missing, Line: 1, Column: 5,
+		Evidence: []EvidenceStep{
+			{File: missing, Line: 1, Column: 5, Label: "access on line 1", Kind: StepConflict},
+		},
+	}}, nil, root)
+	var buf bytes.Buffer
+	if err := rep.WritePretty(&buf, PrettyOptions{Dir: root}); err != nil {
+		t.Fatal(err)
+	}
+	got := buf.String()
+	want := "  line 1:5: access on line 1\n"
+	if !strings.Contains(got, want) {
+		t.Errorf("WritePretty missing no-source fallback %q:\n%s", want, got)
+	}
+	if strings.Contains(got, " 1 │") {
+		t.Errorf("WritePretty rendered empty source box for missing file:\n%s", got)
+	}
+}
