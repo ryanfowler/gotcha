@@ -26,16 +26,21 @@ var (
 	addsSQL = engine.NewFuncSet(map[string]string{"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)": "Where Or Not Raw Exec Order Having Joins"})
 	// addsCondition matches the methods of gorm whose second argument is SQL.
 	addsCondition = engine.NewFuncSet(map[string]string{"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)": "First Last Take Find Delete"})
+	// sqlBuilds matches the functions that build an SQL fragment from string arguments.
+	sqlBuilds = engine.NewFuncSet(map[string]string{
+		"strings": "TrimSpace TrimPrefix TrimSuffix ToLower ToUpper",
+		"fmt":     "Sprintf",
+	})
 )
 
 // sqlFlow follows a text of a request into an SQL statement.
 var sqlFlow = requestFlow{
-	gives: givesRequestText,
-	builds: engine.NewFuncSet(map[string]string{
-		"strings": "TrimSpace TrimPrefix TrimSuffix ToLower ToUpper",
-		"fmt":     "Sprintf",
-	}),
-	uses: func(call *ssa.Call, name string) bool { return sqlOf(call, name) != nil },
+	gives:  givesRequestText,
+	builds: sqlBuilds,
+	uses: func(call *ssa.Call, name string, arg ssa.Value) bool {
+		statement := sqlOf(call, name)
+		return statement != nil && (arg == nil || statementContains(statement, engine.Origin(arg), 0))
+	},
 }
 
 var sqlSink = textSink{
@@ -93,6 +98,40 @@ func joinsText(v ssa.Value) bool {
 	call, ok := v.(*ssa.Call)
 	_, sum := v.(*ssa.BinOp)
 	return sum || ok && inspect.CalleeName(call) == "fmt.Sprintf"
+}
+
+// statementContains reports whether v is target or is built from target via string operations.
+func statementContains(v, target ssa.Value, depth int) bool {
+	if depth >= inspect.MaxTextSteps || v == nil {
+		return false
+	}
+	v = engine.Origin(v)
+	if inspect.SameOrigin(v, target) {
+		return true
+	}
+	switch x := v.(type) {
+	case *ssa.BinOp:
+		return statementContains(x.X, target, depth+1) || statementContains(x.Y, target, depth+1)
+	case *ssa.Phi:
+		for _, edge := range x.Edges {
+			if statementContains(edge, target, depth+1) {
+				return true
+			}
+		}
+	case *ssa.Convert:
+		return statementContains(x.X, target, depth+1)
+	case *ssa.ChangeType:
+		return statementContains(x.X, target, depth+1)
+	case *ssa.Call:
+		if sqlBuilds.HasFunc(inspect.CalleeOf(&x.Call)) {
+			for _, arg := range inspect.ArgsOf(&x.Call) {
+				if statementContains(arg, target, depth+1) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // sqlOf returns the argument of call that contains SQL, or nil if there is none.

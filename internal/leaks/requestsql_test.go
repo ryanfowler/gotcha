@@ -107,6 +107,15 @@ func BadStandard(ctx context.Context, db *sql.DB, r *http.Request) {
 	db.QueryContext(ctx, "SELECT * FROM users WHERE name = '"+name+"'")     // want "the statement contains the text that FormValue gives"
 	db.Exec("DELETE FROM users WHERE id = " + r.URL.Query().Get("id"))      // want "the statement contains the text that Get gives"
 	db.QueryRow(fmt.Sprintf("SELECT * FROM users WHERE id = %v", r.PathValue("id"))) // want "the statement contains the text that PathValue gives"
+	same := r.FormValue("same")
+	db.QueryRow("SELECT "+same+" FROM t WHERE name = ?", same) // want "the statement contains the text that FormValue gives"
+}
+
+func BadSameInGorm(db *gorm.DB, c *gin.Context) {
+	var user User
+	col := c.Query("col")
+	db.Where("name = ? AND "+col+" = 1", col).First(&user) // want "the statement contains the text that Query gives"
+	db.Where("id = " + c.Query("wid")).First(&user)        // want "the statement contains the text that Query gives"
 }
 
 var word = regexp.MustCompile("^[a-z]+$")
@@ -170,6 +179,26 @@ func Good(ctx context.Context, sqlDB *sql.DB, db *gorm.DB, c *gin.Context, r *ht
 	db.Order("name " + map[string]string{"up": "ASC"}[c.Query("way")])
 	sqlDB.Query(strings.TrimPrefix("SELECT 1 FROM users", c.Query("prefix")))
 	db.Order(strings.ReplaceAll(c.Query("replaced"), ";", ""))
+
+	// Allowlist lookup in database using a safe bind parameter.
+	sortCol := r.FormValue("sort")
+	var exists int
+	if err := sqlDB.QueryRow("SELECT 1 FROM allowed_sort_cols WHERE name = ?", sortCol).Scan(&exists); err != nil {
+		return
+	}
+	sqlDB.Query("SELECT * FROM items ORDER BY " + sortCol)
+
+	gormCol := c.Query("gorm_sort")
+	if db.Where("name = ?", gormCol).First(&user).Error != nil {
+		return
+	}
+	db.Order(gormCol)
+
+	trimmedCol := strings.TrimSpace(r.FormValue("trimmed_sort"))
+	if err := sqlDB.QueryRow("SELECT 1 FROM allowed_sort_cols WHERE name = ?", trimmedCol).Scan(&exists); err != nil {
+		return
+	}
+	sqlDB.Query("SELECT * FROM items ORDER BY " + trimmedCol)
 }
 `,
 	})

@@ -26,7 +26,7 @@ var (
 var htmlFlow = requestFlow{
 	gives:  givesRequestText,
 	builds: commandFlow.builds,
-	uses: func(_ *ssa.Call, name string) bool {
+	uses: func(_ *ssa.Call, name string, _ ssa.Value) bool {
 		return name == "io.WriteString" || name == "(net/http.ResponseWriter).Write" || name == "fmt.Fprintf" || name == "errors.New" || sendsHTML.Has(name) || sendsPage.Has(name) || setsHeader.Has(name)
 	},
 }

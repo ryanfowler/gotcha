@@ -21,7 +21,7 @@ var sendsRedirect = engine.NewFuncSet(map[string]string{
 var redirectFlow = requestFlow{
 	gives:  pathFlow.gives,
 	builds: engine.NewFuncSet(map[string]string{"strings": "TrimSpace"}),
-	uses: func(_ *ssa.Call, name string) bool {
+	uses: func(_ *ssa.Call, name string, _ ssa.Value) bool {
 		return sendsRedirect.Has(name) || name == "errors.New"
 	},
 }

@@ -17,7 +17,7 @@ var originFlow = requestFlow{
 		"(*github.com/gin-gonic/gin.Context)": "GetHeader",
 		"(*github.com/gofiber/fiber/v*.Ctx) (github.com/gofiber/fiber/v3.Ctx)": "Get",
 	}),
-	uses: func(_ *ssa.Call, name string) bool {
+	uses: func(_ *ssa.Call, name string, _ ssa.Value) bool {
 		return setsHeader.Has(name) || setsFiberHeader.Has(name)
 	},
 }

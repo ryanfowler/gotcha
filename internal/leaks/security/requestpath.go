@@ -47,7 +47,7 @@ var pathFlow = requestFlow{
 		"fmt":                "Sprintf",
 		"path path/filepath": "Join",
 	}),
-	uses: func(_ *ssa.Call, name string) bool {
+	uses: func(_ *ssa.Call, name string, _ ssa.Value) bool {
 		return opensRequestPath.Has(name) || keepsPath.Has(name)
 	},
 }

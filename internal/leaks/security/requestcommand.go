@@ -26,7 +26,7 @@ var (
 var commandFlow = requestFlow{
 	gives:  givesRequestText,
 	builds: sqlFlow.builds,
-	uses: func(_ *ssa.Call, name string) bool {
+	uses: func(_ *ssa.Call, name string, _ ssa.Value) bool {
 		return makesCommand.Has(name) || name == "errors.New"
 	},
 }
