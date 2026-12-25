@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"go/ast"
 	"go/token"
 	"go/types"
 	"maps"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
@@ -34,6 +36,8 @@ var (
 		"fmt":                   "Errorf",
 		"github.com/pkg/errors": "New Errorf Wrap Wrapf WithStack WithMessage",
 	})
+	// neverNil matches those functions of makesPlainError whose result is never nil. The other functions give nil for nil.
+	neverNil = inspect.NewFuncSet(map[string]string{"errors": "New", "fmt": "Errorf", "github.com/pkg/errors": "New Errorf"})
 )
 
 // CheckErrorsAsJSON reports the errors that the code writes as JSON without their message:
@@ -48,13 +52,64 @@ func CheckErrorsAsJSON(c *inspect.Checker) {
 			if !losesMessage(c, call, err) {
 				continue
 			}
-			c.Emit(fn, report.RuleErrorAsJSON, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+			c.EmitWithFixes(fn, report.RuleErrorAsJSON, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 				"the JSON does not have the message of the error",
 				"the code writes an error value as JSON; the result is {}, or has only a part of the error, so the message is lost; use err.Error()",
-				[]report.Evidence{{Pos: call.Pos(), Label: "this call writes the error as JSON", Kind: report.StepConflict}})
+				[]report.Evidence{{Pos: call.Pos(), Label: "this call writes the error as JSON", Kind: report.StepConflict}}, messageFix(c, call, err))
 			return
 		}
 	})
+}
+
+// messageFix adds a call of the method Error to err, which call writes. That method panics if err is nil, so the code must
+// show that err is not nil at the place of the edit. For this reason, the expression must be an argument of call, or an
+// element of a map literal that is an argument: other code can run before the check of err.
+func messageFix(c *inspect.Checker, call *ssa.Call, err ssa.Value) []analysis.SuggestedFix {
+	if !neverNil.HasFunc(makerOf(err)) && !isCheckedFailure(call, err) {
+		return nil
+	}
+	syntax := c.CallSyntax(call)
+	if syntax == nil {
+		return nil
+	}
+	for _, arg := range syntax.Args {
+		if value := errorIn(c, arg); value != nil {
+			return c.Fix("Write the message of the error", inspect.Insert(value.End(), ".Error()"))
+		}
+	}
+	return nil
+}
+
+// errorIn returns the expression of type error that arg is, or that is an element of arg. A string must be possible in
+// its place. A map literal must have only one element with an interface type, because it is then surely the error that the
+// check found. The result can be nil.
+func errorIn(c *inspect.Checker, arg ast.Expr) ast.Expr {
+	info := c.Pass.TypesInfo
+	value := arg
+	if literal, ok := arg.(*ast.CompositeLit); ok {
+		m, ok := info.TypeOf(literal).Underlying().(*types.Map)
+		if !ok || !types.AssignableTo(types.Typ[types.String], m.Elem()) {
+			return nil
+		}
+		value = nil
+		for _, element := range literal.Elts {
+			pair := element.(*ast.KeyValueExpr)
+			if t := info.TypeOf(pair.Value); t == nil || !types.IsInterface(t) {
+				continue
+			}
+			if value != nil {
+				return nil
+			}
+			value = pair.Value
+		}
+	}
+	switch value.(type) {
+	case *ast.Ident, *ast.SelectorExpr, *ast.CallExpr:
+		if inspect.IsError(info.TypeOf(value)) {
+			return value
+		}
+	}
+	return nil
 }
 
 // writtenJSON returns the value that call writes as JSON. The function has the given name, which writesJSON matches.
@@ -122,25 +177,11 @@ func errorsInJSON(v ssa.Value) (errs []ssa.Value) {
 
 // losesMessage reports whether err is surely an error at call, and has a type whose JSON does not have the message.
 func losesMessage(c *inspect.Checker, call *ssa.Call, err ssa.Value) bool {
-	made, _ := inspect.MadeFrom(err).(*ssa.Call)
-	if extract, ok := engine.Origin(err).(*ssa.Extract); ok {
-		made, _ = extract.Tuple.(*ssa.Call)
-	}
-	var callee *types.Func
-	if made != nil {
-		callee = inspect.CalleeOf(&made.Call)
-	}
+	callee := makerOf(err)
 	if makesPlainError.HasFunc(callee) {
 		return true
 	}
-	isFailure := false
-	engine.Conditions(call, func(branch *ssa.If, holds bool) {
-		compare, ok := branch.Cond.(*ssa.BinOp)
-		if ok && (compare.Op == token.NEQ) == holds && (compare.Op == token.NEQ || compare.Op == token.EQL) {
-			isFailure = isFailure || inspect.SameError(engine.Origin(compare.X), engine.Origin(err)) && engine.IsNilConst(compare.Y) || inspect.SameError(engine.Origin(compare.Y), engine.Origin(err)) && engine.IsNilConst(compare.X)
-		}
-	})
-	if !isFailure {
+	if !isCheckedFailure(call, err) {
 		return false
 	}
 	if bindsRequest.HasFunc(callee) {
@@ -151,6 +192,30 @@ func losesMessage(c *inspect.Checker, call *ssa.Call, err ssa.Value) bool {
 		from = callee.Pkg()
 	}
 	return !givesJSONError(c, from)
+}
+
+// makerOf returns the function whose result err is, or nil.
+func makerOf(err ssa.Value) *types.Func {
+	made, _ := inspect.MadeFrom(err).(*ssa.Call)
+	if extract, ok := engine.Origin(err).(*ssa.Extract); ok {
+		made, _ = extract.Tuple.(*ssa.Call)
+	}
+	if made == nil {
+		return nil
+	}
+	return inspect.CalleeOf(&made.Call)
+}
+
+// isCheckedFailure reports whether call runs only after a check that err is not nil.
+func isCheckedFailure(call *ssa.Call, err ssa.Value) bool {
+	checked := false
+	engine.Conditions(call, func(branch *ssa.If, holds bool) {
+		compare, ok := branch.Cond.(*ssa.BinOp)
+		if ok && (compare.Op == token.NEQ) == holds && (compare.Op == token.NEQ || compare.Op == token.EQL) {
+			checked = checked || inspect.SameError(engine.Origin(compare.X), engine.Origin(err)) && engine.IsNilConst(compare.Y) || inspect.SameError(engine.Origin(compare.Y), engine.Origin(err)) && engine.IsNilConst(compare.X)
+		}
+	})
+	return checked
 }
 
 // isOwnPackage reports whether pkg belongs to the module that gotcha examines.

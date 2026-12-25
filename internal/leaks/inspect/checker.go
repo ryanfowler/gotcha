@@ -108,16 +108,21 @@ func (c *Checker) TraceAt(pos token.Pos, format string, args ...any) {
 // Emit reports a finding in fn. It returns nil if the run does not report the rule or the code, or if the position
 // already has a finding. The caller can change the result.
 func (c *Checker) Emit(fn *ssa.Function, rule string, pos token.Pos, symbol, title, msg string, evidence []report.Evidence) *claim.Finding {
-	return c.EmitIn(engine.Frame(fn).RelString(c.Pass.Pkg), rule, pos, symbol, title, msg, evidence)
+	return c.EmitWithFixes(fn, rule, pos, symbol, title, msg, evidence, nil)
 }
 
-// EmitIn is like Emit, for a finding that is in the declaration with the name owner.
-func (c *Checker) EmitIn(owner, rule string, pos token.Pos, symbol, title, msg string, evidence []report.Evidence) *claim.Finding {
+// EmitWithFixes is like Emit, for a finding with the result of Fix. A nil slice is correct.
+func (c *Checker) EmitWithFixes(fn *ssa.Function, rule string, pos token.Pos, symbol, title, msg string, evidence []report.Evidence, fixes []analysis.SuggestedFix) *claim.Finding {
+	return c.EmitIn(engine.Frame(fn).RelString(c.Pass.Pkg), rule, pos, symbol, title, msg, evidence, fixes)
+}
+
+// EmitIn is like EmitWithFixes, for a finding that is in the declaration with the name owner.
+func (c *Checker) EmitIn(owner, rule string, pos token.Pos, symbol, title, msg string, evidence []report.Evidence, fixes []analysis.SuggestedFix) *claim.Finding {
 	if !c.Cfg.Enabled(rule) || !pos.IsValid() || c.Skip(pos) || c.reported[pos] {
 		return nil
 	}
 	c.reported[pos] = true
-	f := report.Emit(c.Pass, rule, pos, symbol, msg, evidence)
+	f := report.EmitWithFixes(c.Pass, rule, pos, symbol, msg, evidence, fixes)
 	f.Title = title
 	f.Struct = owner
 	c.Findings = append(c.Findings, claim.Of(f, nil))
@@ -142,13 +147,6 @@ func UnreachableBlock(b *ssa.BasicBlock) bool {
 
 // HelpsTestsAt reports whether the file at pos imports the package testing.
 func (c *Checker) HelpsTestsAt(pos token.Pos) bool {
-	if !pos.IsValid() {
-		return false
-	}
-	for _, file := range c.Pass.Files {
-		if file.FileStart <= pos && pos < file.FileEnd {
-			return slices.ContainsFunc(file.Imports, func(spec *ast.ImportSpec) bool { return spec.Path.Value == `"testing"` })
-		}
-	}
-	return false
+	file := c.fileAt(pos)
+	return file != nil && slices.ContainsFunc(file.Imports, func(spec *ast.ImportSpec) bool { return spec.Path.Value == `"testing"` })
 }

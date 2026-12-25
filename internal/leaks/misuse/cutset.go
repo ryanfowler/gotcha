@@ -2,9 +2,12 @@ package misuse
 
 import (
 	"fmt"
+	"go/ast"
 	"go/constant"
+	"go/types"
 	"strings"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
@@ -75,8 +78,34 @@ var trims = map[string]struct {
 }
 
 func reportCutset(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, name, fix, text string) {
-	c.Emit(fn, report.RuleTrimCutset, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+	c.EmitWithFixes(fn, report.RuleTrimCutset, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 		name+" gets a prefix or a suffix, but it removes a set of characters",
 		fmt.Sprintf("%s removes each character of %q, in any order, so it can also remove a part of the other text; use %s to remove %q", name, text, fix, text),
-		[]report.Evidence{{Pos: call.Pos(), Label: name + " removes each of the characters here", Kind: report.StepConflict}})
+		[]report.Evidence{{Pos: call.Pos(), Label: name + " removes each of the characters here", Kind: report.StepConflict}}, trimFix(c, call, fix))
+}
+
+// trimFix calls the function with the name fix of the same package.
+func trimFix(c *inspect.Checker, call *ssa.Call, fix string) []analysis.SuggestedFix {
+	syntax := c.CallSyntax(call)
+	if syntax == nil || len(syntax.Args) != 2 {
+		return nil
+	}
+	fun, ok := ast.Unparen(syntax.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return nil // a dot import, or a variable with the function
+	}
+	callee, ok := c.Pass.TypesInfo.Uses[fun.Sel].(*types.Func)
+	if !ok {
+		return nil
+	}
+	edits := []analysis.TextEdit{inspect.Replace(fun.Sel, fix)}
+	if callee.Pkg().Path() == "bytes" {
+		// The set of characters is a string, but the prefix is a slice.
+		if !c.IsUniverse("byte", syntax.Pos()) {
+			return nil
+		}
+		text := syntax.Args[1]
+		edits = append(edits, inspect.Insert(text.Pos(), "[]byte("), inspect.Insert(text.End(), ")"))
+	}
+	return c.Fix("Replace "+callee.Name()+" with "+fix, edits...)
 }

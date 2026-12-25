@@ -1,0 +1,26 @@
+package trimcutset
+
+import (
+	"bytes"
+	str "strings"
+)
+
+const scheme = "https://"
+
+func Fixed(s string, b []byte) {
+	_ = str.TrimSuffix(s, ".json")                         // want "use TrimSuffix"
+	_ = str.TrimPrefix(s /* the scheme */, scheme)         // want "use TrimPrefix"
+	_ = str.TrimPrefix(str.TrimSuffix(s, ".git"), "/api/") // want "use TrimSuffix" "use TrimPrefix"
+	b = bytes.TrimSuffix(b, []byte("_test"))               // want "use TrimSuffix"
+	b = bytes.TrimPrefix(b, []byte(scheme))                // want "use TrimPrefix"
+	_ = b
+}
+
+// NotFixed uses a variable with the function, or a different type with the name byte.
+func NotFixed(s string, b []byte) {
+	trim := str.TrimRight
+	_ = trim(s, ".json") // want "use TrimSuffix"
+	type byte string
+	_ = bytes.TrimRight(b, ".json") // want "use TrimSuffix"
+	_ = byte("")
+}
