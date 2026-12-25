@@ -19,7 +19,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/packages"
 
 	"github.com/ryanfowler/gotcha/internal/reach"
@@ -27,9 +26,12 @@ import (
 	"github.com/ryanfowler/gotcha/internal/suite"
 )
 
-const cacheSchemaVersion = "gotcha-cache-v12"
+const cacheSchemaVersion = "gotcha-cache-v13"
 
 const factsFileMagic = "GTFA"
+
+// tempPrefix starts the name of a file that is not complete.
+const tempPrefix = ".gotcha-cache-"
 
 var (
 	binHashOnce sync.Once
@@ -139,65 +141,39 @@ func openDiskCache(o *options, s *suite.Suite, loadStart time.Time) *diskCache {
 	}
 }
 
+// computeFactConfigHash returns the hash of all the settings that change facts.
+// Rules that change only the findings are not part of it, so that a run with
+// different rules can use the same facts.
 func computeFactConfigHash(binHash string, goEnv []byte, o *options, s *suite.Suite) string {
-	h := sha256.New()
-	writeBytes := func(v []byte) {
-		var lenBuf [8]byte
-		binary.LittleEndian.PutUint64(lenBuf[:], uint64(len(v)))
-		h.Write(lenBuf[:])
-		h.Write(v)
-	}
-	writeStr := func(v string) { writeBytes([]byte(v)) }
-	writeStr(cacheSchemaVersion + ":facts")
-	writeStr(binHash)
-	writeBytes(goEnv)
-	for _, rule := range s.Key() {
-		writeStr(rule)
-	}
-	writeStr(fmt.Sprintf("%t", o.includeTests))
+	return hashParts(slices.Concat(
+		[]string{cacheSchemaVersion + ":facts", binHash, string(goEnv), fmt.Sprint(o.includeTests)},
+		s.FactKey()))
+}
 
-	seen := make(map[*analysis.Analyzer]bool)
-	var factNames []string
-	var visit func(a *analysis.Analyzer)
-	visit = func(a *analysis.Analyzer) {
-		if seen[a] {
-			return
-		}
-		seen[a] = true
-		if len(a.FactTypes) > 0 {
-			factNames = append(factNames, a.Name)
-		}
-		for _, req := range a.Requires {
-			visit(req)
-		}
-	}
-	for _, a := range s.Analyzers {
-		visit(a)
-	}
-	slices.Sort(factNames)
-	for _, name := range factNames {
-		writeStr(name)
+// computeConfigHash returns the hash of all the settings that change findings.
+func computeConfigHash(binHash string, goEnv []byte, o *options, s *suite.Suite) string {
+	return hashParts(slices.Concat(
+		[]string{cacheSchemaVersion, binHash, string(goEnv),
+			fmt.Sprintf("%t:%d:%x", o.includeTests, o.locks.MinAccesses, math.Float64bits(o.locks.DominanceRatio))},
+		s.Key()))
+}
+
+// hashParts returns the hash of a list of texts. The hash also depends on where
+// each text ends.
+func hashParts(parts []string) string {
+	h := sha256.New()
+	for _, part := range parts {
+		writePart(h, part)
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func computeConfigHash(binHash string, goEnv []byte, o *options, s *suite.Suite) string {
-	h := sha256.New()
-	writeBytes := func(v []byte) {
-		var lenBuf [8]byte
-		binary.LittleEndian.PutUint64(lenBuf[:], uint64(len(v)))
-		h.Write(lenBuf[:])
-		h.Write(v)
-	}
-	writeStr := func(v string) { writeBytes([]byte(v)) }
-	writeStr(cacheSchemaVersion)
-	writeStr(binHash)
-	writeBytes(goEnv)
-	for _, rule := range s.Key() {
-		writeStr(rule)
-	}
-	writeStr(fmt.Sprintf("%t:%d:%x", o.includeTests, o.locks.MinAccesses, math.Float64bits(o.locks.DominanceRatio)))
-	return hex.EncodeToString(h.Sum(nil))
+// writePart writes the length of a text, and then the text.
+func writePart(h io.Writer, part string) {
+	var length [8]byte
+	binary.LittleEndian.PutUint64(length[:], uint64(len(part)))
+	h.Write(length[:])
+	io.WriteString(h, part)
 }
 
 // lookUp computes the cache keys of the nodes, and reads the results of the
@@ -210,8 +186,17 @@ func (c *diskCache) lookUp(nodes []*pkgNode, workers int) {
 			n.rootCacheKey = c.rootKey(n.factCacheKey)
 		}
 	}
+	now := time.Now()
 	eachParallel(len(nodes), workers, func(i int) {
-		if n := nodes[i]; n.rootCacheKey != "" {
+		n := nodes[i]
+		if n.factCacheKey == "" {
+			return
+		}
+		// A run that has all the results does not read the facts, but the next
+		// run after a change needs them.
+		markUsed(c.factsPath(n.factCacheKey), now)
+		if n.rootCacheKey != "" {
+			markUsed(c.entryPath(n.rootCacheKey), now)
 			n.cached = c.get(n.rootCacheKey)
 		}
 	})
@@ -294,12 +279,7 @@ func (c *diskCache) factKey(pkg *packages.Package) string {
 	}
 
 	h := sha256.New()
-	writeStr := func(v string) {
-		var lenBuf [8]byte
-		binary.LittleEndian.PutUint64(lenBuf[:], uint64(len(v)))
-		h.Write(lenBuf[:])
-		io.WriteString(h, v)
-	}
+	writeStr := func(v string) { writePart(h, v) }
 	writeStr(c.factConfigHash)
 	writeStr(pkg.ID)
 	writeStr(pkg.PkgPath)
@@ -464,7 +444,7 @@ func writeAtomicFile(path string, data []byte) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return
 	}
-	tmp, err := os.CreateTemp(dir, ".gotcha-cache-*")
+	tmp, err := os.CreateTemp(dir, tempPrefix+"*")
 	if err != nil {
 		return
 	}
@@ -487,3 +467,71 @@ func writeAtomicFile(path string, data []byte) {
 	}
 	cleanup = false
 }
+
+// The cache removes the files that no run used for maxUnused. As the build cache
+// of Go does, it writes the time of the last use only if the old one is older
+// than usePrecision, and looks for old files at most once in each pruneInterval.
+const (
+	maxUnused     = 7 * 24 * time.Hour
+	usePrecision  = time.Hour
+	pruneInterval = 24 * time.Hour
+	pruneMarker   = ".gotcha-last-prune"
+)
+
+// markUsed records in the modification time of a cache file that a run uses it.
+func markUsed(path string, now time.Time) {
+	if info, err := os.Stat(path); err == nil && now.Sub(info.ModTime()) > usePrecision {
+		os.Chtimes(path, now, now)
+	}
+}
+
+// prune removes the files that no run used for a long time. It removes only files
+// with the names that the cache gives, because the user selects the directory. A
+// failure is not an error: a later run tries again.
+func (c *diskCache) prune(now time.Time) {
+	if c == nil {
+		return
+	}
+	marker := filepath.Join(c.dir, pruneMarker)
+	if info, err := os.Stat(marker); err == nil {
+		// A time in the future is wrong. It must not stop the removal.
+		if age := now.Sub(info.ModTime()); age >= 0 && age < pruneInterval {
+			return
+		}
+	}
+	dirs, err := os.ReadDir(c.dir)
+	if err != nil {
+		return // no run stored a result
+	}
+	writeAtomicFile(marker, nil)
+	if err := os.Chtimes(marker, now, now); err != nil {
+		return // the directory is not writable
+	}
+	for _, dir := range dirs {
+		if !dir.IsDir() || len(dir.Name()) != 2 || !isHex(dir.Name()) {
+			continue
+		}
+		files, _ := os.ReadDir(filepath.Join(c.dir, dir.Name()))
+		for _, file := range files {
+			if !isCacheFile(dir.Name(), file.Name()) {
+				continue
+			}
+			if info, err := file.Info(); err == nil && info.Mode().IsRegular() && now.Sub(info.ModTime()) > maxUnused {
+				os.Remove(filepath.Join(c.dir, dir.Name(), file.Name()))
+			}
+		}
+	}
+}
+
+// isCacheFile reports whether the cache makes files with this name in the
+// directory dir: an entry, or the temporary file of a run that did not end.
+func isCacheFile(dir, name string) bool {
+	if strings.HasPrefix(name, tempPrefix) {
+		return true
+	}
+	key, ext, _ := strings.Cut(name, ".")
+	return (ext == "facts" || ext == "json") && len(key) == hex.EncodedLen(sha256.Size) && isHex(key) && strings.HasPrefix(key, dir)
+}
+
+// isHex reports whether s has only the digits that package hex writes.
+func isHex(s string) bool { return strings.Trim(s, "0123456789abcdef") == "" }

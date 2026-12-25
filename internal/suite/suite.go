@@ -243,3 +243,57 @@ func (s *Suite) Key() []string {
 	}
 	return key
 }
+
+// FactKey returns a text for each setting that changes the facts of a package.
+// Two suites with the same key export the same facts for the same source, also
+// if they report different rules.
+//
+// Only the races module has facts that depend on its rules. For the other
+// modules, the analyzers that run are sufficient. This includes the mode of
+// package lockset for dependencies, which follows from the races module.
+func (s *Suite) FactKey() []string {
+	var key []string
+	for _, group := range []struct {
+		name      string
+		analyzers []*analysis.Analyzer
+	}{{"root ", s.Analyzers}, {"dependency ", s.DepAnalyzers}} {
+		for _, name := range factAnalyzers(group.analyzers) {
+			key = append(key, group.name+name)
+		}
+	}
+	for _, rule := range report.Rules {
+		if rule.Module != report.ModuleRaces {
+			continue
+		}
+		if s.rules[rule.ID] {
+			key = append(key, rule.ID)
+		} else if s.ifSupported[rule.ID] {
+			key = append(key, rule.ID+" if supported")
+		}
+	}
+	return key
+}
+
+// factAnalyzers returns the sorted names of the analyzers that export facts:
+// those of roots, and those that they need.
+func factAnalyzers(roots []*analysis.Analyzer) []string {
+	names := make(map[string]bool)
+	seen := make(map[*analysis.Analyzer]bool)
+	var visit func(a *analysis.Analyzer)
+	visit = func(a *analysis.Analyzer) {
+		if seen[a] {
+			return
+		}
+		seen[a] = true
+		if len(a.FactTypes) > 0 {
+			names[a.Name] = true
+		}
+		for _, req := range a.Requires {
+			visit(req)
+		}
+	}
+	for _, a := range roots {
+		visit(a)
+	}
+	return slices.Sorted(maps.Keys(names))
+}
