@@ -813,7 +813,7 @@ func BadConstant(path string) error {
 `)
 }
 
-// TestMutatedErrorVariable verifies that loadsOf / hasOtherStoreBetween does not assume
+// TestMutatedErrorVariable verifies that LoadsOf / hasOtherStoreBetween does not assume
 // a local error variable still holds a call's error after a pointer-taking helper call or
 // a non-deferred closure modifies it.
 func TestMutatedErrorVariable(t *testing.T) {

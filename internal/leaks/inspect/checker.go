@@ -1,0 +1,150 @@
+package inspect
+
+import (
+	"fmt"
+	"go/ast"
+	"go/token"
+	"go/types"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+
+	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/claim"
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// Config holds the parameters of the leaks module.
+type Config struct {
+	// IncludeTests makes code in _test.go files reportable.
+	IncludeTests bool
+	// Rules selects which rules to run. A nil map enables all rules.
+	Rules map[string]bool
+	// Trace optionally records explanation decisions at a targeted file:line.
+	// Nil disables all explanation tracing with zero overhead.
+	Trace func(token.Position, string)
+	// MarkFile optionally records analyzed file paths for -explain diagnostics.
+	MarkFile func(string)
+}
+
+// Enabled reports whether the run reports the findings of a rule.
+func (c Config) Enabled(rule string) bool {
+	return c.Rules == nil || c.Rules[rule]
+}
+
+// Checker is one run of the module for a package. It has the package, and what the rules know of it, and it
+// collects the findings.
+type Checker struct {
+	Pass     *analysis.Pass
+	Cfg      Config
+	Prog     *engine.Program
+	Findings []claim.Finding
+	reported map[token.Pos]bool
+	Helpers  Helpers
+	// HelpersFound is true if Helpers has each function that the package calls.
+	HelpersFound  bool
+	callers       Callers                   // see FindCallers
+	initialValues map[*ssa.Global]ssa.Value // see InitialValue
+	fullNames     map[*types.Func]string    // see FullName
+	namedCalls    []namedCall               // see EachNamedCall
+	memos         map[reflect.Type]any      // see Memo
+}
+
+// NewChecker returns a Checker without findings for the package of pass.
+func NewChecker(pass *analysis.Pass, cfg Config) *Checker {
+	return &Checker{
+		Pass:      pass,
+		Cfg:       cfg,
+		Prog:      pass.ResultOf[engine.Analyzer].(*engine.Program),
+		reported:  make(map[token.Pos]bool),
+		Helpers:   make(Helpers),
+		fullNames: make(map[*types.Func]string),
+		memos:     make(map[reflect.Type]any),
+	}
+}
+
+// Memo returns the result of find, and calls find only one time for each Checker. The type T is the key, so each user
+// must have a type of its own.
+func Memo[T any](c *Checker, find func() T) T {
+	key := reflect.TypeFor[T]()
+	if known, ok := c.memos[key]; ok {
+		return known.(T)
+	}
+	found := find()
+	c.memos[key] = found
+	return found
+}
+
+// Skip reports whether the run does not examine the code at pos: test code, usually.
+func (c *Checker) Skip(pos token.Pos) bool {
+	if !pos.IsValid() {
+		return false
+	}
+	return !c.Cfg.IncludeTests && strings.HasSuffix(c.Pass.Fset.Position(pos).Filename, "_test.go")
+}
+
+// At formats a position for a message, as "store.go:42".
+func (c *Checker) At(pos token.Pos) string {
+	p := c.Pass.Fset.Position(pos)
+	return fmt.Sprintf("%s:%d", filepath.Base(p.Filename), p.Line)
+}
+
+// TraceAt records a decision about the code at pos, for the flag -explain.
+func (c *Checker) TraceAt(pos token.Pos, format string, args ...any) {
+	if c.Cfg.Trace == nil || !pos.IsValid() {
+		return
+	}
+	c.Cfg.Trace(c.Pass.Fset.Position(pos), fmt.Sprintf(format, args...))
+}
+
+// Emit reports a finding in fn. It returns nil if the run does not report the rule or the code, or if the position
+// already has a finding. The caller can change the result.
+func (c *Checker) Emit(fn *ssa.Function, rule string, pos token.Pos, symbol, title, msg string, evidence []report.Evidence) *claim.Finding {
+	return c.EmitIn(engine.Frame(fn).RelString(c.Pass.Pkg), rule, pos, symbol, title, msg, evidence)
+}
+
+// EmitIn is like Emit, for a finding that is in the declaration with the name owner.
+func (c *Checker) EmitIn(owner, rule string, pos token.Pos, symbol, title, msg string, evidence []report.Evidence) *claim.Finding {
+	if !c.Cfg.Enabled(rule) || !pos.IsValid() || c.Skip(pos) || c.reported[pos] {
+		return nil
+	}
+	c.reported[pos] = true
+	f := report.Emit(c.Pass, rule, pos, symbol, msg, evidence)
+	f.Title = title
+	f.Struct = owner
+	c.Findings = append(c.Findings, claim.Of(f, nil))
+	return &c.Findings[len(c.Findings)-1]
+}
+
+// InModule reports whether pkg belongs to the module of the package of pass, or can belong to it because the module is
+// unknown.
+func InModule(pass *analysis.Pass, pkg *types.Package) bool {
+	return pass.Module == nil || pass.Module.Path == "" || pkg == pass.Pkg ||
+		pkg.Path() == pass.Module.Path || strings.HasPrefix(pkg.Path(), pass.Module.Path+"/")
+}
+
+// UnreachableBlock reports whether b does not run in the usual flow of its function.
+func UnreachableBlock(b *ssa.BasicBlock) bool {
+	if b == nil {
+		return true
+	}
+	fn := b.Parent()
+	return b == fn.Recover || (b != fn.Blocks[0] && len(b.Preds) == 0)
+}
+
+// HelpsTestsAt reports whether the file at pos imports the package testing.
+func (c *Checker) HelpsTestsAt(pos token.Pos) bool {
+	if !pos.IsValid() {
+		return false
+	}
+	for _, file := range c.Pass.Files {
+		if file.FileStart <= pos && pos < file.FileEnd {
+			return slices.ContainsFunc(file.Imports, func(spec *ast.ImportSpec) bool { return spec.Path.Value == `"testing"` })
+		}
+	}
+	return false
+}
