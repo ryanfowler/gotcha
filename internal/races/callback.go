@@ -100,10 +100,12 @@ func (c *checker) resolveSeen(v ssa.Value, ctx context, state *resolveState) (ca
 		case *ssa.Function:
 			return callback{fn: x}, c.isLocal(x)
 		case *ssa.MakeClosure:
-			if m := c.boundMethod(x); m != nil {
-				return callback{fn: m, closure: x, method: true}, c.isLocal(m)
-			}
 			fn := x.Fn.(*ssa.Function)
+			if len(x.Bindings) == 1 {
+				if m := c.boundMethod(fn); m != nil {
+					return callback{fn: m, closure: x, method: true}, c.isLocal(m)
+				}
+			}
 			return callback{fn: fn, closure: x}, c.isLocal(fn)
 		case *ssa.Parameter:
 			cb, ok := ctx[ctxKey{param: x}]
@@ -487,13 +489,12 @@ func (c *checker) resolveFieldSeen(fa *ssa.FieldAddr, ctx context, state *resolv
 
 func (c *checker) isLocal(fn *ssa.Function) bool { return c.orders.isLocal(fn) }
 
-// boundMethod returns the method of a method value such as s.run, or nil.
-func (c *checker) boundMethod(mc *ssa.MakeClosure) *ssa.Function {
-	fn, ok := mc.Fn.(*ssa.Function)
-	if !ok || len(mc.Bindings) != 1 || !strings.HasPrefix(fn.Synthetic, "bound method") {
+// boundMethod returns the method of a bound-method wrapper such as s.run, or nil.
+func (c *checker) boundMethod(wrapper *ssa.Function) *ssa.Function {
+	if wrapper == nil || !strings.HasPrefix(wrapper.Synthetic, "bound method") {
 		return nil
 	}
-	m, ok := fn.Object().(*types.Func)
+	m, ok := wrapper.Object().(*types.Func)
 	if !ok {
 		return nil
 	}
@@ -810,13 +811,11 @@ func (c *checker) valueWritesField(v ssa.Value, field string, seen map[ssa.Value
 					continue
 				}
 				if strings.HasPrefix(fn.Synthetic, "bound method") {
-					if obj, ok := fn.Object().(*types.Func); ok && c.prog.SSA != nil && c.prog.SSA.Pkg != nil {
-						if target := c.prog.SSA.Pkg.Prog.FuncValue(obj); target != nil && c.isLocal(target) && len(target.Params) > 0 {
-							if c.valueWritesField(target.Params[0], field, seen) {
-								return true
-							}
-							continue
+					if target := c.boundMethod(fn); target != nil && target.Object() == fn.Object() && c.isLocal(target) && len(target.Params) > 0 {
+						if c.valueWritesField(target.Params[0], field, seen) {
+							return true
 						}
+						continue
 					}
 					return true
 				}
@@ -829,46 +828,44 @@ func (c *checker) valueWritesField(v ssa.Value, field string, seen map[ssa.Value
 			}
 		case ssa.CallInstruction:
 			common := r.Common()
-			callee := common.StaticCallee()
-			if callee == nil || common.IsInvoke() {
-				return true
+			if callee := common.StaticCallee(); !common.IsInvoke() && callee != nil && !c.isLocal(callee) &&
+				callee.Pkg != nil && isPurePackage(callee.Pkg.Pkg.Path()) {
+				continue
 			}
-			if strings.HasPrefix(callee.Synthetic, "bound method") {
-				if obj, ok := callee.Object().(*types.Func); ok && c.prog.SSA != nil && c.prog.SSA.Pkg != nil {
-					if target := c.prog.SSA.Pkg.Prog.FuncValue(obj); target != nil && c.isLocal(target) {
-						for i, arg := range common.Args {
-							if arg == v {
-								if i+1 >= len(target.Params) {
-									return true
-								}
-								if c.valueWritesField(target.Params[i+1], field, seen) {
-									return true
-								}
-							}
-						}
-						continue
-					}
-				}
+			if c.callWritesField(common, v, field, seen) {
 				return true
-			}
-			if !c.isLocal(callee) {
-				if callee.Pkg != nil && isPurePackage(callee.Pkg.Pkg.Path()) {
-					continue
-				}
-				return true
-			}
-			for i, arg := range common.Args {
-				if arg == v {
-					if i >= len(callee.Params) {
-						return true
-					}
-					if c.valueWritesField(callee.Params[i], field, seen) {
-						return true
-					}
-				}
 			}
 		default:
 			return true
+		}
+	}
+	return false
+}
+
+func (c *checker) callWritesField(common *ssa.CallCommon, v ssa.Value, field string, seen map[ssa.Value]bool) bool {
+	callee := common.StaticCallee()
+	if callee == nil || common.IsInvoke() {
+		return true
+	}
+	offset := 0
+	if strings.HasPrefix(callee.Synthetic, "bound method") {
+		target := c.boundMethod(callee)
+		if target == nil || target.Object() != callee.Object() {
+			return true
+		}
+		callee, offset = target, 1
+	}
+	if !c.isLocal(callee) {
+		return true
+	}
+	for i, arg := range common.Args {
+		if arg == v {
+			if i+offset >= len(callee.Params) {
+				return true
+			}
+			if c.valueWritesField(callee.Params[i+offset], field, seen) {
+				return true
+			}
 		}
 	}
 	return false
@@ -983,46 +980,7 @@ func (c *checker) interveningCallMayMutateField(ic *ssa.Call, arg ssa.Value, fie
 			return false
 		}
 	}
-	if passesArg {
-		if strings.HasPrefix(callee.Synthetic, "bound method") {
-			if obj, ok := callee.Object().(*types.Func); ok && c.prog.SSA != nil && c.prog.SSA.Pkg != nil {
-				if target := c.prog.SSA.Pkg.Prog.FuncValue(obj); target != nil && c.isLocal(target) {
-					if mc, ok := common.Value.(*ssa.MakeClosure); ok && len(mc.Bindings) == 1 && mc.Bindings[0] == arg {
-						if len(target.Params) == 0 || c.valueWritesField(target.Params[0], field, make(map[ssa.Value]bool)) {
-							return true
-						}
-					}
-					for i, a := range common.Args {
-						if a == arg {
-							if i+1 >= len(target.Params) {
-								return true
-							}
-							if c.valueWritesField(target.Params[i+1], field, make(map[ssa.Value]bool)) {
-								return true
-							}
-						}
-					}
-					return !isUnescapedLocalBefore(arg, ic)
-				}
-			}
-			return true
-		}
-		if !c.isLocal(callee) {
-			return true
-		}
-		for i, a := range common.Args {
-			if a == arg {
-				if i >= len(callee.Params) {
-					return true
-				}
-				if c.valueWritesField(callee.Params[i], field, make(map[ssa.Value]bool)) {
-					return true
-				}
-			}
-		}
-		return !isUnescapedLocalBefore(arg, ic)
-	}
-	return !isUnescapedLocalBefore(arg, ic)
+	return passesArg && c.callWritesField(common, arg, field, make(map[ssa.Value]bool)) || !isUnescapedLocalBefore(arg, ic)
 }
 
 func isUnescapedLocalBefore(arg ssa.Value, ic *ssa.Call) bool {
