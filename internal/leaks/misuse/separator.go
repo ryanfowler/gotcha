@@ -102,7 +102,7 @@ func textBefore(text ssa.Value) ssa.Value {
 }
 
 // externalText matches the functions that give a text from outside of the program.
-var externalText = inspect.NewFuncSet(map[string]string{
+var externalText = engine.NewFuncSet(map[string]string{
 	"(net/http.Header) (net/url.Values) (net/textproto.MIMEHeader)": "Get",
 	"(*net/http.Request)":                   "FormValue PostFormValue PathValue UserAgent Referer",
 	"os":                                    "Getenv ReadFile",

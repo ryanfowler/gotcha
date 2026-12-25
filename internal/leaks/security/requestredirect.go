@@ -11,7 +11,7 @@ import (
 )
 
 // sendsRedirect matches the functions that send a redirect. The address is their only text argument.
-var sendsRedirect = inspect.NewFuncSet(map[string]string{
+var sendsRedirect = engine.NewFuncSet(map[string]string{
 	"net/http": "Redirect",
 	"(*github.com/gin-gonic/gin.Context) (github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context) (*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx)": "Redirect",
 })
@@ -20,7 +20,7 @@ var sendsRedirect = inspect.NewFuncSet(map[string]string{
 // because they normally cannot contain a slash.
 var redirectFlow = requestFlow{
 	gives:  pathFlow.gives,
-	builds: inspect.NewFuncSet(map[string]string{"strings": "TrimSpace"}),
+	builds: engine.NewFuncSet(map[string]string{"strings": "TrimSpace"}),
 	uses: func(_ *ssa.Call, name string) bool {
 		return sendsRedirect.Has(name) || name == "errors.New"
 	},

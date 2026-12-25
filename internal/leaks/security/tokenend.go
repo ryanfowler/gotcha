@@ -26,15 +26,15 @@ import (
 
 var (
 	// printsValues matches the functions that only print their arguments.
-	printsValues = inspect.NewFuncSet(map[string]string{"log fmt log/slog (*log.Logger) (*log/slog.Logger)": "*"})
+	printsValues = engine.NewFuncSet(map[string]string{"log fmt log/slog (*log.Logger) (*log/slog.Logger)": "*"})
 	// requiresEnd matches the functions with which a server can refuse a token without an end.
-	requiresEnd = inspect.NewFuncSet(map[string]string{
+	requiresEnd = engine.NewFuncSet(map[string]string{
 		"github.com/golang-jwt/jwt/v5": "WithExpirationRequired",
 		"(github.com/golang-jwt/jwt/v*.MapClaims) (*github.com/golang-jwt/jwt/v*.RegisteredClaims) (*github.com/golang-jwt/jwt/v*.StandardClaims) " +
 			"(github.com/dgrijalva/jwt-go/v*.MapClaims) (*github.com/dgrijalva/jwt-go/v*.StandardClaims) " +
 			"(github.com/form3tech-oss/jwt-go/v*.MapClaims) (*github.com/form3tech-oss/jwt-go/v*.StandardClaims)": "VerifyExpiresAt",
 	})
-	standardClaims = inspect.NewFuncSet(map[string]string{
+	standardClaims = engine.NewFuncSet(map[string]string{
 		"github.com/golang-jwt/jwt/v* github.com/dgrijalva/jwt-go/v* github.com/form3tech-oss/jwt-go/v*": "RegisteredClaims StandardClaims"})
 	// otherTokens has the parts of the names of functions whose tokens are not for the login of a person. Such a token
 	// possibly has no end on purpose.

@@ -66,13 +66,13 @@ func repairsURL(joined *ssa.Call) bool {
 
 // uselessCounts has, for the functions with a limit, the largest limit for which the call has no effect.
 var uselessCounts = []struct {
-	calls  inspect.FuncSet
+	calls  engine.FuncSet
 	limit  int64
 	effect string
 }{
-	{inspect.NewFuncSet(map[string]string{"strings bytes": "SplitN SplitAfterN"}), 1, "the result never has more than one element, because the last argument is the largest number of elements, and not of separators"},
-	{inspect.NewFuncSet(map[string]string{"strings bytes": "Replace"}), 0, "the call replaces nothing, because the last argument is the largest number of replacements; use -1 for all"},
-	{inspect.NewFuncSet(map[string]string{"(*regexp.Regexp)": "FindAll*"}), 0, "the call finds nothing, because the last argument is the largest number of matches; use -1 for all"},
+	{engine.NewFuncSet(map[string]string{"strings bytes": "SplitN SplitAfterN"}), 1, "the result never has more than one element, because the last argument is the largest number of elements, and not of separators"},
+	{engine.NewFuncSet(map[string]string{"strings bytes": "Replace"}), 0, "the call replaces nothing, because the last argument is the largest number of replacements; use -1 for all"},
+	{engine.NewFuncSet(map[string]string{"(*regexp.Regexp)": "FindAll*"}), 0, "the call finds nothing, because the last argument is the largest number of matches; use -1 for all"},
 }
 
 // CheckUselessCounts reports the calls whose limit makes them useless:

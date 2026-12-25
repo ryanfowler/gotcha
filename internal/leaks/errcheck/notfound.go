@@ -17,22 +17,22 @@ import (
 
 // neverNotFound has the calls that never give a not-found error. The key is the variable of the error. An empty result
 // is not an error for these calls.
-var neverNotFound = map[string]inspect.FuncSet{
-	"database/sql.ErrNoRows": inspect.NewFuncSet(map[string]string{
+var neverNotFound = map[string]engine.FuncSet{
+	"database/sql.ErrNoRows": engine.NewFuncSet(map[string]string{
 		"(*database/sql.DB) (*database/sql.Tx) (*database/sql.Conn) (*database/sql.Stmt) (*github.com/jmoiron/sqlx.DB) " +
 			"(*github.com/jmoiron/sqlx.Tx) (*github.com/jmoiron/sqlx.Conn) (*github.com/jmoiron/sqlx.Stmt) (*github.com/jmoiron/sqlx.NamedStmt)": "Query QueryContext " +
 			"Queryx QueryxContext Exec ExecContext Select SelectContext NamedQuery NamedQueryContext NamedExec NamedExecContext Prepare PrepareContext",
 		"(*database/sql.Rows)":    "Scan Err Close",
 		"github.com/jmoiron/sqlx": "Select SelectContext NamedQuery NamedQueryContext NamedExec NamedExecContext",
 	}),
-	"gorm.io/gorm.ErrRecordNotFound": inspect.NewFuncSet(map[string]string{
+	"gorm.io/gorm.ErrRecordNotFound": engine.NewFuncSet(map[string]string{
 		"(*gorm.io/gorm.DB)": "Find Create Save Update Updates Delete Count Pluck Exec Scan",
 	}),
 	"go.mongodb.org/mongo-driver/mongo.ErrNoDocuments":    neverNoDocuments,
 	"go.mongodb.org/mongo-driver/v2/mongo.ErrNoDocuments": neverNoDocuments,
 }
 
-var neverNoDocuments = inspect.NewFuncSet(map[string]string{
+var neverNoDocuments = engine.NewFuncSet(map[string]string{
 	"(*go.mongodb.org/mongo-driver/v*/mongo.Collection)": "Find Aggregate Update* Delete* Insert* Replace* CountDocuments Distinct",
 	"(*go.mongodb.org/mongo-driver/v*/mongo.Cursor)":     "All Decode Err",
 })
@@ -43,7 +43,7 @@ func neverRedisNil(fn *types.Func) bool {
 	switch fn.Name() {
 	case "HGetAll", "HKeys", "HVals", "HLen", "HExists", "HMGet", "MGet", "SMembers", "SIsMember", "SCard", "LRange", "LLen",
 		"ZRange", "ZRevRange", "ZRangeByScore", "ZCard", "Keys", "Exists", "Del", "TTL", "PTTL", "Incr", "Expire":
-		return fn.Signature().Recv() != nil && fn.Pkg() != nil && strings.HasSuffix(inspect.WithoutVersion(fn.Pkg().Path()), "redis")
+		return fn.Signature().Recv() != nil && fn.Pkg() != nil && strings.HasSuffix(engine.WithoutVersion(fn.Pkg().Path()), "redis")
 	}
 	return false
 }

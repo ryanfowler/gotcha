@@ -138,7 +138,7 @@ func isConstant(v ssa.Value) bool {
 
 // makesWriter matches the functions that write to their first argument, or give a writer that
 // does.
-var makesWriter = inspect.NewFuncSet(map[string]string{
+var makesWriter = engine.NewFuncSet(map[string]string{
 	"io":    "Copy CopyN CopyBuffer WriteString",
 	"fmt":   "Fprint Fprintf Fprintln",
 	"bufio": "NewWriter NewWriterSize",
@@ -167,7 +167,7 @@ func eachLoad(variable ssa.Value, holds func(ssa.Value) bool) bool {
 
 // newFile has functions that show that a file does not exist, or that its content does not matter: a check of the
 // file, or an archive that the code extracts, usually to a new folder.
-var newFile = inspect.NewFuncSet(map[string]string{
+var newFile = engine.NewFuncSet(map[string]string{
 	"os": "Stat Lstat Rename",
 	"(*archive/tar.Reader) (*archive/zip.File)": "*",
 	"(testing.TB)": "*",

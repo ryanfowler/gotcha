@@ -11,6 +11,11 @@ import (
 )
 
 // runRule runs one rule on the source code of a package.
+//
+// The tests of all rules are in this package, and not in the subpackages that have the rules. Package analyzertest
+// analyzes the standard library one time for each test binary. A test binary for each subpackage repeats this work, and
+// needs approximately 3.3 times the CPU time. More binaries also do not help the cache of go test: each test needs
+// leaks.NewAnalyzer, which imports all the subpackages, so a change of one rule makes all the results stale.
 func runRule(t *testing.T, rule, src string) {
 	t.Helper()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"p/p.go": src})

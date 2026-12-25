@@ -21,7 +21,7 @@ var corsConfigs = []string{"github.com/gin-contrib/cors.Config", "github.com/rs/
 
 // writesHeaders reports whether the package with the given path has a method that writes a header.
 func writesHeaders(path string) bool {
-	switch inspect.WithoutVersion(path) {
+	switch engine.WithoutVersion(path) {
 	case "net/http", "github.com/gin-gonic/gin", "github.com/gofiber/fiber", "github.com/valyala/fasthttp":
 		return true
 	}

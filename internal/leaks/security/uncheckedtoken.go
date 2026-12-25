@@ -20,7 +20,7 @@ var (
 	// signature.
 	saysBlocked = inspect.NameWords{Contains: inspect.Words("black block deny denied revok")}
 	// callsNext matches the methods that run the handler after a middleware.
-	callsNext = inspect.NewFuncSet(map[string]string{
+	callsNext = engine.NewFuncSet(map[string]string{
 		"(*github.com/gin-gonic/gin.Context)": "Next",
 		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx) (github.com/gofiber/fiber/v3.Ctx)": "Next",
 		"(net/http.Handler) (net/http.HandlerFunc)":                                                            "ServeHTTP",
@@ -28,7 +28,7 @@ var (
 )
 
 // stopsNext matches the methods of gin that stop the handlers after a middleware.
-var stopsNext = inspect.NewFuncSet(map[string]string{
+var stopsNext = engine.NewFuncSet(map[string]string{
 	"(*github.com/gin-gonic/gin.Context)": "Abort AbortWithStatus AbortWithStatusJSON AbortWithError",
 })
 

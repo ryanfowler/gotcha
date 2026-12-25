@@ -20,7 +20,7 @@ import (
 //	jwt.MapClaims{"exp": time.Now().Add(time.Hour)}                        // not a number
 
 // tokenClaims has the types with the claims of a token. The name is the key, or the field, of the end of the token.
-var tokenClaims = inspect.NewFuncSet(map[string]string{
+var tokenClaims = engine.NewFuncSet(map[string]string{
 	"github.com/golang-jwt/jwt/v*.MapClaims github.com/dgrijalva/jwt-go/v*.MapClaims github.com/form3tech-oss/jwt-go/v*.MapClaims":                "exp",
 	"github.com/golang-jwt/jwt/v*.StandardClaims github.com/dgrijalva/jwt-go/v*.StandardClaims github.com/form3tech-oss/jwt-go/v*.StandardClaims": "ExpiresAt",
 })

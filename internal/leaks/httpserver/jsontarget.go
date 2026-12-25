@@ -14,7 +14,7 @@ import (
 
 var (
 	// readsJSON matches the functions that set the fields of their last argument from JSON.
-	readsJSON = inspect.NewFuncSet(map[string]string{
+	readsJSON = engine.NewFuncSet(map[string]string{
 		"encoding/json":                         "Unmarshal",
 		"(*encoding/json.Decoder)":              "Decode",
 		"(*github.com/gin-gonic/gin.Context)":   "ShouldBindJSON BindJSON ShouldBind Bind",
@@ -22,13 +22,13 @@ var (
 		"(*github.com/gofiber/fiber/v*.Ctx)":    "BodyParser",
 	})
 	// scansTargets matches the functions that write to each of their arguments.
-	scansTargets = inspect.NewFuncSet(map[string]string{
+	scansTargets = engine.NewFuncSet(map[string]string{
 		"(*database/sql.Row) (*database/sql.Rows) (github.com/jackc/pgx/v4.Row) (github.com/jackc/pgx/v4.Rows) " +
 			"(github.com/jackc/pgx/v5.Row) (github.com/jackc/pgx/v5.Rows)": "Scan",
 	})
 	// setsTarget matches the functions that write to their first argument with the type any. It does not have
 	// encoding/json.Unmarshal, because go vet examines this function.
-	setsTarget = inspect.NewFuncSet(map[string]string{
+	setsTarget = engine.NewFuncSet(map[string]string{
 		"(*github.com/gin-gonic/gin.Context)":                                          "ShouldBindJSON BindJSON ShouldBind Bind",
 		"(github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)": "Bind",
 		"(*github.com/gofiber/fiber/v*.Ctx)":                                           "BodyParser",

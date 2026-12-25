@@ -13,10 +13,10 @@ import (
 )
 
 // writesPath matches the functions that write a file at the path in their first argument.
-var writesPath = inspect.NewFuncSet(map[string]string{"os io/ioutil": "Create OpenFile WriteFile Mkdir MkdirAll"})
+var writesPath = engine.NewFuncSet(map[string]string{"os io/ioutil": "Create OpenFile WriteFile Mkdir MkdirAll"})
 
 // neverRefuses matches more functions that get a path, but do not refuse a path outside of a folder.
-var neverRefuses = inspect.NewFuncSet(map[string]string{
+var neverRefuses = engine.NewFuncSet(map[string]string{
 	"path path/filepath": "Dir",
 	"os":                 "Symlink Link Chmod Chtimes Chown Lchown",
 	"strings":            "HasSuffix",

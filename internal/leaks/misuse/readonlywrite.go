@@ -16,7 +16,7 @@ var (
 	// writesFile matches the methods of os.File that need a file which is open for writing.
 	writesFile = inspect.NameWords{MatchCase: true, Is: inspect.Words("Write WriteString WriteAt ReadFrom Truncate")}
 	// writesToFirst matches the functions that write to their first argument, or make a writer for it.
-	writesToFirst = inspect.NewFuncSet(map[string]string{
+	writesToFirst = engine.NewFuncSet(map[string]string{
 		"fmt":   "Fprint Fprintf Fprintln",
 		"io":    "Copy CopyN CopyBuffer WriteString",
 		"log":   "SetOutput New",

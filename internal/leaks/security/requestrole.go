@@ -24,7 +24,7 @@ import (
 
 var (
 	// addsRow matches the methods that add a row to a database. Their last argument is the row, or its address.
-	addsRow = inspect.NewFuncSet(map[string]string{"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)": "Create Save"})
+	addsRow = engine.NewFuncSet(map[string]string{"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)": "Create Save"})
 	// roleFields has the names of the fields that give rights to a user, in small letters.
 	roleFields = inspect.Words("role roles roleid isadmin admin issuperuser superuser issuperadmin isstaff permissions")
 	// signsUp has the parts of the names of functions that make an account for each person, in small letters.

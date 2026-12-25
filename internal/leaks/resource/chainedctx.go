@@ -20,8 +20,8 @@ import (
 
 // makesTimeLimit and makesCancel match the functions that make a context which can end before its parent.
 var (
-	makesTimeLimit = inspect.NewFuncSet(map[string]string{"context": "WithTimeout WithTimeoutCause WithDeadline WithDeadlineCause"})
-	makesCancel    = inspect.NewFuncSet(map[string]string{"context": "WithCancel WithCancelCause"})
+	makesTimeLimit = engine.NewFuncSet(map[string]string{"context": "WithTimeout WithTimeoutCause WithDeadline WithDeadlineCause"})
+	makesCancel    = engine.NewFuncSet(map[string]string{"context": "WithCancel WithCancelCause"})
 )
 
 // CheckChainedContexts reports the calls that make such a context, if the loop also uses the context. If only code

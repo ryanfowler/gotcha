@@ -66,7 +66,7 @@ func CheckNilErrors(c *inspect.Checker) {
 
 // wrapsError matches the functions that add a text or a stack to an error, and give nil for a
 // nil error. A package that is not in this list can give an error also for nil.
-var wrapsError = inspect.NewFuncSet(map[string]string{
+var wrapsError = engine.NewFuncSet(map[string]string{
 	"github.com/pkg/errors github.com/cockroachdb/errors github.com/pingcap/errors github.com/juju/errors " +
 		"github.com/friendsofgo/errors emperror.dev/errors cosmossdk.io/errors": "Wrap Wrapf WithMessage WithMessagef WithStack Annotate Annotatef Trace",
 })

@@ -13,12 +13,12 @@ import (
 
 var (
 	// makesFlag matches the functions that define a flag and give a pointer to its value.
-	makesFlag = inspect.NewFuncSet(map[string]string{
+	makesFlag = engine.NewFuncSet(map[string]string{
 		"flag github.com/spf13/pflag": "Bool BoolP Duration DurationP Float32 Float32P Float64 Float64P Int IntP Int32 Int32P Int64 Int64P String " +
 			"StringP StringArray StringArrayP StringSlice StringSliceP Uint UintP Uint32 Uint32P Uint64 Uint64P",
 	})
 	// parsesFlags matches the functions that store the values from the command line.
-	parsesFlags = inspect.NewFuncSet(map[string]string{"flag github.com/spf13/pflag": "Parse"})
+	parsesFlags = engine.NewFuncSet(map[string]string{"flag github.com/spf13/pflag": "Parse"})
 )
 
 // CheckUnparsedFlags reports the reads of a flag that always give the default value:

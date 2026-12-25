@@ -260,7 +260,7 @@ func (w *bufferedWriter) copiesDirectly(call *ssa.CallCommon) bool {
 }
 
 // neverFlushes matches the functions that write to an io.Writer, and never flush it.
-var neverFlushes = inspect.NewFuncSet(map[string]string{
+var neverFlushes = engine.NewFuncSet(map[string]string{
 	"fmt":             "Fprint Fprintf Fprintln",
 	"io":              "WriteString Copy CopyN CopyBuffer",
 	"encoding/binary": "Write",

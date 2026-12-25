@@ -15,7 +15,7 @@ import (
 )
 
 // makesSessions matches the functions that make a store for session cookies. The keys are their variadic arguments.
-var makesSessions = inspect.NewFuncSet(map[string]string{
+var makesSessions = engine.NewFuncSet(map[string]string{
 	"github.com/gorilla/sessions":            "NewCookieStore NewFilesystemStore",
 	"github.com/gin-contrib/sessions":        "NewCookieStore NewRedisStore NewMemcacheStore NewMongoStore",
 	"github.com/gin-contrib/sessions/cookie": "NewStore",
@@ -24,19 +24,19 @@ var makesSessions = inspect.NewFuncSet(map[string]string{
 })
 
 // getsTokenKey matches the functions of middleware whose first argument is the key of the tokens.
-var getsTokenKey = inspect.NewFuncSet(map[string]string{
+var getsTokenKey = engine.NewFuncSet(map[string]string{
 	"github.com/labstack/echo/v*/middleware github.com/labstack/echo-jwt/v*": "JWT",
 })
 
 // keyFields has the fields for the key of the tokens in the configurations of middleware. The owner of a field is its type.
-var keyFields = inspect.NewFuncSet(map[string]string{
+var keyFields = engine.NewFuncSet(map[string]string{
 	"github.com/labstack/echo/v*/middleware.JWTConfig github.com/labstack/echo-jwt/v*.Config github.com/gofiber/jwt/v*.Config":    "SigningKey",
 	"github.com/appleboy/gin-jwt/v*.GinJWTMiddleware":                                                                             "Key",
 	"github.com/gofiber/jwt/v*.SigningKey github.com/gofiber/contrib/jwt.SigningKey github.com/gofiber/contrib/v*/jwt.SigningKey": "Key",
 })
 
 // writesBytes matches the functions that write to a slice that they get.
-var writesBytes = inspect.NewFuncSet(map[string]string{
+var writesBytes = engine.NewFuncSet(map[string]string{
 	"crypto/rand":                 "Read",
 	"io":                          "ReadFull ReadAtLeast",
 	"encoding/hex":                "Decode",

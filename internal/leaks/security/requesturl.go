@@ -12,16 +12,16 @@ import (
 
 var (
 	// getsAddress matches the functions that send a request, and whose first text argument is the address.
-	getsAddress = inspect.NewFuncSet(map[string]string{"net/http (*net/http.Client)": "Get Head Post PostForm"})
+	getsAddress = engine.NewFuncSet(map[string]string{"net/http (*net/http.Client)": "Get Head Post PostForm"})
 	// makesRequest matches the functions that make a request. Their second text argument is the address, after the method.
-	makesRequest = inspect.NewFuncSet(map[string]string{"net/http": "NewRequest NewRequestWithContext"})
+	makesRequest = engine.NewFuncSet(map[string]string{"net/http": "NewRequest NewRequestWithContext"})
 )
 
 // addressFlow follows a text of a request into the address of a different request. It does not know the parameters of a
 // route, which normally cannot contain a slash and are thus not a full address.
 var addressFlow = requestFlow{
 	gives:  pathFlow.gives,
-	builds: inspect.NewFuncSet(map[string]string{"strings": "TrimSpace TrimRight TrimSuffix", "fmt": "Sprintf"}),
+	builds: engine.NewFuncSet(map[string]string{"strings": "TrimSpace TrimRight TrimSuffix", "fmt": "Sprintf"}),
 	uses: func(_ *ssa.Call, name string) bool {
 		return getsAddress.Has(name) || makesRequest.Has(name) || name == "errors.New"
 	},

@@ -37,13 +37,13 @@ var JSONAnalyzer = &analysis.Analyzer{
 
 var (
 	// sendsJSON matches the methods that send a value as JSON. The value is their first argument with an interface type.
-	sendsJSON = inspect.NewFuncSet(map[string]string{
+	sendsJSON = engine.NewFuncSet(map[string]string{
 		"(*encoding/json.Encoder)":            "Encode",
 		"(*github.com/gin-gonic/gin.Context)": "JSON IndentedJSON PureJSON SecureJSON AsciiJSON AbortWithStatusJSON",
 		"(github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)":                         "JSON JSONPretty",
 		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx) (github.com/gofiber/fiber/v3.Ctx)": "JSON",
 	})
-	makesJSON = inspect.NewFuncSet(map[string]string{"encoding/json": "Marshal MarshalIndent"})
+	makesJSON = engine.NewFuncSet(map[string]string{"encoding/json": "Marshal MarshalIndent"})
 )
 
 // jsonReplies tells which functions send a parameter as JSON.

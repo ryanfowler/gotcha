@@ -118,6 +118,11 @@ packages and then exits with status 2. A package that imports a package with
 errors is also not analyzed. The flags `-fix` and `-write-baseline` need all the
 packages.
 
+The missing packages can contain callers that show a defect. Thus, the
+[whole-program analysis](#whole-program-analysis) then does not use the absence of
+such callers to remove a finding: it does not assume that a parameter always gets a new
+object, or that a field always has a value.
+
 ## Rules
 
 <!-- The table of the rules. internal/report/rules.go has the texts. -->

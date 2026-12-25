@@ -15,7 +15,7 @@ import (
 
 var (
 	// runsSQL matches the functions that get a statement, and then one argument for each placeholder of the statement.
-	runsSQL = inspect.NewFuncSet(map[string]string{
+	runsSQL = engine.NewFuncSet(map[string]string{
 		"(*database/sql.DB) (*database/sql.Tx) (*database/sql.Conn) (*github.com/jmoiron/sqlx.DB) " +
 			"(*github.com/jmoiron/sqlx.Tx) (*github.com/jmoiron/sqlx.Conn) (*github.com/jackc/pgx/v4.Conn) " +
 			"(github.com/jackc/pgx/v4.Tx) (*github.com/jackc/pgx/v4/pgxpool.Pool) " +
@@ -25,7 +25,7 @@ var (
 			"QueryRowxContext",
 	})
 	// scansColumns matches the methods that get one argument for each column of the result.
-	scansColumns = inspect.NewFuncSet(map[string]string{
+	scansColumns = engine.NewFuncSet(map[string]string{
 		"(*database/sql.Row) (*database/sql.Rows) (github.com/jackc/pgx/v4.Row) (github.com/jackc/pgx/v4.Rows) " +
 			"(github.com/jackc/pgx/v5.Row) (github.com/jackc/pgx/v5.Rows)": "Scan",
 	})

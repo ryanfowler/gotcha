@@ -16,7 +16,7 @@ var (
 	// givesRequestText matches the functions that give a text of a request, which the client selects.
 	// The routes of gorilla/mux and chi can have a pattern for the text, such as {id:[0-9]+}, so the rule does not know
 	// these packages.
-	givesRequestText = inspect.NewFuncSet(map[string]string{
+	givesRequestText = engine.NewFuncSet(map[string]string{
 		"(net/url.Values)":                    "Get",
 		"(*net/http.Request)":                 "FormValue PostFormValue PathValue",
 		"(*github.com/gin-gonic/gin.Context)": "Param Query PostForm DefaultQuery DefaultPostForm GetQuery GetPostForm",
@@ -25,7 +25,7 @@ var (
 		"(github.com/julienschmidt/httprouter.Params)":                                                         "ByName",
 	})
 	// findsRows matches the methods that can search a text in a database, which refuses a text that it does not contain.
-	findsRows = inspect.NewFuncSet(map[string]string{
+	findsRows = engine.NewFuncSet(map[string]string{
 		"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)":                                                         "Where First Take Last Find",
 		sqlRunners + " (*database/sql.Stmt) (*github.com/jmoiron/sqlx.Stmt) (*github.com/jmoiron/sqlx.NamedStmt)": "Query* Get GetContext Select SelectContext",
 	})
@@ -35,9 +35,9 @@ var (
 // the path of a file.
 type requestFlow struct {
 	// gives matches the functions that give a text of a request.
-	gives inspect.FuncSet
+	gives engine.FuncSet
 	// builds matches the functions whose result contains their arguments.
-	builds inspect.FuncSet
+	builds engine.FuncSet
 	// uses reports whether a call only uses the text, and does not examine it.
 	uses func(call *ssa.Call, name string) bool
 	// keeps reports whether the callee puts arg at a place where it can do harm, and thus does not examine it. It can be nil.

@@ -12,7 +12,7 @@ import (
 )
 
 // endsProcess matches the functions that write a message and end the process.
-var endsProcess = inspect.NewFuncSet(map[string]string{
+var endsProcess = engine.NewFuncSet(map[string]string{
 	"log (*log.Logger) github.com/golang/glog k8s.io/klog/v* github.com/sirupsen/logrus " +
 		"(*github.com/sirupsen/logrus.Logger) (*github.com/sirupsen/logrus.Entry) " +
 		"(github.com/sirupsen/logrus.FieldLogger) (github.com/sirupsen/logrus.StdLogger) " +
@@ -66,7 +66,7 @@ func CheckFatalHandlers(c *inspect.Checker) {
 }
 
 // failsInTheory matches the functions whose error is always nil in practice. The code can then never reach log.Fatal.
-var failsInTheory = inspect.NewFuncSet(map[string]string{
+var failsInTheory = engine.NewFuncSet(map[string]string{
 	"encoding/json": "Marshal MarshalIndent",
 	"os":            "Hostname",
 	"crypto/rand":   "Read",

@@ -17,12 +17,12 @@ var (
 	// zoneElement matches a layout that has a time zone.
 	zoneElement = inspect.NameWords{MatchCase: true, Contains: inspect.Words("MST Z07 -07 +07")}
 	// givesLocal matches the functions that give a local time.
-	givesLocal = inspect.NewFuncSet(map[string]string{
+	givesLocal = engine.NewFuncSet(map[string]string{
 		"time":        "Now Unix UnixMilli UnixMicro",
 		"(time.Time)": "Local",
 	})
 	// keepsZone matches the methods whose result has the time zone of the receiver.
-	keepsZone = inspect.NewFuncSet(map[string]string{"(time.Time)": "Add AddDate Truncate Round"})
+	keepsZone = engine.NewFuncSet(map[string]string{"(time.Time)": "Add AddDate Truncate Round"})
 )
 
 // CheckLocalTimeAsUTC reports the code that uses the clock of the local time zone as if it were UTC:

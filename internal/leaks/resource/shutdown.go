@@ -154,7 +154,7 @@ type programEnds struct {
 }
 
 // exitCalls has the functions that end the program, or the goroutine that runs main.
-var exitCalls = inspect.NewFuncSet(map[string]string{
+var exitCalls = engine.NewFuncSet(map[string]string{
 	"os syscall":        "Exit",
 	"log (*log.Logger)": "Fatal Fatalf Fatalln Panic Panicf Panicln",
 	"runtime":           "Goexit",

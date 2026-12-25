@@ -15,7 +15,7 @@ import (
 
 var (
 	// opensPath matches the functions whose first argument is the path of a file.
-	opensPath = inspect.NewFuncSet(map[string]string{
+	opensPath = engine.NewFuncSet(map[string]string{
 		"os": "Chdir Chmod Create Lstat Mkdir MkdirAll Open OpenFile ReadDir ReadFile Remove RemoveAll Rename Stat " +
 			"WriteFile",
 		"io/ioutil":     "ReadDir ReadFile WriteFile",

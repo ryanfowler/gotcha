@@ -166,7 +166,7 @@ func copiedLiteral(store *ssa.Store) *ssa.Alloc {
 // sendsCookie reports whether fn adds a cookie to an answer, and does not change the cookie. This is http.SetCookie, or a
 // method of a web framework such as echo.
 func sendsCookie(fn *types.Func) bool {
-	return fn.Name() == "SetCookie" && fn.Pkg() != nil && (fn.Pkg().Path() == "net/http" || inspect.WithoutVersion(fn.Pkg().Path()) == "github.com/labstack/echo")
+	return fn.Name() == "SetCookie" && fn.Pkg() != nil && (fn.Pkg().Path() == "net/http" || engine.WithoutVersion(fn.Pkg().Path()) == "github.com/labstack/echo")
 }
 
 // setsOptions reports whether options is only the argument of the method Options of a store of sessions of gin.

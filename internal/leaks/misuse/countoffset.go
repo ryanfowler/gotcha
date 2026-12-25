@@ -13,9 +13,9 @@ import (
 )
 
 var (
-	countsRows = inspect.NewFuncSet(map[string]string{"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)": "Count"})
+	countsRows = engine.NewFuncSet(map[string]string{"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)": "Count"})
 	// copiesQuery matches the methods that give a copy of the query, so that later conditions do not change the original.
-	copiesQuery = inspect.NewFuncSet(map[string]string{"(*gorm.io/gorm.DB)": "Session WithContext Debug Begin"})
+	copiesQuery = engine.NewFuncSet(map[string]string{"(*gorm.io/gorm.DB)": "Session WithContext Debug Begin"})
 )
 
 const gormV2 = "(*gorm.io/gorm.DB)."

@@ -15,27 +15,27 @@ import (
 
 var (
 	// getsURL matches the functions that send a request to the URL in an argument.
-	getsURL = inspect.NewFuncSet(map[string]string{
+	getsURL = engine.NewFuncSet(map[string]string{
 		"net/http":           "Get Head Post PostForm NewRequest NewRequestWithContext",
 		"(*net/http.Client)": "Get Head Post PostForm",
 	})
 	// connects matches the functions that get a network and then an address.
-	connects = inspect.NewFuncSet(map[string]string{
+	connects = engine.NewFuncSet(map[string]string{
 		"net":                               "Dial DialTimeout Listen",
 		"crypto/tls":                        "Dial Listen",
 		"(*net.Dialer) (*net.ListenConfig)": "Dial DialContext Listen",
 	})
 	// connectsGRPC matches the functions of gRPC that get an address.
-	connectsGRPC = inspect.NewFuncSet(map[string]string{"google.golang.org/grpc": "Dial DialContext NewClient"})
+	connectsGRPC = engine.NewFuncSet(map[string]string{"google.golang.org/grpc": "Dial DialContext NewClient"})
 	// serves matches the functions that get an address on which they listen.
-	serves = inspect.NewFuncSet(map[string]string{
+	serves = engine.NewFuncSet(map[string]string{
 		"net/http github.com/valyala/fasthttp (*github.com/valyala/fasthttp.Server)": "ListenAndServe ListenAndServeTLS",
 		"(*github.com/gin-gonic/gin.Engine)":                                         "Run RunTLS",
 		"(*github.com/labstack/echo/v*.Echo)":                                        "Start StartTLS",
 		"(*github.com/gofiber/fiber/v2.App)":                                         "Listen ListenTLS",
 	})
 	// startsServer matches the methods that use the field Addr of their receiver.
-	startsServer = inspect.NewFuncSet(map[string]string{"(*net/http.Server)": "ListenAndServe ListenAndServeTLS"})
+	startsServer = engine.NewFuncSet(map[string]string{"(*net/http.Server)": "ListenAndServe ListenAndServeTLS"})
 
 	// webSchemes has the schemes that are common in a wrong address.
 	webSchemes = inspect.Words("http https ws wss tcp udp")

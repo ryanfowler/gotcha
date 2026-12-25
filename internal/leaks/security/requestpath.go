@@ -16,33 +16,33 @@ import (
 
 var (
 	// opensRequestPath matches the functions that use the file of a path. The path is their first text argument.
-	opensRequestPath = inspect.NewFuncSet(map[string]string{
+	opensRequestPath = engine.NewFuncSet(map[string]string{
 		"os io/ioutil":                        "Open OpenFile ReadFile WriteFile Create Remove RemoveAll ReadDir Mkdir MkdirAll",
 		"net/http":                            "ServeFile",
 		"(*github.com/gin-gonic/gin.Context)": "File FileAttachment",
 		"(*github.com/gofiber/fiber/v2.Ctx)":  "SendFile Download",
 	})
 	// keepsPath matches the functions that get a path or a name, but cannot refuse it.
-	keepsPath = inspect.NewFuncSet(map[string]string{
+	keepsPath = engine.NewFuncSet(map[string]string{
 		"os":                                  "Stat Lstat Rename",
 		"(net/http.Header)":                   "Set Add",
 		"(*github.com/gin-gonic/gin.Context)": "Header",
 		"errors":                              "New",
 	})
-	joinsPath = inspect.NewFuncSet(map[string]string{"path path/filepath": "Join"})
+	joinsPath = engine.NewFuncSet(map[string]string{"path path/filepath": "Join"})
 )
 
 // pathFlow follows a text of a request into the path of a file. It does not know the parameters of a route, because
 // they normally cannot contain a slash.
 var pathFlow = requestFlow{
-	gives: inspect.NewFuncSet(map[string]string{
+	gives: engine.NewFuncSet(map[string]string{
 		"(net/url.Values)":                    "Get",
 		"(*net/http.Request)":                 "FormValue PostFormValue",
 		"(*github.com/gin-gonic/gin.Context)": "Query PostForm DefaultQuery DefaultPostForm GetQuery GetPostForm",
 		"(github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)":                         "QueryParam FormValue",
 		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx) (github.com/gofiber/fiber/v3.Ctx)": "Query FormValue",
 	}),
-	builds: inspect.NewFuncSet(map[string]string{
+	builds: engine.NewFuncSet(map[string]string{
 		"strings":            "TrimSpace ToLower ToUpper",
 		"fmt":                "Sprintf",
 		"path path/filepath": "Join",

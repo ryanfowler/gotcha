@@ -37,9 +37,9 @@ var (
 	}
 
 	// keepsCase matches the functions whose result has the letter case of the first argument.
-	keepsCase = inspect.NewFuncSet(map[string]string{"strings": "Trim*"})
+	keepsCase = engine.NewFuncSet(map[string]string{"strings": "Trim*"})
 	// looksFor matches the functions that look for the second argument in the first one.
-	looksFor = inspect.NewFuncSet(map[string]string{
+	looksFor = engine.NewFuncSet(map[string]string{
 		"strings": "Contains Count Cut CutPrefix CutSuffix HasPrefix HasSuffix Index LastIndex Replace ReplaceAll Split " +
 			"SplitN TrimPrefix TrimSuffix",
 	})
