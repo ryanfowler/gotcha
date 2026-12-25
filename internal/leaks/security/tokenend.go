@@ -17,6 +17,12 @@ import (
 //
 //	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"user_id": user.ID}) // no "exp"
 //	return token.SignedString(key)
+//
+// Older code makes the token first, and then sets the claims:
+//
+//	token := jwt.New(jwt.SigningMethodHS256)
+//	claims := token.Claims.(jwt.MapClaims)
+//	claims["user_id"] = user.ID
 
 var (
 	// printsValues matches the functions that only print their arguments.
@@ -47,8 +53,8 @@ func CheckTokensWithoutEnd(c *inspect.Checker) {
 	}
 	var found []endless
 	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		if !inspect.MakesToken.Has(name) || len(call.Call.Args) < 2 || isForOtherTokens(engine.Frame(fn)) ||
-			identifiesProgram(engine.Frame(fn)) || !isForPersonWithoutEnd(call) || isForTests(c, fn, call.Pos()) {
+		if !inspect.MakesToken.Has(name) || isForOtherTokens(engine.Frame(fn)) ||
+			identifiesProgram(engine.Frame(fn)) || !onlyIdentifyPerson(keysWithoutEnd(call)) || isForTests(c, fn, call.Pos()) {
 			return
 		}
 		if sign := onlySigned(call); sign != nil {
@@ -85,40 +91,115 @@ func identifiesProgram(fn *ssa.Function) bool {
 	})
 }
 
-// isForPersonWithoutEnd reports whether made gets claims, in a map or in a struct, that identify a person and have no end.
-// The code must name each key of the map.
-func isForPersonWithoutEnd(made *ssa.Call) bool {
-	boxed, ok := made.Call.Args[1].(*ssa.MakeInterface)
+// keysWithoutEnd returns the names of the claims in the token that made makes, without "_" and in small letters. The result
+// is nil if the token has an end, or if the code does not show each claim.
+func keysWithoutEnd(made *ssa.Call) []string {
+	if made.Call.StaticCallee().Name() == "NewWithClaims" {
+		return keysOfClaims(made.Call.Args[1], made)
+	}
+	var keys []string
+	for _, addr := range *made.Referrers() {
+		addr, ok := addr.(*ssa.FieldAddr)
+		if !ok || !isClaimsField(addr) {
+			continue
+		}
+		for _, use := range *addr.Referrers() {
+			var more []string
+			switch x := use.(type) {
+			case *ssa.DebugRef:
+				continue
+			case *ssa.Store:
+				more = keysOfClaims(x.Val, x)
+			case *ssa.UnOp:
+				more = keysOfLoaded(x)
+			}
+			if more == nil {
+				return nil
+			}
+			keys = append(keys, more...)
+		}
+	}
+	return keys
+}
+
+// isClaimsField reports whether addr is the address of the claims of a token.
+func isClaimsField(addr *ssa.FieldAddr) bool {
+	field, ok := engine.FieldVar(addr)
+	return !ok || field.Name() == "Claims"
+}
+
+// keysOfLoaded is keysWithoutEnd for the maps that the code gets from the claims of a new token, as in
+// token.Claims.(jwt.MapClaims).
+func keysOfLoaded(claims *ssa.UnOp) []string {
+	var keys []string
+	for _, use := range *claims.Referrers() {
+		if _, ok := use.(*ssa.DebugRef); ok {
+			continue
+		}
+		assert, ok := use.(*ssa.TypeAssert)
+		if !ok {
+			return nil
+		}
+		values := []ssa.Value{assert}
+		if assert.CommaOk {
+			values = nil
+			for _, part := range *assert.Referrers() {
+				if part, ok := part.(*ssa.Extract); ok && part.Index == 0 {
+					values = append(values, part)
+				}
+			}
+		}
+		for _, value := range values {
+			more := keysOfMap(value, nil)
+			if more == nil {
+				return nil
+			}
+			keys = append(keys, more...)
+		}
+	}
+	return keys
+}
+
+// keysOfClaims is keysWithoutEnd for the map or the struct claims, which the instruction user puts into a token.
+func keysOfClaims(claims ssa.Value, user ssa.Instruction) []string {
+	boxed, ok := claims.(*ssa.MakeInterface)
 	if !ok {
-		return false
+		return nil
 	}
 	if record := recordOf(boxed.X); record != nil {
-		return isRecordWithoutEnd(record, made)
+		return keysOfRecord(record, user)
 	}
-	claims, ok := engine.Origin(boxed.X).(*ssa.MakeMap)
-	if !ok || !tokenClaims.Has(inspect.TypeName(claims.Type())+".exp") {
-		return false
+	if made, ok := engine.Origin(boxed.X).(*ssa.MakeMap); ok {
+		return keysOfMap(made, user)
+	}
+	return nil
+}
+
+// keysOfMap is keysWithoutEnd for the map claims, which only the instruction user puts into a token.
+func keysOfMap(claims ssa.Value, user ssa.Instruction) []string {
+	if !tokenClaims.Has(inspect.TypeName(claims.Type()) + ".exp") {
+		return nil
 	}
 	var keys []string
 	for _, use := range *claims.Referrers() {
 		switch x := use.(type) {
 		case *ssa.DebugRef:
 		case *ssa.MakeInterface:
-			if isGivenToOther(x, made) {
-				return false
+			if isGivenToOther(x, user) {
+				return nil
 			}
 		case *ssa.MapUpdate:
 			key, ok := inspect.StringConst(x.Key)
 			key = strings.ReplaceAll(strings.ToLower(key), "_", "")
 			if !ok || x.Map != claims || canRefuseBy(key) {
-				return false
+				return nil
 			}
 			keys = append(keys, key)
 		default:
-			return false
+			return nil
 		}
 	}
-	return onlyIdentifyPerson(keys)
+	return keys
 }
 
 // recordOf returns the local variable whose value or address v is, if it is a struct with the standard claims.
@@ -164,8 +245,8 @@ func hasStandardClaims(t types.Type) bool {
 	return false
 }
 
-// isRecordWithoutEnd reports whether the claims in the variable record, which made gets, identify a person and have no end.
-func isRecordWithoutEnd(record *ssa.Alloc, made *ssa.Call) bool {
+// keysOfRecord is keysWithoutEnd for the struct in the variable record, which only the instruction user puts into a token.
+func keysOfRecord(record *ssa.Alloc, user ssa.Instruction) []string {
 	var keys []string
 	examined := map[*ssa.Alloc]bool{}
 	// hasNoEnd examines the uses of the address of a struct. from is the instruction that led to this address.
@@ -175,11 +256,11 @@ func isRecordWithoutEnd(record *ssa.Alloc, made *ssa.Call) bool {
 			switch x := use.(type) {
 			case *ssa.DebugRef:
 			case *ssa.UnOp:
-				if _, isPointer := x.Type().Underlying().(*types.Pointer); isPointer || sharesClaims(x, from, made) {
+				if _, isPointer := x.Type().Underlying().(*types.Pointer); isPointer || sharesClaims(x, from, user) {
 					return false // the code can change the embedded claims
 				}
 			case *ssa.MakeInterface:
-				if isGivenToOther(x, made) {
+				if isGivenToOther(x, user) {
 					return false
 				}
 			case *ssa.Store:
@@ -234,12 +315,15 @@ func isRecordWithoutEnd(record *ssa.Alloc, made *ssa.Call) bool {
 		return true
 	}
 	examined[record] = true
-	return hasNoEnd(record, nil) && onlyIdentifyPerson(keys)
+	if !hasNoEnd(record, nil) {
+		return nil
+	}
+	return keys
 }
 
 // sharesClaims reports whether the copy of a struct has a pointer to the standard claims, and the copy has a use that can
-// change them. The instruction from and the call made do not change them.
-func sharesClaims(copied *ssa.UnOp, from ssa.Instruction, made *ssa.Call) bool {
+// change them. The instructions from and user do not change them.
+func sharesClaims(copied *ssa.UnOp, from, user ssa.Instruction) bool {
 	record, ok := copied.Type().Underlying().(*types.Struct)
 	if !ok {
 		return false
@@ -254,15 +338,15 @@ func sharesClaims(copied *ssa.UnOp, from ssa.Instruction, made *ssa.Call) bool {
 		case *ssa.DebugRef:
 			return false
 		case *ssa.MakeInterface:
-			return isGivenToOther(x, made)
+			return isGivenToOther(x, user)
 		}
 		return use != from
 	})
 }
 
-// isGivenToOther reports whether claims has a use that is not the call made, and that does not only print the claims.
-func isGivenToOther(claims *ssa.MakeInterface, made *ssa.Call) bool {
-	return slices.ContainsFunc(*claims.Referrers(), func(use ssa.Instruction) bool { return use != made && !isPrinted(use) })
+// isGivenToOther reports whether claims has a use that is not the instruction user, and that does not only print the claims.
+func isGivenToOther(claims *ssa.MakeInterface, user ssa.Instruction) bool {
+	return slices.ContainsFunc(*claims.Referrers(), func(use ssa.Instruction) bool { return use != user && !isPrinted(use) })
 }
 
 // canRefuseBy reports whether a server can refuse a token before its end because of the claim key. The key has only small
@@ -297,7 +381,7 @@ func onlySigned(made *ssa.Call) *ssa.Call {
 		switch x := use.(type) {
 		case *ssa.DebugRef:
 		case *ssa.FieldAddr:
-			if field, ok := engine.FieldVar(x); !ok || field.Name() == "Claims" {
+			if isClaimsField(x) && made.Call.StaticCallee().Name() == "NewWithClaims" {
 				return nil
 			}
 		case *ssa.Call:
