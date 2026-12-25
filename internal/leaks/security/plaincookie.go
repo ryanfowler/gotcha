@@ -161,6 +161,6 @@ func makesCookie(fn *ssa.Function) bool {
 			return false
 		}
 		callee := inspect.CalleeOf(&call.Call)
-		return callee != nil && (sendsCookie(callee) || sendsFiberCookie.HasFunc(callee) || callee.Name() == "SetCookie")
+		return callee != nil && (callee.Name() == "SetCookie" || sendsFiberCookie.HasFunc(callee))
 	})
 }
