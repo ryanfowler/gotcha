@@ -386,7 +386,25 @@ func (ds *deadlockState) scanCondLocks() (map[engine.FieldKey]condLockSpec, bool
 					continue
 				}
 				if isSyncCondLField(fa) {
-					return nil, true
+					switch base := fa.X.(type) {
+					case *ssa.UnOp:
+						if base.Op == token.MUL {
+							if condFA, ok := base.X.(*ssa.FieldAddr); ok {
+								if fk, ok := engine.ResolveFieldKey(condFA); ok {
+									cur := specs[fk]
+									cur.ambig = true
+									specs[fk] = cur
+									continue
+								}
+							}
+						}
+						return nil, true
+					case *ssa.FieldAddr, *ssa.Alloc:
+						// Value-typed sync.Cond field or local &sync.Cond{L: ...}; cannot mutate another *sync.Cond field.
+						continue
+					default:
+						return nil, true
+					}
 				}
 				if !isSyncCondPtrField(fa.Type()) {
 					continue
