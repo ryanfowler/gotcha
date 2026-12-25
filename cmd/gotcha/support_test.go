@@ -48,10 +48,11 @@ import (
 )
 
 type server struct {
-	mu    sync.RWMutex
-	t     *table.Table
-	all   []*table.Table
-	users int32
+	mu     sync.RWMutex
+	t      *table.Table
+	all    []*table.Table
+	users  int32
+	uusers uint32
 }
 
 func main() {
@@ -108,6 +109,7 @@ func TestSupport(t *testing.T) {
 
 		{"a change by each user", none + "func (s *server) launch() { go s.a(); go s.b() }\nfunc (s *server) a() { println(s.t.Peek()); s.t.Add() }\nfunc (s *server) b() { println(s.t.Peek()); s.t.Add() }", true, false},
 		{"a change by the last user", none + "func (s *server) launch() { go s.a(); go s.b() }\nfunc (s *server) a() { println(s.t.Peek()); if atomic.AddInt32(&s.users, -1) == 0 { s.t.Add() } }\nfunc (s *server) b() { println(s.t.Peek()); if atomic.AddInt32(&s.users, -1) == 0 { s.t.Add() } }", false, true},
+		{"a change by the last unsigned user", none + "func (s *server) launch() { go s.a(); go s.b() }\nfunc (s *server) a() { println(s.t.Peek()); if atomic.AddUint32(&s.uusers, ^uint32(0)) == 0 { s.t.Add() } }\nfunc (s *server) b() { println(s.t.Peek()); if atomic.AddUint32(&s.uusers, ^uint32(0)) == 0 { s.t.Add() } }", false, true},
 	} {
 		if testing.Short() && !tc.short {
 			continue

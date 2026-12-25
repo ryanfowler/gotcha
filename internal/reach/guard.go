@@ -4,6 +4,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"math"
 	"slices"
 	"strings"
 
@@ -526,12 +527,32 @@ func ifLastUser(instr ssa.Instruction) bool {
 }
 
 // decreases reports whether a call adds a negative constant to an atomic
-// variable.
+// variable, including the two's-complement form for unsigned counters.
 func decreases(common *ssa.CallCommon) bool {
 	callee := common.StaticCallee()
 	if callee == nil || callee.Pkg == nil || callee.Pkg.Pkg.Path() != "sync/atomic" || !strings.HasPrefix(callee.Name(), "Add") {
 		return false
 	}
 	delta, ok := common.Args[len(common.Args)-1].(*ssa.Const)
-	return ok && delta.Value != nil && constant.Sign(delta.Value) < 0
+	if !ok || delta.Value == nil {
+		return false
+	}
+	if constant.Sign(delta.Value) < 0 {
+		return true
+	}
+	v, ok := constant.Uint64Val(delta.Value)
+	if !ok {
+		return false
+	}
+	b, ok := delta.Type().Underlying().(*types.Basic)
+	if !ok {
+		return false
+	}
+	switch b.Kind() {
+	case types.Uint32:
+		return v > math.MaxInt32
+	case types.Uint64, types.Uintptr:
+		return v > math.MaxInt64
+	}
+	return false
 }
