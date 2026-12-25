@@ -12,6 +12,8 @@ import (
 )
 
 var (
+	// namesLoginHeader matches the names of headers with which a client logs in.
+	namesLoginHeader = inspect.NameWords{Is: inspect.Words("Authorization X-Api-Key X-Auth-Token X-Access-Token X-Session-Token")}
 	// keepsToken matches the functions that remove only a part such as "Bearer " from a text, or put the text in a message.
 	keepsToken = engine.NewFuncSet(map[string]string{
 		"fmt":     "Sprint Sprintf Sprintln",
@@ -27,29 +29,72 @@ var (
 //	log.Println("token:", token)
 //
 // The rule is silent if the server refused the header before, because an attacker cannot use such a token.
+//
+// A message with all the headers of a request also has the token. The rule then needs the code of the package that reads
+// a login from a request. Without it, the server possibly has no login.
 func CheckRequestTokenLogs(c *inspect.Checker) {
+	var login *ssa.Call // reads a login from a request
+	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
+		if login == nil && readsLogin(call, name) && !isForTests(c, fn, call.Pos()) {
+			login = call
+		}
+	})
+	if login == nil {
+		return
+	}
 	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
 		if !writesValues.Has(name) || isForTests(c, fn, call.Pos()) {
 			return
 		}
 		for _, arg := range writtenValues(call, name) {
-			read := authorizationIn(arg, 0)
+			read, what := authorizationIn(arg, 0), "a login header"
+			if read != nil {
+				what = "the header " + constantKey(read)
+			} else if isAllHeaders(arg) {
+				read, what = login, "all the headers"
+			}
 			if read == nil || isRefused(call) {
 				continue
 			}
 			c.Emit(fn, report.RuleRequestTokenInLog, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 				"the log contains the login token of a person",
-				"the message contains the header Authorization of a request, so each person who can read the log can use the account until the end of the token; omit the header from the message",
+				"the message contains "+what+" of a request, so each person who can read the log can use the account until the end of the token; omit it from the message",
 				[]report.Evidence{
-					{Pos: read.Pos(), Label: "the code reads the header here"},
-					{Pos: call.Pos(), Label: "the code writes the header to the log here", Kind: report.StepConflict},
+					{Pos: read.Pos(), Label: "the code reads the login here"},
+					{Pos: call.Pos(), Label: "the code writes the login to the log here", Kind: report.StepConflict},
 				})
 			return
 		}
 	})
 }
 
-// authorizationIn returns the call that reads the header Authorization of a request, if v contains the text of the header.
+// readsLogin reports whether call, of the function with this name, reads the token or the session of a client.
+func readsLogin(call *ssa.Call, name string) bool {
+	if readsCookie.Has(name) {
+		args := argsAfterReceiver(call)
+		return len(args) > 0 && namesLoginCookie.Matches(constantText(args[0]))
+	}
+	return isLoginHeader(call) || name == "(*net/http.Request).BasicAuth"
+}
+
+// isLoginHeader reports whether read gives a header with which a client logs in to this server.
+func isLoginHeader(read *ssa.Call) bool {
+	return readsHeader.HasFunc(inspect.CalleeOf(&read.Call)) && namesLoginHeader.Matches(constantKey(read)) && !isOfResponse(read) &&
+		!isOfNewRequest(inspect.ArgsOf(&read.Call)[0])
+}
+
+// isAllHeaders reports whether v is the field Header of a request that this server gets.
+func isAllHeaders(v ssa.Value) bool {
+	v = engine.Origin(v)
+	load, ok := v.(*ssa.UnOp)
+	if !ok || !inspect.TypeIs(v.Type(), "net/http.Header") {
+		return false
+	}
+	addr, ok := load.X.(*ssa.FieldAddr)
+	return ok && inspect.PointsTo(addr.X.Type(), "net/http.Request") && !isOfNewRequest(v) && load.Parent().Name() != "RoundTrip"
+}
+
+// authorizationIn returns the call that reads a login header of a request, if v contains the text of the header.
 func authorizationIn(v ssa.Value, depth int) *ssa.Call {
 	if depth == inspect.MaxTextSteps {
 		return nil
@@ -81,7 +126,7 @@ func authorizationIn(v ssa.Value, depth int) *ssa.Call {
 	case *ssa.Call:
 		callee := inspect.CalleeOf(&x.Call)
 		if readsHeader.HasFunc(callee) {
-			if strings.EqualFold(constantKey(x), "Authorization") && !isOfResponse(x) && !isOfNewRequest(x) {
+			if isLoginHeader(x) {
 				return x
 			}
 			return nil
@@ -107,9 +152,9 @@ func authorizationIn(v ssa.Value, depth int) *ssa.Call {
 	return nil
 }
 
-// isOfNewRequest reports whether read gives a header of a request that the program itself sends.
-func isOfNewRequest(read *ssa.Call) bool {
-	header, ok := engine.Origin(inspect.ArgsOf(&read.Call)[0]).(*ssa.UnOp)
+// isOfNewRequest reports whether headers belong to a request that the program itself sends.
+func isOfNewRequest(headers ssa.Value) bool {
+	header, ok := engine.Origin(headers).(*ssa.UnOp)
 	if !ok {
 		return false
 	}

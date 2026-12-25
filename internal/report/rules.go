@@ -2252,7 +2252,7 @@ var Rules = []RuleInfo{
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
 		Summary:     "A server that writes the login token of a request to its log",
-		Finds:       "A server that writes the header `Authorization` of a request to its log, as in `token := strings.TrimPrefix(r.Header.Get(\"Authorization\"), \"Bearer \"); log.Println(token)`. Each person who can read the log can then use the account. The rule is silent if the message is about a header or a token that the server refused. Omit the header from the message",
+		Finds:       "A server that writes the header `Authorization` of a request to its log, as in `token := strings.TrimPrefix(r.Header.Get(\"Authorization\"), \"Bearer \"); log.Println(token)`. Each person who can read the log can then use the account. The rule also finds a message with all the headers, as in `log.Println(r.Header)`, if the package reads a login from a request. The rule is silent if the message is about a header or a token that the server refused. Omit the header from the message",
 		Cause:       "The message contains the header `Authorization` of a request. A person who has the token can use the account without the password until the end of the token. Other persons and systems can often read a log, and many copies of it exist.",
 		Fix:         "Remove the header from the log message. If you must find a request in the log, print the identifier of the person or of the token.",
 		Consequence: ConsequenceVulnerability,

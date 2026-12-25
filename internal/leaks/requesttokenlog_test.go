@@ -36,7 +36,7 @@ func check(token string) error { return errors.New("wrong") }
 
 func Handle(w http.ResponseWriter, r *http.Request) {
 	header := r.Header.Get("Authorization")
-	log.Println(header) // want "the message contains the header Authorization"
+	log.Println(header) // want "the message contains the header (A|a)uthorization"
 	if header == "" {
 		log.Println("no header", header)
 		return
@@ -51,7 +51,7 @@ func Handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Println(parts[0])
-	log.Printf("token: %s", parts[1]) // want "the message contains the header Authorization"
+	log.Printf("token: %s", parts[1]) // want "the message contains the header (A|a)uthorization"
 	token := strings.TrimPrefix(header, "Bearer ")
 	log.Printf("%T", token)
 	log.Println(len(token))
@@ -59,29 +59,33 @@ func Handle(w http.ResponseWriter, r *http.Request) {
 		log.Println("wrong token", token, err)
 		return
 	}
-	fmt.Println("token: " + token) // want "the message contains the header Authorization"
+	fmt.Println("token: " + token) // want "the message contains the header (A|a)uthorization"
 	log.Println(r.Header.Get("User-Agent"))
+	log.Println(r.Header)                    // want "the message contains all the headers of a request"
+	log.Printf("%v", r.Header)               // want "the message contains all the headers of a request"
+	log.Println(r.Header.Get("X-Api-Key"))   // want "the message contains the header X-Api-Key"
+	log.Println(len(r.Header), w.Header())
 }
 
 func Lengths(r *http.Request) {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if ok {
-		log.Println(token) // want "the message contains the header Authorization"
+		log.Println(token) // want "the message contains the header (A|a)uthorization"
 	}
 	if len(token) == 0 {
 		log.Println("no token", token)
 		return
 	}
 	if len(token) > 0 {
-		log.Println(token) // want "the message contains the header Authorization"
+		log.Println(token) // want "the message contains the header (A|a)uthorization"
 	}
 	if len(token) < 20 {
 		log.Println("short token", token)
 	}
 	if !isProduction() {
-		log.Println(token) // want "the message contains the header Authorization"
+		log.Println(token) // want "the message contains the header (A|a)uthorization"
 	}
-	log.Println(strings.Replace(token, "Bearer ", "", 1)) // want "the message contains the header Authorization"
+	log.Println(strings.Replace(token, "Bearer ", "", 1)) // want "the message contains the header (A|a)uthorization"
 	log.Println(strings.ReplaceAll(token, token, "***"))
 	log.Println(token[:4])
 }
@@ -90,15 +94,28 @@ func isProduction() bool { return false }
 
 func GoodClient(response *http.Response) {
 	request, _ := http.NewRequest("GET", "https://example.com", nil)
+	log.Println(request.Header, response.Header)
 	log.Println(request.Header.Get("Authorization"), response.Header.Get("Authorization"))
 }
 
 func Gin(c *gin.Context) {
 	token := c.GetHeader("authorization")
 	if token != "" {
-		fmt.Println(token) // want "the message contains the header Authorization"
+		fmt.Println(token) // want "the message contains the header (A|a)uthorization"
 	}
 	fmt.Println(c.GetHeader("Accept"))
+}
+`,
+		"open/open.go": `package open
+
+import (
+	"log"
+	"net/http"
+)
+
+// This server has no login.
+func Handle(w http.ResponseWriter, r *http.Request) {
+	log.Println(r.Header, r.Header.Get("Accept"))
 }
 `,
 	})
@@ -106,5 +123,5 @@ func Gin(c *gin.Context) {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleRequestTokenInLog: true}}), "p")
+	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleRequestTokenInLog: true}}), "p", "open")
 }
