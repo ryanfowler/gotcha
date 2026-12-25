@@ -18,7 +18,9 @@ var (
 	// makesTestData matches names such as RandomPassword. They are normally next to RandomEmail and RandomOwner, and make data
 	// for tests.
 	makesTestData = nameWords{starts: words("random")}
-	randomPaths   = words("math/rand (*math/rand.Rand)")
+	// writesToArgument matches the names of functions that write to the bytes or the buffer that they get.
+	writesToArgument = nameWords{matchCase: true, starts: words("Read Write Fprint")}
+	randomPaths      = words("math/rand (*math/rand.Rand)")
 )
 
 // checkPredictableSecrets reports the functions that make a secret from random numbers with a seed that an attacker can
@@ -29,13 +31,16 @@ var (
 //
 // The rule is silent if the package does not select a seed, because Go then uses a random seed.
 func (c *checker) checkPredictableSecrets() {
-	var seeds *ssa.Call
+	var seeds, sources *ssa.Call // for the functions of the package math/rand, and for the methods of a rand.Rand
 	c.eachNamedCall(func(_ *ssa.Function, call *ssa.Call, name string) {
-		if name == "math/rand.Seed" || name == "math/rand.NewSource" {
+		switch name {
+		case "math/rand.Seed":
 			seeds = call
+		case "math/rand.NewSource":
+			sources = call
 		}
 	})
-	if seeds == nil {
+	if seeds == nil && sources == nil {
 		return
 	}
 	for _, fn := range c.prog.Funcs {
@@ -46,11 +51,18 @@ func (c *checker) checkPredictableSecrets() {
 		if random == nil {
 			continue
 		}
+		seed := seeds
+		if strings.HasPrefix(calleeName(random), "(") {
+			seed = sources
+		}
+		if seed == nil {
+			continue
+		}
 		c.emit(fn, report.RulePredictableSecret, random.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
 			"an attacker can guess this secret",
-			"the function "+fn.Name()+" makes its result with math/rand, and the program selects the seed, so an attacker who guesses the seed knows each result; use crypto/rand",
+			"the function "+fn.Name()+" makes its result with math/rand, and the package selects the seed, so an attacker who guesses the seed knows each result; use crypto/rand",
 			[]report.Evidence{
-				{Pos: seeds.Pos(), Label: "the code selects the seed here"},
+				{Pos: seed.Pos(), Label: "the code selects the seed here"},
 				{Pos: random.Pos(), Label: "the result contains this random number", Kind: report.StepConflict},
 			})
 	}
@@ -93,9 +105,8 @@ func randomResult(fn *ssa.Function, depth int) (random *ssa.Call) {
 					if x.Addr == v {
 						visit(x.Val)
 					}
-				case *ssa.Call: // a method such as strings.Builder.WriteByte, or rand.Read
-					switch v.(type) {
-					case *ssa.Alloc, *ssa.MakeSlice, *ssa.Slice:
+				case *ssa.Call: // strings.Builder.WriteByte, or rand.Read
+					if callee := calleeOf(&x.Call); callee != nil && writesToArgument.matches(callee.Name()) {
 						visit(x)
 					}
 				}

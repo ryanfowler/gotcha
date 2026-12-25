@@ -14,12 +14,14 @@ var originFlow = requestFlow{
 	gives: newFuncSet(map[string]string{
 		"(net/http.Header)":                   "Get",
 		"(*github.com/gin-gonic/gin.Context)": "GetHeader",
-		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx)": "Get",
+		"(*github.com/gofiber/fiber/v*.Ctx) (github.com/gofiber/fiber/v3.Ctx)": "Get",
 	}),
 	uses: func(_ *ssa.Call, name string) bool {
-		return setsHeader.has(name) || name == "(*github.com/gofiber/fiber/v2.Ctx).Set"
+		return setsHeader.has(name) || setsFiberHeader.has(name)
 	},
 }
+
+var setsFiberHeader = newFuncSet(map[string]string{"(*github.com/gofiber/fiber/v*.Ctx) (github.com/gofiber/fiber/v3.Ctx)": "Set"})
 
 // checkReflectedOrigins reports the answers that permit credentials for each website:
 //

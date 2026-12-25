@@ -42,8 +42,8 @@ func (c *checker) checkWeakPasswordHashes() {
 		}
 		reported[fn] = true
 		name := calleeName(hash)
-		if made, ok := engine.Origin(hash.Call.Value).(*ssa.Call); ok {
-			name = calleeName(made) // md5.New, and not hash.Hash.Sum
+		if name == "(hash.Hash).Sum" {
+			name = calleeName(engine.Origin(hash.Call.Value).(*ssa.Call)) // md5.New
 		}
 		name = name[strings.LastIndexByte(name, '/')+1:]
 		c.emit(fn, report.RuleWeakPasswordHash, pos, engine.Frame(fn).RelString(c.pass.Pkg),
@@ -113,6 +113,9 @@ func fastHashFrom(call *ssa.Call, depth int) (hash *ssa.Call) {
 		return nil
 	case encodesBytes.has(name):
 		args := argsOf(&call.Call)
+		if name == "fmt.Sprintf" && len(args) != 2 {
+			return nil // the text has more parts, such as a slow hash
+		}
 		return fastHashIn(args[len(args)-1], depth+1)
 	case namesSlowHash.matches(callee.Name()):
 		return nil

@@ -778,7 +778,7 @@ var Rules = []RuleInfo{
 		"Use `bcrypt.GenerateFromPassword` and `bcrypt.CompareHashAndPassword`, or argon2. Change the hash of each user at the next login.", ByDefault},
 	{RulePredictableSecret, ModuleSecurity, SeverityError,
 		"an attacker can guess this secret",
-		"The function makes a secret from the numbers of math/rand, and the program selects the seed, normally from the time. Each number follows from the seed. An attacker who knows approximately when the server started, or who sees some results, can calculate the other results.",
+		"The function makes a secret from the numbers of math/rand, and the package selects the seed, normally from the time. Each number follows from the seed. An attacker who knows approximately when the server started, or who sees some results, can calculate the other results.",
 		"Use crypto/rand, for example `rand.Text` of Go 1.24, or `rand.Read` and `hex.EncodeToString`.", OnRequest},
 	{RuleReflectedOrigin, ModuleSecurity, SeverityError,
 		"each website can use the session of a user of this server",

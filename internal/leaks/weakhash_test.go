@@ -51,6 +51,16 @@ func BadQuery(db *sql.DB, name, password string) {
 	db.QueryRow("SELECT id FROM users WHERE name = ? AND password = ?", name, Md5Hex(password)) // want "the query compares a password with the result of p.Md5Hex"
 }
 
+type hasher interface{ MD5Hex(text string) string }
+
+func BadMethod(user *User, password string, get func() hasher) {
+	user.Password = get().MD5Hex(password) // want "the code stores a password with the result of .*MD5Hex"
+}
+
+func GoodChecksum(user *User, slow, extra string) {
+	user.Password = fmt.Sprintf("%s:%x", slow, md5.Sum([]byte(extra)))
+}
+
 func Good(user *User, request *Request, password string) {
 	user.Avatar = Md5Hex(password)
 	request.Password = Md5Hex(password) // for a different server

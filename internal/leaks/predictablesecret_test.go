@@ -45,9 +45,12 @@ func randomText(random *rand.Rand, n int) string {
 
 func createSessionID() string { return "s" + randomText(rand.New(rand.NewSource(1)), 8) }
 
+func measure(b []byte, sample int) {}
+
 func NewSecret() string {
 	b := make([]byte, 20)
 	crypto.Read(b)
+	measure(b, rand.Intn(100))
 	return hex.EncodeToString(b)
 }
 
@@ -67,6 +70,8 @@ func Shuffled() string { return string(letters[rand.Intn(5)]) }
 	runRule(t, report.RulePredictableSecret, `package p
 
 import "math/rand"
+
+func shuffle() int { return rand.New(rand.NewSource(42)).Intn(10) } // a different generator
 
 func GenerateToken() string { return string(rune('a' + rand.Intn(26))) } // Go selects the seed
 `)

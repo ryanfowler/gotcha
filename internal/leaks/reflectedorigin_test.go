@@ -24,6 +24,13 @@ type Context struct {
 func (c *Context) GetHeader(key string) string { return "" }
 func (c *Context) Header(key, value string)    {}
 `,
+		"github.com/gofiber/fiber/v3/fiber.go": `package fiber
+
+type Ctx interface {
+	Get(key string, defaultValue ...string) string
+	Set(key, value string)
+}
+`,
 		"github.com/rs/cors/cors.go": `package cors
 
 type Options struct {
@@ -40,6 +47,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/gofiber/fiber/v3"
 	"github.com/rs/cors"
 )
 
@@ -53,6 +61,11 @@ func Bad(w http.ResponseWriter, r *http.Request) {
 func BadGin(c *gin.Context) {
 	c.Header("Access-Control-Allow-Origin", c.GetHeader("Origin"))
 	c.Header("Access-Control-Allow-Credentials", "true") // want "the code permits credentials, and allows the origin of each request"
+}
+
+func BadFiber(c fiber.Ctx) {
+	c.Set("Access-Control-Allow-Origin", c.Get("Origin"))
+	c.Set("Access-Control-Allow-Credentials", "true") // want "the code permits credentials, and allows the origin of each request"
 }
 
 func BadConfig() any {

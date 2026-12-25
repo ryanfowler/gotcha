@@ -118,7 +118,7 @@
 //   - request-in-html: a text of a request inside an HTML page;
 //   - plain-password: a query that compares the stored password with the password of a request;
 //   - weak-password-hash: a password in the database that has a fast hash, such as MD5;
-//   - predictable-secret: a token or a password that math/rand makes with a seed that the program selects;
+//   - predictable-secret: a token or a password that math/rand makes with a seed that the package selects;
 //   - reflected-origin: an answer that permits credentials for the origin of each request;
 //   - outside-transaction: code writes to a database, and does not use its open transaction;
 //   - defer-in-loop: a defer statement inside an unbounded loop (for {},
@@ -287,7 +287,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"request-in-html: a text of a request inside an HTML page.\n" +
 			"plain-password: a query that compares the stored password with the password of a request.\n" +
 			"weak-password-hash: a password in the database that has a fast hash, such as MD5.\n" +
-			"predictable-secret: a token or a password that math/rand makes with a seed that the program selects.\n" +
+			"predictable-secret: a token or a password that math/rand makes with a seed that the package selects.\n" +
 			"reflected-origin: an answer that permits credentials for the origin of each request.\n" +
 			"outside-transaction: code writes to a database, and does not use its open transaction.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
