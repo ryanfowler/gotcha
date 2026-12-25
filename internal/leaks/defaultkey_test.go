@@ -161,6 +161,28 @@ func Load() string {
 	return secret
 }
 `,
+		"tags/tags.go": `package tags
+
+type Config struct {
+	A string "env:\"JWT_SECRET\" envDefault:\"my-secret\""      // want "if the setting JWT_SECRET is missing"
+	B string "env:\"TOKEN_SECRET\" env-default:\"my-secret\""   // want "if the setting TOKEN_SECRET is missing"
+	C string "envconfig:\"JWT_KEY\" default:\"my-secret\""      // want "if the setting JWT_KEY is missing"
+	D string "env:\"SESSION_SECRET, default=my-secret\""        // want "if the setting SESSION_SECRET is missing"
+	E string "env:\"JWT_SECRET,required\""
+	F string "env:\"JWT_SECRET\" envDefault:\"\""
+	G string "env:\"JWT_SECRET\" envDefault:\"short\" validate:\"required,min=32\""
+	H string "env:\"GITHUB_CLIENT_SECRET\" envDefault:\"none\""
+	I string "env:\"JWT_TTL\" envDefault:\"24h\""
+}
+`,
+		"goodtags/goodtags.go": `package goodtags
+
+type Config struct {
+	Secret string "env:\"JWT_SECRET\" envDefault:\"my-secret\""
+}
+
+func (c Config) Validate() bool { return c.Secret != "my-secret" }
+`,
 		"goodc/goodc.go": `package goodc
 
 import (
@@ -182,5 +204,5 @@ func Load() string {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleDefaultTokenKey: true}}), "a", "gooda", "goodb", "goodc")
+	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleDefaultTokenKey: true}}), "a", "gooda", "goodb", "goodc", "tags", "goodtags")
 }

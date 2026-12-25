@@ -23,7 +23,7 @@ var (
 	readsHeader = engine.NewFuncSet(map[string]string{
 		"(net/http.Header)":                   "Get",
 		"(*github.com/gin-gonic/gin.Context)": "GetHeader",
-		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx)": "Get",
+		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx) (github.com/gofiber/fiber/v3.Ctx)": "Get",
 	})
 	// checksClient has the parts of the names of functions that check a client or its message, in small letters.
 	checksClient = inspect.Words("verif valid signature checksig checkhmac webhook jwt auth")
