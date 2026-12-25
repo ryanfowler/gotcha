@@ -29,6 +29,10 @@ type Token struct {
 
 func NewWithClaims(method SigningMethod, claims Claims) *Token { return &Token{Claims: claims} }
 
+type ParserOption func()
+
+func WithExpirationRequired() ParserOption { return nil }
+
 func (t *Token) SignedString(key any) (string, error) { return "", nil }
 `
 
@@ -108,6 +112,30 @@ func Sign(document string) (string, error) {
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"document": document}).SignedString(key)
 }
 
+type APIKeys struct{}
+
+func (APIKeys) Generate(id int) (string, error) {
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"user_id": id}).SignedString(key)
+}
+
+func setEnds(values ...any) {}
+
+func LoginVariadic(id int) (string, error) {
+	claims := jwt.MapClaims{"user_id": id}
+	setEnds(claims)
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(key)
+}
+
+func SignAgent(agent, guid string) (string, error) {
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"user_agent": agent, "guid": guid}).SignedString(key)
+}
+
+func LoginExport(id int) (string, error) {
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"userID": id, "can_export": true}).SignedString(key) // want "the claims of this token have no \"exp\""
+}
+
+func lookup(texts map[string]string) string { return texts["exp"] }
+
 func SignAny(claims jwt.MapClaims) (string, error) {
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(key)
 }
@@ -122,10 +150,20 @@ func Login(id int, now int64) (string, error) {
 
 func isOld(claims jwt.MapClaims, now int64) bool { return now-claims["iat"].(int64) > 3600 }
 `,
+		"r/r.go": `package r
+
+import "github.com/golang-jwt/jwt/v5"
+
+func Login(id int) (string, error) {
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"user_id": id}).SignedString([]byte("x"))
+}
+
+var options = []jwt.ParserOption{jwt.WithExpirationRequired()}
+`,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleTokenWithoutEnd: true}}), "p", "q")
+	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleTokenWithoutEnd: true}}), "p", "q", "r")
 }
