@@ -768,7 +768,7 @@ var Rules = []RuleInfo{
 	{RulePlainPassword, ModuleSecurity, SeverityError,
 		"the database contains the passwords without a hash",
 		"The code accepts a password only if the stored password is equal to the text from the request. The database thus contains the password itself. Each person who can read the database, or a copy of it, then knows the passwords of all users.",
-		"Store a hash from `bcrypt.GenerateFromPassword`. Find the user by name, and then use `bcrypt.CompareHashAndPassword`.", OnRequest},
+		"Store a hash from `bcrypt.GenerateFromPassword`. Find the user by name, and then use `bcrypt.CompareHashAndPassword`.", ByDefault},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool.",

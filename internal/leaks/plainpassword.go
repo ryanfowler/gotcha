@@ -24,6 +24,13 @@ var passwordColumns = words("PASSWORD PASSWD PASS USER_PASSWORD USER_PASSWD USER
 //
 // The query finds the row, and the values are equal, only if the database contains the password itself.
 func (c *checker) checkPlainPasswords() {
+	reported := make(map[*ssa.Function]bool) // a function can compare one password many times
+	examine := func(fn *ssa.Function, pos token.Pos, password ssa.Value, compares string) {
+		if source := sqlFlow.given(engine.Origin(password)); source != nil && !reported[fn] && !changesPassword(source) {
+			reported[fn] = true
+			c.reportPlainPassword(fn, pos, source, compares)
+		}
+	}
 	c.eachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
 		statement := sqlOf(call, name)
 		if statement == nil {
@@ -37,7 +44,7 @@ func (c *checker) checkPlainPasswords() {
 		if password == nil {
 			return
 		}
-		c.reportPlainPassword(fn, call.Pos(), password, "the query compares")
+		examine(fn, call.Pos(), password, "the query compares")
 	})
 	for _, fn := range c.prog.Funcs {
 		if c.skip(fn.Pos()) {
@@ -49,21 +56,17 @@ func (c *checker) checkPlainPasswords() {
 				return false
 			}
 			if isStoredPassword(comparison.X) {
-				c.reportPlainPassword(fn, comparison.Pos(), comparison.Y, "the code compares")
+				examine(fn, comparison.Pos(), comparison.Y, "the code compares")
 			} else if isStoredPassword(comparison.Y) {
-				c.reportPlainPassword(fn, comparison.Pos(), comparison.X, "the code compares")
+				examine(fn, comparison.Pos(), comparison.X, "the code compares")
 			}
 			return false
 		})
 	}
 }
 
-// reportPlainPassword reports the comparison at pos of the stored password with password, if this is a text of a request.
-func (c *checker) reportPlainPassword(fn *ssa.Function, pos token.Pos, password ssa.Value, compares string) {
-	source := sqlFlow.given(engine.Origin(password))
-	if source == nil || changesPassword(source) {
-		return
-	}
+// reportPlainPassword reports the comparison at pos of the stored password with source, a text of a request.
+func (c *checker) reportPlainPassword(fn *ssa.Function, pos token.Pos, source ssa.Value, compares string) {
 	c.emit(fn, report.RulePlainPassword, pos, engine.Frame(fn).RelString(c.pass.Pkg),
 		"the database contains the passwords without a hash",
 		compares+" the stored password with "+requestTextName(source)+", so the database contains the password itself; store a hash from bcrypt.GenerateFromPassword",

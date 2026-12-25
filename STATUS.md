@@ -26,8 +26,8 @@ code near zero.
   `shell-syntax`, `command-with-arguments`, `fatal-in-handler`, `error-as-json`, `write-to-read-only-file`,
   `ignored-tag-option`, `sql-count`, `no-content-body`, `wrong-letter-case`, `reply-after-bind`,
   `middleware-without-abort`, `early-env-read`, `wrong-token-key`, `wrong-address`, `ignored-zero-field`,
-  `request-in-sql`, `request-in-path`, `count-after-offset`, `request-in-command`, `constant-token-key`, and
-  `archive-path-escape` also run by default. The other opt-in rules stay opt-in.
+  `request-in-sql`, `request-in-path`, `count-after-offset`, `request-in-command`, `constant-token-key`,
+  `archive-path-escape`, and `plain-password` also run by default. The other opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -767,8 +767,12 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Seventy-six more rules now also run by default:
+Seventy-seven more rules now also run by default:
 
+- `plain-password`: a query or a condition compares the stored password with the password of a request, so the
+  database has the passwords without a hash. The rule is silent if the statement or the code calculates a hash. On the
+  candidate projects of two code searches, it had 60 findings in 49 projects, and all are real defects. Some of these
+  projects are examples. The rule now gives one finding for each function.
 - `archive-path-escape`: the code extracts a file of a zip or tar archive to a path with the name from the archive.
   The rule is silent if the code possibly examines the name or the path. On the candidate projects of a code search,
   it has 106 findings in 92 projects. A review of one finding for each project found no examination of the name in any
@@ -1357,8 +1361,6 @@ These rules of this work are opt-in:
   key offline.
 - `request-in-html`: a text of a request becomes a part of an HTML page. The rule is silent if the code possibly examines
   the text, and if the response is possibly not an HTML page.
-- `plain-password`: a query or a condition compares the stored password with the password of a request, so the
-  database has the passwords without a hash. The rule is silent if the statement or the code calculates a hash.
 - `refused-command`: an `exec.Cmd` runs a second time, or `Output` runs after the code set `Stdout`. The reviewed
   projects have no finding. On 84 projects of a code search it has 1 finding, a real defect (dce-go).
 - `untrimmed-line`: the code compares a line from `ReadString('\n')` with a text without a newline, or converts it to a

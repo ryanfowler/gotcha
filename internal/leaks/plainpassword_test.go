@@ -22,8 +22,15 @@ type Login struct{ Name, Password string }
 func Bad(db *sql.DB, r *http.Request) {
 	name, password := r.FormValue("name"), r.FormValue("password")
 	db.QueryRow("SELECT id FROM users WHERE name = ? AND password = ?", name, password)              // want "the query compares the stored password with the text that FormValue gives"
-	db.QueryRow("SELECT id FROM users WHERE password=$2 AND name=$1", name, r.FormValue("password")) // want "the query compares the stored password with the text that FormValue gives"
+	db.QueryRow("SELECT name FROM users WHERE name = ? AND password = ?", name, password) // the same defect
+}
 
+func BadNumber(db *sql.DB, r *http.Request) {
+	name := r.FormValue("name")
+	db.QueryRow("SELECT id FROM users WHERE password=$2 AND name=$1", name, r.FormValue("password")) // want "the query compares the stored password with the text that FormValue gives"
+}
+
+func BadField(db *sql.DB, r *http.Request) {
 	var body Login
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		return
