@@ -57,18 +57,13 @@ func (noProgress) Packages(int, bool) {}
 func (noProgress) Done(bool)          {}
 
 // Run analyzes the packages that the patterns name. The patterns are those of
-// the go command.
+// the go command. If ctx ends before the analysis is complete, the run stops
+// after the packages in progress, and err is the cause of the end.
 //
 // The error broken names the packages that do not compile. The report has the
 // findings of the other packages. It is nil if there are no other packages. If
 // err is not nil, the run failed, and there is no report.
-func Run(s *suite.Suite, patterns []string, o Options) (rep *report.Report, broken, err error) {
-	return RunContext(context.Background(), s, patterns, o)
-}
-
-// RunContext is Run with a context. If ctx ends before the analysis is complete, the
-// run stops after the packages in progress, and err is the cause of the end.
-func RunContext(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep *report.Report, broken, err error) {
+func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep *report.Report, broken, err error) {
 	if o.Jobs < 1 {
 		return nil, nil, fmt.Errorf("jobs must be 1 or more, got %d", o.Jobs)
 	}

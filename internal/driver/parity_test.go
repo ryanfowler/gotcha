@@ -55,7 +55,7 @@ func TestParity(t *testing.T) {
 			}
 			// The dependency dep is not in the patterns, so the driver runs only
 			// the analyzers for its facts.
-			rep, broken, err := driver.Run(s, []string{"./app"}, driver.Options{Jobs: 4, Unsupported: true})
+			rep, broken, err := driver.Run(t.Context(), s, []string{"./app"}, driver.Options{Jobs: 4, Unsupported: true})
 			if err != nil || broken != nil {
 				t.Fatalf("err = %v, broken = %v", err, broken)
 			}

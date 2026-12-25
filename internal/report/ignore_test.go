@@ -39,7 +39,8 @@ func f() {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ignores := ParseIgnores(fset, []*ast.File{file})
+	var ignores IgnoreSet
+	ignores.AddFiles(fset, []*ast.File{file})
 
 	findings := []Finding{
 		{File: "/src/p/p.go", Line: 4, Rule: RuleGoroutineRace},    // suppressed by trailing directive

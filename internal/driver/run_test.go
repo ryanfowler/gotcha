@@ -103,7 +103,7 @@ func TestCacheAndEditsDuringRun(t *testing.T) {
 			cache := t.TempDir()
 			findings := func(p Progress) int {
 				t.Helper()
-				rep, broken, err := Run(s, []string{"./app"}, Options{Jobs: 4, CacheDir: cache, Progress: p})
+				rep, broken, err := Run(t.Context(), s, []string{"./app"}, Options{Jobs: 4, CacheDir: cache, Progress: p})
 				if err != nil || broken != nil {
 					t.Fatalf("err = %v, broken = %v", err, broken)
 				}
@@ -130,14 +130,14 @@ func TestCacheAfterStop(t *testing.T) {
 	cache := t.TempDir()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	if _, _, err := RunContext(ctx, s, []string{"./app"}, Options{Jobs: 4, CacheDir: cache, Progress: hooks{done: cancel}}); !errors.Is(err, context.Canceled) {
+	if _, _, err := Run(ctx, s, []string{"./app"}, Options{Jobs: 4, CacheDir: cache, Progress: hooks{done: cancel}}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want %v", err, context.Canceled)
 	}
 	if files, _ := filepath.Glob(filepath.Join(cache, "*", tempPrefix+"*")); len(files) != 0 {
 		t.Errorf("the stopped run left temporary files: %v", files)
 	}
 	for _, name := range []string{"first", "second"} {
-		rep, broken, err := Run(s, []string{"./app"}, Options{Jobs: 4, CacheDir: cache})
+		rep, broken, err := Run(t.Context(), s, []string{"./app"}, Options{Jobs: 4, CacheDir: cache})
 		if err != nil || broken != nil || len(rep.Findings) != 1 {
 			t.Errorf("%s run after the stop: report = %v, broken = %v, err = %v, want 1 finding", name, rep, broken, err)
 		}
@@ -168,7 +168,7 @@ func TestTags(t *testing.T) {
 	} {
 		t.Setenv("GOFLAGS", tc.goflags)
 		for _, dir := range []string{"", cache, cache} {
-			rep, broken, err := Run(s, []string{"./app"}, Options{Jobs: 4, Tags: tc.tags, CacheDir: dir})
+			rep, broken, err := Run(t.Context(), s, []string{"./app"}, Options{Jobs: 4, Tags: tc.tags, CacheDir: dir})
 			if err != nil || broken != nil {
 				t.Fatalf("%+v: err = %v, broken = %v", tc, err, broken)
 			}
@@ -286,7 +286,7 @@ func TestRunReleasesFiles(t *testing.T) {
 		return false
 	})
 
-	_, broken, err := Run(s, []string{"./..."}, Options{Jobs: 4})
+	_, broken, err := Run(t.Context(), s, []string{"./..."}, Options{Jobs: 4})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,13 +308,13 @@ func TestRunContext(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithCancelCause(t.Context())
 			defer cancel(nil)
-			rep, _, err := RunContext(ctx, s, []string{"./app"}, Options{Jobs: 4, Progress: hook(func() { cancel(stop) })})
+			rep, _, err := Run(ctx, s, []string{"./app"}, Options{Jobs: 4, Progress: hook(func() { cancel(stop) })})
 			if !errors.Is(err, stop) || rep != nil {
 				t.Errorf("report = %v, err = %v, want the cause of the end", rep, err)
 			}
 		})
 	}
-	rep, broken, err := RunContext(t.Context(), s, []string{"./app"}, Options{Jobs: 4})
+	rep, broken, err := Run(t.Context(), s, []string{"./app"}, Options{Jobs: 4})
 	if err != nil || broken != nil || len(rep.Findings) != 1 {
 		t.Errorf("report = %v, broken = %v, err = %v", rep, broken, err)
 	}
@@ -403,7 +403,7 @@ func main() {
 			testModule(t, files)
 			s := testSuite(t, report.RuleUnlockedOutlier, report.RuleLazyInitRace, report.RuleRequestRace)
 			for _, run := range []string{"first run", "run with the cache"} {
-				rep, broken, err := Run(s, []string{"./..."}, Options{Jobs: 4, CacheDir: cache})
+				rep, broken, err := Run(t.Context(), s, []string{"./..."}, Options{Jobs: 4, CacheDir: cache})
 				if err != nil || (broken != nil) != tc.broken {
 					t.Fatalf("%s: err = %v, broken = %v", run, err, broken)
 				}
