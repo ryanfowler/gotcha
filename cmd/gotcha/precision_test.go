@@ -33,6 +33,10 @@ var optInRules = func() string {
 	return strings.Join(ids, ",")
 }()
 
+// withOptIn selects the rules of a default run, and the rules that run only on request. The rules with report.IfSupported
+// report the same findings as in a default run.
+var withOptIn = strings.Join(append(slices.Clone(report.Modules), report.RulesWith(report.OnRequest)...), ",")
+
 // ledger maps the name of a module to its reviewed findings.
 type ledger map[string]*ledgerModule
 
@@ -82,6 +86,11 @@ func (f ledgerFinding) key() string {
 // module. If you cannot correct it, set "wrong" in the ledger. The test logs
 // the number of these findings.
 //
+// The same run examines the rules that run only on request, because the load of
+// a large module takes most of the time. The test logs their findings, and it
+// fails if a finding of the opt-in ledger is not there. After a change of a
+// rule with report.IfSupported, run TestPrecisionOptIn too.
+//
 // The corpus is a directory of Go modules, one in each subdirectory, and
 // the standard library. The script testdata/corpus.sh gets the modules of the
 // ledger. Name the directory to run the test:
@@ -104,7 +113,7 @@ func TestPrecision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reviewed := readLedger(t)
+	reviewed, reviewedOptIn := readLedger(t), readLedgerFile(t, optInPrecisionLedger)
 
 	type module struct{ name, dir, pattern, commit string }
 	modules := []module{{"std", filepath.Join(goEnv(t, "GOROOT"), "src"), "std", goEnv(t, "GOVERSION")}}
@@ -120,7 +129,7 @@ func TestPrecision(t *testing.T) {
 		modules = append(modules, module{e.Name(), dir, "./...", revision(dir)})
 	}
 
-	logEvalEnv(t, currentEvalEnv("", "default"))
+	logEvalEnv(t, currentEvalEnv(withOptIn, "default"))
 
 	// The analysis also counts where it stays silent; see logSilence.
 	stats := filepath.Join(t.TempDir(), "stats.jsonl")
@@ -156,15 +165,19 @@ func TestPrecision(t *testing.T) {
 				t.Logf("the module is at revision %s; the review was at %s", m.commit, want.Commit)
 			}
 			seen := make(map[string]bool)
-			for _, f := range defaultFindings(t, m.dir, m.pattern) {
-				total++
-				byRule[f.Rule]++
+			for _, f := range rulesFindings(t, m.dir, m.pattern, withOptIn) {
 				rel, err := filepath.Rel(m.dir, f.File)
 				if err != nil {
 					t.Fatal(err)
 				}
 				key := ledgerFinding{Rule: f.Rule, File: filepath.ToSlash(rel), Symbol: f.Symbol, Code: sourceLine(t, f.File, f.Line)}.key()
 				seen[key] = true
+				if runsOnRequest(f.Rule) {
+					t.Logf("opt-in finding: %s:%d: %s [%s]", rel, f.Line, f.Message, f.Rule)
+					continue
+				}
+				total++
+				byRule[f.Rule]++
 				i := slices.IndexFunc(want.Findings, func(w ledgerFinding) bool { return w.key() == key })
 				switch {
 				case i >= 0 && want.Findings[i].Wrong:
@@ -184,8 +197,19 @@ func TestPrecision(t *testing.T) {
 					t.Logf("reviewed finding is not reported at revision %s (reviewed at %s): %s", m.commit, want.Commit, w.key())
 				}
 			}
+			if optIn := reviewedOptIn[m.name]; optIn != nil && optIn.Commit == m.commit {
+				for _, w := range optIn.Findings {
+					if runsOnRequest(w.Rule) && !seen[w.key()] {
+						t.Errorf("reviewed opt-in finding is not reported: %s", w.key())
+					}
+				}
+			}
 		})
 	}
+}
+
+func runsOnRequest(rule string) bool {
+	return slices.Contains(report.RulesWith(report.OnRequest), rule)
 }
 
 // TestPrecisionOptIn measures precision of the opt-in race/lock rules against
@@ -523,14 +547,9 @@ func logSilence(t *testing.T, file string) {
 	t.Logf("  %-34s %6d", "refined starter summaries", total.RefinedSummaries)
 }
 
-// defaultFindings runs the default rules on the packages of pattern in dir.
+// rulesFindings runs the rules on the packages of pattern in dir.
 // The configuration file and the baseline of the module do not apply. The
 // test fails if the analysis does not complete.
-func defaultFindings(t *testing.T, dir, pattern string) []report.Finding {
-	t.Helper()
-	return rulesFindings(t, dir, pattern, "")
-}
-
 func rulesFindings(t *testing.T, dir, pattern, rules string) []report.Finding {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "findings.json")
