@@ -60,6 +60,8 @@ func getNewToken(fetch func() (string, error)) string {
 	}
 }
 
+func RandomPassword() string { return randomText(rand.New(rand.NewSource(1)), 8) } // data for tests
+
 func Shuffled() string { return string(letters[rand.Intn(5)]) }
 `)
 	runRule(t, report.RulePredictableSecret, `package p

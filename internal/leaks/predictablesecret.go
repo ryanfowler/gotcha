@@ -15,7 +15,10 @@ var (
 	namesSecret = nameWords{contains: words("token secret password passwd apikey api_key sessionid session_id csrf credential")}
 	// makesSecret matches the words for such a function, and not for example for a parser of tokens.
 	makesSecret = nameWords{contains: words("gen create make new rand issue build")}
-	randomPaths = words("math/rand (*math/rand.Rand)")
+	// makesTestData matches names such as RandomPassword. They are normally next to RandomEmail and RandomOwner, and make data
+	// for tests.
+	makesTestData = nameWords{starts: words("random")}
+	randomPaths   = words("math/rand (*math/rand.Rand)")
 )
 
 // checkPredictableSecrets reports the functions that make a secret from random numbers with a seed that an attacker can
@@ -36,7 +39,7 @@ func (c *checker) checkPredictableSecrets() {
 		return
 	}
 	for _, fn := range c.prog.Funcs {
-		if c.skip(fn.Pos()) || fn.Object() == nil || !namesSecret.matches(fn.Name()) || !makesSecret.matches(fn.Name()) || c.isForTests(fn, fn.Pos()) {
+		if c.skip(fn.Pos()) || fn.Object() == nil || !namesSecret.matches(fn.Name()) || !makesSecret.matches(fn.Name()) || makesTestData.matches(fn.Name()) || c.isForTests(fn, fn.Pos()) {
 			continue
 		}
 		random := randomResult(fn, 0)
