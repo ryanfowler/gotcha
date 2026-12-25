@@ -22,8 +22,16 @@ const precisionLedger = "testdata/precision.json"
 // optInPrecisionLedger holds reviewed findings for opt-in race/lock rules.
 const optInPrecisionLedger = "testdata/precision_optin.json"
 
-// optInRules are the opt-in race and lock rules tracked separately from defaults.
-const optInRules = "protected-data,mixed-atomic-access,unlocked-access-outlier,lock-order-inversion,lazy-init-race,pool-put-after-failed-request,write-through-shallow-copy,append-to-package-slice,lost-map-entry,unlocked-conn-write,shadowed-error,unclosed-pipe,constant-iv,reflected-origin,predictable-secret,request-in-html,timing-mac-compare,request-in-redirect,wildcard-credentials,target-without-pointer,empty-json,recursive-glob,untrimmed-line,refused-command,lost-buffer,chained-context,range-variable-change,stuck-flag,unreleased-slot,nil-map-write,wrapped-error-test,duration-product,unchecked-search,inverted-guard,always-true-check,other-slice-sort,atomic-check-then-set,typed-nil-error"
+// optInRules names the rules of which a default run does not report all findings.
+var optInRules = func() string {
+	var ids []string
+	for _, rule := range report.Rules {
+		if rule.Selection != report.ByDefault {
+			ids = append(ids, rule.ID)
+		}
+	}
+	return strings.Join(ids, ",")
+}()
 
 // ledger maps the name of a module to its reviewed findings.
 type ledger map[string]*ledgerModule

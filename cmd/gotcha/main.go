@@ -403,30 +403,17 @@ func explain(args []string, stdout, stderr io.Writer) int {
 		for _, rule := range report.Rules {
 			nameW = max(nameW, len(rule.ID))
 		}
-		modules := []struct {
-			id    string
-			title string
-		}{
-			{report.ModuleLocks, "Locks"},
-			{report.ModuleRaces, "Races"},
-			{report.ModuleUnsafe, "Unsafe"},
-			{report.ModuleLeaks, "Leaks"},
-			{report.ModuleSecurity, "Security"},
-		}
 		sevW := len(report.SeverityWarning)
 		prefixW := 2 + nameW + 2 + sevW + 2
 		contIndent := strings.Repeat(" ", prefixW)
 		wrapTTY := tty.IsTerminal(stdout)
 		descW := max(width-prefixW, 24)
-		for i, mod := range modules {
+		for i, mod := range report.Modules {
 			if i > 0 {
 				fmt.Fprintln(stdout)
 			}
-			fmt.Fprintf(stdout, "%s\n", paint.Paint(tty.Bold, mod.title+":"))
-			for _, rule := range report.Rules {
-				if rule.Module != mod.id {
-					continue
-				}
+			fmt.Fprintf(stdout, "%s\n", paint.Paint(tty.Bold, strings.ToUpper(mod[:1])+mod[1:]+":"))
+			for _, rule := range report.RulesOf(mod) {
 				mark := map[report.Selection]string{report.OnRequest: "(opt-in)", report.IfSupported: "(if supported)"}[rule.Selection]
 				summary := strings.TrimSpace(rule.Summary + " " + mark)
 				lines := []string{summary}
@@ -472,7 +459,7 @@ func explain(args []string, stdout, stderr io.Writer) int {
 	paragraph(rule.Summary + ".")
 	fmt.Fprintf(stdout, "\n%s\n", paint.Paint(tty.Bold, "What to do:"))
 	paragraph(rule.Help())
-	impact := report.RuleImpact(rule.ID)
+	impact := rule.Impact()
 	fmt.Fprintf(stdout, "\n%s\n", paint.Paint(tty.Bold, "Impact:"))
 	paragraph("Consequence: " + impact.Consequence + ". A finding can have a different one.")
 	paragraph("Trigger: " + impact.Trigger)

@@ -15,7 +15,7 @@ import (
 
 func TestRuleImpacts(t *testing.T) {
 	for _, rule := range Rules {
-		i := RuleImpact(rule.ID)
+		i := rule.Impact()
 		if !slices.Contains(Consequences, i.Consequence) {
 			t.Errorf("%s has the consequence %q", rule.ID, i.Consequence)
 		}
@@ -28,9 +28,6 @@ func TestRuleImpacts(t *testing.T) {
 		if rule.Selection != ByDefault && i.Confidence == ConfidenceProven {
 			t.Errorf("%s can report correct code, and thus cannot be proven", rule.ID)
 		}
-	}
-	if len(ruleImpacts) != len(Rules) {
-		t.Errorf("%d impacts for %d rules", len(ruleImpacts), len(Rules))
 	}
 }
 

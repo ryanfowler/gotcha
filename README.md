@@ -104,22 +104,23 @@ packages.
 
 ## Rules
 
+<!-- The table of the rules. internal/report/rules.go has the texts. -->
 | Rule | Module | Finds |
 | --- | --- | --- |
 | `unlocked-field-access` | `locks` | A field used without its mutex in a function that locks it (before acquiring or after releasing) |
+| `unlocked-access-outlier` (if supported) | `locks` | A field that is accessed without the mutex that most accesses hold, or after the function released the mutex that all writes hold |
+| `protected-data` (if supported) | `locks` | Data that is used after the release of its lock, with a different lock held, or with no lock; a shared object that is changed in place while other code reads it |
 | `map-use-after-unlock` | `locks` | A map that is read under a lock, and then used after the release of the lock while other code changes it |
 | `write-under-rlock` | `locks` | A field that is written while only a read lock is held |
 | `self-deadlock` | `locks` | A mutex acquired while already held by the same goroutine, also in the next iteration of a loop, or a recursive `sync.Once.Do` call |
-| `mismatched-unlock` | `locks` | A mutex released with `Unlock` while held with `RLock`, or `RUnlock` while held with `Lock` |
-| `double-unlock` | `locks` | A mutex released after it was already unlocked |
-| `missing-unlock` | `locks` | A mutex acquired in a function and not released on a return path |
-| `cond-wait-unlocked` | `locks` | `sync.Cond.Wait` called without holding its associated mutex |
 | `lock-order-inversion` (opt-in) | `locks` | Two mutexes acquired in opposite orders |
 | `wait-with-lock` | `locks` | A wait for a goroutine while holding a mutex that the goroutine needs |
 | `lost-map-entry` (opt-in) | `locks` | A new map entry that can replace the entry of another goroutine, because the function released the lock after it found no entry. The changes to the first entry are then lost |
 | `unlocked-conn-write` (opt-in) | `locks` | A write to a WebSocket connection, a gRPC stream, or an `http.ResponseWriter` without the mutex that other writes hold |
-| `unlocked-access-outlier` (if supported) | `locks` | A field that is accessed without the mutex that most accesses hold, or after the function released the mutex that all writes hold |
-| `protected-data` (if supported) | `locks` | Data that is used after the release of its lock, with a different lock held, or with no lock; a shared object that is changed in place while other code reads it |
+| `mismatched-unlock` | `locks` | A mutex released with `Unlock` while held with `RLock`, or `RUnlock` while held with `Lock` |
+| `double-unlock` | `locks` | A mutex released after it was already unlocked |
+| `missing-unlock` | `locks` | A mutex acquired in a function and not released on a return path |
+| `cond-wait-unlocked` | `locks` | `sync.Cond.Wait` called without holding its associated mutex |
 | `goroutine-race` | `races` | A variable that goroutines share without synchronization. Also two goroutines that write at the same time to a websocket connection (`gorilla/websocket` and `fasthttp/websocket`), to a gRPC stream, or to an `http.ResponseWriter`, which permit only one writer. For the first two, the same is true for readers |
 | `request-race` | `races` | Data of a server that requests, or a goroutine in the background, change without a lock while other requests use it |
 | `lazy-init-race` (opt-in) | `races` | Data of a server that the first request sets without a lock. The code is correct if other code always sets the data before the first request |
@@ -130,11 +131,11 @@ packages.
 | `pool-put-after-failed-request` (opt-in) | `races` | A buffer that goes back to a pool after an HTTP request that uses it as the body failed |
 | `write-through-shallow-copy` (opt-in) | `races` | A write through a copy of a struct that changes an object of the original |
 | `append-to-package-slice` (opt-in) | `races` | An append that can write to the array of a package variable |
+| `mixed-atomic-access` (if supported) | `races` | A field that is accessed both with and without `sync/atomic` |
 | `test-use-after-end` | `races` | A goroutine that can use a test after the test ends |
 | `test-fatal-in-goroutine` | `races` | A goroutine that calls `Fatal`, `FailNow`, or `Skip` on a test |
 | `wg-add-in-goroutine` | `races` | A `sync.WaitGroup.Add` called inside a goroutine that `Wait` can outrun |
 | `wg-add-after-go` | `races` | A `sync.WaitGroup.Add` called after a `go` statement whose goroutine calls `Done` |
-| `mixed-atomic-access` (if supported) | `races` | A field that is accessed both with and without `sync/atomic` |
 | `uintptr-safepoint` | `unsafe` | A `uintptr` from a Go pointer that is live across a garbage collector safepoint |
 | `unsafe-align` | `unsafe` | A pointer cast that accesses memory after an object, or misaligns a pointer |
 | `atomic-align-32` | `unsafe` | A 64-bit atomic operation on a field that is misaligned on 32-bit platforms |
@@ -236,9 +237,11 @@ packages.
 | `early-env-read` | `leaks` | A package variable that reads the environment, such as `var key = os.Getenv("JWT_SECRET")`, although `main` calls `godotenv.Load` or `viper.ReadInConfig` later. The variable is then empty, or has its default value |
 | `wrong-token-key` | `leaks` | A key for a JWT with a type that the signing method refuses, such as `jwt.NewWithClaims(jwt.SigningMethodES256, claims).SignedString([]byte(secret))`. The call always fails |
 | `ignored-zero-field` | `leaks` | An update or a condition of gorm with a struct that has a zero value, as in `db.Model(&u).Updates(User{Active: false})` or `db.Where(&Job{Done: false}).Find(&jobs)`. gorm ignores the fields that are `false`, `0`, empty, or `nil`, so the update does not change the field, and the query also finds the jobs that are done |
+| `count-after-offset` | `leaks` | A count of gorm that keeps the offset of the page, as in `db.Offset(offset).Limit(10).Find(&users).Count(&total)`, or `q.Offset(offset).Find(&users)` and then `q.Count(&total)`. The total is correct on the first page. On each other page, it is 0 in gorm v2, and the count gives an error in gorm v1. Call `Count` first |
+| `outside-transaction` | `leaks` | A write through the database while a transaction of the same database is open. The write stays after a rollback, and it can wait forever for a lock or a connection. The rule knows `database/sql`, sqlx, pgx, and gorm |
+| `defer-in-loop` | `leaks` | A `defer` statement inside an unbounded loop (`for {}`, `for range ch`, `for rows.Next()`, `for sc.Scan()`, or `for ctx.Err() == nil`) that accumulates deferred calls |
 | `request-in-sql` | `security` | A text of a request that becomes a part of an SQL statement, as in `db.First(&user, c.Param("id"))` or `db.Query("SELECT * FROM users WHERE name = '" + r.FormValue("name") + "'")`. gorm uses a condition that is not a number as SQL, so the path `/users/1 OR 1=1` finds each user. The rule also knows the fields of a struct that a request fills, as in `c.ShouldBindJSON(&body)`. Use `db.First(&user, "id = ?", id)` |
 | `request-in-path` | `security` | A text of a request that becomes a part of the path of a file, as in `os.Open(filepath.Join(dir, r.FormValue("name")))`. With the text `../../etc/passwd`, a client leaves the folder. The rule also knows the fields of a struct that a request fills. Use `os.Root`, or examine the text with `filepath.IsLocal` |
-| `count-after-offset` | `leaks` | A count of gorm that keeps the offset of the page, as in `db.Offset(offset).Limit(10).Find(&users).Count(&total)`, or `q.Offset(offset).Find(&users)` and then `q.Count(&total)`. The total is correct on the first page. On each other page, it is 0 in gorm v2, and the count gives an error in gorm v1. Call `Count` first |
 | `request-in-command` | `security` | A text of a request inside a command for a shell, as in `exec.Command("sh", "-c", "ping -c 1 "+r.FormValue("host"))`. With the text `; rm -rf ~`, a client can run a different command. The rule is silent if the code possibly examines the text, and if the client selects the program on purpose, as in a web shell. Start the program without a shell, and give the text as an argument |
 | `request-in-redirect` (opt-in) | `security` | A redirect to an address that a text of the request selects, as in `http.Redirect(w, r, r.FormValue("next"), http.StatusFound)`. A link to this server can then go to each website, for example a copy of the login page. The rule is silent if the code possibly examines the text. Refuse an address that has a scheme or a host |
 | `constant-token-key` | `security` | A key for tokens or session cookies that is a constant in the source code, as in `token.SignedString([]byte("my-secret"))`, `return []byte("my-secret"), nil` in the key function of `jwt.Parse`, or `sessions.NewCookieStore([]byte("secret"))`. Each person who sees the code can make a valid token for each user. Read the key from the environment |
@@ -252,8 +255,7 @@ packages.
 | `insecure-none-cookie` | `security` | A cookie with `SameSite=None` that is not secure, as in `http.Cookie{SameSite: http.SameSiteNoneMode}` without `Secure: true`, or the calls `c.SetSameSite(http.SameSiteNoneMode)` and `c.SetCookie(..., false, true)` of gin. A browser discards the cookie. Set `Secure`, or use `SameSite=Lax` |
 | `wrong-token-time` | `security` | A JSON web token whose end `exp` is not a number of seconds, as in `jwt.MapClaims{"exp": time.Now().Add(d).UnixMilli()}` or `"exp": time.Now().Add(d)`. A number of milliseconds or nanoseconds makes the token valid for thousands of years. Use `time.Now().Add(d).Unix()` |
 | `constant-iv` (opt-in) | `security` | An encryption with a constant initialization vector or nonce, as in `cipher.NewCBCEncrypter(block, []byte("1234567890123456"))`. An attacker can then compare the messages, or read parts of them. Make a new value with `crypto/rand` for each message |
-| `outside-transaction` | `leaks` | A write through the database while a transaction of the same database is open. The write stays after a rollback, and it can wait forever for a lock or a connection. The rule knows `database/sql`, sqlx, pgx, and gorm |
-| `defer-in-loop` | `leaks` | A `defer` statement inside an unbounded loop (`for {}`, `for range ch`, `for rows.Next()`, `for sc.Scan()`, or `for ctx.Err() == nil`) that accumulates deferred calls |
+<!-- The end of the table of the rules. -->
 
 An opt-in rule finds suspicious code, but the code can be correct. An opt-in
 rule runs only if you name it or use `-enable=all`.

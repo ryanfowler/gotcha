@@ -114,6 +114,7 @@ func addressInUse(err error) bool {
 //
 //	GET /             the application
 //	GET /api/report   the report as JSON
+//	GET /api/rules    the identifiers of the rules, by module
 //	GET /api/source   lines of a source file; see handleSource
 func (s *Server) Handler() http.Handler {
 	assets, err := fs.Sub(static, "static")
@@ -126,8 +127,20 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Write(s.payload)
 	})
+	mux.HandleFunc("GET /api/rules", handleRules)
 	mux.HandleFunc("GET /api/source", s.handleSource)
 	return guard(mux)
+}
+
+// handleRules serves GET /api/rules. The page groups the findings by module, and a
+// finding has only the identifier of its rule.
+func handleRules(w http.ResponseWriter, r *http.Request) {
+	rules := make(map[string][]string)
+	for _, rule := range report.Rules {
+		rules[rule.Module] = append(rules[rule.Module], rule.ID)
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	json.NewEncoder(w).Encode(rules)
 }
 
 // guard protects the server from other web sites. A page of another
