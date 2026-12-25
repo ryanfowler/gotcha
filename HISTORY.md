@@ -680,8 +680,15 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Eighty-six more rules now also run by default:
+Eighty-seven more rules now also run by default:
 
+- `token-without-end`: the JSON web token for the login of a person has no claim `exp`, so a stolen token is valid until
+  the server gets a new key. Two scans of code searches gave 89 findings in 77 projects, for example in Crawlab. In 2 of
+  them, the code was correct, and both patterns got a correction: a credential for one request to a different service
+  (blueking-dbm), and a server that compares the token with the last token of the user (FullStack---Shopping-Cart).
+  Approximately 15 projects are solutions of one course. In 3 projects, it is possible that no code uses the function.
+  The rule is silent if the code can add the end later, if a claim such as `session_id` lets the server refuse the
+  token, or if the package requires an end or reads `iat`.
 - `served-env-file`: a server gives all files of its working folder to its clients, and the program reads its secrets
   from the file `.env` there. Two code searches and scans gave findings in 174 projects, and in each of them a client
   can get the file. 147 of these projects are solutions of one course, so only 27 are independent. The first versions
