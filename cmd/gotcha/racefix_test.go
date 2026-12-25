@@ -1,8 +1,6 @@
 package main
 
 import (
-	"encoding/json"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -226,25 +224,13 @@ func findingsAt(t *testing.T, repo, revision string, files []string, rules strin
 			modes = append(modes, "-include-tests")
 		}
 		for _, tests := range modes {
-			out := filepath.Join(t.TempDir(), "findings.json")
-			args := append([]string{tests, "-config=", "-enable=" + rules, "-format=json", "-out=" + out}, patterns...)
-			status, _, errOut := gotcha(t, args...)
-			if status != exitClean && status != exitFindings {
-				problem = errors.New(firstLine(errOut))
+			got, err := runFindings(t, append([]string{tests, "-enable=" + rules}, patterns...)...)
+			if err != nil {
+				problem = err
 				continue
 			}
 			complete = true
-			data, err := os.ReadFile(out)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var doc struct {
-				Findings []report.Finding `json:"findings"`
-			}
-			if err := json.Unmarshal(data, &doc); err != nil {
-				t.Fatal(err)
-			}
-			findings = append(findings, doc.Findings...)
+			findings = append(findings, got...)
 		}
 		if !complete {
 			return nil, problem

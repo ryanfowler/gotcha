@@ -1,7 +1,7 @@
 package main
 
 import (
-	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -23,15 +23,7 @@ const precisionLedger = "testdata/precision.json"
 const optInPrecisionLedger = "testdata/precision_optin.json"
 
 // optInRules names the rules of which a default run does not report all findings.
-var optInRules = func() string {
-	var ids []string
-	for _, rule := range report.Rules {
-		if rule.Selection != report.ByDefault {
-			ids = append(ids, rule.ID)
-		}
-	}
-	return strings.Join(ids, ",")
-}()
+var optInRules = strings.Join(slices.Concat(report.RulesWith(report.IfSupported), report.RulesWith(report.OnRequest)), ",")
 
 // withOptIn selects the rules of a default run, in the same way, and also the rules that run only on request. One position
 // has only one finding. Thus an opt-in finding can hide a finding of a default run at the same position. The test logs each
@@ -105,16 +97,8 @@ func (f ledgerFinding) key() string {
 // The test also fails if the analysis of a module does not complete. If a
 // module cannot load, give the cause in the field "skip" of its entry.
 func TestPrecision(t *testing.T) {
-	corpus := os.Getenv("GOTCHA_CORPUS")
-	if corpus == "" {
-		t.Skip("GOTCHA_CORPUS is not set")
-	}
-	// The subtests change the working directory.
-	corpus, err := filepath.Abs(corpus)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reviewed, reviewedOptIn := readLedger(t), readLedgerFile(t, optInPrecisionLedger)
+	corpus := corpusDir(t)
+	reviewed, reviewedOptIn := readLedgerFile(t, precisionLedger), readLedgerFile(t, optInPrecisionLedger)
 
 	type module struct{ name, dir, pattern, commit string }
 	modules := []module{{"std", filepath.Join(goEnv(t, "GOROOT"), "src"), "std", goEnv(t, "GOVERSION")}}
@@ -217,14 +201,7 @@ func runsOnRequest(rule string) bool {
 // TestPrecisionOptIn measures precision of the opt-in race/lock rules against
 // the separate opt-in review ledger (testdata/precision_optin.json).
 func TestPrecisionOptIn(t *testing.T) {
-	corpus := os.Getenv("GOTCHA_CORPUS")
-	if corpus == "" {
-		t.Skip("GOTCHA_CORPUS is not set")
-	}
-	corpus, err := filepath.Abs(corpus)
-	if err != nil {
-		t.Fatal(err)
-	}
+	corpus := corpusDir(t)
 	reviewed := readLedgerFile(t, optInPrecisionLedger)
 	logEvalEnv(t, currentEvalEnv(optInRules, "default"))
 
@@ -482,7 +459,7 @@ func TestOptInLedger(t *testing.T) {
 
 // TestLedger checks the ledger itself.
 func TestLedger(t *testing.T) {
-	validateLedger(t, readLedger(t))
+	validateLedger(t, readLedgerFile(t, precisionLedger))
 }
 
 func validateLedger(t *testing.T, l ledger) {
@@ -507,21 +484,25 @@ func validateLedger(t *testing.T, l ledger) {
 	}
 }
 
-func readLedger(t *testing.T) ledger {
+// corpusDir returns the absolute path of GOTCHA_CORPUS, or skips the test if unset.
+func corpusDir(t *testing.T) string {
 	t.Helper()
-	return readLedgerFile(t, precisionLedger)
+	corpus := os.Getenv("GOTCHA_CORPUS")
+	if corpus == "" {
+		t.Skip("GOTCHA_CORPUS is not set")
+	}
+	// Subtests change the working directory.
+	corpus, err := filepath.Abs(corpus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return corpus
 }
 
 func readLedgerFile(t *testing.T, path string) ledger {
 	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var l ledger
-	if err := json.Unmarshal(data, &l); err != nil {
-		t.Fatalf("%s: %v", path, err)
-	}
+	readJSON(t, path, &l)
 	return l
 }
 
@@ -549,33 +530,33 @@ func logSilence(t *testing.T, file string) {
 	t.Logf("  %-34s %6d", "refined starter summaries", total.RefinedSummaries)
 }
 
+// runFindings runs gotcha with -config= and -format=json, returning the
+// decoded findings or an error if the analysis did not complete.
+func runFindings(t *testing.T, args ...string) ([]report.Finding, error) {
+	t.Helper()
+	out := filepath.Join(t.TempDir(), "findings.json")
+	status, _, errOut := gotcha(t, append([]string{"-config=", "-format=json", "-out=" + out}, args...)...)
+	if status != exitClean && status != exitFindings {
+		return nil, fmt.Errorf("status %d: %s", status, firstLine(errOut))
+	}
+	var doc struct {
+		Findings []report.Finding `json:"findings"`
+	}
+	readJSON(t, out, &doc)
+	return doc.Findings, nil
+}
+
 // rulesFindings runs the rules on the packages of pattern in dir.
 // The configuration file and the baseline of the module do not apply. The
 // test fails if the analysis does not complete.
 func rulesFindings(t *testing.T, dir, pattern, rules string) []report.Finding {
 	t.Helper()
-	out := filepath.Join(t.TempDir(), "findings.json")
 	t.Chdir(dir)
-	args := []string{"-config=", "-format=json", "-out=" + out}
-	if rules != "" {
-		args = append(args, "-enable="+rules)
-	}
-	args = append(args, pattern)
-	status, _, errOut := gotcha(t, args...)
-	if status != exitClean && status != exitFindings {
-		t.Fatalf("the analysis did not complete (status %d): %s", status, firstLine(errOut))
-	}
-	data, err := os.ReadFile(out)
+	findings, err := runFindings(t, "-enable="+rules, pattern)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("the analysis did not complete (%v)", err)
 	}
-	var doc struct {
-		Findings []report.Finding `json:"findings"`
-	}
-	if err := json.Unmarshal(data, &doc); err != nil {
-		t.Fatal(err)
-	}
-	return doc.Findings
+	return findings
 }
 
 // sourceLine returns line number line of a file, without the space around
