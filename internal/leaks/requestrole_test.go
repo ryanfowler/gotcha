@@ -217,6 +217,7 @@ func (db *DB) Omit(columns ...string) *DB        { return db }
 func (db *DB) First(dest any, conds ...any) *DB  { return db }
 func (db *DB) Save(value any) *DB                { return db }
 func (db *DB) Updates(values any) *DB            { return db }
+func (db *DB) UpdateColumns(values any) *DB      { return db }
 `,
 		"p/p.go": `package p
 
@@ -398,6 +399,35 @@ func UpdateProfileOther(c *gin.Context) {
 	var plain PlainUser
 	c.ShouldBindJSON(&plain)
 	db.Save(&plain)
+}
+
+// gorm does not call the hook for UpdateColumns.
+func UpdateProfileColumns(c *gin.Context) {
+	var user HookedUser
+	c.ShouldBindJSON(&user)
+	db.Model(&user).UpdateColumns(user) // want "the request can set the field Role of the account"
+}
+
+func UpdateMember(c *gin.Context) {
+	var user User
+	c.ShouldBindJSON(&user)
+	db.Save(&user)
+}
+
+type Endless *Endless
+
+func UpdateProfileStrange(c *gin.Context) {
+	var changes map[string]any
+	c.ShouldBindJSON(&changes)
+	var endless Endless
+	db.Model(endless).Updates(changes)
+	db.Updates(changes)
+	model, update := db.Model, db.Updates
+	model(&User{}).Updates(changes)
+	update(changes)
+	(*gorm.DB).Save(db, &changes)
+	defer db.Save(&changes)
+	go db.Updates(changes)
 }
 
 func UpdateProfileFields(c *gin.Context) {

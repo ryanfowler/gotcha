@@ -121,7 +121,7 @@ func changedByOther(c *inspect.Checker, variable *ssa.Alloc, fill, add *ssa.Call
 			return false
 		}
 		callee := inspect.CalleeOf(call.Common())
-		return callee == nil || !readsRow.HasFunc(callee) && !containsAny(strings.ToLower(callee.Name()), keepsRole) && (callee.Pkg() == nil || inspect.InModule(c.Pass, callee.Pkg()))
+		return callee == nil || !readsRow.HasFunc(callee) && !selectsModel.HasFunc(callee) && !containsAny(strings.ToLower(callee.Name()), keepsRole) && (callee.Pkg() == nil || inspect.InModule(c.Pass, callee.Pkg()))
 	}
 	return slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
 		switch x := ref.(type) {

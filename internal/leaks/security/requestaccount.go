@@ -40,11 +40,11 @@ var (
 	readsContext = inspect.NewFuncSet(map[string]string{contextAny: "Get MustGet GetString GetInt GetInt64 GetUint GetUint64 Locals"})
 
 	// ownAccount has the parts of the names of functions with which a person changes the own account, in small letters.
-	ownAccount = inspect.Words("profile myaccount myself updateme currentuser ownaccount")
+	ownAccount = inspect.Words("profile myaccount myself updatemehandler currentuser ownaccount")
 	// changesUser has the parts of the names of functions that change an account, in small letters.
 	changesUser = inspect.Words("updateuser edituser updateaccount editaccount userupdate")
 	// personKeys has the parts of the keys below which a middleware keeps the person who sends the request.
-	personKeys = inspect.Words("user uid sub claims email")
+	personKeys = inspect.Words("user uid claims email")
 	// rightsWords has the parts of texts and names that show that the code knows the rights of a person.
 	rightsWords = inspect.Words("role admin permission superuser staff")
 )
@@ -52,6 +52,9 @@ var (
 // checkOwnAccount reports save, a call that changes a row, if the request can thus select the rights of the person who
 // sends it. The rule is silent if the function uses a role or a permission before: it then possibly examines the rights.
 func checkOwnAccount(c *inspect.Checker, fn *ssa.Function, save *ssa.Call) {
+	if len(save.Call.Args) < 2 { // for example, the call of a method value
+		return
+	}
 	values, ok := boxedVariable(save.Call.Args[1])
 	if !ok || isForTests(c, fn, save.Pos()) || !changesOwnAccount(c, fn) || limitsFields(save) {
 		return
@@ -63,12 +66,13 @@ func checkOwnAccount(c *inspect.Checker, fn *ssa.Function, save *ssa.Call) {
 	account := values.Type().Underlying().(*types.Pointer).Elem()
 	isMap := false
 	if _, isMap = account.Underlying().(*types.Map); isMap {
-		if account = modelOf(save); account == nil || handlesKeys(c, values, save) {
+		if account = modelOf(save); account == nil || handlesKeys(values, save) {
 			return
 		}
 	}
 	field := rightsField(account, isMap)
-	if field == "" || hasHook(types.NewPointer(account), "BeforeUpdate", "BeforeSave") {
+	runsHooks := inspect.CalleeOf(&save.Call).Name() != "UpdateColumns"
+	if field == "" || runsHooks && hasHook(types.NewPointer(account), "BeforeUpdate", "BeforeSave") {
 		return
 	}
 	c.Emit(fn, report.RuleRequestSetsRole, save.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
@@ -87,14 +91,15 @@ func changesOwnAccount(c *inspect.Checker, fn *ssa.Function) bool {
 	if containsAny(name, rightsWords) {
 		return false
 	}
-	return containsAny(name, ownAccount) || containsAny(name, changesUser) && inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+	return containsAny(name, ownAccount) || strings.HasSuffix(name, "updateme") || containsAny(name, changesUser) && inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
 		if !ok || !readsContext.Has(inspect.CalleeName(call)) {
 			return false
 		}
 		return slices.ContainsFunc(inspect.ArgsOf(&call.Call), func(arg ssa.Value) bool {
 			key, ok := inspect.StringConst(arg)
-			return ok && containsAny(strings.ToLower(key), personKeys)
+			key = strings.ToLower(key)
+			return ok && (key == "sub" || containsAny(key, personKeys))
 		})
 	})
 }
@@ -107,7 +112,7 @@ func limitsFields(save *ssa.Call) bool {
 // modelOf returns the type of the rows that save changes, from db.Model(&User{}).Updates(values), or nil.
 func modelOf(save *ssa.Call) types.Type {
 	call := earlierCall(save, selectsModel)
-	if call == nil {
+	if call == nil || len(call.Call.Args) < 2 {
 		return nil
 	}
 	boxed, ok := call.Call.Args[1].(*ssa.MakeInterface)
@@ -115,13 +120,12 @@ func modelOf(save *ssa.Call) types.Type {
 		return nil
 	}
 	model := boxed.X.Type()
-	for {
-		pointer, ok := model.Underlying().(*types.Pointer)
-		if !ok {
-			return model
+	for range 2 { // gorm accepts a pointer to a pointer
+		if pointer, ok := model.Underlying().(*types.Pointer); ok {
+			model = pointer.Elem()
 		}
-		model = pointer.Elem()
 	}
+	return model
 }
 
 // earlierCall returns the call of one of the methods set in the chain of calls that gives the receiver of call, or nil.
@@ -189,7 +193,7 @@ func usesRights(instr ssa.Instruction) bool {
 
 // handlesKeys reports whether the code possibly examines or removes a key of the map values that it does not name. A key
 // that it names is not the role: knowsRights examines the constant texts.
-func handlesKeys(c *inspect.Checker, values *ssa.Alloc, save *ssa.Call) bool {
+func handlesKeys(values *ssa.Alloc, save *ssa.Call) bool {
 	isNamed := func(key ssa.Value) bool {
 		_, ok := inspect.StringConst(key)
 		return ok
