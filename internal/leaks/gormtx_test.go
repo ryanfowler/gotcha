@@ -9,8 +9,26 @@ import (
 // TestGormTransactions checks the transactions of gorm that stay open at a return.
 func TestGormTransactions(t *testing.T) {
 	t.Parallel()
-	runFiles(t, report.RuleResourceLeak, map[string]string{
-		"gorm.io/gorm/gorm.go": `package gorm
+	runFiles(t, report.RuleResourceLeak, gormTransactions, "p")
+	runFiles(t, report.RuleEarlyUse, map[string]string{
+		"gorm.io/gorm/gorm.go": gormTransactions["gorm.io/gorm/gorm.go"],
+		"p/p.go": `package p
+
+import "gorm.io/gorm"
+
+var db *gorm.DB
+
+func Good() error {
+	tx := db.Begin()
+	defer tx.Rollback()
+	return tx.Commit().Error
+}
+`,
+	}, "p")
+}
+
+var gormTransactions = map[string]string{
+	"gorm.io/gorm/gorm.go": `package gorm
 
 type DB struct {
 	Error        error
@@ -20,11 +38,12 @@ type DB struct {
 func (db *DB) Begin(opts ...any) *DB            { return db }
 func (db *DB) Commit() *DB                      { return db }
 func (db *DB) Rollback() *DB                    { return db }
+func (db *DB) Debug() *DB                       { return db }
 func (db *DB) Where(query any, args ...any) *DB { return db }
 func (db *DB) First(dest any, conds ...any) *DB { return db }
 func (db *DB) Create(value any) *DB             { return db }
 `,
-		"p/p.go": `package p
+	"p/p.go": `package p
 
 import (
 	"database/sql"
@@ -41,7 +60,7 @@ var (
 type User struct{ ID int }
 
 func BadReturn(id int) error {
-	tx := db.Begin() // want "the transaction from Begin is not closed if the function returns at p.go:24"
+	tx := db.Begin() // want "the gorm transaction from Begin is not closed if the function returns at p.go:24"
 	if tx.Error != nil {
 		return tx.Error
 	}
@@ -57,7 +76,7 @@ func BadReturn(id int) error {
 }
 
 func BadRecover(id int) error {
-	tx := db.Begin() // want "the transaction from Begin is not closed if the function returns at p.go:41"
+	tx := db.Begin() // want "the gorm transaction from Begin is not closed if the function returns at p.go:41"
 	defer func() {
 		if r := recover(); r != nil {
 			tx.Rollback()
@@ -138,6 +157,26 @@ func GoodChain(id int) error {
 	return tx.Commit().Error
 }
 
+func GoodDebug() error {
+	tx := db.Begin().Debug()
+	if tx.Error != nil {
+		return tx.Error
+	}
+	defer tx.Rollback()
+	return tx.Commit().Error
+}
+
+func GoodNested() error {
+	tx := db.Begin()
+	defer tx.Rollback()
+	inner := tx.Begin()
+	if err := inner.Create(&User{}).Error; err != nil {
+		return err
+	}
+	inner.Commit()
+	return tx.Commit().Error
+}
+
 func GoodReturned() *gorm.DB {
 	tx := db.Begin()
 	return tx.Where("id = 1")
@@ -158,5 +197,4 @@ func GoodPanic(id int) {
 	tx.Commit()
 }
 `,
-	}, "p")
 }

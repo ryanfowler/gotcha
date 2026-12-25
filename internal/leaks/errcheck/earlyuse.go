@@ -88,7 +88,7 @@ const plainValue = "value"
 const fileInfo = "file information"
 
 // nilWorks holds the types whose method Close gives an error, or does nothing, for nil. A query of
-// pgx gives a result set that holds the error.
+// pgx gives a result set that holds the error, and Begin of gorm a transaction that holds it.
 var nilWorks = map[string]bool{
 	"*os.File":                             true,
 	"*net.TCPConn":                         true,
@@ -102,6 +102,8 @@ var nilWorks = map[string]bool{
 	"*github.com/minio/minio-go/v7.Object": true,
 	"github.com/jackc/pgx/v4.Rows":         true,
 	"github.com/jackc/pgx/v5.Rows":         true,
+	"*gorm.io/gorm.DB":                     true,
+	"*github.com/jinzhu/gorm.DB":           true,
 }
 
 // checkEarlyUse examines the instructions that always run after call, up to the first test.

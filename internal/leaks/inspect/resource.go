@@ -39,7 +39,7 @@ var (
 var (
 	// The result of Begin of gorm is a *gorm.DB with the error in a field. Each method for a query returns the same
 	// transaction.
-	gormTransaction = &Resource{"transaction", []string{"Commit", "Rollback", "RollbackUnlessCommitted"}, "", nil, "call defer tx.Rollback() after the error check; it does nothing after a Commit"}
+	gormTransaction = &Resource{"gorm transaction", []string{"Commit", "Rollback", "RollbackUnlessCommitted"}, "", nil, "call defer tx.Rollback() after the error check; it does nothing after a Commit"}
 
 	upload        = &Resource{"uploaded file", []string{"Close"}, "", nil, "call defer Close after the error check"}
 	grpcConn      = &Resource{"gRPC connection", []string{"Close"}, "", nil, "call defer conn.Close() after the error check"}
@@ -195,6 +195,9 @@ func (c *Checker) ResourceFrom(call *ssa.CallCommon) *Resource {
 	}
 	if fn := call.StaticCallee(); fn != nil {
 		if r, ok := Acquirers.Of(fn); ok {
+			if r == gormTransaction && isNested(call) {
+				return nil
+			}
 			return r
 		}
 		if h := c.HelperOf(fn); h != nil {
@@ -215,6 +218,38 @@ func (c *Checker) ResourceFrom(call *ssa.CallCommon) *Resource {
 		return nil
 	}
 	return OpenReader
+}
+
+// configuresGorm matches the methods of gorm that prepare a query, but do not run one.
+var configuresGorm = engine.NewFuncSet(map[string]string{
+	"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)": "Debug WithContext Session Set Where Model Table Clauses Omit Select Preload",
+})
+
+// configuredFrom returns the value from which a chain such as db.Begin().Debug() gets v.
+func configuredFrom(v ssa.Value) ssa.Value {
+	for range engine.MaxSteps {
+		v = engine.Origin(v)
+		call, ok := v.(*ssa.Call)
+		if !ok || !configuresGorm.HasFunc(CalleeOf(&call.Call)) {
+			break
+		}
+		v = call.Call.Args[0]
+	}
+	return v
+}
+
+// isNested reports whether begin, a call of Begin of gorm, starts a transaction in a different transaction. The end of the
+// outer one also ends it.
+func isNested(begin *ssa.CallCommon) bool {
+	switch outer := configuredFrom(begin.Args[0]).(type) {
+	case *ssa.Call:
+		return outer.Call.StaticCallee() != nil && outer.Call.StaticCallee().Name() == "Begin"
+	case *ssa.Parameter:
+		return outer.Name() == "tx"
+	case *ssa.FreeVar:
+		return outer.Name() == "tx"
+	}
+	return false
 }
 
 // isReader reports whether t has the method Read of an io.Reader.
@@ -537,9 +572,9 @@ func (u *resourceUses) visitField(fa *ssa.FieldAddr, own bool) {
 	fv, ok := engine.FieldVar(fa)
 	embedded := ok && fv.Embedded()
 	if ok && u.Resource == gormTransaction && fv.Name() == "Error" {
-		if engine.Origin(fa.X) == u.acquisition.Value { // the error of Begin, and not that of a later call
+		if configuredFrom(fa.X) == u.acquisition.Value { // the error of Begin, and not that of a later query
 			for _, ref := range *fa.Referrers() {
-				if load, ok := ref.(*ssa.UnOp); ok {
+				if load, ok := ref.(*ssa.UnOp); ok && load.Op == token.MUL {
 					u.acquisition.Nothing = append(u.acquisition.Nothing, NilCheckEdges(load, false)...)
 				}
 			}
@@ -877,13 +912,22 @@ func (u *resourceUses) releasedIn(lit *ssa.Function, cell ssa.Value) bool {
 //	}()
 func onlyAfterPanic(captured *ssa.FreeVar) bool {
 	return !slices.ContainsFunc(*captured.Referrers(), func(ref ssa.Instruction) bool {
+		if _, ok := ref.(*ssa.DebugRef); ok {
+			return false
+		}
 		afterPanic := false
 		engine.Conditions(ref, func(branch *ssa.If, holds bool) {
 			compare, ok := branch.Cond.(*ssa.BinOp)
-			if !ok || !engine.IsNilConst(compare.Y) || holds != (compare.Op == token.NEQ) {
+			if !ok || holds != (compare.Op == token.NEQ) {
 				return
 			}
-			call, ok := engine.Origin(compare.X).(*ssa.Call)
+			got := compare.X
+			if engine.IsNilConst(got) {
+				got = compare.Y
+			} else if !engine.IsNilConst(compare.Y) {
+				return
+			}
+			call, ok := engine.Origin(got).(*ssa.Call)
 			afterPanic = afterPanic || ok && IsBuiltin(&call.Call, "recover")
 		})
 		return !afterPanic
