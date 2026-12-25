@@ -198,6 +198,33 @@ func GoodTag(c *gin.Context, db *gorm.DB) {
 	c.JSON(200, admin)
 }
 
+type hiddenWrapper struct {
+	OK   bool  ` + "`json:\"ok\"`" + `
+	User *User ` + "`json:\"-\"`" + `
+	user *User
+}
+
+func GoodHiddenWrapper(c *gin.Context, db *gorm.DB) {
+	var user User
+	db.First(&user, c.Param("id"))
+	c.JSON(200, hiddenWrapper{OK: true, User: &user, user: &user})
+}
+
+type customWrapper struct {
+	OK   bool
+	User *User
+}
+
+func (w customWrapper) MarshalJSON() ([]byte, error) {
+	return json.Marshal(map[string]bool{"ok": w.OK})
+}
+
+func GoodCustomWrapper(c *gin.Context, db *gorm.DB) {
+	var user User
+	db.First(&user, c.Param("id"))
+	c.JSON(200, customWrapper{OK: true, User: &user})
+}
+
 type Member struct{ Password string }
 
 func (m Member) MarshalJSON() ([]byte, error) { return []byte("{}"), nil }

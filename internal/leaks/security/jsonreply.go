@@ -210,6 +210,7 @@ func isReplyWriter(v ssa.Value) bool {
 func partsOf(v ssa.Value) []ssa.Value {
 	parts := []ssa.Value{v}
 	made := inspect.MadeFrom(v)
+	valType := made.Type()
 	if load, ok := made.(*ssa.UnOp); ok && load.Op == token.MUL {
 		made = load.X
 	}
@@ -221,13 +222,39 @@ func partsOf(v ssa.Value) []ssa.Value {
 			}
 		}
 	case *ssa.Alloc:
+		if hasCustomJSON(valType) {
+			return parts
+		}
 		for _, ref := range *made.Referrers() {
-			if field, ok := ref.(*ssa.FieldAddr); ok {
+			if field, ok := ref.(*ssa.FieldAddr); ok && isJSONField(field) {
 				parts = append(parts, inspect.StoredIn(field)...)
 			}
 		}
 	}
 	return parts
+}
+
+// hasCustomJSON reports whether encoding/json calls a custom marshaler on a value of type t.
+func hasCustomJSON(t types.Type) bool {
+	return inspect.HasMethod(t, "MarshalJSON", "MarshalText")
+}
+
+// isJSONField reports whether encoding/json can serialize the struct field referenced by addr.
+func isJSONField(addr *ssa.FieldAddr) bool {
+	st, ok := pointedTo(addr.X.Type()).Underlying().(*types.Struct)
+	if !ok || addr.Field < 0 || addr.Field >= st.NumFields() {
+		return false
+	}
+	field := st.Field(addr.Field)
+	if !field.Exported() {
+		if !field.Anonymous() {
+			return false
+		}
+		if _, isStruct := pointedTo(field.Type()).Underlying().(*types.Struct); !isStruct {
+			return false
+		}
+	}
+	return reflect.StructTag(st.Tag(addr.Field)).Get("json") != "-"
 }
 
 // A replyEntry is a value with a name in a JSON object.
@@ -247,6 +274,7 @@ func entriesOf(v ssa.Value, depth int) (entries []replyEntry) {
 		}
 	}
 	made := inspect.MadeFrom(v)
+	valType := made.Type()
 	if load, ok := made.(*ssa.UnOp); ok && load.Op == token.MUL {
 		made = load.X
 	}
@@ -260,11 +288,14 @@ func entriesOf(v ssa.Value, depth int) (entries []replyEntry) {
 			}
 		}
 	case *ssa.Alloc:
+		if hasCustomJSON(valType) {
+			return entries
+		}
 		stores := make(map[*types.Var][]*ssa.Store)
 		var fields []*types.Var
 		for _, ref := range *made.Referrers() {
 			addr, ok := ref.(*ssa.FieldAddr)
-			if !ok {
+			if !ok || !isJSONField(addr) {
 				continue
 			}
 			field, ok := engine.FieldVar(addr)
