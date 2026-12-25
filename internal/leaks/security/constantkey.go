@@ -41,6 +41,8 @@ var writesBytes = engine.NewFuncSet(map[string]string{
 	"io":                          "ReadFull ReadAtLeast",
 	"encoding/hex":                "Decode",
 	"(*encoding/base64.Encoding)": "Decode",
+	"(encoding/binary.ByteOrder) (encoding/binary.bigEndian) (encoding/binary.littleEndian) (encoding/binary.nativeEndian)": "PutUint16 PutUint32 PutUint64",
+	"encoding/binary": "PutVarint PutUvarint",
 })
 
 // CheckConstantKeys reports a key that is a constant, and that signs or examines a token or a session cookie:
@@ -53,10 +55,10 @@ var writesBytes = engine.NewFuncSet(map[string]string{
 // The rule is silent in code for tests.
 func CheckConstantKeys(c *inspect.Checker) {
 	reported := make(map[string]bool) // the code can use one key many times
-	examine := func(fn *ssa.Function, pos token.Pos, what string, key ssa.Value) {
+	examine := func(fn *ssa.Function, pos token.Pos, what string, key ssa.Value) bool {
 		constant, text := constantBytes(c, key)
 		if constant == nil || reported[what+text] || isForTests(c, fn, pos) {
-			return
+			return false
 		}
 		reported[what+text] = true
 		evidence := []report.Evidence{{Pos: pos, Label: "the code uses the key here", Kind: report.StepConflict}}
@@ -67,6 +69,7 @@ func CheckConstantKeys(c *inspect.Checker) {
 			"each person who can read the source code can make a valid "+what,
 			"the key of the "+what+" is a constant in the source code, so each person who sees the code can make a valid "+what+"; read the key from the environment",
 			evidence)
+		return true
 	}
 	examineCall := func(fn *ssa.Function, call *ssa.Call, name string) {
 		args := inspect.ArgsOf(&call.Call)
@@ -76,7 +79,11 @@ func CheckConstantKeys(c *inspect.Checker) {
 		case getsTokenKey.Has(name) && len(args) > 0:
 			examine(fn, call.Pos(), "token", args[0])
 		case makesSessions.Has(name) && len(args) >= len(call.Call.Args):
-			examine(fn, call.Pos(), "session cookie", args[len(call.Call.Args)-1])
+			for _, arg := range args[len(call.Call.Args)-1:] {
+				if examine(fn, call.Pos(), "session cookie", arg) {
+					break
+				}
+			}
 		}
 	}
 	if init := c.Prog.SSA.Pkg.Func("init"); init != nil { // var store = sessions.NewCookieStore(...)
@@ -149,9 +156,9 @@ func isForTests(c *inspect.Checker, fn *ssa.Function, pos token.Pos) bool {
 	return inspect.IsTestPackage(file) || inspect.IsTestPackage(c.Pass.Pkg.Path()) || c.HelpsTestsAt(pos)
 }
 
-// constantBytes returns the conversion of a constant text that gives v its value, and this text. The conversion is nil if v
+// constantBytes returns the constant byte-slice expression that gives v its value, and its bytes. It returns nil if v
 // can have a different value.
-func constantBytes(c *inspect.Checker, v ssa.Value) (conversion *ssa.Convert, text string) {
+func constantBytes(c *inspect.Checker, v ssa.Value) (ssa.Value, string) {
 	for range engine.MaxSteps {
 		if v == nil {
 			return nil, ""
@@ -167,15 +174,95 @@ func constantBytes(c *inspect.Checker, v ssa.Value) (conversion *ssa.Convert, te
 		}
 		v = next
 	}
-	conversion, ok := v.(*ssa.Convert)
-	if !ok || changesElements(conversion) {
+	switch x := v.(type) {
+	case *ssa.Convert:
+		if changesElements(x) {
+			return nil, ""
+		}
+		text, ok := inspect.StringConst(declaredValue(c, x.X))
+		if !ok {
+			return nil, ""
+		}
+		return x, text
+	case *ssa.Slice:
+		return constantSlice(x)
+	}
+	return nil, ""
+}
+
+// constantSlice returns slice and its bytes if slice is a byte-slice literal made solely of constant bytes
+// (with at least one element) whose elements are never modified.
+func constantSlice(slice *ssa.Slice) (ssa.Value, string) {
+	if slice.Low != nil || slice.High != nil || slice.Max != nil || changesElements(slice) {
 		return nil, ""
 	}
-	text, ok = inspect.StringConst(declaredValue(c, conversion.X))
+	alloc, ok := slice.X.(*ssa.Alloc)
 	if !ok {
 		return nil, ""
 	}
-	return conversion, text
+	ptr, ok := alloc.Type().Underlying().(*types.Pointer)
+	if !ok {
+		return nil, ""
+	}
+	arr, ok := ptr.Elem().Underlying().(*types.Array)
+	if !ok || arr.Len() <= 0 || arr.Len() > 1024 {
+		return nil, ""
+	}
+	elem, ok := arr.Elem().Underlying().(*types.Basic)
+	if !ok || elem.Kind() != types.Uint8 {
+		return nil, ""
+	}
+	data := make([]byte, arr.Len())
+	seen := make([]bool, arr.Len())
+	stored := 0
+	for _, ref := range *alloc.Referrers() {
+		switch x := ref.(type) {
+		case *ssa.DebugRef:
+		case *ssa.Slice:
+			if x != slice {
+				return nil, ""
+			}
+		case *ssa.IndexAddr:
+			if x.Block() != alloc.Block() {
+				return nil, ""
+			}
+			idx, ok := inspect.IntConst(x.Index)
+			if !ok || idx < 0 || idx >= arr.Len() || seen[idx] {
+				return nil, ""
+			}
+			seen[idx] = true
+			var val byte
+			storeCount := 0
+			for _, use := range *x.Referrers() {
+				switch u := use.(type) {
+				case *ssa.DebugRef:
+				case *ssa.Store:
+					if u.Addr != ssa.Value(x) || u.Block() != alloc.Block() {
+						return nil, ""
+					}
+					b, ok := inspect.IntConst(u.Val)
+					if !ok || b < 0 || b > 255 {
+						return nil, ""
+					}
+					val = byte(b)
+					storeCount++
+				default:
+					return nil, ""
+				}
+			}
+			if storeCount != 1 {
+				return nil, ""
+			}
+			data[idx] = val
+			stored++
+		default:
+			return nil, ""
+		}
+	}
+	if stored == 0 {
+		return nil, ""
+	}
+	return slice, string(data)
 }
 
 // declaredValue returns the value of v, also if v reads a variable of the package that only its declaration writes. It returns
