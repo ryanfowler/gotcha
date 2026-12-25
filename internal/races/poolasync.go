@@ -5,6 +5,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -169,7 +170,8 @@ func (c *checker) checkPoolAsyncConsumers(fn *ssa.Function, directPuts, deferPut
 				// Active defer Put: either registered before h.instr, or
 				// registered on a path from h.startInstr to a return.
 				rootInstr, _ := p.val.(ssa.Instruction)
-				deferBefore := engine.Dominates(p.instr, h.instr) || engine.MayPrecede(p.instr, h.instr, rootInstr)
+				deferBefore := (engine.Dominates(p.instr, h.instr) || engine.MayPrecede(p.instr, h.instr, rootInstr)) &&
+					!oppositeGuards(p.instr, h.instr)
 				for _, b := range fn.Blocks {
 					if b == fn.Recover || engine.Excluded(b) || len(b.Instrs) == 0 {
 						continue
@@ -181,7 +183,8 @@ func (c *checker) checkPoolAsyncConsumers(fn *ssa.Function, directPuts, deferPut
 					deferActive := deferBefore && engine.Reaches(h.startInstr, ret, reacquireStop, nil)
 					if !deferActive {
 						// Check defer registered after handoff on the way to ret.
-						deferActive = engine.Reaches(h.startInstr, p.instr, reacquireStop, nil) &&
+						deferActive = !poolExcludedAfter(h.startInstr, p.instr) &&
+							engine.Reaches(h.startInstr, p.instr, reacquireStop, nil) &&
 							engine.Reaches(p.instr, ret, reacquireStop, nil)
 					}
 					if !deferActive {
@@ -195,7 +198,8 @@ func (c *checker) checkPoolAsyncConsumers(fn *ssa.Function, directPuts, deferPut
 			} else {
 				// Direct Put: check if p.instr is reachable from h.startInstr
 				// without reacquiring p.val or hitting a completion wait.
-				if engine.Reaches(h.startInstr, p.instr, reacquireStop, nil) && !hasCompletionWait(h.startInstr, p.instr) {
+				if !poolExcludedAfter(h.startInstr, p.instr) &&
+					engine.Reaches(h.startInstr, p.instr, reacquireStop, nil) && !hasCompletionWait(h.startInstr, p.instr) {
 					premature = true
 				}
 			}
@@ -215,6 +219,74 @@ func (c *checker) checkPoolAsyncConsumers(fn *ssa.Function, directPuts, deferPut
 				evidence)
 		}
 	}
+}
+
+// oppositeGuards reports whether first and later require opposite outcomes of the same non-loop condition.
+func oppositeGuards(first, later ssa.Instruction) bool {
+	if first == later {
+		return false
+	}
+	before := make(map[ssa.Value]bool)
+	for _, g := range guards(first) {
+		if !g.loop {
+			before[g.cond] = g.holds
+		}
+	}
+	for _, g := range guards(later) {
+		if !g.loop {
+			if holds, both := before[g.cond]; both && holds != g.holds {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// poolExcludedAfter reports whether later (Put/defer Put) cannot execute after first (handoff)
+// because of opposite branch conditions or a boolean ownership flag set on every path from first.
+func poolExcludedAfter(first, later ssa.Instruction) bool {
+	if oppositeGuards(first, later) {
+		return true
+	}
+	for _, g := range guards(later) {
+		if g.loop {
+			continue
+		}
+		phi, ok := g.cond.(*ssa.Phi)
+		if !ok || phi.Block() == nil || len(phi.Edges) != len(phi.Block().Preds) {
+			continue
+		}
+		if phiExcludesAfter(first, phi, g.holds) {
+			return true
+		}
+	}
+	return false
+}
+
+// phiExcludesAfter reports whether every path from first to phi.Block() enters with phi equal to !holds,
+// so a branch requiring phi == holds cannot execute after first.
+func phiExcludesAfter(first ssa.Instruction, phi *ssa.Phi, holds bool) bool {
+	phiBlock := phi.Block()
+	if first.Block() == phiBlock || slices.ContainsFunc(phiBlock.Preds, func(p *ssa.BasicBlock) bool { return phiBlock.Dominates(p) }) {
+		return false
+	}
+	stopAtPhi := func(instr ssa.Instruction) bool { return instr.Block() == phiBlock }
+	reachedAny := false
+	for i, pred := range phiBlock.Preds {
+		if len(pred.Instrs) == 0 {
+			continue
+		}
+		last := pred.Instrs[len(pred.Instrs)-1]
+		if first.Block() != pred && !engine.Reaches(first, last, stopAtPhi, nil) {
+			continue
+		}
+		reachedAny = true
+		k, ok := phi.Edges[i].(*ssa.Const)
+		if !ok || k.Value == nil || k.Value.Kind() != constant.Bool || constant.BoolVal(k.Value) == holds {
+			return false
+		}
+	}
+	return reachedAny
 }
 
 // selectSendTakenInstr returns the first instruction of the basic block entered
