@@ -51,7 +51,17 @@ func registerAnalyzerFacts(analyzers []*analysis.Analyzer) {
 	}
 }
 
+// copyFact copies the fact src to dst, which has the same type. The copy is
+// shallow; see pkgFacts.
 func copyFact(dst, src analysis.Fact) {
+	if !copyKnownFact(dst, src) {
+		reflect.ValueOf(dst).Elem().Set(reflect.ValueOf(src).Elem())
+	}
+}
+
+// copyKnownFact is copyFact without reflection, for the fact types of gotcha. It
+// returns false for other types.
+func copyKnownFact(dst, src analysis.Fact) bool {
 	switch d := dst.(type) {
 	case *facts.LockSummary:
 		*d = *src.(*facts.LockSummary)
@@ -67,14 +77,37 @@ func copyFact(dst, src analysis.Fact) {
 		*d = *src.(*facts.AtomicFields)
 	case *engine.NoReturn:
 		*d = *src.(*engine.NoReturn)
+	case *facts.Helper:
+		*d = *src.(*facts.Helper)
+	case *facts.NilWithError:
+		*d = *src.(*facts.NilWithError)
+	case *facts.NilWithoutError:
+		*d = *src.(*facts.NilWithoutError)
+	case *facts.NilPointerError:
+		*d = *src.(*facts.NilPointerError)
+	case *facts.NeedsContext:
+		*d = *src.(*facts.NeedsContext)
+	case *facts.IgnoresContext:
+		*d = *src.(*facts.IgnoresContext)
+	case *facts.EnvUse:
+		*d = *src.(*facts.EnvUse)
+	case *facts.EarlyEnv:
+		*d = *src.(*facts.EarlyEnv)
+	case *facts.TextUses:
+		*d = *src.(*facts.TextUses)
+	case *facts.PasswordResult:
+		*d = *src.(*facts.PasswordResult)
+	case *facts.JSONReply:
+		*d = *src.(*facts.JSONReply)
 	default:
-		reflect.ValueOf(dst).Elem().Set(reflect.ValueOf(src).Elem())
+		return false
 	}
+	return true
 }
 
 type objFactEntry struct {
 	path objectpath.Path
-	name string // types.Object.Name(), empty when decoded from disk cache
+	name string // types.Object.Name()
 	typ  reflect.Type
 	fact analysis.Fact
 }
@@ -95,7 +128,7 @@ type pkgFactEntry struct {
 type pkgFacts struct {
 	pkgFacts []pkgFactEntry
 	// objFacts is sorted by (compareType, name) when hasNames is true,
-	// or by compareType when decoded from the disk cache (hasNames == false).
+	// or by compareType otherwise.
 	objFacts []objFactEntry
 	hasNames bool
 }
@@ -200,6 +233,7 @@ func (pf *pkgFacts) encodeGob(pkgPath string) ([]byte, error) {
 		gfacts = append(gfacts, gobFact{
 			PkgPath: pkgPath,
 			Object:  e.path,
+			Name:    e.name,
 			Fact:    e.fact,
 		})
 	}
@@ -233,10 +267,10 @@ func decodeGobFacts(pkgPath string, data []byte) (*pkgFacts, error) {
 		if gf.Object == "" {
 			pkgList = append(pkgList, pkgFactEntry{typ: t, fact: gf.Fact})
 		} else {
-			objList = append(objList, objFactEntry{path: gf.Object, typ: t, fact: gf.Fact})
+			objList = append(objList, objFactEntry{path: gf.Object, name: gf.Name, typ: t, fact: gf.Fact})
 		}
 	}
-	return buildPkgFacts(pkgList, objList, false), nil
+	return buildPkgFacts(pkgList, objList, true), nil
 }
 
 type objFactKey struct {
@@ -275,7 +309,8 @@ type factSet struct {
 
 type gobFact struct {
 	PkgPath string
-	Object  objectpath.Path
+	Object  objectpath.Path // empty for a fact of the package
+	Name    string          // the name of the object, which its path does not always have
 	Fact    analysis.Fact
 }
 

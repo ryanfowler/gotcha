@@ -2,9 +2,9 @@ package driver
 
 import (
 	"context"
+	"errors"
 	"go/token"
 	"go/types"
-	"os"
 	"reflect"
 	"slices"
 	"sync"
@@ -49,6 +49,7 @@ type pkgNode struct {
 	// The outputs for the importers. They are nil after remImporters is 0.
 	tpkg     *types.Package
 	ownFacts *pkgFacts
+	files    []*token.File // the files with the positions of tpkg
 
 	// The outputs of a root.
 	pkgResult
@@ -109,8 +110,8 @@ func newGraph(roots []*packages.Package) (rootNodes, all []*pkgNode) {
 
 // selectWork returns the nodes that the run must read, and sets their fields for
 // the scheduler. The other nodes have a stored result, or no analyzed package
-// depends on them.
-func selectWork(all []*pkgNode) []*pkgNode {
+// depends on them. The cache can be nil.
+func selectWork(all []*pkgNode, cache *diskCache) []*pkgNode {
 	for _, n := range all {
 		if n.isRoot && !n.cached {
 			n.needDeps()
@@ -155,9 +156,7 @@ func selectWork(all []*pkgNode) []*pkgNode {
 		setHeight(n)
 		n.remDeps.Store(int32(len(n.deps)))
 		for _, f := range n.pkg.CompiledGoFiles {
-			if info, err := os.Stat(f); err == nil {
-				n.sourceBytes += info.Size()
-			}
+			n.sourceBytes += cache.fileSize(f)
 		}
 	}
 	return work
@@ -176,7 +175,7 @@ type run struct {
 
 // analyze runs the suite on the roots and on their dependencies, and returns a
 // node with the results for each root, in the same order.
-func analyze(s *suite.Suite, roots []*packages.Package, cache *diskCache, o Options) ([]*pkgNode, error) {
+func analyze(ctx context.Context, s *suite.Suite, roots []*packages.Package, cache *diskCache, o Options) ([]*pkgNode, error) {
 	for _, analyzers := range [][]*analysis.Analyzer{s.Analyzers, s.DepAnalyzers} {
 		if err := analysis.Validate(analyzers); err != nil {
 			return nil, err
@@ -194,22 +193,22 @@ func analyze(s *suite.Suite, roots []*packages.Package, cache *diskCache, o Opti
 	if cache != nil {
 		cache.lookUp(all, r.workers)
 	}
-	work := selectWork(all)
+	work := selectWork(all, cache)
 	o.Progress.Packages(len(all), len(all) > len(roots))
 	for range len(all) - len(work) {
 		o.Progress.Done(true)
 	}
-	if err := r.processAll(work, o.Progress); err != nil {
+	if err := r.processAll(ctx, work, o.Progress); err != nil {
 		return nil, err
 	}
 	return rootNodes, nil
 }
 
 // processAll processes the nodes, each one after its imports. It stops after the
-// first error.
-func (r *run) processAll(work []*pkgNode, progress Progress) error {
+// first error, or when ctx ends. It then waits for the packages in progress.
+func (r *run) processAll(ctx context.Context, work []*pkgNode, progress Progress) error {
 	if len(work) == 0 {
-		return nil
+		return context.Cause(ctx)
 	}
 	ready := newReadyQueue(len(work), r.workers)
 	for _, n := range work {
@@ -217,8 +216,9 @@ func (r *run) processAll(work []*pkgNode, progress Progress) error {
 			ready.push(n)
 		}
 	}
-	ctx, cancel := context.WithCancelCause(context.Background())
+	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
+	defer context.AfterFunc(ctx, ready.close)() // wakes the workers that wait for a package
 	var remaining atomic.Int64
 	remaining.Store(int64(len(work)))
 
@@ -233,11 +233,10 @@ func (r *run) processAll(work []*pkgNode, progress Progress) error {
 				cached, err := r.process(n)
 				if err != nil {
 					cancel(err)
-					ready.close()
 					return
 				}
 				progress.Done(cached)
-				n.releaseDeps()
+				r.releaseDeps(n)
 				for _, rdep := range n.rdeps {
 					if rdep.remDeps.Add(-1) == 0 {
 						ready.push(rdep)
@@ -255,12 +254,17 @@ func (r *run) processAll(work []*pkgNode, progress Progress) error {
 }
 
 // releaseDeps tells the dependencies of n that n is complete. A dependency
-// without other importers frees its types and facts.
-func (n *pkgNode) releaseDeps() {
+// without other importers frees its types, its facts, and its files.
+//
+// Only the importers have types and facts with the positions of a dependency. All
+// that is left of an importer has its positions as text: see pkgResult and pkgErr.
+func (r *run) releaseDeps(n *pkgNode) {
 	for _, dep := range n.transDeps {
 		if dep.remImporters.Add(-1) == 0 {
 			dep.tpkg = nil
 			dep.ownFacts = nil
+			removeFiles(r.fset, dep.files)
+			dep.files = nil
 		}
 	}
 	n.transDeps = nil
@@ -294,14 +298,18 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 
 	checked, err := r.check(n, cached, len(analyzers) > 0)
 	if err != nil {
-		n.pkgErr = err // it can have a position, so the file set must keep the files
+		// An error of the type checker looks for its position in the file set only
+		// when it makes its text, and the file set can lose the files before that.
+		n.pkgErr = errors.New(err.Error())
 		return false, nil
 	}
-	if !n.needed { // the importers use the positions of the declarations
-		defer checked.removeFiles(r.fset)
+	if n.needed {
+		n.files = checked.files // the importers use the positions of the declarations
+	} else {
+		defer removeFiles(r.fset, checked.files)
 	}
 	if r.cache != nil {
-		n.changed = !r.cache.verifyUnchanged(n.pkg)
+		n.changed = !checked.current || !r.cache.verifyUnparsed(n.pkg)
 		for _, dep := range n.deps {
 			n.changed = n.changed || dep.changed
 		}

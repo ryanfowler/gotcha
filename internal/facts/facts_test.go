@@ -1,6 +1,7 @@
 package facts
 
 import (
+	"bytes"
 	"reflect"
 	"testing"
 
@@ -265,4 +266,72 @@ func TestSummaryEffects(t *testing.T) {
 	if got := s.Effects(); !reflect.DeepEqual(got, want) {
 		t.Errorf("Effects = %+v, want %+v", got, want)
 	}
+}
+
+// The order in which an analyzer finds the parts of a summary must not change the
+// encoded fact.
+func TestNormalizeIsDeterministic(t *testing.T) {
+	field := func(name string) engine.FieldKey { return engine.FieldKey{TypeName: "T", FieldName: name} }
+	lock := LockSummary{
+		Acquires:     []LockTransition{{paramKey(0, "a"), LockShared}, {paramKey(0, "a"), LockExclusive}, {globalKey("g"), LockShared}},
+		Releases:     []LockTransition{{paramKey(1, "b"), LockNone}, {paramKey(0, "b"), LockNone}, {paramKey(1, "b"), LockNone}},
+		Uncertain:    []LockEffect{{Lock: paramKey(0, "c"), Bits: MayIfFree}, {Lock: paramKey(0, "c"), Bits: MayIfHeld}, {Lock: globalKey("c")}},
+		WrapperLocks: []LockTransition{{paramKey(0, "w"), LockExclusive}, {paramKey(0, "w"), LockShared}, {paramKey(0, "v"), LockShared}},
+		FieldTouches: []FieldTouch{
+			{Field: field("f"), Kind: AccessRead},
+			{Field: field("f"), Kind: AccessRead, Atomic: true},
+			{Field: field("f"), Kind: AccessRead, HeldLocks: []engine.LockKey{paramKey(1, "m"), paramKey(0, "m")}, HeldModes: []LockMode{LockShared, LockExclusive}},
+		},
+		ReturnedAliases: []ReturnAlias{{ResultIdx: 1}, {ResultIdx: 0, Mutated: true}, {ResultIdx: 0, Shallow: true}},
+		IsLockWrapper:   true,
+	}
+	unsafeSum := UnsafeSummary{
+		DerivedResults:        []int{2, 0, 2},
+		ReadOnlyResults:       []int{1, 3, 1},
+		ForeignResults:        []int{5, 4, 4},
+		MutatesByteSliceParam: []int{0, 7, 6},
+	}
+
+	var wantLock, wantUnsafe []byte
+	for _, p := range [][3]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}} {
+		l := lock
+		l.Acquires = permuted(lock.Acquires, p)
+		l.Releases = permuted(lock.Releases, p)
+		l.Uncertain = permuted(lock.Uncertain, p)
+		l.WrapperLocks = permuted(lock.WrapperLocks, p)
+		l.FieldTouches = permuted(lock.FieldTouches, p)
+		l.ReturnedAliases = permuted(lock.ReturnedAliases, p)
+		u := UnsafeSummary{
+			DerivedResults:        permuted(unsafeSum.DerivedResults, p),
+			ReadOnlyResults:       permuted(unsafeSum.ReadOnlyResults, p),
+			ForeignResults:        permuted(unsafeSum.ForeignResults, p),
+			MutatesByteSliceParam: permuted(unsafeSum.MutatesByteSliceParam, p),
+		}
+		for range 2 { // the second time, the summary is already in its canonical form
+			l.Normalize()
+			u.Normalize()
+			gotLock, err := Encode(&l)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gotUnsafe, err := Encode(&u)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if wantLock == nil {
+				wantLock, wantUnsafe = gotLock, gotUnsafe
+			}
+			if !bytes.Equal(gotLock, wantLock) {
+				t.Errorf("order %v: LockSummary = %+v", p, l)
+			}
+			if !bytes.Equal(gotUnsafe, wantUnsafe) {
+				t.Errorf("order %v: UnsafeSummary = %+v", p, u)
+			}
+		}
+	}
+}
+
+// permuted returns a new list with the elements of list in another order.
+func permuted[T any](list []T, order [3]int) []T {
+	return []T{list[order[0]], list[order[1]], list[order[2]]}
 }

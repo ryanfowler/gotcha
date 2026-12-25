@@ -66,6 +66,10 @@ func factFilters(lists ...[]*analysis.Analyzer) map[*analysis.Analyzer]map[refle
 // mayExportFacts reports whether the analyzers can find facts in a dependency. The
 // analyzers of most modules always can. Provenance alone finds facts in few
 // packages, and the others then need no SSA form.
+//
+// If other analyzers also run, they need the SSA form in any case. Provenance then
+// examines the same condition itself and stops at once, so an examination here
+// would only be a second one.
 func (r *run) mayExportFacts(analyzers []*analysis.Analyzer, p *checkedPackage, facts *factSet) bool {
 	if len(analyzers) != 1 || analyzers[0] != provenance.FactsOnlyAnalyzer {
 		return true

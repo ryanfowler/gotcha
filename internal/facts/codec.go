@@ -110,16 +110,6 @@ func (s *LockSummary) Normalize() {
 	}
 }
 
-func cmpBool(a, b bool) int {
-	if a == b {
-		return 0
-	}
-	if !a {
-		return -1
-	}
-	return 1
-}
-
 func compareReturnAliases(a, b ReturnAlias) int {
 	return cmp.Or(
 		cmp.Compare(a.ResultIdx, b.ResultIdx),
@@ -127,8 +117,8 @@ func compareReturnAliases(a, b ReturnAlias) int {
 		cmp.Compare(a.FieldPath, b.FieldPath),
 		cmp.Compare(a.Datum, b.Datum),
 		cmp.Compare(a.GuardLock, b.GuardLock),
-		cmpBool(a.Mutated, b.Mutated),
-		cmpBool(a.Shallow, b.Shallow),
+		compareBool(a.Mutated, b.Mutated),
+		compareBool(a.Shallow, b.Shallow),
 	)
 }
 
@@ -243,6 +233,7 @@ func compareTouches(a, b FieldTouch) int {
 	)
 }
 
+// compareBool orders false before true.
 func compareBool(a, b bool) int {
 	switch {
 	case a == b:
