@@ -17,8 +17,11 @@ var (
 	// rights of a person, in small letters and without separators.
 	personCookies = inspect.Words("userid uid user username email useremail accountid customerid adminid")
 	roleCookies   = inspect.Words("role userrole isadmin admin")
-	// parsesNumber matches the functions that change a text to a number and thus keep its meaning.
-	parsesNumber = engine.NewFuncSet(map[string]string{"strconv": "Atoi ParseInt ParseUint", "strings": "TrimSpace"})
+	// keepsMeaning matches the functions that change the form of their first argument, but keep its meaning.
+	keepsMeaning = engine.NewFuncSet(map[string]string{"strconv": "Atoi ParseInt ParseUint", "strings": "TrimSpace ToLower ToUpper"})
+	// foldsCase and runsStatement match a comparison that ignores the case, and the use of a prepared statement.
+	foldsCase     = engine.NewFuncSet(map[string]string{"strings": "EqualFold"})
+	runsStatement = engine.NewFuncSet(map[string]string{"(*database/sql.Stmt)": "Exec ExecContext"})
 	// keepsPerson matches the functions with which a middleware tells the next handlers who the person is.
 	keepsPerson = engine.NewFuncSet(map[string]string{
 		"context":                             "WithValue",
@@ -28,8 +31,11 @@ var (
 	})
 	// namesFind matches the names of functions of the program that find a person or the data of a person.
 	namesFind = inspect.NameWords{Contains: inspect.Words("byid byuserid byuser byemail byusername getuser finduser loaduser")}
-	// namesProof matches the names of functions and cookies that prove who a person is.
-	namesProof = inspect.NameWords{Contains: inspect.Words("session token jwt decrypt hmac signature unsign sid")}
+	// namesNoFind matches the names that namesFind also matches, but that only sort, select, or show data.
+	namesNoFind = inspect.NameWords{Starts: inspect.Words("sort order group filter"), Contains: inspect.Words("getusername getuseragent greeting locale theme")}
+	// namesProof matches the names of functions and cookies that prove who a person is. A cookie that namesOpenCookie matches,
+	// such as csrf_token, is no proof.
+	namesProof = inspect.NameWords{Is: inspect.Words("sid"), Contains: inspect.Words("session sessid token jwt decrypt hmac signature unsign")}
 )
 
 // CheckPlainCookies reports a server that believes a cookie without a proof:
@@ -43,7 +49,8 @@ func CheckPlainCookies(c *inspect.Checker) {
 	proof := false
 	c.EachNamedCall(func(_ *ssa.Function, call *ssa.Call, name string) {
 		callee := inspect.CalleeOf(&call.Call)
-		proof = proof || callee != nil && namesProof.Matches(callee.Name()) || readsCookie.Has(name) && namesProof.Matches(constantKey(call))
+		proof = proof || callee != nil && namesProof.Matches(callee.Name()) ||
+			readsCookie.Has(name) && namesProof.Matches(constantKey(call)) && !namesOpenCookie.Matches(constantKey(call))
 	})
 	if proof {
 		return
@@ -70,12 +77,15 @@ func CheckPlainCookies(c *inspect.Checker) {
 			switch x := instr.(type) {
 			case *ssa.BinOp:
 				if x.Op == token.EQL || x.Op == token.NEQ {
-					emit(fn, comparedRole(x), x.Pos(), "gives rights to a person with")
+					emit(fn, comparedRole(x.X, x.Y), x.Pos(), "gives rights to a person with")
 				}
 			case *ssa.Call:
 				callee := inspect.CalleeOf(&x.Call)
-				if callee == nil || !findsRows.HasFunc(callee) && !getsSQL.HasFunc(callee) && !keepsPerson.HasFunc(callee) &&
-					!(namesFind.Matches(callee.Name()) && callee.Pkg() != nil && inspect.InModule(c.Pass, callee.Pkg())) {
+				if foldsCase.HasFunc(callee) {
+					emit(fn, comparedRole(x.Call.Args[0], x.Call.Args[1]), x.Pos(), "gives rights to a person with")
+				}
+				if callee == nil || !findsRows.HasFunc(callee) && !getsSQL.HasFunc(callee) && !runsStatement.HasFunc(callee) && !keepsPerson.HasFunc(callee) &&
+					!(namesFind.Matches(callee.Name()) && !namesNoFind.Matches(callee.Name()) && callee.Pkg() != nil && inspect.InModule(c.Pass, callee.Pkg())) {
 					return false
 				}
 				for _, arg := range inspect.ArgsOf(&x.Call) {
@@ -87,9 +97,10 @@ func CheckPlainCookies(c *inspect.Checker) {
 	}
 }
 
-// comparedRole returns the call that reads a cookie with rights, if x compares its value with a constant such as "admin".
-func comparedRole(x *ssa.BinOp) *ssa.Call {
-	for _, sides := range [][2]ssa.Value{{x.X, x.Y}, {x.Y, x.X}} {
+// comparedRole returns the call that reads a cookie with rights, if one of x and y is its value and the
+// other one is a constant such as "admin".
+func comparedRole(x, y ssa.Value) *ssa.Call {
+	for _, sides := range [][2]ssa.Value{{x, y}, {y, x}} {
 		if text, ok := inspect.StringConst(sides[1]); ok && text != "" {
 			return cookieIn(sides[0], roleCookies, 0)
 		}
@@ -121,13 +132,13 @@ func cookieIn(v ssa.Value, names []string, depth int) *ssa.Call {
 		if !ok {
 			return nil
 		}
-		if parsesNumber.HasFunc(inspect.CalleeOf(&call.Call)) {
+		if keepsMeaning.HasFunc(inspect.CalleeOf(&call.Call)) {
 			v = call.Call.Args[0]
 			continue
 		}
 		name := strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(constantKey(call)))
 		if readsCookie.Has(inspect.CalleeName(call)) {
-			if result == 0 && slices.Contains(names, name) && !makesCookie(call.Parent()) {
+			if result == 0 && slices.Contains(names, name) && !makesCookie(call.Parent(), constantKey(call)) {
 				return call
 			}
 			return nil
@@ -152,15 +163,57 @@ func returnedCookie(call *ssa.Call, result int, names []string, depth int) (read
 	return read
 }
 
-// makesCookie reports whether fn sends a cookie to the client. A function that reads a cookie and also makes it normally
-// gives a random name to a visitor without an account.
-func makesCookie(fn *ssa.Function) bool {
+// makesCookie reports whether fn possibly gives a value to the cookie with this name. A function that reads a cookie and also
+// makes it normally gives a random name to a visitor without an account.
+func makesCookie(fn *ssa.Function, name string) bool {
 	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
 		if !ok {
 			return false
 		}
 		callee := inspect.CalleeOf(&call.Call)
-		return callee != nil && (callee.Name() == "SetCookie" || sendsFiberCookie.HasFunc(callee))
+		if callee == nil || callee.Name() != "SetCookie" && !sendsFiberCookie.HasFunc(callee) {
+			return false
+		}
+		sent, removes := sentName(call)
+		return !removes && (sent == "" || sent == name)
 	})
+}
+
+// sentName returns the name of the cookie that call sends, or "" if it is not known. removes is true if the cookie has a
+// negative age, so that the client removes it.
+func sentName(call *ssa.Call) (name string, removes bool) {
+	args := argsAfterReceiver(call)
+	if len(args) == 0 {
+		return "", false
+	}
+	if len(args) == 7 { // SetCookie(name, value, maxAge, ...) of gin
+		age, known := inspect.IntConst(args[2])
+		return constantText(args[0]), known && age < 0
+	}
+	made, ok := engine.Origin(args[len(args)-1]).(*ssa.Alloc)
+	if !ok {
+		return "", false
+	}
+	for _, ref := range *made.Referrers() {
+		addr, ok := ref.(*ssa.FieldAddr)
+		if !ok {
+			continue
+		}
+		field, _ := engine.FieldVar(addr)
+		for _, use := range *addr.Referrers() {
+			store, ok := use.(*ssa.Store)
+			if !ok || field == nil {
+				continue
+			}
+			switch field.Name() {
+			case "Name":
+				name = constantText(store.Val)
+			case "MaxAge":
+				age, known := inspect.IntConst(store.Val)
+				removes = known && age < 0
+			}
+		}
+	}
+	return name, removes
 }

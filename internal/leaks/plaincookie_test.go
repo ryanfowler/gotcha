@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
@@ -91,6 +92,49 @@ func UseHelper(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	db.Exec("DELETE FROM posts WHERE user_id = ?", id) // want "the server identifies a person with the cookie user_id"
+}
+
+func OtherCookie(w http.ResponseWriter, r *http.Request) {
+	cookie, _ := r.Cookie("user_id")
+	http.SetCookie(w, &http.Cookie{Name: "last_seen", Value: "now"})
+	db.QueryRow("SELECT name FROM users WHERE id = ?", cookie.Value) // want "the server identifies a person with the cookie user_id"
+}
+
+func RemovedCookie(w http.ResponseWriter, r *http.Request) {
+	cookie, _ := r.Cookie("user_id")
+	db.Exec("DELETE FROM users WHERE id = ?", cookie.Value) // want "the server identifies a person with the cookie user_id"
+	http.SetCookie(w, &http.Cookie{Name: "user_id", MaxAge: -1})
+}
+
+func LowerRole(r *http.Request) bool {
+	role, _ := r.Cookie("role")
+	return strings.ToLower(role.Value) == "admin" // want "the server gives rights to a person with the cookie role"
+}
+
+func FoldedRole(r *http.Request) bool {
+	role, _ := r.Cookie("role")
+	return strings.EqualFold(role.Value, "admin") // want "the server gives rights to a person with the cookie role"
+}
+
+func Statement(stmt *sql.Stmt, r *http.Request) {
+	cookie, _ := r.Cookie("user_id")
+	stmt.Exec(cookie.Value) // want "the server identifies a person with the cookie user_id"
+}
+
+// Consider contains the letters "sid", and csrf_token is no login.
+func Consider(r *http.Request) bool {
+	cookie, err := r.Cookie("csrf_token")
+	return err == nil && cookie.Value != ""
+}
+
+func GetUsername(name string) string { return name }
+func SortByID(id string) string      { return id }
+
+func GoodNames(w http.ResponseWriter, r *http.Request) {
+	Consider(r)
+	name, _ := r.Cookie("username")
+	id, _ := r.Cookie("user_id")
+	fmt.Fprintln(w, GetUsername(name.Value), SortByID(id.Value))
 }
 
 func GoodVisitor(w http.ResponseWriter, r *http.Request) {
