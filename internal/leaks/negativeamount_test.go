@@ -116,6 +116,17 @@ func GoodTest(c *gin.Context) {
 	db.Save(&account)
 }
 
+func GoodMinimum(c *gin.Context) {
+	var input Transfer
+	c.ShouldBindJSON(&input)
+	if input.Amount < 50000 {
+		return
+	}
+	var account Account
+	account.Balance -= input.Amount
+	db.Save(&account)
+}
+
 func GoodTag(c *gin.Context) {
 	var input Checked
 	c.ShouldBindJSON(&input)

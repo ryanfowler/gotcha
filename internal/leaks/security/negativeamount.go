@@ -1,7 +1,6 @@
 package security
 
 import (
-	"go/constant"
 	"go/token"
 	"go/types"
 	"reflect"
@@ -275,10 +274,7 @@ func refusesValue(v ssa.Value, depth int) bool {
 			}
 			switch x.Op {
 			case token.LSS, token.LEQ, token.GTR, token.GEQ:
-				if k, ok := other.(*ssa.Const); ok && k.Value != nil {
-					return constant.Compare(k.Value, token.LEQ, constant.MakeInt64(1))
-				}
-				field := loadedField(other)
+				field := loadedField(other) // nil for a constant, which can be the smallest number
 				return field == nil || !inspect.NamesAmount.Matches(field.Name())
 			case token.ADD, token.SUB, token.MUL:
 				if field := loadedField(other); field != nil && inspect.NamesAmount.Matches(field.Name()) {
