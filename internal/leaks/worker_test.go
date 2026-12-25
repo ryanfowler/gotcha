@@ -300,5 +300,74 @@ func NestedClosureAltChan(bad bool) {
 		close(jobs)
 	}()
 }
+
+var globalChanPtr *chan struct{}
+
+func reg(p *chan struct{}) { _ = p }
+
+// Safe: address of completion channel escapes to a call; goroutine captures it.
+func EscapedCompletionChanReg(early bool) {
+	ch := make(chan int)
+	done := make(chan struct{})
+	reg(&done)
+	go func() {
+		ch <- 1
+		close(done)
+	}()
+	if early {
+		<-done
+		return
+	}
+	<-ch
+	<-done
+}
+
+// Safe: address of completion channel escapes; goroutine receives it as a parameter.
+func EscapedCompletionChanParam(early bool) {
+	ch := make(chan int)
+	done := make(chan struct{})
+	reg(&done)
+	go sendAndClose(ch, done)
+	if early {
+		<-done
+		return
+	}
+	<-ch
+	<-done
+}
+
+// Safe: address of completion channel escapes; goroutine closes it in a defer.
+func EscapedCompletionChanDeferClose(early bool) {
+	ch := make(chan int)
+	done := make(chan struct{})
+	reg(&done)
+	go func() {
+		defer close(done)
+		ch <- 1
+	}()
+	if early {
+		<-done
+		return
+	}
+	<-ch
+	<-done
+}
+
+// Safe: address of completion channel escapes to a package global.
+func EscapedCompletionChanGlobal(early bool) {
+	ch := make(chan int)
+	done := make(chan struct{})
+	globalChanPtr = &done
+	go func() {
+		ch <- 1
+		close(done)
+	}()
+	if early {
+		<-done
+		return
+	}
+	<-ch
+	<-done
+}
 `)
 }

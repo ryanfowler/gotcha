@@ -810,15 +810,41 @@ func negatedCondExpr(a, b ssa.Value) bool {
 		sameCondExpr(false, ba.X, bb.Y, 0) && sameCondExpr(false, ba.Y, bb.X, 0)
 }
 
+// chanOrigin returns the canonical SSA value for a channel. It uses
+// engine.Origin first, and if that stops at a load of an escaped local
+// variable (e.g. after &done), it unwraps captured variables to the
+// underlying Alloc so loads of the same variable match.
+func chanOrigin(v ssa.Value) ssa.Value {
+	v = engine.Origin(v)
+	if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
+		addr := load.X
+		for range engine.MaxSteps {
+			fv, ok := addr.(*ssa.FreeVar)
+			if !ok {
+				break
+			}
+			bound, ok := engine.CapturedValue(fv)
+			if !ok {
+				break
+			}
+			addr = bound
+		}
+		if _, ok := addr.(*ssa.Alloc); ok {
+			return addr
+		}
+	}
+	return v
+}
+
 // senderSignalsCompletionChan reports whether goFn closes or sends on another
 // channel created in fn (distinct from dataChan) after lastSend, and fn
 // receives from that channel.
 func senderSignalsCompletionChan(fn *ssa.Function, dataChan *ssa.MakeChan, goInstr *ssa.Go, goFn *ssa.Function, lastSend chanSendSite) bool {
 	signals := func(ch ssa.Value) bool {
-		ch = engine.Origin(ch)
+		ch = chanOrigin(ch)
 		if p, ok := ch.(*ssa.Parameter); ok {
 			if i := slices.Index(goFn.Params, p); i >= 0 && i < len(goInstr.Call.Args) {
-				ch = engine.Origin(goInstr.Call.Args[i])
+				ch = chanOrigin(goInstr.Call.Args[i])
 			}
 		}
 		return ch != dataChan && fnReceivesFrom(fn, ch)
@@ -852,10 +878,10 @@ func fnReceivesFrom(fn *ssa.Function, ch ssa.Value) bool {
 	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.UnOp:
-			return x.Op == token.ARROW && engine.Origin(x.X) == ch
+			return x.Op == token.ARROW && chanOrigin(x.X) == ch
 		case *ssa.Select:
 			return slices.ContainsFunc(x.States, func(st *ssa.SelectState) bool {
-				return st.Dir == types.RecvOnly && engine.Origin(st.Chan) == ch
+				return st.Dir == types.RecvOnly && chanOrigin(st.Chan) == ch
 			})
 		}
 		return false
