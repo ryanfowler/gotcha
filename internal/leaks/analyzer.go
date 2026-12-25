@@ -121,6 +121,7 @@
 //   - predictable-secret: a token or a password that math/rand makes with a seed that the package selects;
 //   - reflected-origin: an answer that permits credentials for the origin of each request;
 //   - insecure-none-cookie: a cookie with SameSite=None that is not secure;
+//   - wrong-token-time: the end of a JSON web token is not a number of seconds;
 //   - outside-transaction: code writes to a database, and does not use its open transaction;
 //   - defer-in-loop: a defer statement inside an unbounded loop (for {},
 //     for range chan, for rows.Next(), for sc.Scan(), or for ctx.Err() == nil)
@@ -291,6 +292,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"predictable-secret: a token or a password that math/rand makes with a seed that the package selects.\n" +
 			"reflected-origin: an answer that permits credentials for the origin of each request.\n" +
 			"insecure-none-cookie: a cookie with SameSite=None that is not secure.\n" +
+			"wrong-token-time: the end of a JSON web token is not a number of seconds.\n" +
 			"outside-transaction: code writes to a database, and does not use its open transaction.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
 		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer, NilErrorAnalyzer, NilResultAnalyzer, ContextAnalyzer, EnvAnalyzer},
@@ -638,6 +640,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleNoneCookie) {
 				c.checkNoneCookies()
+			}
+			if cfg.enabled(report.RuleWrongTokenTime) {
+				c.checkTokenTimes()
 			}
 			if cfg.enabled(report.RuleOutsideTransaction) {
 				c.checkTransactions()

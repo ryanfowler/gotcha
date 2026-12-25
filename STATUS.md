@@ -1387,6 +1387,7 @@ These rules of this work are opt-in:
   them were in correct code, where a function gets the full request and examines the origin, and the rule got a
   correction. The rule stays opt-in, because many servers know their users by a header such as `Authorization`, and
   not by a cookie.
+- `wrong-token-time`: the end of a JSON web token is not a number of seconds, so the token is valid for thousands of years.
 - `refused-command`: an `exec.Cmd` runs a second time, or `Output` runs after the code set `Stdout`. The reviewed
   projects have no finding. On 84 projects of a code search it has 1 finding, a real defect (dce-go).
 - `untrimmed-line`: the code compares a line from `ReadString('\n')` with a text without a newline, or converts it to a
