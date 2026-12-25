@@ -60,7 +60,20 @@ func CheckCommandNames(c *inspect.Checker) {
 // space.
 func hasArguments(name string) bool {
 	program, rest, ok := strings.Cut(name, " ")
-	return ok && (isCommandName(program) || strings.HasPrefix(rest, "-") || strings.Contains(rest, " -"))
+	return ok && (isCommandName(program) || hasFlag(rest))
+}
+
+// hasFlag reports whether text contains a CLI flag token such as "-v" or "--config=/etc/app.conf" (not " - " or a
+// directory name containing a hyphen before a path separator).
+func hasFlag(text string) bool {
+	for tok := range strings.FieldsSeq(text) {
+		beforeEq, _, _ := strings.Cut(tok, "=")
+		if len(tok) >= 2 && tok[0] == '-' && !strings.ContainsAny(beforeEq, `/\`) &&
+			(tok[1] == '-' || strings.ContainsRune(inspect.WordBytes, rune(tok[1]))) {
+			return true
+		}
+	}
+	return false
 }
 
 func reportCommandName(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, name string) {

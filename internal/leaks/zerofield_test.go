@@ -54,14 +54,18 @@ const (
 
 type Base struct{ Deleted bool }
 
+type hiddenBase struct{ Archived bool }
+
 type User struct {
 	Base
+	hiddenBase
 	ID     int
 	Name   string
 	Active bool
 	Admin  *bool
 	Status Status
 	Note   string ` + "`gorm:\"-\"`" + `
+	dirty  bool
 }
 
 func Bad(db *gorm.DB, user *User, id int) {
@@ -72,6 +76,7 @@ func Bad(db *gorm.DB, user *User, id int) {
 	db.Where(&User{ID: id, Status: Pending}).Find(&users)            // want "the field Status has the value 0, and gorm ignores a zero value in a struct, so the condition does not limit the result"
 	db.Not(User{Active: false}).Find(&users)                         // want "the field Active has the value false"
 	db.First(user, User{Base: Base{Deleted: false}, ID: id})         // want "the field Deleted has the value false"
+	db.First(user, User{hiddenBase: hiddenBase{Archived: false}, ID: id}) // want "the field Archived has the value false"
 	change := User{ID: id}
 	change.Active = false
 	db.Updates(&change) // want "the field Active has the value false"
@@ -88,6 +93,7 @@ func Good(db *gorm.DB, user *User, id int, active bool, input User) {
 	db.Model(user).Updates(map[string]any{"active": false})
 	db.Model(user).Updates(User{Active: active, Name: "a"})
 	db.Model(user).Updates(User{Admin: &no, Note: ""})
+	db.Model(user).Updates(User{Name: "a", dirty: false})
 	db.Where(&User{Active: false}, "active").Find(&users)
 	db.Where("active = ?", false).Find(&users)
 	db.Where(User{Name: "a"}).Attrs(User{Active: false}).First(user)

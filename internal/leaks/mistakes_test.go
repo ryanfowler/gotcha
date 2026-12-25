@@ -526,12 +526,17 @@ import (
 func Bad(ctx context.Context) {
 	exec.Command("git status").Run()                      // want "no program has the name \"git status\""
 	exec.CommandContext(ctx, "/bin/ls -la", "/tmp").Run() // want "no program has the name \"/bin/ls -la\""
+	exec.Command("/usr/bin/git -C /tmp status").Run()     // want "no program has the name \"/usr/bin/git -C /tmp status\""
+	exec.Command("/usr/bin/app --config=/etc/a.conf").Run() // want "no program has the name \"/usr/bin/app --config=/etc/a.conf\""
 }
 
 func Good(name string) {
 	exec.Command("git", "status").Run()
 	exec.Command("sh", "-c", "git status").Run()
 	exec.Command("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "--headless").Run()
+	exec.Command("/Applications/My App - Beta.app/Contents/MacOS/app").Run()
+	exec.Command("/Applications/My App -Beta.app/Contents/MacOS/app").Run()
+	exec.Command("C:\\Program Files\\My App - Beta\\app.exe").Run()
 	exec.Command("C:\\Program Files\\Git\\git.exe").Run()
 	exec.Command("Music Player", "--update").Run()
 	exec.Command(name).Run()
