@@ -218,7 +218,7 @@ func lastEnding(ctx ssa.Value, instr ssa.Instruction) (ending, bool) {
 		}
 		// A loop can make a new context after end.
 		def, ok := ctx.(ssa.Instruction)
-		return !ok || def.Parent() != instr.Parent() || engine.Dominates(end, def) || !engine.Reaches(def, instr, func(x ssa.Instruction) bool { return x == end }, nil)
+		return !ok || def.Parent() != instr.Parent() || (made == nil && engine.Dominates(end, def)) || !engine.Reaches(def, instr, func(x ssa.Instruction) bool { return x == end }, nil)
 	}
 	for _, b := range instr.Parent().Blocks {
 		if !b.Dominates(instr.Block()) {
@@ -404,7 +404,12 @@ func cancelsNew(cancel, made *ssa.Call) bool {
 		return false
 	}
 	instrs := made.Block().Instrs
-	between := instrs[slices.Index(instrs, ssa.Instruction(made))+1 : slices.Index(instrs, ssa.Instruction(cancel))]
+	mi := slices.Index(instrs, ssa.Instruction(made))
+	ci := slices.Index(instrs, ssa.Instruction(cancel))
+	if mi < 0 || ci <= mi {
+		return false
+	}
+	between := instrs[mi+1 : ci]
 	return !slices.ContainsFunc(between, func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.Extract, *ssa.Store, *ssa.DebugRef:

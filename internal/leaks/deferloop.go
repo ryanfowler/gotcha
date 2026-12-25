@@ -702,9 +702,19 @@ func phiEntryIntConst(phi *ssa.Phi, hdr *ssa.BasicBlock) (int64, bool) {
 	return val, have
 }
 
+type phiStepMemo struct {
+	delta int64
+	ok    bool
+	done  bool
+}
+
 // phiStepDelta returns the non-zero constant delta if edge computes phi + delta
 // or phi - (-delta), or is a *ssa.Phi merging such steps with the same delta.
 func phiStepDelta(edge ssa.Value, phi *ssa.Phi) (int64, bool) {
+	return phiStepDeltaSeen(edge, phi, nil)
+}
+
+func phiStepDeltaSeen(edge ssa.Value, phi *ssa.Phi, seen map[*ssa.Phi]phiStepMemo) (int64, bool) {
 	switch x := edge.(type) {
 	case *ssa.BinOp:
 		if x.Op != token.ADD && x.Op != token.SUB {
@@ -731,18 +741,34 @@ func phiStepDelta(edge ssa.Value, phi *ssa.Phi) (int64, bool) {
 		if x == phi || len(x.Edges) == 0 {
 			return 0, false
 		}
+		if m, visited := seen[x]; visited {
+			if !m.done {
+				return 0, false
+			}
+			return m.delta, m.ok
+		}
+		if len(seen) >= engine.MaxSteps {
+			return 0, false
+		}
+		if seen == nil {
+			seen = make(map[*ssa.Phi]phiStepMemo)
+		}
+		seen[x] = phiStepMemo{}
 		var common int64
 		for i, e := range x.Edges {
-			d, ok := phiStepDelta(e, phi)
+			d, ok := phiStepDeltaSeen(e, phi, seen)
 			if !ok {
+				seen[x] = phiStepMemo{done: true}
 				return 0, false
 			}
 			if i == 0 {
 				common = d
 			} else if d != common {
+				seen[x] = phiStepMemo{done: true}
 				return 0, false
 			}
 		}
+		seen[x] = phiStepMemo{delta: common, ok: true, done: true}
 		return common, true
 	}
 	return 0, false

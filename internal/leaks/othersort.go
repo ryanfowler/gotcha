@@ -109,9 +109,9 @@ func isPlain(e ast.Expr) bool {
 	return false
 }
 
-// outermost returns the declared function that contains fn.
+// outermost returns the outermost function with syntax that contains fn.
 func outermost(fn *ssa.Function) *ssa.Function {
-	for fn.Parent() != nil {
+	for fn.Parent() != nil && fn.Parent().Syntax() != nil {
 		fn = fn.Parent()
 	}
 	return fn
@@ -120,6 +120,9 @@ func outermost(fn *ssa.Function) *ssa.Function {
 // related reports whether the function body can give the slices a and b one array: an assignment without a
 // call sets one of them, or a part of it, from the other.
 func related(body ast.Node, a, b ast.Expr) bool {
+	if body == nil {
+		return false
+	}
 	x, y := types.ExprString(a), types.ExprString(b)
 	found := false
 	shares := func(target, value ast.Expr) {

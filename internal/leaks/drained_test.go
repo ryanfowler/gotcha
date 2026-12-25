@@ -193,6 +193,18 @@ func GoodNoRequest(url, text string) *http.Request {
 	}
 	return nil
 }
+
+// GoodSelfWrappedReader must not overflow the stack when a captured reader is wrapped onto itself.
+func GoodSelfWrappedReader(w http.ResponseWriter) {
+	var r io.ReadCloser
+	defer func() {
+		if r != nil {
+			r.Close()
+		}
+	}()
+	r = http.MaxBytesReader(w, r, 1024)
+	_, _ = io.ReadAll(r)
+}
 `)
 }
 

@@ -50,7 +50,7 @@ func (c *checker) checkFileModes() {
 // opensExisting reports whether call opens a file and never makes one, so the file mode has no effect.
 func (c *checker) opensExisting(call *ast.CallExpr) bool {
 	callee, ok := c.objectOf(call.Fun).(*types.Func)
-	if !ok || !engine.FuncIs(callee, "os.OpenFile") {
+	if !ok || !engine.FuncIs(callee, "os.OpenFile") || len(call.Args) != 3 {
 		return false
 	}
 	flags := c.pass.TypesInfo.Types[call.Args[1]].Value
