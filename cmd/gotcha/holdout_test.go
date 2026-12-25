@@ -198,17 +198,10 @@ func TestRaceHoldout(t *testing.T) {
 
 // A pilot with no hits cannot show that the harness recognizes a repair.
 func TestHoldoutRepair(t *testing.T) {
-	repo := module(t, map[string]string{"demo.go": "package demo\nfunc Read() int { var n int; go func(){n++}(); return n }\n"})
-	git(t, repo, "init", "-q")
-	commit := func() {
-		git(t, repo, "add", "go.mod", "demo.go")
-		git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--no-gpg-sign", "-qm", "fixture")
-	}
-	commit()
-	if err := os.WriteFile("demo.go", []byte("package demo\nfunc Read() int { var n int; n++; return n }\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	commit()
+	repo := repairedModule(t,
+		map[string]string{"demo.go": "package demo\nfunc Read() int { var n int; go func(){n++}(); return n }\n"},
+		"demo.go", "package demo\nfunc Read() int { var n int; n++; return n }\n",
+	)
 	for _, rules := range []string{defaultBenchRules, benchRules} {
 		for _, rev := range []string{"HEAD^", "HEAD"} {
 			findings, err := findingsAt(t, repo, rev, []string{"demo.go"}, rules, false)

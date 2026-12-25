@@ -335,16 +335,13 @@ func tryLoadFast(dir string, patterns []string, tool toolchain) ([]*unit, bool) 
 
 // loadStd ensures all standard library packages in paths are loaded into std.units.
 func loadStd(paths []string, tool toolchain) bool {
-	// Fast check without acquiring stdLoadMu.
-	std.Lock()
-	var missing []string
-	for _, p := range paths {
-		if std.units[p] == nil {
-			missing = append(missing, p)
-		}
+	findMissing := func() []string {
+		std.Lock()
+		defer std.Unlock()
+		return slices.DeleteFunc(slices.Clone(paths), func(p string) bool { return std.units[p] != nil })
 	}
-	std.Unlock()
-	if len(missing) == 0 {
+	// Fast check without acquiring stdLoadMu.
+	if len(findMissing()) == 0 {
 		return true
 	}
 
@@ -352,14 +349,7 @@ func loadStd(paths []string, tool toolchain) bool {
 	defer stdLoadMu.Unlock()
 
 	// Re-check after acquiring stdLoadMu.
-	std.Lock()
-	missing = missing[:0]
-	for _, p := range paths {
-		if std.units[p] == nil {
-			missing = append(missing, p)
-		}
-	}
-	std.Unlock()
+	missing := findMissing()
 	if len(missing) == 0 {
 		return true
 	}

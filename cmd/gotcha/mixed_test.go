@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"testing"
 
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -122,11 +121,7 @@ func (sv *server) show(w http.ResponseWriter, r *http.Request) {
 `,
 	})
 	run := func(args ...string) map[string]string {
-		_, out, errOut := gotcha(t, append([]string{"-format=json"}, args...)...)
-		var rep report.Report
-		if err := json.Unmarshal([]byte(out), &rep); err != nil {
-			t.Fatalf("%v\n%s%s", err, out, errOut)
-		}
+		rep := jsonReport(t, args...)
 		got := make(map[string]string)
 		for _, f := range rep.Findings {
 			if f.Rule == report.RuleMixedAtomic {

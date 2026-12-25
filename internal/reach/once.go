@@ -1,12 +1,9 @@
 package reach
 
 import (
-	"go/token"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
-
-	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
 // givesOnce reports whether only one call of a function gets the object v that ret
@@ -49,19 +46,7 @@ func givesOnce(v ssa.Value, ret *ssa.Return, depth int) bool {
 // claims reports whether the store sets a flag of the object v that was not set.
 func claims(store *ssa.Store, v ssa.Value) bool {
 	flag, ok := store.Addr.(*ssa.FieldAddr)
-	if !ok || flag.X != v || !isTrue(store.Val) {
-		return false
-	}
-	found := false
-	engine.Conditions(store, func(branch *ssa.If, holds bool) {
-		load, ok := branch.Cond.(*ssa.UnOp)
-		if !ok || holds || load.Op != token.MUL {
-			return
-		}
-		tested, ok := load.X.(*ssa.FieldAddr)
-		found = found || ok && tested.X == v && tested.Field == flag.Field
-	})
-	return found
+	return ok && flag.X == v && isTrue(store.Val) && freeCheck(store) != nil
 }
 
 // drops reports whether rest is the queue without its first or its last element.

@@ -1,8 +1,6 @@
 package main
 
 import (
-	"encoding/json"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -226,25 +224,13 @@ func findingsAt(t *testing.T, repo, revision string, files []string, rules strin
 			modes = append(modes, "-include-tests")
 		}
 		for _, tests := range modes {
-			out := filepath.Join(t.TempDir(), "findings.json")
-			args := append([]string{tests, "-config=", "-enable=" + rules, "-format=json", "-out=" + out}, patterns...)
-			status, _, errOut := gotcha(t, args...)
-			if status != exitClean && status != exitFindings {
-				problem = errors.New(firstLine(errOut))
+			got, err := runFindings(t, append([]string{tests, "-enable=" + rules}, patterns...)...)
+			if err != nil {
+				problem = err
 				continue
 			}
 			complete = true
-			data, err := os.ReadFile(out)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var doc struct {
-				Findings []report.Finding `json:"findings"`
-			}
-			if err := json.Unmarshal(data, &doc); err != nil {
-				t.Fatal(err)
-			}
-			findings = append(findings, doc.Findings...)
+			findings = append(findings, got...)
 		}
 		if !complete {
 			return nil, problem
@@ -258,6 +244,22 @@ func findingsAt(t *testing.T, repo, revision string, files []string, rules strin
 		}
 	}
 	return findings, nil
+}
+
+// repairedModule creates a git repository with files at HEAD^ and file updated
+// to after at HEAD, returning its directory.
+func repairedModule(t *testing.T, files map[string]string, file, after string) string {
+	t.Helper()
+	repo := module(t, files)
+	git(t, repo, "init", "-q")
+	commit := func(msg string) {
+		git(t, repo, "add", ".")
+		git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--no-gpg-sign", "-qm", msg)
+	}
+	commit("before")
+	write(t, filepath.Join(repo, file), after)
+	commit("after")
+	return repo
 }
 
 // git runs a Git command in dir and returns its output. The test fails

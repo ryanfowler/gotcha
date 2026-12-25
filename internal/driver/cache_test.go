@@ -18,12 +18,7 @@ func TestCachePrune(t *testing.T) {
 	write := func(name string, at time.Time) {
 		t.Helper()
 		file := filepath.Join(c.dir, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, nil, 0o644); err != nil {
-			t.Fatal(err)
-		}
+		writeFile(t, file, "")
 		if err := os.Chtimes(file, at, at); err != nil {
 			t.Fatal(err)
 		}
@@ -88,12 +83,7 @@ func TestCachePruneSize(t *testing.T) {
 	write := func(name string, size int64, age time.Duration) string {
 		t.Helper()
 		file := filepath.Join(c.dir, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, nil, 0o644); err != nil {
-			t.Fatal(err)
-		}
+		writeFile(t, file, "")
 		// The file has no data blocks, so it needs no space on the disk.
 		if err := os.Truncate(file, size); err != nil {
 			t.Fatal(err)

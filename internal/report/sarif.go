@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf16"
+
+	"github.com/ryanfowler/gotcha/internal/tty"
 )
 
 // Report is the complete result of a run, as the JSON output, the UI
@@ -237,7 +239,7 @@ func (r *Report) WriteSARIF(w io.Writer, version, base string) error {
 	}
 	sources := make(sourceColumns)
 	if base != "" {
-		run.OriginalURIBaseIDs = map[string]sarifArtifact{srcRoot: {URI: fileURI(base) + "/"}}
+		run.OriginalURIBaseIDs = map[string]sarifArtifact{srcRoot: {URI: tty.FileURL(base) + "/"}}
 	}
 	for _, rule := range Rules {
 		run.Tool.Driver.Rules = append(run.Tool.Driver.Rules, sarifRule{
@@ -336,7 +338,7 @@ func sarifFile(base, file string) sarifArtifact {
 	if rel := RelPath(file, base); base != "" && !filepath.IsAbs(filepath.FromSlash(rel)) {
 		return sarifArtifact{URI: (&url.URL{Path: rel}).EscapedPath(), URIBaseID: srcRoot}
 	}
-	return sarifArtifact{URI: fileURI(file)}
+	return sarifArtifact{URI: tty.FileURL(file)}
 }
 
 // sarifLocate returns the SARIF form of a source position; see sarifFile.
@@ -416,13 +418,4 @@ func (c sourceColumns) utf16(file string, line, column int) int {
 		return column
 	}
 	return len(utf16.Encode([]rune(text[:column-1]))) + 1
-}
-
-// fileURI returns the file: URI of a local path.
-func fileURI(path string) string {
-	path = filepath.ToSlash(path)
-	if len(path) > 0 && path[0] != '/' {
-		path = "/" + path // a Windows path such as C:/dir
-	}
-	return (&url.URL{Scheme: "file", Path: path}).String()
 }

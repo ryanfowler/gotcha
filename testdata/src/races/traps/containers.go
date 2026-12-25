@@ -90,10 +90,12 @@ func bigIntConcurrentReads() {
 	y := big.NewInt(10)
 	var wg sync.WaitGroup
 	wg.Go(func() { _ = x.Cmp(y) })
+	wg.Go(func() { _ = x.Sign() })
 	wg.Go(func() { _ = x.String() })
 	wg.Wait()
 }
 
+// Size and ReadAt read only the field s. Read does not write it.
 func bytesReaderReadVsReadAtAndSize() {
 	r := bytes.NewReader([]byte("hello world"))
 	buf1 := make([]byte, 2)

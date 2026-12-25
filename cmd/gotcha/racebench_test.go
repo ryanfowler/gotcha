@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"maps"
 	"os"
 	"path/filepath"
@@ -85,22 +84,9 @@ type benchRace struct {
 // rules used the first 31 races. Thus the share of the other races that the
 // rules find is the better estimate for code that gotcha did not see before.
 func TestRaceBench(t *testing.T) {
-	corpus := os.Getenv("GOTCHA_CORPUS")
-	if corpus == "" {
-		t.Skip("GOTCHA_CORPUS is not set")
-	}
-	corpus, err := filepath.Abs(corpus)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(raceBenchFile)
-	if err != nil {
-		t.Fatal(err)
-	}
+	corpus := corpusDir(t)
 	var list []benchRace
-	if err := json.Unmarshal(data, &list); err != nil {
-		t.Fatalf("%s: %v", raceBenchFile, err)
-	}
+	readJSON(t, raceBenchFile, &list)
 
 	modes := []struct {
 		name  string

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -795,11 +794,7 @@ func (s *server) ignore(w http.ResponseWriter, r *http.Request) {
 }
 `,
 	})
-	_, out, errOut := gotcha(t, "-format=json", "-enable=request-race,lazy-init-race", "./...")
-	var rep report.Report
-	if err := json.Unmarshal([]byte(out), &rep); err != nil {
-		t.Fatalf("%v\n%s%s", err, out, errOut)
-	}
+	rep := jsonReport(t, "-enable=request-race,lazy-init-race", "./...")
 	lazy := map[string]bool{"(*server).tryLate": true, "(*State).Lazy": true, "(*State).UseWarm": true, "useConfig": true, "useReset": true, "usePanic": true}
 	likely := map[string]bool{"(*server).tryLate": true, "page": true, "useReset": true, "usePanic": true, "(*State).Lazy": true, "(*State).UseWarm": true, "useConfig": true, "(*server).hash": true, "(account).sum": true, "(*server).visit": true, "(*server).visitFound": true, "(*user).miss": true}
 	want := map[string]string{ // the function to the consequence
@@ -931,11 +926,7 @@ func (s *server) session(w http.ResponseWriter, r *http.Request) {
 func (x *session) count() { for { time.Sleep(time.Second); x.ticks++ } }
 `,
 	})
-	_, out, errOut := gotcha(t, "-format=json", "-enable=request-race", "./...")
-	var rep report.Report
-	if err := json.Unmarshal([]byte(out), &rep); err != nil {
-		t.Fatalf("%v\n%s%s", err, out, errOut)
-	}
+	rep := jsonReport(t, "-enable=request-race", "./...")
 	want := map[string]string{"(*Cache).Reload": "cache.Cache.Config", "(*server).refresh": "main.server.hosts"}
 	for _, f := range rep.Findings {
 		if what := want[f.Symbol]; what == "" || !strings.Contains(f.Message, what) || !strings.Contains(f.Trigger, "refresh") {
@@ -1124,11 +1115,7 @@ func main() {
 }
 `,
 	})
-	_, out, errOut := gotcha(t, "-format=json", "-enable=request-race", "./...")
-	var rep report.Report
-	if err := json.Unmarshal([]byte(out), &rep); err != nil {
-		t.Fatalf("%v\n%s%s", err, out, errOut)
-	}
+	rep := jsonReport(t, "-enable=request-race", "./...")
 	want := map[string]string{"(*job).report": "status runs the marked code while a goroutine of the handler", "(*stopped).run": "Two requests", "(*split).run": "Two requests",
 		"(*unlocked).run": "Two requests", "(*helper).run": "Two requests", "(*shared).run": "Two requests"}
 	for _, f := range rep.Findings {
@@ -1186,19 +1173,9 @@ func main() {
 	}
 }
 `,
+		"go.mod": "module example.com/demo\n\ngo 1.24\n\nrequire golang.org/x/net v0.1.0\n\nreplace golang.org/x/net => ./xnet\n",
 	})
-	mod := "module example.com/demo\n\ngo 1.24\n\nrequire golang.org/x/net v0.1.0\n\nreplace golang.org/x/net => ./xnet\n"
-	if err := os.WriteFile("go.mod", []byte(mod), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	_, out, errOut := gotcha(t, "-format=json", "-enable=request-race", "./...")
-	var rep report.Report
-	if err := json.Unmarshal([]byte(out), &rep); err != nil {
-		t.Fatalf("%v\n%s%s", err, out, errOut)
-	}
-	if len(rep.Findings) != 1 || rep.Findings[0].Symbol != "(*server).ServeHTTP" {
-		t.Errorf("got %+v, want one finding in (*server).ServeHTTP", rep.Findings)
-	}
+	checkSymbols(t, "request-race", "(*server).ServeHTTP")
 }
 
 // TestBeego tests that requests do not share a Beego controller, because the
@@ -1231,19 +1208,9 @@ func main() {
 	http.ListenAndServe("localhost:0", nil)
 }
 `,
+		"go.mod": "module example.com/demo\n\ngo 1.24\n\nrequire github.com/beego/beego v0.1.0\n\nreplace github.com/beego/beego => ./beego\n",
 	})
-	mod := "module example.com/demo\n\ngo 1.24\n\nrequire github.com/beego/beego v0.1.0\n\nreplace github.com/beego/beego => ./beego\n"
-	if err := os.WriteFile("go.mod", []byte(mod), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	_, out, errOut := gotcha(t, "-format=json", "-enable=request-race", "./...")
-	var rep report.Report
-	if err := json.Unmarshal([]byte(out), &rep); err != nil {
-		t.Fatalf("%v\n%s%s", err, out, errOut)
-	}
-	if len(rep.Findings) != 1 || !strings.Contains(rep.Findings[0].Symbol, "server") {
-		t.Errorf("got %+v, want one finding in (*server).Proxy", rep.Findings)
-	}
+	checkSymbols(t, "request-race", "(*server).Proxy")
 }
 
 // TestProtectedDataClaimAllWriters checks that protected-data includes every
@@ -1286,11 +1253,7 @@ func main() {
 }
 `,
 	})
-	_, out, errOut := gotcha(t, "-format=json", "-enable=locks", "-disable=unlocked-access-outlier", "./...")
-	var rep report.Report
-	if err := json.Unmarshal([]byte(out), &rep); err != nil {
-		t.Fatalf("%v\n%s%s", err, out, errOut)
-	}
+	rep := jsonReport(t, "-enable=locks", "-disable=unlocked-access-outlier", "./...")
 	if len(rep.Findings) != 1 || rep.Findings[0].Rule != report.RuleProtectedData || rep.Findings[0].Confidence != report.ConfidenceProven {
 		t.Errorf("got %+v, want one proven protected-data finding", rep.Findings)
 	}
@@ -1343,11 +1306,7 @@ func main() {
 }
 `,
 	})
-	_, out, errOut := gotcha(t, "-format=json", "-enable=locks", "-disable=unlocked-access-outlier", "./...")
-	var rep report.Report
-	if err := json.Unmarshal([]byte(out), &rep); err != nil {
-		t.Fatalf("%v\n%s%s", err, out, errOut)
-	}
+	rep := jsonReport(t, "-enable=locks", "-disable=unlocked-access-outlier", "./...")
 	if len(rep.Findings) != 1 || rep.Findings[0].Rule != report.RuleProtectedData || rep.Findings[0].Confidence != report.ConfidenceProven {
 		t.Errorf("got %+v, want one proven protected-data finding", rep.Findings)
 	}
@@ -1423,18 +1382,14 @@ func (l *Log) Get3() int  { l.mu.Lock(); defer l.mu.Unlock(); return l.n + 2 }
 			}
 			maps.Copy(files, tc.files)
 			module(t, files)
-			_, out, errOut := gotcha(t, "-format=json", "-enable="+report.RuleUnlockedOutlier, "./...")
-			var rep report.Report
-			if err := json.Unmarshal([]byte(out), &rep); err != nil {
-				t.Fatalf("%v\n%s%s", err, out, errOut)
-			}
+			rep := jsonReport(t, "-enable="+report.RuleUnlockedOutlier, "./...")
 			at := cmp.Or(tc.at, "l.n = n")
 			line := slices.IndexFunc(strings.Split(files["store/store.go"], "\n"), func(s string) bool { return strings.Contains(s, at) }) + 1
 			found := slices.ContainsFunc(rep.Findings, func(f report.Finding) bool {
 				return f.Rule == report.RuleUnlockedOutlier && strings.HasSuffix(f.File, "store.go") && f.Line == line
 			})
 			if found != tc.found {
-				t.Errorf("found = %v, want %v:\n%s", found, tc.found, out)
+				t.Errorf("found = %v, want %v:\n%+v", found, tc.found, rep.Findings)
 			}
 		})
 	}
@@ -1810,11 +1765,7 @@ func main() {
 // checkSymbols runs one rule and compares the functions of the findings with want.
 func checkSymbols(t *testing.T, rule string, want ...string) {
 	t.Helper()
-	_, out, errOut := gotcha(t, "-format=json", "-enable="+rule, "./...")
-	var rep report.Report
-	if err := json.Unmarshal([]byte(out), &rep); err != nil {
-		t.Fatalf("%v\n%s%s", err, out, errOut)
-	}
+	rep := jsonReport(t, "-enable="+rule, "./...")
 	var got []string
 	for _, f := range rep.Findings {
 		got = append(got, f.Symbol)
@@ -1822,7 +1773,7 @@ func checkSymbols(t *testing.T, rule string, want ...string) {
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
-		t.Errorf("%s: got findings for %v, want %v\n%s", rule, got, want, errOut)
+		t.Errorf("%s: got findings for %v, want %v", rule, got, want)
 	}
 }
 
@@ -1921,14 +1872,10 @@ func run() { ` + tc.main + ` }
 
 ` + tc.more + "\n",
 			})
-			_, out, errOut := gotcha(t, "-format=json", "-enable="+report.RuleTransportPerCall, "./...")
-			var rep report.Report
-			if err := json.Unmarshal([]byte(out), &rep); err != nil {
-				t.Fatalf("%v\n%s%s", err, out, errOut)
-			}
+			rep := jsonReport(t, "-enable="+report.RuleTransportPerCall, "./...")
 			found := slices.ContainsFunc(rep.Findings, func(f report.Finding) bool { return get == "" || strings.HasSuffix(f.Symbol, "Get") })
 			if found != tc.found {
-				t.Errorf("found = %v, want %v:\n%s", found, tc.found, out)
+				t.Errorf("found = %v, want %v:\n%+v", found, tc.found, rep.Findings)
 			}
 		})
 	}

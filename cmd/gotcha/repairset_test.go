@@ -1,8 +1,7 @@
 package main
 
 import (
-	"os"
-	"path/filepath"
+	"maps"
 	"slices"
 	"testing"
 
@@ -501,26 +500,9 @@ func (t *Token) SignedString(key any) (string, error) { return "", nil }
 func TestPairedRepairSets(t *testing.T) {
 	for _, s := range pairedRepairSamples {
 		t.Run(s.name, func(t *testing.T) {
-			repo := module(t, map[string]string{s.file: s.before})
-			for name, content := range s.others {
-				path := filepath.Join(repo, name)
-				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-					t.Fatal(err)
-				}
-			}
-			git(t, repo, "init", "-q")
-			commit := func(msg string) {
-				git(t, repo, "add", ".")
-				git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--no-gpg-sign", "-qm", msg)
-			}
-			commit("before")
-			if err := os.WriteFile(filepath.Join(repo, s.file), []byte(s.after), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			commit("after")
+			files := map[string]string{s.file: s.before}
+			maps.Copy(files, s.others)
+			repo := repairedModule(t, files, s.file, s.after)
 
 			beforeFindings, err := findingsAt(t, repo, "HEAD^", []string{s.file}, "", false)
 			if err != nil {

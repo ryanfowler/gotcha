@@ -58,29 +58,6 @@ func (a *pkgAnalysis) noteMutations(fn *ssa.Function) {
 //	if !owned { b = slices.Clone(b) }
 //	b[0] = 1
 func sliceParams(v ssa.Value) []*ssa.Parameter {
-	// Fast path: follow linear chains without allocating a visited map.
-	cur := v
-	for range 32 {
-		switch x := cur.(type) {
-		case *ssa.Parameter:
-			return []*ssa.Parameter{x}
-		case *ssa.Slice:
-			cur = x.X
-		case *ssa.ChangeType:
-			cur = x.X
-		case *ssa.Call:
-			if reused, ok := appendInPlace(x.Common()); ok {
-				cur = reused
-			} else {
-				return nil
-			}
-		case *ssa.Phi:
-			goto slow
-		default:
-			return nil
-		}
-	}
-slow:
 	seen := make(map[ssa.Value]bool)
 	// walk returns the parameters behind v. ok is false if v can be
 	// memory that is not a parameter.
@@ -196,31 +173,6 @@ func (a *pkgAnalysis) mutated(call ssa.CallInstruction) []ssa.Value {
 			return []ssa.Value{arg}
 		}
 		return nil
-	}
-	if common.StaticCallee() != nil {
-		callee := a.prog.SoleCallee(call)
-		if callee == nil {
-			return nil
-		}
-		sig := callee.Signature
-		params := sig.Params().Len()
-		if sig.Recv() != nil {
-			params++
-		}
-		if params != len(args) {
-			return nil
-		}
-		mutates := a.summary(callee).MutatesByteSliceParam
-		if len(mutates) == 0 {
-			return nil
-		}
-		var out []ssa.Value
-		for _, idx := range mutates {
-			if idx >= 0 && idx < len(args) {
-				out = append(out, args[idx])
-			}
-		}
-		return out
 	}
 	if !a.anyMutatesByteSlice || !slices.ContainsFunc(args, func(v ssa.Value) bool { return isByteSlice(v.Type()) }) {
 		return nil

@@ -822,85 +822,63 @@ func (p *pretty) diff(fix SuggestedFix) []string {
 	}
 	var entries []diffLine
 	maxLine := 0
-	delta := make(map[string]int) // running new-file line offset per file
-	edits := inFileOrder(fix.Edits)
-	for i := 0; i < len(edits); i++ {
-		edit := edits[i]
-		text, ok := p.sources.text(edit.File)
-		if !ok || edit.Start < 0 || edit.End < edit.Start || edit.End > len(text) {
+	var files []string
+	byFile := make(map[string][]TextEdit)
+	for _, e := range fix.Edits {
+		if _, ok := byFile[e.File]; !ok {
+			files = append(files, e.File)
+		}
+		byFile[e.File] = append(byFile[e.File], e)
+	}
+	for _, file := range files {
+		text, ok := p.sources.text(file)
+		if !ok {
 			return nil
 		}
-		// Join consecutive edits on the same line so the preview shows one
-		// combined change instead of separate partial lines.
-		for i+1 < len(edits) {
-			next := edits[i+1]
-			if next.File != edit.File || next.Start < edit.End || next.End < next.Start || next.End > len(text) {
-				break
-			}
-			if strings.IndexByte(text[edit.End:next.Start], '\n') >= 0 {
-				break
-			}
-			edit.NewText += text[edit.End:next.Start] + next.NewText
-			edit.End = next.End
-			i++
+		hunks, err := DiffLines(text, byFile[file])
+		if err != nil {
+			return nil
 		}
-		// Compare the whole lines that the edit touches.
-		from := strings.LastIndexByte(text[:edit.Start], '\n') + 1
-		to := len(text)
-		if i := strings.IndexByte(text[edit.End:], '\n'); i >= 0 {
-			to = edit.End + i
-		}
-		startLine := strings.Count(text[:from], "\n") + 1
-		before := strings.Split(text[from:to], "\n")
-		after := strings.Split(text[from:edit.Start]+edit.NewText+text[edit.End:to], "\n")
-		// An edit that adds whole lines does not change the lines around them.
-		for len(before) > 0 && len(after) > 0 && before[0] == after[0] {
-			before, after = before[1:], after[1:]
-			startLine++
-		}
-		for len(before) > 0 && len(after) > 0 && before[len(before)-1] == after[len(after)-1] {
-			before, after = before[:len(before)-1], after[:len(after)-1]
-		}
-		// Expand tabs and strip only the shared leading indentation across
-		// the changed lines so multi-line fixes keep their relative structure.
-		expBefore := make([]string, len(before))
-		expAfter := make([]string, len(after))
-		shared := -1
-		updateShared := func(s string) {
-			if strings.TrimSpace(s) == "" {
-				return
+		for _, h := range hunks {
+			// Expand tabs and strip only the shared leading indentation across
+			// the changed lines so multi-line fixes keep their relative structure.
+			expBefore := make([]string, len(h.Before))
+			expAfter := make([]string, len(h.After))
+			shared := -1
+			updateShared := func(s string) {
+				if strings.TrimSpace(s) == "" {
+					return
+				}
+				n := 0
+				for n < len(s) && s[n] == ' ' {
+					n++
+				}
+				if shared < 0 || n < shared {
+					shared = n
+				}
 			}
-			n := 0
-			for n < len(s) && s[n] == ' ' {
-				n++
+			for i, line := range h.Before {
+				expBefore[i] = strings.TrimRight(expandTabs(line), " \r")
+				updateShared(expBefore[i])
 			}
-			if shared < 0 || n < shared {
-				shared = n
+			for i, line := range h.After {
+				expAfter[i] = strings.TrimRight(expandTabs(line), " \r")
+				updateShared(expAfter[i])
+			}
+			if shared < 0 {
+				shared = 0
+			}
+			for i, line := range expBefore {
+				n := h.OldLine + i
+				maxLine = max(maxLine, n)
+				entries = append(entries, diffLine{lineNo: n, added: false, text: line[min(shared, len(line)):]})
+			}
+			for i, line := range expAfter {
+				n := h.NewLine + i
+				maxLine = max(maxLine, n)
+				entries = append(entries, diffLine{lineNo: n, added: true, text: line[min(shared, len(line)):]})
 			}
 		}
-		for i, line := range before {
-			expBefore[i] = strings.TrimRight(expandTabs(line), " \r")
-			updateShared(expBefore[i])
-		}
-		for i, line := range after {
-			expAfter[i] = strings.TrimRight(expandTabs(line), " \r")
-			updateShared(expAfter[i])
-		}
-		if shared < 0 {
-			shared = 0
-		}
-		for i, line := range expBefore {
-			n := startLine + i
-			maxLine = max(maxLine, n)
-			entries = append(entries, diffLine{lineNo: n, added: false, text: line[min(shared, len(line)):]})
-		}
-		newStart := startLine + delta[edit.File]
-		for i, line := range expAfter {
-			n := newStart + i
-			maxLine = max(maxLine, n)
-			entries = append(entries, diffLine{lineNo: n, added: true, text: line[min(shared, len(line)):]})
-		}
-		delta[edit.File] += len(after) - len(before)
 	}
 	numW := len(fmt.Sprint(maxLine))
 	out := make([]string, 0, len(entries))
@@ -913,7 +891,7 @@ func (p *pretty) diff(fix SuggestedFix) []string {
 		}
 	}
 	if len(out) > most {
-		out = append(out[:most], p.paint.Paint(tty.Dim, fmt.Sprintf("… and %s", plural(len(out)-most, "more line"))))
+		out = append(out[:most], p.paint.Paint(tty.Dim, fmt.Sprintf("… and %s", Plural(len(out)-most, "more line"))))
 	}
 	return out
 }
@@ -967,7 +945,7 @@ func (p *pretty) summary(r *Report) {
 		var severities []string
 		for _, s := range []string{SeverityError, SeverityWarning} {
 			if c := r.Summary.BySeverity[s]; c > 0 {
-				severities = append(severities, p.paint.Paint(severityStyle(s), plural(c, s)))
+				severities = append(severities, p.paint.Paint(severityStyle(s), Plural(c, s)))
 			}
 		}
 		files := make(map[string]bool)
@@ -987,14 +965,14 @@ func (p *pretty) summary(r *Report) {
 		if r.Summary.BySeverity[SeverityError] > 0 {
 			style = tty.Red
 		}
-		parts = append(parts, fmt.Sprintf("%s (%s) in %s", p.paint.Paint(style, "✖ "+plural(n, "finding")),
-			strings.Join(severities, ", "), plural(len(files), "file")))
+		parts = append(parts, fmt.Sprintf("%s (%s) in %s", p.paint.Paint(style, "✖ "+Plural(n, "finding")),
+			strings.Join(severities, ", "), Plural(len(files), "file")))
 		if rated > 0 {
 			parts = append(parts, fmt.Sprintf("%d proven", proven))
 		}
 	}
 	if p.opts.Packages > 0 {
-		parts = append(parts, plural(p.opts.Packages, "package"))
+		parts = append(parts, Plural(p.opts.Packages, "package"))
 	}
 	if p.opts.Elapsed > 0 {
 		if d := p.opts.Elapsed; d < time.Minute {
@@ -1025,16 +1003,16 @@ func (p *pretty) summary(r *Report) {
 	}
 	var hidden []string
 	if n := p.opts.Accepted; n > 0 {
-		hidden = append(hidden, fmt.Sprintf("%s accepted by the baseline", plural(n, "finding")))
+		hidden = append(hidden, fmt.Sprintf("%s accepted by the baseline", Plural(n, "finding")))
 	}
 	if n := p.opts.Filtered; n > 0 {
-		hidden = append(hidden, fmt.Sprintf("%s outside the selected files", plural(n, "finding")))
+		hidden = append(hidden, fmt.Sprintf("%s outside the selected files", Plural(n, "finding")))
 	}
 	if n := p.opts.Unsure; n > 0 {
-		hidden = append(hidden, fmt.Sprintf("%s without proof", plural(n, "finding")))
+		hidden = append(hidden, fmt.Sprintf("%s without proof", Plural(n, "finding")))
 	}
 	if n := p.opts.Unsupported; n > 0 {
-		hidden = append(hidden, fmt.Sprintf("%s without support (-confidence=unsupported)", plural(n, "finding")))
+		hidden = append(hidden, fmt.Sprintf("%s without support (-confidence=unsupported)", Plural(n, "finding")))
 	}
 	if len(hidden) > 0 || r.Summary.Total > 0 {
 		p.buf.WriteByte('\n')
@@ -1060,7 +1038,7 @@ func (p *pretty) summary(r *Report) {
 		if fixable == 1 {
 			verb = "has"
 		}
-		hint(tty.Green, "tip", fmt.Sprintf(`%s %s an automatic fix; run "gotcha -fix"`, plural(fixable, "finding"), verb))
+		hint(tty.Green, "tip", fmt.Sprintf(`%s %s an automatic fix; run "gotcha -fix"`, Plural(fixable, "finding"), verb))
 	}
 	if r.Summary.Total > 0 {
 		hint(tty.Green, "tip", `"gotcha explain <rule>" describes a rule and how to ignore a finding`)
@@ -1106,10 +1084,13 @@ func (p *pretty) ruleTable(byRule map[string]int) {
 	}
 }
 
-// plural returns a count and a noun, such as "1 file" or "3 files".
-func plural(n int, noun string) string {
-	if n == 1 {
-		return fmt.Sprintf("1 %s", noun)
+// Plural returns a count and a noun, such as "1 file", "3 files", or "2 fixes".
+func Plural(n int, noun string) string {
+	switch {
+	case n == 1:
+		return "1 " + noun
+	case strings.HasSuffix(noun, "x"):
+		return fmt.Sprintf("%d %ses", n, noun)
 	}
 	return fmt.Sprintf("%d %ss", n, noun)
 }

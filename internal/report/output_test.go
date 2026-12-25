@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/tty"
 )
 
 // sample returns findings as an analyzer gives them: without
@@ -173,7 +175,7 @@ func TestSARIFGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	var log map[string]any
-	if err := json.Unmarshal(bytes.ReplaceAll(buf.Bytes(), []byte(fileURI(parent)), []byte("file:///src")), &log); err != nil {
+	if err := json.Unmarshal(bytes.ReplaceAll(buf.Bytes(), []byte(tty.FileURL(parent)), []byte("file:///src")), &log); err != nil {
 		t.Fatal(err)
 	}
 	// One rule, and one that is opt-in and about security, show the format. The text of the

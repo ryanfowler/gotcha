@@ -258,7 +258,7 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return fail(err)
 		}
 		if applied > 0 {
-			con.infof("applied %s in %s", plural(applied, "fix"), plural(files, "file"))
+			con.infof("applied %s in %s", report.Plural(applied, "fix"), report.Plural(files, "file"))
 			// The positions and fix offsets of the other findings can be wrong now.
 			pretty.NoSource = true
 			for i := range findings {
@@ -279,7 +279,7 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		if err := report.NewBaseline(all.Findings, all.Root).Save(*writeBaseline); err != nil {
 			return fail(err)
 		}
-		con.infof("wrote %s to the baseline %s", plural(len(all.Findings), "finding"), *writeBaseline)
+		con.infof("wrote %s to the baseline %s", report.Plural(len(all.Findings), "finding"), *writeBaseline)
 		findings = nil // all of them are accepted now
 		pretty.Accepted, pretty.Filtered, pretty.Unsure = len(all.Findings), 0, 0
 		rep = report.NewReport(nil, nil, all.Root)
@@ -393,7 +393,7 @@ func serve(ctx context.Context, opts *options, set map[string]bool, port int, fr
 	}
 	paint := tty.Colors(opts.color, stdout)
 	fmt.Fprintf(stdout, "%s %s, %d lock matrices; source root %s\n",
-		paint.Paint(tty.Green, "gotcha:"), plural(rep.Summary.Total, "finding"), rep.Summary.Structs, rep.Root)
+		paint.Paint(tty.Green, "gotcha:"), report.Plural(rep.Summary.Total, "finding"), rep.Summary.Structs, rep.Root)
 	fmt.Fprintf(stdout, "%s open %s %s\n", paint.Paint(tty.Green, "gotcha:"),
 		paint.Paint(tty.Underline, "http://"+ln.Addr().String()), paint.Paint(tty.Dim, "(Ctrl+C to stop)"))
 

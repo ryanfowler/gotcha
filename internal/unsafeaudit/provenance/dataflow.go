@@ -89,7 +89,7 @@ const maxRounds = 10
 // dependency package when only provenance facts are needed.
 func MayExportFacts(pkg *types.Package, info *types.Info, pkgFacts []analysis.PackageFact) bool {
 	imp := scanImportedPkgFlags(pkg, pkgFacts)
-	if imp.derivedResult || imp.readOnlyResult || imp.foreignResult || pkgUsesUnsafeOrReflect(pkg, info) {
+	if imp.DerivedResult || imp.ReadOnlyResult || imp.ForeignResult || pkgUsesUnsafeOrReflect(pkg, info) {
 		return true
 	}
 	return pkgHasByteSliceParam(pkg)
@@ -125,6 +125,8 @@ func pkgUsesUnsafeOrReflect(pkg *types.Package, info *types.Info) bool {
 	return false
 }
 
+// isReflectAddrObj reports whether obj is reflect.Value.Pointer or
+// reflect.Value.UnsafeAddr. Both return an address as a uintptr.
 func isReflectAddrObj(obj types.Object) bool {
 	fn, ok := obj.(*types.Func)
 	if !ok || fn.Pkg() == nil || fn.Pkg().Path() != "reflect" {
@@ -170,25 +172,18 @@ func pkgHasByteSliceParam(pkg *types.Package) bool {
 	return false
 }
 
-type importedFactFlags struct {
-	readOnlyResult   bool
-	foreignResult    bool
-	derivedResult    bool
-	mutatesByteSlice bool
-}
-
-func scanImportedPkgFlags(pkg *types.Package, pkgFacts []analysis.PackageFact) importedFactFlags {
-	var flags importedFactFlags
+func scanImportedPkgFlags(pkg *types.Package, pkgFacts []analysis.PackageFact) facts.UnsafePkgFlags {
+	var flags facts.UnsafePkgFlags
 	for _, pf := range pkgFacts {
 		if pf.Package == pkg {
 			continue
 		}
 		if f, ok := pf.Fact.(*facts.UnsafePkgFlags); ok {
-			flags.readOnlyResult = flags.readOnlyResult || f.ReadOnlyResult
-			flags.foreignResult = flags.foreignResult || f.ForeignResult
-			flags.derivedResult = flags.derivedResult || f.DerivedResult
-			flags.mutatesByteSlice = flags.mutatesByteSlice || f.MutatesByteSlice
-			if flags.readOnlyResult && flags.foreignResult && flags.derivedResult && flags.mutatesByteSlice {
+			flags.ReadOnlyResult = flags.ReadOnlyResult || f.ReadOnlyResult
+			flags.ForeignResult = flags.ForeignResult || f.ForeignResult
+			flags.DerivedResult = flags.DerivedResult || f.DerivedResult
+			flags.MutatesByteSlice = flags.MutatesByteSlice || f.MutatesByteSlice
+			if flags.ReadOnlyResult && flags.ForeignResult && flags.DerivedResult && flags.MutatesByteSlice {
 				break
 			}
 		}
@@ -198,7 +193,7 @@ func scanImportedPkgFlags(pkg *types.Package, pkgFacts []analysis.PackageFact) i
 
 func run(pass *analysis.Pass, factsOnly bool) (any, error) {
 	impFlags := scanImportedPkgFlags(pass.Pkg, pass.AllPackageFacts())
-	hasImportedPtr := impFlags.derivedResult || impFlags.readOnlyResult || impFlags.foreignResult
+	hasImportedPtr := impFlags.DerivedResult || impFlags.ReadOnlyResult || impFlags.ForeignResult
 	needPointerProv := !factsOnly || hasImportedPtr || pkgUsesUnsafeOrReflect(pass.Pkg, pass.TypesInfo)
 	if factsOnly && !needPointerProv && !pkgHasByteSliceParam(pass.Pkg) {
 		return &Result{}, nil
@@ -212,10 +207,10 @@ func run(pass *analysis.Pass, factsOnly bool) (any, error) {
 		foreignSummaries:    make(map[*ssa.Function]*facts.UnsafeSummary),
 		fields:              make(map[engine.FieldKey]token.Pos),
 		globals:             make(map[*ssa.Global]token.Pos),
-		anyReadOnlyResult:   impFlags.readOnlyResult,
-		anyForeignResult:    impFlags.foreignResult,
-		anyDerivedResult:    impFlags.derivedResult,
-		anyMutatesByteSlice: impFlags.mutatesByteSlice,
+		anyReadOnlyResult:   impFlags.ReadOnlyResult,
+		anyForeignResult:    impFlags.ForeignResult,
+		anyDerivedResult:    impFlags.DerivedResult,
+		anyMutatesByteSlice: impFlags.MutatesByteSlice,
 	}
 	if !factsOnly {
 		a.exprs = conversionExprs(pass)
@@ -887,26 +882,6 @@ func (a *pkgAnalysis) callResult(call *ssa.Call, idx int, t types.Type) *value {
 			return &value{kind: ProvForeign, pos: call.Pos()}
 		}
 	}
-	if common.StaticCallee() != nil {
-		// Neither ReadOnlyResults nor ForeignResults can be populated on any
-		// local or imported summary when these flags are false.
-		wantReadOnly := a.anyReadOnlyResult && isByteSlice(t)
-		if !wantReadOnly && !a.anyForeignResult {
-			return defaultValue(t)
-		}
-		callee := a.prog.SoleCallee(call)
-		if callee == nil {
-			return defaultValue(t)
-		}
-		sum := a.summary(callee)
-		switch {
-		case slices.Contains(sum.ReadOnlyResults, idx) && isByteSlice(t):
-			return &value{kind: ProvReadOnlyBytes, pos: call.Pos()}
-		case slices.Contains(sum.ForeignResults, idx):
-			return &value{kind: ProvForeign, pos: call.Pos()}
-		}
-		return defaultValue(t)
-	}
 	wantReadOnly := a.anyReadOnlyResult && isByteSlice(t)
 	if !wantReadOnly && !a.anyForeignResult {
 		return defaultValue(t)
@@ -1050,21 +1025,6 @@ func (a *pkgAnalysis) addIndex(list *[]int, idx int) {
 // uintptr-safepoint rule does not apply to it.
 func isRuntime(path string) bool {
 	return path == "runtime" || strings.HasPrefix(path, "runtime/internal/") || strings.HasPrefix(path, "internal/runtime/")
-}
-
-// isReflectAddr reports whether fn is reflect.Value.Pointer or
-// reflect.Value.UnsafeAddr. Both return an address as a uintptr.
-func isReflectAddr(fn *ssa.Function) bool {
-	obj, ok := fn.Object().(*types.Func)
-	if !ok || obj.Pkg() == nil || obj.Pkg().Path() != "reflect" {
-		return false
-	}
-	recv := obj.Signature().Recv()
-	if recv == nil || (obj.Name() != "Pointer" && obj.Name() != "UnsafeAddr") {
-		return false
-	}
-	named, ok := types.Unalias(recv.Type()).(*types.Named)
-	return ok && named.Obj().Name() == "Value"
 }
 
 // isRawSyscall reports whether fn is one of the system call entry

@@ -56,18 +56,6 @@ func (c *console) say(style tty.Style, label, format string, args ...any) {
 	fmt.Fprintf(c.w, "%s %s\n", c.paint.Paint(style, label), fmt.Sprintf(format, args...))
 }
 
-// plural returns a count and a noun, such as "1 package", "3 packages",
-// or "2 fixes".
-func plural(n int, noun string) string {
-	switch {
-	case n == 1:
-		return "1 " + noun
-	case strings.HasSuffix(noun, "x"):
-		return fmt.Sprintf("%d %ses", n, noun)
-	}
-	return fmt.Sprintf("%d %ss", n, noun)
-}
-
 // writeHelp writes the usage, examples, and grouped flags of gotcha,
 // wrapped to the width of the terminal w.
 func writeHelp(w io.Writer, fs *flag.FlagSet, paint tty.Painter) {
@@ -236,7 +224,9 @@ func (s *status) stop() {
 // formatLine builds one status line, keeping its visible width strictly
 // below maxWidth (when maxWidth > 0) so the terminal does not wrap.
 func (s *status) formatLine(frame rune, stage, elapsed string, maxWidth int) string {
-	spinner := s.c.paint.Paint(tty.Cyan, string(frame))
+	msg := stage + "…"
+	short := msg
+	sep, sepWidth := " ", 1
 	if total := s.pkgTotal.Load(); total > 0 {
 		done := min(s.pkgDone.Load(), total)
 		noun := "packages"
@@ -246,44 +236,22 @@ func (s *status) formatLine(frame rune, stage, elapsed string, maxWidth int) str
 		if s.pkgDeps.Load() {
 			noun = "packages & deps"
 		}
-		base := fmt.Sprintf("analyzing %d/%d %s", done, total, noun)
-		msg := base
+		short = fmt.Sprintf("analyzing %d/%d %s", done, total, noun)
+		msg = short
 		if c := s.cached.Load(); c > 0 {
-			msg = fmt.Sprintf("%s (%d cached)", base, c)
+			msg = fmt.Sprintf("%s (%d cached)", short, c)
 		}
-		suffixLen := 3 + len(elapsed) // " · " + elapsed
-		if maxWidth > 0 && 2+utf8.RuneCountInString(msg)+suffixLen >= maxWidth {
-			msg = base
-		}
-		if maxWidth > 0 && 2+utf8.RuneCountInString(msg)+suffixLen >= maxWidth {
-			avail := maxWidth - 1 - 2 - suffixLen
-			if avail > 1 {
-				r := []rune(msg)
-				msg = string(r[:min(avail-1, len(r))]) + "…"
-			} else {
-				msg = ""
-			}
-		}
-		if msg == "" {
-			return fmt.Sprintf("%s %s", spinner, s.c.paint.Paint(tty.Dim, elapsed))
-		}
-		return fmt.Sprintf("%s %s %s %s", spinner, msg, s.c.paint.Paint(tty.Dim, "·"), s.c.paint.Paint(tty.Dim, elapsed))
+		sep, sepWidth = " "+s.c.paint.Paint(tty.Dim, "·")+" ", 3
 	}
-	msg := stage + "…"
-	suffixLen := 1 + len(elapsed)
-	if maxWidth > 0 && 2+utf8.RuneCountInString(msg)+suffixLen >= maxWidth {
-		avail := maxWidth - 1 - 2 - suffixLen
-		if avail > 1 {
-			r := []rune(stage)
-			msg = string(r[:min(avail-1, len(r))]) + "…"
-		} else {
-			msg = ""
+	if avail := maxWidth - 3 - sepWidth - len(elapsed); maxWidth > 0 && utf8.RuneCountInString(msg) > avail {
+		msg = short
+		if r := []rune(short); avail <= 1 {
+			msg, sep = "", ""
+		} else if len(r) > avail {
+			msg = string(r[:avail-1]) + "…"
 		}
 	}
-	if msg == "" {
-		return fmt.Sprintf("%s %s", spinner, s.c.paint.Paint(tty.Dim, elapsed))
-	}
-	return fmt.Sprintf("%s %s %s", spinner, msg, s.c.paint.Paint(tty.Dim, elapsed))
+	return s.c.paint.Paint(tty.Cyan, string(frame)) + " " + msg + sep + s.c.paint.Paint(tty.Dim, elapsed)
 }
 
 // loop draws the status line again and again until stop.

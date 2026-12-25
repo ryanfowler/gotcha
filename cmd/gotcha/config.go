@@ -64,29 +64,21 @@ type loadedConfig struct {
 // gotcha walks up from the working directory to the repository root
 // looking for .gotcha.json.
 func loadConfig(path string, explicit bool) (*loadedConfig, error) {
-	if explicit {
-		if path == "" {
-			return nil, nil
-		}
-		cfg, err := readConfigFile(path)
-		if err != nil {
-			return nil, err
-		}
-		abs, err := filepath.Abs(path)
-		if err != nil {
-			abs = path
-		}
-		return &loadedConfig{cfg: cfg, path: abs}, nil
+	if !explicit {
+		path = discoverConfig()
 	}
-	found := discoverConfig()
-	if found == "" {
+	if path == "" {
 		return nil, nil
 	}
-	cfg, err := readConfigFile(found)
+	cfg, err := readConfigFile(path)
 	if err != nil {
 		return nil, err
 	}
-	return &loadedConfig{cfg: cfg, path: found}, nil
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = path
+	}
+	return &loadedConfig{cfg: cfg, path: abs}, nil
 }
 
 // discoverConfig walks up from the working directory looking for
