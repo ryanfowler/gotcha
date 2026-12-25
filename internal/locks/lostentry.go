@@ -409,7 +409,7 @@ func (r *runner) isNew(v ssa.Value) bool {
 	case *ssa.Extract:
 		return x.Index == 0 && r.isNew(x.Tuple)
 	case *ssa.Call:
-		callee := x.Call.StaticCallee()
+		callee := staticCalleeOrigin(&x.Call)
 		if callee == nil {
 			return false
 		}
@@ -576,7 +576,7 @@ func lockPoint(fi *lockset.FuncInfo, instr ssa.Instruction) (lockset.Point, bool
 // usesMap reports whether call is a helper, such as s.has(key), that gets the object of
 // the map m and looks in a map with the same path.
 func usesMap(call *ssa.CallCommon, m engine.Location) bool {
-	fn := call.StaticCallee()
+	fn := staticCalleeOrigin(call)
 	if fn == nil || !slices.ContainsFunc(call.Args, func(arg ssa.Value) bool {
 		l, ok := variableOf(arg)
 		return ok && l.Root == m.Root
@@ -665,7 +665,7 @@ func (r *runner) laterChange(v ssa.Value, after ssa.Instruction, depth int, seen
 
 // callChanges reports whether call changes the object v, which is one of its arguments.
 func (r *runner) callChanges(call ssa.CallInstruction, v ssa.Value, depth int, seen map[ssa.Value]bool) bool {
-	callee := call.Common().StaticCallee()
+	callee := staticCalleeOrigin(call.Common())
 	if callee == nil {
 		return false
 	}

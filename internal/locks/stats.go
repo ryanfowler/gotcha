@@ -418,7 +418,7 @@ func (r *runner) spawnOrReleaseBetween(fn *ssa.Function, waitCall ssa.Instructio
 				if _, isBuiltin := x.Call.Value.(*ssa.Builtin); isBuiltin || lockset.IsLockOp(&x.Call) {
 					continue
 				}
-				callee := x.Call.StaticCallee()
+				callee := staticCalleeOrigin(&x.Call)
 				if callee == nil {
 					return true
 				}
@@ -512,6 +512,18 @@ type runner struct {
 }
 
 // schedule returns the runs of the package.
+// staticCalleeOrigin returns call's static callee unwrapped to its generic
+// origin function (if instantiated), matching the keys in FuncInfo maps.
+func staticCalleeOrigin(call *ssa.CallCommon) *ssa.Function {
+	callee := call.StaticCallee()
+	if callee != nil {
+		if orig := callee.Origin(); orig != nil {
+			return orig
+		}
+	}
+	return callee
+}
+
 func (r *runner) schedule() *schedule {
 	if r.sched == nil {
 		r.sched = newSchedule(r.locks.Funcs)
@@ -529,7 +541,7 @@ func (r *runner) run() *Result {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
 				if g, ok := instr.(*ssa.Go); ok {
-					if callee := g.Common().StaticCallee(); callee != nil {
+					if callee := staticCalleeOrigin(g.Common()); callee != nil {
 						r.spawned[callee] = true
 					}
 				}
@@ -539,7 +551,7 @@ func (r *runner) run() *Result {
 	for _, fi := range r.locks.Funcs {
 		r.funcInfo[fi.Fn] = fi
 		for _, site := range fi.Calls {
-			if callee := site.Instr.Common().StaticCallee(); callee != nil {
+			if callee := staticCalleeOrigin(site.Instr.Common()); callee != nil {
 				r.callers[callee] = append(r.callers[callee], site)
 			}
 		}
@@ -1684,7 +1696,7 @@ func (r *runner) isPoolPutReset(a *access) bool {
 	for _, fi := range r.locks.Funcs {
 		for _, site := range fi.Calls {
 			call, ok := site.Instr.(*ssa.Call)
-			if !ok || call.Call.StaticCallee() != fn {
+			if !ok || staticCalleeOrigin(&call.Call) != fn {
 				continue
 			}
 			callers++
@@ -1871,10 +1883,13 @@ func fnEscapesInPkg(funcs []*lockset.FuncInfo, fn *ssa.Function) bool {
 	for _, fi := range funcs {
 		for _, b := range fi.Fn.Blocks {
 			for _, instr := range b.Instrs {
-				if call, ok := instr.(*ssa.Call); ok && call.Call.StaticCallee() == fn {
+				if call, ok := instr.(*ssa.Call); ok && staticCalleeOrigin(&call.Call) == fn {
 					// Check that fn is not also passed as an argument.
 					for _, arg := range call.Call.Args {
 						if arg == fn {
+							return true
+						}
+						if afn, ok := arg.(*ssa.Function); ok && afn.Origin() == fn {
 							return true
 						}
 					}
@@ -1882,8 +1897,13 @@ func fnEscapesInPkg(funcs []*lockset.FuncInfo, fn *ssa.Function) bool {
 				}
 				ops = instr.Operands(ops[:0])
 				for _, op := range ops {
-					if op != nil && *op == fn {
-						return true
+					if op != nil {
+						if *op == fn {
+							return true
+						}
+						if afn, ok := (*op).(*ssa.Function); ok && afn.Origin() == fn {
+							return true
+						}
 					}
 				}
 			}
@@ -2006,7 +2026,7 @@ func (r *runner) calleeReleaseBefore(a *access, g guardID) (token.Pos, string) {
 		if unwrapSoleLocal(call.Call.Args[0]) != base {
 			continue
 		}
-		callee := call.Call.StaticCallee()
+		callee := staticCalleeOrigin(&call.Call)
 		if callee == nil || !r.calleeAcquiresAndReleases(callee, g.name) {
 			continue
 		}
@@ -2019,6 +2039,11 @@ func (r *runner) calleeReleaseBefore(a *access, g guardID) (token.Pos, string) {
 // that unconditionally acquires and releases lock field lockField on its
 // receiver on every normal return path, without returning with it held.
 func (r *runner) calleeAcquiresAndReleases(callee *ssa.Function, lockField string) bool {
+	if callee != nil {
+		if orig := callee.Origin(); orig != nil {
+			callee = orig
+		}
+	}
 	if callee == nil || callee.Signature.Recv() == nil || len(callee.Blocks) == 0 ||
 		callee.Pkg == nil || callee.Pkg.Pkg != r.pass.Pkg {
 		return false

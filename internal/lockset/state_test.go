@@ -88,6 +88,25 @@ func TestReleaseAndReacquire(t *testing.T) {
 	if got := st.status(key("mu")).netBits(); got != facts.EffectIdentity {
 		t.Errorf("net effect of lock and unlock = %04b, want identity", got)
 	}
+
+	// A balanced RLock/RUnlock (direct or conditional with defer) must clear
+	// local mode so a caller holding LockExclusive is not downgraded to Shared.
+	st = newState()
+	st.Apply(acquire("rw", facts.LockShared), false)
+	st.Apply(release("rw"), false)
+	if got := extend(st, "rw"); got != "p0.rw:X | " {
+		t.Errorf("after balanced RLock/RUnlock with exclusive entry: %q, want %q", got, "p0.rw:X | ")
+	}
+
+	d := new(ssa.Defer)
+	a, b := newState(), newState()
+	a.Apply(acquire("rw", facts.LockShared), false)
+	a.PushDefer(d, release("rw"))
+	j := Join(a, b)
+	j.RunDefers(nil)
+	if got := extend(j, "rw"); got != "p0.rw:X | " {
+		t.Errorf("after conditional RLock/defer RUnlock with exclusive entry: %q, want %q", got, "p0.rw:X | ")
+	}
 }
 
 func TestApplyMaybe(t *testing.T) {

@@ -149,7 +149,10 @@ func (s status) then(e status) status {
 	if out.frozen {
 		out.bits |= facts.MustIfHeld | facts.MayIfHeld
 	}
-	if e.bits&facts.MustIfFree != 0 {
+	if out.bits&facts.MayIfFree == 0 {
+		out.mode = facts.LockNone
+		out.mixed = false
+	} else if e.bits&facts.MustIfFree != 0 {
 		out.mode = e.mode // e always acquires the lock itself
 	} else {
 		out.mode = weakerMode(s.mode, e.mode)
@@ -422,6 +425,8 @@ func (s *State) settleConditional(e Effect) {
 		st, changed := s.locks[le.Lock]
 		if changed && le.Bits == facts.EffectRelease && st.bits&facts.MustIfFree == 0 {
 			st.bits &^= facts.MayIfFree
+			st.mode = facts.LockNone
+			st.mixed = false
 			s.set(le.Lock, st)
 		}
 	}

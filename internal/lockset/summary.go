@@ -552,6 +552,7 @@ func (a *pkgAnalysis) closureEntry(fn *ssa.Function) (entry Entry, ready bool) {
 		c := a.useContext(u, fn)
 		entry.Once = entry.Once && c.once
 		entry.Async = entry.Async || c.async || !c.known
+		entry.Unknown = entry.Unknown || c.unnamed
 		if !c.known {
 			entry.Unknown = true
 			c.locks = nil
@@ -896,13 +897,23 @@ func (a *pkgAnalysis) useContext(u use, target *ssa.Function) context {
 		if !ok {
 			return unknown // the wrapper holds a lock that has no name here
 		}
-		for _, ck := range keysInCallee(k, target, u.in, arg) {
+		names := keysInCallee(k, target, u.in, arg)
+		if len(names) == 0 {
+			c.unnamed = true
+			continue
+		}
+		for _, ck := range names {
 			if c.locks == nil {
 				c.locks = make(LockSet)
 			}
-			c.locks[ck] = t.Mode
+			prev := c.locks[ck]
+			if prev < t.Mode {
+				c.locks[ck] = t.Mode
+			}
 			delete(c.maybe, ck)
-			delete(c.mixed, ck)
+			if t.Mode >= facts.LockExclusive || prev >= facts.LockExclusive || prev == facts.LockNone {
+				delete(c.mixed, ck)
+			}
 		}
 	}
 	return c
@@ -1324,7 +1335,10 @@ func (a *pkgAnalysis) inTestFile(fn *ssa.Function) bool {
 
 // exportFacts attaches the final LockSummary to every declared function.
 func (a *pkgAnalysis) exportFacts(infos []*FuncInfo) {
-	mutated := mutatedUnderLock(infos, a.pass.Pkg)
+	var mutated map[string]map[string]bool
+	if a.hasLocks {
+		mutated = mutatedUnderLock(infos, a.pass.Pkg)
+	}
 	for _, fi := range infos {
 		obj, ok := fi.Fn.Object().(*types.Func)
 		if !ok || fi.Fn.Parent() != nil {

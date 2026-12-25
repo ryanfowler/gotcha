@@ -191,7 +191,7 @@ func traceReturnAlias(fi *FuncInfo, v ssa.Value, resultIdx int, pkg *types.Packa
 	// Prefer a lock that actually guards mutations of datum; suppress if ambiguous.
 	var matchedLocks, allLocks []string
 	for lk := range pt.Locks {
-		if lockHeldOnReturn(fi.Summary, lk) || lockRequiredOnEntry(fi.Summary, lk) {
+		if lockHeldOnReturn(fi.Summary, lk) || lockRequiredOnEntry(fi.Summary, lk) || fi.Entry.Locks[lk] != facts.LockNone {
 			continue
 		}
 		cls := lockClassName(fi.Fn, lk, pkg)
@@ -229,6 +229,21 @@ func traceReturnAlias(fi *FuncInfo, v ssa.Value, resultIdx int, pkg *types.Packa
 	}, true
 }
 
+func fieldDatumName(fa *ssa.FieldAddr) (string, bool) {
+	key, ok := engine.ResolveFieldKey(fa)
+	if !ok || key.PkgPath == "" {
+		return "", false
+	}
+	pkgName := ""
+	if fv, ok := engine.FieldVar(fa); ok && fv != nil && fv.Pkg() != nil {
+		pkgName = fv.Pkg().Name()
+	}
+	if pkgName == "" {
+		pkgName = filepath.Base(key.PkgPath)
+	}
+	return pkgName + "." + key.TypeName + "." + key.FieldName, true
+}
+
 func resolveFieldDatum(v ssa.Value) (datum string, paramIdx int, fieldPath string) {
 	load, ok := v.(*ssa.UnOp)
 	if !ok || load.Op != token.MUL {
@@ -238,15 +253,10 @@ func resolveFieldDatum(v ssa.Value) (datum string, paramIdx int, fieldPath strin
 	if !ok {
 		return "", -1, ""
 	}
-	key, ok := engine.ResolveFieldKey(fa)
+	datum, ok = fieldDatumName(fa)
 	if !ok {
 		return "", -1, ""
 	}
-	pkgName := filepath.Base(key.PkgPath)
-	if key.PkgPath == "" {
-		return "", -1, ""
-	}
-	datum = pkgName + "." + key.TypeName + "." + key.FieldName
 
 	// Walk back to the parameter root to record FieldPath and ParamIdx.
 	var parts []string
@@ -287,11 +297,7 @@ func fiWritesField(fn *ssa.Function, datum string) bool {
 			if !ok {
 				continue
 			}
-			key, ok := engine.ResolveFieldKey(fa)
-			if !ok || key.PkgPath == "" {
-				continue
-			}
-			if filepath.Base(key.PkgPath)+"."+key.TypeName+"."+key.FieldName == datum {
+			if got, ok := fieldDatumName(fa); ok && got == datum {
 				return true
 			}
 		}

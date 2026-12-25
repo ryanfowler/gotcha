@@ -134,7 +134,7 @@ func (r *runner) readsOnlyImmutable(addr ssa.Value, depth int) bool {
 				return false
 			}
 		case *ssa.Call:
-			callee := x.Call.StaticCallee()
+			callee := staticCalleeOrigin(&x.Call)
 			if callee == nil || len(callee.Blocks) == 0 || callee.Pkg == nil || callee.Pkg.Pkg != r.pass.Pkg || depth == maxMethodDepth {
 				return false
 			}

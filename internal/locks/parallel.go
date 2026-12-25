@@ -158,9 +158,16 @@ func startedArg(call *ssa.CallCommon) *ssa.Function {
 	}
 	switch f := call.Args[len(call.Args)-1].(type) {
 	case *ssa.Function:
+		if orig := f.Origin(); orig != nil {
+			return orig
+		}
 		return f
 	case *ssa.MakeClosure:
-		return f.Fn.(*ssa.Function)
+		fn := f.Fn.(*ssa.Function)
+		if orig := fn.Origin(); orig != nil {
+			return orig
+		}
+		return fn
 	}
 	return nil
 }

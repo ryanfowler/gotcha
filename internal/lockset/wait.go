@@ -79,19 +79,41 @@ func (w *WaitResult) instrWaits(instr ssa.Instruction) bool {
 		if callee == nil {
 			return !IsErrorInvoke(common)
 		}
+		if local := w.resolveLocal(callee); local != nil {
+			if wait, ok := w.mayWait[local]; ok {
+				return wait
+			}
+		}
 		if orig := callee.Origin(); orig != nil {
 			callee = orig
-		}
-		if callee.Package() == w.pkg && len(callee.Blocks) > 0 {
-			return w.mayWait[callee]
 		}
 		return w.foreignCallWaits(common, callee)
 	}
 	return false
 }
 
+// resolveLocal returns the analyzed package-local function corresponding to fn,
+// unwrapping generic instantiations and synthetic promoted/bound method wrappers.
+func (w *WaitResult) resolveLocal(fn *ssa.Function) *ssa.Function {
+	if fn == nil || w.pkg == nil {
+		return nil
+	}
+	if orig := fn.Origin(); orig != nil {
+		fn = orig
+	}
+	if fn.Package() == w.pkg && len(fn.Blocks) > 0 {
+		return fn
+	}
+	if obj, ok := fn.Object().(*types.Func); ok && obj != nil && obj.Pkg() == w.pkg.Pkg && w.pkg.Prog != nil {
+		if target := w.pkg.Prog.FuncValue(obj.Origin()); target != nil && target.Package() == w.pkg && len(target.Blocks) > 0 {
+			return target
+		}
+	}
+	return nil
+}
+
 func (w *WaitResult) foreignCallWaits(common *ssa.CallCommon, callee *ssa.Function) bool {
-	if isQuietCall(common, callee, w.mayWait) {
+	if w.isQuietCall(common, callee) {
 		return false
 	}
 	obj, ok := callee.Object().(*types.Func)
@@ -106,6 +128,11 @@ func runNoWait(pass *analysis.Pass) (any, error) {
 	res := &WaitResult{
 		pkg:     prog.SSA.Pkg,
 		mayWait: make(map[*ssa.Function]bool, len(prog.Funcs)),
+	}
+	for _, fn := range prog.Funcs {
+		if len(fn.Blocks) > 0 {
+			res.mayWait[fn] = false
+		}
 	}
 	// Import NoWait package facts only for foreign packages actually called
 	// from this package, avoiding pass.AllPackageFacts over all transitive deps.
@@ -239,7 +266,7 @@ func IsErrorInvoke(common *ssa.CallCommon) bool {
 // isQuietCall reports whether a static call to a standard library function
 // cannot wait for another goroutine, taking its arguments into account (e.g.
 // callbacks, iterators, and I/O interfaces can wait).
-func isQuietCall(common *ssa.CallCommon, callee *ssa.Function, localMayWait map[*ssa.Function]bool) bool {
+func (w *WaitResult) isQuietCall(common *ssa.CallCommon, callee *ssa.Function) bool {
 	obj, ok := callee.Object().(*types.Func)
 	if !ok || obj.Pkg() == nil {
 		return false
@@ -255,7 +282,7 @@ func isQuietCall(common *ssa.CallCommon, callee *ssa.Function, localMayWait map[
 		if i == 0 && callee.Signature.Recv() != nil {
 			continue
 		}
-		if argMayWait(arg, localMayWait) {
+		if w.argMayWait(arg) {
 			return false
 		}
 	}
@@ -266,7 +293,7 @@ func isQuietCall(common *ssa.CallCommon, callee *ssa.Function, localMayWait map[
 // call to wait: function values (including iter.Seq) that are not known local
 // wait-free functions, or non-error interfaces with methods (such as io.Reader,
 // io.Writer, fs.FS, sort.Interface).
-func argMayWait(arg ssa.Value, localMayWait map[*ssa.Function]bool) bool {
+func (w *WaitResult) argMayWait(arg ssa.Value) bool {
 	switch u := arg.Type().Underlying().(type) {
 	case *types.Signature:
 		var fn *ssa.Function
@@ -276,11 +303,8 @@ func argMayWait(arg ssa.Value, localMayWait map[*ssa.Function]bool) bool {
 		case *ssa.MakeClosure:
 			fn, _ = x.Fn.(*ssa.Function)
 		}
-		if fn != nil {
-			if orig := fn.Origin(); orig != nil {
-				fn = orig
-			}
-			if wait, local := localMayWait[fn]; local && len(fn.Blocks) > 0 {
+		if local := w.resolveLocal(fn); local != nil {
+			if wait, ok := w.mayWait[local]; ok {
 				return wait
 			}
 		}
