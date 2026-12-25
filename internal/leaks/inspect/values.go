@@ -219,10 +219,11 @@ func SetsField(fn *ssa.Function, field *ssa.FieldAddr, depth int) bool {
 	})
 }
 
-// StoredIn returns the values that the code writes directly to field.
-func StoredIn(field *ssa.FieldAddr) (values []ssa.Value) {
-	for _, ref := range *field.Referrers() {
-		if store, ok := ref.(*ssa.Store); ok && store.Addr == field {
+// StoredIn returns the values that the code writes directly to addr, which must be
+// the address of a local variable or a field.
+func StoredIn(addr ssa.Value) (values []ssa.Value) {
+	for _, ref := range *addr.Referrers() {
+		if store, ok := ref.(*ssa.Store); ok && store.Addr == addr {
 			values = append(values, store.Val)
 		}
 	}
@@ -552,12 +553,7 @@ func (c *Checker) InitialValue(variable *ssa.Global) ssa.Value {
 			}
 			return false
 		}
-		if c.Prog.SSA != nil && c.Prog.SSA.Pkg != nil {
-			if init := c.Prog.SSA.Pkg.Func("init"); init != nil {
-				engine.AnyInstr(init, visit)
-			}
-		}
-		for _, fn := range c.Prog.Funcs {
+		for _, fn := range c.FuncsAndInit() {
 			engine.AnyInstr(fn, visit)
 		}
 	}

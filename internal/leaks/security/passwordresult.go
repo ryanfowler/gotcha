@@ -150,7 +150,7 @@ func (p *passwordResults) readInto(person ssa.Value, password *types.Var) (read 
 	if read := readOfPassword(variable, password); read != nil {
 		return read, ""
 	}
-	for _, value := range storedInVariable(variable) {
+	for _, value := range inspect.StoredIn(variable) {
 		if read, at := p.readBy(value); read != nil {
 			return read, at
 		}
@@ -186,14 +186,4 @@ func resultCall(v ssa.Value) (call *ssa.Call, result int) {
 func isResultOf(v ssa.Value, call *ssa.Call) bool {
 	from, _ := resultCall(v)
 	return from == call
-}
-
-// storedInVariable returns the values that the code writes directly to variable.
-func storedInVariable(variable *ssa.Alloc) (values []ssa.Value) {
-	for _, ref := range *variable.Referrers() {
-		if store, ok := ref.(*ssa.Store); ok && store.Addr == variable {
-			values = append(values, store.Val)
-		}
-	}
-	return values
 }

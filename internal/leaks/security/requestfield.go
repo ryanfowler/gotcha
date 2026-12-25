@@ -63,19 +63,8 @@ func requestFieldOf(v ssa.Value) (field requestField, ok bool) {
 		return requestField{}, false
 	}
 	field.read = load
-	for _, ref := range *field.variable.Referrers() {
-		wrapped, ok := ref.(*ssa.MakeInterface)
-		if !ok {
-			continue
-		}
-		for _, ref := range *wrapped.Referrers() {
-			if fill, ok := ref.(*ssa.Call); ok && inspect.FillsFromRequest(fill) && engine.Dominates(fill, load) {
-				field.fill = fill
-				return field, true
-			}
-		}
-	}
-	return requestField{}, false
+	field.fill = filledBefore(field.variable, load)
+	return field, field.fill != nil
 }
 
 // takesAnyText reports whether the tag of a field lets the request select each text.

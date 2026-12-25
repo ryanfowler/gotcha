@@ -41,15 +41,13 @@ func CheckPredictableSecrets(c *inspect.Checker) {
 			sources = call
 		}
 	}
-	if c.Prog.SSA != nil && c.Prog.SSA.Pkg != nil {
-		if init := c.Prog.SSA.Pkg.Func("init"); init != nil {
-			engine.AnyInstr(init, func(instr ssa.Instruction) bool {
-				if call, ok := instr.(*ssa.Call); ok && inspect.CalleeName(call) != "" && !c.Skip(call.Pos()) {
-					record(init, call, inspect.CalleeName(call))
-				}
-				return false
-			})
-		}
+	if init := c.Prog.SSA.Pkg.Func("init"); init != nil {
+		engine.AnyInstr(init, func(instr ssa.Instruction) bool {
+			if call, ok := instr.(*ssa.Call); ok && inspect.CalleeName(call) != "" && !c.Skip(call.Pos()) {
+				record(init, call, inspect.CalleeName(call))
+			}
+			return false
+		})
 	}
 	c.EachNamedCall(record)
 	if seeds == nil && sources == nil {

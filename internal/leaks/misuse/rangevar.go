@@ -74,11 +74,11 @@ func checkRangeChange(c *inspect.Checker, fn *ssa.Function, loop *ast.RangeStmt,
 		case *ast.ForStmt, *ast.RangeStmt:
 			inner = append(inner, x)
 		case *ast.FuncLit:
-			captured = captured || mentions(c, x, v)
+			captured = captured || c.Mentions(x, v)
 		case *ast.LabeledStmt:
 			captured = true // a goto statement can go back to a read
 		case *ast.UnaryExpr:
-			captured = captured || x.Op == token.AND && mentions(c, x.X, v)
+			captured = captured || x.Op == token.AND && c.Mentions(x.X, v)
 		case *ast.BlockStmt:
 			addChanges(x.List)
 		case *ast.CaseClause:
@@ -135,7 +135,7 @@ func changes(c *inspect.Checker, stmt ast.Stmt, v types.Object) bool {
 //	cert = mask(cert) // sets cert.Secret
 func callsWithReference(c *inspect.Checker, e ast.Expr, v types.Object) bool {
 	call, ok := ast.Unparen(e).(*ast.CallExpr)
-	return ok && holdsReference(v.Type()) && mentions(c, call, v)
+	return ok && holdsReference(v.Type()) && c.Mentions(call, v)
 }
 
 // holdsReference reports whether a copy of a value of the type t can change data that the original value also has.
@@ -154,17 +154,6 @@ func holdsReference(t types.Type) bool {
 		return false
 	}
 	return true
-}
-
-// mentions reports whether n contains a use of v.
-func mentions(c *inspect.Checker, n ast.Node, v types.Object) bool {
-	found := false
-	ast.Inspect(n, func(n ast.Node) bool {
-		name, ok := n.(*ast.Ident)
-		found = found || ok && c.Pass.TypesInfo.Uses[name] == v
-		return !found
-	})
-	return found
 }
 
 // endsLoop reports whether stmt ends the loop or the function, so a value for the next iteration has no purpose.

@@ -136,6 +136,34 @@ func InModule(pass *analysis.Pass, pkg *types.Package) bool {
 		pkg.Path() == pass.Module.Path || strings.HasPrefix(pkg.Path(), pass.Module.Path+"/")
 }
 
+// InKnownModule reports whether pkg belongs to the module of the package of pass.
+// Unlike InModule, it returns false for other packages when the module is unknown.
+func InKnownModule(pass *analysis.Pass, pkg *types.Package) bool {
+	return pkg == pass.Pkg || pass.Module != nil && pass.Module.Path != "" && InModule(pass, pkg)
+}
+
+// FuncsAndInit returns all functions of the package plus its initializer, if any.
+func (c *Checker) FuncsAndInit() []*ssa.Function {
+	if c.Prog.SSA == nil {
+		return c.Prog.Funcs
+	}
+	if init := c.Prog.SSA.Pkg.Func("init"); init != nil {
+		return append(slices.Clip(c.Prog.Funcs), init)
+	}
+	return c.Prog.Funcs
+}
+
+// Mentions reports whether n contains a use of v.
+func (c *Checker) Mentions(n ast.Node, v types.Object) bool {
+	found := false
+	ast.Inspect(n, func(n ast.Node) bool {
+		name, ok := n.(*ast.Ident)
+		found = found || ok && c.Pass.TypesInfo.Uses[name] == v
+		return !found
+	})
+	return found
+}
+
 // UnreachableBlock reports whether b does not run in the usual flow of its function.
 func UnreachableBlock(b *ssa.BasicBlock) bool {
 	if b == nil {

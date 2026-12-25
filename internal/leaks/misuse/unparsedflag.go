@@ -25,13 +25,12 @@ var (
 //
 //	var port = *flag.Int("port", 8080, "the port") // the program parses the flags later
 func CheckUnparsedFlags(c *inspect.Checker) {
-	funcs := c.Prog.Funcs
-	if c.Pass.Pkg.Name() == "main" && c.Prog.SSA != nil && c.Prog.SSA.Pkg != nil {
+	if c.Pass.Pkg.Name() == "main" {
 		if init := c.Prog.SSA.Pkg.Func("init"); init != nil {
 			checkFlagReads(c, init)
 		}
 	}
-	for _, fn := range funcs {
+	for _, fn := range c.Prog.Funcs {
 		if !c.Skip(fn.Pos()) {
 			checkFlagReads(c, fn)
 		}

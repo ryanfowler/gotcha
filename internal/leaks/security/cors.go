@@ -57,11 +57,7 @@ func CheckWildcardCredentials(c *inspect.Checker) {
 // eachCORSCredentials calls visit for each setting that permits credentials, with all the settings of its function.
 func eachCORSCredentials(c *inspect.Checker, visit func(fn *ssa.Function, credentials corsSetting, settings []corsSetting)) {
 	// The initializer of the package sets the configurations in package variables.
-	funcs := c.Prog.Funcs
-	if init := c.Prog.SSA.Pkg.Func("init"); init != nil {
-		funcs = append(slices.Clone(funcs), init)
-	}
-	for _, fn := range funcs {
+	for _, fn := range c.FuncsAndInit() {
 		var settings []corsSetting
 		for _, b := range fn.Blocks {
 			if inspect.UnreachableBlock(b) {

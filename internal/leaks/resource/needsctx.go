@@ -136,12 +136,12 @@ func (n *contextNeeds) call(call *ssa.CallCommon) bool {
 		return false
 	}
 	if call.StaticCallee() != nil {
-		if n.inModule(callee.Pkg()) {
+		if inspect.InKnownModule(n.pass, callee.Pkg()) {
 			return n.needs(callee)
 		}
 	} else if methods := n.implementations(callee); len(methods) > 0 {
 		return n.needs(callee) || slices.ContainsFunc(methods, n.needs)
-	} else if n.inModule(callee.Pkg()) {
+	} else if inspect.InKnownModule(n.pass, callee.Pkg()) {
 		return n.needs(callee) || !n.ignores(callee) && changesData.Matches(callee.Name())
 	}
 	if n.ignores(callee) {
@@ -246,7 +246,7 @@ func (n *contextNeeds) concreteTypes() []concreteType {
 	}
 	n.types = []concreteType{}
 	for _, pkg := range append([]*types.Package{n.pass.Pkg}, n.pass.Pkg.Imports()...) {
-		if !n.inModule(pkg) {
+		if !inspect.InKnownModule(n.pass, pkg) {
 			continue
 		}
 		scope := pkg.Scope()
@@ -274,12 +274,6 @@ func canHaveMethods(t types.Type) bool {
 		}
 	}
 	return false
-}
-
-// inModule reports whether pkg is in the module of the package that the pass analyzes.
-func (n *contextNeeds) inModule(pkg *types.Package) bool {
-	module := n.pass.Module
-	return pkg == n.pass.Pkg || module != nil && module.Path != "" && (pkg.Path() == module.Path || strings.HasPrefix(pkg.Path(), module.Path+"/"))
 }
 
 // givesContext reports whether fn gives its context to a call that needs it. A function that only

@@ -112,14 +112,8 @@ func neverMade(m ssa.Value, made map[*types.Var]bool) (name string, declared tok
 // be nil.
 func assignedFields(c *inspect.Checker) map[*types.Var]bool {
 	assigned := map[*types.Var]bool{}
-	funcs := c.Prog.Funcs
-	if len(funcs) > 0 && funcs[0].Pkg != nil {
-		if init := funcs[0].Pkg.Func("init"); init != nil {
-			funcs = append(funcs[:len(funcs):len(funcs)], init) // sets the package variables
-		}
-	}
 	var operands []*ssa.Value
-	for _, fn := range funcs {
+	for _, fn := range c.FuncsAndInit() {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
 				if addr, ok := instr.(*ssa.FieldAddr); ok {

@@ -22,7 +22,7 @@ func ParseSQL(text string) (statement SQLStatement, ok bool) {
 	}
 	for i := 0; i < len(text); {
 		afterName := i > 0 && (text[i-1] == ':' || IsWordByte(text[i-1]))
-		token, size := NextSQLToken(text[i:], afterName)
+		token, size := nextSQLToken(text[i:], afterName)
 		if size == 0 {
 			return nil, false
 		}
@@ -37,9 +37,9 @@ func ParseSQL(text string) (statement SQLStatement, ok bool) {
 	return statement, len(statement) > 1 && !slices.Contains(statement, ";")
 }
 
-// NextSQLToken returns the first token of text and its length in text. The token is empty for a space or a comment, and
+// nextSQLToken returns the first token of text and its length in text. The token is empty for a space or a comment, and
 // the length is 0 for a part that is not known. afterName is true if a name or a colon is directly before text.
-func NextSQLToken(text string, afterName bool) (token string, size int) {
+func nextSQLToken(text string, afterName bool) (token string, size int) {
 	word := FirstWord(text[1:]) // directly after the first character
 	switch ch := text[0]; {
 	case IsWordByte(ch):

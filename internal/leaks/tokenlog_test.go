@@ -52,6 +52,15 @@ func GoodFailure(token *jwt.Token, key []byte) (string, error) {
 	return text, err
 }
 
+func GoodNegatedFailure(token *jwt.Token, key []byte) (string, error) {
+	text, err := token.SignedString(key)
+	bad := !(err == nil)
+	if bad {
+		log.Println(text, err)
+	}
+	return text, err
+}
+
 func GoodFile(token *jwt.Token, key []byte) {
 	text, _ := token.SignedString(key)
 	if len(text) == 0 {

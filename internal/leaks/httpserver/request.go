@@ -88,8 +88,8 @@ func givesWait(fn *ssa.Function, start *ssa.Go) bool {
 		}
 		for i := range ret.Results {
 			closure, ok := engine.ReturnedValue(ret, i).(*ssa.MakeClosure)
-			if ok && shares(closure) && slices.ContainsFunc(closure.Fn.(*ssa.Function).Blocks, func(b *ssa.BasicBlock) bool {
-				return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool { return inspect.WaitsHere(instr, 0) })
+			if ok && shares(closure) && engine.AnyInstr(closure.Fn.(*ssa.Function), func(instr ssa.Instruction) bool {
+				return inspect.WaitsHere(instr, 0)
 			}) {
 				return true
 			}
