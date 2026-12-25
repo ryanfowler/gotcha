@@ -777,3 +777,49 @@ func RaceWriteAfterClose() int {
 		Rules: map[string]bool{report.RuleGoroutineRace: true},
 	})), "closurealias")
 }
+
+// TestSliceLiteralCallbackMutation checks that overwriting an element of a
+// slice literal or passing the slice to a helper prevents resolving stale
+// initial callbacks.
+func TestSliceLiteralCallbackMutation(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"slicemut/slicemut.go": `package slicemut
+
+type W struct{ x int }
+
+func fill(fns []func()) {
+	fns[0] = func() {}
+}
+
+func OverwrittenElement() {
+	w := &W{}
+	fns := []func(){func() { w.x = 1 }}
+	fns[0] = func() {}
+	go fns[0]()
+	w.x = 2
+}
+
+func HelperOverwritesElement() {
+	w := &W{}
+	fns := []func(){func() { w.x = 1 }}
+	fill(fns)
+	go fns[0]()
+	w.x = 2
+}
+
+func UnmodifiedElementRace() {
+	w := &W{}
+	fns := []func(){func() { w.x = 1 }}
+	go fns[0]()
+	w.x = 2 // want "w.x is written here and written"
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analyzertest.Run(t, dir, diagOnly(races.NewAnalyzer(races.Config{
+		Rules: map[string]bool{report.RuleGoroutineRace: true},
+	})), "slicemut")
+}

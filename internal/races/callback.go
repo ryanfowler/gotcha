@@ -253,7 +253,11 @@ func (c *checker) resolveSliceLiteralCallbacksSeen(v ssa.Value, ctx context, sta
 	}
 	for _, ref := range *arr.Referrers() {
 		switch r := ref.(type) {
-		case *ssa.Slice, *ssa.DebugRef:
+		case *ssa.DebugRef:
+		case *ssa.Slice:
+			if !c.sliceReadOnly(r) {
+				return nil, false
+			}
 		case *ssa.IndexAddr:
 			if r.Referrers() == nil {
 				continue
@@ -276,6 +280,100 @@ func (c *checker) resolveSliceLiteralCallbacksSeen(v ssa.Value, ctx context, sta
 		}
 	}
 	return out, len(out) > 0
+}
+
+// sliceReadOnly reports whether every use of the slice value v (and any
+// re-slices, local copies, or closure captures of it) only reads elements
+// or inspects len/cap without modifying elements or escaping.
+func (c *checker) sliceReadOnly(v ssa.Value) bool {
+	seen := make(map[ssa.Value]bool)
+	var addrReadOnly func(addr ssa.Value) bool
+	addrReadOnly = func(addr ssa.Value) bool {
+		if seen[addr] {
+			return true
+		}
+		seen[addr] = true
+		if addr.Referrers() == nil {
+			return false
+		}
+		for _, ref := range *addr.Referrers() {
+			switch r := ref.(type) {
+			case *ssa.DebugRef:
+			case *ssa.UnOp:
+				if !isLoad(r) {
+					return false
+				}
+			case *ssa.FieldAddr:
+				if !addrReadOnly(r) {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	var visit func(cur ssa.Value) bool
+	visit = func(cur ssa.Value) bool {
+		if seen[cur] {
+			return true
+		}
+		seen[cur] = true
+		if cur.Referrers() == nil {
+			return false
+		}
+		for _, ref := range *cur.Referrers() {
+			switch r := ref.(type) {
+			case *ssa.DebugRef, *ssa.BinOp:
+			case *ssa.Slice:
+				if r.X != cur || !visit(r) {
+					return false
+				}
+			case *ssa.ChangeType:
+				if !visit(r) {
+					return false
+				}
+			case *ssa.UnOp:
+				if !isLoad(r) || !visit(r) {
+					return false
+				}
+			case *ssa.IndexAddr:
+				if r.X != cur || !addrReadOnly(r) {
+					return false
+				}
+			case *ssa.Store:
+				if r.Addr == cur {
+					continue
+				}
+				if val, sole := soleValueOf(r.Addr); sole && val == cur {
+					if !visit(r.Addr) {
+						return false
+					}
+					continue
+				}
+				return false
+			case *ssa.MakeClosure:
+				fn, ok := r.Fn.(*ssa.Function)
+				if !ok || !c.isLocal(fn) {
+					return false
+				}
+				for i, b := range r.Bindings {
+					if b == cur && (i >= len(fn.FreeVars) || !visit(fn.FreeVars[i])) {
+						return false
+					}
+				}
+			case ssa.CallInstruction:
+				if b, ok := r.Common().Value.(*ssa.Builtin); ok && (b.Name() == "len" || b.Name() == "cap") {
+					continue
+				}
+				return false
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	return visit(v)
 }
 
 // soleStructStore returns the unique whole-struct store value to a local
