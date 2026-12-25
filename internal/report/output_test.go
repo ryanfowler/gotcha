@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -164,18 +165,22 @@ func TestLoadBaselineErrors(t *testing.T) {
 // name. After a change to the format, validate the new log with the
 // schema before you update the golden file.
 func TestSARIFGolden(t *testing.T) {
-	const root = "/src/app"
+	parent := t.TempDir()
+	root := filepath.Join(parent, "app")
 	var buf bytes.Buffer
-	if err := NewReport(Prepare(sample(root)), nil, root).WriteSARIF(&buf, "1.2.3", root); err != nil {
+	findings := append(sample(root), fixable(t, root))
+	if err := NewReport(Prepare(findings), nil, root).WriteSARIF(&buf, "1.2.3", root); err != nil {
 		t.Fatal(err)
 	}
 	var log map[string]any
-	if err := json.Unmarshal(buf.Bytes(), &log); err != nil {
+	if err := json.Unmarshal(bytes.ReplaceAll(buf.Bytes(), []byte(fileURI(parent)), []byte("file:///src")), &log); err != nil {
 		t.Fatal(err)
 	}
-	// One rule shows the format. The text of the others can change.
+	// One rule, and one that is opt-in and about security, show the format. The text of the
+	// others can change.
 	driver := log["runs"].([]any)[0].(map[string]any)["tool"].(map[string]any)["driver"].(map[string]any)
-	driver["rules"] = driver["rules"].([]any)[:1]
+	rules := driver["rules"].([]any)
+	driver["rules"] = []any{rules[0], rules[ruleIndex(RuleRequestInRedirect)]}
 	got, err := json.MarshalIndent(log, "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -184,8 +189,83 @@ func TestSARIFGolden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if *update {
+		if err := os.WriteFile(filepath.Join("testdata", "golden.sarif"), append(got, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
 	if !bytes.Equal(got, bytes.TrimSpace(want)) {
 		t.Errorf("the log is not equal to the golden file; got:\n%s", got)
+	}
+}
+
+// fixable writes the file count.go below root, and returns a finding with a fix
+// of two edits in it. The second edit is after characters that are not ASCII.
+func fixable(t *testing.T, root string) Finding {
+	t.Helper()
+	const src = "package count\n\nfunc Get() int64 {\n\t/* é\U0001F600 */ return n\n}\n"
+	file := filepath.Join(root, "count", "count.go")
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	n, imports := strings.Index(src, "n\n}"), strings.Index(src, "\nfunc")
+	return Finding{
+		Rule: RuleMixedAtomic, Severity: SeverityWarning, Message: "n is read without sync/atomic",
+		File: file, Line: 4, Column: 22, Package: "example.com/app/count", Symbol: "Get",
+		Fixes: []SuggestedFix{{Message: "Use atomic.LoadInt64", Edits: []TextEdit{
+			{File: file, Start: n, End: n + 1, NewText: "atomic.LoadInt64(&n)"},
+			{File: file, Start: imports, End: imports, NewText: "\nimport \"sync/atomic\"\n"},
+		}}},
+	}
+}
+
+// TestSARIFFixes checks that the log has only complete fixes.
+func TestSARIFFixes(t *testing.T) {
+	root := t.TempDir()
+	good := fixable(t, root)
+	missing, outside := good, good
+	missing.Fixes = []SuggestedFix{{Message: "x", Edits: append(slices.Clone(good.Fixes[0].Edits), TextEdit{File: filepath.Join(root, "none.go")})}}
+	outside.Fixes = []SuggestedFix{{Message: "x", Edits: []TextEdit{{File: good.File, Start: 1, End: 1 << 20}}}}
+	var buf bytes.Buffer
+	if err := NewReport([]Finding{good, missing, outside}, nil, root).WriteSARIF(&buf, "1", root); err != nil {
+		t.Fatal(err)
+	}
+	var log sarifLog
+	if err := json.Unmarshal(buf.Bytes(), &log); err != nil {
+		t.Fatal(err)
+	}
+	results := log.Runs[0].Results
+	if len(results[1].Fixes) != 0 || len(results[2].Fixes) != 0 {
+		t.Errorf("the log has a fix without its source: %+v, %+v", results[1].Fixes, results[2].Fixes)
+	}
+	if len(results[0].Fixes) != 1 || len(results[0].Fixes[0].ArtifactChanges) != 1 {
+		t.Fatalf("want one fix of one file, got %+v", results[0].Fixes)
+	}
+	var got []sarifRegion
+	for _, r := range results[0].Fixes[0].ArtifactChanges[0].Replacements {
+		got = append(got, r.DeletedRegion)
+	}
+	// The emoji has 2 units.
+	if want := []sarifRegion{{2, 1, 2, 1}, {4, 19, 4, 20}}; !slices.Equal(got, want) {
+		t.Errorf("regions = %+v, want %+v", got, want)
+	}
+}
+
+// TestSARIFRules checks what GitHub code scanning reads from the rules.
+func TestSARIFRules(t *testing.T) {
+	for _, rule := range Rules {
+		config, properties := sarifConfigOf(rule), sarifPropertiesOf(rule)
+		if off := config.Enabled != nil && !*config.Enabled; off != (rule.Selection == OnRequest) {
+			t.Errorf("%s: a default run omits the rule: %t", rule.ID, off)
+		}
+		security := rule.Module == ModuleSecurity
+		if slices.Contains(properties.Tags, "security") != security || (properties.SecuritySeverity != "") != security {
+			t.Errorf("%s of the module %s has the properties %+v", rule.ID, rule.Module, properties)
+		}
 	}
 }
 

@@ -9,6 +9,8 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
 // Confidence levels of a finding.
@@ -41,7 +43,7 @@ var Consequences = []string{ConsequenceCrash, ConsequenceDeadlock, ConsequenceCo
 
 // Exposures tell which code of the package leads to a defect.
 const (
-	ExposureRequest    = "request-handler" // an HTTP handler
+	ExposureRequest    = "request-handler" // a handler of HTTP or gRPC requests
 	ExposureBackground = "background"      // a goroutine
 	ExposureStartup    = "startup"         // an init function
 	ExposureCommand    = "command"         // the main function
@@ -306,7 +308,7 @@ func (g *codeGraph) entry(n ast.Node) string {
 			return ExposureStartup
 		}
 	}
-	if g.isHandler(typ) {
+	if decl, ok := n.(*ast.FuncDecl); g.isHandler(typ) || ok && g.isRPC(decl) {
 		return ExposureRequest
 	}
 	if g.async[n] {
@@ -315,8 +317,24 @@ func (g *codeGraph) entry(n ast.Node) string {
 	return ""
 }
 
-// isHandler reports whether a function has the parameters of an
-// http.HandlerFunc.
+// requestTypes are the types that a server makes only for a request. A function with such a
+// parameter runs in a request.
+var requestTypes = []string{
+	"*github.com/gin-gonic/gin.Context",
+	"github.com/labstack/echo.Context",
+	"github.com/labstack/echo/v4.Context",
+	"*github.com/labstack/echo/v5.Context",
+	"*github.com/gofiber/fiber.Ctx",
+	"*github.com/gofiber/fiber/v2.Ctx",
+	"github.com/gofiber/fiber/v3.Ctx",
+	"*github.com/valyala/fasthttp.RequestCtx",
+	// The interceptors of gRPC.
+	"*google.golang.org/grpc.UnaryServerInfo",
+	"*google.golang.org/grpc.StreamServerInfo",
+}
+
+// isHandler reports whether a function has the parameters of an http.HandlerFunc, or a
+// parameter with one of the requestTypes.
 func (g *codeGraph) isHandler(typ *ast.FuncType) bool {
 	var params []types.Type
 	for _, field := range typ.Params.List {
@@ -324,6 +342,36 @@ func (g *codeGraph) isHandler(typ *ast.FuncType) bool {
 			params = append(params, g.pass.TypesInfo.TypeOf(field.Type))
 		}
 	}
-	return len(params) == 2 && params[0] != nil && params[1] != nil &&
-		types.TypeString(params[0], nil) == "net/http.ResponseWriter" && types.TypeString(params[1], nil) == "*net/http.Request"
+	if len(params) == 2 && engine.TypeIs(params[0], "net/http.ResponseWriter") && engine.TypeIs(params[1], "*net/http.Request") {
+		return true
+	}
+	return slices.ContainsFunc(params, func(t types.Type) bool {
+		return slices.ContainsFunc(requestTypes, func(name string) bool { return engine.TypeIs(t, name) })
+	})
+}
+
+// isRPC reports whether a method implements a call of a gRPC service. The parameters do not
+// tell this, because many other methods have a context and a pointer. But the type of a server
+// embeds a generated type, such as pb.UnimplementedStoreServer, that has the same method.
+func (g *codeGraph) isRPC(decl *ast.FuncDecl) bool {
+	method, ok := g.pass.TypesInfo.Defs[decl.Name].(*types.Func)
+	if !ok || !method.Exported() || method.Signature().Recv() == nil {
+		return false
+	}
+	t := method.Signature().Recv().Type()
+	if ptr, ok := t.(*types.Pointer); ok {
+		t = ptr.Elem()
+	}
+	st, ok := t.Underlying().(*types.Struct)
+	if !ok {
+		return false
+	}
+	for f := range st.Fields() {
+		if f.Embedded() && strings.HasPrefix(f.Name(), "Unimplemented") && strings.HasSuffix(f.Name(), "Server") {
+			if m, _, _ := types.LookupFieldOrMethod(f.Type(), true, method.Pkg(), method.Name()); m != nil {
+				return true
+			}
+		}
+	}
+	return false
 }

@@ -89,6 +89,18 @@ goroutine race analysis before report filters and field guard inference
 when the locks module runs. It requires the `goroutine-race` rule. A line with no recorded
 decision can still race.
 
+### See why gotcha reports nothing at a line
+
+`gotcha -explain=file:line` shows the same goroutine race decisions, and also the
+decisions of the `locks` module and of the rule `resource-leak`:
+
+```sh
+gotcha -explain=store.go:42 ./...
+```
+
+The trace goes to standard error, and the run does not use the disk cache. You cannot
+combine `-explain` with `-explain-race` or with `-serve`.
+
 ### Exit status
 
 | Status | Meaning |
@@ -233,13 +245,13 @@ packages.
 | `target-without-pointer` | `leaks` | A variable without `&` in a call that writes to it, as in `rows.Scan(id, &name)`, `c.ShouldBindJSON(user)`, `db.First(user, id)`, or `result.Decode(user)`. The call always fails. Use `&user` |
 | `reply-after-bind` | `leaks` | A handler of gin that calls `c.JSON(422, ...)` after `c.BindJSON` failed. BindJSON already sent the status 400, so the client does not get 422 |
 | `middleware-without-abort` | `leaks` | A middleware of gin that refuses a request with `c.JSON(401, ...)` and returns without `c.Abort()`. The next handlers still run, so the request gets past the check |
-| `wildcard-credentials` (opt-in) | `leaks` | A CORS configuration that allows each origin and also credentials, such as `AllowAllOrigins: true` with `AllowCredentials: true`. A browser refuses the answer to a request with cookies |
 | `early-env-read` | `leaks` | A package variable that reads the environment, such as `var key = os.Getenv("JWT_SECRET")`, although `main` calls `godotenv.Load` or `viper.ReadInConfig` later. The variable is then empty, or has its default value |
 | `wrong-token-key` | `leaks` | A key for a JWT with a type that the signing method refuses, such as `jwt.NewWithClaims(jwt.SigningMethodES256, claims).SignedString([]byte(secret))`. The call always fails |
 | `ignored-zero-field` | `leaks` | An update or a condition of gorm with a struct that has a zero value, as in `db.Model(&u).Updates(User{Active: false})` or `db.Where(&Job{Done: false}).Find(&jobs)`. gorm ignores the fields that are `false`, `0`, empty, or `nil`, so the update does not change the field, and the query also finds the jobs that are done |
 | `count-after-offset` | `leaks` | A count of gorm that keeps the offset of the page, as in `db.Offset(offset).Limit(10).Find(&users).Count(&total)`, or `q.Offset(offset).Find(&users)` and then `q.Count(&total)`. The total is correct on the first page. On each other page, it is 0 in gorm v2, and the count gives an error in gorm v1. Call `Count` first |
 | `outside-transaction` | `leaks` | A write through the database while a transaction of the same database is open. The write stays after a rollback, and it can wait forever for a lock or a connection. The rule knows `database/sql`, sqlx, pgx, and gorm |
 | `defer-in-loop` | `leaks` | A `defer` statement inside an unbounded loop (`for {}`, `for range ch`, `for rows.Next()`, `for sc.Scan()`, or `for ctx.Err() == nil`) that accumulates deferred calls |
+| `wildcard-credentials` (opt-in) | `security` | A CORS configuration that allows each origin and also credentials, such as `AllowAllOrigins: true` with `AllowCredentials: true`. A browser refuses the answer to a request with cookies |
 | `request-in-sql` | `security` | A text of a request that becomes a part of an SQL statement, as in `db.First(&user, c.Param("id"))` or `db.Query("SELECT * FROM users WHERE name = '" + r.FormValue("name") + "'")`. gorm uses a condition that is not a number as SQL, so the path `/users/1 OR 1=1` finds each user. The rule also knows the fields of a struct that a request fills, as in `c.ShouldBindJSON(&body)`, and the functions that put a parameter into a statement, as in `store.Find(c.Param("id"))`. Use `db.First(&user, "id = ?", id)` |
 | `request-in-path` | `security` | A text of a request that becomes a part of the path of a file, as in `os.Open(filepath.Join(dir, r.FormValue("name")))`. With the text `../../etc/passwd`, a client leaves the folder. The rule also knows the fields of a struct that a request fills, and the functions that put a parameter into a path. Use `os.Root`, or examine the text with `filepath.IsLocal` |
 | `request-in-command` | `security` | A text of a request inside a command for a shell, as in `exec.Command("sh", "-c", "ping -c 1 "+r.FormValue("host"))`. With the text `; rm -rf ~`, a client can run a different command. The rule is silent if the code possibly examines the text, and if the client selects the program on purpose, as in a web shell. It also knows the functions that give a parameter to a shell. Start the program without a shell, and give the text as an argument |
@@ -407,6 +419,10 @@ gotcha -enable=security ./...
 gotcha -disable=atomic-align-32 ./...
 
 # Run all the modules and one opt-in rule.
+gotcha -enable=locks,races,unsafe,leaks,security,shadowed-error ./...
+
+# Run all the modules, and report all the findings of mixed-atomic-access, also those
+# that the whole program does not support.
 gotcha -enable=locks,races,unsafe,leaks,security,mixed-atomic-access ./...
 
 # Run every rule, with the opt-in rules.
@@ -460,9 +476,10 @@ a parent directory (stopping at the Git repository root if inside a repository).
 Command-line flags override the corresponding fields from the file; note that
 `-enable` does not clear a `disable` list from `.gotcha.json` (pass `-disable=""`
 to clear it). Pass `-config=path` to use another file, or `-config=""` to
-disable config loading. `gotcha -serve` applies analysis options from
-`.gotcha.json` (ignoring `baseline`, `format`, `confidence`, and the entire config
-when `-from-json` is set).
+disable config loading. `gotcha -serve` applies the analysis options and `color` from
+`.gotcha.json`, and ignores `baseline`, `format`, and `confidence`. With `-from-json`,
+no analysis runs. gotcha then ignores the config file, and rejects package patterns and
+all flags other than `-port` and `-color`.
 
 ```json
 {
@@ -474,12 +491,18 @@ when `-from-json` is set).
   "confidence": "likely",
   "jobs": 4,
   "baseline": "gotcha-baseline.json",
-  "format": "text"
+  "format": "text",
+  "color": "auto",
+  "cache": true,
+  "cache_dir": ".gotcha-cache"
 }
 ```
 
-A relative `baseline` path is resolved against the directory containing the
-config file. `jobs` (or the `-jobs` command-line flag, which overrides the
+A relative `baseline` or `cache_dir` path is resolved against the directory containing
+the config file. `cache_dir` turns the cache on, unless `cache` is `false`. The value
+`off` turns the cache off. The flags and the environment variable `GOTCHA_CACHE` have
+priority over `cache` and `cache_dir`. `color` has the values of the flag `-color`:
+`auto`, `always`, or `never`. `jobs` (or the `-jobs` command-line flag, which overrides the
 config file) caps the number of packages analyzed concurrently; it must be 1 or
 more and defaults to `GOMAXPROCS`.
 
@@ -499,7 +522,10 @@ gotcha -diff-base=origin/main ./...
 gotcha -changed-files=pkg/a.go,pkg/b.go ./...
 ```
 
-`-diff-base` runs `git` in the working directory. Note that an edit in a
+`-diff-base` runs `git` in the working directory. If `git` finds no merge base, for
+example in a shallow clone, gotcha gives a warning and compares the files with the
+revision itself. The report can then include files that changed only on the other
+branch. Note that an edit in a
 changed file can introduce a finding reported in an unchanged file, which this
 filter omits. `-write-baseline` still records all findings regardless of the
 filter, while `-export-ui-data` and `-format=sarif` contain only the filtered
@@ -528,8 +554,9 @@ need manual review for atomicity, and `-fix` cannot be combined with
 
 ### Incremental analysis cache
 
-The on-disk cache is disabled by default. Pass `-cache`, `-cache-dir=path`, or
-set `GOTCHA_CACHE` (`on`, `1`, or a directory path) to cache per-package
+The on-disk cache is disabled by default. Pass `-cache`, `-cache-dir=path`,
+set `GOTCHA_CACHE` (`on`, `1`, or a directory path), or set `cache` or `cache_dir`
+in the [configuration file](#configuration-file) to cache per-package
 results on disk keyed by the `gotcha` binary hash, the effective Go toolchain
 and target environment (`go env`), `go.mod` version, analysis configuration,
 and transitive package source hashes. Subsequent runs skip re-analyzing
@@ -558,7 +585,7 @@ to a file.
 | `pretty` | For a person. It shows the source lines of each evidence step, how to correct the code, and a summary. This format can change between versions. |
 | `text` | For editors and scripts. It has one line for each finding, in the form of a compiler message, and one indented line for each evidence step. |
 | `json` | The findings and a summary as JSON. |
-| `sarif` | SARIF 2.1.0, for code hosts. |
+| `sarif` | SARIF 2.1.0, for code hosts. It contains the suggested fixes. GitHub shows the findings of the module `security` as security alerts. |
 
 The `pretty` format looks like this:
 
@@ -616,7 +643,8 @@ The output fits the width of the terminal. If the findings are of more than one
 rule, the summary has a severity and count table with proportional bars.
 
 `gotcha explain` lists the rules. `gotcha explain <rule>` describes one rule,
-how to turn it on or off, and how to ignore one finding.
+how to turn it on or off, and how to ignore one finding. This command accepts the
+flags `-color` and `-h`. Put them before the rule.
 
 In the `json` format, a finding has the short `title` that the `pretty` format
 shows. An evidence step can have a `kind`: `conflict` for an operation that is

@@ -205,7 +205,8 @@ type RuleInfo struct {
 	Module    string
 	Severity  string
 	Selection Selection
-	// Summary is the title of the defect. It has no period at the end.
+	// Summary is the title of the defect. It starts with a capital letter or a digit, and has
+	// no period at the end.
 	Summary string
 	// Finds describes for the documentation which code the rule reports. It is
 	// Markdown in one line, and can have an example.
@@ -248,9 +249,21 @@ func LookupRule(id string) (RuleInfo, bool) {
 	return RuleInfo{}, false
 }
 
+// ruleIndexes maps the identifier of each rule to its index in Rules.
+var ruleIndexes = func() map[string]int {
+	indexes := make(map[string]int, len(Rules))
+	for i, r := range Rules {
+		indexes[r.ID] = i
+	}
+	return indexes
+}()
+
 // ruleIndex returns the index of a rule in Rules, or -1.
 func ruleIndex(id string) int {
-	return slices.IndexFunc(Rules, func(r RuleInfo) bool { return r.ID == id })
+	if i, ok := ruleIndexes[id]; ok {
+		return i
+	}
+	return -1
 }
 
 // RulesOf returns the rules of a module.
@@ -258,11 +271,11 @@ func RulesOf(module string) []RuleInfo {
 	return slices.DeleteFunc(slices.Clone(Rules), func(r RuleInfo) bool { return r.Module != module })
 }
 
-// OptInRules returns the identifiers of the rules that run only on request.
-func OptInRules() []string {
+// RulesWith returns the identifiers of the rules that have the given selection.
+func RulesWith(selection Selection) []string {
 	var out []string
 	for _, r := range Rules {
-		if r.Selection == OnRequest {
+		if r.Selection == selection {
 			out = append(out, r.ID)
 		}
 	}
@@ -358,7 +371,7 @@ var Rules = []RuleInfo{
 		ID:          RuleUintptrSafepoint,
 		Module:      ModuleUnsafe,
 		Severity:    SeverityError,
-		Summary:     "uintptr derived from a Go pointer is live across a GC safepoint",
+		Summary:     "A uintptr from a Go pointer that is live across a GC safepoint",
 		Finds:       "A `uintptr` from a Go pointer that is live across a garbage collector safepoint",
 		Cause:       "The garbage collector does not treat a uintptr as a reference.",
 		Fix:         "Convert to uintptr and back to unsafe.Pointer in one expression, or use unsafe.Add.",
@@ -369,7 +382,7 @@ var Rules = []RuleInfo{
 		ID:          RuleUnsafeAlign,
 		Module:      ModuleUnsafe,
 		Severity:    SeverityWarning,
-		Summary:     "unsafe.Pointer cast that accesses memory after an object, or misaligns a pointer",
+		Summary:     "Cast of an unsafe.Pointer that accesses memory after an object, or misaligns a pointer",
 		Finds:       `A pointer cast that accesses memory after an object, or misaligns a pointer`,
 		Cause:       "The object is too small, or not aligned, for the target type.",
 		Fix:         "Make the object with the target type, or use encoding/binary to read and write its bytes.",
@@ -672,7 +685,7 @@ var Rules = []RuleInfo{
 		ID:          RuleCondWaitUnlocked,
 		Module:      ModuleLocks,
 		Severity:    SeverityError,
-		Summary:     "sync.Cond.Wait called without holding its associated mutex in the required mode",
+		Summary:     "Call of sync.Cond.Wait without its associated mutex in the required mode",
 		Finds:       "`sync.Cond.Wait` called without holding its associated mutex",
 		Cause:       "sync.Cond.Wait atomically unlocks c.L when called and causes a fatal runtime error if c.L is not held (or is held with RLock instead of Lock).",
 		Fix:         "Acquire c.L before calling Wait.",
@@ -683,7 +696,7 @@ var Rules = []RuleInfo{
 		ID:          RuleWGAddInGoroutine,
 		Module:      ModuleRaces,
 		Severity:    SeverityError,
-		Summary:     "sync.WaitGroup.Add called inside a goroutine that Wait may outrun",
+		Summary:     "Call of sync.WaitGroup.Add inside a goroutine that Wait may outrun",
 		Finds:       "A `sync.WaitGroup.Add` called inside a goroutine that `Wait` can outrun",
 		Fix:         "Call wg.Add before the go statement (or use wg.Go) so that wg.Wait cannot return before the goroutine calls wg.Add.",
 		Consequence: ConsequenceWrong,
@@ -693,7 +706,7 @@ var Rules = []RuleInfo{
 		ID:          RuleWGAddAfterGo,
 		Module:      ModuleRaces,
 		Severity:    SeverityError,
-		Summary:     "sync.WaitGroup.Add called after a go statement whose goroutine calls Done",
+		Summary:     "Call of sync.WaitGroup.Add after a go statement whose goroutine calls Done",
 		Finds:       "A `sync.WaitGroup.Add` called after a `go` statement whose goroutine calls `Done`",
 		Fix:         "Call wg.Add before the go statement (or use wg.Go) so that wg.Done cannot run before wg.Add and panic with a negative WaitGroup counter.",
 		Consequence: ConsequenceCrash,
@@ -1811,7 +1824,7 @@ var Rules = []RuleInfo{
 	},
 	{
 		ID:          RuleWildcardCredentials,
-		Module:      ModuleLeaks,
+		Module:      ModuleSecurity,
 		Severity:    SeverityWarning,
 		Selection:   OnRequest,
 		Summary:     "A CORS answer that allows each origin and also credentials",
@@ -1826,7 +1839,7 @@ var Rules = []RuleInfo{
 		ID:          RuleEarlyEnv,
 		Module:      ModuleLeaks,
 		Severity:    SeverityError,
-		Summary:     "a package variable reads the environment before the program loads its file",
+		Summary:     "A package variable reads the environment before the program loads its file",
 		Finds:       "A package variable that reads the environment, such as `var key = os.Getenv(\"JWT_SECRET\")`, although `main` calls `godotenv.Load` or `viper.ReadInConfig` later. The variable is then empty, or has its default value",
 		Cause:       "Go initializes the package variables before it runs main, but main or init loads the file with the values, such as .env. The variable keeps the empty value or the default value, so a key for tokens can be empty.",
 		Fix:         "Read the value after the load, for example in a function that main calls. For a .env file, the package that reads the value can import github.com/joho/godotenv/autoload instead.",
@@ -1850,7 +1863,7 @@ var Rules = []RuleInfo{
 		ID:          RuleZeroField,
 		Module:      ModuleLeaks,
 		Severity:    SeverityError,
-		Summary:     "gorm ignores this field, because it has a zero value",
+		Summary:     "Field that gorm ignores, because it has a zero value",
 		Finds:       "An update or a condition of gorm with a struct that has a zero value, as in `db.Model(&u).Updates(User{Active: false})` or `db.Where(&Job{Done: false}).Find(&jobs)`. gorm ignores the fields that are `false`, `0`, empty, or `nil`, so the update does not change the field, and the query also finds the jobs that are done",
 		Cause:       "gorm uses only the fields of a struct that are not false, 0, empty, or nil, so the update does not change the field, or the condition does not limit the result.",
 		Fix:         "Use a map or the name of the column, as in `Update(\"active\", false)` or `Where(\"active = ?\", false)`, or select the field with `Select`.",
@@ -1862,7 +1875,7 @@ var Rules = []RuleInfo{
 		ID:          RuleRequestInSQL,
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
-		Summary:     "a client can change this SQL statement, because it contains a text of the request",
+		Summary:     "A client can change this SQL statement, because it contains a text of the request",
 		Finds:       "A text of a request that becomes a part of an SQL statement, as in `db.First(&user, c.Param(\"id\"))` or `db.Query(\"SELECT * FROM users WHERE name = '\" + r.FormValue(\"name\") + \"'\")`. gorm uses a condition that is not a number as SQL, so the path `/users/1 OR 1=1` finds each user. The rule also knows the fields of a struct that a request fills, as in `c.ShouldBindJSON(&body)`, and the functions that put a parameter into a statement, as in `store.Find(c.Param(\"id\"))`. Use `db.First(&user, \"id = ?\", id)`",
 		Cause:       "The database reads the text as a part of the statement. gorm also uses the first condition of First, Find, Take, and Delete as SQL, if it is a text and not a number. A client can then read, change, or delete each row.",
 		Fix:         "Give the text to the database as a parameter, as in `db.First(&user, \"id = ?\", id)`, or convert it to a number first.",
@@ -1874,7 +1887,7 @@ var Rules = []RuleInfo{
 		ID:          RuleRequestInPath,
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
-		Summary:     "a client can leave this folder, because the path contains a text of the request",
+		Summary:     "A client can leave this folder, because the path contains a text of the request",
 		Finds:       "A text of a request that becomes a part of the path of a file, as in `os.Open(filepath.Join(dir, r.FormValue(\"name\")))`. With the text `../../etc/passwd`, a client leaves the folder. The rule also knows the fields of a struct that a request fills, and the functions that put a parameter into a path. Use `os.Root`, or examine the text with `filepath.IsLocal`",
 		Cause:       "The code adds a text of the request to the path of a folder. With a text such as ../../etc/passwd, a client can read, write, or remove a file in a different folder. filepath.Join does not prevent this.",
 		Fix:         "Open the file through `os.Root`, or examine the text with `filepath.IsLocal` first. If the text is only the name of a file, use `filepath.Base`.",
@@ -1886,7 +1899,7 @@ var Rules = []RuleInfo{
 		ID:          RuleCountAfterOffset,
 		Module:      ModuleLeaks,
 		Severity:    SeverityError,
-		Summary:     "the count is wrong on each page after the first page",
+		Summary:     "The count is wrong on each page after the first page",
 		Finds:       "A count of gorm that keeps the offset of the page, as in `db.Offset(offset).Limit(10).Find(&users).Count(&total)`, or `q.Offset(offset).Find(&users)` and then `q.Count(&total)`. The total is correct on the first page. On each other page, it is 0 in gorm v2, and the count gives an error in gorm v1. Call `Count` first",
 		Cause:       "The count runs with the OFFSET of the page. The database gives one row for a count, and the offset skips this row. The total is then 0 in gorm v2, and stays unchanged with an error in version 1.",
 		Fix:         "Call `Count` before `Offset` and `Limit`, or remove them first with `Offset(-1).Limit(-1)`.",
@@ -1898,7 +1911,7 @@ var Rules = []RuleInfo{
 		ID:          RuleRequestInCommand,
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
-		Summary:     "a client can add a command to this shell command",
+		Summary:     "A client can add a command to this shell command",
 		Finds:       "A text of a request inside a command for a shell, as in `exec.Command(\"sh\", \"-c\", \"ping -c 1 \"+r.FormValue(\"host\"))`. With the text `; rm -rf ~`, a client can run a different command. The rule is silent if the code possibly examines the text, and if the client selects the program on purpose, as in a web shell. It also knows the functions that give a parameter to a shell. Start the program without a shell, and give the text as an argument",
 		Cause:       "The command for the shell contains a text of a request. A client can send a text such as `; rm -rf ~` or `$(id)`, and the shell then runs a different command. Quotes around the text do not prevent this, because the text can contain a quote.",
 		Fix:         "Start the program without a shell, and give the text as an argument, as in `exec.Command(\"ping\", \"-c\", \"1\", \"--\", host)`.",
@@ -1911,7 +1924,7 @@ var Rules = []RuleInfo{
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
 		Selection:   OnRequest,
-		Summary:     "a client can select each website as the target of this redirect",
+		Summary:     "A client can select each website as the target of this redirect",
 		Finds:       "A redirect to an address that a text of the request selects, as in `http.Redirect(w, r, r.FormValue(\"next\"), http.StatusFound)`. A link to this server can then go to each website, for example a copy of the login page. The rule is silent if the code possibly examines the text. Refuse an address that has a scheme or a host",
 		Cause:       "The code sends the browser to an address from the request. A person who sees a link to this server trusts it, but the link can go to a different website, for example a copy of the login page. An address that starts with // also goes to a different website.",
 		Fix:         "Parse the address with `url.Parse`, and refuse it if it has a scheme or a host. As an alternative, permit only known addresses.",
@@ -1923,7 +1936,7 @@ var Rules = []RuleInfo{
 		ID:          RuleConstantTokenKey,
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
-		Summary:     "each person who can read the source code can make a valid token",
+		Summary:     "Each person who can read the source code can make a valid token",
 		Finds:       "A key for tokens or session cookies that is a constant in the source code, as in `token.SignedString([]byte(\"my-secret\"))`, `return []byte(\"my-secret\"), nil` in the key function of `jwt.Parse`, or `sessions.NewCookieStore([]byte(\"secret\"))`. Each person who sees the code can make a valid token for each user. Read the key from the environment",
 		Cause:       "The code signs or examines a token or a session cookie with a key that is a constant. Each person who sees the source code or the program file knows this key, and can make a token for each user, also for an administrator.",
 		Fix:         "Read the key from the environment or from a store for secrets, and stop the program if the key is empty. Change the key, because the history of the repository still contains it.",
@@ -1935,7 +1948,7 @@ var Rules = []RuleInfo{
 		ID:          RuleTimingCompare,
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
-		Summary:     "the time of this comparison tells an attacker a part of the correct signature",
+		Summary:     "The time of this comparison tells an attacker a part of the correct signature",
 		Finds:       "A comparison of a message authentication code with `==` or `bytes.Equal`, as in `hex.EncodeToString(mac.Sum(nil)) == signature`. The time of the comparison tells an attacker how many bytes are correct. The rule is silent if neither the function nor the other value belongs to the check of a client. Use `hmac.Equal`",
 		Cause:       "The operator == and bytes.Equal stop at the first different byte. The time of the comparison thus depends on the number of correct bytes. An attacker who can send many requests can use this time to find a valid signature.",
 		Fix:         "Decode the signature from the request, and compare the bytes with `hmac.Equal`. Its time does not depend on the bytes of two signatures with the same length.",
@@ -1947,7 +1960,7 @@ var Rules = []RuleInfo{
 		ID:          RuleArchivePath,
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
-		Summary:     "an archive can write a file outside of the target folder",
+		Summary:     "An archive can write a file outside of the target folder",
 		Finds:       "A file of an archive that the code extracts without an examination of its name, as in `os.Create(filepath.Join(dir, file.Name))` for a `zip.File` or a `tar.Header`. With the name `../../.ssh/authorized_keys`, the archive writes outside of the folder. Use `os.Root`, or refuse a name for which `filepath.IsLocal` gives false",
 		Cause:       "The name of a file in a zip or tar archive can contain ../ elements. filepath.Join does not refuse them, so an archive from a different person can replace each file that the program can write, for example a program or a key.",
 		Fix:         "Extract the files through `os.Root`, or refuse a name for which `filepath.IsLocal` gives false.",
@@ -1960,7 +1973,7 @@ var Rules = []RuleInfo{
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
 		Selection:   OnRequest,
-		Summary:     "a client can add a script to this page",
+		Summary:     "A client can add a script to this page",
 		Finds:       "A text of a request inside an HTML page, as in `fmt.Fprintf(w, \"<h1>Hello %s</h1>\", r.FormValue(\"name\"))` or `template.HTML(c.Query(\"text\"))`. A link can then contain a script that runs in the browser of a different person. Use `html/template`, or `html.EscapeString`",
 		Cause:       "The server writes a text of the request into an HTML page without a change. A link can thus contain a script, and the browser of the person who opens the link runs it with the cookies of this server.",
 		Fix:         "Write the page with the package `html/template`, or use `html.EscapeString` for the text.",
@@ -1972,7 +1985,7 @@ var Rules = []RuleInfo{
 		ID:          RulePlainPassword,
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
-		Summary:     "the database contains the passwords without a hash",
+		Summary:     "The database contains the passwords without a hash",
 		Finds:       "A comparison of the stored password with the password of a request, as in `db.Where(\"name = ? AND password = ?\", name, r.FormValue(\"password\"))` or `user.Password != body.Password`. The database then contains the passwords without a hash. Store a hash from `bcrypt`, and compare it with `bcrypt.CompareHashAndPassword`",
 		Cause:       "The code accepts a password only if the stored password is equal to the text from the request. The database thus contains the password itself. Each person who can read the database, or a copy of it, then knows the passwords of all users.",
 		Fix:         "Store a hash from `bcrypt.GenerateFromPassword`. Find the user by name, and then use `bcrypt.CompareHashAndPassword`.",
@@ -1984,7 +1997,7 @@ var Rules = []RuleInfo{
 		ID:          RuleWeakPasswordHash,
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
-		Summary:     "a fast hash does not protect the passwords in the database",
+		Summary:     "A fast hash does not protect the passwords in the database",
 		Finds:       "A password in a database that has a fast hash, as in `user.Password = fmt.Sprintf(\"%x\", md5.Sum([]byte(body.Password)))`, or in a query or a condition. An attacker with a copy of the database can try billions of passwords in a second. Use `bcrypt.GenerateFromPassword` and `bcrypt.CompareHashAndPassword`",
 		Cause:       "The code stores a password with a hash such as MD5 or SHA-256, or compares it with such a hash. These functions are fast on purpose. If an attacker gets a copy of the database, a normal computer can try billions of passwords in a second, and finds most of them.",
 		Fix:         "Use `bcrypt.GenerateFromPassword` and `bcrypt.CompareHashAndPassword`, or argon2. Change the hash of each user at the next login.",
@@ -1997,7 +2010,7 @@ var Rules = []RuleInfo{
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
 		Selection:   OnRequest,
-		Summary:     "an attacker can guess this secret",
+		Summary:     "An attacker can guess this secret",
 		Finds:       "A function that makes a token or a password from random numbers with a seed of the package, as in `rand.Seed(time.Now().UnixNano())` and `letters[rand.Intn(len(letters))]` in a function `newToken`. An attacker who guesses the seed knows each result. The rule is silent if the package does not select a seed. Use `crypto/rand`",
 		Cause:       "The function makes a secret from the numbers of math/rand, and the package selects the seed, normally from the time. Each number follows from the seed. An attacker who knows approximately when the server started, or who sees some results, can calculate the other results.",
 		Fix:         "Use crypto/rand, for example `rand.Text` of Go 1.24, or `rand.Read` and `hex.EncodeToString`.",
@@ -2010,7 +2023,7 @@ var Rules = []RuleInfo{
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
 		Selection:   OnRequest,
-		Summary:     "each website can use the session of a user of this server",
+		Summary:     "Each website can use the session of a user of this server",
 		Finds:       "A CORS answer that repeats the origin of each request and permits credentials, as in `w.Header().Set(\"Access-Control-Allow-Origin\", r.Header.Get(\"Origin\"))` with `Access-Control-Allow-Credentials: true`, or a function `AllowOriginFunc` that always gives true. Each website can then send requests with the cookies of the user, and read the answers. The rule is silent if the code possibly examines the origin. Compare the origin with a list",
 		Cause:       "The answer allows the origin that the request contains, and permits credentials. A browser then lets each website send requests with the cookies of the user, and read the answers. The website can thus do all that the user can do.",
 		Fix:         "Compare the origin with a list of the permitted origins, or do not permit credentials.",
@@ -2022,7 +2035,7 @@ var Rules = []RuleInfo{
 		ID:          RuleNoneCookie,
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
-		Summary:     "a browser discards the cookie",
+		Summary:     "A browser discards the cookie",
 		Finds:       "A cookie with `SameSite=None` that is not secure, as in `http.Cookie{SameSite: http.SameSiteNoneMode}` without `Secure: true`, or the calls `c.SetSameSite(http.SameSiteNoneMode)` and `c.SetCookie(..., false, true)` of gin. A browser discards the cookie. Set `Secure`, or use `SameSite=Lax`",
 		Cause:       "A cookie has SameSite=None, but it does not have the attribute Secure. A browser discards such a cookie, so the server never gets it back.",
 		Fix:         "Set the attribute Secure, or use SameSite=Lax if other sites do not need the cookie.",
@@ -2034,7 +2047,7 @@ var Rules = []RuleInfo{
 		ID:          RuleWrongTokenTime,
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
-		Summary:     "the end of a token has a wrong unit or type",
+		Summary:     "The end of a token has a wrong unit or type",
 		Finds:       "A JSON web token whose end `exp` is not a number of seconds, as in `jwt.MapClaims{\"exp\": time.Now().Add(d).UnixMilli()}` or `\"exp\": time.Now().Add(d)`. A number of milliseconds or nanoseconds makes the token valid for thousands of years. Use `time.Now().Add(d).Unix()`",
 		Cause:       "The end of a JSON web token is a number of seconds since 1970. A number of milliseconds or nanoseconds is a time after thousands of years, so the token is valid practically forever. The packages for tokens ignore or refuse a time.Time.",
 		Fix:         "Use time.Now().Add(d).Unix().",
@@ -2047,7 +2060,7 @@ var Rules = []RuleInfo{
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
 		Selection:   OnRequest,
-		Summary:     "each message has the same initialization vector",
+		Summary:     "Each message has the same initialization vector",
 		Finds:       "An encryption with a constant initialization vector or nonce, as in `cipher.NewCBCEncrypter(block, []byte(\"1234567890123456\"))`. An attacker can then compare the messages, or read parts of them. Make a new value with `crypto/rand` for each message",
 		Cause:       "The initialization vector or the nonce of an encryption is a constant. Equal messages then give equal encrypted data. With the modes GCM, CTR, CFB, and OFB, an attacker who has two messages can find parts of their text, and with GCM the attacker can also make valid messages.",
 		Fix:         "Make a new value with crypto/rand for each message, and store it before the encrypted data.",
@@ -2059,7 +2072,7 @@ var Rules = []RuleInfo{
 		ID:          RuleRequestSetsRole,
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
-		Summary:     "a client can select the rights of an account",
+		Summary:     "A client can select the rights of an account",
 		Finds:       "A function that makes an account with rights that the request selects, as in `c.BindJSON(&user)` and `db.Create(&user)`, if the struct has a field such as `Role` or `IsAdmin`. A client can thus become an administrator. The rule examines functions with names such as `Register` or `SignUp`, and functions with which a person changes the own account, such as `UpdateProfile`, as in `c.BindJSON(&changes)` and `db.Model(&user).Updates(changes)`. Set the field in the code, or copy only the permitted fields",
 		Cause:       "The function reads the full record of a user, or a map with the changes, from the request, and then saves it. The record has a field for the rights of the user, such as Role or IsAdmin. A client can add this field to the request, and thus become an administrator.",
 		Fix:         "Set the field in the code after it reads the request, or read the request into a struct without the field. For a change, copy only the permitted fields to the row.",
@@ -2072,7 +2085,7 @@ var Rules = []RuleInfo{
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
 		Selection:   OnRequest,
-		Summary:     "a client can select the server that gets a request",
+		Summary:     "A client can select the server that gets a request",
 		Finds:       "A request to a server that a client selects, as in `http.Get(r.FormValue(\"url\"))` or `http.Get(\"http://\" + c.Query(\"host\"))`. The client can thus reach the internal network. The rule is silent if the code possibly examines the text. Permit only known hosts",
 		Cause:       "The server sends a request to an address that a client selects. The client can thus reach servers that only this server can reach, such as a database, an administration page, or the service of a cloud that gives the credentials of the server.",
 		Fix:         "Permit only known hosts, or refuse the private addresses in the function Control of a net.Dialer.",
@@ -2084,7 +2097,7 @@ var Rules = []RuleInfo{
 		ID:          RulePasswordInReply,
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
-		Summary:     "the reply contains the password or its hash",
+		Summary:     "The reply contains the password or its hash",
 		Finds:       "A handler that reads a user from the database and sends the full struct as JSON, with the password or its hash, as in `db.First(&user, id); c.JSON(200, user)`. The rule also knows the functions that give such a user to their caller, and those that send a parameter as JSON. It is silent if the code possibly removes the password, or does not read it. Give the field the tag `json:\"-\"`",
 		Cause:       "The JSON of the reply contains the field with the password that the code reads from the database. Each client that gets the reply, each cache, and each log of the replies then has the password or its hash.",
 		Fix:         "Give the field the tag json:\"-\", or send a struct that does not have the field.",
@@ -2096,7 +2109,7 @@ var Rules = []RuleInfo{
 		ID:          RuleUncheckedToken,
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
-		Summary:     "a check of a token that ignores the result",
+		Summary:     "A check of a token that ignores the result",
 		Finds:       "A middleware, or a function such as `ValidateToken`, that ignores the error of `jwt.Parse`, as in `token, _ := jwt.ParseWithClaims(text, claims, key)`, and does not read `token.Valid`. The parser gives the claims also if the signature is wrong, so a client can make a token for any user. Reject the token if the error is not nil",
 		Cause:       "The parser of a JSON Web Token gives the claims also if the signature is wrong. If the code ignores the error and token.Valid, it accepts a token that a client made without the key.",
 		Fix:         "Reject the token if the error of the parser is not nil.",
@@ -2108,7 +2121,7 @@ var Rules = []RuleInfo{
 		ID:          RuleServedEnvFile,
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
-		Summary:     "a server that serves the file with its secrets",
+		Summary:     "A server that serves the file with its secrets",
 		Finds:       "A server that serves its working folder, as in `http.FileServer(http.Dir(\".\"))`, in a program that reads secrets from the file `.env` there with `godotenv.Load()`. A client gets the secrets with `GET /.env`. The rule examines each package alone. It is silent if the route is only for one file or for a folder below. Serve a folder that has only public files",
 		Cause:       "A file server gives each file of its folder to each client, also a file whose name starts with a dot. If the folder is the working folder of the program, the client can get the file .env with the passwords and the keys of the server.",
 		Fix:         "Put the public files into a folder of their own, and serve only this folder.",
@@ -2120,7 +2133,7 @@ var Rules = []RuleInfo{
 		ID:          RuleTokenWithoutEnd,
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
-		Summary:     "a token of a person that is valid forever",
+		Summary:     "A token of a person that is valid forever",
 		Finds:       "A JSON web token for the login of a person that has no end, as in `jwt.NewWithClaims(method, jwt.MapClaims{\"user_id\": id})`, or with a struct that embeds `jwt.RegisteredClaims` and does not set `ExpiresAt`. A stolen token is then valid until the server gets a new key. The rule is silent if the code can add the end later, or if a claim such as `session_id` lets the server refuse the token. Set the claim `exp`, or the field `ExpiresAt`",
 		Cause:       "The claims of the token identify a person, but have no \"exp\". By default, the packages for JSON web tokens accept a token without an end at each time. A person who steals such a token can use the account until the server gets a new key.",
 		Fix:         "Set \"exp\" to a time such as time.Now().Add(time.Hour).Unix(). In a struct, set the field ExpiresAt.",
@@ -2144,7 +2157,7 @@ var Rules = []RuleInfo{
 		ID:          RuleDeferInLoop,
 		Module:      ModuleLeaks,
 		Severity:    SeverityWarning,
-		Summary:     "defer statement inside an unbounded loop leaks resources until function returns",
+		Summary:     "A defer statement inside an unbounded loop leaks resources until the function returns",
 		Finds:       "A `defer` statement inside an unbounded loop (`for {}`, `for range ch`, `for rows.Next()`, `for sc.Scan()`, or `for ctx.Err() == nil`) that accumulates deferred calls",
 		Cause:       "Deferred calls run when the enclosing function returns, not at the end of each loop iteration. In an unbounded loop, each iteration accumulates another deferred call on the stack.",
 		Fix:         "Move the loop body into a helper function or release the resource explicitly.",

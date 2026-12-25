@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/ryanfowler/gotcha/internal/driver"
@@ -30,9 +31,24 @@ type options struct {
 	cache         bool
 	cacheExplicit bool
 	cacheDir      string
+	fileCache     bool   // the config file turns the cache on
+	fileCacheDir  string // the directory that the config file selects, or ""
 	jobs          int
 	unsupported   bool   // report also the findings with report.ConfidenceUnsupported
 	color         string // value of the -color flag
+}
+
+// registerColor adds the flag -color to a flag set, and sets mode to its default.
+func registerColor(fs *flag.FlagSet, mode *string) {
+	*mode = tty.ColorAuto
+	fs.Func("color", "`mode` of the colors in the output: auto, always, or never; the default is auto, which uses colors on a terminal if the environment variable NO_COLOR is not set",
+		func(value string) error {
+			if !slices.Contains(colors, value) {
+				return errors.New("use auto, always, or never")
+			}
+			*mode = value
+			return nil
+		})
 }
 
 // register adds the analysis flags to a flag set.
@@ -40,15 +56,7 @@ func (o *options) register(fs *flag.FlagSet) {
 	o.locks = locks.DefaultConfig()
 	fs.StringVar(&o.explain, "explain", "", "show analysis decisions (races, locks, resource-leak) at `file:line` on stderr (disables cache)")
 	fs.StringVar(&o.explainRace, "explain-race", "", "show goroutine race decisions at `file:line` on stderr (disables cache)")
-	o.color = tty.ColorAuto
-	fs.Func("color", "`mode` of the colors in the output: auto, always, or never; the default is auto, which uses colors on a terminal if the environment variable NO_COLOR is not set",
-		func(mode string) error {
-			if mode != tty.ColorAuto && mode != tty.ColorAlways && mode != tty.ColorNever {
-				return errors.New("use auto, always, or never")
-			}
-			o.color = mode
-			return nil
-		})
+	registerColor(fs, &o.color)
 	fs.StringVar(&o.configPath, "config", "",
 		"path to a .gotcha.json config file; by default gotcha searches upward to the repository root; pass -config=\"\" to disable")
 	fs.BoolVar(&o.cache, "cache", false,
@@ -65,7 +73,8 @@ func (o *options) register(fs *flag.FlagSet) {
 		"analyze _test.go files too")
 	fs.StringVar(&o.enable, "enable", "",
 		"comma-separated modules ("+strings.Join(report.Modules, ", ")+") or rules to run; the default is all modules. The rules "+
-			joinList(report.OptInRules())+" can report correct code; they run only if this list names them or contains \"all\", which selects every rule. If this list names unlocked-access-outlier or protected-data, that rule reports all its findings, and not only the ones that the whole program supports")
+			joinList(report.RulesWith(report.OnRequest))+" can report correct code; they run only if this list names them or contains \"all\", which selects every rule. If this list names one of the rules "+
+			joinList(report.RulesWith(report.IfSupported))+", that rule reports all its findings, and not only the ones that the whole program supports")
 	fs.StringVar(&o.disable, "disable", "",
 		"comma-separated modules ("+strings.Join(report.Modules, ", ")+") or rules not to run")
 }
@@ -113,9 +122,13 @@ func (o *options) analyze(s *suite.Suite, patterns []string, con *console) (rep 
 	return driver.Run(s, patterns, driver.Options{Jobs: o.jobs, CacheDir: o.cachePath(), Progress: status, Unsupported: o.unsupported})
 }
 
+// cacheDirOff reports whether a value of -cache-dir turns the cache off.
+func cacheDirOff(dir string) bool { return strings.EqualFold(dir, "off") || dir == "0" }
+
 // cachePath returns the directory of the cache, or "" if the cache is off. The
 // flags have priority over the environment variable GOTCHA_CACHE, which has the
-// name of a directory, or a word that turns the default directory on or off.
+// name of a directory, or a word that turns the cache on or off. The variable has
+// priority over the config file, because the file is the same for all users.
 func (o *options) cachePath() string {
 	off := func(v string) bool { return strings.EqualFold(v, "off") || strings.EqualFold(v, "false") || v == "0" }
 	on := func(v string) bool { return strings.EqualFold(v, "on") || strings.EqualFold(v, "true") || v == "1" }
@@ -124,7 +137,7 @@ func (o *options) cachePath() string {
 		return "" // a stored result has no decisions to show
 	}
 	if o.cacheDir != "" {
-		if strings.EqualFold(o.cacheDir, "off") || o.cacheDir == "0" {
+		if cacheDirOff(o.cacheDir) {
 			return ""
 		}
 		return o.cacheDir
@@ -136,8 +149,11 @@ func (o *options) cachePath() string {
 	if env != "" && !off(env) && !on(env) {
 		return env
 	}
-	if !o.cache && !on(env) {
+	if !o.cache && !on(env) && (env != "" || !o.fileCache) {
 		return ""
+	}
+	if o.fileCacheDir != "" {
+		return o.fileCacheDir
 	}
 	base, err := os.UserCacheDir()
 	if err != nil || base == "" {
