@@ -257,7 +257,7 @@ packages.
 | `constant-iv` (opt-in) | `security` | An encryption with a constant initialization vector or nonce, as in `cipher.NewCBCEncrypter(block, []byte("1234567890123456"))`. An attacker can then compare the messages, or read parts of them. Make a new value with `crypto/rand` for each message |
 | `request-sets-role` | `security` | A function that makes an account with rights that the request selects, as in `c.BindJSON(&user)` and `db.Create(&user)`, if the struct has a field such as `Role` or `IsAdmin`. A client can thus become an administrator. The rule examines only functions with names such as `Register` or `SignUp`. Set the field in the code |
 | `request-in-url` (opt-in) | `security` | A request to a server that a client selects, as in `http.Get(r.FormValue("url"))` or `http.Get("http://" + c.Query("host"))`. The client can thus reach the internal network. The rule is silent if the code possibly examines the text. Permit only known hosts |
-| `password-in-reply` (opt-in) | `security` | A handler that reads a user from the database and sends the full struct as JSON, with the password or its hash, as in `db.First(&user, id); c.JSON(200, user)`. The rule is silent if the code possibly removes the password, or does not read it. Give the field the tag `json:"-"` |
+| `password-in-reply` | `security` | A handler that reads a user from the database and sends the full struct as JSON, with the password or its hash, as in `db.First(&user, id); c.JSON(200, user)`. The rule is silent if the code possibly removes the password, or does not read it. Give the field the tag `json:"-"` |
 <!-- The end of the table of the rules. -->
 
 An opt-in rule finds suspicious code, but the code can be correct. An opt-in
