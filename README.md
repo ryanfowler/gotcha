@@ -651,6 +651,11 @@ The tests of `cmd/gotcha` run one at a time. To run them at the same time, use
 
 The tests include a check of gotcha on its own source code.
 
+The command has the flags and the output. The package `internal/driver` loads the
+packages, runs the analyzers, and has the cache. An analyzer that reads the syntax
+trees of a package must have `engine.Syntax` in its requirements, because the
+driver frees the trees when no other analyzer needs them.
+
 ### Measure the precision
 
 The file `cmd/gotcha/testdata/precision.json` is a ledger. It contains a review

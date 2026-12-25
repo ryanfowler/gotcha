@@ -14,6 +14,8 @@ import (
 	"sync"
 
 	"golang.org/x/tools/go/analysis"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
 // action is one analyzer on one unit.
@@ -82,11 +84,9 @@ func (act *action) run(a *analysis.Analyzer, u *unit) error {
 	act.pass = &analysis.Pass{
 		Analyzer:     a,
 		Fset:         fset,
-		Files:        u.files,
 		OtherFiles:   u.meta.OtherFiles,
 		IgnoredFiles: u.meta.IgnoredFiles,
 		Pkg:          u.types,
-		TypesInfo:    u.info,
 		TypesSizes:   u.meta.TypesSizes,
 		Module:       module,
 		ResultOf:     inputs,
@@ -128,6 +128,9 @@ func (act *action) run(a *analysis.Analyzer, u *unit) error {
 			}
 			return all
 		},
+	}
+	if engine.NeedsSyntax(a) {
+		act.pass.Files, act.pass.TypesInfo = u.files, u.info
 	}
 	result, err := a.Run(act.pass)
 	if err != nil {

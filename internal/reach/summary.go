@@ -161,7 +161,7 @@ func Access(fn *ssa.Function, key engine.LockKey) report.Access {
 var Analyzer = &analysis.Analyzer{
 	Name:       "gotchareach",
 	Doc:        "summarizes the calls, the request handlers, and the shared data of a package for the analysis of the whole program",
-	Requires:   []*analysis.Analyzer{lockset.Analyzer},
+	Requires:   []*analysis.Analyzer{engine.Syntax, lockset.Analyzer},
 	ResultType: reflect.TypeFor[*Summary](),
 	Run: func(pass *analysis.Pass) (any, error) {
 		return summarize(pass.ResultOf[lockset.Analyzer].(*lockset.Result), pass.Files), nil

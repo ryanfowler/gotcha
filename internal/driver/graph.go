@@ -1,0 +1,360 @@
+package driver
+
+import (
+	"context"
+	"go/token"
+	"go/types"
+	"os"
+	"reflect"
+	"sync"
+	"sync/atomic"
+
+	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/packages"
+
+	"github.com/ryanfowler/gotcha/internal/reach"
+	"github.com/ryanfowler/gotcha/internal/report"
+	"github.com/ryanfowler/gotcha/internal/suite"
+)
+
+// pkgNode represents one package in the graph of the imports.
+type pkgNode struct {
+	pkg       *packages.Package
+	isRoot    bool       // a pattern of the run names the package
+	deps      []*pkgNode // the direct imports
+	rdeps     []*pkgNode // the packages with work in this run that import this one
+	transDeps []*pkgNode // all dependencies; nil after the package is complete
+
+	// The queue uses height and sourceBytes to select the next package.
+	height      int   // the length of the longest path to a package without importers
+	sourceBytes int64 // the size of the source files
+
+	remDeps      atomic.Int32 // the direct imports that are not complete
+	remImporters atomic.Int32 // the direct and indirect importers that are not complete
+
+	// The keys of the cache. They are empty if there is no cache, or if it
+	// cannot store the package.
+	rootCacheKey string
+	factCacheKey string
+
+	// needed is true if the run analyzes a package that depends on this one,
+	// so this package must supply its types and facts.
+	needed bool
+	// changed is true if the source files of the package, or of a dependency,
+	// are not those of the cache keys. The run must not store results then.
+	changed bool
+
+	// The outputs for the importers. They are nil after remImporters is 0.
+	tpkg     *types.Package
+	ownFacts *pkgFacts
+
+	// The outputs of a root.
+	pkgResult
+	cached bool  // the result is from an earlier run
+	pkgErr error // the error of the parser or of the type checker, also from a dependency
+}
+
+// pkgResult is the result of the analysis of a root package. The cache stores it as
+// JSON.
+type pkgResult struct {
+	Findings []report.Finding          `json:"findings,omitempty"`
+	Matrices []report.LockMatrixReport `json:"matrices,omitempty"`
+	Reach    *reach.Summary            `json:"reach,omitempty"`
+}
+
+// needDeps marks all dependencies of n as needed.
+func (n *pkgNode) needDeps() {
+	for _, dn := range n.deps {
+		if !dn.needed {
+			dn.needed = true
+			dn.needDeps()
+		}
+	}
+}
+
+// newGraph returns a node for each root, in the same order, and the nodes of all
+// packages: the roots and their dependencies. The package unsafe has no source
+// code, so it is not in all.
+func newGraph(roots []*packages.Package) (rootNodes, all []*pkgNode) {
+	nodes := make(map[*packages.Package]*pkgNode)
+	var add func(p *packages.Package) *pkgNode
+	add = func(p *packages.Package) *pkgNode {
+		if n, ok := nodes[p]; ok {
+			return n
+		}
+		n := &pkgNode{pkg: p}
+		nodes[p] = n
+		if p.PkgPath == "unsafe" {
+			return n
+		}
+		all = append(all, n)
+		seen := make(map[*packages.Package]bool, len(p.Imports))
+		for _, imp := range p.Imports {
+			if imp != nil && imp.PkgPath != "unsafe" && !seen[imp] {
+				seen[imp] = true
+				n.deps = append(n.deps, add(imp))
+			}
+		}
+		return n
+	}
+	for _, p := range roots {
+		n := add(p)
+		n.isRoot = true
+		rootNodes = append(rootNodes, n)
+	}
+	return rootNodes, all
+}
+
+// selectWork returns the nodes that the run must read, and sets their fields for
+// the scheduler. The other nodes have a stored result, or no analyzed package
+// depends on them.
+func selectWork(all []*pkgNode) []*pkgNode {
+	for _, n := range all {
+		if n.isRoot && !n.cached {
+			n.needDeps()
+		}
+	}
+	var work []*pkgNode
+	for _, n := range all {
+		if n.needed || n.isRoot && !n.cached {
+			work = append(work, n)
+			for _, dn := range n.deps {
+				dn.rdeps = append(dn.rdeps, n)
+			}
+		}
+	}
+
+	seen := make(map[*pkgNode]*pkgNode, len(work)) // the last node that has the key as a dependency
+	var addDeps func(n, from *pkgNode)
+	addDeps = func(n, from *pkgNode) {
+		for _, dn := range from.deps {
+			if seen[dn] != n {
+				seen[dn] = n
+				n.transDeps = append(n.transDeps, dn)
+				dn.remImporters.Add(1)
+				addDeps(n, dn)
+			}
+		}
+	}
+	heights := make(map[*pkgNode]bool, len(work))
+	var setHeight func(n *pkgNode)
+	setHeight = func(n *pkgNode) {
+		if heights[n] {
+			return
+		}
+		heights[n] = true
+		for _, rdep := range n.rdeps {
+			setHeight(rdep)
+			n.height = max(n.height, rdep.height+1)
+		}
+	}
+	for _, n := range work {
+		addDeps(n, n)
+		setHeight(n)
+		n.remDeps.Store(int32(len(n.deps)))
+		for _, f := range n.pkg.CompiledGoFiles {
+			if info, err := os.Stat(f); err == nil {
+				n.sourceBytes += info.Size()
+			}
+		}
+	}
+	return work
+}
+
+// run holds the state that all packages of one run share.
+type run struct {
+	suite   *suite.Suite
+	cache   *diskCache // nil if there is no cache
+	workers int
+	filters map[*analysis.Analyzer]map[reflect.Type]bool // the fact types of each analyzer
+	// fset has the files of all packages, because importers share the types of
+	// a package.
+	fset *token.FileSet
+}
+
+// analyze runs the suite on the roots and on their dependencies, and returns a
+// node with the results for each root, in the same order.
+func analyze(s *suite.Suite, roots []*packages.Package, cache *diskCache, o Options) ([]*pkgNode, error) {
+	for _, analyzers := range [][]*analysis.Analyzer{s.Analyzers, s.DepAnalyzers} {
+		if err := analysis.Validate(analyzers); err != nil {
+			return nil, err
+		}
+		registerAnalyzerFacts(analyzers)
+	}
+	r := &run{
+		suite:   s,
+		cache:   cache,
+		workers: o.Jobs,
+		filters: factFilters(s.Analyzers, s.DepAnalyzers),
+		fset:    token.NewFileSet(),
+	}
+	rootNodes, all := newGraph(roots)
+	if cache != nil {
+		cache.lookUp(all, r.workers)
+	}
+	work := selectWork(all)
+	o.Progress.Packages(len(all), len(all) > len(roots))
+	for range len(all) - len(work) {
+		o.Progress.Done(true)
+	}
+	if err := r.processAll(work, o.Progress); err != nil {
+		return nil, err
+	}
+	return rootNodes, nil
+}
+
+// processAll processes the nodes, each one after its imports. It stops after the
+// first error.
+func (r *run) processAll(work []*pkgNode, progress Progress) error {
+	if len(work) == 0 {
+		return nil
+	}
+	ready := newReadyQueue(len(work), r.workers)
+	for _, n := range work {
+		if len(n.deps) == 0 {
+			ready.push(n)
+		}
+	}
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	var remaining atomic.Int64
+	remaining.Store(int64(len(work)))
+
+	var wg sync.WaitGroup
+	for range min(r.workers, len(work)) {
+		wg.Go(func() {
+			for ctx.Err() == nil {
+				n, weight, ok := ready.pop()
+				if !ok {
+					return
+				}
+				cached, err := r.process(n)
+				if err != nil {
+					cancel(err)
+					ready.close()
+					return
+				}
+				progress.Done(cached)
+				n.releaseDeps()
+				for _, rdep := range n.rdeps {
+					if rdep.remDeps.Add(-1) == 0 {
+						ready.push(rdep)
+					}
+				}
+				ready.release(weight)
+				if remaining.Add(-1) == 0 {
+					ready.close()
+				}
+			}
+		})
+	}
+	wg.Wait()
+	return context.Cause(ctx)
+}
+
+// releaseDeps tells the dependencies of n that n is complete. A dependency
+// without other importers frees its types and facts.
+func (n *pkgNode) releaseDeps() {
+	for _, dep := range n.transDeps {
+		if dep.remImporters.Add(-1) == 0 {
+			dep.tpkg = nil
+			dep.ownFacts = nil
+		}
+	}
+	n.transDeps = nil
+}
+
+// process parses, checks, and analyzes one package. It returns true if the facts
+// are from an earlier run. A package that does not compile is not an error: its
+// node has the error.
+func (r *run) process(n *pkgNode) (cached bool, err error) {
+	for _, dep := range n.deps {
+		if dep.pkgErr != nil {
+			n.pkgErr = dep.pkgErr
+			return false, nil
+		}
+	}
+	if len(n.pkg.CompiledGoFiles) == 0 {
+		return false, nil
+	}
+
+	analyzers := r.suite.Analyzers
+	if !n.isRoot {
+		analyzers = r.suite.DepAnalyzers
+	}
+	// If the facts are known from an earlier run, the importers need only the
+	// types.
+	if r.cache != nil && (n.cached || !n.isRoot) {
+		if n.ownFacts, cached = r.cache.facts(n); cached {
+			analyzers = nil
+		}
+	}
+
+	checked, err := r.check(n, cached, len(analyzers) > 0)
+	if err != nil {
+		n.pkgErr = err // it can have a position, so the file set must keep the files
+		return false, nil
+	}
+	if !n.needed { // the importers use the positions of the declarations
+		defer checked.removeFiles(r.fset)
+	}
+	if r.cache != nil {
+		n.changed = !r.cache.verifyUnchanged(n.pkg)
+		for _, dep := range n.deps {
+			n.changed = n.changed || dep.changed
+		}
+	}
+	if n.needed {
+		// The copy drops the scopes of the function bodies and the unexported
+		// declarations, so the memory of the original can go away.
+		n.tpkg = compactPackage(checked.types)
+	}
+	if len(analyzers) == 0 {
+		return cached, nil
+	}
+
+	imported := make(map[*types.Package]*pkgFacts, len(n.transDeps))
+	for _, dep := range n.transDeps {
+		if dep.tpkg != nil && dep.ownFacts != nil {
+			imported[dep.tpkg] = dep.ownFacts
+		}
+	}
+	facts := newFactSet(checked.types, imported)
+	if n.isRoot || r.mayExportFacts(analyzers, checked, facts) {
+		var ignores report.IgnoreSet
+		if n.isRoot {
+			ignores.AddFiles(r.fset, checked.syntax.files)
+		}
+		results, err := r.runAnalyzers(n, analyzers, checked, facts)
+		if err != nil {
+			return false, err
+		}
+		if n.isRoot {
+			n.pkgResult = r.collect(results, &ignores)
+		}
+		if n.needed || r.cache != nil {
+			n.ownFacts = facts.exportOwn()
+		}
+	}
+	err = r.cache.store(n)
+	if !n.needed {
+		n.ownFacts = nil // only the cache used them
+	}
+	return false, err
+}
+
+// collect returns the parts of the results that the report needs, without those
+// that a comment in the source ignores.
+func (r *run) collect(results []any, ignores *report.IgnoreSet) pkgResult {
+	var out pkgResult
+	for _, res := range results {
+		out.Findings = append(out.Findings, r.suite.Findings(res)...)
+		out.Matrices = append(out.Matrices, r.suite.Matrices(res)...)
+		if summary, ok := res.(*reach.Summary); ok {
+			summary.Ignore(ignores.Matches)
+			out.Reach = summary
+		}
+	}
+	out.Findings, _ = ignores.Filter(out.Findings)
+	return out
+}
