@@ -606,18 +606,20 @@ func waitsOn(instr ssa.Instruction) (objects []ssa.Value, ok bool) {
 		if root := isCancelErrCall(x); root != nil {
 			return []ssa.Value{root}, true
 		}
-		if callee := x.Call.StaticCallee(); callee != nil && len(x.Call.Args) >= 1 {
+		if callee := x.Call.StaticCallee(); callee != nil {
 			if m, ok := callee.Object().(*types.Func); ok {
 				switch {
 				case len(x.Call.Args) == 1 && isWaitGroupMethod(m) && m.Name() == "Wait":
 					return []ssa.Value{groupObject(x.Call.Args[0])}, true
 				case len(x.Call.Args) == 1 && isGroupMethod(m) && m.Name() == "Wait":
 					return []ssa.Value{errgroupObject(x.Call.Args[0])}, true
-				case isSemaphoreMethod(m) && (m.Name() == "TryAcquire" || (m.Name() == "Acquire" && len(x.Call.Args) == 3 && isUncancelableContext(x.Call.Args[1]))):
+				case len(x.Call.Args) >= 1 && isSemaphoreMethod(m) && (m.Name() == "TryAcquire" || (m.Name() == "Acquire" && len(x.Call.Args) == 3 && isUncancelableContext(x.Call.Args[1]))):
 					return []ssa.Value{semObject(x.Call.Args[0])}, true
 				case m.Pkg() != nil && m.Pkg().Path() == "sync/atomic":
 					if ord, ok := syncOrder(callee); ok && ord.acquire&bySignal != 0 {
-						return []ssa.Value{groupObject(x.Call.Args[0])}, true
+						if target := atomicTarget(&x.Call, callee); target != nil {
+							return []ssa.Value{groupObject(target)}, true
+						}
 					}
 				}
 			}
@@ -798,7 +800,7 @@ func waitFieldKey(instr ssa.Instruction, _ ssa.Value) (engine.FieldKey, bool) {
 			return channelFieldKey(x.States[0].Chan)
 		}
 	case *ssa.Call:
-		if callee := x.Call.StaticCallee(); callee != nil && len(x.Call.Args) >= 1 {
+		if callee := x.Call.StaticCallee(); callee != nil {
 			if m, ok := callee.Object().(*types.Func); ok {
 				switch {
 				case len(x.Call.Args) == 1 && isWaitGroupMethod(m) && m.Name() == "Wait":
@@ -807,11 +809,49 @@ func waitFieldKey(instr ssa.Instruction, _ ssa.Value) (engine.FieldKey, bool) {
 					}
 				case m.Pkg() != nil && m.Pkg().Path() == "sync/atomic":
 					if ord, ok := syncOrder(callee); ok && ord.acquire&bySignal != 0 {
-						if fa, ok := x.Call.Args[0].(*ssa.FieldAddr); ok {
+						if fa, ok := atomicTarget(&x.Call, callee).(*ssa.FieldAddr); ok {
 							return engine.ResolveFieldKey(fa)
 						}
 					}
 				}
+			}
+		}
+	}
+	return engine.FieldKey{}, false
+}
+
+// resolveValueFieldKey resolves the canonical FieldKey of a struct-value field
+// access (*ssa.Field), matching engine.ResolveFieldKey for *ssa.FieldAddr.
+func resolveValueFieldKey(f *ssa.Field) (engine.FieldKey, bool) {
+	st, ok := f.X.Type().Underlying().(*types.Struct)
+	if !ok || f.Field < 0 || f.Field >= st.NumFields() {
+		return engine.FieldKey{}, false
+	}
+	name := st.Field(f.Field).Name()
+	if named, ok := types.Unalias(f.X.Type()).(*types.Named); ok {
+		obj := named.Origin().Obj()
+		if obj.Pkg() == nil || obj.Parent() != obj.Pkg().Scope() {
+			return engine.FieldKey{}, false
+		}
+		return engine.FieldKey{PkgPath: obj.Pkg().Path(), TypeName: obj.Name(), FieldName: name}, true
+	}
+	switch outer := f.X.(type) {
+	case *ssa.Field:
+		key, ok := resolveValueFieldKey(outer)
+		if !ok {
+			return engine.FieldKey{}, false
+		}
+		key.FieldName += "." + name
+		return key, true
+	case *ssa.UnOp:
+		if outer.Op == token.MUL {
+			if fa, ok := outer.X.(*ssa.FieldAddr); ok {
+				key, ok := engine.ResolveFieldKey(fa)
+				if !ok {
+					return engine.FieldKey{}, false
+				}
+				key.FieldName += "." + name
+				return key, true
 			}
 		}
 	}
@@ -840,6 +880,18 @@ func (c *checker) buildFieldChans() map[engine.FieldKey]*fieldChanInfo {
 	for _, fn := range c.prog.Funcs {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
+				if f, ok := instr.(*ssa.Field); ok {
+					elem := f.Type()
+					_, isChan := elem.Underlying().(*types.Chan)
+					isWG := isNamed(elem, "sync", "WaitGroup")
+					isAtomic := isTypedAtomic(elem) != ""
+					if isChan || isWG || isAtomic {
+						if key, ok := resolveValueFieldKey(f); ok {
+							get(key).closedWorld = false
+						}
+					}
+					continue
+				}
 				fa, ok := instr.(*ssa.FieldAddr)
 				if !ok {
 					continue
@@ -936,8 +988,19 @@ func (c *checker) buildFieldChans() map[engine.FieldKey]*fieldChanInfo {
 					case *ssa.Store:
 						if r.Addr != fa {
 							info.closedWorld = false
-						} else if _, isMake := r.Val.(*ssa.MakeChan); !isMake {
+						} else if mc, isMake := r.Val.(*ssa.MakeChan); !isMake || mc.Referrers() == nil {
 							info.closedWorld = false
+						} else {
+							for _, mref := range *mc.Referrers() {
+								if mref == r {
+									continue
+								}
+								if _, ok := mref.(*ssa.DebugRef); ok {
+									continue
+								}
+								info.closedWorld = false
+								break
+							}
 						}
 					case *ssa.UnOp:
 						if !isLoad(r) || r.Referrers() == nil {

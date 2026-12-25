@@ -821,12 +821,16 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 			}
 			s.inheritTruncation(inner)
 			move := c.translator(s, call, inner, t)
+			async := rcb.Async || isGo
+			var srcAccesses []access
+			if async {
+				srcAccesses = c.withGuards(inner, inner.accesses, call)
+			} else {
+				srcAccesses = c.certain(inner)
+			}
 			var cbAccesses []access
-			for _, a := range inner.accesses {
+			for _, a := range srcAccesses {
 				if rcb.Conditional && (a.use == useTest || a.use == useTestFatal) {
-					continue
-				}
-				if !rcb.Async && !isGo && dependsOnState(a.at, c.stable) {
 					continue
 				}
 				a.uncertain = false
@@ -834,11 +838,19 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 				if !ok {
 					continue
 				}
+				a.once = movedOnce(a.once, nil, move)
+				if !async && s.ranOnce(a.once, call) {
+					continue
+				}
+				if len(cbAccesses) >= c.accessLimit() {
+					s.markLocalTruncatedAccess(c, call.Pos())
+					break
+				}
 				origAt := a.at
 				origEnter := a.enter
 				a.loc, a.at = loc, call
 				a.enter &= inner.freeAt(origAt)
-				if rcb.Async || isGo {
+				if async {
 					a.bodyAt = origAt
 					a.claimed = c.claims(origAt)
 					a.calleeEnter = origEnter
@@ -849,6 +861,8 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 					a.release |= inner.afterAt(origAt)
 					a.held = a.held.translated(move).union(held[call])
 				}
+				translateSplitOn(&a, move)
+				movedGuards(&a, move)
 				c.noteSplit(&a, call)
 				cbAccesses = append(cbAccesses, a)
 			}

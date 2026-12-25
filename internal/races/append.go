@@ -111,8 +111,8 @@ func parseLinear(v ssa.Value, depth int) (ssa.Value, int64, bool, bool) {
 			case "len":
 				arg := call.Call.Args[0]
 				if ms, ok := arg.(*ssa.MakeSlice); ok {
-					sym, off, _, ok := parseLinear(ms.Len, depth+1)
-					return sym, off, true, ok
+					sym, off, nn, ok := parseLinear(ms.Len, depth+1)
+					return sym, off, nn || off <= 0, ok
 				}
 				if sl, ok := arg.(*ssa.Slice); ok {
 					if view, ok := viewOf(sl, depth+1); ok && view.sym == nil {
@@ -238,7 +238,11 @@ func viewOf(v ssa.Value, depth int) (sliceView, bool) {
 		}
 		if base.sym != nil {
 			// Dynamic symbolic slice: require low == 0 (or omitted), and high/max
-			// linear in base.sym.
+			// linear in base.sym. Indices into base are offset by base.start in
+			// the backing array.
+			if base.start > maxLinearOffset {
+				return sliceView{}, false
+			}
 			if x.Low != nil {
 				if low, lok := bound(x.Low, 0); !lok || low != 0 {
 					return sliceView{}, false
@@ -250,7 +254,7 @@ func viewOf(v ssa.Value, depth int) (sliceView, bool) {
 				if !hok || hSym != base.sym {
 					return sliceView{}, false
 				}
-				hiOff = ho
+				hiOff = ho + base.start
 			}
 			maxOff := base.limit
 			lowerBound := base.limitLowerBound
@@ -259,11 +263,11 @@ func viewOf(v ssa.Value, depth int) (sliceView, bool) {
 				if !mok || mSym != base.sym {
 					return sliceView{}, false
 				}
-				maxOff = mo
+				maxOff = mo + base.start
 				lowerBound = false
 			}
 			if hiOff <= maxOff && (maxOff <= base.limit || base.limitLowerBound) {
-				return sliceView{array: base.array, sym: base.sym, start: 0, end: hiOff, limit: maxOff, limitLowerBound: lowerBound}, true
+				return sliceView{array: base.array, sym: base.sym, start: base.start, end: hiOff, limit: maxOff, limitLowerBound: lowerBound}, true
 			}
 			return sliceView{}, false
 		}

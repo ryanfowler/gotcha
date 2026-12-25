@@ -3,6 +3,7 @@ package races
 import (
 	"cmp"
 	"fmt"
+	"go/token"
 	"go/types"
 	"slices"
 	"strings"
@@ -568,26 +569,39 @@ func (c *checker) bindPinnedFields(call ssa.CallInstruction, paramIdx int, p *ss
 		if !engine.Dominates(s, call) || !isSharedStoredValue(s.Val, s) {
 			continue
 		}
-		// Ensure no go statement can run between s and call.
-		interveningGo := false
+		// Ensure no go statement or mutating call can run between s and call.
+		intervening := false
 		for _, b := range caller.Blocks {
 			for _, instr := range b.Instrs {
-				if _, isGo := instr.(*ssa.Go); isGo && engine.MayPrecede(s, instr, nil) && engine.MayPrecede(instr, call, nil) {
-					interveningGo = true
+				if instr == call {
+					continue
+				}
+				switch x := instr.(type) {
+				case *ssa.Go:
+					if engine.MayPrecede(s, x, nil) && engine.MayPrecede(x, call, nil) {
+						intervening = true
+					}
+				case *ssa.Call:
+					if engine.MayPrecede(s, x, nil) && engine.MayPrecede(x, call, nil) &&
+						c.interveningCallMayMutateField(x, arg, name) {
+						intervening = true
+					}
+				}
+				if intervening {
 					break
 				}
 			}
-			if interveningGo {
+			if intervening {
 				break
 			}
 		}
-		if interveningGo {
+		if intervening {
 			continue
 		}
 		cands = append(cands, candidate{name, s})
 	}
 	for _, cand := range cands {
-		if calleeWritesField(t.fn, p, cand.field) {
+		if c.calleeWritesField(t.fn, p, cand.field) {
 			continue
 		}
 		key := ctxKey{param: p, field: cand.field}
@@ -622,11 +636,19 @@ func isSharedStoredValue(v ssa.Value, st *ssa.Store) bool {
 	return false
 }
 
-func calleeWritesField(fn *ssa.Function, p *ssa.Parameter, field string) bool {
-	if p.Referrers() == nil {
+func (c *checker) calleeWritesField(_ *ssa.Function, p *ssa.Parameter, field string) bool {
+	return c.valueWritesField(p, field, make(map[ssa.Value]bool))
+}
+
+func (c *checker) valueWritesField(v ssa.Value, field string, seen map[ssa.Value]bool) bool {
+	if v == nil || seen[v] {
 		return false
 	}
-	ptr, ok := p.Type().Underlying().(*types.Pointer)
+	seen[v] = true
+	if v.Referrers() == nil {
+		return false
+	}
+	ptr, ok := v.Type().Underlying().(*types.Pointer)
 	if !ok {
 		return false
 	}
@@ -634,18 +656,320 @@ func calleeWritesField(fn *ssa.Function, p *ssa.Parameter, field string) bool {
 	if !ok {
 		return false
 	}
-	for _, ref := range *p.Referrers() {
-		fa, ok := ref.(*ssa.FieldAddr)
-		if !ok || fa.X != p || fa.Field >= st.NumFields() || st.Field(fa.Field).Name() != field || fa.Referrers() == nil {
+	for _, ref := range *v.Referrers() {
+		switch r := ref.(type) {
+		case *ssa.DebugRef, *ssa.BinOp:
+		case *ssa.FieldAddr:
+			if r.X != v || r.Field >= st.NumFields() || st.Field(r.Field).Name() != field {
+				continue
+			}
+			if r.Referrers() == nil {
+				continue
+			}
+			for _, fref := range *r.Referrers() {
+				switch fr := fref.(type) {
+				case *ssa.DebugRef, *ssa.BinOp:
+				case *ssa.UnOp:
+					if fr.Op != token.MUL {
+						return true
+					}
+				default:
+					return true
+				}
+			}
+		case *ssa.UnOp:
+			if r.Op != token.MUL {
+				return true
+			}
+		case *ssa.Store:
+			if r.Addr == v {
+				return true
+			}
+			// Handle local capture cells (t = new *Struct; *t = p) without
+			// spuriously treating closure capture as a field write.
+			if alloc, ok := r.Addr.(*ssa.Alloc); ok && alloc.Parent() == r.Parent() {
+				if c.cellValueWritesField(alloc, r, field, seen) {
+					return true
+				}
+				continue
+			}
+			return true
+		case *ssa.ChangeType:
+			if c.valueWritesField(r, field, seen) {
+				return true
+			}
+		case *ssa.Phi:
+			if c.valueWritesField(r, field, seen) {
+				return true
+			}
+		case *ssa.MakeClosure:
+			fn, ok := r.Fn.(*ssa.Function)
+			if !ok {
+				return true
+			}
+			for i, b := range r.Bindings {
+				if b != v {
+					continue
+				}
+				if strings.HasPrefix(fn.Synthetic, "bound method") {
+					if obj, ok := fn.Object().(*types.Func); ok && c.prog.SSA != nil && c.prog.SSA.Pkg != nil {
+						if target := c.prog.SSA.Pkg.Prog.FuncValue(obj); target != nil && c.isLocal(target) && len(target.Params) > 0 {
+							if c.valueWritesField(target.Params[0], field, seen) {
+								return true
+							}
+							continue
+						}
+					}
+					return true
+				}
+				if !c.isLocal(fn) || i >= len(fn.FreeVars) {
+					return true
+				}
+				if c.valueWritesField(fn.FreeVars[i], field, seen) {
+					return true
+				}
+			}
+		case ssa.CallInstruction:
+			common := r.Common()
+			callee := common.StaticCallee()
+			if callee == nil || common.IsInvoke() {
+				return true
+			}
+			if strings.HasPrefix(callee.Synthetic, "bound method") {
+				if obj, ok := callee.Object().(*types.Func); ok && c.prog.SSA != nil && c.prog.SSA.Pkg != nil {
+					if target := c.prog.SSA.Pkg.Prog.FuncValue(obj); target != nil && c.isLocal(target) {
+						for i, arg := range common.Args {
+							if arg == v {
+								if i+1 >= len(target.Params) {
+									return true
+								}
+								if c.valueWritesField(target.Params[i+1], field, seen) {
+									return true
+								}
+							}
+						}
+						continue
+					}
+				}
+				return true
+			}
+			if !c.isLocal(callee) {
+				if callee.Pkg != nil && purePackages[callee.Pkg.Pkg.Path()] {
+					continue
+				}
+				return true
+			}
+			for i, arg := range common.Args {
+				if arg == v {
+					if i >= len(callee.Params) {
+						return true
+					}
+					if c.valueWritesField(callee.Params[i], field, seen) {
+						return true
+					}
+				}
+			}
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+// cellValueWritesField checks a local pointer cell (e.g. a closure capture cell
+// holding *Struct) initialized by initStore to see if any loaded value writes field.
+func (c *checker) cellValueWritesField(cell ssa.Value, initStore *ssa.Store, field string, seen map[ssa.Value]bool) bool {
+	if cell == nil || seen[cell] {
+		return false
+	}
+	seen[cell] = true
+	if cell.Referrers() == nil {
+		return false
+	}
+	for _, ref := range *cell.Referrers() {
+		if ref == initStore {
 			continue
 		}
-		for _, fref := range *fa.Referrers() {
-			if s, ok := fref.(*ssa.Store); ok && s.Addr == fa {
+		switch r := ref.(type) {
+		case *ssa.DebugRef, *ssa.BinOp:
+		case *ssa.UnOp:
+			if r.Op != token.MUL {
+				return true
+			}
+			if c.valueWritesField(r, field, seen) {
+				return true
+			}
+		case *ssa.MakeClosure:
+			fn, ok := r.Fn.(*ssa.Function)
+			if !ok || !c.isLocal(fn) {
+				return true
+			}
+			for i, b := range r.Bindings {
+				if b != cell {
+					continue
+				}
+				if i >= len(fn.FreeVars) {
+					return true
+				}
+				if c.cellValueWritesField(fn.FreeVars[i], nil, field, seen) {
+					return true
+				}
+			}
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+// interveningCallMayMutateField reports whether a call running between a store
+// to arg.field and a subsequent call could overwrite arg.field.
+func (c *checker) interveningCallMayMutateField(ic *ssa.Call, arg ssa.Value, field string) bool {
+	common := &ic.Call
+	if _, ok := common.Value.(*ssa.Builtin); ok {
+		return false
+	}
+	// Check if &arg.field is passed directly.
+	var argStruct *types.Struct
+	if ptr, ok := arg.Type().Underlying().(*types.Pointer); ok {
+		argStruct, _ = ptr.Elem().Underlying().(*types.Struct)
+	}
+	passesArg := false
+	for _, a := range common.Args {
+		if a == arg {
+			passesArg = true
+		}
+		if fa, ok := a.(*ssa.FieldAddr); ok && fa.X == arg && argStruct != nil && fa.Field < argStruct.NumFields() && argStruct.Field(fa.Field).Name() == field {
+			return true
+		}
+	}
+	if mc, ok := common.Value.(*ssa.MakeClosure); ok {
+		for _, b := range mc.Bindings {
+			if b == arg {
+				passesArg = true
+			}
+			if fa, ok := b.(*ssa.FieldAddr); ok && fa.X == arg && argStruct != nil && fa.Field < argStruct.NumFields() && argStruct.Field(fa.Field).Name() == field {
 				return true
 			}
 		}
 	}
-	return false
+	if common.IsInvoke() {
+		if common.Value == arg {
+			return true
+		}
+		return passesArg || !isUnescapedLocalBefore(arg, ic)
+	}
+	callee := common.StaticCallee()
+	if callee == nil {
+		return passesArg || !isUnescapedLocalBefore(arg, ic)
+	}
+	if obj, ok := callee.Object().(*types.Func); ok && obj.Pkg() != nil {
+		path := obj.Pkg().Path()
+		if path == "sync" {
+			for _, a := range common.Args {
+				if isCallable(a.Type()) {
+					return true
+				}
+			}
+			return false
+		}
+		if purePackages[path] {
+			if passesArg {
+				return true
+			}
+			for _, a := range common.Args {
+				if isCallable(a.Type()) {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	if passesArg {
+		if strings.HasPrefix(callee.Synthetic, "bound method") {
+			if obj, ok := callee.Object().(*types.Func); ok && c.prog.SSA != nil && c.prog.SSA.Pkg != nil {
+				if target := c.prog.SSA.Pkg.Prog.FuncValue(obj); target != nil && c.isLocal(target) {
+					if mc, ok := common.Value.(*ssa.MakeClosure); ok && len(mc.Bindings) == 1 && mc.Bindings[0] == arg {
+						if len(target.Params) == 0 || c.valueWritesField(target.Params[0], field, make(map[ssa.Value]bool)) {
+							return true
+						}
+					}
+					for i, a := range common.Args {
+						if a == arg {
+							if i+1 >= len(target.Params) {
+								return true
+							}
+							if c.valueWritesField(target.Params[i+1], field, make(map[ssa.Value]bool)) {
+								return true
+							}
+						}
+					}
+					return !isUnescapedLocalBefore(arg, ic)
+				}
+			}
+			return true
+		}
+		if !c.isLocal(callee) {
+			return true
+		}
+		for i, a := range common.Args {
+			if a == arg {
+				if i >= len(callee.Params) {
+					return true
+				}
+				if c.valueWritesField(callee.Params[i], field, make(map[ssa.Value]bool)) {
+					return true
+				}
+			}
+		}
+		return !isUnescapedLocalBefore(arg, ic)
+	}
+	return !isUnescapedLocalBefore(arg, ic)
+}
+
+func isUnescapedLocalBefore(arg ssa.Value, ic *ssa.Call) bool {
+	alloc, ok := arg.(*ssa.Alloc)
+	if !ok || alloc.Parent() != ic.Parent() || alloc.Referrers() == nil {
+		return false
+	}
+	for _, ref := range *alloc.Referrers() {
+		if ref == ic {
+			continue
+		}
+		switch r := ref.(type) {
+		case *ssa.DebugRef, *ssa.BinOp:
+		case *ssa.FieldAddr:
+			if r.Referrers() == nil {
+				continue
+			}
+			for _, fref := range *r.Referrers() {
+				switch fr := fref.(type) {
+				case *ssa.DebugRef, *ssa.BinOp:
+				case *ssa.UnOp:
+					if fr.Op != token.MUL && engine.MayPrecede(fr, ic, nil) {
+						return false
+					}
+				case *ssa.Store:
+					if fr.Addr != r && engine.MayPrecede(fr, ic, nil) {
+						return false
+					}
+				default:
+					if engine.MayPrecede(fref, ic, nil) {
+						return false
+					}
+				}
+			}
+		case *ssa.UnOp:
+			if r.Op != token.MUL && engine.MayPrecede(r, ic, nil) {
+				return false
+			}
+		default:
+			if engine.MayPrecede(ref, ic, nil) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // bindStructCallbacks propagates callbacks stored in stable fields of arg
