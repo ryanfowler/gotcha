@@ -329,6 +329,26 @@ func IsReadSQL(statement string) bool {
 	}
 	// The statement comes after the parts in parentheses: WITH a AS (...), b AS (...) SELECT ...
 	statement, _, _ = strings.Cut(statement, ";")
+	if tokens, ok := ParseSQL(statement); ok {
+		depth := 0
+		for i, token := range tokens {
+			switch token {
+			case "(":
+				depth++
+			case ")":
+				depth--
+			case "INSERT", "UPDATE", "DELETE", "MERGE":
+				if depth == 0 || i > 0 && tokens[i-1] == "(" {
+					return false
+				}
+			case "SELECT":
+				if depth == 0 {
+					return true
+				}
+			}
+		}
+		return false
+	}
 	_, rest, ok := strings.Cut(statement, ")")
 	for ; ok; _, rest, ok = strings.Cut(rest, ")") {
 		if strings.EqualFold(FirstWord(strings.TrimSpace(rest)), "select") {
