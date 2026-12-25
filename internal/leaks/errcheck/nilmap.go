@@ -25,7 +25,16 @@ func CheckNilMapWrites(c *inspect.Checker) {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
 				write, ok := instr.(*ssa.MapUpdate)
-				if !ok || inspect.UnreachableBlock(b) {
+				if !ok || inspect.UnreachableBlock(b) || engine.Excluded(b) {
+					continue
+				}
+				if engine.IsNilConst(write.Map) && !guardedNonNil(write) {
+					c.Emit(fn, report.RuleNilMapWrite, write.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+						"the code writes to a nil map",
+						"the map is nil, so this write panics; make the map before you write to it",
+						[]report.Evidence{
+							{Pos: write.Pos(), Label: "this write panics", Kind: report.StepConflict},
+						})
 					continue
 				}
 				if made == nil {
@@ -45,9 +54,40 @@ func CheckNilMapWrites(c *inspect.Checker) {
 	}
 }
 
+// guardedNonNil reports whether a dominating branch requires a nil constant to be non-nil,
+// making write unreachable.
+func guardedNonNil(write *ssa.MapUpdate) bool {
+	guarded := false
+	engine.Conditions(write, func(branch *ssa.If, holds bool) {
+		cmp, ok := branch.Cond.(*ssa.BinOp)
+		if !ok || (cmp.Op != token.EQL && cmp.Op != token.NEQ) {
+			return
+		}
+		if engine.IsNilConst(cmp.X) && engine.IsNilConst(cmp.Y) && (cmp.Op == token.NEQ) == holds {
+			guarded = true
+		}
+	})
+	return guarded
+}
+
+// fieldOf returns the struct field selected by f.
+func fieldOf(f *ssa.Field) (*types.Var, bool) {
+	st, ok := f.X.Type().Underlying().(*types.Struct)
+	if !ok || f.Field < 0 || f.Field >= st.NumFields() {
+		return nil, false
+	}
+	return st.Field(f.Field), true
+}
+
 // neverMade returns the name and the declaration of the variable or the field that has the map m, if no code assigns
 // it.
 func neverMade(m ssa.Value, made map[*types.Var]bool) (name string, declared token.Pos) {
+	if field, ok := m.(*ssa.Field); ok {
+		if v, ok := fieldOf(field); ok && !v.Exported() && !made[v.Origin()] && field.Parent().Pkg != nil && v.Pkg() == field.Parent().Pkg.Pkg {
+			return v.Name(), v.Pos()
+		}
+		return "", token.NoPos
+	}
 	load, ok := m.(*ssa.UnOp)
 	if !ok || load.Op != token.MUL {
 		return "", token.NoPos
@@ -84,6 +124,11 @@ func assignedFields(c *inspect.Checker) map[*types.Var]bool {
 			for _, instr := range b.Instrs {
 				if addr, ok := instr.(*ssa.FieldAddr); ok {
 					if field, ok := engine.FieldVar(addr); ok && isMap(field.Type()) && !onlyRead(addr) {
+						assigned[field.Origin()] = true
+					}
+				}
+				if f, ok := instr.(*ssa.Field); ok {
+					if field, ok := fieldOf(f); ok && isMap(field.Type()) && len(inspect.NilCheckEdges(f, true)) > 0 {
 						assigned[field.Origin()] = true
 					}
 				}
