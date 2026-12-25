@@ -6,52 +6,47 @@ import (
 	"go/types"
 	"testing"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
 )
 
-func TestJoin(t *testing.T) {
+func TestJoinValues(t *testing.T) {
 	intT, strT := types.Typ[types.Int], types.Typ[types.String]
-	clean := Provenance{Kind: ProvClean}
-	derived := Provenance{Kind: ProvDerivedUintptr, OriginType: intT, OriginPos: 10}
-	crossed := Provenance{Kind: ProvDerivedUintptr, OriginType: intT, OriginPos: 20, SafepointHit: 30}
-	readOnly := Provenance{Kind: ProvReadOnlyBytes, OriginPos: 40}
-	goPtr := Provenance{Kind: ProvGoPtr, OriginType: intT}
-	foreign := Provenance{Kind: ProvForeign}
+	clean := &value{kind: ProvClean}
+	readOnly := &value{kind: ProvReadOnlyBytes, pos: 40}
+	goPtr := &value{kind: ProvGoPtr, origin: intT}
+	foreign := &value{kind: ProvForeign}
+	unknown := &value{kind: ProvUnknown}
 
 	for _, tc := range []struct {
-		name string
-		a, b Provenance
-		want ProvKind
-		hit  token.Pos
+		name       string
+		a, b, want *value
 	}{
-		{"same kind", goPtr, goPtr, ProvGoPtr, 0},
-		{"safepoint wins", derived, crossed, ProvDerivedUintptr, 30},
-		{"safepoint wins, other order", crossed, derived, ProvDerivedUintptr, 30},
-		{"read-only taints clean", readOnly, clean, ProvReadOnlyBytes, 0},
-		{"clean is tainted by read-only", clean, readOnly, ProvReadOnlyBytes, 0},
-		{"derived taints clean", clean, derived, ProvDerivedUintptr, 0},
-		{"clean and pointer", clean, goPtr, ProvUnknown, 0},
-		{"Go and foreign memory", goPtr, foreign, ProvUnknown, 0},
-		{"read-only and other memory", readOnly, goPtr, ProvUnknown, 0},
-		{"read-only and unknown", Provenance{Kind: ProvUnknown}, readOnly, ProvUnknown, 0},
-		{"unknown stays unknown", Provenance{Kind: ProvUnknown}, clean, ProvUnknown, 0},
+		{"same kind", goPtr, goPtr, goPtr},
+		{"no information", nil, goPtr, goPtr},
+		{"no information on both paths", nil, nil, nil},
+		{"read-only taints clean", readOnly, clean, readOnly},
+		{"clean and pointer", clean, goPtr, unknown},
+		{"Go and foreign memory", goPtr, foreign, unknown},
+		{"read-only and other memory", readOnly, goPtr, unknown},
+		{"read-only and unknown", unknown, readOnly, unknown},
+		{"unknown stays unknown", unknown, clean, unknown},
+		{"equal types", goPtr, &value{kind: ProvGoPtr, origin: intT, pos: 9}, &value{kind: ProvGoPtr, origin: intT, pos: 9}},
+		{"different types", goPtr, &value{kind: ProvGoPtr, origin: strT}, &value{kind: ProvGoPtr}},
+		{"known and unknown type", goPtr, &value{kind: ProvGoPtr}, &value{kind: ProvGoPtr}},
+		{
+			"flags need both paths",
+			&value{kind: ProvGoPtr, static: true, stringData: true},
+			&value{kind: ProvUnsafePtr, static: true},
+			&value{kind: ProvUnknown, static: true},
+		},
 	} {
-		got := Join(tc.a, tc.b)
-		if got.Kind != tc.want || got.SafepointHit != tc.hit {
-			t.Errorf("%s: Join = %v (hit %d), want %v (hit %d)", tc.name, got.Kind, got.SafepointHit, tc.want, tc.hit)
+		if got := joinValues(tc.a, tc.b); !got.equal(tc.want) {
+			t.Errorf("%s: joinValues = %+v, want %+v", tc.name, got, tc.want)
 		}
-		if back := Join(tc.b, tc.a); back.Kind != got.Kind || back.SafepointHit != got.SafepointHit {
-			t.Errorf("%s: Join is not commutative", tc.name)
+		if got := joinValues(tc.b, tc.a); !got.equal(tc.want) {
+			t.Errorf("%s, other order: joinValues = %+v, want %+v", tc.name, got, tc.want)
 		}
-	}
-
-	// Two origins of different types leave the type unknown.
-	other := Provenance{Kind: ProvGoPtr, OriginType: strT}
-	if got := Join(goPtr, other); got.Kind != ProvGoPtr || got.OriginType != nil {
-		t.Errorf("Join of two origin types = %v with type %v", got.Kind, got.OriginType)
-	}
-	if got := Join(goPtr, goPtr); got.OriginType != intT {
-		t.Errorf("Join of equal origin types lost the type")
 	}
 }
 
@@ -91,75 +86,42 @@ func TestStateJoin(t *testing.T) {
 	}
 }
 
-func TestJoinCommutativeAndSound(t *testing.T) {
+func TestJoinValuesCommutative(t *testing.T) {
 	intT := types.Typ[types.Int]
 	strT := types.Typ[types.String]
-	intPtrT := types.NewPointer(intT)
-	intPtrT2 := types.NewPointer(intT)
-
-	values := []Provenance{
-		{Kind: ProvClean},
-		{Kind: ProvGoPtr},
-		{Kind: ProvGoPtr, OriginType: intT, OriginPos: 10},
-		{Kind: ProvGoPtr, OriginType: strT, OriginPos: 20},
-		{Kind: ProvGoPtr, OriginType: intPtrT, OriginPos: 15},
-		{Kind: ProvGoPtr, OriginType: intPtrT2, OriginPos: 25},
-		{Kind: ProvUnsafePtr},
-		{Kind: ProvUnsafePtr, OriginType: intT, OriginPos: 10},
-		{Kind: ProvUnsafePtr, OriginType: strT, OriginPos: 20},
-		{Kind: ProvDerivedUintptr, OriginPos: 10},
-		{Kind: ProvDerivedUintptr, OriginType: intT, OriginPos: 10},
-		{Kind: ProvDerivedUintptr, OriginType: strT, OriginPos: 20},
-		{Kind: ProvDerivedUintptr, OriginPos: 10, SafepointHit: 30},
-		{Kind: ProvDerivedUintptr, OriginType: intT, OriginPos: 10, SafepointHit: 30},
-		{Kind: ProvDerivedUintptr, OriginType: strT, OriginPos: 20, SafepointHit: 15},
-		{Kind: ProvReadOnlyBytes, OriginPos: 40},
-		{Kind: ProvReadOnlyBytes, OriginPos: 50},
-		{Kind: ProvUnknown},
-		{Kind: ProvForeign, OriginPos: 60},
+	values := []*value{
+		nil,
+		{kind: ProvClean},
+		{kind: ProvGoPtr},
+		{kind: ProvGoPtr, origin: intT, pos: 10},
+		{kind: ProvGoPtr, origin: strT, pos: 20, static: true},
+		{kind: ProvGoPtr, origin: types.NewPointer(intT), pos: 15, stringData: true},
+		{kind: ProvGoPtr, origin: types.NewPointer(intT), pos: 25},
+		{kind: ProvUnsafePtr},
+		{kind: ProvUnsafePtr, origin: intT, pos: 10, stringData: true},
+		{kind: ProvUnsafePtr, origin: strT, pos: 20, static: true},
+		{kind: ProvReadOnlyBytes, pos: 40},
+		{kind: ProvReadOnlyBytes, pos: 50},
+		{kind: ProvUnknown},
+		{kind: ProvForeign, pos: 60},
 	}
-
-	sameType := func(a, b types.Type) bool {
-		if a == nil || b == nil {
-			return a == b
-		}
-		return types.Identical(a, b)
-	}
-
 	for i, a := range values {
 		for j, b := range values {
-			ab := Join(a, b)
-			ba := Join(b, a)
-			if ab.Kind != ba.Kind || ab.SafepointHit != ba.SafepointHit || ab.OriginPos != ba.OriginPos || !sameType(ab.OriginType, ba.OriginType) {
-				t.Errorf("Join not commutative for (%d, %d): Join(a,b)=%+v, Join(b,a)=%+v", i, j, ab, ba)
+			if ab, ba := joinValues(a, b), joinValues(b, a); !ab.equal(ba) {
+				t.Errorf("joinValues not commutative for (%d, %d): %+v and %+v", i, j, ab, ba)
 			}
 		}
 	}
+}
 
-	// Joining a known OriginType with nil must clear OriginType in both orders.
-	typed := Provenance{Kind: ProvGoPtr, OriginType: intT}
-	untyped := Provenance{Kind: ProvGoPtr}
-	if got := Join(typed, untyped); got.OriginType != nil {
-		t.Errorf("Join(typed, untyped).OriginType = %v, want nil", got.OriginType)
-	}
-	if got := Join(untyped, typed); got.OriginType != nil {
-		t.Errorf("Join(untyped, typed).OriginType = %v, want nil", got.OriginType)
-	}
-
-	// Joining ProvDerivedUintptr with different OriginTypes where only one
-	// crossed a safepoint must keep SafepointHit AND clear OriginType in both orders.
-	freshInt := Provenance{Kind: ProvDerivedUintptr, OriginType: intT, OriginPos: 10}
-	crossedStr := Provenance{Kind: ProvDerivedUintptr, OriginType: strT, OriginPos: 20, SafepointHit: 30}
-	crossedNil := Provenance{Kind: ProvDerivedUintptr, OriginPos: 20, SafepointHit: 30}
-	for _, pair := range [][2]Provenance{
-		{freshInt, crossedStr},
-		{crossedStr, freshInt},
-		{freshInt, crossedNil},
-		{crossedNil, freshInt},
+// TestWideWithoutSizes checks that a pass without sizes gives a 64-bit platform.
+func TestWideWithoutSizes(t *testing.T) {
+	a := &pkgAnalysis{pass: new(analysis.Pass)}
+	for kind, want := range map[types.BasicKind]bool{
+		types.Uintptr: true, types.Uint64: true, types.Int: true, types.Uint32: false, types.Uint8: false,
 	} {
-		got := Join(pair[0], pair[1])
-		if got.Kind != ProvDerivedUintptr || got.SafepointHit != 30 || got.OriginType != nil {
-			t.Errorf("Join(%+v, %+v) = %+v, want derived hit=30 OriginType=nil", pair[0], pair[1], got)
+		if got := a.wide(types.Typ[kind]); got != want {
+			t.Errorf("wide(%s) = %v, want %v", types.Typ[kind], got, want)
 		}
 	}
 }
@@ -262,7 +224,7 @@ func TestIsAlignMask(t *testing.T) {
 	lhs := &ssa.Parameter{}
 	mask32 := mkConst(constant.MakeUint64(0xfffffff8), types.Typ[types.Uintptr])
 	op := &ssa.BinOp{Op: token.AND, X: lhs, Y: mask32}
-	st := state{lhs: taint{source: fromPointer, origin: 42}}
+	st := state{lhs: taint{source: FromPointer, origin: 42}}
 	got, ok := binOp(op, st, sizes32)
 	if !ok || got.origin != 42 {
 		t.Errorf("binOp 32-bit align mask: got (%+v, %v), want (origin=42, true)", got, ok)

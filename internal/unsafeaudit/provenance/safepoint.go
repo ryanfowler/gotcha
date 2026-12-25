@@ -1,18 +1,15 @@
 package provenance
 
 import (
-	"fmt"
 	"go/constant"
 	"go/token"
 	"go/types"
 	"maps"
-	"path/filepath"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
-	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // hit is a GC safepoint that a derived uintptr crossed.
@@ -21,21 +18,43 @@ type hit struct {
 	label string // e.g. "call to fmt.Println"
 }
 
-// source says how an address became a number.
-type source uint8
+// Source says how an address became a number.
+type Source uint8
 
 const (
-	// fromPointer: a conversion from unsafe.Pointer in this function.
-	fromPointer source = iota
-	// fromReflect: a call of reflect.Value.Pointer or UnsafeAddr.
-	fromReflect
-	// fromCall: the result of a function that returns a derived uintptr.
-	fromCall
-	// fromField and fromGlobal: a load from a struct field or a package
+	// FromPointer: a conversion from unsafe.Pointer in this function.
+	FromPointer Source = iota
+	// FromReflect: a call of reflect.Value.Pointer or UnsafeAddr.
+	FromReflect
+	// FromCall: the result of a function that returns a derived uintptr.
+	FromCall
+	// FromField and FromGlobal: a load from a struct field or a package
 	// variable that holds a derived uintptr.
-	fromField
-	fromGlobal
+	FromField
+	FromGlobal
 )
+
+// Safepoint is one uintptr-safepoint violation: a conversion from uintptr
+// to unsafe.Pointer whose operand crossed a GC safepoint.
+type Safepoint struct {
+	Fn *ssa.Function
+	// Pos is the position of the conversion back to unsafe.Pointer.
+	Pos    token.Pos
+	Source Source
+	// Origin is the position of the instruction that made the number, or
+	// that brought it into the function.
+	Origin token.Pos
+	// Name is the function, field, or variable of the source. It is empty
+	// for FromPointer.
+	Name string
+	// Stored is the position of a store to the field or variable, for
+	// FromField and FromGlobal.
+	Stored token.Pos
+	// Hit is the position of the first safepoint that the number crossed,
+	// and HitLabel describes it, such as "call to fmt.Println".
+	Hit      token.Pos
+	HitLabel string
+}
 
 // taint is the state of one derived uintptr at a program point.
 //
@@ -44,7 +63,7 @@ const (
 // free to run while only the number existed. Such a taint has a hit
 // from the start.
 type taint struct {
-	source source
+	source Source
 	// origin is the position of the instruction that made the number,
 	// or that brought it into the function.
 	origin token.Pos
@@ -122,14 +141,6 @@ func joinStates(a, b state) state {
 	return out
 }
 
-// finding is a conversion from uintptr to unsafe.Pointer whose operand
-// crossed a safepoint.
-type finding struct {
-	fn   *ssa.Function
-	conv *ssa.Convert
-	t    taint
-}
-
 // maxVisits bounds the number of times that the check visits one block.
 const maxVisits = 64
 
@@ -176,7 +187,7 @@ func (a *pkgAnalysis) fnMayHaveDerived(fn *ssa.Function) bool {
 // uintptr that is passed to a system call is never converted back and
 // is not reported (unsafe.Pointer rule 4). A conversion in one
 // expression is not reported either; see sameExpr.
-func (a *pkgAnalysis) checkSafepoints(fn *ssa.Function) []finding {
+func (a *pkgAnalysis) checkSafepoints(fn *ssa.Function) []Safepoint {
 	if len(fn.Blocks) == 0 || !a.fnMayHaveDerived(fn) {
 		return nil
 	}
@@ -222,7 +233,7 @@ func (a *pkgAnalysis) checkSafepoints(fn *ssa.Function) []finding {
 
 	// The states are final. Walk each block once more to collect the
 	// results.
-	var found []finding
+	var found []Safepoint
 	for _, b := range fn.Blocks {
 		if !reached[b.Index] {
 			continue
@@ -325,7 +336,7 @@ func (a *pkgAnalysis) step(instr ssa.Instruction, st *state) {
 			// manage. A package variable never moves.
 			src := a.kind(x.X)
 			ok := src.kind == ProvUnsafePtr && !src.static && a.wide(x.Type())
-			st.set(x, taint{source: fromPointer, origin: x.Pos()}, ok)
+			st.set(x, taint{source: FromPointer, origin: x.Pos()}, ok)
 		case isInteger(x.Type()) && isInteger(x.X.Type()):
 			// A conversion to a narrow integer cuts the address.
 			t, ok := (*st)[x.X]
@@ -364,6 +375,9 @@ func (a *pkgAnalysis) step(instr ssa.Instruction, st *state) {
 // wide reports whether an integer type can hold an address.
 func (a *pkgAnalysis) wide(t types.Type) bool {
 	sizes := a.pass.TypesSizes
+	if sizes == nil {
+		sizes = types.SizesFor("gc", "amd64") // 64 bits, as in isAlignMask
+	}
 	return sizes.Sizeof(t.Underlying()) >= sizes.Sizeof(types.Typ[types.Uintptr])
 }
 
@@ -477,14 +491,14 @@ func (a *pkgAnalysis) loadTaint(load *ssa.UnOp, st state) (taint, bool) {
 		if stored, ok := a.fields[key]; ok {
 			name := key.TypeName + "." + key.FieldName
 			return taint{
-				source: fromField, origin: load.Pos(), name: name, stored: stored,
+				source: FromField, origin: load.Pos(), name: name, stored: stored,
 				hit: hit{pos: stored, label: "stored in field " + name},
 			}, true
 		}
 	case *ssa.Global:
 		if stored, ok := a.globals[addr]; ok {
 			return taint{
-				source: fromGlobal, origin: load.Pos(), name: addr.Name(), stored: stored,
+				source: FromGlobal, origin: load.Pos(), name: addr.Name(), stored: stored,
 				hit: hit{pos: stored, label: "stored in variable " + addr.Name()},
 			}, true
 		}
@@ -542,15 +556,15 @@ func (a *pkgAnalysis) isHeaderView(field *ssa.FieldAddr) bool {
 func (a *pkgAnalysis) callTaint(call *ssa.Call, idx int) (taint, bool) {
 	if sc := call.Common().StaticCallee(); sc != nil {
 		if isReflectAddr(sc) {
-			return taint{source: fromReflect, origin: call.Pos(), name: sc.Name()}, true
+			return taint{source: FromReflect, origin: call.Pos(), name: sc.Name()}, true
 		}
 		callee := a.prog.SoleCallee(call)
 		if callee == nil || !slices.Contains(a.summary(callee).DerivedResults, idx) {
 			return taint{}, false
 		}
-		name := calleeName(call)
+		name := CalleeName(call)
 		return taint{
-			source: fromCall, origin: call.Pos(), name: name,
+			source: FromCall, origin: call.Pos(), name: name,
 			hit: hit{pos: call.Pos(), label: "returned by " + name},
 		}, true
 	}
@@ -566,15 +580,15 @@ func (a *pkgAnalysis) callTaint(call *ssa.Call, idx int) (taint, bool) {
 			return taint{}, false
 		}
 	}
-	name := calleeName(call)
+	name := CalleeName(call)
 	return taint{
-		source: fromCall, origin: call.Pos(), name: name,
+		source: FromCall, origin: call.Pos(), name: name,
 		hit: hit{pos: call.Pos(), label: "returned by " + name},
 	}, true
 }
 
 // observe collects the results of the final walk at one instruction.
-func (a *pkgAnalysis) observe(fn *ssa.Function, instr ssa.Instruction, st state, found *[]finding) {
+func (a *pkgAnalysis) observe(fn *ssa.Function, instr ssa.Instruction, st state, found *[]Safepoint) {
 	if len(st) == 0 {
 		return
 	}
@@ -613,7 +627,10 @@ func (a *pkgAnalysis) observe(fn *ssa.Function, instr ssa.Instruction, st state,
 			return
 		}
 		if t, ok := st[x.X]; ok && t.crossed() && !a.sameExpr(x, t) {
-			*found = append(*found, finding{fn: fn, conv: x, t: t})
+			*found = append(*found, Safepoint{
+				Fn: fn, Pos: x.Pos(), Source: t.source, Origin: t.origin, Name: t.name,
+				Stored: t.stored, Hit: t.hit.pos, HitLabel: t.hit.label,
+			})
 		}
 	}
 }
@@ -629,7 +646,7 @@ func (a *pkgAnalysis) observe(fn *ssa.Function, instr ssa.Instruction, st state,
 // the rule "any call is a safepoint", and it removes a false positive
 // that is common in package syscall.
 func (a *pkgAnalysis) sameExpr(back *ssa.Convert, t taint) bool {
-	if t.source != fromPointer && t.source != fromReflect {
+	if t.source != FromPointer && t.source != FromReflect {
 		return false
 	}
 	expr, ok := a.exprs[back.Pos()]
@@ -657,7 +674,7 @@ func safepoint(instr ssa.Instruction) (label string, ok bool) {
 		if callee := common.StaticCallee(); callee != nil && isIntrinsic(callee) {
 			return "", false
 		}
-		return "call to " + calleeName(x), true
+		return "call to " + CalleeName(x), true
 	case *ssa.Go:
 		return "go statement", true
 	case *ssa.Defer:
@@ -709,8 +726,8 @@ func isIntrinsic(fn *ssa.Function) bool {
 	return false
 }
 
-// calleeName returns a short name for the target of a call.
-func calleeName(call ssa.CallInstruction) string {
+// CalleeName returns a short name for the target of a call.
+func CalleeName(call ssa.CallInstruction) string {
 	common := call.Common()
 	if common.IsInvoke() {
 		return common.Method.Name()
@@ -724,57 +741,8 @@ func calleeName(call ssa.CallInstruction) string {
 		}
 		return callee.Name()
 	}
+	if b, ok := common.Value.(*ssa.Builtin); ok {
+		return b.Name()
+	}
 	return "a function value"
-}
-
-// risk is the common end of every message of the rule.
-const risk = "the object can be freed or moved while only the uintptr refers to it"
-
-// safepoint builds one uintptr-safepoint violation record.
-func (a *pkgAnalysis) safepoint(f finding) Safepoint {
-	t, back := f.t, f.conv.Pos()
-	at := func(pos token.Pos) string {
-		p := a.pass.Fset.Position(pos)
-		return fmt.Sprintf("%s:%d", filepath.Base(p.Filename), p.Line)
-	}
-	var title, msg string
-	var evidence []report.Evidence
-	switch t.source {
-	case fromPointer:
-		title = "uintptr is converted back to unsafe.Pointer after a GC safepoint"
-		msg = fmt.Sprintf("uintptr is converted back to unsafe.Pointer after a GC safepoint (%s at %s); %s", t.hit.label, at(t.hit.pos), risk)
-		evidence = []report.Evidence{
-			{Pos: t.origin, Label: "pointer converted to uintptr"},
-			{Pos: t.hit.pos, Label: "GC safepoint: " + t.hit.label},
-			{Pos: back, Label: "uintptr converted back to unsafe.Pointer"},
-		}
-	case fromReflect:
-		title = fmt.Sprintf("result of reflect.Value.%s is converted to unsafe.Pointer after a GC safepoint", t.name)
-		msg = fmt.Sprintf("result of reflect.Value.%s is converted to unsafe.Pointer after a GC safepoint (%s at %s); convert it in the same expression", t.name, t.hit.label, at(t.hit.pos))
-		evidence = []report.Evidence{
-			{Pos: t.origin, Label: "address taken as a uintptr"},
-			{Pos: t.hit.pos, Label: "GC safepoint: " + t.hit.label},
-			{Pos: back, Label: "uintptr converted to unsafe.Pointer"},
-		}
-	case fromCall:
-		title = fmt.Sprintf("uintptr returned by %s is converted to unsafe.Pointer", t.name)
-		msg = fmt.Sprintf("uintptr returned by %s is converted to unsafe.Pointer; %s", t.name, risk)
-		evidence = []report.Evidence{
-			{Pos: t.origin, Label: "uintptr returned by " + t.name},
-			{Pos: back, Label: "uintptr converted to unsafe.Pointer"},
-		}
-	default:
-		place := "field"
-		if t.source == fromGlobal {
-			place = "variable"
-		}
-		title = fmt.Sprintf("uintptr loaded from %s %s is converted to unsafe.Pointer", place, t.name)
-		msg = fmt.Sprintf("uintptr loaded from %s %s (stored at %s) is converted to unsafe.Pointer; %s", place, t.name, at(t.stored), risk)
-		evidence = []report.Evidence{
-			{Pos: t.stored, Label: fmt.Sprintf("pointer stored as a uintptr in %s %s", place, t.name)},
-			{Pos: t.origin, Label: "uintptr loaded"},
-			{Pos: back, Label: "uintptr converted to unsafe.Pointer"},
-		}
-	}
-	return Safepoint{Fn: f.fn, Pos: back, Title: title, Message: msg, Evidence: evidence}
 }

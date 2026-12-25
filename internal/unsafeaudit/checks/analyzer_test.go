@@ -54,6 +54,46 @@ func TestSafepointCrossPkg(t *testing.T) {
 	analyzertest.Run(t, testdata(t), checks.Analyzer, "provenance/cross")
 }
 
+// TestSafepointFindings checks the structured findings of uintptr-safepoint:
+// one finding for each message and source line, with a title, and with the
+// data that report.Emit takes from the syntax of the package.
+func TestSafepointFindings(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import "unsafe"
+
+func pause() {}
+
+func Twice(p *int) (*int, *int) {
+	u := uintptr(unsafe.Pointer(p))
+	pause()
+	return (*int)(unsafe.Pointer(u)), (*int)(unsafe.Pointer(u)) // want "GC safepoint"
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	for _, r := range analyzertest.Run(t, dir, checks.Analyzer, "p") {
+		findings := r.Result.(*checks.Result).Findings
+		if len(findings) != 1 {
+			t.Fatalf("%d findings, want 1: %+v", len(findings), findings)
+		}
+		f := findings[0]
+		if want := "uintptr is converted back to unsafe.Pointer after a GC safepoint"; f.Title != want {
+			t.Errorf("Title = %q, want %q", f.Title, want)
+		}
+		if f.Func != "p.Twice" || f.Exposure == "" {
+			t.Errorf("Func = %q, Exposure = %q: want p.Twice and an exposure", f.Func, f.Exposure)
+		}
+		if len(f.Evidence) != 3 {
+			t.Errorf("%d evidence steps, want 3", len(f.Evidence))
+		}
+	}
+}
+
 // TestIncludeTests checks that _test.go files are skipped unless IncludeTests is set.
 func TestIncludeTests(t *testing.T) {
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{

@@ -13,7 +13,6 @@ import (
 
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
-	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // Analyzer computes the provenance of the values of a package, exports
@@ -32,6 +31,9 @@ var Analyzer = &analysis.Analyzer{
 // AST conversion-span collection and safepoint diagnostic reporting. Its
 // returned *Result is intentionally empty (calling Of, Summary, or Mutated on
 // it is invalid and will panic) so no internal analysis state is retained.
+//
+// It needs engine.Syntax: only the type information shows that a package uses
+// unsafe.Pointer or reflect.Value.Pointer without an import of unsafe or reflect.
 var FactsOnlyAnalyzer = &analysis.Analyzer{
 	Name:       "gotchaprovenance",
 	Doc:        "computes and exports pointer provenance facts for dependencies",
@@ -39,16 +41,6 @@ var FactsOnlyAnalyzer = &analysis.Analyzer{
 	FactTypes:  []analysis.Fact{new(facts.UnsafeSummary), new(facts.UnsafePkgFlags)},
 	ResultType: reflect.TypeFor[*Result](),
 	Run:        func(pass *analysis.Pass) (any, error) { return run(pass, true) },
-}
-
-// Safepoint is one uintptr-safepoint violation found by the provenance
-// analyzer, ready for a reporting analyzer to emit.
-type Safepoint struct {
-	Fn       *ssa.Function
-	Pos      token.Pos
-	Title    string // short form of Message; see report.Finding
-	Message  string
-	Evidence []report.Evidence
 }
 
 // Result is the provenance of one package. It does not change after the
@@ -68,18 +60,10 @@ type Result struct {
 // or NoPos if every use of the value comes before any safepoint.
 func (r *Result) Of(v ssa.Value) Provenance {
 	if t, ok := r.a.derived[v]; ok {
-		p := Provenance{Kind: ProvDerivedUintptr, OriginPos: t.origin, SafepointHit: t.hit.pos, Chain: []token.Pos{t.origin}}
-		if t.hit.pos.IsValid() {
-			p.Chain = append(p.Chain, t.hit.pos)
-		}
-		return p
+		return Provenance{Kind: ProvDerivedUintptr, OriginPos: t.origin, SafepointHit: t.hit.pos}
 	}
 	val := r.a.kind(v)
-	p := Provenance{Kind: val.kind, OriginType: val.origin, OriginPos: val.pos}
-	if val.pos.IsValid() {
-		p.Chain = []token.Pos{val.pos}
-	}
-	return p
+	return Provenance{Kind: val.kind, OriginType: val.origin, OriginPos: val.pos}
 }
 
 // Summary returns the unsafe summary of a function of this package or
@@ -260,7 +244,7 @@ func run(pass *analysis.Pass, factsOnly bool) (any, error) {
 			a.derived = make(map[ssa.Value]taint)
 		}
 		a.changed = false
-		var found []finding
+		var found []Safepoint
 		for _, fn := range a.prog.Funcs {
 			if needPointerProv {
 				if factsOnly {
@@ -284,9 +268,7 @@ func run(pass *analysis.Pass, factsOnly bool) (any, error) {
 			if factsOnly || isRuntime(pass.Pkg.Path()) {
 				break
 			}
-			for _, f := range found {
-				res.Safepoints = append(res.Safepoints, a.safepoint(f))
-			}
+			res.Safepoints = found
 			break
 		}
 	}
@@ -453,26 +435,6 @@ func (v *value) equal(o *value) bool {
 	}
 	return v.kind == o.kind && v.pos == o.pos && v.stringData == o.stringData && v.static == o.static &&
 		(v.origin == o.origin || (v.origin != nil && o.origin != nil && types.Identical(v.origin, o.origin)))
-}
-
-// joinValues is Join for the internal values. A nil value is "no
-// information yet" and is the identity of the join.
-func joinValues(a, b *value) *value {
-	switch {
-	case a == nil:
-		return b
-	case b == nil:
-		return a
-	case a == b || a.equal(b):
-		return a
-	}
-	p := Join(Provenance{Kind: a.kind, OriginType: a.origin, OriginPos: a.pos},
-		Provenance{Kind: b.kind, OriginType: b.origin, OriginPos: b.pos})
-	return &value{
-		kind: p.Kind, origin: p.OriginType, pos: p.OriginPos,
-		stringData: a.stringData && b.stringData,
-		static:     a.static && b.static,
-	}
 }
 
 // defaultValue is the value of something that the analysis does not
@@ -771,6 +733,9 @@ func (a *pkgAnalysis) loadLocal(cell *ssa.Alloc, t types.Type) *value {
 // lives in memory. private is false if the variable can also change in
 // another way: its address is passed on, or a closure that captures it
 // assigns to it.
+//
+// engine.SoleValue is not a replacement: it rejects the casts to a header type,
+// and it accepts a variable whose only store is in a closure.
 func cellStores(cell *ssa.Alloc) (stores []*ssa.Store, private bool) {
 	for _, ref := range *cell.Referrers() {
 		switch x := ref.(type) {
@@ -796,6 +761,7 @@ func cellStores(cell *ssa.Alloc) (stores []*ssa.Store, private bool) {
 }
 
 // onlyLoaded reports whether a closure only reads its captured variable.
+// Unlike engine.ReadOnlyFreeVar, it permits casts of the address.
 func onlyLoaded(fv *ssa.FreeVar) bool {
 	for _, ref := range *fv.Referrers() {
 		switch ref.(type) {
@@ -811,19 +777,9 @@ func onlyLoaded(fv *ssa.FreeVar) bool {
 // the free variable fv refers to, or nil.
 func capturedCell(fv *ssa.FreeVar) *ssa.Alloc {
 	for {
-		fn := fv.Parent()
-		idx := slices.Index(fn.FreeVars, fv)
-		parent := fn.Parent()
-		if idx < 0 || parent == nil {
+		binding, ok := engine.CapturedValue(fv)
+		if !ok {
 			return nil
-		}
-		var binding ssa.Value
-		for _, b := range parent.Blocks {
-			for _, instr := range b.Instrs {
-				if mc, ok := instr.(*ssa.MakeClosure); ok && mc.Fn == fn && idx < len(mc.Bindings) {
-					binding = mc.Bindings[idx]
-				}
-			}
 		}
 		switch cell := binding.(type) {
 		case *ssa.Alloc:
