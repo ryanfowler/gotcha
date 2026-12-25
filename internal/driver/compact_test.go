@@ -130,33 +130,40 @@ func TestCompactPackage(t *testing.T) {
 	}
 	for _, pkg := range pkgs {
 		t.Run(pkg.Path(), func(t *testing.T) {
-			var buf bytes.Buffer
-			if err := gcexportdata.Write(&buf, fset, pkg); err != nil {
-				t.Fatal(err)
-			}
-			read, err := gcexportdata.Read(&buf, fset, make(map[string]*types.Package), pkg.Path())
-			if err != nil {
-				t.Fatal(err)
-			}
 			copied := compactPackage(pkg)
 			if !copied.Complete() {
 				t.Error("the copy is not complete")
 			}
-			got, want := describePackage(t, fset, copied, pkg), describePackage(t, fset, read, pkg)
-			if len(want) == 0 {
-				t.Fatal("the package has no declarations")
-			}
-			for _, line := range got {
-				if !slices.Contains(want, line) {
-					t.Errorf("only in the copy: %s", line)
-				}
-			}
-			for _, line := range want {
-				if !slices.Contains(got, line) {
-					t.Errorf("not in the copy: %s", line)
-				}
-			}
+			compareWithExport(t, fset, copied, pkg)
 		})
+	}
+}
+
+// compareWithExport checks that copied matches orig after a round trip through
+// gcexportdata.
+func compareWithExport(t *testing.T, fset *token.FileSet, copied, orig *types.Package) {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := gcexportdata.Write(&buf, fset, orig); err != nil {
+		t.Fatal(err)
+	}
+	read, err := gcexportdata.Read(&buf, fset, make(map[string]*types.Package), orig.Path())
+	if err != nil {
+		t.Fatalf("gcexportdata.Read: %v", err)
+	}
+	got, want := describePackage(t, fset, copied, orig), describePackage(t, fset, read, orig)
+	if len(want) == 0 {
+		t.Fatal("the package has no declarations")
+	}
+	for _, line := range got {
+		if !slices.Contains(want, line) {
+			t.Errorf("only in the copy: %s", line)
+		}
+	}
+	for _, line := range want {
+		if !slices.Contains(got, line) {
+			t.Errorf("not in the copy: %s", line)
+		}
 	}
 }
 
@@ -502,33 +509,12 @@ var _ rec.ExportedViaAlias[expAliasImpl]
 				t.Fatal("the copy is not complete")
 			}
 
-			got := describePackage(t, fset, copied, orig)
-			if len(got) == 0 {
-				t.Fatal("the copy has no declarations")
-			}
-			if !tc.skipGCExportCheck {
-				var buf bytes.Buffer
-				if err := gcexportdata.Write(&buf, fset, orig); err != nil {
-					t.Fatal(err)
+			if tc.skipGCExportCheck {
+				if len(describePackage(t, fset, copied, orig)) == 0 {
+					t.Fatal("the copy has no declarations")
 				}
-				read, err := gcexportdata.Read(&buf, fset, make(map[string]*types.Package), orig.Path())
-				if err != nil {
-					t.Fatalf("gcexportdata.Read: %v", err)
-				}
-				want := describePackage(t, fset, read, orig)
-				if len(want) == 0 {
-					t.Fatal("the package has no declarations")
-				}
-				for _, line := range got {
-					if !slices.Contains(want, line) {
-						t.Errorf("only in the copy: %s", line)
-					}
-				}
-				for _, line := range want {
-					if !slices.Contains(got, line) {
-						t.Errorf("not in the copy: %s", line)
-					}
-				}
+			} else {
+				compareWithExport(t, fset, copied, orig)
 			}
 
 			// Verify a downstream package type-checks identically against orig and copied.
