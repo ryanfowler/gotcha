@@ -127,6 +127,48 @@ func BadForeverOnce(x bool) {
 	}
 }
 
+func BadForeverAfterDeadIfFalse() {
+	if false {
+		for {
+		}
+	}
+	go println("serve")
+	for { // want "the loop does nothing in each iteration"
+	}
+}
+
+func BadForeverAfterDeadElse() {
+	if true {
+		go println("serve")
+	} else {
+		for {
+		}
+	}
+	for { // want "the loop does nothing in each iteration"
+	}
+}
+
+func BadForeverAfterDeadReturn(x bool) {
+	if x {
+		return
+		for {
+		}
+	}
+	for { // want "the loop does nothing in each iteration"
+	}
+}
+
+func BadForeverContinue(x bool) {
+	if x {
+		for { // want "the loop does nothing in each iteration"
+			continue
+		}
+	}
+	return
+	for {
+	}
+}
+
 // A deadlock, and not a loop that spins.
 func (w *worker) GoodNoUnlock() {
 	for {

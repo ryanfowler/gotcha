@@ -82,6 +82,28 @@ func embedLocal() {
 	i.M()
 }
 
+type WrapperFile struct{ *os.File }
+type WrapperReader struct{ io.Reader }
+type WrapperLocal struct {
+	*WrapperLocal
+	T
+}
+
+func embedNamedForeign(f *os.File) {
+	var c io.Closer = WrapperFile{f}
+	c.Close()
+}
+
+func embedNamedIface(r io.Reader) {
+	var x io.Reader = WrapperReader{r}
+	x.Read(nil)
+}
+
+func embedNamedLocal() {
+	var i Iface = WrapperLocal{}
+	i.M()
+}
+
 type Bound struct{}
 
 func (b *Bound) boundCallee(f func()) { f() }
@@ -114,11 +136,12 @@ func TestKnowsCallees(t *testing.T) {
 	want := map[string]bool{
 		"static": true, "closure": true, "iface": true, "helper": true,
 		"unexported": true, "useGlobal": true, "result": true,
-		"embedLocal": true,
+		"embedLocal": true, "embedNamedLocal": true,
 		"Param": false, "ParamIface": false, "mixed": false, "exported": false,
 		"fromOutside": false, "exposed": false, "useExportedGlobal": false,
 		"MixedResult": false,
 		"genericIface": false, "embedForeign": false, "embedIface": false,
+		"embedNamedForeign": false, "embedNamedIface": false,
 		"boundCallee": false, "selfArgClosure$1": false,
 	}
 	for _, fn := range p.Funcs {

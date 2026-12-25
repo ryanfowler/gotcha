@@ -121,6 +121,9 @@ func load(dir string, patterns []string) ([]*unit, error) {
 		}
 		units[p.ID] = u
 		for path, imp := range p.Imports {
+			if imp == nil || imp.PkgPath == "unsafe" {
+				continue
+			}
 			u.imports[path] = add(imp)
 		}
 		return u

@@ -210,7 +210,13 @@ func (p *Program) typeMadeHere(t types.Type, seen map[types.Type]bool) bool {
 		if iface, ok := u.Underlying().(*types.Interface); ok {
 			return iface.NumMethods() == 0
 		}
-		return p.SSA != nil && p.SSA.Pkg != nil && u.Obj().Pkg() == p.SSA.Pkg.Pkg
+		if p.SSA == nil || p.SSA.Pkg == nil || u.Obj().Pkg() != p.SSA.Pkg.Pkg {
+			return false
+		}
+		if st, ok := u.Underlying().(*types.Struct); ok {
+			return p.typeMadeHere(st, seen)
+		}
+		return true
 	case *types.TypeParam:
 		return false
 	case *types.Interface:

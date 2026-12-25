@@ -245,17 +245,32 @@ func TestRacesThreeDataSwapOrder(t *testing.T) {
 	if f.Line != 10 {
 		t.Fatalf("primary finding line = %d, want 10", f.Line)
 	}
-	foundBeta := false
+	foundAlpha, foundBeta := false, false
 	for _, ev := range f.Evidence {
-		if ev.Line == 20 {
+		switch ev.Line {
+		case 30:
+			foundAlpha = true
+			if ev.Label != "the same function changes p.S.alpha" {
+				t.Errorf("evidence at line 30 = %q, want %q", ev.Label, "the same function changes p.S.alpha")
+			}
+			if ev.Kind != report.StepConflict {
+				t.Errorf("evidence at line 30 kind = %v, want %v", ev.Kind, report.StepConflict)
+			}
+		case 20:
 			foundBeta = true
 			if ev.Label != "the same function changes p.S.beta" {
 				t.Errorf("evidence at line 20 = %q, want %q", ev.Label, "the same function changes p.S.beta")
 			}
+			if ev.Kind != report.StepConflict {
+				t.Errorf("evidence at line 20 kind = %v, want %v", ev.Kind, report.StepConflict)
+			}
 		}
 	}
+	if !foundAlpha {
+		t.Errorf("missing evidence at line 30 (alpha) in %+v", f.Evidence)
+	}
 	if !foundBeta {
-		t.Errorf("missing evidence at line 20 in %+v", f.Evidence)
+		t.Errorf("missing evidence at line 20 (beta) in %+v", f.Evidence)
 	}
 }
 
