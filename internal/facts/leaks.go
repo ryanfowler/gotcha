@@ -140,3 +140,14 @@ func (t *TextUses) Find(param int, place TextPlace) (use TextUse, ok bool) {
 	}
 	return TextUse{}, false
 }
+
+// PasswordResult is the fact that a function reads a person from a database, and that its result has the password. For a
+// method of an interface, the fact is about all its implementations in the package of the interface.
+type PasswordResult struct {
+	Result int    // the index of the result
+	At     string // the file and the line that reads the person
+}
+
+func (*PasswordResult) AFact() {}
+
+func (*PasswordResult) String() string { return "gives a password" }

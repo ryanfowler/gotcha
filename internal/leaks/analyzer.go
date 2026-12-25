@@ -32,7 +32,7 @@ type Config = inspect.Config
 // FactAnalyzers are the analyzers whose facts the module needs from the dependencies of a package.
 var FactAnalyzers = []*analysis.Analyzer{
 	inspect.HelperAnalyzer, errcheck.FailureAnalyzer, errcheck.NilErrorAnalyzer, errcheck.NilResultAnalyzer,
-	resource.ContextAnalyzer, misuse.EnvAnalyzer, security.TextAnalyzer,
+	resource.ContextAnalyzer, misuse.EnvAnalyzer, security.TextAnalyzer, security.PasswordAnalyzer,
 }
 
 // Result is the output of the leaks module for one package.

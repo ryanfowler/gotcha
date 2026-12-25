@@ -132,7 +132,7 @@ func eachPlaced(c *inspect.Checker, sink *textSink, visit func(fn *ssa.Function,
 // find fills known for funcs. A function can call a function that comes later, so the search continues until it finds no
 // new use.
 func (t *textUses) find(funcs []*ssa.Function) {
-	methods := implementedMethods(t.pass.Pkg)
+	methods := implementedMethods(t.pass.Pkg, takesText)
 	for found := true; found; {
 		found = false
 		for _, method := range methods {
@@ -190,8 +190,9 @@ type implementedMethod struct {
 	by     []*types.Func
 }
 
-// implementedMethods returns the methods of the interfaces of pkg that have a text parameter and an implementation.
-func implementedMethods(pkg *types.Package) (methods []implementedMethod) {
+// implementedMethods returns the methods of the interfaces of pkg that have an implementation, and a signature for which
+// match is true.
+func implementedMethods(pkg *types.Package, match func(*types.Signature) bool) (methods []implementedMethod) {
 	var interfaces []*types.Interface
 	var pointers []*types.Pointer
 	for _, name := range pkg.Scope().Names() {
@@ -211,7 +212,7 @@ func implementedMethods(pkg *types.Package) (methods []implementedMethod) {
 	for _, iface := range interfaces {
 		implementations := slices.DeleteFunc(slices.Clone(pointers), func(t *types.Pointer) bool { return !types.Implements(t, iface) })
 		for method := range iface.ExplicitMethods() {
-			if !takesText(method.Signature()) {
+			if !match(method.Signature()) {
 				continue
 			}
 			found := implementedMethod{method: method}
