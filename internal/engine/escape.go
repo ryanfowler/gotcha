@@ -7,91 +7,30 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-// FindFreshAllocations returns the allocations of fn that stay private to
-// the calling goroutine while fn runs. A fresh allocation is either
-// returned to the caller (the constructor pattern) or never leaves fn.
-// The map value is true if fn returns the allocation.
-//
-// An allocation that fn publishes to another goroutine, a channel, a
-// global, or caller-visible memory is not fresh. See ConcurrencyEscapes
-// for the exact rules.
-func FindFreshAllocations(fn *ssa.Function) map[*ssa.Alloc]bool {
-	fresh := make(map[*ssa.Alloc]bool)
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			alloc, ok := instr.(*ssa.Alloc)
-			if !ok {
-				continue
-			}
-			flow := traceFlow(alloc, nil)
-			if len(flow.escapes) == 0 {
-				fresh[alloc] = flow.returned
-			}
-		}
-	}
-	return fresh
-}
-
-// EscapesToConcurrency reports whether v, or an address derived from v,
-// becomes visible to another goroutine inside fn. fn must be the function
-// that defines v.
-func EscapesToConcurrency(v ssa.Value, fn *ssa.Function) bool {
-	return len(ConcurrencyEscapes(v, fn)) > 0
-}
-
-// ConcurrencyEscapes returns the instructions of fn at which the object
-// behind v becomes visible to another goroutine. fn must be the function
-// that defines v. An escape is one of:
+// CallEscapes returns the instructions at which the object behind v becomes
+// visible to another goroutine. An escape is one of:
 //
 //   - a go statement that receives the object as an argument, as its
 //     receiver, or through a closure that captures it;
 //   - a channel send of the object, including a send in a select;
-//   - a store of the object into memory that is not proven local to fn:
-//     a global, memory reachable from a parameter, or any other address
-//     whose origin the analysis cannot see.
+//   - a store of the object into memory that is not proven local to the
+//     function: a global, memory reachable from a parameter, or any other
+//     address whose origin the analysis cannot see;
+//   - a plain call for which argEscapes(call, argIdx) reports that argument
+//     argIdx escapes inside the callee (for the receiver of a call through an
+//     interface, argIdx is ReceiverArg).
 //
 // The analysis follows the object through copies, interior addresses,
 // local variables, local containers (structs, arrays, slices, maps), and
 // closures. An escape that happens inside a closure is reported at the
-// instruction of fn that creates the closure.
-//
-// The analysis is intraprocedural: a plain call that receives the object
-// is not an escape.
-func ConcurrencyEscapes(v ssa.Value, _ *ssa.Function) []ssa.Instruction {
-	return traceFlow(v, nil).escapes
-}
-
-// CallEscapes is like ConcurrencyEscapes, but also treats a plain call as an
-// escape when argEscapes(call, argIdx) reports that argument argIdx escapes
-// inside the callee. For the receiver of a call through an interface, argIdx is
-// ReceiverArg. CallEscapes ignores deferred calls; see CallSiteEscapes.
+// instruction of the function that creates the closure.
 func CallEscapes(v ssa.Value, argEscapes func(call *ssa.Call, argIdx int) bool) []ssa.Instruction {
-	if argEscapes == nil {
-		return traceFlow(v, nil).escapes
-	}
-	return CallSiteEscapes(v, func(site ssa.CallInstruction, argIdx int) bool {
-		call, ok := site.(*ssa.Call)
-		return ok && argEscapes(call, argIdx)
-	})
-}
-
-// CallSiteEscapes is like CallEscapes, but argEscapes also examines deferred
-// calls. A deferred call runs at the end of the function. Its escapes are thus
-// the *ssa.RunDefers instructions that can follow the defer statement, or the
-// *ssa.Defer itself if the function has no normal end.
-func CallSiteEscapes(v ssa.Value, argEscapes func(site ssa.CallInstruction, argIdx int) bool) []ssa.Instruction {
-	return traceFlow(v, argEscapes).escapes
+	return traceFlow(v, argEscapes)
 }
 
 // ReceiverArg is the argument index of the receiver of a call through an
 // interface. Such a call does not have its receiver in Args.
 const ReceiverArg = -1
-
-// flow is the result of following one value through a function.
-type flow struct {
-	escapes  []ssa.Instruction
-	returned bool
-}
 
 // taint tells how a value relates to the traced object.
 type taint uint8
@@ -122,11 +61,11 @@ type tracer struct {
 	nWork      int
 	work       []ssa.Value
 	escaped    map[ssa.Instruction]bool
-	argEscapes func(site ssa.CallInstruction, argIdx int) bool
-	out        flow
+	argEscapes func(call *ssa.Call, argIdx int) bool
+	escapes    []ssa.Instruction
 }
 
-func traceFlow(v ssa.Value, argEscapes func(site ssa.CallInstruction, argIdx int) bool) flow {
+func traceFlow(v ssa.Value, argEscapes func(call *ssa.Call, argIdx int) bool) []ssa.Instruction {
 	t := tracer{
 		argEscapes: argEscapes,
 	}
@@ -144,7 +83,7 @@ func traceFlow(v ssa.Value, argEscapes func(site ssa.CallInstruction, argIdx int
 		}
 		t.visit(x)
 	}
-	return t.out
+	return t.escapes
 }
 
 func (t *tracer) kindOf(x ssa.Value) taint {
@@ -219,16 +158,16 @@ func (t *tracer) escape(at ssa.Instruction) {
 			return
 		}
 		t.escaped[at] = true
-		t.out.escapes = append(t.out.escapes, at)
+		t.escapes = append(t.escapes, at)
 		return
 	}
-	if slices.Contains(t.out.escapes, at) {
+	if slices.Contains(t.escapes, at) {
 		return
 	}
-	t.out.escapes = append(t.out.escapes, at)
-	if len(t.out.escapes) >= 8 {
-		t.escaped = make(map[ssa.Instruction]bool, len(t.out.escapes))
-		for _, e := range t.out.escapes {
+	t.escapes = append(t.escapes, at)
+	if len(t.escapes) >= 8 {
+		t.escaped = make(map[ssa.Instruction]bool, len(t.escapes))
+		for _, e := range t.escapes {
 			t.escaped[e] = true
 		}
 	}
@@ -323,14 +262,6 @@ func (t *tracer) visit(x ssa.Value) {
 			if t.escapesInCallee(r, x) {
 				t.escape(at)
 			}
-		case *ssa.Defer:
-			switch {
-			case !t.escapesInCallee(r, x):
-			case via != nil:
-				t.escape(via)
-			default:
-				t.escapeAtEnd(r)
-			}
 
 		case *ssa.Send:
 			if r.X == x {
@@ -344,47 +275,26 @@ func (t *tracer) visit(x ssa.Value) {
 			}
 		case *ssa.Go:
 			t.escape(at)
-		case *ssa.Return:
-			if via == nil {
-				t.out.returned = true
-			}
 		}
 	}
 }
 
-// escapesInCallee reports whether x is the receiver or an argument of the call
-// at site, and escapes inside the callee.
-func (t *tracer) escapesInCallee(site ssa.CallInstruction, x ssa.Value) bool {
+// escapesInCallee reports whether x is the receiver or an argument of call
+// and escapes inside the callee.
+func (t *tracer) escapesInCallee(call *ssa.Call, x ssa.Value) bool {
 	if t.argEscapes == nil {
 		return false
 	}
-	common := site.Common()
-	if common.IsInvoke() && common.Value == x && t.argEscapes(site, ReceiverArg) {
+	common := call.Common()
+	if common.IsInvoke() && common.Value == x && t.argEscapes(call, ReceiverArg) {
 		return true
 	}
 	for i, arg := range common.Args {
-		if arg == x && t.argEscapes(site, i) {
+		if arg == x && t.argEscapes(call, i) {
 			return true
 		}
 	}
 	return false
-}
-
-// escapeAtEnd records an escape in the call that d defers; see CallSiteEscapes.
-func (t *tracer) escapeAtEnd(d *ssa.Defer) {
-	never := func(ssa.Instruction) bool { return false }
-	found := false
-	for _, b := range d.Parent().Blocks {
-		for _, instr := range b.Instrs {
-			if end, ok := instr.(*ssa.RunDefers); ok && Reaches(d, end, never, nil) {
-				t.escape(end)
-				found = true
-			}
-		}
-	}
-	if !found {
-		t.escape(d)
-	}
 }
 
 // store handles a write of a tainted value to dst, which is an address or
@@ -645,7 +555,7 @@ func (f *Freshness) isNewObject(v ssa.Value) bool {
 func (f *Freshness) escapesOf(root ssa.Value) []ssa.Instruction {
 	escapes, ok := f.escapes[root]
 	if !ok {
-		escapes = traceFlow(root, nil).escapes
+		escapes = traceFlow(root, nil)
 		if f.escapes == nil {
 			f.escapes = make(map[ssa.Value][]ssa.Instruction)
 		}
