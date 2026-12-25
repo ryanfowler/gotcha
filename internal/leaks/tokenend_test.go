@@ -27,6 +27,15 @@ type Token struct {
 	Claims Claims
 }
 
+type NumericDate struct{}
+
+type RegisteredClaims struct {
+	Issuer, Subject, ID string
+	ExpiresAt, IssuedAt *NumericDate
+}
+
+func (RegisteredClaims) Valid() error { return nil }
+
 func NewWithClaims(method SigningMethod, claims Claims) *Token { return &Token{Claims: claims} }
 
 type ParserOption func()
@@ -178,4 +187,144 @@ func check(user *User, text string) bool { return user.Token == text }
 	}
 	defer cleanup()
 	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleTokenWithoutEnd: true}}), "p", "q", "r", "s")
+}
+
+func TestTokenWithoutEndInStruct(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"github.com/golang-jwt/jwt/v5/jwt.go": fakeJWT,
+		"p/p.go": `package p
+
+import (
+	"log"
+
+	"github.com/golang-jwt/jwt/v5"
+)
+
+var key = []byte("x")
+
+type Claims struct {
+	UserID int
+	Name   string
+	jwt.RegisteredClaims
+}
+
+type PointerClaims struct {
+	Username string
+	*jwt.RegisteredClaims
+}
+
+type CheckedClaims struct {
+	UserID int
+	jwt.RegisteredClaims
+}
+
+func (CheckedClaims) Valid() error { return nil }
+
+func sign(claims jwt.Claims) (string, error) {
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(key)
+}
+
+func Login(id int) (string, error) {
+	claims := &Claims{UserID: id}
+	log.Println(claims)
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(key) // want "the claims of this token have no \"exp\""
+}
+
+func LoginValue(id int, now *jwt.NumericDate) (string, error) {
+	claims := Claims{UserID: id, RegisteredClaims: jwt.RegisteredClaims{Issuer: "x", IssuedAt: now}}
+	claims.Name = "y"
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(key) // want "the claims of this token have no \"exp\""
+}
+
+func LoginStandard(id int) (string, error) {
+	standard := jwt.RegisteredClaims{Issuer: "x"}
+	claims := Claims{id, "y", standard}
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(key) // want "the claims of this token have no \"exp\""
+}
+
+func LoginPointer(name string) (string, error) {
+	claims := PointerClaims{Username: name, RegisteredClaims: &jwt.RegisteredClaims{}}
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(key) // want "the claims of this token have no \"exp\""
+}
+
+func LoginEnd(id int, end *jwt.NumericDate) (string, error) {
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, Claims{UserID: id, RegisteredClaims: jwt.RegisteredClaims{ExpiresAt: end}}).SignedString(key)
+}
+
+func LoginEndLater(id int, end *jwt.NumericDate) (string, error) {
+	claims := &Claims{UserID: id}
+	claims.ExpiresAt = end
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(key)
+}
+
+func LoginEndPointer(name string, end *jwt.NumericDate) (string, error) {
+	claims := PointerClaims{Username: name, RegisteredClaims: &jwt.RegisteredClaims{}}
+	claims.ExpiresAt = end
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(key)
+}
+
+func standard() jwt.RegisteredClaims { return jwt.RegisteredClaims{} }
+
+func LoginOther(id int) (string, error) {
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, Claims{UserID: id, RegisteredClaims: standard()}).SignedString(key)
+}
+
+func LoginStandardEnd(id int, end *jwt.NumericDate) (string, error) {
+	standard := jwt.RegisteredClaims{Issuer: "x"}
+	standard.ExpiresAt = end
+	claims := Claims{id, "y", standard}
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(key)
+}
+
+func addEnd(claims *Claims) {}
+
+func LoginHelper(id int) (string, error) {
+	claims := &Claims{UserID: id}
+	addEnd(claims)
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(key)
+}
+
+func LoginIdentifier(id int, token string) (string, error) {
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, Claims{UserID: id, RegisteredClaims: jwt.RegisteredClaims{ID: token}}).SignedString(key)
+}
+
+func LoginChecked(id int) (string, error) {
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, CheckedClaims{UserID: id}).SignedString(key)
+}
+
+func LoginNobody() (string, error) {
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, Claims{Name: "x"}).SignedString(key)
+}
+
+func LoginParameter(claims Claims) (string, error) {
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(key)
+}
+
+func LoginAssigned(id int, other Claims) (string, error) {
+	claims := Claims{UserID: id}
+	claims = other
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(key)
+}
+`,
+		"q/q.go": `package q
+
+import "github.com/golang-jwt/jwt/v5"
+
+type Claims struct {
+	UserID int
+	jwt.RegisteredClaims
+}
+
+func Login(id int, now *jwt.NumericDate) (string, error) {
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, Claims{UserID: id, RegisteredClaims: jwt.RegisteredClaims{IssuedAt: now}}).SignedString([]byte("x"))
+}
+
+func isOld(claims *Claims) bool { return claims.IssuedAt == nil }
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleTokenWithoutEnd: true}}), "p", "q")
 }
