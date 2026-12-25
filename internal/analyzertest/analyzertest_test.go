@@ -3,6 +3,7 @@ package analyzertest_test
 import (
 	"fmt"
 	"go/ast"
+	"go/token"
 	"go/types"
 	"os"
 	"path/filepath"
@@ -103,6 +104,53 @@ func F() {
 			want: []string{"p/p.go:3: unexpected fact of Bad: bad Bad"}},
 		{name: "a comment that is not correct", src: "package p\n\nfunc F() {} // want x\n",
 			want: []string{"in 'want' comment"}},
+		{name: "ordinary comments starting with want prefix", src: `package p
+
+// wants to check ordinary comments
+/* wanted: something else */
+// wantFoo should not trigger
+// want_bar should not trigger
+// want1 should not trigger
+// note // wants nothing here
+func F() {}
+`},
+		{name: "valid want comments without space after want", src: `package p
+
+import "dep"
+
+func F() {
+	dep.IsBad() // want"use of IsBad"
+	dep.IsBad() // want` + "`use of IsBad`" + `
+	// want+1 "use of IsBad"
+	dep.IsBad()
+	dep.IsBad() /* want
+"use of IsBad" */
+}
+`},
+		{name: "multiple want comments targeting same line", src: `package p
+
+import "dep"
+
+func F() {
+	// want +2 "use of IsBad"
+	// want +1 "use of IsBad"
+	dep.IsBad(); dep.IsBad()
+}
+
+func G() {
+	// want +1 "use of IsBad"
+	dep.IsBad(); dep.IsBad() // want "use of IsBad"
+}
+`},
+		{name: "multiple want comments targeting same line with missing match", src: `package p
+
+import "dep"
+
+func F() {
+	// want +1 "use of IsBad"
+	dep.IsBad() // want "second"
+}
+`, want: []string{"p/p.go:7: no match for diagnostic `second`"}},
 		{name: "a type error", src: "package p\n\nvar x int = \"\"\n",
 			want: []string{"the package has errors"}},
 	} {
@@ -186,5 +234,110 @@ func TestStandardLibraryOnce(t *testing.T) {
 	}
 	if runs["errors"] != 1 || runs["p"] != 2 {
 		t.Errorf("runs %v, want errors one time and p two times", runs)
+	}
+}
+
+func TestValidateFixes(t *testing.T) {
+	const src = "package p\n\nfunc F() {} // want \"fix\"\n"
+	for _, tc := range []struct {
+		name      string
+		edits     func(pos token.Pos) []analysis.TextEdit
+		wantPanic string
+	}{
+		{
+			name: "two zero-length insertions at same pos",
+			edits: func(pos token.Pos) []analysis.TextEdit {
+				return []analysis.TextEdit{
+					{Pos: pos, End: pos, NewText: []byte("a")},
+					{Pos: pos, End: pos, NewText: []byte("b")},
+				}
+			},
+			wantPanic: "two edits overlap",
+		},
+		{
+			name: "two zero-length insertions at same pos with NoPos End",
+			edits: func(pos token.Pos) []analysis.TextEdit {
+				return []analysis.TextEdit{
+					{Pos: pos, End: token.NoPos, NewText: []byte("a")},
+					{Pos: pos, End: token.NoPos, NewText: []byte("b")},
+				}
+			},
+			wantPanic: "two edits overlap",
+		},
+		{
+			name: "zero-length insertion at start of replacement",
+			edits: func(pos token.Pos) []analysis.TextEdit {
+				return []analysis.TextEdit{
+					{Pos: pos, End: pos, NewText: []byte("a")},
+					{Pos: pos, End: pos + 4, NewText: []byte("b")},
+				}
+			},
+		},
+		{
+			name: "zero-length insertion at end of replacement",
+			edits: func(pos token.Pos) []analysis.TextEdit {
+				return []analysis.TextEdit{
+					{Pos: pos, End: pos + 4, NewText: []byte("a")},
+					{Pos: pos + 4, End: pos + 4, NewText: []byte("b")},
+				}
+			},
+		},
+		{
+			name: "zero-length insertion inside replacement",
+			edits: func(pos token.Pos) []analysis.TextEdit {
+				return []analysis.TextEdit{
+					{Pos: pos, End: pos + 4, NewText: []byte("a")},
+					{Pos: pos + 2, End: pos + 2, NewText: []byte("b")},
+				}
+			},
+			wantPanic: "two edits overlap",
+		},
+		{
+			name: "overlapping replacements",
+			edits: func(pos token.Pos) []analysis.TextEdit {
+				return []analysis.TextEdit{
+					{Pos: pos, End: pos + 4, NewText: []byte("a")},
+					{Pos: pos + 2, End: pos + 5, NewText: []byte("b")},
+				}
+			},
+			wantPanic: "two edits overlap",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &analysis.Analyzer{
+				Name: "fixcheck",
+				Doc:  "reports a diagnostic with suggested fixes",
+				Run: func(pass *analysis.Pass) (any, error) {
+					pos := pass.Files[0].Decls[0].Pos()
+					pass.Report(analysis.Diagnostic{
+						Pos:     pos,
+						Message: "fix",
+						SuggestedFixes: []analysis.SuggestedFix{{
+							Message:   "test fix",
+							TextEdits: tc.edits(pos),
+						}},
+					})
+					return nil, nil
+				},
+			}
+			var panicked any
+			var errs []string
+			func() {
+				defer func() { panicked = recover() }()
+				errs = run(t, a, src)
+			}()
+			if tc.wantPanic != "" {
+				if panicked == nil || !strings.Contains(fmt.Sprint(panicked), tc.wantPanic) {
+					t.Errorf("panic = %v, want substring %q", panicked, tc.wantPanic)
+				}
+				return
+			}
+			if panicked != nil {
+				t.Fatalf("unexpected panic: %v", panicked)
+			}
+			if len(errs) > 0 {
+				t.Errorf("unexpected errors: %q", errs)
+			}
+		})
 	}
 }

@@ -67,25 +67,31 @@ func Run(t analysistest.Testing, dir string, a *analysis.Analyzer, patterns ...s
 func validateFixes(fset *token.FileSet, d analysis.Diagnostic) error {
 	for _, fix := range d.SuggestedFixes {
 		edits := slices.Clone(fix.TextEdits)
+		for i := range edits {
+			if !edits[i].End.IsValid() {
+				edits[i].End = edits[i].Pos
+			}
+			file := fset.File(edits[i].Pos)
+			if file == nil || edits[i].End < edits[i].Pos || int(edits[i].End) > file.Base()+file.Size() {
+				return fmt.Errorf("fix %q: the edit has no valid position", fix.Message)
+			}
+		}
 		// An insertion can be at the start of a replacement.
 		slices.SortStableFunc(edits, func(a, b analysis.TextEdit) int {
 			return cmp.Or(cmp.Compare(a.Pos, b.Pos), cmp.Compare(a.End, b.End))
 		})
-		last := token.NoPos
-		for _, e := range edits {
-			end := e.End
-			if !end.IsValid() {
-				end = e.Pos
-			}
-			file := fset.File(e.Pos)
-			if file == nil || end < e.Pos || int(end) > file.Base()+file.Size() {
-				return fmt.Errorf("fix %q: the edit has no valid position", fix.Message)
-			}
-			if e.Pos < last {
+		for i := 1; i < len(edits); i++ {
+			if editsOverlap(edits[i-1], edits[i]) {
 				return fmt.Errorf("fix %q: two edits overlap", fix.Message)
 			}
-			last = end
 		}
 	}
 	return nil
+}
+
+func editsOverlap(a, b analysis.TextEdit) bool {
+	if a.Pos == a.End && b.Pos == b.End {
+		return a.Pos == b.Pos
+	}
+	return a.Pos < b.End && b.Pos < a.End
 }

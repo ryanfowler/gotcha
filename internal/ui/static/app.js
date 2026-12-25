@@ -7,6 +7,7 @@ const LOCK_RULES = [
   "unlocked-field-access",
   "unlocked-access-outlier",
   "write-under-rlock",
+  "protected-data",
   "self-deadlock",
   "lock-order-inversion",
   "wait-with-lock",
@@ -170,8 +171,10 @@ const STATUSES = [
 
 const state = {
   report: { findings: [], lockMatrices: [], root: "" },
-  struct: null, // the selected lock matrix
+  struct: null, // the selected lock matrix, or OTHER_LOCK_FINDINGS
 };
+
+const OTHER_LOCK_FINDINGS = Symbol("other-lock-findings");
 
 const $ = (id) => document.getElementById(id);
 
@@ -322,13 +325,35 @@ function markCurrent(buttons, current) {
 const structFindings = (m) =>
   state.report.findings.filter((f) => LOCK_RULES.includes(f.rule) && f.struct === m.struct && f.package === m.package);
 
+const otherLockFindings = () =>
+  state.report.findings.filter(
+    (f) => LOCK_RULES.includes(f.rule) && !state.report.lockMatrices.some((m) => m.struct === f.struct && m.package === f.package),
+  );
+
 function renderStructList() {
   const filter = $("struct-search").value.trim().toLowerCase();
+  const other = otherLockFindings();
   const matrices = state.report.lockMatrices
     .filter((m) => `${m.package}.${m.struct}`.toLowerCase().includes(filter))
     .sort((a, b) => b.outliers - a.outliers || a.struct.localeCompare(b.struct) || a.package.localeCompare(b.package));
   structButtons.clear();
-  const items = matrices.map((m) => {
+  const items = [];
+  if (
+    other.length > 0 &&
+    (!filter ||
+      "other lock findings".includes(filter) ||
+      other.some((f) => `${f.rule} ${f.symbol} ${f.package}.${f.struct || ""}`.toLowerCase().includes(filter)))
+  ) {
+    const button = el(
+      "button",
+      { type: "button", onclick: () => selectStruct(OTHER_LOCK_FINDINGS) },
+      el("span", { class: "grow" }, el("span", { class: "name" }, "Other lock findings"), el("span", { class: "sub" }, "Locks without a matrix")),
+      el("span", { class: "badge hot", title: "Findings" }, String(other.length)),
+    );
+    structButtons.set(OTHER_LOCK_FINDINGS, button);
+    items.push(el("li", null, button));
+  }
+  for (const m of matrices) {
     const button = el(
       "button",
       { type: "button", onclick: () => selectStruct(m) },
@@ -336,10 +361,10 @@ function renderStructList() {
       el("span", { class: m.outliers > 0 ? "badge hot" : "badge", title: "Outliers" }, String(m.outliers)),
     );
     structButtons.set(m, button);
-    return el("li", null, button);
-  });
+    items.push(el("li", null, button));
+  }
   if (items.length === 0) {
-    const text = state.report.lockMatrices.length === 0 ? "No structs with locks." : "No struct matches the filter.";
+    const text = state.report.lockMatrices.length === 0 && other.length === 0 ? "No structs with locks." : "No struct matches the filter.";
     items.push(el("li", { class: "empty" }, text));
   }
   $("struct-list").replaceChildren(...items);
@@ -363,6 +388,32 @@ function renderMatrix() {
   const m = state.struct;
   if (!m) {
     panel.replaceChildren(el("p", { class: "note" }, "Select a struct to see which lock each access holds."));
+    return;
+  }
+  if (m === OTHER_LOCK_FINDINGS) {
+    const findings = otherLockFindings();
+    if (findings.length === 0) {
+      panel.replaceChildren(el("p", { class: "note" }, "No lock findings without a matrix."));
+      return;
+    }
+    panel.replaceChildren(
+      el("h2", null, "Other lock findings"),
+      el("p", { class: "where" }, `${findings.length} ${findings.length === 1 ? "finding" : "findings"} without a lock matrix`),
+      el(
+        "section",
+        { class: "unplaced" },
+        ...findings.map((f) =>
+          el(
+            "article",
+            null,
+            f.symbol ? el("h3", null, f.symbol) : null,
+            el("p", { class: "where" }, `${f.package} · ${position(f)}:${f.column}`),
+            findingHeader(f),
+            chainView(f),
+          ),
+        ),
+      ),
+    );
     return;
   }
   const head = [
@@ -617,8 +668,12 @@ function render() {
   $("count-locks").textContent = String(state.report.findings.filter((f) => LOCK_RULES.includes(f.rule)).length);
 
   renderStructList();
-  const first = [...state.report.lockMatrices].sort((a, b) => b.outliers - a.outliers)[0];
-  if (first) selectStruct(first);
+  const first = [...state.report.lockMatrices].sort(
+    (a, b) => b.outliers - a.outliers || a.struct.localeCompare(b.struct) || a.package.localeCompare(b.package),
+  )[0];
+  const hasOther = otherLockFindings().length > 0;
+  if (first && (first.outliers > 0 || !hasOther)) selectStruct(first);
+  else if (hasOther) selectStruct(OTHER_LOCK_FINDINGS);
   else renderMatrix();
   for (const view of findingViews) view.render();
 }
