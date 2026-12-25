@@ -52,7 +52,7 @@ func CheckIgnoredRequestErrors(c *inspect.Checker) {
 		if stored == nil || r.hasOtherData() || r.isExamined(engine.Frame(fn)) {
 			return
 		}
-		if row != nil && (requestData{c, row, fill}).isExamined(engine.Frame(fn)) {
+		if row != nil && (requestData{c, row, fill}).isExamined(engine.Frame(fn)) || r.isFound(stored) {
 			return
 		}
 		short := inspect.CalleeOf(&fill.Call).Name()
@@ -243,6 +243,30 @@ func (r requestData) isExamined(fn *ssa.Function) bool {
 		}
 		return false
 	}) || slices.ContainsFunc(fn.AnonFuncs, r.isExamined)
+}
+
+// isFound reports whether stored runs only after the code found an entry with a field of the request, as in
+// db.First(&owner, post.OwnerID). There is usually no entry for an empty field.
+func (r requestData) isFound(stored *ssa.Call) (found bool) {
+	engine.Conditions(stored, func(branch *ssa.If, holds bool) {
+		x, ok := branch.Cond.(*ssa.BinOp)
+		if !ok || !engine.IsNilConst(x.Y) || !inspect.IsError(x.X.Type()) || holds != (x.Op == token.EQL) {
+			return
+		}
+		lookup := errorMaker(x.X)
+		if lookup == nil || !readsEntry.HasFunc(inspect.CalleeOf(&lookup.Call)) {
+			return
+		}
+		for range engine.MaxSteps { // the calls of a chain, such as Where(...).First(...)
+			found = found || slices.ContainsFunc(inspect.ArgsOf(&lookup.Call), r.isField)
+			before, ok := inspect.ReceiverOf(&lookup.Call).(*ssa.Call)
+			if !ok {
+				return
+			}
+			lookup = before
+		}
+	})
+	return found
 }
 
 // isFrom reports whether the code makes v from the data, as in len(strings.TrimSpace(user.Name)). depth is the number of calls

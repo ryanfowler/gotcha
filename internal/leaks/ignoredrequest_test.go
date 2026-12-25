@@ -221,6 +221,24 @@ func GoodHook(c echo.Context) error {
 	return db.Create(&user).Error
 }
 
+func GoodFound(c echo.Context) error {
+	var user, owner User
+	c.Bind(&user)
+	if err := db.Where("id = ?", user.ID).First(&owner).Error; err != nil {
+		return err
+	}
+	return db.Create(&user).Error
+}
+
+func BadNotFound(c echo.Context) error {
+	var user, same User
+	c.Bind(&user) // want "the handler ignores the error of Bind, so for a request"
+	if err := db.Where("name = ?", user.Name).First(&same).Error; err != nil {
+		return db.Create(&user).Error
+	}
+	return errors.New("the name exists")
+}
+
 func GoodRead(c echo.Context) error {
 	var user User
 	c.Bind(&user)
