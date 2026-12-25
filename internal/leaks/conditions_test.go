@@ -251,5 +251,54 @@ func GoodWanted(args []string, want int, off bool) string {
 	}
 	return args[1]
 }
+
+func GoodZeroInitAppend(fill func(*[]int)) int {
+	var s []int
+	fill(&s)
+	if len(s) < 1 {
+		return 0
+	}
+	s = append(s, 42)
+	return s[1]
+}
+
+func GoodMutateViaCall(fill func(*[]int)) int {
+	s := []int{1}
+	if len(s) < 1 {
+		return 0
+	}
+	fill(&s)
+	return s[1]
+}
+
+func GoodClosureMutate() int {
+	s := []int{1}
+	grow := func() { s = append(s, 42) }
+	if len(s) < 1 {
+		return 0
+	}
+	grow()
+	return s[1]
+}
+
+func BadAllocUnmutated(fill func(*[]int)) int {
+	var s []int
+	fill(&s)
+	if len(s) < 1 {
+		return 0
+	}
+	return s[1] // want "at least 1, so the index 1 can be out of range"
+}
+
+func BadAllocReadOnlyClosure(fill func(*[]int)) int {
+	var s []int
+	fill(&s)
+	peek := func() int { return len(s) }
+	if len(s) < 1 {
+		return 0
+	}
+	_ = peek()
+	return s[1] // want "at least 1, so the index 1 can be out of range"
+}
 `)
 }

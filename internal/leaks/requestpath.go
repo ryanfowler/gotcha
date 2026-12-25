@@ -122,10 +122,11 @@ func textInFolder(v ssa.Value, depth int) ssa.Value {
 			if strings.ContainsAny(format, "[*") || strings.HasPrefix(format, "%s/") && len(args) > 1 && isRoot(args[1]) {
 				return nil // a different order of the arguments, or a path without a folder
 			}
-			if len(args) > 1 && dependsOnRequest(args[1], depth+1) {
+			verbs := formatVerbs(format)
+			if len(args) > 1 && len(verbs) > 0 && (verbs[0].start == 0 || verbs[0].start == 1 && format[0] == '/') && dependsOnRequest(args[1], depth+1) {
 				return textInFolder(args[1], depth+1)
 			}
-			for i, verb := range formatVerbs(format) {
+			for i, verb := range verbs {
 				if i+1 >= len(args) {
 					break
 				}

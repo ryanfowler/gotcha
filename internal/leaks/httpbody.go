@@ -910,16 +910,173 @@ func loadsOf(v ssa.Value) []ssa.Value {
 }
 
 func hasOtherStoreBetween(alloc *ssa.Alloc, st *ssa.Store, load *ssa.UnOp) bool {
+	return allocMutatedBetween(alloc, st, load)
+}
+
+// allocMutatedBetween reports whether alloc can be modified between from and to via direct
+// stores, calls receiving its address, goroutines, or non-deferred closures that write to
+// the captured variable.
+func allocMutatedBetween(alloc *ssa.Alloc, from, to ssa.Instruction) bool {
 	if alloc.Referrers() == nil {
 		return false
 	}
-	for _, r := range *alloc.Referrers() {
-		other, ok := r.(*ssa.Store)
-		if !ok || other == st || other.Addr != alloc {
-			continue
+	between := func(instr ssa.Instruction) bool {
+		return engine.MayPrecede(from, instr, nil) && engine.MayPrecede(instr, to, from)
+	}
+	seen := make(map[ssa.Value]bool)
+	var check func(v ssa.Value) bool
+	check = func(v ssa.Value) bool {
+		if seen[v] || v.Referrers() == nil {
+			return false
 		}
-		if engine.MayPrecede(st, other, nil) && engine.MayPrecede(other, load, nil) {
+		seen[v] = true
+		for _, r := range *v.Referrers() {
+			switch x := r.(type) {
+			case *ssa.DebugRef:
+			case *ssa.UnOp:
+				if x.Op == token.MUL && x.X == v {
+					continue
+				}
+			case *ssa.Store:
+				if x.Addr == alloc {
+					if x != from && between(x) {
+						return true
+					}
+					continue
+				}
+				if x.Val == v {
+					if elem, ok := x.Addr.(*ssa.IndexAddr); ok {
+						if arr, ok := elem.X.(*ssa.Alloc); ok && arr.Comment == "varargs" {
+							if check(arr) {
+								return true
+							}
+							continue
+						}
+					}
+					if between(x) || engine.MayPrecede(x, to, nil) && hasCallBetween(from, to) {
+						return true
+					}
+				}
+			case *ssa.Call:
+				if between(x) {
+					return true
+				}
+			case *ssa.Defer:
+				// Runs only when the function returns.
+			case *ssa.Go:
+				if engine.MayPrecede(x, to, nil) {
+					return true
+				}
+			case *ssa.MakeInterface, *ssa.ChangeType, *ssa.Slice:
+				if check(x.(ssa.Value)) {
+					return true
+				}
+			case *ssa.MakeClosure:
+				if closureMutatesBetween(x, v, from, to, between) {
+					return true
+				}
+			default:
+				if between(r) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return check(alloc)
+}
+
+func closureMutatesBetween(mc *ssa.MakeClosure, captured ssa.Value, from, to ssa.Instruction, between func(ssa.Instruction) bool) bool {
+	if soleDeferOfClosure(mc) != nil {
+		return false
+	}
+	clFn, ok := mc.Fn.(*ssa.Function)
+	if !ok {
+		return false
+	}
+	writes := false
+	for i, b := range mc.Bindings {
+		if b == captured && i < len(clFn.FreeVars) && freeVarCanWrite(clFn.FreeVars[i], nil) {
+			writes = true
+			break
+		}
+	}
+	if !writes || !engine.MayPrecede(mc, to, nil) {
+		return false
+	}
+	refs := mc.Referrers()
+	if refs == nil {
+		return false
+	}
+	directOnly := true
+	for _, ref := range *refs {
+		switch x := ref.(type) {
+		case *ssa.DebugRef:
+		case *ssa.Call:
+			if between(x) {
+				return true
+			}
+			if x.Call.Value != mc {
+				directOnly = false
+			}
+		case *ssa.Defer:
+			if x.Call.Value != mc {
+				directOnly = false
+			}
+		case *ssa.Go:
+			if engine.MayPrecede(x, to, nil) {
+				return true
+			}
+		default:
+			directOnly = false
+		}
+	}
+	return !directOnly && hasCallBetween(from, to)
+}
+
+func freeVarCanWrite(v ssa.Value, seen map[ssa.Value]bool) bool {
+	if seen[v] || v.Referrers() == nil {
+		return false
+	}
+	if seen == nil {
+		seen = make(map[ssa.Value]bool)
+	}
+	seen[v] = true
+	for _, ref := range *v.Referrers() {
+		switch x := ref.(type) {
+		case *ssa.DebugRef:
+		case *ssa.UnOp:
+			if x.Op != token.MUL || x.X != v {
+				return true
+			}
+		case *ssa.MakeClosure:
+			if clFn, ok := x.Fn.(*ssa.Function); ok {
+				for i, b := range x.Bindings {
+					if b == v && i < len(clFn.FreeVars) && freeVarCanWrite(clFn.FreeVars[i], seen) {
+						return true
+					}
+				}
+			}
+		default:
 			return true
+		}
+	}
+	return false
+}
+
+func hasCallBetween(from, to ssa.Instruction) bool {
+	for _, b := range to.Parent().Blocks {
+		for _, instr := range b.Instrs {
+			call, ok := instr.(*ssa.Call)
+			if !ok {
+				continue
+			}
+			if _, builtin := call.Call.Value.(*ssa.Builtin); builtin {
+				continue
+			}
+			if engine.MayPrecede(from, call, nil) && engine.MayPrecede(call, to, from) {
+				return true
+			}
 		}
 	}
 	return false

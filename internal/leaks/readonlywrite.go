@@ -70,9 +70,12 @@ func isReadOnly(flags ssa.Value) bool {
 // writeTo returns the first call that writes to file, or nil.
 func writeTo(file ssa.Value) ssa.Instruction {
 	uses := usesOfObject(file)
-	for _, use := range uses {
-		if boxed, ok := use.(*ssa.MakeInterface); ok {
-			uses = append(uses, usesOfObject(boxed)...)
+	for i := 0; i < len(uses); i++ {
+		switch x := uses[i].(type) {
+		case *ssa.MakeInterface:
+			uses = append(uses, usesOfObject(x)...)
+		case *ssa.ChangeInterface:
+			uses = append(uses, usesOfObject(x)...)
 		}
 	}
 	i := slices.IndexFunc(uses, func(use ssa.Instruction) bool {
@@ -81,7 +84,7 @@ func writeTo(file ssa.Value) ssa.Instruction {
 			return false
 		}
 		if name, on := methodCall(call.Common()); on != nil {
-			return writesFile.matches(name) && engine.Origin(on) == file
+			return writesFile.matches(name) && madeFrom(on) == file
 		}
 		return writesToFirst.hasFunc(calleeOf(call.Common())) && madeFrom(call.Common().Args[0]) == file
 	})

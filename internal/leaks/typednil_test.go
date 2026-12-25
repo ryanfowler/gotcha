@@ -410,6 +410,26 @@ func GoodAsserted(err error) error {
 func BadRename(name string) error {
 	return rename("a", check(name)) // want "rename can return nil"
 }
+
+// f is declared before g; f returns nil directly for code == 0 and delegates to g otherwise.
+// The fixpoint must widen f from conditional (code == 0) to unconditional once g is known.
+func fOrder(code int) *fieldError {
+	if code == 0 {
+		return nil
+	}
+	return gOrder(code)
+}
+
+func gOrder(code int) *fieldError {
+	if code == 1 {
+		return nil
+	}
+	return &fieldError{"bad"}
+}
+
+func BadFixpointOrder() error {
+	return fOrder(1) // want "fOrder can return nil"
+}
 `)
 }
 

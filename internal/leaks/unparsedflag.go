@@ -25,8 +25,8 @@ var (
 //	var port = *flag.Int("port", 8080, "the port") // the program parses the flags later
 func (c *checker) checkUnparsedFlags() {
 	funcs := c.prog.Funcs
-	if c.pass.Pkg.Name() == "main" && len(funcs) > 0 && funcs[0].Pkg != nil {
-		if init := funcs[0].Pkg.Func("init"); init != nil {
+	if c.pass.Pkg.Name() == "main" && c.prog.SSA != nil && c.prog.SSA.Pkg != nil {
+		if init := c.prog.SSA.Pkg.Func("init"); init != nil {
 			c.checkFlagReads(init)
 		}
 	}
@@ -150,8 +150,10 @@ func (c *checker) initialValue(variable *ssa.Global) ssa.Value {
 			}
 			return false
 		}
-		if variable.Pkg != nil && variable.Pkg.Func("init") != nil {
-			anyInstr(variable.Pkg.Func("init"), visit)
+		if c.prog.SSA != nil && c.prog.SSA.Pkg != nil {
+			if init := c.prog.SSA.Pkg.Func("init"); init != nil {
+				anyInstr(init, visit)
+			}
 		}
 		for _, fn := range c.prog.Funcs {
 			anyInstr(fn, visit)

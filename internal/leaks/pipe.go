@@ -2,6 +2,7 @@ package leaks
 
 import (
 	"fmt"
+	"go/token"
 	"go/types"
 	"slices"
 
@@ -166,10 +167,14 @@ func (c *checker) pipeInGoroutine(start *ssa.Go, body *ssa.Function, writer ssa.
 				a.unknowns = append(a.unknowns, slices.Concat(load.transfers, load.unknowns)...)
 			case *ssa.MakeClosure:
 				if d := soleDeferOfClosure(x); d != nil {
-					a.addRelease(d, nil)
-				} else {
-					a.addUnknown(x, nil)
+					if lit, ok := x.Fn.(*ssa.Function); ok {
+						if i := slices.Index(x.Bindings, own); i >= 0 && i < len(lit.FreeVars) {
+							c.inspectDeferredPipe(lit, lit.FreeVars[i], d, x, a)
+							continue
+						}
+					}
 				}
+				a.addUnknown(x, nil)
 			default:
 				return nil
 			}
@@ -177,6 +182,42 @@ func (c *checker) pipeInGoroutine(start *ssa.Go, body *ssa.Function, writer ssa.
 	}
 	a.nothing = append(a.nothing, closedReaderEdges(body)...)
 	return a
+}
+
+// inspectDeferredPipe examines what a deferred closure lit does with the captured pipe writer.
+// It records a release only if the closure actually closes the pipe writer, records an unknown
+// use if the closure passes it to an unknown closer, and ignores read-only/logging uses.
+func (c *checker) inspectDeferredPipe(lit *ssa.Function, captured ssa.Value, d *ssa.Defer, mc *ssa.MakeClosure, a *acquisition) {
+	if captured.Referrers() == nil {
+		return
+	}
+	var released, unknown bool
+	for _, ref := range *captured.Referrers() {
+		switch x := ref.(type) {
+		case *ssa.DebugRef:
+		case *ssa.UnOp:
+			if x.Op != token.MUL {
+				unknown = true
+				continue
+			}
+			load := &acquisition{value: x}
+			c.inspectResource(lit, load, pipeWriter)
+			if len(load.releases) > 0 {
+				released = true
+			}
+			if len(load.transfers) > 0 || len(load.unknowns) > 0 {
+				unknown = true
+			}
+		default:
+			unknown = true
+		}
+	}
+	switch {
+	case released:
+		a.addRelease(d, nil)
+	case unknown:
+		a.addUnknown(mc, nil)
+	}
 }
 
 // closedReaderEdges returns the edges that fn takes only after a failure of a write. A write to a

@@ -182,5 +182,34 @@ func BadOtherFile(name string) io.Reader {
 	}()
 	return pr
 }
+
+func BadDeferLog(name string) io.Reader {
+	pr, pw := io.Pipe()
+	go func() {
+		defer func() { fmt.Println(pw) }()
+		f, err := os.Open(name)
+		if err != nil {
+			return // want "the goroutine can end here"
+		}
+		defer f.Close()
+		io.Copy(pw, f)
+		pw.Close()
+	}()
+	return pr
+}
+
+func GoodDeferCloseClosure(name string) io.Reader {
+	pr, pw := io.Pipe()
+	go func() {
+		defer func() { pw.Close() }()
+		f, err := os.Open(name)
+		if err != nil {
+			return
+		}
+		defer f.Close()
+		io.Copy(pw, f)
+	}()
+	return pr
+}
 `)
 }

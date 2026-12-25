@@ -19,3 +19,32 @@ func TestParseStatement(t *testing.T) {
 		}
 	}
 }
+
+func TestColumns(t *testing.T) {
+	tests := []struct {
+		query string
+		want  int
+		ok    bool
+	}{
+		{"SELECT DISTINCT ON (user_id) * FROM events", 1, false},
+		{"SELECT DISTINCT ON (user_id, created_at) a, b FROM events", 2, true},
+		{"SELECT TOP 10 * FROM users", 1, false},
+		{"SELECT TOP (10) PERCENT WITH TIES * FROM users", 1, false},
+		{"SELECT TOP 10 a, b FROM users", 2, true},
+		{"SELECT DISTINCT TOP 5 a, b, c FROM users", 3, true},
+		{"SELECT top, bottom FROM box", 2, true},
+		{"SELECT top(x) FROM box", 1, true},
+		{"SELECT SQL_CALC_FOUND_ROWS * FROM users", 1, false},
+		{"SELECT SQL_CALC_FOUND_ROWS a, b FROM users", 2, true},
+	}
+	for _, tc := range tests {
+		stmt, parsed := parseStatement(tc.query)
+		if !parsed {
+			t.Fatalf("parseStatement(%q) failed", tc.query)
+		}
+		got, ok := stmt.columns()
+		if ok != tc.ok || (ok && got != tc.want) {
+			t.Errorf("columns(%q) = (%d, %v), want (%d, %v)", tc.query, got, ok, tc.want, tc.ok)
+		}
+	}
+}
