@@ -412,7 +412,7 @@ func (c *checker) localAcquiresLock(callee *ssa.Function, sum *facts.LockSummary
 			return false
 		}
 	}
-	return c.orders != nil && c.orders.funcs[callee].acquire&^byLock != 0
+	return c.orders.function(callee).acquire&^byLock != 0
 }
 
 func nameLooksLikeLock(name string) bool {

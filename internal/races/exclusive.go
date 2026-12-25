@@ -40,6 +40,7 @@ func (o *orders) exclusive(instr ssa.CallInstruction) (exclusiveUse, bool) {
 	case common.IsInvoke():
 		callees = o.prog.Callees(instr)
 	case use.limit == engine.ResponseWriter:
+		o.solve()
 		callees = o.writers // the function calls Write of an unknown implementation
 	}
 	for _, callee := range callees {

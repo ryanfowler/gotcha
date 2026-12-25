@@ -93,7 +93,7 @@ func (c *checker) spareCapacity() map[*ssa.Global]*ssa.Store {
 					continue
 				}
 				global, ok := store.Addr.(*ssa.Global)
-				if ok && spare[global] == nil && !c.skip(store.Pos()) && engine.GivesSpareCapacity(store) {
+				if ok && spare[global] == nil && !c.skip(store.Pos()) && engine.GivesSpareCapacityWithSizes(store, c.pass.TypesSizes) {
 					spare[global] = store
 				}
 			}

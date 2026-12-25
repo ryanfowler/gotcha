@@ -459,9 +459,7 @@ func (c *checker) waitsForIdle() bool {
 		idle := slices.ContainsFunc(c.pass.Pkg.Imports(), func(pkg *types.Package) bool {
 			return pkg.Path() == "testing/synctest"
 		})
-		for _, ord := range c.orders.funcs {
-			idle = idle || ord.acquire&byIdle != 0
-		}
+		idle = idle || c.orders.acquires(byIdle)
 		c.idle = &idle
 	}
 	return *c.idle

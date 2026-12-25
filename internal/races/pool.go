@@ -200,7 +200,7 @@ func (c *checker) checkPoolDirectUses(fn *ssa.Function, directPuts []poolPutSite
 					c.traceAt(pos, "pool-use-after-put: silent (detached or caller-owned slice)")
 					continue
 				}
-				if c.precededByNoReturn(instr) {
+				if c.prog.AfterNoReturn(instr) {
 					continue
 				}
 				if !pos.IsValid() {
@@ -274,7 +274,7 @@ func (c *checker) checkPoolDeferReturns(fn *ssa.Function, deferPuts []poolPutSit
 			}
 			for _, instr := range b.Instrs {
 				ret, ok := instr.(*ssa.Return)
-				if !ok || c.precededByNoReturn(ret) {
+				if !ok || c.prog.AfterNoReturn(ret) {
 					continue
 				}
 				for _, res := range ret.Results {
@@ -300,7 +300,7 @@ func (c *checker) checkPoolDeferReturns(fn *ssa.Function, deferPuts []poolPutSit
 						if !ok || st.Addr != alloc || engine.Excluded(st.Block()) {
 							continue
 						}
-						if !engine.Dominates(d.instr, st) || c.precededByNoReturn(st) {
+						if !engine.Dominates(d.instr, st) || c.prog.AfterNoReturn(st) {
 							continue
 						}
 						// Require a path from st to ret with no overwriting store to alloc.
@@ -376,7 +376,7 @@ func (c *checker) checkPoolDoublePuts(fn *ssa.Function, directPuts, deferPuts []
 			continue
 		}
 		for _, instr := range b.Instrs {
-			if rd, ok := instr.(*ssa.RunDefers); ok && !c.precededByNoReturn(rd) {
+			if rd, ok := instr.(*ssa.RunDefers); ok && !c.prog.AfterNoReturn(rd) {
 				runDefers = append(runDefers, rd)
 			}
 		}
@@ -390,7 +390,7 @@ func (c *checker) checkPoolDoublePuts(fn *ssa.Function, directPuts, deferPuts []
 			if j == i || d1.val != d2.val || engine.Excluded(d1.instr.Block()) {
 				continue
 			}
-			if !engine.Dominates(d1.instr, d2.instr) || c.precededByNoReturn(d2.instr) {
+			if !engine.Dominates(d1.instr, d2.instr) || c.prog.AfterNoReturn(d2.instr) {
 				continue
 			}
 			if _, ok := canReachDeferRun(d2.instr); !ok {
@@ -427,10 +427,10 @@ func (c *checker) checkPoolDoublePuts(fn *ssa.Function, directPuts, deferPuts []
 					break
 				}
 			}
-			if !hit && engine.Dominates(d.instr, p.instr) && !c.precededByNoReturn(p.instr) {
+			if !hit && engine.Dominates(d.instr, p.instr) && !c.prog.AfterNoReturn(p.instr) {
 				exitPos, hit = canReachDeferRun(p.instr)
 			}
-			if !hit && engine.Dominates(p.instr, d.instr) && !c.precededByNoReturn(d.instr) {
+			if !hit && engine.Dominates(p.instr, d.instr) && !c.prog.AfterNoReturn(d.instr) {
 				exitPos, hit = canReachDeferRun(d.instr)
 			}
 			if !hit {
