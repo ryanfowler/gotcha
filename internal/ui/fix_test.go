@@ -33,11 +33,11 @@ func TestFix(t *testing.T) {
 	}}}, nil, root))
 
 	status, _, body := get(t, ts.URL+"/api/fix?finding=1&fix=0")
-	var got []Hunk
+	var got []report.Hunk
 	if err := json.Unmarshal([]byte(body), &got); err != nil || status != http.StatusOK {
 		t.Fatalf("status %d, error %v: %s", status, err, body)
 	}
-	want := []Hunk{{File: "pkg/a.go", OldLine: 1, NewLine: 1, Before: []string{"// line 1"}, After: []string{"// new"}}}
+	want := []report.Hunk{{File: "pkg/a.go", OldLine: 1, NewLine: 1, Before: []string{"// line 1"}, After: []string{"// new"}}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}

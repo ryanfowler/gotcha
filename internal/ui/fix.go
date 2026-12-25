@@ -9,9 +9,6 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// Hunk is one changed part of a file in the preview of a suggested fix.
-type Hunk = report.Hunk
-
 // maxFixFileBytes bounds the size of a file that a preview reads. The edits of
 // a fix have byte offsets, so the preview needs the complete file.
 const maxFixFileBytes = 16 << 20
@@ -43,7 +40,7 @@ func (s *Server) handleFix(w http.ResponseWriter, r *http.Request) {
 }
 
 // preview returns the hunks of a fix, in the order of the files in its edits.
-func (s *Server) preview(fix report.SuggestedFix) ([]Hunk, error) {
+func (s *Server) preview(fix report.SuggestedFix) ([]report.Hunk, error) {
 	var files []string
 	edits := make(map[string][]report.TextEdit)
 	for _, e := range fix.Edits {
@@ -52,7 +49,7 @@ func (s *Server) preview(fix report.SuggestedFix) ([]Hunk, error) {
 		}
 		edits[e.File] = append(edits[e.File], e)
 	}
-	hunks := []Hunk{}
+	hunks := []report.Hunk{}
 	for _, file := range files {
 		f, rel, err := s.open(file)
 		if err != nil {
