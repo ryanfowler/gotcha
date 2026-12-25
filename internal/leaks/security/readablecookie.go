@@ -12,7 +12,7 @@ var (
 	// namesLoginCookie matches the names of cookies with which a person stays logged in.
 	namesLoginCookie = inspect.NameWords{Contains: inspect.Words("token jwt session auth")}
 	// namesOpenCookie matches the names of cookies that a script in the page must read, or that do not log a person in.
-	namesOpenCookie = inspect.NameWords{Contains: inspect.Words("csrf xsrf state theme locale lang flash captcha author provider error redirect page device")}
+	namesOpenCookie = inspect.NameWords{Contains: inspect.Words("csrf xsrf state theme locale lang flash captcha provider error redirect page device"), Ends: inspect.Words("author")}
 	// readsCookie matches the methods that read the cookie with a given name from a request.
 	readsCookie = engine.NewFuncSet(map[string]string{
 		"(*net/http.Request) (*github.com/gin-gonic/gin.Context) (github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)": "Cookie",

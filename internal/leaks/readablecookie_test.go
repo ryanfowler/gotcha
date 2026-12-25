@@ -35,6 +35,8 @@ func Login(c *gin.Context, token string) {
 	c.SetCookie("refresh_token", token, 3600, "/", "", true, false)
 	c.SetCookie("auth", token, 3600, "/", "", true, true)
 	c.SetCookie("theme", token, 3600, "/", "", true, false)
+	c.SetCookie("author", token, 3600, "/", "", true, false)
+	c.SetCookie("Authorization", token, 3600, "/", "", true, false) // want "the cookie Authorization does not have HttpOnly"
 }
 
 func Logout(c *gin.Context) { c.SetCookie("token", "", -1, "/", "", true, false) }
@@ -44,6 +46,8 @@ func Check(c *gin.Context) {
 	c.Cookie("csrf_token")
 	c.Cookie("auth")
 	c.Cookie("theme")
+	c.Cookie("author")
+	c.Cookie("Authorization")
 }
 
 func Set(w http.ResponseWriter, id string) {

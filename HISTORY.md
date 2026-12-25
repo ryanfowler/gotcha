@@ -686,7 +686,7 @@ Ninety-five more rules now also run by default:
   280 projects of code searches for this rule and for `readable-login-cookie` gave 67 findings in 59 projects. We found
   no correct code, but approximately half of the projects in the first scan are lessons or demos. The rule needs the two
   comparisons as parts of one decision. It is silent for code that refuses a weak password and for packages with a word
-  such as `example` in their path.
+  such as `example` in their path. With these corrections, 62 findings in 56 projects remain.
 - `default-token-key`: a constant from the source code becomes the key of the tokens if a setting such as `JWT_SECRET`
   is missing. Scans of 132 projects of code searches gave 78 findings in 71 projects. We found no code that refuses the
   constant, also not in a different package. go-mall wants to refuse it in production, but compares the key with a
