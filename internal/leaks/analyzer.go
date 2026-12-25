@@ -74,9 +74,6 @@ type Result struct {
 	Findings []claim.Finding
 }
 
-// Analyzer is the leaks module with the default configuration.
-var Analyzer = NewAnalyzer(Config{})
-
 // NewAnalyzer returns a leaks analyzer with the given configuration.
 func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	cfg.Rules = maps.Clone(cfg.Rules)
