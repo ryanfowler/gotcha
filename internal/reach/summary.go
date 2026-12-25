@@ -19,9 +19,9 @@ import (
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/lockset"
-	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // Summary holds what a Program must know of one package. It is data only, so
@@ -90,7 +90,7 @@ type call struct {
 	Method string `json:"m,omitempty"`
 	// Args holds the objects that the call passes, by the index of the
 	// parameter. A nil entry is an object that has no name in the caller.
-	Args []*report.Object `json:"a,omitempty"`
+	Args []*claim.Object `json:"a,omitempty"`
 	// Same is true for a function literal, which uses the frame of Caller.
 	Same bool `json:"s,omitempty"`
 	// Async is true if the callee runs in a goroutine of its own.
@@ -131,30 +131,6 @@ type call struct {
 type method struct {
 	Func string `json:"f"`
 	Path string `json:"p,omitempty"` // the embedded fields that lead to the receiver
-}
-
-// funcID names a function in the whole program.
-func funcID(fn *ssa.Function) string {
-	if origin := fn.Origin(); origin != nil {
-		fn = origin
-	}
-	return fn.RelString(nil)
-}
-
-func objectAt(key engine.LockKey) report.Object {
-	if key.IsGlobal() {
-		return report.Object{Global: key.PkgPath + "." + key.Symbol, Path: key.FieldPath}
-	}
-	return report.Object{Param: key.ParamIdx, Path: key.FieldPath}
-}
-
-// FuncID names a function in the whole program, as in a report.Access.
-func FuncID(fn *ssa.Function) string { return funcID(fn) }
-
-// Access describes a use that fn makes of the object with the key, for the
-// claim of a finding.
-func Access(fn *ssa.Function, key engine.LockKey) report.Access {
-	return report.Access{Func: funcID(fn), Object: objectAt(key)}
 }
 
 // Analyzer computes the Summary of a package.
@@ -228,7 +204,7 @@ type summarizer struct {
 }
 
 func (s *summarizer) function(fi *lockset.FuncInfo) {
-	id := funcID(fi.Fn)
+	id := claim.FuncID(fi.Fn)
 	called := make(map[*ssa.Function]bool)
 	starts := make(map[*ssa.Function]call) // the calls that start a function literal
 	locks := guardsOf(fi)
@@ -286,7 +262,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo) {
 	}
 	for _, lit := range fi.Fn.AnonFuncs {
 		if !called[lit] {
-			c := call{Caller: id, Callee: funcID(lit), Same: true, Kept: true}
+			c := call{Caller: id, Callee: claim.FuncID(lit), Same: true, Kept: true}
 			if start, ok := starts[lit]; ok {
 				c.Async, c.Locked, c.Joined, c.Single, c.Frame = true, start.Locked, start.Joined, start.Single, frameOf(fi.Fn, lit, nil)
 			}
@@ -349,7 +325,7 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 	}
 	last := 0
 	for i, arg := range args {
-		var obj *report.Object
+		var obj *claim.Object
 		if o, ok := objectOf(arg, site.Caller); ok && refers(arg.Type()) {
 			obj, last = &o, i+1
 		}
@@ -387,7 +363,7 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 		if site.Async {
 			c.Frame = frameOf(site.Caller, callee, common.Args)
 		}
-		c.Callee = funcID(callee)
+		c.Callee = claim.FuncID(callee)
 		if c.Same = callee.Parent() != nil; c.Same {
 			called[callee] = true
 			if len(c.Fwd) == 0 {
@@ -400,7 +376,7 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 
 // goroutine records a goroutine that runs for a long time.
 func (s *summarizer) goroutine(in string, starter, fn *ssa.Function, args []ssa.Value) {
-	s.Entries = append(s.Entries, entry{Func: funcID(fn), Frame: frameOf(starter, fn, args), In: in, Loop: true})
+	s.Entries = append(s.Entries, entry{Func: claim.FuncID(fn), Frame: frameOf(starter, fn, args), In: in, Loop: true})
 }
 
 // frameOf names the objects behind the parameters of a goroutine fn that gets
@@ -547,7 +523,7 @@ func (s *summarizer) value(in string, v ssa.Value, instr ssa.Instruction) {
 	if !isRequest(target.Signature) {
 		return
 	}
-	e := entry{Func: funcID(target), In: in, Locked: s.wrappers.lock(v, instr)}
+	e := entry{Func: claim.FuncID(target), In: in, Locked: s.wrappers.lock(v, instr)}
 	if target.Parent() != nil {
 		for _, p := range engine.Frame(target).Params {
 			e.Frame = append(e.Frame, root{Type: typeName(p.Type())})
@@ -582,7 +558,7 @@ func (s *summarizer) declared(fn *ssa.Function) string {
 	if m, ok := fn.Object().(*types.Func); ok && isWrapper(fn) {
 		return s.methodID(m)
 	}
-	return funcID(fn)
+	return claim.FuncID(fn)
 }
 
 // isWrapper reports whether fn is a function that SSA makes to call a method:
@@ -600,7 +576,7 @@ func isWrapper(fn *ssa.Function) bool {
 // instance of a generic type.
 func (s *summarizer) methodID(m *types.Func) string {
 	if fn := s.pkg.Prog.FuncValue(m.Origin()); fn != nil {
-		return funcID(fn)
+		return claim.FuncID(fn)
 	}
 	return m.Origin().FullName()
 }

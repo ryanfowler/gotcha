@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/lockset"
 	"github.com/ryanfowler/gotcha/internal/reach"
@@ -379,12 +380,13 @@ func (p *protection) heldAt(fn *ssa.Function, held lockset.Held, lock engine.Loc
 
 func (p *protection) reportWay(a, w *dataAccess, c lockClass, without way, with ssa.Instruction) {
 	at := without.at
-	claim := p.claim(a)
-	if claim != nil {
+	about := p.claim(a)
+	if about != nil {
 		// Other calls of the helper can hold the lock. The claim is about this one.
-		claim.Use, claim.Ordered = reach.Access(at.Parent(), without.object), reach.WaitsBefore(at)
+		about.Use = claim.Access{Place: claim.PlaceAt(at.Parent(), without.object), Ordered: reach.WaitsBefore(at)}
 	}
-	if !p.settles(report.RuleProtectedData, claim) {
+	about, ok := p.settles(report.RuleProtectedData, about)
+	if !ok {
 		return
 	}
 	p.reported[at.Pos()] = true
@@ -401,6 +403,5 @@ func (p *protection) reportWay(a, w *dataAccess, c lockClass, without way, with 
 			{Pos: at.Pos(), Label: fmt.Sprintf("called without %s", c)},
 		})
 	f.Title = fmt.Sprintf("%s is read without %s", a.data, c)
-	f.Claim = claim
-	p.findings = append(p.findings, f)
+	p.findings = append(p.findings, claim.Of(f, about))
 }

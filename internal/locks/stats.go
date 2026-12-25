@@ -13,6 +13,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/lockset"
@@ -496,7 +497,7 @@ type runner struct {
 	releases map[*ssa.Function][]*lockset.LockRelease // without deferred releases
 	fieldOf  map[*access]*fieldStats
 	reported map[token.Pos]bool
-	findings []report.Finding
+	findings []claim.Finding
 	// generated holds the files that a program wrote.
 	generated map[*token.File]bool
 	again     map[string]bool                       // the symbols that reportUsedAgain reported
@@ -2357,26 +2358,34 @@ func (r *runner) guards(f *fieldStats, t *lockset.Touch, g guardID) bool {
 // emit reports one finding. A position is reported once.
 //
 // A finding with a claim is more certain if the whole program proves the claim.
-func (r *runner) emit(s *structStats, rule string, pos token.Pos, symbol, title, msg string, evidence []report.Evidence, claim *report.Claim) *report.Finding {
-	if r.reported[pos] || !r.settles(rule, claim) {
+func (r *runner) emit(s *structStats, rule string, pos token.Pos, symbol, title, msg string, evidence []report.Evidence, about *claim.Claim) *claim.Finding {
+	if r.reported[pos] {
 		return nil
 	}
-	if claim == nil || claim.Needs == report.NeedsNothing {
-		r.reported[pos] = true
+	about, ok := r.settles(rule, about)
+	if !ok {
+		return nil
 	}
 	s.findings++
 	f := report.Emit(r.pass, rule, pos, symbol, msg, evidence)
 	f.Title = title
 	f.Struct = s.obj.Name()
-	f.Claim = claim
-	r.findings = append(r.findings, f)
+	found := claim.Of(f, about)
+	if found.Final() {
+		r.reported[pos] = true
+	}
+	r.findings = append(r.findings, found)
 	return &r.findings[len(r.findings)-1]
 }
 
-// settles reports whether to make a finding of a rule with this claim, and
-// marks a claim that the finding depends on.
-func (r *runner) settles(rule string, claim *report.Claim) bool {
-	return r.cfg.enabled(rule) || r.cfg.IfSupported[rule] && claim.NeedSupport()
+// settles returns the claim of a finding of a rule. If the run reports the rule
+// only with support, the finding then depends on the claim. It returns false if the
+// run does not report the rule.
+func (r *runner) settles(rule string, about *claim.Claim) (*claim.Claim, bool) {
+	if r.cfg.enabled(rule) {
+		return about, true
+	}
+	return claim.NeedSupport(about), r.cfg.IfSupported[rule]
 }
 
 // outlierClaim returns the claim of an unlocked-access-outlier finding for
@@ -2391,30 +2400,30 @@ func (r *runner) settles(rule string, claim *report.Claim) bool {
 // lock. Such a read is a defect only if two runs of that code can use the
 // same object at the same time, as two requests can. Only the whole program
 // shows this, so the finding then needs a proof.
-func (r *runner) outlierClaim(f *fieldStats, a *access, others []*access) (*report.Claim, bool) {
+func (r *runner) outlierClaim(f *fieldStats, a *access, others []*access) (*claim.Claim, bool) {
 	if r.generated[r.pass.Fset.File(a.touch.Pos)] {
 		return nil, false
 	}
-	claim := r.claim(a, others)
-	if claim != nil {
-		claim.Private = r.privateIfCalled(a)
+	about := r.claim(a, others)
+	if about != nil {
+		about.Private = r.privateIfCalled(a)
 	}
 	if a.touch.Kind == accessWrite || !r.ownWrites(f, a) {
-		return claim, true
+		return about, true
 	}
-	if claim == nil {
+	if about == nil {
 		return nil, false // nothing can prove the finding
 	}
-	claim.Needs = report.NeedsProof
-	return claim, true
+	about.Needs = claim.Proof
+	return about, true
 }
 
 // privateIfCalled returns the parameter of the function of access a that
 // makes the access private: the access is to a field of the object that the
 // parameter points to, and the object is new if the parameter gets a new
 // object. It returns nil if there is no such parameter. Only the
-// whole program can show what the callers pass; see report.Claim.
-func (r *runner) privateIfCalled(a *access) *report.Access {
+// whole program can show what the callers pass; see claim.Claim.
+func (r *runner) privateIfCalled(a *access) *claim.Place {
 	// Only a field of the object itself counts. An object that the new object
 	// points to, such as a dependency that the caller injects, can be shared.
 	var x ssa.Value = a.touch.Addr
@@ -2437,8 +2446,8 @@ func (r *runner) privateIfCalled(a *access) *report.Access {
 	if !fi.NewIfParamAt(i, a.touch.Addr, a.touch.At()) {
 		return nil
 	}
-	access := reach.Access(a.touch.Fn, engine.LockKey{Origin: engine.LockOriginParamField, ParamIdx: i})
-	return &access
+	place := claim.PlaceAt(a.touch.Fn, engine.LockKey{Origin: engine.LockOriginParamField, ParamIdx: i})
+	return &place
 }
 
 // paramIn returns the parameter that the local variable cell holds, if the
@@ -2541,19 +2550,19 @@ func (r *runner) ordersUse(a *access) bool {
 // claim states that access a runs while other code does one of the writes
 // among others. It returns nil if the code does not name the object of a, or if
 // all the writes come after a: nothing then supports the finding.
-func (r *runner) claim(a *access, others []*access) *report.Claim {
+func (r *runner) claim(a *access, others []*access) *claim.Claim {
 	if !a.touch.BaseOK {
 		return nil
 	}
-	c := &report.Claim{Use: reach.Access(a.touch.Fn, a.touch.Base), Ordered: r.ordersUse(a)}
+	c := &claim.Claim{Use: claim.Access{Place: claim.PlaceAt(a.touch.Fn, a.touch.Base), Write: a.touch.Kind == accessWrite, Ordered: r.ordersUse(a)}}
 	for _, o := range others {
 		if o.counted() && o.touch.Kind == accessWrite && o.touch.BaseOK && !r.schedule().startsLater(o.touch.At(), a.touch.At()) {
-			c.Changes = append(c.Changes, reach.Access(o.touch.Fn, o.touch.Base))
+			c.Changes = append(c.Changes, claim.Access{Place: claim.PlaceAt(o.touch.Fn, o.touch.Base), Write: true})
 		}
 	}
 	for _, o := range r.fieldOf[a].accesses {
 		if o.touch.Kind == accessWrite && o.exempt != exemptTest && o.exempt != exemptConstructor && o.exempt != exemptImmutable {
-			c.Writers = append(c.Writers, reach.FuncID(o.touch.Fn))
+			c.Writers = append(c.Writers, claim.FuncID(o.touch.Fn))
 		}
 	}
 	if len(c.Changes) == 0 {

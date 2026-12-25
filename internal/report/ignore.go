@@ -94,22 +94,6 @@ func (s *IgnoreSet) Matches(file string, line int, rule string) bool {
 	return false
 }
 
-// Filter removes findings suppressed by an inline //gotcha:ignore directive.
-func (s *IgnoreSet) Filter(findings []Finding) (kept []Finding, suppressed int) {
-	if s == nil || len(s.byLine) == 0 {
-		return findings, 0
-	}
-	kept = make([]Finding, 0, len(findings))
-	for _, f := range findings {
-		if s.Matches(f.File, f.Line, f.Rule) {
-			suppressed++
-			continue
-		}
-		kept = append(kept, f)
-	}
-	return kept, suppressed
-}
-
 func parseIgnoreComment(fset *token.FileSet, c *ast.Comment) (*IgnoreDirective, bool) {
 	text := c.Text
 	if !strings.HasPrefix(text, ignorePrefix) {

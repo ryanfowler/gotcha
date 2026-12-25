@@ -7,8 +7,8 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
-	"github.com/ryanfowler/gotcha/internal/reach"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -293,6 +293,6 @@ func (c *checker) reportTransport(fn *ssa.Function, made *ssa.Alloc, request *ss
 			" with two goroutines; make the client one time and use it again, or set IdleConnTimeout, or defer CloseIdleConnections",
 		evidence)
 	if finding != nil && often == nil {
-		finding.Repeats = reach.FuncID(fn)
+		finding.Repeats = claim.FuncID(fn)
 	}
 }

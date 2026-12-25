@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/ryanfowler/gotcha/internal/report"
+	"github.com/ryanfowler/gotcha/internal/claim"
 )
 
 // maxImplementations is the largest number of methods that support follows from one
@@ -29,7 +29,7 @@ type incoming struct {
 }
 
 type runsKey struct {
-	report.Access
+	claim.Place
 	locked bool
 }
 
@@ -54,12 +54,12 @@ func (s starting) other(x starting) bool {
 // a different one that makes a change. Each run must get the object from the
 // object that it starts with, or from a package variable, through fields only. A
 // program seldom has two such objects of one type. This is weaker than
-// concurrent, which shows that the two runs start with the same object.
+// proof, which shows that the two runs start with the same object.
 //
 // It gives no support if the code shows an order or a single owner:
 //
 //   - The function of the use can wait before it, or the value that it sees stays;
-//     see report.Claim.Ordered.
+//     see claim.Access.Ordered.
 //   - The function that starts the goroutine of the use makes all the changes.
 //     Such a function sets the data before the go statement.
 //   - One of the runs waits for the other, which is its goroutine.
@@ -71,14 +71,14 @@ func (s starting) other(x starting) bool {
 //
 // If the changes are atomic operations, the run of the change can be unknown: the
 // code itself tells that a different run makes it.
-func (p *Program) supported(c *report.Claim) (use, change run, ok bool) {
-	if c.Ordered {
+func (p *Program) supported(c *claim.Claim) (use, change run, ok bool) {
+	if c.Use.Ordered || len(c.Changes) == 0 {
 		return run{}, run{}, false
 	}
 	if p.schedule == nil {
 		p.schedule = p.newSchedule()
 	}
-	for _, u := range p.runs(c.Use, false) {
+	for _, u := range p.runs(c.Use.Place, false) {
 		if u.goroutine && p.schedule.startedBy(u.fn, c.Writers) {
 			continue
 		}
@@ -86,8 +86,8 @@ func (p *Program) supported(c *report.Claim) (use, change run, ok bool) {
 			if w.Func == c.Use.Func {
 				continue
 			}
-			changes := p.runs(w, true)
-			if c.Atomic && len(changes) == 0 {
+			changes := p.runs(w.Place, true)
+			if w.Atomic && len(changes) == 0 {
 				return run{fn: u.fn, goroutine: u.goroutine}, run{}, true
 			}
 			for _, x := range changes {
@@ -242,16 +242,16 @@ func (s *schedule) follows(g, x starting, always bool) bool {
 // object that they start with, the requests first. If locked is false, a run in
 // which a caller can hold a lock does not count. A run that is the last
 // user of the object never counts.
-func (p *Program) runs(a report.Access, locked bool) []starting {
+func (p *Program) runs(a claim.Place, locked bool) []starting {
 	s := p.schedule
 	key := runsKey{a, locked}
 	if out, ok := s.known[key]; ok {
 		return out
 	}
 	var out []starting
-	seen := map[report.Access]bool{a: true}
+	seen := map[claim.Place]bool{a: true}
 	objects := make(map[string]int) // the number of objects by function
-	work := []report.Access{a}
+	work := []claim.Place{a}
 	for len(work) > 0 {
 		at := work[len(work)-1]
 		work = work[:len(work)-1]
@@ -264,7 +264,7 @@ func (p *Program) runs(a report.Access, locked bool) []starting {
 				continue
 			}
 			from, ok := before(c, at.Object)
-			if next := (report.Access{Func: c.Caller, Object: from}); ok && !seen[next] && objects[c.Caller] < maxObjects {
+			if next := (claim.Place{Func: c.Caller, Object: from}); ok && !seen[next] && objects[c.Caller] < maxObjects {
 				seen[next] = true
 				objects[c.Caller]++
 				work = append(work, next)
@@ -290,7 +290,7 @@ func (p *Program) runs(a report.Access, locked bool) []starting {
 // possibly held at its start, unless the goroutine waits for events in a loop:
 // the starter often waits for the end of such a goroutine, and holds the lock
 // for it.
-func (p *Program) starts(a report.Access, locked bool) []starting {
+func (p *Program) starts(a claim.Place, locked bool) []starting {
 	var out []starting
 	add := func(goroutine bool, frame []root) {
 		run := starting{fn: a.Func, goroutine: goroutine}
@@ -321,12 +321,12 @@ func (p *Program) starts(a report.Access, locked bool) []starting {
 // before returns the object in the frame of the caller of c that is object o of
 // the callee. It returns false if the caller cannot name the object, or if the
 // path is too long, as in a recursive structure.
-func before(c incoming, o report.Object) (report.Object, bool) {
+func before(c incoming, o claim.Object) (claim.Object, bool) {
 	if c.Same || o.Global != "" {
 		return o, true
 	}
 	if o.Param >= len(c.Args) || c.Args[o.Param] == nil {
-		return report.Object{}, false
+		return claim.Object{}, false
 	}
 	from := *c.Args[o.Param]
 	if o.Param == 0 {

@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"slices"
 	"testing"
 )
 
@@ -41,24 +42,21 @@ func f() {
 	ignores := ParseIgnores(fset, []*ast.File{file})
 
 	findings := []Finding{
-		{File: "/src/p/p.go", Line: 4, Rule: RuleGoroutineRace},   // suppressed by trailing directive
-		{File: "/src/p/p.go", Line: 4, Rule: RuleWriteUnderRLock}, // NOT suppressed (wrong rule)
-		{File: "/src/p/p.go", Line: 6, Rule: RuleUnlockedOutlier}, // suppressed (comma + space)
-		{File: "/src/p/p.go", Line: 6, Rule: RuleMixedAtomic},     // suppressed (comma + space)
-		{File: "/src/p/p.go", Line: 6, Rule: RuleGoroutineRace},   // NOT suppressed
-		{File: "/src/p/p.go", Line: 10, Rule: RuleSelfDeadlock},   // suppressed by "all" in multi-line group
-		{File: "/src/p/p.go", Line: 12, Rule: RuleGoroutineRace},  // NOT suppressed (prose comment)
-		{File: "/src/p/p.go", Line: 14, Rule: RuleGoroutineRace},  // NOT suppressed (unknown rule)
-		{File: "/src/p/p.go", Line: 16, Rule: RuleGoroutineRace},  // suppressed (tab separator)
-		{File: "/src/p/p.go", Line: 19, Rule: RuleGoroutineRace},  // NOT suppressed (blank line after directive)
-		{File: "/src/p/p.go", Line: 22, Rule: RuleGoroutineRace},  // suppressed (stacked directives)
+		{File: "/src/p/p.go", Line: 4, Rule: RuleGoroutineRace},    // suppressed by trailing directive
+		{File: "/src/p/p.go", Line: 4, Rule: RuleWriteUnderRLock},  // NOT suppressed (wrong rule)
+		{File: "/src/p/p.go", Line: 6, Rule: RuleUnlockedOutlier},  // suppressed (comma + space)
+		{File: "/src/p/p.go", Line: 6, Rule: RuleMixedAtomic},      // suppressed (comma + space)
+		{File: "/src/p/p.go", Line: 6, Rule: RuleGoroutineRace},    // NOT suppressed
+		{File: "/src/p/p.go", Line: 10, Rule: RuleSelfDeadlock},    // suppressed by "all" in multi-line group
+		{File: "/src/p/p.go", Line: 12, Rule: RuleGoroutineRace},   // NOT suppressed (prose comment)
+		{File: "/src/p/p.go", Line: 14, Rule: RuleGoroutineRace},   // NOT suppressed (unknown rule)
+		{File: "/src/p/p.go", Line: 16, Rule: RuleGoroutineRace},   // suppressed (tab separator)
+		{File: "/src/p/p.go", Line: 19, Rule: RuleGoroutineRace},   // NOT suppressed (blank line after directive)
+		{File: "/src/p/p.go", Line: 22, Rule: RuleGoroutineRace},   // suppressed (stacked directives)
 		{File: "/src/p/p.go", Line: 22, Rule: RuleWriteUnderRLock}, // suppressed (stacked directives)
 	}
 
-	kept, suppressed := ignores.Filter(findings)
-	if suppressed != 7 {
-		t.Fatalf("suppressed = %d, want 7", suppressed)
-	}
+	kept := slices.DeleteFunc(findings, func(f Finding) bool { return ignores.Matches(f.File, f.Line, f.Rule) })
 	if len(kept) != 5 {
 		t.Fatalf("len(kept) = %d, want 5", len(kept))
 	}

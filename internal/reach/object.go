@@ -8,8 +8,8 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
-	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // element is the step of a path from a map or a slice to one of its elements.
@@ -21,18 +21,18 @@ func hasElement(path string) bool { return strings.Contains(path, element) }
 
 // objectOf names the object that v points to. It fails if v does not come from
 // a parameter or a package variable, through fields and elements only.
-func objectOf(v ssa.Value, fn *ssa.Function) (report.Object, bool) {
+func objectOf(v ssa.Value, fn *ssa.Function) (claim.Object, bool) {
 	return resolve(v, fn, 0)
 }
 
-func resolve(v ssa.Value, fn *ssa.Function, depth int) (report.Object, bool) {
+func resolve(v ssa.Value, fn *ssa.Function, depth int) (claim.Object, bool) {
 	if key, ok := engine.ResolveLockKey(v, fn); ok {
-		return objectAt(key), true
+		return claim.ObjectAt(key), true
 	}
 	if depth > maxDepth {
-		return report.Object{}, false
+		return claim.Object{}, false
 	}
-	step := func(v ssa.Value, name string) (report.Object, bool) {
+	step := func(v ssa.Value, name string) (claim.Object, bool) {
 		o, ok := resolve(v, fn, depth+1)
 		o.Path = join(o.Path, name)
 		return o, ok
@@ -41,7 +41,7 @@ func resolve(v ssa.Value, fn *ssa.Function, depth int) (report.Object, bool) {
 	case *ssa.FieldAddr:
 		name, ok := fieldName(deref(x.X.Type()), x.Field)
 		if !ok {
-			return report.Object{}, false
+			return claim.Object{}, false
 		}
 		if cell, ok := x.X.(*ssa.Alloc); ok {
 			if val := copied(cell, x); val != nil {
@@ -53,7 +53,7 @@ func resolve(v ssa.Value, fn *ssa.Function, depth int) (report.Object, bool) {
 	case *ssa.Field:
 		name, ok := fieldName(x.X.Type(), x.Field)
 		if !ok {
-			return report.Object{}, false
+			return claim.Object{}, false
 		}
 		return step(x.X, name)
 	case *ssa.IndexAddr:
@@ -105,19 +105,19 @@ func resolve(v ssa.Value, fn *ssa.Function, depth int) (report.Object, bool) {
 	case *ssa.Slice:
 		return step(x.X, "")
 	}
-	return report.Object{}, false
+	return claim.Object{}, false
 }
 
 // resolveResult names the object that a function of the package returns, such as
 // the one that s.find(id) gets from a map of s. Each return must give this
 // object, or nil. An object that only one call gets has no name, because the
 // caller does not share it; see givesOnce.
-func resolveResult(call *ssa.Call, i int, fn *ssa.Function, depth int) (report.Object, bool) {
+func resolveResult(call *ssa.Call, i int, fn *ssa.Function, depth int) (claim.Object, bool) {
 	callee := call.Call.StaticCallee()
 	if callee == nil || callee.Pkg != fn.Pkg || callee.Parent() != nil || len(callee.Blocks) == 0 {
-		return report.Object{}, false
+		return claim.Object{}, false
 	}
-	var found report.Object
+	var found claim.Object
 	any := false
 	for _, b := range callee.Blocks {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
@@ -130,7 +130,7 @@ func resolveResult(call *ssa.Call, i int, fn *ssa.Function, depth int) (report.O
 		}
 		o, ok := resolve(v, callee, depth)
 		if !ok || any && o != found || givesOnce(v, ret, depth) {
-			return report.Object{}, false
+			return claim.Object{}, false
 		}
 		found, any = o, true
 	}

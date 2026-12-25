@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/lockset"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -179,8 +180,7 @@ func (p *protection) reportForeignMapUse(found []violation) {
 		fmt.Sprintf("map %s is %s after the release of %s; methods of its package change the same map with the lock held",
 			name, v.verb(), v.c), evidence)
 	f.Title = fmt.Sprintf("map %s is %s after %s was released", name, v.verb(), v.c)
-	f.Claim = p.claim(v.dataAccess)
-	p.findings = append(p.findings, f)
+	p.findings = append(p.findings, claim.Of(f, p.claim(v.dataAccess)))
 	p.traceAt(v.pos, "map-use-after-unlock: %s reported (cross-package)", name)
 }
 
@@ -210,7 +210,6 @@ func (p *protection) reportMapUse(found []violation) {
 		fmt.Sprintf("map %s is %s after the release of %s; %s changes the same map at %s:%d with the lock held",
 			name, v.verb(), v.c, engine.Frame(v.write.fi.Fn).Name(), filepath.Base(at.Filename), at.Line), evidence)
 	f.Title = fmt.Sprintf("map %s is %s after %s was released", name, v.verb(), v.c)
-	f.Claim = p.claim(v.dataAccess)
-	p.findings = append(p.findings, f)
+	p.findings = append(p.findings, claim.Of(f, p.claim(v.dataAccess)))
 	p.traceAt(v.pos, "map-use-after-unlock: %s reported", name)
 }

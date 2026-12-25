@@ -276,7 +276,7 @@ contain them.
 
 | Property | Meaning |
 | --- | --- |
-| `confidence` | `proven` or `likely` |
+| `confidence` | `proven`, `likely`, or `unsupported` |
 | `assumptions` | For a `likely` finding: what gotcha could not see in the code |
 | `consequence` | What the defect can do |
 | `exposure` | Which code of the package leads to the defect |
@@ -288,8 +288,14 @@ not tell you that such a run is frequent, or that the input of your program lead
 to it. A `likely` finding also depends on its assumptions. Read the assumptions
 first: if one of them is false for your program, the code is correct.
 
-To report only the `proven` findings, use `-confidence=proven`. The filter does
+To report only the `proven` findings, use `-confidence=proven`. This filter does
 not change a baseline that you write with `-write-baseline`.
+
+Some findings need evidence from the whole program. If the program does not give this
+evidence, the finding is `unsupported`, and gotcha does not report it. The `pretty` format shows
+the number of these findings. To report them also, use `-confidence=unsupported`. They are
+often in correct code, so `-fix` does not change them. A baseline that you write with this
+value also accepts them.
 
 **Consequence.** These are the values, the most severe first:
 
@@ -360,6 +366,8 @@ other goroutines use the data. Thus gotcha then needs only a run that makes the 
 access. It does not need to know the run that makes the atomic change. A default run does
 not report a plain write if all the atomic operations only read the data. It also does not
 report accesses in two packages or copies of the complete struct.
+
+A finding without support is `unsupported`. Use `-confidence=unsupported` to see it.
 
 gotcha uses support only for the rules `unlocked-access-outlier`, `protected-data`, and
 `mixed-atomic-access`.

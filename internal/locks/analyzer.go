@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/lockset"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -75,7 +76,7 @@ const minHolderFuncs = 2
 
 // Result is the output of the locks module for one package.
 type Result struct {
-	Findings []report.Finding
+	Findings []claim.Finding
 	Matrices []report.LockMatrixReport
 }
 

@@ -1,0 +1,131 @@
+// Package claim names accesses to memory in a form that all packages of a program
+// share, and states what a finding needs from the whole program.
+//
+// The analysis of one package has better names for memory: an engine.LockKey, an
+// engine.Location, or the SSA value itself. These have no meaning outside of the
+// analysis. An Access is data only, so a cache can keep it, and package reach can
+// compare the accesses of two packages.
+package claim
+
+import (
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// Object names an object in the frame of a function: a parameter or a package
+// variable, and the fields that lead from there to the object.
+type Object struct {
+	Param  int    `json:"p,omitempty"`
+	Global string `json:"g,omitempty"` // the package variable, or "" for a parameter
+	Path   string `json:"o,omitempty"`
+}
+
+// Place is an object as one function sees it.
+type Place struct {
+	Func   string `json:"f"` // see FuncID
+	Object Object `json:"at"`
+}
+
+// Access is one read or write of an object.
+type Access struct {
+	Place
+	Write bool `json:"w,omitempty"`
+	// Atomic is true for an atomic operation. The author of such a change expects
+	// that other goroutines use the data.
+	Atomic bool `json:"a,omitempty"`
+	// Locked is true if the function possibly holds a lock that the other accesses
+	// also hold. The lock of a caller does not count: package reach finds it.
+	Locked bool `json:"k,omitempty"`
+	// Guarded is true if other runs of the same function possibly cannot make the
+	// access at the same time.
+	Guarded bool `json:"b,omitempty"`
+	// Ordered is true if the function shows that a change possibly cannot come at
+	// the same time: it can wait before the access, for example.
+	Ordered bool `json:"r,omitempty"`
+}
+
+// FuncID names a function in the whole program: its full name, with the path of
+// the package. All instances of a generic function have one name.
+func FuncID(fn *ssa.Function) string {
+	if origin := fn.Origin(); origin != nil {
+		fn = origin
+	}
+	return fn.RelString(nil)
+}
+
+// ObjectAt returns the object that has the key.
+func ObjectAt(key engine.LockKey) Object {
+	if key.IsGlobal() {
+		return Object{Global: key.PkgPath + "." + key.Symbol, Path: key.FieldPath}
+	}
+	return Object{Param: key.ParamIdx, Path: key.FieldPath}
+}
+
+// PlaceAt returns the object that has the key in fn.
+func PlaceAt(fn *ssa.Function, key engine.LockKey) Place {
+	return Place{Func: FuncID(fn), Object: ObjectAt(key)}
+}
+
+// Evidence tells how well the whole program shows that two accesses can happen at
+// the same time. A larger value is better evidence.
+type Evidence int
+
+const (
+	None Evidence = iota
+	// Support: two separate runs of the program, such as a request and a goroutine,
+	// make the two accesses. A run is one execution of a handler or of a goroutine.
+	Support
+	// Proof: two such runs do this for the same object.
+	Proof
+)
+
+// Claim states that code uses an object while other code changes it.
+type Claim struct {
+	Use     Access   `json:"use"`
+	Changes []Access `json:"changes,omitempty"` // one of them is sufficient
+	// Writers names all the functions that change the data after its object is
+	// complete. Changes holds only the changes that agree on a lock.
+	Writers []string `json:"writers,omitempty"`
+	// Needs is the evidence without which the finding is not reported.
+	Needs Evidence `json:"needs,omitempty"`
+	// Private names a parameter of a function, without a path. The use happens
+	// before the object that the function gets there can reach another goroutine. If
+	// every call of the function in the program passes a new object there, the use
+	// cannot race, and the finding is wrong.
+	Private *Place `json:"private,omitempty"`
+}
+
+// NeedSupport returns the claim c for a finding that is reported only with
+// support, as for a rule with the selection report.IfSupported. A nil claim gives a
+// claim that nothing can support.
+func NeedSupport(c *Claim) *Claim {
+	if c == nil {
+		c = &Claim{}
+	}
+	c.Needs = max(c.Needs, Support)
+	return c
+}
+
+// Finding is a finding of one package, with the questions that only the whole
+// program can answer; see reach.Program.Settle.
+type Finding struct {
+	report.Finding
+	// Func is the FuncID of the declared function that has the defect, or "".
+	Func string `json:"func,omitempty"`
+	// Claim is what the program can prove. It can be nil.
+	Claim *Claim `json:"claim,omitempty"`
+	// Repeats is the FuncID of a function that the program must run many times for
+	// the defect, or "".
+	Repeats string `json:"repeats,omitempty"`
+}
+
+// Of returns the finding f with the claim c, which can be nil.
+func Of(f report.Finding, c *Claim) Finding { return Finding{Finding: f, Func: f.Func, Claim: c} }
+
+// Final reports whether the program cannot remove the finding because evidence is
+// missing.
+func (f *Finding) Final() bool {
+	return (f.Claim == nil || f.Claim.Needs == None) && f.Repeats == ""
+}

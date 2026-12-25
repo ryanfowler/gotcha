@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/lockset"
@@ -696,5 +697,5 @@ func (p *protection) emitShared(fn *ssa.Function, pos token.Pos, what, msg, titl
 	f := report.Emit(p.pass, report.RuleProtectedData, pos,
 		fmt.Sprintf("%s:%s", engine.Frame(fn).RelString(p.pass.Pkg), what), msg, evidence)
 	f.Title = title
-	p.findings = append(p.findings, f)
+	p.findings = append(p.findings, claim.Of(f, nil))
 }

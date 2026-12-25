@@ -14,6 +14,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/lockset"
@@ -69,7 +70,9 @@ func (c *checker) checkAtomics() {
 	}
 	c.checkAtomicGlobals()
 	if !c.cfg.enabled(report.RuleMixedAtomic) {
-		return // the other checks make no claims
+		// The other checks need the facts of the dependencies. A run has them only if
+		// the rule is enabled. The program cannot support a finding of these checks.
+		return
 	}
 	if len(atomics) > 0 {
 		c.checkAtomicStructDerefs(atomics)
@@ -81,25 +84,25 @@ func (c *checker) checkAtomics() {
 // mixedClaim states that the plain access p runs while other code does one of the
 // atomic writes that conflict with it. It returns nil if the code does not name the
 // object, or if there is no such write.
-func (c *checker) mixedClaim(p *lockset.Touch, atomics, plain []*lockset.Touch) *report.Claim {
+func (c *checker) mixedClaim(p *lockset.Touch, atomics, plain []*lockset.Touch) *claim.Claim {
 	if !p.BaseOK || p.Private {
 		return nil
 	}
-	claim := &report.Claim{Use: reach.Access(p.Fn, p.Base), Ordered: reach.WaitsBefore(p.At()), Atomic: true}
+	about := &claim.Claim{Use: claim.Access{Place: claim.PlaceAt(p.Fn, p.Base), Write: p.Kind == facts.AccessWrite, Ordered: reach.WaitsBefore(p.At())}}
 	for _, t := range slices.Concat(atomics, plain) {
 		if t.Kind == facts.AccessWrite && !t.Private {
-			claim.Writers = append(claim.Writers, reach.FuncID(t.Fn))
+			about.Writers = append(about.Writers, claim.FuncID(t.Fn))
 		}
 	}
 	for _, a := range atomics {
 		if a.Kind == facts.AccessWrite && a.BaseOK && !a.Private && c.conflictsWithAtomic(p, a) {
-			claim.Changes = append(claim.Changes, reach.Access(a.Fn, a.Base))
+			about.Changes = append(about.Changes, claim.Access{Place: claim.PlaceAt(a.Fn, a.Base), Write: true, Atomic: true})
 		}
 	}
-	if len(claim.Changes) == 0 {
+	if len(about.Changes) == 0 {
 		return nil
 	}
-	return claim
+	return about
 }
 
 // exportAtomicsOnly collects only exported struct-field atomic/plain touches
@@ -517,23 +520,23 @@ func (c *checker) checkAtomicGlobals() {
 }
 
 // globalClaim is like mixedClaim, for the package variable g.
-func (c *checker) globalClaim(g *ssa.Global, p globalAccess, atomics, plain []globalAccess) *report.Claim {
-	object := report.Object{Global: g.RelString(nil)}
-	claim := &report.Claim{Use: report.Access{Func: reach.FuncID(p.fn), Object: object}, Ordered: reach.WaitsBefore(p.instr), Atomic: true}
+func (c *checker) globalClaim(g *ssa.Global, p globalAccess, atomics, plain []globalAccess) *claim.Claim {
+	object := claim.Object{Global: g.RelString(nil)}
+	about := &claim.Claim{Use: claim.Access{Place: claim.Place{Func: claim.FuncID(p.fn), Object: object}, Write: p.write, Ordered: reach.WaitsBefore(p.instr)}}
 	for _, a := range slices.Concat(atomics, plain) {
 		if a.write {
-			claim.Writers = append(claim.Writers, reach.FuncID(a.fn))
+			about.Writers = append(about.Writers, claim.FuncID(a.fn))
 		}
 	}
 	for _, a := range atomics {
 		if a.write && !(p.mayLock && a.mayLock) {
-			claim.Changes = append(claim.Changes, report.Access{Func: reach.FuncID(a.fn), Object: object})
+			about.Changes = append(about.Changes, claim.Access{Place: claim.Place{Func: claim.FuncID(a.fn), Object: object}, Write: true, Atomic: true})
 		}
 	}
-	if len(claim.Changes) == 0 {
+	if len(about.Changes) == 0 {
 		return nil
 	}
-	return claim
+	return about
 }
 
 // checkAtomicStructDerefs reports plain whole-struct loads and stores (*p,
@@ -1066,7 +1069,7 @@ func (c *checker) callArgEscapes(call *ssa.Call, argIdx int, cache map[paramEsca
 }
 
 // reportMixed reports the plain access p and the atomic access a.
-func (c *checker) reportMixed(p, a *lockset.Touch, claim *report.Claim) {
+func (c *checker) reportMixed(p, a *lockset.Touch, about *claim.Claim) {
 	verb := func(t *lockset.Touch) string {
 		if t.Kind == facts.AccessWrite {
 			return "written"
@@ -1091,7 +1094,7 @@ func (c *checker) reportMixed(p, a *lockset.Touch, claim *report.Claim) {
 		[]report.Evidence{
 			{Pos: a.Pos, Label: fmt.Sprintf("%s %s atomically", a.Field, verb(a)), Kind: report.StepConflict},
 			{Pos: p.Pos, Label: fmt.Sprintf("%s %s without sync/atomic", p.Field, verb(p)), Kind: report.StepConflict},
-		}, fixes, claim)
+		}, fixes, about)
 }
 
 func isAggregate(t types.Type) bool {

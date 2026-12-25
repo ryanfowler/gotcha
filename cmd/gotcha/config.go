@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 const defaultConfigName = ".gotcha.json"
@@ -17,6 +19,9 @@ const defaultConfigName = ".gotcha.json"
 // formats lists the values of the -format flag and of the format field
 // in the config file.
 var formats = []string{"auto", "pretty", "text", "json", "sarif"}
+
+// confidences are the values of the flag -confidence, the smallest first.
+var confidences = []string{report.ConfidenceUnsupported, report.ConfidenceLikely, report.ConfidenceProven}
 
 // fileConfig is the JSON schema of .gotcha.json.
 type fileConfig struct {

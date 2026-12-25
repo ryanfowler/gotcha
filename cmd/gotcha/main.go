@@ -113,7 +113,7 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	uiData := fs.String("export-ui-data", "", "write the findings and the lock matrices to this JSON file")
 	changedFilesFlag := fs.String("changed-files", "", "comma-separated file paths; report only findings in these files")
 	diffBase := fs.String("diff-base", "", "git revision; report only findings in files changed relative to this revision")
-	confidence := fs.String("confidence", report.ConfidenceLikely, "smallest confidence of the reported findings: likely or proven; proven omits the findings that depend on an assumption")
+	confidence := fs.String("confidence", report.ConfidenceLikely, "smallest confidence of the reported findings: unsupported, likely, or proven; proven omits the findings that depend on an assumption, and unsupported adds those for which the program gives no evidence")
 	fix := fs.Bool("fix", false, "apply suggested fixes to source files")
 	serveMode := fs.Bool("serve", false, "start the web UI server to browse findings and lock matrices in a browser")
 	port := fs.Int("port", ui.DefaultPort, "port on 127.0.0.1 for -serve; if the port is in use, gotcha takes a free one")
@@ -163,9 +163,10 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if !slices.Contains(formats, *format) {
 		return fail(fmt.Errorf("unknown format %q; use one of %s", *format, strings.Join(formats, ", ")))
 	}
-	if *confidence != report.ConfidenceLikely && *confidence != report.ConfidenceProven {
-		return fail(fmt.Errorf("unknown confidence %q; use %s or %s", *confidence, report.ConfidenceLikely, report.ConfidenceProven))
+	if !slices.Contains(confidences, *confidence) {
+		return fail(fmt.Errorf("unknown confidence %q; use one of %s", *confidence, strings.Join(confidences, ", ")))
 	}
+	opts.unsupported = *confidence == report.ConfidenceUnsupported
 	// A person reads a terminal. A program reads a pipe or a file.
 	toTerminal := *out == "" && tty.IsTerminal(stdout)
 	if *format == "auto" {
@@ -213,10 +214,11 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	colorOn := opts.color == tty.ColorAlways || toTerminal && bool(tty.Colors(opts.color, stdout))
 	pretty := report.PrettyOptions{
 		// A file gets colors only if the user demands them.
-		Color:      colorOn,
-		Hyperlinks: toTerminal && colorOn,
-		Packages:   all.Packages,
-		Elapsed:    time.Since(start),
+		Color:       colorOn,
+		Hyperlinks:  toTerminal && colorOn,
+		Packages:    all.Packages,
+		Elapsed:     time.Since(start),
+		Unsupported: all.Unsupported,
 	}
 	findings := all.Findings
 	if baseline != nil {

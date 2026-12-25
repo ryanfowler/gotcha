@@ -74,77 +74,9 @@ type Finding struct {
 	// made the finding. Only code in the same run can use it.
 	Pos token.Pos `json:"-"`
 
-	// Func is the full name of the declared function that has the defect.
-	// The output does not show it.
-	Func string `json:"func,omitempty"`
-	// Claim is what the code of other packages can prove. It is nil after
-	// the analysis of the whole program, and the output does not show it.
-	Claim *Claim `json:"claim,omitempty"`
-	// Repeats is the full name of a function that the program must run many times for
-	// the defect. The finding is dropped if the whole program does not show this. The
-	// output does not show it.
-	Repeats string `json:"repeats,omitempty"`
-}
-
-// Claim states that code uses an object while other code changes it.
-type Claim struct {
-	Use     Access   `json:"use"`
-	Changes []Access `json:"changes"` // one of them is sufficient
-	// Writers names all the functions that change the data after its object is
-	// complete. Changes holds only the changes that agree on a lock.
-	Writers []string `json:"writers,omitempty"`
-	// Ordered is true if the function of Use shows that a change possibly cannot
-	// come at the same time: the function can wait before the use, for example.
-	Ordered bool `json:"ordered,omitempty"`
-	// Atomic is true if the changes are atomic operations. The author of such a
-	// change expects that other goroutines use the data.
-	Atomic bool `json:"atomic,omitempty"`
-	// Needs tells to drop the finding if the whole program does not give this
-	// evidence for the claim.
-	Needs Need `json:"needs,omitempty"`
-	// Private names a parameter of a function, as Func and Object.Param. The
-	// use happens before the object that the function gets there can reach
-	// another goroutine. If every call of the function in the program passes a
-	// new object there, the use cannot race, and the finding is dropped.
-	Private *Access `json:"private,omitempty"`
-}
-
-// NeedSupport marks a claim that its finding depends on, as for a rule with the
-// selection IfSupported. It returns false if there is no claim: nothing can then
-// support the finding.
-func (c *Claim) NeedSupport() bool {
-	if c == nil {
-		return false
-	}
-	c.Needs = max(c.Needs, NeedsSupport)
-	return true
-}
-
-// Need is the evidence that a claim needs from the whole program.
-type Need int
-
-const (
-	NeedsNothing Need = iota
-	// NeedsSupport: two separate runs of the program, such as a request and a
-	// goroutine, make the use and one of the changes.
-	NeedsSupport
-	// NeedsProof: two such runs do this for the same object.
-	NeedsProof
-)
-
-// Access is a use of an object by a function. The function has its full name,
-// with the path of the package.
-type Access struct {
-	Func   string `json:"func"`
-	Object Object `json:"object"`
-}
-
-// Object names an object in the frame of a function: a parameter or a package
-// variable, and the fields that lead from there to the object.
-type Object struct {
-	Param  int    `json:"p,omitempty"`
-	Global string `json:"g,omitempty"` // the package variable, or "" for a parameter
-	Path   string `json:"f,omitempty"`
+	// Func is the full name of the declared function that has the defect, or
+	// "". Only code in the same run can use it.
+	Func string `json:"-"`
 }
 
 // Evidence is one step of an evidence chain before position resolution.

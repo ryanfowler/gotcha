@@ -18,6 +18,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -41,7 +42,7 @@ func (c Config) enabled(rule string) bool {
 
 // Result is the output of the leaks module for one package.
 type Result struct {
-	Findings []report.Finding
+	Findings []claim.Finding
 }
 
 // Analyzer is the leaks module with the default configuration.
@@ -226,7 +227,7 @@ type checker struct {
 	changedFlags  map[*ssa.Call]bool        // see changesFlag
 	fullNames     map[*types.Func]string    // see fullName
 	namedCalls    []namedCall               // see eachNamedCall
-	findings      []report.Finding
+	findings      []claim.Finding
 }
 
 func newChecker(pass *analysis.Pass, cfg Config) *checker {
@@ -259,12 +260,12 @@ func (c *checker) traceAt(pos token.Pos, format string, args ...any) {
 	c.cfg.Trace(c.pass.Fset.Position(pos), fmt.Sprintf(format, args...))
 }
 
-func (c *checker) emit(fn *ssa.Function, rule string, pos token.Pos, symbol, title, msg string, evidence []report.Evidence) *report.Finding {
+func (c *checker) emit(fn *ssa.Function, rule string, pos token.Pos, symbol, title, msg string, evidence []report.Evidence) *claim.Finding {
 	return c.emitIn(engine.Frame(fn).RelString(c.pass.Pkg), rule, pos, symbol, title, msg, evidence)
 }
 
 // emitIn is like emit, for a finding that is in the declaration with the name owner.
-func (c *checker) emitIn(owner, rule string, pos token.Pos, symbol, title, msg string, evidence []report.Evidence) *report.Finding {
+func (c *checker) emitIn(owner, rule string, pos token.Pos, symbol, title, msg string, evidence []report.Evidence) *claim.Finding {
 	if !c.cfg.enabled(rule) || !pos.IsValid() || c.skip(pos) || c.reported[pos] {
 		return nil
 	}
@@ -272,7 +273,7 @@ func (c *checker) emitIn(owner, rule string, pos token.Pos, symbol, title, msg s
 	f := report.Emit(c.pass, rule, pos, symbol, msg, evidence)
 	f.Title = title
 	f.Struct = owner
-	c.findings = append(c.findings, f)
+	c.findings = append(c.findings, claim.Of(f, nil))
 	return &c.findings[len(c.findings)-1]
 }
 

@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/lockset"
@@ -98,7 +99,7 @@ func (r *runner) reportLostEntry(fi *lockset.FuncInfo, lookup, store mapUse, loo
 			{Pos: change.Pos(), Label: label},
 		})
 	f.Title = fmt.Sprintf("a new entry of %s can replace the entry of another goroutine", name)
-	r.findings = append(r.findings, f)
+	r.findings = append(r.findings, claim.Of(f, nil))
 	return true
 }
 

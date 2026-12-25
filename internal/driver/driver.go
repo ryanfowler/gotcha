@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/reach"
 	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/suite"
@@ -26,6 +27,9 @@ type Options struct {
 	Jobs int
 	// CacheDir is the directory of the cache. If it is empty, there is no cache.
 	CacheDir string
+	// Unsupported adds the findings with report.ConfidenceUnsupported to the report.
+	// Without it, the report has only their number.
+	Unsupported bool
 	// Progress gets the progress of the run. It can be nil.
 	Progress Progress
 }
@@ -74,7 +78,7 @@ func Run(s *suite.Suite, patterns []string, o Options) (rep *report.Report, brok
 
 	skipped := l.bad
 	var typeErrors []string
-	var findings []report.Finding
+	var findings []claim.Finding
 	var matrices []report.LockMatrixReport
 	var summaries []*reach.Summary
 	analyzed := 0
@@ -111,11 +115,18 @@ func Run(s *suite.Suite, patterns []string, o Options) (rep *report.Report, brok
 			return nil, broken, nil
 		}
 	}
-	findings = s.Finish(findings, summaries)
+	settled := s.Finish(findings, summaries)
+	unsupported := 0
+	if !o.Unsupported {
+		all := len(settled)
+		settled = slices.DeleteFunc(settled, func(f report.Finding) bool { return f.Confidence == report.ConfidenceUnsupported })
+		unsupported = all - len(settled)
+	}
 	slices.SortFunc(matrices, func(a, b report.LockMatrixReport) int {
 		return cmp.Or(cmp.Compare(a.Package, b.Package), cmp.Compare(a.Struct, b.Struct))
 	})
-	rep = report.NewReport(report.Prepare(findings), matrices, sourceRoot(l.all))
+	rep = report.NewReport(report.Prepare(settled), matrices, sourceRoot(l.all))
+	rep.Unsupported = unsupported
 	rep.Packages = analyzed
 	return rep, broken, nil
 }
