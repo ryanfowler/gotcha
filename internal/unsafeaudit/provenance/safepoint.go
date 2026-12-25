@@ -554,19 +554,8 @@ func (a *pkgAnalysis) isHeaderView(field *ssa.FieldAddr) bool {
 
 // callTaint returns the taint of result idx of a call.
 func (a *pkgAnalysis) callTaint(call *ssa.Call, idx int) (taint, bool) {
-	if sc := call.Common().StaticCallee(); sc != nil {
-		if isReflectAddr(sc) {
-			return taint{source: FromReflect, origin: call.Pos(), name: sc.Name()}, true
-		}
-		callee := a.prog.SoleCallee(call)
-		if callee == nil || !slices.Contains(a.summary(callee).DerivedResults, idx) {
-			return taint{}, false
-		}
-		name := CalleeName(call)
-		return taint{
-			source: FromCall, origin: call.Pos(), name: name,
-			hit: hit{pos: call.Pos(), label: "returned by " + name},
-		}, true
+	if sc := call.Common().StaticCallee(); sc != nil && isReflectAddrObj(sc.Object()) {
+		return taint{source: FromReflect, origin: call.Pos(), name: sc.Name()}, true
 	}
 	if !a.anyDerivedResult {
 		return taint{}, false
