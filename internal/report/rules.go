@@ -1861,7 +1861,7 @@ var Rules = []RuleInfo{
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
 		Summary:     "a client can change this SQL statement, because it contains a text of the request",
-		Finds:       "A text of a request that becomes a part of an SQL statement, as in `db.First(&user, c.Param(\"id\"))` or `db.Query(\"SELECT * FROM users WHERE name = '\" + r.FormValue(\"name\") + \"'\")`. gorm uses a condition that is not a number as SQL, so the path `/users/1 OR 1=1` finds each user. The rule also knows the fields of a struct that a request fills, as in `c.ShouldBindJSON(&body)`. Use `db.First(&user, \"id = ?\", id)`",
+		Finds:       "A text of a request that becomes a part of an SQL statement, as in `db.First(&user, c.Param(\"id\"))` or `db.Query(\"SELECT * FROM users WHERE name = '\" + r.FormValue(\"name\") + \"'\")`. gorm uses a condition that is not a number as SQL, so the path `/users/1 OR 1=1` finds each user. The rule also knows the fields of a struct that a request fills, as in `c.ShouldBindJSON(&body)`, and the functions that put a parameter into a statement, as in `store.Find(c.Param(\"id\"))`. Use `db.First(&user, \"id = ?\", id)`",
 		Cause:       "The database reads the text as a part of the statement. gorm also uses the first condition of First, Find, Take, and Delete as SQL, if it is a text and not a number. A client can then read, change, or delete each row.",
 		Fix:         "Give the text to the database as a parameter, as in `db.First(&user, \"id = ?\", id)`, or convert it to a number first.",
 		Consequence: ConsequenceVulnerability,

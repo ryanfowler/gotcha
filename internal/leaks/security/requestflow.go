@@ -40,11 +40,18 @@ type requestFlow struct {
 	builds inspect.FuncSet
 	// uses reports whether a call only uses the text, and does not examine it.
 	uses func(call *ssa.Call, name string) bool
+	// parameter, if it is not nil, is the only source: the flow follows this parameter of a function, and not a request.
+	parameter *ssa.Parameter
 }
 
 // source returns the value that is the text of a request, if v contains this text without a change that makes it safe.
 // The value is a call, or a field that requestFieldOf knows.
 func (f requestFlow) source(v ssa.Value, depth int) ssa.Value {
+	return f.sourceSeen(v, depth, make(map[*ssa.Phi]bool))
+}
+
+// sourceSeen is source. seen has the values with more than one origin that the search already followed.
+func (f requestFlow) sourceSeen(v ssa.Value, depth int, seen map[*ssa.Phi]bool) ssa.Value {
 	if depth == inspect.MaxTextSteps {
 		return nil
 	}
@@ -60,10 +67,20 @@ func (f requestFlow) source(v ssa.Value, depth int) ssa.Value {
 		if x.Op != token.ADD {
 			return nil
 		}
-		if source := f.source(x.X, depth+1); source != nil {
+		if source := f.sourceSeen(x.X, depth+1, seen); source != nil {
 			return source
 		}
-		return f.source(x.Y, depth+1)
+		return f.sourceSeen(x.Y, depth+1, seen)
+	case *ssa.Phi:
+		if seen[x] {
+			return nil
+		}
+		seen[x] = true
+		for _, edge := range x.Edges {
+			if source := f.sourceSeen(edge, depth+1, seen); source != nil {
+				return source
+			}
+		}
 	case *ssa.Call:
 		callee := inspect.CalleeOf(&x.Call)
 		if callee == nil {
@@ -75,7 +92,7 @@ func (f requestFlow) source(v ssa.Value, depth int) ssa.Value {
 				args = args[:1] // the other arguments are not a part of the result
 			}
 			for _, arg := range args {
-				if source := f.source(arg, depth+1); source != nil {
+				if source := f.sourceSeen(arg, depth+1, seen); source != nil {
 					return source
 				}
 			}
@@ -86,6 +103,12 @@ func (f requestFlow) source(v ssa.Value, depth int) ssa.Value {
 
 // given returns the value that is the text of a request, if v is this text without other parts.
 func (f requestFlow) given(v ssa.Value) ssa.Value {
+	if f.parameter != nil {
+		if v == ssa.Value(f.parameter) {
+			return v
+		}
+		return nil
+	}
 	if pair, ok := v.(*ssa.Extract); ok { // the text and whether the request has it
 		v = pair.Tuple
 	}
@@ -101,6 +124,9 @@ func (f requestFlow) given(v ssa.Value) ssa.Value {
 // examines reports whether the code possibly examines the text of source, or of a different call that gives the same
 // text, as in strconv.Atoi(c.Param("id")).
 func (f requestFlow) examines(source ssa.Value) bool {
+	if source == ssa.Value(f.parameter) {
+		return f.examinesText(source, 0)
+	}
 	if field, ok := requestFieldOf(source); ok {
 		return f.examinesField(field)
 	}
@@ -144,6 +170,8 @@ func (f requestFlow) examinesText(text ssa.Value, depth int) bool {
 		case *ssa.Extract:
 			return x.Index == 0 && f.examinesText(x, depth+1)
 		case *ssa.Convert:
+			return f.examinesText(x, depth+1)
+		case *ssa.Phi:
 			return f.examinesText(x, depth+1)
 		case *ssa.ChangeType:
 			return x.Type().String() != "html/template.HTML" // code does not examine a text with this type

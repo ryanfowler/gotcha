@@ -89,7 +89,11 @@ func (c *Checker) Skip(pos token.Pos) bool {
 
 // At formats a position for a message, as "store.go:42".
 func (c *Checker) At(pos token.Pos) string {
-	p := c.Pass.Fset.Position(pos)
+	return ShortPosition(c.Pass.Fset.Position(pos))
+}
+
+// ShortPosition formats a position as "store.go:42".
+func ShortPosition(p token.Position) string {
 	return fmt.Sprintf("%s:%d", filepath.Base(p.Filename), p.Line)
 }
 

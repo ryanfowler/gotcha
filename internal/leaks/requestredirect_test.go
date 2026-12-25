@@ -32,6 +32,11 @@ func Good(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, strings.TrimSpace("/users/"+r.FormValue("id")), http.StatusFound)
 	http.Redirect(w, r, strings.TrimSpace("https://example.com/"+r.FormValue("path")), http.StatusFound)
 	http.Redirect(w, r, safe(r.FormValue("next2")), http.StatusFound)
+	target := "/home"
+	if r.FormValue("page") != "" {
+		target = "/pages/" + r.FormValue("next4")
+	}
+	http.Redirect(w, r, target, http.StatusFound)
 	next := r.FormValue("next3")
 	if !strings.HasPrefix(next, "/") {
 		next = "/"
