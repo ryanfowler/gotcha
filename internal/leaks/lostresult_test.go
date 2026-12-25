@@ -4,16 +4,12 @@ import (
 	"strings"
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 func TestLostResult(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleLostResult, map[string]string{
 		"github.com/rs/zerolog/zerolog.go": `package zerolog
 
 type Event struct{}
@@ -233,24 +229,14 @@ type box struct{ list []int }
 
 func (b *box) GoodField(n int) { b.list = append(b.list, n) }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleLostResult: true}}), "p")
+	}, "p")
 }
 
 // TestLostResultManyBranches checks that the time of the analysis does not double with each branch.
 func TestLostResultManyBranches(t *testing.T) {
 	t.Parallel()
 	branches := strings.Repeat("\tif next() {\n\t\tlist = append(list, 1)\n\t}\n", 60)
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleLostResult, map[string]string{
 		"p/p.go": "package p\n\nfunc Good(next func() bool) {\n\tvar list []int\n" + branches + "}\n",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleLostResult: true}}), "p")
+	}, "p")
 }

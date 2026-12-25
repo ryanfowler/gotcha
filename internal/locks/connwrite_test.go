@@ -3,15 +3,11 @@ package locks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 func TestConnWrite(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleConnWrite, map[string]string{
 		"github.com/gorilla/websocket/conn.go": `package websocket
 
 type Conn struct{ n int }
@@ -187,12 +183,5 @@ func (s *stream) event(text string) {
 func (s *stream) Heartbeat() {
 	fmt.Fprint(s.w, ":\n\n") // want "stream.w is written without stream.mu"
 }
-`})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	cfg := locks.DefaultConfig()
-	cfg.Rules = map[string]bool{report.RuleConnWrite: true}
-	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+`}, "p")
 }

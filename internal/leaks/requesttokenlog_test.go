@@ -3,17 +3,13 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // TestRequestTokenInLog checks the messages with the header Authorization of a request.
 func TestRequestTokenInLog(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleRequestTokenInLog, map[string]string{
 		"github.com/gin-gonic/gin/gin.go": `package gin
 
 import "net/http"
@@ -132,10 +128,5 @@ func Handle(w http.ResponseWriter, r *http.Request) {
 	log.Println(r.Header, r.Header.Get("Accept"))
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleRequestTokenInLog: true}}), "p", "open")
+	}, "p", "open")
 }

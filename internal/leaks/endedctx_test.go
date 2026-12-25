@@ -3,16 +3,12 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 func TestEndedContext(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleEndedContext, map[string]string{
 		"golang.org/x/sync/errgroup/errgroup.go": `package errgroup
 
 import "context"
@@ -388,12 +384,5 @@ func cancelBeforeWithCancel(parent context.Context, st store) {
 		_ = st.Save(ctx, 1)
 	}
 }
-`})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	cfg := leaks.Config{}
-	cfg.Rules = map[string]bool{report.RuleEndedContext: true}
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(cfg), "p")
+`}, "p")
 }

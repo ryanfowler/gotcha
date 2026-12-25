@@ -3,17 +3,13 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // TestConstantLoginPassword checks the logins with a password in the source code.
 func TestConstantLoginPassword(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleConstantPassword, map[string]string{
 		"p/p.go": `package p
 
 import (
@@ -131,10 +127,5 @@ func Login(username, password string) bool {
 	return username == "admin" && password == "secret" // want "the login compares the password with a constant"
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleConstantPassword: true}}), "p", "example.com/login-demo", "example.com/shop")
+	}, "p", "example.com/login-demo", "example.com/shop")
 }

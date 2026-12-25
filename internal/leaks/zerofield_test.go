@@ -3,16 +3,12 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 func TestIgnoredZeroField(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleZeroField, map[string]string{
 		"gorm.io/gorm/gorm.go": `package gorm
 
 type DB struct{ Error error }
@@ -137,11 +133,5 @@ func Good(db *gorm.DB, user *User, id int, active bool, input User) {
 
 func withActive(db *gorm.DB) *gorm.DB { return db.Select("active") }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleZeroField: true}})
-	analyzertest.Run(t, dir, a, "p")
+	}, "p")
 }

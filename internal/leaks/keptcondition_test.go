@@ -3,17 +3,13 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // TestKeptCondition checks the queries of gorm that share a query with conditions.
 func TestKeptCondition(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleKeptCondition, map[string]string{
 		"gorm.io/gorm/gorm.go": `package gorm
 
 type DB struct{ Error error }
@@ -105,10 +101,5 @@ func GoodChoice(db *gorm.DB, open bool) (n int64) {
 	return n
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleKeptCondition: true}}), "p")
+	}, "p")
 }

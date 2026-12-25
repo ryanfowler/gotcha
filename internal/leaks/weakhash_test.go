@@ -3,10 +3,6 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -99,7 +95,7 @@ func Good(user *User, request *Request, password string) {
 
 func TestWeakPasswordHashGorm(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleWeakPasswordHash, map[string]string{
 		"gorm.io/gorm/gorm.go": `package gorm
 
 type DB struct{}
@@ -117,11 +113,5 @@ func BadSpaceless(db *gorm.DB, password string) {
 	db.Where("password=?", Md5Hex(password)) // want "the query compares a password with the result of p.Md5Hex"
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleWeakPasswordHash: true}})
-	analyzertest.Run(t, dir, a, "p")
+	}, "p")
 }

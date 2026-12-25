@@ -3,16 +3,13 @@ package races_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/races"
 )
 
 // TestOnceOfAnotherPackage has a method that uses a sync.Once to set a field, and
 // a caller in another package.
 func TestOnceOfAnotherPackage(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runConfig(t, map[string]string{
 		"requester/a.go": `package requester
 
 import "sync"
@@ -63,10 +60,5 @@ func BadSometimes(ready bool) {
 	w.Run() // want "w.stop is written here"
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, diagOnly(races.NewAnalyzer(races.Config{})), "requester", "caller")
+	}, races.Config{}, "requester", "caller")
 }

@@ -3,15 +3,13 @@ package locks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 func TestDeadlocks(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"p/p.go": `package p
 
 import (
@@ -725,10 +723,6 @@ func (p *FlipOrder) FlipSafe() {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{
 		report.RuleSelfDeadlock: true,
@@ -738,7 +732,7 @@ func (p *FlipOrder) FlipSafe() {
 }
 
 func TestUnlocks(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"dep/dep.go": `package dep
 
 import "sync"
@@ -1245,10 +1239,6 @@ func (s *S) UnreachableMismatched() {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{
 		report.RuleMismatchedUnlock: true,
@@ -1258,7 +1248,7 @@ func (s *S) UnreachableMismatched() {
 }
 
 func TestMissingUnlock(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleMissingUnlock, map[string]string{
 		"p/p.go": `package p
 
 import (
@@ -1758,20 +1748,11 @@ func (p *NilCheckedPtrMu) LeakAfterNilCheck() bool {
 	return true
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	cfg := locks.DefaultConfig()
-	cfg.Rules = map[string]bool{
-		report.RuleMissingUnlock: true,
-	}
-	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	}, "p")
 }
 
 func TestCondWaitUnlocked(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleCondWaitUnlocked, map[string]string{
 		"p/p.go": `package p
 
 import (
@@ -2094,20 +2075,11 @@ func (r *R) WaitReassignedCondLSafe() {
 	}()
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	cfg := locks.DefaultConfig()
-	cfg.Rules = map[string]bool{
-		report.RuleCondWaitUnlocked: true,
-	}
-	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p", "p2", "p3")
+	}, "p", "p2", "p3")
 }
 
 func TestSyncOnceSelfDeadlock(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleSelfDeadlock, map[string]string{
 		"p/p.go": `package p
 
 import "sync"
@@ -2202,21 +2174,12 @@ func DifferentInstanceSafe(a, b *S) {
 	})
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	cfg := locks.DefaultConfig()
-	cfg.Rules = map[string]bool{
-		report.RuleSelfDeadlock: true,
-	}
-	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	}, "p")
 }
 
 func TestCondWaitUnrelatedCondLStore(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleCondWaitUnlocked, map[string]string{
 		"p/p.go": `package p
 
 import "sync"
@@ -2290,21 +2253,12 @@ func (q *Queue) GoodWait() {
 	q.cond.Wait()
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	cfg := locks.DefaultConfig()
-	cfg.Rules = map[string]bool{
-		report.RuleCondWaitUnlocked: true,
-	}
-	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	}, "p")
 }
 
 func TestDeferredLockAcrossBranch(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleSelfDeadlock, map[string]string{
 		"p/p.go": `package p
 
 import "sync"
@@ -2333,14 +2287,5 @@ func (s *S) GoodUnlockThenDeferLock(flag bool) {
 	defer s.mu.Lock()
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	cfg := locks.DefaultConfig()
-	cfg.Rules = map[string]bool{
-		report.RuleSelfDeadlock: true,
-	}
-	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	}, "p")
 }

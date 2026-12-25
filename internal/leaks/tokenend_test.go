@@ -3,10 +3,6 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -61,7 +57,7 @@ func (t *Token) SignedString(key any) (string, error) { return "", nil }
 
 func TestTokenWithoutEnd(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleTokenWithoutEnd, map[string]string{
 		"github.com/golang-jwt/jwt/v5/jwt.go": fakeJWT,
 		"p/p.go": `package p
 
@@ -227,17 +223,12 @@ func check(token *jwt.Token) bool {
 	return err == nil && exp != nil
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleTokenWithoutEnd: true}}), "p", "q", "r", "s", "t", "u")
+	}, "p", "q", "r", "s", "t", "u")
 }
 
 func TestTokenWithoutEndInStruct(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleTokenWithoutEnd, map[string]string{
 		"github.com/golang-jwt/jwt/v5/jwt.go": fakeJWT,
 		"p/p.go": `package p
 
@@ -397,17 +388,12 @@ func Login(id int) (string, error) {
 
 func check(claims *Claims, now int64) bool { return claims.VerifyExpiresAt(now, true) }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleTokenWithoutEnd: true}}), "p", "q", "r")
+	}, "p", "q", "r")
 }
 
 // TestTokenWithoutEndSetLater examines tokens that get their claims after jwt.New.
 func TestTokenWithoutEndSetLater(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleTokenWithoutEnd, map[string]string{
 		"github.com/golang-jwt/jwt/v5/jwt.go": fakeJWT,
 		"p/p.go": `package p
 
@@ -546,10 +532,5 @@ func main() {
 
 func GoodEmpty() (string, error) { return jwt.New(jwt.SigningMethodHS256).SignedString(key) }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleTokenWithoutEnd: true}}), "p")
+	}, "p")
 }

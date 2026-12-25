@@ -3,17 +3,13 @@ package races_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // TestLoopElement tests a loop that gives each goroutine the address of an element of a
 // slice. Each iteration writes another element.
 func TestLoopElement(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"p/p.go": `package p
+	runFiles(t, report.RuleGoroutineRace, map[string]string{"p/p.go": `package p
 
 import "sync"
 
@@ -139,11 +135,5 @@ func Same(ids []string) []view {
 	wg.Wait()
 	return views
 }
-`})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+`}, "p")
 }

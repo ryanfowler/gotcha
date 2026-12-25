@@ -4,9 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -16,7 +13,7 @@ import (
 // request alone vs cancellation with a completed join.
 func TestWorkerLifecycle(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleGoroutineRace, map[string]string{
 		"worker/worker.go": `package worker
 
 import (
@@ -86,20 +83,13 @@ func SafeCancelWithJoin() {
 	w.data = 2
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-
-	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "worker")
+	}, "worker")
 }
 
 // TestWaitBeforeInnerStart checks a goroutine that waits, and then starts another
 // goroutine that makes the access.
 func TestWaitBeforeInnerStart(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleGoroutineRace, map[string]string{
 		"p/p.go": `package p
 
 type prover struct {
@@ -202,18 +192,12 @@ func Starter() {
 	close(ready)
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	}, "p")
 }
 
 func TestRestartAndExclusiveDefer(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runConfig(t, map[string]string{
 		"restart/a.go": `package restart
 
 import "time"
@@ -348,14 +332,7 @@ func Bad(ok bool) int {
 	return 0
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-
-	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true, report.RuleCloseRace: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "restart", "nogate", "exclusive")
+	}, races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true, report.RuleCloseRace: true}}, "restart", "nogate", "exclusive")
 }
 
 // TestSetBeforeStart checks a function that sets a pointer before it starts a
@@ -397,7 +374,7 @@ func Serve` + typ + `(in []int) { (&` + typ + `{}).serve(in) }
 		return strings.Replace(s, "t.id = len(names)", "t.id = len(names) // want \"t.id is written\"", 1)
 	}
 	guard := "if t.conn != nil {\n\t\t\t\treturn\n\t\t\t}"
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleGoroutineRace, map[string]string{
 		"p/p.go": "package p\n\nvar names []string\n" +
 			src("once", guard, "") +
 			bad(src("again", "", "")) +
@@ -407,13 +384,7 @@ func Serve` + typ + `(in []int) { (&` + typ + `{}).serve(in) }
 			bad(src("address", guard, "")) + "var kept **int\nfunc (t *address) keep() { kept = &t.conn }\n" +
 			bad(src("whole", guard, "")) + "func (t *whole) clear() { *t = whole{} }\n" +
 			src("dialed", guard, "") + "func (t *dialed) dial() {\n\tconn, err := dial()\n\tif err != nil {\n\t\treturn\n\t}\n\tif t.id > 1 {\n\t\tconn = wrap(conn)\n\t}\n\tt.conn = conn\n\tstop = func() { println(conn) }\n}\nvar stop func()\nfunc wrap(n *int) *int { m := *n; return &m }\nfunc dial() (*int, error) { return new(int), nil }\n",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	}, "p")
 }
 
 // TestRunsOnce checks a flag that permits only one start of a goroutine.
@@ -450,7 +421,7 @@ func Call` + name + `() { ` + name + `Serve(&` + name + `{}, &` + name + `Flag{}
 	}
 	field := "if !f.started {\n\t\t\tf.started = true"
 	global := func(name string) string { return "if " + name + " == false {\n\t\t\t" + name + " = true" }
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleGoroutineRace, map[string]string{
 		"p/p.go": "package p\n\nvar names []string\n" +
 			src("field", "", field, "") +
 			src("global", "var isStart bool", global("isStart"), "") +
@@ -490,13 +461,7 @@ func After(in []int) {
 	}
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	}, "p")
 }
 
 // TestSetVariableBeforeStart checks a store to a local variable that runs only if the
@@ -529,7 +494,7 @@ func ` + name + `(jobs, stored []int) (sum int) {
 `
 	}
 	const want = " // want \"results is written\""
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleGoroutineRace, map[string]string{
 		"p/p.go": "package p\n\nfunc open() chan int { return nil }\n" + `
 // Each iteration has a new variable, which is nil again.
 func Remade(jobs []int, last *int) {
@@ -548,20 +513,14 @@ func Remade(jobs []int, last *int) {
 			src("Once", "results = make(chan int, len(jobs))", "", "") +
 			src("Reset", "results = make(chan int, len(jobs))", "if len(jobs) > 9 {\n\t\tresults = nil // want \"results is written\"\n\t}", "") +
 			src("Unknown", "results = open()", "", want),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	}, "p")
 }
 
 // TestStoppedTimer checks a timer that the code stops directly after the call that
 // makes it. A later call of Reset starts it.
 func TestStoppedTimer(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"p/p.go": `package p
+	runFiles(t, report.RuleGoroutineRace, map[string]string{"p/p.go": `package p
 
 import "time"
 
@@ -621,11 +580,5 @@ func Bad(limit time.Duration, dial func()) *client {
 	c.dial = dial // want "c.dial is written"
 	return c
 }
-`})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+`}, "p")
 }

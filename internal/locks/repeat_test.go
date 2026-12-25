@@ -3,8 +3,6 @@ package locks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -12,7 +10,7 @@ import (
 
 // TestRepeatedLock checks a lock that an iteration of a loop still holds when it ends.
 func TestRepeatedLock(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"p/p.go": `package p
 
 import "sync"
@@ -221,17 +219,13 @@ func (s *handoff) GoodHandoff(ks []int) {
 	}
 }
 `})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	analyzertest.Run(t, dir, locks.NewAnalyzer(locks.Config{Rules: map[string]bool{report.RuleSelfDeadlock: true}}), "p")
 }
 
 // TestValueReceiver checks the locks that a function reaches through a copy of a struct, and
 // through a pointer that a constructor sets.
 func TestValueReceiver(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"p/p.go": `package p
 
 import "sync"
@@ -311,9 +305,5 @@ func (l *list) GoodReassigned() {
 	l.next.mu.Lock()
 }
 `})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	analyzertest.Run(t, dir, locks.NewAnalyzer(locks.Config{Rules: map[string]bool{report.RuleSelfDeadlock: true}}), "p")
 }

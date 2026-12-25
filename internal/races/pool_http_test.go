@@ -3,15 +3,13 @@ package races_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 func TestPoolAfterFailedRequest(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"bufs/bufs.go": `package bufs
 
 import "sync"
@@ -226,10 +224,6 @@ func FailsEarly(client *http.Client, url string) error {
 	return resp.Body.Close()
 }
 `})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RulePoolAfterFailure: true}})
 	analyzertest.Run(t, dir, a, "poolhttp")
 }

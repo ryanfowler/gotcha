@@ -3,10 +3,6 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -109,7 +105,7 @@ func Good(db *sql.DB, r *http.Request) {
 
 func TestPlainPasswordGorm(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RulePlainPassword, map[string]string{
 		"gorm.io/gorm/gorm.go": `package gorm
 
 type DB struct{}
@@ -147,11 +143,5 @@ func BadFirstSpaceless(db *gorm.DB, r *http.Request) {
 	db.First(&user, "password=$1", body.Password) // want "the query compares the stored password with the field Password of the request"
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RulePlainPassword: true}})
-	analyzertest.Run(t, dir, a, "p")
+	}, "p")
 }

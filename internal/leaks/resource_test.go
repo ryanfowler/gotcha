@@ -3,12 +3,18 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
+
+// runFiles runs one rule on the given files and packages.
+func runFiles(t *testing.T, rule string, files map[string]string, pkgs ...string) {
+	t.Helper()
+	dir := analyzertest.WriteFiles(t, files)
+	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{rule: true}})
+	analyzertest.Run(t, dir, a, pkgs...)
+}
 
 // runRule runs one rule on the source code of a package.
 //
@@ -18,13 +24,7 @@ import (
 // leaks.NewAnalyzer, which imports all the subpackages, so a change of one rule makes all the results stale.
 func runRule(t *testing.T, rule, src string) {
 	t.Helper()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"p/p.go": src})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{rule: true}})
-	analyzertest.Run(t, dir, a, "p")
+	runFiles(t, rule, map[string]string{"p/p.go": src}, "p")
 }
 
 func TestStuckReceiver(t *testing.T) {

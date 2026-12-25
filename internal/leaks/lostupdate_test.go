@@ -3,17 +3,13 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // TestLostUpdate checks the changes of an amount without a lock of the row.
 func TestLostUpdate(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleLostUpdate, map[string]string{
 		"gorm.io/gorm/clause/clause.go": `package clause
 
 type Expression interface{ Build() }
@@ -243,10 +239,5 @@ func GoodNew(db *gorm.DB, amount float64) error {
 	return db.Save(&user).Error
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleLostUpdate: true}}), "p", "q")
+	}, "p", "q")
 }

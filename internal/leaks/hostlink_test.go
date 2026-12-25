@@ -3,17 +3,13 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // TestHostLink checks the links with a secret whose host comes from a request.
 func TestHostLink(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleHostInLink, map[string]string{
 		"github.com/gofiber/fiber/v2/fiber.go": `package fiber
 
 type Ctx struct{}
@@ -258,10 +254,5 @@ func GoodOther(w http.ResponseWriter, r *http.Request) {
 	sendMail(r.FormValue("email"), "https://"+r.Host+"/orders/"+newToken())
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleHostInLink: true}}), "p")
+	}, "p")
 }

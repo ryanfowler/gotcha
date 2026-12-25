@@ -3,17 +3,13 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // TestWildcardCredentials checks the CORS answers that a browser refuses for a request with cookies.
 func TestWildcardCredentials(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleWildcardCredentials, map[string]string{
 		"github.com/gin-contrib/cors/cors.go": `package cors
 
 type Config struct {
@@ -200,11 +196,5 @@ func GoodCapturedHeaderCycle() {
 	h.Set("Access-Control-Allow-Origin", "*")
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleWildcardCredentials: true}})
-	analyzertest.Run(t, dir, a, "p")
+	}, "p")
 }

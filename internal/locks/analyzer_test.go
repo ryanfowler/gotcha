@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/locks"
@@ -22,6 +20,15 @@ func testdata(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+// runFiles runs one rule with DefaultConfig on the given files and packages.
+func runFiles(t *testing.T, rule string, files map[string]string, pkgs ...string) {
+	t.Helper()
+	dir := analyzertest.WriteFiles(t, files)
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{rule: true}
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), pkgs...)
 }
 
 // TestPositives checks the accesses that must be reported.
@@ -241,7 +248,7 @@ func TestFlags(t *testing.T) {
 }
 
 func TestCrossPkgProvenUnlocked(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"dep2/dep2.go": `package dep2
 
 func DeepWait(done <-chan struct{}) {
@@ -634,10 +641,6 @@ func (s *Store) ReadAfterDepAtomicSpin(flag *atomic.Bool) int {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	cfg := locks.DefaultConfig()
 	cfg.DominanceRatio = 0.6
 	cfg.Rules = map[string]bool{report.RuleUnlockedFieldAccess: true}
@@ -645,7 +648,7 @@ func (s *Store) ReadAfterDepAtomicSpin(flag *atomic.Bool) int {
 }
 
 func TestWriteUnderRLockContainers(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"p/p.go": `package p
 
 import (
@@ -1065,10 +1068,6 @@ func (m *Manager) BadCount(name string) {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{
 		report.RuleWriteUnderRLock:     true,
@@ -1078,7 +1077,7 @@ func (m *Manager) BadCount(name string) {
 }
 
 func TestUnlockedBeforeLock(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleUnlockedFieldAccess, map[string]string{
 		"p/p.go": `package p
 
 import "sync"
@@ -1252,20 +1251,11 @@ func (w *Worker) SafeClosureStart(x int) int {
 	return f(x)
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	cfg := locks.DefaultConfig()
-	cfg.Rules = map[string]bool{
-		report.RuleUnlockedFieldAccess: true,
-	}
-	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	}, "p")
 }
 
 func TestOutlierSelfFieldLockAndInit(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"p/p.go": `package p
 
 import "sync"
@@ -1550,10 +1540,6 @@ func (s *Service) Neg() {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	cfg := locks.DefaultConfig()
 	cfg.DominanceRatio = 0.5
 	cfg.Rules = map[string]bool{
@@ -1564,7 +1550,7 @@ func (s *Service) Neg() {
 }
 
 func TestOutlierPointerMutexAlloc(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"p/p.go": `package p
 
 import "sync"
@@ -1807,10 +1793,6 @@ func (s *PtrMutexSvc) Fifth() int {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	cfg := locks.DefaultConfig()
 	cfg.DominanceRatio = 0.5
 	cfg.Rules = map[string]bool{
@@ -1821,7 +1803,7 @@ func (s *PtrMutexSvc) Fifth() int {
 }
 
 func TestOutlierAfterWaitGroupWait(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"p/p.go": `package p
 
 import "sync"
@@ -1997,10 +1979,6 @@ func BadConditionalWait(c *StreamCtx, wait bool) error {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	cfg := locks.DefaultConfig()
 	cfg.DominanceRatio = 0.25
 	cfg.Rules = map[string]bool{
@@ -2011,7 +1989,7 @@ func BadConditionalWait(c *StreamCtx, wait bool) error {
 }
 
 func TestOutlierCalleeRelease(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"p/p.go": `package p
 
 import "sync"
@@ -2160,10 +2138,6 @@ func (s *Sub) SafeAfterPolling() int {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{
 		report.RuleUnlockedFieldAccess: true,
@@ -2173,7 +2147,7 @@ func (s *Sub) SafeAfterPolling() int {
 }
 
 func TestMutatingMethodSummary(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"local/dep/dep.go": `package dep
 
 import (
@@ -2905,10 +2879,6 @@ func BadNonPutResetCaller(w *PooledWriter) {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{
 		report.RuleWriteUnderRLock:     true,
@@ -2922,7 +2892,7 @@ func BadNonPutResetCaller(w *PooledWriter) {
 // every write to the field needs a proof of the whole program, or is not
 // reported if each object has its own run. Other outliers do not.
 func TestOutlierOwnWrites(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"p/p.go": `package p
 
 import "sync"
@@ -3297,10 +3267,6 @@ func (x *Iface) Get2() int { x.mu.Lock(); defer x.mu.Unlock(); return x.n + 1 }
 func (x *Iface) Get3() int { x.mu.Lock(); defer x.mu.Unlock(); return x.n + 2 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
 	got := make(map[string]bool) // the comment at the line: needs proof
@@ -3351,7 +3317,7 @@ func readFile(t *testing.T, name string) string {
 // TestOutlierGenerated checks that unlocked-access-outlier does not report
 // code that a program wrote, and still counts its accesses.
 func TestOutlierGenerated(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleUnlockedOutlier, map[string]string{
 		"p/mock.go": `// Code generated by counterfeiter. DO NOT EDIT.
 package p
 
@@ -3402,12 +3368,5 @@ func (f *Fake) Peek() int {
 	return 0
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	cfg := locks.DefaultConfig()
-	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
-	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	}, "p")
 }

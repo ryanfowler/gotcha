@@ -3,16 +3,12 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 func TestRequestInSQL(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleRequestInSQL, map[string]string{
 		"gorm.io/gorm/gorm.go": `package gorm
 
 type DB struct{ Error error }
@@ -214,11 +210,5 @@ func Good(ctx context.Context, sqlDB *sql.DB, db *gorm.DB, c *gin.Context, r *ht
 	sqlDB.Query("SELECT * FROM items ORDER BY " + trimmedCol)
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleRequestInSQL: true}})
-	analyzertest.Run(t, dir, a, "p")
+	}, "p")
 }

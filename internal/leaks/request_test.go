@@ -3,10 +3,6 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -206,7 +202,7 @@ func (s *server) GoodCall(ctx context.Context, name string) (*message, error) {
 
 func TestPooledContext(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleRequestUse, map[string]string{
 		"github.com/gin-gonic/gin/gin.go": `package gin
 
 import "net/http"
@@ -362,11 +358,5 @@ func GoodFiber3Value(c fiber3.Ctx) error {
 	go func() { println(name) }()
 	return c.JSON(nil)
 }
-`})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleRequestUse: true}})
-	analyzertest.Run(t, dir, a, "p")
+`}, "p")
 }

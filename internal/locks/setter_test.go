@@ -3,17 +3,13 @@ package locks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // TestConfiguredField checks fields that the code sets before other goroutines use the
 // object.
 func TestConfiguredField(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"p/p.go": `package p
+	runFiles(t, report.RuleUnlockedOutlier, map[string]string{"p/p.go": `package p
 
 import (
 	"fmt"
@@ -106,12 +102,5 @@ func (s *server) Now() int {
 	s.mu.Unlock()
 	return *s.clock
 }
-`})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	cfg := locks.DefaultConfig()
-	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
-	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+`}, "p")
 }

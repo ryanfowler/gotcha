@@ -3,17 +3,13 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // TestReplyAfterError checks a handler that continues after it sends an error.
 func TestReplyAfterError(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleReplyAfterError, map[string]string{
 		"github.com/gin-gonic/gin/gin.go": `package gin
 
 type Context struct{}
@@ -296,11 +292,5 @@ func GoodCheck(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintln(w, "text")
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleReplyAfterError: true}})
-	analyzertest.Run(t, dir, a, "p")
+	}, "p")
 }

@@ -104,6 +104,9 @@ func shortName(dir, file string) string {
 // check compares the diagnostics and facts of an action with the comments. It
 // looks only at the facts of the package itself.
 func check(t analysistest.Testing, dir string, u *unit, act *action) {
+	if h, ok := t.(interface{ Helper() }); ok {
+		h.Helper()
+	}
 	short := func(file string) string { return shortName(dir, file) }
 
 	want := make(map[line][]expectation)
@@ -137,6 +140,9 @@ func check(t analysistest.Testing, dir string, u *unit, act *action) {
 	// more than one agrees, it removes the one with the most options, so that the
 	// others stay available to other diagnostics. A fact has a zero diagnostic.
 	match := func(at line, name, message string, d analysis.Diagnostic) {
+		if h, ok := t.(interface{ Helper() }); ok {
+			h.Helper()
+		}
 		best, details := -1, false
 		for i, e := range want[at] {
 			details = details || e.options() > 0

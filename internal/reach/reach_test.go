@@ -5,8 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -14,11 +12,7 @@ import (
 
 func analyzeSummary(t *testing.T, files map[string]string, pkg string) *Summary {
 	t.Helper()
-	dir, cleanup, err := analysistest.WriteFiles(files)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
+	dir := analyzertest.WriteFiles(t, files)
 	results := analyzertest.Run(t, dir, Analyzer, pkg)
 	if len(results) != 1 {
 		t.Fatalf("got %d results, want 1", len(results))

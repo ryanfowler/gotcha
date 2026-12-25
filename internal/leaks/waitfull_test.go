@@ -3,8 +3,6 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -701,7 +699,7 @@ func BadMade() error {
 // different blocks before sends in a select loop give a deterministic result.
 func TestWaitBeforeReceiveClosesBeforeDeterministic(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"p/p.go": `package p
 
 import "sync"
@@ -771,10 +769,6 @@ func GoodTwoClosesReversed(events, others <-chan string) error {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleWaitBeforeReceive: true}})
 	for range 20 {
 		analyzertest.Run(t, dir, a, "p")

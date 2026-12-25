@@ -3,8 +3,6 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -12,7 +10,7 @@ import (
 
 func TestRequestField(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"github.com/gin-gonic/gin/gin.go": `package gin
 
 type Context struct{}
@@ -157,10 +155,6 @@ func Good(c *gin.Context, db *sql.DB, answer *http.Response, dir string) error {
 func allowed(b Body) bool { return b.Host == "a" }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{
 		report.RuleRequestInSQL: true, report.RuleRequestInPath: true, report.RuleRequestInCommand: true,
 	}})

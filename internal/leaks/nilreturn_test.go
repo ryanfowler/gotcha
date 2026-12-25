@@ -3,10 +3,6 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -326,7 +322,7 @@ func GoodFlush(w io.Writer, data []byte) error {
 // error.
 func TestNilErrorWrapped(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleNilError, map[string]string{
 		"github.com/pkg/errors/errors.go": `package errors
 
 func Wrap(err error, text string) error { return err }
@@ -407,11 +403,5 @@ func GoodFlag(path string) (bool, error) {
 	return true, nil
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleNilError: true}})
-	analyzertest.Run(t, dir, a, "p")
+	}, "p")
 }

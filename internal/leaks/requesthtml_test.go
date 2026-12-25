@@ -3,8 +3,6 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -95,7 +93,7 @@ func GoodTemplate() template.HTML { return template.HTML("<b>text</b>") }
 
 func TestRequestInHTMLOfFrameworks(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleRequestInHTML, map[string]string{
 		"github.com/gin-gonic/gin/gin.go": `package gin
 
 type Context struct{}
@@ -138,18 +136,12 @@ func EchoV5(c *echov5.Context) error {
 	return c.HTML(200, "<b>"+c.QueryParam("name")+"</b>") // want "the page contains the text that QueryParam gives"
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleRequestInHTML: true}})
-	analyzertest.Run(t, dir, a, "p")
+	}, "p")
 }
 
 func TestEchoV5Rules(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"github.com/labstack/echo/v5/echo.go": `package echo
 
 type Context struct{}
@@ -183,10 +175,6 @@ func BadEmptyJSON(c *echo.Context) error {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{
 		report.RuleErrorAsJSON:   true,
 		report.RuleNoContentBody: true,

@@ -5,10 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -21,14 +17,7 @@ func runRule(t *testing.T, rule string, sources map[string]string) {
 		files[name+"/a.go"] = "package " + name + "\n" + src
 		names = append(names, name)
 	}
-	dir, cleanup, err := analysistest.WriteFiles(files)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	cfg := locks.DefaultConfig()
-	cfg.Rules = map[string]bool{rule: true}
-	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), names...)
+	runFiles(t, rule, files, names...)
 }
 
 // order returns a method that takes the lock from and then the lock to.

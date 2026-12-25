@@ -3,16 +3,12 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 func TestGoroutineLeak(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleGoroutineLeak, map[string]string{
 		"p/p.go": `package p
 
 import (
@@ -253,20 +249,12 @@ func SafeCorrelatedLenAndMap(items []int, m map[string]bool) {
 	}
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := leaks.NewAnalyzer(leaks.Config{
-		Rules: map[string]bool{report.RuleGoroutineLeak: true},
-	})
-	analyzertest.Run(t, dir, a, "p")
+	}, "p")
 }
 
 func TestHTTPBodyLeak(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleHTTPBodyLeak, map[string]string{
 		"p/p.go": `package p
 
 import (
@@ -546,20 +534,12 @@ func LeakHTTPBoolPhiLoopAfterCall(url string) error {
 	}
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := leaks.NewAnalyzer(leaks.Config{
-		Rules: map[string]bool{report.RuleHTTPBodyLeak: true},
-	})
-	analyzertest.Run(t, dir, a, "p")
+	}, "p")
 }
 
 func TestDeferInLoop(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleDeferInLoop, map[string]string{
 		"p/p.go": `package p
 
 import (
@@ -1164,20 +1144,12 @@ func SafeInnerForBreaksInOuterLoop(cleanup func(), items []int) {
 	}
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := leaks.NewAnalyzer(leaks.Config{
-		Rules: map[string]bool{report.RuleDeferInLoop: true},
-	})
-	analyzertest.Run(t, dir, a, "p")
+	}, "p")
 }
 
 func TestDeferInLoopConstTrueAndJSON(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleDeferInLoop, map[string]string{
 		"p/p.go": `package p
 
 import (
@@ -1312,20 +1284,12 @@ func SafeBoundedOuterForTrueInnerBreak(cleanup func()) {
 	}
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := leaks.NewAnalyzer(leaks.Config{
-		Rules: map[string]bool{report.RuleDeferInLoop: true},
-	})
-	analyzertest.Run(t, dir, a, "p")
+	}, "p")
 }
 
 func TestMultiSenderAndBufferedGoroutineLeak(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleGoroutineLeak, map[string]string{
 		"p/p.go": `package p
 
 import (
@@ -1550,20 +1514,12 @@ func main() {
 	fmt.Println("exit", <-errc)
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := leaks.NewAnalyzer(leaks.Config{
-		Rules: map[string]bool{report.RuleGoroutineLeak: true},
-	})
-	analyzertest.Run(t, dir, a, "p", "mainpkg")
+	}, "p", "mainpkg")
 }
 
 func TestRoundTripperHTTPBodyLeak(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleHTTPBodyLeak, map[string]string{
 		"p/p.go": `package p
 
 import (
@@ -1665,20 +1621,12 @@ func SafeRoundTripperOwnDialTransport(req *http.Request) (int, error) {
 	return resp.StatusCode, nil
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := leaks.NewAnalyzer(leaks.Config{
-		Rules: map[string]bool{report.RuleHTTPBodyLeak: true},
-	})
-	analyzertest.Run(t, dir, a, "p")
+	}, "p")
 }
 
 func TestGoroutineLeakDeferredSend(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleGoroutineLeak, map[string]string{
 		"p/p.go": `package p
 
 import (
@@ -2007,13 +1955,5 @@ func LeakConditionalDeferCloseBeforeMakeChan(cond, fail bool) error {
 	return nil
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := leaks.NewAnalyzer(leaks.Config{
-		Rules: map[string]bool{report.RuleGoroutineLeak: true},
-	})
-	analyzertest.Run(t, dir, a, "p")
+	}, "p")
 }

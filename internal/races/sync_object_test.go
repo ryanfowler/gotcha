@@ -3,10 +3,6 @@ package races_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -15,7 +11,7 @@ import (
 // relayed signals, matching vs unrelated atomic flags, and independent vs
 // shared cancellation trees.
 func TestSyncObjectIdentity(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleGoroutineRace, map[string]string{
 		"syncobj/syncobj.go": `package syncobj
 
 import (
@@ -248,12 +244,5 @@ func ConservativeAfterFuncRelay() int {
 	return x
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-
-	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "syncobj")
+	}, "syncobj")
 }

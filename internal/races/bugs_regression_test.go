@@ -3,8 +3,6 @@ package races_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -15,7 +13,7 @@ import (
 // clock, acquireToken) must not taint callers with unknownLock when lockset
 // proves they acquire no lock.
 func TestLocalLockLikeNamesDoNotSuppressRaces(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleGoroutineRace, map[string]string{
 		"lockname/lockname.go": `package lockname
 
 import (
@@ -177,14 +175,7 @@ func SafeCustomChannelMutexAfterFunc(d time.Duration) *time.Timer {
 	return timer
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, diagOnly(races.NewAnalyzer(races.Config{
-		Rules: map[string]bool{report.RuleGoroutineRace: true},
-	})), "lockname")
+	}, "lockname")
 }
 
 // TestFieldChanClosedWorldSoundness is a regression test for Bug 2:
@@ -192,7 +183,7 @@ func SafeCustomChannelMutexAfterFunc(d time.Duration) *time.Timer {
 // underlying MakeChan is aliased by a local variable or accessed through a
 // value-receiver method (*ssa.Field).
 func TestFieldChanClosedWorldSoundness(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleGoroutineRace, map[string]string{
 		"fieldchan/fieldchan.go": `package fieldchan
 
 type aliasedChan struct {
@@ -232,14 +223,7 @@ func SafeValueReceiverChanSignal() {
 	_ = s.x
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, diagOnly(races.NewAnalyzer(races.Config{
-		Rules: map[string]bool{report.RuleGoroutineRace: true},
-	})), "fieldchan")
+	}, "fieldchan")
 }
 
 // TestSliceViewNonNegAndNonzeroStart is a regression test for Bug 3:
@@ -247,7 +231,7 @@ func SafeValueReceiverChanSignal() {
 // and reslicing a symbolic sliceView with nonzero base.start must preserve start
 // and offset High/Max by base.start.
 func TestSliceViewNonNegAndNonzeroStart(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleGoroutineRace, map[string]string{
 		"slicebug/slicebug.go": `package slicebug
 
 // Safe: n can be -2, so len(a) == n+4 == 2 and b has 0 spare capacity.
@@ -281,14 +265,7 @@ func SymbolicResliceFullPreservesSpare(s []int) {
 	_ = append(s2, 2) // want "is written here and written"
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, diagOnly(races.NewAnalyzer(races.Config{
-		Rules: map[string]bool{report.RuleGoroutineRace: true},
-	})), "slicebug")
+	}, "slicebug")
 }
 
 // TestPoolMultiFieldStructHolder is a regression test for Bug 4:
@@ -296,7 +273,7 @@ func SymbolicResliceFullPreservesSpare(s []int) {
 // deterministically report pool-use-after-put when only one field is cleared,
 // and must deduplicate/emit via c.emit.
 func TestPoolMultiFieldStructHolder(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"poolmulti/poolmulti.go": `package poolmulti
 
 import (
@@ -357,10 +334,6 @@ func DeduplicatedAsyncHandoffs(ch1, ch2 chan<- []byte) {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	// Run multiple times to catch any map-iteration non-determinism.
 	for range 5 {
 		analyzertest.Run(t, dir, diagOnly(races.NewAnalyzer(races.Config{
@@ -373,7 +346,7 @@ func DeduplicatedAsyncHandoffs(ch1, ch2 chan<- []byte) {
 // importing foreign callbacks (facts.go) and resolved slice callbacks
 // (summary.go) must translate guards, sync.Once, and splitOn.
 func TestCallbackGuardsAndOnceTranslation(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleGoroutineRace, map[string]string{
 		"runner/runner.go": `package runner
 
 func Go(fn func()) {
@@ -444,21 +417,14 @@ func SafeSliceCallbackOnce() {
 	}
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, diagOnly(races.NewAnalyzer(races.Config{
-		Rules: map[string]bool{report.RuleGoroutineRace: true},
-	})), "runner", "caller")
+	}, "runner", "caller")
 }
 
 // TestBoundAtomicMethodTarget is a regression test for Bug 6:
 // bound sync/atomic method calls (e.g. store := s.ptr.Store; store(val) or
 // load := s.flag.Load; load()) must locate the bound receiver, not Args[0].
 func TestBoundAtomicMethodTarget(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleGoroutineRace, map[string]string{
 		"boundatomic/boundatomic.go": `package boundatomic
 
 import "sync/atomic"
@@ -495,14 +461,7 @@ func SafeBoundAtomicLoadStoreOrder() {
 	_ = s.data
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, diagOnly(races.NewAnalyzer(races.Config{
-		Rules: map[string]bool{report.RuleGoroutineRace: true},
-	})), "boundatomic")
+	}, "boundatomic")
 }
 
 // TestChannelCloseFalsePositives is a regression test for Bug 7:
@@ -510,7 +469,7 @@ func SafeBoundAtomicLoadStoreOrder() {
 // and defer close(ch) stopped by a later defer os.Exit(1) must not report
 // double-close.
 func TestChannelCloseFalsePositives(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runConfig(t, map[string]string{
 		"closefp/closefp.go": `package closefp
 
 import "os"
@@ -546,17 +505,12 @@ func SafeDirectAndDeferCloseStoppedByExit() {
 	close(ch)
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, diagOnly(races.NewAnalyzer(races.Config{
+	}, races.Config{
 		Rules: map[string]bool{
 			report.RuleDoubleClose:    true,
 			report.RuleSendAfterClose: true,
 		},
-	})), "closefp")
+	}, "closefp")
 }
 
 // TestPinnedFieldMutationRespected is a regression test for Bug 8:
@@ -564,7 +518,7 @@ func SafeDirectAndDeferCloseStoppedByExit() {
 // mutates arg.field, and calleeWritesField must detect helpers inside the
 // callee that mutate p.field.
 func TestPinnedFieldMutationRespected(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleGoroutineRace, map[string]string{
 		"pinnedmut/pinnedmut.go": `package pinnedmut
 
 import "sync"
@@ -636,20 +590,13 @@ func RaceWhenPinnedFieldUnchanged(x *worker) {
 	buf1.data = 42 // want "buf.data is written here and read"
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, diagOnly(races.NewAnalyzer(races.Config{
-		Rules: map[string]bool{report.RuleGoroutineRace: true},
-	})), "pinnedmut")
+	}, "pinnedmut")
 }
 
 // TestRelayHearingDeterministic checks that a relay goroutine between two
 // channels does not produce nondeterministic false goroutine-race reports.
 func TestRelayHearingDeterministic(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"relay/relay.go": `package relay
 
 func Relay2(cond bool) int {
@@ -674,10 +621,6 @@ func Relay2(cond bool) int {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	a := diagOnly(races.NewAnalyzer(races.Config{
 		Rules: map[string]bool{report.RuleGoroutineRace: true},
 	}))
@@ -692,7 +635,7 @@ func Relay2(cond bool) int {
 // TestClosureAliasSignaling checks that copying a channel or wait group to an
 // outer variable inside a closure does not hide signaling through that variable.
 func TestClosureAliasSignaling(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleGoroutineRace, map[string]string{
 		"closurealias/closurealias.go": `package closurealias
 
 import "sync"
@@ -768,21 +711,14 @@ func RaceWriteAfterClose() int {
 	return n // want "n is read here and written"
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, diagOnly(races.NewAnalyzer(races.Config{
-		Rules: map[string]bool{report.RuleGoroutineRace: true},
-	})), "closurealias")
+	}, "closurealias")
 }
 
 // TestSliceLiteralCallbackMutation checks that overwriting an element of a
 // slice literal or passing the slice to a helper prevents resolving stale
 // initial callbacks.
 func TestSliceLiteralCallbackMutation(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleGoroutineRace, map[string]string{
 		"slicemut/slicemut.go": `package slicemut
 
 type W struct{ x int }
@@ -830,20 +766,13 @@ func ClosureReturnsSliceMutated(w *W) {
 	w.x = 2
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, diagOnly(races.NewAnalyzer(races.Config{
-		Rules: map[string]bool{report.RuleGoroutineRace: true},
-	})), "slicemut")
+	}, "slicemut")
 }
 
 // TestSliceLiteralConstantIndex checks that calling one constant element of a
 // slice literal does not import accesses or goroutines from other elements.
 func TestSliceLiteralConstantIndex(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleGoroutineRace, map[string]string{
 		"sliceconst/sliceconst.go": `package sliceconst
 
 type op struct {
@@ -893,20 +822,13 @@ func RaceReslicedConstIndex() {
 	fns[1:][0]()
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, diagOnly(races.NewAnalyzer(races.Config{
-		Rules: map[string]bool{report.RuleGoroutineRace: true},
-	})), "sliceconst")
+	}, "sliceconst")
 }
 
 // TestParallelSubtestWithDefer checks that a defer statement in a parallel
 // subtest does not hide races caused by t.Parallel().
 func TestParallelSubtestWithDefer(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleGoroutineRace, map[string]string{
 		"subtestdefer/subtestdefer.go": `package subtestdefer
 
 import "testing"
@@ -949,12 +871,5 @@ func TestConditionalParallelDefer(t *testing.T, cond bool) {
 	}
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, diagOnly(races.NewAnalyzer(races.Config{
-		Rules: map[string]bool{report.RuleGoroutineRace: true},
-	})), "subtestdefer")
+	}, "subtestdefer")
 }

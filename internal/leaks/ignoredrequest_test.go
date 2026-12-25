@@ -3,17 +3,13 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // TestIgnoredRequest checks the data that a handler stores although it possibly could not read the request.
 func TestIgnoredRequest(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleIgnoredRequest, map[string]string{
 		"github.com/labstack/echo/v4/echo.go": `package echo
 
 type Context interface {
@@ -246,10 +242,5 @@ func GoodRead(c echo.Context) error {
 	return c.JSON(200, user)
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleIgnoredRequest: true}}), "p")
+	}, "p")
 }

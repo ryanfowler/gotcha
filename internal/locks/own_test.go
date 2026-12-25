@@ -3,8 +3,6 @@ package locks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -13,7 +11,7 @@ import (
 // TestReadsInWriter checks a goroutine that reads the fields of its object without
 // the lock.
 func TestReadsInWriter(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"p/p.go": `package p
+	dir := analyzertest.WriteFiles(t, map[string]string{"p/p.go": `package p
 
 import "sync"
 
@@ -951,10 +949,6 @@ func (s *closes) run() {
 	println(*s.name) // want "field closes.name is read without holding closes.mu"
 }
 `})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true, report.RuleProtectedData: true}
 	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
@@ -1002,18 +996,11 @@ func (h *` + typ + `) Len() int {
 ` + more
 	}
 	const want = "// want `clients is read after`"
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"p/p.go": "package p\n\nimport \"sync\"\n" +
+	runFiles(t, report.RuleUnlockedFieldAccess, map[string]string{"p/p.go": "package p\n\nimport \"sync\"\n" +
 		src("hub", "println()", "", "") +
 		src("ends", "return", "", want) +
 		src("other", "println()", "func (h *other) Clear() {\n\th.mu.Lock()\n\th.clients = nil\n\th.mu.Unlock()\n}\n", want),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	cfg := locks.DefaultConfig()
-	cfg.Rules = map[string]bool{report.RuleUnlockedFieldAccess: true}
-	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	}, "p")
 }
 
 // TestCloseConnection checks a connection whose lock is only for the writers. Every
@@ -1054,7 +1041,7 @@ func (h *` + name + `) End() {
 }
 `
 	}
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleUnlockedOutlier, map[string]string{
 		"ws/ws.go": `package ws
 
 import "time"
@@ -1072,14 +1059,7 @@ func (c *Conn) Close() error                       { return nil }
 		"p/p.go": "package p\n\nimport (\n\t\"sync\"\n\t\"time\"\n\t\"ws\"\n)\n" +
 			src("closes", "h.Conn.Close()", "") +
 			src("writes", "h.Conn.Write(nil)", "// want `writes.Conn is (read|written) without holding`"),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	cfg := locks.DefaultConfig()
-	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
-	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	}, "p")
 }
 
 // TestLoopOfObject checks a loop that alone writes a field of its object, and that ends. A
@@ -1255,7 +1235,7 @@ func (x *` + typ + `) handle(n int) {
 func (x *` + typ + `) stopLocked() { x.stopped = true }
 `
 	}
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"p/p.go": "package p\n\nimport (\n\t\"sync\"\n\t\"time\"\n)\n" +
+	dir := analyzertest.WriteFiles(t, map[string]string{"p/p.go": "package p\n\nimport (\n\t\"sync\"\n\t\"time\"\n)\n" +
 		src("own", "x := make_own()", "", "") +
 		src("again", "x := old", "", want) +
 		src("outside", "x := make_outside()", "func (x *outside) Close() { x.stop() }\n", want) +
@@ -1266,10 +1246,6 @@ func (x *` + typ + `) stopLocked() { x.stopped = true }
 		escapes("sends", "calls_sends <- fail") +
 		"\nvar calls_sends = make(chan func())\n" + params,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true, report.RuleUnlockedFieldAccess: true}
 	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
@@ -1333,15 +1309,8 @@ func (x *` + typ + `) ` + name + `() {
 		}
 		return out
 	}
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"p/p.go": "package p\n\nimport \"sync\"\n" +
+	runFiles(t, report.RuleUnlockedOutlier, map[string]string{"p/p.go": "package p\n\nimport \"sync\"\n" +
 		src("guarded", "x.showLocked()\n\tx.mu.Unlock()") +
 		src("bare", "x.mu.Unlock()\n\tx.showLocked() // want `call to showLocked without holding bare`") + split(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	cfg := locks.DefaultConfig()
-	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
-	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	}, "p")
 }

@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -126,7 +124,7 @@ func TestFixOfOldModule(t *testing.T) {
 // TestNoFixInOtherSource checks that a file from a different source, such as the output of cgo, has no fix.
 func TestNoFixInOtherSource(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"p/p.go": `package p
 
 import "os"
@@ -135,10 +133,6 @@ import "os"
 func F() { os.Mkdir("a", 755) }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleDecimalFileMode: true}})
 	found := 0
 	// The comments cannot name a line of p.y, so the test ignores the errors.

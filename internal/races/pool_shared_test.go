@@ -3,17 +3,13 @@ package races_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // TestPoolOfOneObject has a pool that always gives the same map, and a pool that makes a
 // new map.
 func TestPoolOfOneObject(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RulePoolUseAfterPut, map[string]string{
 		"shared/p.go": `package shared
 
 import "sync"
@@ -70,11 +66,5 @@ func (c *cache) Paths() map[string]int {
 
 var _ = newCache
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RulePoolUseAfterPut: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "shared", "mixed", "owned")
+	}, "shared", "mixed", "owned")
 }

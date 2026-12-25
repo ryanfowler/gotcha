@@ -3,10 +3,6 @@ package races_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -14,7 +10,7 @@ import (
 // dynamic spare capacity, forced growth, full slice expressions, disjoint
 // ranges, empty operations, unknown bounds, and helper-returned slice aliases.
 func TestSliceDynamicBoundsAndHelpers(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleGoroutineRace, map[string]string{
 		"slicedyn/slicedyn.go": `package slicedyn
 
 // --- Positives ---
@@ -373,12 +369,5 @@ func RaceResliceConstantLenFromLowerBound(x []int) {
 	_ = append(s, 2) // want "append reuses spare capacity"
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-
-	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "slicedyn")
+	}, "slicedyn")
 }
