@@ -1670,6 +1670,14 @@ func Bad(ctx context.Context, port string) {
 	http.ListenAndServe("localhost", nil)                         // want "the address has no port, so the server never starts"
 	server := &http.Server{Addr: "http://localhost:80"}
 	server.ListenAndServe() // want "a server needs a host and a port"
+	cond := &http.Server{Addr: "8080"}
+	if port != "" {
+		cond.Addr = ":" + port
+	}
+	cond.ListenAndServe() // want "the address has no colon before the port"
+	overwrittenBad := &http.Server{Addr: ":8080"}
+	overwrittenBad.Addr = "8080"
+	overwrittenBad.ListenAndServe() // want "the address has no colon before the port"
 }
 
 func Good(ctx context.Context, port, host string) {
@@ -1686,6 +1694,12 @@ func Good(ctx context.Context, port, host string) {
 	server.ListenAndServe()
 	other := &http.Server{Addr: "http://localhost"} // only a name for the logs
 	other.Serve(nil)
+	normalized := &http.Server{Addr: "8080"}
+	normalized.Addr = ":" + normalized.Addr
+	normalized.ListenAndServe()
+	after := &http.Server{Addr: ":8080"}
+	after.ListenAndServe()
+	after.Addr = "8080"
 }
 `)
 }

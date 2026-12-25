@@ -75,7 +75,7 @@ func isLocalHost(host string) bool {
 func CheckAddresses(c *inspect.Checker) {
 	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
 		if startsServer.Has(name) {
-			for _, address := range addressesOf(call.Call.Args[0]) {
+			for _, address := range addressesOf(call.Call.Args[0], call) {
 				checkServerAddress(c, fn, call.Pos(), address)
 			}
 			return
@@ -120,12 +120,14 @@ func CheckAddresses(c *inspect.Checker) {
 	})
 }
 
-// addressesOf returns the values that the code gives to the field Addr of a new server.
-func addressesOf(server ssa.Value) (values []ssa.Value) {
+// addressesOf returns the values stored in the field Addr of a new server that can reach call without
+// being overwritten by another store to Addr.
+func addressesOf(server ssa.Value, call *ssa.Call) (values []ssa.Value) {
 	made, ok := engine.Origin(server).(*ssa.Alloc)
 	if !ok {
 		return nil
 	}
+	var stores []*ssa.Store
 	for _, ref := range *made.Referrers() {
 		field, ok := ref.(*ssa.FieldAddr)
 		if !ok {
@@ -134,7 +136,24 @@ func addressesOf(server ssa.Value) (values []ssa.Value) {
 		if v, ok := engine.FieldVar(field); !ok || v.Name() != "Addr" {
 			continue
 		}
-		values = append(values, inspect.StoredIn(field)...)
+		for _, use := range *field.Referrers() {
+			if store, ok := use.(*ssa.Store); ok && store.Addr == ssa.Value(field) {
+				stores = append(stores, store)
+			}
+		}
+	}
+	for _, store := range stores {
+		if store.Parent() != call.Parent() {
+			values = append(values, store.Val)
+			continue
+		}
+		overwritten := func(cur ssa.Instruction) bool {
+			other, ok := cur.(*ssa.Store)
+			return ok && other != store && slices.Contains(stores, other)
+		}
+		if engine.Reaches(store, call, overwritten, nil) {
+			values = append(values, store.Val)
+		}
 	}
 	return values
 }
