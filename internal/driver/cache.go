@@ -84,8 +84,9 @@ type sourceFile struct {
 
 // openCache returns the cache in the directory dir for a run of s. It returns nil
 // if dir is empty, or if the cache cannot find the program or the settings of the
-// go command. loadStart is a time before the run read the packages.
-func openCache(dir string, s *suite.Suite, loadStart time.Time) *diskCache {
+// go command. The text tags is a result of normalTags. loadStart is a time before the
+// run read the packages.
+func openCache(dir string, s *suite.Suite, tags string, loadStart time.Time) *diskCache {
 	if dir == "" {
 		return nil
 	}
@@ -98,7 +99,7 @@ func openCache(dir string, s *suite.Suite, loadStart time.Time) *diskCache {
 		return nil
 	}
 	hash := func(kind string, key []string) string {
-		return hashParts(slices.Concat([]string{cacheSchemaVersion, kind, program, string(goEnv)}, key))
+		return hashParts(slices.Concat([]string{cacheSchemaVersion, kind, program, string(goEnv), tags}, key))
 	}
 	return &diskCache{
 		dir:            dir,

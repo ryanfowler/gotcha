@@ -13,8 +13,8 @@
 //	gotcha version
 //
 // The exit status is 0 if there are no new findings, 1 if there are
-// findings, and 2 if the configuration is wrong or the packages do not
-// load.
+// findings, 2 if the configuration is wrong or the packages do not load,
+// and 130 if an interrupt stops the analysis.
 package main
 
 import (
@@ -39,9 +39,10 @@ import (
 
 // Exit statuses.
 const (
-	exitClean    = 0
-	exitFindings = 1
-	exitError    = 2
+	exitClean       = 0
+	exitFindings    = 1
+	exitError       = 2
+	exitInterrupted = 130 // that of a shell for a command that SIGINT ends
 )
 
 // gcPercent is the default garbage collection target. The analysis allocates
@@ -56,8 +57,8 @@ func main() {
 	os.Exit(run(context.Background(), os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// run executes gotcha and returns the exit status. When -serve is set,
-// the server stops when ctx is done.
+// run executes gotcha and returns the exit status. The analysis and the
+// server of -serve stop when ctx is done.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
@@ -123,10 +124,7 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return status
 	}
 	con := newConsole(stderr, opts.color)
-	fail := func(err error) int {
-		con.errorf("%v", err)
-		return exitError
-	}
+	fail := func(err error) int { return con.fail(err) } // con can change below
 	set := visitedFlags(fs)
 	if set["explain"] && opts.explain == "" {
 		return fail(errors.New("-explain expects file:line"))
@@ -217,7 +215,7 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 
 	start := time.Now()
-	all, broken, err := opts.analyze(selection, patterns, con)
+	all, broken, err := opts.analyze(ctx, selection, patterns, con)
 	if opts.trace != nil && err == nil {
 		fmt.Fprintln(stderr, opts.trace)
 	}
@@ -338,13 +336,19 @@ func writeFile(path string, write func(io.Writer) error) error {
 	return f.Close()
 }
 
+// untilInterrupt returns a context that ends with ctx or at the first interrupt
+// signal. After the first interrupt, the default applies again, so that a second
+// one ends the process immediately. The caller must call stop.
+func untilInterrupt(ctx context.Context) (_ context.Context, stop context.CancelFunc) {
+	ctx, stop = signal.NotifyContext(ctx, os.Interrupt)
+	context.AfterFunc(ctx, stop)
+	return ctx, stop
+}
+
 // serve implements "gotcha -serve". It runs until ctx is done or the
 // user interrupts it.
 func serve(ctx context.Context, opts *options, set map[string]bool, port int, fromJSON string, patterns []string, stdout io.Writer, con *console) int {
-	fail := func(err error) int {
-		con.errorf("%v", err)
-		return exitError
-	}
+	fail := func(err error) int { return con.fail(err) } // con can change below
 	var rep *report.Report
 	if fromJSON != "" {
 		var err error
@@ -368,7 +372,7 @@ func serve(ctx context.Context, opts *options, set map[string]bool, port int, fr
 		// The UI is for exploration: it shows the packages that
 		// compile, and names the others.
 		var broken error
-		rep, broken, err = opts.analyze(selection, patterns, con)
+		rep, broken, err = opts.analyze(ctx, selection, patterns, con)
 		if err != nil {
 			return fail(err)
 		}
@@ -396,12 +400,8 @@ func serve(ctx context.Context, opts *options, set map[string]bool, port int, fr
 	fmt.Fprintf(stdout, "%s open %s %s\n", paint.Paint(tty.Green, "gotcha:"),
 		paint.Paint(tty.Underline, "http://"+ln.Addr().String()), paint.Paint(tty.Dim, "(Ctrl+C to stop)"))
 
-	// Take the interrupt signal only now. During the analysis, an
-	// interrupt ends the process in the default way. After the first
-	// interrupt, the default applies again.
-	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
+	ctx, stop := untilInterrupt(ctx)
 	defer stop()
-	context.AfterFunc(ctx, stop)
 	if err := server.Serve(ctx, ln); err != nil {
 		return fail(err)
 	}

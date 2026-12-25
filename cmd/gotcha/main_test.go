@@ -1385,7 +1385,7 @@ func Run() int {
 	})
 	cacheDir := filepath.Join(t.TempDir(), "cache")
 
-	// 1. Cold run with -cache-dir populates cache and matches default (uncached) output.
+	// 1. Cold run with -cache-dir populates cache and matches the output without a cache.
 	status1, out1, err1 := gotcha(t, "-format=json", "-cache-dir="+cacheDir, "./...")
 	if status1 != exitFindings {
 		t.Fatalf("cold run: status=%d err=%s", status1, err1)
@@ -1435,7 +1435,7 @@ func Spawn(f func()) {
 		t.Errorf("editing dependency should invalidate cache: status=%d out=%q err=%q", status, out, errOut)
 	}
 
-	// 5. Cache is disabled by default; -cache=false and -cache-dir=off override GOTCHA_CACHE.
+	// 5. -cache=false and -cache-dir=off override GOTCHA_CACHE.
 	envCacheDir := filepath.Join(t.TempDir(), "env-cache")
 	t.Setenv("GOTCHA_CACHE", envCacheDir)
 	if status, _, errOut := gotcha(t, "-cache=false", "./..."); status != exitClean {

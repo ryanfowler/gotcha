@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -30,6 +31,15 @@ func newConsole(w io.Writer, mode string) *console {
 // errorf reports why the command cannot continue.
 func (c *console) errorf(format string, args ...any) {
 	c.say(tty.Red, "gotcha:", format, args...)
+}
+
+// fail reports the error that stops the command, and returns the exit status.
+func (c *console) fail(err error) int {
+	c.errorf("%v", err)
+	if errors.Is(err, errInterrupted) {
+		return exitInterrupted
+	}
+	return exitError
 }
 
 // warnf reports a problem that does not stop the command.
@@ -95,7 +105,7 @@ var flagGroups = []struct {
 	title string
 	names []string
 }{
-	{"Rule selection", []string{"enable", "disable", "include-tests"}},
+	{"Rule selection", []string{"enable", "disable", "include-tests", "tags"}},
 	{"Output", []string{"format", "out", "color", "fix", "export-ui-data", "explain", "explain-race"}},
 	{"Web UI", []string{"serve", "port", "from-json"}},
 	{"Filtering & baselines", []string{"baseline", "write-baseline", "diff-base", "changed-files", "confidence"}},

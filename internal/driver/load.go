@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 
 	"golang.org/x/tools/go/packages"
 )
@@ -20,11 +21,24 @@ type loaded struct {
 	bad  []string            // the identifiers of the others
 }
 
-// load asks the go command for the packages and their dependencies.
-func load(ctx context.Context, patterns []string, tests bool) (*loaded, error) {
+// normalTags returns the same text for all lists that have the same build tags.
+// As the go command does, it also permits spaces between the tags.
+func normalTags(tags string) string {
+	list := strings.FieldsFunc(tags, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+	slices.Sort(list)
+	return strings.Join(slices.Compact(list), ",")
+}
+
+// load asks the go command for the packages and their dependencies. The text tags
+// is a result of normalTags.
+func load(ctx context.Context, patterns []string, tests bool, tags string) (*loaded, error) {
+	var flags []string
+	if tags != "" { // an empty flag would hide the tags of GOFLAGS
+		flags = []string{"-tags=" + tags}
+	}
 	mode := packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles |
 		packages.NeedImports | packages.NeedDeps | packages.NeedModule | packages.NeedTypesSizes
-	all, err := packages.Load(&packages.Config{Context: ctx, Mode: mode, Env: goListEnv(), Tests: tests}, patterns...)
+	all, err := packages.Load(&packages.Config{Context: ctx, Mode: mode, Env: goListEnv(), BuildFlags: flags, Tests: tests}, patterns...)
 	if err != nil {
 		return nil, err
 	}

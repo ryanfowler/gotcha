@@ -41,6 +41,7 @@ type fileConfig struct {
 	Enable         []string `json:"enable"`
 	Disable        []string `json:"disable"`
 	IncludeTests   *bool    `json:"include_tests"`
+	Tags           []string `json:"tags"`
 	MinAccesses    *int     `json:"min_accesses"`
 	DominanceRatio *float64 `json:"dominance_ratio"`
 	Jobs           *int     `json:"jobs"`
@@ -180,6 +181,9 @@ func (lc *loadedConfig) apply(o *options, out *outputOptions, set map[string]boo
 	}
 	if !set["include-tests"] && cfg.IncludeTests != nil {
 		o.includeTests = *cfg.IncludeTests
+	}
+	if !set["tags"] && len(cfg.Tags) > 0 {
+		o.tags = strings.Join(cfg.Tags, ",")
 	}
 	if !set["min-accesses"] && cfg.MinAccesses != nil {
 		o.locks.MinAccesses = *cfg.MinAccesses
