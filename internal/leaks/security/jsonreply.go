@@ -229,3 +229,59 @@ func partsOf(v ssa.Value) []ssa.Value {
 	}
 	return parts
 }
+
+// A replyEntry is a value with a name in a JSON object.
+type replyEntry struct {
+	name  string
+	value ssa.Value
+	at    ssa.Instruction // the instruction that puts the value into the object
+}
+
+// entriesOf returns the named values in the map or the struct that v is, and in the objects in it. It omits a field that
+// gets more than one value, because the code possibly removes the first one before it sends the object.
+func entriesOf(v ssa.Value, depth int) (entries []replyEntry) {
+	add := func(name string, value ssa.Value, at ssa.Instruction) {
+		entries = append(entries, replyEntry{name, value, at})
+		if depth < 2 {
+			entries = append(entries, entriesOf(value, depth+1)...)
+		}
+	}
+	made := inspect.MadeFrom(v)
+	if load, ok := made.(*ssa.UnOp); ok && load.Op == token.MUL {
+		made = load.X
+	}
+	switch made := made.(type) {
+	case *ssa.MakeMap:
+		for _, use := range inspect.UsesOfObject(made) {
+			if update, ok := use.(*ssa.MapUpdate); ok {
+				if name, ok := inspect.StringConst(update.Key); ok {
+					add(name, update.Value, update)
+				}
+			}
+		}
+	case *ssa.Alloc:
+		stores := make(map[*types.Var][]*ssa.Store)
+		var fields []*types.Var
+		for _, ref := range *made.Referrers() {
+			addr, ok := ref.(*ssa.FieldAddr)
+			if !ok {
+				continue
+			}
+			field, ok := engine.FieldVar(addr)
+			if !ok {
+				continue
+			}
+			for _, use := range *addr.Referrers() {
+				if store, ok := use.(*ssa.Store); ok && store.Addr == ssa.Value(addr) {
+					fields, stores[field] = append(fields, field), append(stores[field], store)
+				}
+			}
+		}
+		for _, field := range fields {
+			if list := stores[field]; len(list) == 1 {
+				add(field.Name(), list[0].Val, list[0])
+			}
+		}
+	}
+	return entries
+}
