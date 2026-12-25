@@ -204,5 +204,102 @@ func GoodLocal(paths []string) error {
 	}
 	return err
 }
+
+func (c *cache) initFile() error {
+	f, err := os.Open("a")
+	if err != nil {
+		return err
+	}
+	c.file = f
+	return nil
+}
+
+func (c *cache) GoodHelperCheck() error {
+	var err error
+	c.once.Do(func() { err = c.initFile() })
+	if err != nil {
+		return err
+	}
+	if c.file == nil {
+		return errors.New("not initialized")
+	}
+	return c.file.Sync()
+}
+
+func (c *cache) BadHelperReturn() (*os.File, error) {
+	var err error
+	c.once.Do(func() { err = c.initFile() }) // want "the next caller of BadHelperReturn gets a nil error"
+	return c.file, err
+}
+
+func (c *cache) initFileIndirect() error { return c.initFile() }
+
+func (c *cache) GoodHelperChain() error {
+	var err error
+	c.once.Do(func() { err = c.initFileIndirect() })
+	if err != nil {
+		return err
+	}
+	if c.file == nil {
+		return errors.New("not initialized")
+	}
+	return c.file.Sync()
+}
+
+func (c *cache) initFileRecursive(n int) error {
+	if n > 0 {
+		return c.initFileRecursive(n - 1)
+	}
+	return c.initFile()
+}
+
+func (c *cache) GoodHelperRecursive() error {
+	var err error
+	c.once.Do(func() { err = c.initFileRecursive(1) })
+	if err != nil {
+		return err
+	}
+	if c.file == nil {
+		return errors.New("not initialized")
+	}
+	return c.file.Sync()
+}
+
+func makeOtherCache() error {
+	f, err := os.Open("a")
+	if err != nil {
+		return err
+	}
+	other := &cache{file: f}
+	_ = other
+	return nil
+}
+
+func (c *cache) GoodLocalAllocInHelper() (*os.File, error) {
+	var err error
+	c.once.Do(func() { err = makeOtherCache() })
+	return c.file, err
+}
+
+func initShared() error {
+	f, err := os.Open("a")
+	if err != nil {
+		return err
+	}
+	shared = f
+	return nil
+}
+
+func GoodGlobalHelper() error {
+	var err error
+	once.Do(func() { err = initShared() })
+	if err != nil {
+		return err
+	}
+	if shared == nil {
+		return errors.New("not ready")
+	}
+	return shared.Sync()
+}
 `)
 }

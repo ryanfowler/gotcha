@@ -195,12 +195,31 @@ func isShared(addr ssa.Value) bool {
 	return false
 }
 
-// setsSame reports whether run stores to the same package variable or field as addr.
+// setsSame reports whether run, or a same-package helper it calls, stores to the same package
+// variable or field as addr.
 func setsSame(run *ssa.Function, addr ssa.Value) bool {
+	return setsSameSeen(run, addr, 0, make(map[*ssa.Function]int))
+}
+
+func setsSameSeen(run *ssa.Function, addr ssa.Value, depth int, seen map[*ssa.Function]int) bool {
+	if run == nil || depth > 3 {
+		return false
+	}
+	if prev, ok := seen[run]; ok && depth >= prev {
+		return false
+	}
+	seen[run] = depth
 	return slices.ContainsFunc(run.Blocks, func(b *ssa.BasicBlock) bool {
 		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
-			store, ok := instr.(*ssa.Store)
-			return ok && sameField(store.Addr, addr)
+			switch x := instr.(type) {
+			case *ssa.Store:
+				return sameField(x.Addr, addr) && (depth == 0 || isShared(x.Addr))
+			case *ssa.Call:
+				callee := x.Call.StaticCallee()
+				return callee != nil && callee.Pkg == run.Pkg && len(callee.Blocks) > 0 &&
+					setsSameSeen(callee, addr, depth+1, seen)
+			}
+			return false
 		})
 	})
 }
