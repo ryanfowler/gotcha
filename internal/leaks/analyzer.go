@@ -194,6 +194,7 @@ var checks = []struct {
 	{report.RuleRequestSetsRole, security.CheckRequestRoles},
 	{report.RuleRequestInURL, security.CheckRequestURLs},
 	{report.RulePasswordInReply, security.CheckPasswordReplies},
+	{report.RuleUncheckedToken, security.CheckUncheckedTokens},
 	{report.RuleOutsideTransaction, resource.CheckTransactions},
 	{report.RuleDeferInLoop, resource.CheckDeferInLoops},
 }

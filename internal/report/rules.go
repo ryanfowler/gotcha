@@ -80,6 +80,7 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleUncheckedToken         = "unchecked-token"
 	RulePasswordInReply        = "password-in-reply"
 	RuleRequestInURL           = "request-in-url"
 	RuleRequestSetsRole        = "request-sets-role"
@@ -2089,6 +2090,18 @@ var Rules = []RuleInfo{
 		Consequence: ConsequenceVulnerability,
 		Trigger:     "A client gets the reply.",
 		Assumes:     "The database contains a password or its hash in this field, and no other code removes it from the reply.",
+	},
+	{
+		ID:          RuleUncheckedToken,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Summary:     "a check of a token that ignores the result",
+		Finds:       "A middleware, or a function such as `ValidateToken`, that ignores the error of `jwt.Parse`, as in `token, _ := jwt.ParseWithClaims(text, claims, key)`, and does not read `token.Valid`. The parser gives the claims also if the signature is wrong, so a client can make a token for any user. Reject the token if the error is not nil",
+		Cause:       "The parser of a JSON Web Token gives the claims also if the signature is wrong. If the code ignores the error and token.Valid, it accepts a token that a client made without the key.",
+		Fix:         "Reject the token if the error of the parser is not nil.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "A client sends a token with a wrong signature.",
+		Assumes:     "No other code checks the token before the function.",
 	},
 	{
 		ID:          RuleOutsideTransaction,
