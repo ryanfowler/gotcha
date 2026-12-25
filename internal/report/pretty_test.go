@@ -705,3 +705,29 @@ func TestPrettyDiffOrder(t *testing.T) {
 		t.Errorf("diff reads the file again: %q", got)
 	}
 }
+
+// Multiple edits on one line must produce one combined diff pair.
+func TestPrettyDiffSameLine(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "a.go")
+	const src = "package p\n\nimport \"bytes\"\n\nfunc Strip(b []byte) []byte {\n\treturn bytes.TrimLeft(b, \"https://\")\n}\n"
+	if err := os.WriteFile(file, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fn := strings.Index(src, "TrimLeft")
+	arg := strings.Index(src, "\"https://\"")
+	argEnd := arg + len("\"https://\"")
+	fix := SuggestedFix{Edits: []TextEdit{
+		{File: file, Start: fn, End: fn + len("TrimLeft"), NewText: "TrimPrefix"},
+		{File: file, Start: arg, End: arg, NewText: "[]byte("},
+		{File: file, Start: argEnd, End: argEnd, NewText: ")"},
+	}}
+	p := &pretty{sources: make(sourceColumns)}
+	got := p.diff(fix)
+	want := []string{
+		`6 - return bytes.TrimLeft(b, "https://")`,
+		`6 + return bytes.TrimPrefix(b, []byte("https://"))`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("diff = %q, want %q", got, want)
+	}
+}
