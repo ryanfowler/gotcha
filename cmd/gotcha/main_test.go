@@ -461,7 +461,11 @@ func TestDeterministic(t *testing.T) {
 	dir := module(t, files)
 	ui := filepath.Join(dir, "ui.json")
 	var first string
-	for i := range 6 {
+	runs := 6
+	if testing.Short() {
+		runs = 2
+	}
+	for i := range runs {
 		status, out, errOut := gotcha(t, "-cache=false", "-format=json", "-export-ui-data="+ui, ".")
 		if status != exitFindings {
 			t.Fatalf("status = %d: %s", status, errOut)

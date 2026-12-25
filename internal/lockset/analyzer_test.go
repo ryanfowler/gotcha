@@ -77,6 +77,7 @@ func testdata(t *testing.T) string {
 }
 
 func TestLockSets(t *testing.T) {
+	t.Parallel()
 	analyzertest.Run(t, testdata(t), dump, "lockset/basic")
 }
 

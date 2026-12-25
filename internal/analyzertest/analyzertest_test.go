@@ -626,3 +626,29 @@ func TestRunWithSuggestedFixes(t *testing.T) {
 		})
 	}
 }
+
+func TestParallelFastLoad(t *testing.T) {
+	for i := range 8 {
+		t.Run(fmt.Sprintf("worker-%d", i), func(t *testing.T) {
+			t.Parallel()
+			got := run(t, badCalls, `package p
+
+import (
+	"context"
+	"dep"
+	"errors"
+)
+
+var _ = errors.New
+var _ context.Context
+
+func F() {
+	dep.IsBad() // want "use of IsBad"
+}
+`)
+			if len(got) > 0 {
+				t.Errorf("unexpected errors: %q", got)
+			}
+		})
+	}
+}

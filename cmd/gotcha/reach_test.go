@@ -100,18 +100,19 @@ func TestReach(t *testing.T) {
 		peek     string // the new body of (*Store).Peek, or ""
 		trigger  string // of the finding, or "" for no finding
 		likely   bool   // the program supports the finding and does not prove it
+		short    bool
 	}{
-		{name: "two handlers", trigger: "A request for the handler (*demo.server).show (through (*service.Service).Show) runs the marked code while a request for the handler (*demo.server).change (through (*service.Service).Change) changes the data."},
+		{name: "two handlers", trigger: "A request for the handler (*demo.server).show (through (*service.Service).Show) runs the marked code while a request for the handler (*demo.server).change (through (*service.Service).Change) changes the data.", short: true},
 		{name: "one handler", old: `http.HandleFunc("/change", s.change)`, new: "", more: "s.b.Show(); s.b.Change()", trigger: "Two requests run the handler (*demo.server).show (through (*service.Service).Show) at the same time."},
-		{name: "the caller holds a lock", old: locked, new: "s.b.ShowLocked()"},
+		{name: "the caller holds a lock", old: locked, new: "s.b.ShowLocked()", short: true},
 		{name: "another object", old: locked, new: "s.b.ShowOther()"},
 		{name: "a new object", old: locked, new: "s.b.ShowNew()"},
 		{name: "a server for each request", old: "_ = s.b.Show()", new: "p := &server{b: s.b}; http.HandlerFunc(p.peek).ServeHTTP(w, r) }\nfunc (s *server) peek(w http.ResponseWriter, r *http.Request) { _ = s.b.Show()"},
 		{name: "no handler", old: `http.HandleFunc("/show", s.show)`, new: "s.show(nil, nil)"},
 		{name: "a goroutine in a loop", old: `http.HandleFunc("/show", s.show)`, new: "go s.watch() }\nfunc (s *server) watch() { for { time.Sleep(time.Second); s.b.Show() }",
-			trigger: "The goroutine (*demo.server).watch (through (*service.Service).Show) runs the marked code while a request for the handler (*demo.server).change (through (*service.Service).Change) changes the data."},
+			trigger: "The goroutine (*demo.server).watch (through (*service.Service).Show) runs the marked code while a request for the handler (*demo.server).change (through (*service.Service).Change) changes the data.", short: true},
 		{name: "a goroutine that ends", old: `http.HandleFunc("/show", s.show)`, new: "go s.show(nil, nil)", likely: true,
-			trigger: "The goroutine (*demo.server).show runs the marked code while a request for the handler (*demo.server).change changes the data."},
+			trigger: "The goroutine (*demo.server).show runs the marked code while a request for the handler (*demo.server).change changes the data.", short: true},
 		{name: "a goroutine that waits in a callee", old: `http.HandleFunc("/show", s.show)`, new: "go s.show(nil, nil)",
 			peek: "{ drain(); return s.n }\n\nvar done = make(chan int)\n\nfunc drain() { <-done }"},
 		{name: "the end of a goroutine", old: `http.HandleFunc("/show", s.show)`, new: "go s.show(nil, nil)",
@@ -120,6 +121,9 @@ func TestReach(t *testing.T) {
 			peek:    "{\n\tx := 0\n\tprintln(x)\n\tdone, stop := make(chan int), make(chan int)\n\tgo func() { done <- 1; x = 1 }()\n\tfor {\n\t\tselect {\n\t\tcase <-done:\n\t\t\tprintln(s.n)\n\t\tcase <-stop:\n\t\t\treturn 0\n\t\t}\n\t}\n}",
 			trigger: "The goroutine (*demo.server).show runs the marked code while a request for the handler (*demo.server).change changes the data."},
 	} {
+		if testing.Short() && !tc.short {
+			continue
+		}
 		t.Run(tc.name, func(t *testing.T) {
 			files := maps.Clone(reachProgram)
 			main := strings.Replace(files["main.go"], tc.old, tc.new, 1)
@@ -173,15 +177,19 @@ func TestReach(t *testing.T) {
 func TestReachSelection(t *testing.T) {
 	module(t, reachProgram)
 	for _, tc := range []struct {
-		flag string
-		want bool
+		flag  string
+		want  bool
+		short bool
 	}{
-		{"-enable=", true}, {"-enable=locks", true}, {"-enable=all", true},
-		{"-enable=" + report.RuleUnlockedOutlier, true},
-		{"-enable=unlocked-field-access", false},
-		{"-disable=" + report.RuleUnlockedOutlier, false},
-		{"-disable=locks", false},
+		{"-enable=", true, true}, {"-enable=locks", true, false}, {"-enable=all", true, false},
+		{"-enable=" + report.RuleUnlockedOutlier, true, false},
+		{"-enable=unlocked-field-access", false, true},
+		{"-disable=" + report.RuleUnlockedOutlier, false, true},
+		{"-disable=locks", false, false},
 	} {
+		if testing.Short() && !tc.short {
+			continue
+		}
 		if _, out, errOut := gotcha(t, tc.flag, "./..."); strings.Contains(out, report.RuleUnlockedOutlier) != tc.want {
 			t.Errorf("%s: want %t, got:\n%s%s", tc.flag, tc.want, out, errOut)
 		}
@@ -1827,24 +1835,25 @@ func TestTransportRepeats(t *testing.T) {
 		main  string // the body of run
 		more  string // code to add to main.go
 		found bool
+		short bool
 	}{
-		{name: "one call", main: call},
+		{name: "one call", main: call, short: true},
 		{name: "one call in a goroutine", main: "go " + call},
 		{name: "no call", main: ""},
 		{name: "two calls", main: call + "; " + call},
-		{name: "a loop", main: "for { " + call + " }", found: true},
+		{name: "a loop", main: "for { " + call + " }", found: true, short: true},
 		{name: "a function value", main: "keep(client.Run)", more: "func keep(f func()) { f(); f() }"},
 		{name: "one call and a function value", main: call + "; keep(client.Run)", more: "func keep(f func()) { f() }"},
 		{name: "a caller with two calls", main: "again(); again()", more: "func again() { " + call + " }"},
 		{name: "a function literal", main: "f := func() { " + call + " }; keep(f)", more: "func keep(f func()) { f(); f() }"},
-		{name: "a loop with two iterations", main: `for _, path := range []string{"/a", "/b"} { println(path); ` + call + " }"},
+		{name: "a loop with two iterations", main: `for _, path := range []string{"/a", "/b"} { println(path); ` + call + " }", short: true},
 		{name: "a loop with two iterations in the package", main: "client.Twice()"},
 		{name: "a loop around a function with two iterations", main: "for { client.Twice() }", found: true},
 		{name: "a loop around a loop with two iterations", main: "for { twice() }", more: "func twice() { for range 2 { " + call + " } }", found: true},
 		{name: "a handler and a helper", main: `http.HandleFunc("/", handle)`, more: "func handle(w http.ResponseWriter, r *http.Request) { help() }\n\nfunc help() { go " + call + " }", found: true},
 		{name: "a caller in a loop", main: "for { again() }", more: "func again() { " + call + " }", found: true},
 		{name: "a goroutine in a loop", main: "for { go " + call + " }", found: true},
-		{name: "a request handler", main: `http.HandleFunc("/", handle)`, more: "func handle(w http.ResponseWriter, r *http.Request) { " + call + " }", found: true},
+		{name: "a request handler", main: `http.HandleFunc("/", handle)`, more: "func handle(w http.ResponseWriter, r *http.Request) { " + call + " }", found: true, short: true},
 		{name: "an interface", main: "var r runner = job{}; r.do(); r.do()", more: "type runner interface{ do() }\n\ntype job struct{}\n\nfunc (job) do() { " + call + " }"},
 		{name: "a method with the name main", main: "var w worker; for { w.main() }", more: "type worker struct{}\n\nfunc (worker) main() { " + call + " }", found: true},
 		{name: "a function main of another package", main: "for { other.Main() }", found: true},
@@ -1856,6 +1865,9 @@ func TestTransportRepeats(t *testing.T) {
 		{name: "a call for a package variable", main: "client.Get()", more: "var _ = client.Get()"},
 		{name: "a recursive caller", main: "", more: "func again() { " + call + "; again() }"},
 	} {
+		if testing.Short() && !tc.short {
+			continue
+		}
 		t.Run(tc.name, func(t *testing.T) {
 			get := ""
 			if strings.Contains(tc.main, "client.Get") {

@@ -79,35 +79,39 @@ func TestSupport(t *testing.T) {
 		watch  = "func (s *server) watch() { for { time.Sleep(time.Second); println(s.t.Peek()) } }\n"
 	)
 	for _, tc := range []struct {
-		name string
-		code string
-		want bool
+		name  string
+		code  string
+		want  bool
+		short bool
 	}{
-		{"a goroutine", change + look + "func (s *server) launch() { go s.look() }", true},
-		{"a goroutine of a group", change + look + "func (s *server) launch() { var wg sync.WaitGroup; wg.Go(func() { s.look() }) }", true},
-		{"an element", change + "func (s *server) look() { println(s.all[0].Peek()) }\nfunc (s *server) launch() { go s.look() }", false},
-		{"a function that prepares", change + "func (s *server) look() { s.initView() }\nfunc (s *server) initView() { println(s.t.Peek()) }\nfunc (s *server) launch() { go s.look() }", false},
+		{"a goroutine", change + look + "func (s *server) launch() { go s.look() }", true, true},
+		{"a goroutine of a group", change + look + "func (s *server) launch() { var wg sync.WaitGroup; wg.Go(func() { s.look() }) }", true, false},
+		{"an element", change + "func (s *server) look() { println(s.all[0].Peek()) }\nfunc (s *server) launch() { go s.look() }", false, false},
+		{"a function that prepares", change + "func (s *server) look() { s.initView() }\nfunc (s *server) initView() { println(s.t.Peek()) }\nfunc (s *server) launch() { go s.look() }", false, false},
 
-		{"a lock at the start", change + look + "func (s *server) launch() { s.mu.Lock(); go s.look(); s.mu.Unlock() }", false},
-		{"a lock at the start of a loop", change + watch + "func (s *server) launch() { s.mu.Lock(); go s.watch(); s.mu.Unlock() }", true},
-		{"a lock at the start of a loop in another package", change + "func (s *server) launch() { s.mu.Lock(); go s.t.Watch(); s.mu.Unlock() }", true},
-		{"a lock of the caller of the starter", change + look + "func (s *server) launch() { s.mu.Lock(); s.fork(); s.mu.Unlock() }\nfunc (s *server) fork() { go s.look() }", false},
-		{"no lock of the caller of the starter", change + look + "func (s *server) launch() { s.fork() }\nfunc (s *server) fork() { go s.look() }", true},
-		{"a literal that the function calls", change + look + "func (s *server) launch() { go s.run() }\nfunc (s *server) run() { func() { s.look() }() }", true},
-		{"a literal that other code calls", change + look + "func (s *server) launch() { go s.run() }\nfunc (s *server) run() { s.with(func() { s.look() }) }", false},
-		{"a timer", change + look + "func (s *server) launch() { time.AfterFunc(time.Second, func() { s.look() }) }", true},
-		{"a method Go that starts no goroutine", change + look + "type group struct{}\nfunc (group) Go(f func()) { f() }\nfunc (s *server) launch() { group{}.Go(func() { s.look() }) }", false},
-		{"a lock method as a value", change + look + "func (s *server) launch() { take(s.mu.Lock); go s.look(); s.mu.Unlock() }", false},
+		{"a lock at the start", change + look + "func (s *server) launch() { s.mu.Lock(); go s.look(); s.mu.Unlock() }", false, true},
+		{"a lock at the start of a loop", change + watch + "func (s *server) launch() { s.mu.Lock(); go s.watch(); s.mu.Unlock() }", true, false},
+		{"a lock at the start of a loop in another package", change + "func (s *server) launch() { s.mu.Lock(); go s.t.Watch(); s.mu.Unlock() }", true, false},
+		{"a lock of the caller of the starter", change + look + "func (s *server) launch() { s.mu.Lock(); s.fork(); s.mu.Unlock() }\nfunc (s *server) fork() { go s.look() }", false, false},
+		{"no lock of the caller of the starter", change + look + "func (s *server) launch() { s.fork() }\nfunc (s *server) fork() { go s.look() }", true, false},
+		{"a literal that the function calls", change + look + "func (s *server) launch() { go s.run() }\nfunc (s *server) run() { func() { s.look() }() }", true, false},
+		{"a literal that other code calls", change + look + "func (s *server) launch() { go s.run() }\nfunc (s *server) run() { s.with(func() { s.look() }) }", false, false},
+		{"a timer", change + look + "func (s *server) launch() { time.AfterFunc(time.Second, func() { s.look() }) }", true, false},
+		{"a method Go that starts no goroutine", change + look + "type group struct{}\nfunc (group) Go(f func()) { f() }\nfunc (s *server) launch() { group{}.Go(func() { s.look() }) }", false, false},
+		{"a lock method as a value", change + look + "func (s *server) launch() { take(s.mu.Lock); go s.look(); s.mu.Unlock() }", false, false},
 
-		{"two goroutines", none + look + "func (s *server) launch() { go s.look(); go s.update() }\nfunc (s *server) update() { s.t.Add() }", true},
-		{"a change before the start", none + look + "func (s *server) launch() { go s.update() }\nfunc (s *server) update() { s.t.Add(); go s.look() }", false},
-		{"a change before the start of a loop", none + watch + "func (s *server) launch() { go s.update() }\nfunc (s *server) update() { s.t.Add(); go s.watch() }", true},
-		{"a use before the start", none + look + "func (s *server) launch() { go s.look(); }\nfunc (s *server) update() { s.t.Add() }\n", false},
-		{"a wait for a loop", none + watch + "func (s *server) launch() { go s.update() }\nfunc (s *server) update() { s.t.Add(); var wg sync.WaitGroup; wg.Go(s.watch); wg.Go(func() { for { time.Sleep(1); s.look() } }); wg.Wait() }\n" + look, false},
+		{"two goroutines", none + look + "func (s *server) launch() { go s.look(); go s.update() }\nfunc (s *server) update() { s.t.Add() }", true, true},
+		{"a change before the start", none + look + "func (s *server) launch() { go s.update() }\nfunc (s *server) update() { s.t.Add(); go s.look() }", false, false},
+		{"a change before the start of a loop", none + watch + "func (s *server) launch() { go s.update() }\nfunc (s *server) update() { s.t.Add(); go s.watch() }", true, false},
+		{"a use before the start", none + look + "func (s *server) launch() { go s.look(); }\nfunc (s *server) update() { s.t.Add() }\n", false, false},
+		{"a wait for a loop", none + watch + "func (s *server) launch() { go s.update() }\nfunc (s *server) update() { s.t.Add(); var wg sync.WaitGroup; wg.Go(s.watch); wg.Go(func() { for { time.Sleep(1); s.look() } }); wg.Wait() }\n" + look, false, false},
 
-		{"a change by each user", none + "func (s *server) launch() { go s.a(); go s.b() }\nfunc (s *server) a() { println(s.t.Peek()); s.t.Add() }\nfunc (s *server) b() { println(s.t.Peek()); s.t.Add() }", true},
-		{"a change by the last user", none + "func (s *server) launch() { go s.a(); go s.b() }\nfunc (s *server) a() { println(s.t.Peek()); if atomic.AddInt32(&s.users, -1) == 0 { s.t.Add() } }\nfunc (s *server) b() { println(s.t.Peek()); if atomic.AddInt32(&s.users, -1) == 0 { s.t.Add() } }", false},
+		{"a change by each user", none + "func (s *server) launch() { go s.a(); go s.b() }\nfunc (s *server) a() { println(s.t.Peek()); s.t.Add() }\nfunc (s *server) b() { println(s.t.Peek()); s.t.Add() }", true, false},
+		{"a change by the last user", none + "func (s *server) launch() { go s.a(); go s.b() }\nfunc (s *server) a() { println(s.t.Peek()); if atomic.AddInt32(&s.users, -1) == 0 { s.t.Add() } }\nfunc (s *server) b() { println(s.t.Peek()); if atomic.AddInt32(&s.users, -1) == 0 { s.t.Add() } }", false, true},
 	} {
+		if testing.Short() && !tc.short {
+			continue
+		}
 		t.Run(tc.name, func(t *testing.T) {
 			module(t, map[string]string{"table/table.go": supportTable, "main.go": supportPrelude + tc.code})
 			if got := len(outliers(t)) > 0; got != tc.want {

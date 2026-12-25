@@ -16,6 +16,7 @@ import (
 // a time. The stand-in has the lock of the real library: a channel, which does
 // not order the calls of the program.
 func TestLibraryLimits(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"github.com/gorilla/websocket/conn.go": `package websocket
 

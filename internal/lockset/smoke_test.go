@@ -19,6 +19,7 @@ func TestRealPackages(t *testing.T) {
 	if testing.Short() {
 		t.Skip("loads and analyzes large packages")
 	}
+	t.Parallel()
 	cfg := &packages.Config{Mode: packages.LoadAllSyntax, Tests: true}
 	pkgs, err := packages.Load(cfg, "sync", "net/http", "database/sql", "go/types", "iter")
 	if err != nil {
