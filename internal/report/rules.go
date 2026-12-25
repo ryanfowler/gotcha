@@ -80,6 +80,7 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleUnverifiedPayment      = "unverified-payment-event"
 	RuleIgnoredRequest         = "ignored-request-error"
 	RuleEmptyCode              = "empty-login-code"
 	RulePlainCookie            = "unsigned-login-cookie"
@@ -2350,6 +2351,18 @@ var Rules = []RuleInfo{
 		Consequence: ConsequenceWrong,
 		Trigger:     "A client sends JSON with an error, or a number in place of a text.",
 		Assumes:     "The database accepts the empty fields.",
+	},
+	{
+		ID:          RuleUnverifiedPayment,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Summary:     "The server believes each message that tells about a payment",
+		Finds:       "A handler that reads a message about a payment, as in `c.BindJSON(&event)`, and believes a status such as `checkout.session.completed`, `charge.success`, or `settlement`, without an examination of the sender. An attacker then sends this message and gets an order without a payment. The rule is silent if the handler, or a function of the package that it uses, reads a header, uses a function such as `VerifySignature`, or asks the provider for the status",
+		Cause:       "A payment provider such as Stripe or Midtrans sends a message to the server when a customer paid. The address of this handler is not secret, and each client can send the same message. If the handler does not examine the signature of the message, an attacker gets an order without a payment.",
+		Fix:         "Examine the signature, for example with `webhook.ConstructEvent` of Stripe, or the token in the header. Or ask the provider for the status of the payment.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "An attacker sends a message about a payment that did not occur.",
+		Assumes:     "No other code, such as a middleware or a firewall, examines the sender.",
 	},
 	{
 		ID:          RuleOutsideTransaction,

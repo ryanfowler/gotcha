@@ -154,6 +154,11 @@ var (
 		"(*github.com/gofiber/fiber/v3.Bind)":                                          "Body JSON Form Query All",
 	})
 	readsAll = engine.NewFuncSet(map[string]string{"io io/ioutil": "ReadAll"})
+	// readsBody matches the methods that return the full body of a request.
+	readsBody = engine.NewFuncSet(map[string]string{
+		"(*github.com/gin-gonic/gin.Context)": "GetRawData",
+		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx) (github.com/gofiber/fiber/v3.Ctx)": "Body BodyRaw",
+	})
 )
 
 // FillsFromRequest reports whether call fills a struct from a request.
@@ -164,12 +169,16 @@ func FillsFromRequest(call *ssa.Call) bool {
 		decoder, ok := engine.Origin(call.Call.Args[0]).(*ssa.Call)
 		return ok && CalleeName(decoder) == "encoding/json.NewDecoder" && isRequestBody(ArgsOf(&decoder.Call)[0])
 	case "encoding/json.Unmarshal":
-		data, ok := engine.Origin(call.Call.Args[0]).(*ssa.Extract)
+		data := engine.Origin(call.Call.Args[0])
+		if result, ok := data.(*ssa.Extract); ok {
+			data = result.Tuple
+		}
+		read, ok := data.(*ssa.Call)
 		if !ok {
 			return false
 		}
-		read, ok := data.Tuple.(*ssa.Call)
-		return ok && readsAll.HasFunc(CalleeOf(&read.Call)) && isRequestBody(ArgsOf(&read.Call)[0])
+		callee := CalleeOf(&read.Call)
+		return readsBody.HasFunc(callee) || readsAll.HasFunc(callee) && isRequestBody(ArgsOf(&read.Call)[0])
 	}
 	return fillsFromRequest.Has(name)
 }
