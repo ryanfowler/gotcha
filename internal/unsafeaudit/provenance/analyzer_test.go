@@ -4,7 +4,6 @@ import (
 	"go/ast"
 	"go/types"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -271,10 +270,6 @@ func Fill(b []byte) {
 func ReadOnly(b []byte) int {
 	return len(b)
 }
-
-func Unused(b []byte) {
-	b[0] = 2
-}
 `,
 		"use/use.go": `package use
 
@@ -300,17 +295,9 @@ func DynamicCall(s string, cond bool) {
 `,
 	})
 
-	var unusedFn atomic.Pointer[ssa.Function]
 	wrappedProv := *provenance.Analyzer
 	origRun := provenance.Analyzer.Run
 	wrappedProv.Run = func(pass *analysis.Pass) (any, error) {
-		if pass.Pkg.Name() == "dep" {
-			for _, fn := range pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs {
-				if fn.Name() == "Unused" {
-					unusedFn.Store(fn)
-				}
-			}
-		}
 		var done atomic.Bool
 		origImport := pass.ImportObjectFact
 		pass.ImportObjectFact = func(obj types.Object, fact analysis.Fact) bool {
@@ -324,10 +311,10 @@ func DynamicCall(s string, cond bool) {
 		return res, err
 	}
 
-	var sawStaticMut, sawDynamicMut, sawStaticSum, sawUnusedSum bool
+	var sawStaticMut, sawDynamicMut bool
 	consumer := &analysis.Analyzer{
 		Name:     "consumer",
-		Doc:      "queries Result.Summary and Result.Mutated after provenance.Analyzer finishes",
+		Doc:      "queries Result.Mutated after provenance.Analyzer finishes",
 		Requires: []*analysis.Analyzer{engine.Analyzer, &wrappedProv},
 		Run: func(pass *analysis.Pass) (any, error) {
 			if pass.Pkg.Name() != "use" {
@@ -350,11 +337,6 @@ func DynamicCall(s string, cond bool) {
 								} else {
 									sawStaticMut = true
 								}
-								if sum := res.Summary(sc); !slices.Contains(sum.MutatesByteSliceParam, 0) {
-									t.Errorf("Summary(dep.Fill).MutatesByteSliceParam = %v, want [0]", sum.MutatesByteSliceParam)
-								} else {
-									sawStaticSum = true
-								}
 							}
 						}
 						if fn.Name() == "DynamicCall" && call.Common().StaticCallee() == nil {
@@ -369,21 +351,12 @@ func DynamicCall(s string, cond bool) {
 					}
 				}
 			}
-			if unused := unusedFn.Load(); unused != nil {
-				sum := res.Summary(unused)
-				if sum == nil {
-					t.Errorf("Summary(dep.Unused) = nil, want non-nil empty summary")
-				} else {
-					sawUnusedSum = true
-				}
-			}
 			return nil, nil
 		},
 	}
 
 	analyzertest.Run(t, dir, consumer, "use")
-	if !sawStaticMut || !sawDynamicMut || !sawStaticSum || !sawUnusedSum {
-		t.Errorf("missing assertions: staticMut=%v dynamicMut=%v staticSum=%v unusedSum=%v",
-			sawStaticMut, sawDynamicMut, sawStaticSum, sawUnusedSum)
+	if !sawStaticMut || !sawDynamicMut {
+		t.Errorf("missing assertions: staticMut=%v dynamicMut=%v", sawStaticMut, sawDynamicMut)
 	}
 }

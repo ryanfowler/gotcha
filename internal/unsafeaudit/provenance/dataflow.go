@@ -29,7 +29,7 @@ var Analyzer = &analysis.Analyzer{
 
 // FactsOnlyAnalyzer exports the same UnsafeSummary facts as Analyzer but skips
 // AST conversion-span collection and safepoint diagnostic reporting. Its
-// returned *Result is intentionally empty (calling Of, Summary, or Mutated on
+// returned *Result is intentionally empty (calling Of or Mutated on
 // it is invalid and will panic) so no internal analysis state is retained.
 //
 // It needs engine.Syntax: only the type information shows that a package uses
@@ -64,13 +64,6 @@ func (r *Result) Of(v ssa.Value) Provenance {
 	}
 	val := r.a.kind(v)
 	return Provenance{Kind: val.kind, OriginType: val.origin, OriginPos: val.pos}
-}
-
-// Summary returns the unsafe summary of a function of this package or
-// of an imported package. It never returns nil. Callers must treat the
-// returned summary as read-only.
-func (r *Result) Summary(fn *ssa.Function) *facts.UnsafeSummary {
-	return r.a.summary(fn)
 }
 
 // Mutated returns the arguments of a call through which the callee
@@ -306,41 +299,14 @@ func run(pass *analysis.Pass, factsOnly bool) (any, error) {
 }
 
 // preloadForeignSummaries populates foreignSummaries for every external
-// function that Result.Summary or Result.Mutated may query after run returns,
-// so no method on Result calls pass.ImportObjectFact after the analyzer ends.
+// function that Result.Mutated may query after run returns, so no method on
+// Result calls pass.ImportObjectFact after the analyzer ends.
 func (a *pkgAnalysis) preloadForeignSummaries() {
-	var ops []*ssa.Value
 	for _, fn := range a.prog.Funcs {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
 				if call, ok := instr.(ssa.CallInstruction); ok {
-					common := call.Common()
-					if sc := common.StaticCallee(); sc != nil {
-						a.summary(sc)
-						if callee := a.prog.SoleCallee(call); callee != nil && callee != sc {
-							a.summary(callee)
-						}
-					} else if a.anyMutatesByteSlice {
-						hasByteSlice := common.IsInvoke() && isByteSlice(common.Value.Type())
-						if !hasByteSlice {
-							hasByteSlice = slices.ContainsFunc(common.Args, func(v ssa.Value) bool {
-								return isByteSlice(v.Type())
-							})
-						}
-						if hasByteSlice {
-							for _, callee := range a.prog.Callees(call) {
-								a.summary(callee)
-							}
-						}
-					}
-				}
-				ops = instr.Operands(ops[:0])
-				for _, op := range ops {
-					if op != nil {
-						if f, ok := (*op).(*ssa.Function); ok {
-							a.summary(f)
-						}
-					}
+					a.mutated(call)
 				}
 			}
 		}
