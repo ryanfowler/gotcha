@@ -112,5 +112,17 @@ func (s *server) GoodAgain(ctx context.Context) {
 	s.http.Shutdown(sub)
 	go s.GoodAgain(ctx)
 }
+
+func (s *server) BadNestedDefer() error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	go func() {
+		defer func() {
+			s.http.Shutdown(ctx) // want "the deferred call at"
+		}()
+		os.Exit(0)
+	}()
+	return nil
+}
 `)
 }

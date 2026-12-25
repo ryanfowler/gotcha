@@ -253,6 +253,64 @@ func GoodValue(c *gin.Context) {
 	name := c.Query("name")
 	go func() { println(name) }()
 }
+
+func BadNestedDefer(db *sql.DB) func(c *gin.Context) {
+	return func(c *gin.Context) {
+		ctx := c.Request.Context()
+		go func() {
+			defer func() {
+				db.PingContext(ctx) // want "uses the context of the request"
+			}()
+		}()
+		c.JSON(200, nil)
+	}
+}
+
+func BadNestedClosure(c *gin.Context) {
+	go func() {
+		run := func() {
+			println(c.Query("name")) // want "uses the context of the web framework"
+		}
+		run()
+	}()
+	c.JSON(200, nil)
+}
+
+func GoodNestedDeferDone(db *sql.DB) func(c *gin.Context) {
+	return func(c *gin.Context) {
+		ctx := c.Request.Context()
+		go func() {
+			defer func() {
+				if ctx.Err() == nil {
+					db.PingContext(ctx)
+				}
+			}()
+		}()
+		c.JSON(200, nil)
+	}
+}
+
+func BadNestedGo(db *sql.DB) func(c *gin.Context) {
+	return func(c *gin.Context) {
+		ctx := c.Request.Context()
+		go func() {
+			go func() {
+				db.PingContext(ctx) // want "uses the context of the request"
+			}()
+		}()
+		c.JSON(200, nil)
+	}
+}
+
+func GoodNestedDeferCopy(c *gin.Context) {
+	cc := c.Copy()
+	go func() {
+		defer func() {
+			println(cc.Query("name"))
+		}()
+	}()
+	c.JSON(200, nil)
+}
 `})
 	if err != nil {
 		t.Fatal(err)
