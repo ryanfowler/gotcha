@@ -2,15 +2,12 @@ package engine
 
 import (
 	"bytes"
-	"go/ast"
 	"go/importer"
-	"go/parser"
 	"go/token"
 	"go/types"
 	"slices"
 	"testing"
 
-	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
 )
 
@@ -84,24 +81,7 @@ func use(w io.Writer, o *outer, requests map[string][]*http.Request) (err error)
 }
 `
 	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "p.go", src, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pass := &analysis.Pass{Fset: fset, Files: []*ast.File{file}, TypesInfo: &types.Info{
-		Types:        make(map[ast.Expr]types.TypeAndValue),
-		Defs:         make(map[*ast.Ident]types.Object),
-		Uses:         make(map[*ast.Ident]types.Object),
-		Implicits:    make(map[ast.Node]types.Object),
-		Instances:    make(map[*ast.Ident]types.Instance),
-		Scopes:       make(map[ast.Node]*types.Scope),
-		Selections:   make(map[*ast.SelectorExpr]*types.Selection),
-		FileVersions: make(map[*ast.File]string),
-	}}
-	conf := types.Config{Importer: importer.ForCompiler(fset, "source", nil)}
-	if pass.Pkg, err = conf.Check("p", fset, pass.Files, pass.TypesInfo); err != nil {
-		t.Fatal(err)
-	}
+	pass := typeCheck(t, fset, "p", src, importer.ForCompiler(fset, "source", nil))
 	build := func(createImports func(*ssa.Program)) (string, *ssa.Package) {
 		prog := ssa.NewProgram(fset, 0)
 		createImports(prog)
@@ -117,7 +97,7 @@ func use(w io.Writer, o *outer, requests map[string][]*http.Request) (err error)
 			prog.CreatePackage(p, nil, nil, true)
 		}
 	})
-	got, pkg := build(func(prog *ssa.Program) { createImports(prog, pass) })
+	got, pkg := build(func(prog *ssa.Program) { createImports(prog, &pass) })
 	if got != want {
 		t.Errorf("the SSA is\n%s\nwant\n%s", got, want)
 	}

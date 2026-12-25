@@ -20,10 +20,10 @@ func buildSSA(t *testing.T, src string) *buildssa.SSA {
 	return buildProgram(t, src).SSA
 }
 
-// buildProgram is like buildSSA, but returns the complete result of Analyzer.
-func buildProgram(t *testing.T, src string) *Program {
+// typeCheck parses and type-checks src as package path and returns a base
+// analysis.Pass with no-op fact functions.
+func typeCheck(t *testing.T, fset *token.FileSet, path, src string, imp types.Importer) analysis.Pass {
 	t.Helper()
-	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "p.go", src, parser.SkipObjectResolution|parser.ParseComments)
 	if err != nil {
 		t.Fatal(err)
@@ -39,25 +39,34 @@ func buildProgram(t *testing.T, src string) *Program {
 		Selections:   make(map[*ast.SelectorExpr]*types.Selection),
 		FileVersions: make(map[*ast.File]string),
 	}
-	conf := &types.Config{Importer: importer.ForCompiler(fset, "source", nil)}
-	pkg, err := conf.Check("example.com/p", fset, files, info)
+	conf := &types.Config{Importer: imp}
+	pkg, err := conf.Check(path, fset, files, info)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return analysis.Pass{
+		Fset:             fset,
+		Files:            files,
+		Pkg:              pkg,
+		TypesInfo:        info,
+		ResultOf:         map[*analysis.Analyzer]any{},
+		ImportObjectFact: func(types.Object, analysis.Fact) bool { return false },
+		ExportObjectFact: func(types.Object, analysis.Fact) {},
+	}
+}
+
+// buildProgram is like buildSSA, but returns the complete result of Analyzer.
+func buildProgram(t *testing.T, src string) *Program {
+	t.Helper()
+	fset := token.NewFileSet()
+	base := typeCheck(t, fset, "example.com/p", src, importer.ForCompiler(fset, "source", nil))
 	// Run engine.Analyzer and its dependencies, in dependency order.
 	results := make(map[*analysis.Analyzer]any)
 	for _, a := range []*analysis.Analyzer{NoReturnAnalyzer, Analyzer} {
-		pass := &analysis.Pass{
-			Analyzer:         a,
-			Fset:             fset,
-			Files:            files,
-			Pkg:              pkg,
-			TypesInfo:        info,
-			ResultOf:         results,
-			ImportObjectFact: func(types.Object, analysis.Fact) bool { return false },
-			ExportObjectFact: func(types.Object, analysis.Fact) {},
-		}
-		res, err := a.Run(pass)
+		pass := base
+		pass.Analyzer = a
+		pass.ResultOf = results
+		res, err := a.Run(&pass)
 		if err != nil {
 			t.Fatal(err)
 		}
