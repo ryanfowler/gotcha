@@ -370,7 +370,8 @@ opt-in.
 
 ### Make the opt-in rules more exact
 
-Use `TestPrecisionOptIn` for each change. Review each new finding and add it to
+Use `TestPrecision` for each change. It also runs the opt-in rules. Use `TestPrecisionOptIn` too for a change of
+`unlocked-access-outlier`, `protected-data`, or `mixed-atomic-access`. Review each new finding and add it to
 the opt-in ledger. Do not lose a real defect. Possible next steps:
 
 - Use the whole-program proof of a private object also for `protected-data`.
