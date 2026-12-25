@@ -115,11 +115,11 @@ func Scanned(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var storedOTP string
-	conn.QueryRow("SELECT login_code FROM users WHERE email = $1", req.Email).Scan(&storedOTP)
+	conn.QueryRow("SELECT otp FROM users WHERE email = $1", req.Email).Scan(&storedOTP)
 	if req.OTP != storedOTP { // want "otp is empty if the person has no code"
 		return
 	}
-	conn.Exec("UPDATE users SET login_code = '' WHERE email = $1", req.Email)
+	conn.Exec("UPDATE users SET otp = '' WHERE email = $1", req.Email)
 	http.SetCookie(w, &http.Cookie{Name: "session"})
 }
 
@@ -238,6 +238,84 @@ func GoodNoAccess(c *gin.Context) {
 	c.JSON(200, "the address is correct")
 }
 `,
+		"s/s.go": `package s
+
+import (
+	"crypto/subtle"
+	"database/sql"
+	"unicode/utf8"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+)
+
+var (
+	db   *gorm.DB
+	conn *sql.DB
+	cfg  User
+)
+
+type User struct{ Email, Password, OTP, ResetToken string }
+
+func newJWT(email string) string     { return "" }
+func revokeSession(email string)     {}
+func sendInvalidCode(c *gin.Context) {}
+
+func Clear(user *User) {
+	user.OTP = ""
+	user.ResetToken = ""
+	db.Save(user)
+}
+
+func Constant(c *gin.Context) {
+	var req User
+	c.ShouldBindJSON(&req)
+	var user User
+	db.Where("email = ?", req.Email).First(&user)
+	if subtle.ConstantTimeCompare([]byte(user.OTP), []byte(req.OTP)) != 1 { // want "OTP is empty if the person has no code"
+		sendInvalidCode(c)
+		return
+	}
+	c.JSON(200, newJWT(user.Email))
+}
+
+func GoodInsert(c *gin.Context) {
+	var req User
+	c.ShouldBindJSON(&req)
+	conn.Exec("INSERT INTO users (email, password, reset_token) VALUES ($1, $2, $3) ON CONFLICT (email) DO UPDATE SET reset_token = $3", req.Email, req.Password, req.ResetToken)
+	newJWT(req.Email)
+}
+
+func GoodRevoke(c *gin.Context) {
+	var req User
+	c.ShouldBindJSON(&req)
+	var user User
+	db.Where("reset_token = ?", req.ResetToken).First(&user)
+	revokeSession(user.Email)
+	user.Password = ""
+	c.JSON(200, user)
+}
+
+func GoodSetting(c *gin.Context) {
+	var req User
+	c.ShouldBindJSON(&req)
+	if cfg.OTP != req.OTP {
+		return
+	}
+	c.JSON(200, newJWT(req.Email))
+}
+
+func GoodCount(c *gin.Context) {
+	var req User
+	c.ShouldBindJSON(&req)
+	var user User
+	db.Where("email = ?", req.Email).First(&user)
+	if utf8.RuneCountInString(req.OTP) != 6 || user.OTP != req.OTP {
+		return
+	}
+	c.JSON(200, newJWT(user.Email))
+}
+`,
 		"q/q.go": `package q
 
 import (
@@ -251,7 +329,15 @@ type User struct{ Email, OTP string }
 
 func newJWT(email string) string { return "" }
 
-// GoodKept is silent: no code of the package makes the stored code empty.
+func Show(c *gin.Context) {
+	var user User
+	db.First(&user)
+	user.OTP = ""
+	c.JSON(200, user)
+	c.JSON(200, map[string]any{"otp": ""})
+}
+
+// GoodKept is silent: no code of the package makes the stored code empty in the database.
 func GoodKept(c *gin.Context) {
 	var req struct{ Email, OTP string }
 	c.ShouldBindJSON(&req)
@@ -293,5 +379,5 @@ func Update(c *gin.Context) {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleEmptyCode: true}}), "p", "q", "r")
+	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleEmptyCode: true}}), "p", "q", "r", "s")
 }

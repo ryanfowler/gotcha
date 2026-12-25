@@ -33,8 +33,20 @@ var (
 	scansRow = engine.NewFuncSet(map[string]string{"(*database/sql.Row) (*database/sql.Rows) (github.com/jackc/pgx/v*.Row) (github.com/jackc/pgx/v*.Rows)": "Scan"})
 	// namesLimit matches the names of data that shows whether a code is still valid.
 	namesLimit = inspect.NameWords{Contains: inspect.Words("expir expiry valid used verified attempt until ttl sentat createdat updatedat")}
-	// namesEntry matches the names of functions that a program calls to log a person in, or to make a new password.
-	namesEntry = inspect.NameWords{Contains: inspect.Words("jwt token session setcookie generatefrompassword hashpassword passwordhash hashandsalt updatepassword setpassword changepassword resetpassword")}
+	// startsStatement has the words that start a full SQL statement.
+	startsStatement = inspect.Words("SELECT INSERT UPDATE DELETE WITH")
+	// namesFailure matches the names that namesLimit matches only by accident.
+	namesFailure = inspect.NameWords{Contains: inspect.Words("invalid")}
+	// namesPasswordChange matches the names of functions that make or store a new password. makesLogin and namesNewLogin match
+	// together the names of functions that log a person in, such as GenerateJWT.
+	namesPasswordChange = inspect.NameWords{Contains: inspect.Words("generatefrompassword hashpassword passwordhash hashandsalt updatepassword setpassword changepassword resetpassword")}
+	namesNewLogin       = inspect.NameWords{Contains: inspect.Words("jwt token session signedstring")}
+	makesLogin          = inspect.NameWords{Contains: inspect.Words("gen creat new issue sign make build start encode set save")}
+	// savesRow matches the names of functions that store data in a database.
+	savesRow = inspect.NameWords{Contains: inspect.Words("save update upsert exec replace insert create")}
+	// measuresText and comparesBytes match functions that give the length of a text, and that compare two texts.
+	measuresText  = engine.NewFuncSet(map[string]string{"unicode/utf8": "RuneCountInString"})
+	comparesBytes = engine.NewFuncSet(map[string]string{"crypto/subtle": "ConstantTimeCompare", "crypto/hmac bytes": "Equal"})
 )
 
 // CheckEmptyCodes reports a code that proves who a person is, but that can be empty on the two sides:
@@ -47,7 +59,7 @@ var (
 // The rule needs the code that sets the stored code to an empty text. It is silent if the function possibly refuses an empty
 // code, or examines the time at which the code ends.
 func CheckEmptyCodes(c *inspect.Checker) {
-	cleared := clearedCodes(c.Prog.Funcs)
+	cleared := clearedCodes(c)
 	if len(cleared) == 0 {
 		return
 	}
@@ -71,19 +83,24 @@ func CheckEmptyCodes(c *inspect.Checker) {
 					{Pos: at, Label: "the two empty texts are equal here", Kind: report.StepConflict},
 				})
 		}
+		compare := func(a, b ssa.Value, at token.Pos) {
+			for _, sides := range [][2]ssa.Value{{a, b}, {b, a}} {
+				stored := storedCode(sides[0])
+				if sent, ok := sentTextOf(sides[1]); ok && cleared[plainName(stored)].IsValid() {
+					emit(sent, stored, at)
+				}
+			}
+		}
 		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			switch x := instr.(type) {
 			case *ssa.BinOp:
-				if x.Op != token.EQL && x.Op != token.NEQ {
-					return false
-				}
-				for _, sides := range [][2]ssa.Value{{x.X, x.Y}, {x.Y, x.X}} {
-					stored := storedCode(sides[0])
-					if sent, ok := sentTextOf(sides[1]); ok && cleared[plainName(stored)].IsValid() {
-						emit(sent, stored, x.Pos())
-					}
+				if x.Op == token.EQL || x.Op == token.NEQ {
+					compare(x.X, x.Y, x.Pos())
 				}
 			case *ssa.Call:
+				if comparesBytes.HasFunc(inspect.CalleeOf(&x.Call)) {
+					compare(inspect.Unconverted(x.Call.Args[0]), inspect.Unconverted(x.Call.Args[1]), x.Pos())
+				}
 				eachEqualInSQL(x, func(v ssa.Value, column string) {
 					if sent, ok := sentTextOf(v); ok && cleared[plainName(column)].IsValid() {
 						emit(sent, column, x.Pos())
@@ -105,25 +122,29 @@ func isCode(name string) bool {
 	return (namesCode.Matches(plainName(name)) || namesResetToken.Matches(plainName(name))) && !namesAppCode.Matches(name)
 }
 
-// clearedCodes returns the names of the codes to which funcs give an empty text, and the position of this statement.
-func clearedCodes(funcs []*ssa.Function) map[string]token.Pos {
+// clearedCodes returns the names of the codes that the program sets to an empty text in a database, and the position of this
+// statement.
+func clearedCodes(c *inspect.Checker) map[string]token.Pos {
 	cleared := make(map[string]token.Pos)
 	add := func(name string, at token.Pos) {
 		if isCode(name) && !cleared[plainName(name)].IsValid() {
 			cleared[plainName(name)] = at
 		}
 	}
-	for _, fn := range funcs {
+	for _, fn := range c.Prog.Funcs {
+		if isForTests(c, fn, fn.Pos()) {
+			continue
+		}
 		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			switch x := instr.(type) {
 			case *ssa.Store:
 				if addr, ok := x.Addr.(*ssa.FieldAddr); ok && isEmptyText(x.Val) {
-					if field, ok := engine.FieldVar(addr); ok {
+					if field, ok := engine.FieldVar(addr); ok && isCode(field.Name()) && savesData(fn) {
 						add(field.Name(), x.Pos())
 					}
 				}
 			case *ssa.MapUpdate:
-				if column, ok := inspect.StringConst(x.Key); ok && isEmptyText(x.Value) {
+				if column, ok := inspect.StringConst(x.Key); ok && isEmptyText(x.Value) && isCode(column) && isSaved(x.Map, 0) {
 					add(column, x.Pos())
 				}
 			case *ssa.Call:
@@ -146,6 +167,38 @@ func clearedCodes(funcs []*ssa.Function) map[string]token.Pos {
 	return cleared
 }
 
+// savesData reports whether fn calls a function that stores data in a database.
+func savesData(fn *ssa.Function) bool {
+	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		return ok && isSaving(call)
+	})
+}
+
+func isSaving(call *ssa.Call) bool {
+	callee := inspect.CalleeOf(&call.Call)
+	return callee != nil && savesRow.Matches(callee.Name())
+}
+
+// isSaved reports whether the code stores the columns in the map v in a database. depth is the number of maps in v.
+func isSaved(v ssa.Value, depth int) bool {
+	return slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.MakeInterface, *ssa.ChangeType:
+			return isSaved(x.(ssa.Value), depth)
+		case *ssa.MapUpdate: // bson.M{"$set": columns}
+			key, _ := inspect.StringConst(x.Key)
+			return x.Map != v && key == "$set" && depth < 2 && isSaved(x.Map, depth+1)
+		case *ssa.Call:
+			return isSaving(x)
+		case *ssa.Store:
+			call := inspect.VariadicCall(x)
+			return call != nil && isSaving(call)
+		}
+		return false
+	})
+}
+
 func isEmptyText(v ssa.Value) bool {
 	text, ok := inspect.StringConst(inspect.MadeFrom(v))
 	return ok && text == ""
@@ -155,6 +208,9 @@ func isEmptyText(v ssa.Value) bool {
 func storedCode(v ssa.Value) string {
 	v = withoutChange(v)
 	if field := loadedField(v); field != nil {
+		if _, isShared := rowOf(v).(*ssa.Global); isShared {
+			return "" // a setting of the program
+		}
 		return field.Name()
 	}
 	load, ok := v.(*ssa.UnOp)
@@ -246,10 +302,17 @@ func entersAccount(fn *ssa.Function) bool {
 		switch x := instr.(type) {
 		case *ssa.Call:
 			callee := inspect.CalleeOf(&x.Call)
-			return callee != nil && namesEntry.Matches(callee.Name())
+			if callee == nil {
+				return false
+			}
+			if callee.Name() == "SetCookie" || sendsFiberCookie.HasFunc(callee) {
+				_, removes := sentName(x)
+				return !removes
+			}
+			return namesPasswordChange.Matches(callee.Name()) || namesNewLogin.Matches(callee.Name()) && makesLogin.Matches(callee.Name())
 		case *ssa.Store:
 			addr, ok := x.Addr.(*ssa.FieldAddr)
-			if !ok {
+			if !ok || isEmptyText(x.Val) {
 				return false
 			}
 			field, ok := engine.FieldVar(addr)
@@ -276,7 +339,7 @@ func examinesCode(fn *ssa.Function, sent sentText) bool {
 			if x == sent.from || fillsStruct(x) || keepsEmpty.HasFunc(callee) || onlyRecords(x) {
 				return false
 			}
-			if callee != nil && namesLimit.Matches(plainName(callee.Name())) {
+			if callee != nil && namesLimit.Matches(plainName(callee.Name())) && !namesFailure.Matches(callee.Name()) {
 				return true
 			}
 			if statement, _ := statementOf(x); slices.ContainsFunc(statement, func(word string) bool {
@@ -285,6 +348,7 @@ func examinesCode(fn *ssa.Function, sent sentText) bool {
 				return true
 			}
 			_, isLen := x.Call.Value.(*ssa.Builtin)
+			isLen = isLen || measuresText.HasFunc(callee)
 			if getsSQL.HasFunc(callee) || changesSQL.HasFunc(callee) || findsRows.HasFunc(callee) || !isLen && !canRefuse(x) {
 				return false
 			}
@@ -323,9 +387,12 @@ func statementOf(call *ssa.Call) (words []string, args []ssa.Value) {
 //	db.Where("reset_token = ?", token)
 func eachEqualInSQL(call *ssa.Call, visit func(v ssa.Value, column string)) {
 	words, args := statementOf(call)
-	where := 0 // the condition starts here
-	if at := slices.IndexFunc(words, func(word string) bool { return strings.EqualFold(word, "WHERE") }); at >= 0 {
-		where = at
+	where := slices.IndexFunc(words, func(word string) bool { return strings.EqualFold(word, "WHERE") })
+	if where < 0 {
+		if len(words) == 0 || slices.Contains(startsStatement, strings.ToUpper(words[0])) {
+			return
+		}
+		where = 0 // the text is only a condition
 	}
 	marks := 0 // the number of question marks before a word
 	for i, word := range words {
