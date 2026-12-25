@@ -160,10 +160,22 @@ func Login(id int) (string, error) {
 
 var options = []jwt.ParserOption{jwt.WithExpirationRequired()}
 `,
+		"s/s.go": `package s
+
+import "github.com/golang-jwt/jwt/v5"
+
+type User struct{ Token string }
+
+func Login(id int) (string, error) {
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"user_id": id}).SignedString([]byte("x"))
+}
+
+func check(user *User, text string) bool { return user.Token == text }
+`,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleTokenWithoutEnd: true}}), "p", "q", "r")
+	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleTokenWithoutEnd: true}}), "p", "q", "r", "s")
 }

@@ -1,6 +1,7 @@
 package security
 
 import (
+	"go/token"
 	"go/types"
 	"slices"
 	"strings"
@@ -33,8 +34,8 @@ var (
 )
 
 // CheckTokensWithoutEnd reports the tokens for the login of a person that have no end. The rule is silent if the code
-// possibly adds the end later, if it reads when the token was made, or if it requires an
-// end: it can then refuse the token.
+// possibly adds the end later, or if the package can refuse an old token, for example because it reads when the token was
+// made.
 func CheckTokensWithoutEnd(c *inspect.Checker) {
 	type endless struct {
 		fn         *ssa.Function
@@ -50,7 +51,7 @@ func CheckTokensWithoutEnd(c *inspect.Checker) {
 			found = append(found, endless{fn, call, sign})
 		}
 	})
-	if len(found) == 0 || slices.ContainsFunc(c.Prog.Funcs, readsTime) || needsEnd(c) {
+	if len(found) == 0 || slices.ContainsFunc(c.Prog.Funcs, limitsTokens) || needsEnd(c) {
 		return
 	}
 	for _, f := range found {
@@ -153,17 +154,34 @@ func onlySigned(made *ssa.Call) *ssa.Call {
 	return sign
 }
 
-// readsTime reports whether fn reads when a token was made, or when it ends.
-func readsTime(fn *ssa.Function) bool {
+// limitsTokens reports whether fn reads when a token was made or when it ends, or compares a token with the token that
+// the server keeps, as in user.Token != text.
+func limitsTokens(fn *ssa.Function) bool {
 	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
-		read, ok := instr.(*ssa.Lookup)
-		if !ok {
-			return false
+		switch x := instr.(type) {
+		case *ssa.Lookup:
+			claims, ok := x.X.Type().Underlying().(*types.Map)
+			key, _ := inspect.StringConst(x.Index)
+			return ok && types.IsInterface(claims.Elem()) && (key == "iat" || key == "exp")
+		case *ssa.BinOp:
+			return (x.Op == token.EQL || x.Op == token.NEQ) && !inspect.IsConst(x.X) && !inspect.IsConst(x.Y) && (isKeptToken(x.X) || isKeptToken(x.Y))
 		}
-		claims, ok := read.X.Type().Underlying().(*types.Map)
-		key, _ := inspect.StringConst(read.Index)
-		return ok && types.IsInterface(claims.Elem()) && (key == "iat" || key == "exp")
+		return false
 	})
+}
+
+// isKeptToken reports whether v is the text in a field such as Token.
+func isKeptToken(v ssa.Value) bool {
+	load, ok := v.(*ssa.UnOp)
+	if !ok || !inspect.IsString(v.Type()) {
+		return false
+	}
+	addr, ok := load.X.(*ssa.FieldAddr)
+	if !ok {
+		return false
+	}
+	field, ok := engine.FieldVar(addr)
+	return ok && strings.Contains(strings.ToLower(field.Name()), "token")
 }
 
 // needsEnd reports whether the package, also in the value of a package variable, requires that a token has an end.
