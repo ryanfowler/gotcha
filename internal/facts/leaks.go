@@ -152,8 +152,10 @@ func (*PasswordResult) AFact() {}
 
 func (*PasswordResult) String() string { return "gives a password" }
 
-// JSONReply is the fact that a function sends a parameter to a client as JSON.
-type JSONReply struct{ Param int }
+// JSONReply is the fact that a function sends parameters to a client as JSON, and does not change them.
+type JSONReply struct {
+	Params []int // the indices of the parameters, without the receiver
+}
 
 func (*JSONReply) AFact() {}
 

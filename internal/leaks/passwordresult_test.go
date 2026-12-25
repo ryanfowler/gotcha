@@ -21,6 +21,7 @@ type User struct {
 	ID       int
 	Name     string
 	Password string
+	Role     int
 }
 
 type Users interface {
@@ -84,6 +85,45 @@ func (s *Service) Value(id int) (User, error) {
 	return *user, nil
 }
 
+func hide(user *User) { user.Password = "" }
+
+func (s *Service) Deferred(id int) (*User, error) {
+	user, err := s.Find(id)
+	if err != nil {
+		return nil, err
+	}
+	defer hide(user)
+	return user, nil
+}
+
+// SendSafe removes the password, and SendClean calls a function that can do this.
+func SendSafe(w http.ResponseWriter, data any) {
+	if user, ok := data.(*User); ok {
+		user.Password = ""
+	}
+	json.NewEncoder(w).Encode(data)
+}
+
+func clean(data any) { data.(*User).Password = "" }
+
+func SendClean(w http.ResponseWriter, data any) {
+	clean(data)
+	json.NewEncoder(w).Encode(data)
+}
+
+func Two(w http.ResponseWriter, data any, problem any) {
+	if err, ok := problem.(error); ok {
+		json.NewEncoder(w).Encode(err)
+		return
+	}
+	if problem != nil {
+		json.NewEncoder(w).Encode(map[string]any{"error": problem})
+		return
+	}
+	body, _ := json.Marshal(data)
+	http.ResponseWriter.Write(w, body)
+}
+
 // Sometimes gives a new user, which has no password.
 func (s *Service) Sometimes(id int) (*User, error) {
 	if id < 0 {
@@ -104,6 +144,7 @@ func (s *Service) Name(id int) (string, error) {
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 
 	"store"
 )
@@ -133,6 +174,44 @@ func BadHelper(w http.ResponseWriter, s *store.Service) {
 	store.Log(user.Name)
 	store.Success(w, user)                               // want "the reply contains the field Password"
 	store.Respond(w, 200, map[string]any{"user": *user}) // want "the reply contains the field Password"
+}
+
+func BadTwo(w http.ResponseWriter, s *store.Service) {
+	user, _ := s.Find(1)
+	store.Two(w, user, nil) // want "the reply contains the field Password"
+}
+
+func BadNotEmpty(w http.ResponseWriter, r *http.Request, s *store.Service) {
+	user, _ := s.Find(1)
+	if user.Role == 0 {
+		json.NewEncoder(w).Encode(user) // want "the reply contains the field Password"
+	}
+	if _, err := strconv.Atoi(r.URL.Path); err != nil {
+		other, _ := s.Find(1)
+		json.NewEncoder(w).Encode(other) // want "the reply contains the field Password"
+	}
+}
+
+func EmptyPointer(w http.ResponseWriter, s *store.Service) {
+	user, _ := s.Find(1)
+	if user == nil {
+		json.NewEncoder(w).Encode(user)
+	}
+	if user.Password == "" {
+		json.NewEncoder(w).Encode(user)
+	}
+	if user.ID == 0 {
+		json.NewEncoder(w).Encode(user)
+	}
+}
+
+func GoodHelpers(w http.ResponseWriter, s *store.Service) {
+	first, _ := s.Find(1)
+	store.SendSafe(w, first)
+	second, _ := s.Find(2)
+	store.SendClean(w, second)
+	third, _ := s.Deferred(3)
+	json.NewEncoder(w).Encode(third)
 }
 
 func hide(user *store.User) { user.Password = "" }

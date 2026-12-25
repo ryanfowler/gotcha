@@ -58,7 +58,7 @@ var (
 func CheckPasswordReplies(c *inspect.Checker) {
 	results := c.Pass.ResultOf[PasswordAnalyzer].(*passwordResults)
 	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, _ string) {
-		for _, part := range partsOf(results.replies.sentBy(call)) {
+		for _, part := range results.replies.sentParts(call) {
 			person := objectOf(part)
 			if person == nil {
 				continue
@@ -68,7 +68,7 @@ func CheckPasswordReplies(c *inspect.Checker) {
 				continue
 			}
 			read, at := results.readInto(person, password)
-			if read == nil || !inspect.CanFollow(read, call) || isEmptyAt(call) || results.possiblyRemoves(person, password, read) {
+			if read == nil || !inspect.CanFollow(read, call) || isEmptyAt(call, person, password, read) || results.possiblyRemoves(person, password, read) {
 				continue
 			}
 			reads := "the code reads the field from the database here"
@@ -88,35 +88,69 @@ func CheckPasswordReplies(c *inspect.Checker) {
 	})
 }
 
-// isEmptyAt reports whether instr runs only after an error, or if a struct or a number is equal to its zero value. The
-// person that the code read is then normally empty, as in this code:
+// isEmptyAt reports whether instr runs only if person is empty, because read failed or found no row:
 //
 //	if user.ID == 0 { c.JSON(404, user) }
-func isEmptyAt(instr ssa.Instruction) bool {
+func isEmptyAt(instr ssa.Instruction, person ssa.Value, password *types.Var, read *ssa.Call) bool {
 	empty := false
 	engine.Conditions(instr, func(branch *ssa.If, holds bool) {
 		compare, ok := branch.Cond.(*ssa.BinOp)
-		if !ok {
+		if !ok || compare.Op != token.EQL && compare.Op != token.NEQ {
 			return
 		}
-		switch {
-		case (compare.Op == token.NEQ) == holds && (compare.Op == token.NEQ || compare.Op == token.EQL) && inspect.IsError(compare.X.Type()):
-			empty = true
-		case (compare.Op == token.EQL) == holds && (compare.Op == token.NEQ || compare.Op == token.EQL):
-			empty = empty || isZero(compare.X) || isZero(compare.Y)
+		equal := (compare.Op == token.EQL) == holds
+		for _, sides := range [][2]ssa.Value{{compare.X, compare.Y}, {compare.Y, compare.X}} {
+			from, field := sourceOf(sides[0], person, read)
+			switch {
+			case from == nil:
+			case inspect.IsError(sides[0].Type()):
+				empty = empty || !equal && engine.IsNilConst(sides[1])
+			case field == nil || field == password || from == ssa.Value(read) || strings.HasSuffix(strings.ToUpper(field.Name()), "ID"):
+				empty = empty || equal && isZero(sides[1])
+			}
 		}
 	})
 	return empty
 }
 
-// isZero reports whether v is the number 0, or a struct without values.
-func isZero(v ssa.Value) bool {
-	if _, ok := v.Type().Underlying().(*types.Struct); !ok {
-		number, ok := inspect.IntConst(v)
-		return ok && number == 0
+// sourceOf returns person or read, if v is this value, or a part of it. field is the field that the code reads last, or
+// nil.
+func sourceOf(v, person ssa.Value, read *ssa.Call) (from ssa.Value, field *types.Var) {
+	for {
+		v = engine.Origin(v)
+		if v == person || v == ssa.Value(read) {
+			return v, field
+		}
+		var part *types.Var
+		switch x := v.(type) {
+		case *ssa.UnOp:
+			v = x.X
+		case *ssa.Extract:
+			v = x.Tuple
+		case *ssa.FieldAddr:
+			part, _ = engine.FieldVar(x)
+			v = x.X
+		case *ssa.Field:
+			part = x.X.Type().Underlying().(*types.Struct).Field(x.Field)
+			v = x.X
+		default:
+			return nil, nil
+		}
+		if field == nil {
+			field = part
+		}
 	}
-	if inspect.IsConst(v) {
-		return true
+}
+
+// isZero reports whether v is nil, 0, an empty string, or a struct without values.
+func isZero(v ssa.Value) bool {
+	if zero, ok := v.(*ssa.Const); ok {
+		if zero.Value == nil {
+			return true
+		}
+		number, isNumber := inspect.IntConst(v)
+		text, isText := inspect.StringConst(v)
+		return isNumber && number == 0 || isText && text == ""
 	}
 	load, ok := v.(*ssa.UnOp)
 	if !ok {
@@ -265,30 +299,37 @@ func (p *passwordResults) possiblyRemoves(person ssa.Value, password *types.Var,
 		store, ok := instr.(*ssa.Store)
 		return ok && (store.Addr == person && !isResultOf(store.Val, read) || writesField(store, password)) && inspect.CanFollow(read, store)
 	})
-	return writes || slices.ContainsFunc(*person.Referrers(), func(ref ssa.Instruction) bool {
+	return writes || p.givesToWriter(person, password)
+}
+
+// givesToWriter reports whether the code gives v, which is or points to a person, to a function that possibly writes to
+// the field with the password.
+func (p *passwordResults) givesToWriter(v ssa.Value, password *types.Var) bool {
+	return slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
 		switch x := ref.(type) {
 		case *ssa.MakeClosure:
 			return true
-		case *ssa.Call:
+		case ssa.CallInstruction:
 			return canWriteField(x, password, 0)
 		case *ssa.MakeInterface:
 			return slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool {
-				call, ok := ref.(*ssa.Call)
+				call, ok := ref.(ssa.CallInstruction)
 				if !ok {
 					return false
 				}
-				callee := inspect.CalleeOf(&call.Call)
-				if readsRows.HasFunc(callee) || readsQuery.HasFunc(callee) || p.replies.sends(callee) {
-					return false
-				}
-				return callee == nil || callee.Pkg() != nil && inspect.InModule(p.pass, callee.Pkg())
+				callee := inspect.CalleeOf(call.Common())
+				return !readsRows.HasFunc(callee) && !readsQuery.HasFunc(callee) && p.replies.givesToModule(call, x)
 			})
-		case *ssa.UnOp: // a function can change the elements of a slice
-			_, isSlice := x.Type().Underlying().(*types.Slice)
-			return isSlice && slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool {
-				call, ok := ref.(*ssa.Call)
-				return ok && canWriteField(call, password, 0)
-			})
+		case *ssa.UnOp: // the function can change the elements of a slice, or the person to which a pointer points
+			switch x.Type().Underlying().(type) {
+			case *types.Slice, *types.Pointer:
+				return p.givesToWriter(x, password)
+			}
+		case *ssa.IndexAddr:
+			return p.givesToWriter(x, password)
+		case *ssa.FieldAddr:
+			field, ok := engine.FieldVar(x)
+			return ok && field == password && p.givesToWriter(x, password)
 		}
 		return false
 	})
@@ -311,11 +352,11 @@ func writesField(store *ssa.Store, field *types.Var) bool {
 }
 
 // canWriteField reports whether call can write to the given field of some struct. It can if its code is not known.
-func canWriteField(call *ssa.Call, field *types.Var, depth int) bool {
-	if _, ok := call.Call.Value.(*ssa.Builtin); ok {
+func canWriteField(call ssa.CallInstruction, field *types.Var, depth int) bool {
+	if _, ok := call.Common().Value.(*ssa.Builtin); ok {
 		return false
 	}
-	callee := call.Call.StaticCallee()
+	callee := call.Common().StaticCallee()
 	if callee == nil || len(callee.Blocks) == 0 || depth == inspect.MaxCallDepth {
 		return true
 	}
@@ -323,7 +364,7 @@ func canWriteField(call *ssa.Call, field *types.Var, depth int) bool {
 		switch x := instr.(type) {
 		case *ssa.Store:
 			return writesField(x, field)
-		case *ssa.Call:
+		case ssa.CallInstruction:
 			return takesPointer(x, field) && canWriteField(x, field, depth+1)
 		}
 		return false
@@ -332,8 +373,8 @@ func canWriteField(call *ssa.Call, field *types.Var, depth int) bool {
 
 // takesPointer reports whether a call has an argument through which it can write to the field: a pointer to a struct or
 // to a value with the type of the field, or a slice.
-func takesPointer(call *ssa.Call, field *types.Var) bool {
-	return slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
+func takesPointer(call ssa.CallInstruction, field *types.Var) bool {
+	return slices.ContainsFunc(call.Common().Args, func(arg ssa.Value) bool {
 		switch t := arg.Type().Underlying().(type) {
 		case *types.Pointer:
 			_, ok := t.Elem().Underlying().(*types.Struct)

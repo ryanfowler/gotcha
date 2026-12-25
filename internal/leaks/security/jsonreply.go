@@ -52,45 +52,88 @@ type jsonReplies struct {
 	known map[*types.Func]*facts.JSONReply // the functions of this package
 }
 
-// find fills known for funcs. A function can call a function that comes later, so the search continues until it finds no
-// new function.
+// find fills known for funcs. A function can call a function that comes later, so the search continues until it finds
+// nothing new.
 func (j *jsonReplies) find(funcs []*ssa.Function) {
 	for found := true; found; {
 		found = false
 		for _, fn := range funcs {
 			obj, ok := fn.Object().(*types.Func)
-			if !ok || j.known[obj.Origin()] != nil || !takesAny(fn.Signature) {
+			if !ok || !takesAny(fn.Signature) {
 				continue
 			}
-			if param := j.sentParameter(fn); param >= 0 {
-				j.known[obj.Origin()], found = &facts.JSONReply{Param: param}, true
+			fact := j.known[obj.Origin()]
+			if params := j.sentParameters(fn); len(params) > 0 && (fact == nil || len(params) > len(fact.Params)) {
+				j.known[obj.Origin()], found = &facts.JSONReply{Params: params}, true
 			}
 		}
 	}
 }
 
-// sentParameter returns the index of the parameter that fn sends as JSON, without the receiver, or -1.
-func (j *jsonReplies) sentParameter(fn *ssa.Function) int {
-	receivers := len(fn.Params) - fn.Signature.Params().Len()
+// sentParameters returns the indices of the parameters that fn sends as JSON without a change.
+func (j *jsonReplies) sentParameters(fn *ssa.Function) (indices []int) {
+	var sent []ssa.Value
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
-			call, ok := instr.(*ssa.Call)
-			if !ok {
-				continue
-			}
-			for _, part := range partsOf(j.sentBy(call)) {
-				param, ok := inspect.MadeFrom(part).(*ssa.Parameter)
-				if ok && param.Parent() == fn && types.IsInterface(param.Type()) {
-					return slices.Index(fn.Params, param) - receivers
+			if call, ok := instr.(*ssa.Call); ok {
+				for _, part := range j.sentParts(call) {
+					sent = append(sent, inspect.MadeFrom(part))
 				}
 			}
 		}
 	}
-	return -1
+	receivers := len(fn.Params) - fn.Signature.Params().Len()
+	for i, param := range fn.Params[receivers:] {
+		if types.IsInterface(param.Type()) && slices.Contains(sent, ssa.Value(param)) && !j.possiblyChanges(param) {
+			indices = append(indices, i)
+		}
+	}
+	return indices
 }
 
-// sentBy returns the value that call sends to a client as JSON, or nil.
-func (j *jsonReplies) sentBy(call *ssa.Call) ssa.Value {
+// possiblyChanges reports whether a function possibly changes the object in its parameter before it sends the object, as
+// in this code:
+//
+//	if user, ok := data.(*User); ok { user.Password = "" }
+func (j *jsonReplies) possiblyChanges(param *ssa.Parameter) bool {
+	return slices.ContainsFunc(*param.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.TypeAssert:
+			switch x.AssertedType.Underlying().(type) {
+			case *types.Basic, *types.Struct:
+				return false
+			}
+			return !inspect.IsError(x.AssertedType)
+		case ssa.CallInstruction:
+			return j.givesToModule(x, param)
+		}
+		return false
+	})
+}
+
+// givesToModule reports whether call gives v, an interface, to a function of the module that does not only send it as
+// JSON. Such a function can change the object in v.
+func (j *jsonReplies) givesToModule(call ssa.CallInstruction, v ssa.Value) bool {
+	if send, ok := call.(*ssa.Call); ok && slices.Contains(j.sentBy(send), v) {
+		return false
+	}
+	callee := inspect.CalleeOf(call.Common())
+	if sendsJSON.HasFunc(callee) || makesJSON.HasFunc(callee) {
+		return false
+	}
+	return callee == nil || callee.Pkg() != nil && inspect.InModule(j.pass, callee.Pkg())
+}
+
+// sentParts returns the values that call sends to a client as JSON, and the elements of the maps and the structs in them.
+func (j *jsonReplies) sentParts(call *ssa.Call) (parts []ssa.Value) {
+	for _, v := range j.sentBy(call) {
+		parts = append(parts, partsOf(v)...)
+	}
+	return parts
+}
+
+// sentBy returns the values that call sends to a client as JSON.
+func (j *jsonReplies) sentBy(call *ssa.Call) []ssa.Value {
 	callee := inspect.CalleeOf(&call.Call)
 	switch {
 	case callee == nil:
@@ -100,9 +143,9 @@ func (j *jsonReplies) sentBy(call *ssa.Call) ssa.Value {
 		if !ok || inspect.CalleeName(encoder) != "encoding/json.NewEncoder" || !isReplyWriter(encoder.Call.Args[0]) {
 			return nil
 		}
-		return call.Call.Args[1]
+		return call.Call.Args[1:]
 	case engine.FuncIs(callee, "(net/http.ResponseWriter).Write"):
-		data, ok := engine.Origin(call.Call.Args[0]).(*ssa.Extract)
+		data, ok := engine.Origin(argumentOf(call, 0)).(*ssa.Extract)
 		if !ok {
 			return nil
 		}
@@ -110,24 +153,22 @@ func (j *jsonReplies) sentBy(call *ssa.Call) ssa.Value {
 		if !ok || !makesJSON.HasFunc(inspect.CalleeOf(&made.Call)) {
 			return nil
 		}
-		return made.Call.Args[0]
+		return made.Call.Args[:1]
 	case sendsJSON.HasFunc(callee):
 		for i := range callee.Signature().Params().Len() {
 			if arg := argumentOf(call, i); types.IsInterface(arg.Type()) {
-				return arg
+				return []ssa.Value{arg}
 			}
 		}
 		return nil
 	}
+	var sent []ssa.Value
 	if fact := j.of(callee); fact != nil {
-		return argumentOf(call, fact.Param)
+		for _, param := range fact.Params {
+			sent = append(sent, argumentOf(call, param))
+		}
 	}
-	return nil
-}
-
-// sends reports whether fn sends a value as JSON, and thus does not change it.
-func (j *jsonReplies) sends(fn *types.Func) bool {
-	return sendsJSON.HasFunc(fn) || makesJSON.HasFunc(fn) || j.of(fn) != nil
+	return sent
 }
 
 // of returns the fact for fn, or nil.
@@ -149,11 +190,8 @@ func isReplyWriter(v ssa.Value) bool {
 	return engine.TypeIs(inspect.MadeFrom(v).Type(), "net/http.ResponseWriter")
 }
 
-// partsOf returns v, and the elements of the map or the struct that v is. v can be nil.
+// partsOf returns v, and the elements of the map or the struct that v is.
 func partsOf(v ssa.Value) []ssa.Value {
-	if v == nil {
-		return nil
-	}
 	parts := []ssa.Value{v}
 	made := inspect.MadeFrom(v)
 	if load, ok := made.(*ssa.UnOp); ok && load.Op == token.MUL {
