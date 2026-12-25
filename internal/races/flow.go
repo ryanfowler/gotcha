@@ -224,35 +224,11 @@ func newFlow(fn *ssa.Function, o *orders, passes func(ssa.Instruction) signals) 
 
 // findLoops finds the loops that can wait.
 func (f *flow) findLoops() {
-	var byHeader map[*ssa.BasicBlock]map[*ssa.BasicBlock]bool
-	var headers []*ssa.BasicBlock
-	for _, b := range f.fn.Blocks {
-		for _, header := range b.Succs {
-			if !header.Dominates(b) {
-				continue
-			}
-			if byHeader == nil {
-				byHeader = make(map[*ssa.BasicBlock]map[*ssa.BasicBlock]bool)
-			}
-			body := byHeader[header]
-			if body == nil {
-				body = map[*ssa.BasicBlock]bool{header: true}
-				byHeader[header] = body
-				headers = append(headers, header)
-			}
-			work := []*ssa.BasicBlock{b}
-			for len(work) > 0 {
-				x := work[len(work)-1]
-				work = work[:len(work)-1]
-				if !body[x] {
-					body[x] = true
-					work = append(work, x.Preds...)
-				}
-			}
+	for _, header := range f.fn.Blocks {
+		if !slices.ContainsFunc(header.Preds, header.Dominates) {
+			continue
 		}
-	}
-	for _, header := range headers {
-		blocks := byHeader[header]
+		blocks, _ := engine.NaturalLoop(header)
 		var acquire channel
 		for b := range maps.Keys(blocks) {
 			for _, instr := range b.Instrs {
