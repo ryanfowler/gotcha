@@ -17,9 +17,10 @@ var (
 	// paidEvents has the texts with which only a payment provider tells that a customer paid.
 	paidEvents = inspect.Words("checkout.session.completed checkout.session.async_payment_succeeded payment_intent.succeeded " +
 		"invoice.paid invoice.payment_succeeded customer.subscription.created charge.succeeded charge.success payment.captured " +
-		"order.paid payment_link.paid subscription.charged settlement")
-	// paidWords has texts that have this meaning only in a function that namesNotice matches.
-	paidWords = inspect.Words("PAID SETTLED")
+		"order.paid payment_link.paid subscription.charged")
+	// paidWords has texts that have this meaning only in a function that namesNotice matches, or in a field such as
+	// transaction_status.
+	paidWords = inspect.Words("PAID SETTLED settlement")
 	// namesNotice matches the names of functions that get a message from a different server.
 	namesNotice = inspect.NameWords{Contains: inspect.Words("webhook callback notif xendit"), Is: inspect.Words("ipn")}
 	// namesProvider matches the paths of the packages of payment providers.
@@ -27,7 +28,7 @@ var (
 	// namesSender matches the names of functions, fields, and texts for an examination of the sender. The words are also in
 	// names that have nothing to do with the sender, but then the rule is only silent.
 	namesSender = inspect.NameWords{Contains: inspect.Words("signature signed hmac sha256 sha512 secret token verif auth validat isvalid constructevent " +
-		"whitelist allowed clientip remoteaddr checktransaction checkstatus transactionstatus getstatus fetch inquiry simulat mock dummy")}
+		"whitelist allowed clientip remoteaddr checktransaction checkstatus getstatus fetch inquiry simulat mock dummy")}
 	// asksServer matches the functions that send a request to a different server.
 	asksServer = engine.NewFuncSet(map[string]string{
 		"net/http":                            "Get Post NewRequest NewRequestWithContext",
@@ -37,6 +38,17 @@ var (
 		"crypto/subtle":                       "ConstantTimeCompare",
 		"(context.Context)":                   "Value",
 		"(*github.com/gin-gonic/gin.Context)": "MustGet Get GetString GetInt GetUint",
+	})
+	// namesAnswer matches the names of functions that send a reply or make an error.
+	namesAnswer = inspect.NameWords{Contains: inspect.Words("respon reply json error"), Is: inspect.Words("Error String Write Success OK")}
+	// namesFramework matches the paths of web frameworks and of libraries that write a log.
+	namesFramework = inspect.NameWords{Contains: inspect.Words("/gin /echo /fiber /fasthttp /zap /zerolog /logrus")}
+	// readsMoreHeaders matches methods that read a header in a different form than readsHeader.
+	readsMoreHeaders = engine.NewFuncSet(map[string]string{
+		"(net/http.Header)":                            "Values",
+		"(*github.com/valyala/fasthttp.RequestHeader)": "Peek PeekAll PeekBytes",
+		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx) (github.com/gofiber/fiber/v3.Ctx)": "GetReqHeaders ReqHeaderParser",
+		"(*github.com/gin-gonic/gin.Context)": "ShouldBindHeader BindHeader",
 	})
 	// plainHeaders has the names of headers that do not tell who the sender is.
 	plainHeaders = inspect.Words("content-type user-agent accept origin accept-language x-request-id")
@@ -61,11 +73,11 @@ func CheckPaymentEvents(c *inspect.Checker) {
 			if !ok || compare.Op != token.EQL && compare.Op != token.NEQ {
 				return false
 			}
-			value, event := compare.X, paidEvent(fn, compare.Y)
+			value, event := compare.X, paidEvent(fn, compare.X, compare.Y)
 			if event == "" {
-				value, event = compare.Y, paidEvent(fn, compare.X)
+				value, event = compare.Y, paidEvent(fn, compare.Y, compare.X)
 			}
-			if event == "" || !startsWork(compare) {
+			if event == "" || !startsWork(c, compare) {
 				return false
 			}
 			fill := messageCall(rootOf(value), compare)
@@ -85,17 +97,43 @@ func CheckPaymentEvents(c *inspect.Checker) {
 	}
 }
 
-// paidEvent returns the text of v if a payment provider tells with it that a customer paid, or "".
-func paidEvent(fn *ssa.Function, v ssa.Value) string {
+// paidEvent returns the text of v if a payment provider tells with it that a customer paid, or "". The code compares v with
+// the value status.
+func paidEvent(fn *ssa.Function, status, v ssa.Value) string {
 	text, _ := inspect.StringConst(v)
-	if slices.Contains(paidEvents, text) || slices.Contains(paidWords, text) && namesNotice.Matches(engine.Frame(fn).Name()) {
+	if slices.Contains(paidEvents, text) ||
+		slices.Contains(paidWords, text) && (namesNotice.Matches(engine.Frame(fn).Name()) || isTransactionStatus(status)) {
 		return text
 	}
 	return ""
 }
 
-// startsWork reports whether the code does something that is not only a log message if the two sides of compare are equal.
-func startsWork(compare *ssa.BinOp) bool {
+// isTransactionStatus reports whether v has the value of a field or an element such as transaction_status.
+func isTransactionStatus(v ssa.Value) bool {
+	for range engine.MaxSteps {
+		switch x := engine.Origin(inspect.Unconverted(inspect.MadeFrom(v))).(type) {
+		case *ssa.Extract:
+			v = x.Tuple
+		case *ssa.TypeAssert:
+			v = x.X
+		case *ssa.UnOp:
+			v = x.X
+		case *ssa.FieldAddr:
+			field, ok := engine.FieldVar(x)
+			return ok && strings.EqualFold(field.Name(), "TransactionStatus")
+		case *ssa.Lookup:
+			key, _ := inspect.StringConst(x.Index)
+			return strings.EqualFold(strings.ReplaceAll(key, "_", ""), "TransactionStatus")
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// startsWork reports whether the code possibly changes data if the two sides of compare are equal. A handler that only
+// writes a log message and a reply does no damage.
+func startsWork(c *inspect.Checker, compare *ssa.BinOp) bool {
 	return slices.ContainsFunc(*compare.Referrers(), func(ref ssa.Instruction) bool {
 		branch, ok := ref.(*ssa.If)
 		if !ok {
@@ -105,23 +143,51 @@ func startsWork(compare *ssa.BinOp) bool {
 		if compare.Op == token.NEQ {
 			next = branch.Block().Succs[1]
 		}
-		return slices.ContainsFunc(next.Instrs, func(instr ssa.Instruction) bool {
-			switch x := instr.(type) {
-			case *ssa.Call:
-				return !inspect.IsLogCall(x) && !isPrint(x)
-			case *ssa.Store:
-				_, isElement := x.Addr.(*ssa.IndexAddr) // the arguments of a log call
-				return !isElement
-			}
-			return false
+		return selectsText(next) || slices.ContainsFunc(next.Parent().Blocks, func(b *ssa.BasicBlock) bool {
+			return next.Dominates(b) && slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
+				switch x := instr.(type) {
+				case *ssa.Store:
+					_, isField := x.Addr.(*ssa.FieldAddr) // order.Status = "paid"
+					return isField
+				case ssa.CallInstruction:
+					return changesData(c, x.Common())
+				}
+				return false
+			})
 		})
 	})
 }
 
-// isPrint reports whether call is a function of the package fmt.
-func isPrint(call *ssa.Call) bool {
-	callee := inspect.CalleeOf(&call.Call)
-	return callee != nil && callee.Pkg() != nil && callee.Pkg().Path() == "fmt"
+// selectsText reports whether a variable gets a constant text in the block b, as in status = "paid".
+func selectsText(b *ssa.BasicBlock) bool {
+	if len(b.Succs) != 1 {
+		return false
+	}
+	at := slices.Index(b.Succs[0].Preds, b)
+	return slices.ContainsFunc(b.Succs[0].Instrs, func(instr ssa.Instruction) bool {
+		phi, ok := instr.(*ssa.Phi)
+		if !ok {
+			return false
+		}
+		text, _ := inspect.StringConst(phi.Edges[at])
+		return text != ""
+	})
+}
+
+// changesData reports whether call possibly changes the data of the program. A function of the standard library or of a web
+// framework does not, but a database does.
+func changesData(c *inspect.Checker, call *ssa.CallCommon) bool {
+	callee := inspect.CalleeOf(call)
+	if callee == nil {
+		_, isBuiltin := call.Value.(*ssa.Builtin)
+		return !isBuiltin
+	}
+	if callee.Pkg() == nil || inspect.WritesLog(callee.Name()) || namesAnswer.Matches(callee.Name()) {
+		return false
+	}
+	path := callee.Pkg().Path()
+	first, _, _ := strings.Cut(path, "/")
+	return !namesFramework.Matches(path) && (strings.Contains(first, ".") || path == "database/sql" || inspect.InModule(c.Pass, callee.Pkg()))
 }
 
 // rootOf returns the variable that has v in a field or in an element, as in event.Data["status"].(string), or nil.
@@ -177,7 +243,7 @@ func messageCall(data *ssa.Alloc, at ssa.Instruction) (fill *ssa.Call) {
 }
 
 // examinesSender reports whether fn, or a function of the package that it uses, possibly examines who sent a request, or asks
-// the payment provider. depth is the number of functions around fn.
+// the payment provider. depth is the number of calls between the handler and fn.
 func examinesSender(c *inspect.Checker, fn *ssa.Function, seen map[*ssa.Function]bool, depth int) bool {
 	if seen[fn] || depth > 3 {
 		return false
@@ -190,16 +256,16 @@ func examinesSender(c *inspect.Checker, fn *ssa.Function, seen map[*ssa.Function
 		switch x := instr.(type) {
 		case *ssa.FieldAddr:
 			field, ok := engine.FieldVar(x)
-			return ok && namesSender.Matches(field.Name()) && !isStatus(field)
+			return ok && namesSender.Matches(field.Name())
 		case *ssa.Lookup:
 			key, _ := inspect.StringConst(x.Index)
-			return namesSender.Matches(strings.ReplaceAll(key, "transaction_status", ""))
+			return namesSender.Matches(key)
 		case ssa.CallInstruction:
 			callee := inspect.CalleeOf(x.Common())
 			if callee == nil {
 				return false
 			}
-			if asksServer.HasFunc(callee) || namesSender.Matches(callee.Name()) && !examinesFields(c, callee) {
+			if asksServer.HasFunc(callee) || readsMoreHeaders.HasFunc(callee) || namesSender.Matches(callee.Name()) && !examinesFields(c, callee) {
 				return true
 			}
 			if callee.Pkg() != nil && !inspect.InModule(c.Pass, callee.Pkg()) && namesProvider.Matches(callee.Pkg().Path()) {
@@ -214,9 +280,6 @@ func examinesSender(c *inspect.Checker, fn *ssa.Function, seen map[*ssa.Function
 		return false
 	}) || slices.ContainsFunc(fn.AnonFuncs, func(inner *ssa.Function) bool { return examinesSender(c, inner, seen, depth) })
 }
-
-// isStatus reports whether field has the status that the sender gives, such as TransactionStatus.
-func isStatus(field *types.Var) bool { return strings.HasSuffix(field.Name(), "Status") }
 
 // examinesFields reports whether callee is a function of a library that examines only the form of the data, such as
 // Validate of echo.

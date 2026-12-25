@@ -156,6 +156,46 @@ func GoodLog(c *fiber.Ctx) error {
 	return nil
 }
 
+func GoodReply(c *fiber.Ctx) error {
+	var event Event
+	c.BodyParser(&event)
+	if event.Type == "checkout.session.completed" {
+		log.Println("paid", event.Data.OrderID)
+		return c.SendStatus(200)
+	}
+	return nil
+}
+
+func GoodReport(c *fiber.Ctx) error {
+	var body struct{ ID, Kind string }
+	c.BodyParser(&body)
+	if body.Kind == "settlement" {
+		return markPaid(body.ID)
+	}
+	return nil
+}
+
+func BadSelect(c *fiber.Ctx) error {
+	var notice map[string]string
+	c.BodyParser(&notice)
+	status := "open"
+	if notice["transactionStatus"] == "settlement" { // want "a client can send the message settlement"
+		status = "paid"
+	}
+	return save(&Notice{OrderID: status})
+}
+
+func GoodValues(w http.ResponseWriter, r *http.Request) {
+	if len(r.Header.Values("X-Key")) == 0 {
+		return
+	}
+	var event Event
+	json.NewDecoder(r.Body).Decode(&event)
+	if event.Type == "checkout.session.completed" {
+		markPaid(event.Data.OrderID)
+	}
+}
+
 func ChangeStatus(c *fiber.Ctx) error {
 	var body struct{ ID, Status string }
 	c.BodyParser(&body)
