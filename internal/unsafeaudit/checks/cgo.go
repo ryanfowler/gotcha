@@ -115,6 +115,11 @@ func (c *checker) holdsNoGoPointer(arg ssa.Value, site ssa.Instruction) bool {
 		case *ssa.Slice:
 			arg = x.X
 		case *ssa.FreeVar:
+			// Check writes inside the closure before site as well as in
+			// the enclosing function before the closure is created.
+			if c.getsGoPointer(nil, x, site, nil) {
+				return false
+			}
 			// cgo puts the call into a function literal.
 			closure := closureOf(x.Parent())
 			if closure == nil {
@@ -122,7 +127,7 @@ func (c *checker) holdsNoGoPointer(arg ssa.Value, site ssa.Instruction) bool {
 			}
 			arg, site = closure.Bindings[slices.Index(x.Parent().FreeVars, x)], closure
 		case *ssa.Alloc:
-			return !c.getsGoPointer(x, x, site)
+			return !c.getsGoPointer(x, x, site, nil)
 		default:
 			return false
 		}
@@ -131,24 +136,125 @@ func (c *checker) holdsNoGoPointer(arg ssa.Value, site ssa.Instruction) bool {
 
 // getsGoPointer reports whether the code can store a Go pointer in the
 // memory at addr, which is a part of the variable v, before site.
-func (c *checker) getsGoPointer(v *ssa.Alloc, addr ssa.Value, site ssa.Instruction) bool {
-	for _, ref := range *addr.Referrers() {
+// If site is nil, any store or escaping use in addr's function counts.
+func (c *checker) getsGoPointer(v *ssa.Alloc, addr ssa.Value, site ssa.Instruction, seen map[ssa.Value]bool) bool {
+	if seen[addr] {
+		return false
+	}
+	refs := addr.Referrers()
+	if refs == nil {
+		return false
+	}
+	if seen == nil {
+		seen = make(map[ssa.Value]bool)
+	}
+	seen[addr] = true
+	mayPrecede := func(instr ssa.Instruction) bool {
+		return site == nil || engine.MayPrecede(instr, site, v)
+	}
+	for _, ref := range *refs {
 		switch x := ref.(type) {
 		case *ssa.Store:
-			if x.Addr != addr || !engine.MayPrecede(x, site, v) {
+			if !mayPrecede(x) {
 				continue
 			}
-			if _, constant := x.Val.(*ssa.Const); constant || c.prov.Of(x.Val).Kind == provenance.ProvForeign {
-				continue
-			}
-			if _, _, found := goPointer(x.Val.Type()); found {
+			if x.Addr != addr {
+				// The address itself is stored into memory before site, so
+				// a Go pointer can be written through the stored alias.
 				return true
 			}
-		case *ssa.FieldAddr, *ssa.IndexAddr, *ssa.Slice:
-			if c.getsGoPointer(v, x.(ssa.Value), site) {
+			if _, isConst := x.Val.(*ssa.Const); isConst || c.prov.Of(x.Val).Kind == provenance.ProvForeign {
+				continue
+			}
+			if _, _, found := goPointer(x.Val.Type()); found || c.isGoPointer(x.Val) {
+				return true
+			}
+		case *ssa.UnOp, *ssa.BinOp, *ssa.DebugRef:
+			// Loads, pointer comparisons, and debug metadata do not write to addr.
+		case *ssa.FieldAddr, *ssa.IndexAddr, *ssa.Slice, *ssa.Convert, *ssa.ChangeType,
+			*ssa.Phi, *ssa.MakeInterface, *ssa.ChangeInterface, *ssa.TypeAssert, *ssa.Extract:
+			if c.getsGoPointer(v, x.(ssa.Value), site, seen) {
+				return true
+			}
+		case *ssa.Call:
+			if b, ok := x.Common().Value.(*ssa.Builtin); ok {
+				switch b.Name() {
+				case "len", "cap", "clear", "print", "println":
+					continue
+				case "Add", "Slice", "SliceData", "StringData":
+					if c.getsGoPointer(v, x, site, seen) {
+						return true
+					}
+					continue
+				case "copy":
+					if len(x.Common().Args) > 0 && x.Common().Args[0] == addr && mayPrecede(x) {
+						return true
+					}
+					continue
+				}
+			}
+			if !mayPrecede(x) {
+				continue
+			}
+			if isNonWritingCgoCall(x.Common().StaticCallee()) {
+				continue
+			}
+			return true
+		case *ssa.Go:
+			if !mayPrecede(x) {
+				continue
+			}
+			if isNonWritingCgoCall(x.Common().StaticCallee()) {
+				continue
+			}
+			return true
+		case *ssa.Defer:
+			// A deferred call executes when the function returns, not before
+			// site in the same function. Inside an inspected closure (site == nil),
+			// it still runs before the closure returns.
+			if site == nil && !isNonWritingCgoCall(x.Common().StaticCallee()) {
+				return true
+			}
+		case *ssa.MakeClosure:
+			if !mayPrecede(x) {
+				continue
+			}
+			fn, ok := x.Fn.(*ssa.Function)
+			if !ok {
+				return true
+			}
+			for i, b := range x.Bindings {
+				if b == addr && i < len(fn.FreeVars) {
+					if c.getsGoPointer(v, fn.FreeVars[i], nil, seen) {
+						return true
+					}
+				}
+			}
+		case *ssa.Return, *ssa.Panic:
+			// Control leaves the function; cannot precede site.
+		default:
+			if mayPrecede(ref) {
 				return true
 			}
 		}
+	}
+	return false
+}
+
+// isNonWritingCgoCall reports whether fn is a C function or cgo/runtime
+// helper that cannot store a Go pointer into its pointer arguments.
+func isNonWritingCgoCall(fn *ssa.Function) bool {
+	if fn == nil {
+		return false
+	}
+	if _, ok := provenance.CFuncName(fn); ok {
+		return true
+	}
+	if fn.Name() == "_cgoCheckPointer" || fn.Name() == "_cgoCheckResult" {
+		return true
+	}
+	if obj, ok := fn.Object().(*types.Func); ok && obj.Pkg() != nil && obj.Pkg().Path() == "runtime" && obj.Name() == "KeepAlive" {
+		return true
 	}
 	return false
 }
