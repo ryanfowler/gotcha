@@ -474,6 +474,28 @@ func GoodOtherMap(id int, more map[string]any) (string, error) {
 	return token.SignedString(key)
 }
 
+func startLogin(userID, uri string) (string, error) {
+	state := jwt.New(jwt.SigningMethodHS256)
+	claims := state.Claims.(jwt.MapClaims)
+	claims["user_id"] = userID
+	claims["uri"] = uri
+	return state.SignedString(key)
+}
+
+type robotClient struct{}
+
+func (*robotClient) token(id int) (string, error) {
+	token := jwt.New(jwt.SigningMethodHS256)
+	token.Claims.(jwt.MapClaims)["uid"] = id
+	return token.SignedString(key)
+}
+
+func main() {
+	token := jwt.New(jwt.SigningMethodHS256)
+	token.Claims.(jwt.MapClaims)["user"] = "jack"
+	println(token.SignedString(key))
+}
+
 func GoodEmpty() (string, error) { return jwt.New(jwt.SigningMethodHS256).SignedString(key) }
 `,
 	})

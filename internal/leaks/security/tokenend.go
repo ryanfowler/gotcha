@@ -75,12 +75,17 @@ func CheckTokensWithoutEnd(c *inspect.Checker) {
 	}
 }
 
-// isForOtherTokens reports whether the name of fn, or of its receiver, shows that its tokens are not for the login of a person.
+// isForOtherTokens reports whether the name of fn, or of its receiver, shows that its tokens are not for the login of a
+// person. The function main makes a token for the operator, and a client makes a token for a different service.
 func isForOtherTokens(fn *ssa.Function) bool {
-	if recv := fn.Signature.Recv(); recv != nil && strings.Contains(strings.ToLower(inspect.TypeName(recv.Type())), "apikey") {
-		return true
+	if recv := fn.Signature.Recv(); recv != nil {
+		path := inspect.TypeName(recv.Type())
+		name := strings.ToLower(path[strings.LastIndex(path, ".")+1:])
+		if strings.Contains(name, "apikey") || strings.HasSuffix(name, "client") {
+			return true
+		}
 	}
-	return containsAny(strings.ToLower(fn.Name()), otherTokens)
+	return fn.Name() == "main" || containsAny(strings.ToLower(fn.Name()), otherTokens)
 }
 
 // identifiesProgram reports whether fn makes tokens with which a program uses a different service, as in
@@ -356,8 +361,12 @@ func canRefuseBy(key string) bool {
 }
 
 // onlyIdentifyPerson reports whether one of the claims keys identifies a person, and none identifies the token. An "id" next
-// to a "user_id" is probably the identifier of the token, with which the server can refuse it.
+// to a "user_id" is probably the identifier of the token, with which the server can refuse it. A token with an address to
+// which the browser returns keeps the state of a login that is not complete.
 func onlyIdentifyPerson(keys []string) bool {
+	if slices.ContainsFunc(keys, func(key string) bool { return key == "uri" || key == "nonce" || strings.Contains(key, "redirect") }) {
+		return false
+	}
 	hasUserID := slices.Contains(keys, "userid") || slices.Contains(keys, "uid")
 	return slices.ContainsFunc(keys, identifiesPerson) && !(hasUserID && slices.Contains(keys, "id"))
 }

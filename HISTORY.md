@@ -701,6 +701,11 @@ Eighty-eight more rules now also run by default:
   gave 37 findings in 35 projects. 1 of them was wrong, because the server keeps an identifier for each token
   (evolvia), and 1 was a token for an address, not for a login (starter). Both patterns got a correction. In 1 project
   (openreader), only tests use the function.
+  The rule then learned tokens that the code makes with `jwt.New` and that get their claims later. A scan of 181 other
+  projects gave 74 findings in 68 projects, for example a claim with the misspelled name `ekp`. 7 of them were wrong:
+  tokens that a function `main` prints for the operator (rest-layer), the state of a login that is not complete
+  (rancher), and a client of a different service (CoffeeChat). These patterns got a correction. In 1 more
+  (standardfile), an old protocol has tokens without an end on purpose.
 - `served-env-file`: a server gives all files of its working folder to its clients, and the program reads its secrets
   from the file `.env` there. Two code searches and scans gave findings in 174 projects, and in each of them a client
   can get the file. 147 of these projects are solutions of one course, so only 27 are independent. The first versions
