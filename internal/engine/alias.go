@@ -274,3 +274,20 @@ func addrRootsAtParam(v ssa.Value, param *ssa.Parameter, depth int, seen map[ssa
 	}
 	return false
 }
+
+// SameAddress reports whether a and b address the same variable by fields and loads.
+// It does not check for a change between separate loads.
+func SameAddress(a, b ssa.Value) bool {
+	if a == b {
+		return true
+	}
+	switch x := a.(type) {
+	case *ssa.FieldAddr:
+		y, ok := b.(*ssa.FieldAddr)
+		return ok && x.Field == y.Field && SameAddress(x.X, y.X)
+	case *ssa.UnOp:
+		y, ok := b.(*ssa.UnOp)
+		return ok && isLoad(x) && isLoad(y) && SameAddress(x.X, y.X)
+	}
+	return false
+}
