@@ -309,7 +309,8 @@ func (c *checker) applyCall(call *ssa.Call, held *heldLocks, shared *bool) bool 
 		}
 	} else if callee := common.StaticCallee(); callee != nil {
 		if m, ok := callee.Object().(*types.Func); ok && m.Pkg() != nil && m.Pkg().Path() == "sync" {
-			if recv := recvName(m); recv != "Mutex" && recv != "RWMutex" {
+			op, ok := engine.MutexOpOf(m)
+			if !ok {
 				return false
 			}
 			id := unknownLock
@@ -324,19 +325,12 @@ func (c *checker) applyCall(call *ssa.Call, held *heldLocks, shared *bool) bool 
 					id = newLockID(l)
 				}
 			}
-			switch m.Name() {
-			case "Lock", "TryLock":
-				return setHeld(held, shared, id, true)
-			case "RLock", "TryRLock":
-				// An unnamed lock can be held in a stronger mode.
-				cur := (*held)[id]
-				return setHeld(held, shared, id, cur || id == unknownLock)
-			case "Unlock", "RUnlock":
-				if id != unknownLock {
-					return deleteHeld(held, shared, id)
-				}
+			if !op.Acquire {
+				return id != unknownLock && deleteHeld(held, shared, id)
 			}
-			return false
+			// An unnamed lock can be held in a stronger mode.
+			exclusive := !op.Shared || (*held)[id] || id == unknownLock
+			return setHeld(held, shared, id, exclusive)
 		}
 	}
 	changed := false

@@ -926,6 +926,12 @@ func (c *Cache) BadBigIntAddUnderRLock() {
 	c.total.Add(c.total, big.NewInt(1)) // want ` + "`" + `field Cache\.total is written while holding only a read lock on Cache\.mu` + "`" + `
 }
 
+func (c *Cache) BadBigIntFillBytesUnderRLock(x *big.Int) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	x.FillBytes(c.raw) // want ` + "`" + `field Cache\.raw is written while holding only a read lock on Cache\.mu` + "`" + `
+}
+
 func (c *Cache) BadLRUMoveToFrontUnderRLock() {
 	c.mu.RLock()
 	defer c.mu.RUnlock()

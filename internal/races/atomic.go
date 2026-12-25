@@ -18,7 +18,6 @@ import (
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/lockset"
-	"github.com/ryanfowler/gotcha/internal/reach"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -88,7 +87,7 @@ func (c *checker) mixedClaim(p *lockset.Touch, atomics, plain []*lockset.Touch) 
 	if !p.BaseOK || p.Private {
 		return nil
 	}
-	about := &claim.Claim{Use: claim.Access{Place: claim.PlaceAt(p.Fn, p.Base), Write: p.Kind == facts.AccessWrite, Ordered: reach.WaitsBefore(p.At())}}
+	about := &claim.Claim{Use: claim.Access{Place: claim.PlaceAt(p.Fn, p.Base), Write: p.Kind == facts.AccessWrite, Ordered: c.prog.WaitsBefore(p.At())}}
 	for _, t := range slices.Concat(atomics, plain) {
 		if t.Kind == facts.AccessWrite && !t.Private {
 			about.Writers = append(about.Writers, claim.FuncID(t.Fn))
@@ -567,7 +566,7 @@ func (c *checker) checkAtomicGlobals() {
 // globalClaim is like mixedClaim, for the package variable g.
 func (c *checker) globalClaim(g *ssa.Global, p globalAccess, atomics, plain []globalAccess) *claim.Claim {
 	object := claim.Object{Global: g.RelString(nil)}
-	about := &claim.Claim{Use: claim.Access{Place: claim.Place{Func: claim.FuncID(p.fn), Object: object}, Write: p.write, Ordered: reach.WaitsBefore(p.instr)}}
+	about := &claim.Claim{Use: claim.Access{Place: claim.Place{Func: claim.FuncID(p.fn), Object: object}, Write: p.write, Ordered: c.prog.WaitsBefore(p.instr)}}
 	for _, a := range slices.Concat(atomics, plain) {
 		if a.write {
 			about.Writers = append(about.Writers, claim.FuncID(a.fn))

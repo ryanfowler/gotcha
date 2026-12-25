@@ -70,3 +70,59 @@ func IsMutex(t types.Type) bool {
 	}
 	return named.Obj().Name() == "Mutex" || named.Obj().Name() == "RWMutex"
 }
+
+// LockOp is what a method such as RLock or TryLock does to its lock.
+type LockOp struct {
+	Acquire bool // false for a release
+	Shared  bool // the operation is for readers
+	Try     bool // the method does not wait, and returns whether it got the lock
+}
+
+// LockOpOf returns the operation of a method that has the name and the signature of a lock
+// method of sync.RWMutex. The method can be of any type, such as an interface. ok is false
+// for all other methods.
+func LockOpOf(m *types.Func) (op LockOp, ok bool) {
+	switch m.Name() {
+	case "Lock":
+		op = LockOp{Acquire: true}
+	case "RLock":
+		op = LockOp{Acquire: true, Shared: true}
+	case "TryLock":
+		op = LockOp{Acquire: true, Try: true}
+	case "TryRLock":
+		op = LockOp{Acquire: true, Shared: true, Try: true}
+	case "Unlock":
+	case "RUnlock":
+		op = LockOp{Shared: true}
+	default:
+		return LockOp{}, false
+	}
+	sig := m.Signature()
+	if sig.Params().Len() != 0 {
+		return LockOp{}, false
+	}
+	if op.Try {
+		ok = sig.Results().Len() == 1 && types.Identical(sig.Results().At(0).Type(), types.Typ[types.Bool])
+	} else {
+		ok = sig.Results().Len() == 0
+	}
+	if !ok {
+		return LockOp{}, false
+	}
+	return op, true
+}
+
+// MutexOpOf is like LockOpOf, but only for the methods of sync.Mutex and sync.RWMutex.
+func MutexOpOf(m *types.Func) (op LockOp, ok bool) {
+	if !IsMutexMethod(m) {
+		return LockOp{}, false
+	}
+	return LockOpOf(m)
+}
+
+// IsMutexMethod reports whether m is a method of sync.Mutex or sync.RWMutex. The method
+// RLocker is one too, but it is no lock operation.
+func IsMutexMethod(m *types.Func) bool {
+	recv := m.Signature().Recv()
+	return recv != nil && IsMutex(recv.Type())
+}

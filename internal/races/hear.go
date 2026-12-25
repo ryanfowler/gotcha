@@ -129,7 +129,7 @@ func (h *hearing) deafAfterStarter(instr ssa.Instruction) bool {
 		return x.Op == token.ARROW && h.deafChanOpAfterStarter(x.X, false)
 	case *ssa.Select:
 		for _, st := range x.States {
-			if !isTimer(st.Chan) && !h.deafCaseAfterStarter(st) {
+			if !engine.IsTimerChannel(st.Chan) && !h.deafCaseAfterStarter(st) {
 				return false
 			}
 		}
@@ -139,7 +139,7 @@ func (h *hearing) deafAfterStarter(instr ssa.Instruction) bool {
 }
 
 func (h *hearing) deafCaseAfterStarter(st *ssa.SelectState) bool {
-	if isTimer(st.Chan) {
+	if engine.IsTimerChannel(st.Chan) {
 		return true
 	}
 	switch st.Dir {
@@ -383,7 +383,7 @@ func (h *hearing) deafRecv(instr ssa.Instruction) bool {
 			if st.Dir == types.SendOnly {
 				return false
 			}
-			if !isTimer(st.Chan) && !h.deafRecvObject(channelObject(st.Chan)) {
+			if !engine.IsTimerChannel(st.Chan) && !h.deafRecvObject(channelObject(st.Chan)) {
 				return false
 			}
 		}
@@ -591,7 +591,7 @@ func waitsOn(instr ssa.Instruction) (objects []ssa.Value, ok bool) {
 		return []ssa.Value{channelObject(x.Chan)}, true
 	case *ssa.Select:
 		for _, st := range x.States {
-			if !isTimer(st.Chan) {
+			if !engine.IsTimerChannel(st.Chan) {
 				if obj := channelObject(st.Chan); obj != nil {
 					objects = append(objects, obj)
 				} else if root := cancelSelectObject(st); root != nil {
@@ -629,11 +629,11 @@ func waitsOn(instr ssa.Instruction) (objects []ssa.Value, ok bool) {
 }
 
 func isWaitGroupMethod(m *types.Func) bool {
-	return m.Pkg() != nil && m.Pkg().Path() == "sync" && recvName(m) == "WaitGroup"
+	return m.Pkg() != nil && m.Pkg().Path() == "sync" && engine.RecvName(m) == "WaitGroup"
 }
 
 func isSemaphoreMethod(m *types.Func) bool {
-	return m.Pkg() != nil && m.Pkg().Path() == "golang.org/x/sync/semaphore" && recvName(m) == "Weighted"
+	return m.Pkg() != nil && m.Pkg().Path() == "golang.org/x/sync/semaphore" && engine.RecvName(m) == "Weighted"
 }
 
 func isUncancelableContext(v ssa.Value) bool {
@@ -1194,7 +1194,7 @@ func (h *hearing) speakerSilentExternally(infos map[engine.FieldKey]*fieldChanIn
 					}
 				case *ssa.Select:
 					for _, st := range x.States {
-						if !isTimer(st.Chan) && !checkField(st.Chan) {
+						if !engine.IsTimerChannel(st.Chan) && !checkField(st.Chan) {
 							return false
 						}
 					}

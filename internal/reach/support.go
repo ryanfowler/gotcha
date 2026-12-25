@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/ryanfowler/gotcha/internal/claim"
+	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
 // maxImplementations is the largest number of methods that support follows from one
@@ -105,7 +106,7 @@ func (p *Program) supported(c *claim.Claim) (use, change run, ok bool) {
 // before other code can use the object.
 func prepares(fn string) bool {
 	name := declared(fn)
-	return startsWithWord(name[strings.LastIndex(name, ".")+1:], "init", "initialize", "initialise", "new", "start", "startup", "open")
+	return engine.StartsWithWord(name[strings.LastIndex(name, ".")+1:], "init", "initialize", "initialise", "new", "start", "startup", "open")
 }
 
 // declared returns the declared function that contains the function literal fn,

@@ -69,6 +69,7 @@ type Program struct {
 
 	loops sync.Map // *ssa.Function to map[*ssa.BasicBlock]bool; see LoopBlocks
 	exits sync.Map // *ssa.Function to []*ssa.Call; see AfterNoReturn
+	waits sync.Map // *ssa.Function to []ssa.Instruction; see waitsOf
 
 	dynOnce           sync.Once
 	ifaceMethods      map[string]bool

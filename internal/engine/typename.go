@@ -65,3 +65,20 @@ func hasName(obj types.Object, name string) bool {
 	path, ok = strings.CutSuffix(path, ".")
 	return ok && path == obj.Pkg().Path()
 }
+
+// RecvName returns the name of the type of the receiver of fn, without its package and
+// without a pointer. It returns "" if fn is not a method of a declared type.
+func RecvName(fn *types.Func) string {
+	recv := fn.Signature().Recv()
+	if recv == nil {
+		return ""
+	}
+	t := types.Unalias(recv.Type())
+	if ptr, ok := t.(*types.Pointer); ok {
+		t = types.Unalias(ptr.Elem())
+	}
+	if named, ok := t.(*types.Named); ok {
+		return named.Obj().Name()
+	}
+	return ""
+}

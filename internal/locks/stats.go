@@ -17,7 +17,6 @@ import (
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/lockset"
-	"github.com/ryanfowler/gotcha/internal/reach"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -2509,7 +2508,7 @@ func (r *runner) ownWrites(f *fieldStats, a *access) bool {
 // stops the writers, or it saw a value that no code removes, such as an error
 // that closes the object.
 func (r *runner) ordersUse(a *access) bool {
-	if reach.WaitsBefore(a.touch.At()) {
+	if r.prog.WaitsBefore(a.touch.At()) {
 		return true
 	}
 	s, f := r.structs[a.touch.Field.TypeName], r.fieldOf[a]

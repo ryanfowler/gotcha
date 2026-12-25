@@ -30,11 +30,11 @@ func skipFactPkg(path string) bool {
 }
 
 // onlyAccessFacts reports whether the analysis uses only the accesses of
-// the facts of a package. The table purePackages gives the order of a
+// the facts of a package. The function isPurePackage tells the order of a
 // call into such a package, and the facts tell which memory the call
 // uses.
 func onlyAccessFacts(path string) bool {
-	return purePackages[path] && path != "net/url"
+	return isPurePackage(path) && path != "net/url"
 }
 
 // pureRaceSummary is a shared read-only RaceSummary for exported functions

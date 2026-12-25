@@ -69,7 +69,7 @@ func (w *WaitResult) instrWaits(instr ssa.Instruction) bool {
 	case *ssa.Select, *ssa.Send:
 		return true
 	case *ssa.UnOp:
-		return x.Op == token.ARROW && !IsTimerRecv(x.X)
+		return x.Op == token.ARROW && !engine.IsTimerChannel(x.X)
 	case *ssa.Call, *ssa.Defer:
 		common := instr.(ssa.CallInstruction).Common()
 		if _, ok := common.Value.(*ssa.Builtin); ok || IsLockOp(common) {
@@ -276,29 +276,6 @@ func funcKey(obj *types.Func) string {
 	return ""
 }
 
-// IsTimerRecv reports whether ch is a channel from package time (a Timer.C,
-// Ticker.C, or time.After/Tick result). Receiving from a real timer does not
-// synchronize with another goroutine in the program.
-func IsTimerRecv(ch ssa.Value) bool {
-	switch x := ch.(type) {
-	case *ssa.UnOp:
-		if f, ok := x.X.(*ssa.FieldAddr); ok && x.Op == token.MUL {
-			if ptr, ok := f.X.Type().Underlying().(*types.Pointer); ok {
-				if named, ok := types.Unalias(ptr.Elem()).(*types.Named); ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "time" {
-					name := named.Obj().Name()
-					return name == "Timer" || name == "Ticker"
-				}
-			}
-		}
-	case *ssa.Call:
-		callee := x.Call.StaticCallee()
-		if callee != nil && callee.Object() != nil && callee.Object().Pkg() != nil {
-			return callee.Object().Pkg().Path() == "time"
-		}
-	}
-	return false
-}
-
 // IsErrorInvoke reports whether common is an interface call on the built-in
 // error type (err.Error()). Error formatting is assumed not to wait for
 // another goroutine.
@@ -353,19 +330,9 @@ func (w *WaitResult) argMayWait(arg ssa.Value) bool {
 
 // isQuietPkg reports whether path is a standard library package whose
 // functions only compute (assuming no waiting callback or I/O interface
-// argument is passed).
+// argument is passed). A function of log/slog can run the handler of the
+// program, but a handler is assumed not to wait. The other analysis of order, in
+// package races, makes no such assumption.
 func isQuietPkg(path string) bool {
-	switch path {
-	case "errors", "fmt", "time", "cmp", "slices", "maps", "sort", "bytes", "strings", "strconv",
-		"log", "log/slog", "html", "net/netip", "net/url", "path", "path/filepath", "regexp",
-		"encoding/ascii85", "encoding/base32", "encoding/base64", "encoding/binary", "encoding/hex", "encoding/pem",
-		"crypto/md5", "crypto/sha1", "crypto/sha256", "crypto/sha512", "crypto/subtle":
-		return true
-	}
-	for _, prefix := range []string{"math", "unicode", "hash"} {
-		if path == prefix || strings.HasPrefix(path, prefix+"/") {
-			return true
-		}
-	}
-	return false
+	return engine.IsPure(path) || path == "log/slog"
 }

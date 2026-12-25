@@ -109,3 +109,16 @@ var copied = append([]uintptr(nil), words[:]...)
 		}
 	})
 }
+
+// TestPurePackages checks the packages for which this analysis and package lockset have
+// different answers.
+func TestPurePackages(t *testing.T) {
+	for path, want := range map[string]bool{
+		"fmt": true, "crypto/hmac": true, "math/cmplx": true, "hash": true, "context": true, "runtime": true, "unsafe": true,
+		"log/slog": false, "os": false, "sync": false,
+	} {
+		if got := isPurePackage(path); got != want {
+			t.Errorf("isPurePackage(%q) = %v, want %v", path, got, want)
+		}
+	}
+}

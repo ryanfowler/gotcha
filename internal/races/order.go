@@ -258,7 +258,7 @@ func (o *orders) of(instr ssa.Instruction) order {
 // receive returns the order of a receive from a channel.
 func receive(ch ssa.Value) order {
 	switch {
-	case isTimer(ch):
+	case engine.IsTimerChannel(ch):
 		return order{}
 	case isContextDone(ch):
 		return order{acquire: byCancel}
@@ -441,7 +441,7 @@ func (o *orders) foreign(fn *ssa.Function, call *ssa.CallCommon) order {
 		}
 		return sum
 	}
-	pure := purePackages[fn.Object().Pkg().Path()]
+	pure := isPurePackage(fn.Object().Pkg().Path())
 	if !pure && len(call.Args) == 0 {
 		return unknownOrder
 	}
@@ -466,21 +466,16 @@ func (o *orders) foreign(fn *ssa.Function, call *ssa.CallCommon) order {
 	return sum
 }
 
-// purePackages are the packages whose functions synchronize only
-// through the functions and interfaces that they get. Locks that they
-// use internally, as package log does, are not a means to order the
-// accesses of the caller.
-var purePackages = map[string]bool{
-	"bytes": true, "cmp": true, "context": true,
-	"crypto/hmac": true, "crypto/md5": true, "crypto/sha1": true, "crypto/sha256": true, "crypto/sha512": true, "crypto/subtle": true,
-	"encoding/ascii85": true, "encoding/base32": true, "encoding/base64": true, "encoding/binary": true, "encoding/hex": true, "encoding/pem": true,
-	"errors": true, "fmt": true,
-	"hash/adler32": true, "hash/crc32": true, "hash/crc64": true, "hash/fnv": true, "hash/maphash": true,
-	"html": true, "log": true, "maps": true, "math": true, "math/big": true,
-	"math/bits": true, "math/rand": true, "math/rand/v2": true, "net/netip": true, "net/url": true,
-	"path": true, "path/filepath": true, "regexp": true, "runtime": true, "runtime/debug": true,
-	"slices": true, "sort": true, "strconv": true, "strings": true, "time": true,
-	"unicode": true, "unicode/utf16": true, "unicode/utf8": true, "unsafe": true,
+// isPurePackage reports whether the functions of a package synchronize only
+// through the functions and interfaces that they get. A function of package
+// context, runtime, or unsafe orders no accesses of the caller, although some of
+// them can wait or stop the goroutine.
+func isPurePackage(path string) bool {
+	switch path {
+	case "context", "runtime", "runtime/debug", "unsafe":
+		return true
+	}
+	return engine.IsPure(path)
 }
 
 // isCallable reports whether a value of type t can run code that the
@@ -569,6 +564,12 @@ func syncOrder(fn *ssa.Function) (ord order, ok bool) {
 	if obj == nil || obj.Pkg() == nil {
 		return order{}, false
 	}
+	if op, ok := engine.MutexOpOf(obj); ok {
+		if op.Acquire {
+			return order{acquire: byLock}, true
+		}
+		return order{release: byLock}, true
+	}
 	switch obj.Pkg().Path() {
 	case "sync/atomic":
 		switch {
@@ -581,7 +582,7 @@ func syncOrder(fn *ssa.Function) (ord order, ok bool) {
 	case "testing":
 		// (*testing.PB).Next atomically claims iteration chunks and does not
 		// serialize concurrent goroutines running the RunParallel callback.
-		if recvName(obj) == "PB" && obj.Name() == "Next" {
+		if engine.RecvName(obj) == "PB" && obj.Name() == "Next" {
 			return order{}, true
 		}
 	case "testing/synctest", "internal/synctest":
@@ -589,14 +590,7 @@ func syncOrder(fn *ssa.Function) (ord order, ok bool) {
 			return order{acquire: byIdle | bySignal}, true
 		}
 	case "sync":
-		switch recvName(obj) {
-		case "Mutex", "RWMutex":
-			switch obj.Name() {
-			case "Lock", "RLock", "TryLock", "TryRLock":
-				return order{acquire: byLock}, true
-			case "Unlock", "RUnlock":
-				return order{release: byLock}, true
-			}
+		switch engine.RecvName(obj) {
 		case "WaitGroup":
 			if obj.Name() == "Wait" {
 				return order{acquire: bySignal}, true
@@ -623,7 +617,7 @@ func syncOrder(fn *ssa.Function) (ord order, ok bool) {
 		}
 		return unknownOrder, true
 	case "golang.org/x/sync/semaphore":
-		if recvName(obj) == "Weighted" {
+		if engine.RecvName(obj) == "Weighted" {
 			switch obj.Name() {
 			case "Acquire":
 				return order{acquire: bySignal | byCancel}, true
@@ -634,7 +628,7 @@ func syncOrder(fn *ssa.Function) (ord order, ok bool) {
 			}
 		}
 	case "golang.org/x/sync/singleflight":
-		if recvName(obj) == "Group" {
+		if engine.RecvName(obj) == "Group" {
 			switch obj.Name() {
 			case "DoChan", "Forget":
 				return order{release: bySignal}, true
@@ -654,47 +648,12 @@ func syncOrder(fn *ssa.Function) (ord order, ok bool) {
 
 // isGroupMethod reports whether m is a method of errgroup.Group.
 func isGroupMethod(m *types.Func) bool {
-	return m.Pkg() != nil && m.Pkg().Path() == "golang.org/x/sync/errgroup" && recvName(m) == "Group"
-}
-
-// recvName returns the name of the receiver type of a method, or "".
-func recvName(m *types.Func) string {
-	recv := m.Signature().Recv()
-	if recv == nil {
-		return ""
-	}
-	t := types.Unalias(recv.Type())
-	if ptr, ok := t.(*types.Pointer); ok {
-		t = types.Unalias(ptr.Elem())
-	}
-	if named, ok := t.(*types.Named); ok {
-		return named.Obj().Name()
-	}
-	return ""
+	return m.Pkg() != nil && m.Pkg().Path() == "golang.org/x/sync/errgroup" && engine.RecvName(m) == "Group"
 }
 
 func isNamed(t types.Type, pkg, name string) bool {
 	named, ok := types.Unalias(t).(*types.Named)
 	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == pkg && named.Obj().Name() == name
-}
-
-// isTimer reports whether ch is a channel on which package time sends.
-// A receive from it orders nothing in this program.
-func isTimer(ch ssa.Value) bool {
-	switch x := ch.(type) {
-	case *ssa.UnOp:
-		if f, ok := x.X.(*ssa.FieldAddr); ok {
-			ptr := f.X.Type().Underlying().(*types.Pointer)
-			return isNamed(ptr.Elem(), "time", "Timer") || isNamed(ptr.Elem(), "time", "Ticker")
-		}
-	case *ssa.Call:
-		callee := x.Call.StaticCallee()
-		if callee == nil || callee.Object() == nil || callee.Object().Pkg() == nil {
-			return false
-		}
-		return callee.Object().Pkg().Path() == "time"
-	}
-	return false
 }
 
 // isContextDone reports whether ch is the result of ctx.Done().

@@ -110,6 +110,21 @@ func (t takenLock) covers(o takenLock) bool {
 // lockPair holds the ids of the two locks of a lockOrder.
 type lockPair struct{ from, to string }
 
+// checkLockOrderInversions reports pairs of locks that the package takes in both orders.
+//
+// These findings have no claim, so package reach cannot look for the two runs that make
+// them. A claim is not able to state them now, for three reasons:
+//
+//   - A claim is about one object that one access uses and another one changes. An
+//     inversion is about two locks in each of two places, and both locks must be the same
+//     in the two runs.
+//   - Support uses rules for data races. It ignores a use after a lock of a caller and a
+//     change in the function of the use, for example. Both are usual in a deadlock.
+//   - A lock of a caller in another package can be a gate that makes the two orders safe.
+//     A summary tells only that a caller holds some lock, and not which one.
+//
+// Thus facts must first give the lock orders and the gates of the functions of other
+// packages. Until then, support for one of the locks would accept correct code.
 func (ds *deadlockState) checkLockOrderInversions(taken []blocking) {
 	byPair := make(map[lockPair][]*lockOrder)
 	outer := callerGates{ds.r.sched, make(map[*ssa.Function]map[string]facts.LockMode)}
