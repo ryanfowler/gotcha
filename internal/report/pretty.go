@@ -891,7 +891,7 @@ func (p *pretty) diff(fix SuggestedFix) []string {
 		}
 	}
 	if len(out) > most {
-		out = append(out[:most], p.paint.Paint(tty.Dim, fmt.Sprintf("… and %s", plural(len(out)-most, "more line"))))
+		out = append(out[:most], p.paint.Paint(tty.Dim, fmt.Sprintf("… and %s", Plural(len(out)-most, "more line"))))
 	}
 	return out
 }
@@ -945,7 +945,7 @@ func (p *pretty) summary(r *Report) {
 		var severities []string
 		for _, s := range []string{SeverityError, SeverityWarning} {
 			if c := r.Summary.BySeverity[s]; c > 0 {
-				severities = append(severities, p.paint.Paint(severityStyle(s), plural(c, s)))
+				severities = append(severities, p.paint.Paint(severityStyle(s), Plural(c, s)))
 			}
 		}
 		files := make(map[string]bool)
@@ -965,14 +965,14 @@ func (p *pretty) summary(r *Report) {
 		if r.Summary.BySeverity[SeverityError] > 0 {
 			style = tty.Red
 		}
-		parts = append(parts, fmt.Sprintf("%s (%s) in %s", p.paint.Paint(style, "✖ "+plural(n, "finding")),
-			strings.Join(severities, ", "), plural(len(files), "file")))
+		parts = append(parts, fmt.Sprintf("%s (%s) in %s", p.paint.Paint(style, "✖ "+Plural(n, "finding")),
+			strings.Join(severities, ", "), Plural(len(files), "file")))
 		if rated > 0 {
 			parts = append(parts, fmt.Sprintf("%d proven", proven))
 		}
 	}
 	if p.opts.Packages > 0 {
-		parts = append(parts, plural(p.opts.Packages, "package"))
+		parts = append(parts, Plural(p.opts.Packages, "package"))
 	}
 	if p.opts.Elapsed > 0 {
 		if d := p.opts.Elapsed; d < time.Minute {
@@ -1003,16 +1003,16 @@ func (p *pretty) summary(r *Report) {
 	}
 	var hidden []string
 	if n := p.opts.Accepted; n > 0 {
-		hidden = append(hidden, fmt.Sprintf("%s accepted by the baseline", plural(n, "finding")))
+		hidden = append(hidden, fmt.Sprintf("%s accepted by the baseline", Plural(n, "finding")))
 	}
 	if n := p.opts.Filtered; n > 0 {
-		hidden = append(hidden, fmt.Sprintf("%s outside the selected files", plural(n, "finding")))
+		hidden = append(hidden, fmt.Sprintf("%s outside the selected files", Plural(n, "finding")))
 	}
 	if n := p.opts.Unsure; n > 0 {
-		hidden = append(hidden, fmt.Sprintf("%s without proof", plural(n, "finding")))
+		hidden = append(hidden, fmt.Sprintf("%s without proof", Plural(n, "finding")))
 	}
 	if n := p.opts.Unsupported; n > 0 {
-		hidden = append(hidden, fmt.Sprintf("%s without support (-confidence=unsupported)", plural(n, "finding")))
+		hidden = append(hidden, fmt.Sprintf("%s without support (-confidence=unsupported)", Plural(n, "finding")))
 	}
 	if len(hidden) > 0 || r.Summary.Total > 0 {
 		p.buf.WriteByte('\n')
@@ -1038,7 +1038,7 @@ func (p *pretty) summary(r *Report) {
 		if fixable == 1 {
 			verb = "has"
 		}
-		hint(tty.Green, "tip", fmt.Sprintf(`%s %s an automatic fix; run "gotcha -fix"`, plural(fixable, "finding"), verb))
+		hint(tty.Green, "tip", fmt.Sprintf(`%s %s an automatic fix; run "gotcha -fix"`, Plural(fixable, "finding"), verb))
 	}
 	if r.Summary.Total > 0 {
 		hint(tty.Green, "tip", `"gotcha explain <rule>" describes a rule and how to ignore a finding`)
@@ -1084,10 +1084,13 @@ func (p *pretty) ruleTable(byRule map[string]int) {
 	}
 }
 
-// plural returns a count and a noun, such as "1 file" or "3 files".
-func plural(n int, noun string) string {
-	if n == 1 {
-		return fmt.Sprintf("1 %s", noun)
+// Plural returns a count and a noun, such as "1 file", "3 files", or "2 fixes".
+func Plural(n int, noun string) string {
+	switch {
+	case n == 1:
+		return "1 " + noun
+	case strings.HasSuffix(noun, "x"):
+		return fmt.Sprintf("%d %ses", n, noun)
 	}
 	return fmt.Sprintf("%d %ss", n, noun)
 }

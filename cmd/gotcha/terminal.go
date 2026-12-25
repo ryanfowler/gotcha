@@ -56,18 +56,6 @@ func (c *console) say(style tty.Style, label, format string, args ...any) {
 	fmt.Fprintf(c.w, "%s %s\n", c.paint.Paint(style, label), fmt.Sprintf(format, args...))
 }
 
-// plural returns a count and a noun, such as "1 package", "3 packages",
-// or "2 fixes".
-func plural(n int, noun string) string {
-	switch {
-	case n == 1:
-		return "1 " + noun
-	case strings.HasSuffix(noun, "x"):
-		return fmt.Sprintf("%d %ses", n, noun)
-	}
-	return fmt.Sprintf("%d %ss", n, noun)
-}
-
 // writeHelp writes the usage, examples, and grouped flags of gotcha,
 // wrapped to the width of the terminal w.
 func writeHelp(w io.Writer, fs *flag.FlagSet, paint tty.Painter) {
