@@ -344,22 +344,8 @@ func Outermost(fn *ssa.Function) *ssa.Function {
 	return fn
 }
 
-// This file finds a pipe of io.Pipe that the writer does not close on each path:
-//
-//	pr, pw := io.Pipe()
-//	go func() {
-//		f, err := os.Open(name)
-//		if err != nil {
-//			return // the reader waits forever
-//		}
-//		defer f.Close()
-//		io.Copy(pw, f)
-//		pw.Close()
-//	}()
-//	upload(pr)
-//
-// A read from the pipe returns only if the writer writes data or closes the pipe.
-
+// PipeWriter is the writer of an io.Pipe. A read from the pipe returns only if the writer writes data or closes the
+// pipe.
 var PipeWriter = &Resource{Name: "pipe writer", Releases: []string{"Close", "CloseWithError"}}
 
 // canClose reports whether an interface has the method Close.
@@ -602,4 +588,18 @@ func PathOf(v ssa.Value) string {
 	}
 	v = engine.Origin(v)
 	return fmt.Sprint(v.Parent(), ".", v.Name())
+}
+
+// VariadicArgs returns the arguments for the variadic parameter of call. ok is false if their number is not known.
+func VariadicArgs(call *ssa.CallCommon) (args []ssa.Value, ok bool) {
+	last := call.Args[len(call.Args)-1]
+	if engine.IsNilConst(last) {
+		return nil, true
+	}
+	slice, ok := last.(*ssa.Slice)
+	if !ok {
+		return nil, false
+	}
+	args = ElementsOf(slice)
+	return args, args != nil
 }

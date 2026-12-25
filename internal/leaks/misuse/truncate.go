@@ -349,17 +349,22 @@ func isNewFolder(c *inspect.Checker, folder *ssa.FieldAddr) bool {
 	if !ok {
 		return false
 	}
-	if c.NewFolders == nil {
-		c.NewFolders = make(map[*types.Var]bool)
-		for _, fn := range c.Prog.Funcs {
-			for _, b := range fn.Blocks {
-				for _, instr := range b.Instrs {
-					if call, ok := instr.(*ssa.Call); ok && failsIfExists(call) {
-						if load, ok := call.Call.Args[0].(*ssa.UnOp); ok {
-							if addr, ok := load.X.(*ssa.FieldAddr); ok {
-								if field, ok := engine.FieldVar(addr); ok {
-									c.NewFolders[field] = true
-								}
+	return inspect.Memo(c, func() newFolders { return findNewFolders(c) })[field]
+}
+
+// newFolders holds the fields with the name of a folder that is new.
+type newFolders map[*types.Var]bool
+
+func findNewFolders(c *inspect.Checker) newFolders {
+	found := make(newFolders)
+	for _, fn := range c.Prog.Funcs {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				if call, ok := instr.(*ssa.Call); ok && failsIfExists(call) {
+					if load, ok := call.Call.Args[0].(*ssa.UnOp); ok {
+						if addr, ok := load.X.(*ssa.FieldAddr); ok {
+							if field, ok := engine.FieldVar(addr); ok {
+								found[field] = true
 							}
 						}
 					}
@@ -367,7 +372,7 @@ func isNewFolder(c *inspect.Checker, folder *ssa.FieldAddr) bool {
 			}
 		}
 	}
-	return c.NewFolders[field]
+	return found
 }
 
 // failsIfExists reports whether call makes a folder and the code does not accept one that exists,

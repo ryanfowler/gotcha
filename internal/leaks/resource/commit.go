@@ -102,7 +102,7 @@ func readsOnly(name string, call *ssa.CallCommon) bool {
 	if strings.HasPrefix(name, "Query") {
 		return slices.ContainsFunc(call.Args, func(arg ssa.Value) bool {
 			k, ok := arg.(*ssa.Const)
-			return ok && k.Value != nil && k.Value.Kind() == constant.String && inspect.IsReadStatement(constant.StringVal(k.Value))
+			return ok && k.Value != nil && k.Value.Kind() == constant.String && inspect.IsReadSQL(constant.StringVal(k.Value))
 		})
 	}
 	return strings.HasPrefix(name, "Get") || strings.HasPrefix(name, "Select") || strings.HasPrefix(name, "View")

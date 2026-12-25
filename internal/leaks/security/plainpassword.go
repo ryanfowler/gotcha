@@ -126,7 +126,7 @@ func isRow(object *types.Struct) bool {
 // readsRowsOf reports whether the method with this name uses the text as a condition to find rows.
 func readsRowsOf(name, text string) bool {
 	return addsCondition.Has(name) || strings.HasSuffix(name, ".DB).Where") ||
-		inspect.IsReadStatement(text)
+		inspect.IsReadSQL(text)
 }
 
 // passwordParameter returns the argument of call for the parameter that the statement compares with a password. A function
@@ -152,7 +152,7 @@ func passwordParameter(call *ssa.Call, statement ssa.Value, text string) ssa.Val
 // parsePasswordSQL tokenizes text as an SQL statement or a single-field condition such as "password=?".
 func parsePasswordSQL(text string) (inspect.SQLStatement, bool) {
 	text = strings.NewReplacer("`", "", `"`, "").Replace(text) // also names in quotes
-	if tokens, ok := inspect.ParseStatement(text); ok {
+	if tokens, ok := inspect.ParseSQL(text); ok {
 		return tokens, true
 	}
 	if strings.Contains(text, "%s") || !strings.Contains(text, "=") {

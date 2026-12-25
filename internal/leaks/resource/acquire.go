@@ -52,22 +52,30 @@ func staysOpen(c *inspect.Checker, ch ssa.Value) bool {
 // closes reports whether the package closes a channel with the elements of t, or gives
 // such a channel to other code that can close it.
 func closes(c *inspect.Checker, t types.Type) bool {
-	if c.Closed == nil {
-		c.Closed = []types.Type{}
-		for _, fn := range c.Prog.Funcs {
-			for _, b := range fn.Blocks {
-				for _, instr := range b.Instrs {
-					for _, v := range givenAway(c, instr) {
-						if ch, ok := v.Type().Underlying().(*types.Chan); ok && ch.Dir() != types.RecvOnly {
-							c.Closed = append(c.Closed, ch.Elem())
-						}
+	ch, ok := t.Underlying().(*types.Chan)
+	if !ok {
+		return true
+	}
+	closed := inspect.Memo(c, func() closedElements { return findClosed(c) })
+	return slices.ContainsFunc(closed, func(elem types.Type) bool { return types.Identical(elem, ch.Elem()) })
+}
+
+// closedElements holds the types of the elements of the channels that the package can close.
+type closedElements []types.Type
+
+func findClosed(c *inspect.Checker) (found closedElements) {
+	for _, fn := range c.Prog.Funcs {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				for _, v := range givenAway(c, instr) {
+					if ch, ok := v.Type().Underlying().(*types.Chan); ok && ch.Dir() != types.RecvOnly {
+						found = append(found, ch.Elem())
 					}
 				}
 			}
 		}
 	}
-	ch, ok := t.Underlying().(*types.Chan)
-	return !ok || slices.ContainsFunc(c.Closed, func(elem types.Type) bool { return types.Identical(elem, ch.Elem()) })
+	return found
 }
 
 // givenAway returns the values that instr closes, returns, puts in an interface, or gives

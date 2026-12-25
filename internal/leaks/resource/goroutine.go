@@ -408,7 +408,7 @@ func reachesWithFewerReceives(
 					continue
 				}
 			}
-			next := state{succ, nextRecvs, inspect.Enter(cur.phis, tested, inspect.Edge{cur.block, succ}, answer)}
+			next := state{succ, nextRecvs, inspect.LearnAtStep(cur.phis, tested, inspect.Edge{cur.block, succ}, answer)}
 			if !visited[next] {
 				visited[next] = true
 				queue = append(queue, next)

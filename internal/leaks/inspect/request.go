@@ -10,40 +10,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
-// http.Error does not stop the handler. Without a return statement, the handler continues
-// with the request that it refused:
-//
-//	if !allowed(r) {
-//		http.Error(w, "forbidden", http.StatusForbidden)
-//	}
-//	next.ServeHTTP(w, r)
-
-// Reply is what a call does to the response of a request.
-type Reply struct {
-	// to is the http.ResponseWriter, or the context of gin or of echo.
-	To ssa.Value
-	// status is the status code that the call sends. It is nil if the call sends only a
-	// part of the body.
-	Status ssa.Value
-	// refuses is true if the call sends an error or a redirect, whatever status is.
-	Refuses bool
-	// complete is true if the response needs no more data after the call.
-	Complete bool
-	// certain is true if the call always sends the header. A call of ServeHTTP, for
-	// example, can leave the response to its caller.
-	Certain bool
-}
-
-// IsRefusal reports whether the reply tells the client that the request failed, or that it
-// must go to a different address.
-func (r Reply) IsRefusal() bool {
-	if r.Refuses {
-		return true
-	}
-	code, ok := IntConstVal(r.Status)
-	return ok && code >= 400
-}
-
+// IsGinContext reports whether t is the context of a request in the framework gin.
 func IsGinContext(t types.Type) bool {
 	return engine.TypeIs(t, "*github.com/gin-gonic/gin.Context")
 }

@@ -127,7 +127,7 @@ func directWrite(call *ssa.Call) (database, bool) {
 		return database{}, false
 	}
 	for _, arg := range call.Call.Args[1:] {
-		if k, ok := arg.(*ssa.Const); ok && k.Value != nil && k.Value.Kind() == constant.String && inspect.IsReadStatement(constant.StringVal(k.Value)) {
+		if k, ok := arg.(*ssa.Const); ok && k.Value != nil && k.Value.Kind() == constant.String && inspect.IsReadSQL(constant.StringVal(k.Value)) {
 			return database{}, false
 		}
 	}

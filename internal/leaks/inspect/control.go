@@ -495,6 +495,7 @@ func VariableOf(v ssa.Value) ssa.Value {
 	return v
 }
 
+// Never matches no instruction. It is for engine.Reaches and similar functions, if nothing ends the search.
 func Never(ssa.Instruction) bool { return false }
 
 func Repeats(instr ssa.Instruction) bool { return engine.Reaches(instr, instr, Never, nil) }
@@ -592,10 +593,3 @@ func (u Callers) TickerOf(ch ssa.Value) ssa.Value {
 	}
 	return nil
 }
-
-func IsTicker(t types.Type) bool {
-	return IsPointerTo(t, "time.Ticker") || IsPointerTo(t, "time.Timer")
-}
-
-// IsPointerTo reports whether t is a pointer to the type with the given name.
-func IsPointerTo(t types.Type, name string) bool { return engine.TypeIs(t, "*"+name) }

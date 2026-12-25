@@ -60,7 +60,7 @@ func CheckLateHeaders(c *inspect.Checker) {
 					changes = append(changes, change)
 				}
 				if call, ok := instr.(*ssa.Call); ok {
-					if r, ok := replyOf(c, &call.Call); ok && r.Certain {
+					if r, ok := replyOf(c, &call.Call); ok && r.certain {
 						sent = append(sent, sentReply{r, call})
 					}
 				}
@@ -71,7 +71,7 @@ func CheckLateHeaders(c *inspect.Checker) {
 		}
 		for _, r := range sent {
 			i := slices.IndexFunc(changes, func(h headerChange) bool {
-				return inspect.SameOrigin(h.to, r.To) && engine.Dominates(r.at, h.at) && !afterFailure(c, h, r.at) && !isTrailer(h.key) &&
+				return inspect.SameOrigin(h.to, r.to) && engine.Dominates(r.at, h.at) && !afterFailure(c, h, r.at) && !isTrailer(h.key) &&
 					!(h.ok && !sendsOtherStatus(r.at.Common())) && !(h.restores && !sendsConstantStatus(r.at.Common()))
 			})
 			if i >= 0 {
@@ -225,7 +225,7 @@ func afterFailure(c *inspect.Checker, h headerChange, sent ssa.Instruction) bool
 			if slices.ContainsFunc(failed.Call.Args, func(arg ssa.Value) bool { return inspect.SameOrigin(engine.Origin(arg), h.to) }) {
 				return true
 			}
-			if r, ok := replyOf(c, &failed.Call); ok && inspect.SameOrigin(r.To, h.to) {
+			if r, ok := replyOf(c, &failed.Call); ok && inspect.SameOrigin(r.to, h.to) {
 				return true
 			}
 		}

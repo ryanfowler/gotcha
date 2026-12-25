@@ -141,10 +141,10 @@ func (p PhiFacts) learn(i int, truth bool) PhiFacts {
 	return p
 }
 
-// Enter returns what a path knows about the tested phis after the step e. The
+// LearnAtStep returns what a path knows about the tested phis after the step e. The
 // function answer tells what the path knows before the step. If paths meet, the
 // answer is that of the first one.
-func Enter(phis PhiFacts, tested []testedPhi, e Edge, answer func(Fact) (holds, known bool)) PhiFacts {
+func LearnAtStep(phis PhiFacts, tested []testedPhi, e Edge, answer func(Fact) (holds, known bool)) PhiFacts {
 	after, branches := FactAfter(e[0], e[1])
 	next := phis
 	for i, t := range tested {
@@ -666,11 +666,6 @@ func examinesArguments(call *ssa.Call) bool {
 		}
 	}
 	return true
-}
-
-func IsBasic(t types.Type, info types.BasicInfo) bool {
-	b, ok := t.Underlying().(*types.Basic)
-	return ok && b.Info()&info != 0
 }
 
 // factsBefore returns the facts after each side of each branch that instr can

@@ -13,7 +13,6 @@ func TestNames(t *testing.T) {
 		yes, not string
 	}{
 		{"isErrorName", isErrorName, "e err err2 errRead err_x readErr read_err", "errand x Error"},
-		{"isCommandName", isCommandName, "git g++ python3.12", "/bin/git Git"},
 		{"isErrorLevel", isErrorLevel, "Error Errorf LogErrorContext SErr Critical", "Errors NewError LogS Log"},
 		{"isLogger", isLogger, "log.Print (*go.uber.org/zap.Logger).Info x/klog/v2.Info (a.myLogger).Do", "catalog.Open a/blog.Post"},
 	} {

@@ -201,12 +201,15 @@ func isPacketConn(c *inspect.Checker, conn ssa.Value, fn *ssa.Function) bool {
 	return dialsPackets(conn)
 }
 
-// fieldStores returns the values that the package assigns to each field.
-func fieldStores(c *inspect.Checker) map[*types.Var][]ssa.Value {
-	if c.Stores != nil {
-		return c.Stores
-	}
-	c.Stores = make(map[*types.Var][]ssa.Value)
+func fieldStores(c *inspect.Checker) storedValues {
+	return inspect.Memo(c, func() storedValues { return findStores(c) })
+}
+
+// storedValues holds the values that the package assigns to each field.
+type storedValues map[*types.Var][]ssa.Value
+
+func findStores(c *inspect.Checker) storedValues {
+	found := make(storedValues)
 	for _, fn := range c.Prog.Funcs {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
@@ -216,13 +219,13 @@ func fieldStores(c *inspect.Checker) map[*types.Var][]ssa.Value {
 				}
 				if addr, ok := store.Addr.(*ssa.FieldAddr); ok {
 					if field, ok := engine.FieldVar(addr); ok {
-						c.Stores[field] = append(c.Stores[field], inspect.MadeFrom(store.Val))
+						found[field] = append(found[field], inspect.MadeFrom(store.Val))
 					}
 				}
 			}
 		}
 	}
-	return c.Stores
+	return found
 }
 
 // sendsPackets reports whether network, for net.Dial, sends packets. The name of a network such as ip4:icmp contains

@@ -46,7 +46,7 @@ func TestPasswordPlaceholder(t *testing.T) {
 		"SELECT 1 FROM u WHERE name = ? AND password=?": 1, "SELECT 1 FROM u WHERE u.passwd = $3": 2, "user_pass = ? AND a = ?": 0,
 		"password = MD5(?)": -1, "password_id = ?": -1, "password <> ?": -1, "password =": -1, "a = '?' AND password = ?": 0,
 	} {
-		statement, _ := inspect.ParseStatement(text)
+		statement, _ := inspect.ParseSQL(text)
 		if got := passwordPlaceholder(statement); got != want {
 			t.Errorf("passwordPlaceholder(%q) = %v, want %v", text, got, want)
 		}

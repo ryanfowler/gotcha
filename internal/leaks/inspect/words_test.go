@@ -45,13 +45,13 @@ func TestNames(t *testing.T) {
 	}
 }
 
-func TestIsReadStatement(t *testing.T) {
+func TestIsReadSQL(t *testing.T) {
 	for text, want := range map[string]bool{
 		"SELECT 1": true, " select\n1": true, "with a as (select 1) select * from a": true, "WITH a AS (SELECT 1), b AS (SELECT 2)\nSELECT 1": true,
 		"INSERT INTO a": false, "selected": false, "WITH a AS (SELECT 1) INSERT INTO b": false, "WITH a AS (x); (y) SELECT 1": false, "": false,
 	} {
-		if got := IsReadStatement(text); got != want {
-			t.Errorf("IsReadStatement(%q) = %v, want %v", text, got, want)
+		if got := IsReadSQL(text); got != want {
+			t.Errorf("IsReadSQL(%q) = %v, want %v", text, got, want)
 		}
 	}
 }

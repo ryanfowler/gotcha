@@ -93,7 +93,7 @@ func CheckConstantKeys(c *inspect.Checker) {
 		if !inspect.ParsesToken.Has(name) {
 			return
 		}
-		gives := inspect.KeyFunction(call)
+		gives := inspect.TokenKeyFunction(call)
 		if gives == nil {
 			return
 		}

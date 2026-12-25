@@ -12,6 +12,22 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
+// This file finds a pipe of io.Pipe that the writer does not close on each path:
+//
+//	pr, pw := io.Pipe()
+//	go func() {
+//		f, err := os.Open(name)
+//		if err != nil {
+//			return // the reader waits forever
+//		}
+//		defer f.Close()
+//		io.Copy(pw, f)
+//		pw.Close()
+//	}()
+//	upload(pr)
+//
+// A read from the pipe returns only if the writer writes data or closes the pipe.
+
 // CheckPipes reports the goroutines that can end without a close of the pipe to which they write.
 func CheckPipes(c *inspect.Checker) {
 	for _, fn := range c.Prog.Funcs {

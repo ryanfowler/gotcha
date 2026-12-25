@@ -55,18 +55,18 @@ func CheckMiddlewareAborts(c *inspect.Checker) {
 					continue
 				}
 				r, ok := replyOf(c, &call.Call)
-				if !ok || !r.Complete || r.To != engine.Origin(fn.Params[i]) || isPreflight(call) {
+				if !ok || !r.complete || r.to != engine.Origin(fn.Params[i]) || isPreflight(call) {
 					continue
 				}
 				stopped := func(stop ssa.Instruction) bool {
 					common := stop.(ssa.CallInstruction).Common()
 					if slices.Contains(bindMethods, ginMethod(common)) {
-						return stop == ssa.Instruction(failedBind(call, r.To)) // a call that does not fail does not abort
+						return stop == ssa.Instruction(failedBind(call, r.to)) // a call that does not fail does not abort
 					}
 					return stop == instr || inspect.CanFollow(call, stop) || inspect.CanFollow(stop, call) && !readsContext(common)
 				}
 				if slices.ContainsFunc(stops, stopped) || slices.ContainsFunc(nexts, func(next ssa.Instruction) bool {
-					return inspect.CanFollow(next, call) || !r.IsRefusal() && inspect.CanFollow(call, next)
+					return inspect.CanFollow(next, call) || !r.isRefusal() && inspect.CanFollow(call, next)
 				}) {
 					continue
 				}

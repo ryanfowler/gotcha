@@ -104,8 +104,6 @@ func SameError(first, second ssa.Value) bool {
 	})
 }
 
-// This file finds calls whose arguments are in the wrong place.
-
 // ComparesErrors matches the functions that look for an error in the chain of a different error.
 var ComparesErrors = NewFuncSet(map[string]string{
 	"errors golang.org/x/xerrors golang.org/x/exp/errors github.com/pkg/errors github.com/cockroachdb/errors " +

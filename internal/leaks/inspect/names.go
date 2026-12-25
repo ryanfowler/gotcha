@@ -125,37 +125,6 @@ func IsEmbedded(field *ssa.FieldAddr) bool {
 	return ok && v.Embedded()
 }
 
-// Each signing method of the package jwt signs with a key of only one type. The compiler cannot examine it, because the
-// parameter has the type any:
-//
-//	jwt.NewWithClaims(jwt.SigningMethodES256, claims).SignedString([]byte(secret)) // always fails
-
-var (
-	MakesToken  = NewFuncSet(map[string]string{"github.com/dgrijalva/jwt-go/v* github.com/golang-jwt/jwt/v*": "New NewWithClaims"})
-	SignsToken  = NewFuncSet(map[string]string{"(*github.com/dgrijalva/jwt-go/v*.Token) (*github.com/golang-jwt/jwt/v*.Token)": "SignedString"})
-	ParsesToken = NewFuncSet(map[string]string{
-		"github.com/dgrijalva/jwt-go/v* github.com/golang-jwt/jwt/v* (*github.com/dgrijalva/jwt-go/v*.Parser) " +
-			"(*github.com/golang-jwt/jwt/v*.Parser)": "Parse ParseWithClaims",
-	})
-)
-
-// KeyFunction returns the function that gives the key to call, which parses a token, or nil if it is not known.
-func KeyFunction(call *ssa.Call) *ssa.Function {
-	for _, arg := range call.Call.Args {
-		if convert, ok := arg.(*ssa.ChangeType); ok {
-			arg = convert.X
-		}
-		switch x := arg.(type) {
-		case *ssa.Function:
-			return x
-		case *ssa.MakeClosure:
-			gives, _ := x.Fn.(*ssa.Function)
-			return gives
-		}
-	}
-	return nil
-}
-
 // CalleeName returns the full name of the function that call calls, or "" if it is not known.
 func CalleeName(call *ssa.Call) string {
 	if callee := CalleeOf(&call.Call); callee != nil {
@@ -221,26 +190,7 @@ func TypeIs(t types.Type, names ...string) bool {
 	return slices.ContainsFunc(names, func(name string) bool { return engine.TypeIs(t, name) })
 }
 
-// noWrite matches the first words of the SQL statements that do not change data.
-var noWrite = NameWords{Is: Words("select pragma set analyze vacuum show lock notify explain")}
-
-// IsReadStatement reports whether an SQL statement does not change data.
-func IsReadStatement(statement string) bool {
-	first := FirstWord(strings.TrimSpace(statement))
-	if !strings.EqualFold(first, "with") {
-		return noWrite.Matches(first)
-	}
-	// The statement comes after the parts in parentheses: WITH a AS (...), b AS (...) SELECT ...
-	statement, _, _ = strings.Cut(statement, ";")
-	_, rest, ok := strings.Cut(statement, ")")
-	for ; ok; _, rest, ok = strings.Cut(rest, ")") {
-		if strings.EqualFold(FirstWord(strings.TrimSpace(rest)), "select") {
-			return true
-		}
-	}
-	return false
-}
-
+// ReceiverOf returns the receiver of the method that call calls. For a function it is the first argument, or nil.
 func ReceiverOf(call *ssa.CallCommon) ssa.Value {
 	if call.IsInvoke() {
 		return call.Value
@@ -353,3 +303,22 @@ func IsLower(c byte) bool { return 'a' <= c && c <= 'z' }
 func isDigit(c byte) bool { return '0' <= c && c <= '9' }
 
 func IsWordByte(c byte) bool { return IsUpper(c) || IsLower(c) || isDigit(c) || c == '_' }
+
+// testWords has the first words of a name such as mock_server.
+var testWords = Words("test tests mock mocks fake fakes")
+
+// IsTestPackage reports whether path is that of a package with helpers for tests, such as internal/testutil,
+// http_mock, or test_helper. They usually write to a new folder.
+func IsTestPackage(path string) bool {
+	for element := range strings.SplitSeq(path, "/") {
+		first, _, more := strings.Cut(element, "_")
+		if more && slices.Contains(testWords, first) {
+			return true
+		}
+		word := element[strings.LastIndexByte(element, '_')+1:]
+		if StartsWithFold(word, "test", "mock", "fake") && !strings.ContainsAny(word, "0123456789.-") {
+			return true
+		}
+	}
+	return false
+}

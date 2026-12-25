@@ -161,11 +161,6 @@ func IsHeadRequest(req ssa.Value) bool {
 	return head(req)
 }
 
-func IsString(t types.Type) bool {
-	basic, ok := t.Underlying().(*types.Basic)
-	return ok && basic.Info()&types.IsString != 0
-}
-
 // storesHeadMethod reports whether the function assigns "HEAD" to the field
 // Method of the request v.
 func storesHeadMethod(v ssa.Value) bool {

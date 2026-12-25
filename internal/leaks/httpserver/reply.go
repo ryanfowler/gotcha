@@ -12,6 +12,14 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
+// http.Error does not stop the handler. Without a return statement, the handler continues
+// with the request that it refused:
+//
+//	if !allowed(r) {
+//		http.Error(w, "forbidden", http.StatusForbidden)
+//	}
+//	next.ServeHTTP(w, r)
+
 // CheckRepliesAfterError reports a handler that sends an error, and then continues and
 // sends a second response on each path.
 func CheckRepliesAfterError(c *inspect.Checker) {
@@ -29,10 +37,10 @@ func CheckRepliesAfterError(c *inspect.Checker) {
 					continue
 				}
 				first, ok := replyOf(c, &call.Call)
-				if !ok || !first.Complete || !first.IsRefusal() {
+				if !ok || !first.complete || !first.isRefusal() {
 					continue
 				}
-				next, always := repliesAfter(c, b, i+1, first.To, false)
+				next, always := repliesAfter(c, b, i+1, first.to, false)
 				if !always {
 					continue
 				}
@@ -58,9 +66,35 @@ func reportSecondReply(c *inspect.Checker, fn *ssa.Function, refusal *ssa.Call, 
 		})
 }
 
+// reply is what a call does to the response of a request.
+type reply struct {
+	// to is the http.ResponseWriter, or the context of gin or of echo.
+	to ssa.Value
+	// status is the status code that the call sends. It is nil if the call sends only a
+	// part of the body.
+	status ssa.Value
+	// refuses is true if the call sends an error or a redirect, whatever status is.
+	refuses bool
+	// complete is true if the response needs no more data after the call.
+	complete bool
+	// certain is true if the call always sends the header. A call of ServeHTTP, for
+	// example, can leave the response to its caller.
+	certain bool
+}
+
+// isRefusal reports whether the reply tells the client that the request failed, or that it
+// must go to a different address.
+func (r reply) isRefusal() bool {
+	if r.refuses {
+		return true
+	}
+	code, ok := inspect.IntConstVal(r.status)
+	return ok && code >= 400
+}
+
 // sentReply is a reply, and the call that sends it.
 type sentReply struct {
-	inspect.Reply
+	reply
 	at ssa.CallInstruction
 }
 
@@ -90,17 +124,17 @@ func repliesAfter(c *inspect.Checker, b *ssa.BasicBlock, i int, to ssa.Value, co
 				}
 				after[x] = true
 				r, ok := replyOf(c, &x.Call)
-				if !ok || !inspect.SameOrigin(r.To, to) {
+				if !ok || !inspect.SameOrigin(r.to, to) {
 					continue
 				}
 				if status != nil {
-					r.Status, r.Refuses = status, false
+					r.status, r.refuses = status, false
 				}
-				if !complete || r.Complete || r.Status == nil || status != nil {
+				if !complete || r.complete || r.status == nil || status != nil {
 					replies = append(replies, sentReply{r, x})
 					return
 				}
-				status = r.Status
+				status = r.status
 			}
 		}
 		for _, succ := range b.Succs {
@@ -135,14 +169,14 @@ func failedCall(from, to *ssa.BasicBlock) ssa.Instruction {
 }
 
 // replyOf returns what a call does to the response of a request.
-func replyOf(c *inspect.Checker, call *ssa.CallCommon) (inspect.Reply, bool) {
+func replyOf(c *inspect.Checker, call *ssa.CallCommon) (reply, bool) {
 	callee := inspect.CalleeOf(call)
 	if callee == nil || callee.Pkg() == nil {
-		return inspect.Reply{}, false
+		return reply{}, false
 	}
 	if args := call.Args; callee.Name() == "ServeHTTP" && len(args) >= 2 && isWriter(args[len(args)-2].Type()) &&
 		engine.TypeIs(args[len(args)-1].Type(), "*net/http.Request") {
-		return inspect.Reply{To: engine.Origin(args[len(args)-2]), Complete: true}, true
+		return reply{to: engine.Origin(args[len(args)-2]), complete: true}, true
 	}
 	if call.IsInvoke() {
 		if isEchoContext(call.Value.Type()) {
@@ -150,24 +184,24 @@ func replyOf(c *inspect.Checker, call *ssa.CallCommon) (inspect.Reply, bool) {
 		}
 		switch {
 		case !isWriter(call.Value.Type()):
-			return inspect.Reply{}, false
+			return reply{}, false
 		case callee.Name() == "WriteHeader" && !isInformational(call.Args[0]):
-			return inspect.Reply{To: engine.Origin(call.Value), Status: call.Args[0], Certain: true}, true
+			return reply{to: engine.Origin(call.Value), status: call.Args[0], certain: true}, true
 		case callee.Name() == "Write":
-			return inspect.Reply{To: engine.Origin(call.Value), Certain: true}, true
+			return reply{to: engine.Origin(call.Value), certain: true}, true
 		}
-		return inspect.Reply{}, false
+		return reply{}, false
 	}
 	args := call.Args
 	switch {
 	case engine.FuncIs(callee, "net/http.Error"):
-		return inspect.Reply{To: engine.Origin(args[0]), Status: args[2], Refuses: true, Complete: true, Certain: true}, true
+		return reply{to: engine.Origin(args[0]), status: args[2], refuses: true, complete: true, certain: true}, true
 	case engine.FuncIs(callee, "net/http.NotFound"):
-		return inspect.Reply{To: engine.Origin(args[0]), Refuses: true, Complete: true, Certain: true}, true
+		return reply{to: engine.Origin(args[0]), refuses: true, complete: true, certain: true}, true
 	case engine.FuncIs(callee, "net/http.Redirect"):
-		return inspect.Reply{To: engine.Origin(args[0]), Status: args[3], Refuses: true, Complete: true, Certain: true}, true
+		return reply{to: engine.Origin(args[0]), status: args[3], refuses: true, complete: true, certain: true}, true
 	case engine.FuncIs(callee, "net/http.ServeFile", "net/http.ServeContent", "net/http.ServeFileFS"):
-		return inspect.Reply{To: engine.Origin(args[0]), Complete: true, Certain: true}, true
+		return reply{to: engine.Origin(args[0]), complete: true, certain: true}, true
 	case engine.FuncIs(callee, "fmt.Fprint", "fmt.Fprintf", "fmt.Fprintln", "io.WriteString"):
 		return bodyTo(args[0], true)
 	case engine.FuncIs(callee, "io.Copy"):
@@ -176,7 +210,7 @@ func replyOf(c *inspect.Checker, call *ssa.CallCommon) (inspect.Reply, bool) {
 		if made, ok := engine.Origin(args[0]).(*ssa.Call); ok && engine.FuncIs(inspect.CalleeOf(&made.Call), "encoding/json.NewEncoder") {
 			return bodyTo(made.Call.Args[0], true)
 		}
-		return inspect.Reply{}, false
+		return reply{}, false
 	case engine.FuncIs(callee, "(*html/template.Template).Execute", "(*html/template.Template).ExecuteTemplate",
 		"(*text/template.Template).Execute", "(*text/template.Template).ExecuteTemplate"):
 		return bodyTo(args[1], false) // the template can be empty
@@ -189,15 +223,15 @@ func replyOf(c *inspect.Checker, call *ssa.CallCommon) (inspect.Reply, bool) {
 
 // bodyTo returns the reply of a call that writes data to w. certain is false if it possibly
 // writes nothing.
-func bodyTo(w ssa.Value, certain bool) (inspect.Reply, bool) {
+func bodyTo(w ssa.Value, certain bool) (reply, bool) {
 	if x, ok := w.(*ssa.ChangeInterface); ok {
 		w = x.X
 	}
-	return inspect.Reply{To: engine.Origin(w), Certain: certain}, isWriter(w.Type())
+	return reply{to: engine.Origin(w), certain: certain}, isWriter(w.Type())
 }
 
 // frameworkReply returns the reply of a method of the context of gin or of echo.
-func frameworkReply(method string, context ssa.Value, args []ssa.Value) (inspect.Reply, bool) {
+func frameworkReply(method string, context ssa.Value, args []ssa.Value) (reply, bool) {
 	switch method {
 	case "JSON", "AbortWithStatusJSON", "IndentedJSON", "PureJSON", "AsciiJSON", "SecureJSON", "JSONP", "JSONPretty", "JSONBlob",
 		"String", "HTML", "HTMLBlob", "Render", "XML", "YAML", "TOML", "ProtoBuf", "Data", "Blob", "Stream",
@@ -205,45 +239,46 @@ func frameworkReply(method string, context ssa.Value, args []ssa.Value) (inspect
 		if len(args) > 0 && types.Identical(args[0].Type(), types.Typ[types.Int]) {
 			// Redirect of gin sends the header later if the request is not a GET request.
 			later := method == "Redirect" && inspect.IsGinContext(context.Type())
-			return inspect.Reply{To: engine.Origin(context), Status: args[0], Refuses: method == "Redirect", Complete: true, Certain: !later}, true
+			return reply{to: engine.Origin(context), status: args[0], refuses: method == "Redirect", complete: true, certain: !later}, true
 		}
 	}
-	return inspect.Reply{}, false
+	return reply{}, false
 }
 
+// helperReplies has the reply of each function that helperReply examined.
+type helperReplies map[*ssa.Function]reply
+
 // helperReply returns the reply of a function of the program that always sends one.
-func helperReply(c *inspect.Checker, call *ssa.CallCommon) (inspect.Reply, bool) {
+func helperReply(c *inspect.Checker, call *ssa.CallCommon) (reply, bool) {
 	fn := call.StaticCallee()
 	if fn == nil || len(fn.Blocks) == 0 || len(fn.Params) != len(call.Args) {
-		return inspect.Reply{}, false
+		return reply{}, false
 	}
-	r, known := c.Replies[fn]
+	replies := inspect.Memo(c, func() helperReplies { return make(helperReplies) })
+	r, known := replies[fn]
 	if !known {
-		if c.Replies == nil {
-			c.Replies = make(map[*ssa.Function]inspect.Reply)
-		}
-		c.Replies[fn] = inspect.Reply{} // for a function that calls itself
+		replies[fn] = reply{} // for a function that calls itself
 		r = findReply(c, fn)
-		c.Replies[fn] = r
+		replies[fn] = r
 	}
-	if r.To == nil {
-		return inspect.Reply{}, false
+	if r.to == nil {
+		return reply{}, false
 	}
-	r.To = engine.Origin(call.Args[slices.Index(fn.Params, r.To.(*ssa.Parameter))])
-	if param, ok := r.Status.(*ssa.Parameter); ok && param.Parent() == fn {
-		r.Status = call.Args[slices.Index(fn.Params, param)]
+	r.to = engine.Origin(call.Args[slices.Index(fn.Params, r.to.(*ssa.Parameter))])
+	if param, ok := r.status.(*ssa.Parameter); ok && param.Parent() == fn {
+		r.status = call.Args[slices.Index(fn.Params, param)]
 	}
 	return r, true
 }
 
 // findReply returns the reply that each path of fn sends. The response, and the status, can
 // be parameters of fn. It returns an empty reply if there is none.
-func findReply(c *inspect.Checker, fn *ssa.Function) inspect.Reply {
+func findReply(c *inspect.Checker, fn *ssa.Function) reply {
 	i := slices.IndexFunc(fn.Params, func(p *ssa.Parameter) bool {
 		return isWriter(p.Type()) || inspect.IsGinContext(p.Type()) || isEchoContext(p.Type())
 	})
 	if i < 0 {
-		return inspect.Reply{}
+		return reply{}
 	}
 	complete := true
 	sent, always := repliesAfter(c, fn.Blocks[0], 0, fn.Params[i], true)
@@ -252,16 +287,16 @@ func findReply(c *inspect.Checker, fn *ssa.Function) inspect.Reply {
 		sent, always = repliesAfter(c, fn.Blocks[0], 0, fn.Params[i], false)
 	}
 	if !always || len(sent) == 0 {
-		return inspect.Reply{}
+		return reply{}
 	}
 	first := sent[0]
-	certain := !slices.ContainsFunc(sent, func(r sentReply) bool { return !r.Certain })
-	if !slices.ContainsFunc(sent, func(r sentReply) bool { return r.Status != first.Status || r.Refuses != first.Refuses }) {
-		return inspect.Reply{To: fn.Params[i], Status: first.Status, Refuses: first.Refuses, Complete: complete, Certain: certain}
+	certain := !slices.ContainsFunc(sent, func(r sentReply) bool { return !r.certain })
+	if !slices.ContainsFunc(sent, func(r sentReply) bool { return r.status != first.status || r.refuses != first.refuses }) {
+		return reply{to: fn.Params[i], status: first.status, refuses: first.refuses, complete: complete, certain: certain}
 	}
 	// The paths can send different codes.
-	refuses := !slices.ContainsFunc(sent, func(r sentReply) bool { return !r.IsRefusal() })
-	return inspect.Reply{To: fn.Params[i], Refuses: refuses, Complete: complete, Certain: certain}
+	refuses := !slices.ContainsFunc(sent, func(r sentReply) bool { return !r.isRefusal() })
+	return reply{to: fn.Params[i], refuses: refuses, complete: complete, certain: certain}
 }
 
 func isWriter(t types.Type) bool { return engine.TypeIs(t, "net/http.ResponseWriter") }

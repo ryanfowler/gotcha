@@ -127,7 +127,7 @@ var checks = []struct {
 	{report.RuleLostFraction, misuse.CheckLostFractions},
 	{report.RuleRandomMissesLast, misuse.CheckRandomIndexes},
 	{report.RuleSwappedErrorTarget, errcheck.CheckSwappedErrors},
-	{report.RuleCommandWithArguments, errcheck.CheckCommandNames},
+	{report.RuleCommandWithArguments, misuse.CheckCommandNames},
 	{report.RuleAlwaysTrueCheck, misuse.CheckContradictions},
 	{report.RuleInvertedGuard, misuse.CheckInvertedGuards},
 	{report.RuleIndexPastCheck, misuse.CheckIndexes},

@@ -503,7 +503,7 @@ func (a Acquisition) SearchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 	var initPhis PhiFacts
 	var decided *ssa.BasicBlock
 	if startPred != nil {
-		initPhis = Enter(PhiFacts{}, tested, Edge{startPred, startBlock}, a.succeeded)
+		initPhis = LearnAtStep(PhiFacts{}, tested, Edge{startPred, startBlock}, a.succeeded)
 		decided = DecidedStep(startPred, startBlock)
 	}
 
@@ -724,7 +724,7 @@ func (a Acquisition) SearchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 					status = Edge{b, succ}
 				}
 			}
-			next := state{block: succ, mask: nextMask, again: again, status: status, decided: DecidedStep(b, succ), phis: Enter(cur.st.phis, tested, Edge{b, succ}, func(f Fact) (bool, bool) {
+			next := state{block: succ, mask: nextMask, again: again, status: status, decided: DecidedStep(b, succ), phis: LearnAtStep(cur.st.phis, tested, Edge{b, succ}, func(f Fact) (bool, bool) {
 				return answer(cur.st, f)
 			})}
 			if visited[next] {

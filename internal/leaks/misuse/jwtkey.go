@@ -24,6 +24,11 @@ var signingKeys = map[string]string{
 }
 
 // CheckTokenKeys reports the keys that the package jwt always refuses.
+//
+// Each signing method of the package jwt signs with a key of only one type. The compiler cannot examine it, because the
+// parameter has the type any:
+//
+//	jwt.NewWithClaims(jwt.SigningMethodES256, claims).SignedString([]byte(secret)) // always fails
 func CheckTokenKeys(c *inspect.Checker) {
 	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
 		switch {
@@ -87,7 +92,7 @@ const tokenKeyTitle = "the signing method of a token refuses this type of key"
 
 // checkKeyFunction examines the function that gives the key to call, which parses a token. No method accepts a string.
 func checkKeyFunction(c *inspect.Checker, call *ssa.Call) {
-	gives := inspect.KeyFunction(call)
+	gives := inspect.TokenKeyFunction(call)
 	if gives == nil || gives.Signature.Results().Len() != 2 {
 		return
 	}

@@ -21,6 +21,7 @@ func TestNames(t *testing.T) {
 		{"isShellOperator", isShellOperator, "| && 2>&1 >> 2>/dev/null &>>/dev/null", "/dev/null &>> |/dev/null a>b & 3>"},
 		{"readsSyntax", readsSyntax, "sh /bin/bash ssh grep powershell.exe [ /usr/bin/env", "ls a-sh git grep/x"},
 		{"isCommandWord", isCommandWord, "grep apt-get", "-v 7z Grep a.b"},
+		{"isCommandName", isCommandName, "git g++ python3.12", "/bin/git Git"},
 		{"repeatsSet", repeatsSet, "[a-z]+ a[0-9]* []a]b[c]+", "[]+ [info] a]+ [a]b+"},
 		{"lacksPM", lacksPM, "03:04 3.04 2006-01-02T03:04:05", "03:04PM 15:04 13:04 103:04"},
 		{"hasOtherSyntax", hasOtherSyntax, "yyyy-01 %Y HH:mm DD/01 dd.MM", "2006-01-02 ADD 15:04"},

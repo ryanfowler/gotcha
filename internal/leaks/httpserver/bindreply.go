@@ -40,14 +40,14 @@ func CheckRepliesAfterBind(c *inspect.Checker) {
 					continue
 				}
 				r, ok := replyOf(c, &call.Call)
-				if !ok || !inspect.IsGinContext(r.To.Type()) {
+				if !ok || !inspect.IsGinContext(r.to.Type()) {
 					continue
 				}
-				status, ok := inspect.IntConstVal(r.Status)
+				status, ok := inspect.IntConstVal(r.status)
 				if !ok || status == statusOfBind {
 					continue
 				}
-				if bind := failedBind(call, r.To); bind != nil && !reported[bind] {
+				if bind := failedBind(call, r.to); bind != nil && !reported[bind] {
 					reported[bind] = true
 					reportReplyAfterBind(c, fn, bind, call, status)
 				}

@@ -4,36 +4,19 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-
-	"golang.org/x/tools/go/ssa"
-
-	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
-// VariadicArgs returns the arguments for the variadic parameter of call. ok is false if their number is not known.
-func VariadicArgs(call *ssa.CallCommon) (args []ssa.Value, ok bool) {
-	last := call.Args[len(call.Args)-1]
-	if engine.IsNilConst(last) {
-		return nil, true
-	}
-	slice, ok := last.(*ssa.Slice)
-	if !ok {
-		return nil, false
-	}
-	args = ElementsOf(slice)
-	return args, args != nil
-}
-
 // SQLStatement has the tokens of one SQL statement without its comments: words in capital letters, "~" for a text
-// literal, "x" for a name in quotes, "$1" for a numbered placeholder, namedPlaceholder, and single characters.
+// literal, "x" for a name in quotes, "$1" for a numbered placeholder, ":name" for a placeholder with a name, and
+// single characters.
 type SQLStatement []string
 
 const namedPlaceholder = ":name"
 
-// ParseStatement returns the statement of a text. ok is false if the text has more than one statement, or a part that is
+// ParseSQL returns the statement of a text. ok is false if the text has more than one statement, or a part that is
 // not known, such as the body of a function, a template, or a comment of MySQL. A text of one word is the name of a
 // prepared statement of pgx.
-func ParseStatement(text string) (statement SQLStatement, ok bool) {
+func ParseSQL(text string) (statement SQLStatement, ok bool) {
 	if strings.Contains(text, "%s") || len(strings.Fields(text)) < 2 {
 		return nil, false
 	}
@@ -310,4 +293,24 @@ func (s SQLStatement) countItems(last string) (n int, star bool, end int) {
 		}
 	}
 	return n, star, -1
+}
+
+// noWrite matches the first words of the SQL statements that do not change data.
+var noWrite = NameWords{Is: Words("select pragma set analyze vacuum show lock notify explain")}
+
+// IsReadSQL reports whether an SQL statement does not change data.
+func IsReadSQL(statement string) bool {
+	first := FirstWord(strings.TrimSpace(statement))
+	if !strings.EqualFold(first, "with") {
+		return noWrite.Matches(first)
+	}
+	// The statement comes after the parts in parentheses: WITH a AS (...), b AS (...) SELECT ...
+	statement, _, _ = strings.Cut(statement, ";")
+	_, rest, ok := strings.Cut(statement, ")")
+	for ; ok; _, rest, ok = strings.Cut(rest, ")") {
+		if strings.EqualFold(FirstWord(strings.TrimSpace(rest)), "select") {
+			return true
+		}
+	}
+	return false
 }

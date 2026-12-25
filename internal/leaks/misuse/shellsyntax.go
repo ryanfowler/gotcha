@@ -160,23 +160,28 @@ func textStart(c *inspect.Checker, v ssa.Value) string {
 
 // changesFlag reports whether the package can give the flag a different value, for example a path with the home directory.
 func changesFlag(c *inspect.Checker, flag *ssa.Call) bool {
-	if c.ChangedFlags == nil {
-		c.ChangedFlags = make(map[*ssa.Call]bool)
-		for _, fn := range c.Prog.Funcs {
-			inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
-				switch x := instr.(type) {
-				case *ssa.Store:
-					c.ChangedFlags[flagBehind(c, x.Addr)] = true
-				case ssa.CallInstruction:
-					for _, arg := range x.Common().Args {
-						c.ChangedFlags[flagBehind(c, arg)] = true
-					}
+	return inspect.Memo(c, func() changedFlags { return findChangedFlags(c) })[flag]
+}
+
+// changedFlags holds the calls that make a flag whose value the package can change.
+type changedFlags map[*ssa.Call]bool
+
+func findChangedFlags(c *inspect.Checker) changedFlags {
+	found := make(changedFlags)
+	for _, fn := range c.Prog.Funcs {
+		inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+			switch x := instr.(type) {
+			case *ssa.Store:
+				found[flagBehind(c, x.Addr)] = true
+			case ssa.CallInstruction:
+				for _, arg := range x.Common().Args {
+					found[flagBehind(c, arg)] = true
 				}
-				return false
-			})
-		}
+			}
+			return false
+		})
 	}
-	return c.ChangedFlags[flag]
+	return found
 }
 
 func reportShellSyntax(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, text, why string) {

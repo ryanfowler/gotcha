@@ -54,7 +54,7 @@ func statementOf(call *ssa.Call, name string) (inspect.SQLStatement, bool) {
 	if !ok {
 		return nil, false
 	}
-	return inspect.ParseStatement(text)
+	return inspect.ParseSQL(text)
 }
 
 func checkStatementCounts(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, statement inspect.SQLStatement) {
