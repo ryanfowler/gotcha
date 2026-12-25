@@ -474,8 +474,8 @@ func (c *checker) checkAtomicAlign(fn *ssa.Function, instr ssa.Instruction) {
 	if obj == nil || obj.Pkg() == nil || obj.Pkg().Path() != "sync/atomic" || !atomic64[obj.Name()] {
 		return
 	}
-	offset, path, outer, ok := fieldOffset32(common.Args[0])
-	if !ok || offset%8 == 0 || c.shifted32(outer) || !c.buildsFor32(instr.Pos()) {
+	offset, path, outer, fromSlice, ok := fieldOffset32(common.Args[0])
+	if !ok || offset%8 == 0 || (!fromSlice && c.shifted32(outer)) || !c.buildsFor32(instr.Pos()) {
 		return
 	}
 	if file := c.pass.Fset.Position(instr.Pos()).Filename; !c.cfg.IncludeTests && strings.HasSuffix(file, "_test.go") {
@@ -554,13 +554,13 @@ func (c *checker) emitMisaligned() {
 
 // fieldOffset32 returns the offset of the memory that addr points to,
 // measured on a 32-bit platform from the start of the outermost struct
-// or array that the code shows, the path of the field, and the type of that
-// struct or array element.
+// or array that the code shows, the path of the field, the type of that
+// struct or array element, and whether the address comes from a slice element.
 //
 // It fails if addr is not inside a struct: Go aligns variables and
 // allocations. It also fails if the offset modulo 8 depends on a value
 // that is not constant.
-func fieldOffset32(addr ssa.Value) (offset int64, path string, outer types.Type, ok bool) {
+func fieldOffset32(addr ssa.Value) (offset int64, path string, outer types.Type, fromSlice, ok bool) {
 	inStruct := false
 	for cur := addr; ; {
 		switch x := cur.(type) {
@@ -570,7 +570,7 @@ func fieldOffset32(addr ssa.Value) (offset int64, path string, outer types.Type,
 			outer = pointee(x.X.Type())
 			st, isStruct := outer.Underlying().(*types.Struct)
 			if !isStruct || !engine.Sized(outer) {
-				return 0, "", nil, false // a type parameter has no layout
+				return 0, "", nil, false, false // a type parameter has no layout
 			}
 			offset += fieldOffsets(sizes32, st)[x.Field]
 			path = join(st.Field(x.Field).Name(), path)
@@ -584,7 +584,7 @@ func fieldOffset32(addr ssa.Value) (offset int64, path string, outer types.Type,
 		case *ssa.IndexAddr:
 			elem := pointee(x.Type())
 			if !engine.Sized(elem) {
-				return 0, "", nil, false
+				return 0, "", nil, false, false
 			}
 			// The element starts at a multiple of the element size. In
 			// an array, a constant index gives the exact place. A
@@ -597,16 +597,16 @@ func fieldOffset32(addr ssa.Value) (offset int64, path string, outer types.Type,
 				offset += idx.Int64() * size
 				path = join(fmt.Sprintf("[%d]", idx.Int64()), path)
 			case size%8 != 0:
-				return 0, "", nil, false
+				return 0, "", nil, false, false
 			case isArray:
 				path = join("[i]", path)
 			}
 			if !isArray {
-				return offset, path, outer, inStruct // the allocation is aligned
+				return offset, path, outer, true, inStruct // the allocation is aligned
 			}
 			cur = x.X // the array can be a field itself
 		default:
-			return offset, path, outer, inStruct
+			return offset, path, outer, false, inStruct
 		}
 	}
 }
@@ -624,20 +624,39 @@ func (c *checker) shifted32(t types.Type) bool {
 // the map have no meaning.
 func shiftedTypes(scope *types.Scope) *typeutil.Map {
 	shifted := new(typeutil.Map)
+	var walk func(t types.Type, base int64)
+	walk = func(t types.Type, base int64) {
+		if !engine.Sized(t) {
+			return
+		}
+		if base%8 != 0 {
+			shifted.Set(t, true)
+		}
+		switch u := t.Underlying().(type) {
+		case *types.Struct:
+			for i, offset := range fieldOffsets(sizes32, u) {
+				walk(u.Field(i).Type(), base+offset)
+			}
+		case *types.Array:
+			if u.Len() == 0 {
+				return
+			}
+			elem := u.Elem()
+			walk(elem, base)
+			if u.Len() > 1 && engine.Sized(elem) {
+				walk(elem, base+sizes32.Sizeof(elem))
+			}
+		}
+	}
 	for _, name := range scope.Names() {
 		obj, ok := scope.Lookup(name).(*types.TypeName)
 		if !ok {
 			continue
 		}
-		st, ok := obj.Type().Underlying().(*types.Struct)
-		if !ok || !engine.Sized(obj.Type()) {
+		if _, ok := obj.Type().Underlying().(*types.Struct); !ok {
 			continue
 		}
-		for i, offset := range fieldOffsets(sizes32, st) {
-			if offset%8 != 0 {
-				shifted.Set(st.Field(i).Type(), true)
-			}
-		}
+		walk(obj.Type(), 0)
 	}
 	return shifted
 }
