@@ -288,7 +288,7 @@ func soleObject(cell *ssa.Alloc) (*ssa.Alloc, bool) {
 // returnsNewObject reports whether result i of call is always an object that
 // the callee makes, or nil, and the callee starts no goroutine.
 func returnsNewObject(call *ssa.Call, i int) bool {
-	callee := call.Call.StaticCallee()
+	callee := staticCalleeOrigin(&call.Call)
 	if callee == nil || callee.Pkg == nil || callee.Pkg != call.Parent().Pkg {
 		return false
 	}
@@ -650,7 +650,7 @@ func (r *runner) setBefore(s *structStats, f *fieldStats, a *access, g guardID) 
 	}
 	takesLock := len(own.Entry.Locks) == 0 && len(own.Entry.Maybe) == 0
 	for _, site := range fi.Calls {
-		if site.Async || site.Instr.Common().StaticCallee() != setter || !engine.Dominates(site.Instr, a.touch.At()) {
+		if site.Async || staticCalleeOrigin(site.Instr.Common()) != setter || !engine.Dominates(site.Instr, a.touch.At()) {
 			continue
 		}
 		if _, deferred := site.Instr.(*ssa.Defer); deferred {

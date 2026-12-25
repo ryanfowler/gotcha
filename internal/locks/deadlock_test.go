@@ -1774,7 +1774,10 @@ func TestCondWaitUnlocked(t *testing.T) {
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"p/p.go": `package p
 
-import "sync"
+import (
+	"fmt"
+	"sync"
+)
 
 type Queue struct {
 	mu   sync.Mutex
@@ -1866,6 +1869,22 @@ func (q *Queue) CallWaitLockedHelperSafe() {
 }
 
 func (q *Queue) ExportedWaitSafe() {
+	q.cond.Wait()
+}
+
+type BoxedQueue struct {
+	Mu   sync.Mutex
+	cond *sync.Cond
+}
+
+func NewBoxedQueue() *BoxedQueue {
+	q := &BoxedQueue{}
+	q.cond = sync.NewCond(&q.Mu)
+	fmt.Println(q)
+	return q
+}
+
+func (q *BoxedQueue) Wait() {
 	q.cond.Wait()
 }
 

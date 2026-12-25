@@ -879,8 +879,11 @@ func (fa *funcAnalysis) transfer(b *ssa.BasicBlock, in *State) *State {
 		if fa.recording {
 			if fa.pkg.mode != modeSummaryOnly {
 				fa.observe(st, instr)
-			} else if fa.seeksMutation() && !st.mayHoldLocal() && fa.instrMutatesRecv(instr) {
-				fa.noteMutation(instr)
+			} else {
+				fa.recordAliasPoint(st, instr)
+				if fa.seeksMutation() && !st.mayHoldLocal() && fa.instrMutatesRecv(instr) {
+					fa.noteMutation(instr)
+				}
 			}
 		}
 		fa.step(&st, &cloned, instr)
@@ -1290,6 +1293,8 @@ func onlyCalled(param *ssa.Parameter) bool {
 func (fa *funcAnalysis) observe(st *State, instr ssa.Instruction) {
 	if fa.pkg.mode == modeFull {
 		fa.recordPoint(st, instr)
+	} else if fa.pkg.hasLocks {
+		fa.recordAliasPoint(st, instr)
 	}
 	if fa.seeksMutation() && !st.mayHoldLocal() && fa.instrMutatesRecv(instr) {
 		fa.noteMutation(instr)

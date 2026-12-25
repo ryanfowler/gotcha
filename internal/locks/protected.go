@@ -592,7 +592,7 @@ func (p *protection) originOfIn(fi *lockset.FuncInfo, v ssa.Value, frame *origin
 
 // resultOriginIn returns the origin of one result of a call.
 func (p *protection) resultOriginIn(caller *lockset.FuncInfo, call *ssa.Call, i int, frame *originFrame, seen map[originVisit]bool) *origin {
-	callee := call.Call.StaticCallee()
+	callee := staticCalleeOrigin(&call.Call)
 	if callee == nil {
 		return nil
 	}
@@ -830,7 +830,11 @@ func (p *protection) class(fn *ssa.Function, k engine.LockKey) (lockClass, bool)
 		if k.PkgPath != p.pass.Pkg.Path() || len(path) == 0 {
 			return lockClass(strings.Join(append([]string{name}, path...), ".")), true
 		}
-		t = p.pass.Pkg.Scope().Lookup(k.Symbol).Type()
+		obj := p.pass.Pkg.Scope().Lookup(k.Symbol)
+		if obj == nil {
+			return "", false
+		}
+		t = obj.Type()
 	} else {
 		frame := engine.Frame(fn)
 		if k.ParamIdx >= len(frame.Params) || len(path) == 0 {
@@ -1105,7 +1109,7 @@ func (p *protection) collectLocalCallees(fi *lockset.FuncInfo, seen map[*ssa.Fun
 		return
 	}
 	for _, site := range fi.Calls {
-		callee := site.Instr.Common().StaticCallee()
+		callee := staticCalleeOrigin(site.Instr.Common())
 		if callee == nil {
 			continue
 		}

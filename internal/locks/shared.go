@@ -428,7 +428,7 @@ func (p *protection) snapshotPath(v ssa.Value, frame *originFrame, depth int) (s
 // snapshotCallPath resolves result resIdx of a static local call by threading
 // the call frame so parameter-to-result helpers preserve atomic provenance.
 func (p *protection) snapshotCallPath(call *ssa.Call, resIdx int, frame *originFrame, depth int) (string, bool) {
-	callee := call.Call.StaticCallee()
+	callee := staticCalleeOrigin(&call.Call)
 	if callee == nil || p.infos[callee] == nil || callee.Signature == nil || resIdx >= callee.Signature.Results().Len() {
 		return "", false
 	}
@@ -480,7 +480,7 @@ func (p *protection) claimedByCAS(w snapshotUse) bool {
 	if call == nil {
 		return false
 	}
-	callee := call.Call.StaticCallee()
+	callee := staticCalleeOrigin(&call.Call)
 	if callee == nil || p.infos[callee] == nil {
 		return false
 	}

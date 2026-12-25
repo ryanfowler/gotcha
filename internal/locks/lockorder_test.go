@@ -448,3 +448,109 @@ func (s *S) F() {
 	cfg.Rules = map[string]bool{report.RuleLockOrder: true}
 	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "recursion")
 }
+
+// Bug 7: Generic struct methods calling generic helpers must resolve callers
+// through StaticCallee().Origin() so interprocedural lock-order inversions are found.
+func TestLockOrderGenericMethods(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"gen/gen.go": `package gen
+
+import "sync"
+
+type Box[T any] struct {
+	a sync.Mutex
+	b sync.Mutex
+	v T
+}
+
+func (x *Box[T]) takeB() {
+	x.b.Lock()
+	defer x.b.Unlock()
+}
+
+func (x *Box[T]) takeA() {
+	x.a.Lock()
+	defer x.a.Unlock()
+}
+
+func (x *Box[T]) AB() {
+	x.a.Lock()
+	defer x.a.Unlock()
+	x.takeB()
+}
+
+func (x *Box[T]) BA() {
+	x.b.Lock()
+	defer x.b.Unlock()
+	x.takeA() // want "lock Box.a is acquired in this call of takeA while holding Box.b"
+}
+
+func Use() {
+	b := &Box[int]{}
+	go b.AB()
+	go b.BA()
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{report.RuleLockOrder: true}
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "gen")
+}
+
+// Bug 8: A method named main on a struct in package main must not be treated
+// as the single-execution func main() entry point.
+func TestLockOrderMainMethodNotMainFunc(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"mainmethod/main.go": `package main
+
+import "sync"
+
+type server struct {
+	a sync.Mutex
+	b sync.Mutex
+}
+
+func (s *server) ab() {
+	s.a.Lock()
+	defer s.a.Unlock()
+	s.b.Lock()
+	defer s.b.Unlock()
+}
+
+func (s *server) ba() {
+	s.b.Lock()
+	defer s.b.Unlock()
+	s.a.Lock() // want "lock server.a is acquired while holding server.b"
+	defer s.a.Unlock()
+}
+
+func (s *server) main() {
+	s.ab()
+	s.ba()
+}
+
+func run(fn func()) {
+	go fn()
+	go fn()
+}
+
+func main() {
+	s := &server{}
+	run(s.main)
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{report.RuleLockOrder: true}
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "mainmethod")
+}

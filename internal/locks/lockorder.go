@@ -265,7 +265,7 @@ func (ds *deadlockState) blockings(direct func(*lockset.FuncInfo) []blocking) []
 		for _, site := range fi.Calls {
 			// The state at a defer statement is not the one of its call.
 			if _, ok := site.Instr.(*ssa.Call); ok {
-				if callee := site.Instr.Common().StaticCallee(); callee != nil {
+				if callee := staticCalleeOrigin(site.Instr.Common()); callee != nil {
 					callers[callee] = append(callers[callee], caller{fi, site})
 				}
 			}
@@ -551,7 +551,7 @@ func hasExhaustiveDirectCallers(sched *schedule, fn *ssa.Function) bool {
 
 // isMainFunc reports whether fn is the single-execution main.main entry point.
 func isMainFunc(fn *ssa.Function) bool {
-	return fn != nil && fn.Parent() == nil && fn.Name() == "main" && fn.Pkg != nil && fn.Pkg.Pkg.Name() == "main"
+	return fn != nil && fn.Parent() == nil && fn.Signature.Recv() == nil && fn.Name() == "main" && fn.Pkg != nil && fn.Pkg.Pkg.Name() == "main"
 }
 
 // serializedInMain reports whether both a and b are reachable only from the

@@ -1717,7 +1717,7 @@ func (ds *deadlockState) checkCondWaitUnlocked() {
 		// Case 3: never locked on entry (known empty entry context) and never locked locally.
 		isMain := fi.Fn.Parent() == nil && fi.Fn.Signature.Recv() == nil && fi.Fn.Name() == "main" && ds.r.pass.Pkg.Name() == "main"
 		knownEmptyEntry := isDirectGoOnly(fi.Fn) || isMain ||
-			(!pkgHasInvokeLock && (fi.Entry.Async || (!isExportedFunc(fi.Fn) && calledInPkg[fi.Fn])))
+			(!pkgHasInvokeLock && !isExportedFunc(fi.Fn) && (fi.Entry.Async || calledInPkg[fi.Fn]))
 		if knownEmptyEntry && !fi.Entry.Unknown && !fi.Entry.Named && fi.Entry.Locks[muKey] == facts.LockNone && !fi.Entry.Maybe[muKey] {
 			if !ds.hasLockTouchBefore(fi, cs.Instr) {
 				evidence := []report.Evidence{

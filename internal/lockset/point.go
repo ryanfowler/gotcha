@@ -40,6 +40,49 @@ func (fa *funcAnalysis) recordPoint(st *State, instr ssa.Instruction) {
 	fa.info.points[instr] = st.Snapshot()
 }
 
+// recordAliasPoint saves the lock state for the subset of instructions queried
+// by mutatedUnderLock and traceReturnAlias during fact export in non-full modes.
+func (fa *funcAnalysis) recordAliasPoint(st *State, instr ssa.Instruction) {
+	switch x := instr.(type) {
+	case *ssa.UnOp:
+		if x.Op != token.MUL || fa.fn.Signature.Results().Len() == 0 || !st.mayHoldLocal() {
+			return
+		}
+		if _, ok := x.X.(*ssa.FieldAddr); !ok {
+			return
+		}
+	case *ssa.MapUpdate:
+		if fa.pkg.mode == modeSummaryOnly && !st.mayHoldLocal() {
+			return
+		}
+	case *ssa.Call:
+		b, ok := x.Call.Value.(*ssa.Builtin)
+		if !ok || (b.Name() != "delete" && b.Name() != "clear") || len(x.Call.Args) == 0 {
+			return
+		}
+		if fa.pkg.mode == modeSummaryOnly && !st.mayHoldLocal() {
+			return
+		}
+	case *ssa.Store:
+		ia, ok := x.Addr.(*ssa.IndexAddr)
+		if !ok {
+			return
+		}
+		if _, isSlice := ia.X.Type().Underlying().(*types.Slice); !isSlice {
+			return
+		}
+		if fa.pkg.mode == modeSummaryOnly && !st.mayHoldLocal() {
+			return
+		}
+	default:
+		return
+	}
+	if fa.info.points == nil {
+		fa.info.points = make(map[ssa.Instruction]Held)
+	}
+	fa.info.points[instr] = st.Snapshot()
+}
+
 // Point is the lock state before one memory access.
 type Point struct {
 	Locks   LockSet
