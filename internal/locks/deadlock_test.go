@@ -2213,3 +2213,134 @@ func DifferentInstanceSafe(a, b *S) {
 	}
 	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
+
+func TestCondWaitUnrelatedCondLStore(t *testing.T) {
+	t.Parallel()
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import "sync"
+
+type Other struct {
+	mu sync.Mutex
+	c  sync.Cond
+}
+
+func NewOther() *Other {
+	o := &Other{}
+	o.c.L = &o.mu
+	return o
+}
+
+type LocalCond struct {
+	mu   sync.Mutex
+	cond *sync.Cond
+}
+
+func NewLocalCond() *LocalCond {
+	l := &LocalCond{}
+	l.cond = &sync.Cond{L: &l.mu}
+	return l
+}
+
+func (l *LocalCond) AmbigWait() {
+	l.mu.Lock()
+	l.mu.Unlock()
+	l.cond.Wait()
+}
+
+type Mutated struct {
+	mu   sync.Mutex
+	cond *sync.Cond
+}
+
+func NewMutated() *Mutated {
+	m := &Mutated{}
+	m.cond = sync.NewCond(&m.mu)
+	m.cond.L = &m.mu
+	return m
+}
+
+func (m *Mutated) AmbigWait() {
+	m.mu.Lock()
+	m.mu.Unlock()
+	m.cond.Wait()
+}
+
+type Queue struct {
+	mu   sync.Mutex
+	cond *sync.Cond
+}
+
+func NewQueue() *Queue {
+	q := &Queue{}
+	q.cond = sync.NewCond(&q.mu)
+	return q
+}
+
+func (q *Queue) BadWait() {
+	q.mu.Lock()
+	q.mu.Unlock()
+	q.cond.Wait() // want "sync\\.Cond\\.Wait"
+}
+
+func (q *Queue) GoodWait() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.cond.Wait()
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{
+		report.RuleCondWaitUnlocked: true,
+	}
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+}
+
+func TestDeferredLockAcrossBranch(t *testing.T) {
+	t.Parallel()
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import "sync"
+
+type S struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (s *S) BadAcrossBranch(flag bool) {
+	s.mu.Lock()
+	if flag {
+		return
+	}
+	defer s.mu.Lock() // want "the deferred call acquires lock S\\.mu again"
+	s.n++
+}
+
+func (s *S) GoodUnlockThenDeferLock(flag bool) {
+	s.mu.Lock()
+	if flag {
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
+	defer s.mu.Lock()
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{
+		report.RuleSelfDeadlock: true,
+	}
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+}
