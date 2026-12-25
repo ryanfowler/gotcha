@@ -176,11 +176,9 @@ var (
 
 // anyCall reports whether test is true for a call of fn, which can be a defer or go statement.
 func anyCall(fn *ssa.Function, test func(ssa.CallInstruction) bool) bool {
-	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
-		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
-			call, ok := instr.(ssa.CallInstruction)
-			return ok && test(call)
-		})
+	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		call, ok := instr.(ssa.CallInstruction)
+		return ok && test(call)
 	})
 }
 

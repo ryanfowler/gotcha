@@ -136,20 +136,18 @@ func eachUse(fn *ssa.Function, v ssa.Value, visit func(*ssa.CallCommon)) {
 // hasReadOnlyOption reports whether fn asks for a transaction that cannot change data, as with
 // &sql.TxOptions{ReadOnly: true}.
 func hasReadOnlyOption(fn *ssa.Function) bool {
-	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
-		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
-			store, ok := instr.(*ssa.Store)
-			if !ok {
-				return false
-			}
-			field, ok := store.Addr.(*ssa.FieldAddr)
-			if !ok {
-				return false
-			}
-			value, isConst := store.Val.(*ssa.Const)
-			v, ok := engine.FieldVar(field)
-			return ok && v.Name() == "ReadOnly" && isConst && value.Value != nil && value.Value.Kind() == constant.Bool && constant.BoolVal(value.Value)
-		})
+	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		store, ok := instr.(*ssa.Store)
+		if !ok {
+			return false
+		}
+		field, ok := store.Addr.(*ssa.FieldAddr)
+		if !ok {
+			return false
+		}
+		value, isConst := store.Val.(*ssa.Const)
+		v, ok := engine.FieldVar(field)
+		return ok && v.Name() == "ReadOnly" && isConst && value.Value != nil && value.Value.Kind() == constant.Bool && constant.BoolVal(value.Value)
 	})
 }
 
@@ -159,15 +157,13 @@ func readsGormError(fn *ssa.Function, commit ssa.Instruction, tx ssa.Value) bool
 	if !inspect.TypeIs(tx.Type(), gormDB) {
 		return false
 	}
-	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
-		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
-			field, ok := instr.(*ssa.FieldAddr)
-			if !ok || !engine.MayPrecede(commit, field, nil) || !inspect.SameOrigin(engine.Origin(field.X), engine.Origin(tx)) {
-				return false
-			}
-			v, ok := engine.FieldVar(field)
-			return ok && v.Name() == "Error"
-		})
+	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		field, ok := instr.(*ssa.FieldAddr)
+		if !ok || !engine.MayPrecede(commit, field, nil) || !inspect.SameOrigin(engine.Origin(field.X), engine.Origin(tx)) {
+			return false
+		}
+		v, ok := engine.FieldVar(field)
+		return ok && v.Name() == "Error"
 	})
 }
 

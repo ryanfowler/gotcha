@@ -377,10 +377,8 @@ func (s *sender) closesFirst() string {
 		closed := ""
 		for b := send.Block(); b != nil; b = b.Idom() {
 			for _, x := range b.Instrs {
-				if call, ok := x.(*ssa.Call); ok && engine.Dominates(call, send) {
-					if builtin, ok := call.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "close" {
-						closed = inspect.PathOf(call.Call.Args[0])
-					}
+				if call, ok := x.(*ssa.Call); ok && inspect.IsBuiltin(&call.Call, "close") && engine.Dominates(call, send) {
+					closed = inspect.PathOf(call.Call.Args[0])
 				}
 			}
 		}
@@ -409,11 +407,9 @@ func closesBefore(instr ssa.Instruction, body map[*ssa.BasicBlock]bool) []string
 	var paths []string
 	for b := instr.Block(); b != nil && body[b]; b = b.Idom() {
 		for _, x := range b.Instrs {
-			if call, ok := x.(*ssa.Call); ok && engine.Dominates(call, instr) {
-				if builtin, ok := call.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "close" && !changesIn(call.Call.Args[0], body) {
-					if p := inspect.PathOf(call.Call.Args[0]); p != "" {
-						paths = append(paths, p)
-					}
+			if call, ok := x.(*ssa.Call); ok && inspect.IsBuiltin(&call.Call, "close") && engine.Dominates(call, instr) && !changesIn(call.Call.Args[0], body) {
+				if p := inspect.PathOf(call.Call.Args[0]); p != "" {
+					paths = append(paths, p)
 				}
 			}
 		}

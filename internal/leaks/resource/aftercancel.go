@@ -269,17 +269,15 @@ func expectsCancel(read ssa.Instruction) bool {
 		}
 		return false
 	}
-	return slices.ContainsFunc(read.Parent().Blocks, func(b *ssa.BasicBlock) bool {
-		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
-			switch x := instr.(type) {
-			case *ssa.BinOp:
-				return isCanceled(x.Y) && inspect.IsErrorOf(x.X, read) || isCanceled(x.X) && inspect.IsErrorOf(x.Y, read)
-			case *ssa.Call:
-				callee := inspect.CalleeOf(&x.Call)
-				return engine.FuncIs(callee, "errors.Is") && isCanceled(x.Call.Args[1]) && inspect.IsErrorOf(x.Call.Args[0], read)
-			}
-			return false
-		})
+	return inspect.AnyInstr(read.Parent(), func(instr ssa.Instruction) bool {
+		switch x := instr.(type) {
+		case *ssa.BinOp:
+			return isCanceled(x.Y) && inspect.IsErrorOf(x.X, read) || isCanceled(x.X) && inspect.IsErrorOf(x.Y, read)
+		case *ssa.Call:
+			callee := inspect.CalleeOf(&x.Call)
+			return engine.FuncIs(callee, "errors.Is") && isCanceled(x.Call.Args[1]) && inspect.IsErrorOf(x.Call.Args[0], read)
+		}
+		return false
 	})
 }
 

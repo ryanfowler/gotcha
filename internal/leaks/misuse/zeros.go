@@ -99,25 +99,23 @@ func keepsStart(length ssa.Value, call *ssa.Call) bool {
 		return false
 	}
 	list := size.Call.Args[0]
-	return !slices.ContainsFunc(call.Parent().Blocks, func(b *ssa.BasicBlock) bool {
-		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
-			if instr == size || !slices.ContainsFunc(instr.Operands(nil), func(v *ssa.Value) bool { return *v != nil && sameList(*v, list) }) {
-				return false
-			}
-			if other, ok := instr.(*ssa.Call); ok && (inspect.IsBuiltin(&other.Call, "append") || inspect.IsBuiltin(&other.Call, "copy")) {
-				return false // the code adds to the other list, or copies it
-			}
-			if other, ok := instr.(*ssa.Call); ok && inspect.IsBuiltin(&other.Call, "len") && !slices.ContainsFunc(*other.Referrers(), func(use ssa.Instruction) bool {
-				_, makes := use.(*ssa.MakeSlice)
-				return !makes
-			}) {
-				return false // a different slice also has this length
-			}
-			_, debug := instr.(*ssa.DebugRef)
-			_, phi := instr.(*ssa.Phi)
-			// The code reads the list in the loop, or before it to get its length.
-			return !debug && !phi && engine.MayPrecede(size, instr, nil) && engine.MayPrecede(instr, call, nil)
-		})
+	return !inspect.AnyInstr(call.Parent(), func(instr ssa.Instruction) bool {
+		if instr == size || !slices.ContainsFunc(instr.Operands(nil), func(v *ssa.Value) bool { return *v != nil && sameList(*v, list) }) {
+			return false
+		}
+		if other, ok := instr.(*ssa.Call); ok && (inspect.IsBuiltin(&other.Call, "append") || inspect.IsBuiltin(&other.Call, "copy")) {
+			return false // the code adds to the other list, or copies it
+		}
+		if other, ok := instr.(*ssa.Call); ok && inspect.IsBuiltin(&other.Call, "len") && !slices.ContainsFunc(*other.Referrers(), func(use ssa.Instruction) bool {
+			_, makes := use.(*ssa.MakeSlice)
+			return !makes
+		}) {
+			return false // a different slice also has this length
+		}
+		_, debug := instr.(*ssa.DebugRef)
+		_, phi := instr.(*ssa.Phi)
+		// The code reads the list in the loop, or before it to get its length.
+		return !debug && !phi && engine.MayPrecede(size, instr, nil) && engine.MayPrecede(instr, call, nil)
 	})
 }
 

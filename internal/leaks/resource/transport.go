@@ -109,13 +109,7 @@ func givesOpenConn(field *ssa.FieldAddr) bool {
 		if !ok {
 			continue
 		}
-		var fn *ssa.Function
-		switch x := engine.Origin(store.Val).(type) {
-		case *ssa.MakeClosure:
-			fn = x.Fn.(*ssa.Function)
-		case *ssa.Function:
-			fn = x
-		}
+		fn := inspect.LiteralOf(store.Val)
 		if fn == nil || fn.Signature.Results().Len() != 2 || !inspect.TypeIs(fn.Signature.Results().At(0).Type(), "net.Conn") || len(fn.Blocks) == 0 {
 			continue
 		}

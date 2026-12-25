@@ -133,11 +133,9 @@ func checkPipeRead(c *inspect.Checker, fn *ssa.Function, p outputPipe) bool {
 // waitsBetween reports whether the function can wait for a goroutine after it starts the
 // goroutine first, and before it starts the goroutine second.
 func (p *outputPipe) waitsBetween(first, second *ssa.Go) bool {
-	return slices.ContainsFunc(first.Parent().Blocks, func(b *ssa.BasicBlock) bool {
-		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
-			_, deferred := instr.(*ssa.Defer)
-			return !deferred && inspect.WaitsHere(instr, 0) && engine.MayPrecede(first, instr, p.made) && engine.MayPrecede(instr, second, p.made)
-		})
+	return inspect.AnyInstr(first.Parent(), func(instr ssa.Instruction) bool {
+		_, deferred := instr.(*ssa.Defer)
+		return !deferred && inspect.WaitsHere(instr, 0) && engine.MayPrecede(first, instr, p.made) && engine.MayPrecede(instr, second, p.made)
 	})
 }
 
@@ -224,11 +222,9 @@ func (p *outputPipe) drainedBy(call *ssa.CallCommon, depth int) bool {
 			}
 		}
 	}
-	return len(inner.values) > 0 && slices.ContainsFunc(callee.Blocks, func(b *ssa.BasicBlock) bool {
-		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
-			call, ok := instr.(*ssa.Call)
-			return ok && (inner.readsAll(call) || inner.drainedBy(&call.Call, depth+1))
-		})
+	return len(inner.values) > 0 && inspect.AnyInstr(callee, func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		return ok && (inner.readsAll(call) || inner.drainedBy(&call.Call, depth+1))
 	})
 }
 
@@ -316,12 +312,7 @@ func stopsProcess(call *ssa.CallCommon) bool {
 }
 
 func stopsAnyProcess(fn *ssa.Function) bool {
-	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
-		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool {
-			call, ok := instr.(ssa.CallInstruction)
-			return ok && stopsProcess(call.Common())
-		})
-	})
+	return anyCall(fn, func(call ssa.CallInstruction) bool { return stopsProcess(call.Common()) })
 }
 
 // reportPipeRead reports a wait for a command. reader is the go statement of the goroutine

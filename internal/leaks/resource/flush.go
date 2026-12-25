@@ -84,7 +84,7 @@ func bufferedWriterOf(instr ssa.Instruction) (*bufferedWriter, bool) {
 		return nil, false
 	}
 	callee := inspect.CalleeOf(&call.Call)
-	if callee == nil || callee.Pkg() == nil || !slices.Contains(writerPackages, versionless(callee.Pkg().Path())) || !strings.HasPrefix(callee.Name(), "New") ||
+	if callee == nil || callee.Pkg() == nil || !slices.Contains(writerPackages, engine.WithoutVersion(callee.Pkg().Path())) || !strings.HasPrefix(callee.Name(), "New") ||
 		(!strings.Contains(callee.Name(), "Writer") && !strings.Contains(callee.Name(), "Encoder")) {
 		return nil, false
 	}
@@ -101,14 +101,6 @@ func bufferedWriterOf(instr ssa.Instruction) (*bufferedWriter, bool) {
 		return nil, false
 	}
 	return &bufferedWriter{made: call}, true
-}
-
-// versionless returns a package path without its major version.
-func versionless(path string) string {
-	if i := strings.LastIndex(path, "/v"); i > 0 && strings.Trim(path[i+2:], "0123456789") == "" {
-		return path[:i]
-	}
-	return path
 }
 
 // endsWriter reports whether a method of a writer gives all the data to the buffer.
