@@ -281,6 +281,19 @@ func (u *requestUses) found(instr ssa.Instruction, part inspect.RequestPart) {
 	}
 }
 
+// hasPart reports whether v, or the value stored in an alloc that v points to, holds a part of a request.
+func (u *requestUses) hasPart(v ssa.Value) bool {
+	if u.of(v) != inspect.NoPart {
+		return true
+	}
+	if alloc, ok := engine.Origin(v).(*ssa.Alloc); ok {
+		if sole, ok := engine.SoleValue(alloc); ok {
+			return u.of(sole) != inspect.NoPart
+		}
+	}
+	return false
+}
+
 func (u *requestUses) examine(instr ssa.Instruction, depth int) {
 	call, ok := instr.(ssa.CallInstruction)
 	if !ok {
@@ -303,13 +316,14 @@ func (u *requestUses) examine(instr ssa.Instruction, depth int) {
 			return
 		}
 	}
-	if callee == nil {
-		return
-	}
 	if fn := common.StaticCallee(); fn != nil && len(fn.Blocks) > 0 && depth < maxUseCalls {
-		if slices.ContainsFunc(common.Args, func(arg ssa.Value) bool { return u.of(arg) != inspect.NoPart }) {
+		closure, isClosure := common.Value.(*ssa.MakeClosure)
+		if slices.ContainsFunc(common.Args, u.hasPart) || isClosure && slices.ContainsFunc(closure.Bindings, u.hasPart) {
 			u.call(common, depth+1)
 		}
+		return
+	}
+	if callee == nil {
 		return
 	}
 	for i, arg := range common.Args {
