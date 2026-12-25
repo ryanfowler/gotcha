@@ -1,12 +1,14 @@
 package security
 
 import (
+	"go/constant"
 	"go/token"
 	"go/types"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -16,8 +18,11 @@ import (
 )
 
 var (
-	// makesSQL matches the function of gorm that makes a part of an SQL statement with arguments.
-	makesSQL = engine.NewFuncSet(map[string]string{"gorm.io/gorm github.com/jinzhu/gorm": "Expr"})
+	// changesSQL matches the functions of gorm that get a full SQL statement, or a part of it, and its arguments.
+	changesSQL = engine.NewFuncSet(map[string]string{
+		"gorm.io/gorm github.com/jinzhu/gorm":             "Expr",
+		"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)": "Raw Exec",
+	})
 	// examinesTags matches the methods that examine a struct only with the tags of its fields.
 	examinesTags = engine.NewFuncSet(map[string]string{"(*github.com/go-playground/validator/v*.Validate) (*github.com/go-playground/validator.Validate)": "Struct StructCtx"})
 	// permitsNegative has the options of a validator that a negative number can satisfy.
@@ -40,8 +45,8 @@ func CheckNegativeAmounts(c *inspect.Checker) {
 		}
 		reported := make(map[*types.Var]bool)
 		report := func(amount ssa.Value, name string, at token.Pos) {
-			sent, fill := sentNumber(amount)
-			if fill == nil || reported[sent] || refusesNumber(engine.Frame(fn), sent, fill) {
+			sent, input, fill := sentNumber(amount)
+			if fill == nil || reported[sent] || refusesNumber(engine.Frame(fn), sent, input, fill) {
 				return
 			}
 			reported[sent] = true
@@ -54,9 +59,7 @@ func CheckNegativeAmounts(c *inspect.Checker) {
 					report(x.Y, field.Name(), x.Pos())
 				}
 			case *ssa.Call:
-				if amount, name := reducedInSQL(x); amount != nil {
-					report(amount, name, x.Pos())
-				}
+				eachReducedInSQL(x, func(amount ssa.Value, column string) { report(amount, column, x.Pos()) })
 			}
 			return false
 		})
@@ -82,22 +85,29 @@ func reducedField(x *ssa.BinOp) *types.Var {
 	if field == nil || !inspect.NamesAmount.Matches(field.Name()) {
 		return nil
 	}
-	var result ssa.Value = x
-	for _, ref := range *x.Referrers() {
-		if converted, ok := ref.(*ssa.Convert); ok {
-			result = converted
-		}
-	}
-	for _, ref := range *result.Referrers() {
-		if store, ok := ref.(*ssa.Store); ok {
-			if addr, ok := store.Addr.(*ssa.FieldAddr); ok {
-				if to, ok := engine.FieldVar(addr); ok && to == field {
-					return field
-				}
-			}
-		}
+	if storesIn(x, field) || slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool {
+		converted, ok := ref.(*ssa.Convert)
+		return ok && storesIn(converted, field)
+	}) {
+		return field
 	}
 	return nil
+}
+
+// storesIn reports whether the code stores v in field.
+func storesIn(v ssa.Value, field *types.Var) bool {
+	return slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
+		store, ok := ref.(*ssa.Store)
+		if !ok {
+			return false
+		}
+		addr, ok := store.Addr.(*ssa.FieldAddr)
+		if !ok {
+			return false
+		}
+		to, ok := engine.FieldVar(addr)
+		return ok && to == field
+	})
 }
 
 // undoesAddition reports whether the code adds a number to the same field before the subtraction x, as in the reaction to an
@@ -129,63 +139,124 @@ func loadedField(v ssa.Value) *types.Var {
 	return field
 }
 
-// reducedInSQL returns the argument that an SQL statement subtracts from a column, and the name of the column:
+// eachReducedInSQL calls visit for each argument that the SQL statement in call subtracts from a column with an amount:
 //
 //	db.Exec("UPDATE accounts SET balance = balance - $1 WHERE id = $2", amount, id)
-func reducedInSQL(call *ssa.Call) (amount ssa.Value, column string) {
+func eachReducedInSQL(call *ssa.Call, visit func(amount ssa.Value, column string)) {
 	callee := inspect.CalleeOf(&call.Call)
-	if !getsSQL.HasFunc(callee) && !addsSQL.HasFunc(callee) && !makesSQL.HasFunc(callee) {
-		return nil, ""
+	if !getsSQL.HasFunc(callee) && !changesSQL.HasFunc(callee) {
+		return
 	}
 	args := inspect.ArgsOf(&call.Call)
 	at := slices.IndexFunc(args, func(arg ssa.Value) bool { _, ok := inspect.StringConst(arg); return ok })
 	if at < 0 {
-		return nil, ""
+		return
 	}
 	text, _ := inspect.StringConst(args[at])
-	column, index := reducedColumn(text)
-	if index < 0 || at+1+index >= len(args) {
-		return nil, ""
+	for _, reduced := range reducedColumns(text) {
+		if index := at + 1 + reduced.argument; index < len(args) {
+			visit(inspect.MadeFrom(args[index]), reduced.column)
+		}
 	}
-	return inspect.MadeFrom(args[at+1+index]), column
 }
 
-// reducedColumn returns the column with an amount from which the SQL statement subtracts one of its arguments, and the
-// index of the argument, or -1.
-func reducedColumn(statement string) (column string, argument int) {
-	words := strings.Fields(strings.NewReplacer("-", " - ", ",", " , ", "(", " ( ", ")", " ) ", ";", " ; ").Replace(statement))
+// A reducedColumn is a column with an amount from which an SQL statement subtracts one of its arguments.
+type reducedColumn struct {
+	column   string
+	argument int // the index of the argument
+}
+
+// reducedColumns returns the columns that an SQL statement changes to a smaller amount, as in balance = balance - $1. The
+// statement can also be only the new value, as in balance - ?. The result is nil if the statement examines an argument
+// itself, as in $1 > 0.
+func reducedColumns(statement string) (columns []reducedColumn) {
+	words := sqlWords(statement)
 	marks := 0 // the number of question marks before a word
 	for i, word := range words {
-		if i > 1 && words[i-1] == "-" && inspect.NamesAmount.Matches(words[i-2]) {
-			if word == "?" {
-				return words[i-2], marks
-			}
-			if number, ok := strings.CutPrefix(word, "$"); ok {
-				number, _, _ = strings.Cut(number, "::")
-				if n, err := strconv.Atoi(number); err == nil {
-					return words[i-2], n - 1
-				}
+		argument := -1
+		if word == "?" {
+			argument = marks
+			marks++
+		} else if number, ok := strings.CutPrefix(word, "$"); ok {
+			if n, err := strconv.Atoi(number); err == nil {
+				argument = n - 1
 			}
 		}
-		marks += strings.Count(word, "?")
+		if argument < 0 {
+			continue
+		}
+		if i+1 < len(words) && words[i+1] == ">" {
+			return nil
+		}
+		if i < 2 || words[i-1] != "-" || !inspect.NamesAmount.Matches(words[i-2]) {
+			continue
+		}
+		if i == 2 || i > 3 && words[i-3] == "=" && strings.EqualFold(words[i-4], words[i-2]) {
+			columns = append(columns, reducedColumn{words[i-2], argument})
+		}
 	}
-	return "", -1
+	return columns
 }
 
-// sentNumber returns the field that v reads and the call that fills it from a request, if v is a number that can be
-// negative. The field can be in an element of a list, as in item.Quantity for the range of order.Items.
-func sentNumber(v ssa.Value) (*types.Var, *ssa.Call) {
+// sqlWords returns the names, the arguments, and the operators of an SQL statement, without literal texts, comments, the
+// table before the name of a column, and the types of casts.
+func sqlWords(statement string) (words []string) {
+	isName := func(c rune) bool { return c == '_' || c == '$' || unicode.IsLetter(c) || unicode.IsDigit(c) }
+	after := func(end string) { // continues after the next end
+		_, statement, _ = strings.Cut(statement, end)
+	}
+	for statement != "" {
+		size := strings.IndexFunc(statement, func(c rune) bool { return !isName(c) })
+		if size < 0 {
+			size = len(statement)
+		}
+		if size > 0 {
+			words = append(words, statement[:size])
+			statement = statement[size:]
+			continue
+		}
+		first := statement[0]
+		switch {
+		case strings.HasPrefix(statement, "--"):
+			after("\n")
+		case strings.HasPrefix(statement, "/*"):
+			after("*/")
+		case strings.HasPrefix(statement, "::"):
+			statement = strings.TrimLeftFunc(statement[2:], isName)
+		case first == '\'':
+			statement = statement[1:]
+			after("'")
+			words = append(words, "''")
+		case first == '.' && len(words) > 0:
+			words = words[:len(words)-1]
+			statement = statement[1:]
+		default:
+			if !strings.ContainsRune(" \t\r\n\"`", rune(first)) {
+				words = append(words, statement[:1])
+			}
+			statement = statement[1:]
+		}
+	}
+	return words
+}
+
+// sentNumber returns the field that v reads, the variable with the request, and the call that fills it, if v is a number
+// that can be negative. The field can be in an element of a list, as in item.Quantity for the range of order.Items.
+func sentNumber(v ssa.Value) (field *types.Var, input *ssa.Alloc, fill *ssa.Call) {
 	load, ok := engine.Origin(inspect.Unconverted(engine.Origin(v))).(*ssa.UnOp)
 	if !ok || !inspect.IsBasic(load.Type(), types.IsNumeric) || inspect.IsBasic(load.Type(), types.IsUnsigned) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	addr, ok := load.X.(*ssa.FieldAddr)
-	if !ok || !takesNegative(addr) {
-		return nil, nil
+	if !ok || !takesNegative(addr) || hasHook(load.Type(), "UnmarshalJSON") {
+		return nil, nil, nil
 	}
-	field, _ := engine.FieldVar(addr)
+	field, _ = engine.FieldVar(addr)
 	var place ssa.Value = addr.X
 	for range engine.MaxSteps {
+		if hasHook(place.Type(), "UnmarshalJSON") {
+			return nil, nil, nil
+		}
 		switch x := engine.Origin(place).(type) {
 		case *ssa.FieldAddr:
 			place = x.X
@@ -195,18 +266,18 @@ func sentNumber(v ssa.Value) (*types.Var, *ssa.Call) {
 			place = x.X
 		case *ssa.Alloc:
 			if fill := filledBefore(x, load); fill != nil {
-				return field, fill
+				return field, x, fill
 			}
 			element := onlyStored(x)
 			if element == nil {
-				return nil, nil
+				return nil, nil, nil
 			}
 			place = element
 		default:
-			return nil, nil
+			return nil, nil, nil
 		}
 	}
-	return nil, nil
+	return nil, nil, nil
 }
 
 // onlyStored returns the value that the code stores in variable, if there is exactly one such place, or nil.
@@ -244,50 +315,56 @@ func takesNegative(addr *ssa.FieldAddr) bool {
 }
 
 // refusesNumber reports whether fn, or a function literal in it, possibly refuses a negative number in the field sent, which
-// the call fill gets from a request.
-func refusesNumber(fn *ssa.Function, sent *types.Var, fill *ssa.Call) bool {
-	if slices.ContainsFunc(fn.AnonFuncs, func(inner *ssa.Function) bool { return refusesNumber(inner, sent, fill) }) {
+// the call fill gets from a request and stores in input.
+func refusesNumber(fn *ssa.Function, sent *types.Var, input *ssa.Alloc, fill *ssa.Call) bool {
+	if slices.ContainsFunc(fn.AnonFuncs, func(inner *ssa.Function) bool { return refusesNumber(inner, sent, input, fill) }) {
 		return true
 	}
 	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.UnOp:
-			return loadedField(x) == sent && refusesValue(x, 0)
+			return loadedField(x) == sent && refusesValue(x, make(map[ssa.Value]bool))
 		case *ssa.Call:
-			return x != fill && getsRequest(x, fill) && !examinesTags.HasFunc(inspect.CalleeOf(&x.Call)) && !fillsStruct(x)
+			if x == fill || fillsStruct(x) || examinesTags.HasFunc(inspect.CalleeOf(&x.Call)) {
+				return false
+			}
+			return slices.ContainsFunc(inspect.ArgsOf(&x.Call), func(arg ssa.Value) bool {
+				arg = inspect.MadeFrom(arg)
+				if load, ok := arg.(*ssa.UnOp); ok && load.X == ssa.Value(input) {
+					return true // input.Validate()
+				}
+				if addr, ok := arg.(*ssa.FieldAddr); ok {
+					field, _ := engine.FieldVar(addr)
+					return field == sent
+				}
+				return arg == ssa.Value(input)
+			})
 		}
 		return false
 	})
 }
 
-// getsRequest reports whether call gets the full struct that fill fills, as in input.Validate().
-func getsRequest(call, fill *ssa.Call) bool {
-	filled, ok := boxedVariable(fill.Call.Args[len(fill.Call.Args)-1])
-	return ok && slices.ContainsFunc(inspect.ArgsOf(&call.Call), func(arg ssa.Value) bool {
-		arg = inspect.MadeFrom(arg)
-		if load, ok := arg.(*ssa.UnOp); ok {
-			arg = load.X
-		}
-		return arg == ssa.Value(filled)
-	})
-}
-
 // refusesValue reports whether the code possibly refuses a negative number v, or a number that it calculates from v. A test
-// against an amount, as in account.Balance < v, does not refuse a negative number.
-func refusesValue(v ssa.Value, depth int) bool {
-	if depth == engine.MaxSteps {
-		return true
+// against an amount, as in account.Balance < v, does not refuse a negative number. seen has the numbers that the search
+// examined before.
+func refusesValue(v ssa.Value, seen map[ssa.Value]bool) bool {
+	if seen[v] {
+		return false
 	}
+	seen[v] = true
 	return slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
 		switch x := ref.(type) {
 		case *ssa.Convert, *ssa.ChangeType, *ssa.Phi:
-			return refusesValue(x.(ssa.Value), depth+1)
+			return refusesValue(x.(ssa.Value), seen)
 		case *ssa.BinOp:
 			other := x.X
 			if other == v {
 				other = x.Y
 			}
 			switch x.Op {
+			case token.EQL, token.NEQ:
+				k, ok := other.(*ssa.Const)
+				return !ok || k.Value == nil || constant.Sign(k.Value) != 0
 			case token.LSS, token.LEQ, token.GTR, token.GEQ:
 				field := loadedField(other) // nil for a constant, which can be the smallest number
 				return field == nil || !inspect.NamesAmount.Matches(field.Name())
@@ -295,9 +372,18 @@ func refusesValue(v ssa.Value, depth int) bool {
 				if field := loadedField(other); field != nil && inspect.NamesAmount.Matches(field.Name()) {
 					return false // the new amount
 				}
-				return refusesValue(x, depth+1)
+				return refusesValue(x, seen)
 			}
 			return false
+		case *ssa.Store:
+			variable, ok := x.Addr.(*ssa.Alloc)
+			return ok && slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
+				if load, ok := ref.(*ssa.UnOp); ok {
+					return refusesValue(load, seen)
+				}
+				_, captured := ref.(*ssa.MakeClosure)
+				return captured
+			})
 		case *ssa.Call: // a call that gets the number as an interface, such as Printf or Exec, has a MakeInterface before it
 			_, builtin := x.Call.Value.(*ssa.Builtin)
 			return !builtin || inspect.IsBuiltin(&x.Call, "max")

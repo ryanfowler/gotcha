@@ -30,6 +30,8 @@ func (db *DB) Update(column string, value any) *DB { return db }
 type Context struct{}
 
 func (c *Context) ShouldBindJSON(obj any) error { return nil }
+
+func (c *Context) ShouldBindWith(obj, b any) error { return nil }
 `,
 		"p/p.go": `package p
 
@@ -115,6 +117,89 @@ func Exec(tx *sql.Tx, r *http.Request) {
 	var input Transfer
 	json.NewDecoder(r.Body).Decode(&input)
 	tx.Exec("UPDATE accounts SET balance = balance - $2 WHERE id = $1", input.To, input.Amount) // want "the code subtracts the field Amount of the request from balance"
+}
+
+func ExecTwo(tx *sql.Tx, r *http.Request) {
+	var input Transfer
+	json.NewDecoder(r.Body).Decode(&input)
+	tx.Exec("UPDATE a SET note = 'why? it''s', balance = a.balance::numeric - ?::numeric /* ? */ WHERE id = ?", input.Amount, input.To) // want "the code subtracts the field Amount of the request from balance"
+}
+
+func StoredAndLogged(c *gin.Context) {
+	var input Transfer
+	c.ShouldBindJSON(&input)
+	var account Account
+	rest := account.Balance - input.Amount // want "the code subtracts the field Amount of the request from Balance"
+	account.Balance = rest
+	log.Println(int64(rest))
+}
+
+func NotZero(c *gin.Context) {
+	var input Transfer
+	c.ShouldBindJSON(&input)
+	if input.Amount == 0 {
+		return
+	}
+	var account Account
+	account.Balance -= input.Amount // want "the code subtracts the field Amount of the request from Balance"
+	db.Save(&account)
+}
+
+func GoodSQL(tx *sql.Tx, r *http.Request) {
+	var input Transfer
+	json.NewDecoder(r.Body).Decode(&input)
+	tx.Exec("UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND $1 > 0", input.Amount, input.To)
+	tx.Exec("UPDATE accounts SET balance = balance - ? WHERE id = ? AND ? > 0", input.Amount, input.To, input.Amount)
+	tx.Exec("UPDATE accounts SET msg = 'balance - ? ' WHERE id = ?", input.To)
+	tx.Exec("UPDATE accounts -- balance = balance - ?\nSET id = ?", input.To)
+	tx.Query("SELECT id FROM accounts WHERE balance - $1 >= 0", input.Amount)
+}
+
+type positive float64
+
+func (p *positive) UnmarshalJSON(data []byte) error { return nil }
+
+func GoodType(c *gin.Context) {
+	var input struct{ Amount positive }
+	c.ShouldBindJSON(&input)
+	var account Account
+	account.Balance -= float64(input.Amount)
+	db.Save(&account)
+}
+
+func GoodWith(c *gin.Context) {
+	var input Transfer
+	c.ShouldBindWith(&input, nil)
+	if !input.valid() {
+		return
+	}
+	var account Account
+	account.Balance -= input.Amount
+	db.Save(&account)
+}
+
+func GoodSwitch(c *gin.Context) {
+	var input Transfer
+	c.ShouldBindJSON(&input)
+	switch input.Amount {
+	case 10, 20, 50:
+		var account Account
+		account.Balance -= input.Amount
+		db.Save(&account)
+	}
+}
+
+func check(amount *float64) bool { return *amount > 0 }
+
+func GoodPointer(c *gin.Context) {
+	var input Transfer
+	c.ShouldBindJSON(&input)
+	if !check(&input.Amount) {
+		return
+	}
+	var account Account
+	account.Balance -= input.Amount
+	db.Save(&account)
 }
 
 func GoodTest(c *gin.Context) {
