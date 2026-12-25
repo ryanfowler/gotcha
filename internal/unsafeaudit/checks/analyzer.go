@@ -5,7 +5,6 @@
 package checks
 
 import (
-	"go/constant"
 	"go/token"
 	"maps"
 	"reflect"
@@ -122,7 +121,7 @@ func run(pass *analysis.Pass, cfg Config) (any, error) {
 	prog := pass.ResultOf[engine.Analyzer].(*engine.Program)
 	for _, fn := range prog.Funcs {
 		for _, b := range fn.Blocks {
-			if unreachable(b) {
+			if engine.Excluded(b) {
 				continue
 			}
 			for _, instr := range b.Instrs {
@@ -165,26 +164,4 @@ func (c *checker) emit(fn *ssa.Function, rule string, pos token.Pos, msg string,
 	c.reported[key] = true
 	symbol := engine.Frame(fn).RelString(c.pass.Pkg)
 	c.findings = append(c.findings, report.Emit(c.pass, rule, pos, symbol, msg, evidence))
-}
-
-// unreachable reports whether a constant condition excludes block b, as
-// in the code for another word size:
-//
-//	if unsafe.Sizeof(uintptr(0)) == 4 { ... }
-func unreachable(b *ssa.BasicBlock) bool {
-	for ; b != nil; b = b.Idom() {
-		if len(b.Preds) != 1 {
-			continue
-		}
-		pred := b.Preds[0]
-		branch, ok := pred.Instrs[len(pred.Instrs)-1].(*ssa.If)
-		if !ok || pred.Succs[0] == pred.Succs[1] {
-			continue
-		}
-		cond, ok := branch.Cond.(*ssa.Const)
-		if ok && constant.BoolVal(cond.Value) != (pred.Succs[0] == b) {
-			return true
-		}
-	}
-	return false
 }

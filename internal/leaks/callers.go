@@ -115,7 +115,7 @@ func onlyResult(v ssa.Value, i int) ssa.Value {
 			continue
 		}
 		result := engine.Origin(engine.ReturnedValue(ret, i))
-		if isNilConst(result) {
+		if engine.IsNilConst(result) {
 			continue
 		}
 		if only != nil && result != only {

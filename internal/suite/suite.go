@@ -114,9 +114,9 @@ func New(cfg Config) (*Suite, error) {
 		locksCfg.Rules = s.rules
 		locksCfg.IfSupported = s.ifSupported
 		s.Analyzers = append(s.Analyzers, locks.NewAnalyzer(locksCfg))
-		locksetDep := lockset.SummaryOnlyAnalyzer
+		locksetDep := lockset.SummaryAnalyzer
 		if modules[report.ModuleRaces] {
-			locksetDep = lockset.FactsOnlyAnalyzer
+			locksetDep = lockset.AccessAnalyzer
 		}
 		s.DepAnalyzers = append(s.DepAnalyzers, locksetDep, lockset.NoWaitAnalyzer)
 	}

@@ -263,7 +263,7 @@ func (c *checker) checkStuckFlag(fn *ssa.Function, flag busyFlag) {
 func returnsFailure(ret *ssa.Return) bool {
 	if n := len(ret.Results); n > 0 && isError(ret.Results[n-1].Type()) {
 		err := engine.ReturnedValue(ret, n-1)
-		return !isNilConst(err) && (isNewError(err) || errorGlobal(err) != nil || isAfterFailure(ret.Block()))
+		return !engine.IsNilConst(err) && (isNewError(err) || errorGlobal(err) != nil || isAfterFailure(ret.Block()))
 	}
 	return isAfterFailure(ret.Block())
 }

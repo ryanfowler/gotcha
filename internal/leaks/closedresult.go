@@ -73,7 +73,7 @@ func closedAtEnd(d *ssa.Defer) ssa.Value {
 		return nil
 	}
 	test, ok := branch.Cond.(*ssa.BinOp)
-	if !ok || test.Op != token.NEQ || !isNilConst(test.Y) || len(blocks[0].Succs[0].Preds) != 1 {
+	if !ok || test.Op != token.NEQ || !engine.IsNilConst(test.Y) || len(blocks[0].Succs[0].Preds) != 1 {
 		return nil
 	}
 	for _, instr := range blocks[0].Succs[0].Instrs {

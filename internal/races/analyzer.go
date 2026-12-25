@@ -99,13 +99,9 @@ var Analyzer = NewAnalyzer(Config{})
 func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	cfg.Rules = maps.Clone(cfg.Rules)
 	cfg.IfSupported = maps.Clone(cfg.IfSupported)
-	locksetAnalyzer := lockset.Analyzer
+	requires := []*analysis.Analyzer{engine.Syntax, engine.Analyzer, lockset.Analyzer}
 	if cfg.FactsOnly {
-		locksetAnalyzer = lockset.FactsOnlyAnalyzer
-	}
-	requires := []*analysis.Analyzer{engine.Analyzer, locksetAnalyzer}
-	if !cfg.FactsOnly {
-		requires = append(requires, engine.Syntax) // for the checks, but not for the facts
+		requires = []*analysis.Analyzer{engine.Analyzer, lockset.AccessAnalyzer}
 	}
 	return &analysis.Analyzer{
 		Name:       "gotcharaces",
@@ -130,7 +126,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 				pass:        pass,
 				cfg:         cfg,
 				prog:        prog,
-				locks:       make(map[*ssa.Function]*lockset.FuncInfo),
+				locks:       make(map[*ssa.Function]*lockset.FuncAccesses),
 				orders:      newOrders(pass, prog),
 				reported:    make(map[token.Pos]bool),
 				pairs:       make(map[[2]token.Pos]bool),
@@ -142,8 +138,15 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 				reached:     make(map[summaryKey]map[*ssa.Function]bool),
 			}
 			c.baseLocator = engine.Locator{Stable: c.stable, StableMap: c.stableMap, Result: c.resultLocation}
-			for _, fi := range pass.ResultOf[locksetAnalyzer].(*lockset.Result).Funcs {
-				c.locks[fi.Fn] = fi
+			if cfg.FactsOnly {
+				for _, fa := range pass.ResultOf[lockset.AccessAnalyzer].(*lockset.Accesses).Funcs {
+					c.locks[fa.Fn] = fa
+				}
+			} else {
+				c.infos = make(map[*ssa.Function]*lockset.FuncInfo)
+				for _, fi := range pass.ResultOf[lockset.Analyzer].(*lockset.Result).Funcs {
+					c.locks[fi.Fn], c.infos[fi.Fn] = &fi.FuncAccesses, fi
+				}
 			}
 			if needGoroutines || needAtomics || needCloseChecks {
 				c.findReassigned()
@@ -206,7 +209,8 @@ type checker struct {
 	pass   *analysis.Pass
 	cfg    Config
 	prog   *engine.Program
-	locks  map[*ssa.Function]*lockset.FuncInfo
+	locks  map[*ssa.Function]*lockset.FuncAccesses
+	infos  map[*ssa.Function]*lockset.FuncInfo // nil if the pass makes only facts
 	orders *orders
 
 	// reassigned and reassignedGlobals hold the fields and package

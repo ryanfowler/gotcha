@@ -113,9 +113,9 @@ func errorCheck(branch *ssa.If) (err ssa.Value, nilIf, ok bool) {
 		return nil, false, false
 	}
 	err = cmp.X
-	if isNilConst(err) {
+	if engine.IsNilConst(err) {
 		err = cmp.Y
-	} else if !isNilConst(cmp.Y) {
+	} else if !engine.IsNilConst(cmp.Y) {
 		return nil, false, false
 	}
 	return err, cmp.Op == token.EQL, isErrorType(err.Type())
@@ -264,7 +264,7 @@ func returnsError(fn *ssa.Function, send failedSend) bool {
 	}
 	for _, ret := range returnsOf(fn) {
 		if (ret == send.failed || engine.Reaches(send.failed, ret, func(instr ssa.Instruction) bool { return instr == send.call }, nil)) &&
-			!isNilConst(engine.ReturnedValue(ret, n-1)) {
+			!engine.IsNilConst(engine.ReturnedValue(ret, n-1)) {
 			return true
 		}
 	}

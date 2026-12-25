@@ -461,7 +461,7 @@ func reportPair(c *checker, g, h spawn, x, y access, same bool, found func(x, y 
 // can run before wg.Add (y) in the starter function s.fn, causing a negative
 // WaitGroup counter panic.
 func (c *checker) wgDoneRacesWithAddAfterGo(s *summary, g spawn, x, y access) bool {
-	if !y.write || x.maybe || unreachableBlock(y.at.Block()) {
+	if !y.write || x.maybe || engine.Excluded(y.at.Block()) {
 		return false
 	}
 	if _, isGo := g.at.(*ssa.Go); !isGo {

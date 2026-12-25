@@ -436,7 +436,7 @@ func endsWithFailure(b *ssa.BasicBlock) bool {
 		if call, ok := instr.(*ssa.Call); ok {
 			return slices.ContainsFunc(stoppingErrors(call.Call.StaticCallee()), func(i int) bool {
 				err := call.Call.Args[i]
-				return !isNilConst(err) && nilSince(err, b) == nil
+				return !engine.IsNilConst(err) && nilSince(err, b) == nil
 			})
 		}
 	}

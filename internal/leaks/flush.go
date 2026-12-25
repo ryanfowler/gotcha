@@ -95,7 +95,7 @@ func bufferedWriterOf(instr ssa.Instruction) (*bufferedWriter, bool) {
 	if callee.Pkg().Name() == "multipart" || !strings.Contains(callee.Name(), "Writer") || !types.IsInterface(call.Call.Args[0].Type()) {
 		return nil, false
 	}
-	if target := madeFrom(call.Call.Args[0]); isNilConst(target) || isDiscard(target) {
+	if target := madeFrom(call.Call.Args[0]); engine.IsNilConst(target) || isDiscard(target) {
 		return nil, false
 	}
 	return &bufferedWriter{made: call}, true

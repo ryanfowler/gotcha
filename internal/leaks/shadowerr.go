@@ -56,14 +56,14 @@ func (c *checker) checkShadowedErrors() {
 				continue
 			}
 			err := engine.ReturnedValue(ret, len(ret.Results)-1)
-			if !isNilConst(err) && nilSince(err, b) == nil {
+			if !engine.IsNilConst(err) && nilSince(err, b) == nil {
 				continue
 			}
 			outer := returned[ret.Pos()]
 			i := slices.IndexFunc(lost, func(l lostError) bool {
 				// If the function declares the outer variable but never assigns it, the author
 				// thinks that the inner statement does this.
-				return l.hides(outer) && l.reaches(ret) && (!l.optional || isNilConst(err) && !isResult(fn, outer))
+				return l.hides(outer) && l.reaches(ret) && (!l.optional || engine.IsNilConst(err) && !isResult(fn, outer))
 			})
 			if i >= 0 {
 				c.reportShadowed(fn, ret, outer, lost[i])

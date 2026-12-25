@@ -202,10 +202,10 @@ func zeroField(cond ssa.Value, holds bool) *ssa.FieldAddr {
 		}
 	case *ssa.BinOp:
 		if x.Op == token.EQL && holds || x.Op == token.NEQ && !holds {
-			if isNilConst(x.Y) {
+			if engine.IsNilConst(x.Y) {
 				return fieldLoadedBy(x.X)
 			}
-			if isNilConst(x.X) {
+			if engine.IsNilConst(x.X) {
 				return fieldLoadedBy(x.Y)
 			}
 		}
@@ -342,7 +342,7 @@ func (r *runner) onlyClosedBy(v *types.Var, end ssa.CallInstruction) bool {
 			case *ssa.DebugRef:
 			case *ssa.Store:
 				made, isMade := x.Val.(*ssa.MakeChan)
-				if x.Addr != field || !isNilConst(x.Val) && (!isMade || !onlyWaits(made, end, field)) {
+				if x.Addr != field || !engine.IsNilConst(x.Val) && (!isMade || !onlyWaits(made, end, field)) {
 					return false
 				}
 			case *ssa.UnOp:

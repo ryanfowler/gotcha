@@ -243,7 +243,7 @@ func notAfterShutdown(call *ssa.Call) func(from, to *ssa.BasicBlock) bool {
 				return false
 			case isServerClosed(other):
 				holds = holds == (x.Op == token.EQL)
-			case serves && isNilConst(other):
+			case serves && engine.IsNilConst(other):
 				holds = holds == (x.Op == token.NEQ)
 			default:
 				return false

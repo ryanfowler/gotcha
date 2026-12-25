@@ -17,10 +17,9 @@ func globalKey(sym string) engine.LockKey {
 
 func TestLockSummaryRoundTrip(t *testing.T) {
 	in := &LockSummary{
-		Acquires:      []LockTransition{{paramKey(0, "mu"), LockExclusive}},
-		Releases:      []LockTransition{{globalKey("globalMu"), LockShared}},
-		Uncertain:     []LockEffect{{Lock: paramKey(2, "rw"), Mode: LockShared, Bits: MayIfFree | EffectIdentity}},
-		RequiredLocks: []LockTransition{{paramKey(1, "inner.mu"), LockExclusive}},
+		Acquires:  []LockTransition{{paramKey(0, "mu"), LockExclusive}},
+		Releases:  []LockTransition{{globalKey("globalMu"), LockShared}},
+		Uncertain: []LockEffect{{Lock: paramKey(2, "rw"), Mode: LockShared, Bits: MayIfFree | EffectIdentity}},
 		FieldTouches: []FieldTouch{{
 			Field:     engine.FieldKey{PkgPath: "example.com/p", TypeName: "Store", FieldName: "data"},
 			Kind:      AccessWrite,
@@ -33,11 +32,11 @@ func TestLockSummaryRoundTrip(t *testing.T) {
 			Once:      true,
 			Ambiguous: true,
 		}},
-		UnknownAcquired: true,
-		UnknownReleased: true,
-		IsLockWrapper:   true,
-		WrapperParam:    1,
-		WrapperLocks:    []LockTransition{{paramKey(0, "mu"), LockExclusive}},
+		UnknownAcquired:    true,
+		UnknownReleased:    true,
+		IsLockWrapper:      true,
+		WrapperParam:       1,
+		WrapperLocks:       []LockTransition{{paramKey(0, "mu"), LockExclusive}},
 		ReturnsFresh:       true,
 		MutatesRecv:        true,
 		MutatesChanOrWhole: true,
@@ -194,18 +193,6 @@ func TestSummaryStrings(t *testing.T) {
 	}
 	if !u.ReturnsDerivedUintptr || !u.ReturnsReadOnlyBytes {
 		t.Error("Normalize must set the booleans from the index lists")
-	}
-}
-
-func TestNormalizeRequiredLocksKeepsStrongestMode(t *testing.T) {
-	s := &LockSummary{RequiredLocks: []LockTransition{
-		{paramKey(0, "mu"), LockShared},
-		{paramKey(0, "mu"), LockExclusive},
-	}}
-	s.Normalize()
-	want := []LockTransition{{paramKey(0, "mu"), LockExclusive}}
-	if !reflect.DeepEqual(s.RequiredLocks, want) {
-		t.Errorf("RequiredLocks = %v, want %v", s.RequiredLocks, want)
 	}
 }
 

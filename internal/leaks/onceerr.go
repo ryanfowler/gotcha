@@ -101,7 +101,7 @@ func setsFlag(closure *ssa.MakeClosure) bool {
 // is none.
 func storeTo(addr ssa.Value) *ssa.Store {
 	for _, ref := range *addr.Referrers() {
-		if store, ok := ref.(*ssa.Store); ok && store.Addr == addr && !isNilConst(store.Val) && !isAlwaysNil(store.Val) {
+		if store, ok := ref.(*ssa.Store); ok && store.Addr == addr && !engine.IsNilConst(store.Val) && !isAlwaysNil(store.Val) {
 			return store
 		}
 	}

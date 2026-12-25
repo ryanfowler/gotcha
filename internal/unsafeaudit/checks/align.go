@@ -148,7 +148,7 @@ func (c *checker) accessEnd(ptr ssa.Value) int64 {
 	}
 	end := int64(0)
 	for _, ref := range *ptr.Referrers() {
-		if unreachable(ref.Block()) {
+		if engine.Excluded(ref.Block()) {
 			continue
 		}
 		offset := int64(0)

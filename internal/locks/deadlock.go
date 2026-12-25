@@ -2,7 +2,6 @@ package locks
 
 import (
 	"fmt"
-	"go/constant"
 	"go/token"
 	"go/types"
 	"path/filepath"
@@ -320,7 +319,7 @@ func (ds *deadlockState) checkSelfDeadlocks() {
 			continue
 		}
 		for _, cs := range fi.Calls {
-			if cs.Async || len(cs.Callees) != 1 || unreachableBlock(cs.Instr.Block()) {
+			if cs.Async || len(cs.Callees) != 1 || engine.Excluded(cs.Instr.Block()) {
 				continue
 			}
 			if !ds.r.prog.KnowsCallees(cs.Instr) {
@@ -578,7 +577,7 @@ func (ds *deadlockState) hasReassignedArg(common *ssa.CallCommon, callee *ssa.Fu
 }
 
 func unconditionalInstr(fn *ssa.Function, instr ssa.Instruction) bool {
-	if len(fn.Blocks) == 0 || unreachableBlock(instr.Block()) {
+	if len(fn.Blocks) == 0 || engine.Excluded(instr.Block()) {
 		return false
 	}
 	var rets []*ssa.Return
@@ -605,7 +604,7 @@ func (ds *deadlockState) skipRelease(fi *lockset.FuncInfo, rel *lockset.LockRele
 	if rel.InTest && !ds.r.cfg.IncludeTests {
 		return true
 	}
-	if rel.MaybeDefer || unreachableBlock(rel.At.Block()) {
+	if rel.MaybeDefer || engine.Excluded(rel.At.Block()) {
 		return true
 	}
 	return ds.isHandoffLock(fi.Fn, rel.Key) || ds.hasReassignedLink(rel.Recv)
@@ -901,7 +900,7 @@ func mutexAddrEscapes(v ssa.Value) bool {
 		case *ssa.DebugRef:
 			continue
 		case *ssa.BinOp:
-			if (r.Op == token.EQL || r.Op == token.NEQ) && (isNilConst(r.X) || isNilConst(r.Y)) {
+			if (r.Op == token.EQL || r.Op == token.NEQ) && (engine.IsNilConst(r.X) || engine.IsNilConst(r.Y)) {
 				continue
 			}
 			return true
@@ -920,11 +919,6 @@ func mutexAddrEscapes(v ssa.Value) bool {
 		}
 	}
 	return false
-}
-
-func isNilConst(v ssa.Value) bool {
-	k, ok := v.(*ssa.Const)
-	return ok && k.Value == nil
 }
 
 // isOnlyDeferredClosure reports whether closure fn is only used as the callee
@@ -1087,7 +1081,7 @@ func (ds *deadlockState) checkMissingUnlocks() {
 		}
 		releasedKeys := make(map[engine.LockKey]bool, len(fi.Releases))
 		for _, rel := range fi.Releases {
-			if !unreachableBlock(rel.At.Block()) {
+			if !engine.Excluded(rel.At.Block()) {
 				releasedKeys[rel.Key] = true
 			}
 		}
@@ -1122,7 +1116,7 @@ func (ds *deadlockState) checkMissingUnlocks() {
 		}
 		var allRets []*ssa.Return
 		for _, b := range fi.Fn.Blocks {
-			if b == fi.Fn.Recover || (b != fi.Fn.Blocks[0] && len(b.Preds) == 0) || len(b.Instrs) == 0 || unreachableBlock(b) {
+			if b == fi.Fn.Recover || (b != fi.Fn.Blocks[0] && len(b.Preds) == 0) || len(b.Instrs) == 0 || engine.Excluded(b) {
 				continue
 			}
 			if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok {
@@ -1140,7 +1134,7 @@ func (ds *deadlockState) checkMissingUnlocks() {
 					continue
 				}
 				for _, rel := range fi.Releases {
-					if rel.Key == key && !unreachableBlock(rel.At.Block()) && engine.MayPrecede(rel.At, ret, nil) {
+					if rel.Key == key && !engine.Excluded(rel.At.Block()) && engine.MayPrecede(rel.At, ret, nil) {
 						res = true
 						break
 					}
@@ -1159,7 +1153,7 @@ func (ds *deadlockState) checkMissingUnlocks() {
 			if lr.InTest && !ds.r.cfg.IncludeTests {
 				continue
 			}
-			if unreachableBlock(lr.Ret.Block()) || lockPrecededByNoReturn(lr.Ret) {
+			if engine.Excluded(lr.Ret.Block()) || lockPrecededByNoReturn(lr.Ret) {
 				continue
 			}
 			for _, key := range candidateKeys {
@@ -1483,26 +1477,6 @@ func isSafeForeignLockFree(fn *ssa.Function) bool {
 	return false
 }
 
-func unreachableBlock(b *ssa.BasicBlock) bool {
-	for ; b != nil; b = b.Idom() {
-		if len(b.Preds) != 1 {
-			continue
-		}
-		pred := b.Preds[0]
-		if len(pred.Instrs) == 0 {
-			continue
-		}
-		branch, ok := pred.Instrs[len(pred.Instrs)-1].(*ssa.If)
-		if !ok || pred.Succs[0] == pred.Succs[1] {
-			continue
-		}
-		if cond, ok := branch.Cond.(*ssa.Const); ok && cond.Value != nil && constant.BoolVal(cond.Value) != (pred.Succs[0] == b) {
-			return true
-		}
-	}
-	return false
-}
-
 func returnPos(b *ssa.BasicBlock) token.Pos {
 	if b == nil || len(b.Instrs) == 0 {
 		return token.NoPos
@@ -1630,7 +1604,7 @@ func (ds *deadlockState) checkCondWaitUnlocked() {
 			if !ds.r.cfg.IncludeTests && ds.r.inTestFile(cs.Instr.Pos()) {
 				continue
 			}
-			if unreachableBlock(cs.Instr.Block()) || lockPrecededByNoReturn(cs.Instr) {
+			if engine.Excluded(cs.Instr.Block()) || lockPrecededByNoReturn(cs.Instr) {
 				continue
 			}
 			waits = append(waits, condWaitSite{fi: fi, cs: cs})
@@ -1693,7 +1667,7 @@ func (ds *deadlockState) checkCondWaitUnlocked() {
 		if acq := dominatingAcquire(fi.Acquires, muKey, cs.Instr); acq != nil {
 			var prev *lockset.LockRelease
 			for _, rel := range fi.Releases {
-				if rel.Key == muKey && !rel.IsDefer && !unreachableBlock(rel.At.Block()) &&
+				if rel.Key == muKey && !rel.IsDefer && !engine.Excluded(rel.At.Block()) &&
 					engine.MayPrecede(acq.Instr, rel.At, nil) && engine.MayPrecede(rel.At, cs.Instr, nil) {
 					prev = rel
 					break
@@ -1987,7 +1961,7 @@ func (ds *deadlockState) scanCondLocks() (map[engine.FieldKey]condLockSpec, bool
 				if !ok {
 					continue
 				}
-				if isNilConst(st.Val) {
+				if engine.IsNilConst(st.Val) {
 					continue
 				}
 				cur := specs[fk]
@@ -2119,7 +2093,7 @@ func (ds *deadlockState) checkSyncOnceDeadlocks() {
 			if !ok {
 				continue
 			}
-			if unreachableBlock(cs.Instr.Block()) || lockPrecededByNoReturn(cs.Instr) {
+			if engine.Excluded(cs.Instr.Block()) || lockPrecededByNoReturn(cs.Instr) {
 				continue
 			}
 			sites = append(sites, onceDoSite{fi: fi, instr: cs.Instr, recv: recv, cb: cb})
@@ -2366,7 +2340,7 @@ func findDirectLocalOnceDo(cbFn *ssa.Function, mc *ssa.MakeClosure, alloc *ssa.A
 			if !ok || recv != fv {
 				continue
 			}
-			if !unreachableBlock(blk) && unconditionalInstr(cbFn, instr) {
+			if !engine.Excluded(blk) && unconditionalInstr(cbFn, instr) {
 				return instr.Pos(), true
 			}
 		}

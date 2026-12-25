@@ -169,7 +169,7 @@ func tellsMissing(instr ssa.Instruction) bool {
 			callee := calleeOf(&call.Call)
 			return callee != nil && isError(last.Type()) && makesError.matches(callee.Name())
 		}
-		return (isError(last.Type()) || isErrorPointer(last.Type())) && !isNilConst(last)
+		return (isError(last.Type()) || isErrorPointer(last.Type())) && !engine.IsNilConst(last)
 	case ssa.CallInstruction:
 		if callee := calleeOf(x.Common()); callee != nil && writesLog(callee.Name()) && isLogger(callee.FullName()) {
 			return false // only the log does not have the text

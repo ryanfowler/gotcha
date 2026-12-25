@@ -28,7 +28,7 @@ const (
 const maxEntryRounds = 32
 
 // buildSummary converts the phase 1 result of one function into a
-// LockSummary. Phase 2 adds RequiredLocks later.
+// LockSummary.
 func (fa *funcAnalysis) buildSummary() *facts.LockSummary {
 	sum := &facts.LockSummary{Opaque: fa.info.Opaque}
 	if fa.info.Opaque || fa.exit == nil {
@@ -390,9 +390,6 @@ func (a *pkgAnalysis) resolveEntries(infos []*FuncInfo, wantOutliers bool) []Out
 	}
 	for _, fi := range infos {
 		a.finishTouches(fi)
-		if wantOutliers && fi.Fn.Parent() == nil {
-			fi.Summary.RequiredLocks = fi.Entry.Locks.Transitions()
-		}
 	}
 	if wantOutliers {
 		for i := range outliers {
@@ -407,13 +404,6 @@ func (a *pkgAnalysis) resolveEntries(infos []*FuncInfo, wantOutliers bool) []Out
 // state of each of its touches.
 func (a *pkgAnalysis) finishTouches(fi *FuncInfo) {
 	inInit := a.runsInInit(fi.Fn)
-	if a.mode != modeFull {
-		for _, t := range fi.Touches {
-			t.Once = fi.Entry.Once
-			t.Private = inInit || a.private(fi, fi.fresh, t.Addr.X, t.at) || a.beforeGoroutines(t.at)
-		}
-		return
-	}
 	inTest := a.inTestFile(fi.Fn)
 	for _, t := range fi.Touches {
 		var unknown bool

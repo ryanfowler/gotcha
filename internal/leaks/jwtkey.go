@@ -123,7 +123,7 @@ func (c *checker) checkKeyFunction(call *ssa.Call) {
 	}
 	for _, b := range gives.Blocks {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		if !ok || unreachableBlock(b) || !isNilConst(engine.ReturnedValue(ret, 1)) {
+		if !ok || unreachableBlock(b) || !engine.IsNilConst(engine.ReturnedValue(ret, 1)) {
 			continue
 		}
 		key, ok := engine.ReturnedValue(ret, 0).(*ssa.MakeInterface)

@@ -25,8 +25,17 @@ var dump = &analysis.Analyzer{
 	Run: func(pass *analysis.Pass) (any, error) {
 		res := pass.ResultOf[lockset.Analyzer].(*lockset.Result)
 		for _, fi := range res.Funcs {
-			if s := fi.Summary.String(); s != "none" && fi.Fn.Parent() == nil {
-				pass.Reportf(fi.Fn.Pos(), "summary %s: %s", fi.Fn.Name(), s)
+			if fi.Fn.Parent() == nil {
+				var parts []string
+				if s := fi.Summary.String(); s != "none" {
+					parts = append(parts, s)
+				}
+				if len(fi.Entry.Locks) > 0 {
+					parts = append(parts, fmt.Sprintf("requires[%s]", fi.Entry.Locks))
+				}
+				if len(parts) > 0 {
+					pass.Reportf(fi.Fn.Pos(), "summary %s: %s", fi.Fn.Name(), strings.Join(parts, " "))
+				}
 			}
 			for _, t := range fi.Touches {
 				var flags strings.Builder
