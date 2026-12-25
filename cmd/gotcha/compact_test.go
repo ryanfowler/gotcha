@@ -273,3 +273,281 @@ func describePackage(t *testing.T, fset *token.FileSet, pkg, from *types.Package
 	slices.Sort(lines)
 	return slices.Compact(lines)
 }
+
+type mapImporter map[string]*types.Package
+
+func (m mapImporter) Import(path string) (*types.Package, error) {
+	if pkg, ok := m[path]; ok {
+		return pkg, nil
+	}
+	return nil, fmt.Errorf("unexpected import %q", path)
+}
+
+func TestCompactPackageRecursiveConstraints(t *testing.T) {
+	cases := []struct {
+		name              string
+		src               string
+		consumer          string
+		skipGCExportCheck bool // x/tools gcexportdata.Read bug on mutually recursive generic aliases
+	}{
+		{
+			name: "f-bounded interface",
+			src: `package rec
+
+type Comparable[T Comparable[T]] interface {
+	Compare(T) int
+}
+
+type Int int
+
+func (a Int) Compare(b Int) int { return int(a - b) }
+
+func Min[T Comparable[T]](a, b T) T {
+	if a.Compare(b) <= 0 {
+		return a
+	}
+	return b
+}
+`,
+			consumer: `package use
+
+import "example.com/rec"
+
+var _ = rec.Min[rec.Int](1, 2)
+`,
+		},
+		{
+			name: "f-bounded struct and method",
+			src: `package rec
+
+type Node[T Node[T]] struct {
+	Val T
+}
+
+func (n *Node[E]) Get() E { return n.Val }
+`,
+			consumer: `package use
+
+import "example.com/rec"
+
+type useNode[T rec.Node[T]] struct{ n *rec.Node[T] }
+
+func getNode[T rec.Node[T]](n *rec.Node[T]) T { return n.Get() }
+`,
+		},
+		{
+			name: "mutually recursive generic structs",
+			src: `package rec
+
+type A[T interface {
+	AsA() *A[T]
+	AsB() *B[T]
+}] struct {
+	V T
+}
+type B[U interface {
+	AsA() *A[U]
+	AsB() *B[U]
+}] struct {
+	V U
+}
+`,
+			consumer: `package use
+
+import "example.com/rec"
+
+type abImpl struct{}
+
+func (abImpl) AsA() *rec.A[abImpl] { return nil }
+func (abImpl) AsB() *rec.B[abImpl] { return nil }
+
+var _ rec.A[abImpl]
+var _ rec.B[abImpl]
+`,
+		},
+		{
+			name: "mutually recursive generic interfaces",
+			src: `package rec
+
+type MutIfaceA[T interface {
+	ToA() MutIfaceA[T]
+	ToB() MutIfaceB[T]
+}] interface {
+	ToA() MutIfaceA[T]
+	ToB() MutIfaceB[T]
+}
+type MutIfaceB[U MutIfaceA[U]] interface {
+	ToA() MutIfaceA[U]
+	ToB() MutIfaceB[U]
+}
+`,
+			consumer: `package use
+
+import "example.com/rec"
+
+type mutImpl struct{}
+
+func (m mutImpl) ToA() rec.MutIfaceA[mutImpl] { return m }
+func (m mutImpl) ToB() rec.MutIfaceB[mutImpl] { return m }
+
+var _ rec.MutIfaceA[mutImpl] = mutImpl{}
+var _ rec.MutIfaceB[mutImpl] = mutImpl{}
+`,
+		},
+		{
+			name: "unexported recursive constraint",
+			src: `package rec
+
+type ExportedRec[T unexportedRec[T]] struct {
+	V T
+}
+type unexportedRec[U interface{ Do(ExportedRec[U]) }] interface {
+	Do(ExportedRec[U])
+}
+`,
+			consumer: `package use
+
+import "example.com/rec"
+
+type expRecImpl struct{}
+
+func (expRecImpl) Do(rec.ExportedRec[expRecImpl]) {}
+
+var _ rec.ExportedRec[expRecImpl]
+`,
+		},
+		{
+			name: "generic alias with f-bounded constraint",
+			src: `package rec
+
+type Comparable[T Comparable[T]] interface {
+	Compare(T) int
+}
+type Int int
+
+func (a Int) Compare(b Int) int { return int(a - b) }
+
+type AliasComp[T Comparable[T]] = struct{ X T }
+`,
+			consumer: `package use
+
+import "example.com/rec"
+
+var _ rec.AliasComp[rec.Int]
+`,
+		},
+		{
+			name:              "mutually recursive generic aliases",
+			skipGCExportCheck: true,
+			src: `package rec
+
+type AliasA[T NamedB[T]] = struct{ X T }
+type NamedB[U interface{ M(AliasA[U]) }] interface {
+	M(AliasA[U])
+}
+
+type AInterface[U interface{ N(ZAlias[U]) }] interface {
+	N(ZAlias[U])
+}
+type ZAlias[T AInterface[T]] = struct{ X T }
+
+type ExportedViaAlias[T unexportedAlias[T]] struct {
+	V T
+}
+type unexportedAlias[U interface{ Use(ExportedViaAlias[U]) }] = interface {
+	Use(ExportedViaAlias[U])
+}
+`,
+			consumer: `package use
+
+import "example.com/rec"
+
+type namedBImpl struct{}
+
+func (namedBImpl) M(rec.AliasA[namedBImpl]) {}
+
+var _ rec.AliasA[namedBImpl]
+var _ rec.NamedB[namedBImpl] = namedBImpl{}
+
+type aIfaceImpl struct{}
+
+func (aIfaceImpl) N(rec.ZAlias[aIfaceImpl]) {}
+
+var _ rec.ZAlias[aIfaceImpl]
+var _ rec.AInterface[aIfaceImpl] = aIfaceImpl{}
+
+type expAliasImpl struct{}
+
+func (expAliasImpl) Use(rec.ExportedViaAlias[expAliasImpl]) {}
+
+var _ rec.ExportedViaAlias[expAliasImpl]
+`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fset := token.NewFileSet()
+			file, err := parser.ParseFile(fset, "rec.go", tc.src, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			orig, err := (&types.Config{}).Check("example.com/rec", fset, []*ast.File{file}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			copied := compactPackage(orig)
+			if !copied.Complete() {
+				t.Fatal("the copy is not complete")
+			}
+
+			got := describePackage(t, fset, copied, orig)
+			if len(got) == 0 {
+				t.Fatal("the copy has no declarations")
+			}
+			if !tc.skipGCExportCheck {
+				var buf bytes.Buffer
+				if err := gcexportdata.Write(&buf, fset, orig); err != nil {
+					t.Fatal(err)
+				}
+				read, err := gcexportdata.Read(&buf, fset, make(map[string]*types.Package), orig.Path())
+				if err != nil {
+					t.Fatalf("gcexportdata.Read: %v", err)
+				}
+				want := describePackage(t, fset, read, orig)
+				if len(want) == 0 {
+					t.Fatal("the package has no declarations")
+				}
+				for _, line := range got {
+					if !slices.Contains(want, line) {
+						t.Errorf("only in the copy: %s", line)
+					}
+				}
+				for _, line := range want {
+					if !slices.Contains(got, line) {
+						t.Errorf("not in the copy: %s", line)
+					}
+				}
+			}
+
+			// Verify a downstream package type-checks identically against orig and copied.
+			useFile, err := parser.ParseFile(fset, "use.go", tc.consumer, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, target := range []struct {
+				label string
+				pkg   *types.Package
+			}{
+				{"orig", orig},
+				{"copied", copied},
+			} {
+				useConf := types.Config{Importer: mapImporter{"example.com/rec": target.pkg}}
+				if _, err := useConf.Check("example.com/use", fset, []*ast.File{useFile}, nil); err != nil {
+					t.Fatalf("consumer failed to type-check against %s package: %v", target.label, err)
+				}
+			}
+		})
+	}
+}

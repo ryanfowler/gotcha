@@ -94,7 +94,7 @@ func openDiskCache(o *options, s *suite.Suite, loadStart time.Time) *diskCache {
 		dir = o.cacheDir
 	case o.cache:
 		if env := os.Getenv("GOTCHA_CACHE"); env != "" &&
-			!strings.EqualFold(env, "off") && env != "0" &&
+			!strings.EqualFold(env, "off") && env != "0" && !strings.EqualFold(env, "false") &&
 			!strings.EqualFold(env, "on") && env != "1" && !strings.EqualFold(env, "true") {
 			dir = env
 		} else {
@@ -109,7 +109,7 @@ func openDiskCache(o *options, s *suite.Suite, loadStart time.Time) *diskCache {
 			return nil // explicit -cache=false overrides GOTCHA_CACHE
 		}
 		env := os.Getenv("GOTCHA_CACHE")
-		if env == "" || strings.EqualFold(env, "off") || env == "0" {
+		if env == "" || strings.EqualFold(env, "off") || env == "0" || strings.EqualFold(env, "false") {
 			return nil
 		}
 		if strings.EqualFold(env, "on") || env == "1" || strings.EqualFold(env, "true") {

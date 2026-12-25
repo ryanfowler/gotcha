@@ -30,7 +30,13 @@ func compactPackage(pkg *types.Package) *types.Package {
 		}
 	}
 
-	// These steps need complete types, so they come after all declarations.
+	// Constraints can refer to the generic type being declared (or mutually recursive
+	// generic types), so translate them after all declarations and their type parameters
+	// are attached. Translating a constraint may discover additional unexported types,
+	// appending to c.constraints, c.interfaces, and c.instances.
+	for i := 0; i < len(c.constraints); i++ {
+		c.constraints[i].constraint = c.typ(c.constraints[i].constraint)
+	}
 	for _, p := range c.constraints {
 		p.copy.SetConstraint(p.constraint)
 	}
@@ -66,6 +72,7 @@ type compactor struct {
 }
 
 // A copiedConstraint is the constraint for the copy of a type parameter.
+// Before resolution in compactPackage, constraint holds the original type.
 type copiedConstraint struct {
 	copy       *types.TypeParam
 	constraint types.Type
@@ -253,7 +260,7 @@ func (c *compactor) typeParam(t *types.TypeParam) types.Type {
 	obj := t.Obj()
 	param := types.NewTypeParam(types.NewTypeName(obj.Pos(), c.pkg(obj.Pkg()), obj.Name(), nil), nil)
 	c.types[t] = param // before the constraint, which can refer to it
-	c.constraints = append(c.constraints, copiedConstraint{param, c.typ(t.Constraint())})
+	c.constraints = append(c.constraints, copiedConstraint{param, t.Constraint()})
 	return param
 }
 
