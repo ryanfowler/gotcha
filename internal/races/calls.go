@@ -204,15 +204,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 				s.markLocalTruncatedAccess(c, call.Pos())
 				break
 			}
-			var splitOn []engine.Location
-			for _, l := range a.splitOn {
-				if l, ok := move(l); ok {
-					splitOn = append(splitOn, l)
-				} else {
-					a.split = true
-				}
-			}
-			a.splitOn = splitOn
+			translateSplitOn(&a, move)
 			movedGuards(&a, move)
 			applyBlockSplit(&a, callSplit)
 			dst = append(dst, a)
