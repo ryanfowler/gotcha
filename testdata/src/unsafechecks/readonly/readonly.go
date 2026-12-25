@@ -331,3 +331,25 @@ func binaryDecodeWrapper(src, dst []byte) {
 func BinaryDecodeViaWrapper(s string, src []byte) {
 	binaryDecodeWrapper(src, alias(s)) // want `passed to readonly\.binaryDecodeWrapper, which writes to it`
 }
+
+// Copying only Len/Cap from a StringHeader into a SliceHeader whose Data
+// points to a mutable slice does not share string memory.
+func SliceHeaderLenFromString(s string, buf []byte) {
+	var b []byte
+	sh := (*reflect.StringHeader)(unsafe.Pointer(&s))
+	bh := (*reflect.SliceHeader)(unsafe.Pointer(&b))
+	bh.Data = uintptr(unsafe.Pointer(&buf[0]))
+	bh.Len = sh.Len
+	bh.Cap = sh.Len
+	b[0] = 'x'
+}
+
+func SliceHeaderDataFromStringLen(s string) {
+	var b []byte
+	sh := (*reflect.StringHeader)(unsafe.Pointer(&s))
+	bh := (*reflect.SliceHeader)(unsafe.Pointer(&b))
+	bh.Data = uintptr(sh.Len)
+	bh.Len = 1
+	bh.Cap = 1
+	b[0] = 'x'
+}

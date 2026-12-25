@@ -338,7 +338,7 @@ func (a *pkgAnalysis) step(instr ssa.Instruction, st *state) {
 		}
 	case *ssa.BinOp:
 		if isInteger(x.Type()) {
-			t, ok := binOp(x, *st)
+			t, ok := binOp(x, *st, a.pass.TypesSizes)
 			st.set(x, t, ok)
 		}
 	case *ssa.UnOp:
@@ -378,7 +378,7 @@ func (a *pkgAnalysis) wide(t types.Type) bool {
 // low bits of an address: neither is an address. The rules look only at
 // the form of the operands, never at other analysis results. See
 // maxRounds for the reason.
-func binOp(b *ssa.BinOp, st state) (taint, bool) {
+func binOp(b *ssa.BinOp, st state, sizes types.Sizes) (taint, bool) {
 	left, leftOK := st[b.X]
 	right, rightOK := st[b.Y]
 	switch b.Op {
@@ -400,9 +400,9 @@ func binOp(b *ssa.BinOp, st state) (taint, bool) {
 		return left, leftOK
 	case token.AND:
 		switch {
-		case leftOK && isAlignMask(b.Y):
+		case leftOK && isAlignMask(b.Y, sizes):
 			return left, true
-		case rightOK && isAlignMask(b.X):
+		case rightOK && isAlignMask(b.X, sizes):
 			return right, true
 		}
 	}
@@ -435,17 +435,28 @@ func isOffset(v ssa.Value, depth int) bool {
 
 // isAlignMask reports whether v has the form of a mask that clears the
 // low bits of an address: a constant with the top bit set, ^x, or -x.
-func isAlignMask(v ssa.Value) bool {
+func isAlignMask(v ssa.Value, sizes types.Sizes) bool {
 	switch x := v.(type) {
 	case *ssa.Const:
 		if x.Value == nil || x.Value.Kind() != constant.Int {
 			return false
 		}
-		if n, ok := constant.Int64Val(x.Value); ok {
-			return n < 0 // e.g. -8 for a signed type
+		if n, ok := constant.Int64Val(x.Value); ok && n < 0 {
+			return true // e.g. -8 for a signed type
 		}
 		n, ok := constant.Uint64Val(x.Value)
-		return ok && n>>63 == 1 // e.g. ^uintptr(7)
+		if !ok {
+			return false
+		}
+		bits := uint(64)
+		if sizes != nil {
+			size := sizes.Sizeof(x.Type().Underlying())
+			if size <= 0 || size > 8 {
+				return false
+			}
+			bits = uint(size) * 8
+		}
+		return n>>(bits-1) == 1 // e.g. ^uintptr(7)
 	case *ssa.UnOp:
 		return x.Op == token.XOR || x.Op == token.SUB
 	}

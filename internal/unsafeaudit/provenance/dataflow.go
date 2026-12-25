@@ -315,8 +315,54 @@ func run(pass *analysis.Pass, factsOnly bool) (any, error) {
 	if pkgFlags != (facts.UnsafePkgFlags{}) {
 		pass.ExportPackageFact(&pkgFlags)
 	}
+	if !factsOnly {
+		a.preloadForeignSummaries()
+	}
 	a.frozen = true
+	a.pass = nil
 	return res, nil
+}
+
+// preloadForeignSummaries populates foreignSummaries for every external
+// function that Result.Summary or Result.Mutated may query after run returns,
+// so no method on Result calls pass.ImportObjectFact after the analyzer ends.
+func (a *pkgAnalysis) preloadForeignSummaries() {
+	var ops []*ssa.Value
+	for _, fn := range a.prog.Funcs {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				if call, ok := instr.(ssa.CallInstruction); ok {
+					common := call.Common()
+					if sc := common.StaticCallee(); sc != nil {
+						a.summary(sc)
+						if callee := a.prog.SoleCallee(call); callee != nil && callee != sc {
+							a.summary(callee)
+						}
+					} else if a.anyMutatesByteSlice {
+						hasByteSlice := common.IsInvoke() && isByteSlice(common.Value.Type())
+						if !hasByteSlice {
+							hasByteSlice = slices.ContainsFunc(common.Args, func(v ssa.Value) bool {
+								return isByteSlice(v.Type())
+							})
+						}
+						if hasByteSlice {
+							for _, callee := range a.prog.Callees(call) {
+								a.summary(callee)
+							}
+						}
+					}
+				}
+				ops = instr.Operands(ops[:0])
+				for _, op := range ops {
+					if op != nil {
+						if f, ok := (*op).(*ssa.Function); ok {
+							a.summary(f)
+						}
+					}
+				}
+			}
+		}
+	}
 }
 
 // pkgAnalysis holds the state of one pass.
@@ -847,7 +893,7 @@ func (a *pkgAnalysis) dataFromStringSeen(hdr ssa.Value, seen map[ssa.Value]bool)
 			}
 		}
 		field, ok := ref.(*ssa.FieldAddr)
-		if !ok {
+		if !ok || field.Field != 0 {
 			continue
 		}
 		for _, ref := range *field.Referrers() {
@@ -886,7 +932,7 @@ func (a *pkgAnalysis) isStringData(v ssa.Value) bool {
 	switch x := v.(type) {
 	case *ssa.UnOp:
 		field, ok := x.X.(*ssa.FieldAddr)
-		if x.Op != token.MUL || !ok {
+		if x.Op != token.MUL || !ok || field.Field != 0 {
 			return false
 		}
 		base := a.lookup(field.X)
@@ -1008,17 +1054,16 @@ func (a *pkgAnalysis) summary(fn *ssa.Function) *facts.UnsafeSummary {
 	if sum, ok := a.foreignSummaries[fn]; ok {
 		return sum
 	}
+	if a.frozen {
+		return emptyUnsafeSummary
+	}
 	if obj, ok := fn.Object().(*types.Func); ok {
 		if sum, ok := facts.ImportUnsafeSummary(a.pass, obj); ok {
-			if !a.frozen {
-				a.foreignSummaries[fn] = sum
-			}
+			a.foreignSummaries[fn] = sum
 			return sum
 		}
 	}
-	if !a.frozen {
-		a.foreignSummaries[fn] = emptyUnsafeSummary
-	}
+	a.foreignSummaries[fn] = emptyUnsafeSummary
 	return emptyUnsafeSummary
 }
 
@@ -1028,9 +1073,10 @@ func (a *pkgAnalysis) summary(fn *ssa.Function) *facts.UnsafeSummary {
 func (a *pkgAnalysis) summarizeKinds(fn *ssa.Function) {
 	sum := a.summaries[fn]
 	n := fn.Signature.Results().Len()
-	readOnly, foreign := make([]bool, n), make([]bool, n)
+	foreign := make([]bool, n)
+	sawForeign := make([]bool, n)
 	for i := range n {
-		readOnly[i], foreign[i] = true, true
+		foreign[i] = true
 	}
 	returns := 0
 	for _, b := range fn.Blocks {
@@ -1050,12 +1096,16 @@ func (a *pkgAnalysis) summarizeKinds(fn *ssa.Function) {
 			if c, isConst := res.(*ssa.Const); isConst && c.IsNil() {
 				continue // nil on an error path
 			}
-			foreign[i] = foreign[i] && kind == ProvForeign
+			if kind == ProvForeign {
+				sawForeign[i] = true
+			} else {
+				foreign[i] = false
+			}
 		}
 	}
 	for i := range n {
 		t := fn.Signature.Results().At(i).Type()
-		if returns > 0 && foreign[i] && (isPointer(t) || isUnsafePointer(t)) {
+		if returns > 0 && sawForeign[i] && foreign[i] && (isPointer(t) || isUnsafePointer(t)) {
 			a.addIndex(&sum.ForeignResults, i)
 			a.anyForeignResult = true
 		}

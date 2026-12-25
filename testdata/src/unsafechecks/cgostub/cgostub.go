@@ -114,6 +114,46 @@ func SendLocal(name string) {
 	_Cfunc_send(&r) // want `contains a Go pointer: Request.Payload`
 }
 
+func fillRequest(r *Request) {
+	r.Payload = string([]byte("hello"))
+}
+
+func fillUnsafe(p unsafe.Pointer) {}
+
+func SendFilledByHelper() {
+	var req Request
+	fillRequest(&req)
+	_Cfunc_process(unsafe.Pointer(&req)) // want `Go memory passed to C.process contains a Go pointer: Request.Payload \(string\)`
+}
+
+func SendFilledByClosure(name string) {
+	var req Request
+	func() { req.Payload = name }()
+	_Cfunc_process(unsafe.Pointer(&req)) // want `Go memory passed to C.process contains a Go pointer: Request.Payload \(string\)`
+}
+
+func SendFilledInsideClosure(name string) {
+	var req Request
+	func() {
+		req.Payload = name
+		_Cfunc_process(unsafe.Pointer(&req)) // want `Go memory passed to C.process contains a Go pointer: Request.Payload \(string\)`
+	}()
+}
+
+func SendFilledByUnsafeHelper() {
+	var req Request
+	fillUnsafe(unsafe.Pointer(&req))
+	_Cfunc_process(unsafe.Pointer(&req)) // want `Go memory passed to C.process contains a Go pointer: Request.Payload \(string\)`
+}
+
+func SendFilledByAlias(name string) {
+	var req Request
+	var holder *Request
+	holder = &req
+	holder.Payload = name
+	_Cfunc_process(unsafe.Pointer(&req)) // want `Go memory passed to C.process contains a Go pointer: Request.Payload \(string\)`
+}
+
 // ---- False-positive traps.
 
 // The variable holds no Go pointer at the call.
@@ -261,4 +301,10 @@ type noCopy struct {
 
 func ZeroArray(n *noCopy) {
 	_Cfunc_process(unsafe.Pointer(n))
+}
+
+func SendUnsetFilledAfter() {
+	var req Request
+	_Cfunc_process(unsafe.Pointer(&req))
+	fillRequest(&req)
 }

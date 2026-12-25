@@ -4,7 +4,9 @@ import (
 	"go/ast"
 	"go/types"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"golang.org/x/tools/go/analysis"
@@ -128,4 +130,254 @@ func F(s string) []byte { // want F:"returns-readonly"
 	}
 	defer cleanup()
 	analyzertest.Run(t, dir, provenance.FactsOnlyAnalyzer, "p")
+}
+
+func TestNilReturnNotForeign(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"nilonly/nilonly.go": `package nilonly
+
+import (
+	"errors"
+	"unsafe"
+)
+
+type Foo struct{ X int }
+
+var errUnimpl = errors.New("unimplemented")
+
+func Stub() *Foo { return nil }
+
+func Unimpl() (*Foo, error) { return nil, errUnimpl }
+
+func NilUnsafe() unsafe.Pointer { return nil }
+`,
+		"foreignok/foreignok.go": `package foreignok // want package:"pkg-foreign"
+
+import "unsafe"
+
+func _Cfunc_malloc(n uintptr) unsafe.Pointer { return nil }
+
+func AllocOrNil(n uintptr) unsafe.Pointer { // want AllocOrNil:"^returns-foreign$"
+	if n == 0 {
+		return nil
+	}
+	return _Cfunc_malloc(n)
+}
+
+func AllocTypedOrNil(n uintptr) (*int, error) { // want AllocTypedOrNil:"^returns-foreign$"
+	if n == 0 {
+		return nil, nil
+	}
+	return (*int)(_Cfunc_malloc(n)), nil
+}
+
+func MixedGoOrForeign(useC bool) unsafe.Pointer {
+	if useC {
+		return _Cfunc_malloc(8)
+	}
+	return unsafe.Pointer(new(int))
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analyzertest.Run(t, dir, provenance.Analyzer, "nilonly", "foreignok")
+	analyzertest.Run(t, dir, provenance.FactsOnlyAnalyzer, "nilonly", "foreignok")
+}
+
+func TestSliceHeaderLenNotReadOnly(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import (
+	"reflect"
+	"unsafe"
+)
+
+func CopyLenViaView(s string, buf []byte) []byte {
+	var b []byte
+	sh := (*reflect.StringHeader)(unsafe.Pointer(&s))
+	bh := (*reflect.SliceHeader)(unsafe.Pointer(&b))
+	bh.Data = uintptr(unsafe.Pointer(&buf[0]))
+	bh.Len = sh.Len
+	bh.Cap = sh.Len
+	return b
+}
+
+func CopyLenViaLiteral(s string, buf []byte) []byte {
+	sh := (*reflect.StringHeader)(unsafe.Pointer(&s))
+	bh := reflect.SliceHeader{
+		Data: uintptr(unsafe.Pointer(&buf[0])),
+		Len:  sh.Len,
+		Cap:  sh.Len,
+	}
+	return *(*[]byte)(unsafe.Pointer(&bh))
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analyzertest.Run(t, dir, provenance.Analyzer, "p")
+
+	checkNoReadOnly := &analysis.Analyzer{
+		Name:     "checknoreadonly",
+		Doc:      "verifies returned byte slices are not ProvReadOnlyBytes",
+		Requires: []*analysis.Analyzer{engine.Analyzer, provenance.Analyzer},
+		Run: func(pass *analysis.Pass) (any, error) {
+			res := pass.ResultOf[provenance.Analyzer].(*provenance.Result)
+			for _, fn := range pass.ResultOf[engine.Analyzer].(*engine.Program).SSA.SrcFuncs {
+				for _, b := range fn.Blocks {
+					for _, instr := range b.Instrs {
+						ret, ok := instr.(*ssa.Return)
+						if !ok || len(ret.Results) != 1 {
+							continue
+						}
+						if got := res.Of(ret.Results[0]).Kind; got == provenance.ProvReadOnlyBytes {
+							t.Errorf("%s: returned slice unexpectedly has ProvReadOnlyBytes", fn.Name())
+						}
+					}
+				}
+			}
+			return nil, nil
+		},
+	}
+	analyzertest.Run(t, dir, checkNoReadOnly, "p")
+}
+
+func TestNoImportObjectFactAfterRun(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"dep/dep.go": `package dep
+
+func Fill(b []byte) {
+	for i := range b {
+		b[i] = 1
+	}
+}
+
+func ReadOnly(b []byte) int {
+	return len(b)
+}
+
+func Unused(b []byte) {
+	b[0] = 2
+}
+`,
+		"use/use.go": `package use
+
+import (
+	"dep"
+	"unsafe"
+)
+
+func StaticCall(s string) {
+	b := unsafe.Slice(unsafe.StringData(s), len(s))
+	dep.Fill(b)
+	_ = dep.ReadOnly(b)
+}
+
+func DynamicCall(s string, cond bool) {
+	b := unsafe.Slice(unsafe.StringData(s), len(s))
+	f := dep.Fill
+	if !cond {
+		f = func(x []byte) { dep.Fill(x) }
+	}
+	f(b)
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	var unusedFn atomic.Pointer[ssa.Function]
+	wrappedProv := *provenance.Analyzer
+	origRun := provenance.Analyzer.Run
+	wrappedProv.Run = func(pass *analysis.Pass) (any, error) {
+		if pass.Pkg.Name() == "dep" {
+			for _, fn := range pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs {
+				if fn.Name() == "Unused" {
+					unusedFn.Store(fn)
+				}
+			}
+		}
+		var done atomic.Bool
+		origImport := pass.ImportObjectFact
+		pass.ImportObjectFact = func(obj types.Object, fact analysis.Fact) bool {
+			if done.Load() {
+				t.Errorf("ImportObjectFact(%v) called after provenance.Analyzer returned for %s", obj, pass.Pkg.Path())
+			}
+			return origImport(obj, fact)
+		}
+		res, err := origRun(pass)
+		done.Store(true)
+		return res, err
+	}
+
+	var sawStaticMut, sawDynamicMut, sawStaticSum, sawUnusedSum bool
+	consumer := &analysis.Analyzer{
+		Name:     "consumer",
+		Doc:      "queries Result.Summary and Result.Mutated after provenance.Analyzer finishes",
+		Requires: []*analysis.Analyzer{engine.Analyzer, &wrappedProv},
+		Run: func(pass *analysis.Pass) (any, error) {
+			if pass.Pkg.Name() != "use" {
+				return nil, nil
+			}
+			prog := pass.ResultOf[engine.Analyzer].(*engine.Program)
+			res := pass.ResultOf[&wrappedProv].(*provenance.Result)
+			for _, fn := range prog.Funcs {
+				for _, b := range fn.Blocks {
+					for _, instr := range b.Instrs {
+						call, ok := instr.(ssa.CallInstruction)
+						if !ok {
+							continue
+						}
+						mut := res.Mutated(call)
+						if fn.Name() == "StaticCall" {
+							if sc := call.Common().StaticCallee(); sc != nil && sc.Name() == "Fill" {
+								if len(mut) != 1 {
+									t.Errorf("StaticCall: Mutated(dep.Fill) = %v, want 1 arg", mut)
+								} else {
+									sawStaticMut = true
+								}
+								if sum := res.Summary(sc); !slices.Contains(sum.MutatesByteSliceParam, 0) {
+									t.Errorf("Summary(dep.Fill).MutatesByteSliceParam = %v, want [0]", sum.MutatesByteSliceParam)
+								} else {
+									sawStaticSum = true
+								}
+							}
+						}
+						if fn.Name() == "DynamicCall" && call.Common().StaticCallee() == nil {
+							if _, isBuiltin := call.Common().Value.(*ssa.Builtin); !isBuiltin {
+								if len(mut) != 1 {
+									t.Errorf("DynamicCall: Mutated(f) = %v, want 1 arg", mut)
+								} else {
+									sawDynamicMut = true
+								}
+							}
+						}
+					}
+				}
+			}
+			if unused := unusedFn.Load(); unused != nil {
+				sum := res.Summary(unused)
+				if sum == nil {
+					t.Errorf("Summary(dep.Unused) = nil, want non-nil empty summary")
+				} else {
+					sawUnusedSum = true
+				}
+			}
+			return nil, nil
+		},
+	}
+
+	analyzertest.Run(t, dir, consumer, "use")
+	if !sawStaticMut || !sawDynamicMut || !sawStaticSum || !sawUnusedSum {
+		t.Errorf("missing assertions: staticMut=%v dynamicMut=%v staticSum=%v unusedSum=%v",
+			sawStaticMut, sawDynamicMut, sawStaticSum, sawUnusedSum)
+	}
 }

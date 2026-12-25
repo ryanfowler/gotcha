@@ -54,6 +54,16 @@ func StoreInC() {
 	C.free(unsafe.Pointer(slot))
 }
 
+func fillRequest(r *Request) {
+	r.Payload = string([]byte("hello"))
+}
+
+func SendFilledByHelper() {
+	var req Request
+	fillRequest(&req)
+	C.process(unsafe.Pointer(&req)) // want `Go memory passed to C.process contains a Go pointer: Request.Payload \(string\)`
+}
+
 // ---- False-positive traps.
 
 func Flat() {
@@ -105,4 +115,11 @@ func FromC(p *C.small) *Request {
 func Malloc() *uint64 {
 	p := (*byte)(C.malloc(16))
 	return (*uint64)(unsafe.Pointer(p))
+}
+
+// Passing an unset local variable to two C calls must not false-positive.
+func UnsetTwice() {
+	var req Request
+	C.process(unsafe.Pointer(&req))
+	C.process(unsafe.Pointer(&req))
 }

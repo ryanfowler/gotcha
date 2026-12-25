@@ -82,13 +82,17 @@ type Provenance struct {
 func Join(a, b Provenance) Provenance {
 	switch {
 	case a.Kind == b.Kind:
-		if a.Kind == ProvDerivedUintptr && !a.SafepointHit.IsValid() && b.SafepointHit.IsValid() {
-			return b
+		out := a
+		if a.Kind == ProvDerivedUintptr && b.SafepointHit.IsValid() && (!a.SafepointHit.IsValid() || b.SafepointHit < a.SafepointHit) {
+			out.SafepointHit = b.SafepointHit
 		}
-		if a.OriginType != nil && b.OriginType != nil && !types.Identical(a.OriginType, b.OriginType) {
-			a.OriginType = nil
+		if b.OriginPos.IsValid() && (!a.OriginPos.IsValid() || b.OriginPos < a.OriginPos) {
+			out.OriginPos = b.OriginPos
 		}
-		return a
+		if a.OriginType == nil || b.OriginType == nil || !types.Identical(a.OriginType, b.OriginType) {
+			out.OriginType = nil
+		}
+		return out
 	case a.Kind == ProvReadOnlyBytes && b.Kind == ProvClean:
 		return a
 	case b.Kind == ProvReadOnlyBytes && a.Kind == ProvClean:
