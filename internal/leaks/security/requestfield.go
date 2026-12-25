@@ -97,8 +97,8 @@ func takesAnyText(addr *ssa.FieldAddr) bool {
 		return false
 	}
 	tag := reflect.StructTag(object.Tag(addr.Field))
-	if tag.Get("json") == "-" || tag.Get("form") == "-" || tag.Get("query") == "-" {
-		return false // other code sets the field
+	if isSetByOther(tag) {
+		return false
 	}
 	for _, key := range []string{"binding", "validate", "valid"} {
 		for option := range strings.SplitSeq(tag.Get(key), ",") {
@@ -108,6 +108,11 @@ func takesAnyText(addr *ssa.FieldAddr) bool {
 		}
 	}
 	return true
+}
+
+// isSetByOther reports whether the tag of a field shows that a request does not set the field.
+func isSetByOther(tag reflect.StructTag) bool {
+	return tag.Get("json") == "-" || tag.Get("form") == "-" || tag.Get("query") == "-"
 }
 
 // permitsAnyText reports whether option, from the tag for a validator, does not examine the characters of a text.

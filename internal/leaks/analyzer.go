@@ -229,6 +229,8 @@ var checks = []struct {
 	{report.RuleUncheckedToken, security.CheckUncheckedTokens},
 	{report.RuleServedEnvFile, security.CheckServedEnvFiles},
 	{report.RuleTokenWithoutEnd, security.CheckTokensWithoutEnd},
+	{report.RulePasswordInLog, security.CheckPasswordLogs},
+	{report.RuleTokenInLog, security.CheckTokenLogs},
 	{report.RuleOutsideTransaction, resource.CheckTransactions},
 	{report.RuleDeferInLoop, resource.CheckDeferInLoops},
 }
