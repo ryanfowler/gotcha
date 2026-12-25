@@ -15,11 +15,14 @@ import (
 )
 
 // Object names an object in the frame of a function: a parameter or a package
-// variable, and the fields that lead from there to the object.
+// variable, and the fields that lead from there to the object. The zero value names the
+// first parameter itself, so a function that can find no object must tell this in another way.
 type Object struct {
 	Param  int    `json:"p,omitempty"`
 	Global string `json:"g,omitempty"` // the package variable, or "" for a parameter
-	Path   string `json:"o,omitempty"`
+	// Path has the names of the fields, with dots between them. In package reach, the step
+	// "[*]" also leads to an element of a map or a slice.
+	Path string `json:"o,omitempty"`
 }
 
 // Place is an object as one function sees it.
@@ -28,19 +31,14 @@ type Place struct {
 	Object Object `json:"at"`
 }
 
-// Access is one read or write of an object.
+// Access is one read or write of an object. No lock of its function protects it from the
+// other accesses of a claim. The lock of a caller can do this: package reach finds it.
 type Access struct {
 	Place
 	Write bool `json:"w,omitempty"`
 	// Atomic is true for an atomic operation. The author of such a change expects
 	// that other goroutines use the data.
 	Atomic bool `json:"a,omitempty"`
-	// Locked is true if the function possibly holds a lock that the other accesses
-	// also hold. The lock of a caller does not count: package reach finds it.
-	Locked bool `json:"k,omitempty"`
-	// Guarded is true if other runs of the same function possibly cannot make the
-	// access at the same time.
-	Guarded bool `json:"b,omitempty"`
 	// Ordered is true if the function shows that a change possibly cannot come at
 	// the same time: it can wait before the access, for example.
 	Ordered bool `json:"r,omitempty"`

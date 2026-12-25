@@ -9,15 +9,15 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// Limits of the search. A structure with more objects, or with a longer path,
-// is recursive or too general to follow.
-const (
-	maxObjects = 64
-	maxDepth   = 8
-)
+// maxObjects limits the search. A structure with more objects is recursive or too general
+// to follow. See also maxDepth.
+const maxObjects = 64
 
 // Program is the union of the summaries of some packages.
 type Program struct {
+	// complete is false if packages of the program have no summary; see JoinPartial.
+	complete bool
+
 	entries []entry
 	calls   map[string][]call
 	ifaces  map[string][]string
@@ -111,9 +111,20 @@ func parallel(a, b loop) bool {
 
 const noParam = -1
 
-// Join returns the program that the summaries describe.
-func Join(summaries []*Summary) *Program {
+// Join returns the program that the summaries describe. The summaries must be those of all
+// its packages; see JoinPartial.
+func Join(summaries []*Summary) *Program { return newProgram(summaries, true) }
+
+// JoinPartial returns a program of which some packages have no summary, such as those that
+// do not compile. The code of these packages is not known: it can call each exported
+// function with a shared object, and it can make an object without a value in a field. The
+// program thus does not use the absence of such code to show that a defect is not possible.
+// What the known code shows is still evidence for a defect.
+func JoinPartial(summaries []*Summary) *Program { return newProgram(summaries, false) }
+
+func newProgram(summaries []*Summary, complete bool) *Program {
 	p := &Program{
+		complete:   complete,
 		calls:      make(map[string][]call),
 		ifaces:     make(map[string][]string),
 		having:     make(map[string][]map[string]method),
@@ -157,7 +168,9 @@ func Join(summaries []*Summary) *Program {
 			p.calls[c.Caller] = append(p.calls[c.Caller], c)
 		}
 		for _, d := range s.Data {
-			d.Uses = slices.DeleteFunc(slices.Clone(d.Uses), func(u use) bool { return made[ownerOf(u.Filled)] && !bare[ownerOf(u.Filled)] && !bare[u.Filled] })
+			if complete { // other packages can make an object without the value
+				d.Uses = slices.DeleteFunc(slices.Clone(d.Uses), func(u use) bool { return made[ownerOf(u.Filled)] && !bare[ownerOf(u.Filled)] && !bare[u.Filled] })
+			}
 			p.data = append(p.data, packageDatum{d, s.Package})
 		}
 		for name, methods := range s.Ifaces {
@@ -418,7 +431,7 @@ func (p *Program) findShared() {
 		if p.shared[fn] == nil {
 			p.shared[fn] = make(map[binding]origin)
 		}
-		if p.knows(fn, b) || len(p.shared[fn]) >= maxObjects || strings.Count(b.path, ".") >= maxDepth {
+		if p.knows(fn, b) || len(p.shared[fn]) >= maxObjects || tooLong(b.path) {
 			return
 		}
 		p.shared[fn][b] = from
@@ -475,13 +488,6 @@ func (p *Program) findShared() {
 			}
 		}
 	}
-}
-
-func join(a, b string) string {
-	if a == "" || b == "" {
-		return a + b
-	}
-	return a + "." + b
 }
 
 // Settle decides the claims of the findings. A finding for which the program does not

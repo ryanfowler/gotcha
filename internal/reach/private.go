@@ -25,15 +25,17 @@ type privateKey struct {
 //
 // fn must have at least one call, and only the calls that the summaries show
 // can run it: fn is not a value, an entry, or a method that the program
-// converts to an interface. The program must be complete: a package that the
-// summaries do not contain, such as one that does not compile, can call an
-// exported function. Calls in code that a summary skips, such as tests, only
-// make their callees hidden.
+// converts to an interface. The result is always false for a partial program: a
+// package without a summary can call an exported function. Calls in code that a
+// summary skips, such as tests, only make their callees hidden.
 //
 // As in the analysis of one package, a plain call does not give an object
 // away: the callee can keep the object, but code seldom does this before the
 // object is complete.
 func (p *Program) private(fn string, param int) bool {
+	if !p.complete {
+		return false
+	}
 	if p.privacy == nil {
 		p.privacy = p.newPrivacy()
 	}

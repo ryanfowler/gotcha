@@ -278,3 +278,105 @@ func TestRunContext(t *testing.T) {
 		t.Errorf("report = %v, broken = %v, err = %v", rep, broken, err)
 	}
 }
+
+// A package that does not compile can have the code that makes a defect possible. The run
+// must then not use the other packages to show that there is no defect.
+func TestRefutationNeedsAllPackages(t *testing.T) {
+	const other = `package other
+
+import "example.com/m/store"
+
+var shared = &store.Log{}
+
+func Start() { go shared.Inc(); shared.Configure(1) }
+
+func Empty() *store.Store { return &store.Store{} }
+`
+	// What the packages without errors show is evidence in each case.
+	const proven = report.RuleRequestRace + " (*Store).ServeHTTP " + report.ConfidenceProven
+	const outlier, lazy = report.RuleUnlockedOutlier + " (*Log).Configure:Log.n", report.RuleLazyInitRace + " (*Store).ServeHTTP"
+	cache := t.TempDir() // the cases share the results of the standard library
+	for _, tc := range []struct {
+		name, other string // other is the source of a package, or ""
+		broken      bool
+		refuted     bool // the findings outlier and lazy are not in the report
+	}{
+		{name: "all the packages", refuted: true},
+		{name: "a package with the defects", other: other},
+		{name: "a package with an error", other: other + "\nvar x int = shared\n", broken: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{
+				"store/store.go": `package store
+
+import (
+	"net/http"
+	"sync"
+)
+
+type Log struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (l *Log) Configure(n int) { l.n = n }
+
+func (l *Log) Inc()      { l.mu.Lock(); l.n++; l.mu.Unlock() }
+func (l *Log) Get() int  { l.mu.Lock(); defer l.mu.Unlock(); return l.n }
+func (l *Log) Get2() int { l.mu.Lock(); defer l.mu.Unlock(); return l.n + 1 }
+func (l *Log) Get3() int { l.mu.Lock(); defer l.mu.Unlock(); return l.n + 2 }
+
+type Store struct {
+	Env  *int
+	hits int
+}
+
+func New() *Store { return &Store{Env: new(int)} }
+
+func (s *Store) ServeHTTP(http.ResponseWriter, *http.Request) {
+	if s.Env == nil {
+		s.Env = new(int)
+	}
+	s.hits++
+}
+`,
+				"main.go": `package main
+
+import (
+	"net/http"
+
+	"example.com/m/store"
+)
+
+func main() {
+	l := &store.Log{}
+	l.Configure(1)
+	go l.Inc()
+	http.ListenAndServe("localhost:0", store.New())
+}
+`,
+			}
+			if tc.other != "" {
+				files["other/other.go"] = tc.other
+			}
+			testModule(t, files)
+			s := testSuite(t, report.RuleUnlockedOutlier, report.RuleLazyInitRace, report.RuleRequestRace)
+			for _, run := range []string{"first run", "run with the cache"} {
+				rep, broken, err := Run(s, []string{"./..."}, Options{Jobs: 4, CacheDir: cache})
+				if err != nil || (broken != nil) != tc.broken {
+					t.Fatalf("%s: err = %v, broken = %v", run, err, broken)
+				}
+				got := make(map[string]bool)
+				for _, f := range rep.Findings {
+					got[f.Rule+" "+f.Symbol] = true
+					got[f.Rule+" "+f.Symbol+" "+f.Confidence] = true
+				}
+				for name, want := range map[string]bool{proven: true, outlier: !tc.refuted, lazy: !tc.refuted} {
+					if got[name] != want {
+						t.Errorf("%s: found %q = %v, want %v: %v", run, name, got[name], want, got)
+					}
+				}
+			}
+		})
+	}
+}

@@ -119,7 +119,9 @@ func RunContext(ctx context.Context, s *suite.Suite, patterns []string, o Option
 		}
 	}
 
+	finish := s.Finish
 	if len(skipped) > 0 {
+		finish = s.FinishPartial
 		msgs := typeErrors
 		if text := loadErrors(l.all); text != "" {
 			msgs = append([]string{text}, msgs...)
@@ -129,7 +131,7 @@ func RunContext(ctx context.Context, s *suite.Suite, patterns []string, o Option
 			return nil, broken, nil
 		}
 	}
-	settled := s.Finish(findings, summaries)
+	settled := finish(findings, summaries)
 	unsupported := 0
 	if !o.Unsupported {
 		all := len(settled)
