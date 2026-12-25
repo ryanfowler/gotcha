@@ -3,10 +3,6 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -340,13 +336,7 @@ func H(w http.ResponseWriter, r *http.Request) {
 }
 `,
 		}
-		dir, cleanup, err := analysistest.WriteFiles(files)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer cleanup()
-		a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleFatalInHandler: true}})
-		analyzertest.Run(t, dir, a, "p")
+		runFiles(t, report.RuleFatalInHandler, files, "p")
 	})
 
 	t.Run("shutdown-without-wait", func(t *testing.T) {
@@ -378,12 +368,6 @@ func BadZerolog() {
 }
 `,
 		}
-		dir, cleanup, err := analysistest.WriteFiles(files)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer cleanup()
-		a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleShutdownWait: true}})
-		analyzertest.Run(t, dir, a, "p")
+		runFiles(t, report.RuleShutdownWait, files, "p")
 	})
 }

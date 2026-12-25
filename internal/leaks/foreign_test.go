@@ -3,17 +3,13 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // TestForeignResources checks the resources of packages outside the standard library.
 func TestForeignResources(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleResourceLeak, map[string]string{
 		"google.golang.org/grpc/grpc.go": `package grpc
 
 type ClientConnInterface interface{ Invoke(method string) error }
@@ -454,18 +450,13 @@ func GoodConn(db *pgxpool.Pool) (any, error) {
 	}
 	return tx.Conn(), nil
 }
-`})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleResourceLeak: true}}), "p")
+`}, "p")
 }
 
 // TestOpenReaders checks the calls that return an io.ReadCloser and an error.
 func TestOpenReaders(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleResourceLeak, map[string]string{
 		"example.com/store/store.go": `package store
 
 import "io"
@@ -575,12 +566,7 @@ func GoodKept(s store.Store, key string) (*request, error) {
 	return &request{body: r}, nil
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleResourceLeak: true}}), "example.com/p")
+	}, "example.com/p")
 }
 
 // TestSentinelError checks that an error that is equal to a sentinel error is not nil.

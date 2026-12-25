@@ -3,10 +3,6 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -55,12 +51,7 @@ func testCookies(t *testing.T, rule, program string) {
 	for name, text := range cookiePackages {
 		files[name] = text
 	}
-	dir, cleanup, err := analysistest.WriteFiles(files)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{rule: true}}), "p")
+	runFiles(t, rule, files, "p")
 }
 
 func TestNoneCookie(t *testing.T) {

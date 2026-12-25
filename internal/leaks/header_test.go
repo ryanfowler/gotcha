@@ -3,17 +3,13 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // TestHeaderAfterReply checks a handler that sets a header after it sent the response.
 func TestHeaderAfterReply(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleHeaderAfterReply, map[string]string{
 		"github.com/gin-gonic/gin/gin.go": `package gin
 
 import "net/http"
@@ -281,11 +277,5 @@ func GoodGinRedirect(c *gin.Context) {
 	c.SetCookie("a", "b", 1)
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleHeaderAfterReply: true}})
-	analyzertest.Run(t, dir, a, "p", "trailer")
+	}, "p", "trailer")
 }

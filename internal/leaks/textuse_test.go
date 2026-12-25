@@ -4,16 +4,12 @@ import (
 	"strings"
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 func TestTextUseInSQL(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleRequestInSQL, map[string]string{
 		"store/store.go": `package store
 
 import (
@@ -154,13 +150,7 @@ func Good(users store.Users, mixed store.Mixed, s *store.Store, r *http.Request)
 	s.List(10, direction)
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleRequestInSQL: true}})
-	analyzertest.Run(t, dir, a, "p")
+	}, "p")
 }
 
 func TestTextUseInPath(t *testing.T) {
@@ -287,10 +277,5 @@ func runTextUse(t *testing.T, rule, library, code string) {
 	t.Helper()
 	first, _, _ := strings.Cut(library, "\n")
 	name := strings.TrimPrefix(first, "package ")
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{name + "/" + name + ".go": library, "p/p.go": code})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{rule: true}}), "p")
+	runFiles(t, rule, map[string]string{name + "/" + name + ".go": library, "p/p.go": code}, "p")
 }

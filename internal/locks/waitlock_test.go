@@ -3,15 +3,11 @@ package locks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 func TestWaitWithLock(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleWaitWithLock, map[string]string{
 		"group/a.go": `package group
 
 import "sync"
@@ -259,12 +255,5 @@ func (s *S) GoodGroup() {
 	wg.Wait()
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	cfg := locks.DefaultConfig()
-	cfg.Rules = map[string]bool{report.RuleWaitWithLock: true}
-	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "group", "branch", "done", "local")
+	}, "group", "branch", "done", "local")
 }

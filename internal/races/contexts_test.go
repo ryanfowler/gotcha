@@ -5,8 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/races"
 )
@@ -25,11 +23,7 @@ func TestManyContexts(t *testing.T) {
 		}
 		src.WriteString("}\n")
 	}
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"p/p.go": src.String()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
+	dir := analyzertest.WriteFiles(t, map[string]string{"p/p.go": src.String()})
 	analyzertest.Run(discardErrors{t}, dir, races.NewAnalyzer(races.Config{}), "p")
 }
 

@@ -3,10 +3,6 @@ package races_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -17,7 +13,7 @@ import (
 // not order the calls of the program.
 func TestLibraryLimits(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleGoroutineRace, map[string]string{
 		"github.com/gorilla/websocket/conn.go": `package websocket
 
 type Conn struct {
@@ -380,11 +376,5 @@ func Locked(w http.ResponseWriter, r *http.Request) {
 	wg.Wait()
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "ws", "streams", "responses", "lockedresponse")
+	}, "ws", "streams", "responses", "lockedresponse")
 }

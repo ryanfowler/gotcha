@@ -3,15 +3,13 @@ package races_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 func TestAppendToPackageSlice(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"pkgappend/pkgappend.go": `package pkgappend
 
 import (
@@ -205,10 +203,6 @@ func InitDerived() {
 	})
 }
 `})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RulePackageAppend: true}})
 	analyzertest.Run(t, dir, a, "pkgappend")
 }

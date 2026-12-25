@@ -3,17 +3,13 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // TestCodeInReply checks handlers that send a one-time code or a reset token to the client.
 func TestCodeInReply(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleCodeInReply, map[string]string{
 		"github.com/gin-gonic/gin/gin.go": `package gin
 
 type H map[string]any
@@ -249,10 +245,5 @@ func SendOTPPtrCustomMarshalByValue(c *gin.Context) {
 	c.JSON(200, ptrCustomReply{Message: "sent", OTP: otp}) // want "the reply contains the new code OTP"
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleCodeInReply: true}}), "p")
+	}, "p")
 }

@@ -3,17 +3,13 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // TestNegativeAmount checks the subtractions of a number that a client can make negative.
 func TestNegativeAmount(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleNegativeAmount, map[string]string{
 		"gorm.io/gorm/gorm.go": `package gorm
 
 type DB struct{ Error error }
@@ -303,10 +299,5 @@ func GoodOther(amount float64) {
 	db.Save(&account)
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleNegativeAmount: true}}), "p")
+	}, "p")
 }

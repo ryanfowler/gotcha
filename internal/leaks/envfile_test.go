@@ -3,16 +3,12 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 func TestServedEnvFile(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleServedEnvFile, map[string]string{
 		"github.com/joho/godotenv/godotenv.go": `package godotenv
 
 func Load(files ...string) error { return nil }
@@ -266,11 +262,5 @@ func LocalTLS(e *gin.Engine) {
 	e.RunTLS("localhost:8443", "cert.pem", "key.pem")
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleServedEnvFile: true}})
-	analyzertest.Run(t, dir, a, "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z")
+	}, "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z")
 }

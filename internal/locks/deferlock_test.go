@@ -3,8 +3,6 @@ package locks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -12,7 +10,7 @@ import (
 
 // TestDeferredLock checks a deferred call of Lock that must be a call of Unlock.
 func TestDeferredLock(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"p/p.go": `package p
 
 import "sync"
@@ -83,9 +81,5 @@ func (s *S) GoodOther() {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	analyzertest.Run(t, dir, locks.NewAnalyzer(locks.Config{Rules: map[string]bool{report.RuleSelfDeadlock: true}}), "p")
 }

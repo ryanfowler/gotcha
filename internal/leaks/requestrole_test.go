@@ -3,16 +3,12 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 func TestRequestSetsRole(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleRequestSetsRole, map[string]string{
 		"github.com/gin-gonic/gin/gin.go": `package gin
 
 type Context struct{}
@@ -187,17 +183,12 @@ func RegisterAdmin(c *gin.Context) {
 	db.Create(&user)
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleRequestSetsRole: true}}), "p")
+	}, "p")
 }
 
 func TestRequestSetsRoleOfOwnAccount(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleRequestSetsRole, map[string]string{
 		"github.com/gin-gonic/gin/gin.go": `package gin
 
 type Context struct{}
@@ -459,10 +450,5 @@ func UpdateProfileReturnedCheck(c *gin.Context) {
 	db.Save(&user)
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleRequestSetsRole: true}}), "p")
+	}, "p")
 }

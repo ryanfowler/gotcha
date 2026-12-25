@@ -3,17 +3,13 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // TestDefaultTokenKey checks the constants that replace a missing setting for a key.
 func TestDefaultTokenKey(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleDefaultTokenKey, map[string]string{
 		"a/a.go": `package a
 
 import (
@@ -202,10 +198,5 @@ func Load() string {
 	return secret
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleDefaultTokenKey: true}}), "a", "gooda", "goodb", "goodc", "tags", "goodtags")
+	}, "a", "gooda", "goodb", "goodc", "tags", "goodtags")
 }

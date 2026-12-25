@@ -3,16 +3,12 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 func TestPasswordInReply(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RulePasswordInReply, map[string]string{
 		"gorm.io/gorm/gorm.go": `package gorm
 
 type DB struct{ Error error }
@@ -328,10 +324,5 @@ func GoodType(c *gin.Context, db *gorm.DB) {
 	c.JSON(200, server)
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RulePasswordInReply: true}}), "p")
+	}, "p")
 }

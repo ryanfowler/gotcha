@@ -3,17 +3,13 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // TestMissingStatus checks the status 404 for an error that a missing entry does not cause.
 func TestMissingStatus(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleImpossibleNotFound, map[string]string{
 		"github.com/gin-gonic/gin/gin.go": `package gin
 
 type Context struct{}
@@ -215,10 +211,5 @@ func GoodInsert(w http.ResponseWriter, r *http.Request) {
 	}
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleImpossibleNotFound: true}}), "p")
+	}, "p")
 }

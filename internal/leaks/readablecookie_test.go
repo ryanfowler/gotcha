@@ -3,17 +3,13 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // TestReadableLoginCookie checks the cookies for a login that a script can read.
 func TestReadableLoginCookie(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleReadableCookie, map[string]string{
 		"github.com/gin-gonic/gin/gin.go": `package gin
 
 type Context struct{}
@@ -97,10 +93,5 @@ func Read(r *http.Request) {
 	r.Cookie("session_flag")
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleReadableCookie: true}}), "p")
+	}, "p")
 }

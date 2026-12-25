@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/analysistest"
 	"golang.org/x/tools/go/analysis/checker"
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/ssa"
@@ -114,7 +113,7 @@ func TestRealPackages(t *testing.T) {
 }
 
 func TestFactsOnlyClosureReadOnly(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"p/p.go": `package p // want package:"pkg-readonly"
 
 import "unsafe"
@@ -125,10 +124,6 @@ func F(s string) []byte { // want F:"returns-readonly"
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	analyzertest.Run(t, dir, provenance.FactsOnlyAnalyzer, "p")
 }
 
@@ -136,7 +131,7 @@ func F(s string) []byte { // want F:"returns-readonly"
 // without an import of reflect. Only the type information shows the use, so
 // FactsOnlyAnalyzer needs engine.Syntax.
 func TestFactsOnlyWithoutImports(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"dep/dep.go": `package dep
 
 import "reflect"
@@ -152,15 +147,11 @@ func Addr(p *int) uintptr { // want Addr:"returns-uintptr"
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	analyzertest.Run(t, dir, provenance.FactsOnlyAnalyzer, "p")
 }
 
 func TestNilReturnNotForeign(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"nilonly/nilonly.go": `package nilonly
 
 import (
@@ -206,16 +197,12 @@ func MixedGoOrForeign(useC bool) unsafe.Pointer {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	analyzertest.Run(t, dir, provenance.Analyzer, "nilonly", "foreignok")
 	analyzertest.Run(t, dir, provenance.FactsOnlyAnalyzer, "nilonly", "foreignok")
 }
 
 func TestSliceHeaderLenNotReadOnly(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"p/p.go": `package p
 
 import (
@@ -244,10 +231,6 @@ func CopyLenViaLiteral(s string, buf []byte) []byte {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	analyzertest.Run(t, dir, provenance.Analyzer, "p")
 
 	checkNoReadOnly := &analysis.Analyzer{
@@ -276,7 +259,7 @@ func CopyLenViaLiteral(s string, buf []byte) []byte {
 }
 
 func TestNoImportObjectFactAfterRun(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"dep/dep.go": `package dep
 
 func Fill(b []byte) {
@@ -316,10 +299,6 @@ func DynamicCall(s string, cond bool) {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 
 	var unusedFn atomic.Pointer[ssa.Function]
 	wrappedProv := *provenance.Analyzer

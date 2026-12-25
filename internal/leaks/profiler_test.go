@@ -3,17 +3,13 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // TestPublicProfiler checks the servers that also have the profiler.
 func TestPublicProfiler(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RulePublicProfiler, map[string]string{
 		"a/a.go": `package a
 
 import (
@@ -150,10 +146,5 @@ func Run() error {
 	return http.ListenAndServe(":8080", nil)
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RulePublicProfiler: true}}), "a", "b", "c", "gooda", "goodb", "goodc", "goodd")
+	}, "a", "b", "c", "gooda", "goodb", "goodc", "goodd")
 }

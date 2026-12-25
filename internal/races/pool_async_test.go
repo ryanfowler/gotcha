@@ -3,10 +3,6 @@ package races_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -14,7 +10,7 @@ import (
 // early pool return, deferred return, retry, cloned payload, explicit
 // completion, and exclusive handoff.
 func TestPoolAsyncConsumers(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RulePoolUseAfterPut, map[string]string{
 		"poolasync/poolasync.go": `package poolasync
 
 import (
@@ -423,21 +419,14 @@ func BadPutOnUnrelatedFlag(ch chan<- []byte, failed bool) {
 	}
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-
-	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RulePoolUseAfterPut: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "poolasync")
+	}, "poolasync")
 }
 
 // TestPoolSelectEmptyCases checks that a non-blocking send with an empty send
 // case and an empty default still reports pool-use-after-put, while a Put
 // confined to another select case stays silent.
 func TestPoolSelectEmptyCases(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RulePoolUseAfterPut, map[string]string{
 		"poolselect/poolselect.go": `package poolselect
 
 import (
@@ -490,12 +479,5 @@ func SafeSelectPutOnlyInRecvCase(ch chan<- []byte, done <-chan struct{}) {
 	}
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-
-	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RulePoolUseAfterPut: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "poolselect")
+	}, "poolselect")
 }

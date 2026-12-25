@@ -27,6 +27,19 @@ type Result struct {
 	unit *unit
 }
 
+// WriteFiles writes the files of a GOPATH into a temporary directory and
+// returns its path. It fails t on an error and removes the directory when t
+// finishes.
+func WriteFiles(t testing.TB, files map[string]string) string {
+	t.Helper()
+	dir, cleanup, err := analysistest.WriteFiles(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	return dir
+}
+
 // Run applies an analyzer to the packages that the patterns name, and reports
 // each difference from the "// want" comments to t. The directory and the
 // comments have the format of analysistest.Run. The result has one element for
@@ -47,6 +60,9 @@ type Result struct {
 // Run also checks that each fact survives gob encoding, and that the encoding
 // is deterministic. A package that imports a fact gets the decoded copy.
 func Run(t analysistest.Testing, dir string, a *analysis.Analyzer, patterns ...string) []*Result {
+	if h, ok := t.(interface{ Helper() }); ok {
+		h.Helper()
+	}
 	if err := analysis.Validate([]*analysis.Analyzer{a}); err != nil {
 		t.Errorf("%v", err)
 		return nil

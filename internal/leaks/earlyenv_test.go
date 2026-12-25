@@ -5,8 +5,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -28,13 +26,7 @@ func ReadInConfig() error              { return nil }
 func AutomaticEnv()                    {}
 func GetString(key string) string      { return "" }
 `
-	dir, cleanup, err := analysistest.WriteFiles(files)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleEarlyEnv: true}})
-	analyzertest.Run(t, dir, a, pkgs...)
+	runFiles(t, report.RuleEarlyEnv, files, pkgs...)
 }
 
 // TestEarlyEnv checks the variables of a different package.
@@ -336,7 +328,7 @@ func g(x, y string) string {
 // the program.
 func TestEarlyEnvMain(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"github.com/joho/godotenv/godotenv.go": godotenvStub,
 		"github.com/joho/godotenv/go.mod":      "module github.com/joho/godotenv\n",
 		"app/main.go": `package main
@@ -379,10 +371,6 @@ func main() {
 	println(key, late, server.Addr, keys[0])
 }
 `})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	module := "module example.com\n\ngo 1.21\n\nrequire github.com/joho/godotenv v1.0.0\n\nreplace github.com/joho/godotenv => ./src/github.com/joho/godotenv\n"
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(module), 0o644); err != nil {
 		t.Fatal(err)

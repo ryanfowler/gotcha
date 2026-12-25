@@ -3,10 +3,6 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -62,7 +58,7 @@ func Good(text, sep string) {
 // TestSwappedPasswordHash checks the order of a hash and a password, which only the names of the variables show.
 func TestSwappedPasswordHash(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleSwappedArguments, map[string]string{
 		"golang.org/x/crypto/bcrypt/bcrypt.go": `package bcrypt
 
 func CompareHashAndPassword(hashedPassword, password []byte) error { return nil }
@@ -98,11 +94,5 @@ func Good(user User, login *User, password, hashedPassword, decryptedPassword, u
 	bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(hash)) // a digest of the password that the user gave
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleSwappedArguments: true}})
-	analyzertest.Run(t, dir, a, "p")
+	}, "p")
 }

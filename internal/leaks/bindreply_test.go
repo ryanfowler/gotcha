@@ -3,17 +3,13 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // TestReplyAfterBind checks the replies after a Bind method of gin failed and sent the status 400.
 func TestReplyAfterBind(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleReplyAfterBind, map[string]string{
 		"github.com/gin-gonic/gin/gin.go": `package gin
 
 type Context struct{}
@@ -101,11 +97,5 @@ func GoodUnknown(c *gin.Context, code int) {
 	}
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleReplyAfterBind: true}})
-	analyzertest.Run(t, dir, a, "p")
+	}, "p")
 }

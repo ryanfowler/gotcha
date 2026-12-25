@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/analysistest"
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
@@ -15,11 +14,7 @@ import (
 // newTestChecker returns a Checker for the package p with the source code src. src has no package clause.
 func newTestChecker(t *testing.T, src string) *Checker {
 	t.Helper()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"p/p.go": "package p\n" + src})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(cleanup)
+	dir := analyzertest.WriteFiles(t, map[string]string{"p/p.go": "package p\n" + src})
 	var c *Checker
 	analyzertest.Run(t, dir, &analysis.Analyzer{
 		Name:     "testchecker",

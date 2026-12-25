@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/analysistest"
 
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/facts"
@@ -98,7 +97,7 @@ func TestRuleFilter(t *testing.T) {
 
 	// A reassigned mutex pointer field must still be detected by findReassigned
 	// when only mixed-atomic-access is enabled.
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"p/p.go": `package p
 
 import (
@@ -126,15 +125,11 @@ func (s *S) Set() {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	analyzertest.Run(t, dir, diagOnly(onlyAtomics), "p")
 }
 
 func TestErrgroupHearing(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"golang.org/x/sync/errgroup/errgroup.go": `package errgroup
 
 import "context"
@@ -259,15 +254,11 @@ func ErrgroupWithoutContextRace(ctx context.Context, fail error) int {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	analyzertest.Run(t, dir, diagOnly(races.Analyzer), "p")
 }
 
 func TestSemaphoreHearing(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"golang.org/x/sync/semaphore/semaphore.go": `package semaphore
 
 import "context"
@@ -324,17 +315,13 @@ func SemaphoreAcquireCancelSyncNoRace() int {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	analyzertest.Run(t, dir, diagOnly(races.Analyzer), "p")
 }
 
 // TestCallbackResolutionCycles checks that self-referential slice literals and
 // cyclic struct callback fields terminate instead of overflowing the stack.
 func TestCallbackResolutionCycles(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"p/p.go": `package p
 
 func SwapSliceLiteral(a, b func()) {
@@ -363,10 +350,6 @@ func CyclicStructField() {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	analyzertest.Run(t, dir, diagOnly(races.Analyzer), "p")
 }
 
@@ -374,7 +357,7 @@ func CyclicStructField() {
 // RaceSummary and AtomicFields facts as full analysis, including relayed
 // goroutine release signals, reassigned mutex fields, and field ordering.
 func TestFactsOnlyParity(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"p/p.go": `package p
 
 import (
@@ -451,10 +434,6 @@ func (b *Box) Locked() {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 
 	extractFacts := func(cfg races.Config) (map[string][]byte, map[string][]byte) {
 		res := analyzertest.Run(discard{t}, dir, races.NewAnalyzer(cfg), "p")
@@ -518,7 +497,7 @@ func (discard) Errorf(string, ...any) {}
 
 func TestTestFatalRule(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runConfig(t, map[string]string{
 		"helper/helper.go": `package helper
 
 import (
@@ -562,17 +541,11 @@ func TestCrossPkgUnconditionalDieInWGGo(t *testing.T) {
 	wg.Wait()
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := races.NewAnalyzer(races.Config{IncludeTests: true})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	}, races.Config{IncludeTests: true}, "p")
 
 	// With test-fatal-in-goroutine disabled, a conditional call to an
 	// unconditional fatal helper must not falsely trigger test-use-after-end.
-	dir2, cleanup2, err := analysistest.WriteFiles(map[string]string{
+	runConfig(t, map[string]string{
 		"q/q_test.go": `package q
 
 import "testing"
@@ -594,20 +567,14 @@ func TestConditionalFatalHelperNoUseAfterEnd(t *testing.T) {
 	}
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup2()
-	onlyEnd := races.NewAnalyzer(races.Config{
+	}, races.Config{
 		IncludeTests: true,
 		Rules:        map[string]bool{report.RuleTestEnd: true},
-	})
-	analyzertest.Run(t, dir2, diagOnly(onlyEnd), "q")
+	}, "q")
 }
 
 func TestDoubleClose(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleDoubleClose, map[string]string{
 		"p/p.go": `package p
 
 import "os"
@@ -878,20 +845,12 @@ func LoopPhiChanSafe(n int) {
 	close(ch)
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	onlyDC := races.NewAnalyzer(races.Config{
-		Rules: map[string]bool{report.RuleDoubleClose: true},
-	})
-	analyzertest.Run(t, dir, diagOnly(onlyDC), "p")
+	}, "p")
 }
 
 func TestWGAddAfterGo(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runConfig(t, map[string]string{
 		"p/p.go": `package p
 
 import "sync"
@@ -1126,22 +1085,16 @@ func StarterNegativeAddSafe() {
 	wg.Wait()
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := races.NewAnalyzer(races.Config{
+	}, races.Config{
 		Rules: map[string]bool{
 			report.RuleWGAddInGoroutine: true,
 			report.RuleWGAddAfterGo:     true,
 		},
-	})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	}, "p")
 
 	// Verify each WaitGroup rule works independently when enabled alone.
 	t.Run("only_wg_add_after_go", func(t *testing.T) {
-		d, clean, err := analysistest.WriteFiles(map[string]string{
+		runFiles(t, report.RuleWGAddAfterGo, map[string]string{
 			"p/p.go": `package p
 
 import "sync"
@@ -1160,19 +1113,11 @@ func Both() {
 	wg2.Wait()
 }
 `,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer clean()
-		onlyAfter := races.NewAnalyzer(races.Config{
-			Rules: map[string]bool{report.RuleWGAddAfterGo: true},
-		})
-		analyzertest.Run(t, d, diagOnly(onlyAfter), "p")
+		}, "p")
 	})
 
 	t.Run("only_wg_add_in_goroutine", func(t *testing.T) {
-		d, clean, err := analysistest.WriteFiles(map[string]string{
+		runFiles(t, report.RuleWGAddInGoroutine, map[string]string{
 			"p/p.go": `package p
 
 import "sync"
@@ -1191,20 +1136,12 @@ func Both() {
 	wg2.Wait() // want ` + "`" + `wg2\.Add is called at .* in the goroutine` + "`" + `
 }
 `,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer clean()
-		onlyIn := races.NewAnalyzer(races.Config{
-			Rules: map[string]bool{report.RuleWGAddInGoroutine: true},
-		})
-		analyzertest.Run(t, d, diagOnly(onlyIn), "p")
+		}, "p")
 	})
 }
 
 func TestSendAfterCloseAndDeferBranchDoubleClose(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runConfig(t, map[string]string{
 		"p/p.go": `package p
 
 import (
@@ -1461,23 +1398,17 @@ func NilChanSendAfterCloseSafe() {
 	ch <- 1
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := races.NewAnalyzer(races.Config{
+	}, races.Config{
 		Rules: map[string]bool{
 			report.RuleDoubleClose:    true,
 			report.RuleSendAfterClose: true,
 		},
-	})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	}, "p")
 }
 
 func TestFieldWaitGroupRaces(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runConfig(t, map[string]string{
 		"p/p.go": `package p
 
 import "sync"
@@ -1817,23 +1748,17 @@ func (s *ConstraintSrv) Start() {
 	s.wg.Wait()
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := races.NewAnalyzer(races.Config{
+	}, races.Config{
 		Rules: map[string]bool{
 			report.RuleWGAddInGoroutine: true,
 			report.RuleWGAddAfterGo:     true,
 		},
-	})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	}, "p")
 }
 
 func TestTestFatalExpanded(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runConfig(t, map[string]string{
 		"p/p.go": `package p
 
 import (
@@ -1935,24 +1860,18 @@ func TestDirectGoLogNotFatalSafe(t *testing.T) {
 	go t.Log("ok for test-fatal-in-goroutine")
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := races.NewAnalyzer(races.Config{
+	}, races.Config{
 		IncludeTests: true,
 		Rules: map[string]bool{
 			report.RuleTestFatal: true,
 			report.RuleTestEnd:   true,
 		},
-	})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	}, "p")
 }
 
 func TestCSVXMLTabwriterRaces(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleGoroutineRace, map[string]string{
 		"p/p.go": `package p
 
 import (
@@ -2162,19 +2081,11 @@ func SHA3ConcurrentSumSafe() {
 	_ = h.Sum(nil)
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := races.NewAnalyzer(races.Config{
-		Rules: map[string]bool{report.RuleGoroutineRace: true},
-	})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	}, "p")
 }
 
 func TestPoolUseAfterPut(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RulePoolUseAfterPut, map[string]string{
 		"p/p.go": `package p
 
 import (
@@ -2623,19 +2534,11 @@ func SafeConditionalDeferClosure(fail bool) (*item, bool) {
 	return x, true
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := races.NewAnalyzer(races.Config{
-		Rules: map[string]bool{report.RulePoolUseAfterPut: true},
-	})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	}, "p")
 }
 
 func TestPoolWrappersAndCrossPackage(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RulePoolUseAfterPut, map[string]string{
 		"poolpkg/pool.go": `package poolpkg
 
 import (
@@ -2825,20 +2728,12 @@ func UseAfterGenericPut() int {
 	return m.ID // want ` + "`" + `after being put into sync\.Pool` + "`" + `
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := races.NewAnalyzer(races.Config{
-		Rules: map[string]bool{report.RulePoolUseAfterPut: true},
-	})
-	analyzertest.Run(t, dir, diagOnly(a), "poolpkg", "caller")
+	}, "poolpkg", "caller")
 }
 
 func TestHTTPHandlerRaces(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runConfig(t, map[string]string{
 		"p/p.go": `package p
 
 import (
@@ -3176,19 +3071,13 @@ func TestSingleRequestServer(t *testing.T) {
 	_ = got
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := races.NewAnalyzer(races.Config{
+	}, races.Config{
 		IncludeTests: true,
 		Rules: map[string]bool{
 			report.RuleGoroutineRace: true,
 			report.RuleCloseRace:     true,
 		},
-	})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	}, "p")
 }
 
 func TestLaunchGuards(t *testing.T) {
@@ -3201,7 +3090,7 @@ func TestAppendRace(t *testing.T) {
 
 func TestGoroutineLifetimesAndOrdering(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runConfig(t, map[string]string{
 		"p/p.go": `package p
 
 import (
@@ -3666,18 +3555,12 @@ func CloseOnlyCommaOkSafe(bad bool) int {
 	return sum
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := races.NewAnalyzer(races.Config{
+	}, races.Config{
 		Rules: map[string]bool{
 			report.RuleGoroutineRace: true,
 			report.RuleMixedAtomic:   true,
 		},
-	})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	}, "p")
 }
 
 func TestSelectiveRefinement(t *testing.T) {
@@ -3744,18 +3627,10 @@ func RacePastSpawnLimit() int {
 	return x // want `+"`"+`x is read here and written`+"`"+`
 }
 `, preStarters.String(), fields.String(), writes.String(), writes.String(), spawns.String())
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleGoroutineRace, map[string]string{
 		"dep/dep.go": depSrc,
 		"p/p.go":     src,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := races.NewAnalyzer(races.Config{
-		Rules: map[string]bool{report.RuleGoroutineRace: true},
-	})
-	analyzertest.Run(t, dir, diagOnly(a), "dep", "p")
+	}, "dep", "p")
 }
 
 func TestFactsOnlyParityTruncatedStarter(t *testing.T) {
@@ -3784,11 +3659,7 @@ func Start(b *Big, cancel func()) {
 	}()
 }
 `, fields.String(), writes.String())
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"p/p.go": src})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
+	dir := analyzertest.WriteFiles(t, map[string]string{"p/p.go": src})
 
 	run := func(factsOnly bool) map[string]*facts.RaceSummary {
 		a := races.NewAnalyzer(races.Config{
@@ -3814,7 +3685,7 @@ func Start(b *Big, cancel func()) {
 }
 
 func TestPoolAliasGetters(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"poolalias/p.go": `package poolalias
 
 import (
@@ -4126,10 +3997,6 @@ func SafeSeparateDeferClosureDetach() []byte {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 
 	a := races.NewAnalyzer(races.Config{
 		Rules: map[string]bool{report.RulePoolUseAfterPut: true},
@@ -4138,7 +4005,7 @@ func SafeSeparateDeferClosureDetach() []byte {
 }
 
 func TestChannelCloseClosuresAndHelpers(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"closehelper/p.go": `package closehelper
 
 import (
@@ -4362,10 +4229,6 @@ func SafeSendAfterRecoverHelper() {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 
 	a := races.NewAnalyzer(races.Config{
 		Rules: map[string]bool{
@@ -4377,7 +4240,7 @@ func SafeSendAfterRecoverHelper() {
 }
 
 func TestMixedAtomicInitStructWrite(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleMixedAtomic, map[string]string{
 		"atomicinit/atomicinit.go": `package atomicinit
 
 import "sync/atomic"
@@ -4605,20 +4468,11 @@ func UseShardHelperGo() {
 	s.init()
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-
-	a := races.NewAnalyzer(races.Config{
-		Rules: map[string]bool{report.RuleMixedAtomic: true},
-	})
-	analyzertest.Run(t, dir, diagOnly(a), "atomicinit")
+	}, "atomicinit")
 }
 
 func TestDeferredSendAfterClose(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleSendAfterClose, map[string]string{
 		"defersend/defersend.go": `package defersend
 
 import "os"
@@ -4772,20 +4626,11 @@ func SafeDeferSendAfterReassign(h *holder) {
 	close(h.ch)
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-
-	a := races.NewAnalyzer(races.Config{
-		Rules: map[string]bool{report.RuleSendAfterClose: true},
-	})
-	analyzertest.Run(t, dir, diagOnly(a), "defersend")
+	}, "defersend")
 }
 
 func TestMixedAtomicLoopWaitAndExternalCallback(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleMixedAtomic, map[string]string{
 		"ext/ext.go": `package ext
 
 type Hooks struct {
@@ -4958,14 +4803,5 @@ func (e *ExportedLock) Read() int64 {
 	return e.count
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-
-	a := races.NewAnalyzer(races.Config{
-		Rules: map[string]bool{report.RuleMixedAtomic: true},
-	})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	}, "p")
 }

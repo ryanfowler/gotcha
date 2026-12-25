@@ -3,16 +3,12 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 func TestConstantTokenKey(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleConstantTokenKey, map[string]string{
 		"github.com/golang-jwt/jwt/v5/jwt.go": `package jwt
 
 type Token struct{}
@@ -167,11 +163,5 @@ var helperStore = sessions.NewCookieStore([]byte("helper-test-key"))
 
 func newHelper(t *testing.T) *sessions.CookieStore { return helperStore }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleConstantTokenKey: true}})
-	analyzertest.Run(t, dir, a, "p")
+	}, "p")
 }

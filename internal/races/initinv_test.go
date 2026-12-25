@@ -3,15 +3,11 @@ package races_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 func TestInitInvariants(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleGoroutineRace, map[string]string{
 		// Reduced NATS regression: se.acc is always non-nil by constructor invariant,
 		// so the `if se.acc == nil` branch reading se.rtmr without lock is unreachable.
 		"nats_safe/nats.go": `package nats_safe
@@ -378,21 +374,5 @@ func (w *worker) tick() {
 	}
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-
-	a := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
-	analyzertest.Run(t, dir, diagOnly(a),
-		"nats_safe",
-		"nats_nil_ctor",
-		"nats_reset",
-		"nats_pkginit",
-		"nats_twin",
-		"nats_generic",
-		"nats_pub_before_init",
-		"bool_safe",
-	)
+	}, "nats_safe", "nats_nil_ctor", "nats_reset", "nats_pkginit", "nats_twin", "nats_generic", "nats_pub_before_init", "bool_safe")
 }

@@ -3,17 +3,13 @@ package races_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // TestMixedAtomicRange has a range loop that copies structs. The load of an element
 // has no position of its own.
 func TestMixedAtomicRange(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleMixedAtomic, map[string]string{
 		"p/a.go": `package p
 
 import "sync/atomic"
@@ -33,17 +29,11 @@ func (h *Histogram) Sum() (n int64) {
 	return n
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	cfg := races.Config{Rules: map[string]bool{report.RuleMixedAtomic: true}}
-	analyzertest.Run(t, dir, diagOnly(races.NewAnalyzer(cfg)), "p")
+	}, "p")
 }
 
 func TestMixedAtomicGlobalsAndInit(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleMixedAtomic, map[string]string{
 		"p/main.go": `package main
 
 import "sync/atomic"
@@ -83,11 +73,5 @@ func main() {
 	setState(1)
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	cfg := races.Config{Rules: map[string]bool{report.RuleMixedAtomic: true}}
-	analyzertest.Run(t, dir, diagOnly(races.NewAnalyzer(cfg)), "p")
+	}, "p")
 }

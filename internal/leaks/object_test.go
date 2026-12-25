@@ -3,8 +3,6 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -13,7 +11,7 @@ import (
 // TestObjectStores tests the objects of S3 and MinIO.
 func TestObjectStores(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"github.com/aws/aws-sdk-go-v2/service/s3/s3.go": `package s3
 
 import (
@@ -169,10 +167,6 @@ func StatFirst(ctx context.Context, c *minio.Client) (int64, io.ReadCloser, erro
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{
 		report.RuleResourceLeak: true,
 		report.RuleHTTPBodyLeak: true,

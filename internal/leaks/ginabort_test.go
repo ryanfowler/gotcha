@@ -3,17 +3,13 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // TestMiddlewareWithoutAbort checks a middleware of gin that answers a request, but does not stop the next handlers.
 func TestMiddlewareWithoutAbort(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleMiddlewareWithoutAbort, map[string]string{
 		"github.com/gin-gonic/gin/gin.go": `package gin
 
 import "net/http"
@@ -238,11 +234,5 @@ func GoodHandler(c *gin.Context) {
 	c.JSON(401, "no")
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleMiddlewareWithoutAbort: true}})
-	analyzertest.Run(t, dir, a, "p")
+	}, "p")
 }

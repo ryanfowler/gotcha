@@ -3,8 +3,6 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -509,7 +507,7 @@ func GoodRequests(conn net.Conn) {
 
 func TestImpossibleNotFound(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleImpossibleNotFound, map[string]string{
 		"gorm.io/gorm/gorm.go": `package gorm
 
 import "errors"
@@ -695,13 +693,7 @@ func GoodBoth(db *sql.DB, one bool, name *string) bool {
 	return true
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleImpossibleNotFound: true}})
-	analyzertest.Run(t, dir, a, "p")
+	}, "p")
 }
 
 func TestSQLCount(t *testing.T) {
@@ -1239,7 +1231,7 @@ func Good(w http.ResponseWriter, r *http.Request, role string) bool {
 
 func TestWrongLetterCaseOfMetadata(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleWrongLetterCase, map[string]string{
 		"google.golang.org/grpc/metadata/metadata.go": `package metadata
 
 import "context"
@@ -1277,13 +1269,7 @@ func Good(ctx context.Context) []string {
 	return md["authorization"]
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleWrongLetterCase: true}})
-	analyzertest.Run(t, dir, a, "p")
+	}, "p")
 }
 
 func TestUntrimmedLine(t *testing.T) {
@@ -1456,7 +1442,7 @@ type Embedded struct{}
 
 func TestErrorAsJSON(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleErrorAsJSON, map[string]string{
 		"github.com/gin-gonic/gin/gin.go": `package gin
 
 type H map[string]any
@@ -1543,13 +1529,7 @@ func Good() {
 	}
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleErrorAsJSON: true}})
-	analyzertest.Run(t, dir, a, "p", "q")
+	}, "p", "q")
 }
 
 func TestMixedTimeUnits(t *testing.T) {
@@ -1586,7 +1566,7 @@ func Good(start, now time.Time, ttl time.Duration, n int64) {
 
 func TestNoContentBody(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleNoContentBody, map[string]string{
 		"github.com/gin-gonic/gin/gin.go": `package gin
 
 type H map[string]any
@@ -1650,13 +1630,7 @@ func GoodNothing(w http.ResponseWriter) {
 	fmt.Fprint(w, "")
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleNoContentBody: true}})
-	analyzertest.Run(t, dir, a, "p")
+	}, "p")
 }
 
 func TestWrongAddress(t *testing.T) {
@@ -1903,7 +1877,7 @@ func Good(rows *sql.Rows, values []any, value any, l list) {
 
 func TestTargetsOfPackages(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"gorm.io/gorm/gorm.go": `package gorm
 
 type DB struct{}
@@ -2010,10 +1984,6 @@ func Good(db *gorm.DB, v *viper.Viper, c *gin.Context, data []byte) {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleTargetWithoutPointer: true, report.RuleEmptyJSON: true}})
 	analyzertest.Run(t, dir, a, "p")
 }

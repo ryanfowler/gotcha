@@ -3,15 +3,13 @@ package locks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 func TestProtectedReferenceEscape(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"store/store.go": `package store
 
 import (
@@ -240,10 +238,6 @@ func (o *Owner) SafeReadChildUnderOwnerLock(sa *Child) int {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 
 	cfgMap := locks.DefaultConfig()
 	cfgMap.Rules = map[string]bool{report.RuleMapAfterUnlock: true}

@@ -58,7 +58,7 @@ func (r *recorder) Errorf(format string, args ...any) {
 
 func run(t *testing.T, a *analysis.Analyzer, p string) []string {
 	t.Helper()
-	dir := writeFiles(t, map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"p/p.go":     p,
 		"dep/dep.go": "package dep\n\nfunc IsBad() {}\n",
 	})
@@ -66,22 +66,6 @@ func run(t *testing.T, a *analysis.Analyzer, p string) []string {
 	analyzertest.Run(r, dir, a, "p")
 	slices.Sort(r.errs)
 	return r.errs
-}
-
-// writeFiles writes the files of a GOPATH, and returns its directory.
-func writeFiles(t *testing.T, files map[string]string) string {
-	t.Helper()
-	dir := t.TempDir()
-	for name, src := range files {
-		file := filepath.Join(dir, "src", name)
-		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, []byte(src), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return dir
 }
 
 func TestRun(t *testing.T) {
@@ -610,7 +594,7 @@ func TestRunWithSuggestedFixes(t *testing.T) {
 			want: []string{"p/p.go:3: unexpected diagnostic: name"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := writeFiles(t, tc.files)
+			dir := analyzertest.WriteFiles(t, tc.files)
 			r := new(recorder)
 			results := analyzertest.RunWithSuggestedFixes(r, dir, renames, "p")
 			if len(results) == 0 {

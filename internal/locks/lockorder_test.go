@@ -4,10 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -15,7 +11,7 @@ import (
 // precision refinements: concurrent same-instance vs distinct instances,
 // sequential main(), and outer-lock serialization across callers.
 func TestLockOrderConcurrencyAndInstances(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleLockOrder, map[string]string{
 		// Positive: concurrent goroutines acquire a->b and b->a on the SAME instance.
 		"same_inst/main.go": `package main
 
@@ -282,24 +278,7 @@ func (f *Fake) record(name string) {
 	f.calls = append(f.calls, name)
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-
-	cfg := locks.DefaultConfig()
-	cfg.Rules = map[string]bool{report.RuleLockOrder: true}
-	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg),
-		"same_inst",
-		"distinct_inst",
-		"seq_main",
-		"shared_ptr_mu",
-		"closure_capture",
-		"partial_gate",
-		"outer_gate",
-		"generated",
-	)
+	}, "same_inst", "distinct_inst", "seq_main", "shared_ptr_mu", "closure_capture", "partial_gate", "outer_gate", "generated")
 }
 
 // TestLockOrderCalls checks second locks that a called function takes. Each case
@@ -400,20 +379,13 @@ func (t *Store) Flush() {
 	add("wrapped", true, "Server.mu", "Server.mu.Mutex", "Store.mu", "Store.mu.Mutex", "sync.RWMutex", "lock",
 		"type Store struct", "type lock struct{ sync.Mutex }\n\ntype Store struct")
 
-	dir, cleanup, err := analysistest.WriteFiles(files)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	cfg := locks.DefaultConfig()
-	cfg.Rules = map[string]bool{report.RuleLockOrder: true}
-	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), names...)
+	runFiles(t, report.RuleLockOrder, files, names...)
 }
 
 // TestLockOrderRecursion checks two functions that call each other. Only one of
 // their callers holds the lock h, so h does not separate the two orders.
 func TestLockOrderRecursion(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"recursion/a.go": `package recursion
+	runFiles(t, report.RuleLockOrder, map[string]string{"recursion/a.go": `package recursion
 
 import "sync"
 
@@ -439,20 +411,13 @@ func (s *S) F() {
 	s.mu.Unlock()
 	s.m2.Unlock()
 }
-`})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	cfg := locks.DefaultConfig()
-	cfg.Rules = map[string]bool{report.RuleLockOrder: true}
-	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "recursion")
+`}, "recursion")
 }
 
 // Bug 7: Generic struct methods calling generic helpers must resolve callers
 // through StaticCallee().Origin() so interprocedural lock-order inversions are found.
 func TestLockOrderGenericMethods(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleLockOrder, map[string]string{
 		"gen/gen.go": `package gen
 
 import "sync"
@@ -491,21 +456,13 @@ func Use() {
 	go b.BA()
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-
-	cfg := locks.DefaultConfig()
-	cfg.Rules = map[string]bool{report.RuleLockOrder: true}
-	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "gen")
+	}, "gen")
 }
 
 // Bug 8: A method named main on a struct in package main must not be treated
 // as the single-execution func main() entry point.
 func TestLockOrderMainMethodNotMainFunc(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleLockOrder, map[string]string{
 		"mainmethod/main.go": `package main
 
 import "sync"
@@ -544,13 +501,5 @@ func main() {
 	run(s.main)
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-
-	cfg := locks.DefaultConfig()
-	cfg.Rules = map[string]bool{report.RuleLockOrder: true}
-	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "mainmethod")
+	}, "mainmethod")
 }

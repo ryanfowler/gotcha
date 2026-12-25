@@ -3,16 +3,12 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 func TestUncheckedToken(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleUncheckedToken, map[string]string{
 		"github.com/golang-jwt/jwt/v5/jwt.go": `package jwt
 
 type Claims interface{ GetSubject() (string, error) }
@@ -194,11 +190,5 @@ func CheckTokenTime(text string) {
 	println(first.Claims, second.Claims, third.Claims, fourth.Claims, fifth.Claims)
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleUncheckedToken: true}})
-	analyzertest.Run(t, dir, a, "p")
+	}, "p")
 }

@@ -3,10 +3,6 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -195,7 +191,7 @@ func keep(*error) {}
 // TestDeferredMultiError checks an error to which the deferred function adds an error.
 func TestDeferredMultiError(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleDeferredError, map[string]string{
 		"github.com/hashicorp/go-multierror/append.go": `package multierror
 
 type Error struct{ Errors []error }
@@ -236,10 +232,5 @@ func Bad(f *os.File) error {
 	return nil
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleDeferredError: true}}), "p")
+	}, "p")
 }

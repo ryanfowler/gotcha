@@ -3,10 +3,6 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -14,7 +10,7 @@ import (
 // The body of such a method shows if the method keeps or releases its receiver.
 func TestResourceMethods(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleResourceLeak, map[string]string{
 		"github.com/jackc/pgx/v5/pgxpool/pool.go": `package pgxpool
 
 import "sync"
@@ -269,10 +265,5 @@ func GoodFinishIf(p *Pool) error {
 	return nil
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleResourceLeak: true}}), "github.com/jackc/pgx/v5/pgxpool")
+	}, "github.com/jackc/pgx/v5/pgxpool")
 }

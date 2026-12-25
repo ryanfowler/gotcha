@@ -3,10 +3,6 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -14,7 +10,7 @@ import (
 // gives nil with its error.
 func TestEarlyUseOfResult(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleEarlyUse, map[string]string{
 		"conf/conf.go": `package conf
 
 import (
@@ -206,11 +202,5 @@ func GoodIgnored() {
 	log.Print(c.Name)
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleEarlyUse: true}})
-	analyzertest.Run(t, dir, a, "p")
+	}, "p")
 }

@@ -3,15 +3,11 @@ package locks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 func TestLostMapEntry(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"p/p.go": `package p
+	runFiles(t, report.RuleLostMapEntry, map[string]string{"p/p.go": `package p
 
 import (
 	"crypto/rand"
@@ -609,14 +605,7 @@ func (c *store) Half() *entry {
 	e.n++
 	return e
 }
-`})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	cfg := locks.DefaultConfig()
-	cfg.Rules = map[string]bool{report.RuleLostMapEntry: true}
-	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+`}, "p")
 }
 
 // TestLostMapEntryVersions examines packages that make random names, with any major version.
@@ -630,7 +619,7 @@ func (UUID) String() string { return "" }
 func NewV4() (UUID, error)          { return UUID{}, nil }
 func FromString(string) (UUID, error) { return UUID{}, nil }
 `
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleLostMapEntry, map[string]string{
 		"github.com/gofrs/uuid/uuid.go":    uuid,
 		"github.com/gofrs/uuid/v5/uuid.go": uuid,
 		"p/p.go": `package p
@@ -693,12 +682,5 @@ func (s *store) Parsed5(text string) {
 	}
 	e.n++
 }
-`})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	cfg := locks.DefaultConfig()
-	cfg.Rules = map[string]bool{report.RuleLostMapEntry: true}
-	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+`}, "p")
 }

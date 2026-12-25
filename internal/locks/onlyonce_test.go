@@ -3,8 +3,6 @@ package locks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -13,7 +11,7 @@ import (
 // TestPointerAndStart has a lock that protects only a pointer, and a field that has
 // its final value before the goroutine that reads it starts.
 func TestPointerAndStart(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"pointer/a.go": `package pointer
 
 import "sync"
@@ -140,10 +138,6 @@ func (d *Bad) once() bool {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleWriteUnderRLock: true, report.RuleUnlockedFieldAccess: true}
 	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "pointer", "start")
@@ -152,7 +146,7 @@ func (d *Bad) once() bool {
 // TestMethodChangesCopy has methods with a value receiver that change their copy
 // through a method with a pointer receiver.
 func TestMethodChangesCopy(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleWriteUnderRLock, map[string]string{
 		"style/a.go": `package style
 
 type Style struct {
@@ -226,19 +220,12 @@ func (v *Bad) ViewOne() string {
 	return v.style.RenderOne() // want "written while holding only a read lock"
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	cfg := locks.DefaultConfig()
-	cfg.Rules = map[string]bool{report.RuleWriteUnderRLock: true}
-	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "view")
+	}, "view")
 }
 
 // TestConnection has a lock for the writes to a connection. Its reads need none.
 func TestConnection(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleUnlockedOutlier, map[string]string{
 		"ws/a.go": `package ws
 
 import "time"
@@ -271,20 +258,13 @@ func (p *Peer) Flush()         { p.mu.Lock(); defer p.mu.Unlock(); p.conn.WriteM
 func (p *Peer) Read() int      { return p.conn.NextReader() }
 func (p *Peer) End()           { p.conn.WriteMessage(nil) } // want "is written without holding"
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	cfg := locks.DefaultConfig()
-	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
-	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "peer")
+	}, "peer")
 }
 
 // TestOtherObject has a struct that uses the lock of an object that it points to. The
 // lock protects the other object.
 func TestOtherObject(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"list/a.go": `package list
 
 import "sync"
@@ -458,10 +438,6 @@ func (c *cache) Check() bool {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	cfg := locks.DefaultConfig()
 	cfg.Rules = map[string]bool{report.RuleWriteUnderRLock: true, report.RuleUnlockedFieldAccess: true}
 	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "list", "upgrade")
@@ -469,7 +445,7 @@ func (c *cache) Check() bool {
 
 // TestOnlyReceives checks a connection with a lock for the goroutines that send.
 func TestOnlyReceives(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	runFiles(t, report.RuleUnlockedOutlier, map[string]string{
 		"wire/wire.go": `package wire
 
 type Conn struct {
@@ -575,20 +551,13 @@ func startSender() *sender {
 
 var _, _, _ = start, startBoth, startSender
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	cfg := locks.DefaultConfig()
-	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
-	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+	}, "p")
 }
 
 // TestEmbeddedState has methods of an embedded struct that read only fields that do not
 // change.
 func TestEmbeddedState(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"p/p.go": `package p
+	runFiles(t, report.RuleUnlockedOutlier, map[string]string{"p/p.go": `package p
 
 import "sync"
 
@@ -677,12 +646,5 @@ func start(out port) *handler {
 }
 
 var _ = start
-`})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	cfg := locks.DefaultConfig()
-	cfg.Rules = map[string]bool{report.RuleUnlockedOutlier: true}
-	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+`}, "p")
 }

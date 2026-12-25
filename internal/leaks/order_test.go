@@ -5,8 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/leaks"
 )
@@ -96,11 +94,7 @@ func ping(host string) {
 		rules map[string]bool
 		want  map[int]string
 	}{{nil, firsts}, {withoutFirst, seconds}} {
-		dir, cleanup, err := analysistest.WriteFiles(map[string]string{"p/p.go": src})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer cleanup()
+		dir := analyzertest.WriteFiles(t, map[string]string{"p/p.go": src})
 		// The findings come from the result, so the diagnostics need no "want" comments.
 		results := analyzertest.Run(ignoreErrors{}, dir, leaks.NewAnalyzer(leaks.Config{Rules: run.rules}), "p")
 		if len(results) != 1 {

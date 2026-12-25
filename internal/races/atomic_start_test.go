@@ -3,8 +3,6 @@ package races_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -13,7 +11,7 @@ import (
 // TestMixedAtomicStart checks a plain write before the only calls that use the field with
 // the functions of sync/atomic.
 func TestMixedAtomicStart(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"p/p.go": `package p
+	dir := analyzertest.WriteFiles(t, map[string]string{"p/p.go": `package p
 
 import "sync/atomic"
 
@@ -50,9 +48,5 @@ func (p *parser) Size() {
 
 func (p *parser) grow() uint64 { return atomic.AddUint64(&p.size, 1) }
 `})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	analyzertest.Run(t, dir, races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleMixedAtomic: true}}), "p")
 }

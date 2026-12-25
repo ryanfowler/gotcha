@@ -3,8 +3,6 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -14,7 +12,7 @@ import (
 // gave no error.
 func TestRequiresError(t *testing.T) {
 	t.Parallel()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"github.com/stretchr/testify/require/require.go": `package require
 
 type TestingT interface{ FailNow() }
@@ -94,10 +92,6 @@ func Other(t require.TestingT, name string, other error) {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{
 		report.RuleResourceLeak: true,
 		report.RuleHTTPBodyLeak: true,

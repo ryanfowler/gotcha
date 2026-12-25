@@ -3,28 +3,28 @@ package races_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-func runFiles(t *testing.T, files map[string]string, cfg races.Config, pkgs ...string) {
+func runConfig(t *testing.T, files map[string]string, cfg races.Config, pkgs ...string) {
 	t.Helper()
-	dir, cleanup, err := analysistest.WriteFiles(files)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(cleanup)
+	dir := analyzertest.WriteFiles(t, files)
 	analyzertest.Run(t, dir, diagOnly(races.NewAnalyzer(cfg)), pkgs...)
+}
+
+// runFiles runs one rule with diagOnly on the given files and packages.
+func runFiles(t *testing.T, rule string, files map[string]string, pkgs ...string) {
+	t.Helper()
+	runConfig(t, files, races.Config{Rules: map[string]bool{rule: true}}, pkgs...)
 }
 
 // TestForeignAtomicFields checks fields of other packages: a field of a package
 // that the caller does not import, a field in a struct that another package
 // contains, and a field of a struct without a name.
 func TestForeignAtomicFields(t *testing.T) {
-	runFiles(t, map[string]string{
+	runConfig(t, map[string]string{
 		"base/base.go": `package base
 
 import "sync/atomic"
@@ -84,7 +84,7 @@ func Safe(h *mid.Holder) int64 { return atomic.LoadInt64(&h.C.N) }
 // TestPeerStartedByNextIteration checks two goroutines for which only one order
 // is a race: the reader of one iteration and the writer of the next one.
 func TestPeerStartedByNextIteration(t *testing.T) {
-	runFiles(t, map[string]string{"peer/peer.go": `package peer
+	runConfig(t, map[string]string{"peer/peer.go": `package peer
 
 func use(int) {}
 
@@ -108,7 +108,7 @@ func loop(n int) {
 // the call never returns.
 func TestExitInDeferredFunction(t *testing.T) {
 	t.Parallel()
-	runFiles(t, map[string]string{"exits/exits.go": `package exits
+	runConfig(t, map[string]string{"exits/exits.go": `package exits
 
 import (
 	"os"

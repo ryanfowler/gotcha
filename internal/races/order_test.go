@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/analysistest"
 
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/engine"
@@ -15,11 +14,7 @@ import (
 // runOnProgram calls run with the program of a package that has the source src.
 func runOnProgram(t *testing.T, src string, run func(*analysis.Pass, *engine.Program)) {
 	t.Helper()
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"p/p.go": src})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
+	dir := analyzertest.WriteFiles(t, map[string]string{"p/p.go": src})
 	ran := false
 	analyzertest.Run(t, dir, &analysis.Analyzer{
 		Name:       "racesprogram",

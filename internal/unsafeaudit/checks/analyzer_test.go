@@ -4,8 +4,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/unsafeaudit/checks"
@@ -58,7 +56,7 @@ func TestSafepointCrossPkg(t *testing.T) {
 // one finding for each message and source line, with a title, and with the
 // data that report.Emit takes from the syntax of the package.
 func TestSafepointFindings(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"p/p.go": `package p
 
 import "unsafe"
@@ -72,10 +70,6 @@ func Twice(p *int) (*int, *int) {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	for _, r := range analyzertest.Run(t, dir, checks.Analyzer, "p") {
 		findings := r.Result.(*checks.Result).Findings
 		if len(findings) != 1 {
@@ -96,7 +90,7 @@ func Twice(p *int) (*int, *int) {
 
 // TestIncludeTests checks that _test.go files are skipped unless IncludeTests is set.
 func TestIncludeTests(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"p/p.go": "package p\n\nfunc pause() {}\n",
 		"p/p_test.go": `package p
 
@@ -120,10 +114,6 @@ func badHeader(b []byte) []byte {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 
 	analyzertest.Run(t, dir, checks.NewAnalyzer(checks.Config{IncludeTests: true}), "p")
 	for _, r := range analyzertest.Run(discard{t}, dir, checks.Analyzer, "p") {
@@ -155,7 +145,7 @@ type discard struct{ *testing.T }
 func (discard) Errorf(string, ...any) {}
 
 func TestDeferredKeepAliveAndUnsafeAddAlign(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	dir := analyzertest.WriteFiles(t, map[string]string{
 		"p/p.go": `package p
 
 import (
@@ -193,9 +183,5 @@ func BadAddSliceNoDoubleReport() []*int {
 }
 `,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	analyzertest.Run(t, dir, checks.Analyzer, "p")
 }
