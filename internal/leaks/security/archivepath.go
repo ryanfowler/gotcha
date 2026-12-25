@@ -26,8 +26,8 @@ var neverRefuses = engine.NewFuncSet(map[string]string{
 var archiveFlow = requestFlow{
 	// The name is a field, and not the result of a call, so gives is empty.
 	builds: pathFlow.builds,
-	uses: func(_ *ssa.Call, name string) bool {
-		return pathFlow.uses(nil, name) || neverRefuses.Has(name)
+	uses: func(_ *ssa.Call, name string, _ ssa.Value) bool {
+		return pathFlow.uses(nil, name, nil) || neverRefuses.Has(name)
 	},
 }
 

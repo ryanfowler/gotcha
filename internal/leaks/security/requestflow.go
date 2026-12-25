@@ -38,8 +38,8 @@ type requestFlow struct {
 	gives engine.FuncSet
 	// builds matches the functions whose result contains their arguments.
 	builds engine.FuncSet
-	// uses reports whether a call only uses the text, and does not examine it.
-	uses func(call *ssa.Call, name string) bool
+	// uses reports whether a call only uses arg, and does not examine it.
+	uses func(call *ssa.Call, name string, arg ssa.Value) bool
 	// keeps reports whether the callee puts arg at a place where it can do harm, and thus does not examine it. It can be nil.
 	keeps func(call *ssa.Call, arg ssa.Value) bool
 	// parameter, if it is not nil, is the only source: the flow follows this parameter of a function, and not a request.
@@ -181,7 +181,7 @@ func (f requestFlow) examinesText(text ssa.Value, depth int) bool {
 			// A function that gets the text as an interface normally only formats or writes it. A database can search it.
 			return slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool {
 				if call := inspect.VariadicCall(ref); call != nil {
-					if name := inspect.CalleeName(call); findsRows.Has(name) && !f.uses(call, name) {
+					if name := inspect.CalleeName(call); findsRows.Has(name) && !f.uses(call, name, text) {
 						return true
 					}
 					return f.builds.HasFunc(inspect.CalleeOf(&call.Call)) && f.examinesText(call, depth+1)
@@ -217,7 +217,7 @@ func (f requestFlow) callExamines(call *ssa.Call, arg ssa.Value, depth int) bool
 	if f.keeps != nil && arg != nil && f.keeps(call, arg) {
 		return false
 	}
-	return name == "" || !f.uses(call, name) && !onlyRecords(call)
+	return name == "" || !f.uses(call, name, arg) && !onlyRecords(call)
 }
 
 var (
