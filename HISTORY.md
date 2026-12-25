@@ -743,11 +743,13 @@ Eighty-three more rules now also run by default:
   tools.
 - `request-in-sql`: a text of a request becomes a part of an SQL statement, as in `db.First(&user, c.Param("id"))`. A
   test with gorm v1.31.2 shows that the text `1 OR 1=1` gives `WHERE 1 OR 1=1`, and that a UUID gives incorrect SQL.
-  The rule is silent if the code gives the text to a different function first, or compares it with a different text.
-  It does not know the packages gorilla/mux and chi, because their routes can limit the form of the text. On 45
+  The rule is silent if the code gives the text to a function that it does not know, or compares it with a different
+  text. It does not know the packages gorilla/mux and chi, because their routes can limit the form of the text. On 45
   candidate projects of a code search, the rule has 246 findings in 31 projects. A script compared the code before
   each finding with the usual forms of a check, and 28 findings with such a form or an unusual call got a manual
-  review. In no case does the code examine the text.
+  review. In no case does the code examine the text. The rule later learned to follow a text into other functions, as
+  in `store.Find(c.Param("id"))`, also in other packages. A scan of 90 projects gave 54 findings of this type in 9
+  projects, with 49 different statements. A review of the statements found no wrong report.
 - `ignored-zero-field`: an update or a condition of gorm gets a struct with an explicit zero value, such as
   `db.Model(&user).Updates(User{Active: false})`. gorm ignores this field. A test with gorm v1.31.2 shows that the
   update then sends no SQL, and that a query has no condition. The rule is silent if `Select` names the fields, if a
