@@ -214,7 +214,7 @@ func (a Acquisition) AnalyzeLeak(fn *ssa.Function) leakOutcome {
 
 	// Unconditional stops between a.call and the feasible success check.
 	uncondStop := func(instr ssa.Instruction) bool {
-		if call, ok := instr.(*ssa.Call); ok && (IsNoReturnCall(call) || a.requiresError(call)) {
+		if call, ok := instr.(*ssa.Call); ok && a.requiresError(call) {
 			return true
 		}
 		for _, act := range a.Releases {
@@ -450,7 +450,7 @@ func (a Acquisition) SearchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 	// discharged returns (stopped, isUnknown). Proven release/transfer wins over
 	// unknown if both attach to the same instruction.
 	discharged := func(instr ssa.Instruction, mask uint8) (bool, bool) {
-		if call, ok := instr.(*ssa.Call); ok && (IsNoReturnCall(call) || a.requiresError(call)) {
+		if call, ok := instr.(*ssa.Call); ok && a.requiresError(call) {
 			return true, false
 		}
 		matched := false

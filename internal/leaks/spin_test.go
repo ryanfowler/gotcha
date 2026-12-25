@@ -8,6 +8,7 @@ import (
 
 // TestSpinAfterDone checks a loop that sees the end of a context and continues.
 func TestSpinAfterDone(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleSpinAfterDone, `package p
 
 import (

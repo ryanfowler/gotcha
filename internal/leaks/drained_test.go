@@ -11,6 +11,7 @@ import (
 )
 
 func TestDrainedReader(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleDrainedReader, `package p
 
 import (
@@ -210,6 +211,7 @@ func GoodSelfWrappedReader(w http.ResponseWriter) {
 
 // TestDrainedReaderOfGin checks the methods of a gin.Context that read the body.
 func TestDrainedReaderOfGin(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"github.com/gin-gonic/gin/gin.go": `package gin
 

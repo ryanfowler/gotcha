@@ -8,6 +8,7 @@ import (
 
 // TestShadowedError checks the returns of an outer error variable that an inner one hides.
 func TestShadowedError(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleShadowedError, `package p
 
 import (

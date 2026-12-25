@@ -12,6 +12,7 @@ import (
 
 // TestNilErrorReturn checks a function that returns an old error after a failure.
 func TestNilErrorReturn(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleNilError, `package p
 
 import (
@@ -324,6 +325,7 @@ func GoodFlush(w io.Writer, data []byte) error {
 // TestNilErrorWrapped checks the functions that add a text to an error, and give nil for a nil
 // error.
 func TestNilErrorWrapped(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"github.com/pkg/errors/errors.go": `package errors
 
@@ -411,5 +413,5 @@ func GoodFlag(path string) (bool, error) {
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleNilError: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, a, "p")
 }

@@ -7,6 +7,7 @@ import (
 )
 
 func TestRequestInCommand(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleRequestInCommand, `package p
 
 import (

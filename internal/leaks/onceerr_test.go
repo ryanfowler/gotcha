@@ -8,6 +8,7 @@ import (
 
 // TestOnceError checks the error of a sync.Once that later callers do not get.
 func TestOnceError(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleOnceError, `package p
 
 import (

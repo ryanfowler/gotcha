@@ -43,7 +43,7 @@ func CheckRepliesAfterBind(c *inspect.Checker) {
 				if !ok || !inspect.IsGinContext(r.to.Type()) {
 					continue
 				}
-				status, ok := inspect.IntConstVal(r.status)
+				status, ok := inspect.IntConst(r.status)
 				if !ok || status == statusOfBind {
 					continue
 				}

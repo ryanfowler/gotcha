@@ -12,6 +12,7 @@ import (
 
 // TestMiddlewareWithoutAbort checks a middleware of gin that answers a request, but does not stop the next handlers.
 func TestMiddlewareWithoutAbort(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"github.com/gin-gonic/gin/gin.go": `package gin
 
@@ -243,5 +244,5 @@ func GoodHandler(c *gin.Context) {
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleMiddlewareWithoutAbort: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, a, "p")
 }

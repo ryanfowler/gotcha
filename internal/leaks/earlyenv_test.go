@@ -34,11 +34,12 @@ func GetString(key string) string      { return "" }
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleEarlyEnv: true}})
-	analyzertest.Run(t, dir, diagOnly(a), pkgs...)
+	analyzertest.Run(t, dir, a, pkgs...)
 }
 
 // TestEarlyEnv checks the variables of a different package.
 func TestEarlyEnv(t *testing.T) {
+	t.Parallel()
 	earlyEnv(t, map[string]string{
 		"env/env.go": `package env
 
@@ -105,6 +106,7 @@ func main() {
 
 // TestEarlyEnvOwn checks the variables of the package that loads the file.
 func TestEarlyEnvOwn(t *testing.T) {
+	t.Parallel()
 	earlyEnv(t, map[string]string{
 		"db/db.go": `package db
 
@@ -138,6 +140,7 @@ func main() {
 
 // TestEarlyEnvPrepared has programs that can load the file before the variables.
 func TestEarlyEnvPrepared(t *testing.T) {
+	t.Parallel()
 	auth := `package auth
 
 import "os"
@@ -164,10 +167,12 @@ func main() {
 		"autoload": "package config\n\nimport _ \"github.com/joho/godotenv/autoload\"\n",
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			earlyEnv(t, map[string]string{"auth/auth.go": auth, "config/config.go": config, "app/main.go": main}, "auth", "config", "app")
 		})
 	}
 	t.Run("same package", func(t *testing.T) {
+		t.Parallel()
 		earlyEnv(t, map[string]string{"config/config.go": `package config
 
 import (
@@ -202,6 +207,7 @@ func init() {
 
 // TestEarlyEnvChanged has variables that get the value again after the load.
 func TestEarlyEnvChanged(t *testing.T) {
+	t.Parallel()
 	earlyEnv(t, map[string]string{
 		"settings/settings.go": `package settings
 
@@ -274,6 +280,7 @@ func main() {
 
 // TestEarlyEnvDefault has a function init that only sets a default value, before the load.
 func TestEarlyEnvDefault(t *testing.T) {
+	t.Parallel()
 	earlyEnv(t, map[string]string{
 		"auth/auth.go": `package auth
 
@@ -309,6 +316,7 @@ func main() {
 
 // TestEarlyEnvRecursion checks that the search ends for functions that exchange their parameters.
 func TestEarlyEnvRecursion(t *testing.T) {
+	t.Parallel()
 	earlyEnv(t, map[string]string{"loop/loop.go": `package loop
 
 import "os"
@@ -327,6 +335,7 @@ func g(x, y string) string {
 // TestEarlyEnvMain has reads and changes in package main itself. It uses a module, so the package http is not a part of
 // the program.
 func TestEarlyEnvMain(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"github.com/joho/godotenv/godotenv.go": godotenvStub,
 		"github.com/joho/godotenv/go.mod":      "module github.com/joho/godotenv\n",
@@ -379,5 +388,5 @@ func main() {
 		t.Fatal(err)
 	}
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleEarlyEnv: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "./src/app")
+	analyzertest.Run(t, dir, a, "./src/app")
 }

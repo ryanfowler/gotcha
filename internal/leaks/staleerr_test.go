@@ -8,6 +8,7 @@ import (
 
 // TestStaleErrorCheck checks an error check that does not examine the last call.
 func TestStaleErrorCheck(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleStaleError, `package p
 
 import (

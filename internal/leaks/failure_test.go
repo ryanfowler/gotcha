@@ -13,6 +13,7 @@ import (
 // TestEarlyUseOfResult tests the use of a result, before the error check, of a function that
 // gives nil with its error.
 func TestEarlyUseOfResult(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"conf/conf.go": `package conf
 

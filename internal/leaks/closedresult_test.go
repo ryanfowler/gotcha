@@ -8,6 +8,7 @@ import (
 
 // TestClosedResult checks the functions that return an object that they close.
 func TestClosedResult(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleClosedResult, `package p
 
 import (

@@ -7,6 +7,7 @@ import (
 )
 
 func TestFailedRetry(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleFailedRetry, `package p
 
 import (
@@ -373,6 +374,7 @@ func Patch(c *http.Client, data string) error { return rewound(c, strings.NewRea
 }
 
 func TestUncheckedWalkError(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleUncheckedWalkError, `package p
 
 import (
@@ -466,6 +468,7 @@ func GoodHere() error {
 }
 
 func TestNilMapWrite(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleNilMapWrite, `package p
 
 import "encoding/json"

@@ -7,6 +7,7 @@ import (
 )
 
 func TestDeferInLoopNestedPhiCycle(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleDeferInLoop, `package p
 
 import "io"

@@ -7,6 +7,7 @@ import (
 )
 
 func TestWorkerShutdownLeaks(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleGoroutineLeak, `package p
 
 import (
@@ -194,6 +195,7 @@ func SafeSelectTimeout(fail bool) error {
 // TestSendAlternatives checks a goroutine that starts if one of two conditions is true, and a
 // receive with the same conditions.
 func TestSendAlternatives(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleGoroutineLeak, `package p
 
 import "io"

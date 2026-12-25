@@ -67,7 +67,7 @@ func keepsContent(call *ssa.CallCommon) bool {
 	if !engine.SSAFuncIs(callee, "os.OpenFile") {
 		return false
 	}
-	flags, ok := inspect.IntConstVal(call.Args[1])
+	flags, ok := inspect.IntConst(call.Args[1])
 	has := func(name string) bool {
 		flag, ok := callee.Pkg.Pkg.Scope().Lookup(name).(*types.Const) // the value depends on the system
 		if !ok {

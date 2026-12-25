@@ -7,6 +7,7 @@ import (
 )
 
 func TestConstantIV(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleConstantIV, `package p
 
 import (

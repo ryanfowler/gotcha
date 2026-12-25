@@ -11,6 +11,7 @@ import (
 )
 
 func TestPasswordInReply(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"gorm.io/gorm/gorm.go": `package gorm
 

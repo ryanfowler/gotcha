@@ -19,10 +19,11 @@ func runRule(t *testing.T, rule, src string) {
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{rule: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, a, "p")
 }
 
 func TestStuckReceiver(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleGoroutineLeak, `package p
 
 import (
@@ -745,6 +746,7 @@ func LeakTwoReceivesCorrelatedClose(sig chan bool) {
 }
 
 func TestResourceLeak(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleResourceLeak, `package p
 
 import (
@@ -937,6 +939,7 @@ func SafeHelper(name string) error {
 }
 
 func TestExtendedResourceAcquirers(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleResourceLeak, `package p
 
 import (
@@ -1144,6 +1147,7 @@ func LeakZipOpenRead(name string) ([]byte, error) {
 }
 
 func TestNetResourceLeaks(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleResourceLeak, `package p
 
 import (
@@ -1631,6 +1635,7 @@ func SafeFileConnDefer(f *os.File, payload []byte) error {
 }
 
 func TestResourceOwnershipTransfer(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleResourceLeak, `package p
 
 import (
@@ -1908,6 +1913,7 @@ func LeakOpenUnknownHandoff(path string, fail bool, ch chan<- *os.File) error {
 }
 
 func TestHTTPBodyOwnershipTransfer(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleHTTPBodyLeak, `package p
 
 import (
@@ -1975,6 +1981,7 @@ func SafeFetchReturnAlways(url string) (*http.Response, error) {
 }
 
 func TestOpenInRootAndBoundCloseLeaks(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleResourceLeak, `package p
 
 import (
@@ -2209,6 +2216,7 @@ func SafeHTTPBoundCloseEscape(url string, register func(func() error)) error {
 
 // The close of a database also closes the statements that it made.
 func TestStatementOfClosedDatabase(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleResourceLeak, `package p
 
 import "database/sql"
@@ -2321,6 +2329,7 @@ func Rows() error {
 }
 
 func TestNilCheckOfCapturedResource(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleResourceLeak, `package p
 
 import (
@@ -2381,6 +2390,7 @@ func Kept(name string, keep bool) (func(), error) {
 // TestResourceOfFailedOpen tests conditions that tell that there is no resource, and a
 // variable that keeps it.
 func TestResourceOfFailedOpen(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleResourceLeak, `package p
 
 import (

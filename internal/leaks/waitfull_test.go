@@ -8,6 +8,7 @@ import (
 
 // TestWaitBeforeReceive checks a wait for goroutines that wait at a full channel.
 func TestWaitBeforeReceive(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleWaitBeforeReceive, `package p
 
 import (

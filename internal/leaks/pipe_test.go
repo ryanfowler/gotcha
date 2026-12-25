@@ -7,6 +7,7 @@ import (
 )
 
 func TestUnclosedPipe(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleUnclosedPipe, `package p
 
 import (

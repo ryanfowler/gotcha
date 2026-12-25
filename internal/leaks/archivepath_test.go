@@ -7,6 +7,7 @@ import (
 )
 
 func TestArchivePathEscape(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleArchivePath, `package p
 
 import (

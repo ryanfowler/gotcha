@@ -46,12 +46,12 @@ func checkMissingSend(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan) {
 		return
 	}
 	g, recv := u.gos[0], u.recvOps[0].(*ssa.UnOp)
-	if inspect.Repeats(g.goInstr) || !engine.Reaches(g.goInstr, recv, inspect.Never, nil) || !sameConditions(g.goInstr, recv) {
+	if c.Prog.InLoop(g.goInstr) || !engine.Reaches(g.goInstr, recv, inspect.Never, nil) || !sameConditions(g.goInstr, recv) {
 		return
 	}
 	uses := usesOf(g.goFn, g.goChan)
 	onlyClose := false
-	if inspect.Repeats(recv) {
+	if c.Prog.InLoop(recv) {
 		// The loop of a range statement ends only if the goroutine closes the
 		// channel.
 		if !recv.CommaOk {
@@ -64,7 +64,7 @@ func checkMissingSend(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan) {
 		if onlyClose && isSend(use) || onlyExamines(use) {
 			continue
 		}
-		if inspect.Repeats(use) {
+		if c.Prog.InLoop(use) {
 			return // the number of iterations is not known
 		}
 		signals[use] = true
@@ -101,7 +101,7 @@ func checkMissingDone(c *inspect.Checker, fn *ssa.Function, start *ssa.Go, doneI
 				continue
 			}
 			if isWaitGroupCall(call.Common(), "Done") {
-				if done != nil && !sameGroup(done, call) || inspect.Repeats(call) {
+				if done != nil && !sameGroup(done, call) || c.Prog.InLoop(call) {
 					return
 				}
 				done = call
@@ -314,10 +314,7 @@ func reportMissing(c *inspect.Checker, fn *ssa.Function, start *ssa.Go, goFn *ss
 	if signal == nil || goFn.Blocks[0].Instrs[0] == signal {
 		return
 	}
-	stop := func(instr ssa.Instruction) bool {
-		call, ok := instr.(*ssa.Call)
-		return signals[instr] || ok && inspect.IsNoReturnCall(call)
-	}
+	stop := func(instr ssa.Instruction) bool { return signals[instr] }
 	nilEdges := inspect.EdgesIfNil(goFn, waited)
 	for i, arg := range start.Call.Args {
 		if _, object := arg.(*ssa.Alloc); object && i < len(goFn.Params) {
@@ -621,7 +618,7 @@ func takesGroup(call *ssa.CallCommon) bool {
 		return false
 	}
 	if isWaitGroupCall(call, "Add") { // wg.Add(-1) is a signal
-		n, known := inspect.IntConstVal(call.Args[1])
+		n, known := inspect.IntConst(call.Args[1])
 		return !known || n < 0
 	}
 	for _, arg := range call.Args {

@@ -94,7 +94,7 @@ func CheckStoppedTickers(c *inspect.Checker) {
 // leavesOnlyIfClosed reports whether the receive is in a loop that ends only if the channel is
 // closed.
 func leavesOnlyIfClosed(receive *ssa.UnOp) bool {
-	if !engine.Reaches(receive, receive, inspect.Never, nil) {
+	if !inspect.Repeats(receive) {
 		return false
 	}
 	ifClosed := func(from, to *ssa.BasicBlock) bool {

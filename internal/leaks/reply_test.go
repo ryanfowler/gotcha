@@ -12,6 +12,7 @@ import (
 
 // TestReplyAfterError checks a handler that continues after it sends an error.
 func TestReplyAfterError(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"github.com/gin-gonic/gin/gin.go": `package gin
 

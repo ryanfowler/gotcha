@@ -46,7 +46,7 @@ func CheckRepliesAfterError(c *inspect.Checker) {
 				}
 				// Code that runs only after the error uses the response on purpose, for example
 				// to add more text.
-				next = slices.DeleteFunc(next, func(r sentReply) bool { return b.Dominates(r.at.Block()) && !inspect.Repeats(b.Instrs[0]) })
+				next = slices.DeleteFunc(next, func(r sentReply) bool { return b.Dominates(r.at.Block()) && !c.Prog.InLoop(b.Instrs[0]) })
 				if len(next) > 0 {
 					reportSecondReply(c, fn, call, next[0])
 				}
@@ -88,7 +88,7 @@ func (r reply) isRefusal() bool {
 	if r.refuses {
 		return true
 	}
-	code, ok := inspect.IntConstVal(r.status)
+	code, ok := inspect.IntConst(r.status)
 	return ok && code >= 400
 }
 
@@ -119,9 +119,6 @@ func repliesAfter(c *inspect.Checker, b *ssa.BasicBlock, i int, to ssa.Value, co
 				always = false
 				return
 			case *ssa.Call:
-				if inspect.IsNoReturnCall(x) {
-					return
-				}
 				after[x] = true
 				r, ok := replyOf(c, &x.Call)
 				if !ok || !inspect.SameOrigin(r.to, to) {
@@ -309,6 +306,6 @@ func isEchoContext(t types.Type) bool {
 // isInformational reports whether a status code is of the class 1xx. The final code comes
 // later.
 func isInformational(status ssa.Value) bool {
-	code, ok := inspect.IntConstVal(status)
+	code, ok := inspect.IntConst(status)
 	return ok && code >= 100 && code < 200
 }

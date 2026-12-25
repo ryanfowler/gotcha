@@ -7,6 +7,7 @@ import (
 )
 
 func TestStuckFlag(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleStuckFlag, `package p
 
 import (

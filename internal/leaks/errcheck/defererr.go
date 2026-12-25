@@ -52,7 +52,7 @@ func checkDeferredError(c *inspect.Checker, fn *ssa.Function, deferred *ssa.Defe
 		if !ok || !inspect.IsError(variable.Type().(*types.Pointer).Elem()) || isNamedResult(fn, variable) || !onlyReadBy(variable, literal) {
 			continue
 		}
-		again := engine.Reaches(deferred, deferred, inspect.Never, nil)
+		again := c.Prog.InLoop(deferred)
 		if store := lostStore(variable, literal.Fn.(*ssa.Function).FreeVars[i], again); store != nil {
 			reportDeferredError(c, fn, deferred, variable, store)
 			return

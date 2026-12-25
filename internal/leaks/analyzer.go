@@ -12,6 +12,7 @@ package leaks
 import (
 	"maps"
 	"reflect"
+	"slices"
 
 	"golang.org/x/tools/go/analysis"
 
@@ -29,10 +30,40 @@ import (
 // Config selects the rules, and tells how to run them.
 type Config = inspect.Config
 
-// FactAnalyzers are the analyzers whose facts the module needs from the dependencies of a package.
-var FactAnalyzers = []*analysis.Analyzer{
-	inspect.HelperAnalyzer, errcheck.FailureAnalyzer, errcheck.NilErrorAnalyzer, errcheck.NilResultAnalyzer,
-	resource.ContextAnalyzer, misuse.EnvAnalyzer, security.TextAnalyzer, security.JSONAnalyzer, security.PasswordAnalyzer,
+// factsOf has the fact analyzers whose results the checks of a rule read. A rule without an entry reads none. Such an
+// analyzer also runs on each dependency of a package, so an entry that is not necessary costs time.
+// TestRulesNameTheirFacts compares the table with the code.
+var factsOf = map[string][]*analysis.Analyzer{
+	report.RuleHTTPBodyLeak:     {inspect.HelperAnalyzer},
+	report.RuleResourceLeak:     {inspect.HelperAnalyzer},
+	report.RuleAfterCancel:      {inspect.HelperAnalyzer},
+	report.RuleUseAfterError:    {inspect.HelperAnalyzer, errcheck.FailureAnalyzer},
+	report.RuleEarlyUse:         {inspect.HelperAnalyzer, errcheck.FailureAnalyzer},
+	report.RuleTypedNil:         {errcheck.NilErrorAnalyzer},
+	report.RuleNilResultUse:     {errcheck.NilResultAnalyzer},
+	report.RuleEndedContext:     {resource.ContextAnalyzer},
+	report.RuleEarlyEnv:         {misuse.EnvAnalyzer},
+	report.RuleRequestInSQL:     {security.TextAnalyzer},
+	report.RuleRequestInPath:    {security.TextAnalyzer},
+	report.RuleRequestInCommand: {security.TextAnalyzer},
+	report.RulePasswordInReply:  {security.PasswordAnalyzer},
+}
+
+// FactAnalyzers returns the analyzers whose facts the rules of cfg need from the dependencies of a package. Most rules
+// need only engine.NoReturnAnalyzer: without its facts, the code after a call such as log.Fatal is reachable.
+func FactAnalyzers(cfg Config) []*analysis.Analyzer {
+	needed := []*analysis.Analyzer{engine.NoReturnAnalyzer}
+	for _, rule := range slices.Sorted(maps.Keys(factsOf)) {
+		if !cfg.Enabled(rule) {
+			continue
+		}
+		for _, a := range factsOf[rule] {
+			if !slices.Contains(needed, a) {
+				needed = append(needed, a)
+			}
+		}
+	}
+	return needed
 }
 
 // Result is the output of the leaks module for one package.
@@ -49,11 +80,12 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:       "gotchaleaks",
 		Doc:        report.AnalyzerDoc("reports leaks of goroutines and resources, mistakes in the use of common packages, and vulnerabilities", report.ModuleLeaks, report.ModuleSecurity),
-		Requires:   append([]*analysis.Analyzer{engine.Syntax, engine.Analyzer}, FactAnalyzers...),
+		Requires:   append([]*analysis.Analyzer{engine.Syntax, engine.Analyzer}, FactAnalyzers(cfg)...),
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {
 			c := inspect.NewChecker(pass, cfg)
-			c.Helpers, c.HelpersFound = pass.ResultOf[inspect.HelperAnalyzer].(inspect.Helpers), true
+			// The result is missing if no enabled rule needs it.
+			c.Helpers, c.HelpersFound = pass.ResultOf[inspect.HelperAnalyzer].(inspect.Helpers)
 			if cfg.MarkFile != nil {
 				for _, file := range pass.Files {
 					cfg.MarkFile(pass.Fset.Position(file.Pos()).Filename)

@@ -7,6 +7,7 @@ import (
 )
 
 func TestAlwaysTrueCheck(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleAlwaysTrueCheck, `package p
 
 import (
@@ -64,6 +65,7 @@ func Good(err, other error, k kind, s string) {
 }
 
 func TestInvertedGuard(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleInvertedGuard, `package p
 
 type user struct {
@@ -118,6 +120,7 @@ func Good(u *user, args []string, err error, m map[string]int) {
 }
 
 func TestIndexPastCheck(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleIndexPastCheck, `package p
 
 import (

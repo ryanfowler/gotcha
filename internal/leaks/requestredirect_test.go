@@ -7,6 +7,7 @@ import (
 )
 
 func TestRequestInRedirect(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleRequestInRedirect, `package p
 
 import (

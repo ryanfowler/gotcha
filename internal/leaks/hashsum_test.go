@@ -8,6 +8,7 @@ import (
 
 // TestUnhashedData checks the calls of Sum with data that the hash does not contain.
 func TestUnhashedData(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleUnhashedData, `package p
 
 import (

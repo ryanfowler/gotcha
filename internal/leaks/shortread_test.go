@@ -8,6 +8,7 @@ import (
 
 // TestShortRead checks the calls of Read whose number of bytes the code ignores.
 func TestShortRead(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleShortRead, `package p
 
 import (
@@ -215,6 +216,7 @@ func GoodBefore(conn net.Conn) {
 // TestShortReadRandomPackage checks that a reader of a package that makes random data is a
 // source of random data.
 func TestShortReadRandomPackage(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleShortRead, `package drbg
 
 import (
@@ -240,6 +242,7 @@ func BadServer(conn net.Conn) string {
 
 // TestShortReadPackets checks that a read of a packet, or of data in memory, is not a short read.
 func TestShortReadPackets(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleShortRead, `package p
 
 import (

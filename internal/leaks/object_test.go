@@ -12,6 +12,7 @@ import (
 
 // TestObjectStores tests the objects of S3 and MinIO.
 func TestObjectStores(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"github.com/aws/aws-sdk-go-v2/service/s3/s3.go": `package s3
 

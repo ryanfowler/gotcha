@@ -121,6 +121,8 @@ func New(cfg Config) (*Suite, error) {
 		}
 		s.DepAnalyzers = append(s.DepAnalyzers, locksetDep, lockset.NoWaitAnalyzer)
 	}
+	// The summaries are necessary for more than the rules that make a claim: Finish also uses them to tell if a request
+	// runs the code of any other finding. The module leaks does without this, except for the rule that needs the callers.
 	if modules[report.ModuleLocks] || modules[report.ModuleRaces] || modules[report.ModuleSecurity] || s.rules[report.RuleTransportPerCall] {
 		s.Analyzers = append(s.Analyzers, reach.Analyzer)
 	}
@@ -156,7 +158,7 @@ func New(cfg Config) (*Suite, error) {
 			leaksCfg.MarkFile = cfg.RaceTrace.MarkFile
 		}
 		s.Analyzers = append(s.Analyzers, leaks.NewAnalyzer(leaksCfg))
-		s.DepAnalyzers = append(s.DepAnalyzers, leaks.FactAnalyzers...)
+		s.DepAnalyzers = append(s.DepAnalyzers, leaks.FactAnalyzers(leaksCfg)...)
 	}
 	return s, nil
 }
@@ -272,7 +274,8 @@ func (s *Suite) Key() []string {
 //
 // Only the races module has facts that depend on its rules. For the other
 // modules, the analyzers that run are sufficient. This includes the mode of
-// package lockset for dependencies, which follows from the races module.
+// package lockset for dependencies, which follows from the races module, and
+// the analyzers that leaks.FactAnalyzers selects for the rules.
 func (s *Suite) FactKey() []string {
 	key := []string{fmt.Sprint("include tests: ", s.cfg.IncludeTests)}
 	for _, group := range []struct {

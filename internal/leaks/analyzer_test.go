@@ -3,7 +3,6 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/analysistest"
 
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
@@ -11,13 +10,8 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-func diagOnly(a *analysis.Analyzer) *analysis.Analyzer {
-	cp := *a
-	cp.FactTypes = nil
-	return &cp
-}
-
 func TestGoroutineLeak(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"p/p.go": `package p
 
@@ -267,10 +261,11 @@ func SafeCorrelatedLenAndMap(items []int, m map[string]bool) {
 	a := leaks.NewAnalyzer(leaks.Config{
 		Rules: map[string]bool{report.RuleGoroutineLeak: true},
 	})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, a, "p")
 }
 
 func TestHTTPBodyLeak(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"p/p.go": `package p
 
@@ -559,10 +554,11 @@ func LeakHTTPBoolPhiLoopAfterCall(url string) error {
 	a := leaks.NewAnalyzer(leaks.Config{
 		Rules: map[string]bool{report.RuleHTTPBodyLeak: true},
 	})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, a, "p")
 }
 
 func TestDeferInLoop(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"p/p.go": `package p
 
@@ -1176,10 +1172,11 @@ func SafeInnerForBreaksInOuterLoop(cleanup func(), items []int) {
 	a := leaks.NewAnalyzer(leaks.Config{
 		Rules: map[string]bool{report.RuleDeferInLoop: true},
 	})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, a, "p")
 }
 
 func TestDeferInLoopConstTrueAndJSON(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"p/p.go": `package p
 
@@ -1323,10 +1320,11 @@ func SafeBoundedOuterForTrueInnerBreak(cleanup func()) {
 	a := leaks.NewAnalyzer(leaks.Config{
 		Rules: map[string]bool{report.RuleDeferInLoop: true},
 	})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, a, "p")
 }
 
 func TestMultiSenderAndBufferedGoroutineLeak(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"p/p.go": `package p
 
@@ -1560,10 +1558,11 @@ func main() {
 	a := leaks.NewAnalyzer(leaks.Config{
 		Rules: map[string]bool{report.RuleGoroutineLeak: true},
 	})
-	analyzertest.Run(t, dir, diagOnly(a), "p", "mainpkg")
+	analyzertest.Run(t, dir, a, "p", "mainpkg")
 }
 
 func TestRoundTripperHTTPBodyLeak(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"p/p.go": `package p
 
@@ -1674,10 +1673,11 @@ func SafeRoundTripperOwnDialTransport(req *http.Request) (int, error) {
 	a := leaks.NewAnalyzer(leaks.Config{
 		Rules: map[string]bool{report.RuleHTTPBodyLeak: true},
 	})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, a, "p")
 }
 
 func TestGoroutineLeakDeferredSend(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"p/p.go": `package p
 
@@ -2015,5 +2015,5 @@ func LeakConditionalDeferCloseBeforeMakeChan(cond, fail bool) error {
 	a := leaks.NewAnalyzer(leaks.Config{
 		Rules: map[string]bool{report.RuleGoroutineLeak: true},
 	})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, a, "p")
 }

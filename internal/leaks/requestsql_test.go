@@ -11,6 +11,7 @@ import (
 )
 
 func TestRequestInSQL(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"gorm.io/gorm/gorm.go": `package gorm
 
@@ -177,5 +178,5 @@ func Good(ctx context.Context, sqlDB *sql.DB, db *gorm.DB, c *gin.Context, r *ht
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleRequestInSQL: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, a, "p")
 }

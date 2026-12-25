@@ -107,8 +107,7 @@ func checkStuckReceiver(c *inspect.Checker, fn *ssa.Function, ch *ssa.MakeChan) 
 		return
 	}
 	stop := func(instr ssa.Instruction) bool {
-		call, ok := instr.(*ssa.Call)
-		return ok && inspect.IsNoReturnCall(call) || slices.Contains(ends, instr)
+		return slices.Contains(ends, instr)
 	}
 	infeasible := infeasibleEdgeFromGo(r.start)
 	blocked := func(from, to *ssa.BasicBlock) bool {
@@ -317,8 +316,7 @@ func (u *feed) start(start *ssa.Go, fn *ssa.Function, ch ssa.Value) {
 	}
 	if len(receives) == 0 && len(selects) == 1 {
 		sel := selects[0]
-		never := func(ssa.Instruction) bool { return false }
-		selLoops := engine.Reaches(sel, sel, never, nil)
+		selLoops := inspect.Repeats(sel)
 		caseCanExit := func(caseIdx int) bool {
 			if !selLoops {
 				return true
@@ -398,8 +396,7 @@ func (u *feed) start(start *ssa.Go, fn *ssa.Function, ch ssa.Value) {
 		return
 	}
 	r := receiver{start: start, receive: receives[0]}
-	never := func(ssa.Instruction) bool { return false }
-	loops := engine.Reaches(r.receive, r.receive, never, nil)
+	loops := inspect.Repeats(r.receive)
 	closed := closedEdges(r.receive)
 	r.untilClose = loops && len(closed) > 0
 	if loops && !r.untilClose {
@@ -413,7 +410,7 @@ func (u *feed) start(start *ssa.Go, fn *ssa.Function, ch ssa.Value) {
 			continue
 		}
 		// The goroutine can stop without the receive, or on a value.
-		if !engine.Dominates(r.receive, ret) || loops && engine.Reaches(r.receive, ret, never, onlyOpen) {
+		if !engine.Dominates(r.receive, ret) || loops && engine.Reaches(r.receive, ret, inspect.Never, onlyOpen) {
 			u.escapes = true
 			return
 		}

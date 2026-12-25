@@ -37,6 +37,8 @@ func TestSelection(t *testing.T) {
 		{"leaks", []string{"leaks"}, nil, all[3:]},
 		{"security", []string{"security"}, nil, all[3:]},
 		{"one rule", []string{"legacy-header"}, nil, all[1:2]},
+		{"one race rule", []string{"goroutine-race"}, nil, all[2:3]},
+		{"one security rule", []string{"constant-iv"}, nil, all[3:]},
 		{"rule off", nil, []string{"legacy-header"}, all},
 		{"all rules of a module off", nil, []string{"unlocked-field-access", "unlocked-access-outlier", "protected-data", "write-under-rlock", "self-deadlock", "mismatched-unlock", "double-unlock", "missing-unlock", "cond-wait-unlocked", "map-use-after-unlock", "wait-with-lock"}, all[1:]},
 	} {
@@ -234,6 +236,7 @@ func TestFactKey(t *testing.T) {
 		{"", "self-deadlock"},
 		{"", "unsafe-align"},
 		{"locks,unsafe,races,leaks,security,shadowed-error", ""},
+		{"", "http-body-leak"}, // other rules need the same analyzer
 	} {
 		if got := key(same.enable, same.disable); !slices.Equal(got, all) {
 			t.Errorf("enable %q, disable %q: the key changed, but the facts are the same:\n%q\n%q", same.enable, same.disable, got, all)
@@ -247,10 +250,56 @@ func TestFactKey(t *testing.T) {
 		{"", "mixed-atomic-access"},
 		{"", "uintptr-safepoint,readonly-mutation,legacy-header,cgo-nested-ptr"}, // no provenance
 		{"locks,unsafe,races,leaks,security,mixed-atomic-access", ""},
+		{"locks,unsafe,races,leaks,security,typed-nil-error", ""},
+		{"", "nil-result-use"},
+		{"", "request-in-sql,request-in-path,request-in-command"},
 	} {
 		if got := key(other.enable, other.disable); slices.Equal(got, all) {
 			t.Errorf("enable %q, disable %q: the key is the same, but the facts can be different", other.enable, other.disable)
 		}
+	}
+}
+
+// TestDependencyFacts checks that the dependencies export only the facts that the selected rules of the modules leaks
+// and security need, and that the key of the facts tells the selections apart.
+func TestDependencyFacts(t *testing.T) {
+	keys := make(map[string]string)
+	for _, tc := range []struct {
+		enable string
+		want   []string // in addition to gotchanoreturn
+	}{
+		{"decimal-file-mode", nil},
+		{"constant-iv", nil},
+		{"resource-leak", []string{"gotchahelpers"}},
+		{"use-before-error-check", []string{"gotchafailures", "gotchahelpers"}},
+		{"typed-nil-error", []string{"gotchanilerrors"}},
+		{"nil-result-use", []string{"gotchanilresults"}},
+		{"ended-context", []string{"gotchacontexts"}},
+		{"early-env-read", []string{"gotchaenv"}},
+		{"request-in-sql", []string{"gotchatexts"}},
+		{"password-in-reply", []string{"gotchajson", "gotchapasswords"}},
+		{"decimal-file-mode,typed-nil-error,request-in-sql", []string{"gotchanilerrors", "gotchatexts"}},
+	} {
+		s, err := New(config(strings.Split(tc.enable, ","), nil))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.enable, err)
+		}
+		want := slices.Sorted(slices.Values(append([]string{"gotchanoreturn"}, tc.want...)))
+		if got := factAnalyzers(s.DepAnalyzers); !slices.Equal(got, want) {
+			t.Errorf("%s: the dependencies run %v, want %v", tc.enable, got, want)
+		}
+		for name, analyzers := range map[string][]*analysis.Analyzer{"root": s.Analyzers, "dependency": s.DepAnalyzers} {
+			if err := analysis.Validate(analyzers); err != nil {
+				t.Errorf("%s: the %s analyzers are not valid: %v", tc.enable, name, err)
+			}
+		}
+		// Two selections with one key must run the same analyzers with facts.
+		analyzers := strings.Join(append(factAnalyzers(s.Analyzers), want...), " ")
+		key := strings.Join(s.FactKey(), "\n")
+		if other, ok := keys[key]; ok && other != analyzers {
+			t.Errorf("%s: the key is that of a selection with the analyzers %s, but its own are %s", tc.enable, other, analyzers)
+		}
+		keys[key] = analyzers
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 )
 
 func TestLostResult(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"github.com/rs/zerolog/zerolog.go": `package zerolog
 
@@ -242,6 +243,7 @@ func (b *box) GoodField(n int) { b.list = append(b.list, n) }
 
 // TestLostResultManyBranches checks that the time of the analysis does not double with each branch.
 func TestLostResultManyBranches(t *testing.T) {
+	t.Parallel()
 	branches := strings.Repeat("\tif next() {\n\t\tlist = append(list, 1)\n\t}\n", 60)
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"p/p.go": "package p\n\nfunc Good(next func() bool) {\n\tvar list []int\n" + branches + "}\n",

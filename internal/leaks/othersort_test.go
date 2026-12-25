@@ -7,6 +7,7 @@ import (
 )
 
 func TestOtherSliceSortPackageVarClosure(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleOtherSliceSort, `package p
 
 import "sort"

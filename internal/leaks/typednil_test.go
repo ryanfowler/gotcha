@@ -11,6 +11,7 @@ import (
 )
 
 func TestTypedNilError(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleTypedNil, `package p
 
 import "errors"
@@ -467,6 +468,7 @@ func BadFixpointOrder() error {
 
 // TestTypedNilOfPackage checks an error pointer that a function of a different package gives.
 func TestTypedNilOfPackage(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"errs/errs.go": `package errs
 
@@ -575,6 +577,7 @@ func BadCode() error {
 
 // TestTypedNilOfMultierror checks a nil pointer that multierror.Append ignores.
 func TestTypedNilOfMultierror(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"github.com/hashicorp/go-multierror/multierror.go": `package multierror
 

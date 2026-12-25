@@ -414,7 +414,7 @@ func pausesOrStops(instr ssa.Instruction) bool {
 		return true
 	case *ssa.Call:
 		callee := inspect.CalleeOf(&x.Call)
-		return callee != nil && endsByName.Matches(callee.Name()) || inspect.IsNoReturnCall(x)
+		return callee != nil && endsByName.Matches(callee.Name())
 	}
 	return false
 }

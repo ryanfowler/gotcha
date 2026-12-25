@@ -8,6 +8,7 @@ import (
 
 // TestCanceledGoroutine checks a goroutine whose function cancels its context at once.
 func TestCanceledGoroutine(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleAfterCancel, `package p
 
 import (

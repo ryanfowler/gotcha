@@ -8,6 +8,7 @@ import (
 
 // TestUnflushedWriter checks a buffer that the code reads before its writer is complete.
 func TestUnflushedWriter(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleUnflushedWriter, `package p
 
 import (

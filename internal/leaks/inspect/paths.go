@@ -370,9 +370,8 @@ func (f Fact) newIn(b *ssa.BasicBlock) bool {
 // Fixed reports whether the operands of the fact keep one value while the
 // function runs. An operand that a loop calculates again does not.
 func (f Fact) Fixed() bool {
-	never := func(ssa.Instruction) bool { return false }
 	for _, v := range f.operands() {
-		if def, ok := v.(ssa.Instruction); ok && engine.Reaches(def, def, never, nil) {
+		if def, ok := v.(ssa.Instruction); ok && Repeats(def) {
 			return false
 		}
 	}
@@ -533,8 +532,7 @@ func unchangedVariable(v ssa.Value) (*ssa.Alloc, []int, bool) {
 			return nil, nil, false
 		}
 	}
-	never := func(ssa.Instruction) bool { return false }
-	if store == nil || !engine.Dominates(store, load) || engine.Reaches(store, store, never, nil) {
+	if store == nil || !engine.Dominates(store, load) || Repeats(store) {
 		return nil, nil, false
 	}
 	return variable, fields, true

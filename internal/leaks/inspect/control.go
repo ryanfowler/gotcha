@@ -65,11 +65,12 @@ func IsErrorOf(v ssa.Value, read ssa.Instruction) bool {
 	return ok && call == read
 }
 
+// IsDefinitelyNonNil reports whether the comparison v == nil is always false. An interface that holds
+// a nil pointer is not equal to nil. engine.NeverNil answers a different question: whether the code can
+// use the object of v, so it looks at the pointer in the interface.
 func IsDefinitelyNonNil(v ssa.Value) bool {
 	switch x := v.(type) {
-	case *ssa.Alloc, *ssa.MakeSlice, *ssa.MakeMap, *ssa.MakeChan, *ssa.MakeClosure, *ssa.Global:
-		return true
-	case *ssa.MakeInterface:
+	case *ssa.Alloc, *ssa.MakeSlice, *ssa.MakeMap, *ssa.MakeChan, *ssa.MakeClosure, *ssa.Global, *ssa.MakeInterface:
 		return true
 	case *ssa.ChangeType:
 		return IsDefinitelyNonNil(x.X)
@@ -94,44 +95,12 @@ func SoleAllocStore(fn *ssa.Function, alloc *ssa.Alloc) *ssa.Store {
 	return st
 }
 
-func IntConstVal(v ssa.Value) (int64, bool) {
-	k, ok := v.(*ssa.Const)
-	if !ok || k.Value == nil || k.Value.Kind() != constant.Int {
-		return 0, false
-	}
-	return constant.Int64Val(k.Value)
-}
-
 func BoolConstVal(v ssa.Value) (bool, bool) {
 	k, ok := v.(*ssa.Const)
 	if !ok || k.Value == nil || k.Value.Kind() != constant.Bool {
 		return false, false
 	}
 	return constant.BoolVal(k.Value), true
-}
-
-func IsNoReturnCall(call *ssa.Call) bool {
-	if call.Call.IsInvoke() {
-		return false
-	}
-	callee := call.Call.StaticCallee()
-	if callee == nil {
-		return false
-	}
-	obj, ok := callee.Object().(*types.Func)
-	if !ok || obj.Pkg() == nil {
-		return false
-	}
-	switch obj.Pkg().Path() {
-	case "os", "syscall":
-		return obj.Name() == "Exit"
-	case "log":
-		return obj.Name() == "Fatal" || obj.Name() == "Fatalf" || obj.Name() == "Fatalln" ||
-			obj.Name() == "Panic" || obj.Name() == "Panicf" || obj.Name() == "Panicln"
-	case "runtime":
-		return obj.Name() == "Goexit"
-	}
-	return false
 }
 
 // A loop over a value that always has an element has an iteration:
@@ -171,8 +140,8 @@ func valueAfter(v ssa.Value, from, to *ssa.BasicBlock) constant.Value {
 	case *ssa.Const:
 		return x.Value
 	case *ssa.Call:
-		if b, ok := x.Call.Value.(*ssa.Builtin); ok && b.Name() == "len" {
-			return literalLength(x.Call.Args[0])
+		if n, ok := engine.ConstantLen(x); ok {
+			return constant.MakeInt64(n)
 		}
 	}
 	// A value from a different block can be from an earlier iteration.
@@ -220,24 +189,6 @@ func valueAfter(v ssa.Value, from, to *ssa.BasicBlock) constant.Value {
 		}
 	}
 	return nil
-}
-
-// literalLength returns the length of v if v is a slice of a complete array, for example
-// a slice literal. If not, it returns nil.
-func literalLength(v ssa.Value) constant.Value {
-	s, ok := v.(*ssa.Slice)
-	if !ok || s.Low != nil || s.High != nil {
-		return nil
-	}
-	p, ok := s.X.Type().Underlying().(*types.Pointer)
-	if !ok {
-		return nil
-	}
-	array, ok := p.Elem().Underlying().(*types.Array)
-	if !ok {
-		return nil
-	}
-	return constant.MakeInt64(array.Len())
 }
 
 // hasEntry reports whether the map of rng always has an entry when the loop starts: the
@@ -498,6 +449,8 @@ func VariableOf(v ssa.Value) ssa.Value {
 // Never matches no instruction. It is for engine.Reaches and similar functions, if nothing ends the search.
 func Never(ssa.Instruction) bool { return false }
 
+// Repeats is engine.Program.InLoop for code that has no Program: it reports whether instr can run again after it
+// runs, in one run of its function.
 func Repeats(instr ssa.Instruction) bool { return engine.Reaches(instr, instr, Never, nil) }
 
 // ReachesFromEntry reports whether a path from the start of fn leads to instr and
@@ -531,10 +484,6 @@ func StoppingErrors(fn *ssa.Function) []int {
 	if fn == nil || len(fn.Blocks) == 0 {
 		return nil
 	}
-	noReturn := func(instr ssa.Instruction) bool {
-		call, ok := instr.(*ssa.Call)
-		return ok && IsNoReturnCall(call)
-	}
 	var indexes []int
 	for i, param := range fn.Params {
 		if !IsError(param.Type()) {
@@ -544,7 +493,7 @@ func StoppingErrors(fn *ssa.Function) []int {
 		blocked := func(from, to *ssa.BasicBlock) bool { return slices.Contains(nilEdges, Edge{from, to}) }
 		returns := slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
 			ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-			return ok && !UnreachableBlock(b) && ReachesFromEntry(fn, ret, noReturn, blocked)
+			return ok && !UnreachableBlock(b) && ReachesFromEntry(fn, ret, Never, blocked)
 		})
 		if len(nilEdges) > 0 && !returns {
 			indexes = append(indexes, i)

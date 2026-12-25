@@ -12,6 +12,7 @@ import (
 
 // TestSwappedArguments checks the calls with two text arguments in the wrong order.
 func TestSwappedArguments(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleSwappedArguments, `package p
 
 import (
@@ -60,6 +61,7 @@ func Good(text, sep string) {
 
 // TestSwappedPasswordHash checks the order of a hash and a password, which only the names of the variables show.
 func TestSwappedPasswordHash(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"golang.org/x/crypto/bcrypt/bcrypt.go": `package bcrypt
 
@@ -102,5 +104,5 @@ func Good(user User, login *User, password, hashedPassword, decryptedPassword, u
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleSwappedArguments: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, a, "p")
 }

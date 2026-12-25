@@ -11,6 +11,7 @@ import (
 )
 
 func TestUselessRecover(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleUselessRecover, `package p
 
 import "log"
@@ -119,6 +120,7 @@ func (s server) BadMethod(work func()) {
 }
 
 func TestUnparsedFlag(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleUnparsedFlag, `package main
 
 import (
@@ -204,6 +206,7 @@ func main() {
 }
 
 func TestEndlessMarshal(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleEndlessMarshal, `package p
 
 import (
@@ -360,6 +363,7 @@ func (e element) MarshalXML(enc *xml.Encoder, start xml.StartElement) error {
 }
 
 func TestLostBuffer(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleLostBuffer, `package p
 
 import (
@@ -493,6 +497,7 @@ func GoodRequests(conn net.Conn) {
 }
 
 func TestImpossibleNotFound(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"gorm.io/gorm/gorm.go": `package gorm
 
@@ -685,10 +690,11 @@ func GoodBoth(db *sql.DB, one bool, name *string) bool {
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleImpossibleNotFound: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, a, "p")
 }
 
 func TestSQLCount(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleSQLCount, `package p
 
 import (
@@ -762,6 +768,7 @@ func Good(db *sql.DB, name string, age int, args []any) {
 }
 
 func TestShellSyntax(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleShellSyntax, `package p
 
 import (
@@ -814,6 +821,7 @@ func GoodLoop(name string) {
 }
 
 func TestJoinedURL(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleJoinedURL, `package p
 
 import (
@@ -847,6 +855,7 @@ func Good(name string) []string {
 }
 
 func TestUselessCount(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleUselessCount, `package p
 
 import (
@@ -873,6 +882,7 @@ func Good(line string, n int, re *regexp.Regexp) {
 }
 
 func TestLocalTimeAsUTC(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleLocalTimeAsUTC, `package p
 
 import "time"
@@ -948,6 +958,7 @@ func Good() string { return time.Now().Format("2006-01-02T15:04:05Z") }
 }
 
 func TestRefusedCommand(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleRefusedCommand, `package p
 
 import (
@@ -1086,6 +1097,7 @@ func GoodSameCondition(name string, show bool) ([]byte, error) {
 }
 
 func TestWriteToReadOnlyFile(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleWriteToReadOnlyFile, `package p
 
 import (
@@ -1154,6 +1166,7 @@ func Good(name string, flags int) {
 }
 
 func TestWrongLetterCase(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleWrongLetterCase, `package p
 
 import (
@@ -1214,6 +1227,7 @@ func Good(w http.ResponseWriter, r *http.Request, role string) bool {
 }
 
 func TestWrongLetterCaseOfMetadata(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"google.golang.org/grpc/metadata/metadata.go": `package metadata
 
@@ -1258,10 +1272,11 @@ func Good(ctx context.Context) []string {
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleWrongLetterCase: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, a, "p")
 }
 
 func TestUntrimmedLine(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleUntrimmedLine, `package p
 
 import (
@@ -1356,6 +1371,7 @@ func Good(r *bufio.Reader) (int, error) {
 }
 
 func TestRecursiveGlob(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleRecursiveGlob, `package p
 
 import (
@@ -1382,6 +1398,7 @@ func Good(dir string) {
 }
 
 func TestIgnoredTagOption(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleIgnoredTagOption, `package p
 
 type Bad struct {
@@ -1427,6 +1444,7 @@ type Embedded struct{}
 }
 
 func TestErrorAsJSON(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"github.com/gin-gonic/gin/gin.go": `package gin
 
@@ -1520,10 +1538,11 @@ func Good() {
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleErrorAsJSON: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "p", "q")
+	analyzertest.Run(t, dir, a, "p", "q")
 }
 
 func TestMixedTimeUnits(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleMixedTimeUnits, `package p
 
 import "time"
@@ -1555,6 +1574,7 @@ func Good(start, now time.Time, ttl time.Duration, n int64) {
 }
 
 func TestNoContentBody(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"github.com/gin-gonic/gin/gin.go": `package gin
 
@@ -1625,10 +1645,11 @@ func GoodNothing(w http.ResponseWriter) {
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleNoContentBody: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, a, "p")
 }
 
 func TestWrongAddress(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleWrongAddress, `package p
 
 import (
@@ -1670,6 +1691,7 @@ func Good(ctx context.Context, port, host string) {
 }
 
 func TestFatalInHandler(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleFatalInHandler, `package p
 
 import (
@@ -1774,6 +1796,7 @@ func main() {
 }
 
 func TestEmptyJSON(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleEmptyJSON, `package p
 
 import "encoding/json"
@@ -1824,6 +1847,7 @@ func Good(data []byte, any any) {
 }
 
 func TestTargetWithoutPointer(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleTargetWithoutPointer, `package p
 
 import "database/sql"
@@ -1853,6 +1877,7 @@ func Good(rows *sql.Rows, values []any, value any, l list) {
 }
 
 func TestTargetsOfPackages(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"gorm.io/gorm/gorm.go": `package gorm
 
@@ -1965,5 +1990,5 @@ func Good(db *gorm.DB, v *viper.Viper, c *gin.Context, data []byte) {
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleTargetWithoutPointer: true, report.RuleEmptyJSON: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, a, "p")
 }

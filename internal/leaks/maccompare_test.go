@@ -7,6 +7,7 @@ import (
 )
 
 func TestTimingMACCompare(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleTimingCompare, `package p
 
 import (

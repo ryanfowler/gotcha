@@ -99,7 +99,7 @@ func (l lostError) reaches(ret *ssa.Return) bool {
 			if !ok || !f.IsNilCheck() || f.Holds || acquiredBy(f.X) != l.call.Lparen {
 				continue
 			}
-			if to == ret.Block() || engine.Reaches(to.Instrs[0], ret, func(ssa.Instruction) bool { return false }, nil) {
+			if to == ret.Block() || engine.Reaches(to.Instrs[0], ret, inspect.Never, nil) {
 				return true
 			}
 		}

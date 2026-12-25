@@ -7,6 +7,7 @@ import (
 )
 
 func TestAtomicCheckThenSet(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleAtomicCheck, `package p
 
 import (

@@ -7,6 +7,7 @@ import (
 )
 
 func TestTrimCutset(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleTrimCutset, `package p
 
 import "strings"

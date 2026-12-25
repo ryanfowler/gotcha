@@ -8,6 +8,7 @@ import (
 
 // TestServeExit checks the code that ends the program when a server stops.
 func TestServeExit(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleShutdownWait, `package p
 
 import (

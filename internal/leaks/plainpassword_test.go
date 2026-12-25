@@ -11,6 +11,7 @@ import (
 )
 
 func TestPlainPassword(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RulePlainPassword, `package p
 
 import (
@@ -107,6 +108,7 @@ func Good(db *sql.DB, r *http.Request) {
 }
 
 func TestPlainPasswordGorm(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"gorm.io/gorm/gorm.go": `package gorm
 
@@ -151,5 +153,5 @@ func BadFirstSpaceless(db *gorm.DB, r *http.Request) {
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RulePlainPassword: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, a, "p")
 }

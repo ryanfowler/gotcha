@@ -8,6 +8,7 @@ import (
 
 // TestWaitBeforeRead checks a wait for a command while a goroutine reads its output.
 func TestWaitBeforeRead(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleWaitBeforeRead, `package p
 
 import (

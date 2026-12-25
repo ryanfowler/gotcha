@@ -89,17 +89,16 @@ func checkLocalChanLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, 
 	if u.escaped || len(u.gos) == 0 {
 		return
 	}
-	noStop := func(ssa.Instruction) bool { return false }
 	// Skip when any receive or select on the channel is inside a CFG cycle
 	// (e.g. a counter loop `for i := 0; i < 2; i++ { select { ... } }` where
 	// the loop-exit path without receiving is infeasible).
 	for _, r := range u.recvOps {
-		if engine.Reaches(r, r, noStop, nil) {
+		if c.Prog.InLoop(r) {
 			return
 		}
 	}
 	for _, sr := range u.selects {
-		if engine.Reaches(sr.sel, sr.sel, noStop, nil) {
+		if c.Prog.InLoop(sr.sel) {
 			return
 		}
 	}
@@ -115,7 +114,7 @@ func checkLocalChanLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, 
 		}
 		// Skip fan-out loops (`for ... { go ... }` followed by `for ... { <-ch }`)
 		// where the two loops have correlated iteration counts.
-		if engine.Reaches(g.goInstr, g.goInstr, noStop, nil) {
+		if c.Prog.InLoop(g.goInstr) {
 			return
 		}
 		// Verify g.goChan does not escape or get received inside g.goFn, and
@@ -154,13 +153,7 @@ func checkLocalChanLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, 
 				}
 			}
 			stop := func(instr ssa.Instruction) bool {
-				if stopInstrs[instr] {
-					return true
-				}
-				if call, ok := instr.(*ssa.Call); ok && inspect.IsNoReturnCall(call) {
-					return true
-				}
-				return false
+				return stopInstrs[instr]
 			}
 			infeasible := infeasibleEdgeFromGo(g.goInstr)
 			blocked := func(from, to *ssa.BasicBlock) bool {
@@ -378,10 +371,6 @@ func reachesWithFewerReceives(
 			instr := cur.block.Instrs[i]
 			if instr == ret {
 				return recvs, true
-			}
-			if call, ok := instr.(*ssa.Call); ok && inspect.IsNoReturnCall(call) {
-				dead = true
-				break
 			}
 			if stopRecv[instr] {
 				recvs++
@@ -810,9 +799,8 @@ func findUnconditionalChanSendsDepth(goFn *ssa.Function, ch ssa.Value, depth int
 		}
 		return 0
 	})
-	noStop := func(ssa.Instruction) bool { return false }
 	for _, ds := range deferSends {
-		if inspect.UnreachableBlock(ds.def.Block()) || engine.Reaches(ds.def, ds.def, noStop, nil) {
+		if inspect.UnreachableBlock(ds.def.Block()) || inspect.Repeats(ds.def) {
 			continue
 		}
 		ok := true
@@ -1175,9 +1163,9 @@ func normalizeCond(branch *ssa.If, cond ssa.Value, taken bool) normCond {
 		// len/cap are always >= 0, so 0 < len(s) <=> len(s) != 0 and
 		// len(s) < 1 <=> len(s) == 0.
 		if op == token.LSS {
-			if n, ok := inspect.IntConstVal(x); ok && n == 0 && isLenOrCapCall(y) {
+			if n, ok := inspect.IntConst(x); ok && n == 0 && isLenOrCapCall(y) {
 				op, x, y, taken = token.EQL, y, x, !taken
-			} else if n, ok := inspect.IntConstVal(y); ok && n == 1 && isLenOrCapCall(x) {
+			} else if n, ok := inspect.IntConst(y); ok && n == 1 && isLenOrCapCall(x) {
 				return normCond{branch: branch, op: token.EQL, x: x, y: ssa.NewConst(constant.MakeInt64(0), y.Type()), taken: taken}
 			}
 		}
@@ -1244,7 +1232,7 @@ func infeasibleEdgeFromGo(goInstr *ssa.Go) func(from, to *ssa.BasicBlock) bool {
 	never := func(_, _ *ssa.BasicBlock) bool { return false }
 	// Do not compare conditions across loop iterations: one SSA value holds a
 	// fresh result on each pass.
-	if engine.Reaches(goInstr, goInstr, func(ssa.Instruction) bool { return false }, nil) {
+	if inspect.Repeats(goInstr) {
 		return never
 	}
 	var goConds []normCond
@@ -1300,8 +1288,7 @@ func phiCorrelatedWithGo(cond ssa.Value, want bool, goInstr *ssa.Go) bool {
 	if !ok || len(phi.Edges) < 2 {
 		return false
 	}
-	noStop := func(ssa.Instruction) bool { return false }
-	if engine.Reaches(phi, goInstr, noStop, nil) {
+	if engine.Reaches(phi, goInstr, inspect.Never, nil) {
 		return false
 	}
 	hasOpposite := false
@@ -1312,7 +1299,7 @@ func phiCorrelatedWithGo(cond ssa.Value, want bool, goInstr *ssa.Go) bool {
 			return false
 		}
 		predTerm := pred.Instrs[len(pred.Instrs)-1]
-		fromGo := goInstr.Block() == pred || engine.Reaches(goInstr, predTerm, noStop, nil)
+		fromGo := goInstr.Block() == pred || engine.Reaches(goInstr, predTerm, inspect.Never, nil)
 		val, isBool := inspect.BoolConstVal(edge)
 		if fromGo {
 			reachedFromGo = true

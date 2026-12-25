@@ -7,6 +7,7 @@ import (
 )
 
 func TestBusyWait(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleBusyWait, `package p
 
 import (

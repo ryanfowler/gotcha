@@ -10,6 +10,7 @@ import (
 // Each rule of the modules leaks and security has a check, and each check has a
 // rule of these modules.
 func TestChecks(t *testing.T) {
+	t.Parallel()
 	rules := slices.Concat(report.RulesOf(report.ModuleLeaks), report.RulesOf(report.ModuleSecurity))
 	known := make(map[string]bool)
 	for _, rule := range rules {

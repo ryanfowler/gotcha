@@ -8,6 +8,7 @@ import (
 
 // TestMissingTruncate checks the files that a function writes again without os.O_TRUNC.
 func TestMissingTruncate(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleMissingTruncate, `package p
 
 import (

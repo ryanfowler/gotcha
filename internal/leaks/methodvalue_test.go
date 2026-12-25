@@ -13,6 +13,7 @@ import (
 // TestMethodValues runs all rules on calls of method values. Such a call has no argument for the receiver, so a rule that
 // expects one stops with a panic.
 func TestMethodValues(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"github.com/gin-gonic/gin/gin.go": `package gin
 
@@ -254,5 +255,5 @@ func E() (string, error) {
 			rules[rule.ID] = true
 		}
 	}
-	analyzertest.Run(t, dir, diagOnly(leaks.NewAnalyzer(leaks.Config{Rules: rules})), "p")
+	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: rules}), "p")
 }

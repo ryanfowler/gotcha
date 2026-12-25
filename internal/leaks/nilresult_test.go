@@ -7,6 +7,7 @@ import (
 )
 
 func TestNilResultUse(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleNilResultUse, `package p
 
 import (

@@ -13,6 +13,7 @@ import (
 // TestResourceMethods checks the methods of a resource in the package that declares it.
 // The body of such a method shows if the method keeps or releases its receiver.
 func TestResourceMethods(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"github.com/jackc/pgx/v5/pgxpool/pool.go": `package pgxpool
 

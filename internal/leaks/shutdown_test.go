@@ -7,6 +7,7 @@ import (
 )
 
 func TestShutdownDoneContext(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleShutdownWait, `package p
 
 import (
@@ -192,6 +193,7 @@ func GoodStopSignal(srv *http.Server) {
 }
 
 func TestShutdownInMain(t *testing.T) {
+	t.Parallel()
 	const imports = `package main
 
 import (
@@ -373,6 +375,6 @@ func run(wg *sync.WaitGroup) {
 	srv.ListenAndServe()
 }`,
 	} {
-		t.Run(name, func(t *testing.T) { runRule(t, report.RuleShutdownWait, imports+body+"\n") })
+		t.Run(name, func(t *testing.T) { t.Parallel(); runRule(t, report.RuleShutdownWait, imports+body+"\n") })
 	}
 }

@@ -8,6 +8,7 @@ import (
 
 // TestReusedBuffer checks the slices of a read buffer that other code keeps.
 func TestReusedBuffer(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleOverwrittenElement, `package p
 
 import (

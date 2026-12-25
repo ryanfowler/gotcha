@@ -7,6 +7,7 @@ import (
 )
 
 func TestHelperOpensResource(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleResourceLeak, `package p
 
 import (
@@ -229,6 +230,7 @@ func Again(dir string) (string, error) {
 }
 
 func TestHelperSendsRequest(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleHTTPBodyLeak, `package p
 
 import (
@@ -447,6 +449,7 @@ func (c *client) Short(req *http.Request) (int, error) {
 
 // TestNestedMerges checks a variable that gets its value through more than one merge.
 func TestNestedMerges(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleResourceLeak, `package p
 
 import (

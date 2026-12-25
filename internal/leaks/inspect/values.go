@@ -336,14 +336,6 @@ func ElementsOf(slice *ssa.Slice) []ssa.Value {
 	return list
 }
 
-// Outermost returns the outermost function with syntax that contains fn.
-func Outermost(fn *ssa.Function) *ssa.Function {
-	for fn.Parent() != nil && fn.Parent().Syntax() != nil {
-		fn = fn.Parent()
-	}
-	return fn
-}
-
 // PipeWriter is the writer of an io.Pipe. A read from the pipe returns only if the writer writes data or closes the
 // pipe.
 var PipeWriter = &Resource{Name: "pipe writer", Releases: []string{"Close", "CloseWithError"}}
@@ -448,7 +440,7 @@ func NameOf(v ssa.Value) string {
 	return ""
 }
 
-// IntConst returns the value of an integer constant.
+// IntConst returns the value of a constant that is an integer. The constant can have a floating-point type.
 func IntConst(v ssa.Value) (value int64, ok bool) {
 	k, isConst := v.(*ssa.Const)
 	if !isConst || k.Value == nil {

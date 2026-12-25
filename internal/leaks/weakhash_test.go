@@ -11,6 +11,7 @@ import (
 )
 
 func TestWeakPasswordHash(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleWeakPasswordHash, `package p
 
 import (
@@ -97,6 +98,7 @@ func Good(user *User, request *Request, password string) {
 }
 
 func TestWeakPasswordHashGorm(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"gorm.io/gorm/gorm.go": `package gorm
 
@@ -121,5 +123,5 @@ func BadSpaceless(db *gorm.DB, password string) {
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleWeakPasswordHash: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, a, "p")
 }
