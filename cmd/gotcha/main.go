@@ -112,8 +112,8 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&output.baseline, "baseline", "", "do not report the findings that this baseline file accepts")
 	writeBaseline := fs.String("write-baseline", "", "write the current findings to this baseline file")
 	uiData := fs.String("export-ui-data", "", "write the findings and the lock matrices to this JSON file")
-	changedFilesFlag := fs.String("changed-files", "", "comma-separated file paths; report only findings in these files")
-	diffBase := fs.String("diff-base", "", "git revision; report only findings in files changed relative to this revision")
+	changedFilesFlag := fs.String("changed-files", "", "comma-separated file paths; report only findings that are in these files or have an evidence step there")
+	diffBase := fs.String("diff-base", "", "git revision; report only findings that are in a file changed relative to this revision, or have an evidence step there")
 	fs.StringVar(&output.confidence, "confidence", report.ConfidenceLikely, "smallest confidence of the reported findings: unsupported, likely, or proven; proven omits the findings that depend on an assumption, and unsupported adds those for which the program gives no evidence")
 	fix := fs.Bool("fix", false, "apply suggested fixes to source files")
 	serveMode := fs.Bool("serve", false, "start the web UI server to browse findings and lock matrices in a browser")
@@ -253,7 +253,7 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	if *fix {
 		var applied, files int
-		findings, applied, files, err = report.ApplyFixes(findings)
+		findings, applied, files, err = report.ApplyFixes(dropOtherFixes(findings, changedSet))
 		if err != nil {
 			return fail(err)
 		}

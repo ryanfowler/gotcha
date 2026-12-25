@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/tools/go/packages"
@@ -71,6 +73,7 @@ type diskCache struct {
 	loadStart      time.Time
 	files          map[string]sourceFile
 	factHashes     map[*packages.Package]string // "" for a package without a key
+	stored         atomic.Bool                  // the run wrote a result or facts
 }
 
 // sourceFile describes a source file at the time of the cache keys.
@@ -340,6 +343,7 @@ func (c *diskCache) store(n *pkgNode) error {
 	if err != nil {
 		return err
 	}
+	c.stored.Store(true)
 	c.putFacts(n.factCacheKey, data)
 	if n.isRoot {
 		c.put(n.rootCacheKey, n.pkgResult)
@@ -433,11 +437,17 @@ func writeAtomicFile(path string, data []byte) {
 	cleanup = false
 }
 
-// The cache removes the files that no run used for maxUnused. As the build cache
-// of Go does, it writes the time of the last use only if the old one is older
-// than usePrecision, and looks for old files at most once in each pruneInterval.
+// The cache removes the files that no run used for maxUnused, and then the least
+// recently used files until the others have at most maxCacheBytes. Each build of
+// gotcha makes new files for all packages: about 35 MB for a project with 2500
+// packages and dependencies. Thus the limit has space for many builds.
+//
+// As the build cache of Go does, the cache writes the time of the last use only if
+// the old one is older than usePrecision. A run that stores nothing looks for files
+// to remove at most once in each pruneInterval.
 const (
 	maxUnused     = 7 * 24 * time.Hour
+	maxCacheBytes = 512 << 20
 	usePrecision  = time.Hour
 	pruneInterval = 24 * time.Hour
 	pruneMarker   = ".gotcha-last-prune"
@@ -450,15 +460,17 @@ func markUsed(path string, now time.Time) {
 	}
 }
 
-// prune removes the files that no run used for a long time. It removes only files
-// with the names that the cache gives, because the user selects the directory. A
-// failure is not an error: a later run tries again.
+// prune removes the files that no run used for a long time, and the least recently
+// used files of a cache that is too large. It removes only files with the names that
+// the cache gives, because the user selects the directory. A failure is not an
+// error: a later run tries again.
 func (c *diskCache) prune(now time.Time) {
 	if c == nil {
 		return
 	}
 	marker := filepath.Join(c.dir, pruneMarker)
-	if info, err := os.Stat(marker); err == nil {
+	// Only a run that stores files can make the cache too large.
+	if info, err := os.Stat(marker); err == nil && !c.stored.Load() {
 		// A time in the future is wrong. It must not stop the removal.
 		if age := now.Sub(info.ModTime()); age >= 0 && age < pruneInterval {
 			return
@@ -472,6 +484,14 @@ func (c *diskCache) prune(now time.Time) {
 	if err := os.Chtimes(marker, now, now); err != nil {
 		return // the directory is not writable
 	}
+
+	type entry struct {
+		path string
+		size int64
+		used time.Time
+	}
+	var entries []entry
+	var total int64
 	for _, dir := range dirs {
 		if !dir.IsDir() || len(dir.Name()) != 2 || !isHex(dir.Name()) {
 			continue
@@ -481,9 +501,35 @@ func (c *diskCache) prune(now time.Time) {
 			if !isCacheFile(dir.Name(), file.Name()) {
 				continue
 			}
-			if info, err := file.Info(); err == nil && info.Mode().IsRegular() && now.Sub(info.ModTime()) > maxUnused {
-				os.Remove(filepath.Join(c.dir, dir.Name(), file.Name()))
+			info, err := file.Info()
+			if err != nil || !info.Mode().IsRegular() {
+				continue
 			}
+			path := filepath.Join(c.dir, dir.Name(), file.Name())
+			if now.Sub(info.ModTime()) > maxUnused {
+				os.Remove(path)
+				continue
+			}
+			// Another run can be writing a recent temporary file.
+			if !strings.HasPrefix(file.Name(), tempPrefix) {
+				entries = append(entries, entry{path, info.Size(), info.ModTime()})
+				total += info.Size()
+			}
+		}
+	}
+	if total <= maxCacheBytes {
+		return
+	}
+	slices.SortFunc(entries, func(a, b entry) int {
+		return cmp.Or(a.used.Compare(b.used), cmp.Compare(a.path, b.path))
+	})
+	for _, e := range entries {
+		if total <= maxCacheBytes {
+			return
+		}
+		// Another run can have removed the file.
+		if err := os.Remove(e.path); err == nil || os.IsNotExist(err) {
+			total -= e.size
 		}
 	}
 }
