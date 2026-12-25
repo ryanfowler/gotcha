@@ -99,23 +99,6 @@ func (r *run) parse(n *pkgNode, typesOnly bool) (files []*ast.File, current bool
 	if len(paths) >= 8 {
 		workers = min(r.workers, len(paths)/2)
 	}
-	if workers <= 1 {
-		for i, path := range paths {
-			data, err := os.ReadFile(path)
-			if err != nil {
-				return nil, false, err
-			}
-			if r.cache != nil && !r.cache.isCurrent(path, data) {
-				changed.Store(true)
-			}
-			files[i], err = parser.ParseFile(r.fset, path, data, mode)
-			if err != nil {
-				return nil, false, err
-			}
-		}
-		return files, !changed.Load(), nil
-	}
-
 	data := make([][]byte, len(paths))
 	eachParallel(len(paths), workers, func(i int) {
 		b, err := os.ReadFile(paths[i])
@@ -134,12 +117,13 @@ func (r *run) parse(n *pkgNode, typesOnly bool) (files []*ast.File, current bool
 		}
 	}
 
-	// Reserve one range in r.fset so parallel parses get positions in path order.
+	// Reserve one range in r.fset, so that the positions follow the order of the paths and
+	// not the order in which the parallel parses end. Rules compare positions of two files.
 	total := 0
 	for _, b := range data {
 		total += len(b) + 1
 	}
-	slot := r.fset.AddFile("", -1, total-1)
+	slot := r.fset.AddFile("", -1, total)
 	base := slot.Base()
 	r.fset.RemoveFile(slot)
 	bases := make([]int, len(paths))
