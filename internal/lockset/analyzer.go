@@ -880,7 +880,9 @@ func (fa *funcAnalysis) transfer(b *ssa.BasicBlock, in *State) *State {
 			if fa.pkg.mode != modeSummaryOnly {
 				fa.observe(st, instr)
 			} else {
-				fa.recordAliasPoint(st, instr)
+				if fa.pkg.hasLocks {
+					fa.recordAliasPoint(st, instr)
+				}
 				if fa.seeksMutation() && !st.mayHoldLocal() && fa.instrMutatesRecv(instr) {
 					fa.noteMutation(instr)
 				}

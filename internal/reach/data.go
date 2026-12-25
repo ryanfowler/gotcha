@@ -544,6 +544,7 @@ func changesMap(instr ssa.Instruction) bool {
 func (p *Program) Races(rules map[string]bool) []report.Finding {
 	var out []report.Finding
 	var names []string
+	var extra [][]report.EvidenceStep
 	byFunc := make(map[string]int) // the index in out
 	for _, d := range p.data {
 		f, ok := p.race(d, report.RuleRequestRace)
@@ -563,6 +564,7 @@ func (p *Program) Races(rules map[string]bool) []report.Finding {
 			byFunc[key] = len(out)
 			out = append(out, f)
 			names = append(names, d.Name)
+			extra = append(extra, nil)
 			continue
 		}
 		first, name := &out[i], d.Name
@@ -572,8 +574,13 @@ func (p *Program) Races(rules map[string]bool) []report.Finding {
 			names[i], name = name, names[i]
 		}
 		first.Consequence = report.Worse(first.Consequence, f.Consequence)
-		first.Evidence = append(first.Evidence, report.EvidenceStep{File: f.File, Line: f.Line, Column: f.Column,
+		extra[i] = append(extra[i], report.EvidenceStep{File: f.File, Line: f.Line, Column: f.Column,
 			Label: "the same function changes " + name, Kind: report.StepConflict})
+	}
+	for i := range out {
+		if len(extra[i]) > 0 {
+			out[i].Evidence = append(out[i].Evidence, extra[i]...)
+		}
 	}
 	return out
 }

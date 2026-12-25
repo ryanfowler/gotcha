@@ -217,6 +217,62 @@ func (s *Store) Get() map[string]int {
 	}
 }
 
+// A getter that acquires and releases a shared lock locally must still export
+// ReturnAlias even when its only intra-package caller already holds RLock on entry.
+func TestReturnAliasLocalRLockWithCallerRLock(t *testing.T) {
+	const src = `package store
+
+import "sync"
+
+type Store struct {
+	mu sync.RWMutex
+	m  map[string]int
+}
+
+func (s *Store) Set(k string, v int) {
+	s.mu.Lock()
+	s.m[k] = v
+	s.mu.Unlock()
+}
+
+func (s *Store) getLocal() map[string]int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.m
+}
+
+func (s *Store) Caller() map[string]int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.getLocal()
+}
+`
+	want := facts.ReturnAlias{
+		ResultIdx: 0,
+		ParamIdx:  0,
+		FieldPath: "m",
+		Datum:     "store.Store.m",
+		GuardLock: "store.Store.mu",
+		Mutated:   true,
+	}
+	for _, tc := range []struct {
+		name     string
+		analyzer *analysis.Analyzer
+	}{
+		{"Full", Analyzer},
+		{"FactsOnly", FactsOnlyAnalyzer},
+		{"SummaryOnly", SummaryOnlyAnalyzer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, objFacts, _ := runPassOnSource(t, "example.com/store", src, tc.analyzer)
+			sum := findExportedSummary(t, objFacts, "getLocal")
+			if len(sum.ReturnedAliases) != 1 || sum.ReturnedAliases[0] != want {
+				t.Errorf("getLocal ReturnedAliases = %+v, want [%+v]", sum.ReturnedAliases, want)
+			}
+		})
+	}
+}
+
 // Bug 2: NoWaitAnalyzer exports NoWait for functions calling stdlib helpers
 // with wait-free local callbacks and local promoted methods, while keeping
 // waiting callbacks and waiting promoted methods as mayWait.

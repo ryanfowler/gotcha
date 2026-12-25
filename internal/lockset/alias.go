@@ -191,7 +191,7 @@ func traceReturnAlias(fi *FuncInfo, v ssa.Value, resultIdx int, pkg *types.Packa
 	// Prefer a lock that actually guards mutations of datum; suppress if ambiguous.
 	var matchedLocks, allLocks []string
 	for lk := range pt.Locks {
-		if lockHeldOnReturn(fi.Summary, lk) || lockRequiredOnEntry(fi.Summary, lk) || fi.Entry.Locks[lk] != facts.LockNone {
+		if !pt.Held.MustLocal(lk) || lockHeldOnReturn(fi.Summary, lk) {
 			continue
 		}
 		cls := lockClassName(fi.Fn, lk, pkg)
@@ -313,15 +313,6 @@ func lockHeldOnReturn(s *facts.LockSummary, k engine.LockKey) bool {
 	}
 	for _, u := range s.Uncertain {
 		if u.Lock == k {
-			return true
-		}
-	}
-	return false
-}
-
-func lockRequiredOnEntry(s *facts.LockSummary, k engine.LockKey) bool {
-	for _, t := range s.RequiredLocks {
-		if t.Lock == k {
 			return true
 		}
 	}

@@ -280,18 +280,150 @@ func (c *checker) checkEmptyLoops(fn *ssa.Function) {
 	if len(fn.Blocks) == 2 && len(fn.Blocks[0].Instrs) == 1 {
 		return
 	}
-	ast.Inspect(syntax, func(n ast.Node) bool {
+	info := c.pass.TypesInfo
+	var walk func(n ast.Node)
+	walkStmts := func(stmts []ast.Stmt) {
+		dead := false
+		for _, stmt := range stmts {
+			if dead {
+				if !hasLabel(stmt) {
+					continue
+				}
+				dead = false
+			}
+			walk(stmt)
+			if loops == 0 {
+				return
+			}
+			switch s := stmt.(type) {
+			case *ast.ReturnStmt, *ast.BranchStmt:
+				dead = true
+			case *ast.ForStmt:
+				if isEmptyLoop(info, s) {
+					dead = true
+				}
+			}
+		}
+	}
+	walk = func(n ast.Node) {
+		if n == nil || loops == 0 {
+			return
+		}
 		switch x := n.(type) {
 		case *ast.FuncLit:
-			return n == syntax
+			if n != syntax {
+				return
+			}
+			if x.Body != nil {
+				walkStmts(x.Body.List)
+			}
+		case *ast.FuncDecl:
+			if x.Body != nil {
+				walkStmts(x.Body.List)
+			}
+		case *ast.BlockStmt:
+			walkStmts(x.List)
+		case *ast.CaseClause:
+			walkStmts(x.Body)
+		case *ast.CommClause:
+			walkStmts(x.Body)
+		case *ast.IfStmt:
+			val, isConst := constBoolExpr(info, x.Cond)
+			if !isConst || val || hasLabel(x.Body) {
+				walk(x.Body)
+			}
+			if x.Else != nil && (!isConst || !val || hasLabel(x.Else)) {
+				walk(x.Else)
+			}
 		case *ast.ForStmt:
-			if x.Cond == nil && x.Post == nil && len(x.Body.List) == 0 && loops > 0 {
+			if isEmptyLoop(info, x) {
 				loops-- // go/ssa has no block for a loop that does not run
 				c.reportBusyWait(fn, idle{pos: x.For})
+				return
 			}
+			val, isConst := constBoolExpr(info, x.Cond)
+			if !isConst || val || hasLabel(x.Body) {
+				walk(x.Body)
+			}
+		case *ast.RangeStmt:
+			walk(x.Body)
+		case *ast.SwitchStmt:
+			walk(x.Body)
+		case *ast.TypeSwitchStmt:
+			walk(x.Body)
+		case *ast.SelectStmt:
+			walk(x.Body)
+		case *ast.LabeledStmt:
+			walk(x.Stmt)
+		}
+	}
+	walk(syntax)
+}
+
+func isEmptyLoop(info *types.Info, x *ast.ForStmt) bool {
+	if x.Post != nil {
+		return false
+	}
+	if x.Cond != nil {
+		val, isConst := constBoolExpr(info, x.Cond)
+		if !isConst || !val {
+			return false
+		}
+	}
+	return isEmptyLoopBody(x.Body)
+}
+
+func isEmptyLoopBody(body *ast.BlockStmt) bool {
+	if body == nil {
+		return true
+	}
+	for _, stmt := range body.List {
+		switch s := stmt.(type) {
+		case *ast.EmptyStmt:
+			continue
+		case *ast.BlockStmt:
+			if !isEmptyLoopBody(s) {
+				return false
+			}
+		case *ast.BranchStmt:
+			return s.Tok == token.CONTINUE && s.Label == nil
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func constBoolExpr(info *types.Info, expr ast.Expr) (val, ok bool) {
+	if info == nil || expr == nil {
+		return false, false
+	}
+	tv, found := info.Types[expr]
+	if !found || tv.Value == nil || tv.Value.Kind() != constant.Bool {
+		return false, false
+	}
+	return constant.BoolVal(tv.Value), true
+}
+
+func hasLabel(n ast.Node) bool {
+	if n == nil {
+		return false
+	}
+	found := false
+	ast.Inspect(n, func(cur ast.Node) bool {
+		if found {
+			return false
+		}
+		switch cur.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.LabeledStmt:
+			found = true
+			return false
 		}
 		return true
 	})
+	return found
 }
 
 // afterFault reports whether the code uses memory through a constant nil pointer before

@@ -237,6 +237,34 @@ func TestStandardLibraryOnce(t *testing.T) {
 	}
 }
 
+// TestUnsafeSkippedByFactAnalyzer checks that a fact-producing analyzer is not
+// run on the synthetic "unsafe" package when a tested package imports it.
+func TestUnsafeSkippedByFactAnalyzer(t *testing.T) {
+	ran := make(map[string]int)
+	a := &analysis.Analyzer{
+		Name:      "nounsafe",
+		Doc:       "records packages analyzed",
+		FactTypes: []analysis.Fact{new(bad)},
+		Run: func(pass *analysis.Pass) (any, error) {
+			ran[pass.Pkg.Path()]++
+			if pass.Pkg.Path() == "unsafe" {
+				t.Errorf("analyzer ran on unsafe (files=%d)", len(pass.Files))
+			}
+			return nil, nil
+		},
+	}
+	errs := run(t, a, "package p\n\nimport \"unsafe\"\n\nvar Size = unsafe.Sizeof(0)\n")
+	if len(errs) > 0 {
+		t.Fatalf("unexpected errors: %q", errs)
+	}
+	if ran["p"] != 1 {
+		t.Errorf("ran[p] = %d, want 1", ran["p"])
+	}
+	if ran["unsafe"] != 0 {
+		t.Errorf("ran[unsafe] = %d, want 0", ran["unsafe"])
+	}
+}
+
 func TestValidateFixes(t *testing.T) {
 	const src = "package p\n\nfunc F() {} // want \"fix\"\n"
 	for _, tc := range []struct {
