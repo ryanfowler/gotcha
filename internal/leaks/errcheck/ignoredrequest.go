@@ -1,6 +1,7 @@
 package errcheck
 
 import (
+	"go/token"
 	"slices"
 	"strings"
 
@@ -47,14 +48,17 @@ func CheckIgnoredRequestErrors(c *inspect.Checker) {
 			return
 		}
 		r := requestData{c, data, fill}
-		stored := r.stored(fn)
+		stored, row := r.stored(fn)
 		if stored == nil || r.hasOtherData() || r.isExamined(engine.Frame(fn)) {
+			return
+		}
+		if row != nil && (requestData{c, row, fill}).isExamined(engine.Frame(fn)) {
 			return
 		}
 		short := inspect.CalleeOf(&fill.Call).Name()
 		c.Emit(fn, report.RuleIgnoredRequest, fill.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 			"the handler ignores the error of "+short+" and stores the data",
-			"the handler ignores the error of "+short+", so for a request with wrong JSON it stores empty fields at "+c.At(stored.Pos())+"; examine the error and send the status 400",
+			"the handler ignores the error of "+short+", so for a request that it cannot read it stores empty fields at "+c.At(stored.Pos())+"; examine the error and send the status 400",
 			[]report.Evidence{
 				{Pos: fill.Pos(), Label: "the handler ignores the error of this call"},
 				{Pos: stored.Pos(), Label: "the handler stores the data here", Kind: report.StepConflict},
@@ -73,7 +77,7 @@ func isUsed(call *ssa.Call) bool {
 // filledStruct returns the variable that the call fill fills, or nil.
 func filledStruct(fill *ssa.Call) *ssa.Alloc {
 	args := inspect.ArgsOf(&fill.Call)
-	for _, arg := range slices.Backward(args) {
+	for _, arg := range args {
 		if data, ok := inspect.MadeFrom(arg).(*ssa.Alloc); ok && isOneEntry(data.Type()) {
 			return data
 		}
@@ -114,48 +118,69 @@ func (r requestData) isStruct(v ssa.Value) bool {
 	return v == ssa.Value(r.data)
 }
 
-// stored returns a call in fn that stores the struct or its fields in a database after the call that fills it, or nil.
-func (r requestData) stored(fn *ssa.Function) (stored *ssa.Call) {
+// stored returns a call in fn that stores the struct or its fields in a database after the call that fills it, or nil. row is
+// the different struct that the call stores, if the code copied the fields to it.
+func (r requestData) stored(fn *ssa.Function) (stored *ssa.Call, row *ssa.Alloc) {
 	inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
-		if call, ok := instr.(*ssa.Call); ok && r.isStoredBy(call) && engine.Dominates(r.fill, call) {
+		call, ok := instr.(*ssa.Call)
+		if !ok || !engine.Dominates(r.fill, call) {
+			return false
+		}
+		if r.isStoredBy(call) {
 			stored = call
+		} else if storesStruct.HasFunc(inspect.CalleeOf(&call.Call)) {
+			for _, arg := range inspect.ArgsOf(&call.Call) {
+				if copied := r.copiedTo(arg); copied != nil {
+					stored, row = call, copied
+				}
+			}
 		}
 		return stored != nil
 	})
-	return stored
+	return stored, row
 }
 
+// isStoredBy reports whether call stores the struct or one of its fields.
 func (r requestData) isStoredBy(call *ssa.Call) bool {
 	callee, args := inspect.CalleeOf(&call.Call), inspect.ArgsOf(&call.Call)
 	switch {
 	case storesStruct.HasFunc(callee):
-		return slices.ContainsFunc(args, func(arg ssa.Value) bool { return r.isStruct(arg) || r.isCopied(arg) })
+		return slices.ContainsFunc(args, r.isStruct)
 	case storesColumn.HasFunc(callee):
-		return r.isField(args[len(args)-1])
+		return len(args) > 0 && r.isField(args[len(args)-1])
 	case runsChange.HasFunc(callee), runsInsert.HasFunc(callee):
 		at := slices.IndexFunc(args, func(arg ssa.Value) bool { return inspect.IsString(arg.Type()) })
 		if at < 0 || at+1 >= len(args) {
 			return false
 		}
 		text, _ := inspect.StringConst(args[at])
-		word := strings.ToUpper(inspect.FirstWord(strings.TrimSpace(text)))
-		// The first argument of an UPDATE is normally a new value, and the last one is the ID.
-		return word == "INSERT" && slices.ContainsFunc(args[at+1:], r.isField) || word == "UPDATE" && len(args) > at+2 && r.isField(args[at+1])
+		text = strings.ToUpper(text)
+		if strings.Contains(text, "COALESCE") || strings.Contains(text, "NULLIF") {
+			return false // the statement possibly ignores an empty text
+		}
+		switch inspect.FirstWord(strings.TrimSpace(text)) {
+		case "INSERT":
+			return slices.ContainsFunc(args[at+1:], r.isField)
+		case "UPDATE": // the first argument is a new value, if it is not in the condition
+			before, _, _ := strings.Cut(text, "WHERE")
+			return strings.ContainsAny(before, "?$") && r.isField(args[at+1])
+		}
 	}
 	return false
 }
 
-// isCopied reports whether v is a different struct that gets a field of the request, as in User{Name: req.Name}.
-func (r requestData) isCopied(v ssa.Value) bool {
+// copiedTo returns the variable of v, if it is a different struct that gets a field of the request, as in
+// User{Name: req.Name}, or nil.
+func (r requestData) copiedTo(v ssa.Value) *ssa.Alloc {
 	v = inspect.MadeFrom(v)
 	if load, ok := v.(*ssa.UnOp); ok {
 		v = engine.Origin(load.X)
 	}
 	row, ok := v.(*ssa.Alloc)
-	if !ok || inspect.HasMethod(row.Type(), "BeforeCreate", "BeforeSave") {
-		return false
+	if !ok || inspect.HasMethod(row.Type(), "BeforeCreate", "BeforeSave") || !r.fillsRow(row) {
+		return nil
 	}
-	return r.fillsRow(row)
+	return row
 }
 
 // fillsRow reports whether the code stores a field of the request in a field of row, or of the literal that it copies to row.
@@ -202,7 +227,12 @@ func (r requestData) isExamined(fn *ssa.Function) bool {
 	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.BinOp:
-			return r.isField(x.X) || r.isField(x.Y)
+			switch x.Op {
+			case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
+				return r.isFrom(x.X, 0) || r.isFrom(x.Y, 0)
+			}
+		case *ssa.If:
+			return r.isField(x.Cond)
 		case *ssa.Call:
 			callee := inspect.CalleeOf(&x.Call)
 			if x == r.fill || r.isStoredBy(x) || callee != nil && (changesText.Matches(callee.Name()) || writesData.Matches(callee.Name()) || isDatabase(callee.FullName())) {
@@ -213,6 +243,16 @@ func (r requestData) isExamined(fn *ssa.Function) bool {
 		}
 		return false
 	}) || slices.ContainsFunc(fn.AnonFuncs, r.isExamined)
+}
+
+// isFrom reports whether the code makes v from the data, as in len(strings.TrimSpace(user.Name)). depth is the number of calls
+// around v.
+func (r requestData) isFrom(v ssa.Value, depth int) bool {
+	if r.isField(v) || r.isStruct(v) {
+		return true
+	}
+	call, ok := engine.Origin(v).(*ssa.Call)
+	return ok && depth < 3 && slices.ContainsFunc(inspect.ArgsOf(&call.Call), func(arg ssa.Value) bool { return r.isFrom(arg, depth+1) })
 }
 
 // isDatabase reports whether fullName is that of a function of a package for a database.

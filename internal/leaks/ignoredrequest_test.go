@@ -39,6 +39,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/labstack/echo/v4"
 	"gorm.io/gorm"
@@ -70,7 +71,7 @@ func (u User) Validate() error {
 
 func Create(w http.ResponseWriter, r *http.Request) {
 	var user User
-	json.NewDecoder(r.Body).Decode(&user) // want "the handler ignores the error of Decode, so for a request with wrong JSON it stores empty fields at p.go:41"
+	json.NewDecoder(r.Body).Decode(&user) // want "the handler ignores the error of Decode, so for a request that it cannot read it stores empty fields at p.go:42"
 	user.Password, _ = HashPassword(user.Password)
 	db.Create(&user)
 	json.NewEncoder(w).Encode(user)
@@ -158,6 +159,60 @@ func GoodID(w http.ResponseWriter, r *http.Request) {
 	json.NewDecoder(r.Body).Decode(&user)
 	conn.Exec("UPDATE users SET active = false WHERE id = $1", user.ID)
 	conn.Exec("DELETE FROM users WHERE id = $1", user.ID)
+}
+
+func Joined(c echo.Context) error {
+	var user User
+	c.Bind(&user) // want "the handler ignores the error of Bind"
+	user.Name = user.Name + "!"
+	return db.Create(&user).Error
+}
+
+func GoodTrim(c echo.Context) error {
+	var user User
+	c.Bind(&user)
+	if len(strings.TrimSpace(user.Name)) == 0 {
+		return errors.New("no name")
+	}
+	return db.Create(&user).Error
+}
+
+func GoodCopy(c echo.Context) error {
+	var input struct{ Name string }
+	c.Bind(&input)
+	user := User{Name: input.Name}
+	if err := user.Validate(); err != nil {
+		return err
+	}
+	return db.Create(&user).Error
+}
+
+func GoodFlag(c echo.Context) error {
+	var user struct {
+		Name     string
+		Accepted bool
+	}
+	c.Bind(&user)
+	if !user.Accepted {
+		return errors.New("not accepted")
+	}
+	return db.Create(&user).Error
+}
+
+func GoodStruct(c echo.Context) error {
+	var user User
+	c.Bind(&user)
+	if user == (User{}) {
+		return errors.New("empty")
+	}
+	return db.Create(&user).Error
+}
+
+func GoodWhere(w http.ResponseWriter, r *http.Request) {
+	var user User
+	json.NewDecoder(r.Body).Decode(&user)
+	conn.Exec("UPDATE users SET active = false WHERE name = $1 AND id = $2", user.Name, user.ID)
+	conn.Exec("UPDATE users SET name = COALESCE(NULLIF($1, ''), name) WHERE id = $2", user.Name, user.ID)
 }
 
 func GoodHook(c echo.Context) error {
