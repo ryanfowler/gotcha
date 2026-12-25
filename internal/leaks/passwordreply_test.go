@@ -207,6 +207,91 @@ func GoodMarshal(c *gin.Context, db *gorm.DB) {
 	c.JSON(200, member)
 }
 
+func GoodReplace(c *gin.Context, db *gorm.DB) {
+	var user User
+	db.First(&user)
+	user = User{ID: user.ID, Name: user.Name}
+	c.JSON(200, user)
+}
+
+func GoodReplaceElement(c *gin.Context, db *gorm.DB) {
+	var users []User
+	db.Find(&users)
+	for i, user := range users {
+		users[i] = User{ID: user.ID}
+	}
+	c.JSON(200, users)
+}
+
+func hide(user *User) { *user = User{ID: user.ID} }
+
+func GoodReplaceByPointer(c *gin.Context, db *gorm.DB) {
+	var user User
+	db.First(&user)
+	hide(&user)
+	c.JSON(200, user)
+}
+
+func empty(s *string)          { *s = "" }
+func (u *User) CleanByField() { empty(&u.Password) }
+
+func GoodFieldPointer(c *gin.Context, db *gorm.DB) {
+	var user User
+	db.First(&user)
+	user.CleanByField()
+	c.JSON(200, user)
+}
+
+func cleanAny(v any) {
+	if user, ok := v.(*User); ok {
+		user.Password = ""
+	}
+}
+
+func GoodAny(c *gin.Context, db *gorm.DB) {
+	var user User
+	db.First(&user)
+	cleanAny(&user)
+	c.JSON(200, user)
+}
+
+func GoodColumns(w http.ResponseWriter, db *sqlx.DB) {
+	var user User
+	db.Get(&user, "SELECT id, passport_no, (SELECT COUNT(*) FROM posts) FROM users LIMIT 1")
+	json.NewEncoder(w).Encode(user)
+}
+
+type Customer struct {
+	Password string ` + "`gorm:\"column:password;-:all\"`" + `
+}
+
+func GoodGormTag(c *gin.Context, db *gorm.DB) {
+	var customer Customer
+	db.First(&customer)
+	c.JSON(200, customer)
+}
+
+type Teacher struct {
+	Password string ` + "`gorm:\"-:migration\"`" + `
+}
+
+func BadGormTag(c *gin.Context, db *gorm.DB) {
+	var teacher Teacher
+	db.First(&teacher)
+	c.JSON(200, teacher) // want "the reply contains the field Password"
+}
+
+type ProxyUser struct {
+	Password         string
+	Upload, Download int64
+}
+
+func GoodProxy(c *gin.Context, db *gorm.DB) {
+	var user ProxyUser
+	db.First(&user)
+	c.JSON(200, user)
+}
+
 type MailServer struct{ Password string }
 
 func GoodType(c *gin.Context, db *gorm.DB) {

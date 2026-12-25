@@ -33,6 +33,7 @@ func Bad(w http.ResponseWriter, r *http.Request, client *http.Client) {
 
 func Good(w http.ResponseWriter, r *http.Request, base string) {
 	http.Get("https://example.com/search?q=" + r.FormValue("q"))
+	http.Get("http://https://" + r.FormValue("host"))
 	http.Get(base + r.FormValue("path"))
 	http.NewRequest(r.FormValue("method"), "https://example.com/", nil)
 

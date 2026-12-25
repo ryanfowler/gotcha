@@ -182,6 +182,29 @@ func (s SQLStatement) Columns() (n int, ok bool) {
 	return n, end < 0 && !star
 }
 
+// Gives reports whether the result of a SELECT has one of the columns, which are in capital letters. It has all columns
+// if the statement selects "*".
+func (s SQLStatement) Gives(columns []string) bool {
+	if !s.startsWith("SELECT") {
+		return false
+	}
+	items := s[1:]
+	_, star, end := items.countItems("FROM")
+	if end < 0 {
+		return false
+	}
+	depth := 0
+	return star || slices.ContainsFunc(items[:end], func(token string) bool {
+		switch token {
+		case "(":
+			depth++
+		case ")":
+			depth--
+		}
+		return depth == 0 && slices.Contains(columns, token)
+	})
+}
+
 // skipSelectModifiers skips leading SELECT modifiers such as DISTINCT, DISTINCT ON (...),
 // ALL, TOP N / TOP (N) [PERCENT] [WITH TIES], and MySQL query hints.
 func (s SQLStatement) skipSelectModifiers() (SQLStatement, bool) {

@@ -17,9 +17,9 @@ import (
 var (
 	// sendsJSON matches the methods that send a value as JSON. The value is their first argument with an interface type.
 	sendsJSON = inspect.NewFuncSet(map[string]string{
-		"(*encoding/json.Encoder)":              "Encode",
-		"(*github.com/gin-gonic/gin.Context)":   "JSON IndentedJSON PureJSON SecureJSON AsciiJSON AbortWithStatusJSON",
-		"(github.com/labstack/echo/v*.Context)": "JSON JSONPretty",
+		"(*encoding/json.Encoder)":            "Encode",
+		"(*github.com/gin-gonic/gin.Context)": "JSON IndentedJSON PureJSON SecureJSON AsciiJSON AbortWithStatusJSON",
+		"(github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)":                         "JSON JSONPretty",
 		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx) (github.com/gofiber/fiber/v3.Ctx)": "JSON",
 	})
 	// readsRows matches the methods that fill a struct, or a slice of structs, with all columns of rows.
@@ -34,7 +34,8 @@ var (
 	})
 	// readsColumns matches the methods that write one column to each argument.
 	readsColumns = inspect.NewFuncSet(map[string]string{
-		"(*database/sql.Row) (*database/sql.Rows) (github.com/jackc/pgx/v4.Row) (github.com/jackc/pgx/v5.Row)": "Scan",
+		"(*database/sql.Row) (*database/sql.Rows) (github.com/jackc/pgx/v4.Row) (github.com/jackc/pgx/v4.Rows) " +
+			"(github.com/jackc/pgx/v5.Row) (github.com/jackc/pgx/v5.Rows)": "Scan",
 	})
 	// selectsColumns matches the methods that can remove a column from the result of a query.
 	selectsColumns = inspect.NewFuncSet(map[string]string{
@@ -72,7 +73,7 @@ func CheckPasswordReplies(c *inspect.Checker) {
 				continue
 			}
 			read := readOfPassword(variable, password)
-			if read == nil || !inspect.CanFollow(read, call) || possiblyRemoves(variable, password, read) {
+			if read == nil || !inspect.CanFollow(read, call) || possiblyRemoves(c, variable, password, read) {
 				continue
 			}
 			c.Emit(fn, report.RulePasswordInReply, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
@@ -166,7 +167,7 @@ func visiblePassword(address types.Type) *types.Var {
 	}
 	person, ok := named.Underlying().(*types.Struct)
 	// The type can select its JSON, or remove the password after each query.
-	if !ok || inspect.HasMethod(types.NewPointer(named), "MarshalJSON", "MarshalText", "AfterFind") {
+	if !ok || inspect.HasMethod(types.NewPointer(named), "MarshalJSON", "MarshalText", "AfterFind") || isProxyAccount(person) {
 		return nil
 	}
 	for i := range person.NumFields() {
@@ -182,14 +183,32 @@ func visiblePassword(address types.Type) *types.Var {
 	return nil
 }
 
+// isProxyAccount reports whether a struct counts the traffic of a person, as the panel of a proxy server does. The proxy
+// needs the password itself, and the panel must show it, because each person writes it in the settings of a client.
+func isProxyAccount(account *types.Struct) bool {
+	has := func(names ...string) bool {
+		return slices.ContainsFunc(names, func(name string) bool {
+			for i := range account.NumFields() {
+				if strings.EqualFold(account.Field(i).Name(), name) {
+					return true
+				}
+			}
+			return false
+		})
+	}
+	return has("Upload", "Up", "U") && has("Download", "Down", "D")
+}
+
 // hidesField reports whether the JSON, or the result of a query, does not have the field with this tag.
 func hidesField(tag reflect.StructTag) bool {
-	for _, key := range []string{"json", "gorm", "bson", "db"} {
+	for _, key := range []string{"json", "bson", "db"} {
 		if tag.Get(key) == "-" {
 			return true
 		}
 	}
-	return strings.Contains(tag.Get("gorm"), "->:false") || strings.HasPrefix(tag.Get("gorm"), "-:")
+	return slices.ContainsFunc(strings.Split(tag.Get("gorm"), ";"), func(option string) bool {
+		return slices.Contains([]string{"-", "-:all", "->:false"}, strings.TrimSpace(option))
+	})
 }
 
 // readOfPassword returns the call that writes the password of a row in a database to variable, or nil.
@@ -236,17 +255,19 @@ func fillsPassword(call *ssa.Call, password *types.Var) bool {
 	}
 	for _, arg := range call.Call.Args {
 		if text, ok := inspect.StringConst(engine.Origin(arg)); ok {
-			columns, _, _ := strings.Cut(strings.ToUpper(text), "FROM")
-			return strings.Contains(columns, "*") || strings.Contains(columns, "PASS")
+			statement, ok := inspect.ParseSQL(text)
+			return ok && (statement.Gives(passwordColumns) || statement.Gives(hashColumns))
 		}
 	}
 	return false
 }
 
-// possiblyRemoves reports whether the code after read possibly removes the password from variable.
-func possiblyRemoves(variable *ssa.Alloc, password *types.Var, read *ssa.Call) bool {
+// possiblyRemoves reports whether the code after read possibly removes the password from variable. A method of a
+// database gets the variable as an interface, and does not remove the password.
+func possiblyRemoves(c *inspect.Checker, variable *ssa.Alloc, password *types.Var, read *ssa.Call) bool {
 	writes := inspect.AnyInstr(variable.Parent(), func(instr ssa.Instruction) bool {
-		return writesField(instr, password) && inspect.CanFollow(read, instr)
+		store, ok := instr.(*ssa.Store)
+		return ok && (store.Addr == variable || writesField(store, password)) && inspect.CanFollow(read, store)
 	})
 	return writes || slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
 		switch x := ref.(type) {
@@ -254,6 +275,18 @@ func possiblyRemoves(variable *ssa.Alloc, password *types.Var, read *ssa.Call) b
 			return true
 		case *ssa.Call:
 			return canWriteField(x, password, 0)
+		case *ssa.MakeInterface:
+			return slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool {
+				call, ok := ref.(*ssa.Call)
+				if !ok {
+					return false
+				}
+				callee := inspect.CalleeOf(&call.Call)
+				if readsRows.HasFunc(callee) || readsQuery.HasFunc(callee) || sendsJSON.HasFunc(callee) {
+					return false
+				}
+				return callee == nil || callee.Pkg() != nil && inspect.InModule(c.Pass, callee.Pkg())
+			})
 		case *ssa.UnOp: // a function can change the elements of a slice
 			_, isSlice := x.Type().Underlying().(*types.Slice)
 			return isSlice && slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool {
@@ -265,18 +298,20 @@ func possiblyRemoves(variable *ssa.Alloc, password *types.Var, read *ssa.Call) b
 	})
 }
 
-// writesField reports whether instr writes to the given field of some struct.
-func writesField(instr ssa.Instruction, field *types.Var) bool {
-	store, ok := instr.(*ssa.Store)
-	if !ok {
-		return false
+// writesField reports whether store writes to the given field of some struct, or replaces a struct that a pointer or a
+// slice refers to.
+func writesField(store *ssa.Store, field *types.Var) bool {
+	switch addr := store.Addr.(type) {
+	case *ssa.Parameter:
+		return true
+	case *ssa.IndexAddr:
+		_, isSlice := addr.X.Type().Underlying().(*types.Slice) // not the array for variadic arguments
+		return isSlice
+	case *ssa.FieldAddr:
+		written, ok := engine.FieldVar(addr)
+		return ok && written == field
 	}
-	addr, ok := store.Addr.(*ssa.FieldAddr)
-	if !ok {
-		return false
-	}
-	written, ok := engine.FieldVar(addr)
-	return ok && written == field
+	return false
 }
 
 // canWriteField reports whether call can write to the given field of some struct. It can if its code is not known.
@@ -289,18 +324,24 @@ func canWriteField(call *ssa.Call, field *types.Var, depth int) bool {
 		return true
 	}
 	return inspect.AnyInstr(callee, func(instr ssa.Instruction) bool {
-		inner, ok := instr.(*ssa.Call)
-		return writesField(instr, field) || ok && takesPointer(inner) && canWriteField(inner, field, depth+1)
+		switch x := instr.(type) {
+		case *ssa.Store:
+			return writesField(x, field)
+		case *ssa.Call:
+			return takesPointer(x, field) && canWriteField(x, field, depth+1)
+		}
+		return false
 	})
 }
 
-// takesPointer reports whether a call has a pointer or a slice of structs as an argument, through which it can write.
-func takesPointer(call *ssa.Call) bool {
+// takesPointer reports whether a call has an argument through which it can write to the field: a pointer to a struct or
+// to a value with the type of the field, or a slice.
+func takesPointer(call *ssa.Call, field *types.Var) bool {
 	return slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
 		switch t := arg.Type().Underlying().(type) {
 		case *types.Pointer:
 			_, ok := t.Elem().Underlying().(*types.Struct)
-			return ok
+			return ok || types.Identical(t.Elem(), field.Type())
 		case *types.Slice:
 			return !inspect.IsBytes(t)
 		}

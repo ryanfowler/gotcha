@@ -18,7 +18,7 @@ var (
 )
 
 // addressFlow follows a text of a request into the address of a different request. It does not know the parameters of a
-// route, because they normally cannot contain a slash.
+// route, which normally cannot contain a slash and are thus not a full address.
 var addressFlow = requestFlow{
 	gives:  pathFlow.gives,
 	builds: inspect.NewFuncSet(map[string]string{"strings": "TrimSpace TrimRight TrimSuffix", "fmt": "Sprintf"}),
@@ -56,7 +56,7 @@ func CheckRequestURLs(c *inspect.Checker) {
 		}
 		c.Emit(fn, report.RuleRequestInURL, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 			"a client can select the server that gets this request",
-			"the address contains "+requestTextName(sources[0])+", so a client can send this server to an address in its own network; permit only known hosts, or refuse the private addresses in the function Control of a net.Dialer",
+			"the address contains "+requestTextName(sources[0])+", so a client can make this server send a request to an address in its own network; permit only known hosts, or refuse the private addresses in the function Control of a net.Dialer",
 			[]report.Evidence{
 				{Pos: sources[0].Pos(), Label: "the text of the request comes from here"},
 				{Pos: call.Pos(), Label: "the server uses this address", Kind: report.StepConflict},
@@ -66,8 +66,9 @@ func CheckRequestURLs(c *inspect.Checker) {
 
 // selectsHost reports whether a text of a request is at the start of the host in address, which is a result of render.
 func selectsHost(address string) bool {
-	for _, scheme := range []string{"http://", "https://"} {
-		address = strings.TrimPrefix(address, scheme)
+	host, hasScheme := strings.CutPrefix(address, "http://")
+	if !hasScheme {
+		host = strings.TrimPrefix(address, "https://")
 	}
-	return strings.HasPrefix(address, clientText)
+	return strings.HasPrefix(host, clientText)
 }
