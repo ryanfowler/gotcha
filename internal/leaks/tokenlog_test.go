@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -39,6 +40,29 @@ func Login(w http.ResponseWriter, token *jwt.Token, key []byte) {
 	log.Printf("token: %s", text) // want "the message contains the signed token"
 	log.Print("token: " + text)   // want "the message contains the signed token"
 	http.SetCookie(w, &http.Cookie{Name: "token", Value: text})
+}
+
+func Header(w http.ResponseWriter, token *jwt.Token, key []byte) {
+	text, _ := token.SignedString(key)
+	log.Println(text) // want "the message contains the signed token"
+	w.Header().Set("Authorization", "Bearer "+text)
+}
+
+func GoodFailure(token *jwt.Token, key []byte) (string, error) {
+	text, err := token.SignedString(key)
+	if nil != err {
+		log.Println(text, err)
+	}
+	return text, err
+}
+
+func GoodFile(token *jwt.Token, key []byte) {
+	text, _ := token.SignedString(key)
+	if len(text) == 0 {
+		return
+	}
+	os.Stdout.WriteString(text + "\n")
+	fmt.Println(text)
 }
 
 func GoodCommand(token *jwt.Token, key []byte) {

@@ -60,6 +60,39 @@ func Struct(w http.ResponseWriter, r *http.Request) {
 	fmt.Println(&req)      // want "the message contains the field Password of the request"
 }
 
+type byPointer struct{ Password string }
+
+func (*byPointer) String() string { return "hidden" }
+
+func Value(w http.ResponseWriter, r *http.Request) {
+	var req byPointer
+	json.NewDecoder(r.Body).Decode(&req)
+	log.Println(&req)
+	log.Println(req) // want "the message contains the field Password of the request"
+}
+
+func Later(logger *log.Logger, r *http.Request) {
+	var req login
+	json.NewDecoder(r.Body).Decode(&req)
+	logger.Printf("%s: %v", req.Email, req)               // want "the message contains the field Password of the request"
+	slog.Info("login", slog.String("pwd", req.Password))  // want "the message contains the field Password of the request"
+	log.Println("%T", req.Password)                       // want "the message contains the field Password of the request"
+	logger.Printf("%s: %T", req.Email, req)
+	req.Password = hash(req.Password)
+}
+
+type stored struct {
+	Password          string `+"`json:\"-\"`"+`
+	EncryptedPassword string
+	PasswordSalt      string
+}
+
+func GoodStored(w http.ResponseWriter, r *http.Request) {
+	var req stored
+	json.NewDecoder(r.Body).Decode(&req)
+	log.Println(req)
+}
+
 func Good(w http.ResponseWriter, r *http.Request) {
 	var req login
 	fmt.Println(req)

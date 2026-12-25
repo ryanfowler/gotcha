@@ -11,8 +11,12 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// tokenFlow follows a signed token to a message.
-var tokenFlow = requestFlow{gives: inspect.SignsToken, builds: passwordFlow.builds}
+var (
+	// tokenFlow follows a signed token to a message.
+	tokenFlow = requestFlow{gives: inspect.SignsToken, builds: passwordFlow.builds}
+	// writesFile matches the methods with which a command writes to os.Stdout, or to a file for its user.
+	writesFile = engine.NewFuncSet(map[string]string{"(*os.File)": "WriteString Write", "os": "WriteFile"})
+)
 
 // CheckTokenLogs reports the new login tokens that a server writes to its log:
 //
@@ -26,10 +30,9 @@ func CheckTokenLogs(c *inspect.Checker) {
 		if !writesValues.Has(name) || engine.Frame(fn).Name() == "main" || isForTests(c, fn, call.Pos()) {
 			return
 		}
-		args := inspect.ArgsOf(&call.Call)
-		for i, arg := range args {
+		for _, arg := range writtenValues(call, name) {
 			sign, ok := tokenFlow.source(arg, 0).(*ssa.Call)
-			if !ok || printsOnlyType(args, i) || !isUsedByServer(sign) || hasFailed(sign, call) {
+			if !ok || !isUsedByServer(sign) || hasFailed(sign, call) {
 				continue
 			}
 			c.Emit(fn, report.RuleTokenInLog, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
@@ -49,10 +52,15 @@ func hasFailed(sign *ssa.Call, at ssa.Instruction) bool {
 	failed := false
 	engine.Conditions(at, func(branch *ssa.If, holds bool) {
 		compare, ok := branch.Cond.(*ssa.BinOp)
-		if !ok || !engine.IsNilConst(compare.Y) {
+		if !ok {
 			return
 		}
-		err, ok := engine.Origin(compare.X).(*ssa.Extract)
+		value, other := compare.X, compare.Y
+		if engine.IsNilConst(value) {
+			value, other = other, value
+		}
+		err, ok := engine.Origin(value).(*ssa.Extract)
+		ok = ok && engine.IsNilConst(other)
 		failed = failed || ok && err.Tuple == ssa.Value(sign) && holds == (compare.Op == token.NEQ)
 	})
 	return failed
@@ -62,26 +70,34 @@ func hasFailed(sign *ssa.Call, at ssa.Instruction) bool {
 func isUsedByServer(sign *ssa.Call) bool {
 	return slices.ContainsFunc(*sign.Referrers(), func(ref ssa.Instruction) bool {
 		text, ok := ref.(*ssa.Extract)
-		return ok && text.Index == 0 && slices.ContainsFunc(*text.Referrers(), func(use ssa.Instruction) bool {
-			switch x := use.(type) {
-			case *ssa.DebugRef, *ssa.BinOp:
-				return false
-			case *ssa.MakeInterface:
-				return slices.ContainsFunc(*x.Referrers(), func(use ssa.Instruction) bool { return !isWritten(use) })
-			}
-			return !isWritten(use)
-		})
+		return ok && text.Index == 0 && isGivenAway(text)
 	})
 }
 
-// isWritten reports whether instr only gives a value to a function that writes to the output or formats a text.
+// isGivenAway reports whether code other than a log gets text, or a longer text that contains it.
+func isGivenAway(text ssa.Value) bool {
+	return slices.ContainsFunc(*text.Referrers(), func(use ssa.Instruction) bool {
+		switch x := use.(type) {
+		case *ssa.DebugRef:
+			return false
+		case *ssa.BinOp:
+			return x.Op == token.ADD && isGivenAway(x)
+		case *ssa.MakeInterface:
+			return isGivenAway(x)
+		}
+		return !isWritten(use)
+	})
+}
+
+// isWritten reports whether instr only writes a value to the output, formats it, or examines its length.
 func isWritten(instr ssa.Instruction) bool {
-	if _, ok := instr.(*ssa.DebugRef); ok {
-		return true
-	}
 	call := inspect.VariadicCall(instr)
 	if direct, ok := instr.(*ssa.Call); ok {
 		call = direct
 	}
-	return call != nil && (writesValues.HasFunc(inspect.CalleeOf(&call.Call)) || printsValues.HasFunc(inspect.CalleeOf(&call.Call)))
+	if call == nil {
+		return false
+	}
+	callee := inspect.CalleeOf(&call.Call)
+	return inspect.IsBuiltin(&call.Call, "len") || writesValues.HasFunc(callee) || printsValues.HasFunc(callee) || writesFile.HasFunc(callee)
 }
