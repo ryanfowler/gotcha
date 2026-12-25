@@ -69,9 +69,37 @@ func Auth(next http.Handler) http.Handler {
 
 func AuthFunc(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			http.Error(w, "no", http.StatusForbidden)
+			return
+		}
 		jwt.Parse(r.Header.Get("Authorization"), key) // want "ignores the error of Parse"
 		next(w, r)
 	}
+}
+
+// ReadToken refuses no request, because a different server checks the token.
+func ReadToken(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token, _ := jwt.Parse(r.Header.Get("Authorization"), key)
+		if token != nil {
+			name, _ := token.Claims.GetSubject()
+			r.Header.Set("User", name)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+type parser struct{}
+
+func (parser) read(text string) (jwt.Claims, error) { return nil, nil }
+
+func CheckTokenOther(p parser, text string) jwt.Claims {
+	if _, err := p.read(text); err != nil && err.Error() != "expired" {
+		return nil
+	}
+	token, _ := jwt.Parse(text, key)
+	return token.Claims
 }
 
 func ValidateGood(text string) (*jwt.Token, error) { return jwt.Parse(text, key) }

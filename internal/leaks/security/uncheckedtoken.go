@@ -57,17 +57,33 @@ func mustCheckToken(fn *ssa.Function) bool {
 	if frame.Pkg != nil {
 		name = frame.Pkg.Pkg.Name() + "." + frame.RelString(frame.Pkg.Pkg)
 	}
-	return (saysToken.Matches(name) || saysCheck.Matches(name)) && inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
-		call, ok := instr.(*ssa.Call)
-		if !ok {
-			return false
+	return (saysToken.Matches(name) || saysCheck.Matches(name)) && refusesRequests(fn)
+}
+
+// refusesRequests reports whether fn is a middleware that can return without a call of the next handler. A different
+// middleware only reads the data of the token.
+func refusesRequests(fn *ssa.Function) bool {
+	var nexts []ssa.Instruction
+	inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		if call, ok := instr.(*ssa.Call); ok && isNext(call) {
+			nexts = append(nexts, call)
 		}
-		if callee := inspect.CalleeOf(&call.Call); callee != nil {
-			return callsNext.HasFunc(callee)
-		}
-		t := call.Call.Value.Type()
-		return engine.TypeIs(t, "net/http.HandlerFunc") || engine.TypeIs(t, "github.com/labstack/echo/v4.HandlerFunc")
+		return false
 	})
+	return len(nexts) > 0 && inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		ret, ok := instr.(*ssa.Return)
+		return ok && !inspect.UnreachableBlock(ret.Block()) &&
+			!slices.ContainsFunc(nexts, func(next ssa.Instruction) bool { return inspect.CanFollow(next, ret) })
+	})
+}
+
+// isNext reports whether call runs the handler after a middleware.
+func isNext(call *ssa.Call) bool {
+	if callee := inspect.CalleeOf(&call.Call); callee != nil {
+		return callsNext.HasFunc(callee)
+	}
+	t := call.Call.Value.Type()
+	return engine.TypeIs(t, "net/http.HandlerFunc") || engine.TypeIs(t, "github.com/labstack/echo/v4.HandlerFunc")
 }
 
 // givesKey reports whether the function for the key of call, which parses a token, can give a key. Code that wants to read
@@ -128,8 +144,10 @@ func usesResult(call *ssa.Call) bool {
 	})
 }
 
-// checksElsewhere reports whether fn has a different call that possibly checks the token.
+// checksElsewhere reports whether fn has a different call that possibly checks the token: a parser, a function whose name
+// says it, or a function that gets the same text and gives an error.
 func checksElsewhere(fn *ssa.Function, call *ssa.Call) bool {
+	texts := textsOf(call)
 	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		other, ok := instr.(*ssa.Call)
 		if !ok || other == call {
@@ -139,6 +157,21 @@ func checksElsewhere(fn *ssa.Function, call *ssa.Call) bool {
 		if inspect.ParsesToken.HasFunc(callee) {
 			return usesResult(other)
 		}
-		return callee != nil && saysCheck.Matches(callee.Name()) && saysToken.Matches(callee.Name())
+		if callee != nil && saysCheck.Matches(callee.Name()) && saysToken.Matches(callee.Name()) {
+			return true
+		}
+		results := other.Call.Signature().Results()
+		return results.Len() > 0 && inspect.IsError(results.At(results.Len()-1).Type()) &&
+			slices.ContainsFunc(textsOf(other), func(text ssa.Value) bool { return slices.Contains(texts, text) })
 	})
+}
+
+// textsOf returns the arguments of call that are strings and not constants.
+func textsOf(call *ssa.Call) (texts []ssa.Value) {
+	for _, arg := range call.Call.Args {
+		if inspect.IsString(arg.Type()) && !inspect.IsConst(arg) {
+			texts = append(texts, engine.Origin(arg))
+		}
+	}
+	return texts
 }
