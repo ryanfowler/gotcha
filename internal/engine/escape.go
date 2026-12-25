@@ -300,55 +300,15 @@ func (t *tracer) escapesInCallee(call *ssa.Call, x ssa.Value) bool {
 // store handles a write of a tainted value to dst, which is an address or
 // a map. The write stays private only if dst is proven to be local memory.
 func (t *tracer) store(dst ssa.Value, at, via ssa.Instruction) {
-	root, local := localRoot(dst)
-	switch {
-	case local:
+	root := ObjectRoot(dst)
+	switch root.(type) {
+	case *ssa.Alloc, *ssa.MakeSlice, *ssa.MakeMap:
 		t.add(root, taintHolder, via)
-	case t.kindOf(root) != 0:
-		// The destination is already known to hold or be the object.
 	default:
-		t.escape(at)
-	}
-}
-
-// localRoot walks from an address, slice, or map back to the value that
-// owns the memory. local is true if the owner is memory that the current
-// function created: an allocation, a made slice, or a made map.
-func localRoot(v ssa.Value) (root ssa.Value, local bool) {
-	for range MaxSteps {
-		switch x := v.(type) {
-		case *ssa.Alloc, *ssa.MakeSlice, *ssa.MakeMap:
-			return x, true
-		case *ssa.FieldAddr:
-			v = x.X
-		case *ssa.IndexAddr:
-			v = x.X
-		case *ssa.Slice:
-			v = x.X
-		case *ssa.UnOp:
-			if !isLoad(x) {
-				return x, false
-			}
-			switch cell := x.X.(type) {
-			case *ssa.Alloc, *ssa.FreeVar:
-				// A pointer variable: continue at the value it holds.
-				val, ok := cellValue(cell)
-				if !ok {
-					return x, false
-				}
-				v = val
-			case *ssa.FieldAddr, *ssa.IndexAddr:
-				// A pointer stored inside another object. Memory that a
-				// local object points to is assumed to be local as well.
-				v = cell
-			default:
-				return x, false
-			}
-		default:
-			return v, false
+		if t.kindOf(root) == 0 {
+			t.escape(at)
 		}
 	}
-	return v, false
 }
 
 // isPointerCell reports whether v is the address of a variable of pointer

@@ -706,3 +706,75 @@ func BenchmarkFreshnessPrivate(b *testing.B) {
 		f.Private(alloc, alloc)
 	}
 }
+
+func TestStoreConvertedLocalContainer(t *testing.T) {
+	res := buildSSA(t, `package p
+
+type job struct{ n int }
+type jobList []*job
+type jobMap map[string]*job
+
+var globalList jobList
+var globalMap jobMap
+
+func reg(p **jobList) {}
+
+func localConvertedSlice() int {
+	j := &job{}
+	list := jobList(make([]*job, 1))
+	list[0] = j
+	j.n = 1
+	return list[0].n
+}
+
+func localConvertedMap() int {
+	j := &job{}
+	m := jobMap(make(map[string]*job))
+	m["a"] = j
+	j.n = 1
+	return m["a"].n
+}
+
+func publishedConvertedSlice() {
+	j := &job{}
+	list := jobList(make([]*job, 1))
+	list[0] = j
+	j.n = 1
+	globalList = list
+}
+
+func publishedConvertedMap() {
+	j := &job{}
+	m := jobMap(make(map[string]*job))
+	m["a"] = j
+	globalMap = m
+}
+
+func escapedPtrToConvertedSlice() {
+	j := &job{}
+	list := jobList(make([]*job, 1))
+	p := &list
+	reg(&p)
+	(*p)[0] = j
+}
+`)
+	for _, tc := range []struct {
+		fn          string
+		wantEscapes bool
+	}{
+		{"localConvertedSlice", false},
+		{"localConvertedMap", false},
+		{"publishedConvertedSlice", true},
+		{"publishedConvertedMap", true},
+		{"escapedPtrToConvertedSlice", true},
+	} {
+		t.Run(tc.fn, func(t *testing.T) {
+			fn := srcFunc(t, res, tc.fn)
+			alloc := objAlloc(t, fn, "job")
+			got := CallEscapes(alloc, nil)
+			if (len(got) > 0) != tc.wantEscapes {
+				t.Errorf("%s: escapes = %v, wantEscapes = %v", tc.fn, got, tc.wantEscapes)
+			}
+		})
+	}
+}
