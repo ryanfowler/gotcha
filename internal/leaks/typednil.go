@@ -36,19 +36,31 @@ var NilErrorAnalyzer = &analysis.Analyzer{
 	ResultType: reflect.TypeFor[nilErrors](),
 	Run: func(pass *analysis.Pass) (any, error) {
 		n := nilErrors{pass, map[*ssa.Function]*facts.NilPointerError{}}
+		funcs := pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs
 		// The result of a function can come from other functions, which can also call it. Thus the
-		// search continues until it finds no new function.
-		for found := true; found; {
-			found = false
-			for _, fn := range pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs {
-				if n.known[fn] != nil {
+		// search continues until no function's fact widens (nil -> conditional -> unconditional).
+		for changed := true; changed; {
+			changed = false
+			for _, fn := range funcs {
+				prev := n.known[fn]
+				if prev != nil && prev.OnlyFor == "" {
 					continue
 				}
 				gives := n.returnsNil(fn)
 				if gives == nil {
 					continue
 				}
-				n.known[fn], found = gives, true
+				if prev != nil {
+					if *prev == *gives {
+						continue
+					}
+					gives = new(facts.NilPointerError) // monotone widening to unconditional
+				}
+				n.known[fn], changed = gives, true
+			}
+		}
+		for _, fn := range funcs {
+			if gives := n.known[fn]; gives != nil {
 				if obj, ok := fn.Object().(*types.Func); ok && obj.Origin() == obj {
 					pass.ExportObjectFact(obj, gives)
 				}

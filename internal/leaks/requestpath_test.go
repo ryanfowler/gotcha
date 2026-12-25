@@ -39,6 +39,8 @@ func Bad(w http.ResponseWriter, r *http.Request, dir string) {
 	ioutil.WriteFile(full, nil, 0o600) // want "the path contains the text that FormValue gives"
 	os.Open(filepath.Join("/", dir, r.FormValue("third"))) // want "the path contains the text that FormValue gives"
 	os.MkdirAll(filepath.Join(dir, "/"+r.FormValue("folder")), 0o700) // want "the path contains the text that FormValue gives"
+	os.ReadFile(fmt.Sprintf("reports/%s.json", r.FormValue("reportID"))) // want "the path contains the text that FormValue gives"
+	os.Open(fmt.Sprintf("/var/data/%s/%s", r.FormValue("tenant"), r.FormValue("item"))) // want "the path contains the text that FormValue gives"
 }
 
 var word = regexp.MustCompile("^[a-z]+$")
@@ -84,6 +86,7 @@ func Good(w http.ResponseWriter, r *http.Request, dir string) {
 	}
 	os.Open(safe(dir, r.FormValue("safe")))
 	os.Open(fmt.Sprintf("%s/%s", r.FormValue("first"), dir))
+	os.Open(fmt.Sprintf("/%s/%s", r.FormValue("top"), r.FormValue("sub")))
 }
 `)
 }

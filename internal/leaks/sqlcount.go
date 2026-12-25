@@ -299,12 +299,12 @@ func (s sqlStatement) columns() (n int, ok bool) {
 		}
 	}
 	if s.startsWith("SELECT") {
-		items := s[1:]
-		if items.startsWith("DISTINCT") || items.startsWith("ALL") {
-			items = items[1:]
+		items, ok := s[1:].skipSelectModifiers()
+		if !ok {
+			return 0, false
 		}
 		n, star, end := items.countItems("FROM")
-		return n, end >= 0 && !star
+		return n, end > 0 && !star
 	}
 	at := slices.Index(s, "RETURNING")
 	if at < 0 {
@@ -317,6 +317,86 @@ func (s sqlStatement) columns() (n int, ok bool) {
 	// A closing parenthesis ends a WITH part, whose columns are not those of the result.
 	n, star, end := items.countItems(")")
 	return n, end < 0 && !star
+}
+
+// skipSelectModifiers skips leading SELECT modifiers such as DISTINCT, DISTINCT ON (...),
+// ALL, TOP N / TOP (N) [PERCENT] [WITH TIES], and MySQL query hints.
+func (s sqlStatement) skipSelectModifiers() (sqlStatement, bool) {
+	items := s
+	for len(items) > 0 {
+		switch items[0] {
+		case "ALL", "DISTINCTROW", "HIGH_PRIORITY", "STRAIGHT_JOIN",
+			"SQL_SMALL_RESULT", "SQL_BIG_RESULT", "SQL_BUFFER_RESULT",
+			"SQL_CACHE", "SQL_NO_CACHE", "SQL_CALC_FOUND_ROWS":
+			items = items[1:]
+		case "DISTINCT":
+			items = items[1:]
+			if items.startsWith("ON", "(") {
+				rest, ok := items[1:].skipParens()
+				if !ok {
+					return nil, false
+				}
+				items = rest
+			}
+		case "TOP":
+			rest, ok := items.skipTop()
+			if !ok {
+				return items, true
+			}
+			items = rest
+		default:
+			return items, true
+		}
+	}
+	return items, true
+}
+
+// skipTop skips a SQL Server TOP clause (TOP N, TOP (expr), optional PERCENT / WITH TIES).
+// It returns ok=false when TOP appears to be a column name or function call (e.g. SELECT top FROM t).
+func (s sqlStatement) skipTop() (sqlStatement, bool) {
+	if len(s) < 2 || s[0] != "TOP" {
+		return s, false
+	}
+	var rest sqlStatement
+	switch next := s[1]; {
+	case next == "(":
+		var ok bool
+		rest, ok = s[1:].skipParens()
+		if !ok || len(rest) == 0 || rest[0] == "FROM" || rest[0] == "," || rest[0] == "AS" {
+			return s, false
+		}
+	case isDigit(next[0]) || next == "?" || next == namedPlaceholder || (len(next) > 1 && next[0] == '$'):
+		rest = s[2:]
+	default:
+		return s, false
+	}
+	if rest.startsWith("PERCENT") {
+		rest = rest[1:]
+	}
+	if rest.startsWith("WITH", "TIES") {
+		rest = rest[2:]
+	}
+	return rest, true
+}
+
+// skipParens skips a parenthesized group starting at s[0] == "(" and returns the remaining tokens.
+func (s sqlStatement) skipParens() (sqlStatement, bool) {
+	if len(s) == 0 || s[0] != "(" {
+		return nil, false
+	}
+	depth := 0
+	for i, token := range s {
+		switch token {
+		case "(":
+			depth++
+		case ")":
+			depth--
+			if depth == 0 {
+				return s[i+1:], true
+			}
+		}
+	}
+	return nil, false
 }
 
 // startsWith reports whether tokens are the first tokens of s.

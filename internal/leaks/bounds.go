@@ -244,6 +244,12 @@ func listChanges(list ssa.Value, from, to ssa.Instruction) bool {
 	case *ssa.FieldAddr:
 		return listChanges(x.X, from, to)
 	case *ssa.UnOp:
+		if alloc, ok := x.X.(*ssa.Alloc); ok {
+			return allocMutatedBetween(alloc, from, to)
+		}
+		if global, ok := x.X.(*ssa.Global); ok && global.Pkg == to.Parent().Pkg {
+			return true // any function of the package can change it
+		}
 		stores := 0
 		for _, b := range to.Parent().Blocks {
 			for _, instr := range b.Instrs {
@@ -251,12 +257,6 @@ func listChanges(list ssa.Value, from, to ssa.Instruction) bool {
 					stores++
 				}
 			}
-		}
-		if _, variable := x.X.(*ssa.Alloc); variable {
-			return stores > 1 // the first store gives the variable its value
-		}
-		if global, ok := x.X.(*ssa.Global); ok && global.Pkg == to.Parent().Pkg {
-			return true // any function of the package can change it
 		}
 		return stores > 0 || replacedBetween(x, from, to) || listChanges(x.X, from, to)
 	}

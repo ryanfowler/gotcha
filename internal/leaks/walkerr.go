@@ -22,7 +22,7 @@ import (
 // argument after it is the function.
 var walks = map[string]int{
 	"path/filepath.Walk": 0, "path/filepath.WalkDir": 0,
-	"github.com/spf13/afero.Walk": 1, "github.com/karrick/godirwalk.Walk": 0,
+	"github.com/spf13/afero.Walk": 1,
 }
 
 // checkWalkErrors reports the functions for filepath.Walk that use the file information before a check of the error.

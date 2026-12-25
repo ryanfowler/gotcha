@@ -178,6 +178,29 @@ func again() {
 	}
 }
 `)
+	// Dereferencing an imported global before reading a local flag global must not
+	// poison the initialValue cache and hide unparsed-flag findings.
+	runRule(t, report.RuleUnparsedFlag, `package main
+
+import (
+	"flag"
+	"fmt"
+	"net/http"
+)
+
+var localLevel = flag.Int("level", 1, "")
+
+func readForeign() http.Client {
+	return *http.DefaultClient
+}
+
+func main() {
+	_ = readForeign()
+	fmt.Println(*localLevel) // want "always gives the default value"
+	flag.Parse()
+	fmt.Println(*localLevel)
+}
+`)
 }
 
 func TestEndlessMarshal(t *testing.T) {
@@ -682,6 +705,15 @@ func Bad(ctx context.Context, db *sql.DB, name string, age int, ids []int) error
 	if err := db.QueryRow("SELECT name, COALESCE(age, 0) FROM users").Scan(&name); err != nil {   // want "gives 2 columns, but Scan gets 1 variable"
 		return err
 	}
+	if err := db.QueryRow("SELECT DISTINCT ON (user_id) a, b FROM events").Scan(&name); err != nil { // want "gives 2 columns, but Scan gets 1 variable"
+		return err
+	}
+	if err := db.QueryRow("SELECT TOP 10 a, b FROM users").Scan(&name); err != nil { // want "gives 2 columns, but Scan gets 1 variable"
+		return err
+	}
+	if err := db.QueryRow("SELECT top, bottom FROM box").Scan(&name); err != nil { // want "gives 2 columns, but Scan gets 1 variable"
+		return err
+	}
 	rows, err := db.Query("INSERT INTO users (name) VALUES (?) RETURNING id, name", name)
 	if err != nil {
 		return err
@@ -719,6 +751,12 @@ func Good(db *sql.DB, name string, age int, args []any) {
 	db.QueryRow("SELECT count(*), age * 2 FROM users").Scan(&name, &age)
 	db.QueryRow("SELECT ARRAY[a, b], (SELECT x FROM y), a IS DISTINCT FROM b, extract(day FROM z) FROM users").Scan(&name, &name, &name, &age)
 	db.QueryRow("SELECT ARRAY[a, b], (SELECT x FROM y), extract(day FROM z) FROM users").Scan(&name, &name, &age)
+	db.QueryRow("SELECT DISTINCT ON (user_id) * FROM events").Scan(&name, &age)
+	db.QueryRow("SELECT DISTINCT ON (user_id) a, b FROM events").Scan(&name, &age)
+	db.QueryRow("SELECT TOP 10 * FROM users").Scan(&name, &age)
+	db.QueryRow("SELECT TOP (10) PERCENT WITH TIES * FROM users").Scan(&name, &age)
+	db.QueryRow("SELECT TOP 10 a, b FROM users").Scan(&name, &age)
+	db.QueryRow("SELECT top, bottom FROM box").Scan(&name, &age)
 }
 `)
 }
@@ -1088,6 +1126,16 @@ func BadTruncate(name string) error {
 		return err
 	}
 	return f.Truncate(0)
+}
+
+func BadInterface(name string, b []byte) error {
+	f, err := os.Open(name) // want "os.Open opens the file only for reading"
+	if err != nil {
+		return err
+	}
+	var w io.Writer = f
+	_, err = w.Write(b)
+	return err
 }
 
 func Good(name string, flags int) {

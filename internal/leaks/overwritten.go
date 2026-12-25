@@ -48,14 +48,8 @@ func (c *checker) checkOverwritten() {
 					if !ok || !runsAgain(instr, hdr, body) {
 						continue
 					}
-					for i, ref := range references(kept.value, body) {
-						if _, ok := ref.(*ssa.Alloc); ok && i > 0 {
-							continue // a struct often has a pointer to an object that all of them share
-						}
-						if variable, write := reusedBy(ref, body); write != nil {
-							c.reportOverwritten(fn, kept, variable, write)
-							break
-						}
+					if variable, write := reusedBy(kept.value, body); write != nil {
+						c.reportOverwritten(fn, kept, variable, write)
 					}
 				}
 			}
@@ -241,34 +235,13 @@ func waitsIn(body map[*ssa.BasicBlock]bool) bool {
 
 var pauses = nameWords{contains: words("wait lock acquire")}
 
-// references returns v and the values that a struct literal v contains.
-func references(v ssa.Value, body map[*ssa.BasicBlock]bool) []ssa.Value {
-	out := []ssa.Value{v}
-	if boxed, ok := v.(*ssa.MakeInterface); ok {
-		return references(boxed.X, body)
-	}
-	if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
-		v = load.X
-	}
-	literal, ok := v.(*ssa.Alloc)
-	if !ok || !body[literal.Block()] && literal.Comment != "complit" {
-		return out
-	}
-	for _, ref := range *literal.Referrers() {
-		if field, ok := ref.(*ssa.FieldAddr); ok {
-			for _, use := range *field.Referrers() {
-				if store, ok := use.(*ssa.Store); ok && store.Addr == field && body[store.Block()] {
-					out = append(out, store.Val)
-				}
-			}
-		}
-	}
-	return out
-}
-
 // reusedBy returns the variable that ref points to and the instruction that writes to it, if each iteration of the
-// loop overwrites the variable.
+// loop overwrites the variable. Struct literal fields are intentionally not inspected because structs often hold a
+// pointer to a shared parent object.
 func reusedBy(ref ssa.Value, body map[*ssa.BasicBlock]bool) (*ssa.Alloc, ssa.Instruction) {
+	for boxed, ok := ref.(*ssa.MakeInterface); ok; boxed, ok = ref.(*ssa.MakeInterface) {
+		ref = boxed.X
+	}
 	variable, ok := ref.(*ssa.Alloc)
 	if !ok || body[variable.Block()] || isArray(variable) {
 		return nil, nil

@@ -812,3 +812,56 @@ func BadConstant(path string) error {
 }
 `)
 }
+
+// TestMutatedErrorVariable verifies that loadsOf / hasOtherStoreBetween does not assume
+// a local error variable still holds a call's error after a pointer-taking helper call or
+// a non-deferred closure modifies it.
+func TestMutatedErrorVariable(t *testing.T) {
+	runRule(t, report.RuleHTTPBodyLeak, `package p
+
+import (
+	"errors"
+	"net/http"
+)
+
+func overwriteErr(ep *error) { *ep = errors.New("other") }
+
+func BadMutatedErrCall(url string) (err error) {
+	resp, err := http.Get(url) // want "response body"
+	if err != nil {
+		return err
+	}
+	overwriteErr(&err)
+	if err != nil {
+		return err
+	}
+	return resp.Body.Close()
+}
+
+func BadMutatedErrClosure(url string) (err error) {
+	resp, err := http.Get(url) // want "response body"
+	if err != nil {
+		return err
+	}
+	fail := func() { err = errors.New("other") }
+	fail()
+	if err != nil {
+		return err
+	}
+	return resp.Body.Close()
+}
+
+func GoodDeferredErrClosure(url string) (err error) {
+	resp, err := http.Get(url)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := resp.Body.Close(); cerr != nil && err == nil {
+			err = cerr
+		}
+	}()
+	return nil
+}
+`)
+}

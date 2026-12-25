@@ -217,6 +217,8 @@ func panicsOnNil(instr ssa.Instruction, v ssa.Value) (pos token.Pos, deferred bo
 		return token.NoPos, false
 	}
 	common := call.Common()
+	// An interface call evaluates its method table at the defer statement,
+	// so a nil interface panics immediately rather than when the function returns.
 	if common.IsInvoke() {
 		if holds(common.Value, v) {
 			return call.Pos(), false

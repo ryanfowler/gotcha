@@ -64,6 +64,15 @@ func BadAssign(names []string) (users []*user) {
 	return users
 }
 
+func BadInterface(names []string) (users []any) {
+	var u user
+	for _, name := range names {
+		u.name = name
+		users = append(users, &u) // want "the variable u"
+	}
+	return users
+}
+
 func BadBuffer(r io.Reader) (chunks [][]byte) {
 	buf := make([]byte, 1024)
 	for {
