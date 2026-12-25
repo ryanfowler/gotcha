@@ -101,6 +101,8 @@ func copyKnownFact(dst, src analysis.Fact) bool {
 		*d = *src.(*facts.JSONReply)
 	case *facts.HashesPassword:
 		*d = *src.(*facts.HashesPassword)
+	case *facts.UsesSQLite:
+		*d = *src.(*facts.UsesSQLite)
 	default:
 		return false
 	}

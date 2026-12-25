@@ -80,6 +80,8 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleNegativeAmount         = "negative-amount"
+	RuleLostUpdate             = "lost-update"
 	RuleLooseOr                = "loose-or"
 	RuleKeptCondition          = "kept-condition"
 	RuleRequestTokenInLog      = "request-token-in-log"
@@ -2284,6 +2286,30 @@ var Rules = []RuleInfo{
 		Consequence: ConsequenceWrong,
 		Trigger:     "A row that the other condition must exclude agrees with the alternative.",
 		Assumes:     "The other condition must limit all the alternatives.",
+	},
+	{
+		ID:          RuleLostUpdate,
+		Module:      ModuleLeaks,
+		Severity:    SeverityError,
+		Summary:     "A change of an amount in the database that a different request can overwrite",
+		Finds:       "A function that reads a row with gorm, changes a field such as `Balance` or `Stock` by an amount, and saves the row, as in `db.First(&user, id); user.Balance -= amount; db.Save(&user)`. Two requests at the same time read the same balance, and one change is lost. A person can then spend the same money two times. The rule is silent if the function uses a lock, or if the row has a field `Version`. It is also silent for a transaction of SQLite, because there the second write fails. Let the database calculate the new amount with `gorm.Expr(\"balance - ?\", amount)`",
+		Cause:       "The function reads the row, calculates the new amount in the program, and writes the amount. A different request can read the same old amount before the write. The second write then replaces the first one. A transaction does not prevent this with the usual isolation level.",
+		Fix:         "Let the database calculate: `Where(\"balance >= ?\", n).Update(\"balance\", gorm.Expr(\"balance - ?\", n))`. Or read the row in a transaction with `Clauses(clause.Locking{Strength: \"UPDATE\"})`.",
+		Consequence: ConsequenceWrong,
+		Trigger:     "Two requests change the same row at the same time.",
+		Assumes:     "No other code keeps the two requests apart, such as a lock in the caller.",
+	},
+	{
+		ID:          RuleNegativeAmount,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Summary:     "A client can increase an amount, such as its balance, with a negative number",
+		Finds:       "A handler that subtracts a number of the request from a field or a column such as `balance` or `stock`, and does not refuse a negative number, as in `account.Balance -= input.Amount`. A client that sends -100 adds 100 to its balance, or orders a negative quantity and gets a negative price. The rule finds the subtraction in Go and in SQL, as in `balance = balance - $1`. It is silent if the code possibly refuses the number, as in `input.Amount < 1` or `isValid(input.Amount)`, or if the tag of the field has an option such as `gt=0`",
+		Cause:       "The code subtracts a number of the request from an amount, and it does not refuse a negative number. The subtraction of a negative number increases the amount. A test such as `account.Balance < input.Amount` does not refuse a negative number.",
+		Fix:         "Refuse the request if the number is not more than 0, as in `if input.Amount <= 0`, or give the field the tag `binding:\"gt=0\"`. An unsigned type is also sufficient.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "A client sends a negative number.",
+		Assumes:     "No other code refuses a negative number, such as a trigger of the database.",
 	},
 	{
 		ID:          RuleOutsideTransaction,

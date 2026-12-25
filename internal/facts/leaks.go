@@ -169,3 +169,10 @@ type HashesPassword struct {
 func (*HashesPassword) AFact() {}
 
 func (*HashesPassword) String() string { return "gives the hash of a password" }
+
+// UsesSQLite is the fact that a package is a driver for SQLite, or needs one.
+type UsesSQLite struct{}
+
+func (*UsesSQLite) AFact() {}
+
+func (*UsesSQLite) String() string { return "uses SQLite" }

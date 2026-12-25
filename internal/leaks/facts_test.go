@@ -32,6 +32,7 @@ var factReaders = map[string]*analysis.Analyzer{
 	module + "/errcheck.NilResultAnalyzer":       errcheck.NilResultAnalyzer,
 	module + "/resource.ContextAnalyzer":         resource.ContextAnalyzer,
 	module + "/misuse.EnvAnalyzer":               misuse.EnvAnalyzer,
+	module + "/misuse.SQLiteAnalyzer":            misuse.SQLiteAnalyzer,
 	module + "/security.TextAnalyzer":            security.TextAnalyzer,
 	module + "/security.JSONAnalyzer":            security.JSONAnalyzer,
 	module + "/security.PasswordAnalyzer":        security.PasswordAnalyzer,

@@ -680,8 +680,18 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Ninety-eight more rules now also run by default:
+One hundred more rules now also run by default:
 
+- `negative-amount`: a handler subtracts a number of the request from a balance or a stock, and no code refuses a negative
+  number. A client that sends -100 then adds 100 to its balance. The usual test `account.Balance < input.Amount` does not
+  prevent this. Scans of 115 projects of code searches gave 36 findings in 31 projects. 1 finding (2.8%) is wrong: people
+  change only their own list of expenses. The scans first gave 4 other wrong findings, for a smallest number such as
+  50000, and for a subtraction that undoes an addition. The rule is now silent for them.
+- `lost-update`: a function reads a row with gorm, changes its balance or its stock in the program, and saves the row. Two
+  requests at the same time read the same amount, and one change is lost. A scan of 67 projects of code searches gave 114
+  findings in 51 projects. 5 findings (4.4%) are wrong: 4 are in transactions of SQLite, where the second write fails, but
+  the package does not show the driver, and 1 is in a program that handles one message at a time. A package fact tells
+  the rule about the SQLite drivers that a package needs, and the rule is then silent for transactions.
 - `loose-or`: a query of gorm has a condition and then two alternatives with `Or`. gorm writes no parentheses, so the
   condition does not limit the second alternative. Scans of 31 projects of code searches gave 33 findings in 13 projects,
   all correct. 2 of the projects are copies of each other. In at least 7 projects, a search gives the rows of other companies,
