@@ -356,30 +356,12 @@ func edgesAfterServe(fn *ssa.Function) []inspect.Edge {
 			if !ok || !f.IsNilCheck() || !f.Holds {
 				continue
 			}
-			if call, ok := lastValue(f.X).(*ssa.Call); ok && alwaysFails(&call.Call) {
+			if call, ok := engine.LastValue(f.X).(*ssa.Call); ok && alwaysFails(&call.Call) {
 				edges = append(edges, inspect.Edge{b, succ})
 			}
 		}
 	}
 	return edges
-}
-
-// lastValue returns the value that v loads, if the block of v stores this value before the load. Otherwise, it
-// returns v.
-func lastValue(v ssa.Value) ssa.Value {
-	load, ok := v.(*ssa.UnOp)
-	if !ok || load.Op != token.MUL {
-		return v
-	}
-	for _, instr := range load.Block().Instrs {
-		if instr == ssa.Instruction(load) {
-			break
-		}
-		if store, ok := instr.(*ssa.Store); ok && store.Addr == load.X {
-			v = store.Val
-		}
-	}
-	return v
 }
 
 // alwaysFails reports whether call runs an HTTP server. Such a call gives an error each time it returns.
@@ -641,5 +623,5 @@ func isWaitGroup(t types.Type) bool {
 // sameGroup reports whether two calls of Done use the same variable.
 func sameGroup(a, b ssa.CallInstruction) bool {
 	x, y := a.Common().Args[0], b.Common().Args[0]
-	return x == y || sameStableCondExpr(x, y, 0)
+	return x == y || sameCondExpr(true, x, y, 0)
 }

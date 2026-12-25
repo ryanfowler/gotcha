@@ -37,13 +37,7 @@ func FactAfter(from, to *ssa.BasicBlock) (Fact, bool) {
 
 // FactOf returns the fact that the bool cond has the value holds.
 func FactOf(cond ssa.Value, holds bool) (Fact, bool) {
-	for {
-		not, ok := cond.(*ssa.UnOp)
-		if !ok || not.Op != token.NOT {
-			break
-		}
-		cond, holds = not.X, !holds
-	}
+	cond, holds = engine.PeelNot(cond, holds)
 	if cmp, ok := cond.(*ssa.BinOp); ok && !isFloat(cmp.X.Type()) && !isFloat(cmp.Y.Type()) {
 		if (engine.IsNilConst(cmp.X) || isConstString(cmp.X, true)) && (cmp.Op == token.EQL || cmp.Op == token.NEQ) {
 			return Fact{token.EQL, cmp.Y, cmp.X, holds == (cmp.Op == token.EQL)}, true
@@ -64,6 +58,40 @@ func FactOf(cond ssa.Value, holds bool) (Fact, bool) {
 		}
 	}
 	return Fact{X: cond, Holds: holds}, true
+}
+
+// Mirrored returns the comparison operator with its operands swapped.
+func Mirrored(op token.Token) token.Token {
+	switch op {
+	case token.LSS:
+		return token.GTR
+	case token.LEQ:
+		return token.GEQ
+	case token.GTR:
+		return token.LSS
+	case token.GEQ:
+		return token.LEQ
+	}
+	return op
+}
+
+// Negated returns the logical negation of a comparison operator.
+func Negated(op token.Token) token.Token {
+	switch op {
+	case token.LSS:
+		return token.GEQ
+	case token.LEQ:
+		return token.GTR
+	case token.GTR:
+		return token.LEQ
+	case token.GEQ:
+		return token.LSS
+	case token.EQL:
+		return token.NEQ
+	case token.NEQ:
+		return token.EQL
+	}
+	return op
 }
 
 func isFloat(t types.Type) bool {

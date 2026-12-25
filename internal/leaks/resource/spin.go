@@ -194,7 +194,7 @@ func ownsOpenChannel(c *inspect.Checker, ch ssa.Value) bool {
 						return ok && store.Val == x && isLoad && inspect.SameStorage(store.Addr, load.X)
 					}))
 				case ssa.CallInstruction:
-					if builtin, ok := x.Common().Value.(*ssa.Builtin); ok && builtin.Name() == "close" && sameElements(x.Common().Args[0], ch) {
+					if inspect.IsBuiltin(x.Common(), "close") && sameElements(x.Common().Args[0], ch) {
 						return false
 					}
 				}
@@ -238,8 +238,7 @@ func isEvent(end seenEnd) bool {
 				case *ssa.Send:
 					sends = sends || inspect.ChannelName(x.Chan) == end.name
 				case ssa.CallInstruction:
-					builtin, ok := x.Common().Value.(*ssa.Builtin)
-					closes = closes || ok && builtin.Name() == "close" && inspect.ChannelName(x.Common().Args[0]) == end.name
+					closes = closes || inspect.IsBuiltin(x.Common(), "close") && inspect.ChannelName(x.Common().Args[0]) == end.name
 				}
 			}
 		}
@@ -319,13 +318,10 @@ func checkSpin(c *inspect.Checker, fn *ssa.Function, arm *ssa.BasicBlock, end se
 func closesAlways(arm *ssa.BasicBlock, loop ssa.Instruction) ssa.Instruction {
 	closed := func(instr ssa.Instruction) ssa.Value {
 		call, ok := instr.(*ssa.Call)
-		if !ok {
+		if !ok || !inspect.IsBuiltin(&call.Call, "close") {
 			return nil
 		}
-		if b, ok := call.Call.Value.(*ssa.Builtin); ok && b.Name() == "close" {
-			return inspect.ContextValue(call.Call.Args[0])
-		}
-		return nil
+		return inspect.ContextValue(call.Call.Args[0])
 	}
 	for _, instr := range arm.Instrs {
 		if ch := closed(instr); ch != nil && sameInLoop(ch, loop) {
@@ -364,11 +360,7 @@ func endTogether(c *inspect.Checker, a, b ssa.Value) bool {
 		closesA, closesB := false, false
 		for _, block := range fn.Blocks {
 			for _, instr := range block.Instrs {
-				call, ok := instr.(ssa.CallInstruction)
-				if !ok {
-					continue
-				}
-				if builtin, ok := call.Common().Value.(*ssa.Builtin); ok && builtin.Name() == "close" {
+				if call, ok := instr.(ssa.CallInstruction); ok && inspect.IsBuiltin(call.Common(), "close") {
 					ch := inspect.ContextValue(call.Common().Args[0])
 					closesA = closesA || sameChannel(ch, a)
 					closesB = closesB || sameChannel(ch, b)

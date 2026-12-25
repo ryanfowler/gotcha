@@ -296,13 +296,7 @@ func deferRunsOnceInLoop(d *ssa.Defer, hdr *ssa.BasicBlock, loopBlocks map[*ssa.
 // in hdr such that every back-edge reachable from d produces a value that
 // falsifies (cond, taken), and no other back-edge resets it to satisfy the guard.
 func guardPhiFalsifiedAfterDefer(cond ssa.Value, taken bool, hdr *ssa.BasicBlock, backFromD map[*ssa.BasicBlock]bool) bool {
-	for {
-		un, ok := cond.(*ssa.UnOp)
-		if !ok || un.Op != token.NOT {
-			break
-		}
-		cond, taken = un.X, !taken
-	}
+	cond, taken = engine.PeelNot(cond, taken)
 	// Subcase 1a: bare bool *ssa.Phi in hdr.
 	if phi, ok := cond.(*ssa.Phi); ok && phi.Block() == hdr {
 		for i, edge := range phi.Edges {
@@ -338,19 +332,16 @@ func guardPhiFalsifiedAfterDefer(cond ssa.Value, taken bool, hdr *ssa.BasicBlock
 	} else if p, ok := bin.Y.(*ssa.Phi); ok && p.Block() == hdr {
 		if k, ok := bin.X.(*ssa.Const); ok {
 			phi, c = p, k
-			op = flipComparisonOp(op)
+			op = inspect.Mirrored(op)
 		}
 	}
-	if phi == nil || c == nil || op == token.ILLEGAL {
+	if phi == nil || c == nil {
 		return false
 	}
 	// Normalize so (phi <guardOp> c) is the condition that MUST HOLD to reach d.
 	guardOp := op
 	if !taken {
-		guardOp = negateComparisonOp(guardOp)
-	}
-	if guardOp == token.ILLEGAL {
-		return false
+		guardOp = inspect.Negated(guardOp)
 	}
 	// Entry constant (if all non-back-edges carry the same constant).
 	initConst, hasInitInt := phiEntryIntConst(phi, hdr)
@@ -444,15 +435,7 @@ func isRetryOnceBoolPhi(phi *ssa.Phi, hdr *ssa.BasicBlock, loopBlocks map[*ssa.B
 		if !ok {
 			continue
 		}
-		cond := br.Cond
-		wantTrue := exitVal
-		for {
-			un, ok := cond.(*ssa.UnOp)
-			if !ok || un.Op != token.NOT {
-				break
-			}
-			cond, wantTrue = un.X, !wantTrue
-		}
+		cond, wantTrue := engine.PeelNot(br.Cond, exitVal)
 		if cond != phi {
 			continue
 		}
@@ -593,13 +576,7 @@ func isBoundedLoopCounter(phi *ssa.Phi, hdr *ssa.BasicBlock, loopBlocks map[*ssa
 }
 
 func isDirectionConsistentExit(cond ssa.Value, exitTaken bool, phi *ssa.Phi, stepVal ssa.Value, delta, initVal int64, hasInit bool, loopBlocks map[*ssa.BasicBlock]bool) (ok, isEq bool) {
-	for {
-		un, ok := cond.(*ssa.UnOp)
-		if !ok || un.Op != token.NOT {
-			break
-		}
-		cond, exitTaken = un.X, !exitTaken
-	}
+	cond, exitTaken = engine.PeelNot(cond, exitTaken)
 	bin, ok := cond.(*ssa.BinOp)
 	if !ok {
 		return false, false
@@ -617,18 +594,15 @@ func isDirectionConsistentExit(cond ssa.Value, exitTaken bool, phi *ssa.Phi, ste
 		limit = bin.Y
 	} else if isCounter(bin.Y) {
 		limit = bin.X
-		op = flipComparisonOp(op)
+		op = inspect.Mirrored(op)
 	} else {
 		return false, false
 	}
-	if op == token.ILLEGAL || !isLoopInvariantVal(limit, loopBlocks, 0) {
+	if !isLoopInvariantVal(limit, loopBlocks, 0) {
 		return false, false
 	}
 	if !exitTaken {
-		op = negateComparisonOp(op)
-	}
-	if op == token.ILLEGAL {
-		return false, false
+		op = inspect.Negated(op)
 	}
 	limitVal, hasLimit := inspect.IntConst(limit)
 	if delta > 0 {
@@ -833,114 +807,36 @@ func fieldWrittenInBlocks(fa *ssa.FieldAddr, blocks map[*ssa.BasicBlock]bool) bo
 	return false
 }
 
-func flipComparisonOp(op token.Token) token.Token {
-	switch op {
-	case token.EQL, token.NEQ:
-		return op
-	case token.LSS:
-		return token.GTR
-	case token.LEQ:
-		return token.GEQ
-	case token.GTR:
-		return token.LSS
-	case token.GEQ:
-		return token.LEQ
-	}
-	return token.ILLEGAL
-}
-
-func negateComparisonOp(op token.Token) token.Token {
-	switch op {
-	case token.EQL:
-		return token.NEQ
-	case token.NEQ:
-		return token.EQL
-	case token.LSS:
-		return token.GEQ
-	case token.LEQ:
-		return token.GTR
-	case token.GTR:
-		return token.LEQ
-	case token.GEQ:
-		return token.LSS
-	}
-	return token.ILLEGAL
-}
-
 // isUnboundedLoopCond reports whether cond is a standard unbounded loop
-// condition: (*database/sql.Rows).Next(), (*bufio.Scanner).Scan(), or
-// (context.Context).Err() == nil.
+// condition: (*database/sql.Rows).Next(), (*bufio.Scanner).Scan(),
+// (*encoding/json.Decoder).More(), or (context.Context).Err() == nil.
 func isUnboundedLoopCond(info *types.Info, cond ast.Expr) bool {
 	if info == nil || cond == nil {
 		return false
 	}
+	calls := func(e ast.Expr, names ...string) bool {
+		call, ok := ast.Unparen(e).(*ast.CallExpr)
+		if !ok || len(call.Args) != 0 {
+			return false
+		}
+		sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+		if !ok {
+			return false
+		}
+		fn, _ := info.Uses[sel.Sel].(*types.Func)
+		return engine.FuncIs(fn, names...)
+	}
 	cond = ast.Unparen(cond)
 	switch x := cond.(type) {
 	case *ast.CallExpr:
-		return isUnboundedCursorCall(info, x)
+		return calls(x, "(*database/sql.Rows).Next", "(*bufio.Scanner).Scan", "(*encoding/json.Decoder).More")
 	case *ast.BinaryExpr:
 		if x.Op != token.EQL {
 			return false
 		}
-		lhs := ast.Unparen(x.X)
-		rhs := ast.Unparen(x.Y)
-		isNil := func(e ast.Expr) bool {
-			id, ok := e.(*ast.Ident)
-			return ok && info.Uses[id] == types.Universe.Lookup("nil")
-		}
-		if isNil(rhs) {
-			if call, ok := lhs.(*ast.CallExpr); ok {
-				return isContextErrCall(info, call)
-			}
-		}
-		if isNil(lhs) {
-			if call, ok := rhs.(*ast.CallExpr); ok {
-				return isContextErrCall(info, call)
-			}
-		}
-	}
-	return false
-}
-
-func methodOfCall(info *types.Info, call *ast.CallExpr) (*types.Func, bool) {
-	if len(call.Args) != 0 {
-		return nil, false
-	}
-	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
-	if !ok {
-		return nil, false
-	}
-	fn, ok := info.Uses[sel.Sel].(*types.Func)
-	if !ok || fn.Pkg() == nil {
-		return nil, false
-	}
-	return fn, true
-}
-
-func isUnboundedCursorCall(info *types.Info, call *ast.CallExpr) bool {
-	fn, ok := methodOfCall(info, call)
-	if !ok {
-		return false
-	}
-	sig, ok := fn.Type().(*types.Signature)
-	if !ok || sig.Recv() == nil {
-		return false
-	}
-	recv := sig.Recv().Type()
-	if ptr, ok := recv.(*types.Pointer); ok {
-		recv = ptr.Elem()
-	}
-	named, ok := recv.(*types.Named)
-	if !ok || named.Obj().Pkg() == nil {
-		return false
-	}
-	switch named.Obj().Pkg().Path() {
-	case "database/sql":
-		return named.Obj().Name() == "Rows" && fn.Name() == "Next"
-	case "bufio":
-		return named.Obj().Name() == "Scanner" && fn.Name() == "Scan"
-	case "encoding/json":
-		return named.Obj().Name() == "Decoder" && fn.Name() == "More"
+		lhs, rhs := ast.Unparen(x.X), ast.Unparen(x.Y)
+		return info.Types[rhs].IsNil() && calls(lhs, "(context.Context).Err") ||
+			info.Types[lhs].IsNil() && calls(rhs, "(context.Context).Err")
 	}
 	return false
 }
@@ -951,17 +847,4 @@ func isConstTrueExpr(info *types.Info, expr ast.Expr) bool {
 	}
 	tv, ok := info.Types[expr]
 	return ok && tv.Value != nil && tv.Value.Kind() == constant.Bool && constant.BoolVal(tv.Value)
-}
-
-func isContextErrCall(info *types.Info, call *ast.CallExpr) bool {
-	fn, ok := methodOfCall(info, call)
-	if !ok || fn.Name() != "Err" {
-		return false
-	}
-	sig, ok := fn.Type().(*types.Signature)
-	if !ok || sig.Recv() == nil {
-		return false
-	}
-	named, ok := sig.Recv().Type().(*types.Named)
-	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "context" && named.Obj().Name() == "Context"
 }

@@ -125,3 +125,44 @@ func ReadOnlyFreeVar(fv *ssa.FreeVar) bool {
 	}
 	return true
 }
+
+// LocalStore returns the sole store to a local Alloc when that store is in
+// the declaring function of the Alloc and no closure or other referrer can
+// write to or escape it.
+func LocalStore(addr ssa.Value) (*ssa.Store, bool) {
+	alloc, ok := addr.(*ssa.Alloc)
+	if !ok || alloc.Referrers() == nil {
+		return nil, false
+	}
+	var sole *ssa.Store
+	for _, ref := range *alloc.Referrers() {
+		switch r := ref.(type) {
+		case *ssa.DebugRef:
+		case *ssa.UnOp:
+			if !isLoad(r) {
+				return nil, false
+			}
+		case *ssa.Store:
+			if r.Addr != alloc || r.Parent() != alloc.Parent() || sole != nil {
+				return nil, false
+			}
+			sole = r
+		case *ssa.MakeClosure:
+			cl, ok := r.Fn.(*ssa.Function)
+			if !ok {
+				return nil, false
+			}
+			for i, b := range r.Bindings {
+				if b != alloc {
+					continue
+				}
+				if i >= len(cl.FreeVars) || !ReadOnlyFreeVar(cl.FreeVars[i]) {
+					return nil, false
+				}
+			}
+		default:
+			return nil, false
+		}
+	}
+	return sole, sole != nil
+}

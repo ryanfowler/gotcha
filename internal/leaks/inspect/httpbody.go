@@ -549,7 +549,7 @@ func visitRespCell(fn *ssa.Function, alloc *ssa.Alloc, store *ssa.Store, acq *Ac
 			}
 			acq.AddUnknown(x, scope)
 		case *ssa.MakeClosure:
-			if d := SoleDeferOfClosure(x); d != nil && deferClosureClosesRespBody(x, alloc) {
+			if d, ok := SoleCallOf(x).(*ssa.Defer); ok && deferClosureClosesRespBody(x, alloc) {
 				acq.AddRelease(d, scope)
 				continue
 			}
@@ -587,7 +587,7 @@ func visitBodyCell(fn *ssa.Function, alloc *ssa.Alloc, store *ssa.Store, acq *Ac
 			}
 			acq.AddUnknown(x, scope)
 		case *ssa.MakeClosure:
-			if d := SoleDeferOfClosure(x); d != nil && deferClosureClosesBody(x, alloc) {
+			if d, ok := SoleCallOf(x).(*ssa.Defer); ok && deferClosureClosesBody(x, alloc) {
 				acq.AddRelease(d, scope)
 				continue
 			}
@@ -606,25 +606,27 @@ func visitBodyCell(fn *ssa.Function, alloc *ssa.Alloc, store *ssa.Store, acq *Ac
 	}
 }
 
-func SoleDeferOfClosure(mc *ssa.MakeClosure) *ssa.Defer {
-	refs := mc.Referrers()
+// SoleCallOf returns the single call, defer, or go statement that invokes
+// closure, or nil if closure has any other non-debug referrer.
+func SoleCallOf(closure *ssa.MakeClosure) ssa.CallInstruction {
+	refs := closure.Referrers()
 	if refs == nil {
 		return nil
 	}
-	var d *ssa.Defer
+	var call ssa.CallInstruction
 	for _, r := range *refs {
 		switch x := r.(type) {
 		case *ssa.DebugRef:
-		case *ssa.Defer:
-			if x.Call.Value != mc || d != nil {
+		case ssa.CallInstruction:
+			if x.Common().Value != closure || call != nil {
 				return nil
 			}
-			d = x
+			call = x
 		default:
 			return nil
 		}
 	}
-	return d
+	return call
 }
 
 // deferClosureClosesRespBody reports whether closure mc (used as a defer)
@@ -760,47 +762,54 @@ func IsSafeNonClosingBodyReader(common *ssa.CallCommon, body ssa.Value) bool {
 	return false
 }
 
+// EqualEdges returns the CFG edges where v is compared equal (equal=true) or
+// not equal (equal=false) to a value that match accepts.
+func EqualEdges(v ssa.Value, equal bool, match func(ssa.Value) bool) []Edge {
+	refs := v.Referrers()
+	if refs == nil {
+		return nil
+	}
+	var edges []Edge
+	for _, r := range *refs {
+		cmp, ok := r.(*ssa.BinOp)
+		if !ok || (cmp.Op != token.EQL && cmp.Op != token.NEQ) || cmp.Referrers() == nil {
+			continue
+		}
+		var other ssa.Value
+		if cmp.X == v {
+			other = cmp.Y
+		} else if cmp.Y == v {
+			other = cmp.X
+		} else {
+			continue
+		}
+		if !match(other) {
+			continue
+		}
+		for _, cr := range *cmp.Referrers() {
+			ifInstr, ok := cr.(*ssa.If)
+			if !ok || ifInstr.Cond != cmp || len(ifInstr.Block().Succs) != 2 {
+				continue
+			}
+			// Succs[0] is true branch, Succs[1] is false branch.
+			if (cmp.Op == token.EQL) == equal {
+				edges = append(edges, Edge{ifInstr.Block(), ifInstr.Block().Succs[0]})
+			} else {
+				edges = append(edges, Edge{ifInstr.Block(), ifInstr.Block().Succs[1]})
+			}
+		}
+	}
+	return edges
+}
+
 // NilCheckEdges returns the CFG edges where v is known to be nil (wantNil=true)
 // or non-nil (wantNil=false) from `if v == nil` / `if v != nil` checks.
 // Also follows v stored into a local Alloc (such as a named return `err`) to
 // loads dominated by that store with no intervening store to the alloc.
-func NilCheckEdges(v ssa.Value, wantNil bool) [][2]*ssa.BasicBlock {
-	var edges [][2]*ssa.BasicBlock
+func NilCheckEdges(v ssa.Value, wantNil bool) []Edge {
+	var edges []Edge
 	for _, val := range LoadsOf(v) {
-		refs := val.Referrers()
-		if refs == nil {
-			continue
-		}
-		for _, r := range *refs {
-			cmp, ok := r.(*ssa.BinOp)
-			if !ok || (cmp.Op != token.EQL && cmp.Op != token.NEQ) || cmp.Referrers() == nil {
-				continue
-			}
-			var other ssa.Value
-			if cmp.X == val {
-				other = cmp.Y
-			} else if cmp.Y == val {
-				other = cmp.X
-			} else {
-				continue
-			}
-			kc, ok := other.(*ssa.Const)
-			if !ok || !kc.IsNil() {
-				continue
-			}
-			for _, cr := range *cmp.Referrers() {
-				ifInstr, ok := cr.(*ssa.If)
-				if !ok || ifInstr.Cond != cmp || len(ifInstr.Block().Succs) != 2 {
-					continue
-				}
-				// Succs[0] is true branch, Succs[1] is false branch.
-				if (cmp.Op == token.EQL) == wantNil {
-					edges = append(edges, [2]*ssa.BasicBlock{ifInstr.Block(), ifInstr.Block().Succs[0]})
-				} else {
-					edges = append(edges, [2]*ssa.BasicBlock{ifInstr.Block(), ifInstr.Block().Succs[1]})
-				}
-			}
-		}
+		edges = append(edges, EqualEdges(val, wantNil, engine.IsNilConst)...)
 	}
 	return edges
 }
@@ -910,7 +919,7 @@ func AllocMutatedBetween(alloc *ssa.Alloc, from, to ssa.Instruction) bool {
 }
 
 func closureMutatesBetween(mc *ssa.MakeClosure, captured ssa.Value, from, to ssa.Instruction, between func(ssa.Instruction) bool) bool {
-	if SoleDeferOfClosure(mc) != nil {
+	if _, ok := SoleCallOf(mc).(*ssa.Defer); ok {
 		return false
 	}
 	clFn, ok := mc.Fn.(*ssa.Function)

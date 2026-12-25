@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -131,6 +132,20 @@ func checkLocalChanLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, 
 		return
 	}
 
+	recvs := make(map[ssa.Instruction]bool, len(u.recvOps))
+	for _, r := range u.recvOps {
+		recvs[r] = true
+	}
+	recvEdges := make(map[cfgEdge]bool)
+	var noEdgeSelects []*ssa.Select
+	for _, sr := range u.selects {
+		if from, to := engine.CaseEdge(sr.sel, sr.caseIdx); from != nil {
+			recvEdges[cfgEdge{from, to}] = true
+		} else {
+			noEdgeSelects = append(noEdgeSelects, sr.sel)
+		}
+	}
+
 	// Single-goroutine unbuffered channel: check the zero-receive path from the
 	// go statement first (preserving detection even when the go is conditional
 	// or performs multiple sends).
@@ -138,26 +153,12 @@ func checkLocalChanLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, 
 		g := senders[0]
 		if !hasCorrelatedCondition(g.goInstr, u.recvOps, u.selects) &&
 			!senderSignalsCompletionChan(fn, mc, g.goInstr, g.goFn, g.sends[0]) {
-			stopInstrs := make(map[ssa.Instruction]bool, len(u.recvOps))
-			for _, r := range u.recvOps {
-				stopInstrs[r] = true
-			}
-			blockedEdges := make(map[cfgEdge]bool)
-			for _, sr := range u.selects {
-				if sr.sel.Blocking && len(sr.sel.States) == 1 {
-					stopInstrs[sr.sel] = true
-					continue
-				}
-				for _, e := range selectCaseEdges(sr.sel, sr.caseIdx) {
-					blockedEdges[cfgEdge{e[0], e[1]}] = true
-				}
-			}
 			stop := func(instr ssa.Instruction) bool {
-				return stopInstrs[instr]
+				return recvs[instr]
 			}
 			infeasible := infeasibleEdgeFromGo(g.goInstr)
 			blocked := func(from, to *ssa.BasicBlock) bool {
-				return blockedEdges[cfgEdge{from, to}] || infeasible(from, to)
+				return recvEdges[cfgEdge{from, to}] || infeasible(from, to)
 			}
 			send := g.sends[0].send
 			causes := alternativesOf(g.goInstr)
@@ -199,25 +200,9 @@ func checkLocalChanLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, 
 	// Multi-goroutine or buffered channel: count guaranteed sends from go
 	// statements that dominate a Return, and check whether fn can reach that
 	// Return with fewer than (totalSends - chanCap) receives.
-	stopRecv := make(map[ssa.Instruction]bool, len(u.recvOps))
-	for _, r := range u.recvOps {
-		stopRecv[r] = true
-	}
-	recvEdges := make(map[cfgEdge]bool)
-	for _, sr := range u.selects {
-		if sr.sel.Blocking && len(sr.sel.States) == 1 {
-			stopRecv[sr.sel] = true
-			continue
-		}
-		edges := selectCaseEdges(sr.sel, sr.caseIdx)
-		if len(edges) == 0 {
-			// Conservative fallback if the select case branch could not be matched.
-			stopRecv[sr.sel] = true
-			continue
-		}
-		for _, e := range edges {
-			recvEdges[cfgEdge{e[0], e[1]}] = true
-		}
+	for _, sel := range noEdgeSelects {
+		// Conservative fallback if the select case branch could not be matched.
+		recvs[sel] = true
 	}
 
 	for _, b := range fn.Blocks {
@@ -247,7 +232,7 @@ func checkLocalChanLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, 
 				continue
 			}
 			need := totalSends - chanCap
-			if gotRecvs, leaked := reachesWithFewerReceives(mc, ret, need, stopRecv, recvEdges); leaked {
+			if gotRecvs, leaked := reachesWithFewerReceives(mc, ret, need, recvs, recvEdges); leaked {
 				var targetGo *ssa.Go
 				var targetSend *ssa.Send
 				if len(domSenders) == 1 {
@@ -274,31 +259,6 @@ func emitSendLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, goInst
 	if !retPos.IsValid() {
 		retPos = ret.Block().Instrs[len(ret.Block().Instrs)-1].Pos()
 	}
-	if chanCap == 0 && numSenders == 1 && totalSends == 1 && gotRecvs == 0 {
-		evidence := []report.Evidence{
-			{Pos: mc.Pos(), Label: "unbuffered channel created here"},
-			{Pos: goInstr.Pos(), Label: "goroutine started here"},
-			{Pos: send.Pos(), Label: "goroutine blocks sending on unbuffered channel here", Kind: report.StepConflict},
-		}
-		if retPos.IsValid() {
-			evidence = append(evidence, report.Evidence{
-				Pos:   retPos,
-				Label: "caller can return here without receiving",
-				Kind:  report.StepConflict,
-			})
-		}
-		msg := fmt.Sprintf("goroutine started at %s blocks forever sending on unbuffered channel created at %s if caller returns at %s without receiving; buffer the channel or select on context cancellation",
-			c.At(goInstr.Pos()), c.At(mc.Pos()), c.At(retPos))
-		if !retPos.IsValid() {
-			msg = fmt.Sprintf("goroutine started at %s blocks forever sending on unbuffered channel created at %s if caller returns without receiving; buffer the channel or select on context cancellation",
-				c.At(goInstr.Pos()), c.At(mc.Pos()))
-		}
-		c.Emit(fn, report.RuleGoroutineLeak, send.Pos(), "goroutine-leak",
-			"goroutine leaks on unbuffered channel send",
-			msg,
-			evidence)
-		return
-	}
 	chanDesc := fmt.Sprintf("channel (cap %d)", chanCap)
 	if chanCap == 0 {
 		chanDesc = "unbuffered channel"
@@ -308,27 +268,35 @@ func emitSendLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, goInst
 		{Pos: goInstr.Pos(), Label: "goroutine started here"},
 		{Pos: send.Pos(), Label: "goroutine blocks sending on " + chanDesc + " here", Kind: report.StepConflict},
 	}
-	if retPos.IsValid() {
-		evidence = append(evidence, report.Evidence{
-			Pos:   retPos,
-			Label: fmt.Sprintf("caller can return here after %d receive(s) (%d send(s) require at least %d)", gotRecvs, totalSends, totalSends-chanCap),
-			Kind:  report.StepConflict,
-		})
-	}
 	where := ""
 	if retPos.IsValid() {
 		where = " at " + c.At(retPos)
 	}
+	simple := chanCap == 0 && numSenders == 1 && totalSends == 1 && gotRecvs == 0
+	if retPos.IsValid() {
+		label := fmt.Sprintf("caller can return here after %d receive(s) (%d send(s) require at least %d)", gotRecvs, totalSends, totalSends-chanCap)
+		if simple {
+			label = "caller can return here without receiving"
+		}
+		evidence = append(evidence, report.Evidence{
+			Pos:   retPos,
+			Label: label,
+			Kind:  report.StepConflict,
+		})
+	}
+	title := "goroutine leaks on channel send"
 	subject := fmt.Sprintf("goroutine started at %s", c.At(goInstr.Pos()))
 	if numSenders > 1 {
 		subject = fmt.Sprintf("one of %d sender goroutines (e.g. started at %s)", numSenders, c.At(goInstr.Pos()))
 	}
 	msg := fmt.Sprintf("%s blocks forever sending on %s created at %s: %d unconditional send(s) exceed capacity plus %d receive(s) when caller returns%s; increase the buffer size or select on context cancellation",
 		subject, chanDesc, c.At(mc.Pos()), totalSends, gotRecvs, where)
-	c.Emit(fn, report.RuleGoroutineLeak, send.Pos(), "goroutine-leak",
-		"goroutine leaks on channel send",
-		msg,
-		evidence)
+	if simple {
+		title = "goroutine leaks on unbuffered channel send"
+		msg = fmt.Sprintf("goroutine started at %s blocks forever sending on unbuffered channel created at %s if caller returns%s without receiving; buffer the channel or select on context cancellation",
+			c.At(goInstr.Pos()), c.At(mc.Pos()), where)
+	}
+	c.Emit(fn, report.RuleGoroutineLeak, send.Pos(), "goroutine-leak", title, msg, evidence)
 }
 
 // reachesWithFewerReceives reports whether there is a CFG path from mc to ret
@@ -481,16 +449,7 @@ func inspectLocalChan(fn *ssa.Function, mc *ssa.MakeChan) localChanUsage {
 					u.escaped = true
 					continue
 				}
-				argIdx := -1
-				for i, a := range x.Call.Args {
-					if a == v {
-						if argIdx >= 0 {
-							u.escaped = true
-							break
-						}
-						argIdx = i
-					}
-				}
+				argIdx := soleIndex(x.Call.Args, v)
 				if argIdx < 0 || argIdx >= len(callee.Params) {
 					u.escaped = true
 					continue
@@ -533,21 +492,12 @@ func visitCell(fn *ssa.Function, alloc *ssa.Alloc, u *localChanUsage, visitVal f
 				u.escaped = true
 				continue
 			}
-			goInstr := soleGoOfClosure(x)
-			if goInstr == nil || goInstr.Parent() != fn {
+			goInstr, ok := inspect.SoleCallOf(x).(*ssa.Go)
+			if !ok || goInstr.Parent() != fn {
 				u.escaped = true
 				continue
 			}
-			fvIdx := -1
-			for i, b := range x.Bindings {
-				if b == alloc {
-					if fvIdx >= 0 {
-						u.escaped = true
-						break
-					}
-					fvIdx = i
-				}
-			}
+			fvIdx := soleIndex(x.Bindings, alloc)
 			if fvIdx < 0 || fvIdx >= len(clFn.FreeVars) {
 				u.escaped = true
 				continue
@@ -559,25 +509,13 @@ func visitCell(fn *ssa.Function, alloc *ssa.Alloc, u *localChanUsage, visitVal f
 	}
 }
 
-func soleGoOfClosure(mc *ssa.MakeClosure) *ssa.Go {
-	refs := mc.Referrers()
-	if refs == nil {
-		return nil
+// soleIndex returns the index of v in values if it appears once, or -1.
+func soleIndex(values []ssa.Value, v ssa.Value) int {
+	i := slices.Index(values, v)
+	if i < 0 || slices.Contains(values[i+1:], v) {
+		return -1
 	}
-	var g *ssa.Go
-	for _, r := range *refs {
-		switch x := r.(type) {
-		case *ssa.DebugRef:
-		case *ssa.Go:
-			if x.Call.Value != mc || g != nil {
-				return nil
-			}
-			g = x
-		default:
-			return nil
-		}
-	}
-	return g
+	return i
 }
 
 // findUnconditionalChanSends verifies that ch does not escape or get received
@@ -599,7 +537,7 @@ func isExitDefer(d *ssa.Defer) bool {
 		case "os", "syscall":
 			return callee.Name() == "Exit"
 		case "log":
-			return len(callee.Name()) >= 5 && callee.Name()[:5] == "Fatal"
+			return strings.HasPrefix(callee.Name(), "Fatal")
 		}
 	}
 	return false
@@ -614,8 +552,22 @@ func findUnconditionalChanSendsDepth(goFn *ssa.Function, ch ssa.Value, depth int
 		sends []chanSendSite
 	}
 	var deferSends []deferredSend
-	var deferCloses []*ssa.Defer
+	var deferStops []*ssa.Defer
 	seenDefer := make(map[*ssa.Defer]bool)
+	addDeferred := func(d *ssa.Defer, fn *ssa.Function, v ssa.Value) bool {
+		sub, ok := findUnconditionalChanSendsDepth(fn, v, depth+1)
+		if !ok {
+			return false
+		}
+		if len(sub) > 0 && !seenDefer[d] {
+			seenDefer[d] = true
+			for i := range sub {
+				sub[i].deferInstr = d
+			}
+			deferSends = append(deferSends, deferredSend{def: d, sends: sub})
+		}
+		return true
+	}
 	chVals := map[ssa.Value]bool{}
 	seen := map[ssa.Value]bool{ch: true}
 	queue := []ssa.Value{ch}
@@ -658,41 +610,20 @@ func findUnconditionalChanSendsDepth(goFn *ssa.Function, ch ssa.Value, depth int
 				return nil, false
 			case *ssa.Call:
 				// Permit close(ch) after send, but reject any other call.
-				if b, ok := x.Call.Value.(*ssa.Builtin); ok && b.Name() == "close" &&
-					len(x.Call.Args) == 1 && x.Call.Args[0] == cur && x.Parent() == goFn {
+				if inspect.IsBuiltin(&x.Call, "close") && x.Call.Args[0] == cur && x.Parent() == goFn {
 					continue
 				}
 				return nil, false
 			case *ssa.Defer:
 				// Permit defer close(ch).
-				if b, ok := x.Call.Value.(*ssa.Builtin); ok && b.Name() == "close" &&
-					len(x.Call.Args) == 1 && x.Call.Args[0] == cur && x.Parent() == goFn {
-					deferCloses = append(deferCloses, x)
+				if inspect.IsBuiltin(&x.Call, "close") && x.Call.Args[0] == cur && x.Parent() == goFn {
+					deferStops = append(deferStops, x)
 					continue
 				}
 				// Permit defer sendHelper(ch, ...) for a same-package helper.
 				if depth == 0 && x.Parent() == goFn && !x.Call.IsInvoke() {
 					if callee := x.Call.StaticCallee(); callee != nil && callee != goFn && callee.Pkg == goFn.Pkg && len(callee.Blocks) > 0 {
-						argIdx := -1
-						matched := 0
-						for i, arg := range x.Call.Args {
-							if arg == cur {
-								argIdx = i
-								matched++
-							}
-						}
-						if matched == 1 && argIdx < len(callee.Params) {
-							sub, ok := findUnconditionalChanSendsDepth(callee, callee.Params[argIdx], depth+1)
-							if !ok {
-								return nil, false
-							}
-							if len(sub) > 0 && !seenDefer[x] {
-								seenDefer[x] = true
-								for i := range sub {
-									sub[i].deferInstr = x
-								}
-								deferSends = append(deferSends, deferredSend{def: x, sends: sub})
-							}
+						if i := soleIndex(x.Call.Args, cur); i >= 0 && i < len(callee.Params) && addDeferred(x, callee, callee.Params[i]) {
 							continue
 						}
 					}
@@ -701,28 +632,9 @@ func findUnconditionalChanSendsDepth(goFn *ssa.Function, ch ssa.Value, depth int
 			case *ssa.MakeClosure:
 				// Permit a deferred closure `defer func() { ch <- v }()` inside goFn.
 				if depth == 0 && x.Parent() == goFn {
-					if d := inspect.SoleDeferOfClosure(x); d != nil && d.Parent() == goFn {
+					if d, ok := inspect.SoleCallOf(x).(*ssa.Defer); ok && d.Parent() == goFn {
 						if lit, ok := x.Fn.(*ssa.Function); ok && len(lit.Blocks) > 0 {
-							idx := -1
-							matched := 0
-							for i, b := range x.Bindings {
-								if b == cur {
-									idx = i
-									matched++
-								}
-							}
-							if matched == 1 && idx < len(lit.FreeVars) {
-								sub, ok := findUnconditionalChanSendsDepth(lit, lit.FreeVars[idx], depth+1)
-								if !ok {
-									return nil, false
-								}
-								if len(sub) > 0 && !seenDefer[d] {
-									seenDefer[d] = true
-									for i := range sub {
-										sub[i].deferInstr = d
-									}
-									deferSends = append(deferSends, deferredSend{def: d, sends: sub})
-								}
+							if i := soleIndex(x.Bindings, cur); i >= 0 && i < len(lit.FreeVars) && addDeferred(d, lit, lit.FreeVars[i]) {
 								continue
 							}
 						}
@@ -738,7 +650,6 @@ func findUnconditionalChanSendsDepth(goFn *ssa.Function, ch ssa.Value, depth int
 
 	var sends []*ssa.Send
 	var rets []*ssa.Return
-	var deferExits []*ssa.Defer
 	for _, b := range goFn.Blocks {
 		if inspect.UnreachableBlock(b) {
 			continue
@@ -751,7 +662,7 @@ func findUnconditionalChanSendsDepth(goFn *ssa.Function, ch ssa.Value, depth int
 				}
 			case *ssa.Defer:
 				if isExitDefer(x) {
-					deferExits = append(deferExits, x)
+					deferStops = append(deferStops, x)
 				}
 			case *ssa.Return:
 				rets = append(rets, x)
@@ -813,22 +724,9 @@ func findUnconditionalChanSendsDepth(goFn *ssa.Function, ch ssa.Value, depth int
 		if !ok {
 			continue
 		}
-		blockedByLater := false
-		for _, dc := range deferCloses {
-			if dc != ds.def && !inspect.UnreachableBlock(dc.Block()) && engine.Dominates(ds.def, dc) {
-				blockedByLater = true
-				break
-			}
-		}
-		if !blockedByLater {
-			for _, de := range deferExits {
-				if de != ds.def && !inspect.UnreachableBlock(de.Block()) && engine.Dominates(ds.def, de) {
-					blockedByLater = true
-					break
-				}
-			}
-		}
-		if blockedByLater {
+		if slices.ContainsFunc(deferStops, func(d *ssa.Defer) bool {
+			return !inspect.UnreachableBlock(d.Block()) && engine.Dominates(ds.def, d)
+		}) {
 			continue
 		}
 		domSends = append(domSends, ds.sends...)
@@ -880,7 +778,7 @@ func hasCorrelatedReceives(recvOps []ssa.Instruction, selects []chanSelectRecv) 
 					if ci.branch == cj.branch {
 						continue
 					}
-					if sameCondExpr(ci.cond, cj.cond, 0) || negatedCondExpr(ci.cond, cj.cond) {
+					if sameCondExpr(false, ci.cond, cj.cond, 0) || negatedCondExpr(ci.cond, cj.cond) {
 						return true
 					}
 				}
@@ -891,10 +789,10 @@ func hasCorrelatedReceives(recvOps []ssa.Instruction, selects []chanSelectRecv) 
 }
 
 func negatedCondExpr(a, b ssa.Value) bool {
-	if ua, ok := a.(*ssa.UnOp); ok && ua.Op == token.NOT && sameCondExpr(ua.X, b, 0) {
+	if ua, ok := a.(*ssa.UnOp); ok && ua.Op == token.NOT && sameCondExpr(false, ua.X, b, 0) {
 		return true
 	}
-	if ub, ok := b.(*ssa.UnOp); ok && ub.Op == token.NOT && sameCondExpr(a, ub.X, 0) {
+	if ub, ok := b.(*ssa.UnOp); ok && ub.Op == token.NOT && sameCondExpr(false, a, ub.X, 0) {
 		return true
 	}
 	ba, ok1 := a.(*ssa.BinOp)
@@ -902,212 +800,92 @@ func negatedCondExpr(a, b ssa.Value) bool {
 	if !ok1 || !ok2 {
 		return false
 	}
-	var opposite token.Token
-	switch ba.Op {
-	case token.EQL:
-		opposite = token.NEQ
-	case token.NEQ:
-		opposite = token.EQL
-	case token.LSS:
-		opposite = token.GEQ
-	case token.GEQ:
-		opposite = token.LSS
-	case token.GTR:
-		opposite = token.LEQ
-	case token.LEQ:
-		opposite = token.GTR
-	default:
+	if bb.Op != inspect.Negated(ba.Op) {
 		return false
 	}
-	if bb.Op != opposite {
-		return false
-	}
-	if sameCondExpr(ba.X, bb.X, 0) && sameCondExpr(ba.Y, bb.Y, 0) {
+	if sameCondExpr(false, ba.X, bb.X, 0) && sameCondExpr(false, ba.Y, bb.Y, 0) {
 		return true
 	}
 	return (ba.Op == token.EQL || ba.Op == token.NEQ) &&
-		sameCondExpr(ba.X, bb.Y, 0) && sameCondExpr(ba.Y, bb.X, 0)
+		sameCondExpr(false, ba.X, bb.Y, 0) && sameCondExpr(false, ba.Y, bb.X, 0)
+}
+
+// chanOrigin returns the canonical SSA value for a channel. It uses
+// engine.Origin first, and if that stops at a load of an escaped local
+// variable (e.g. after &done), it unwraps captured variables to the
+// underlying Alloc so loads of the same variable match.
+func chanOrigin(v ssa.Value) ssa.Value {
+	v = engine.Origin(v)
+	if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
+		addr := load.X
+		for range engine.MaxSteps {
+			fv, ok := addr.(*ssa.FreeVar)
+			if !ok {
+				break
+			}
+			bound, ok := engine.CapturedValue(fv)
+			if !ok {
+				break
+			}
+			addr = bound
+		}
+		if _, ok := addr.(*ssa.Alloc); ok {
+			return addr
+		}
+	}
+	return v
 }
 
 // senderSignalsCompletionChan reports whether goFn closes or sends on another
 // channel created in fn (distinct from dataChan) after lastSend, and fn
 // receives from that channel.
 func senderSignalsCompletionChan(fn *ssa.Function, dataChan *ssa.MakeChan, goInstr *ssa.Go, goFn *ssa.Function, lastSend chanSendSite) bool {
-	var signaled []ssa.Value
-	for _, b := range goFn.Blocks {
-		if inspect.UnreachableBlock(b) {
-			continue
-		}
-		for _, instr := range b.Instrs {
-			switch x := instr.(type) {
-			case *ssa.Send:
-				if lastSend.deferInstr == nil && x != lastSend.send && engine.Dominates(lastSend.send, x) {
-					signaled = append(signaled, x.Chan)
-				}
-			case *ssa.Call:
-				if b, ok := x.Call.Value.(*ssa.Builtin); ok && b.Name() == "close" && len(x.Call.Args) == 1 && lastSend.deferInstr == nil && engine.Dominates(lastSend.send, x) {
-					signaled = append(signaled, x.Call.Args[0])
-				}
-			case *ssa.Defer:
-				if b, ok := x.Call.Value.(*ssa.Builtin); ok && b.Name() == "close" && len(x.Call.Args) == 1 {
-					// If lastSend is deferred, defer close(done) only runs AFTER
-					// lastSend under LIFO when registered BEFORE lastSend.deferInstr.
-					if lastSend.deferInstr == nil || (x != lastSend.deferInstr && engine.Dominates(x, lastSend.deferInstr)) {
-						signaled = append(signaled, x.Call.Args[0])
-					}
-				}
+	signals := func(ch ssa.Value) bool {
+		ch = chanOrigin(ch)
+		if p, ok := ch.(*ssa.Parameter); ok {
+			if i := slices.Index(goFn.Params, p); i >= 0 && i < len(goInstr.Call.Args) {
+				ch = chanOrigin(goInstr.Call.Args[i])
 			}
 		}
+		return ch != dataChan && fnReceivesFrom(fn, ch)
 	}
-	// If lastSend is inside a deferred closure, also check sends/closes on other
-	// channels inside that closure dominated by lastSend.send.
-	if lastSend.deferInstr != nil && lastSend.send.Parent() != goFn {
-		if mc, ok := lastSend.deferInstr.Call.Value.(*ssa.MakeClosure); ok {
-			if lit, ok := mc.Fn.(*ssa.Function); ok && lit == lastSend.send.Parent() {
-				resolveFromLit := func(v ssa.Value) ssa.Value {
-					for range 4 {
-						switch x := v.(type) {
-						case *ssa.UnOp:
-							if x.Op == token.MUL {
-								v = x.X
-								continue
-							}
-						case *ssa.ChangeType:
-							v = x.X
-							continue
-						case *ssa.FreeVar:
-							for i, fv := range lit.FreeVars {
-								if fv == x && i < len(mc.Bindings) {
-									return mc.Bindings[i]
-								}
-							}
-							return nil
-						}
-						break
-					}
-					return nil
-				}
-				for _, b := range lit.Blocks {
-					if inspect.UnreachableBlock(b) {
-						continue
-					}
-					for _, instr := range b.Instrs {
-						switch x := instr.(type) {
-						case *ssa.Send:
-							if x != lastSend.send && engine.Dominates(lastSend.send, x) {
-								if outer := resolveFromLit(x.Chan); outer != nil {
-									signaled = append(signaled, outer)
-								}
-							}
-						case *ssa.Call:
-							if b, ok := x.Call.Value.(*ssa.Builtin); ok && b.Name() == "close" && len(x.Call.Args) == 1 && engine.Dominates(lastSend.send, x) {
-								if outer := resolveFromLit(x.Call.Args[0]); outer != nil {
-									signaled = append(signaled, outer)
-								}
-							}
-						}
-					}
-				}
-			}
+	if inspect.AnyInstr(lastSend.send.Parent(), func(instr ssa.Instruction) bool {
+		if inspect.UnreachableBlock(instr.Block()) || !engine.Dominates(lastSend.send, instr) {
+			return false
 		}
-	}
-	if len(signaled) == 0 {
+		switch x := instr.(type) {
+		case *ssa.Send:
+			return signals(x.Chan)
+		case *ssa.Call:
+			return inspect.IsBuiltin(&x.Call, "close") && signals(x.Call.Args[0])
+		}
 		return false
+	}) {
+		return true
 	}
-	var bindings []ssa.Value
-	if mc, ok := goInstr.Call.Value.(*ssa.MakeClosure); ok {
-		bindings = mc.Bindings
-	}
-	resolveToCallerChan := func(v ssa.Value) ssa.Value {
-		for range 4 {
-			switch x := v.(type) {
-			case *ssa.UnOp:
-				if x.Op == token.MUL {
-					v = x.X
-					continue
-				}
-			case *ssa.ChangeType:
-				v = x.X
-				continue
-			case *ssa.FreeVar:
-				for i, fv := range goFn.FreeVars {
-					if fv == x && i < len(bindings) {
-						if alloc, ok := bindings[i].(*ssa.Alloc); ok {
-							if st := inspect.SoleAllocStore(fn, alloc); st != nil {
-								return st.Val
-							}
-						}
-					}
-				}
-				return nil
-			case *ssa.Parameter:
-				for i, p := range goFn.Params {
-					if p == x && i < len(goInstr.Call.Args) {
-						return goInstr.Call.Args[i]
-					}
-				}
-				return nil
-			}
-			break
+	return inspect.AnyInstr(goFn, func(instr ssa.Instruction) bool {
+		x, ok := instr.(*ssa.Defer)
+		if !ok || inspect.UnreachableBlock(x.Block()) || !inspect.IsBuiltin(&x.Call, "close") {
+			return false
 		}
-		return nil
-	}
-	for _, s := range signaled {
-		callerCh := resolveToCallerChan(s)
-		if callerCh == nil || callerCh == dataChan {
-			continue
-		}
-		if fnReceivesFrom(fn, callerCh) {
-			return true
-		}
-	}
-	return false
+		// If lastSend is deferred, defer close(done) only runs AFTER
+		// lastSend under LIFO when registered BEFORE lastSend.deferInstr.
+		return (lastSend.deferInstr == nil || engine.Dominates(x, lastSend.deferInstr)) && signals(x.Call.Args[0])
+	})
 }
 
 func fnReceivesFrom(fn *ssa.Function, ch ssa.Value) bool {
-	seen := map[ssa.Value]bool{ch: true}
-	queue := []ssa.Value{ch}
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		refs := cur.Referrers()
-		if refs == nil {
-			continue
+	return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		switch x := instr.(type) {
+		case *ssa.UnOp:
+			return x.Op == token.ARROW && chanOrigin(x.X) == ch
+		case *ssa.Select:
+			return slices.ContainsFunc(x.States, func(st *ssa.SelectState) bool {
+				return st.Dir == types.RecvOnly && chanOrigin(st.Chan) == ch
+			})
 		}
-		for _, r := range *refs {
-			switch x := r.(type) {
-			case *ssa.UnOp:
-				if x.Op == token.ARROW && x.X == cur && x.Parent() == fn {
-					return true
-				}
-				if x.Op == token.MUL && x.X == cur && x.Parent() == fn && !seen[x] {
-					seen[x] = true
-					queue = append(queue, x)
-				}
-			case *ssa.Select:
-				if x.Parent() == fn {
-					for _, st := range x.States {
-						if st.Chan == cur && st.Dir == types.RecvOnly {
-							return true
-						}
-					}
-				}
-			case *ssa.ChangeType:
-				if x.X == cur && !seen[x] {
-					seen[x] = true
-					queue = append(queue, x)
-				}
-			case *ssa.Store:
-				if x.Val == cur && x.Parent() == fn {
-					if alloc, ok := x.Addr.(*ssa.Alloc); ok && inspect.SoleAllocStore(fn, alloc) == x && !seen[alloc] {
-						seen[alloc] = true
-						queue = append(queue, alloc)
-					}
-				}
-			}
-		}
-	}
-	return false
+		return false
+	})
 }
 
 // normCond is a canonicalized branch condition (either a boolean value or a
@@ -1137,13 +915,7 @@ func isLenOrCapCall(v ssa.Value) bool {
 }
 
 func normalizeCond(branch *ssa.If, cond ssa.Value, taken bool) normCond {
-	for {
-		un, ok := cond.(*ssa.UnOp)
-		if !ok || un.Op != token.NOT {
-			break
-		}
-		cond, taken = un.X, !taken
-	}
+	cond, taken = engine.PeelNot(cond, taken)
 	bin, ok := cond.(*ssa.BinOp)
 	if !ok {
 		return normCond{branch: branch, op: token.ILLEGAL, x: cond, taken: taken}
@@ -1173,18 +945,18 @@ func normalizeCond(branch *ssa.If, cond ssa.Value, taken bool) normCond {
 	return normCond{branch: branch, op: op, x: x, y: y, taken: taken}
 }
 
-func sameNormCondExpr(a, b normCond, eq func(ssa.Value, ssa.Value, int) bool) bool {
+func sameNormCondExpr(a, b normCond) bool {
 	if a.op != b.op {
 		return false
 	}
 	if a.op == token.ILLEGAL {
-		return eq(a.x, b.x, 0)
+		return sameCondExpr(true, a.x, b.x, 0)
 	}
-	if eq(a.x, b.x, 0) && eq(a.y, b.y, 0) {
+	if sameCondExpr(true, a.x, b.x, 0) && sameCondExpr(true, a.y, b.y, 0) {
 		return true
 	}
 	if a.op == token.EQL || a.op == token.NEQ {
-		return eq(a.x, b.y, 0) && eq(a.y, b.x, 0)
+		return sameCondExpr(true, a.x, b.y, 0) && sameCondExpr(true, a.y, b.x, 0)
 	}
 	return false
 }
@@ -1195,26 +967,26 @@ func contradictsNormCond(a, b normCond) bool {
 	if a.branch == b.branch {
 		return false
 	}
-	if sameNormCondExpr(a, b, sameStableCondExpr) {
+	if sameNormCondExpr(a, b) {
 		return a.taken != b.taken
 	}
 	// Mutually exclusive comparisons on the same stable non-float operands:
 	// x < y (true) contradicts x == y (true) and y < x (true).
 	if a.taken && b.taken {
 		if a.op == token.LSS && b.op == token.EQL {
-			if (sameStableCondExpr(a.x, b.x, 0) && sameStableCondExpr(a.y, b.y, 0)) ||
-				(sameStableCondExpr(a.x, b.y, 0) && sameStableCondExpr(a.y, b.x, 0)) {
+			if (sameCondExpr(true, a.x, b.x, 0) && sameCondExpr(true, a.y, b.y, 0)) ||
+				(sameCondExpr(true, a.x, b.y, 0) && sameCondExpr(true, a.y, b.x, 0)) {
 				return true
 			}
 		}
 		if b.op == token.LSS && a.op == token.EQL {
-			if (sameStableCondExpr(b.x, a.x, 0) && sameStableCondExpr(b.y, a.y, 0)) ||
-				(sameStableCondExpr(b.x, a.y, 0) && sameStableCondExpr(b.y, a.x, 0)) {
+			if (sameCondExpr(true, b.x, a.x, 0) && sameCondExpr(true, b.y, a.y, 0)) ||
+				(sameCondExpr(true, b.x, a.y, 0) && sameCondExpr(true, b.y, a.x, 0)) {
 				return true
 			}
 		}
 		if a.op == token.LSS && b.op == token.LSS {
-			if sameStableCondExpr(a.x, b.y, 0) && sameStableCondExpr(a.y, b.x, 0) {
+			if sameCondExpr(true, a.x, b.y, 0) && sameCondExpr(true, a.y, b.x, 0) {
 				return true
 			}
 		}
@@ -1277,13 +1049,7 @@ func infeasibleEdgeFromGo(goInstr *ssa.Go) func(from, to *ssa.BasicBlock) bool {
 // on every path from goInstr (including any subsequent loop iterations), and is
 // !want on at least one other incoming edge.
 func phiCorrelatedWithGo(cond ssa.Value, want bool, goInstr *ssa.Go) bool {
-	for {
-		un, ok := cond.(*ssa.UnOp)
-		if !ok || un.Op != token.NOT {
-			break
-		}
-		cond, want = un.X, !want
-	}
+	cond, want = engine.PeelNot(cond, want)
 	phi, ok := cond.(*ssa.Phi)
 	if !ok || len(phi.Edges) < 2 {
 		return false
@@ -1411,7 +1177,7 @@ func hasCorrelatedCondition(goInstr *ssa.Go, recvOps []ssa.Instruction, selects 
 				return
 			}
 			for _, gc := range goConds {
-				if gc.branch != branch && gc.taken == taken && sameCondExpr(gc.cond, branch.Cond, 0) {
+				if gc.branch != branch && gc.taken == taken && sameCondExpr(false, gc.cond, branch.Cond, 0) {
 					hit = true
 					return
 				}
@@ -1428,72 +1194,6 @@ func hasCorrelatedCondition(goInstr *ssa.Go, recvOps []ssa.Instruction, selects 
 		if matches(sr.sel) {
 			return true
 		}
-	}
-	return false
-}
-
-// sameStableCondExpr reports whether two SSA values are guaranteed to have the
-// same value without equating separate memory loads that could be mutated
-// between two branches.
-func sameStableCondExpr(a, b ssa.Value, depth int) bool {
-	if a == b {
-		return true
-	}
-	if a == nil || b == nil || depth > 8 {
-		return false
-	}
-	switch x := a.(type) {
-	case *ssa.Const:
-		y, ok := b.(*ssa.Const)
-		if !ok {
-			return false
-		}
-		if x.IsNil() && y.IsNil() {
-			return true
-		}
-		return x.Value != nil && y.Value != nil &&
-			x.Value.Kind() == y.Value.Kind() &&
-			types.Identical(x.Type(), y.Type()) &&
-			constant.Compare(x.Value, token.EQL, y.Value)
-	case *ssa.BinOp:
-		y, ok := b.(*ssa.BinOp)
-		if !ok || x.Op != y.Op {
-			return false
-		}
-		if sameStableCondExpr(x.X, y.X, depth+1) && sameStableCondExpr(x.Y, y.Y, depth+1) {
-			return true
-		}
-		if x.Op == token.EQL || x.Op == token.NEQ {
-			return sameStableCondExpr(x.X, y.Y, depth+1) && sameStableCondExpr(x.Y, y.X, depth+1)
-		}
-		return false
-	case *ssa.UnOp:
-		y, ok := b.(*ssa.UnOp)
-		if !ok || x.Op != y.Op || x.Op == token.ARROW {
-			return false
-		}
-		if x.Op == token.MUL {
-			alloc, ok := x.X.(*ssa.Alloc)
-			return ok && x.X == y.X && isImmutableAllocForLoads(alloc, x, y)
-		}
-		return sameStableCondExpr(x.X, y.X, depth+1)
-	case *ssa.Call:
-		y, ok := b.(*ssa.Call)
-		if !ok {
-			return false
-		}
-		bx, ok1 := x.Call.Value.(*ssa.Builtin)
-		by, ok2 := y.Call.Value.(*ssa.Builtin)
-		if !ok1 || !ok2 || bx.Name() != by.Name() || (bx.Name() != "len" && bx.Name() != "cap") {
-			return false
-		}
-		if len(x.Call.Args) != 1 || len(y.Call.Args) != 1 {
-			return false
-		}
-		if !isStableLenType(x.Call.Args[0].Type()) {
-			return false
-		}
-		return sameStableCondExpr(x.Call.Args[0], y.Call.Args[0], depth+1)
 	}
 	return false
 }
@@ -1517,60 +1217,14 @@ func isStableLenType(t types.Type) bool {
 // isImmutableAllocForLoads reports whether alloc has a single store dominating
 // both loads and no other referrer that can write to or escape alloc.
 func isImmutableAllocForLoads(alloc *ssa.Alloc, a, b ssa.Instruction) bool {
-	refs := alloc.Referrers()
-	if refs == nil {
-		return false
-	}
-	var soleStore *ssa.Store
-	for _, ref := range *refs {
-		switch x := ref.(type) {
-		case *ssa.DebugRef:
-		case *ssa.UnOp:
-			if x.Op != token.MUL {
-				return false
-			}
-		case *ssa.Store:
-			if x.Addr != alloc || soleStore != nil {
-				return false
-			}
-			soleStore = x
-		case *ssa.MakeClosure:
-			fn, ok := x.Fn.(*ssa.Function)
-			if !ok {
-				return false
-			}
-			for i, bind := range x.Bindings {
-				if bind != alloc {
-					continue
-				}
-				fv := fn.FreeVars[i]
-				fvRefs := fv.Referrers()
-				if fvRefs == nil {
-					continue
-				}
-				for _, fvRef := range *fvRefs {
-					switch fx := fvRef.(type) {
-					case *ssa.DebugRef:
-					case *ssa.UnOp:
-						if fx.Op != token.MUL {
-							return false
-						}
-					default:
-						return false
-					}
-				}
-			}
-		default:
-			return false
-		}
-	}
-	return soleStore != nil && engine.Dominates(soleStore, a) && engine.Dominates(soleStore, b)
+	soleStore, ok := engine.LocalStore(alloc)
+	return ok && engine.Dominates(soleStore, a) && engine.Dominates(soleStore, b)
 }
 
 // sameCondExpr reports whether two SSA values represent the same condition
-// expression structurally (matching identical values, field loads, and
-// binary/unary comparisons).
-func sameCondExpr(a, b ssa.Value, depth int) bool {
+// expression structurally. When stable is true, it does not equate separate
+// memory loads that could be mutated between two branches.
+func sameCondExpr(stable bool, a, b ssa.Value, depth int) bool {
 	if a == b {
 		return true
 	}
@@ -1595,25 +1249,32 @@ func sameCondExpr(a, b ssa.Value, depth int) bool {
 		if !ok || x.Op != y.Op {
 			return false
 		}
-		if sameCondExpr(x.X, y.X, depth+1) && sameCondExpr(x.Y, y.Y, depth+1) {
+		if sameCondExpr(stable, x.X, y.X, depth+1) && sameCondExpr(stable, x.Y, y.Y, depth+1) {
 			return true
 		}
 		if x.Op == token.EQL || x.Op == token.NEQ {
-			return sameCondExpr(x.X, y.Y, depth+1) && sameCondExpr(x.Y, y.X, depth+1)
+			return sameCondExpr(stable, x.X, y.Y, depth+1) && sameCondExpr(stable, x.Y, y.X, depth+1)
 		}
 		return false
 	case *ssa.UnOp:
 		y, ok := b.(*ssa.UnOp)
-		return ok && x.Op == y.Op && x.Op != token.ARROW && sameCondExpr(x.X, y.X, depth+1)
+		if !ok || x.Op != y.Op || x.Op == token.ARROW {
+			return false
+		}
+		if stable && x.Op == token.MUL {
+			alloc, ok := x.X.(*ssa.Alloc)
+			return ok && x.X == y.X && isImmutableAllocForLoads(alloc, x, y)
+		}
+		return sameCondExpr(stable, x.X, y.X, depth+1)
 	case *ssa.FieldAddr:
 		y, ok := b.(*ssa.FieldAddr)
-		return ok && x.Field == y.Field && sameCondExpr(x.X, y.X, depth+1)
+		return !stable && ok && x.Field == y.Field && sameCondExpr(false, x.X, y.X, depth+1)
 	case *ssa.IndexAddr:
 		y, ok := b.(*ssa.IndexAddr)
-		return ok && sameCondExpr(x.X, y.X, depth+1) && sameCondExpr(x.Index, y.Index, depth+1)
+		return !stable && ok && sameCondExpr(false, x.X, y.X, depth+1) && sameCondExpr(false, x.Index, y.Index, depth+1)
 	case *ssa.Lookup:
 		y, ok := b.(*ssa.Lookup)
-		return ok && x.CommaOk == y.CommaOk && sameCondExpr(x.X, y.X, depth+1) && sameCondExpr(x.Index, y.Index, depth+1)
+		return !stable && ok && x.CommaOk == y.CommaOk && sameCondExpr(false, x.X, y.X, depth+1) && sameCondExpr(false, x.Index, y.Index, depth+1)
 	case *ssa.Call:
 		y, ok := b.(*ssa.Call)
 		if !ok {
@@ -1624,57 +1285,13 @@ func sameCondExpr(a, b ssa.Value, depth int) bool {
 		if !ok1 || !ok2 || bx.Name() != by.Name() || (bx.Name() != "len" && bx.Name() != "cap") {
 			return false
 		}
-		return len(x.Call.Args) == 1 && len(y.Call.Args) == 1 && sameCondExpr(x.Call.Args[0], y.Call.Args[0], depth+1)
+		if len(x.Call.Args) != 1 || len(y.Call.Args) != 1 {
+			return false
+		}
+		if stable && !isStableLenType(x.Call.Args[0].Type()) {
+			return false
+		}
+		return sameCondExpr(stable, x.Call.Args[0], y.Call.Args[0], depth+1)
 	}
 	return false
-}
-
-// selectCaseEdges finds the CFG edge(s) taken when sel selects caseIdx
-// (the branch where Extract(sel, 0) == caseIdx).
-func selectCaseEdges(sel *ssa.Select, caseIdx int) [][2]*ssa.BasicBlock {
-	refs := sel.Referrers()
-	if refs == nil {
-		return nil
-	}
-	var edges [][2]*ssa.BasicBlock
-	for _, r := range *refs {
-		ext, ok := r.(*ssa.Extract)
-		if !ok || ext.Index != 0 || ext.Referrers() == nil {
-			continue
-		}
-		for _, er := range *ext.Referrers() {
-			cmp, ok := er.(*ssa.BinOp)
-			if !ok || (cmp.Op != token.EQL && cmp.Op != token.NEQ) || cmp.Referrers() == nil {
-				continue
-			}
-			var other ssa.Value
-			if cmp.X == ext {
-				other = cmp.Y
-			} else if cmp.Y == ext {
-				other = cmp.X
-			} else {
-				continue
-			}
-			kc, ok := other.(*ssa.Const)
-			if !ok || kc.Value == nil {
-				continue
-			}
-			n, ok := constant.Int64Val(kc.Value)
-			if !ok || int(n) != caseIdx {
-				continue
-			}
-			for _, cr := range *cmp.Referrers() {
-				ifInstr, ok := cr.(*ssa.If)
-				if !ok || ifInstr.Cond != cmp || len(ifInstr.Block().Succs) != 2 {
-					continue
-				}
-				if cmp.Op == token.EQL {
-					edges = append(edges, [2]*ssa.BasicBlock{ifInstr.Block(), ifInstr.Block().Succs[0]})
-				} else {
-					edges = append(edges, [2]*ssa.BasicBlock{ifInstr.Block(), ifInstr.Block().Succs[1]})
-				}
-			}
-		}
-	}
-	return edges
 }

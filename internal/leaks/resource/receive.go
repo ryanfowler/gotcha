@@ -212,8 +212,8 @@ func (u *feed) visit(ch ssa.Value) {
 				}
 				if (len(x.States) == 1 && x.Blocking) || (!x.Blocking && makeChanBuffered(u.rootCh)) {
 					u.sends = append(u.sends, x)
-				} else {
-					u.sent = append(u.sent, selectCaseEdges(x, i)...)
+				} else if from, to := engine.CaseEdge(x, i); from != nil {
+					u.sent = append(u.sent, inspect.Edge{from, to})
 				}
 			}
 		case *ssa.Go:
@@ -252,11 +252,11 @@ func (u *feed) visitCell(cell *ssa.Alloc) {
 		case *ssa.MakeClosure:
 			lit := x.Fn.(*ssa.Function)
 			captured := lit.FreeVars[slices.Index(x.Bindings, ssa.Value(cell))]
-			if start := soleGoOfClosure(x); start != nil {
+			if start, ok := inspect.SoleCallOf(x).(*ssa.Go); ok {
 				u.start(start, lit, captured)
 				continue
 			}
-			if ci := soleCallOrDeferOfClosure(x); ci != nil && onlyClosesChan(lit, captured) {
+			if ci := inspect.SoleCallOf(x); ci != nil && onlyClosesChan(lit, captured) {
 				u.closes = append(u.closes, ci)
 				continue
 			}
@@ -321,25 +321,23 @@ func (u *feed) start(start *ssa.Go, fn *ssa.Function, ch ssa.Value) {
 			if !selLoops {
 				return true
 			}
-			edges := selectCaseEdges(sel, caseIdx)
-			if len(edges) == 0 {
+			from, to := engine.CaseEdge(sel, caseIdx)
+			if from == nil {
 				// Conservatively assume exit if we cannot identify case entry block.
 				return true
 			}
 			stopAtSel := func(instr ssa.Instruction) bool { return instr == sel }
-			for _, e := range edges {
-				if len(e[1].Instrs) == 0 || inspect.UnreachableBlock(e[1]) {
-					continue
-				}
-				startInstr := e[1].Instrs[0]
-				if _, isRet := startInstr.(*ssa.Return); isRet {
+			if len(to.Instrs) == 0 || inspect.UnreachableBlock(to) {
+				return false
+			}
+			startInstr := to.Instrs[0]
+			if _, isRet := startInstr.(*ssa.Return); isRet {
+				return true
+			}
+			for _, b := range fn.Blocks {
+				ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+				if ok && !inspect.UnreachableBlock(b) && engine.Reaches(startInstr, ret, stopAtSel, nil) {
 					return true
-				}
-				for _, b := range fn.Blocks {
-					ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-					if ok && !inspect.UnreachableBlock(b) && engine.Reaches(startInstr, ret, stopAtSel, nil) {
-						return true
-					}
 				}
 			}
 			return false
@@ -421,60 +419,16 @@ func (u *feed) start(start *ssa.Go, fn *ssa.Function, ch ssa.Value) {
 // resolveLocalMakeChan traces a channel value inside a worker goroutine back
 // to a *ssa.MakeChan created in outerFn, or returns nil if it is external.
 func resolveLocalMakeChan(outerFn *ssa.Function, start *ssa.Go, v ssa.Value) *ssa.MakeChan {
-	for range 8 {
-		if v == nil {
-			return nil
+	v = engine.Origin(v)
+	if param, ok := v.(*ssa.Parameter); ok {
+		if callee := start.Call.StaticCallee(); callee != nil {
+			if i := slices.Index(callee.Params, param); i >= 0 && i < len(start.Call.Args) {
+				v = engine.Origin(start.Call.Args[i])
+			}
 		}
-		switch x := v.(type) {
-		case *ssa.MakeChan:
-			if x.Parent() == outerFn {
-				return x
-			}
-			return nil
-		case *ssa.Alloc:
-			val, ok := engine.SoleValue(x)
-			if !ok {
-				return nil
-			}
-			v = val
-		case *ssa.ChangeType:
-			v = x.X
-		case *ssa.UnOp:
-			if x.Op == token.MUL {
-				if fv, ok := x.X.(*ssa.FreeVar); ok {
-					val, ok := engine.CapturedValue(fv)
-					if !ok {
-						return nil
-					}
-					v = val
-					continue
-				}
-				if alloc, ok := x.X.(*ssa.Alloc); ok {
-					val, ok := engine.SoleValue(alloc)
-					if !ok {
-						return nil
-					}
-					v = val
-					continue
-				}
-			}
-			return nil
-		case *ssa.Parameter:
-			if start == nil || start.Call.IsInvoke() {
-				return nil
-			}
-			callee := start.Call.StaticCallee()
-			if callee == nil {
-				return nil
-			}
-			idx := slices.Index(callee.Params, x)
-			if idx < 0 || idx >= len(start.Call.Args) {
-				return nil
-			}
-			v = start.Call.Args[idx]
-		default:
-			return nil
-		}
+	}
+	if made, ok := v.(*ssa.MakeChan); ok && made.Parent() == outerFn {
+		return made
 	}
 	return nil
 }
@@ -506,34 +460,6 @@ func (u *feed) isCloseHelperCall(ci ssa.CallInstruction, ch ssa.Value) bool {
 		}
 	}
 	return matched
-}
-
-// soleCallOrDeferOfClosure returns the single *ssa.Call or *ssa.Defer that
-// invokes mc, or nil if mc has any other non-debug referrer.
-func soleCallOrDeferOfClosure(mc *ssa.MakeClosure) ssa.Instruction {
-	refs := mc.Referrers()
-	if refs == nil {
-		return nil
-	}
-	var ci ssa.Instruction
-	for _, r := range *refs {
-		switch x := r.(type) {
-		case *ssa.DebugRef:
-		case *ssa.Call:
-			if x.Call.Value != mc || ci != nil {
-				return nil
-			}
-			ci = x
-		case *ssa.Defer:
-			if x.Call.Value != mc || ci != nil {
-				return nil
-			}
-			ci = x
-		default:
-			return nil
-		}
-	}
-	return ci
 }
 
 // onlyClosesChan reports whether fn has a body, contains at least one

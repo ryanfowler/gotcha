@@ -235,3 +235,139 @@ func Bad(out, errOut io.Writer, done chan bool) error {
 }
 `)
 }
+
+// TestChanOriginResolvers checks channel resolution through engine.Origin for
+// completion signals and local select alternatives.
+func TestChanOriginResolvers(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleGoroutineLeak, `package p
+
+func sendAndClose(ch chan int, done chan struct{}) {
+	ch <- 1
+	close(done)
+}
+
+// Safe: deferred closure closes a completion channel passed as a parameter.
+func DeferredParamClose() {
+	ch := make(chan int)
+	done := make(chan struct{})
+	go func(d chan struct{}) {
+		defer func() {
+			ch <- 1
+			close(d)
+		}()
+	}(done)
+	for {
+		select {
+		case <-ch:
+		case <-done:
+			return
+		}
+	}
+}
+
+// Safe: worker signals a completion channel that a closure also captures.
+func CapturedCompletionChan() {
+	ch := make(chan int)
+	done := make(chan struct{})
+	_ = func() int { return len(done) }
+	go sendAndClose(ch, done)
+	for {
+		select {
+		case <-ch:
+		case <-done:
+			return
+		}
+	}
+}
+
+// Leak: local select alternative stored in an outer variable assigned in a closure.
+func NestedClosureAltChan(bad bool) {
+	var done chan int
+	func() {
+		done = make(chan int)
+		jobs := make(chan int)
+		go func() { <-jobs }() // want "waits forever for the channel"
+		go func() {
+			select {
+			case <-jobs:
+			case <-done:
+			}
+		}()
+		if bad {
+			return
+		}
+		close(jobs)
+	}()
+}
+
+var globalChanPtr *chan struct{}
+
+func reg(p *chan struct{}) { _ = p }
+
+// Safe: address of completion channel escapes to a call; goroutine captures it.
+func EscapedCompletionChanReg(early bool) {
+	ch := make(chan int)
+	done := make(chan struct{})
+	reg(&done)
+	go func() {
+		ch <- 1
+		close(done)
+	}()
+	if early {
+		<-done
+		return
+	}
+	<-ch
+	<-done
+}
+
+// Safe: address of completion channel escapes; goroutine receives it as a parameter.
+func EscapedCompletionChanParam(early bool) {
+	ch := make(chan int)
+	done := make(chan struct{})
+	reg(&done)
+	go sendAndClose(ch, done)
+	if early {
+		<-done
+		return
+	}
+	<-ch
+	<-done
+}
+
+// Safe: address of completion channel escapes; goroutine closes it in a defer.
+func EscapedCompletionChanDeferClose(early bool) {
+	ch := make(chan int)
+	done := make(chan struct{})
+	reg(&done)
+	go func() {
+		defer close(done)
+		ch <- 1
+	}()
+	if early {
+		<-done
+		return
+	}
+	<-ch
+	<-done
+}
+
+// Safe: address of completion channel escapes to a package global.
+func EscapedCompletionChanGlobal(early bool) {
+	ch := make(chan int)
+	done := make(chan struct{})
+	globalChanPtr = &done
+	go func() {
+		ch <- 1
+		close(done)
+	}()
+	if early {
+		<-done
+		return
+	}
+	<-ch
+	<-done
+}
+`)
+}

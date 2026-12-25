@@ -40,10 +40,19 @@ func checkHTTPRespCall(c *inspect.Checker, fn *ssa.Function, call *ssa.Call) {
 	}
 	bodyVals, respUnused := inspect.InspectHTTPResp(fn, got.Value, &got)
 	got.Unused = respUnused
+	isNoBody := func(val ssa.Value) bool {
+		load, ok := inspect.MadeFrom(val).(*ssa.UnOp)
+		if !ok || load.Op != token.MUL {
+			return false
+		}
+		g, ok := load.X.(*ssa.Global)
+		return ok && g.Pkg != nil && g.Pkg.Pkg != nil &&
+			g.Pkg.Pkg.Path() == "net/http" && g.Name() == "NoBody"
+	}
 	for _, bv := range bodyVals {
 		// No connection waits for a nil body or for http.NoBody.
 		got.Nothing = append(got.Nothing, inspect.NilCheckEdges(bv, true)...)
-		got.Nothing = append(got.Nothing, httpNoBodyCheckEdges(bv)...)
+		got.Nothing = append(got.Nothing, inspect.EqualEdges(bv, true, isNoBody)...)
 	}
 	got.Nothing = append(got.Nothing, c.NotFoundEdges(call)...)
 	got.Endless = endlessEdges(c, fn)
@@ -78,58 +87,4 @@ func checkHTTPRespCall(c *inspect.Checker, fn *ssa.Function, call *ssa.Call) {
 		"HTTP response body is not closed",
 		msg,
 		evidence)
-}
-
-// httpNoBodyCheckEdges returns CFG edges where v is compared equal to
-// net/http.NoBody (`if resp.Body == http.NoBody` / `if resp.Body != http.NoBody`).
-func httpNoBodyCheckEdges(v ssa.Value) [][2]*ssa.BasicBlock {
-	refs := v.Referrers()
-	if refs == nil {
-		return nil
-	}
-	isNoBody := func(val ssa.Value) bool {
-		if ci, ok := val.(*ssa.ChangeInterface); ok {
-			val = ci.X
-		}
-		if mi, ok := val.(*ssa.MakeInterface); ok {
-			val = mi.X
-		}
-		if load, ok := val.(*ssa.UnOp); ok && load.Op == token.MUL {
-			if g, ok := load.X.(*ssa.Global); ok && g.Pkg != nil && g.Pkg.Pkg != nil &&
-				g.Pkg.Pkg.Path() == "net/http" && g.Name() == "NoBody" {
-				return true
-			}
-		}
-		return false
-	}
-	var edges [][2]*ssa.BasicBlock
-	for _, r := range *refs {
-		cmp, ok := r.(*ssa.BinOp)
-		if !ok || (cmp.Op != token.EQL && cmp.Op != token.NEQ) || cmp.Referrers() == nil {
-			continue
-		}
-		var other ssa.Value
-		if cmp.X == v {
-			other = cmp.Y
-		} else if cmp.Y == v {
-			other = cmp.X
-		} else {
-			continue
-		}
-		if !isNoBody(other) {
-			continue
-		}
-		for _, cr := range *cmp.Referrers() {
-			ifInstr, ok := cr.(*ssa.If)
-			if !ok || ifInstr.Cond != cmp || len(ifInstr.Block().Succs) != 2 {
-				continue
-			}
-			if cmp.Op == token.EQL {
-				edges = append(edges, [2]*ssa.BasicBlock{ifInstr.Block(), ifInstr.Block().Succs[0]})
-			} else {
-				edges = append(edges, [2]*ssa.BasicBlock{ifInstr.Block(), ifInstr.Block().Succs[1]})
-			}
-		}
-	}
-	return edges
 }

@@ -109,10 +109,10 @@ func inclusiveCheck(instr ssa.Instruction) *ssa.If {
 		if ok {
 			op, left, right := x.Op, x.X, x.Y
 			if _, isConst := left.(*ssa.Const); isConst || isLengthOf(left, list) {
-				op, left, right = mirrored(op), right, left
+				op, left, right = inspect.Mirrored(op), right, left
 			}
 			if !holds {
-				op = negated(op)
+				op = inspect.Negated(op)
 			}
 			if op == token.LEQ && left == index && isLengthOf(right, list) {
 				check = branch
@@ -210,14 +210,14 @@ func lengthCondition(cond ssa.Value, holds bool, list ssa.Value) (op token.Token
 	op, limit, length := x.Op, x.Y, x.X
 	if _, isConst := length.(*ssa.Const); isConst {
 		length, limit = limit, length
-		op = mirrored(op)
+		op = inspect.Mirrored(op)
 	}
 	k, isConst := limit.(*ssa.Const)
 	if !isConst || k.Value == nil || k.Value.Kind() != constant.Int || !isLengthOf(length, list) {
 		return 0, 0, false
 	}
 	if !holds {
-		op = negated(op)
+		op = inspect.Negated(op)
 	}
 	return op, k.Int64(), true
 }
@@ -267,38 +267,6 @@ func listChanges(list ssa.Value, from, to ssa.Instruction) bool {
 func isLengthOf(v, list ssa.Value) bool {
 	call, ok := v.(*ssa.Call)
 	return ok && inspect.IsBuiltin(&call.Call, "len") && sameObjectList(call.Call.Args[0], list)
-}
-
-func mirrored(op token.Token) token.Token {
-	switch op {
-	case token.LSS:
-		return token.GTR
-	case token.LEQ:
-		return token.GEQ
-	case token.GTR:
-		return token.LSS
-	case token.GEQ:
-		return token.LEQ
-	}
-	return op
-}
-
-func negated(op token.Token) token.Token {
-	switch op {
-	case token.LSS:
-		return token.GEQ
-	case token.LEQ:
-		return token.GTR
-	case token.GTR:
-		return token.LEQ
-	case token.GEQ:
-		return token.LSS
-	case token.EQL:
-		return token.NEQ
-	case token.NEQ:
-		return token.EQL
-	}
-	return op
 }
 
 // maxConditionDepth is the number of steps that dependsOn follows.

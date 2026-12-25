@@ -18,12 +18,6 @@ import (
 //		cancel() // also ends the contexts of all later iterations
 //	}
 
-// makesTimeLimit and makesCancel match the functions that make a context which can end before its parent.
-var (
-	makesTimeLimit = engine.NewFuncSet(map[string]string{"context": "WithTimeout WithTimeoutCause WithDeadline WithDeadlineCause"})
-	makesCancel    = engine.NewFuncSet(map[string]string{"context": "WithCancel WithCancelCause"})
-)
-
 // CheckChainedContexts reports the calls that make such a context, if the loop also uses the context. If only code
 // after the loop uses it, the author wants a context with all the limits.
 func CheckChainedContexts(c *inspect.Checker) {
@@ -37,12 +31,8 @@ func CheckChainedContexts(c *inspect.Checker) {
 				if !ok {
 					continue
 				}
-				callee := inspect.CalleeOf(&made.Call)
-				if callee == nil {
-					continue
-				}
-				limited := makesTimeLimit.HasFunc(callee)
-				if !limited && !makesCancel.HasFunc(callee) {
+				limited := inspect.IsContextFunc(made, "WithTimeout", "WithTimeoutCause", "WithDeadline", "WithDeadlineCause")
+				if !limited && !inspect.IsContextFunc(made, "WithCancel", "WithCancelCause") {
 					continue
 				}
 				if variable := capturedParent(made); variable != nil {
@@ -133,7 +123,7 @@ func callsAgain(fn *ssa.Function, variable *ssa.FreeVar) bool {
 			if !ok || literal.Fn != fn {
 				continue
 			}
-			call, ok := soleCallOrDeferOfClosure(literal).(*ssa.Call)
+			call, ok := inspect.SoleCallOf(literal).(*ssa.Call)
 			if ok && engine.Reaches(call, call, replaced, nil) {
 				return true
 			}

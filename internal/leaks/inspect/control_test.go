@@ -178,8 +178,8 @@ func given(n int) { run(func() { println(n) }) }
 		"given":    {false, false, false},
 	} {
 		closure := instrs[*ssa.MakeClosure](c.function(t, name))[0]
-		if got := SoleDeferOfClosure(closure) != nil; got != want.soleDefer {
-			t.Errorf("%s: SoleDeferOfClosure finds a defer statement: %t, want %t", name, got, want.soleDefer)
+		if _, got := SoleCallOf(closure).(*ssa.Defer); got != want.soleDefer {
+			t.Errorf("%s: SoleCallOf finds a defer statement: %t, want %t", name, got, want.soleDefer)
 		}
 		if got := OnlyDeferred(closure); got != want.onlyDeferred {
 			t.Errorf("%s: OnlyDeferred = %t, want %t", name, got, want.onlyDeferred)
