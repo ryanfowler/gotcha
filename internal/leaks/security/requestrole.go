@@ -33,16 +33,21 @@ var (
 	keepsRole = inspect.Words("password hash valid")
 )
 
-// CheckRequestRoles reports the functions that make an account with rights that the request selects. The rule is silent if
-// the code sets the rights, or if different code can set them.
+// CheckRequestRoles reports the functions that make an account with rights that the request selects, and the functions with
+// which a person can thus change the rights of the own account. The rule is silent if the code sets the rights, or if
+// different code can set them.
 func CheckRequestRoles(c *inspect.Checker) {
 	c.EachNamedCall(func(fn *ssa.Function, add *ssa.Call, name string) {
 		handler := strings.ToLower(engine.Frame(fn).Name())
+		if changesRow.Has(name) && !containsAny(handler, signsUp) {
+			checkOwnAccount(c, fn, add)
+			return
+		}
 		if !addsRow.Has(name) || !containsAny(handler, signsUp) || strings.Contains(handler, "admin") || isForTests(c, fn, add.Pos()) {
 			return
 		}
 		user, ok := boxedVariable(add.Call.Args[len(add.Call.Args)-1])
-		if !ok || hasHook(user.Type()) {
+		if !ok || hasHook(user.Type(), "BeforeCreate", "BeforeSave") {
 			return
 		}
 		fill := filledBefore(user, add)
@@ -55,7 +60,7 @@ func CheckRequestRoles(c *inspect.Checker) {
 		}
 		for i := range record.NumFields() {
 			field := record.Field(i)
-			if !slices.Contains(roleFields, strings.ToLower(field.Name())) || !field.Exported() || !requestSelects(reflect.StructTag(record.Tag(i))) || handlesField(user, fill, i) {
+			if !isRoleField(field) || !requestSelects(reflect.StructTag(record.Tag(i))) || handlesField(user, fill, i) {
 				continue
 			}
 			c.Emit(fn, report.RuleRequestSetsRole, add.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
@@ -116,7 +121,7 @@ func changedByOther(c *inspect.Checker, variable *ssa.Alloc, fill, add *ssa.Call
 			return false
 		}
 		callee := inspect.CalleeOf(call.Common())
-		return callee == nil || !containsAny(strings.ToLower(callee.Name()), keepsRole) && (callee.Pkg() == nil || inspect.InModule(c.Pass, callee.Pkg()))
+		return callee == nil || !readsRow.HasFunc(callee) && !selectsModel.HasFunc(callee) && !containsAny(strings.ToLower(callee.Name()), keepsRole) && (callee.Pkg() == nil || inspect.InModule(c.Pass, callee.Pkg()))
 	}
 	return slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
 		switch x := ref.(type) {
@@ -131,9 +136,10 @@ func changedByOther(c *inspect.Checker, variable *ssa.Alloc, fill, add *ssa.Call
 	})
 }
 
-// hasHook reports whether gorm calls a method of the type of a row before it adds the row. This method can set the rights.
-func hasHook(t types.Type) bool {
-	return slices.ContainsFunc([]string{"BeforeCreate", "BeforeSave"}, func(name string) bool {
+// hasHook reports whether the type of a row has one of the methods hooks, which gorm calls before it saves the row. This
+// method can set the rights.
+func hasHook(t types.Type, hooks ...string) bool {
+	return slices.ContainsFunc(hooks, func(name string) bool {
 		method, _, _ := types.LookupFieldOrMethod(t, true, nil, name)
 		_, ok := method.(*types.Func)
 		return ok
@@ -143,6 +149,16 @@ func hasHook(t types.Type) bool {
 // requestSelects reports whether a request can set a field with the given tag to the role of an administrator, and gorm
 // saves this value.
 func requestSelects(tag reflect.StructTag) bool {
+	return clientSends(tag) && gormWrites(tag, "<-:update")
+}
+
+// isRoleField reports whether field gives rights to a user.
+func isRoleField(field *types.Var) bool {
+	return field.Exported() && slices.Contains(roleFields, strings.ToLower(field.Name()))
+}
+
+// clientSends reports whether a request can set a field with the given tag to the role of an administrator.
+func clientSends(tag reflect.StructTag) bool {
 	for _, key := range []string{"json", "form", "query"} {
 		if tag.Get(key) == "-" {
 			return false
@@ -154,10 +170,15 @@ func requestSelects(tag reflect.StructTag) bool {
 			return false
 		}
 	}
+	return true
+}
+
+// gormWrites reports whether gorm saves a field with the given tag. The option other permits only a different operation.
+func gormWrites(tag reflect.StructTag, other string) bool {
 	for option := range strings.SplitSeq(strings.ToLower(tag.Get("gorm")), ";") {
 		switch strings.TrimSpace(option) {
-		case "-", "-:all", "->", "<-:false", "<-:update":
-			return false // gorm does not write the field of a new row
+		case "-", "-:all", "->", "<-:false", other:
+			return false
 		}
 	}
 	return true

@@ -711,7 +711,11 @@ Eighty-six more rules now also run by default:
   administrator. Two code searches gave 43 findings in 42 projects. In 1 of them, the program does not use the field.
   In the others, the program examines the role, puts it in a token, or has a role for administrators. Approximately 14
   projects are copies of one tutorial. The rule is silent if the code sets or examines the field after it reads the
-  request. It cannot know if only an administrator can use the function.
+  request. It cannot know if only an administrator can use the function. The rule later learned that a person can also
+  change the own account, as in `UpdateProfile` with `c.BindJSON(&changes)` and `db.Model(&user).Updates(changes)`. A
+  scan of 81 unseen projects gave 12 findings of this type in 12 projects. All of them permit a person to select the
+  role, but 2 of the projects are deliberate examples, and 2 pairs of projects share code. The rule is silent if the
+  function uses a role or a permission before it saves the account.
 - `wrong-token-time`: the end of a JSON web token is not a number of seconds, as in `"exp":
   time.Now().Add(d).UnixMilli()`. Such a token is valid for thousands of years. A code search gave 26 findings in 23
   projects. 4 of them were in correct code, because the API of Zhipu AI needs milliseconds, and that pattern got a
