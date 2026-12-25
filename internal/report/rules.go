@@ -80,6 +80,7 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleHostInLink             = "host-in-secret-link"
 	RuleNegativeAmount         = "negative-amount"
 	RuleLostUpdate             = "lost-update"
 	RuleLooseOr                = "loose-or"
@@ -2310,6 +2311,18 @@ var Rules = []RuleInfo{
 		Consequence: ConsequenceVulnerability,
 		Trigger:     "A client sends a negative number.",
 		Assumes:     "No other code refuses a negative number, such as a trigger of the database.",
+	},
+	{
+		ID:          RuleHostInLink,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Summary:     "The host of a link with a secret comes from the request",
+		Finds:       "A message with a link that resets a password, confirms an address, or logs a person in, and that uses the host of the request, as in `\"https://\" + r.Host + \"/reset-password?token=\" + token`. An attacker can ask for the link of a victim and send the name of an own server in the header `Host`. If the victim opens the link, the attacker gets the token and thus the account. The rule finds `r.Host`, `c.Hostname()`, and headers such as `X-Forwarded-Host` and `Origin`. It is silent if the code compares the host with a list or a constant",
+		Cause:       "The code uses the header `Host` of the request as the host of a link with a secret. A client can send each host in this header. An attacker asks for the link of a victim with the host of an own server. The message to the victim then has a link to this server, and a click gives the secret to it.",
+		Fix:         "Use the address of the server from the configuration, as in `cfg.BaseURL + \"/reset-password?token=\" + token`, or accept only hosts from a list.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "An attacker asks for the link of a victim, and the victim opens it.",
+		Assumes:     "No proxy before the server refuses an unknown host.",
 	},
 	{
 		ID:          RuleOutsideTransaction,

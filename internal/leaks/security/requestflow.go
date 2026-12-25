@@ -44,6 +44,8 @@ type requestFlow struct {
 	keeps func(call *ssa.Call, arg ssa.Value) bool
 	// parameter, if it is not nil, is the only source: the flow follows this parameter of a function, and not a request.
 	parameter *ssa.Parameter
+	// isText, if it is not nil, reports the only sources.
+	isText func(v ssa.Value) bool
 }
 
 // source returns the value that is the text of a request, if v contains this text without a change that makes it safe.
@@ -105,6 +107,12 @@ func (f requestFlow) sourceSeen(v ssa.Value, depth int, seen map[*ssa.Phi]bool) 
 
 // given returns the value that is the text of a request, if v is this text without other parts.
 func (f requestFlow) given(v ssa.Value) ssa.Value {
+	if f.isText != nil {
+		if f.isText(v) {
+			return v
+		}
+		return nil
+	}
 	if f.parameter != nil {
 		if v == ssa.Value(f.parameter) {
 			return v
