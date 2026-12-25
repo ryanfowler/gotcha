@@ -680,8 +680,13 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Ninety-four more rules now also run by default:
+Ninety-five more rules now also run by default:
 
+- `constant-login-password`: a login compares the user name and the password with constants in the source code. Scans of
+  280 projects of code searches for this rule and for `readable-login-cookie` gave 67 findings in 59 projects. We found
+  no correct code, but approximately half of the projects in the first scan are lessons or demos. The rule needs the two
+  comparisons as parts of one decision. It is silent for code that refuses a weak password and for packages with a word
+  such as `example` in their path.
 - `default-token-key`: a constant from the source code becomes the key of the tokens if a setting such as `JWT_SECRET`
   is missing. Scans of 132 projects of code searches gave 78 findings in 71 projects. We found no code that refuses the
   constant, also not in a different package. go-mall wants to refuse it in production, but compares the key with a
@@ -1334,6 +1339,10 @@ files or data in memory from the package. A run on unseen projects found these 3
 
 These rules of this work are opt-in:
 
+- `readable-login-cookie`: a cookie for a login does not have `HttpOnly`, but the server itself reads it. Scans of 280
+  projects gave 37 findings in 36 projects. In 2 projects (ccwt and go-traffic-forward), a script of the page reads the
+  cookie, which is more than the limit of 5%. The rule cannot see the scripts, and some projects do not have them in the
+  same repository.
 - `nil-map-write`: code writes to a map that no code makes. The rule has 2 real defects (MemTable and an example
   project). The first version also reported a map that only tests set (badger). This pattern got a correction.
 - `unreleased-slot`: a return path keeps the slot of a semaphore after a failure, so at last each caller waits forever.

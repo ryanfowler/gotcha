@@ -2237,6 +2237,7 @@ var Rules = []RuleInfo{
 		ID:          RuleReadableCookie,
 		Module:      ModuleLeaks,
 		Severity:    SeverityError,
+		Selection:   OnRequest,
 		Summary:     "A cookie for a login that a script in the page can read",
 		Finds:       "A cookie with a name such as `token` or `session` without `HttpOnly` that the server itself reads, as in `c.SetCookie(\"token\", token, 3600, \"/\", \"\", true, false)` and `c.Cookie(\"token\")`. Each script in the page can then read the login of the person. The rule is silent for a cookie that no code of the package reads, and for a cookie against CSRF. Set `HttpOnly` to true",
 		Cause:       "The cookie does not have `HttpOnly`. If an attacker can put a script into the page, for example in a comment, the script can read the cookie and send it to the attacker. The attacker then uses the account of the person. The server itself reads the cookie, so normally no script needs it.",
