@@ -12,6 +12,7 @@ import (
 
 // TestForeignResources checks the resources of packages outside the standard library.
 func TestForeignResources(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"google.golang.org/grpc/grpc.go": `package grpc
 
@@ -463,6 +464,7 @@ func GoodConn(db *pgxpool.Pool) (any, error) {
 
 // TestOpenReaders checks the calls that return an io.ReadCloser and an error.
 func TestOpenReaders(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"example.com/store/store.go": `package store
 
@@ -583,6 +585,7 @@ func GoodKept(s store.Store, key string) (*request, error) {
 
 // TestSentinelError checks that an error that is equal to a sentinel error is not nil.
 func TestSentinelError(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleResourceLeak, `package p
 
 import (

@@ -7,6 +7,7 @@ import (
 )
 
 func TestMissingSignal(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleMissingSignal, `package p
 
 import (

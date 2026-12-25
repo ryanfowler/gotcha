@@ -9,6 +9,7 @@ import (
 // TestGoroutineLeakKnownError checks a return that a path takes only if a variable holds
 // the error that the path set before.
 func TestGoroutineLeakKnownError(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleGoroutineLeak, `package p
 
 import (
@@ -74,6 +75,7 @@ func Bad(first, second *sync.WaitGroup, limit time.Duration, note func()) error 
 
 // TestHTTPBodyLeakLiteralTransport checks a transport that runs a function literal.
 func TestHTTPBodyLeakLiteralTransport(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleHTTPBodyLeak, `package p
 
 import "net/http"

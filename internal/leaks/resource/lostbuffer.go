@@ -35,7 +35,7 @@ func CheckLostBuffers(c *inspect.Checker) {
 					continue
 				}
 				callee := inspect.CalleeOf(&made.Call)
-				if !makesBuffer.HasFunc(callee) || !engine.Reaches(made, made, inspect.Never, nil) {
+				if !makesBuffer.HasFunc(callee) || !c.Prog.InLoop(made) {
 					continue
 				}
 				source := inspect.MadeFrom(made.Call.Args[0])

@@ -7,6 +7,7 @@ import (
 )
 
 func TestUseAfterError(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleUseAfterError, `package p
 
 import (

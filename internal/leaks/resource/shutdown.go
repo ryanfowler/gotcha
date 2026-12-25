@@ -153,6 +153,13 @@ type programEnds struct {
 	seen map[*ssa.Function]bool // the functions that after examines
 }
 
+// exitCalls has the functions that end the program, or the goroutine that runs main.
+var exitCalls = inspect.NewFuncSet(map[string]string{
+	"os syscall":        "Exit",
+	"log (*log.Logger)": "Fatal Fatalf Fatalln Panic Panicf Panicln",
+	"runtime":           "Goexit",
+})
+
 // after returns an instruction that ends the program after call, on a path that
 // does not wait for another goroutine. It returns nil if there is none. The call
 // runs a server, and the path is the one after a shutdown.
@@ -171,7 +178,7 @@ func (p *programEnds) after(call *ssa.Call) ssa.Instruction {
 			case *ssa.Defer:
 				waitsAtReturn = waitsAtReturn || inspect.CanWait(&x.Call, 0)
 			case *ssa.Call:
-				if inspect.IsNoReturnCall(x) {
+				if exitCalls.HasFunc(inspect.CalleeOf(&x.Call)) {
 					exits = append(exits, x) // the program does not run deferred calls
 				}
 			case *ssa.Return:

@@ -7,6 +7,7 @@ import (
 )
 
 func TestUnreleasedSlot(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleUnreleasedSlot, `package p
 
 import (

@@ -11,6 +11,7 @@ import (
 )
 
 func TestWrongTokenTime(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"github.com/golang-jwt/jwt/v4/jwt.go": `package jwt
 

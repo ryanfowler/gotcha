@@ -64,6 +64,7 @@ func testCookies(t *testing.T, rule, program string) {
 }
 
 func TestNoneCookie(t *testing.T) {
+	t.Parallel()
 	testCookies(t, report.RuleNoneCookie, `package p
 
 import (
@@ -213,6 +214,7 @@ func Client(r *http.Request, id string) {
 }
 
 func TestCookieAge(t *testing.T) {
+	t.Parallel()
 	testCookies(t, report.RuleMixedTimeUnits, `package p
 
 import (

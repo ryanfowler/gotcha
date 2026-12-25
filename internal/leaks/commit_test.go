@@ -12,6 +12,7 @@ import (
 
 // TestCommitError checks a commit whose error the code ignores.
 func TestCommitError(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"gorm.io/gorm/gorm.go": `package gorm
 

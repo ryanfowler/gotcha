@@ -7,6 +7,7 @@ import (
 )
 
 func TestPredictableSecret(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RulePredictableSecret, `package p
 
 import (

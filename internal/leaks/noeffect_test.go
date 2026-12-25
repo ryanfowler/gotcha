@@ -8,6 +8,7 @@ import (
 
 // TestFreshErrorCompare checks the comparisons with a new error.
 func TestFreshErrorCompare(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleFreshErrorCompare, `package p
 
 import (
@@ -53,6 +54,7 @@ func GoodText(err error) bool { return err.Error() == errors.New("a").Error() }
 
 // TestRangeVariableChange checks the changes of a range variable that no code reads.
 func TestRangeVariableChange(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleRangeVariableChange, `package p
 
 import "strings"

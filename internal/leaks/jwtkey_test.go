@@ -12,6 +12,7 @@ import (
 
 // TestTokenKeys checks the types of the keys for each signing method.
 func TestTokenKeys(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"github.com/golang-jwt/jwt/v5/jwt.go": `package jwt
 
@@ -127,5 +128,5 @@ func GoodParse(text string) {
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleTokenKey: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, a, "p")
 }

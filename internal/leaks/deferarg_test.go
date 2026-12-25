@@ -7,6 +7,7 @@ import (
 )
 
 func TestDeferredNilError(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleDeferredNilError, `package p
 
 import (

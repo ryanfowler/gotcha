@@ -7,6 +7,7 @@ import (
 )
 
 func TestLostFieldWrite(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleLostFieldWrite, `package p
 
 type size struct{ width int }

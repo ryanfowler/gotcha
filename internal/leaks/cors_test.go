@@ -12,6 +12,7 @@ import (
 
 // TestWildcardCredentials checks the CORS answers that a browser refuses for a request with cookies.
 func TestWildcardCredentials(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"github.com/gin-contrib/cors/cors.go": `package cors
 
@@ -205,5 +206,5 @@ func GoodCapturedHeaderCycle() {
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleWildcardCredentials: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, a, "p")
 }

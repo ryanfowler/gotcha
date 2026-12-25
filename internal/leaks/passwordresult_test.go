@@ -7,6 +7,7 @@ import (
 )
 
 func TestPasswordResult(t *testing.T) {
+	t.Parallel()
 	runTextUse(t, report.RulePasswordInReply, `package store
 
 import (

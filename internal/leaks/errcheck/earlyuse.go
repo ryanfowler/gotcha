@@ -173,13 +173,6 @@ func alwaysAfter(instr ssa.Instruction) []ssa.Instruction {
 		b = b.Succs[0]
 		after = slices.Concat(after, b.Instrs)
 	}
-	end := slices.IndexFunc(after, func(instr ssa.Instruction) bool {
-		call, ok := instr.(*ssa.Call)
-		return ok && inspect.IsNoReturnCall(call)
-	})
-	if end >= 0 {
-		after = after[:end]
-	}
 	return after
 }
 
@@ -263,17 +256,8 @@ func returnsAfter(e inspect.Edge) bool {
 			return false
 		}
 		seen[b] = true
-		for _, instr := range b.Instrs {
-			switch x := instr.(type) {
-			case *ssa.Return:
-				return true
-			case *ssa.Call:
-				if inspect.IsNoReturnCall(x) {
-					return false
-				}
-			}
-		}
-		return slices.ContainsFunc(b.Succs, visit)
+		_, returns := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		return returns || slices.ContainsFunc(b.Succs, visit)
 	}
 	return visit(e[1])
 }

@@ -11,6 +11,7 @@ import (
 )
 
 func TestRequestSetsRole(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"github.com/gin-gonic/gin/gin.go": `package gin
 
@@ -195,6 +196,7 @@ func RegisterAdmin(c *gin.Context) {
 }
 
 func TestRequestSetsRoleOfOwnAccount(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"github.com/gin-gonic/gin/gin.go": `package gin
 

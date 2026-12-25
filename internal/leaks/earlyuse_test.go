@@ -8,6 +8,7 @@ import (
 
 // TestEarlyUse tests the use of a response or a resource before the test of the error.
 func TestEarlyUse(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleEarlyUse, `package p
 
 import (

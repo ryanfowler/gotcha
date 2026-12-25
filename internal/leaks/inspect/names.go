@@ -208,7 +208,7 @@ func IsBuiltin(call *ssa.CallCommon, name string) bool {
 
 // CanFollow reports whether second can run after first in the same call of their function.
 func CanFollow(first, second ssa.Instruction) bool {
-	return engine.Reaches(first, second, func(ssa.Instruction) bool { return false }, nil)
+	return engine.Reaches(first, second, Never, nil)
 }
 
 // LiteralOf returns the function that v is, or nil if it is not known.

@@ -8,6 +8,7 @@ import (
 
 // TestAfterCancel tests the use of a value after the end of the context that it needs.
 func TestAfterCancel(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleAfterCancel, `package p
 
 import (

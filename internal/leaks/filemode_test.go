@@ -7,6 +7,7 @@ import (
 )
 
 func TestDecimalFileModeMultiReturnOpenFile(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleDecimalFileMode, `package p
 
 import "os"

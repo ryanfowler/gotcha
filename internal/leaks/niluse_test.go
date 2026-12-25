@@ -12,6 +12,7 @@ import (
 
 // TestNilErrorUse checks the text of a failure that comes from a nil error.
 func TestNilErrorUse(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleNilUse, `package p
 
 import (
@@ -296,6 +297,7 @@ func GoodLoop(paths []string) error {
 // TestNilErrorUseLibrary checks libraries that give an error for each token that is not valid, and
 // for each wrong status.
 func TestNilErrorUseLibrary(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"jwt/jwt.go": `package jwt
 
@@ -382,5 +384,5 @@ func Bad(s string) error {
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleNilUse: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, a, "p")
 }

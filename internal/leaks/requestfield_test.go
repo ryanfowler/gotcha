@@ -11,6 +11,7 @@ import (
 )
 
 func TestRequestField(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"github.com/gin-gonic/gin/gin.go": `package gin
 
@@ -163,5 +164,5 @@ func allowed(b Body) bool { return b.Host == "a" }
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{
 		report.RuleRequestInSQL: true, report.RuleRequestInPath: true, report.RuleRequestInCommand: true,
 	}})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, a, "p")
 }

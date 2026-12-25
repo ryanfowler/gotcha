@@ -11,6 +11,7 @@ import (
 )
 
 func TestRequestUse(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleRequestUse, `package p
 
 import (
@@ -204,6 +205,7 @@ func (s *server) GoodCall(ctx context.Context, name string) (*message, error) {
 }
 
 func TestPooledContext(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"github.com/gin-gonic/gin/gin.go": `package gin
 
@@ -257,5 +259,5 @@ func GoodValue(c *gin.Context) {
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleRequestUse: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, a, "p")
 }

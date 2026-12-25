@@ -8,6 +8,7 @@ import (
 
 // TestStoppedTicker checks the goroutines that wait for a ticker that other code stops.
 func TestStoppedTicker(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleGoroutineLeak, `package p
 
 import (
@@ -167,6 +168,7 @@ func GoodDrain() {
 
 // TestStoppedTickerInMain checks that a ticker that lives as long as the program is correct.
 func TestStoppedTickerInMain(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleGoroutineLeak, `package main
 
 import "time"

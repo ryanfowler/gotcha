@@ -80,7 +80,7 @@ func checkUseAfterError(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, wh
 				slices.ContainsFunc(steps, func(s failedStep) bool { return s.Edge == inspect.Edge{from, to} && s.contradicts(step) })
 		}
 		branch := step.Edge[0].Instrs[len(step.Edge[0].Instrs)-1]
-		if !engine.Reaches(call, branch, func(ssa.Instruction) bool { return false }, blocked) {
+		if !engine.Reaches(call, branch, inspect.Never, blocked) {
 			continue
 		}
 		pos, deferred := usesNil(c, step, &a, what)

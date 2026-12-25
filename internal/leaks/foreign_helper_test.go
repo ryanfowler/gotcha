@@ -13,6 +13,7 @@ import (
 // TestForeignHelper tests the helper functions of a different package. The package api
 // also calls a helper of a third package.
 func TestForeignHelper(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"disk/disk.go": `package disk
 

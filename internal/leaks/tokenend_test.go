@@ -48,6 +48,7 @@ func (t *Token) SignedString(key any) (string, error) { return "", nil }
 `
 
 func TestTokenWithoutEnd(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"github.com/golang-jwt/jwt/v5/jwt.go": fakeJWT,
 		"p/p.go": `package p
@@ -197,6 +198,7 @@ func check(user *User, text string) bool { return user.Token == text }
 }
 
 func TestTokenWithoutEndInStruct(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"github.com/golang-jwt/jwt/v5/jwt.go": fakeJWT,
 		"p/p.go": `package p

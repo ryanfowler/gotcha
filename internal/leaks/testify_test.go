@@ -13,6 +13,7 @@ import (
 // TestRequiresError tests an assertion of package testify that stops the test if a call
 // gave no error.
 func TestRequiresError(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"github.com/stretchr/testify/require/require.go": `package require
 

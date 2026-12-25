@@ -7,6 +7,7 @@ import (
 )
 
 func TestInclusiveIndex(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleIndexPastCheck, `package p
 
 func BadCheck(names []string, i int) string {
@@ -123,6 +124,7 @@ func GoodBefore(text string) (n int) {
 }
 
 func TestUncheckedSearch(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleUncheckedSearch, `package p
 
 import (
@@ -189,6 +191,7 @@ func GoodKnown(name string) string {
 }
 
 func TestDurationProduct(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleDurationProduct, `package p
 
 import (
@@ -222,6 +225,7 @@ func GoodNumber(d time.Duration) time.Duration { return d * time.Second }
 }
 
 func TestWrappedErrorTest(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleWrappedErrorTest, `package p
 
 import (

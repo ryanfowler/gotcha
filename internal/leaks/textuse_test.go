@@ -12,6 +12,7 @@ import (
 )
 
 func TestTextUseInSQL(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"store/store.go": `package store
 
@@ -159,10 +160,11 @@ func Good(users store.Users, mixed store.Mixed, s *store.Store, r *http.Request)
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleRequestInSQL: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, a, "p")
 }
 
 func TestTextUseInPath(t *testing.T) {
+	t.Parallel()
 	runTextUse(t, report.RuleRequestInPath, `package store
 
 import (
@@ -234,6 +236,7 @@ func Good(files *store.Files, r *http.Request) {
 }
 
 func TestTextUseInCommand(t *testing.T) {
+	t.Parallel()
 	runTextUse(t, report.RuleRequestInCommand, `package run
 
 import "os/exec"
@@ -289,5 +292,5 @@ func runTextUse(t *testing.T, rule, library, code string) {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	analyzertest.Run(t, dir, diagOnly(leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{rule: true}})), "p")
+	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{rule: true}}), "p")
 }

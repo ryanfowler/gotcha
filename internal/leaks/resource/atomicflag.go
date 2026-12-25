@@ -44,7 +44,7 @@ func CheckAtomicFlags(c *inspect.Checker) {
 					continue
 				}
 				load, branch, holds := checkOf(store, flag, value)
-				if load == nil || inspect.Repeats(load) {
+				if load == nil || c.Prog.InLoop(load) {
 					continue // the loop of one goroutine often looks at the flag again and again
 				}
 				if work, what := onceWork(branch, holds, store.Block()); work != nil &&

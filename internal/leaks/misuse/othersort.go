@@ -30,7 +30,7 @@ func CheckOtherSliceSorts(c *inspect.Checker) {
 			case *ast.FuncLit:
 				return x == syntax // the literal is a different function
 			case *ast.CallExpr:
-				if used := comparesOtherSlice(c, x); used != nil && !related(inspect.Outermost(fn).Syntax(), x.Args[0], used.X) {
+				if used := comparesOtherSlice(c, x); used != nil && !related(outermost(fn).Syntax(), x.Args[0], used.X) {
 					reportOtherSliceSort(c, fn, x, used)
 				}
 			}
@@ -108,6 +108,15 @@ func isPlain(e ast.Expr) bool {
 		return isPlain(x.X)
 	}
 	return false
+}
+
+// outermost returns the outermost function with syntax that contains fn. engine.Frame gives the function init, which
+// has no syntax, for a function literal in the declaration of a package variable.
+func outermost(fn *ssa.Function) *ssa.Function {
+	for fn.Parent() != nil && fn.Parent().Syntax() != nil {
+		fn = fn.Parent()
+	}
+	return fn
 }
 
 // related reports whether the function body can give the slices a and b one array: an assignment without a

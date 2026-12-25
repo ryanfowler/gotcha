@@ -11,6 +11,7 @@ import (
 )
 
 func TestServedEnvFile(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"github.com/joho/godotenv/godotenv.go": `package godotenv
 
@@ -183,5 +184,5 @@ func Bad() {
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleServedEnvFile: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "p", "q", "r", "s", "t")
+	analyzertest.Run(t, dir, a, "p", "q", "r", "s", "t")
 }

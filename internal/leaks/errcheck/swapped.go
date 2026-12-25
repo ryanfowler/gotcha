@@ -17,7 +17,7 @@ import (
 func CheckSwappedErrors(c *inspect.Checker) {
 	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
 		// A method Is gets the target as its argument.
-		if !inspect.ComparesErrors.Has(name) || inspect.Outermost(fn).Name() == "Is" {
+		if !inspect.ComparesErrors.Has(name) || engine.Frame(fn).Name() == "Is" {
 			return
 		}
 		if fixed := inspect.ErrorGlobal(call.Call.Args[0]); fixed != nil && isErrorOfCall(call.Call.Args[1]) {

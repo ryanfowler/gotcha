@@ -8,6 +8,7 @@ import (
 
 // TestTransportPerCall checks the functions that make a transport for their own requests.
 func TestTransportPerCall(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleTransportPerCall, `package p
 
 import (
@@ -221,6 +222,7 @@ func CapturedRequestCycle() (*http.Response, error) {
 }
 
 func TestUsesOfObjectStoreCycleNoContent(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleNoContentBody, `package p
 
 import "net/http"

@@ -7,6 +7,7 @@ import (
 )
 
 func TestOverwrittenElement(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleOverwrittenElement, `package p
 
 import (

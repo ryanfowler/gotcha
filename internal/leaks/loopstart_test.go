@@ -9,6 +9,7 @@ import (
 // TestLoopStart tests a loop that gives a file away in each iteration. If the loop
 // always has an iteration, the file has an owner after it.
 func TestLoopStart(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleResourceLeak, `package p
 
 import (

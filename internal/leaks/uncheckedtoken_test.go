@@ -11,6 +11,7 @@ import (
 )
 
 func TestUncheckedToken(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"github.com/golang-jwt/jwt/v5/jwt.go": `package jwt
 
@@ -199,5 +200,5 @@ func CheckTokenTime(text string) {
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleUncheckedToken: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, a, "p")
 }

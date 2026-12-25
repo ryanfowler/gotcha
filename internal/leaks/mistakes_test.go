@@ -7,6 +7,7 @@ import (
 )
 
 func TestTimeLayout(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleTimeLayout, `package p
 
 import "time"
@@ -35,6 +36,7 @@ func Good(t time.Time, s string) {
 }
 
 func TestDecimalFileMode(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleDecimalFileMode, `package p
 
 import (
@@ -62,6 +64,7 @@ func Good(data []byte) {
 }
 
 func TestAppendAfterZeros(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleAppendAfterZeros, `package p
 
 type user struct{ name string }
@@ -194,6 +197,7 @@ func GoodFilled(n int, fill func([]int), in []int) []int {
 }
 
 func TestCopyToEmpty(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleCopyToEmpty, `package p
 
 func Bad(in []int) []int {
@@ -248,6 +252,7 @@ func BadOtherTarget(lines []string) (names, other []string) {
 }
 
 func TestOtherSliceSort(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleOtherSliceSort, `package p
 
 import (
@@ -295,6 +300,7 @@ func GoodIndexes(users []user, indexes []int) {
 }
 
 func TestLostFraction(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleLostFraction, `package p
 
 import (
@@ -408,6 +414,7 @@ func GoodStep(n int, d time.Duration) (int, float64) {
 }
 
 func TestRandomMissesLast(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleRandomMissesLast, `package p
 
 import (
@@ -466,6 +473,7 @@ func GoodLines(text string) string {
 }
 
 func TestSwappedErrorTarget(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleSwappedErrorTarget, `package p
 
 import (
@@ -507,6 +515,7 @@ func GoodTarget(target error) bool {
 }
 
 func TestCommandWithArguments(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleCommandWithArguments, `package p
 
 import (

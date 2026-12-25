@@ -97,8 +97,8 @@ func isSwapped(name string, first, second ssa.Value) bool {
 	case "golang.org/x/crypto/bcrypt.CompareHashAndPassword":
 		return isPasswordThenHash(beforeConversion(first), beforeConversion(second))
 	case "strconv.ParseInt", "strconv.ParseUint":
-		base, _ := inspect.IntConstVal(first)
-		bits, _ := inspect.IntConstVal(second)
+		base, _ := inspect.IntConst(first)
+		bits, _ := inspect.IntConst(second)
 		return bits == 10 && (base == 32 || base == 64) // the base 16 is possible for a number with 10 bits
 	case "time.Parse":
 		return !firstConst && secondConst && layoutText.Matches(b)

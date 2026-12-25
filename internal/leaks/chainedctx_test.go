@@ -8,6 +8,7 @@ import (
 
 // TestChainedContext checks the loops that make a context from the context of the iteration before.
 func TestChainedContext(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleChainedContext, `package p
 
 import (

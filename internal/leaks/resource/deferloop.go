@@ -103,10 +103,6 @@ func CheckDeferInLoops(c *inspect.Checker) {
 				if hdr == nil {
 					continue
 				}
-				stop := func(instr ssa.Instruction) bool {
-					call, ok := instr.(*ssa.Call)
-					return ok && inspect.IsNoReturnCall(call)
-				}
 				blocked := func(from, to *ssa.BasicBlock) bool {
 					if !hdr.Dominates(to) {
 						return true
@@ -125,7 +121,7 @@ func CheckDeferInLoops(c *inspect.Checker) {
 					}
 					return false
 				}
-				if !engine.Reaches(d, d, stop, blocked) {
+				if !engine.Reaches(d, d, inspect.Never, blocked) {
 					continue
 				}
 				if deferRunsOnceInLoop(d, hdr, loopBlocks) {
@@ -634,7 +630,7 @@ func isDirectionConsistentExit(cond ssa.Value, exitTaken bool, phi *ssa.Phi, ste
 	if op == token.ILLEGAL {
 		return false, false
 	}
-	limitVal, hasLimit := inspect.IntConstVal(limit)
+	limitVal, hasLimit := inspect.IntConst(limit)
 	if delta > 0 {
 		switch op {
 		case token.GTR, token.GEQ:
@@ -678,7 +674,7 @@ func phiEntryIntConst(phi *ssa.Phi, hdr *ssa.BasicBlock) (int64, bool) {
 		if hdr.Dominates(hdr.Preds[i]) {
 			continue
 		}
-		v, ok := inspect.IntConstVal(edge)
+		v, ok := inspect.IntConst(edge)
 		if !ok {
 			return 0, false
 		}
@@ -710,7 +706,7 @@ func phiStepDeltaSeen(edge ssa.Value, phi *ssa.Phi, seen map[*ssa.Phi]phiStepMem
 			return 0, false
 		}
 		if x.X == phi {
-			c, ok := inspect.IntConstVal(x.Y)
+			c, ok := inspect.IntConst(x.Y)
 			if !ok || c == 0 {
 				return 0, false
 			}
@@ -720,7 +716,7 @@ func phiStepDeltaSeen(edge ssa.Value, phi *ssa.Phi, seen map[*ssa.Phi]phiStepMem
 			return c, true
 		}
 		if x.Y == phi && x.Op == token.ADD {
-			c, ok := inspect.IntConstVal(x.X)
+			c, ok := inspect.IntConst(x.X)
 			if !ok || c == 0 {
 				return 0, false
 			}

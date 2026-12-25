@@ -11,6 +11,7 @@ import (
 )
 
 func TestConstantTokenKey(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"github.com/golang-jwt/jwt/v5/jwt.go": `package jwt
 
@@ -162,5 +163,5 @@ func newHelper(t *testing.T) *sessions.CookieStore { return helperStore }
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleConstantTokenKey: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, a, "p")
 }

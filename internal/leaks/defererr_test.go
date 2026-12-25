@@ -11,6 +11,7 @@ import (
 )
 
 func TestDeferredError(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleDeferredError, `package p
 
 import (
@@ -193,6 +194,7 @@ func keep(*error) {}
 
 // TestDeferredMultiError checks an error to which the deferred function adds an error.
 func TestDeferredMultiError(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"github.com/hashicorp/go-multierror/append.go": `package multierror
 

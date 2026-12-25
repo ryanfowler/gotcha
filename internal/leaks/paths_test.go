@@ -8,6 +8,7 @@ import (
 
 // TestImpossiblePaths has paths that no run of the program takes.
 func TestImpossiblePaths(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleResourceLeak, `package p
 
 import (
@@ -276,6 +277,7 @@ func GoodSetToNil(name string) error {
 }
 
 func TestMainMethod(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleResourceLeak, `package p
 
 import "os"
@@ -299,6 +301,7 @@ func (worker) main() {
 
 // TestLoopStartsGoroutines has loops that start goroutines for a resource.
 func TestLoopStartsGoroutines(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleResourceLeak, `package p
 
 import (
@@ -368,6 +371,7 @@ func BadOneWorker(start bool, addr string) error {
 }
 
 func TestNilResponse(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleHTTPBodyLeak, `package p
 
 import "net/http"
@@ -404,6 +408,7 @@ func BadRetry(c, other *http.Client, req *http.Request) (int, error) {
 // TestMergedErrors has errors that more than one call can set. The path tells
 // which call set the error, and thus whether the resource is open.
 func TestMergedErrors(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleResourceLeak, `package p
 
 import (
@@ -647,6 +652,7 @@ func GoodChallenge(c *http.Client, req *http.Request, retry bool) error {
 // TestCapturedVariable has errors that a closure captures. The compiler keeps such
 // a variable in memory, and each use loads it again.
 func TestCapturedVariable(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleResourceLeak, `package p
 
 import (
@@ -755,6 +761,7 @@ func BadNewError(path string) (err error) {
 
 // TestEmptyString checks that a path knows if a string is empty.
 func TestEmptyString(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleResourceLeak, `package p
 
 import (
@@ -817,6 +824,7 @@ func BadConstant(path string) error {
 // a local error variable still holds a call's error after a pointer-taking helper call or
 // a non-deferred closure modifies it.
 func TestMutatedErrorVariable(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleHTTPBodyLeak, `package p
 
 import (

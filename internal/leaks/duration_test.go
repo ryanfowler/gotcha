@@ -7,6 +7,7 @@ import (
 )
 
 func TestUnitlessDuration(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleUnitlessDuration, `package p
 
 import (
@@ -67,6 +68,7 @@ func BadNames(cfg struct{ Seconds, TTLSec, DelayMin int }, hours int) {
 }
 
 func TestNanosecond(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleUnitlessDuration, `package p
 
 import "time"

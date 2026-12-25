@@ -8,6 +8,7 @@ import (
 
 // TestIterationError checks a loop over a result set without a check of its error.
 func TestIterationError(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleIterationError, `package p
 
 import (

@@ -12,6 +12,7 @@ import (
 
 // TestReplyAfterBind checks the replies after a Bind method of gin failed and sent the status 400.
 func TestReplyAfterBind(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"github.com/gin-gonic/gin/gin.go": `package gin
 
@@ -106,5 +107,5 @@ func GoodUnknown(c *gin.Context, code int) {
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleReplyAfterBind: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, a, "p")
 }

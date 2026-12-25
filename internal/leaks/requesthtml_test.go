@@ -11,6 +11,7 @@ import (
 )
 
 func TestRequestInHTML(t *testing.T) {
+	t.Parallel()
 	runRule(t, report.RuleRequestInHTML, `package p
 
 import (
@@ -93,6 +94,7 @@ func GoodTemplate() template.HTML { return template.HTML("<b>text</b>") }
 }
 
 func TestRequestInHTMLOfFrameworks(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"github.com/gin-gonic/gin/gin.go": `package gin
 
@@ -130,5 +132,5 @@ func Echo(c echo.Context) error {
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleRequestInHTML: true}})
-	analyzertest.Run(t, dir, diagOnly(a), "p")
+	analyzertest.Run(t, dir, a, "p")
 }

@@ -12,6 +12,7 @@ import (
 
 // TestHeaderAfterReply checks a handler that sets a header after it sent the response.
 func TestHeaderAfterReply(t *testing.T) {
+	t.Parallel()
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"github.com/gin-gonic/gin/gin.go": `package gin
 
