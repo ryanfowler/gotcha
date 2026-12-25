@@ -19,6 +19,9 @@ type DB struct {
 
 func Open(name string) (*DB, error)             { return &DB{}, nil }
 func (db *DB) Begin(opts ...any) *DB            { return db }
+type Session struct{ Initialized bool }
+
+func (db *DB) Session(s *Session) *DB           { return db }
 func (db *DB) Rollback() *DB                    { return db }
 func (db *DB) Debug() *DB                       { return db }
 func (db *DB) Where(query any, args ...any) *DB { return db }
@@ -87,6 +90,40 @@ func GoodQuery(id int) (*User, error) {
 	query := db.Where("id = ?", id)
 	query.First(&user)
 	return &user, query.Error
+}
+
+func GoodRollback(user *User) error {
+	tx := db.Begin()
+	tx.Create(user)
+	tx.Rollback()
+	return tx.Error
+}
+
+func GoodSession(user *User) error {
+	tx := db.Session(&gorm.Session{Initialized: true})
+	tx.Create(user)
+	return tx.Error
+}
+
+type scoped struct{ db *gorm.DB }
+
+func newScoped(db *gorm.DB) *scoped { return &scoped{db} }
+
+func GoodScoped(user *User) error { return newScoped(db.Where("id = 1")).get(user) }
+
+func (s *scoped) get(user *User) error {
+	s.db.First(user)
+	return s.db.Error
+}
+
+type helped struct{ db *gorm.DB }
+
+func query(id int) *gorm.DB { return db.Where("id = ?", id) }
+
+func (h *helped) Good(user *User) error {
+	h.db = query(user.ID)
+	h.db.First(user)
+	return h.db.Error
 }
 
 func UnknownParameter(tx *gorm.DB, user *User) error {

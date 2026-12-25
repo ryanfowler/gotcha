@@ -15,8 +15,10 @@ const bothGorm = "(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)"
 var (
 	// runsQuery matches the methods of gorm that run a query and give its error in a new *gorm.DB.
 	runsQuery = engine.NewFuncSet(map[string]string{
-		bothGorm: "Create CreateInBatches Save First Take Last Find Scan Count Pluck Update Updates UpdateColumn UpdateColumns Delete Exec FirstOrCreate FirstOrInit",
+		bothGorm: "Create CreateInBatches Save FindInBatches First Take Last Find Scan Count Pluck Update Updates UpdateColumn UpdateColumns Delete Exec FirstOrCreate FirstOrInit",
 	})
+	// changesError matches the methods of gorm that change the field Error of their receiver.
+	changesError = engine.NewFuncSet(map[string]string{bothGorm: "Commit Rollback SavePoint RollbackTo AddError"})
 	// startsSession matches the functions that give a *gorm.DB that later queries do not change.
 	startsSession = engine.NewFuncSet(map[string]string{
 		bothGorm:                              "Session WithContext Debug Begin BeginTx New",
@@ -32,8 +34,8 @@ var (
 //		return db.Error
 //	}
 //
-// Each query on a shared connection or on a new session returns a new *gorm.DB with the error. But a query on the result of
-// a method such as Where changes that result.
+// Each query on a shared connection or on a new session returns a new *gorm.DB with the error. But in the second version of
+// gorm, a query on the result of a method such as Where changes that result.
 func CheckLostQueryErrors(c *inspect.Checker) {
 	for _, fn := range c.Prog.Funcs {
 		if c.Skip(fn.Pos()) {
@@ -66,7 +68,7 @@ func CheckLostQueryErrors(c *inspect.Checker) {
 					query = q // the last one before the read
 				}
 			}
-			if query == nil || reported[query] {
+			if query == nil || reported[query] || changedBefore(read, db) {
 				return false
 			}
 			reported[query] = true
@@ -85,6 +87,14 @@ func CheckLostQueryErrors(c *inspect.Checker) {
 			return false
 		})
 	}
+}
+
+// changedBefore reports whether a call such as db.Rollback() can change the field Error of db before read.
+func changedBefore(read ssa.Instruction, db database) bool {
+	return inspect.AnyInstr(read.Parent(), func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		return ok && changesError.HasFunc(inspect.CalleeOf(&call.Call)) && inspect.CanFollow(call, read) && databaseOf(call.Call.Args[0]) == db
+	})
 }
 
 // isIgnored reports whether the code does not use the result of call.
@@ -119,38 +129,82 @@ func isShared(c *inspect.Checker, v ssa.Value) bool {
 	switch x := engine.Origin(v).(type) {
 	case *ssa.Extract:
 		call, ok := x.Tuple.(*ssa.Call)
-		return ok && startsSession.HasFunc(inspect.CalleeOf(&call.Call))
+		return ok && givesSession(call)
 	case *ssa.Call:
-		return startsSession.HasFunc(inspect.CalleeOf(&x.Call))
+		return givesSession(x)
 	case *ssa.UnOp:
 		return databaseAt(x.X).base != nil && !holdsQuery(c, x.X)
 	}
 	return false
 }
 
-// holdsQuery reports whether the package possibly stores a query, as in q.db = q.db.Where(...), in the package variable or
-// the field at addr.
-func holdsQuery(c *inspect.Checker, addr ssa.Value) bool {
-	same := func(other ssa.Value) bool {
-		if field, ok := addr.(*ssa.FieldAddr); ok {
-			stored, ok := other.(*ssa.FieldAddr)
+// givesSession reports whether a query does not change the result of call. gorm changes a session with the option
+// Initialized.
+func givesSession(call *ssa.Call) bool {
+	if !startsSession.HasFunc(inspect.CalleeOf(&call.Call)) {
+		return false
+	}
+	return !slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
+		options, ok := engine.Origin(arg).(*ssa.Alloc)
+		return ok && slices.ContainsFunc(*options.Referrers(), func(ref ssa.Instruction) bool {
+			addr, ok := ref.(*ssa.FieldAddr)
 			if !ok {
 				return false
 			}
-			a, okA := engine.FieldVar(field)
-			b, okB := engine.FieldVar(stored)
-			return okA && okB && a == b
+			field, ok := engine.FieldVar(addr)
+			return ok && field.Name() == "Initialized"
+		})
+	})
+}
+
+// holdsQuery reports whether the package possibly stores a query, as in q.db = q.db.Where(...), in the package variable at
+// addr, or in the field at addr of any value.
+func holdsQuery(c *inspect.Checker, addr ssa.Value) bool {
+	same := func(other ssa.Value) bool {
+		field, ok := addr.(*ssa.FieldAddr)
+		if !ok {
+			return other == addr
 		}
-		return other == addr
+		stored, ok := other.(*ssa.FieldAddr)
+		if !ok {
+			return false
+		}
+		a, okA := engine.FieldVar(field)
+		b, okB := engine.FieldVar(stored)
+		return okA && okB && a == b
 	}
 	return slices.ContainsFunc(c.Prog.Funcs, func(fn *ssa.Function) bool {
 		return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			store, ok := instr.(*ssa.Store)
-			if !ok || !same(store.Addr) {
-				return false
-			}
-			call, ok := engine.Origin(store.Val).(*ssa.Call)
-			return ok && !startsSession.HasFunc(inspect.CalleeOf(&call.Call)) && isGormMethod(call)
+			return ok && same(store.Addr) && isQuery(c, store.Val, 0)
 		})
 	})
+}
+
+// isQuery reports whether v is possibly the result of a method such as Where. It follows the parameters and the results of
+// the functions of the package. depth is the number of such functions.
+func isQuery(c *inspect.Checker, v ssa.Value, depth int) bool {
+	if depth == 3 {
+		return true
+	}
+	switch x := engine.Origin(v).(type) {
+	case *ssa.Call:
+		if isGormMethod(x) {
+			return !givesSession(x)
+		}
+		callee := x.Call.StaticCallee()
+		return callee != nil && callee.Pkg == x.Parent().Pkg && inspect.AnyInstr(callee, func(instr ssa.Instruction) bool {
+			ret, ok := instr.(*ssa.Return)
+			return ok && isQuery(c, engine.ReturnedValue(ret, 0), depth+1)
+		})
+	case *ssa.Parameter:
+		index := slices.Index(x.Parent().Params, x)
+		return slices.ContainsFunc(c.Prog.Funcs, func(fn *ssa.Function) bool {
+			return inspect.AnyInstr(fn, func(instr ssa.Instruction) bool {
+				call, ok := instr.(ssa.CallInstruction)
+				return ok && call.Common().StaticCallee() == x.Parent() && index < len(call.Common().Args) && isQuery(c, call.Common().Args[index], depth+1)
+			})
+		})
+	}
+	return false
 }
