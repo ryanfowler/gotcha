@@ -140,8 +140,29 @@ func fillsStruct(call *ssa.Call) bool {
 	return fillsFromRequest.Has(name)
 }
 
-// isRequestBody reports whether v is the field Body of an http.Request.
+// isRequestBody reports whether v is the field Body of an http.Request, optionally wrapped in
+// http.MaxBytesReader, io.LimitReader, or io.NopCloser.
 func isRequestBody(v ssa.Value) bool {
+	for range engine.MaxSteps {
+		v = inspect.MadeFrom(v)
+		call, ok := v.(*ssa.Call)
+		if !ok {
+			break
+		}
+		switch inspect.CalleeName(call) {
+		case "net/http.MaxBytesReader":
+			if len(call.Call.Args) > 1 {
+				v = call.Call.Args[1]
+				continue
+			}
+		case "io.LimitReader", "io.NopCloser", "io/ioutil.NopCloser":
+			if len(call.Call.Args) > 0 {
+				v = call.Call.Args[0]
+				continue
+			}
+		}
+		break
+	}
 	load, ok := v.(*ssa.UnOp)
 	if !ok {
 		return false
