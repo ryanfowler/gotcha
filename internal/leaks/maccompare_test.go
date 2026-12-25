@@ -55,6 +55,22 @@ func VerifyBytes(key, body, signature []byte) bool {
 	return bytes.Equal(signature, mac.Sum(nil)) // want "bytes.Equal stops at the first different byte"
 }
 
+type message struct {
+	Data      []byte
+	Signature string
+}
+
+func receive(key []byte, m *message) bool {
+	mac := hmac.New(sha256.New, key)
+	mac.Write(m.Data)
+	return hex.EncodeToString(mac.Sum(nil)) == m.Signature // want "the operator == stops at the first different byte"
+}
+
+func readEvent(key, body []byte, header string) bool {
+	expected, err := sign(key, body)
+	return err == nil && header == expected // want "the operator == stops at the first different byte"
+}
+
 // An attacker cannot measure the time of these functions.
 func searchKey(keys [][]byte, body, signature []byte) []byte {
 	for _, key := range keys {

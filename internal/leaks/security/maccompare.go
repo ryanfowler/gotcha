@@ -49,7 +49,7 @@ func CheckMACComparisons(c *inspect.Checker) {
 			continue
 		}
 		check := func(pos token.Pos, how string, a, b ssa.Value) {
-			if !checksClientIn(fn) && !isHeader(a) && !isHeader(b) {
+			if !checksClientIn(fn) && !isOfClient(a) && !isOfClient(b) {
 				return
 			}
 			if mac := comparedMAC(a, b); mac != nil && !reported[c.At(pos)] && !isForTests(c, fn, pos) {
@@ -93,6 +93,24 @@ func comparedMAC(a, b ssa.Value) *ssa.Call {
 func checksClientIn(fn *ssa.Function) bool {
 	name := strings.ToLower(engine.Frame(fn).Name())
 	return containsAny(name, checksClient) && !containsAny(name, checksOwnData)
+}
+
+// isOfClient reports whether v is a header of a request, or has a name that shows that a client sent it: the field
+// Signature of a message, or the parameter header.
+func isOfClient(v ssa.Value) bool {
+	if isHeader(v) {
+		return true
+	}
+	switch x := engine.Origin(v).(type) {
+	case *ssa.Parameter:
+		return strings.Contains(strings.ToLower(x.Name()), "header")
+	case *ssa.UnOp:
+		if addr, ok := x.X.(*ssa.FieldAddr); ok {
+			field, ok := engine.FieldVar(addr)
+			return ok && strings.Contains(strings.ToLower(field.Name()), "signature")
+		}
+	}
+	return false
 }
 
 // isHeader reports whether v is the text of a header of a request, possibly in a different form.

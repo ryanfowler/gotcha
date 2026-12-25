@@ -685,7 +685,8 @@ Eighty-eight more rules now also run by default:
 - `timing-mac-compare`: the code compares a message authentication code with `==` or `bytes.Equal`, and not with
   `hmac.Equal`. The first scan gave 37 findings in 23 projects, but about 5 of 33 reviewed statements were in code whose
   time an attacker cannot measure, for example in a tool that searches a key offline. The rule now needs a function
-  whose name shows the check of a client, such as `VerifySignature`, or a header of a request. A scan of 130 unseen
+  whose name shows the check of a client, such as `VerifySignature`, a header of a request, a field with a name such as
+  `Signature`, or a parameter with a name such as `header`. Before the last two were added, a scan of 130 unseen
   projects then gave 74 findings in 69 projects. 2 of them were in copies of one server for tests, and the rule is now
   silent there. In 2 others, it is doubtful that an attacker can use the time. The rule is also silent if the code
   calculated both values, and if the key has the name of a salt.
