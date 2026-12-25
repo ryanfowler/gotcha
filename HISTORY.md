@@ -680,8 +680,14 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Eighty-four more rules now also run by default:
+Eighty-five more rules now also run by default:
 
+- `unchecked-token`: a middleware, or a function such as `ValidateToken`, ignores the error of `jwt.Parse`. The parser
+  gives the claims also if the signature is wrong, so the function accepts a forged token. Three code searches and
+  scans gave 20 findings in 20 projects, and each of them accepts a forged token. Two of the projects have the same
+  code. The first version also reported a middleware that refuses no request, because a gateway checked the token
+  (morgans), and code that read an expired token again after a check. Both patterns got a correction. The rule ignores
+  other functions, because a handler can read a token that a middleware checked before.
 - `target-without-pointer`: a call such as `rows.Scan(id)` or `db.First(user, id)` gets a value and not a pointer, so
   it always fails. In all scans of unseen projects, the rule had 17 findings in 14 projects. A code search for this
   mistake gave 34 more findings in 27 projects. All of them are real. The rule now also knows the MongoDB driver,

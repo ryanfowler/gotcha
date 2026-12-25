@@ -132,6 +132,17 @@ func CheckTokenOther(p parser, text string) jwt.Claims {
 	return token.Claims
 }
 
+func isBlacklisted(text string) (bool, error) { return false, nil }
+
+func ValidateTokenList(text string) (jwt.Claims, error) {
+	token, _ := jwt.Parse(text, key) // want "ignores the error of Parse"
+	blocked, err := isBlacklisted(text)
+	if err != nil || blocked {
+		return nil, err
+	}
+	return token.Claims, nil
+}
+
 func ValidateGood(text string) (*jwt.Token, error) { return jwt.Parse(text, key) }
 
 func CheckTokenValid(text string) bool {

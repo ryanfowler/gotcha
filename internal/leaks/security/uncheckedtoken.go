@@ -16,6 +16,9 @@ var (
 	// about the identity of a client.
 	saysCheck = inspect.NameWords{Contains: inspect.Words("validat verify verifi check require protect")}
 	saysToken = inspect.NameWords{Contains: inspect.Words("token jwt auth session login")}
+	// saysBlocked matches the names of functions that look for a token in a list of blocked tokens. They do not examine the
+	// signature.
+	saysBlocked = inspect.NameWords{Contains: inspect.Words("black block deny denied revok")}
 	// callsNext matches the methods that run the handler after a middleware.
 	callsNext = inspect.NewFuncSet(map[string]string{
 		"(*github.com/gin-gonic/gin.Context)": "Next",
@@ -173,7 +176,7 @@ func checksElsewhere(fn *ssa.Function, call *ssa.Call) bool {
 		if callee != nil && saysCheck.Matches(callee.Name()) && saysToken.Matches(callee.Name()) {
 			return true
 		}
-		return usesError(other) &&
+		return usesError(other) && (callee == nil || !saysBlocked.Matches(callee.Name())) &&
 			slices.ContainsFunc(textsOf(other), func(text ssa.Value) bool { return slices.Contains(texts, text) })
 	})
 }
