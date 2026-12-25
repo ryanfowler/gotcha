@@ -159,6 +159,45 @@ func (c *client) GoodBuffer(url string) (*http.Response, error) {
 	return resp, nil
 }
 
+// The body is closed directly before returning the response.
+func (c *client) GoodDirectClose(url string) (*http.Response, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	req, _ := c.newRequest(ctx, url)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	resp.Body.Close()
+	return resp, nil
+}
+
+// The body is only closed on one branch before returning the response.
+func (c *client) BadConditionalClose(url string, discard bool) (*http.Response, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	req, _ := c.newRequest(ctx, url)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if discard {
+		resp.Body.Close()
+	}
+	return resp, nil // want "the function returns the response"
+}
+
+func (c *client) GoodDirectCloseRows(ctx context.Context) (*sql.Rows, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	rows, err := c.db.QueryContext(ctx, "select 1")
+	if err != nil {
+		return nil, err
+	}
+	rows.Close()
+	return rows, nil
+}
+
 func (c *client) GoodHead(url string) (*http.Response, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()

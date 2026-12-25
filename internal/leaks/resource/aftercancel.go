@@ -237,9 +237,10 @@ func useAfterCancel(c *inspect.Checker, fn *ssa.Function, v bound, a inspect.Acq
 	if flow.closed || flow.unknown {
 		return nil, nil // the caller cannot read the value, or the function can read the body and replace it
 	}
+	isClosed := func(instr ssa.Instruction) bool { return slices.Contains(flow.closes, instr) }
 	failed := a.NothingAfter()
 	for _, ret := range flow.returns {
-		if engine.Reaches(v.call, ret, inspect.Never, failed) && !engine.Reaches(made, ret, isCancel, nil) && callersRead(c, fn, v) {
+		if engine.Reaches(v.call, ret, isClosed, failed) && !engine.Reaches(made, ret, isCancel, nil) && callersRead(c, fn, v) {
 			for _, b := range fn.Blocks {
 				if i := slices.IndexFunc(b.Instrs, func(instr ssa.Instruction) bool {
 					return isCancel(instr) && engine.MayPrecede(instr, ret, nil)
@@ -289,6 +290,7 @@ const grpcCanceled = 1
 type boundFlow struct {
 	reads   []ssa.Instruction // the instructions that need the context
 	returns []ssa.Instruction // the returns that give the value to the caller
+	closes  []ssa.Instruction // direct calls that close the value
 	closed  bool              // a deferred call closes the value
 	unknown bool              // other code gets the value, or its body has a new value
 }
@@ -365,7 +367,9 @@ func boundCall(c *inspect.Checker, flow *boundFlow, call ssa.CallInstruction, v 
 	}
 	isReceiver := common.Value == v || !common.IsInvoke() && callee.Signature().Recv() != nil && common.Args[0] == v
 	if isReceiver {
-		if !inspect.IsSafeHTTPResponseMethod(common) && !needsNoContext[callee.Name()] {
+		if callee.Name() == "Close" {
+			flow.closes = append(flow.closes, call)
+		} else if !inspect.IsSafeHTTPResponseMethod(common) && !needsNoContext[callee.Name()] {
 			flow.reads = append(flow.reads, call)
 		}
 		return
