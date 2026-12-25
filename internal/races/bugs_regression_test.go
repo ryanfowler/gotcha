@@ -823,3 +823,58 @@ func UnmodifiedElementRace() {
 		Rules: map[string]bool{report.RuleGoroutineRace: true},
 	})), "slicemut")
 }
+
+// TestSliceLiteralConstantIndex checks that calling one constant element of a
+// slice literal does not import accesses or goroutines from other elements.
+func TestSliceLiteralConstantIndex(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"sliceconst/sliceconst.go": `package sliceconst
+
+type op struct {
+	f func()
+}
+
+func SafeConstIndexAccess() {
+	n := 0
+	fns := []func(){func() {}, func() { n++ }}
+	go func() { _ = n }()
+	fns[0]()
+}
+
+func SafeConstIndexSpawn() {
+	n := 0
+	fns := []func(){func() {}, func() { go func() { n++ }() }}
+	fns[0]()
+	_ = n
+}
+
+func SafeConstIndexStructField() {
+	n := 0
+	ops := []op{{func() {}}, {func() { n++ }}}
+	go func() { _ = n }()
+	ops[0].f()
+}
+
+func RaceConstIndexSecond() {
+	n := 0
+	fns := []func(){func() {}, func() { n++ }} // want "n is written here and read"
+	go func() { _ = n }()
+	fns[1]()
+}
+
+func RaceReslicedConstIndex() {
+	n := 0
+	fns := []func(){func() {}, func() { n++ }} // want "n is written here and read"
+	go func() { _ = n }()
+	fns[1:][0]()
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analyzertest.Run(t, dir, diagOnly(races.NewAnalyzer(races.Config{
+		Rules: map[string]bool{report.RuleGoroutineRace: true},
+	})), "sliceconst")
+}

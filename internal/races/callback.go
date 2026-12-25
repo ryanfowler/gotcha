@@ -3,6 +3,7 @@ package races
 import (
 	"cmp"
 	"fmt"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"slices"
@@ -174,9 +175,13 @@ func (c *checker) resolveSliceLiteralCallbacksSeen(v ssa.Value, ctx context, sta
 	}
 	// Walk from idx.X back to the backing array *ssa.Alloc of a slice literal.
 	base := idx.X
+	hasLow := false
 	for range engine.MaxSteps {
 		switch x := base.(type) {
 		case *ssa.Slice:
+			if x.Low != nil {
+				hasLow = true
+			}
 			base = x.X
 			continue
 		case *ssa.UnOp:
@@ -192,6 +197,13 @@ func (c *checker) resolveSliceLiteralCallbacksSeen(v ssa.Value, ctx context, sta
 	arr, ok := base.(*ssa.Alloc)
 	if !ok || arr.Referrers() == nil || arr.Parent() != v.Parent() {
 		return nil, false
+	}
+	var wantIdx int64
+	hasWantIdx := false
+	if !hasLow {
+		if k, ok := idx.Index.(*ssa.Const); ok && k.Value != nil && k.Value.Kind() == constant.Int {
+			wantIdx, hasWantIdx = constant.Int64Val(k.Value)
+		}
 	}
 	if !state.enter(arr) {
 		return nil, false
@@ -261,6 +273,13 @@ func (c *checker) resolveSliceLiteralCallbacksSeen(v ssa.Value, ctx context, sta
 		case *ssa.IndexAddr:
 			if r.Referrers() == nil {
 				continue
+			}
+			if hasWantIdx {
+				if k, ok := r.Index.(*ssa.Const); ok && k.Value != nil && k.Value.Kind() == constant.Int {
+					if ri, ok := constant.Int64Val(k.Value); ok && ri != wantIdx {
+						continue
+					}
+				}
 			}
 			if fieldIdx < 0 {
 				for _, iref := range *r.Referrers() {
