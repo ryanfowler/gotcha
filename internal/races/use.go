@@ -288,17 +288,10 @@ func (c *checker) isSynctestBody(fn *ssa.Function) bool {
 	}
 	return engine.AnyInstr(fn.Parent(), func(instr ssa.Instruction) bool {
 		call, ok := instr.(*ssa.Call)
-		return ok && len(call.Call.Args) == 2 && isSynctestTest(call) && engine.FuncValue(call.Call.Args[1]) == fn
+		return ok && len(call.Call.Args) == 2 &&
+			engine.FuncIs(engine.CalleeOf(&call.Call), "testing/synctest.Test") &&
+			engine.FuncValue(call.Call.Args[1]) == fn
 	})
-}
-
-func isSynctestTest(call *ssa.Call) bool {
-	callee := call.Call.StaticCallee()
-	if callee == nil {
-		return false
-	}
-	obj, ok := callee.Object().(*types.Func)
-	return ok && obj.Pkg() != nil && obj.Pkg().Path() == "testing/synctest" && obj.Name() == "Test"
 }
 
 // testCleanupTarget returns the *testing.T / *testing.B FreeVar location if fn

@@ -2,7 +2,6 @@ package races
 
 import (
 	"go/token"
-	"go/types"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -139,23 +138,8 @@ func dominatedByNilParam(ret *ssa.Return, param *ssa.Parameter) bool {
 	return isNil
 }
 
-func isDirectSyncPoolPut(common *ssa.CallCommon) bool {
-	if common.IsInvoke() || len(common.Args) != 2 {
-		return false
-	}
-	callee := common.StaticCallee()
-	if callee == nil {
-		return false
-	}
-	m, ok := callee.Object().(*types.Func)
-	if !ok || m.Pkg() == nil || m.Pkg().Path() != "sync" || m.Name() != "Put" {
-		return false
-	}
-	return engine.RecvName(m) == "Pool"
-}
-
 func (c *checker) poolPutArg(common *ssa.CallCommon, wrappers map[*ssa.Function]int) (ssa.Value, bool) {
-	if isDirectSyncPoolPut(common) {
+	if len(common.Args) == 2 && engine.FuncIs(engine.CalleeOf(common), "(*sync.Pool).Put") {
 		return common.Args[1], true
 	}
 	if !common.IsInvoke() {
@@ -269,7 +253,7 @@ func (c *checker) deferClosurePoolPutRoots(fn *ssa.Function, d *ssa.Defer, wrapp
 		if closureDetachesBeforePut(arg, put) {
 			continue
 		}
-		fieldDetached := closureDetachesSliceField(arg, put)
+		fieldDetached := detachesSliceField(arg, put, 0)
 		var outerVal ssa.Value
 		if load, ok := arg.(*ssa.UnOp); ok && load.Op == token.MUL {
 			if fv, ok := load.X.(*ssa.FreeVar); ok {

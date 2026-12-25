@@ -295,18 +295,8 @@ func retainingWrapperResult(common *ssa.CallCommon, cur ssa.Value) (int, bool) {
 // isBytesBufferAliasMethod reports whether call is (*bytes.Buffer).Bytes() or
 // (*bytes.Buffer).AvailableBuffer() called with receiver recv.
 func isBytesBufferAliasMethod(common *ssa.CallCommon, recv ssa.Value) bool {
-	if common.IsInvoke() || len(common.Args) != 1 || common.Args[0] != recv {
-		return false
-	}
-	callee := common.StaticCallee()
-	if callee == nil {
-		return false
-	}
-	m, ok := callee.Object().(*types.Func)
-	if !ok || m.Pkg() == nil || m.Pkg().Path() != "bytes" || engine.RecvName(m) != "Buffer" {
-		return false
-	}
-	return m.Name() == "Bytes" || m.Name() == "AvailableBuffer"
+	return len(common.Args) == 1 && common.Args[0] == recv &&
+		engine.FuncIs(engine.CalleeOf(common), "(*bytes.Buffer).Bytes", "(*bytes.Buffer).AvailableBuffer")
 }
 
 // isReturnedPoolAlias reports whether retVal aliases the pooled object root

@@ -152,12 +152,7 @@ func (r *runner) wgWaitDominates(a *access, g guardID) bool {
 }
 
 func isWaitGroupMethod(callee *ssa.Function, name string) bool {
-	if callee == nil || callee.Pkg == nil || callee.Pkg.Pkg == nil ||
-		callee.Pkg.Pkg.Path() != "sync" || callee.Name() != name {
-		return false
-	}
-	recv := callee.Signature.Recv()
-	return recv != nil && strings.HasSuffix(recv.Type().String(), "sync.WaitGroup")
+	return engine.SSAFuncIs(callee, "(*sync.WaitGroup)."+name)
 }
 
 func waitGroupFieldAddr(v ssa.Value) *ssa.FieldAddr {

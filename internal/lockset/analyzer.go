@@ -2340,11 +2340,8 @@ func (a *pkgAnalysis) noteDynamicLock(recv ssa.Value) {
 
 // isPoolGet reports whether fn is (*sync.Pool).Get.
 func isPoolGet(fn *ssa.Function) bool {
-	obj, ok := fn.Object().(*types.Func)
-	if !ok || obj.Pkg() == nil || obj.Pkg().Path() != "sync" || obj.Name() != "Get" {
-		return false
-	}
-	return engine.RecvName(obj) == "Pool"
+	obj, _ := fn.Object().(*types.Func)
+	return engine.FuncIs(obj, "(*sync.Pool).Get")
 }
 
 // isSyncLockOp reports whether fn is a method of sync.Mutex or sync.RWMutex.

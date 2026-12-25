@@ -133,15 +133,7 @@ func resolveFreeVarAlloc(fv *ssa.FreeVar) *ssa.Alloc {
 func isDirectLocalServeMux(v ssa.Value) bool {
 	switch x := v.(type) {
 	case *ssa.Call:
-		if x.Call.IsInvoke() {
-			return false
-		}
-		callee := x.Call.StaticCallee()
-		if callee == nil {
-			return false
-		}
-		m, ok := callee.Object().(*types.Func)
-		return ok && m.Pkg() != nil && m.Pkg().Path() == "net/http" && m.Name() == "NewServeMux"
+		return engine.FuncIs(engine.CalleeOf(&x.Call), "net/http.NewServeMux")
 	case *ssa.Alloc:
 		ptr, ok := x.Type().(*types.Pointer)
 		return ok && engine.IsNamed(ptr.Elem(), "net/http", "ServeMux")

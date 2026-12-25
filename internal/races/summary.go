@@ -635,12 +635,7 @@ func (s *summary) add(c *checker, a access) {
 // syncMapRangeFunc returns the callback of a call of (*sync.Map).Range.
 func syncMapRangeFunc(call ssa.CallInstruction) (ssa.Value, bool) {
 	common := call.Common()
-	callee := common.StaticCallee()
-	if callee == nil || len(common.Args) != 2 {
-		return nil, false
-	}
-	m, ok := callee.Object().(*types.Func)
-	if !ok || m.Pkg() == nil || m.Pkg().Path() != "sync" || engine.RecvName(m) != "Map" || m.Name() != "Range" {
+	if len(common.Args) != 2 || !engine.FuncIs(engine.CalleeOf(common), "(*sync.Map).Range") {
 		return nil, false
 	}
 	return common.Args[1], true

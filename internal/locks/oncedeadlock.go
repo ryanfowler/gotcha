@@ -3,7 +3,6 @@ package locks
 import (
 	"fmt"
 	"go/token"
-	"go/types"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -22,27 +21,7 @@ type onceDoSite struct {
 
 func isOnceDoCall(instr ssa.CallInstruction) (recv, cb ssa.Value, ok bool) {
 	common := instr.Common()
-	if common.IsInvoke() || len(common.Args) != 2 {
-		return nil, nil, false
-	}
-	callee := common.StaticCallee()
-	if callee == nil {
-		return nil, nil, false
-	}
-	m, ok := callee.Object().(*types.Func)
-	if !ok || m.Name() != "Do" || m.Pkg() == nil || m.Pkg().Path() != "sync" {
-		return nil, nil, false
-	}
-	r := m.Signature().Recv()
-	if r == nil {
-		return nil, nil, false
-	}
-	t := types.Unalias(r.Type())
-	if ptr, ok := t.(*types.Pointer); ok {
-		t = types.Unalias(ptr.Elem())
-	}
-	named, ok := t.(*types.Named)
-	if !ok || named.Obj() == nil || named.Obj().Name() != "Once" {
+	if len(common.Args) != 2 || !engine.FuncIs(engine.CalleeOf(common), "(*sync.Once).Do") {
 		return nil, nil, false
 	}
 	return common.Args[0], common.Args[1], true

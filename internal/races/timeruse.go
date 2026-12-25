@@ -151,7 +151,7 @@ func waits(instr ssa.Instruction) bool {
 	case *ssa.Select:
 		return x.Blocking
 	case *ssa.Call:
-		m := calledFunc(&x.Call)
+		m := engine.CalleeOf(&x.Call)
 		return m != nil && m.Pkg() != nil && m.Pkg().Path() == "sync" && m.Name() == "Wait"
 	}
 	return false
@@ -164,7 +164,7 @@ func (u *timerUse) waitsForStore(instr ssa.Instruction, ctx context, move mover)
 	if !ok || len(u.y.held) == 0 {
 		return false
 	}
-	m := calledFunc(&call.Call)
+	m := engine.CalleeOf(&call.Call)
 	if m == nil || m.Pkg() == nil || m.Pkg().Path() != "sync" || m.Name() != "Lock" && m.Name() != "RLock" {
 		return false
 	}

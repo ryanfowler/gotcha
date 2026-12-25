@@ -624,30 +624,13 @@ func isSemaphoreMethod(m *types.Func) bool {
 
 func isUncancelableContext(v ssa.Value) bool {
 	call, ok := v.(*ssa.Call)
-	if !ok {
-		return false
-	}
-	callee := call.Call.StaticCallee()
-	if callee == nil || callee.Object() == nil || callee.Object().Pkg() == nil {
-		return false
-	}
-	if callee.Object().Pkg().Path() != "context" {
-		return false
-	}
-	name := callee.Object().Name()
-	return name == "Background" || name == "TODO"
+	return ok && engine.FuncIs(engine.CalleeOf(&call.Call), "context.Background", "context.TODO")
 }
 
 func semObject(v ssa.Value) ssa.Value {
-	x, ok := engine.Origin(v).(*ssa.Call)
-	if !ok {
-		return nil
-	}
-	if callee := x.Call.StaticCallee(); callee != nil {
-		if m, isFunc := callee.Object().(*types.Func); isFunc &&
-			m.Pkg() != nil && m.Pkg().Path() == "golang.org/x/sync/semaphore" && m.Name() == "NewWeighted" {
-			return x
-		}
+	if x, ok := engine.Origin(v).(*ssa.Call); ok &&
+		engine.FuncIs(engine.CalleeOf(&x.Call), "golang.org/x/sync/semaphore.NewWeighted") {
+		return x
 	}
 	return nil
 }
@@ -687,13 +670,9 @@ func errgroupObject(v ssa.Value) ssa.Value {
 		return x
 	case *ssa.Extract:
 		if x.Index == 0 {
-			if call, isCall := x.Tuple.(*ssa.Call); isCall {
-				if callee := call.Call.StaticCallee(); callee != nil {
-					if m, isFunc := callee.Object().(*types.Func); isFunc &&
-						m.Pkg() != nil && m.Pkg().Path() == "golang.org/x/sync/errgroup" && m.Name() == "WithContext" {
-						return x
-					}
-				}
+			if call, ok := x.Tuple.(*ssa.Call); ok &&
+				engine.FuncIs(engine.CalleeOf(&call.Call), "golang.org/x/sync/errgroup.WithContext") {
+				return x
 			}
 		}
 	}
@@ -858,67 +837,14 @@ func (c *checker) buildFieldChans() map[engine.FieldKey]*fieldChanInfo {
 					info.closedWorld = false
 					continue
 				}
-				if isWG {
+				if !isChan {
 					for _, ref := range *fa.Referrers() {
-						switch r := ref.(type) {
-						case *ssa.DebugRef:
-						case ssa.CallInstruction:
-							common := r.Common()
-							callee := common.StaticCallee()
-							if callee == nil || common.IsInvoke() || len(common.Args) == 0 || common.Args[0] != fa {
-								info.closedWorld = false
-								continue
-							}
-							m, ok := callee.Object().(*types.Func)
-							if !ok || !isWaitGroupMethod(m) {
-								info.closedWorld = false
-								continue
-							}
-							switch m.Name() {
-							case "Wait":
-								info.receivers[fn] = true
-							case "Go":
-								if len(common.Args) != 2 {
-									info.closedWorld = false
-									continue
-								}
-								cb, known := c.resolve(common.Args[1], nil)
-								if !known {
-									info.closedWorld = false
-									continue
-								}
-								info.senders[cb.fn] = true
-							default:
-								info.senders[fn] = true
-							}
-						default:
-							info.closedWorld = false
+						if _, ok := ref.(*ssa.DebugRef); ok {
+							continue
 						}
-					}
-					continue
-				}
-				if isAtomic {
-					for _, ref := range *fa.Referrers() {
-						switch r := ref.(type) {
-						case *ssa.DebugRef:
-						case ssa.CallInstruction:
-							common := r.Common()
-							callee := common.StaticCallee()
-							if callee == nil || common.IsInvoke() || len(common.Args) == 0 || common.Args[0] != fa {
-								info.closedWorld = false
-								continue
-							}
-							m, ok := callee.Object().(*types.Func)
-							if !ok || m.Pkg() == nil || m.Pkg().Path() != "sync/atomic" {
-								info.closedWorld = false
-								continue
-							}
-							if strings.HasPrefix(m.Name(), "Load") {
-								info.receivers[fn] = true
-							} else {
-								info.senders[fn] = true
-							}
-						default:
+						call, ok := ref.(ssa.CallInstruction)
+						if !ok || call.Common().StaticCallee() == nil ||
+							!c.signalsInCall(call, fa, info.senders, func(ssa.Value) bool { return false }) {
 							info.closedWorld = false
 						}
 					}

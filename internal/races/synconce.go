@@ -1,8 +1,6 @@
 package races
 
 import (
-	"go/types"
-
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
@@ -59,11 +57,8 @@ func excludedByOnce(s *summary, g, h spawn, same bool) bool {
 // OnceValues call) and the callback of a once-guarded call.
 func onceFunc(call ssa.CallInstruction) (once, fn ssa.Value, ok bool) {
 	common := call.Common()
-	if callee := common.StaticCallee(); callee != nil && len(common.Args) == 2 {
-		if m, ok := callee.Object().(*types.Func); ok && m.Pkg() != nil &&
-			m.Pkg().Path() == "sync" && engine.RecvName(m) == "Once" && m.Name() == "Do" {
-			return common.Args[0], common.Args[1], true
-		}
+	if len(common.Args) == 2 && engine.FuncIs(engine.CalleeOf(common), "(*sync.Once).Do") {
+		return common.Args[0], common.Args[1], true
 	}
 	// Check calls to a function value created by sync.OnceFunc / OnceValue / OnceValues.
 	if !common.IsInvoke() && len(common.Args) == 0 {
@@ -76,19 +71,8 @@ func onceFunc(call ssa.CallInstruction) (once, fn ssa.Value, ok bool) {
 
 func resolveOnceWrapper(v ssa.Value) *ssa.Call {
 	x, ok := engine.Origin(v).(*ssa.Call)
-	if !ok {
-		return nil
-	}
-	callee := x.Call.StaticCallee()
-	if callee == nil || len(x.Call.Args) != 1 || callee.Signature.Recv() != nil {
-		return nil
-	}
-	m, ok := callee.Object().(*types.Func)
-	if !ok || m.Pkg() == nil || m.Pkg().Path() != "sync" {
-		return nil
-	}
-	switch m.Name() {
-	case "OnceFunc", "OnceValue", "OnceValues":
+	if ok && len(x.Call.Args) == 1 &&
+		engine.FuncIs(engine.CalleeOf(&x.Call), "sync.OnceFunc", "sync.OnceValue", "sync.OnceValues") {
 		return x
 	}
 	return nil
