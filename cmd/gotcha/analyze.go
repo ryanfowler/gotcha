@@ -206,6 +206,7 @@ func loadAndAnalyze(o *options, s *suite.Suite, patterns []string) (rep *report.
 	if err != nil {
 		return nil, nil, err
 	}
+	cache.prune(time.Now())
 
 	var findings []report.Finding
 	var matrices []report.LockMatrixReport

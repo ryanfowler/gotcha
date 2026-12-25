@@ -518,8 +518,16 @@ and transitive package source hashes. Subsequent runs skip re-analyzing
 unchanged packages. When enabled with `-cache` or `GOTCHA_CACHE=on`, entries
 are stored under `os.UserCacheDir()/gotcha` (for example `~/.cache/gotcha` on
 Linux). Pass `-cache=false` or `-cache-dir=off` to override `GOTCHA_CACHE`.
-Old entries are not pruned automatically; remove the cache directory to reclaim
-disk space.
+A run with different rules can use the stored facts of the dependencies again. It
+must compute them again if you change the rules of the module `races`, or if a
+different set of analyzers runs, for example because you disable a complete module.
+gotcha removes the entries that no run used for 7 days.
+
+### Memory
+
+gotcha collects garbage less often than other Go programs. This makes a run
+faster, but it needs more memory. If the memory is not sufficient, set the
+environment variable `GOGC=100`, or use a smaller number for `-jobs`.
 
 ## Output formats
 

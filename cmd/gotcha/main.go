@@ -41,7 +41,15 @@ const (
 	exitError    = 2
 )
 
+// gcPercent is the default garbage collection target. The analysis allocates
+// much memory for a short time. With the default of Go, the collection takes
+// about 20% more CPU time, and saves only about 25% of the memory.
+const gcPercent = 200
+
 func main() {
+	if _, set := os.LookupEnv("GOGC"); !set {
+		debug.SetGCPercent(gcPercent)
+	}
 	os.Exit(run(context.Background(), os.Args[1:], os.Stdout, os.Stderr))
 }
 

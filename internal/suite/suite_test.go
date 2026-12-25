@@ -2,6 +2,7 @@ package suite
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/analysis"
@@ -209,5 +210,40 @@ func TestDisableByDefaultKeepsIfSupported(t *testing.T) {
 	allLocks := append(slices.Clone(locksByDefault), locksIfSupported...)
 	if _, err := New(config([]string{report.ModuleLocks}, allLocks)); err == nil {
 		t.Error("expected error when all ByDefault and IfSupported rules of locks are disabled")
+	}
+}
+
+func TestFactKey(t *testing.T) {
+	key := func(enable, disable string) []string {
+		t.Helper()
+		s, err := New(Config{Locks: locks.DefaultConfig(), Enable: strings.Split(enable, ","), Disable: strings.Split(disable, ",")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.FactKey()
+	}
+	all := key("", "")
+	for _, same := range []struct{ enable, disable string }{
+		{"", "time-layout"},
+		{"", "self-deadlock"},
+		{"", "unsafe-align"},
+		{"locks,unsafe,races,leaks,security,shadowed-error", ""},
+	} {
+		if got := key(same.enable, same.disable); !slices.Equal(got, all) {
+			t.Errorf("enable %q, disable %q: the key changed, but the facts are the same:\n%q\n%q", same.enable, same.disable, got, all)
+		}
+	}
+	for _, other := range []struct{ enable, disable string }{
+		{"", "races"},
+		{"", "locks"},
+		{"", "leaks,security"},
+		{"", "goroutine-race"},
+		{"", "mixed-atomic-access"},
+		{"", "uintptr-safepoint,readonly-mutation,legacy-header,cgo-nested-ptr"}, // no provenance
+		{"locks,unsafe,races,leaks,security,mixed-atomic-access", ""},
+	} {
+		if got := key(other.enable, other.disable); slices.Equal(got, all) {
+			t.Errorf("enable %q, disable %q: the key is the same, but the facts can be different", other.enable, other.disable)
+		}
 	}
 }
