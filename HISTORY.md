@@ -680,8 +680,13 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Ninety-three more rules now also run by default:
+Ninety-four more rules now also run by default:
 
+- `default-token-key`: a constant from the source code becomes the key of the tokens if a setting such as `JWT_SECRET`
+  is missing. Scans of 132 projects of code searches gave 78 findings in 71 projects. We found no code that refuses the
+  constant, also not in a different package. go-mall wants to refuse it in production, but compares the key with a
+  different constant. The rule is silent if the package compares the key or its length, if it reads the setting a second
+  time, or if the function examines whether the program is in production.
 - `one-time-code-in-reply`: a handler makes a one-time code or a token for a new password, and also sends it in its
   reply. Scans of 188 projects of code searches gave 37 findings in 35 projects. 3 of them were wrong: the
   code of an error, a reply for an administrator, and a field that the code clears before the reply. These patterns got
@@ -693,7 +698,10 @@ Ninety-three more rules now also run by default:
   profiler at a public address. 5 projects have the same file of argo-cd, and approximately 7 are lessons.
 - `ignored-hash-error`: the code ignores the error of `bcrypt.GenerateFromPassword`, so a password with more than 72
   bytes gets an empty hash. A scan of 103 projects of a code search gave 31 findings in 22 projects. 1 was wrong: the
-  password was a constant default value. This pattern got a correction.
+  password was a constant default value. This pattern got a correction. The rule now also knows the functions that give
+  the hash with the error, such as `utils.HashPassword`, also in other packages. A scan of 81 projects with such
+  functions gave 28 findings in 18 projects. 4 were wrong: code that fills a new database with constants, and code that
+  compares the hash with an empty text. These patterns got a correction.
 - `password-in-log`: a handler prints the password of a request, or a full struct with this password. A scan of 85
   projects of a code search gave 67 findings in 43 projects, and all print a password. Approximately 9 of these projects
   are copies of one chat program, and 2 show security mistakes on purpose. The rule is silent if the code changes the

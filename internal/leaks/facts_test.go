@@ -35,6 +35,7 @@ var factReaders = map[string]*analysis.Analyzer{
 	module + "/security.TextAnalyzer":            security.TextAnalyzer,
 	module + "/security.JSONAnalyzer":            security.JSONAnalyzer,
 	module + "/security.PasswordAnalyzer":        security.PasswordAnalyzer,
+	module + "/security.HashAnalyzer":            security.HashAnalyzer,
 }
 
 // TestRulesNameTheirFacts compares the table factsOf with the code of the checks. Without a necessary entry, a check
