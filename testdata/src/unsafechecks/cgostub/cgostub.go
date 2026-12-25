@@ -308,3 +308,16 @@ func SendUnsetFilledAfter() {
 	_Cfunc_process(unsafe.Pointer(&req))
 	fillRequest(&req)
 }
+
+func SendUnsetDeferredClosure() {
+	var req Request
+	defer func() { fillRequest(&req) }()
+	_Cfunc_process(unsafe.Pointer(&req))
+}
+
+func SendUnsetClosureCalledAfter(name string) {
+	var req Request
+	f := func() { req.Payload = name }
+	_Cfunc_process(unsafe.Pointer(&req))
+	f()
+}
