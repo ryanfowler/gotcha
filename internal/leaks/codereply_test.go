@@ -193,6 +193,61 @@ func GoodDeliveryOTP(c *gin.Context) {
 func GenerateOTPGoodLesson(c *gin.Context) {
 	c.JSON(200, gin.H{"otp": generateOTP(), "lesson": c.Query("lesson")})
 }
+
+type hiddenReply struct {
+	Message    string ` + "`json:\"message\"`" + `
+	ResetToken string ` + "`json:\"-\"`" + `
+	otp        string
+}
+
+func ForgotGoodHiddenFields(w http.ResponseWriter, r *http.Request) {
+	otp := generateOTP()
+	token, _ := newResetToken(r.FormValue("email"))
+	save(r.FormValue("email"), otp)
+	json.NewEncoder(w).Encode(hiddenReply{Message: "sent", ResetToken: token, otp: otp})
+}
+
+type customReply struct {
+	Message string
+	OTP     string
+}
+
+func (r customReply) MarshalJSON() ([]byte, error) {
+	return json.Marshal(map[string]string{"message": r.Message})
+}
+
+func SendOTPGoodCustomMarshal(c *gin.Context) {
+	var req request
+	c.ShouldBindJSON(&req)
+	otp := generateOTP()
+	save(req.Email, otp)
+	c.JSON(200, customReply{Message: "sent", OTP: otp})
+}
+
+type ptrCustomReply struct {
+	Message string
+	OTP     string
+}
+
+func (r *ptrCustomReply) MarshalJSON() ([]byte, error) {
+	return json.Marshal(map[string]string{"message": r.Message})
+}
+
+func SendOTPPtrCustomMarshal(c *gin.Context) {
+	var req request
+	c.ShouldBindJSON(&req)
+	otp := generateOTP()
+	save(req.Email, otp)
+	c.JSON(200, &ptrCustomReply{Message: "sent", OTP: otp})
+}
+
+func SendOTPPtrCustomMarshalByValue(c *gin.Context) {
+	var req request
+	c.ShouldBindJSON(&req)
+	otp := generateOTP()
+	save(req.Email, otp)
+	c.JSON(200, ptrCustomReply{Message: "sent", OTP: otp}) // want "the reply contains the new code OTP"
+}
 `,
 	})
 	if err != nil {
