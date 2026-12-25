@@ -29,7 +29,7 @@ func TestNames(t *testing.T) {
 		accepts  func(string) bool
 		yes, not string
 	}{
-		{"isTestPackage", isTestPackage, "test a/internal/testutil a/http_mock/b fakes", "a/latest a/test2 a/contest a/b"},
+		{"isTestPackage", isTestPackage, "test a/internal/testutil a/http_mock/b fakes a/test_helper mock_auth", "a/latest a/latest_test2 a/testimonial_list a/test2 a/contest a/b"},
 		{"isErrorName", isErrorName, "e err err2 errRead err_x readErr read_err", "errand x Error"},
 		{"isCommandName", isCommandName, "git g++ python3.12", "/bin/git Git"},
 		{"takesInput", takesInput, "InContext", "Insert In Into"},
@@ -127,6 +127,29 @@ func TestPermitsAnyText(t *testing.T) {
 	} {
 		if got := permitsAnyText(option); got != want {
 			t.Errorf("permitsAnyText(%q) = %v, want %v", option, got, want)
+		}
+	}
+}
+
+func TestStartsPage(t *testing.T) {
+	for text, want := range map[string]bool{
+		"<h1>a": true, "\n <!DOCTYPE HTML>": true, "<A href=x>": true, "<!-- a": true,
+		"": false, "<": false, "<abbr>": false, "<b": false, "a <b>": false, "< b>": false,
+	} {
+		if got := startsPage(text); got != want {
+			t.Errorf("startsPage(%q) = %v, want %v", text, got, want)
+		}
+	}
+}
+
+func TestPasswordPlaceholder(t *testing.T) {
+	for text, want := range map[string]int{
+		"SELECT 1 FROM u WHERE name = ? AND password=?": 1, "SELECT 1 FROM u WHERE u.passwd = $3": 2, "user_pass = ? AND a = ?": 0,
+		"password = MD5(?)": -1, "password_id = ?": -1, "password <> ?": -1, "password =": -1, "a = '?' AND password = ?": 0,
+	} {
+		statement, _ := parseStatement(text)
+		if got := passwordPlaceholder(statement); got != want {
+			t.Errorf("passwordPlaceholder(%q) = %v, want %v", text, got, want)
 		}
 	}
 }

@@ -36,6 +36,18 @@ type requestField struct {
 	read     *ssa.UnOp // the statement that reads the field
 }
 
+// isAt reports whether addr is the address of the field.
+func (field requestField) isAt(addr ssa.Value) bool {
+	for i := len(field.path) - 1; i >= 0; i-- {
+		at, ok := addr.(*ssa.FieldAddr)
+		if !ok || at.Field != field.path[i] {
+			return false
+		}
+		addr = engine.Origin(at.X)
+	}
+	return addr == ssa.Value(field.variable)
+}
+
 // requestFieldOf returns the field that v reads, if v is a text that comes from a request without a check.
 func requestFieldOf(v ssa.Value) (field requestField, ok bool) {
 	load, ok := v.(*ssa.UnOp)

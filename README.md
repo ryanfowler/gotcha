@@ -10,7 +10,8 @@ gotcha is a static analyzer for Go. It finds five types of defects:
   bodies, and `defer` statements in unbounded loops. This group also has the
   other defects of the logic, such as an ignored error.
 - **Security**: a text of a request that becomes a part of an SQL statement, of
-  a path, or of a shell command.
+  a path, or of a shell command, a secret key in the source code, and an
+  archive that can write outside of its folder.
 
 gotcha needs no annotations in your code. If it is not certain, it usually stays
 silent. Thus, a clean result does not prove that the code has no defects.
@@ -239,6 +240,12 @@ packages.
 | `request-in-path` | `security` | A text of a request that becomes a part of the path of a file, as in `os.Open(filepath.Join(dir, r.FormValue("name")))`. With the text `../../etc/passwd`, a client leaves the folder. The rule also knows the fields of a struct that a request fills. Use `os.Root`, or examine the text with `filepath.IsLocal` |
 | `count-after-offset` | `leaks` | A count of gorm that keeps the offset of the page, as in `db.Offset(offset).Limit(10).Find(&users).Count(&total)`, or `q.Offset(offset).Find(&users)` and then `q.Count(&total)`. The total is correct on the first page. On each other page, it is 0 in gorm v2, and the count gives an error in gorm v1. Call `Count` first |
 | `request-in-command` | `security` | A text of a request inside a command for a shell, as in `exec.Command("sh", "-c", "ping -c 1 "+r.FormValue("host"))`. With the text `; rm -rf ~`, a client can run a different command. The rule is silent if the code possibly examines the text, and if the client selects the program on purpose, as in a web shell. Start the program without a shell, and give the text as an argument |
+| `request-in-redirect` (opt-in) | `security` | A redirect to an address that a text of the request selects, as in `http.Redirect(w, r, r.FormValue("next"), http.StatusFound)`. A link to this server can then go to each website, for example a copy of the login page. The rule is silent if the code possibly examines the text. Refuse an address that has a scheme or a host |
+| `constant-token-key` | `security` | A key for tokens or session cookies that is a constant in the source code, as in `token.SignedString([]byte("my-secret"))`, `return []byte("my-secret"), nil` in the key function of `jwt.Parse`, or `sessions.NewCookieStore([]byte("secret"))`. Each person who sees the code can make a valid token for each user. Read the key from the environment |
+| `timing-mac-compare` (opt-in) | `security` | A comparison of a message authentication code with `==` or `bytes.Equal`, as in `hex.EncodeToString(mac.Sum(nil)) == signature`. The time of the comparison tells an attacker how many bytes are correct. Use `hmac.Equal` |
+| `archive-path-escape` | `security` | A file of an archive that the code extracts without an examination of its name, as in `os.Create(filepath.Join(dir, file.Name))` for a `zip.File` or a `tar.Header`. With the name `../../.ssh/authorized_keys`, the archive writes outside of the folder. Use `os.Root`, or refuse a name for which `filepath.IsLocal` gives false |
+| `request-in-html` (opt-in) | `security` | A text of a request inside an HTML page, as in `fmt.Fprintf(w, "<h1>Hello %s</h1>", r.FormValue("name"))` or `template.HTML(c.Query("text"))`. A link can then contain a script that runs in the browser of a different person. Use `html/template`, or `html.EscapeString` |
+| `plain-password` | `security` | A comparison of the stored password with the password of a request, as in `db.Where("name = ? AND password = ?", name, r.FormValue("password"))` or `user.Password != body.Password`. The database then contains the passwords without a hash. Store a hash from `bcrypt`, and compare it with `bcrypt.CompareHashAndPassword` |
 | `outside-transaction` | `leaks` | A write through the database while a transaction of the same database is open. The write stays after a rollback, and it can wait forever for a lock or a connection. The rule knows `database/sql`, sqlx, pgx, and gorm |
 | `defer-in-loop` | `leaks` | A `defer` statement inside an unbounded loop (`for {}`, `for range ch`, `for rows.Next()`, `for sc.Scan()`, or `for ctx.Err() == nil`) that accumulates deferred calls |
 

@@ -98,20 +98,26 @@ func changesMethod(token *ssa.Call) bool {
 
 const tokenKeyTitle = "the signing method of a token refuses this type of key"
 
-// checkKeyFunction examines the function that gives the key to call, which parses a token. No method accepts a string.
-func (c *checker) checkKeyFunction(call *ssa.Call) {
-	var gives *ssa.Function
+// keyFunction returns the function that gives the key to call, which parses a token, or nil if it is not known.
+func keyFunction(call *ssa.Call) *ssa.Function {
 	for _, arg := range call.Call.Args {
 		if convert, ok := arg.(*ssa.ChangeType); ok {
 			arg = convert.X
 		}
 		switch x := arg.(type) {
 		case *ssa.Function:
-			gives = x
+			return x
 		case *ssa.MakeClosure:
-			gives, _ = x.Fn.(*ssa.Function)
+			gives, _ := x.Fn.(*ssa.Function)
+			return gives
 		}
 	}
+	return nil
+}
+
+// checkKeyFunction examines the function that gives the key to call, which parses a token. No method accepts a string.
+func (c *checker) checkKeyFunction(call *ssa.Call) {
+	gives := keyFunction(call)
 	if gives == nil || gives.Signature.Results().Len() != 2 {
 		return
 	}

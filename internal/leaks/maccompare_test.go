@@ -1,0 +1,105 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+func TestTimingMACCompare(t *testing.T) {
+	runRule(t, report.RuleTimingCompare, `package p
+
+import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"hash"
+	"io"
+	"net/http"
+	"strings"
+)
+
+func Bad(r *http.Request, key, body []byte) bool {
+	mac := hmac.New(sha256.New, key)
+	mac.Write(body)
+	expected := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+	return expected == r.Header.Get("X-Signature") // want "the operator == stops at the first different byte"
+}
+
+func sign(key, body []byte) (string, error) {
+	mac := hmac.New(sha256.New, key)
+	if _, err := mac.Write(body); err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(mac.Sum(nil)), nil
+}
+
+func BadHelper(r *http.Request, key, body []byte) error {
+	expected, err := sign(key, body)
+	if err != nil {
+		return err
+	}
+	if got := r.Header.Get("X-Signature"); got != expected { // want "the operator != stops at the first different byte"
+		return fmt.Errorf("wrong signature")
+	}
+	return nil
+}
+
+func BadBytes(key, body, signature []byte) bool {
+	mac := hmac.New(sha256.New, key)
+	mac.Write(body)
+	return bytes.Equal(signature, mac.Sum(nil)) // want "bytes.Equal stops at the first different byte"
+}
+
+func Good(r *http.Request, key, body, signature []byte) bool {
+	mac := hmac.New(sha256.New, key)
+	mac.Write(body)
+	sum := mac.Sum(nil)
+	if hex.EncodeToString(sum) == "" {
+		return false
+	}
+	return hmac.Equal(sum, signature)
+}
+
+func GoodFixed(key, body []byte, other hash.Hash) bool {
+	mac := hmac.New(sha256.New, key)
+	mac.Write(body)
+	return bytes.Equal(mac.Sum(nil), []byte("expected")) || bytes.Equal(mac.Sum(nil), []byte{}) || bytes.Equal(mac.Sum(nil), other.Sum(nil))
+}
+
+func BadFold(r *http.Request, key, body []byte) bool {
+	mac := hmac.New(sha256.New, key)
+	mac.Write(body)
+	return strings.EqualFold(fmt.Sprintf("%x", mac.Sum(nil)), r.Header.Get("X-Signature")) // want "strings.EqualFold stops at the first different byte"
+}
+
+func GoodHash(r io.Reader, want string) bool {
+	h := sha256.New() // no key, so there is no secret
+	io.Copy(h, r)
+	return hex.EncodeToString(h.Sum(nil)) == want
+}
+
+type host struct{ salt, hash []byte }
+
+func GoodSalt(h host, name []byte) bool {
+	mac := hmac.New(sha256.New, h.salt) // the salt is not secret
+	mac.Write(name)
+	return bytes.Equal(mac.Sum(nil), h.hash)
+}
+
+func BadOnce(got string, key, body []byte) bool {
+	x, _ := sign(key, body)
+	y, _ := sign(key, body[1:])
+	return got == x || got == y // want "the operator == stops at the first different byte"
+}
+
+func GoodBoth(key, a, b []byte) bool {
+	x, _ := sign(key, a)
+	y, _ := sign(key, b)
+	return x == y
+}
+`)
+}

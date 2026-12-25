@@ -55,10 +55,17 @@ func (c *checker) checkTruncates() {
 	}
 }
 
-// isTestPackage reports whether path is that of a package with helpers for tests, such as internal/testutil or
-// http_mock. They usually write to a new folder.
+// testWords has the first words of a name such as mock_server.
+var testWords = words("test tests mock mocks fake fakes")
+
+// isTestPackage reports whether path is that of a package with helpers for tests, such as internal/testutil,
+// http_mock, or test_helper. They usually write to a new folder.
 func isTestPackage(path string) bool {
 	for element := range strings.SplitSeq(path, "/") {
+		first, _, more := strings.Cut(element, "_")
+		if more && slices.Contains(testWords, first) {
+			return true
+		}
 		word := element[strings.LastIndexByte(element, '_')+1:]
 		if startsWithFold(word, "test", "mock", "fake") && !strings.ContainsAny(word, "0123456789.-") {
 			return true

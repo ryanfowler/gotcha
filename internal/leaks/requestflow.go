@@ -4,6 +4,7 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -141,6 +142,10 @@ func (f requestFlow) examinesText(text ssa.Value, depth int) bool {
 			return false
 		case *ssa.Extract:
 			return x.Index == 0 && f.examinesText(x, depth+1)
+		case *ssa.Convert:
+			return f.examinesText(x, depth+1)
+		case *ssa.ChangeType:
+			return x.Type().String() != "html/template.HTML" // code does not examine a text with this type
 		case *ssa.MakeInterface:
 			// A function that gets the text as an interface normally only formats or writes it. A database can search it.
 			return slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool {
@@ -178,7 +183,20 @@ func (f requestFlow) callExamines(call *ssa.Call, depth int) bool {
 	if f.builds.has(name) {
 		return f.examinesText(call, depth+1)
 	}
-	return name == "" || !f.uses(call, name)
+	return name == "" || !f.uses(call, name) && !onlyRecords(call)
+}
+
+var (
+	// namesLog matches the usual names of functions that write a text to a log.
+	namesLog = nameWords{contains: words("log audit"), starts: words("info debug warn error trace print record")}
+	// namesLogin matches the names that namesLog matches only by accident.
+	namesLogin = nameWords{contains: words("login logon logout logic dialog catalog")}
+)
+
+// onlyRecords reports whether call gives a text to a function that writes it to a log, and thus does not refuse it.
+func onlyRecords(call *ssa.Call) bool {
+	callee := calleeOf(&call.Call)
+	return callee != nil && callee.Signature().Results().Len() == 0 && namesLog.matches(callee.Name()) && !namesLogin.matches(callee.Name())
 }
 
 // calleeName returns the full name of the function that call calls, or "" if it is not known.
@@ -226,4 +244,62 @@ func canRefuse(instr ssa.Instruction) bool {
 		}
 	}
 	return false
+}
+
+const (
+	// clientText stands for a text of a request in the result of render, and otherText for a different text that is not known.
+	clientText = "\x00"
+	otherText  = "\x01"
+)
+
+// render returns the text of v, with clientText for each text of a request. It adds these texts to
+// sources.
+func (f requestFlow) render(v ssa.Value, sources *[]ssa.Value, depth int) string {
+	if depth == engine.MaxSteps {
+		return otherText
+	}
+	v = engine.Origin(v)
+	if text, ok := stringConst(v); ok {
+		return text
+	}
+	if source := f.given(v); source != nil {
+		*sources = append(*sources, source)
+		return clientText
+	}
+	switch x := v.(type) {
+	case *ssa.BinOp:
+		if x.Op == token.ADD {
+			return f.render(x.X, sources, depth+1) + f.render(x.Y, sources, depth+1)
+		}
+	case *ssa.Call:
+		if !f.builds.hasFunc(calleeOf(&x.Call)) {
+			return otherText
+		}
+		args := argsOf(&x.Call)
+		if calleeName(x) != "fmt.Sprintf" {
+			return f.render(args[0], sources, depth+1)
+		}
+		return f.format(args, sources, depth)
+	}
+	return otherText
+}
+
+// format is render for the arguments of fmt.Sprintf.
+func (f requestFlow) format(args []ssa.Value, sources *[]ssa.Value, depth int) string {
+	format, ok := stringConst(args[0])
+	if !ok || strings.ContainsAny(format, "[*") {
+		return otherText
+	}
+	var text strings.Builder
+	end := 0 // of the last verb
+	for i, verb := range formatVerbs(format) {
+		text.WriteString(strings.ReplaceAll(format[end:verb.start], "%%", "%"))
+		if i+1 < len(args) {
+			text.WriteString(f.render(args[i+1], sources, depth+1))
+		} else {
+			text.WriteString(otherText)
+		}
+		end = verb.end
+	}
+	return text.String() + strings.ReplaceAll(format[end:], "%%", "%")
 }

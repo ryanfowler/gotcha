@@ -1,0 +1,46 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+func TestRequestInRedirect(t *testing.T) {
+	runRule(t, report.RuleRequestInRedirect, `package p
+
+import (
+	"net/http"
+	"net/url"
+	"strings"
+)
+
+func Bad(w http.ResponseWriter, r *http.Request) {
+	next := r.URL.Query().Get("next")
+	if next != "" {
+		http.Redirect(w, r, next, http.StatusFound) // want "the address of the redirect is the text that Get gives"
+		return
+	}
+	http.Redirect(w, r, r.FormValue("url"), http.StatusFound) // want "the address of the redirect is the text that FormValue gives"
+}
+
+func safe(next string) string { return "/" }
+
+func Good(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, "/login?next="+r.FormValue("next1"), http.StatusFound)
+	http.Redirect(w, r, safe(r.FormValue("next2")), http.StatusFound)
+	next := r.FormValue("next3")
+	if !strings.HasPrefix(next, "/") {
+		next = "/"
+	}
+	http.Redirect(w, r, next, http.StatusFound)
+
+	next = r.FormValue("next4")
+	u, err := url.Parse(next)
+	if err != nil || u.Host != "" {
+		return
+	}
+	http.Redirect(w, r, next, http.StatusFound)
+}
+`)
+}
