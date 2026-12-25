@@ -83,6 +83,8 @@ const (
 	RuleUnclosedPipe           = "unclosed-pipe"
 	RuleDrainedReader          = "drained-reader"
 	RuleWaitBeforeReceive      = "wait-before-receive"
+	RuleConstantIV             = "constant-iv"
+	RuleWrongTokenTime         = "wrong-token-time"
 	RuleNoneCookie             = "insecure-none-cookie"
 	RuleReflectedOrigin        = "reflected-origin"
 	RulePredictableSecret      = "predictable-secret"
@@ -789,6 +791,14 @@ var Rules = []RuleInfo{
 		"a browser discards the cookie",
 		"A cookie has SameSite=None, but it does not have the attribute Secure. A browser discards such a cookie, so the server never gets it back.",
 		"Set the attribute Secure, or use SameSite=Lax if other sites do not need the cookie.", ByDefault},
+	{RuleWrongTokenTime, ModuleSecurity, SeverityError,
+		"the end of a token has a wrong unit or type",
+		"The end of a JSON web token is a number of seconds since 1970. A number of milliseconds or nanoseconds is a time after thousands of years, so the token is valid practically forever. The packages for tokens ignore or refuse a time.Time.",
+		"Use time.Now().Add(d).Unix().", ByDefault},
+	{RuleConstantIV, ModuleSecurity, SeverityError,
+		"each message has the same initialization vector",
+		"The initialization vector or the nonce of an encryption is a constant. Equal messages then give equal encrypted data. With the modes GCM, CTR, CFB, and OFB, an attacker who has two messages can find parts of their text, and with GCM the attacker can also make valid messages.",
+		"Make a new value with crypto/rand for each message, and store it before the encrypted data.", OnRequest},
 	{RuleOutsideTransaction, ModuleLeaks, SeverityError,
 		"Write that is not a part of the open transaction",
 		"The code starts a transaction, and then writes through the database itself. The write uses a different connection. It stays if the transaction rolls back, and other code sees it before the commit. It can also wait forever: for a lock that the transaction has, or for a connection if the transaction has the last one of the pool.",

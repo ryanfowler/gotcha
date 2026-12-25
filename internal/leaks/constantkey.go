@@ -167,7 +167,7 @@ func (c *checker) constantBytes(v ssa.Value) (conversion *ssa.Convert, text stri
 		v = next
 	}
 	conversion, ok := v.(*ssa.Convert)
-	if !ok {
+	if !ok || changesElements(conversion) {
 		return nil, ""
 	}
 	text, ok = stringConst(c.declaredValue(conversion.X))
@@ -231,8 +231,13 @@ func (c *checker) onlyLoaded(variable *ssa.Global) bool {
 func changesElements(v ssa.Value) bool {
 	return slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
 		switch x := ref.(type) {
-		case *ssa.IndexAddr, *ssa.Slice:
-			return true
+		case *ssa.IndexAddr:
+			return slices.ContainsFunc(*x.Referrers(), func(use ssa.Instruction) bool {
+				_, reads := use.(*ssa.UnOp)
+				return !reads
+			})
+		case *ssa.Slice:
+			return changesElements(x)
 		case *ssa.Call:
 			builtin, ok := x.Call.Value.(*ssa.Builtin)
 			return ok && builtin.Name() == "copy" && x.Call.Args[0] == v || writesBytes.hasFunc(calleeOf(&x.Call)) || calleeOf(&x.Call) != nil && calleeOf(&x.Call).Name() == "Read"

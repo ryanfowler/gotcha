@@ -27,8 +27,8 @@ code near zero.
   `ignored-tag-option`, `sql-count`, `no-content-body`, `wrong-letter-case`, `reply-after-bind`,
   `middleware-without-abort`, `early-env-read`, `wrong-token-key`, `wrong-address`, `ignored-zero-field`,
   `request-in-sql`, `request-in-path`, `count-after-offset`, `request-in-command`, `constant-token-key`,
-  `archive-path-escape`, `plain-password`, `weak-password-hash`, `insecure-none-cookie`, and `mixed-time-units` also
-  run by default. The other opt-in rules stay opt-in.
+  `archive-path-escape`, `plain-password`, `weak-password-hash`, `insecure-none-cookie`, `mixed-time-units`, and
+  `wrong-token-time` also run by default. The other opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -768,8 +768,12 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Eighty more rules now also run by default:
+Eighty-one more rules now also run by default:
 
+- `wrong-token-time`: the end of a JSON web token is not a number of seconds, as in `"exp":
+  time.Now().Add(d).UnixMilli()`. Such a token is valid for thousands of years. A code search gave 26 findings in 23
+  projects. 4 of them were in correct code, because the API of Zhipu AI needs milliseconds, and that pattern got a
+  correction. The other 22 are real. The rule is silent if the package also reads the end of a token.
 - `mixed-time-units`: two times have different units. The rule now also examines the age of a cookie, which is a
   number of seconds: `MaxAge: int(24 * time.Hour)` is a number of nanoseconds. A code search gave 35 findings in 24
   projects, and the reviewed ones were all real. All of them are ages of cookies. The other forms, such as a sum of
@@ -1387,6 +1391,9 @@ These rules of this work are opt-in:
   them were in correct code, where a function gets the full request and examines the origin, and the rule got a
   correction. The rule stays opt-in, because many servers know their users by a header such as `Authorization`, and
   not by a cookie.
+- `constant-iv`: an encryption uses the same initialization vector or nonce for each message. The first scan gave 13
+  findings in 13 projects. In approximately 5 of them, a different system needs this constant, such as the server of a
+  car manufacturer, so the author cannot change it. The rule cannot see this difference.
 - `refused-command`: an `exec.Cmd` runs a second time, or `Output` runs after the code set `Stdout`. The reviewed
   projects have no finding. On 84 projects of a code search it has 1 finding, a real defect (dce-go).
 - `untrimmed-line`: the code compares a line from `ReadString('\n')` with a text without a newline, or converts it to a
