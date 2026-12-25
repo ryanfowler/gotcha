@@ -255,6 +255,15 @@ func TestSARIFFixes(t *testing.T) {
 	}
 }
 
+// TestVulnerabilityModule checks that a run of only the module security has all the rules about vulnerabilities.
+func TestVulnerabilityModule(t *testing.T) {
+	for _, rule := range Rules {
+		if rule.Consequence == ConsequenceVulnerability && rule.Module != ModuleSecurity {
+			t.Errorf("%s is about a vulnerability, but it is in the module %s", rule.ID, rule.Module)
+		}
+	}
+}
+
 // TestSARIFRules checks what GitHub code scanning reads from the rules.
 func TestSARIFRules(t *testing.T) {
 	for _, rule := range Rules {

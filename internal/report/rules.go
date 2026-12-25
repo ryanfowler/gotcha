@@ -2175,7 +2175,7 @@ var Rules = []RuleInfo{
 	},
 	{
 		ID:          RuleCodeInReply,
-		Module:      ModuleLeaks,
+		Module:      ModuleSecurity,
 		Severity:    SeverityError,
 		Summary:     "A reply that contains the code or the reset token that the server sends to a person",
 		Finds:       "A handler that makes a one-time code or a token for a new password and also sends it in its reply, as in `otp := generateOTP(); save(req.Email, otp); c.JSON(200, gin.H{\"otp\": otp})`. An attacker who knows only the address of a person can then use the account. The rule is silent for a handler that first examines a code, and for a reply that depends on a setting for development. Send the code only in the message to the person",
@@ -2187,7 +2187,7 @@ var Rules = []RuleInfo{
 	},
 	{
 		ID:          RulePublicProfiler,
-		Module:      ModuleLeaks,
+		Module:      ModuleSecurity,
 		Severity:    SeverityError,
 		Summary:     "A server for clients that also has the profiler of `net/http/pprof`",
 		Finds:       "A server that has handlers for clients on `http.DefaultServeMux` in a package that imports `net/http/pprof`, as in `http.HandleFunc(\"/orders\", orders); http.ListenAndServe(\":8080\", nil)`. The import adds the profiler to the same mux, so each client can use it. The rule is silent for a server that only has paths for monitoring, and for an address of this computer. Give the server its own `http.NewServeMux`",
@@ -2211,7 +2211,7 @@ var Rules = []RuleInfo{
 	},
 	{
 		ID:          RuleDefaultTokenKey,
-		Module:      ModuleLeaks,
+		Module:      ModuleSecurity,
 		Severity:    SeverityError,
 		Summary:     "A constant that becomes the key of the tokens if a setting is missing",
 		Finds:       "A constant that replaces a missing setting for the key of tokens or session cookies, as in `getEnv(\"JWT_SECRET\", \"my-secret\")`, or `if secret == \"\" { secret = \"my-secret\" }` after `os.Getenv(\"JWT_SECRET\")`. A server without the setting then has a key that each reader of the source code knows. The rule is silent if the package possibly refuses the constant, for example in production. Stop the program if the setting is missing",
@@ -2223,7 +2223,7 @@ var Rules = []RuleInfo{
 	},
 	{
 		ID:          RuleConstantPassword,
-		Module:      ModuleLeaks,
+		Module:      ModuleSecurity,
 		Severity:    SeverityError,
 		Summary:     "A login that compares the password with a constant in the source code",
 		Finds:       "A login that compares the user name and the password with constants, as in `if username == \"admin\" && password == \"my-password\"`. Each person who can read the source code can log in. The rule is silent if the code compares only the password, because the constant can then have a different meaning. It is also silent in packages for examples. Store a hash of the password in the settings or in the database",
@@ -2235,7 +2235,7 @@ var Rules = []RuleInfo{
 	},
 	{
 		ID:          RuleReadableCookie,
-		Module:      ModuleLeaks,
+		Module:      ModuleSecurity,
 		Severity:    SeverityError,
 		Selection:   OnRequest,
 		Summary:     "A cookie for a login that a script in the page can read",
