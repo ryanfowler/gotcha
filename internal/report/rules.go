@@ -80,6 +80,7 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleServedEnvFile          = "served-env-file"
 	RuleUncheckedToken         = "unchecked-token"
 	RulePasswordInReply        = "password-in-reply"
 	RuleRequestInURL           = "request-in-url"
@@ -2102,6 +2103,18 @@ var Rules = []RuleInfo{
 		Consequence: ConsequenceVulnerability,
 		Trigger:     "A client sends a token with a wrong signature.",
 		Assumes:     "No other code checks the token before the function.",
+	},
+	{
+		ID:          RuleServedEnvFile,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Summary:     "a server that serves the file with its secrets",
+		Finds:       "A server that serves its working folder, as in `http.FileServer(http.Dir(\".\"))`, in a program that reads secrets from the file `.env` there with `godotenv.Load()`. A client gets the secrets with `GET /.env`. The rule examines each package alone. It is silent if the route is only for one file or for a folder below. Serve a folder that has only public files",
+		Cause:       "A file server gives each file of its folder to each client, also a file whose name starts with a dot. If the folder is the working folder of the program, the client can get the file .env with the passwords and the keys of the server.",
+		Fix:         "Put the public files into a folder of their own, and serve only this folder.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "A client asks for the file .env.",
+		Assumes:     "The file .env is in the working folder of the server, and no other code refuses the request.",
 	},
 	{
 		ID:          RuleOutsideTransaction,
