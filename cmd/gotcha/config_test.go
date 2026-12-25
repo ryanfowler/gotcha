@@ -38,14 +38,25 @@ func TestConfigValues(t *testing.T) {
 	}
 }
 
+type writerFunc func(p []byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
 // The web UI uses no format and no confidence, so a wrong value of them does not stop it.
 func TestServeConfig(t *testing.T) {
 	dir := module(t, map[string]string{"ok.go": cleanCode})
 	serve := func() (int, string, string) {
 		ctx, cancel := context.WithCancel(t.Context())
-		cancel() // the server stops immediately
+		defer cancel()
 		var out, errOut strings.Builder
-		status := run(ctx, []string{"-serve", "-port=0", "-enable=unsafe-align", "."}, &out, &errOut)
+		// The server stops as soon as it tells its address.
+		stdout := writerFunc(func(p []byte) (int, error) {
+			if strings.Contains(string(p), "http://") {
+				cancel()
+			}
+			return out.Write(p)
+		})
+		status := run(ctx, []string{"-serve", "-port=0", "-enable=unsafe-align", "."}, stdout, &errOut)
 		return status, out.String(), errOut.String()
 	}
 	writeConfig(t, dir, `{"format": "xml", "confidence": "sure", "baseline": "none.json", "color": "always"}`)
@@ -70,6 +81,31 @@ func TestConfigColor(t *testing.T) {
 	// The messages on standard error have the colors also.
 	if _, _, errOut := gotcha(t, "-baseline=none.json", "."); !strings.Contains(errOut, "\x1b[") {
 		t.Errorf("no colors in the error: %q", errOut)
+	}
+}
+
+func TestTags(t *testing.T) {
+	dir := module(t, map[string]string{
+		"ok.go":    cleanCode,
+		"extra.go": "//go:build extra\n\n" + demo,
+	})
+	for _, tc := range []struct {
+		config string
+		args   []string
+		want   int
+	}{
+		{`{}`, nil, exitClean},
+		{`{}`, []string{"-tags=extra"}, exitFindings},
+		{`{}`, []string{"-tags=other,extra"}, exitFindings},
+		{`{}`, nil, exitClean}, // not the stored result of the runs with the tag
+		{`{"tags": ["other", "extra"]}`, nil, exitFindings},
+		{`{"tags": ["extra"]}`, []string{"-tags=other"}, exitClean},
+		{`{"tags": ["extra"]}`, []string{"-tags="}, exitClean},
+	} {
+		writeConfig(t, dir, tc.config)
+		if status, out, errOut := gotcha(t, append(tc.args, ".")...); status != tc.want {
+			t.Errorf("config %s, flags %q: status = %d, want %d; stdout = %q, stderr = %q", tc.config, tc.args, status, tc.want, out, errOut)
+		}
 	}
 }
 

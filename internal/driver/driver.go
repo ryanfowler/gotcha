@@ -21,8 +21,11 @@ import (
 	"github.com/ryanfowler/gotcha/internal/suite"
 )
 
-// Options tell how to run a suite. They do not change the findings.
+// Options tell how to run a suite. Only Tags can change the findings.
 type Options struct {
+	// Tags are the build tags that select the source files, with commas between
+	// them. If there are none, those of the environment variable GOFLAGS apply.
+	Tags string
 	// Jobs is the largest number of packages to analyze at the same time. It
 	// must be 1 or more.
 	Jobs int
@@ -75,7 +78,8 @@ func RunContext(ctx context.Context, s *suite.Suite, patterns []string, o Option
 
 	start := time.Now()
 	o.Progress.Stage("loading packages")
-	l, err := load(ctx, patterns, s.IncludeTests)
+	tags := normalTags(o.Tags)
+	l, err := load(ctx, patterns, s.IncludeTests, tags)
 	if ctx.Err() != nil { // the error of the stopped go command does not tell why
 		return nil, nil, context.Cause(ctx)
 	}
@@ -94,7 +98,7 @@ func RunContext(ctx context.Context, s *suite.Suite, patterns []string, o Option
 	analyzed := 0
 	if len(l.good) > 0 {
 		o.Progress.Stage("analyzing packages")
-		c := openCache(o.CacheDir, s, start)
+		c := openCache(o.CacheDir, s, tags, start)
 		nodes, err := analyze(ctx, s, l.good, c, o)
 		if err != nil {
 			return nil, nil, err

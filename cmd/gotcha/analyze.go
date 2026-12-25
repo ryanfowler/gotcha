@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -25,6 +26,7 @@ type options struct {
 	trace         *races.Trace
 	locks         locks.Config
 	includeTests  bool
+	tags          string // the build tags, as for the go command
 	enable        string
 	disable       string
 	configPath    string
@@ -71,6 +73,8 @@ func (o *options) register(fs *flag.FlagSet) {
 		"smallest share of the accesses to a field that must hold the same lock")
 	fs.BoolVar(&o.includeTests, "include-tests", false,
 		"analyze _test.go files too")
+	fs.StringVar(&o.tags, "tags", "",
+		"comma-separated build `tags` that select the files to analyze, as for the go command; they replace the -tags of GOFLAGS")
 	fs.StringVar(&o.enable, "enable", "",
 		"comma-separated modules ("+strings.Join(report.Modules, ", ")+") or rules to run; the default is all modules. The rules "+
 			joinList(report.RulesWith(report.OnRequest))+" can report correct code; they run only if this list names them or contains \"all\", which selects every rule. If this list names one of the rules "+
@@ -109,9 +113,13 @@ func (o *options) suite() (*suite.Suite, error) {
 	})
 }
 
+// errInterrupted is the error of an analysis that did not reach its end.
+var errInterrupted = errors.New("the analysis stopped")
+
 // analyze analyzes the packages that the patterns name, and shows the progress on
-// the console; see driver.Run.
-func (o *options) analyze(s *suite.Suite, patterns []string, con *console) (rep *report.Report, broken, err error) {
+// the console; see driver.RunContext. If ctx ends or the user interrupts the
+// analysis, err is errInterrupted.
+func (o *options) analyze(ctx context.Context, s *suite.Suite, patterns []string, con *console) (rep *report.Report, broken, err error) {
 	for _, pattern := range patterns {
 		if strings.HasPrefix(pattern, "-") {
 			return nil, nil, fmt.Errorf("the flag %s is after a package; put the flags before the packages", pattern)
@@ -119,7 +127,17 @@ func (o *options) analyze(s *suite.Suite, patterns []string, con *console) (rep 
 	}
 	status := startStatus(con)
 	defer status.stop()
-	return driver.Run(s, patterns, driver.Options{Jobs: o.jobs, CacheDir: o.cachePath(), Progress: status, Unsupported: o.unsupported})
+	ctx, stop := untilInterrupt(ctx)
+	defer stop()
+	rep, broken, err = driver.RunContext(ctx, s, patterns, driver.Options{
+		Jobs: o.jobs, Tags: o.tags, CacheDir: o.cachePath(), Progress: status, Unsupported: o.unsupported,
+	})
+	// The driver does not look at ctx in its last steps. An interrupt there must
+	// also stop the command.
+	if ctx.Err() != nil {
+		return nil, nil, fmt.Errorf("%w: %w", errInterrupted, context.Cause(ctx))
+	}
+	return rep, broken, err
 }
 
 // cacheDirOff reports whether a value of -cache-dir turns the cache off.

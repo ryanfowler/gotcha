@@ -108,6 +108,10 @@ combine `-explain` with `-explain-race` or with `-serve`.
 | 0 | There are no new findings. |
 | 1 | There are findings. |
 | 2 | The configuration is wrong, or some packages do not load. |
+| 130 | An interrupt (Ctrl+C) stopped the analysis. There is no report. |
+
+After an interrupt, gotcha completes the packages in progress and then stops. A
+second interrupt stops it immediately.
 
 If some packages do not compile, gotcha reports the findings of the other
 packages and then exits with status 2. A package that imports a package with
@@ -442,6 +446,18 @@ to the field that hold a lock. These flags control the inference:
 To analyze `_test.go` files too, set `-include-tests`. This flag applies to all
 the modules.
 
+### Select build tags
+
+gotcha analyzes the files that the go command selects for a build. To select the
+files that need build tags, set `-tags` to a comma-separated list:
+
+```sh
+gotcha -tags=integration,sqlite ./...
+```
+
+As for the go command, `-tags` replaces the tags in the environment variable
+`GOFLAGS`. Without `-tags`, the tags in `GOFLAGS` apply.
+
 ## Accept existing findings
 
 A baseline file records the findings that you accept. Use it to add gotcha to a
@@ -486,6 +502,7 @@ all flags other than `-port` and `-color`.
   "enable": ["locks", "races", "unsafe"],
   "disable": ["atomic-align-32"],
   "include_tests": true,
+  "tags": ["integration"],
   "min_accesses": 4,
   "dominance_ratio": 0.75,
   "confidence": "likely",
@@ -502,7 +519,8 @@ A relative `baseline` or `cache_dir` path is resolved against the directory cont
 the config file. `cache_dir` turns the cache on, unless `cache` is `false`. The value
 `off` turns the cache off. The flags and the environment variable `GOTCHA_CACHE` have
 priority over `cache` and `cache_dir`. `color` has the values of the flag `-color`:
-`auto`, `always`, or `never`. `jobs` (or the `-jobs` command-line flag, which overrides the
+`auto`, `always`, or `never`. `tags` is the list of the build tags for the flag `-tags`; see
+[Select build tags](#select-build-tags). `jobs` (or the `-jobs` command-line flag, which overrides the
 config file) caps the number of packages analyzed concurrently; it must be 1 or
 more and defaults to `GOMAXPROCS`.
 
@@ -558,7 +576,7 @@ The on-disk cache is disabled by default. Pass `-cache`, `-cache-dir=path`,
 set `GOTCHA_CACHE` (`on`, `1`, or a directory path), or set `cache` or `cache_dir`
 in the [configuration file](#configuration-file) to cache per-package
 results on disk keyed by the `gotcha` binary hash, the effective Go toolchain
-and target environment (`go env`), `go.mod` version, analysis configuration,
+and target environment (`go env`), the build tags, `go.mod` version, analysis configuration,
 and transitive package source hashes. Subsequent runs skip re-analyzing
 unchanged packages. When enabled with `-cache` or `GOTCHA_CACHE=on`, entries
 are stored under `os.UserCacheDir()/gotcha` (for example `~/.cache/gotcha` on

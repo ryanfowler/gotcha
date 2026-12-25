@@ -122,6 +122,81 @@ func TestCacheAndEditsDuringRun(t *testing.T) {
 	}
 }
 
+// A run that stops early must leave a cache that the next run can use.
+func TestCacheAfterStop(t *testing.T) {
+	testModule(t, map[string]string{"dep/dep.go": racyDep, "app/app.go": depUser})
+	s := testSuite(t, report.RuleGoroutineRace)
+	cache := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if _, _, err := RunContext(ctx, s, []string{"./app"}, Options{Jobs: 4, CacheDir: cache, Progress: hooks{done: cancel}}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want %v", err, context.Canceled)
+	}
+	if files, _ := filepath.Glob(filepath.Join(cache, "*", tempPrefix+"*")); len(files) != 0 {
+		t.Errorf("the stopped run left temporary files: %v", files)
+	}
+	for _, name := range []string{"first", "second"} {
+		rep, broken, err := Run(s, []string{"./app"}, Options{Jobs: 4, CacheDir: cache})
+		if err != nil || broken != nil || len(rep.Findings) != 1 {
+			t.Errorf("%s run after the stop: report = %v, broken = %v, err = %v, want 1 finding", name, rep, broken, err)
+		}
+	}
+}
+
+// The build tags select the files, also those of a dependency, and a run must not
+// use the stored results of a run with other tags.
+func TestTags(t *testing.T) {
+	testModule(t, map[string]string{
+		"dep/quiet.go": "//go:build !racy\n\n" + quietDep,
+		"dep/racy.go":  "//go:build racy\n\n" + racyDep,
+		"app/app.go":   depUser,
+	})
+	s := testSuite(t, report.RuleGoroutineRace)
+	cache := t.TempDir()
+	for _, tc := range []struct {
+		goflags, tags string
+		want          int
+	}{
+		{"", "", 0},
+		{"", "racy", 1},
+		{"", "", 0},
+		{"", "other racy", 1},
+		{"", "other", 0},
+		{"-tags=racy", "", 1},
+		{"-tags=racy", "other", 0}, // as for the go command, the option replaces GOFLAGS
+	} {
+		t.Setenv("GOFLAGS", tc.goflags)
+		for _, dir := range []string{"", cache, cache} {
+			rep, broken, err := Run(s, []string{"./app"}, Options{Jobs: 4, Tags: tc.tags, CacheDir: dir})
+			if err != nil || broken != nil {
+				t.Fatalf("%+v: err = %v, broken = %v", tc, err, broken)
+			}
+			if got := len(rep.Findings); got != tc.want {
+				t.Errorf("%+v, cache %q: %d findings, want %d", tc, dir, got, tc.want)
+			}
+		}
+	}
+}
+
+func TestCacheKeysOfTags(t *testing.T) {
+	s := testSuite(t, report.RuleGoroutineRace)
+	open := func(tags string) *diskCache {
+		t.Helper()
+		c := openCache(t.TempDir(), s, normalTags(tags), time.Now())
+		if c == nil {
+			t.Fatal("no cache")
+		}
+		return c
+	}
+	none, ab, ba := open(""), open("a,b"), open(" b, a,,b")
+	if none.configHash == ab.configHash || none.factConfigHash == ab.factConfigHash {
+		t.Error("the keys do not depend on the build tags")
+	}
+	if ab.configHash != ba.configHash || ab.factConfigHash != ba.factConfigHash {
+		t.Error("the keys depend on the order of the build tags")
+	}
+}
+
 func TestVerifyUnparsed(t *testing.T) {
 	dir := t.TempDir()
 	source, made := filepath.Join(dir, "a.go"), filepath.Join(dir, "a.cgo1.go")
@@ -151,7 +226,7 @@ func TestRunReleasesFiles(t *testing.T) {
 		"broken/broken.go": "package broken\n\nimport \"example.com/m/dep\"\n\nvar X int = dep.Spawn\n",
 	})
 	s := testSuite(t, report.RuleGoroutineRace)
-	l, err := load(t.Context(), []string{"./dep", "./app"}, false)
+	l, err := load(t.Context(), []string{"./dep", "./app"}, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
