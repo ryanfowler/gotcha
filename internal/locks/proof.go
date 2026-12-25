@@ -126,9 +126,7 @@ func (r *runner) hasConcurrentStartBetween(a, b ssa.Instruction) bool {
 // localFuncMaySpawn reports whether a package-local function transitively
 // contains a go statement or a non-quiet call that could spawn a goroutine.
 func (r *runner) localFuncMaySpawn(fn *ssa.Function, seen map[*ssa.Function]bool) bool {
-	if orig := fn.Origin(); orig != nil {
-		fn = orig
-	}
+	fn = engine.Declared(fn)
 	if len(fn.Blocks) == 0 || fn.Pkg == nil || fn.Pkg.Pkg != r.pass.Pkg {
 		return false
 	}
@@ -219,12 +217,7 @@ func gated(s *structStats, f *fieldStats, a *access) bool {
 // goroutine, other than for a lock, before it executes at. A call of
 // unknown code can wait.
 func (r *runner) waitsBefore(at ssa.Instruction) bool {
-	for _, b := range at.Parent().Blocks {
-		for _, instr := range b.Instrs {
-			if r.waits.CanWait(instr) && engine.MayPrecede(instr, at, nil) {
-				return true
-			}
-		}
-	}
-	return false
+	return engine.AnyInstr(at.Parent(), func(instr ssa.Instruction) bool {
+		return r.waits.CanWait(instr) && engine.MayPrecede(instr, at, nil)
+	})
 }

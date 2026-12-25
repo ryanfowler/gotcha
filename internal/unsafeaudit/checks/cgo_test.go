@@ -17,5 +17,5 @@ func TestCgoReal(t *testing.T) {
 			t.Skip("no C compiler")
 		}
 	}
-	analyzertest.Run(t, testdata(t), checks.Analyzer, "unsafechecks/cgoreal")
+	analyzertest.Run(t, testdata, checks.Analyzer, "unsafechecks/cgoreal")
 }

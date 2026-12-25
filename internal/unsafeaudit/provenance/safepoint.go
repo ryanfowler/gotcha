@@ -545,7 +545,7 @@ func (a *pkgAnalysis) storeTaint(store *ssa.Store, st *state) {
 // the header is a view of a real slice or string.
 func (a *pkgAnalysis) isHeaderView(field *ssa.FieldAddr) bool {
 	st := elemType(field.X.Type())
-	if isHeader(st, "SliceHeader") || isHeader(st, "StringHeader") {
+	if engine.IsNamed(st, "reflect", "SliceHeader") || engine.IsNamed(st, "reflect", "StringHeader") {
 		return true
 	}
 	base := a.kind(field.X)

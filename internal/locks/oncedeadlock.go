@@ -20,14 +20,6 @@ type onceDoSite struct {
 	cb    ssa.Value
 }
 
-type uncondOnce struct {
-	key     engine.LockKey
-	pos     token.Pos
-	callPos token.Pos
-	nextFn  *ssa.Function
-	nextKey engine.LockKey
-}
-
 func isOnceDoCall(instr ssa.CallInstruction) (recv, cb ssa.Value, ok bool) {
 	common := instr.Common()
 	if common.IsInvoke() || len(common.Args) != 2 {
@@ -135,7 +127,7 @@ func (ds *deadlockState) checkSyncOnceDeadlocks() {
 			evidence := []report.Evidence{
 				{Pos: s.instr.Pos(), Label: fmt.Sprintf("%s.Do entered here", name)},
 			}
-			hops := reconstructOnceHops(uncond, uo)
+			hops := reconstructHops(uncond, uo)
 			for _, hop := range hops {
 				evidence = append(evidence, report.Evidence{
 					Pos:   hop.pos,
@@ -158,13 +150,8 @@ func (ds *deadlockState) checkSyncOnceDeadlocks() {
 	}
 }
 
-func (ds *deadlockState) buildUncondOnceDos(sites []onceDoSite) map[*ssa.Function][]uncondOnce {
-	byFn := make(map[*ssa.Function]map[engine.LockKey]uncondOnce)
-	order := make(map[*ssa.Function][]uncondOnce)
-	frontierUOs := make(map[*ssa.Function][]uncondOnce)
-	var frontierFns []*ssa.Function
-
-	// Round 0: direct unconditional o.Do(...) calls.
+func (ds *deadlockState) buildUncondOnceDos(sites []onceDoSite) map[*ssa.Function][]uncondOp {
+	var direct []uncondOp
 	for _, s := range sites {
 		if !unconditionalInstr(s.fi.Fn, s.instr) || ds.hasReassignedLink(s.recv) {
 			continue
@@ -173,23 +160,7 @@ func (ds *deadlockState) buildUncondOnceDos(sites []onceDoSite) map[*ssa.Functio
 		if !ok {
 			continue
 		}
-		m := byFn[s.fi.Fn]
-		if m == nil {
-			m = make(map[engine.LockKey]uncondOnce)
-			byFn[s.fi.Fn] = m
-		}
-		if _, exists := m[key]; !exists {
-			uo := uncondOnce{key: key, pos: s.instr.Pos()}
-			m[key] = uo
-			order[s.fi.Fn] = append(order[s.fi.Fn], uo)
-			if len(frontierUOs[s.fi.Fn]) == 0 {
-				frontierFns = append(frontierFns, s.fi.Fn)
-			}
-			frontierUOs[s.fi.Fn] = append(frontierUOs[s.fi.Fn], uo)
-		}
-	}
-	if len(frontierFns) == 0 {
-		return nil
+		direct = append(direct, uncondOp{fn: s.fi.Fn, key: key, pos: s.instr.Pos()})
 	}
 
 	callersOf := ds.certainCallers(func(_ *lockset.FuncInfo, call ssa.CallInstruction) bool {
@@ -197,53 +168,7 @@ func (ds *deadlockState) buildUncondOnceDos(sites []onceDoSite) map[*ssa.Functio
 		return !isOnce
 	})
 
-	for range maxSelfDeadlockDepth - 1 {
-		nextUOs := make(map[*ssa.Function][]uncondOnce)
-		var nextFns []*ssa.Function
-		for _, calleeFn := range frontierFns {
-			newUOs := frontierUOs[calleeFn]
-			for _, cs := range callersOf(calleeFn) {
-				fi := ds.r.sched.infos[cs.Caller]
-				for _, uo := range newUOs {
-					if ds.hasReassignedArg(cs.Instr.Common(), calleeFn, uo.key) {
-						continue
-					}
-					callerKey, ok := lockset.KeyInCaller(uo.key, cs.Instr.Common(), calleeFn, fi.Fn)
-					if !ok {
-						continue
-					}
-					m := byFn[fi.Fn]
-					if m != nil {
-						if _, exists := m[callerKey]; exists {
-							continue
-						}
-					} else {
-						m = make(map[engine.LockKey]uncondOnce)
-						byFn[fi.Fn] = m
-					}
-					nextUO := uncondOnce{
-						key:     callerKey,
-						pos:     uo.pos,
-						callPos: cs.Instr.Pos(),
-						nextFn:  calleeFn,
-						nextKey: uo.key,
-					}
-					m[callerKey] = nextUO
-					order[fi.Fn] = append(order[fi.Fn], nextUO)
-					if len(nextUOs[fi.Fn]) == 0 {
-						nextFns = append(nextFns, fi.Fn)
-					}
-					nextUOs[fi.Fn] = append(nextUOs[fi.Fn], nextUO)
-				}
-			}
-		}
-		if len(nextFns) == 0 {
-			break
-		}
-		frontierFns = nextFns
-		frontierUOs = nextUOs
-	}
-	return order
+	return ds.spreadToCallers(direct, callersOf, nil)
 }
 
 func mapOnceKeyFromCallback(k engine.LockKey, cbFn, callerFn *ssa.Function, boundRecv ssa.Value) (engine.LockKey, bool) {
@@ -299,27 +224,4 @@ func findDirectLocalOnceDo(cbFn *ssa.Function, mc *ssa.MakeClosure, alloc *ssa.A
 		}
 	}
 	return token.NoPos, false
-}
-
-func reconstructOnceHops(uncond map[*ssa.Function][]uncondOnce, start uncondOnce) []callHop {
-	if start.nextFn == nil {
-		return nil
-	}
-	var hops []callHop
-	cur := start
-	for cur.nextFn != nil && len(hops) < maxSelfDeadlockDepth {
-		hops = append(hops, callHop{pos: cur.callPos, name: cur.nextFn.Name()})
-		var found bool
-		for _, uo := range uncond[cur.nextFn] {
-			if uo.key == cur.nextKey {
-				cur = uo
-				found = true
-				break
-			}
-		}
-		if !found {
-			break
-		}
-	}
-	return hops
 }

@@ -56,10 +56,10 @@ func ExclusiveCall(common *ssa.CallCommon) (ssa.Value, *Limit) {
 		if c, ok := object.(*ssa.ChangeInterface); ok {
 			object = c.X
 		}
-		if isNamed(object.Type(), "net/http", "ResponseWriter") {
+		if IsNamed(object.Type(), "net/http", "ResponseWriter") {
 			return object, ResponseWriter
 		}
-	case isNamed(object.Type(), "net/http", "ResponseWriter"):
+	case IsNamed(object.Type(), "net/http", "ResponseWriter"):
 		switch m.Name() {
 		case "Write", "WriteHeader":
 			return object, ResponseWriter
@@ -84,12 +84,7 @@ func ExclusiveCall(common *ssa.CallCommon) (ssa.Value, *Limit) {
 
 func isWebsocketConn(t types.Type) bool {
 	ptr, ok := types.Unalias(t).(*types.Pointer)
-	return ok && (isNamed(ptr.Elem(), "github.com/gorilla/websocket", "Conn") || isNamed(ptr.Elem(), "github.com/fasthttp/websocket", "Conn"))
-}
-
-func isNamed(t types.Type, pkg, name string) bool {
-	named, ok := types.Unalias(t).(*types.Named)
-	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == pkg && named.Obj().Name() == name
+	return ok && (IsNamed(ptr.Elem(), "github.com/gorilla/websocket", "Conn") || IsNamed(ptr.Elem(), "github.com/fasthttp/websocket", "Conn"))
 }
 
 // writesToFirst reports whether a function of the standard library writes to

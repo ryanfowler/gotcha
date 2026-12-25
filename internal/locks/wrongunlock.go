@@ -55,7 +55,7 @@ func (ds *deadlockState) checkMismatchedUnlocks() {
 				},
 			}
 			if rel.IsDefer {
-				if retPos := returnPos(rel.At.Block()); retPos.IsValid() && retPos != rel.Pos {
+				if retPos := engine.ReturnPos(rel.At.Block()); retPos.IsValid() && retPos != rel.Pos {
 					evidence = append(evidence, report.Evidence{
 						Pos:   retPos,
 						Label: fmt.Sprintf("deferred %s runs here", lockOpName(rel.Mode, false)),
@@ -109,7 +109,7 @@ func (ds *deadlockState) checkDoubleUnlocks() {
 			pos := rel.Pos
 			var retPos token.Pos
 			if rel.IsDefer && prev.At != rel.At {
-				if rp := returnPos(rel.At.Block()); rp.IsValid() {
+				if rp := engine.ReturnPos(rel.At.Block()); rp.IsValid() {
 					retPos = rp
 					pos = rp
 				}

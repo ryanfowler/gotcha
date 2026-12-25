@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"go/types"
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -39,17 +38,11 @@ func (p *protection) checkMapUse(d datum) {
 		seen := map[string]bool{}
 		for _, a := range p.data[d] {
 			frame := engine.Frame(a.fi.Fn).String()
-			if a.private || !isMap(a.base.Type()) || seen[frame] || p.handled(a.pos) {
+			if seen[frame] {
 				continue
 			}
-			if p.holdsMapProtection(a, c) {
-				continue
-			}
-			ref, escReason := p.escaped(a, c)
+			ref := p.escapedMap(a, c)
 			if ref == nil {
-				if escReason != "" {
-					p.traceAt(a.pos, "map-use-after-unlock: %s silent (%s)", strings.TrimSuffix(string(d), "[*]"), escReason)
-				}
 				continue
 			}
 			i := slices.IndexFunc(locks[c], func(w *dataAccess) bool {
@@ -77,18 +70,12 @@ func (p *protection) checkMapUse(d datum) {
 			continue
 		}
 		frame := engine.Frame(a.fi.Fn).String()
-		if a.private || !isMap(a.base.Type()) || seenForeign[frame] || p.handled(a.pos) {
+		if seenForeign[frame] {
 			continue
 		}
 		c := a.from.guardLock
-		if p.holdsMapProtection(a, c) {
-			continue
-		}
-		ref, escReason := p.escaped(a, c)
+		ref := p.escapedMap(a, c)
 		if ref == nil {
-			if escReason != "" {
-				p.traceAt(a.pos, "map-use-after-unlock: %s silent (%s)", strings.TrimSuffix(string(d), "[*]"), escReason)
-			}
 			continue
 		}
 		seenForeign[frame] = true
@@ -99,8 +86,19 @@ func (p *protection) checkMapUse(d datum) {
 		})
 	}
 	if len(foreignFound) > 0 {
-		p.reportForeignMapUse(foreignFound)
+		p.reportMapUse(foreignFound)
 	}
+}
+
+func (p *protection) escapedMap(a *dataAccess, c lockClass) *origin {
+	if a.private || !engine.IsMap(a.base.Type()) || p.handled(a.pos) || p.holdsMapProtection(a, c) {
+		return nil
+	}
+	ref, escReason := p.escaped(a, c)
+	if ref == nil && escReason != "" {
+		p.traceAt(a.pos, "map-use-after-unlock: %s silent (%s)", strings.TrimSuffix(string(a.data), "[*]"), escReason)
+	}
+	return ref
 }
 
 // holdsMapProtection reports whether access a is protected by a lock for the
@@ -162,28 +160,6 @@ func (p *protection) canGuard(fn *ssa.Function, point lockset.Point, owner ssa.V
 	return false
 }
 
-func (p *protection) reportForeignMapUse(found []violation) {
-	v := found[0]
-	evidence := append([]report.Evidence{}, v.evidence...)
-	for i, o := range found {
-		p.reported[o.pos] = true
-		if i <= maxPlaces {
-			evidence = append(evidence, report.Evidence{Pos: o.pos, Label: fmt.Sprintf("the same map is %s without %s", o.verb(), v.c), Kind: report.StepConflict})
-		}
-	}
-	if !p.cfg.enabled(report.RuleMapAfterUnlock) {
-		return
-	}
-	name := strings.TrimSuffix(string(v.data), "[*]")
-	f := report.Emit(p.pass, report.RuleMapAfterUnlock, v.pos,
-		fmt.Sprintf("%s:%s", engine.Frame(v.fi.Fn).RelString(p.pass.Pkg), name),
-		fmt.Sprintf("map %s is %s after the release of %s; methods of its package change the same map with the lock held",
-			name, v.verb(), v.c), evidence)
-	f.Title = fmt.Sprintf("map %s is %s after %s was released", name, v.verb(), v.c)
-	p.findings = append(p.findings, claim.Of(f, p.claim(v.dataAccess)))
-	p.traceAt(v.pos, "map-use-after-unlock: %s reported (cross-package)", name)
-}
-
 // registers reports whether write w adds to a package variable in a function
 // that only other packages call. Such a variable is often a registry, and the
 // other packages fill it from their init functions.
@@ -193,8 +169,11 @@ func (p *protection) registers(w *dataAccess) bool {
 
 func (p *protection) reportMapUse(found []violation) {
 	v := found[0]
-	at := p.pass.Fset.Position(v.write.pos)
-	evidence := append([]report.Evidence{{Pos: v.write.pos, Label: fmt.Sprintf("the map is changed with %s held", v.c), Kind: report.StepConflict}}, v.evidence...)
+	var evidence []report.Evidence
+	if v.write != nil {
+		evidence = append(evidence, report.Evidence{Pos: v.write.pos, Label: fmt.Sprintf("the map is changed with %s held", v.c), Kind: report.StepConflict})
+	}
+	evidence = append(evidence, v.evidence...)
 	for i, o := range found {
 		p.reported[o.pos] = true
 		if i <= maxPlaces {
@@ -205,11 +184,17 @@ func (p *protection) reportMapUse(found []violation) {
 		return
 	}
 	name := strings.TrimSuffix(string(v.data), "[*]")
+	var detail, traceSuffix string
+	if v.write != nil {
+		detail = fmt.Sprintf("%s changes the same map at %s with the lock held", engine.Frame(v.write.fi.Fn).Name(), p.atPos(v.write.pos))
+	} else {
+		detail = "methods of its package change the same map with the lock held"
+		traceSuffix = " (cross-package)"
+	}
 	f := report.Emit(p.pass, report.RuleMapAfterUnlock, v.pos,
 		fmt.Sprintf("%s:%s", engine.Frame(v.fi.Fn).RelString(p.pass.Pkg), name),
-		fmt.Sprintf("map %s is %s after the release of %s; %s changes the same map at %s:%d with the lock held",
-			name, v.verb(), v.c, engine.Frame(v.write.fi.Fn).Name(), filepath.Base(at.Filename), at.Line), evidence)
+		fmt.Sprintf("map %s is %s after the release of %s; %s", name, v.verb(), v.c, detail), evidence)
 	f.Title = fmt.Sprintf("map %s is %s after %s was released", name, v.verb(), v.c)
 	p.findings = append(p.findings, claim.Of(f, p.claim(v.dataAccess)))
-	p.traceAt(v.pos, "map-use-after-unlock: %s reported", name)
+	p.traceAt(v.pos, "map-use-after-unlock: %s reported%s", name, traceSuffix)
 }

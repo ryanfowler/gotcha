@@ -171,8 +171,8 @@ func variableParts(v ssa.Value) (owner any, last string) {
 	case *ssa.Global:
 		return x, x.Name()
 	case *ssa.FieldAddr:
-		if name, ok := fieldName(deref(x.X.Type()), x.Field); ok {
-			return deref(x.X.Type()), name
+		if name, ok := fieldName(engine.Deref(x.X.Type()), x.Field); ok {
+			return engine.Deref(x.X.Type()), name
 		}
 	case *ssa.Field:
 		if name, ok := fieldName(x.X.Type(), x.Field); ok {
@@ -335,7 +335,7 @@ func reachable(start []*ssa.BasicBlock, except *ssa.BasicBlock) map[*ssa.BasicBl
 // function did not make. The store can also replace all the fields of the object.
 func (d *data) noteRemade(store *ssa.Store) {
 	if field, ok := store.Addr.(*ssa.FieldAddr); ok {
-		if _, fresh := field.X.(*ssa.Alloc); !fresh && isChan(store.Val.Type()) {
+		if _, fresh := field.X.(*ssa.Alloc); !fresh && engine.IsChan(store.Val.Type()) {
 			d.remade[variableName(field)] = true
 		}
 	}
@@ -344,15 +344,10 @@ func (d *data) noteRemade(store *ssa.Store) {
 		return
 	}
 	for field := range st.Fields() {
-		if isChan(field.Type()) {
+		if engine.IsChan(field.Type()) {
 			d.remade[types.TypeString(store.Val.Type(), nil)+"."+field.Name()] = true
 		}
 	}
-}
-
-func isChan(t types.Type) bool {
-	_, ok := t.Underlying().(*types.Chan)
-	return ok
 }
 
 // completedBy returns the parameters, and the other objects, for which each call of fn
@@ -439,7 +434,7 @@ func (d *data) variable(fi *lockset.FuncInfo, instr ssa.Instruction, locks guard
 	if g == nil || g.Pkg != d.pkg || strings.HasPrefix(g.Name(), "init$") {
 		return
 	}
-	t := deref(g.Type())
+	t := engine.Deref(g.Type())
 	if engine.IsSyncPrimitive(t) || engine.IsSelfLocking(t) {
 		return
 	}
@@ -462,7 +457,7 @@ func changesMap(instr ssa.Instruction) bool {
 		return true
 	case *ssa.Call:
 		b, ok := x.Call.Value.(*ssa.Builtin)
-		return ok && (b.Name() == "delete" || b.Name() == "clear" && isMap(x.Call.Args[0].Type()))
+		return ok && (b.Name() == "delete" || b.Name() == "clear" && engine.IsMap(x.Call.Args[0].Type()))
 	}
 	return false
 }

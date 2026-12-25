@@ -2,7 +2,6 @@ package lockset_test
 
 import (
 	"fmt"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -67,29 +66,22 @@ var dump = &analysis.Analyzer{
 	},
 }
 
-func testdata(t *testing.T) string {
-	t.Helper()
-	dir, err := filepath.Abs(filepath.Join("..", "..", "testdata"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return dir
-}
+const testdata = "../../testdata"
 
 func TestLockSets(t *testing.T) {
 	t.Parallel()
-	analyzertest.Run(t, testdata(t), dump, "lockset/basic")
+	analyzertest.Run(t, testdata, dump, "lockset/basic")
 }
 
 // TestCrossPackage checks that lock effects and wrapper locks of another
 // package arrive through LockSummary facts.
 func TestCrossPackage(t *testing.T) {
-	analyzertest.Run(t, testdata(t), dump, "lockset/cross")
+	analyzertest.Run(t, testdata, dump, "lockset/cross")
 }
 
 // TestFacts checks the exported facts themselves.
 func TestFacts(t *testing.T) {
-	analyzertest.Run(t, testdata(t), lockset.Analyzer, "lockset/dep")
+	analyzertest.Run(t, testdata, lockset.Analyzer, "lockset/dep")
 }
 
 func Example_dumpFormat() {
@@ -100,5 +92,5 @@ func Example_dumpFormat() {
 // TestPatterns checks the idioms that need possibly-held locks, per-lock
 // effects, and explicit unknown contexts.
 func TestPatterns(t *testing.T) {
-	analyzertest.Run(t, testdata(t), dump, "lockset/patterns")
+	analyzertest.Run(t, testdata, dump, "lockset/patterns")
 }

@@ -2,6 +2,7 @@ package locks
 
 import (
 	"go/types"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -45,27 +46,18 @@ func (r *runner) isPoolPutReset(a *access) bool {
 	if paramIdx < 0 {
 		return false
 	}
-	if fnEscapesInPkg(r.locks.Funcs, fn) {
+	if r.sched.values[obj] || len(r.sched.starts[fn]) > 0 {
 		return false
 	}
-	callers := 0
-	for _, fi := range r.locks.Funcs {
-		for _, site := range fi.Calls {
-			call, ok := site.Instr.(*ssa.Call)
-			if !ok || staticCalleeOrigin(&call.Call) != fn {
-				continue
-			}
-			callers++
-			if paramIdx >= len(call.Call.Args) {
-				return false
-			}
-			arg := unwrapSoleLocal(call.Call.Args[paramIdx])
-			if arg == nil || !hasPoolPutAfter(fi.Fn, call, arg) {
-				return false
-			}
+	callers := r.sched.callers[fn]
+	return len(callers) > 0 && !slices.ContainsFunc(callers, func(site *lockset.CallSite) bool {
+		call, ok := site.Instr.(*ssa.Call)
+		if !ok || staticCalleeOrigin(&call.Call) != fn || paramIdx >= len(call.Call.Args) {
+			return true
 		}
-	}
-	return callers > 0
+		arg := unwrapSoleLocal(call.Call.Args[paramIdx])
+		return arg == nil || !hasPoolPutAfter(site.Caller, call, arg)
+	})
 }
 
 // hasPoolPutAfter reports whether fn has no goroutine spawns, calls
@@ -163,41 +155,16 @@ func argOnlyResetBeforePut(fn *ssa.Function, allowedCall ssa.Instruction, putCal
 }
 
 // mustReachBeforeReturn reports whether every normal return path from start
-// passes through target (and target is reachable from start).
+// passes through target. Callers must ensure start dominates target and target
+// is not an *ssa.Return.
 func mustReachBeforeReturn(start, target ssa.Instruction) bool {
-	if start.Block() == target.Block() {
-		for _, ins := range start.Block().Instrs {
-			if ins == start {
-				return true
-			}
-			if ins == target {
-				return false
-			}
+	return !slices.ContainsFunc(start.Parent().Blocks, func(b *ssa.BasicBlock) bool {
+		if len(b.Instrs) == 0 {
+			return false
 		}
-		return false
-	}
-	visited := make(map[*ssa.BasicBlock]bool)
-	stack := append([]*ssa.BasicBlock(nil), start.Block().Succs...)
-	reachedTarget := false
-	for len(stack) > 0 {
-		b := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		if visited[b] {
-			continue
-		}
-		visited[b] = true
-		if b == target.Block() {
-			reachedTarget = true
-			continue
-		}
-		if len(b.Instrs) > 0 {
-			if _, isRet := b.Instrs[len(b.Instrs)-1].(*ssa.Return); isRet {
-				return false
-			}
-		}
-		stack = append(stack, b.Succs...)
-	}
-	return reachedTarget
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		return ok && runsAfter(start, ret, target)
+	})
 }
 
 func isSyncPoolPut(call *ssa.CallCommon) bool {
@@ -222,48 +189,8 @@ func isSyncPoolPut(call *ssa.CallCommon) bool {
 }
 
 func fnHasGo(fn *ssa.Function) bool {
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			if _, ok := instr.(*ssa.Go); ok {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// fnEscapesInPkg reports whether fn is referenced anywhere in funcs other than
-// as the direct callee of a static *ssa.Call.
-func fnEscapesInPkg(funcs []*lockset.FuncInfo, fn *ssa.Function) bool {
-	var ops []*ssa.Value
-	for _, fi := range funcs {
-		for _, b := range fi.Fn.Blocks {
-			for _, instr := range b.Instrs {
-				if call, ok := instr.(*ssa.Call); ok && staticCalleeOrigin(&call.Call) == fn {
-					// Check that fn is not also passed as an argument.
-					for _, arg := range call.Call.Args {
-						if arg == fn {
-							return true
-						}
-						if afn, ok := arg.(*ssa.Function); ok && afn.Origin() == fn {
-							return true
-						}
-					}
-					continue
-				}
-				ops = instr.Operands(ops[:0])
-				for _, op := range ops {
-					if op != nil {
-						if *op == fn {
-							return true
-						}
-						if afn, ok := (*op).(*ssa.Function); ok && afn.Origin() == fn {
-							return true
-						}
-					}
-				}
-			}
-		}
-	}
-	return false
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		_, ok := instr.(*ssa.Go)
+		return ok
+	})
 }

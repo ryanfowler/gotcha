@@ -3,7 +3,6 @@ package provenance_test
 import (
 	"go/ast"
 	"go/types"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,18 +17,11 @@ import (
 	"github.com/ryanfowler/gotcha/internal/unsafeaudit/provenance"
 )
 
-func testdata(t *testing.T) string {
-	t.Helper()
-	dir, err := filepath.Abs(filepath.Join("..", "..", "..", "testdata"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return dir
-}
+const testdata = "../../../testdata"
 
 // TestFacts checks the exported unsafe summaries of provenance.Analyzer.
 func TestFacts(t *testing.T) {
-	analyzertest.Run(t, testdata(t), provenance.Analyzer, "provenance/dep")
+	analyzertest.Run(t, testdata, provenance.Analyzer, "provenance/dep")
 }
 
 // dump reports what Result gives to other analyzers: the provenance of
@@ -81,7 +73,7 @@ var dump = &analysis.Analyzer{
 
 // TestResult checks the API that the other checks of the unsafe module use.
 func TestResult(t *testing.T) {
-	analyzertest.Run(t, testdata(t), dump, "provenance/api")
+	analyzertest.Run(t, testdata, dump, "provenance/api")
 }
 
 // TestRealPackages runs the analyzer over standard-library packages

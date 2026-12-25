@@ -32,7 +32,7 @@ func newBirths(pkg *ssa.Package) *births {
 	b := &births{pkg: pkg.Pkg, made: make(map[string]bool), bare: make(map[string]bool)}
 	for _, m := range pkg.Members {
 		if g, ok := m.(*ssa.Global); ok {
-			b.zero(deref(g.Type()))
+			b.zero(engine.Deref(g.Type()))
 		}
 	}
 	return b
@@ -79,7 +79,7 @@ func (b *births) function(fn *ssa.Function) {
 
 // object adds an object that the package makes.
 func (b *births) object(object *ssa.Alloc) {
-	t := deref(object.Type())
+	t := engine.Deref(object.Type())
 	st, ok := t.Underlying().(*types.Struct)
 	named, isNamed := types.Unalias(t).(*types.Named)
 	if !ok || !isNamed || named.Obj().Pkg() == nil {

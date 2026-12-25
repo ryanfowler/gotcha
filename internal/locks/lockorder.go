@@ -84,7 +84,7 @@ func flagsFor(instr ssa.Instruction) []boolArg {
 			cond, holds = not.X, !holds
 		}
 		// A parameter that a function literal uses is in a variable.
-		if p, ok := peelLockArg(cond).(*ssa.Parameter); ok && p.Parent() == instr.Parent() {
+		if p, ok := engine.Origin(cond).(*ssa.Parameter); ok && p.Parent() == instr.Parent() {
 			out = append(out, boolArg{slices.Index(p.Parent().Params, p), holds})
 		}
 	})
@@ -372,11 +372,8 @@ func ownerOf(fn *ssa.Function, k engine.LockKey) (ownedLock, bool) {
 		}
 		var step string
 		step, path, _ = strings.Cut(path, ".")
-		for f := range st.Fields() {
-			if f.Name() == step {
-				t = f.Type()
-				break
-			}
+		if f := engine.FieldNamed(st, step); f != nil {
+			t = f.Type()
 		}
 	}
 	return lock, true
@@ -533,17 +530,7 @@ func isValueLockPath(fn *ssa.Function, paramIdx int, fieldPath string) bool {
 		t = types.Unalias(ptr.Elem())
 	}
 	for _, step := range strings.Split(fieldPath, ".") {
-		st, ok := t.Underlying().(*types.Struct)
-		if !ok {
-			return false
-		}
-		var fv *types.Var
-		for i := range st.NumFields() {
-			if f := st.Field(i); f.Name() == step {
-				fv = f
-				break
-			}
-		}
+		fv := engine.FieldNamed(t, step)
 		if fv == nil {
 			return false
 		}
@@ -632,7 +619,7 @@ func paramCallAllocs(sched *schedule, fn *ssa.Function, paramIdx int) (map[*ssa.
 		if common.IsInvoke() || paramIdx >= len(common.Args) {
 			return nil, false
 		}
-		arg := peelLockArg(common.Args[paramIdx])
+		arg := engine.Origin(common.Args[paramIdx])
 		alloc, ok := arg.(*ssa.Alloc)
 		if !ok {
 			return nil, false
@@ -640,28 +627,4 @@ func paramCallAllocs(sched *schedule, fn *ssa.Function, paramIdx int) (map[*ssa.
 		out[alloc] = true
 	}
 	return out, len(out) > 0
-}
-
-func peelLockArg(v ssa.Value) ssa.Value {
-	for range 6 {
-		switch x := v.(type) {
-		case *ssa.ChangeType:
-			v = x.X
-			continue
-		case *ssa.UnOp:
-			if x.Op == token.MUL {
-				if val, ok := engine.SoleValue(x.X); ok {
-					v = val
-					continue
-				}
-			}
-		case *ssa.FreeVar:
-			if val, ok := engine.CapturedValue(x); ok {
-				v = val
-				continue
-			}
-		}
-		break
-	}
-	return v
 }

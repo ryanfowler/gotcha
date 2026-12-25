@@ -26,7 +26,7 @@ func (r *runner) matrix(s *structStats) report.LockMatrixReport {
 			Name: f.name,
 			Type: types.TypeString(f.v.Type(), types.RelativeTo(r.pass.Pkg)),
 		}
-		if ig, ok := f.primaryGuard(); ok {
+		if ig, ok := mostProtected(f.inferred); ok {
 			row.Guard = ig.name
 			row.Protected = ig.protected
 			row.Total = ig.total

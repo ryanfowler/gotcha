@@ -601,13 +601,6 @@ func (a *pkgAnalysis) closureEntry(fn *ssa.Function) (entry Entry, ready bool) {
 		}
 	}
 	entry = Entry{Once: true}
-	var maybe KeySet
-	addMaybe := func(k engine.LockKey) {
-		if maybe == nil {
-			maybe = make(KeySet)
-		}
-		maybe[k] = true
-	}
 	for i, u := range uses {
 		c := a.useContext(u, fn)
 		entry.Once = entry.Once && c.once
@@ -621,31 +614,25 @@ func (a *pkgAnalysis) closureEntry(fn *ssa.Function) (entry Entry, ready bool) {
 			// A lock that the uses hold in different modes is held,
 			// and possibly held in the stronger mode.
 			if prev, held := entry.Locks[k]; c.mixed[k] || (i > 0 && held && prev != mode) {
-				addMaybe(k)
+				entry.addMaybe(k)
 			}
 			if i > 0 && !containsKey(entry.Locks, k) {
-				addMaybe(k)
+				entry.addMaybe(k)
 			}
 		}
 		for k := range entry.Locks {
 			if !containsKey(c.locks, k) {
-				addMaybe(k)
+				entry.addMaybe(k)
 			}
 		}
-		if len(c.maybe) > 0 {
-			if maybe == nil {
-				maybe = make(KeySet, len(c.maybe))
-			}
-			maps.Copy(maybe, c.maybe)
+		for k := range c.maybe {
+			entry.addMaybe(k)
 		}
 		if i == 0 {
 			entry.Locks = c.locks
 		} else {
 			entry.Locks = entry.Locks.Meet(c.locks)
 		}
-	}
-	if len(maybe) > 0 {
-		entry.Maybe = maybe
 	}
 	// A closure that runs inline works on the same private objects as
 	// the function that declares it.
@@ -668,27 +655,17 @@ func containsKey(s LockSet, k engine.LockKey) bool {
 // code can call the method while the package holds a lock; see outsideCalls.
 func (a *pkgAnalysis) publicEntry(fn *ssa.Function, contexts []context) Entry {
 	var entry Entry
-	var maybe KeySet
 	for _, c := range contexts {
 		if !c.known {
 			continue // the assumed outside caller covers an unknown one
 		}
 		entry.Unknown = entry.Unknown || c.unnamed
 		for k := range c.locks {
-			if maybe == nil {
-				maybe = make(KeySet)
-			}
-			maybe[k] = true
+			entry.addMaybe(k)
 		}
-		if len(c.maybe) > 0 {
-			if maybe == nil {
-				maybe = make(KeySet, len(c.maybe))
-			}
-			maps.Copy(maybe, c.maybe)
+		for k := range c.maybe {
+			entry.addMaybe(k)
 		}
-	}
-	if len(maybe) > 0 {
-		entry.Maybe = maybe
 	}
 	if recv := fn.Signature.Recv(); recv != nil && ast.IsExported(fn.Name()) && a.ifaceTypes[recvTypeObj(recv.Type())] {
 		entry.Unknown = entry.Unknown || a.outside.canCall(fn)
@@ -1121,7 +1098,6 @@ func (e *Entry) assume(k engine.LockKey) {
 		e.Locks = make(LockSet)
 	}
 	e.Locks[k] = facts.LockExclusive
-	*e = e.normalized()
 }
 
 // liftEntry computes the entry context of an unexported declared function
@@ -1146,12 +1122,6 @@ func liftEntry(fn *ssa.Function, contexts []context, outliers *[]Outlier) Entry 
 	var candidates LockSet
 	known := 0
 	var private map[int]int // parameter index -> contexts that pass a private object
-	addMaybe := func(k engine.LockKey) {
-		if entry.Maybe == nil {
-			entry.Maybe = make(KeySet)
-		}
-		entry.Maybe[k] = true
-	}
 	for _, c := range contexts {
 		entry.Once = entry.Once && c.once
 		entry.Init = entry.Init && c.init && c.known && !c.async
@@ -1170,11 +1140,11 @@ func liftEntry(fn *ssa.Function, contexts []context, outliers *[]Outlier) Entry 
 				candidates[k] = mode
 			}
 			if c.mixed[k] || (seen && mode != prev) {
-				addMaybe(k) // held in different modes
+				entry.addMaybe(k) // held in different modes
 			}
 		}
 		for k := range c.maybe {
-			addMaybe(k)
+			entry.addMaybe(k)
 		}
 		for i := range c.private {
 			if private == nil {
@@ -1188,9 +1158,9 @@ func liftEntry(fn *ssa.Function, contexts []context, outliers *[]Outlier) Entry 
 		// lock is a requirement.
 		entry.Unknown = true
 		for k := range candidates {
-			addMaybe(k)
+			entry.addMaybe(k)
 		}
-		return entry.normalized()
+		return entry
 	}
 	if !entry.Async {
 		for i, n := range private {
@@ -1232,7 +1202,7 @@ func liftEntry(fn *ssa.Function, contexts []context, outliers *[]Outlier) Entry 
 				}
 			}
 		default:
-			addMaybe(t.Lock)
+			entry.addMaybe(t.Lock)
 			continue
 		}
 		if entry.Locks == nil {
@@ -1240,19 +1210,14 @@ func liftEntry(fn *ssa.Function, contexts []context, outliers *[]Outlier) Entry 
 		}
 		entry.Locks[t.Lock] = t.Mode
 	}
-	return entry.normalized()
+	return entry
 }
 
-// normalized returns e with empty sets as nil, so that equal entries
-// compare equal.
-func (e Entry) normalized() Entry {
-	if len(e.Locks) == 0 {
-		e.Locks = nil
+func (e *Entry) addMaybe(k engine.LockKey) {
+	if e.Maybe == nil {
+		e.Maybe = make(KeySet)
 	}
-	if len(e.Maybe) == 0 {
-		e.Maybe = nil
-	}
-	return e
+	e.Maybe[k] = true
 }
 
 // indexUses finds every place where a function of the package is used as
@@ -1276,11 +1241,7 @@ func (a *pkgAnalysis) indexUses() {
 					if target == nil {
 						continue
 					}
-					refs := mc.Referrers()
-					if refs == nil || len(*refs) == 0 {
-						continue
-					}
-					for _, ref := range *refs {
+					for _, ref := range *mc.Referrers() {
 						a.uses[target] = append(a.uses[target], use{in: fn, instr: ref, value: mc, recv: recv})
 					}
 					continue
@@ -1291,10 +1252,7 @@ func (a *pkgAnalysis) indexUses() {
 					if !ok {
 						continue
 					}
-					target := ref
-					if ref.Synthetic != "" && ref.Synthetic != "range-over-func yield" {
-						target = a.wrappedFunc(ref)
-					}
+					target := a.wrappedFunc(ref)
 					if target == nil {
 						continue
 					}
@@ -1316,23 +1274,19 @@ func (a *pkgAnalysis) indexUses() {
 // anonymous function itself, or the method of a method value together
 // with its bound receiver.
 func (a *pkgAnalysis) closureTarget(mc *ssa.MakeClosure) (target *ssa.Function, recv ssa.Value) {
-	fn, ok := mc.Fn.(*ssa.Function)
-	if !ok {
-		return nil, nil
-	}
-	if fn.Synthetic == "" || fn.Synthetic == "range-over-func yield" {
-		return fn, nil
-	}
-	target = a.wrappedFunc(fn)
+	target = a.wrappedFunc(mc.Fn.(*ssa.Function))
 	if target != nil && len(mc.Bindings) == 1 && target.Signature.Recv() != nil {
 		recv = mc.Bindings[0]
 	}
 	return target, recv
 }
 
-// wrappedFunc returns the declared function behind a compiler-made
-// wrapper or generic instance, or nil.
+// wrappedFunc returns fn itself if it is a source function, or the declared
+// function behind a compiler-made wrapper or generic instance, or nil.
 func (a *pkgAnalysis) wrappedFunc(fn *ssa.Function) *ssa.Function {
+	if fn.Synthetic == "" || fn.Synthetic == "range-over-func yield" {
+		return fn
+	}
 	if origin := fn.Origin(); origin != nil {
 		return origin
 	}

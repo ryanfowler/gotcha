@@ -3,7 +3,6 @@ package locks
 import (
 	"fmt"
 	"go/token"
-	"path/filepath"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -121,14 +120,9 @@ func isVariable(v ssa.Value) bool {
 
 // joins reports whether the function of start waits for something after start.
 func (p *protection) joins(start ssa.Instruction) bool {
-	for _, b := range start.Parent().Blocks {
-		for _, instr := range b.Instrs {
-			if waits(instr) && engine.MayPrecede(start, instr, nil) {
-				return true
-			}
-		}
-	}
-	return false
+	return engine.AnyInstr(start.Parent(), func(instr ssa.Instruction) bool {
+		return waits(instr) && engine.MayPrecede(start, instr, nil)
+	})
 }
 
 // commonLock reports whether two accesses can hold the same lock.
@@ -149,11 +143,10 @@ func commonLock(a, b *dataAccess) bool {
 func (p *protection) reportReplaced(r, w *dataAccess, start ssa.Instruction) {
 	p.reported[r.pos] = true
 	starter := engine.Frame(start.Parent()).Name()
-	at := p.pass.Fset.Position(w.pos)
 	f := report.Emit(p.pass, report.RuleProtectedData, r.pos,
 		fmt.Sprintf("%s:%s", engine.Frame(r.fi.Fn).RelString(p.pass.Pkg), r.data),
-		fmt.Sprintf("this goroutine reads %s, but %s replaces it (%s:%d) when it runs again; pass the value to the goroutine",
-			r.data, starter, filepath.Base(at.Filename), at.Line),
+		fmt.Sprintf("this goroutine reads %s, but %s replaces it (%s) when it runs again; pass the value to the goroutine",
+			r.data, starter, p.atPos(w.pos)),
 		[]report.Evidence{
 			{Pos: w.pos, Label: "replaced here", Kind: report.StepConflict},
 			{Pos: start.Pos(), Label: "the goroutine starts here"},

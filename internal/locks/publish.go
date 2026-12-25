@@ -6,26 +6,20 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
-	"github.com/ryanfowler/gotcha/internal/lockset"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // pubUse records an access to a field or map of an object that was sent on or
 // received from a shared channel.
 type pubUse struct {
-	fi      *lockset.FuncInfo
-	instr   ssa.Instruction
-	pos     token.Pos
+	snapshotUse
 	sendPos token.Pos // valid for producer accesses after a send
-	write   bool
-	point   lockset.Point
 }
 
 // checkPublished reports accesses to an object after sending a reference to it
@@ -136,8 +130,8 @@ func (p *protection) checkPublished() {
 							}
 							key := pubKey(s.ch, s.val.Type(), prefix+tgt.part)
 							sent[key] = append(sent[key], pubUse{
-								fi: fi, instr: instr, pos: pos, sendPos: s.pos,
-								write: write, point: point,
+								snapshotUse: snapshotUse{fi: fi, instr: instr, pos: pos, write: write, point: point},
+								sendPos:     s.pos,
 							})
 						}
 					}
@@ -152,8 +146,7 @@ func (p *protection) checkPublished() {
 						}
 						key := pubKey(ch, recvType, prefix+tgt.part)
 						recvd[key] = append(recvd[key], pubUse{
-							fi: fi, instr: instr, pos: pos,
-							write: write, point: point,
+							snapshotUse: snapshotUse{fi: fi, instr: instr, pos: pos, write: write, point: point},
 						})
 					}
 				}
@@ -171,9 +164,7 @@ func (p *protection) checkPublished() {
 				continue
 			}
 			idx := slices.IndexFunc(consumers, func(cons pubUse) bool {
-				return (prod.write || cons.write) &&
-					engine.Frame(prod.fi.Fn) != engine.Frame(cons.fi.Fn) &&
-					(p.pubHoldsNone(prod) || p.pubHoldsNone(cons))
+				return (prod.write || cons.write) && p.apart(prod.snapshotUse, cons.snapshotUse)
 			})
 			if idx < 0 {
 				continue
@@ -188,10 +179,9 @@ func (p *protection) checkPublished() {
 			if cons.write {
 				consVerb = "writes"
 			}
-			consAt := p.pass.Fset.Position(cons.pos)
 			p.emitShared(prod.fi.Fn, prod.pos, chName,
-				fmt.Sprintf("an object sent on %s is %s after the send, while %s receives from %s and %s the same part at %s:%d without a common lock; copy before sending or synchronize access",
-					chName, prodVerb, engine.Frame(cons.fi.Fn).Name(), chName, consVerb, filepath.Base(consAt.Filename), consAt.Line),
+				fmt.Sprintf("an object sent on %s is %s after the send, while %s receives from %s and %s the same part at %s without a common lock; copy before sending or synchronize access",
+					chName, prodVerb, engine.Frame(cons.fi.Fn).Name(), chName, consVerb, p.atPos(cons.pos)),
 				fmt.Sprintf("object %s after being sent on %s", prodVerb, chName),
 				[]report.Evidence{
 					{Pos: prod.sendPos, Label: fmt.Sprintf("object is sent on %s here", chName), Kind: report.StepConflict},
@@ -207,28 +197,15 @@ func pubKey(ch datum, objType types.Type, path string) string {
 	return string(ch) + "!" + types.TypeString(objType, nil) + path
 }
 
-func (p *protection) pubHoldsNone(u pubUse) bool {
-	return len(u.point.Locks) == 0 && len(u.point.Maybe) == 0 && !u.point.LocalUnknown &&
-		(!u.point.Unknown || p.startsWithoutLock(u.fi.Fn, "", nil))
-}
-
 // waitsStrictlyBetween reports whether a wait (other than a itself) can run
 // after a and before b without looping back through a.
 func (p *protection) waitsStrictlyBetween(a, b ssa.Instruction) bool {
 	if a.Parent() == nil || a.Parent() != b.Parent() {
 		return false
 	}
-	for _, block := range a.Parent().Blocks {
-		for _, instr := range block.Instrs {
-			if instr == a || instr == b {
-				continue
-			}
-			if p.waits.CanWait(instr) && engine.MayPrecede(a, instr, a) && engine.MayPrecede(instr, b, a) {
-				return true
-			}
-		}
-	}
-	return false
+	return engine.AnyInstr(a.Parent(), func(instr ssa.Instruction) bool {
+		return instr != a && instr != b && p.waits.CanWait(instr) && engine.MayPrecede(a, instr, a) && engine.MayPrecede(instr, b, a)
+	})
 }
 
 // peelSentBase unwraps inline FieldAddr steps on base to match a sent reference
@@ -465,20 +442,20 @@ type pubTarget struct {
 }
 
 func (p *protection) pubAccessOf(instr ssa.Instruction) (targets []pubTarget, write bool, pos token.Pos) {
-	pos = instr.Pos()
-	field := func(addr ssa.Value) {
-		if fa, ok := addr.(*ssa.FieldAddr); ok {
-			if fv := fieldVarOf(fa); fv != nil && !engine.IsSyncPrimitive(fv.Type()) {
-				targets = append(targets, pubTarget{base: fa.X, part: "." + fv.Name()})
+	base, part, write, pos := partAccess(instr)
+	if base == nil {
+		if call, ok := instr.(*ssa.Call); ok {
+			if b, ok := call.Call.Value.(*ssa.Builtin); ok && len(call.Call.Args) > 0 && b.Name() == "len" && engine.IsMap(call.Call.Args[0].Type()) {
+				base, part = call.Call.Args[0], "[*]"
 			}
 		}
 	}
-	element := func(m ssa.Value) {
-		if !isMap(m.Type()) {
-			return
-		}
-		targets = append(targets, pubTarget{base: m, part: "[*]"})
-		if ld, ok := m.(*ssa.UnOp); ok && ld.Op == token.MUL {
+	if base == nil {
+		return nil, false, pos
+	}
+	targets = append(targets, pubTarget{base: base, part: part})
+	if part == "[*]" {
+		if ld, ok := base.(*ssa.UnOp); ok && ld.Op == token.MUL {
 			if fa, ok := ld.X.(*ssa.FieldAddr); ok {
 				if fv := fieldVarOf(fa); fv != nil && !engine.IsSyncPrimitive(fv.Type()) {
 					targets = append(targets, pubTarget{
@@ -486,35 +463,6 @@ func (p *protection) pubAccessOf(instr ssa.Instruction) (targets []pubTarget, wr
 						loadInstr: ld, fieldVar: fv,
 					})
 				}
-			}
-		}
-	}
-	switch x := instr.(type) {
-	case *ssa.Store:
-		write = true
-		field(x.Addr)
-	case *ssa.UnOp:
-		if x.Op == token.MUL {
-			field(x.X)
-		}
-	case *ssa.MapUpdate:
-		write = true
-		element(x.Map)
-	case *ssa.Lookup:
-		element(x.X)
-	case *ssa.Next:
-		if rng, ok := x.Iter.(*ssa.Range); ok {
-			element(rng.X)
-			pos = rng.Pos()
-		}
-	case *ssa.Call:
-		if b, ok := x.Call.Value.(*ssa.Builtin); ok && len(x.Call.Args) > 0 {
-			switch b.Name() {
-			case "delete":
-				write = true
-				element(x.Call.Args[0])
-			case "len":
-				element(x.Call.Args[0])
 			}
 		}
 	}

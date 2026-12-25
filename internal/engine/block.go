@@ -2,6 +2,7 @@ package engine
 
 import (
 	"go/constant"
+	"go/token"
 
 	"golang.org/x/tools/go/ssa"
 )
@@ -18,6 +19,17 @@ func lastInstr(b *ssa.BasicBlock) ssa.Instruction {
 		return nil
 	}
 	return b.Instrs[len(b.Instrs)-1]
+}
+
+// ReturnPos returns the position of the return instruction that ends b, or token.NoPos.
+func ReturnPos(b *ssa.BasicBlock) token.Pos {
+	if b == nil {
+		return token.NoPos
+	}
+	if ret, ok := lastInstr(b).(*ssa.Return); ok {
+		return ret.Pos()
+	}
+	return token.NoPos
 }
 
 // Excluded reports whether a constant condition excludes block b, as in the code

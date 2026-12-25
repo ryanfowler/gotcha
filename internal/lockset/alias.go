@@ -90,18 +90,7 @@ func (ix *aliasIndex) returned(fi *FuncInfo) []facts.ReturnAlias {
 	for i := range numResults {
 		var candidate *facts.ReturnAlias
 		consistent := true
-		for _, b := range fi.Fn.Blocks {
-			if len(b.Instrs) == 0 || b == fi.Fn.Recover {
-				continue
-			}
-			ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-			if !ok || i >= len(ret.Results) {
-				continue
-			}
-			v := engine.ReturnedValue(ret, i)
-			if c, ok := v.(*ssa.Const); ok && c.IsNil() {
-				continue
-			}
+		for _, v := range engine.NonNilResults(fi.Fn, i) {
 			ra, ok := ix.trace(fi, v, i)
 			if !ok {
 				consistent = false
@@ -385,7 +374,7 @@ func LockClassName(fn *ssa.Function, k engine.LockKey, pkg *types.Package, decla
 				name = owner.Name() + "." + name
 			}
 		}
-		field := fieldNamed(t, step)
+		field := engine.FieldNamed(t, step)
 		if field == nil || name == "" {
 			return "", nil, false
 		}
@@ -393,16 +382,4 @@ func LockClassName(fn *ssa.Function, k engine.LockKey, pkg *types.Package, decla
 		t = field.Type()
 	}
 	return name, t, true
-}
-
-// fieldNamed returns the field of the struct type t with this name, or nil.
-func fieldNamed(t types.Type, name string) *types.Var {
-	if st, ok := t.Underlying().(*types.Struct); ok {
-		for f := range st.Fields() {
-			if f.Name() == name {
-				return f
-			}
-		}
-	}
-	return nil
 }

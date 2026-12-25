@@ -204,15 +204,7 @@ func locksItself(t types.Type, depth int) bool {
 // isLock reports whether t is a lock of package sync, a pointer to one, or a
 // condition variable, which has a lock.
 func isLock(t types.Type) bool {
-	if ptr, ok := t.Underlying().(*types.Pointer); ok {
-		t = ptr.Elem()
-	}
-	named, ok := types.Unalias(t).(*types.Named)
-	if !ok || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != "sync" {
-		return false
-	}
-	name := named.Obj().Name()
-	return name == "Mutex" || name == "RWMutex" || name == "Cond"
+	return engine.IsMutex(t) || engine.IsNamed(engine.Deref(t), "sync", "Cond")
 }
 
 // contentsNeed reports whether some change to the contents of f holds lock g.
@@ -416,7 +408,7 @@ func (u *contentUses) fixedPart(fa *ssa.FieldAddr, at *useFrame) bool {
 	if _, ptr := fv.Type().Underlying().(*types.Pointer); !ptr && engine.IsSyncPrimitive(fv.Type()) {
 		return true
 	}
-	if key.PkgPath != u.pass.Pkg.Path() || fv.Exported() || u.structHasWholeStore(deref(fa.X.Type())) || u.fieldMayMutateAfterInit(key) {
+	if key.PkgPath != u.pass.Pkg.Path() || fv.Exported() || u.structHasWholeStore(engine.Deref(fa.X.Type())) || u.fieldMayMutateAfterInit(key) {
 		return false
 	}
 	switch t := fv.Type().Underlying().(type) {
@@ -564,7 +556,7 @@ func (u *contentUses) sharesGuard(object ssa.Value) bool {
 		return true
 	}
 	original := load.X.(*ssa.FieldAddr).X
-	st, ok := deref(object.Type()).Underlying().(*types.Struct)
+	st, ok := engine.Deref(object.Type()).Underlying().(*types.Struct)
 	if !ok || object.Referrers() == nil {
 		return false
 	}
@@ -606,13 +598,6 @@ func siteOf(fi *lockset.FuncInfo, instr ssa.Instruction) *lockset.CallSite {
 		return fi.Calls[i]
 	}
 	return nil
-}
-
-func deref(t types.Type) types.Type {
-	if ptr, ok := t.Underlying().(*types.Pointer); ok {
-		return ptr.Elem()
-	}
-	return t
 }
 
 // setBefore reports whether field f has its final value at access a: the

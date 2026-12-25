@@ -66,6 +66,23 @@ func hasName(obj types.Object, name string) bool {
 	return ok && path == obj.Pkg().Path()
 }
 
+// IsNamed reports whether t is the named type pkg.name, looking through type aliases.
+func IsNamed(t types.Type, pkg, name string) bool {
+	named, ok := types.Unalias(t).(*types.Named)
+	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == pkg && named.Obj().Name() == name
+}
+
+// PointsTo reports whether t is a pointer to one of names, looking through type aliases
+// on the element type.
+func PointsTo(t types.Type, names ...string) bool {
+	ptr, ok := t.Underlying().(*types.Pointer)
+	if !ok {
+		return false
+	}
+	elem := types.Unalias(ptr.Elem())
+	return slices.ContainsFunc(names, func(name string) bool { return TypeIs(elem, name) })
+}
+
 // RecvName returns the name of the type of the receiver of fn, without its package and
 // without a pointer. It returns "" if fn is not a method of a declared type.
 func RecvName(fn *types.Func) string {

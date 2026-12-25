@@ -210,16 +210,12 @@ func started(site ssa.CallInstruction) *ssa.Function {
 // a method such as WaitGroup.Wait or errgroup.Group.Wait. A method Wait that waits for
 // a process or for a rate limit does not wait for a goroutine.
 func joins(start ssa.Instruction) bool {
-	for _, b := range start.Parent().Blocks {
-		for _, instr := range b.Instrs {
-			if call, ok := instr.(*ssa.Call); ok && calledName(call.Common()) == "Wait" &&
-				!engine.SSAFuncIs(call.Call.StaticCallee(), "(*os/exec.Cmd).Wait", "(*os.Process).Wait", "(*golang.org/x/time/rate.Limiter).Wait") &&
-				engine.MayPrecede(start, call, nil) {
-				return true
-			}
-		}
-	}
-	return false
+	return engine.AnyInstr(start.Parent(), func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		return ok && calledName(call.Common()) == "Wait" &&
+			!engine.SSAFuncIs(call.Call.StaticCallee(), "(*os/exec.Cmd).Wait", "(*os.Process).Wait", "(*golang.org/x/time/rate.Limiter).Wait") &&
+			engine.MayPrecede(start, call, nil)
+	})
 }
 
 // calledName returns the name of the function or the method that a call names,
@@ -607,10 +603,10 @@ func (s *summarizer) connection(store *ssa.Store) {
 // typeName names the type of a shared object, or returns "" for a value that
 // each run has for itself.
 func typeName(t types.Type) string {
-	if !refers(t) || isController(deref(t)) {
+	if !refers(t) || isController(engine.Deref(t)) {
 		return ""
 	}
-	return types.TypeString(deref(t), nil)
+	return types.TypeString(engine.Deref(t), nil)
 }
 
 // isController reports whether t embeds the controller type of Beego, which
@@ -630,18 +626,6 @@ func isController(t types.Type) bool {
 		}
 	}
 	return false
-}
-
-func deref(t types.Type) types.Type {
-	if ptr, ok := t.Underlying().(*types.Pointer); ok {
-		return ptr.Elem()
-	}
-	return t
-}
-
-func isMap(t types.Type) bool {
-	_, ok := t.Underlying().(*types.Map)
-	return ok
 }
 
 // requestTypes are the types that a server makes for each request. A function

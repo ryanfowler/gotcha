@@ -5,7 +5,6 @@ import (
 	"go/ast"
 	"go/token"
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -390,11 +389,10 @@ func (p *protection) reportWay(a, w *dataAccess, c lockClass, without way, with 
 	}
 	p.reported[at.Pos()] = true
 	helper := engine.Frame(a.fi.Fn).Name()
-	pos := p.pass.Fset.Position(with.Pos())
 	f := report.Emit(p.pass, report.RuleProtectedData, at.Pos(),
 		fmt.Sprintf("%s:%s", engine.Frame(at.Parent()).RelString(p.pass.Pkg), a.data),
-		fmt.Sprintf("this call reads %s in %s without %s; %s calls it with the lock held (%s:%d), and every known write holds the lock",
-			a.data, helper, c, engine.Frame(with.Parent()).Name(), filepath.Base(pos.Filename), pos.Line),
+		fmt.Sprintf("this call reads %s in %s without %s; %s calls it with the lock held (%s), and every known write holds the lock",
+			a.data, helper, c, engine.Frame(with.Parent()).Name(), p.atPos(with.Pos())),
 		[]report.Evidence{
 			{Pos: with.Pos(), Label: fmt.Sprintf("this call holds %s", c)},
 			{Pos: w.pos, Label: fmt.Sprintf("written with %s held", c), Kind: report.StepConflict},

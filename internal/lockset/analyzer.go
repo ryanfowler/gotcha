@@ -1666,18 +1666,12 @@ func (fa *funcAnalysis) callMutatesChanOrWhole(call *ssa.CallCommon, target ssa.
 		if len(recvVars) == 0 {
 			return false
 		}
-		for _, b := range closureFn.Blocks {
-			for _, instr := range b.Instrs {
-				if st, ok := instr.(*ssa.Store); ok {
-					for _, fv := range recvVars {
-						if storeMutatesChanOrWhole(st, fv) {
-							return true
-						}
-					}
-				}
-			}
-		}
-		return false
+		return engine.AnyInstr(closureFn, func(instr ssa.Instruction) bool {
+			st, ok := instr.(*ssa.Store)
+			return ok && slices.ContainsFunc(recvVars, func(fv ssa.Value) bool {
+				return storeMutatesChanOrWhole(st, fv)
+			})
+		})
 	}
 	callee := call.StaticCallee()
 	if callee == nil || callee == fa.fn || callee.Signature.Recv() == nil || len(call.Args) == 0 {
@@ -1686,9 +1680,7 @@ func (fa *funcAnalysis) callMutatesChanOrWhole(call *ssa.CallCommon, target ssa.
 	if !rootsAtValue(call.Args[0], target, 0, true) {
 		return false
 	}
-	if origin := callee.Origin(); origin != nil {
-		callee = origin
-	}
+	callee = engine.Declared(callee)
 	if sum := fa.pkg.summary(callee); sum != nil && (sum.Opaque || sum.MutatesChanOrWhole) {
 		return true
 	}
@@ -1983,9 +1975,7 @@ func (fa *funcAnalysis) mutatingCallArg(call *ssa.CallCommon) (ssa.Value, bool) 
 	if target := engine.UnwrapMethodWrapper(callee); target != nil {
 		callee = target
 	}
-	if origin := callee.Origin(); origin != nil {
-		callee = origin
-	}
+	callee = engine.Declared(callee)
 	if obj, ok := callee.Object().(*types.Func); ok && obj.Pkg() != nil && obj.Pkg() != fa.pkg.pass.Pkg && isStdlibPkg(obj.Pkg().Path()) {
 		return nil, false
 	}

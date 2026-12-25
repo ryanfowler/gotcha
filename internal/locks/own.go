@@ -220,7 +220,7 @@ func (r *runner) keepsSet(field *ssa.FieldAddr, test, start ssa.Instruction, end
 		return false
 	}
 	for f := field; f != nil; f, _ = f.X.(*ssa.FieldAddr) {
-		if r.structHasWholeStore(deref(f.X.Type())) {
+		if r.structHasWholeStore(engine.Deref(f.X.Type())) {
 			return false
 		}
 	}

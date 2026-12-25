@@ -1,7 +1,6 @@
 package checks_test
 
 import (
-	"path/filepath"
 	"testing"
 
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
@@ -9,47 +8,40 @@ import (
 	"github.com/ryanfowler/gotcha/internal/unsafeaudit/checks"
 )
 
-func testdata(t *testing.T) string {
-	t.Helper()
-	dir, err := filepath.Abs(filepath.Join("..", "..", "..", "testdata"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return dir
-}
+const testdata = "../../../testdata"
 
 func TestAlign(t *testing.T) {
-	analyzertest.Run(t, testdata(t), checks.Analyzer, "unsafechecks/align")
+	analyzertest.Run(t, testdata, checks.Analyzer, "unsafechecks/align")
 }
 
 func TestAtomicAlign(t *testing.T) {
-	analyzertest.Run(t, testdata(t), checks.Analyzer, "unsafechecks/atomicalign")
+	analyzertest.Run(t, testdata, checks.Analyzer, "unsafechecks/atomicalign")
 }
 
 func TestReadOnly(t *testing.T) {
-	analyzertest.Run(t, testdata(t), checks.Analyzer, "unsafechecks/readonly")
+	analyzertest.Run(t, testdata, checks.Analyzer, "unsafechecks/readonly")
 }
 
 func TestLegacyHeader(t *testing.T) {
-	analyzertest.Run(t, testdata(t), checks.Analyzer, "unsafechecks/legacy")
+	analyzertest.Run(t, testdata, checks.Analyzer, "unsafechecks/legacy")
 }
 
 // TestCgoStub checks the cgo rule on a package that mimics the stubs
 // that cgo generates. It needs no C compiler.
 func TestCgoStub(t *testing.T) {
-	analyzertest.Run(t, testdata(t), checks.Analyzer, "unsafechecks/cgostub")
+	analyzertest.Run(t, testdata, checks.Analyzer, "unsafechecks/cgostub")
 }
 
 func TestSafepointPositives(t *testing.T) {
-	analyzertest.Run(t, testdata(t), checks.Analyzer, "provenance/positives")
+	analyzertest.Run(t, testdata, checks.Analyzer, "provenance/positives")
 }
 
 func TestSafepointTraps(t *testing.T) {
-	analyzertest.Run(t, testdata(t), checks.Analyzer, "provenance/traps")
+	analyzertest.Run(t, testdata, checks.Analyzer, "provenance/traps")
 }
 
 func TestSafepointCrossPkg(t *testing.T) {
-	analyzertest.Run(t, testdata(t), checks.Analyzer, "provenance/cross")
+	analyzertest.Run(t, testdata, checks.Analyzer, "provenance/cross")
 }
 
 // TestSafepointFindings checks the structured findings of uintptr-safepoint:
@@ -132,7 +124,7 @@ func TestRuleFilter(t *testing.T) {
 	rules[report.RuleUintptrSafepoint] = true
 	rules[report.RuleLegacyHeader] = true
 	for _, pkg := range []string{"unsafechecks/legacy", "provenance/positives"} {
-		for _, r := range analyzertest.Run(discard{t}, testdata(t), onlyAlign, pkg) {
+		for _, r := range analyzertest.Run(discard{t}, testdata, onlyAlign, pkg) {
 			if n := len(r.Diagnostics); n != 0 {
 				t.Errorf("%s: %d diagnostics with only unsafe-align enabled, want 0", r.Pass.Pkg.Path(), n)
 			}

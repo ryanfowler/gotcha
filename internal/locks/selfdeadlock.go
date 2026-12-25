@@ -15,11 +15,13 @@ import (
 
 const maxSelfDeadlockDepth = 8
 
-type uncondAcq struct {
+type uncondOp struct {
+	fn      *ssa.Function
 	key     engine.LockKey
 	acq     *lockset.LockAcquire
-	callPos token.Pos      // call site in this function to nextFn (NoPos for direct acquire)
-	nextFn  *ssa.Function  // nil for direct acquire
+	pos     token.Pos
+	callPos token.Pos      // call site in this function to nextFn (NoPos for direct op)
+	nextFn  *ssa.Function  // nil for direct op
 	nextKey engine.LockKey // key in nextFn's frame
 }
 
@@ -172,13 +174,8 @@ func (ds *deadlockState) checkSelfDeadlocks() {
 // static single-callee hops) without first releasing them. Computing bottom-up
 // by rounds enforces the depth limit exactly, finds shortest call chains, and
 // avoids exponential work on cyclic or dense call graphs.
-func (ds *deadlockState) buildUncondAcquires() map[*ssa.Function][]uncondAcq {
-	byFn := make(map[*ssa.Function]map[engine.LockKey]uncondAcq)
-	order := make(map[*ssa.Function][]uncondAcq)
-	frontierUAs := make(map[*ssa.Function][]uncondAcq)
-	var frontierFns []*ssa.Function
-
-	// Round 0: direct unconditional acquisitions.
+func (ds *deadlockState) buildUncondAcquires() map[*ssa.Function][]uncondOp {
+	var direct []uncondOp
 	for _, fi := range ds.r.locks.Funcs {
 		if fi.Opaque || fi.Entry.Once || ds.onceFuncs[fi.Fn] || len(fi.Acquires) == 0 {
 			continue
@@ -187,24 +184,8 @@ func (ds *deadlockState) buildUncondAcquires() map[*ssa.Function][]uncondAcq {
 			if !unconditionalAcquire(fi.Fn, acq) || ds.hasReassignedLink(acq.Recv) {
 				continue
 			}
-			m := byFn[fi.Fn]
-			if m == nil {
-				m = make(map[engine.LockKey]uncondAcq)
-				byFn[fi.Fn] = m
-			}
-			if _, exists := m[acq.Key]; !exists {
-				ua := uncondAcq{key: acq.Key, acq: acq}
-				m[acq.Key] = ua
-				order[fi.Fn] = append(order[fi.Fn], ua)
-				if len(frontierUAs[fi.Fn]) == 0 {
-					frontierFns = append(frontierFns, fi.Fn)
-				}
-				frontierUAs[fi.Fn] = append(frontierUAs[fi.Fn], ua)
-			}
+			direct = append(direct, uncondOp{fn: fi.Fn, key: acq.Key, acq: acq})
 		}
-	}
-	if len(frontierFns) == 0 {
-		return nil
 	}
 
 	callersOf := ds.certainCallers(func(caller *lockset.FuncInfo, call ssa.CallInstruction) bool {
@@ -219,48 +200,75 @@ func (ds *deadlockState) buildUncondAcquires() map[*ssa.Function][]uncondAcq {
 		return !isOnce
 	})
 
+	return ds.spreadToCallers(direct, callersOf, func(cs *lockset.CallSite, key engine.LockKey) bool {
+		return cs.Held.KeepsHeld(key) && !ds.isHandoffLock(cs.Caller, key)
+	})
+}
+
+// spreadToCallers propagates direct unconditional operations bottom-up to
+// unconditional callers for up to maxSelfDeadlockDepth hops, keeping the
+// frontier grouped by function in first-seen order.
+func (ds *deadlockState) spreadToCallers(
+	direct []uncondOp,
+	callersOf func(*ssa.Function) []*lockset.CallSite,
+	keep func(*lockset.CallSite, engine.LockKey) bool,
+) map[*ssa.Function][]uncondOp {
+	byFn := make(map[*ssa.Function]map[engine.LockKey]uncondOp)
+	order := make(map[*ssa.Function][]uncondOp)
+	frontierOps := make(map[*ssa.Function][]uncondOp)
+	var frontierFns []*ssa.Function
+
+	add := func(op uncondOp, nextFns *[]*ssa.Function, nextOps map[*ssa.Function][]uncondOp) {
+		m := byFn[op.fn]
+		if m == nil {
+			m = make(map[engine.LockKey]uncondOp)
+			byFn[op.fn] = m
+		}
+		if _, exists := m[op.key]; exists {
+			return
+		}
+		m[op.key] = op
+		order[op.fn] = append(order[op.fn], op)
+		if len(nextOps[op.fn]) == 0 {
+			*nextFns = append(*nextFns, op.fn)
+		}
+		nextOps[op.fn] = append(nextOps[op.fn], op)
+	}
+
+	for _, op := range direct {
+		add(op, &frontierFns, frontierOps)
+	}
+	if len(frontierFns) == 0 {
+		return nil
+	}
+
 	// Rounds 1..maxSelfDeadlockDepth: propagate new keys along reverse edges.
 	// Round r produces chains with r internal hops (so caller -> fn has r+1 hops).
 	// To enforce maxSelfDeadlockDepth total hops from caller to leaf, run maxSelfDeadlockDepth-1 rounds.
 	for range maxSelfDeadlockDepth - 1 {
-		nextUAs := make(map[*ssa.Function][]uncondAcq)
+		nextOps := make(map[*ssa.Function][]uncondOp)
 		var nextFns []*ssa.Function
 		for _, calleeFn := range frontierFns {
+			newOps := frontierOps[calleeFn]
 			for _, cs := range callersOf(calleeFn) {
 				fi := ds.r.sched.infos[cs.Caller]
-				for _, ua := range frontierUAs[calleeFn] {
-					if ds.hasReassignedArg(cs.Instr.Common(), calleeFn, ua.key) {
+				for _, op := range newOps {
+					if ds.hasReassignedArg(cs.Instr.Common(), calleeFn, op.key) {
 						continue
 					}
-					callerKey, ok := lockset.KeyInCaller(ua.key, cs.Instr.Common(), calleeFn, fi.Fn)
-					if !ok {
+					callerKey, ok := lockset.KeyInCaller(op.key, cs.Instr.Common(), calleeFn, fi.Fn)
+					if !ok || (keep != nil && !keep(cs, callerKey)) {
 						continue
 					}
-					if !cs.Held.KeepsHeld(callerKey) || ds.isHandoffLock(fi.Fn, callerKey) {
-						continue
-					}
-					m := byFn[fi.Fn]
-					if m != nil {
-						if _, exists := m[callerKey]; exists {
-							continue
-						}
-					} else {
-						m = make(map[engine.LockKey]uncondAcq)
-						byFn[fi.Fn] = m
-					}
-					nextUA := uncondAcq{
+					add(uncondOp{
+						fn:      fi.Fn,
 						key:     callerKey,
-						acq:     ua.acq,
+						acq:     op.acq,
+						pos:     op.pos,
 						callPos: cs.Instr.Pos(),
 						nextFn:  calleeFn,
-						nextKey: ua.key,
-					}
-					m[callerKey] = nextUA
-					order[fi.Fn] = append(order[fi.Fn], nextUA)
-					if len(nextUAs[fi.Fn]) == 0 {
-						nextFns = append(nextFns, fi.Fn)
-					}
-					nextUAs[fi.Fn] = append(nextUAs[fi.Fn], nextUA)
+						nextKey: op.key,
+					}, &nextFns, nextOps)
 				}
 			}
 		}
@@ -268,7 +276,7 @@ func (ds *deadlockState) buildUncondAcquires() map[*ssa.Function][]uncondAcq {
 			break
 		}
 		frontierFns = nextFns
-		frontierUAs = nextUAs
+		frontierOps = nextOps
 	}
 	return order
 }
@@ -297,18 +305,15 @@ func (ds *deadlockState) certainCallers(accept func(caller *lockset.FuncInfo, ca
 	}
 }
 
-func reconstructHops(uncond map[*ssa.Function][]uncondAcq, start uncondAcq) []callHop {
-	if start.nextFn == nil {
-		return nil
-	}
+func reconstructHops(uncond map[*ssa.Function][]uncondOp, start uncondOp) []callHop {
 	var hops []callHop
 	cur := start
 	for cur.nextFn != nil && len(hops) < maxSelfDeadlockDepth {
 		hops = append(hops, callHop{pos: cur.callPos, name: cur.nextFn.Name()})
 		var found bool
-		for _, ua := range uncond[cur.nextFn] {
-			if ua.key == cur.nextKey {
-				cur = ua
+		for _, op := range uncond[cur.nextFn] {
+			if op.key == cur.nextKey {
+				cur = op
 				found = true
 				break
 			}

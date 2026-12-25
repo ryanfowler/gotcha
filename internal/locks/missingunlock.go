@@ -157,18 +157,10 @@ func mutexAddrEscapes(v ssa.Value) bool {
 				continue
 			}
 			return true
-		case *ssa.Call:
-			if !r.Call.IsInvoke() && lockset.IsLockOp(&r.Call) && len(r.Call.Args) > 0 && r.Call.Args[0] == v {
-				continue
-			}
-			return true
-		case *ssa.Defer:
-			if !r.Call.IsInvoke() && lockset.IsLockOp(&r.Call) && len(r.Call.Args) > 0 && r.Call.Args[0] == v {
-				continue
-			}
-			return true
 		default:
-			return true
+			if !isDirectLockOpRecv(ref, v) {
+				return true
+			}
 		}
 	}
 	return false
@@ -177,52 +169,32 @@ func mutexAddrEscapes(v ssa.Value) bool {
 // isOnlyDeferredClosure reports whether closure fn is only used as the callee
 // of one or more defer statements in its parent function.
 func isOnlyDeferredClosure(fn *ssa.Function) bool {
-	parent := fn.Parent()
-	if parent == nil {
+	if fn.Parent() == nil {
 		return false
 	}
 	foundDefer := false
-	checkRefs := func(v ssa.Value) bool {
-		if v.Referrers() == nil {
-			return false
-		}
+	var checkRefs func(v ssa.Value) bool
+	checkRefs = func(v ssa.Value) bool {
 		for _, ref := range *v.Referrers() {
 			switch r := ref.(type) {
 			case *ssa.DebugRef:
 				continue
-			case *ssa.Defer:
-				if r.Call.Value == v {
-					foundDefer = true
-					continue
+			case *ssa.MakeClosure:
+				if r.Fn != v || !checkRefs(r) {
+					return false
 				}
-				return false
+			case *ssa.Defer:
+				if r.Call.Value != v {
+					return false
+				}
+				foundDefer = true
 			default:
 				return false
 			}
 		}
 		return true
 	}
-	if fn.Referrers() != nil {
-		for _, ref := range *fn.Referrers() {
-			switch r := ref.(type) {
-			case *ssa.DebugRef:
-				continue
-			case *ssa.MakeClosure:
-				if !checkRefs(r) {
-					return false
-				}
-			case *ssa.Defer:
-				if r.Call.Value == fn {
-					foundDefer = true
-					continue
-				}
-				return false
-			default:
-				return false
-			}
-		}
-	}
-	return foundDefer
+	return checkRefs(fn) && foundDefer
 }
 
 func isLocalAllocPairedUnlock(fn *ssa.Function, fa *ssa.FieldAddr, unlockInstr ssa.Instruction) bool {
@@ -603,25 +575,17 @@ func (ds *deadlockState) localFuncMayTouchLock(fi *lockset.FuncInfo, visited map
 }
 
 func funcHasLockOp(fn *ssa.Function) bool {
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			if ci, ok := instr.(ssa.CallInstruction); ok && lockset.IsLockOp(ci.Common()) {
-				return true
-			}
-		}
-	}
-	return false
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		ci, ok := instr.(ssa.CallInstruction)
+		return ok && lockset.IsLockOp(ci.Common())
+	})
 }
 
 func funcHasInvokeLockOp(fn *ssa.Function) bool {
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			if ci, ok := instr.(ssa.CallInstruction); ok && ci.Common().IsInvoke() && lockset.IsLockOp(ci.Common()) {
-				return true
-			}
-		}
-	}
-	return false
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		ci, ok := instr.(ssa.CallInstruction)
+		return ok && ci.Common().IsInvoke() && lockset.IsLockOp(ci.Common())
+	})
 }
 
 func hasFuncArg(common *ssa.CallCommon) bool {

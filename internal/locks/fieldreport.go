@@ -5,7 +5,6 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -162,7 +161,7 @@ func (r *runner) ofOtherObject(a *access, g guardID) bool {
 	if g.global || strings.HasPrefix(g.name, "^") || a.touch.Addr == nil {
 		return false
 	}
-	t := deref(a.touch.Addr.X.Type())
+	t := engine.Deref(a.touch.Addr.X.Type())
 	path := splitPath(g.name)
 	for depth, name := range path {
 		st, ok := t.Underlying().(*types.Struct)
@@ -179,7 +178,7 @@ func (r *runner) ofOtherObject(a *access, g guardID) bool {
 		if depth == len(path)-1 {
 			return r.borrowsMutex(st.Field(i))
 		}
-		t = deref(st.Field(i).Type())
+		t = engine.Deref(st.Field(i).Type())
 		if st.Field(i).Embedded() {
 			continue // a part of the struct
 		}
@@ -346,84 +345,34 @@ func (r *runner) calleeReleaseBefore(a *access, g guardID) (token.Pos, string) {
 // that unconditionally acquires and releases lock field lockField on its
 // receiver on every normal return path, without returning with it held.
 func (r *runner) calleeAcquiresAndReleases(callee *ssa.Function, lockField string) bool {
-	if callee != nil {
-		if orig := callee.Origin(); orig != nil {
-			callee = orig
-		}
-	}
-	if callee == nil || callee.Signature.Recv() == nil || len(callee.Blocks) == 0 ||
+	if callee == nil || callee.Signature.Recv() == nil || !canReturn(callee) ||
 		callee.Pkg == nil || callee.Pkg.Pkg != r.pass.Pkg {
 		return false
 	}
 	calleeFI := r.sched.infos[callee]
-	if calleeFI == nil {
-		return false
-	}
-	// Reject if callee can return with any locally acquired lock still held.
-	if len(calleeFI.Returns) > 0 {
-		return false
-	}
-	var rets []*ssa.Return
-	for _, b := range callee.Blocks {
-		if b == callee.Recover || (b != callee.Blocks[0] && len(b.Preds) == 0) {
-			continue
-		}
-		for _, instr := range b.Instrs {
-			if ret, ok := instr.(*ssa.Return); ok {
-				rets = append(rets, ret)
-			}
-		}
-	}
-	if len(rets) == 0 {
+	if calleeFI == nil || len(calleeFI.Returns) > 0 {
 		return false
 	}
 	var acqs []*lockset.LockAcquire
 	for _, acq := range calleeFI.Acquires {
-		if !acq.Key.IsGlobal() && acq.Key.ParamIdx == 0 && acq.Key.FieldPath == lockField && acq.Instr != nil {
+		if !acq.Key.IsGlobal() && acq.Key.ParamIdx == 0 && acq.Key.FieldPath == lockField {
 			acqs = append(acqs, acq)
 		}
 	}
 	var rels []*lockset.LockRelease
 	for _, rel := range calleeFI.Releases {
-		if !rel.Key.IsGlobal() && rel.Key.ParamIdx == 0 && rel.Key.FieldPath == lockField && rel.Instr != nil && !rel.MaybeDefer {
+		if !rel.Key.IsGlobal() && rel.Key.ParamIdx == 0 && rel.Key.FieldPath == lockField && !rel.MaybeDefer {
 			rels = append(rels, rel)
 		}
 	}
-	if len(acqs) == 0 || len(rels) == 0 {
-		return false
-	}
-	dominatesAllRets := func(instr ssa.Instruction) bool {
-		for _, ret := range rets {
-			if !engine.Dominates(instr, ret) {
-				return false
-			}
-		}
-		return true
-	}
-	for _, acq := range acqs {
-		if !dominatesAllRets(acq.Instr) {
-			continue
-		}
-		for _, rel := range rels {
-			if !engine.Dominates(acq.Instr, rel.Instr) || !dominatesAllRets(rel.Instr) {
-				continue
-			}
-			if !rel.IsDefer {
-				reacquired := false
-				for _, acq2 := range acqs {
-					if acq2 != acq && engine.MayPrecede(rel.Instr, acq2.Instr, nil) {
-						reacquired = true
-						break
-					}
-				}
-				if reacquired {
-					continue
-				}
-			}
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(acqs, func(acq *lockset.LockAcquire) bool {
+		return dominatesReturns(callee, acq.Instr) && slices.ContainsFunc(rels, func(rel *lockset.LockRelease) bool {
+			return engine.Dominates(acq.Instr, rel.Instr) && dominatesReturns(callee, rel.Instr) &&
+				(rel.IsDefer || !slices.ContainsFunc(acqs, func(other *lockset.LockAcquire) bool {
+					return other != acq && engine.MayPrecede(rel.Instr, other.Instr, nil)
+				}))
+		})
+	})
 }
 
 // releaseBefore returns a release of lock g that the function of a makes
@@ -884,8 +833,7 @@ func (r *runner) examples(accesses []*access, label string) (string, []report.Ev
 			continue
 		}
 		seen[name] = true
-		pos := r.pass.Fset.Position(a.touch.Pos)
-		parts = append(parts, fmt.Sprintf("%s at %s:%d", name, filepath.Base(pos.Filename), pos.Line))
+		parts = append(parts, fmt.Sprintf("%s at %s", name, r.atPos(a.touch.Pos)))
 		evidence = append(evidence, report.Evidence{Pos: a.touch.Pos, Label: name + " " + label})
 		if len(parts) == 2 {
 			break
