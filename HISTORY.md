@@ -686,7 +686,10 @@ Eighty-three more rules now also run by default:
   or its hash. Scans of 150 projects of code searches gave 76 findings in 33 projects, and all of them send the
   password. But 3 findings, in 1 project, were in the panel of a proxy server, which must show the password. The rule
   is now silent for an account that counts its traffic. It is also silent if the code possibly removes the password,
-  or does not read it.
+  or does not read it. The rule later learned that a different function can read the user, such as a method of a
+  repository, or send the reply, as in `success(c, user)`. Two scans of 228 unseen projects gave 51 findings in 27
+  projects. 1 of them was wrong, because the code sends only an empty user there, and the rule is now silent for this
+  pattern.
 - `request-sets-role`: a function for new accounts, such as `Register`, saves a record that the request fills, and the
   record has a field such as `Role` or `IsAdmin`. A client can thus make an account with the rights of an
   administrator. Two code searches gave 43 findings in 42 projects. In 1 of them, the program does not use the field.
