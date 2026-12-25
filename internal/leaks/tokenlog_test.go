@@ -65,6 +65,24 @@ func GoodFile(token *jwt.Token, key []byte) {
 	fmt.Println(text)
 }
 
+func GoodWriteFile(token *jwt.Token, key []byte) {
+	text, _ := token.SignedString(key)
+	_ = os.WriteFile("token.txt", []byte(text), 0o600)
+	fmt.Println(text)
+}
+
+func GoodStdoutWrite(token *jwt.Token, key []byte) {
+	text, _ := token.SignedString(key)
+	_, _ = os.Stdout.Write([]byte(text))
+	fmt.Println(text)
+}
+
+func BadResponseWrite(w http.ResponseWriter, token *jwt.Token, key []byte) {
+	text, _ := token.SignedString(key)
+	fmt.Println(text) // want "the message contains the signed token"
+	_, _ = w.Write([]byte(text))
+}
+
 func GoodCommand(token *jwt.Token, key []byte) {
 	text, err := token.SignedString(key)
 	if err != nil {

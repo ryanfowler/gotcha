@@ -84,6 +84,8 @@ func isGivenAway(text ssa.Value) bool {
 			return x.Op == token.ADD && isGivenAway(x)
 		case *ssa.MakeInterface:
 			return isGivenAway(x)
+		case *ssa.Convert:
+			return isGivenAway(x)
 		}
 		return !isWritten(use)
 	})
