@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
+	"golang.org/x/tools/go/types/typeutil"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -587,7 +588,16 @@ func fieldOffset32(addr ssa.Value) (offset int64, path string, outer types.Type,
 // shifted32 reports whether a struct of the package contains a value of
 // type t at an offset that is not a multiple of 8 on 32-bit platforms.
 func (c *checker) shifted32(t types.Type) bool {
-	scope := c.pass.Pkg.Scope()
+	if c.shifted == nil {
+		c.shifted = shiftedTypes(c.pass.Pkg.Scope())
+	}
+	return c.shifted.At(t) != nil
+}
+
+// shiftedTypes returns the types for which shifted32 is true. The values of
+// the map have no meaning.
+func shiftedTypes(scope *types.Scope) *typeutil.Map {
+	shifted := new(typeutil.Map)
 	for _, name := range scope.Names() {
 		obj, ok := scope.Lookup(name).(*types.TypeName)
 		if !ok {
@@ -598,18 +608,28 @@ func (c *checker) shifted32(t types.Type) bool {
 			continue
 		}
 		for i, offset := range fieldOffsets(sizes32, st) {
-			if offset%8 != 0 && types.Identical(st.Field(i).Type(), t) {
-				return true
+			if offset%8 != 0 {
+				shifted.Set(st.Field(i).Type(), true)
 			}
 		}
 	}
-	return false
+	return shifted
 }
 
 // buildsFor32 reports whether the file at pos is part of the build for a
-// 32-bit platform.
+// 32-bit platform. It reads each file at most once.
 func (c *checker) buildsFor32(pos token.Pos) bool {
-	dir, name := filepath.Split(c.pass.Fset.Position(pos).Filename)
+	file := c.pass.Fset.Position(pos).Filename
+	builds, known := c.for32[file]
+	if !known {
+		builds = fileBuildsFor32(file)
+		c.for32[file] = builds
+	}
+	return builds
+}
+
+func fileBuildsFor32(file string) bool {
+	dir, name := filepath.Split(file)
 	matches := func(arch string) bool {
 		ctx := build.Default
 		ctx.GOARCH = arch

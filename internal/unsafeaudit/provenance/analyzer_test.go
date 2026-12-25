@@ -107,7 +107,7 @@ func TestRealPackages(t *testing.T) {
 		}
 		if res, ok := act.Result.(*provenance.Result); ok {
 			for _, sp := range res.Safepoints {
-				t.Errorf("%s: unexpected finding: %s", act.Package.PkgPath, sp.Message)
+				t.Errorf("%s: unexpected safepoint in %s: %s", act.Package.Fset.Position(sp.Pos), sp.Fn, sp.HitLabel)
 			}
 		}
 	}
@@ -122,6 +122,33 @@ import "unsafe"
 func F(s string) []byte { // want F:"returns-readonly"
 	b := unsafe.Slice(unsafe.StringData(s), len(s))
 	return func() []byte { return b }()
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analyzertest.Run(t, dir, provenance.FactsOnlyAnalyzer, "p")
+}
+
+// TestFactsOnlyWithoutImports checks a package that uses reflect.Value.Pointer
+// without an import of reflect. Only the type information shows the use, so
+// FactsOnlyAnalyzer needs engine.Syntax.
+func TestFactsOnlyWithoutImports(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"dep/dep.go": `package dep
+
+import "reflect"
+
+func Value(p *int) reflect.Value { return reflect.ValueOf(p) }
+`,
+		"p/p.go": `package p // want package:"pkg-uintptr"
+
+import "dep"
+
+func Addr(p *int) uintptr { // want Addr:"returns-uintptr"
+	return dep.Value(p).Pointer()
 }
 `,
 	})

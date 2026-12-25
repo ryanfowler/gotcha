@@ -36,7 +36,7 @@ func (c *checker) checkReadOnly(fn *ssa.Function, instr ssa.Instruction) {
 			if origin, ok := c.readOnly(arg); ok {
 				c.emit(fn, report.RuleReadonlyMutation, instr.Pos(), fmt.Sprintf(
 					"byte slice that shares the memory of a string is passed to %s, which writes to it; copy the string first",
-					callName(x)),
+					provenance.CalleeName(x)),
 					report.Evidence{Pos: origin.OriginPos, Label: "byte slice made from a string"})
 				return
 			}
@@ -47,28 +47,6 @@ func (c *checker) checkReadOnly(fn *ssa.Function, instr ssa.Instruction) {
 func (c *checker) readOnly(v ssa.Value) (provenance.Provenance, bool) {
 	p := c.prov.Of(v)
 	return p, p.Kind == provenance.ProvReadOnlyBytes
-}
-
-// callName returns a short name for the target of a call.
-func callName(call ssa.CallInstruction) string {
-	common := call.Common()
-	switch {
-	case common.IsInvoke():
-		return common.Method.Name()
-	case common.StaticCallee() != nil:
-		callee := common.StaticCallee()
-		if obj, ok := callee.Object().(*types.Func); ok {
-			if obj.Pkg() != nil && obj.Signature().Recv() == nil {
-				return obj.Pkg().Name() + "." + obj.Name()
-			}
-			return obj.Name()
-		}
-		return callee.Name()
-	}
-	if b, ok := common.Value.(*ssa.Builtin); ok {
-		return b.Name()
-	}
-	return "a function value"
 }
 
 // checkLegacyHeader implements legacy-header: a slice or a string made from

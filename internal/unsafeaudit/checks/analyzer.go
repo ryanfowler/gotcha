@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
+	"golang.org/x/tools/go/types/typeutil"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -45,6 +46,7 @@ var Analyzer = NewAnalyzer(Config{})
 // NewAnalyzer returns an unsafe analyzer with the given configuration.
 func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	cfg.Rules = maps.Clone(cfg.Rules)
+	// report.Emit reads the syntax to find the function and the exposure of a finding.
 	reqs := []*analysis.Analyzer{engine.Syntax, engine.Analyzer}
 	if cfg.NeedsProvenance() {
 		reqs = append(reqs, provenance.Analyzer)
@@ -77,6 +79,10 @@ type checker struct {
 
 	// misaligned holds the calls that atomic-align-32 found, by struct.
 	misaligned map[string][]atomicUse
+	// shifted has the types for which shifted32 is true. It is nil before the first use.
+	shifted *typeutil.Map
+	// for32 holds the results of buildsFor32, by file name.
+	for32 map[string]bool
 }
 
 type reportKey struct {
@@ -92,23 +98,13 @@ func run(pass *analysis.Pass, cfg Config) (any, error) {
 		reported: make(map[reportKey]bool),
 
 		misaligned: make(map[string][]atomicUse),
+		for32:      make(map[string]bool),
 	}
 	if cfg.NeedsProvenance() {
 		c.prov = pass.ResultOf[provenance.Analyzer].(*provenance.Result)
 	}
 	if cfg.enabled(report.RuleUintptrSafepoint) {
-		for _, sp := range c.prov.Safepoints {
-			if !sp.Pos.IsValid() {
-				continue
-			}
-			if !c.cfg.IncludeTests && strings.HasSuffix(c.pass.Fset.Position(sp.Pos).Filename, "_test.go") {
-				continue
-			}
-			symbol := engine.Frame(sp.Fn).RelString(c.pass.Pkg)
-			f := report.Emit(c.pass, report.RuleUintptrSafepoint, sp.Pos, symbol, sp.Message, sp.Evidence)
-			f.Title = sp.Title
-			c.findings = append(c.findings, f)
-		}
+		c.reportSafepoints()
 	}
 	doAlign := cfg.enabled(report.RuleUnsafeAlign)
 	doAtomicAlign := cfg.enabled(report.RuleAtomicAlign32)
@@ -147,9 +143,14 @@ func run(pass *analysis.Pass, cfg Config) (any, error) {
 	return &Result{Findings: c.findings}, nil
 }
 
-// emit reports one finding. A message is reported once for each source
-// line.
+// emit reports one finding without a title; see emitTitled.
 func (c *checker) emit(fn *ssa.Function, rule string, pos token.Pos, msg string, evidence ...report.Evidence) {
+	c.emitTitled(fn, rule, pos, "", msg, evidence...)
+}
+
+// emitTitled reports one finding. The title is a short form of the message;
+// see report.Finding. A message is reported once for each source line.
+func (c *checker) emitTitled(fn *ssa.Function, rule string, pos token.Pos, title, msg string, evidence ...report.Evidence) {
 	if !pos.IsValid() {
 		return
 	}
@@ -163,5 +164,7 @@ func (c *checker) emit(fn *ssa.Function, rule string, pos token.Pos, msg string,
 	}
 	c.reported[key] = true
 	symbol := engine.Frame(fn).RelString(c.pass.Pkg)
-	c.findings = append(c.findings, report.Emit(c.pass, rule, pos, symbol, msg, evidence))
+	f := report.Emit(c.pass, rule, pos, symbol, msg, evidence)
+	f.Title = title
+	c.findings = append(c.findings, f)
 }

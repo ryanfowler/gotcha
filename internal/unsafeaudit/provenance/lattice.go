@@ -64,43 +64,45 @@ type Provenance struct {
 	// SafepointHit is the position of a GC safepoint that a
 	// ProvDerivedUintptr value crossed, or NoPos.
 	SafepointHit token.Pos
-	// Chain lists the positions that explain the value, in order.
-	Chain []token.Pos
 }
 
-// Join returns the provenance of a value that is a or b, as at a phi
-// node.
+// joinValues returns the provenance of a value that is a or b, as at a
+// phi node. A nil value is "no information yet" and is the identity of the
+// join.
 //
-//   - Two values of the same kind keep the kind. A derived uintptr that
-//     crossed a safepoint wins over one that did not.
+//   - Two values of the same kind keep the kind.
 //   - Read-only bytes joined with a clean value, such as a nil slice,
-//     stay read-only, and a derived uintptr joined with a clean value
-//     stays derived: one bad path is enough.
+//     stay read-only: one bad path is enough.
 //   - Any other pair of kinds gives ProvUnknown. Read-only bytes joined
 //     with a slice that the code allocated are therefore unknown: code
 //     that copies a string before the first write is valid.
-func Join(a, b Provenance) Provenance {
+//
+// The kind ProvDerivedUintptr does not occur here: joinStates merges the
+// derived uintptr values.
+func joinValues(a, b *value) *value {
 	switch {
-	case a.Kind == b.Kind:
-		out := a
-		if a.Kind == ProvDerivedUintptr && b.SafepointHit.IsValid() && (!a.SafepointHit.IsValid() || b.SafepointHit < a.SafepointHit) {
-			out.SafepointHit = b.SafepointHit
-		}
-		if b.OriginPos.IsValid() && (!a.OriginPos.IsValid() || b.OriginPos < a.OriginPos) {
-			out.OriginPos = b.OriginPos
-		}
-		if a.OriginType == nil || b.OriginType == nil || !types.Identical(a.OriginType, b.OriginType) {
-			out.OriginType = nil
-		}
-		return out
-	case a.Kind == ProvReadOnlyBytes && b.Kind == ProvClean:
-		return a
-	case b.Kind == ProvReadOnlyBytes && a.Kind == ProvClean:
+	case a == nil:
 		return b
-	case a.Kind == ProvClean && b.Kind == ProvDerivedUintptr:
-		return b
-	case b.Kind == ProvClean && a.Kind == ProvDerivedUintptr:
+	case b == nil || a.equal(b):
 		return a
+	case a.kind == ProvReadOnlyBytes && b.kind == ProvClean:
+		return a
+	case b.kind == ProvReadOnlyBytes && a.kind == ProvClean:
+		return b
 	}
-	return Provenance{Kind: ProvUnknown}
+	out := &value{
+		kind:       ProvUnknown,
+		stringData: a.stringData && b.stringData,
+		static:     a.static && b.static,
+	}
+	if a.kind == b.kind {
+		out.kind, out.pos = a.kind, a.pos
+		if b.pos.IsValid() && (!a.pos.IsValid() || b.pos < a.pos) {
+			out.pos = b.pos
+		}
+		if a.origin != nil && b.origin != nil && types.Identical(a.origin, b.origin) {
+			out.origin = a.origin
+		}
+	}
+	return out
 }
