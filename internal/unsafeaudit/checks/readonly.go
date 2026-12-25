@@ -143,13 +143,21 @@ func (c *checker) headerOfGoMemorySeen(header *ssa.Alloc, seen map[*ssa.Alloc]bo
 	return false
 }
 
-// keepsAlive reports whether fn calls runtime.KeepAlive. The check does not
-// find out what the call keeps alive.
+// keepsAlive reports whether fn calls runtime.KeepAlive (directly or via defer).
+// The check does not find out what the call keeps alive.
 func keepsAlive(fn *ssa.Function) bool {
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
-			call, ok := instr.(*ssa.Call)
-			if !ok || call.Common().StaticCallee() == nil {
+			var call ssa.CallInstruction
+			switch x := instr.(type) {
+			case *ssa.Call:
+				call = x
+			case *ssa.Defer:
+				call = x
+			default:
+				continue
+			}
+			if call.Common().StaticCallee() == nil {
 				continue
 			}
 			obj, ok := call.Common().StaticCallee().Object().(*types.Func)

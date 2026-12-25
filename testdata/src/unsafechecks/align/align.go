@@ -632,8 +632,8 @@ func UnsafeSliceOverflow() []*int {
 
 func UnsafeSliceMisalignedAfterAdd() []*int {
 	var buf [32]byte
-	p := (**int)(unsafe.Add(unsafe.Pointer(&buf[0]), 1))
-	return unsafe.Slice(p, 1) // want `unsafe\.Slice of \*\*int \(alignment 8\) from address with alignment 1`
+	p := (**int)(unsafe.Add(unsafe.Pointer(&buf[0]), 1)) // want `cast from \*byte \(alignment 1\) to \*\*int \(alignment 8\): the address may not be aligned for the new type`
+	return unsafe.Slice(p, 1)
 }
 
 func UnsafeAddNegativeOffsetSafe() []byte {
