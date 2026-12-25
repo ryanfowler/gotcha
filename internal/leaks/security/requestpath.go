@@ -1,6 +1,7 @@
 package security
 
 import (
+	"fmt"
 	"go/token"
 	"slices"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -59,33 +61,62 @@ var pathFlow = requestFlow{
 // because a file manager can open each file on purpose.
 func CheckRequestPaths(c *inspect.Checker) {
 	reported := make(map[ssa.Value]bool) // the code often uses one path many times
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		if !opensRequestPath.Has(name) {
+	eachPlaced(c, &pathSink, func(fn *ssa.Function, call *ssa.Call, text placedText) {
+		if reported[text.source] {
 			return
+		}
+		reported[text.source] = true
+		why, label := "the path contains "+requestTextName(text.source), "the code uses the path here"
+		if text.inside {
+			callee := inspect.CalleeOf(&call.Call).Name()
+			why = fmt.Sprintf("%s puts %s into the path at %s", callee, requestTextName(text.source), text.at)
+			label = callee + " puts the text into a path"
+		}
+		c.Emit(fn, report.RuleRequestInPath, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+			"a client can leave the folder of this path",
+			why+", so a client can use ../ to leave the folder; use os.Root, or examine the text with filepath.IsLocal",
+			[]report.Evidence{
+				{Pos: text.source.Pos(), Label: "the text of the request comes from here"},
+				{Pos: call.Pos(), Label: label, Kind: report.StepConflict},
+			})
+	})
+}
+
+var pathSink = textSink{
+	place:    facts.InPath,
+	flow:     pathFlow,
+	packages: []string{"os", "io/ioutil", "net/http", "github.com/gin-gonic/gin", "github.com/gofiber/fiber"},
+	inCall: func(_ *textUses, flow requestFlow, call *ssa.Call, name string) []ssa.Value {
+		if !opensRequestPath.Has(name) {
+			return nil
 		}
 		for _, arg := range call.Call.Args {
 			if !inspect.IsString(arg.Type()) {
 				continue
 			}
-			source := textInFolder(arg, 0)
-			if source == nil || reported[source] || pathFlow.examines(source) {
-				return
+			if source := flow.textInFolder(arg, 0); source != nil {
+				return []ssa.Value{source}
 			}
-			reported[source] = true
-			c.Emit(fn, report.RuleRequestInPath, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
-				"a client can leave the folder of this path",
-				"the path contains "+requestTextName(source)+", so a client can use ../ to leave the folder; use os.Root, or examine the text with filepath.IsLocal",
-				[]report.Evidence{
-					{Pos: source.Pos(), Label: "the text of the request comes from here"},
-					{Pos: call.Pos(), Label: "the code uses the path here", Kind: report.StepConflict},
-				})
-			return
+			return nil
 		}
-	})
+		return nil
+	},
+	inArgument: func(flow requestFlow, call *ssa.Call, param int) []ssa.Value {
+		path := argumentOf(call, param)
+		for i := range inspect.CalleeOf(&call.Call).Signature().Params().Len() {
+			if i != param && flow.dependsOnRequest(argumentOf(call, i), 0) {
+				return nil // the client possibly selects the folder
+			}
+		}
+		if source := flow.textAtStart(path, 0); source != nil && !cleansStart(path) {
+			return []ssa.Value{source}
+		}
+		return nil
+	},
 }
 
 // textInFolder returns the value that is a text of a request, if the path v has a folder and then this text.
-func textInFolder(v ssa.Value, depth int) ssa.Value {
+func (f requestFlow) textInFolder(v ssa.Value, depth int) ssa.Value {
 	if depth == inspect.MaxTextSteps {
 		return nil
 	}
@@ -94,27 +125,27 @@ func textInFolder(v ssa.Value, depth int) ssa.Value {
 		if x.Op != token.ADD {
 			return nil
 		}
-		if source := textInFolder(x.X, depth+1); source != nil {
+		if source := f.textInFolder(x.X, depth+1); source != nil {
 			return source
 		}
-		if endsFolder(x.X) && !dependsOnRequest(x.X, depth+1) {
-			return textAtStart(x.Y, depth+1)
+		if endsFolder(x.X) && !f.dependsOnRequest(x.X, depth+1) {
+			return f.textAtStart(x.Y, depth+1)
 		}
 	case *ssa.Call:
 		args := inspect.ArgsOf(&x.Call)
 		switch name := inspect.CalleeName(x); {
 		case joinsPath.Has(name) && len(args) > 0:
-			if source := textInFolder(args[0], depth+1); source != nil {
+			if source := f.textInFolder(args[0], depth+1); source != nil {
 				return source
 			}
 			for len(args) > 1 && isRoot(args[0]) {
 				args = args[1:] // filepath.Join("/", name) removes each ../ at the start of the name
 			}
-			if dependsOnRequest(args[0], depth+1) {
+			if f.dependsOnRequest(args[0], depth+1) {
 				return nil // the client selects the folder
 			}
 			for _, arg := range args[1:] {
-				if source := pathFlow.source(arg, depth+1); source != nil && !cleansStart(arg) {
+				if source := f.source(arg, depth+1); source != nil && !cleansStart(arg) {
 					return source
 				}
 			}
@@ -124,15 +155,15 @@ func textInFolder(v ssa.Value, depth int) ssa.Value {
 				return nil // a different order of the arguments, or a path without a folder
 			}
 			verbs := inspect.FormatVerbs(format)
-			if len(args) > 1 && len(verbs) > 0 && (verbs[0].Start == 0 || verbs[0].Start == 1 && format[0] == '/') && dependsOnRequest(args[1], depth+1) {
-				return textInFolder(args[1], depth+1)
+			if len(args) > 1 && len(verbs) > 0 && (verbs[0].Start == 0 || verbs[0].Start == 1 && format[0] == '/') && f.dependsOnRequest(args[1], depth+1) {
+				return f.textInFolder(args[1], depth+1)
 			}
 			for i, verb := range verbs {
 				if i+1 >= len(args) {
 					break
 				}
 				if verb.Start > 1 && format[verb.Start-1] == '/' {
-					if source := textAtStart(args[i+1], depth+1); source != nil {
+					if source := f.textAtStart(args[i+1], depth+1); source != nil {
 						return source
 					}
 				}
@@ -143,21 +174,21 @@ func textInFolder(v ssa.Value, depth int) ssa.Value {
 }
 
 // dependsOnRequest reports whether a text of a request can have an effect on v, as in filepath.Dir(r.FormValue("path")).
-func dependsOnRequest(v ssa.Value, depth int) bool {
+func (f requestFlow) dependsOnRequest(v ssa.Value, depth int) bool {
 	if depth == inspect.MaxTextSteps {
 		return false
 	}
-	switch x := engine.Origin(v).(type) {
-	case *ssa.UnOp:
-		_, ok := requestFieldOf(x)
-		return ok
+	v = engine.Origin(v)
+	if f.given(v) != nil {
+		return true
+	}
+	switch x := v.(type) {
 	case *ssa.BinOp:
-		return dependsOnRequest(x.X, depth+1) || dependsOnRequest(x.Y, depth+1)
+		return f.dependsOnRequest(x.X, depth+1) || f.dependsOnRequest(x.Y, depth+1)
 	case *ssa.Extract:
-		return dependsOnRequest(x.Tuple, depth+1)
+		return f.dependsOnRequest(x.Tuple, depth+1)
 	case *ssa.Call:
-		return pathFlow.gives.Has(inspect.CalleeName(x)) ||
-			slices.ContainsFunc(inspect.ArgsOf(&x.Call), func(arg ssa.Value) bool { return dependsOnRequest(arg, depth+1) })
+		return slices.ContainsFunc(inspect.ArgsOf(&x.Call), func(arg ssa.Value) bool { return f.dependsOnRequest(arg, depth+1) })
 	}
 	return false
 }
@@ -197,12 +228,12 @@ func endsFolder(v ssa.Value) bool {
 }
 
 // textAtStart returns the value that is the text of a request, if v starts with this text.
-func textAtStart(v ssa.Value, depth int) ssa.Value {
+func (f requestFlow) textAtStart(v ssa.Value, depth int) ssa.Value {
 	if sum, ok := engine.Origin(v).(*ssa.BinOp); ok && depth < inspect.MaxTextSteps {
-		return textAtStart(sum.X, depth+1)
+		return f.textAtStart(sum.X, depth+1)
 	}
 	if call, ok := engine.Origin(v).(*ssa.Call); ok && inspect.CalleeName(call) == "fmt.Sprintf" {
 		return nil // the text can be at a different position
 	}
-	return pathFlow.source(v, depth)
+	return f.source(v, depth)
 }

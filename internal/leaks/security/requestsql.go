@@ -6,6 +6,7 @@ import (
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -37,6 +38,29 @@ var sqlFlow = requestFlow{
 	uses: func(call *ssa.Call, name string) bool { return sqlOf(call, name) != nil },
 }
 
+var sqlSink = textSink{
+	place:    facts.InSQL,
+	flow:     sqlFlow,
+	packages: []string{"database/sql", "github.com/jmoiron/sqlx", "github.com/jackc/pgx", "gorm.io/gorm", "github.com/jinzhu/gorm"},
+	inCall: func(_ *textUses, flow requestFlow, call *ssa.Call, name string) []ssa.Value {
+		if statement := sqlOf(call, name); statement != nil {
+			return sourcesOf(flow, statement)
+		}
+		return nil
+	},
+	inArgument: func(flow requestFlow, call *ssa.Call, param int) []ssa.Value {
+		return sourcesOf(flow, argumentOf(call, param))
+	},
+}
+
+// sourcesOf returns the text of a request in v, or nothing.
+func sourcesOf(flow requestFlow, v ssa.Value) []ssa.Value {
+	if source := flow.source(v, 0); source != nil {
+		return []ssa.Value{source}
+	}
+	return nil
+}
+
 // CheckRequestSQL reports the SQL statements that contain a text of a request:
 //
 //	db.First(&user, c.Param("id"))                                    // gorm uses a text as SQL
@@ -45,37 +69,23 @@ var sqlFlow = requestFlow{
 //
 // The rule is silent if the code possibly examines the text.
 func CheckRequestSQL(c *inspect.Checker) {
-	parameters := c.Pass.ResultOf[SQLAnalyzer].(*sqlParameters)
-	flow := parameters.flow()
-	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
-		for _, statement := range parameters.statements(call) {
-			source := flow.source(statement.text, 0)
-			if source != nil && !flow.examines(source) {
-				reportRequestSQL(c, fn, call, name, statement, source)
-				return
-			}
+	eachPlaced(c, &sqlSink, func(fn *ssa.Function, call *ssa.Call, text placedText) {
+		callee, source := inspect.CalleeOf(&call.Call), text.source
+		label := "the text becomes a part of the statement here"
+		why := "the statement contains " + requestTextName(source)
+		if text.inside {
+			why = fmt.Sprintf("%s puts %s into the statement at %s", callee.Name(), requestTextName(source), text.at)
+			label = callee.Name() + " puts the text into a statement"
+		} else if addsCondition.HasFunc(callee) && !joinsText(engine.Origin(sqlOf(call, callee.FullName()))) {
+			why = fmt.Sprintf("%s uses %s as SQL if it is not a number", callee.Name(), requestTextName(source))
 		}
+		c.Emit(fn, report.RuleRequestInSQL, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+			"a client can change this SQL statement", why+", so a client can change the statement; give the text as a parameter, as in \"id = ?\", id",
+			[]report.Evidence{
+				{Pos: source.Pos(), Label: "the text of the request comes from here"},
+				{Pos: call.Pos(), Label: label, Kind: report.StepConflict},
+			})
 	})
-}
-
-// reportRequestSQL reports the call that uses statement, which contains source, a text of a request.
-func reportRequestSQL(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, name string, statement sqlStatement, source ssa.Value) {
-	label := "the text becomes a part of the statement here"
-	why := "the statement contains " + requestTextName(source)
-	if addsCondition.Has(name) && !joinsText(engine.Origin(statement.text)) {
-		why = fmt.Sprintf("%s uses %s as SQL if it is not a number", inspect.CalleeOf(&call.Call).Name(), requestTextName(source))
-	}
-	if sqlOf(call, name) == nil {
-		callee := inspect.CalleeOf(&call.Call).Name()
-		why = fmt.Sprintf("%s puts %s into the statement at %s", callee, requestTextName(source), statement.at)
-		label = callee + " puts the text into a statement"
-	}
-	c.Emit(fn, report.RuleRequestInSQL, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
-		"a client can change this SQL statement", why+", so a client can change the statement; give the text as a parameter, as in \"id = ?\", id",
-		[]report.Evidence{
-			{Pos: source.Pos(), Label: "the text of the request comes from here"},
-			{Pos: call.Pos(), Label: label, Kind: report.StepConflict},
-		})
 }
 
 // joinsText reports whether v is a text that the code makes from more than one part.
@@ -94,7 +104,7 @@ func sqlOf(call *ssa.Call, name string) ssa.Value {
 	case addsCondition.Has(name) && len(args) > 2:
 		return args[2]
 	case getsSQL.Has(name):
-		params := call.Call.Signature().Params()
+		params := inspect.CalleeOf(&call.Call).Signature().Params()
 		first := len(call.Call.Args) - params.Len() // 1 if the receiver is an argument
 		for i := range params.Len() {
 			if name := params.At(i).Name(); (name == "query" || name == "sql") && inspect.IsString(params.At(i).Type()) {

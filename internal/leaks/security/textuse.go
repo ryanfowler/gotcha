@@ -1,0 +1,316 @@
+package security
+
+import (
+	"go/types"
+	"reflect"
+	"slices"
+	"strings"
+
+	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/facts"
+	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
+)
+
+// TextAnalyzer finds the functions that put a text parameter at a place where it can do harm, and do not examine it:
+//
+//	func (s *Store) Find(name string) { s.db.Query("SELECT * FROM users WHERE name = '" + name + "'") }
+//
+// It exports a fact for each of them, so that the rules also know the functions of other packages.
+var TextAnalyzer = &analysis.Analyzer{
+	Name:       "gotchatexts",
+	Doc:        "finds the functions that put a text parameter into an SQL statement, a path, or a command",
+	Requires:   []*analysis.Analyzer{engine.Analyzer},
+	FactTypes:  []analysis.Fact{new(facts.TextUses)},
+	ResultType: reflect.TypeFor[*textUses](),
+	Run: func(pass *analysis.Pass) (any, error) {
+		t := &textUses{pass: pass, known: make(map[*types.Func]*facts.TextUses)}
+		t.find(pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs)
+		for fn, fact := range t.known {
+			if fn.Pkg() == pass.Pkg {
+				pass.ExportObjectFact(fn, fact)
+			}
+		}
+		return t, nil
+	},
+}
+
+// A textSink describes how a text gets to a place where it can do harm.
+type textSink struct {
+	place facts.TextPlace
+	flow  requestFlow
+	// packages has the paths of the packages with the functions that inCall knows. A path can have a version at its end.
+	packages []string
+	// runsCommand is true if inCall also knows the functions that run a parameter as a full command.
+	runsCommand bool
+	// inCall returns the texts of a request that call puts at the place.
+	inCall func(t *textUses, flow requestFlow, call *ssa.Call, name string) []ssa.Value
+	// inArgument returns the texts of a request that get to the place if the callee puts its parameter there.
+	inArgument func(flow requestFlow, call *ssa.Call, param int) []ssa.Value
+}
+
+// textSinks has the sink for each place.
+var textSinks = []textSink{sqlSink, pathSink, commandSink, fullCommandSink}
+
+// textUses tells where functions put their text parameters.
+type textUses struct {
+	pass  *analysis.Pass
+	known map[*types.Func]*facts.TextUses // the functions of this package
+}
+
+// A placedText is a text of a request at a place where it can do harm.
+type placedText struct {
+	source ssa.Value
+	at     string // the file and the line of the place
+	inside bool   // the callee puts the text there
+}
+
+// placed returns the texts of a request, or of the parameter of flow, that call puts at the place of sink. The code
+// possibly examines them.
+func (t *textUses) placed(sink *textSink, flow requestFlow, call *ssa.Call) (texts []placedText) {
+	callee := inspect.CalleeOf(&call.Call)
+	if callee == nil || callee.Pkg() == nil || !takesText(callee.Signature()) && !takesAny(callee.Signature()) {
+		return nil
+	}
+	fact := t.of(callee)
+	place := placedText{at: inspect.ShortPosition(t.pass.Fset.Position(call.Pos()))}
+	if fact != nil && sink.runsCommand {
+		for _, use := range fact.Uses {
+			if use.Place == facts.AsCommand {
+				place = placedText{at: use.At, inside: true}
+			}
+		}
+	}
+	if place.inside || slices.ContainsFunc(sink.packages, func(path string) bool { return strings.HasPrefix(callee.Pkg().Path(), path) }) {
+		for _, source := range sink.inCall(t, flow, call, callee.FullName()) {
+			texts = append(texts, placedText{source, place.at, place.inside})
+		}
+	}
+	if fact == nil || sink.inArgument == nil {
+		return texts
+	}
+	for _, use := range fact.Uses {
+		if use.Place == sink.place && argumentOf(call, use.Param) != nil {
+			for _, source := range sink.inArgument(flow, call, use.Param) {
+				texts = append(texts, placedText{source, use.At, true})
+			}
+		}
+	}
+	return texts
+}
+
+// argumentOf returns the argument of call for the parameter of the callee with the given index, which does not count the
+// receiver.
+func argumentOf(call *ssa.Call, param int) ssa.Value {
+	callee := inspect.CalleeOf(&call.Call)
+	if callee == nil {
+		return nil
+	}
+	if i := len(call.Call.Args) - callee.Signature().Params().Len() + param; i >= 0 && i < len(call.Call.Args) {
+		return call.Call.Args[i]
+	}
+	return nil
+}
+
+// eachPlaced calls visit for the first text of a request that a call puts at the place of sink without a check.
+func eachPlaced(c *inspect.Checker, sink *textSink, visit func(fn *ssa.Function, call *ssa.Call, text placedText)) {
+	t := c.Pass.ResultOf[TextAnalyzer].(*textUses)
+	flow := sink.flow
+	flow.keeps = t.keeps
+	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, _ string) {
+		for _, text := range t.placed(sink, flow, call) {
+			if !flow.examines(text.source) {
+				visit(fn, call, text)
+				return
+			}
+		}
+	})
+}
+
+// find fills known for funcs. A function can call a function that comes later, so the search continues until it finds no
+// new use.
+func (t *textUses) find(funcs []*ssa.Function) {
+	methods := implementedMethods(t.pass.Pkg)
+	for found := true; found; {
+		found = false
+		for _, method := range methods {
+			if t.addInterface(method) {
+				found = true
+			}
+		}
+		for _, fn := range funcs {
+			if !takesText(fn.Signature) {
+				continue
+			}
+			for _, b := range fn.Blocks {
+				for _, instr := range b.Instrs {
+					if call, ok := instr.(*ssa.Call); ok && t.addFrom(fn, call) {
+						found = true
+					}
+				}
+			}
+		}
+	}
+}
+
+// addFrom adds the parameters of fn that call puts at the place of a sink. It reports whether it found a new use.
+func (t *textUses) addFrom(fn *ssa.Function, call *ssa.Call) (found bool) {
+	obj, ok := fn.Object().(*types.Func)
+	if !ok {
+		return false
+	}
+	obj = obj.Origin()
+	for i, param := range fn.Params {
+		i -= len(fn.Params) - fn.Signature.Params().Len() // without the receiver
+		if i < 0 || !inspect.IsString(param.Type()) {
+			continue
+		}
+		for s := range textSinks {
+			sink := &textSinks[s]
+			if _, ok := t.known[obj].Find(i, sink.place); ok {
+				continue
+			}
+			flow := sink.flow
+			flow.keeps, flow.parameter = t.keeps, param
+			if texts := t.placed(sink, flow, call); len(texts) > 0 && !flow.examines(param) {
+				t.add(obj, facts.TextUse{Param: i, Place: sink.place, At: texts[0].at})
+				found = true
+			}
+		}
+	}
+	return found
+}
+
+// An implementedMethod is a method of an interface of this package, with the methods of the types of this package that
+// implement it. These types are often not exported, so other packages cannot find them.
+type implementedMethod struct {
+	method *types.Func
+	by     []*types.Func
+}
+
+// implementedMethods returns the methods of the interfaces of pkg that have a text parameter and an implementation.
+func implementedMethods(pkg *types.Package) (methods []implementedMethod) {
+	var interfaces []*types.Interface
+	var pointers []*types.Pointer
+	for _, name := range pkg.Scope().Names() {
+		object, ok := pkg.Scope().Lookup(name).(*types.TypeName)
+		if !ok || object.IsAlias() {
+			continue
+		}
+		if named, ok := object.Type().(*types.Named); !ok || named.TypeParams().Len() > 0 {
+			continue
+		}
+		if iface, ok := object.Type().Underlying().(*types.Interface); ok {
+			interfaces = append(interfaces, iface)
+		} else {
+			pointers = append(pointers, types.NewPointer(object.Type()))
+		}
+	}
+	for _, iface := range interfaces {
+		implementations := slices.DeleteFunc(slices.Clone(pointers), func(t *types.Pointer) bool { return !types.Implements(t, iface) })
+		for method := range iface.ExplicitMethods() {
+			if !takesText(method.Signature()) {
+				continue
+			}
+			found := implementedMethod{method: method}
+			for _, pointer := range implementations {
+				object, _, _ := types.LookupFieldOrMethod(pointer, true, method.Pkg(), method.Name())
+				if implementation, ok := object.(*types.Func); ok && implementation != method {
+					found.by = append(found.by, implementation)
+				}
+			}
+			if len(found.by) > 0 {
+				methods = append(methods, found)
+			}
+		}
+	}
+	return methods
+}
+
+// addInterface adds the uses that each implementation of m has. It reports whether it found a new one.
+func (t *textUses) addInterface(m implementedMethod) (found bool) {
+	first := t.of(m.by[0])
+	if first == nil {
+		return false
+	}
+	for _, use := range first.Uses {
+		lacks := func(fn *types.Func) bool {
+			_, ok := t.of(fn).Find(use.Param, use.Place)
+			return !ok
+		}
+		if lacks(m.method) && !slices.ContainsFunc(m.by, lacks) {
+			t.add(m.method, use)
+			found = true
+		}
+	}
+	return found
+}
+
+func (t *textUses) add(fn *types.Func, use facts.TextUse) {
+	if t.known[fn] == nil {
+		t.known[fn] = new(facts.TextUses)
+	}
+	t.known[fn].Uses = append(t.known[fn].Uses, use)
+}
+
+// of returns the fact for fn, or nil.
+func (t *textUses) of(fn *types.Func) *facts.TextUses {
+	if fn == nil {
+		return nil
+	}
+	fn = fn.Origin()
+	if fact := t.known[fn]; fact != nil || fn.Pkg() == nil || fn.Pkg() == t.pass.Pkg {
+		return fact
+	}
+	if fact := new(facts.TextUses); t.pass.ImportObjectFact(fn, fact) {
+		return fact
+	}
+	return nil
+}
+
+// keeps reports whether the callee puts arg at the place of a sink. It is false if the callee also gets arg as a
+// parameter without a fact, because it can examine this parameter.
+func (t *textUses) keeps(call *ssa.Call, arg ssa.Value) bool {
+	callee := inspect.CalleeOf(&call.Call)
+	fact := t.of(callee)
+	if fact == nil {
+		return false
+	}
+	places, args := 0, 0
+	for i := range callee.Signature().Params().Len() {
+		if argumentOf(call, i) != arg {
+			continue
+		}
+		args++
+		if slices.ContainsFunc(fact.Uses, func(use facts.TextUse) bool { return use.Param == i }) {
+			places++
+		}
+	}
+	return args > 0 && places == args
+}
+
+// takesText reports whether a function has a text parameter.
+func takesText(signature *types.Signature) bool {
+	return hasParameter(signature, inspect.IsString)
+}
+
+// takesAny reports whether a function has a parameter with an interface type, or a slice of them.
+func takesAny(signature *types.Signature) bool {
+	return hasParameter(signature, func(t types.Type) bool {
+		if slice, ok := t.(*types.Slice); ok {
+			t = slice.Elem()
+		}
+		return types.IsInterface(t)
+	})
+}
+
+func hasParameter(signature *types.Signature, match func(types.Type) bool) bool {
+	for param := range signature.Params().Variables() {
+		if match(param.Type()) {
+			return true
+		}
+	}
+	return false
+}
