@@ -47,16 +47,16 @@ func (c *checker) checkAlign(fn *ssa.Function, instr ssa.Instruction) {
 		return
 	}
 	to := pointee(back.Type())
-	fwd, ok := back.X.(*ssa.Convert)
-	if !ok || to == nil || !engine.Sized(to) || pointee(fwd.X.Type()) == nil {
+	src := castSource(back.X)
+	if src == nil || to == nil || !engine.Sized(to) {
 		return
 	}
-	mem, ok := c.memoryAt(fwd.X)
+	mem, ok := c.memoryAt(back.X)
 	if !ok {
 		return
 	}
 	qual := types.RelativeTo(c.pass.Pkg)
-	from, target := types.TypeString(pointee(fwd.X.Type()), qual), types.TypeString(to, qual)
+	from, target := types.TypeString(src, qual), types.TypeString(to, qual)
 	toAlign := c.pass.TypesSizes.Alignof(to)
 	if end := c.accessEnd(back); end > 0 && end > mem.size {
 		c.emit(fn, report.RuleUnsafeAlign, back.Pos(), fmt.Sprintf(
@@ -127,15 +127,41 @@ func (c *checker) checkUnsafeSliceString(fn *ssa.Function, call *ssa.Call) {
 	}
 }
 
-// isCheckedCast reports whether ptr is a (*T)(unsafe.Pointer(q)) conversion
-// whose alignment is already checked by checkAlign.
+// castSource returns the pointee type underlying an unsafe.Pointer expression
+// made from a pointer conversion or unsafe.Add chain.
+func castSource(v ssa.Value) types.Type {
+	for range engine.MaxSteps {
+		switch x := v.(type) {
+		case *ssa.Convert:
+			if p := pointee(x.X.Type()); p != nil {
+				return p
+			}
+			if isUnsafePointer(x.X.Type()) {
+				v = x.X
+				continue
+			}
+			return nil
+		case *ssa.Call:
+			if b, ok := x.Common().Value.(*ssa.Builtin); ok && b.Name() == "Add" && len(x.Common().Args) == 2 {
+				v = x.Common().Args[0]
+				continue
+			}
+			return nil
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
+// isCheckedCast reports whether ptr is a (*T)(unsafe.Pointer(q)) or
+// (*T)(unsafe.Add(...)) conversion whose alignment is already checked by checkAlign.
 func isCheckedCast(ptr ssa.Value) bool {
 	back, ok := ptr.(*ssa.Convert)
 	if !ok || !isUnsafePointer(back.X.Type()) {
 		return false
 	}
-	fwd, ok := back.X.(*ssa.Convert)
-	return ok && pointee(fwd.X.Type()) != nil
+	return castSource(back.X) != nil
 }
 
 // accessEnd returns the number of bytes from the address ptr to the end

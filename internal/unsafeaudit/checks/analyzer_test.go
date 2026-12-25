@@ -153,3 +153,49 @@ func TestRuleFilter(t *testing.T) {
 type discard struct{ *testing.T }
 
 func (discard) Errorf(string, ...any) {}
+
+func TestDeferredKeepAliveAndUnsafeAddAlign(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import (
+	"reflect"
+	"runtime"
+	"unsafe"
+)
+
+func GoodDeferredKeepAlive(s string) []byte {
+	defer runtime.KeepAlive(s)
+	sh := (*reflect.StringHeader)(unsafe.Pointer(&s))
+	h := reflect.SliceHeader{Data: sh.Data, Len: sh.Len, Cap: sh.Len}
+	return *(*[]byte)(unsafe.Pointer(&h))
+}
+
+func BadAddOutOfBounds() uint64 {
+	var buf [8]byte
+	return *(*uint64)(unsafe.Add(unsafe.Pointer(&buf[0]), 4)) // want "the code uses 8 bytes at this address, but the object has only 4"
+}
+
+func BadAddMisalignedPtr() *int {
+	var buf [16]byte
+	return *(**int)(unsafe.Add(unsafe.Pointer(&buf[0]), 1)) // want "the address may not be aligned for the new type"
+}
+
+func GoodAddInBounds() uint32 {
+	var buf [8]byte
+	return *(*uint32)(unsafe.Add(unsafe.Pointer(&buf[0]), 4))
+}
+
+func BadAddSliceNoDoubleReport() []*int {
+	var buf [16]byte
+	p := (**int)(unsafe.Add(unsafe.Pointer(&buf[0]), 1)) // want "the address may not be aligned for the new type"
+	return unsafe.Slice(p, 1)
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analyzertest.Run(t, dir, checks.Analyzer, "p")
+}
