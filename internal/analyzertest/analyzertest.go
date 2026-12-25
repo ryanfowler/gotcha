@@ -12,10 +12,6 @@
 package analyzertest
 
 import (
-	"cmp"
-	"fmt"
-	"go/token"
-	"slices"
 	"testing"
 
 	"golang.org/x/tools/go/analysis"
@@ -27,12 +23,26 @@ type Result struct {
 	Pass        *analysis.Pass
 	Diagnostics []analysis.Diagnostic
 	Result      any
+
+	unit *unit
 }
 
 // Run applies an analyzer to the packages that the patterns name, and reports
 // each difference from the "// want" comments to t. The directory and the
 // comments have the format of analysistest.Run. The result has one element for
 // each package, and one for each of its test variants.
+//
+// Run extends that format. Options in braces can come after the regular
+// expression of a diagnostic:
+//
+//	x++ // want "x is written" {category:"data-race" related-2:"goroutine" related:"read"}
+//
+// The category option is the exact category of the diagnostic. Each related
+// option is a regular expression for the message of an element of the related
+// information. The related options must match different elements in sequence, and
+// the diagnostic can have more elements. An offset such as related-2 also gives
+// the line of the element. It counts from the line of the diagnostic, in the same
+// file.
 //
 // Run also checks that each fact survives gob encoding, and that the encoding
 // is deterministic. A package that imports a fact gets the decoded copy.
@@ -60,41 +70,7 @@ func Run(t analysistest.Testing, dir string, a *analysis.Analyzer, patterns ...s
 			continue
 		}
 		check(t, dir, u, act)
-		results = append(results, &Result{Pass: act.pass, Diagnostics: act.diagnostics, Result: act.result})
+		results = append(results, &Result{Pass: act.pass, Diagnostics: act.diagnostics, Result: act.result, unit: u})
 	}
 	return results
-}
-
-// validateFixes checks that each edit of a fix is in one file, and that the edits
-// do not overlap.
-func validateFixes(fset *token.FileSet, d analysis.Diagnostic) error {
-	for _, fix := range d.SuggestedFixes {
-		edits := slices.Clone(fix.TextEdits)
-		for i := range edits {
-			if !edits[i].End.IsValid() {
-				edits[i].End = edits[i].Pos
-			}
-			file := fset.File(edits[i].Pos)
-			if file == nil || edits[i].End < edits[i].Pos || int(edits[i].End) > file.Base()+file.Size() {
-				return fmt.Errorf("fix %q: the edit has no valid position", fix.Message)
-			}
-		}
-		// An insertion can be at the start of a replacement.
-		slices.SortStableFunc(edits, func(a, b analysis.TextEdit) int {
-			return cmp.Or(cmp.Compare(a.Pos, b.Pos), cmp.Compare(a.End, b.End))
-		})
-		for i := 1; i < len(edits); i++ {
-			if editsOverlap(edits[i-1], edits[i]) {
-				return fmt.Errorf("fix %q: two edits overlap", fix.Message)
-			}
-		}
-	}
-	return nil
-}
-
-func editsOverlap(a, b analysis.TextEdit) bool {
-	if a.Pos == a.End && b.Pos == b.End {
-		return a.Pos == b.Pos
-	}
-	return a.Pos < b.End && b.Pos < a.End
 }
