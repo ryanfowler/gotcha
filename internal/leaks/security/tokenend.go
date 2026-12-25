@@ -24,11 +24,15 @@ var (
 	// requiresEnd matches the functions with which a server can refuse a token without an end.
 	requiresEnd = inspect.NewFuncSet(map[string]string{
 		"github.com/golang-jwt/jwt/v5": "WithExpirationRequired",
-		"(github.com/golang-jwt/jwt/v*.MapClaims) (github.com/dgrijalva/jwt-go/v*.MapClaims) (github.com/form3tech-oss/jwt-go/v*.MapClaims)": "VerifyExpiresAt",
+		"(github.com/golang-jwt/jwt/v*.MapClaims) (*github.com/golang-jwt/jwt/v*.RegisteredClaims) (*github.com/golang-jwt/jwt/v*.StandardClaims) " +
+			"(github.com/dgrijalva/jwt-go/v*.MapClaims) (*github.com/dgrijalva/jwt-go/v*.StandardClaims) " +
+			"(github.com/form3tech-oss/jwt-go/v*.MapClaims) (*github.com/form3tech-oss/jwt-go/v*.StandardClaims)": "VerifyExpiresAt",
 	})
+	standardClaims = inspect.NewFuncSet(map[string]string{
+		"github.com/golang-jwt/jwt/v* github.com/dgrijalva/jwt-go/v* github.com/form3tech-oss/jwt-go/v*": "RegisteredClaims StandardClaims"})
 	// otherTokens has the parts of the names of functions whose tokens are not for the login of a person. Such a token
 	// possibly has no end on purpose.
-	otherTokens = inspect.Words("apikey apitoken invit verif confirm refresh subscri service device agent bottoken permanent static forever longlived webhook sharetoken mock example demo")
+	otherTokens = inspect.Words("apikey apitoken emailtoken invit verif confirm refresh subscri service device agent bottoken permanent static forever longlived webhook sharetoken mock example demo")
 	// programIDs has the names, without "_" and in small letters, of parameters that identify a program to a different service.
 	programIDs = inspect.Words("secretid keyid accesskey accesskeyid appid appkey clientid")
 )
@@ -57,7 +61,7 @@ func CheckTokensWithoutEnd(c *inspect.Checker) {
 	for _, f := range found {
 		c.Emit(f.fn, report.RuleTokenWithoutEnd, f.made.Pos(), engine.Frame(f.fn).RelString(c.Pass.Pkg),
 			"the token of a person has no end",
-			"the claims of this token have no \"exp\", so a person who steals the token can use it forever; set \"exp\" to a time such as time.Now().Add(time.Hour).Unix()",
+			"the claims of this token have no \"exp\", so a person who steals the token can use it forever; set \"exp\", or the field ExpiresAt, to a time such as one hour from now",
 			[]report.Evidence{
 				{Pos: f.made.Pos(), Label: "the code makes a token without an end here"},
 				{Pos: f.sign.Pos(), Label: "the code signs the token here", Kind: report.StepConflict},
@@ -81,23 +85,26 @@ func identifiesProgram(fn *ssa.Function) bool {
 	})
 }
 
-// isForPersonWithoutEnd reports whether made gets a map of claims that identifies a person and has no end. The code must
-// name each key of the map.
+// isForPersonWithoutEnd reports whether made gets claims, in a map or in a struct, that identify a person and have no end.
+// The code must name each key of the map.
 func isForPersonWithoutEnd(made *ssa.Call) bool {
 	boxed, ok := made.Call.Args[1].(*ssa.MakeInterface)
 	if !ok {
 		return false
 	}
+	if record := recordOf(boxed.X); record != nil {
+		return isRecordWithoutEnd(record, made)
+	}
 	claims, ok := engine.Origin(boxed.X).(*ssa.MakeMap)
 	if !ok || !tokenClaims.Has(inspect.TypeName(claims.Type())+".exp") {
 		return false
 	}
-	isPerson := false
+	var keys []string
 	for _, use := range *claims.Referrers() {
 		switch x := use.(type) {
 		case *ssa.DebugRef:
 		case *ssa.MakeInterface:
-			if slices.ContainsFunc(*x.Referrers(), func(use ssa.Instruction) bool { return use != made && !isPrinted(use) }) {
+			if isGivenToOther(x, made) {
 				return false
 			}
 		case *ssa.MapUpdate:
@@ -106,18 +113,169 @@ func isForPersonWithoutEnd(made *ssa.Call) bool {
 			if !ok || x.Map != claims || canRefuseBy(key) {
 				return false
 			}
-			isPerson = isPerson || identifiesPerson(key)
+			keys = append(keys, key)
 		default:
 			return false
 		}
 	}
-	return isPerson
+	return onlyIdentifyPerson(keys)
+}
+
+// recordOf returns the local variable whose value or address v is, if it is a struct with the standard claims.
+func recordOf(v ssa.Value) *ssa.Alloc {
+	if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
+		if variable, ok := load.X.(*ssa.Alloc); ok && hasStandardClaims(load.Type()) {
+			return variable
+		}
+	}
+	variable, ok := engine.Origin(v).(*ssa.Alloc)
+	if !ok || !hasStandardClaims(variable.Type().Underlying().(*types.Pointer).Elem()) {
+		return nil
+	}
+	return variable
+}
+
+// isStandardClaims reports whether t, or the type to which it points, is the struct with the claims that all tokens can have.
+func isStandardClaims(t types.Type) bool {
+	return standardClaims.Has(inspect.TypeName(t))
+}
+
+// hasStandardClaims reports whether t is the struct with the standard claims, or embeds it. A type with a different
+// method for the check of the claims does not count.
+func hasStandardClaims(t types.Type) bool {
+	if isStandardClaims(t) {
+		return true
+	}
+	record, ok := t.Underlying().(*types.Struct)
+	if !ok {
+		return false
+	}
+	for _, name := range []string{"Valid", "Validate", "GetExpirationTime"} {
+		object, _, _ := types.LookupFieldOrMethod(t, true, nil, name)
+		if method, ok := object.(*types.Func); ok && !isStandardClaims(method.Signature().Recv().Type()) {
+			return false
+		}
+	}
+	for i := range record.NumFields() {
+		if field := record.Field(i); field.Embedded() && isStandardClaims(field.Type()) {
+			return true
+		}
+	}
+	return false
+}
+
+// isRecordWithoutEnd reports whether the claims in the variable record, which made gets, identify a person and have no end.
+func isRecordWithoutEnd(record *ssa.Alloc, made *ssa.Call) bool {
+	var keys []string
+	examined := map[*ssa.Alloc]bool{}
+	// hasNoEnd examines the uses of the address of a struct. from is the instruction that led to this address.
+	var hasNoEnd func(addr ssa.Value, from ssa.Instruction) bool
+	hasNoEnd = func(addr ssa.Value, from ssa.Instruction) bool {
+		for _, use := range *addr.Referrers() {
+			switch x := use.(type) {
+			case *ssa.DebugRef:
+			case *ssa.UnOp:
+				if _, isPointer := x.Type().Underlying().(*types.Pointer); isPointer || sharesClaims(x, from, made) {
+					return false // the code can change the embedded claims
+				}
+			case *ssa.MakeInterface:
+				if isGivenToOther(x, made) {
+					return false
+				}
+			case *ssa.Store:
+				if x == from {
+					continue
+				}
+				if x.Addr != addr {
+					return false
+				}
+				if k, ok := x.Val.(*ssa.Const); ok && k.Value == nil {
+					continue
+				}
+				variable := recordOf(x.Val)
+				if variable == nil || examined[variable] {
+					return false // the code gives the claims of one variable to more than one
+				}
+				examined[variable] = true
+				if !hasNoEnd(variable, x) {
+					return false
+				}
+			case *ssa.FieldAddr:
+				field, ok := engine.FieldVar(x)
+				if !ok {
+					return false
+				}
+				if isStandardClaims(field.Type()) {
+					if !hasNoEnd(x, x) {
+						return false
+					}
+					continue
+				}
+				name := strings.ReplaceAll(strings.ToLower(field.Name()), "_", "")
+				if canRefuseBy(name) || name == "id" && isStandardClaims(addr.Type()) { // the identifier of a token, "jti"
+					return false
+				}
+				for _, use := range *x.Referrers() {
+					switch store := use.(type) {
+					case *ssa.DebugRef, *ssa.UnOp:
+					case *ssa.Store:
+						if store.Addr != x {
+							return false
+						}
+						keys = append(keys, name)
+					default:
+						return false
+					}
+				}
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	examined[record] = true
+	return hasNoEnd(record, nil) && onlyIdentifyPerson(keys)
+}
+
+// sharesClaims reports whether the copy of a struct has a pointer to the standard claims, and the copy has a use that can
+// change them. The instruction from and the call made do not change them.
+func sharesClaims(copied *ssa.UnOp, from ssa.Instruction, made *ssa.Call) bool {
+	record, ok := copied.Type().Underlying().(*types.Struct)
+	if !ok {
+		return false
+	}
+	hasPointer := false
+	for i := range record.NumFields() {
+		_, isPointer := record.Field(i).Type().Underlying().(*types.Pointer)
+		hasPointer = hasPointer || isPointer && isStandardClaims(record.Field(i).Type())
+	}
+	return hasPointer && slices.ContainsFunc(*copied.Referrers(), func(use ssa.Instruction) bool {
+		switch x := use.(type) {
+		case *ssa.DebugRef:
+			return false
+		case *ssa.MakeInterface:
+			return isGivenToOther(x, made)
+		}
+		return use != from
+	})
+}
+
+// isGivenToOther reports whether claims has a use that is not the call made, and that does not only print the claims.
+func isGivenToOther(claims *ssa.MakeInterface, made *ssa.Call) bool {
+	return slices.ContainsFunc(*claims.Referrers(), func(use ssa.Instruction) bool { return use != made && !isPrinted(use) })
 }
 
 // canRefuseBy reports whether a server can refuse a token before its end because of the claim key. The key has only small
 // letters and no "_".
 func canRefuseBy(key string) bool {
 	return slices.Contains(inspect.Words("exp sid jti version ver validuntil"), key) || containsAny(key, inspect.Words("expir session revo tokenversion"))
+}
+
+// onlyIdentifyPerson reports whether one of the claims keys identifies a person, and none identifies the token. An "id" next
+// to a "user_id" is probably the identifier of the token, with which the server can refuse it.
+func onlyIdentifyPerson(keys []string) bool {
+	hasUserID := slices.Contains(keys, "userid") || slices.Contains(keys, "uid")
+	return slices.ContainsFunc(keys, identifiesPerson) && !(hasUserID && slices.Contains(keys, "id"))
 }
 
 // identifiesPerson reports whether the claim key is a property of a person. The key is as for canRefuseBy.
@@ -163,6 +321,13 @@ func limitsTokens(fn *ssa.Function) bool {
 			claims, ok := x.X.Type().Underlying().(*types.Map)
 			key, _ := inspect.StringConst(x.Index)
 			return ok && types.IsInterface(claims.Elem()) && (key == "iat" || key == "exp")
+		case *ssa.UnOp:
+			addr, ok := x.X.(*ssa.FieldAddr)
+			if !ok || !isStandardClaims(addr.X.Type()) {
+				return false
+			}
+			field, ok := engine.FieldVar(addr)
+			return ok && (field.Name() == "IssuedAt" || field.Name() == "ExpiresAt")
 		case *ssa.BinOp:
 			return (x.Op == token.EQL || x.Op == token.NEQ) && !inspect.IsConst(x.X) && !inspect.IsConst(x.Y) && (isKeptToken(x.X) || isKeptToken(x.Y))
 		}
