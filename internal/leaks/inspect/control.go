@@ -420,7 +420,7 @@ func LogsFatal(call *ssa.Call) bool {
 	}
 	for range engine.MaxSteps {
 		callee := call.Call.StaticCallee()
-		if callee == nil || callee.Pkg == nil || !strings.HasPrefix(callee.Pkg.Pkg.Path(), "github.com/rs/zerolog") {
+		if !strings.HasPrefix(packagePath(callee), "github.com/rs/zerolog") {
 			return false
 		}
 		if callee.Name() == "Fatal" {

@@ -3,6 +3,10 @@ package leaks_test
 import (
 	"testing"
 
+	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
+	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -291,4 +295,95 @@ func BadQuitHelper() {
 	srv.Shutdown(context.Background())
 }
 `)
+}
+
+// TestZerologLogFatal checks that zerolog fatal chains are recognized when a package
+// imports only github.com/rs/zerolog/log and not github.com/rs/zerolog.
+func TestZerologLogFatal(t *testing.T) {
+	t.Parallel()
+	zerologFiles := map[string]string{
+		"github.com/rs/zerolog/zerolog.go": `package zerolog
+
+type Event struct{}
+
+func (e *Event) Err(error) *Event { return e }
+func (e *Event) Msg(string)       {}
+`,
+		"github.com/rs/zerolog/log/log.go": `package log
+
+import "github.com/rs/zerolog"
+
+func Fatal() *zerolog.Event { return &zerolog.Event{} }
+`,
+	}
+
+	t.Run("fatal-in-handler", func(t *testing.T) {
+		t.Parallel()
+		files := map[string]string{
+			"github.com/rs/zerolog/zerolog.go": zerologFiles["github.com/rs/zerolog/zerolog.go"],
+			"github.com/rs/zerolog/log/log.go": zerologFiles["github.com/rs/zerolog/log/log.go"],
+			"p/p.go": `package p
+
+import (
+	"net/http"
+	"os"
+
+	"github.com/rs/zerolog/log"
+)
+
+func H(w http.ResponseWriter, r *http.Request) {
+	f, err := os.Open("x")
+	if err != nil {
+		log.Fatal().Err(err).Msg("open") // want "the request handler H at p.go:10 leads to this call, which ends the process"
+	}
+	f.Close()
+}
+`,
+		}
+		dir, cleanup, err := analysistest.WriteFiles(files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cleanup()
+		a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleFatalInHandler: true}})
+		analyzertest.Run(t, dir, a, "p")
+	})
+
+	t.Run("shutdown-without-wait", func(t *testing.T) {
+		t.Parallel()
+		files := map[string]string{
+			"github.com/rs/zerolog/zerolog.go": zerologFiles["github.com/rs/zerolog/zerolog.go"],
+			"github.com/rs/zerolog/log/log.go": zerologFiles["github.com/rs/zerolog/log/log.go"],
+			"p/p.go": `package p
+
+import (
+	"context"
+	"net/http"
+	"os"
+
+	"github.com/rs/zerolog/log"
+)
+
+func stop() <-chan os.Signal { return nil }
+
+func BadZerolog() {
+	srv := &http.Server{}
+	go func() {
+		if err := srv.ListenAndServe(); err != nil {
+			log.Fatal().Err(err).Msg("serve") // want "ListenAndServe returns http.ErrServerClosed"
+		}
+	}()
+	<-stop()
+	srv.Shutdown(context.Background())
+}
+`,
+		}
+		dir, cleanup, err := analysistest.WriteFiles(files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cleanup()
+		a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleShutdownWait: true}})
+		analyzertest.Run(t, dir, a, "p")
+	})
 }
