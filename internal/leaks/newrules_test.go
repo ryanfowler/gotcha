@@ -1383,6 +1383,9 @@ func Bad(dir string, files fs.FS) {
 	filepath.Glob(dir + "/**/" + dir)                // want "Glob gives"
 	filepath.Glob(dir + ("/**/" + dir))              // want "Glob gives"
 	fs.Glob(files, "**/*.tmpl")                      // want "Glob gives"
+	stars, mid := "/**", dir+"/**"
+	filepath.Glob(dir + stars + stars) // want "Glob gives"
+	filepath.Glob(mid + mid)           // want "Glob gives"
 }
 
 func Good(dir string) {
