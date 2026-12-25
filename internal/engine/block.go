@@ -12,6 +12,14 @@ func IsNilConst(v ssa.Value) bool {
 	return ok && c.IsNil()
 }
 
+// lastInstr returns the last instruction of b, or nil if b is empty.
+func lastInstr(b *ssa.BasicBlock) ssa.Instruction {
+	if len(b.Instrs) == 0 {
+		return nil
+	}
+	return b.Instrs[len(b.Instrs)-1]
+}
+
 // Excluded reports whether a constant condition excludes block b, as in the code
 // for another word size:
 //
@@ -22,10 +30,7 @@ func Excluded(b *ssa.BasicBlock) bool {
 			continue
 		}
 		pred := b.Preds[0]
-		if len(pred.Instrs) == 0 {
-			continue
-		}
-		branch, ok := pred.Instrs[len(pred.Instrs)-1].(*ssa.If)
+		branch, ok := lastInstr(pred).(*ssa.If)
 		if !ok || pred.Succs[0] == pred.Succs[1] {
 			continue
 		}

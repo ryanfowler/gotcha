@@ -46,7 +46,7 @@ func Iterations(instr ssa.Instruction, skip func(body map[*ssa.BasicBlock]bool) 
 // ends the loop. It returns Unlimited if the loop does not count from one constant to another
 // with a known constant step in the direction of the limit.
 func limitOf(test *ssa.BasicBlock, instr ssa.Instruction, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]bool) int {
-	branch, ok := test.Instrs[len(test.Instrs)-1].(*ssa.If)
+	branch, ok := lastInstr(test).(*ssa.If)
 	if !ok || !body[test.Succs[0]] || body[test.Succs[1]] {
 		return Unlimited
 	}

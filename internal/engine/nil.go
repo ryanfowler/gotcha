@@ -61,7 +61,7 @@ func neverNil(v ssa.Value, at ssa.Instruction, depth int) bool {
 			return false
 		}
 		for _, b := range callee.Blocks {
-			ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+			ret, ok := lastInstr(b).(*ssa.Return)
 			if ok && (len(ret.Results) != 1 || !neverNil(ReturnedValue(ret, 0), ret, depth+1)) {
 				return false
 			}
@@ -84,7 +84,10 @@ func NeverNilOnEdge(phi *ssa.Phi, i int) bool { return neverNilOnEdge(phi, i, 0)
 
 func neverNilOnEdge(phi *ssa.Phi, i, depth int) bool {
 	from := phi.Block().Preds[i]
-	last := from.Instrs[len(from.Instrs)-1]
+	last := lastInstr(from)
+	if last == nil {
+		return false
+	}
 	if branch, ok := last.(*ssa.If); ok && from.Succs[0] != from.Succs[1] {
 		if result, ok := phi.Edges[i].(*ssa.Extract); ok && showsSuccess(branch, from.Succs[0] == phi.Block(), result) {
 			return true

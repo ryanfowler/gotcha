@@ -47,7 +47,9 @@ func IsSelfLocking(t types.Type) bool {
 }
 
 // HasMutexField reports whether the struct has a field, named or
-// embedded, whose type is sync.Mutex, sync.RWMutex, or a pointer to one.
+// embedded, whose type is sync.Mutex, sync.RWMutex, or a pointer to one. It
+// does not examine the fields of a nested struct: the mutex of a nested struct
+// guards that struct, and not the other fields of st.
 func HasMutexField(st *types.Struct) bool {
 	for i := range st.NumFields() {
 		if IsMutex(st.Field(i).Type()) {

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"go/types"
 	"testing"
 
 	"golang.org/x/tools/go/ssa"
@@ -62,5 +63,26 @@ func TestGivesSpareCapacityGenericArray(t *testing.T) {
 				t.Errorf("GivesSpareCapacity = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// Three int values fill a block of 24 bytes on amd64, but not a block of 16 bytes
+// on 386.
+func TestGivesSpareCapacityWithSizes(t *testing.T) {
+	fn := srcFunc(t, buildSSA(t, `package p
+var globalSlice []int
+func f(a [3]int) { globalSlice = append([]int(nil), a[:]...) }
+`), "f")
+	store, ok := findInstr(fn, func(s *ssa.Store) bool {
+		_, ok := s.Addr.(*ssa.Global)
+		return ok
+	})
+	if !ok {
+		t.Fatal("no store found")
+	}
+	for arch, want := range map[string]bool{"amd64": false, "386": true} {
+		if got := GivesSpareCapacityWithSizes(store, types.SizesFor("gc", arch)); got != want {
+			t.Errorf("%s: got %v, want %v", arch, got, want)
+		}
 	}
 }

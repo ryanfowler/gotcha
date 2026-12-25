@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"go/types"
 	"slices"
 	"testing"
 
@@ -169,10 +170,10 @@ func TestResolveCalleeOrderIsStable(t *testing.T) {
 
 func TestBuildLocalCallGraphLimit(t *testing.T) {
 	res := buildSSA(t, callSrc)
-	if cg := buildLocalCallGraphLimit(res, 1); cg != nil {
+	if cg := buildLocalCallGraph(res.Pkg, AllFunctions(res), 1); cg != nil {
 		t.Fatalf("expected nil callgraph when source function count exceeds limit, got %v", cg)
 	}
-	if cg := buildLocalCallGraphLimit(res, maxVTAFuncs); cg == nil {
+	if cg := buildLocalCallGraph(res.Pkg, AllFunctions(res), maxVTAFuncs); cg == nil {
 		t.Fatalf("expected non-nil callgraph within limit")
 	}
 
@@ -197,7 +198,7 @@ type outer struct{ inner }
 		if wrapRes.Pkg.Func("init") != nil {
 			srcCount++
 		}
-		if cg := buildLocalCallGraphLimit(wrapRes, srcCount); (cg == nil) != tt.limit {
+		if cg := buildLocalCallGraph(wrapRes.Pkg, AllFunctions(wrapRes), srcCount); (cg == nil) != tt.limit {
 			t.Errorf("%s: over the limit = %t, want %t", tt.use, cg == nil, tt.limit)
 		}
 	}
@@ -304,5 +305,69 @@ func entry() {
 	}
 	if got := prog2.SoleCallee(closCall); got == nil {
 		t.Fatalf("callClosure: expected SoleCallee to resolve closure")
+	}
+}
+
+func TestSingleUseCountsAllInstances(t *testing.T) {
+	prog := buildProgram(t, `package p
+type box[T any] struct{ v T }
+func (b box[T]) twice() T { return b.v }
+func (b box[T]) once() T { return b.v }
+func helperTwice[T any](v T) T { return v }
+func helperOnce[T any](v T) T { return v }
+func use() {
+	box[int]{}.twice()
+	box[string]{}.twice()
+	box[int]{}.once()
+	helperTwice(1)
+	helperTwice("")
+	helperOnce(1)
+}
+`)
+	want := map[string]bool{"twice": false, "once": true, "helperTwice": false, "helperOnce": true}
+	for _, fn := range prog.Funcs {
+		if single, ok := want[fn.Name()]; ok && prog.SingleUse(fn) != single {
+			t.Errorf("SingleUse(%s) = %v, want %v", fn, !single, single)
+		}
+	}
+	// A call has an instance as its callee.
+	for _, b := range srcFunc(t, prog.SSA, "use").Blocks {
+		for _, instr := range b.Instrs {
+			if call, ok := instr.(*ssa.Call); ok {
+				callee := call.Call.StaticCallee()
+				if single := want[callee.Origin().Name()]; prog.SingleUse(callee) != single {
+					t.Errorf("SingleUse(%s) = %v, want %v", callee, !single, single)
+				}
+			}
+		}
+	}
+}
+
+func TestUnwrapMethodWrapper(t *testing.T) {
+	res := buildSSA(t, `package p
+type I interface{ Iface() }
+type base struct{}
+func (base) Value() {}
+func (*base) Pointer() {}
+type outer struct{ *base; I }
+`)
+	method := func(typ types.Type, name string) *ssa.Function {
+		return res.Pkg.Prog.LookupMethod(typ, res.Pkg.Pkg, name)
+	}
+	outer, base := res.Pkg.Type("outer").Type(), res.Pkg.Type("base").Type()
+	for _, tt := range []struct {
+		fn   *ssa.Function
+		want *ssa.Function
+	}{
+		{method(outer, "Pointer"), method(types.NewPointer(base), "Pointer")},
+		{method(outer, "Value"), method(base, "Value")},
+		{method(types.NewPointer(base), "Value"), method(base, "Value")}, // examines the receiver first
+		{method(outer, "Iface"), nil},
+		{method(base, "Value"), nil},
+		{nil, nil},
+	} {
+		if got := UnwrapMethodWrapper(tt.fn); got != tt.want {
+			t.Errorf("UnwrapMethodWrapper(%v) = %v, want %v", tt.fn, got, tt.want)
+		}
 	}
 }

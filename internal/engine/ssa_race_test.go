@@ -12,9 +12,9 @@ import (
 	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
-// TestCalleesConcurrent calls Callees from several goroutines, as the
-// analyzers of the gotcha modules do for one package. The race detector
-// finds an unprotected call graph.
+// TestCalleesConcurrent calls Callees and the other methods with a cache from
+// several goroutines, as the analyzers of the gotcha modules do for one package.
+// The race detector finds an unprotected call graph or cache.
 func TestCalleesConcurrent(t *testing.T) {
 	pkgs, err := packages.Load(&packages.Config{Mode: packages.LoadAllSyntax}, "sort")
 	if err != nil {
@@ -31,6 +31,8 @@ func TestCalleesConcurrent(t *testing.T) {
 		for _, fn := range prog.Funcs {
 			for _, b := range fn.Blocks {
 				for _, instr := range b.Instrs {
+					prog.InLoop(instr)
+					prog.AfterNoReturn(instr)
 					call, ok := instr.(ssa.CallInstruction)
 					if ok && (call.Common().StaticCallee() != nil) == static {
 						prog.Callees(call)
