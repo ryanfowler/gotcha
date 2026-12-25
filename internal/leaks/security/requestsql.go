@@ -48,7 +48,9 @@ var sqlSink = textSink{
 		}
 		return nil
 	},
-	inArgument: func(flow requestFlow, _ *ssa.Call, arg ssa.Value) []ssa.Value { return sourcesOf(flow, arg) },
+	inArgument: func(flow requestFlow, call *ssa.Call, param int) []ssa.Value {
+		return sourcesOf(flow, argumentOf(call, param))
+	},
 }
 
 // sourcesOf returns the text of a request in v, or nothing.
@@ -102,7 +104,7 @@ func sqlOf(call *ssa.Call, name string) ssa.Value {
 	case addsCondition.Has(name) && len(args) > 2:
 		return args[2]
 	case getsSQL.Has(name):
-		params := call.Call.Signature().Params()
+		params := inspect.CalleeOf(&call.Call).Signature().Params()
 		first := len(call.Call.Args) - params.Len() // 1 if the receiver is an argument
 		for i := range params.Len() {
 			if name := params.At(i).Name(); (name == "query" || name == "sql") && inspect.IsString(params.At(i).Type()) {

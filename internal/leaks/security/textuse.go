@@ -43,10 +43,12 @@ type textSink struct {
 	flow  requestFlow
 	// packages has the paths of the packages with the functions that inCall knows. A path can have a version at its end.
 	packages []string
+	// runsCommand is true if inCall also knows the functions that run a parameter as a full command.
+	runsCommand bool
 	// inCall returns the texts of a request that call puts at the place.
 	inCall func(t *textUses, flow requestFlow, call *ssa.Call, name string) []ssa.Value
-	// inArgument returns the texts of a request that get to the place if the callee puts arg there.
-	inArgument func(flow requestFlow, call *ssa.Call, arg ssa.Value) []ssa.Value
+	// inArgument returns the texts of a request that get to the place if the callee puts its parameter there.
+	inArgument func(flow requestFlow, call *ssa.Call, param int) []ssa.Value
 }
 
 // textSinks has the sink for each place.
@@ -74,10 +76,10 @@ func (t *textUses) placed(sink *textSink, flow requestFlow, call *ssa.Call) (tex
 	}
 	fact := t.of(callee)
 	place := placedText{at: inspect.ShortPosition(t.pass.Fset.Position(call.Pos()))}
-	if fact != nil {
+	if fact != nil && sink.runsCommand {
 		for _, use := range fact.Uses {
 			if use.Place == facts.AsCommand {
-				place = placedText{at: use.At, inside: true} // inCall knows these functions
+				place = placedText{at: use.At, inside: true}
 			}
 		}
 	}
@@ -90,8 +92,8 @@ func (t *textUses) placed(sink *textSink, flow requestFlow, call *ssa.Call) (tex
 		return texts
 	}
 	for _, use := range fact.Uses {
-		if arg := argumentOf(call, use.Param); arg != nil && use.Place == sink.place {
-			for _, source := range sink.inArgument(flow, call, arg) {
+		if use.Place == sink.place && argumentOf(call, use.Param) != nil {
+			for _, source := range sink.inArgument(flow, call, use.Param) {
 				texts = append(texts, placedText{source, use.At, true})
 			}
 		}
@@ -99,9 +101,14 @@ func (t *textUses) placed(sink *textSink, flow requestFlow, call *ssa.Call) (tex
 	return texts
 }
 
-// argumentOf returns the argument of call for the parameter with the given index, which does not count the receiver.
+// argumentOf returns the argument of call for the parameter of the callee with the given index, which does not count the
+// receiver.
 func argumentOf(call *ssa.Call, param int) ssa.Value {
-	if i := len(call.Call.Args) - call.Call.Signature().Params().Len() + param; i >= 0 && i < len(call.Call.Args) {
+	callee := inspect.CalleeOf(&call.Call)
+	if callee == nil {
+		return nil
+	}
+	if i := len(call.Call.Args) - callee.Signature().Params().Len() + param; i >= 0 && i < len(call.Call.Args) {
 		return call.Call.Args[i]
 	}
 	return nil
@@ -266,12 +273,13 @@ func (t *textUses) of(fn *types.Func) *facts.TextUses {
 // keeps reports whether the callee puts arg at the place of a sink. It is false if the callee also gets arg as a
 // parameter without a fact, because it can examine this parameter.
 func (t *textUses) keeps(call *ssa.Call, arg ssa.Value) bool {
-	fact := t.of(inspect.CalleeOf(&call.Call))
+	callee := inspect.CalleeOf(&call.Call)
+	fact := t.of(callee)
 	if fact == nil {
 		return false
 	}
 	places, args := 0, 0
-	for i := range call.Call.Signature().Params().Len() {
+	for i := range callee.Signature().Params().Len() {
 		if argumentOf(call, i) != arg {
 			continue
 		}

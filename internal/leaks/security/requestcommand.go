@@ -57,55 +57,75 @@ func CheckRequestCommands(c *inspect.Checker) {
 
 var (
 	commandSink = textSink{
-		place:    facts.InCommand,
-		flow:     commandFlow,
-		packages: []string{"os/exec"},
-		inCall: func(t *textUses, flow requestFlow, call *ssa.Call, name string) []ssa.Value {
-			script, sources := t.script(flow, call, name)
-			if selectsProgram(script) {
-				return nil
+		place:       facts.InCommand,
+		flow:        commandFlow,
+		packages:    []string{"os/exec"},
+		runsCommand: true,
+		inCall: func(t *textUses, flow requestFlow, call *ssa.Call, name string) (sources []ssa.Value) {
+			for _, s := range t.scripts(flow, call, name) {
+				if !selectsProgram(s.text) && (flow.parameter == nil || !selectsProgram(withoutPrefixes(s.text))) {
+					sources = append(sources, s.sources...)
+				}
 			}
 			return sources
 		},
-		inArgument: func(flow requestFlow, _ *ssa.Call, arg ssa.Value) []ssa.Value {
-			var sources []ssa.Value
-			flow.render(arg, &sources, 0)
+		inArgument: func(flow requestFlow, call *ssa.Call, param int) (sources []ssa.Value) {
+			flow.render(argumentOf(call, param), &sources, 0)
 			return sources
 		},
 	}
-	// fullCommandSink finds the functions that run each command, such as func run(command string). The function script
+	// fullCommandSink finds the functions that run each command, such as func run(command string). The function scripts
 	// knows these functions, so this sink does not need inArgument.
 	fullCommandSink = textSink{
-		place:    facts.AsCommand,
-		flow:     commandFlow,
-		packages: commandSink.packages,
+		place:       facts.AsCommand,
+		flow:        commandFlow,
+		packages:    commandSink.packages,
+		runsCommand: true,
 		inCall: func(t *textUses, flow requestFlow, call *ssa.Call, name string) []ssa.Value {
-			script, sources := t.script(flow, call, name)
-			if script != clientText {
-				return nil
+			for _, s := range t.scripts(flow, call, name) {
+				if s.text == clientText {
+					return s.sources
+				}
 			}
-			return sources
+			return nil
 		},
 	}
 )
 
-// script returns the command that call gives to a shell, as a result of render, and the texts of a request in it.
-func (t *textUses) script(flow requestFlow, call *ssa.Call, name string) (script string, sources []ssa.Value) {
-	var parts []ssa.Value
+// A shellScript is a command for a shell.
+type shellScript struct {
+	text    string      // the result of render
+	sources []ssa.Value // the texts of a request in it
+}
+
+// scripts returns the commands that call gives to a shell.
+func (t *textUses) scripts(flow requestFlow, call *ssa.Call, name string) (scripts []shellScript) {
+	add := func(parts ...ssa.Value) {
+		var s shellScript
+		texts := make([]string, len(parts))
+		for i, part := range parts {
+			texts[i] = flow.render(part, &s.sources, 0)
+		}
+		s.text = strings.Join(texts, " ")
+		scripts = append(scripts, s)
+	}
 	if makesCommand.Has(name) {
-		parts = scriptOf(inspect.ArgsOf(&call.Call))
+		add(scriptOf(inspect.ArgsOf(&call.Call))...)
 	} else if fact := t.of(inspect.CalleeOf(&call.Call)); fact != nil {
 		for _, use := range fact.Uses {
 			if arg := argumentOf(call, use.Param); arg != nil && use.Place == facts.AsCommand {
-				parts = append(parts, arg)
+				add(arg)
 			}
 		}
 	}
-	texts := make([]string, len(parts))
-	for i, part := range parts {
-		texts[i] = flow.render(part, &sources, 0)
-	}
-	return strings.Join(texts, " "), sources
+	return scripts
+}
+
+// withoutPrefixes returns script without the words that are not known. In a function such as func run(prefix, command
+// string), the caller can select "sudo" or "cd /tmp &&" for such a word, and the next word is then a program.
+func withoutPrefixes(script string) string {
+	words := slices.DeleteFunc(strings.Fields(script), func(word string) bool { return word == otherText })
+	return strings.Join(words, " ")
 }
 
 // scriptOf returns the arguments of exec.Command that a shell interprets as its script.

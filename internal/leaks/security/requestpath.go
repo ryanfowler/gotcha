@@ -101,13 +101,14 @@ var pathSink = textSink{
 		}
 		return nil
 	},
-	inArgument: func(flow requestFlow, call *ssa.Call, arg ssa.Value) []ssa.Value {
-		for _, other := range call.Call.Args {
-			if other != arg && flow.dependsOnRequest(other, 0) {
+	inArgument: func(flow requestFlow, call *ssa.Call, param int) []ssa.Value {
+		path := argumentOf(call, param)
+		for i := range inspect.CalleeOf(&call.Call).Signature().Params().Len() {
+			if i != param && flow.dependsOnRequest(argumentOf(call, i), 0) {
 				return nil // the client possibly selects the folder
 			}
 		}
-		if source := flow.textAtStart(arg, 0); source != nil {
+		if source := flow.textAtStart(path, 0); source != nil && !cleansStart(path) {
 			return []ssa.Value{source}
 		}
 		return nil

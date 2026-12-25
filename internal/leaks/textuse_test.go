@@ -193,6 +193,8 @@ func (f *Files) Copy(name, user string) error {
 	return os.Remove(filepath.Join(f.dir, name))
 }
 
+func (f *Files) Two(other, name string) error { return os.Remove(filepath.Join(f.dir, name)) }
+
 func Any(path string) error { return os.Remove(path) }
 
 func In(dir, name string) error { return os.Remove(filepath.Join(dir, name)) }
@@ -200,6 +202,7 @@ func In(dir, name string) error { return os.Remove(filepath.Join(dir, name)) }
 
 import (
 	"net/http"
+	"path/filepath"
 
 	"store"
 )
@@ -207,6 +210,7 @@ import (
 func Bad(files *store.Files, r *http.Request) {
 	files.Open(r.FormValue("name"))                 // want "Open puts the text that FormValue gives into the path at store.go:12"
 	files.Open(r.FormValue("report") + ".json")     // want "Open puts the text that FormValue gives into the path"
+	(*store.Files).Two(files, "", r.FormValue("two")) // want "Two puts the text that FormValue gives into the path"
 	store.In("/srv/files", r.FormValue("file"))     // want "In puts the text that FormValue gives into the path"
 }
 
@@ -214,6 +218,10 @@ func Good(files *store.Files, r *http.Request) {
 	files.Open("a.json")
 	files.Remove(r.FormValue("a"))
 	files.Base(r.FormValue("b"))
+	(*store.Files).Two(files, r.FormValue("other"), "a.json")
+	files.Open(filepath.Join("/", r.FormValue("root")))
+	path := r.FormValue("path")
+	store.In(path, path)
 	user := r.FormValue("user")
 	if files.Copy("a.json", user) == nil {
 		files.Open(user)
@@ -234,6 +242,15 @@ func Shell(command string) error { return exec.Command("sh", "-c", command).Run(
 
 func Ping(host string) error { return Shell("ping -c 1 " + host) }
 
+func Two(first, second string) {
+	Shell(first)
+	Shell(second)
+}
+
+func WithPrefix(prefix, command string) error { return Shell(prefix + " " + command) }
+
+func Extract(dir, name string) error { return Shell("tar -C " + dir + " -xf " + name) }
+
 func Direct(host string) error { return exec.Command("ping", "-c", "1", host).Run() }
 `, `package p
 
@@ -245,6 +262,8 @@ import (
 
 func Bad(r *http.Request) {
 	run.Ping(r.FormValue("host"))                      // want "Ping puts the text that FormValue gives into the command for a shell at run.go:5"
+	run.Two("ls", "cat "+r.FormValue("two"))           // want "Two puts the text that FormValue gives"
+	run.Extract("/srv", r.FormValue("archive"))        // want "Extract puts the text that FormValue gives"
 	run.Shell("tar xf " + r.FormValue("file"))         // want "Shell puts the text that FormValue gives into the command for a shell at run.go:5"
 }
 
@@ -253,6 +272,9 @@ func Good(r *http.Request) {
 	run.Shell(r.FormValue("b")) // a web shell
 	run.Shell("cd /tmp && " + r.FormValue("c"))
 	run.Shell("ls")
+	run.Two("ls", r.FormValue("d"))
+	run.WithPrefix("sudo", r.FormValue("e"))
+	run.WithPrefix("cd /tmp &&", r.FormValue("f"))
 }
 `)
 }
