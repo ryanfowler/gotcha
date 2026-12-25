@@ -46,27 +46,18 @@ func (r *runner) isPoolPutReset(a *access) bool {
 	if paramIdx < 0 {
 		return false
 	}
-	if fnEscapesInPkg(r.locks.Funcs, fn) {
+	if r.sched.values[obj] || len(r.sched.starts[fn]) > 0 {
 		return false
 	}
-	callers := 0
-	for _, fi := range r.locks.Funcs {
-		for _, site := range fi.Calls {
-			call, ok := site.Instr.(*ssa.Call)
-			if !ok || staticCalleeOrigin(&call.Call) != fn {
-				continue
-			}
-			callers++
-			if paramIdx >= len(call.Call.Args) {
-				return false
-			}
-			arg := unwrapSoleLocal(call.Call.Args[paramIdx])
-			if arg == nil || !hasPoolPutAfter(fi.Fn, call, arg) {
-				return false
-			}
+	callers := r.sched.callers[fn]
+	return len(callers) > 0 && !slices.ContainsFunc(callers, func(site *lockset.CallSite) bool {
+		call, ok := site.Instr.(*ssa.Call)
+		if !ok || staticCalleeOrigin(&call.Call) != fn || paramIdx >= len(call.Call.Args) {
+			return true
 		}
-	}
-	return callers > 0
+		arg := unwrapSoleLocal(call.Call.Args[paramIdx])
+		return arg == nil || !hasPoolPutAfter(site.Caller, call, arg)
+	})
 }
 
 // hasPoolPutAfter reports whether fn has no goroutine spawns, calls
@@ -202,40 +193,4 @@ func fnHasGo(fn *ssa.Function) bool {
 		_, ok := instr.(*ssa.Go)
 		return ok
 	})
-}
-
-// fnEscapesInPkg reports whether fn is referenced anywhere in funcs other than
-// as the direct callee of a static *ssa.Call.
-func fnEscapesInPkg(funcs []*lockset.FuncInfo, fn *ssa.Function) bool {
-	var ops []*ssa.Value
-	for _, fi := range funcs {
-		for _, b := range fi.Fn.Blocks {
-			for _, instr := range b.Instrs {
-				if call, ok := instr.(*ssa.Call); ok && staticCalleeOrigin(&call.Call) == fn {
-					// Check that fn is not also passed as an argument.
-					for _, arg := range call.Call.Args {
-						if arg == fn {
-							return true
-						}
-						if afn, ok := arg.(*ssa.Function); ok && afn.Origin() == fn {
-							return true
-						}
-					}
-					continue
-				}
-				ops = instr.Operands(ops[:0])
-				for _, op := range ops {
-					if op != nil {
-						if *op == fn {
-							return true
-						}
-						if afn, ok := (*op).(*ssa.Function); ok && afn.Origin() == fn {
-							return true
-						}
-					}
-				}
-			}
-		}
-	}
-	return false
 }
