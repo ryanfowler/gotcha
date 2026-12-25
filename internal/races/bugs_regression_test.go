@@ -916,3 +916,52 @@ func GoStart() {
 `,
 	}, "lib", "p")
 }
+
+// TestSoleLocalStoreAddressEscapeAndNestedCapture checks the behavior fixed
+// when soleStoreInFunc merged into engine.LocalStore: storing &buf into
+// another location prevents treating buf as a sole-stored local (avoiding a
+// false pool-use-after-put when replaced through the pointer), and nested
+// read-only closure captures are recognized by double-close.
+func TestSoleLocalStoreAddressEscapeAndNestedCapture(t *testing.T) {
+	runFiles(t, report.RulePoolUseAfterPut, map[string]string{
+		"poolesc/poolesc.go": `package poolesc
+
+import (
+	"bytes"
+	"sync"
+)
+
+var bufPool = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+
+type holder struct {
+	p **bytes.Buffer
+}
+
+func SafeEscapedAddrReplaced(h *holder) int {
+	buf := bufPool.Get().(*bytes.Buffer)
+	h.p = &buf
+	bufPool.Put(buf)
+	*h.p = new(bytes.Buffer)
+	return buf.Len()
+}
+`,
+	}, "poolesc")
+
+	runFiles(t, report.RuleDoubleClose, map[string]string{
+		"nestedclose/nestedclose.go": `package nestedclose
+
+func DoubleCloseNestedReadOnlyCapture() {
+	ch := make(chan struct{})
+	fn := func() {
+		inner := func() {
+			<-ch
+		}
+		go inner()
+	}
+	fn()
+	close(ch)
+	close(ch) // want "closed again"
+}
+`,
+	}, "nestedclose")
+}

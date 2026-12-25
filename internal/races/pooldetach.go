@@ -220,8 +220,10 @@ func hasInterveningDetach(src ssa.Instruction, target ssa.Value, before ssa.Inst
 						return true
 					}
 				} else if x.Val == t {
-					if alloc, ok := x.Addr.(*ssa.Alloc); ok && soleStoreInFunc(src.Parent(), alloc) == t {
-						captureAllocs = append(captureAllocs, alloc)
+					if alloc, ok := x.Addr.(*ssa.Alloc); ok {
+						if val, ok := soleLocalStoreValue(alloc); ok && val == t {
+							captureAllocs = append(captureAllocs, alloc)
+						}
 					}
 				}
 			case *ssa.FieldAddr:

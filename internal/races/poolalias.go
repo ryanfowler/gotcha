@@ -56,87 +56,6 @@ func collectReturnSlots(fn *ssa.Function) map[*ssa.Alloc][]*ssa.Return {
 	return slots
 }
 
-// soleStoreInFunc returns the stored value if alloc has exactly one *ssa.Store
-// in fn, is never mutated by any capturing closure, and is not otherwise
-// address-escaped to a call that could mutate it.
-func soleStoreInFunc(fn *ssa.Function, alloc *ssa.Alloc) ssa.Value {
-	refs := alloc.Referrers()
-	if refs == nil {
-		return nil
-	}
-	var store *ssa.Store
-	for _, r := range *refs {
-		switch x := r.(type) {
-		case *ssa.Store:
-			if x.Addr == alloc {
-				if store != nil || x.Parent() != fn {
-					return nil
-				}
-				store = x
-			}
-		case *ssa.UnOp:
-			if x.Op != token.MUL {
-				return nil
-			}
-		case *ssa.MakeClosure:
-			// Allow read-only captures by closures (e.g. defer func() { buf.Reset(); pool.Put(buf) }()).
-			clFn, ok := x.Fn.(*ssa.Function)
-			if !ok {
-				return nil
-			}
-			for i, b := range x.Bindings {
-				if b == alloc {
-					if i >= len(clFn.FreeVars) || !freeVarReadOnly(clFn.FreeVars[i]) {
-						return nil
-					}
-				}
-			}
-		case *ssa.DebugRef:
-			continue
-		default:
-			return nil
-		}
-	}
-	if store == nil {
-		return nil
-	}
-	return store.Val
-}
-
-// freeVarReadOnly reports whether fv is only ever dereferenced (loaded) or
-// passed read-only to nested closures, never stored to or address-escaped.
-func freeVarReadOnly(fv *ssa.FreeVar) bool {
-	refs := fv.Referrers()
-	if refs == nil {
-		return true
-	}
-	for _, r := range *refs {
-		switch x := r.(type) {
-		case *ssa.UnOp:
-			if x.Op != token.MUL {
-				return false
-			}
-		case *ssa.MakeClosure:
-			clFn, ok := x.Fn.(*ssa.Function)
-			if !ok {
-				return false
-			}
-			for i, b := range x.Bindings {
-				if b == fv {
-					if i >= len(clFn.FreeVars) || !freeVarReadOnly(clFn.FreeVars[i]) {
-						return false
-					}
-				}
-			}
-		case *ssa.DebugRef:
-			continue
-		default:
-			return false
-		}
-	}
-	return true
-}
-
 // collectPoolAliases collects SSA values in the same function that directly
 // alias root's backing memory: root itself, loads from an unmutated local
 // capture cell storing root, address derivations (FieldAddr, IndexAddr),
@@ -170,12 +89,14 @@ func collectPoolAliases(fn *ssa.Function, root ssa.Value) map[ssa.Value]bool {
 				// Follow root stored into an unmutated local capture cell
 				// (e.g. when a closure captures buf or bp).
 				if cur == root && x.Val == root && x.Parent() == fn {
-					if alloc, ok := x.Addr.(*ssa.Alloc); ok && soleStoreInFunc(fn, alloc) == root {
-						if arefs := alloc.Referrers(); arefs != nil {
-							for _, ar := range *arefs {
-								if load, ok := ar.(*ssa.UnOp); ok && load.Op == token.MUL && load.Parent() == fn {
-									rootVals[load] = true
-									add(load)
+					if alloc, ok := x.Addr.(*ssa.Alloc); ok {
+						if val, ok := soleLocalStoreValue(alloc); ok && val == root {
+							if arefs := alloc.Referrers(); arefs != nil {
+								for _, ar := range *arefs {
+									if load, ok := ar.(*ssa.UnOp); ok && load.Op == token.MUL && load.Parent() == fn {
+										rootVals[load] = true
+										add(load)
+									}
 								}
 							}
 						}
@@ -329,7 +250,7 @@ func findPoolAliasSource(v, root ssa.Value) (ssa.Instruction, ssa.Value) {
 				}
 				// Also match *bp where bp was loaded from a local capture cell storing root.
 				if cellLoad, ok := x.X.(*ssa.UnOp); ok && cellLoad.Op == token.MUL {
-					if alloc, ok := cellLoad.X.(*ssa.Alloc); ok && soleStoreInFunc(x.Parent(), alloc) == root {
+					if val, ok := soleLocalStoreValue(cellLoad.X); ok && val == root {
 						return x, x.X
 					}
 				}
@@ -390,7 +311,7 @@ func poolAliasTarget(v, root ssa.Value, fn *ssa.Function) (ssa.Value, bool) {
 		switch x := v.(type) {
 		case *ssa.UnOp:
 			if x.Op == token.MUL {
-				if alloc, ok := x.X.(*ssa.Alloc); ok && soleStoreInFunc(fn, alloc) == root {
+				if val, ok := soleLocalStoreValue(x.X); ok && val == root {
 					return x, true
 				}
 			}

@@ -386,7 +386,7 @@ func goUsesBackingAlias(g *ssa.Go, aliases map[ssa.Value]bool, matches func(ssa.
 			matched := matches(b, g)
 			if !matched {
 				if alloc, ok := b.(*ssa.Alloc); ok {
-					if val := soleStoreInFunc(g.Parent(), alloc); val != nil && matches(val, g) {
+					if val, ok := soleLocalStoreValue(alloc); ok && matches(val, g) {
 						matched = true
 					}
 				}

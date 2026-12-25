@@ -182,7 +182,7 @@ func poolRootValue(fn *ssa.Function, v ssa.Value) ssa.Value {
 	}
 	if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
 		if alloc, ok := load.X.(*ssa.Alloc); ok {
-			if sole := soleStoreInFunc(fn, alloc); sole != nil {
+			if sole, ok := soleLocalStoreValue(alloc); ok {
 				v = unwrapMakeInterface(sole)
 			}
 		}
@@ -260,7 +260,7 @@ func (c *checker) deferClosurePoolPutRoots(fn *ssa.Function, d *ssa.Defer, wrapp
 				for i, cfv := range clFn.FreeVars {
 					if cfv == fv && i < len(bindings) {
 						if alloc, ok := bindings[i].(*ssa.Alloc); ok {
-							outerVal = soleStoreInFunc(fn, alloc)
+							outerVal, _ = soleLocalStoreValue(alloc)
 						}
 						break
 					}

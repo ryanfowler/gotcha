@@ -107,7 +107,8 @@ func showsSuccess(branch *ssa.If, holds bool, result *ssa.Extract) bool {
 	return ok && isConst && null.IsNil() && err.Tuple == result.Tuple && err != result
 }
 
-// ReadOnlyFreeVar reports whether a function literal only reads the variable fv.
+// ReadOnlyFreeVar reports whether a function literal only reads the variable fv,
+// including through nested closures.
 func ReadOnlyFreeVar(fv *ssa.FreeVar) bool {
 	if fv.Referrers() == nil {
 		return true
@@ -118,6 +119,16 @@ func ReadOnlyFreeVar(fv *ssa.FreeVar) bool {
 		case *ssa.UnOp:
 			if !isLoad(r) {
 				return false
+			}
+		case *ssa.MakeClosure:
+			cl, ok := r.Fn.(*ssa.Function)
+			if !ok {
+				return false
+			}
+			for i, b := range r.Bindings {
+				if b == fv && (i >= len(cl.FreeVars) || !ReadOnlyFreeVar(cl.FreeVars[i])) {
+					return false
+				}
 			}
 		default:
 			return false
