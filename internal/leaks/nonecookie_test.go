@@ -102,6 +102,13 @@ func BadGin(c *gin.Context, id string) {
 	c.SetCookie("b", id, 3600, "/", "", true, true)
 }
 
+func BadGinLast(c *gin.Context, id string) {
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie("a", id, 3600, "/", "", false, true)
+	c.SetSameSite(http.SameSiteNoneMode)
+	c.SetCookie("b", id, 3600, "/", "", false, true) // want "SameSite=None but not Secure"
+}
+
 func Good(w http.ResponseWriter, id string, https bool) {
 	http.SetCookie(w, &http.Cookie{Name: "a", Value: id, SameSite: http.SameSiteNoneMode, Secure: true})
 	http.SetCookie(w, &http.Cookie{Name: "b", Value: id, SameSite: http.SameSiteNoneMode, Secure: https})
@@ -159,6 +166,45 @@ func GinAgain(c *gin.Context, id string) {
 	c.SetCookie("b", id, 3600, "/", "", false, true)
 }
 
+// A different function gets the address of a field, the context, or the store.
+func Address(w http.ResponseWriter, id string) {
+	cookie := &http.Cookie{Name: "a", Value: id, SameSite: http.SameSiteNoneMode}
+	enable(&cookie.Secure)
+	http.SetCookie(w, cookie)
+}
+
+func enable(on *bool) { *on = true }
+
+func Helper(c *gin.Context, id string) {
+	c.SetSameSite(http.SameSiteNoneMode)
+	reset(c)
+	c.SetCookie("a", id, 3600, "/", "", false, true)
+}
+
+func reset(c *gin.Context) { c.SetSameSite(http.SameSiteLaxMode) }
+
+func TwoContexts(c1, c2 *gin.Context, id string) {
+	c1.SetSameSite(http.SameSiteNoneMode)
+	c2.SetCookie("a", id, 3600, "/", "", false, true)
+}
+
+func NewStore() *sessions.CookieStore {
+	store := &sessions.CookieStore{}
+	store.Options = &sessions.Options{Path: "/", SameSite: http.SameSiteNoneMode}
+	secureStore(store)
+	return store
+}
+
+func secureStore(store *sessions.CookieStore) { store.Options.Secure = true }
+
+type setter struct{}
+
+func (setter) Options(o ginsessions.Options) { o.Secure = true }
+
+func OwnSetter(s setter) {
+	s.Options(ginsessions.Options{Path: "/", SameSite: http.SameSiteNoneMode})
+}
+
 // The client of a server does not examine these properties.
 func Client(r *http.Request, id string) {
 	r.AddCookie(&http.Cookie{Name: "a", Value: id, SameSite: http.SameSiteNoneMode})
@@ -187,6 +233,7 @@ func Bad(w http.ResponseWriter, ttl time.Duration, hours int) {
 func BadGin(c *gin.Context, ttl time.Duration) {
 	c.SetCookie("a", "", int(time.Hour), "/", "", true, true) // want "needs a number of seconds here, but gets a number of nanoseconds"
 	c.SetCookie("b", "", int(ttl), "/", "", true, true)       // want "needs a number of seconds here, but gets a number of nanoseconds"
+	c.SetCookie("c", "", int(int64(ttl)), "/", "", true, true) // want "needs a number of seconds here, but gets a number of nanoseconds"
 }
 
 func BadOptions(store *sessions.CookieStore) {

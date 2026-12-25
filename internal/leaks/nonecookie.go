@@ -2,6 +2,8 @@ package leaks
 
 import (
 	"go/types"
+	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -126,7 +128,10 @@ func (k *insecureCookie) examineField(addr *ssa.FieldAddr) bool {
 	for _, use := range *addr.Referrers() {
 		store, ok := use.(*ssa.Store)
 		if !ok {
-			continue // code that reads the field
+			if _, reads := use.(*ssa.UnOp); reads || field.Name() != "Secure" && field.Name() != "SameSite" {
+				continue
+			}
+			return false // different code gets the address of the field
 		}
 		switch field.Name() {
 		case "Secure":
@@ -163,21 +168,23 @@ func sendsCookie(fn *types.Func) bool {
 	return fn.Name() == "SetCookie" && fn.Pkg() != nil && (fn.Pkg().Path() == "net/http" || withoutVersion(fn.Pkg().Path()) == "github.com/labstack/echo")
 }
 
-// setsOptions reports whether options is only the argument of the method Options of a store of sessions, as in gin.
+// setsOptions reports whether options is only the argument of the method Options of a store of sessions of gin.
 func setsOptions(options *ssa.UnOp) bool {
 	for _, ref := range *options.Referrers() {
 		call, ok := ref.(*ssa.Call)
 		if !ok {
 			return false
 		}
-		if callee := calleeOf(&call.Call); callee == nil || callee.Name() != "Options" {
+		callee := calleeOf(&call.Call)
+		if callee == nil || callee.Name() != "Options" || callee.Pkg() == nil || !strings.HasPrefix(callee.Pkg().Path(), "github.com/gin-contrib/sessions") {
 			return false
 		}
 	}
-	return true
+	return len(*options.Referrers()) > 0
 }
 
-// isOptionsOfSession reports whether store sets the options of a session or a store of sessions of gorilla.
+// isOptionsOfSession reports whether store sets the options of a session or a store of sessions of gorilla, and the
+// function does not change them later.
 func isOptionsOfSession(store *ssa.Store) bool {
 	addr, ok := store.Addr.(*ssa.FieldAddr)
 	if !ok {
@@ -185,7 +192,22 @@ func isOptionsOfSession(store *ssa.Store) bool {
 	}
 	field, ok := engine.FieldVar(addr)
 	return ok && field.Name() == "Options" && field.Pkg() != nil && field.Pkg().Path() == "github.com/gorilla/sessions" &&
-		!setsSecure(store.Parent())
+		!setsSecure(store.Parent()) && !givesToProgram(addr.X, "github.com/gorilla/sessions")
+}
+
+// givesToProgram reports whether v is an argument of a function that does not belong to the package with the given path.
+func givesToProgram(v ssa.Value, path string) bool {
+	refs := v.Referrers()
+	return refs != nil && slices.ContainsFunc(*refs, func(ref ssa.Instruction) bool {
+		call, ok := ref.(ssa.CallInstruction)
+		return ok && !belongsTo(call, path)
+	})
+}
+
+// belongsTo reports whether call calls a function of the package with the given path.
+func belongsTo(call ssa.CallInstruction, path string) bool {
+	callee := calleeOf(call.Common())
+	return callee != nil && callee.Pkg() != nil && callee.Pkg().Path() == path
 }
 
 // setsSecure reports whether fn sets the field Secure through the options of a session.
@@ -215,24 +237,41 @@ func (c *checker) discardedGinCookie(call *ssa.Call) ssa.Instruction {
 	if on, known := boolConstVal(call.Call.Args[secure]); on || !known {
 		return nil
 	}
-	var none ssa.Instruction
+	context := call.Call.Args[0]
+	var modes []*ssa.Call // the calls that can select the mode before call
 	anyInstr(call.Parent(), func(instr ssa.Instruction) bool {
 		mode, ok := instr.(*ssa.Call)
 		if !ok {
 			return false
 		}
 		callee := calleeOf(&mode.Call)
-		if callee == nil || c.fullName(callee) != ginSetSameSite || !canFollow(mode, call) {
-			return false
+		if callee != nil && c.fullName(callee) == ginSetSameSite && len(mode.Call.Args) == 2 && mode.Call.Args[0] == context && canFollow(mode, call) {
+			modes = append(modes, mode)
 		}
-		if value, known := intConst(mode.Call.Args[1]); none != nil || !known || value != sameSiteNone || !engine.Dominates(mode, call) {
-			none = nil
-			return true // the mode is not certain
-		}
-		none = mode
 		return false
 	})
-	return none
+	for _, last := range modes {
+		value, known := intConst(last.Call.Args[1])
+		if !known || value != sameSiteNone || !engine.Dominates(last, call) {
+			continue
+		}
+		if slices.ContainsFunc(modes, func(other *ssa.Call) bool { return other != last && !engine.Dominates(other, last) }) {
+			continue // a later call selects a different mode, possibly
+		}
+		if !changesContext(context, last, call) {
+			return last
+		}
+	}
+	return nil
+}
+
+// changesContext reports whether a function of the program gets the context between the instructions from and to. It can
+// select a different mode.
+func changesContext(context ssa.Value, from, to ssa.Instruction) bool {
+	return slices.ContainsFunc(*context.Referrers(), func(ref ssa.Instruction) bool {
+		call, ok := ref.(ssa.CallInstruction)
+		return ok && !belongsTo(call, "github.com/gin-gonic/gin") && canFollow(from, call) && canFollow(call, to)
+	})
 }
 
 // reportNoneCookie reports the instruction none that selects SameSite=None. sent is the call that sends the cookie, or

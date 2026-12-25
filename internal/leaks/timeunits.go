@@ -160,11 +160,11 @@ func unitOfNumber(v ssa.Value) (timeUnit, bool) {
 	if isNanoseconds(v) {
 		return 9, true
 	}
-	number, ok := v.(*ssa.Convert)
-	if !ok || !engine.TypeIs(number.X.Type(), "time.Duration") {
+	d := convertedDuration(v)
+	if d == nil {
 		return 0, false
 	}
-	switch from := engine.Origin(number.X).(type) {
+	switch from := engine.Origin(d).(type) {
 	case *ssa.Convert, *ssa.Const, *ssa.Phi:
 		return 0, false // time.Duration(n) has the unit of n
 	case *ssa.BinOp:
@@ -172,6 +172,24 @@ func unitOfNumber(v ssa.Value) (timeUnit, bool) {
 		return 9, from.Op == token.MUL && (isTimeUnit(from.X) || isTimeUnit(from.Y))
 	}
 	return 9, true
+}
+
+// convertedDuration returns the duration d in a conversion such as int(d) or int(int64(d)). It returns nil for a different
+// value.
+func convertedDuration(v ssa.Value) ssa.Value {
+	for {
+		switch x := v.(type) {
+		case *ssa.Convert:
+			v = x.X
+		case *ssa.ChangeType:
+			v = x.X
+		default:
+			return nil
+		}
+		if engine.TypeIs(v.Type(), "time.Duration") {
+			return v
+		}
+	}
 }
 
 // powerOfTen returns the exponent n of a constant 10^n. The numbers 60, 3600, and so on give a different unit, so ok is
