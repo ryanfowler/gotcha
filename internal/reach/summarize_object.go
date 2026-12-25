@@ -31,7 +31,7 @@ func resolve(v ssa.Value, fn *ssa.Function, depth int) (claim.Object, bool) {
 	}
 	switch x := v.(type) {
 	case *ssa.FieldAddr:
-		name, ok := fieldName(deref(x.X.Type()), x.Field)
+		name, ok := fieldName(engine.Deref(x.X.Type()), x.Field)
 		if !ok {
 			return claim.Object{}, false
 		}
@@ -80,7 +80,7 @@ func resolve(v ssa.Value, fn *ssa.Function, depth int) (claim.Object, bool) {
 		case *ssa.Call:
 			return resolveResult(t, x.Index, fn, depth+1)
 		case *ssa.Next:
-			if rng, ok := t.Iter.(*ssa.Range); ok && x.Index == 2 && isMap(rng.X.Type()) {
+			if rng, ok := t.Iter.(*ssa.Range); ok && x.Index == 2 && engine.IsMap(rng.X.Type()) {
 				return step(rng.X, element)
 			}
 		}
@@ -147,7 +147,7 @@ func copied(cell *ssa.Alloc, at ssa.Instruction) ssa.Value {
 			}
 			from = x
 		case *ssa.FieldAddr:
-			if !refers(deref(x.Type())) {
+			if !refers(engine.Deref(x.Type())) {
 				continue // the field does not lead to other objects
 			}
 			for _, use := range *x.Referrers() {

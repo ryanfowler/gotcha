@@ -497,14 +497,10 @@ func isVariable(v ssa.Value) bool {
 // value. The code that gets the value can take the lock for fn, so fn can hold
 // the lock at each of its calls.
 func passesLock(fn *ssa.Function) bool {
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			if method, ok := instr.(*ssa.MakeClosure); ok && (method.Fn.Name() == "Lock$bound" || method.Fn.Name() == "RLock$bound") {
-				return true
-			}
-		}
-	}
-	return false
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		method, ok := instr.(*ssa.MakeClosure)
+		return ok && (method.Fn.Name() == "Lock$bound" || method.Fn.Name() == "RLock$bound")
+	})
 }
 
 // ifLastUser reports whether instr runs only if an atomic counter has a given value

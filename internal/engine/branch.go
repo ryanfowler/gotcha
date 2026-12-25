@@ -2,11 +2,27 @@ package engine
 
 import (
 	"go/token"
+	"iter"
 	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
 )
+
+// AnyInstr reports whether any instruction in fn satisfies match.
+func AnyInstr(fn *ssa.Function, match func(ssa.Instruction) bool) bool {
+	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool { return slices.ContainsFunc(b.Instrs, match) })
+}
+
+// Declared returns the generic origin of fn if it is an instantiation, or fn itself.
+func Declared(fn *ssa.Function) *ssa.Function {
+	if fn != nil {
+		if orig := fn.Origin(); orig != nil {
+			return orig
+		}
+	}
+	return fn
+}
 
 // Dominates reports whether every path to instruction b runs instruction a
 // first. Both belong to one function.
@@ -133,6 +149,28 @@ func ReturnedValue(ret *ssa.Return, i int) ssa.Value {
 		}
 	}
 	return v
+}
+
+// NonNilResults yields each non-nil result i returned by fn outside its recover block.
+func NonNilResults(fn *ssa.Function, i int) iter.Seq2[*ssa.Return, ssa.Value] {
+	return func(yield func(*ssa.Return, ssa.Value) bool) {
+		for _, b := range fn.Blocks {
+			if b == fn.Recover {
+				continue
+			}
+			ret, ok := lastInstr(b).(*ssa.Return)
+			if !ok || i < 0 || i >= len(ret.Results) {
+				continue
+			}
+			v := ReturnedValue(ret, i)
+			if IsNilConst(v) {
+				continue
+			}
+			if !yield(ret, v) {
+				return
+			}
+		}
+	}
 }
 
 // NamesTest reports whether name is that of a flag that only tests set, such as isUnderTest or testing, and

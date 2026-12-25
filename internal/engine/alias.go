@@ -32,18 +32,7 @@ func resultAliasesParamBacking(fn *ssa.Function, resIdx int, depth int) (int, bo
 		return -1, false
 	}
 	found := -1
-	for _, b := range fn.Blocks {
-		if b == fn.Recover {
-			continue
-		}
-		ret, ok := lastInstr(b).(*ssa.Return)
-		if !ok || resIdx >= len(ret.Results) {
-			continue
-		}
-		v := ReturnedValue(ret, resIdx)
-		if c, ok := v.(*ssa.Const); ok && c.IsNil() {
-			continue
-		}
+	for _, v := range NonNilResults(fn, resIdx) {
 		idx, ok := valueAliasBacking(fn, v, false, depth, nil)
 		if !ok || (found >= 0 && found != idx) {
 			return -1, false

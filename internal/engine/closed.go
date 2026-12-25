@@ -69,10 +69,7 @@ func (p *Program) indexOrigins() {
 func (o *origins) add(instr ssa.Instruction, operands []*ssa.Value) {
 	callInstr, _ := instr.(ssa.CallInstruction)
 	if callInstr != nil {
-		if direct := callInstr.Common().StaticCallee(); direct != nil {
-			if origin := direct.Origin(); origin != nil {
-				direct = origin
-			}
+		if direct := Declared(callInstr.Common().StaticCallee()); direct != nil {
 			o.calls[direct] = append(o.calls[direct], callInstr.Common())
 		}
 	}
@@ -88,11 +85,7 @@ func (o *origins) add(instr ssa.Instruction, operands []*ssa.Value) {
 			if callInstr != nil && op == &callInstr.Common().Value {
 				continue
 			}
-			fn := x
-			if origin := fn.Origin(); origin != nil {
-				fn = origin
-			}
-			o.asValue[fn] = true
+			o.asValue[Declared(x)] = true
 		case *ssa.FieldAddr:
 			key, ok := ResolveFieldKey(x)
 			switch {
@@ -119,10 +112,7 @@ func (o *origins) add(instr ssa.Instruction, operands []*ssa.Value) {
 	}
 	// A closure is called directly if the call uses its MakeClosure only as the callee.
 	if mc != nil {
-		fn := mc.Fn.(*ssa.Function)
-		if origin := fn.Origin(); origin != nil {
-			fn = origin
-		}
+		fn := Declared(mc.Fn.(*ssa.Function))
 		for _, ref := range *mc.Referrers() {
 			if call, ok := ref.(ssa.CallInstruction); ok && call.Common().Value == mc && !slices.Contains(call.Common().Args, ssa.Value(mc)) {
 				continue

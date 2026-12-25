@@ -103,9 +103,7 @@ func runNoReturn(pass *analysis.Pass) (any, error) {
 		if !ok || fn.Pkg() == nil || fn.Pkg() == pass.Pkg {
 			continue
 		}
-		if origin := fn.Origin(); origin != nil {
-			fn = origin
-		}
+		fn = fn.Origin()
 		if _, seen := b.imported[fn]; seen {
 			continue
 		}
@@ -239,9 +237,7 @@ func (b *noReturnBuilder) callMayReturn(call *ast.CallExpr) bool {
 		b.buildDecl(fn, di)
 		return !b.noReturn[fn]
 	}
-	if origin := fn.Origin(); origin != nil {
-		fn = origin
-	}
+	fn = fn.Origin()
 	if v, ok := b.imported[fn]; ok {
 		return !v
 	}

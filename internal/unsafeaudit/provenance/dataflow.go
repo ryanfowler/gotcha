@@ -773,9 +773,9 @@ func (a *pkgAnalysis) viewsString(p ssa.Value) bool {
 		return false
 	}
 	switch {
-	case isString(src.origin), isHeader(src.origin, "StringHeader"):
+	case isString(src.origin), engine.IsNamed(src.origin, "reflect", "StringHeader"):
 		return true
-	case isHeader(src.origin, "SliceHeader"):
+	case engine.IsNamed(src.origin, "reflect", "SliceHeader"):
 		// Find the variable that holds the header.
 		conv, ok := p.(*ssa.Convert)
 		if !ok {
@@ -840,7 +840,7 @@ func (a *pkgAnalysis) aliasesString(cell *ssa.Alloc) bool {
 		}
 		for _, ref := range *toUnsafe.Referrers() {
 			hdr, ok := ref.(*ssa.Convert)
-			if ok && isHeader(elemType(hdr.Type()), "SliceHeader") && a.dataFromString(hdr) {
+			if ok && engine.IsNamed(elemType(hdr.Type()), "reflect", "SliceHeader") && a.dataFromString(hdr) {
 				return true
 			}
 		}
@@ -858,7 +858,7 @@ func (a *pkgAnalysis) isStringData(v ssa.Value) bool {
 			return false
 		}
 		base := a.lookup(field.X)
-		return base != nil && base.origin != nil && (isString(base.origin) || isHeader(base.origin, "StringHeader"))
+		return base != nil && base.origin != nil && (isString(base.origin) || engine.IsNamed(base.origin, "reflect", "StringHeader"))
 	case *ssa.Convert:
 		src := a.lookup(x.X)
 		return src != nil && src.stringData
@@ -967,9 +967,7 @@ var emptyUnsafeSummary = &facts.UnsafeSummary{}
 // summary returns the summary of a function of this package or of an
 // imported package. Callers must treat the returned summary as read-only.
 func (a *pkgAnalysis) summary(fn *ssa.Function) *facts.UnsafeSummary {
-	if origin := fn.Origin(); origin != nil {
-		fn = origin
-	}
+	fn = engine.Declared(fn)
 	if sum, ok := a.summaries[fn]; ok {
 		return sum
 	}
@@ -1147,14 +1145,4 @@ func isByteSlice(t types.Type) bool {
 	}
 	b, ok := s.Elem().Underlying().(*types.Basic)
 	return ok && b.Kind() == types.Byte
-}
-
-// isHeader reports whether t is reflect.SliceHeader or
-// reflect.StringHeader, as named.
-func isHeader(t types.Type, name string) bool {
-	if t == nil {
-		return false
-	}
-	named, ok := types.Unalias(t).(*types.Named)
-	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "reflect" && named.Obj().Name() == name
 }

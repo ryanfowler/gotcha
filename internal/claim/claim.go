@@ -47,10 +47,7 @@ type Access struct {
 // FuncID names a function in the whole program: its full name, with the path of
 // the package. All instances of a generic function have one name.
 func FuncID(fn *ssa.Function) string {
-	if origin := fn.Origin(); origin != nil {
-		fn = origin
-	}
-	return fn.RelString(nil)
+	return engine.Declared(fn).RelString(nil)
 }
 
 // ObjectAt returns the object that has the key.

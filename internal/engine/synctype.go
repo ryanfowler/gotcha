@@ -126,3 +126,35 @@ func IsMutexMethod(m *types.Func) bool {
 	recv := m.Signature().Recv()
 	return recv != nil && IsMutex(recv.Type())
 }
+
+// Deref returns the element type of t if it is a pointer, or t itself.
+func Deref(t types.Type) types.Type {
+	if ptr, ok := t.Underlying().(*types.Pointer); ok {
+		return ptr.Elem()
+	}
+	return t
+}
+
+// IsMap reports whether the underlying type of t is a map.
+func IsMap(t types.Type) bool {
+	_, ok := t.Underlying().(*types.Map)
+	return ok
+}
+
+// IsChan reports whether the underlying type of t is a channel.
+func IsChan(t types.Type) bool {
+	_, ok := t.Underlying().(*types.Chan)
+	return ok
+}
+
+// FieldNamed returns the field of struct type t with the given name, or nil.
+func FieldNamed(t types.Type, name string) *types.Var {
+	if st, ok := t.Underlying().(*types.Struct); ok {
+		for f := range st.Fields() {
+			if f.Name() == name {
+				return f
+			}
+		}
+	}
+	return nil
+}

@@ -6,6 +6,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/unsafeaudit/provenance"
 )
@@ -76,9 +77,9 @@ func (c *checker) checkLegacyHeader(fn *ssa.Function, instr ssa.Instruction) {
 	}
 	var name, instead string
 	switch to := pointee(back.Type()); {
-	case isReflect(pointee(header.Type()), "SliceHeader") && isSlice(to):
+	case engine.IsNamed(pointee(header.Type()), "reflect", "SliceHeader") && isSlice(to):
 		name, instead = "SliceHeader", "unsafe.Slice"
-	case isReflect(pointee(header.Type()), "StringHeader") && isString(to):
+	case engine.IsNamed(pointee(header.Type()), "reflect", "StringHeader") && isString(to):
 		name, instead = "StringHeader", "unsafe.String"
 	default:
 		return
@@ -167,12 +168,6 @@ func keepsAlive(fn *ssa.Function) bool {
 		}
 	}
 	return false
-}
-
-// isReflect reports whether t is the named type of package reflect.
-func isReflect(t types.Type, name string) bool {
-	named, ok := types.Unalias(t).(*types.Named)
-	return ok && named.Obj().Name() == name && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "reflect"
 }
 
 func isSlice(t types.Type) bool {

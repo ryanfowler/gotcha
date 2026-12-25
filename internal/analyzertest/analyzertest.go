@@ -12,6 +12,7 @@
 package analyzertest
 
 import (
+	"path/filepath"
 	"testing"
 
 	"golang.org/x/tools/go/analysis"
@@ -65,6 +66,11 @@ func Run(t analysistest.Testing, dir string, a *analysis.Analyzer, patterns ...s
 	}
 	if err := analysis.Validate([]*analysis.Analyzer{a}); err != nil {
 		t.Errorf("%v", err)
+		return nil
+	}
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		t.Errorf("resolving %s: %v", dir, err)
 		return nil
 	}
 	roots, err := load(dir, patterns)
