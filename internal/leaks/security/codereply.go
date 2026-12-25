@@ -153,20 +153,21 @@ func namesIn(instr ssa.Instruction) (names []string) {
 //	if cfg.Env == "development" { reply["otp"] = otp }
 func isLimited(instr ssa.Instruction) bool {
 	found := false
-	engine.Conditions(instr, func(branch *ssa.If, _ bool) { found = found || usesMode(branch.Cond, 0) })
+	engine.Conditions(instr, func(branch *ssa.If, _ bool) { found = found || usesName(branch.Cond, &namesMode, 0) })
 	return found
 }
 
-func usesMode(v ssa.Value, depth int) bool {
-	if namesMode.Matches(inspect.VariableName(v)) {
+// usesName reports whether the code calculates v from a value whose name matches names.
+func usesName(v ssa.Value, names *inspect.NameWords, depth int) bool {
+	if names.Matches(inspect.VariableName(v)) {
 		return true
 	}
 	instr, ok := engine.Origin(v).(ssa.Instruction)
 	if !ok || depth > inspect.MaxTextSteps {
 		return false
 	}
-	return slices.ContainsFunc(namesIn(instr), namesMode.Matches) ||
-		slices.ContainsFunc(instr.Operands(nil), func(operand *ssa.Value) bool { return *operand != nil && usesMode(*operand, depth+1) })
+	return slices.ContainsFunc(namesIn(instr), names.Matches) ||
+		slices.ContainsFunc(instr.Operands(nil), func(operand *ssa.Value) bool { return *operand != nil && usesName(*operand, names, depth+1) })
 }
 
 // newCode returns the call that makes the code in v, or nil if v possibly comes from a request or from a database.

@@ -80,6 +80,7 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleDefaultTokenKey        = "default-token-key"
 	RuleIgnoredHashError       = "ignored-hash-error"
 	RulePublicProfiler         = "public-profiler"
 	RuleCodeInReply            = "one-time-code-in-reply"
@@ -2205,6 +2206,18 @@ var Rules = []RuleInfo{
 		Consequence: ConsequenceWrong,
 		Trigger:     "A person selects a password with more than 72 bytes, for example a long sentence.",
 		Assumes:     "No other code limits the length of the password.",
+	},
+	{
+		ID:          RuleDefaultTokenKey,
+		Module:      ModuleLeaks,
+		Severity:    SeverityError,
+		Summary:     "A constant that becomes the key of the tokens if a setting is missing",
+		Finds:       "A constant that replaces a missing setting for the key of tokens or session cookies, as in `getEnv(\"JWT_SECRET\", \"my-secret\")`, or `if secret == \"\" { secret = \"my-secret\" }` after `os.Getenv(\"JWT_SECRET\")`. A server without the setting then has a key that each reader of the source code knows. The rule is silent if the package possibly refuses the constant, for example in production. Stop the program if the setting is missing",
+		Cause:       "The program reads the key from the environment, but uses a constant from the source code if the setting is missing. A server without the setting then starts, and uses the constant in production. Each person who sees the source code can then make a valid token for each user.",
+		Fix:         "Stop the program if the setting is missing. If developers need a default value, use it only if a setting tells that the program is not in production.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "The server starts without the setting, for example because its name has an error.",
+		Assumes:     "The key signs the tokens or the cookies of the users.",
 	},
 	{
 		ID:          RuleOutsideTransaction,

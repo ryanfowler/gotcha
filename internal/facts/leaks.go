@@ -160,3 +160,12 @@ type JSONReply struct {
 func (*JSONReply) AFact() {}
 
 func (*JSONReply) String() string { return "sends a parameter as JSON" }
+
+// HashesPassword is the fact that a function gives the hash of bcrypt for a parameter, and an error if the text is too long.
+type HashesPassword struct {
+	Param int // the index of the parameter
+}
+
+func (*HashesPassword) AFact() {}
+
+func (*HashesPassword) String() string { return "gives the hash of a password" }

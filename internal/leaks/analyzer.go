@@ -48,6 +48,7 @@ var factsOf = map[string][]*analysis.Analyzer{
 	report.RuleRequestInCommand: {security.TextAnalyzer},
 	report.RulePasswordInReply:  {security.PasswordAnalyzer},
 	report.RuleCodeInReply:      {security.JSONAnalyzer},
+	report.RuleIgnoredHashError: {security.HashAnalyzer},
 }
 
 // FactAnalyzers returns the analyzers whose facts the rules of cfg need from the dependencies of a package. Most rules
@@ -235,6 +236,7 @@ var checks = []struct {
 	{report.RuleCodeInReply, security.CheckCodeReplies},
 	{report.RulePublicProfiler, security.CheckPublicProfilers},
 	{report.RuleIgnoredHashError, security.CheckHashErrors},
+	{report.RuleDefaultTokenKey, security.CheckDefaultKeys},
 	{report.RuleOutsideTransaction, resource.CheckTransactions},
 	{report.RuleDeferInLoop, resource.CheckDeferInLoops},
 }
