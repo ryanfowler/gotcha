@@ -80,6 +80,7 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleNegativeAmount         = "negative-amount"
 	RuleLostUpdate             = "lost-update"
 	RuleLooseOr                = "loose-or"
 	RuleKeptCondition          = "kept-condition"
@@ -2297,6 +2298,18 @@ var Rules = []RuleInfo{
 		Consequence: ConsequenceWrong,
 		Trigger:     "Two requests change the same row at the same time.",
 		Assumes:     "No other code keeps the two requests apart, such as a lock in the caller.",
+	},
+	{
+		ID:          RuleNegativeAmount,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Summary:     "A client can increase its balance with a negative number",
+		Finds:       "A handler that subtracts a number of the request from a field or a column such as `balance` or `stock`, and does not refuse a negative number, as in `account.Balance -= input.Amount`. A client that sends -100 adds 100 to its balance, or orders a negative quantity and gets a negative price. The rule finds the subtraction in Go and in SQL, as in `balance = balance - $1`. It is silent if the code compares the number with 0 or 1, or if the tag of the field has an option such as `gt=0`",
+		Cause:       "The code subtracts a number of the request from an amount, and it does not refuse a negative number. The subtraction of a negative number increases the amount. A test such as `account.Balance < input.Amount` does not refuse a negative number.",
+		Fix:         "Refuse the request if the number is not more than 0, as in `if input.Amount <= 0`, or give the field the tag `binding:\"gt=0\"`. An unsigned type is also sufficient.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "A client sends a negative number.",
+		Assumes:     "No other code refuses a negative number, such as a trigger of the database.",
 	},
 	{
 		ID:          RuleOutsideTransaction,

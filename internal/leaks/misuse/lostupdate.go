@@ -23,8 +23,6 @@ var (
 	savesRow          = engine.NewFuncSet(map[string]string{bothGorms: "Save Updates"})
 	savesText         = engine.NewFuncSet(map[string]string{bothGorms: "Update UpdateColumn"})
 	beginsTransaction = engine.NewFuncSet(map[string]string{bothGorms: "Begin BeginTx"})
-	// namesAmount matches the names of fields with an amount that many requests change.
-	namesAmount = inspect.NameWords{Ends: inspect.Words("balance stock quantity inventory credit credits points coins")}
 	// namesLock matches the names of functions that keep other requests away, and noLock the names that only look so.
 	namesLock = inspect.NameWords{Contains: inspect.Words("lock mutex"), Is: inspect.Words("version")}
 	noLock    = inspect.NameWords{Contains: inspect.Words("block clock")}
@@ -114,7 +112,7 @@ func fieldIn(v ssa.Value) (row ssa.Value, field *types.Var) {
 	if !ok {
 		return nil, nil
 	}
-	if field, ok := engine.FieldVar(addr); ok && namesAmount.Matches(field.Name()) && inspect.IsBasic(field.Type(), types.IsNumeric) {
+	if field, ok := engine.FieldVar(addr); ok && inspect.NamesAmount.Matches(field.Name()) && inspect.IsBasic(field.Type(), types.IsNumeric) {
 		return engine.Origin(addr.X), field
 	}
 	return nil, nil
