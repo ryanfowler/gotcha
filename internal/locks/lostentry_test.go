@@ -618,3 +618,87 @@ func (c *store) Half() *entry {
 	cfg.Rules = map[string]bool{report.RuleLostMapEntry: true}
 	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
 }
+
+// TestLostMapEntryVersions examines packages that make random names, with any major version.
+func TestLostMapEntryVersions(t *testing.T) {
+	uuid := `package uuid
+
+type UUID [16]byte
+
+func (UUID) String() string { return "" }
+
+func NewV4() (UUID, error)          { return UUID{}, nil }
+func FromString(string) (UUID, error) { return UUID{}, nil }
+`
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"github.com/gofrs/uuid/uuid.go":    uuid,
+		"github.com/gofrs/uuid/v5/uuid.go": uuid,
+		"p/p.go": `package p
+
+import (
+	"sync"
+
+	"github.com/gofrs/uuid"
+	uuid5 "github.com/gofrs/uuid/v5"
+)
+
+type entry struct{ n int }
+
+type store struct {
+	mu      sync.RWMutex
+	entries map[string]*entry
+}
+
+func (s *store) New() {
+	id, _ := uuid.NewV4()
+	key := id.String()
+	s.mu.RLock()
+	e, ok := s.entries[key]
+	s.mu.RUnlock()
+	if !ok {
+		e = &entry{}
+		s.mu.Lock()
+		s.entries[key] = e
+		s.mu.Unlock()
+	}
+	e.n++
+}
+
+func (s *store) New5() {
+	id, _ := uuid5.NewV4()
+	key := id.String()
+	s.mu.RLock()
+	e, ok := s.entries[key]
+	s.mu.RUnlock()
+	if !ok {
+		e = &entry{}
+		s.mu.Lock()
+		s.entries[key] = e
+		s.mu.Unlock()
+	}
+	e.n++
+}
+
+func (s *store) Parsed5(text string) {
+	id, _ := uuid5.FromString(text)
+	key := id.String()
+	s.mu.RLock()
+	e, ok := s.entries[key]
+	s.mu.RUnlock()
+	if !ok {
+		e = &entry{}
+		s.mu.Lock()
+		s.entries[key] = e // want "can replace the entry"
+		s.mu.Unlock()
+	}
+	e.n++
+}
+`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cfg := locks.DefaultConfig()
+	cfg.Rules = map[string]bool{report.RuleLostMapEntry: true}
+	analyzertest.Run(t, dir, locks.NewAnalyzer(cfg), "p")
+}

@@ -206,7 +206,7 @@ func isRandomName(v ssa.Value, depth int) bool {
 		if callee == nil || callee.Object() == nil {
 			return false
 		}
-		if engine.SSAFuncIs(callee, makesRandomName...) {
+		if makesRandomName.HasSSAFunc(callee) {
 			return true
 		}
 		if callee.Pkg == x.Parent().Pkg {
@@ -233,28 +233,17 @@ func isNumber(t types.Type) bool {
 }
 
 // makesRandomName holds functions that give a new random name.
-var makesRandomName = []string{
-	"crypto/rand.Text",
-	"github.com/google/uuid.New",
-	"github.com/google/uuid.NewString",
-	"github.com/google/uuid.NewRandom",
-	"github.com/google/uuid.NewUUID",
-	"github.com/google/uuid.NewV6",
-	"github.com/google/uuid.NewV7",
-	"github.com/gofrs/uuid.NewV1",
-	"github.com/gofrs/uuid.NewV4",
-	"github.com/gofrs/uuid.NewV6",
-	"github.com/gofrs/uuid.NewV7",
-	"github.com/satori/go.uuid.NewV1",
-	"github.com/satori/go.uuid.NewV4",
-	"github.com/rs/xid.New",
-	"github.com/segmentio/ksuid.New",
-	"github.com/segmentio/ksuid.NewRandom",
-	"github.com/oklog/ulid/v2.Make",
-	"github.com/matoous/go-nanoid/v2.New",
-	"github.com/matoous/go-nanoid/v2.Must",
-	"github.com/hashicorp/go-uuid.GenerateUUID",
-}
+var makesRandomName = engine.NewFuncSet(map[string]string{
+	"crypto/rand":                     "Text",
+	"github.com/google/uuid":          "New NewString NewRandom NewUUID NewV6 NewV7",
+	"github.com/gofrs/uuid/v*":        "NewV1 NewV4 NewV6 NewV7",
+	"github.com/satori/go.uuid":       "NewV1 NewV4",
+	"github.com/rs/xid":               "New",
+	"github.com/segmentio/ksuid":      "New NewRandom",
+	"github.com/oklog/ulid/v2":        "Make",
+	"github.com/matoous/go-nanoid/v2": "New Must",
+	"github.com/hashicorp/go-uuid":    "GenerateUUID",
+})
 
 // returnsRandomName reports whether each return of fn gives a random name, or an error.
 func returnsRandomName(fn *ssa.Function, depth int) bool {
