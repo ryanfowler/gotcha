@@ -80,6 +80,7 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RulePasswordInLog          = "password-in-log"
 	RuleTokenWithoutEnd        = "token-without-end"
 	RuleServedEnvFile          = "served-env-file"
 	RuleUncheckedToken         = "unchecked-token"
@@ -2140,6 +2141,18 @@ var Rules = []RuleInfo{
 		Consequence: ConsequenceVulnerability,
 		Trigger:     "A person gets the token of a different person, for example from a log or from a browser.",
 		Assumes:     "The server does not keep the token itself, and thus cannot refuse it.",
+	},
+	{
+		ID:          RulePasswordInLog,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Summary:     "A server that writes the password of a person to its log",
+		Finds:       "A handler that prints the password of a request, as in `log.Println(req.Email, req.Password)` or `fmt.Println(r.FormValue(\"password\"))`, or the full struct with the password, as in `log.Printf(\"%+v\", req)`. Each person who can read the log then knows the password. The rule is silent if the code changes the password before, for example to a hash. Omit the password from the message",
+		Cause:       "The value comes from a request, and it is the password that a person entered. The log keeps it as plain text. Other persons and systems can often read a log, and many copies of it exist.",
+		Fix:         "Remove the password from the log message. If you print a full struct, print its other fields, or give the type a method String that omits the password.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "A person logs in or registers, and a different person reads the log.",
+		Assumes:     "The output of the server goes to a file or to a system that collects logs.",
 	},
 	{
 		ID:          RuleOutsideTransaction,
