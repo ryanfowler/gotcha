@@ -8,7 +8,6 @@ import (
 	"go/token"
 	"io"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -824,20 +823,20 @@ func (p *pretty) diff(fix SuggestedFix) []string {
 	var entries []diffLine
 	maxLine := 0
 	delta := make(map[string]int) // running new-file line offset per file
-	for _, edit := range fix.Edits {
-		data, err := os.ReadFile(edit.File)
-		if err != nil || edit.Start < 0 || edit.End < edit.Start || edit.End > len(data) {
+	for _, edit := range inFileOrder(fix.Edits) {
+		text, ok := p.sources.text(edit.File)
+		if !ok || edit.Start < 0 || edit.End < edit.Start || edit.End > len(text) {
 			return nil
 		}
 		// Compare the whole lines that the edit touches.
-		from := bytes.LastIndexByte(data[:edit.Start], '\n') + 1
-		to := len(data)
-		if i := bytes.IndexByte(data[edit.End:], '\n'); i >= 0 {
+		from := strings.LastIndexByte(text[:edit.Start], '\n') + 1
+		to := len(text)
+		if i := strings.IndexByte(text[edit.End:], '\n'); i >= 0 {
 			to = edit.End + i
 		}
-		startLine := bytes.Count(data[:from], []byte{'\n'}) + 1
-		before := strings.Split(string(data[from:to]), "\n")
-		after := strings.Split(string(data[from:edit.Start])+edit.NewText+string(data[edit.End:to]), "\n")
+		startLine := strings.Count(text[:from], "\n") + 1
+		before := strings.Split(text[from:to], "\n")
+		after := strings.Split(text[from:edit.Start]+edit.NewText+text[edit.End:to], "\n")
 		// An edit that adds whole lines does not change the lines around them.
 		for len(before) > 0 && len(after) > 0 && before[0] == after[0] {
 			before, after = before[1:], after[1:]
@@ -903,22 +902,40 @@ func (p *pretty) diff(fix SuggestedFix) []string {
 	return out
 }
 
+// inFileOrder returns the edits sorted by their position in each file. The files
+// stay in the order of their first edits.
+func inFileOrder(edits []TextEdit) []TextEdit {
+	files := make(map[string]int)
+	for _, e := range edits {
+		if _, ok := files[e.File]; !ok {
+			files[e.File] = len(files)
+		}
+	}
+	return slices.SortedStableFunc(slices.Values(edits), func(a, b TextEdit) int {
+		return cmp.Or(cmp.Compare(files[a.File], files[b.File]), cmp.Compare(a.Start, b.Start), cmp.Compare(a.End, b.End))
+	})
+}
+
 // isIdent reports whether r can be in a Go identifier.
 func isIdent(r rune) bool {
 	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
 // widthOf returns the number of characters of text, without the
-// sequences that tty.Painter.Paint adds.
+// sequences that the methods of tty.Painter add.
 func widthOf(text string) int {
 	width := 0
 	for {
-		before, after, painted := strings.Cut(text, "\x1b[")
+		before, after, found := strings.Cut(text, "\x1b")
 		width += utf8.RuneCountInString(before)
-		if !painted {
+		if !found {
 			return width
 		}
-		_, text, _ = strings.Cut(after, "m")
+		end := "m" // of a style
+		if strings.HasPrefix(after, "]") {
+			end = "\x1b\\" // of a link
+		}
+		_, text, _ = strings.Cut(after, end)
 	}
 }
 

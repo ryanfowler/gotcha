@@ -66,7 +66,7 @@ func writeHelp(w io.Writer, fs *flag.FlagSet, paint tty.Painter) {
 		pad := strings.Repeat(" ", max(40-len(command), 1))
 		return "  " + paint.Paint(tty.Cyan, command) + pad + text + "\n"
 	}
-	fmt.Fprint(w, paint.Paint(tty.Bold, "gotcha")+" finds lock, data-race, leak, and unsafe-pointer defects in Go code.\n\n"+
+	fmt.Fprint(w, paint.Paint(tty.Bold, "gotcha")+" finds lock, data-race, leak, unsafe-pointer, and security defects in Go code.\n\n"+
 		heading("Usage:")+"\n"+
 		row("gotcha [flags] [packages]", "analyze packages and report findings")+
 		row("gotcha -serve [flags] [packages]", "analyze packages and show the results in a browser")+
@@ -80,6 +80,13 @@ func writeHelp(w io.Writer, fs *flag.FlagSet, paint tty.Painter) {
 		row("gotcha -serve ./...", "browse the findings and the lock matrices")+
 		"\nThe package patterns are those of the go command; the default is \".\".\n"+
 		"Put the flags before the packages.\n")
+	writeFlags(w, fs, paint)
+}
+
+// writeExplainHelp writes the usage and the flags of "gotcha explain".
+func writeExplainHelp(w io.Writer, fs *flag.FlagSet, paint tty.Painter) {
+	fmt.Fprintf(w, "%s describes one rule: what it finds, what to do, and how to select and ignore it.\nWithout a rule, it lists all the rules.\n\n%s\n  %s\n",
+		paint.Paint(tty.Bold, "gotcha explain"), paint.Paint(tty.Bold, "Usage:"), paint.Paint(tty.Cyan, "gotcha explain [flags] [rule]"))
 	writeFlags(w, fs, paint)
 }
 

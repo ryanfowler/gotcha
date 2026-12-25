@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -657,5 +658,50 @@ func TestMissingFileLineOne(t *testing.T) {
 	}
 	if strings.Contains(got, " 1 │") {
 		t.Errorf("WritePretty rendered empty source box for missing file:\n%s", got)
+	}
+}
+
+func TestWidthOf(t *testing.T) {
+	paint := tty.Painter(true)
+	for text, want := range map[string]int{
+		"":                                       0,
+		"naïve":                                  5,
+		paint.Paint(tty.Red, "ab") + "c":         3,
+		paint.Link("file:///tmp/m.go", "m.go:1"): 6,
+		"in " + paint.Link("file:///m.go", paint.Paint(tty.Dim, "m.go")) + "!": 8,
+	} {
+		if got := widthOf(text); got != want {
+			t.Errorf("widthOf(%q) = %d, want %d", text, got, want)
+		}
+	}
+}
+
+// The new line numbers of a fix do not depend on the order of its edits.
+func TestPrettyDiffOrder(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "a.go")
+	const src = "package p\n\nfunc f() {\n\ta()\n\tb()\n}\n"
+	if err := os.WriteFile(file, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a, b := strings.Index(src, "a()"), strings.Index(src, "b()")
+	fix := SuggestedFix{Edits: []TextEdit{
+		{File: file, Start: b, End: b + 3, NewText: "b2()"},
+		{File: file, Start: a, End: a + 3, NewText: "a1()\n\ta2()"},
+	}}
+	p := &pretty{sources: make(sourceColumns)}
+	got := p.diff(fix)
+	want := []string{"4 - a()", "4 + a1()", "5 + a2()", "5 - b()", "6 + b2()"}
+	if !slices.Equal(got, want) {
+		t.Errorf("diff = %q, want %q", got, want)
+	}
+	if fix.Edits[0].Start != b {
+		t.Error("diff changed the order of the edits in the finding")
+	}
+	// The source that the output shows and the source of the diff are the same.
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.diff(fix); !slices.Equal(got, want) {
+		t.Errorf("diff reads the file again: %q", got)
 	}
 }

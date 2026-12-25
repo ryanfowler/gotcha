@@ -10,6 +10,75 @@
       },
       "results": [
         {
+          "fixes": [
+            {
+              "artifactChanges": [
+                {
+                  "artifactLocation": {
+                    "uri": "count/count.go",
+                    "uriBaseId": "SRCROOT"
+                  },
+                  "replacements": [
+                    {
+                      "deletedRegion": {
+                        "endColumn": 1,
+                        "endLine": 2,
+                        "startColumn": 1,
+                        "startLine": 2
+                      },
+                      "insertedContent": {
+                        "text": "\nimport \"sync/atomic\"\n"
+                      }
+                    },
+                    {
+                      "deletedRegion": {
+                        "endColumn": 20,
+                        "endLine": 4,
+                        "startColumn": 19,
+                        "startLine": 4
+                      },
+                      "insertedContent": {
+                        "text": "atomic.LoadInt64(\u0026n)"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "description": {
+                "text": "Use atomic.LoadInt64"
+              }
+            }
+          ],
+          "level": "warning",
+          "locations": [
+            {
+              "logicalLocations": [
+                {
+                  "fullyQualifiedName": "example.com/app/count.Get"
+                }
+              ],
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "count/count.go",
+                  "uriBaseId": "SRCROOT"
+                },
+                "region": {
+                  "startColumn": 19,
+                  "startLine": 4
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "n is read without sync/atomic"
+          },
+          "partialFingerprints": {
+            "gotcha/v1": "780bc31388e8fa8f"
+          },
+          "ruleId": "mixed-atomic-access",
+          "ruleIndex": 21
+        },
+        {
           "level": "error",
           "locations": [
             {
@@ -165,6 +234,30 @@
               },
               "shortDescription": {
                 "text": "Struct field used without its mutex in a function that locks it"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "enabled": false,
+                "level": "error"
+              },
+              "fullDescription": {
+                "text": "A client can select each website as the target of this redirect. The code sends the browser to an address from the request. A person who sees a link to this server trusts it, but the link can go to a different website, for example a copy of the login page. An address that starts with // also goes to a different website. Parse the address with `url.Parse`, and refuse it if it has a scheme or a host. As an alternative, permit only known addresses."
+              },
+              "help": {
+                "text": "The code sends the browser to an address from the request. A person who sees a link to this server trusts it, but the link can go to a different website, for example a copy of the login page. An address that starts with // also goes to a different website. Parse the address with `url.Parse`, and refuse it if it has a scheme or a host. As an alternative, permit only known addresses."
+              },
+              "id": "request-in-redirect",
+              "name": "request-in-redirect",
+              "properties": {
+                "module": "security",
+                "security-severity": "8.0",
+                "tags": [
+                  "security"
+                ]
+              },
+              "shortDescription": {
+                "text": "A client can select each website as the target of this redirect"
               }
             }
           ],

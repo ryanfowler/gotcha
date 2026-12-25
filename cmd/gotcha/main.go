@@ -1,13 +1,15 @@
 // Command gotcha is a static analyzer for Go. It finds struct fields
 // that are used without the mutex that guards them, data races between
 // goroutines that use no mutex at all, and unsafe code that breaks the
-// rules of the garbage collector, of memory layout, and of cgo.
+// rules of the garbage collector, of memory layout, and of cgo. It also
+// finds leaks of goroutines and resources, mistakes in the use of common
+// packages, and security vulnerabilities.
 //
 // Usage:
 //
 //	gotcha [flags] [packages]
 //	gotcha -serve [flags] [packages]
-//	gotcha explain [rule]
+//	gotcha explain [flags] [rule]
 //	gotcha version
 //
 // The exit status is 0 if there are no new findings, 1 if there are
@@ -21,6 +23,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"os/signal"
@@ -79,46 +82,43 @@ func version() string {
 	return "(devel)"
 }
 
-// parse parses the flags of gotcha. It returns the package patterns
+// parse parses the flags of a command. It returns the other arguments
 // and true, or the exit status and false. For the flag -h, it writes
-// the help text to stdout. For a wrong flag, it writes only the error:
+// the text of help to stdout. For a wrong flag, it writes only the error:
 // the help text would hide it.
-func parse(fs *flag.FlagSet, args []string, stdout, stderr io.Writer) (patterns []string, status int, ok bool) {
+func parse(fs *flag.FlagSet, args []string, help func(io.Writer, *flag.FlagSet, tty.Painter), stdout, stderr io.Writer) (rest []string, status int, ok bool) {
 	fs.SetOutput(io.Discard)
 	fs.Usage = func() {}
 	switch err := fs.Parse(args); {
 	case errors.Is(err, flag.ErrHelp):
-		writeHelp(stdout, fs, tty.Colors(tty.ColorAuto, stdout))
+		help(stdout, fs, tty.Colors(tty.ColorAuto, stdout))
 		return nil, exitClean, false
 	case err != nil:
 		newConsole(stderr, tty.ColorAuto).errorf("%v; run \"%s -h\" to see the flags", err, fs.Name())
 		return nil, exitError, false
 	}
-	patterns = fs.Args()
-	if len(patterns) == 0 {
-		patterns = []string{"."}
-	}
-	return patterns, 0, true
+	return fs.Args(), 0, true
 }
 
 // check implements the root "gotcha" command, including "-serve".
 func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var opts options
+	var output outputOptions
 	fs := flag.NewFlagSet("gotcha", flag.ContinueOnError)
 	opts.register(fs)
-	format := fs.String("format", "auto", "output format: auto, pretty, text, json, or sarif; auto is pretty on a terminal and text otherwise")
+	fs.StringVar(&output.format, "format", "auto", "output format: auto, pretty, text, json, or sarif; auto is pretty on a terminal and text otherwise")
 	out := fs.String("out", "", "write the output to this file; the default is standard output")
-	baselinePath := fs.String("baseline", "", "do not report the findings that this baseline file accepts")
+	fs.StringVar(&output.baseline, "baseline", "", "do not report the findings that this baseline file accepts")
 	writeBaseline := fs.String("write-baseline", "", "write the current findings to this baseline file")
 	uiData := fs.String("export-ui-data", "", "write the findings and the lock matrices to this JSON file")
 	changedFilesFlag := fs.String("changed-files", "", "comma-separated file paths; report only findings in these files")
 	diffBase := fs.String("diff-base", "", "git revision; report only findings in files changed relative to this revision")
-	confidence := fs.String("confidence", report.ConfidenceLikely, "smallest confidence of the reported findings: unsupported, likely, or proven; proven omits the findings that depend on an assumption, and unsupported adds those for which the program gives no evidence")
+	fs.StringVar(&output.confidence, "confidence", report.ConfidenceLikely, "smallest confidence of the reported findings: unsupported, likely, or proven; proven omits the findings that depend on an assumption, and unsupported adds those for which the program gives no evidence")
 	fix := fs.Bool("fix", false, "apply suggested fixes to source files")
 	serveMode := fs.Bool("serve", false, "start the web UI server to browse findings and lock matrices in a browser")
 	port := fs.Int("port", ui.DefaultPort, "port on 127.0.0.1 for -serve; if the port is in use, gotcha takes a free one")
 	fromJSON := fs.String("from-json", "", "show the report in this file, which -export-ui-data wrote, with -serve; no analysis runs")
-	patterns, status, ok := parse(fs, args, stdout, stderr)
+	patterns, status, ok := parse(fs, args, writeHelp, stdout, stderr)
 	if !ok {
 		return status
 	}
@@ -134,6 +134,10 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if set["explain-race"] && opts.explainRace == "" {
 		return fail(errors.New("-explain-race expects file:line"))
 	}
+	noPatterns := len(patterns) == 0
+	if len(patterns) == 0 {
+		patterns = []string{"."}
+	}
 	if *serveMode {
 		if opts.explain != "" {
 			return fail(fmt.Errorf("-explain cannot be combined with -serve"))
@@ -144,6 +148,17 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		for _, name := range []string{"format", "out", "baseline", "write-baseline", "export-ui-data", "changed-files", "diff-base", "confidence", "fix"} {
 			if set[name] {
 				return fail(fmt.Errorf("-%s cannot be combined with -serve", name))
+			}
+		}
+		if *fromJSON != "" {
+			// No analysis runs, so these arguments would have no effect.
+			for _, name := range slices.Sorted(maps.Keys(set)) {
+				if !slices.Contains([]string{"serve", "from-json", "port", "color"}, name) {
+					return fail(fmt.Errorf("-%s cannot be combined with -from-json, which runs no analysis", name))
+				}
+			}
+			if !noPatterns {
+				return fail(fmt.Errorf("the package %s cannot be combined with -from-json, which runs no analysis", patterns[0]))
 			}
 		}
 		return serve(ctx, &opts, set, *port, *fromJSON, patterns, stdout, con)
@@ -159,20 +174,23 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	lc.apply(&opts, set, format, baselinePath, confidence)
-	if !slices.Contains(formats, *format) {
-		return fail(fmt.Errorf("unknown format %q; use one of %s", *format, strings.Join(formats, ", ")))
+	if err := lc.apply(&opts, &output, set); err != nil {
+		return fail(err)
 	}
-	if !slices.Contains(confidences, *confidence) {
-		return fail(fmt.Errorf("unknown confidence %q; use one of %s", *confidence, strings.Join(confidences, ", ")))
+	con = newConsole(stderr, opts.color) // the config file can set the colors
+	if err := checkChoice("format", output.format, formats); err != nil {
+		return fail(err)
 	}
-	opts.unsupported = *confidence == report.ConfidenceUnsupported
+	if err := checkChoice("confidence", output.confidence, confidences); err != nil {
+		return fail(err)
+	}
+	opts.unsupported = output.confidence == report.ConfidenceUnsupported
 	// A person reads a terminal. A program reads a pipe or a file.
 	toTerminal := *out == "" && tty.IsTerminal(stdout)
-	if *format == "auto" {
-		*format = "text"
+	if output.format == "auto" {
+		output.format = "text"
 		if toTerminal {
-			*format = "pretty"
+			output.format = "pretty"
 		}
 	}
 	if *fix && *writeBaseline != "" {
@@ -187,9 +205,9 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var baseline *report.Baseline
 	// When writing a new baseline without an explicit -baseline flag,
 	// do not fail if a config-specified baseline file does not exist yet.
-	if *baselinePath != "" && (*writeBaseline == "" || set["baseline"]) {
+	if output.baseline != "" && (*writeBaseline == "" || set["baseline"]) {
 		var err error
-		if baseline, err = report.LoadBaseline(*baselinePath); err != nil {
+		if baseline, err = report.LoadBaseline(output.baseline); err != nil {
 			return fail(lc.wrapErr(err))
 		}
 	}
@@ -225,7 +243,7 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		findings = baseline.Filter(findings)
 		pretty.Accepted = len(all.Findings) - len(findings)
 	}
-	if *confidence == report.ConfidenceProven {
+	if output.confidence == report.ConfidenceProven {
 		shown := slices.DeleteFunc(slices.Clone(findings), func(f report.Finding) bool { return f.Confidence != report.ConfidenceProven })
 		pretty.Unsure = len(findings) - len(shown)
 		findings = shown
@@ -269,7 +287,7 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var write func(io.Writer) error
 	// As a compiler does, name the files from the working directory.
 	dir, _ := os.Getwd()
-	switch *format {
+	switch output.format {
 	case "pretty":
 		pretty.Dir = dir
 		if toTerminal {
@@ -282,6 +300,12 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		// The matrices are large and belong to the UI data.
 		write = report.NewReport(findings, nil, all.Root).WriteJSON
 	case "sarif":
+		if pretty.NoSource {
+			// The offsets of the other fixes can be wrong also.
+			for i := range rep.Findings {
+				rep.Findings[i].Fixes = nil
+			}
+		}
 		write = func(w io.Writer) error { return rep.WriteSARIF(w, version(), repositoryRoot(all.Root)) }
 	}
 	if *out == "" {
@@ -333,7 +357,10 @@ func serve(ctx context.Context, opts *options, set map[string]bool, port int, fr
 		if err != nil {
 			return fail(err)
 		}
-		lc.apply(opts, set, nil, nil, nil)
+		if err := lc.apply(opts, nil, set); err != nil {
+			return fail(err)
+		}
+		con = newConsole(con.w, opts.color) // the config file can set the colors
 		selection, err := opts.suite()
 		if err != nil {
 			return fail(lc.wrapErr(err))
@@ -385,7 +412,14 @@ func serve(ctx context.Context, opts *options, set map[string]bool, port int, fr
 // rule and how to select and ignore it. Without a rule, it lists all
 // the rules.
 func explain(args []string, stdout, stderr io.Writer) int {
-	paint := tty.Colors(tty.ColorAuto, stdout)
+	var color string
+	fs := flag.NewFlagSet("gotcha explain", flag.ContinueOnError)
+	registerColor(fs, &color)
+	args, status, ok := parse(fs, args, writeExplainHelp, stdout, stderr)
+	if !ok {
+		return status
+	}
+	paint := tty.Colors(color, stdout)
 	severity := func(s string) string {
 		if s == report.SeverityError {
 			return paint.Paint(tty.Red, s)
@@ -445,7 +479,7 @@ func explain(args []string, stdout, stderr io.Writer) int {
 	}
 	rule, ok := report.LookupRule(args[0])
 	if !ok || len(args) > 1 {
-		newConsole(stderr, tty.ColorAuto).errorf("unknown rule %q; run \"gotcha explain\" to see the rules", strings.Join(args, " "))
+		newConsole(stderr, color).errorf("unknown rule %q; run \"gotcha explain\" to see the rules", strings.Join(args, " "))
 		return exitError
 	}
 	paragraph := func(text string) {

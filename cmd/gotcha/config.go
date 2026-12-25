@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/ryanfowler/gotcha/internal/report"
+	"github.com/ryanfowler/gotcha/internal/tty"
 )
 
 const defaultConfigName = ".gotcha.json"
@@ -22,6 +23,18 @@ var formats = []string{"auto", "pretty", "text", "json", "sarif"}
 
 // confidences are the values of the flag -confidence, the smallest first.
 var confidences = []string{report.ConfidenceUnsupported, report.ConfidenceLikely, report.ConfidenceProven}
+
+// colors are the values of the flag -color.
+var colors = []string{tty.ColorAuto, tty.ColorAlways, tty.ColorNever}
+
+// checkChoice returns an error if value is not one of the choices for the
+// option with the given name.
+func checkChoice(name, value string, choices []string) error {
+	if slices.Contains(choices, value) {
+		return nil
+	}
+	return fmt.Errorf("unknown %s %q; use one of %s", name, value, strings.Join(choices, ", "))
+}
 
 // fileConfig is the JSON schema of .gotcha.json.
 type fileConfig struct {
@@ -34,6 +47,9 @@ type fileConfig struct {
 	Baseline       string   `json:"baseline"`
 	Format         string   `json:"format"`
 	Confidence     string   `json:"confidence"`
+	Cache          *bool    `json:"cache"`
+	CacheDir       string   `json:"cache_dir"`
+	Color          string   `json:"color"`
 }
 
 // loadedConfig holds a decoded config file together with its path.
@@ -98,7 +114,8 @@ func discoverConfig() string {
 	}
 }
 
-// readConfigFile reads and strictly decodes a .gotcha.json file.
+// readConfigFile reads and strictly decodes a .gotcha.json file. It does not
+// examine the options that only some commands use; see apply.
 func readConfigFile(path string) (*fileConfig, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -119,8 +136,10 @@ func readConfigFile(path string) (*fileConfig, error) {
 		}
 		return nil, fmt.Errorf("config %s: %w", path, err)
 	}
-	if cfg.Format != "" && !slices.Contains(formats, cfg.Format) {
-		return nil, fmt.Errorf("config %s: unknown format %q; use one of %s", path, cfg.Format, strings.Join(formats, ", "))
+	if cfg.Color != "" {
+		if err := checkChoice("color", cfg.Color, colors); err != nil {
+			return nil, fmt.Errorf("config %s: %w", path, err)
+		}
 	}
 	if cfg.Jobs != nil && *cfg.Jobs < 1 {
 		return nil, fmt.Errorf("config %s: jobs must be 1 or more, got %d", path, *cfg.Jobs)
@@ -138,12 +157,19 @@ func visitedFlags(fs *flag.FlagSet) map[string]bool {
 	return set
 }
 
-// apply merges lc into o (and optionally format and baselinePath when
-// not serving) for every option that was not explicitly set on the
-// command line.
-func (lc *loadedConfig) apply(o *options, set map[string]bool, format, baselinePath, confidence *string) {
+// outputOptions are the options of a run that writes a report. The web UI
+// does not use them.
+type outputOptions struct {
+	format, baseline, confidence string
+}
+
+// apply merges lc into o and out for every option that was not explicitly
+// set on the command line. If out is nil, the command does not write a
+// report, and the values of its options in the file do not matter.
+// Otherwise, a wrong value is an error, also if a flag replaces it.
+func (lc *loadedConfig) apply(o *options, out *outputOptions, set map[string]bool) error {
 	if lc == nil || lc.cfg == nil {
-		return
+		return nil
 	}
 	cfg := lc.cfg
 	if !set["enable"] && len(cfg.Enable) > 0 {
@@ -164,19 +190,48 @@ func (lc *loadedConfig) apply(o *options, set map[string]bool, format, baselineP
 	if !set["jobs"] && cfg.Jobs != nil {
 		o.jobs = *cfg.Jobs
 	}
-	if format != nil && !set["format"] && cfg.Format != "" {
-		*format = cfg.Format
+	if !set["color"] && cfg.Color != "" {
+		o.color = cfg.Color
 	}
-	if confidence != nil && !set["confidence"] && cfg.Confidence != "" {
-		*confidence = cfg.Confidence
+	switch {
+	case cfg.CacheDir == "":
+		o.fileCache = cfg.Cache != nil && *cfg.Cache
+	case !cacheDirOff(cfg.CacheDir):
+		o.fileCache = cfg.Cache == nil || *cfg.Cache
+		o.fileCacheDir = lc.resolve(cfg.CacheDir)
 	}
-	if baselinePath != nil && !set["baseline"] && cfg.Baseline != "" {
-		if filepath.IsAbs(cfg.Baseline) {
-			*baselinePath = cfg.Baseline
-		} else {
-			*baselinePath = filepath.Join(filepath.Dir(lc.path), cfg.Baseline)
+	if out == nil {
+		return nil
+	}
+	if cfg.Format != "" {
+		if err := checkChoice("format", cfg.Format, formats); err != nil {
+			return lc.wrapErr(err)
+		}
+		if !set["format"] {
+			out.format = cfg.Format
 		}
 	}
+	if cfg.Confidence != "" {
+		if err := checkChoice("confidence", cfg.Confidence, confidences); err != nil {
+			return lc.wrapErr(err)
+		}
+		if !set["confidence"] {
+			out.confidence = cfg.Confidence
+		}
+	}
+	if !set["baseline"] && cfg.Baseline != "" {
+		out.baseline = lc.resolve(cfg.Baseline)
+	}
+	return nil
+}
+
+// resolve returns a path from the config file. A relative path starts at
+// the directory of the file.
+func (lc *loadedConfig) resolve(path string) string {
+	if filepath.IsAbs(path) {
+		return path
+	}
+	return filepath.Join(filepath.Dir(lc.path), path)
 }
 
 // wrapErr annotates an error with the config file path when a config

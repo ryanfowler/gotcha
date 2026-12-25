@@ -7,9 +7,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
+	"unicode/utf8"
 )
 
-var update = flag.Bool("update", false, "write the table of the rules in README.md again")
+var update = flag.Bool("update", false, "write the table of the rules in README.md and the golden files again")
 
 // TestReadme compares the table of the rules in README.md with the catalog.
 func TestReadme(t *testing.T) {
@@ -68,6 +70,8 @@ func TestRules(t *testing.T) {
 		}
 		if r.Summary == "" || strings.HasSuffix(r.Summary, ".") {
 			t.Errorf("rule %s has the summary %q", r.ID, r.Summary)
+		} else if first, _ := utf8.DecodeRuneInString(r.Summary); !unicode.IsUpper(first) && !unicode.IsDigit(first) {
+			t.Errorf("rule %s has a summary that does not start as a sentence: %q", r.ID, r.Summary)
 		}
 		if r.Finds == "" || strings.ContainsAny(r.Finds, "\n") {
 			t.Errorf("rule %s has a text for the documentation that is not one line: %q", r.ID, r.Finds)

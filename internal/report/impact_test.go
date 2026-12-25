@@ -1,6 +1,7 @@
 package report
 
 import (
+	"fmt"
 	"go/ast"
 	"go/importer"
 	"go/parser"
@@ -49,12 +50,88 @@ func Lit() { http.HandleFunc("/x", func(http.ResponseWriter, *http.Request) { /*
 func unused() { /*library*/ }
 `
 	fset := token.NewFileSet()
+	checkExposures(t, fset, src, importer.ForCompiler(fset, "source", nil))
+}
+
+// TestExposureOfFrameworks checks the handlers of the servers that are not in the standard library.
+func TestExposureOfFrameworks(t *testing.T) {
+	fset := token.NewFileSet()
+	deps := make(sourceImporter)
+	for path, src := range map[string]string{
+		"context":                     "package context; type Context interface{ Err() error }",
+		"github.com/gin-gonic/gin":    "package gin; type Context struct{}",
+		"github.com/labstack/echo/v4": "package echo; type Context interface{ Path() string }",
+		"github.com/labstack/echo/v5": "package echo; type Context struct{}",
+		"github.com/gofiber/fiber/v2": "package fiber; type Ctx struct{}",
+		"github.com/gofiber/fiber/v3": "package fiber; type Ctx interface{ Path() string }",
+		"github.com/valyala/fasthttp": "package fasthttp; type RequestCtx struct{}; type Client struct{}",
+		"google.golang.org/grpc":      "package grpc; type UnaryServerInfo struct{}; type CallOption interface{}",
+		"example.com/pb":              "package pb; type Req struct{}; type UnimplementedStoreServer struct{}; func (UnimplementedStoreServer) Get(any, *Req) (*Req, error) { return nil, nil }",
+	} {
+		file, err := parser.ParseFile(fset, path+".go", src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if deps[path], err = new(types.Config).Check(path, fset, []*ast.File{file}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkExposures(t, fset, `package main
+
+import (
+	"context"
+
+	"example.com/pb"
+	"github.com/gin-gonic/gin"
+	echo4 "github.com/labstack/echo/v4"
+	echo5 "github.com/labstack/echo/v5"
+	fiber2 "github.com/gofiber/fiber/v2"
+	fiber3 "github.com/gofiber/fiber/v3"
+	"github.com/valyala/fasthttp"
+	"google.golang.org/grpc"
+)
+
+func Gin(c *gin.Context) { /*request-handler*/ helper() }
+func helper() { /*request-handler*/ }
+func Echo4(c echo4.Context) error { /*request-handler*/ return nil }
+func Echo5(c *echo5.Context) error { /*request-handler*/ return nil }
+func Fiber2(c *fiber2.Ctx) error { /*request-handler*/ return nil }
+func Fiber3(c fiber3.Ctx) error { /*request-handler*/ return nil }
+func Fast(ctx *fasthttp.RequestCtx) { /*request-handler*/ }
+func Middleware() any { return func(*gin.Context) { /*request-handler*/ } }
+func Interceptor(ctx context.Context, req any, info *grpc.UnaryServerInfo) { /*request-handler*/ }
+func Call(c *fasthttp.Client, o grpc.CallOption) { /*library*/ }
+
+type server struct{ pb.UnimplementedStoreServer }
+
+func (s *server) Get(ctx context.Context, r *pb.Req) (*pb.Req, error) { /*request-handler*/ return r, nil }
+func (s *server) Load(ctx context.Context, r *pb.Req) (*pb.Req, error) { /*library*/ return r, nil }
+
+type client struct{ server *server }
+
+func (c *client) Get(ctx context.Context, r *pb.Req) (*pb.Req, error) { /*library*/ return r, nil }
+`, deps)
+}
+
+// sourceImporter holds packages by their paths.
+type sourceImporter map[string]*types.Package
+
+func (i sourceImporter) Import(path string) (*types.Package, error) {
+	if pkg := i[path]; pkg != nil {
+		return pkg, nil
+	}
+	return nil, fmt.Errorf("no package %s", path)
+}
+
+// checkExposures compares the exposure at each comment of a file with the text of the comment.
+func checkExposures(t *testing.T, fset *token.FileSet, src string, deps types.Importer) {
+	t.Helper()
 	file, err := parser.ParseFile(fset, "p.go", src, parser.ParseComments)
 	if err != nil {
 		t.Fatal(err)
 	}
 	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
-	conf := types.Config{Importer: importer.ForCompiler(fset, "source", nil)}
+	conf := types.Config{Importer: deps}
 	pkg, err := conf.Check("main", fset, []*ast.File{file}, info)
 	if err != nil {
 		t.Fatal(err)

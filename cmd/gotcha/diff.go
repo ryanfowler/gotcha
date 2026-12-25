@@ -16,7 +16,8 @@ import (
 // (nil, nil). An explicit -changed-files="" returns an empty non-nil
 // map so callers (such as CI scripts with no changed files) report zero
 // findings. An explicit -diff-base="" is rejected as an error. The
-// function warn reports a path that does not exist.
+// function warn reports a path that does not exist, and a revision
+// without a merge base.
 func loadChangedFiles(changedFlag string, explicitChanged bool, diffBase string, explicitDiffBase bool, warn func(format string, args ...any)) (map[string]bool, error) {
 	if explicitDiffBase && diffBase == "" {
 		return nil, fmt.Errorf("-diff-base must not be empty")
@@ -44,7 +45,7 @@ func loadChangedFiles(changedFlag string, explicitChanged bool, diffBase string,
 		}
 	}
 	if diffBase != "" {
-		gitFiles, err := gitChangedFiles(diffBase)
+		gitFiles, err := gitChangedFiles(diffBase, warn)
 		if err != nil {
 			return nil, err
 		}
@@ -57,12 +58,13 @@ func loadChangedFiles(changedFlag string, explicitChanged bool, diffBase string,
 
 // gitChangedFiles returns the absolute paths of files modified relative
 // to diffBase (committed since the merge base with HEAD, staged,
-// unstaged, and untracked).
-func gitChangedFiles(diffBase string) ([]string, error) {
+// unstaged, and untracked). If git finds no merge base, it warns and uses
+// diffBase itself.
+func gitChangedFiles(diffBase string, warn func(format string, args ...any)) ([]string, error) {
 	if strings.HasPrefix(diffBase, "-") {
 		return nil, fmt.Errorf("invalid -diff-base %q: must not start with '-'", diffBase)
 	}
-	topOut, err := runGit("rev-parse", "--show-toplevel")
+	topOut, err := runGit("", "rev-parse", "--show-toplevel")
 	if err != nil {
 		return nil, fmt.Errorf("diff-base: %w", err)
 	}
@@ -71,17 +73,20 @@ func gitChangedFiles(diffBase string) ([]string, error) {
 	// Prefer the merge base with HEAD so files changed only on the
 	// target branch after the branch point are not reported.
 	compareRef := diffBase
-	if mbOut, err := runGit("-C", top, "merge-base", diffBase, "HEAD"); err == nil {
-		if mb := strings.TrimSpace(string(mbOut)); mb != "" {
-			compareRef = mb
-		}
+	mbOut, mbErr := runGit(top, "merge-base", diffBase, "HEAD")
+	if mb := strings.TrimSpace(string(mbOut)); mbErr == nil && mb != "" {
+		compareRef = mb
 	}
 
-	diffOut, err := runGit("-C", top, "diff", "--no-relative", "--name-only", "-z", compareRef, "--")
+	diffOut, err := runGit(top, "diff", "--no-relative", "--name-only", "-z", compareRef, "--")
 	if err != nil {
 		return nil, fmt.Errorf("diff-base %q: %w", diffBase, err)
 	}
-	untrackedOut, err := runGit("-C", top, "ls-files", "--others", "--exclude-standard", "-z")
+	// For a revision that does not exist, the error of git diff is sufficient.
+	if mbErr != nil {
+		warn("-diff-base: found no merge base of %q and HEAD (%v); the report can include files that changed only on %q. In a shallow clone, fetch more of the history", diffBase, mbErr, diffBase)
+	}
+	untrackedOut, err := runGit(top, "ls-files", "--others", "--exclude-standard", "-z")
 	if err != nil {
 		return nil, fmt.Errorf("diff-base: %w", err)
 	}
@@ -98,17 +103,20 @@ func gitChangedFiles(diffBase string) ([]string, error) {
 	return out, nil
 }
 
-func runGit(args ...string) ([]byte, error) {
-	cmd := exec.Command("git", args...)
+// runGit runs a git command in the directory dir, or in the working directory
+// if dir is empty. An error names the command.
+func runGit(dir, command string, args ...string) ([]byte, error) {
+	cmd := exec.Command("git", append([]string{command}, args...)...)
+	cmd.Dir = dir
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if msg != "" {
-			return nil, fmt.Errorf("git %s: %s", args[0], msg)
+			return nil, fmt.Errorf("git %s: %s", command, msg)
 		}
-		return nil, fmt.Errorf("git %s: %w", args[0], err)
+		return nil, fmt.Errorf("git %s: %w", command, err)
 	}
 	return stdout.Bytes(), nil
 }
