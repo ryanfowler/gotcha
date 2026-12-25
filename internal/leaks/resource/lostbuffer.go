@@ -11,9 +11,9 @@ import (
 )
 
 var (
-	makesBuffer = inspect.NewFuncSet(map[string]string{"bufio": "NewReader NewReaderSize NewScanner"})
+	makesBuffer = engine.NewFuncSet(map[string]string{"bufio": "NewReader NewReaderSize NewScanner"})
 	// printsQuestion matches the functions that can print a text without the end of the line.
-	printsQuestion = inspect.NewFuncSet(map[string]string{"fmt": "Print Printf Fprint Fprintf"})
+	printsQuestion = engine.NewFuncSet(map[string]string{"fmt": "Print Printf Fprint Fprintf"})
 	// readsPart matches the methods that read only a part of the data.
 	readsPart = inspect.NameWords{MatchCase: true, Is: inspect.Words("ReadString ReadBytes ReadSlice ReadLine ReadRune ReadByte Scan")}
 )

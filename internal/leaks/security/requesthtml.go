@@ -14,12 +14,12 @@ import (
 var (
 	// pageTags has the tags at the start of a text that net/http detects as HTML.
 	pageTags   = inspect.Words("!doctype html head script iframe h1 div font table a style title b body br p !--")
-	setsHeader = inspect.NewFuncSet(map[string]string{
+	setsHeader = engine.NewFuncSet(map[string]string{
 		"(net/http.Header)":                   "Set Add",
 		"(*github.com/gin-gonic/gin.Context)": "Header",
 	})
-	sendsHTML = inspect.NewFuncSet(map[string]string{"(github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)": "HTML"})
-	sendsPage = inspect.NewFuncSet(map[string]string{"(*github.com/gin-gonic/gin.Context)": "Data"})
+	sendsHTML = engine.NewFuncSet(map[string]string{"(github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)": "HTML"})
+	sendsPage = engine.NewFuncSet(map[string]string{"(*github.com/gin-gonic/gin.Context)": "Data"})
 )
 
 // htmlFlow follows a text of a request into an HTML page.
@@ -60,7 +60,7 @@ func CheckRequestHTML(c *inspect.Checker) {
 }
 
 // executesTemplate matches the methods that write a page from a template.
-var executesTemplate = inspect.NewFuncSet(map[string]string{"(*html/template.Template)": "Execute ExecuteTemplate"})
+var executesTemplate = engine.NewFuncSet(map[string]string{"(*html/template.Template)": "Execute ExecuteTemplate"})
 
 // goesToTemplate reports whether v is the data of a template, or a part of a new map, which is probably this data, or the result of
 // a function.

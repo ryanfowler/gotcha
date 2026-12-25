@@ -13,13 +13,13 @@ import (
 
 var (
 	// hashesFast matches the functions of the standard library that calculate a hash in a short time.
-	hashesFast = inspect.NewFuncSet(map[string]string{
+	hashesFast = engine.NewFuncSet(map[string]string{
 		"crypto/md5 crypto/sha1": "Sum",
 		"crypto/sha256":          "Sum256 Sum224",
 		"crypto/sha512":          "Sum512 Sum384 Sum512_256 Sum512_224",
 	})
 	// makesFastHash matches the functions that make a hash.Hash for such a hash.
-	makesFastHash = inspect.NewFuncSet(map[string]string{
+	makesFastHash = engine.NewFuncSet(map[string]string{
 		"crypto/md5 crypto/sha1": "New",
 		"crypto/sha256":          "New New224",
 		"crypto/sha512":          "New New384 New512_256 New512_224",

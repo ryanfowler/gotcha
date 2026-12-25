@@ -12,7 +12,7 @@ import (
 
 // originFlow follows a header of a request into a header of the answer.
 var originFlow = requestFlow{
-	gives: inspect.NewFuncSet(map[string]string{
+	gives: engine.NewFuncSet(map[string]string{
 		"(net/http.Header)":                   "Get",
 		"(*github.com/gin-gonic/gin.Context)": "GetHeader",
 		"(*github.com/gofiber/fiber/v*.Ctx) (github.com/gofiber/fiber/v3.Ctx)": "Get",
@@ -22,7 +22,7 @@ var originFlow = requestFlow{
 	},
 }
 
-var setsFiberHeader = inspect.NewFuncSet(map[string]string{"(*github.com/gofiber/fiber/v*.Ctx) (github.com/gofiber/fiber/v3.Ctx)": "Set"})
+var setsFiberHeader = engine.NewFuncSet(map[string]string{"(*github.com/gofiber/fiber/v*.Ctx) (github.com/gofiber/fiber/v3.Ctx)": "Set"})
 
 // CheckReflectedOrigins reports the answers that permit credentials for each website:
 //

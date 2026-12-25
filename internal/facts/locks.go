@@ -109,14 +109,13 @@ func (e LockEffect) String() string { return e.Lock.String() }
 type FieldTouch struct {
 	Field     engine.FieldKey
 	Kind      AccessKind
-	HeldLocks []engine.LockKey // sorted, deduplicated
-	HeldModes []LockMode       // parallel slice to HeldLocks
+	Held      []LockTransition // sorted, one entry for each lock
 	File      string           // base name of the source file
 	PosOffset int              // byte offset of the access within File
 	InInit    bool             // true if inside a constructor or init before escape
 	Atomic    bool             // true if the access goes through sync/atomic
 	Once      bool             // true if the access runs inside sync.Once
-	// Ambiguous is true if more locks may be held than HeldLocks lists.
+	// Ambiguous is true if more locks may be held than Held lists.
 	// An ambiguous access is not evidence of an unlocked access.
 	Ambiguous bool
 }

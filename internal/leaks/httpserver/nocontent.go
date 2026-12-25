@@ -15,15 +15,15 @@ import (
 
 var (
 	// sendsBody matches the methods that get a status code and then a body.
-	sendsBody = inspect.NewFuncSet(map[string]string{
+	sendsBody = engine.NewFuncSet(map[string]string{
 		"(*github.com/gin-gonic/gin.Context)":   "JSON IndentedJSON PureJSON SecureJSON AsciiJSON AbortWithStatusJSON String XML YAML",
 		"(github.com/labstack/echo/v*.Context)": "JSON JSONPretty String HTML XML",
 	})
 	// sendsFiberBody matches the methods that get a body, after the method Status got the status code.
-	sendsFiberBody = inspect.NewFuncSet(map[string]string{"(*github.com/gofiber/fiber/v*.Ctx) (github.com/gofiber/fiber/v*.Ctx)": "JSON SendString Send XML"})
-	setsFiberCode  = inspect.NewFuncSet(map[string]string{"(*github.com/gofiber/fiber/v*.Ctx) (github.com/gofiber/fiber/v*.Ctx)": "Status"})
+	sendsFiberBody = engine.NewFuncSet(map[string]string{"(*github.com/gofiber/fiber/v*.Ctx) (github.com/gofiber/fiber/v*.Ctx)": "JSON SendString Send XML"})
+	setsFiberCode  = engine.NewFuncSet(map[string]string{"(*github.com/gofiber/fiber/v*.Ctx) (github.com/gofiber/fiber/v*.Ctx)": "Status"})
 	// writesReply matches the functions that write to their first argument.
-	writesReply = inspect.NewFuncSet(map[string]string{
+	writesReply = engine.NewFuncSet(map[string]string{
 		"fmt":                       "Fprint Fprintf Fprintln",
 		"io":                        "WriteString Copy",
 		"encoding/json":             "NewEncoder",

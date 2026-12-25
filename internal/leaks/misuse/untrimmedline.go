@@ -16,9 +16,9 @@ import (
 
 var (
 	// keepsEnd matches the functions whose result has the same end as the first argument.
-	keepsEnd = inspect.NewFuncSet(map[string]string{"strings": "ToLower ToUpper TrimLeft TrimPrefix"})
+	keepsEnd = engine.NewFuncSet(map[string]string{"strings": "ToLower ToUpper TrimLeft TrimPrefix"})
 	// needsNumber matches the functions that refuse a text with a newline.
-	needsNumber = inspect.NewFuncSet(map[string]string{
+	needsNumber = engine.NewFuncSet(map[string]string{
 		"strconv": "Atoi ParseInt ParseUint ParseFloat ParseBool",
 		"time":    "ParseDuration",
 	})

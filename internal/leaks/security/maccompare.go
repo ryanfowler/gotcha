@@ -14,13 +14,13 @@ import (
 
 var (
 	// encodesBytes matches the functions that give their last argument in a different form.
-	encodesBytes = inspect.NewFuncSet(map[string]string{
+	encodesBytes = engine.NewFuncSet(map[string]string{
 		"encoding/hex (*encoding/base64.Encoding)": "EncodeToString",
 		"strings": "ToLower ToUpper",
 		"fmt":     "Sprintf",
 	})
 	// readsHeader matches the methods that read a header of a request.
-	readsHeader = inspect.NewFuncSet(map[string]string{
+	readsHeader = engine.NewFuncSet(map[string]string{
 		"(net/http.Header)":                   "Get",
 		"(*github.com/gin-gonic/gin.Context)": "GetHeader",
 		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx)": "Get",
@@ -30,7 +30,7 @@ var (
 	// checksOwnData has the parts of the names of functions that check data that the program itself keeps.
 	checksOwnData = inspect.Words("audit")
 	// changesText matches the functions that give their first text argument in a different form.
-	changesText = inspect.NewFuncSet(map[string]string{
+	changesText = engine.NewFuncSet(map[string]string{
 		"strings":      "TrimPrefix TrimSpace ToLower ToUpper",
 		"encoding/hex": "DecodeString",
 	})

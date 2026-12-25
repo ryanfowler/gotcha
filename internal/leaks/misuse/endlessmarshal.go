@@ -36,7 +36,7 @@ func (e encoder) has(fn *types.Func) bool {
 	if fn == nil || !slices.Contains(e.names, fn.Name()) {
 		return false
 	}
-	owner, _ := inspect.SplitName(fn.FullName())
+	owner, _ := engine.SplitName(fn.FullName())
 	return slices.ContainsFunc(e.owners, func(o string) bool {
 		folder, ok := strings.CutSuffix(owner, o)
 		return ok && (folder == "" || strings.HasSuffix(folder, "/"))

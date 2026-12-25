@@ -16,22 +16,22 @@ import (
 
 var (
 	// readsRows matches the methods that fill a struct, or a slice of structs, with all columns of rows.
-	readsRows = inspect.NewFuncSet(map[string]string{
+	readsRows = engine.NewFuncSet(map[string]string{
 		"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)":                                                     "First Last Take Find",
 		"(*go.mongodb.org/mongo-driver/mongo.SingleResult) (*go.mongodb.org/mongo-driver/mongo.Cursor)":       "Decode All",
 		"(*go.mongodb.org/mongo-driver/v2/mongo.SingleResult) (*go.mongodb.org/mongo-driver/v2/mongo.Cursor)": "Decode All",
 	})
 	// readsQuery matches the methods that fill a struct, or a slice of structs, with the columns that a query names.
-	readsQuery = inspect.NewFuncSet(map[string]string{
+	readsQuery = engine.NewFuncSet(map[string]string{
 		"(*github.com/jmoiron/sqlx.DB) (*github.com/jmoiron/sqlx.Tx)": "Get GetContext Select SelectContext",
 	})
 	// readsColumns matches the methods that write one column to each argument.
-	readsColumns = inspect.NewFuncSet(map[string]string{
+	readsColumns = engine.NewFuncSet(map[string]string{
 		"(*database/sql.Row) (*database/sql.Rows) (github.com/jackc/pgx/v4.Row) (github.com/jackc/pgx/v4.Rows) " +
 			"(github.com/jackc/pgx/v5.Row) (github.com/jackc/pgx/v5.Rows)": "Scan",
 	})
 	// selectsColumns matches the methods that can remove a column from the result of a query.
-	selectsColumns = inspect.NewFuncSet(map[string]string{
+	selectsColumns = engine.NewFuncSet(map[string]string{
 		"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)": "Select Omit Raw Table Scopes",
 		"(*go.mongodb.org/mongo-driver/mongo/options.FindOptions) (*go.mongodb.org/mongo-driver/mongo/options.FindOneOptions) " +
 			"(*go.mongodb.org/mongo-driver/v2/mongo/options.FindOptionsBuilder) (*go.mongodb.org/mongo-driver/v2/mongo/options.FindOneOptionsBuilder)": "SetProjection",

@@ -15,16 +15,16 @@ import (
 
 var (
 	// loadsEnv matches the functions that read files with settings. Without an argument, they read the file .env.
-	loadsEnv = inspect.NewFuncSet(map[string]string{"github.com/joho/godotenv": "Load Overload Read"})
+	loadsEnv = engine.NewFuncSet(map[string]string{"github.com/joho/godotenv": "Load Overload Read"})
 	// servesFolder matches the methods that serve the files below a folder. Their first two arguments are the route and the
 	// folder.
-	servesFolder = inspect.NewFuncSet(map[string]string{
+	servesFolder = engine.NewFuncSet(map[string]string{
 		"(*github.com/gin-gonic/gin.Engine) (*github.com/gin-gonic/gin.RouterGroup)":                                   "Static",
 		"(*github.com/labstack/echo/v*.Echo) (*github.com/labstack/echo/v*.Group)":                                     "Static",
 		"(*github.com/gofiber/fiber/v2.App) (*github.com/gofiber/fiber/v2.Group) (github.com/gofiber/fiber/v2.Router)": "Static",
 	})
 	// listens matches the functions that start a server with one handler for all requests.
-	listens = inspect.NewFuncSet(map[string]string{"net/http": "ListenAndServe ListenAndServeTLS Serve ServeTLS"})
+	listens = engine.NewFuncSet(map[string]string{"net/http": "ListenAndServe ListenAndServeTLS Serve ServeTLS"})
 )
 
 // localHosts has the names of the same computer.

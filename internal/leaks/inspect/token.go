@@ -1,6 +1,10 @@
 package inspect
 
-import "golang.org/x/tools/go/ssa"
+import (
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+)
 
 const (
 	tokenPackages = "github.com/golang-jwt/jwt/v* github.com/dgrijalva/jwt-go/v* github.com/form3tech-oss/jwt-go/v*"
@@ -10,9 +14,9 @@ const (
 
 // The functions that make, sign, and read a JSON Web Token.
 var (
-	MakesToken  = NewFuncSet(map[string]string{tokenPackages: "New NewWithClaims"})
-	SignsToken  = NewFuncSet(map[string]string{tokenTypes: "SignedString"})
-	ParsesToken = NewFuncSet(map[string]string{tokenPackages + " " + tokenParsers: "Parse ParseWithClaims"})
+	MakesToken  = engine.NewFuncSet(map[string]string{tokenPackages: "New NewWithClaims"})
+	SignsToken  = engine.NewFuncSet(map[string]string{tokenTypes: "SignedString"})
+	ParsesToken = engine.NewFuncSet(map[string]string{tokenPackages + " " + tokenParsers: "Parse ParseWithClaims"})
 )
 
 // TokenKeyFunction returns the function that gives the key to call, which parses a token, or nil if it is not known.

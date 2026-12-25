@@ -12,7 +12,7 @@ import (
 
 // usesIV matches the functions that encrypt with an initialization vector or a nonce. Their argument with the index 1 is
 // this value. NewCTR and NewOFB also decrypt, but the code that encrypts then uses the same value.
-var usesIV = inspect.NewFuncSet(map[string]string{
+var usesIV = engine.NewFuncSet(map[string]string{
 	"crypto/cipher":        "NewCBCEncrypter NewCFBEncrypter NewCTR NewOFB",
 	"(crypto/cipher.AEAD)": "Seal",
 })

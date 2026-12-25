@@ -25,9 +25,9 @@ import (
 // This is not true for a field that Select names, or that the other arguments of Where name.
 
 var (
-	updatesWithStruct = inspect.NewFuncSet(map[string]string{"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)": "Update Updates UpdateColumn UpdateColumns"})
-	findsWithStruct   = inspect.NewFuncSet(map[string]string{"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)": "Where Or Not First Last Take Find"})
-	callsGorm         = inspect.NewFuncSet(map[string]string{"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)": "*"})
+	updatesWithStruct = engine.NewFuncSet(map[string]string{"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)": "Update Updates UpdateColumn UpdateColumns"})
+	findsWithStruct   = engine.NewFuncSet(map[string]string{"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)": "Where Or Not First Last Take Find"})
+	callsGorm         = engine.NewFuncSet(map[string]string{"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)": "*"})
 )
 
 // CheckZeroFields reports the fields with a zero value that gorm ignores.

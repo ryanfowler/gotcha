@@ -24,8 +24,7 @@ func TestLockSummaryRoundTrip(t *testing.T) {
 		FieldTouches: []FieldTouch{{
 			Field:     engine.FieldKey{PkgPath: "example.com/p", TypeName: "Store", FieldName: "data"},
 			Kind:      AccessWrite,
-			HeldLocks: []engine.LockKey{paramKey(0, "mu"), globalKey("globalMu")},
-			HeldModes: []LockMode{LockExclusive, LockShared},
+			Held:      []LockTransition{{paramKey(0, "mu"), LockExclusive}, {globalKey("globalMu"), LockShared}},
 			File:      "store.go",
 			PosOffset: 120,
 			InInit:    true,
@@ -113,7 +112,6 @@ func TestUnsafeSummaryRoundTrip(t *testing.T) {
 		ReturnsDerivedUintptr: true,
 		ReturnsReadOnlyBytes:  true,
 		MutatesByteSliceParam: []int{2, 0, 2},
-		Opaque:                true,
 	}
 	in.Normalize()
 	if want := []int{0, 2}; !reflect.DeepEqual(in.MutatesByteSliceParam, want) {
@@ -141,10 +139,9 @@ func TestNormalizeSortsAndDeduplicates(t *testing.T) {
 			{globalKey("g"), LockExclusive},
 		},
 		FieldTouches: []FieldTouch{{
-			Field:     engine.FieldKey{TypeName: "T", FieldName: "f"},
-			Kind:      AccessRead,
-			HeldLocks: []engine.LockKey{paramKey(1, "mu"), paramKey(0, "mu"), paramKey(1, "mu")},
-			HeldModes: []LockMode{LockShared, LockExclusive, LockExclusive},
+			Field: engine.FieldKey{TypeName: "T", FieldName: "f"},
+			Kind:  AccessRead,
+			Held:  []LockTransition{{paramKey(1, "mu"), LockExclusive}, {paramKey(0, "mu"), LockExclusive}, {paramKey(1, "mu"), LockShared}},
 		}},
 		WrapperParam: 3, // ignored: IsLockWrapper is false
 	}
@@ -158,11 +155,9 @@ func TestNormalizeSortsAndDeduplicates(t *testing.T) {
 	if !reflect.DeepEqual(s.Acquires, wantAcquires) {
 		t.Errorf("Acquires = %v, want %v", s.Acquires, wantAcquires)
 	}
-	touch := s.FieldTouches[0]
-	wantLocks := []engine.LockKey{paramKey(0, "mu"), paramKey(1, "mu")}
-	wantModes := []LockMode{LockExclusive, LockShared}
-	if !reflect.DeepEqual(touch.HeldLocks, wantLocks) || !reflect.DeepEqual(touch.HeldModes, wantModes) {
-		t.Errorf("touch held = %v %v, want %v %v", touch.HeldLocks, touch.HeldModes, wantLocks, wantModes)
+	wantHeld := []LockTransition{{paramKey(0, "mu"), LockExclusive}, {paramKey(1, "mu"), LockShared}}
+	if held := s.FieldTouches[0].Held; !reflect.DeepEqual(held, wantHeld) {
+		t.Errorf("touch held = %v, want %v", held, wantHeld)
 	}
 	if s.WrapperParam != 0 {
 		t.Errorf("WrapperParam = %d, want 0 for a non-wrapper", s.WrapperParam)
@@ -200,7 +195,7 @@ func TestSummaryStrings(t *testing.T) {
 func TestNormalizeFieldTouchesIsCanonical(t *testing.T) {
 	field := engine.FieldKey{TypeName: "T", FieldName: "f"}
 	locked := FieldTouch{Field: field, Kind: AccessRead,
-		HeldLocks: []engine.LockKey{paramKey(0, "mu")}, HeldModes: []LockMode{LockExclusive}}
+		Held: []LockTransition{{paramKey(0, "mu"), LockExclusive}}}
 	unlocked := FieldTouch{Field: field, Kind: AccessRead}
 
 	a := &LockSummary{FieldTouches: []FieldTouch{locked, unlocked, locked}}
@@ -217,18 +212,6 @@ func TestNormalizeFieldTouchesIsCanonical(t *testing.T) {
 	}
 	if string(encA) != string(encB) {
 		t.Error("equal summaries encode to different bytes")
-	}
-}
-
-func TestNormalizeDropsLockWithoutMode(t *testing.T) {
-	s := &LockSummary{FieldTouches: []FieldTouch{{
-		HeldLocks: []engine.LockKey{paramKey(0, "mu"), paramKey(1, "mu")},
-		HeldModes: []LockMode{LockShared},
-	}}}
-	s.Normalize()
-	touch := s.FieldTouches[0]
-	if len(touch.HeldLocks) != 1 || len(touch.HeldModes) != 1 || touch.HeldModes[0] != LockShared {
-		t.Errorf("held = %v %v, want one shared lock", touch.HeldLocks, touch.HeldModes)
 	}
 }
 
@@ -280,7 +263,7 @@ func TestNormalizeIsDeterministic(t *testing.T) {
 		FieldTouches: []FieldTouch{
 			{Field: field("f"), Kind: AccessRead},
 			{Field: field("f"), Kind: AccessRead, Atomic: true},
-			{Field: field("f"), Kind: AccessRead, HeldLocks: []engine.LockKey{paramKey(1, "m"), paramKey(0, "m")}, HeldModes: []LockMode{LockShared, LockExclusive}},
+			{Field: field("f"), Kind: AccessRead, Held: []LockTransition{{paramKey(1, "m"), LockShared}, {paramKey(0, "m"), LockExclusive}}},
 		},
 		ReturnedAliases: []ReturnAlias{{ResultIdx: 1}, {ResultIdx: 0, Mutated: true}, {ResultIdx: 0, Shallow: true}},
 		IsLockWrapper:   true,

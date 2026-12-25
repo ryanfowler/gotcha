@@ -14,7 +14,7 @@ import (
 )
 
 var (
-	makesCommand   = inspect.NewFuncSet(map[string]string{"os/exec": "Command CommandContext"})
+	makesCommand   = engine.NewFuncSet(map[string]string{"os/exec": "Command CommandContext"})
 	unixShells     = inspect.Words("sh bash dash zsh ash ksh")
 	windowsShells  = inspect.Words("cmd powershell pwsh")
 	windowsOptions = inspect.Words("/c /k -c -command")

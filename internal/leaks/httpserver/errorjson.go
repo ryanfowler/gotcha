@@ -20,7 +20,7 @@ import (
 
 var (
 	// writesJSON matches the functions that write their argument as JSON. writtenJSON gives the argument.
-	writesJSON = inspect.NewFuncSet(map[string]string{
+	writesJSON = engine.NewFuncSet(map[string]string{
 		"encoding/json":                         "Marshal MarshalIndent",
 		"(*encoding/json.Encoder)":              "Encode",
 		"(*github.com/gin-gonic/gin.Context)":   "JSON IndentedJSON PureJSON SecureJSON AsciiJSON JSONP AbortWithStatusJSON",
@@ -28,16 +28,16 @@ var (
 		"(*github.com/gofiber/fiber/v*.Ctx) (github.com/gofiber/fiber/v*.Ctx)": "JSON",
 	})
 	// hasStatus matches those functions of writesJSON that have a status code before the value.
-	hasStatus = inspect.NewFuncSet(map[string]string{"(*github.com/gin-gonic/gin.Context) (github.com/labstack/echo/v*.Context)": "*"})
+	hasStatus = engine.NewFuncSet(map[string]string{"(*github.com/gin-gonic/gin.Context) (github.com/labstack/echo/v*.Context)": "*"})
 	// bindsRequest matches the methods whose errors come from the encoding packages and the validator of gin.
-	bindsRequest    = inspect.NewFuncSet(map[string]string{"(*github.com/gin-gonic/gin.Context)": "Bind* ShouldBind* MustBind*"})
-	makesPlainError = inspect.NewFuncSet(map[string]string{
+	bindsRequest    = engine.NewFuncSet(map[string]string{"(*github.com/gin-gonic/gin.Context)": "Bind* ShouldBind* MustBind*"})
+	makesPlainError = engine.NewFuncSet(map[string]string{
 		"errors":                "New",
 		"fmt":                   "Errorf",
 		"github.com/pkg/errors": "New Errorf Wrap Wrapf WithStack WithMessage",
 	})
 	// neverNil matches those functions of makesPlainError whose result is never nil. The other functions give nil for nil.
-	neverNil = inspect.NewFuncSet(map[string]string{"errors": "New", "fmt": "Errorf", "github.com/pkg/errors": "New Errorf"})
+	neverNil = engine.NewFuncSet(map[string]string{"errors": "New", "fmt": "Errorf", "github.com/pkg/errors": "New Errorf"})
 )
 
 // CheckErrorsAsJSON reports the errors that the code writes as JSON without their message:

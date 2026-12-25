@@ -94,7 +94,7 @@ func (s *LockSummary) Normalize() {
 		s.WrapperParam, s.WrapperLocks = 0, nil
 	}
 	for i := range s.FieldTouches {
-		s.FieldTouches[i].normalize()
+		s.FieldTouches[i].Held = normalizeTransitions(s.FieldTouches[i].Held, weakest)
 	}
 	slices.SortFunc(s.FieldTouches, compareTouches)
 	s.FieldTouches = slices.CompactFunc(s.FieldTouches, func(a, b FieldTouch) bool {
@@ -156,25 +156,7 @@ func (s *UnsafeSummary) Normalize() {
 func (s *UnsafeSummary) IsZero() bool {
 	return !s.ReturnsDerivedUintptr && !s.ReturnsReadOnlyBytes &&
 		len(s.DerivedResults) == 0 && len(s.ReadOnlyResults) == 0 && len(s.ForeignResults) == 0 &&
-		len(s.MutatesByteSliceParam) == 0 && !s.Opaque
-}
-
-// normalize sorts the held locks, keeps the modes parallel, and merges
-// duplicate locks into the weaker mode. HeldLocks and HeldModes must have
-// the same length; a lock without a mode is dropped, because a missing
-// mode is not evidence that the lock is held.
-func (t *FieldTouch) normalize() {
-	n := min(len(t.HeldLocks), len(t.HeldModes))
-	held := make([]LockTransition, n)
-	for i := range n {
-		held[i] = LockTransition{Lock: t.HeldLocks[i], Mode: t.HeldModes[i]}
-	}
-	held = normalizeTransitions(held, weakest)
-	t.HeldLocks, t.HeldModes = nil, nil
-	for _, h := range held {
-		t.HeldLocks = append(t.HeldLocks, h.Lock)
-		t.HeldModes = append(t.HeldModes, h.Mode)
-	}
+		len(s.MutatesByteSliceParam) == 0
 }
 
 // modeChoice selects which mode survives when a lock appears twice.
@@ -224,8 +206,9 @@ func compareTouches(a, b FieldTouch) int {
 		cmp.Compare(a.Field.TypeName, b.Field.TypeName),
 		cmp.Compare(a.Field.FieldName, b.Field.FieldName),
 		cmp.Compare(a.Kind, b.Kind),
-		slices.CompareFunc(a.HeldLocks, b.HeldLocks, CompareLockKeys),
-		slices.Compare(a.HeldModes, b.HeldModes),
+		slices.CompareFunc(a.Held, b.Held, func(a, b LockTransition) int {
+			return cmp.Or(CompareLockKeys(a.Lock, b.Lock), cmp.Compare(a.Mode, b.Mode))
+		}),
 		compareBool(a.InInit, b.InInit),
 		compareBool(a.Atomic, b.Atomic),
 		compareBool(a.Once, b.Once),

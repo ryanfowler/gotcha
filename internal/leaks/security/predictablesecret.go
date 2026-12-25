@@ -95,7 +95,7 @@ func randomResult(fn *ssa.Function, depth int) (random *ssa.Call) {
 		}
 		if call, ok := v.(*ssa.Call); ok {
 			name := inspect.CalleeName(call)
-			if owner, _ := inspect.SplitName(name); slices.Contains(randomPaths, owner) && !strings.HasPrefix(name, "math/rand.New") {
+			if owner, _ := engine.SplitName(name); slices.Contains(randomPaths, owner) && !strings.HasPrefix(name, "math/rand.New") {
 				random = call
 				return
 			}

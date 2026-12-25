@@ -11,7 +11,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// sqlRunners has the types that run an SQL statement, as in inspect.NewFuncSet.
+// sqlRunners has the types that run an SQL statement, as in engine.NewFuncSet.
 const sqlRunners = "(*database/sql.DB) (*database/sql.Tx) (*database/sql.Conn) (*github.com/jmoiron/sqlx.DB) " +
 	"(*github.com/jmoiron/sqlx.Tx) (*github.com/jmoiron/sqlx.Conn) (*github.com/jackc/pgx/v4.Conn) " +
 	"(github.com/jackc/pgx/v4.Tx) (*github.com/jackc/pgx/v4/pgxpool.Pool) " +
@@ -21,17 +21,17 @@ const sqlRunners = "(*database/sql.DB) (*database/sql.Tx) (*database/sql.Conn) (
 
 var (
 	// getsSQL matches the methods that have a parameter with an SQL statement.
-	getsSQL = inspect.NewFuncSet(map[string]string{sqlRunners: "*"})
+	getsSQL = engine.NewFuncSet(map[string]string{sqlRunners: "*"})
 	// addsSQL matches the methods of gorm whose first argument is SQL.
-	addsSQL = inspect.NewFuncSet(map[string]string{"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)": "Where Or Not Raw Exec Order Having Joins"})
+	addsSQL = engine.NewFuncSet(map[string]string{"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)": "Where Or Not Raw Exec Order Having Joins"})
 	// addsCondition matches the methods of gorm whose second argument is SQL.
-	addsCondition = inspect.NewFuncSet(map[string]string{"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)": "First Last Take Find Delete"})
+	addsCondition = engine.NewFuncSet(map[string]string{"(*gorm.io/gorm.DB) (*github.com/jinzhu/gorm.DB)": "First Last Take Find Delete"})
 )
 
 // sqlFlow follows a text of a request into an SQL statement.
 var sqlFlow = requestFlow{
 	gives: givesRequestText,
-	builds: inspect.NewFuncSet(map[string]string{
+	builds: engine.NewFuncSet(map[string]string{
 		"strings": "TrimSpace TrimPrefix TrimSuffix ToLower ToUpper",
 		"fmt":     "Sprintf",
 	}),

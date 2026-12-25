@@ -70,7 +70,7 @@ func CheckLostFractions(c *inspect.Checker) {
 var groupSize = inspect.NameWords{Ends: inspect.Words("size step unit batch pack")}
 
 // randomFraction matches the functions of math/rand that give a number from 0 to 1, but never 1.
-var randomFraction = inspect.NewFuncSet(map[string]string{"math/rand (*math/rand.Rand) math/rand/v2 (*math/rand/v2.Rand)": "Float32 Float64"})
+var randomFraction = engine.NewFuncSet(map[string]string{"math/rand (*math/rand.Rand) math/rand/v2 (*math/rand/v2.Rand)": "Float32 Float64"})
 
 // randomFractionOf returns the call that gives a random fraction, if convert changes only this fraction to an integer.
 func randomFractionOf(convert *ssa.Convert) *ssa.Call {
@@ -262,7 +262,7 @@ func reportLostFraction(c *inspect.Checker, fn *ssa.Function, div *ssa.BinOp, us
 }
 
 // randomBelow matches the functions of math/rand that give a number from 0 to n-1.
-var randomBelow = inspect.NewFuncSet(map[string]string{"math/rand (*math/rand.Rand) math/rand/v2 (*math/rand/v2.Rand)": "Intn Int31n Int63n IntN Int32N Int64N N"})
+var randomBelow = engine.NewFuncSet(map[string]string{"math/rand (*math/rand.Rand) math/rand/v2 (*math/rand/v2.Rand)": "Intn Int31n Int63n IntN Int32N Int64N N"})
 
 // CheckRandomIndexes reports the random indexes that never select the last element:
 //

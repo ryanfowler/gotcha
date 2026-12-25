@@ -25,19 +25,19 @@ import (
 
 var (
 	// givesBuffer matches the methods that give a slice of the internal buffer of a reader.
-	givesBuffer = inspect.NewFuncSet(map[string]string{
+	givesBuffer = engine.NewFuncSet(map[string]string{
 		"(*bufio.Scanner)": "Bytes",
 		"(*bufio.Reader)":  "ReadSlice ReadLine Peek",
 	})
 	// changesBuffer matches the methods that change the internal buffer of a reader.
-	changesBuffer = inspect.NewFuncSet(map[string]string{
+	changesBuffer = engine.NewFuncSet(map[string]string{
 		"(*bufio.Scanner)": "Scan",
 		"(*bufio.Reader)":  "Read ReadByte ReadBytes ReadLine ReadRune ReadSlice ReadString Peek Discard WriteTo",
 	})
 	// givesPart matches the functions that give a part of their first argument.
-	givesPart = inspect.NewFuncSet(map[string]string{"bytes": "Trim* CutPrefix CutSuffix"})
+	givesPart = engine.NewFuncSet(map[string]string{"bytes": "Trim* CutPrefix CutSuffix"})
 	// givesCopy matches the functions that give new memory.
-	givesCopy = inspect.NewFuncSet(map[string]string{"bytes slices": "Clone Concat Join Repeat ReplaceAll ToLower ToUpper"})
+	givesCopy = engine.NewFuncSet(map[string]string{"bytes slices": "Clone Concat Join Repeat ReplaceAll ToLower ToUpper"})
 )
 
 // CheckReusedBuffers reports a slice of a buffer that a channel, a list, a map, or a goroutine gets, if a path leads
@@ -154,7 +154,7 @@ func isNewSlice(v ssa.Value, fn *ssa.Function) bool {
 // fillsArgument reports whether the function with the given full name reads data into a slice of bytes. This includes each
 // method with such a name, for example Recv of a stream.
 func fillsArgument(fullName string) bool {
-	switch owner, name := inspect.SplitName(fullName); owner {
+	switch owner, name := engine.SplitName(fullName); owner {
 	case "io":
 		return name == "ReadFull" || name == "ReadAtLeast"
 	case "syscall", "golang.org/x/sys/unix":

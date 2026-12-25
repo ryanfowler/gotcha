@@ -25,7 +25,6 @@ type UnsafeSummary struct {
 	// MutatesByteSliceParam lists the []byte parameters whose elements
 	// the function changes. Index 0 is the receiver of a method.
 	MutatesByteSliceParam []int
-	Opaque                bool
 }
 
 // AFact marks UnsafeSummary as an analysis fact.
@@ -48,9 +47,6 @@ func (s *UnsafeSummary) String() string {
 	result("returns-foreign", s.ForeignResults)
 	if len(s.MutatesByteSliceParam) > 0 {
 		parts = append(parts, fmt.Sprintf("mutates%v", s.MutatesByteSliceParam))
-	}
-	if s.Opaque {
-		parts = append(parts, "opaque")
 	}
 	if len(parts) == 0 {
 		return "none"

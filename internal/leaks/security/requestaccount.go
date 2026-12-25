@@ -30,14 +30,14 @@ const (
 
 var (
 	// changesRow matches the methods that change a row of a database. Their first argument has the new values.
-	changesRow = inspect.NewFuncSet(map[string]string{gormDB: "Save Updates UpdateColumns"})
+	changesRow = engine.NewFuncSet(map[string]string{gormDB: "Save Updates UpdateColumns"})
 	// readsRow matches the methods that replace the value of a variable with a row.
-	readsRow = inspect.NewFuncSet(map[string]string{gormDB: "First Take Last Find Scan FirstOrInit FirstOrCreate"})
+	readsRow = engine.NewFuncSet(map[string]string{gormDB: "First Take Last Find Scan FirstOrInit FirstOrCreate"})
 	// selectsFields matches the methods that limit the fields that gorm changes.
-	selectsFields = inspect.NewFuncSet(map[string]string{gormDB: "Select Omit"})
-	selectsModel  = inspect.NewFuncSet(map[string]string{gormDB: "Model"})
+	selectsFields = engine.NewFuncSet(map[string]string{gormDB: "Select Omit"})
+	selectsModel  = engine.NewFuncSet(map[string]string{gormDB: "Model"})
 	// readsContext matches the methods that read a value that a middleware kept in the context.
-	readsContext = inspect.NewFuncSet(map[string]string{contextAny: "Get MustGet GetString GetInt GetInt64 GetUint GetUint64 Locals"})
+	readsContext = engine.NewFuncSet(map[string]string{contextAny: "Get MustGet GetString GetInt GetInt64 GetUint GetUint64 Locals"})
 
 	// ownAccount has the parts of the names of functions with which a person changes the own account, in small letters.
 	ownAccount = inspect.Words("profile myaccount myself updatemehandler currentuser ownaccount")
@@ -129,7 +129,7 @@ func modelOf(save *ssa.Call) types.Type {
 }
 
 // earlierCall returns the call of one of the methods set in the chain of calls that gives the receiver of call, or nil.
-func earlierCall(call *ssa.Call, set inspect.FuncSet) *ssa.Call {
+func earlierCall(call *ssa.Call, set engine.FuncSet) *ssa.Call {
 	for {
 		before, ok := engine.Origin(call.Call.Args[0]).(*ssa.Call)
 		if !ok || len(before.Call.Args) == 0 || before.Call.IsInvoke() {
