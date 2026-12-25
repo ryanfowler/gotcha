@@ -80,6 +80,7 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleLooseOr                = "loose-or"
 	RuleKeptCondition          = "kept-condition"
 	RuleRequestTokenInLog      = "request-token-in-log"
 	RuleReadableCookie         = "readable-login-cookie"
@@ -2271,6 +2272,18 @@ var Rules = []RuleInfo{
 		Consequence: ConsequenceWrong,
 		Trigger:     "The function runs the second query.",
 		Assumes:     "The two conditions are for different queries.",
+	},
+	{
+		ID:          RuleLooseOr,
+		Module:      ModuleLeaks,
+		Severity:    SeverityError,
+		Summary:     "An alternative in a query of gorm that a different condition does not limit",
+		Finds:       "A query of gorm with a condition and then two alternatives, as in `db.Where(\"owner = ?\", id).Where(\"name LIKE ?\", text).Or(\"mail LIKE ?\", text)`. The database reads it as `(owner AND name) OR mail`, so a search also gives the rows of other owners. The alternatives are two searches with `LIKE`, or two values of one column. The rule also finds a condition after `Or`. Write the alternatives in one text, as in `Where(\"name LIKE ? OR mail LIKE ?\", text, text)`",
+		Cause:       "gorm joins the conditions in their order and writes no parentheses around the alternatives: `owner = 1 AND name LIKE 'a' OR mail LIKE 'a'`. SQL reads AND before OR, so a row with only the second alternative is in the result, also if it has a different owner.",
+		Fix:         "Write the alternatives in one text: `Where(\"name LIKE ? OR mail LIKE ?\", text, text)`. gorm then writes parentheses. You can also give a group to Where: `q.Where(db.Where(...).Or(...))`, where `db` has no conditions.",
+		Consequence: ConsequenceWrong,
+		Trigger:     "A row that the other condition must exclude agrees with the alternative.",
+		Assumes:     "The other condition must limit all the alternatives.",
 	},
 	{
 		ID:          RuleOutsideTransaction,
