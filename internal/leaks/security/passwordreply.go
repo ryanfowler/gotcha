@@ -105,7 +105,7 @@ func isEmptyAt(instr ssa.Instruction, person ssa.Value, password *types.Var, rea
 			case from == nil:
 			case inspect.IsError(sides[0].Type()):
 				empty = empty || !equal && engine.IsNilConst(sides[1])
-			case field == nil || field == password || from == ssa.Value(read) || strings.HasSuffix(strings.ToUpper(field.Name()), "ID"):
+			case field == nil || field == password || from != person || strings.HasSuffix(strings.ToUpper(field.Name()), "ID"):
 				empty = empty || equal && isZero(sides[1])
 			}
 		}
@@ -124,6 +124,9 @@ func sourceOf(v, person ssa.Value, read *ssa.Call) (from ssa.Value, field *types
 		var part *types.Var
 		switch x := v.(type) {
 		case *ssa.UnOp:
+			if x.Op != token.MUL {
+				return nil, nil
+			}
 			v = x.X
 		case *ssa.Extract:
 			v = x.Tuple
@@ -153,7 +156,7 @@ func isZero(v ssa.Value) bool {
 		return isNumber && number == 0 || isText && text == ""
 	}
 	load, ok := v.(*ssa.UnOp)
-	if !ok {
+	if !ok || load.Op != token.MUL {
 		return false
 	}
 	variable, ok := load.X.(*ssa.Alloc)

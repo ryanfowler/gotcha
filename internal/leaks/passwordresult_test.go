@@ -72,7 +72,10 @@ func Success(w http.ResponseWriter, data any) { Respond(w, 200, reply{true, data
 
 func Log(data any) { json.NewEncoder(os.Stdout).Encode(data) }
 
-type Service struct{ users Users }
+type Service struct {
+	users Users
+	db    *sql.DB
+}
 
 // Find is a service for Users.
 func (s *Service) Find(id int) (*User, error) { return s.users.Get(id) }
@@ -109,6 +112,28 @@ func clean(data any) { data.(*User).Password = "" }
 func SendClean(w http.ResponseWriter, data any) {
 	clean(data)
 	json.NewEncoder(w).Encode(data)
+}
+
+func SendClosure(w http.ResponseWriter, data any) {
+	func() {
+		if user, ok := data.(*User); ok {
+			user.Password = ""
+		}
+	}()
+	json.NewEncoder(w).Encode(data)
+}
+
+func SendFirst(w http.ResponseWriter, data, change any) {
+	clean(change)
+	json.NewEncoder(w).Encode(data)
+}
+
+func SendTwice(w http.ResponseWriter, data any) { SendFirst(w, data, data) }
+
+func (s *Service) Must(id int) *User {
+	var user User
+	s.db.QueryRow("SELECT id, password FROM users").Scan(&user.ID, &user.Password)
+	return &user
 }
 
 func Two(w http.ResponseWriter, data any, problem any) {
@@ -192,6 +217,16 @@ func BadNotEmpty(w http.ResponseWriter, r *http.Request, s *store.Service) {
 	}
 }
 
+func BadMust(w http.ResponseWriter, s *store.Service) {
+	user := s.Must(1)
+	if user.Role == 0 {
+		json.NewEncoder(w).Encode(user) // want "the reply contains the field Password"
+	}
+	if ^user.ID == 0 {
+		json.NewEncoder(w).Encode(user) // want "the reply contains the field Password"
+	}
+}
+
 func EmptyPointer(w http.ResponseWriter, s *store.Service) {
 	user, _ := s.Find(1)
 	if user == nil {
@@ -210,6 +245,10 @@ func GoodHelpers(w http.ResponseWriter, s *store.Service) {
 	store.SendSafe(w, first)
 	second, _ := s.Find(2)
 	store.SendClean(w, second)
+	closure, _ := s.Find(2)
+	store.SendClosure(w, closure)
+	twice, _ := s.Find(2)
+	store.SendTwice(w, twice)
 	third, _ := s.Deferred(3)
 	json.NewEncoder(w).Encode(third)
 }

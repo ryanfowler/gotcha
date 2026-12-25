@@ -104,6 +104,12 @@ func (j *jsonReplies) possiblyChanges(param *ssa.Parameter) bool {
 				return false
 			}
 			return !inspect.IsError(x.AssertedType)
+		case *ssa.Store: // a function literal gets the variable
+			variable, ok := x.Addr.(*ssa.Alloc)
+			return ok && slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
+				_, ok := ref.(*ssa.MakeClosure)
+				return ok
+			})
 		case ssa.CallInstruction:
 			return j.givesToModule(x, param)
 		}
@@ -114,8 +120,18 @@ func (j *jsonReplies) possiblyChanges(param *ssa.Parameter) bool {
 // givesToModule reports whether call gives v, an interface, to a function of the module that does not only send it as
 // JSON. Such a function can change the object in v.
 func (j *jsonReplies) givesToModule(call ssa.CallInstruction, v ssa.Value) bool {
-	if send, ok := call.(*ssa.Call); ok && slices.Contains(j.sentBy(send), v) {
-		return false
+	count := func(values []ssa.Value) (n int) {
+		for _, value := range values {
+			if value == v {
+				n++
+			}
+		}
+		return n
+	}
+	if send, ok := call.(*ssa.Call); ok {
+		if sent := count(j.sentBy(send)); sent > 0 && sent == count(call.Common().Args) {
+			return false
+		}
 	}
 	callee := inspect.CalleeOf(call.Common())
 	if sendsJSON.HasFunc(callee) || makesJSON.HasFunc(callee) {
