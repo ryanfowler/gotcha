@@ -136,12 +136,21 @@ func Sources(v ssa.Value) []ssa.Value {
 // block of ret assigns.
 func ReturnedValue(ret *ssa.Return, i int) ssa.Value {
 	v := ret.Results[i]
+	if load, ok := v.(*ssa.UnOp); ok && load.Block() == ret.Block() {
+		return LastValue(load)
+	}
+	return v
+}
+
+// LastValue returns the value that v loads, if the block of v stores this
+// value before the load. Otherwise, it returns v.
+func LastValue(v ssa.Value) ssa.Value {
 	load, ok := v.(*ssa.UnOp)
-	if !ok || load.Op != token.MUL || load.Block() != ret.Block() {
+	if !ok || load.Op != token.MUL {
 		return v
 	}
-	for _, instr := range ret.Block().Instrs {
-		if instr == load {
+	for _, instr := range load.Block().Instrs {
+		if instr == ssa.Instruction(load) {
 			break
 		}
 		if store, ok := instr.(*ssa.Store); ok && store.Addr == load.X {

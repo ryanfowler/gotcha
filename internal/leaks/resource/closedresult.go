@@ -105,7 +105,7 @@ func closedBy(call *ssa.CallCommon) ssa.Value {
 }
 
 // valueOf returns the value that v copies.
-func valueOf(v ssa.Value) ssa.Value { return engine.Origin(lastValue(v)) }
+func valueOf(v ssa.Value) ssa.Value { return engine.Origin(engine.LastValue(v)) }
 
 func checkClosedResult(c *inspect.Checker, fn *ssa.Function, d *ssa.Defer, object ssa.Value) {
 	for _, b := range fn.Blocks {
