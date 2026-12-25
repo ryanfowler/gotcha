@@ -336,7 +336,7 @@ func examinesCode(fn *ssa.Function, sent sentText) bool {
 			return field != nil && (namesLimit.Matches(plainName(field.Name())) || strings.HasSuffix(field.Type().String(), "time.Time"))
 		case *ssa.Call:
 			callee := inspect.CalleeOf(&x.Call)
-			if x == sent.from || fillsStruct(x) || keepsEmpty.HasFunc(callee) || onlyRecords(x) {
+			if x == sent.from || inspect.FillsFromRequest(x) || keepsEmpty.HasFunc(callee) || onlyRecords(x) {
 				return false
 			}
 			if callee != nil && namesLimit.Matches(plainName(callee.Name())) && !namesFailure.Matches(callee.Name()) {
@@ -349,7 +349,7 @@ func examinesCode(fn *ssa.Function, sent sentText) bool {
 			}
 			_, isLen := x.Call.Value.(*ssa.Builtin)
 			isLen = isLen || measuresText.HasFunc(callee)
-			if getsSQL.HasFunc(callee) || changesSQL.HasFunc(callee) || findsRows.HasFunc(callee) || !isLen && !canRefuse(x) {
+			if getsSQL.HasFunc(callee) || changesSQL.HasFunc(callee) || findsRows.HasFunc(callee) || !isLen && !inspect.CanRefuse(x) {
 				return false
 			}
 			return slices.ContainsFunc(inspect.ArgsOf(&x.Call), func(arg ssa.Value) bool {

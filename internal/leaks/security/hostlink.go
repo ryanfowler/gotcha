@@ -253,9 +253,9 @@ func refusesHost(host ssa.Value, seen map[ssa.Value]bool) bool {
 			case path == "net" || path == "strings" && inspect.IsString(x.Type()):
 				return refusesHost(x, seen)
 			case path == "strings":
-				return canRefuse(x) && !slices.ContainsFunc(x.Call.Args, isLocalHost)
+				return inspect.CanRefuse(x) && !slices.ContainsFunc(x.Call.Args, isLocalHost)
 			}
-			return canRefuse(x) && !onlyRecords(x) && !namesMail.Matches(callee.Name())
+			return inspect.CanRefuse(x) && !onlyRecords(x) && !namesMail.Matches(callee.Name())
 		}
 		return false
 	})

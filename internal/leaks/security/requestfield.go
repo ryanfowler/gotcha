@@ -14,15 +14,6 @@ import (
 )
 
 var (
-	// fillsFromRequest matches the methods that fill a struct from a request.
-	fillsFromRequest = engine.NewFuncSet(map[string]string{
-		"(*github.com/gin-gonic/gin.Context)": "Bind BindJSON BindQuery BindWith ShouldBind ShouldBindJSON ShouldBindQuery " +
-			"ShouldBindWith ShouldBindBodyWith ShouldBindBodyWithJSON",
-		"(github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)": "Bind",
-		"(*github.com/gofiber/fiber.Ctx) (*github.com/gofiber/fiber/v2.Ctx)":           "BodyParser QueryParser",
-		"(*github.com/gofiber/fiber/v3.Bind)":                                          "Body JSON Form Query All",
-	})
-	readsAll = engine.NewFuncSet(map[string]string{"io io/ioutil": "ReadAll"})
 	// limitsText has the options of a validator that examine only the size of a text.
 	limitsText = inspect.Words("min max len gt gte lt lte")
 )
@@ -78,7 +69,7 @@ func requestFieldOf(v ssa.Value) (field requestField, ok bool) {
 			continue
 		}
 		for _, ref := range *wrapped.Referrers() {
-			if fill, ok := ref.(*ssa.Call); ok && fillsStruct(fill) && engine.Dominates(fill, load) {
+			if fill, ok := ref.(*ssa.Call); ok && inspect.FillsFromRequest(fill) && engine.Dominates(fill, load) {
 				field.fill = fill
 				return field, true
 			}
@@ -123,59 +114,6 @@ func permitsAnyText(option string) bool {
 		hasValue && slices.Contains(limitsText, name)
 }
 
-// fillsStruct reports whether call fills a struct from a request.
-func fillsStruct(call *ssa.Call) bool {
-	name := inspect.CalleeName(call)
-	switch name {
-	case "(*encoding/json.Decoder).Decode":
-		decoder, ok := engine.Origin(call.Call.Args[0]).(*ssa.Call)
-		return ok && inspect.CalleeName(decoder) == "encoding/json.NewDecoder" && isRequestBody(inspect.ArgsOf(&decoder.Call)[0])
-	case "encoding/json.Unmarshal":
-		data, ok := engine.Origin(call.Call.Args[0]).(*ssa.Extract)
-		if !ok {
-			return false
-		}
-		read, ok := data.Tuple.(*ssa.Call)
-		return ok && readsAll.HasFunc(inspect.CalleeOf(&read.Call)) && isRequestBody(inspect.ArgsOf(&read.Call)[0])
-	}
-	return fillsFromRequest.Has(name)
-}
-
-// isRequestBody reports whether v is the field Body of an http.Request, optionally wrapped in
-// http.MaxBytesReader, io.LimitReader, or io.NopCloser.
-func isRequestBody(v ssa.Value) bool {
-	for range engine.MaxSteps {
-		v = inspect.MadeFrom(v)
-		call, ok := v.(*ssa.Call)
-		if !ok {
-			break
-		}
-		switch inspect.CalleeName(call) {
-		case "net/http.MaxBytesReader":
-			if len(call.Call.Args) > 1 {
-				v = call.Call.Args[1]
-				continue
-			}
-		case "io.LimitReader", "io.NopCloser", "io/ioutil.NopCloser":
-			if len(call.Call.Args) > 0 {
-				v = call.Call.Args[0]
-				continue
-			}
-		}
-		break
-	}
-	load, ok := v.(*ssa.UnOp)
-	if !ok {
-		return false
-	}
-	addr, ok := load.X.(*ssa.FieldAddr)
-	if !ok || !strings.HasSuffix(addr.X.Type().String(), "net/http.Request") {
-		return false
-	}
-	field, ok := engine.FieldVar(addr)
-	return ok && field.Name() == "Body"
-}
-
 // examinesField reports whether the code possibly examines or changes the text of field. Other code that gets the full
 // struct, such as a method Validate, can also examine it.
 func (f requestFlow) examinesField(field requestField) bool {
@@ -195,7 +133,7 @@ func (f requestFlow) examinesPart(field requestField, addr ssa.Value, path []int
 		case *ssa.MakeInterface:
 			return slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool {
 				call, ok := ref.(*ssa.Call)
-				return (!ok || !fillsStruct(call)) && (inspect.VariadicCall(ref) == nil || canRefuse(inspect.VariadicCall(ref)))
+				return (!ok || !inspect.FillsFromRequest(call)) && (inspect.VariadicCall(ref) == nil || inspect.CanRefuse(inspect.VariadicCall(ref)))
 			})
 		case *ssa.Store:
 			if !inspect.CanFollow(field.fill, x) {

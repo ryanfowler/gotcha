@@ -680,8 +680,14 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-One hundred and two more rules now also run by default:
+One hundred and three more rules now also run by default:
 
+- `ignored-request-error`: a handler ignores the error of a call that reads the request, such as
+  `json.NewDecoder(r.Body).Decode(&user)` or `c.Bind(&user)`, and then stores the data. For wrong JSON, the program stores a
+  row with empty fields and replies with a success. The rule is silent if the function examines the data, if the struct has
+  data before the call, or if the code first finds a different entry with a field of the request. A scan of 117 projects of
+  code searches gave 120 findings in 70 projects. 4 findings (3.3%) were in correct code: in 3 of them, a search in the
+  database refuses the empty data. The rule is now silent for these 3.
 - `unsigned-login-cookie`: the server identifies a person by a cookie such as `user_id`, or gives rights with a cookie such as
   `role`, and nothing proves that the value is correct. A client changes the cookie and uses the account of a different person.
   The rule is silent if the package uses a session, a token, or a signature, and if the same function also makes the cookie,

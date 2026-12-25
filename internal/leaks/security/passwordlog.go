@@ -154,7 +154,7 @@ func isFilledBefore(variable *ssa.Alloc, at ssa.Instruction) bool {
 		wrapped, ok := ref.(*ssa.MakeInterface)
 		return ok && slices.ContainsFunc(*wrapped.Referrers(), func(ref ssa.Instruction) bool {
 			fill, ok := ref.(*ssa.Call)
-			return ok && fillsStruct(fill) && engine.Dominates(fill, at)
+			return ok && inspect.FillsFromRequest(fill) && engine.Dominates(fill, at)
 		})
 	})
 }

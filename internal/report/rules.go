@@ -80,6 +80,7 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleIgnoredRequest         = "ignored-request-error"
 	RuleEmptyCode              = "empty-login-code"
 	RulePlainCookie            = "unsigned-login-cookie"
 	RuleHostInLink             = "host-in-secret-link"
@@ -2350,6 +2351,18 @@ var Rules = []RuleInfo{
 		Consequence: ConsequenceVulnerability,
 		Trigger:     "A client sends an empty code for an account that has no code.",
 		Assumes:     "No other code refuses an empty text before.",
+	},
+	{
+		ID:          RuleIgnoredRequest,
+		Module:      ModuleLeaks,
+		Severity:    SeverityError,
+		Summary:     "A handler stores the data of a request that it could not read",
+		Finds:       "A handler that ignores the error of `json.NewDecoder(r.Body).Decode(&user)`, `c.ShouldBindJSON(&user)`, or a similar call, and then stores the data, as in `db.Create(&user)`. The rule knows gorm, MongoDB, and SQL statements with `INSERT` or `UPDATE`. It is silent if the function examines a field, gives the struct to a function that can refuse it, or stores a value in the struct before it reads the request",
+		Cause:       "The call that reads the request gives an error if the JSON is wrong, or if a value has a wrong type. The fields that it did not read are then empty. The handler ignores the error, stores the empty fields in the database, and sends a reply of success.",
+		Fix:         "Examine the error and send the status 400: `if err := c.ShouldBindJSON(&user); err != nil { c.JSON(400, ...); return }`.",
+		Consequence: ConsequenceWrong,
+		Trigger:     "A client sends JSON with an error, or a number in place of a text.",
+		Assumes:     "The database accepts the empty fields.",
 	},
 	{
 		ID:          RuleOutsideTransaction,

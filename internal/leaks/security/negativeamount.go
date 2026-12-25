@@ -254,16 +254,24 @@ func sentNumber(v ssa.Value) (field *types.Var, input *ssa.Alloc, fill *ssa.Call
 	return sentField(load, addr)
 }
 
+// readsOwnJSON reports whether a method of the program reads the values of type t from JSON.
+func readsOwnJSON(t types.Type) bool {
+	if _, isPointer := t.Underlying().(*types.Pointer); !isPointer {
+		t = types.NewPointer(t)
+	}
+	return inspect.HasMethod(t, "UnmarshalJSON")
+}
+
 // sentField returns the field at addr that load reads, the variable with the request, and the call that fills it, if the
 // field comes from a request and no method of the program reads it from the JSON.
 func sentField(load *ssa.UnOp, addr *ssa.FieldAddr) (field *types.Var, input *ssa.Alloc, fill *ssa.Call) {
-	if hasHook(load.Type(), "UnmarshalJSON") {
+	if readsOwnJSON(load.Type()) {
 		return nil, nil, nil
 	}
 	field, _ = engine.FieldVar(addr)
 	var place ssa.Value = addr.X
 	for range engine.MaxSteps {
-		if hasHook(place.Type(), "UnmarshalJSON") {
+		if readsOwnJSON(place.Type()) {
 			return nil, nil, nil
 		}
 		switch x := engine.Origin(place).(type) {
@@ -334,7 +342,7 @@ func refusesNumber(fn *ssa.Function, sent *types.Var, input *ssa.Alloc, fill *ss
 		case *ssa.UnOp:
 			return loadedField(x) == sent && refusesValue(x, make(map[ssa.Value]bool))
 		case *ssa.Call:
-			if x == fill || fillsStruct(x) || examinesTags.HasFunc(inspect.CalleeOf(&x.Call)) {
+			if x == fill || inspect.FillsFromRequest(x) || examinesTags.HasFunc(inspect.CalleeOf(&x.Call)) {
 				return false
 			}
 			return slices.ContainsFunc(inspect.ArgsOf(&x.Call), func(arg ssa.Value) bool {
