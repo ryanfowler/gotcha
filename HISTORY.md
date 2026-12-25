@@ -680,8 +680,12 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-One hundred and one more rules now also run by default:
+One hundred and two more rules now also run by default:
 
+- `unsigned-login-cookie`: the server identifies a person by a cookie such as `user_id`, or gives rights with a cookie such as
+  `role`, and nothing proves that the value is correct. A client changes the cookie and uses the account of a different person.
+  The rule is silent if the package uses a session, a token, or a signature, and if the same function also makes the cookie,
+  because it then normally counts visitors. In 157 projects, it gave 82 findings in 32 projects, and all are correct.
 - `host-in-secret-link`: a message has a link that resets a password, confirms an address, or logs a person in, and the host
   of the link comes from the request. An attacker asks for the link of a victim with the host of an own server, and a click
   gives the token to this server. Scans of 97 projects of code searches gave 46 findings in 37 projects. 2 findings (4.3%)
