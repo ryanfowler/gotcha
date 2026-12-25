@@ -772,7 +772,7 @@ Seventy-eight more rules now also run by default:
 
 - `weak-password-hash`: a password in a database has a fast hash, such as MD5 or SHA-256. The rule knows a password by
   the name of a field or a column, and a hash by the function that calculates it, or by its name, such as `Md5Hex`. On
-  the candidate projects of a code search, it has 56 findings in 24 projects, and all are real defects.
+  the candidate projects of a code search, it has 58 findings in 25 projects, and all are real defects.
 - `plain-password`: a query or a condition compares the stored password with the password of a request, so the
   database has the passwords without a hash. The rule is silent if the statement or the code calculates a hash. On the
   candidate projects of two code searches, it had 60 findings in 49 projects, and all are real defects. Some of these
@@ -1371,7 +1371,9 @@ These rules of this work are opt-in:
   findings in 17 projects, and all are correct. The rule stays opt-in, because 7 of them are copies of one exercise
   from a book, and others are deliberate examples.
 - `predictable-secret`: a function such as `newToken` makes its result with `math/rand`, and the package selects the
-  seed. The rule is silent without a seed, because Go then uses a random one.
+  seed. The rule is silent without a seed, because Go then uses a random one. On the candidate projects of a code
+  search, it has 45 findings in 44 projects. The rule stays opt-in, because in about 8 of them the token protects
+  nothing: it is for example a part of a short link, or the name of a lock.
 - `reflected-origin`: a CORS answer permits credentials for the origin of each request. The rule is silent if the code
   possibly examines the origin. On the candidate projects of a code search, it had 12 findings in 12 projects. 2 of
   them were in correct code, where a function gets the full request and examines the origin, and the rule got a
