@@ -30,31 +30,26 @@ func (c *checker) httpHandlerFunc(call *ssa.Call) (ssa.Value, ssa.Value, bool) {
 		return nil, nil, false
 	}
 	recv := engine.RecvName(m)
+	var mux, arg ssa.Value
 	switch {
-	case recv == "" && m.Name() == "HandleFunc" && len(call.Call.Args) == 2:
-		return call.Call.Args[1], nil, true
-	case recv == "ServeMux" && m.Name() == "HandleFunc" && len(call.Call.Args) == 3:
-		mux := call.Call.Args[0]
+	case recv == "" && len(call.Call.Args) == 2:
+		arg = call.Call.Args[1]
+	case recv == "ServeMux" && len(call.Call.Args) == 3:
+		mux, arg = call.Call.Args[0], call.Call.Args[2]
 		if localMux, ok := resolveLocalServeMux(mux); ok && !localMuxRunsConcurrently(localMux) {
 			return nil, nil, false
 		}
 		if isDefaultServeMux(mux) {
 			mux = nil
 		}
-		return call.Call.Args[2], mux, true
-	case recv == "" && m.Name() == "Handle" && len(call.Call.Args) == 2:
-		if fn := unwrapHTTPHandlerFunc(call.Call.Args[1]); fn != nil {
-			return fn, nil, true
-		}
-	case recv == "ServeMux" && m.Name() == "Handle" && len(call.Call.Args) == 3:
-		mux := call.Call.Args[0]
-		if localMux, ok := resolveLocalServeMux(mux); ok && !localMuxRunsConcurrently(localMux) {
-			return nil, nil, false
-		}
-		if fn := unwrapHTTPHandlerFunc(call.Call.Args[2]); fn != nil {
-			if isDefaultServeMux(mux) {
-				mux = nil
-			}
+	default:
+		return nil, nil, false
+	}
+	switch m.Name() {
+	case "HandleFunc":
+		return arg, mux, true
+	case "Handle":
+		if fn := unwrapHTTPHandlerFunc(arg); fn != nil {
 			return fn, mux, true
 		}
 	}

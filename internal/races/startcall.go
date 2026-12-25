@@ -60,7 +60,7 @@ func (c *checker) parallelSubtestFunc(call *ssa.Call) (ssa.Value, bool) {
 	if m == nil || m.Name() != "Run" {
 		return nil, false
 	}
-	fn := functionValue(call.Call.Args[2])
+	fn := engine.FuncValue(call.Call.Args[2])
 	if fn == nil || !c.isLocal(fn) || c.unconditionalParallelCall(fn) == nil {
 		return nil, false
 	}

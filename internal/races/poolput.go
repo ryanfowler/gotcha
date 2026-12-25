@@ -50,7 +50,7 @@ func (c *checker) findPoolPutWrappers() map[*ssa.Function]int {
 		default:
 			continue
 		}
-		if !isPoolTrackableType(fn.Params[paramIdx].Type()) {
+		if !isReference(fn.Params[paramIdx].Type()) {
 			continue
 		}
 		cands = append(cands, candidate{fn: fn, paramIdx: paramIdx})
@@ -185,17 +185,6 @@ func (c *checker) poolPutArg(common *ssa.CallCommon, wrappers map[*ssa.Function]
 	return nil, false
 }
 
-func isPoolTrackableType(t types.Type) bool {
-	if t == nil {
-		return false
-	}
-	switch t.Underlying().(type) {
-	case *types.Pointer, *types.Slice, *types.Map:
-		return true
-	}
-	return false
-}
-
 // poolRootValue unwraps interface/type conversions and sole-stored local allocs
 // to find the concrete pooled object. Returns nil if the value is nil, not a
 // pointer/slice/map, or cannot be tracked unambiguously.
@@ -214,7 +203,7 @@ func poolRootValue(fn *ssa.Function, v ssa.Value) ssa.Value {
 			}
 		}
 	}
-	if v == nil || !isPoolTrackableType(v.Type()) {
+	if v == nil || !isReference(v.Type()) {
 		return nil
 	}
 	if c, ok := v.(*ssa.Const); ok && c.IsNil() {

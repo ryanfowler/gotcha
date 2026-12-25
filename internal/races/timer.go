@@ -177,26 +177,9 @@ func holds(v ssa.Value, call *ssa.Call) bool {
 	}
 	instrs := load.Block().Instrs
 	for _, instr := range slices.Backward(instrs[:slices.Index(instrs, ssa.Instruction(load))]) {
-		if store, ok := instr.(*ssa.Store); ok && sameAddress(store.Addr, load.X) {
+		if store, ok := instr.(*ssa.Store); ok && engine.SameAddress(store.Addr, load.X) {
 			return store.Val == call
 		}
-	}
-	return false
-}
-
-// sameAddress reports whether two addresses in one block are surely of the same variable: a
-// field of the same object, also if the code loads the pointer to the object two times.
-func sameAddress(a, b ssa.Value) bool {
-	if a == b {
-		return true
-	}
-	switch x := a.(type) {
-	case *ssa.FieldAddr:
-		y, ok := b.(*ssa.FieldAddr)
-		return ok && x.Field == y.Field && sameAddress(x.X, y.X)
-	case *ssa.UnOp:
-		y, ok := b.(*ssa.UnOp)
-		return ok && isLoad(x) && isLoad(y) && sameAddress(x.X, y.X)
 	}
 	return false
 }

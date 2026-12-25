@@ -123,7 +123,7 @@ func (h *hearing) deafCase(st *ssa.SelectState) bool {
 		return h.deafCaseAfterStarter(st)
 	}
 	if h.recvOnly {
-		return st.Dir == types.RecvOnly && (h.deafRecvObject(channelObject(st.Chan)) || h.deafFieldChan(channelFieldKey(st.Chan)))
+		return st.Dir == types.RecvOnly && (h.deafObject(channelObject(st.Chan)) || h.deafFieldChan(channelFieldKey(st.Chan)))
 	}
 	if h.unheardCase(st) {
 		return true
@@ -380,32 +380,19 @@ func (h *hearing) selectPartnerPrecedesAfter(sel *ssa.Select, object ssa.Value, 
 func (h *hearing) deafRecv(instr ssa.Instruction) bool {
 	switch x := instr.(type) {
 	case *ssa.UnOp:
-		return x.Op == token.ARROW && h.deafRecvObject(channelObject(x.X))
+		return x.Op == token.ARROW && h.deafObject(channelObject(x.X))
 	case *ssa.Select:
 		for _, st := range x.States {
 			if st.Dir == types.SendOnly {
 				return false
 			}
-			if !engine.IsTimerChannel(st.Chan) && !h.deafRecvObject(channelObject(st.Chan)) {
+			if !engine.IsTimerChannel(st.Chan) && !h.deafObject(channelObject(st.Chan)) {
 				return false
 			}
 		}
 		return true
 	}
 	return false
-}
-
-func (h *hearing) deafRecvObject(object ssa.Value) bool {
-	if object == nil || object.Parent() != h.s.fn || h.s.spawnsTruncated() {
-		return false
-	}
-	if deaf, ok := h.deafTo[object]; ok {
-		return deaf
-	}
-	h.deafTo[object] = true
-	deaf := h.allSendersDeaf(object)
-	h.deafTo[object] = deaf
-	return deaf
 }
 
 // allSendersDeaf reports whether no send or close on the channel object
@@ -427,27 +414,7 @@ func (h *hearing) allSendersDeaf(object ssa.Value) bool {
 		if h.c.runs(h.speaker)[user] {
 			return false
 		}
-		known := false
-		for _, g := range h.s.spawns {
-			fns := h.c.runs(g)
-			if !fns[user] {
-				continue
-			}
-			known = true
-			for fn := range fns {
-				for _, b := range fn.Blocks {
-					for _, instr := range b.Instrs {
-						if h.c.calleeIn(instr, fns) {
-							continue
-						}
-						if h.c.orders.of(instr).acquire != 0 && !starterHearing.deaf(instr) {
-							return false
-						}
-					}
-				}
-			}
-		}
-		if !known {
+		if known, silent := h.relayed(user, starterHearing); !known || !silent {
 			return false
 		}
 	}
@@ -482,7 +449,11 @@ func (h *hearing) deafObject(object ssa.Value) bool {
 	}
 	mark := len(h.deafJournal)
 	h.deafTo[object] = true
-	deaf := h.allDeaf(object)
+	all := h.allDeaf
+	if h.recvOnly {
+		all = h.allSendersDeaf
+	}
+	deaf := all(object)
 	if !deaf {
 		h.rollbackDeaf(mark)
 		h.deafTo[object] = false
@@ -491,6 +462,31 @@ func (h *hearing) deafObject(object ssa.Value) bool {
 	h.deafTo[object] = true
 	h.deafJournal = append(h.deafJournal, deafEntry{object: object})
 	return true
+}
+
+// relayed reports whether any goroutine spawned by s.fn runs user and, if so,
+// whether every acquire in those goroutines is deaf to w.
+func (h *hearing) relayed(user *ssa.Function, w *hearing) (known, silent bool) {
+	for _, g := range h.s.spawns {
+		fns := h.c.runs(g)
+		if !fns[user] {
+			continue
+		}
+		known = true
+		for fn := range fns {
+			for _, b := range fn.Blocks {
+				for _, instr := range b.Instrs {
+					if h.c.calleeIn(instr, fns) {
+						continue // its instructions have their own check
+					}
+					if h.c.orders.of(instr).acquire != 0 && !w.deaf(instr) {
+						return true, false
+					}
+				}
+			}
+		}
+	}
+	return known, true
 }
 
 // allDeaf reports whether no goroutine that signals on the object can be,
@@ -507,27 +503,7 @@ func (h *hearing) allDeaf(object ssa.Value) bool {
 		if h.c.runs(h.speaker)[user] {
 			return false
 		}
-		known := false
-		for _, g := range h.s.spawns {
-			fns := h.c.runs(g)
-			if !fns[user] {
-				continue
-			}
-			known = true
-			for fn := range fns {
-				for _, b := range fn.Blocks {
-					for _, instr := range b.Instrs {
-						if h.c.calleeIn(instr, fns) {
-							continue // its instructions have their own check
-						}
-						if h.c.orders.of(instr).acquire != 0 && !h.deaf(instr) {
-							return false
-						}
-					}
-				}
-			}
-		}
-		if !known {
+		if known, silent := h.relayed(user, h); !known || !silent {
 			return false
 		}
 	}
@@ -1063,25 +1039,9 @@ func (h *hearing) allFieldSendersDeaf(key engine.FieldKey) bool {
 		if user == h.s.fn {
 			continue
 		}
-		known := false
-		for _, g := range h.s.spawns {
-			fns := h.c.runs(g)
-			if !fns[user] {
-				continue
-			}
-			known = true
-			for fn := range fns {
-				for _, b := range fn.Blocks {
-					for _, instr := range b.Instrs {
-						if h.c.calleeIn(instr, fns) {
-							continue
-						}
-						if h.c.orders.of(instr).acquire != 0 && !h.deaf(instr) {
-							return false
-						}
-					}
-				}
-			}
+		known, silent := h.relayed(user, h)
+		if !silent {
+			return false
 		}
 		if !known {
 			if isNestedIn(user, h.s.fn) {
@@ -1365,31 +1325,12 @@ func (c *checker) signalsInCall(call ssa.CallInstruction, v ssa.Value, users map
 	}
 	if m, ok := callee.Object().(*types.Func); ok {
 		switch {
-		case isWaitGroupMethod(m):
+		case isWaitGroupMethod(m), isGroupMethod(m), isSemaphoreMethod(m):
 			if len(common.Args) == 0 || common.Args[0] != v {
 				return false
 			}
 			switch m.Name() {
-			case "Wait":
-			case "Go":
-				if len(common.Args) != 2 {
-					return false
-				}
-				cb, known := c.resolve(common.Args[1], nil)
-				if !known {
-					return false
-				}
-				users[cb.fn] = true
-			default:
-				users[call.Parent()] = true
-			}
-			return true
-		case isGroupMethod(m):
-			if len(common.Args) == 0 || common.Args[0] != v {
-				return false
-			}
-			switch m.Name() {
-			case "Wait", "SetLimit":
+			case "Wait", "SetLimit", "Acquire", "TryAcquire":
 			case "Go", "TryGo":
 				if len(common.Args) != 2 {
 					return false
@@ -1399,16 +1340,6 @@ func (c *checker) signalsInCall(call ssa.CallInstruction, v ssa.Value, users map
 					return false
 				}
 				users[cb.fn] = true
-			default:
-				users[call.Parent()] = true
-			}
-			return true
-		case isSemaphoreMethod(m):
-			if len(common.Args) == 0 || common.Args[0] != v {
-				return false
-			}
-			switch m.Name() {
-			case "Acquire", "TryAcquire":
 			default:
 				users[call.Parent()] = true
 			}

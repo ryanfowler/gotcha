@@ -124,7 +124,7 @@ func (ds *deadlockState) checkCondWaitUnlocked() {
 
 		// Case 3: never locked on entry (known empty entry context) and never locked locally.
 		isMain := fi.Fn.Parent() == nil && fi.Fn.Signature.Recv() == nil && fi.Fn.Name() == "main" && ds.r.pass.Pkg.Name() == "main"
-		knownEmptyEntry := isDirectGoOnly(fi.Fn) || isMain ||
+		knownEmptyEntry := engine.OnlyGo(fi.Fn) || isMain ||
 			(!pkgHasInvokeLock && !isExportedFunc(fi.Fn) && (fi.Entry.Async || calledInPkg[fi.Fn]))
 		if knownEmptyEntry && !fi.Entry.Unknown && !fi.Entry.Named && fi.Entry.Locks[muKey] == facts.LockNone && !fi.Entry.Maybe[muKey] {
 			if !ds.hasLockTouchBefore(fi, cs.Instr) {
@@ -139,52 +139,6 @@ func (ds *deadlockState) checkCondWaitUnlocked() {
 			}
 		}
 	}
-}
-
-// isDirectGoOnly reports whether fn is only ever launched directly via a go
-// statement (never called synchronously, deferred, stored, or passed as a value).
-func isDirectGoOnly(fn *ssa.Function) bool {
-	if fn.Parent() == nil || fn.Referrers() == nil {
-		return false
-	}
-	foundGo := false
-	checkRefs := func(v ssa.Value) bool {
-		if v.Referrers() == nil {
-			return false
-		}
-		for _, ref := range *v.Referrers() {
-			switch r := ref.(type) {
-			case *ssa.DebugRef:
-			case *ssa.Go:
-				if r.Call.Value == v {
-					foundGo = true
-					continue
-				}
-				return false
-			default:
-				return false
-			}
-		}
-		return true
-	}
-	for _, ref := range *fn.Referrers() {
-		switch r := ref.(type) {
-		case *ssa.DebugRef:
-		case *ssa.MakeClosure:
-			if !checkRefs(r) {
-				return false
-			}
-		case *ssa.Go:
-			if r.Call.Value == fn {
-				foundGo = true
-				continue
-			}
-			return false
-		default:
-			return false
-		}
-	}
-	return foundGo
 }
 
 // hasLockTouchBefore reports whether any interface lock op, nested closure
@@ -292,29 +246,12 @@ func extractCondLockerSpec(condBase, lockerArg ssa.Value) (muPath string, mode f
 			return "", facts.LockNone, false
 		}
 		parts = append(parts, str.Field(fa.Field).Name())
-		if sameBaseExpr(fa.X, condBase) {
+		if engine.SameAddress(fa.X, condBase) {
 			slices.Reverse(parts)
 			return strings.Join(parts, "."), mode, true
 		}
 		cur = fa.X
 	}
-}
-
-func sameBaseExpr(a, b ssa.Value) bool {
-	if a == b {
-		return true
-	}
-	fa, okA := a.(*ssa.FieldAddr)
-	fb, okB := b.(*ssa.FieldAddr)
-	if okA && okB && fa.Field == fb.Field {
-		return sameBaseExpr(fa.X, fb.X)
-	}
-	ua, okA := a.(*ssa.UnOp)
-	ub, okB := b.(*ssa.UnOp)
-	if okA && okB && ua.Op == token.MUL && ub.Op == token.MUL {
-		return sameBaseExpr(ua.X, ub.X)
-	}
-	return false
 }
 
 func isSyncCondLField(fa *ssa.FieldAddr) bool {

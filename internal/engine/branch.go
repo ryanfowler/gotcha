@@ -264,3 +264,78 @@ func Origin(v ssa.Value) ssa.Value {
 	}
 	return v
 }
+
+// FuncValue returns the function behind a function literal or function name, or nil.
+func FuncValue(v ssa.Value) *ssa.Function {
+	switch x := v.(type) {
+	case *ssa.Function:
+		return x
+	case *ssa.MakeClosure:
+		fn, _ := x.Fn.(*ssa.Function)
+		return fn
+	}
+	return nil
+}
+
+// SameAddress reports whether a and b address the same variable by fields and loads.
+// It does not check for a change between separate loads.
+func SameAddress(a, b ssa.Value) bool {
+	if a == b {
+		return true
+	}
+	switch x := a.(type) {
+	case *ssa.FieldAddr:
+		y, ok := b.(*ssa.FieldAddr)
+		return ok && x.Field == y.Field && SameAddress(x.X, y.X)
+	case *ssa.UnOp:
+		y, ok := b.(*ssa.UnOp)
+		return ok && isLoad(x) && isLoad(y) && SameAddress(x.X, y.X)
+	}
+	return false
+}
+
+// OnlyGo reports whether closure fn is only ever launched directly via a go
+// statement (never called synchronously, deferred, stored, or passed as a value).
+func OnlyGo(fn *ssa.Function) bool {
+	if fn.Parent() == nil || fn.Referrers() == nil {
+		return false
+	}
+	foundGo := false
+	checkRefs := func(v ssa.Value) bool {
+		if v.Referrers() == nil {
+			return false
+		}
+		for _, ref := range *v.Referrers() {
+			switch r := ref.(type) {
+			case *ssa.DebugRef:
+			case *ssa.Go:
+				if r.Call.Value == v {
+					foundGo = true
+					continue
+				}
+				return false
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	for _, ref := range *fn.Referrers() {
+		switch r := ref.(type) {
+		case *ssa.DebugRef:
+		case *ssa.MakeClosure:
+			if !checkRefs(r) {
+				return false
+			}
+		case *ssa.Go:
+			if r.Call.Value == fn {
+				foundGo = true
+				continue
+			}
+			return false
+		default:
+			return false
+		}
+	}
+	return foundGo
+}

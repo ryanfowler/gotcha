@@ -428,7 +428,7 @@ func (o *orders) foreign(fn *ssa.Function, call *ssa.CallCommon) order {
 			if !isCallable(arg.Type()) {
 				continue
 			}
-			if body := functionValue(arg); body != nil {
+			if body := engine.FuncValue(arg); body != nil {
 				if ord, local := o.local(body); local {
 					sum = sum.or(ord)
 					continue
@@ -444,7 +444,7 @@ func (o *orders) foreign(fn *ssa.Function, call *ssa.CallCommon) order {
 	}
 	var sum order
 	for i, arg := range call.Args {
-		if body := functionValue(arg); body != nil {
+		if body := engine.FuncValue(arg); body != nil {
 			if ord, local := o.local(body); pure && local {
 				sum = sum.or(ord)
 				continue
@@ -513,43 +513,22 @@ func canSynchronize(t types.Type, seen map[types.Type]bool) bool {
 		return true
 	case *types.Basic:
 		return u.Kind() == types.UnsafePointer
-	case *types.Pointer:
-		if seen == nil {
-			seen = make(map[types.Type]bool)
-		}
-		seen[t] = true
-		return canSynchronize(u.Elem(), seen)
-	case *types.Slice:
-		if seen == nil {
-			seen = make(map[types.Type]bool)
-		}
-		seen[t] = true
-		return canSynchronize(u.Elem(), seen)
-	case *types.Array:
-		if seen == nil {
-			seen = make(map[types.Type]bool)
-		}
-		seen[t] = true
-		return canSynchronize(u.Elem(), seen)
+	}
+	if seen == nil {
+		seen = make(map[types.Type]bool)
+	}
+	seen[t] = true
+	switch u := t.Underlying().(type) {
 	case *types.Map:
-		if seen == nil {
-			seen = make(map[types.Type]bool)
-		}
-		seen[t] = true
 		return canSynchronize(u.Key(), seen) || canSynchronize(u.Elem(), seen)
 	case *types.Struct:
-		if u.NumFields() == 0 {
-			return false
-		}
-		if seen == nil {
-			seen = make(map[types.Type]bool)
-		}
-		seen[t] = true
-		for i := range u.NumFields() {
-			if canSynchronize(u.Field(i).Type(), seen) {
+		for f := range u.Fields() {
+			if canSynchronize(f.Type(), seen) {
 				return true
 			}
 		}
+	case interface{ Elem() types.Type }:
+		return canSynchronize(u.Elem(), seen)
 	}
 	return false
 }
@@ -653,17 +632,4 @@ func isContextDone(ch ssa.Value) bool {
 	call, ok := ch.(*ssa.Call)
 	return ok && call.Call.IsInvoke() && call.Call.Method.Name() == "Done" &&
 		engine.IsNamed(call.Call.Value.Type(), "context", "Context")
-}
-
-// functionValue returns the function behind a function literal or a
-// function name, or nil.
-func functionValue(v ssa.Value) *ssa.Function {
-	switch x := v.(type) {
-	case *ssa.Function:
-		return x
-	case *ssa.MakeClosure:
-		fn, _ := x.Fn.(*ssa.Function)
-		return fn
-	}
-	return nil
 }

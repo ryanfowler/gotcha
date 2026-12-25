@@ -570,7 +570,7 @@ func isRecoverBuiltin(common *ssa.CallCommon) bool {
 func (c *checker) deferCallsRecover(d *ssa.Defer) bool {
 	callee := c.callee(d)
 	if callee == nil {
-		if fn := functionValue(d.Call.Value); fn != nil && c.isLocal(fn) {
+		if fn := engine.FuncValue(d.Call.Value); fn != nil && c.isLocal(fn) {
 			callee = fn
 		}
 	}

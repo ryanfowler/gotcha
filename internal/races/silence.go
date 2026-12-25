@@ -174,36 +174,21 @@ func (m *meter) refined(pos token.Pos) {
 	}
 }
 
-func (m *meter) resolveAccessTruncation(positions []token.Pos, recovered bool) {
+func (m *meter) resolved(s, refined *summary) {
 	if m == nil {
 		return
 	}
-	for _, pos := range positions {
-		if !pos.IsValid() {
-			continue
-		}
+	record := func(positions []token.Pos, recovered bool, rec, unrec map[token.Pos]bool) {
+		dst := unrec
 		if recovered {
-			m.recoveredAccesses[pos] = true
-		} else {
-			m.unresolvedAccesses[pos] = true
+			dst = rec
+		}
+		for _, pos := range positions {
+			dst[pos] = true
 		}
 	}
-}
-
-func (m *meter) resolveSpawnTruncation(positions []token.Pos, recovered bool) {
-	if m == nil {
-		return
-	}
-	for _, pos := range positions {
-		if !pos.IsValid() {
-			continue
-		}
-		if recovered {
-			m.recoveredSpawns[pos] = true
-		} else {
-			m.unresolvedSpawns[pos] = true
-		}
-	}
+	record(s.truncAccessPos, refined != nil && !refined.localTruncatedAccesses, m.recoveredAccesses, m.unresolvedAccesses)
+	record(s.truncSpawnPos, refined != nil && !refined.localTruncatedSpawns, m.recoveredSpawns, m.unresolvedSpawns)
 }
 
 // unknownCall records a call whose callee is not known.
