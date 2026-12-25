@@ -3,15 +3,13 @@ package leaks_test
 import (
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/ryanfowler/gotcha/internal/analyzertest"
-	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
+// TestPaymentEvents checks the handlers that believe a message about a payment from each client.
 func TestPaymentEvents(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+	t.Parallel()
+	runFiles(t, report.RuleUnverifiedPayment, map[string]string{
 		"github.com/gofiber/fiber/v2/fiber.go": `package fiber
 type Ctx struct{}
 func (*Ctx) BodyParser(any) error { return nil }
@@ -256,10 +254,5 @@ func ChangeStatus(c *fiber.Ctx) error {
 	return nil
 }
 `,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleUnverifiedPayment: true}}), "p")
+	}, "p")
 }
