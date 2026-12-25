@@ -1,6 +1,7 @@
 package security
 
 import (
+	"go/token"
 	"go/types"
 	"path"
 	"slices"
@@ -25,6 +26,12 @@ var (
 	})
 	// listens matches the functions that start a server with one handler for all requests.
 	listens = engine.NewFuncSet(map[string]string{"net/http": "ListenAndServe ListenAndServeTLS Serve ServeTLS"})
+	// frameworkListens matches web-framework methods whose first parameter is the listen address.
+	frameworkListens = engine.NewFuncSet(map[string]string{
+		"(*github.com/gin-gonic/gin.Engine)":  "RunTLS",
+		"(*github.com/labstack/echo/v*.Echo)": "Start StartTLS",
+		"(*github.com/gofiber/fiber/v*.App)":  "Listen ListenTLS",
+	})
 )
 
 // localHosts has the names of the same computer.
@@ -37,16 +44,21 @@ var localHosts = inspect.Words("localhost 127.0.0.1 [::1]")
 //
 // A client gets the secrets with GET /app/.env.
 func CheckServedEnvFiles(c *inspect.Checker) {
-	var load *ssa.Call
+	var loadPos token.Pos
 	file := ""
 	c.EachNamedCall(func(_ *ssa.Function, call *ssa.Call, name string) {
-		if load == nil && loadsEnv.Has(name) {
+		if !loadPos.IsValid() && loadsEnv.Has(name) {
 			if file = localEnvFile(call); file != "" {
-				load = call
+				loadPos = call.Pos()
 			}
 		}
 	})
-	if load == nil || listensLocally(c) {
+	if !loadPos.IsValid() {
+		if pos := importOf(c, "github.com/joho/godotenv/autoload"); pos.IsValid() {
+			loadPos, file = pos, ".env"
+		}
+	}
+	if !loadPos.IsValid() || listensLocally(c) {
 		return
 	}
 	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
@@ -66,7 +78,7 @@ func CheckServedEnvFiles(c *inspect.Checker) {
 			"the server gives its secrets to each client",
 			"the server serves all files of its working folder, and the program reads its settings from the file "+file+" there, so each client can get the secrets in this file; serve a folder that has only public files",
 			[]report.Evidence{
-				{Pos: load.Pos(), Label: "the program reads the settings here"},
+				{Pos: loadPos, Label: "the program reads the settings here"},
 				{Pos: call.Pos(), Label: "the server serves the working folder", Kind: report.StepConflict},
 			})
 	})
@@ -111,6 +123,14 @@ func listensLocally(c *inspect.Checker) bool {
 				case engine.FuncIs(callee, "net/http.ListenAndServe", "net/http.ListenAndServeTLS"):
 					add(args[0])
 				case engine.FuncIs(callee, "net.Listen"):
+					add(args[1])
+				case engine.FuncIs(callee, "(*github.com/gin-gonic/gin.Engine).Run"):
+					if addrs, ok := inspect.VariadicArgs(x.Common()); ok && len(addrs) == 1 {
+						add(addrs[0])
+					} else {
+						remote = true
+					}
+				case frameworkListens.HasFunc(callee) && len(args) > 1:
 					add(args[1])
 				}
 			case *ssa.Store: // http.Server{Addr: "localhost:80"}

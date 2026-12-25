@@ -17,12 +17,15 @@ func TestServedEnvFile(t *testing.T) {
 
 func Load(files ...string) error { return nil }
 `,
+		"github.com/joho/godotenv/autoload/autoload.go": `package autoload
+`,
 		"github.com/gofiber/fiber/v2/fiber.go": `package fiber
 
 type Static struct{}
 type App struct{}
 
 func (a *App) Static(prefix, root string, config ...Static) *App { return a }
+func (a *App) Listen(addr string) error                          { return nil }
 `,
 		"github.com/gin-gonic/gin/gin.go": `package gin
 
@@ -34,8 +37,17 @@ type Engine struct{}
 
 func (e *Engine) Static(path, root string)                  {}
 func (e *Engine) GET(path string, handlers ...HandlerFunc) {}
+func (e *Engine) Run(addr ...string) error                  { return nil }
+func (e *Engine) RunTLS(addr, certFile, keyFile string) error { return nil }
 
 func WrapH(h http.Handler) HandlerFunc { return nil }
+`,
+		"github.com/labstack/echo/v4/echo.go": `package echo
+
+type Echo struct{}
+
+func (e *Echo) Static(prefix, root string) {}
+func (e *Echo) Start(address string) error { return nil }
 `,
 		"github.com/gorilla/mux/mux.go": `package mux
 
@@ -178,11 +190,87 @@ func Bad() {
 	http.Handle("/", http.FileServer(http.Dir("."))) // want "reads its settings from the file .env.local there"
 }
 `,
+		"u/u.go": `package u
+
+import (
+	"github.com/gin-gonic/gin"
+	"github.com/joho/godotenv"
+)
+
+func LocalGin(e *gin.Engine) {
+	godotenv.Load()
+	e.Static("/files", ".")
+	e.Run("127.0.0.1:8080")
+}
+`,
+		"v/v.go": `package v
+
+import (
+	"github.com/joho/godotenv"
+	"github.com/labstack/echo/v4"
+)
+
+func LocalEcho(e *echo.Echo) {
+	godotenv.Load()
+	e.Static("/files", ".")
+	e.Start("localhost:1323")
+}
+`,
+		"w/w.go": `package w
+
+import (
+	"net/http"
+
+	_ "github.com/joho/godotenv/autoload"
+)
+
+func BadAutoload() {
+	http.Handle("/", http.FileServer(http.Dir("."))) // want "the program reads its settings from the file .env there"
+}
+`,
+		"x/x.go": `package x
+
+import (
+	"github.com/gin-gonic/gin"
+	"github.com/joho/godotenv"
+)
+
+func RemoteGin(e *gin.Engine) {
+	godotenv.Load()
+	e.Static("/files", ".") // want "the server serves all files of its working folder"
+	e.Run()
+}
+`,
+		"y/y.go": `package y
+
+import (
+	"github.com/gofiber/fiber/v2"
+	"github.com/joho/godotenv"
+)
+
+func LocalFiber(f *fiber.App) {
+	godotenv.Load()
+	f.Static("/files", ".")
+	f.Listen("127.0.0.1:3000")
+}
+`,
+		"z/z.go": `package z
+
+import (
+	"github.com/gin-gonic/gin"
+	_ "github.com/joho/godotenv/autoload"
+)
+
+func LocalTLS(e *gin.Engine) {
+	e.Static("/files", ".")
+	e.RunTLS("localhost:8443", "cert.pem", "key.pem")
+}
+`,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer cleanup()
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleServedEnvFile: true}})
-	analyzertest.Run(t, dir, a, "p", "q", "r", "s", "t")
+	analyzertest.Run(t, dir, a, "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z")
 }
