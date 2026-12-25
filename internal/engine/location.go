@@ -486,10 +486,7 @@ func sliceIndexStep(idx *ssa.IndexAddr) string {
 		return "[?]"
 	}
 	hdr := phi.Block()
-	if len(hdr.Instrs) == 0 {
-		return "[?]"
-	}
-	br, ok := hdr.Instrs[len(hdr.Instrs)-1].(*ssa.If)
+	br, ok := lastInstr(hdr).(*ssa.If)
 	if !ok {
 		return "[?]"
 	}

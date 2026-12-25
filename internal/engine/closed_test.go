@@ -56,6 +56,23 @@ func pick(f func()) (func(), error)  { return f, nil }
 func result()                        { f, _ := make1(); f() }
 func MixedResult(f func())           { g, _ := pick(f); g() }
 
+func deferredResult(c bool) (f func()) {
+	defer target()
+	if c {
+		return target
+	}
+	return func() {}
+}
+func useDeferredResult(c bool) { deferredResult(c)() }
+
+// The deferred function replaces the result, so the return statement alone does
+// not tell what the function returns.
+func replacedResult(g func()) (f func()) {
+	defer func() { f = g }()
+	return target
+}
+func UseReplacedResult(g func()) { replacedResult(g)() }
+
 var global = target
 var Global = target
 
@@ -139,7 +156,7 @@ func TestKnowsCallees(t *testing.T) {
 		"embedLocal": true, "embedNamedLocal": true,
 		"Param": false, "ParamIface": false, "mixed": false, "exported": false,
 		"fromOutside": false, "exposed": false, "useExportedGlobal": false,
-		"MixedResult": false,
+		"MixedResult": false, "useDeferredResult": true, "UseReplacedResult": false,
 		"genericIface": false, "embedForeign": false, "embedIface": false,
 		"embedNamedForeign": false, "embedNamedIface": false,
 		"boundCallee": false, "selfArgClosure$1": false,

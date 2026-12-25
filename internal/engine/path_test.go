@@ -264,3 +264,33 @@ func PhiAlias(cond bool, a, b *item) {
 		t.Errorf("PhiAlias a.x vs p.x = %v, want AliasMay", got)
 	}
 }
+
+// TestRelationAgreesWithOverlaps checks that locations that overlap are never
+// disjoint, and that one location with itself overlaps if the relation is AliasMust.
+func TestRelationAgreesWithOverlaps(t *testing.T) {
+	root := new(ssa.Alloc)
+	steps := []string{"", ".a", ".b", "*", "[]", "[0]", "[1]", `["k"]`, "[?]", "[*]", "[0..]", ".~", ".~w"}
+	var locs []engine.Location
+	for _, x := range steps {
+		for _, y := range steps {
+			for _, z := range steps {
+				locs = append(locs, engine.Location{Root: root, Path: x + y + z})
+			}
+		}
+	}
+	paths := make([]engine.AccessPath, len(locs))
+	for i, l := range locs {
+		var ok bool
+		if paths[i], ok = l.AccessPath(); !ok {
+			t.Fatalf("no AccessPath for %q", l.Path)
+		}
+	}
+	for i, a := range locs {
+		for j, b := range locs {
+			relation, overlaps := paths[i].Relation(paths[j]), a.Overlaps(b)
+			if overlaps && relation == engine.AliasDisjoint || !overlaps && relation == engine.AliasMust {
+				t.Fatalf("%q and %q: Overlaps = %v, Relation = %v", a.Path, b.Path, overlaps, relation)
+			}
+		}
+	}
+}

@@ -366,28 +366,21 @@ func onlyRead(addr ssa.Value, stored bool) bool {
 }
 
 // freeVarBinding returns the value that the parent function binds to fv
-// when it creates the closure.
+// when it creates the closure. The referrers of an anonymous function are the
+// instructions of its parent that use it, so no search of the parent is necessary.
 func freeVarBinding(fv *ssa.FreeVar) (ssa.Value, bool) {
 	fn := fv.Parent()
-	parent := fn.Parent()
-	if parent == nil {
+	refs := fn.Referrers()
+	if refs == nil {
 		return nil, false
 	}
-	idx := -1
-	for i, v := range fn.FreeVars {
-		if v == fv {
-			idx = i
-		}
-	}
+	idx := slices.Index(fn.FreeVars, fv)
 	if idx < 0 {
 		return nil, false
 	}
-	for _, b := range parent.Blocks {
-		for _, instr := range b.Instrs {
-			mc, isMC := instr.(*ssa.MakeClosure)
-			if isMC && mc.Fn == fn && idx < len(mc.Bindings) {
-				return mc.Bindings[idx], true
-			}
+	for _, ref := range *refs {
+		if mc, ok := ref.(*ssa.MakeClosure); ok && mc.Fn == fn && idx < len(mc.Bindings) {
+			return mc.Bindings[idx], true
 		}
 	}
 	return nil, false

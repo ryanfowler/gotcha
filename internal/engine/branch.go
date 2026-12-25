@@ -35,7 +35,7 @@ func VisitConditions(instr ssa.Instruction, yield func(branch *ssa.If, holds boo
 			continue
 		}
 		pred := b.Preds[0]
-		branch, ok := pred.Instrs[len(pred.Instrs)-1].(*ssa.If)
+		branch, ok := lastInstr(pred).(*ssa.If)
 		if ok && pred.Succs[0] != pred.Succs[1] {
 			if !yield(branch, pred.Succs[0] == b) {
 				return
@@ -53,7 +53,7 @@ func SelectedCase(from, to *ssa.BasicBlock) *ssa.SelectState {
 
 // Selected is like SelectedCase. It also returns the select statement.
 func Selected(from, to *ssa.BasicBlock) (*ssa.Select, *ssa.SelectState) {
-	branch, ok := from.Instrs[len(from.Instrs)-1].(*ssa.If)
+	branch, ok := lastInstr(from).(*ssa.If)
 	if !ok || from.Succs[0] != to || from.Succs[1] == to {
 		return nil, nil
 	}

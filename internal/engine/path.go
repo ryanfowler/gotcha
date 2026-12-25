@@ -211,6 +211,11 @@ func hasDerefFrom(steps []PathStep, start int) bool {
 // differing Birth instructions, pointer dereferences after divergence, map
 // bodies, wildcards, and SomeState against fields all conservatively return
 // AliasMay.
+//
+// Relation and Location.Overlaps answer different questions. AliasDisjoint is a
+// proof that two locations are separate, and Overlaps gives true only if the
+// code shows that they share memory. Thus two locations that overlap are never
+// AliasDisjoint, but AliasMay does not tell that they overlap.
 func (p AccessPath) Relation(o AccessPath) AliasRelation {
 	if p.Root == nil || o.Root == nil {
 		return AliasMay

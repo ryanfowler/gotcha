@@ -17,8 +17,14 @@ import (
 // buildssa analyzer on it, so tests see the SSA form that production sees.
 func buildSSA(t *testing.T, src string) *buildssa.SSA {
 	t.Helper()
+	return buildProgram(t, src).SSA
+}
+
+// buildProgram is like buildSSA, but returns the complete result of Analyzer.
+func buildProgram(t *testing.T, src string) *Program {
+	t.Helper()
 	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "p.go", src, parser.SkipObjectResolution)
+	file, err := parser.ParseFile(fset, "p.go", src, parser.SkipObjectResolution|parser.ParseComments)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,8 +63,7 @@ func buildSSA(t *testing.T, src string) *buildssa.SSA {
 		}
 		results[a] = res
 	}
-	res := results[Analyzer]
-	return res.(*Program).SSA
+	return results[Analyzer].(*Program)
 }
 
 // srcFunc returns the source function with the given name.

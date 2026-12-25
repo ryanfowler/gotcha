@@ -63,10 +63,29 @@ func ConcurrencyEscapes(v ssa.Value, _ *ssa.Function) []ssa.Instruction {
 
 // CallEscapes is like ConcurrencyEscapes, but also treats a plain call as an
 // escape when argEscapes(call, argIdx) reports that argument argIdx escapes
-// inside the callee.
+// inside the callee. For the receiver of a call through an interface, argIdx is
+// ReceiverArg. CallEscapes ignores deferred calls; see CallSiteEscapes.
 func CallEscapes(v ssa.Value, argEscapes func(call *ssa.Call, argIdx int) bool) []ssa.Instruction {
+	if argEscapes == nil {
+		return traceFlow(v, nil).escapes
+	}
+	return CallSiteEscapes(v, func(site ssa.CallInstruction, argIdx int) bool {
+		call, ok := site.(*ssa.Call)
+		return ok && argEscapes(call, argIdx)
+	})
+}
+
+// CallSiteEscapes is like CallEscapes, but argEscapes also examines deferred
+// calls. A deferred call runs at the end of the function. Its escapes are thus
+// the *ssa.RunDefers instructions that can follow the defer statement, or the
+// *ssa.Defer itself if the function has no normal end.
+func CallSiteEscapes(v ssa.Value, argEscapes func(site ssa.CallInstruction, argIdx int) bool) []ssa.Instruction {
 	return traceFlow(v, argEscapes).escapes
 }
+
+// ReceiverArg is the argument index of the receiver of a call through an
+// interface. Such a call does not have its receiver in Args.
+const ReceiverArg = -1
 
 // flow is the result of following one value through a function.
 type flow struct {
@@ -103,11 +122,11 @@ type tracer struct {
 	nWork      int
 	work       []ssa.Value
 	escaped    map[ssa.Instruction]bool
-	argEscapes func(call *ssa.Call, argIdx int) bool
+	argEscapes func(site ssa.CallInstruction, argIdx int) bool
 	out        flow
 }
 
-func traceFlow(v ssa.Value, argEscapes func(call *ssa.Call, argIdx int) bool) flow {
+func traceFlow(v ssa.Value, argEscapes func(site ssa.CallInstruction, argIdx int) bool) flow {
 	t := tracer{
 		argEscapes: argEscapes,
 	}
@@ -301,13 +320,16 @@ func (t *tracer) visit(x ssa.Value) {
 					continue
 				}
 			}
-			if t.argEscapes != nil {
-				for i, arg := range r.Call.Args {
-					if arg == x && t.argEscapes(r, i) {
-						t.escape(at)
-						break
-					}
-				}
+			if t.escapesInCallee(r, x) {
+				t.escape(at)
+			}
+		case *ssa.Defer:
+			switch {
+			case !t.escapesInCallee(r, x):
+			case via != nil:
+				t.escape(via)
+			default:
+				t.escapeAtEnd(r)
 			}
 
 		case *ssa.Send:
@@ -327,6 +349,41 @@ func (t *tracer) visit(x ssa.Value) {
 				t.out.returned = true
 			}
 		}
+	}
+}
+
+// escapesInCallee reports whether x is the receiver or an argument of the call
+// at site, and escapes inside the callee.
+func (t *tracer) escapesInCallee(site ssa.CallInstruction, x ssa.Value) bool {
+	if t.argEscapes == nil {
+		return false
+	}
+	common := site.Common()
+	if common.IsInvoke() && common.Value == x && t.argEscapes(site, ReceiverArg) {
+		return true
+	}
+	for i, arg := range common.Args {
+		if arg == x && t.argEscapes(site, i) {
+			return true
+		}
+	}
+	return false
+}
+
+// escapeAtEnd records an escape in the call that d defers; see CallSiteEscapes.
+func (t *tracer) escapeAtEnd(d *ssa.Defer) {
+	never := func(ssa.Instruction) bool { return false }
+	found := false
+	for _, b := range d.Parent().Blocks {
+		for _, instr := range b.Instrs {
+			if end, ok := instr.(*ssa.RunDefers); ok && Reaches(d, end, never, nil) {
+				t.escape(end)
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.escape(d)
 	}
 }
 
@@ -448,7 +505,11 @@ type Freshness struct {
 // escape is not known. The caller must also make sure that the closure
 // itself runs on the same goroutine; see ObjectRoot.
 func (f *Freshness) Private(addr ssa.Value, at ssa.Instruction) bool {
-	return f.privateObject(ObjectRoot(addr), at, make(map[ssa.Value]bool))
+	root := ObjectRoot(addr)
+	if _, ok := root.(*ssa.Alloc); ok {
+		return f.beforeEscape(root, at) // the usual case, without the map
+	}
+	return f.privateObject(root, at, make(map[ssa.Value]bool))
 }
 
 // privateObject is Private for the owner of the memory. seen holds the values

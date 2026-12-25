@@ -53,10 +53,22 @@ type Program struct {
 	// nested anonymous functions, in a deterministic order.
 	Funcs []*ssa.Function
 
-	singleUse map[types.Object]bool
+	// GeneratedFiles holds the files that a program wrote. It does not hold a
+	// file that cgo made from a file that a person wrote. It is nil without
+	// source information.
+	GeneratedFiles map[*token.File]bool
+
+	singleUse map[types.Object]bool // the keys are origins of generic functions
+	noReturn  *noReturnResult       // nil without source information
 
 	cgOnce sync.Once
 	cg     *callgraph.Graph
+
+	calleesOnce sync.Once
+	callees     map[ssa.CallInstruction][]*ssa.Function // see dynamicCallees
+
+	loops sync.Map // *ssa.Function to map[*ssa.BasicBlock]bool; see LoopBlocks
+	exits sync.Map // *ssa.Function to []*ssa.Call; see AfterNoReturn
 
 	dynOnce           sync.Once
 	ifaceMethods      map[string]bool
@@ -81,18 +93,7 @@ func runSSA(pass *analysis.Pass) (any, error) {
 
 	self := pass.Pkg
 	prog := ssa.NewProgram(pass.Fset, ssa.BuilderMode(0))
-	prog.SetNoReturn(func(fn *types.Func) bool {
-		if fn == nil {
-			return false
-		}
-		if origin := fn.Origin(); origin != nil {
-			fn = origin
-		}
-		if fn.Pkg() == self {
-			return nr.local[fn]
-		}
-		return nr.imported[fn]
-	})
+	prog.SetNoReturn(func(fn *types.Func) bool { return nr.neverReturns(self, fn) })
 
 	createImports(prog, pass)
 
@@ -133,22 +134,27 @@ func runSSA(pass *analysis.Pass) (any, error) {
 	singleUse := make(map[types.Object]bool)
 	for _, obj := range pass.TypesInfo.Uses {
 		if fn, ok := obj.(*types.Func); ok && fn.Pkg() == self && !fn.Exported() {
+			fn = fn.Origin() // each instance of a generic type has its own methods
 			_, seen := singleUse[fn]
 			singleUse[fn] = !seen
 		}
 	}
 
 	return &Program{
-		singleUse: singleUse,
-		SSA:       &buildssa.SSA{Pkg: ssapkg, SrcFuncs: funcs},
-		Funcs:     funcs,
+		SSA:            &buildssa.SSA{Pkg: ssapkg, SrcFuncs: funcs},
+		Funcs:          funcs,
+		GeneratedFiles: generatedFiles(pass.Fset, pass.Files),
+		singleUse:      singleUse,
+		noReturn:       nr,
 	}, nil
 }
 
 // SingleUse reports whether a private function has exactly one source
-// reference in the package. Without source information it returns false.
+// reference in the package. The references to all instances of a generic
+// function count together. Without source information it returns false.
 func (p *Program) SingleUse(fn *ssa.Function) bool {
-	return p.singleUse[fn.Object()]
+	obj, ok := fn.Object().(*types.Func)
+	return ok && p.singleUse[obj.Origin()]
 }
 
 // NewProgram wraps a buildssa.SSA value into a Program (used by tests).
@@ -259,8 +265,36 @@ func (p *Program) CanResolveDynamic(call ssa.CallInstruction) bool {
 // CallGraph returns the package-local VTA call graph, building it once on
 // demand.
 func (p *Program) CallGraph() *callgraph.Graph {
-	p.cgOnce.Do(func() { p.cg = BuildLocalCallGraph(p.SSA) })
+	p.cgOnce.Do(func() { p.cg = buildLocalCallGraph(p.SSA.Pkg, p.Funcs, maxVTAFuncs) })
 	return p.cg
+}
+
+// dynamicCallees returns the result of ResolveCallee for a dynamic call. The
+// first call resolves all dynamic calls of the package: a search of the edges of
+// the caller for each call is slow if the caller has many calls.
+func (p *Program) dynamicCallees(call ssa.CallInstruction) []*ssa.Function {
+	p.calleesOnce.Do(func() {
+		cg := p.CallGraph()
+		if cg == nil {
+			return
+		}
+		p.callees = make(map[ssa.CallInstruction][]*ssa.Function)
+		bySite := make(map[ssa.CallInstruction][]*callgraph.Edge)
+		for _, node := range cg.Nodes {
+			clear(bySite)
+			for _, edge := range node.Out {
+				if edge.Site != nil && edge.Site.Common().StaticCallee() == nil {
+					bySite[edge.Site] = append(bySite[edge.Site], edge)
+				}
+			}
+			for site, edges := range bySite {
+				if targets := targetsOf(edges); targets != nil {
+					p.callees[site] = slices.Clip(targets)
+				}
+			}
+		}
+	})
+	return p.callees[call]
 }
 
 // SoleCallee returns the single function that call may invoke, or nil if
@@ -286,7 +320,7 @@ func (p *Program) SoleCallee(call ssa.CallInstruction) *ssa.Function {
 // Callees returns the functions that call may invoke. See
 // ResolveCallee. The package-local call graph is built on the first
 // dynamic call that could have a local target. Several analyzers can call
-// Callees at the same time.
+// Callees at the same time. The caller must not change the result.
 func (p *Program) Callees(call ssa.CallInstruction) []*ssa.Function {
 	return p.CalleesInto(call, nil)
 }
@@ -311,8 +345,7 @@ func (p *Program) CalleesInto(call ssa.CallInstruction, buf *[1]*ssa.Function) [
 	if !p.CanResolveDynamic(call) {
 		return nil
 	}
-	p.cgOnce.Do(func() { p.cg = BuildLocalCallGraph(p.SSA) })
-	return ResolveCallee(p.cg, call)
+	return p.dynamicCallees(call)
 }
 
 // Frame returns the declared function that encloses fn: fn itself, or
@@ -358,45 +391,47 @@ func AllFunctions(ssaRes *buildssa.SSA) []*ssa.Function {
 // failure on unusual generic code is treated as "no call graph": every
 // dynamic call is then unknown.
 func BuildLocalCallGraph(ssaRes *buildssa.SSA) (cg *callgraph.Graph) {
-	return buildLocalCallGraphLimit(ssaRes, maxVTAFuncs)
+	return buildLocalCallGraph(ssaRes.Pkg, AllFunctions(ssaRes), maxVTAFuncs)
 }
 
-func buildLocalCallGraphLimit(ssaRes *buildssa.SSA, maxFuncs int) (cg *callgraph.Graph) {
-	funcs := make(map[*ssa.Function]bool)
-	for _, fn := range AllFunctions(ssaRes) {
+// buildLocalCallGraph is BuildLocalCallGraph for the source functions srcFuncs
+// of pkg. The result is nil if there are more than maxFuncs functions.
+func buildLocalCallGraph(pkg *ssa.Package, srcFuncs []*ssa.Function, maxFuncs int) (cg *callgraph.Graph) {
+	if len(srcFuncs) > maxFuncs {
+		return nil
+	}
+	funcs := make(map[*ssa.Function]bool, len(srcFuncs))
+	for _, fn := range srcFuncs {
 		funcs[fn] = true
-		if maxFuncs > 0 && len(funcs) > maxFuncs {
-			return nil
-		}
 	}
 	// The package initializer stores the initial values of function-typed
 	// globals. Without it VTA misses those targets.
-	if ssaRes.Pkg != nil {
-		if init := ssaRes.Pkg.Func("init"); init != nil {
+	if pkg != nil {
+		if init := pkg.Func("init"); init != nil {
 			funcs[init] = true
-			if maxFuncs > 0 && len(funcs) > maxFuncs {
+			if len(funcs) > maxFuncs {
 				return nil
 			}
 		}
 		// Include promoted-method wrappers so VTA connects calls through
 		// embedded structs and interfaces to their concrete implementations.
 		called := wrapperCalls(funcs)
-		for _, member := range ssaRes.Pkg.Members {
+		for _, member := range pkg.Members {
 			t, ok := member.(*ssa.Type)
 			if !ok {
 				continue
 			}
 			for _, typ := range []types.Type{t.Type(), types.NewPointer(t.Type())} {
-				mset := ssaRes.Pkg.Prog.MethodSets.MethodSet(typ)
+				mset := pkg.Prog.MethodSets.MethodSet(typ)
 				for i := range mset.Len() {
 					sel := mset.At(i)
 					if len(sel.Index()) == 1 && !sel.Indirect() || !called[sel.Obj().Name()] {
 						continue
 					}
-					fn := ssaRes.Pkg.Prog.MethodValue(sel)
+					fn := pkg.Prog.MethodValue(sel)
 					if fn != nil && len(fn.Blocks) > 0 && isMethodWrapper(fn) {
 						funcs[fn] = true
-						if maxFuncs > 0 && len(funcs) > maxFuncs {
+						if len(funcs) > maxFuncs {
 							return nil
 						}
 					}
@@ -444,6 +479,27 @@ func isMethodWrapper(fn *ssa.Function) bool {
 	return strings.HasPrefix(fn.Synthetic, "wrapper for ")
 }
 
+// UnwrapMethodWrapper returns the method that fn calls, if fn is a function that
+// the compiler makes to call a promoted method, or to call a method of T with a
+// *T. Otherwise, or if the method is that of an embedded interface, the result
+// is nil. The method can be an instance of a generic method.
+func UnwrapMethodWrapper(fn *ssa.Function) *ssa.Function {
+	if fn == nil || !isMethodWrapper(fn) {
+		return nil
+	}
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			// The wrapper can also call a builtin that examines its receiver.
+			if call, ok := instr.(*ssa.Call); ok {
+				if callee := call.Call.StaticCallee(); callee != nil {
+					return callee
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // ResolveCallee returns the functions that call may invoke, in a
 // deterministic order.
 //
@@ -473,9 +529,20 @@ func ResolveCallee(cg *callgraph.Graph, call ssa.CallInstruction) []*ssa.Functio
 	if node == nil {
 		return nil
 	}
-	var targets []*ssa.Function
+	var edges []*callgraph.Edge
 	for _, edge := range node.Out {
-		if edge.Site != call || edge.Callee == nil {
+		if edge.Site == call {
+			edges = append(edges, edge)
+		}
+	}
+	return targetsOf(edges)
+}
+
+// targetsOf returns the targets of the edges of one dynamic call; see ResolveCallee.
+func targetsOf(edges []*callgraph.Edge) []*ssa.Function {
+	var targets []*ssa.Function
+	for _, edge := range edges {
+		if edge.Callee == nil {
 			continue
 		}
 		src, ok := sourceFunc(edge.Callee.Func)

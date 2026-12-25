@@ -33,10 +33,10 @@ func resultAliasesParamBacking(fn *ssa.Function, resIdx int, depth int) (int, bo
 	}
 	found := -1
 	for _, b := range fn.Blocks {
-		if b == fn.Recover || len(b.Instrs) == 0 {
+		if b == fn.Recover {
 			continue
 		}
-		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		ret, ok := lastInstr(b).(*ssa.Return)
 		if !ok || resIdx >= len(ret.Results) {
 			continue
 		}

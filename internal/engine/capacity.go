@@ -11,7 +11,18 @@ import (
 // GivesSpareCapacity reports whether the code shows that the slice of a store can
 // have a capacity that is larger than its length. A later append to the variable
 // then writes to the array of the slice, and not to a new array.
+//
+// It uses the sizes of amd64. Use GivesSpareCapacityWithSizes if the sizes of the
+// target are known.
 func GivesSpareCapacity(store *ssa.Store) bool {
+	return GivesSpareCapacityWithSizes(store, amd64Sizes)
+}
+
+var amd64Sizes = types.SizesFor("gc", "amd64")
+
+// GivesSpareCapacityWithSizes is like GivesSpareCapacity, for a target with the
+// given sizes, such as the field TypesSizes of a pass.
+func GivesSpareCapacityWithSizes(store *ssa.Store, sizes types.Sizes) bool {
 	if _, ok := store.Val.Type().Underlying().(*types.Slice); !ok {
 		return false
 	}
@@ -31,7 +42,7 @@ func GivesSpareCapacity(store *ssa.Store) bool {
 			if len(x.Call.Args) < 2 || IsNilConst(x.Call.Args[1]) {
 				return spare(x.Call.Args[0]) // append without elements
 			}
-			return !fitsExactly(x, store.Addr)
+			return !fitsExactly(x, store.Addr, sizes)
 		case *ssa.Convert:
 			// The conversion of a string can get a block of memory that is too large.
 			_, constant := x.X.(*ssa.Const)
@@ -64,7 +75,7 @@ func GivesSpareCapacity(store *ssa.Store) bool {
 // capacity: the first slice is empty, and the new elements fill a block of memory.
 // If the result goes back to the variable of the first slice, and the call is not in
 // a loop, the function assumes that the variable is empty.
-func fitsExactly(call *ssa.Call, dst ssa.Value) bool {
+func fitsExactly(call *ssa.Call, dst ssa.Value, sizes types.Sizes) bool {
 	switch first := call.Call.Args[0].(type) {
 	case *ssa.Const:
 	case *ssa.UnOp:
@@ -86,7 +97,7 @@ func fitsExactly(call *ssa.Call, dst ssa.Value) bool {
 	if !ok {
 		return false
 	}
-	return Sized(array) && slices.Contains(blockSizes, types.SizesFor("gc", "amd64").Sizeof(array))
+	return Sized(array) && slices.Contains(blockSizes, sizes.Sizeof(array))
 }
 
 // blockSizes are the sizes of the small blocks of memory that Go allocates.

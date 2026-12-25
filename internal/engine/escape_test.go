@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"go/types"
 	"strings"
 	"testing"
@@ -659,5 +660,84 @@ func straight() {
 	}
 	if MayPrecede(call, call, nil) {
 		t.Error("an instruction does not precede itself")
+	}
+}
+
+func TestCallSiteEscapes(t *testing.T) {
+	res := buildSSA(t, `package p
+type T struct{ n int }
+func (t *T) M() {}
+type I interface{ M() }
+var sink *T
+func publish(t *T) { sink = t }
+func deferred(c bool) {
+	t := &T{}
+	if c {
+		return
+	}
+	defer publish(t)
+	t.n = 1
+}
+func deferredForever() {
+	t := &T{}
+	defer publish(t)
+	for {
+	}
+}
+func deferredInClosure() {
+	t := &T{}
+	func() { defer publish(t) }()
+}
+func invoked() {
+	t := &T{}
+	I(t).M()
+}
+func deferredInvoke() {
+	t := &T{}
+	defer I(t).M()
+}
+`)
+	for _, tt := range []struct {
+		fn    string
+		site  string // the escape that CallSiteEscapes reports
+		calls int    // the number of escapes that CallEscapes reports
+		arg   int
+	}{
+		{"deferred", "*ssa.RunDefers", 0, 0},
+		{"deferredForever", "*ssa.Defer", 0, 0},
+		{"deferredInClosure", "*ssa.MakeClosure", 0, 0},
+		{"invoked", "*ssa.Call", 1, ReceiverArg},
+		{"deferredInvoke", "*ssa.RunDefers", 0, ReceiverArg},
+	} {
+		t.Run(tt.fn, func(t *testing.T) {
+			fn := srcFunc(t, res, tt.fn)
+			alloc := objAlloc(t, fn, "T")
+			sites := CallSiteEscapes(alloc, func(_ ssa.CallInstruction, arg int) bool { return arg == tt.arg })
+			if len(sites) != 1 || fmt.Sprintf("%T", sites[0]) != tt.site {
+				t.Fatalf("CallSiteEscapes = %v, want one %s", sites, tt.site)
+			}
+			if got := CallEscapes(alloc, func(_ *ssa.Call, arg int) bool { return arg == tt.arg }); len(got) != tt.calls {
+				t.Errorf("CallEscapes = %v, want %d escapes", got, tt.calls)
+			}
+			if EscapesToConcurrency(alloc, fn) {
+				t.Error("a call is an escape without argEscapes")
+			}
+			if tt.fn == "deferred" {
+				write, ok := findInstr(fn, func(s *ssa.Store) bool { _, ok := s.Addr.(*ssa.FieldAddr); return ok })
+				if !ok || MayPrecede(sites[0], write, alloc) {
+					t.Error("the deferred call can run before the write that follows the defer statement")
+				}
+			}
+		})
+	}
+}
+
+// BenchmarkFreshnessPrivate measures the usual case: a plain object that does not escape.
+func BenchmarkFreshnessPrivate(b *testing.B) {
+	alloc := new(ssa.Alloc)
+	f := Freshness{escapes: map[ssa.Value][]ssa.Instruction{alloc: nil}}
+	b.ReportAllocs()
+	for b.Loop() {
+		f.Private(alloc, alloc)
 	}
 }

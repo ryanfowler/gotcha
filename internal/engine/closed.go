@@ -135,8 +135,10 @@ func (o *origins) add(instr ssa.Instruction, operands []*ssa.Value) {
 }
 
 // madeHere reports whether the code of the package makes each function or
-// interface value that v can hold. seen holds the values in progress: a
-// cycle adds no other value.
+// interface value that v can hold. seen holds the values that the search
+// already examined: a cycle adds no other value, and one false result ends the
+// search. Its size limits the total work of a query, and not only the depth:
+// the values can fan out through each call, field, and result of the package.
 func (p *Program) madeHere(v ssa.Value, seen map[ssa.Value]bool) bool {
 	if seen[v] {
 		return true
@@ -242,11 +244,35 @@ func (p *Program) resultMadeHere(call *ssa.Call, index int, seen map[ssa.Value]b
 		return false
 	}
 	for _, b := range fn.Blocks {
-		if len(b.Instrs) == 0 {
-			continue
+		ret, ok := lastInstr(b).(*ssa.Return)
+		if ok && (index >= len(ret.Results) || !p.returnMadeHere(ret.Results[index], seen)) {
+			return false
 		}
-		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		if ok && (index >= len(ret.Results) || !p.madeHere(ret.Results[index], seen)) {
+	}
+	return true
+}
+
+// returnMadeHere is madeHere for an operand of a return statement. A function
+// with deferred calls keeps its results in variables, and the return loads
+// them. ReturnedValue is not sufficient here: a deferred function can replace
+// the value, and the block that runs after a recovered panic returns any value
+// that the variable had. Thus the package must make each value that the code
+// stores in the variable.
+func (p *Program) returnMadeHere(v ssa.Value, seen map[ssa.Value]bool) bool {
+	load, ok := v.(*ssa.UnOp)
+	if !ok || !isLoad(load) {
+		return p.madeHere(v, seen)
+	}
+	cell, ok := load.X.(*ssa.Alloc)
+	if !ok {
+		return p.madeHere(v, seen)
+	}
+	var stores []*ssa.Store
+	if !collectStores(cell, &stores) {
+		return false
+	}
+	for _, store := range stores {
+		if !p.madeHere(store.Val, seen) {
 			return false
 		}
 	}

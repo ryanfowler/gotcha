@@ -5,7 +5,6 @@ import (
 	"go/token"
 	"go/types"
 	"reflect"
-	"slices"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/cfg"
@@ -38,6 +37,19 @@ var NoReturnAnalyzer = &analysis.Analyzer{
 type noReturnResult struct {
 	local    map[*types.Func]bool
 	imported map[*types.Func]bool
+}
+
+// neverReturns reports whether fn, which code of the package self uses, never
+// returns normally.
+func (r *noReturnResult) neverReturns(self *types.Package, fn *types.Func) bool {
+	if fn == nil {
+		return false
+	}
+	fn = fn.Origin()
+	if fn.Pkg() == self {
+		return r.local[fn]
+	}
+	return r.imported[fn]
 }
 
 type nrDeclInfo struct {
@@ -247,48 +259,23 @@ var panicBuiltin = types.Universe.Lookup("panic").(*types.Builtin)
 // knownIntrinsicNoReturn matches golang.org/x/tools/go/analysis/passes/ctrlflow's
 // knownIntrinsic list.
 func knownIntrinsicNoReturn(fn *types.Func) (noreturn, known bool) {
-	if isFuncNamed(fn, "syscall", "Exit", "ExitProcess", "ExitThread") ||
-		isFuncNamed(fn, "runtime", "Goexit", "fatalthrow", "fatalpanic", "exit") ||
-		isMethodNamed(fn, "go.uber.org/zap", "Logger", "Fatal", "Panic") ||
-		isMethodNamed(fn, "go.uber.org/zap", "SugaredLogger", "Fatal", "Fatalw", "Fatalf", "Panic", "Panicw", "Panicf") ||
-		isMethodNamed(fn, "github.com/sirupsen/logrus", "Logger", "Exit", "Panic", "Panicf", "Panicln") ||
-		isMethodNamed(fn, "github.com/sirupsen/logrus", "Entry", "Panic", "Panicf", "Panicln") ||
-		isFuncNamed(fn, "k8s.io/klog", "Exit", "ExitDepth", "Exitf", "Exitln", "Fatal", "FatalDepth", "Fatalf", "Fatalln") ||
-		isFuncNamed(fn, "k8s.io/klog/v2", "Exit", "ExitDepth", "Exitf", "Exitln", "Fatal", "FatalDepth", "Fatalf", "Fatalln") {
+	switch {
+	case FuncIs(fn,
+		"syscall.Exit", "syscall.ExitProcess", "syscall.ExitThread",
+		"runtime.Goexit", "runtime.fatalthrow", "runtime.fatalpanic", "runtime.exit",
+		"(*go.uber.org/zap.Logger).Fatal", "(*go.uber.org/zap.Logger).Panic",
+		"(*go.uber.org/zap.SugaredLogger).Fatal", "(*go.uber.org/zap.SugaredLogger).Fatalw", "(*go.uber.org/zap.SugaredLogger).Fatalf",
+		"(*go.uber.org/zap.SugaredLogger).Panic", "(*go.uber.org/zap.SugaredLogger).Panicw", "(*go.uber.org/zap.SugaredLogger).Panicf",
+		"(*github.com/sirupsen/logrus.Logger).Exit", "(*github.com/sirupsen/logrus.Logger).Panic",
+		"(*github.com/sirupsen/logrus.Logger).Panicf", "(*github.com/sirupsen/logrus.Logger).Panicln",
+		"(*github.com/sirupsen/logrus.Entry).Panic", "(*github.com/sirupsen/logrus.Entry).Panicf", "(*github.com/sirupsen/logrus.Entry).Panicln",
+		"k8s.io/klog.Exit", "k8s.io/klog.ExitDepth", "k8s.io/klog.Exitf", "k8s.io/klog.Exitln",
+		"k8s.io/klog.Fatal", "k8s.io/klog.FatalDepth", "k8s.io/klog.Fatalf", "k8s.io/klog.Fatalln",
+		"k8s.io/klog/v2.Exit", "k8s.io/klog/v2.ExitDepth", "k8s.io/klog/v2.Exitf", "k8s.io/klog/v2.Exitln",
+		"k8s.io/klog/v2.Fatal", "k8s.io/klog/v2.FatalDepth", "k8s.io/klog/v2.Fatalf", "k8s.io/klog/v2.Fatalln"):
 		return true, true
-	}
-	if isFuncNamed(fn, "internal/abi", "EscapeNonString") ||
-		isFuncNamed(fn, "hash/maphash", "Comparable") {
+	case FuncIs(fn, "internal/abi.EscapeNonString", "hash/maphash.Comparable"):
 		return false, true
 	}
 	return false, false
-}
-
-func isFuncNamed(fn *types.Func, pkgPath string, names ...string) bool {
-	if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != pkgPath {
-		return false
-	}
-	if fn.Signature().Recv() != nil {
-		return false
-	}
-	return slices.Contains(names, fn.Name())
-}
-
-func isMethodNamed(fn *types.Func, pkgPath, recvName string, names ...string) bool {
-	if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != pkgPath {
-		return false
-	}
-	recv := fn.Signature().Recv()
-	if recv == nil {
-		return false
-	}
-	if !slices.Contains(names, fn.Name()) {
-		return false
-	}
-	t := types.Unalias(recv.Type())
-	if ptr, ok := t.(*types.Pointer); ok {
-		t = ptr.Elem()
-	}
-	named, ok := types.Unalias(t).(*types.Named)
-	return ok && named.Obj().Name() == recvName
 }
