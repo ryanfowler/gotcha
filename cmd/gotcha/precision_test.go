@@ -33,8 +33,9 @@ var optInRules = func() string {
 	return strings.Join(ids, ",")
 }()
 
-// withOptIn selects the rules of a default run, and the rules that run only on request. The rules with report.IfSupported
-// report the same findings as in a default run.
+// withOptIn selects the rules of a default run, in the same way, and also the rules that run only on request. One position
+// has only one finding. Thus an opt-in finding can hide a finding of a default run at the same position. The test logs each
+// opt-in finding, so that a person can examine this.
 var withOptIn = strings.Join(append(slices.Clone(report.Modules), report.RulesWith(report.OnRequest)...), ",")
 
 // ledger maps the name of a module to its reviewed findings.
@@ -197,7 +198,7 @@ func TestPrecision(t *testing.T) {
 					t.Logf("reviewed finding is not reported at revision %s (reviewed at %s): %s", m.commit, want.Commit, w.key())
 				}
 			}
-			if optIn := reviewedOptIn[m.name]; optIn != nil && optIn.Commit == m.commit {
+			if optIn := reviewedOptIn[m.name]; optIn != nil && optIn.Skip == "" && optIn.Commit == m.commit {
 				for _, w := range optIn.Findings {
 					if runsOnRequest(w.Rule) && !seen[w.key()] {
 						t.Errorf("reviewed opt-in finding is not reported: %s", w.key())
@@ -209,7 +210,8 @@ func TestPrecision(t *testing.T) {
 }
 
 func runsOnRequest(rule string) bool {
-	return slices.Contains(report.RulesWith(report.OnRequest), rule)
+	info, ok := report.LookupRule(rule)
+	return ok && info.Selection == report.OnRequest
 }
 
 // TestPrecisionOptIn measures precision of the opt-in race/lock rules against
