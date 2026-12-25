@@ -2,6 +2,7 @@ package resource
 
 import (
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -19,6 +20,8 @@ var (
 	})
 	// changesError matches the methods of gorm that change the field Error of their receiver.
 	changesError = engine.NewFuncSet(map[string]string{bothGorm: "Commit Rollback SavePoint RollbackTo AddError"})
+	// namesQuery matches the names of types that normally hold a query, such as Paginator.
+	namesQuery = inspect.NameWords{Contains: inspect.Words("paginat query builder scope filter")}
 	// startsSession matches the functions that give a *gorm.DB that later queries do not change.
 	startsSession = engine.NewFuncSet(map[string]string{
 		bothGorm:                              "Session WithContext Debug Begin BeginTx New",
@@ -133,6 +136,12 @@ func isShared(c *inspect.Checker, v ssa.Value) bool {
 	case *ssa.Call:
 		return givesSession(x)
 	case *ssa.UnOp:
+		if field, ok := x.X.(*ssa.FieldAddr); ok {
+			owner := inspect.TypeName(field.X.Type())
+			if namesQuery.Matches(owner[strings.LastIndex(owner, ".")+1:]) {
+				return false
+			}
+		}
 		return databaseAt(x.X).base != nil && !holdsQuery(c, x.X)
 	}
 	return false

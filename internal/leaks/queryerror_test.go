@@ -131,11 +131,18 @@ func UnknownParameter(tx *gorm.DB, user *User) error {
 	return tx.Error
 }
 
-type builder struct{ db *gorm.DB }
+type Paginator struct{ DB *gorm.DB }
 
-func (b *builder) where(id int) { b.db = b.db.Where("id = ?", id) }
+func GoodPages(p Paginator, users *[]User) error {
+	p.DB.First(users)
+	return p.DB.Error
+}
 
-func (b *builder) Good(user *User) error {
+type chained struct{ db *gorm.DB }
+
+func (b *chained) where(id int) { b.db = b.db.Where("id = ?", id) }
+
+func (b *chained) Good(user *User) error {
 	b.db.First(user)
 	return b.db.Error
 }

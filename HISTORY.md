@@ -685,8 +685,14 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-One hundred and four more rules now also run by default:
+One hundred and five more rules now also run by default:
 
+- `lost-query-error`: the code ignores the result of a query of gorm, and then examines `db.Error` or `db.RowsAffected`.
+  gorm does not change a shared connection, so the error is always nil and the number of rows is always 0. The program thus
+  sees each query as successful, for example when it creates a user with a name that exists. The rule is silent if `db` is
+  the result of a method such as `Where`, because gorm changes such a value. Candidates of a code search gave 39 different
+  findings in 13 projects. 1 finding (2.6%) is wrong: the field of a type `Paginator` holds a query. The rule is now silent
+  for such types.
 - `unverified-payment-event`: a handler reads a message about a payment and believes a status such as
   `checkout.session.completed` or `settlement`, but nothing examines who sent the message. An attacker sends the same message
   and gets an order without a payment. The rule knows the messages of Stripe, Midtrans, Xendit, Paystack, and Razorpay. It is
