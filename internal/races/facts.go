@@ -454,40 +454,33 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 		}
 		return cbSlot{}, 0, false
 	}
+	start := func(instr ssa.Instruction, fn ssa.Value, end channel) {
+		slot, ok := paramSlot(fn)
+		if !ok {
+			mc, isMC := fn.(*ssa.MakeClosure)
+			if !isMC {
+				return
+			}
+			var after channel
+			slot, after, ok = findParamCall(mc)
+			if !ok {
+				return
+			}
+			end |= after
+		}
+		out = append(out, facts.RaceCallback{
+			ParamIdx: slot.idx, Field: slot.field, Async: true, Conditional: dependsOnState(instr, c.stable),
+			Starts: uint16(s.freeAt(instr)), Leaves: uint16(s.leaves(instr)), End: uint8(end),
+		})
+	}
 	for _, b := range s.fn.Blocks {
 		for _, instr := range b.Instrs {
 			switch x := instr.(type) {
 			case *ssa.Go:
-				cond := dependsOnState(x, c.stable)
-				if slot, ok := paramSlot(x.Call.Value); ok {
-					out = append(out, facts.RaceCallback{
-						ParamIdx: slot.idx, Field: slot.field, Async: true, Conditional: cond,
-						Starts: uint16(s.freeAt(x)), Leaves: uint16(s.leaves(x)), End: uint8(byIdle),
-					})
-				} else if mc, ok := x.Call.Value.(*ssa.MakeClosure); ok {
-					if slot, after, ok := findParamCall(mc); ok {
-						out = append(out, facts.RaceCallback{
-							ParamIdx: slot.idx, Field: slot.field, Async: true, Conditional: cond,
-							Starts: uint16(s.freeAt(x)), Leaves: uint16(s.leaves(x)), End: uint8(byIdle | after),
-						})
-					}
-				}
+				start(x, x.Call.Value, byIdle)
 			case *ssa.Call:
 				if arg, ok := groupFunc(x); ok {
-					cond := dependsOnState(x, c.stable)
-					if slot, ok := paramSlot(arg); ok {
-						out = append(out, facts.RaceCallback{
-							ParamIdx: slot.idx, Field: slot.field, Async: true, Conditional: cond,
-							Starts: uint16(s.freeAt(x)), Leaves: uint16(s.leaves(x)), End: uint8(byIdle | byCancel | bySignal),
-						})
-					} else if mc, ok := arg.(*ssa.MakeClosure); ok {
-						if slot, after, ok := findParamCall(mc); ok {
-							out = append(out, facts.RaceCallback{
-								ParamIdx: slot.idx, Field: slot.field, Async: true, Conditional: cond,
-								Starts: uint16(s.freeAt(x)), Leaves: uint16(s.leaves(x)), End: uint8(byIdle | byCancel | bySignal | after),
-							})
-						}
-					}
+					start(x, arg, byIdle|byCancel|bySignal)
 					continue
 				}
 				if !x.Call.IsInvoke() && !dependsOnState(x, c.stable) {
@@ -790,8 +783,28 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 		}
 		return dst
 	}
-	decode := func(ras []facts.RaceAccess, callHeld heldLocks, extraRelease channel) []access {
-		return decodeInto(nil, c.accessLimit(), ras, callHeld, extraRelease)
+	decode := func(ras []facts.RaceAccess, extraRelease channel) []access {
+		return decodeInto(nil, c.accessLimit(), ras, nil, extraRelease)
+	}
+	addSpawns := func() {
+		for _, g := range rs.Spawns {
+			if len(s.spawns) >= c.spawnLimit() {
+				s.markLocalTruncatedSpawn(c, call.Pos())
+				break
+			}
+			if ga := decode(g.Accesses, 0); len(ga) > 0 {
+				starts, leaves := signals(g.Starts), signals(g.Leaves)
+				if isGo {
+					starts, leaves = everySignal, everySignal
+				}
+				s.spawns = append(s.spawns, spawn{
+					at: call, pos: call.Pos(), starts: starts, leaves: leaves,
+					how:      factStarter(g),
+					once:     decodeOnce(g.Once),
+					accesses: ga,
+				})
+			}
+		}
 	}
 	// Import callbacks passed to the foreign function.
 	if !rs.Ends || isGo {
@@ -885,31 +898,18 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 		}
 	}
 	if isGo {
-		accesses := decode(rs.Accesses, nil, byIdle)
+		accesses := decode(rs.Accesses, byIdle)
 		if len(accesses) > 0 {
 			s.spawns = append(s.spawns, spawn{
 				at: call, pos: call.Pos(), starts: everySignal, leaves: everySignal,
 				accesses: accesses,
 			})
 		}
-		for _, g := range rs.Spawns {
-			if len(s.spawns) >= c.spawnLimit() {
-				s.markLocalTruncatedSpawn(c, call.Pos())
-				break
-			}
-			if ga := decode(g.Accesses, nil, 0); len(ga) > 0 {
-				s.spawns = append(s.spawns, spawn{
-					at: call, pos: call.Pos(), starts: everySignal, leaves: everySignal,
-					how:      factStarter(g),
-					once:     decodeOnce(g.Once),
-					accesses: ga,
-				})
-			}
-		}
+		addSpawns()
 		return
 	}
 	if isDefer {
-		s.addAtEnd(c, call.(*ssa.Defer), decode(ras, nil, 0), held)
+		s.addAtEnd(c, call.(*ssa.Defer), decode(ras, 0), held)
 		return
 	}
 	s.accesses = decodeInto(s.accesses, 5*c.accessLimit()-len(s.accesses), ras, held[call], 0)
@@ -923,20 +923,7 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 			}
 		}
 	}
-	for _, g := range rs.Spawns {
-		if len(s.spawns) >= c.spawnLimit() {
-			s.markLocalTruncatedSpawn(c, call.Pos())
-			break
-		}
-		if ga := decode(g.Accesses, nil, 0); len(ga) > 0 {
-			s.spawns = append(s.spawns, spawn{
-				at: call, pos: call.Pos(), starts: signals(g.Starts), leaves: signals(g.Leaves),
-				how:      factStarter(g),
-				once:     decodeOnce(g.Once),
-				accesses: ga,
-			})
-		}
-	}
+	addSpawns()
 }
 
 // resolveStructFieldCallbackArg resolves a callback stored in field of arg

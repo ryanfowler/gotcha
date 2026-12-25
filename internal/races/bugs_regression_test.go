@@ -893,3 +893,26 @@ func Use() {
 `,
 	}, "p")
 }
+
+func TestForeignGoStarterSpawns(t *testing.T) {
+	runFiles(t, report.RuleGoroutineRace, map[string]string{
+		"lib/lib.go": `package lib
+
+type S struct{ N int }
+
+func Start(s *S) {
+	go func() { s.N = 1 }()
+}
+`,
+		"p/p.go": `package p
+
+import "lib"
+
+func GoStart() {
+	s := &lib.S{}
+	go lib.Start(s)
+	s.N = 2 // want "S.N is written here"
+}
+`,
+	}, "lib", "p")
+}
