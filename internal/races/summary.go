@@ -1159,12 +1159,18 @@ func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, c
 		if !ok {
 			continue
 		}
+		a.once = movedOnce(a.once, nil, move)
+		if s.ranOnce(a.once, call) {
+			continue
+		}
 		origAt := a.at
 		a.enter &= inner.freeAt(origAt)
 		a.release |= inner.afterAt(origAt)
 		a.loc, a.at = loc, call
 		a.calls = prependCalls(via, a.calls)
 		a.held = a.held.translated(move).union(held[call])
+		translateSplitOn(&a, move)
+		movedGuards(&a, move)
 		c.noteSplit(&a, call)
 		s.add(c, a)
 	}
@@ -1177,6 +1183,10 @@ func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, c
 			s.markLocalTruncatedSpawn(c, call.Pos())
 			break
 		}
+		once := movedOnce(g.once, nil, move)
+		if s.ranOnce(once, call) {
+			continue
+		}
 		var out []access
 		for _, a := range g.accesses {
 			loc, ok := move(a.loc)
@@ -1185,6 +1195,8 @@ func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, c
 			}
 			a.loc, a.at = loc, call
 			a.held = a.held.translated(move)
+			a.once = movedOnce(a.once, nil, move)
+			translateSplitOn(&a, move)
 			movedGuards(&a, move)
 			c.noteSplit(&a, call)
 			out = append(out, a)
@@ -1194,12 +1206,24 @@ func (c *checker) importResolvedCallback(s *summary, call ssa.CallInstruction, c
 			s.spawns = append(s.spawns, spawn{
 				at: call, pos: g.pos, body: g.body, ctx: g.ctx,
 				starts: inner.freeAt(g.at) & g.starts, leaves: g.leaves & inner.leaves(g.at),
-				quiet: g.quiet, how: g.how, scope: scope, scoped: scoped, once: movedOnce(g.once, nil, move),
+				quiet: g.quiet, how: g.how, scope: scope, scoped: scoped, once: once,
 				outer:    g.outer,
 				accesses: out,
 			})
 		}
 	}
+}
+
+func translateSplitOn(a *access, move func(engine.Location) (engine.Location, bool)) {
+	var splitOn []engine.Location
+	for _, l := range a.splitOn {
+		if l, ok := move(l); ok {
+			splitOn = append(splitOn, l)
+		} else {
+			a.split = true
+		}
+	}
+	a.splitOn = splitOn
 }
 
 // addAtEnd adds the accesses of a deferred call. The call runs at the end
@@ -2431,11 +2455,11 @@ func (c *checker) access(instr ssa.Instruction, ctx context) (a access, ok bool)
 			a.loc, ok = lc.Contents(x.X)
 		}
 	case *ssa.Call:
-		if len(x.Call.Args) == 0 {
-			return a, false
-		}
-		arg := x.Call.Args[0]
 		if b, isBuiltin := x.Call.Value.(*ssa.Builtin); isBuiltin {
+			if len(x.Call.Args) == 0 {
+				return a, false
+			}
+			arg := x.Call.Args[0]
 			switch b.Name() {
 			case "delete", "clear":
 				a.write = true
@@ -2456,10 +2480,30 @@ func (c *checker) access(instr ssa.Instruction, ctx context) (a access, ok bool)
 			callee.Object().Pkg().Path() != "sync/atomic" {
 			return a, false
 		}
+		target := atomicTarget(&x.Call, callee)
+		if target == nil {
+			return a, false
+		}
 		a.atomic, a.write = true, !strings.HasPrefix(callee.Name(), "Load")
-		a.loc, ok = lc.Locate(arg)
+		a.loc, ok = lc.Locate(target)
 	}
 	return a, ok
+}
+
+// atomicTarget returns the target address of a sync/atomic function or method
+// call, extracting the bound receiver from a MakeClosure when callee is a
+// bound method wrapper.
+func atomicTarget(common *ssa.CallCommon, callee *ssa.Function) ssa.Value {
+	if strings.HasPrefix(callee.Synthetic, "bound method") {
+		if mc, ok := common.Value.(*ssa.MakeClosure); ok && len(mc.Bindings) == 1 {
+			return mc.Bindings[0]
+		}
+		return nil
+	}
+	if len(common.Args) > 0 {
+		return common.Args[0]
+	}
+	return nil
 }
 
 func isMap(v ssa.Value) bool {

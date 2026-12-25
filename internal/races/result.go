@@ -156,7 +156,7 @@ func (c *checker) findLooseCells() {
 	c.looseGlobals = make(map[*ssa.Global]bool)
 	c.looseFields = make(map[engine.FieldKey]bool)
 	var operands []*ssa.Value
-	for _, fn := range c.prog.Funcs {
+	for _, fn := range collectAllPkgFuncs(c.prog) {
 		// The initializer of the package has the name "init". It gives
 		// each variable its initial value. A declared init function
 		// has a name such as "init#1".

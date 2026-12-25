@@ -349,7 +349,7 @@ func isBool(t types.Type) bool {
 func (c *checker) representative(s *summary, members []*access) access {
 	rep := *members[0]
 	for _, m := range members {
-		if m.pos < rep.pos {
+		if c.before(m.pos, rep.pos) < 0 {
 			rep = *m
 		}
 	}

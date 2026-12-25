@@ -86,8 +86,12 @@ func stateless(instr ssa.Instruction) bool {
 	case *ssa.Store:
 		return isOwnArray(x.Addr)
 	case *ssa.Call:
-		if _, ok := x.Call.Value.(*ssa.Builtin); ok {
-			return true
+		if b, ok := x.Call.Value.(*ssa.Builtin); ok {
+			switch b.Name() {
+			case "len", "cap", "min", "max", "real", "imag", "complex", "make", "new":
+				return true
+			}
+			return false
 		}
 		callee := x.Call.StaticCallee()
 		if callee == nil || callee.Pkg == nil || !purePackages[callee.Pkg.Pkg.Path()] {

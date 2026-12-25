@@ -167,7 +167,7 @@ func (c *checker) checkChannelClose() {
 							break
 						}
 					}
-					if !hit && (engine.Dominates(ds.instr, c1.instr) || engine.Reaches(ds.instr, c1.instr, noStop, nil)) && !c.precededByNoReturn(c1.instr) {
+					if !hit && (engine.Dominates(ds.instr, c1.instr) || (engine.Reaches(ds.instr, c1.instr, noStop, nil) && !exclude(ds.instr, c1.instr))) && !c.precededByNoReturn(c1.instr) {
 						exitPos, hit = canReachDeferRun(c1.instr)
 					}
 					if !hit && engine.Dominates(c1.instr, ds.instr) && !c.precededByNoReturn(ds.instr) {
@@ -273,11 +273,11 @@ func (c *checker) checkChannelClose() {
 		// or d1 dominating d2 where d2 can reach a defer-running exit.
 		reportedDefer := make(map[int]bool)
 		for i, d2 := range deferCloses {
-			if unreachableBlock(d2.instr.Block()) {
+			if unreachableBlock(d2.instr.Block()) || deferStoppedByLaterExit(d2.instr, deferSkips, runDefers) {
 				continue
 			}
 			for j, d1 := range deferCloses {
-				if j == i || unreachableBlock(d1.instr.Block()) || !engine.Dominates(d1.instr, d2.instr) {
+				if j == i || unreachableBlock(d1.instr.Block()) || deferStoppedByLaterExit(d1.instr, deferSkips, runDefers) || !engine.Dominates(d1.instr, d2.instr) {
 					continue
 				}
 				loc, ok := c.sameCloseChannel(d1.ch, d2.ch)
@@ -309,7 +309,7 @@ func (c *checker) checkChannelClose() {
 				continue
 			}
 			for di, d := range deferCloses {
-				if reportedDefer[di] || unreachableBlock(d.instr.Block()) {
+				if reportedDefer[di] || unreachableBlock(d.instr.Block()) || deferStoppedByLaterExit(d.instr, deferSkips, runDefers) {
 					continue
 				}
 				loc, ok := c.sameCloseChannel(c1.ch, d.ch)

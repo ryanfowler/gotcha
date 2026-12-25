@@ -1270,7 +1270,7 @@ func (c *checker) checkPoolAsyncConsumers(fn *ssa.Function, directPuts, deferPut
 			field int
 			store *ssa.Store
 		}
-		structHolders := make(map[ssa.Value]structFieldHold)
+		structHolders := make(map[ssa.Value][]structFieldHold)
 		for a := range aliases {
 			if a.Referrers() == nil {
 				continue
@@ -1289,12 +1289,12 @@ func (c *checker) checkPoolAsyncConsumers(fn *ssa.Function, directPuts, deferPut
 					continue
 				}
 				hold := structFieldHold{alloc: alloc, field: fa.Field, store: st}
-				structHolders[alloc] = hold
+				structHolders[alloc] = append(structHolders[alloc], hold)
 				// Also track value loads (*alloc) for sending structs by value.
 				if alloc.Referrers() != nil {
 					for _, aref := range *alloc.Referrers() {
 						if load, ok := aref.(*ssa.UnOp); ok && load.Op == token.MUL && load.X == alloc {
-							structHolders[load] = hold
+							structHolders[load] = append(structHolders[load], hold)
 						}
 					}
 				}
@@ -1305,8 +1305,10 @@ func (c *checker) checkPoolAsyncConsumers(fn *ssa.Function, directPuts, deferPut
 			if aliases[v] {
 				return true
 			}
-			if hold, ok := structHolders[v]; ok {
-				return !fieldOverwrittenBetween(hold.alloc, hold.field, hold.store, at)
+			for _, hold := range structHolders[v] {
+				if !fieldOverwrittenBetween(hold.alloc, hold.field, hold.store, at) {
+					return true
+				}
 			}
 			return false
 		}
@@ -1398,13 +1400,11 @@ func (c *checker) checkPoolAsyncConsumers(fn *ssa.Function, directPuts, deferPut
 				{Pos: h.pos, Label: fmt.Sprintf("alias of %s is %s here", name, h.desc), Kind: report.StepConflict},
 				{Pos: p.pos, Label: fmt.Sprintf("%s is returned to sync.Pool here while consumer may still access it", name), Kind: report.StepConflict},
 			}
-			f := report.Emit(c.pass, report.RulePoolUseAfterPut, p.pos,
-				engine.Frame(fn).RelString(c.pass.Pkg),
+			c.emit(fn, report.RulePoolUseAfterPut, p.pos, name,
+				fmt.Sprintf("%s returned to sync.Pool while still held by async consumer", name),
 				fmt.Sprintf("%s is returned to sync.Pool while an asynchronous consumer still holds an alias (%s); clone the payload or wait for completion before Put",
 					name, h.desc),
 				evidence)
-			f.Title = fmt.Sprintf("%s returned to sync.Pool while still held by async consumer", name)
-			c.findings = append(c.findings, f)
 		}
 	}
 }

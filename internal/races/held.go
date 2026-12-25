@@ -291,15 +291,13 @@ func (c *checker) applyCall(call *ssa.Call, held *heldLocks, shared *bool) bool 
 	if _, ok := common.Value.(*ssa.Builtin); ok {
 		return false
 	}
-	name := ""
 	if common.IsInvoke() {
-		name = common.Method.Name()
 		if isNamed(common.Value.Type(), "sync", "Locker") {
 			id := unknownLock
 			if l, ok := c.locator().Locate(common.Value); ok {
 				id = newLockID(l)
 			}
-			switch name {
+			switch common.Method.Name() {
 			case "Lock":
 				return setHeld(held, shared, id, true)
 			case "Unlock":
@@ -310,7 +308,6 @@ func (c *checker) applyCall(call *ssa.Call, held *heldLocks, shared *bool) bool 
 			return false
 		}
 	} else if callee := common.StaticCallee(); callee != nil {
-		name = callee.Name()
 		if m, ok := callee.Object().(*types.Func); ok && m.Pkg() != nil && m.Pkg().Path() == "sync" {
 			if recv := recvName(m); recv != "Mutex" && recv != "RWMutex" {
 				return false
@@ -343,32 +340,79 @@ func (c *checker) applyCall(call *ssa.Call, held *heldLocks, shared *bool) bool 
 		}
 	}
 	changed := false
-	if common.StaticCallee() != nil {
+	if staticCallee := common.StaticCallee(); staticCallee != nil {
 		if callee := c.prog.SoleCallee(call); callee != nil {
 			if fi := c.locks[callee]; fi != nil {
-				if acquiresLock(fi.Summary) {
+				if c.localAcquiresLock(callee, fi.Summary) {
 					changed = setHeld(held, shared, unknownLock, true) || changed
 				}
-			} else {
-				name = callee.Name()
+			} else if nameLooksLikeLock(callee.Name()) {
+				changed = setHeld(held, shared, unknownLock, true) || changed
+			}
+		} else {
+			// Synthetic wrapper (e.g., bound method or promoted method wrapper).
+			handledLocal := false
+			if obj, ok := staticCallee.Object().(*types.Func); ok && c.prog.SSA != nil && c.prog.SSA.Pkg != nil {
+				if target := c.prog.SSA.Pkg.Prog.FuncValue(obj); target != nil {
+					if fi := c.locks[target]; fi != nil {
+						handledLocal = true
+						if c.localAcquiresLock(target, fi.Summary) {
+							changed = setHeld(held, shared, unknownLock, true) || changed
+						}
+					}
+				}
+			}
+			if !handledLocal && nameLooksLikeLock(staticCallee.Name()) {
+				changed = setHeld(held, shared, unknownLock, true) || changed
 			}
 		}
 	} else {
-		for _, callee := range c.prog.Callees(call) {
-			if fi := c.locks[callee]; fi != nil {
-				if acquiresLock(fi.Summary) {
+		callees := c.prog.Callees(call)
+		if len(callees) == 0 {
+			if common.IsInvoke() && nameLooksLikeLock(common.Method.Name()) {
+				changed = setHeld(held, shared, unknownLock, true) || changed
+			}
+		} else {
+			for _, callee := range callees {
+				if fi := c.locks[callee]; fi != nil {
+					if c.localAcquiresLock(callee, fi.Summary) {
+						changed = setHeld(held, shared, unknownLock, true) || changed
+					}
+					continue
+				}
+				if nameLooksLikeLock(callee.Name()) {
 					changed = setHeld(held, shared, unknownLock, true) || changed
 				}
-				continue
 			}
-			name = callee.Name()
 		}
 	}
-	// Code of another package: the name is the only evidence.
-	if name != "" && nameLooksLikeLock(name) {
-		changed = setHeld(held, shared, unknownLock, true) || changed
-	}
 	return changed
+}
+
+// localAcquiresLock reports whether a local callee can return holding a lock:
+// either a sync.Mutex/sync.RWMutex/sync.Locker tracked by lockset, or a custom
+// non-mutex lock (such as a channel-based mutex, semaphore, or atomic spinlock)
+// whose name looks like a lock acquisition and whose body performs non-mutex
+// synchronization.
+func (c *checker) localAcquiresLock(callee *ssa.Function, sum *facts.LockSummary) bool {
+	if acquiresLock(sum) {
+		return true
+	}
+	if sum.IsLockWrapper || !nameLooksLikeLock(callee.Name()) {
+		return false
+	}
+	// Exclude scoped lock wrappers that take a callable non-receiver parameter
+	// (e.g. withLock(fn func())).
+	start := 0
+	if callee.Signature.Recv() != nil {
+		start = 1
+	}
+	for i := start; i < len(callee.Params); i++ {
+		if isCallable(callee.Params[i].Type()) {
+			return false
+		}
+	}
+	return c.orders != nil && c.orders.funcs[callee].acquire&^byLock != 0
 }
 
 func nameLooksLikeLock(name string) bool {
@@ -388,7 +432,29 @@ func nameLooksLikeLock(name string) bool {
 		return false
 	}
 	lower := strings.ToLower(name)
-	return strings.Contains(lower, "lock") && !strings.Contains(lower, "unlock") || strings.Contains(lower, "acquire")
+	if strings.Contains(lower, "acquire") {
+		return true
+	}
+	if strings.Contains(lower, "unlock") {
+		return false
+	}
+	for off := 0; off < len(lower); {
+		idx := strings.Index(lower[off:], "lock")
+		if idx < 0 {
+			return false
+		}
+		pos := off + idx
+		if pos == 0 {
+			return true
+		}
+		prev := lower[pos-1]
+		isWordBreak := len(lower) == len(name) && name[pos] == 'L' && name[pos-1] >= 'a' && name[pos-1] <= 'z'
+		if isWordBreak || (prev != 'b' && prev != 'c' && prev != 'f') {
+			return true
+		}
+		off = pos + 4
+	}
+	return false
 }
 
 // acquiresLock reports whether a function can return with a lock.
