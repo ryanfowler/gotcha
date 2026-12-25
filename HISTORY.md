@@ -1375,6 +1375,12 @@ files or data in memory from the package. A run on unseen projects found these 3
 
 These rules of this work are opt-in:
 
+- `empty-login-code`: a login or a new password with a code that can be empty on the two sides, as in
+  `if user.OTP != req.OTP { return }`. The program sets the stored code to `""` after its use, so a client that sends no code
+  can use the account. The rule gave 5 correct findings in 243 projects of code searches. One more finding was wrong, because
+  the rule did not know the field with the end of the token; it now accepts each time of the row. Most programs refuse an
+  empty code or examine the time, so the 20 findings that a default rule needs are not available. The rules that follow the
+  data of a request now also know the binding of fiber v3, as in `c.Bind().Body(&body)`.
 - `readable-login-cookie`: a cookie for a login does not have `HttpOnly`, but the server itself reads it. Scans of 280
   projects gave 37 findings in 36 projects. In 2 projects (ccwt and go-traffic-forward), a script of the page reads the
   cookie, which is more than the limit of 5%. The rule cannot see the scripts, and some projects do not have them in the
