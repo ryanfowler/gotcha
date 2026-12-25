@@ -36,6 +36,8 @@ type RegisteredClaims struct {
 
 func (RegisteredClaims) Valid() error { return nil }
 
+func (*RegisteredClaims) VerifyExpiresAt(now int64, required bool) bool { return false }
+
 func NewWithClaims(method SigningMethod, claims Claims) *Token { return &Token{Claims: claims} }
 
 type ParserOption func()
@@ -220,6 +222,16 @@ type CheckedClaims struct {
 
 func (CheckedClaims) Valid() error { return nil }
 
+type validator struct{}
+
+func (validator) Validate() error { return nil }
+
+type ValidatedClaims struct {
+	UserID int
+	jwt.RegisteredClaims
+	validator
+}
+
 func sign(claims jwt.Claims) (string, error) {
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(key)
 }
@@ -292,6 +304,10 @@ func LoginChecked(id int) (string, error) {
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, CheckedClaims{UserID: id}).SignedString(key)
 }
 
+func LoginValidated(id int) (string, error) {
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, ValidatedClaims{UserID: id}).SignedString(key)
+}
+
 func LoginNobody() (string, error) {
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, Claims{Name: "x"}).SignedString(key)
 }
@@ -321,10 +337,25 @@ func Login(id int, now *jwt.NumericDate) (string, error) {
 
 func isOld(claims *Claims) bool { return claims.IssuedAt == nil }
 `,
+		"r/r.go": `package r
+
+import "github.com/golang-jwt/jwt/v5"
+
+type Claims struct {
+	UserID int
+	jwt.RegisteredClaims
+}
+
+func Login(id int) (string, error) {
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, &Claims{UserID: id}).SignedString([]byte("x"))
+}
+
+func check(claims *Claims, now int64) bool { return claims.VerifyExpiresAt(now, true) }
+`,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleTokenWithoutEnd: true}}), "p", "q")
+	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleTokenWithoutEnd: true}}), "p", "q", "r")
 }

@@ -24,7 +24,9 @@ var (
 	// requiresEnd matches the functions with which a server can refuse a token without an end.
 	requiresEnd = inspect.NewFuncSet(map[string]string{
 		"github.com/golang-jwt/jwt/v5": "WithExpirationRequired",
-		"(github.com/golang-jwt/jwt/v*.MapClaims) (github.com/dgrijalva/jwt-go/v*.MapClaims) (github.com/form3tech-oss/jwt-go/v*.MapClaims)": "VerifyExpiresAt",
+		"(github.com/golang-jwt/jwt/v*.MapClaims) (*github.com/golang-jwt/jwt/v*.RegisteredClaims) (*github.com/golang-jwt/jwt/v*.StandardClaims) " +
+			"(github.com/dgrijalva/jwt-go/v*.MapClaims) (*github.com/dgrijalva/jwt-go/v*.StandardClaims) " +
+			"(github.com/form3tech-oss/jwt-go/v*.MapClaims) (*github.com/form3tech-oss/jwt-go/v*.StandardClaims)": "VerifyExpiresAt",
 	})
 	standardClaims = inspect.NewFuncSet(map[string]string{
 		"github.com/golang-jwt/jwt/v* github.com/dgrijalva/jwt-go/v* github.com/form3tech-oss/jwt-go/v*": "RegisteredClaims StandardClaims"})
@@ -138,8 +140,8 @@ func isStandardClaims(t types.Type) bool {
 	return standardClaims.Has(inspect.TypeName(t))
 }
 
-// hasStandardClaims reports whether t is the struct with the standard claims, or embeds it. A type with its own method for
-// the check of the claims does not count.
+// hasStandardClaims reports whether t is the struct with the standard claims, or embeds it. A type with a different
+// method for the check of the claims does not count.
 func hasStandardClaims(t types.Type) bool {
 	if isStandardClaims(t) {
 		return true
@@ -148,11 +150,10 @@ func hasStandardClaims(t types.Type) bool {
 	if !ok {
 		return false
 	}
-	if named, ok := types.Unalias(t).(*types.Named); ok {
-		for i := range named.NumMethods() {
-			if name := named.Method(i).Name(); name == "Valid" || name == "Validate" || name == "GetExpirationTime" {
-				return false
-			}
+	for _, name := range []string{"Valid", "Validate", "GetExpirationTime"} {
+		object, _, _ := types.LookupFieldOrMethod(t, true, nil, name)
+		if method, ok := object.(*types.Func); ok && !isStandardClaims(method.Signature().Recv().Type()) {
+			return false
 		}
 	}
 	for i := range record.NumFields() {
@@ -166,12 +167,10 @@ func hasStandardClaims(t types.Type) bool {
 // isRecordWithoutEnd reports whether the claims in the variable record, which made gets, identify a person and have no end.
 func isRecordWithoutEnd(record *ssa.Alloc, made *ssa.Call) bool {
 	isPerson := false
+	examined := map[*ssa.Alloc]bool{}
 	// hasNoEnd examines the uses of the address of a struct. from is the instruction that led to this address.
-	var hasNoEnd func(addr ssa.Value, from ssa.Instruction, depth int) bool
-	hasNoEnd = func(addr ssa.Value, from ssa.Instruction, depth int) bool {
-		if depth > inspect.MaxTextSteps {
-			return false
-		}
+	var hasNoEnd func(addr ssa.Value, from ssa.Instruction) bool
+	hasNoEnd = func(addr ssa.Value, from ssa.Instruction) bool {
 		for _, use := range *addr.Referrers() {
 			switch x := use.(type) {
 			case *ssa.DebugRef:
@@ -194,7 +193,11 @@ func isRecordWithoutEnd(record *ssa.Alloc, made *ssa.Call) bool {
 					continue
 				}
 				variable := recordOf(x.Val)
-				if variable == nil || !hasNoEnd(variable, x, depth+1) {
+				if variable == nil || examined[variable] {
+					return false // the code gives the claims of one variable to more than one
+				}
+				examined[variable] = true
+				if !hasNoEnd(variable, x) {
 					return false
 				}
 			case *ssa.FieldAddr:
@@ -203,7 +206,7 @@ func isRecordWithoutEnd(record *ssa.Alloc, made *ssa.Call) bool {
 					return false
 				}
 				if isStandardClaims(field.Type()) {
-					if !hasNoEnd(x, x, depth+1) {
+					if !hasNoEnd(x, x) {
 						return false
 					}
 					continue
@@ -230,7 +233,8 @@ func isRecordWithoutEnd(record *ssa.Alloc, made *ssa.Call) bool {
 		}
 		return true
 	}
-	return hasNoEnd(record, nil, 0) && isPerson
+	examined[record] = true
+	return hasNoEnd(record, nil) && isPerson
 }
 
 // sharesClaims reports whether the copy of a struct has a pointer to the standard claims, and the copy has a use that can
