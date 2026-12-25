@@ -1,6 +1,10 @@
 package races
 
 import (
+	"go/types"
+
+	"golang.org/x/tools/go/ssa"
+
 	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
@@ -49,4 +53,79 @@ func excludedByOnce(s *summary, g, h spawn, same bool) bool {
 	// A loop can make a new sync.Once in each iteration.
 	birth := g.once.Birth()
 	return g.once.Root == nil || birth == nil || !engine.MayPrecede(g.at, birth, nil)
+}
+
+// onceFunc returns the *sync.Once receiver (or sync.OnceFunc/OnceValue/
+// OnceValues call) and the callback of a once-guarded call.
+func onceFunc(call ssa.CallInstruction) (once, fn ssa.Value, ok bool) {
+	common := call.Common()
+	if callee := common.StaticCallee(); callee != nil && len(common.Args) == 2 {
+		if m, ok := callee.Object().(*types.Func); ok && m.Pkg() != nil &&
+			m.Pkg().Path() == "sync" && engine.RecvName(m) == "Once" && m.Name() == "Do" {
+			return common.Args[0], common.Args[1], true
+		}
+	}
+	// Check calls to a function value created by sync.OnceFunc / OnceValue / OnceValues.
+	if !common.IsInvoke() && len(common.Args) == 0 {
+		if orig := resolveOnceWrapper(common.Value); orig != nil {
+			return orig, orig.Call.Args[0], true
+		}
+	}
+	return nil, nil, false
+}
+
+func resolveOnceWrapper(v ssa.Value) *ssa.Call {
+	for range engine.MaxSteps {
+		switch x := v.(type) {
+		case *ssa.Call:
+			callee := x.Call.StaticCallee()
+			if callee == nil || len(x.Call.Args) != 1 || callee.Signature.Recv() != nil {
+				return nil
+			}
+			m, ok := callee.Object().(*types.Func)
+			if !ok || m.Pkg() == nil || m.Pkg().Path() != "sync" {
+				return nil
+			}
+			switch m.Name() {
+			case "OnceFunc", "OnceValue", "OnceValues":
+				return x
+			}
+			return nil
+		case *ssa.ChangeType:
+			v = x.X
+		case *ssa.FreeVar:
+			val, ok := engine.CapturedValue(x)
+			if !ok {
+				return nil
+			}
+			v = val
+		case *ssa.UnOp:
+			if isLoad(x) {
+				if val, ok := engine.SoleValue(x.X); ok {
+					v = val
+					continue
+				}
+			}
+			return nil
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
+// alreadyOnce reports whether sync.Once.Do on loc has already run on every
+// path reaching at.
+func (s *summary) alreadyOnce(loc engine.Location, at ssa.Instruction) bool {
+	for _, o := range s.onces {
+		if o.loc.Same(loc) && engine.Dominates(o.at, at) {
+			return true
+		}
+	}
+	return false
+}
+
+// ranOnce is like alreadyOnce, for a sync.Once that can be nil or not known.
+func (s *summary) ranOnce(once *engine.Location, at ssa.Instruction) bool {
+	return once != nil && once.Root != nil && s.alreadyOnce(*once, at)
 }
