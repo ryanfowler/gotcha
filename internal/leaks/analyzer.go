@@ -96,7 +96,7 @@
 //   - error-as-json: the code writes an error value as JSON, which gives {} without the message;
 //   - ignored-tag-option: a struct tag has an option that the encoder does not know, such as json:"name, omitempty" with a space;
 //   - no-content-body: a handler gives a body with the status 204 or 304, and the client never gets it;
-//   - mixed-time-units: the code adds or compares two times that have different units, such as seconds and nanoseconds;
+//   - mixed-time-units: a calculation, a call, or a cookie has a time with a wrong unit, such as nanoseconds and not seconds;
 //   - wrong-address: an address has a form that the call always refuses, such as a URL for net.Dial;
 //   - fatal-in-handler: a request handler calls a function such as log.Fatal, which stops the server for all clients;
 //   - empty-json: the code writes or reads JSON with a struct that has no exported field;
@@ -120,6 +120,7 @@
 //   - weak-password-hash: a password in the database that has a fast hash, such as MD5;
 //   - predictable-secret: a token or a password that math/rand makes with a seed that the package selects;
 //   - reflected-origin: an answer that permits credentials for the origin of each request;
+//   - insecure-none-cookie: a cookie with SameSite=None that is not secure;
 //   - outside-transaction: code writes to a database, and does not use its open transaction;
 //   - defer-in-loop: a defer statement inside an unbounded loop (for {},
 //     for range chan, for rows.Next(), for sc.Scan(), or for ctx.Err() == nil)
@@ -265,7 +266,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"error-as-json: the code writes an error value as JSON, which gives {} without the message.\n" +
 			"ignored-tag-option: a struct tag has an option that the encoder does not know, such as json:\"name, omitempty\" with a space.\n" +
 			"no-content-body: a handler gives a body with the status 204 or 304, and the client never gets it.\n" +
-			"mixed-time-units: the code adds or compares two times that have different units, such as seconds and nanoseconds.\n" +
+			"mixed-time-units: a calculation, a call, or a cookie has a time with a wrong unit, such as nanoseconds and not seconds.\n" +
 			"wrong-address: an address has a form that the call always refuses, such as a URL for net.Dial.\n" +
 			"fatal-in-handler: a request handler calls a function such as log.Fatal, which stops the server for all clients.\n" +
 			"empty-json: the code writes or reads JSON with a struct that has no exported field.\n" +
@@ -289,6 +290,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			"weak-password-hash: a password in the database that has a fast hash, such as MD5.\n" +
 			"predictable-secret: a token or a password that math/rand makes with a seed that the package selects.\n" +
 			"reflected-origin: an answer that permits credentials for the origin of each request.\n" +
+			"insecure-none-cookie: a cookie with SameSite=None that is not secure.\n" +
 			"outside-transaction: code writes to a database, and does not use its open transaction.\n" +
 			"defer-in-loop: a defer inside an unbounded loop accumulates deferred calls.",
 		Requires:   []*analysis.Analyzer{engine.Analyzer, HelperAnalyzer, FailureAnalyzer, NilErrorAnalyzer, NilResultAnalyzer, ContextAnalyzer, EnvAnalyzer},
@@ -633,6 +635,9 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			if cfg.enabled(report.RuleReflectedOrigin) {
 				c.checkReflectedOrigins()
+			}
+			if cfg.enabled(report.RuleNoneCookie) {
+				c.checkNoneCookies()
 			}
 			if cfg.enabled(report.RuleOutsideTransaction) {
 				c.checkTransactions()

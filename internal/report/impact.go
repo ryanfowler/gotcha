@@ -296,6 +296,7 @@ var ruleImpacts = map[string]ruleImpact{
 	RuleWeakPasswordHash:       {ConsequenceVulnerability, "A person gets a copy of the database or of a backup.", "The passwords are those of persons, and not long random texts."},
 	RulePredictableSecret:      {ConsequenceVulnerability, "An attacker calculates the results for each possible seed.", "The result protects something, such as a session or an account."},
 	RuleReflectedOrigin:        {ConsequenceVulnerability, "A user with a session opens a page of an attacker.", "The server knows the user by a cookie, and not by a header such as Authorization."},
+	RuleNoneCookie:             {ConsequenceWrong, "The server sends the cookie to a browser.", "The client is a browser, and no proxy adds the attribute Secure."},
 	RuleBusyWait:               {ConsequenceLeak, "No other goroutine changed the state yet.", "The code does not want to wait without a pause, as a spin lock does."},
 	RuleOutsideTransaction:     {ConsequenceWrong, "The transaction rolls back after the write, or has a lock that the write needs.", "The write is a part of the work of the transaction."},
 	RuleDeferInLoop:            {ConsequenceLeak, "The loop runs many times before the function returns.", "The loop runs many times."},

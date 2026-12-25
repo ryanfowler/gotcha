@@ -27,8 +27,8 @@ code near zero.
   `ignored-tag-option`, `sql-count`, `no-content-body`, `wrong-letter-case`, `reply-after-bind`,
   `middleware-without-abort`, `early-env-read`, `wrong-token-key`, `wrong-address`, `ignored-zero-field`,
   `request-in-sql`, `request-in-path`, `count-after-offset`, `request-in-command`, `constant-token-key`,
-  `archive-path-escape`, `plain-password`, and `weak-password-hash` also run by default. The other opt-in rules stay
-  opt-in.
+  `archive-path-escape`, `plain-password`, `weak-password-hash`, `insecure-none-cookie`, and `mixed-time-units` also
+  run by default. The other opt-in rules stay opt-in.
 - On independent projects, the default rules find 2 of 57 races (4%). With the
   opt-in rules of the benchmark, gotcha finds 12 of 57 (21%).
 
@@ -768,8 +768,16 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Seventy-eight more rules now also run by default:
+Eighty more rules now also run by default:
 
+- `mixed-time-units`: two times have different units. The rule now also examines the age of a cookie, which is a
+  number of seconds: `MaxAge: int(24 * time.Hour)` is a number of nanoseconds. A code search gave 35 findings in 24
+  projects, and the reviewed ones were all real. All of them are ages of cookies. The other forms, such as a sum of
+  `Unix` and `UnixMilli`, gave no findings in the scans so far, thus also no wrong ones.
+- `insecure-none-cookie`: a cookie has `SameSite=None`, but not `Secure`, so a browser discards it. A code search gave
+  30 findings in 20 projects, and the reviewed ones were all real. Most of them use two calls of gin:
+  `c.SetSameSite(http.SameSiteNoneMode)`, and `c.SetCookie` with `false` for `Secure`. The rule does not examine the
+  cookies of fiber, because fasthttp makes such a cookie secure.
 - `weak-password-hash`: a password in a database has a fast hash, such as MD5 or SHA-256. The rule knows a password by
   the name of a field or a column, and a hash by the function that calculates it, or by its name, such as `Md5Hex`. On
   the candidate projects of a code search, it has 58 findings in 25 projects, and all are real defects.
@@ -1387,7 +1395,6 @@ These rules of this work are opt-in:
 - `recursive-glob`: a pattern for `filepath.Glob` has `**`, which Go treats as `*`. The reviewed projects have no finding.
 - `empty-json`: the code writes or reads JSON with a struct that has no exported field.
 - `target-without-pointer`: a call such as `rows.Scan(id)` gets a value and not a pointer, so it always fails.
-- `mixed-time-units`: a sum or a comparison of two times has different units, such as seconds and nanoseconds.
 - `chained-context`: a loop makes the context of each iteration from the context of the previous one:
   `ctx, cancel = context.WithTimeout(ctx, d)`. The first deadline then applies to all iterations, and the first
   `cancel` stops all of them. The rule also finds a function

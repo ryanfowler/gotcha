@@ -41,16 +41,24 @@ var unitOfMethod = map[string]timeUnit{
 	"(time.Duration).Nanoseconds":  9,
 }
 
-// unitOfArgument has the units of the arguments of the functions that make a time.
-var unitOfArgument = map[string][]timeUnit{
-	"time.Unix":      {0, 9},
-	"time.UnixMilli": {3},
-	"time.UnixMicro": {6},
+// unitOfArgument has the units of the arguments that are a number of time units. The key of the inner map is the index.
+var unitOfArgument = map[string]map[int]timeUnit{
+	"time.Unix":      {0: 0, 1: 9},
+	"time.UnixMilli": {0: 3},
+	"time.UnixMicro": {0: 6},
+	"(*github.com/gin-gonic/gin.Context).SetCookie": {3: 0}, // the maximum age
 }
+
+// cookieTypes has the types with a field MaxAge, which is a number of seconds.
+var cookieTypes = []string{"net/http.Cookie", "github.com/gorilla/sessions.Options", "github.com/gin-contrib/sessions.Options"}
 
 // checkTimeUnits reports a calculation with two times that have different units:
 //
 //	expires := time.Now().Unix() + int64(24*time.Hour) // seconds and nanoseconds
+//
+// It also reports a time that has a different unit than the function or the field that gets it:
+//
+//	cookie := &http.Cookie{MaxAge: int(24 * time.Hour)} // 2.7 million years
 func (c *checker) checkTimeUnits() {
 	for _, fn := range c.prog.Funcs {
 		if c.skip(fn.Pos()) {
@@ -77,10 +85,19 @@ func (c *checker) checkTimeUnits() {
 				if callee == nil {
 					break
 				}
-				for i, want := range unitOfArgument[callee.FullName()] {
-					if got, ok := unitOf(x.Call.Args[i], 0); ok && got != want {
+				for i, want := range unitOfArgument[c.fullName(callee)] {
+					if got, ok := unitOfNumber(x.Call.Args[i]); ok && got != want {
 						c.reportTimeUnits(fn, x.Pos(), fmt.Sprintf("%s needs a number of %s here, but gets a number of %s", callee.FullName(), want, got))
 					}
+				}
+			case *ssa.Store:
+				addr, ok := x.Addr.(*ssa.FieldAddr)
+				if !ok || !pointsTo(addr.X.Type(), cookieTypes...) {
+					break
+				}
+				field, ok := engine.FieldVar(addr)
+				if got, isTime := unitOfNumber(x.Val); ok && field.Name() == "MaxAge" && isTime && got != 0 {
+					c.reportTimeUnits(fn, engine.PosOf(x), fmt.Sprintf("the maximum age of a cookie is a number of seconds, but the code gives a number of %s", got))
 				}
 			}
 			return false
@@ -134,6 +151,29 @@ func unitOf(v ssa.Value, depth int) (unit timeUnit, ok bool) {
 	return 0, false
 }
 
+// unitOfNumber returns the unit of a number that a function or a field gets. A duration that the code only converts is a
+// number of nanoseconds.
+func unitOfNumber(v ssa.Value) (timeUnit, bool) {
+	if unit, ok := unitOf(v, 0); ok {
+		return unit, true
+	}
+	if isNanoseconds(v) {
+		return 9, true
+	}
+	number, ok := v.(*ssa.Convert)
+	if !ok || !engine.TypeIs(number.X.Type(), "time.Duration") {
+		return 0, false
+	}
+	switch from := engine.Origin(number.X).(type) {
+	case *ssa.Convert, *ssa.Const, *ssa.Phi:
+		return 0, false // time.Duration(n) has the unit of n
+	case *ssa.BinOp:
+		// A quotient such as d / time.Second is a number of seconds. A product with a unit is a duration.
+		return 9, from.Op == token.MUL && (isTimeUnit(from.X) || isTimeUnit(from.Y))
+	}
+	return 9, true
+}
+
 // powerOfTen returns the exponent n of a constant 10^n. The numbers 60, 3600, and so on give a different unit, so ok is
 // then false.
 func powerOfTen(v ssa.Value) (n int, ok bool) {
@@ -155,15 +195,22 @@ func powerOfTen(v ssa.Value) (n int, ok bool) {
 // unitOfConstant returns the unit of a constant that sum adds to a number of seconds or milliseconds. A constant such as
 // int64(time.Hour) has no unit in the program, but it is too large for a number of seconds: 10^10 seconds are 300 years.
 func unitOfConstant(sum *ssa.BinOp, v ssa.Value, other timeUnit) (timeUnit, bool) {
-	k, ok := v.(*ssa.Const)
-	if !ok || k.Value == nil || k.Value.Kind() != constant.Int {
-		return 0, false
-	}
-	number := k.Int64()
-	if sum.Op != token.ADD && sum.Op != token.SUB || other > 3 || number < 1e10 || number%1e9 != 0 || other == 3 && number < 1e13 {
+	if sum.Op != token.ADD && sum.Op != token.SUB || other > 3 || !isNanoseconds(v) || other == 3 && v.(*ssa.Const).Int64() < 1e13 {
 		return 0, false
 	}
 	return 9, true
+}
+
+// isNanoseconds reports whether v is a constant such as int64(time.Hour), which is too large for a number of seconds.
+func isNanoseconds(v ssa.Value) bool {
+	k, ok := v.(*ssa.Const)
+	return ok && k.Value != nil && k.Value.Kind() == constant.Int && k.Int64() >= 1e10 && k.Int64()%1e9 == 0
+}
+
+// isTimeUnit reports whether v is a constant duration of a millisecond or more, such as time.Hour.
+func isTimeUnit(v ssa.Value) bool {
+	k, ok := intConst(v)
+	return ok && k >= 1e6
 }
 
 func (c *checker) reportTimeUnits(fn *ssa.Function, pos token.Pos, why string) {

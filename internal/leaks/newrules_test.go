@@ -1798,6 +1798,11 @@ func (r *reader) MarshalJSONTo(enc any) error { return nil }
 
 type outer struct{ item }
 
+// message is similar to emptypb.Empty.
+type message struct{ state int }
+
+func (m *message) ProtoReflect() any { return nil }
+
 func Bad(data []byte) {
 	json.Marshal(user{"a"})    // want "no field of user is exported, so the JSON of each value is {}"
 	json.Marshal([]*user{})    // want "no field of user is exported"
@@ -1809,6 +1814,7 @@ func Good(data []byte, any any) {
 	json.Marshal(item{})
 	json.Marshal(own{})
 	json.Marshal(outer{})
+	json.Marshal(&message{})
 	json.Marshal(struct{}{})
 	json.Marshal(any)
 	json.Unmarshal(data, &reader{&any})
