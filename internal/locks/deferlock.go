@@ -75,7 +75,7 @@ func (ds *deadlockState) heldAtReturn(fi *lockset.FuncInfo, acq *lockset.LockAcq
 func (ds *deadlockState) callsRelease(fi *lockset.FuncInfo, seen map[*ssa.Function]bool) bool {
 	for _, call := range fi.Calls {
 		for _, fn := range call.Callees {
-			callee := ds.byFunc[fn]
+			callee := ds.r.sched.infos[fn]
 			if callee == nil || seen[fn] {
 				continue
 			}

@@ -55,7 +55,7 @@ func (p *protection) checkEarly(fi *lockset.FuncInfo) {
 			return !held.MayHold() && engine.MayPrecede(acq.Instr, at, nil)
 		})
 		for _, w := range early {
-			if !w.a.write || p.reported[w.at.Pos()] || p.reported[w.a.pos] {
+			if !w.a.write || p.handled(w.at.Pos()) || p.handled(w.a.pos) {
 				continue
 			}
 			sameData := func(r reached) bool { return r.a.data == w.a.data }

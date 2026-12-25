@@ -414,7 +414,7 @@ func (r *runner) isNew(v ssa.Value) bool {
 		if callee == nil {
 			return false
 		}
-		if fi := r.funcInfo[callee]; fi != nil {
+		if fi := r.sched.infos[callee]; fi != nil {
 			return fi.Summary.ReturnsFresh
 		}
 		obj, _ := callee.Object().(*types.Func)
@@ -598,14 +598,14 @@ func usesMap(call *ssa.CallCommon, m engine.Location) bool {
 // code calls the function, or more than one go statement leads to it.
 func (r *runner) runsTwice(at ssa.Instruction) bool {
 	started := 0
-	for _, root := range r.schedule().roots(at, anyRoot) {
+	for _, root := range r.sched.roots(at, anyRoot) {
 		if !root.started {
 			if name := root.fn.Name(); name != "main" && name != "init" {
 				return true
 			}
 			continue
 		}
-		for _, start := range r.schedule().starts[root.fn] {
+		for _, start := range r.sched.starts[root.fn] {
 			started++
 			// Each iteration of a loop starts a goroutine, with its own object if the
 			// loop also makes the object.

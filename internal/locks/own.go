@@ -39,7 +39,7 @@ func (r *runner) readsInWriter(f *fieldStats, a *access) bool {
 	if g == nil {
 		return false
 	}
-	start, ok := r.schedule().starts[g][0].Instr.(*ssa.Go)
+	start, ok := r.sched.starts[g][0].Instr.(*ssa.Go)
 	if !ok || len(start.Call.Args) == 0 {
 		return false
 	}
@@ -64,7 +64,7 @@ func (r *runner) goroutineOf(a *access) *ssa.Function {
 	if !a.touch.BaseOK || a.touch.Base.IsGlobal() || a.touch.Base.ParamIdx != 0 {
 		return nil
 	}
-	sched := r.schedule()
+	sched := r.sched
 	roots := sched.roots(a.touch.At(), anyRoot)
 	if len(roots) != 1 || !roots[0].started {
 		return nil

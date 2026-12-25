@@ -119,13 +119,20 @@ func (fi *FuncInfo) AtCall(site *CallSite) Point {
 // other goroutine sees when instr executes.
 func (fi *FuncInfo) PrivateAt(addr ssa.Value, instr ssa.Instruction) bool {
 	a := fi.pkg
+	a.queries.Lock()
+	defer a.queries.Unlock()
 	return fi.Entry.Once || a.runsInInit(fi.Fn) || a.private(fi, fi.maybeFresh, addr, instr) || a.beforeGoroutines(instr)
 }
 
 // NewAt reports whether the object behind addr is new for certain, and no
 // other goroutine can see it yet when instr executes.
 func (fi *FuncInfo) NewAt(addr ssa.Value, instr ssa.Instruction) bool {
-	return fi.fresh != nil && fi.pkg.private(fi, fi.fresh, addr, instr)
+	if fi.fresh == nil {
+		return false
+	}
+	fi.pkg.queries.Lock()
+	defer fi.pkg.queries.Unlock()
+	return fi.pkg.private(fi, fi.fresh, addr, instr)
 }
 
 // NewIfParamAt is like NewAt, but also takes parameter param of the function
@@ -135,12 +142,21 @@ func (fi *FuncInfo) NewIfParamAt(param int, addr ssa.Value, instr ssa.Instructio
 	if fi.fresh == nil || param < 0 || param >= len(fi.Fn.Params) {
 		return false
 	}
-	p, base := fi.Fn.Params[param], fi.fresh.IsPrivateParam
-	fresh := &engine.Freshness{
-		IsFreshCall: fi.fresh.IsFreshCall,
-		IsPrivateParam: func(q *ssa.Parameter) bool {
-			return q == p || base != nil && base(q)
-		},
+	fi.pkg.queries.Lock()
+	defer fi.pkg.queries.Unlock()
+	fresh := fi.freshParam[param]
+	if fresh == nil {
+		p, base := fi.Fn.Params[param], fi.fresh.IsPrivateParam
+		fresh = &engine.Freshness{
+			IsFreshCall: fi.fresh.IsFreshCall,
+			IsPrivateParam: func(q *ssa.Parameter) bool {
+				return q == p || base != nil && base(q)
+			},
+		}
+		if fi.freshParam == nil {
+			fi.freshParam = make(map[int]*engine.Freshness)
+		}
+		fi.freshParam[param] = fresh
 	}
 	return fi.pkg.private(fi, fresh, addr, instr)
 }

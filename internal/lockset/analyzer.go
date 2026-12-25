@@ -22,6 +22,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
@@ -165,8 +166,11 @@ type FuncInfo struct {
 	pkg    *pkgAnalysis
 	// fresh knows the objects that are new for certain. maybeFresh also
 	// accepts the results of functions that return a new object on some
-	// paths only.
+	// paths only. freshParam is fresh for the case that one parameter gets a
+	// new object too; see NewIfParamAt. After the run of the analyzer,
+	// pkgAnalysis.queries guards the caches of all three.
 	fresh, maybeFresh *engine.Freshness
+	freshParam        map[int]*engine.Freshness
 }
 
 // Touch is one access to a struct field.
@@ -379,6 +383,7 @@ func (a *pkgAnalysis) run() *Result {
 		a.resolveEntries(res.Funcs, false)
 	}
 	a.exportFacts(res.Funcs)
+	a.done = true
 	return res
 }
 
@@ -403,6 +408,16 @@ type pkgAnalysis struct {
 	// interface.
 	ifaceTypes map[*types.TypeName]bool
 	outside    outsideCalls
+	// alone holds the instructions of func main that run before the program can
+	// have a second goroutine; see beforeGoroutines.
+	alone map[ssa.Instruction]bool
+
+	// queries serializes the methods of FuncInfo that fill caches. Several
+	// analyzers use one Result at the same time.
+	queries sync.Mutex
+	// done is true after the run. ForeignSummaries is then in use by other
+	// analyzers, which read it without a lock.
+	done bool
 
 	// Shared Freshness callbacks reused across all functions in the package.
 	privateParam     func(*ssa.Parameter) bool
@@ -435,6 +450,9 @@ func (a *pkgAnalysis) foreignLockSummary(obj *types.Func) *facts.LockSummary {
 	s, ok := facts.ImportLockSummary(a.pass, orig)
 	if !ok {
 		s = nil
+	}
+	if a.done {
+		return s
 	}
 	if a.foreignSummary == nil {
 		a.foreignSummary = make(map[*types.Func]*facts.LockSummary)
@@ -539,6 +557,11 @@ func (a *pkgAnalysis) detectLocks() bool {
 // info returns the phase 1 result for a function of this package. It
 // returns nil for a function without a body and for a function whose
 // analysis is in progress, which happens on a recursive call cycle.
+//
+// The recursion analyzes a callee before its caller, as an order by strongly
+// connected components does. It needs no call graph: a search for the
+// components has to resolve all dynamic calls first, and the calls that this
+// recursion follows are often static.
 func (a *pkgAnalysis) info(fn *ssa.Function) *FuncInfo {
 	if fi, done := a.infos[fn]; done {
 		return fi
@@ -846,45 +869,85 @@ func (a *pkgAnalysis) collectLockFreeCallSites(infos []*FuncInfo) {
 	}
 }
 
+// maxBlockVisits bounds the visits of one block, on average, in fixpoint.
+const maxBlockVisits = 8
+
 // fixpoint computes the state at the start of every reachable block. It
 // returns false if the worklist does not converge within the budget of
-// eight visits per block.
+// maxBlockVisits visits per block.
+//
+// The worklist always gives the first block in reverse postorder. A block
+// thus waits for the changes of all its predecessors, except for those of a
+// back edge. Without loops, one visit per block is enough.
 func (fa *funcAnalysis) fixpoint() (in []*State, converged bool) {
 	blocks := fa.fn.Blocks
 	in = make([]*State, len(blocks))
 	in[0] = newState()
-	queued := make([]bool, len(blocks))
-	work := []*ssa.BasicBlock{blocks[0]}
+	if len(blocks[0].Succs) == 0 {
+		return in, true
+	}
+	order, position := reversePostorder(blocks)
+	queued := make([]bool, len(order)) // by position
 	queued[0] = true
+	waiting := 1 // the number of queued blocks
 
-	for budget := len(blocks) * 8; len(work) > 0; budget-- {
+	// No block before position next is queued.
+	for next, budget := 0, len(blocks)*maxBlockVisits; waiting > 0; budget-- {
 		if budget == 0 {
 			return in, false
 		}
-		b := work[0]
-		work = work[1:]
-		queued[b.Index] = false
+		for !queued[next] {
+			next++
+		}
+		queued[next] = false
+		waiting--
 
+		b := order[next]
 		out := fa.transfer(b, in[b.Index])
 		for i, succ := range b.Succs {
-			next := fa.edge(b, i, out)
+			state := fa.edge(b, i, out)
 			if cur := in[succ.Index]; cur != nil {
-				if next == cur {
+				if state == cur {
 					continue
 				}
-				next = Join(cur, next)
-				if next.Equal(cur) {
+				state = Join(cur, state)
+				if state.Equal(cur) {
 					continue
 				}
 			}
-			in[succ.Index] = next
-			if !queued[succ.Index] {
-				queued[succ.Index] = true
-				work = append(work, succ)
+			in[succ.Index] = state
+			if at := position[succ.Index]; !queued[at] {
+				queued[at] = true
+				waiting++
+				next = min(next, at)
 			}
 		}
 	}
 	return in, true
+}
+
+// reversePostorder returns the blocks that the first block leads to in reverse
+// postorder, and the position in that order for the index of each such block.
+func reversePostorder(blocks []*ssa.BasicBlock) (order []*ssa.BasicBlock, position []int) {
+	order = make([]*ssa.BasicBlock, 0, len(blocks))
+	position = make([]int, len(blocks))
+	seen := make([]bool, len(blocks))
+	var visit func(b *ssa.BasicBlock)
+	visit = func(b *ssa.BasicBlock) {
+		seen[b.Index] = true
+		for _, succ := range b.Succs {
+			if !seen[succ.Index] {
+				visit(succ)
+			}
+		}
+		order = append(order, b)
+	}
+	visit(blocks[0])
+	slices.Reverse(order)
+	for i, b := range order {
+		position[b.Index] = i
+	}
+	return order, position
 }
 
 // transfer returns the state at the end of block b. It does not modify
@@ -2267,10 +2330,8 @@ func (fa *funcAnalysis) mutatingCallArg(call *ssa.CallCommon) (ssa.Value, bool) 
 	if callee.Signature.Recv() == nil {
 		return nil, false
 	}
-	if strings.HasPrefix(callee.Synthetic, "wrapper for ") {
-		if target := unwrapMethodWrapper(callee); target != nil {
-			callee = target
-		}
+	if target := engine.UnwrapMethodWrapper(callee); target != nil {
+		callee = target
 	}
 	if origin := callee.Origin(); origin != nil {
 		callee = origin
@@ -2304,29 +2365,6 @@ func ReadsConnection(fn *ssa.Function, pkg *types.Package) bool {
 		}
 	}
 	return true
-}
-
-// unwrapMethodWrapper returns the underlying method called by a go/ssa
-// synthetic pointer/embedded method wrapper, or nil.
-func unwrapMethodWrapper(fn *ssa.Function) *ssa.Function {
-	if fn == nil || len(fn.Blocks) == 0 {
-		return nil
-	}
-	var target *ssa.Function
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			c, ok := instr.(*ssa.Call)
-			if !ok {
-				continue
-			}
-			callee := c.Call.StaticCallee()
-			if callee == nil || target != nil && target != callee {
-				return nil
-			}
-			target = callee
-		}
-	}
-	return target
 }
 
 // isStdlibPkg reports whether pkgPath is a Go standard library package.

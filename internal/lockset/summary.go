@@ -310,6 +310,7 @@ func (a *pkgAnalysis) resolveEntries(infos []*FuncInfo, wantOutliers bool) []Out
 		}
 	}
 	a.indexUses()
+	a.indexAlone()
 	named := a.namedLocks(infos)
 
 	// compute returns the entry context of one function from the current
@@ -340,24 +341,35 @@ func (a *pkgAnalysis) resolveEntries(infos []*FuncInfo, wantOutliers bool) []Out
 		}
 		return entry, true
 	}
-	converged := false
+	// Each round computes the entries again for which one of the entries that
+	// they depend on is new.
+	dependents := a.entryDependents(infos, callers)
+	stale := make(map[*ssa.Function]bool, len(infos))
+	for _, fi := range infos {
+		stale[fi.Fn] = true
+	}
 	for range maxEntryRounds {
-		changed := false
 		for _, fi := range infos {
+			if !stale[fi.Fn] {
+				continue
+			}
+			delete(stale, fi.Fn)
 			entry, ready := compute(fi, nil)
 			if !ready {
 				continue
 			}
 			if old := a.entries[fi.Fn]; old == nil || !old.equal(entry) {
 				a.entries[fi.Fn] = &entry
-				changed = true
+				for _, fn := range dependents[fi.Fn] {
+					stale[fn] = true
+				}
 			}
 		}
-		if !changed {
-			converged = true
+		if len(stale) == 0 {
 			break
 		}
 	}
+	converged := len(stale) == 0
 	// A function that never became ready is reachable only from itself
 	// or from other such functions. Its context is not known.
 	hadFallback := false
@@ -398,6 +410,33 @@ func (a *pkgAnalysis) resolveEntries(infos []*FuncInfo, wantOutliers bool) []Out
 		}
 	}
 	return outliers
+}
+
+// entryDependents returns, for each function, the functions whose entry context
+// resolveEntries computes from the one of that function. The context at a call or
+// a use depends on the entry of the function that contains it. If that function is
+// a closure, it also depends on the functions around the closure; see runsInline.
+func (a *pkgAnalysis) entryDependents(infos []*FuncInfo, callers map[*ssa.Function][]*CallSite) map[*ssa.Function][]*ssa.Function {
+	out := make(map[*ssa.Function][]*ssa.Function)
+	for _, fi := range infos {
+		fn := fi.Fn
+		add := func(user *ssa.Function) {
+			for ; user != nil; user = user.Parent() {
+				// The dependents of one function are added together.
+				if known := out[user]; len(known) == 0 || known[len(known)-1] != fn {
+					out[user] = append(known, fn)
+				}
+			}
+		}
+		add(fn.Parent())
+		for _, u := range a.uses[fn] {
+			add(u.in)
+		}
+		for _, site := range callers[fn] {
+			add(site.Caller)
+		}
+	}
+	return out
 }
 
 // finishTouches combines the entry context of a function with the local
@@ -450,29 +489,60 @@ func (a *pkgAnalysis) private(fi *FuncInfo, fresh *engine.Freshness, addr ssa.Va
 // beforeGoroutines reports whether the instruction at is in func main of
 // a command and runs before the program can have a second goroutine: no
 // go statement and no call can execute before it.
-func (a *pkgAnalysis) beforeGoroutines(at ssa.Instruction) bool {
-	fn := at.Parent()
-	if a.pass.Pkg.Name() != "main" || fn.Name() != "main" || fn.Parent() != nil || fn.Signature.Recv() != nil {
-		return false
+func (a *pkgAnalysis) beforeGoroutines(at ssa.Instruction) bool { return a.alone[at] }
+
+// indexAlone finds the instructions for which beforeGoroutines is true.
+func (a *pkgAnalysis) indexAlone() {
+	if a.pass.Pkg.Name() != "main" {
+		return
 	}
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			call, ok := instr.(ssa.CallInstruction)
-			if !ok {
-				continue
-			}
-			if _, isBuiltin := call.Common().Value.(*ssa.Builtin); isBuiltin {
-				continue
-			}
-			if callee := call.Common().StaticCallee(); callee != nil && isSyncLockOp(callee) {
-				continue
-			}
-			if instr == at || engine.MayPrecede(instr, at, nil) {
-				return false
+	main := a.prog.SSA.Pkg.Func("main")
+	if main == nil || len(main.Blocks) == 0 {
+		return
+	}
+	// The scan stops at the first call of a block. The blocks after it are
+	// then no longer alone.
+	a.alone = make(map[ssa.Instruction]bool)
+	after := make([]bool, len(main.Blocks))
+	var leave func(b *ssa.BasicBlock)
+	leave = func(b *ssa.BasicBlock) {
+		for _, succ := range b.Succs {
+			if !after[succ.Index] {
+				after[succ.Index] = true
+				leave(succ)
 			}
 		}
 	}
-	return true
+	for _, b := range main.Blocks {
+		if slices.ContainsFunc(b.Instrs, canStartGoroutine) {
+			leave(b)
+		}
+	}
+	for _, b := range main.Blocks {
+		if after[b.Index] {
+			continue
+		}
+		for _, instr := range b.Instrs {
+			if canStartGoroutine(instr) {
+				break
+			}
+			a.alone[instr] = true
+		}
+	}
+}
+
+// canStartGoroutine reports whether instr is a go statement, or a call that can
+// lead to one.
+func canStartGoroutine(instr ssa.Instruction) bool {
+	call, ok := instr.(ssa.CallInstruction)
+	if !ok {
+		return false
+	}
+	if _, isBuiltin := call.Common().Value.(*ssa.Builtin); isBuiltin {
+		return false
+	}
+	callee := call.Common().StaticCallee()
+	return callee == nil || !isSyncLockOp(callee)
 }
 
 // runsInline reports whether fn always runs as part of a call of outer,
@@ -1325,9 +1395,9 @@ func (a *pkgAnalysis) inTestFile(fn *ssa.Function) bool {
 
 // exportFacts attaches the final LockSummary to every declared function.
 func (a *pkgAnalysis) exportFacts(infos []*FuncInfo) {
-	var mutated map[string]map[string]bool
+	aliases := aliasIndex{pkg: a.pass.Pkg}
 	if a.hasLocks {
-		mutated = mutatedUnderLock(infos, a.pass.Pkg)
+		aliases.findMutated(infos)
 	}
 	for _, fi := range infos {
 		obj, ok := fi.Fn.Object().(*types.Func)
@@ -1335,9 +1405,7 @@ func (a *pkgAnalysis) exportFacts(infos []*FuncInfo) {
 			continue
 		}
 		sum := *fi.Summary
-		if aliases := computeReturnAliases(fi, a.pass.Pkg, mutated); len(aliases) > 0 {
-			sum.ReturnedAliases = aliases
-		}
+		sum.ReturnedAliases = aliases.returned(fi)
 		facts.ExportLockSummary(a.pass, obj, &sum)
 	}
 }

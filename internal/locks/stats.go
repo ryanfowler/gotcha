@@ -201,7 +201,7 @@ func (r *runner) isBeforeUseOutlier(a *access, g guardID) bool {
 		return true
 	}
 	fn := a.touch.Fn
-	if fn == nil || fn.Parent() != nil || fn.Signature.Recv() == nil || r.spawned[fn] {
+	if fn == nil || fn.Parent() != nil || fn.Signature.Recv() == nil || len(r.sched.starts[fn]) > 0 {
 		return false
 	}
 	if !a.touch.BaseOK || a.touch.Base.IsGlobal() || a.touch.Base.ParamIdx != 0 {
@@ -496,23 +496,20 @@ type runner struct {
 	byTouch  map[*lockset.Touch]*access
 	releases map[*ssa.Function][]*lockset.LockRelease // without deferred releases
 	fieldOf  map[*access]*fieldStats
-	reported map[token.Pos]bool
-	findings []claim.Finding
-	// generated holds the files that a program wrote.
-	generated map[*token.File]bool
-	again     map[string]bool                       // the symbols that reportUsedAgain reported
-	callers   map[*ssa.Function][]*lockset.CallSite // static calls only
-	funcInfo  map[*ssa.Function]*lockset.FuncInfo
-	spawned   map[*ssa.Function]bool          // functions invoked directly by a go statement
-	sched     *schedule                       // made on first use; see runner.schedule
-	taken     map[*types.Var]bool             // made on first use; see addressTaken
-	selected  map[*types.Var][]*ssa.FieldAddr // made on first use; see addressesOf
+	reported map[token.Pos]bool // positions with a finding
+	// suppressed holds the accesses without a lock that cannot be a defect. No
+	// other rule reports them.
+	suppressed map[token.Pos]bool
+	findings   []claim.Finding
+	again      map[string]bool                 // the symbols that reportUsedAgain reported
+	sched      *schedule                       // the functions and calls of the package
+	taken      map[*types.Var]bool             // made on first use; see addressTaken
+	selected   map[*types.Var][]*ssa.FieldAddr // made on first use; see addressesOf
 	// stored holds the types of the whole-struct stores. It is made on first
 	// use; see structHasWholeStore.
 	stored map[types.Type]bool
 }
 
-// schedule returns the runs of the package.
 // staticCalleeOrigin returns call's static callee unwrapped to its generic
 // origin function (if instantiated), matching the keys in FuncInfo maps.
 func staticCalleeOrigin(call *ssa.CallCommon) *ssa.Function {
@@ -525,38 +522,9 @@ func staticCalleeOrigin(call *ssa.CallCommon) *ssa.Function {
 	return callee
 }
 
-func (r *runner) schedule() *schedule {
-	if r.sched == nil {
-		r.sched = newSchedule(r.locks.Funcs)
-	}
-	return r.sched
-}
-
 func (r *runner) run() *Result {
-	r.generated = r.generatedFiles()
 	r.again = make(map[string]bool)
-	r.callers = make(map[*ssa.Function][]*lockset.CallSite)
-	r.funcInfo = make(map[*ssa.Function]*lockset.FuncInfo, len(r.locks.Funcs))
-	r.spawned = make(map[*ssa.Function]bool)
-	for _, fn := range r.prog.Funcs {
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				if g, ok := instr.(*ssa.Go); ok {
-					if callee := staticCalleeOrigin(g.Common()); callee != nil {
-						r.spawned[callee] = true
-					}
-				}
-			}
-		}
-	}
-	for _, fi := range r.locks.Funcs {
-		r.funcInfo[fi.Fn] = fi
-		for _, site := range fi.Calls {
-			if callee := staticCalleeOrigin(site.Instr.Common()); callee != nil {
-				r.callers[callee] = append(r.callers[callee], site)
-			}
-		}
-	}
+	r.sched = newSchedule(r.locks.Funcs)
 	r.collect()
 	names := slices.Sorted(maps.Keys(r.structs))
 	for _, name := range names {
@@ -617,6 +585,7 @@ func (r *runner) collect() {
 	r.byTouch = make(map[*lockset.Touch]*access)
 	r.fieldOf = make(map[*access]*fieldStats)
 	r.reported = make(map[token.Pos]bool)
+	r.suppressed = make(map[token.Pos]bool)
 	r.releases = make(map[*ssa.Function][]*lockset.LockRelease)
 	for _, fi := range r.locks.Funcs {
 		for _, release := range fi.Releases {
@@ -1537,7 +1506,7 @@ func (r *runner) pointeeWritesPreserveChanAndWhole(f *fieldStats) bool {
 			callee = origin
 		}
 		var sum *facts.LockSummary
-		if fi := r.funcInfo[callee]; fi != nil {
+		if fi := r.sched.infos[callee]; fi != nil {
 			sum = fi.Summary
 		} else if obj, ok := callee.Object().(*types.Func); ok {
 			sum, _ = r.locks.ForeignSummary(obj)
@@ -1977,7 +1946,7 @@ func (r *runner) reportAfterUnlock(s *structStats, f *fieldStats, a *access, wri
 			verb = "written"
 		}
 		if r.readsInWriter(f, a) {
-			r.reported[a.touch.Pos] = true // protected-data also skips it
+			r.suppressed[a.touch.Pos] = true
 			return false
 		}
 		claim, ok := r.outlierClaim(f, a, fieldWrites)
@@ -2007,7 +1976,7 @@ func (r *runner) calleeReleaseBefore(a *access, g guardID) (token.Pos, string) {
 	if g.global || strings.HasPrefix(g.name, "^") || a.touch.Addr == nil {
 		return token.NoPos, ""
 	}
-	fi := r.funcInfo[a.touch.Fn]
+	fi := r.sched.infos[a.touch.Fn]
 	if fi == nil {
 		return token.NoPos, ""
 	}
@@ -2049,7 +2018,7 @@ func (r *runner) calleeAcquiresAndReleases(callee *ssa.Function, lockField strin
 		callee.Pkg == nil || callee.Pkg.Pkg != r.pass.Pkg {
 		return false
 	}
-	calleeFI := r.funcInfo[callee]
+	calleeFI := r.sched.infos[callee]
 	if calleeFI == nil {
 		return false
 	}
@@ -2158,18 +2127,20 @@ func consequence(f *fieldStats, a *access) string {
 // whether there is proof of a defect or only a statistical outlier.
 func (r *runner) reportUnlocked(s *structStats, f *fieldStats, a *access, applicable []inferredGuard, writeLocks map[guardID][]*access) {
 	if r.readsInWriter(f, a) {
-		r.reported[a.touch.Pos] = true // protected-data also skips it
+		r.suppressed[a.touch.Pos] = true
 		return
 	}
 	var ig inferredGuard
 	var locked *access
 	var beforeLock bool
+	loadsOnly := make(map[guardID]bool) // the locks that a does not need
 	for _, cand := range applicable {
 		l, b := r.provenUnlocked(s, f, a, cand.guard)
 		if l != nil && r.setBeforeStart(s, f, a, cand.guard) {
 			return
 		}
 		if l != nil && r.loadsReference(s, f, a, cand.guard) {
+			loadsOnly[cand.guard] = true
 			continue // the access is no defect for this lock
 		}
 		if l != nil && (locked == nil || cand.protected > ig.protected) {
@@ -2191,7 +2162,7 @@ func (r *runner) reportUnlocked(s *structStats, f *fieldStats, a *access, applic
 	if locked != nil {
 		rule = report.RuleUnlockedFieldAccess
 	} else if r.isBeforeUseOutlier(a, ig.guard) || r.wgWaitDominates(a, ig.guard) || r.safePointeeOnlyRead(s, f, a) || r.isPoolPutReset(a) ||
-		r.loadsReference(s, f, a, ig.guard) || r.onlyReceives(s, f, a, ig.guard) || r.setBefore(s, f, a, ig.guard) || r.startsUse(s, f, a) ||
+		loadsOnly[ig.guard] || r.loadsReference(s, f, a, ig.guard) || r.onlyReceives(s, f, a, ig.guard) || r.setBefore(s, f, a, ig.guard) || r.startsUse(s, f, a) ||
 		r.isConfigured(s, f, ig.guard) || a.touch.Kind == accessWrite && isSetter(a.touch.Fn) && returnsReceiver(a.touch.Fn) ||
 		r.setByStarter(s, f, a, ig.guard) {
 		return
@@ -2355,11 +2326,15 @@ func (r *runner) guards(f *fieldStats, t *lockset.Touch, g guardID) bool {
 	return true
 }
 
+// handled reports whether the access at pos needs no other finding: it has one,
+// or it cannot be a defect.
+func (r *runner) handled(pos token.Pos) bool { return r.reported[pos] || r.suppressed[pos] }
+
 // emit reports one finding. A position is reported once.
 //
 // A finding with a claim is more certain if the whole program proves the claim.
 func (r *runner) emit(s *structStats, rule string, pos token.Pos, symbol, title, msg string, evidence []report.Evidence, about *claim.Claim) *claim.Finding {
-	if r.reported[pos] {
+	if r.handled(pos) {
 		return nil
 	}
 	about, ok := r.settles(rule, about)
@@ -2401,7 +2376,7 @@ func (r *runner) settles(rule string, about *claim.Claim) (*claim.Claim, bool) {
 // same object at the same time, as two requests can. Only the whole program
 // shows this, so the finding then needs a proof.
 func (r *runner) outlierClaim(f *fieldStats, a *access, others []*access) (*claim.Claim, bool) {
-	if r.generated[r.pass.Fset.File(a.touch.Pos)] {
+	if r.inGeneratedFile(a.touch.Pos) {
 		return nil, false
 	}
 	about := r.claim(a, others)
@@ -2438,7 +2413,7 @@ func (r *runner) privateIfCalled(a *access) *claim.Place {
 		x = paramIn(load.X) // a closure of the function captures the parameter
 	}
 	param, ok := x.(*ssa.Parameter)
-	fi := r.funcInfo[a.touch.Fn]
+	fi := r.sched.infos[a.touch.Fn]
 	if !ok || fi == nil || param.Parent() != a.touch.Fn {
 		return nil
 	}
@@ -2508,7 +2483,7 @@ func onlyReads(uses []ssa.Instruction) bool {
 // is exempt for another reason, such as an unknown lock state, still counts:
 // another goroutine can do it.
 func (r *runner) ownWrites(f *fieldStats, a *access) bool {
-	sched := r.schedule()
+	sched := r.sched
 	run, ok := sched.onlyRun(a.touch.Fn)
 	if !ok {
 		return false
@@ -2556,7 +2531,7 @@ func (r *runner) claim(a *access, others []*access) *claim.Claim {
 	}
 	c := &claim.Claim{Use: claim.Access{Place: claim.PlaceAt(a.touch.Fn, a.touch.Base), Write: a.touch.Kind == accessWrite, Ordered: r.ordersUse(a)}}
 	for _, o := range others {
-		if o.counted() && o.touch.Kind == accessWrite && o.touch.BaseOK && !r.schedule().startsLater(o.touch.At(), a.touch.At()) {
+		if o.counted() && o.touch.Kind == accessWrite && o.touch.BaseOK && !r.sched.startsLater(o.touch.At(), a.touch.At()) {
 			c.Changes = append(c.Changes, claim.Access{Place: claim.PlaceAt(o.touch.Fn, o.touch.Base), Write: true})
 		}
 	}

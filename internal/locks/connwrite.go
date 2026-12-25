@@ -90,9 +90,9 @@ func (r *runner) opens(fn *ssa.Function, f *fieldStats, depth int) bool {
 	}) {
 		return true
 	}
-	callers := r.callers[fn]
-	return depth > 0 && len(callers) > 0 && !slices.ContainsFunc(callers, func(site *lockset.CallSite) bool {
-		return site.Async || !r.opens(site.Caller, f, depth-1)
+	callers := r.sched.callers[fn]
+	return depth > 0 && len(callers) > 0 && len(r.sched.starts[fn]) == 0 && !slices.ContainsFunc(callers, func(site *lockset.CallSite) bool {
+		return !r.opens(site.Caller, f, depth-1)
 	})
 }
 
