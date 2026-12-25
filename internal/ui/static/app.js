@@ -1,166 +1,7 @@
-// The gotcha inspection UI. It reads the report from /api/report and
-// source lines from /api/source. All text from the report goes into the
+// The gotcha inspection UI. It reads the rules from /api/rules, the report from
+// /api/report, and source lines from /api/source. All text from the report goes into the
 // page as text nodes, never as HTML.
 "use strict";
-
-const LOCK_RULES = [
-  "unlocked-field-access",
-  "unlocked-access-outlier",
-  "write-under-rlock",
-  "protected-data",
-  "self-deadlock",
-  "lock-order-inversion",
-  "wait-with-lock",
-  "lost-map-entry",
-  "unlocked-conn-write",
-  "mismatched-unlock",
-  "double-unlock",
-  "missing-unlock",
-  "cond-wait-unlocked",
-  "map-use-after-unlock",
-];
-const LEAK_RULES = [
-  "wildcard-credentials",
-  "goroutine-leak",
-  "missing-signal",
-  "shutdown-without-wait",
-  "request-use-after-return",
-  "http-body-leak",
-  "resource-leak",
-  "use-before-error-check",
-  "use-after-error",
-  "use-after-cancel",
-  "ended-context",
-  "reply-after-error",
-  "header-after-reply",
-  "unchecked-iteration-error",
-  "unchecked-commit-error",
-  "stale-error-check",
-  "nil-error-return",
-  "nil-error-use",
-  "shadowed-error",
-  "lost-once-error",
-  "unflushed-writer",
-  "missing-truncate",
-  "transport-per-call",
-  "short-read",
-  "wait-before-read",
-  "spin-after-done",
-  "busy-wait",
-  "unclosed-pipe",
-  "drained-reader",
-  "wait-before-receive",
-  "count-after-offset",
-  "ignored-zero-field",
-  "wrong-token-key",
-  "early-env-read",
-  "middleware-without-abort",
-  "reply-after-bind",
-  "target-without-pointer",
-  "empty-json",
-  "fatal-in-handler",
-  "wrong-address",
-  "mixed-time-units",
-  "no-content-body",
-  "ignored-tag-option",
-  "error-as-json",
-  "recursive-glob",
-  "untrimmed-line",
-  "wrong-letter-case",
-  "write-to-read-only-file",
-  "refused-command",
-  "local-time-as-utc",
-  "useless-count",
-  "joined-url",
-  "shell-syntax",
-  "sql-count",
-  "impossible-not-found",
-  "lost-buffer",
-  "endless-marshal",
-  "unparsed-flag",
-  "useless-recover",
-  "unhashed-data",
-  "chained-context",
-  "swapped-arguments",
-  "range-variable-change",
-  "fresh-error-compare",
-  "closed-result",
-  "stuck-flag",
-  "unreleased-slot",
-  "nil-map-write",
-  "unchecked-walk-error",
-  "failed-retry",
-  "nil-result-use",
-  "wrapped-error-test",
-  "duration-product",
-  "unchecked-search",
-  "index-past-check",
-  "inverted-guard",
-  "always-true-check",
-  "command-with-arguments",
-  "swapped-error-target",
-  "random-misses-last",
-  "lost-fraction",
-  "other-slice-sort",
-  "copy-to-empty",
-  "append-after-zeros",
-  "decimal-file-mode",
-  "time-layout",
-  "trim-cutset",
-  "unitless-duration",
-  "deferred-nil-error",
-  "lost-result",
-  "lost-field-write",
-  "atomic-check-then-set",
-  "overwritten-element",
-  "removal-in-loop",
-  "typed-nil-error",
-  "lost-deferred-error",
-  "outside-transaction",
-  "defer-in-loop",
-];
-
-const SECURITY_RULES = [
-  "insecure-none-cookie",
-  "reflected-origin",
-  "predictable-secret",
-  "weak-password-hash",
-  "plain-password",
-  "request-in-html",
-  "archive-path-escape",
-  "timing-mac-compare",
-  "constant-token-key",
-  "request-in-redirect",
-  "request-in-command",
-  "request-in-path",
-  "request-in-sql",
-];
-
-const UNSAFE_RULES = [
-  "uintptr-safepoint",
-  "unsafe-align",
-  "readonly-mutation",
-  "legacy-header",
-  "atomic-align-32",
-  "cgo-nested-ptr",
-];
-const RACE_RULES = [
-  "goroutine-race",
-  "request-race",
-  "lazy-init-race",
-  "close-send-race",
-  "double-close",
-  "send-after-close",
-  "pool-use-after-put",
-  "pool-put-after-failed-request",
-  "write-through-shallow-copy",
-  "append-to-package-slice",
-  "mixed-atomic-access",
-  "test-use-after-end",
-  "test-fatal-in-goroutine",
-  "wg-add-in-goroutine",
-  "wg-add-after-go",
-];
 
 // The cell statuses, worst first. A cell with several accesses shows
 // the worst one.
@@ -174,6 +15,7 @@ const STATUSES = [
 ];
 
 const state = {
+  rules: {}, // the identifiers of the rules, by module; the tabs have the names of the modules
   report: { findings: [], lockMatrices: [], root: "" },
   struct: null, // the selected lock matrix, or OTHER_LOCK_FINDINGS
 };
@@ -207,6 +49,9 @@ function relPath(file) {
   }
   return file;
 }
+
+// findingsOf returns the findings of the rules of a module.
+const findingsOf = (module) => state.report.findings.filter((f) => state.rules[module].includes(f.rule));
 
 const position = (p) => `${relPath(p.file)}:${p.line}`;
 const shortPackage = (path) => path.split("/").slice(-2).join("/");
@@ -326,12 +171,11 @@ function markCurrent(buttons, current) {
   for (const [item, button] of buttons) button.setAttribute("aria-current", String(item === current));
 }
 
-const structFindings = (m) =>
-  state.report.findings.filter((f) => LOCK_RULES.includes(f.rule) && f.struct === m.struct && f.package === m.package);
+const structFindings = (m) => findingsOf("locks").filter((f) => f.struct === m.struct && f.package === m.package);
 
 const otherLockFindings = () =>
-  state.report.findings.filter(
-    (f) => LOCK_RULES.includes(f.rule) && !state.report.lockMatrices.some((m) => m.struct === f.struct && m.package === f.package),
+  findingsOf("locks").filter(
+    (f) => !state.report.lockMatrices.some((m) => m.struct === f.struct && m.package === f.package),
   );
 
 function renderStructList() {
@@ -501,8 +345,8 @@ function renderMatrix() {
 
 // lockFinding returns the finding of the locks module at an access, if any.
 function lockFinding(cell) {
-  return state.report.findings.find(
-    (f) => LOCK_RULES.includes(f.rule) && f.file === cell.file && f.line === cell.line && f.column === cell.column,
+  return findingsOf("locks").find(
+    (f) => f.file === cell.file && f.line === cell.line && f.column === cell.column,
   );
 }
 
@@ -557,27 +401,27 @@ function closeDrawer(restoreFocus) {
 // findingView makes the view of a tab that lists the findings of some
 // rules. The elements of the tab have the name of the tab in their id.
 // render shows the findings of the current report.
-function findingView(tab, rules) {
-  const shownRules = new Set(rules);
+function findingView(tab) {
+  const hiddenRules = new Set();
   const buttons = new Map(); // the buttons of the list, by finding
   let selected = null;
 
-  const all = () => state.report.findings.filter((f) => rules.includes(f.rule));
+  const all = () => findingsOf(tab);
 
   function renderFilters() {
     const findings = all();
     $(`${tab}-filters`).replaceChildren(
-      ...rules.map((rule) => {
+      ...state.rules[tab].map((rule) => {
         const count = findings.filter((f) => f.rule === rule).length;
         const button = el(
           "button",
           {
             type: "button",
-            attrs: { "aria-pressed": String(shownRules.has(rule)) },
+            attrs: { "aria-pressed": String(!hiddenRules.has(rule)) },
             onclick: () => {
-              if (shownRules.has(rule)) shownRules.delete(rule);
-              else shownRules.add(rule);
-              button.setAttribute("aria-pressed", String(shownRules.has(rule)));
+              if (hiddenRules.has(rule)) hiddenRules.delete(rule);
+              else hiddenRules.add(rule);
+              button.setAttribute("aria-pressed", String(!hiddenRules.has(rule)));
               renderList();
             },
           },
@@ -589,7 +433,7 @@ function findingView(tab, rules) {
   }
 
   function renderList() {
-    const shown = all().filter((f) => shownRules.has(f.rule));
+    const shown = all().filter((f) => !hiddenRules.has(f.rule));
     if (!shown.includes(selected)) selected = shown[0] || null;
     buttons.clear();
     const items = shown.map((f) => {
@@ -632,12 +476,7 @@ function findingView(tab, rules) {
   };
 }
 
-const findingViews = [
-  findingView("unsafe", UNSAFE_RULES),
-  findingView("races", RACE_RULES),
-  findingView("leaks", LEAK_RULES),
-  findingView("security", SECURITY_RULES),
-];
+const findingViews = ["unsafe", "races", "leaks", "security"].map(findingView);
 
 // ---- Tabs and start.
 
@@ -669,7 +508,7 @@ function normalize(report) {
 
 function render() {
   $("root").textContent = state.report.root;
-  $("count-locks").textContent = String(state.report.findings.filter((f) => LOCK_RULES.includes(f.rule)).length);
+  $("count-locks").textContent = String(findingsOf("locks").length);
 
   renderStructList();
   const first = [...state.report.lockMatrices].sort(
@@ -680,6 +519,12 @@ function render() {
   else if (hasOther) selectStruct(OTHER_LOCK_FINDINGS);
   else renderMatrix();
   for (const view of findingViews) view.render();
+}
+
+async function loadJSON(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`the server answered ${res.status}`);
+  return res.json();
 }
 
 async function start() {
@@ -701,9 +546,9 @@ async function start() {
   });
 
   try {
-    const res = await fetch("/api/report");
-    if (!res.ok) throw new Error(`the server answered ${res.status}`);
-    state.report = normalize(await res.json());
+    const [rules, report] = await Promise.all(["/api/rules", "/api/report"].map(loadJSON));
+    state.rules = rules;
+    state.report = normalize(report);
     render();
   } catch (err) {
     $("status").textContent = `The report did not load: ${err.message}`;

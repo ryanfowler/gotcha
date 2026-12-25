@@ -225,7 +225,7 @@ func (r *Report) WriteSARIF(w io.Writer, version, base string) error {
 	for _, f := range r.Findings {
 		res := sarifResult{
 			RuleID:    f.Rule,
-			RuleIndex: slices.IndexFunc(Rules, func(info RuleInfo) bool { return info.ID == f.Rule }),
+			RuleIndex: ruleIndex(f.Rule),
 			Level:     f.Severity,
 			Message:   sarifMessage{f.Message},
 			Locations: []sarifLocation{sarifLocate(base, f.File, f.Line, columns.utf16(f.File, f.Line, f.Column), "")},

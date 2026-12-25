@@ -32,8 +32,8 @@ type Config struct {
 	// toward guard inference. Callers must also load test files (e.g.
 	// packages.Config{Tests: true}). It overrides Locks.IncludeTests.
 	IncludeTests bool
-	// Enable and Disable hold names of modules ("locks", "unsafe",
-	// "races", "leaks", "security") and of rules. An empty Enable list selects all modules.
+	// Enable and Disable hold names of modules, as in report.Modules, and of
+	// rules. An empty Enable list selects all modules.
 	// Disable takes rules away from that selection. A module selects each
 	// of its rules as report.RuleInfo.Selection tells. The name of a rule
 	// selects all its findings. The name AllRules does so for every rule.
@@ -72,7 +72,7 @@ func New(cfg Config) (*Suite, error) {
 		return nil, fmt.Errorf("enable: %w", err)
 	}
 	if len(enabled) == 0 {
-		enabled, _ = expand([]string{report.ModuleLocks, report.ModuleUnsafe, report.ModuleRaces, report.ModuleLeaks, report.ModuleSecurity}, false)
+		enabled, _ = expand(report.Modules, false)
 	}
 	disabled, err := expand(cfg.Disable, true)
 	if err != nil {

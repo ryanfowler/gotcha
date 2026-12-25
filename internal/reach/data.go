@@ -705,11 +705,8 @@ func (u use) access() report.Access { return report.Access{Func: u.Func, Object:
 // code runs at the same time.
 func (d packageDatum) finding(w use, trigger, why string) report.Finding {
 	rule := w.rule()
-	severity := report.SeverityError
-	if w.Lazy {
-		severity = report.SeverityWarning
-	}
-	impact := report.RuleImpact(rule)
+	info, _ := report.LookupRule(rule)
+	impact := info.Impact()
 	impact.Consequence, impact.Exposure = d.Consequence, report.ExposureRequest
 	impact.Trigger = trigger
 	what := d.Name
@@ -721,7 +718,7 @@ func (d packageDatum) finding(w use, trigger, why string) report.Finding {
 		impact.Consequence, what = report.ConsequenceCrash, "the map "+d.Name
 	}
 	return report.Finding{
-		Rule: rule, Severity: severity,
+		Rule: rule, Severity: info.Severity,
 		Message: fmt.Sprintf("%s changes %s without a lock, but %s", w.Symbol, what, why),
 		Title:   fmt.Sprintf("%s changes without a lock while requests use it", what),
 		File:    w.File, Line: w.Line, Column: w.Column,

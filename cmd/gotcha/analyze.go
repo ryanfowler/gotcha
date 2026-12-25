@@ -69,10 +69,10 @@ func (o *options) register(fs *flag.FlagSet) {
 	fs.BoolVar(&o.includeTests, "include-tests", false,
 		"analyze _test.go files too")
 	fs.StringVar(&o.enable, "enable", "",
-		"comma-separated modules (locks, unsafe, races, leaks, security) or rules to run; the default is all modules. The rules "+
+		"comma-separated modules ("+strings.Join(report.Modules, ", ")+") or rules to run; the default is all modules. The rules "+
 			joinList(report.OptInRules())+" can report correct code; they run only if this list names them or contains \"all\", which selects every rule. If this list names unlocked-access-outlier or protected-data, that rule reports all its findings, and not only the ones that the whole program supports")
 	fs.StringVar(&o.disable, "disable", "",
-		"comma-separated modules (locks, unsafe, races, leaks, security) or rules not to run")
+		"comma-separated modules ("+strings.Join(report.Modules, ", ")+") or rules not to run")
 }
 
 // suite returns the analyzers and the rules that the options select.

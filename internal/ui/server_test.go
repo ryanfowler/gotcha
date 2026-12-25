@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -442,104 +443,29 @@ func TestLoadReport(t *testing.T) {
 	}
 }
 
-// TestAppRulesCoverage parses static/app.js and asserts that every rule in
-// report.Rules appears in the matching *_RULES list, and that no list contains
-// unknown, duplicate, or miscategorized rules.
-func TestAppRulesCoverage(t *testing.T) {
-	data, err := static.ReadFile("static/app.js")
-	if err != nil {
-		t.Fatalf("read static/app.js: %v", err)
+// The page gets the rules from the server, and has a tab for each module.
+func TestRules(t *testing.T) {
+	ts := serve(t, report.NewReport(nil, nil, ""))
+	status, _, body := get(t, ts.URL+"/api/rules")
+	var rules map[string][]string
+	if err := json.Unmarshal([]byte(body), &rules); err != nil || status != http.StatusOK {
+		t.Fatalf("status %d, error %v:\n%s", status, err, body)
 	}
-	moduleConst := map[string]string{
-		report.ModuleLocks:    "LOCK_RULES",
-		report.ModuleRaces:    "RACE_RULES",
-		report.ModuleLeaks:    "LEAK_RULES",
-		report.ModuleSecurity: "SECURITY_RULES",
-		report.ModuleUnsafe:   "UNSAFE_RULES",
+	_, _, index := get(t, ts.URL+"/")
+	if len(rules) != len(report.Modules) {
+		t.Errorf("the page gets %d modules, want %d", len(rules), len(report.Modules))
 	}
-
-	jsLists := make(map[string]map[string]bool)
-	src := string(data)
-	for {
-		idx := strings.Index(src, "const ")
-		if idx < 0 {
-			break
+	for _, module := range report.Modules {
+		var want []string
+		for _, rule := range report.RulesOf(module) {
+			want = append(want, rule.ID)
 		}
-		src = src[idx+len("const "):]
-		name, after, ok := strings.Cut(src, "=")
-		if !ok {
-			break
+		if !slices.Equal(rules[module], want) {
+			t.Errorf("module %s has the rules %q, want %q", module, rules[module], want)
 		}
-		name = strings.TrimSpace(name)
-		if !strings.HasSuffix(name, "_RULES") || strings.ContainsAny(name, " \t\r\n") {
-			continue
-		}
-		_, body, ok := strings.Cut(after, "[")
-		if !ok {
-			t.Fatalf("%s in app.js has no opening '['", name)
-		}
-		body, rest, ok := strings.Cut(body, "]")
-		if !ok {
-			t.Fatalf("%s in app.js has no closing ']'", name)
-		}
-		src = rest
-		if _, dup := jsLists[name]; dup {
-			t.Errorf("duplicate %s declaration in app.js", name)
-		}
-		rules := make(map[string]bool)
-		for {
-			_, afterQuote, ok := strings.Cut(body, `"`)
-			if !ok {
-				break
-			}
-			id, next, ok := strings.Cut(afterQuote, `"`)
-			if !ok {
-				t.Fatalf("%s in app.js has an unterminated string", name)
-			}
-			body = next
-			if rules[id] {
-				t.Errorf("%s in app.js lists duplicate rule %q", name, id)
-			}
-			rules[id] = true
-		}
-		jsLists[name] = rules
-	}
-
-	expectedConsts := make(map[string]bool)
-	for mod, name := range moduleConst {
-		expectedConsts[name] = true
-		if _, ok := jsLists[name]; !ok {
-			t.Errorf("app.js is missing %s for module %q", name, mod)
-		}
-	}
-	for name := range jsLists {
-		if !expectedConsts[name] {
-			t.Errorf("app.js has unexpected rule list %s", name)
-		}
-	}
-
-	known := make(map[string]string, len(report.Rules))
-	for _, rule := range report.Rules {
-		known[rule.ID] = rule.Module
-		wantList, ok := moduleConst[rule.Module]
-		if !ok {
-			t.Errorf("rule %q has unknown module %q", rule.ID, rule.Module)
-			continue
-		}
-		if !jsLists[wantList][rule.ID] {
-			t.Errorf("rule %q (module %s) is missing from %s in app.js", rule.ID, rule.Module, wantList)
-		}
-	}
-
-	for name, rules := range jsLists {
-		for id := range rules {
-			mod, ok := known[id]
-			if !ok {
-				t.Errorf("%s in app.js contains unknown rule %q", name, id)
-				continue
-			}
-			if wantList := moduleConst[mod]; wantList != name {
-				t.Errorf("rule %q is in %s in app.js, want %s (module %s)", id, name, wantList, mod)
+		for _, id := range []string{"tab-", "view-", "count-"} {
+			if !strings.Contains(index, `id="`+id+module+`"`) {
+				t.Errorf("index.html has no element %s%s", id, module)
 			}
 		}
 	}

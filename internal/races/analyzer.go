@@ -104,25 +104,8 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 		locksetAnalyzer = lockset.FactsOnlyAnalyzer
 	}
 	return &analysis.Analyzer{
-		Name: "gotcharaces",
-		Doc: "reports data races that need no mutex to be seen\n\n" +
-			"goroutine-race: a goroutine and the code that runs beside it use the\n" +
-			"same variable, and nothing orders the two accesses.\n" +
-			"close-send-race: one goroutine closes a channel, and another can send\n" +
-			"on it or close it at the same time.\n" +
-			"double-close: a channel is closed more than once on the same path.\n" +
-			"send-after-close: a channel is sent on after it was already closed.\n" +
-			"pool-use-after-put: an object is used or returned after sync.Pool.Put.\n" +
-			"pool-put-after-failed-request: a request body goes back to its pool after\n" +
-			"the request failed.\n" +
-			"write-through-shallow-copy: a write through a copy of a struct changes\n" +
-			"memory of the original.\n" +
-			"append-to-package-slice: append can write to the array of a package\n" +
-			"variable.\n" +
-			"mixed-atomic-access: a struct field is used with sync/atomic in one\n" +
-			"place and without it in another.\n" +
-			"test-use-after-end: a goroutine can use a test after the test ends.\n" +
-			"test-fatal-in-goroutine: a goroutine calls Fatal, FailNow, or Skip on a test.",
+		Name:       "gotcharaces",
+		Doc:        report.AnalyzerDoc("reports data races that need no mutex to be seen", report.ModuleRaces),
 		Requires:   []*analysis.Analyzer{engine.Analyzer, locksetAnalyzer},
 		FactTypes:  []analysis.Fact{new(facts.RaceSummary), new(facts.AtomicFields)},
 		ResultType: reflect.TypeFor[*Result](),

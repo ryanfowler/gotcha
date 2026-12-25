@@ -40,9 +40,7 @@ func (c Config) NeedsProvenance() bool {
 		c.enabled(report.RuleCgoNestedPtr)
 }
 
-// Analyzer reports all rules of the unsafe module: uintptr-safepoint,
-// unsafe-align, atomic-align-32, readonly-mutation, legacy-header, and
-// cgo-nested-ptr.
+// Analyzer reports all rules of the unsafe module.
 var Analyzer = NewAnalyzer(Config{})
 
 // NewAnalyzer returns an unsafe analyzer with the given configuration.
@@ -53,16 +51,8 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 		reqs = append(reqs, provenance.Analyzer)
 	}
 	return &analysis.Analyzer{
-		Name: "gotchaunsafe",
-		Doc: "reports misuse of unsafe.Pointer, sync/atomic alignment, string memory, and cgo pointers\n\n" +
-			"uintptr-safepoint: a uintptr from a Go pointer that is live across a GC safepoint.\n" +
-			"unsafe-align: a pointer cast that accesses memory after the object, or\n" +
-			"that gives a pointer an address that may not be aligned.\n" +
-			"atomic-align-32: a 64-bit atomic operation on a field that is not\n" +
-			"64-bit aligned on 32-bit platforms.\n" +
-			"readonly-mutation: a write to a byte slice that shares the memory of a string.\n" +
-			"legacy-header: a slice or a string made from a reflect.SliceHeader or reflect.StringHeader variable.\n" +
-			"cgo-nested-ptr: Go memory that contains Go pointers passed to C.",
+		Name:       "gotchaunsafe",
+		Doc:        report.AnalyzerDoc("reports misuse of unsafe.Pointer, sync/atomic alignment, string memory, and cgo pointers", report.ModuleUnsafe),
 		Requires:   reqs,
 		ResultType: reflect.TypeFor[*Result](),
 		Run: func(pass *analysis.Pass) (any, error) {

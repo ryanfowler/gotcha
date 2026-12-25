@@ -3,7 +3,6 @@ package report
 import (
 	"go/token"
 	"go/types"
-	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/analysis"
@@ -49,31 +48,5 @@ func TestEmit(t *testing.T) {
 	}
 	if len(d.Related) != 1 || d.Related[0].Message != "written here" {
 		t.Errorf("related information = %+v", d.Related)
-	}
-}
-
-func TestRules(t *testing.T) {
-	seen := make(map[string]bool)
-	for _, r := range Rules {
-		if seen[r.ID] {
-			t.Errorf("rule %s is listed twice", r.ID)
-		}
-		seen[r.ID] = true
-		if r.Severity != SeverityError && r.Severity != SeverityWarning {
-			t.Errorf("rule %s has severity %q", r.ID, r.Severity)
-		}
-		if r.Module != ModuleLocks && r.Module != ModuleUnsafe && r.Module != ModuleRaces && r.Module != ModuleLeaks && r.Module != ModuleSecurity {
-			t.Errorf("rule %s has module %q", r.ID, r.Module)
-		}
-		// The pretty output shows the fix below each finding.
-		if n := len(r.Fix); n == 0 || n > 220 || !strings.HasSuffix(r.Fix, ".") {
-			t.Errorf("rule %s has a fix that is not one short text: %q", r.ID, r.Fix)
-		}
-		if got, ok := LookupRule(r.ID); !ok || got != r {
-			t.Errorf("LookupRule(%s) = %+v, %v", r.ID, got, ok)
-		}
-	}
-	if _, ok := LookupRule("no-such-rule"); ok {
-		t.Error("LookupRule accepts an unknown rule")
 	}
 }
