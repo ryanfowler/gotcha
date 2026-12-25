@@ -355,5 +355,88 @@ func GoodCloseQuietly(data []byte) []byte {
 	closeQuietly(w)
 	return buf.Bytes()
 }
+
+// GoodReaderOnBuffer reads from a buffer with a reader constructor in a writer package.
+func GoodReaderOnBuffer() ([]byte, error) {
+	var buf bytes.Buffer
+	buf.WriteString("header\nbody")
+	r := bufio.NewReader(&buf)
+	if _, err := r.ReadString('\n'); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// GoodCSVReaderOnBuffer reads from a buffer with csv.NewReader.
+func GoodCSVReaderOnBuffer() ([]string, []byte) {
+	var buf bytes.Buffer
+	buf.WriteString("a,b\n")
+	rec, _ := csv.NewReader(&buf).Read()
+	return rec, buf.Bytes()
+}
+
+// GoodScannerOnBuffer scans a buffer with bufio.NewScanner.
+func GoodScannerOnBuffer() []byte {
+	var buf bytes.Buffer
+	buf.WriteString("line\n")
+	s := bufio.NewScanner(&buf)
+	for s.Scan() {
+		_ = s.Text()
+	}
+	return buf.Bytes()
+}
+
+// BadWriteAfterFlush writes more data after Flush without closing or flushing again.
+func BadWriteAfterFlush(a, b []byte) []byte {
+	var buf bytes.Buffer
+	w := gzip.NewWriter(&buf)
+	w.Write(a)
+	w.Flush()
+	w.Write(b)
+	return buf.Bytes() // want "the code does not call Close after every write"
+}
+
+// BadConditionalClose only closes the writer on one branch before reading the buffer.
+func BadConditionalClose(data []byte, finish bool) []byte {
+	var buf bytes.Buffer
+	w := gzip.NewWriter(&buf)
+	w.Write(data)
+	if finish {
+		w.Close()
+	}
+	return buf.Bytes() // want "the code does not call Close after every write"
+}
+
+// GoodConditionalWriteAndClose closes the writer on the only branch that writes to it.
+func GoodConditionalWriteAndClose(data []byte, write bool) []byte {
+	var buf bytes.Buffer
+	w := gzip.NewWriter(&buf)
+	if write {
+		w.Write(data)
+		w.Close()
+	}
+	return buf.Bytes()
+}
+
+// GoodWriteAfterFlushThenClose writes again after Flush and closes before reading the buffer.
+func GoodWriteAfterFlushThenClose(a, b []byte) []byte {
+	var buf bytes.Buffer
+	w := gzip.NewWriter(&buf)
+	w.Write(a)
+	w.Flush()
+	w.Write(b)
+	w.Close()
+	return buf.Bytes()
+}
+
+// BadReadBeforeClose reads the buffer before a non-deferred Close.
+func BadReadBeforeClose(data []byte) []byte {
+	var buf bytes.Buffer
+	w := gzip.NewWriter(&buf)
+	w.Write(data)
+	out := buf.Bytes() // want "the code does not call Close;"
+	w.Close()
+	return out
+}
 `)
 }
