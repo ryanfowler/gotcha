@@ -80,6 +80,8 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleReadableCookie         = "readable-login-cookie"
+	RuleConstantPassword       = "constant-login-password"
 	RuleDefaultTokenKey        = "default-token-key"
 	RuleIgnoredHashError       = "ignored-hash-error"
 	RulePublicProfiler         = "public-profiler"
@@ -2218,6 +2220,31 @@ var Rules = []RuleInfo{
 		Consequence: ConsequenceVulnerability,
 		Trigger:     "The server starts without the setting, for example because its name has an error.",
 		Assumes:     "The key signs the tokens or the cookies of the users.",
+	},
+	{
+		ID:          RuleConstantPassword,
+		Module:      ModuleLeaks,
+		Severity:    SeverityError,
+		Summary:     "A login that compares the password with a constant in the source code",
+		Finds:       "A login that compares the user name and the password with constants, as in `if username == \"admin\" && password == \"my-password\"`. Each person who can read the source code can log in. The rule is silent if the code compares only the password, because the constant can then have a different meaning. It is also silent in packages for examples. Store a hash of the password in the settings or in the database",
+		Cause:       "The source code contains the user name and the password. Many persons and systems have the source code, and also the program contains the constant as plain text. Nobody can change the password without a new version of the program.",
+		Fix:         "Store a hash from `bcrypt.GenerateFromPassword` in the settings or in the database, and use `bcrypt.CompareHashAndPassword`.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "A person who can read the source code or the program logs in.",
+		Assumes:     "The login gives access to something that other persons must not have.",
+	},
+	{
+		ID:          RuleReadableCookie,
+		Module:      ModuleLeaks,
+		Severity:    SeverityError,
+		Selection:   OnRequest,
+		Summary:     "A cookie for a login that a script in the page can read",
+		Finds:       "A cookie with a name such as `token` or `session` without `HttpOnly` that the server itself reads, as in `c.SetCookie(\"token\", token, 3600, \"/\", \"\", true, false)` and `c.Cookie(\"token\")`. Each script in the page can then read the login of the person. The rule is silent for a cookie that no code of the package reads, and for a cookie against CSRF. Set `HttpOnly` to true",
+		Cause:       "The cookie does not have `HttpOnly`. If an attacker can put a script into the page, for example in a comment, the script can read the cookie and send it to the attacker. The attacker then uses the account of the person. The server itself reads the cookie, so normally no script needs it.",
+		Fix:         "Set `HttpOnly` to true. For gin, this is the last argument of `SetCookie`. If a script removes the cookie, let the server remove it.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "A page of the server contains a script of an attacker.",
+		Assumes:     "No script of the page reads the cookie.",
 	},
 	{
 		ID:          RuleOutsideTransaction,

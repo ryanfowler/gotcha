@@ -222,10 +222,16 @@ func (s *settingValue) isEmpty(branch *ssa.If, holds bool) bool {
 
 // constantText returns the constant text in v, also as bytes, or "". A text with a space is a message, and not a key.
 func constantText(v ssa.Value) string {
-	text, _ := inspect.StringConst(engine.Origin(inspect.Unconverted(engine.Origin(v))))
+	text := constantString(v)
 	if strings.Contains(text, " ") {
 		return ""
 	}
+	return text
+}
+
+// constantString returns the constant text of v, also after a conversion to bytes, or "".
+func constantString(v ssa.Value) string {
+	text, _ := inspect.StringConst(engine.Origin(inspect.Unconverted(engine.Origin(v))))
 	return text
 }
 
