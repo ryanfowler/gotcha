@@ -47,23 +47,30 @@ type namedCall struct {
 	name string // the full name of the callee
 }
 
+// EachInstr calls visit for each instruction of each non-skipped function.
+func (c *Checker) EachInstr(visit func(fn *ssa.Function, instr ssa.Instruction)) {
+	for _, fn := range c.Prog.Funcs {
+		if c.Skip(fn.Pos()) {
+			continue
+		}
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				visit(fn, instr)
+			}
+		}
+	}
+}
+
 // EachNamedCall calls visit for each call of a function or method that the code calls by name.
 // To compare the name with many names, use an engine.FuncSet.
 func (c *Checker) EachNamedCall(visit func(fn *ssa.Function, call *ssa.Call, name string)) {
 	if c.namedCalls == nil {
 		c.namedCalls = []namedCall{} // not nil, also without calls
-		for _, fn := range c.Prog.Funcs {
-			if c.Skip(fn.Pos()) {
-				continue
+		c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+			if call, ok := instr.(*ssa.Call); ok && CalleeOf(&call.Call) != nil {
+				c.namedCalls = append(c.namedCalls, namedCall{fn, call, c.FullName(CalleeOf(&call.Call))})
 			}
-			for _, b := range fn.Blocks {
-				for _, instr := range b.Instrs {
-					if call, ok := instr.(*ssa.Call); ok && CalleeOf(&call.Call) != nil {
-						c.namedCalls = append(c.namedCalls, namedCall{fn, call, c.FullName(CalleeOf(&call.Call))})
-					}
-				}
-			}
-		}
+		})
 	}
 	for _, x := range c.namedCalls {
 		visit(x.in, x.call, x.name)

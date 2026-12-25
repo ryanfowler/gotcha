@@ -19,22 +19,15 @@ import (
 //
 // The product usually does not fit in 64 bits, so its value can also be negative.
 func CheckDurationProducts(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		number, unit := timesUnit(instr)
+		if number == nil {
+			return
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				number, unit := timesUnit(instr)
-				if number == nil {
-					continue
-				}
-				if source := completeDuration(number); source != "" {
-					reportProduct(c, fn, instr.(*ssa.BinOp), source, unit)
-				}
-			}
+		if source := completeDuration(number); source != "" {
+			reportProduct(c, fn, instr.(*ssa.BinOp), source, unit)
 		}
-	}
+	})
 }
 
 // timesUnit returns the number that instr multiplies by a unit of time, and the unit. It ignores time.Microsecond,

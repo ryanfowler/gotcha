@@ -24,44 +24,37 @@ import (
 //	wait := time.Duration(rand.Float64()) * time.Second // always 0
 //	limit := time.Duration(timeout) * time.Second // 0 for the timeout 0.5 of the type float64
 func CheckLostFractions(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
-		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				switch x := instr.(type) {
-				case *ssa.Convert:
-					if random := randomFractionOf(x); random != nil {
-						reportRandomFraction(c, fn, random, x)
-					}
-				case *ssa.Call:
-					callee := inspect.CalleeOf(&x.Call)
-					if !engine.FuncIs(callee, "math.Ceil", "math.Round") {
-						continue
-					}
-					if div := integerDivision(x.Call.Args[0]); div != nil && (callee.Name() == "Ceil" || !inspect.IsConst(div.Y) || !isClock(div.X)) {
-						reportLostFraction(c, fn, div, x.Pos(), "math."+callee.Name()+" gets a number without a fraction, and has no effect")
-					}
-				case *ssa.BinOp:
-					if cut := cutDuration(x); cut != nil {
-						reportCutDuration(c, fn, cut, x)
-						continue
-					}
-					if x.Op != token.MUL || !isHundred(x.Y) && !isHundred(x.X) {
-						continue
-					}
-					part := x.X
-					if isHundred(part) {
-						part = x.Y
-					}
-					if div := integerDivision(part); div != nil && !inspect.IsConst(div.Y) && !groupSize.Matches(inspect.PathOf(div.Y)) {
-						reportLostFraction(c, fn, div, x.Pos(), "the percentage is a multiple of 100")
-					}
-				}
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		switch x := instr.(type) {
+		case *ssa.Convert:
+			if random := randomFractionOf(x); random != nil {
+				reportRandomFraction(c, fn, random, x)
+			}
+		case *ssa.Call:
+			callee := inspect.CalleeOf(&x.Call)
+			if !engine.FuncIs(callee, "math.Ceil", "math.Round") {
+				return
+			}
+			if div := integerDivision(x.Call.Args[0]); div != nil && (callee.Name() == "Ceil" || !inspect.IsConst(div.Y) || !isClock(div.X)) {
+				reportLostFraction(c, fn, div, x.Pos(), "math."+callee.Name()+" gets a number without a fraction, and has no effect")
+			}
+		case *ssa.BinOp:
+			if cut := cutDuration(x); cut != nil {
+				reportCutDuration(c, fn, cut, x)
+				return
+			}
+			if x.Op != token.MUL || !isHundred(x.Y) && !isHundred(x.X) {
+				return
+			}
+			part := x.X
+			if isHundred(part) {
+				part = x.Y
+			}
+			if div := integerDivision(part); div != nil && !inspect.IsConst(div.Y) && !groupSize.Matches(inspect.PathOf(div.Y)) {
+				reportLostFraction(c, fn, div, x.Pos(), "the percentage is a multiple of 100")
 			}
 		}
-	}
+	})
 }
 
 // groupSize matches the names of numbers that divide things into groups. The code can multiply the number of the groups

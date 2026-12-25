@@ -22,33 +22,26 @@ import (
 
 // CheckDurations reports the durations without a unit that code gives to the standard library.
 func CheckDurations(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
-		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				switch x := instr.(type) {
-				case ssa.CallInstruction:
-					callee := inspect.CalleeOf(x.Common())
-					if callee == nil {
-						continue
-					}
-					if i, ok := waits[c.FullName(callee)]; ok {
-						checkDuration(c, fn, x.Common().Args[i], x.Pos(), callee.Name())
-					}
-				case *ssa.Store:
-					addr, ok := x.Addr.(*ssa.FieldAddr)
-					if !ok {
-						continue
-					}
-					if field, ok := engine.FieldVar(addr); ok && engine.TypeIs(field.Type(), "time.Duration") && timeouts[inspect.Pointee(addr.X.Type())+"."+field.Name()] {
-						checkDuration(c, fn, x.Val, engine.PosOf(x), field.Name())
-					}
-				}
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		switch x := instr.(type) {
+		case ssa.CallInstruction:
+			callee := inspect.CalleeOf(x.Common())
+			if callee == nil {
+				return
+			}
+			if i, ok := waits[c.FullName(callee)]; ok {
+				checkDuration(c, fn, x.Common().Args[i], x.Pos(), callee.Name())
+			}
+		case *ssa.Store:
+			addr, ok := x.Addr.(*ssa.FieldAddr)
+			if !ok {
+				return
+			}
+			if field, ok := engine.FieldVar(addr); ok && engine.TypeIs(field.Type(), "time.Duration") && timeouts[inspect.Pointee(addr.X.Type())+"."+field.Name()] {
+				checkDuration(c, fn, x.Val, engine.PosOf(x), field.Name())
 			}
 		}
-	}
+	})
 }
 
 // waits holds the functions that wait for a duration, and the index of the argument.

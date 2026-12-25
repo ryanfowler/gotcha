@@ -23,20 +23,13 @@ import (
 //		return bufio.NewReader(f), nil
 //	}
 func CheckClosedResults(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
-		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				if d, ok := instr.(*ssa.Defer); ok && !inspect.UnreachableBlock(b) {
-					if object := closedAtEnd(d); object != nil {
-						checkClosedResult(c, fn, d, object)
-					}
-				}
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		if d, ok := instr.(*ssa.Defer); ok && !inspect.UnreachableBlock(instr.Block()) {
+			if object := closedAtEnd(d); object != nil {
+				checkClosedResult(c, fn, d, object)
 			}
 		}
-	}
+	})
 }
 
 // closedTypes are the types whose objects give only errors after Close.

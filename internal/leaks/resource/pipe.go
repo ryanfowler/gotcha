@@ -30,20 +30,13 @@ import (
 
 // CheckPipes reports the goroutines that can end without a close of the pipe to which they write.
 func CheckPipes(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
-		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				if call, ok := instr.(*ssa.Call); ok {
-					if callee := inspect.CalleeOf(&call.Call); engine.FuncIs(callee, "io.Pipe") {
-						checkPipe(c, fn, call)
-					}
-				}
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		if call, ok := instr.(*ssa.Call); ok {
+			if callee := inspect.CalleeOf(&call.Call); engine.FuncIs(callee, "io.Pipe") {
+				checkPipe(c, fn, call)
 			}
 		}
-	}
+	})
 }
 
 func checkPipe(c *inspect.Checker, fn *ssa.Function, pipe *ssa.Call) {

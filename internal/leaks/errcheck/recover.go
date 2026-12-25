@@ -18,27 +18,20 @@ import (
 //	defer func() { handlePanic() }()   // handlePanic is not the deferred function
 //	if r := recover(); r != nil { ... } // in a function that the code calls without defer
 func CheckUselessRecovers(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		call, ok := instr.(ssa.CallInstruction)
+		if !ok || !inspect.IsBuiltin(call.Common(), "recover") {
+			return
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				call, ok := instr.(ssa.CallInstruction)
-				if !ok || !inspect.IsBuiltin(call.Common(), "recover") {
-					continue
-				}
-				if _, ok := call.(*ssa.Call); !ok {
-					if _, ok := call.(*ssa.Defer); ok && (isDeferred(c, fn) || onlyRuns(fn, call)) {
-						continue // the end of a deferred function runs recover
-					}
-					reportUselessRecover(c, fn, call.Pos(), token.NoPos, "the statement runs recover itself, and not a function that calls it, so recover does not stop the panic; use a function literal that calls recover")
-				} else if use := notDeferred(c, fn); use != nil {
-					reportUselessRecover(c, fn, call.Pos(), use.Pos(), "the code calls this function without defer at "+c.At(use.Pos())+", and recover works only directly in a deferred function, so it always gives nil here; defer this function itself")
-				}
+		if _, ok := call.(*ssa.Call); !ok {
+			if _, ok := call.(*ssa.Defer); ok && (isDeferred(c, fn) || onlyRuns(fn, call)) {
+				return // the end of a deferred function runs recover
 			}
+			reportUselessRecover(c, fn, call.Pos(), token.NoPos, "the statement runs recover itself, and not a function that calls it, so recover does not stop the panic; use a function literal that calls recover")
+		} else if use := notDeferred(c, fn); use != nil {
+			reportUselessRecover(c, fn, call.Pos(), use.Pos(), "the code calls this function without defer at "+c.At(use.Pos())+", and recover works only directly in a deferred function, so it always gives nil here; defer this function itself")
 		}
-	}
+	})
 }
 
 // onlyRuns reports whether fn does nothing else than call. Such a function, as in func Quiet() { defer recover() }, is

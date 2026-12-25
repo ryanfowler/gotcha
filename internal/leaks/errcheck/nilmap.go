@@ -18,40 +18,33 @@ import (
 //	func (c *cache) add(i item) { c.items[i.id] = i }
 func CheckNilMapWrites(c *inspect.Checker) {
 	var made map[*types.Var]bool // the fields that can have a map
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		write, ok := instr.(*ssa.MapUpdate)
+		if !ok || inspect.UnreachableBlock(instr.Block()) || engine.Excluded(instr.Block()) {
+			return
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				write, ok := instr.(*ssa.MapUpdate)
-				if !ok || inspect.UnreachableBlock(b) || engine.Excluded(b) {
-					continue
-				}
-				if engine.IsNilConst(write.Map) && !guardedNonNil(write) {
-					c.Emit(fn, report.RuleNilMapWrite, write.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
-						"the code writes to a nil map",
-						"the map is nil, so this write panics; make the map before you write to it",
-						[]report.Evidence{
-							{Pos: write.Pos(), Label: "this write panics", Kind: report.StepConflict},
-						})
-					continue
-				}
-				if made == nil {
-					made = assignedFields(c)
-				}
-				if name, declared := neverMade(write.Map, made); name != "" {
-					c.Emit(fn, report.RuleNilMapWrite, write.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
-						"the code writes to the nil map "+name,
-						"no code makes the map "+name+", so it is nil and this write panics; make the map before you write to it",
-						[]report.Evidence{
-							{Pos: declared, Label: "the code declares the map here, and no code assigns it"},
-							{Pos: write.Pos(), Label: "this write panics", Kind: report.StepConflict},
-						})
-				}
-			}
+		if engine.IsNilConst(write.Map) && !guardedNonNil(write) {
+			c.Emit(fn, report.RuleNilMapWrite, write.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+				"the code writes to a nil map",
+				"the map is nil, so this write panics; make the map before you write to it",
+				[]report.Evidence{
+					{Pos: write.Pos(), Label: "this write panics", Kind: report.StepConflict},
+				})
+			return
 		}
-	}
+		if made == nil {
+			made = assignedFields(c)
+		}
+		if name, declared := neverMade(write.Map, made); name != "" {
+			c.Emit(fn, report.RuleNilMapWrite, write.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+				"the code writes to the nil map "+name,
+				"no code makes the map "+name+", so it is nil and this write panics; make the map before you write to it",
+				[]report.Evidence{
+					{Pos: declared, Label: "the code declares the map here, and no code assigns it"},
+					{Pos: write.Pos(), Label: "this write panics", Kind: report.StepConflict},
+				})
+		}
+	})
 }
 
 // guardedNonNil reports whether a dominating branch requires a nil constant to be non-nil,

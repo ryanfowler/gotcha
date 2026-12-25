@@ -38,27 +38,20 @@ type indexLoop struct {
 // CheckRemovals reports the loops that remove the current element of their slice and then continue
 // with the next index.
 func CheckRemovals(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		call, ok := instr.(*ssa.Call)
+		if !ok || inspect.UnreachableBlock(instr.Block()) {
+			return
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				call, ok := instr.(*ssa.Call)
-				if !ok || inspect.UnreachableBlock(b) {
-					continue
-				}
-				list, index := removed(&call.Call)
-				if list == nil {
-					continue
-				}
-				loop := loopOf(index)
-				if loop != nil && loop.body[b] && loop.replaces(call, list) && runsAgain(call, loop.header, loop.body) && !loop.looksForOne(call) {
-					reportRemoval(c, fn, call, loop)
-				}
-			}
+		list, index := removed(&call.Call)
+		if list == nil {
+			return
 		}
-	}
+		loop := loopOf(index)
+		if loop != nil && loop.body[instr.Block()] && loop.replaces(call, list) && runsAgain(call, loop.header, loop.body) && !loop.looksForOne(call) {
+			reportRemoval(c, fn, call, loop)
+		}
+	})
 }
 
 // removed returns the slice and the index if call gives the slice without the element at the index.

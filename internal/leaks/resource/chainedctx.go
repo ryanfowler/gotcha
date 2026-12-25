@@ -21,34 +21,27 @@ import (
 // CheckChainedContexts reports the calls that make such a context, if the loop also uses the context. If only code
 // after the loop uses it, the author wants a context with all the limits.
 func CheckChainedContexts(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		made, ok := instr.(*ssa.Call)
+		if !ok {
+			return
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				made, ok := instr.(*ssa.Call)
-				if !ok {
-					continue
-				}
-				limited := inspect.IsContextFunc(made, "WithTimeout", "WithTimeoutCause", "WithDeadline", "WithDeadlineCause")
-				if !limited && !inspect.IsContextFunc(made, "WithCancel", "WithCancelCause") {
-					continue
-				}
-				if variable := capturedParent(made); variable != nil {
-					checkCapturedContext(c, fn, made, variable, limited)
-					continue
-				}
-				canceled := cancelInLoop(made)
-				if canceled == nil && !limited {
-					continue
-				}
-				if use := chainedUse(made); use != nil {
-					reportChainedContext(c, fn, made, use, canceled)
-				}
-			}
+		limited := inspect.IsContextFunc(made, "WithTimeout", "WithTimeoutCause", "WithDeadline", "WithDeadlineCause")
+		if !limited && !inspect.IsContextFunc(made, "WithCancel", "WithCancelCause") {
+			return
 		}
-	}
+		if variable := capturedParent(made); variable != nil {
+			checkCapturedContext(c, fn, made, variable, limited)
+			return
+		}
+		canceled := cancelInLoop(made)
+		if canceled == nil && !limited {
+			return
+		}
+		if use := chainedUse(made); use != nil {
+			reportChainedContext(c, fn, made, use, canceled)
+		}
+	})
 }
 
 // capturedParent returns the variable of the enclosing function that has the parent of the context from made, if the

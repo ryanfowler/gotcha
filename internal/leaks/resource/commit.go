@@ -31,25 +31,18 @@ var commitMethods = map[string][]string{
 // CheckCommits reports a commit whose error the code ignores, if the transaction can change
 // data.
 func CheckCommits(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		commit, ok := instr.(ssa.CallInstruction)
+		if !ok || !isCommit(commit.Common()) {
+			return
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				commit, ok := instr.(ssa.CallInstruction)
-				if !ok || !isCommit(commit.Common()) {
-					continue
-				}
-				if call, ok := commit.(*ssa.Call); ok && isUsed(call) {
-					continue
-				}
-				if tx := inspect.ReceiverOf(commit.Common()); !onlyReadsData(fn, tx) && !hasReadOnlyOption(fn) && !readsGormError(fn, commit, tx) {
-					reportCommit(c, fn, commit)
-				}
-			}
+		if call, ok := commit.(*ssa.Call); ok && isUsed(call) {
+			return
 		}
-	}
+		if tx := inspect.ReceiverOf(commit.Common()); !onlyReadsData(fn, tx) && !hasReadOnlyOption(fn) && !readsGormError(fn, commit, tx) {
+			reportCommit(c, fn, commit)
+		}
+	})
 }
 
 // isCommit reports whether a call commits a transaction and gives an error.

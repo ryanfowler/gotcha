@@ -195,31 +195,24 @@ func isTransaction(t types.Type) bool {
 // CheckTransactions reports the writes to a database while the function has an open
 // transaction of the same database.
 func CheckTransactions(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		call, ok := instr.(*ssa.Call)
+		if !ok || call.Call.StaticCallee() == nil {
+			return
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				call, ok := instr.(*ssa.Call)
-				if !ok || call.Call.StaticCallee() == nil {
-					continue
-				}
-				callee := call.Call.StaticCallee()
-				kind := databaseType(callee)
-				switch {
-				case slices.Contains(databaseTypes[kind].begin, callee.Name()):
-					checkTransaction(c, fn, call)
-				case kind == gormDB && callee.Name() == "Transaction" && len(call.Call.Args) > 1:
-					if body, ok := call.Call.Args[1].(*ssa.MakeClosure); ok {
-						reportOutside(c, body.Fn.(*ssa.Function), call, func(*ssa.Call) bool { return true })
-					} else if body, ok := call.Call.Args[1].(*ssa.Function); ok {
-						reportOutside(c, body, call, func(*ssa.Call) bool { return true })
-					}
-				}
+		callee := call.Call.StaticCallee()
+		kind := databaseType(callee)
+		switch {
+		case slices.Contains(databaseTypes[kind].begin, callee.Name()):
+			checkTransaction(c, fn, call)
+		case kind == gormDB && callee.Name() == "Transaction" && len(call.Call.Args) > 1:
+			if body, ok := call.Call.Args[1].(*ssa.MakeClosure); ok {
+				reportOutside(c, body.Fn.(*ssa.Function), call, func(*ssa.Call) bool { return true })
+			} else if body, ok := call.Call.Args[1].(*ssa.Function); ok {
+				reportOutside(c, body, call, func(*ssa.Call) bool { return true })
 			}
 		}
-	}
+	})
 }
 
 // checkTransaction reports the writes between the call begin and the commit.

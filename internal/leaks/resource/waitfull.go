@@ -33,18 +33,11 @@ import (
 // CheckWaitsBeforeReceive reports a wait for goroutines that send more values than a channel
 // has room for, if the code receives only after the wait.
 func CheckWaitsBeforeReceive(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		if mc, ok := instr.(*ssa.MakeChan); ok && !inspect.UnreachableBlock(instr.Block()) {
+			checkWaitBeforeReceive(c, fn, mc)
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				if mc, ok := instr.(*ssa.MakeChan); ok && !inspect.UnreachableBlock(b) {
-					checkWaitBeforeReceive(c, fn, mc)
-				}
-			}
-		}
-	}
+	})
 }
 
 func checkWaitBeforeReceive(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan) {

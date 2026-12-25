@@ -28,18 +28,11 @@ import (
 // CheckOnceErrors reports a function that gives the error of a sync.Once only to its first
 // caller.
 func CheckOnceErrors(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		if do, ok := instr.(*ssa.Call); ok {
+			checkOnce(c, fn, do)
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				if do, ok := instr.(*ssa.Call); ok {
-					checkOnce(c, fn, do)
-				}
-			}
-		}
-	}
+	})
 }
 
 // endsWork matches the names of functions such as Close. By convention, the second call of such

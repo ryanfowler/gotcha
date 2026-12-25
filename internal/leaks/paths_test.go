@@ -495,7 +495,7 @@ func BadManyFlags(path string, n int) error {
 		return err
 	}
 	_, _ = f.Seek(1, 0)
-` + // 14 independent flags exceed the 4096-state budget unless dead flags are forgotten.
+`+ // 14 independent flags exceed the 4096-state budget unless dead flags are forgotten.
 		strings.Repeat(`	{
 		ok := false
 		if n&1 != 0 {
@@ -506,7 +506,7 @@ func BadManyFlags(path string, n int) error {
 		}
 		n >>= 1
 	}
-`, 14) + `	return nil
+`, 14)+`	return nil
 }
 
 func GoodFlag(path string) (*os.File, error) {

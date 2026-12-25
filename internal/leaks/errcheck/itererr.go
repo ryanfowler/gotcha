@@ -43,18 +43,11 @@ type iteration struct {
 // CheckIterations reports a loop over an iterator if no code examines the error of the
 // iterator after the loop.
 func CheckIterations(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		if it, ok := iterationOf(instr); ok && !it.isChecked() {
+			reportIteration(c, fn, it)
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				if it, ok := iterationOf(instr); ok && !it.isChecked() {
-					reportIteration(c, fn, it)
-				}
-			}
-		}
-	}
+	})
 }
 
 // iterationOf returns the loop that has instr as its condition. It returns false if instr is

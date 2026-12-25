@@ -37,26 +37,19 @@ func newSlice(v ssa.Value) (made ssa.Instruction, length ssa.Value) {
 //		names = append(names, u.Name) // the first names are empty
 //	}
 func CheckAppendAfterZeros(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		v, ok := instr.(ssa.Value)
+		if !ok {
+			return
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				v, ok := instr.(ssa.Value)
-				if !ok {
-					continue
-				}
-				made, length := newSlice(v)
-				if made == nil || canWantZeros(v.Type(), length) || isEmptyMap(length) {
-					continue
-				}
-				if call := onlyAppends(v, made); call != nil && !keepsStart(length, call) {
-					reportAppendAfterZeros(c, fn, made, call)
-				}
-			}
+		made, length := newSlice(v)
+		if made == nil || canWantZeros(v.Type(), length) || isEmptyMap(length) {
+			return
 		}
-	}
+		if call := onlyAppends(v, made); call != nil && !keepsStart(length, call) {
+			reportAppendAfterZeros(c, fn, made, call)
+		}
+	})
 }
 
 // canWantZeros reports whether code often makes a slice of this type and length to keep the empty elements at
@@ -194,23 +187,16 @@ func reportAppendAfterZeros(c *inspect.Checker, fn *ssa.Function, made ssa.Instr
 //	out := make([]int, 0, len(in))
 //	copy(out, in) // copies nothing
 func CheckEmptyCopies(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		call, ok := instr.(*ssa.Call)
+		if !ok || !inspect.IsBuiltin(&call.Call, "copy") || !hasNoElements(call.Call.Args[0]) || hasNoElements(call.Call.Args[1]) || addsElements(call) {
+			return
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				call, ok := instr.(*ssa.Call)
-				if !ok || !inspect.IsBuiltin(&call.Call, "copy") || !hasNoElements(call.Call.Args[0]) || hasNoElements(call.Call.Args[1]) || addsElements(call) {
-					continue
-				}
-				c.Emit(fn, report.RuleCopyToEmpty, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
-					"copy gets a target without elements",
-					"the target of copy has the length 0, so this call copies nothing; make the target with the length of the source, or use slices.Clone",
-					[]report.Evidence{{Pos: call.Pos(), Label: "the call copies nothing here", Kind: report.StepConflict}})
-			}
-		}
-	}
+		c.Emit(fn, report.RuleCopyToEmpty, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+			"copy gets a target without elements",
+			"the target of copy has the length 0, so this call copies nothing; make the target with the length of the source, or use slices.Clone",
+			[]report.Evidence{{Pos: call.Pos(), Label: "the call copies nothing here", Kind: report.StepConflict}})
+	})
 }
 
 // addsElements reports whether a loop after the call of copy appends for each element of the source to the

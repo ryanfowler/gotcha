@@ -53,28 +53,21 @@ type bufferedWriter struct {
 // CheckFlushes reports a function that reads a buffer before the writer that fills it gave
 // it all the data.
 func CheckFlushes(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		w, ok := bufferedWriterOf(instr)
+		if !ok || !w.follow() {
+			return
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				w, ok := bufferedWriterOf(instr)
-				if !ok || !w.follow() {
-					continue
-				}
-				if w.buffer == nil {
-					if !w.isEnded() && w.writesLast() {
-						reportNeverEnded(c, fn, w)
-					}
-				} else if !w.boundary || w.deferred != nil {
-					if read := w.earlyRead(); read != nil {
-						reportEarlyRead(c, fn, w, read)
-					}
-				}
+		if w.buffer == nil {
+			if !w.isEnded() && w.writesLast() {
+				reportNeverEnded(c, fn, w)
+			}
+		} else if !w.boundary || w.deferred != nil {
+			if read := w.earlyRead(); read != nil {
+				reportEarlyRead(c, fn, w, read)
 			}
 		}
-	}
+	})
 }
 
 // bufferedWriterOf returns the writer that instr makes.

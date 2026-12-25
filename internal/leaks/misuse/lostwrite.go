@@ -20,18 +20,11 @@ import (
 
 // CheckLostWrites reports the writes to a field of a copy that no code reads after the write.
 func CheckLostWrites(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		if variable, ok := instr.(*ssa.Alloc); ok {
+			checkCopy(c, fn, variable)
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				if variable, ok := instr.(*ssa.Alloc); ok {
-					checkCopy(c, fn, variable)
-				}
-			}
-		}
-	}
+	})
 }
 
 // checkCopy reports the first lost write to a field of variable, if variable is a copy.

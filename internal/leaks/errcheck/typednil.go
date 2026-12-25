@@ -446,26 +446,19 @@ func changesTogether(v *ssa.Phi, x ssa.Value) bool {
 
 // CheckTypedNils reports the errors that are not equal to nil because they contain a nil pointer.
 func CheckTypedNils(c *inspect.Checker) {
-	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) {
-			continue
+	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
+		boxed, ok := instr.(*ssa.MakeInterface)
+		if !ok || !inspect.IsError(boxed.Type()) || !isErrorPointer(boxed.X.Type()) || inspect.UnreachableBlock(instr.Block()) {
+			return
 		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				boxed, ok := instr.(*ssa.MakeInterface)
-				if !ok || !inspect.IsError(boxed.Type()) || !isErrorPointer(boxed.X.Type()) || inspect.UnreachableBlock(b) {
-					continue
-				}
-				use := comparedWithNil(fn, boxed, map[ssa.Value]bool{})
-				if use == nil || followsFailure(boxed) {
-					continue
-				}
-				if from := c.Pass.ResultOf[NilErrorAnalyzer].(nilErrors).source(boxed.X, boxed, map[ssa.Value]bool{}); from != nil {
-					reportTypedNil(c, fn, boxed, from, use)
-				}
-			}
+		use := comparedWithNil(fn, boxed, map[ssa.Value]bool{})
+		if use == nil || followsFailure(boxed) {
+			return
 		}
-	}
+		if from := c.Pass.ResultOf[NilErrorAnalyzer].(nilErrors).source(boxed.X, boxed, map[ssa.Value]bool{}); from != nil {
+			reportTypedNil(c, fn, boxed, from, use)
+		}
+	})
 }
 
 // followsFailure reports whether at runs only if a different error is not nil. The caller must then see a failure:
