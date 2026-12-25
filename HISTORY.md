@@ -680,8 +680,14 @@ or the main function returns first. It has 23 reviewed findings from more than 1
 first runs on unseen projects, and 2 in the local corpus (prometheus and tailscale). 1 of
 the 23 was in correct code (4%), and that pattern got a correction.
 
-Eighty-five more rules now also run by default:
+Eighty-six more rules now also run by default:
 
+- `served-env-file`: a server gives all files of its working folder to its clients, and the program reads its secrets
+  from the file `.env` there. Two code searches and scans gave findings in 174 projects, and in each of them a client
+  can get the file. 147 of these projects are solutions of one course, so only 27 are independent. The first versions
+  also had wrong findings. The standard library sees no wildcard in `/app/*` (13 projects of the course), chi serves
+  only one path for the route `/` (go-ccvalidator), and some servers get requests only from the same computer. All
+  three patterns got a correction.
 - `unchecked-token`: a middleware, or a function such as `ValidateToken`, ignores the error of `jwt.Parse`. The parser
   gives the claims also if the signature is wrong, so the function accepts a forged token. Three code searches and
   scans gave 20 findings in 20 projects, and each of them accepts a forged token. Two of the projects have the same

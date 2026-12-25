@@ -2108,7 +2108,6 @@ var Rules = []RuleInfo{
 		ID:          RuleServedEnvFile,
 		Module:      ModuleSecurity,
 		Severity:    SeverityError,
-		Selection:   OnRequest,
 		Summary:     "a server that serves the file with its secrets",
 		Finds:       "A server that serves its working folder, as in `http.FileServer(http.Dir(\".\"))`, in a program that reads secrets from the file `.env` there with `godotenv.Load()`. A client gets the secrets with `GET /.env`. The rule examines each package alone. It is silent if the route is only for one file or for a folder below. Serve a folder that has only public files",
 		Cause:       "A file server gives each file of its folder to each client, also a file whose name starts with a dot. If the folder is the working folder of the program, the client can get the file .env with the passwords and the keys of the server.",
