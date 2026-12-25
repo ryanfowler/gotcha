@@ -80,6 +80,7 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleKeptCondition          = "kept-condition"
 	RuleRequestTokenInLog      = "request-token-in-log"
 	RuleReadableCookie         = "readable-login-cookie"
 	RuleConstantPassword       = "constant-login-password"
@@ -2258,6 +2259,18 @@ var Rules = []RuleInfo{
 		Consequence: ConsequenceVulnerability,
 		Trigger:     "A person sends a request, and a different person reads the log before the end of the token.",
 		Assumes:     "The output of the server goes to a file or to a system that collects logs.",
+	},
+	{
+		ID:          RuleKeptCondition,
+		Module:      ModuleLeaks,
+		Severity:    SeverityError,
+		Summary:     "A query of gorm that also has the condition of a different query",
+		Finds:       "Two queries of gorm v2 that add conditions to one shared query, as in `q := db.Model(&Order{}); q.Where(\"status = ?\", \"open\").Count(&open); q.Where(\"status = ?\", \"paid\").Count(&paid)`. The second query has the two conditions, so its result is always 0. The rule also knows a query in a loop. It is silent if the two conditions are equal. Start each query with `q.Session(&gorm.Session{})`",
+		Cause:       "A method such as `Where` gives a new query only if its receiver is the plain database. If the receiver is already a query, for example the result of `db.Model(&Order{})`, gorm v2 changes this query and gives it back. Each later use of the query then also has the condition.",
+		Fix:         "Start each query with a copy: `q.Session(&gorm.Session{}).Where(...)`. You can also give the variable a query that is safe to use again: `q := db.Model(&Order{}).Session(&gorm.Session{})`.",
+		Consequence: ConsequenceWrong,
+		Trigger:     "The function runs the second query.",
+		Assumes:     "The two conditions are for different queries.",
 	},
 	{
 		ID:          RuleOutsideTransaction,

@@ -240,6 +240,7 @@ var checks = []struct {
 	{report.RuleConstantPassword, security.CheckConstantPasswords},
 	{report.RuleReadableCookie, security.CheckReadableCookies},
 	{report.RuleRequestTokenInLog, security.CheckRequestTokenLogs},
+	{report.RuleKeptCondition, misuse.CheckKeptConditions},
 	{report.RuleOutsideTransaction, resource.CheckTransactions},
 	{report.RuleDeferInLoop, resource.CheckDeferInLoops},
 }
