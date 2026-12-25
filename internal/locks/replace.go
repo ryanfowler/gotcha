@@ -7,6 +7,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -159,5 +160,5 @@ func (p *protection) reportReplaced(r, w *dataAccess, start ssa.Instruction) {
 			{Pos: r.pos, Label: "read here", Kind: report.StepConflict},
 		})
 	f.Title = fmt.Sprintf("%s is replaced while a goroutine reads it", r.data)
-	p.findings = append(p.findings, f)
+	p.findings = append(p.findings, claim.Of(f, nil))
 }

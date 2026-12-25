@@ -23,6 +23,9 @@ type Report struct {
 	// Packages is the number of packages that the run analyzed. Only
 	// the run that made the report knows it.
 	Packages int `json:"-"`
+	// Unsupported is the number of findings that the run left out because they have
+	// ConfidenceUnsupported. Only the run that made the report knows it.
+	Unsupported int `json:"-"`
 }
 
 // Summary counts the findings of a report.

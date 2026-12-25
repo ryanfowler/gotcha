@@ -1,0 +1,59 @@
+package reach
+
+import (
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/claim"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// TestSettle checks what happens to a finding with and without the evidence that it needs.
+func TestSettle(t *testing.T) {
+	// Two handlers of one server. Only read and write run in requests.
+	p := Join([]*Summary{{
+		Package: "p",
+		Entries: []entry{
+			{Func: "p.read", Frame: []root{{Type: "p.S"}}, In: "p.main"},
+			{Func: "p.write", Frame: []root{{Type: "p.S"}}, In: "p.main"},
+		},
+	}})
+	access := func(fn string) claim.Access { return claim.Access{Place: claim.Place{Func: fn}} }
+	finding := func(symbol string, line int, c *claim.Claim) claim.Finding {
+		return claim.Of(report.Finding{Rule: report.RuleProtectedData, Package: "p", Symbol: symbol, Line: line,
+			Impact: report.Impact{Confidence: report.ConfidenceLikely}}, c)
+	}
+	proven := func(needs claim.Evidence) *claim.Claim {
+		return &claim.Claim{Use: access("p.read"), Changes: []claim.Access{access("p.write")}, Needs: needs}
+	}
+	open := func(needs claim.Evidence) *claim.Claim {
+		return &claim.Claim{Use: access("p.other"), Changes: []claim.Access{access("p.write")}, Needs: needs}
+	}
+	repeats := finding("a", 1, nil)
+	repeats.Repeats = "p.other"
+	for _, tc := range []struct {
+		name     string
+		findings []claim.Finding
+		want     []string // the confidence of each result
+	}{
+		{"no claim", []claim.Finding{finding("a", 1, nil)}, []string{report.ConfidenceLikely}},
+		{"no need", []claim.Finding{finding("a", 1, open(claim.None))}, []string{report.ConfidenceLikely}},
+		{"proof", []claim.Finding{finding("a", 1, proven(claim.Proof))}, []string{report.ConfidenceProven}},
+		{"no proof", []claim.Finding{finding("a", 1, open(claim.Proof))}, []string{report.ConfidenceUnsupported}},
+		{"nothing to support", []claim.Finding{finding("a", 1, claim.NeedSupport(nil))}, []string{report.ConfidenceUnsupported}},
+		{"no repeated runs", []claim.Finding{repeats}, []string{report.ConfidenceUnsupported}},
+		{"a better finding at the place", []claim.Finding{finding("a", 1, open(claim.Support)), finding("b", 1, nil)}, []string{report.ConfidenceLikely}},
+		{"a better finding in the function", []claim.Finding{finding("a", 1, open(claim.Support)), finding("a", 2, proven(claim.Support))}, []string{report.ConfidenceProven}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := p.Settle(tc.findings)
+			if len(got) != len(tc.want) {
+				t.Fatalf("%d findings, want %d", len(got), len(tc.want))
+			}
+			for i, f := range got {
+				if f.Confidence != tc.want[i] {
+					t.Errorf("confidence %q, want %q", f.Confidence, tc.want[i])
+				}
+			}
+		})
+	}
+}

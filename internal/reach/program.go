@@ -1,11 +1,11 @@
 package reach
 
 import (
-	"cmp"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -482,57 +482,74 @@ func join(a, b string) string {
 	return a + "." + b
 }
 
-// Settle decides the claims of the findings. It drops a finding that needs a
-// proof or support for its claim and has none, a finding about an object that
-// the program shows to be private, and a finding about repeated runs of a function
-// if the program does not show them. A finding with a proven claim no longer
-// depends on the assumption that its accesses are concurrent.
-func (p *Program) Settle(findings []report.Finding) []report.Finding {
+// Settle decides the claims of the findings. A finding for which the program does not
+// give the evidence that it needs gets report.ConfidenceUnsupported: it can be a defect,
+// but nothing shows this.
+//
+// Settle drops a finding about an object that the program shows to be private. It also
+// drops an unsupported finding if another finding is about the same place or the
+// same function. A finding with a proven claim no longer depends on the assumption that
+// its accesses are concurrent.
+func (p *Program) Settle(findings []claim.Finding) []report.Finding {
+	var out []report.Finding
 	type place struct {
 		file         string
 		line, column int
 	}
-	var out []report.Finding
 	places, symbols := make(map[place]bool), make(map[string]bool)
-	findings = slices.DeleteFunc(slices.Clone(findings), func(f report.Finding) bool {
-		return f.Claim != nil && f.Claim.Private != nil && p.private(f.Claim.Private.Func, f.Claim.Private.Object.Param) ||
-			f.Repeats != "" && !p.runsAgain(f.Repeats)
+	placeOf := func(f claim.Finding) place { return place{f.File, f.Line, f.Column} }
+	symbolOf := func(f claim.Finding) string { return f.Package + " " + f.Symbol }
+	findings = slices.DeleteFunc(slices.Clone(findings), func(f claim.Finding) bool {
+		return f.Claim != nil && f.Claim.Private != nil && p.private(f.Claim.Private.Func, f.Claim.Private.Object.Param)
 	})
 	for _, f := range findings {
-		if f.Claim == nil || f.Claim.Needs == report.NeedsNothing {
-			places[place{f.File, f.Line, f.Column}] = true
+		if f.Final() {
+			places[placeOf(f)] = true
 		}
 	}
+	var open []claim.Finding // without the evidence that they need
 	for _, f := range findings {
 		if _, ok := p.requests[f.Func]; ok && f.Exposure == report.ExposureLibrary {
 			f.Exposure = report.ExposureRequest
 		}
+		if f.Repeats != "" && !p.runsAgain(f.Repeats) {
+			open = append(open, f)
+			continue
+		}
 		if c := f.Claim; c != nil {
-			use, change, proven := p.concurrent(c)
-			ok := proven
-			if c.Needs == report.NeedsSupport && !proven {
-				use, change, ok = p.supported(c)
+			o := p.overlap(c)
+			if o.evidence < c.Needs {
+				open = append(open, f)
+				continue
 			}
-			if c.Needs != report.NeedsNothing {
+			if c.Needs != claim.None {
 				// One place, or one function, has one such finding.
-				at, symbol := place{f.File, f.Line, f.Column}, f.Package+" "+f.Symbol
-				if !ok || places[at] || symbols[symbol] {
+				if places[placeOf(f)] || symbols[symbolOf(f)] {
 					continue
 				}
-				places[at], symbols[symbol] = true, true
+				places[placeOf(f)], symbols[symbolOf(f)] = true, true
 			}
-			if ok {
-				f.Trigger = trigger(use, change)
-				if proven {
+			if o.evidence > claim.None {
+				f.Trigger = trigger(o.use, o.change)
+				if o.evidence == claim.Proof {
 					f.Prove(f.Trigger)
 				}
-				if use.goroutine && f.Exposure == report.ExposureLibrary {
+				if o.use.goroutine && f.Exposure == report.ExposureLibrary {
 					f.Exposure = report.ExposureBackground
 				}
 			}
 		}
-		f.Claim, f.Func, f.Repeats = nil, "", ""
-		out = append(out, f)
+		out = append(out, f.Finding)
+	}
+	for _, f := range open {
+		if !places[placeOf(f)] && !symbols[symbolOf(f)] {
+			places[placeOf(f)] = true
+			if f.Repeats != "" {
+				f.Assume("The program runs the function many times.")
+			}
+			f.Confidence = report.ConfidenceUnsupported
+			out = append(out, f.Finding)
+		}
 	}
 	return out
 }
@@ -545,8 +562,9 @@ type run struct {
 	through   []string // the functions between fn and the access
 }
 
-// path returns the run that leads to an object.
-func (p *Program) path(o origin) run {
+// path returns the run that arrives at an object.
+func (p *Program) path(a arrival) run {
+	o := a.from
 	r := run{fn: o.handler, goroutine: o.loop}
 	for o.caller != "" && o.caller != o.handler {
 		r.through = append(r.through, shortName(o.caller))
@@ -589,79 +607,4 @@ func shortName(id string) string {
 		return id
 	}
 	return id[:strings.IndexFunc(id, func(r rune) bool { return r != '(' && r != '*' })] + id[dir+1:]
-}
-
-// concurrent returns two runs that make the accesses of a claim to one object
-// at the same time, with no lock held by a caller of the use. It prefers two
-// requests. If the program does not show such runs, ok is false.
-func (p *Program) concurrent(c *report.Claim) (use, change run, ok bool) {
-	objects := p.objects(c.Use)
-	for _, o := range sortedObjects(objects) {
-		if o.locked || o.guarded || hasElement(o.path) {
-			continue
-		}
-		for _, w := range c.Changes {
-			writes := p.objects(w)
-			for _, x := range sortedObjects(writes) {
-				if x.root != o.root || x.path != o.path || !parallel(o.loop, x.loop) || o.single && x.single {
-					continue
-				}
-				use, change, ok = p.path(objects[o]), p.path(writes[x]), true
-				if !use.goroutine && !change.goroutine {
-					return use, change, true
-				}
-			}
-		}
-	}
-	return use, change, ok
-}
-
-// object is an object that requests share.
-type object struct {
-	root, path string
-	locked     bool
-	guarded    bool // see binding
-	loop       loop
-	again      bool // see binding
-	single     bool // see binding
-}
-
-// sortedObjects returns the objects of m in a fixed order. An object that comes
-// without a lock is before the same object with a lock.
-func sortedObjects(m map[object]origin) []object {
-	var out []object
-	for o := range m {
-		out = append(out, o)
-	}
-	order := func(flag bool) int {
-		if flag {
-			return 1
-		}
-		return 0
-	}
-	slices.SortFunc(out, func(a, b object) int {
-		return cmp.Or(cmp.Compare(a.root, b.root), cmp.Compare(a.path, b.path), cmp.Compare(a.loop.fn, b.loop.fn), cmp.Compare(a.loop.in, b.loop.in), cmp.Compare(order(a.locked), order(b.locked)), cmp.Compare(order(a.guarded), order(b.guarded)), cmp.Compare(order(a.again), order(b.again)), cmp.Compare(order(a.single), order(b.single)))
-	})
-	return out
-}
-
-// objects returns the shared objects that an access can use, each with a
-// handler that leads there.
-func (p *Program) objects(a report.Access) map[object]origin {
-	out := make(map[object]origin)
-	for b, from := range p.shared[a.Func] {
-		var o object
-		switch {
-		case a.Object.Global != "" && b.param == noParam:
-			o = object{"var " + a.Object.Global, a.Object.Path, b.locked, b.guarded, b.loop, b.again, b.single}
-		case a.Object.Global == "" && a.Object.Param == b.param:
-			o = object{b.root, join(b.path, a.Object.Path), b.locked, b.guarded, b.loop, b.again, b.single}
-		default:
-			continue
-		}
-		if prev, ok := out[o]; !ok || from.handler+from.caller < prev.handler+prev.caller {
-			out[o] = from
-		}
-	}
-	return out
 }

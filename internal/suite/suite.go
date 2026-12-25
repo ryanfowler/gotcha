@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/lockset"
@@ -193,21 +194,23 @@ func expand(names []string, every bool) ([]string, error) {
 // Findings returns the findings of the selected rules in the result of
 // one of the Analyzers. The configured analyzers already skip unselected
 // rules; this check also filters results from unconfigured analyzers.
-func (s *Suite) Findings(result any) []report.Finding {
-	var all []report.Finding
+func (s *Suite) Findings(result any) []claim.Finding {
+	var all []claim.Finding
 	switch res := result.(type) {
 	case *locks.Result:
 		all = res.Findings
 	case *checks.Result:
-		all = res.Findings
+		for _, f := range res.Findings {
+			all = append(all, claim.Of(f, nil))
+		}
 	case *races.Result:
 		all = res.Findings
 	case *leaks.Result:
 		all = res.Findings
 	}
-	var out []report.Finding
+	var out []claim.Finding
 	for _, f := range all {
-		if s.rules[f.Rule] || s.ifSupported[f.Rule] && f.Claim != nil && f.Claim.Needs != report.NeedsNothing {
+		if s.rules[f.Rule] || s.ifSupported[f.Rule] && !f.Final() {
 			out = append(out, f)
 		}
 	}
@@ -223,13 +226,16 @@ func (s *Suite) Matrices(result any) []report.LockMatrixReport {
 	return nil
 }
 
-// Finish returns the findings of the whole program. The findings of the
-// packages come from Findings. The summaries are the results of the analyzer
+// Finish returns the findings of the whole program. Those that the program does not
+// support have report.ConfidenceUnsupported; see reach.Program.Settle. The findings of
+// the packages come from Findings. The summaries are the results of the analyzer
 // reach.Analyzer, which is one of the Analyzers.
-func (s *Suite) Finish(findings []report.Finding, summaries []*reach.Summary) []report.Finding {
+func (s *Suite) Finish(findings []claim.Finding, summaries []*reach.Summary) []report.Finding {
 	p := reach.Join(summaries)
 	if s.findsRequestRaces() {
-		findings = append(findings, p.Races(s.rules)...)
+		for _, f := range p.Races(s.rules) {
+			findings = append(findings, claim.Of(f, nil))
+		}
 	}
 	return p.Settle(findings)
 }

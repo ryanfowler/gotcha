@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/driver"
 	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/reach"
@@ -54,7 +55,7 @@ func TestParity(t *testing.T) {
 			}
 			// The dependency dep is not in the patterns, so the driver runs only
 			// the analyzers for its facts.
-			rep, broken, err := driver.Run(s, []string{"./app"}, driver.Options{Jobs: 4})
+			rep, broken, err := driver.Run(s, []string{"./app"}, driver.Options{Jobs: 4, Unsupported: true})
 			if err != nil || broken != nil {
 				t.Fatalf("err = %v, broken = %v", err, broken)
 			}
@@ -73,7 +74,7 @@ func TestParity(t *testing.T) {
 
 // reference makes a report with the driver of package analyzertest.
 func reference(t *testing.T, s *suite.Suite, dir, pattern string) *report.Report {
-	var findings []report.Finding
+	var findings []claim.Finding
 	var matrices []report.LockMatrixReport
 	var summaries []*reach.Summary
 	for _, a := range s.Analyzers {
@@ -90,8 +91,11 @@ func reference(t *testing.T, s *suite.Suite, dir, pattern string) *report.Report
 		}
 		ignores := &report.IgnoreSet{}
 		ignores.AddFiles(res.Pass.Fset, res.Pass.Files)
-		kept, _ := ignores.Filter(s.Findings(res.Result))
-		findings = append(findings, kept...)
+		for _, f := range s.Findings(res.Result) {
+			if !ignores.Matches(f.File, f.Line, f.Rule) {
+				findings = append(findings, f)
+			}
+		}
 		matrices = append(matrices, s.Matrices(res.Result)...)
 		if r, ok := res.Result.(*reach.Summary); ok {
 			r.Ignore(ignores.Matches)

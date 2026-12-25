@@ -31,6 +31,7 @@ type options struct {
 	cacheExplicit bool
 	cacheDir      string
 	jobs          int
+	unsupported   bool   // report also the findings with report.ConfidenceUnsupported
 	color         string // value of the -color flag
 }
 
@@ -109,7 +110,7 @@ func (o *options) analyze(s *suite.Suite, patterns []string, con *console) (rep 
 	}
 	status := startStatus(con)
 	defer status.stop()
-	return driver.Run(s, patterns, driver.Options{Jobs: o.jobs, CacheDir: o.cachePath(), Progress: status})
+	return driver.Run(s, patterns, driver.Options{Jobs: o.jobs, CacheDir: o.cachePath(), Progress: status, Unsupported: o.unsupported})
 }
 
 // cachePath returns the directory of the cache, or "" if the cache is off. The

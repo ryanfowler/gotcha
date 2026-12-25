@@ -62,6 +62,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/lockset"
@@ -89,7 +90,7 @@ func (c Config) enabled(rule string) bool {
 
 // Result is the output of the races module for one package.
 type Result struct {
-	Findings []report.Finding
+	Findings []claim.Finding
 }
 
 // Analyzer is the races module with the default configuration.
@@ -251,7 +252,7 @@ type checker struct {
 
 	reported map[token.Pos]bool
 	pairs    map[[2]token.Pos]bool // the races that have a finding
-	findings []report.Finding
+	findings []claim.Finding
 
 	// Cached base locator for ctx == nil, avoiding per-call method-value
 	// closure allocations for c.stable and c.stableMap.
@@ -344,25 +345,31 @@ func (c *checker) skip(pos token.Pos) bool {
 }
 
 // emit reports one finding. A position is reported once.
-func (c *checker) emit(fn *ssa.Function, rule string, pos token.Pos, what, title, msg string, evidence []report.Evidence) *report.Finding {
+func (c *checker) emit(fn *ssa.Function, rule string, pos token.Pos, what, title, msg string, evidence []report.Evidence) *claim.Finding {
 	return c.emitClaim(fn, rule, pos, what, title, msg, evidence, nil, nil)
 }
 
 // emitClaim reports one finding with optional suggested fixes, and with a claim
 // that the whole program can prove, or nil. The caller can add to the impact of
 // the result. The result is nil if there is no new finding.
-func (c *checker) emitClaim(fn *ssa.Function, rule string, pos token.Pos, what, title, msg string, evidence []report.Evidence, fixes []analysis.SuggestedFix, claim *report.Claim) *report.Finding {
-	if c.reported[pos] || c.skip(pos) || !c.cfg.enabled(rule) && !(c.cfg.IfSupported[rule] && claim.NeedSupport()) {
+func (c *checker) emitClaim(fn *ssa.Function, rule string, pos token.Pos, what, title, msg string, evidence []report.Evidence, fixes []analysis.SuggestedFix, about *claim.Claim) *claim.Finding {
+	if c.reported[pos] || c.skip(pos) {
 		return nil
 	}
-	if claim == nil || claim.Needs == report.NeedsNothing {
-		c.reported[pos] = true
+	if !c.cfg.enabled(rule) {
+		if !c.cfg.IfSupported[rule] {
+			return nil
+		}
+		about = claim.NeedSupport(about)
 	}
 	symbol := engine.Frame(fn).RelString(c.pass.Pkg) + ":" + what
 	f := report.EmitWithFixes(c.pass, rule, pos, symbol, msg, evidence, fixes)
 	f.Title = title
-	f.Claim = claim
-	c.findings = append(c.findings, f)
+	found := claim.Of(f, about)
+	if found.Final() {
+		c.reported[pos] = true
+	}
+	c.findings = append(c.findings, found)
 	if rule == report.RuleMixedAtomic || rule == report.RulePoolUseAfterPut {
 		c.traceAt(pos, "%s: %s reported", rule, what)
 	}

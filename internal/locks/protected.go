@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/lockset"
@@ -1453,8 +1454,8 @@ func (p *protection) report(found []violation) {
 	} else if n > 1 {
 		more = fmt.Sprintf("; %d other functions do the same", n)
 	}
-	claim := p.claimWith(v.dataAccess, v.witnesses)
-	if !p.settles(report.RuleProtectedData, claim) {
+	about, ok := p.settles(report.RuleProtectedData, p.claimWith(v.dataAccess, v.witnesses))
+	if !ok {
 		return
 	}
 	at := p.pass.Fset.Position(v.write.pos)
@@ -1463,34 +1464,33 @@ func (p *protection) report(found []violation) {
 		fmt.Sprintf("%s is %s %s; every known write holds %s (e.g. %s at %s:%d)%s", v.data, v.verb(), v.how, v.c,
 			engine.Frame(v.write.fi.Fn).Name(), filepath.Base(at.Filename), at.Line, more), evidence)
 	f.Title = fmt.Sprintf("%s is %s without %s", v.data, v.verb(), v.c)
-	f.Claim = claim
-	p.findings = append(p.findings, f)
+	p.findings = append(p.findings, claim.Of(f, about))
 	p.traceAt(v.pos, "protected-data: %s reported (%s)", v.data, v.how)
 }
 
 // claim states that access a runs while other code writes the same data. It
 // returns nil if the code does not name the object of a.
-func (p *protection) claim(a *dataAccess) *report.Claim {
+func (p *protection) claim(a *dataAccess) *claim.Claim {
 	return p.claimWith(a, p.data[a.data])
 }
 
-func (p *protection) claimWith(a *dataAccess, writes []*dataAccess) *report.Claim {
+func (p *protection) claimWith(a *dataAccess, writes []*dataAccess) *claim.Claim {
 	use, ok := engine.ResolveLockKey(a.object(), a.fi.Fn)
 	if !ok {
 		return nil
 	}
-	c := &report.Claim{Use: reach.Access(a.fi.Fn, use), Ordered: p.ordersData(a)}
+	c := &claim.Claim{Use: claim.Access{Place: claim.PlaceAt(a.fi.Fn, use), Write: a.write, Ordered: p.ordersData(a)}}
 	for _, w := range writes {
 		if !w.write || w.private || setOnce(w) {
 			continue
 		}
 		if object, ok := engine.ResolveLockKey(w.object(), w.fi.Fn); ok {
-			c.Changes = append(c.Changes, reach.Access(w.fi.Fn, object))
+			c.Changes = append(c.Changes, claim.Access{Place: claim.PlaceAt(w.fi.Fn, object), Write: true})
 		}
 	}
 	for _, w := range p.data[a.data] {
 		if w.write && !w.private {
-			c.Writers = append(c.Writers, reach.FuncID(w.fi.Fn))
+			c.Writers = append(c.Writers, claim.FuncID(w.fi.Fn))
 		}
 	}
 	if len(c.Changes) == 0 {

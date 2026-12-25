@@ -21,6 +21,9 @@ const (
 	// ConfidenceLikely: the defect also depends on the assumptions that
 	// the finding lists.
 	ConfidenceLikely = "likely"
+	// ConfidenceUnsupported: the finding needs evidence from the whole program, and
+	// the program does not give it. The code is often correct.
+	ConfidenceUnsupported = "unsupported"
 )
 
 // Consequences of a defect, the most severe first.

@@ -185,7 +185,7 @@ const (
 	// ByDefault: a default run, or a run of the module, reports all findings.
 	ByDefault Selection = iota
 	// IfSupported: such a run reports only the findings that the whole program
-	// supports; see Claim. The name of the rule selects the other ones also.
+	// supports; see package claim. The name of the rule selects the other ones also.
 	IfSupported
 	// OnRequest: the rule runs only if the configuration names it. It finds
 	// suspicious code and cannot tell if the code is correct.

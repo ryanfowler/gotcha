@@ -42,9 +42,11 @@ type PrettyOptions struct {
 	// The report does not contain these findings; the summary counts
 	// them.
 	// Unsure is the number of findings below the selected confidence.
-	Accepted int
-	Filtered int
-	Unsure   int
+	// Unsupported is the number of findings without evidence from the program.
+	Accepted    int
+	Filtered    int
+	Unsure      int
+	Unsupported int
 }
 
 // Layout of the pretty output.
@@ -109,7 +111,7 @@ func (p *pretty) finding(f Finding) {
 	p.heading(fmt.Sprintf("%s:%d:%d", RelPath(f.File, p.opts.Dir), f.Line, f.Column), at)
 	if f.Confidence != "" {
 		style := tty.Dim
-		if f.Confidence == ConfidenceLikely {
+		if f.Confidence != ConfidenceProven {
 			style = tty.Yellow
 		}
 		p.buf.WriteString("  " + p.paint.Paint(style, f.Confidence) + p.paint.Paint(tty.Dim, " · "+f.effect()) + "\n")
@@ -997,6 +999,9 @@ func (p *pretty) summary(r *Report) {
 	}
 	if n := p.opts.Unsure; n > 0 {
 		hidden = append(hidden, fmt.Sprintf("%s without proof", plural(n, "finding")))
+	}
+	if n := p.opts.Unsupported; n > 0 {
+		hidden = append(hidden, fmt.Sprintf("%s without support (-confidence=unsupported)", plural(n, "finding")))
 	}
 	if len(hidden) > 0 || r.Summary.Total > 0 {
 		p.buf.WriteByte('\n')

@@ -6,12 +6,14 @@ import (
 	"go/types"
 	"os"
 	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/packages"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/reach"
 	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/suite"
@@ -57,7 +59,7 @@ type pkgNode struct {
 // pkgResult is the result of the analysis of a root package. The cache stores it as
 // JSON.
 type pkgResult struct {
-	Findings []report.Finding          `json:"findings,omitempty"`
+	Findings []claim.Finding           `json:"findings,omitempty"`
 	Matrices []report.LockMatrixReport `json:"matrices,omitempty"`
 	Reach    *reach.Summary            `json:"reach,omitempty"`
 }
@@ -355,6 +357,6 @@ func (r *run) collect(results []any, ignores *report.IgnoreSet) pkgResult {
 			out.Reach = summary
 		}
 	}
-	out.Findings, _ = ignores.Filter(out.Findings)
+	out.Findings = slices.DeleteFunc(out.Findings, func(f claim.Finding) bool { return ignores.Matches(f.File, f.Line, f.Rule) })
 	return out
 }

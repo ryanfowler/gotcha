@@ -10,6 +10,7 @@ import (
 	"golang.org/x/tools/go/analysis/analysistest"
 
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
@@ -3301,7 +3302,7 @@ func (x *Iface) Get3() int { x.mu.Lock(); defer x.mu.Unlock(); return x.n + 2 }
 		for _, f := range r.Result.(*locks.Result).Findings {
 			line := strings.Split(readFile(t, f.File), "\n")[f.Line-1]
 			_, comment, _ := strings.Cut(line, "// ")
-			got[comment] = f.Claim != nil && f.Claim.Needs == report.NeedsProof
+			got[comment] = f.Claim != nil && f.Claim.Needs == claim.Proof
 		}
 	}
 	want := map[string]bool{

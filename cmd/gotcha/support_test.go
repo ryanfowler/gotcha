@@ -113,6 +113,14 @@ func TestSupport(t *testing.T) {
 			if got := len(outliers(t)) > 0; got != tc.want {
 				t.Errorf("finding: %t, want %t", got, tc.want)
 			}
+			if !tc.want {
+				if len(outliers(t, "-confidence=unsupported")) == 0 {
+					t.Error("no unsupported finding")
+				}
+				if _, out, _ := gotcha(t, "-format=pretty", "./..."); !strings.Contains(out, " without support") {
+					t.Errorf("the summary does not count the unsupported findings:\n%s", out)
+				}
+			}
 			// The rule reports all its findings if the user names it.
 			if len(outliers(t, "-enable="+report.RuleUnlockedOutlier+","+report.RuleProtectedData)) == 0 {
 				t.Error("no finding with the name of the rule")

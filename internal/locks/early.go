@@ -7,6 +7,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/lockset"
@@ -150,5 +151,5 @@ func (p *protection) reportEarly(w, r reached, c lockClass, acq *lockset.LockAcq
 			{Pos: r.a.pos, Label: r.a.verb() + " with the lock held", Kind: report.StepConflict},
 		})
 	f.Title = fmt.Sprintf("%s is written before %s is taken", w.a.data, c)
-	p.findings = append(p.findings, f)
+	p.findings = append(p.findings, claim.Of(f, nil))
 }

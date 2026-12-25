@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/lockset"
@@ -30,15 +31,10 @@ type datum struct {
 
 // use is one read or write of a datum.
 type use struct {
-	Func   string        `json:"f"`
-	Symbol string        `json:"s"` // the declared function, without the path of the package
-	Object report.Object `json:"o"`
-	Write  bool          `json:"w,omitempty"`
-	// Free is true if the function holds no lock. A caller can hold one.
-	Free bool `json:"r,omitempty"`
-	// Guarded is true for a Free use that other runs of the same function
-	// possibly cannot make at the same time; see guards.
-	Guarded bool `json:"b,omitempty"`
+	// Access tells who uses what. Locked is true if the function holds any lock. Guarded
+	// is for a use without a lock; see guards.
+	claim.Access
+	Symbol string `json:"s"` // the declared function, without the path of the package
 	// Map is true for a change of the elements of a map.
 	Map bool `json:"m,omitempty"`
 	// Append is true for a call of append that does not assign its result to the
@@ -76,8 +72,8 @@ func (u use) rule() string {
 func (s *Summary) Ignore(covered func(file string, line int, rule string) bool) {
 	for i := range s.Data {
 		for j := range s.Data[i].Uses {
-			if u := &s.Data[i].Uses[j]; u.Write && u.Free && covered(u.File, u.Line, u.rule()) {
-				u.Free = false
+			if u := &s.Data[i].Uses[j]; u.Write && !u.Locked && covered(u.File, u.Line, u.rule()) {
+				u.Locked = true // as if the code were correct
 			}
 		}
 	}
@@ -149,7 +145,7 @@ func (d *data) result() []datum {
 				u.Filled = u.unset[j]
 			}
 		}
-		if slices.ContainsFunc(d.byName[name].Uses, func(u use) bool { return u.Write && u.Free }) {
+		if slices.ContainsFunc(d.byName[name].Uses, func(u use) bool { return u.Write && !u.Locked }) {
 			d.byName[name].SetIn = d.setIn[name]
 			out = append(out, *d.byName[name])
 		}
@@ -162,7 +158,7 @@ func (d *data) add(name, consequence string, fn *ssa.Function, pos token.Pos, u 
 	if !pos.IsValid() || d.generated[at.Filename] {
 		return
 	}
-	u.Func, u.Symbol = funcID(fn), engine.Frame(fn).RelString(d.pkg.Pkg)
+	u.Func, u.Symbol = claim.FuncID(fn), engine.Frame(fn).RelString(d.pkg.Pkg)
 	u.File, u.Line, u.Column = at.Filename, at.Line, at.Column
 	if d.byName[name] == nil {
 		d.byName[name] = &datum{Name: name, Consequence: consequence}
@@ -197,15 +193,16 @@ func (d *data) extend(fi *lockset.FuncInfo, call *ssa.Call, locks guards) {
 	if !ok || slice == "" || !known || object.Path == "" && object.Global == "" || assignsBack(call, object, map[ssa.Value]bool{}) {
 		return
 	}
-	u := use{Object: object, Write: true, Append: true}
-	u.Free = free(point)
+	u := use{Append: true}
+	u.Object, u.Write = object, true
+	u.Locked = !free(point)
 	u.Guarded = locks.protect(call)
 	name := object.Global + "." + object.Path
 	if object.Global == "" {
 		name = engine.Frame(fi.Fn).Params[object.Param].Name() + "." + object.Path
 	}
 	name = strings.Trim(strings.ReplaceAll(name[strings.LastIndex(name, "/")+1:], "."+element, element), ".")
-	name += " in " + funcID(fi.Fn)
+	name += " in " + claim.FuncID(fi.Fn)
 	d.extended[name] = slice
 	d.add(name, report.ConsequenceCorruption, fi.Fn, call.Pos(), u)
 }
@@ -259,7 +256,7 @@ func variableParts(v ssa.Value) (owner any, last string) {
 }
 
 // assignsBack reports whether the code stores the slice v in object.
-func assignsBack(v ssa.Value, object report.Object, seen map[ssa.Value]bool) bool {
+func assignsBack(v ssa.Value, object claim.Object, seen map[ssa.Value]bool) bool {
 	if seen[v] {
 		return false
 	}
@@ -298,7 +295,7 @@ func (d *data) function(fi *lockset.FuncInfo) {
 	for _, t := range fi.Touches {
 		if t.Field.PkgPath == d.pkg.Pkg.Path() && givesValue(t) {
 			name := d.pkg.Pkg.Name() + "." + t.Field.String()
-			d.setIn[name] = append(d.setIn[name], funcID(fi.Fn))
+			d.setIn[name] = append(d.setIn[name], claim.FuncID(fi.Fn))
 		}
 		// Two workers can change different elements of one slice. A method
 		// call can be safe for concurrent use.
@@ -310,12 +307,14 @@ func (d *data) function(fi *lockset.FuncInfo) {
 		if !ok || isCopy(t.Addr.X) {
 			continue
 		}
-		u := use{Object: object, Write: t.Kind == facts.AccessWrite}
+		u := use{}
+		u.Object, u.Write = object, t.Kind == facts.AccessWrite
+		u.Locked = true // if the state of the locks is not known
 		if u.Write {
 			u.completes = d.completedBy(fi.Fn)[t.Addr.X]
 		}
 		if point, ok := fi.PointAt(t.At()); ok {
-			u.Free = free(point)
+			u.Locked = !free(point)
 		}
 		u.Guarded = locks.protect(t.At())
 		u.Map = u.Write && changesMap(t.At())
@@ -519,11 +518,11 @@ func (d *data) variable(fi *lockset.FuncInfo, instr ssa.Instruction, locks guard
 	if !ok {
 		return
 	}
-	u.Free = free(point)
+	u.Locked = !free(point)
 	u.Guarded = locks.protect(instr)
 	u.Lazy = u.Write && ifNotSet(instr)
 	u.Again = u.Write && repeats(instr)
-	u.Object = report.Object{Global: g.Pkg.Pkg.Path() + "." + g.Name()}
+	u.Object = claim.Object{Global: g.Pkg.Pkg.Path() + "." + g.Name()}
 	d.add(g.Pkg.Pkg.Name()+"."+g.Name(), report.RaceConsequence(t), fi.Fn, pos, u)
 }
 
@@ -589,21 +588,20 @@ func (p *Program) Races(rules map[string]bool) []report.Finding {
 // make at the same time. Such a write competes with itself.
 func (p *Program) race(d packageDatum, rule string) (report.Finding, bool) {
 	for _, w := range d.Uses {
-		if !w.Write || !w.Free || w.Guarded || w.rule() != rule || w.Lazy && (p.early[w.Func] || p.setUp(d)) && !p.resets(d) {
+		if !w.Write || !w.free() || w.rule() != rule || w.Lazy && (p.early[w.Func] || p.setUp(d)) && !p.resets(d) {
 			continue
 		}
-		objects := p.objects(w.access())
-		for _, o := range sortedObjects(objects) {
-			if o.locked || o.guarded || o.single || o.loop != (loop{}) {
+		for m := range p.meetings(w.Place, w.Place) {
+			if !m.a.free() || !m.a.inRequest() || !m.b.inRequest() {
 				continue
 			}
-			request := p.path(objects[o])
+			request := p.path(m.a)
 			f := d.finding(w, trigger(request, request),
 				fmt.Sprintf("requests share it: each request for the handler %s can do this at the same time", shortName(request.fn)))
-			if hasElement(o.path) {
+			if hasElement(m.a.path) {
 				f.Assume("The two requests use the same element of a map or a slice.")
 			}
-			if other, ok := p.otherUse(d, w, o); ok {
+			if other, ok := p.otherUse(d, w, m.a); ok {
 				f.Evidence = append(f.Evidence, other)
 			}
 			return f, true
@@ -618,29 +616,24 @@ func (p *Program) race(d packageDatum, rule string) (report.Finding, bool) {
 // that a request starts runs while other requests run, and one write is sufficient.
 func (p *Program) raceWithGoroutine(d packageDatum) (report.Finding, bool) {
 	for _, w := range d.Uses {
-		if !w.Write || !w.Free || w.Lazy || w.Append {
+		if !w.Write || w.Locked || w.Lazy || w.Append {
 			continue
 		}
-		writes := p.objects(w.access())
-		for _, o := range sortedObjects(writes) {
-			if o.locked || !o.single && (o.loop == (loop{}) || !w.Again && !o.again) || hasElement(o.path) {
+		for _, u := range d.Uses {
+			if !u.free() || u.Symbol == w.Symbol {
 				continue
 			}
-			for _, u := range d.Uses {
-				if !u.Free || u.Guarded || u.Symbol == w.Symbol {
+			for m := range p.meetings(u.Place, w.Place) {
+				again := !m.b.inRequest() && (m.b.single || w.Again || m.b.again)
+				if !m.a.free() || !m.a.inRequest() || m.b.locked || !again || hasElement(m.a.path) {
 					continue
 				}
-				request := object{root: o.root, path: o.path}
-				from, ok := p.objects(u.access())[request]
-				if !ok {
-					continue
-				}
-				use, change := p.path(from), p.path(writes[o])
-				change.started = o.single
+				use, change := p.path(m.a), p.path(m.b)
+				change.started = m.b.single
 				f := d.finding(w, trigger(use, change),
 					fmt.Sprintf("requests use it at the same time: %s runs in %s, and the handler %s leads to %s", w.Symbol, change, shortName(use.fn), u.Symbol))
 				f.Evidence[0].Label = "the goroutine changes it here, again and again"
-				if o.single {
+				if m.b.single {
 					f.Evidence[0].Label = "the goroutine changes it here"
 				}
 				f.Evidence = append(f.Evidence, report.EvidenceStep{File: u.File, Line: u.Line, Column: u.Column,
@@ -680,13 +673,13 @@ func (p *Program) resets(d packageDatum) bool {
 }
 
 // otherUse returns a use of the object o in another function than that of w.
-func (p *Program) otherUse(d packageDatum, w use, o object) (report.EvidenceStep, bool) {
+func (p *Program) otherUse(d packageDatum, w use, o arrival) (report.EvidenceStep, bool) {
 	for _, u := range d.Uses {
 		if u.Symbol == w.Symbol {
 			continue
 		}
-		for x := range p.objects(u.access()) {
-			if x.root == o.root && x.path == o.path {
+		for _, x := range p.arrivals(u.Place) {
+			if x.sameObject(o) {
 				verb := "reads"
 				if u.Write {
 					verb = "writes"
@@ -699,7 +692,8 @@ func (p *Program) otherUse(d packageDatum, w use, o object) (report.EvidenceStep
 	return report.EvidenceStep{}, false
 }
 
-func (u use) access() report.Access { return report.Access{Func: u.Func, Object: u.Object} }
+// free reports whether nothing in the function of the use can protect it.
+func (u use) free() bool { return !u.Locked && !u.Guarded }
 
 // finding returns the finding for the write w. The text why tells which other
 // code runs at the same time.

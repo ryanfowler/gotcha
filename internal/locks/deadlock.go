@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/lockset"
@@ -1507,7 +1508,7 @@ func mismatchedUnlockMsg(name string, heldMode, relMode facts.LockMode) string {
 
 // noteReadLocks corrects the impact of a self-deadlock finding for two read
 // locks. They block only if a writer waits between them.
-func noteReadLocks(f *report.Finding, held, acquired facts.LockMode) {
+func noteReadLocks(f *claim.Finding, held, acquired facts.LockMode) {
 	if f != nil && held == facts.LockShared && acquired == facts.LockShared {
 		f.Trigger = "Another goroutine calls Lock after the first read lock and before the second."
 		f.Assume("Another goroutine can call Lock between the two read locks.")
@@ -1569,7 +1570,7 @@ func (r *runner) atPos(pos token.Pos) string {
 	return fmt.Sprintf("%s:%d", filepath.Base(p.Filename), p.Line)
 }
 
-func (ds *deadlockState) emit(fn *ssa.Function, rule string, pos token.Pos, what, title, msg string, evidence []report.Evidence) *report.Finding {
+func (ds *deadlockState) emit(fn *ssa.Function, rule string, pos token.Pos, what, title, msg string, evidence []report.Evidence) *claim.Finding {
 	if ds.reported[pos] {
 		return nil
 	}
@@ -1577,7 +1578,7 @@ func (ds *deadlockState) emit(fn *ssa.Function, rule string, pos token.Pos, what
 	symbol := engine.Frame(fn).RelString(ds.r.pass.Pkg) + ":" + what
 	f := report.Emit(ds.r.pass, rule, pos, symbol, msg, evidence)
 	f.Title = title
-	ds.r.findings = append(ds.r.findings, f)
+	ds.r.findings = append(ds.r.findings, claim.Of(f, nil))
 	return &ds.r.findings[len(ds.r.findings)-1]
 }
 

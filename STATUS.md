@@ -55,10 +55,13 @@ the access, and the other one changes the data. A run is a request or a goroutin
 is no support if the code can put the runs in an order, or if a caller can hold a lock.
 `internal/reach/support.go` gives the complete list.
 
+`-confidence=unsupported` also reports the findings that have no support. The JSON output and
+the SARIF output give them the confidence `unsupported`.
+
 In the 15 local corpus projects, support keeps 7 findings, and all 7 are real defects.
 The complete rules give 101 findings there, and 28 are real. Thus support removes all the
-known reports of correct code, but it also hides 21 real defects. Name the rules to see
-them.
+known reports of correct code, but it also hides 21 real defects. Name the rules, or use
+`-confidence=unsupported`, to see them.
 
 The rules also ran on about 200 projects that are not in a ledger. Each finding was read
 in the source:

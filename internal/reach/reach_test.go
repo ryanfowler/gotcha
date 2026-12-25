@@ -8,6 +8,7 @@ import (
 	"golang.org/x/tools/go/analysis/analysistest"
 
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
+	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -144,7 +145,7 @@ func TestFindSharedIgnoresArgsOnSameFrame(t *testing.T) {
 				Caller: "p.handle",
 				Callee: "p.handle$1",
 				Same:   true,
-				Args:   []*report.Object{{Param: 1}},
+				Args:   []*claim.Object{{Param: 1}},
 				Fwd:    []int{0},
 			},
 		},
@@ -224,15 +225,15 @@ func TestRacesThreeDataSwapOrder(t *testing.T) {
 		Data: []datum{
 			{
 				Name: "p.S.alpha", Consequence: report.ConsequenceCorruption,
-				Uses: []use{{Func: "(*p.S).ServeHTTP", Symbol: "(*S).ServeHTTP", Object: report.Object{Param: 0}, Write: true, Free: true, File: "p.go", Line: 30}},
+				Uses: []use{{Access: claim.Access{Place: claim.Place{Func: "(*p.S).ServeHTTP"}, Write: true}, Symbol: "(*S).ServeHTTP", File: "p.go", Line: 30}},
 			},
 			{
 				Name: "p.S.beta", Consequence: report.ConsequenceCorruption,
-				Uses: []use{{Func: "(*p.S).ServeHTTP", Symbol: "(*S).ServeHTTP", Object: report.Object{Param: 0}, Write: true, Free: true, File: "p.go", Line: 20}},
+				Uses: []use{{Access: claim.Access{Place: claim.Place{Func: "(*p.S).ServeHTTP"}, Write: true}, Symbol: "(*S).ServeHTTP", File: "p.go", Line: 20}},
 			},
 			{
 				Name: "p.S.gamma", Consequence: report.ConsequenceCorruption,
-				Uses: []use{{Func: "(*p.S).ServeHTTP", Symbol: "(*S).ServeHTTP", Object: report.Object{Param: 0}, Write: true, Free: true, File: "p.go", Line: 10}},
+				Uses: []use{{Access: claim.Access{Place: claim.Place{Func: "(*p.S).ServeHTTP"}, Write: true}, Symbol: "(*S).ServeHTTP", File: "p.go", Line: 10}},
 			},
 		},
 	}
@@ -309,11 +310,8 @@ func TestFindEarlyHandlerAndLoopEntry(t *testing.T) {
 						Name:        "p.S.x",
 						Consequence: report.ConsequenceCorruption,
 						Uses: []use{{
-							Func:   "p.both",
+							Access: claim.Access{Place: claim.Place{Func: "p.both"}, Write: true},
 							Symbol: "both",
-							Object: report.Object{Param: 0},
-							Write:  true,
-							Free:   true,
 							Lazy:   true,
 							File:   "p.go",
 							Line:   10,
