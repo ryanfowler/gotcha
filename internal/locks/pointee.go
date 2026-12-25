@@ -132,52 +132,40 @@ func (r *runner) isSafePointeeSyncField(f *fieldStats, fa *ssa.FieldAddr) bool {
 	if refs == nil {
 		return false
 	}
+	fk, ok := engine.ResolveFieldKey(fa)
+	own := ok && fk.PkgPath == r.pass.Pkg.Path()
 	// Reject if the pointee struct itself can be overwritten as a whole.
-	if fk, ok := engine.ResolveFieldKey(fa); ok && fk.PkgPath == r.pass.Pkg.Path() {
+	if own {
 		if r.structHasWholeStore(ptr.Elem()) {
 			return false
 		}
 	} else if !r.pointeeWritesPreserveChanAndWhole(f) {
 		return false
 	}
-	if _, isPtr := ft.Underlying().(*types.Pointer); !isPtr && engine.IsSyncPrimitive(ft) {
-		for _, ref := range *refs {
-			if st, isStore := ref.(*ssa.Store); isStore && st.Addr == fa {
-				return false
-			}
-		}
-		return true
-	}
-	// A same-package unexported basic-typed field (e.g. string, int, bool)
-	// with no post-init writes (including sync.Once) and no escaped field
-	// addresses is immutable after construction.
-	if fk, ok := engine.ResolveFieldKey(fa); ok && fk.PkgPath == r.pass.Pkg.Path() {
-		if !st.Field(fa.Field).Exported() {
-			if _, isBasic := ft.Underlying().(*types.Basic); isBasic && !r.fieldMayMutateAfterInit(fk) {
-				used := false
-				for _, ref := range *refs {
-					if _, isDbg := ref.(*ssa.DebugRef); isDbg {
-						continue
-					}
-					used = true
-					load, ok := ref.(*ssa.UnOp)
-					if !ok || load.Op != token.MUL || load.X != fa {
-						return false
-					}
-				}
-				return used
-			}
-		}
-	}
-	if _, isChan := ft.Underlying().(*types.Chan); !isChan {
+	var isChan bool
+	switch ft.Underlying().(type) {
+	case *types.Pointer:
 		return false
-	}
-	// If the pointee struct is declared in this package, verify the channel
-	// field itself is not reassigned after construction.
-	if fk, ok := engine.ResolveFieldKey(fa); ok && fk.PkgPath == r.pass.Pkg.Path() {
-		if r.fieldMayMutateAfterInit(fk) {
+	case *types.Basic:
+		// A same-package unexported basic-typed field (e.g. string, int, bool)
+		// with no post-init writes (including sync.Once) and no escaped field
+		// addresses is immutable after construction.
+		if !own || st.Field(fa.Field).Exported() || r.fieldMayMutateAfterInit(fk) {
 			return false
 		}
+	case *types.Chan:
+		if own && r.fieldMayMutateAfterInit(fk) {
+			return false
+		}
+		isChan = true
+	default:
+		if !engine.IsSyncPrimitive(ft) {
+			return false
+		}
+		return !slices.ContainsFunc(*refs, func(ref ssa.Instruction) bool {
+			st, ok := ref.(*ssa.Store)
+			return ok && st.Addr == fa
+		})
 	}
 	used := false
 	for _, ref := range *refs {
@@ -189,31 +177,37 @@ func (r *runner) isSafePointeeSyncField(f *fieldStats, fa *ssa.FieldAddr) bool {
 		if !ok || load.Op != token.MUL || load.X != fa {
 			return false
 		}
-		lrefs := load.Referrers()
-		if lrefs == nil {
+		if isChan && !onlySynchronizes(load) {
 			return false
 		}
-		lused := false
-		for _, lr := range *lrefs {
-			if _, isDbg := lr.(*ssa.DebugRef); isDbg {
-				continue
-			}
-			lused = true
-			switch u := lr.(type) {
-			case *ssa.Send, *ssa.Select:
-			case *ssa.UnOp:
-				if u.Op != token.ARROW {
-					return false
-				}
-			case *ssa.BinOp:
-				if !isNilComparison(u, load) {
-					return false
-				}
-			default:
+	}
+	return used
+}
+
+// onlySynchronizes reports whether every non-debug use of load is a channel
+// send, receive, select, or nil comparison.
+func onlySynchronizes(load *ssa.UnOp) bool {
+	lrefs := load.Referrers()
+	if lrefs == nil {
+		return false
+	}
+	used := false
+	for _, lr := range *lrefs {
+		if _, isDbg := lr.(*ssa.DebugRef); isDbg {
+			continue
+		}
+		used = true
+		switch u := lr.(type) {
+		case *ssa.Send, *ssa.Select:
+		case *ssa.UnOp:
+			if u.Op != token.ARROW {
 				return false
 			}
-		}
-		if !lused {
+		case *ssa.BinOp:
+			if !isNilComparison(u, load) {
+				return false
+			}
+		default:
 			return false
 		}
 	}

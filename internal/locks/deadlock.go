@@ -266,10 +266,7 @@ func (ds *deadlockState) hasReassignedArg(common *ssa.CallCommon, callee *ssa.Fu
 	return ds.hasReassignedLink(arg)
 }
 
-func unconditionalInstr(fn *ssa.Function, instr ssa.Instruction) bool {
-	if len(fn.Blocks) == 0 || engine.Excluded(instr.Block()) {
-		return false
-	}
+func dominatesReturns(fn *ssa.Function, instr ssa.Instruction) bool {
 	var rets []*ssa.Return
 	for _, b := range fn.Blocks {
 		if b == fn.Recover || (b != fn.Blocks[0] && len(b.Preds) == 0) || len(b.Instrs) == 0 {
@@ -288,6 +285,10 @@ func unconditionalInstr(fn *ssa.Function, instr ssa.Instruction) bool {
 		}
 	}
 	return true
+}
+
+func unconditionalInstr(fn *ssa.Function, instr ssa.Instruction) bool {
+	return len(fn.Blocks) > 0 && !engine.Excluded(instr.Block()) && dominatesReturns(fn, instr)
 }
 
 func isSyncMutexPtr(t types.Type) bool {

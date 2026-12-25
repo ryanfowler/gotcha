@@ -286,12 +286,11 @@ func (p *protection) holdsNone(u snapshotUse) bool {
 		(!u.point.Unknown || p.startsWithoutLock(u.fi.Fn, "", nil))
 }
 
-// snapshotUse returns the access that instr makes to an object from an
-// atomic variable.
-func (p *protection) snapshotUse(fi *lockset.FuncInfo, instr ssa.Instruction) (snapshotUse, bool) {
-	var base ssa.Value
-	var part string
-	write := false
+// partAccess decodes an instruction that reads or writes a struct field or map
+// element, returning the container value, part suffix ("." + field or "[*]"),
+// whether it writes, and the access position.
+func partAccess(instr ssa.Instruction) (base ssa.Value, part string, write bool, pos token.Pos) {
+	pos = instr.Pos()
 	field := func(addr ssa.Value) {
 		if fa, ok := addr.(*ssa.FieldAddr); ok {
 			if fv := fieldVarOf(fa); fv != nil && !engine.IsSyncPrimitive(fv.Type()) {
@@ -304,7 +303,6 @@ func (p *protection) snapshotUse(fi *lockset.FuncInfo, instr ssa.Instruction) (s
 			base, part = m, "[*]"
 		}
 	}
-	pos := instr.Pos()
 	switch x := instr.(type) {
 	case *ssa.Store:
 		write = true
@@ -324,11 +322,18 @@ func (p *protection) snapshotUse(fi *lockset.FuncInfo, instr ssa.Instruction) (s
 			pos = rng.Pos()
 		}
 	case *ssa.Call:
-		if b, ok := x.Call.Value.(*ssa.Builtin); ok && b.Name() == "delete" {
+		if b, ok := x.Call.Value.(*ssa.Builtin); ok && len(x.Call.Args) > 0 && b.Name() == "delete" {
 			write = true
 			element(x.Call.Args[0])
 		}
 	}
+	return base, part, write, pos
+}
+
+// snapshotUse returns the access that instr makes to an object from an
+// atomic variable.
+func (p *protection) snapshotUse(fi *lockset.FuncInfo, instr ssa.Instruction) (snapshotUse, bool) {
+	base, part, write, pos := partAccess(instr)
 	if base == nil {
 		return snapshotUse{}, false
 	}

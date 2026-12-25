@@ -442,20 +442,20 @@ type pubTarget struct {
 }
 
 func (p *protection) pubAccessOf(instr ssa.Instruction) (targets []pubTarget, write bool, pos token.Pos) {
-	pos = instr.Pos()
-	field := func(addr ssa.Value) {
-		if fa, ok := addr.(*ssa.FieldAddr); ok {
-			if fv := fieldVarOf(fa); fv != nil && !engine.IsSyncPrimitive(fv.Type()) {
-				targets = append(targets, pubTarget{base: fa.X, part: "." + fv.Name()})
+	base, part, write, pos := partAccess(instr)
+	if base == nil {
+		if call, ok := instr.(*ssa.Call); ok {
+			if b, ok := call.Call.Value.(*ssa.Builtin); ok && len(call.Call.Args) > 0 && b.Name() == "len" && engine.IsMap(call.Call.Args[0].Type()) {
+				base, part = call.Call.Args[0], "[*]"
 			}
 		}
 	}
-	element := func(m ssa.Value) {
-		if !engine.IsMap(m.Type()) {
-			return
-		}
-		targets = append(targets, pubTarget{base: m, part: "[*]"})
-		if ld, ok := m.(*ssa.UnOp); ok && ld.Op == token.MUL {
+	if base == nil {
+		return nil, false, pos
+	}
+	targets = append(targets, pubTarget{base: base, part: part})
+	if part == "[*]" {
+		if ld, ok := base.(*ssa.UnOp); ok && ld.Op == token.MUL {
 			if fa, ok := ld.X.(*ssa.FieldAddr); ok {
 				if fv := fieldVarOf(fa); fv != nil && !engine.IsSyncPrimitive(fv.Type()) {
 					targets = append(targets, pubTarget{
@@ -463,35 +463,6 @@ func (p *protection) pubAccessOf(instr ssa.Instruction) (targets []pubTarget, wr
 						loadInstr: ld, fieldVar: fv,
 					})
 				}
-			}
-		}
-	}
-	switch x := instr.(type) {
-	case *ssa.Store:
-		write = true
-		field(x.Addr)
-	case *ssa.UnOp:
-		if x.Op == token.MUL {
-			field(x.X)
-		}
-	case *ssa.MapUpdate:
-		write = true
-		element(x.Map)
-	case *ssa.Lookup:
-		element(x.X)
-	case *ssa.Next:
-		if rng, ok := x.Iter.(*ssa.Range); ok {
-			element(rng.X)
-			pos = rng.Pos()
-		}
-	case *ssa.Call:
-		if b, ok := x.Call.Value.(*ssa.Builtin); ok && len(x.Call.Args) > 0 {
-			switch b.Name() {
-			case "delete":
-				write = true
-				element(x.Call.Args[0])
-			case "len":
-				element(x.Call.Args[0])
 			}
 		}
 	}

@@ -84,7 +84,7 @@ func flagsFor(instr ssa.Instruction) []boolArg {
 			cond, holds = not.X, !holds
 		}
 		// A parameter that a function literal uses is in a variable.
-		if p, ok := peelLockArg(cond).(*ssa.Parameter); ok && p.Parent() == instr.Parent() {
+		if p, ok := engine.Origin(cond).(*ssa.Parameter); ok && p.Parent() == instr.Parent() {
 			out = append(out, boolArg{slices.Index(p.Parent().Params, p), holds})
 		}
 	})
@@ -619,7 +619,7 @@ func paramCallAllocs(sched *schedule, fn *ssa.Function, paramIdx int) (map[*ssa.
 		if common.IsInvoke() || paramIdx >= len(common.Args) {
 			return nil, false
 		}
-		arg := peelLockArg(common.Args[paramIdx])
+		arg := engine.Origin(common.Args[paramIdx])
 		alloc, ok := arg.(*ssa.Alloc)
 		if !ok {
 			return nil, false
@@ -627,28 +627,4 @@ func paramCallAllocs(sched *schedule, fn *ssa.Function, paramIdx int) (map[*ssa.
 		out[alloc] = true
 	}
 	return out, len(out) > 0
-}
-
-func peelLockArg(v ssa.Value) ssa.Value {
-	for range 6 {
-		switch x := v.(type) {
-		case *ssa.ChangeType:
-			v = x.X
-			continue
-		case *ssa.UnOp:
-			if x.Op == token.MUL {
-				if val, ok := engine.SoleValue(x.X); ok {
-					v = val
-					continue
-				}
-			}
-		case *ssa.FreeVar:
-			if val, ok := engine.CapturedValue(x); ok {
-				v = val
-				continue
-			}
-		}
-		break
-	}
-	return v
 }
