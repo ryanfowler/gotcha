@@ -36,6 +36,7 @@ func (c *checker) checkAtomicGlobals() {
 		if fi != nil && fi.Entry.Once {
 			continue
 		}
+		info := c.infos[fn]
 		var held map[ssa.Instruction]heldLocks
 		entryLock := fi != nil && (len(fi.Entry.Locks) > 0 || len(fi.Entry.Maybe) > 0 || fi.Entry.Unknown || fi.Opaque)
 		mayLockAt := func(instr ssa.Instruction) bool {
@@ -59,7 +60,11 @@ func (c *checker) checkAtomicGlobals() {
 						callee.Object() == nil || callee.Object().Pkg() == nil || callee.Object().Pkg().Path() != "sync/atomic" {
 						continue
 					}
-					g, ok := x.Call.Args[0].(*ssa.Global)
+					arg := x.Call.Args[0]
+					if ct, ok := arg.(*ssa.ChangeType); ok {
+						arg = ct.X
+					}
+					g, ok := arg.(*ssa.Global)
 					if !ok || g.Pkg != c.prog.SSA.Pkg {
 						continue
 					}
@@ -74,7 +79,7 @@ func (c *checker) checkAtomicGlobals() {
 					})
 				case *ssa.Store:
 					g, ok := x.Addr.(*ssa.Global)
-					if !ok || g.Pkg != c.prog.SSA.Pkg {
+					if !ok || g.Pkg != c.prog.SSA.Pkg || (info != nil && info.PrivateAt(g, instr)) {
 						continue
 					}
 					ptr, ok := g.Type().Underlying().(*types.Pointer)
@@ -91,7 +96,7 @@ func (c *checker) checkAtomicGlobals() {
 						continue
 					}
 					g, ok := x.X.(*ssa.Global)
-					if !ok || g.Pkg != c.prog.SSA.Pkg {
+					if !ok || g.Pkg != c.prog.SSA.Pkg || (info != nil && info.PrivateAt(g, instr)) {
 						continue
 					}
 					ptr, ok := g.Type().Underlying().(*types.Pointer)

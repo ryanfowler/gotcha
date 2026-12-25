@@ -61,6 +61,9 @@ func (c *checker) checkSharedAppend(call *ssa.Call, load *ssa.UnOp, global *ssa.
 	if storedTo(call, global) || setBefore(call, global) || c.canHoldLock(write) {
 		return
 	}
+	if info := c.infos[call.Parent()]; info != nil && info.PrivateAt(global, write) {
+		return
+	}
 	c.emit(call.Parent(), report.RulePackageAppend, call.Pos(), global.Name(),
 		fmt.Sprintf("append can write to the array of the package variable %s", global.Name()),
 		fmt.Sprintf("append can write to the array of the package variable %s, and two calls of the function then write to the same elements; the assignment at %s can give %s spare capacity",
