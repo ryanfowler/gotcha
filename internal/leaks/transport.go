@@ -134,9 +134,13 @@ func givesOpenConn(field *ssa.FieldAddr) bool {
 
 // usesOfObject returns the instructions that use the value v, also through a local variable that
 // has only this value.
-func usesOfObject(v ssa.Value) (uses []ssa.Instruction) {
-	if v.Referrers() == nil {
-		return nil // a constant, for example nil
+func usesOfObject(v ssa.Value) []ssa.Instruction {
+	return usesOfObjectSeen(v, nil)
+}
+
+func usesOfObjectSeen(v ssa.Value, seen map[ssa.Value]bool) (uses []ssa.Instruction) {
+	if v.Referrers() == nil || seen[v] {
+		return nil // a constant, for example nil, or already visited
 	}
 	for _, ref := range *v.Referrers() {
 		switch x := ref.(type) {
@@ -150,10 +154,14 @@ func usesOfObject(v ssa.Value) (uses []ssa.Instruction) {
 			if value, ok := engine.SoleValue(variable); !ok || value != v {
 				break
 			}
+			if seen == nil {
+				seen = make(map[ssa.Value]bool)
+			}
+			seen[v] = true
 			for _, load := range *variable.Referrers() {
 				switch load := load.(type) {
 				case *ssa.UnOp:
-					uses = append(uses, usesOfObject(load)...)
+					uses = append(uses, usesOfObjectSeen(load, seen)...)
 				case *ssa.DebugRef:
 				case *ssa.Store:
 				default:

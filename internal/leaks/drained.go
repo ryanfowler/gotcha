@@ -154,15 +154,30 @@ func isDiscard(v ssa.Value) bool {
 
 // streamOf returns the stream that the reader v reads.
 func streamOf(v ssa.Value) (stream, bool) {
+	return streamOfSeen(v, nil)
+}
+
+func streamOfSeen(v ssa.Value, seen map[ssa.Value]bool) (stream, bool) {
 	v = madeFrom(v)
+	if seen[v] || len(seen) >= engine.MaxSteps {
+		return stream{}, false
+	}
 	switch x := v.(type) {
 	case *ssa.Call:
 		switch callee := x.Call.StaticCallee(); {
 		case callee == nil:
 		case callee.String() == "io.NopCloser", callee.String() == "io/ioutil.NopCloser", callee.String() == "bufio.NewReader":
-			return streamOf(x.Call.Args[0])
+			if seen == nil {
+				seen = make(map[ssa.Value]bool)
+			}
+			seen[v] = true
+			return streamOfSeen(x.Call.Args[0], seen)
 		case callee.String() == "net/http.MaxBytesReader":
-			return streamOf(x.Call.Args[1])
+			if seen == nil {
+				seen = make(map[ssa.Value]bool)
+			}
+			seen[v] = true
+			return streamOfSeen(x.Call.Args[1], seen)
 		case inMemory(x) && onlyStreamReads(x):
 			return stream{of: x}, true
 		}

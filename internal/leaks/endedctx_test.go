@@ -376,6 +376,17 @@ func (s *server) maybeCanceled(st store, early bool) error {
 	defer cancel()
 	return st.Save(ctx, 1)
 }
+
+func cancelBeforeWithCancel(parent context.Context, st store) {
+	var ctx context.Context
+	var cancel context.CancelFunc
+	_ = func() { _ = cancel }
+	for range 3 {
+		cancel()
+		ctx, cancel = context.WithCancel(parent)
+		_ = st.Save(ctx, 1)
+	}
+}
 `})
 	if err != nil {
 		t.Fatal(err)

@@ -189,6 +189,15 @@ func GoodConfig(origins []string, all bool) {
 	}
 	gincors.New(config)
 }
+
+func wrapHeader(h http.Header) http.Header { return h }
+
+func GoodCapturedHeaderCycle() {
+	var h http.Header
+	_ = func() { _ = h }
+	h = wrapHeader(h)
+	h.Set("Access-Control-Allow-Origin", "*")
+}
 `,
 	})
 	if err != nil {

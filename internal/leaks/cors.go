@@ -139,8 +139,13 @@ func corsHeader(call *ssa.Call) corsSetting {
 // responseOf returns the object that gives headers, such as w for w.Header(), or c for c.Writer.Header(). It returns nil
 // for the headers of a request. A field of a type of the program, such as p.w for p.w.Header(), is a response of its own.
 func responseOf(headers ssa.Value) ssa.Value {
-	for {
+	seen := map[ssa.Value]bool{}
+	for range engine.MaxSteps {
 		headers = engine.Origin(headers)
+		if seen[headers] {
+			return nil
+		}
+		seen[headers] = true
 		if strings.Contains(typeName(headers.Type()), ".Request") {
 			return nil
 		}
@@ -167,6 +172,7 @@ func responseOf(headers ssa.Value) ssa.Value {
 			return headers
 		}
 	}
+	return nil
 }
 
 // corsField returns the setting of a store in a field of a configuration.

@@ -208,5 +208,29 @@ func fetch() string {
 	resp.Body.Close()
 	return resp.Status
 }
+
+func CapturedRequestCycle() (*http.Response, error) {
+	var a, b *http.Request
+	defer func() { _, _ = a, b }()
+	a = b
+	b = a
+	client := &http.Client{Transport: &http.Transport{}} // want "each call makes a new http.Transport"
+	return client.Do(a)
+}
+`)
+}
+
+func TestUsesOfObjectStoreCycleNoContent(t *testing.T) {
+	runRule(t, report.RuleNoContentBody, `package p
+
+import "net/http"
+
+func CapturedWriterCycle() {
+	var a, b http.ResponseWriter
+	defer func() { _, _ = a, b }()
+	a = b
+	b = a
+	a.WriteHeader(http.StatusNoContent)
+}
 `)
 }
