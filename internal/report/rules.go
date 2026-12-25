@@ -80,6 +80,7 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleLostUpdate             = "lost-update"
 	RuleLooseOr                = "loose-or"
 	RuleKeptCondition          = "kept-condition"
 	RuleRequestTokenInLog      = "request-token-in-log"
@@ -2284,6 +2285,18 @@ var Rules = []RuleInfo{
 		Consequence: ConsequenceWrong,
 		Trigger:     "A row that the other condition must exclude agrees with the alternative.",
 		Assumes:     "The other condition must limit all the alternatives.",
+	},
+	{
+		ID:          RuleLostUpdate,
+		Module:      ModuleLeaks,
+		Severity:    SeverityError,
+		Summary:     "A change of an amount in the database that a different request can overwrite",
+		Finds:       "A function that reads a row with gorm, changes a field such as `Balance` or `Stock` by an amount, and saves the row, as in `db.First(&user, id); user.Balance -= amount; db.Save(&user)`. Two requests at the same time read the same balance, and one change is lost. A person can then spend the same money two times. The rule is silent if the function uses a lock, or if the row has a field `Version`. Let the database calculate the new amount with `gorm.Expr(\"balance - ?\", amount)`",
+		Cause:       "The function reads the row, calculates the new amount in the program, and writes the amount. A different request can read the same old amount before the write. The second write then replaces the first one. A transaction does not prevent this with the usual isolation level.",
+		Fix:         "Let the database calculate: `db.Model(&user).Where(\"balance >= ?\", n).Update(\"balance\", gorm.Expr(\"balance - ?\", n))`, and examine `RowsAffected`. You can also read the row in a transaction with `Clauses(clause.Locking{Strength: \"UPDATE\"})`.",
+		Consequence: ConsequenceWrong,
+		Trigger:     "Two requests change the same row at the same time.",
+		Assumes:     "No other code keeps the two requests apart, such as a lock in the caller.",
 	},
 	{
 		ID:          RuleOutsideTransaction,

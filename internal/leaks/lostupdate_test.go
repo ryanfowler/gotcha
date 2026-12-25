@@ -1,0 +1,134 @@
+package leaks_test
+
+import (
+	"testing"
+
+	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
+	"github.com/ryanfowler/gotcha/internal/leaks"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// TestLostUpdate checks the changes of an amount without a lock of the row.
+func TestLostUpdate(t *testing.T) {
+	t.Parallel()
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"gorm.io/gorm/clause/clause.go": `package clause
+
+type Expression interface{ Build() }
+
+type Locking struct{ Strength string }
+
+func (Locking) Build() {}
+`,
+		"gorm.io/gorm/gorm.go": `package gorm
+
+import "gorm.io/gorm/clause"
+
+type DB struct{ Error error }
+
+func Expr(sql string, args ...any) any { return nil }
+
+func (db *DB) Model(value any) *DB                       { return db }
+func (db *DB) Clauses(conds ...clause.Expression) *DB    { return db }
+func (db *DB) Set(key string, value any) *DB             { return db }
+func (db *DB) First(dest any, conds ...any) *DB          { return db }
+func (db *DB) Save(value any) *DB                        { return db }
+func (db *DB) Update(column string, value any) *DB       { return db }
+func (db *DB) Transaction(f func(tx *DB) error) error    { return f(db) }
+`,
+		"p/p.go": `package p
+
+import (
+	"sync"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+type User struct {
+	ID, Age int
+	Balance float64
+}
+
+type Item struct{ Stock, Version int }
+
+func Pay(db *gorm.DB, id int, amount float64) error {
+	var user User
+	if err := db.First(&user, id).Error; err != nil {
+		return err
+	}
+	user.Balance -= amount
+	return db.Save(&user).Error // want "the function reads Balance at p.go:19"
+}
+
+func PayInTransaction(db *gorm.DB, id int, amount float64) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		user := &User{}
+		tx.First(user, id)
+		return tx.Model(user).Update("balance", user.Balance-amount).Error // want "the function reads Balance at p.go:29"
+	})
+}
+
+func GoodLock(db *gorm.DB, id int, amount float64) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		var user User
+		tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&user, id)
+		user.Balance -= amount
+		return tx.Save(&user).Error
+	})
+}
+
+func GoodOption(db *gorm.DB, id int, amount float64) error {
+	var user User
+	db.Set("gorm:query_option", "FOR UPDATE").First(&user, id)
+	user.Balance -= amount
+	return db.Save(&user).Error
+}
+
+var mu sync.Mutex
+
+func GoodMutex(db *gorm.DB, id int, amount float64) error {
+	mu.Lock()
+	defer mu.Unlock()
+	var user User
+	db.First(&user, id)
+	user.Balance -= amount
+	return db.Save(&user).Error
+}
+
+func GoodExpr(db *gorm.DB, id int, amount float64) error {
+	var user User
+	db.First(&user, id)
+	return db.Model(&user).Update("balance", gorm.Expr("balance - ?", amount)).Error
+}
+
+func GoodVersion(db *gorm.DB, id int) error {
+	var item Item
+	db.First(&item, id)
+	item.Stock--
+	return db.Save(&item).Error
+}
+
+func GoodOther(db *gorm.DB, id int) error {
+	var user User
+	db.First(&user, id)
+	user.Age++
+	user.Balance = 0
+	return db.Save(&user).Error
+}
+
+func GoodNew(db *gorm.DB, amount float64) error {
+	var user User
+	user.Balance += amount
+	return db.Save(&user).Error
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleLostUpdate: true}}), "p")
+}

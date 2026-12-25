@@ -242,6 +242,7 @@ var checks = []struct {
 	{report.RuleRequestTokenInLog, security.CheckRequestTokenLogs},
 	{report.RuleKeptCondition, misuse.CheckKeptConditions},
 	{report.RuleLooseOr, misuse.CheckLooseOrs},
+	{report.RuleLostUpdate, misuse.CheckLostUpdates},
 	{report.RuleOutsideTransaction, resource.CheckTransactions},
 	{report.RuleDeferInLoop, resource.CheckDeferInLoops},
 }
