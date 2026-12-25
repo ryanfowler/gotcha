@@ -954,11 +954,10 @@ func (p *protection) report(found []violation) {
 	if !ok {
 		return
 	}
-	at := p.pass.Fset.Position(v.write.pos)
 	f := report.Emit(p.pass, report.RuleProtectedData, v.pos,
 		fmt.Sprintf("%s:%s", engine.Frame(v.fi.Fn).RelString(p.pass.Pkg), v.data),
-		fmt.Sprintf("%s is %s %s; every known write holds %s (e.g. %s at %s:%d)%s", v.data, v.verb(), v.how, v.c,
-			engine.Frame(v.write.fi.Fn).Name(), filepath.Base(at.Filename), at.Line, more), evidence)
+		fmt.Sprintf("%s is %s %s; every known write holds %s (e.g. %s at %s)%s", v.data, v.verb(), v.how, v.c,
+			engine.Frame(v.write.fi.Fn).Name(), p.atPos(v.write.pos), more), evidence)
 	f.Title = fmt.Sprintf("%s is %s without %s", v.data, v.verb(), v.c)
 	p.findings = append(p.findings, claim.Of(f, about))
 	p.traceAt(v.pos, "protected-data: %s reported (%s)", v.data, v.how)

@@ -115,18 +115,15 @@ func (f *fieldStats) guardsFor(t *lockset.Touch) []inferredGuard {
 	return out
 }
 
-func (f *fieldStats) guardFor(t *lockset.Touch) (inferredGuard, bool) {
-	applicable := f.guardsFor(t)
-	if len(applicable) == 0 {
+// mostProtected returns the guard in guards with the most protected accesses,
+// breaking ties in favor of the first one.
+func mostProtected(guards []inferredGuard) (inferredGuard, bool) {
+	if len(guards) == 0 {
 		return inferredGuard{}, false
 	}
-	best := applicable[0]
-	for _, ig := range applicable[1:] {
-		if ig.protected > best.protected {
-			best = ig
-		}
-	}
-	return best, true
+	return slices.MaxFunc(guards, func(a, b inferredGuard) int {
+		return cmp.Compare(a.protected, b.protected)
+	}), true
 }
 
 func (f *fieldStats) isInferredGuard(g guardID) bool {
@@ -142,19 +139,6 @@ func (f *fieldStats) inferredFor(g guardID) (inferredGuard, bool) {
 		}
 	}
 	return inferredGuard{}, false
-}
-
-func (f *fieldStats) primaryGuard() (inferredGuard, bool) {
-	if len(f.inferred) == 0 {
-		return inferredGuard{}, false
-	}
-	best := f.inferred[0]
-	for _, ig := range f.inferred[1:] {
-		if ig.protected > best.protected {
-			best = ig
-		}
-	}
-	return best, true
 }
 
 // everyWriteHolds reports whether every counted write to the field that may be
@@ -227,7 +211,7 @@ func (r *runner) run() *Result {
 			if trace := r.cfg.TraceGuard; trace != nil {
 				for _, a := range f.accesses {
 					detail := "no guard inferred"
-					if ig, ok := f.guardFor(a.touch); ok {
+					if ig, ok := mostProtected(f.guardsFor(a.touch)); ok {
 						_, held := a.guards[ig.guard]
 						detail = fmt.Sprintf("inferred %s (%d/%d accesses), definitely held here: %t", ig.name, ig.protected, ig.total, held)
 					}
@@ -430,20 +414,11 @@ func rootTypeAt(fn *ssa.Function, key engine.LockKey, path []string) types.Type 
 		t = fn.Params[key.ParamIdx].Type()
 	}
 	for _, name := range path {
-		st, ok := derefStruct(t)
-		if !ok {
+		field := engine.FieldNamed(engine.Deref(t), name)
+		if field == nil {
 			return nil
 		}
-		found := false
-		for i := range st.NumFields() {
-			if st.Field(i).Name() == name {
-				t, found = st.Field(i).Type(), true
-				break
-			}
-		}
-		if !found {
-			return nil
-		}
+		t = field.Type()
 	}
 	return t
 }
@@ -464,14 +439,6 @@ func splitPath(p string) []string {
 		return nil
 	}
 	return strings.Split(p, ".")
-}
-
-func derefStruct(t types.Type) (*types.Struct, bool) {
-	if ptr, ok := t.Underlying().(*types.Pointer); ok {
-		t = ptr.Elem()
-	}
-	st, ok := t.Underlying().(*types.Struct)
-	return st, ok
 }
 
 type scopeMatch uint8

@@ -6,7 +6,6 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -205,10 +204,9 @@ func (p *protection) changesHandout(w *dataAccess, handouts map[datum][]handout)
 }
 
 func (p *protection) reportHandout(w *dataAccess, h handout) {
-	at := p.pass.Fset.Position(h.at.Pos())
 	p.emitShared(w.fi.Fn, w.pos, string(w.data),
-		fmt.Sprintf("%s is written with %s held, but %s returns the same object at %s:%d, and its callers read it without the lock; change a copy and store the copy",
-			w.data, h.c, h.fn.Name(), filepath.Base(at.Filename), at.Line),
+		fmt.Sprintf("%s is written with %s held, but %s returns the same object at %s, and its callers read it without the lock; change a copy and store the copy",
+			w.data, h.c, h.fn.Name(), p.atPos(h.at.Pos())),
 		fmt.Sprintf("%s is written after other code got the object", w.data),
 		[]report.Evidence{
 			{Pos: h.at.Pos(), Label: fmt.Sprintf("%s returns a reference to the object", h.fn.Name()), Kind: report.StepConflict},
@@ -263,11 +261,10 @@ func (p *protection) checkSnapshots() {
 				continue
 			}
 			r := reads[path][i]
-			at := p.pass.Fset.Position(r.pos)
 			source, _, _ := strings.Cut(path, "!")
 			p.emitShared(w.fi.Fn, w.pos, source,
-				fmt.Sprintf("an object that %s publishes is changed in place, and %s reads the same part at %s:%d without a common lock; change a copy and store the copy",
-					source, engine.Frame(r.fi.Fn).Name(), filepath.Base(at.Filename), at.Line),
+				fmt.Sprintf("an object that %s publishes is changed in place, and %s reads the same part at %s without a common lock; change a copy and store the copy",
+					source, engine.Frame(r.fi.Fn).Name(), p.atPos(r.pos)),
 				fmt.Sprintf("an object that %s publishes is changed in place", source),
 				[]report.Evidence{
 					{Pos: r.pos, Label: "the object is read here", Kind: report.StepConflict},
@@ -497,7 +494,7 @@ func fnHasCASClaim(fn *ssa.Function, source string, val ssa.Value, use ssa.Instr
 			if name, ok := atomicVarOfCall(cas, "CompareAndSwap"); !ok || name != source {
 				continue
 			}
-			if !sameSnapshotVal(cas.Call.Args[1], val) {
+			if snapshotRoot(cas.Call.Args[1]) != snapshotRoot(val) {
 				continue
 			}
 			if casSuccessDominates(cas, use) {
@@ -557,71 +554,25 @@ func casSuccessDominates(cas *ssa.Call, use ssa.Instruction) bool {
 	return false
 }
 
-func sameSnapshotVal(a, b ssa.Value) bool {
-	unwrap := func(v ssa.Value) ssa.Value {
-		for range 8 {
-			switch x := v.(type) {
-			case *ssa.MakeInterface:
-				v = x.X
-			case *ssa.ChangeInterface:
-				v = x.X
-			case *ssa.ChangeType:
-				v = x.X
-			case *ssa.TypeAssert:
-				v = x.X
-			case *ssa.Extract:
-				if ta, ok := x.Tuple.(*ssa.TypeAssert); ok && x.Index == 0 {
-					v = ta.X
-					continue
-				}
-				return v
-			case *ssa.FieldAddr:
-				v = x.X
-			case *ssa.UnOp:
-				if x.Op == token.MUL {
-					if alloc, ok := x.X.(*ssa.Alloc); ok {
-						if val, ok := engine.SoleValue(alloc); ok {
-							v = val
-							continue
-						}
-					}
-					if fa, ok := x.X.(*ssa.FieldAddr); ok {
-						v = fa.X
-						continue
-					}
-				}
-				return v
-			default:
-				return v
-			}
-		}
-		return v
-	}
-	return unwrap(a) == unwrap(b)
-}
-
-func snapshotOriginCall(v ssa.Value) (*ssa.Call, int) {
+// snapshotRoot strips interface, type, field, and single-assignment wrappers
+// from a value derived from an atomic snapshot.
+func snapshotRoot(v ssa.Value) ssa.Value {
 	for range 8 {
 		switch x := v.(type) {
-		case *ssa.Call:
-			return x, 0
-		case *ssa.Extract:
-			if call, ok := x.Tuple.(*ssa.Call); ok {
-				return call, x.Index
-			}
-			if ta, ok := x.Tuple.(*ssa.TypeAssert); ok && x.Index == 0 {
-				v = ta.X
-				continue
-			}
-			return nil, 0
-		case *ssa.TypeAssert:
-			v = x.X
-		case *ssa.ChangeType:
-			v = x.X
 		case *ssa.MakeInterface:
 			v = x.X
 		case *ssa.ChangeInterface:
 			v = x.X
+		case *ssa.ChangeType:
+			v = x.X
+		case *ssa.TypeAssert:
+			v = x.X
+		case *ssa.Extract:
+			if ta, ok := x.Tuple.(*ssa.TypeAssert); ok && x.Index == 0 {
+				v = ta.X
+				continue
+			}
+			return v
 		case *ssa.FieldAddr:
 			v = x.X
 		case *ssa.UnOp:
@@ -637,9 +588,22 @@ func snapshotOriginCall(v ssa.Value) (*ssa.Call, int) {
 					continue
 				}
 			}
-			return nil, 0
+			return v
 		default:
-			return nil, 0
+			return v
+		}
+	}
+	return v
+}
+
+// snapshotOriginCall returns the call and result index that produced v, if any.
+func snapshotOriginCall(v ssa.Value) (*ssa.Call, int) {
+	switch x := snapshotRoot(v).(type) {
+	case *ssa.Call:
+		return x, 0
+	case *ssa.Extract:
+		if call, ok := x.Tuple.(*ssa.Call); ok {
+			return call, x.Index
 		}
 	}
 	return nil, 0

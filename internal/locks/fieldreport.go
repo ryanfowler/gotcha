@@ -5,7 +5,6 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -884,8 +883,7 @@ func (r *runner) examples(accesses []*access, label string) (string, []report.Ev
 			continue
 		}
 		seen[name] = true
-		pos := r.pass.Fset.Position(a.touch.Pos)
-		parts = append(parts, fmt.Sprintf("%s at %s:%d", name, filepath.Base(pos.Filename), pos.Line))
+		parts = append(parts, fmt.Sprintf("%s at %s", name, r.atPos(a.touch.Pos)))
 		evidence = append(evidence, report.Evidence{Pos: a.touch.Pos, Label: name + " " + label})
 		if len(parts) == 2 {
 			break

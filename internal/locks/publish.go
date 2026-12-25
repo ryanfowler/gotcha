@@ -6,26 +6,20 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
-	"github.com/ryanfowler/gotcha/internal/lockset"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 // pubUse records an access to a field or map of an object that was sent on or
 // received from a shared channel.
 type pubUse struct {
-	fi      *lockset.FuncInfo
-	instr   ssa.Instruction
-	pos     token.Pos
+	snapshotUse
 	sendPos token.Pos // valid for producer accesses after a send
-	write   bool
-	point   lockset.Point
 }
 
 // checkPublished reports accesses to an object after sending a reference to it
@@ -136,8 +130,8 @@ func (p *protection) checkPublished() {
 							}
 							key := pubKey(s.ch, s.val.Type(), prefix+tgt.part)
 							sent[key] = append(sent[key], pubUse{
-								fi: fi, instr: instr, pos: pos, sendPos: s.pos,
-								write: write, point: point,
+								snapshotUse: snapshotUse{fi: fi, instr: instr, pos: pos, write: write, point: point},
+								sendPos:     s.pos,
 							})
 						}
 					}
@@ -152,8 +146,7 @@ func (p *protection) checkPublished() {
 						}
 						key := pubKey(ch, recvType, prefix+tgt.part)
 						recvd[key] = append(recvd[key], pubUse{
-							fi: fi, instr: instr, pos: pos,
-							write: write, point: point,
+							snapshotUse: snapshotUse{fi: fi, instr: instr, pos: pos, write: write, point: point},
 						})
 					}
 				}
@@ -171,9 +164,7 @@ func (p *protection) checkPublished() {
 				continue
 			}
 			idx := slices.IndexFunc(consumers, func(cons pubUse) bool {
-				return (prod.write || cons.write) &&
-					engine.Frame(prod.fi.Fn) != engine.Frame(cons.fi.Fn) &&
-					(p.pubHoldsNone(prod) || p.pubHoldsNone(cons))
+				return (prod.write || cons.write) && p.apart(prod.snapshotUse, cons.snapshotUse)
 			})
 			if idx < 0 {
 				continue
@@ -188,10 +179,9 @@ func (p *protection) checkPublished() {
 			if cons.write {
 				consVerb = "writes"
 			}
-			consAt := p.pass.Fset.Position(cons.pos)
 			p.emitShared(prod.fi.Fn, prod.pos, chName,
-				fmt.Sprintf("an object sent on %s is %s after the send, while %s receives from %s and %s the same part at %s:%d without a common lock; copy before sending or synchronize access",
-					chName, prodVerb, engine.Frame(cons.fi.Fn).Name(), chName, consVerb, filepath.Base(consAt.Filename), consAt.Line),
+				fmt.Sprintf("an object sent on %s is %s after the send, while %s receives from %s and %s the same part at %s without a common lock; copy before sending or synchronize access",
+					chName, prodVerb, engine.Frame(cons.fi.Fn).Name(), chName, consVerb, p.atPos(cons.pos)),
 				fmt.Sprintf("object %s after being sent on %s", prodVerb, chName),
 				[]report.Evidence{
 					{Pos: prod.sendPos, Label: fmt.Sprintf("object is sent on %s here", chName), Kind: report.StepConflict},
@@ -205,11 +195,6 @@ func (p *protection) checkPublished() {
 
 func pubKey(ch datum, objType types.Type, path string) string {
 	return string(ch) + "!" + types.TypeString(objType, nil) + path
-}
-
-func (p *protection) pubHoldsNone(u pubUse) bool {
-	return len(u.point.Locks) == 0 && len(u.point.Maybe) == 0 && !u.point.LocalUnknown &&
-		(!u.point.Unknown || p.startsWithoutLock(u.fi.Fn, "", nil))
 }
 
 // waitsStrictlyBetween reports whether a wait (other than a itself) can run

@@ -111,19 +111,8 @@ func (r *runner) onlyPointeeWrites(f *fieldStats) bool {
 }
 
 func isNilComparison(b *ssa.BinOp, v ssa.Value) bool {
-	if b.Op != token.EQL && b.Op != token.NEQ {
-		return false
-	}
-	var other ssa.Value
-	if b.X == v {
-		other = b.Y
-	} else if b.Y == v {
-		other = b.X
-	} else {
-		return false
-	}
-	c, ok := other.(*ssa.Const)
-	return ok && c.Value == nil
+	return (b.Op == token.EQL || b.Op == token.NEQ) &&
+		(b.X == v && engine.IsNilConst(b.Y) || b.Y == v && engine.IsNilConst(b.X))
 }
 
 // isSafePointeeSyncField reports whether fa selects a non-pointer

@@ -2,7 +2,6 @@ package locks
 
 import (
 	"fmt"
-	"path/filepath"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -140,11 +139,10 @@ func paramFor(site *lockset.CallSite, object engine.LockKey) (engine.LockKey, bo
 
 func (p *protection) reportEarly(w, r reached, c lockClass, acq *lockset.LockAcquire) {
 	p.reported[w.at.Pos()] = true
-	lock := p.pass.Fset.Position(acq.Pos)
 	f := report.Emit(p.pass, report.RuleProtectedData, w.at.Pos(),
 		fmt.Sprintf("%s:%s", acq.Fn.RelString(p.pass.Pkg), w.a.data),
-		fmt.Sprintf("%s is written here, before the function takes %s (%s:%d); the same data is then %s with the lock held",
-			w.a.data, c, filepath.Base(lock.Filename), lock.Line, r.a.verb()),
+		fmt.Sprintf("%s is written here, before the function takes %s (%s); the same data is then %s with the lock held",
+			w.a.data, c, p.atPos(acq.Pos), r.a.verb()),
 		[]report.Evidence{
 			{Pos: w.a.pos, Label: "written without the lock", Kind: report.StepConflict},
 			{Pos: acq.Pos, Label: fmt.Sprintf("%s is taken here", c)},

@@ -109,7 +109,7 @@ func (p *protection) isOneLock(k engine.LockKey) bool {
 	}
 	t := variable.Type()
 	for _, name := range splitPath(k.FieldPath) {
-		field := fieldNamed(t, name)
+		field := engine.FieldNamed(t, name)
 		if field == nil {
 			return false
 		}
@@ -117,18 +117,6 @@ func (p *protection) isOneLock(k engine.LockKey) bool {
 	}
 	_, isStruct := t.Underlying().(*types.Struct) // a pointer on the way has no such field
 	return isStruct
-}
-
-// fieldNamed returns the field of struct type t with a name, or nil.
-func fieldNamed(t types.Type, name string) *types.Var {
-	if st, ok := t.Underlying().(*types.Struct); ok {
-		for f := range st.Fields() {
-			if f.Name() == name {
-				return f
-			}
-		}
-	}
-	return nil
 }
 
 // holderOf names the object of the access, or the object with the map or slice
@@ -269,7 +257,7 @@ func (p *protection) soleContainer(way container) bool {
 		if ptr, ok := t.Underlying().(*types.Pointer); ok {
 			t = ptr.Elem()
 		}
-		field := fieldNamed(t, name)
+		field := engine.FieldNamed(t, name)
 		if field != nil {
 			t = field.Type()
 		}

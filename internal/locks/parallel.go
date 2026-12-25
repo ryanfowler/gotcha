@@ -379,23 +379,10 @@ func canStoreGlobal(call *ssa.CallCommon) bool {
 
 // inLoop reports whether block b can run again after it runs.
 func inLoop(b *ssa.BasicBlock) bool {
-	if b == nil {
+	if b == nil || len(b.Instrs) == 0 {
 		return false
 	}
-	seen := make(map[*ssa.BasicBlock]bool)
-	work := slices.Clone(b.Succs)
-	for len(work) > 0 {
-		x := work[len(work)-1]
-		work = work[:len(work)-1]
-		if x == b {
-			return true
-		}
-		if !seen[x] {
-			seen[x] = true
-			work = append(work, x.Succs...)
-		}
-	}
-	return false
+	return runsAfter(b.Instrs[0], b.Instrs[0], nil)
 }
 
 // serialized returns one function that stands for all the functions that never
@@ -411,11 +398,7 @@ func (s *schedule) serialized(fn *ssa.Function) *ssa.Function {
 	if recv == nil || !isRaftFSM(recv.Type()) {
 		return fn
 	}
-	t := recv.Type()
-	if ptr, ok := t.Underlying().(*types.Pointer); ok {
-		t = ptr.Elem()
-	}
-	named, ok := types.Unalias(t).(*types.Named)
+	named, ok := types.Unalias(engine.Deref(recv.Type())).(*types.Named)
 	if !ok {
 		return fn
 	}
@@ -433,11 +416,7 @@ func isRaftFSM(t types.Type) bool {
 		return false
 	}
 	ptr, ok := apply.Signature().Params().At(0).Type().(*types.Pointer)
-	if !ok {
-		return false
-	}
-	log, ok := types.Unalias(ptr.Elem()).(*types.Named)
-	return ok && log.Obj().Name() == "Log" && log.Obj().Pkg() != nil && log.Obj().Pkg().Path() == "github.com/hashicorp/raft"
+	return ok && engine.TypeIs(types.Unalias(ptr.Elem()), "github.com/hashicorp/raft.Log")
 }
 
 // calledFromOutside reports whether code that the analysis does not see can
@@ -456,11 +435,7 @@ func (s *schedule) calledFromOutside(fn *ssa.Function) bool {
 	if recv == nil || s.infos[fn] == nil || s.infos[fn].Entry.Unknown {
 		return true
 	}
-	t := recv.Type()
-	if ptr, ok := t.Underlying().(*types.Pointer); ok {
-		t = ptr.Elem()
-	}
-	named, ok := types.Unalias(t).(*types.Named)
+	named, ok := types.Unalias(engine.Deref(recv.Type())).(*types.Named)
 	return !ok || named.Obj().Exported()
 }
 

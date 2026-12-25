@@ -2,6 +2,7 @@ package locks
 
 import (
 	"go/types"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -163,41 +164,16 @@ func argOnlyResetBeforePut(fn *ssa.Function, allowedCall ssa.Instruction, putCal
 }
 
 // mustReachBeforeReturn reports whether every normal return path from start
-// passes through target (and target is reachable from start).
+// passes through target. Callers must ensure start dominates target and target
+// is not an *ssa.Return.
 func mustReachBeforeReturn(start, target ssa.Instruction) bool {
-	if start.Block() == target.Block() {
-		for _, ins := range start.Block().Instrs {
-			if ins == start {
-				return true
-			}
-			if ins == target {
-				return false
-			}
+	return !slices.ContainsFunc(start.Parent().Blocks, func(b *ssa.BasicBlock) bool {
+		if len(b.Instrs) == 0 {
+			return false
 		}
-		return false
-	}
-	visited := make(map[*ssa.BasicBlock]bool)
-	stack := append([]*ssa.BasicBlock(nil), start.Block().Succs...)
-	reachedTarget := false
-	for len(stack) > 0 {
-		b := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		if visited[b] {
-			continue
-		}
-		visited[b] = true
-		if b == target.Block() {
-			reachedTarget = true
-			continue
-		}
-		if len(b.Instrs) > 0 {
-			if _, isRet := b.Instrs[len(b.Instrs)-1].(*ssa.Return); isRet {
-				return false
-			}
-		}
-		stack = append(stack, b.Succs...)
-	}
-	return reachedTarget
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		return ok && runsAfter(start, ret, target)
+	})
 }
 
 func isSyncPoolPut(call *ssa.CallCommon) bool {

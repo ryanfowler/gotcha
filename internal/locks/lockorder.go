@@ -372,11 +372,8 @@ func ownerOf(fn *ssa.Function, k engine.LockKey) (ownedLock, bool) {
 		}
 		var step string
 		step, path, _ = strings.Cut(path, ".")
-		for f := range st.Fields() {
-			if f.Name() == step {
-				t = f.Type()
-				break
-			}
+		if f := engine.FieldNamed(st, step); f != nil {
+			t = f.Type()
 		}
 	}
 	return lock, true
@@ -533,17 +530,7 @@ func isValueLockPath(fn *ssa.Function, paramIdx int, fieldPath string) bool {
 		t = types.Unalias(ptr.Elem())
 	}
 	for _, step := range strings.Split(fieldPath, ".") {
-		st, ok := t.Underlying().(*types.Struct)
-		if !ok {
-			return false
-		}
-		var fv *types.Var
-		for i := range st.NumFields() {
-			if f := st.Field(i); f.Name() == step {
-				fv = f
-				break
-			}
-		}
+		fv := engine.FieldNamed(t, step)
 		if fv == nil {
 			return false
 		}

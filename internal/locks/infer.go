@@ -181,43 +181,11 @@ func (r *runner) guardName(s *structStats, f *fieldStats, g guardID) string {
 // typeAt returns the name of the named struct type found at the field
 // path below the root of key, or "" if it cannot be determined.
 func (r *runner) typeAt(fn *ssa.Function, key engine.LockKey, path []string) string {
-	var t types.Type
-	if key.IsGlobal() {
-		if key.PkgPath != r.pass.Pkg.Path() {
-			return ""
-		}
-		obj := r.pass.Pkg.Scope().Lookup(key.Symbol)
-		if obj == nil {
-			return ""
-		}
-		t = obj.Type()
-	} else {
-		fn = engine.Frame(fn)
-		if key.ParamIdx >= len(fn.Params) {
-			return ""
-		}
-		t = fn.Params[key.ParamIdx].Type()
+	t := rootTypeAt(fn, key, path)
+	if t == nil {
+		return ""
 	}
-	for _, name := range path {
-		st, ok := derefStruct(t)
-		if !ok {
-			return ""
-		}
-		found := false
-		for i := range st.NumFields() {
-			if st.Field(i).Name() == name {
-				t, found = st.Field(i).Type(), true
-				break
-			}
-		}
-		if !found {
-			return ""
-		}
-	}
-	if ptr, ok := t.Underlying().(*types.Pointer); ok {
-		t = ptr.Elem()
-	}
-	if named, ok := types.Unalias(t).(*types.Named); ok {
+	if named, ok := types.Unalias(engine.Deref(t)).(*types.Named); ok {
 		return named.Obj().Name()
 	}
 	return ""
