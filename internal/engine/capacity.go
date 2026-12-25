@@ -45,9 +45,11 @@ func GivesSpareCapacity(store *ssa.Store) bool {
 				return ok && ok2 && limit.Int64() > high.Int64()
 			}
 			if ptr, ok := x.X.Type().Underlying().(*types.Pointer); ok {
-				length := ptr.Elem().Underlying().(*types.Array).Len()
-				high, isConst := x.High.(*ssa.Const)
-				return x.High != nil && (!isConst || high.Int64() < length)
+				if arr, ok := ptr.Elem().Underlying().(*types.Array); ok {
+					length := arr.Len()
+					high, isConst := x.High.(*ssa.Const)
+					return x.High != nil && (!isConst || high.Int64() < length)
+				}
 			}
 			return x.High != nil && !isLenOf(x.High, x.X) || spare(x.X)
 		case *ssa.Phi:
@@ -80,7 +82,10 @@ func fitsExactly(call *ssa.Call, dst ssa.Value) bool {
 	if !ok {
 		return false
 	}
-	array := ptr.Elem().Underlying().(*types.Array)
+	array, ok := ptr.Elem().Underlying().(*types.Array)
+	if !ok {
+		return false
+	}
 	return Sized(array) && slices.Contains(blockSizes, types.SizesFor("gc", "amd64").Sizeof(array))
 }
 

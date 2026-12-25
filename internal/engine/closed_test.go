@@ -8,6 +8,11 @@ import (
 
 const closedSrc = `package p
 
+import (
+	"io"
+	"os"
+)
+
 type Iface interface{ M() }
 type T struct{}
 func (T) M() {}
@@ -56,6 +61,52 @@ var Global = target
 
 func useGlobal()         { global() }
 func useExportedGlobal() { Global() }
+
+func genericIface[X Iface](x X) {
+	var i Iface = x
+	i.M()
+}
+
+func embedForeign(f *os.File) {
+	var c io.Closer = struct{ *os.File }{f}
+	c.Close()
+}
+
+func embedIface(x Iface) {
+	var i Iface = struct{ Iface }{x}
+	i.M()
+}
+
+func embedLocal() {
+	var i Iface = struct{ T }{}
+	i.M()
+}
+
+type Bound struct{}
+
+func (b *Bound) boundCallee(f func()) { f() }
+
+var ExportedBound func(func())
+
+func leakThenCallBound(b *Bound) {
+	ExportedBound = b.boundCallee
+	fn := b.boundCallee
+	fn(target)
+}
+
+type selfFn func(selfFn, func())
+
+var ExportedSelf selfFn
+
+func selfArgClosure() {
+	var n int
+	f := func(self selfFn, cb func()) {
+		n++
+		ExportedSelf = self
+		cb()
+	}
+	f(f, target)
+}
 `
 
 func TestKnowsCallees(t *testing.T) {
@@ -63,9 +114,12 @@ func TestKnowsCallees(t *testing.T) {
 	want := map[string]bool{
 		"static": true, "closure": true, "iface": true, "helper": true,
 		"unexported": true, "useGlobal": true, "result": true,
+		"embedLocal": true,
 		"Param": false, "ParamIface": false, "mixed": false, "exported": false,
 		"fromOutside": false, "exposed": false, "useExportedGlobal": false,
 		"MixedResult": false,
+		"genericIface": false, "embedForeign": false, "embedIface": false,
+		"boundCallee": false, "selfArgClosure$1": false,
 	}
 	for _, fn := range p.Funcs {
 		known, ok := want[fn.Name()]
@@ -87,5 +141,86 @@ func TestKnowsCallees(t *testing.T) {
 	}
 	if len(want) > 0 {
 		t.Errorf("functions without a check: %v", want)
+	}
+}
+
+func TestOriginsMakeClosureNotClobbered(t *testing.T) {
+	// Two MakeClosure instructions sharing the same *ssa.Function: the first
+	// escapes (stored to a global), the second is only called directly.
+	// Processing the second must not clobber o.asValue[fn] back to false.
+	res := buildSSA(t, `package p
+var sink func()
+func leak() {
+	var x int
+	f := func() { x++ }
+	sink = f
+}
+func direct() {
+	var y int
+	g := func() { y++ }
+	g()
+}
+`)
+	mc1, ok := findInstr(srcFunc(t, res, "leak"), func(*ssa.MakeClosure) bool { return true })
+	if !ok {
+		t.Fatal("no MakeClosure in leak")
+	}
+	mc2, ok := findInstr(srcFunc(t, res, "direct"), func(*ssa.MakeClosure) bool { return true })
+	if !ok {
+		t.Fatal("no MakeClosure in direct")
+	}
+	sharedFn := mc1.Fn.(*ssa.Function)
+	mc2.Fn = sharedFn
+
+	o := origins{
+		calls:          make(map[*ssa.Function][]*ssa.CallCommon),
+		asValue:        make(map[*ssa.Function]bool),
+		fields:         make(map[FieldKey][]ssa.Value),
+		exposedFields:  make(map[FieldKey]bool),
+		globals:        make(map[*ssa.Global][]ssa.Value),
+		exposedGlobals: make(map[*ssa.Global]bool),
+	}
+	var ops []*ssa.Value
+	o.add(mc1, mc1.Operands(ops[:0]))
+	o.add(mc2, mc2.Operands(ops[:0]))
+	if !o.asValue[sharedFn] {
+		t.Errorf("origins.asValue[%s] = false, want true (clobbered by second MakeClosure)", sharedFn)
+	}
+}
+
+func TestOriginsClosurePassedAsSelfArg(t *testing.T) {
+	// Construct a MakeClosure whose only referrer is a Call where the closure
+	// is both the callee (Common().Value) and an argument (Common().Args).
+	res := buildSSA(t, `package p
+func f() {
+	var x int
+	g := func() { x++ }
+	g()
+}
+`)
+	fn := srcFunc(t, res, "f")
+	mc, ok := findInstr(fn, func(*ssa.MakeClosure) bool { return true })
+	if !ok {
+		t.Fatal("no MakeClosure found")
+	}
+	call, ok := findInstr(fn, func(c *ssa.Call) bool { return c.Call.Value == mc })
+	if !ok {
+		t.Fatal("no direct call to MakeClosure found")
+	}
+	call.Call.Args = append(call.Call.Args, mc)
+
+	o := origins{
+		calls:          make(map[*ssa.Function][]*ssa.CallCommon),
+		asValue:        make(map[*ssa.Function]bool),
+		fields:         make(map[FieldKey][]ssa.Value),
+		exposedFields:  make(map[FieldKey]bool),
+		globals:        make(map[*ssa.Global][]ssa.Value),
+		exposedGlobals: make(map[*ssa.Global]bool),
+	}
+	var ops []*ssa.Value
+	o.add(mc, mc.Operands(ops[:0]))
+	closureFn := mc.Fn.(*ssa.Function)
+	if !o.asValue[closureFn] {
+		t.Errorf("origins.asValue[%s] = false, want true when closure is passed as its own argument", closureFn)
 	}
 }

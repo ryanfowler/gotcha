@@ -3,6 +3,7 @@ package engine
 import (
 	"go/token"
 	"go/types"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 )
@@ -66,27 +67,32 @@ func (p *Program) indexOrigins() {
 
 // add records the uses of functions and variables in instr, which has the given operands.
 func (o *origins) add(instr ssa.Instruction, operands []*ssa.Value) {
-	var direct *ssa.Function
-	if call, ok := instr.(ssa.CallInstruction); ok {
-		if direct = call.Common().StaticCallee(); direct != nil {
+	callInstr, _ := instr.(ssa.CallInstruction)
+	if callInstr != nil {
+		if direct := callInstr.Common().StaticCallee(); direct != nil {
 			if origin := direct.Origin(); origin != nil {
 				direct = origin
 			}
-			o.calls[direct] = append(o.calls[direct], call.Common())
+			o.calls[direct] = append(o.calls[direct], callInstr.Common())
 		}
 	}
+	mc, _ := instr.(*ssa.MakeClosure)
 	store, _ := instr.(*ssa.Store)
 	load, _ := instr.(*ssa.UnOp)
 	for _, op := range operands {
 		switch x := (*op).(type) {
 		case *ssa.Function:
+			if mc != nil && op == &mc.Fn {
+				continue
+			}
+			if callInstr != nil && op == &callInstr.Common().Value {
+				continue
+			}
 			fn := x
 			if origin := fn.Origin(); origin != nil {
 				fn = origin
 			}
-			if fn != direct {
-				o.asValue[fn] = true
-			}
+			o.asValue[fn] = true
 		case *ssa.FieldAddr:
 			key, ok := ResolveFieldKey(x)
 			switch {
@@ -111,12 +117,14 @@ func (o *origins) add(instr ssa.Instruction, operands []*ssa.Value) {
 			}
 		}
 	}
-	// A closure is called directly if the call uses its MakeClosure.
-	if mc, ok := instr.(*ssa.MakeClosure); ok {
+	// A closure is called directly if the call uses its MakeClosure only as the callee.
+	if mc != nil {
 		fn := mc.Fn.(*ssa.Function)
-		o.asValue[fn] = false
+		if origin := fn.Origin(); origin != nil {
+			fn = origin
+		}
 		for _, ref := range *mc.Referrers() {
-			if call, ok := ref.(ssa.CallInstruction); ok && call.Common().Value == mc {
+			if call, ok := ref.(ssa.CallInstruction); ok && call.Common().Value == mc && !slices.Contains(call.Common().Args, ssa.Value(mc)) {
 				continue
 			}
 			if _, ok := ref.(*ssa.DebugRef); !ok {
@@ -151,12 +159,7 @@ func (p *Program) madeHere(v ssa.Value, seen map[ssa.Value]bool) bool {
 	case *ssa.MakeInterface:
 		// The call graph does not have the methods of a type of another package, such as
 		// *os.File.
-		t := types.Unalias(x.X.Type())
-		if ptr, ok := t.(*types.Pointer); ok {
-			t = types.Unalias(ptr.Elem())
-		}
-		named, ok := t.(*types.Named)
-		return !ok || p.SSA != nil && named.Obj().Pkg() == p.SSA.Pkg.Pkg
+		return p.typeMadeHere(x.X.Type(), make(map[types.Type]bool))
 	case *ssa.ChangeType:
 		return p.madeHere(x.X, seen)
 	case *ssa.ChangeInterface:
@@ -190,6 +193,39 @@ func (p *Program) madeHere(v ssa.Value, seen map[ssa.Value]bool) bool {
 		return ok && p.madeHere(val, seen)
 	}
 	return false
+}
+
+// typeMadeHere reports whether every method that t can supply belongs to this package.
+func (p *Program) typeMadeHere(t types.Type, seen map[types.Type]bool) bool {
+	t = types.Unalias(t)
+	if ptr, ok := t.(*types.Pointer); ok {
+		t = types.Unalias(ptr.Elem())
+	}
+	if seen[t] {
+		return true
+	}
+	seen[t] = true
+	switch u := t.(type) {
+	case *types.Named:
+		if iface, ok := u.Underlying().(*types.Interface); ok {
+			return iface.NumMethods() == 0
+		}
+		return p.SSA != nil && p.SSA.Pkg != nil && u.Obj().Pkg() == p.SSA.Pkg.Pkg
+	case *types.TypeParam:
+		return false
+	case *types.Interface:
+		return u.NumMethods() == 0
+	case *types.Struct:
+		for i := range u.NumFields() {
+			f := u.Field(i)
+			if f.Embedded() && !p.typeMadeHere(f.Type(), seen) {
+				return false
+			}
+		}
+		return true
+	default:
+		return true
+	}
 }
 
 // resultMadeHere reports whether the package makes each value that the call

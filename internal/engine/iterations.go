@@ -4,6 +4,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"math"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -42,8 +43,8 @@ func Iterations(instr ssa.Instruction, skip func(body map[*ssa.BasicBlock]bool) 
 }
 
 // limitOf returns how many times a loop runs instr before the branch at the end of the block test
-// ends the loop. It returns Unlimited if the loop does not count from one constant to another, and 1
-// if it does this in steps that are not 1.
+// ends the loop. It returns Unlimited if the loop does not count from one constant to another
+// with a known constant step in the direction of the limit.
 func limitOf(test *ssa.BasicBlock, instr ssa.Instruction, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]bool) int {
 	branch, ok := test.Instrs[len(test.Instrs)-1].(*ssa.If)
 	if !ok || !body[test.Succs[0]] || body[test.Succs[1]] {
@@ -61,21 +62,78 @@ func limitOf(test *ssa.BasicBlock, instr ssa.Instruction, hdr *ssa.BasicBlock, b
 		return Unlimited
 	}
 	first, step, ok := Counter(compare.X, hdr, body)
-	if !ok {
+	if !ok || step == 0 {
 		return Unlimited
 	}
-	n := int64(1)
+	var n int64
 	switch {
-	case step == 1 && (compare.Op == token.LSS || compare.Op == token.NEQ):
-		n = limit - first
-	case step == 1 && compare.Op == token.LEQ:
-		n = limit - first + 1
-	case step == -1 && (compare.Op == token.GTR || compare.Op == token.NEQ):
-		n = first - limit
-	case step == -1 && compare.Op == token.GEQ:
-		n = first - limit + 1
+	case step > 0 && compare.Op == token.LSS:
+		if first < limit {
+			q := (uint64(limit) - uint64(first) - 1) / uint64(step)
+			if q >= Unlimited {
+				return Unlimited
+			}
+			n = int64(q + 1)
+		}
+	case step > 0 && compare.Op == token.LEQ:
+		if first <= limit {
+			q := (uint64(limit) - uint64(first)) / uint64(step)
+			if q >= Unlimited {
+				return Unlimited
+			}
+			n = int64(q + 1)
+		}
+	case step == 1 && compare.Op == token.NEQ:
+		if first > limit {
+			return Unlimited
+		}
+		diff := uint64(limit) - uint64(first)
+		if diff >= Unlimited {
+			return Unlimited
+		}
+		n = int64(diff)
+	case step < 0 && compare.Op == token.GTR:
+		if first > limit {
+			q := (uint64(first) - uint64(limit) - 1) / (uint64(0) - uint64(step))
+			if q >= Unlimited {
+				return Unlimited
+			}
+			n = int64(q + 1)
+		}
+	case step < 0 && compare.Op == token.GEQ:
+		if first >= limit {
+			q := (uint64(first) - uint64(limit)) / (uint64(0) - uint64(step))
+			if q >= Unlimited {
+				return Unlimited
+			}
+			n = int64(q + 1)
+		}
+	case step == -1 && compare.Op == token.NEQ:
+		if first < limit {
+			return Unlimited
+		}
+		diff := uint64(first) - uint64(limit)
+		if diff >= Unlimited {
+			return Unlimited
+		}
+		n = int64(diff)
+	default:
+		return Unlimited
 	}
-	n = max(n, 0)
+	if n > 0 {
+		if step > 0 {
+			maxDist := uint64(math.MaxInt64) - uint64(first)
+			if uint64(n) > maxDist/uint64(step) {
+				return Unlimited
+			}
+		} else {
+			minInt := int64(math.MinInt64)
+			maxDist := uint64(first) - uint64(minInt)
+			if uint64(n) > maxDist/(uint64(0)-uint64(step)) {
+				return Unlimited
+			}
+		}
+	}
 	if instr.Block().Dominates(test) {
 		n++ // instr runs before the first test
 	}
@@ -109,9 +167,9 @@ func entriesOf(next *ssa.Extract) int {
 	return n
 }
 
-// Counter returns the first value of the loop variable v, and the change after each iteration. The
-// loop can change the variable before it examines it, as in a loop with range. The change is 0 if
-// it is not known, and ok is false if the first value is not a constant.
+// Counter returns the first value of the loop variable v, and the constant change after each
+// iteration. The loop can change the variable before it examines it, as in a loop with range.
+// ok is false if the first value or step is not a single known non-zero constant across all edges.
 func Counter(v ssa.Value, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]bool) (first, step int64, ok bool) {
 	if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
 		return capturedCounter(load.X, hdr, body)
@@ -124,16 +182,36 @@ func Counter(v ssa.Value, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]bool) (f
 	if phi == nil || phi.Block() != hdr {
 		return 0, 0, false
 	}
+	var hasFirst, hasStep bool
 	for i, edge := range phi.Edges {
 		if !body[hdr.Preds[i]] {
-			if first, ok = ConstantLen(edge); !ok {
+			c, cOk := ConstantLen(edge)
+			if !cOk || (hasFirst && c != first) {
 				return 0, 0, false
 			}
-		} else if change, isChange := edge.(*ssa.BinOp); isChange && change.X == phi {
-			step = stepOf(change)
+			first, hasFirst = c, true
+		} else {
+			change, isChange := edge.(*ssa.BinOp)
+			if !isChange || change.X != phi {
+				return 0, 0, false
+			}
+			s := stepOf(change)
+			if s == 0 || (hasStep && s != step) {
+				return 0, 0, false
+			}
+			step, hasStep = s, true
 		}
 	}
+	if !hasFirst || !hasStep {
+		return 0, 0, false
+	}
 	if before {
+		if stepOf(next) != step {
+			return 0, 0, false
+		}
+		if (step > 0 && first > math.MaxInt64-step) || (step < 0 && first < math.MinInt64-step) {
+			return 0, 0, false
+		}
 		first += step
 	}
 	return first, step, true
@@ -158,6 +236,7 @@ func capturedCounter(v ssa.Value, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]
 	if !isPhi || phi.Block() != hdr {
 		return 0, 0, false
 	}
+	var hasFirst, hasStep bool
 	for i, edge := range phi.Edges {
 		variable, isAlloc := edge.(*ssa.Alloc)
 		if !isAlloc {
@@ -170,14 +249,29 @@ func capturedCounter(v ssa.Value, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]
 			}
 		}
 		if !body[hdr.Preds[i]] {
-			if first, ok = ConstantLen(last); !ok {
+			c, cOk := ConstantLen(last)
+			if !cOk || (hasFirst && c != first) {
 				return 0, 0, false
 			}
-		} else if change, isChange := last.(*ssa.BinOp); isChange {
-			if load, isLoad := change.X.(*ssa.UnOp); isLoad && load.X == variable {
-				step = stepOf(change)
+			first, hasFirst = c, true
+		} else {
+			change, isChange := last.(*ssa.BinOp)
+			if !isChange {
+				return 0, 0, false
 			}
+			load, isLoad := change.X.(*ssa.UnOp)
+			if !isLoad || load.Op != token.MUL || load.X != variable {
+				return 0, 0, false
+			}
+			s := stepOf(change)
+			if s == 0 || (hasStep && s != step) {
+				return 0, 0, false
+			}
+			step, hasStep = s, true
 		}
+	}
+	if !hasFirst || !hasStep {
+		return 0, 0, false
 	}
 	return first, step, true
 }

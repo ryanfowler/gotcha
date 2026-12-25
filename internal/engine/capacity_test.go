@@ -1,0 +1,66 @@
+package engine
+
+import (
+	"testing"
+
+	"golang.org/x/tools/go/ssa"
+)
+
+const capacitySrc = `package p
+
+var globalSlice []int
+
+func sliceGenericPartial[A [4]int](a A) {
+	globalSlice = a[:2]
+}
+
+func sliceGenericFull[A [4]int](a A) {
+	globalSlice = a[:]
+}
+
+func appendGeneric[A [4]int](a A) {
+	globalSlice = append([]int(nil), a[:]...)
+}
+
+func sliceConcretePartial(a [4]int) {
+	globalSlice = a[:2]
+}
+
+func sliceConcreteFull(a [4]int) {
+	globalSlice = a[:]
+}
+
+func appendConcreteExact(a [4]int) {
+	globalSlice = append([]int(nil), a[:]...)
+}
+`
+
+func TestGivesSpareCapacityGenericArray(t *testing.T) {
+	res := buildSSA(t, capacitySrc)
+	tests := []struct {
+		fn   string
+		want bool
+	}{
+		{"sliceGenericPartial", true},
+		{"sliceGenericFull", false},
+		{"appendGeneric", true},
+		{"sliceConcretePartial", true},
+		{"sliceConcreteFull", false},
+		{"appendConcreteExact", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.fn, func(t *testing.T) {
+			fn := srcFunc(t, res, tt.fn)
+			store, ok := findInstr(fn, func(s *ssa.Store) bool {
+				g, ok := s.Addr.(*ssa.Global)
+				return ok && g.Name() == "globalSlice"
+			})
+			if !ok {
+				t.Fatalf("no store to globalSlice found in %s", tt.fn)
+			}
+			if got := GivesSpareCapacity(store); got != tt.want {
+				t.Errorf("GivesSpareCapacity = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

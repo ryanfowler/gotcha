@@ -48,6 +48,12 @@ func TestParseAndFormatPath(t *testing.T) {
 		{".m[]", []engine.PathStep{{Kind: engine.StepField, Name: "m"}, {Kind: engine.StepMapBody}}},
 		{".s[*]", []engine.PathStep{{Kind: engine.StepField, Name: "s"}, {Kind: engine.StepAllElems}}},
 		{".s[0..]", []engine.PathStep{{Kind: engine.StepField, Name: "s"}, {Kind: engine.StepSliceRange}}},
+		{".~writer", []engine.PathStep{{Kind: engine.StepSomeState, Name: "writer"}}},
+		{".conn*.~reader", []engine.PathStep{
+			{Kind: engine.StepField, Name: "conn"},
+			{Kind: engine.StepDeref},
+			{Kind: engine.StepSomeState, Name: "reader"},
+		}},
 	}
 	for _, tc := range cases {
 		got, ok := engine.ParsePath(tc.raw)
@@ -110,6 +116,12 @@ func TestAccessPathRelation(t *testing.T) {
 		{"map-body-vs-key", mk(r1, ".m[]", b1), mk(r1, `.m["a"]`, b1), engine.AliasMay},
 		{"somestate-vs-field", mk(r1, ".~", b1), mk(r1, ".a", b1), engine.AliasMay},
 		{"somestate-vs-somestate", mk(r1, ".~", b1), mk(r1, ".~", b1), engine.AliasMay},
+		{"named-somestate-distinct", mk(r1, ".~writer", b1), mk(r1, ".~reader", b1), engine.AliasDisjoint},
+		{"named-somestate-same", mk(r1, ".~writer", b1), mk(r1, ".~writer", b1), engine.AliasMay},
+		{"named-vs-unnamed-somestate", mk(r1, ".~writer", b1), mk(r1, ".~", b1), engine.AliasMay},
+		{"named-somestate-vs-field", mk(r1, ".~writer", b1), mk(r1, ".a", b1), engine.AliasMay},
+		{"named-somestate-vs-whole", mk(r1, "", b1), mk(r1, ".~writer", b1), engine.AliasMay},
+		{"named-somestate-after-deref-same-prefix", mk(r1, ".conn*.~writer", b1), mk(r1, ".conn*.~reader", b1), engine.AliasDisjoint},
 		{"dynamic-index-vs-dynamic", mk(r1, ".s[?]", b1), mk(r1, ".s[?]", b1), engine.AliasMay},
 		{"dynamic-index-vs-const", mk(r1, ".s[?]", b1), mk(r1, ".s[0]", b1), engine.AliasMay},
 		{"all-elems-vs-const", mk(r1, ".s[*]", b1), mk(r1, ".s[0]", b1), engine.AliasMay},
