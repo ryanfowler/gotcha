@@ -347,8 +347,10 @@ func (s *sender) values(mc *ssa.MakeChan, wait ssa.Instruction) int {
 		}
 	}
 	n, _ := mostTogether(s.sends, func(send *ssa.Send) int { return iterations(send, nil) }, func(a, b *ssa.Send) bool {
-		if quit := closesInLoop(a); quit != "" && quit == closesInLoop(b) && !engine.Dominates(a, b) && !engine.Dominates(b, a) {
-			return false // the second one would come after a second close
+		if !engine.Dominates(a, b) && !engine.Dominates(b, a) {
+			if closed := closesInLoop(a); slices.ContainsFunc(closesInLoop(b), func(q string) bool { return slices.Contains(closed, q) }) {
+				return false // the second one would come after a second close
+			}
 		}
 		return engine.Reaches(a, b, inspect.Never, nil) || engine.Reaches(b, a, inspect.Never, nil)
 	})
@@ -364,7 +366,7 @@ func (s *sender) values(mc *ssa.MakeChan, wait ssa.Instruction) int {
 // it only one time: a second close panics.
 func iterations(instr, birth ssa.Instruction) int {
 	return engine.Iterations(instr, func(body map[*ssa.BasicBlock]bool) bool {
-		return birth != nil && body[birth.Block()] || closesBefore(instr, body) != ""
+		return birth != nil && body[birth.Block()] || len(closesBefore(instr, body)) > 0
 	})
 }
 
@@ -390,31 +392,33 @@ func (s *sender) closesFirst() string {
 	return name
 }
 
-// closesInLoop returns the result of closesBefore for a loop that contains instr, or "".
-func closesInLoop(instr ssa.Instruction) string {
+// closesInLoop returns the paths of the channels that a loop closes before instr.
+func closesInLoop(instr ssa.Instruction) []string {
+	var paths []string
 	for hdr := instr.Block(); hdr != nil; hdr = hdr.Idom() {
 		if body, backEdges := engine.NaturalLoop(hdr); len(backEdges) > 0 && body[instr.Block()] {
-			if quit := closesBefore(instr, body); quit != "" {
-				return quit
-			}
+			paths = append(paths, closesBefore(instr, body)...)
 		}
 	}
-	return ""
+	return paths
 }
 
-// closesBefore returns the path of the channel that each iteration closes before it runs instr. It
-// returns "" if there is none, or if each iteration can close a different channel.
-func closesBefore(instr ssa.Instruction, body map[*ssa.BasicBlock]bool) string {
-	for b := range body {
+// closesBefore returns the paths of the channels that each iteration closes before it runs instr.
+// It ignores channels that can change in each iteration.
+func closesBefore(instr ssa.Instruction, body map[*ssa.BasicBlock]bool) []string {
+	var paths []string
+	for b := instr.Block(); b != nil && body[b]; b = b.Idom() {
 		for _, x := range b.Instrs {
 			if call, ok := x.(*ssa.Call); ok && engine.Dominates(call, instr) {
 				if builtin, ok := call.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "close" && !changesIn(call.Call.Args[0], body) {
-					return inspect.PathOf(call.Call.Args[0])
+					if p := inspect.PathOf(call.Call.Args[0]); p != "" {
+						paths = append(paths, p)
+					}
 				}
 			}
 		}
 	}
-	return ""
+	return paths
 }
 
 // changesIn reports whether ch can be a different channel in each iteration of a loop.

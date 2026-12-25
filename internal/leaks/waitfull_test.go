@@ -3,6 +3,10 @@ package leaks_test
 import (
 	"testing"
 
+	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
+	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -691,4 +695,88 @@ func BadMade() error {
 	return <-errs
 }
 `)
+}
+
+// TestWaitBeforeReceiveClosesBeforeDeterministic checks that multiple closes in
+// different blocks before sends in a select loop give a deterministic result.
+func TestWaitBeforeReceiveClosesBeforeDeterministic(t *testing.T) {
+	t.Parallel()
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"p/p.go": `package p
+
+import "sync"
+
+func work(s string) error { return nil }
+
+func GoodTwoCloses(events, others <-chan string) error {
+	var wg sync.WaitGroup
+	errs := make(chan error, 1)
+	q1 := make(chan struct{})
+	q2 := make(chan struct{})
+	wg.Go(func() {
+		for {
+			select {
+			case e := <-events:
+				close(q1)
+				if e == "" {
+					println("x")
+				}
+				close(q2)
+				errs <- work(e)
+			case o := <-others:
+				close(q1)
+				if o == "" {
+					println("x")
+				}
+				close(q2)
+				errs <- work(o)
+			case <-q1:
+				return
+			}
+		}
+	})
+	wg.Wait()
+	return <-errs
+}
+
+func GoodTwoClosesReversed(events, others <-chan string) error {
+	var wg sync.WaitGroup
+	errs := make(chan error, 1)
+	q1 := make(chan struct{})
+	q2 := make(chan struct{})
+	wg.Go(func() {
+		for {
+			select {
+			case e := <-events:
+				close(q1)
+				if e == "" {
+					println("x")
+				}
+				close(q2)
+				errs <- work(e)
+			case o := <-others:
+				close(q2)
+				if o == "" {
+					println("x")
+				}
+				close(q1)
+				errs <- work(o)
+			case <-q1:
+				return
+			}
+		}
+	})
+	wg.Wait()
+	return <-errs
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleWaitBeforeReceive: true}})
+	for range 20 {
+		analyzertest.Run(t, dir, a, "p")
+	}
 }
