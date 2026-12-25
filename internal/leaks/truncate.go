@@ -76,8 +76,16 @@ func isTestPackage(path string) bool {
 
 // helpsTests reports whether the file of fn imports the package testing.
 func (c *checker) helpsTests(fn *ssa.Function) bool {
+	return c.helpsTestsAt(fn.Pos())
+}
+
+// helpsTestsAt reports whether the file at pos imports the package testing.
+func (c *checker) helpsTestsAt(pos token.Pos) bool {
+	if !pos.IsValid() {
+		return false
+	}
 	for _, file := range c.pass.Files {
-		if file.FileStart <= fn.Pos() && fn.Pos() < file.FileEnd {
+		if file.FileStart <= pos && pos < file.FileEnd {
 			return slices.ContainsFunc(file.Imports, func(spec *ast.ImportSpec) bool { return spec.Path.Value == `"testing"` })
 		}
 	}

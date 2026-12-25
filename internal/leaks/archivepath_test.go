@@ -38,6 +38,32 @@ func BadZip(r *zip.Reader, dir string) error {
 	return nil
 }
 
+func BadZipOnce(r *zip.Reader, dir string) error {
+	for _, f := range r.File {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, f.Name)), 0o755); err != nil { // want "the path contains the name of a file in an archive"
+			return err
+		}
+		out, err := os.Create(filepath.Join(dir, f.Name))
+		if err != nil {
+			return err
+		}
+		out.Close()
+	}
+	return nil
+}
+
+func BadNestedJoin(r *zip.Reader, dir string) error {
+	for _, f := range r.File {
+		base := filepath.Join(dir, f.Name)
+		out, err := os.Create(filepath.Join(base, "sub")) // want "the path contains the name of a file in an archive"
+		if err != nil {
+			return err
+		}
+		out.Close()
+	}
+	return nil
+}
+
 func BadTar(tr *tar.Reader, dir string) error {
 	for {
 		header, err := tr.Next()

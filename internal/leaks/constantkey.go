@@ -102,12 +102,18 @@ func (c *checker) checkConstantKeys() {
 			}
 		}
 	})
-	for _, fn := range c.prog.Funcs {
+	funcs := c.prog.Funcs
+	if c.prog.SSA != nil && c.prog.SSA.Pkg != nil {
+		if init := c.prog.SSA.Pkg.Func("init"); init != nil {
+			funcs = append(slices.Clone(funcs), init)
+		}
+	}
+	for _, fn := range funcs {
 		if c.skip(fn.Pos()) {
 			continue
 		}
 		anyInstr(fn, func(instr ssa.Instruction) bool {
-			if store, ok := instr.(*ssa.Store); ok && isTokenKeyField(store.Addr) {
+			if store, ok := instr.(*ssa.Store); ok && !c.skip(store.Pos()) && isTokenKeyField(store.Addr) {
 				examine(fn, store.Pos(), "token", store.Val)
 			}
 			return false
@@ -135,17 +141,32 @@ func isTokenKeyField(addr ssa.Value) bool {
 
 // isForTests reports whether the code of fn at pos probably helps tests, as in the files fake.go and testutil.go.
 func (c *checker) isForTests(fn *ssa.Function, pos token.Pos) bool {
+	if !pos.IsValid() && fn != nil {
+		pos = fn.Pos()
+	}
 	file := strings.TrimSuffix(filepath.Base(c.pass.Fset.Position(pos).Filename), ".go")
-	return isTestPackage(file) || isTestPackage(c.pass.Pkg.Path()) || c.helpsTests(fn)
+	return isTestPackage(file) || isTestPackage(c.pass.Pkg.Path()) || c.helpsTestsAt(pos)
 }
 
 // constantBytes returns the conversion of a constant text that gives v its value, and this text. The conversion is nil if v
 // can have a different value.
 func (c *checker) constantBytes(v ssa.Value) (conversion *ssa.Convert, text string) {
-	if wrapped, ok := v.(*ssa.MakeInterface); ok {
-		v = wrapped.X
+	for range engine.MaxSteps {
+		if v == nil {
+			return nil, ""
+		}
+		if wrapped, ok := v.(*ssa.MakeInterface); ok {
+			v = wrapped.X
+			continue
+		}
+		next := c.declaredValue(v)
+		if next == nil || next == v {
+			v = next
+			break
+		}
+		v = next
 	}
-	conversion, ok := c.declaredValue(v).(*ssa.Convert)
+	conversion, ok := v.(*ssa.Convert)
 	if !ok {
 		return nil, ""
 	}
@@ -176,8 +197,14 @@ func (c *checker) onlyLoaded(variable *ssa.Global) bool {
 	if variable.Object() == nil || variable.Object().Exported() || variable.Pkg.Pkg != c.pass.Pkg {
 		return false
 	}
+	funcs := c.prog.Funcs
+	if c.prog.SSA != nil && c.prog.SSA.Pkg != nil {
+		if init := c.prog.SSA.Pkg.Func("init"); init != nil {
+			funcs = append(slices.Clone(funcs), init)
+		}
+	}
 	var operands []*ssa.Value
-	for _, fn := range c.prog.Funcs {
+	for _, fn := range funcs {
 		if anyInstr(fn, func(instr ssa.Instruction) bool {
 			switch x := instr.(type) {
 			case *ssa.UnOp:

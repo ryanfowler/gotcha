@@ -3,6 +3,10 @@ package leaks_test
 import (
 	"testing"
 
+	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
+	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -37,6 +41,14 @@ func BadField(db *sql.DB, r *http.Request) {
 	}
 	db.Query("SELECT id FROM users WHERE name = ? AND password = ?", body.Name, body.Password) // want "the query compares the stored password with the field Password of the request"
 	body.Password = "" // after the query
+}
+
+func BadPreDecodeInit(db *sql.DB, r *http.Request) {
+	body := Login{Password: ""}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return
+	}
+	db.Query("SELECT id FROM users WHERE name = ? AND password = ?", body.Name, body.Password) // want "the query compares the stored password with the field Password of the request"
 }
 
 type User struct {
@@ -75,6 +87,7 @@ func Good(db *sql.DB, r *http.Request) {
 	db.QueryRow("SELECT id FROM users WHERE name = ? AND password = ?", name, hash(r.FormValue("password")))
 	db.QueryRow("SELECT id FROM users WHERE name = ? AND password = MD5(?)", name, r.FormValue("password"))
 	db.QueryRow("SELECT password FROM users WHERE name = ?", name)
+	db.QueryRow("SELECT id FROM users WHERE password = $9223372036854775807", r.FormValue("password"))
 	db.Exec("UPDATE users SET password = ? WHERE name = ?", r.FormValue("password"), name)
 
 	var body Login
@@ -91,4 +104,52 @@ func Good(db *sql.DB, r *http.Request) {
 	db.Query("SELECT id FROM users WHERE name = ? AND password = ?", body.Name, body.Password)
 }
 `)
+}
+
+func TestPlainPasswordGorm(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"gorm.io/gorm/gorm.go": `package gorm
+
+type DB struct{}
+
+func (db *DB) Where(query any, args ...any) *DB { return db }
+func (db *DB) First(dest any, conds ...any) *DB { return db }
+`,
+		"p/p.go": `package p
+
+import (
+	"encoding/json"
+	"net/http"
+
+	"gorm.io/gorm"
+)
+
+type Login struct{ Name, Password string }
+type User struct{ ID int }
+
+func BadWhereSpaceless(db *gorm.DB, r *http.Request) {
+	var body Login
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return
+	}
+	var user User
+	db.Where("password=?", body.Password).First(&user) // want "the query compares the stored password with the field Password of the request"
+}
+
+func BadFirstSpaceless(db *gorm.DB, r *http.Request) {
+	var body Login
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return
+	}
+	var user User
+	db.First(&user, "password=$1", body.Password) // want "the query compares the stored password with the field Password of the request"
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RulePlainPassword: true}})
+	analyzertest.Run(t, dir, diagOnly(a), "p")
 }

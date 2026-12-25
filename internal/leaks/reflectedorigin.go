@@ -82,14 +82,24 @@ func allowsEachOrigin(setting ssa.Instruction) bool {
 			value = closure.Fn
 		}
 		accepts, ok := value.(*ssa.Function)
-		return ok && len(accepts.Blocks) > 0 && !anyInstr(accepts, func(instr ssa.Instruction) bool {
-			result, ok := instr.(*ssa.Return)
-			if !ok {
+		if !ok || len(accepts.Blocks) == 0 {
+			return false
+		}
+		returns := false
+		for _, b := range accepts.Blocks {
+			if unreachableBlock(b) || len(b.Instrs) == 0 {
+				continue
+			}
+			result, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+			if !ok || len(result.Results) == 0 {
+				continue
+			}
+			returns = true
+			if yes, _ := boolConstVal(engine.ReturnedValue(result, 0)); !yes {
 				return false
 			}
-			yes, _ := boolConstVal(result.Results[0])
-			return !yes
-		})
+		}
+		return returns
 	}
 	return false
 }

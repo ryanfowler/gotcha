@@ -39,11 +39,15 @@ func (c *checker) checkArchivePaths() {
 		if !writesPath.has(name) {
 			return
 		}
-		entry := entryInPath(call.Call.Args[0], 0)
-		if entry == nil || reported[entry.X.(*ssa.FieldAddr).X] || examinesEntry(entry) {
+		entry := entryInPath(call.Call.Args[0], 0, false)
+		if entry == nil {
 			return
 		}
-		reported[entry.X.(*ssa.FieldAddr).X] = true
+		owner := archiveEntry(entry.X.(*ssa.FieldAddr))
+		if reported[owner] || examinesEntry(entry) {
+			return
+		}
+		reported[owner] = true
 		c.emit(fn, report.RuleArchivePath, call.Pos(), engine.Frame(fn).RelString(c.pass.Pkg),
 			"an archive can write a file outside of the target folder",
 			"the path contains the name of a file in an archive, and this name can contain ../; use os.Root, or examine the name with filepath.IsLocal",
@@ -55,18 +59,21 @@ func (c *checker) checkArchivePaths() {
 }
 
 // entryInPath returns the read of the name of a file in an archive, if v is a path with a folder and then this name.
-func entryInPath(v ssa.Value, depth int) *ssa.UnOp {
+func entryInPath(v ssa.Value, depth int, inFolder bool) *ssa.UnOp {
 	if depth == maxTextSteps {
 		return nil
 	}
 	switch x := engine.Origin(v).(type) {
 	case *ssa.UnOp:
-		if isEntryName(x) && depth > 0 {
+		if isEntryName(x) && inFolder {
 			return x
 		}
 	case *ssa.BinOp:
 		if x.Op == token.ADD {
-			return entryInPath(x.Y, depth+1)
+			if entry := entryInPath(x.X, depth+1, inFolder); entry != nil {
+				return entry
+			}
+			return entryInPath(x.Y, depth+1, true)
 		}
 	case *ssa.Call:
 		name := calleeName(x)
@@ -74,15 +81,24 @@ func entryInPath(v ssa.Value, depth int) *ssa.UnOp {
 			return nil
 		}
 		args := argsOf(&x.Call)
+		argInFolder := inFolder
 		if joinsPath.has(name) {
+			if len(args) > 0 {
+				if entry := entryInPath(args[0], depth+1, inFolder); entry != nil {
+					return entry
+				}
+			}
 			for len(args) > 1 && isRoot(args[0]) {
 				args = args[1:] // filepath.Join("/", name) removes each ../ at the start of the name
 			}
 			args = args[min(1, len(args)):] // the folder
+			argInFolder = true
+		} else if name == "fmt.Sprintf" {
+			argInFolder = true
 		}
 		for _, arg := range args {
 			if isString(arg.Type()) && !cleansStart(arg) {
-				if entry := entryInPath(arg, depth+1); entry != nil {
+				if entry := entryInPath(arg, depth+1, argInFolder); entry != nil {
 					return entry
 				}
 			}
@@ -105,21 +121,22 @@ func isEntryName(load *ssa.UnOp) bool {
 	return false
 }
 
+// archiveEntry returns the *zip.File or *tar.Header whose field Name is at entry.
+func archiveEntry(entry *ssa.FieldAddr) ssa.Value {
+	owner := entry.X
+	if embedded, ok := owner.(*ssa.FieldAddr); ok {
+		return embedded.X
+	}
+	return owner
+}
+
 // examinesEntry reports whether the function possibly examines the name that entry reads, or gives the full entry to
 // a different function of the program.
 func examinesEntry(entry *ssa.UnOp) bool {
-	owner := entry.X.(*ssa.FieldAddr).X
-	embedded, isZip := owner.(*ssa.FieldAddr)
-	if isZip {
-		owner = embedded.X
-	}
+	owner := archiveEntry(entry.X.(*ssa.FieldAddr))
 	return anyInstr(entry.Parent(), func(instr ssa.Instruction) bool {
 		if load, ok := instr.(*ssa.UnOp); ok && isEntryName(load) {
-			addr := load.X.(*ssa.FieldAddr).X
-			if inner, ok := addr.(*ssa.FieldAddr); ok {
-				addr = inner.X
-			}
-			return addr == owner && archiveFlow.examinesText(load, 0)
+			return archiveEntry(load.X.(*ssa.FieldAddr)) == owner && archiveFlow.examinesText(load, 0)
 		}
 		call, ok := instr.(*ssa.Call)
 		return ok && slices.Contains(call.Call.Args, owner) && !strings.HasPrefix(calleeName(call), "(*archive/")

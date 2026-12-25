@@ -26,7 +26,7 @@ var htmlFlow = requestFlow{
 	gives:  givesRequestText,
 	builds: commandFlow.builds,
 	uses: func(_ *ssa.Call, name string) bool {
-		return name == "io.WriteString" || name == "(net/http.ResponseWriter).Write" || name == "errors.New" || sendsHTML.has(name) || sendsPage.has(name) || setsHeader.has(name)
+		return name == "io.WriteString" || name == "(net/http.ResponseWriter).Write" || name == "fmt.Fprintf" || name == "errors.New" || sendsHTML.has(name) || sendsPage.has(name) || setsHeader.has(name)
 	},
 }
 
@@ -100,26 +100,39 @@ func pageOf(fn *ssa.Function, call *ssa.Call, name string) (page []ssa.Value, is
 	default:
 		return nil, false
 	}
-	known := true
+	var htmlHeaders map[ssa.Instruction]bool
+	var otherHeaders []*ssa.Call
 	anyInstr(fn, func(instr ssa.Instruction) bool {
 		header, ok := instr.(*ssa.Call)
 		if !ok || !setsHeader.hasFunc(calleeOf(&header.Call)) {
 			return false
 		}
 		args := argsOf(&header.Call)
+		if len(args) < 3 || responseOf(args[0]) == nil {
+			return false
+		}
 		if key, ok := stringConst(args[1]); ok && !strings.EqualFold(key, "Content-Type") {
+			return false
+		}
+		if !engine.MayPrecede(header, call, nil) {
 			return false
 		}
 		kind, _ := stringConst(args[2])
 		if startsWithFold(kind, "text/html") {
+			if htmlHeaders == nil {
+				htmlHeaders = make(map[ssa.Instruction]bool)
+			}
+			htmlHeaders[header] = true
 			isHTML = true
 		} else {
-			known = false
+			otherHeaders = append(otherHeaders, header)
 		}
 		return false
 	})
-	if !known {
-		return nil, false
+	for _, header := range otherHeaders {
+		if engine.Reaches(header, call, func(instr ssa.Instruction) bool { return htmlHeaders[instr] }, nil) {
+			return nil, false
+		}
 	}
 	return page, isHTML
 }

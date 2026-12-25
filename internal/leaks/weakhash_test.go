@@ -3,6 +3,10 @@ package leaks_test
 import (
 	"testing"
 
+	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
+	"github.com/ryanfowler/gotcha/internal/leaks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -15,6 +19,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"sync"
 )
 
 type User struct {
@@ -47,6 +52,27 @@ func BadCompare(user *User, password string) bool {
 	return user.Password == hash(password) // want "the code compares a password with the result of sha256.New"
 }
 
+var hashMu sync.Mutex
+
+func hashWithDefer(text string) (string, error) {
+	hashMu.Lock()
+	defer hashMu.Unlock()
+	if text == "" {
+		return "", fmt.Errorf("empty")
+	}
+	h := sha256.New()
+	h.Write([]byte(text))
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func BadDeferHelper(user *User, password string) bool {
+	hashed, err := hashWithDefer(password)
+	if err != nil {
+		return false
+	}
+	return user.Password == hashed // want "the code compares a password with the result of sha256.New"
+}
+
 func BadQuery(db *sql.DB, name, password string) {
 	db.QueryRow("SELECT id FROM users WHERE name = ? AND password = ?", name, Md5Hex(password)) // want "the query compares a password with the result of p.Md5Hex"
 }
@@ -68,4 +94,32 @@ func Good(user *User, request *Request, password string) {
 	user.Password = password
 }
 `)
+}
+
+func TestWeakPasswordHashGorm(t *testing.T) {
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		"gorm.io/gorm/gorm.go": `package gorm
+
+type DB struct{}
+
+func (db *DB) Where(query any, args ...any) *DB     { return db }
+func (db *DB) First(dest any, conds ...any) *DB     { return db }
+`,
+		"p/p.go": `package p
+
+import "gorm.io/gorm"
+
+func Md5Hex(text string) string { return text }
+
+func BadSpaceless(db *gorm.DB, password string) {
+	db.Where("password=?", Md5Hex(password)) // want "the query compares a password with the result of p.Md5Hex"
+}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleWeakPasswordHash: true}})
+	analyzertest.Run(t, dir, diagOnly(a), "p")
 }

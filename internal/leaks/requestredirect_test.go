@@ -22,12 +22,15 @@ func Bad(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, r.FormValue("url"), http.StatusFound) // want "the address of the redirect is the text that FormValue gives"
+	http.Redirect(w, r, strings.TrimSpace(r.FormValue("trimmed")), http.StatusFound) // want "the address of the redirect is the text that FormValue gives"
 }
 
 func safe(next string) string { return "/" }
 
 func Good(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/login?next="+r.FormValue("next1"), http.StatusFound)
+	http.Redirect(w, r, strings.TrimSpace("/users/"+r.FormValue("id")), http.StatusFound)
+	http.Redirect(w, r, strings.TrimSpace("https://example.com/"+r.FormValue("path")), http.StatusFound)
 	http.Redirect(w, r, safe(r.FormValue("next2")), http.StatusFound)
 	next := r.FormValue("next3")
 	if !strings.HasPrefix(next, "/") {

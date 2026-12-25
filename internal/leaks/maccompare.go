@@ -83,8 +83,7 @@ func isFixed(v ssa.Value) bool {
 	case *ssa.Convert:
 		return isConst(x.X)
 	case *ssa.Slice:
-		_, literal := x.X.(*ssa.Alloc)
-		return literal
+		return isFixedSlice(x)
 	case *ssa.Call:
 		if calleeName(x) != "(hash.Hash).Sum" {
 			return false
@@ -154,6 +153,59 @@ func isSalt(v ssa.Value) bool {
 	return strings.EqualFold(name, "salt")
 }
 
+// isFixedSlice reports whether x is a slice of a local array whose elements are only initialized with constants and
+// never modified.
+func isFixedSlice(x *ssa.Slice) bool {
+	alloc, ok := x.X.(*ssa.Alloc)
+	if !ok {
+		return false
+	}
+	for _, ref := range *alloc.Referrers() {
+		switch ref := ref.(type) {
+		case *ssa.DebugRef:
+		case *ssa.Slice:
+			if ref != x {
+				return false
+			}
+		case *ssa.IndexAddr:
+			if ref.X != alloc {
+				return false
+			}
+			for _, use := range *ref.Referrers() {
+				switch use := use.(type) {
+				case *ssa.DebugRef:
+				case *ssa.Store:
+					if use.Addr != ssa.Value(ref) || !isConst(use.Val) {
+						return false
+					}
+				default:
+					return false
+				}
+			}
+		default:
+			return false
+		}
+	}
+	for _, ref := range *x.Referrers() {
+		switch ref := ref.(type) {
+		case *ssa.DebugRef, *ssa.Convert:
+		case *ssa.Call:
+			if builtin, ok := ref.Call.Value.(*ssa.Builtin); ok {
+				if builtin.Name() == "len" || builtin.Name() == "cap" {
+					continue
+				}
+				return false
+			}
+			if name := calleeName(ref); name != "bytes.Equal" && name != "crypto/hmac.Equal" {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // macFrom returns the call that calculates a MAC in the function that call calls, if its result with this index is
 // always this MAC, or an empty value with an error.
 func macFrom(call *ssa.Call, index, depth int) (mac *ssa.Call) {
@@ -161,14 +213,26 @@ func macFrom(call *ssa.Call, index, depth int) (mac *ssa.Call) {
 	if callee == nil {
 		return nil
 	}
+	found := false
 	for _, block := range callee.Blocks {
-		result, ok := block.Instrs[len(block.Instrs)-1].(*ssa.Return)
-		if !ok || isConst(result.Results[index]) {
+		if unreachableBlock(block) || len(block.Instrs) == 0 {
 			continue
 		}
-		if mac = macIn(result.Results[index], depth+1); mac == nil {
+		result, ok := block.Instrs[len(block.Instrs)-1].(*ssa.Return)
+		if !ok || index >= len(result.Results) {
+			continue
+		}
+		val := engine.ReturnedValue(result, index)
+		if isConst(val) {
+			continue
+		}
+		found = true
+		if mac = macIn(val, depth+1); mac == nil {
 			return nil
 		}
+	}
+	if !found {
+		return nil
 	}
 	return mac
 }

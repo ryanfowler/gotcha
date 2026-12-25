@@ -126,14 +126,26 @@ func fastHashFrom(call *ssa.Call, depth int) (hash *ssa.Call) {
 	if function == nil {
 		return nil
 	}
+	found := false
 	for _, block := range function.Blocks {
-		result, ok := block.Instrs[len(block.Instrs)-1].(*ssa.Return)
-		if !ok || len(result.Results) == 0 || isConst(result.Results[0]) {
+		if unreachableBlock(block) || len(block.Instrs) == 0 {
 			continue
 		}
-		if hash = fastHashIn(result.Results[0], depth+1); hash == nil {
+		result, ok := block.Instrs[len(block.Instrs)-1].(*ssa.Return)
+		if !ok || len(result.Results) == 0 {
+			continue
+		}
+		val := engine.ReturnedValue(result, 0)
+		if isConst(val) {
+			continue
+		}
+		found = true
+		if hash = fastHashIn(val, depth+1); hash == nil {
 			return nil
 		}
+	}
+	if !found {
+		return nil
 	}
 	return hash
 }

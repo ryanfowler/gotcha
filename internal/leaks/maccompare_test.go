@@ -20,6 +20,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 )
 
 func Bad(r *http.Request, key, body []byte) bool {
@@ -67,7 +68,40 @@ func Good(r *http.Request, key, body, signature []byte) bool {
 func GoodFixed(key, body []byte, other hash.Hash) bool {
 	mac := hmac.New(sha256.New, key)
 	mac.Write(body)
-	return bytes.Equal(mac.Sum(nil), []byte("expected")) || bytes.Equal(mac.Sum(nil), []byte{}) || bytes.Equal(mac.Sum(nil), other.Sum(nil))
+	return bytes.Equal(mac.Sum(nil), []byte("expected")) || bytes.Equal(mac.Sum(nil), []byte{}) || bytes.Equal(mac.Sum(nil), []byte{0, 1}) || bytes.Equal(mac.Sum(nil), other.Sum(nil))
+}
+
+func BadDecodedArray(key, body, encoded []byte) bool {
+	var got [32]byte
+	if _, err := hex.Decode(got[:], encoded); err != nil {
+		return false
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write(body)
+	return bytes.Equal(mac.Sum(nil), got[:]) // want "bytes.Equal stops at the first different byte"
+}
+
+var signMu sync.Mutex
+
+func signWithDefer(key, body []byte) (string, error) {
+	signMu.Lock()
+	defer signMu.Unlock()
+	mac := hmac.New(sha256.New, key)
+	if _, err := mac.Write(body); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(mac.Sum(nil)), nil
+}
+
+func BadDeferHelper(r *http.Request, key, body []byte) error {
+	expected, err := signWithDefer(key, body)
+	if err != nil {
+		return err
+	}
+	if r.Header.Get("X-Signature") != expected { // want "the operator != stops at the first different byte"
+		return fmt.Errorf("wrong signature")
+	}
+	return nil
 }
 
 func BadFold(r *http.Request, key, body []byte) bool {

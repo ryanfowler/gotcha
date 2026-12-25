@@ -75,4 +75,23 @@ func shuffle() int { return rand.New(rand.NewSource(42)).Intn(10) } // a differe
 
 func GenerateToken() string { return string(rune('a' + rand.Intn(26))) } // Go selects the seed
 `)
+	runRule(t, report.RulePredictableSecret, `package p
+
+import (
+	"math/rand"
+	"time"
+)
+
+const letters = "abcdef"
+
+var rng = rand.New(rand.NewSource(time.Now().UnixNano()))
+
+func NewToken() string {
+	b := make([]byte, 16)
+	for i := range b {
+		b[i] = letters[rng.Intn(len(letters))] // want "the function NewToken makes its result with math/rand"
+	}
+	return string(b)
+}
+`)
 }

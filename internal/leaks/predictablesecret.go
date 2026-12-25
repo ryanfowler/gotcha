@@ -32,14 +32,25 @@ var (
 // The rule is silent if the package does not select a seed, because Go then uses a random seed.
 func (c *checker) checkPredictableSecrets() {
 	var seeds, sources *ssa.Call // for the functions of the package math/rand, and for the methods of a rand.Rand
-	c.eachNamedCall(func(_ *ssa.Function, call *ssa.Call, name string) {
+	record := func(_ *ssa.Function, call *ssa.Call, name string) {
 		switch name {
 		case "math/rand.Seed":
 			seeds = call
 		case "math/rand.NewSource":
 			sources = call
 		}
-	})
+	}
+	if c.prog.SSA != nil && c.prog.SSA.Pkg != nil {
+		if init := c.prog.SSA.Pkg.Func("init"); init != nil {
+			anyInstr(init, func(instr ssa.Instruction) bool {
+				if call, ok := instr.(*ssa.Call); ok && calleeName(call) != "" && !c.skip(call.Pos()) {
+					record(init, call, calleeName(call))
+				}
+				return false
+			})
+		}
+	}
+	c.eachNamedCall(record)
 	if seeds == nil && sources == nil {
 		return
 	}
