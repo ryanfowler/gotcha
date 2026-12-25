@@ -92,7 +92,8 @@ func onlyWrites(file ssa.Value, write **ssa.CallCommon) bool {
 				if !slices.Contains([]string{"Write", "WriteString", "ReadFrom", "Close", "Chmod", "Chown", "Name", "Sync"}, name) {
 					return false
 				}
-				if (strings.HasPrefix(name, "Write") || name == "ReadFrom") && !isConstant(call.Args[1]) {
+				// A constant text usually gives the same content each time.
+				if (strings.HasPrefix(name, "Write") || name == "ReadFrom") && !inspect.IsConst(inspect.Unconverted(call.Args[1])) {
 					*write = call
 				}
 			case makesWriter.HasFunc(callee) && call.Args[0] == file:
@@ -105,16 +106,6 @@ func onlyWrites(file ssa.Value, write **ssa.CallCommon) bool {
 		}
 	}
 	return true
-}
-
-// isConstant reports whether v is a constant text. A file that gets only such a text usually has
-// the same content each time.
-func isConstant(v ssa.Value) bool {
-	if converted, ok := v.(*ssa.Convert); ok {
-		v = converted.X
-	}
-	_, ok := v.(*ssa.Const)
-	return ok
 }
 
 // makesWriter matches the functions that write to their first argument, or give a writer that

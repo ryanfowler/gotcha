@@ -1,7 +1,6 @@
 package httpserver
 
 import (
-	"go/token"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -89,16 +88,9 @@ func needsImpossibleError(fatal *ssa.Call, path []*ssa.Call) bool {
 // failureBefore returns the error that is not nil whenever call runs, because the nearest check of an error examines it.
 func failureBefore(call *ssa.Call) (err ssa.Value) {
 	engine.VisitConditions(call, func(branch *ssa.If, holds bool) bool {
-		compare, ok := branch.Cond.(*ssa.BinOp)
-		if !ok || compare.Op != token.NEQ && compare.Op != token.EQL || (compare.Op == token.NEQ) != holds {
-			return true
-		}
-		value, other := compare.X, compare.Y
-		if engine.IsNilConst(value) {
-			value, other = other, value
-		}
-		if engine.IsNilConst(other) && inspect.IsError(value.Type()) {
-			err = value
+		check, ok := inspect.FactOf(branch.Cond, holds)
+		if ok && check.IsNilCheck() && !check.Holds && inspect.IsError(check.X.Type()) {
+			err = check.X
 		}
 		return err == nil
 	})

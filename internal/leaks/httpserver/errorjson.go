@@ -210,10 +210,8 @@ func makerOf(err ssa.Value) *types.Func {
 func isCheckedFailure(call *ssa.Call, err ssa.Value) bool {
 	checked := false
 	engine.Conditions(call, func(branch *ssa.If, holds bool) {
-		compare, ok := branch.Cond.(*ssa.BinOp)
-		if ok && (compare.Op == token.NEQ) == holds && (compare.Op == token.NEQ || compare.Op == token.EQL) {
-			checked = checked || inspect.SameError(engine.Origin(compare.X), engine.Origin(err)) && engine.IsNilConst(compare.Y) || inspect.SameError(engine.Origin(compare.Y), engine.Origin(err)) && engine.IsNilConst(compare.X)
-		}
+		check, ok := inspect.FactOf(branch.Cond, holds)
+		checked = checked || ok && check.IsNilCheck() && !check.Holds && inspect.SameError(engine.Origin(check.X), engine.Origin(err))
 	})
 	return checked
 }

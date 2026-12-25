@@ -205,7 +205,7 @@ func setsSameSeen(run *ssa.Function, addr ssa.Value, depth int, seen map[*ssa.Fu
 	return engine.AnyInstr(run, func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.Store:
-			return sameField(x.Addr, addr) && (depth == 0 || isShared(x.Addr))
+			return inspect.SameStorage(x.Addr, addr) && (depth == 0 || isShared(x.Addr))
 		case *ssa.Call:
 			callee := x.Call.StaticCallee()
 			return callee != nil && callee.Pkg == run.Pkg && len(callee.Blocks) > 0 &&
@@ -233,14 +233,6 @@ func testsShared(fn, run *ssa.Function) bool {
 		f, _ := inspect.FactOf(branch.Cond, true)
 		return examines(f.X) || examines(f.Y)
 	})
-}
-
-// sameField reports whether two addresses are of the same package variable, or of the same
-// field of a type.
-func sameField(a, b ssa.Value) bool {
-	x, ok := a.(*ssa.FieldAddr)
-	y, ok2 := b.(*ssa.FieldAddr)
-	return a == b || ok && ok2 && x.Field == y.Field && types.Identical(x.X.Type(), y.X.Type())
 }
 
 func reportOnce(c *inspect.Checker, fn *ssa.Function, do *ssa.Call, stored *ssa.Store, ret *ssa.Return) {

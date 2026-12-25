@@ -1380,7 +1380,8 @@ func Bad(dir string, files fs.FS) {
 	filepath.Glob("src/**/*.go")                     // want "Glob gives .. the same meaning as ., so the pattern matches only the files in folders of one level"
 	filepath.Glob(dir + "/**/*.go")                  // want "Glob gives"
 	filepath.Glob(filepath.Join(dir, "**", "*.go"))  // want "Glob gives"
-	filepath.Glob(dir + "/**/" + dir) // want "Glob gives"
+	filepath.Glob(dir + "/**/" + dir)                // want "Glob gives"
+	filepath.Glob(dir + ("/**/" + dir))              // want "Glob gives"
 	fs.Glob(files, "**/*.tmpl")                      // want "Glob gives"
 }
 
@@ -1390,6 +1391,13 @@ func Good(dir string) {
 	filepath.Glob("a**b")
 	filepath.Glob(dir + "**" + dir)
 	filepath.Glob(dir + "/**" + dir)
+	var p, q string
+	f := func() { p = dir + p }
+	f()
+	filepath.Glob(p)
+	g := func() { q = q + dir }
+	g()
+	filepath.Glob(q)
 }
 `)
 }
@@ -1483,6 +1491,10 @@ func Bad(c *gin.Context, w io.Writer) {
 		json.NewEncoder(w).Encode(map[string]interface{}{"message": err}) // want "writes an error value"
 	}
 	json.Marshal(errors.New("a")) // want "writes an error value"
+	bad := !(err == nil)
+	if bad {
+		c.JSON(500, err) // want "writes an error value"
+	}
 }
 
 func GoodReplaced() {
@@ -1752,6 +1764,14 @@ func end(err error) { log.Fatal(err) }
 func goodCaller(w http.ResponseWriter, r *http.Request) {
 	if _, err := os.Hostname(); nil != err {
 		end(err)
+	}
+}
+
+func goodNegated(w http.ResponseWriter, r *http.Request) {
+	_, err := json.Marshal(1)
+	bad := !(err == nil)
+	if bad {
+		log.Fatal(err)
 	}
 }
 
