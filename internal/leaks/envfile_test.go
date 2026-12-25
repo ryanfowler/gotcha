@@ -101,6 +101,7 @@ func Good(m *http.ServeMux, e *gin.Engine, r *mux.Router) {
 	m.Handle("/swagger.yaml", http.FileServer(root))
 	m.Handle("/one.yaml", label("docs/", http.FileServer(root)))
 	m.Handle("/{$}", http.FileServer(root))
+	m.Handle("/app/*", http.StripPrefix("/app", http.FileServer(root)))
 	m.Handle("/api/{version}/", http.StripPrefix("/api", http.FileServer(root)))
 	m.Handle("/", hideDots(http.FileServer(root)))
 	m.Handle("GET /login.css", http.FileServer(root))

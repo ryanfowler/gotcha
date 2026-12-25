@@ -176,8 +176,12 @@ func callServesTop(call *ssa.Call, handler ssa.Value, prefix string, depth int) 
 		if !ok || !strings.HasPrefix(route, "/") {
 			continue
 		}
-		// A route for many files ends with a slash, or with a variable part, as in "/app/{file...}" or "/app/*file".
+		// A route for many files ends with a slash, or with a variable part, as in "/app/{file...}" or "/app/*file". But a
+		// star has no special meaning in the standard library.
 		if i := strings.IndexAny(route, "*{"); i >= 0 {
+			if route[i] == '*' && engine.FuncIs(callee, "net/http.Handle", "(*net/http.ServeMux).Handle") {
+				return false
+			}
 			if strings.Contains(route[i:], "/") || route[i:] == "{$}" {
 				return false
 			}
