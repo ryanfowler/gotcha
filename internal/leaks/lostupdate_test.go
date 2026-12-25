@@ -38,6 +38,46 @@ func (db *DB) Save(value any) *DB                        { return db }
 func (db *DB) Update(column string, value any) *DB       { return db }
 func (db *DB) Transaction(f func(tx *DB) error) error    { return f(db) }
 `,
+		"gorm.io/driver/sqlite/sqlite.go": `package sqlite
+
+func Open(name string) any { return nil }
+`,
+		"q/config/config.go": `package config
+
+import (
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
+)
+
+var DB *gorm.DB
+
+var Dialector = sqlite.Open("app.db")
+`,
+		"q/q.go": `package q
+
+import (
+	"gorm.io/gorm"
+	"q/config"
+)
+
+type User struct{ Balance float64 }
+
+func Pay(id int, amount float64) error {
+	var user User
+	config.DB.First(&user, id)
+	user.Balance -= amount
+	return config.DB.Save(&user).Error // want "the function reads Balance at q.go:12"
+}
+
+func GoodTransaction(id int, amount float64) error {
+	return config.DB.Transaction(func(tx *gorm.DB) error {
+		var user User
+		tx.First(&user, id)
+		user.Balance -= amount
+		return tx.Save(&user).Error
+	})
+}
+`,
 		"p/p.go": `package p
 
 import (
@@ -130,5 +170,5 @@ func GoodNew(db *gorm.DB, amount float64) error {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleLostUpdate: true}}), "p")
+	analyzertest.Run(t, dir, leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleLostUpdate: true}}), "p", "q")
 }

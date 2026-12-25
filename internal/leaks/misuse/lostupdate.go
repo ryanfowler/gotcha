@@ -3,20 +3,24 @@ package misuse
 import (
 	"go/token"
 	"go/types"
+	"reflect"
 	"slices"
 	"strings"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
 var (
-	readsRow  = engine.NewFuncSet(map[string]string{bothGorms: "First Take Last Find"})
-	savesRow  = engine.NewFuncSet(map[string]string{bothGorms: "Save Updates"})
-	savesText = engine.NewFuncSet(map[string]string{bothGorms: "Update UpdateColumn"})
+	readsRow          = engine.NewFuncSet(map[string]string{bothGorms: "First Take Last Find"})
+	savesRow          = engine.NewFuncSet(map[string]string{bothGorms: "Save Updates"})
+	savesText         = engine.NewFuncSet(map[string]string{bothGorms: "Update UpdateColumn"})
+	beginsTransaction = engine.NewFuncSet(map[string]string{bothGorms: "Begin BeginTx"})
 	// namesAmount matches the names of fields with an amount that many requests change.
 	namesAmount = inspect.NameWords{Ends: inspect.Words("balance stock quantity inventory credit credits points coins")}
 	// namesLock matches the names of functions that keep other requests away, and of a field for the version of a row.
@@ -31,8 +35,9 @@ var (
 //
 // Two requests at the same time read the same balance, and the second Save removes the change of the first one. A
 // transaction does not prevent this without a lock of the row. The rule is silent if the function uses a lock, or if the
-// row has a version.
+// row has a version. It is also silent for a transaction of SQLite, because there the second write fails.
 func CheckLostUpdates(c *inspect.Checker) {
+	usesSQLite, _ := c.Pass.ResultOf[SQLiteAnalyzer].(bool)
 	c.EachNamedCall(func(fn *ssa.Function, save *ssa.Call, name string) {
 		var change *amountChange
 		switch {
@@ -47,7 +52,7 @@ func CheckLostUpdates(c *inspect.Checker) {
 			return
 		}
 		read := readBefore(fn, change)
-		if read == nil || usesLock(engine.Frame(fn)) {
+		if read == nil || usesLock(engine.Frame(fn)) || usesSQLite && inTransaction(read) {
 			return
 		}
 		c.Emit(fn, report.RuleLostUpdate, save.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
@@ -125,6 +130,42 @@ func readBefore(fn *ssa.Function, change *amountChange) (read *ssa.Call) {
 		return read != nil
 	})
 	return read
+}
+
+// inTransaction reports whether the query of the call read can belong to a transaction: it starts with Begin, or with a
+// parameter of the function.
+func inTransaction(read *ssa.Call) bool {
+	for query := engine.Origin(read); ; {
+		call, ok := query.(*ssa.Call)
+		if !ok {
+			_, parameter := query.(*ssa.Parameter)
+			_, captured := query.(*ssa.FreeVar)
+			return parameter || captured
+		}
+		args := inspect.ArgsOf(&call.Call)
+		if len(args) == 0 || beginsTransaction.HasFunc(inspect.CalleeOf(&call.Call)) {
+			return true
+		}
+		query = engine.Origin(args[0])
+	}
+}
+
+// SQLiteAnalyzer finds the packages that are a driver for SQLite, or that need one. An import does not show the packages
+// that it needs if its types do not use them, so the analyzer exports a fact.
+var SQLiteAnalyzer = &analysis.Analyzer{
+	Name:       "gotchasqlite",
+	Doc:        "finds the packages that use SQLite",
+	FactTypes:  []analysis.Fact{new(facts.UsesSQLite)},
+	ResultType: reflect.TypeFor[bool](),
+	Run: func(pass *analysis.Pass) (any, error) {
+		uses := pass.Pkg.Name() == "sqlite" || slices.ContainsFunc(pass.Pkg.Imports(), func(needed *types.Package) bool {
+			return pass.ImportPackageFact(needed, new(facts.UsesSQLite))
+		})
+		if uses {
+			pass.ExportPackageFact(new(facts.UsesSQLite))
+		}
+		return uses, nil
+	},
 }
 
 // hasVersion reports whether the struct at the address row has a field for its version.

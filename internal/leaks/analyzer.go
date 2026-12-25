@@ -43,6 +43,7 @@ var factsOf = map[string][]*analysis.Analyzer{
 	report.RuleNilResultUse:     {errcheck.NilResultAnalyzer},
 	report.RuleEndedContext:     {resource.ContextAnalyzer},
 	report.RuleEarlyEnv:         {misuse.EnvAnalyzer},
+	report.RuleLostUpdate:       {misuse.SQLiteAnalyzer},
 	report.RuleRequestInSQL:     {security.TextAnalyzer},
 	report.RuleRequestInPath:    {security.TextAnalyzer},
 	report.RuleRequestInCommand: {security.TextAnalyzer},
