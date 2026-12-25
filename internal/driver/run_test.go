@@ -476,7 +476,7 @@ func TestParseOrderDeterministic(t *testing.T) {
 
 	s := testSuite(t, report.RuleAtomicAlign32)
 	for iter := range 5 {
-		rep, broken, err := Run(s, []string{"./p"}, Options{Jobs: 4})
+		rep, broken, err := Run(t.Context(), s, []string{"./p"}, Options{Jobs: 4})
 		if err != nil || broken != nil {
 			t.Fatalf("run %d: err = %v, broken = %v", iter, err, broken)
 		}
