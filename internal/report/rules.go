@@ -80,6 +80,7 @@ const (
 	RuleWaitBeforeReceive      = "wait-before-receive"
 	RuleConstantIV             = "constant-iv"
 	RuleWrongTokenTime         = "wrong-token-time"
+	RuleRequestInURL           = "request-in-url"
 	RuleRequestSetsRole        = "request-sets-role"
 	RuleNoneCookie             = "insecure-none-cookie"
 	RuleReflectedOrigin        = "reflected-origin"
@@ -2063,6 +2064,19 @@ var Rules = []RuleInfo{
 		Consequence: ConsequenceVulnerability,
 		Trigger:     "A client sends a request with a value for the field.",
 		Assumes:     "Each person can use the function, and a higher role gives more rights.",
+	},
+	{
+		ID:          RuleRequestInURL,
+		Module:      ModuleSecurity,
+		Severity:    SeverityError,
+		Selection:   OnRequest,
+		Summary:     "a client can select the server that gets a request",
+		Finds:       "A request to a server that a client selects, as in `http.Get(r.FormValue(\"url\"))` or `http.Get(\"http://\" + c.Query(\"host\"))`. The client can thus reach the internal network. The rule is silent if the code possibly examines the text. Permit only known hosts",
+		Cause:       "The server sends a request to an address that a client selects. The client can thus reach servers that only this server can reach, such as a database, an administration page, or the service of a cloud that gives the credentials of the server.",
+		Fix:         "Permit only known hosts, or refuse the private addresses in the function Control of a net.Dialer.",
+		Consequence: ConsequenceVulnerability,
+		Trigger:     "A client sends an address in the network of the server.",
+		Assumes:     "The network contains a server that a client must not reach, and no proxy refuses the address.",
 	},
 	{
 		ID:          RuleOutsideTransaction,

@@ -1312,6 +1312,10 @@ These rules of this work are opt-in:
 - `constant-iv`: an encryption uses the same initialization vector or nonce for each message. The first scan gave 13
   findings in 13 projects. In approximately 5 of them, a different system needs this constant, such as the server of a
   car manufacturer, so the author cannot change it. The rule cannot see this difference.
+- `request-in-url`: the server sends a request to an address that a client selects. A code search gave 51 findings in
+  37 projects, and the client selects the address in all of them. But approximately 10 projects are examples for
+  security tools or courses, and approximately 7 are programs that do this on purpose, such as a proxy. The rule
+  cannot see this difference.
 - `refused-command`: an `exec.Cmd` runs a second time, or `Output` runs after the code set `Stdout`. The reviewed
   projects have no finding. On 84 projects of a code search it has 1 finding, a real defect (dce-go).
 - `untrimmed-line`: the code compares a line from `ReadString('\n')` with a text without a newline, or converts it to a

@@ -1,0 +1,73 @@
+package security
+
+import (
+	"strings"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+var (
+	// getsAddress matches the functions that send a request, and whose first text argument is the address.
+	getsAddress = inspect.NewFuncSet(map[string]string{"net/http (*net/http.Client)": "Get Head Post PostForm"})
+	// makesRequest matches the functions that make a request. Their second text argument is the address, after the method.
+	makesRequest = inspect.NewFuncSet(map[string]string{"net/http": "NewRequest NewRequestWithContext"})
+)
+
+// addressFlow follows a text of a request into the address of a different request. It does not know the parameters of a
+// route, because they normally cannot contain a slash.
+var addressFlow = requestFlow{
+	gives:  pathFlow.gives,
+	builds: inspect.NewFuncSet(map[string]string{"strings": "TrimSpace TrimRight TrimSuffix", "fmt": "Sprintf"}),
+	uses: func(_ *ssa.Call, name string) bool {
+		return getsAddress.Has(name) || makesRequest.Has(name) || name == "errors.New"
+	},
+}
+
+// CheckRequestURLs reports the requests that this server sends to a host that a client selects:
+//
+//	http.Get(r.FormValue("url"))
+//	http.Get("http://" + c.Query("host") + "/status")
+//
+// The rule is silent if the code possibly examines the text.
+func CheckRequestURLs(c *inspect.Checker) {
+	c.EachNamedCall(func(fn *ssa.Function, call *ssa.Call, name string) {
+		index := 0
+		if makesRequest.Has(name) {
+			index = 1
+		} else if !getsAddress.Has(name) {
+			return
+		}
+		var texts []ssa.Value
+		for _, arg := range call.Call.Args {
+			if inspect.IsString(arg.Type()) {
+				texts = append(texts, arg)
+			}
+		}
+		if len(texts) <= index {
+			return
+		}
+		var sources []ssa.Value
+		if !selectsHost(addressFlow.render(texts[index], &sources, 0)) || len(sources) == 0 || addressFlow.examines(sources[0]) {
+			return
+		}
+		c.Emit(fn, report.RuleRequestInURL, call.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
+			"a client can select the server that gets this request",
+			"the address contains "+requestTextName(sources[0])+", so a client can send this server to an address in its own network; permit only known hosts, or refuse the private addresses in the function Control of a net.Dialer",
+			[]report.Evidence{
+				{Pos: sources[0].Pos(), Label: "the text of the request comes from here"},
+				{Pos: call.Pos(), Label: "the server uses this address", Kind: report.StepConflict},
+			})
+	})
+}
+
+// selectsHost reports whether a text of a request is at the start of the host in address, which is a result of render.
+func selectsHost(address string) bool {
+	for _, scheme := range []string{"http://", "https://"} {
+		address = strings.TrimPrefix(address, scheme)
+	}
+	return strings.HasPrefix(address, clientText)
+}

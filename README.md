@@ -256,6 +256,7 @@ packages.
 | `wrong-token-time` | `security` | A JSON web token whose end `exp` is not a number of seconds, as in `jwt.MapClaims{"exp": time.Now().Add(d).UnixMilli()}` or `"exp": time.Now().Add(d)`. A number of milliseconds or nanoseconds makes the token valid for thousands of years. Use `time.Now().Add(d).Unix()` |
 | `constant-iv` (opt-in) | `security` | An encryption with a constant initialization vector or nonce, as in `cipher.NewCBCEncrypter(block, []byte("1234567890123456"))`. An attacker can then compare the messages, or read parts of them. Make a new value with `crypto/rand` for each message |
 | `request-sets-role` | `security` | A function that makes an account with rights that the request selects, as in `c.BindJSON(&user)` and `db.Create(&user)`, if the struct has a field such as `Role` or `IsAdmin`. A client can thus become an administrator. The rule examines only functions with names such as `Register` or `SignUp`. Set the field in the code |
+| `request-in-url` (opt-in) | `security` | A request to a server that a client selects, as in `http.Get(r.FormValue("url"))` or `http.Get("http://" + c.Query("host"))`. The client can thus reach the internal network. The rule is silent if the code possibly examines the text. Permit only known hosts |
 <!-- The end of the table of the rules. -->
 
 An opt-in rule finds suspicious code, but the code can be correct. An opt-in
