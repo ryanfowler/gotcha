@@ -32,7 +32,7 @@ func TestSuggestedFixes(t *testing.T) {
 				t.Fatal(err)
 			}
 			a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{rule: true}})
-			results := analyzertest.RunWithSuggestedFixes(t, dir, a, pkg)
+			results := analyzertest.Run(t, dir, a, pkg)
 			if len(results) != 1 {
 				t.Fatalf("got %d results, want 1", len(results))
 			}
@@ -118,7 +118,10 @@ func TestFixOfOldModule(t *testing.T) {
 		}
 	}
 	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleDecimalFileMode: true}})
-	analyzertest.RunWithSuggestedFixes(t, dir, a, ".")
+	applyFixes(t, analyzertest.Run(t, dir, a, ".")[0])
+	if got, want := read(t, filepath.Join(dir, "p.go")), read(t, filepath.Join(dir, "p.go.golden")); !bytes.Equal(got, want) {
+		t.Errorf("ApplyFixes gives a different text than the golden file:\n%s", got)
+	}
 }
 
 // TestNoFixInOtherSource checks that a file from a different source, such as the output of cgo, has no fix.
