@@ -235,16 +235,7 @@ func isCondWaitCall(instr ssa.CallInstruction) bool {
 
 func isSyncCondPtrField(addrType types.Type) bool {
 	p1, ok := addrType.Underlying().(*types.Pointer)
-	if !ok {
-		return false
-	}
-	p2, ok := p1.Elem().Underlying().(*types.Pointer)
-	if !ok {
-		return false
-	}
-	named, ok := types.Unalias(p2.Elem()).(*types.Named)
-	return ok && named.Obj() != nil && named.Obj().Pkg() != nil &&
-		named.Obj().Pkg().Path() == "sync" && named.Obj().Name() == "Cond"
+	return ok && engine.PointsTo(p1.Elem(), "sync.Cond")
 }
 
 func newCondLockerArg(v ssa.Value) (ssa.Value, bool) {
@@ -327,16 +318,10 @@ func sameBaseExpr(a, b ssa.Value) bool {
 }
 
 func isSyncCondLField(fa *ssa.FieldAddr) bool {
-	ptr, ok := fa.X.Type().Underlying().(*types.Pointer)
-	if !ok {
+	if !engine.PointsTo(fa.X.Type(), "sync.Cond") {
 		return false
 	}
-	named, ok := types.Unalias(ptr.Elem()).(*types.Named)
-	if !ok || named.Obj() == nil || named.Obj().Pkg() == nil ||
-		named.Obj().Pkg().Path() != "sync" || named.Obj().Name() != "Cond" {
-		return false
-	}
-	st, ok := named.Underlying().(*types.Struct)
+	st, ok := engine.Deref(fa.X.Type()).Underlying().(*types.Struct)
 	return ok && fa.Field < st.NumFields() && st.Field(fa.Field).Name() == "L"
 }
 

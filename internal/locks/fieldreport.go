@@ -162,7 +162,7 @@ func (r *runner) ofOtherObject(a *access, g guardID) bool {
 	if g.global || strings.HasPrefix(g.name, "^") || a.touch.Addr == nil {
 		return false
 	}
-	t := deref(a.touch.Addr.X.Type())
+	t := engine.Deref(a.touch.Addr.X.Type())
 	path := splitPath(g.name)
 	for depth, name := range path {
 		st, ok := t.Underlying().(*types.Struct)
@@ -179,7 +179,7 @@ func (r *runner) ofOtherObject(a *access, g guardID) bool {
 		if depth == len(path)-1 {
 			return r.borrowsMutex(st.Field(i))
 		}
-		t = deref(st.Field(i).Type())
+		t = engine.Deref(st.Field(i).Type())
 		if st.Field(i).Embedded() {
 			continue // a part of the struct
 		}

@@ -275,15 +275,7 @@ func (p *protection) resultOriginIn(caller *lockset.FuncInfo, call *ssa.Call, i 
 	}
 	nextFrame := &originFrame{call: call, caller: caller, prev: frame, depth: depth}
 	var found *origin
-	for _, b := range callee.Blocks {
-		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		if !ok || i >= len(ret.Results) || b == callee.Recover {
-			continue
-		}
-		v := engine.ReturnedValue(ret, i)
-		if c, ok := v.(*ssa.Const); ok && c.IsNil() {
-			continue
-		}
+	for _, v := range engine.NonNilResults(callee, i) {
 		o := p.originOfIn(fi, v, nextFrame, seen)
 		if o == nil || (found != nil && found.data != o.data) {
 			return nil
@@ -325,15 +317,8 @@ func hasRefElem(t types.Type) bool {
 func shallowCopySource(v ssa.Value) ssa.Value {
 	switch x := v.(type) {
 	case *ssa.Call:
-		callee := x.Call.StaticCallee()
-		if callee == nil || len(x.Call.Args) != 1 {
-			return nil
-		}
-		orig := callee
-		if o := callee.Origin(); o != nil {
-			orig = o
-		}
-		if orig.Pkg == nil {
+		orig := staticCalleeOrigin(&x.Call)
+		if orig == nil || len(x.Call.Args) != 1 || orig.Pkg == nil {
 			return nil
 		}
 		path := orig.Pkg.Pkg.Path()

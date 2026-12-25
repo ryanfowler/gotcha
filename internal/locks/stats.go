@@ -208,13 +208,7 @@ type runner struct {
 // staticCalleeOrigin returns call's static callee unwrapped to its generic
 // origin function (if instantiated), matching the keys in FuncInfo maps.
 func staticCalleeOrigin(call *ssa.CallCommon) *ssa.Function {
-	callee := call.StaticCallee()
-	if callee != nil {
-		if orig := callee.Origin(); orig != nil {
-			return orig
-		}
-	}
-	return callee
+	return engine.Declared(call.StaticCallee())
 }
 
 func (r *runner) run() *Result {

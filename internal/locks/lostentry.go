@@ -109,7 +109,7 @@ func mapUseOf(instr ssa.Instruction) (mapUse, bool) {
 	var m ssa.Value
 	switch x := instr.(type) {
 	case *ssa.Lookup:
-		if !isMap(x.X.Type()) {
+		if !engine.IsMap(x.X.Type()) {
 			return use, false
 		}
 		m, use.key, use.value = x.X, x.Index, x
@@ -573,14 +573,10 @@ func usesMap(call *ssa.CallCommon, m engine.Location) bool {
 	}) {
 		return false
 	}
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			if use, ok := mapUseOf(instr); ok && !use.store && use.m.Path == m.Path {
-				return true
-			}
-		}
-	}
-	return false
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		use, ok := mapUseOf(instr)
+		return ok && !use.store && use.m.Path == m.Path
+	})
 }
 
 // runsTwice reports whether two goroutines can execute at with the same map: other
@@ -623,7 +619,7 @@ func (r *runner) laterChange(v ssa.Value, after ssa.Instruction, depth int, seen
 		switch x := ref.(type) {
 		case *ssa.Phi, *ssa.FieldAddr, *ssa.IndexAddr, *ssa.MakeInterface, *ssa.TypeAssert, *ssa.Extract, *ssa.UnOp:
 			// The map in a field belongs to the object. Another loaded value does not.
-			if load, ok := x.(*ssa.UnOp); ok && (load.Op != token.MUL || !isMap(load.Type())) {
+			if load, ok := x.(*ssa.UnOp); ok && (load.Op != token.MUL || !engine.IsMap(load.Type())) {
 				continue
 			}
 			if change := r.laterChange(x.(ssa.Value), after, depth, seen); change != nil {

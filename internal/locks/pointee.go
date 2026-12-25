@@ -14,7 +14,7 @@ import (
 
 // ownObject reports whether field f points to an object of a type of this package.
 func (r *runner) ownObject(f *fieldStats) bool {
-	named, ok := types.Unalias(deref(f.v.Type())).(*types.Named)
+	named, ok := types.Unalias(engine.Deref(f.v.Type())).(*types.Named)
 	return ok && named.Obj().Pkg() == r.pass.Pkg
 }
 
@@ -247,12 +247,9 @@ func (r *runner) pointeeWritesPreserveChanAndWhole(f *fieldStats) bool {
 		if !ok {
 			return false
 		}
-		callee := ci.Common().StaticCallee()
+		callee := engine.Declared(ci.Common().StaticCallee())
 		if callee == nil {
 			return false
-		}
-		if origin := callee.Origin(); origin != nil {
-			callee = origin
 		}
 		var sum *facts.LockSummary
 		if fi := r.sched.infos[callee]; fi != nil {

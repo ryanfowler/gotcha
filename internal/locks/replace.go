@@ -121,14 +121,9 @@ func isVariable(v ssa.Value) bool {
 
 // joins reports whether the function of start waits for something after start.
 func (p *protection) joins(start ssa.Instruction) bool {
-	for _, b := range start.Parent().Blocks {
-		for _, instr := range b.Instrs {
-			if waits(instr) && engine.MayPrecede(start, instr, nil) {
-				return true
-			}
-		}
-	}
-	return false
+	return engine.AnyInstr(start.Parent(), func(instr ssa.Instruction) bool {
+		return waits(instr) && engine.MayPrecede(start, instr, nil)
+	})
 }
 
 // commonLock reports whether two accesses can hold the same lock.

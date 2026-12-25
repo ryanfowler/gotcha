@@ -603,25 +603,17 @@ func (ds *deadlockState) localFuncMayTouchLock(fi *lockset.FuncInfo, visited map
 }
 
 func funcHasLockOp(fn *ssa.Function) bool {
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			if ci, ok := instr.(ssa.CallInstruction); ok && lockset.IsLockOp(ci.Common()) {
-				return true
-			}
-		}
-	}
-	return false
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		ci, ok := instr.(ssa.CallInstruction)
+		return ok && lockset.IsLockOp(ci.Common())
+	})
 }
 
 func funcHasInvokeLockOp(fn *ssa.Function) bool {
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			if ci, ok := instr.(ssa.CallInstruction); ok && ci.Common().IsInvoke() && lockset.IsLockOp(ci.Common()) {
-				return true
-			}
-		}
-	}
-	return false
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		ci, ok := instr.(ssa.CallInstruction)
+		return ok && ci.Common().IsInvoke() && lockset.IsLockOp(ci.Common())
+	})
 }
 
 func hasFuncArg(common *ssa.CallCommon) bool {

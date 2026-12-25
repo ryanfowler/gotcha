@@ -218,17 +218,9 @@ func (p *protection) waitsStrictlyBetween(a, b ssa.Instruction) bool {
 	if a.Parent() == nil || a.Parent() != b.Parent() {
 		return false
 	}
-	for _, block := range a.Parent().Blocks {
-		for _, instr := range block.Instrs {
-			if instr == a || instr == b {
-				continue
-			}
-			if p.waits.CanWait(instr) && engine.MayPrecede(a, instr, a) && engine.MayPrecede(instr, b, a) {
-				return true
-			}
-		}
-	}
-	return false
+	return engine.AnyInstr(a.Parent(), func(instr ssa.Instruction) bool {
+		return instr != a && instr != b && p.waits.CanWait(instr) && engine.MayPrecede(a, instr, a) && engine.MayPrecede(instr, b, a)
+	})
 }
 
 // peelSentBase unwraps inline FieldAddr steps on base to match a sent reference
@@ -474,7 +466,7 @@ func (p *protection) pubAccessOf(instr ssa.Instruction) (targets []pubTarget, wr
 		}
 	}
 	element := func(m ssa.Value) {
-		if !isMap(m.Type()) {
+		if !engine.IsMap(m.Type()) {
 			return
 		}
 		targets = append(targets, pubTarget{base: m, part: "[*]"})

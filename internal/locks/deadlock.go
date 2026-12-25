@@ -291,16 +291,7 @@ func unconditionalInstr(fn *ssa.Function, instr ssa.Instruction) bool {
 }
 
 func isSyncMutexPtr(t types.Type) bool {
-	ptr, ok := t.Underlying().(*types.Pointer)
-	if !ok {
-		return false
-	}
-	named, ok := types.Unalias(ptr.Elem()).(*types.Named)
-	if !ok || named.Obj() == nil || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != "sync" {
-		return false
-	}
-	name := named.Obj().Name()
-	return name == "Mutex" || name == "RWMutex"
+	return engine.PointsTo(t, "sync.Mutex", "sync.RWMutex")
 }
 
 func unwrapLockAddr(v ssa.Value) ssa.Value {
@@ -339,16 +330,6 @@ func dominatingAcquire(acquires []*lockset.LockAcquire, key engine.LockKey, targ
 		}
 	}
 	return best
-}
-
-func returnPos(b *ssa.BasicBlock) token.Pos {
-	if b == nil || len(b.Instrs) == 0 {
-		return token.NoPos
-	}
-	if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok {
-		return ret.Pos()
-	}
-	return token.NoPos
 }
 
 func lockOpName(mode facts.LockMode, acquire bool) string {

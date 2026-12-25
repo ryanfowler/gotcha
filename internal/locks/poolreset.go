@@ -222,14 +222,10 @@ func isSyncPoolPut(call *ssa.CallCommon) bool {
 }
 
 func fnHasGo(fn *ssa.Function) bool {
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			if _, ok := instr.(*ssa.Go); ok {
-				return true
-			}
-		}
-	}
-	return false
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		_, ok := instr.(*ssa.Go)
+		return ok
+	})
 }
 
 // fnEscapesInPkg reports whether fn is referenced anywhere in funcs other than

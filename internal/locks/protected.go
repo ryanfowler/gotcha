@@ -261,16 +261,16 @@ func (p *protection) collectAccess(fi *lockset.FuncInfo, instr ssa.Instruction) 
 	case *ssa.MapUpdate:
 		contents(x.Map, true, x.Pos())
 	case *ssa.Lookup:
-		if isMap(x.X.Type()) {
+		if engine.IsMap(x.X.Type()) {
 			contents(x.X, false, x.Pos())
 		}
 	case *ssa.Next:
-		if rng, ok := x.Iter.(*ssa.Range); ok && isMap(rng.X.Type()) {
+		if rng, ok := x.Iter.(*ssa.Range); ok && engine.IsMap(rng.X.Type()) {
 			contents(rng.X, false, rng.Pos())
 		}
 	case *ssa.Call:
 		b, ok := x.Call.Value.(*ssa.Builtin)
-		if ok && len(x.Call.Args) > 0 && isMap(x.Call.Args[0].Type()) {
+		if ok && len(x.Call.Args) > 0 && engine.IsMap(x.Call.Args[0].Type()) {
 			contents(x.Call.Args[0], b.Name() != "len", x.Pos())
 		}
 	}
@@ -333,11 +333,6 @@ func sameObject(outer, inner ssa.Value) bool {
 		}
 		inner = fa.X
 	}
-}
-
-func isMap(t types.Type) bool {
-	_, ok := t.Underlying().(*types.Map)
-	return ok
 }
 
 func fieldVarOf(fa *ssa.FieldAddr) *types.Var {

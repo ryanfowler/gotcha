@@ -224,16 +224,10 @@ func goCallsWaitGroupDone(g *ssa.Go) bool {
 	if fn == nil || len(fn.Blocks) == 0 {
 		return false
 	}
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			if ci, ok := instr.(ssa.CallInstruction); ok {
-				if isWaitGroupMethod(ci.Common().StaticCallee(), "Done") {
-					return true
-				}
-			}
-		}
-	}
-	return false
+	return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		ci, ok := instr.(ssa.CallInstruction)
+		return ok && isWaitGroupMethod(ci.Common().StaticCallee(), "Done")
+	})
 }
 
 func (r *runner) spawnOrReleaseBetween(fn *ssa.Function, waitCall ssa.Instruction, wgFA *ssa.FieldAddr, a *access, g guardID) bool {
@@ -291,14 +285,10 @@ func (r *runner) spawnOrReleaseBetween(fn *ssa.Function, waitCall ssa.Instructio
 }
 
 func noGoBefore(at, stop ssa.Instruction) bool {
-	for _, b := range at.Parent().Blocks {
-		for _, instr := range b.Instrs {
-			if _, starts := instr.(*ssa.Go); starts && engine.MayPrecede(instr, at, stop) {
-				return false
-			}
-		}
-	}
-	return true
+	return !engine.AnyInstr(at.Parent(), func(instr ssa.Instruction) bool {
+		_, starts := instr.(*ssa.Go)
+		return starts && engine.MayPrecede(instr, at, stop)
+	})
 }
 
 // constructs reports whether the instruction at writes to an object that its

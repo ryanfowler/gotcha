@@ -376,12 +376,7 @@ func fieldOfStruct(s *structStats, v ssa.Value) (string, bool) {
 // waitsBetween reports whether the function can wait for another goroutine,
 // other than for a lock, after a and before b.
 func (r *runner) waitsBetween(a, b ssa.Instruction) bool {
-	for _, block := range a.Parent().Blocks {
-		for _, instr := range block.Instrs {
-			if r.waits.CanWait(instr) && engine.MayPrecede(a, instr, nil) && engine.MayPrecede(instr, b, a) {
-				return true
-			}
-		}
-	}
-	return false
+	return engine.AnyInstr(a.Parent(), func(instr ssa.Instruction) bool {
+		return r.waits.CanWait(instr) && engine.MayPrecede(a, instr, nil) && engine.MayPrecede(instr, b, a)
+	})
 }

@@ -303,7 +303,7 @@ func (p *protection) snapshotUse(fi *lockset.FuncInfo, instr ssa.Instruction) (s
 		}
 	}
 	element := func(m ssa.Value) {
-		if isMap(m.Type()) {
+		if engine.IsMap(m.Type()) {
 			base, part = m, "[*]"
 		}
 	}
@@ -442,18 +442,7 @@ func (p *protection) snapshotCallPath(call *ssa.Call, resIdx int, frame *originF
 	}
 	nextFrame := &originFrame{call: call, prev: frame, depth: fDepth}
 	found := ""
-	for _, b := range callee.Blocks {
-		if len(b.Instrs) == 0 || b == callee.Recover {
-			continue
-		}
-		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		if !ok || resIdx >= len(ret.Results) {
-			continue
-		}
-		v := engine.ReturnedValue(ret, resIdx)
-		if c, ok := v.(*ssa.Const); ok && c.IsNil() {
-			continue
-		}
+	for _, v := range engine.NonNilResults(callee, resIdx) {
 		path, ok := p.snapshotPath(v, nextFrame, depth+1)
 		if !ok || found != "" && found != path {
 			return "", false
@@ -486,18 +475,7 @@ func (p *protection) claimedByCAS(w snapshotUse) bool {
 		return false
 	}
 	found := false
-	for _, b := range callee.Blocks {
-		if len(b.Instrs) == 0 || b == callee.Recover {
-			continue
-		}
-		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		if !ok || resIdx >= len(ret.Results) {
-			continue
-		}
-		v := engine.ReturnedValue(ret, resIdx)
-		if c, ok := v.(*ssa.Const); ok && c.IsNil() {
-			continue
-		}
+	for ret, v := range engine.NonNilResults(callee, resIdx) {
 		found = true
 		if !fnHasCASClaim(callee, source, v, ret) {
 			return false

@@ -187,7 +187,7 @@ func (ds *deadlockState) waitsIn(fi *lockset.FuncInfo) []blocking {
 				loads = nil
 			case *ssa.UnOp:
 				switch {
-				case x.Op == token.MUL && isChan(x.Type()):
+				case x.Op == token.MUL && engine.IsChan(x.Type()):
 					loads = append(loads, x)
 				case x.Op == token.ARROW && slices.Contains(loads, x.X):
 					load := x.X.(*ssa.UnOp)
@@ -199,11 +199,6 @@ func (ds *deadlockState) waitsIn(fi *lockset.FuncInfo) []blocking {
 		}
 	}
 	return out
-}
-
-func isChan(t types.Type) bool {
-	_, ok := t.Underlying().(*types.Chan)
-	return ok
 }
 
 // groupMethod returns the name of a method of sync.WaitGroup or errgroup.Group that
